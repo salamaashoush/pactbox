@@ -58,6 +58,27 @@ fn diagnostics_cover_syntax_shadowing_and_types() {
 }
 
 #[test]
+fn type_errors_point_at_the_declarations_they_break() {
+  let iface = "(interface i1\n  (defun f:integer (x:integer)))\n";
+  let root = workspace("related", &[("i1.pact", iface)]);
+  let mut c = Client::start(root);
+  let i1 = c.open("i1.pact", iface);
+  let user = c.open(
+    "user.pact",
+    "(module u g (defcap g () true)\n  (defun call (m:module{i1}) (m::f \"x\")))",
+  );
+  let ds = c.diagnostics(&user);
+  assert_eq!(ds.len(), 1, "{ds:?}");
+  assert_eq!(ds[0].message, "expected integer, found string");
+  let related = ds[0].related_information.as_ref().expect("related");
+  assert_eq!(related.len(), 1, "{related:?}");
+  assert_eq!(related[0].location.uri, i1);
+  assert_eq!(related[0].location.range.start.line, 1);
+  assert_eq!(related[0].message, "`f` is declared here, in interface i1");
+  c.shutdown();
+}
+
+#[test]
 fn incremental_edits_update_the_model() {
   let root = workspace("incremental", &[]);
   let mut c = Client::start(root);

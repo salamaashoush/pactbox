@@ -24,7 +24,11 @@
 //! Module references are typed by the interfaces they implement; a module
 //! named in the code must implement what the context requires, while a
 //! reference of a weaker static type may be passed on, as the runtime
-//! checks it at the boundary.
+//! checks it at the boundary. References to different modules, as the
+//! branches of an `if` or the elements of a list, have the interfaces all
+//! of them implement. A call through a reference has the type its
+//! interfaces declare: lowering holds every implementation to the
+//! declaration exactly, and interfaces cannot be upgraded.
 
 mod defs;
 mod expr;
@@ -50,6 +54,16 @@ pub trait ModuleSource {
 /// A type error at a place in the source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {
+  pub span: Span,
+  pub message: String,
+  /// The declarations the error is measured against, such as the
+  /// interface member a call through a module reference must match.
+  pub related: Vec<Related>,
+}
+
+/// A place elsewhere that explains a diagnostic.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Related {
   pub span: Span,
   pub message: String,
 }
@@ -130,8 +144,12 @@ impl<'s> Checker<'s> {
   }
 
   fn report(&mut self, span: Span, message: String) {
+    self.report_related(span, message, Vec::new());
+  }
+
+  fn report_related(&mut self, span: Span, message: String, related: Vec<Related>) {
     if self.reporting {
-      self.diagnostics.push(Diagnostic { span, message });
+      self.diagnostics.push(Diagnostic { span, message, related });
     }
   }
 

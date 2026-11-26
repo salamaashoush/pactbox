@@ -14,7 +14,7 @@ use kda_pact_value::{ModuleHash, ModuleName, PactValue, Text, Type};
 use crate::expr::{Cx, PactCx};
 use crate::natives::interface_names;
 use crate::ty::{Kind, ModRef, Printer, Row, Scheme, Ty};
-use crate::{Checker, Entry, Report, Signature};
+use crate::{Checker, Entry, Related, Report, Signature};
 
 /// The expression a function's body evaluates: the body inside the
 /// lambda lowering wraps it in.
@@ -293,28 +293,64 @@ impl Checker<'_> {
     }
   }
 
-  /// The type of `member` called through a module reference of type
-  /// `holder`: its signature in the first interface that declares it.
-  pub(crate) fn dynamic(&mut self, holder: &Ty, member: &str, span: &Span) -> Ty {
-    let Ty::ModRef(ModRef::Known { interfaces, .. }) = self.vars.shallow(holder) else {
-      return Ty::Dyn;
+  /// The type of `member` called through `holder`, the local `name`, and
+  /// the interface declaration that gives it. The runtime calls the member
+  /// of whichever module the reference holds, which implements every
+  /// interface of `holder`'s type and matches each one's declaration
+  /// exactly, so that declaration is the member's type.
+  pub(crate) fn dynamic(&mut self, holder: &Ty, name: &str, member: &str, span: &Span) -> (Ty, Option<Related>) {
+    let interfaces = match self.vars.shallow(holder) {
+      Ty::ModRef(ModRef::Known { interfaces, .. }) => interfaces,
+      Ty::Var(_) => {
+        let modref = Ty::ModRef(ModRef::Var(self.vars.fresh_var(Kind::ModRef)));
+        self.unify_at(&modref, holder, span);
+        return (Ty::Dyn, None);
+      },
+      Ty::Dyn | Ty::ModRef(ModRef::Var(_)) => return (Ty::Dyn, None),
+      other => {
+        let message = format!(
+          "`{name}::{member}` calls through a module reference, but `{name}` is {}",
+          Printer::default().ty(&self.vars.zonk(&other))
+        );
+        self.report(span.clone(), message);
+        return (Ty::Dyn, None);
+      },
     };
-    if interfaces.is_empty() {
-      return Ty::Dyn;
-    }
-    for name in &interfaces {
-      if let Some(ModuleData::Interface(i)) = self.module_data(name)
-        && let Some(def) = i.defs.iter().find(|d| d.name() == member)
-      {
-        return self.interface_member(def);
+    let mut declared: Vec<(ModuleName, IfDef)> = Vec::new();
+    let mut seen = Vec::new();
+    for iface in &interfaces {
+      // An interface the source cannot supply leaves the member's type
+      // unknown rather than wrong.
+      let Some(ModuleData::Interface(i)) = self.module_data(iface) else {
+        return (Ty::Dyn, None);
+      };
+      seen.push(Related {
+        span: i.span.clone(),
+        message: format!("interface {iface} is declared here"),
+      });
+      if let Some(def) = i.defs.iter().find(|d| d.name() == member) {
+        declared.push((iface.clone(), def.clone()));
       }
     }
-    let names: Vec<ModuleName> = interfaces.into_iter().collect();
-    self.report(
-      span.clone(),
-      format!("no interface among {} declares `{member}`", interface_names(&names)),
-    );
-    Ty::Dyn
+    let Some((first, def)) = declared.first() else {
+      if !interfaces.is_empty() {
+        let names: Vec<ModuleName> = interfaces.into_iter().collect();
+        self.report_related(
+          span.clone(),
+          format!("no interface among {} declares `{member}`", interface_names(&names)),
+          seen,
+        );
+      }
+      return (Ty::Dyn, None);
+    };
+    if let Some((other, clash)) = declared.iter().skip(1).find(|(_, d)| !same_declaration(def, d)) {
+      let message = format!("no module implements both {first} and {other}: they declare `{member}` differently");
+      let related = vec![declared_at(first, def), declared_at(other, clash)];
+      self.report_related(span.clone(), message, related);
+      return (Ty::Dyn, None);
+    }
+    let related = declared_at(first, def);
+    (self.interface_member(def), Some(related))
   }
 
   /// The declared type of an interface member; an unannotated parameter or
@@ -341,6 +377,36 @@ impl Checker<'_> {
       .collect();
     let ret = ret.map_or(unannotated, |t| self.lift(t));
     Ty::fun(params, ret)
+  }
+}
+
+/// Whether an implementation of one declaration also implements the
+/// other: implementations must repeat a declaration's parameter names and
+/// annotations exactly.
+fn same_declaration(a: &IfDef, b: &IfDef) -> bool {
+  let same_args =
+    |x: &[Arg], y: &[Arg]| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.name == q.name && p.ty == q.ty);
+  match (a, b) {
+    (IfDef::Defun(f), IfDef::Defun(g)) => f.spec.ty == g.spec.ty && same_args(&f.args, &g.args),
+    (IfDef::Pact(f), IfDef::Pact(g)) => f.spec.ty == g.spec.ty && same_args(&f.args, &g.args),
+    (IfDef::Cap(f), IfDef::Cap(g)) => f.spec.ty == g.spec.ty && same_args(&f.args, &g.args),
+    (IfDef::Const(f), IfDef::Const(g)) => f.spec.ty == g.spec.ty,
+    (IfDef::Schema(f), IfDef::Schema(g)) => f.schema.fields == g.schema.fields,
+    _ => false,
+  }
+}
+
+fn declared_at(interface: &ModuleName, def: &IfDef) -> Related {
+  let span = match def {
+    IfDef::Defun(d) => &d.spec.span,
+    IfDef::Pact(d) => &d.spec.span,
+    IfDef::Cap(d) => &d.spec.span,
+    IfDef::Const(d) => &d.spec.span,
+    IfDef::Schema(d) => &d.span,
+  };
+  Related {
+    span: span.clone(),
+    message: format!("`{}` is declared here, in interface {interface}", def.name()),
   }
 }
 

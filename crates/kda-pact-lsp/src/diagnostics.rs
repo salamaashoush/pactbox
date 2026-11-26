@@ -8,24 +8,26 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use kda_pact_ir::LowerErrorKind;
-use kda_pact_repl::check::{DiagnosticKind, Severity};
+use kda_pact_repl::check::{DiagnosticKind, Related, Severity};
 use lsp_server::{Message, Notification};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
 use lsp_types::{
-  Diagnostic, DiagnosticSeverity, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
-  FullDocumentDiagnosticReport, NumberOrString, PublishDiagnosticsParams, RelatedFullDocumentDiagnosticReport,
-  RelatedUnchangedDocumentDiagnosticReport, UnchangedDocumentDiagnosticReport, Uri,
+  Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DocumentDiagnosticParams, DocumentDiagnosticReport,
+  DocumentDiagnosticReportResult, FullDocumentDiagnosticReport, Location, NumberOrString, PublishDiagnosticsParams,
+  RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport, UnchangedDocumentDiagnosticReport,
+  Uri,
 };
 
 use crate::lints;
 use crate::server::Snapshot;
-use crate::workspace::{FileId, key};
+use crate::workspace::{FileId, Workspace, key};
 
 /// How long the documents must stay unchanged before they are checked.
 const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -235,6 +237,7 @@ pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
         code: Some(NumberOrString::String(code.to_owned())),
         source: Some(SOURCE.to_owned()),
         message: d.message.clone(),
+        related_information: related(ws, file, &d.related),
         ..Diagnostic::default()
       }
     })
@@ -243,6 +246,34 @@ pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
   out.extend(s.runs.get(&f.uri));
   out.sort_by_key(|d| (d.range.start.line, d.range.start.character));
   out
+}
+
+/// The related places that lie in files of the workspace.
+fn related(ws: &Workspace, file: FileId, related: &[Related]) -> Option<Vec<DiagnosticRelatedInformation>> {
+  let name = ws.file(file).name();
+  let out: Vec<DiagnosticRelatedInformation> = related
+    .iter()
+    .filter_map(|r| {
+      let source = r.span.source.as_str();
+      let at = if source.is_empty() || source == name {
+        file
+      } else {
+        ws.lookup_path(Path::new(source))?
+      };
+      let model = ws.model(at);
+      Some(DiagnosticRelatedInformation {
+        location: Location {
+          uri: ws.file(at).uri.clone(),
+          range: lsp_types::Range {
+            start: model.lines.line_col_position(&model.text, r.span.start),
+            end: model.lines.line_col_position(&model.text, r.span.end),
+          },
+        },
+        message: r.message.clone(),
+      })
+    })
+    .collect();
+  (!out.is_empty()).then_some(out)
 }
 
 fn result_id(diagnostics: &[Diagnostic]) -> String {

@@ -1,12 +1,13 @@
 mod support;
 
-use kda_pact_typecheck::{Report, check_interface, check_module};
+use kda_pact_ir::ModuleData;
+use kda_pact_typecheck::{ModuleSource, Report, check_interface, check_module};
+use kda_pact_value::ModuleName;
 use support::{Loaded, Loader};
 
-/// Loads `files` in order and checks every module in them, returning each
-/// diagnostic as `module line:col message`.
+/// Loads `files` in order and checks every module and interface in them.
 #[cfg(test)]
-fn diagnostics(files: &[(&str, &str)]) -> Vec<String> {
+fn reports(files: &[(&str, &str)], hidden: &[&str]) -> Vec<Report> {
   let mut loader = Loader::default();
   let mut modules = Vec::new();
   for (name, text) in files {
@@ -14,13 +15,42 @@ fn diagnostics(files: &[(&str, &str)]) -> Vec<String> {
       modules.push(loaded);
     }
   }
+  let source = Hiding {
+    loader: &loader,
+    hidden,
+  };
   modules
     .into_iter()
-    .flat_map(|m| {
-      let report: Report = match m {
-        Loaded::Module(m) => check_module(&m, &loader),
-        Loaded::Interface(i) => check_interface(&i, &loader),
-      };
+    .map(|m| match m {
+      Loaded::Module(m) => check_module(&m, &source),
+      Loaded::Interface(i) => check_interface(&i, &source),
+    })
+    .collect()
+}
+
+/// The loaded modules but those named `hidden`, as a source that lacks a
+/// dependency lowering saw.
+#[cfg(test)]
+struct Hiding<'a> {
+  loader: &'a Loader,
+  hidden: &'a [&'a str],
+}
+
+impl ModuleSource for Hiding<'_> {
+  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
+    if self.hidden.contains(&name.to_string().as_str()) {
+      return None;
+    }
+    self.loader.module(name)
+  }
+}
+
+/// Every diagnostic of `files` as `module line:col message`.
+#[cfg(test)]
+fn diagnostics(files: &[(&str, &str)]) -> Vec<String> {
+  reports(files, &[])
+    .into_iter()
+    .flat_map(|report| {
       report.diagnostics.into_iter().map(move |d| {
         format!(
           "{} {}:{} {}",
@@ -30,6 +60,21 @@ fn diagnostics(files: &[(&str, &str)]) -> Vec<String> {
           d.message
         )
       })
+    })
+    .collect()
+}
+
+/// Every diagnostic of `src` with its related places, each as
+/// `line:col message`.
+#[cfg(test)]
+fn related(src: &str, hidden: &[&str]) -> Vec<(String, Vec<String>)> {
+  let at = |span: &kda_pact_ir::Span, message: &str| format!("{}:{} {message}", span.start.line + 1, span.start.col);
+  reports(&[("test.pact", src)], hidden)
+    .into_iter()
+    .flat_map(|r| r.diagnostics)
+    .map(|d| {
+      let related = d.related.iter().map(|r| at(&r.span, &r.message)).collect();
+      (at(&d.span, &d.message), related)
     })
     .collect()
 }
@@ -264,6 +309,164 @@ fn module_references() {
     [
       "user 6:47 expected integer, found string",
       "user 7:34 module impl does not implement interface i1",
+    ]
+  );
+}
+
+/// Two interfaces and modules `a`, implementing both, and `b`, only the
+/// first, ahead of `body`.
+#[cfg(test)]
+fn with_modules(body: &str) -> String {
+  format!(
+    "(interface i1
+       (defschema acct bal:decimal)
+       (defun f:integer (x:integer))
+       (defun d:object{{acct}} (a:string))
+       (defcap C:bool (a:string)))
+     (interface i2 (defun h:string ()))
+     (interface i3 (defun f:string (x:integer)))
+     (module a g (defcap g () true) (implements i1) (implements i2)
+       (defun f:integer (x:integer) x)
+       (defun d:object{{i1.acct}} (a:string) {{'bal: 1.0}})
+       (defcap C:bool (a:string) true)
+       (defun h:string () (+ \"a\" \"\")))
+     (module b g (defcap g () true) (implements i1)
+       (defun f:integer (x:integer) x)
+       (defun d:object{{i1.acct}} (a:string) {{'bal: 1.0}})
+       (defcap C:bool (a:string) true))
+     (module u g (defcap g () true)
+       (defun h-of:string (m:module{{i2}}) (m::h))
+       {body})"
+  )
+}
+
+#[test]
+fn calls_through_module_references_are_checked_against_the_interface() {
+  let src = with_modules(
+    "(defun bal:decimal (m:module{i1}) (at 'bal (m::d \"k\")))
+     (defun cap (m:module{i1}) (with-capability (m::C \"k\") 1))
+     (defun bad (m:module{i1}) (m::f \"x\"))
+     (defun bad-field:string (m:module{i1}) (at 'bal (m::d \"k\")))
+     (defun bad-arity (m:module{i1}) (m::f 1 2))",
+  );
+  let declared = vec!["3:14 `f` is declared here, in interface i1".to_owned()];
+  assert_eq!(
+    related(&src, &[]),
+    [
+      ("21:37 expected integer, found string".to_owned(), declared.clone()),
+      ("22:44 expected string, found decimal".to_owned(), vec![]),
+      ("23:37 too many arguments: 2 given, 1 expected".to_owned(), declared),
+    ]
+  );
+}
+
+#[test]
+fn a_module_reference_must_implement_what_its_context_requires() {
+  let src = with_modules(
+    "(defschema holder m:module{i2})
+     (defun ok:string () (h-of a))
+     (defun bad:string () (h-of b))
+     (defun in-object () (let ((o:object{holder} {'m: b})) o))
+     (defun in-list (ms:[module{i2}]) ms)
+     (defun bad-list () (in-list [a b]))",
+  );
+  let declared = vec!["13:5 module b is declared here, implementing i1".to_owned()];
+  assert_eq!(
+    related(&src, &[]),
+    [
+      (
+        "21:32 module b does not implement interface i2".to_owned(),
+        declared.clone()
+      ),
+      (
+        "22:54 module b does not implement interface i2".to_owned(),
+        declared.clone()
+      ),
+      ("24:36 module b does not implement interface i2".to_owned(), declared),
+    ]
+  );
+}
+
+#[test]
+fn references_to_different_modules_have_what_both_implement() {
+  let src = with_modules(
+    "(defun pick (c:bool) (if c a b))
+     (defun both (c:bool) (if c a a))
+     (defun all () [a b])
+     (defun objects (c:bool) (if c {'m: a} {'m: b}))
+     (defun later:string (c:bool) (h-of (pick c)))",
+  );
+  assert_eq!(errors(&src), Vec::<String>::new());
+  assert_eq!(signature(&src, "pick"), "bool -> module{i1}");
+  assert_eq!(signature(&src, "both"), "bool -> module{i1, i2}");
+  assert_eq!(signature(&src, "all"), "() -> [module{i1}]");
+  assert_eq!(signature(&src, "objects"), "bool -> object{m:module{i1}}");
+}
+
+#[test]
+fn a_name_called_through_must_be_a_module_reference() {
+  let src = with_modules(
+    "(defun any-f (m) (m::f 1))
+     (defun bad (s:string) (s::f 1))
+     (defun bad-call () (any-f \"a\"))",
+  );
+  assert_eq!(
+    signature(&with_modules("(defun any-f (m) (m::f 1))"), "any-f"),
+    "module{'a} -> *"
+  );
+  assert_eq!(
+    errors(&src),
+    [
+      "u 20:28 `s::f` calls through a module reference, but `s` is string",
+      "u 21:31 expected module{'a}, found string",
+    ]
+  );
+}
+
+#[test]
+fn module_reference_equality_and_typeof() {
+  let src = with_modules(
+    "(defun same:bool (m:module{i1} n:module{i2}) (= m n))
+     (defun is-a:bool (m:module{i1}) (= m a))
+     (defun named:string (m:module{i1}) (typeof m))
+     (defun never:bool (m:module{i2}) (= m b))",
+  );
+  assert_eq!(
+    errors(&src),
+    ["u 22:38 `=` compares module{i2} with module{i1}, which are never equal"]
+  );
+}
+
+#[test]
+fn interfaces_that_disagree_on_a_member_have_no_implementation() {
+  let src = with_modules("(defun f-of (m:module{i1, i3}) (m::f 1))");
+  assert_eq!(
+    related(&src, &[]),
+    [(
+      "19:39 no module implements both i1 and i3: they declare `f` differently".to_owned(),
+      vec![
+        "3:14 `f` is declared here, in interface i1".to_owned(),
+        "7:26 `f` is declared here, in interface i3".to_owned(),
+      ]
+    )]
+  );
+}
+
+#[test]
+fn members_of_unknown_interfaces_are_not_checked() {
+  let src = with_modules("(defun bad (m:module{i1}) (m::f \"x\") (m::nope))");
+  assert_eq!(related(&src, &["i1"]), Vec::<(String, Vec<String>)>::new());
+  assert_eq!(
+    related(&src, &[]),
+    [
+      (
+        "19:39 expected integer, found string".to_owned(),
+        vec!["3:14 `f` is declared here, in interface i1".to_owned()]
+      ),
+      (
+        "19:45 no interface among i1 declares `nope`".to_owned(),
+        vec!["1:0 interface i1 is declared here".to_owned()]
+      ),
     ]
   );
 }

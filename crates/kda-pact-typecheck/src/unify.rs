@@ -195,6 +195,44 @@ impl Vars {
     }
   }
 
+  /// A type both `a` and `b` have, as the branches of an `if` or the
+  /// elements of a list must. References to different modules have what
+  /// both implement; otherwise the two must unify.
+  pub(crate) fn meet(&mut self, left: &Ty, right: &Ty) -> Result<Ty, Clash> {
+    match (self.shallow(left), self.shallow(right)) {
+      (
+        Ty::ModRef(ModRef::Known {
+          interfaces: ours,
+          module: one,
+        }),
+        Ty::ModRef(ModRef::Known {
+          interfaces: theirs,
+          module: other,
+        }),
+      ) => Ok(Ty::ModRef(ModRef::Known {
+        interfaces: ours.intersection(&theirs).cloned().collect(),
+        module: if one == other { one } else { None },
+      })),
+      (Ty::List(el), Ty::List(el2)) => Ok(Ty::list(self.meet(&el, &el2)?)),
+      (Ty::Object(row), Ty::Object(row2)) => {
+        let (row, row2) = (self.row(&row), self.row(&row2));
+        if row.tail != Tail::Closed || row2.tail != Tail::Closed || !row.fields.keys().eq(row2.fields.keys()) {
+          self.unify(left, right)?;
+          return Ok(left.clone());
+        }
+        let mut fields = BTreeMap::new();
+        for ((field, t1), t2) in row.fields.iter().zip(row2.fields.values()) {
+          fields.insert(field.clone(), self.meet(t1, t2)?);
+        }
+        Ok(Ty::Object(Row::closed(fields)))
+      },
+      _ => {
+        self.unify(left, right)?;
+        Ok(left.clone())
+      },
+    }
+  }
+
   pub(crate) fn unify_row(&mut self, expected: &Row, found: &Row) -> Result<(), Clash> {
     let e = self.row(expected);
     let f = self.row(found);

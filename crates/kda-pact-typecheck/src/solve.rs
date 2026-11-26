@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use kda_pact_ir::Span;
+use kda_pact_ir::{ModuleData, Span};
 use kda_pact_value::{ModuleName, PrimType};
 
 use crate::ty::{Class, Constraint, Kind, Printer, Row, Scheme, Tail, Tv, Ty, field_list};
 use crate::unify::Clash;
-use crate::{Checker, Pending};
+use crate::{Checker, Pending, Related};
 
 enum Outcome {
   Done,
@@ -32,10 +32,32 @@ impl Checker<'_> {
       Ok(()) => true,
       Err(clash) => {
         let message = self.clash_message(expected, found, &clash);
-        self.report(span.clone(), message);
+        let related = self.clash_related(&clash);
+        self.report_related(span.clone(), message, related);
         false
       },
     }
+  }
+
+  /// Where a module that lacks an interface is declared, with what it does
+  /// implement.
+  fn clash_related(&self, clash: &Clash) -> Vec<Related> {
+    let Clash::Lacks(m, _) = clash else {
+      return Vec::new();
+    };
+    let Some(ModuleData::Module(module)) = self.module_data(m) else {
+      return Vec::new();
+    };
+    let message = if module.implements.is_empty() {
+      format!("module {m} is declared here, implementing no interface")
+    } else {
+      let names: Vec<String> = module.implements.iter().map(ModuleName::to_string).collect();
+      format!("module {m} is declared here, implementing {}", names.join(", "))
+    };
+    vec![Related {
+      span: module.span.clone(),
+      message,
+    }]
   }
 
   fn clash_message(&self, expected: &Ty, found: &Ty, clash: &Clash) -> String {

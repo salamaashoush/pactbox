@@ -19,8 +19,8 @@ use kda_pact_ir::{
 };
 use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile, SyntaxToken};
 use kda_pact_syntax::parse;
-pub use kda_pact_typecheck::Signature;
 use kda_pact_typecheck::{Checker, ModuleSource};
+pub use kda_pact_typecheck::{Related, Signature};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
 use crate::host::resolve;
@@ -65,6 +65,8 @@ pub struct Diagnostic {
   pub severity: Severity,
   pub message: String,
   pub kind: DiagnosticKind,
+  /// Places elsewhere that explain the diagnostic.
+  pub related: Vec<Related>,
 }
 
 /// What a check reads beyond the source itself.
@@ -264,6 +266,7 @@ fn run(src: &Rc<Source>, env: &mut Env<'_>, mut out: Option<&mut Found>, loading
           severity: Severity::Error,
           message: error.to_string(),
           kind: DiagnosticKind::Syntax,
+          related: Vec::new(),
         });
       }
     }
@@ -279,6 +282,7 @@ fn run(src: &Rc<Source>, env: &mut Env<'_>, mut out: Option<&mut Found>, loading
           span: s.span,
           severity: Severity::Error,
           kind: DiagnosticKind::Shadowing,
+          related: Vec::new(),
         });
       }
     }
@@ -334,6 +338,7 @@ fn typecheck(lowered: &TopLevel, env: &Env<'_>, out: &mut Found) {
       severity: Severity::Error,
       message: d.message,
       kind: DiagnosticKind::Type,
+      related: d.related,
     }));
   out.modules.push(AnalyzedModule {
     data,
@@ -362,6 +367,7 @@ fn lowering_failure(e: &LowerError, env: &Env<'_>) -> Diagnostic {
       severity: Severity::Warning,
       message: format!("not checked: {e}; {reason}"),
       kind: DiagnosticKind::NotChecked(e.kind.clone()),
+      related: Vec::new(),
     }
   } else {
     Diagnostic {
@@ -369,6 +375,7 @@ fn lowering_failure(e: &LowerError, env: &Env<'_>) -> Diagnostic {
       severity: Severity::Error,
       message: e.to_string(),
       kind: DiagnosticKind::Lowering(e.kind.clone()),
+      related: Vec::new(),
     }
   }
 }

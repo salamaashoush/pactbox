@@ -144,8 +144,14 @@ impl Checker<'_> {
     let Some((first, rest)) = types.split_first() else {
       return self.vars.fresh();
     };
-    let agree = self.vars.trial(|v| rest.iter().try_for_each(|t| v.unify(first, t)));
-    if agree { first.clone() } else { Ty::Dyn }
+    let mut common = first.clone();
+    let agree = self.vars.trial(|v| {
+      for t in rest {
+        common = v.meet(&common, t)?;
+      }
+      Ok(())
+    });
+    if agree { common } else { Ty::Dyn }
   }
 
   pub(crate) fn check(&mut self, cx: &mut Cx<'_>, id: ExprId, expected: &Ty) {
@@ -283,7 +289,7 @@ impl Checker<'_> {
         }),
         NameKind::Dynamic { member, index } => {
           let holder = cx.local(*index);
-          self.dynamic(&holder, member, &span)
+          self.dynamic(&holder, &name.text, member, &span).0
         },
       },
       Expr::Lam { args, body: inner } => {
@@ -394,7 +400,7 @@ impl Checker<'_> {
 
   fn infer_app<'a>(&mut self, cx: &mut Cx<'a>, span: &Span, func: ExprId, args: &[ExprId]) -> Ty {
     let body: &'a Body = cx.body;
-    let mut ft = match body.expr(func) {
+    let ft = match body.expr(func) {
       Expr::Builtin(b) => self.native(cx, *b, args, span),
       Expr::Lam {
         args: params,
@@ -402,8 +408,34 @@ impl Checker<'_> {
       } if is_condition_lambda(params) && misapplied(body.expr(*form), args) => {
         return self.misapplied_condition(cx, span, body.expr(*form), args);
       },
+      Expr::Var(Name {
+        text,
+        kind: NameKind::Dynamic { member, index },
+      }) => {
+        let holder = cx.local(*index);
+        let (ft, declared) = self.dynamic(&holder, text, member, &cx.span(func));
+        let Some(declared) = declared else {
+          return self.apply(cx, span, ft, args);
+        };
+        // Mismatches at the call's own arguments, or in its arity, are
+        // against the interface's declaration.
+        let mark = self.diagnostics.len();
+        let ret = self.apply(cx, span, ft, args);
+        for d in &mut self.diagnostics[mark..] {
+          if &d.span == span || args.iter().any(|&a| body.span(a) == &d.span) {
+            d.related.push(declared.clone());
+          }
+        }
+        return ret;
+      },
       _ => self.infer(cx, func),
     };
+    self.apply(cx, span, ft, args)
+  }
+
+  /// Applies a function of type `ft` to `args`.
+  fn apply(&mut self, cx: &mut Cx<'_>, span: &Span, mut ft: Ty, args: &[ExprId]) -> Ty {
+    let body = cx.body;
     if args.is_empty() {
       return match self.vars.shallow(&ft) {
         Ty::Nullary(r) => *r,
