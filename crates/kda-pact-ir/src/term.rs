@@ -144,7 +144,7 @@ pub enum Form {
   Pure(ExprId),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Expr {
   Var(Name),
   Lam {
@@ -170,10 +170,13 @@ pub enum Expr {
   List(Vec<ExprId>),
   /// Fields in source order, duplicates kept.
   Object(Vec<(Field, ExprId)>),
+  /// A value embedded in code, the reference's `InlineValue`: only a module
+  /// decoded from Pact 4's storage has one. It evaluates to the value.
+  Value(PactValue),
 }
 
 /// The expressions of one definition or top-level term, in an arena.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Body {
   exprs: Vec<Expr>,
   spans: Vec<Span>,

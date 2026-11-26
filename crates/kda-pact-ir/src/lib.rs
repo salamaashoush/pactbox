@@ -15,7 +15,7 @@ pub mod lower;
 pub mod term;
 
 pub use builtin::Builtin;
-pub use cbor::{EncodeError, Locations};
+pub use cbor::Locations;
 pub use def::{
   CapMeta, Def, DefCap, DefConst, DefKind, DefPact, DefSchema, DefTable, Defun, Governance, IfCapMeta, IfDef, IfDefCap,
   IfDefPact, IfDefun, IfManaged, Import, Interface, ManagedMeta, Module, Step, TopLevel,

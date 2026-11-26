@@ -57,12 +57,24 @@ pub struct TxResult {
   pub result: std::result::Result<Vec<CompileValue>, Box<PactError>>,
   /// In emission order.
   pub events: Vec<PactEvent>,
+  /// The committed writes in write order, which Chainweb concatenates
+  /// across the buy-gas, payload and redeem transactions before hashing;
+  /// empty when the transaction failed.
   pub logs: Vec<TxLog>,
   /// Whole gas, rounded up.
   pub gas: u64,
   /// The defpact state the transaction left, for a continuation.
   pub continuation: Option<DefPactExec>,
   pub tx_id: Option<TxId>,
+}
+
+impl TxResult {
+  /// The command result's `logs`: the hash of the transaction's logs when
+  /// it succeeded, none when it failed.
+  #[must_use]
+  pub fn logs_hash(&self) -> Option<kda_pact_crypto::PactHash> {
+    self.result.is_ok().then(|| kda_pact_db::hash_tx_logs(&self.logs))
+  }
 }
 
 impl From<LowerError> for Box<PactError> {
@@ -457,9 +469,7 @@ impl Machine {
     self.eval_module_consts(&mut m)?;
     let size = self.code_size(&span, 0, |s| s.module(&m))?;
     self.charge(&span, GasArgs::Hash(HashOp::Blake(size)))?;
-    if let Err(e) = kda_pact_ir::hash::hash_module(&mut m) {
-      return self.fail(&span, EvalError::Unhandled(format!("{e:?}").into()));
-    }
+    kda_pact_ir::hash::hash_module(&mut m);
     if let Governance::KeySet(ksn) = &m.governance {
       let env = self.top_env(Purity::Impure);
       let ksn = ksn.clone();
@@ -502,9 +512,7 @@ impl Machine {
     self.eval_interface_consts(&mut i)?;
     let size = self.code_size(&span, 0, |s| s.interface(&i))?;
     self.charge(&span, GasArgs::Hash(HashOp::Blake(size)))?;
-    if let Err(e) = kda_pact_ir::hash::hash_interface(&mut i) {
-      return self.fail(&span, EvalError::Unhandled(format!("{e:?}").into()));
-    }
+    kda_pact_ir::hash::hash_interface(&mut i);
     let dep_defs = before.into_iter().filter(|(k, _)| deps.contains(&k.module)).collect();
     let iface = Arc::new(i);
     let stored = Arc::new(StoredModule {
@@ -611,10 +619,19 @@ impl Machine {
         DefView::Pact(p) => {
           for s in &p.steps {
             match s {
-              Step::Step(b) => walk.body(b),
+              Step::Plain(b) => walk.body(b),
               Step::WithRollback(b, r) => {
                 walk.body(b);
                 walk.body(r);
+              },
+              Step::LegacyEntity { entity, body } => {
+                walk.body(entity);
+                walk.body(body);
+              },
+              Step::LegacyEntityWithRollback { entity, body, rollback } => {
+                walk.body(entity);
+                walk.body(body);
+                walk.body(rollback);
               },
             }
           }
@@ -743,7 +760,7 @@ impl DepWalk {
           self.expr(arena, *first);
         }
       },
-      Expr::Var(_) | Expr::Builtin(_) | Expr::HostNative(_) | Expr::Const(_) => {},
+      Expr::Var(_) | Expr::Builtin(_) | Expr::HostNative(_) | Expr::Const(_) | Expr::Value(_) => {},
     }
     self.charge(Self::TICK);
     if let Expr::Var(n) = arena.expr(id)

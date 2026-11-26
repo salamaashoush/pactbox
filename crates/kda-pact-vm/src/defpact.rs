@@ -62,8 +62,12 @@ impl Machine {
     }
   }
 
-  /// The defpact's definition at its current version, and the step's body.
-  fn defpact_step_code(
+  /// The defpact's definition at its current version and the requested
+  /// step: the code to run, the definition's name, its step count, and
+  /// whether the step has a rollback. A step the request cannot run fails
+  /// only once [`select_step`](Self::select_step) is called, after the
+  /// checks the reference makes first.
+  fn defpact_step(
     &mut self,
     span: &Span,
     cont: &DefPactContinuation,
@@ -87,13 +91,33 @@ impl Machine {
         },
       );
     };
-    let has_rollback = matches!(step, Step::WithRollback(..));
-    let sel = match (req.rollback, step) {
-      (false, _) => BodySel::Step(i),
-      (true, Step::WithRollback(..)) => BodySel::Rollback(i),
-      (true, Step::Step(_)) => return self.fail(span, EvalError::DefPactStepHasNoRollback(info(req))),
+    let has_rollback = matches!(step, Step::WithRollback(..) | Step::LegacyEntityWithRollback { .. });
+    let sel = if req.rollback {
+      BodySel::Rollback(i)
+    } else {
+      BodySel::Step(i)
     };
     Ok((Code::Def(def, sel), fqn, step_count, has_rollback))
+  }
+
+  /// Fails a request for a body the step lacks: the rollback of a step
+  /// without one, or any part of a Pact 4 entity step.
+  fn select_step(&mut self, span: &Span, cont: &DefPactContinuation, req: &DefPactStep, code: &Code) -> Result<()> {
+    let Code::Def(def, sel) = code else {
+      return Ok(());
+    };
+    let (DefView::Pact(pact), BodySel::Step(i) | BodySel::Rollback(i)) = (def.view(), sel) else {
+      return Ok(());
+    };
+    match (req.rollback, &pact.steps[*i]) {
+      (false, Step::Plain(_) | Step::WithRollback(..)) | (true, Step::WithRollback(..)) => Ok(()),
+      (true, Step::Plain(_) | Step::LegacyEntity { .. }) => {
+        self.fail(span, EvalError::DefPactStepHasNoRollback(info(req)))
+      },
+      (_, Step::LegacyEntity { .. } | Step::LegacyEntityWithRollback { .. }) => {
+        self.fail(span, EvalError::EntityNotAllowedInDefPact(cont.name.clone()))
+      },
+    }
   }
 
   /// `applyPact`: runs one step under a fresh execution state, then
@@ -113,7 +137,8 @@ impl Machine {
     let Some(req) = ctx.defpact_step.clone() else {
       return self.invariant(span, Invariant::PactStepNotInEnv);
     };
-    let (code, fqn, step_count, has_rollback) = self.defpact_step_code(span, &cont, &req, None)?;
+    let (code, fqn, step_count, has_rollback) = self.defpact_step(span, &cont, &req, None)?;
+    self.select_step(span, &cont, &req, &code)?;
     let step = u32::try_from(req.step).unwrap_or(0);
     let frame = StackFrame {
       name: fqn,
@@ -207,7 +232,7 @@ impl Machine {
     let Some(parent) = self.state.defpact.clone() else {
       return self.invariant(span, Invariant::PactExecNotInEnv);
     };
-    let (code, fqn, step_count, has_rollback) = self.defpact_step_code(span, cont, &req, Some(parent.step_count))?;
+    let (code, fqn, step_count, has_rollback) = self.defpact_step(span, cont, &req, Some(parent.step_count))?;
     if step_count != parent.step_count {
       return self.fail(
         span,
@@ -249,6 +274,7 @@ impl Machine {
       },
       Some(_) => return self.fail(span, EvalError::NestedDefPactNeverStarted(info(&req))),
     };
+    self.select_step(span, cont, &req, &code)?;
     let step = DefPactStep {
       resume: exec.yield_.clone(),
       ..req

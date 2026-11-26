@@ -73,6 +73,9 @@ pub enum LowerErrorKind {
   /// during lowering. The transaction records it as an unknown exception
   /// without a position; the REPL prints the abort itself.
   InvalidDigit(char),
+  /// A variable named like a native. Only the REPL and its shadowing check
+  /// raise it; on chain the native simply wins.
+  InvalidNativeShadowing(Text),
 }
 
 impl LowerErrorKind {
@@ -200,6 +203,7 @@ impl LowerError {
       K::ModuleDoesNotExist(m) => vec![s("Cannot find module:"), m.to_string()],
       K::ExpectedModule(m) => vec![s("Expected module, found interface:"), m.to_string()],
       K::InvalidDigit(_) => vec![s("Unknown exception")],
+      K::InvalidNativeShadowing(t) => vec![s("Variable"), t.to_string(), s("shadows native with same name")],
     };
     thsep(&pieces)
   }
@@ -242,16 +246,6 @@ pub fn abbrev(t: &str, limit: usize) -> String {
     t.to_owned()
   } else {
     format!("{}...", t.chars().take(limit).collect::<String>())
-  }
-}
-
-/// Haskell's `show` for a `Char`.
-fn haskell_show_char(c: char) -> String {
-  match c {
-    '\'' => "'\\''".to_owned(),
-    '\\' => "'\\\\'".to_owned(),
-    ' '..='~' => format!("'{c}'"),
-    _ => format!("'\\{}'", u32::from(c)),
   }
 }
 
@@ -325,7 +319,8 @@ impl fmt::Display for LowerError {
       K::InvalidKeysetNameFormat(k) => write!(f, "Invalid keyset name format: {k}"),
       K::ModuleDoesNotExist(m) => write!(f, "Cannot find module: {m}"),
       K::ExpectedModule(m) => write!(f, "Expected module, found interface: {m}"),
-      K::InvalidDigit(c) => write!(f, "Char.digitToInt: not a digit {}", haskell_show_char(*c)),
+      K::InvalidDigit(c) => write!(f, "Char.digitToInt: not a digit {}", kda_pact_value::show::char(*c)),
+      K::InvalidNativeShadowing(t) => write!(f, "Variable {t} shadows native with the same name"),
     }
   }
 }

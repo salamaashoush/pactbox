@@ -1,6 +1,8 @@
 //! Natives, in the reference's `CoreBuiltin` constructor order: a module
 //! hash encodes a builtin by its position in this list.
 
+use std::sync::LazyLock;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Builtin {
@@ -463,6 +465,51 @@ impl Builtin {
       Self::ReadWithFields => Self::Read,
       _ => return None,
     })
+  }
+
+  /// The native a name refers to: every builtin but the overloads, which
+  /// only [`for_arity`](Self::for_arity) reaches (`coreBuiltinMap`).
+  #[must_use]
+  pub fn from_name(name: &str) -> Option<Self> {
+    static NATIVES: LazyLock<Vec<(&'static str, Builtin)>> = LazyLock::new(|| {
+      let mut v: Vec<_> = Builtin::ALL
+        .iter()
+        .filter(|b| !b.is_overload())
+        .map(|&b| (b.name(), b))
+        .collect();
+      v.sort_unstable_by_key(|&(n, _)| n);
+      v
+    });
+    let i = NATIVES.binary_search_by_key(&name, |&(n, _)| n).ok()?;
+    Some(NATIVES[i].1)
+  }
+
+  /// `desugarAppArity`: the native an application of this one to `argc`
+  /// arguments calls.
+  #[must_use]
+  pub fn for_arity(self, argc: usize) -> Self {
+    match (self, argc) {
+      (Self::Sub, 1) => Self::Negate,
+      (Self::Enumerate, 3) => Self::EnumerateStepN,
+      (Self::Select, 3) => Self::SelectWithFields,
+      (Self::Sort, 2) => Self::SortObject,
+      (Self::Round, 2) => Self::RoundPrec,
+      (Self::Ceiling, 2) => Self::CeilingPrec,
+      (Self::Floor, 2) => Self::FloorPrec,
+      (Self::StrToInt, 2) => Self::StrToIntBase,
+      (Self::ReadMsg, 0) => Self::ReadMsgDefault,
+      (Self::DefineKeySet, 1) => Self::DefineKeysetData,
+      (Self::Yield, 2) => Self::YieldToChain,
+      (Self::Read, 3) => Self::ReadWithFields,
+      _ => self,
+    }
+  }
+
+  /// Applied to any number of arguments, which `desugarAppArity` passes as
+  /// one list.
+  #[must_use]
+  pub fn takes_arguments_as_list(self) -> bool {
+    matches!(self, Self::PoseidonHashHackachain | Self::HashPoseidon)
   }
 
   /// The position the module hash encodes.

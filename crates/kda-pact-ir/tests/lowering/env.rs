@@ -166,7 +166,7 @@ impl TestEnv {
       },
       _ => {},
     }
-    hash_top_level(&mut t).unwrap_or_else(|e| panic!("{e}"));
+    hash_top_level(&mut t);
     match &t {
       TopLevel::Module(m) => {
         for d in &m.defs {

@@ -61,12 +61,7 @@ fn reference_rows_decode_and_encode_back_to_the_same_bytes() {
   for case in cases().unwrap() {
     let stored = StoredModule::decode(&case.stored, Locations::Line).expect("decodes");
     assert_eq!(stored.name(), &case.module);
-    assert_eq!(
-      stored.encode(Locations::Line).expect("encodes"),
-      case.stored,
-      "{}",
-      case.module
-    );
+    assert_eq!(stored.encode(Locations::Line), case.stored, "{}", case.module);
   }
 }
 
@@ -83,12 +78,7 @@ fn deployments_store_what_the_reference_stores() {
     let result = m.exec(&case.code);
     assert!(result.result.is_ok(), "{:?}", result.result.map(|_| ()));
     let (stored, size) = m.db_mut().read_module(&case.module).expect("read").expect("stored");
-    assert_eq!(
-      stored.encode(Locations::Line).expect("encodes"),
-      case.stored,
-      "{}",
-      case.module
-    );
+    assert_eq!(stored.encode(Locations::Line), case.stored, "{}", case.module);
     assert_eq!(size, case.stored.len() as u64);
   }
 }
@@ -108,10 +98,10 @@ fn repl_locations_round_trip() {
     m.set_tx_env(env);
     m.run_source(&name, &case.code, Entry::Repl).expect("deploys");
     let (stored, size) = m.db_mut().read_module(&case.module).expect("read").expect("stored");
-    let bytes = stored.encode(Locations::Span).expect("encodes");
+    let bytes = stored.encode(Locations::Span);
     assert_eq!(size, bytes.len() as u64);
     let back = StoredModule::decode(&bytes, Locations::Span).expect("decodes");
-    assert_eq!(back.encode(Locations::Span).expect("encodes"), bytes);
+    assert_eq!(back.encode(Locations::Span), bytes);
     assert_eq!(back.hash(), stored.hash());
     let span = match &back.module {
       ModuleData::Module(md) => md.span.clone(),

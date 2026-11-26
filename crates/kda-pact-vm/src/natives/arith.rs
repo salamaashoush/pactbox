@@ -8,7 +8,7 @@ use kda_pact_num::{Decimal, Integer, Rounding};
 use kda_pact_value::{Object, PactValue as P};
 
 use super::{Cx, boolean};
-use crate::error::{ErrorKind, EvalError, PactError, Result};
+use crate::error::{EvalError, Result};
 use crate::gas::{Concat, GasArgs, IntOp, Transcendental};
 use crate::machine::Machine;
 use crate::machine::len_int;
@@ -158,7 +158,7 @@ pub(super) fn pow(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
       match int_pow(&a, &b) {
         Some(r) => Ok(int(r)),
         // A power this large exhausts the reference's memory.
-        None => Err(unknown_exception("arithmetic overflow")),
+        None => m.fail(cx.span, EvalError::UnknownException("arithmetic overflow".into())),
       }
     },
     Some(Nums::Decs(a, b)) => {
@@ -189,22 +189,12 @@ fn int_pow(a: &Integer, b: &Integer) -> Option<Integer> {
   }
 }
 
-/// A Haskell exception escaping evaluation: reported with no stack and no
-/// location, and caught by nothing.
-fn unknown_exception(message: &str) -> Box<PactError> {
-  Box::new(PactError::new(
-    ErrorKind::Eval(EvalError::UnknownException(message.into())),
-    Vec::new(),
-    kda_pact_ir::Span::default(),
-  ))
-}
-
 pub(super) fn modulo(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(a)), V(P::Integer(b))] => match a.mod_floor(b) {
       Some(r) => Ok(int(r)),
       // Haskell's `mod` throws on a zero divisor.
-      None => Err(unknown_exception("divide by zero")),
+      None => m.fail(cx.span, EvalError::UnknownException("divide by zero".into())),
     },
     _ => m.args_error(cx, args),
   }

@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kda_pact_ir::{
-  Def, DefCap, DefConst, DefPact, DefSchema, DefTable, Defun, EncodeError, IfDef, Interface, Locations, Module,
-  ModuleData,
+  Def, DefCap, DefConst, DefPact, DefSchema, DefTable, Defun, IfDef, Interface, Locations, Module, ModuleData,
 };
 use kda_pact_value::{
   DefPactId, FullyQualifiedName, Guard, ModuleHash, ModuleName, NamespaceName, Object, PactValue, QualifiedName, Text,
@@ -56,20 +55,20 @@ impl StoredModule {
 impl StoredModule {
   /// The stored row: the reference's document of the module and its
   /// dependencies, with locations as `locations`.
-  ///
-  /// # Errors
-  ///
-  /// A constant not yet evaluated.
-  pub fn encode(&self, locations: Locations) -> Result<Vec<u8>, EncodeError> {
+  #[must_use]
+  pub fn encode(&self, locations: Locations) -> Vec<u8> {
     let deps: Vec<(&FullyQualifiedName, Cow<'_, Def>)> =
       self.deps.iter().filter_map(|(f, d)| Some((f, d.to_def()?))).collect();
     kda_pact_ir::cbor::encode_module_data(&self.module, deps.iter().map(|(f, d)| (*f, &**d)), locations)
   }
 
-  /// A row [`encode`](Self::encode) wrote with `locations`.
+  /// A stored row: one Pact 4 wrote, in its JSON, or one
+  /// [`encode`](Self::encode) wrote with `locations`. The reference tries
+  /// them in that order.
   #[must_use]
   pub fn decode(stored: &[u8], locations: Locations) -> Option<Self> {
-    let (module, deps) = kda_pact_ir::cbor::decode_module_data(stored, locations)?;
+    let (module, deps) = kda_pact_ir::cbor::decode_legacy_module_data(stored)
+      .or_else(|| kda_pact_ir::cbor::decode_module_data(stored, locations))?;
     let deps = deps.into_iter().map(|(f, d)| (f, DefRef::Owned(Arc::new(d)))).collect();
     Some(Self { module, deps })
   }

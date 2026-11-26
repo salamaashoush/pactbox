@@ -1,6 +1,7 @@
-//! The stored forms of the system domains whose types live in
-//! `kda-pact-db` (namespaces, defpact state, module sources), the bytes of
-//! each transaction log, and the hash of a transaction's logs.
+//! The stored forms of the system domains whose types live here
+//! (namespaces, defpact state, module sources) and of a table creation's
+//! log entry. User rows and keysets are `kda-pact-value`'s, modules
+//! [`StoredModule`](crate::StoredModule)'s.
 //!
 //! Each reader takes Pact 4's stable JSON first and the CBOR document
 //! second, as the reference's `serialisePact` does.
@@ -8,23 +9,19 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kda_pact_crypto::{PactHash, decode_base64url};
-use kda_pact_db::{
-  DefPactContinuation, DefPactExec, DefPactState, Namespace, NestedDefPactExec, Provenance, TxLog, TxLogValue, Yield,
-};
-use kda_pact_ir::{EncodeError, Locations};
+use kda_pact_crypto::decode_base64url;
 use kda_pact_value::cbor::decode::{
   Decoder, decode_guard, decode_module_hash, decode_object, decode_pact_value, decode_qualified_name, document,
 };
 use kda_pact_value::cbor::{
   Encoder, encode_document, encode_guard, encode_module_hash, encode_object, encode_pact_value, encode_qualified_name,
-  encode_row, encode_stored_keyset,
 };
-use kda_pact_value::json::Json;
-use kda_pact_value::json::user_table_info_json;
+use kda_pact_value::json::{Json, user_table_info_json};
 use kda_pact_value::{
-  DefPactId, Field, Guard, Hash, ModuleHash, NamespaceName, Object, PactValue, QualifiedName, Text,
+  DefPactId, Field, Guard, Hash, ModuleHash, ModuleName, NamespaceName, Object, PactValue, QualifiedName, Text,
 };
+
+use crate::{DefPactContinuation, DefPactExec, DefPactState, Namespace, NestedDefPactExec, Provenance, Yield};
 
 /// A `SYS:Namespaces` row: `[name, user guard, admin guard]`.
 #[must_use]
@@ -110,41 +107,11 @@ pub fn decode_module_source(stored: &[u8]) -> Option<Text> {
   std::str::from_utf8(document(stored)?).ok().map(Text::from)
 }
 
-/// The bytes a log records: the stored row for every domain, and the
-/// stable JSON of the table's module for a table creation.
-///
-/// # Errors
-///
-/// A module whose constants are not evaluated.
-pub fn encode_tx_log_value(value: &TxLogValue, locations: Locations) -> Result<Vec<u8>, EncodeError> {
-  Ok(match value {
-    TxLogValue::Row(row) => encode_row(row),
-    TxLogValue::KeySet(ks) => encode_stored_keyset(ks),
-    TxLogValue::Module(m) => m.encode(locations)?,
-    TxLogValue::ModuleSource(code) => encode_module_source(code),
-    TxLogValue::Namespace(ns) => encode_namespace(ns),
-    TxLogValue::DefPact(state) => encode_defpact(state),
-    TxLogValue::UserTable(module) => user_table_info_json(module).into_bytes(),
-  })
-}
-
-/// `hashTxLogs`: Blake2b-256 over `"D" domain "K" key "V" value` for each
-/// log in order, the `logs` field of a command result.
-///
-/// # Errors
-///
-/// A logged module whose constants are not evaluated.
-pub fn hash_tx_logs(logs: &[TxLog], locations: Locations) -> Result<PactHash, EncodeError> {
-  let mut preimage = Vec::new();
-  for log in logs {
-    preimage.push(b'D');
-    preimage.extend_from_slice(log.domain.as_bytes());
-    preimage.push(b'K');
-    preimage.extend_from_slice(log.key.as_bytes());
-    preimage.push(b'V');
-    preimage.extend_from_slice(&encode_tx_log_value(&log.value, locations)?);
-  }
-  Ok(PactHash::of(&preimage))
+/// What a table creation logs under `SYS:usertables`: the stable JSON of
+/// the table's module. No backend stores it.
+#[must_use]
+pub fn encode_user_table(module: &ModuleName) -> Vec<u8> {
+  user_table_info_json(module).into_bytes()
 }
 
 fn encode_yield(e: &mut Encoder, y: Option<&Yield>) {
@@ -367,7 +334,7 @@ mod tests {
   use std::collections::BTreeMap;
   use std::sync::Arc;
 
-  use kda_pact_db::{DefPactContinuation, DefPactExec, DefPactState, NestedDefPactExec, Provenance, Yield};
+  use crate::{DefPactContinuation, DefPactExec, DefPactState, NestedDefPactExec, Provenance, Yield};
   use kda_pact_num::Integer;
   use kda_pact_value::{DefPactId, Field, Hash, ModuleHash, Object, PactValue, QualifiedName};
 

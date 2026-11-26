@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use kda_pact_num::{Decimal, Integer, Rounding};
+use kda_pact_num::{Decimal, Integer, NumLiteral, Rounding, parse_num_literal};
 use kda_pact_value::{Field, Object, PactValue as P, Time};
 
 use super::{Cx, boolean, string};
@@ -38,23 +38,6 @@ pub(super) fn read_msg(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<V
   }
 }
 
-/// `parseNumLiteral`: `-?[0-9]+(\.[0-9]+)?` in ASCII digits.
-fn parse_number(s: &str) -> Option<P> {
-  let digits = s.strip_prefix('-').unwrap_or(s);
-  let (whole, frac) = match digits.split_once('.') {
-    Some((w, f)) => (w, Some(f)),
-    None => (digits, None),
-  };
-  let ok = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-  if !ok(whole) || frac.is_some_and(|f| !ok(f) || f.len() > 255) {
-    return None;
-  }
-  match frac {
-    None => Integer::parse(s).map(P::Integer),
-    Some(_) => Decimal::parse(s).map(P::Decimal),
-  }
-}
-
 pub(super) fn read_integer(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(k))] = args else {
     return m.args_error(cx, args);
@@ -64,8 +47,8 @@ pub(super) fn read_integer(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Resu
     Some(P::Decimal(d)) => Ok(V(P::Integer(d.round_with(Rounding::HalfEven, 0).mantissa().clone()))),
     Some(P::String(raw)) => {
       m.charge_with(cx.span, || GasArgs::StrOp(StrOp::ConvToInt(raw.chars().count())))?;
-      match parse_number(raw) {
-        Some(i @ P::Integer(_)) => Ok(V(i)),
+      match parse_num_literal(raw) {
+        Some(NumLiteral::Integer(i)) => Ok(V(P::Integer(i))),
         _ => m.read_failure(cx),
       }
     },
@@ -82,10 +65,10 @@ pub(super) fn read_decimal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Resu
     Some(P::Integer(i)) => Ok(V(P::Decimal(Decimal::from_integer(i.clone())))),
     Some(P::String(raw)) => {
       m.charge_with(cx.span, || GasArgs::StrOp(StrOp::ConvToInt(raw.chars().count())))?;
-      match &parse_number(raw) {
-        Some(P::Integer(i)) => Ok(V(P::Decimal(Decimal::from_integer(i.clone())))),
-        Some(d @ P::Decimal(_)) => Ok(V(d.clone())),
-        _ => m.read_failure(cx),
+      match parse_num_literal(raw) {
+        Some(NumLiteral::Integer(i)) => Ok(V(P::Decimal(Decimal::from_integer(i)))),
+        Some(NumLiteral::Decimal(d)) => Ok(V(P::Decimal(d))),
+        None => m.read_failure(cx),
       }
     },
     _ => m.read_failure(cx),

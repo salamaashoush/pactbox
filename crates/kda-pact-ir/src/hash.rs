@@ -11,7 +11,7 @@ use std::sync::Arc;
 use kda_pact_crypto::blake2b_256;
 use kda_pact_value::{CapToken, FullyQualifiedName, Hash, ModuleHash, ModuleName, Object, PactValue, TableValue};
 
-use crate::cbor::{EncodeError, Locations, encode_interface, encode_module};
+use crate::cbor::{Locations, encode_interface, encode_module};
 use crate::def::{CapMeta, Def, Governance, IfDef, Interface, ManagedMeta, Module, Step, TopLevel};
 use crate::term::{Body, ConstValue, Expr, Name, NameKind};
 
@@ -28,55 +28,39 @@ pub fn interface_placeholder() -> ModuleHash {
   ModuleHash(Hash(Arc::from(&b"placeholder"[..])))
 }
 
-type Result<T> = std::result::Result<T, EncodeError>;
-
 fn digest(bytes: &[u8]) -> ModuleHash {
   ModuleHash(Hash(Arc::from(&blake2b_256(bytes)[..])))
 }
 
 /// The bytes a module's hash is taken over.
-///
-/// # Errors
-///
-/// A constant not yet evaluated.
-pub fn module_preimage(m: &Module) -> Result<Vec<u8>> {
+#[must_use]
+pub fn module_preimage(m: &Module) -> Vec<u8> {
   encode_module(m, Locations::Erased)
 }
 
 /// The bytes an interface's hash is taken over.
-///
-/// # Errors
-///
-/// A constant not yet evaluated.
-pub fn interface_preimage(i: &Interface) -> Result<Vec<u8>> {
+#[must_use]
+pub fn interface_preimage(i: &Interface) -> Vec<u8> {
   encode_interface(i, Locations::Erased)
 }
 
 /// `hashModulePure`: the module's hash, without replacing anything.
-///
-/// # Errors
-///
-/// See [`module_preimage`].
-pub fn module_hash(m: &Module) -> Result<ModuleHash> {
-  Ok(digest(&module_preimage(m)?))
+#[must_use]
+pub fn module_hash(m: &Module) -> ModuleHash {
+  digest(&module_preimage(m))
 }
 
-/// # Errors
-///
-/// See [`interface_preimage`].
-pub fn interface_hash(i: &Interface) -> Result<ModuleHash> {
-  Ok(digest(&interface_preimage(i)?))
+#[must_use]
+pub fn interface_hash(i: &Interface) -> ModuleHash {
+  digest(&interface_preimage(i))
 }
 
 /// `hashModuleAndReplace` without its gas charge: hashes the module and
 /// pins every reference to the module itself to the new hash, wherever it
-/// was resolved (including a stale hash of an earlier version).
-///
-/// # Errors
-///
-/// See [`module_preimage`].
-pub fn hash_module(m: &mut Module) -> Result<()> {
-  let hash = module_hash(m)?;
+/// was resolved (including a stale hash of an earlier version). Pact 4
+/// entity steps keep their hashes, as the reference's do.
+pub fn hash_module(m: &mut Module) {
+  let hash = module_hash(m);
   let own = m.name.clone();
   if let Governance::Capability(f) = &mut m.governance {
     repin_fqn(f, &own, &hash);
@@ -94,11 +78,12 @@ pub fn hash_module(m: &mut Module) -> Result<()> {
       Def::Pact(d) => {
         for step in &mut d.steps {
           match step {
-            Step::Step(b) => repin_body(b, &own, &hash),
+            Step::Plain(b) => repin_body(b, &own, &hash),
             Step::WithRollback(b, r) => {
               repin_body(b, &own, &hash);
               repin_body(r, &own, &hash);
             },
+            Step::LegacyEntity { .. } | Step::LegacyEntityWithRollback { .. } => {},
           }
         }
       },
@@ -106,16 +91,11 @@ pub fn hash_module(m: &mut Module) -> Result<()> {
     }
   }
   m.hash = hash;
-  Ok(())
 }
 
 /// `hashInterfaceAndReplace` without its gas charge.
-///
-/// # Errors
-///
-/// See [`interface_preimage`].
-pub fn hash_interface(i: &mut Interface) -> Result<()> {
-  let hash = interface_hash(i)?;
+pub fn hash_interface(i: &mut Interface) {
+  let hash = interface_hash(i);
   let own = i.name.clone();
   for def in &mut i.defs {
     if let IfDef::Const(d) = def {
@@ -123,20 +103,15 @@ pub fn hash_interface(i: &mut Interface) -> Result<()> {
     }
   }
   i.hash = hash;
-  Ok(())
 }
 
 /// Hashes a lowered module or interface in place; terms and imports have
 /// no hash.
-///
-/// # Errors
-///
-/// See [`module_preimage`].
-pub fn hash_top_level(t: &mut TopLevel) -> Result<()> {
+pub fn hash_top_level(t: &mut TopLevel) {
   match t {
     TopLevel::Module(m) => hash_module(m),
     TopLevel::Interface(i) => hash_interface(i),
-    TopLevel::Term(_) | TopLevel::Use(_) | TopLevel::ReplDefun(_) | TopLevel::ReplDefConst(_) => Ok(()),
+    TopLevel::Term(_) | TopLevel::Use(_) | TopLevel::ReplDefun(_) | TopLevel::ReplDefConst(_) => {},
   }
 }
 

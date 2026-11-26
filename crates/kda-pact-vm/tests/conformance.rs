@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod tests {
   use std::collections::BTreeSet;
+  use std::path::PathBuf;
   use std::sync::Arc;
 
   use kda_pact_db::{ExecutionMode, MemoryDb, WriteSemantics};
@@ -56,9 +57,9 @@ mod tests {
     run_on(&mut m, line, ExecutionMode::Local)
   }
 
-  fn run_on(m: &mut Machine, line: &str, mode: ExecutionMode) -> (String, Json, Json) {
-    let case: Json = serde_json::from_str(line).expect("case");
-    let code = case["code"].as_str().unwrap_or_default().to_owned();
+  /// Runs a recorded case as the reference ran it: its command hash,
+  /// message data, signers, and code or continuation.
+  fn execute(m: &mut Machine, case: &Json, mode: ExecutionMode) -> kda_pact_vm::TxResult {
     let hash = kda_pact_crypto::decode_base64url(case["hash"].as_str().expect("hash").as_bytes()).expect("hash");
     let mut env = TxEnv::new(Hash(hash.into()));
     env.data = data(&case["data"]);
@@ -76,7 +77,7 @@ mod tests {
     }
     env.mode = mode;
     m.set_tx_env(env);
-    let r = match case.get("cont") {
+    match case.get("cont") {
       Some(c) => {
         let step = DefPactStep {
           step: c["step"].as_i64().expect("step"),
@@ -86,8 +87,20 @@ mod tests {
         };
         m.continue_pact(step, None)
       },
-      None => m.exec(&code),
-    };
+      None => m.exec(case["code"].as_str().unwrap_or_default()),
+    }
+  }
+
+  fn run_on(m: &mut Machine, line: &str, mode: ExecutionMode) -> (String, Json, Json) {
+    let case: Json = serde_json::from_str(line).expect("case");
+    let code = case["code"].as_str().unwrap_or_default().to_owned();
+    let got = outcome(&execute(m, &case, mode));
+    let expected = json!({"result": case["result"], "events": case["events"]});
+    (code, expected, got)
+  }
+
+  /// The result and events a command result reports.
+  fn outcome(r: &kda_pact_vm::TxResult) -> Json {
     let result = match &r.result {
       Ok(vs) => {
         let v = vs
@@ -103,8 +116,7 @@ mod tests {
     } else {
       Json::Array(r.events.iter().map(event_json).collect())
     };
-    let expected = json!({"result": case["result"], "events": case["events"]});
-    (code, expected, json!({"result": result, "events": events}))
+    json!({"result": result, "events": events})
   }
 
   fn check(file: &str, known: &BTreeSet<&str>) {
@@ -180,6 +192,74 @@ mod tests {
       failures.len(),
       failures.join("\n")
     );
+  }
+
+  /// Transactions through `/local` or `/send` against one database, as
+  /// recorded with their `mode`: the result, events, log hash and
+  /// transaction id.
+  fn check_against(file: &str, db: Box<dyn kda_pact_db::PactDb>) -> Vec<String> {
+    let text = std::fs::read_to_string(format!("{}/tests/data/{file}", env!("CARGO_MANIFEST_DIR"))).expect("data");
+    let mut m = Machine::new(db, TxEnv::new(Hash(Vec::new().into())));
+    let mut failures = Vec::new();
+    for line in text.lines() {
+      let case: Json = serde_json::from_str(line).expect("case");
+      let mode = if case["mode"] == "local" {
+        ExecutionMode::Local
+      } else {
+        ExecutionMode::Transactional
+      };
+      let r = execute(&mut m, &case, mode);
+      let mut got = outcome(&r);
+      got["logs"] = json!(r.logs_hash().map(kda_pact_crypto::PactHash::to_text));
+      got["txId"] = json!(r.tx_id.map(|t| t.0));
+      let expected =
+        json!({"result": case["result"], "events": case["events"], "logs": case["logs"], "txId": case["txId"]});
+      if got != expected {
+        failures.push(format!(
+          "{} {}\n  expected {expected}\n  got      {got}",
+          case["mode"], case["code"]
+        ));
+      }
+    }
+    failures
+  }
+
+  /// Each transaction of a scenario through `/local`, then again through
+  /// `/send`, on the in-memory and the SQLite backend.
+  #[test]
+  fn logs() {
+    let mut failures = check_against(
+      "logs.expected.jsonl",
+      Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)),
+    );
+    failures.extend(check_against(
+      "logs.expected.jsonl",
+      Box::new(kda_pact_db_sqlite::SqliteDb::open_in_memory(Locations::Line).expect("sqlite")),
+    ));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+  }
+
+  /// Modules Pact 4 stored, in `legacy.sqlite`: pact 5's legacy
+  /// serialisation fixtures (coin and its interfaces, a keccak hasher,
+  /// marmalade's ledger and policy manager), and an interface and two
+  /// modules pact 4.13.1's server stored (`iface`, `impl`, `legacy4`, the
+  /// last covering Pact 4's special forms, bindings, eta-expanded operators
+  /// and entity steps), with a row of each user table in Pact 4's format.
+  /// The cases were recorded from pact 5.4.1's server over that database;
+  /// the `all*` deploys reference every member, so their log hashes pin
+  /// each translated definition's stored bytes.
+  #[test]
+  fn legacy_modules() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kda-pact-vm-legacy.sqlite");
+    std::fs::copy(
+      format!("{}/tests/data/legacy.sqlite", env!("CARGO_MANIFEST_DIR")),
+      &path,
+    )
+    .expect("fixture");
+    let db = kda_pact_db_sqlite::SqliteDb::open(&path, kda_pact_db_sqlite::Pragmas::Unchanged, Locations::Line)
+      .expect("sqlite");
+    let failures = check_against("legacy.expected.jsonl", Box::new(db));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
   }
 
   /// Table-model gas, recorded in milligas from pact 5.4.1's REPL with

@@ -365,6 +365,8 @@ pub enum EvalError {
     actual: usize,
   },
   EntityNotAllowedInDefPact(QualifiedName),
+  /// The REPL's `typecheck` found errors in the module: their rendering.
+  TypecheckingFailure(ModuleName, Text),
   Keccak256,
   Hyperlane(HyperlaneError),
   HyperlaneDecode(HyperlaneDecodeError),
@@ -592,6 +594,13 @@ impl EvalError {
         format!("{q}."),
         s(" Please ensure your defpact steps have the correct number of expressions"),
       ],
+      E::TypecheckingFailure(m, details) => {
+        vec![
+          s("static typechecking failed for"),
+          m.to_string(),
+          format!("\n{details}"),
+        ]
+      },
       E::InvalidManagedCap(f) => vec![
         s("Install capability failed. Capability is not declared as a managed capability and cannot be installed."),
         f.to_string(),

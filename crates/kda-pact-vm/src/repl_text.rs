@@ -329,6 +329,7 @@ impl EvalError {
       E::EntityNotAllowedInDefPact(q) => format!(
         "Pact 5 does not support entity expressions in defpact {q}. Please ensure your defpact steps have the correct number of expressions"
       ),
+      E::TypecheckingFailure(m, details) => format!("static typechecking failed for {m}\n{details}"),
       _ => return None,
     })
   }

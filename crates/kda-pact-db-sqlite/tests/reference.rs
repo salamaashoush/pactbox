@@ -10,11 +10,10 @@ mod tests {
   use std::path::PathBuf;
   use std::sync::Arc;
 
-  use kda_pact_db::{DbError, DefPactState, ExecutionMode, PactDb, StoredModule, TxId, WriteType};
-  use kda_pact_db_sqlite::codec::{
+  use kda_pact_db::codec::{
     decode_defpact, decode_module_source, decode_namespace, encode_defpact, encode_module_source, encode_namespace,
-    hash_tx_logs,
   };
+  use kda_pact_db::{DbError, DefPactState, ExecutionMode, PactDb, StoredModule, TxId, WriteType, hash_tx_logs};
   use kda_pact_db_sqlite::{Pragmas, SqliteDb};
   use kda_pact_ir::{Locations, ModuleData};
   use kda_pact_num::Integer;
@@ -165,7 +164,6 @@ mod tests {
       StoredModule::decode(b, Locations::Line)
         .unwrap()
         .encode(Locations::Line)
-        .unwrap()
     });
     check("free.m_t", &|b| encode_row(&decode_row(b).unwrap()));
   }
@@ -231,11 +229,7 @@ mod tests {
         _ => deploy(&mut db, txid),
       }
       let logs = db.commit_tx().unwrap();
-      assert_eq!(
-        hash_tx_logs(&logs, Locations::Line).unwrap().to_text(),
-        expected,
-        "transaction {txid}"
-      );
+      assert_eq!(hash_tx_logs(&logs).to_text(), expected, "transaction {txid}");
     }
     drop(db);
 

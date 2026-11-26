@@ -256,8 +256,17 @@ impl Reader<'_> {
         let spec = self.arg()?;
         let args = self.args()?;
         let steps = self.list(|r| match r.d.constructor()? {
-          0 => Some(Step::Step(r.body()?)),
+          0 => Some(Step::Plain(r.body()?)),
           1 => Some(Step::WithRollback(r.body()?, r.body()?)),
+          2 => Some(Step::LegacyEntity {
+            entity: r.body()?,
+            body: r.body()?,
+          }),
+          3 => Some(Step::LegacyEntityWithRollback {
+            entity: r.body()?,
+            body: r.body()?,
+            rollback: r.body()?,
+          }),
           _ => None,
         })?;
         let span = self.info()?;
@@ -370,6 +379,7 @@ impl Reader<'_> {
         let field = Field(r.d.shared_text()?);
         Some((field, r.expr(b)?))
       })?),
+      11 => Expr::Value(decode_pact_value(&mut self.d)?),
       _ => return None,
     };
     let span = self.info()?;

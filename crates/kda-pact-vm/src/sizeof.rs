@@ -443,6 +443,7 @@ impl Sizer {
         s.text(&k.0)?;
         s.expr(arena, *first)
       })?,
+      Expr::Value(v) => self.value(v)?,
     }
     self.info()
   }
@@ -524,10 +525,19 @@ impl Sizer {
     self.list(d.steps.iter(), |s, step| {
       s.variant()?;
       match step {
-        Step::Step(b) => s.body(b),
+        Step::Plain(b) => s.body(b),
         Step::WithRollback(b, r) => {
           s.body(b)?;
           s.body(r)
+        },
+        Step::LegacyEntity { entity, body } => {
+          s.body(entity)?;
+          s.body(body)
+        },
+        Step::LegacyEntityWithRollback { entity, body, rollback } => {
+          s.body(entity)?;
+          s.body(body)?;
+          s.body(rollback)
         },
       }
     })?;

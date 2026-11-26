@@ -73,6 +73,7 @@ fn show(body: &Body, id: ExprId) -> String {
       let fs: Vec<String> = fs.iter().map(|(k, x)| format!("{:?}: {}", &*k.0, s(x))).collect();
       format!("{{{}}}", fs.join(", "))
     },
+    Expr::Value(v) => v.to_string(),
   }
 }
 
@@ -108,8 +109,14 @@ fn defs(src: &str) -> Vec<(String, String)> {
           .steps
           .iter()
           .map(|s| match s {
-            kda_pact_ir::Step::Step(b) => body(b),
+            kda_pact_ir::Step::Plain(b) => body(b),
             kda_pact_ir::Step::WithRollback(b, r) => format!("{} / {}", body(b), body(r)),
+            kda_pact_ir::Step::LegacyEntity { entity, body: b } => format!("@{} {}", body(entity), body(b)),
+            kda_pact_ir::Step::LegacyEntityWithRollback {
+              entity,
+              body: b,
+              rollback,
+            } => format!("@{} {} / {}", body(entity), body(b), body(rollback)),
           })
           .collect::<Vec<_>>()
           .join(" ; "),

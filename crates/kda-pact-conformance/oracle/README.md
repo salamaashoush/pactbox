@@ -31,3 +31,12 @@ and an output file as arguments and write tab-separated cases for
   and decimal `^` results, or `error` where the reference raises.
 - `gen_bits.py <pact> <out> [seed] [count]`: `&`, `|`, `xor`, `~` and
   `shift` results.
+
+Storage and logs:
+
+- `logs_rec.py <scenario>`: runs each `----`-separated step through
+  `/local` and then `/send` and prints the results with their `logs` hash.
+- `seed_legacy.py <db> <json>...`: seeds a server database with Pact 4
+  module rows, for the legacy decoding tests.
+- `p4send.py <file>`: sends each `----`-separated program to a Pact 4
+  server (`PACT_SERVER`) and prints the results.

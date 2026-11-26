@@ -66,8 +66,19 @@ pub struct DefTable {
 
 #[derive(Clone, Debug)]
 pub enum Step {
-  Step(Body),
+  Plain(Body),
   WithRollback(Body, Body),
+  /// A Pact 4 step for a private-entity platform, decoded from Pact 4's
+  /// storage: running it fails, as entities are not supported.
+  LegacyEntity {
+    entity: Body,
+    body: Body,
+  },
+  LegacyEntityWithRollback {
+    entity: Body,
+    body: Body,
+    rollback: Body,
+  },
 }
 
 #[derive(Clone, Debug)]

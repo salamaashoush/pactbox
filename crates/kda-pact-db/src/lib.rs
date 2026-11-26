@@ -2,9 +2,11 @@
 //! tables, keysets, modules and their sources, namespaces, defpact state),
 //! transactions over them with their write logs, and an in-memory backend.
 
+pub mod codec;
 mod data;
 mod memory;
 
+use kda_pact_crypto::PactHash;
 use kda_pact_value::{DefPactId, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, Object, TableName, Text};
 
 pub use data::{
@@ -36,26 +38,30 @@ pub enum WriteType {
   Write,
 }
 
-/// One logged write, in the domain's rendered table name and row key.
-#[derive(Clone, Debug)]
+/// One logged write: the domain's rendered table name, the row key, and
+/// the bytes the write stored (for a table creation, the stable JSON of its
+/// module, which nothing stores).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxLog {
   pub domain: Text,
   pub key: Text,
-  pub value: TxLogValue,
+  pub value: Vec<u8>,
 }
 
-/// The value a write stored. Backends that persist bytes encode it with the
-/// reference's storage codec; the in-memory backend keeps it as a value.
-#[derive(Clone, Debug)]
-pub enum TxLogValue {
-  Row(RowData),
-  KeySet(KeySet),
-  Module(std::sync::Arc<StoredModule>),
-  ModuleSource(Text),
-  Namespace(Namespace),
-  DefPact(DefPactState),
-  /// A table creation, recorded under `SYS:usertables` with its module.
-  UserTable(ModuleName),
+/// `hashTxLogs`: Blake2b-256 over `"D" domain "K" key "V" value` for each
+/// log in order, the `logs` field of a command result.
+#[must_use]
+pub fn hash_tx_logs(logs: &[TxLog]) -> PactHash {
+  let mut preimage = Vec::new();
+  for log in logs {
+    preimage.push(b'D');
+    preimage.extend_from_slice(log.domain.as_bytes());
+    preimage.push(b'K');
+    preimage.extend_from_slice(log.key.as_bytes());
+    preimage.push(b'V');
+    preimage.extend_from_slice(&log.value);
+  }
+  PactHash::of(&preimage)
 }
 
 /// The reference's `DbOpError`.
@@ -93,31 +99,45 @@ pub enum DefPactState {
 
 /// The storage interface the evaluator runs against.
 ///
-/// Reads and writes are allowed outside a transaction, as in the reference's
-/// in-memory database; a backend that requires one reports `NotInTx`.
+/// Reads and writes are allowed outside a transaction and are logged under
+/// the current transaction id. Every write appends a [`TxLog`] carrying the
+/// bytes the reference stores for it.
 ///
 /// # Errors
 ///
-/// Every operation fails with the backend's [`DbError`]: a missing user
-/// table (`NoSuchTable`), an insert over an existing row (`RowFound`), an
-/// update of a missing one (`NoRowFound`), an existing table
-/// (`TableAlreadyExists`), transaction control without a transaction
-/// (`NotInTx`), or an undecodable stored value.
+/// What both backends raise: `RowFound` for an insert over an existing
+/// row, `NoRowFound` for an update of a missing one, and
+/// `RowReadDecodeFailure` for a stored value neither the Pact 4 nor the
+/// CBOR format decodes. Beyond those each follows its reference
+/// counterpart. [`MemoryDb`], the REPL's database, fails a read, write or
+/// `keys` on a table never created with `NoSuchTable`, a second creation
+/// with `TableAlreadyExists`, and a commit or rollback outside a
+/// transaction with `NotInTx`. The SQLite backend has neither table check:
+/// a missing table, a nested begin and a rollback outside a transaction
+/// are SQLite's own errors, `Backend`, as is any other failure of the
+/// storage engine; a row SQLite refuses to insert is `WriteError`.
 pub trait PactDb {
-  /// Starts a transaction. `None` when one is already open (the reference's
-  /// in-memory database) rather than an error.
+  /// Starts a transaction and returns the id its commit takes: `Some` in
+  /// `Transactional` mode, `None` in `Local` mode, whose commit takes none.
+  /// A begin while a transaction is open is refused by each backend as its
+  /// reference counterpart refuses it: [`MemoryDb`] answers `None`, the
+  /// SQLite backend fails.
   ///
   /// # Errors
   ///
   /// See the trait.
   fn begin_tx(&mut self, mode: ExecutionMode) -> Result<Option<TxId>, DbError>;
-  /// Ends the transaction and returns its logs in write order. In `Local`
-  /// mode the writes are discarded.
+  /// Ends the transaction and returns its logs in write order, which the
+  /// result's log hash ([`hash_tx_logs`]) is taken over. `Transactional`
+  /// mode keeps the writes and advances the id; `Local` mode discards them
+  /// and still returns their logs.
   ///
   /// # Errors
   ///
   /// See the trait.
   fn commit_tx(&mut self) -> Result<Vec<TxLog>, DbError>;
+  /// Discards the transaction's writes and logs.
+  ///
   /// # Errors
   ///
   /// See the trait.

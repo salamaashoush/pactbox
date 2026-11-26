@@ -5,9 +5,11 @@ use kda_pact_value::{DefPactId, KeySet, KeySetName, ModuleHash, ModuleName, Name
 
 use kda_pact_crypto::encode_base64url;
 use kda_pact_ir::Locations;
+use kda_pact_value::cbor::{encode_row, encode_stored_keyset};
 
+use crate::codec::{encode_defpact, encode_module_source, encode_namespace, encode_user_table};
 use crate::{
-  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, TxLogValue, WriteType,
+  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType,
   render_table_name,
 };
 
@@ -26,6 +28,9 @@ pub enum WriteSemantics {
 /// by their rendered text, writes allowed outside a transaction, a nested
 /// `begin` refused with `None`, and rollback restoring everything except
 /// module sources.
+///
+/// Values are kept decoded; each write's log carries the bytes the
+/// reference would have stored.
 #[derive(Debug, Default)]
 pub struct MemoryDb {
   tables: BTreeMap<Text, Table>,
@@ -94,7 +99,7 @@ impl MemoryDb {
     }
   }
 
-  fn log(&mut self, domain: &str, key: Text, value: TxLogValue) {
+  fn log(&mut self, domain: &str, key: Text, value: Vec<u8>) {
     self.logs.push(TxLog {
       domain: domain.into(),
       key,
@@ -159,7 +164,10 @@ impl PactDb for MemoryDb {
       undo: Vec::new(),
       logs_at_begin: self.logs.len(),
     });
-    Ok(Some(self.tx_id))
+    Ok(match mode {
+      ExecutionMode::Transactional => Some(self.tx_id),
+      ExecutionMode::Local => None,
+    })
   }
 
   fn commit_tx(&mut self) -> Result<Vec<TxLog>, DbError> {
@@ -173,7 +181,8 @@ impl PactDb for MemoryDb {
         Ok(std::mem::take(&mut self.logs))
       },
       ExecutionMode::Local => {
-        let logs = self.logs.clone();
+        let logs_at_begin = tx.logs_at_begin;
+        let logs = self.logs[logs_at_begin..].to_vec();
         self.restore();
         Ok(logs)
       },
@@ -199,11 +208,7 @@ impl PactDb for MemoryDb {
     }
     self.record(|| Undo::Table(name.clone(), None));
     self.tables.insert(name, Table { rows: BTreeMap::new() });
-    self.log(
-      "SYS:usertables",
-      table.name.clone(),
-      TxLogValue::UserTable(table.module.clone()),
-    );
+    self.log("SYS:usertables", table.name.clone(), encode_user_table(&table.module));
     Ok(())
   }
 
@@ -232,7 +237,7 @@ impl PactDb for MemoryDb {
     if let Some(t) = self.tables.get_mut(&name) {
       t.rows.insert(key.clone(), stored.clone());
     }
-    self.log(&name, key, TxLogValue::Row(stored));
+    self.log(&name, key, encode_row(&stored));
     Ok(())
   }
 
@@ -249,8 +254,8 @@ impl PactDb for MemoryDb {
     let key: Text = name.to_string().into();
     let old = self.keysets.get(&key).cloned();
     self.record(|| Undo::KeySet(key.clone(), old));
-    self.keysets.insert(key.clone(), keyset.clone());
-    self.log("SYS:KeySets", key, TxLogValue::KeySet(keyset));
+    self.log("SYS:KeySets", key.clone(), encode_stored_keyset(&keyset));
+    self.keysets.insert(key, keyset);
     Ok(())
   }
 
@@ -259,17 +264,17 @@ impl PactDb for MemoryDb {
   }
 
   fn write_module(&mut self, name: &ModuleName, data: Arc<StoredModule>) -> Result<(), DbError> {
-    let size = data.encode(self.locations).map_err(|_| DbError::WriteError)?.len() as u64;
+    let bytes = data.encode(self.locations);
     let key = module_key(name);
     let old = self.modules.get(&key).cloned();
     self.record(|| Undo::Module(key.clone(), old));
     let row = ModuleRow {
       name: name.clone(),
-      module: data.clone(),
-      size,
+      module: data,
+      size: bytes.len() as u64,
     };
     self.modules.insert(key.clone(), row);
-    self.log("SYS:Modules", key, TxLogValue::Module(data));
+    self.log("SYS:Modules", key, bytes);
     Ok(())
   }
 
@@ -283,8 +288,8 @@ impl PactDb for MemoryDb {
 
   fn write_module_source(&mut self, name: &ModuleName, hash: &ModuleHash, code: Text) -> Result<(), DbError> {
     let key = source_key(name, hash);
-    self.sources.insert(key.clone(), code.clone());
-    self.log("SYS:ModuleSources", key, TxLogValue::ModuleSource(code));
+    self.log("SYS:ModuleSources", key.clone(), encode_module_source(&code));
+    self.sources.insert(key, code);
     Ok(())
   }
 
@@ -296,8 +301,8 @@ impl PactDb for MemoryDb {
     let key = namespace.name.0.clone();
     let old = self.namespaces.get(&key).cloned();
     self.record(|| Undo::Namespace(key.clone(), old));
-    self.namespaces.insert(key.clone(), namespace.clone());
-    self.log("SYS:Namespaces", key, TxLogValue::Namespace(namespace));
+    self.log("SYS:Namespaces", key.clone(), encode_namespace(&namespace));
+    self.namespaces.insert(key, namespace);
     Ok(())
   }
 
@@ -309,8 +314,8 @@ impl PactDb for MemoryDb {
     let key = id.0.clone();
     let old = self.defpacts.get(&key).cloned();
     self.record(|| Undo::DefPact(key.clone(), old));
-    self.defpacts.insert(key.clone(), state.clone());
-    self.log("SYS:Pacts", key, TxLogValue::DefPact(state));
+    self.log("SYS:Pacts", key.clone(), encode_defpact(&state));
+    self.defpacts.insert(key, state);
     Ok(())
   }
 }
@@ -408,9 +413,10 @@ mod tests {
     let logs = db.commit_tx().unwrap();
     let domains: Vec<&str> = logs.iter().map(|l| &*l.domain).collect();
     assert_eq!(domains, ["SYS:usertables", "m_t"]);
-    assert_eq!(db.begin_tx(ExecutionMode::Local).unwrap(), Some(TxId(1)));
+    assert_eq!(db.begin_tx(ExecutionMode::Local).unwrap(), None);
     db.write_row(WriteType::Write, &table(), "j", row(&[])).unwrap();
     assert_eq!(db.commit_tx().unwrap().len(), 1);
+    assert_eq!(db.tx_id(), TxId(1));
     assert!(db.read_row(&table(), "j").unwrap().is_none());
     assert!(matches!(db.commit_tx(), Err(DbError::NotInTx("commit"))));
   }

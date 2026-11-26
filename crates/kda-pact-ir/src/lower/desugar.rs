@@ -5,7 +5,6 @@
 
 use crate::{RED_ZONE, STACK_SEGMENT};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
 
 use kda_pact_crypto::PactHash;
 use kda_pact_num::{Decimal, Integer};
@@ -208,24 +207,11 @@ pub(super) struct SInterface {
   pub span: Span,
 }
 
-/// The natives a bare name can refer to, by name: every builtin except the
-/// overloads only arity selection reaches.
-static NATIVES: LazyLock<Vec<(&'static str, Builtin)>> = LazyLock::new(|| {
-  let mut v: Vec<_> = Builtin::ALL
-    .iter()
-    .filter(|b| !b.is_overload())
-    .map(|&b| (b.name(), b))
-    .collect();
-  v.sort_unstable_by_key(|&(n, _)| n);
-  v
-});
-
 fn native(name: &str, flags: Flags) -> Option<Builtin> {
   if flags.disable_pact51 && matches!(name, "hash-poseidon" | "hash-keccak256") {
     return None;
   }
-  let i = NATIVES.binary_search_by_key(&name, |&(n, _)| n).ok()?;
-  Some(NATIVES[i].1)
+  Builtin::from_name(name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1086,22 +1072,11 @@ fn conditional_lambda(kind: FormKind, span: Span) -> Node {
 /// A core native applied to `args`, as the overload for their number; the
 /// native takes the application's span.
 fn apply_builtin(b: Builtin, args: Vec<Node>, span: Span) -> Node {
-  let n = args.len();
-  let (b, args) = match (b, n) {
-    (Builtin::Sub, 1) => (Builtin::Negate, args),
-    (Builtin::Enumerate, 3) => (Builtin::EnumerateStepN, args),
-    (Builtin::Select, 3) => (Builtin::SelectWithFields, args),
-    (Builtin::Sort, 2) => (Builtin::SortObject, args),
-    (Builtin::Round, 2) => (Builtin::RoundPrec, args),
-    (Builtin::Ceiling, 2) => (Builtin::CeilingPrec, args),
-    (Builtin::Floor, 2) => (Builtin::FloorPrec, args),
-    (Builtin::StrToInt, 2) => (Builtin::StrToIntBase, args),
-    (Builtin::ReadMsg, 0) => (Builtin::ReadMsgDefault, args),
-    (Builtin::DefineKeySet, 1) => (Builtin::DefineKeysetData, args),
-    (Builtin::Yield, 2) => (Builtin::YieldToChain, args),
-    (Builtin::Read, 3) => (Builtin::ReadWithFields, args),
-    (Builtin::PoseidonHashHackachain | Builtin::HashPoseidon, _) => (b, vec![node(Term::List(args), span.clone())]),
-    _ => (b, args),
+  let b = b.for_arity(args.len());
+  let args = if b.takes_arguments_as_list() {
+    vec![node(Term::List(args), span.clone())]
+  } else {
+    args
   };
   node(Term::App(Box::new(node(Term::Builtin(b), span.clone())), args), span)
 }

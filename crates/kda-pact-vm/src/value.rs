@@ -225,10 +225,13 @@ impl Code {
           ConstValue::Value(_) => unreachable!("an evaluated constant has no code"),
         },
         (DefView::Pact(p), BodySel::Step(i)) => match &p.steps[*i] {
-          Step::Step(b) | Step::WithRollback(b, _) => b,
+          Step::Plain(b) | Step::WithRollback(b, _) => b,
+          Step::LegacyEntity { body, .. } | Step::LegacyEntityWithRollback { body, .. } => body,
         },
         (DefView::Pact(p), BodySel::Rollback(i)) => match &p.steps[*i] {
-          Step::Step(b) | Step::WithRollback(_, b) => b,
+          Step::Plain(b) | Step::WithRollback(_, b) => b,
+          Step::LegacyEntity { body, .. } => body,
+          Step::LegacyEntityWithRollback { rollback, .. } => rollback,
         },
         _ => unreachable!("code is only made for the definition kinds above"),
       },

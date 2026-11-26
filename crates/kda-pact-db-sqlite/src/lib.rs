@@ -9,14 +9,16 @@
 //! `(txid UNSIGNED BIG INT, rowkey TEXT, rowdata BLOB)`; both are unique on
 //! `(txid, rowkey)`.
 
-pub mod codec;
-
 use std::path::Path;
 use std::sync::Arc;
 
 use kda_pact_crypto::encode_base64url;
+use kda_pact_db::codec::{
+  decode_defpact, decode_module_source, decode_namespace, encode_defpact, encode_module_source, encode_namespace,
+  encode_user_table,
+};
 use kda_pact_db::{
-  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, TxLogValue, WriteType,
+  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType,
   render_table_name,
 };
 use kda_pact_ir::Locations;
@@ -24,10 +26,6 @@ use kda_pact_value::cbor::decode::{decode_row, decode_stored_keyset};
 use kda_pact_value::cbor::{encode_row, encode_stored_keyset};
 use kda_pact_value::{DefPactId, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, Object, TableName, Text};
 use rusqlite::{Connection, OptionalExtension, params};
-
-use crate::codec::{
-  decode_defpact, decode_module_source, decode_namespace, encode_defpact, encode_module_source, encode_namespace,
-};
 
 const KEYSETS: &str = "SYS:KeySets";
 const MODULES: &str = "SYS:Modules";
@@ -158,7 +156,7 @@ impl SqliteDb {
 
   /// A new user row is inserted; anything else replaces the row of the
   /// same key and transaction id, if there is one.
-  fn put(&mut self, table: &str, replace: bool, key: Text, bytes: &[u8], value: TxLogValue) -> Result<(), DbError> {
+  fn put(&mut self, table: &str, replace: bool, key: Text, bytes: Vec<u8>) -> Result<(), DbError> {
     let verb = if replace { "INSERT OR REPLACE" } else { "INSERT" };
     let mut stmt = self
       .conn
@@ -167,12 +165,12 @@ impl SqliteDb {
       ))
       .map_err(|e| backend(&e))?;
     stmt
-      .execute(params![self.tx_id.0.cast_signed(), &*key, bytes])
+      .execute(params![self.tx_id.0.cast_signed(), &*key, &bytes])
       .map_err(|_| DbError::WriteError)?;
     self.logs.push(TxLog {
       domain: table.into(),
       key,
-      value,
+      value: bytes,
     });
     Ok(())
   }
@@ -246,7 +244,7 @@ impl PactDb for SqliteDb {
     self.logs.push(TxLog {
       domain: USER_TABLES.into(),
       key: table.name.clone(),
-      value: TxLogValue::UserTable(table.module.clone()),
+      value: encode_user_table(&table.module),
     });
     Ok(())
   }
@@ -275,13 +273,7 @@ impl PactDb for SqliteDb {
     };
     let replace = stored.is_some();
     let stored = stored.unwrap_or(row);
-    self.put(
-      &name,
-      replace,
-      key.into(),
-      &encode_row(&stored),
-      TxLogValue::Row(stored),
-    )
+    self.put(&name, replace, key.into(), encode_row(&stored))
   }
 
   fn keys(&mut self, table: &TableName) -> Result<Vec<Text>, DbError> {
@@ -293,14 +285,7 @@ impl PactDb for SqliteDb {
   }
 
   fn write_keyset(&mut self, name: &KeySetName, keyset: KeySet) -> Result<(), DbError> {
-    let bytes = encode_stored_keyset(&keyset);
-    self.put(
-      KEYSETS,
-      true,
-      name.to_string().into(),
-      &bytes,
-      TxLogValue::KeySet(keyset),
-    )
+    self.put(KEYSETS, true, name.to_string().into(), encode_stored_keyset(&keyset))
   }
 
   /// The size is that of the stored row, which prices the load.
@@ -315,8 +300,7 @@ impl PactDb for SqliteDb {
   }
 
   fn write_module(&mut self, name: &ModuleName, data: Arc<StoredModule>) -> Result<(), DbError> {
-    let bytes = data.encode(self.locations).map_err(|_| DbError::WriteError)?;
-    self.put(MODULES, true, name.to_string().into(), &bytes, TxLogValue::Module(data))
+    self.put(MODULES, true, name.to_string().into(), data.encode(self.locations))
   }
 
   /// A key that is not a module name fails as the reference's `fail`.
@@ -336,13 +320,11 @@ impl PactDb for SqliteDb {
   }
 
   fn write_module_source(&mut self, name: &ModuleName, hash: &ModuleHash, code: Text) -> Result<(), DbError> {
-    let bytes = encode_module_source(&code);
     self.put(
       MODULE_SOURCES,
       true,
       module_source_key(name, hash).into(),
-      &bytes,
-      TxLogValue::ModuleSource(code),
+      encode_module_source(&code),
     )
   }
 
@@ -351,14 +333,7 @@ impl PactDb for SqliteDb {
   }
 
   fn write_namespace(&mut self, namespace: Namespace) -> Result<(), DbError> {
-    let bytes = encode_namespace(&namespace);
-    self.put(
-      NAMESPACES,
-      true,
-      namespace.name.0.clone(),
-      &bytes,
-      TxLogValue::Namespace(namespace),
-    )
+    self.put(NAMESPACES, true, namespace.name.0.clone(), encode_namespace(&namespace))
   }
 
   fn read_defpact(&mut self, id: &DefPactId) -> Result<Option<DefPactState>, DbError> {
@@ -366,7 +341,6 @@ impl PactDb for SqliteDb {
   }
 
   fn write_defpact(&mut self, id: &DefPactId, state: DefPactState) -> Result<(), DbError> {
-    let bytes = encode_defpact(&state);
-    self.put(DEFPACTS, true, id.0.clone(), &bytes, TxLogValue::DefPact(state))
+    self.put(DEFPACTS, true, id.0.clone(), encode_defpact(&state))
   }
 }

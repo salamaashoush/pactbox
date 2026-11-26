@@ -694,7 +694,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
         .iter()
         .map(|s| {
           Ok(match s {
-            SStep::Step(b) => Step::Step(r.body(b)?),
+            SStep::Step(b) => Step::Plain(r.body(b)?),
             SStep::WithRollback(b, rb) => {
               let b = r.body(b)?;
               Step::WithRollback(b, r.body(rb)?)

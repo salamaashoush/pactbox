@@ -21,4 +21,5 @@ kda-pact-value.workspace = true
 stacker = "0.1"
 
 [dev-dependencies]
+kda-pact-db-sqlite.workspace = true
 serde_json = "1"

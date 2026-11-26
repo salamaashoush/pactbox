@@ -349,7 +349,11 @@ impl<'a> GasArgs<'a> {
       Self::Read(n) => format!("GRead {n}"),
       Self::Comparison(c) => format!("GComparison ({})", show_comparison(c)),
       Self::Search(Search::Substring(needle, hay)) => {
-        format!("GSearch (SubstringSearch {} {})", show_text(needle), show_text(hay))
+        format!(
+          "GSearch (SubstringSearch {} {})",
+          kda_pact_value::show::string(needle),
+          kda_pact_value::show::string(hay)
+        )
       },
       Self::Search(Search::Field(n)) => format!("GSearch (FieldSearch {n})"),
       Self::HyperlaneMessageId(n) => format!("GHyperlaneMessageId {n}"),
@@ -357,8 +361,8 @@ impl<'a> GasArgs<'a> {
       Self::ModuleOp(op) => format!("GModuleOp ({})", show_module_op(op)),
       Self::Transcendental(t) => format!("GTranscendental ({})", show_transcendental(&t)),
       Self::StrOp(op) => format!("GStrOp ({})", show_str_op(op)),
-      Self::ObjOp(ObjOp::Lookup(k, n)) => format!("GObjOp (ObjOpLookup {} {n})", show_text(k)),
-      Self::ObjOp(ObjOp::Remove(k, n)) => format!("GObjOp (ObjOpRemove {} {n})", show_text(k)),
+      Self::ObjOp(ObjOp::Lookup(k, n)) => format!("GObjOp (ObjOpLookup {} {n})", kda_pact_value::show::string(k)),
+      Self::ObjOp(ObjOp::Remove(k, n)) => format!("GObjOp (ObjOpRemove {} {n})", kda_pact_value::show::string(k)),
       Self::RequireCapability(n) => format!("GCapOp (CapOpRequire {n})"),
       Self::Hash(HashOp::Blake(n)) => format!("GHashOp (GHashBlake {n})"),
       Self::Hash(HashOp::Poseidon(n)) => format!("GHashOp (GHashPoseidon {n})"),
@@ -397,9 +401,9 @@ fn show_zk(z: ZkArg) -> String {
 
 fn show_comparison(c: Comparison<'_>) -> String {
   match c {
-    Comparison::Text(s) => format!("TextComparison {}", show_text(s)),
+    Comparison::Text(s) => format!("TextComparison {}", kda_pact_value::show::string(s)),
     Comparison::Int(a, b) => format!("IntComparison {} {}", ShowArg(a), ShowArg(b)),
-    Comparison::Decimal(a, b) => format!("DecimalComparison {} {}", show_decimal(a), show_decimal(b)),
+    Comparison::Decimal(a, b) => format!("DecimalComparison {a} {b}"),
     Comparison::List(n) => format!("ListComparison {n}"),
     Comparison::Object(n) => format!("ObjComparison {n}"),
     Comparison::Sort(size, n) => format!("SortComparisons {size} {n}"),
@@ -527,75 +531,11 @@ impl Signed for Integer {
   }
 }
 
-/// `Data.Decimal`'s `Show`, which ignores precedence: the sign, then the
-/// mantissa's digits with a point `places` from the right.
-fn show_decimal(d: &Decimal) -> String {
-  let mut o = String::new();
-  let digits = d.mantissa().abs().to_string();
-  if d.mantissa().signum() < 0 {
-    o.push('-');
-  }
-  let places = usize::from(d.places());
-  if places == 0 {
-    o.push_str(&digits);
-    return o;
-  }
-  let padded = format!("{}{digits}", "0".repeat((places + 1).saturating_sub(digits.len())));
-  let (int, frac) = padded.split_at(padded.len() - places);
-  o.push_str(int);
-  o.push('.');
-  o.push_str(frac);
-  o
-}
-
-/// `show` of a `Text`: GHC's string literal escapes.
-fn show_text(s: &str) -> String {
-  const ASCII: [&str; 32] = [
-    "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "a", "b", "t", "n", "v", "f", "r", "SO", "SI", "DLE", "DC1",
-    "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC", "FS", "GS", "RS", "US",
-  ];
-  let mut o = String::from('"');
-  let mut chars = s.chars().peekable();
-  while let Some(c) = chars.next() {
-    let next = chars.peek().copied();
-    match c {
-      '"' => o.push_str("\\\""),
-      '\\' => o.push_str("\\\\"),
-      '\u{7f}' => o.push_str("\\DEL"),
-      ' '..='~' => o.push(c),
-      c if u32::from(c) > 0x7f => {
-        o.push('\\');
-        o.push_str(&u32::from(c).to_string());
-        if next.is_some_and(|n| n.is_ascii_digit()) {
-          o.push_str("\\&");
-        }
-      },
-      c => {
-        o.push('\\');
-        o.push_str(u8::try_from(c).map_or("", |b| ASCII[usize::from(b)]));
-        if c == '\u{e}' && next == Some('H') {
-          o.push_str("\\&");
-        }
-      },
-    }
-  }
-  o.push('"');
-  o
-}
-
 /// The derived record `Show` of a `FullyQualifiedName`.
 fn show_fqn(f: &FullyQualifiedName) -> String {
-  let namespace = f
-    .module
-    .namespace
-    .as_ref()
-    .map_or_else(|| "Nothing".to_owned(), |ns| format!("Just {}", show_text(&ns.0)));
-  format!(
-    "FullyQualifiedName {{_fqModule = ModuleName {{_mnName = {}, _mnNamespace = {namespace}}}, _fqName = {}, _fqHash = ModuleHash {{_mhHash = \"{}\"}}}}",
-    show_text(&f.module.name),
-    show_text(&f.name),
-    f.hash
-  )
+  let mut out = String::new();
+  kda_pact_value::show::fully_qualified_name(&mut out, 0, f);
+  out
 }
 
 /// The reference's `CoreBuiltin` constructor names, in the order of

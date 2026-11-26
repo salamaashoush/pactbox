@@ -8,7 +8,7 @@ use kda_pact_value::{Field, Object, PactValue as P};
 
 use super::{Cx, boolean, string};
 use crate::env::Flag;
-use crate::error::{ErrorKind, EvalError, PactError, Result};
+use crate::error::{EvalError, Result};
 use crate::gas::{GasArgs, HashOp, ZkArg, ZkGroup};
 use crate::machine::Machine;
 use crate::value::Value::{self, Pact as V};
@@ -63,11 +63,10 @@ impl Machine {
     match e {
       CurveError::NotOnCurve => self.fail(cx.span, EvalError::PointNotOnCurve),
       // The reference's field arithmetic throws a Haskell exception here.
-      CurveError::DivisionByZero => Err(Box::new(PactError::new(
-        ErrorKind::Eval(EvalError::UnknownException("Division by zero: Extension".into())),
-        Vec::new(),
-        kda_pact_ir::Span::default(),
-      ))),
+      CurveError::DivisionByZero => self.fail(
+        cx.span,
+        EvalError::UnknownException("Division by zero: Extension".into()),
+      ),
     }
   }
 }

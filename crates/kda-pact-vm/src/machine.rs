@@ -203,12 +203,15 @@ impl Machine {
 
   // Errors.
 
+  /// An error at `span` under the current stack. An unknown exception is
+  /// a Haskell exception the reference only catches around the whole
+  /// transaction, so it reports no stack and no location.
   pub(crate) fn error(&self, span: &Span, e: EvalError) -> Box<PactError> {
-    Box::new(PactError::new(
-      ErrorKind::Eval(e),
-      self.state.stack.clone(),
-      span.clone(),
-    ))
+    let (stack, span) = match e {
+      EvalError::UnknownException(_) => (Vec::new(), Span::default()),
+      _ => (self.state.stack.clone(), span.clone()),
+    };
+    Box::new(PactError::new(ErrorKind::Eval(e), stack, span))
   }
 
   pub(crate) fn fail<T>(&self, span: &Span, e: EvalError) -> Result<T> {
@@ -367,6 +370,7 @@ impl Machine {
     match body.expr(id) {
       Expr::Var(name) => self.eval_var(name, env, span),
       Expr::Const(l) => Ok(Value::Pact(literal(l))),
+      Expr::Value(v) => Ok(Value::Pact(v.clone())),
       Expr::Lam { .. } | Expr::Nullary(_) => Ok(Value::Closure(Rc::new(Closure::Lambda(LambdaClosure {
         code: code.clone(),
         lam: id,
