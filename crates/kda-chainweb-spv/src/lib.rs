@@ -8,6 +8,8 @@
 //! header is in its history (a header oracle); the subject is then the
 //! output's bytes, the command result's JSON.
 
+mod build;
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -21,6 +23,8 @@ use kda_chainweb_header::BlockHash;
 use kda_chainweb_payload::merkle::{MerkleError, MerkleNode, MerkleProof};
 use kda_chainweb_payload::output_bytes;
 use kda_chainweb_version::ChainId;
+
+pub use build::{ProofSource, output_proof};
 
 const ALGORITHM: &str = "SHA512t_256";
 

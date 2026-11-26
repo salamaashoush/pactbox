@@ -1,0 +1,174 @@
+//! In-process peers for tests: each serves the headers and payloads it
+//! has and a cut, counting what it is asked.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use kda_chainweb_header::{BlockHash, BlockHeader};
+use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_sync::{CutHashes, Dial, HostAddress, Peer, PeerInfo, Requests, RestError};
+use kda_chainweb_version::ChainId;
+
+/// What a peer has: headers, payloads, and its cut.
+#[derive(Default)]
+pub(crate) struct Chainweb {
+  pub(crate) instance: String,
+  pub(crate) headers: BTreeMap<BlockHash, BlockHeader>,
+  pub(crate) payloads: BTreeMap<PayloadHash, PayloadWithOutputs>,
+  pub(crate) tip: BTreeMap<ChainId, BlockHash>,
+}
+
+impl Chainweb {
+  fn ancestor(&self, hash: BlockHash, height: u64) -> Option<&BlockHeader> {
+    let mut h = self.headers.get(&hash)?;
+    while h.height() > height {
+      h = self.headers.get(&h.parent())?;
+    }
+    Some(h)
+  }
+
+  fn ancestors(&self, hash: BlockHash) -> BTreeSet<BlockHash> {
+    let mut out = BTreeSet::new();
+    let mut next = self.headers.get(&hash);
+    while let Some(h) = next {
+      out.insert(h.hash());
+      next = self.headers.get(&h.parent());
+    }
+    out
+  }
+}
+
+#[derive(Default)]
+pub(crate) struct Counts {
+  pub(crate) cut: u64,
+  pub(crate) branch: u64,
+  pub(crate) payloads: u64,
+}
+
+pub(crate) struct FakePeer {
+  web: Arc<Mutex<Chainweb>>,
+  counts: Arc<Mutex<Counts>>,
+  requests: Requests,
+}
+
+impl Peer for FakePeer {
+  fn cut(&mut self, max_height: Option<u64>) -> Result<CutHashes, RestError> {
+    self.requests.sent += 1;
+    self.counts.lock().expect("a lock").cut += 1;
+    let web = self.web.lock().expect("a lock");
+    let chains = web.tip.len() as u64;
+    let level = max_height.map_or(u64::MAX, |m| m / chains);
+    let hashes: BTreeMap<ChainId, (u64, BlockHash)> = web
+      .tip
+      .iter()
+      .map(|(c, tip)| {
+        let h = web.ancestor(*tip, level).expect("the peer's own headers");
+        (*c, (h.height(), h.hash()))
+      })
+      .collect();
+    let headers: BTreeMap<ChainId, BlockHeader> = hashes
+      .iter()
+      .map(|(c, (_, hash))| (*c, web.headers[hash].clone()))
+      .collect();
+    let weight = headers.values().fold([0; 32], |w, h| {
+      kda_chainweb_header::difficulty::add_weight(&w, h.weight())
+    });
+    Ok(CutHashes {
+      height: headers.values().map(BlockHeader::height).sum(),
+      hashes,
+      weight,
+      instance: web.instance.clone(),
+    })
+  }
+
+  fn branch(
+    &mut self,
+    _chain: ChainId,
+    lower: &[BlockHash],
+    upper: BlockHash,
+    min: Option<u64>,
+    max: Option<u64>,
+  ) -> Result<Vec<BlockHeader>, RestError> {
+    self.requests.sent += 1;
+    self.counts.lock().expect("a lock").branch += 1;
+    let web = self.web.lock().expect("a lock");
+    let below: BTreeSet<BlockHash> = lower.iter().flat_map(|l| web.ancestors(*l)).collect();
+    let mut out = Vec::new();
+    let mut next = web.headers.get(&upper);
+    while let Some(h) = next.filter(|h| !below.contains(&h.hash())) {
+      if min.is_none_or(|m| h.height() >= m) && max.is_none_or(|m| h.height() <= m) {
+        out.push(h.clone());
+      }
+      next = web.headers.get(&h.parent());
+    }
+    out.reverse();
+    Ok(out)
+  }
+
+  fn payloads(
+    &mut self,
+    _chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+  ) -> Result<BTreeMap<PayloadHash, PayloadWithOutputs>, RestError> {
+    self.requests.sent += wanted.len() as u64;
+    self.counts.lock().expect("a lock").payloads += wanted.len() as u64;
+    let web = self.web.lock().expect("a lock");
+    Ok(
+      wanted
+        .iter()
+        .filter_map(|(_, p)| web.payloads.get(p).map(|x| (*p, x.clone())))
+        .collect(),
+    )
+  }
+
+  fn peers(&mut self) -> Result<Vec<PeerInfo>, RestError> {
+    self.requests.sent += 1;
+    Ok(Vec::new())
+  }
+
+  fn requests(&self) -> Requests {
+    self.requests
+  }
+}
+
+/// In-process peers by address.
+#[derive(Clone, Default)]
+pub(crate) struct FakeNet(BTreeMap<HostAddress, Shared>);
+
+/// A peer's data and the count of what it was asked, shared by every
+/// connection to it.
+type Shared = (Arc<Mutex<Chainweb>>, Arc<Mutex<Counts>>);
+
+impl FakeNet {
+  pub(crate) fn add(&mut self, name: &str, web: Chainweb) -> (PeerInfo, Arc<Mutex<Chainweb>>, Arc<Mutex<Counts>>) {
+    let info = PeerInfo {
+      id: None,
+      address: HostAddress {
+        hostname: name.to_owned(),
+        port: 443,
+      },
+    };
+    let web = Arc::new(Mutex::new(web));
+    let counts = Arc::new(Mutex::new(Counts::default()));
+    self
+      .0
+      .insert(info.address.clone(), (Arc::clone(&web), Arc::clone(&counts)));
+    (info, web, counts)
+  }
+}
+
+impl Dial for FakeNet {
+  type Peer = FakePeer;
+
+  fn dial(&self, peer: &PeerInfo) -> Result<FakePeer, RestError> {
+    let (web, counts) = self
+      .0
+      .get(&peer.address)
+      .ok_or_else(|| RestError::Http(format!("no peer at {}", peer.address)))?;
+    Ok(FakePeer {
+      web: Arc::clone(web),
+      counts: Arc::clone(counts),
+      requests: Requests::default(),
+    })
+  }
+}

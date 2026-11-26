@@ -1,6 +1,8 @@
 //! A transaction as the mempool holds it: the signed command with its
 //! payload decoded, and the times Chainweb derives from the payload.
 
+use std::fmt;
+
 use kda_chainweb_pact::MAX_TTL;
 use kda_pact_api::{Command, Payload};
 use kda_pact_crypto::PactHash;
@@ -17,7 +19,30 @@ pub struct Transaction {
   expiry: i64,
 }
 
+/// A command whose payload does not decode, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable(pub String);
+
+/// `/send`'s text for it.
+impl fmt::Display for Unreadable {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "reading JSON for transaction failed: {}", self.0)
+  }
+}
+
+impl std::error::Error for Unreadable {}
+
 impl Transaction {
+  /// A command sent to `/send`, its payload decoded.
+  ///
+  /// # Errors
+  ///
+  /// A payload that does not decode.
+  pub fn of_command(command: &Command) -> Result<Self, Unreadable> {
+    let payload = Payload::from_json(&command.cmd).map_err(|e| Unreadable(e.to_string()))?;
+    Ok(Self::new(command.clone(), payload))
+  }
+
   /// `command`, whose payload text decodes to `payload`.
   #[must_use]
   pub fn new(command: Command, payload: Payload) -> Self {

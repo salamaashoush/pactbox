@@ -64,6 +64,26 @@ impl ChainwebVersion {
       .map_or(&self.graph, |(g, _)| g)
   }
 
+  /// The height after the last change in the version's behaviour that a
+  /// height decides (a fork, an upgrade at a height, the latest graph),
+  /// Chainweb's `latestBehaviorAt`.
+  #[must_use]
+  pub fn latest_behavior_height(&self) -> u64 {
+    let upgrades = self.upgrades.iter().filter_map(|u| match u.at {
+      UpgradeAt::Height(h) => Some(h),
+      UpgradeAt::Fork(_) => None,
+    });
+    let graph = self.earlier_graphs.last().map(|(_, until)| *until);
+    self
+      .forks
+      .block_heights()
+      .chain(upgrades)
+      .chain(graph)
+      .max()
+      .unwrap_or(0)
+      + 1
+  }
+
   /// The height of `chain`'s genesis block: 0 for the chains of the
   /// first graph, and for a chain a later graph added, the height that
   /// graph took over at. `None` for a chain no graph has.

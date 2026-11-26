@@ -9,19 +9,15 @@
 
 #[cfg(test)]
 mod tests {
-  use std::convert::Infallible;
   use std::io::Read;
   use std::path::{Path, PathBuf};
 
   use kda_chainweb_header::BlockHeader;
   use kda_chainweb_pact::Executor;
-  use kda_chainweb_payload::PayloadWithOutputs;
   use kda_chainweb_store::{ImportError, ReplayError, Rows, Snapshot, Store, StoreError};
-  use kda_chainweb_sync::{BlockSource, SourcedBlock};
+  use kda_chainweb_sync::Recorded;
   use kda_chainweb_version::{ChainId, ChainwebVersion};
-  use kda_pact_crypto::decode_base64url;
   use kda_pact_db::TxId;
-  use kda_pact_value::json::Json;
 
   const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -32,53 +28,17 @@ mod tests {
   /// a transfer on chain 0 and before everything else.
   const AT: u64 = 8;
 
-  struct Recorded(Vec<SourcedBlock>);
-
-  impl BlockSource for Recorded {
-    type Error = Infallible;
-
-    fn blocks(&mut self, chain: ChainId, after: u64, limit: usize) -> Result<Vec<SourcedBlock>, Infallible> {
-      Ok(
-        self
-          .0
-          .iter()
-          .filter(|(h, _)| h.chain() == chain && h.height() > after)
-          .take(limit)
-          .cloned()
-          .collect(),
-      )
-    }
-  }
-
   fn recorded() -> Recorded {
     let text = std::fs::read_to_string(format!("{FIXTURES}/blocks.json")).expect("the recorded blocks");
-    let json = Json::parse(&text).expect("JSON");
-    assert_eq!(json.get("version").and_then(Json::as_str), Some("development"));
-    let Some(Json::Object(chains)) = json.get("chains") else {
-      panic!("no chains")
-    };
-    Recorded(
-      chains
-        .values()
-        .flat_map(|blocks| blocks.as_array().expect("blocks"))
-        .map(|b| {
-          let bytes =
-            decode_base64url(b.get("header").and_then(Json::as_str).expect("header").as_bytes()).expect("base64url");
-          let (header, carried) = BlockHeader::decode(&bytes).expect("a header");
-          assert_eq!(header.hash(), carried);
-          let payload = PayloadWithOutputs::from_json(b.get("payload").expect("payload")).expect("its own hashes");
-          (header, payload)
-        })
-        .collect(),
-    )
+    let recorded = Recorded::parse(&text).expect("a recording");
+    assert_eq!(recorded.version(), "development");
+    recorded
   }
 
   fn header(source: &Recorded, chain: u32, height: u64) -> BlockHeader {
     source
-      .0
-      .iter()
-      .find(|(h, _)| h.chain() == ChainId(chain) && h.height() == height)
-      .map(|(h, _)| h.clone())
+      .header(ChainId(chain), height)
+      .cloned()
       .expect("a recorded block")
   }
 

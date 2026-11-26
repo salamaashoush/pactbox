@@ -240,6 +240,20 @@ impl Forks {
       .unwrap_or(ForkHeight::Never)
   }
 
+  /// Every height at which a fork activates, on any chain.
+  pub fn block_heights(&self) -> impl Iterator<Item = u64> + '_ {
+    self.0.values().flat_map(|on| {
+      let heights: Vec<ForkHeight> = match on {
+        OnChains::All(h) => vec![*h],
+        OnChains::Each(m) => m.values().copied().collect(),
+      };
+      heights.into_iter().filter_map(|h| match h {
+        ForkHeight::Height(h) => Some(h),
+        ForkHeight::Genesis | ForkHeight::Number(_) | ForkHeight::Never => None,
+      })
+    })
+  }
+
   /// Whether `fork` is in force for the block at `height` on `chain`, the
   /// network being at `fork_number`: Chainweb's `atOrAfter` guard.
   #[must_use]

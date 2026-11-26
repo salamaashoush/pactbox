@@ -451,13 +451,16 @@ pub(crate) fn apply_local(
   env.mode = ExecutionMode::Local;
   env.gas_charged = charged;
   machine.set_tx_env(env);
+  // A local transaction takes no id, yet Chainweb's `/local` reports the
+  // id the next transaction on the state it read would take.
+  let next = machine.db_mut().tx_id();
   let mut tx = run(machine);
   let events = pact_events(&mut tx);
   match tx.result {
     Err(e) => failed(OnChainError::of(&e)),
     Ok(values) => CommandResult {
       req_key: req_key.into(),
-      tx_id: tx.tx_id.map(|t| t.0),
+      tx_id: Some(next.0),
       result: PactResult::Success(
         values
           .last()

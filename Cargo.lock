@@ -1258,15 +1258,25 @@ dependencies = [
 name = "kda-chainweb-node"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "clap",
  "kda-chainweb-data",
  "kda-chainweb-header",
+ "kda-chainweb-mempool",
+ "kda-chainweb-pact",
  "kda-chainweb-payload",
+ "kda-chainweb-rest",
+ "kda-chainweb-spv",
  "kda-chainweb-store",
  "kda-chainweb-sync",
  "kda-chainweb-version",
+ "kda-pact-api",
  "kda-pact-crypto",
+ "kda-pact-network",
+ "kda-pact-num",
  "kda-pact-value",
+ "ruzstd",
+ "tokio",
 ]
 
 [[package]]
@@ -1292,6 +1302,23 @@ version = "0.1.0"
 dependencies = [
  "kda-pact-crypto",
  "kda-pact-value",
+]
+
+[[package]]
+name = "kda-chainweb-rest"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "jiff",
+ "kda-chainweb-header",
+ "kda-chainweb-pact",
+ "kda-chainweb-payload",
+ "kda-chainweb-spv",
+ "kda-chainweb-version",
+ "kda-pact-api",
+ "kda-pact-crypto",
+ "kda-pact-value",
+ "tokio",
 ]
 
 [[package]]
@@ -1517,6 +1544,7 @@ dependencies = [
  "kda-chainweb-mempool",
  "kda-chainweb-pact",
  "kda-chainweb-payload",
+ "kda-chainweb-rest",
  "kda-chainweb-spv",
  "kda-chainweb-version",
  "kda-pact-api",
@@ -1565,7 +1593,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "jiff",
- "kda-chainweb-header",
+ "kda-chainweb-rest",
  "kda-pact-api",
  "kda-pact-crypto",
  "kda-pact-db",

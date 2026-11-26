@@ -8,17 +8,16 @@ use std::rc::Rc;
 use kda_chainweb_header::{BlockHash, BlockHeader, HeaderFields};
 use kda_chainweb_mempool::{Checked, Config, Mempool, Transaction};
 use kda_chainweb_pact::{
-  BlockEnv, ExecSettings, GasPurchaseFailure, Miner, PactState, Submitted, apply_coinbase, apply_command,
-  apply_genesis, apply_local_command, no_coinbase, pre_insert_check, public_data,
+  BlockEnv, ExecSettings, GasPurchaseFailure, LocalCommand, LocalResult, Miner, PactState, Submitted, apply_coinbase,
+  apply_command, apply_genesis, no_coinbase, pre_insert_check, with_block_metadata,
 };
 use kda_chainweb_payload::{BlockOutputs, BlockPayload, BlockTransactions, PayloadHash};
 use kda_chainweb_spv::{self as spv, HeaderOracle};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
-use kda_pact_api::{Command, CommandResult, ErrorInfo, OnChainError, PactResult};
+use kda_pact_api::{Command, CommandResult};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{DbError, DefPactExec, TxId};
 use kda_pact_num::Decimal;
-use kda_pact_value::json::Json;
 use kda_pact_value::{Object, Text};
 use kda_pact_vm::{ChainData, Machine, PactError, SpvSupport};
 
@@ -160,15 +159,7 @@ impl Chain {
   pub fn poll(&self, req_key: &PactHash) -> Option<CommandResult> {
     let &(height, index) = self.located.get(req_key)?;
     let block = self.block(height)?;
-    let mut result = block.results.get(index)?.clone();
-    let h = &block.header;
-    result.meta_data = Some(Json::Object(BTreeMap::from([
-      ("blockHeight".to_owned(), Json::Number(h.height().to_string())),
-      ("blockTime".to_owned(), Json::Number(h.creation_time().to_string())),
-      ("blockHash".to_owned(), Json::String(h.hash().to_string())),
-      ("prevBlockHash".to_owned(), Json::String(h.parent().to_string())),
-    ])));
-    Some(result)
+    Some(with_block_metadata(block.results.get(index)?.clone(), &block.header))
   }
 
   /// Where a sealed command is: its block height and index.
@@ -283,51 +274,18 @@ impl Chain {
     apply_command(self.state.machine(), &block, settings, miner, sub)
   }
 
-  /// `/local` without preflight: the payload alone, against the block
-  /// being built, keeping nothing; the result carries the public data it
-  /// ran with.
-  pub(crate) fn execute_local(&mut self, settings: &ExecSettings, sub: &Submitted<'_>) -> CommandResult {
-    self.state.set_spv(self.spv());
-    let block = block_env(&self.version, self.id, &self.blocks, self.reading);
-    apply_local_command(self.state.machine(), &block, settings, sub)
-  }
-
-  /// `/local` with preflight: the whole of `applyCmd`, buying and
-  /// redeeming gas, inside [`Chain::as_of`], which keeps nothing. A
-  /// failure to pay is the result's error.
-  pub(crate) fn execute_preflight(
+  /// `/local`: the command against the block being built, which
+  /// [`Chain::as_of`] places on the block it reads from and discards.
+  pub(crate) fn execute_local(
     &mut self,
+    local: LocalCommand<'_>,
     settings: &ExecSettings,
     miner: &Miner,
-    sub: &Submitted<'_>,
-  ) -> CommandResult {
-    let req_key = sub.req_key;
-    let gas_limit = sub.payload.meta.gas_limit;
-    let data = public_data(
-      &self.chain_data(&sub.payload.meta.sender, gas_limit, sub.payload.meta.gas_price.clone()),
-      &sub.payload,
-    );
-    // Chainweb runs the purchase, payload and redemption as transactions of
-    // a block it then discards, so the payload sees the purchase.
-    let mut result = match self.apply(settings, miner, sub) {
-      Ok(r) => r,
-      Err(e) => CommandResult {
-        req_key: req_key.into(),
-        tx_id: None,
-        result: PactResult::Failure(OnChainError {
-          error_type: "EvalError".to_owned(),
-          message: e.to_string().chars().take(256).collect(),
-          info: ErrorInfo { origin: None, line: 0 },
-        }),
-        gas: gas_limit,
-        logs: None,
-        continuation: None,
-        meta_data: None,
-        events: Vec::new(),
-      },
-    };
-    result.meta_data = Some(data);
-    result
+    block_gas_limit: u64,
+  ) -> LocalResult {
+    self.state.set_spv(self.spv());
+    let block = block_env(&self.version, self.id, &self.blocks, self.reading);
+    local.run(&mut self.state, &block, settings, miner, block_gas_limit)
   }
 
   /// Runs a genesis transaction and adds it to the genesis block.

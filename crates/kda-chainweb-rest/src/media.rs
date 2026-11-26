@@ -14,29 +14,29 @@ struct MediaType<'a> {
 
 /// One of the types an endpoint offers, with the header that names it.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Offer {
+pub struct Offer {
   main: &'static [u8],
   sub: &'static [u8],
   /// The one parameter the type names, if any.
   param: Option<(&'static [u8], &'static [u8])>,
-  pub(crate) header: &'static str,
+  pub header: &'static str,
 }
 
-pub(crate) const JSON_UTF8: Offer = Offer {
+pub const JSON_UTF8: Offer = Offer {
   main: b"application",
   sub: b"json",
   param: Some((b"charset", b"utf-8")),
   header: "application/json;charset=utf-8",
 };
 
-pub(crate) const JSON: Offer = Offer {
+pub const JSON: Offer = Offer {
   main: b"application",
   sub: b"json",
   param: None,
   header: "application/json",
 };
 
-pub(crate) const TEXT_UTF8: Offer = Offer {
+pub const TEXT_UTF8: Offer = Offer {
   main: b"text",
   sub: b"plain",
   param: Some((b"charset", b"utf-8")),
@@ -44,14 +44,14 @@ pub(crate) const TEXT_UTF8: Offer = Offer {
 };
 
 /// Chainweb's object encoding of block headers.
-pub(crate) const JSON_HEADER_OBJECT: Offer = Offer {
+pub const JSON_HEADER_OBJECT: Offer = Offer {
   main: b"application",
   sub: b"json",
   param: Some((b"blockheader-encoding", b"object")),
   header: "application/json;blockheader-encoding=object",
 };
 
-pub(crate) const OCTET_STREAM: Offer = Offer {
+pub const OCTET_STREAM: Offer = Offer {
   main: b"application",
   sub: b"octet-stream",
   param: None,
@@ -186,7 +186,8 @@ fn parse_accept(header: &[u8]) -> Option<Vec<(MediaType<'_>, u16)>> {
 
 /// The offer an `Accept` header selects, as servant chooses the response
 /// type; `None` is a 406. Without the header any offer is acceptable.
-pub(crate) fn negotiate(accept: Option<&[u8]>, offers: &[Offer]) -> Option<Offer> {
+#[must_use]
+pub fn negotiate(accept: Option<&[u8]>, offers: &[Offer]) -> Option<Offer> {
   let ranges = parse_accept(accept.unwrap_or(b"*/*"))?;
   let mut best: Option<(Offer, u16)> = None;
   for offer in offers {
@@ -217,7 +218,8 @@ pub(crate) fn negotiate(accept: Option<&[u8]>, offers: &[Offer]) -> Option<Offer
 
 /// Whether a request body of this `Content-Type` can be read as one of
 /// `offers`; without the header the body is `application/octet-stream`.
-pub(crate) fn readable(content_type: Option<&[u8]>, offers: &[Offer]) -> bool {
+#[must_use]
+pub fn readable(content_type: Option<&[u8]>, offers: &[Offer]) -> bool {
   parse_media(content_type.unwrap_or(b"application/octet-stream"))
     .is_some_and(|ct| offers.iter().any(|o| matches(&ct, &o.media())))
 }

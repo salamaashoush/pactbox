@@ -97,12 +97,12 @@ generated modules (`README.md` names the revision and the modules). Kept
 apart from the version so that only builds that need a real network carry
 1.9 MB of payloads.
 
-`kda-chainweb-spv` (exists; proof construction to come). Transaction
-output proofs: their JSON and base64 forms, `verify-spv "TXOUT"` and
-continuation proof verification against a `HeaderOracle`. Building a proof
-(today `Network::spv_proof`) moves here once headers live in a store it can
-walk through a trait: the proof is a function of the source block, the
-target header and the header path between them.
+`kda-chainweb-spv` (exists). Transaction output proofs: their JSON and
+base64 forms, `verify-spv "TXOUT"` and continuation proof verification
+against a `HeaderOracle`, and building one (`output_proof`) over a
+`ProofSource` (the blocks on each chain's branch), which the in-process
+network and the node both implement: the proof is a function of the
+source block, the target header and the header path between them.
 
 `kda-chainweb-pact` (exists). The Pact service. It runs commands as
 Chainweb's Pact 5 `applyCmd` does: gas bought and redeemed through `coin`,
@@ -141,9 +141,11 @@ undoes a block interrupted part way. `Store::init_genesis` starts a chain
 from its genesis payload, run and checked; `Store::replay` fills it from a
 `BlockSource`, with SPV against the chain's own branch and the version's
 proof window (`StoreOracle`). `Store::import_snapshot` starts a chain
-from a chainweb-node's Pact database at a block (below). To come:
-reorganisations (a rewind of the
-branch and the state to a fork point, then the other branch), and pruning.
+from a chainweb-node's Pact database at a block (below). Each block on a
+branch has its commands indexed by request key (`locate`, for `/poll`,
+`/spv` and duplicate checks), imported blocks included; `rewind` takes a
+branch back to a block whose state it holds, and the chain reopens there
+for a reorganisation. To come: pruning.
 
 `kda-chainweb-mempool` (exists). The pending transactions of each chain,
 as Chainweb's in-memory mempool keeps them: its own insert checks (gas
@@ -179,17 +181,42 @@ service created on the current cut), solved work (`/mining/solved`:
 validate, insert, extend the cut), and update streams; plus the
 development network's in-process miner that the simulator uses today.
 
-`kda-chainweb-rest` (to come). The service and P2P APIs over a backend
-trait: Pact endpoints (`send`, `poll`, `listen`, `local`, `spv`), headers,
-blocks, payloads, cut, mempool and peer routes, with Chainweb's bodies,
-status codes and error texts. `kda-pact-server`'s `node` module and
-`kda-pact-network`'s `rest` move here; the backend is either a node or the
-in-process network, so `pact server --chains` and the node serve the same
-code.
+`kda-chainweb-rest` (exists). Chainweb's service API over a backend
+trait (`Backend`): the Pact endpoints (`send`, `poll`, `listen`, `local`
+with `preflight`, `signatureVerification` and `rewindDepth`, `spv`), the
+cut, headers (`/header`, `/header/<hash>`, `/header/branch`), payload
+outputs (one and batched), `/info`, `/health-check`, and `/make-blocks`
+for a backend that mines, with Chainweb's bodies, status codes and error
+texts. The backend is not `Send`: it is installed on the thread that
+serves the routes, on a single-threaded runtime, and the routes reach it
+synchronously, never across an `.await`. It answers for its chains'
+headers (by hash, on its branch by height, and in (height, hash) order
+for paging, which the crate does itself, with branch queries walking
+parents), payloads, Pact service and mempool. The servant semantics the
+single-chain `pact -s` server shares (content negotiation, the CORS
+policy, the access log, response helpers) live here too. Two backends:
+`kda-pact-network` (feature `rest`) and the node. To come: the P2P API
+and mempool routes, `/payload/<hash>` without outputs, block routes,
+header update streams, `/spv2`.
 
-`kda-chainweb-node` (to come). The binary: configuration, the database
-directory, wiring store, Pact service, mempool, sync, miner and REST, and
-the `replay` command (below).
+`kda-chainweb-node` (exists). Following the cut from peers (`Follower`),
+the validating `Node` (each chain's Pact state brought to the followed
+cut block by block with every outputs hash checked, rewound to the fork
+point and re-run when the cut moves to another branch, each chain's
+mempool fed from `/send` against the executed head and given back what a
+reorganisation orphans), its service API (`Served`, a `kda-chainweb-rest`
+backend) on the node's own thread (`Running`), and the binary:
+`kda-chainweb-node run --network <name> --data <dir> [--snapshot <dir>
+--at <height>]` (plus `--peer host:port`, `--http-peers` to reach peers'
+service APIs over plain HTTP, `--port`, `--interface`, `--history`,
+`--max-height`) and `follow`. A chain starts from a chainweb-node Pact
+database at the cut's block (`pact-v1-chain-<id>.sqlite` in the snapshot
+directory), from its genesis block where Pact 5 runs it, or from what the
+store already holds; the follower then runs on its own store connection
+and hands each joined cut to the node's thread. To come: mining, the
+peer database's persistence, mempool sync with peers, pruning, and a block
+refused by Pact taking its cut back out of the followed one (today the
+chain stays at the block before it).
 
 ### Replay
 
@@ -372,6 +399,20 @@ every Pact change is behind a flag the fork table sets.
   cross-chain transfer and its continuation, proved against a header
   imported below the block. Through `RestSource` against the running node
   as well.
+- The node: over chainweb-node 3.2.1's development network
+  (`fixtures/development-snapshot`), chains 0 and 1 imported at height 8
+  and the other eighteen started from genesis follow in-process peers
+  serving the node's recorded blocks to its cut (heights 19 to 21), every
+  block run with the node's outputs hash, and the service API answers
+  the recorded `/local` (plain, preflight, `rewindDepth`) and `/poll`
+  requests with chainweb-node's bodies byte for byte. A reorganisation
+  rewinds both chains to where the branches part, runs the heavier one,
+  moves `/poll` with it and returns the orphaned command to the mempool,
+  and back again. Against the running chainweb-node itself (its service
+  API as the peer): all twenty chains imported from its databases at
+  height 8, 242 blocks run to its cut with every outputs hash its own,
+  the same cut, and the same `/local`, `/poll`, `/send` (a mined and a
+  fresh command), header, branch and payload answers.
 - Recent mainnet: 80 blocks, four per chain at heights near 7,439,000
   (`kda-chainweb-data/fixtures`), decode, hash and chain; today's rules
   hold at their heights; every coinbase output is byte for byte the one
@@ -427,9 +468,10 @@ only difference adoption keeps is that tables the node created have its
 `UNIQUE (rowkey, txid)` index where ours declare `(rowkey, txid)`, which
 serve the same reads. Chainweb's defpact rows are keyed `PactId "<id>"`
 (Pact 4's key, which Pact 5 kept and logs), which `PactState` uses for
-every chain, so outputs match whichever wrote the row. What it does not
-carry yet: `TransactionIndex`, the request keys of past blocks, which the
-store has no table for (duplicate checks against recent blocks, `/poll`).
+every chain, so outputs match whichever wrote the row. The node's own
+`TransactionIndex` is not read: the store indexes the request keys of
+the blocks it imports and runs, so `/poll` and duplicate checks reach as
+far back as the imported history.
 
 An operator starting mainnet needs a chainweb-node database whose Pact
 state is at or after the block to start from: their own node's (stop it,

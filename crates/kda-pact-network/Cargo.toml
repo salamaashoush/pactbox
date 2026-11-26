@@ -15,12 +15,15 @@ workspace = true
 default = ["sqlite"]
 # Chains kept in SQLite files (`Backend::Sqlite`); without it, in memory only.
 sqlite = ["dep:kda-pact-db-sqlite"]
+# The network as a backend of Chainweb's service API (`kda-chainweb-rest`).
+rest = ["dep:kda-chainweb-rest"]
 
 [dependencies]
 kda-chainweb-header.workspace = true
 kda-chainweb-mempool.workspace = true
 kda-chainweb-payload.workspace = true
 kda-chainweb-pact.workspace = true
+kda-chainweb-rest = { workspace = true, optional = true }
 kda-chainweb-spv.workspace = true
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true

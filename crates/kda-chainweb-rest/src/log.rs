@@ -9,21 +9,21 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 #[derive(Debug)]
-pub(crate) enum AccessLog {
+pub enum AccessLog {
   Stdout,
   File(Mutex<LineWriter<File>>),
 }
 
 /// What a line records about one request.
-pub(crate) struct Entry<'a> {
-  pub(crate) peer: Option<IpAddr>,
-  pub(crate) method: &'a str,
-  pub(crate) target: &'a str,
-  pub(crate) version: &'a str,
-  pub(crate) status: u16,
-  pub(crate) size: Option<u64>,
-  pub(crate) referer: &'a [u8],
-  pub(crate) user_agent: &'a [u8],
+pub struct Entry<'a> {
+  pub peer: Option<IpAddr>,
+  pub method: &'a str,
+  pub target: &'a str,
+  pub version: &'a str,
+  pub status: u16,
+  pub size: Option<u64>,
+  pub referer: &'a [u8],
+  pub user_agent: &'a [u8],
 }
 
 impl AccessLog {
@@ -32,7 +32,7 @@ impl AccessLog {
   /// # Errors
   ///
   /// The file failing to open.
-  pub(crate) fn file(dir: &Path) -> io::Result<Self> {
+  pub fn file(dir: &Path) -> io::Result<Self> {
     let f = OpenOptions::new()
       .create(true)
       .append(true)
@@ -40,7 +40,7 @@ impl AccessLog {
     Ok(Self::File(Mutex::new(LineWriter::new(f))))
   }
 
-  pub(crate) fn write(&self, e: &Entry<'_>) {
+  pub fn write(&self, e: &Entry<'_>) {
     let time = jiff::Zoned::now().strftime("%d/%b/%Y:%H:%M:%S %z");
     let line = format!(
       "{} - - [{time}] \"{} {} {}\" {} {} \"{}\" \"{}\"\n",

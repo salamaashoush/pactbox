@@ -107,6 +107,30 @@ impl Dial for Https {
   }
 }
 
+/// Peers' service APIs over plain HTTP, as a node one runs oneself serves
+/// its own, for a peer whose P2P port is not reachable. A service API
+/// serves the cut, headers and payloads as the P2P API does.
+pub struct Http {
+  version: String,
+}
+
+impl Http {
+  #[must_use]
+  pub fn new(version: &str) -> Self {
+    Self {
+      version: version.to_owned(),
+    }
+  }
+}
+
+impl Dial for Http {
+  type Peer = NodeApi;
+
+  fn dial(&self, peer: &PeerInfo) -> Result<NodeApi, RestError> {
+    Ok(NodeApi::new(&format!("http://{}", peer.address), &self.version))
+  }
+}
+
 impl Peer for NodeApi {
   fn cut(&mut self, max_height: Option<u64>) -> Result<CutHashes, RestError> {
     NodeApi::cut(self, max_height)

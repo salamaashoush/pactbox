@@ -14,13 +14,15 @@ mod cut;
 mod p2p;
 mod pacer;
 mod peer;
+mod recorded;
 mod rest;
 mod stream;
 pub mod tls;
 
 pub use cut::CutHashes;
-pub use p2p::{CHAINWEB_P2P_RATE, Dial, Https, Peer};
+pub use p2p::{CHAINWEB_P2P_RATE, Dial, Http, Https, Peer};
 pub use pacer::{Observed, Pacer};
 pub use peer::{HostAddress, MAX_PEERS, NEW_PEERS_PER_PAGE, PeerDb, PeerEntry, PeerId, PeerInfo, parse_peer_page};
+pub use recorded::Recorded;
 pub use rest::{NodeApi, PAGE_LIMIT, Requests, RestError, RestSource, parse_header_page, parse_payload_batch};
 pub use stream::{BlockSource, BlockStream, SourcedBlock, StreamError};

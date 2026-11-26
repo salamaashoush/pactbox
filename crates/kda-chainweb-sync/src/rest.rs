@@ -318,8 +318,15 @@ impl RestSource {
   /// A source reading `version`'s chains from the node at `url`.
   #[must_use]
   pub fn new(url: &str, version: &str) -> Self {
+    Self::over(NodeApi::new(url, version))
+  }
+
+  /// A source reading from a node's API already set up, such as a peer
+  /// dialled over its P2P API.
+  #[must_use]
+  pub fn over(api: NodeApi) -> Self {
     Self {
-      api: NodeApi::new(url, version),
+      api,
       heads: BTreeMap::new(),
     }
   }

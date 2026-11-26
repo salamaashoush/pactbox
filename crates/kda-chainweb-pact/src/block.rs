@@ -10,6 +10,7 @@
 //! What the block writes stays written; a caller that only checks wraps
 //! the call in a scope it discards.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, genesis_parent_hash};
@@ -19,6 +20,7 @@ use kda_pact_api::{Command, CommandResult, PactResult};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{DbError, LegacyNatives};
 use kda_pact_value::PactValue;
+use kda_pact_value::json::Json;
 use kda_pact_vm::{ChainData, PactError};
 
 use crate::apply::GasPurchaseFailure;
@@ -283,6 +285,19 @@ pub fn set_legacy_natives(
     LegacyNatives::WithoutKeccakAndPoseidon
   };
   state.db().set_legacy_natives(natives).map_err(BlockError::Storage)
+}
+
+/// A command's result as `/poll` answers it: with the block that holds it,
+/// its height, time, hash and parent.
+#[must_use]
+pub fn with_block_metadata(mut result: CommandResult, header: &BlockHeader) -> CommandResult {
+  result.meta_data = Some(Json::Object(BTreeMap::from([
+    ("blockHeight".to_owned(), Json::Number(header.height().to_string())),
+    ("blockTime".to_owned(), Json::Number(header.creation_time().to_string())),
+    ("blockHash".to_owned(), Json::String(header.hash().to_string())),
+    ("prevBlockHash".to_owned(), Json::String(header.parent().to_string())),
+  ])));
+  result
 }
 
 /// The coinbase output of a block that pays none: a genesis block, and

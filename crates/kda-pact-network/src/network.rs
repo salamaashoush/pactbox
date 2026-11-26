@@ -3,20 +3,21 @@
 //! as a Chainweb cut does.
 
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::fmt;
 #[cfg(feature = "sqlite")]
 use std::path::PathBuf;
 
-use kda_chainweb_header::{BlockHash, PARENT_POSITION, PAYLOAD_POSITION, genesis_fields};
-use kda_chainweb_mempool::{Config, InsertError, Limits, Transaction};
+use kda_chainweb_header::{BlockHash, BlockHeader, genesis_fields};
+use kda_chainweb_mempool::{Config, InsertError, Limits, Rejected, Transaction, Unreadable, badlisted_result};
 use kda_chainweb_pact::{
-  ExecSettings, GasPurchaseFailure, Miner, PactState, Submitted, block_reward, preflight, signatures,
+  ExecSettings, GasPurchaseFailure, Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult, Miner, PactState,
+  Submitted, block_reward,
 };
-use kda_chainweb_payload::merkle::{MerkleProof, MerkleTree};
-use kda_chainweb_payload::{OUTPUTS_POSITION, PayloadHash};
-use kda_chainweb_spv::{OutputProof, ProofError};
+use kda_chainweb_payload::{BlockOutputs, BlockPayload, PayloadHash};
+use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_api::{Command, CommandResult, ErrorInfo, OnChainError, PactResult, PactRpc, Payload};
+use kda_pact_api::{Command, CommandResult, PactRpc, Payload};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{MemoryDb, PactDb, WriteSemantics};
 #[cfg(feature = "sqlite")]
@@ -26,7 +27,7 @@ use kda_pact_syntax::{Entry, parse};
 
 use kda_pact_vm::{ChainData, PactError};
 
-use crate::chain::{Block, Chain};
+use crate::chain::Chain;
 use crate::genesis;
 use crate::tx::Tx;
 
@@ -112,13 +113,12 @@ pub enum NetworkError {
   Coinbase(ChainId, Box<PactError>),
   /// A command that could not pay for its gas.
   GasPurchase(GasPurchaseFailure),
-  /// Commands Chainweb's mempool refuses: each one's index, request key
-  /// and reason.
-  Rejected(Vec<(usize, PactHash, InsertError)>),
+  /// Commands Chainweb's mempool refuses.
+  Rejected(Rejected),
   /// A command whose payload is not JSON Chainweb can read.
-  Unreadable(String),
+  Unreadable(Unreadable),
   /// A command `/local` cannot validate, and why.
-  Invalid(String),
+  Invalid(Invalid),
 }
 
 impl fmt::Display for NetworkError {
@@ -130,48 +130,14 @@ impl fmt::Display for NetworkError {
       Self::Genesis(c, i, e) => write!(f, "chain {c}: genesis transaction {i} failed: {e}"),
       Self::Coinbase(c, e) => write!(f, "chain {c}: the coinbase failed: {e}"),
       Self::GasPurchase(e) => write!(f, "{e}"),
-      // `sendHandler`'s text; a transaction hash shows as its JSON.
-      Self::Rejected(errors) => {
-        f.write_str("One or more transactions were invalid: ")?;
-        for (n, (i, key, e)) in errors.iter().enumerate() {
-          if n > 0 {
-            f.write_str(", ")?;
-          }
-          write!(f, "Transaction \"{key}\" at index {i} failed with: {e}")?;
-        }
-        Ok(())
-      },
-      Self::Unreadable(e) => write!(f, "reading JSON for transaction failed: {e}"),
-      Self::Invalid(e) => write!(f, "Validation failed: {e}"),
+      Self::Rejected(r) => write!(f, "{r}"),
+      Self::Unreadable(e) => write!(f, "{e}"),
+      Self::Invalid(e) => write!(f, "{e}"),
     }
   }
 }
 
 impl std::error::Error for NetworkError {}
-
-/// How `/local` runs a command.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LocalOptions {
-  /// Run the whole of `applyCmd`, gas purchase included, after Chainweb's
-  /// metadata checks.
-  pub preflight: bool,
-  /// Skip signature checks.
-  pub skip_signatures: bool,
-  /// Run against the block this many below the head, as its child would
-  /// see the chain; past the genesis block, against the genesis block.
-  pub rewind_depth: u64,
-}
-
-/// What `/local` answers.
-#[derive(Clone, Debug)]
-pub enum LocalResult {
-  /// The result without preflight.
-  Legacy(CommandResult),
-  /// The result of a preflight, with its warnings (Pact 5 has none).
-  Preflight(CommandResult),
-  /// Why the command fails the metadata checks.
-  MetadataFailure(Vec<String>),
-}
 
 pub struct Network {
   version: ChainwebVersion,
@@ -397,7 +363,7 @@ impl Network {
       .pending()
       .find(|r| r.req_key == key)
       .cloned()
-      .ok_or(NetworkError::Rejected(vec![(0, key, InsertError::Badlisted)]))
+      .ok_or(NetworkError::Rejected(Rejected(vec![(0, key, InsertError::Badlisted)])))
   }
 
   /// Chainweb's `/send`: every command must pass the mempool's checks
@@ -416,18 +382,13 @@ impl Network {
     self.chain_or_err(cid)?;
     let txs = commands
       .iter()
-      .map(|c| Payload::from_json(&c.cmd).map(|p| Transaction::new(c.clone(), p)))
+      .map(Transaction::of_command)
       .collect::<Result<Vec<_>, _>>()
-      .map_err(|e| NetworkError::Unreadable(e.to_string()))?;
+      .map_err(NetworkError::Unreadable)?;
     let now = self.now();
     let settings = self.settings.clone();
     let miner = self.miner.clone();
-    let rejected: Vec<(usize, PactHash, InsertError)> = self.chains[cid.index()]
-      .insert_check(&txs, now, &settings, &miner)
-      .into_iter()
-      .filter_map(|c| c.result.err().map(|e| (c.index, c.hash, e)))
-      .collect();
-    if !rejected.is_empty() {
+    if let Some(rejected) = Rejected::of(self.chains[cid.index()].insert_check(&txs, now, &settings, &miner)) {
       return Err(NetworkError::Rejected(rejected));
     }
     let mut keys = Vec::with_capacity(txs.len());
@@ -458,72 +419,26 @@ impl Network {
 
   /// Chainweb's `/local`: a command against a new block on the head, or
   /// on the block `rewind_depth` below it, keeping nothing; the block being
-  /// built is not part of it. Its payload must decode and, unless
-  /// signatures are skipped, its hash and signatures hold; with preflight
-  /// it must also pass the metadata checks a block makes.
+  /// built is not part of it (`kda_chainweb_pact`'s [`LocalCommand`]).
   ///
   /// # Errors
   ///
-  /// An unknown chain.
+  /// An unknown chain, or a command that cannot be validated.
   pub fn local(&mut self, cid: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, NetworkError> {
     self.chain_or_err(cid)?;
-    let computed = PactHash::of(command.cmd.as_bytes());
-    if options.skip_signatures && computed != command.hash {
-      return Err(NetworkError::Invalid(format!(
-        "Hash Mismatch, received {} but our hashing resulted in {computed}",
-        command.hash
-      )));
-    }
-    let payload = Payload::from_json(&command.cmd).map_err(|e| NetworkError::Invalid(e.to_string()))?;
-    let parsed = match &payload.rpc {
-      PactRpc::Exec(e) => Some(parse(&e.code, Entry::Program)),
-      PactRpc::Continuation(_) => None,
+    let local = match LocalCommand::check(command, options) {
+      Ok(local) => local,
+      Err(LocalRefusal::Invalid(e)) => return Err(NetworkError::Invalid(e)),
+      Err(LocalRefusal::Metadata(failures)) => return Ok(LocalResult::MetadataFailure(failures)),
     };
-    let unparsable = parsed.as_ref().is_some_and(|p| p.consensus_error().is_some());
-    if !options.skip_signatures && !unparsable {
-      if computed != command.hash {
-        return Ok(LocalResult::MetadataFailure(vec![
-          "The hash of the payload was invalid.".to_owned(),
-        ]));
-      }
-      if let Err(e) = signatures(command, &payload) {
-        return Ok(LocalResult::MetadataFailure(vec![e]));
-      }
-    }
     let settings = self.settings.clone();
     let miner = self.miner.clone();
-    let network = self.version.name.clone();
-    let limits = self.limits.clone();
+    let block_gas_limit = self.limits.block_gas_limit;
     let chain = &mut self.chains[cid.index()];
     // Chainweb's `readFromNthParent`, which never goes past genesis.
     let height = chain.height().saturating_sub(options.rewind_depth);
-    let sub = Submitted {
-      code: parsed.as_ref(),
-      ..Submitted::new(command, payload)
-    };
-    // Code that does not parse fails as without preflight.
-    if !options.preflight || unparsable {
-      return chain
-        .as_of(height, |c| LocalResult::Legacy(c.execute_local(&settings, &sub)))
-        .map_err(|e| NetworkError::Database(cid, format!("{e:?}")));
-    }
-    let parent_time = chain.block(height).map_or(0, |b| b.header.creation_time());
-    let failures = preflight(
-      command,
-      &sub.payload,
-      limits.block_gas_limit,
-      &cid.to_string(),
-      &network,
-      parent_time,
-      !options.skip_signatures,
-    );
-    if !failures.is_empty() {
-      return Ok(LocalResult::MetadataFailure(failures));
-    }
     chain
-      .as_of(height, |c| {
-        LocalResult::Preflight(c.execute_preflight(&settings, &miner, &sub))
-      })
+      .as_of(height, |c| c.execute_local(local, &settings, &miner, block_gas_limit))
       .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))
   }
 
@@ -600,20 +515,7 @@ impl Network {
         .then(|| chain.poll(req_key))
         .flatten();
     }
-    chain.is_badlisted(req_key).then(|| CommandResult {
-      req_key: (*req_key).into(),
-      tx_id: None,
-      result: PactResult::Failure(OnChainError {
-        error_type: "TxFailure".to_owned(),
-        message: "Transaction is badlisted because it previously failed to validate.".to_owned(),
-        info: ErrorInfo { origin: None, line: 0 },
-      }),
-      gas: 0,
-      logs: None,
-      continuation: None,
-      meta_data: None,
-      events: Vec::new(),
-    })
+    chain.is_badlisted(req_key).then(|| badlisted_result(*req_key))
   }
 
   /// `/spv`: the proof that the command `req_key` on `source` produced its
@@ -626,50 +528,10 @@ impl Network {
   /// An unknown chain, a command not in a sealed block of `source`, or a
   /// target that has not reached the header the proof needs.
   pub fn spv_proof(&self, source: ChainId, req_key: &PactHash, target: ChainId) -> Result<OutputProof, ProofError> {
-    let src = self.chain(source).ok_or(ProofError::UnknownChain(source))?;
-    let trg = self.chain(target).ok_or(ProofError::UnknownChain(target))?;
-    let (height, index) = src.locate(req_key).ok_or(ProofError::TransactionNotFound(*req_key))?;
-    let path = self
-      .version
-      .graph
-      .shortest_path(target, source)
-      .ok_or(ProofError::TargetNotReachable)?;
-    let target_height = height + path.len() as u64;
-    let mut current = trg.block(target_height).ok_or(ProofError::TargetNotReachable)?;
-    let mut crossings: Vec<(usize, &Block)> = Vec::with_capacity(path.len());
-    for &next in &path {
-      let header = &current.header;
-      let position = header.adjacent_position(next).ok_or(ProofError::TargetNotReachable)?;
-      let parent = header.adjacent_parent(next).ok_or(ProofError::TargetNotReachable)?;
-      crossings.push((position, current));
-      current = self.chains[next.index()]
-        .block_by_hash(&parent)
-        .ok_or(ProofError::TargetNotReachable)?;
+    match output_proof(self, &self.version.graph, source, req_key, target) {
+      Ok(proof) => proof,
+      Err(never) => match never {},
     }
-    crossings.reverse();
-    let block = src.block(height).ok_or(ProofError::TransactionNotFound(*req_key))?;
-    let mut chain = Vec::new();
-    while current.header.height() > height {
-      chain.push(current);
-      current = src
-        .block_by_hash(&current.header.parent())
-        .ok_or(ProofError::TargetNotReachable)?;
-    }
-    chain.reverse();
-    let (subject, position) = block
-      .outputs
-      .output(index)
-      .ok_or(ProofError::TransactionNotFound(*req_key))?;
-    let mut trees: Vec<(usize, MerkleTree)> = vec![
-      (position, block.outputs.tree()),
-      (OUTPUTS_POSITION, block.payload.tree()),
-      (PAYLOAD_POSITION, block.header.tree()),
-    ];
-    trees.extend(chain.iter().map(|b| (PARENT_POSITION, b.header.tree())));
-    trees.extend(crossings.iter().map(|(p, b)| (*p, b.header.tree())));
-    let refs: Vec<(usize, &MerkleTree)> = trees.iter().map(|(p, t)| (*p, t)).collect();
-    let proof = MerkleProof::compose(subject, &refs)?;
-    Ok(OutputProof { chain: target, proof })
   }
 
   /// [`Network::spv_proof`], first sealing as many rounds as `target`
@@ -698,6 +560,45 @@ impl Network {
       self.mine();
     }
     self.spv_proof(source, req_key, target)
+  }
+}
+
+/// The chains' sealed blocks, which proofs are built from.
+impl ProofSource for Network {
+  type Error = Infallible;
+
+  fn locate(&self, chain: ChainId, key: &PactHash) -> Result<Option<(BlockHeader, usize)>, Infallible> {
+    Ok(self.chain(chain).and_then(|c| {
+      let (height, index) = c.locate(key)?;
+      Some((c.block(height)?.header.clone(), index))
+    }))
+  }
+
+  fn on_branch(&self, chain: ChainId, height: u64) -> Result<Option<BlockHeader>, Infallible> {
+    Ok(
+      self
+        .chain(chain)
+        .and_then(|c| c.block(height))
+        .map(|b| b.header.clone()),
+    )
+  }
+
+  fn header(&self, chain: ChainId, hash: &BlockHash) -> Result<Option<BlockHeader>, Infallible> {
+    Ok(
+      self
+        .chain(chain)
+        .and_then(|c| c.block_by_hash(hash))
+        .map(|b| b.header.clone()),
+    )
+  }
+
+  fn outputs(&self, header: &BlockHeader) -> Result<Option<(BlockPayload, BlockOutputs)>, Infallible> {
+    Ok(
+      self
+        .chain(header.chain())
+        .and_then(|c| c.block_by_hash(&header.hash()))
+        .map(|b| (b.payload, b.outputs.clone())),
+    )
   }
 }
 

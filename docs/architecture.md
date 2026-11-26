@@ -64,6 +64,8 @@ kda-chainweb-pact     the Pact service: commands, coinbase, block validation
 kda-chainweb-sync     block sources for replay and catch-up
 kda-chainweb-store    header, payload and branch stores, per-chain Pact state, replay
 kda-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
+kda-chainweb-rest     Chainweb's service API over a backend: a node or the simulator
+kda-chainweb-node     the node: following peers, running blocks, reorgs, the binary
 kda-pact-bench        benchmarks against the reference
 kda-pact-conformance  differential tests against the reference binary
 kda-pact-wasm         the toolchain for a browser, through wasm-bindgen
@@ -215,8 +217,9 @@ database is the selected chain's, with each transaction a command in that
 chain's next block and cross-chain defpacts redeemed with the network's
 SPV proofs (`kda-pact-repl`, `chains`). Single-chain sessions are
 unchanged. `pact server --chains` serves such a network as a Chainweb
-node (`kda-pact-server`, `node`), running commands as Chainweb's
-`applyCmd` does (`kda-chainweb-pact`). `docs/multi-chain.md` describes
+node through the service API the node serves too (`kda-chainweb-rest`,
+the network its backend), running commands as Chainweb's `applyCmd` does
+(`kda-chainweb-pact`). `docs/multi-chain.md` describes
 the natives, flags and routes; `docs/plans/chainweb.md` the Chainweb
 crates the network is built on and the node they lead to.
 
@@ -389,6 +392,10 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
 - `/send` checks a batch keyed by transaction hash, so a command repeated
   in one batch has one result, at its last position, and joins the block
   once (`kda-chainweb-mempool`, `Mempool::insert_check`).
+- `/local` without preflight reports as its `txId` the id the next
+  transaction on the state it read would take, although a local
+  transaction takes none (`kda-chainweb-pact`, `apply_local`); a command
+  that fails reports none.
 - Every transaction of one mempool insertion takes the same recent-log
   id, and a sync session looks up the group of missing hashes it
   collected even when it is empty (`kda-chainweb-mempool`, `sync`).

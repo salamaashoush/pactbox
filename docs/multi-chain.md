@@ -198,8 +198,15 @@ The routes are Chainweb's, under `/chainweb/0.0/<network-id>`:
   header base64-encoded or, with `Accept:
   application/json;blockheader-encoding=object`, as an object
   (`/header/<hash>` also as `application/octet-stream`).
+- `GET chain/<id>/payload/<hash>/outputs` and `POST
+  chain/<id>/payload/outputs/batch` (a list of payload hashes, or
+  `{"heights": [...], "hashes": [...]}`, up to 1,000).
 - `GET /info` and `GET /health-check` at the root, and the on-demand
   mining client's `POST /make-blocks` (`{"<chain>": n, ...}`).
+
+The routes are `kda-chainweb-rest`'s, which the node (`kda-chainweb-node`)
+serves too; the network is one backend of them (`kda-pact-network`'s
+`rest` feature).
 
 Bodies, status codes and error texts are Chainweb's, and so is what
 happens to a command. `/send` refuses a whole batch if any command fails
@@ -257,7 +264,8 @@ development target, nonce 0); and `/info` reports this build's version.
 Not served yet:
 
 - `/spv2`, event proofs and `/spv/eth`.
-- The payload, block and mempool routes, and header update streams.
+- `/payload/<hash>` without outputs, the block and mempool routes, and
+  header update streams.
 
 ## Reads as of an earlier block
 

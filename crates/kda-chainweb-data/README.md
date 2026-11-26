@@ -142,13 +142,23 @@ at 18, the transfer's continuation (`c1`), proved with the node's
 `chain-<id>.sqlite.zst` is the node's `0/sqlite/pact-v1-chain-<id>.sqlite`
 after it stopped, as `VACUUM INTO` copies it (the node's own backup copies
 it so), compressed with `zstd -19`: 22 KB and 20 KB, from 250 KB and
-217 KB. `blocks.json` holds both chains' blocks from height 1 to 20 in the
-format of the recordings above, recorded through `RestSource` by
+217 KB. `blocks.json` holds every chain's blocks from height 1 to the
+node's cut (heights 19 to 21; chains 0 and 1 end at 20) in the format of
+the recordings above, recorded through `RestSource` from the node, run
+again later with its database unchanged, by
 
 ```
 cargo run -p kda-chainweb-sync --example record_blocks -- \
   http://localhost:1848 development <file> 30 0
 ```
 
-and kept to chains 0 and 1. The genesis blocks are the recorded
-development payloads above.
+The genesis blocks are the recorded development payloads above.
+
+`service.json` holds the node's answers to the service API: `/local` for
+the commands `requests/l1.yaml` to `l4.yaml` build (`pact request -l`),
+plain on chain 0, with `preflight=true` on chains 0 and 1, and with
+`rewindDepth=12` (the state at height 8) on chain 0; and `/poll` for the
+request keys of `a1` to `b7` on chain 0 and `c1` on chain 1. Each entry
+has the command or keys sent, the status and the body as the node sent
+it. `kda-chainweb-node`'s `tests/node.rs` replays them against its own
+node.

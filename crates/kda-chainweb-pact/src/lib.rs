@@ -13,6 +13,7 @@ mod block;
 mod engine;
 mod exec;
 mod flags;
+mod local;
 mod miner;
 mod state;
 mod validate;
@@ -21,6 +22,7 @@ mod verifier;
 pub use apply::{CommandSizes, GasPurchaseFailure};
 pub use block::{
   BlockError, Difference, Executed, Executor, executes, no_coinbase, set_legacy_natives, validate_block,
+  with_block_metadata,
 };
 pub use engine::{CommandOutput, Engine, GenesisEnv, Pact5};
 pub use exec::{
@@ -28,6 +30,7 @@ pub use exec::{
   command_sizes, public_data, try_buy_gas,
 };
 pub use flags::{disabled_before, fork_flags};
+pub use local::{Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult};
 pub use miner::{Miner, block_reward};
 pub use state::PactState;
 pub use validate::{

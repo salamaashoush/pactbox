@@ -3,9 +3,11 @@
 //! sync from, the badlist, and the transactions already in blocks.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 
 use kda_chainweb_pact::{InsertError, MAX_PRICE_PLACES, MAX_SIGNATURES, MAX_TTL};
 use kda_chainweb_version::ChainId;
+use kda_pact_api::{CommandResult, ErrorInfo, OnChainError, PactResult};
 use kda_pact_crypto::PactHash;
 use kda_pact_num::{Decimal, Integer};
 
@@ -74,6 +76,57 @@ pub struct Checked {
   pub index: usize,
   pub hash: PactHash,
   pub result: Result<(), InsertError>,
+}
+
+/// What `/poll` reports for a transaction the pool badlisted because it
+/// could no longer pay for its gas when a block was built.
+#[must_use]
+pub fn badlisted_result(req_key: PactHash) -> CommandResult {
+  CommandResult {
+    req_key: req_key.into(),
+    tx_id: None,
+    result: PactResult::Failure(OnChainError {
+      error_type: "TxFailure".to_owned(),
+      message: "Transaction is badlisted because it previously failed to validate.".to_owned(),
+      info: ErrorInfo { origin: None, line: 0 },
+    }),
+    gas: 0,
+    logs: None,
+    continuation: None,
+    meta_data: None,
+    events: Vec::new(),
+  }
+}
+
+/// A `/send` batch refused because some of its transactions fail
+/// [`Mempool::insert_check`]: each one's position, hash and reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rejected(pub Vec<(usize, PactHash, InsertError)>);
+
+impl Rejected {
+  /// The refusals among `checked`, if there are any.
+  #[must_use]
+  pub fn of(checked: Vec<Checked>) -> Option<Self> {
+    let refused: Vec<_> = checked
+      .into_iter()
+      .filter_map(|c| c.result.err().map(|e| (c.index, c.hash, e)))
+      .collect();
+    (!refused.is_empty()).then_some(Self(refused))
+  }
+}
+
+/// `sendHandler`'s text; a transaction hash shows as its JSON.
+impl fmt::Display for Rejected {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("One or more transactions were invalid: ")?;
+    for (n, (i, key, e)) in self.0.iter().enumerate() {
+      if n > 0 {
+        f.write_str(", ")?;
+      }
+      write!(f, "Transaction \"{key}\" at index {i} failed with: {e}")?;
+    }
+    Ok(())
+  }
 }
 
 /// What a new block asks of the pool: transactions within the gas it has

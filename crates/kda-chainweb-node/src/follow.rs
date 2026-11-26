@@ -237,6 +237,17 @@ impl<'s, D: Dial> Follower<'s, D> {
     &self.net.peers
   }
 
+  /// A connection to one of the peers, for what following does not fetch
+  /// (the history below a snapshot's block).
+  pub fn dial_peer(&mut self) -> Option<D::Peer> {
+    self
+      .net
+      .peers
+      .pick(POLLED)
+      .into_iter()
+      .find_map(|info| self.net.dial.dial(&info).ok())
+  }
+
   /// Every request sent to every peer so far.
   #[must_use]
   pub fn requests(&self) -> Requests {

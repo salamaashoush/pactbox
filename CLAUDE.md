@@ -68,8 +68,12 @@ owner rather than adding a copy.
   mempool's own checks, badlist, block filling, reorganisations and the
   peer sync protocol: `kda-chainweb-mempool`.
   Header, payload and branch stores, per-chain Pact state on SQLite, and
-  replay into them: `kda-chainweb-store`. The node: following the
-  network's cut from peers, and the `kda-chainweb-node` binary.
+  replay into them, snapshot import: `kda-chainweb-store`. Chainweb's
+  service API over a `Backend` trait, and the HTTP pieces both servers
+  share (content negotiation, CORS, access log): `kda-chainweb-rest`. The
+  node: following the network's cut from peers, executing blocks,
+  reorganisations, its mempool and REST service, and the
+  `kda-chainweb-node` binary.
 - The in-process multi-chain network the REPL and `pact server --chains`
   run (chains sealing blocks together, the development genesis, its REST
   views): `kda-pact-network`, built on the Chainweb crates.

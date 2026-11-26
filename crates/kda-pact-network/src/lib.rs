@@ -24,19 +24,21 @@
 //! Pact service (`kda-chainweb-pact`), which runs every command, coinbase
 //! and genesis transaction here. What is its own is the simulation: chains
 //! that seal blocks together in one process, at a clock it controls, with
-//! the mempool's checks and the REST views a development node serves.
+//! the mempool's checks; with the `rest` feature it is a backend of
+//! Chainweb's service API.
 
 mod chain;
 pub mod genesis;
 mod network;
-pub mod rest;
+#[cfg(feature = "rest")]
+mod rest;
 mod tx;
 
 pub use chain::{Block, Chain, ChainSpv};
 pub use genesis::{Account, GenesisTx};
-pub use kda_chainweb_mempool::{InsertError, Limits};
-pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, Miner};
+pub use kda_chainweb_mempool::{InsertError, Limits, Rejected};
+pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalOptions, LocalResult, Miner};
 pub use kda_chainweb_spv::{OutputProof, ProofError};
 pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
-pub use network::{Backend, BlockTime, LocalOptions, LocalResult, Mining, Network, NetworkConfig, NetworkError};
+pub use network::{Backend, BlockTime, Mining, Network, NetworkConfig, NetworkError};
 pub use tx::{Tx, cap};

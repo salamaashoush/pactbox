@@ -2,7 +2,8 @@
 //! `/local`, `/poll` and `/listen`, and `GET /version`, over one Pact
 //! database, SQLite in the configured directory or in memory. Over a
 //! network of chains instead ([`NodeConfig`]), it serves a Chainweb
-//! node's API (see the `node` module).
+//! node's service API (`kda-chainweb-rest`) with the network as its
+//! backend.
 //!
 //! Requests are served on one thread, which owns the evaluator and runs
 //! each command inline, one at a time, in the order requests submit them.
@@ -17,12 +18,9 @@
 //! a command whose key already has a result is run before it is refused.
 
 mod config;
-mod cors;
 mod exec;
 mod history;
 mod http;
-mod log;
-mod media;
 mod node;
 
 use std::fmt;
@@ -31,6 +29,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, mpsc};
 
 use axum::Router;
+use kda_chainweb_rest::{AccessLog, Service};
 use tokio::net::TcpListener;
 
 pub use config::{ConfigError, ServerConfig};
@@ -39,7 +38,6 @@ pub use node::{MiningMode, NodeConfig};
 
 use crate::exec::Store;
 use crate::history::History;
-use crate::log::AccessLog;
 
 #[derive(Debug)]
 pub enum ServerError {
@@ -132,7 +130,7 @@ impl Server {
     let thread = exec::spawn_server(
       move || {
         let network = kda_pact_network::Network::new(network).map_err(|e| e.to_string())?;
-        node::install(network);
+        kda_chainweb_rest::install(Box::new(network));
         Ok(())
       },
       startup,
@@ -141,15 +139,12 @@ impl Server {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))
       .await
       .map_err(ServerError::Bind)?;
-    let state = node::Node {
-      log: Arc::new(AccessLog::Stdout),
-      blocks,
-      version: config.network_id.clone(),
-      mining: config.mining,
-    };
     Ok(Self {
       listener,
-      router: Router::new().fallback(node::handle).with_state(state),
+      router: kda_chainweb_rest::router(Service {
+        log: Arc::new(AccessLog::Stdout),
+        blocks,
+      }),
       thread,
     })
   }

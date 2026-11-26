@@ -1,0 +1,25 @@
+[package]
+name = "kda-chainweb-rest"
+description = "Chainweb's service API over a backend: a node or the in-process network of chains"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+jiff = "0.2"
+kda-chainweb-header.workspace = true
+kda-chainweb-pact.workspace = true
+kda-chainweb-payload.workspace = true
+kda-chainweb-spv.workspace = true
+kda-chainweb-version.workspace = true
+kda-pact-api.workspace = true
+kda-pact-crypto.workspace = true
+kda-pact-value.workspace = true
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }

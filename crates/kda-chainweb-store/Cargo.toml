@@ -18,6 +18,8 @@ kda-chainweb-payload.workspace = true
 kda-chainweb-spv.workspace = true
 kda-chainweb-sync.workspace = true
 kda-chainweb-version.workspace = true
+kda-pact-api.workspace = true
+kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
 kda-pact-db-sqlite.workspace = true
 kda-pact-ir.workspace = true
@@ -27,8 +29,6 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 
 [dev-dependencies]
 kda-chainweb-data.workspace = true
-kda-pact-api.workspace = true
-kda-pact-crypto.workspace = true
 kda-pact-network.workspace = true
 kda-pact-num.workspace = true
 ruzstd = "0.8"

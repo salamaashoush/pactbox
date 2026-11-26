@@ -1,0 +1,21 @@
+//! Chainweb's service API, once, over a [`Backend`]: a node, or the
+//! in-process network of chains `pact server --chains` serves. The routes
+//! ([`router`]) carry Chainweb's paths, bodies, status codes and error
+//! texts; the backend answers for its chains, Pact services and mempools.
+//!
+//! The servant semantics both this API and the single-chain `pact -s`
+//! server share live here too: content negotiation ([`media`]), the CORS
+//! policy, the access log ([`AccessLog`]) and the response helpers
+//! ([`http`]).
+
+mod backend;
+mod cors;
+pub mod headers;
+pub mod http;
+mod log;
+pub mod media;
+mod routes;
+
+pub use backend::{Backend, Internal, Refused, SpvFailure, install, with_backend};
+pub use log::AccessLog;
+pub use routes::{Service, router};

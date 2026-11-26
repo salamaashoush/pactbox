@@ -450,7 +450,11 @@ impl Store {
       for (_, payload) in &blocks {
         self.insert_payload(payload)?;
       }
-      self.start_branch(&headers, &first.0, from.end)
+      self.start_branch(&headers, &first.0, from.end)?;
+      for (header, payload) in &blocks {
+        self.index_transactions(header, payload)?;
+      }
+      Ok(())
     })?;
     Ok(Imported {
       header: first.0.clone(),
