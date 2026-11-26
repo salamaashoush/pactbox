@@ -1,5 +1,5 @@
 //! The development network end to end: blocks, cross-chain transfers redeemed with
-//! SPV proofs, and per-chain state.
+//! SPV proofs, per-chain state, and when blocks are sealed.
 
 #[cfg(test)]
 mod tests {
@@ -9,8 +9,8 @@ mod tests {
   use kda_pact_crypto::decode_base16;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{
-    Backend, ChainGraph, ChainId, ChainwebVersion, ExecSettings, LocalOptions, LocalResult, Mining, Network,
-    NetworkConfig, OutputProof, Tx, cap,
+    Backend, BlockTime, ChainGraph, ChainId, ChainwebVersion, ExecSettings, LocalOptions, LocalResult, Mining,
+    MiningPolicy, Network, NetworkConfig, OutputProof, Tx, cap,
   };
   use kda_pact_num::Decimal;
   use kda_pact_value::json::Json;
@@ -517,6 +517,77 @@ mod tests {
     assert_eq!(
       net.poll(C0, &key(&r)).map(|p| ok(&p).to_stable_json()),
       Some("{\"int\":3}".to_owned())
+    );
+  }
+
+  fn scheduled(policy: MiningPolicy, block_time: BlockTime) -> Network {
+    Network::new(NetworkConfig {
+      version: ChainwebVersion::development_with(ChainGraph::pair()),
+      settings: ExecSettings::permissive(),
+      genesis: false,
+      mining: Mining::OnDemand(policy),
+      block_time,
+      ..NetworkConfig::development()
+    })
+    .expect("no genesis")
+  }
+
+  /// The mining schedule seals a batch's flush and confirmation rounds;
+  /// on the simulated clock, before `send` answers.
+  #[test]
+  fn the_schedule_seals_a_batch_and_its_confirmations() {
+    let policy = MiningPolicy {
+      confirmations: 3,
+      idle_period: std::time::Duration::from_secs(10),
+      ..MiningPolicy::devnet()
+    };
+    let mut net = scheduled(policy, BlockTime::Interval(30_000_000));
+    let r = net.send(C0, &Tx::exec("(+ 1 2)")).expect("chain 0");
+    let height = r
+      .meta_data
+      .as_ref()
+      .and_then(|m| m.get("blockHeight"))
+      .map(Json::to_text);
+    assert_eq!(height.as_deref(), Some("1"));
+    assert_eq!(
+      net.chain(C1).expect("chain 1").height(),
+      4,
+      "a flush and three confirmations"
+    );
+    assert_eq!(net.produce().expect("nothing owed"), None);
+    assert_eq!(
+      net.chain(C0).expect("chain 0").height(),
+      4,
+      "no idle blocks on a simulated clock"
+    );
+
+    let mut manual = scheduled(policy, BlockTime::Interval(30_000_000));
+    manual.set_mining(Mining::Manual);
+    manual.send(C0, &Tx::exec("(+ 1 2)")).expect("chain 0");
+    assert_eq!(manual.chain(C0).expect("chain 0").height(), 0);
+  }
+
+  /// On the system clock the schedule says when to ask again.
+  #[test]
+  fn on_the_system_clock_the_schedule_waits() {
+    let policy = MiningPolicy {
+      batch_period: std::time::Duration::from_secs(60),
+      idle_period: std::time::Duration::ZERO,
+      ..MiningPolicy::devnet()
+    };
+    let mut net = scheduled(policy, BlockTime::WallClock);
+    let start = net.chain(C0).expect("chain 0").height();
+    let command = net.command(C0, &Tx::exec("(+ 1 2)")).expect("a command");
+    net.submit(C0, &command).expect("taken in");
+    assert_eq!(
+      net.chain(C0).expect("chain 0").height(),
+      start,
+      "the batch is still open"
+    );
+    let wait = net.produce().expect("nothing to seal yet").expect("a wait");
+    assert!(
+      wait > std::time::Duration::from_secs(50) && wait <= std::time::Duration::from_secs(60),
+      "{wait:?}"
     );
   }
 

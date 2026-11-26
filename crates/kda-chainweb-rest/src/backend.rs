@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::ops::Bound;
+use std::time::Duration;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
@@ -150,6 +151,18 @@ pub trait Backend {
   /// A round that cannot be mined.
   fn make_blocks(&mut self, rounds: u64) -> Option<Result<(), Internal>> {
     let _ = rounds;
+    None
+  }
+
+  /// For a backend that mines on a schedule of its own: seals what is
+  /// due, and says how long until it should be asked again (`None` for
+  /// not until transactions or blocks come); `None` for a backend without
+  /// one.
+  ///
+  /// # Errors
+  ///
+  /// A block that cannot be mined.
+  fn produce(&mut self) -> Option<Result<Option<Duration>, Internal>> {
     None
   }
 

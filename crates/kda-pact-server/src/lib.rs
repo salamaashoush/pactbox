@@ -121,15 +121,16 @@ impl Server {
     let network = config.network();
     let blocks = Arc::new(tokio::sync::Notify::new());
     let startup: exec::Startup = match config.mining {
-      MiningMode::Interval(period) => {
+      MiningMode::OnDemand(_) => {
         let blocks = Arc::clone(&blocks);
-        Box::new(move || node::mine_every(period, blocks))
+        Box::new(move || node::produce(blocks))
       },
-      MiningMode::OnDemand | MiningMode::Manual => Box::new(|| {}),
+      MiningMode::Manual => Box::new(|| {}),
     };
     let thread = exec::spawn_server(
       move || {
-        let network = kda_pact_network::Network::new(network).map_err(|e| e.to_string())?;
+        let mut network = kda_pact_network::Network::new(network).map_err(|e| e.to_string())?;
+        network.start_producing();
         kda_chainweb_rest::install(Box::new(network));
         Ok(())
       },

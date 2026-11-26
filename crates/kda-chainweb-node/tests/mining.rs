@@ -3,6 +3,9 @@
 //! worker solving its work through it. Every block the node takes is
 //! validated and run as any other, a transfer sent to the node is mined
 //! and polled, and an update stream tells a miner its work went stale.
+//! With in-node mining the node mines alone, as its mining schedule
+//! wants: blocks at the start, then for a transfer a block that takes it
+//! in and its confirmations, and nothing more.
 
 #[cfg(test)]
 mod tests {
@@ -15,11 +18,11 @@ mod tests {
   use kda_chainweb_miner::log::{Level, Logger};
   use kda_chainweb_miner::mine::miner_json;
   use kda_chainweb_miner::worker::{Cpu, Job, Stop, Worker};
-  use kda_chainweb_node::{MiningConfig, Node, Running};
-  use kda_chainweb_pact::Miner;
+  use kda_chainweb_node::{InNode, MiningConfig, Node, Running};
+  use kda_chainweb_pact::{Miner, MiningPolicy};
   use kda_chainweb_rest::AccessLog;
   use kda_chainweb_store::Store;
-  use kda_chainweb_version::{ChainId, ChainwebVersion};
+  use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion, Cheats};
   use kda_pact_crypto::decode_base16;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{Tx, cap};
@@ -44,10 +47,18 @@ mod tests {
 
   /// A development node mining alone, its mining API on a free port.
   fn mining_node(name: &str) -> (Running, PathBuf) {
+    mining_node_with(name, None)
+  }
+
+  fn mining_node_with(name: &str, in_node: Option<InNode>) -> (Running, PathBuf) {
+    mining_node_on(name, ChainwebVersion::development(), in_node)
+  }
+
+  fn mining_node_on(name: &str, version: ChainwebVersion, in_node: Option<InNode>) -> (Running, PathBuf) {
     let dir = temp_dir(name);
     let data = dir.clone();
     let init = move || -> Result<Node, String> {
-      let store = Store::open(&data, ChainwebVersion::development()).map_err(|e| e.to_string())?;
+      let store = Store::open(&data, version).map_err(|e| e.to_string())?;
       let mut node = Node::open(store, Box::new(now_micros)).map_err(|e| e.to_string())?;
       node.start_from_genesis().map_err(|e| e.to_string())?;
       Ok(node)
@@ -55,6 +66,7 @@ mod tests {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let mut config = MiningConfig::new(Miner::new(format!("k:{KEY}"), [KEY.to_owned()]));
     config.payload_refresh = Duration::from_millis(200);
+    config.in_node = in_node;
     let log = AccessLog::file(&dir).expect("a log");
     let running = Running::start_mining(init, listener, log, Some(config)).expect("a node");
     (running, dir)
@@ -251,5 +263,117 @@ mod tests {
       }
     }
     panic!("the transfer was never mined");
+  }
+
+  /// `/poll` of `command` on chain 0 at `depth`: whether it succeeded.
+  fn polled(running: &Running, hash: &str, depth: u64) -> bool {
+    agent()
+      .post(format!(
+        "{}/chain/0/pact/api/v1/poll?confirmationDepth={depth}",
+        base(running)
+      ))
+      .header("content-type", "application/json")
+      .send(format!("{{\"requestKeys\":[\"{hash}\"]}}"))
+      .expect("/poll")
+      .body_mut()
+      .read_to_string()
+      .expect("a body")
+      .contains("\"status\":\"success\"")
+  }
+
+  /// Waits for `done`, for up to thirty seconds.
+  fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..600 {
+      if done() {
+        return;
+      }
+      std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("{what} never happened");
+  }
+
+  #[test]
+  fn in_node_mining_confirms_a_transfer() {
+    let policy = MiningPolicy {
+      batch_period: Duration::from_millis(20),
+      confirmations: 2,
+      confirmation_period: Duration::from_millis(50),
+      idle_period: Duration::ZERO,
+      cooldown: Duration::ZERO,
+    };
+    let miner = Miner::new(format!("k:{KEY}"), [KEY.to_owned()]);
+    let (running, _dir) = mining_node_with("in-node", Some(InNode { miner, policy }));
+    // Two blocks on every chain to start with, and then none until a
+    // transaction comes.
+    eventually("the first blocks", || heights(&running).iter().all(|(_, h)| *h >= 2));
+    let started = total(&running);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(total(&running), started, "no blocks without transactions");
+
+    let [from, to, ..] = ACCOUNTS;
+    let secret: [u8; 32] = decode_base16(from.secret_key.as_bytes())
+      .expect("hex")
+      .try_into()
+      .expect("32 bytes");
+    let string = |s: &str| PactValue::String(s.into());
+    let amount = PactValue::Decimal(Decimal::parse("2.5").expect("a decimal"));
+    let tx = Tx::exec(format!("(coin.transfer \"{}\" \"{}\" 2.5)", from.name, to.name))
+      .sender(from.name)
+      .signed_by(
+        from.public_key,
+        secret,
+        vec![
+          cap("coin.TRANSFER", vec![string(from.name), string(to.name), amount]).expect("cap"),
+          cap("coin.GAS", Vec::new()).expect("cap"),
+        ],
+      );
+    let created = now_micros() / 1_000_000 - 60;
+    let command = tx.command(&tx.payload("development", ChainId(0), created, "in-node"));
+    let hash = command.hash.to_string();
+    let sent = agent()
+      .post(format!("{}/chain/0/pact/api/v1/send", base(&running)))
+      .header("content-type", "application/json")
+      .send(format!("{{\"cmds\":[{}]}}", command.to_json()))
+      .expect("/send")
+      .body_mut()
+      .read_to_string()
+      .expect("a body");
+    assert!(sent.contains(&hash), "{sent}");
+    // A block flushes the work primed before the transfer came, the next
+    // takes it in, and one more confirms it.
+    eventually("the transfer's confirmation", || polled(&running, &hash, 1));
+    let chain0 = |running: &Running| heights(running).iter().find(|(c, _)| *c == 0).map(|(_, h)| *h);
+    let settled = chain0(&running);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(chain0(&running), settled, "nothing more once the schedule is done");
+  }
+
+  /// With proof of work on, the in-node miner solves its work on the CPU.
+  #[test]
+  fn in_node_mining_solves_proof_of_work() {
+    let pair = ChainwebVersion::development_with(ChainGraph::pair());
+    let version = ChainwebVersion {
+      cheats: Cheats {
+        disable_pow: false,
+        ..pair.cheats
+      },
+      ..pair
+    };
+    let policy = MiningPolicy {
+      idle_period: Duration::ZERO,
+      ..MiningPolicy::devnet()
+    };
+    let miner = Miner::new(format!("k:{KEY}"), [KEY.to_owned()]);
+    let (running, _dir) = mining_node_on("in-node-pow", version, Some(InNode { miner, policy }));
+    eventually("the first blocks", || {
+      let text = agent()
+        .get(format!("{}/cut", base(&running)))
+        .call()
+        .expect("/cut")
+        .body_mut()
+        .read_to_string()
+        .expect("a body");
+      text.matches("\"height\":2").count() == 2
+    });
   }
 }

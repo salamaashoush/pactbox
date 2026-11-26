@@ -49,6 +49,18 @@ mod tests {
       Json::parse(&line).unwrap_or_else(|| panic!("not JSON: {line}"))
     }
 
+    /// The next message that is not a `mining.notify`: the worker makes a
+    /// job every `rate`, and the session notifies the miner of it whenever
+    /// it is made, between any two answers.
+    fn answer(&mut self) -> Json {
+      loop {
+        let line = self.json();
+        if line.get("method").and_then(Json::as_str) != Some("mining.notify") {
+          return line;
+        }
+      }
+    }
+
     /// The next `mining.notify`: the job id and its work.
     fn job(&mut self) -> (String, Work) {
       let n = self.json();
@@ -125,12 +137,8 @@ mod tests {
     solved.set_nonce(compose_nonce(nonce1, nonce2));
     let submit = format!(r#"{{"id":3,"method":"mining.submit","params":["k:abc.worker1","{id}","{nonce2:x}"]}}"#);
     asic.send(&submit);
-    let mut answer = asic.json();
-    if answer.get("method").is_some() {
-      assert_eq!(hex_target(&answer), kda_chainweb_miner::target::hex_be(&easy()));
-      answer = asic.json();
-    }
-    assert_eq!(answer.encode(), r#"{"error":null,"id":3,"result":true}"#);
+    assert_eq!(hex_target(&asic.answer()), kda_chainweb_miner::target::hex_be(&easy()));
+    assert_eq!(asic.answer().encode(), r#"{"error":null,"id":3,"result":true}"#);
     let returned = rx
       .recv_timeout(Duration::from_secs(30))
       .expect("the worker")

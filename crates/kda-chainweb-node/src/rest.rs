@@ -24,6 +24,7 @@ pub struct Served {
   node: Rc<RefCell<Node>>,
   version: ChainwebVersion,
   header_stream: bool,
+  config: Option<String>,
 }
 
 impl Served {
@@ -34,6 +35,7 @@ impl Served {
       node,
       version,
       header_stream: false,
+      config: None,
     }
   }
 
@@ -42,6 +44,14 @@ impl Served {
   #[must_use]
   pub fn with_header_stream(mut self, header_stream: bool) -> Self {
     self.header_stream = header_stream;
+    self
+  }
+
+  /// The node answering the P2P API's `GET /config` with `config`
+  /// (`config::Loaded::published`).
+  #[must_use]
+  pub fn with_config(mut self, config: Option<String>) -> Self {
+    self.config = config;
     self
   }
 }
@@ -104,11 +114,13 @@ impl Backend for Served {
   }
 
   fn send(&mut self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused> {
-    self.node.borrow_mut().submit(chain, commands).map_err(|e| match e {
+    let keys = self.node.borrow_mut().submit(chain, commands).map_err(|e| match e {
       Submission::Unreadable(e) => Refused::Bad(e.to_string()),
       Submission::Rejected(e) => Refused::Bad(e.to_string()),
       Submission::Node(e) => Refused::Internal(internal(e)),
-    })
+    })?;
+    crate::mining::inserted(chain);
+    Ok(keys)
   }
 
   fn local(&mut self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Refused> {
@@ -152,6 +164,10 @@ impl Backend for Served {
     self.header_stream
   }
 
+  fn config(&self) -> Option<String> {
+    self.config.clone()
+  }
+
   fn mempool_pending(&self, chain: ChainId, since: Option<HighwaterMark>) -> Result<PendingTransactions, Internal> {
     Ok(self.node.borrow().mempool(chain).map_err(internal)?.get_pending(since))
   }
@@ -177,6 +193,8 @@ impl Backend for Served {
       .node
       .borrow_mut()
       .with_pool(chain, |pool| pool.insert(txs))
-      .map_err(internal)
+      .map_err(internal)?;
+    crate::mining::inserted(chain);
+    Ok(())
   }
 }

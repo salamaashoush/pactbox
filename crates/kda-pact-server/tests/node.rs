@@ -12,7 +12,7 @@ mod tests {
   use kda_pact_api::Command;
   use kda_pact_crypto::decode_base16;
   use kda_pact_network::genesis::{ACCOUNTS, Account};
-  use kda_pact_network::{ChainGraph, ChainId, Miner, Tx, cap};
+  use kda_pact_network::{ChainGraph, ChainId, Miner, MiningPolicy, Tx, cap};
   use kda_pact_num::Decimal;
   use kda_pact_server::{MiningMode, NodeConfig, Server};
   use kda_pact_value::json::Json;
@@ -34,6 +34,14 @@ mod tests {
     tokio::spawn(server.run());
     port
   }
+
+  /// Every block a batch is owed sealed within its `/send`: three
+  /// confirmations reach every chain of the twenty-chain graph, so a
+  /// proof can be asked for at once.
+  const AT_ONCE: MiningMode = MiningMode::OnDemand(MiningPolicy {
+    confirmations: 3,
+    ..MiningPolicy::immediate()
+  });
 
   fn pact(chain: u32, endpoint: &str) -> String {
     format!("/chainweb/0.0/development/chain/{chain}/pact/api/v1/{endpoint}")
@@ -227,20 +235,20 @@ mod tests {
 
   #[tokio::test]
   async fn a_cross_chain_transfer_over_http_on_three_chains() {
-    let port = start(ChainGraph::triangle(), MiningMode::OnDemand).await;
+    let port = start(ChainGraph::triangle(), AT_ONCE).await;
     transfer(port, 0, 1, "1.5").await;
   }
 
   #[tokio::test]
   async fn a_cross_chain_transfer_over_http_on_twenty_chains() {
-    let port = start(ChainGraph::twenty(), MiningMode::OnDemand).await;
+    let port = start(ChainGraph::twenty(), AT_ONCE).await;
     transfer(port, 0, 1, "2.0").await;
     transfer(port, 19, 7, "0.25").await;
   }
 
   #[tokio::test]
   async fn info_health_and_cut() {
-    let port = start(ChainGraph::triangle(), MiningMode::OnDemand).await;
+    let port = start(ChainGraph::triangle(), AT_ONCE).await;
     let health = request(port, "GET", "/health-check", &[], "").await;
     assert_eq!((health.status, health.body.as_str()), (200, "Health check OK.\n"));
     assert_eq!(health.header("content-type"), Some("text/plain;charset=utf-8"));
@@ -285,7 +293,7 @@ mod tests {
 
   #[tokio::test]
   async fn header_routes() {
-    let port = start(ChainGraph::triangle(), MiningMode::OnDemand).await;
+    let port = start(ChainGraph::triangle(), AT_ONCE).await;
     let (hash, height) = head(port).await;
     let headers = "/chainweb/0.0/development/chain/0/header";
     let page = request(port, "GET", &format!("{headers}?limit=1"), &[], "").await;
@@ -359,7 +367,7 @@ mod tests {
 
   #[tokio::test]
   async fn unknown_paths_and_bad_requests() {
-    let port = start(ChainGraph::triangle(), MiningMode::OnDemand).await;
+    let port = start(ChainGraph::triangle(), AT_ONCE).await;
     assert_eq!(
       request(port, "GET", "/chainweb/0.0/mainnet01/cut", &[], "")
         .await
@@ -402,7 +410,7 @@ mod tests {
 
   #[tokio::test]
   async fn commands_are_validated_as_chainwebs_mempool_does() {
-    let port = start(ChainGraph::triangle(), MiningMode::OnDemand).await;
+    let port = start(ChainGraph::triangle(), AT_ONCE).await;
     let payer = ACCOUNTS[3];
     let rejected = |r: &Reply, c: &Command, why: &str| {
       assert_eq!(
@@ -499,7 +507,7 @@ mod tests {
 
   #[tokio::test]
   async fn local_runs_as_chainwebs() {
-    let port = start(ChainGraph::triangle(), MiningMode::OnDemand).await;
+    let port = start(ChainGraph::triangle(), AT_ONCE).await;
     let payer = ACCOUNTS[4];
     let c = command(&paid("(+ 1 2)", payer), 0, "local");
     let legacy = post(port, &pact(0, "local"), &c.to_json()).await;
@@ -673,22 +681,33 @@ mod tests {
     assert_eq!(deep.body, "{}");
   }
 
+  /// On devnet's schedule a batch is sealed once the batch period ends,
+  /// after its `/send` has answered, and its confirmations follow a
+  /// second apart.
   #[tokio::test]
-  async fn interval_mining_seals_blocks_by_itself() {
-    let port = start(ChainGraph::pair(), MiningMode::Interval(Duration::from_millis(50))).await;
-    let c = command(&paid("(+ 1 2)", ACCOUNTS[6]), 0, "interval");
+  async fn on_demand_mining_seals_blocks_by_itself() {
+    let port = start(ChainGraph::pair(), MiningMode::OnDemand(MiningPolicy::devnet())).await;
+    let c = command(&paid("(+ 1 2)", ACCOUNTS[6]), 0, "on-demand");
     assert_eq!(send(port, 0, &c).await.status, 200);
+    let poll = format!("{{\"requestKeys\":[\"{}\"]}}", c.hash);
+    assert_eq!(post(port, &pact(0, "poll"), &poll).await.body, "{}");
     let result = tokio::time::timeout(Duration::from_secs(10), listen(port, 0, &c))
       .await
       .unwrap();
     assert_eq!(data(&result).to_text(), "{\"int\":3}");
+    let confirmed = format!("{}?confirmationDepth=1", pact(0, "poll"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while post(port, &confirmed, &poll).await.body == "{}" {
+      assert!(tokio::time::Instant::now() < deadline, "a confirmation follows");
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
   }
 
   /// A preflight runs the purchase, payload and redemption as transactions
   /// it then discards: the payload sees the purchase, nothing stays.
   #[tokio::test]
   async fn preflight_sees_the_purchase_and_keeps_nothing() {
-    let port = start(ChainGraph::triangle(), MiningMode::OnDemand).await;
+    let port = start(ChainGraph::triangle(), AT_ONCE).await;
     let payer = ACCOUNTS[7];
     let c = command(&paid("(coin.get-balance \"sender07\")", payer), 0, "debit");
     let balance_of = |j: &Json| match data(j) {

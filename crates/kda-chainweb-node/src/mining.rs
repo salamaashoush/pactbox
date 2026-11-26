@@ -16,8 +16,16 @@
 //! streams an event whenever a chain's primed block changes, so a miner
 //! drops work that went stale.
 //!
-//! Everything here runs on the node's thread, as the node does: the routes
-//! and the update streams reach the coordinator there, synchronously.
+//! With in-node mining (chainweb-node's `nodeMining`, for testing
+//! networks) the node mines for a miner of its own through the same work
+//! and solved paths, when the mining schedule (`MiningSchedule`) wants a
+//! block: the transactions its mempools take in and the cuts it moves to
+//! drive it. Without proof of work the work goes back as it is; with it,
+//! the mining client's CPU worker solves it, off the node's thread.
+//!
+//! Everything else here runs on the node's thread, as the node does: the
+//! routes and the update streams reach the coordinator there,
+//! synchronously.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -41,9 +49,12 @@ use axum::routing::any;
 use http_body::Frame;
 use kda_chainweb_data::genesis_payload;
 use kda_chainweb_header::{
-  BlockHash, BlockHeader, Cut, Headers, Versions, WorkHeader, child_fields, decode_chain, genesis_header, validate,
+  BlockHash, BlockHeader, Cut, Extension, Headers, Versions, WorkHeader, child_fields, decode_chain, genesis_header,
+  validate,
 };
-use kda_chainweb_pact::Miner;
+use kda_chainweb_miner::log::{Level, Logger};
+use kda_chainweb_miner::worker::{Cpu, Job, Stop, Worker};
+use kda_chainweb_pact::{Miner, MiningPolicy, MiningSchedule, MiningStep};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_rest::AccessLog;
 use kda_chainweb_rest::http::{logged, plain, typed};
@@ -76,6 +87,15 @@ pub struct MiningConfig {
   /// Where cuts the node extended with a block it mined go, for whatever
   /// follows the network to take them in.
   pub mined: Option<mpsc::Sender<Cut>>,
+  /// The in-node miner, whose miner is one of `miners`.
+  pub in_node: Option<InNode>,
+}
+
+/// In-node mining: blocks for `miner` when `policy` schedules them.
+#[derive(Clone, Debug)]
+pub struct InNode {
+  pub miner: Miner,
+  pub policy: MiningPolicy,
 }
 
 impl MiningConfig {
@@ -89,6 +109,7 @@ impl MiningConfig {
       payload_refresh: Duration::from_secs(15),
       target_fork_override: false,
       mined: None,
+      in_node: None,
     }
   }
 }
@@ -135,6 +156,20 @@ impl Primed {
   }
 }
 
+/// The in-node miner's schedule, on a clock from when it started.
+struct Producer {
+  miner: Miner,
+  schedule: MiningSchedule,
+  started: Instant,
+  wake: Arc<Notify>,
+}
+
+impl Producer {
+  fn now(&self) -> Duration {
+    self.started.elapsed()
+  }
+}
+
 struct Coordinator {
   node: Rc<RefCell<Node>>,
   config: MiningConfig,
@@ -155,6 +190,7 @@ struct Coordinator {
   streams: Arc<AtomicUsize>,
   random: RandomState,
   draws: u64,
+  producer: Option<Producer>,
 }
 
 thread_local! {
@@ -167,8 +203,21 @@ fn with<T>(f: impl FnOnce(&mut Coordinator) -> T) -> Option<T> {
 
 /// Starts coordinating on this thread, the node's: primes a block on every
 /// chain.
-pub(crate) fn install(node: Rc<RefCell<Node>>, config: MiningConfig, blocks: Arc<Notify>) {
+pub(crate) fn install(node: Rc<RefCell<Node>>, mut config: MiningConfig, blocks: Arc<Notify>) {
   let version = node.borrow().version().clone();
+  let producer = config.in_node.clone().map(|n| {
+    if !config.miners.contains(&n.miner) {
+      config.miners.push(n.miner.clone());
+    }
+    let mut schedule = MiningSchedule::new(n.policy, version.graph.chains().collect(), Duration::ZERO);
+    schedule.start();
+    Producer {
+      miner: n.miner,
+      schedule,
+      started: Instant::now(),
+      wake: Arc::new(Notify::new()),
+    }
+  });
   let streams = Arc::new(AtomicUsize::new(config.update_stream_limit));
   let genesis = version
     .graph
@@ -192,6 +241,7 @@ pub(crate) fn install(node: Rc<RefCell<Node>>, config: MiningConfig, blocks: Arc
     streams,
     random: RandomState::new(),
     draws: 0,
+    producer,
   };
   COORDINATOR.set(Some(coordinator));
   refresh();
@@ -201,6 +251,130 @@ pub(crate) fn install(node: Rc<RefCell<Node>>, config: MiningConfig, blocks: Arc
 /// node calls this after every cut it runs.
 pub(crate) fn refresh() {
   with(Coordinator::refresh);
+}
+
+/// Tells the in-node miner's schedule that `chain`'s mempool took in
+/// transactions.
+pub(crate) fn inserted(chain: ChainId) {
+  with(|c| {
+    if let Some(p) = &mut c.producer {
+      let now = p.now();
+      p.schedule.inserted(chain, now);
+      p.wake.notify_one();
+    }
+  });
+}
+
+/// The in-node miner: produces the blocks its schedule wants, for as long
+/// as the node serves.
+pub(crate) async fn produce() {
+  let Some((wake, pow)) = with(|c| {
+    let pow = !c.version.cheats.disable_pow;
+    c.producer.as_ref().map(|p| (Arc::clone(&p.wake), pow))
+  })
+  .flatten() else {
+    return;
+  };
+  let cpu = pow.then(|| {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    Arc::new(Cpu::new(Logger::new(Level::Warn).tagged("in-node miner"), threads))
+  });
+  loop {
+    let Some((step, now)) = with(|c| {
+      c.producer.as_mut().map(|p| {
+        let now = p.now();
+        (p.schedule.step(now), now)
+      })
+    })
+    .flatten() else {
+      return;
+    };
+    match step {
+      MiningStep::Produce(chains) => {
+        for chain in chains {
+          produce_on(chain, cpu.as_ref()).await;
+        }
+      },
+      MiningStep::Wait(at) => {
+        let _ = tokio::time::timeout(at.saturating_sub(now), wake.notified()).await;
+      },
+      MiningStep::Rest => wake.notified().await,
+    }
+  }
+}
+
+/// A block on `chain` from the in-node miner. Until the cut lets it
+/// through, the lowest chains it can extend get blocks first, which
+/// brings `chain`'s neighbours up to it; that is at most a block on every
+/// chain.
+async fn produce_on(chain: ChainId, cpu: Option<&Arc<Cpu>>) {
+  let Some(start) = with(|c| c.height(chain)).flatten() else {
+    return;
+  };
+  let chains = with(|c| c.version.graph.order()).unwrap_or(0);
+  for _ in 0..=chains {
+    let Some(next) = with(|c| c.towards(chain)).flatten() else {
+      return;
+    };
+    if !mine_once(next, cpu).await {
+      return;
+    }
+    if with(|c| c.height(chain)).flatten().is_none_or(|h| h > start) {
+      return;
+    }
+  }
+}
+
+/// One block from the in-node miner on `chain`, which the cut lets
+/// through; whether one was mined.
+async fn mine_once(chain: ChainId, cpu: Option<&Arc<Cpu>>) -> bool {
+  let work = with(|c| {
+    let miner = c.producer.as_ref()?.miner.clone();
+    Some(c.work(&miner, Some(chain)))
+  })
+  .flatten();
+  let work = match work {
+    Some(Ok(Some(work))) => work,
+    Some(Ok(None)) | None => return false,
+    Some(Err(refused)) => {
+      tracing::warn!(target: "miner", "in-node miner refused work: {}", refused.status());
+      return false;
+    },
+  };
+  let solved = match cpu {
+    None => work.work,
+    Some(cpu) => {
+      let cpu = Arc::clone(cpu);
+      let job = Job {
+        chain: work.chain,
+        target: work.target,
+        work: work.work,
+      };
+      match tokio::task::spawn_blocking(move || cpu.solve(&job, &Stop::new())).await {
+        Ok(Ok(Some(solved))) => solved,
+        Ok(Ok(None)) => return false,
+        Ok(Err(e)) => {
+          tracing::warn!(target: "miner", "in-node miner: {e}");
+          return false;
+        },
+        Err(e) => {
+          tracing::warn!(target: "miner", "in-node miner: {e}");
+          return false;
+        },
+      }
+    },
+  };
+  let Some(header) = BlockHeader::decode_without_hash(solved.as_bytes()) else {
+    return false;
+  };
+  match with(|c| c.solve(&header)) {
+    Some(Ok(())) => true,
+    Some(Err(refused)) => {
+      tracing::warn!(target: "miner", "in-node miner's block refused: {}", refused.status());
+      false
+    },
+    None => false,
+  }
 }
 
 /// `cut` joined into the cut the node runs, as Chainweb joins every cut
@@ -613,6 +787,11 @@ impl Coordinator {
     self.cut = Some(cut);
     if changed {
       self.changed.notify_waiters();
+      if let Some(p) = &mut self.producer {
+        let now = p.now();
+        p.schedule.advanced(now);
+        p.wake.notify_one();
+      }
     }
   }
 
@@ -662,6 +841,47 @@ impl Coordinator {
     }
   }
 
+  /// `chain`'s height in the cut work is made on.
+  fn height(&self, chain: ChainId) -> Option<u64> {
+    self.cut.as_ref()?.get(chain).map(BlockHeader::height)
+  }
+
+  /// The chains whose primed block for the miner at `index` the cut lets
+  /// through, with how it would extend the cut.
+  fn mineable(&self, index: usize) -> Vec<(ChainId, Extension)> {
+    let Some(cut) = &self.cut else {
+      return Vec::new();
+    };
+    self
+      .primed
+      .iter()
+      .filter(|((m, _), _)| *m == index)
+      .filter_map(|(&(_, chain), primed)| match primed {
+        Primed::Ready(r) => cut
+          .extension(&self.version, chain)
+          .filter(|e| e.parent.hash() == r.parent.hash())
+          .map(|e| (chain, e)),
+        Primed::AlreadyMined(_) | Primed::Stale => None,
+      })
+      .collect()
+  }
+
+  /// The chain the in-node miner mines next on the way to a block on
+  /// `chain`: `chain` itself once the cut lets it through, and the
+  /// lowest that it does before that.
+  fn towards(&self, chain: ChainId) -> Option<ChainId> {
+    let miner = &self.producer.as_ref()?.miner;
+    let index = self.config.miners.iter().position(|m| m == miner)?;
+    let mineable = self.mineable(index);
+    if mineable.iter().any(|(c, _)| *c == chain) {
+      return Some(chain);
+    }
+    mineable
+      .iter()
+      .min_by_key(|(c, e)| (e.parent.height(), *c))
+      .map(|(c, _)| *c)
+  }
+
   /// Work for `miner`, on `suggested` if it can be mined; `None` when no
   /// chain can be mined yet.
   fn work(&mut self, miner: &Miner, suggested: Option<ChainId>) -> Result<Option<WorkHeader>, Refusal> {
@@ -677,21 +897,10 @@ impl Coordinator {
         format!("Unauthorized Miner: {}", miner.account),
       )));
     };
+    let mineable = self.mineable(index);
     let Some(cut) = &self.cut else {
       return Ok(None);
     };
-    let mineable: Vec<_> = self
-      .primed
-      .iter()
-      .filter(|((m, _), _)| *m == index)
-      .filter_map(|(&(_, chain), primed)| match primed {
-        Primed::Ready(r) => cut
-          .extension(&self.version, chain)
-          .filter(|e| e.parent.hash() == r.parent.hash())
-          .map(|e| (chain, e)),
-        Primed::AlreadyMined(_) | Primed::Stale => None,
-      })
-      .collect();
     if mineable.is_empty() {
       return Ok(None);
     }

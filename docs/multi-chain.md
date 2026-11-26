@@ -111,7 +111,9 @@ becomes an output of the chain's next block. `rollback-tx` leaves nothing
 in the block.
 
 By default each `commit-tx` seals a block on every chain once no
-transaction is open anywhere.
+transaction is open anywhere: the mining schedule `pact server --chains`
+and the node use (below), with no batch period and no confirmations, on
+a clock that moves only for it.
 
 - `(env-auto-mine false)` stops that; `(env-auto-mine true)` restores it.
 - `(env-mine)` seals one block on every chain and `(env-mine n)` seals
@@ -174,7 +176,7 @@ runs against it unchanged:
 
 ```
 pact server --chains 3 --genesis
-pact server --chains twenty --genesis --mining interval:5000 --port 8080
+pact server --chains twenty --genesis --port 8080
 pact server --chains 10 --genesis --mining manual --miner-account miner-1 --miner-key <public key>
 ```
 
@@ -234,18 +236,21 @@ the simple namespace policy and no fees.
 Blocks are created at the system clock's time (the network seals a
 first round at start, so its heads are current) and mined:
 
-- `on-demand` (the default): a round for each `/send` batch, after an
-  empty round if the heads are older than the block delay (30 seconds),
-  so a command created now is never in its block parent's future; and
-  whatever rounds a `/spv` proof's target chain still needs.
-- `interval:MS`: a round every `MS` milliseconds.
+- `on-demand` (the default): as devnet's mining trigger mines, from the
+  transactions `/send` takes in rather than through a proxy
+  (`kda_chainweb_pact::MiningSchedule`). Two rounds at start; commands
+  arriving within 50 ms of the first are taken together, then sealed by
+  two rounds 50 ms apart (the first takes them in) and a round a second
+  until they have five confirmations; after ten seconds without
+  commands or rounds, a round. A `/send` answers before its block is
+  sealed, so `/listen` (or `/poll` once it is) gives the result, and
+  `/spv` answers once the target chain has reached the proof's root.
 - `manual`: only `POST /make-blocks`. Chains advance together, so the
   largest count asked for is the number of rounds.
 
 `/local` runs a command as the first of a new block on the chain's head,
 as Chainweb's `readFromNthParent` does, so the block being built (the
-commands sent since the last round, under manual or interval mining, and
-the miner's next coinbase) is not part of what it sees. With
+commands sent since the last round, and the miner's next coinbase) is not part of what it sees. With
 `rewindDepth=n` the new block's parent is the block `n` below the head:
 the command reads the database as that block left it, with that block's
 modules and tables, and runs with the chain data, forks and SPV headers

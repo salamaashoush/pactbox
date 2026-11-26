@@ -104,7 +104,9 @@ impl Pool for NodePool {
   fn insert(&mut self, txs: Vec<Transaction>) {
     let chain = self.chain;
     self.jobs.run(move |node| {
-      let _ = node.with_pool(chain, |pool| pool.insert(txs));
+      if node.with_pool(chain, |pool| pool.insert(txs)).is_ok() {
+        crate::mining::inserted(chain);
+      }
     });
   }
 

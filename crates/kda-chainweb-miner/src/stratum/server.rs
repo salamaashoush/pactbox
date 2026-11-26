@@ -248,6 +248,8 @@ struct Session {
   log: Logger,
   out: Mutex<TcpStream>,
   nonce1: u64,
+  /// Held across sending `mining.set_target`, so the target the miner was
+  /// sent last is the one its shares are checked against.
   target: Mutex<HashTarget>,
   /// Subscribed, so notified of jobs; or closed.
   state: Mutex<State>,
@@ -411,7 +413,6 @@ impl Session {
     }
     log.info(format!("setting session target {}", crate::target::hex_be(&new)));
     *target = new;
-    drop(target);
     self.send(&protocol::set_target(&new));
   }
 
@@ -428,14 +429,18 @@ impl Session {
       current = self.ctx.changed.wait(current).unwrap_or_else(PoisonError::into_inner);
     }
     let job_target = current.0.as_ref().map_or([0; 32], |j| j.target);
+    let mut seen = current.0.as_ref().map(|j| j.id);
+    drop(current);
     let target = easier(job_target, level_target(MAX_SESSION_LEVEL));
-    *self.target.lock().unwrap_or_else(PoisonError::into_inner) = target;
     self.log.info(format!(
       "setting initial session target: {}",
       crate::target::hex_be(&target)
     ));
+    let mut session_target = self.target.lock().unwrap_or_else(PoisonError::into_inner);
+    *session_target = target;
     self.send(&protocol::set_target(&target));
-    let mut seen = current.0.as_ref().map(|j| j.id);
+    drop(session_target);
+    let mut current = self.ctx.current.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
       if *self.state.lock().unwrap_or_else(PoisonError::into_inner) == State::Closed {
         return;

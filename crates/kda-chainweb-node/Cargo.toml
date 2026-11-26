@@ -22,6 +22,7 @@ http-body = "1"
 kda-chainweb-data.workspace = true
 kda-chainweb-header.workspace = true
 kda-chainweb-mempool.workspace = true
+kda-chainweb-miner.workspace = true
 kda-chainweb-pact.workspace = true
 kda-chainweb-payload.workspace = true
 kda-chainweb-rest.workspace = true
@@ -39,7 +40,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "json", "registry", "std"] }
 
 [dev-dependencies]
-kda-chainweb-miner.workspace = true
 kda-pact-network.workspace = true
 ruzstd = "0.8"
 ureq = { version = "3", default-features = false }

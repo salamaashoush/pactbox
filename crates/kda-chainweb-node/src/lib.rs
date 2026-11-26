@@ -17,7 +17,7 @@ mod serve;
 
 pub use follow::{FollowError, Follower, Round, Start};
 pub use metrics::Metrics;
-pub use mining::MiningConfig;
+pub use mining::{InNode, MiningConfig};
 pub use node::{Advanced, Clock, Local, Node, NodeConfig, NodeError, Proof, Submission};
 pub use p2p::{Network, P2p, P2pConfig, Server};
 pub use rest::Served;

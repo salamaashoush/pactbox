@@ -205,14 +205,39 @@ its executed head by the `Executor` and refilled every fifteen seconds,
 `child_fields`, `/mining/solved` (proof of work, monotonic extension of
 the cut, header validation, store, run) and `/mining/updates` (`New Cut`,
 `Refreshed Block`), with chainweb-node's codes, texts and content types.
-`run --mining --miner-key K [--miner-account A]` mines alone without
-peers, or hands mined cuts to the follower to join. The wire format
+`run --enable-mining-coordination --mining-public-key K` mines alone
+without peers, or hands mined cuts to the follower to join. The wire format
 (`WorkHeader`, solved work, chain bytes) is `kda-chainweb-header`'s
 `work`. `kda-chainweb-miner` is the mining client, chainweb-mining-client
 0.8's workers, flags and Stratum protocol: CPU (midstate, SIMD lanes, all
 cores), GPU (wgpu: Metal, Vulkan, DX12), CPU and GPU together, Stratum
 for ASICs, external, on demand, constant delay and simulation. The
 simulator's in-process sealing stays in `kda-pact-network`.
+
+When a development network produces blocks is decided once, by
+`kda-chainweb-pact`'s `MiningSchedule`: devnet's mining trigger (batch
+period, confirmation count and period, the cooldown between a round's
+blocks, a flush block after new transactions, two blocks on every chain
+at start, a block height after the idle period) as a state machine fed
+the mempool's inserts and the cuts the network moves to, with the time
+passed in. The trigger asks for one block every 0.616 idle periods, which
+chainweb-mining-client's on-demand worker turns into about a height; the
+producers here make the height themselves. It lives beside the `Executor` rather than in
+`kda-chainweb-miner` because both producers depend on that crate and the
+simulator builds for the browser, which the mining client (wgpu, ureq,
+tokio) does not. The node uses it for chainweb-node's in-node mining
+(`--enable-node-mining`, `--node-mining-public-key`, with mining
+coordination on): blocks for that miner through the coordinator's own
+work and solved paths, mining the lowest chains the cut lets through
+until the chain the schedule named can take a block; the work goes back
+unsolved without proof of work and through the mining client's CPU
+worker, off the node's thread, with it. The schedule's knobs are keys of
+the node's own under `chainweb.mining.nodeMining` (`batchPeriod`,
+`confirmations`, `confirmationPeriod`, `idlePeriod`, `cooldown`, periods
+in microseconds) and `--node-mining-*` flags; `GET /config` leaves them
+out. `kda-pact-network` seals a round for each block the schedule wants,
+on the system clock for `pact server --chains` and on a simulated one in
+the REPL, where a commit asks for one block and nothing else.
 
 `kda-chainweb-rest` (exists). Chainweb's service API over a backend
 trait (`Backend`): the Pact endpoints (`send`, `poll`, `listen`, `local`
@@ -240,9 +265,10 @@ header and block update streams for a backend that serves them
 (`--header-stream`), `/spv2`, `/spv/eth`, and the P2P API's `GET /config`
 for a backend with a configuration; all checked against chainweb-node
 3.2.1's own answers (`kda-chainweb-data`, `fixtures/development-service`).
-To come: the node's configuration for `GET /config` and its
-`--header-stream` flag, and the backup API, with the node's
-configuration.
+The node turns the update streams on with `headerStream`
+(`--header-stream`) and answers `GET /config` with its configuration as
+chainweb-node renders it (`config::Loaded::published`), hiding what
+chainweb-node hides.
 
 `kda-chainweb-node` (exists). Following the cut from peers (`Follower`),
 the validating `Node` (each chain's Pact state brought to the followed
@@ -251,21 +277,23 @@ point and re-run when the cut moves to another branch, each chain's
 mempool fed from `/send` against the executed head and given back what a
 reorganisation orphans), its service API (`Served`, a `kda-chainweb-rest`
 backend) on the node's own thread (`Running`), and the binary:
-`kda-chainweb-node run --network <name> --data <dir> [--snapshot <dir>
---at <height>]` (plus `--peer host:port`, `--http-peers` to reach peers'
-service APIs over plain HTTP, `--port`, `--interface`, `--history`,
+`kda-chainweb-node run --chainweb-version <name> --database-directory
+<dir> [--snapshot <dir> --at <height>]` (plus `--known-peer-info
+[<id>@]host:port`, `--http-peers` to reach peers' service APIs over plain
+HTTP, `--service-port`, `--service-interface`, `--history`,
 `--max-height`) and `follow`. A chain starts from a chainweb-node Pact
 database at the cut's block (`pact-v1-chain-<id>.sqlite` in the snapshot
 directory), from its genesis block where Pact 5 runs it, or from what the
 store already holds; the follower then runs on its own store connection
 and hands each joined cut to the node's thread. On the P2P network
 (`p2p`) the node serves the P2P API on its own thread, keeps sessions on
-the cut network (exchanging peers, announcing itself with `--hostname`,
-putting every cut it moves to) and on each chain's mempool network (the
-mempool's sync protocol), and hands the cuts peers put to the follower
-(`Follower::offered`); `--p2p-port`, `--known-peer [<id>@]host:port`,
-`--max-peers`. Against chainweb-node 3.2.1 it syncs a development network
-from it and the node syncs from it, cuts byte for byte equal, and a
+the cut network (exchanging peers, announcing itself with
+`--p2p-hostname`, putting every cut it moves to) and on each chain's
+mempool network (the mempool's sync protocol), and hands the cuts peers
+put to the follower (`Follower::offered`); `--p2p-port`,
+`--p2p-max-peer-count`. Against chainweb-node 3.2.1 it syncs a
+development network from it and the node syncs from it, cuts byte for
+byte equal, and a
 transaction sent to one is mined by the other. The node reads
 chainweb-node's configuration (`config`: its YAML files and flags,
 `--print-config` byte for byte its layout, unsupported keys refused

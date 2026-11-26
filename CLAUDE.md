@@ -64,7 +64,8 @@ owner rather than adding a copy.
   `kda-chainweb-spv`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
   the block `Executor` (validating blocks and building them to mine), a
-  chain's `PactState`: `kda-chainweb-pact`. Block
+  chain's `PactState`, the development mining schedule
+  (`MiningSchedule`): `kda-chainweb-pact`. Block
   sources, the node REST client, peers and the peer database, TLS with
   peer-id pinning, and request pacing: `kda-chainweb-sync`.
   Transaction validation before a command runs and `InsertError`:

@@ -64,6 +64,10 @@ pub struct Services {
   pub p2p: Option<p2p::Server>,
   /// The backup API, backing up into this directory.
   pub backup: Option<PathBuf>,
+  /// The header and block update streams on the service API.
+  pub header_stream: bool,
+  /// The P2P API's answer to `GET /config`.
+  pub config: Option<String>,
 }
 
 thread_local! {
@@ -138,7 +142,7 @@ impl Running {
       Services {
         mining,
         p2p,
-        backup: None,
+        ..Services::default()
       },
     )
   }
@@ -155,7 +159,13 @@ impl Running {
     log: AccessLog,
     services: Services,
   ) -> Result<Self, String> {
-    let Services { mining, p2p, backup } = services;
+    let Services {
+      mining,
+      p2p,
+      backup,
+      header_stream,
+      config,
+    } = services;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let (cuts, mut incoming) = channel::unbounded_channel::<Cut>();
@@ -171,7 +181,11 @@ impl Running {
             return Ok(());
           },
         };
-        kda_chainweb_rest::install(Box::new(Served::new(Rc::clone(&node))));
+        kda_chainweb_rest::install(Box::new(
+          Served::new(Rc::clone(&node))
+            .with_header_stream(header_stream)
+            .with_config(config),
+        ));
         let blocks = Arc::new(Notify::new());
         let log = Arc::new(log);
         let service = Service {
@@ -218,6 +232,7 @@ impl Running {
           });
           if mines {
             tokio::task::spawn_local(mining::run());
+            tokio::task::spawn_local(mining::produce());
           }
           if let Some(backups) = backups {
             tokio::task::spawn_local(backups);

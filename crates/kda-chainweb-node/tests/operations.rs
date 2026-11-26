@@ -1,6 +1,7 @@
 //! A running node's operations endpoints: the backup API makes a backup a
-//! store opens with the node's heads, and `/metrics` reports the node in
-//! Prometheus's text format.
+//! store opens with the node's heads, `/metrics` reports the node in
+//! Prometheus's text format, the P2P API answers `GET /config` with the
+//! configuration, and `headerStream` turns on the update streams.
 
 #[cfg(test)]
 mod tests {
@@ -8,9 +9,11 @@ mod tests {
   use std::net::{SocketAddr, TcpStream};
   use std::path::PathBuf;
 
-  use kda_chainweb_node::{Node, Running, Services};
+  use kda_chainweb_node::config::Loaded;
+  use kda_chainweb_node::{Node, P2p, P2pConfig, Running, Services};
   use kda_chainweb_rest::AccessLog;
   use kda_chainweb_store::Store;
+  use kda_chainweb_sync::{PeerDb, tls};
   use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
 
   fn version() -> ChainwebVersion {
@@ -119,5 +122,68 @@ mod tests {
       );
     }
     drop(running);
+  }
+
+  #[test]
+  fn the_configuration_decides_get_config_and_the_update_streams() {
+    let clock = || 1_700_000_000_000_000;
+    for header_stream in [true, false] {
+      let data = temp_dir(&format!("configured-{header_stream}"));
+      let text = format!("chainweb:\n  chainwebVersion: development\n  headerStream: {header_stream}\n");
+      let loaded = Loaded::read(&[("node.yaml".to_owned(), text)]).expect("read");
+      let p2p = P2p::open(
+        P2pConfig::new(
+          "127.0.0.1:0".parse().expect("an address"),
+          Some("127.0.0.1".to_owned()),
+          data.join("p2p"),
+        ),
+        &version(),
+        PeerDb::of(&version(), []),
+        clock(),
+      )
+      .expect("P2P");
+      let me = p2p.me().cloned().expect("an address");
+      let (server, _network) = p2p.split().expect("TLS");
+      let init = {
+        let data = data.clone();
+        move || -> Result<Node, String> {
+          let store = Store::open(&data, version()).map_err(|e| e.to_string())?;
+          let mut node = Node::open(store, Box::new(clock)).map_err(|e| e.to_string())?;
+          node.start_from_genesis().map_err(|e| e.to_string())?;
+          Ok(node)
+        }
+      };
+      let services = Services {
+        p2p: Some(server),
+        header_stream: loaded.config.header_stream,
+        config: Some(loaded.published()),
+        ..Services::default()
+      };
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+      let running = Running::start_services(init, listener, AccessLog::Stdout, services).expect("the node starts");
+
+      let agent = tls::peer_agent(&me, std::time::Duration::from_secs(10)).expect("an agent");
+      let mut answer = agent
+        .get(format!("https://{}/config", me.address))
+        .call()
+        .expect("an answer");
+      assert_eq!(answer.status().as_u16(), 200);
+      assert_eq!(answer.body_mut().read_to_string().expect("a body"), loaded.published());
+
+      let mut stream = TcpStream::connect(running.address()).expect("the node listens");
+      write!(
+        stream,
+        "GET /chainweb/0.0/development/header/updates HTTP/1.1\r\nHost: localhost\r\n\r\n"
+      )
+      .expect("sent");
+      let mut status = [0; 12];
+      stream.read_exact(&mut status).expect("a status line");
+      let expected: &[u8] = if header_stream {
+        b"HTTP/1.1 200"
+      } else {
+        b"HTTP/1.1 404"
+      };
+      assert_eq!(&status, expected);
+    }
   }
 }

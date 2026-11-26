@@ -7,12 +7,13 @@ use std::convert::Infallible;
 use std::fmt;
 #[cfg(feature = "sqlite")]
 use std::path::PathBuf;
+use std::time::Duration;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, ValidationError, child_fields, genesis_fields};
 use kda_chainweb_mempool::{Config, InsertError, Limits, Rejected, Transaction, Unreadable, badlisted_result};
 use kda_chainweb_pact::{
-  ExecSettings, GasPurchaseFailure, Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult, Miner, PactState,
-  Submitted, block_reward,
+  ExecSettings, GasPurchaseFailure, Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult, Miner,
+  MiningPolicy, MiningSchedule, MiningStep, PactState, Submitted, block_reward,
 };
 use kda_chainweb_payload::{BlockOutputs, BlockPayload, PayloadHash};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
@@ -56,9 +57,9 @@ pub enum BlockTime {
 /// When blocks are sealed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mining {
-  /// After every command sent to the network, so each is in a block of its
-  /// own and its result can be polled and proved at once.
-  PerCommand,
+  /// As the schedule decides from the commands the chains take in and
+  /// the rounds sealed ([`Network::produce`]).
+  OnDemand(MiningPolicy),
   /// Only when [`Network::mine`] is called.
   Manual,
 }
@@ -82,8 +83,8 @@ pub struct NetworkConfig {
 
 impl NetworkConfig {
   /// Chainweb's `development` network over twenty chains, its genesis,
-  /// Chainweb's execution settings and limits, a block per command, thirty
-  /// seconds a block, no miner, in memory.
+  /// Chainweb's execution settings and limits, a block for each batch of
+  /// commands, thirty seconds a block, no miner, in memory.
   #[must_use]
   pub fn development() -> Self {
     Self {
@@ -91,7 +92,7 @@ impl NetworkConfig {
       backend: Backend::Memory,
       settings: ExecSettings::chainweb(),
       genesis: true,
-      mining: Mining::PerCommand,
+      mining: Mining::OnDemand(MiningPolicy::immediate()),
       block_time: BlockTime::Interval(30_000_000),
       spv_proof_window: None,
       miner: Miner::none(),
@@ -154,7 +155,10 @@ impl From<ProofError> for NetworkError {
 pub struct Network {
   version: ChainwebVersion,
   settings: ExecSettings,
-  mining: Mining,
+  schedule: Option<MiningSchedule>,
+  /// The schedule's clock with blocks at fixed intervals, which moves
+  /// only as the schedule needs it to.
+  simulated: Duration,
   block_time: BlockTime,
   miner: Miner,
   limits: Limits,
@@ -217,7 +221,8 @@ impl Network {
     let mut network = Self {
       version,
       settings,
-      mining,
+      schedule: None,
+      simulated: Duration::ZERO,
       block_time,
       miner,
       limits,
@@ -233,6 +238,7 @@ impl Network {
     if network.block_time == BlockTime::WallClock {
       network.mine()?;
     }
+    network.set_mining(mining);
     Ok(network)
   }
 
@@ -253,7 +259,74 @@ impl Network {
 
   #[must_use]
   pub fn mining(&self) -> Mining {
-    self.mining
+    self
+      .schedule
+      .as_ref()
+      .map_or(Mining::Manual, |s| Mining::OnDemand(*s.policy()))
+  }
+
+  /// Mines from now on as `mining` says; blocks a schedule owed are
+  /// forgotten.
+  pub fn set_mining(&mut self, mining: Mining) {
+    self.schedule = match mining {
+      Mining::OnDemand(policy) => Some(MiningSchedule::new(
+        policy,
+        self.version.graph.chains().collect(),
+        self.clock(),
+      )),
+      Mining::Manual => None,
+    };
+  }
+
+  /// A service starting: the schedule's first blocks, on every chain.
+  pub fn start_producing(&mut self) {
+    if let Some(s) = &mut self.schedule {
+      s.start();
+    }
+  }
+
+  /// The schedule's clock: the system clock with blocks made at its time,
+  /// or a simulated one.
+  fn clock(&self) -> Duration {
+    match self.block_time {
+      BlockTime::WallClock => Duration::from_micros(u64::try_from(wall_clock()).unwrap_or(0)),
+      BlockTime::Interval(_) => self.simulated,
+    }
+  }
+
+  /// Tells the schedule that `cid` took in commands.
+  pub fn inserted(&mut self, cid: ChainId) {
+    let now = self.clock();
+    if let Some(s) = &mut self.schedule {
+      s.inserted(cid, now);
+    }
+  }
+
+  /// Seals the rounds the schedule wants by now. On the simulated clock,
+  /// time moves on until the commands taken in have every block they are
+  /// owed; on the system clock, the answer is how long until the schedule
+  /// wants another, `None` for not until commands or rounds come. Each
+  /// round seals every chain: chains advance together here.
+  ///
+  /// # Errors
+  ///
+  /// As [`Network::mine`].
+  pub fn produce(&mut self) -> Result<Option<Duration>, NetworkError> {
+    loop {
+      let now = self.clock();
+      let Some(schedule) = &mut self.schedule else {
+        return Ok(None);
+      };
+      match schedule.step(now) {
+        MiningStep::Produce(_) => self.mine()?,
+        MiningStep::Wait(at) => match self.block_time {
+          BlockTime::Interval(_) if schedule.pending() => self.simulated = at,
+          BlockTime::Interval(_) => return Ok(None),
+          BlockTime::WallClock => return Ok(Some(at.saturating_sub(now))),
+        },
+        MiningStep::Rest => return Ok(None),
+      }
+    }
   }
 
   #[must_use]
@@ -313,8 +386,8 @@ impl Network {
   }
 
   /// Runs `tx` on `cid` without checking signatures, as the REPL trusts
-  /// `env-sigs`, and returns its result; with [`Mining::PerCommand`] the
-  /// command's block is sealed first, so the result carries its metadata.
+  /// `env-sigs`, and returns its result; the schedule then seals what it
+  /// wants, and a result in a sealed block carries its metadata.
   ///
   /// # Errors
   ///
@@ -344,18 +417,18 @@ impl Network {
   /// The first chain whose command could not be built or paid for, or a
   /// block that cannot be mined.
   pub fn send_all(&mut self, tx: &Tx) -> Result<Vec<CommandResult>, NetworkError> {
-    let mining = std::mem::replace(&mut self.mining, Mining::Manual);
-    let results: Result<Vec<_>, _> = (0..self.chains.len())
-      .map(|i| self.send(self.chains[i].id(), tx))
-      .collect();
-    self.mining = mining;
-    let mut results = results?;
-    if self.mining == Mining::PerCommand {
-      self.mine()?;
-      for (i, r) in results.iter_mut().enumerate() {
-        if let Some(polled) = r.req_key.hash().and_then(|k| self.chains[i].poll(&k)) {
-          *r = polled;
-        }
+    let mut results = Vec::with_capacity(self.chains.len());
+    for i in 0..self.chains.len() {
+      let cid = self.chains[i].id();
+      let (command, payload) = self.build(cid, tx)?;
+      let sub = Submitted::new(&command, payload);
+      results.push(self.run(cid, command.to_json().into_bytes(), &sub)?);
+      self.inserted(cid);
+    }
+    self.produce()?;
+    for (i, r) in results.iter_mut().enumerate() {
+      if let Some(polled) = r.req_key.hash().and_then(|k| self.chains[i].poll(&k)) {
+        *r = polled;
       }
     }
     Ok(results)
@@ -425,9 +498,8 @@ impl Network {
       // block builder drops it; `/poll` reports that.
       let _ = self.run(cid, command.to_json().into_bytes(), &sub);
     }
-    if self.mining == Mining::PerCommand {
-      self.mine()?;
-    }
+    self.inserted(cid);
+    self.produce()?;
     Ok(keys)
   }
 
@@ -457,10 +529,8 @@ impl Network {
   }
 
   fn after_command(&mut self, cid: ChainId, result: CommandResult) -> Result<CommandResult, NetworkError> {
-    if self.mining == Mining::Manual {
-      return Ok(result);
-    }
-    self.mine()?;
+    self.inserted(cid);
+    self.produce()?;
     Ok(
       match result.req_key.hash().and_then(|k| self.chains[cid.index()].poll(&k)) {
         Some(polled) => polled,
@@ -524,23 +594,9 @@ impl Network {
       // were it to fail, the block would pay none.
       let _ = chain.open_block(&self.settings, &self.miner, &reward);
     }
-    Ok(())
-  }
-
-  /// Seals rounds until every chain's head is no older than `age`
-  /// microseconds by the node's clock.
-  ///
-  /// # Errors
-  ///
-  /// As [`Network::mine`].
-  pub fn refresh(&mut self, age: i64) -> Result<(), NetworkError> {
-    let now = self.now();
-    if self
-      .chains
-      .iter()
-      .any(|c| now.saturating_sub(c.head().header.creation_time()) > age)
-    {
-      self.mine()?;
+    let now = self.clock();
+    if let Some(s) = &mut self.schedule {
+      s.advanced(now);
     }
     Ok(())
   }

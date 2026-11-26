@@ -6,7 +6,8 @@
 //! A [`Network`] runs commands on a chain ([`Network::send`] for a [`Tx`]
 //! whose signatures it trusts, [`Network::submit`] for a signed command)
 //! with the chain data of the block being built, and seals blocks on every
-//! chain at once ([`Network::mine`]). [`Network::spv_proof`] is Chainweb's
+//! chain at once ([`Network::mine`]), when asked or as the mining schedule
+//! Chainweb's development networks use decides ([`Mining::OnDemand`]). [`Network::spv_proof`] is Chainweb's
 //! `/spv`: a transaction output proof from a command's result up through
 //! its block and across adjacent headers to the target chain, encoded as
 //! Chainweb encodes it. Each chain verifies such proofs for `verify-spv`
@@ -37,7 +38,7 @@ mod tx;
 pub use chain::{Block, Chain, ChainSpv};
 pub use genesis::{Account, GenesisTx};
 pub use kda_chainweb_mempool::{InsertError, Limits, Rejected};
-pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalOptions, LocalResult, Miner};
+pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalOptions, LocalResult, Miner, MiningPolicy};
 pub use kda_chainweb_spv::{OutputProof, ProofError};
 pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
 pub use network::{Backend, BlockTime, Mining, Network, NetworkConfig, NetworkError};

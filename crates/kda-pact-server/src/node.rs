@@ -1,26 +1,26 @@
 //! `pact server --chains`: a network of chains served as a Chainweb node,
 //! through Chainweb's service API (`kda-chainweb-rest`), the network its
-//! backend. Blocks are mined on demand, at an interval, or when asked
+//! backend. Blocks are mined on demand, as the mining schedule decides
+//! from the transactions sent and the blocks sealed, or only when asked
 //! through the mining client's `/make-blocks`.
 //!
 //! The network lives on the server's one thread, as the single-chain
 //! server's evaluator does.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use kda_chainweb_rest::with_backend;
-use kda_pact_network::{BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, Miner, Mining, NetworkConfig};
+use kda_pact_network::{
+  BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, Miner, Mining, MiningPolicy, NetworkConfig,
+};
 use kda_pact_vm::NamespacePolicy;
 use tokio::sync::Notify;
 
 /// When blocks are mined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MiningMode {
-  /// A round for each `/send`, and whatever rounds a `/spv` proof needs.
-  OnDemand,
-  /// A round every so often.
-  Interval(Duration),
+  /// As the mining schedule decides, starting with two rounds.
+  OnDemand(MiningPolicy),
   /// Only when `/make-blocks` asks.
   Manual,
 }
@@ -61,8 +61,8 @@ impl NodeConfig {
       settings,
       genesis: self.genesis,
       mining: match self.mining {
-        MiningMode::OnDemand => Mining::PerCommand,
-        MiningMode::Interval(_) | MiningMode::Manual => Mining::Manual,
+        MiningMode::OnDemand(policy) => Mining::OnDemand(policy),
+        MiningMode::Manual => Mining::Manual,
       },
       block_time: BlockTime::WallClock,
       miner: self.miner.clone(),
@@ -71,19 +71,30 @@ impl NodeConfig {
   }
 }
 
-/// Mines a round every `period` on the server's runtime. A round that
-/// cannot be mined ends it: the next would fail on the same heads.
-pub(crate) fn mine_every(period: Duration, blocks: Arc<Notify>) {
+/// Asks the network for the rounds its schedule wants, whenever it said
+/// to and whenever blocks or transactions arrive (`blocks` is woken for
+/// both), and wakes `/listen` after each time. A round that cannot be
+/// mined ends it: the next would fail on the same heads.
+pub(crate) fn produce(blocks: Arc<Notify>) {
   tokio::spawn(async move {
-    let mut ticks = tokio::time::interval(period);
-    ticks.tick().await;
     loop {
-      ticks.tick().await;
-      let mined = with_backend(|b| b.make_blocks(1)).flatten();
+      let next = match with_backend(|b| b.produce()).flatten() {
+        Some(Ok(next)) => next,
+        Some(Err(e)) => {
+          eprintln!("pact server: mining stopped: {e}");
+          return;
+        },
+        None => return,
+      };
       blocks.notify_waiters();
-      if let Some(Err(e)) = mined {
-        eprintln!("pact server: interval mining stopped: {e}");
-        return;
+      let woken = blocks.notified();
+      tokio::pin!(woken);
+      woken.as_mut().enable();
+      match next {
+        Some(wait) => {
+          let _ = tokio::time::timeout(wait, woken).await;
+        },
+        None => woken.await,
       }
     }
   });

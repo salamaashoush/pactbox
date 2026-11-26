@@ -26,13 +26,18 @@ use kda_pact_db::{
   DbError, DefPactExec, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType,
 };
 use kda_pact_network::{
-  ChainGraph, ChainId, ChainwebVersion, ExecSettings, Mining, Network, NetworkConfig, NetworkError, OutputProof, Tx,
+  ChainGraph, ChainId, ChainwebVersion, ExecSettings, Mining, MiningPolicy, Network, NetworkConfig, NetworkError,
+  OutputProof, Tx,
 };
 use kda_pact_value::{
   DefPactId, Hash, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, PactValue, TableName, Text,
 };
 use kda_pact_vm::state::{CapState, Loaded, PactEvent};
 use kda_pact_vm::{CompileValue, Machine, SpvSupport, TxResult};
+
+/// How a session mines while auto-mining is on: a block on every chain
+/// once the transactions open are committed.
+const AUTO_MINE: Mining = Mining::OnDemand(MiningPolicy::immediate());
 
 /// The network a multi-chain session runs on.
 #[derive(Clone, Debug)]
@@ -64,7 +69,7 @@ impl ChainsConfig {
       },
       settings: ExecSettings::permissive(),
       genesis: self.genesis,
-      mining: Mining::Manual,
+      mining: AUTO_MINE,
       ..NetworkConfig::development()
     })
   }
@@ -104,7 +109,6 @@ pub(crate) struct Chains {
   /// `None` until `env-chain-data` names a chain: until then each
   /// top-level form runs on every chain.
   selected: Option<ChainId>,
-  auto_mine: bool,
   parked: Vec<Parked>,
   open: Vec<Option<OpenTx>>,
   /// The transaction hash outside transactions, which `env-hash` sets.
@@ -132,7 +136,6 @@ impl Chains {
       network,
       current,
       selected: None,
-      auto_mine: true,
       parked: (0..order).map(|_| Parked::default()).collect(),
       open: (0..order).map(|_| None).collect(),
       hash,
@@ -178,7 +181,10 @@ impl Chains {
   }
 
   pub(crate) fn set_auto_mine(&mut self, on: bool) {
-    self.auto_mine = on;
+    self
+      .network
+      .borrow_mut()
+      .set_mining(if on { AUTO_MINE } else { Mining::Manual });
   }
 
   /// Starts running a form on every chain, at load depth `depth`, unless a
@@ -353,9 +359,12 @@ impl Chains {
       gas_limit: m.tx_env().chain.gas_limit,
     };
     let result = CommandResult::from_tx_result(req_key, tx, report);
-    if let Some(chain) = self.network.borrow_mut().chain_mut(cid) {
+    let mut network = self.network.borrow_mut();
+    if let Some(chain) = network.chain_mut(cid) {
       chain.add_transaction(&open.command, result);
+      network.inserted(cid);
     }
+    drop(network);
     if let Some(exec) = continuation
       && let Some(provenance) = exec.yield_.as_ref().and_then(|y| y.provenance.as_ref())
       && let Ok(target) = provenance.target_chain.parse::<ChainId>()
@@ -379,18 +388,18 @@ impl Chains {
   }
 
   /// After a transaction commits: the transaction hash outside
-  /// transactions again, and with auto-mining on and no transaction open
-  /// anywhere, a block on every chain. After a rollback, [`Chains::refresh`]
+  /// transactions again, and with no transaction open anywhere, the blocks
+  /// the mining schedule wants. After a rollback, [`Chains::refresh`]
   /// alone.
   ///
   /// # Errors
   ///
   /// The block cannot be mined.
   pub(crate) fn after_commit(&mut self, m: &mut Machine) -> Result<(), NetworkError> {
-    let mined = if self.auto_mine && !self.any_open() {
-      self.network.borrow_mut().mine()
-    } else {
+    let mined = if self.any_open() {
       Ok(())
+    } else {
+      self.network.borrow_mut().produce().map(|_| ())
     };
     self.refresh(m);
     mined

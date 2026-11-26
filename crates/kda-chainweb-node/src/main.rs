@@ -26,7 +26,8 @@ use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
 use kda_chainweb_mempool::Limits;
 use kda_chainweb_node::config::{Config, Loaded, Overrides};
 use kda_chainweb_node::{
-  FollowError, Follower, Metrics, MiningConfig, Node, NodeConfig, P2p, P2pConfig, Progress, Running, Services, Start,
+  FollowError, Follower, InNode, Metrics, MiningConfig, Node, NodeConfig, P2p, P2pConfig, Progress, Running, Services,
+  Start,
 };
 use kda_chainweb_pact::executes;
 use kda_chainweb_rest::AccessLog;
@@ -100,7 +101,7 @@ enum Command {
     #[arg(long)]
     no_compact_pact: bool,
     /// Also drop old payloads, and headers outside the SPV window.
-    #[arg(long = "compact-rocksdb", alias = "compact-blocks")]
+    #[arg(long = "compact-rocksdb")]
     compact_blocks: bool,
     /// Also drop the transaction index below the payloads kept.
     #[arg(long)]
@@ -121,7 +122,7 @@ fn main() -> ExitCode {
       from,
       max_height,
       http_peers,
-    } => configured(&config, |c| follow(c, from, max_height, http_peers)),
+    } => configured(&config, |l| follow(&l.config, from, max_height, http_peers)),
     Command::Run {
       config,
       snapshot,
@@ -129,9 +130,9 @@ fn main() -> ExitCode {
       history,
       max_height,
       http_peers,
-    } => configured(&config, |c| {
+    } => configured(&config, |l| {
       run(
-        c,
+        l,
         &Launch {
           snapshot,
           at,
@@ -147,8 +148,14 @@ fn main() -> ExitCode {
       compact_blocks,
       compact_transaction_index,
       depth,
-    } => configured(&config, |c| {
-      compact(c, no_compact_pact, compact_blocks, compact_transaction_index, depth)
+    } => configured(&config, |l| {
+      compact(
+        &l.config,
+        no_compact_pact,
+        compact_blocks,
+        compact_transaction_index,
+        depth,
+      )
     }),
   };
   match result {
@@ -163,7 +170,7 @@ fn main() -> ExitCode {
 
 /// Loads the configuration and, unless it is to be printed, installs the
 /// logger and runs `f` with it.
-fn configured(overrides: &Overrides, f: impl FnOnce(&Config) -> Outcome) -> Outcome {
+fn configured(overrides: &Overrides, f: impl FnOnce(&Loaded) -> Outcome) -> Outcome {
   let loaded = Loaded::load(overrides)?;
   if overrides.print_config {
     print!("{}", loaded.print());
@@ -173,7 +180,7 @@ fn configured(overrides: &Overrides, f: impl FnOnce(&Config) -> Outcome) -> Outc
   for key in &loaded.unknown {
     tracing::warn!(target: "node", "configuration key {key} is not one of chainweb-node's: ignored");
   }
-  f(&loaded.config)
+  f(&loaded)
 }
 
 /// The version the configuration names.
@@ -293,19 +300,38 @@ fn p2p_config(config: &Config, data: &Path, http_peers: bool) -> P2pConfig {
 
 fn mining_config(config: &Config) -> Result<Option<MiningConfig>, String> {
   let m = &config.mining;
+  if m.node.enabled {
+    if !m.enabled {
+      return Err("In-node mining is enabled but mining coordination is disabled".to_owned());
+    }
+    if m.node.miner.account.is_empty() {
+      return Err("In-node Mining is enabled but no miner id is configured".to_owned());
+    }
+  }
   if !m.enabled {
     return Ok(None);
   }
-  let Some(first) = m.miners.first() else {
-    return Err("mining coordination is enabled but no miner is configured: give --mining-public-key".to_owned());
+  let mut miners = m.miners.clone();
+  if m.node.enabled {
+    miners.push(m.node.miner.clone());
+  }
+  let Some(first) = miners.first() else {
+    return Err(
+      "mining coordination is enabled but no miner is configured: give --mining-public-key or --node-mining-public-key"
+        .to_owned(),
+    );
   };
   let mut c = MiningConfig::new(first.clone());
-  c.miners.clone_from(&m.miners);
+  c.miners = miners;
   c.request_limit = m.limit;
   c.update_stream_limit = m.update_stream_limit;
   c.update_stream_timeout = m.update_stream_timeout;
   c.payload_refresh = m.payload_refresh_delay;
   c.target_fork_override = m.target_fork_override;
+  c.in_node = m.node.enabled.then(|| InNode {
+    miner: m.node.miner.clone(),
+    policy: m.node.policy,
+  });
   Ok(Some(c))
 }
 
@@ -346,24 +372,28 @@ fn prune_at_start(data: &Path, version: &ChainwebVersion, mode: ForkPruning) -> 
   Ok(())
 }
 
-fn services(config: &Config, data: &Path, p2p: Option<kda_chainweb_node::Server>) -> Result<Services, String> {
+fn services(loaded: &Loaded, data: &Path) -> Result<Services, String> {
+  let config = &loaded.config;
   Ok(Services {
     mining: mining_config(config)?,
-    p2p,
+    p2p: None,
     backup: config
       .backup
       .api
       .then(|| config.backup.directory.clone().unwrap_or_else(|| data.join("backups"))),
+    header_stream: config.header_stream,
+    config: Some(loaded.published()),
   })
 }
 
-fn run(config: &Config, start: &Launch) -> Outcome {
+fn run(loaded: &Loaded, start: &Launch) -> Outcome {
+  let config = &loaded.config;
   let version = version_of(config)?;
   let data = data_of(config)?;
   prune_at_start(&data, &version, config.prune)?;
   let peers = peers_of(config, &version);
   let metrics = Metrics::new();
-  let mut services = services(config, &data, None)?;
+  let mut services = services(loaded, &data)?;
   let address = std::net::SocketAddr::new(config.service.interface, config.service.port);
   if services.mining.is_some() && peers.entries().is_empty() {
     return mine_alone(config, &data, version, peers, services, &metrics);
