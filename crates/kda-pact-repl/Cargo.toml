@@ -19,4 +19,5 @@ kda-pact-num.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-typecheck.workspace = true
 kda-pact-value.workspace = true
+kda-pact-verify.workspace = true
 kda-pact-vm.workspace = true

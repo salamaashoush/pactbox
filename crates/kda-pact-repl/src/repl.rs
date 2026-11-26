@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use kda_pact_ir::Span;
 use kda_pact_syntax::{Entry, ErrorAt, SyntaxErrorKind, SyntaxKind, parse};
-use kda_pact_value::Text;
+use kda_pact_value::{ModuleName, Text};
+use kda_pact_verify::{VerifyOptions, VerifyReport};
 use kda_pact_vm::{Machine, PactError};
 
 use crate::host::{Host, ReplConfig};
@@ -37,7 +38,18 @@ impl Repl {
   /// The first uncaught error, or the file (or one it loads) not being
   /// readable.
   pub fn run_file(&mut self, path: &str) -> Result<(), ReplError> {
-    let result = self.host.load_file(&mut self.machine, path, true);
+    let result = self.host.load_file(&mut self.machine, path, true, None);
+    self.finish(result)
+  }
+
+  /// Runs a script as [`run_file`](Self::run_file) does, but only its
+  /// top-level forms that start before the byte offset `until`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`run_file`](Self::run_file).
+  pub fn run_file_until(&mut self, path: &str, until: u32) -> Result<(), ReplError> {
+    let result = self.host.load_file(&mut self.machine, path, true, Some(until));
     self.finish(result)
   }
 
@@ -65,6 +77,28 @@ impl Repl {
     }
     let source = self.host.loaded(&error.repl_span().source).unwrap_or(current);
     Err(ReplError::Pact { error, source })
+  }
+
+  /// Loads a file into the session as `(load "path")` does, keeping what
+  /// is already loaded.
+  ///
+  /// # Errors
+  ///
+  /// As for [`run_file`](Self::run_file).
+  pub fn load(&mut self, path: &str) -> Result<(), ReplError> {
+    let result = self.host.load_file(&mut self.machine, path, false, None);
+    self.finish(result)
+  }
+
+  /// The loaded modules that carry `@model` annotations.
+  pub fn modules_with_models(&mut self) -> Vec<ModuleName> {
+    crate::natives::verify::modules_with_models(&mut self.machine)
+  }
+
+  /// Verifies the module `name`, `None` when the session has not loaded
+  /// it.
+  pub fn verify(&mut self, name: &ModuleName, options: &VerifyOptions) -> Option<VerifyReport> {
+    crate::natives::verify::verify_loaded(&mut self.machine, name, options)
   }
 
   /// Every `expect`-style result recorded so far, in execution order.

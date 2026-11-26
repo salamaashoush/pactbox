@@ -209,7 +209,9 @@ impl Host {
   /// `loadFile`: reads `path`, relative to the directory of the file being
   /// run, and runs it. `reset` first replaces the machine with a fresh one;
   /// test results and REPL settings survive either way.
-  pub(crate) fn load_file(&self, m: &mut Machine, path: &str, reset: bool) -> Result<()> {
+  /// Loads the file at `path`, running its top-level forms in order; with
+  /// `until`, only those that start before that byte offset.
+  pub(crate) fn load_file(&self, m: &mut Machine, path: &str, reset: bool, until: Option<u32>) -> Result<()> {
     if let Some(c) = &self.coverage {
       c.loading(path);
     }
@@ -235,7 +237,7 @@ impl Host {
       m.state_mut().loaded.top_level.clear();
     }
     let previous = std::mem::replace(&mut self.session.borrow_mut().current, src.clone());
-    let result = self.interpret(m, &src);
+    let result = self.interpret(m, &src, until);
     self.session.borrow_mut().current = previous;
     result
   }
@@ -244,13 +246,13 @@ impl Host {
   pub(crate) fn interpret_interactive(&self, m: &mut Machine, code: &str) -> Result<()> {
     let src = Source::new(INTERACTIVE, code);
     self.session.borrow_mut().current = src.clone();
-    self.interpret(m, &src)
+    self.interpret(m, &src, None)
   }
 
   /// `interpretReplProgram`: the whole source is parsed and checked for
   /// shadowed natives before any of it runs; then each top-level form runs
   /// in order, its warnings are printed and its value traced.
-  fn interpret(&self, m: &mut Machine, src: &Rc<Source>) -> Result<()> {
+  fn interpret(&self, m: &mut Machine, src: &Rc<Source>, until: Option<u32>) -> Result<()> {
     self.session.borrow_mut().loaded.insert(src.name.clone(), src.clone());
     let parsed = parse(&src.text, src.entry());
     if let Some(e) = parsed.consensus_error() {
@@ -266,6 +268,9 @@ impl Host {
     }
     for item in items {
       let range = item_node(item).byte_range();
+      if until.is_some_and(|u| range.start >= u) {
+        break;
+      }
       let span = src.source_text().span(range.start, range.end);
       self.session.borrow_mut().in_module = matches!(item, Item::Module(_));
       let result = m.run_item(item, src.source_text());
@@ -370,7 +375,8 @@ impl HostNatives for Host {
 
 /// `mangleFilePath`: a path is relative to the directory of the file that
 /// loads it, unless that file is the prompt or names no directory.
-pub(crate) fn resolve(current: &str, path: &str) -> String {
+#[must_use]
+pub fn resolve(current: &str, path: &str) -> String {
   let p = Path::new(path);
   let cur = Path::new(current);
   if current == INTERACTIVE || p.is_absolute() {

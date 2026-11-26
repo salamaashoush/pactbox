@@ -7,6 +7,7 @@ use lsp_types::{
 
 use crate::hover::signature;
 use crate::model::{Def, DefKind, FileModel};
+use crate::server::Snapshot;
 use crate::workspace::Workspace;
 
 pub(crate) fn kind(def: DefKind) -> SymbolKind {
@@ -108,49 +109,105 @@ pub(crate) fn document(ws: &Workspace, p: &DocumentSymbolParams) -> Option<Docum
   ))
 }
 
-/// Whether the characters of `query` occur in `name` in order, ignoring
-/// case, as editors filter symbol lists.
-fn matches(name: &str, query: &str) -> bool {
-  let mut name = name.chars().flat_map(char::to_lowercase);
-  query.chars().flat_map(char::to_lowercase).all(|q| name.any(|c| c == q))
+/// How well `name` matches `query` as editors filter symbol lists: the
+/// query's characters in order, ignoring case, scored higher where they
+/// run together and start words (after `-`, `.`, `_` or a case change);
+/// `None` when they do not all occur.
+pub(crate) fn fuzzy(name: &str, query: &str) -> Option<u32> {
+  let name: Vec<char> = name.chars().collect();
+  let mut score = 0u32;
+  let mut at = 0usize;
+  let mut previous: Option<usize> = None;
+  for q in query.chars().flat_map(char::to_lowercase) {
+    let found = (at..name.len()).find(|&i| name[i].to_lowercase().eq(std::iter::once(q)))?;
+    let boundary = found == 0
+      || matches!(name[found - 1], '-' | '.' | '_')
+      || (name[found].is_uppercase() && name[found - 1].is_lowercase());
+    score += 1;
+    if boundary {
+      score += 8;
+    }
+    if previous.is_some_and(|p| p + 1 == found) {
+      score += 4;
+    }
+    if found == 0 {
+      score += 8;
+    }
+    previous = Some(found);
+    at = found + 1;
+  }
+  if query.chars().count() == name.len() {
+    score += 16;
+  }
+  Some(score)
 }
 
-pub(crate) fn workspace(ws: &Workspace, p: &WorkspaceSymbolParams) -> WorkspaceSymbolResponse {
-  let mut out = Vec::new();
+/// The most results a workspace query returns; the client filters as the
+/// user types, so the best matches are the ones that matter.
+const LIMIT: usize = 512;
+
+pub(crate) fn workspace(s: &Snapshot, p: &WorkspaceSymbolParams) -> WorkspaceSymbolResponse {
+  let ws = &s.ws;
+  let mut found: Vec<(u32, WorkspaceSymbol)> = Vec::new();
   for (id, file) in ws.files() {
+    if s.cancelled() {
+      break;
+    }
     let model = &file.model;
     let location = |span| Location {
       uri: file.uri.clone(),
       range: model.range(span),
     };
     for m in &model.modules {
-      if matches(&m.name.name, &p.query) {
-        out.push(WorkspaceSymbol {
-          name: m.name.to_string(),
-          kind: if m.interface {
-            SymbolKind::INTERFACE
-          } else {
-            SymbolKind::MODULE
+      if let Some(score) = fuzzy(&m.name.name, &p.query) {
+        found.push((
+          score,
+          WorkspaceSymbol {
+            name: m.name.to_string(),
+            kind: if m.interface {
+              SymbolKind::INTERFACE
+            } else {
+              SymbolKind::MODULE
+            },
+            tags: None,
+            container_name: None,
+            location: OneOf::Left(location(&m.name_span)),
+            data: None,
           },
-          tags: None,
-          container_name: None,
-          location: OneOf::Left(location(&m.name_span)),
-          data: None,
-        });
+        ));
       }
     }
     for d in &model.defs {
-      if matches(&d.name, &p.query) {
-        out.push(WorkspaceSymbol {
-          name: d.name.clone(),
-          kind: kind(d.kind),
-          tags: None,
-          container_name: d.module.map(|m| ws.module_decl(id, m).name.to_string()),
-          location: OneOf::Left(location(&d.name_span)),
-          data: None,
-        });
+      if let Some(score) = fuzzy(&d.name, &p.query) {
+        found.push((
+          score,
+          WorkspaceSymbol {
+            name: d.name.clone(),
+            kind: kind(d.kind),
+            tags: None,
+            container_name: d.module.map(|m| ws.module_decl(id, m).name.to_string()),
+            location: OneOf::Left(location(&d.name_span)),
+            data: None,
+          },
+        ));
       }
     }
   }
-  WorkspaceSymbolResponse::Nested(out)
+  found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+  found.truncate(LIMIT);
+  WorkspaceSymbolResponse::Nested(found.into_iter().map(|(_, s)| s).collect())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::fuzzy;
+
+  #[test]
+  fn fuzzy_prefers_word_starts_and_runs() {
+    assert!(fuzzy("get-balance", "getbal").is_some());
+    assert!(fuzzy("get-balance", "xyz").is_none());
+    assert!(fuzzy("transfer", "tr") > fuzzy("create-transfer", "tr"));
+    assert!(fuzzy("get-balance", "gb") > fuzzy("debug", "gb"));
+    assert!(fuzzy("coin", "coin") > fuzzy("coins", "coin"));
+  }
 }

@@ -98,6 +98,140 @@ fn test_reports_every_file_and_fails_when_one_does() {
   assert!(text(&filtered.stdout).contains("1 of 1 files passed"));
 }
 
+const SELECTABLE: &str = r#"(begin-tx "hello-world")
+(expect "should greet the world" "Hello, World!" "Hello, World!")
+(expect "some other test case" 1 2)
+(commit-tx)
+(begin-tx "hello-salama")
+(expect "should greet salama" "Hello, Salama!" "Hello, Salama!")
+(commit-tx)
+(expect "dup" 1 1)
+(expect "dup" 1 1)
+"#;
+
+#[test]
+fn test_runs_the_tests_a_name_or_line_selects() {
+  let dir = scratch(
+    "select",
+    &[("t.repl", SELECTABLE), ("other.repl", "(expect \"x\" 1 1)\n")],
+  )
+  .unwrap();
+  let one = run(
+    &["test", "t.repl", "--name", "hello-world -> should greet the world"],
+    &dir,
+  )
+  .unwrap();
+  assert!(one.status.success(), "{}", text(&one.stdout));
+  assert!(
+    text(&one.stdout).contains("1 of 1 selected tests passed"),
+    "{}",
+    text(&one.stdout)
+  );
+
+  let tx = run(&["test", "t.repl", "-n", "hello-world", "--format", "json"], &dir).unwrap();
+  assert_eq!(tx.status.code(), Some(1));
+  let report: serde_json::Value = serde_json::from_slice(&tx.stdout).unwrap();
+  assert_eq!(report["units"][0]["status"], "failed");
+  assert_eq!(report["units"][0]["failures"].as_array().unwrap().len(), 1);
+
+  let both = run(
+    &["test", "t.repl", "-n", "hello-salama", "-n", "should greet the world"],
+    &dir,
+  )
+  .unwrap();
+  assert!(both.status.success(), "{}", text(&both.stdout));
+  assert!(text(&both.stdout).contains("2 of 2 selected tests passed"));
+
+  let line = run(&["test", "t.repl:6"], &dir).unwrap();
+  assert!(line.status.success());
+  assert!(
+    text(&line.stdout).contains("PASS  hello-salama -> should greet salama (line 6)"),
+    "{}",
+    text(&line.stdout)
+  );
+
+  let ambiguous = run(&["test", "t.repl", "-n", "dup"], &dir).unwrap();
+  assert_eq!(ambiguous.status.code(), Some(2));
+  assert!(
+    text(&ambiguous.stderr).contains("matches 2 tests"),
+    "{}",
+    text(&ambiguous.stderr)
+  );
+  let two_files = run(&["test", "t.repl", "other.repl", "-n", "x"], &dir).unwrap();
+  assert_eq!(two_files.status.code(), Some(2));
+}
+
+#[test]
+fn test_lists_every_transaction_and_expectation() {
+  let dir = scratch("list", &[("t.repl", SELECTABLE)]).unwrap();
+  let out = run(&["test", "--list", "--format", "json", "t.repl"], &dir).unwrap();
+  assert!(out.status.success());
+  let listed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+  let paths: Vec<&str> = listed
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|u| u["path"].as_str().unwrap())
+    .collect();
+  assert_eq!(
+    paths,
+    [
+      "hello-world",
+      "hello-world -> should greet the world",
+      "hello-world -> some other test case",
+      "hello-salama",
+      "hello-salama -> should greet salama",
+      "dup",
+      "dup",
+    ]
+  );
+  assert_eq!(listed[1]["line"], 2);
+  let human = run(&["test", "--list", "t.repl"], &dir).unwrap();
+  assert!(
+    text(&human.stdout).contains("t.repl:5     transaction    hello-salama"),
+    "{}",
+    text(&human.stdout)
+  );
+}
+
+const VERIFIED: &str = r#"(begin-tx)
+(module m g
+  (defcap g () true)
+  (defun pos:integer (x:integer)
+    @model [(property (> result 0))]
+    (enforce (> x 0) "positive")
+    x)
+  (defun bad:integer (x:integer)
+    @model [(property (> result 0))]
+    x))
+(commit-tx)
+(expect "verify reports and does not fail" "Verification of m failed" (verify "m"))
+"#;
+
+#[test]
+fn verify_proves_properties_and_reports_counterexamples() {
+  let dir = scratch("verify", &[("m.repl", VERIFIED)]).unwrap();
+  let out = run(&["verify", "m.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+  let stdout = text(&out.stdout);
+  assert!(
+    stdout.starts_with("m.repl:9:22:OutputFailure: Invalidating model found in m.bad"),
+    "{stdout}"
+  );
+  assert!(stdout.ends_with("Verification of m failed\n"), "{stdout}");
+
+  let missing = run(&["verify", "--solver-path", "/no/such/z3", "m.repl"], &dir).unwrap();
+  assert_eq!(missing.status.code(), Some(2));
+  assert!(text(&missing.stderr).contains("was not found"));
+  let unknown = run(&["verify", "-m", "other", "m.repl"], &dir).unwrap();
+  assert_eq!(unknown.status.code(), Some(2));
+
+  // In a script, `verify` prints the failures and returns the summary.
+  let script = run(&["m.repl"], &dir).unwrap();
+  assert!(script.status.success(), "{}", text(&script.stderr));
+  assert!(text(&script.stdout).contains("OutputFailure: Invalidating model found in m.bad"));
+}
+
 #[test]
 fn check_reports_syntax_shadowing_and_type_errors() {
   let dir = scratch(

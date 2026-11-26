@@ -4,10 +4,11 @@
 //!
 //! Nothing is evaluated, so a module is checked against what the source
 //! itself defines: the modules and interfaces before it, those of files it
-//! `load`s by a literal path, and the namespace a literal `(namespace ...)`
-//! selects. A module that needs anything else, such as a module deployed
-//! by code the check cannot follow, is reported as not checked rather than
-//! as wrong.
+//! `load`s by a literal path, the namespace a literal `(namespace ...)`
+//! selects, and whatever the [`Host`] supplies (an editor supplies the
+//! modules of its workspace). A module that needs anything else, such as a
+//! module deployed by code the check cannot follow, is reported as not
+//! checked rather than as wrong.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -18,6 +19,7 @@ use kda_pact_ir::{
 };
 use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile, SyntaxToken};
 use kda_pact_syntax::parse;
+pub use kda_pact_typecheck::Signature;
 use kda_pact_typecheck::{Checker, ModuleSource};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
@@ -44,16 +46,76 @@ impl Severity {
   }
 }
 
+/// Which stage reported a diagnostic, with what it found where a tool can
+/// act on it.
+#[derive(Clone, Debug)]
+pub enum DiagnosticKind {
+  Syntax,
+  /// A variable named like a native.
+  Shadowing,
+  Lowering(LowerErrorKind),
+  /// Lowering needed something the check could not see.
+  NotChecked(LowerErrorKind),
+  Type,
+}
+
 #[derive(Clone, Debug)]
 pub struct Diagnostic {
   pub span: Span,
   pub severity: Severity,
   pub message: String,
+  pub kind: DiagnosticKind,
+}
+
+/// What a check reads beyond the source itself.
+pub trait Host {
+  /// A module or interface the source refers to but neither defines nor
+  /// loads.
+  fn module(&self, name: &ModuleName) -> Option<ModuleData>;
+
+  /// The text of a file a `load` names, by its resolved path.
+  fn read(&self, path: &str) -> Option<Arc<str>>;
+}
+
+/// Files from disk and no other modules: what `pact check` sees.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Disk;
+
+impl Host for Disk {
+  fn module(&self, _: &ModuleName) -> Option<ModuleData> {
+    None
+  }
+
+  fn read(&self, path: &str) -> Option<Arc<str>> {
+    std::fs::read_to_string(path).ok().map(Arc::from)
+  }
+}
+
+/// A module or interface of the checked source, lowered and typed.
+#[derive(Clone, Debug)]
+pub struct AnalyzedModule {
+  pub data: ModuleData,
+  /// Every definition that has a type, in the module's definition order;
+  /// empty when the module did not lower.
+  pub signatures: Vec<Signature>,
+}
+
+/// Everything a check of one source finds.
+#[derive(Clone, Debug, Default)]
+pub struct Analysis {
+  /// In source order.
+  pub diagnostics: Vec<Diagnostic>,
+  /// The source's own modules and interfaces that lowered, in source order.
+  pub modules: Vec<AnalyzedModule>,
+  /// The resolved paths of the files read through `load`.
+  pub loaded: Vec<String>,
+  /// The modules the host was asked for, and whether it had them.
+  pub external: Vec<(ModuleName, bool)>,
 }
 
 /// The state lowering sees: what the checked sources have defined so far.
-#[derive(Default)]
-struct Env {
+struct Env<'h> {
+  host: &'h dyn Host,
   modules: BTreeMap<ModuleName, ModuleData>,
   top_level: BTreeMap<Text, (FullyQualifiedName, DefKind)>,
   namespace: Option<NamespaceName>,
@@ -61,9 +123,47 @@ struct Env {
   /// `(env-enable-repl-natives true)` came before.
   repl_natives: bool,
   natives_in_modules: bool,
+  loaded: Vec<String>,
+  external: Vec<(ModuleName, bool)>,
 }
 
-impl LowerEnv for Env {
+impl<'h> Env<'h> {
+  fn new(host: &'h dyn Host) -> Self {
+    Self {
+      host,
+      modules: BTreeMap::new(),
+      top_level: BTreeMap::new(),
+      namespace: None,
+      repl_natives: false,
+      natives_in_modules: false,
+      loaded: Vec::new(),
+      external: Vec::new(),
+    }
+  }
+
+  /// `(load "file" true)`: what the loaded files defined is gone, what
+  /// the check has read is kept.
+  fn reset(&mut self) {
+    let loaded = std::mem::take(&mut self.loaded);
+    let external = std::mem::take(&mut self.external);
+    *self = Self::new(self.host);
+    self.loaded = loaded;
+    self.external = external;
+  }
+
+  fn find(&mut self, name: &ModuleName) -> Option<ModuleData> {
+    if let Some(m) = self.modules.get(name) {
+      return Some(m.clone());
+    }
+    let found = self.host.module(name);
+    if !self.external.iter().any(|(n, _)| n == name) {
+      self.external.push((name.clone(), found.is_some()));
+    }
+    found
+  }
+}
+
+impl LowerEnv for Env<'_> {
   type Error = LowerError;
 
   fn flags(&self) -> Flags {
@@ -91,11 +191,11 @@ impl LowerEnv for Env {
   }
 
   fn lookup_module_data(&mut self, name: &ModuleName, _: &Span) -> Result<Option<ModuleData>, LowerError> {
-    Ok(self.modules.get(name).cloned())
+    Ok(self.find(name))
   }
 
   fn lookup_module(&mut self, name: &ModuleName, _: &Span) -> Result<Option<ModuleData>, LowerError> {
-    Ok(self.modules.get(name).cloned())
+    Ok(self.find(name))
   }
 
   fn top_level(&self, name: &str) -> Option<(FullyQualifiedName, DefKind)> {
@@ -107,9 +207,9 @@ impl LowerEnv for Env {
   }
 }
 
-impl ModuleSource for Env {
+impl ModuleSource for Env<'_> {
   fn module(&self, name: &ModuleName) -> Option<ModuleData> {
-    self.modules.get(name).cloned()
+    self.modules.get(name).cloned().or_else(|| self.host.module(name))
   }
 }
 
@@ -117,20 +217,40 @@ impl ModuleSource for Env {
 /// a `.pact` file and a REPL script otherwise, in source order.
 #[must_use]
 pub fn check(name: &str, text: &str) -> Vec<Diagnostic> {
-  let mut out = Vec::new();
-  let mut env = Env::default();
-  run(&Source::new(name, text), &mut env, Some(&mut out), &mut Vec::new());
-  out.sort_by_key(|d| (d.span.start.line, d.span.start.col));
-  out
+  analyze(name, text, &Disk).diagnostics
+}
+
+/// Checks the file `name` with text `text`, a program if it is a `.pact`
+/// file and a REPL script otherwise, reading what it does not define from
+/// `host`.
+#[must_use]
+pub fn analyze(name: &str, text: &str, host: &dyn Host) -> Analysis {
+  let mut env = Env::new(host);
+  let mut found = Found::default();
+  run(&Source::new(name, text), &mut env, Some(&mut found), &mut Vec::new());
+  found.diagnostics.sort_by_key(|d| (d.span.start.line, d.span.start.col));
+  Analysis {
+    diagnostics: found.diagnostics,
+    modules: found.modules,
+    loaded: env.loaded,
+    external: env.external,
+  }
+}
+
+/// What the check of the file itself collects; files it loads only define.
+#[derive(Default)]
+struct Found {
+  diagnostics: Vec<Diagnostic>,
+  modules: Vec<AnalyzedModule>,
 }
 
 /// Checks `src` against `env`, reporting into `out` when it is the file
 /// being checked and only collecting definitions when it is one it loads.
 /// `loading` holds the files being loaded, so a load cycle stops.
-fn run(src: &Rc<Source>, env: &mut Env, mut out: Option<&mut Vec<Diagnostic>>, loading: &mut Vec<String>) {
+fn run(src: &Rc<Source>, env: &mut Env<'_>, mut out: Option<&mut Found>, loading: &mut Vec<String>) {
   let parsed = parse(&src.text, src.entry());
   if !parsed.errors.is_empty() {
-    if let Some(out) = out {
+    if let Some(Found { diagnostics: out, .. }) = out {
       let end = u32::try_from(src.text.trim_end().len()).unwrap_or(u32::MAX);
       let mut seen: Vec<Span> = Vec::new();
       for e in &parsed.errors {
@@ -143,6 +263,7 @@ fn run(src: &Rc<Source>, env: &mut Env, mut out: Option<&mut Vec<Diagnostic>>, l
           span: error.span.clone(),
           severity: Severity::Error,
           message: error.to_string(),
+          kind: DiagnosticKind::Syntax,
         });
       }
     }
@@ -153,10 +274,11 @@ fn run(src: &Rc<Source>, env: &mut Env, mut out: Option<&mut Vec<Diagnostic>>, l
   for &item in &items {
     if let Some(out) = out.as_deref_mut() {
       for s in shadow::shadows(item, src.source_text(), script) {
-        out.push(Diagnostic {
+        out.diagnostics.push(Diagnostic {
           message: s.notice(),
           span: s.span,
           severity: Severity::Error,
+          kind: DiagnosticKind::Shadowing,
         });
       }
     }
@@ -167,7 +289,7 @@ fn run(src: &Rc<Source>, env: &mut Env, mut out: Option<&mut Vec<Diagnostic>>, l
         if let Some(out) = out.as_deref_mut() {
           match &lowered {
             Ok(l) => typecheck(&l.top_level, env, out),
-            Err(e) => out.push(lowering_failure(e, env)),
+            Err(e) => out.diagnostics.push(lowering_failure(e, env)),
           }
         }
         if let Ok(l) = lowered {
@@ -184,7 +306,7 @@ fn run(src: &Rc<Source>, env: &mut Env, mut out: Option<&mut Vec<Diagnostic>>, l
   }
 }
 
-fn define(top_level: TopLevel, env: &mut Env) {
+fn define(top_level: TopLevel, env: &mut Env<'_>) {
   let data = match top_level {
     TopLevel::Module(m) => ModuleData::Module(Arc::new(m)),
     TopLevel::Interface(i) => ModuleData::Interface(Arc::new(i)),
@@ -193,29 +315,42 @@ fn define(top_level: TopLevel, env: &mut Env) {
   env.modules.insert(data.name().clone(), data);
 }
 
-fn typecheck(lowered: &TopLevel, env: &Env, out: &mut Vec<Diagnostic>) {
-  let report = match lowered {
-    TopLevel::Module(m) => Checker::new(env).check_module(&Arc::new(m.clone())),
-    TopLevel::Interface(i) => Checker::new(env).check_interface(i),
+fn typecheck(lowered: &TopLevel, env: &Env<'_>, out: &mut Found) {
+  let (report, data) = match lowered {
+    TopLevel::Module(m) => {
+      let m = Arc::new(m.clone());
+      (Checker::new(env).check_module(&m), ModuleData::Module(m))
+    },
+    TopLevel::Interface(i) => (
+      Checker::new(env).check_interface(i),
+      ModuleData::Interface(Arc::new(i.clone())),
+    ),
     _ => return,
   };
-  out.extend(report.diagnostics.into_iter().map(|d| Diagnostic {
-    span: d.span,
-    severity: Severity::Error,
-    message: d.message,
-  }));
+  out
+    .diagnostics
+    .extend(report.diagnostics.into_iter().map(|d| Diagnostic {
+      span: d.span,
+      severity: Severity::Error,
+      message: d.message,
+      kind: DiagnosticKind::Type,
+    }));
+  out.modules.push(AnalyzedModule {
+    data,
+    signatures: report.signatures,
+  });
 }
 
 /// A module or interface the check has not seen may exist when the script
 /// runs, and a module's hash is only known once its constants are
 /// evaluated, so neither is an error here.
-fn lowering_failure(e: &LowerError, env: &Env) -> Diagnostic {
+fn lowering_failure(e: &LowerError, env: &Env<'_>) -> Diagnostic {
   use LowerErrorKind as K;
   let reason = match &e.kind {
     K::NoSuchModule(_) | K::NoSuchInterface(_) | K::ModuleDoesNotExist(_) => {
       Some("it is not defined by this file or a file it loads")
     },
-    K::NoSuchModuleMember(m, _) if !env.modules.contains_key(m) => {
+    K::NoSuchModuleMember(m, _) if !env.modules.contains_key(m) && env.host.module(m).is_none() => {
       Some("the module is not defined by this file or a file it loads")
     },
     K::InvalidImportModuleHash(..) => Some("module hashes are only known when the code runs"),
@@ -226,12 +361,14 @@ fn lowering_failure(e: &LowerError, env: &Env) -> Diagnostic {
       span: e.span.clone(),
       severity: Severity::Warning,
       message: format!("not checked: {e}; {reason}"),
+      kind: DiagnosticKind::NotChecked(e.kind.clone()),
     }
   } else {
     Diagnostic {
       span: e.span.clone(),
       severity: Severity::Error,
       message: e.to_string(),
+      kind: DiagnosticKind::Lowering(e.kind.clone()),
     }
   }
 }
@@ -239,7 +376,7 @@ fn lowering_failure(e: &LowerError, env: &Env) -> Diagnostic {
 /// The top-level forms that change what later forms are lowered against:
 /// `(load "file")`, `(load "file" reset)`, `(namespace 'ns)` and
 /// `(env-enable-repl-natives b)` with literal arguments.
-fn directive(e: Expr<'_>, src: &Rc<Source>, env: &mut Env, loading: &mut Vec<String>) {
+fn directive(e: Expr<'_>, src: &Rc<Source>, env: &mut Env<'_>, loading: &mut Vec<String>) {
   let Expr::App(app) = e else { return };
   let Some(Expr::Var(head)) = app.head() else { return };
   let Some(NameParts::Bare(head)) = head.parts() else {
@@ -262,15 +399,18 @@ fn directive(e: Expr<'_>, src: &Rc<Source>, env: &mut Env, loading: &mut Vec<Str
       if loading.contains(&resolved) {
         return;
       }
-      let Ok(text) = std::fs::read_to_string(&resolved) else {
+      if !env.loaded.contains(&resolved) {
+        env.loaded.push(resolved.clone());
+      }
+      let Some(text) = env.host.read(&resolved) else {
         return;
       };
       if reset {
-        *env = Env::default();
+        env.reset();
       }
       let namespace = env.namespace.clone();
       loading.push(resolved.clone());
-      run(&Source::new(&resolved, text), env, None, loading);
+      run(&Source::new(&resolved, &*text), env, None, loading);
       loading.pop();
       env.namespace = namespace;
     },

@@ -83,6 +83,7 @@ fn class(ws: &Workspace, symbol: Resolved, text: &str) -> (Ty, u32) {
     Resolved::TypeName => (Ty::Type, DEFAULT_LIBRARY),
     Resolved::Module(f, m) if ws.module_decl(f, m).interface => (Ty::Interface, 0),
     Resolved::Module(..) | Resolved::Namespace => (Ty::Namespace, 0),
+    Resolved::Keyset(..) => (Ty::String, 0),
     Resolved::Def(f, d) => def_class(ws.def(f, d).kind),
     Resolved::Local(f, l) => match ws.local(f, l).kind {
       LocalKind::Param | LocalKind::Lambda => (Ty::Parameter, 0),

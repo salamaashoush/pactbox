@@ -1,41 +1,83 @@
-//! Diagnostics, computed off the main loop: the check pipeline `pact check`
-//! runs (every syntax error, shadowed native, lowering and type error),
-//! debounced so a burst of edits is checked once, and published straight
-//! to the client.
+//! Diagnostics: the check pipeline's (every syntax error, shadowed native,
+//! lowering and type error), the lints, and the failures of the last run
+//! of a script. A client that pulls diagnostics (LSP 3.17) asks per
+//! document; any other has them pushed by a thread of their own,
+//! debounced so a burst of edits is checked once, and only when they
+//! changed.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::hash::{Hash as _, Hasher as _};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
-use kda_pact_repl::check::{Severity, check};
+use kda_pact_ir::LowerErrorKind;
+use kda_pact_repl::check::{DiagnosticKind, Severity};
 use lsp_server::{Message, Notification};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
-use lsp_types::{Diagnostic, DiagnosticSeverity, PublishDiagnosticsParams, Uri};
+use lsp_types::{
+  Diagnostic, DiagnosticSeverity, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
+  FullDocumentDiagnosticReport, NumberOrString, PublishDiagnosticsParams, RelatedFullDocumentDiagnosticReport,
+  RelatedUnchangedDocumentDiagnosticReport, UnchangedDocumentDiagnosticReport, Uri,
+};
 
-use crate::lines::Lines;
+use crate::lints;
+use crate::server::Snapshot;
+use crate::workspace::{FileId, key};
 
 /// How long the documents must stay unchanged before they are checked.
 const DEBOUNCE: Duration = Duration::from_millis(120);
 
+pub(crate) const SOURCE: &str = "pact";
+
+/// The diagnostic codes quick fixes key on.
+pub(crate) mod code {
+  pub(crate) const UNBOUND: &str = "unbound-name";
+  pub(crate) const NO_SUCH_MEMBER: &str = "no-such-member";
+  pub(crate) const NOT_IMPLEMENTED: &str = "not-implemented";
+  pub(crate) const UNUSED_LOCAL: &str = "unused-local";
+  pub(crate) const UNUSED_IMPORT: &str = "unused-import";
+  pub(crate) const UNUSED_DEFINITION: &str = "unused-definition";
+  pub(crate) const SHADOWING: &str = "shadowing";
+  pub(crate) const UNREACHABLE: &str = "unreachable";
+  pub(crate) const MISSING_DOCS: &str = "missing-docs";
+  pub(crate) const TEST_FAILED: &str = "test-failed";
+  pub(crate) const VERIFICATION: &str = "verification";
+}
+
 pub(crate) enum Job {
-  Check {
-    uri: Uri,
-    /// The path the pipeline resolves `load` from.
-    name: String,
-    version: Option<i32>,
-    text: Arc<str>,
-  },
-  /// The document closed: clear its diagnostics and drop any pending check.
+  /// The workspace changed: check the open documents of this snapshot.
+  Check(Snapshot),
+  /// Something besides the workspace changed (a script ran): publish the
+  /// last snapshot's diagnostics again.
+  Republish,
+  /// The document closed: clear its diagnostics.
   Clear(Uri),
 }
 
-impl Job {
-  fn uri(&self) -> &Uri {
-    match self {
-      Self::Check { uri, .. } | Self::Clear(uri) => uri,
-    }
+/// The failures of the last run of each script, by document key, until
+/// the document changes.
+#[derive(Default)]
+pub(crate) struct RunResults {
+  by_key: Mutex<BTreeMap<String, Vec<Diagnostic>>>,
+}
+
+impl RunResults {
+  pub(crate) fn set(&self, uri: &Uri, diagnostics: Vec<Diagnostic>) {
+    let mut map = self.by_key.lock().unwrap_or_else(PoisonError::into_inner);
+    map.insert(key(uri), diagnostics);
+  }
+
+  pub(crate) fn clear(&self, uri: &Uri) {
+    let mut map = self.by_key.lock().unwrap_or_else(PoisonError::into_inner);
+    map.remove(&key(uri));
+  }
+
+  fn get(&self, uri: &Uri) -> Vec<Diagnostic> {
+    let map = self.by_key.lock().unwrap_or_else(PoisonError::into_inner);
+    map.get(&key(uri)).cloned().unwrap_or_default()
   }
 }
 
@@ -44,69 +86,160 @@ pub(crate) struct Worker {
   pub(crate) thread: JoinHandle<()>,
 }
 
-pub(crate) fn spawn(client: Sender<Message>) -> std::io::Result<Worker> {
+/// Starts the thread that checks open documents in the background,
+/// publishing what it finds when `push` and only warming the cache for
+/// pulls otherwise.
+pub(crate) fn spawn(client: Sender<Message>, push: bool) -> std::io::Result<Worker> {
   let (jobs, rx) = crossbeam_channel::unbounded();
   let thread = std::thread::Builder::new()
     .name("pact-diagnostics".to_owned())
-    .spawn(move || run(&rx, &client))?;
+    .spawn(move || run(&rx, &client, push))?;
   Ok(Worker { jobs, thread })
 }
 
-fn run(rx: &Receiver<Job>, client: &Sender<Message>) {
-  let mut pending: BTreeMap<String, Job> = BTreeMap::new();
+fn run(rx: &Receiver<Job>, client: &Sender<Message>, push: bool) {
+  let mut latest: Option<Snapshot> = None;
+  let mut published: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
+  let mut cleared: Vec<Uri> = Vec::new();
+  let take = |job: Job, latest: &mut Option<Snapshot>, cleared: &mut Vec<Uri>| match job {
+    Job::Check(s) => *latest = Some(s),
+    Job::Republish => {},
+    Job::Clear(uri) => cleared.push(uri),
+  };
   while let Ok(job) = rx.recv() {
-    pending.insert(job.uri().as_str().to_owned(), job);
+    take(job, &mut latest, &mut cleared);
     loop {
       match rx.recv_timeout(DEBOUNCE) {
-        Ok(job) => {
-          pending.insert(job.uri().as_str().to_owned(), job);
-        },
+        Ok(job) => take(job, &mut latest, &mut cleared),
         Err(RecvTimeoutError::Timeout) => break,
         Err(RecvTimeoutError::Disconnected) => return,
       }
     }
-    for (_, job) in std::mem::take(&mut pending) {
-      let params = match job {
-        Job::Check {
-          uri,
-          name,
-          version,
-          text,
-        } => PublishDiagnosticsParams {
-          diagnostics: diagnose(&name, &text),
-          uri,
-          version,
-        },
-        Job::Clear(uri) => PublishDiagnosticsParams {
+    for uri in std::mem::take(&mut cleared) {
+      if published.remove(uri.as_str()).is_some() && push {
+        let params = PublishDiagnosticsParams {
           uri,
           diagnostics: Vec::new(),
           version: None,
-        },
+        };
+        if !send(client, params) {
+          return;
+        }
+      }
+    }
+    let Some(snapshot) = &latest else { continue };
+    let open: Vec<FileId> = snapshot
+      .ws
+      .files()
+      .filter(|(_, f)| f.version.is_some())
+      .map(|(id, _)| id)
+      .collect();
+    for id in open {
+      let file = snapshot.ws.file(id);
+      let Ok(diagnostics) = catch_unwind(AssertUnwindSafe(|| collect(snapshot, id))) else {
+        continue;
       };
-      let note = Notification::new(PublishDiagnostics::METHOD.to_owned(), params);
-      if client.send(note.into()).is_err() {
+      if !push || published.get(file.uri.as_str()) == Some(&diagnostics) {
+        continue;
+      }
+      published.insert(file.uri.as_str().to_owned(), diagnostics.clone());
+      let params = PublishDiagnosticsParams {
+        uri: file.uri.clone(),
+        diagnostics,
+        version: file.version,
+      };
+      if !send(client, params) {
         return;
       }
     }
   }
 }
 
-pub(crate) fn diagnose(name: &str, text: &str) -> Vec<Diagnostic> {
-  let lines = Lines::new(text);
-  check(name, text)
-    .into_iter()
-    .map(|d| Diagnostic {
-      range: lsp_types::Range {
-        start: lines.line_col_position(text, d.span.start),
-        end: lines.line_col_position(text, d.span.end),
-      },
-      severity: Some(match d.severity {
-        Severity::Error => DiagnosticSeverity::ERROR,
-        Severity::Warning => DiagnosticSeverity::WARNING,
-      }),
-      source: Some("pact".to_owned()),
-      message: d.message,
-      ..Diagnostic::default()
+fn send(client: &Sender<Message>, params: PublishDiagnosticsParams) -> bool {
+  let note = Notification::new(PublishDiagnostics::METHOD.to_owned(), params);
+  client.send(note.into()).is_ok()
+}
+
+fn lowering_code(kind: &LowerErrorKind) -> &'static str {
+  match kind {
+    LowerErrorKind::UnboundTermVariable(_) | LowerErrorKind::UnboundTypeVariable(_) => code::UNBOUND,
+    LowerErrorKind::NoSuchModuleMember(..) => code::NO_SUCH_MEMBER,
+    LowerErrorKind::NotImplemented { .. } => code::NOT_IMPLEMENTED,
+    _ => "lowering",
+  }
+}
+
+/// Every diagnostic of the file: the check's, the lints', and the last
+/// run's failures.
+pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
+  let ws = &s.ws;
+  let f = ws.file(file);
+  let model = &f.model;
+  let entry = s.analyses.get(ws, file);
+  let name = f.name();
+  let mut out: Vec<Diagnostic> = entry
+    .analysis
+    .diagnostics
+    .iter()
+    .filter(|d| d.span.source.as_str().is_empty() || d.span.source.as_str() == name)
+    .map(|d| {
+      let code = match &d.kind {
+        DiagnosticKind::Syntax => "syntax",
+        DiagnosticKind::Shadowing => "native-shadowing",
+        DiagnosticKind::Lowering(k) => lowering_code(k),
+        DiagnosticKind::NotChecked(_) => "not-checked",
+        DiagnosticKind::Type => "type",
+      };
+      Diagnostic {
+        range: lsp_types::Range {
+          start: model.lines.line_col_position(&model.text, d.span.start),
+          end: model.lines.line_col_position(&model.text, d.span.end),
+        },
+        severity: Some(match d.severity {
+          Severity::Error => DiagnosticSeverity::ERROR,
+          Severity::Warning => DiagnosticSeverity::WARNING,
+        }),
+        code: Some(NumberOrString::String(code.to_owned())),
+        source: Some(SOURCE.to_owned()),
+        message: d.message.clone(),
+        ..Diagnostic::default()
+      }
     })
-    .collect()
+    .collect();
+  out.extend(lints::lints(ws, file, s.config.lints));
+  out.extend(s.runs.get(&f.uri));
+  out.sort_by_key(|d| (d.range.start.line, d.range.start.character));
+  out
+}
+
+fn result_id(diagnostics: &[Diagnostic]) -> String {
+  let mut h = std::hash::DefaultHasher::new();
+  serde_json::to_string(diagnostics).unwrap_or_default().hash(&mut h);
+  format!("{:016x}", h.finish())
+}
+
+/// `textDocument/diagnostic`.
+pub(crate) fn pull(s: &Snapshot, p: &DocumentDiagnosticParams) -> DocumentDiagnosticReportResult {
+  let Some(file) = s.ws.lookup(&p.text_document.uri) else {
+    return DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(
+      RelatedFullDocumentDiagnosticReport::default(),
+    ));
+  };
+  let diagnostics = collect(s, file);
+  let id = result_id(&diagnostics);
+  let report = if p.previous_result_id.as_deref() == Some(id.as_str()) {
+    DocumentDiagnosticReport::Unchanged(RelatedUnchangedDocumentDiagnosticReport {
+      related_documents: None,
+      unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport { result_id: id },
+    })
+  } else {
+    DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
+      related_documents: None,
+      full_document_diagnostic_report: FullDocumentDiagnosticReport {
+        result_id: Some(id),
+        items: diagnostics,
+      },
+    })
+  };
+  DocumentDiagnosticReportResult::Report(report)
 }

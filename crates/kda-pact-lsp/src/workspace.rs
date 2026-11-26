@@ -2,9 +2,11 @@
 //! versions and the rest of the workspace folders as on disk, each with its
 //! model, and an index of the modules they declare.
 //!
-//! A file's model is rebuilt whenever its text changes and only then, so
-//! the analysis of a document is cached per version; the module index is
-//! updated for that one file.
+//! A file's model is rebuilt whenever its text changes and only then; the
+//! module index is updated for that one file. The workspace is a value:
+//! requests run on a snapshot (`Arc<Workspace>`) while the main loop
+//! applies edits to its own copy, which shares every unchanged file and
+//! copies the indexes only when a change touches them.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,6 +21,7 @@ use crate::model::{Def, FileModel, Local, ModName, ModuleDecl, Ref, Target};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct FileId(pub(crate) u32);
 
+#[derive(Clone)]
 pub(crate) struct File {
   pub(crate) uri: Uri,
   pub(crate) path: Option<PathBuf>,
@@ -46,14 +49,16 @@ pub(crate) enum Resolved {
   Native,
   TypeName,
   Namespace,
+  /// A keyset name in a string, the file's `keysets` entry.
+  Keyset(FileId, u32),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Workspace {
-  files: Vec<Option<File>>,
-  by_key: BTreeMap<String, FileId>,
+  files: Vec<Option<Arc<File>>>,
+  by_key: Arc<BTreeMap<String, FileId>>,
   /// Module and interface declarations by bare name.
-  modules: BTreeMap<String, Vec<(FileId, u32)>>,
+  modules: Arc<BTreeMap<String, Vec<(FileId, u32)>>>,
   pub(crate) roots: Vec<PathBuf>,
 }
 
@@ -62,7 +67,7 @@ pub(crate) fn is_pact_file(path: &Path) -> bool {
 }
 
 /// `.pact` files are programs; anything else is a REPL script.
-fn is_script(path: &str) -> bool {
+pub(crate) fn is_script(path: &str) -> bool {
   Path::new(path).extension().is_none_or(|e| e != "pact")
 }
 
@@ -108,15 +113,79 @@ pub(crate) fn path_to_uri(path: &Path) -> Option<Uri> {
   out.parse().ok()
 }
 
-fn key(uri: &Uri) -> String {
+pub(crate) fn key(uri: &Uri) -> String {
   uri_to_path(uri).map_or_else(|| uri.as_str().to_owned(), |p| p.to_string_lossy().into_owned())
+}
+
+/// Every `.pact` and `.repl` file under `roots`, sorted, skipping hidden
+/// directories and build output.
+pub(crate) fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
+  let mut stack: Vec<PathBuf> = roots.to_vec();
+  let mut found = Vec::new();
+  while let Some(dir) = stack.pop() {
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+      continue;
+    };
+    for entry in entries.flatten() {
+      let path = entry.path();
+      let Ok(kind) = entry.file_type() else { continue };
+      let hidden = entry.file_name().to_string_lossy().starts_with('.');
+      if kind.is_dir() {
+        let skip = hidden || matches!(entry.file_name().to_str(), Some("target" | "node_modules"));
+        if !skip {
+          stack.push(path);
+        }
+      } else if kind.is_file() && is_pact_file(&path) {
+        found.push(path);
+      }
+    }
+  }
+  found.sort();
+  found.dedup();
+  found
+}
+
+/// Reads and models `paths`, split across threads since each file is
+/// independent; `progress` sees the count done so far, now and then.
+pub(crate) fn read_all(paths: &[PathBuf], progress: &(dyn Fn(usize) + Sync)) -> Vec<(Uri, Arc<FileModel>)> {
+  let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+  let chunk = paths.len().div_ceil(threads).max(1);
+  let done = std::sync::atomic::AtomicUsize::new(0);
+  std::thread::scope(|scope| {
+    let workers: Vec<_> = paths
+      .chunks(chunk)
+      .map(|paths| {
+        let done = &done;
+        scope.spawn(move || {
+          paths
+            .iter()
+            .filter_map(|path| {
+              let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+              if n.is_multiple_of(500) {
+                progress(n);
+              }
+              let uri = path_to_uri(path)?;
+              let text = std::fs::read_to_string(path).ok()?;
+              let script = is_script(&path.to_string_lossy());
+              Some((uri, Arc::new(FileModel::new(Arc::from(text), script))))
+            })
+            .collect::<Vec<_>>()
+        })
+      })
+      .collect();
+    workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+  })
 }
 
 impl Workspace {
   pub(crate) fn file(&self, id: FileId) -> &File {
     self.files[id.0 as usize]
-      .as_ref()
+      .as_deref()
       .unwrap_or_else(|| unreachable!("a removed file has no id in use"))
+  }
+
+  pub(crate) fn get(&self, id: FileId) -> Option<&File> {
+    self.files.get(id.0 as usize).and_then(Option::as_deref)
   }
 
   pub(crate) fn model(&self, id: FileId) -> &FileModel {
@@ -128,7 +197,7 @@ impl Workspace {
       .files
       .iter()
       .enumerate()
-      .filter_map(|(i, f)| f.as_ref().map(|f| (FileId(to_u32(i)), f)))
+      .filter_map(|(i, f)| f.as_deref().map(|f| (FileId(to_u32(i)), f)))
   }
 
   pub(crate) fn lookup(&self, uri: &Uri) -> Option<FileId> {
@@ -145,51 +214,74 @@ impl Workspace {
     self.insert(uri, Arc::new(model), version)
   }
 
-  fn insert(&mut self, uri: Uri, model: Arc<FileModel>, version: Option<i32>) -> FileId {
+  pub(crate) fn insert(&mut self, uri: Uri, model: Arc<FileModel>, version: Option<i32>) -> FileId {
     let path = uri_to_path(&uri);
     let k = key(&uri);
     let id = if let Some(&id) = self.by_key.get(&k) {
-      self.unindex(id);
       id
     } else {
       let id = FileId(to_u32(self.files.len()));
       self.files.push(None);
-      self.by_key.insert(k, id);
+      Arc::make_mut(&mut self.by_key).insert(k, id);
       id
     };
-    for (i, m) in model.modules.iter().enumerate() {
-      self
-        .modules
-        .entry(m.name.name.clone())
-        .or_default()
-        .push((id, to_u32(i)));
+    let names = |m: &FileModel| m.modules.iter().map(|d| d.name.name.clone()).collect::<Vec<_>>();
+    let same_modules = self.files[id.0 as usize]
+      .as_ref()
+      .is_some_and(|old| names(&old.model) == names(&model));
+    if !same_modules {
+      self.unindex(id);
+      let index = Arc::make_mut(&mut self.modules);
+      for (i, m) in model.modules.iter().enumerate() {
+        index.entry(m.name.name.clone()).or_default().push((id, to_u32(i)));
+      }
     }
-    self.files[id.0 as usize] = Some(File {
+    self.files[id.0 as usize] = Some(Arc::new(File {
       uri,
       path,
       version,
       model,
-    });
+    }));
     id
+  }
+
+  /// Marks an open document closed, keeping its text until the disk's
+  /// replaces it.
+  pub(crate) fn set_closed(&mut self, id: FileId) {
+    if let Some(f) = &mut self.files[id.0 as usize] {
+      Arc::make_mut(f).version = None;
+    }
   }
 
   pub(crate) fn remove(&mut self, id: FileId) {
     self.unindex(id);
     if let Some(f) = self.files[id.0 as usize].take() {
-      self.by_key.remove(&key(&f.uri));
+      Arc::make_mut(&mut self.by_key).remove(&key(&f.uri));
     }
   }
 
   fn unindex(&mut self, id: FileId) {
     let Some(f) = &self.files[id.0 as usize] else { return };
+    if f.model.modules.is_empty() {
+      return;
+    }
+    let index = Arc::make_mut(&mut self.modules);
     for m in &f.model.modules {
-      if let Some(entries) = self.modules.get_mut(&m.name.name) {
+      if let Some(entries) = index.get_mut(&m.name.name) {
         entries.retain(|&(file, _)| file != id);
         if entries.is_empty() {
-          self.modules.remove(&m.name.name);
+          index.remove(&m.name.name);
         }
       }
     }
+  }
+
+  /// The files that refer to anything named `name`.
+  pub(crate) fn mentioning<'w>(&'w self, name: &'w str) -> impl Iterator<Item = FileId> + 'w {
+    self
+      .files()
+      .filter(move |(_, f)| f.model.mentions(name))
+      .map(|(id, _)| id)
   }
 
   /// Reads the file at `path` from disk unless it is open.
@@ -207,58 +299,6 @@ impl Workspace {
           self.remove(id);
         }
       },
-    }
-  }
-
-  /// Every `.pact` and `.repl` file under the roots.
-  pub(crate) fn scan(&mut self) {
-    let mut stack: Vec<PathBuf> = self.roots.clone();
-    let mut found = Vec::new();
-    while let Some(dir) = stack.pop() {
-      let Ok(entries) = std::fs::read_dir(&dir) else {
-        continue;
-      };
-      for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
-        let hidden = entry.file_name().to_string_lossy().starts_with('.');
-        if kind.is_dir() {
-          let skip = hidden || matches!(entry.file_name().to_str(), Some("target" | "node_modules"));
-          if !skip {
-            stack.push(path);
-          }
-        } else if kind.is_file() && is_pact_file(&path) {
-          found.push(path);
-        }
-      }
-    }
-    found.retain(|p| self.lookup_path(p).is_none_or(|id| self.file(id).version.is_none()));
-    found.sort();
-    // Reading and modelling are per file, so a large workspace is split
-    // across threads and only the index is built on this one.
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let chunk = found.len().div_ceil(threads).max(1);
-    let models: Vec<(Uri, Arc<FileModel>)> = std::thread::scope(|scope| {
-      let workers: Vec<_> = found
-        .chunks(chunk)
-        .map(|paths| {
-          scope.spawn(move || {
-            paths
-              .iter()
-              .filter_map(|path| {
-                let uri = path_to_uri(path)?;
-                let text = std::fs::read_to_string(path).ok()?;
-                let script = is_script(&path.to_string_lossy());
-                Some((uri, Arc::new(FileModel::new(Arc::from(text), script))))
-              })
-              .collect::<Vec<_>>()
-          })
-        })
-        .collect();
-      workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
-    });
-    for (uri, model) in models {
-      self.insert(uri, model, None);
     }
   }
 
@@ -323,11 +363,26 @@ impl Workspace {
     None
   }
 
+  /// What the bare name `name` means at `at` in `file`, outside any
+  /// local scope: the module's own member, the script's definition, an
+  /// import, or a module.
+  pub(crate) fn lookup_name(&self, file: FileId, at: u32, name: &str) -> Option<Resolved> {
+    let model = self.model(file);
+    let module = model.module_at(at);
+    if let Some(d) = module.and_then(|m| model.def_in(Some(m), name)) {
+      return Some(Resolved::Def(file, d));
+    }
+    if let Some(d) = model.def_in(None, name) {
+      return Some(Resolved::Def(file, d));
+    }
+    self.global(file, module, name, at)
+  }
+
   /// A bare name that is neither local nor the module's own: an import of
   /// the enclosing module, a top-level import before it, or a module.
-  fn global(&self, file: FileId, owner: Option<u32>, name: &str, at: u32) -> Option<Resolved> {
+  pub(crate) fn global(&self, file: FileId, owner: Option<u32>, name: &str, at: u32) -> Option<Resolved> {
     let model = self.model(file);
-    let imported = |u: &&crate::model::UseDecl| u.imports.as_ref().is_none_or(|i| i.iter().any(|n| n == name));
+    let imported = |u: &&crate::model::UseDecl| u.imports.as_ref().is_none_or(|i| i.iter().any(|n| n.name == name));
     let in_module = model.uses.iter().rev().filter(|u| owner.is_some() && u.owner == owner);
     let top = model.uses.iter().rev().filter(|u| u.owner.is_none() && u.at < at);
     for u in in_module.chain(top).filter(imported) {
@@ -375,7 +430,28 @@ impl Workspace {
     if let Some(l) = model.local_named_at(offset) {
       return Some(Resolved::Local(file, l));
     }
+    if let Some(k) = model
+      .keysets
+      .iter()
+      .position(|k| k.span.start <= offset && offset < k.span.end)
+    {
+      return Some(Resolved::Keyset(file, to_u32(k)));
+    }
     model.module_named_at(offset).map(|m| Resolved::Module(file, m))
+  }
+
+  /// Every string naming the keyset `name`, definitions first.
+  pub(crate) fn keyset_refs(&self, name: &str) -> Vec<(FileId, u32)> {
+    let mut out: Vec<(bool, FileId, u32)> = Vec::new();
+    for (id, f) in self.files() {
+      for (i, k) in f.model.keysets.iter().enumerate() {
+        if k.name == name {
+          out.push((!k.define, id, to_u32(i)));
+        }
+      }
+    }
+    out.sort_unstable();
+    out.into_iter().map(|(_, f, k)| (f, k)).collect()
   }
 
   /// Every reference to `symbol` in the workspace, by file, the
@@ -395,14 +471,24 @@ impl Workspace {
         if declaration {
           out.push((f, def.name_span.clone()));
         }
-        (&def.name, self.files().map(|(id, _)| id).collect())
+        (&def.name, self.mentioning(&def.name).collect())
       },
       Resolved::Module(f, m) => {
         let decl = self.module_decl(f, m);
         if declaration {
           out.push((f, decl.name_span.clone()));
         }
-        (&decl.name.name, self.files().map(|(id, _)| id).collect())
+        (&decl.name.name, self.mentioning(&decl.name.name).collect())
+      },
+      Resolved::Keyset(f, k) => {
+        let name = &self.model(f).keysets[k as usize].name;
+        for (file, i) in self.keyset_refs(name) {
+          let k = &self.model(file).keysets[i as usize];
+          if declaration || !k.define {
+            out.push((file, k.span.clone()));
+          }
+        }
+        return out;
       },
       Resolved::Native | Resolved::TypeName | Resolved::Namespace => return out,
     };

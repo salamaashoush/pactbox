@@ -86,6 +86,14 @@ pub(crate) struct Def {
   pub(crate) docs: Option<String>,
   /// `@managed ...` or `@event`.
   pub(crate) meta: Option<String>,
+  /// Where an `@doc` annotation goes: after the parameters, the type or
+  /// the value.
+  pub(crate) doc_at: u32,
+  /// The capabilities the body requires with `require-capability`, by the
+  /// name the capability is applied as.
+  pub(crate) requires: Vec<String>,
+  /// A constant's value.
+  pub(crate) value: Option<Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -97,16 +105,29 @@ pub(crate) struct ModuleDecl {
   pub(crate) docs: Option<String>,
   pub(crate) governance: Option<String>,
   pub(crate) defs: Range<u32>,
+  /// The interfaces it implements, with the span of each name.
+  pub(crate) implements: Vec<(ModName, Span)>,
+  /// Where a new member or `use` goes: the start of the first item, or the
+  /// closing parenthesis.
+  pub(crate) items_at: u32,
+  /// Whether it or a member carries an `@model` annotation.
+  pub(crate) has_models: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct UseDecl {
   pub(crate) module: ModName,
   /// `None` imports everything.
-  pub(crate) imports: Option<Vec<String>>,
+  pub(crate) imports: Option<Vec<Typed>>,
   /// The module the `use` is in, `None` at top level.
   pub(crate) owner: Option<u32>,
   pub(crate) at: u32,
+  pub(crate) span: Span,
+  /// Whether a module hash is pinned, which makes the `use` a check of its
+  /// own.
+  pub(crate) hashed: bool,
+  /// The `[...]` list.
+  pub(crate) list: Option<Span>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +150,28 @@ pub(crate) struct Local {
   pub(crate) interfaces: Vec<ModName>,
   /// The definition a parameter belongs to.
   pub(crate) def: Option<u32>,
+  /// A `let` binder `(name value)`, or a binding pair `'field := name`.
+  pub(crate) binder: Option<Span>,
+  /// A `let` binder's value.
+  pub(crate) value: Option<Span>,
+}
+
+/// What a local hides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shadowed {
+  Local(u32),
+  Def(u32),
+}
+
+/// A keyset name in a string: defined by `define-keyset`, or referred to
+/// by a module's governance, `keyset-ref-guard`, `enforce-keyset` or
+/// `describe-keyset`.
+#[derive(Clone, Debug)]
+pub(crate) struct KeysetRef {
+  /// The string token, quotes included.
+  pub(crate) span: Span,
+  pub(crate) name: String,
+  pub(crate) define: bool,
 }
 
 /// What a name token refers to, as far as the file alone decides.
@@ -171,6 +214,14 @@ pub(crate) struct FileModel {
   pub(crate) uses: Vec<UseDecl>,
   /// `(load "path")` with a literal path: the string's span and the path.
   pub(crate) loads: Vec<(Span, String)>,
+  pub(crate) shadows: Vec<(u32, Shadowed)>,
+  pub(crate) keysets: Vec<KeysetRef>,
+  /// `(with-capability (CAP ...) body)`: the form and the capability's
+  /// name as written.
+  pub(crate) acquired: Vec<(Span, String)>,
+  /// Every name the file refers to, sorted, each once: which files can
+  /// mention a symbol at all.
+  pub(crate) names: Box<[Box<str>]>,
 }
 
 impl FileModel {
@@ -179,12 +230,16 @@ impl FileModel {
     let lines = Lines::new(&text);
     let mut b = Builder {
       script,
+      current: None,
       modules: Vec::new(),
       defs: Vec::new(),
       locals: Vec::new(),
       refs: Vec::new(),
       uses: Vec::new(),
       loads: Vec::new(),
+      shadows: Vec::new(),
+      keysets: Vec::new(),
+      acquired: Vec::new(),
       scope: Vec::new(),
       own: BTreeMap::new(),
       top: BTreeMap::new(),
@@ -199,10 +254,24 @@ impl FileModel {
       mut refs,
       uses,
       loads,
+      shadows,
+      keysets,
+      acquired,
       ..
     } = b;
     refs.sort_by_key(|r| r.span.start);
+    let mut names: Vec<Box<str>> = refs
+      .iter()
+      .filter_map(|r| text.get(r.span.start as usize..r.span.end as usize))
+      .map(Box::from)
+      .collect();
+    names.sort_unstable();
+    names.dedup();
     Self {
+      shadows,
+      keysets,
+      acquired,
+      names: names.into_boxed_slice(),
       parse: parsed,
       lines,
       script,
@@ -214,6 +283,15 @@ impl FileModel {
       loads,
       text,
     }
+  }
+
+  /// Whether the file refers to anything by the name `name`.
+  pub(crate) fn mentions(&self, name: &str) -> bool {
+    self.names.binary_search_by(|n| (**n).cmp(name)).is_ok()
+  }
+
+  pub(crate) fn root(&self) -> SyntaxNode<'_> {
+    SyntaxNode::root(&self.text, &self.parse)
   }
 
   pub(crate) fn slice(&self, span: &Span) -> &str {
@@ -263,6 +341,15 @@ impl FileModel {
     let start = token.offset();
     let i = self.refs.partition_point(|r| r.span.start < start);
     self.refs.get(i).filter(|r| r.span.start == start)
+  }
+
+  /// The definition `offset` is inside.
+  pub(crate) fn def_at(&self, offset: u32) -> Option<u32> {
+    self
+      .defs
+      .iter()
+      .position(|d| d.span.start <= offset && offset < d.span.end)
+      .map(to_u32)
   }
 
   /// The definition whose name is the token at `offset`.
@@ -350,8 +437,38 @@ fn doc_text(t: Option<SyntaxToken<'_>>) -> Option<String> {
   t.and_then(SyntaxToken::string_value)
 }
 
+/// Where a new member or `use` goes in a module: the start of its first
+/// item, or its closing parenthesis.
+fn items_at(node: SyntaxNode<'_>) -> u32 {
+  node
+    .child_nodes()
+    .find(|n| {
+      matches!(
+        n.kind(),
+        K::Use
+          | K::Implements
+          | K::Bless
+          | K::Defun
+          | K::Defcap
+          | K::Defconst
+          | K::Defschema
+          | K::Deftable
+          | K::Defpact
+      )
+    })
+    .map_or_else(
+      || node.token(K::RParen).map_or(span(node).end, SyntaxToken::offset),
+      |n| span(n).start,
+    )
+}
+
 struct Builder {
   script: bool,
+  shadows: Vec<(u32, Shadowed)>,
+  keysets: Vec<KeysetRef>,
+  acquired: Vec<(Span, String)>,
+  /// The definition whose body is being walked.
+  current: Option<u32>,
   modules: Vec<ModuleDecl>,
   defs: Vec<Def>,
   locals: Vec<Local>,
@@ -435,6 +552,11 @@ impl Builder {
     let Some(name) = name else { return };
     let i = to_u32(self.defs.len());
     self.own.entry(name.text().to_owned()).or_insert(i);
+    let doc_at = node
+      .child(K::ParamList)
+      .or_else(|| node.child_nodes().find(|n| Expr::cast(*n).is_some()))
+      .or_else(|| node.child(K::TypeAnn))
+      .map_or(token_span(name).end, |n| span(n).end);
     self.defs.push(Def {
       name: name.text().to_owned(),
       kind,
@@ -445,6 +567,9 @@ impl Builder {
       ty: None,
       docs: doc_text(docs),
       meta: None,
+      doc_at,
+      requires: Vec::new(),
+      value: None,
     });
   }
 
@@ -459,6 +584,16 @@ impl Builder {
       _ => None,
     });
     let governance = node.child(K::Governance).and_then(|g| g.tokens().next());
+    if let Some(g) = governance.filter(|g| g.kind() == K::String)
+      && let Some(name) = g.string_value()
+    {
+      self.keysets.push(KeysetRef {
+        span: token_span(g),
+        name,
+        define: false,
+      });
+    }
+    let items_at = items_at(node);
     self.modules.push(ModuleDecl {
       name: ModName {
         namespace: self.namespace.clone(),
@@ -470,6 +605,10 @@ impl Builder {
       docs: doc_text(docs),
       governance: governance.map(|g| g.text().to_owned()),
       defs: 0..0,
+      implements: Vec::new(),
+      items_at,
+      has_models: node.child(K::ModelAnnotation).is_some()
+        || node.child_nodes().any(|n| n.child(K::ModelAnnotation).is_some()),
     });
     self.module = Some(index);
     self.own.clear();
@@ -500,6 +639,9 @@ impl Builder {
         ModuleItem::Implements(i) => {
           if let Some(r) = i.interface() {
             self.module_ref(r);
+            if let Some(name) = mod_name(r) {
+              self.modules[index as usize].implements.push((name, span(r.0)));
+            }
           }
         },
         ModuleItem::Bless(_) => {},
@@ -510,6 +652,7 @@ impl Builder {
         ModuleItem::Deftable(t) => self.deftable(t, def),
         ModuleItem::Defpact(p) => self.defpact(p, def),
       }
+      self.current = None;
     }
     self.module = None;
     self.own.clear();
@@ -531,7 +674,11 @@ impl Builder {
       names
         .map(|t| {
           self.reference(t, Target::Member(module.clone()));
-          t.text().to_owned()
+          Typed {
+            name: t.text().to_owned(),
+            ty: None,
+            span: token_span(t),
+          }
         })
         .collect()
     });
@@ -540,6 +687,9 @@ impl Builder {
       imports,
       owner: self.module,
       at: span(u.0).start,
+      span: span(u.0),
+      hashed: u.hash().is_some(),
+      list: u.0.child(K::ImportList).map(span),
     });
   }
 
@@ -652,6 +802,18 @@ impl Builder {
 
   /// Declares a local visible over `scope` and brings it into scope.
   fn bind(&mut self, p: Param<'_>, kind: LocalKind, scope: Span, def: Option<u32>) -> Option<Typed> {
+    self.bind_in(p, kind, scope, def, None, None)
+  }
+
+  fn bind_in(
+    &mut self,
+    p: Param<'_>,
+    kind: LocalKind,
+    scope: Span,
+    def: Option<u32>,
+    binder: Option<Span>,
+    value: Option<Span>,
+  ) -> Option<Typed> {
     let name = p.name()?;
     self.ty(p.ty());
     let typed = Typed {
@@ -660,6 +822,17 @@ impl Builder {
       span: token_span(name),
     };
     let i = to_u32(self.locals.len());
+    let shadowed = match self.local(&typed.name) {
+      Some(l) => Some(Shadowed::Local(l)),
+      None => self
+        .own
+        .get(&typed.name)
+        .or_else(|| self.top.get(&typed.name))
+        .map(|&d| Shadowed::Def(d)),
+    };
+    if let Some(shadowed) = shadowed {
+      self.shadows.push((i, shadowed));
+    }
     self.locals.push(Local {
       name: typed.name.clone(),
       kind,
@@ -668,6 +841,8 @@ impl Builder {
       ty: typed.ty.clone(),
       interfaces: Self::interfaces(p.ty()),
       def,
+      binder,
+      value,
     });
     self.scope.push(i);
     Some(typed)
@@ -691,6 +866,7 @@ impl Builder {
   }
 
   fn defun(&mut self, f: Defun<'_>, def: Option<u32>) {
+    self.current = def;
     let depth = self.scope.len();
     self.set_type(def, f.return_type());
     self.params(f.params(), f.0, def);
@@ -701,6 +877,7 @@ impl Builder {
   }
 
   fn defcap(&mut self, c: Defcap<'_>, def: Option<u32>) {
+    self.current = def;
     let depth = self.scope.len();
     self.set_type(def, c.return_type());
     self.params(c.params(), c.0, def);
@@ -725,6 +902,7 @@ impl Builder {
   }
 
   fn defpact(&mut self, p: Defpact<'_>, def: Option<u32>) {
+    self.current = def;
     let depth = self.scope.len();
     self.set_type(def, p.return_type());
     self.params(p.params(), p.0, def);
@@ -743,6 +921,9 @@ impl Builder {
   fn defconst(&mut self, c: Defconst<'_>, def: Option<u32>) {
     self.set_type(def, c.ty());
     if let Some(v) = c.value() {
+      if let Some(d) = def {
+        self.defs[d as usize].value = Some(span(v.syntax()));
+      }
       self.expr(v);
     }
   }
@@ -804,6 +985,7 @@ impl Builder {
 
   /// A binding scopes over the arguments after it.
   fn app(&mut self, a: App<'_>) {
+    self.special_app(a);
     let depth = self.scope.len();
     let end = span(a.0).end;
     for e in a.0.exprs() {
@@ -818,8 +1000,56 @@ impl Builder {
   fn binding(&mut self, b: Binding<'_>, scope: Span) {
     for pair in b.pairs() {
       if let Some(p) = pair.param() {
-        self.bind(p, LocalKind::Bind, scope.clone(), None);
+        self.bind_in(p, LocalKind::Bind, scope.clone(), None, Some(span(pair.0)), None);
       }
+    }
+  }
+
+  /// What the natives that name capabilities and keysets record:
+  /// `with-capability`'s scope, `require-capability`'s requirement, and
+  /// keyset names in string literals.
+  fn special_app(&mut self, a: App<'_>) {
+    let Some(Expr::Var(head)) = a.head() else { return };
+    let Some(NameParts::Bare(head)) = head.parts() else {
+      return;
+    };
+    let first = a.args().next();
+    let cap_name = || match first {
+      Some(Expr::App(cap)) => match cap.head() {
+        Some(Expr::Var(v)) => v
+          .0
+          .tokens()
+          .filter(|t| t.kind() == K::Ident)
+          .last()
+          .map(|t| t.text().to_owned()),
+        _ => None,
+      },
+      _ => None,
+    };
+    match head.text() {
+      "with-capability" => {
+        if let Some(name) = cap_name() {
+          self.acquired.push((span(a.0), name));
+        }
+      },
+      "require-capability" => {
+        if let (Some(name), Some(d)) = (cap_name(), self.current) {
+          self.defs[d as usize].requires.push(name);
+        }
+      },
+      native @ ("define-keyset" | "keyset-ref-guard" | "enforce-keyset" | "describe-keyset") => {
+        if let Some(Expr::String(s)) = first
+          && let Some(token) = s.token()
+          && let Some(name) = token.string_value()
+        {
+          self.keysets.push(KeysetRef {
+            span: token_span(token),
+            name,
+            define: native == "define-keyset",
+          });
+        }
+      },
+      _ => {},
     }
   }
 
@@ -832,7 +1062,8 @@ impl Builder {
         self.expr(v);
       }
       if let Some(p) = b.param() {
-        self.bind(p, LocalKind::Let, span(b.0).end..end, None);
+        let value = b.value().map(|v| span(v.syntax()));
+        self.bind_in(p, LocalKind::Let, span(b.0).end..end, None, Some(span(b.0)), value);
       }
     }
     self.exprs(l.body());

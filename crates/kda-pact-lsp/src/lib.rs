@@ -1,15 +1,25 @@
-//! A language server for Pact over `lsp-server`: diagnostics from the check
-//! pipeline, navigation and completion from a per-file model of the syntax
-//! tree, formatting from `kda-pact-fmt`, and the reference's builtin
-//! documentation.
+//! A language server for Pact over `lsp-server`: diagnostics and types
+//! from the check pipeline, lints, navigation, completion and refactoring
+//! from a per-file model of the syntax tree, formatting from
+//! `kda-pact-fmt`, and the reference's builtin documentation.
 
+mod actions;
+mod analysis;
 mod completion;
+mod config;
 mod diagnostics;
 mod docs;
+mod format;
+mod hierarchy;
 mod hover;
+mod inlay;
+mod lens;
 mod lines;
+mod lints;
 mod model;
 mod navigation;
+mod ranges;
+mod rename;
 mod server;
 mod signature;
 mod symbols;

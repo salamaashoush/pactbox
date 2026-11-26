@@ -1,14 +1,17 @@
-//! Hover: a native's reference documentation, a definition's signature and
-//! docstring, a local's annotation.
+//! Hover: a native's reference documentation; a definition's head, its
+//! type as the checker inferred it, its docstring, a constant's value, a
+//! table's schema, a capability's metadata; a module's governance and
+//! interfaces; a local's annotation; and where each is defined.
 
 use std::fmt::Write as _;
 
+use kda_pact_repl::check::Signature;
 use lsp_types::{Hover, HoverContents, HoverParams, MarkupContent, MarkupKind};
 
 use crate::docs;
 use crate::model::{Def, DefKind, LocalKind, Typed};
-use crate::server::locate;
-use crate::workspace::{Resolved, Workspace};
+use crate::server::{Snapshot, locate};
+use crate::workspace::{FileId, Resolved, Workspace};
 
 fn typed(t: &Typed) -> String {
   match &t.ty {
@@ -55,20 +58,75 @@ fn code(text: &str) -> String {
   format!("```pact\n{text}\n```")
 }
 
-pub(crate) fn describe(ws: &Workspace, symbol: Resolved, name: &str) -> Option<String> {
+/// The type the checker inferred for a definition, if its module checked.
+pub(crate) fn inferred(s: &Snapshot, file: FileId, def: u32) -> Option<Signature> {
+  let ws = &s.ws;
+  let d = ws.def(file, def);
+  let module = ws.module_decl(file, d.module?);
+  let entry = s.analyses.get(ws, file);
+  let analyzed = entry.module(&module.name)?;
+  analyzed.signatures.iter().find(|sig| *sig.name == *d.name).cloned()
+}
+
+/// A markdown link to where `span` of `file` is.
+pub(crate) fn link(ws: &Workspace, file: FileId, span: &crate::model::Span) -> String {
+  let f = ws.file(file);
+  let at = f.model.range(span).start;
+  let name = f
+    .path
+    .as_ref()
+    .and_then(|p| p.file_name())
+    .map_or_else(|| f.uri.as_str().to_owned(), |n| n.to_string_lossy().into_owned());
+  format!("[{name}:{}]({}#L{})", at.line + 1, f.uri.as_str(), at.line + 1)
+}
+
+fn describe_def(s: &Snapshot, f: FileId, d: u32) -> String {
+  let ws = &s.ws;
+  let def = ws.def(f, d);
+  let model = ws.model(f);
+  let mut out = code(&signature(def));
+  if let Some(sig) = inferred(s, f, d) {
+    let _ = write!(out, "\n\n`{}`", sig.ty);
+  }
+  if def.kind == DefKind::Deftable
+    && let Some(schema) = &def.ty
+    && let Some(Resolved::Def(sf, sd)) = ws.lookup_name(f, def.span.start, schema)
+  {
+    let _ = write!(out, "\n\n{}", code(&signature(ws.def(sf, sd))));
+  }
+  if def.kind == DefKind::Defconst
+    && let Some(value) = &def.value
+  {
+    let _ = write!(out, "\n\nvalue: `{}`", model.slice(value));
+  }
+  if let Some(meta) = &def.meta {
+    let what = if meta.starts_with("@event") {
+      "an event: acquiring it emits it".to_owned()
+    } else if meta.split_whitespace().count() > 1 {
+      "managed: installed with a resource its manager function debits".to_owned()
+    } else {
+      "managed: acquired at most once per installation".to_owned()
+    };
+    let _ = write!(out, "\n\n{what}");
+  }
+  if !def.requires.is_empty() {
+    let _ = write!(out, "\n\nrequires `{}`", def.requires.join("`, `"));
+  }
+  if let Some(m) = def.module {
+    let _ = write!(out, "\n\nin `{}`", ws.module_decl(f, m).name);
+  }
+  if let Some(docs) = &def.docs {
+    let _ = write!(out, "\n\n{docs}");
+  }
+  let _ = write!(out, "\n\n{}", link(ws, f, &def.name_span));
+  out
+}
+
+pub(crate) fn describe(s: &Snapshot, symbol: Resolved, name: &str) -> Option<String> {
+  let ws = &s.ws;
   Some(match symbol {
     Resolved::Native => docs::markdown(name)?.to_owned(),
-    Resolved::Def(f, d) => {
-      let def = ws.def(f, d);
-      let mut out = code(&signature(def));
-      if let Some(m) = def.module {
-        let _ = write!(out, "\n\nin `{}`", ws.module_decl(f, m).name);
-      }
-      if let Some(docs) = &def.docs {
-        let _ = write!(out, "\n\n{docs}");
-      }
-      out
-    },
+    Resolved::Def(f, d) => describe_def(s, f, d),
     Resolved::Local(f, l) => {
       let local = ws.local(f, l);
       let mut out = code(&match &local.ty {
@@ -89,6 +147,7 @@ pub(crate) fn describe(ws: &Workspace, symbol: Resolved, name: &str) -> Option<S
     },
     Resolved::Module(f, m) => {
       let decl = ws.module_decl(f, m);
+      let model = ws.model(f);
       let head = if decl.interface {
         format!("(interface {})", decl.name)
       } else {
@@ -98,8 +157,52 @@ pub(crate) fn describe(ws: &Workspace, symbol: Resolved, name: &str) -> Option<S
         }
       };
       let mut out = code(&head);
+      if let Some(g) = &decl.governance {
+        if g.starts_with('"') {
+          let _ = write!(out, "\n\ngoverned by the keyset {g}");
+        } else {
+          let _ = write!(out, "\n\ngoverned by the capability `{g}`");
+        }
+      }
+      if !decl.implements.is_empty() {
+        let names: Vec<String> = decl.implements.iter().map(|(n, _)| format!("`{n}`")).collect();
+        let _ = write!(out, "\n\nimplements {}", names.join(", "));
+      }
+      let count = |k: DefKind| decl.defs.clone().filter(|&d| model.defs[d as usize].kind == k).count();
+      let parts: Vec<String> = [
+        (DefKind::Defun, "functions"),
+        (DefKind::Defcap, "capabilities"),
+        (DefKind::Defpact, "defpacts"),
+        (DefKind::Defschema, "schemas"),
+        (DefKind::Deftable, "tables"),
+        (DefKind::Defconst, "constants"),
+      ]
+      .into_iter()
+      .filter_map(|(k, what)| {
+        let n = count(k);
+        (n > 0).then(|| format!("{n} {what}"))
+      })
+      .collect();
+      if !parts.is_empty() {
+        let _ = write!(out, "\n\n{}", parts.join(", "));
+      }
       if let Some(docs) = &decl.docs {
         let _ = write!(out, "\n\n{docs}");
+      }
+      let _ = write!(out, "\n\n{}", link(ws, f, &decl.name_span));
+      out
+    },
+    Resolved::Keyset(f, k) => {
+      let name = &ws.model(f).keysets[k as usize].name;
+      let mut out = code(&format!("keyset \"{name}\""));
+      if let Some((df, dk)) = ws.keyset_refs(name).into_iter().next()
+        && ws.model(df).keysets[dk as usize].define
+      {
+        let _ = write!(
+          out,
+          "\n\ndefined by `define-keyset` at {}",
+          link(ws, df, &ws.model(df).keysets[dk as usize].span)
+        );
       }
       out
     },
@@ -108,13 +211,17 @@ pub(crate) fn describe(ws: &Workspace, symbol: Resolved, name: &str) -> Option<S
   })
 }
 
-pub(crate) fn hover(ws: &Workspace, p: &HoverParams) -> Option<Hover> {
+pub(crate) fn hover(s: &Snapshot, p: &HoverParams) -> Option<Hover> {
+  let ws = &s.ws;
   let (file, offset) = locate(ws, &p.text_document_position_params)?;
   let model = ws.model(file);
   let token = model.token_at(offset)?;
   let symbol = ws.symbol_at(file, offset)?;
-  let span = token.offset()..token.offset() + crate::lines::to_u32(token.text().len());
-  describe(ws, symbol, token.text()).map(|value| Hover {
+  let span = match symbol {
+    Resolved::Keyset(f, k) if f == file => model.keysets[k as usize].span.clone(),
+    _ => token.offset()..token.offset() + crate::lines::to_u32(token.text().len()),
+  };
+  describe(s, symbol, token.text()).map(|value| Hover {
     contents: HoverContents::Markup(MarkupContent {
       kind: MarkupKind::Markdown,
       value,

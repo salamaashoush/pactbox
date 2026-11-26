@@ -1,22 +1,19 @@
-//! Go to definition, find references, highlights, rename and formatting.
+//! Go to definition, type definition and implementation, find references,
+//! highlights and document links.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
-use kda_pact_fmt::{FormatOptions, format as format_source};
-use kda_pact_syntax::{Entry, SyntaxKind, lex};
 use lsp_types::{
-  AnnotatedTextEdit, DocumentChanges, DocumentFormattingParams, DocumentHighlight, DocumentHighlightKind,
-  DocumentHighlightParams, GotoDefinitionParams, GotoDefinitionResponse, Location, OneOf,
-  OptionalVersionedTextDocumentIdentifier, PrepareRenameResponse, ReferenceParams, RenameParams, TextDocumentEdit,
-  TextDocumentPositionParams, TextEdit, WorkspaceEdit,
+  DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams, DocumentLink, DocumentLinkParams,
+  GotoDefinitionParams, GotoDefinitionResponse, Location, ReferenceParams,
 };
 
-use crate::model::{Span, is_native};
+use crate::analysis::normalize;
+use crate::model::{DefKind, ModName, Span};
 use crate::server::locate;
 use crate::workspace::{FileId, Resolved, Workspace, path_to_uri};
 
-fn location(ws: &Workspace, file: FileId, span: &Span) -> Location {
+pub(crate) fn location(ws: &Workspace, file: FileId, span: &Span) -> Location {
   Location {
     uri: ws.file(file).uri.clone(),
     range: ws.model(file).range(span),
@@ -29,20 +26,26 @@ pub(crate) fn declaration(ws: &Workspace, symbol: Resolved) -> Option<(FileId, S
     Resolved::Local(f, l) => Some((f, ws.local(f, l).span.clone())),
     Resolved::Def(f, d) => Some((f, ws.def(f, d).name_span.clone())),
     Resolved::Module(f, m) => Some((f, ws.module_decl(f, m).name_span.clone())),
+    Resolved::Keyset(f, k) => {
+      let name = &ws.model(f).keysets[k as usize].name;
+      let (df, dk) = ws.keyset_refs(name).into_iter().next()?;
+      let k = &ws.model(df).keysets[dk as usize];
+      k.define.then(|| (df, k.span.clone()))
+    },
     Resolved::Native | Resolved::TypeName | Resolved::Namespace => None,
   }
+}
+
+/// The path a `load` in `file` reads.
+pub(crate) fn load_target(ws: &Workspace, file: FileId, path: &str) -> std::path::PathBuf {
+  normalize(Path::new(&kda_pact_repl::resolve_load(&ws.file(file).name(), path)))
 }
 
 pub(crate) fn definition(ws: &Workspace, p: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
   let (file, offset) = locate(ws, &p.text_document_position_params)?;
   let model = ws.model(file);
   if let Some((_, path)) = model.loads.iter().find(|(s, _)| s.start <= offset && offset < s.end) {
-    let base = ws
-      .file(file)
-      .path
-      .as_ref()
-      .and_then(|p| p.parent().map(Path::to_path_buf));
-    let target = base.map_or_else(|| Path::new(path).to_path_buf(), |b| b.join(path));
+    let target = load_target(ws, file, path);
     return path_to_uri(&target).filter(|_| target.is_file()).map(|uri| {
       GotoDefinitionResponse::Scalar(Location {
         uri,
@@ -84,102 +87,135 @@ pub(crate) fn highlight(ws: &Workspace, p: &DocumentHighlightParams) -> Option<V
   Some(highlights)
 }
 
-/// The symbol a rename at `at` would rename: a local or a module member.
-fn renamable(ws: &Workspace, at: &TextDocumentPositionParams) -> Option<(Resolved, FileId, Span)> {
-  let (file, offset) = locate(ws, at)?;
-  let symbol = ws.symbol_at(file, offset)?;
-  if !matches!(symbol, Resolved::Local(..) | Resolved::Def(..)) {
-    return None;
-  }
-  let token = ws.model(file).token_at(offset)?;
-  let start = token.offset();
-  Some((symbol, file, start..start + crate::lines::to_u32(token.text().len())))
-}
-
-pub(crate) fn prepare_rename(
-  ws: &Workspace,
-  p: &TextDocumentPositionParams,
-) -> Result<Option<PrepareRenameResponse>, String> {
-  let Some((_, file, span)) = renamable(ws, p) else {
-    return Err("only locals and module members can be renamed".to_owned());
+/// The schema a type names: `object{s}`, `table{s}`, `[object{s}]`, or a
+/// table's `{s}`, resolved from where the type is written.
+fn schema_of(ws: &Workspace, file: FileId, at: u32, ty: &str) -> Option<(FileId, u32)> {
+  let inner = ty.split_once('{')?.1.split_once('}')?.0.trim();
+  let name = match inner.rsplit_once('.') {
+    Some((module, member)) => {
+      let module = match module.split_once('.') {
+        Some((ns, m)) => ModName {
+          namespace: Some(ns.to_owned()),
+          name: m.to_owned(),
+        },
+        None => ModName {
+          namespace: None,
+          name: module.to_owned(),
+        },
+      };
+      return match ws.member(file, &module, member)? {
+        Resolved::Def(f, d) => Some((f, d)),
+        _ => None,
+      };
+    },
+    None => inner,
   };
-  let model = ws.model(file);
-  Ok(Some(PrepareRenameResponse::RangeWithPlaceholder {
-    range: model.range(&span),
-    placeholder: model.slice(&span).to_owned(),
-  }))
+  match ws.lookup_name(file, at, name)? {
+    Resolved::Def(f, d) if ws.def(f, d).kind == DefKind::Defschema => Some((f, d)),
+    _ => None,
+  }
 }
 
-/// Whether `name` lexes as one identifier that names no native.
-fn valid_name(name: &str, script: bool) -> bool {
-  let (tokens, errors) = lex(name);
-  errors.is_empty() && tokens.len() == 1 && tokens.kinds[0] == SyntaxKind::Ident && !is_native(name, script)
-}
-
-pub(crate) fn rename(ws: &Workspace, p: &RenameParams) -> Result<Option<WorkspaceEdit>, String> {
-  let Some((symbol, file, _)) = renamable(ws, &p.text_document_position) else {
-    return Err("only locals and module members can be renamed".to_owned());
+/// The schema of the symbol at the cursor: of a local's or definition's
+/// object or table type, of a table.
+pub(crate) fn type_definition(ws: &Workspace, p: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
+  let (file, offset) = locate(ws, &p.text_document_position_params)?;
+  let (f, d) = match ws.symbol_at(file, offset)? {
+    Resolved::Local(f, l) => {
+      let local = ws.local(f, l);
+      schema_of(ws, f, local.span.start, local.ty.as_deref()?)?
+    },
+    Resolved::Def(f, d) => {
+      let def = ws.def(f, d);
+      match def.kind {
+        DefKind::Defschema => (f, d),
+        DefKind::Deftable => schema_of(ws, f, def.span.start, &format!("{{{}}}", def.ty.as_deref()?))?,
+        _ => schema_of(ws, f, def.span.start, def.ty.as_deref()?)?,
+      }
+    },
+    _ => return None,
   };
-  if !valid_name(&p.new_name, ws.model(file).script) {
-    return Err(format!("`{}` is not a name that can be bound", p.new_name));
-  }
-  let mut edits: BTreeMap<FileId, Vec<OneOf<TextEdit, AnnotatedTextEdit>>> = BTreeMap::new();
-  for (f, span) in ws.references(symbol, true) {
-    edits.entry(f).or_default().push(OneOf::Left(TextEdit {
-      range: ws.model(f).range(&span),
-      new_text: p.new_name.clone(),
-    }));
-  }
-  let documents = edits
-    .into_iter()
-    .map(|(f, edits)| TextDocumentEdit {
-      text_document: OptionalVersionedTextDocumentIdentifier {
-        uri: ws.file(f).uri.clone(),
-        version: ws.file(f).version,
-      },
-      edits,
-    })
-    .collect();
-  Ok(Some(WorkspaceEdit {
-    document_changes: Some(DocumentChanges::Edits(documents)),
-    ..WorkspaceEdit::default()
-  }))
+  Some(GotoDefinitionResponse::Scalar(location(ws, f, &ws.def(f, d).name_span)))
 }
 
-/// The whole document formatted, as one edit covering only what changed.
-/// A document that does not parse is left alone.
-pub(crate) fn format(ws: &Workspace, p: &DocumentFormattingParams) -> Option<Vec<TextEdit>> {
+/// The modules implementing the interface `(file, module)`.
+pub(crate) fn implementations(ws: &Workspace, file: FileId, module: u32) -> Vec<(FileId, u32)> {
+  let name = &ws.module_decl(file, module).name.name;
+  let mut out = Vec::new();
+  for (f, model) in ws.mentioning(name).map(|f| (f, ws.model(f))) {
+    for (i, m) in model.modules.iter().enumerate() {
+      if m
+        .implements
+        .iter()
+        .any(|(iface, _)| ws.find_module(f, iface) == Some((file, module)))
+      {
+        out.push((f, crate::lines::to_u32(i)));
+      }
+    }
+  }
+  out
+}
+
+/// The interfaces `(file, module)` implements.
+pub(crate) fn interfaces(ws: &Workspace, file: FileId, module: u32) -> Vec<(FileId, u32)> {
+  ws.module_decl(file, module)
+    .implements
+    .iter()
+    .filter_map(|(iface, _)| ws.find_module(file, iface))
+    .collect()
+}
+
+/// From an interface, the modules implementing it; from an interface
+/// member, its implementations; from a module, the interfaces it
+/// implements.
+pub(crate) fn implementation(ws: &Workspace, p: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
+  let (file, offset) = locate(ws, &p.text_document_position_params)?;
+  let found: Vec<Location> = match ws.symbol_at(file, offset)? {
+    Resolved::Module(f, m) if ws.module_decl(f, m).interface => implementations(ws, f, m)
+      .into_iter()
+      .map(|(f, m)| location(ws, f, &ws.module_decl(f, m).name_span))
+      .collect(),
+    Resolved::Module(f, m) => interfaces(ws, f, m)
+      .into_iter()
+      .map(|(f, m)| location(ws, f, &ws.module_decl(f, m).name_span))
+      .collect(),
+    Resolved::Def(f, d) => {
+      let def = ws.def(f, d);
+      let m = def.module?;
+      if !ws.module_decl(f, m).interface {
+        return None;
+      }
+      implementations(ws, f, m)
+        .into_iter()
+        .filter_map(|(mf, mi)| {
+          let d = ws.model(mf).def_in(Some(mi), &def.name)?;
+          Some(location(ws, mf, &ws.def(mf, d).name_span))
+        })
+        .collect()
+    },
+    _ => return None,
+  };
+  Some(GotoDefinitionResponse::Array(found))
+}
+
+/// The files `load`s read, as links.
+pub(crate) fn links(ws: &Workspace, p: &DocumentLinkParams) -> Option<Vec<DocumentLink>> {
   let file = ws.lookup(&p.text_document.uri)?;
   let model = ws.model(file);
-  let options = FormatOptions {
-    entry: if model.script { Entry::Repl } else { Entry::Program },
-    ..FormatOptions::default()
-  };
-  let Ok(formatted) = format_source(&model.text, &options) else {
-    return None;
-  };
-  let old = &*model.text;
-  if formatted == old {
-    return Some(Vec::new());
-  }
-  let mut prefix = old.bytes().zip(formatted.bytes()).take_while(|(a, b)| a == b).count();
-  while !old.is_char_boundary(prefix) || !formatted.is_char_boundary(prefix) {
-    prefix -= 1;
-  }
-  let max_suffix = old.len().min(formatted.len()) - prefix;
-  let mut suffix = old
-    .bytes()
-    .rev()
-    .zip(formatted.bytes().rev())
-    .take(max_suffix)
-    .take_while(|(a, b)| a == b)
-    .count();
-  while !old.is_char_boundary(old.len() - suffix) || !formatted.is_char_boundary(formatted.len() - suffix) {
-    suffix -= 1;
-  }
-  let span = crate::lines::to_u32(prefix)..crate::lines::to_u32(old.len() - suffix);
-  Some(vec![TextEdit {
-    range: model.range(&span),
-    new_text: formatted[prefix..formatted.len() - suffix].to_owned(),
-  }])
+  Some(
+    model
+      .loads
+      .iter()
+      .filter_map(|(span, path)| {
+        let target = load_target(ws, file, path);
+        let uri = path_to_uri(&target)?;
+        Some(DocumentLink {
+          range: model.range(&(span.start + 1..span.end.saturating_sub(1).max(span.start + 1))),
+          target: Some(uri),
+          tooltip: Some(target.display().to_string()),
+          data: None,
+        })
+      })
+      .collect(),
+  )
 }

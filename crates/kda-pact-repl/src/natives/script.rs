@@ -29,6 +29,6 @@ pub(super) fn load(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
   };
   let banner = PactValue::String(format!("Loading {path}...").into());
   call.host.trace(call.span, &banner.to_string());
-  call.host.load_file(m, &path, reset)?;
+  call.host.load_file(m, &path, reset, None)?;
   Ok(Value::Pact(PactValue::Unit))
 }

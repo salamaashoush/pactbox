@@ -2,7 +2,15 @@
 //! half-written code still has when its tree is mostly error nodes: after
 //! `m.` the members of `m`, after `x::` the members of `x`'s interfaces, in
 //! an object or binding the fields of its schema, after `object{` the
-//! schemas, and anywhere else the names in scope.
+//! schemas, in the capability position of `with-capability` and its kin
+//! the capabilities, in the table position of `insert` and its kin the
+//! tables, in the string of `keyset-ref-guard` and its kin the keysets
+//! the workspace defines, and anywhere else the names in scope, the
+//! members of modules not imported yet (with the `use` that imports
+//! them), and the templates of the forms that fit there.
+//!
+//! Documentation is left out of the list and filled in when the client
+//! resolves the item it shows.
 
 use std::collections::BTreeSet;
 
@@ -10,15 +18,16 @@ use kda_pact_ir::Builtin;
 use kda_pact_repl::ReplNative;
 use kda_pact_syntax::SyntaxKind as K;
 use lsp_types::{
-  CompletionItem, CompletionItemKind, CompletionParams, CompletionResponse, CompletionTextEdit, Documentation,
-  MarkupContent, MarkupKind, TextEdit,
+  CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionParams, CompletionResponse,
+  CompletionTextEdit, Documentation, InsertTextFormat, MarkupContent, MarkupKind, TextEdit,
 };
+use serde_json::json;
 
 use crate::docs;
 use crate::hover::signature;
 use crate::lines::to_u32;
-use crate::model::{Def, DefKind, FileModel, ModName, Span, Target};
-use crate::server::locate;
+use crate::model::{DefKind, FileModel, ModName, Span, Target};
+use crate::server::{Snapshot, locate};
 use crate::workspace::{FileId, Resolved, Workspace};
 
 fn def_kind(kind: DefKind) -> CompletionItemKind {
@@ -75,17 +84,34 @@ impl Items<'_> {
     });
   }
 
-  fn def(&mut self, def: &Def) {
-    let detail = signature(def).lines().next().map(str::to_owned);
-    self.push(def.name.clone(), def_kind(def.kind), detail, def.docs.clone());
+  fn def(&mut self, file: FileId, d: u32) {
+    let def = self.ws.def(file, d);
+    if !self.seen.insert(def.name.clone()) {
+      return;
+    }
+    self
+      .out
+      .push(def_item(self.ws, file, d, self.model.range(&self.replace)));
   }
 
   fn members(&mut self, file: FileId, module: u32) {
-    let ws = self.ws;
-    let model = ws.model(file);
-    for d in ws.module_decl(file, module).defs.clone() {
-      self.def(&model.defs[d as usize]);
+    for d in self.ws.module_decl(file, module).defs.clone() {
+      self.def(file, d);
     }
+  }
+
+  fn snippet(&mut self, label: &str, detail: &str, body: &str) {
+    self.out.push(CompletionItem {
+      label: label.to_owned(),
+      kind: Some(CompletionItemKind::SNIPPET),
+      detail: Some(detail.to_owned()),
+      insert_text_format: Some(InsertTextFormat::SNIPPET),
+      text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+        range: self.model.range(&self.replace),
+        new_text: body.to_owned(),
+      })),
+      ..CompletionItem::default()
+    });
   }
 
   fn native(&mut self, name: &'static str) {
@@ -104,6 +130,22 @@ impl Items<'_> {
       data: Some(serde_json::Value::String(name.to_owned())),
       ..CompletionItem::default()
     });
+  }
+}
+
+fn def_item(ws: &Workspace, file: FileId, d: u32, range: lsp_types::Range) -> CompletionItem {
+  let def = ws.def(file, d);
+  let detail = signature(def).lines().next().map(str::to_owned);
+  CompletionItem {
+    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+      range,
+      new_text: def.name.clone(),
+    })),
+    label: def.name.clone(),
+    kind: Some(def_kind(def.kind)),
+    detail,
+    data: Some(json!({"file": file.0, "def": d})),
+    ..CompletionItem::default()
   }
 }
 
@@ -250,21 +292,20 @@ fn fields(items: &mut Items<'_>, schemas: &[(FileId, u32)], typing_tick: bool) {
   }
 }
 
-fn scope(items: &mut Items<'_>, file: FileId, offset: u32, after_paren: bool) {
-  let ws = items.ws;
-  let model = items.model;
-  for l in model.locals_at(offset) {
-    let local = &model.locals[l as usize];
-    let detail = local.ty.as_ref().map(|t| format!("{}:{t}", local.name));
-    items.push(local.name.clone(), CompletionItemKind::VARIABLE, detail, None);
-  }
+/// The definitions a bare name can refer to at `offset`: the enclosing
+/// module's members, the script's own, and those of the modules used.
+fn visible_defs(ws: &Workspace, file: FileId, offset: u32) -> Vec<(FileId, u32)> {
+  let model = ws.model(file);
   let module = model.module_at(offset);
+  let mut out: Vec<(FileId, u32)> = Vec::new();
   if let Some(m) = module {
-    items.members(file, m);
+    out.extend(model.modules[m as usize].defs.clone().map(|d| (file, d)));
   }
-  for d in model.defs.iter().filter(|d| d.module.is_none()) {
-    items.def(d);
-  }
+  out.extend(
+    (0..to_u32(model.defs.len()))
+      .filter(|&d| model.defs[d as usize].module.is_none())
+      .map(|d| (file, d)),
+  );
   let uses = model
     .uses
     .iter()
@@ -276,10 +317,91 @@ fn scope(items: &mut Items<'_>, file: FileId, offset: u32, after_paren: bool) {
     let imported = ws.model(f);
     for d in ws.module_decl(f, m).defs.clone() {
       let def = &imported.defs[d as usize];
-      if u.imports.as_ref().is_none_or(|names| names.contains(&def.name)) {
-        items.def(def);
+      if u
+        .imports
+        .as_ref()
+        .is_none_or(|names| names.iter().any(|n| n.name == def.name))
+      {
+        out.push((f, d));
       }
     }
+  }
+  out
+}
+
+/// How many members of modules not imported are offered at most: they
+/// come from the whole workspace and only help once a prefix narrows
+/// them.
+const AUTO_IMPORT_LIMIT: usize = 64;
+
+/// Members of modules the code does not import whose names start with
+/// `prefix`, each with the edit that adds `(use module)` where the code
+/// is: at the top of the enclosing module, or before the top-level form.
+fn auto_import(items: &mut Items<'_>, offset: u32, prefix: &str) {
+  let ws = items.ws;
+  let model = items.model;
+  let module = model.module_at(offset);
+  let at = match module {
+    Some(m) => model.modules[m as usize].items_at,
+    None => model
+      .root()
+      .child_nodes()
+      .map(kda_pact_syntax::ast::SyntaxNode::byte_range)
+      .find(|r| r.start <= offset && offset <= r.end)
+      .map_or(offset, |r| r.start),
+  };
+  let indent = {
+    let line_start = model.text[..at as usize].rfind('\n').map_or(0, |i| i + 1);
+    model.text[line_start..at as usize]
+      .chars()
+      .take_while(|c| c.is_whitespace())
+      .collect::<String>()
+  };
+  let own = module.map(|m| model.modules[m as usize].name.clone());
+  let mut added = 0;
+  for (f, m) in ws.all_modules() {
+    if added >= AUTO_IMPORT_LIMIT {
+      break;
+    }
+    let decl = ws.module_decl(f, m);
+    if decl.interface || own.as_ref() == Some(&decl.name) {
+      continue;
+    }
+    for d in decl.defs.clone() {
+      let def = ws.def(f, d);
+      if !def.name.starts_with(prefix)
+        || matches!(def.kind, DefKind::Deftable)
+        || items.seen.contains(&def.name)
+        || added >= AUTO_IMPORT_LIMIT
+      {
+        continue;
+      }
+      let mut item = def_item(ws, f, d, model.range(&items.replace));
+      item.label_details = Some(CompletionItemLabelDetails {
+        detail: None,
+        description: Some(format!("use {}", decl.name)),
+      });
+      item.sort_text = Some(format!("~{}", def.name));
+      item.additional_text_edits = Some(vec![TextEdit {
+        range: model.range(&(at..at)),
+        new_text: format!("(use {})\n{indent}", decl.name),
+      }]);
+      items.out.push(item);
+      added += 1;
+    }
+  }
+}
+
+fn scope(items: &mut Items<'_>, file: FileId, offset: u32) {
+  let ws = items.ws;
+  let model = items.model;
+  for l in model.locals_at(offset) {
+    let local = &model.locals[l as usize];
+    let detail = local.ty.as_ref().map(|t| format!("{}:{t}", local.name));
+    items.push(local.name.clone(), CompletionItemKind::VARIABLE, detail, None);
+  }
+  for (f, d) in visible_defs(ws, file, offset) {
+    items.def(f, d);
   }
   for name in Builtin::ALL.iter().filter(|b| !b.is_overload()).map(|b| b.name()) {
     items.native(name);
@@ -307,28 +429,138 @@ fn scope(items: &mut Items<'_>, file: FileId, offset: u32, after_paren: bool) {
       decl.docs.clone(),
     );
   }
-  if after_paren {
-    let keywords = [
-      K::Let,
-      K::LetStar,
-      K::Lambda,
-      K::ModuleKw,
-      K::InterfaceKw,
-      K::UseKw,
-      K::DefunKw,
-      K::DefcapKw,
-      K::DefconstKw,
-      K::DefschemaKw,
-      K::DeftableKw,
-      K::DefpactKw,
-      K::BlessKw,
-      K::ImplementsKw,
-      K::StepKw,
-      K::StepWithRollbackKw,
-    ];
-    for k in keywords {
+}
+
+/// Where a form opened by the `(` just before the cursor sits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormPlace {
+  TopLevel,
+  ModuleBody,
+  Expression,
+}
+
+fn form_place(model: &FileModel, before: &[usize], offset: u32) -> FormPlace {
+  let tokens = &model.parse.tokens;
+  match opener(model, before.get(1..).unwrap_or_default()) {
+    None => FormPlace::TopLevel,
+    Some(o) => {
+      let in_module_body = model
+        .module_at(offset)
+        .is_some_and(|m| model.modules[m as usize].span.start == tokens.starts[o]);
+      if in_module_body {
+        FormPlace::ModuleBody
+      } else {
+        FormPlace::Expression
+      }
+    },
+  }
+}
+
+const KEYWORDS: [K; 16] = [
+  K::Let,
+  K::LetStar,
+  K::Lambda,
+  K::ModuleKw,
+  K::InterfaceKw,
+  K::UseKw,
+  K::DefunKw,
+  K::DefcapKw,
+  K::DefconstKw,
+  K::DefschemaKw,
+  K::DeftableKw,
+  K::DefpactKw,
+  K::BlessKw,
+  K::ImplementsKw,
+  K::StepKw,
+  K::StepWithRollbackKw,
+];
+
+/// The forms that fit after a `(` at `place`, as snippets the client
+/// expands, or as keywords when it cannot.
+fn forms(items: &mut Items<'_>, place: FormPlace, snippets: bool) {
+  if !snippets {
+    for k in KEYWORDS {
       items.push(k.canonical_text().to_owned(), CompletionItemKind::KEYWORD, None, None);
     }
+    return;
+  }
+  let templates: &[(&str, &str, &str)] = match place {
+    FormPlace::TopLevel => &[
+      (
+        "module",
+        "a module",
+        "module ${1:name} ${2:GOVERNANCE}\n  @doc \"${3}\"\n\n  (defcap ${2:GOVERNANCE} ()\n    ${4:true})\n\n  $0",
+      ),
+      (
+        "interface",
+        "an interface",
+        "interface ${1:name}\n  @doc \"${2}\"\n\n  $0",
+      ),
+      ("use", "import a module", "use ${1:module}"),
+      ("defun", "a script function", "defun ${1:name} (${2})\n  $0"),
+      ("defconst", "a script constant", "defconst ${1:NAME} ${0:value}"),
+    ],
+    FormPlace::ModuleBody => &[
+      (
+        "defun",
+        "a function",
+        "defun ${1:name}:${2:string} (${3})\n  @doc \"${4}\"\n  $0",
+      ),
+      (
+        "defcap",
+        "a capability",
+        "defcap ${1:NAME} (${2})\n  @doc \"${3}\"\n  ${0:true}",
+      ),
+      (
+        "defcap @managed",
+        "a managed capability",
+        "defcap ${1:NAME} (${2:amount:decimal})\n  @managed ${3:amount} ${4:${1}-mgr}\n  ${0:true}",
+      ),
+      (
+        "defcap @event",
+        "an event",
+        "defcap ${1:NAME} (${2})\n  @event\n  ${0:true}",
+      ),
+      (
+        "defconst",
+        "a constant",
+        "defconst ${1:NAME}:${2:string} ${3:value}\n  @doc \"${0}\"",
+      ),
+      (
+        "defschema",
+        "a schema",
+        "defschema ${1:name}\n  @doc \"${2}\"\n  ${3:field}:${0:string}",
+      ),
+      ("deftable", "a table", "deftable ${1:name}:{${0:schema}}"),
+      (
+        "defpact",
+        "a multi-step transaction",
+        "defpact ${1:name}:${2:string} (${3})\n  (step\n    $0)",
+      ),
+      ("use", "import a module", "use ${1:module}"),
+      ("implements", "implement an interface", "implements ${1:interface}"),
+    ],
+    FormPlace::Expression => &[
+      ("let", "bind names", "let ((${1:name} ${2:value}))\n  $0"),
+      ("let*", "bind names in order", "let* ((${1:name} ${2:value}))\n  $0"),
+      ("if", "a conditional", "if ${1:condition}\n  ${2:then}\n  ${0:else}"),
+      ("lambda", "a function value", "lambda (${1:x}) $0"),
+      (
+        "with-capability",
+        "acquire a capability",
+        "with-capability (${1:CAP})\n  $0",
+      ),
+      ("enforce", "a precondition", "enforce ${1:condition} \"${0:message}\""),
+      (
+        "with-read",
+        "read a row and bind its fields",
+        "with-read ${1:table} ${2:key}\n  { '${3:field} := ${4:name} }\n  $0",
+      ),
+      ("step", "a defpact step", "step\n  $0"),
+    ],
+  };
+  for (label, detail, body) in templates {
+    items.snippet(label, detail, body);
   }
 }
 
@@ -377,8 +609,96 @@ fn qualified(items: &mut Items<'_>, file: FileId, path: &[String]) {
   }
 }
 
-pub(crate) fn completion(ws: &Workspace, p: &CompletionParams) -> Option<CompletionResponse> {
+/// The natives whose first argument applies a capability.
+const CAPABILITY_NATIVES: [&str; 7] = [
+  "with-capability",
+  "require-capability",
+  "install-capability",
+  "compose-capability",
+  "emit-event",
+  "test-capability",
+  "acquire-module-admin",
+];
+
+/// The natives whose first argument is a table.
+const TABLE_NATIVES: [&str; 15] = [
+  "insert",
+  "read",
+  "update",
+  "write",
+  "with-read",
+  "with-default-read",
+  "select",
+  "keys",
+  "fold-db",
+  "create-table",
+  "describe-table",
+  "txlog",
+  "txids",
+  "keylog",
+  "select-with-fields",
+];
+
+/// The natives whose first argument names a keyset.
+const KEYSET_NATIVES: [&str; 4] = ["keyset-ref-guard", "define-keyset", "enforce-keyset", "describe-keyset"];
+
+/// Inside the string argument of a keyset native: the keyset names the
+/// workspace uses, replacing what is typed between the quotes.
+fn keyset_names(s: &Snapshot, file: FileId, offset: u32) -> Option<Vec<CompletionItem>> {
+  let ws = &s.ws;
+  let model = ws.model(file);
+  let tokens = &model.parse.tokens;
+  let i = tokens.starts.partition_point(|&st| st < offset).checked_sub(1)?;
+  let text = tokens.text(&model.text, i);
+  let in_string = matches!(tokens.kinds[i], K::String | K::LexError) && text.starts_with('"');
+  if !in_string || tokens.starts[i] >= offset {
+    return None;
+  }
+  let mut sig = (0..i).rev().filter(|&j| !tokens.kinds[j].is_trivia());
+  let head = sig.next()?;
+  let paren = sig.next()?;
+  if tokens.kinds[paren] != K::LParen || !KEYSET_NATIVES.contains(&tokens.text(&model.text, head)) {
+    return None;
+  }
+  let start = tokens.starts[i] + 1;
+  let range = model.range(&(start..offset));
+  let typed = tokens.starts[i];
+  let mut names: Vec<&str> = ws
+    .files()
+    .flat_map(|(id, f)| {
+      f.model
+        .keysets
+        .iter()
+        .filter(move |k| !(id == file && k.span.start == typed))
+        .map(|k| k.name.as_str())
+    })
+    .filter(|n| !n.is_empty())
+    .collect();
+  names.sort_unstable();
+  names.dedup();
+  Some(
+    names
+      .into_iter()
+      .map(|name| CompletionItem {
+        label: name.to_owned(),
+        kind: Some(CompletionItemKind::CONSTANT),
+        detail: Some("keyset".to_owned()),
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+          range,
+          new_text: name.to_owned(),
+        })),
+        ..CompletionItem::default()
+      })
+      .collect(),
+  )
+}
+
+pub(crate) fn completion(s: &Snapshot, p: &CompletionParams) -> Option<CompletionResponse> {
+  let ws = &*s.ws;
   let (file, offset) = locate(ws, &p.text_document_position)?;
+  if let Some(items) = keyset_names(s, file, offset) {
+    return Some(CompletionResponse::Array(items));
+  }
   let model = ws.model(file);
   let tokens = &model.parse.tokens;
   let (before, typing) = context(model, offset);
@@ -408,7 +728,7 @@ pub(crate) fn completion(ws: &Workspace, p: &CompletionParams) -> Option<Complet
     },
     Some(K::LBrace) if matches!(text_at(1), "object" | "table") || kind_at(1) == Some(K::Colon) => {
       for (f, d) in visible_schemas(ws, file, model) {
-        items.def(ws.def(f, d));
+        items.def(f, d);
       }
     },
     Some(K::LBrace | K::Comma) if in_modref(model, &before) => {
@@ -431,7 +751,34 @@ pub(crate) fn completion(ws: &Workspace, p: &CompletionParams) -> Option<Complet
     },
     Some(K::Colon) if kind_at(1) == Some(K::Ident) => {},
     Some(K::BindAssign) => {},
-    k => scope(&mut items, file, offset, k == Some(K::LParen)),
+    Some(K::LParen)
+      if kind_at(1) == Some(K::Ident) && kind_at(2) == Some(K::LParen) && CAPABILITY_NATIVES.contains(&text_at(1)) =>
+    {
+      for (f, d) in visible_defs(ws, file, offset) {
+        if ws.def(f, d).kind == DefKind::Defcap {
+          items.def(f, d);
+        }
+      }
+    },
+    Some(K::Ident) if kind_at(1) == Some(K::LParen) && TABLE_NATIVES.contains(&text_at(0)) => {
+      for (f, d) in visible_defs(ws, file, offset) {
+        if ws.def(f, d).kind == DefKind::Deftable {
+          items.def(f, d);
+        }
+      }
+    },
+    k => {
+      if k == Some(K::LParen) {
+        forms(&mut items, form_place(model, &before, offset), s.snippets());
+      }
+      scope(&mut items, file, offset);
+      if let Some(t) = typing.filter(|&t| tokens.kinds[t] == K::Ident) {
+        let prefix = &model.text[tokens.starts[t] as usize..offset as usize];
+        if !prefix.is_empty() {
+          auto_import(&mut items, offset, prefix);
+        }
+      }
+    },
   }
   Some(CompletionResponse::Array(items.out))
 }
@@ -448,16 +795,37 @@ fn in_modref(model: &FileModel, before: &[usize]) -> bool {
   })
 }
 
-/// Fills in a native's documentation, left out of the list to keep it
-/// small.
-pub(crate) fn resolve(_: &Workspace, item: &CompletionItem) -> CompletionItem {
+/// Fills in the documentation of a native or definition, left out of the
+/// list to keep it small.
+pub(crate) fn resolve(s: &Snapshot, item: &CompletionItem) -> CompletionItem {
   let mut item = item.clone();
-  if let Some(serde_json::Value::String(name)) = &item.data
-    && let Some(doc) = docs::markdown(name)
-  {
+  let doc = match &item.data {
+    Some(serde_json::Value::String(name)) => docs::markdown(name).map(str::to_owned),
+    Some(data) => {
+      let index = |key: &str| {
+        data
+          .get(key)
+          .and_then(serde_json::Value::as_u64)
+          .and_then(|n| u32::try_from(n).ok())
+      };
+      match (index("file"), index("def")) {
+        (Some(f), Some(d)) => {
+          let file = FileId(f);
+          s.ws
+            .get(file)
+            .and_then(|fm| fm.model.defs.get(d as usize))
+            .filter(|def| def.name == item.label)
+            .and_then(|_| crate::hover::describe(s, Resolved::Def(file, d), &item.label))
+        },
+        _ => None,
+      }
+    },
+    None => None,
+  };
+  if let Some(value) = doc {
     item.documentation = Some(Documentation::MarkupContent(MarkupContent {
       kind: MarkupKind::Markdown,
-      value: doc.to_owned(),
+      value,
     }));
   }
   item

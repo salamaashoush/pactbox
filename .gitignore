@@ -5,3 +5,7 @@
 # History file the reference pact REPL writes to its working directory
 .pc-history
 __pycache__/
+# Editor integrations: dependencies and build output
+node_modules/
+editors/vscode/out/
+*.vsix

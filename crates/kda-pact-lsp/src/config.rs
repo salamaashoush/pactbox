@@ -1,0 +1,131 @@
+//! The settings under the client's `pact` section, read from the
+//! initialization options, `workspace/didChangeConfiguration`, or a
+//! `workspace/configuration` reply. A setting the client leaves out keeps
+//! its default.
+
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "each lint is switched on and off on its own"
+)]
+pub(crate) struct Lints {
+  pub(crate) unused_locals: bool,
+  pub(crate) unused_imports: bool,
+  pub(crate) unused_definitions: bool,
+  pub(crate) shadowing: bool,
+  pub(crate) unreachable: bool,
+  pub(crate) missing_docs: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InlayHints {
+  pub(crate) parameter_names: bool,
+  pub(crate) types: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CodeLens {
+  pub(crate) references: bool,
+  pub(crate) run: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+  pub(crate) lints: Lints,
+  pub(crate) inlay_hints: InlayHints,
+  pub(crate) code_lens: CodeLens,
+}
+
+impl Default for Config {
+  fn default() -> Self {
+    Self {
+      lints: Lints {
+        unused_locals: true,
+        unused_imports: true,
+        unused_definitions: true,
+        shadowing: true,
+        unreachable: true,
+        missing_docs: false,
+      },
+      inlay_hints: InlayHints {
+        parameter_names: true,
+        types: true,
+      },
+      code_lens: CodeLens {
+        references: true,
+        run: true,
+      },
+    }
+  }
+}
+
+fn set(target: &mut bool, section: Option<&Value>, key: &str) {
+  if let Some(v) = section.and_then(|s| s.get(key)).and_then(Value::as_bool) {
+    *target = v;
+  }
+}
+
+impl Config {
+  /// Applies the `pact` section's settings, given either nested
+  /// (`{"lints": {"unusedLocals": false}}`) or with dotted keys
+  /// (`{"lints.unusedLocals": false}`) as some clients send them.
+  pub(crate) fn update(&mut self, pact: &Value) {
+    let expanded = expand(pact);
+    let lints = expanded.get("lints");
+    let l = &mut self.lints;
+    set(&mut l.unused_locals, lints, "unusedLocals");
+    set(&mut l.unused_imports, lints, "unusedImports");
+    set(&mut l.unused_definitions, lints, "unusedDefinitions");
+    set(&mut l.shadowing, lints, "shadowing");
+    set(&mut l.unreachable, lints, "unreachable");
+    set(&mut l.missing_docs, lints, "missingDocs");
+    let hints = expanded.get("inlayHints");
+    set(&mut self.inlay_hints.parameter_names, hints, "parameterNames");
+    set(&mut self.inlay_hints.types, hints, "types");
+    let lens = expanded.get("codeLens");
+    set(&mut self.code_lens.references, lens, "references");
+    set(&mut self.code_lens.run, lens, "run");
+  }
+}
+
+/// `{"a.b": v}` as `{"a": {"b": v}}`, merged with what is already nested.
+fn expand(value: &Value) -> Value {
+  let Value::Object(map) = value else {
+    return Value::Null;
+  };
+  let mut out = Value::Object(serde_json::Map::new());
+  for (key, v) in map {
+    let mut node = &mut out;
+    for part in key.split('.') {
+      if !node.is_object() {
+        *node = Value::Object(serde_json::Map::new());
+      }
+      let Value::Object(fields) = node else { break };
+      node = fields.entry(part.to_owned()).or_insert(Value::Null);
+    }
+    match (node, expand(v)) {
+      (Value::Object(existing), Value::Object(nested)) => existing.extend(nested),
+      (slot, Value::Object(nested)) => *slot = Value::Object(nested),
+      (slot, _) => *slot = v.clone(),
+    }
+  }
+  out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn nested_and_dotted_settings_apply() {
+    let mut c = Config::default();
+    c.update(&serde_json::json!({"lints": {"missingDocs": true}, "inlayHints.parameterNames": false}));
+    assert!(c.lints.missing_docs);
+    assert!(!c.inlay_hints.parameter_names);
+    assert!(c.inlay_hints.types);
+    c.update(&serde_json::json!({"codeLens": {"run": false}}));
+    assert!(!c.code_lens.run && c.lints.missing_docs);
+  }
+}

@@ -10,6 +10,7 @@ mod script;
 mod test;
 mod tx;
 mod typecheck;
+pub(crate) mod verify;
 
 use kda_pact_ir::{HostApply, HostNativeId, Span};
 use kda_pact_value::{PactValue, Text};
@@ -101,6 +102,8 @@ natives! {
   Load = "load" / 1,
   LoadWithEnv = "load-with-env" / 2 overload of "load",
   Typecheck = "typecheck" / 1,
+  Verify = "verify" / 1,
+  VerifyWithDump = "verify-with-dump" / 2 overload of "verify",
 }
 
 impl ReplNative {
@@ -267,6 +270,7 @@ pub(crate) fn call(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
     N::EnforcePactVersion | N::EnforcePactVersionRange => env::enforce_pact_version(call, m, args),
     N::Load | N::LoadWithEnv => script::load(call, m, args),
     N::Typecheck => typecheck::typecheck(call, m, args),
+    N::Verify | N::VerifyWithDump => verify::verify(call, m, args),
   }
 }
 

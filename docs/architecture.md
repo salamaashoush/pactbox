@@ -35,24 +35,33 @@ modules by module hash.
 
 ## Crates
 
-A crate is created when it has code. Planned layering:
+The crates, from the bottom of the dependency graph up:
 
 ```
-kda-pact-syntax      lexer, parser, syntax tree, positions, syntax errors
-kda-pact-hir         lowering, name resolution, desugaring, interner
-kda-pact-num         Integer and Decimal with the reference's arithmetic
-kda-pact-value       runtime values
-kda-pact-encoding    reference wire and storage formats (CBOR, JSON)
-kda-pact-crypto      hashes, signatures, WebAuthn, Poseidon, pairing
-kda-pact-vm          bytecode compiler, interpreter, gas, builtins
-kda-pact-db          storage trait, SQLite and in-memory backends
-kda-pact-ide         incremental analysis (salsa) over syntax and HIR
-kda-pact-lsp         language server (lsp-server)
-kda-pact-conformance differential tests against the reference binary
+kda-pact-syntax       lexer, parser, lossless tree, typed views, positions
+kda-pact-num          Integer and Decimal with the reference's arithmetic
+kda-pact-crypto       hashes, encodings, signatures, WebAuthn, Poseidon, pairing
+kda-pact-value        values, names, guards, types; rendering, JSON, CBOR codec
+kda-pact-ir           IR, lowering and name resolution, module hash, stored-module codec
+kda-pact-db           storage trait, in-memory backend, record codecs, tx-log hash
+kda-pact-db-sqlite    SQLite backend with the reference's schema
+kda-pact-vm           compiled evaluator, natives, gas, capabilities, defpacts
+kda-pact-typecheck    sound type checker (not the reference's)
+kda-pact-verify       formal verification: symbolic evaluation to SMT, replay
+kda-pact-api          commands, request YAML, HTTP bodies, command results
+kda-pact-server       the HTTP API server
+kda-pact-repl         REPL engine, REPL natives, test runner, static check
+kda-pact-fmt          formatter
+kda-pact-lsp          language server (lsp-server), per-file cached analyses
+kda-pact-cli          the `pact` binary
+kda-pact-devnet       in-process multi-chain network for local testing
+kda-pact-bench        benchmarks against the reference
+kda-pact-conformance  differential tests against the reference binary
 ```
 
-Syntax, HIR, numbers, values, encoding and the VM do no I/O and take no
-async runtime, so they build for wasm.
+Syntax, numbers, values, IR, the VM and the analysis crates do no I/O
+and take no async runtime, so they are meant to build for wasm (the MPFR
+dependency of `kda-pact-num` is the remaining obstacle).
 
 ## Front end
 

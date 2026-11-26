@@ -9,6 +9,7 @@ mod interactive;
 mod keygen;
 mod style;
 mod test;
+mod verify;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -19,6 +20,11 @@ use kda_pact_repl::{Console, Repl, ReplConfig};
 use kda_pact_vm::{GasModel, PACT_VERSION};
 
 use crate::style::Style;
+
+// Measured against the system allocator: 5 to 23 per cent faster on
+// every workload in `kda-pact-bench` (see `docs/performance.md`).
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// `println!` that ignores a closed stdout: output piped into `head` must
 /// not panic.
@@ -83,6 +89,9 @@ enum Command {
   Check(check::CheckArgs),
   /// Format `.pact` and `.repl` files in place, or standard input.
   Fmt(fmt::FmtArgs),
+  /// Load files as `pact run` does and prove the `@model` properties and
+  /// invariants of their modules with an SMT solver.
+  Verify(verify::VerifyArgs),
   /// List the natives with their arities.
   Builtins,
   /// Generate an ed25519 keypair.
@@ -193,6 +202,7 @@ fn main() -> ExitCode {
     Some(Command::Test(args)) => test::run(&args, style),
     Some(Command::Check(args)) => check::run(&args, style),
     Some(Command::Fmt(args)) => fmt::run(&args, style),
+    Some(Command::Verify(args)) => verify::run(&args, style),
     Some(Command::Builtins) => {
       builtins::print();
       ExitCode::SUCCESS

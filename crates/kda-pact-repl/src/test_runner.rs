@@ -11,6 +11,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use kda_pact_ir::Span;
+
 use crate::coverage::LcovReport;
 use crate::host::ReplConfig;
 use crate::output::Discard;
@@ -33,6 +35,8 @@ pub struct FileReport {
   pub path: PathBuf,
   pub status: FileStatus,
   pub results: Vec<TestResult>,
+  /// Where the uncaught error that stopped the script was raised.
+  pub error_span: Option<Span>,
   /// When the session counted coverage and the script did not abort.
   pub coverage: Option<LcovReport>,
   pub elapsed: Duration,
@@ -65,24 +69,29 @@ pub fn run_file(path: &Path, config: ReplConfig) -> FileReport {
       Ok(()) | Err(ReplError::Pact { .. }) => repl.coverage(),
       Err(ReplError::Io { .. } | ReplError::Abort(_)) => None,
     };
-    (result.map_err(|e| e.to_string()), repl.results(), coverage)
+    let span = match &result {
+      Err(ReplError::Pact { error, .. }) => Some(error.repl_span().clone()),
+      _ => None,
+    };
+    (result.map_err(|e| (e.to_string(), span)), repl.results(), coverage)
   }));
-  let (status, results, coverage) = match outcome {
+  let (status, results, coverage, error_span) = match outcome {
     Ok((Ok(()), results, coverage)) => {
       let status = if results.iter().all(TestResult::passed) {
         FileStatus::Passed
       } else {
         FileStatus::Failed
       };
-      (status, results, coverage)
+      (status, results, coverage, None)
     },
-    Ok((Err(rendered), results, coverage)) => (FileStatus::Error(rendered), results, coverage),
-    Err(panic) => (FileStatus::Panicked(panic_text(panic.as_ref())), Vec::new(), None),
+    Ok((Err((rendered, span)), results, coverage)) => (FileStatus::Error(rendered), results, coverage, span),
+    Err(panic) => (FileStatus::Panicked(panic_text(panic.as_ref())), Vec::new(), None, None),
   };
   FileReport {
     path: path.to_owned(),
     status,
     results,
+    error_span,
     coverage,
     elapsed: start.elapsed(),
   }
@@ -156,7 +165,7 @@ fn walk(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) -> std::io::Res
   Ok(())
 }
 
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
   if let Some(s) = panic.downcast_ref::<&str>() {
     (*s).to_owned()
   } else if let Some(s) = panic.downcast_ref::<String>() {
