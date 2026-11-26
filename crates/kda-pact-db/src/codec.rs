@@ -222,6 +222,15 @@ fn namespace_json(j: &Json) -> Option<Namespace> {
   })
 }
 
+/// A running defpact in the JSON a command result's `continuation` holds.
+#[must_use]
+pub fn defpact_exec_from_json(j: &Json) -> Option<DefPactExec> {
+  match defpact_json(j)? {
+    DefPactState::Active(exec) => Some(exec),
+    DefPactState::Completed => None,
+  }
+}
+
 fn defpact_json(j: &Json) -> Option<DefPactState> {
   if *j == Json::Null {
     return Some(DefPactState::Completed);

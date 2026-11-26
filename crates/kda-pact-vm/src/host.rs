@@ -20,6 +20,14 @@ pub trait SpvSupport {
     proof_type: &str,
     payload: &kda_pact_value::Object,
   ) -> std::result::Result<kda_pact_value::Object, kda_pact_value::Text>;
+
+  /// Verifies a cross-chain continuation's proof, returning the defpact
+  /// state it proves.
+  ///
+  /// # Errors
+  ///
+  /// The verifier's message, the transaction's continuation error.
+  fn verify_continuation(&self, proof: &str) -> std::result::Result<kda_pact_db::DefPactExec, kda_pact_value::Text>;
 }
 
 /// The host's natives. Lowering resolves their names through the host and

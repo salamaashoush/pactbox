@@ -1,18 +1,26 @@
-//! The one writer: a thread that owns the evaluator and its database and
-//! runs commands in the order requests submit them, recording each result
-//! before the request that submitted it is answered.
+//! The one writer: the server's thread owns the evaluator and its
+//! database, and runs each command inline in the request that submits it,
+//! recording the result before the request is answered.
+//!
+//! HTTP is served on that same thread, a single-threaded runtime, so a
+//! request costs no hand-off between threads: handing each command to a
+//! dedicated executor thread and its result back cost two thread wake-ups,
+//! about 40 us, ten times the work of a trivial command. Commands run one
+//! at a time either way; while one runs, other requests wait for it.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
-use kda_pact_api::{Command, CommandResult, ErrorInfo, OnChainError, PactEvent, PactResult, PactRpc, Signer, Verifier};
+use axum::Router;
+use kda_pact_api::{Command, CommandResult, FailureReport, PactRpc, Signer, Verifier};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{DbError, ExecutionMode, PactDb};
 use kda_pact_db_sqlite::{Pragmas, SqliteDb};
 use kda_pact_ir::{Locations, Span};
 use kda_pact_value::{Hash, Text};
 use kda_pact_vm::state::{DefPactStep, QualCap};
-use kda_pact_vm::{ErrorKind, EvalError, Machine, PactError, TxEnv, TxResult};
+use kda_pact_vm::{ErrorKind, EvalError, Machine, PactError, TxEnv};
 use tokio::sync::oneshot;
 
 use crate::history::{History, HistoryWriter, ResultJson};
@@ -27,20 +35,6 @@ pub(crate) enum Refusal {
   Internal,
 }
 
-pub(crate) enum Job {
-  /// Runs each command transactionally, stopping at the first whose key
-  /// already has a result; the commands before it stay recorded.
-  Send {
-    cmds: Vec<Command>,
-    reply: oneshot::Sender<Result<Vec<PactHash>, Refusal>>,
-  },
-  /// Runs a command in local mode; its result is recorded all the same.
-  Local {
-    cmd: Command,
-    reply: oneshot::Sender<Result<ResultJson, Refusal>>,
-  },
-}
-
 /// Where the Pact database lives.
 #[derive(Clone, Debug)]
 pub(crate) enum Store {
@@ -49,36 +43,62 @@ pub(crate) enum Store {
   File(PathBuf),
 }
 
-/// Starts the executor over `store` and returns its queue once the
-/// database is open.
+struct Executor {
+  machine: Machine,
+  writer: HistoryWriter,
+}
+
+thread_local! {
+  static EXECUTOR: RefCell<Option<Executor>> = const { RefCell::new(None) };
+}
+
+/// What the server thread serves once it is given its socket: the routes,
+/// and where to report how serving ended.
+pub(crate) type Serve = (std::net::TcpListener, Router, oneshot::Sender<std::io::Result<()>>);
+
+/// Starts the server thread over `store` and returns, once the database is
+/// open, where to hand it the socket to serve.
 ///
 /// # Errors
 ///
 /// The database or its history table failing to open.
-pub(crate) fn spawn(store: Store, history: Arc<History>) -> Result<mpsc::Sender<Job>, String> {
-  let (jobs, queue) = mpsc::channel::<Job>();
+pub(crate) fn spawn(store: Store, history: Arc<History>) -> Result<mpsc::Sender<Serve>, String> {
+  let (serve, socket) = mpsc::channel::<Serve>();
   let (ready, opened) = mpsc::channel::<Result<(), String>>();
   std::thread::Builder::new()
-    .name("pact-executor".to_owned())
+    .name("pact-server".to_owned())
     .spawn(move || {
-      let opened = open(&store, history);
-      let (mut machine, writer) = match opened {
-        Ok(state) => {
+      match open(&store, history) {
+        Ok((machine, writer)) => {
+          EXECUTOR.set(Some(Executor { machine, writer }));
           let _ = ready.send(Ok(()));
-          state
         },
         Err(e) => {
           let _ = ready.send(Err(e));
           return;
         },
-      };
-      while let Ok(job) = queue.recv() {
-        run(&mut machine, &writer, job);
       }
+      let Ok((listener, router, done)) = socket.recv() else {
+        return;
+      };
+      let _ = done.send(serve_here(listener, router));
     })
     .map_err(|e| e.to_string())?;
   opened.recv().map_err(|e| e.to_string())??;
-  Ok(jobs)
+  Ok(serve)
+}
+
+fn serve_here(listener: std::net::TcpListener, router: Router) -> std::io::Result<()> {
+  tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()?
+    .block_on(async {
+      axum::serve(
+        tokio::net::TcpListener::from_std(listener)?,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+      )
+      .await
+    })
 }
 
 fn open(store: &Store, history: Arc<History>) -> Result<(Machine, HistoryWriter), String> {
@@ -97,25 +117,26 @@ fn open(store: &Store, history: Arc<History>) -> Result<(Machine, HistoryWriter)
   Ok((Machine::new(db, TxEnv::new(Hash(Vec::new().into()))), writer))
 }
 
-fn run(machine: &mut Machine, writer: &HistoryWriter, job: Job) {
-  match job {
-    Job::Send { cmds, reply } => {
-      let mut keys = Vec::with_capacity(cmds.len());
-      for cmd in &cmds {
-        match record(writer, &execute(machine, cmd, ExecutionMode::Transactional)) {
-          Ok(_) => keys.push(cmd.hash),
-          Err(refusal) => {
-            let _ = reply.send(Err(refusal));
-            return;
-          },
-        }
-      }
-      let _ = reply.send(Ok(keys));
-    },
-    Job::Local { cmd, reply } => {
-      let _ = reply.send(record(writer, &execute(machine, &cmd, ExecutionMode::Local)));
-    },
-  }
+fn with_executor<T>(f: impl FnOnce(&mut Executor) -> Result<T, Refusal>) -> Result<T, Refusal> {
+  EXECUTOR.with_borrow_mut(|e| e.as_mut().map_or(Err(Refusal::Internal), f))
+}
+
+/// Runs each command transactionally, stopping at the first whose key
+/// already has a result; the commands before it stay recorded.
+pub(crate) fn send(cmds: &[Command]) -> Result<Vec<PactHash>, Refusal> {
+  with_executor(|e| {
+    let mut keys = Vec::with_capacity(cmds.len());
+    for cmd in cmds {
+      record(&e.writer, &execute(&mut e.machine, cmd, ExecutionMode::Transactional))?;
+      keys.push(cmd.hash);
+    }
+    Ok(keys)
+  })
+}
+
+/// Runs a command in local mode; its result is recorded all the same.
+pub(crate) fn local(cmd: &Command) -> Result<ResultJson, Refusal> {
+  with_executor(|e| record(&e.writer, &execute(&mut e.machine, cmd, ExecutionMode::Local)))
 }
 
 fn record(writer: &HistoryWriter, result: &CommandResult) -> Result<ResultJson, Refusal> {
@@ -146,7 +167,7 @@ fn record(writer: &HistoryWriter, result: &CommandResult) -> Result<ResultJson, 
 pub fn execute(machine: &mut Machine, cmd: &Command, mode: ExecutionMode) -> CommandResult {
   let verified = match cmd.verify() {
     Ok(v) => v,
-    Err(e) => return failed(cmd.hash, &unhandled(e.to_string())),
+    Err(e) => return CommandResult::failure(cmd.hash, &unhandled(e.to_string()), 0),
   };
   let payload = verified.payload;
   let mut env = TxEnv::new(Hash(cmd.hash.as_bytes().to_vec().into()));
@@ -169,33 +190,24 @@ pub fn execute(machine: &mut Machine, cmd: &Command, mode: ExecutionMode) -> Com
     PactRpc::Exec(e) => {
       env.data = e.data;
       machine.set_tx_env(env);
-      machine.exec(&e.code)
+      match &verified.code {
+        Some(parsed) => machine.exec_parsed(&e.code, parsed),
+        None => machine.exec(&e.code),
+      }
     },
     PactRpc::Continuation(c) => {
-      if c.proof.is_some() {
-        let e = PactError::new(
-          ErrorKind::Eval(EvalError::Continuation(
-            "Cross-chain continuations not supported".into(),
-          )),
-          Vec::new(),
-          Span::default(),
-        );
-        return failed(cmd.hash, &e);
-      }
       env.data = c.data;
       machine.set_tx_env(env);
-      machine.continue_pact(
-        DefPactStep {
-          step: c.step,
-          rollback: c.rollback,
-          id: c.pact_id,
-          resume: None,
-        },
-        None,
-      )
+      let step = DefPactStep {
+        step: c.step,
+        rollback: c.rollback,
+        id: c.pact_id,
+        resume: None,
+      };
+      machine.continue_pact(step, c.proof.as_deref())
     },
   };
-  command_result(cmd.hash, tx)
+  CommandResult::from_tx_result(cmd.hash, tx, FailureReport::Server)
 }
 
 /// A signer's key and the capabilities it signed for; a later signer with
@@ -220,63 +232,4 @@ fn unhandled(message: String) -> PactError {
     Vec::new(),
     Span::default(),
   )
-}
-
-/// The result of a transaction that ran. One that ran no top-level form
-/// fails with `empty input` but keeps its logs and transaction id.
-fn command_result(req_key: PactHash, tx: TxResult) -> CommandResult {
-  let logs = tx.logs_hash();
-  let values = match tx.result {
-    Ok(values) => values,
-    Err(e) => return failed(req_key, &e),
-  };
-  let result = match values.last() {
-    Some(v) => PactResult::Success(v.to_pact_value()),
-    None => PactResult::Failure(on_chain(&unhandled("empty input".to_owned()))),
-  };
-  CommandResult {
-    req_key,
-    tx_id: tx.tx_id.map(|t| t.0),
-    result,
-    gas: tx.gas,
-    logs,
-    continuation: tx.continuation,
-    meta_data: None,
-    events: tx
-      .events
-      .into_iter()
-      .map(|e| PactEvent {
-        name: e.name.to_string(),
-        params: e.args,
-        module: e.module,
-        module_hash: e.module_hash,
-      })
-      .collect(),
-  }
-}
-
-/// A failed command reports no gas, logs, events, continuation or
-/// transaction id.
-fn failed(req_key: PactHash, e: &PactError) -> CommandResult {
-  CommandResult {
-    req_key,
-    tx_id: None,
-    result: PactResult::Failure(on_chain(e)),
-    gas: 0,
-    logs: None,
-    continuation: None,
-    meta_data: None,
-    events: Vec::new(),
-  }
-}
-
-fn on_chain(e: &PactError) -> OnChainError {
-  OnChainError {
-    error_type: e.on_chain_type().to_owned(),
-    message: e.on_chain_message(),
-    info: ErrorInfo {
-      origin: e.stack.last().map(|f| f.name.clone()),
-      line: u64::from(e.span.start.line),
-    },
-  }
 }

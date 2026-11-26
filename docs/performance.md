@@ -2,19 +2,20 @@
 
 How fast our Pact pipeline runs compared with the reference (pact 5.4.1),
 where our time goes, and what to change first. Numbers here were measured
-on 2026-11-26, after the second round of changes; rerun the harness
+on 2026-11-26, after the third round of changes; rerun the harness
 before quoting them.
 
-In short, after the second round of changes: driven through the same
-HTTP client, our server is 4.7 to 13 times faster than the reference's on
-contract transactions (coin, marmalade, module deployment) and 3.6 to 25
-times on pure computation, against the reference's first-round figures;
-in batched throughput it is 8 to 33 times faster. In process, a coin
-transfer takes 48 us (it took 128), 41 per cent of it verifying the
-ed25519 signature, and a marmalade transfer 65 us (it took 388). Each
-request through our server still costs about 40 us of thread hand-offs,
-now most of a single request's latency. "Changes in the second round"
-below gives each change's effect and the evaluator's design.
+In short, after the third round: driven through the same HTTP client, our
+profile-guided server (`just pgo`) is 7.7 to 24 times faster than the
+reference's on contract transactions (coin, marmalade, module deployment)
+and 5.7 to 37 times on pure computation, against the reference's
+first-round figures; batched, it commits 11 to 41 times as many
+transactions per second. In process, a coin transfer takes 32 us with
+profile-guided optimisation and 38 without (128 before the second round),
+half of it ed25519 field arithmetic; a marmalade transfer takes 47 us
+(388). A request through our server costs about 20 us more than in
+process, down from 40. "Changes in the third round" and "Changes in the
+second round" below give each change's effect.
 
 ## Method
 
@@ -57,6 +58,7 @@ by the innermost matching frame, with allocator time charged to its caller.
 
 ```sh
 cargo build --release -p kda-pact-bench -p kda-pact-cli
+just pgo     # target/pgo/production/{pact,kda-pact-bench}, profile-guided
 target/release/kda-pact-bench ours [WORKLOAD...] [--backend sqlite|memory] [--gas free|table]
 target/release/kda-pact-bench server [WORKLOAD...]        # the reference's
 target/release/kda-pact-bench ours-server [WORKLOAD...]   # ours, same client
@@ -128,44 +130,45 @@ request in several small TCP writes, which added about 50 us per request
 
 ### Server path (per operation, microseconds, p50)
 
-| workload | ours | reference | speed-up | ours ops/s | reference ops/s | ours batched ops/s | reference batched ops/s | ours in process |
-|---|---|---|---|---|---|---|---|---|
-| unit | 43.2 | 87.7 | 2.0 | 18,114 | 8,728 | - | - | 4.3 |
-| coin-transfer | 94.6 | 527.7 | 5.6 | 10,209 | 1,862 | 19,629 | 2,380 | 47.6 |
-| coin-balance | 48.0 | 460.6 | 9.6 | 18,371 | 2,119 | - | - | 6.5 |
-| deploy-coin | 587.7 | 3,317.7 | 5.6 | 1,661 | 299 | - | - | 507.5 |
-| marmalade-mint | 120.9 | 2,398.6 | 19.8 | 7,841 | 388 | 15,279 | 507 | 55.5 |
-| marmalade-transfer | 150.0 | 1,925.1 | 12.8 | 5,646 | 453 | 12,789 | 382 | 65.3 |
-| deploy-corpus (mean) | 315.1 | 1,179.2 | 3.7 | 3,172 | 848 | - | - | 165.9 |
-| defpact (3 commands) | 147.2 | 369.7 | 2.5 | 5,904 | 2,535 | - | - | 23.2 |
-| keyset | 155.9 | 186.1 | 1.2 | 6,186 | 5,079 | - | - | 113.0 |
-| loop-list | 1,420.7 | 7,096.3 | 5.0 | 699 | 139 | - | - | 1,358.7 |
-| loop-string | 843.3 | 3,700.3 | 4.4 | 1,185 | 286 | - | - | 767.9 |
-| loop-decimal | 4,695.0 | 130,549.1 | 27.8 | 212 | 6 | - | - | 4,491.4 |
-| loop-object | 958.2 | 4,240.5 | 4.4 | 1,039 | 244 | - | - | 833.0 |
-| loop-defun | 1,056.7 | 5,045.5 | 4.8 | 939 | 204 | - | - | 985.8 |
+| workload | ours (PGO) | ours (release) | reference | speed-up (PGO) | ours ops/s (PGO) | reference ops/s | ours batched ops/s (PGO) | reference batched ops/s | ours in process (PGO) |
+|---|---|---|---|---|---|---|---|---|---|
+| unit | 23.8 | 27.7 | 83.3 | 3.5 | 30,846 | 9,145 | - | - | 2.3 |
+| coin-transfer | 58.2 | 66.8 | 471.3 | 8.1 | 16,817 | 2,067 | 29,224 | 2,670 | 32.2 |
+| coin-balance | 23.6 | 29.7 | 386.6 | 16.4 | 38,793 | 2,549 | - | - | 3.7 |
+| deploy-coin | 352.3 | 437.1 | 2,596.1 | 7.4 | 2,785 | 359 | - | - | 315.0 |
+| marmalade-mint | 68.1 | 77.7 | 1,683.0 | 24.7 | 13,996 | 528 | 23,575 | 579 | 40.5 |
+| marmalade-transfer | 75.4 | 86.9 | 1,735.6 | 23.0 | 12,729 | 515 | 20,698 | 552 | 47.0 |
+| deploy-corpus (mean) | 192.6 | 216.5 | 1,069.5 | 5.6 | 5,191 | 934 | - | - | 109.7 |
+| defpact (3 commands) | 90.7 | 98.8 | 359.0 | 4.0 | 9,413 | 2,575 | - | - | 14.0 |
+| keyset | 113.2 | 127.3 | 176.0 | 1.6 | 8,492 | 5,379 | - | - | 89.3 |
+| loop-list | 849.5 | 1,376.2 | 6,535.9 | 7.7 | 1,175 | 150 | - | - | 843.6 |
+| loop-string | 370.4 | 609.7 | 3,309.7 | 8.9 | 2,683 | 312 | - | - | 348.4 |
+| loop-decimal | 3,141.3 | 3,950.7 | 118,201.6 | 37.6 | 317 | 8 | - | - | 3,053.5 |
+| loop-object | 601.2 | 868.9 | 3,727.8 | 6.2 | 1,658 | 277 | - | - | 523.2 |
+| loop-defun | 656.2 | 998.5 | 4,560.2 | 6.9 | 1,521 | 223 | - | - | 577.0 |
 
 Ops/s are over the summed latencies. Batched is `/send` with 100 commands
 per request, which amortises the per-request cost; it is each server's
-best throughput for committed transactions.
+best throughput for committed transactions. PGO is `just pgo`: fat LTO,
+one codegen unit and a profile trained on these workloads; release is
+`cargo build --release`. Both use mimalloc.
 
-Other agents' builds ran throughout (load average 7 to 9), and the
-reference suffered more from it than in the first round: its `unit` took
-87.7 us against 42.2 then, coin-transfer 527.7 against 447.4. Against the
-first round's reference figures, from a quieter machine, our server is
-4.7 times faster on coin-transfer, 8.0 on coin-balance, 5.0 on
-deploy-coin, 13.3 on marmalade-mint, 11.1 on marmalade-transfer, 2.9 on
-deploy-corpus (mean), 2.5 on the defpact, 1.15 on keyset and 3.6 to 24.6
-on the loops; those are the ratios to quote.
+Other agents' builds ran throughout (load average 4 to 7), and the
+reference suffered more from it than in the first round (its `unit` took
+83 us against 42 then). Against the first round's reference figures our
+profile-guided server is 7.7 times faster on coin-transfer, 16.3 on
+coin-balance, 8.4 on deploy-coin, 23.7 on marmalade-mint, 22.0 on
+marmalade-transfer, 4.7 on deploy-corpus (mean), 4.0 on the defpact, 1.6
+on keyset and 5.7 to 36.8 on the loops; those are the ratios to quote.
 
-Our server adds about 40 us per request to the in-process path, as
-before (thread wake-ups between the client, the tokio worker and the
-evaluator thread, not CPU). It is now most of a single request's latency:
-a coin transfer is 48 us in process and 95 through the server. Batches
-amortise it: 19,600 coin transfers per second against the reference's
-2,400.
+A request through our server now costs about 20 us more than in process
+(24 us for `unit` against 2.3): the client's and the server's wake-ups on
+the loopback socket and HTTP parsing. The server no longer hands commands
+to a separate executor thread.
 
 ### REPL scripts (per operation with start-up amortised, microseconds)
+
+From the second round; not rerun for the third.
 
 | workload | ops | ours | reference | speed-up | ours setup ms | reference setup ms | ours peak RSS MiB | reference peak RSS MiB |
 |---|---|---|---|---|---|---|---|---|
@@ -189,34 +192,35 @@ includes process start: ours starts and runs a marmalade setup in 12 ms,
 the reference in 129 to 142 ms. Peak resident memory is 6 to 32 MiB for us
 and 73 to 339 MiB for the reference.
 
-### Ours: backends, gas and allocations (p50 microseconds)
+### Ours: builds, backends, gas and allocations (p50 microseconds)
 
-| workload | SQLite, free gas | memory, free gas | SQLite, table gas | allocs/op SQLite | KiB/op SQLite | allocs/op memory | KiB/op memory | peak live KiB |
-|---|---|---|---|---|---|---|---|---|
-| unit | 4.7 | 4.7 | 4.5 | 150 | 9 | 148 | 9 | 3 |
-| coin-transfer | 47.4 | 41.6 | 50.6 | 590 | 54 | 513 | 48 | 11 |
-| coin-balance | 6.9 | 6.0 | 7.4 | 233 | 18 | 220 | 17 | 4 |
-| deploy-coin | 550.4 | 544.4 | 542.5 | 4,306 | 1,949 | 4,305 | 1,987 | 458 |
-| marmalade-mint | 56.7 | 49.4 | 60.1 | 796 | 83 | 692 | 75 | 13 |
-| marmalade-transfer | 68.8 | 54.7 | 69.3 | 976 | 104 | 772 | 87 | 15 |
-| deploy-corpus | 54.2 | 49.8 | 57.3 | 1,391 | 532 | 1,378 | 541 | 972 |
-| defpact | 23.0 | 17.2 | 22.2 | 577 | 38 | 557 | 39 | 3 |
-| keyset | 119.6 | 116.9 | 116.6 | 412 | 36 | 410 | 36 | 12 |
-| loop-list | 1,388.1 | 1,478.2 | 1,649.3 | 255 | 1,242 | 253 | 1,242 | 555 |
-| loop-string | 762.3 | 755.4 | 820.2 | 32,227 | 1,074 | 32,225 | 1,074 | 197 |
-| loop-decimal | 4,708.5 | 4,728.3 | 4,779.5 | 150,323 | 8,967 | 150,321 | 8,967 | 244 |
-| loop-object | 931.2 | 894.5 | 1,039.2 | 15,231 | 1,244 | 15,229 | 1,244 | 244 |
-| loop-defun | 1,007.6 | 1,103.0 | 1,196.6 | 5,218 | 377 | 5,218 | 377 | 240 |
+| workload | release, SQLite | PGO, SQLite | PGO, memory | PGO, SQLite, table gas | allocs/op SQLite | KiB/op SQLite | peak live KiB |
+|---|---|---|---|---|---|---|---|
+| unit | 2.6 | 2.3 | 2.2 | 2.3 | 94 | 7 | 3 |
+| coin-transfer | 37.9 | 32.2 | 26.9 | 32.6 | 487 | 50 | 11 |
+| coin-balance | 4.6 | 3.7 | 3.2 | 3.8 | 178 | 16 | 4 |
+| deploy-coin | 404.9 | 315.0 | 310.7 | 344.8 | 4,243 | 1,824 | 399 |
+| marmalade-mint | 46.6 | 40.5 | 33.0 | 41.1 | 693 | 78 | 12 |
+| marmalade-transfer | 55.1 | 47.0 | 36.2 | 47.7 | 868 | 98 | 14 |
+| deploy-corpus | 42.3 | 36.4 | 29.7 | 42.9 | 1,334 | 501 | 884 |
+| defpact | 16.1 | 14.0 | 9.6 | 14.0 | 397 | 32 | 3 |
+| keyset | 97.7 | 89.3 | 89.2 | 89.0 | 285 | 31 | 12 |
+| loop-list | 1,370.7 | 843.6 | 876.8 | 849.1 | 193 | 1,238 | 554 |
+| loop-string | 576.8 | 348.4 | 345.2 | 371.7 | 32,164 | 1,070 | 196 |
+| loop-decimal | 3,814.6 | 3,053.5 | 3,048.1 | 3,061.5 | 150,261 | 8,963 | 243 |
+| loop-object | 783.3 | 523.2 | 534.8 | 523.8 | 15,168 | 1,240 | 243 |
+| loop-defun | 918.5 | 577.0 | 574.1 | 584.2 | 5,158 | 374 | 240 |
 
-Measured at load average 7, on the final code, so a few per cent noisier
-than the round's other tables. Peak live KiB is the most heap any one
-operation held above its starting point. With decoded modules cached, the
-SQLite and memory columns differ only by row reads and writes: 1.1 to 1.3
-times on transactions, against 5 to 9 times before. The table gas model
-adds nothing measurable to transactions and 10 to 19 per cent to the
-loops.
+Allocations are counted in the release build with the counting allocator
+in place of mimalloc. Peak live KiB is the most heap any one operation
+held above its starting point. With decoded modules cached, the SQLite
+and memory columns differ only by row reads and writes. With PGO the table
+gas model costs at most 1 per cent on the loops (10 to 19 per cent
+before); `deploy-corpus` pays 18 per cent for pricing each module's code.
 
 ### Criterion
+
+From the second round; not rerun for the third.
 
 `cargo bench -p kda-pact-bench` ran before `GasArgs` lost its owned
 fields, and agrees with the harness (SQLite, free gas, mean with 95 per
@@ -241,6 +245,124 @@ From the first round; this round changed nothing the front end runs.
   net of the preamble, 7,900 modules/s; 178 have no diagnostics. The
   reference has no equivalent path (its checker is not ours), so this is
   not compared.
+
+## Changes in the third round
+
+Each change measured against the build before it, both run three times
+in alternation, best p50 of each (microseconds, in process, SQLite, free
+gas, release build unless stated). Load average was 4 to 16, so
+differences under about 5 per cent are noise.
+
+| change | measured on | before | after |
+|---|---|---|---|
+| index on `(rowkey, txid)` for user tables | a read by key, 200,000 rows over 100,000 keys | 967.06 | 1.18 |
+| | the same, 10,000 rows over 1,000 keys | 9.25 | 0.49 |
+| | marmalade-transfer, mean over 8,000 operations (hot keys, in-memory SQLite) | 60.3 | 68.6 |
+| ed25519 decompressed-key cache | one verification, same key | 19.33 | 17.29 |
+| exec takes the parse verification made | deploy-coin | 490.7 | 428.1 |
+| | deploy-corpus | 52.9 | 48.4 |
+| HTTP and execution on one server thread | `unit` through the server | 38.9 | 30.7 |
+| | coin-balance through the server | 42.8 | 32.1 |
+| | defpact (3 requests) through the server | 134.9 | 105.9 |
+| JSON decode paths built only on failure | unit | 4.2 | 3.5 |
+| | defpact | 22.3 | 19.8 |
+| | coin-transfer allocations per operation | 590 | 484 |
+| metered gas maps the call site only to log or fail | loop-list, table gas | 1,566 | 1,548 |
+| mimalloc in `pact` and the bench | coin-transfer | 43.7 | 39.8 |
+| | loop-string | 710.7 | 582.1 |
+| | loop-decimal | 4,460.6 | 3,871.0 |
+| | unit | 3.5 | 2.7 |
+| top-level names resolved once per merged map | marmalade-transfer | 59.0 | 56.8 |
+| | loop-defun | 969.7 | 923.7 |
+| spans shared with the IR | deploy-coin | 417.3 | 413.2 |
+| fat LTO, one codegen unit (`--profile production`) | deploy-coin | 404.3 | 377.3 |
+| | marmalade-transfer | 56.2 | 53.7 |
+| | loop-list | 1,312.6 | 1,274.0 |
+| profile-guided (`just pgo`, over production) | loop-list | 1,274.0 | 843.6 |
+| | loop-defun | 892.1 | 577.0 |
+| | coin-transfer | 35.7 | 32.2 |
+| | deploy-coin | 371.9 | 315.0 |
+
+Overall, release build: unit 4.4 to 2.6 us, coin-transfer 46.8 to 37.9,
+coin-balance 6.6 to 4.6, marmalade-transfer 65.5 to 55.1, defpact 22.2 to
+16.1, deploy-coin 509.6 to 404.9, keyset 112.5 to 97.7, loop-string 712
+to 577, loop-decimal 4,496 to 3,815; the loops otherwise move only with
+PGO (loop-list 1,323 to 844).
+
+### What each change is
+
+- **Index for reads by key** (`kda-pact-db-sqlite`). A user table we
+  create gets `CREATE INDEX "<table>_rowkey" ON "<table>" (rowkey, txid)`.
+  Without it, `WHERE rowkey = ? ORDER BY txid DESC LIMIT 1` walks the
+  `(txid, rowkey)` index from the newest row back until it meets the key,
+  so a key last written long ago costs a scan of everything written since:
+  967 us at 200,000 rows. The reference reads such a database unchanged;
+  the replay test now requires the reference's schema plus exactly this
+  index, and the rows and log hashes byte for byte. The cost is on
+  writes and, on an in-memory database, at commit: SQLite clears its page
+  cache above the database size on every in-memory commit and scans its
+  whole hash table to do it once more pages are cached, which is the 14
+  per cent on marmalade-transfer's hot keys above (a file database does
+  not do this). System tables still lack such an index; they are read by
+  key too.
+- **Decompressed public keys** (`kda-pact-crypto`). A thread keeps the
+  last decompressed point per slot of 256, chosen by the key's first
+  byte; a hit saves the field square root, a tenth of a verification.
+  Batch verification stays out: it checks the cofactored equation, which
+  accepts signatures donna rejects. Per-key precomputed tables
+  (`VartimeEdwardsPrecomputation`) would save about another tenth but
+  cost about 128 point additions and inversions per key to build.
+- **Parse once** (`kda-pact-vm` `Machine::exec_parsed`, used by the
+  server and the bench). `Command::verify` parses the code to check it;
+  the transaction now runs that parse instead of parsing again.
+- **One server thread** (`kda-pact-server`). The thread that owns the
+  evaluator now also serves HTTP, on a single-threaded runtime, and runs
+  each command inline in its request. Handing commands to it from the
+  runtime's workers and the results back cost two thread wake-ups per
+  request. Commands ran one at a time before as well; now other requests
+  also wait while one runs. The probe against `pact -s` is unchanged: 146
+  of 169 steps identical, the other 23 the known JSON error texts.
+- **JSON paths** (`kda-pact-api`). A decoder's position is a chain of
+  borrowed steps on the stack, turned into aeson's `$.a[0]` text only when
+  decoding fails; before, every field cloned the path. A parsed JSON
+  document whose children are all scalars is dropped without the worklist
+  deep documents need.
+- **Metered gas** (`kda-pact-vm`). With gas on, a charge no longer maps
+  its call site unless it is logged or fails; what remains is the cost
+  table and an addition, about 2 ns per charge.
+- **Allocator.** mimalloc replaces the system allocator in the `pact`
+  binary and the bench (libraries are unaffected).
+- **Name resolution** (`kda-pact-vm`). Each compiled body remembers what
+  its top-level names resolved to, together with the merged definitions
+  map they were resolved in. Transactions that load the same modules in
+  the same order share one map (the merge memo), so they reuse the
+  resolutions; any other map is a different allocation, held alive by the
+  cache so its address cannot be reused, and resolves afresh. The lookup
+  is still the reference's: the merged map's entry. Resolving names at
+  lowering into each module's own dependency table, as proposed, would not
+  be: when two loaded modules carry different copies of one definition
+  (same hash, different stored locations after a whitespace-only
+  redeployment), the reference uses whichever was merged last, and
+  locations reach error text.
+- **Spans** (`kda-pact-ir`, `kda-pact-vm`). A body's spans are an
+  `Arc<Vec<Span>>`; compiled code keeps the expression each node came
+  from and shares the body's spans instead of copying them.
+- **Build profiles** (`Cargo.toml`, `justfile`). `--profile production`
+  is release with fat LTO and one codegen unit; `release` keeps the
+  defaults, as LTO adds about a minute to every link. `just pgo` builds
+  instrumented, trains on every bench workload with and without gas and
+  through the server, and rebuilds `pact` and the bench with the profile.
+  Its profile file is named by content: a compiler cache keyed on the
+  flags handed back objects built with an older profile otherwise, which
+  failed the link or silently lost most of the gain.
+
+### Parity evidence
+
+`cargo test --workspace` passes (the new `kda-pact-network` crate's
+clippy and fmt failures are its own); official pact-tests 62 of 62, 1,387
+expectations, with both the release and the PGO `pact`; `num-fuzz`
+20,000 cases, no mismatch; the server probe as above, and our probe
+output byte-identical before and after the round.
 
 ## Changes in the second round
 
@@ -387,7 +509,7 @@ holds are dropped whenever the cache has doubled. Transaction code is
 compiled per transaction. The IR stays the source of truth: nothing is
 stored compiled.
 
-### Parity evidence
+### Parity evidence of the second round
 
 - `cargo test --workspace`: all pass, including the VM conformance
   recordings (results, events, log hashes, gas totals and gas logs from
@@ -402,89 +524,61 @@ stored compiled.
 
 ## Where our time goes
 
-Shares of samples per phase after the second round (macOS `sample`,
-inclusive), allocator time charged to the phase that called it.
+Shares of samples after the third round (release build, macOS `sample`).
 
-- **coin-transfer, SQLite.** Ed25519 verification 41 per cent (51.5
-  inclusive of `Command::verify` and its JSON), evaluation 36: of that,
-  user-table writes 9.2 (each reads the old row first, as the reference
-  does) and reads 7.3, both mostly SQLite. Command JSON decode 4.3,
-  lowering 2, compiling the transaction's term 0.3. Module loading is
-  gone from the profile; `lookup_module_data` is 1.5.
-- **marmalade-transfer, SQLite.** Evaluation 48 per cent, ed25519 29.
-  User-table reads are 12: a user table is unique on `(txid, rowkey)`
-  with no index on `rowkey`, so `WHERE rowkey = ? ORDER BY txid DESC
-  LIMIT 1` walks the `(txid, rowkey)` index from the newest row back until
-  it meets the key. The schema is the reference's and a test requires it
-  byte for byte, so this is left as a proposal. Top-level name lookups
-  (`top_level_value`, a B-tree search by fully qualified name) are 2.2.
-- **deploy-corpus.** Lowering is the largest share (desugaring 15 per
-  cent, definition ordering and dependency components 7, the new `@model`
-  lowering 2.4), then module installation 23.5 (module hash 5), signature
-  verification 17, command JSON 6.5, and the transaction-log hash 4.7.
-- **Loops (`loop-list`).** All interpreter: node dispatch (`eval_node`)
-  18 per cent, native calls 11, closure application 10, value clones and
-  drops 12, `filter` 6. Allocation is no longer visible (255 per
-  operation, the result lists). With the table gas model the same loops
-  run 25 to 30 per cent slower: every native call prices its arguments.
+- **coin-transfer, SQLite.** Ed25519 verification is half the
+  transaction, nearly all of it field multiplication and squaring in the
+  double-base scalar multiplication; that is signature math. Evaluation
+  is 38 per cent, a third of it SQLite (each write reads the old row
+  first, as the reference does, and decodes it), command JSON decoding
+  about 4.5, Blake2 hashing 1.5.
+- **marmalade-transfer, SQLite.** Evaluation 41 per cent, ed25519 25,
+  user-table reads 10 and writes 9 (mostly SQLite and CBOR row decoding),
+  and on an in-memory database the commit's page-cache scan (see the
+  index above).
+- **defpact.** Its commands are tiny: command JSON decoding and encoding
+  17 per cent, Blake2 10, evaluation 9.
+- **Loops.** All interpreter: node dispatch (`eval_node`) 20 per cent,
+  native calls 12, closure application 10, value clones and drops 12. PGO
+  takes a third of it off; what remains is the cost of a tree-walking
+  interpreter.
 
 ## Proposals
 
-Proposals 1, 3, 4, 5 and 6 of the first round are done, and 2 as far as
-it is internal to the VM; 9 is done for the free gas path (`GasArgs`
-holds references, so building and dropping one costs nothing). The rest,
-ranked by expected gain on chain transactions. Every change keeps the
-reference's charges, their amounts and their order relative to anything
-that can fail.
+The first round's proposals are all done except the server's remaining
+wake-ups, which are now the loopback socket's own. In order of expected
+gain:
 
-1. **Ed25519 public-key decompression cache** (`kda-pact-crypto`, was
-   8). Now 29 to 41 per cent of a contract transaction and 87 of
-   `keyset`. Decompressing the key costs a field square root per
-   verification; senders repeat, so a small cache keyed by the key bytes
-   removes it. Batch verification stays out: it checks the cofactored
-   equation, which accepts signatures donna rejects. Expected 15 to 25
-   per cent of verification.
-2. **An index on `rowkey` for user tables** (`kda-pact-db-sqlite`;
-   needs a decision, it changes the schema the reference writes). A
-   unique index on `(rowkey, txid)` turns each read into a seek. The
-   reference reads such a database unchanged, but the replay test
-   requires its schema byte for byte, and the reference's own writes
-   would not maintain the index. Worth 7 to 12 per cent of contract
-   transactions now, growing with the table.
-3. **Resolve top-level names at lowering** (needs IR changes, next
-   round's version of proposal 2). `NameKind::TopLevel` carries a module
-   name, hash and definition name, so every call or constant reference
-   is a B-tree search by fully qualified name in the merged map (2 to 4
-   per cent of transactions) and every transaction still builds or looks
-   up merged maps. Lowering could record, per module, the table of
-   definitions it depends on (its own and its pinned dependencies, as
-   `StoredModule::deps` already holds them) and resolve each name to an
-   index into that table; the compiled body would then hold the
-   definition itself. `ModuleOp::MergeDeps` needs only the counts, which
-   stay. What must be kept: a name the module's table lacks (a Pact 4
-   module whose dependencies were recorded shallowly) still resolves
-   through the merged map, and errors keep naming the full name.
-4. **Parse each command once** (`kda-pact-api`, `kda-pact-server`, was
-   7). `Command::verify` parses the code and `Machine::exec` parses it
-   again: 10 per cent of deployment.
-5. **Metered gas on the hot path** (`kda-pact-vm`, `charge_metered`).
-   With the table model, loops are 25 to 30 per cent slower than with
-   gas off. Natives' flat costs could be a table lookup, and mapping a
-   native's span to its call site compares spans on every charge.
-6. **Spans shared with the IR** (`kda-pact-ir`). Compiled code copies
-   each expression's span (24 bytes); if the IR kept spans in an
-   `Arc<[Span]>` per body, the compiled form could share them.
-7. **Command JSON** (`kda-pact-api`, was 10). Decoding builds
-   `JsonPath` segments on every field; build them only on failure.
-8. **Fewer thread hand-offs per request** (`kda-pact-server`, was 11).
-   About 40 us per request, now most of a single request's latency (a
-   coin transfer is 48 us in process and 95 through the server).
-
-The bench's `Node` repeats what `kda-pact-server`'s `exec::execute` does
-(payload to `TxEnv`, signers to `QualCap`s, result to `CommandResult`),
-because that function is crate-private. Making it public, or moving it
-next to the command types, would leave one implementation for the bench
-and the server to share.
+1. **A per-transaction row cache** (`kda-pact-db-sqlite`). `write_row`
+   reads and decodes the row the transaction usually just read (a
+   transfer reads both balances, then writes both). Keeping the decoded
+   rows read or written in the open transaction, dropped at its end,
+   would save a SQLite read and a CBOR decode per write: 5 to 10 per cent
+   of contract transactions.
+2. **The in-memory commit scan** (`kda-pact-db-sqlite`). With the
+   `rowkey` index, every commit on an in-memory database scans SQLite's
+   page-cache hash table (`pcache1TruncateUnsafe`), 13 per cent of
+   marmalade-transfer and growing with the database. File databases are
+   unaffected; finding why the cache holds pages above the database size
+   on commit, or serving in-memory databases through the `memdb` VFS,
+   would remove it.
+3. **Indexes on the system tables' keys** (needs the same schema
+   decision as the user tables). Keysets, defpacts and namespaces are read
+   by key with the same scan; modules are cached.
+4. **A register or bytecode interpreter** (`kda-pact-vm`). The loops are
+   now dispatch-bound: a flat instruction stream with operands in frame
+   slots would remove most `eval_node` and `apply` overhead. The natives
+   that take functions call back into the evaluator, so each would become
+   resumable or keep a native-recursion bridge.
+5. **Per-key precomputed tables for hot signers** (`kda-pact-crypto`).
+   After a key has verified a few times, a `VartimeEdwardsPrecomputation`
+   for it would cut the double-base multiplication by about a tenth;
+   building one costs about as much as eight verifications.
+6. **A borrowing JSON reader** (`kda-pact-value`). Commands are parsed
+   into owned `String` keys and values; most fields are only looked at.
+7. **One command runner.** `kda-pact-server::execute` is public; the
+   bench's `Node` still builds the transaction environment itself and
+   could call it.
 
 The test protecting each change is the existing conformance suite plus
 the gas goldens; the harness here is the evidence that it helped.

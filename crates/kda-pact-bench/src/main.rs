@@ -25,6 +25,12 @@ use kda_pact_bench::request::{Endpoint, Request, repl_script};
 use kda_pact_bench::stats::{Samples, Summary, micros, ratio};
 use kda_pact_bench::workload::{Prepared, Workload};
 
+// The allocator the `pact` binary uses, so timings match it; the counting
+// build installs its own.
+#[cfg(not(feature = "count-allocations"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 struct Args {
   command: String,
   workloads: Vec<Workload>,

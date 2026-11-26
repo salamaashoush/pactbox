@@ -2,9 +2,9 @@
 //! `/local`, `/poll` and `/listen`, and `GET /version`, over one Pact
 //! database, SQLite in the configured directory or in memory.
 //!
-//! Requests are served concurrently; commands run one at a time, in the
-//! order requests submit them, on a thread that owns the evaluator. A
-//! `/send` or `/local` is answered once its commands have run and their
+//! Requests are served on one thread, which owns the evaluator and runs
+//! each command inline, one at a time, in the order requests submit them.
+//! A `/send` or `/local` is answered once its commands have run and their
 //! results are recorded, so `/listen` and `/poll` only read: like the
 //! reference, they answer 404 for a key without a result instead of
 //! waiting for one.
@@ -25,7 +25,7 @@ mod media;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use axum::Router;
 use tokio::net::TcpListener;
@@ -65,6 +65,7 @@ impl std::error::Error for ServerError {}
 pub struct Server {
   listener: TcpListener,
   router: Router,
+  thread: mpsc::Sender<exec::Serve>,
 }
 
 impl Server {
@@ -84,7 +85,7 @@ impl Server {
       .as_ref()
       .map_or(Store::Memory, |d| Store::File(d.join("pactdb.sqlite")));
     let history = Arc::new(History::default());
-    let jobs = exec::spawn(store, Arc::clone(&history)).map_err(ServerError::Database)?;
+    let thread = exec::spawn(store, Arc::clone(&history)).map_err(ServerError::Database)?;
     let log = match &config.log_dir {
       Some(dir) => AccessLog::file(dir).map_err(ServerError::Io)?,
       None => AccessLog::Stdout,
@@ -95,12 +96,12 @@ impl Server {
       .map_err(ServerError::Bind)?;
     let app = http::App {
       history,
-      jobs,
       log: Arc::new(log),
     };
     Ok(Self {
       listener,
       router: Router::new().fallback(http::handle).with_state(app),
+      thread,
     })
   }
 
@@ -111,18 +112,17 @@ impl Server {
     self.listener.local_addr()
   }
 
-  /// Serves until the process ends.
+  /// Serves until the process ends, on the server's own thread.
   ///
   /// # Errors
   ///
-  /// Accepting connections failing.
+  /// Accepting connections failing, or the server thread being gone.
   pub async fn run(self) -> Result<(), ServerError> {
-    axum::serve(
-      self.listener,
-      self.router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .map_err(ServerError::Io)
+    let gone = || ServerError::Io(io::Error::other("the server thread has stopped"));
+    let listener = self.listener.into_std().map_err(ServerError::Io)?;
+    let (done, finished) = tokio::sync::oneshot::channel();
+    self.thread.send((listener, self.router, done)).map_err(|_| gone())?;
+    finished.await.map_err(|_| gone())?.map_err(ServerError::Io)
   }
 }
 

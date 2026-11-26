@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar;
 use sha2::{Digest, Sha512};
@@ -15,7 +17,7 @@ pub fn verify_ed25519(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64
   if s[31] & 0xe0 != 0 {
     return false;
   }
-  let Some(a) = CompressedEdwardsY(*public_key).decompress() else {
+  let Some(a) = decompress_key(public_key) else {
     return false;
   };
   let k = Scalar::from_bytes_mod_order_wide(
@@ -33,6 +35,32 @@ pub fn verify_ed25519(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64
   let s = Scalar::from_bytes_mod_order(s_bytes);
   let check = EdwardsPoint::vartime_double_scalar_mul_basepoint(&k, &-a, &s);
   check.compress().as_bytes() == r
+}
+
+/// Decompressed public keys, most recent per slot: a key costs a field
+/// square root to decompress, a tenth of a verification, and signers
+/// repeat. A slot is chosen by the key's first byte, uniformly distributed
+/// for real keys; colliding keys only evict each other.
+const KEY_SLOTS: usize = 256;
+
+type KeySlot = Option<([u8; 32], EdwardsPoint)>;
+
+thread_local! {
+  static KEYS: RefCell<Box<[KeySlot]>> = RefCell::new(vec![None; KEY_SLOTS].into_boxed_slice());
+}
+
+fn decompress_key(public_key: &[u8; 32]) -> Option<EdwardsPoint> {
+  KEYS.with_borrow_mut(|keys| {
+    let slot = &mut keys[usize::from(public_key[0]) % KEY_SLOTS];
+    if let Some((key, point)) = slot
+      && key == public_key
+    {
+      return Some(*point);
+    }
+    let point = CompressedEdwardsY(*public_key).decompress()?;
+    *slot = Some((*public_key, point));
+    Some(point)
+  })
 }
 
 /// An ed25519 key pair; the secret is the RFC 8032 32-byte seed.

@@ -70,21 +70,38 @@ enum Segment {
   Index(usize),
 }
 
-/// Where a decoder is in the document, rendered as aeson renders it.
+/// Where a decoder failed in the document, rendered as aeson renders it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JsonPath(Vec<Segment>);
 
-impl JsonPath {
-  fn key(&self, key: &str) -> Self {
-    let mut p = self.clone();
-    p.0.push(Segment::Key(key.to_owned()));
-    p
-  }
+/// Where a decoder is in the document: steps back to the root, built
+/// without allocating and turned into a [`JsonPath`] only on failure.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Path<'a> {
+  Root,
+  Key(&'a Path<'a>, &'a str),
+  Index(&'a Path<'a>, usize),
+}
 
-  fn index(&self, i: usize) -> Self {
-    let mut p = self.clone();
-    p.0.push(Segment::Index(i));
-    p
+impl Path<'_> {
+  fn to_json_path(self) -> JsonPath {
+    let mut segments = Vec::new();
+    let mut at = self;
+    loop {
+      match at {
+        Path::Root => break,
+        Path::Key(parent, key) => {
+          segments.push(Segment::Key(key.to_owned()));
+          at = *parent;
+        },
+        Path::Index(parent, i) => {
+          segments.push(Segment::Index(i));
+          at = *parent;
+        },
+      }
+    }
+    segments.reverse();
+    JsonPath(segments)
   }
 }
 
@@ -134,9 +151,9 @@ impl std::error::Error for DecodeError {}
 
 pub(crate) type Decoded<T> = Result<T, DecodeError>;
 
-pub(crate) fn fail<T>(path: &JsonPath, message: impl Into<String>) -> Decoded<T> {
+pub(crate) fn fail<T>(path: &Path<'_>, message: impl Into<String>) -> Decoded<T> {
   Err(DecodeError {
-    path: path.clone(),
+    path: path.to_json_path(),
     message: message.into(),
   })
 }
@@ -160,7 +177,7 @@ pub(crate) fn type_name(j: &Json) -> &'static str {
   }
 }
 
-fn mismatch<T>(path: &JsonPath, name: &str, expected: &str, j: &Json) -> Decoded<T> {
+fn mismatch<T>(path: &Path<'_>, name: &str, expected: &str, j: &Json) -> Decoded<T> {
   fail(
     path,
     format!(
@@ -174,19 +191,19 @@ fn mismatch<T>(path: &JsonPath, name: &str, expected: &str, j: &Json) -> Decoded
 #[derive(Clone, Copy)]
 pub(crate) struct At<'a> {
   pub(crate) json: &'a Json,
-  pub(crate) path: &'a JsonPath,
+  pub(crate) path: &'a Path<'a>,
 }
 
 /// An object being decoded field by field (aeson's `withObject`).
 pub(crate) struct Obj<'a> {
   members: &'a BTreeMap<String, Json>,
-  path: &'a JsonPath,
+  path: &'a Path<'a>,
 }
 
-/// A member's value and its path, owned so decoders can borrow it.
+/// A member's value and its path, held so decoders can borrow it.
 pub(crate) struct Member<'a> {
   pub(crate) json: &'a Json,
-  pub(crate) path: JsonPath,
+  pub(crate) path: Path<'a>,
 }
 
 impl Member<'_> {
@@ -200,21 +217,21 @@ impl Member<'_> {
 
 impl<'a> Obj<'a> {
   /// `.:`: the member must be present (it may be `null`).
-  pub(crate) fn required(&self, key: &str) -> Decoded<Member<'a>> {
+  pub(crate) fn required(&self, key: &'a str) -> Decoded<Member<'a>> {
     match self.members.get(key) {
       Some(json) => Ok(Member {
         json,
-        path: self.path.key(key),
+        path: Path::Key(self.path, key),
       }),
       None => fail(self.path, format!("key {} not found", show::string(key))),
     }
   }
 
   /// `.:?`: absent and `null` are both `None`.
-  pub(crate) fn optional(&self, key: &str) -> Option<Member<'a>> {
+  pub(crate) fn optional(&self, key: &'a str) -> Option<Member<'a>> {
     self.members.get(key).filter(|j| **j != Json::Null).map(|json| Member {
       json,
-      path: self.path.key(key),
+      path: Path::Key(self.path, key),
     })
   }
 }
@@ -248,7 +265,7 @@ impl<'a> At<'a> {
         .iter()
         .enumerate()
         .map(|(i, json)| {
-          let path = self.path.index(i);
+          let path = Path::Index(self.path, i);
           item(At { json, path: &path })
         })
         .collect(),
@@ -268,10 +285,9 @@ pub(crate) fn boolean(at: At<'_>) -> Decoded<bool> {
 pub(crate) fn int(at: At<'_>) -> Decoded<i64> {
   match at.json {
     Json::Number(n) => {
-      let d = decimal_from_number(n).ok_or_else(|| DecodeError {
-        path: at.path.clone(),
-        message: "parsing Int failed, number out of range".to_owned(),
-      })?;
+      let Some(d) = decimal_from_number(n) else {
+        return fail(at.path, "parsing Int failed, number out of range");
+      };
       let whole = d.normalize();
       match (whole.places(), whole.mantissa().to_i64()) {
         (0, Some(i)) => Ok(i),
@@ -297,6 +313,6 @@ pub(crate) fn pact_value(at: At<'_>) -> Decoded<PactValue> {
 pub(crate) fn root<T>(json: &Json, decode: impl FnOnce(At<'_>) -> Decoded<T>) -> Decoded<T> {
   decode(At {
     json,
-    path: &JsonPath::default(),
+    path: &Path::Root,
   })
 }

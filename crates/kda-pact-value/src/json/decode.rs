@@ -40,6 +40,9 @@ pub enum Json {
 /// iteratively rather than by the recursive default drop.
 impl Drop for Json {
   fn drop(&mut self) {
+    if !self.nests() {
+      return;
+    }
     let mut pending = Vec::new();
     self.take_children(&mut pending);
     while let Some(mut json) = pending.pop() {
@@ -49,6 +52,20 @@ impl Drop for Json {
 }
 
 impl Json {
+  fn is_container(&self) -> bool {
+    matches!(self, Json::Array(_) | Json::Object(_))
+  }
+
+  /// Whether a child is itself a container: only then can the default
+  /// drop recurse more than one level.
+  fn nests(&self) -> bool {
+    match self {
+      Json::Array(items) => items.iter().any(Json::is_container),
+      Json::Object(members) => members.values().any(Json::is_container),
+      Json::Null | Json::Bool(_) | Json::Number(_) | Json::String(_) => false,
+    }
+  }
+
   fn take_children(&mut self, into: &mut Vec<Json>) {
     match self {
       Json::Array(items) => into.append(items),

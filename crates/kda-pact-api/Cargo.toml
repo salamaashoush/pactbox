@@ -14,7 +14,9 @@ workspace = true
 [dependencies]
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
+kda-pact-ir.workspace = true
 kda-pact-num.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-value.workspace = true
+kda-pact-vm.workspace = true
 yaml-rust2 = "0.11"

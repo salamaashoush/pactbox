@@ -15,6 +15,7 @@
 //! replaces, and Pact forbids recursion, so frames are bounded by the
 //! call chain.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use kda_pact_db::{DefRef, DefView};
 use kda_pact_ir::{Arg, Body, Builtin, Def, Expr, ExprId, Form, HostNativeId, Literal, Module, NameKind, Span, Step};
 use kda_pact_value::{Field, FullyQualifiedName, ModRef, PactValue, Text, Type};
 
+use crate::state::Defs;
 use crate::value::BodySel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,10 +34,19 @@ pub(crate) struct NodeId(u32);
 #[derive(Debug)]
 pub(crate) struct Code {
   nodes: Vec<Node>,
-  spans: Vec<Span>,
+  /// The expression each node was compiled from, which its span is.
+  exprs: Vec<ExprId>,
+  spans: Arc<Vec<Span>>,
   /// Nodes evaluated with a check for native stack space: function
   /// entries, and every sixteenth level of nesting below one.
   checked: Vec<bool>,
+  /// How many `TopLevel` nodes there are.
+  top_level: u32,
+  /// What each top-level name resolved to in the loaded definitions it
+  /// was last looked up in. That map is kept alive here, so the address
+  /// identifies its contents: a transaction that loads the same modules
+  /// in the same order reuses the same map, and the resolutions with it.
+  resolved: RefCell<Resolved>,
   /// The body itself, evaluated with its caller's binders as parameters.
   pub entry: Function,
   pub lambdas: Vec<Function>,
@@ -59,7 +70,8 @@ pub(crate) enum Node {
   Local(u32),
   /// A de Bruijn index past every binder in scope.
   Unbound(Text),
-  TopLevel(Box<FullyQualifiedName>),
+  /// A module member, and its index among the body's top-level names.
+  TopLevel(Box<FullyQualifiedName>, u32),
   Dynamic {
     slot: Option<u32>,
     member: Text,
@@ -124,8 +136,11 @@ impl Code {
       ir: body,
       code: Self {
         nodes: Vec::with_capacity(body.len()),
-        spans: Vec::with_capacity(body.len()),
+        exprs: Vec::with_capacity(body.len()),
+        spans: body.spans().clone(),
         checked: Vec::with_capacity(body.len()),
+        top_level: 0,
+        resolved: RefCell::default(),
         entry: Function {
           params: Box::default(),
           body: NodeId(0),
@@ -152,7 +167,7 @@ impl Code {
 
   #[must_use]
   pub(crate) fn span(&self, id: NodeId) -> &Span {
-    &self.spans[id.0 as usize]
+    &self.spans[self.exprs[id.0 as usize].0 as usize]
   }
 
   #[must_use]
@@ -164,6 +179,29 @@ impl Code {
   pub(crate) fn lambda(&self, i: u32) -> &Function {
     &self.lambdas[i as usize]
   }
+
+  /// The definition top-level name `index`, `fqn`, names in `defs`.
+  pub(crate) fn resolve(&self, defs: &Defs, index: u32, fqn: &FullyQualifiedName) -> Option<DefRef> {
+    let mut r = self.resolved.borrow_mut();
+    if !r.map.as_ref().is_some_and(|m| Arc::ptr_eq(m, defs.shared())) {
+      r.map = Some(defs.shared().clone());
+      r.defs.clear();
+      r.defs.resize(self.top_level as usize, None);
+    }
+    let slot = &mut r.defs[index as usize];
+    if let Some(d) = slot {
+      return Some(d.clone());
+    }
+    let d = defs.get(fqn)?.clone();
+    *slot = Some(d.clone());
+    Some(d)
+  }
+}
+
+#[derive(Debug, Default)]
+struct Resolved {
+  map: Option<Arc<BTreeMap<FullyQualifiedName, DefRef>>>,
+  defs: Vec<Option<DefRef>>,
 }
 
 /// The binders of one function being compiled.
@@ -197,10 +235,10 @@ struct Compiler<'a> {
 }
 
 impl Compiler<'_> {
-  fn push(&mut self, node: Node, span: &Span, depth: u32) -> NodeId {
+  fn push(&mut self, node: Node, expr: ExprId, depth: u32) -> NodeId {
     let id = NodeId(u32::try_from(self.code.nodes.len()).unwrap_or(u32::MAX));
     self.code.nodes.push(node);
-    self.code.spans.push(span.clone());
+    self.code.exprs.push(expr);
     self.code.checked.push(depth.is_multiple_of(CHECK_INTERVAL));
     id
   }
@@ -240,7 +278,6 @@ impl Compiler<'_> {
 
   fn expr_inner(&mut self, id: ExprId, depth: u32) -> NodeId {
     let ir = self.ir;
-    let span = ir.span(id);
     let d = depth + 1;
     let node = match ir.expr(id) {
       Expr::Var(name) => match &name.kind {
@@ -248,11 +285,18 @@ impl Compiler<'_> {
           Some(slot) => Node::Local(slot),
           None => Node::Unbound(name.text.clone()),
         },
-        NameKind::TopLevel(module, hash) => Node::TopLevel(Box::new(FullyQualifiedName {
-          module: module.clone(),
-          name: name.text.clone(),
-          hash: hash.clone(),
-        })),
+        NameKind::TopLevel(module, hash) => {
+          let index = self.code.top_level;
+          self.code.top_level += 1;
+          Node::TopLevel(
+            Box::new(FullyQualifiedName {
+              module: module.clone(),
+              name: name.text.clone(),
+              hash: hash.clone(),
+            }),
+            index,
+          )
+        },
         NameKind::ModRef(module, ifs) => Node::Value(PactValue::ModRef(Arc::new(ModRef {
           module: module.clone(),
           implements: ifs.iter().cloned().collect(),
@@ -265,8 +309,8 @@ impl Compiler<'_> {
       },
       Expr::Const(l) => Node::Value(literal(l)),
       Expr::Value(v) => Node::Value(v.clone()),
-      Expr::Lam { args, body } => return self.lambda(args, *body, span, depth),
-      Expr::Nullary(body) => return self.lambda(&[], *body, span, depth),
+      Expr::Lam { args, body } => return self.lambda(id, args, *body, depth),
+      Expr::Nullary(body) => return self.lambda(id, &[], *body, depth),
       Expr::Let { arg, value, body } => {
         let value = self.expr(*value, d);
         let slot = self.scope().alloc();
@@ -299,7 +343,7 @@ impl Compiler<'_> {
       Expr::List(items) => Node::List(self.exprs(items, d)),
       Expr::Object(fields) => Node::Object(fields.iter().map(|(f, e)| (f.clone(), self.expr(*e, d))).collect()),
     };
-    self.push(node, span, depth)
+    self.push(node, id, depth)
   }
 
   fn scope(&mut self) -> &mut Scope {
@@ -307,13 +351,13 @@ impl Compiler<'_> {
     &mut self.scopes[last]
   }
 
-  fn lambda(&mut self, params: &[Arg], body: ExprId, span: &Span, depth: u32) -> NodeId {
+  fn lambda(&mut self, expr: ExprId, params: &[Arg], body: ExprId, depth: u32) -> NodeId {
     let arity = u32::try_from(params.len()).unwrap_or(u32::MAX);
     self.scopes.push(Scope::new(arity));
     let body = self.expr(body, 0);
     let scope = self.scopes.pop().unwrap_or_else(|| Scope::new(arity));
     let index = u32::try_from(self.code.lambdas.len()).unwrap_or(u32::MAX);
-    let id = self.push(Node::Lambda(index), span, depth);
+    let id = self.push(Node::Lambda(index), expr, depth);
     self.code.lambdas.push(Function {
       params: params.into(),
       body,

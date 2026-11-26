@@ -156,6 +156,10 @@ impl Defs {
     self.map.iter()
   }
 
+  pub(crate) fn shared(&self) -> &Arc<BTreeMap<FullyQualifiedName, DefRef>> {
+    &self.map
+  }
+
   pub fn insert(&mut self, fqn: FullyQualifiedName, def: DefRef) {
     Arc::make_mut(&mut self.map).insert(fqn, def);
     self.merged = None;

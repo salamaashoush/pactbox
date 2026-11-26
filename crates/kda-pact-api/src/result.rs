@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 
 use kda_pact_crypto::PactHash;
+use kda_pact_db::codec::defpact_exec_from_json;
 use kda_pact_db::{DefPactContinuation, DefPactExec, NestedDefPactExec, Yield};
 use kda_pact_value::PactValue;
 use kda_pact_value::json::Json;
-use kda_pact_value::names::{DefPactId, FullyQualifiedName, ModuleHash, ModuleName};
+use kda_pact_value::names::{DefPactId, FullyQualifiedName, ModuleHash, ModuleName, NamespaceName, QualifiedName};
+use kda_pact_vm::{ErrorKind, EvalError, PactError, TxResult};
 
-use crate::json::{ObjectWriter, array, optional_string, string, write_json};
+use crate::command::decode_hash;
+use crate::json::{self, At, DecodeError, Decoded, ObjectWriter, array, fail, optional_string, string, write_json};
 
 /// The outcome of running one command.
 #[derive(Clone, Debug)]
@@ -59,12 +62,111 @@ pub struct PactEvent {
   pub module_hash: ModuleHash,
 }
 
+/// How a host reports a transaction that failed, where the reference's
+/// server and Chainweb differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureReport {
+  /// `pact -s`: a failure reports no gas. A program that ran no top-level
+  /// form fails with `empty input` but keeps its gas, logs and
+  /// transaction id.
+  Server,
+  /// Chainweb: a failure, an empty program's included, reports the whole
+  /// gas limit and nothing else.
+  Chain { gas_limit: u64 },
+}
+
 impl CommandResult {
+  /// The result of the transaction `tx` ran for the command `req_key`.
+  #[must_use]
+  pub fn from_tx_result(req_key: PactHash, tx: TxResult, report: FailureReport) -> Self {
+    let failure_gas = match report {
+      FailureReport::Server => 0,
+      FailureReport::Chain { gas_limit } => gas_limit,
+    };
+    let logs = tx.logs_hash();
+    let values = match tx.result {
+      Ok(values) => values,
+      Err(e) => return Self::failure(req_key, &e, failure_gas),
+    };
+    let result = match (values.last(), report) {
+      (Some(v), _) => PactResult::Success(v.to_pact_value()),
+      (None, FailureReport::Server) => PactResult::Failure(OnChainError::of(&empty_input())),
+      (None, FailureReport::Chain { .. }) => return Self::failure(req_key, &empty_input(), failure_gas),
+    };
+    Self {
+      req_key,
+      tx_id: tx.tx_id.map(|t| t.0),
+      result,
+      gas: tx.gas,
+      logs,
+      continuation: tx.continuation,
+      meta_data: None,
+      events: tx
+        .events
+        .into_iter()
+        .map(|e| PactEvent {
+          name: e.name.to_string(),
+          params: e.args,
+          module: e.module,
+          module_hash: e.module_hash,
+        })
+        .collect(),
+    }
+  }
+
+  /// A command that failed: `gas` and nothing else besides the error.
+  #[must_use]
+  pub fn failure(req_key: PactHash, e: &PactError, gas: u64) -> Self {
+    Self {
+      req_key,
+      tx_id: None,
+      result: PactResult::Failure(OnChainError::of(e)),
+      gas,
+      logs: None,
+      continuation: None,
+      meta_data: None,
+      events: Vec::new(),
+    }
+  }
+
   #[must_use]
   pub fn to_json(&self) -> String {
     let mut out = String::new();
     self.write_json(&mut out);
     out
+  }
+
+  /// Reads back what [`to_json`](Self::to_json) writes, as block outputs
+  /// and `/poll` answers hold it. The error's call stack, always written
+  /// empty, is not read.
+  ///
+  /// # Errors
+  ///
+  /// Text that is not such a result, with aeson's message and path.
+  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
+    let doc = json::parse(text)?;
+    json::root(&doc, |at| {
+      let o = at.object("CommandResult")?;
+      let optional = |key| o.optional(key);
+      Ok(Self {
+        req_key: decode_hash(o.required("reqKey")?.at())?,
+        tx_id: optional("txId").map(|m| word(m.at())).transpose()?,
+        result: pact_result(o.required("result")?.at())?,
+        gas: word(o.required("gas")?.at())?,
+        logs: optional("logs").map(|m| decode_hash(m.at())).transpose()?,
+        continuation: optional("continuation")
+          .map(|m| match defpact_exec_from_json(m.json) {
+            Some(exec) => Ok(exec),
+            None => fail(&m.path, "parsing DefPactExec failed"),
+          })
+          .transpose()?,
+        meta_data: optional("metaData").map(|m| m.json.clone()),
+        events: optional("events")
+          .map(|m| m.at().list(event))
+          .transpose()?
+          .unwrap_or_default(),
+      })
+    })
   }
 
   pub(crate) fn write_json(&self, out: &mut String) {
@@ -110,6 +212,19 @@ impl PactResult {
 }
 
 impl OnChainError {
+  /// How the chain records `e`.
+  #[must_use]
+  pub fn of(e: &PactError) -> Self {
+    Self {
+      error_type: e.on_chain_type().to_owned(),
+      message: e.on_chain_message(),
+      info: ErrorInfo {
+        origin: e.stack.last().map(|f| f.name.clone()),
+        line: u64::from(e.span.start.line),
+      },
+    }
+  }
+
   #[must_use]
   pub fn to_json(&self) -> String {
     let mut out = String::new();
@@ -241,4 +356,80 @@ fn yield_json(out: &mut String, y: &Yield) {
     string(o.key("source"), s);
   }
   o.finish();
+}
+
+fn empty_input() -> PactError {
+  PactError::new(
+    ErrorKind::Eval(EvalError::Unhandled("empty input".into())),
+    Vec::new(),
+    kda_pact_ir::Span::default(),
+  )
+}
+
+fn word(at: At<'_>) -> Decoded<u64> {
+  let n = json::int(at)?;
+  match u64::try_from(n) {
+    Ok(w) => Ok(w),
+    Err(_) => fail(at.path, format!("parsing Word failed, negative {n}")),
+  }
+}
+
+fn pact_result(at: At<'_>) -> Decoded<PactResult> {
+  let o = at.object("PactResult")?;
+  match o.required("status")?.at().text()? {
+    "success" => Ok(PactResult::Success(json::pact_value(o.required("data")?.at())?)),
+    "failure" => {
+      let e = o.required("error")?;
+      let e = e.at().object("OnChainError")?;
+      let info = e.required("info")?;
+      Ok(PactResult::Failure(OnChainError {
+        error_type: e.required("type")?.at().text()?.to_owned(),
+        message: e.required("message")?.at().text()?.to_owned(),
+        info: match error_info(info.at().text()?) {
+          Some(i) => i,
+          None => return fail(&info.path, "parsing ErrorInfo failed"),
+        },
+      }))
+    },
+    _ => fail(at.path, "parsing PactResult failed"),
+  }
+}
+
+/// The inverse of [`ErrorInfo`]'s `Display`.
+fn error_info(text: &str) -> Option<ErrorInfo> {
+  let (origin, line) = text.rsplit_once(':')?;
+  let line = line.parse().ok()?;
+  if origin == "<toplevel>" {
+    return Some(ErrorInfo { origin: None, line });
+  }
+  let (qualified, hash) = origin.strip_suffix('}')?.rsplit_once(".{")?;
+  let qn = QualifiedName::parse(qualified)?;
+  Some(ErrorInfo {
+    origin: Some(FullyQualifiedName {
+      module: qn.module,
+      name: qn.name,
+      hash: module_hash(PactHash::parse(hash)?),
+    }),
+    line,
+  })
+}
+
+fn event(at: At<'_>) -> Decoded<PactEvent> {
+  let o = at.object("PactEvent")?;
+  let module = o.required("module")?;
+  let m = module.at().object("ModuleName")?;
+  let namespace = m
+    .optional("namespace")
+    .map(|n| n.at().text().map(|t| NamespaceName(t.into())))
+    .transpose()?;
+  Ok(PactEvent {
+    name: o.required("name")?.at().text()?.to_owned(),
+    params: o.required("params")?.at().list(json::pact_value)?,
+    module: ModuleName::new(m.required("name")?.at().text()?, namespace),
+    module_hash: module_hash(decode_hash(o.required("moduleHash")?.at())?),
+  })
+}
+
+fn module_hash(h: PactHash) -> ModuleHash {
+  ModuleHash(kda_pact_value::Hash(h.as_bytes().to_vec().into()))
 }

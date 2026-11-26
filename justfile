@@ -26,3 +26,23 @@ conformance cases="20000" seed="0":
   ./target/release/kda-pact-conformance parse-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
   ./target/release/kda-pact-conformance corpus --oracle {{oracle}} --dir {{corpus}}
   ./target/release/kda-pact-conformance num-fuzz --oracle {{oracle}} --cases {{cases}} --seed {{seed}}
+
+profdata := `rustc --print sysroot` + "/lib/rustlib/" + `rustc -vV | sed -n 's/^host: //p'` + "/bin/llvm-profdata"
+
+# Built instrumented, trained on every `kda-pact-bench` workload with and
+# without gas and through the server, then rebuilt with the profile. Both
+# builds take the same packages, so features unify the same way and every
+# function's profile still matches its code. Needs the `llvm-tools` rustup
+# component.
+# A profile-guided `pact` and bench in target/pgo/production.
+pgo:
+  rm -rf target/pgo-data target/pgo
+  RUSTFLAGS="-Cprofile-generate=$PWD/target/pgo-data" CARGO_TARGET_DIR=target/pgo-gen cargo build --profile production -p kda-pact-cli -p kda-pact-bench
+  target/pgo-gen/production/kda-pact-bench ours --ops 300
+  target/pgo-gen/production/kda-pact-bench ours --gas table --ops 300
+  target/pgo-gen/production/kda-pact-bench ours-server --ops 300
+  {{profdata}} merge -o target/pgo-data/merged.profdata target/pgo-data
+  # Named by content, so a compiler cache keyed on the flags cannot hand
+  # back objects built with an older profile.
+  cp target/pgo-data/merged.profdata target/pgo-data/merged-$(cksum < target/pgo-data/merged.profdata | cut -d' ' -f1).profdata
+  RUSTFLAGS="-Cprofile-use=$(ls $PWD/target/pgo-data/merged-*.profdata)" CARGO_TARGET_DIR=target/pgo cargo build --profile production -p kda-pact-cli -p kda-pact-bench

@@ -274,18 +274,22 @@ impl Machine {
 
   fn charge_metered(&mut self, span: &Span, site: &Span, args: GasArgs<'_>) -> Result<()> {
     let cost = args.cost(self.gas.model);
-    let mapped = self.mapped_site(site);
-    let site = mapped.as_ref().unwrap_or(site);
-    if let Some(log) = &mut self.gas.log {
-      log.push(GasLogEntry {
+    if self.gas.log.is_some() {
+      let mapped = self.mapped_site(site);
+      let entry = GasLogEntry {
         args: args.show(self.env.code_sizes),
-        span: site.clone(),
+        span: mapped.unwrap_or_else(|| site.clone()),
         milligas: cost,
-      });
+      };
+      if let Some(log) = &mut self.gas.log {
+        log.push(entry);
+      }
     }
     let Err(e) = self.gas.charge(cost) else {
       return Ok(());
     };
+    let mapped = self.mapped_site(site);
+    let site = mapped.as_ref().unwrap_or(site);
     let mut err = self.error(
       span,
       EvalError::GasExceeded {
@@ -402,7 +406,10 @@ impl Machine {
     match code.node(id) {
       Node::Local(slot) => Ok(self.slots[env.base + *slot as usize].clone()),
       Node::Unbound(text) => self.invariant(span, Invariant::InvalidBoundVariable(text.clone())),
-      Node::TopLevel(fqn) => self.top_level_value(fqn, &env.ctx, span),
+      Node::TopLevel(fqn, index) => {
+        let def = code.resolve(&self.state.loaded.defs, *index, fqn);
+        self.top_level_value(fqn, def, &env.ctx, span)
+      },
       Node::Dynamic { slot, member, text } => self.eval_dynamic(*slot, member, text, env, span),
       Node::Value(v) => Ok(Value::Pact(v.clone())),
       Node::Lambda(i) => {
@@ -536,11 +543,18 @@ impl Machine {
       name: member.clone(),
       hash,
     };
-    self.top_level_value(&fqn, &ctx, span)
+    let def = self.state.loaded.defs.get(&fqn).cloned();
+    self.top_level_value(&fqn, def, &ctx, span)
   }
 
-  fn top_level_value(&mut self, fqn: &FullyQualifiedName, ctx: &Rc<Ctx>, span: &Span) -> Result<Value> {
-    let Some(def) = self.state.loaded.defs.get(fqn) else {
+  fn top_level_value(
+    &mut self,
+    fqn: &FullyQualifiedName,
+    def: Option<DefRef>,
+    ctx: &Rc<Ctx>,
+    span: &Span,
+  ) -> Result<Value> {
+    let Some(def) = def else {
       return self.invariant(span, Invariant::UnboundFreeVariable(fqn.clone()));
     };
     let closure = match def.view() {
@@ -586,13 +600,12 @@ impl Machine {
   }
 
   fn eval_app(&mut self, code: &Rc<Code>, span: &Span, func: NodeId, args: &[NodeId], env: &Env) -> Result<Value> {
-    if let Node::TopLevel(fqn) = code.node(func)
-      && let Some(def) = self.state.loaded.defs.get(fqn)
+    if let Node::TopLevel(fqn, index) = code.node(func)
+      && let Some(def) = code.resolve(&self.state.loaded.defs, *index, fqn)
       && matches!(def.view(), DefView::Defun(_))
     {
       // What evaluating the name and applying its closure does, without
       // the closure.
-      let def = def.clone();
       if let Some(c) = &self.coverage {
         c.expr(code.span(func));
       }

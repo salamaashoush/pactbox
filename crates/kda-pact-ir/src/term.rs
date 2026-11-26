@@ -179,7 +179,8 @@ pub enum Expr {
 #[derive(Clone, Debug, Default)]
 pub struct Body {
   exprs: Vec<Expr>,
-  spans: Vec<Span>,
+  /// Shared, so that code compiled from the body need not copy them.
+  spans: Arc<Vec<Span>>,
   root: u32,
 }
 
@@ -187,7 +188,7 @@ impl Body {
   pub fn alloc(&mut self, expr: Expr, span: Span) -> ExprId {
     let id = ExprId(u32::try_from(self.exprs.len()).unwrap_or(u32::MAX));
     self.exprs.push(expr);
-    self.spans.push(span);
+    Arc::make_mut(&mut self.spans).push(span);
     id
   }
 
@@ -208,6 +209,12 @@ impl Body {
   #[must_use]
   pub fn span(&self, id: ExprId) -> &Span {
     &self.spans[id.0 as usize]
+  }
+
+  /// Every expression's span, by [`ExprId`].
+  #[must_use]
+  pub fn spans(&self) -> &Arc<Vec<Span>> {
+    &self.spans
   }
 
   pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {

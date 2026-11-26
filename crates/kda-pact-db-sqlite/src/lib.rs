@@ -7,7 +7,10 @@
 //! `(rowkey TEXT, txid UNSIGNED BIGINT NOT NULL, rowdata BLOB NOT NULL)`
 //! with an index on `txid`, a user table `ns.module_table` is
 //! `(txid UNSIGNED BIG INT, rowkey TEXT, rowdata BLOB)`; both are unique on
-//! `(txid, rowkey)`.
+//! `(txid, rowkey)`. A user table we create also has an index on
+//! `(rowkey, txid)`, which the reference's lacks: without it a read by key
+//! walks the table from its newest row back. The reference reads such a
+//! database unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -297,6 +300,9 @@ impl PactDb for SqliteDb {
     let name = render_table_name(table);
     self.exec(&format!(
       "CREATE TABLE IF NOT EXISTS \"{name}\"  (txid UNSIGNED BIG INT,   rowkey TEXT,   rowdata BLOB,   UNIQUE (txid, rowkey))"
+    ))?;
+    self.exec(&format!(
+      "CREATE INDEX IF NOT EXISTS \"{name}_rowkey\" ON \"{name}\" (rowkey, txid)"
     ))?;
     self.logs.push(TxLog {
       domain: USER_TABLES.into(),

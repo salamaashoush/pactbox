@@ -4,6 +4,8 @@
 //! oracle's `K1`; `#cont <step> <rollback> <ref>` continues the defpact
 //! started by step `<ref>`). Steps 0 to 12 succeeded with transaction ids
 //! 0 to 12; step 13 failed. `LOG_HASHES` are the `logs` of those results.
+//! Our database must match it byte for byte, rows and schema, except for
+//! one added index per user table.
 
 #[cfg(test)]
 mod tests {
@@ -245,7 +247,21 @@ mod tests {
         .map(Result::unwrap)
         .collect()
     };
-    assert_eq!(schema(&ours), schema(&theirs));
+    // The reference's schema plus one index per user table, which serves
+    // reads by key.
+    let mut expected = schema(&theirs);
+    let at = expected
+      .iter()
+      .position(|(name, _)| name == "sqlite_autoindex_free.m_t_1")
+      .unwrap();
+    expected.insert(
+      at + 1,
+      (
+        "free.m_t_rowkey".to_owned(),
+        Some("CREATE INDEX \"free.m_t_rowkey\" ON \"free.m_t\" (rowkey, txid)".to_owned()),
+      ),
+    );
+    assert_eq!(schema(&ours), expected);
     for t in [
       "SYS:KeySets",
       "SYS:Modules",

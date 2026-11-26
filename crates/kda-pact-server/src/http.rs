@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request, State};
@@ -16,10 +16,9 @@ use axum::response::Response;
 use kda_pact_api::{Command, DecodeError, ListenRequest, PollRequest, RequestKeys, SubmitBatch};
 use kda_pact_crypto::PactHash;
 use kda_pact_value::json::{legacy_key_order, string};
-use tokio::sync::oneshot;
 
 use crate::cors::{self, Cors};
-use crate::exec::{Job, Refusal};
+use crate::exec::{self, Refusal};
 use crate::history::{History, ResultJson};
 use crate::log::{AccessLog, Entry};
 use crate::media::{JSON, JSON_UTF8, Offer, TEXT_UTF8, negotiate, readable};
@@ -27,7 +26,6 @@ use crate::media::{JSON, JSON_UTF8, Offer, TEXT_UTF8, negotiate, readable};
 #[derive(Clone)]
 pub(crate) struct App {
   pub(crate) history: Arc<History>,
-  pub(crate) jobs: mpsc::Sender<Job>,
   pub(crate) log: Arc<AccessLog>,
 }
 
@@ -182,8 +180,8 @@ async fn route(app: &App, req: Request) -> Response {
     return plain(StatusCode::BAD_REQUEST, INVALID_UTF8);
   };
   let result = match api {
-    Api::Send => send(app, text).await,
-    Api::Local => local(app, text).await,
+    Api::Send => send(text),
+    Api::Local => local(text),
     Api::Listen => listen(app, text),
     Api::Poll => poll(app, text),
   };
@@ -220,26 +218,15 @@ impl From<Refusal> for Failure {
   }
 }
 
-async fn submit<T>(app: &App, job: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Job) -> Result<T, Failure> {
-  let (reply, answer) = oneshot::channel();
-  app.jobs.send(job(reply)).map_err(|_| Refusal::Internal)?;
-  Ok(answer.await.unwrap_or(Err(Refusal::Internal))?)
-}
-
-async fn send(app: &App, text: &str) -> Answer {
+fn send(text: &str) -> Answer {
   let batch = SubmitBatch::from_json(text).map_err(|e| bad_request(&e))?;
-  let request_keys = submit(app, |reply| Job::Send {
-    cmds: batch.cmds,
-    reply,
-  })
-  .await?;
+  let request_keys = exec::send(&batch.cmds)?;
   Ok(RequestKeys { request_keys }.to_json())
 }
 
-async fn local(app: &App, text: &str) -> Answer {
+fn local(text: &str) -> Answer {
   let cmd = Command::from_json(text).map_err(|e| bad_request(&e))?;
-  let json = submit(app, |reply| Job::Local { cmd, reply }).await?;
-  Ok(json.to_string())
+  Ok(exec::local(&cmd)?.to_string())
 }
 
 fn listen(app: &App, text: &str) -> Answer {

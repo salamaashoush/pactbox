@@ -13,7 +13,7 @@ use kda_pact_ir::{
   NameKind, SourceName, SourceText, Span, Step, TopLevel,
 };
 use kda_pact_syntax::ast::{Item, SourceFile};
-use kda_pact_syntax::{Entry, LineIndex, parse};
+use kda_pact_syntax::{Entry, LineIndex, Parse, parse};
 use kda_pact_value::{FullyQualifiedName, Guard, Hash, ModuleHash, ModuleName, NamespaceName, PactValue, Text};
 
 use crate::caps::{After, Pop};
@@ -22,7 +22,7 @@ use crate::env::{Flag, NamespacePolicy};
 use crate::error::{ErrorKind, EvalError, Invariant, PactError, Result};
 use crate::gas::{GasArgs, HashOp, ModuleOp};
 use crate::machine::{Env, Machine};
-use crate::state::{DefPactStep, PactEvent, State};
+use crate::state::{CapSlot, DefPactStep, PactEvent, QualCap, State};
 use crate::value::{Args, Ctx, Purity, Value};
 
 /// What a top-level form evaluated to.
@@ -158,17 +158,58 @@ impl Machine {
   /// Parses and runs `code` as one transaction, as Chainweb's exec does:
   /// every top-level form in order, committed together or not at all.
   pub fn exec(&mut self, code: &str) -> TxResult {
-    self.reset_state();
-    self.gas.used = 0;
-    self.in_tx(|m| m.run_program(code))
+    self.exec_parsed(code, &parse(code, Entry::Program))
   }
 
-  /// Runs the continuation step in the environment's defpact step, from
-  /// the stored state or a cross-chain one.
-  pub fn continue_pact(&mut self, step: DefPactStep, cross_chain: Option<DefPactExec>) -> TxResult {
+  /// [`exec`](Self::exec) of code already parsed as a program, as a
+  /// command's verification parses it.
+  pub fn exec_parsed(&mut self, code: &str, parsed: &Parse) -> TxResult {
+    self.reset_state();
+    self.gas.used = 0;
+    self.in_tx(|m| m.run_parsed(&SourceName::default(), code, parsed))
+  }
+
+  /// [`exec`](Self::exec) with `granted` in force for the whole
+  /// transaction, as Chainweb runs its genesis transactions.
+  pub fn exec_granted(&mut self, code: &str, granted: impl IntoIterator<Item = QualCap>) -> TxResult {
+    self.reset_state();
+    self.gas.used = 0;
+    self.state.caps.slots.extend(granted.into_iter().map(|cap| CapSlot {
+      cap,
+      composed: Vec::new(),
+    }));
+    let parsed = parse(code, Entry::Program);
+    self.in_tx(|m| m.run_parsed(&SourceName::default(), code, &parsed))
+  }
+
+  /// Runs the continuation step `step`, from the stored state or, given a
+  /// cross-chain `proof`, from the state the SPV support verifies it
+  /// proves. Without SPV support a proof fails, as in the reference's
+  /// server.
+  pub fn continue_pact(&mut self, step: DefPactStep, proof: Option<&str>) -> TxResult {
     self.reset_state();
     self.gas.used = 0;
     self.env.defpact_step = Some(step);
+    let cross_chain = match proof {
+      None => None,
+      Some(proof) => {
+        let verified = match &self.spv {
+          Some(spv) => spv.verify_continuation(proof),
+          None => Err("Cross-chain continuations not supported".into()),
+        };
+        match verified {
+          Ok(exec) => Some(exec),
+          Err(e) => {
+            let e = Box::new(PactError::new(
+              ErrorKind::Eval(EvalError::Continuation(e)),
+              Vec::new(),
+              Span::default(),
+            ));
+            return self.finish(Err(e), Vec::new(), None);
+          },
+        }
+      },
+    };
     self.in_tx(|m| {
       let v = m.resume_pact(&Span::default(), cross_chain)?;
       Ok(vec![CompileValue::Value(v)])
@@ -229,7 +270,10 @@ impl Machine {
   /// The first syntax, lowering or evaluation error; forms before it have
   /// run.
   pub fn run_source(&mut self, name: &SourceName, code: &str, entry: Entry) -> Result<Vec<CompileValue>> {
-    let parsed = parse(code, entry);
+    self.run_parsed(name, code, &parse(code, entry))
+  }
+
+  fn run_parsed(&mut self, name: &SourceName, code: &str, parsed: &Parse) -> Result<Vec<CompileValue>> {
     let lines = LineIndex::new(code);
     let source = SourceText {
       name,
@@ -245,7 +289,7 @@ impl Machine {
       )));
     }
     let mut out = Vec::new();
-    for item in SourceFile::new(code, &parsed).items() {
+    for item in SourceFile::new(code, parsed).items() {
       out.push(self.run_item(item, source)?);
     }
     Ok(out)

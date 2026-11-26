@@ -700,6 +700,21 @@ mod tests {
     );
   }
 
+  /// Results the reference wrote read back to the same text.
+  #[test]
+  fn recorded_results_read_back() {
+    for text in [
+      r#"{"gas":0,"result":{"status":"success","data":{"zz":{"int":2},"a":{"int":5}}},"reqKey":"iNzSiDyFkhcwbO_BlBKQlIdY_bNMIChWlCLnapxs--o","logs":"EhgUPjWmrhpylJ03xfwSUilEP1u9LNJYGHfgiqccFPQ","metaData":null,"continuation":{"executed":null,"pactId":"iNzSiDyFkhcwbO_BlBKQlIdY_bNMIChWlCLnapxs--o","stepHasRollback":false,"step":0,"yield":{"data":{"zz":{"int":2},"a":{"int":5}},"provenance":null},"continuation":{"args":[{"int":5}],"def":"m58d5a6.p"},"stepCount":3},"txId":2}"#,
+      r#"{"gas":0,"result":{"status":"success","data":{"a":{"int":1}}},"reqKey":"mrmCVhwiOGA7eyQvEcUDl6DaKpEiRwkNnw9dmoCBYlc","logs":"ZY_9L79iqy9LsduL4OL152V8z_89JkRXLctP8lEi28Q","events":[{"params":["2","nc67d05.q",[]],"name":"X_YIELD","module":{"namespace":null,"name":"pact"},"moduleHash":"KCmTxfsf-tmuN4pd0Yq3mxRWwITFUDvhQvfx9optzrU"}],"metaData":null,"continuation":{"executed":null,"pactId":"mrmCVhwiOGA7eyQvEcUDl6DaKpEiRwkNnw9dmoCBYlc","stepHasRollback":false,"step":0,"yield":{"data":{"a":{"int":1}},"provenance":{"targetChainId":"2","moduleHash":"KCmTxfsf-tmuN4pd0Yq3mxRWwITFUDvhQvfx9optzrU"},"source":""},"continuation":{"args":[],"def":"nc67d05.q"},"stepCount":2},"txId":9}"#,
+      r#"{"gas":0,"result":{"status":"failure","error":{"callStack":[],"type":"TxFailure","message":"boom","info":"<toplevel>:0"}},"reqKey":"AIQgB8xoQioumAEkDfV8qO4puCkWc_dRjfX8eYKlCJY","logs":null,"metaData":null,"continuation":null,"txId":null}"#,
+      r#"{"gas":0,"result":{"status":"failure","error":{"callStack":[],"type":"TxFailure","message":"inner","info":"nc67d05.g.{KCmTxfsf-tmuN4pd0Yq3mxRWwITFUDvhQvfx9optzrU}:0"}},"reqKey":"m4KVrEhsPbj0Wj31ezDfPaPz04EZ4JLWOVxo2HfGpG0","logs":null,"metaData":null,"continuation":null,"txId":null}"#,
+    ] {
+      assert_eq!(CommandResult::from_json(text).unwrap().to_json(), text);
+    }
+    let e = CommandResult::from_json(r#"{"gas":0,"result":{"status":"failure"}}"#).unwrap_err();
+    assert_eq!(e.to_string(), r#"Error in $: key "reqKey" not found"#);
+  }
+
   #[test]
   fn poll_responses_use_the_legacy_key_order() {
     let keys = [

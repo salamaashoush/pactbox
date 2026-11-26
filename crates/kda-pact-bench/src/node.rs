@@ -3,12 +3,12 @@
 //! decoded from JSON, verified (payload, code, hash, signatures), run as
 //! one transaction, and its result encoded as JSON.
 
-use kda_pact_api::{Command, CommandResult, ErrorInfo, OnChainError, PactEvent, PactResult, PactRpc};
+use kda_pact_api::{Command, CommandResult, FailureReport, PactResult, PactRpc};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{ExecutionMode, MemoryDb, PactDb, WriteSemantics};
 use kda_pact_db_sqlite::SqliteDb;
 use kda_pact_ir::Locations;
-use kda_pact_value::{DefPactId, Hash, PactValue};
+use kda_pact_value::{DefPactId, Hash};
 use kda_pact_vm::state::{DefPactStep, QualCap};
 use kda_pact_vm::{GasModel, Machine, TxEnv, TxResult};
 
@@ -95,7 +95,10 @@ impl Node {
       PactRpc::Exec(e) => {
         env.data = e.data;
         self.machine.set_tx_env(env);
-        self.machine.exec(&e.code)
+        match &verified.code {
+          Some(parsed) => self.machine.exec_parsed(&e.code, parsed),
+          None => self.machine.exec(&e.code),
+        }
       },
       PactRpc::Continuation(c) => {
         env.data = c.data;
@@ -119,47 +122,9 @@ impl Node {
 }
 
 fn outcome(req_key: PactHash, r: TxResult) -> Outcome {
-  let logs = r.logs_hash();
-  let (ok, result) = match r.result {
-    Ok(values) => (
-      true,
-      PactResult::Success(
-        values
-          .last()
-          .map_or(PactValue::Unit, kda_pact_vm::CompileValue::to_pact_value),
-      ),
-    ),
-    Err(e) => (
-      false,
-      PactResult::Failure(OnChainError {
-        error_type: e.on_chain_type().to_owned(),
-        message: e.on_chain_message(),
-        info: ErrorInfo { origin: None, line: 0 },
-      }),
-    ),
-  };
-  let events = r
-    .events
-    .into_iter()
-    .map(|e| PactEvent {
-      name: e.name.to_string(),
-      params: e.args,
-      module: e.module,
-      module_hash: e.module_hash,
-    })
-    .collect();
-  let result = CommandResult {
-    req_key,
-    tx_id: r.tx_id.map(|t| t.0),
-    result,
-    gas: r.gas,
-    logs,
-    continuation: None,
-    meta_data: None,
-    events,
-  };
+  let result = CommandResult::from_tx_result(req_key, r, FailureReport::Server);
   Outcome {
-    ok,
+    ok: matches!(result.result, PactResult::Success(_)),
     json: result.to_json(),
   }
 }
