@@ -1,0 +1,25 @@
+//! Pact's cryptography with the reference's encodings and acceptance rules:
+//! hashing, base64url and hex, Keccak, Poseidon, BN254 points and pairings,
+//! and the ed25519 and WebAuthn signature schemes. No I/O apart from the
+//! random seed of a generated key pair.
+
+mod base16;
+mod base64;
+mod bn254;
+mod ed25519;
+mod hash;
+mod keccak;
+mod poseidon;
+mod webauthn;
+
+pub use base16::{Base16Error, decode_base16, encode_base16};
+pub use base64::{Base64Error, decode_base64, decode_base64url, encode_base64url};
+pub use bn254::{CurveError, G1Point, G2Check, G2Point, g1_add, g1_scalar_mul, g2_add, g2_scalar_mul, pairing_check};
+pub use ed25519::{Ed25519Keypair, ed25519_public_key, ed25519_sign, generate_ed25519_keypair, verify_ed25519};
+pub use hash::{PactHash, blake2b_256};
+pub use keccak::{hash_keccak256, keccak256};
+pub use poseidon::{PoseidonArityError, poseidon};
+pub use webauthn::{
+  EcCurve, EcdsaKey, WebAuthnError, WebAuthnPublicKey, WebAuthnSignature, is_ed25519_key_format, is_valid_key_format,
+  parse_webauthn_key_text, parse_webauthn_public_key, verify_webauthn,
+};
