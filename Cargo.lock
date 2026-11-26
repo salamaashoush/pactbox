@@ -1240,9 +1240,11 @@ version = "0.1.0"
 dependencies = [
  "kda-pact-crypto",
  "kda-pact-db",
+ "kda-pact-ir",
  "kda-pact-num",
  "kda-pact-syntax",
  "kda-pact-value",
+ "kda-pact-vm",
  "yaml-rust2",
 ]
 
@@ -1263,6 +1265,7 @@ dependencies = [
  "kda-pact-syntax",
  "kda-pact-value",
  "kda-pact-vm",
+ "mimalloc",
 ]
 
 [[package]]
@@ -1369,6 +1372,21 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "serde_json",
+]
+
+[[package]]
+name = "kda-pact-network"
+version = "0.1.0"
+dependencies = [
+ "kda-pact-api",
+ "kda-pact-crypto",
+ "kda-pact-db",
+ "kda-pact-db-sqlite",
+ "kda-pact-ir",
+ "kda-pact-num",
+ "kda-pact-syntax",
+ "kda-pact-value",
+ "kda-pact-vm",
 ]
 
 [[package]]

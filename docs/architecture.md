@@ -54,7 +54,7 @@ kda-pact-repl         REPL engine, REPL natives, test runner, static check
 kda-pact-fmt          formatter
 kda-pact-lsp          language server (lsp-server), per-file cached analyses
 kda-pact-cli          the `pact` binary
-kda-pact-devnet       in-process multi-chain network for local testing
+kda-pact-network       in-process multi-chain network for local testing
 kda-pact-bench        benchmarks against the reference
 kda-pact-conformance  differential tests against the reference binary
 ```
@@ -123,10 +123,14 @@ de Bruijn walk or per-expression allocation happens at run time
 node tree rather than bytecode). Compiled definitions are immutable and
 kept across transactions, keyed by the decoded definition they came from;
 the SQLite backend keeps decoded modules, so that is once per module
-version. Planned: names resolved to definition indices at lowering, and an
-explicit frame stack, which would make depth limits deterministic and let
-defpact steps and capability scopes suspend and resume without native
-recursion. Per-transaction state lives apart from compiled code.
+version. A compiled body remembers what its top-level names resolved to in
+the merged definitions map, which transactions loading the same modules
+share; the lookup stays the reference's, the merged map's entry, since two
+loaded copies of one definition can differ in their stored locations.
+Planned: an explicit frame stack, which would make depth limits
+deterministic and let defpact steps and capability scopes suspend and
+resume without native recursion. Per-transaction state lives apart from
+compiled code.
 
 **Gas.** The reference charges at function application, native calls, data
 construction and concatenation, comparisons, and database reads and writes,
@@ -273,7 +277,12 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   database is reopened, so a later write can land under a lower id than an
   earlier one; module sources are looked up in the modules table, so
   `describe-module` returns empty code; and a source is stored as a CBOR
-  byte string of its UTF-8, not as text.
+  byte string of its UTF-8, not as text. A user table we create has one
+  index the reference's lacks, on `(rowkey, txid)`, so a read by key is a
+  seek rather than a scan; the reference reads such a database unchanged.
+- A continuation whose SPV proof names another chain fails with
+  Chainweb's `verifyCont: cannot redeem continuation proof on wrong
+  targget chain`, misspelling included (`kda-pact-network`, `spv`).
 - The `pact -s` server (`kda-pact-server`) records a result under the hash
   a command claims, `/local` results included, and runs a command whose
   key already has a result before refusing it with a 400, so a resent

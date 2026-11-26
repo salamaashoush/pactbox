@@ -36,6 +36,39 @@ impl PactValue {
   }
 }
 
+impl Json {
+  /// Compact JSON text: object members in key order, numbers as they were
+  /// read.
+  #[must_use]
+  pub fn to_text(&self) -> String {
+    let mut out = String::new();
+    json_text(&mut out, self);
+    out
+  }
+}
+
+fn json_text(out: &mut String, j: &Json) {
+  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || match j {
+    Json::Null => out.push_str("null"),
+    Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+    Json::Number(n) => out.push_str(n),
+    Json::String(s) => string(out, s),
+    Json::Array(items) => array(out, items, json_text),
+    Json::Object(members) => {
+      out.push('{');
+      for (i, (k, v)) in members.iter().enumerate() {
+        if i > 0 {
+          out.push(',');
+        }
+        string(out, k);
+        out.push(':');
+        json_text(out, v);
+      }
+      out.push('}');
+    },
+  });
+}
+
 impl ModuleName {
   /// The stable JSON encoding: `{"namespace":...,"name":...}`.
   #[must_use]
@@ -395,6 +428,12 @@ mod tests {
       super::user_table_info_json(&m),
       r#"{"utModule":{"namespace":"free","name":"m"}}"#
     );
+  }
+
+  #[test]
+  fn json_text_round_trips() {
+    let text = r#"{"a":[1.50,null,true,{"z":"q\"\n"}],"b":-2e3}"#;
+    assert_eq!(super::Json::parse(text).map(|j| j.to_text()).as_deref(), Some(text));
   }
 
   use std::collections::{BTreeMap, BTreeSet};

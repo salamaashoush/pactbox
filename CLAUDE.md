@@ -49,4 +49,7 @@ owner rather than adding a copy.
   processes, counterexample replay): `kda-pact-verify`.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
   `kda-pact-vm`. REPL-only natives are host natives in the REPL crate.
+- Local multi-chain network (Chainweb's Merkle log, headers, payloads,
+  chain graphs, SPV proofs): `kda-pact-network`, which moves into the
+  Chainweb crates when they exist.
 - Differential tests against the reference binary: `kda-pact-conformance`.

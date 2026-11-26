@@ -11,6 +11,7 @@ members = [
   "crates/kda-pact-db",
   "crates/kda-pact-fmt",
   "crates/kda-pact-db-sqlite",
+  "crates/kda-pact-network",
   "crates/kda-pact-ir",
   "crates/kda-pact-lsp",
   "crates/kda-pact-num",
@@ -38,6 +39,7 @@ kda-pact-lsp = { path = "crates/kda-pact-lsp" }
 kda-pact-crypto = { path = "crates/kda-pact-crypto" }
 kda-pact-db = { path = "crates/kda-pact-db" }
 kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
+kda-pact-network = { path = "crates/kda-pact-network" }
 kda-pact-fmt = { path = "crates/kda-pact-fmt" }
 kda-pact-num = { path = "crates/kda-pact-num" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
@@ -72,3 +74,14 @@ dbg_macro = "deny"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 float_arithmetic = "deny"
+
+# Shipping builds: `cargo build --profile production`, or `just pgo` for a
+# profile-guided `pact`. One codegen unit with fat LTO lets LLVM inline
+# across crates (every native call crosses from kda-pact-vm into
+# kda-pact-num and kda-pact-value): 3 to 9 per cent faster than `release`
+# in `kda-pact-bench`, see `docs/performance.md`. It adds about a minute to
+# every link, so `release` keeps the defaults for development and the gates.
+[profile.production]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
