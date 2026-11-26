@@ -1,0 +1,208 @@
+# Architecture
+
+kadena-rs implements Pact, and later the Chainweb node, in Rust. The bar
+for consensus is observable equivalence with the reference: transaction
+results, gas, events, database writes, module hashes, and error text that
+reaches block outputs. That is a contract on behaviour, not on design. No
+data structure, pass or algorithm is copied from the Haskell code because
+it exists there; each is chosen for Rust and for speed, and where the
+reference has an observable quirk, the quirk is reproduced at the one place
+it becomes observable.
+
+The design follows the established Rust compiler shape (rustc,
+rust-analyzer, oxc, ruff): a byte-oriented lexer, one hand-written parser
+into a lossless syntax tree, lowering into an arena-allocated IR with
+interned names, then compilation to a compact executable form. The node and
+the editor share every stage up to the IR.
+
+## Pipeline
+
+```
+source text
+  -> lexer           tokens as two flat arrays (kind, start offset)
+  -> parser          one recursive-descent parser, error-tolerant
+  -> syntax tree     lossless, flat, one allocation; typed views over it
+  -> lowering        name resolution and desugaring into HIR
+  -> HIR             arenas, typed indices, interned symbols
+  -> compiler        HIR to bytecode with resolved slots and call targets
+  -> VM              explicit frame stack, gas meter, capability and
+                     defpact state, database through a trait
+```
+
+The IDE stops at HIR (plus type inference) and wraps the same functions in
+an incremental query database. The node runs every stage, caching compiled
+modules by module hash.
+
+## Crates
+
+A crate is created when it has code. Planned layering:
+
+```
+kda-pact-syntax      lexer, parser, syntax tree, positions, syntax errors
+kda-pact-hir         lowering, name resolution, desugaring, interner
+kda-pact-num         Integer and Decimal with the reference's arithmetic
+kda-pact-value       runtime values
+kda-pact-encoding    reference wire and storage formats (CBOR, JSON)
+kda-pact-crypto      hashes, signatures, WebAuthn, Poseidon, pairing
+kda-pact-vm          bytecode compiler, interpreter, gas, builtins
+kda-pact-db          storage trait, SQLite and in-memory backends
+kda-pact-ide         incremental analysis (salsa) over syntax and HIR
+kda-pact-lsp         language server (lsp-server)
+kda-pact-conformance differential tests against the reference binary
+```
+
+Syntax, HIR, numbers, values, encoding and the VM do no I/O and take no
+async runtime, so they build for wasm.
+
+## Front end
+
+**Lexer.** Produces `kinds: Vec<SyntaxKind>` and `starts: Vec<u32>`; a
+token's end is the next token's start. Trivia (whitespace, comments) are
+tokens, so the tree is lossless. Character classes come from a 256-entry
+table indexed by the low byte of the code point, which is both the fast path
+and the reference's behaviour. No line or column is computed while lexing.
+
+**Parser.** One recursive-descent parser writes straight into the tree
+builder. It never stops: on an error it records a diagnostic, wraps what it
+skips in an error node, and resynchronises at the enclosing parenthesis.
+The node uses the first diagnostic and the editor uses all of them.
+
+Every place the parser can fail names the set of tokens it expected there.
+Those sets are the reference's expected-token lists (happy's LALR states
+after default reductions), so the first diagnostic renders to the exact
+on-chain message without a second parser or any parse tables. The
+conformance fuzzers check every site against the reference binary.
+
+**Syntax tree.** Nodes live in one `Vec` in preorder, each holding its kind,
+its token range, and the index one past its last descendant, so a child walk
+is index arithmetic. Typed views (`Module`, `Defun`, `App`, ...) are
+`Copy` wrappers of a node index. Pact files are small enough that a full
+reparse per keystroke costs microseconds, so the tree has no structural
+sharing.
+
+**Positions.** Everything stores byte offsets (`u32`). A line index built
+on demand converts to the reference's line and code-point column for error
+output, and to UTF-16 for LSP.
+
+## IR and execution
+
+**HIR.** Lowering resolves names to definitions and locals, desugars special
+forms, and allocates expressions in per-definition arenas with `u32`
+indices. Names are interned symbols; anything ordered by name in the
+reference (object fields, keys) is ordered by the symbol's text, never its
+number.
+
+**Reference formats are codecs.** Module hashes are Blake2b over the
+reference's CBOR encoding of its desugared module, and stored modules and
+rows are in the reference's formats. `kda-pact-encoding` encodes HIR into
+those bytes and decodes them back into HIR. The in-memory IR is never shaped
+to fit a wire format.
+
+**VM.** HIR compiles to bytecode with locals in frame slots and calls
+resolved to function indices, so no environment lookup by name or de Bruijn
+index happens at run time. The interpreter keeps its own frame stack, which
+makes depth limits deterministic and lets defpact steps and capability scopes
+suspend and resume without native recursion. Compiled modules are immutable
+and shared across transactions and threads through a cache keyed by module
+hash; per-transaction state lives apart from them.
+
+**Gas.** The reference charges at function application, native calls, data
+construction and concatenation, comparisons, and database reads and writes,
+not per evaluation step. The VM charges at exactly those points, in the same
+order relative to anything else that can fail, and is otherwise free to
+optimise.
+
+**Values and numbers.** Integers take an `i64` fast path and overflow into a
+big integer; decimals are a scale and such an integer, with `Data.Decimal`'s
+scale and rounding rules (`*` and `/` exact to 255 places, half-even beyond,
+then normalised). The reference computes `^` on decimals, `log`, `ln`, `exp`
+and `sqrt` with MPFR at 53 bits over MPFR's exponent range (about
+2^±2^30), which no binary64 libm covers, so `kda-pact-num` links MPFR
+through `rug` (LGPL-3.0+) and checks it against recorded reference
+results. Strings, lists
+and objects are reference-counted and immutable; small objects are sorted
+vectors, not trees. A transaction runs on one thread, so values use `Rc`;
+parallelism is across chains and blocks.
+
+**Determinism.** No hash-map iteration, floating point, or platform-sized
+integer on a consensus path.
+
+## Type checking
+
+Type checking never runs on chain, so it is not held to the reference. The
+reference's checker is experimental and rejects valid deployed code (every
+marmalade module); ours is a sound checker over the IR, with object and row
+types for schemas, module references, capabilities and native type schemes,
+that reports every error with a span. One engine serves `pact check`, the
+language server and the REPL `typecheck` native.
+
+## Conformance
+
+`kda-pact-conformance` compares these crates with the reference `pact`
+binary on character soup aimed at the lexer (`lex-fuzz`), random
+derivations of the grammar with token-level mutations aimed at the parser's
+error sites (`parse-fuzz`), every module ever deployed to mainnet
+(`corpus`, from `kadena-io/pact-corpus`), and integer and decimal
+arithmetic through the interactive REPL (`num-fuzz`). Point it at the binary with
+`PACT_ORACLE` or `--oracle`.
+
+The reference REPL runs a separate evaluator from the chain's, and the two
+differ in places (`(enforce-one "m" [])` among them). There is one
+evaluator here, with the chain's semantics; runtime conformance is checked
+against the reference's server mode (`pact -s`), which runs the chain
+evaluator. Detailed reference behaviour lives in `docs/reference/`:
+`lowering.md`, `runtime.md`, `builtins.md`, `repl-and-values.md`.
+
+Observable reference behaviours, reproduced where they surface (runtime
+quirks are listed in `docs/reference/runtime.md`, section 16):
+
+- Lexer character classes use the low byte of each code point: `lťt` lexes
+  as `let`, U+0120 is whitespace, U+0122 opens a string (which closes only
+  on `"`).
+- Every string-literal error is reported just after the opening quote.
+- A decimal literal is three tokens, so `1 . 5` is the decimal 1.5.
+- A number whose characters only truncate to digits (U+0130), or a decimal
+  with a negative fraction (`1.-5`), parses; the reference aborts in
+  `Char.digitToInt` only when the literal is forced. Its terms are strict
+  in every field but lists, so it aborts during lowering, wherever the
+  reference first inspects a term reaching the literal (an applied head,
+  a defpact's last step, the governance search, the dependency scan, name
+  resolution), never at run time: `(if true 1 1İ)` aborts, `[(foo) 1İ]`
+  reports `foo`. A transaction records it as `Unknown exception` with no
+  position; the REPL prints the abort itself.
+- Binding pairs (`{ 'a := x, 'b := y }`) bind in reverse source order.
+- A single-tick symbol renders with two quotes (`''abc`) in a
+  remaining-token list.
+- An expected-token list names only what the failing position accepts after
+  every optional construct before it has been ruled out, so `(defun f ())`
+  expects an expression, not a docstring.
+- Module definitions are stored in dependency (SCC) order, which puts
+  independent definitions in reverse name order; the module hash depends on
+  it.
+- `(and a b c)` and other non-binary uses of `and`, `or`, `enforce` lower to
+  a call of a two-parameter lambda rather than an arity error.
+- `map` eta-expands any application in function position.
+- A module cannot refer to itself as `ns.self` while it is being defined.
+- Value equality (`=`) never holds between table values, not even a table
+  and itself, and module references compare by module name alone
+  (`kda-pact-value`, `compare.rs`).
+- `sort`'s comparison is not a total order (non-literals compare equal to
+  everything, `1.0` equals `1.00`), so the element order is that of
+  vector-algorithms' introsort, reproduced in `kda-pact-value`'s `sort`
+  module. `sort` with field names compares the last field first.
+- `add-time` and `diff-time` wrap at 64 bits of microseconds since
+  1858-11-17 instead of failing.
+- `shift` by a count of -2^63 (after wrapping the count to 64 bits)
+  leaves an integer in the `i64` range unchanged and shifts a larger one
+  right by 2^63 (`kda-pact-num`, `Integer::shift`).
+- Stable JSON writes a time with whole milliseconds as whole seconds; JSON
+  decoding keeps the first of duplicate keys and reads any object with an
+  `int` key as an integer.
+- A keyset name `ns.name` ignores anything after the whitespace that
+  follows it (`"ns.ks extra"` names `ns.ks`), and principal names keep the
+  whitespace after an identifier (`"w:<hash>:keys-all "` is a principal).
+- In argument type errors a capability token's type is `closure`.
+- `(expect-failure name msg expr)` is rewritten to suspend `expr` unless
+  `msg`, not `expr`, is already a zero-argument lambda; then it is applied
+  as written and fails on its argument count (`kda-pact-repl`,
+  `ReplNative::application`).

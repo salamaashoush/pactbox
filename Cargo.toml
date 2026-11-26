@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.0"
+license = "BSD-3-Clause"
+authors = ["Salama Ashoush"]
+publish = false
+
+[workspace.dependencies]
+kda-pact-ir = { path = "crates/kda-pact-ir" }
+kda-pact-crypto = { path = "crates/kda-pact-crypto" }
+kda-pact-db = { path = "crates/kda-pact-db" }
+kda-pact-num = { path = "crates/kda-pact-num" }
+kda-pact-repl = { path = "crates/kda-pact-repl" }
+kda-pact-syntax = { path = "crates/kda-pact-syntax" }
+kda-pact-value = { path = "crates/kda-pact-value" }
+kda-pact-vm = { path = "crates/kda-pact-vm" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_lifetimes = "deny"
+redundant_lifetimes = "deny"
+trivial_numeric_casts = "deny"
+unused_import_braces = "deny"
+non_ascii_idents = "deny"
+unreachable_pub = "deny"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+todo = "deny"
+dbg_macro = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+float_arithmetic = "deny"
