@@ -1,0 +1,403 @@
+use std::cmp::Ordering;
+use std::fmt;
+
+use num_bigint::{BigInt, Sign};
+use num_integer::Integer as _;
+use num_traits::{Signed, ToPrimitive};
+
+/// An arbitrary-precision integer that stays inline while it fits in an
+/// `i64`. The representation is canonical: `Big` never holds a value that
+/// fits in `Small`, so derived equality and hashing are value equality.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Integer(Repr);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Repr {
+  Small(i64),
+  Big(Box<BigInt>),
+}
+
+impl Integer {
+  pub const ZERO: Self = Self(Repr::Small(0));
+  pub const ONE: Self = Self(Repr::Small(1));
+
+  #[must_use]
+  pub fn from_big(b: BigInt) -> Self {
+    match b.to_i64() {
+      Some(i) => Self(Repr::Small(i)),
+      None => Self(Repr::Big(Box::new(b))),
+    }
+  }
+
+  #[must_use]
+  pub fn to_big(&self) -> BigInt {
+    match &self.0 {
+      Repr::Small(i) => BigInt::from(*i),
+      Repr::Big(b) => (**b).clone(),
+    }
+  }
+
+  #[must_use]
+  pub fn to_i64(&self) -> Option<i64> {
+    match self.0 {
+      Repr::Small(i) => Some(i),
+      Repr::Big(_) => None,
+    }
+  }
+
+  /// Parses ASCII decimal digits with an optional leading `-`.
+  #[must_use]
+  pub fn parse(text: &str) -> Option<Self> {
+    let (digits, negative) = match text.strip_prefix('-') {
+      Some(rest) => (rest, true),
+      None => (text, false),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+      return None;
+    }
+    let magnitude = match digits.parse::<i64>() {
+      Ok(i) => Self(Repr::Small(i)),
+      Err(_) => Self::from_big(digits.parse::<BigInt>().ok()?),
+    };
+    Some(if negative { -&magnitude } else { magnitude })
+  }
+
+  #[must_use]
+  pub fn is_zero(&self) -> bool {
+    matches!(self.0, Repr::Small(0))
+  }
+
+  #[must_use]
+  pub fn signum(&self) -> i32 {
+    match &self.0 {
+      Repr::Small(i) => i32::try_from(i.signum()).unwrap_or(0),
+      Repr::Big(b) => match b.sign() {
+        Sign::Minus => -1,
+        Sign::NoSign => 0,
+        Sign::Plus => 1,
+      },
+    }
+  }
+
+  #[must_use]
+  pub fn is_even(&self) -> bool {
+    match &self.0 {
+      Repr::Small(i) => i % 2 == 0,
+      Repr::Big(b) => b.is_even(),
+    }
+  }
+
+  /// Bits in the magnitude, the size measure gas is charged by.
+  #[must_use]
+  pub fn bits(&self) -> u64 {
+    match &self.0 {
+      Repr::Small(i) => u64::from(64 - i.unsigned_abs().leading_zeros()),
+      Repr::Big(b) => b.bits(),
+    }
+  }
+
+  #[must_use]
+  pub fn abs(&self) -> Self {
+    match &self.0 {
+      Repr::Small(i) => i
+        .checked_abs()
+        .map_or_else(|| Self::from_big(BigInt::from(*i).abs()), |a| Self(Repr::Small(a))),
+      Repr::Big(b) => Self::from_big(b.abs()),
+    }
+  }
+
+  fn binop(&self, other: &Self, small: fn(i64, i64) -> Option<i64>, big: fn(&BigInt, &BigInt) -> BigInt) -> Self {
+    if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &other.0)
+      && let Some(r) = small(*a, *b)
+    {
+      return Self(Repr::Small(r));
+    }
+    Self::from_big(big(&self.to_big(), &other.to_big()))
+  }
+
+  /// Floor division, Haskell's `div`. `None` when dividing by zero.
+  #[must_use]
+  pub fn div_floor(&self, other: &Self) -> Option<Self> {
+    (!other.is_zero()).then(|| {
+      self.binop(
+        other,
+        |a, b| {
+          let (q, r) = (a.checked_div(b)?, a.checked_rem(b)?);
+          Some(if r != 0 && (r < 0) != (b < 0) { q - 1 } else { q })
+        },
+        num_integer::Integer::div_floor,
+      )
+    })
+  }
+
+  /// Floor modulus, Haskell's `mod`: the result takes the divisor's sign.
+  #[must_use]
+  pub fn mod_floor(&self, other: &Self) -> Option<Self> {
+    (!other.is_zero()).then(|| {
+      self.binop(
+        other,
+        |a, b| {
+          let r = a.checked_rem(b)?;
+          Some(if r != 0 && (r < 0) != (b < 0) { r + b } else { r })
+        },
+        num_integer::Integer::mod_floor,
+      )
+    })
+  }
+
+  /// Truncating division and remainder, Haskell's `quotRem`.
+  #[must_use]
+  pub fn quot_rem(&self, other: &Self) -> Option<(Self, Self)> {
+    if other.is_zero() {
+      return None;
+    }
+    if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &other.0)
+      && let (Some(q), Some(r)) = (a.checked_div(*b), a.checked_rem(*b))
+    {
+      return Some((Self(Repr::Small(q)), Self(Repr::Small(r))));
+    }
+    let (q, r) = self.to_big().div_rem(&other.to_big());
+    Some((Self::from_big(q), Self::from_big(r)))
+  }
+
+  #[must_use]
+  pub fn pow(&self, exp: u32) -> Self {
+    if let Repr::Small(a) = self.0
+      && let Some(r) = a.checked_pow(exp)
+    {
+      return Self(Repr::Small(r));
+    }
+    Self::from_big(num_traits::pow(self.to_big(), exp as usize))
+  }
+
+  /// `10^exp`.
+  #[must_use]
+  pub fn ten_pow(exp: u32) -> Self {
+    Self(Repr::Small(10)).pow(exp)
+  }
+
+  /// `&`: bitwise and over the infinite two's-complement representation.
+  #[must_use]
+  pub fn bit_and(&self, other: &Self) -> Self {
+    self.binop(other, |a, b| Some(a & b), |a, b| a & b)
+  }
+
+  /// `|`: bitwise or over the infinite two's-complement representation.
+  #[must_use]
+  pub fn bit_or(&self, other: &Self) -> Self {
+    self.binop(other, |a, b| Some(a | b), |a, b| a | b)
+  }
+
+  /// `xor` over the infinite two's-complement representation.
+  #[must_use]
+  pub fn bit_xor(&self, other: &Self) -> Self {
+    self.binop(other, |a, b| Some(a ^ b), |a, b| a ^ b)
+  }
+
+  /// `~`: the complement, `-x - 1`.
+  #[must_use]
+  pub fn bit_not(&self) -> Self {
+    match &self.0 {
+      Repr::Small(i) => Self(Repr::Small(!i)),
+      Repr::Big(b) => Self::from_big(!&**b),
+    }
+  }
+
+  /// `shift`: `x * 2^n` for a positive count, a right shift rounding
+  /// toward negative infinity for a negative one.
+  ///
+  /// The reference narrows the count to a 64-bit `Int` first, wrapping
+  /// modulo 2^64, so `(shift 1 18446744073709551617)` shifts by 1. A count
+  /// of `i64::MIN` leaves an integer in the `i64` range unchanged (GHC
+  /// shifts its small integers by the negated count, which is still
+  /// negative, and the machine shift masks it to 0) and shifts any other
+  /// integer right by 2^63.
+  #[must_use]
+  pub fn shift(&self, count: &Self) -> Self {
+    let count = count.wrapping_to_i64();
+    if count == i64::MIN && matches!(self.0, Repr::Small(_)) {
+      return self.clone();
+    }
+    let amount = count.unsigned_abs();
+    if count >= 0 {
+      if let Repr::Small(i) = self.0
+        && amount < 64
+        && let Ok(r) = i64::try_from(i128::from(i) << amount)
+      {
+        return Self(Repr::Small(r));
+      }
+      Self::from_big(self.to_big() << amount)
+    } else {
+      match &self.0 {
+        Repr::Small(i) => Self(Repr::Small(i >> amount.min(63))),
+        Repr::Big(b) => Self::from_big(&**b >> amount),
+      }
+    }
+  }
+
+  /// Haskell's `fromIntegral :: Integer -> Int`: the low 64 bits as a
+  /// two's-complement `i64`.
+  #[must_use]
+  pub fn wrapping_to_i64(&self) -> i64 {
+    match &self.0 {
+      Repr::Small(i) => *i,
+      Repr::Big(b) => {
+        let low = b.iter_u64_digits().next().unwrap_or(0);
+        let low = if b.is_negative() { low.wrapping_neg() } else { low };
+        low.cast_signed()
+      },
+    }
+  }
+}
+
+impl From<i64> for Integer {
+  fn from(i: i64) -> Self {
+    Self(Repr::Small(i))
+  }
+}
+
+impl From<BigInt> for Integer {
+  fn from(b: BigInt) -> Self {
+    Self::from_big(b)
+  }
+}
+
+impl Default for Integer {
+  fn default() -> Self {
+    Self::ZERO
+  }
+}
+
+impl Ord for Integer {
+  fn cmp(&self, other: &Self) -> Ordering {
+    match (&self.0, &other.0) {
+      (Repr::Small(a), Repr::Small(b)) => a.cmp(b),
+      // A canonical big value lies outside the i64 range, so its sign
+      // decides the comparison with any small value.
+      (Repr::Big(a), Repr::Small(_)) => {
+        if a.is_negative() {
+          Ordering::Less
+        } else {
+          Ordering::Greater
+        }
+      },
+      (Repr::Small(_), Repr::Big(b)) => {
+        if b.is_negative() {
+          Ordering::Greater
+        } else {
+          Ordering::Less
+        }
+      },
+      (Repr::Big(a), Repr::Big(b)) => a.cmp(b),
+    }
+  }
+}
+
+impl PartialOrd for Integer {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl std::ops::Add for &Integer {
+  type Output = Integer;
+  fn add(self, other: Self) -> Integer {
+    self.binop(other, i64::checked_add, |a, b| a + b)
+  }
+}
+
+impl std::ops::Sub for &Integer {
+  type Output = Integer;
+  fn sub(self, other: Self) -> Integer {
+    self.binop(other, i64::checked_sub, |a, b| a - b)
+  }
+}
+
+impl std::ops::Mul for &Integer {
+  type Output = Integer;
+  fn mul(self, other: Self) -> Integer {
+    self.binop(other, i64::checked_mul, |a, b| a * b)
+  }
+}
+
+impl std::ops::Neg for &Integer {
+  type Output = Integer;
+  fn neg(self) -> Integer {
+    match &self.0 {
+      Repr::Small(i) => i
+        .checked_neg()
+        .map_or_else(|| Integer::from_big(-BigInt::from(*i)), Integer::from),
+      Repr::Big(b) => Integer::from_big(-(**b).clone()),
+    }
+  }
+}
+
+impl fmt::Display for Integer {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match &self.0 {
+      Repr::Small(i) => i.fmt(f),
+      Repr::Big(b) => b.fmt(f),
+    }
+  }
+}
+
+impl fmt::Debug for Integer {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(self, f)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::Integer;
+
+  fn int(s: &str) -> Integer {
+    Integer::parse(s).expect(s)
+  }
+
+  #[test]
+  fn floor_division_matches_haskell() {
+    for (a, b, d, m) in [
+      (7, 2, 3, 1),
+      (-7, 2, -4, 1),
+      (7, -2, -4, -1),
+      (-7, -2, 3, -1),
+      (6, 3, 2, 0),
+      (-6, 3, -2, 0),
+    ] {
+      let (a, b) = (Integer::from(a), Integer::from(b));
+      assert_eq!(a.div_floor(&b), Some(Integer::from(d)), "{a:?} div {b:?}");
+      assert_eq!(a.mod_floor(&b), Some(Integer::from(m)), "{a:?} mod {b:?}");
+    }
+    let min = Integer::from(i64::MIN);
+    assert_eq!(min.div_floor(&Integer::from(-1)), Some(int("9223372036854775808")));
+    assert_eq!(min.mod_floor(&Integer::from(-1)), Some(Integer::ZERO));
+  }
+
+  #[test]
+  fn overflow_promotes_and_shrinking_demotes() {
+    let max = Integer::from(i64::MAX);
+    let big = &max + &Integer::ONE;
+    assert_eq!(big.to_i64(), None);
+    assert_eq!((&big - &Integer::ONE).to_i64(), Some(i64::MAX));
+    assert_eq!(Integer::from(2).pow(100).to_string(), "1267650600228229401496703205376");
+    assert!(int("-99999999999999999999") < Integer::from(i64::MIN));
+  }
+
+  // Checked against pact 5.4.1.
+  #[test]
+  fn shift_counts_wrap_and_min_leaves_small_integers_alone() {
+    let shift = |x: &str, n: &str| int(x).shift(&int(n)).to_string();
+    assert_eq!(shift("1", "18446744073709551617"), "2");
+    assert_eq!(shift("3", "-18446744073709551615"), "6");
+    assert_eq!(shift("-1", "-1"), "-1");
+    assert_eq!(shift("1", "63"), "9223372036854775808");
+    assert_eq!(shift("5", "-9223372036854775808"), "5");
+    assert_eq!(
+      shift("-9223372036854775808", "-9223372036854775808"),
+      "-9223372036854775808"
+    );
+    assert_eq!(shift("9223372036854775808", "-9223372036854775808"), "0");
+    assert_eq!(shift("-100000000000000000000000", "-9223372036854775808"), "-1");
+  }
+}
