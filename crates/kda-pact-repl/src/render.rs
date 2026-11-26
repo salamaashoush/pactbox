@@ -83,6 +83,6 @@ pub(crate) fn located(e: &PactError, src: &Source) -> String {
   out
 }
 
-fn frame(f: &StackFrame) -> String {
+pub(crate) fn frame(f: &StackFrame) -> String {
   PactValue::render_stack_frame(&f.name, &f.args, &f.span.to_string())
 }

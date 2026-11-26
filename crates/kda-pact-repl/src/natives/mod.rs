@@ -1,8 +1,9 @@
 //! The REPL-only natives: their names, arities and implementations.
 //!
 //! The order is the reference's `ReplOnlyBuiltin` declaration, then the
-//! natives of multi-chain sessions, which the reference lacks; a native's
-//! [`HostNativeId`] is its position in it.
+//! natives the reference lacks: those of multi-chain sessions, then the
+//! testing extensions. A native's [`HostNativeId`] is its position in it,
+//! which a module's hash encodes, so new natives go at the end.
 
 mod chains;
 mod defpact;
@@ -113,6 +114,8 @@ natives! {
   EnvAutoMine = "env-auto-mine" / 1,
   SpvProof = "spv-proof" / 2,
   ContinuePactWithProof = "continue-pact-with-proof" / 2,
+  ExpectEmitted = "expect-emitted" / 2,
+  ExpectEmittedParams = "expect-emitted-params" / 3 overload of "expect-emitted",
 }
 
 impl ReplNative {
@@ -126,9 +129,9 @@ impl ReplNative {
       .find(|n| n.overload_of().is_none() && n.name() == name)
   }
 
-  /// A native of multi-chain sessions, which the reference lacks.
+  /// A native the reference lacks.
   #[must_use]
-  pub fn multi_chain(self) -> bool {
+  pub fn extension(self) -> bool {
     self >= Self::EnvChains
   }
 
@@ -136,7 +139,7 @@ impl ReplNative {
   /// starts one, resolves in every session.
   #[must_use]
   pub fn multi_chain_only(self) -> bool {
-    self >= Self::EnvMine
+    (Self::EnvMine..=Self::ContinuePactWithProof).contains(&self)
   }
 
   /// Every overload of the family `self` heads, `self` included, in
@@ -298,6 +301,7 @@ pub(crate) fn call(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
     N::EnvAutoMine => chains::env_auto_mine(call, m, args),
     N::SpvProof => chains::spv_proof(call, m, args),
     N::ContinuePactWithProof => chains::continue_pact_with_proof(call, m, args),
+    N::ExpectEmitted | N::ExpectEmittedParams => test::expect_emitted(call, m, args),
   }
 }
 
@@ -329,6 +333,8 @@ mod tests {
       (N::EnforcePactVersion, 2, N::EnforcePactVersionRange),
       (N::BeginTx, 2, N::BeginTx),
       (N::Print, 1, N::Print),
+      (N::ExpectEmitted, 3, N::ExpectEmittedParams),
+      (N::ExpectEmitted, 2, N::ExpectEmitted),
     ];
     for (head, argc, native) in cases {
       assert_eq!(head.application(argc), apply(native, vec![], None), "{head:?}/{argc}");

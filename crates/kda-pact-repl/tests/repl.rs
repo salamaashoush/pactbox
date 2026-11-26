@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kda_pact_repl::files::Memory;
-use kda_pact_repl::test_runner::{self, FileStatus};
+use kda_pact_repl::report::Event;
+use kda_pact_repl::test_runner::{self, FileStatus, RunOptions, Selection};
 use kda_pact_repl::{Capture, Channel, Discard, Repl, ReplConfig, ReplError, TestOutcome, is_incomplete};
 use kda_pact_vm::{Flag, Flags};
 
@@ -33,11 +34,19 @@ fn run_code(name: &str, code: &str) -> std::io::Result<Ran> {
   Ok((repl, capture, result))
 }
 
+fn run_all(files: &[PathBuf], jobs: NonZeroUsize) -> Vec<test_runner::FileReport> {
+  let scripts: Vec<(PathBuf, Selection)> = files.iter().map(|f| (f.clone(), Selection::All)).collect();
+  let options = RunOptions { jobs, fail_fast: false };
+  let quiet: Arc<dyn Fn(&Event<'_>) + Send + Sync> = Arc::new(|_| {});
+  let run = test_runner::run_files(&scripts, &ReplConfig::default(), options, &quiet);
+  run.files.iter().map(test_runner::FileReport::of).collect()
+}
+
 #[test]
 fn every_script_passes() {
   let files = test_runner::discover(&[scripts()], &["repl"]).unwrap();
   assert!(files.len() >= 4, "{files:?}");
-  let reports = test_runner::run_files(&files, &ReplConfig::default(), NonZeroUsize::new(4).unwrap(), &|_| {});
+  let reports = run_all(&files, NonZeroUsize::new(4).unwrap());
   assert_eq!(reports.len(), files.len());
   for r in &reports {
     assert!(
@@ -53,7 +62,7 @@ fn every_script_passes() {
 #[test]
 fn reports_keep_the_order_of_their_files() {
   let files = test_runner::discover(&[scripts()], &["repl"]).unwrap();
-  let reports = test_runner::run_files(&files, &ReplConfig::default(), NonZeroUsize::new(3).unwrap(), &|_| {});
+  let reports = run_all(&files, NonZeroUsize::new(3).unwrap());
   let paths: Vec<&PathBuf> = reports.iter().map(|r| &r.path).collect();
   assert_eq!(paths, files.iter().collect::<Vec<_>>());
 }

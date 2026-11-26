@@ -145,7 +145,7 @@ fn test_runs_the_tests_a_name_or_line_selects() {
   let line = run(&["test", "t.repl:6"], &dir).unwrap();
   assert!(line.status.success());
   assert!(
-    text(&line.stdout).contains("PASS  hello-salama -> should greet salama (line 6)"),
+    text(&line.stdout).contains("  hello-salama (line 5)\n    PASS  should greet salama\n"),
     "{}",
     text(&line.stdout)
   );
@@ -520,7 +520,7 @@ fn test_reports_gas_per_test_and_top_level_form() {
 
   let out = run(&["test", "--gas-report", "a.repl"], &dir).unwrap();
   let stdout = text(&out.stdout);
-  assert!(stdout.contains("  expect two (line 5)\n"), "{stdout}");
+  assert!(stdout.contains("  PASS  two gas "), "{stdout}");
   assert!(stdout.contains("  total\n"), "{stdout}");
 }
 
@@ -674,4 +674,124 @@ fn request_failures_go_to_stderr() {
 
   let both = run(&["request", "-l", "-u", "cont.yaml"], &dir).unwrap();
   assert_eq!(both.status.code(), Some(2));
+}
+
+#[test]
+fn test_filters_by_test_path_across_files() {
+  let dir = scratch(
+    "filter-tests",
+    &[
+      (
+        "a.repl",
+        "(begin-tx \"pays\")\n(expect \"alice pays\" 1 1)\n(commit-tx)\n(expect \"other\" 1 2)\n",
+      ),
+      ("b.repl", "(expect \"bob pays\" 1 1)\n(expect \"unrelated\" 1 2)\n"),
+      ("c.repl", "(expect \"nothing here\" 1 2)\n"),
+    ],
+  )
+  .unwrap();
+  let out = run(&["test", "--filter", "pays", "--format", "json", "."], &dir).unwrap();
+  assert!(out.status.success(), "{}", text(&out.stdout));
+  let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+  let paths: Vec<&str> = report["files"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|f| f["path"].as_str().unwrap())
+    .collect();
+  assert_eq!(paths, ["a.repl", "b.repl"]);
+  assert_eq!(report["summary"]["tests"]["total"], 2);
+  let units: Vec<&str> = report["units"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|u| u["path"].as_str().unwrap())
+    .collect();
+  assert_eq!(units, ["pays", "pays -> alice pays", "bob pays"]);
+}
+
+#[test]
+fn fail_fast_stops_at_the_first_failure() {
+  let dir = scratch(
+    "fail-fast",
+    &[
+      ("a.repl", "(expect \"a1\" 1 2)\n(expect \"a2\" 1 1)\n"),
+      ("b.repl", "(expect \"b\" 1 1)\n"),
+    ],
+  )
+  .unwrap();
+  let out = run(&["test", "--fail-fast", "-j", "1", "--format", "json", "."], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+  assert_eq!(report["not_run"], serde_json::json!(["b.repl"]));
+  assert_eq!(report["summary"]["tests"]["skipped"], 1);
+  let bail = run(&["test", "--bail", "-j", "1", "."], &dir).unwrap();
+  assert_eq!(bail.status.code(), Some(1));
+  assert!(text(&bail.stdout).contains("1 not run"), "{}", text(&bail.stdout));
+}
+
+#[test]
+fn test_streams_events_and_writes_junit() {
+  let dir = scratch(
+    "jsonl",
+    &[(
+      "t.repl",
+      "(begin-tx \"tx\")\n(expect \"ok\" 1 1)\n(expect \"bad\" 1 2)\n(commit-tx)\n",
+    )],
+  )
+  .unwrap();
+  let out = run(&["test", "--format", "jsonl", "--junit", "junit.xml", "t.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  let events: Vec<String> = text(&out.stdout)
+    .lines()
+    .map(|l| {
+      let v: serde_json::Value = serde_json::from_str(l).unwrap();
+      v["event"].as_str().unwrap().to_owned()
+    })
+    .collect();
+  assert_eq!(
+    events,
+    [
+      "run-started",
+      "file-started",
+      "suite-started",
+      "test-started",
+      "test-finished",
+      "test-started",
+      "test-finished",
+      "suite-finished",
+      "file-finished",
+      "run-finished"
+    ]
+  );
+  let junit = std::fs::read_to_string(dir.join("junit.xml")).unwrap();
+  assert!(junit.contains("tests=\"2\" failures=\"1\""), "{junit}");
+  assert!(junit.contains("<testcase name=\"tx -&gt; bad\""), "{junit}");
+
+  let tap = run(&["test", "--format", "tap", "t.repl"], &dir).unwrap();
+  assert!(text(&tap.stdout).starts_with("TAP version 14\n1..2\nok 1 - t.repl > tx -> ok\nnot ok 2"));
+}
+
+#[test]
+fn test_shows_each_test_and_expands_failures_with_a_diff() {
+  let dir = scratch(
+    "tree",
+    &[(
+      "t.repl",
+      "(begin-tx \"tx\")\n(expect \"obj\" { \"a\": [1 2] } { \"a\": [1 3] })\n(commit-tx)\n",
+    )],
+  )
+  .unwrap();
+  let out = run(&["test", "t.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  let stdout = text(&out.stdout);
+  assert!(stdout.contains("  tx (line 1)\n    FAIL  obj"), "{stdout}");
+  assert!(stdout.contains("      .a[1]: expected 2, received 3\n"), "{stdout}");
+  assert!(stdout.contains("    2 | (expect \"obj\""), "{stdout}");
+  let dots = run(&["test", "--reporter", "dot", "t.repl"], &dir).unwrap();
+  assert!(text(&dots.stdout).starts_with("F\n"), "{}", text(&dots.stdout));
+  let list = run(&["test", "--list", "--format", "json", "t.repl"], &dir).unwrap();
+  let listed: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+  assert_eq!(listed[1]["role"], "test");
+  assert_eq!(listed[1]["suite"]["name"], "tx");
 }

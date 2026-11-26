@@ -32,6 +32,11 @@ impl Style {
     }
   }
 
+  #[cfg(test)]
+  pub(crate) fn plain() -> Self {
+    Self { out: false, err: false }
+  }
+
   /// For stderr.
   pub(crate) fn error(self, text: &str) -> String {
     paint(self.err, RED, text)

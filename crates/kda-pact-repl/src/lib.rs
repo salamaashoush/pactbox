@@ -12,6 +12,7 @@ pub mod natives;
 pub mod output;
 mod render;
 mod repl;
+pub mod report;
 pub mod select;
 pub mod setup;
 pub mod shadow;

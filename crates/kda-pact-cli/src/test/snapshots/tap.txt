@@ -1,0 +1,24 @@
+TAP version 14
+1..6
+ok 1 - t.repl > transfers -> alice pays
+not ok 2 - t.repl > transfers -> bob pays
+  ---
+  message: "FAILURE: bob pays expected: {\"amounts\": [1 3 2.0],\"from\": \"bob\"}, received: {\"amounts\": [1 2 2.0],\"from\": \"bob\"}"
+  severity: failed
+  expected: "{\"amounts\": [1 3 2.0],\"from\": \"bob\"}"
+  actual: "{\"amounts\": [1 2 2.0],\"from\": \"bob\"}"
+  at:
+    file: "t.repl"
+    line: 10
+  ...
+ok 3 - t.repl > transfers -> emitted
+ok 4 - t.repl > refuses
+not ok 5 - t.repl > broken (transaction)
+  ---
+  message: "t.repl:15:0: setup failed\n 15 | (enforce false \"setup failed\")\n    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+  severity: error
+  at:
+    file: "t.repl"
+    line: 15
+  ...
+ok 6 - t.repl > broken -> never # SKIP not run

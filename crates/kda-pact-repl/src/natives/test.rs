@@ -1,17 +1,18 @@
-//! `expect`, `expect-failure` and `expect-that`.
+//! `expect`, `expect-failure`, `expect-that` and `expect-emitted`.
 //!
 //! Each records a result under the application's location and returns the
 //! same text it records. A failed expectation is not an error: the form
 //! succeeds and only the record says it failed.
 
-use kda_pact_value::PactValue;
+use kda_pact_value::{PactValue, QualifiedName};
 use kda_pact_vm::error::Result;
-use kda_pact_vm::state::State;
+use kda_pact_vm::state::{PactEvent, State};
 use kda_pact_vm::{EvalError, Machine, Value};
 
 use super::{Call, string};
 use crate::TestOutcome;
 use crate::render::message;
+use crate::report::{Detail, differences};
 
 /// The reference snapshots and restores `EvalState` around the guarded
 /// expression; warnings live in its environment, so they survive.
@@ -22,14 +23,20 @@ fn restore(m: &mut Machine, saved: State) {
 }
 
 fn pass(call: &Call<'_>, name: &str, text: String) -> Value {
-  call.host.record(name, call.span.clone(), TestOutcome::Passed);
+  call
+    .host
+    .record(call.native, name, call.span.clone(), TestOutcome::Passed, None);
   string(text)
 }
 
-fn fail(call: &Call<'_>, name: &str, text: String) -> Value {
-  call
-    .host
-    .record(name, call.span.clone(), TestOutcome::Failed(text.clone()));
+fn fail(call: &Call<'_>, name: &str, text: String, detail: Detail) -> Value {
+  call.host.record(
+    call.native,
+    name,
+    call.span.clone(),
+    TestOutcome::Failed(text.clone()),
+    Some(detail),
+  );
   string(text)
 }
 
@@ -60,14 +67,13 @@ pub(super) fn expect(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
           call,
           name,
           format!("FAILURE: {name} expected: {expected}, received: {received}"),
+          Detail::compared(&expected, &received),
         )
       })
     },
     Ok(Value::Closure(_)) => {
       let text = "FAILURE: expect expression did not return a pact value for comparison";
-      call
-        .host
-        .record(name, call.span.clone(), TestOutcome::Failed(text.to_owned()));
+      fail(call, name, text.to_owned(), Detail::default());
       call.user_error(m, text)
     },
     Err(e) if call.host.catchable(&e) => {
@@ -79,6 +85,7 @@ pub(super) fn expect(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
           "FAILURE: {name} evaluation of actual failed with error message:\n{}",
           message(&e)
         ),
+        Detail::caught(&e),
       ))
     },
     Err(e) => Err(e),
@@ -107,20 +114,33 @@ pub(super) fn expect_failure(call: &Call<'_>, m: &mut Machine, args: &[Value]) -
           call,
           name,
           format!("FAILURE: {name}: expected error message '{msg}', got '{got}'"),
+          Detail {
+            expected: Some(msg.to_string()),
+            ..Detail::caught(&e)
+          },
         ),
         _ => pass(call, name, format!("Expect failure: Success: {name}")),
       })
     },
     (Err(e), _) => Err(e),
-    (Ok(_), None) => Ok(fail(
+    (Ok(v), None) => Ok(fail(
       call,
       name,
       format!("FAILURE: {name}: expected failure, got result"),
+      Detail {
+        actual: Some(show(&v)),
+        ..Detail::default()
+      },
     )),
     (Ok(v), Some(msg)) => Ok(fail(
       call,
       name,
       format!("FAILURE: {msg}: expected failure, got result: {}", show(&v)),
+      Detail {
+        expected: Some(msg.to_string()),
+        actual: Some(show(&v)),
+        ..Detail::default()
+      },
     )),
   }
 }
@@ -140,14 +160,93 @@ pub(super) fn expect_that(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> R
         "FAILURE: Expect-that: Did not satisfy condition: {name}, received: {}",
         show(value)
       ),
+      Detail {
+        actual: Some(show(value)),
+        ..Detail::default()
+      },
     )),
     _ => {
-      call.host.record(
+      fail(
+        call,
         name,
-        call.span.clone(),
-        TestOutcome::Failed("FAILURE: expect-that expression did not return a boolean".to_owned()),
+        "FAILURE: expect-that expression did not return a boolean".to_owned(),
+        Detail::default(),
       );
       call.native_failure(m, "Expect-that: condition did not return a boolean")
     },
   }
+}
+
+fn event_name(e: &PactEvent) -> String {
+  QualifiedName {
+    name: e.name.clone(),
+    module: e.module.clone(),
+  }
+  .to_string()
+}
+
+/// `qualified` names an event as `env-events` does; a name without a
+/// module names the event in any module.
+fn names(e: &PactEvent, wanted: &str) -> bool {
+  if wanted.contains('.') {
+    event_name(e) == wanted
+  } else {
+    &*e.name == wanted
+  }
+}
+
+fn render(name: &str, params: &PactValue) -> String {
+  format!("{name} {params}")
+}
+
+/// `(expect-emitted name event)` and `(expect-emitted name event params)`:
+/// passes when the events `env-events` would return include `event`, with
+/// exactly `params` when given. Reads the events without clearing them.
+pub(super) fn expect_emitted(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<Value> {
+  let (name, wanted, params) = match args {
+    [Value::Pact(PactValue::String(n)), Value::Pact(PactValue::String(e))] => (n, e, None),
+    [
+      Value::Pact(PactValue::String(n)),
+      Value::Pact(PactValue::String(e)),
+      Value::Pact(p @ PactValue::List(_)),
+    ] => (n, e, Some(p)),
+    _ => return call.args_error(m, args),
+  };
+  let emitted: Vec<(String, PactValue)> = m
+    .state()
+    .events
+    .iter()
+    .filter(|e| names(e, wanted))
+    .map(|e| (event_name(e), PactValue::List(e.args.clone().into())))
+    .collect();
+  let found = emitted.iter().any(|(_, args)| params.is_none_or(|p| p.pact_eq(args)));
+  if found {
+    return Ok(pass(call, name, format!("Expect-emitted: success {name}")));
+  }
+  let all: Vec<String> = m
+    .state()
+    .events
+    .iter()
+    .map(|e| render(&event_name(e), &PactValue::List(e.args.clone().into())))
+    .collect();
+  let expected = params.map_or_else(|| wanted.to_string(), |p| render(wanted, p));
+  let differences = match (params, emitted.as_slice()) {
+    (Some(p), [(_, only)]) => differences(p, only),
+    _ => Vec::new(),
+  };
+  let text = format!(
+    "FAILURE: {name}: expected event {expected}, emitted: [{}]",
+    all.join(", ")
+  );
+  Ok(fail(
+    call,
+    name,
+    text,
+    Detail {
+      expected: Some(expected),
+      actual: Some(format!("[{}]", all.join(", "))),
+      differences,
+      ..Detail::default()
+    },
+  ))
 }

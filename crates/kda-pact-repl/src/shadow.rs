@@ -38,10 +38,11 @@ impl Shadow {
 }
 
 /// Whether `name` names a native a source sees: the core natives, and the
-/// REPL's in a script. Overloads have no name of their own. The natives of
-/// multi-chain sessions, which the reference lacks, shadow nothing.
+/// REPL's in a script. Overloads have no name of their own. The natives
+/// the reference lacks shadow nothing, so a script that names its own
+/// definition like one runs as it does on the reference.
 fn is_native(name: &str, script: bool) -> bool {
-  Builtin::from_name(name).is_some() || (script && ReplNative::by_name(name).is_some_and(|n| !n.multi_chain()))
+  Builtin::from_name(name).is_some() || (script && ReplNative::by_name(name).is_some_and(|n| !n.extension()))
 }
 
 #[derive(Clone, Copy)]

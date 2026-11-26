@@ -12,9 +12,10 @@ use kda_pact_value::{ModuleName, Text};
 use kda_pact_verify::{VerifyOptions, VerifyReport};
 use kda_pact_vm::{Machine, PactError};
 
-use crate::host::{Host, ReplConfig};
+use crate::host::{Host, Listener, ReplConfig};
 use crate::output::Output;
 use crate::render;
+use crate::report::Detail;
 use crate::source::Source;
 
 /// One REPL session: an evaluator over an in-memory database, plus the
@@ -162,6 +163,18 @@ impl Repl {
     self.host.results().to_vec()
   }
 
+  /// Every file the session has loaded, in name order.
+  #[must_use]
+  pub fn loaded_files(&self) -> Vec<String> {
+    self.host.loaded_names()
+  }
+
+  /// Sees each top-level form of the outermost script start and finish,
+  /// and each result recorded; a form it refuses to start ends the run.
+  pub(crate) fn set_listener(&mut self, listener: Option<Listener>) {
+    self.host.set_listener(listener);
+  }
+
   /// The coverage of the files loaded so far, when the session counts it.
   #[must_use]
   pub fn coverage(&self) -> Option<crate::LcovReport> {
@@ -234,12 +247,16 @@ impl FormGas {
   }
 }
 
-/// One `expect`, `expect-failure` or `expect-that`.
+/// One `expect`, `expect-failure`, `expect-that` or `expect-emitted`.
 #[derive(Clone, Debug)]
 pub struct TestResult {
   pub name: Text,
   pub location: Span,
   pub outcome: TestOutcome,
+  /// The native that recorded it.
+  pub native: &'static str,
+  /// For a failure, what it compared or caught.
+  pub detail: Option<Detail>,
 }
 
 impl TestResult {

@@ -2,8 +2,8 @@
 //!
 //! A script's units are its transactions (`(begin-tx "name")` through the
 //! `commit-tx` or `rollback-tx` that ends it) and its top-level
-//! assertions (`expect`, `expect-failure`, `expect-that`, `typecheck`,
-//! `verify`).
+//! assertions (`expect`, `expect-failure`, `expect-that`,
+//! `expect-emitted`, `typecheck`, `verify`).
 //! A unit is named by a path: a transaction by its name, an assertion by
 //! its label, or `tx -> label` inside a named transaction.
 //!
@@ -13,19 +13,16 @@
 
 use std::fmt;
 use std::ops::Range;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::time::Instant;
 
 use kda_pact_ir::{LineCol, Span};
 use kda_pact_syntax::ast::{App, Expr, Item, NameParts, SourceFile, SyntaxToken};
 use kda_pact_syntax::{Entry, parse};
 
 use crate::host::ReplConfig;
-use crate::output::Discard;
-use crate::repl::{FormGas, Repl, ReplError, TestResult};
+use crate::report::{FileResult, Status, TestCase};
 use crate::source::Source;
-use crate::test_runner::{FileReport, FileStatus, panic_text};
+use crate::test_runner::{FileReport, Observer, Selection, run_script, system_clock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnitKind {
@@ -33,6 +30,7 @@ pub enum UnitKind {
   Expect,
   ExpectFailure,
   ExpectThat,
+  ExpectEmitted,
   Typecheck,
   Verify,
 }
@@ -45,16 +43,20 @@ impl UnitKind {
       Self::Expect => "expect",
       Self::ExpectFailure => "expect-failure",
       Self::ExpectThat => "expect-that",
+      Self::ExpectEmitted => "expect-emitted",
       Self::Typecheck => "typecheck",
       Self::Verify => "verify",
     }
   }
 
-  fn of_native(name: &str) -> Option<Self> {
+  /// The kind of a test the native `name` records or is.
+  #[must_use]
+  pub fn of_native(name: &str) -> Option<Self> {
     Some(match name {
       "expect" => Self::Expect,
       "expect-failure" => Self::ExpectFailure,
       "expect-that" => Self::ExpectThat,
+      "expect-emitted" => Self::ExpectEmitted,
       "typecheck" => Self::Typecheck,
       "verify" => Self::Verify,
       _ => return None,
@@ -82,7 +84,7 @@ impl TestUnit {
     self.span.start.line < line && line <= self.span.end.line + 1
   }
 
-  fn contains(&self, span: &Span) -> bool {
+  pub(crate) fn contains(&self, span: &Span) -> bool {
     let at = |p: LineCol| (p.line, p.col);
     span.source == self.span.source && at(self.span.start) <= at(span.start) && at(span.end) <= at(self.span.end)
   }
@@ -310,34 +312,51 @@ impl SelectedReport {
   }
 }
 
-fn outcome(unit: &TestUnit, results: &[TestResult], error: Option<&(String, Option<Span>)>) -> UnitOutcome {
-  if let Some((message, at)) = error {
-    let before_end = at.as_ref().is_none_or(|s| {
-      s.source != unit.span.source || (s.start.line, s.start.col) <= (unit.span.end.line, unit.span.end.col)
-    });
-    if before_end {
-      return UnitOutcome::Error(message.clone());
+impl SelectedReport {
+  /// The outcome of each of `units` in `r`, the run that selected them.
+  #[must_use]
+  pub fn of(r: &FileResult, units: Vec<TestUnit>) -> Self {
+    let file_error = || r.error.as_ref().map(|e| e.message.clone());
+    let failures = |tests: &[&TestCase]| -> Vec<String> {
+      tests
+        .iter()
+        .flat_map(|t| t.results.iter().filter(|x| !x.passed()).map(ToString::to_string))
+        .collect()
+    };
+    let reports = units
+      .into_iter()
+      .map(|unit| {
+        let tests: Vec<&TestCase> = r
+          .suites
+          .iter()
+          .flat_map(|s| &s.tests)
+          .filter(|t| unit.contains(&t.info.span))
+          .collect();
+        let suite_error = r
+          .suites
+          .iter()
+          .find(|s| s.info.span == unit.span && s.status == Status::Error);
+        let stopped = tests
+          .iter()
+          .any(|t| matches!(t.status, Status::Error | Status::Skipped));
+        let outcome = if suite_error.is_some() || stopped {
+          UnitOutcome::Error(file_error().unwrap_or_else(|| "not run".to_owned()))
+        } else {
+          let failed = failures(&tests);
+          if failed.is_empty() {
+            UnitOutcome::Passed
+          } else {
+            UnitOutcome::Failed(failed)
+          }
+        };
+        UnitReport { unit, outcome }
+      })
+      .collect();
+    Self {
+      file: FileReport::of(r),
+      units: reports,
     }
   }
-  let failures: Vec<String> = results
-    .iter()
-    .filter(|r| unit.contains(&r.location) && !r.passed())
-    .map(ToString::to_string)
-    .collect();
-  if failures.is_empty() {
-    UnitOutcome::Passed
-  } else {
-    UnitOutcome::Failed(failures)
-  }
-}
-
-/// The gas each unit used: that of the top-level forms within it.
-#[must_use]
-pub fn unit_gas(units: &[TestUnit], gas: &[FormGas]) -> Vec<u64> {
-  units
-    .iter()
-    .map(|u| gas.iter().filter(|g| u.contains(&g.span)).map(|g| g.milligas).sum())
-    .collect()
 }
 
 /// Runs the units of the script at `path` that `selectors` name: every
@@ -357,61 +376,22 @@ pub fn run_file_selected(
     .read(&name)
     .map_err(|e| SelectError::Io(format!("{name}: {e}")))?;
   let units = select(&list_tests(&name, &text), selectors)?;
-  let until = units.iter().map(|u| u.bytes.end).max().unwrap_or(0);
-  let start = Instant::now();
-  let run = catch_unwind(AssertUnwindSafe(|| {
-    let mut repl = Repl::new(config, Discard);
-    let result = repl.run_file_until(&name, until);
-    let coverage = match &result {
-      Ok(()) | Err(ReplError::Pact { .. }) => repl.coverage(),
-      Err(ReplError::Io { .. } | ReplError::Abort(_)) => None,
-    };
-    let error = match result {
-      Ok(()) => None,
-      Err(e) => {
-        let span = match &e {
-          ReplError::Pact { error, .. } => Some(error.repl_span().clone()),
-          ReplError::Io { .. } | ReplError::Abort(_) => None,
-        };
-        Some((e.to_string(), span))
-      },
-    };
-    (repl.results(), error, coverage, repl.gas())
-  }));
-  let (results, error, coverage, gas, panicked) = match run {
-    Ok((results, error, coverage, gas)) => (results, error, coverage, gas, None),
-    Err(panic) => (Vec::new(), None, None, Vec::new(), Some(panic_text(panic.as_ref()))),
-  };
-  let reports: Vec<UnitReport> = units
-    .into_iter()
-    .map(|unit| UnitReport {
-      outcome: match &panicked {
-        Some(p) => UnitOutcome::Error(p.clone()),
-        None => outcome(&unit, &results, error.as_ref()),
-      },
-      unit,
-    })
-    .collect();
-  let selected: Vec<TestResult> = results
-    .into_iter()
-    .filter(|r| reports.iter().any(|u| u.unit.contains(&r.location)))
-    .collect();
-  let status = match (&panicked, &error) {
-    (Some(p), _) => FileStatus::Panicked(p.clone()),
-    (None, Some((e, _))) => FileStatus::Error(e.clone()),
-    (None, None) if selected.iter().all(TestResult::passed) => FileStatus::Passed,
-    (None, None) => FileStatus::Failed,
-  };
-  Ok(SelectedReport {
-    file: FileReport {
-      path: path.to_owned(),
-      status,
-      results: selected,
-      error_span: error.and_then(|(_, s)| s),
-      coverage,
-      gas,
-      elapsed: start.elapsed(),
-    },
-    units: reports,
-  })
+  let result = run_script(
+    path,
+    config,
+    &Selection::Units(units.clone()),
+    Observer::quiet(system_clock()),
+  );
+  Ok(SelectedReport::of(&result, units))
+}
+
+/// The units of `units` whose path holds `pattern`. A transaction that
+/// matches brings every test in it.
+#[must_use]
+pub fn matching(units: &[TestUnit], pattern: &str) -> Vec<TestUnit> {
+  units
+    .iter()
+    .filter(|u| u.path.as_deref().is_some_and(|p| p.contains(pattern)))
+    .cloned()
+    .collect()
 }

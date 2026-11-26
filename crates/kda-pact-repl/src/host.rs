@@ -1,7 +1,7 @@
 //! The REPL session the evaluator calls back into: loading and running
 //! sources, the state REPL natives keep, and the output channels.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::{Rc, Weak};
@@ -25,6 +25,7 @@ use crate::files::{Disk, Files};
 use crate::natives::{self, Call, ReplNative};
 use crate::output::Output;
 use crate::render;
+use crate::report::Detail;
 use crate::shadow;
 use crate::source::{INTERACTIVE, Source};
 use crate::{FormGas, TestOutcome, TestResult};
@@ -133,11 +134,32 @@ pub(crate) struct Session {
   gas: Vec<FormGas>,
 }
 
+/// What a [`Listener`] sees of a session.
+pub(crate) enum SessionEvent<'a> {
+  /// A top-level form of the outermost script is about to run.
+  FormStarted(&'a Span),
+  /// It ran, using this much milligas; `failed` when it raised an
+  /// uncaught error.
+  FormFinished {
+    milligas: u64,
+    failed: bool,
+  },
+  Recorded(&'a TestResult),
+}
+
+/// Returns `false` to stop the run before the form that just started.
+pub(crate) type Listener = Box<dyn FnMut(&SessionEvent<'_>) -> bool>;
+
 pub(crate) struct Host {
   me: Weak<Host>,
   config: ReplConfig,
   session: RefCell<Session>,
   coverage: Option<Rc<Collector>>,
+  listener: RefCell<Option<Listener>>,
+  /// Top-level definitions of scripts named like a native the reference
+  /// lacks: theirs wins, as it does on the reference.
+  user_names: RefCell<BTreeSet<String>>,
+  stopped: Cell<bool>,
 }
 
 impl Host {
@@ -164,7 +186,29 @@ impl Host {
         generation: 0,
         gas: Vec::new(),
       }),
+      listener: RefCell::new(None),
+      user_names: RefCell::new(BTreeSet::new()),
+      stopped: Cell::new(false),
     })
+  }
+
+  pub(crate) fn set_listener(&self, listener: Option<Listener>) {
+    *self.listener.borrow_mut() = listener;
+    self.stopped.set(false);
+  }
+
+  fn notify(&self, event: &SessionEvent<'_>) -> bool {
+    self.listener.borrow_mut().as_mut().is_none_or(|l| l(event))
+  }
+
+  pub(crate) fn loaded_names(&self) -> Vec<String> {
+    self
+      .session
+      .borrow()
+      .loaded
+      .keys()
+      .map(|k| k.as_str().to_owned())
+      .collect()
   }
 
   pub(crate) fn session(&self) -> std::cell::RefMut<'_, Session> {
@@ -266,12 +310,23 @@ impl Host {
     self.session.borrow_mut().output.trace(at, text);
   }
 
-  pub(crate) fn record(&self, name: &str, location: Span, outcome: TestOutcome) {
-    self.session.borrow_mut().results.push(TestResult {
+  pub(crate) fn record(
+    &self,
+    native: ReplNative,
+    name: &str,
+    location: Span,
+    outcome: TestOutcome,
+    detail: Option<Detail>,
+  ) {
+    let result = TestResult {
       name: name.into(),
       location,
       outcome,
-    });
+      native: native.overload_of().unwrap_or_else(|| native.name()),
+      detail,
+    };
+    self.session.borrow_mut().results.push(result.clone());
+    self.notify(&SessionEvent::Recorded(&result));
   }
 
   /// The loaded file `name` names.
@@ -372,18 +427,28 @@ impl Host {
     }
     for item in items {
       let range = item_node(item).byte_range();
-      if until.is_some_and(|u| range.start >= u) {
+      if until.is_some_and(|u| range.start >= u) || self.stopped.get() {
         break;
       }
       let span = src.source_text().span(range.start, range.end);
+      let outermost = self.session.borrow().depth == 1;
+      if outermost && !self.notify(&SessionEvent::FormStarted(&span)) {
+        self.stopped.set(true);
+        break;
+      }
       let before = m.gas_used();
       let result = self.run_form(m, item, src, &span);
-      let mut s = self.session.borrow_mut();
-      if s.depth == 1 {
+      if outermost {
         let milligas = m.gas_used().saturating_sub(before);
-        s.gas.push(FormGas { span, milligas });
+        self.session.borrow_mut().gas.push(FormGas {
+          span: span.clone(),
+          milligas,
+        });
+        self.notify(&SessionEvent::FormFinished {
+          milligas,
+          failed: result.is_err(),
+        });
       }
-      drop(s);
       if let Err(e) = result {
         self.leave_with_error(src);
         return Err(e);
@@ -452,6 +517,17 @@ impl Host {
   }
 
   fn run_item(&self, m: &mut Machine, item: Item<'_>, src: &Source) -> Result<CompileValue> {
+    let defined = match item {
+      Item::Defun(d) => d.name(),
+      Item::Defconst(d) => d.name(),
+      _ => None,
+    };
+    if let Some(name) = defined.filter(|_| !src.is_pact()) {
+      let name = name.text();
+      if ReplNative::by_name(name).is_some_and(ReplNative::extension) {
+        self.user_names.borrow_mut().insert(name.to_owned());
+      }
+    }
     self.session.borrow_mut().in_module = matches!(item, Item::Module(_));
     let result = m.run_item(item, src.source_text());
     let mut s = self.session.borrow_mut();
@@ -519,6 +595,7 @@ impl HostNatives for Host {
     }
     ReplNative::by_name(name)
       .filter(|n| s.chains.is_some() || !n.multi_chain_only())
+      .filter(|n| !n.extension() || !self.user_names.borrow().contains(name))
       .map(ReplNative::id)
   }
 
