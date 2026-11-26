@@ -63,36 +63,56 @@ pub(crate) type Serve = (std::net::TcpListener, Router, oneshot::Sender<std::io:
 ///
 /// The database or its history table failing to open.
 pub(crate) fn spawn(store: Store, history: Arc<History>) -> Result<mpsc::Sender<Serve>, String> {
+  spawn_server(
+    move || {
+      let (machine, writer) = open(&store, history)?;
+      EXECUTOR.set(Some(Executor { machine, writer }));
+      Ok(())
+    },
+    Box::new(|| {}),
+  )
+}
+
+/// What a server starts on its runtime before it serves, such as a timer.
+pub(crate) type Startup = Box<dyn FnOnce() + Send>;
+
+/// Starts a server thread, runs `init` on it (which puts whatever the
+/// requests use in its thread-local state) and returns, once that has
+/// succeeded, where to hand it the socket to serve.
+///
+/// # Errors
+///
+/// `init`'s error, or the thread failing to start.
+pub(crate) fn spawn_server(
+  init: impl FnOnce() -> Result<(), String> + Send + 'static,
+  startup: Startup,
+) -> Result<mpsc::Sender<Serve>, String> {
   let (serve, socket) = mpsc::channel::<Serve>();
   let (ready, opened) = mpsc::channel::<Result<(), String>>();
   std::thread::Builder::new()
     .name("pact-server".to_owned())
     .spawn(move || {
-      match open(&store, history) {
-        Ok((machine, writer)) => {
-          EXECUTOR.set(Some(Executor { machine, writer }));
-          let _ = ready.send(Ok(()));
-        },
-        Err(e) => {
-          let _ = ready.send(Err(e));
-          return;
-        },
+      if let Err(e) = init() {
+        let _ = ready.send(Err(e));
+        return;
       }
+      let _ = ready.send(Ok(()));
       let Ok((listener, router, done)) = socket.recv() else {
         return;
       };
-      let _ = done.send(serve_here(listener, router));
+      let _ = done.send(serve_here(listener, router, startup));
     })
     .map_err(|e| e.to_string())?;
   opened.recv().map_err(|e| e.to_string())??;
   Ok(serve)
 }
 
-fn serve_here(listener: std::net::TcpListener, router: Router) -> std::io::Result<()> {
+fn serve_here(listener: std::net::TcpListener, router: Router, startup: Startup) -> std::io::Result<()> {
   tokio::runtime::Builder::new_current_thread()
     .enable_all()
     .build()?
     .block_on(async {
+      startup();
       axum::serve(
         tokio::net::TcpListener::from_std(listener)?,
         router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -127,7 +147,11 @@ pub(crate) fn send(cmds: &[Command]) -> Result<Vec<PactHash>, Refusal> {
   with_executor(|e| {
     let mut keys = Vec::with_capacity(cmds.len());
     for cmd in cmds {
-      record(&e.writer, &execute(&mut e.machine, cmd, ExecutionMode::Transactional))?;
+      record(
+        &e.writer,
+        cmd.hash,
+        &execute(&mut e.machine, cmd, ExecutionMode::Transactional),
+      )?;
       keys.push(cmd.hash);
     }
     Ok(keys)
@@ -136,14 +160,15 @@ pub(crate) fn send(cmds: &[Command]) -> Result<Vec<PactHash>, Refusal> {
 
 /// Runs a command in local mode; its result is recorded all the same.
 pub(crate) fn local(cmd: &Command) -> Result<ResultJson, Refusal> {
-  with_executor(|e| record(&e.writer, &execute(&mut e.machine, cmd, ExecutionMode::Local)))
+  with_executor(|e| record(&e.writer, cmd.hash, &execute(&mut e.machine, cmd, ExecutionMode::Local)))
 }
 
-fn record(writer: &HistoryWriter, result: &CommandResult) -> Result<ResultJson, Refusal> {
+/// Records a result under the hash its command claims.
+fn record(writer: &HistoryWriter, key: PactHash, result: &CommandResult) -> Result<ResultJson, Refusal> {
   let json: ResultJson = result.to_json().into();
-  match writer.insert(result.req_key, json.clone()) {
+  match writer.insert(key, json.clone()) {
     Ok(true) => Ok(json),
-    Ok(false) => Err(Refusal::Submitted(result.req_key)),
+    Ok(false) => Err(Refusal::Submitted(key)),
     Err(_) => Err(Refusal::Internal),
   }
 }

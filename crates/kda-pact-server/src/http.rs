@@ -46,13 +46,25 @@ enum Api {
 const API: [Offer; 2] = [JSON_UTF8, JSON];
 
 /// The text of a body read as UTF-8 that is not.
-const INVALID_UTF8: &str = "Cannot decode input: Data.Text.Internal.Encoding.decodeUtf8: Invalid UTF-8 stream";
+pub(crate) const INVALID_UTF8: &str =
+  "Cannot decode input: Data.Text.Internal.Encoding.decodeUtf8: Invalid UTF-8 stream";
 
 pub(crate) async fn handle(
   State(app): State<App>,
   ConnectInfo(peer): ConnectInfo<SocketAddr>,
   req: Request,
 ) -> Response {
+  let log = Arc::clone(&app.log);
+  logged(&log, peer, req, |req| async move { route(&app, req).await }).await
+}
+
+/// Serves `req` with `route` under the reference's CORS policy and writes
+/// its access log line.
+pub(crate) async fn logged<F, Fut>(log: &AccessLog, peer: SocketAddr, req: Request, route: F) -> Response
+where
+  F: FnOnce(Request) -> Fut,
+  Fut: Future<Output = Response>,
+{
   let method = req.method().clone();
   let target = req
     .uri()
@@ -62,9 +74,9 @@ pub(crate) async fn handle(
   let referer = header_bytes(&req, REFERER);
   let user_agent = header_bytes(&req, USER_AGENT);
   let response = match cors::decide(req.method(), req.headers()) {
-    Cors::Pass => route(&app, req).await,
+    Cors::Pass => route(req).await,
     Cors::Annotate => {
-      let mut r = route(&app, req).await;
+      let mut r = route(req).await;
       r.headers_mut()
         .append(cors::ALLOW_ORIGIN.0, HeaderValue::from_static(cors::ALLOW_ORIGIN.1));
       r
@@ -78,7 +90,7 @@ pub(crate) async fn handle(
     },
     Cors::Refused(text) => typed(StatusCode::BAD_REQUEST, cors::REFUSAL_CONTENT_TYPE, text),
   };
-  app.log.write(&Entry {
+  log.write(&Entry {
     peer: Some(peer.ip()),
     method: method.as_str(),
     target: &target,
@@ -125,7 +137,7 @@ fn endpoint(path: &str) -> Option<Endpoint> {
 }
 
 /// `%XX` becomes its byte; any other `%` stays.
-fn percent_decode(s: &str) -> Vec<u8> {
+pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
   let b = s.as_bytes();
   let hex = |c: u8| char::from(c).to_digit(16).and_then(|d| u8::try_from(d).ok());
   let mut out = Vec::with_capacity(b.len());
@@ -246,6 +258,12 @@ fn poll(app: &App, text: &str) -> Answer {
     let json = app.history.get(&key).ok_or(Failure::Status(StatusCode::NOT_FOUND))?;
     found.insert(key, json);
   }
+  Ok(poll_response(found))
+}
+
+/// `/poll`'s object of results by request key, in the reference's legacy
+/// hash-map order.
+pub(crate) fn poll_response<J: AsRef<str>>(found: BTreeMap<PactHash, J>) -> String {
   let mut out = String::from("{");
   for (i, (key, json)) in legacy_key_order(found.into_iter().map(|(k, v)| (k.to_text(), v)))
     .into_iter()
@@ -256,23 +274,23 @@ fn poll(app: &App, text: &str) -> Answer {
     }
     string(&mut out, &key);
     out.push(':');
-    out.push_str(&json);
+    out.push_str(json.as_ref());
   }
   out.push('}');
-  Ok(out)
+  out
 }
 
-fn status(s: StatusCode) -> Response {
+pub(crate) fn status(s: StatusCode) -> Response {
   plain(s, Body::empty())
 }
 
-fn plain(s: StatusCode, body: impl Into<Body>) -> Response {
+pub(crate) fn plain(s: StatusCode, body: impl Into<Body>) -> Response {
   let mut r = Response::new(body.into());
   *r.status_mut() = s;
   r
 }
 
-fn typed(s: StatusCode, content_type: &'static str, body: impl Into<Body>) -> Response {
+pub(crate) fn typed(s: StatusCode, content_type: &'static str, body: impl Into<Body>) -> Response {
   let mut r = plain(s, body);
   r.headers_mut()
     .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));

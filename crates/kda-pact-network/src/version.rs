@@ -11,7 +11,7 @@ pub struct ChainwebVersion {
 }
 
 impl ChainwebVersion {
-  /// Kadena's devnet.
+  /// Chainweb's `development` network.
   #[must_use]
   pub fn development() -> Self {
     Self {

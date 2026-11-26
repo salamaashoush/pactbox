@@ -115,3 +115,85 @@ The natives other than `env-chains` exist only in multi-chain sessions,
 and none of them takes part in the REPL's native-shadowing check, so a
 single-chain script that binds one of their names behaves as it does in
 the reference; `env-chains` is the one name every session resolves.
+
+## Serving a network
+
+`pact server --chains` serves a network of chains as a Chainweb node, so
+tooling written for a node (wallets, SDK clients, deployment scripts)
+runs against it unchanged:
+
+```
+pact server --chains 3 --genesis
+pact server --chains twenty --genesis --mining interval:5000 --port 8080
+pact server --chains 10 --genesis --mining manual --miner-account miner-1 --miner-key <public key>
+```
+
+`--chains`, `--network-id` and `--genesis` are the REPL's. `--port`
+(1848 by default, Chainweb's service port) listens on `127.0.0.1`. With
+no `--chains`, `pact server CONFIG` is the reference's single-database
+`pact -s` server, unchanged.
+
+The routes are Chainweb's, under `/chainweb/0.0/<network-id>`:
+
+- `POST chain/<id>/pact/api/v1/send`, `poll`, `listen` and `local`.
+  `/poll` answers only for the keys it knows and takes
+  `confirmationDepth`; `/listen` waits for the command's block, for up
+  to three minutes (then 504). `/local` takes `preflight`,
+  `signatureVerification` and `rewindDepth`.
+- `POST chain/<id>/pact/spv`, body `{"requestKey": ..., "targetChainId":
+  "<id>"}`, answers the proof's base64url text as a JSON string.
+- `GET cut` (with `maxheight`), `GET chain/<id>/header` (paged by
+  `limit`, `next`, `minheight` and `maxheight`), `GET
+  chain/<id>/header/<hash>` and `POST chain/<id>/header/branch`, each
+  header base64-encoded or, with `Accept:
+  application/json;blockheader-encoding=object`, as an object
+  (`/header/<hash>` also as `application/octet-stream`).
+- `GET /info` and `GET /health-check` at the root, and the on-demand
+  mining client's `POST /make-blocks` (`{"<chain>": n, ...}`).
+
+Bodies, status codes and error texts are Chainweb's, and so is what
+happens to a command. `/send` refuses a whole batch if any command fails
+the mempool's checks, with Chainweb's text for each (`Transaction
+"<key>" at index 0 failed with: Transaction time-to-live is expired`):
+gas limit (150,000 a block) and price (at least 10^-8, at most twelve
+places), creation time and TTL against the clock and against the block's
+parent, chain and network id, hash and signatures, a request key already
+seen, and a gas purchase that fails. An accepted command buys its gas
+limit's worth from the sender through `coin.buy-gas` (inside a gas
+station's `GAS_PAYER` capability when a signer is scoped to one), is charged the
+initial gas for its size and signatures, has its verifier plugins
+(`allow`, `signed_list`, `hyperlane_v3_message`) checked, runs, and redeems the rest to the miner with `coin.redeem-gas`,
+so the sender's balance falls by the gas it used times its price and
+the result carries the fee's `TRANSFER` event. Every block opens with
+the miner's coinbase, Chainweb's reward table divided among the
+network's chains. A command that can no longer pay when its block is
+built is dropped and badlisted, as `/poll` then reports. Without
+`--genesis` there is no `coin`: commands run with Chainweb's flags but
+the simple namespace policy and no fees.
+
+Blocks are created at the system clock's time (the network seals a
+first round at start, so its heads are current) and mined:
+
+- `on-demand` (the default): a round for each `/send` batch, after an
+  empty round if the heads are older than the block delay (30 seconds),
+  so a command created now is never in its block parent's future; and
+  whatever rounds a `/spv` proof's target chain still needs.
+- `interval:MS`: a round every `MS` milliseconds.
+- `manual`: only `POST /make-blocks`. Chains advance together, so the
+  largest count asked for is the number of rounds.
+
+Differences from a node: chains seal blocks together, so a cut's chains
+are always at one height; the cut's `id` hashes the heads in chain order
+(a node's follows its hash map); headers carry no proof of work (the
+development target, nonce 0); and `/info` reports this build's version.
+
+Not served yet:
+
+- `rewindDepth` other than 0 is refused with a 400: the in-memory
+  database keeps only each entry's latest value, so the chains cannot read
+  as of an earlier block. SQLite keeps every version under its
+  transaction id, so reads below a block's first id would serve it once
+  the network records that id per block and serves its chains from
+  SQLite; the in-memory backend would need a version history per entry.
+- `/spv2`, event proofs and `/spv/eth`.
+- The payload, block and mempool routes, and header update streams.

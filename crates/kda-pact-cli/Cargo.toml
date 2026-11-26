@@ -23,7 +23,7 @@ kda-pact-crypto.workspace = true
 kda-pact-fmt.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-lsp.workspace = true
-kda-pact-network.workspace = true
+kda-pact-network = { workspace = true, features = ["sqlite"] }
 kda-pact-repl.workspace = true
 kda-pact-server.workspace = true
 kda-pact-syntax.workspace = true

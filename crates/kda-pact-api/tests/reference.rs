@@ -538,7 +538,7 @@ mod tests {
 
   fn success(req_key: &str, data: PactValue, logs: &str, tx_id: Option<u64>) -> CommandResult {
     CommandResult {
-      req_key: key(req_key),
+      req_key: key(req_key).into(),
       tx_id,
       result: PactResult::Success(data),
       gas: 0,
@@ -666,7 +666,7 @@ mod tests {
   #[test]
   fn failures_encode_as_the_reference_does() {
     let failure = |req_key: &str, error_type: &str, message: &str, origin: Option<FullyQualifiedName>| CommandResult {
-      req_key: key(req_key),
+      req_key: key(req_key).into(),
       tx_id: None,
       result: PactResult::Failure(OnChainError {
         error_type: error_type.to_owned(),

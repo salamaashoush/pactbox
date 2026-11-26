@@ -16,8 +16,9 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kda_pact_network::ChainGraph;
+use kda_pact_network::{ChainGraph, Miner};
 use kda_pact_repl::{ChainsConfig, Console, Repl, ReplConfig};
+use kda_pact_server::{MiningMode, NodeConfig};
 use kda_pact_vm::{GasModel, PACT_VERSION};
 
 use crate::style::Style;
@@ -105,11 +106,62 @@ enum Command {
   /// Run the language server on standard input and output.
   Lsp,
   /// Serve the Pact HTTP API (`/send`, `/local`, `/poll`, `/listen`) with
-  /// the settings in a YAML config file.
-  Server {
-    /// The config file: `port`, `persistDir`, `logDir`, `gasLimit`.
-    config: PathBuf,
-  },
+  /// the settings in a YAML config file, or with `--chains` a Chainweb
+  /// node's API over a local network of chains.
+  Server(ServerArgs),
+}
+
+#[derive(Args)]
+struct ServerArgs {
+  /// The config file: `port`, `persistDir`, `logDir`, `gasLimit`.
+  #[arg(required_unless_present = "chains", conflicts_with = "chains")]
+  config: Option<PathBuf>,
+
+  /// Serve a Chainweb node's API over this many chains (1, 2, 3, 10 or
+  /// 20) or this graph (singleton, pair, triangle, petersen, twenty).
+  #[arg(long, value_name = "N|GRAPH", value_parser = parse_graph)]
+  chains: Option<ChainGraph>,
+
+  /// The network's name, which its paths and commands carry.
+  #[arg(long, value_name = "ID", requires = "chains", default_value = "development")]
+  network_id: String,
+
+  /// Start every chain with the development genesis: the coin contract,
+  /// the ns module and its namespaces, and the funded accounts sender00 to
+  /// sender09. Without it no gas is paid.
+  #[arg(long, requires = "chains")]
+  genesis: bool,
+
+  /// When blocks are mined: on-demand (for each /send, and for the proofs
+  /// /spv is asked for), interval:MS, or manual (POST /make-blocks).
+  #[arg(long, value_name = "MODE", requires = "chains", default_value = "on-demand", value_parser = parse_mining)]
+  mining: MiningMode,
+
+  /// The port to listen on, at 127.0.0.1.
+  #[arg(long, requires = "chains", default_value_t = 1848)]
+  port: u16,
+
+  /// The account blocks pay their coinbase and gas fees to; without it,
+  /// the account Chainweb pays when no miner is set.
+  #[arg(long, value_name = "ACCOUNT", requires_all = ["chains", "miner_key"])]
+  miner_account: Option<String>,
+
+  /// A public key guarding the miner account (repeat for more).
+  #[arg(long, value_name = "KEY", requires = "miner_account")]
+  miner_key: Vec<String>,
+}
+
+fn parse_mining(spec: &str) -> Result<MiningMode, String> {
+  match spec {
+    "on-demand" => Ok(MiningMode::OnDemand),
+    "manual" => Ok(MiningMode::Manual),
+    _ => spec
+      .strip_prefix("interval:")
+      .and_then(|ms| ms.parse::<u64>().ok())
+      .filter(|ms| *ms > 0)
+      .map(|ms| MiningMode::Interval(std::time::Duration::from_millis(ms)))
+      .ok_or_else(|| "expected on-demand, manual or interval:MS".to_owned()),
+  }
 }
 
 #[derive(Args, Clone, Default)]
@@ -165,6 +217,7 @@ impl SessionArgs {
         }
         chains
       }),
+      ..ReplConfig::default()
     }
   }
 }
@@ -227,6 +280,16 @@ fn server(config: &Path) -> ExitCode {
   }
 }
 
+fn node(config: &NodeConfig) -> ExitCode {
+  match kda_pact_server::serve_node_blocking(config) {
+    Ok(()) => ExitCode::SUCCESS,
+    Err(e) => {
+      eprintln!("pact server: {e}");
+      ExitCode::FAILURE
+    },
+  }
+}
+
 fn main() -> ExitCode {
   let cli = Cli::parse();
   let style = Style::detect();
@@ -248,7 +311,20 @@ fn main() -> ExitCode {
     },
     Some(Command::Doc { native }) => builtins::doc(&native),
     Some(Command::Keygen(args)) => keygen::run(&args),
-    Some(Command::Server { config }) => server(&config),
+    Some(Command::Server(args)) => match (&args.config, args.chains.clone()) {
+      (Some(config), _) => server(config),
+      (None, Some(graph)) => node(&NodeConfig {
+        port: args.port,
+        graph,
+        network_id: args.network_id,
+        genesis: args.genesis,
+        mining: args.mining,
+        miner: args
+          .miner_account
+          .map_or_else(Miner::none, |account| Miner::new(account, args.miner_key)),
+      }),
+      (None, None) => ExitCode::FAILURE,
+    },
     Some(Command::Lsp) => match kda_pact_lsp::run_stdio() {
       Ok(()) => ExitCode::SUCCESS,
       Err(e) => {

@@ -144,6 +144,22 @@ pub trait PactDb {
   fn rollback_tx(&mut self) -> Result<(), DbError>;
   /// The id the next commit will receive.
   fn tx_id(&self) -> TxId;
+  /// Opens a scope outside any transaction: transactions committed inside
+  /// it are kept only until [`PactDb::discard_scope`], which undoes all of
+  /// them and restores the transaction id. Chainweb runs a preflight's gas
+  /// purchase, payload and redemption so, each its own transaction, in a
+  /// block it then throws away.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope already open, or the backend failing.
+  fn begin_scope(&mut self) -> Result<(), DbError>;
+  /// Undoes everything since [`PactDb::begin_scope`].
+  ///
+  /// # Errors
+  ///
+  /// No scope open, a transaction still open, or the backend failing.
+  fn discard_scope(&mut self) -> Result<(), DbError>;
 
   /// # Errors
   ///

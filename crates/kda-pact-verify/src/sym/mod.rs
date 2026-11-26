@@ -25,9 +25,6 @@ use crate::prop::{Prop, Ty};
 use crate::smt::{TermId, Terms};
 use value::{CapVal, Closure, Code, GuardVal, Locals, Part, TableRef, Val, dec_scaled};
 
-const RED_ZONE: usize = 64 * 1024;
-const STACK_SEGMENT: usize = 1024 * 1024;
-
 /// The modules evaluation can see.
 pub(crate) struct World {
   pub(crate) modules: BTreeMap<ModuleName, ModuleData>,
@@ -376,7 +373,7 @@ impl<'w> Sym<'w> {
   }
 
   pub(crate) fn eval(&mut self, code: &Code, e: ExprId, env: &Locals) -> R<Val> {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.eval_inner(code, e, env))
+    kda_pact_syntax::stack::grow(|| self.eval_inner(code, e, env))
   }
 
   fn eval_inner(&mut self, code: &Code, e: ExprId, env: &Locals) -> R<Val> {

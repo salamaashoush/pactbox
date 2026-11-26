@@ -1,6 +1,8 @@
 //! The reference's HTTP server, `pact -s config.yaml`: `POST /api/v1/send`,
 //! `/local`, `/poll` and `/listen`, and `GET /version`, over one Pact
-//! database, SQLite in the configured directory or in memory.
+//! database, SQLite in the configured directory or in memory. Over a
+//! network of chains instead ([`NodeConfig`]), it serves a Chainweb
+//! node's API (see the `node` module).
 //!
 //! Requests are served on one thread, which owns the evaluator and runs
 //! each command inline, one at a time, in the order requests submit them.
@@ -21,6 +23,7 @@ mod history;
 mod http;
 mod log;
 mod media;
+mod node;
 
 use std::fmt;
 use std::io;
@@ -32,6 +35,7 @@ use tokio::net::TcpListener;
 
 pub use config::{ConfigError, ServerConfig};
 pub use exec::execute;
+pub use node::{MiningMode, NodeConfig};
 
 use crate::exec::Store;
 use crate::history::History;
@@ -45,6 +49,8 @@ pub enum ServerError {
   Io(io::Error),
   /// The database could not be opened.
   Database(String),
+  /// The network of chains could not be started.
+  Network(String),
   Bind(io::Error),
 }
 
@@ -54,6 +60,7 @@ impl fmt::Display for ServerError {
       Self::Port(p) => write!(f, "invalid port: {p}"),
       Self::Io(e) => write!(f, "{e}"),
       Self::Database(e) => write!(f, "cannot open the database: {e}"),
+      Self::Network(e) => write!(f, "cannot start the network: {e}"),
       Self::Bind(e) => write!(f, "cannot listen: {e}"),
     }
   }
@@ -105,6 +112,48 @@ impl Server {
     })
   }
 
+  /// Starts the network `config` describes and binds `127.0.0.1` at its
+  /// port (0 picks a free one), logging requests to stdout.
+  ///
+  /// # Errors
+  ///
+  /// The network failing to start (a genesis transaction or the first
+  /// coinbase failing), or the port.
+  pub async fn bind_node(config: &NodeConfig) -> Result<Self, ServerError> {
+    let network = config.network();
+    let blocks = Arc::new(tokio::sync::Notify::new());
+    let startup: exec::Startup = match config.mining {
+      MiningMode::Interval(period) => {
+        let blocks = Arc::clone(&blocks);
+        Box::new(move || node::mine_every(period, blocks))
+      },
+      MiningMode::OnDemand | MiningMode::Manual => Box::new(|| {}),
+    };
+    let thread = exec::spawn_server(
+      move || {
+        let network = kda_pact_network::Network::new(network).map_err(|e| e.to_string())?;
+        node::install(network);
+        Ok(())
+      },
+      startup,
+    )
+    .map_err(ServerError::Network)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))
+      .await
+      .map_err(ServerError::Bind)?;
+    let state = node::Node {
+      log: Arc::new(AccessLog::Stdout),
+      blocks,
+      version: config.network_id.clone(),
+      mining: config.mining,
+    };
+    Ok(Self {
+      listener,
+      router: Router::new().fallback(node::handle).with_state(state),
+      thread,
+    })
+  }
+
   /// # Errors
   ///
   /// The socket's address being unavailable.
@@ -133,6 +182,19 @@ impl Server {
 /// See [`Server::bind`] and [`Server::run`].
 pub async fn serve(config: ServerConfig) -> Result<(), ServerError> {
   Server::bind(&config).await?.run().await
+}
+
+/// Binds and serves a network of chains as a Chainweb node.
+///
+/// # Errors
+///
+/// See [`Server::bind_node`] and [`Server::run`].
+pub fn serve_node_blocking(config: &NodeConfig) -> Result<(), ServerError> {
+  tokio::runtime::Builder::new_multi_thread()
+    .enable_all()
+    .build()
+    .map_err(ServerError::Io)?
+    .block_on(async { Server::bind_node(config).await?.run().await })
 }
 
 /// [`serve`] on a runtime of its own, for a caller without one.

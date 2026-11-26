@@ -71,6 +71,9 @@ pub struct SqliteDb {
   locations: Locations,
   tx_id: TxId,
   mode: Option<ExecutionMode>,
+  /// The id an open scope began at: transactions in it are savepoints
+  /// within the scope's own.
+  scope: Option<TxId>,
   logs: Vec<TxLog>,
   modules: ModuleCache,
 }
@@ -151,6 +154,7 @@ impl SqliteDb {
       locations,
       tx_id: TxId(0),
       mode: None,
+      scope: None,
       logs: Vec::new(),
       modules: ModuleCache::default(),
     })
@@ -252,11 +256,27 @@ fn module_source_key(name: &ModuleName, hash: &ModuleHash) -> String {
   format!("{name}{{{}}}", encode_base64url(&hash.0.0))
 }
 
+impl SqliteDb {
+  /// Ends the open transaction keeping nothing.
+  fn end_rolled_back(&self) -> Result<(), DbError> {
+    if self.scope.is_some() {
+      self.exec("ROLLBACK TO tx")?;
+      self.exec("RELEASE tx")
+    } else {
+      self.exec("ROLLBACK TRANSACTION")
+    }
+  }
+}
+
 impl PactDb for SqliteDb {
   /// A nested begin fails in SQLite. Only a transactional begin returns
   /// the id.
   fn begin_tx(&mut self, mode: ExecutionMode) -> Result<Option<TxId>, DbError> {
-    self.exec("BEGIN TRANSACTION")?;
+    self.exec(if self.scope.is_some() {
+      "SAVEPOINT tx"
+    } else {
+      "BEGIN TRANSACTION"
+    })?;
     self.logs.clear();
     self.modules.written.clear();
     self.mode = Some(mode);
@@ -272,9 +292,13 @@ impl PactDb for SqliteDb {
     match self.mode {
       Some(ExecutionMode::Transactional) => {
         self.tx_id = TxId(self.tx_id.0 + 1);
-        self.exec("COMMIT TRANSACTION")?;
+        self.exec(if self.scope.is_some() {
+          "RELEASE tx"
+        } else {
+          "COMMIT TRANSACTION"
+        })?;
       },
-      Some(ExecutionMode::Local) => self.exec("ROLLBACK TRANSACTION")?,
+      Some(ExecutionMode::Local) => self.end_rolled_back()?,
       None => {},
     }
     self.mode = None;
@@ -285,13 +309,41 @@ impl PactDb for SqliteDb {
   fn rollback_tx(&mut self) -> Result<(), DbError> {
     self.mode = None;
     self.modules.written.clear();
-    self.exec("ROLLBACK TRANSACTION")?;
+    self.end_rolled_back()?;
     self.logs.clear();
     Ok(())
   }
 
   fn tx_id(&self) -> TxId {
     self.tx_id
+  }
+
+  fn begin_scope(&mut self) -> Result<(), DbError> {
+    if self.mode.is_some() || self.scope.is_some() {
+      return Err(DbError::Backend(
+        "a scope opens outside any transaction or scope".into(),
+      ));
+    }
+    self.exec("SAVEPOINT scope")?;
+    self.scope = Some(self.tx_id);
+    Ok(())
+  }
+
+  /// Modules committed inside the scope may have been cached, so the
+  /// cache is emptied with it.
+  fn discard_scope(&mut self) -> Result<(), DbError> {
+    if self.mode.is_some() {
+      return Err(DbError::Backend("a scope closes outside any transaction".into()));
+    }
+    let Some(tx_id) = self.scope.take() else {
+      return Err(DbError::NotInTx("discard"));
+    };
+    self.exec("ROLLBACK TO scope")?;
+    self.exec("RELEASE scope")?;
+    self.tx_id = tx_id;
+    self.modules.committed.clear();
+    self.logs.clear();
+    Ok(())
   }
 
   /// Creating a table that exists succeeds and logs again: there is no

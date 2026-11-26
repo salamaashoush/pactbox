@@ -125,7 +125,8 @@ impl fmt::Display for ProofError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::UnknownChain(c) => write!(f, "Unknown chain id: {c}"),
-      Self::TransactionNotFound(h) => write!(f, "Transaction hash not found: {h}"),
+      // `show` of a hash, quotes included.
+      Self::TransactionNotFound(h) => write!(f, "Transaction hash not found: \"{h}\""),
       Self::TargetNotReachable => {
         f.write_str("SPV target not reachable: target chain not reachable. Chainweb instance is too young")
       },

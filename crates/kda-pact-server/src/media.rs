@@ -17,29 +17,45 @@ struct MediaType<'a> {
 pub(crate) struct Offer {
   main: &'static [u8],
   sub: &'static [u8],
-  charset: Option<&'static [u8]>,
+  /// The one parameter the type names, if any.
+  param: Option<(&'static [u8], &'static [u8])>,
   pub(crate) header: &'static str,
 }
 
 pub(crate) const JSON_UTF8: Offer = Offer {
   main: b"application",
   sub: b"json",
-  charset: Some(b"utf-8"),
+  param: Some((b"charset", b"utf-8")),
   header: "application/json;charset=utf-8",
 };
 
 pub(crate) const JSON: Offer = Offer {
   main: b"application",
   sub: b"json",
-  charset: None,
+  param: None,
   header: "application/json",
 };
 
 pub(crate) const TEXT_UTF8: Offer = Offer {
   main: b"text",
   sub: b"plain",
-  charset: Some(b"utf-8"),
+  param: Some((b"charset", b"utf-8")),
   header: "text/plain;charset=utf-8",
+};
+
+/// Chainweb's object encoding of block headers.
+pub(crate) const JSON_HEADER_OBJECT: Offer = Offer {
+  main: b"application",
+  sub: b"json",
+  param: Some((b"blockheader-encoding", b"object")),
+  header: "application/json;blockheader-encoding=object",
+};
+
+pub(crate) const OCTET_STREAM: Offer = Offer {
+  main: b"application",
+  sub: b"octet-stream",
+  param: None,
+  header: "application/octet-stream",
 };
 
 impl Offer {
@@ -47,7 +63,7 @@ impl Offer {
     MediaType {
       main: self.main,
       sub: self.sub,
-      params: self.charset.map(|c| (&b"charset"[..], c)).into_iter().collect(),
+      params: self.param.into_iter().collect(),
     }
   }
 }

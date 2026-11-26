@@ -11,11 +11,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["sqlite"]
+# Chains kept in SQLite files (`Backend::Sqlite`); without it, in memory only.
+sqlite = ["dep:kda-pact-db-sqlite"]
+
 [dependencies]
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
-kda-pact-db-sqlite.workspace = true
+kda-pact-db-sqlite = { workspace = true, optional = true }
 kda-pact-ir.workspace = true
 kda-pact-num.workspace = true
 kda-pact-syntax.workspace = true

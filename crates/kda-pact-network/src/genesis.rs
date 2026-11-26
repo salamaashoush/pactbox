@@ -1,7 +1,7 @@
-//! What every chain starts with. Kadena's devnet installs the `ns` module
-//! with the `free`, `user`, `kadena` and `util` namespaces, the `coin`
-//! contract with its interfaces, and funds the test accounts `sender00` to
-//! `sender09`, whose keys are public.
+//! What every chain starts with. Chainweb's development network installs
+//! the `ns` module with the `free`, `user`, `kadena` and `util`
+//! namespaces, the `coin` contract with its interfaces, and funds the test
+//! accounts `sender00` to `sender09`, whose keys are public.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -25,7 +25,8 @@ pub struct Genesis {
   pub transactions: Vec<GenesisTx>,
 }
 
-/// A funded devnet account; the keys are Kadena's published devnet keys.
+/// A funded development account; its keys are Kadena's published
+/// development keys.
 #[derive(Clone, Copy, Debug)]
 pub struct Account {
   pub name: &'static str,
@@ -118,7 +119,7 @@ const COIN_V5: &str = include_str!("../genesis/coin-v5.pact");
 const UTIL_NS: &str = include_str!("../genesis/util-ns.pact");
 
 impl Genesis {
-  /// Kadena's devnet genesis; `sender00` administers the namespaces.
+  /// The development genesis; `sender00` administers the namespaces.
   #[must_use]
   pub fn development() -> Self {
     let admin = ACCOUNTS[0].public_key;

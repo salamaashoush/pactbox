@@ -1,6 +1,8 @@
 //! Command results as the reference's request API and chainweb encode them.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 
 use kda_pact_crypto::PactHash;
 use kda_pact_db::codec::defpact_exec_from_json;
@@ -13,10 +15,63 @@ use kda_pact_vm::{ErrorKind, EvalError, PactError, TxResult};
 use crate::command::decode_hash;
 use crate::json::{self, At, DecodeError, Decoded, ObjectWriter, array, fail, optional_string, string, write_json};
 
+/// A result's request key: the hash of the command it ran, or the key
+/// Chainweb gives a block's coinbase, which is the text of the parent
+/// block's hash taken as bytes. Written as unpadded base64url of its bytes.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RequestKey(Arc<[u8]>);
+
+impl RequestKey {
+  #[must_use]
+  pub fn from_bytes(bytes: impl Into<Arc<[u8]>>) -> Self {
+    Self(bytes.into())
+  }
+
+  #[must_use]
+  pub fn as_bytes(&self) -> &[u8] {
+    &self.0
+  }
+
+  /// The command hash the key is, unless it is not 32 bytes.
+  #[must_use]
+  pub fn hash(&self) -> Option<PactHash> {
+    <[u8; 32]>::try_from(&*self.0).ok().map(PactHash::from_bytes)
+  }
+
+  #[must_use]
+  pub fn to_text(&self) -> String {
+    kda_pact_crypto::encode_base64url(&self.0)
+  }
+}
+
+impl From<PactHash> for RequestKey {
+  fn from(h: PactHash) -> Self {
+    Self(Arc::from(&h.as_bytes()[..]))
+  }
+}
+
+impl PartialEq<PactHash> for RequestKey {
+  fn eq(&self, other: &PactHash) -> bool {
+    *self.0 == other.as_bytes()[..]
+  }
+}
+
+impl fmt::Display for RequestKey {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.to_text())
+  }
+}
+
+impl fmt::Debug for RequestKey {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "RequestKey({self})")
+  }
+}
+
 /// The outcome of running one command.
 #[derive(Clone, Debug)]
 pub struct CommandResult {
-  pub req_key: PactHash,
+  pub req_key: RequestKey,
   pub tx_id: Option<u64>,
   pub result: PactResult,
   pub gas: u64,
@@ -78,7 +133,8 @@ pub enum FailureReport {
 impl CommandResult {
   /// The result of the transaction `tx` ran for the command `req_key`.
   #[must_use]
-  pub fn from_tx_result(req_key: PactHash, tx: TxResult, report: FailureReport) -> Self {
+  pub fn from_tx_result(req_key: impl Into<RequestKey>, tx: TxResult, report: FailureReport) -> Self {
+    let req_key = req_key.into();
     let failure_gas = match report {
       FailureReport::Server => 0,
       FailureReport::Chain { gas_limit } => gas_limit,
@@ -116,9 +172,9 @@ impl CommandResult {
 
   /// A command that failed: `gas` and nothing else besides the error.
   #[must_use]
-  pub fn failure(req_key: PactHash, e: &PactError, gas: u64) -> Self {
+  pub fn failure(req_key: impl Into<RequestKey>, e: &PactError, gas: u64) -> Self {
     Self {
-      req_key,
+      req_key: req_key.into(),
       tx_id: None,
       result: PactResult::Failure(OnChainError::of(e)),
       gas,
@@ -149,7 +205,7 @@ impl CommandResult {
       let o = at.object("CommandResult")?;
       let optional = |key| o.optional(key);
       Ok(Self {
-        req_key: decode_hash(o.required("reqKey")?.at())?,
+        req_key: request_key(o.required("reqKey")?.at())?,
         tx_id: optional("txId").map(|m| word(m.at())).transpose()?,
         result: pact_result(o.required("result")?.at())?,
         gas: word(o.required("gas")?.at())?,
@@ -432,4 +488,13 @@ fn event(at: At<'_>) -> Decoded<PactEvent> {
 
 fn module_hash(h: PactHash) -> ModuleHash {
   ModuleHash(kda_pact_value::Hash(h.as_bytes().to_vec().into()))
+}
+
+/// A hash of any length, as Pact reads a request key.
+fn request_key(at: At<'_>) -> Decoded<RequestKey> {
+  let text = at.text_named("Hash")?;
+  match kda_pact_crypto::decode_base64url(text.as_bytes()) {
+    Ok(bytes) => Ok(RequestKey::from_bytes(bytes)),
+    Err(e) => fail(at.path, e.to_string()),
+  }
 }

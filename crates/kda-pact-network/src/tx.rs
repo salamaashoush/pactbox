@@ -1,4 +1,4 @@
-//! Building commands for a devnet chain.
+//! Building commands for a chain of a local network.
 
 use kda_pact_api::{Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, SigCapability, Signer, UserSig, Verifier};
 use kda_pact_crypto::{ed25519_sign, encode_base16};

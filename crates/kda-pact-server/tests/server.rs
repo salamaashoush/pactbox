@@ -2,57 +2,17 @@
 //! recorded from `pact -s` 5.4.1 with the same requests.
 
 #[cfg(test)]
+mod common;
+
+#[cfg(test)]
 mod tests {
-  use std::fmt::Write;
   use std::path::PathBuf;
   use std::sync::atomic::{AtomicUsize, Ordering};
 
   use kda_pact_api::Command;
   use kda_pact_server::{Server, ServerConfig};
-  use tokio::io::{AsyncReadExt, AsyncWriteExt};
-  use tokio::net::TcpStream;
 
-  struct Reply {
-    status: u16,
-    head: String,
-    body: String,
-  }
-
-  impl Reply {
-    fn header(&self, name: &str) -> Option<&str> {
-      self.head.lines().find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.eq_ignore_ascii_case(name).then(|| v.trim())
-      })
-    }
-  }
-
-  async fn request(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let mut req = format!(
-      "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n",
-      body.len()
-    );
-    for (k, v) in headers {
-      write!(req, "{k}: {v}\r\n").unwrap();
-    }
-    req.push_str("\r\n");
-    req.push_str(body);
-    stream.write_all(req.as_bytes()).await.unwrap();
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw).await.unwrap();
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap();
-    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-    Reply {
-      status,
-      head: head.to_owned(),
-      body: body.to_owned(),
-    }
-  }
-
-  async fn post(port: u16, path: &str, body: &str) -> Reply {
-    request(port, "POST", path, &[("Content-Type", "application/json")], body).await
-  }
+  use crate::common::{post, request};
 
   /// The payload text the recording script wrote, Python's `json.dumps`.
   fn command(code: &str, nonce: &str) -> Command {

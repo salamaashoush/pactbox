@@ -2,37 +2,55 @@
 //! block it is building.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use kda_pact_api::{Command, CommandResult, FailureReport, PactResult, PactRpc, Payload, Signer, Verifier};
+use kda_pact_api::{
+  Command, CommandResult, ErrorInfo, FailureReport, OnChainError, PactResult, PactRpc, Payload, Verifier,
+};
 use kda_pact_crypto::PactHash;
-use kda_pact_db::{DefPactExec, ExecutionMode};
+use kda_pact_db::{DefPactExec, DefPactState, ExecutionMode};
+use kda_pact_num::Decimal;
 use kda_pact_syntax::Parse;
 use kda_pact_value::json::Json;
 use kda_pact_value::{Hash, Object, QualifiedName, Text};
 use kda_pact_vm::state::{DefPactStep, QualCap};
 use kda_pact_vm::{ChainData, Flags, GasModel, Machine, NamespacePolicy, PactError, SpvSupport, TxEnv, TxResult};
 
+use crate::apply::{self, GasPurchaseFailure, Paying};
 use crate::graph::ChainId;
-use crate::header::{BlockHash, BlockHeader, HeaderFields};
+use crate::header::{BlockHash, BlockHeader, DEVELOPMENT_DIFFICULTY, HeaderFields};
+use crate::miner::Miner;
 use crate::output::unhandled;
 use crate::payload::{BlockOutputs, BlockPayload, BlockTransactions};
 use crate::spv::{self, HeaderOracle};
 
-/// How commands run: the execution flags, the namespace policy and the
-/// gas model, the same on every chain.
+/// Who pays for a command's gas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fees {
+  /// Nobody: the payload runs alone, as in the REPL.
+  None,
+  /// The sender, through `coin`, as Chainweb's `applyCmd` has it: gas is
+  /// bought before the payload and redeemed to the miner after it,
+  /// verifier plugins are checked, and each block opens with the miner's
+  /// coinbase.
+  Coin,
+}
+
+/// How commands run: the execution flags, the namespace policy, the gas
+/// model and who pays, the same on every chain.
 #[derive(Clone, Debug)]
 pub struct ExecSettings {
   pub flags: Flags,
   pub namespace_policy: NamespacePolicy,
   pub gas_model: GasModel,
+  pub fees: Fees,
 }
 
 impl ExecSettings {
   /// What Chainweb runs user commands with: its flags, the `ns` module
   /// deciding which namespaces may be defined and no modules at the root,
-  /// and the table gas model.
+  /// the table gas model, and gas paid through `coin`.
   #[must_use]
   pub fn chainweb() -> Self {
     Self {
@@ -45,6 +63,7 @@ impl ExecSettings {
         },
       },
       gas_model: GasModel::Table,
+      fees: Fees::Coin,
     }
   }
 
@@ -55,6 +74,7 @@ impl ExecSettings {
       flags: Flags::default(),
       namespace_policy: NamespacePolicy::Simple,
       gas_model: GasModel::Free,
+      fees: Fees::None,
     }
   }
 }
@@ -69,13 +89,11 @@ pub struct Block {
   pub results: Vec<CommandResult>,
 }
 
-/// The data Chainweb's miner field and empty coinbase record in every
-/// devnet block.
-const MINER_DATA: &[u8] = br#"{"account":"NoMiner","predicate":"<","public-keys":[]}"#;
-
+/// The coinbase output of a block that pays none: the genesis block, and
+/// every block of a network without fees.
 fn no_coinbase() -> CommandResult {
   CommandResult {
-    req_key: PactHash::of(b""),
+    req_key: PactHash::of(b"").into(),
     tx_id: None,
     result: PactResult::Success(kda_pact_value::PactValue::String("NO_COINBASE".into())),
     gas: 0,
@@ -96,9 +114,24 @@ pub struct Chain {
   headers: HeaderIndex,
   /// The block being built: each command's JSON and result.
   pending: Vec<(Vec<u8>, CommandResult)>,
+  /// The coinbase output of the block being built, if it paid one.
+  coinbase: Option<Vec<u8>>,
   /// Where each sealed command is: block height and index.
   located: BTreeMap<PactHash, (u64, usize)>,
+  /// Commands dropped from a block because they could not pay for gas.
+  badlisted: BTreeSet<PactHash>,
   spv_window: Option<u64>,
+}
+
+/// A command as a chain runs it.
+pub(crate) struct Submitted<'a> {
+  pub command_json: Vec<u8>,
+  pub req_key: PactHash,
+  pub payload: Payload,
+  /// The parsed code of an `exec` payload, when the command was verified.
+  pub code: Option<&'a Parse>,
+  /// Bytes of the payload text and its signatures' JSON.
+  pub size: usize,
 }
 
 impl Chain {
@@ -109,7 +142,9 @@ impl Chain {
       blocks: Vec::new(),
       headers: Rc::default(),
       pending: Vec::new(),
+      coinbase: None,
       located: BTreeMap::new(),
+      badlisted: BTreeSet::new(),
       spv_window,
     }
   }
@@ -215,70 +250,231 @@ impl Chain {
     self.pending.push((command.to_json().into_bytes(), result));
   }
 
-  /// Runs a command in the block being built and, unless `mode` is local,
-  /// adds it to the block.
-  pub(crate) fn execute(
-    &mut self,
-    settings: &ExecSettings,
-    command_json: Vec<u8>,
-    req_key: PactHash,
-    payload: Payload,
-    code: Option<&Parse>,
-    mode: ExecutionMode,
-  ) -> CommandResult {
+  /// Whether a command with this request key is in a block or the block
+  /// being built.
+  #[must_use]
+  pub fn contains(&self, req_key: &PactHash) -> bool {
+    self.located.contains_key(req_key) || self.pending.iter().any(|(_, r)| r.req_key == *req_key)
+  }
+
+  #[must_use]
+  pub fn is_badlisted(&self, req_key: &PactHash) -> bool {
+    self.badlisted.contains(req_key)
+  }
+
+  /// Whether the defpact `id` has completed on this chain.
+  pub(crate) fn defpact_completed(&mut self, id: &kda_pact_value::DefPactId) -> bool {
+    matches!(
+      self.machine.db_mut().read_defpact(id),
+      Ok(Some(DefPactState::Completed))
+    )
+  }
+
+  /// The environment a command's payload runs in on the block being
+  /// built.
+  fn payload_env(&self, settings: &ExecSettings, req_key: PactHash, payload: &Payload, mode: ExecutionMode) -> TxEnv {
     let meta = &payload.meta;
     let mut env = TxEnv::new(Hash(req_key.as_bytes().to_vec().into()));
     env.mode = mode;
     env.flags = settings.flags;
     env.namespace_policy = settings.namespace_policy.clone();
     env.gas_model = settings.gas_model;
-    let failure_gas = match settings.gas_model {
-      GasModel::Table => {
-        env.gas_limit = Some(meta.gas_limit.saturating_mul(1000));
-        meta.gas_limit
-      },
-      GasModel::Free => 0,
-    };
+    if settings.gas_model == GasModel::Table {
+      env.gas_limit = Some(meta.gas_limit.saturating_mul(1000));
+    }
     env.chain = self.chain_data(&meta.sender, meta.gas_limit, meta.gas_price.clone());
-    env.signers = payload.signers.into_iter().map(signer).collect();
-    for v in payload.verifiers.into_iter().flatten() {
+    env.signers = payload.signers.iter().map(apply::signer).collect();
+    for v in payload.verifiers.iter().flatten() {
       let Verifier { name, clist, .. } = v;
-      let caps = env.verifiers.entry(name.into()).or_default();
+      let caps = env.verifiers.entry(name.as_str().into()).or_default();
       for cap in clist {
-        let cap = QualCap {
-          name: cap.name,
-          args: cap.args,
-        };
+        let cap = apply::qual_cap(cap);
         if !caps.contains(&cap) {
           caps.push(cap);
         }
       }
     }
-    self.machine.set_spv(self.spv());
-    let tx = match payload.rpc {
-      PactRpc::Exec(e) => {
-        env.data = e.data;
-        self.machine.set_tx_env(env);
-        match code {
-          Some(parsed) => self.machine.exec_parsed(&e.code, parsed),
-          None => self.machine.exec(&e.code),
-        }
+    env.data = match &payload.rpc {
+      PactRpc::Exec(e) => e.data.clone(),
+      PactRpc::Continuation(c) => c.data.clone(),
+    };
+    env
+  }
+
+  /// Runs a command in the block being built and, unless `mode` is local,
+  /// adds it to the block. With fees, a command that cannot pay for its
+  /// gas is left out of the block and badlisted, as Chainweb drops it.
+  pub(crate) fn execute(
+    &mut self,
+    settings: &ExecSettings,
+    miner: &Miner,
+    sub: Submitted<'_>,
+  ) -> Result<CommandResult, GasPurchaseFailure> {
+    match self.apply(settings, miner, &sub) {
+      Ok(r) => {
+        self.pending.push((sub.command_json, r.clone()));
+        Ok(r)
       },
-      PactRpc::Continuation(c) => {
-        env.data = c.data;
-        self.machine.set_tx_env(env);
-        let step = DefPactStep {
+      Err(e) => {
+        self.badlisted.insert(sub.req_key);
+        Err(e)
+      },
+    }
+  }
+
+  /// Runs a command transactionally on the block being built, without
+  /// adding it to the block.
+  fn apply(
+    &mut self,
+    settings: &ExecSettings,
+    miner: &Miner,
+    sub: &Submitted<'_>,
+  ) -> Result<CommandResult, GasPurchaseFailure> {
+    let env = self.payload_env(settings, sub.req_key, &sub.payload, ExecutionMode::Transactional);
+    self.machine.set_spv(self.spv());
+    let rpc = sub.payload.rpc.clone();
+    let code = sub.code;
+    let run = move |m: &mut Machine| match rpc {
+      PactRpc::Exec(e) => match code {
+        Some(parsed) => m.exec_parsed(&e.code, parsed),
+        None => m.exec(&e.code),
+      },
+      PactRpc::Continuation(c) => m.continue_pact(
+        DefPactStep {
           step: c.step,
           rollback: c.rollback,
           id: c.pact_id,
           resume: None,
+        },
+        c.proof.as_deref(),
+      ),
+    };
+    let result = match settings.fees {
+      Fees::None => {
+        let failure_gas = match settings.gas_model {
+          GasModel::Table => sub.payload.meta.gas_limit,
+          GasModel::Free => 0,
         };
-        self.machine.continue_pact(step, c.proof.as_deref())
+        self.machine.set_tx_env(env);
+        let tx = run(&mut self.machine);
+        CommandResult::from_tx_result(sub.req_key, tx, FailureReport::Chain { gas_limit: failure_gas })
+      },
+      Fees::Coin => {
+        let verifiers = sub.payload.verifiers.as_deref().unwrap_or_default();
+        let paying = Paying {
+          req_key: sub.req_key,
+          rpc: &sub.payload.rpc,
+          meta: &sub.payload.meta,
+          signers: &sub.payload.signers,
+          verifiers,
+          size: sub.size,
+          miner,
+        };
+        apply::apply_cmd(&mut self.machine, env, &paying, run)?
       },
     };
-    let report = FailureReport::Chain { gas_limit: failure_gas };
-    let result = CommandResult::from_tx_result(req_key, tx, report);
-    self.record(mode, command_json, result)
+    Ok(result)
+  }
+
+  /// `/local` without preflight: the payload alone, against the block
+  /// being built, keeping nothing; the result carries the public data it
+  /// ran with.
+  pub(crate) fn execute_local(&mut self, settings: &ExecSettings, sub: &Submitted<'_>) -> CommandResult {
+    let env = self.payload_env(settings, sub.req_key, &sub.payload, ExecutionMode::Local);
+    self.machine.set_spv(self.spv());
+    let data = public_data(&env.chain, &sub.payload);
+    let code = sub.code;
+    let rpc = sub.payload.rpc.clone();
+    let run = move |m: &mut Machine| match rpc {
+      PactRpc::Exec(e) => match code {
+        Some(parsed) => m.exec_parsed(&e.code, parsed),
+        None => m.exec(&e.code),
+      },
+      PactRpc::Continuation(c) => m.continue_pact(
+        DefPactStep {
+          step: c.step,
+          rollback: c.rollback,
+          id: c.pact_id,
+          resume: None,
+        },
+        c.proof.as_deref(),
+      ),
+    };
+    let verifiers = sub.payload.verifiers.as_deref().unwrap_or_default();
+    let mut result = apply::apply_local(
+      &mut self.machine,
+      env,
+      sub.req_key,
+      sub.payload.meta.gas_limit,
+      verifiers,
+      run,
+    );
+    if matches!(result.result, PactResult::Success(_)) {
+      result.meta_data = Some(data);
+    }
+    result
+  }
+
+  /// `/local` with preflight: the whole of `applyCmd`, buying and
+  /// redeeming gas, keeping nothing. A failure to pay is the result's
+  /// error.
+  pub(crate) fn execute_preflight(
+    &mut self,
+    settings: &ExecSettings,
+    miner: &Miner,
+    sub: &Submitted<'_>,
+  ) -> Result<CommandResult, kda_pact_db::DbError> {
+    let req_key = sub.req_key;
+    let gas_limit = sub.payload.meta.gas_limit;
+    let data = public_data(
+      &self.chain_data(&sub.payload.meta.sender, gas_limit, sub.payload.meta.gas_price.clone()),
+      &sub.payload,
+    );
+    // Chainweb runs the purchase, payload and redemption as transactions of
+    // a block it then discards, so the payload sees the purchase.
+    self.machine.db_mut().begin_scope()?;
+    let applied = self.apply(settings, miner, sub);
+    self.machine.db_mut().discard_scope()?;
+    let mut result = match applied {
+      Ok(r) => r,
+      Err(e) => CommandResult {
+        req_key: req_key.into(),
+        tx_id: None,
+        result: PactResult::Failure(OnChainError {
+          error_type: "EvalError".to_owned(),
+          message: e.to_string().chars().take(256).collect(),
+          info: ErrorInfo { origin: None, line: 0 },
+        }),
+        gas: gas_limit,
+        logs: None,
+        continuation: None,
+        meta_data: None,
+        events: Vec::new(),
+      },
+    };
+    result.meta_data = Some(data);
+    Ok(result)
+  }
+
+  /// Runs `coin.buy-gas` for a command against the block being built and
+  /// keeps nothing, as the mempool tries a command before accepting it.
+  pub(crate) fn try_buy_gas(
+    &mut self,
+    settings: &ExecSettings,
+    miner: &Miner,
+    sub: &Submitted<'_>,
+  ) -> Result<(), GasPurchaseFailure> {
+    let env = self.payload_env(settings, sub.req_key, &sub.payload, ExecutionMode::Local);
+    let paying = Paying {
+      req_key: sub.req_key,
+      rpc: &sub.payload.rpc,
+      meta: &sub.payload.meta,
+      signers: &sub.payload.signers,
+      verifiers: &[],
+      size: sub.size,
+      miner,
+    };
+    apply::buy_gas(&mut self.machine, env, &paying).map(|_| ())
   }
 
   /// Runs a genesis transaction with `caps` granted and adds it to the
@@ -297,7 +493,7 @@ impl Chain {
     let mut env = TxEnv::new(Hash(req_key.as_bytes().to_vec().into()));
     env.chain = chain;
     env.data = exec.data;
-    env.signers = payload.signers.into_iter().map(signer).collect();
+    env.signers = payload.signers.iter().map(apply::signer).collect();
     self.machine.set_tx_env(env);
     let granted = caps.iter().map(|name| QualCap {
       name: name.clone(),
@@ -319,30 +515,52 @@ impl Chain {
   /// Seals the genesis block, holding the genesis transactions.
   pub(crate) fn seal_genesis(&mut self, fields: HeaderFields) {
     let pending = std::mem::take(&mut self.pending);
-    self.push_block(fields, pending);
+    self.push_block(fields, Miner::none().to_json().into_bytes(), pending);
   }
 
-  fn record(&mut self, mode: ExecutionMode, command_json: Vec<u8>, result: CommandResult) -> CommandResult {
-    if mode == ExecutionMode::Transactional {
-      self.pending.push((command_json, result.clone()));
+  /// Starts the block after the head: with fees, `coin.coinbase` pays the
+  /// miner `reward` before any command runs, with the chain data Chainweb
+  /// gives it (no sender, chain id or gas, the parent's height, time and
+  /// hash). A coinbase that fails leaves the block paying none.
+  pub(crate) fn open_block(
+    &mut self,
+    settings: &ExecSettings,
+    miner: &Miner,
+    reward: &Decimal,
+  ) -> Result<(), Box<PactError>> {
+    self.coinbase = None;
+    if settings.fees == Fees::None {
+      return Ok(());
     }
-    result
+    let parent = self.head().header.hash().to_string();
+    let mut env = TxEnv::new(Hash(parent.as_bytes().to_vec().into()));
+    env.chain = ChainData {
+      chain_id: Text::default(),
+      sender: Text::default(),
+      gas_limit: 0,
+      gas_price: Decimal::default(),
+      ..self.chain_data("", 0, Decimal::default())
+    };
+    let tx = apply::coinbase(&mut self.machine, env, miner, reward);
+    self.coinbase = Some(apply::coinbase_output(tx, &parent)?);
+    Ok(())
   }
 
-  /// Seals the block being built on top of the head.
-  pub(crate) fn seal(&mut self, version: u32, adjacents: Vec<(ChainId, BlockHash)>, interval: i64) {
+  /// Seals the block being built on top of the head, created at
+  /// `creation_time` (microseconds since the POSIX epoch).
+  pub(crate) fn seal(&mut self, version: u32, adjacents: Vec<(ChainId, BlockHash)>, creation_time: i64, miner: &Miner) {
     let parent = &self.head().header;
     let fields = parent.fields();
     let height = parent.height() + 1;
     let header = HeaderFields {
       fork_state: 0,
-      creation_time: parent.creation_time() + interval,
+      creation_time,
       parent: parent.hash(),
       adjacents,
-      target: [0xff; 32],
+      target: fields.target,
       payload_hash: BlockHash([0; 32]),
       chain: self.id,
-      weight: add_u256(&fields.weight, 1),
+      weight: add_u256(&fields.weight, DEVELOPMENT_DIFFICULTY),
       height,
       version,
       epoch_start: if height.is_multiple_of(EPOCH_LENGTH) {
@@ -353,24 +571,35 @@ impl Chain {
       nonce: 0,
     };
     let pending = std::mem::take(&mut self.pending);
-    self.push_block(header, pending);
+    self.push_block(header, miner.to_json().into_bytes(), pending);
   }
 
-  /// Seals a block from its header fields and commands; the payload hash
-  /// is computed here.
-  pub(crate) fn push_block(&mut self, mut fields: HeaderFields, commands: Vec<(Vec<u8>, CommandResult)>) {
+  /// Seals a block from its header fields, miner data and commands, with
+  /// the coinbase the block opened with; the payload hash is computed
+  /// here.
+  pub(crate) fn push_block(
+    &mut self,
+    mut fields: HeaderFields,
+    miner_data: Vec<u8>,
+    commands: Vec<(Vec<u8>, CommandResult)>,
+  ) {
     let height = fields.height;
     let mut transactions = BlockTransactions {
-      miner_data: MINER_DATA.to_vec(),
+      miner_data,
       transactions: Vec::with_capacity(commands.len()),
     };
     let mut outputs = BlockOutputs {
-      coinbase: no_coinbase().to_json().into_bytes(),
+      coinbase: self
+        .coinbase
+        .take()
+        .unwrap_or_else(|| no_coinbase().to_json().into_bytes()),
       outputs: Vec::with_capacity(commands.len()),
     };
     let mut results = Vec::with_capacity(commands.len());
     for (i, (json, result)) in commands.into_iter().enumerate() {
-      self.located.insert(result.req_key, (height, i));
+      if let Some(key) = result.req_key.hash() {
+        self.located.insert(key, (height, i));
+      }
       transactions.transactions.push(json);
       outputs.outputs.push(result.to_json().into_bytes());
       results.push(result);
@@ -406,20 +635,22 @@ fn add_u256(a: &[u8; 32], b: u64) -> [u8; 32] {
   out
 }
 
-/// A signer's key and the capabilities it signed for; a later signer with
-/// the same key replaces an earlier one.
-fn signer(s: Signer) -> (Text, Vec<QualCap>) {
-  let mut caps: Vec<QualCap> = Vec::with_capacity(s.clist.len());
-  for c in s.clist {
-    let cap = QualCap {
-      name: c.name,
-      args: c.args,
-    };
-    if !caps.contains(&cap) {
-      caps.push(cap);
-    }
-  }
-  (s.pub_key.into(), caps)
+/// `ctxToPublicData` in its stable JSON, the metadata `/local` reports:
+/// the command's public metadata and the block it ran against.
+fn public_data(chain: &ChainData, payload: &Payload) -> Json {
+  let number = |n: String| Json::Number(n);
+  Json::Object(BTreeMap::from([
+    (
+      "publicMeta".to_owned(),
+      Json::parse(&payload.meta.to_json()).unwrap_or(Json::Null),
+    ),
+    ("blockTime".to_owned(), number(chain.block_time.to_string())),
+    (
+      "prevBlockHash".to_owned(),
+      Json::String(chain.prev_block_hash.to_string()),
+    ),
+    ("blockHeight".to_owned(), number(chain.block_height.to_string())),
+  ]))
 }
 
 /// A chain's SPV support while it builds a block: `verify-spv` and

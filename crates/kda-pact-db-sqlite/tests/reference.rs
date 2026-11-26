@@ -457,4 +457,50 @@ mod tests {
       assert_eq!(read_hash(&mut db), Some(module_version(2).hash().to_string()));
     }
   }
+
+  /// Transactions committed in a scope are savepoints of the scope's own,
+  /// all undone with it, and the transaction id comes back.
+  #[test]
+  fn a_scope_undoes_the_transactions_committed_in_it() {
+    let mut db = SqliteDb::open_in_memory(Locations::Line).unwrap();
+    let table = TableName {
+      name: "t".into(),
+      module: ModuleName::new("m", None),
+    };
+    let row = |v: i64| {
+      Arc::new(Object::from_fields([(
+        Field("a".into()),
+        PactValue::Integer(Integer::from(v)),
+      )]))
+    };
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.create_user_table(&table).unwrap();
+    db.write_row(WriteType::Write, &table, "k", row(1)).unwrap();
+    db.commit_tx().unwrap();
+    db.begin_scope().unwrap();
+    for v in [2, 3] {
+      db.begin_tx(ExecutionMode::Transactional).unwrap();
+      db.write_row(WriteType::Write, &table, "k", row(v)).unwrap();
+      db.write_row(WriteType::Write, &table, &format!("new{v}"), row(v))
+        .unwrap();
+      db.commit_tx().unwrap();
+    }
+    db.begin_tx(ExecutionMode::Local).unwrap();
+    db.write_row(WriteType::Write, &table, "k", row(9)).unwrap();
+    db.commit_tx().unwrap();
+    assert_eq!(
+      PactValue::Object(db.read_row(&table, "k").unwrap().unwrap()).to_stable_json(),
+      PactValue::Object(row(3)).to_stable_json()
+    );
+    assert_eq!(db.tx_id(), TxId(3));
+    db.discard_scope().unwrap();
+    assert_eq!(db.tx_id(), TxId(1));
+    assert_eq!(
+      PactValue::Object(db.read_row(&table, "k").unwrap().unwrap()).to_stable_json(),
+      PactValue::Object(row(1)).to_stable_json()
+    );
+    assert_eq!(db.keys(&table).unwrap().len(), 1);
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.commit_tx().unwrap();
+  }
 }

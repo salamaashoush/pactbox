@@ -43,6 +43,7 @@ pub struct MemoryDb {
   /// current id.
   logs: Vec<TxLog>,
   tx: Option<OpenTx>,
+  scope: Option<Scope>,
   tx_id: TxId,
   semantics: WriteSemantics,
   /// What locations a module's stored encoding carries, which sizes it.
@@ -68,6 +69,14 @@ struct OpenTx {
   mode: ExecutionMode,
   undo: Vec<Undo>,
   logs_at_begin: usize,
+}
+
+/// What a scope undoes: the transactions committed in it, and the id it
+/// began at.
+#[derive(Debug)]
+struct Scope {
+  undo: Vec<Undo>,
+  tx_id: TxId,
 }
 
 /// The previous state of one entry, restored on rollback.
@@ -96,6 +105,8 @@ impl MemoryDb {
   fn record(&mut self, undo: impl FnOnce() -> Undo) {
     if let Some(tx) = &mut self.tx {
       tx.undo.push(undo());
+    } else if let Some(scope) = &mut self.scope {
+      scope.undo.push(undo());
     }
   }
 
@@ -109,7 +120,12 @@ impl MemoryDb {
 
   fn restore(&mut self) {
     let Some(tx) = self.tx.take() else { return };
-    for undo in tx.undo.into_iter().rev() {
+    self.undo(tx.undo);
+    self.logs.truncate(tx.logs_at_begin);
+  }
+
+  fn undo(&mut self, undo: Vec<Undo>) {
+    for undo in undo.into_iter().rev() {
       match undo {
         Undo::Table(k, v) => put(&mut self.tables, k, v),
         Undo::Row(t, k, v) => {
@@ -123,7 +139,6 @@ impl MemoryDb {
         Undo::DefPact(k, v) => put(&mut self.defpacts, k, v),
       }
     }
-    self.logs.truncate(tx.logs_at_begin);
   }
 
   fn table(&self, table: &TableName) -> Result<(Text, &Table), DbError> {
@@ -176,7 +191,9 @@ impl PactDb for MemoryDb {
     };
     match tx.mode {
       ExecutionMode::Transactional => {
-        self.tx = None;
+        if let (Some(tx), Some(scope)) = (self.tx.take(), &mut self.scope) {
+          scope.undo.extend(tx.undo);
+        }
         self.tx_id = TxId(self.tx_id.0 + 1);
         Ok(std::mem::take(&mut self.logs))
       },
@@ -199,6 +216,32 @@ impl PactDb for MemoryDb {
 
   fn tx_id(&self) -> TxId {
     self.tx_id
+  }
+
+  fn begin_scope(&mut self) -> Result<(), DbError> {
+    if self.tx.is_some() || self.scope.is_some() {
+      return Err(DbError::Backend(
+        "a scope opens outside any transaction or scope".into(),
+      ));
+    }
+    self.scope = Some(Scope {
+      undo: Vec::new(),
+      tx_id: self.tx_id,
+    });
+    Ok(())
+  }
+
+  fn discard_scope(&mut self) -> Result<(), DbError> {
+    if self.tx.is_some() {
+      return Err(DbError::Backend("a scope closes outside any transaction".into()));
+    }
+    let Some(scope) = self.scope.take() else {
+      return Err(DbError::NotInTx("discard"));
+    };
+    self.undo(scope.undo);
+    self.tx_id = scope.tx_id;
+    self.logs.clear();
+    Ok(())
   }
 
   fn create_user_table(&mut self, table: &TableName) -> Result<(), DbError> {
@@ -349,6 +392,38 @@ mod tests {
 
   fn fields(o: &Object) -> Vec<String> {
     o.iter().map(|(k, _)| k.0.to_string()).collect()
+  }
+
+  #[test]
+  fn a_scope_undoes_the_transactions_committed_in_it() {
+    let mut db = MemoryDb::new(WriteSemantics::Merge, Locations::Line);
+    db.create_user_table(&table()).unwrap();
+    db.write_row(WriteType::Write, &table(), "k", row(&[("a", 1)])).unwrap();
+    let before = db.tx_id();
+    db.begin_scope().unwrap();
+    for v in [2, 3] {
+      db.begin_tx(ExecutionMode::Transactional).unwrap();
+      db.write_row(WriteType::Write, &table(), "k", row(&[("a", v)])).unwrap();
+      db.write_row(WriteType::Write, &table(), &format!("new{v}"), row(&[("a", v)]))
+        .unwrap();
+      db.commit_tx().unwrap();
+    }
+    assert_eq!(
+      PactValue::Object(db.read_row(&table(), "k").unwrap().unwrap()).to_stable_json(),
+      PactValue::Object(row(&[("a", 3)])).to_stable_json()
+    );
+    assert!(db.begin_scope().is_err());
+    db.discard_scope().unwrap();
+    assert_eq!(db.tx_id(), before);
+    assert_eq!(
+      PactValue::Object(db.read_row(&table(), "k").unwrap().unwrap()).to_stable_json(),
+      PactValue::Object(row(&[("a", 1)])).to_stable_json()
+    );
+    assert_eq!(
+      db.keys(&table()).unwrap(),
+      vec!["k".into()] as Vec<kda_pact_value::Text>
+    );
+    assert!(db.discard_scope().is_err());
   }
 
   #[test]

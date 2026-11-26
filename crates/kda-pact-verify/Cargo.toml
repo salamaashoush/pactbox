@@ -19,7 +19,6 @@ kda-pact-syntax.workspace = true
 kda-pact-typecheck.workspace = true
 kda-pact-value.workspace = true
 kda-pact-vm.workspace = true
-stacker = "0.1"
 
 [dev-dependencies]
 kda-pact-syntax.workspace = true

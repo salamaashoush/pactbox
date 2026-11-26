@@ -105,6 +105,14 @@ impl PactDb for Recorder {
     self.db.tx_id()
   }
 
+  fn begin_scope(&mut self) -> Result<(), DbError> {
+    self.db.begin_scope()
+  }
+
+  fn discard_scope(&mut self) -> Result<(), DbError> {
+    self.db.discard_scope()
+  }
+
   fn create_user_table(&mut self, table: &TableName) -> Result<(), DbError> {
     self.db.create_user_table(table)
   }

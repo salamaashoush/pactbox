@@ -355,6 +355,15 @@ impl PactRpc {
 }
 
 impl PublicMeta {
+  /// The metadata's JSON, as a command's payload and Pact's stable
+  /// encoding of public data write it.
+  #[must_use]
+  pub fn to_json(&self) -> String {
+    let mut out = String::new();
+    self.write_json(&mut out);
+    out
+  }
+
   pub(crate) fn write_json(&self, out: &mut String) {
     let mut o = ObjectWriter::new(out);
     o.key("creationTime").push_str(&self.creation_time.to_string());

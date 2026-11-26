@@ -6,6 +6,7 @@
 use std::fmt;
 
 use kda_pact_crypto::{decode_base64url, encode_base64url};
+use kda_pact_value::json::string;
 
 use crate::graph::ChainId;
 use crate::merkle::{Digest, MerkleNode, MerkleTree};
@@ -155,6 +156,159 @@ impl BlockHeader {
   }
 }
 
+impl BlockHeader {
+  /// Chainweb's binary header, `encodeBlockHeader`: the fields little
+  /// endian in hashing order, the adjacent parents as a count and
+  /// `(chain, hash)` pairs, then the hash.
+  #[must_use]
+  pub fn encode(&self) -> Vec<u8> {
+    let f = &self.fields;
+    let mut out = Vec::with_capacity(318);
+    out.extend_from_slice(&f.fork_state.to_le_bytes());
+    out.extend_from_slice(&f.creation_time.to_le_bytes());
+    out.extend_from_slice(&f.parent.0);
+    let count = u16::try_from(f.adjacents.len()).unwrap_or(u16::MAX);
+    out.extend_from_slice(&count.to_le_bytes());
+    for (c, h) in &f.adjacents {
+      out.extend_from_slice(&c.0.to_le_bytes());
+      out.extend_from_slice(&h.0);
+    }
+    out.extend_from_slice(&f.target);
+    out.extend_from_slice(&f.payload_hash.0);
+    out.extend_from_slice(&f.chain.0.to_le_bytes());
+    out.extend_from_slice(&f.weight);
+    out.extend_from_slice(&f.height.to_le_bytes());
+    out.extend_from_slice(&f.version.to_le_bytes());
+    out.extend_from_slice(&f.epoch_start.to_le_bytes());
+    out.extend_from_slice(&f.nonce.to_le_bytes());
+    out.extend_from_slice(&self.hash.0);
+    out
+  }
+
+  /// Reads [`BlockHeader::encode`]'s bytes, with the hash they carry,
+  /// which a well-formed header's fields hash to.
+  #[must_use]
+  pub fn decode(bytes: &[u8]) -> Option<(Self, BlockHash)> {
+    let mut r = Reader(bytes);
+    let fork_state = u64::from_le_bytes(r.take()?);
+    let creation_time = i64::from_le_bytes(r.take()?);
+    let parent = BlockHash(r.take()?);
+    let count = u16::from_le_bytes(r.take()?);
+    let mut adjacents = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+      adjacents.push((ChainId(u32::from_le_bytes(r.take()?)), BlockHash(r.take()?)));
+    }
+    let target = r.take()?;
+    let payload_hash = BlockHash(r.take()?);
+    let chain = ChainId(u32::from_le_bytes(r.take()?));
+    let weight = r.take()?;
+    let height = u64::from_le_bytes(r.take()?);
+    let version = u32::from_le_bytes(r.take()?);
+    let epoch_start = i64::from_le_bytes(r.take()?);
+    let nonce = u64::from_le_bytes(r.take()?);
+    let hash = BlockHash(r.take()?);
+    if !r.0.is_empty() {
+      return None;
+    }
+    let header = Self::new(HeaderFields {
+      fork_state,
+      creation_time,
+      parent,
+      adjacents,
+      target,
+      payload_hash,
+      chain,
+      weight,
+      height,
+      version,
+      epoch_start,
+      nonce,
+    });
+    Some((header, hash))
+  }
+
+  /// The header as Chainweb's API sends it by default: a JSON string of
+  /// the binary header in unpadded base64url.
+  #[must_use]
+  pub fn to_json(&self) -> String {
+    let mut out = String::new();
+    string(&mut out, &encode_base64url(&self.encode()));
+    out
+  }
+
+  /// `ObjectEncoded BlockHeader`, what `Accept:
+  /// application/json;blockheader-encoding=object` asks for. `version` is
+  /// the network's name, which the object carries in place of the code.
+  #[must_use]
+  pub fn to_object_json(&self, version: &str) -> String {
+    let f = &self.fields;
+    let hash = |out: &mut String, h: &BlockHash| string(out, &h.to_string());
+    let mut out = String::from("{\"nonce\":");
+    string(&mut out, &f.nonce.to_string());
+    out.push_str(",\"creationTime\":");
+    out.push_str(&f.creation_time.to_string());
+    out.push_str(",\"parent\":");
+    hash(&mut out, &f.parent);
+    out.push_str(",\"adjacents\":{");
+    for (i, (c, h)) in f.adjacents.iter().enumerate() {
+      if i > 0 {
+        out.push(',');
+      }
+      string(&mut out, &c.to_string());
+      out.push(':');
+      hash(&mut out, h);
+    }
+    out.push_str("},\"target\":");
+    string(&mut out, &encode_base64url(&f.target));
+    out.push_str(",\"payloadHash\":");
+    hash(&mut out, &f.payload_hash);
+    out.push_str(",\"chainId\":");
+    out.push_str(&f.chain.to_string());
+    out.push_str(",\"weight\":");
+    string(&mut out, &encode_base64url(&f.weight));
+    out.push_str(",\"height\":");
+    out.push_str(&f.height.to_string());
+    out.push_str(",\"chainwebVersion\":");
+    string(&mut out, version);
+    out.push_str(",\"epochStart\":");
+    out.push_str(&f.epoch_start.to_string());
+    out.push_str(",\"featureFlags\":");
+    out.push_str(&f.fork_state.to_string());
+    out.push_str(",\"hash\":");
+    hash(&mut out, &self.hash);
+    out.push('}');
+    out
+  }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+  fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+    let (head, rest) = self.0.split_first_chunk::<N>()?;
+    self.0 = rest;
+    Some(*head)
+  }
+}
+
+/// The development network's hash target, the largest 256-bit integer
+/// divided by 100,000, little endian; a block's difficulty, by which its
+/// weight exceeds its parent's, is then 100,000.
+#[must_use]
+pub fn development_target() -> [u8; 32] {
+  let mut target = [0u8; 32];
+  let mut rem: u64 = 0;
+  for i in (0..32).rev() {
+    let cur = (rem << 8) | 0xff;
+    target[i] = u8::try_from(cur / 100_000).unwrap_or(u8::MAX);
+    rem = cur % 100_000;
+  }
+  target
+}
+
+/// The weight a block adds on the development target.
+pub(crate) const DEVELOPMENT_DIFFICULTY: u64 = 100_000;
+
 fn items(f: &HeaderFields) -> Vec<MerkleNode> {
   let mut items = Vec::with_capacity(HEADER_FIELDS + f.adjacents.len());
   items.extend([
@@ -224,5 +378,68 @@ mod tests {
     });
     assert_eq!(header.hash().to_string(), "k0an0qEORusqQg9ZjKrxa-0Bo0-hQVYLXqWi5LHxg3k");
     assert_eq!(header.adjacent_position(ChainId(10)), Some(HEADER_FIELDS + 1));
+  }
+
+  /// Mainnet chain 0 at height 1,000,001, as Chainweb's `OpenAPI`
+  /// specification shows it object-encoded (its key order is the
+  /// encoder's, not the example's).
+  #[test]
+  fn object_encoding() {
+    let header = BlockHeader::new(HeaderFields {
+      fork_state: 0,
+      creation_time: 1_602_382_678_045_236,
+      parent: hash("k0an0qEORusqQg9ZjKrxa-0Bo0-hQVYLXqWi5LHxg3k"),
+      adjacents: vec![
+        (ChainId(15), hash("Kv0sz_rTANjoiJwMrdZFCJNFwdH0U_M5ouwMr3BXBfo")),
+        (ChainId(5), hash("ALcxv1ZiwwQ_QX9eOBZMbzIop6n7XtveS1FqOFwyvGM")),
+        (ChainId(10), hash("C76ElC60qXSJQCHePpzzJxsCYvvrqvmkoHPyZnex-4Q")),
+      ],
+      target: u256("QrcsbEm-3WjyCGAGlzIEhLEN3ZMWORoyYy8AAAAAAAA"),
+      payload_hash: hash("smUiDW9jfD_0vrdt4-fXKT_lqC90RsgEGObdp3FznFY"),
+      chain: ChainId(0),
+      weight: u256("bOkHN2JUv2AeAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+      height: 1_000_001,
+      version: 5,
+      epoch_start: 1_602_381_443_331_834,
+      nonce: 110_239_794_631_051_275,
+    });
+    assert_eq!(header.hash().to_string(), "vhVa6Deh10RXLRf3L-MSQTYqaL-_IY_mi-v58MjP9R8");
+    assert_eq!(
+      header.to_object_json("mainnet01"),
+      concat!(
+        r#"{"nonce":"110239794631051275","creationTime":1602382678045236,"#,
+        r#""parent":"k0an0qEORusqQg9ZjKrxa-0Bo0-hQVYLXqWi5LHxg3k","#,
+        r#""adjacents":{"5":"ALcxv1ZiwwQ_QX9eOBZMbzIop6n7XtveS1FqOFwyvGM","#,
+        r#""10":"C76ElC60qXSJQCHePpzzJxsCYvvrqvmkoHPyZnex-4Q","#,
+        r#""15":"Kv0sz_rTANjoiJwMrdZFCJNFwdH0U_M5ouwMr3BXBfo"},"#,
+        r#""target":"QrcsbEm-3WjyCGAGlzIEhLEN3ZMWORoyYy8AAAAAAAA","#,
+        r#""payloadHash":"smUiDW9jfD_0vrdt4-fXKT_lqC90RsgEGObdp3FznFY","chainId":0,"#,
+        r#""weight":"bOkHN2JUv2AeAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","height":1000001,"#,
+        r#""chainwebVersion":"mainnet01","epochStart":1602381443331834,"featureFlags":0,"#,
+        r#""hash":"vhVa6Deh10RXLRf3L-MSQTYqaL-_IY_mi-v58MjP9R8"}"#
+      )
+    );
+  }
+
+  /// A binary header from the base64 header page in Chainweb's `OpenAPI`
+  /// specification: it decodes, hashes to the hash it carries, and
+  /// encodes back to the same bytes.
+  #[test]
+  fn binary_encoding() {
+    let text = "AAAAAAAAAADX5AyHgcAFAEQpcrsmQGnMLz6Zi1ym08KyEV1nlEo4jYSVT9nrB_CjAwAFAAAA4BMlW68KbggSREOGDeH_oFFoUrpZ0zX0hM0TTdYrEAYKAAAARoxLy8ECsIIWebtW8zZsH1xfRGu4NOuSlgH4cAJLFcwPAAAAsHRn1laXo2DK2_85nOH7apQyC6Vr_gEctSElqdrCC03a4wKcHiVawSuP3DULW8CnWwdh36wAF_eSBwAAAAAAAA3PRGZVm8h4aY9cMgXAQf3QbYSNDUnFxjZnr8FwcknXAAAAAIopfw9LdjBqowAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3LgXAAAAAAAFAAAAavQWLYHABQAOBvq0L1PrvEMRggM-QGNWONZ4dclrYKoSoWfaT4j0WoBXSCjagR--";
+    let bytes = decode_base64url(text.as_bytes()).expect("base64url");
+    let (header, carried) = BlockHeader::decode(&bytes).expect("a header");
+    assert_eq!(header.hash(), carried);
+    assert_eq!(header.encode(), bytes);
+    assert_eq!(header.to_json(), format!("\"{text}\""));
+    assert_eq!(header.fields().adjacents.len(), 3);
+    assert_eq!(bytes.len(), 318);
+  }
+
+  #[test]
+  fn development_target_is_a_hundred_thousandth_of_the_maximum() {
+    let t = development_target();
+    assert_eq!(&t[29..], &[0xa7, 0x00, 0x00][..]);
+    assert_eq!(t[0], 0xa0);
   }
 }
