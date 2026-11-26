@@ -145,6 +145,18 @@ types for schemas, module references, capabilities and native type schemes,
 that reports every error with a span. One engine serves `pact check`, the
 language server and the REPL `typecheck` native.
 
+## Formal verification
+
+Pact 5 parses `@model` properties but never checks them; Pact 4's checker
+does, with shortcuts that make it unsound (constant stand-ins for
+unsupported natives, list operations that look at ten elements, defpact
+steps that lose earlier writes). Ours keeps Pact 4's property language and
+messages but follows Pact 5 semantics soundly: what it cannot model it
+reports as unsupported. Code is evaluated symbolically from the IR into
+SMT-LIB2 for an external solver process (z3, or cvc5), and every
+counterexample is replayed in the VM, so an encoding bug cannot pass as a
+finding. See `docs/reference/verification.md`.
+
 ## Conformance
 
 `kda-pact-conformance` compares these crates with the reference `pact`
@@ -225,6 +237,17 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   no stack and no location (`<toplevel>:0`): the reference catches such
   Haskell exceptions only around the whole transaction (`kda-pact-vm`,
   `Machine::error`).
+- Coverage (`pact -c`) counts each term the reference's REPL evaluator
+  evaluates, including terms it builds itself: a constant at the call's
+  span after `compose-capability`, after `test-capability` of a managed or
+  event capability, and after capability governance; the five terms of
+  `(enforce-guard (keyset-ref-guard ksn))` at the module's span when a
+  keyset-governed module is upgraded; and a call through a module
+  reference twice. A file is reported under the path `load` was given but
+  counts only code whose resolved path is that same text, so a file loaded
+  relative to another directory is reported empty; loading a module again
+  restarts its function counts (`kda-pact-vm`, `Coverage`;
+  `kda-pact-repl`, `coverage`).
 - Modules Pact 4 stored are read from its JSON with the reference's
   translation (`kda-pact-ir`, `cbor::legacy`): its decoders for defpact and
   module guards read keys Pact 4 never wrote, so such guards read as
