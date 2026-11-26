@@ -9,6 +9,7 @@ pub mod names;
 mod pretty;
 pub mod principal;
 mod render;
+pub mod show;
 pub mod sort;
 pub mod time;
 mod type_name;

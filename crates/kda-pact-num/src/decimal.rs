@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use kda_pact_syntax::chars::is_space;
+
 use crate::Integer;
 
 /// The places `*` and `/` round to before normalising, `Data.Decimal`'s
@@ -53,6 +55,64 @@ impl Decimal {
   #[must_use]
   pub fn is_zero(&self) -> bool {
     self.mantissa.is_zero()
+  }
+
+  /// Haskell's `read :: String -> Decimal`, the reference's `Read`
+  /// instance, whose grammar is not a Pact literal's or [`parse`](Self::parse)'s:
+  /// surrounding whitespace, a sign, digits, an optional fraction and
+  /// exponent, at most 255 places.
+  #[must_use]
+  pub fn read_haskell(s: &str) -> Option<Self> {
+    /// Exponents past this are refused instead of computing a power of ten
+    /// with billions of digits.
+    const MAX_EXPONENT: i64 = 100_000;
+    let s = s.trim_matches(is_space);
+    let (negative, s) = match s.as_bytes().first() {
+      Some(b'-') => (true, &s[1..]),
+      Some(b'+') => (false, &s[1..]),
+      _ => (false, s),
+    };
+    let int_len = s.bytes().take_while(u8::is_ascii_digit).count();
+    if int_len == 0 {
+      return None;
+    }
+    let (int, rest) = s.split_at(int_len);
+    let (frac, rest) = match rest.strip_prefix('.') {
+      Some(r) => {
+        let n = r.bytes().take_while(u8::is_ascii_digit).count();
+        if n == 0 { ("", rest) } else { r.split_at(n) }
+      },
+      None => ("", rest),
+    };
+    let exp: i64 = match rest.strip_prefix(['e', 'E']) {
+      Some(r) => {
+        let (neg, r) = match r.as_bytes().first() {
+          Some(b'-') => (true, &r[1..]),
+          Some(b'+') => (false, &r[1..]),
+          _ => (false, r),
+        };
+        if r.is_empty() || !r.bytes().all(|b| b.is_ascii_digit()) {
+          return None;
+        }
+        let e: i64 = r.parse().ok()?;
+        if neg { -e } else { e }
+      },
+      None if rest.is_empty() => 0,
+      None => return None,
+    };
+    let mut n = Integer::parse(&format!("{int}{frac}"))?;
+    if negative {
+      n = -&n;
+    }
+    let e = i64::try_from(frac.len()).ok()? - exp;
+    if e < 0 {
+      if -e > MAX_EXPONENT {
+        return None;
+      }
+      Some(Self::new(0, &n * &Integer::ten_pow(u32::try_from(-e).ok()?)))
+    } else {
+      u8::try_from(e).ok().map(|places| Self::new(places, n))
+    }
   }
 
   /// Parses `[-]digits[.digits]`, keeping every written place.

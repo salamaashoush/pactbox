@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use kda_pact_syntax::chars::is_space;
 use num_bigint::{BigInt, Sign};
 use num_integer::Integer as _;
 use num_traits::{Signed, ToPrimitive};
@@ -43,6 +44,41 @@ impl Integer {
       Repr::Small(i) => Some(i),
       Repr::Big(_) => None,
     }
+  }
+
+  /// Haskell's `read :: String -> Integer`, the reference's `Read` instance,
+  /// whose grammar is not a Pact literal's: surrounding whitespace,
+  /// parentheses and a `-` followed by whitespace are allowed, as are `0x`
+  /// and `0o` literals.
+  #[must_use]
+  pub fn read_haskell(s: &str) -> Option<Self> {
+    let mut s = s.trim_matches(is_space);
+    while let Some(inner) = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+      s = inner.trim_matches(is_space);
+    }
+    let (negative, digits) = match s.strip_prefix('-') {
+      Some(rest) => (true, rest.trim_start_matches(is_space)),
+      None => (false, s),
+    };
+    let radix_digits = |prefix: [&str; 2], radix: u32| {
+      let rest = digits
+        .strip_prefix(prefix[0])
+        .or_else(|| digits.strip_prefix(prefix[1]))?;
+      Self::parse_radix(rest, radix)
+    };
+    let n = radix_digits(["0x", "0X"], 16)
+      .or_else(|| radix_digits(["0o", "0O"], 8))
+      .or_else(|| (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| Self::parse(digits))?)?;
+    Some(if negative { -&n } else { n })
+  }
+
+  /// Parses one or more digits in `radix`, with no sign or prefix.
+  #[must_use]
+  pub fn parse_radix(digits: &str, radix: u32) -> Option<Self> {
+    (!digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)))
+      .then(|| BigInt::parse_bytes(digits.as_bytes(), radix))
+      .flatten()
+      .map(Self::from_big)
   }
 
   /// Parses ASCII decimal digits with an optional leading `-`.

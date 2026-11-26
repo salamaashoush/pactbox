@@ -310,96 +310,18 @@ fn at_most_255_places(text: &str) -> Option<Decimal> {
   }
 }
 
-/// `fromRational . toRational`, normalised.
-fn json_decimal(text: &str) -> Option<Decimal> {
+/// aeson's `Number` as a `Decimal`: `fromRational . toRational`,
+/// normalised.
+#[must_use]
+pub fn decimal_from_number(text: &str) -> Option<Decimal> {
   at_most_255_places(text).map(|d| d.normalize())
 }
 
-/// Scientific's `round` to an integer, half to even. Beyond 255 fractional
-/// digits the value is first rounded at 255 places.
-fn json_integer(text: &str) -> Option<Integer> {
+/// aeson's `Number` as an `Integer`: Scientific's `round`, half to even.
+/// Beyond 255 fractional digits the value is first rounded at 255 places.
+#[must_use]
+pub fn integer_from_number(text: &str) -> Option<Integer> {
   at_most_255_places(text).map(|d| d.round_with(Rounding::HalfEven, 0).mantissa().clone())
-}
-
-/// `read :: String -> Integer` on the text form of a large integer:
-/// surrounding whitespace, parentheses and a leading `-` are allowed, as
-/// are `0x` and `0o` literals.
-fn read_integer(s: &str) -> Option<Integer> {
-  let mut s = s.trim_matches(kda_pact_syntax::chars::is_space);
-  while let Some(inner) = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
-    s = inner.trim_matches(kda_pact_syntax::chars::is_space);
-  }
-  let (negative, digits) = match s.strip_prefix('-') {
-    Some(rest) => (true, rest.trim_start_matches(kda_pact_syntax::chars::is_space)),
-    None => (false, s),
-  };
-  let radix_digits = |prefix: [&str; 2], radix: u32| {
-    let rest = digits
-      .strip_prefix(prefix[0])
-      .or_else(|| digits.strip_prefix(prefix[1]))?;
-    (!rest.is_empty() && rest.chars().all(|c| c.is_digit(radix)))
-      .then(|| num_bigint::BigInt::parse_bytes(rest.as_bytes(), radix))
-      .flatten()
-      .map(Integer::from_big)
-  };
-  let n = radix_digits(["0x", "0X"], 16)
-    .or_else(|| radix_digits(["0o", "0O"], 8))
-    .or_else(|| {
-      (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| Integer::parse(digits))?
-    })?;
-  Some(if negative { -&n } else { n })
-}
-
-/// `read :: String -> Decimal`: whitespace, a sign, digits, an optional
-/// fraction and exponent, at most 255 places.
-fn read_decimal(s: &str) -> Option<Decimal> {
-  let s = s.trim_matches(kda_pact_syntax::chars::is_space);
-  let (negative, s) = match s.as_bytes().first() {
-    Some(b'-') => (true, &s[1..]),
-    Some(b'+') => (false, &s[1..]),
-    _ => (false, s),
-  };
-  let int_len = s.bytes().take_while(u8::is_ascii_digit).count();
-  if int_len == 0 {
-    return None;
-  }
-  let (int, rest) = s.split_at(int_len);
-  let (frac, rest) = match rest.strip_prefix('.') {
-    Some(r) => {
-      let n = r.bytes().take_while(u8::is_ascii_digit).count();
-      if n == 0 { ("", rest) } else { r.split_at(n) }
-    },
-    None => ("", rest),
-  };
-  let exp: i64 = match rest.strip_prefix(['e', 'E']) {
-    Some(r) => {
-      let (neg, r) = match r.as_bytes().first() {
-        Some(b'-') => (true, &r[1..]),
-        Some(b'+') => (false, &r[1..]),
-        _ => (false, r),
-      };
-      if r.is_empty() || !r.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-      }
-      let e: i64 = r.parse().ok()?;
-      if neg { -e } else { e }
-    },
-    None if rest.is_empty() => 0,
-    None => return None,
-  };
-  let mut n = Integer::parse(&format!("{int}{frac}"))?;
-  if negative {
-    n = -&n;
-  }
-  let e = i64::try_from(frac.len()).ok()? - exp;
-  if e < 0 {
-    if -e > MAX_EXPONENT {
-      return None;
-    }
-    Some(Decimal::new(0, &n * &Integer::ten_pow(u32::try_from(-e).ok()?)))
-  } else {
-    u8::try_from(e).ok().map(|places| Decimal::new(places, n))
-  }
 }
 
 impl PactValue {
@@ -437,7 +359,7 @@ fn pact_value_inner(j: &Json) -> Option<PactValue> {
 
 fn literal(j: &Json) -> Option<PactValue> {
   match j {
-    Json::Number(n) => json_decimal(n).map(PactValue::Decimal),
+    Json::Number(n) => decimal_from_number(n).map(PactValue::Decimal),
     Json::String(s) => Some(PactValue::String(s.as_str().into())),
     Json::Bool(b) => Some(PactValue::Bool(*b)),
     Json::Null => Some(PactValue::Unit),
@@ -450,14 +372,14 @@ fn literal(j: &Json) -> Option<PactValue> {
 
 fn integer_codec(j: &Json) -> Option<Integer> {
   match j.get("int")? {
-    Json::Number(n) => json_integer(n),
-    Json::String(s) => read_integer(s),
+    Json::Number(n) => integer_from_number(n),
+    Json::String(s) => Integer::read_haskell(s),
     _ => None,
   }
 }
 
 fn decimal_codec(j: &Json) -> Option<Decimal> {
-  read_decimal(j.get("decimal")?.as_str()?)
+  Decimal::read_haskell(j.get("decimal")?.as_str()?)
 }
 
 fn list(j: &Json) -> Option<PactValue> {

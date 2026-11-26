@@ -14,13 +14,14 @@ use kda_pact_crypto::encode_base64url;
 use kda_pact_num::{Decimal, Integer};
 
 use crate::names::{FullyQualifiedName, KeySetName, ModuleName, QualifiedName, TableName};
+use crate::show;
 use crate::time::{ISO_FORMAT, Time};
 use crate::type_name::prim_name;
 use crate::types::{Schema, Type};
 use crate::value::{Guard, KeySet, ModRef, PactValue};
 use crate::{RED_ZONE, STACK_SEGMENT};
 
-pub use decode::{Json, decode_legacy_row};
+pub use decode::{Json, decimal_from_number, decode_legacy_row, integer_from_number};
 
 /// A field name and the writer of its value.
 type Member<'a> = (&'a str, &'a dyn Fn(&mut String));
@@ -76,7 +77,7 @@ fn is_safe(n: &Integer) -> bool {
 
 /// A JSON string, escaped as aeson does: `"`, `\`, `\n`, `\r`, `\t`, other
 /// controls as `\u00xx`, everything else raw.
-pub(crate) fn string(out: &mut String, s: &str) {
+pub fn string(out: &mut String, s: &str) {
   out.push('"');
   for c in s.chars() {
     match c {
@@ -108,7 +109,7 @@ fn object(out: &mut String, fields: &[Member<'_>]) {
   out.push('}');
 }
 
-fn array<T>(out: &mut String, items: impl IntoIterator<Item = T>, mut item: impl FnMut(&mut String, T)) {
+pub fn array<T>(out: &mut String, items: impl IntoIterator<Item = T>, mut item: impl FnMut(&mut String, T)) {
   out.push('[');
   for (i, x) in items.into_iter().enumerate() {
     if i > 0 {
@@ -122,10 +123,13 @@ fn array<T>(out: &mut String, items: impl IntoIterator<Item = T>, mut item: impl
 /// The order unordered-containers 0.2.15 iterated a `HashMap Text v` in,
 /// with hashable 1.3.0's FNV-1 over UTF-16LE: keys sorted by the hash's
 /// 4-bit groups from the least significant up, full collisions in
-/// ascending text order. `keys` must be ascending.
-pub(crate) fn legacy_key_order<'a, T>(keys: impl IntoIterator<Item = (&'a str, T)>) -> Vec<(&'a str, T)> {
-  let mut keyed: Vec<(u64, (&str, T))> = keys.into_iter().map(|kv| (trie_path(legacy_hash(kv.0)), kv)).collect();
-  keyed.sort_by_key(|(path, _)| *path);
+/// ascending text order.
+pub fn legacy_key_order<K: AsRef<str>, T>(entries: impl IntoIterator<Item = (K, T)>) -> Vec<(K, T)> {
+  let mut keyed: Vec<(u64, (K, T))> = entries
+    .into_iter()
+    .map(|kv| (trie_path(legacy_hash(kv.0.as_ref())), kv))
+    .collect();
+  keyed.sort_by(|(a, (ka, _)), (b, (kb, _))| (a, ka.as_ref()).cmp(&(b, kb.as_ref())));
   keyed.into_iter().map(|(_, kv)| kv).collect()
 }
 
@@ -156,45 +160,20 @@ fn integer(out: &mut String, n: &Integer) {
 
 fn decimal(out: &mut String, d: &Decimal) {
   if is_safe(d.mantissa()) {
-    scientific(out, d);
+    number(out, d);
   } else {
     let _ = write!(out, "{{\"decimal\":\"{d}\"}}");
   }
 }
 
-/// `Data.Scientific` of the decimal's value as aeson writes it: whole
-/// numbers as integers, otherwise fixed notation for `0.1 <= |x| < 10^7`
-/// and `d.ddde-n` outside.
-fn scientific(out: &mut String, d: &Decimal) {
+/// aeson's encoding of a `Scientific`: whole values as integers, others
+/// as `Data.Scientific`'s `show` writes them.
+pub fn number(out: &mut String, d: &Decimal) {
   let n = d.normalize();
   if n.places() == 0 {
     let _ = write!(out, "{}", n.mantissa());
-    return;
-  }
-  let digits = n.mantissa().abs().to_string();
-  if n.mantissa().signum() < 0 {
-    out.push('-');
-  }
-  // The value is 0.digits * 10^e.
-  let e = i64::try_from(digits.len()).unwrap_or(0) - i64::from(n.places());
-  // A non-whole value has fewer integer digits than digits, so `e` is
-  // below `digits.len()` in the fixed branch.
-  if (0..=7).contains(&e) {
-    let e = usize::try_from(e).unwrap_or(0);
-    if e == 0 {
-      out.push_str("0.");
-      out.push_str(&digits);
-    } else {
-      out.push_str(&digits[..e]);
-      out.push('.');
-      out.push_str(&digits[e..]);
-    }
   } else {
-    let (first, rest) = digits.split_at(1);
-    out.push_str(first);
-    out.push('.');
-    out.push_str(if rest.is_empty() { "0" } else { rest });
-    let _ = write!(out, "e{}", e - 1);
+    show::write_scientific(out, &n);
   }
 }
 

@@ -10,6 +10,7 @@ use std::fmt;
 
 use crate::names::{FullyQualifiedName, QualifiedName};
 use crate::pretty::Doc;
+use crate::show;
 use crate::value::{Guard, KeySet, KeySetPredicate, PactValue};
 use crate::{RED_ZONE, STACK_SEGMENT};
 
@@ -213,7 +214,7 @@ fn abbrev_doc_inner(v: &PactValue) -> Doc {
     PactValue::Decimal(d) if d.round_to(0) == *d => Doc::text(d.to_pact_string()),
     PactValue::Decimal(d) => abbreviate(&d.to_string(), 15),
     PactValue::Bool(_) | PactValue::Unit | PactValue::ModRef(_) => doc_inner(v),
-    PactValue::Time(t) => Doc::pretty_text(&t.format("%Y-%m-%d %H:%M:%S%Q %Z")),
+    PactValue::Time(t) => Doc::pretty_text(&show::time(*t)),
     PactValue::List(items) => {
       let mut parts = Vec::new();
       for (i, item) in items.iter().take(10).enumerate() {
