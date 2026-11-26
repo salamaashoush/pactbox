@@ -1,0 +1,20 @@
+//! Pact's REPL over the evaluator: `.repl` scripts and the prompt, the
+//! REPL-only natives (`expect`, `begin-tx`, `env-data`, ...) as host
+//! natives, test results, and a runner that executes script files in
+//! parallel.
+
+pub mod check;
+mod host;
+pub mod natives;
+pub mod output;
+mod render;
+mod repl;
+pub mod source;
+pub mod test_runner;
+
+pub use host::ReplConfig;
+pub use natives::ReplNative;
+pub use output::{Capture, Channel, Console, Discard, Output};
+pub use render::message;
+pub use repl::{Repl, ReplError, TestOutcome, TestResult, is_incomplete};
+pub use source::{Location, SpanInfo};

@@ -1,0 +1,16 @@
+; continue-pact and pact-state against a two-step defpact.
+
+(begin-tx)
+(module dp g
+  (defcap g () true)
+  (defpact two ()
+    (step (yield {"n": 1}))
+    (step (resume {"n" := n} (+ n 1)))))
+(commit-tx)
+
+(begin-tx)
+(dp.two)
+(expect "the first step yielded" {"n": 1} (at "yield" (pact-state)))
+(expect "the first step is 0" 0 (at "step" (pact-state)))
+(expect "the second step resumes the yield" 2 (continue-pact 1))
+(commit-tx)

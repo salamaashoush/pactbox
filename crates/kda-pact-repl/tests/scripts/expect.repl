@@ -1,0 +1,25 @@
+; An argument that is already a lambda is applied as given, so these
+; exercise the guarded evaluation without relying on argument thunking.
+
+(expect "lambdas are forced" (lambda () 1) (lambda () (+ 0 1)))
+(expect-failure "an error inside a lambda passes" (lambda () (enforce false "boom")))
+(expect-that "a predicate holds" (lambda (x) (> x 1)) 2)
+
+(begin-tx)
+(module m g
+  (defcap g () true)
+  (defcap E (x:integer) @event true)
+  (defcap C () true)
+  (defun emit (x:integer) (with-capability (E x) (enforce false "after the event")))
+  (defun needs-c () (require-capability (C))))
+(commit-tx)
+
+(expect-failure "an event before a failure" (lambda () (m.emit 1)))
+(expect "the failed expression's events are rolled back" [] (env-events true))
+
+(expect-failure "C is not granted" (lambda () (m.needs-c)))
+(test-capability (m.C))
+(expect "test-capability leaves C granted" true (m.needs-c))
+(begin-tx)
+(commit-tx)
+(expect-failure "commit-tx drops the grant" (lambda () (m.needs-c)))

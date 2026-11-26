@@ -1,0 +1,31 @@
+; Transactions: ids, what commit keeps, what rollback undoes.
+
+(expect "first tx is 0" "Begin Tx 0" (begin-tx))
+(module m g
+  (defcap g () true)
+  (defschema s v:integer)
+  (deftable t:{s})
+  (defun f () 1))
+(create-table t)
+(expect "commit reports the id it began with" "Commit Tx 0" (commit-tx))
+
+(expect "the id advanced on commit" "Begin Tx 1" (begin-tx))
+(expect "module admin is granted without governance" "Acquired module admin for: m" (env-module-admin m))
+(insert m.t "a" {"v": 1})
+(expect "the row is there inside the tx" ["a"] (keys m.t))
+(expect "rollback reports the open id" "Rollback Tx 1" (rollback-tx))
+(expect "rollback does not consume an id" "Begin Tx 1" (begin-tx))
+(commit-tx)
+
+(begin-tx)
+(env-module-admin m)
+(expect "rollback undid the insert" [] (keys m.t))
+(expect "modules committed earlier survive" 1 (m.f))
+(commit-tx)
+
+(begin-tx)
+(env-module-admin m)
+(insert m.t "b" {"v": 2})
+(env-events true)
+(expect "no events were emitted" [] (env-events true))
+(commit-tx)

@@ -1,0 +1,275 @@
+//! The REPL against scripts: the files under `tests/scripts` (each also
+//! passes under the reference `pact`), and the reference's observable
+//! output for results, prints, traces and errors.
+
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+
+use kda_pact_repl::test_runner::{self, FileStatus};
+use kda_pact_repl::{Capture, Channel, Repl, ReplConfig, ReplError, TestOutcome, is_incomplete};
+
+fn scripts() -> PathBuf {
+  Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("scripts")
+}
+
+fn script(name: &str) -> String {
+  scripts().join(name).to_string_lossy().into_owned()
+}
+
+type Ran = (Repl, Capture, Result<(), ReplError>);
+
+/// Runs `code` as a REPL script written to a scratch file.
+fn run_code(name: &str, code: &str) -> std::io::Result<Ran> {
+  let dir = std::env::temp_dir().join(format!("kda-pact-repl-{}-{name}", std::process::id()));
+  std::fs::create_dir_all(&dir)?;
+  let path = dir.join(name);
+  std::fs::write(&path, code)?;
+  let capture = Capture::default();
+  let mut repl = Repl::new(ReplConfig::default(), capture.clone());
+  let result = repl.run_file(&path.to_string_lossy());
+  Ok((repl, capture, result))
+}
+
+#[test]
+fn every_script_passes() {
+  let files = test_runner::discover(&[scripts()]).unwrap();
+  assert!(files.len() >= 4, "{files:?}");
+  let reports = test_runner::run_files(&files, ReplConfig::default(), NonZeroUsize::new(4).unwrap(), &|_| {});
+  assert_eq!(reports.len(), files.len());
+  for r in &reports {
+    assert!(
+      r.passed(),
+      "{}: {:?} {:?}",
+      r.path.display(),
+      r.status,
+      r.failures().collect::<Vec<_>>()
+    );
+  }
+}
+
+#[test]
+fn reports_keep_the_order_of_their_files() {
+  let files = test_runner::discover(&[scripts()]).unwrap();
+  let reports = test_runner::run_files(&files, ReplConfig::default(), NonZeroUsize::new(3).unwrap(), &|_| {});
+  let paths: Vec<&PathBuf> = reports.iter().map(|r| &r.path).collect();
+  assert_eq!(paths, files.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn print_writes_values_as_the_repl_renders_them() {
+  let capture = Capture::default();
+  let mut repl = Repl::new(ReplConfig::default(), capture.clone());
+  repl.run_file(&script("print.repl")).unwrap();
+  assert_eq!(
+    capture.texts(Channel::Print),
+    [
+      "\"printed\"",
+      "{\"a\": true,\"b\": [1 2.0]}",
+      "KeySet {keys: [],pred: keys-all}"
+    ]
+  );
+}
+
+#[test]
+fn the_gas_log_reports_each_charge_since_it_was_last_read() {
+  let (_, capture, result) = run_code(
+    "gaslog.repl",
+    "(env-gasmodel \"table\")\n(env-gaslimit 100000)\n(env-gaslog)\n(map (+ 1) [1 2 3])\n(env-gaslog)\n(env-gaslog)\n",
+  )
+  .unwrap();
+  result.unwrap();
+  let traces = capture.texts(Channel::Trace);
+  assert_eq!(traces[2], "[\"Enabled gas log\"]");
+  let log = &traces[4];
+  assert!(
+    log.starts_with("[\"TOTAL: 1315mG\" \"GConcat (ListConcat (GasListLength 3)) "),
+    "{log}"
+  );
+  assert!(log.contains("gaslog.repl:3:11-3:18: 300mG\""), "{log}");
+  assert_eq!(log.matches("mG\"").count(), 15, "{log}");
+  assert_eq!(traces[5], "[\"TOTAL: 0mG\"]");
+}
+
+#[test]
+fn top_level_results_are_traced_and_unit_is_not() {
+  let (_, capture, result) = run_code(
+    "trace.repl",
+    "(begin-tx)\n(module m g (defcap g () true) (defun f () 1))\n(+ 1 2)\n(print 1)\n(commit-tx)\n",
+  )
+  .unwrap();
+  result.unwrap();
+  let traces = capture.texts(Channel::Trace);
+  assert_eq!(traces.len(), 4, "{traces:?}");
+  assert_eq!(traces[0], "\"Begin Tx 0\"");
+  assert!(traces[1].starts_with("Loaded module m, hash "), "{}", traces[1]);
+  assert_eq!(traces[2], "3");
+  assert_eq!(traces[3], "\"Commit Tx 0\"");
+}
+
+#[test]
+fn a_failed_expect_is_recorded_and_returned_not_raised() {
+  let (repl, capture, result) = run_code(
+    "expect.repl",
+    "(expect \"one\" 1 1)\n(expect \"two\" 1 2)\n(expect \"decimal is not integer\" 1 1.0)\n",
+  )
+  .unwrap();
+  result.unwrap();
+  let results = repl.results();
+  assert_eq!(results.len(), 3);
+  assert!(results[0].passed());
+  assert_eq!(
+    results[1].outcome,
+    TestOutcome::Failed("FAILURE: two expected: 1, received: 2".into())
+  );
+  assert_eq!(
+    results[2].outcome,
+    TestOutcome::Failed("FAILURE: decimal is not integer expected: 1, received: 1.0".into())
+  );
+  assert_eq!(repl.failures().len(), 2);
+  assert!(
+    repl.failures()[0]
+      .to_string()
+      .ends_with(":FAILURE: two expected: 1, received: 2")
+  );
+  assert_eq!(
+    capture.texts(Channel::Trace)[1],
+    "\"FAILURE: two expected: 1, received: 2\""
+  );
+}
+
+#[test]
+fn expect_failure_on_a_value_records_a_failure() {
+  let (repl, _, result) = run_code("expect-failure.repl", "(expect-failure \"no error\" 1)\n").unwrap();
+  result.unwrap();
+  assert_eq!(
+    repl.failures()[0].outcome,
+    TestOutcome::Failed("FAILURE: no error: expected failure, got result".into())
+  );
+}
+
+#[test]
+fn an_uncaught_error_renders_with_its_excerpt_and_frames() {
+  let (_, _, result) = run_code(
+    "err.repl",
+    "(module m g (defcap g () true) (defun f (x) (enforce (> x 1) \"too small\")))\n(m.f 0)\n",
+  )
+  .unwrap();
+  let e = result.unwrap_err();
+  let text = e.to_string();
+  let lines: Vec<&str> = text.lines().collect();
+  assert!(lines[0].ends_with("err.repl:1:44: too small"), "{text}");
+  assert_eq!(
+    lines[1],
+    " 1 | (module m g (defcap g () true) (defun f (x) (enforce (> x 1) \"too small\")))"
+  );
+  assert_eq!(lines[2], format!("   | {}{}", " ".repeat(44), "^".repeat(29)));
+  assert!(
+    lines[3].starts_with("  at(m.f.{uyvHOc2jDkgObjX9rwhmkAqz6UriDi96kyUlLMwCe8A} 0):"),
+    "{text}"
+  );
+}
+
+#[test]
+fn a_syntax_error_stops_the_file_before_anything_runs() {
+  let (_, capture, result) = run_code("syntax.repl", "(print \"never\")\n(+ 1\n").unwrap();
+  let text = result.unwrap_err().to_string();
+  assert!(capture.lines().is_empty());
+  assert_eq!(text.lines().nth(1), Some(" 1 | (print \"never\")"));
+  assert!(text.ends_with("   | ^\n\n"), "{text:?}");
+}
+
+#[test]
+fn syntax_errors_use_the_repl_wording_and_span_their_token() {
+  let (_, _, result) = run_code("wording.repl", "(module m g (defcap g () true) \"doc\" \"doc2\")").unwrap();
+  let text = result.unwrap_err().to_string();
+  let lines: Vec<&str> = text.lines().collect();
+  assert!(lines[0].ends_with("wording.repl:1:31: Expected: [')']"), "{text}");
+  assert_eq!(lines[2], format!("   | {}^^^^^", " ".repeat(31)));
+  let (_, _, result) = run_code("lexical.repl", "(+ 1 \"abc\n").unwrap();
+  let text = result.unwrap_err().to_string();
+  assert!(
+    text
+      .lines()
+      .next()
+      .unwrap()
+      .ends_with("lexical.repl:1:6: Lexical Error: String literal parsing error:  newline in string literal"),
+    "{text}"
+  );
+}
+
+#[test]
+fn an_error_in_a_loaded_module_renders_against_the_module_file() {
+  let module = "(module m g\n  (defcap g () true)\n  (defun inner (x:integer)\n    (enforce (> x 10) \"too small\"))\n  (defun outer (x:integer)\n    (inner (+ x 1))))\n";
+  let dir = std::env::temp_dir().join(format!("kda-pact-repl-{}-crossfile", std::process::id()));
+  std::fs::create_dir_all(&dir).unwrap();
+  std::fs::write(dir.join("crossfile.pact"), module).unwrap();
+  let main = dir.join("crossfile.repl");
+  std::fs::write(&main, "(load \"crossfile.pact\")\n(m.outer 1)\n").unwrap();
+  let mut repl = Repl::new(ReplConfig::default(), Capture::default());
+  let text = repl.run_file(&main.to_string_lossy()).unwrap_err().to_string();
+  let lines: Vec<&str> = text.lines().collect();
+  assert!(lines[0].ends_with("crossfile.pact:4:4: too small"), "{text}");
+  assert_eq!(lines[1], " 4 |     (enforce (> x 10) \"too small\"))");
+  assert!(lines[3].starts_with("  at(m.inner."), "{text}");
+  assert!(lines[3].ends_with("/crossfile.pact:5:4-5:19"), "{text}");
+  assert!(lines[4].starts_with("  at(m.outer."), "{text}");
+  assert!(lines[4].ends_with("/crossfile.repl:1:0-1:11"), "{text}");
+
+  let main = dir.join("crossfile-gas.repl");
+  std::fs::write(
+    &main,
+    "(env-gasmodel \"table\")\n(env-gaslimit 100000)\n(load \"crossfile.pact\")\n(env-gaslog)\n(m.outer 20)\n(env-gaslog)\n",
+  )
+  .unwrap();
+  let capture = Capture::default();
+  let mut repl = Repl::new(ReplConfig::default(), capture.clone());
+  repl.run_file(&main.to_string_lossy()).unwrap();
+  let log = capture.texts(Channel::Trace).pop().unwrap();
+  assert!(
+    log.contains(&format!(
+      "\"GNative (RBuiltinWrap CoreAdd) {}: 100mG\"",
+      dir.join("crossfile.pact:5:11-5:18").display()
+    )),
+    "{log}"
+  );
+}
+
+#[test]
+fn pact_files_see_only_core_natives() {
+  let (_, _, result) = run_code("core.pact", "(print 1)\n").unwrap();
+  assert!(result.unwrap_err().to_string().contains("print"));
+}
+
+#[test]
+fn a_missing_load_escapes_expect_failure() {
+  let (repl, _, result) = run_code("missing.repl", "(expect-failure \"io\" (load \"nonexistent.repl\"))\n").unwrap();
+  assert!(matches!(result, Err(ReplError::Io { .. })), "{result:?}");
+  assert!(repl.results().is_empty());
+}
+
+#[test]
+fn rendered_reports_name_the_file() {
+  let report = test_runner::run_file(Path::new(&script("tx.repl")), ReplConfig::default());
+  assert!(matches!(report.status, FileStatus::Passed), "{:?}", report.status);
+  assert!(report.passed_count() >= 8);
+}
+
+#[test]
+fn input_with_an_open_form_is_incomplete() {
+  assert!(is_incomplete("(+ 1"));
+  assert!(is_incomplete("(module m g\n  (defun f () 1)"));
+  assert!(!is_incomplete("(+ 1 2)"));
+  assert!(!is_incomplete("(+ 1 2))"));
+  assert!(!is_incomplete("\"open string"));
+}
+
+#[test]
+fn interactive_input_runs_against_one_session() {
+  let capture = Capture::default();
+  let mut repl = Repl::new(ReplConfig::default(), capture.clone());
+  repl.eval("(env-data {\"x\": 5})").unwrap();
+  repl.eval("(read-integer \"x\")").unwrap();
+  assert_eq!(capture.texts(Channel::Trace), ["\"Setting transaction data\"", "5"]);
+  let e = repl.eval("(enforce false \"no\")").unwrap_err().to_string();
+  assert!(e.starts_with("(interactive):1:0: no\n"), "{e}");
+}

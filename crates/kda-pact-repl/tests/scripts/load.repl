@@ -1,0 +1,6 @@
+; `load` resolves paths against the loading file's directory, and a loaded
+; file's environment changes persist.
+
+(load "sub/inner.repl")
+(expect "a definition from a nested load" 3 (deeper.three))
+(expect "env-data set by the loaded file" "inner" (read-string "from"))

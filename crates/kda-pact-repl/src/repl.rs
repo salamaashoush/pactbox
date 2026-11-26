@@ -1,0 +1,154 @@
+//! The REPL session callers drive: run a script, evaluate prompt input,
+//! read the recorded test results.
+
+use std::fmt;
+use std::rc::Rc;
+
+use kda_pact_syntax::{Entry, ErrorAt, SyntaxErrorKind, SyntaxKind, parse};
+use kda_pact_value::Text;
+use kda_pact_vm::{Machine, PactError};
+
+use crate::host::{Host, ReplConfig};
+use crate::output::Output;
+use crate::render;
+use crate::source::{Location, Source};
+
+/// One REPL session: an evaluator over an in-memory database, plus the
+/// state REPL natives keep.
+pub struct Repl {
+  machine: Machine,
+  host: Rc<Host>,
+}
+
+impl Repl {
+  #[must_use]
+  pub fn new(config: ReplConfig, output: impl Output + 'static) -> Self {
+    let host = Host::new(config, Box::new(output));
+    let machine = host.fresh_machine();
+    Self { machine, host }
+  }
+
+  /// Runs a script as `pact FILE` does: a `load` with reset, so the file
+  /// starts from an empty database.
+  ///
+  /// # Errors
+  ///
+  /// The first uncaught error, or the file (or one it loads) not being
+  /// readable.
+  pub fn run_file(&mut self, path: &str) -> Result<(), ReplError> {
+    let result = self.host.load_file(&mut self.machine, path, true);
+    self.finish(result)
+  }
+
+  /// Runs code typed at the prompt, as the file `(interactive)`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`run_file`](Self::run_file).
+  pub fn eval(&mut self, code: &str) -> Result<(), ReplError> {
+    let result = self.host.interpret_interactive(&mut self.machine, code);
+    self.finish(result)
+  }
+
+  fn finish(&self, result: Result<(), Box<PactError>>) -> Result<(), ReplError> {
+    let Err(error) = result else { return Ok(()) };
+    let top = self.host.take_error_source();
+    if let Some(io) = self.host.take_io_failure() {
+      return Err(ReplError::Io {
+        path: io.path,
+        error: io.error,
+      });
+    }
+    if render::is_abort(&error) {
+      return Err(ReplError::Abort(error.to_string()));
+    }
+    let (source, frames) = self.host.error_sources(&error, &top);
+    Err(ReplError::Pact { error, source, frames })
+  }
+
+  /// Every `expect`-style result recorded so far, in execution order.
+  #[must_use]
+  pub fn results(&self) -> Vec<TestResult> {
+    self.host.results().to_vec()
+  }
+
+  /// The recorded results that did not pass, in execution order.
+  #[must_use]
+  pub fn failures(&self) -> Vec<TestResult> {
+    self.host.results().iter().filter(|r| !r.passed()).cloned().collect()
+  }
+}
+
+/// Whether prompt input stops only because a form is still open, so the
+/// prompt should read another line.
+#[must_use]
+pub fn is_incomplete(code: &str) -> bool {
+  let parsed = parse(code, Entry::Repl);
+  parsed.consensus_error().is_some_and(|e| {
+    e.at == ErrorAt::Eof && matches!(e.kind, SyntaxErrorKind::Expected(set) if set.contains(SyntaxKind::RParen))
+  })
+}
+
+#[derive(Debug)]
+pub enum ReplError {
+  /// A Pact error, with the source its location is in and the source
+  /// each of its stack frames' locations is in.
+  Pact {
+    error: Box<PactError>,
+    source: Rc<Source>,
+    frames: Vec<Rc<Source>>,
+  },
+  /// A script, or a file it loads, could not be read.
+  Io { path: String, error: std::io::Error },
+  /// The reference's process aborted with this message, which no handler
+  /// sees and which carries no location.
+  Abort(String),
+}
+
+impl fmt::Display for ReplError {
+  /// The reference's rendering: the located block for a Pact error, which
+  /// ends in a newline; `<path>: <reason>` for a file that could not be
+  /// read; the bare message of an abort.
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Pact { error, source, frames } => f.write_str(&render::located(error, source, frames)),
+      Self::Io { path, error } => write!(f, "{path}: {error}"),
+      Self::Abort(message) => f.write_str(message),
+    }
+  }
+}
+
+impl std::error::Error for ReplError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TestOutcome {
+  Passed,
+  /// The failure text, which is also the native's return value.
+  Failed(String),
+}
+
+/// One `expect`, `expect-failure` or `expect-that`.
+#[derive(Clone, Debug)]
+pub struct TestResult {
+  pub name: Text,
+  pub location: Location,
+  pub outcome: TestOutcome,
+}
+
+impl TestResult {
+  #[must_use]
+  pub fn passed(&self) -> bool {
+    self.outcome == TestOutcome::Passed
+  }
+}
+
+/// `file:sl:sc-el:ec:<failure text>`, as the reference prints a failed
+/// result; a pass prints its name.
+impl fmt::Display for TestResult {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match &self.outcome {
+      TestOutcome::Passed => write!(f, "{}:{}", self.location, self.name),
+      TestOutcome::Failed(msg) => write!(f, "{}:{msg}", self.location),
+    }
+  }
+}

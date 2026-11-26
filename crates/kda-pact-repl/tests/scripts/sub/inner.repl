@@ -1,0 +1,2 @@
+(env-data {"from": "inner"})
+(load "deeper/d.pact")

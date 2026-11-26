@@ -1,0 +1,21 @@
+[package]
+name = "kda-pact-repl"
+description = "Pact's REPL: script loading, REPL-only natives, test results and a parallel test runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kda-pact-crypto.workspace = true
+kda-pact-db.workspace = true
+kda-pact-ir.workspace = true
+kda-pact-num.workspace = true
+kda-pact-syntax.workspace = true
+kda-pact-value.workspace = true
+kda-pact-vm.workspace = true
