@@ -1,5 +1,6 @@
 mod decimal;
 mod double;
+mod float;
 mod integer;
 mod literal;
 mod trans;
