@@ -1,0 +1,319 @@
+//! Lowering from the syntax tree to the IR, with the reference desugarer's
+//! observable behaviour: its rewrites, lookup order, de Bruijn indices,
+//! definition order, and which error it reports first.
+//!
+//! A form is desugared whole before any name in it is resolved, so a
+//! syntax-level error anywhere in a module beats every resolution error.
+//! Nothing is evaluated: constants stay terms for the VM to evaluate before
+//! the module is hashed.
+
+mod desugar;
+mod resolve;
+mod scc;
+
+use std::collections::BTreeSet;
+
+use kda_pact_syntax::LineIndex;
+use kda_pact_syntax::ast::Item;
+use kda_pact_value::{FullyQualifiedName, Hash, KeySetName, ModuleHash, ModuleName, QualifiedName, Text};
+
+use self::desugar::{Desugarer, SDef, SDefKind, SGov, SInterface, SModule};
+use self::resolve::{Current, Resolver, check_implements};
+use self::scc::{Component, Deps, components};
+use crate::def::{DefKind, Governance, Interface, Module, TopLevel};
+use crate::env::LowerEnv;
+use crate::error::{LowerError, LowerErrorKind as K};
+use crate::hash::{interface_placeholder, module_placeholder};
+use crate::term::Span;
+
+/// A lowered top-level form and the modules it depends on.
+#[derive(Debug)]
+pub struct Lowered {
+  pub top_level: TopLevel,
+  /// Other modules whose members the form refers to.
+  pub deps: BTreeSet<ModuleName>,
+}
+
+/// The module REPL top-level definitions belong to.
+#[must_use]
+pub fn repl_module() -> (ModuleName, ModuleHash) {
+  (
+    ModuleName::new("#repl", None),
+    ModuleHash(Hash(std::sync::Arc::from(&b"#repl"[..]))),
+  )
+}
+
+/// Lowers one top-level form. `src` must have parsed without errors, and
+/// `lines` must index it.
+///
+/// # Errors
+///
+/// The reference's desugar and resolution errors, or whatever the
+/// environment fails with while loading modules.
+pub fn lower<E: LowerEnv>(item: Item<'_>, src: &str, lines: &LineIndex, env: &mut E) -> Result<Lowered, E::Error> {
+  let flags = env.flags();
+  let host = |name: &str| env.host_native(name);
+  let host_apply = |native, argc| env.host_apply(native, argc);
+  let d = Desugarer {
+    lines,
+    src,
+    flags,
+    host: &host,
+    host_apply: &host_apply,
+  };
+  // The desugar phase only reads the environment; resolution needs it
+  // mutably, so each arm desugars fully before resolving.
+  match item {
+    Item::Module(m) => {
+      let code = Text::from(m.0.text());
+      let sm = d.module(m)?;
+      lower_module(sm, code, env)
+    },
+    Item::Interface(i) => {
+      let code = Text::from(i.0.text());
+      let si = d.interface(i)?;
+      lower_interface(si, code, env)
+    },
+    Item::Use(u) => {
+      let si = d.import(u)?;
+      let mut r = Resolver::new(env);
+      r.import(&si.import, si.span)?;
+      let deps = r.deps;
+      Ok(Lowered {
+        top_level: TopLevel::Use(si.import),
+        deps,
+      })
+    },
+    Item::Expr(e) => {
+      let node = d.expr(e)?;
+      let mut r = Resolver::new(env);
+      let body = r.top_term(&node)?;
+      Ok(Lowered {
+        top_level: TopLevel::Term(body),
+        deps: r.deps,
+      })
+    },
+    Item::Defun(f) => {
+      let sd = d.defun(f)?;
+      lower_repl_def(&sd, env)
+    },
+    Item::Defconst(c) => {
+      let sd = d.defconst(c)?;
+      lower_repl_def(&sd, env)
+    },
+  }
+}
+
+fn repl_resolver<E: LowerEnv>(env: &mut E) -> Resolver<'_, E> {
+  let mut r = Resolver::new(env);
+  r.current = Some(Current {
+    name: repl_module().0,
+    implements: Vec::new(),
+    interface: false,
+  });
+  r
+}
+
+/// A REPL `defun` sees itself, a `defconst` does not get the chance: both
+/// are bound at top level before their bodies are lowered.
+fn lower_repl_def<E: LowerEnv>(sd: &SDef, env: &mut E) -> Result<Lowered, E::Error> {
+  let (module, hash) = repl_module();
+  let fqn = FullyQualifiedName {
+    module,
+    name: sd.name.clone(),
+    hash,
+  };
+  let mut r = repl_resolver(env);
+  let top_level = match &sd.kind {
+    SDefKind::Defun(sig, body) => {
+      let defun = r.defun_with(sd, sig, body, |r| r.replace_top_level(&sd.name, fqn, DefKind::Defun))?;
+      TopLevel::ReplDefun(defun)
+    },
+    SDefKind::Const { spec_span, ty, value } => {
+      r.replace_top_level(&sd.name, fqn, DefKind::Const);
+      TopLevel::ReplDefConst(r.defconst(sd, *spec_span, ty.as_ref(), value)?)
+    },
+    _ => unreachable!("REPL scripts define only functions and constants at top level"),
+  };
+  Ok(Lowered {
+    top_level,
+    deps: r.deps,
+  })
+}
+
+/// Definitions in dependency order; the first cycle is an error at its
+/// first definition. Collecting the dependencies forces every term.
+fn ordered(defs: &[SDef], module: &ModuleName) -> Result<Vec<usize>, LowerError> {
+  let names: BTreeSet<Text> = defs.iter().map(|d| d.name.clone()).collect();
+  let dependencies = defs
+    .iter()
+    .map(|d| Deps::of(d, module, &names))
+    .collect::<Result<Vec<_>, _>>()?;
+  let keys: Vec<&str> = defs.iter().map(|d| &*d.name).collect();
+  let edges: Vec<Vec<&str>> = dependencies.iter().map(|s| s.iter().map(|t| &**t).collect()).collect();
+  let mut order = Vec::with_capacity(defs.len());
+  for c in components(&keys, &edges) {
+    match c {
+      Component::Acyclic(i) => order.push(i),
+      Component::Cyclic(cycle) => {
+        let names = cycle.iter().map(|&i| defs[i].name.clone()).collect();
+        return Err(LowerError::new(
+          K::RecursionDetected(module.clone(), names),
+          defs[cycle[0]].span,
+        ));
+      },
+    }
+  }
+  Ok(order)
+}
+
+fn governance<E: LowerEnv>(sm: &SModule, name: &ModuleName, hash: &ModuleHash) -> Result<Governance, E::Error> {
+  let invalid = |n: &Text| {
+    LowerError::new(
+      K::InvalidGovernanceRef(QualifiedName {
+        name: n.clone(),
+        module: name.clone(),
+      }),
+      sm.span,
+    )
+  };
+  match &sm.governance {
+    SGov::KeySet(raw) => match KeySetName::parse(raw) {
+      Some(k) => Ok(Governance::KeySet(k)),
+      None => Err(LowerError::new(K::InvalidKeysetNameFormat(raw.clone()), sm.span).into()),
+    },
+    SGov::Cap(cap) => match find_forcing(&sm.defs, cap)? {
+      Some(SDef {
+        kind: SDefKind::Cap(sig, ..),
+        name: cap,
+        ..
+      }) if sig.args.is_empty() => Ok(Governance::Capability(FullyQualifiedName {
+        module: name.clone(),
+        name: cap.clone(),
+        hash: hash.clone(),
+      })),
+      Some(d) => Err(invalid(&d.name).into()),
+      None => Err(invalid(cap).into()),
+    },
+  }
+}
+
+/// The first definition named `name`, forcing each definition up to it as
+/// the reference's search does.
+fn find_forcing<'d>(defs: &'d [SDef], name: &Text) -> Result<Option<&'d SDef>, LowerError> {
+  for d in defs {
+    d.force()?;
+    if &d.name == name {
+      return Ok(Some(d));
+    }
+  }
+  Ok(None)
+}
+
+fn lower_module<E: LowerEnv>(sm: SModule, code: Text, env: &mut E) -> Result<Lowered, E::Error> {
+  let placeholder = module_placeholder();
+  let mut r = Resolver::new(env);
+  let name = r.mangle(sm.name.clone());
+  let governance = governance::<E>(&sm, &name, &placeholder)?;
+  let order = ordered(&sm.defs, &name)?;
+  for imp in &sm.imports {
+    r.import(&imp.import, sm.span)?;
+  }
+  let mut implements = Vec::with_capacity(sm.implements.len());
+  for i in &sm.implements {
+    implements.push(r.resolve_interface_name(i, sm.span)?);
+  }
+  r.current = Some(Current {
+    name: name.clone(),
+    implements: implements.clone(),
+    interface: false,
+  });
+  let mut seen = BTreeSet::new();
+  let mut defs = Vec::with_capacity(order.len());
+  for i in order {
+    let sd = &sm.defs[i];
+    if !seen.insert(sd.name.clone()) {
+      return Err(duplicate(&sd.name, &name, sm.span).into());
+    }
+    let def = r.def(sd)?;
+    r.bind_own(&sd.name, &placeholder, def.kind(), true);
+    defs.push(def);
+  }
+  r.current = None;
+  for i in &implements {
+    check_implements(&mut r, &defs, &name, i, sm.span)?;
+  }
+  let module = Module {
+    name,
+    governance,
+    defs,
+    blessed: sm.blessed,
+    imports: sm.imports.into_iter().map(|i| i.import).collect(),
+    implements,
+    hash: placeholder,
+    tx_hash: r.env.tx_hash(),
+    code,
+    span: sm.span,
+  };
+  r.env.module_lowered(&module)?;
+  Ok(Lowered {
+    top_level: TopLevel::Module(module),
+    deps: r.deps,
+  })
+}
+
+fn lower_interface<E: LowerEnv>(si: SInterface, code: Text, env: &mut E) -> Result<Lowered, E::Error> {
+  let placeholder = interface_placeholder();
+  let mut r = Resolver::new(env);
+  let name = r.mangle(si.name.clone());
+  let order = ordered(&si.defs, &name)?;
+  for imp in &si.imports {
+    r.import(&imp.import, si.span)?;
+  }
+  r.current = Some(Current {
+    name: name.clone(),
+    implements: Vec::new(),
+    interface: true,
+  });
+  let mut seen = BTreeSet::new();
+  let mut functions = BTreeSet::new();
+  let mut defs = Vec::with_capacity(order.len());
+  for i in order {
+    let sd = &si.defs[i];
+    if !seen.insert(sd.name.clone()) {
+      return Err(duplicate(&sd.name, &name, si.span).into());
+    }
+    let def = r.if_def(sd, &functions)?;
+    if let Some(kind) = def.kind() {
+      r.bind_own(&sd.name, &placeholder, kind, false);
+    }
+    if matches!(sd.kind, SDefKind::IfDefun(_)) {
+      functions.insert(sd.name.clone());
+    }
+    defs.push(def);
+  }
+  let interface = Interface {
+    name,
+    defs,
+    imports: si.imports.into_iter().map(|i| i.import).collect(),
+    hash: placeholder,
+    tx_hash: r.env.tx_hash(),
+    code,
+    span: si.span,
+  };
+  r.env.interface_lowered(&interface)?;
+  Ok(Lowered {
+    top_level: TopLevel::Interface(interface),
+    deps: r.deps,
+  })
+}
+
+fn duplicate(def: &Text, module: &ModuleName, span: Span) -> LowerError {
+  LowerError::new(
+    K::DuplicateDefinition(QualifiedName {
+      name: def.clone(),
+      module: module.clone(),
+    }),
+    span,
+  )
+}
