@@ -1,0 +1,2182 @@
+# Extracted from pact tests/AnalyzeSpec.hs at v4.13.1-10-gd6df7d49; oracle verdicts from the pact 4.13.1 binary run on `wrap code model` + (verify 'test).
+# Format: '=== name', 'key: value' lines, then '--- model' and '--- code'; a section's text is its lines up to the next marker or end of file, joined with newlines (no trailing newline unless a blank line precedes the marker).
+=== describe-namespace-1
+line: 626
+expect: verification-failure
+oracle: failure
+oracle-message: Invalid native 'describe-namespace' in module code
+note: the oracle output does not distinguish a VerificationFailure from a check failure
+--- model
+--- code
+(defun test () (describe-namespace 'test))
+=== enforce-guard-row-level-1
+line: 980
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema token-row
+  name:string
+  balance:integer
+  g:guard)
+(deftable tokens:{token-row})
+
+(defun test:integer (acct:string)
+  @model
+    [(property (forall (row:string)
+       (when (row-read tokens row)
+         (row-enforced tokens "g" row))))]
+  (with-read tokens acct { "g" := g, "balance" := bal }
+    (enforce-guard g)
+    bal))
+=== keyset-ref-guard-1
+line: 989
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model [(property (authorized-by "foo"))]
+  (enforce-guard (keyset-ref-guard "foo")))
+=== emit-event-1
+line: 1000
+expect: verified
+oracle: ok
+--- model
+--- code
+(defcap CAP ()
+  @event
+  true)
+
+(defun test ()
+  (emit-event (CAP)))
+=== create-user-guard-passing-1
+line: 1032
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun enforce-range:bool (x:integer)
+  (enforce (> x 1) ""))
+
+(defun test:bool (x:integer)
+  @model [(property (> x 1))]
+  (enforce-guard (create-user-guard (enforce-range x))))
+=== create-capability-pact-guard-failure-1
+line: 1083
+expect: falsified
+pending: true
+oracle: ok
+note: pending in the reference (xdescribeWith "TODO fix pact guard FV #1061"); disagreement: Haskell expects falsified, oracle gave ok
+--- model
+--- code
+(defcap CAP (i:integer)
+  true)
+
+(defpact testpact ()
+  (step
+    (with-capability (CAP 2)
+      (enforce-guard
+        (create-capability-pact-guard (CAP 1)))))
+  (step true))
+=== call-by-value-semantics-for-inlining-1
+line: 1123
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun id:string (s:string)
+  s
+  s)
+
+(defun test:string ()
+  @model [(property (my-column-delta 1))]
+  (id
+    (write accounts "bob"
+      {"balance": (+ 1 (at 'balance (read accounts "bob")))})
+    ))
+=== property-language-can-describe-whether-1
+line: 1376
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model [(property governance-passes)]
+  (enforce-guard (create-module-guard "governance")))
+=== keyset-based-governance-is-connected-to-1
+line: 1386
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model [(property (authorized-by 'ks))]
+  (enforce-guard (create-module-guard "governance")))
+=== authorized-by-inlines-definitions-1
+line: 1396
+expect: verified
+oracle: ok
+--- model
+--- code
+(defconst testname: string 'ks)
+(defun test:bool ()
+  @model[(property (authorized-by testname))]
+  (enforce-guard (create-module-guard "governance")))
+=== string-length-1
+line: 1593
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+  @model [ (property (= result 2)) ]
+  (length "ab"))
+=== list-length-1
+line: 1602
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+  @model [ (property (= result 3)) ]
+  (length [5 5 5]))
+=== object-length-1
+line: 1611
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+  @model [ (property (= result 3)) ]
+  (length {"ab": 7, "cd": 8, "ef": 9}))
+=== object-equality-1
+line: 1742
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool (a:object{account})
+  @doc ""
+  @model [(property (and result (= a a)))]
+  (= a a))
+=== merging-objects-1
+line: 1768
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema person name:string age:integer)
+
+(defun test:object{person} ()
+  @doc   ""
+  @model [(property (= {"name": "brian", "age": 100} result))]
+
+  ; merge is left-biased
+  (+ {"age": 100} {"age": 1, "name": "brian"}))
+=== conserves-mass-decimal-1
+line: 1968
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema account2
+  @doc   "accounts schema"
+  @model [(invariant (>= balance 0.0))]
+  balance:decimal)
+(deftable accounts2:{account2})
+
+(defun test:string (from:string to:string amount:decimal)
+  (let ((from-bal (at 'balance (read accounts2 from)))
+        (to-bal   (at 'balance (read accounts2 to))))
+    (enforce (> amount 0.0)       "Non-positive amount")
+    (enforce (>= from-bal amount) "Insufficient Funds")
+    (enforce (!= from to)         "Sender is the recipient")
+    (update accounts2 from { "balance": (- from-bal amount) })
+    (update accounts2 to   { "balance": (+ to-bal amount) })))
+=== cell-delta-integer-1
+line: 2068
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model
+    [ (property
+        (not (exists (row:string) (= (cell-delta accounts 'balance row) 2)))
+      )
+    ]
+  (with-read accounts "bob" { "balance" := old-bob }
+    (update accounts "bob" { "balance": (+ old-bob 2) })
+
+    ; This overwrites the previous value:
+    (update accounts "bob" { "balance": (+ old-bob 3) })
+    ))
+=== block-height-field-1
+line: 2219
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+  @model [(property (>= result 0))]
+  (at "block-height" (chain-data)))
+=== gas-limit-field-1
+line: 2250
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+  @model [(property (>= result 0))]
+  (at "gas-limit" (chain-data)))
+=== gas-price-field-1
+line: 2259
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:decimal ()
+  @model [(property (>= result 0.0))]
+  (at "gas-price" (chain-data)))
+=== caching-1
+line: 2290
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model [(property result)]
+  (= (chain-data) (chain-data)))
+=== diff-time-implementation-1291-1
+line: 2362
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:decimal ()
+  @model[(property (= result -60.0))]
+  (diff-time (time "2021-01-01T00:00:00Z") (time "2021-01-01T00:01:00Z")))
+
+(defun test1:decimal ()
+  @model[(property (= result -61.0))]
+  (diff-time (time "2021-01-01T00:00:00Z") (time "2021-01-01T00:01:01Z")))
+
+(defun test2:decimal ()
+  @model[(property (= result 1.0))]
+  (diff-time (time "2021-01-01T00:00:01Z") (time "2021-01-01T00:00:00Z")))
+=== diff-time-implementation-as-property-1
+line: 2371
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:decimal (a: time b: time)
+  @model[(property (> (diff-time a b) 0.0))]
+  (enforce (> (diff-time a b) 0.0) "a-b > 0")
+ 1.0)
+=== without-specified-base-as-property-1
+line: 2391
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+  @model[(property (= result (str-to-int "123")))]
+  (str-to-int "123"))
+=== concrete-string-and-base-as-property-1
+line: 2431
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+@model[(property (= result (str-to-int 10 "123")))]
+(str-to-int 10 "123"))
+=== concrete-string-and-symbolic-base-1
+line: 2459
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer (base:integer)
+  @model [(property (when (= result 8) (= base 8)))]
+  (str-to-int base "10"))
+=== schema-invariants-1
+line: 2633
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema ints-row
+  @doc "doc"
+  @model
+    [ (invariant (> pos 0))
+      (invariant (< neg 0))
+    ]
+  pos:integer
+  neg:integer)
+(deftable ints:{ints-row} "Table of positive and negative integers")
+
+(defun test:bool ()
+  (with-read ints "any index" { "pos" := p, "neg" := n }
+    (enforce (> p 0) "is not positive")
+    (enforce (< n 0) "is not negative")
+    ))
+=== schema-invariants-not-equals-1
+line: 2651
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema ints-row
+  @doc   "doc"
+  @model [(invariant (!= nonzero 0))]
+  nonzero:integer)
+(deftable ints:{ints-row})
+
+(defun test:bool ()
+  (with-read ints "any index" { "nonzero" := nz }
+    (enforce (or (> nz 0) (< nz 0)) "is zero")))
+=== schema-invariants-equals-1
+line: 2671
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema ints-row
+  @doc   "doc"
+  @model [(invariant (= zero 0))]
+  zero:integer)
+(deftable ints:{ints-row})
+
+(defun test:bool ()
+  (with-read ints "any index" { "zero" := z }
+    (enforce (= z 0) "is not zero")))
+=== for-reads-1
+line: 2679
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema coin-schema
+  @model [(invariant (<= 0.0 balance))]
+  balance:decimal
+  guard:guard)
+(deftable coin-table:{coin-schema})
+
+(defun transfer:string ()
+  (with-read coin-table 'receiver { "guard" := g }
+    "we should support not binding a column with an invariant defined on it"))
+=== for-writes-1
+line: 2693
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema coin-schema
+  @model [(invariant (= 0.0 balance))]
+  balance:decimal
+  guard:guard)
+(deftable coin-table:{coin-schema})
+
+(defun test:string (account:string new-guard:guard)
+  (update coin-table account { "guard" : new-guard }))
+=== format-in-property-1
+line: 2750
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "Hello Pact"))]
+  (format "Hello {}" ["Pact"]))
+=== format-in-property-2
+line: 2751
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result ""))]
+  (format "Hello {}" ["Pact"]))
+=== format-in-property-dynamic-1
+line: 2761
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string (s:string)
+  @model [(property (= result "Hello Pact"))]
+
+  (enforce (= s "Pact") "")
+  (format "Hello {}" [s]))
+=== format-in-property-dynamic-2
+line: 2762
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string (s:string)
+  @model [(property (= result ""))]
+
+  (enforce (= s "Pact") "")
+  (format "Hello {}" [s]))
+=== is-principal-1
+line: 2854
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model[ (property (= result (is-principal "k:462e97a099987f55f6a2b52e7bfd52a36b4b5b470fed0816a3d9b26f9450ba69")))]
+  (enforce (is-principal "k:462e97a099987f55f6a2b52e7bfd52a36b4b5b470fed0816a3d9b26f9450ba69") "")
+  (enforce (is-principal (create-principal (read-keyset "keyset"))) "")
+  true
+  )
+=== hash-property-str-1
+line: 2872
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result (hash "hello")))]
+  (hash "hello"))
+=== hash-property-int-1
+line: 2880
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result (hash 1)))]
+  (hash 1))
+=== hash-property-dec-1
+line: 2888
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result (hash 1.1)))]
+  (hash 1.1))
+=== hash-property-bool-1
+line: 2896
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result (hash false)))]
+  (hash false))
+=== hash-symbolic-integer-shim-1
+line: 2905
+expect: verified
+oracle: ok
+note: oracle OutputWarning: Shimmed native 'hash' (of type 'integer', substitute 'A_fIcwIweiXXYXnKU59CNCAUoIXHXwQtB_D8xhEflLY'))
+--- model
+--- code
+(defun test: string (x: integer)
+    ;; shim value (hash 1)
+    @model[(property (= result "A_fIcwIweiXXYXnKU59CNCAUoIXHXwQtB_D8xhEflLY"))]
+    (hash x))
+=== hash-symbolic-bool-shim-1
+line: 2913
+expect: verified
+oracle: ok
+note: oracle OutputWarning: Shimmed native 'hash' (of type 'bool', substitute 'LCgKNFtF9rwWL0OuXGJUvt0vjzlTR1uOu-1mlTRsmag')
+--- model
+--- code
+(defun test: string (x: bool)
+    ;; shim value (hash "true")
+    @model[(property (= result "LCgKNFtF9rwWL0OuXGJUvt0vjzlTR1uOu-1mlTRsmag"))]
+    (hash x))
+=== hash-symbolic-string-shim-1
+line: 2921
+expect: verified
+oracle: ok
+note: oracle OutputWarning: Shimmed native 'hash' (of type 'string', substitute 'HsVo-gcG-pk1BciGr2xovMyR7sVH0Kt9gTgqicXDXMM'))
+--- model
+--- code
+(defun test: string (x: string)
+    ;; shim value (hash "hello pact")
+    @model[(property (= result "HsVo-gcG-pk1BciGr2xovMyR7sVH0Kt9gTgqicXDXMM"))]
+    (hash x))
+=== enforce-keyset-row-level-read-1
+line: 2955
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema central-bank-schema
+  @doc   "central bank"
+  @model
+    [ (invariant (= 1000000 (+ reserve circulation)))
+      (invariant (>= reserve 0))
+      (invariant (>= circulation 0))
+    ]
+  reserve:integer
+  circulation:integer)
+(deftable central-bank-table:{central-bank-schema})
+
+(defun test (amt:integer)
+  "Issue some amount of currency"
+
+  (let*
+    ((before (read central-bank-table "singleton"))
+     (new-reserve     (- (at 'reserve before)     amt))
+     (new-circulation (+ (at 'circulation before) amt))
+    )
+
+    (enforce (> amt 0) "")
+    (enforce (>= new-reserve 0) "")
+
+    (update central-bank-table "singleton" {
+      'reserve: new-reserve,
+      'circulation: new-circulation
+    })))
+=== evaluation-by-sbv-1
+line: 3031
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:bool ()
+  @model
+    [ (property
+        (and
+          (exists (i:integer) (> i 0))
+          (not (exists (i:integer) (> i 0)))))
+    ]
+  true)
+=== string-concatenation-1
+line: 3045
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema sch
+  @model [(invariant (= (+ col col) "abcabc"))]
+  col:string)
+(deftable t:{sch})
+(defun test:string ()
+  @model [(property (= result "abc"))]
+  (at "col" (read t 'key)))
+=== invariant-features-string-length-1
+line: 3058
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema sch
+  @model [(invariant (= (length col) 1))]
+  col:string)
+(deftable t:{sch})
+(defun test:string ()
+  @model [(property (= (length result) 1))]
+  (at "col" (read t 'key)))
+=== string-to-int-1
+line: 3061
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema sch
+  @model [(invariant (= (str-to-int col) 50))]
+  col:string)
+(deftable t:{sch})
+(defun test:string ()
+  @model [(property (when (= (length result) 2) (= result "50")))]
+  (at "col" (read t 'key)))
+=== invariant-features-string-contains-1
+line: 3073
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema sch
+  @model [(invariant (contains "foo" col))]
+  col:string)
+(deftable t:{sch})
+(defun test:string ()
+  @model [(property (> (length result) 2))]
+  (at "col" (read t 'key)))
+=== floor-on-decimal-balance-using-constant-1
+line: 3085
+expect: verified
+oracle: ok
+--- model
+--- code
+(defconst MINIMUM_PRECISION 12
+  "Minimum allowed precision for coin transactions")
+(defschema coin-schema
+  @model [(invariant (= (floor balance MINIMUM_PRECISION) balance))]
+  balance:decimal
+  guard:guard)
+(deftable coin-table:{coin-schema})
+
+(defun test:decimal ()
+  @model [(property (= (floor result MINIMUM_PRECISION) result))]
+  (at "balance" (read coin-table 'account1)))
+=== table-quantification-1
+line: 3428
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema simple-schema balance:integer)
+(deftable simple-table:{simple-schema})
+
+(defschema additional-schema name:string)
+(deftable additional-table:{additional-schema})
+
+(defun test1:integer ()
+  @doc   "don't touch a table"
+  @model
+    [ (property (forall (table:table) (not (table-written table))))
+      (property (forall (table:table) (not (table-read table))))
+    ]
+  1)
+
+(defun test2:string ()
+  @doc "write a table"
+  @model
+    [
+      (property (exists (table:table) (table-written table)))
+      (property (forall (table:table) (not (table-read table))))
+    ]
+  (insert simple-table "joel" { 'balance : 5 }))
+
+(defun test3:object{simple-schema} ()
+  @doc   "read a table"
+  @model
+    [
+      (property (forall (table:table) (not (table-written table))))
+      (property (exists (table:table) (table-read table)))
+    ]
+  (read simple-table "joel"))
+=== column-read-1
+line: 3431
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema sch a:integer b:integer)
+(deftable tab:{sch})
+
+(defun test:integer ()
+  @model [
+    (property (column-read tab 'a))
+    (property (not (column-read tab 'b)))
+  ]
+  (with-read tab "key" { "a" := a }
+    a))
+=== column-quantification-1
+line: 3507
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema simple-schema balance:integer)
+(deftable simple-table:{simple-schema})
+
+(defun test1:integer ()
+  @doc   "don't touch a column"
+  @model
+    [
+      (property (forall (column:(column-of simple-table))
+        (not (column-written simple-table column))))
+      ; ^- equisatisfiable -v
+      (property (not (exists (column:(column-of simple-table))
+        (column-written simple-table column))))
+
+      (property (forall (column:(column-of simple-table))
+        (not (column-read simple-table column))))
+      ; ^- equisatisfiable -v
+      (property (not (exists (column:(column-of simple-table))
+        (column-read simple-table column))))
+    ]
+  1)
+
+(defun test2:string ()
+  @doc "write a column"
+  @model
+    [
+      (property (exists (column:(column-of simple-table))
+        (column-written simple-table column)))
+      ; ^- equisatisfiable -v
+      (property (not (forall (column:(column-of simple-table))
+        (not (column-written simple-table column)))))
+
+      (property (forall (column:(column-of simple-table))
+        (not (column-read simple-table column))))
+      ; ^- equisatisfiable -v
+      (property (not (exists (column:(column-of simple-table))
+        (column-read simple-table column))))
+    ]
+  (insert simple-table "joel" { 'balance : 5 }))
+
+(defun test3:object{simple-schema} ()
+  @doc   "read a column"
+  @model
+    [
+      (property (forall (column:(column-of simple-table))
+        (not (column-written simple-table column))))
+      ; ^- equisatisfiable -v
+      (property (not (exists (column:(column-of simple-table))
+        (column-written simple-table column))))
+
+      (property (exists (column:(column-of simple-table))
+        (column-read simple-table column)))
+      ; ^- equisatisfiable -v
+      (property (not (forall (column:(column-of simple-table))
+        (not (column-read simple-table column)))))
+    ]
+  (read simple-table "joel"))
+=== at-properties-verify-1
+line: 3545
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema user
+  @doc "user info"
+  @model
+    [
+      (invariant (>= (length first) 2))
+      (invariant (>= (length last) 2))
+      (invariant (=  (length ssn) 9))
+      (invariant (>= balance 0))
+    ]
+  first:string
+  last:string
+  ssn:string
+  balance:integer
+  )
+
+(defun test:object{user} (first:string last:string ssn:string balance:integer)
+  @doc "make a user"
+  @model
+    [ (property (= (at 'first result) first))
+      (property (= (at 'last result) last))
+      (property (= (at 'ssn result) ssn))
+      (property (= (at 'balance result) balance))
+    ]
+   { 'first:first, 'last:last, 'ssn:ssn, 'balance:balance })
+=== user-defined-properties-verify-1
+line: 3561
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string (from:string to:string)
+  @model
+    [ (property (my-column-delta 0))
+      (property conserves-balance)
+      (property conserves-balance2)
+    ]
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+=== user-defined-properties-verify-2
+line: 3572
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string (from:string to:string)
+  @model [(property conserves-balance)]
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      ; (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+=== user-defined-properties-verify-3
+line: 3573
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string (from:string to:string)
+  @model [(property conserves-balance2)]
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      ; (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+=== user-defined-properties-verify-4
+line: 3574
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string (from:string to:string)
+  @model [(property (my-column-delta 0))]
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      ; (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+=== user-defined-properties-verify-5
+line: 3575
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string (from:string to:string)
+  @model [(property (my-column-delta 1))]
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      ; (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+=== user-defined-properties-can-t-be-1
+line: 3584
+expect: falsified
+oracle: failure
+oracle-message: could not parse bad-recursive-prop: couldn't find property variable bad-recursive-prop
+note: fails while parsing the property (recursive defproperty is rejected), not a solver falsification
+--- model
+--- code
+(defun test:string (from:string to:string)
+  @model [(property bad-recursive-prop)]
+  "foo")
+=== user-defined-properties-can-t-be-2
+line: 3591
+expect: falsified
+oracle: failure
+oracle-message: could not parse (bad-recursive-prop2 0): in (bad-recursive-prop2 d), couldn't find property named bad-recursive-prop2
+note: fails while parsing the property (recursive defproperty is rejected), not a solver falsification
+--- model
+--- code
+(defun test:string (from:string to:string)
+  @model [(property (bad-recursive-prop2 0))]
+  "foo")
+=== references-to-module-constants-1
+line: 3717
+expect: verified
+oracle: ok
+--- model
+--- code
+(defconst FOO "FOO")
+
+(defun test:string ()
+  @model [(property (= result FOO))]
+  FOO)
+=== module-scoped-properties-verify-1
+line: 3741
+expect: verified
+oracle: ok
+--- model
+(property conserves-balance)
+--- code
+(defun okay:string (from:string to:string)
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+=== module-scoped-properties-verify-2
+line: 3742
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.bad
+--- model
+(property conserves-balance)
+--- code
+(defun bad:string ()
+  (with-read accounts "joel" { "balance" := bal }
+    (update accounts "joel" { "balance": (+ bal 1000000000) })))
+=== module-scoped-properties-verify-3
+line: 3743
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.bad
+--- model
+(property conserves-balance)
+--- code
+(defun bad:string ()
+  (with-read accounts "joel" { "balance" := bal }
+    (update accounts "joel" { "balance": (+ bal 1000000000) })))
+(defun okay:string (from:string to:string)
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+
+=== module-scoped-properties-verify-4
+line: 3744
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.bad
+--- model
+(property conserves-balance)
+--- code
+(defun okay:string (from:string to:string)
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+(defun bad:string ()
+  (with-read accounts "joel" { "balance" := bal }
+    (update accounts "joel" { "balance": (+ bal 1000000000) })))
+
+=== module-scoped-properties-verify-5
+line: 3746
+expect: verified
+oracle: ok
+--- model
+(property conserves-balance {'except: [bad]})
+--- code
+(defun okay:string (from:string to:string)
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+(defun bad:string ()
+  (with-read accounts "joel" { "balance" := bal }
+    (update accounts "joel" { "balance": (+ bal 1000000000) })))
+
+=== module-scoped-properties-verify-6
+line: 3748
+expect: verified
+oracle: ok
+--- model
+(property conserves-balance {'only:   [good]})
+--- code
+(defun okay:string (from:string to:string)
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+(defun bad:string ()
+  (with-read accounts "joel" { "balance" := bal }
+    (update accounts "joel" { "balance": (+ bal 1000000000) })))
+
+=== module-scoped-properties-verify-7
+line: 3751
+expect: verified
+oracle: ok
+--- model
+(property conserves-balance {'except: []})
+--- code
+(defun okay:string (from:string to:string)
+  (enforce (!= from to) "sender and receive must not be the same")
+  (with-read accounts from { "balance" := from-bal }
+    (with-read accounts to { "balance" := to-bal }
+      (update accounts from { "balance": (- from-bal 1) })
+      (update accounts to   { "balance": (+ to-bal 1) }))))
+=== module-scoped-properties-verify-8
+line: 3752
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.bad
+--- model
+(property conserves-balance {'except: []})
+--- code
+(defun bad:string ()
+  (with-read accounts "joel" { "balance" := bal }
+    (update accounts "joel" { "balance": (+ bal 1000000000) })))
+=== module-scoped-properties-verify-9
+line: 3754
+expect: verified
+oracle: ok
+--- model
+(property conserves-balance {'only:   []    })
+--- code
+(defun bad:string ()
+  (with-read accounts "joel" { "balance" := bal }
+    (update accounts "joel" { "balance": (+ bal 1000000000) })))
+=== module-scoped-properties-verify-10
+line: 3755
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.bad
+--- model
+(property conserves-balance {'only:   [bad]})
+--- code
+(defun bad:string ()
+  (with-read accounts "joel" { "balance" := bal }
+    (update accounts "joel" { "balance": (+ bal 1000000000) })))
+=== read-property-1
+line: 3763
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:object{account} (acct:string)
+  @model [(property (= result (read accounts acct 'before)))]
+  (read accounts acct))
+=== read-property-2
+line: 3771
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:object{account} (acct:string)
+  @model [(property (= result (read accounts acct 'before)))]
+  (read accounts 'brian))
+=== read-property-3
+line: 3782
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string (acct:string)
+  @model
+    [ (property
+        (= 100
+          (at 'balance (read accounts acct 'after))))
+    ]
+  (write accounts acct { 'balance: 100 }))
+=== read-property-4
+line: 3794
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string (acct:string)
+  @model
+    [ (property
+        (= 100
+          (at 'balance (read accounts acct 'after))))
+    ]
+  (write accounts acct { 'balance: 0 }))
+=== read-property-5
+line: 3807
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string (acct:string)
+  @model
+    [ (property
+        (=
+          (+ (at 'balance (read accounts acct 'before)) 100)
+             (at 'balance (read accounts acct 'after))))
+    ]
+  (with-read accounts acct { 'balance := bal }
+    (write accounts acct { 'balance: (+ 100 bal) })))
+=== read-property-6
+line: 3821
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string (acct:string)
+  @model
+    [ (property
+        (=
+          (+ (at 'balance (read accounts acct 'before)) 100)
+             (at 'balance (read accounts acct 'after))))
+    ]
+  (with-read accounts acct { 'balance := bal }
+    (write accounts 'brian { 'balance: (+ 100 bal) })))
+=== list-literals-1
+line: 3871
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [a b c]))]
+  [a b c])
+=== list-literals-2
+line: 3872
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [a b]))]
+  [a b c])
+=== make-list-1
+line: 3901
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer)
+  @model
+    [ (property (= (length result) 5))
+    , (property
+        (forall (i:integer)
+          (when
+            (and
+              (>= i 0)
+              (<  i 5))
+            (= (at i result) a))))
+    , (property (not (!=
+        (take 0 (make-list 2 0))
+        (take 0 (make-list 2 0)))))
+    ]
+  (make-list 5 a))
+=== enumeration-positive-1
+line: 3910
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result (enumerate 0 10)))]
+  (enumerate 0 10 1))
+=== enumeration-positive-2
+line: 3911
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result (enumerate 0 10 1)))]
+  (enumerate 0 10 1))
+=== enumeration-positive-from-to-1
+line: 3920
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [10]))]
+  (enumerate 10 10))
+=== enumeration-positive-inc-0-1
+line: 3929
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [10]))]
+  (enumerate 10 10 0))
+=== enumeration-positive-from-inc-to-1
+line: 3938
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [10]))]
+  (enumerate 10 15 10))
+=== enumeration-negative-1
+line: 3948
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result (enumerate 10 1 -1)))]
+  (enumerate 10 1 -1))
+=== enumeration-negative-2
+line: 3949
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [10 9 8 7 6 5 4 3 2 1]))]
+  (enumerate 10 1 -1))
+=== enumeration-negative-should-fail-1
+line: 3958
+expect: falsified
+oracle: load-error
+oracle-message: error: expected: ")", ",", ":",
+note: disagreement: the code does not load in Pact 4, so the Haskell test passes on the load error alone; no solver verdict
+--- model
+--- code
+(defun test:[integer] ()
+@model [(property (= result (enumerate 10 1 1))]
+  (enumerate 10 1 1))
+=== enumeration-positive-should-fail-1
+line: 3966
+expect: falsified
+oracle: load-error
+oracle-message: error: expected: ")", ",", ":",
+note: disagreement: the code does not load in Pact 4, so the Haskell test passes on the load error alone; no solver verdict
+--- model
+--- code
+(defun test:[integer] ()
+@model [(property (= result (enumerate 1 10 -1))]
+  (enumerate 1 10 -1))
+=== enumeration-positiv-with-step-1
+line: 3975
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [0 2 4 6 8 10]))]
+  (enumerate 0 10 2))
+=== enumeration-positiv-with-step-2
+line: 3976
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result []))]
+  (enumerate 0 10 2))
+=== string-drop-1
+line: 3985
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "c"))]
+  (drop 2 "abc"))
+=== string-drop-2
+line: 3986
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "bc"))]
+  (drop 2 "abc"))
+=== string-drop-3
+line: 3993
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "ab"))]
+  (drop -1 "abc"))
+=== string-drop-4
+line: 3994
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "a"))]
+  (drop -1 "abc"))
+=== string-drop-5
+line: 4003
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result ""))
+          (property (= (length result) 0))
+         ]
+  (drop 4 "abc"))
+=== string-take-1
+line: 4011
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "ab"))]
+  (take 2 "abc"))
+=== string-take-2
+line: 4012
+expect: falsified
+oracle: load-error
+oracle-message: error: expected: ")", ",", ":", ":=", (list), [list],
+note: disagreement: the code does not load in Pact 4, so the Haskell test passes on the load error alone; no solver verdict
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "bc"]))]
+  (take 2 "abc"))
+=== string-take-3
+line: 4019
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "bc"))]
+  (take -2 "abc"))
+=== string-take-4
+line: 4020
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "ab"))]
+  (take -2 "abc"))
+=== string-take-5
+line: 4029
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "abc"))
+          (property (= (length result) 3))
+         ]
+  (take 4 "abc"))
+=== string-take-6
+line: 4036
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model [(property (= result true))]
+  (= "" (take 0 "abc")))
+=== list-drop-1
+line: 4044
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [c]))]
+  (drop 2 [a b c]))
+=== list-drop-2
+line: 4045
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [b c]))]
+  (drop 2 [a b c]))
+=== list-drop-3
+line: 4052
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [a b]))]
+  (drop -1 [a b c]))
+=== list-drop-4
+line: 4053
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [a]))]
+  (drop -1 [a b c]))
+=== list-drop-5
+line: 4062
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result []))
+          (property (= (length result) 0))
+         ]
+  (drop 4 [a b c]))
+=== list-take-1
+line: 4070
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [a b]))]
+  (take 2 [a b c]))
+=== list-take-2
+line: 4071
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [b c]))]
+  (take 2 [a b c]))
+=== list-take-3
+line: 4078
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [b c]))]
+  (take -2 [a b c]))
+=== list-take-4
+line: 4079
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [a b]))]
+  (take -2 [a b c]))
+=== list-take-5
+line: 4088
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [a b c]))
+          (property (= (length result) 3))
+         ]
+  (take 4 [a b c]))
+=== list-take-6
+line: 4095
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool (a:integer b:integer c:integer)
+  @model [(property (= result true))]
+  (= [] (take 0 [a b c])))
+=== list-at-1
+line: 4103
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer (a:integer b:integer c:integer)
+  @model [(property (= result a))]
+  (at 0 [a b c]))
+=== list-at-2
+line: 4110
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer (ix:integer)
+  @model [(property (= result ix))]
+  (at ix [0 1 2]))
+=== list-at-3
+line: 4118
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer (list:[integer])
+  @model [(property (when (> (length list) 2) (= result (at 2 list))))]
+  (at 2 list))
+=== string-contains-1
+line: 4134
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model [(property (= result true))]
+  (contains "foo" "foobar"))
+=== list-contains-1
+line: 4142
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool (a:integer b:integer c:integer)
+  @model [(property (= result true))]
+  (contains a [a b c]))
+=== list-contains-2
+line: 4143
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:bool (a:integer b:integer c:integer)
+  @model [(property (= result false))]
+  (contains a [a b c]))
+=== list-concat-1
+line: 4151
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result [a b]))]
+  (+ [a b] [c]))
+=== list-concat-2
+line: 4152
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result (+ [a] [b c])))]
+  (+ [a b] [c]))
+=== list-reverse-1
+line: 4155
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer c:integer)
+  @model [(property (= result (reverse [a b c])))]
+  [c b a])
+=== list-sort-1
+line: 4162
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun min:integer (x:integer y:integer)
+  (if (< x y) x y))
+
+(defun test:integer (a:integer b:integer c:integer)
+  @model [(property (= result (at 0 (sort [a b c]))))]
+  (min a (min b c)))
+=== list-distinct-1
+line: 4178
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer)
+  @model [(property (= result [a b]))]
+  (enforce (not (= a b)) "")
+  (distinct [a b a]))
+=== list-distinct-2
+line: 4179
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer)
+  @model [(property (= result [a b a]))]
+  (enforce (not (= a b)) "")
+  (distinct [a b a]))
+=== list-distinct-property-1
+line: 4187
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] (a:integer b:integer)
+  @model [(property (= result (distinct [a b a])))]
+  (distinct [a b a]))
+=== identity-1
+line: 4190
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+  @model []
+  (identity 1))
+=== list-map-1
+line: 4197
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [1 2 3]))]
+  (map (identity) [1 2 3]))
+=== list-map-2
+line: 4203
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [2 3 4]))]
+  (map (+ 1) [1 2 3]))
+=== list-map-3
+line: 4209
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [1 1 1]))]
+  (map (constantly 1) [1 2 3]))
+=== constantly-1
+line: 4216
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [2 2 2]))]
+  (map (compose (constantly 1) (+ 1)) [1 2 3]))
+=== list-map-4
+line: 4224
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [1 1 1]))]
+  (map (compose (+ 1) (constantly 1)) [1 2 3]))
+=== list-filter-1
+line: 4231
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[integer] ()
+  @model [(property (= result [2 3 4]))]
+  (filter (> 5) [2 6 3 7 4 8]))
+=== list-filter-2
+line: 4237
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[string] ()
+  @model [(property (= result ["dog" "has" "fleas"]))]
+  (filter (compose (length) (< 2)) ["my" "dog" "has" "fleas"]))
+=== list-fold-1
+line: 4244
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer ()
+  @model [(property (= result 115))]
+  (fold (+) 0 [100 10 5]))
+=== list-fold-2
+line: 4249
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model[(property (= result false))]
+  (fold (lambda (p: bool curr:string) false) false [""]))
+=== and-1
+line: 4256
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model [(property (= result false))]
+  (and? (> 20) (> 10) 15))
+=== or-1
+line: 4263
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool ()
+  @model [(property (= result true))]
+  (or? (> 20) (> 10) 15))
+=== typeof-1
+line: 4274
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [(property (= result "string"))]
+  (typeof "foo"))
+=== nested-application-of-higher-order-1
+line: 4281
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun child: bool (accParent: bool l: [integer])
+   (fold (lambda (acc:bool x:integer) (and (= x 0) acc)) accParent l))
+
+(defun parent: bool ()
+   @model[(property (= result false))]
+   (fold (child) true [[1]]))
+=== nested-application-of-higher-order-2
+line: 4290
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun child: [bool] (l : [integer])
+  (map (= 0) l))
+
+(defun parent: [[bool]] ()
+  (map (child) [[1]]))
+=== associativity-of-addition-1
+line: 4345
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool (a:integer b:integer c:integer)
+  @model [ (property result) ]
+  (= (+ a (+ b c)) (+ (+ a b) c)))
+=== associativity-of-list-concatenation-1
+line: 4352
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool (a:[integer] b:[integer] c:[integer])
+  @model [ (property result) ]
+  (= (+ a (+ b c)) (+ (+ a b) c)))
+=== testing-monotonicity-of-a-function-1
+line: 4359
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun f:integer (x:integer)
+  (if (< x 0) (- x 5) (- x 3)))
+
+(defun test:bool (a:integer b:integer)
+  @model [ (property result) ]
+  ; a < b => f(a) < f(b)
+  (or (< a b)
+      (not (< (f a) (f b)))
+      )
+  )
+=== working-payment-step-checking-1
+line: 4374
+expect: verified
+oracle: ok
+--- model
+--- code
+(defpact payment (payer payer-entity payee
+                  payee-entity amount:integer)
+  @model
+    [ (property (= (column-delta accounts 'balance) 0))
+    ]
+  (step-with-rollback
+    @model [ (property (= (column-delta accounts 'balance) (- amount))) ]
+    payer-entity
+    (debit payer amount)
+    (credit payer amount))
+  (step
+    @model [ (property (= (column-delta accounts 'balance) amount)) ]
+    payee-entity
+    (credit payee amount)))
+
+(defun debit (acct amount)
+  (let ((bal (at 'balance (read accounts acct))))
+    (enforce (> amount 0)    "Non-positive amount")
+    (enforce (>= bal amount) "Insufficient Funds")
+    (update accounts acct { "balance": (- bal amount) })))
+
+(defun credit (acct amount)
+  (let ((bal (at 'balance (read accounts acct))))
+    (enforce (> amount 0)    "Non-positive amount")
+    (update accounts acct { "balance": (+ bal amount) })))
+=== failing-payment-step-checking-1
+line: 4404
+expect: falsified
+oracle: load-error
+oracle-message: error: Expected: atom, Expected: list, Expected: literal, Unexpected end of input
+note: disagreement: the code does not load in Pact 4, so the Haskell test passes on the load error alone; no solver verdict
+--- model
+--- code
+(defpact payment (payer:string payer-entity:string payee:string
+                  payee-entity:string amount:integer
+                  payer-bal:integer payee-bal:integer)
+  @model
+    [ (property
+        (when
+          ; assumptions
+          (and (>= payer-bal amount)
+          (and (= payer-bal (at 'balance (read accounts payer 'before)))
+          (and (= payee-bal (at 'balance (read accounts payee 'before)))
+               (!= payer payee))))
+
+          ; conclusion
+          (= (column-delta accounts 'balance) 0)))
+    ]
+  (step-with-rollback payer-entity
+    @model [ (property (= (column-delta accounts 'balance) (- amount))) ]
+    (update-bal payer (- payer-bal amount) "step 1")
+    (update-bal payer payer-bal "rollback 1"))
+  (step payee-entity
+    @model [ (property (= (column-delta accounts 'balance) amount)) ]
+    (update-bal payee (+ payee-bal amount) "step 2")))
+
+(defun update-bal (acct balance msg:string)
+  (enforce (>= balance 0)    "Non-positive balance")
+  (update accounts acct { "balance": balance }))
+=== single-step-pact-1
+line: 4434
+expect: verified
+oracle: ok
+--- model
+--- code
+(defpact payment ()
+  @model
+    [ (property (= (column-delta accounts 'balance) 0))
+    ]
+  (step (doit 0)))
+
+(defun doit (amt:integer)
+  (let ((acct "joel"))
+    (with-read accounts acct { "balance" := bal }
+      (update accounts acct { "balance": (+ bal amt) }))))
+=== single-step-pact-2
+line: 4447
+expect: verified
+oracle: ok
+--- model
+--- code
+(defpact payment ()
+  @model [ (property (= (column-delta accounts 'balance) 0)) ]
+  (step "foo"))
+=== many-step-pact-1
+line: 4454
+expect: verified
+oracle: ok
+--- model
+--- code
+(defpact payment ()
+  @model
+    [ (property (= (column-delta accounts 'balance) 0))
+    ]
+  (step (doit 0))
+  (step (doit 0))
+  (step (doit 0))
+  (step (doit 0))
+  (step (doit 0))
+  (step (doit 0)))
+
+(defun doit (amt:integer)
+  (let ((acct "joel"))
+    (with-read accounts acct { "balance" := bal }
+      (update accounts acct { "balance": (+ bal amt) }))))
+=== result-in-defpact-property-1
+line: 4472
+expect: verification-failure
+oracle: failure
+oracle-message: Invalid usage of `result` within a defpact model
+note: the oracle output does not distinguish a VerificationFailure from a check failure
+--- model
+--- code
+(defpact err ()
+  @model [ (property (= result 1)) ]
+  (step 1))
+=== nontrivial-many-step-pact-1
+line: 4479
+expect: verified
+oracle: ok
+--- model
+--- code
+(defpact payment ()
+  @model
+    [ (property (= (column-delta accounts 'balance) 0))
+    ]
+  (step-with-rollback
+    (doit (- 1))
+    (doit 1))
+  (step-with-rollback
+    (doit (- 2))
+    (doit 2))
+  (step (doit 0))
+  (step-with-rollback
+    (doit (- 3))
+    (doit 3))
+  (step (doit 0))
+  (step-with-rollback
+    (doit (- 4))
+    (doit 4))
+  (step (doit 0))
+  (step-with-rollback
+    (doit (- 5))
+    (doit 5))
+  (step (doit 15)))
+
+(defun doit (amt:integer)
+  (let ((acct "joel"))
+    (with-read accounts acct { "balance" := bal }
+      (update accounts acct { "balance": (+ bal amt) }))))
+=== yield-resume-1
+line: 4511
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema schema-pact-id pact-id:string)
+
+(defpact payment (acct amount)
+  @model [ (property (= (column-delta accounts 'balance) 0)) ]
+  (step
+    (let ((pid:object{schema-pact-id} { 'pact-id: (pact-id) }))
+      (yield pid)))
+  (step
+    (resume { 'pact-id:= yielded-id }
+      (if (= yielded-id (pact-id))
+        "noop"
+        (with-default-read accounts acct { 'balance: 0 } { 'balance := bal }
+          (write accounts acct { 'balance: (+ bal amount) }))))))
+=== yield-with-chain-id-specified-1
+line: 4528
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema yield-obj val:integer)
+
+(defpact foo ()
+  @model [ (property (= 1 1)) ]
+  (step
+    (let ((obj:object{yield-obj} {"val": 5}))
+      (yield obj "some-chain-id")))
+  (step
+    (resume { 'val := val }
+      "bar")))
+=== defpact-property-timeout-on-2nd-step-1
+line: 4542
+expect: verified
+pending: true
+oracle: failure
+oracle-message: assocAST: cannot unify: (bool, integer)
+note: pending in the reference (xdescribeWith "disabled, for exercising timeout"); disagreement: Haskell expects verified, oracle gave failure
+--- model
+--- code
+(defpact foo (a:string)
+  @model [ (property (<= (length a) 256))
+         ]
+
+  (step 1)
+  (step (enforce (<= (length a) 256) ""))
+  )
+=== with-default-read-1
+line: 4557
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer (acct:string)
+  @model
+    [(property
+      (when (not (row-exists accounts acct 'before))
+            (= result 0)))
+    ]
+  (with-default-read accounts acct { 'balance: 0 } { 'balance := balance }
+    balance))
+=== with-default-read-2
+line: 4568
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:integer (acct:string)
+  @model
+    [(property
+      (when (row-exists accounts acct 'before)
+            (= result (at 'balance (read accounts acct 'before)))))
+    ]
+  (with-default-read accounts acct { 'balance: 0 } { 'balance := balance }
+    balance))
+=== with-default-read-3
+line: 4579
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:string ()
+  @model [ (property (= (column-delta accounts 'balance) 0)) ]
+
+  ;; debit
+  (with-read accounts "sender"
+    { "balance" := sender-balance }
+
+    (enforce (= 10 sender-balance) "")
+
+    (update accounts "sender"
+      { "balance" : (- sender-balance 10) }
+      ))
+
+  ;; credit
+  (with-default-read accounts "receiver"
+    { "balance" : 0 }
+    { "balance" := receiver-balance }
+
+    (write accounts "receiver"
+      { "balance" : (+ receiver-balance 10)
+      })
+    )
+
+)
+=== succeeds-when-fails-when-1
+line: 4609
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:bool (x:integer)
+  @model [
+    ; this succeeds exactly when x > 0, and fails exactly when x <= 0
+    (succeeds-when (> x 0))
+    (fails-when    (<= x 0))
+
+    ; however, it's valid to assert something weaker
+    (succeeds-when (> x 1000))
+    (fails-when    (< x -1000))
+    ]
+  (enforce (> x 0) ""))
+=== succeeds-when-fails-when-2
+line: 4624
+expect: verified
+oracle: ok
+--- model
+(succeeds-when (> x 0))
+(fails-when    (<= x 0))
+
+(succeeds-when (> x 0)  { 'only:   [test] })
+(fails-when    (<= x 0) { 'only:   [test] })
+
+(succeeds-when (> x 1000) { 'except: [] })
+(fails-when    (<= x 0)   { 'except: [] })
+--- code
+(defun test:bool (x:integer) (enforce (> x 0) ""))
+=== scope-checking-interfaces-1
+line: 4639
+expect: interface
+oracle: failure
+oracle-message: Scope checking errors
+note: checkInterface: code is the whole REPL input, module coin-sig, no wrap; Haskell expects a failure (isJust); further OutputFailure lines: Variable not in scope: reciever
+--- model
+--- code
+(interface coin-sig
+  (defun transfer:string (sender:string receiver:string receiver-guard:guard amount:decimal)
+    @model [ (property (> amount 0.0))
+             (property (not (= sender reciever)))
+           ]
+    )
+)
+=== scope-checking-interfaces-2
+line: 4651
+expect: interface
+oracle: ok
+note: checkInterface: code is the whole REPL input, module coin-sig, no wrap; Haskell expects no failure (isNothing)
+--- model
+--- code
+(interface coin-sig
+  (defun transfer:string (sender:string receiver:string receiver-guard:guard amount:decimal)
+    @model [ (property (> amount 0.0))
+             (property (not (= sender receiver)))
+           ]
+    )
+)
+=== vacuous-property-produces-error-1
+line: 4663
+expect: falsified-message
+needle: Vacuous property encountered!
+oracle: failure
+oracle-message: Vacuous property encountered! There is no way for a transaction to succeed if this function is called from the top-level. Because all `property` expressions in Pact assume transaction success, in this case it would be possible to validate *any* `property`, even e.g. `false`.
+--- model
+--- code
+(defun test:bool (x:integer)
+  @model [(property false)] ; here we can "prove" anything with property
+  (enforce false ""))
+=== regression-1182-1
+line: 4671
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test:[string] (x: [string])
+   @model [(property (= x x))]
+  (let ((default-val:[string] [])) default-val)
+  x)
+=== partial-bind-regression-1173-1
+line: 4678
+expect: verified
+oracle: ok
+--- model
+--- code
+(defschema ty
+ ""
+ a: integer
+ b: time)
+
+(defun test (x:object{ty})
+  @model[(property true)]
+  (bind x
+    {"b" := _}
+    1))
+=== partial-bind-regression-1173-2
+line: 4690
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test(x:integer)
+@model [ (property (>= x 0))]
+(enforce (> x 0) "x must be greater than 0")
+(bind (chain-data)
+  { "block-height" := block-height
+  , "block-time"   := block-time }
+  (* block-height  x)))
+=== properties-involving-or-and-and-are-1
+line: 4701
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test()
+@model [ (property (or? (> 1) (> 2) 1))]
+  true)
+=== properties-involving-or-and-and-are-2
+line: 4706
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test()
+@model [ (property (or? (> 1) (> 2) 3))]
+  true)
+=== properties-involving-or-and-and-are-3
+line: 4711
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test()
+@model [ (property (and? (> 1) (> 2) 0))]
+  true)
+=== properties-involving-or-and-and-are-4
+line: 4716
+expect: falsified
+oracle: failure
+oracle-message: Invalidating model found in test.test
+--- model
+--- code
+(defun test()
+@model [ (property (and? (> 1) (> 2) 3))]
+  true)
+=== properties-involving-or-and-and-are-5
+line: 4722
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test(x: integer y: integer z: integer)
+@model [ (property (or? (> x) (> y) z))]
+(enforce (or? (> x) (> y) z) "")
+  true)
+=== properties-involving-or-and-and-are-6
+line: 4728
+expect: verified
+oracle: ok
+--- model
+--- code
+(defun test(x: integer y: integer z: integer)
+@model [ (property (and? (> x) (> y) z))]
+(enforce (and? (> x) (> y) z) "")
+  true)

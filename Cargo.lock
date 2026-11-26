@@ -1439,6 +1439,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kda-pact-verify"
+version = "0.1.0"
+dependencies = [
+ "kda-pact-db",
+ "kda-pact-ir",
+ "kda-pact-num",
+ "kda-pact-syntax",
+ "kda-pact-typecheck",
+ "kda-pact-value",
+ "kda-pact-vm",
+ "stacker",
+]
+
+[[package]]
 name = "kda-pact-vm"
 version = "0.1.0"
 dependencies = [

@@ -47,3 +47,10 @@ Server (in `server/`):
   server (ours or `pact -s`) and saves every response; `diff.py` compares
   two such recordings; `restart.py` repeats a run across a restart with a
   `persistDir`; `mk.py` builds the signed requests; `lib.py` is shared.
+
+Pact 4 verification (in `pact4/`, needs z3 on `PATH`):
+
+- `gen.py`: runs Pact 4's `verify` (`PACT4_ORACLE`, the pact 4.13.1
+  binary) on corpus modules (`PACT_CORPUS`) and records its verdicts;
+  `compare.py` compares them with `kda-pact-verify`'s; `classify.py`
+  sorts the differences by cause.

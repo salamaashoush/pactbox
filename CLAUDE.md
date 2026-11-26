@@ -45,6 +45,8 @@ owner rather than adding a copy.
 - Commands, request YAML, request-API bodies and command results:
   `kda-pact-api`.
 - Type checking: `kda-pact-typecheck`. Formatting: `kda-pact-fmt`.
+- Formal verification (`@model` properties, SMT encoding, solver
+  processes, counterexample replay): `kda-pact-verify`.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
   `kda-pact-vm`. REPL-only natives are host natives in the REPL crate.
 - Differential tests against the reference binary: `kda-pact-conformance`.

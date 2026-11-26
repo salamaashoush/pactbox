@@ -19,6 +19,7 @@ members = [
   "crates/kda-pact-syntax",
   "crates/kda-pact-typecheck",
   "crates/kda-pact-value",
+  "crates/kda-pact-verify",
   "crates/kda-pact-vm",
 ]
 
@@ -44,6 +45,7 @@ kda-pact-server = { path = "crates/kda-pact-server" }
 kda-pact-syntax = { path = "crates/kda-pact-syntax" }
 kda-pact-typecheck = { path = "crates/kda-pact-typecheck" }
 kda-pact-value = { path = "crates/kda-pact-value" }
+kda-pact-verify = { path = "crates/kda-pact-verify" }
 kda-pact-vm = { path = "crates/kda-pact-vm" }
 
 [workspace.lints.rust]

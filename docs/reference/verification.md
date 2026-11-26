@@ -49,11 +49,12 @@ The annotation grammar is deliberately loose so that every Pact 4 `@model`
 still parses; `(property (do (crazy stuff)))` parses
 (`pact-tests/pact-tests/meta.repl:5`).
 
-**kadena-rs** already parses `@model` the same way: `kda-pact-syntax` builds
+**kadena-rs** parses `@model` the same way: `kda-pact-syntax` builds
 `ModelAnnotation` nodes containing `PropSeq`, `PropList` and `PropAtom`
 children on modules, interfaces, defuns, defcaps, defpacts, schemas and
-steps (`parser.rs`, `model_ann`, `prop_inner`). Lowering drops them; no IR
-node carries a model.
+steps (`parser.rs`, `model_ann`, `prop_inner`). Lowering keeps them beside
+the module (`kda_pact_ir::Models`), outside its hash and stored form, and
+`kda-pact-verify` checks them (section 14).
 
 **pact-fv** (`github.com/kadena-io/pact-fv`, cloned to
 `kadena-refs/pact-fv`) is a Pact 5 prototype by John Wiegley: 2,903 lines,
@@ -1065,11 +1066,9 @@ Priorities this implies:
 
 ## 12. Testing against the reference
 
-There is no Pact 4 binary in `kadena-refs/bin`, and none built here (no
-GHC). Pact 4 builds with GHC >= 9.6, the SBV fork from `cabal.project` and
-z3 on the `PATH` (z3 at `/opt/homebrew/bin/z3` is available); prebuilt Pact
-4 release binaries also include `verify`. Differential runs are therefore
-possible but not set up.
+The Pact 4.13.1 release binary is at `kadena-refs/bin/pact-4.13.1/pact`;
+its `verify` needs z3 on the `PATH`. `kda-pact-verify`'s tests record its
+verdicts (section 14.5).
 
 The best reusable corpus is `pact/tests/AnalyzeSpec.hs` (4,733 lines):
 
@@ -1224,3 +1223,126 @@ needed because symbolic values carry their own sorts (13.3).
 4. Guards, keysets, capabilities, `authorized-by`, `row-enforced`,
    `forall`/`exists`.
 5. Defpacts, then the remaining natives and the AnalyzeSpec corpus.
+
+## 14. The kadena-rs implementation
+
+`kda-pact-verify` implements the design of section 13. This section records
+what it does where it differs from Pact 4, and what it does not support.
+
+### 14.1 Pipeline
+
+1. **Models.** Lowering keeps each `@model` as an owned tree
+   (`kda_pact_ir::Models`: the module's, each definition's by name, each
+   defpact step's), never hashed or stored. A module read back from SQLite
+   storage has none.
+2. **Property language** (`prop`): the trees are read into surface
+   properties (Pact 4's declaration and list rules and messages), then
+   elaborated: names resolved, `defproperty` inlined, `table` and
+   `column-of` binders expanded, every node typed.
+3. **Symbolic evaluation** (`sym`): the IR is walked with the VM's
+   semantics. Nothing forks; every effect is guarded by the path condition
+   and "no failure so far". Failures are user errors (recovered by `try` and
+   `enforce-one`) or other errors (not recovered), as in the VM.
+4. **Terms** (`smt::term`): hash-consed, folded at construction; printed as
+   SMT-LIB2 with one `define-fun` per shared closed term.
+5. **Solver** (`smt::solver`): z3 (or cvc5) as a process, one incremental
+   session per function, a wall-clock backstop on each query, every query
+   optionally saved as a replayable script (`VerifyOptions::smt_dir`).
+6. **Replay** (`replay`): every counterexample is run in `kda-pact-vm` on an
+   in-memory database seeded from the model, with the model's message data,
+   chain data, keysets, signatures, installed and granted capabilities and,
+   for a defpact, each later step after the rows the model says other
+   transactions left. The property is then evaluated on what the VM did (a
+   closed formula the solver decides). A counterexample that does not
+   replay is reported as such (`Replay::Diverged`), never as a finding.
+
+### 14.2 Semantics: deliberate departures from Pact 4
+
+- **Pact 5 code semantics** throughout: `try` and `enforce-one` bodies are
+  read-only and recover from user errors only; a capability already granted
+  skips its defcap; managed capabilities must be installed (by a
+  signature or `install-capability`), their managers run and their amounts
+  carry through the transaction; one-shot (`@managed` without a parameter)
+  capabilities fail on reuse; `emit-event` requires an `@event` or managed
+  capability of the calling module; a module guard passes whenever its
+  module is on the call stack; `let` annotations are checked at run time
+  and return annotations are not (Chainweb runs with `DisableRuntimeRTC`);
+  an integer and a decimal never compare equal; `str-to-int` fails on
+  anything but 1 to 512 decimal digits.
+- **No constant stand-ins.** A native the encoding does not model is
+  computed by the VM itself when its arguments are known; `hash`,
+  `is-principal`, `typeof-principal` and the `format` rendering of values
+  the encoding cannot spell are uninterpreted functions of their arguments
+  (sound, as each is deterministic); anything else is reported as
+  unsupported for the function, never approximated.
+- **Lists are exact.** `contains`, `=`, `take`, `drop`, `at`, concatenation
+  are exact on lists of any length; `sort`, `distinct`, `map`, `filter`,
+  `fold` and `reverse` are exact on lists whose length is known and
+  unsupported otherwise. There is no ten-element bound.
+- **`row-read`, `row-written`** mean at least once; `table-written` is the
+  disjunction of the writes; `column-read` counts the columns a binding
+  takes.
+- **Capability tokens** are built by parameter name. Capabilities a
+  function requires without acquiring are assumed possibly granted by a
+  caller (an uninterpreted predicate on the token, with Pact 4's warning
+  `Direct execution restricted by capability`); replay grants them.
+- **Guards** are an uninterpreted sort with one `passes` outcome per guard
+  per transaction; `authorized-by` is the registered keyset's outcome;
+  `row-enforced` follows provenance as in Pact 4. `create-principal` of an
+  opaque guard is an uninterpreted principal of a valid shape (`k:` and 64
+  hex digits for single keys); replay builds each guard as a keyset whose
+  key the model's principal or rendering of it names.
+- **Defpacts**: each later step is a new transaction on a database other
+  transactions may have changed (fresh arrays, rows never deleted,
+  invariants still holding); a defpact may stop between steps; cancelling
+  runs only the latest step's rollback, which only a step with one has; a
+  cross-chain yield resumes only on its target chain.
+- **Invariants** are assumed for every row as the transaction finds it and
+  required of every row it writes, for every function and defpact of the
+  module.
+- **Partial properties**: an operand of `and`, `or` or `when` that the
+  operands before it make irrelevant is not checked for division by zero or
+  an index out of range, and the check is made only for successful
+  transactions.
+- **Only functions with checks are analysed**: Pact 4 fails a whole module
+  when any function, checked or not, uses something it cannot translate.
+- **Output** is ordered by source position; successes print nothing; module
+  failures render as in Pact 4 (`<loc>: could not parse <expr>: <message>`).
+
+### 14.3 Not supported
+
+Each is reported once, where the code uses it, as
+`Unsupported in <module>.<function>: <reason> (<n> checks not verified)`,
+and leaves every check of that function unconcluded: `keys`, `select`, `fold-db` and the other whole-table natives;
+`map`, `filter`, `fold`, `sort` over lists of unknown length; lists of
+objects (as values or table columns; an object column is stored as one
+array per field); calls through module references; nested defpacts;
+`^`, `log`, `ln`, `exp`, `sqrt` and bitwise operators on unknown values;
+rounding to a precision that is not known; `read-msg` values whose type the
+code never fixes; objects as message data, capability or guard arguments;
+the `@model` of a single defpact step (reported, not checked). SMT strings stop at U+2FFFF, so
+string arguments with later characters are not explored. A module read from
+SQLite storage has no models (its source would have to be lowered again).
+
+### 14.4 Entry points
+
+`verify_module(name, source, options) -> VerifyReport`, where `source`
+(`ModuleSource`) supplies stored modules; the report holds a verdict per
+check (`Verified`, `Falsified { replay }`, `Vacuous`, `InvalidProperty`,
+`Unknown`, `Unsupported`) and Pact 4's output lines; `render()` prints them
+as the REPL does and `summary()` is `Verification of <m> succeeded|failed`.
+
+### 14.5 Tests
+
+- `tests/analyze_spec.txt`: the 172 source-level cases of AnalyzeSpec.hs,
+  each with Pact 4.13.1's verdict. Every case agrees with Pact 4, fails to
+  load in Pact 5 as in the reference, or is one of the departures above
+  (`DIVERGENCES` in `tests/analyze_spec.rs`), and every counterexample
+  replays.
+- `tests/coin.rs`: coin v5 with fungible-v2 and fungible-xchain-v1 gives
+  Pact 4's three counterexamples (`redeem-gas` with `total` 0.0, and
+  `fund-tx` and `transfer-crosschain` stopping after their first step), each
+  replayed, and verifies everything else.
+- `examples/corpus.rs` verifies every module with models in a `pact-corpus`
+  checkout.
+
