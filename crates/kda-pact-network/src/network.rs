@@ -34,6 +34,8 @@ use crate::version::ChainwebVersion;
 /// Where each chain keeps its Pact state.
 #[derive(Clone, Debug)]
 pub enum Backend {
+  /// In memory, keeping each entry's earlier values for reads as of an
+  /// earlier block.
   Memory,
   /// One SQLite file per chain, `chain-<id>.sqlite` in the directory.
   #[cfg(feature = "sqlite")]
@@ -163,6 +165,9 @@ pub struct LocalOptions {
   pub preflight: bool,
   /// Skip signature checks.
   pub skip_signatures: bool,
+  /// Run against the block this many below the head, as its child would
+  /// see the chain; past the genesis block, against the genesis block.
+  pub rewind_depth: u64,
 }
 
 /// What `/local` answers.
@@ -217,7 +222,7 @@ impl Network {
     let mut chains = Vec::with_capacity(graph.order());
     for cid in graph.chains() {
       let db: Box<dyn PactDb> = match &backend {
-        Backend::Memory => Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)),
+        Backend::Memory => Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line).with_history()),
         #[cfg(feature = "sqlite")]
         Backend::Sqlite(dir) => open_sqlite(dir, cid)?,
       };
@@ -522,10 +527,11 @@ impl Network {
     Ok(())
   }
 
-  /// Chainweb's `/local`: a command against the block being built,
-  /// keeping nothing. Its payload must decode and, unless signatures are
-  /// skipped, its hash and signatures hold; with preflight it must also
-  /// pass the metadata checks a block makes.
+  /// Chainweb's `/local`: a command against a new block on the head, or
+  /// on the block `rewind_depth` below it, keeping nothing; the block being
+  /// built is not part of it. Its payload must decode and, unless
+  /// signatures are skipped, its hash and signatures hold; with preflight
+  /// it must also pass the metadata checks a block makes.
   ///
   /// # Errors
   ///
@@ -560,6 +566,8 @@ impl Network {
     let network = self.version.name.clone();
     let limits = self.limits.clone();
     let chain = &mut self.chains[cid.index()];
+    // Chainweb's `readFromNthParent`, which never goes past genesis.
+    let height = chain.height().saturating_sub(options.rewind_depth);
     let sub = Submitted {
       command_json: Vec::new(),
       req_key: command.hash,
@@ -569,23 +577,27 @@ impl Network {
     };
     // Code that does not parse fails as without preflight.
     if !options.preflight || unparsable {
-      return Ok(LocalResult::Legacy(chain.execute_local(&settings, &sub)));
+      return chain
+        .as_of(height, |c| LocalResult::Legacy(c.execute_local(&settings, &sub)))
+        .map_err(|e| NetworkError::Database(cid, format!("{e:?}")));
     }
+    let parent_time = chain.block(height).map_or(0, |b| b.header.creation_time());
     let failures = validate::preflight(
       command,
       &sub.payload,
       &limits,
       &cid.to_string(),
       &network,
-      chain.head().header.creation_time(),
+      parent_time,
       !options.skip_signatures,
     );
     if !failures.is_empty() {
       return Ok(LocalResult::MetadataFailure(failures));
     }
     chain
-      .execute_preflight(&settings, &miner, &sub)
-      .map(LocalResult::Preflight)
+      .as_of(height, |c| {
+        LocalResult::Preflight(c.execute_preflight(&settings, &miner, &sub))
+      })
       .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))
   }
 

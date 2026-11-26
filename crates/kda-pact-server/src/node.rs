@@ -622,14 +622,10 @@ fn local(cid: ChainId, text: &str, q: &[(String, String)]) -> Answer {
   let verify = parsed(q, "signatureVerification", boolean)?.unwrap_or(true);
   let rewind = parsed(q, "rewindDepth", natural)?.unwrap_or(0);
   let cmd = Command::from_json(text).map_err(|e| decode_failure(e.to_string()))?;
-  if rewind > 0 {
-    return Err(Failure::from(refused(
-      "Execution failed: rewindDepth is not supported: the chains keep no state of earlier blocks",
-    )));
-  }
   let options = LocalOptions {
     preflight,
     skip_signatures: !verify,
+    rewind_depth: rewind,
   };
   let result =
     with_network(|n| n.local(cid, &cmd, options)).ok_or_else(|| status(StatusCode::INTERNAL_SERVER_ERROR))?;

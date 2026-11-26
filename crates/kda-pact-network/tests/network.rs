@@ -9,7 +9,8 @@ mod tests {
   use kda_pact_crypto::decode_base16;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{
-    Backend, ChainGraph, ChainId, ChainwebVersion, ExecSettings, Mining, Network, NetworkConfig, OutputProof, Tx, cap,
+    Backend, ChainGraph, ChainId, ChainwebVersion, ExecSettings, LocalOptions, LocalResult, Mining, Network,
+    NetworkConfig, OutputProof, Tx, cap,
   };
   use kda_pact_num::Decimal;
   use kda_pact_value::json::Json;
@@ -632,5 +633,97 @@ mod tests {
     assert!(message.starts_with("Gas limit \"300\"exceeded: "), "{message}");
     assert_eq!(r.gas, 300);
     assert_eq!(r.events.len(), 1, "the fee's TRANSFER");
+  }
+
+  /// `/local` with a rewind depth reads the chain as a block built on an
+  /// earlier one would: rows, modules and tables as that block left them,
+  /// its height in the metadata, and the genesis block past genesis.
+  #[test]
+  fn local_reads_as_of_an_earlier_block() {
+    let dir = std::env::temp_dir().join(format!("kda-pact-network-rewind-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let backends = [
+      Backend::Memory,
+      #[cfg(feature = "sqlite")]
+      Backend::Sqlite(dir.clone()),
+    ];
+    for backend in backends {
+      let mut net = Network::new(NetworkConfig {
+        version: ChainwebVersion::development_with(ChainGraph::pair()),
+        settings: ExecSettings::permissive(),
+        genesis: false,
+        backend: backend.clone(),
+        ..NetworkConfig::development()
+      })
+      .expect("no genesis");
+      let module = |v: u8| {
+        format!(
+          "(module m G (defcap G () true) (defschema s a:integer) (deftable t:{{s}}) (defun v () {v}) (defun set (a:integer) (write t \"k\" {{ \"a\": a }})) (defun get () (at 'a (read t \"k\"))))"
+        )
+      };
+      let blocks = [
+        format!("{} (create-table m.t) (m.set 1)", module(1)),
+        format!("{} (m.set 2)", module(2)),
+        "(module n G (defcap G () true) (defschema s a:integer) (deftable u:{s}) (defun ks () (keys u))) (create-table n.u)".to_owned(),
+      ];
+      for code in blocks {
+        ok(&net.send(C0, &Tx::exec(code)).expect("chain 0"));
+      }
+      assert_eq!(net.chain(C0).expect("chain 0").height(), 3);
+      let local = |net: &mut Network, code: &str, depth: u64| -> CommandResult {
+        let command = net.command(C0, &Tx::exec(code)).expect("chain 0");
+        let options = LocalOptions {
+          rewind_depth: depth,
+          ..LocalOptions::default()
+        };
+        match net.local(C0, &command, options).expect("chain 0") {
+          LocalResult::Legacy(r) => r,
+          other => panic!("{other:?}"),
+        }
+      };
+      let height = |r: &CommandResult| {
+        r.meta_data
+          .as_ref()
+          .and_then(|m| m.get("blockHeight"))
+          .map(Json::to_text)
+      };
+      let state = "(format \"{} {}\" [(m.get) (m.v)])";
+      for (depth, expected, block) in [(0, "\"2 2\"", "4"), (1, "\"2 2\"", "3"), (2, "\"1 1\"", "2")] {
+        let r = local(&mut net, state, depth);
+        assert_eq!(ok(&r).to_stable_json(), expected, "{backend:?} at depth {depth}");
+        assert_eq!(height(&r).as_deref(), Some(block), "{backend:?} at depth {depth}");
+      }
+      ok(&local(&mut net, "(n.ks)", 0));
+      err(&local(&mut net, "(n.ks)", 1));
+      for depth in [3, 4, u64::MAX] {
+        let r = local(&mut net, "(m.v)", depth);
+        assert!(
+          err(&r).contains("Module m has no such member"),
+          "{backend:?} at depth {depth}: {}",
+          err(&r)
+        );
+        let r = local(&mut net, "1", depth);
+        assert_eq!(height(&r).as_deref(), Some("1"), "{backend:?} at depth {depth}");
+      }
+      ok(&local(&mut net, "(m.set 9)", 2));
+      assert_eq!(
+        ok(&local(&mut net, state, 0)).to_stable_json(),
+        "\"2 2\"",
+        "{backend:?}"
+      );
+      ok(&net.send(C0, &Tx::exec("(m.set 3)")).expect("chain 0"));
+      assert_eq!(
+        ok(&local(&mut net, state, 0)).to_stable_json(),
+        "\"3 2\"",
+        "{backend:?}"
+      );
+      assert_eq!(
+        ok(&local(&mut net, state, 1)).to_stable_json(),
+        "\"2 2\"",
+        "{backend:?}"
+      );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

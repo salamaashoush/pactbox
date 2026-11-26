@@ -377,7 +377,10 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   `describe-module` returns empty code; and a source is stored as a CBOR
   byte string of its UTF-8, not as text. A user table we create has one
   index the reference's lacks, on `(rowkey, txid)`, so a read by key is a
-  seek rather than a scan; the reference reads such a database unchanged.
+  seek rather than a scan. Each user table is also recorded with the
+  transaction that created it, in a `UserTableCreation` table the
+  reference lacks, for reads as of an earlier transaction
+  (`docs/multi-chain.md`). The reference reads such a database unchanged.
 - A continuation whose SPV proof names another chain fails with
   Chainweb's `verifyCont: cannot redeem continuation proof on wrong
   targget chain`, misspelling included (`kda-pact-network`, `spv`).

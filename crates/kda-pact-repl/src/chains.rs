@@ -514,6 +514,10 @@ impl PactDb for CurrentChainDb {
     self.with(|db| db.begin_scope())
   }
 
+  fn begin_scope_at(&mut self, at: TxId) -> Result<(), DbError> {
+    self.with(|db| db.begin_scope_at(at))
+  }
+
   fn discard_scope(&mut self) -> Result<(), DbError> {
     self.with(|db| db.discard_scope())
   }

@@ -555,8 +555,14 @@ mod tests {
     )
     .await;
     assert_eq!(unverified.status, 200, "{}", unverified.body);
-    let rewound = post(port, &format!("{}?rewindDepth=1", pact(0, "local")), &c.to_json()).await;
-    assert_eq!(rewound.status, 400);
+    let rewound = post(port, &format!("{}?rewindDepth=-1", pact(0, "local")), &c.to_json()).await;
+    assert_eq!(
+      (rewound.status, rewound.body.as_str()),
+      (
+        400,
+        "Error parsing query parameter rewindDepth failed: could not parse: `-1' (input does not start with a digit)"
+      )
+    );
     let bad = post(port, &format!("{}?preflight=maybe", pact(0, "local")), &c.to_json()).await;
     assert_eq!(
       (bad.status, bad.body.as_str()),
@@ -565,6 +571,82 @@ mod tests {
         "Error parsing query parameter preflight failed: could not parse: `maybe'"
       )
     );
+  }
+
+  /// `/local?rewindDepth=n` runs on the block `n` below the head, as
+  /// Chainweb's `local with depth` test has it: a transfer is seen at depth
+  /// 0 once mined and not below, the metadata carries the height of the
+  /// block run on, and a depth past genesis runs on genesis. The block
+  /// being built is never part of it.
+  #[tokio::test]
+  async fn local_rewinds_to_earlier_blocks() {
+    let port = start(ChainGraph::triangle(), MiningMode::Manual).await;
+    let [from, to] = [ACCOUNTS[8], ACCOUNTS[2]];
+    let details = command(
+      &paid(&format!("(coin.get-balance \"{}\")", from.name), from),
+      0,
+      "details",
+    );
+    let local = |depth: u64, preflight: bool| {
+      let path = format!(
+        "{}?rewindDepth={depth}{}",
+        pact(0, "local"),
+        if preflight { "&preflight=true" } else { "" }
+      );
+      let body = details.to_json();
+      async move {
+        let r = post(port, &path, &body).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let r = json(&r);
+        let r = if preflight {
+          r.get("preflightResult").unwrap().clone()
+        } else {
+          r
+        };
+        let balance = match data(&r) {
+          Json::Number(n) => dec(n),
+          j => dec(j.get("decimal").and_then(Json::as_str).unwrap()),
+        };
+        let height = r.get("metaData").and_then(|m| m.get("blockHeight")).map(Json::to_text);
+        (balance, height.unwrap())
+      }
+    };
+    let (start_balance, start_height) = local(0, false).await;
+    assert_eq!(start_height, "2");
+
+    let transfer = Tx::exec(format!("(coin.transfer \"{}\" \"{}\" 100.0)", from.name, to.name))
+      .sender(from.name)
+      .signed_by(
+        from.public_key,
+        secret(from),
+        vec![
+          cap("coin.GAS", Vec::new()).unwrap(),
+          cap(
+            "coin.TRANSFER",
+            vec![string(from.name), string(to.name), PactValue::Decimal(dec("100.0"))],
+          )
+          .unwrap(),
+        ],
+      );
+    let transfer = command(&transfer, 0, "rewind");
+    assert_eq!(send(port, 0, &transfer).await.status, 200);
+    assert_eq!(local(0, false).await, (start_balance.clone(), "2".to_owned()));
+    assert_eq!(post(port, "/make-blocks", r#"{"0":1}"#).await.status, 200);
+
+    let (now, height) = local(0, false).await;
+    assert!(now < start_balance, "{now} after the transfer");
+    assert_eq!(height, "3");
+    assert_eq!(local(1, false).await, (start_balance.clone(), "2".to_owned()));
+    assert_eq!(local(2, false).await, (start_balance.clone(), "1".to_owned()));
+    assert_eq!(local(3, false).await, (start_balance.clone(), "1".to_owned()));
+    assert_eq!(local(u64::MAX, false).await, (start_balance.clone(), "1".to_owned()));
+    let (bought, height) = local(1, true).await;
+    assert!(
+      bought < start_balance && bought > now,
+      "{bought}: only the gas is bought"
+    );
+    assert_eq!(height, "2");
+    assert_eq!(local(0, false).await, (now, "3".to_owned()));
   }
 
   #[tokio::test]

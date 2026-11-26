@@ -11,6 +11,13 @@
 //! `(rowkey, txid)`, which the reference's lacks: without it a read by key
 //! walks the table from its newest row back. The reference reads such a
 //! database unchanged.
+//!
+//! A user table we create is also recorded, with the id of the
+//! transaction that created it, in `UserTableCreation`, a table the
+//! reference neither reads nor needs. A scope opened as of an earlier
+//! transaction ([`PactDb::begin_scope_at`]) drops the tables created since
+//! and deletes the rows written since inside a savepoint that discarding
+//! the scope rolls back, so every read in it is the usual one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -22,7 +29,7 @@ use kda_pact_db::codec::{
   encode_user_table,
 };
 use kda_pact_db::{
-  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType,
+  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType, future_tx_id,
   render_table_name,
 };
 use kda_pact_ir::Locations;
@@ -38,6 +45,7 @@ const DEFPACTS: &str = "SYS:Pacts";
 const NAMESPACES: &str = "SYS:Namespaces";
 const MODULE_SOURCES: &str = "SYS:ModuleSources";
 const USER_TABLES: &str = "SYS:usertables";
+const TABLE_CREATION: &str = "UserTableCreation";
 
 /// Connection settings applied at open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +156,11 @@ impl SqliteDb {
         ))
         .map_err(|e| backend(&e))?;
     }
+    conn
+      .execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS \"{TABLE_CREATION}\" (tablename TEXT PRIMARY KEY, txid UNSIGNED BIGINT NOT NULL)"
+      ))
+      .map_err(|e| backend(&e))?;
     Ok(Self {
       conn,
       pragmas,
@@ -233,6 +246,41 @@ impl SqliteDb {
       key,
       value: bytes,
     });
+    Ok(())
+  }
+
+  /// Drops the user tables created from transaction `at` on and deletes
+  /// every row written from `at` on.
+  fn rewind(&self, at: TxId) -> Result<(), DbError> {
+    let at = at.0.cast_signed();
+    let names = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> Result<Vec<String>, DbError> {
+      let mut stmt = self.conn.prepare(sql).map_err(|e| backend(&e))?;
+      stmt
+        .query_map(args, |r| r.get::<_, String>(0))
+        .map_err(|e| backend(&e))?
+        .map(|n| n.map_err(|e| backend(&e)))
+        .collect()
+    };
+    let created = names(
+      &format!("SELECT tablename FROM \"{TABLE_CREATION}\" WHERE txid >= ?"),
+      &[&at],
+    )?;
+    for t in created {
+      self
+        .conn
+        .execute(&format!("DROP TABLE IF EXISTS \"{t}\""), [])
+        .map_err(|e| backend(&e))?;
+    }
+    let tables = names(
+      r"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'",
+      &[],
+    )?;
+    for t in tables {
+      self
+        .conn
+        .execute(&format!("DELETE FROM \"{t}\" WHERE txid >= ?"), [at])
+        .map_err(|e| backend(&e))?;
+    }
     Ok(())
   }
 
@@ -329,6 +377,22 @@ impl PactDb for SqliteDb {
     Ok(())
   }
 
+  /// The module cache holds modules as of the latest transaction, so it
+  /// is emptied here as well as when the scope is discarded.
+  fn begin_scope_at(&mut self, at: TxId) -> Result<(), DbError> {
+    if at > self.tx_id {
+      return Err(future_tx_id(at, self.tx_id));
+    }
+    self.begin_scope()?;
+    if let Err(e) = self.rewind(at) {
+      self.discard_scope()?;
+      return Err(e);
+    }
+    self.tx_id = at;
+    self.modules.committed.clear();
+    Ok(())
+  }
+
   /// Modules committed inside the scope may have been cached, so the
   /// cache is emptied with it.
   fn discard_scope(&mut self) -> Result<(), DbError> {
@@ -356,6 +420,13 @@ impl PactDb for SqliteDb {
     self.exec(&format!(
       "CREATE INDEX IF NOT EXISTS \"{name}_rowkey\" ON \"{name}\" (rowkey, txid)"
     ))?;
+    self
+      .conn
+      .prepare_cached(&format!(
+        "INSERT OR IGNORE INTO \"{TABLE_CREATION}\" (tablename, txid) VALUES (?,?)"
+      ))
+      .and_then(|mut stmt| stmt.execute(params![&*name, self.tx_id.0.cast_signed()]))
+      .map_err(|e| backend(&e))?;
     self.logs.push(TxLog {
       domain: USER_TABLES.into(),
       key: table.name.clone(),

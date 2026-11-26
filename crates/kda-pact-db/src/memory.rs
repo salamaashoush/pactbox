@@ -9,7 +9,7 @@ use kda_pact_value::cbor::{encode_row, encode_stored_keyset};
 
 use crate::codec::{encode_defpact, encode_module_source, encode_namespace, encode_user_table};
 use crate::{
-  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType,
+  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType, future_tx_id,
   render_table_name,
 };
 
@@ -31,6 +31,13 @@ pub enum WriteSemantics {
 ///
 /// Values are kept decoded; each write's log carries the bytes the
 /// reference would have stored.
+///
+/// Only the latest value of each entry is kept unless the database keeps
+/// history ([`MemoryDb::with_history`]), as a chain's does for reads as of
+/// an earlier block: then every committed write also records the value it
+/// replaced, under its transaction id, and
+/// [`PactDb::begin_scope_at`] restores those values in place for the
+/// scope, so reads in it take the same path as at the tip.
 #[derive(Debug, Default)]
 pub struct MemoryDb {
   tables: BTreeMap<Text, Table>,
@@ -48,6 +55,9 @@ pub struct MemoryDb {
   semantics: WriteSemantics,
   /// What locations a module's stored encoding carries, which sizes it.
   locations: Locations,
+  /// With history: each committed write's undo, under the id of the
+  /// transaction that made it, in commit order.
+  history: Option<Vec<(TxId, Undo)>>,
 }
 
 /// A stored module, kept decoded, with the length of the encoding the
@@ -80,7 +90,7 @@ struct Scope {
 }
 
 /// The previous state of one entry, restored on rollback.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Undo {
   Table(Text, Option<Table>),
   Row(Text, Text, Option<RowData>),
@@ -102,11 +112,21 @@ impl MemoryDb {
     }
   }
 
+  /// Keeps every committed write's previous value, so that a scope can
+  /// open as of any earlier transaction.
+  #[must_use]
+  pub fn with_history(mut self) -> Self {
+    self.history = Some(Vec::new());
+    self
+  }
+
   fn record(&mut self, undo: impl FnOnce() -> Undo) {
     if let Some(tx) = &mut self.tx {
       tx.undo.push(undo());
     } else if let Some(scope) = &mut self.scope {
       scope.undo.push(undo());
+    } else if let Some(history) = &mut self.history {
+      history.push((self.tx_id, undo()));
     }
   }
 
@@ -126,18 +146,25 @@ impl MemoryDb {
 
   fn undo(&mut self, undo: Vec<Undo>) {
     for undo in undo.into_iter().rev() {
-      match undo {
-        Undo::Table(k, v) => put(&mut self.tables, k, v),
-        Undo::Row(t, k, v) => {
-          if let Some(table) = self.tables.get_mut(&t) {
-            put(&mut table.rows, k, v);
-          }
-        },
-        Undo::KeySet(k, v) => put(&mut self.keysets, k, v),
-        Undo::Module(k, v) => put(&mut self.modules, k, v),
-        Undo::Namespace(k, v) => put(&mut self.namespaces, k, v),
-        Undo::DefPact(k, v) => put(&mut self.defpacts, k, v),
-      }
+      self.apply(undo);
+    }
+  }
+
+  /// Restores one entry and returns the undo that puts it back as it was.
+  fn apply(&mut self, undo: Undo) -> Undo {
+    match undo {
+      Undo::Table(k, v) => Undo::Table(k.clone(), put(&mut self.tables, k, v)),
+      Undo::Row(t, k, v) => {
+        let old = match self.tables.get_mut(&t) {
+          Some(table) => put(&mut table.rows, k.clone(), v),
+          None => None,
+        };
+        Undo::Row(t, k, old)
+      },
+      Undo::KeySet(k, v) => Undo::KeySet(k.clone(), put(&mut self.keysets, k, v)),
+      Undo::Module(k, v) => Undo::Module(k.clone(), put(&mut self.modules, k, v)),
+      Undo::Namespace(k, v) => Undo::Namespace(k.clone(), put(&mut self.namespaces, k, v)),
+      Undo::DefPact(k, v) => Undo::DefPact(k.clone(), put(&mut self.defpacts, k, v)),
     }
   }
 
@@ -150,14 +177,10 @@ impl MemoryDb {
   }
 }
 
-fn put<V>(map: &mut BTreeMap<Text, V>, key: Text, value: Option<V>) {
+fn put<V>(map: &mut BTreeMap<Text, V>, key: Text, value: Option<V>) -> Option<V> {
   match value {
-    Some(v) => {
-      map.insert(key, v);
-    },
-    None => {
-      map.remove(&key);
-    },
+    Some(v) => map.insert(key, v),
+    None => map.remove(&key),
   }
 }
 
@@ -191,8 +214,13 @@ impl PactDb for MemoryDb {
     };
     match tx.mode {
       ExecutionMode::Transactional => {
-        if let (Some(tx), Some(scope)) = (self.tx.take(), &mut self.scope) {
-          scope.undo.extend(tx.undo);
+        if let Some(tx) = self.tx.take() {
+          if let Some(scope) = &mut self.scope {
+            scope.undo.extend(tx.undo);
+          } else if let Some(history) = &mut self.history {
+            let id = self.tx_id;
+            history.extend(tx.undo.into_iter().map(|u| (id, u)));
+          }
         }
         self.tx_id = TxId(self.tx_id.0 + 1);
         Ok(std::mem::take(&mut self.logs))
@@ -228,6 +256,28 @@ impl PactDb for MemoryDb {
       undo: Vec::new(),
       tx_id: self.tx_id,
     });
+    Ok(())
+  }
+
+  /// Undoes, newest first, every recorded write from `at` on, keeping the
+  /// value each replaced in the scope so that discarding it redoes them.
+  fn begin_scope_at(&mut self, at: TxId) -> Result<(), DbError> {
+    if at > self.tx_id {
+      return Err(future_tx_id(at, self.tx_id));
+    }
+    if at < self.tx_id && self.history.is_none() {
+      return Err(DbError::Backend("the database keeps no history".into()));
+    }
+    self.begin_scope()?;
+    let history = self.history.take();
+    let newer = history.as_deref().unwrap_or_default();
+    let newer = &newer[newer.partition_point(|(id, _)| *id < at)..];
+    let redo: Vec<Undo> = newer.iter().rev().map(|(_, undo)| self.apply(undo.clone())).collect();
+    self.history = history;
+    if let Some(scope) = &mut self.scope {
+      scope.undo = redo;
+    }
+    self.tx_id = at;
     Ok(())
   }
 

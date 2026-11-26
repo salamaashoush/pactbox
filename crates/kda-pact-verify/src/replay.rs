@@ -109,6 +109,10 @@ impl PactDb for Recorder {
     self.db.begin_scope()
   }
 
+  fn begin_scope_at(&mut self, at: TxId) -> Result<(), DbError> {
+    self.db.begin_scope_at(at)
+  }
+
   fn discard_scope(&mut self) -> Result<(), DbError> {
     self.db.discard_scope()
   }

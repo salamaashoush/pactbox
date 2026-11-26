@@ -189,7 +189,7 @@ The routes are Chainweb's, under `/chainweb/0.0/<network-id>`:
   `/poll` answers only for the keys it knows and takes
   `confirmationDepth`; `/listen` waits for the command's block, for up
   to three minutes (then 504). `/local` takes `preflight`,
-  `signatureVerification` and `rewindDepth`.
+  `signatureVerification` and `rewindDepth` (below).
 - `POST chain/<id>/pact/spv`, body `{"requestKey": ..., "targetChainId":
   "<id>"}`, answers the proof's base64url text as a JSON string.
 - `GET cut` (with `maxheight`), `GET chain/<id>/header` (paged by
@@ -232,6 +232,20 @@ first round at start, so its heads are current) and mined:
 - `manual`: only `POST /make-blocks`. Chains advance together, so the
   largest count asked for is the number of rounds.
 
+`/local` runs a command as the first of a new block on the chain's head,
+as Chainweb's `readFromNthParent` does, so the block being built (the
+commands sent since the last round, under manual or interval mining, and
+the miner's next coinbase) is not part of what it sees. With
+`rewindDepth=n` the new block's parent is the block `n` below the head:
+the command reads the database as that block left it, with that block's
+modules and tables, and runs with the chain data, forks and SPV headers
+of its child, so `metaData.blockHeight` is the parent's height plus one.
+A depth past the genesis block runs on the genesis block, as Chainweb's
+does; Chainweb sets no other limit, and the chains keep their whole
+history, so no depth is refused. With `preflight=true` the gas purchase,
+payload and redemption run on that block too. Nothing a `/local` writes
+is kept.
+
 Differences from a node: chains seal blocks together, so a cut's chains
 are always at one height; the cut's `id` hashes the heads in chain order
 (a node's follows its hash map); headers carry no proof of work (the
@@ -239,11 +253,43 @@ development target, nonce 0); and `/info` reports this build's version.
 
 Not served yet:
 
-- `rewindDepth` other than 0 is refused with a 400: the in-memory
-  database keeps only each entry's latest value, so the chains cannot read
-  as of an earlier block. SQLite keeps every version under its
-  transaction id, so reads below a block's first id would serve it once
-  the network records that id per block and serves its chains from
-  SQLite; the in-memory backend would need a version history per entry.
 - `/spv2`, event proofs and `/spv/eth`.
 - The payload, block and mempool routes, and header update streams.
+
+## Reads as of an earlier block
+
+Each sealed block records the ids of the transactions it holds (`Block`'s
+`first_tx_id` and `end_tx_id`, Chainweb's `endingtxid`). `Chain::as_of`
+runs code on the chain as a block's child would see it, and the database
+side is `PactDb::begin_scope_at(end_tx_id)`: a scope, as a preflight's
+discarded block is, opened over the database as it stood before that
+transaction, and undone by `discard_scope`. Inside it every read and
+write takes the ordinary path, so a rewound `/local` cannot behave
+differently from one at the head except in what it finds.
+
+- In memory, a chain's database is opened with history
+  (`MemoryDb::with_history`): each committed write also appends the value
+  it replaced to a journal under its transaction id. Opening the scope
+  undoes the journal's entries from the bound on, newest first, recording
+  each replaced value in the scope so that discarding it redoes them.
+  The REPL's database keeps no journal and stays a map of latest values:
+  the only cost there is a branch on commit and on a write outside a
+  transaction, and a scope can open only at the current id. Versioning
+  every entry instead (a list of values per key, read by binary search)
+  would make every read at the head pay for the history, the case that
+  runs on every command and REPL form, to speed up a rewind that touches
+  only the writes since the bound.
+- On SQLite every row is already kept under its transaction id. The
+  scope is a savepoint in which the user tables created from the bound on
+  are dropped and every row written from the bound on is deleted;
+  discarding rolls the savepoint back. When each table was created comes
+  from `UserTableCreation`, which the backend fills as it creates a table
+  (the reference's schema has no such record, and ignores the table).
+  The module cache is emptied when the scope opens and when it closes.
+  Bounding every read by the transaction id instead (`txid < bound`, as
+  Chainweb's checkpointer does) would need a second read path for rows,
+  keys and table existence, and somewhere for the scope's own writes that
+  rows from after the bound do not shadow.
+
+Either way the cost of a rewind is the number of writes since the bound,
+paid once per `/local`, and the head pays nothing.

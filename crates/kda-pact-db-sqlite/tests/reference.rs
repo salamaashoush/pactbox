@@ -247,21 +247,7 @@ mod tests {
         .map(Result::unwrap)
         .collect()
     };
-    // The reference's schema plus one index per user table, which serves
-    // reads by key.
-    let mut expected = schema(&theirs);
-    let at = expected
-      .iter()
-      .position(|(name, _)| name == "sqlite_autoindex_free.m_t_1")
-      .unwrap();
-    expected.insert(
-      at + 1,
-      (
-        "free.m_t_rowkey".to_owned(),
-        Some("CREATE INDEX \"free.m_t_rowkey\" ON \"free.m_t\" (rowkey, txid)".to_owned()),
-      ),
-    );
-    assert_eq!(schema(&ours), expected);
+    assert_eq!(schema(&ours), our_schema(schema(&theirs)));
     for t in [
       "SYS:KeySets",
       "SYS:Modules",
@@ -272,6 +258,36 @@ mod tests {
     ] {
       assert_eq!(rows(&ours, t), rows(&theirs, t), "{t}");
     }
+  }
+
+  /// The reference's schema plus the record of when each user table was
+  /// created, which reads as of an earlier transaction need, and one index
+  /// per user table, which serves reads by key.
+  fn our_schema(mut schema: Vec<(String, Option<String>)>) -> Vec<(String, Option<String>)> {
+    let after =
+      |schema: &[(String, Option<String>)], name: &str| schema.iter().position(|(n, _)| n == name).unwrap() + 1;
+    let at = after(&schema, "SYS:ModuleSources_ix");
+    schema.splice(
+      at..at,
+      [
+        (
+          "UserTableCreation".to_owned(),
+          Some(
+            "CREATE TABLE \"UserTableCreation\" (tablename TEXT PRIMARY KEY, txid UNSIGNED BIGINT NOT NULL)".to_owned(),
+          ),
+        ),
+        ("sqlite_autoindex_UserTableCreation_1".to_owned(), None),
+      ],
+    );
+    let at = after(&schema, "sqlite_autoindex_free.m_t_1");
+    schema.insert(
+      at,
+      (
+        "free.m_t_rowkey".to_owned(),
+        Some("CREATE INDEX \"free.m_t_rowkey\" ON \"free.m_t\" (rowkey, txid)".to_owned()),
+      ),
+    );
+    schema
   }
 
   fn small_row(field: &str, v: i64) -> Arc<Object> {

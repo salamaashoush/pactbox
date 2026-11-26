@@ -9,7 +9,7 @@ use kda_pact_api::{
   Command, CommandResult, ErrorInfo, FailureReport, OnChainError, PactResult, PactRpc, Payload, Verifier,
 };
 use kda_pact_crypto::PactHash;
-use kda_pact_db::{DefPactExec, DefPactState, ExecutionMode};
+use kda_pact_db::{DbError, DefPactExec, DefPactState, ExecutionMode, TxId};
 use kda_pact_num::Decimal;
 use kda_pact_syntax::Parse;
 use kda_pact_value::json::Json;
@@ -101,6 +101,13 @@ pub struct Block {
   pub transactions: BlockTransactions,
   pub outputs: BlockOutputs,
   pub results: Vec<CommandResult>,
+  /// The id of the block's first transaction: the previous block's
+  /// `end_tx_id`, or 0 for the genesis block.
+  pub first_tx_id: TxId,
+  /// The id the transaction after the block's last takes, Chainweb's
+  /// `endingtxid`: the database as the block left it is the database
+  /// before this transaction.
+  pub end_tx_id: TxId,
 }
 
 /// The coinbase output of a block that pays none: the genesis block, and
@@ -136,6 +143,9 @@ pub struct Chain {
   /// Commands dropped from a block because they could not pay for gas.
   badlisted: BTreeSet<PactHash>,
   spv_window: Option<u64>,
+  /// While [`Chain::as_of`] runs: the height of the block read from,
+  /// which stands in for the head as the parent of the block being built.
+  reading: Option<u64>,
 }
 
 /// A command as a chain runs it.
@@ -162,6 +172,7 @@ impl Chain {
       located: BTreeMap::new(),
       badlisted: BTreeSet::new(),
       spv_window,
+      reading: None,
     }
   }
 
@@ -179,6 +190,35 @@ impl Chain {
   #[must_use]
   pub fn height(&self) -> u64 {
     self.head().header.height()
+  }
+
+  /// The parent of the block being built: the head, or while
+  /// [`Chain::as_of`] runs the block it reads from.
+  #[must_use]
+  pub fn parent(&self) -> &Block {
+    self.reading.and_then(|h| self.block(h)).unwrap_or_else(|| self.head())
+  }
+
+  /// Runs `f` on the chain as it stood after block `height`, as Chainweb's
+  /// `readFrom` does: the database as that block left it, and the chain
+  /// data, forks and SPV headers of a block built on it. Nothing `f` does
+  /// is kept.
+  ///
+  /// # Errors
+  ///
+  /// A height past the head, or the database failing to open or discard
+  /// the scope.
+  pub fn as_of<T>(&mut self, height: u64, f: impl FnOnce(&mut Self) -> T) -> Result<T, DbError> {
+    let at = self
+      .block(height)
+      .ok_or_else(|| DbError::Backend(format!("no block at height {height}").into()))?
+      .end_tx_id;
+    self.machine.db_mut().begin_scope_at(at)?;
+    let outer = self.reading.replace(height);
+    let r = f(self);
+    self.reading = outer;
+    self.machine.db_mut().discard_scope()?;
+    Ok(r)
   }
 
   #[must_use]
@@ -228,7 +268,7 @@ impl Chain {
   /// after the parent's, and the parent's time and hash.
   #[must_use]
   pub fn chain_data(&self, sender: &str, gas_limit: u64, gas_price: kda_pact_num::Decimal) -> ChainData {
-    let parent = &self.head().header;
+    let parent = &self.parent().header;
     ChainData {
       chain_id: self.id.to_string().into(),
       block_height: parent.height() + 1,
@@ -244,7 +284,7 @@ impl Chain {
   /// header in this chain's history up to the parent.
   #[must_use]
   pub fn spv(&self) -> Rc<ChainSpv> {
-    let upper = self.height();
+    let upper = self.parent().header.height();
     let lower = self.spv_window.map_or(0, |w| upper.saturating_sub(w));
     Rc::new(ChainSpv {
       chain: self.id,
@@ -289,7 +329,7 @@ impl Chain {
   /// `base` with the flags of `forks` for the block being built, which
   /// carries the parent's fork number.
   fn fork_flags(&self, base: Flags, forks: &[Fork]) -> Flags {
-    let parent = self.head().header.fields();
+    let parent = self.parent().header.fields();
     let fork_number = u32::try_from(parent.fork_state & 0xffff_ffff).unwrap_or(u32::MAX);
     self.forks.flags(base, forks, self.id, parent.height + 1, fork_number)
   }
@@ -441,14 +481,14 @@ impl Chain {
   }
 
   /// `/local` with preflight: the whole of `applyCmd`, buying and
-  /// redeeming gas, keeping nothing. A failure to pay is the result's
-  /// error.
+  /// redeeming gas, inside [`Chain::as_of`], which keeps nothing. A
+  /// failure to pay is the result's error.
   pub(crate) fn execute_preflight(
     &mut self,
     settings: &ExecSettings,
     miner: &Miner,
     sub: &Submitted<'_>,
-  ) -> Result<CommandResult, kda_pact_db::DbError> {
+  ) -> CommandResult {
     let req_key = sub.req_key;
     let gas_limit = sub.payload.meta.gas_limit;
     let data = public_data(
@@ -457,10 +497,7 @@ impl Chain {
     );
     // Chainweb runs the purchase, payload and redemption as transactions of
     // a block it then discards, so the payload sees the purchase.
-    self.machine.db_mut().begin_scope()?;
-    let applied = self.apply(settings, miner, sub);
-    self.machine.db_mut().discard_scope()?;
-    let mut result = match applied {
+    let mut result = match self.apply(settings, miner, sub) {
       Ok(r) => r,
       Err(e) => CommandResult {
         req_key: req_key.into(),
@@ -478,7 +515,7 @@ impl Chain {
       },
     };
     result.meta_data = Some(data);
-    Ok(result)
+    result
   }
 
   /// Runs `coin.buy-gas` for a command against the block being built and
@@ -631,6 +668,8 @@ impl Chain {
       outputs: Vec::with_capacity(commands.len()),
     };
     let mut results = Vec::with_capacity(commands.len());
+    let first_tx_id = self.blocks.last().map_or(TxId(0), |b| b.end_tx_id);
+    let end_tx_id = self.machine.db_mut().tx_id();
     for (i, (json, result)) in commands.into_iter().enumerate() {
       if let Some(key) = result.req_key.hash() {
         self.located.insert(key, (height, i));
@@ -649,6 +688,8 @@ impl Chain {
       transactions,
       outputs,
       results,
+      first_tx_id,
+      end_tx_id,
     });
   }
 }

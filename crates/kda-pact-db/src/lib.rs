@@ -14,6 +14,13 @@ pub use data::{
 };
 pub use memory::{MemoryDb, WriteSemantics};
 
+/// [`PactDb::begin_scope_at`]'s refusal of an id the database has not
+/// reached.
+#[must_use]
+pub fn future_tx_id(at: TxId, current: TxId) -> DbError {
+  DbError::Backend(format!("cannot read as of transaction {}: the next is {}", at.0, current.0).into())
+}
+
 /// A user table row: an object keyed by field name.
 pub type RowData = std::sync::Arc<Object>;
 
@@ -154,7 +161,19 @@ pub trait PactDb {
   ///
   /// A transaction or scope already open, or the backend failing.
   fn begin_scope(&mut self) -> Result<(), DbError>;
-  /// Undoes everything since [`PactDb::begin_scope`].
+  /// Opens a scope as [`PactDb::begin_scope`] does, over the database as
+  /// it stood before transaction `at`: what later transactions wrote, the
+  /// tables they created and the modules they upgraded are gone until
+  /// [`PactDb::discard_scope`], and the scope's first commit takes `at`.
+  /// Chainweb's `/local` with `rewindDepth` reads so from an earlier block.
+  ///
+  /// # Errors
+  ///
+  /// As [`PactDb::begin_scope`]; an `at` past the current id; or, other
+  /// than at the current id, a database that keeps no history.
+  fn begin_scope_at(&mut self, at: TxId) -> Result<(), DbError>;
+  /// Undoes everything since [`PactDb::begin_scope`] or
+  /// [`PactDb::begin_scope_at`].
   ///
   /// # Errors
   ///
