@@ -1,6 +1,10 @@
 import { execFile } from 'child_process';
+import { mkdtemp, readFile, rm } from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+
+import { addLcov, FileCoverage } from './coverage';
 
 /** One entry of `pact test --list --format json`. */
 interface ListedUnit {
@@ -11,7 +15,7 @@ interface ListedUnit {
   end_line: number;
 }
 
-/** One unit of `pact test FILE:LINE --format json`. */
+/** One unit of `pact test FILE[:LINE] --format json`. */
 interface RunUnit {
   path: string | null;
   kind: string;
@@ -27,7 +31,7 @@ interface RunResult {
   code: number | null;
 }
 
-function pact(server: string, args: string[], cwd: string, token?: vscode.CancellationToken): Promise<RunResult> {
+export function pact(server: string, args: string[], cwd: string, token?: vscode.CancellationToken): Promise<RunResult> {
   return new Promise((resolve) => {
     const child = execFile(server, args, { cwd, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
       const code = error && typeof error.code === 'number' ? error.code : error ? null : 0;
@@ -51,6 +55,7 @@ function label(unit: ListedUnit): string {
 export class PactTests implements vscode.Disposable {
   private readonly controller: vscode.TestController;
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly details = new WeakMap<vscode.FileCoverage, vscode.FileCoverageDetail[]>();
 
   constructor(private readonly server: () => string) {
     this.controller = vscode.tests.createTestController('pact', 'Pact');
@@ -63,6 +68,13 @@ export class PactTests implements vscode.Disposable {
     };
     this.controller.refreshHandler = () => this.discover();
     this.controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => this.run(request, token), true);
+    const coverage = this.controller.createRunProfile(
+      'Run with Coverage',
+      vscode.TestRunProfileKind.Coverage,
+      (request, token) => this.runWithCoverage(request, token),
+      true,
+    );
+    coverage.loadDetailedCoverage = async (_run, file) => this.details.get(file) ?? [];
     const watcher = vscode.workspace.createFileSystemWatcher('**/*.repl');
     this.disposables.push(
       this.controller,
@@ -119,8 +131,8 @@ export class PactTests implements vscode.Disposable {
     this.controller.items.add(file);
   }
 
-  private async run(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
-    const run = this.controller.createTestRun(request);
+  /** The units a request selects, file items expanded, exclusions dropped. */
+  private selected(request: vscode.TestRunRequest): vscode.TestItem[] {
     const queue: vscode.TestItem[] = [];
     if (request.include) {
       queue.push(...request.include);
@@ -139,7 +151,12 @@ export class PactTests implements vscode.Disposable {
         item.children.forEach((child) => queue.push(child));
       }
     }
-    for (const item of units) {
+    return units;
+  }
+
+  private async run(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
+    const run = this.controller.createTestRun(request);
+    for (const item of this.selected(request)) {
       if (token.isCancellationRequested) {
         run.skipped(item);
         continue;
@@ -186,4 +203,106 @@ export class PactTests implements vscode.Disposable {
         break;
     }
   }
+
+  /**
+   * Runs the scripts holding the selected units whole, since `pact test
+   * --coverage` measures whole files, and shows the summed coverage. Each
+   * run writes its report into a directory of its own.
+   */
+  private async runWithCoverage(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
+    const run = this.controller.createTestRun(request);
+    const units = this.selected(request);
+    const scripts = new Map<string, vscode.TestItem[]>();
+    for (const item of units) {
+      const key = item.uri!.toString();
+      scripts.set(key, [...(scripts.get(key) ?? []), item]);
+    }
+    const files = new Map<string, FileCoverage>();
+    for (const [key, items] of scripts) {
+      if (token.isCancellationRequested) {
+        items.forEach((item) => run.skipped(item));
+        continue;
+      }
+      const uri = vscode.Uri.parse(key);
+      const document = vscode.workspace.textDocuments.find((d) => d.uri.toString() === key);
+      if (document?.isDirty) {
+        await document.save();
+      }
+      items.forEach((item) => run.started(item));
+      const out = await mkdtemp(path.join(os.tmpdir(), 'pact-coverage-'));
+      try {
+        const result = await pact(this.server(), ['test', '--coverage', '--format', 'json', uri.fsPath], out, token);
+        this.report(run, items, result);
+        const lcov = await readFile(path.join(out, 'coverage', 'lcov.info'), 'utf8').catch(() => undefined);
+        if (lcov !== undefined) {
+          addLcov(lcov, path.dirname(uri.fsPath), files);
+        }
+      } finally {
+        await rm(out, { recursive: true, force: true });
+      }
+    }
+    for (const [file, data] of files) {
+      const coverage = toVscode(vscode.Uri.file(file), data);
+      this.details.set(coverage.coverage, coverage.details);
+      run.addCoverage(coverage.coverage);
+    }
+    run.end();
+  }
+
+  /** Marks each selected unit from a whole script's report, by line. */
+  private report(run: vscode.TestRun, items: vscode.TestItem[], result: RunResult): void {
+    let units: RunUnit[];
+    try {
+      units = (JSON.parse(result.stdout) as { units: RunUnit[] }).units;
+    } catch {
+      const message = new vscode.TestMessage(result.stderr.trim() || 'pact test produced no report');
+      items.forEach((item) => run.errored(item, message));
+      return;
+    }
+    run.appendOutput(result.stdout.replace(/\n/g, '\r\n'));
+    for (const item of items) {
+      const line = item.range!.start.line + 1;
+      const unit = units.find((u) => u.line === line);
+      if (!unit) {
+        // A transaction is no unit of its own in a whole-file report; it
+        // passes when every unit inside it does.
+        const inside = units.filter((u) => u.line >= line && u.line <= item.range!.end.line + 1);
+        if (inside.length > 0 && inside.every((u) => u.status === 'passed')) {
+          run.passed(item);
+        } else if (inside.length > 0) {
+          run.failed(item, inside.flatMap((u) => u.failures.concat(u.error ?? [])).map((m) => new vscode.TestMessage(m)));
+        } else {
+          run.skipped(item);
+        }
+        continue;
+      }
+      switch (unit.status) {
+        case 'passed':
+          run.passed(item);
+          break;
+        case 'failed':
+          run.failed(item, unit.failures.map((f) => new vscode.TestMessage(f)));
+          break;
+        case 'error':
+          run.errored(item, new vscode.TestMessage(unit.error ?? 'error'));
+          break;
+      }
+    }
+  }
+}
+
+function toVscode(uri: vscode.Uri, data: FileCoverage): { coverage: vscode.FileCoverage; details: vscode.FileCoverageDetail[] } {
+  const at = (line: number) => new vscode.Position(Math.max(line - 1, 0), 0);
+  const branches = new Map<number, vscode.BranchCoverage[]>();
+  for (const b of data.branches.values()) {
+    branches.set(b.line, [...(branches.get(b.line) ?? []), new vscode.BranchCoverage(b.taken, at(b.line))]);
+  }
+  const details: vscode.FileCoverageDetail[] = [];
+  for (const [line, count] of data.lines) {
+    details.push(new vscode.StatementCoverage(count, at(line), branches.get(line) ?? []));
+  }
+  for (const [name, f] of data.functions) {
+    details.push(new vscode.DeclarationCoverage(name, f.count, at(f.line)));
+  }
+  return { coverage: vscode.FileCoverage.fromDetails(uri, details), details };
 }

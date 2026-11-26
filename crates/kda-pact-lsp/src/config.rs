@@ -31,11 +31,38 @@ pub(crate) struct CodeLens {
   pub(crate) run: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How `pact.verify` runs the solver.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Verify {
+  pub(crate) solver: kda_pact_verify::SolverKind,
+  /// The solver's executable; empty for the solver's name on `PATH`.
+  pub(crate) solver_path: String,
+  pub(crate) timeout_ms: u64,
+}
+
+impl Verify {
+  pub(crate) fn options(&self) -> kda_pact_verify::VerifyOptions {
+    let mut solver = match self.solver {
+      kda_pact_verify::SolverKind::Z3 => kda_pact_verify::SolverConfig::z3(),
+      kda_pact_verify::SolverKind::Cvc5 => kda_pact_verify::SolverConfig::cvc5(),
+    };
+    if !self.solver_path.is_empty() {
+      solver.program = self.solver_path.clone().into();
+    }
+    solver.timeout_ms = self.timeout_ms;
+    kda_pact_verify::VerifyOptions {
+      solver,
+      ..kda_pact_verify::VerifyOptions::default()
+    }
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Config {
   pub(crate) lints: Lints,
   pub(crate) inlay_hints: InlayHints,
   pub(crate) code_lens: CodeLens,
+  pub(crate) verify: Verify,
 }
 
 impl Default for Config {
@@ -56,6 +83,11 @@ impl Default for Config {
       code_lens: CodeLens {
         references: true,
         run: true,
+      },
+      verify: Verify {
+        solver: kda_pact_verify::SolverKind::Z3,
+        solver_path: String::new(),
+        timeout_ms: kda_pact_verify::SolverConfig::z3().timeout_ms,
       },
     }
   }
@@ -87,6 +119,18 @@ impl Config {
     let lens = expanded.get("codeLens");
     set(&mut self.code_lens.references, lens, "references");
     set(&mut self.code_lens.run, lens, "run");
+    let verify = expanded.get("verify");
+    match verify.and_then(|v| v.get("solver")).and_then(Value::as_str) {
+      Some("z3") => self.verify.solver = kda_pact_verify::SolverKind::Z3,
+      Some("cvc5") => self.verify.solver = kda_pact_verify::SolverKind::Cvc5,
+      _ => {},
+    }
+    if let Some(path) = verify.and_then(|v| v.get("solverPath")).and_then(Value::as_str) {
+      path.trim().clone_into(&mut self.verify.solver_path);
+    }
+    if let Some(ms) = verify.and_then(|v| v.get("timeout")).and_then(Value::as_u64) {
+      self.verify.timeout_ms = ms;
+    }
   }
 }
 
@@ -127,5 +171,17 @@ mod tests {
     assert!(c.inlay_hints.types);
     c.update(&serde_json::json!({"codeLens": {"run": false}}));
     assert!(!c.code_lens.run && c.lints.missing_docs);
+  }
+
+  #[test]
+  fn verify_settings_reach_the_solver() {
+    let mut c = Config::default();
+    c.update(&serde_json::json!({"verify": {"solver": "cvc5", "solverPath": "/opt/cvc5", "timeout": 500}}));
+    let options = c.verify.options();
+    assert_eq!(options.solver.kind, kda_pact_verify::SolverKind::Cvc5);
+    assert_eq!(options.solver.program, std::path::PathBuf::from("/opt/cvc5"));
+    assert_eq!(options.solver.timeout_ms, 500);
+    c.update(&serde_json::json!({"verify.solverPath": ""}));
+    assert_eq!(c.verify.options().solver.program, std::path::PathBuf::from("cvc5"));
   }
 }

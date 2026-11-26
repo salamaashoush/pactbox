@@ -42,6 +42,54 @@
         "command": "pact.restartServer",
         "title": "Restart Language Server",
         "category": "Pact"
+      },
+      {
+        "command": "pact.runFile",
+        "title": "Run File",
+        "category": "Pact",
+        "icon": "$(play)"
+      },
+      {
+        "command": "pact.runAtCursor",
+        "title": "Run Transaction or Test at Cursor",
+        "category": "Pact",
+        "icon": "$(debug-alt-small)"
+      },
+      {
+        "command": "pact.verifyModule",
+        "title": "Verify Module",
+        "category": "Pact",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "pact.checkWorkspace",
+        "title": "Check Workspace",
+        "category": "Pact"
+      },
+      {
+        "command": "pact.openRepl",
+        "title": "Open REPL",
+        "category": "Pact"
+      },
+      {
+        "command": "pact.sendToRepl",
+        "title": "Send Selection or Form to REPL",
+        "category": "Pact"
+      },
+      {
+        "command": "pact.loadInRepl",
+        "title": "Load File in REPL",
+        "category": "Pact"
+      },
+      {
+        "command": "pact.showOutput",
+        "title": "Show Language Server Output",
+        "category": "Pact"
+      },
+      {
+        "command": "pact.showCommands",
+        "title": "Show Commands",
+        "category": "Pact"
       }
     ],
     "configurationDefaults": {
@@ -119,15 +167,220 @@
           "type": "boolean",
           "default": true,
           "description": "Show run actions above REPL scripts and tests."
+        },
+        "pact.verify.solver": {
+          "type": "string",
+          "enum": [
+            "z3",
+            "cvc5"
+          ],
+          "default": "z3",
+          "description": "The SMT solver `Verify` runs."
+        },
+        "pact.verify.solverPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The solver's executable, when it is not the solver's name on `PATH`."
+        },
+        "pact.verify.timeout": {
+          "type": "integer",
+          "default": 20000,
+          "minimum": 1,
+          "description": "How long one verification check may take, in milliseconds."
         }
       }
-    }
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "pact.runFile",
+          "when": "editorLangId == pact"
+        },
+        {
+          "command": "pact.runAtCursor",
+          "when": "editorLangId == pact"
+        },
+        {
+          "command": "pact.verifyModule",
+          "when": "editorLangId == pact"
+        },
+        {
+          "command": "pact.sendToRepl",
+          "when": "editorLangId == pact"
+        },
+        {
+          "command": "pact.loadInRepl",
+          "when": "editorLangId == pact"
+        },
+        {
+          "command": "pact.showCommands",
+          "when": "false"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "pact.runFile",
+          "when": "resourceExtname == .repl",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "pact.runAtCursor",
+          "when": "resourceExtname == .repl",
+          "group": "pact@1"
+        },
+        {
+          "command": "pact.verifyModule",
+          "when": "editorLangId == pact",
+          "group": "pact@2"
+        },
+        {
+          "command": "pact.sendToRepl",
+          "when": "editorLangId == pact",
+          "group": "pact@3"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "pact.sendToRepl",
+        "key": "ctrl+alt+enter",
+        "mac": "cmd+alt+enter",
+        "when": "editorTextFocus && editorLangId == pact"
+      }
+    ],
+    "views": {
+      "test": [
+        {
+          "id": "pact.verification",
+          "name": "Pact Verification"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "pact.verification",
+        "contents": "Verify a module's `@model` properties with the \"Verify\" code lens or:\n[Verify Module](command:pact.verifyModule)"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "pact",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "check",
+              "test",
+              "fmt",
+              "run",
+              "verify"
+            ],
+            "description": "The `pact` subcommand."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Arguments before the folder the task runs on."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "pact",
+        "owner": "pact",
+        "source": "pact check",
+        "fileLocation": [
+          "relative",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+):(\\d+):(\\d+): (error|warning|info|hint): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      }
+    ],
+    "semanticTokenModifiers": [
+      {
+        "id": "capability",
+        "description": "A capability, declared with defcap."
+      },
+      {
+        "id": "table",
+        "description": "A table, declared with deftable."
+      },
+      {
+        "id": "keyset",
+        "description": "A keyset name."
+      },
+      {
+        "id": "event",
+        "description": "A capability marked @event."
+      },
+      {
+        "id": "managed",
+        "description": "A capability marked @managed."
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "pact",
+        "scopes": {
+          "function.capability": [
+            "entity.name.function.capability.pact",
+            "support.function"
+          ],
+          "variable.table": [
+            "variable.other.table.pact",
+            "entity.name.type"
+          ],
+          "string.keyset": [
+            "string.other.keyset.pact",
+            "constant.other"
+          ],
+          "function.defaultLibrary": [
+            "support.function.builtin.pact"
+          ],
+          "type.defaultLibrary": [
+            "support.type.primitive.pact"
+          ],
+          "variable.readonly": [
+            "variable.other.constant.pact"
+          ],
+          "string.documentation": [
+            "comment.block.documentation.pact"
+          ],
+          "namespace": [
+            "entity.name.namespace.pact"
+          ],
+          "struct": [
+            "entity.name.type.schema.pact"
+          ],
+          "decorator": [
+            "storage.type.annotation.pact"
+          ]
+        }
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package"
+    "package": "vsce package",
+    "test": "npm run compile && node --test \"out/test/*.test.js\""
   },
   "dependencies": {
     "vscode-languageclient": "^11.0.1"
@@ -137,5 +390,8 @@
     "@types/vscode": "~1.91.0",
     "@vscode/vsce": "^4.1.1",
     "typescript": "^5.9.3"
-  }
+  },
+  "activationEvents": [
+    "workspaceContains:**/*.{pact,repl}"
+  ]
 }

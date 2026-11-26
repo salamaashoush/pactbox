@@ -36,14 +36,22 @@ rev = "<commit sha>"
 path = "editors/tree-sitter-pact"
 ```
 
-The query files in `languages/pact/` are copies of
-`editors/tree-sitter-pact/queries/`; copy them again after changing those.
+The query files in `languages/pact/` are copies of the files of the same
+name in `editors/tree-sitter-pact/queries/` (Zed reads no `tags.scm`,
+`locals.scm` or `folds.scm`); copy them again after changing those:
+
+```sh
+for q in languages/pact/*.scm; do cp ../tree-sitter-pact/queries/"${q##*/}" "$q"; done
+```
 
 ## How the server is found
 
-The extension runs `pact lsp`, taking `pact` from the worktree's `PATH`.
-Override the binary, its arguments or environment in Zed's settings, and
-pass the server's settings (the `pact` section) the same way:
+The extension runs `pact lsp` with, in order: `lsp.pact.binary.path` from
+Zed's settings; `pact` on the worktree's `PATH`; a `pact` it downloaded
+earlier; the latest release of `salamaashoush/kadena-rs`, downloaded into
+the extension's working directory (the asset names are listed in
+`editors/README.md`). Override the binary's arguments or environment the
+same way, and pass the server's settings (the `pact` section):
 
 ```json
 {
@@ -52,25 +60,44 @@ pass the server's settings (the `pact` section) the same way:
       "binary": { "path": "/path/to/pact" },
       "settings": {
         "lints": { "missingDocs": true },
-        "inlayHints": { "types": false }
+        "inlayHints": { "types": false },
+        "verify": { "solver": "z3", "timeout": 20000 }
       }
     }
   }
 }
 ```
 
+## Highlighting
+
+Zed applies the server's semantic tokens only when asked to; with them on,
+capabilities, tables, keysets, natives and docstrings are told apart by
+the rules in `languages/pact/semantic_token_rules.json`, and tree-sitter
+fills in the rest:
+
+```json
+{ "languages": { "Pact": { "semantic_tokens": "combined" } } }
+```
+
 ## Building
 
 ```sh
 cargo build --target wasm32-wasip2
+cargo test
 ```
 
 The crate has its own `[workspace]` so it stays out of the compiler's.
 
-## Running tests
+## Running tests and other tasks
 
 `languages/pact/runnables.scm` puts a run button on each `begin-tx` and on
-each `expect`, `expect-failure`, `expect-that`, `typecheck` and `verify` of a script.
-The templates in `languages/pact/tasks.json` run it with
-`pact test $ZED_FILE:$ZED_ROW`, which runs that unit after the forms before
-it; a third template runs the whole file.
+each `expect`, `expect-failure`, `expect-that`, `typecheck` and `verify` of
+a script, which runs `pact test $ZED_FILE:$ZED_ROW`: that unit after the
+forms before it. A module with `@model` properties gets a button that runs
+`pact verify FILE --module NAME`. `languages/pact/tasks.json` adds tasks
+for the whole file or worktree: `pact test` (with and without
+`--coverage`), `pact run` (and `--trace`), `pact verify`, `pact check`,
+`pact fmt --check` and a `pact repl` terminal.
+
+In Vim mode, `af`/`if` select a definition and its body, `ac`/`ic`
+a module, interface or schema (`textobjects.scm`).

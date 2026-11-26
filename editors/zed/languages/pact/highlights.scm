@@ -1,3 +1,6 @@
+; Overlapping patterns are kept disjoint with predicates: editors disagree on
+; whether the first or the last matching pattern wins.
+
 (comment) @comment
 
 (string) @string
@@ -17,6 +20,7 @@
   "defconst"
   "defschema"
   "deftable"
+  "defproperty"
   "use"
   "implements"
   "bless"
@@ -41,8 +45,32 @@
 (module
   name: (identifier) @type)
 
+(module
+  name: (identifier)
+  .
+  (identifier) @function)
+
 (interface
   name: (identifier) @type)
+
+(use
+  module: (identifier) @type)
+
+(use
+  module: (qualified_identifier
+    (identifier) @type .))
+
+(implements
+  interface: (identifier) @type)
+
+(implements
+  interface: (qualified_identifier
+    (identifier) @type .))
+
+(qualified_identifier
+  (identifier) @type
+  .
+  (identifier))
 
 (defun
   name: (identifier) @function)
@@ -53,11 +81,19 @@
 (defpact
   name: (identifier) @function)
 
+(defproperty
+  name: (identifier) @function)
+
 (defconst
   name: (identifier) @constant)
 
 (defschema
   name: (identifier) @type)
+
+(defschema
+  (identifier) @property
+  .
+  (type_annotation))
 
 (deftable
   name: (identifier) @constant)
@@ -83,12 +119,52 @@
 (binding
   name: (identifier) @variable)
 
+(pair
+  key: [
+    (string)
+    (symbol)
+  ] @property)
+
+(pair
+  ":="
+  value: (identifier) @variable)
+
 (type
-  (identifier) @type)
+  (identifier) @type.builtin
+  (#any-of? @type.builtin
+    "integer" "decimal" "string" "bool" "time" "keyset" "guard" "list" "object" "table" "value"))
+
+(type
+  (identifier) @type
+  (#not-any-of? @type
+    "integer" "decimal" "string" "bool" "time" "keyset" "guard" "list" "object" "table" "value"))
+
+; The special forms the compiler recognises by name.
+(list
+  .
+  (identifier) @keyword.conditional
+  (#any-of? @keyword.conditional "if" "cond"))
 
 (list
   .
-  (identifier) @function.call)
+  (identifier) @keyword.operator
+  (#any-of? @keyword.operator "and" "or"))
+
+(list
+  .
+  (identifier) @keyword.exception
+  (#any-of? @keyword.exception "enforce" "enforce-one" "try" "error"))
+
+(list
+  .
+  (identifier) @keyword
+  (#any-of? @keyword "with-capability" "do" "suspend" "resume" "yield"))
+
+(list
+  .
+  (identifier) @function.call
+  (#not-any-of? @function.call
+    "if" "cond" "and" "or" "enforce" "enforce-one" "try" "error" "with-capability" "do" "suspend" "resume" "yield"))
 
 (list
   .

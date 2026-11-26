@@ -402,7 +402,7 @@ impl Server<'_> {
   fn snapshot(&self, cancelled: Arc<AtomicBool>) -> Snapshot {
     Snapshot {
       ws: self.ws.clone(),
-      config: self.config,
+      config: self.config.clone(),
       analyses: self.analyses.clone(),
       runs: self.runs.clone(),
       client: self.client.clone(),
@@ -490,7 +490,7 @@ impl Server<'_> {
         if let Ok(serde_json::Value::Array(sections)) = r.response_result
           && let Some(pact) = sections.first()
         {
-          let before = self.config;
+          let before = self.config.clone();
           self.config.update(pact);
           if self.config != before {
             self.changed();

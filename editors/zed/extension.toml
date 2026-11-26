@@ -8,7 +8,7 @@ description = "Pact smart-contract language support, backed by the `pact lsp` la
 # `rev` must be a commit of the repository that contains `path`.
 [grammars.pact]
 repository = "https://github.com/salamaashoush/kadena-rs"
-rev = "4885c8cf73f13f3735bb32e4a173b7b0fe91084a"
+rev = "61e68649b1bb71d0a39b681ed7f1cb456250ef1c"
 path = "editors/tree-sitter-pact"
 
 [language_servers.pact]

@@ -923,6 +923,26 @@ fn verify_lens_reports_counterexamples_as_diagnostics() {
     })
     .unwrap();
   assert_eq!(result["failed"], true, "{result}");
+  let checks: Vec<(&str, &str, &str)> = result["checks"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|c| {
+      (
+        c["function"].as_str().unwrap(),
+        c["kind"].as_str().unwrap(),
+        c["verdict"].as_str().unwrap(),
+      )
+    })
+    .collect();
+  assert_eq!(
+    checks,
+    [("pos", "property", "verified"), ("bad", "property", "falsified")],
+    "{result}"
+  );
+  let bad = &result["checks"][1];
+  assert_eq!(bad["range"]["start"]["line"], 7);
+  assert!(bad["message"].as_str().unwrap().contains("x = 0"), "{bad}");
   let message = c.notification(ShowMessage::METHOD);
   assert_eq!(message.params["message"], "Verification of m failed");
   let ds = loop {

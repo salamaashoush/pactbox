@@ -230,7 +230,7 @@ fn verify(s: &Snapshot, p: &ExecuteCommandParams) -> Result<Executed, String> {
   };
   let setup = loaded.map_err(|e| format!("loading {module} failed: {}", e.to_string().trim_end()))?;
   let report = repl
-    .verify(&name, &kda_pact_verify::VerifyOptions::default())
+    .verify(&name, &s.config.verify.options())
     .ok_or_else(|| format!("{} does not load {module}", setup.display()))?;
   let own = path.to_string_lossy();
   let model = &f.model;
@@ -264,6 +264,27 @@ fn verify(s: &Snapshot, p: &ExecuteCommandParams) -> Result<Executed, String> {
     })
     .collect();
   let failures = diagnostics.len();
+  let checks: Vec<Value> = report
+    .checks
+    .iter()
+    .map(|check| {
+      let message = report
+        .lines
+        .iter()
+        .find(|l| l.span.as_ref() == Some(&check.span))
+        .map(|l| l.text.as_str());
+      let range = (check.span.source.as_str() == own)
+        .then(|| lsp_types::Range::new(position(model, check.span.start), position(model, check.span.end)));
+      json!({
+        "function": &*check.function,
+        "kind": check_kind(check.kind),
+        "verdict": verdict(&check.verdict),
+        "detail": verdict_detail(&check.verdict),
+        "message": message,
+        "range": range,
+      })
+    })
+    .collect();
   s.runs.set(&uri, diagnostics);
   let (typ, text) = if report.failed() {
     (MessageType::ERROR, report.summary())
@@ -271,9 +292,56 @@ fn verify(s: &Snapshot, p: &ExecuteCommandParams) -> Result<Executed, String> {
     (MessageType::INFO, report.summary())
   };
   Ok(Executed {
-    result: json!({"module": module, "failed": report.failed(), "failures": failures, "checks": report.checks.len()}),
+    result: json!({
+      "module": module,
+      "failed": report.failed(),
+      "failures": failures,
+      "summary": report.summary(),
+      "checks": checks,
+    }),
     message: ShowMessageParams { typ, message: text },
   })
+}
+
+fn check_kind(kind: kda_pact_verify::CheckKind) -> &'static str {
+  match kind {
+    kda_pact_verify::CheckKind::Property => "property",
+    kda_pact_verify::CheckKind::SucceedsWhen => "succeeds-when",
+    kda_pact_verify::CheckKind::FailsWhen => "fails-when",
+    kda_pact_verify::CheckKind::Invariant => "invariant",
+  }
+}
+
+fn verdict(v: &kda_pact_verify::Verdict) -> &'static str {
+  use kda_pact_verify::Verdict;
+  match v {
+    Verdict::Verified => "verified",
+    Verdict::Falsified { .. } => "falsified",
+    Verdict::Vacuous => "vacuous",
+    Verdict::InvalidProperty => "invalid-property",
+    Verdict::Unknown(_) => "unknown",
+    Verdict::Unsupported(_) => "unsupported",
+  }
+}
+
+/// The reason behind a verdict, or how a counterexample replayed.
+fn verdict_detail(v: &kda_pact_verify::Verdict) -> Option<String> {
+  use kda_pact_verify::{Replay, Verdict};
+  match v {
+    Verdict::Falsified {
+      replay: Replay::Confirmed,
+    } => Some("counterexample confirmed by the evaluator".to_owned()),
+    Verdict::Falsified {
+      replay: Replay::Diverged(reason),
+    } => Some(format!("counterexample not reproduced by the evaluator: {reason}")),
+    Verdict::Unknown(reason) | Verdict::Unsupported(reason) => Some(reason.clone()),
+    Verdict::Falsified {
+      replay: Replay::Skipped,
+    }
+    | Verdict::Verified
+    | Verdict::Vacuous
+    | Verdict::InvalidProperty => None,
+  }
 }
 
 /// `pact.run uri [line]`: runs the script as saved, the whole of it, or

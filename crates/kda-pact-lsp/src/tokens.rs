@@ -1,5 +1,9 @@
 //! Semantic tokens: every token classified by what it is, names by what
 //! they resolve to.
+//!
+//! Pact's own kinds of name are modifiers on standard types, so a client
+//! that knows none of them still colours a capability as a function, a
+//! table as a variable and a keyset name as a string.
 
 use std::collections::BTreeMap;
 
@@ -11,10 +15,10 @@ use lsp_types::{
 };
 
 use crate::lines::to_u32;
-use crate::model::{DefKind, LocalKind};
+use crate::model::{Def, DefKind, LocalKind};
 use crate::workspace::{FileId, Resolved, Workspace};
 
-const TYPES: [SemanticTokenType; 13] = [
+const TYPES: [SemanticTokenType; 14] = [
   SemanticTokenType::NAMESPACE,
   SemanticTokenType::TYPE,
   SemanticTokenType::STRUCT,
@@ -28,13 +32,19 @@ const TYPES: [SemanticTokenType; 13] = [
   SemanticTokenType::NUMBER,
   SemanticTokenType::COMMENT,
   SemanticTokenType::OPERATOR,
+  SemanticTokenType::DECORATOR,
 ];
 
-const MODIFIERS: [SemanticTokenModifier; 4] = [
+const MODIFIERS: [SemanticTokenModifier; 9] = [
   SemanticTokenModifier::DECLARATION,
   SemanticTokenModifier::READONLY,
   SemanticTokenModifier::DEFAULT_LIBRARY,
   SemanticTokenModifier::DOCUMENTATION,
+  SemanticTokenModifier::new("capability"),
+  SemanticTokenModifier::new("table"),
+  SemanticTokenModifier::new("keyset"),
+  SemanticTokenModifier::new("event"),
+  SemanticTokenModifier::new("managed"),
 ];
 
 #[derive(Clone, Copy)]
@@ -53,12 +63,18 @@ enum Ty {
   Number,
   Comment,
   Operator,
+  Decorator,
 }
 
 const DECLARATION: u32 = 1;
 const READONLY: u32 = 1 << 1;
 const DEFAULT_LIBRARY: u32 = 1 << 2;
 const DOCUMENTATION: u32 = 1 << 3;
+const CAPABILITY: u32 = 1 << 4;
+const TABLE: u32 = 1 << 5;
+const KEYSET: u32 = 1 << 6;
+const EVENT: u32 = 1 << 7;
+const MANAGED: u32 = 1 << 8;
 
 pub(crate) fn legend() -> SemanticTokensLegend {
   SemanticTokensLegend {
@@ -67,12 +83,20 @@ pub(crate) fn legend() -> SemanticTokensLegend {
   }
 }
 
-fn def_class(kind: DefKind) -> (Ty, u32) {
-  match kind {
-    DefKind::Defun | DefKind::Defcap | DefKind::Defpact => (Ty::Function, 0),
+fn def_class(def: &Def) -> (Ty, u32) {
+  match def.kind {
+    DefKind::Defun | DefKind::Defpact => (Ty::Function, 0),
+    DefKind::Defcap => {
+      let meta = match def.meta.as_deref() {
+        Some(m) if m.starts_with("@event") => EVENT,
+        Some(m) if m.starts_with("@managed") => MANAGED,
+        _ => 0,
+      };
+      (Ty::Function, CAPABILITY | meta)
+    },
     DefKind::Defconst => (Ty::Variable, READONLY),
     DefKind::Defschema => (Ty::Struct, 0),
-    DefKind::Deftable => (Ty::Variable, 0),
+    DefKind::Deftable => (Ty::Variable, TABLE),
   }
 }
 
@@ -83,8 +107,8 @@ fn class(ws: &Workspace, symbol: Resolved, text: &str) -> (Ty, u32) {
     Resolved::TypeName => (Ty::Type, DEFAULT_LIBRARY),
     Resolved::Module(f, m) if ws.module_decl(f, m).interface => (Ty::Interface, 0),
     Resolved::Module(..) | Resolved::Namespace => (Ty::Namespace, 0),
-    Resolved::Keyset(..) => (Ty::String, 0),
-    Resolved::Def(f, d) => def_class(ws.def(f, d).kind),
+    Resolved::Keyset(..) => (Ty::String, KEYSET),
+    Resolved::Def(f, d) => def_class(ws.def(f, d)),
     Resolved::Local(f, l) => match ws.local(f, l).kind {
       LocalKind::Param | LocalKind::Lambda => (Ty::Parameter, 0),
       LocalKind::Let | LocalKind::Bind => (Ty::Variable, 0),
@@ -117,7 +141,7 @@ fn names(ws: &Workspace, file: FileId) -> BTreeMap<u32, (Ty, u32)> {
     out.insert(m.name_span.start, (ty, DECLARATION));
   }
   for d in &model.defs {
-    let (ty, mods) = def_class(d.kind);
+    let (ty, mods) = def_class(d);
     out.insert(d.name_span.start, (ty, mods | DECLARATION));
     if d.kind == DefKind::Defschema {
       for f in &d.params {
@@ -159,7 +183,7 @@ fn encode(ws: &Workspace, file: FileId, within: Option<&std::ops::Range<u32>>) -
       k if k.is_token() && !k.canonical_text().is_empty() && k.canonical_text().starts_with(char::is_alphabetic) => {
         Some((Ty::Keyword, 0))
       },
-      K::DocAnn | K::ModelAnn | K::EventAnn | K::ManagedAnn => Some((Ty::Keyword, 0)),
+      K::DocAnn | K::ModelAnn | K::EventAnn | K::ManagedAnn => Some((Ty::Decorator, 0)),
       _ => None,
     };
     let Some((ty, mods)) = class else { continue };

@@ -12,8 +12,70 @@
     "tags": ["pact-test"]
   },
   {
+    "label": "pact verify $ZED_FILENAME --module $ZED_CUSTOM_name",
+    "command": "pact",
+    "args": ["verify", "$ZED_FILE", "--module", "$ZED_CUSTOM_name"],
+    "tags": ["pact-verify"]
+  },
+  {
     "label": "pact test $ZED_FILENAME",
     "command": "pact",
     "args": ["test", "$ZED_FILE"]
+  },
+  {
+    "label": "pact test --coverage $ZED_FILENAME",
+    "command": "pact",
+    "args": ["test", "--coverage", "$ZED_FILE"]
+  },
+  {
+    "label": "pact test (worktree)",
+    "command": "pact",
+    "args": ["test", "$ZED_WORKTREE_ROOT"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "pact test --coverage (worktree)",
+    "command": "pact",
+    "args": ["test", "--coverage", "$ZED_WORKTREE_ROOT"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "pact run $ZED_FILENAME",
+    "command": "pact",
+    "args": ["run", "$ZED_FILE"]
+  },
+  {
+    "label": "pact run --trace $ZED_FILENAME",
+    "command": "pact",
+    "args": ["run", "--trace", "$ZED_FILE"]
+  },
+  {
+    "label": "pact verify $ZED_FILENAME",
+    "command": "pact",
+    "args": ["verify", "$ZED_FILE"]
+  },
+  {
+    "label": "pact check $ZED_FILENAME",
+    "command": "pact",
+    "args": ["check", "$ZED_FILE"]
+  },
+  {
+    "label": "pact check (worktree)",
+    "command": "pact",
+    "args": ["check", "$ZED_WORKTREE_ROOT"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "pact fmt --check (worktree)",
+    "command": "pact",
+    "args": ["fmt", "--check", "$ZED_WORKTREE_ROOT"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "pact repl",
+    "command": "pact",
+    "args": ["repl"],
+    "use_new_terminal": true,
+    "reveal": "always"
   }
 ]

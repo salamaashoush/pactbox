@@ -307,7 +307,55 @@ fn symbols_formatting_and_tokens() {
     .map(|t| (t.delta_start, t.length, t.token_type))
     .collect();
   assert_eq!(first, [(1, 6, 8), (7, 4, 0), (5, 3, 4)]);
+  let classified = decode(COIN, &tokens.data);
+  let class = |text: &str| {
+    classified
+      .iter()
+      .find(|(t, ..)| t == text)
+      .map(|&(_, ty, mods)| (ty, mods))
+  };
+  // Capabilities are functions and tables variables, told apart by the
+  // `capability` (1 << 4) and `table` (1 << 5) modifiers; `@doc` is a
+  // decorator (13).
+  assert_eq!(class("GOV"), Some((4, 1 << 4)));
+  assert_eq!(class("accounts"), Some((6, (1 << 5) | 1)));
+  assert_eq!(class("@doc"), Some((13, 0)));
+
+  let events =
+    "(module m g (defcap g () true)\n  (defcap PAID (a:string) @event true)\n  (defun f () (emit-event (PAID \"a\"))))";
+  let events_uri = c.open("events.pact", events);
+  let Some(SemanticTokensResult::Tokens(tokens)) = c.request::<SemanticTokensFullRequest>(SemanticTokensParams {
+    text_document: TextDocumentIdentifier { uri: events_uri },
+    work_done_progress_params: WorkDoneProgressParams::default(),
+    partial_result_params: PartialResultParams::default(),
+  }) else {
+    panic!()
+  };
+  let paid: Vec<(u32, u32)> = decode(events, &tokens.data)
+    .into_iter()
+    .filter(|(t, ..)| t == "PAID")
+    .map(|(_, ty, mods)| (ty, mods))
+    .collect();
+  assert_eq!(paid, [(4, (1 << 4) | (1 << 7) | 1), (4, (1 << 4) | (1 << 7))]);
   c.shutdown();
+}
+
+/// The text, type and modifiers of each token, for single-line ASCII tokens.
+fn decode(text: &str, data: &[lsp_types::SemanticToken]) -> Vec<(String, u32, u32)> {
+  let lines: Vec<&str> = text.lines().collect();
+  let (mut line, mut col) = (0, 0);
+  data
+    .iter()
+    .map(|t| {
+      if t.delta_line > 0 {
+        line += t.delta_line as usize;
+        col = 0;
+      }
+      col += t.delta_start as usize;
+      let piece = lines[line][col..col + t.length as usize].to_owned();
+      (piece, t.token_type, t.token_modifiers_bitset)
+    })
+    .collect()
 }
 
 #[test]
