@@ -1,0 +1,396 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use kda_pact_value::{DefPactId, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, Object, TableName, Text};
+
+use kda_pact_crypto::encode_base64url;
+
+use crate::{
+  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, TxLogValue, WriteType,
+  render_table_name,
+};
+
+/// What `write` does to an existing row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WriteSemantics {
+  /// The reference's in-memory database: the new row replaces the old.
+  #[default]
+  Replace,
+  /// The SQLite and Chainweb backends: the new fields are merged over the
+  /// old row.
+  Merge,
+}
+
+/// An in-memory database with the reference's mock semantics: keys ordered
+/// by their rendered text, writes allowed outside a transaction, a nested
+/// `begin` refused with `None`, and rollback restoring everything except
+/// module sources.
+#[derive(Debug, Default)]
+pub struct MemoryDb {
+  tables: BTreeMap<Text, Table>,
+  keysets: BTreeMap<Text, KeySet>,
+  modules: BTreeMap<Text, (ModuleName, Arc<StoredModule>)>,
+  sources: BTreeMap<Text, Text>,
+  namespaces: BTreeMap<Text, Namespace>,
+  defpacts: BTreeMap<Text, DefPactState>,
+  /// Logs of the open transaction, or of writes made outside one under the
+  /// current id.
+  logs: Vec<TxLog>,
+  tx: Option<OpenTx>,
+  tx_id: TxId,
+  semantics: WriteSemantics,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Table {
+  rows: BTreeMap<Text, RowData>,
+}
+
+#[derive(Debug)]
+struct OpenTx {
+  mode: ExecutionMode,
+  undo: Vec<Undo>,
+  logs_at_begin: usize,
+}
+
+/// The previous state of one entry, restored on rollback.
+#[derive(Debug)]
+enum Undo {
+  Table(Text, Option<Table>),
+  Row(Text, Text, Option<RowData>),
+  KeySet(Text, Option<KeySet>),
+  Module(Text, Option<(ModuleName, Arc<StoredModule>)>),
+  Namespace(Text, Option<Namespace>),
+  DefPact(Text, Option<DefPactState>),
+}
+
+impl MemoryDb {
+  #[must_use]
+  pub fn new(semantics: WriteSemantics) -> Self {
+    Self {
+      semantics,
+      ..Self::default()
+    }
+  }
+
+  fn record(&mut self, undo: impl FnOnce() -> Undo) {
+    if let Some(tx) = &mut self.tx {
+      tx.undo.push(undo());
+    }
+  }
+
+  fn log(&mut self, domain: &str, key: Text, value: TxLogValue) {
+    self.logs.push(TxLog {
+      domain: domain.into(),
+      key,
+      value,
+    });
+  }
+
+  fn restore(&mut self) {
+    let Some(tx) = self.tx.take() else { return };
+    for undo in tx.undo.into_iter().rev() {
+      match undo {
+        Undo::Table(k, v) => put(&mut self.tables, k, v),
+        Undo::Row(t, k, v) => {
+          if let Some(table) = self.tables.get_mut(&t) {
+            put(&mut table.rows, k, v);
+          }
+        },
+        Undo::KeySet(k, v) => put(&mut self.keysets, k, v),
+        Undo::Module(k, v) => put(&mut self.modules, k, v),
+        Undo::Namespace(k, v) => put(&mut self.namespaces, k, v),
+        Undo::DefPact(k, v) => put(&mut self.defpacts, k, v),
+      }
+    }
+    self.logs.truncate(tx.logs_at_begin);
+  }
+
+  fn table(&self, table: &TableName) -> Result<(Text, &Table), DbError> {
+    let name = render_table_name(table);
+    match self.tables.get(&name) {
+      Some(t) => Ok((name, t)),
+      None => Err(DbError::NoSuchTable(table.clone())),
+    }
+  }
+}
+
+fn put<V>(map: &mut BTreeMap<Text, V>, key: Text, value: Option<V>) {
+  match value {
+    Some(v) => {
+      map.insert(key, v);
+    },
+    None => {
+      map.remove(&key);
+    },
+  }
+}
+
+fn module_key(name: &ModuleName) -> Text {
+  name.to_string().into()
+}
+
+fn source_key(name: &ModuleName, hash: &ModuleHash) -> Text {
+  format!("{name}{{{}}}", encode_base64url(&hash.0.0)).into()
+}
+
+impl PactDb for MemoryDb {
+  fn begin_tx(&mut self, mode: ExecutionMode) -> Result<Option<TxId>, DbError> {
+    if self.tx.is_some() {
+      return Ok(None);
+    }
+    self.tx = Some(OpenTx {
+      mode,
+      undo: Vec::new(),
+      logs_at_begin: self.logs.len(),
+    });
+    Ok(Some(self.tx_id))
+  }
+
+  fn commit_tx(&mut self) -> Result<Vec<TxLog>, DbError> {
+    let Some(tx) = &self.tx else {
+      return Err(DbError::NotInTx("commit"));
+    };
+    match tx.mode {
+      ExecutionMode::Transactional => {
+        self.tx = None;
+        self.tx_id = TxId(self.tx_id.0 + 1);
+        Ok(std::mem::take(&mut self.logs))
+      },
+      ExecutionMode::Local => {
+        let logs = self.logs.clone();
+        self.restore();
+        Ok(logs)
+      },
+    }
+  }
+
+  fn rollback_tx(&mut self) -> Result<(), DbError> {
+    if self.tx.is_none() {
+      return Err(DbError::NotInTx("rollback"));
+    }
+    self.restore();
+    Ok(())
+  }
+
+  fn tx_id(&self) -> TxId {
+    self.tx_id
+  }
+
+  fn create_user_table(&mut self, table: &TableName) -> Result<(), DbError> {
+    let name = render_table_name(table);
+    if self.tables.contains_key(&name) {
+      return Err(DbError::TableAlreadyExists(table.clone()));
+    }
+    self.record(|| Undo::Table(name.clone(), None));
+    self.tables.insert(name, Table { rows: BTreeMap::new() });
+    self.log(
+      "SYS:usertables",
+      table.name.clone(),
+      TxLogValue::UserTable(table.module.clone()),
+    );
+    Ok(())
+  }
+
+  fn read_row(&mut self, table: &TableName, key: &str) -> Result<Option<RowData>, DbError> {
+    let (_, t) = self.table(table)?;
+    Ok(t.rows.get(key).cloned())
+  }
+
+  fn write_row(&mut self, wt: WriteType, table: &TableName, key: &str, row: RowData) -> Result<(), DbError> {
+    let (name, t) = self.table(table)?;
+    let old = t.rows.get(key).cloned();
+    let merged = |old: &RowData, new: &RowData| -> RowData {
+      Arc::new(Object::from_fields(
+        old.iter().chain(new.iter()).map(|(k, v)| (k.clone(), v.clone())),
+      ))
+    };
+    let stored = match (wt, &old) {
+      (WriteType::Insert, Some(_)) => return Err(DbError::RowFound(table.clone(), key.into())),
+      (WriteType::Update, None) => return Err(DbError::NoRowFound(table.clone(), key.into())),
+      (WriteType::Update, Some(old)) => merged(old, &row),
+      (WriteType::Write, Some(old)) if self.semantics == WriteSemantics::Merge => merged(old, &row),
+      _ => row,
+    };
+    let key: Text = key.into();
+    self.record(|| Undo::Row(name.clone(), key.clone(), old));
+    if let Some(t) = self.tables.get_mut(&name) {
+      t.rows.insert(key.clone(), stored.clone());
+    }
+    self.log(&name, key, TxLogValue::Row(stored));
+    Ok(())
+  }
+
+  fn keys(&mut self, table: &TableName) -> Result<Vec<Text>, DbError> {
+    let (_, t) = self.table(table)?;
+    Ok(t.rows.keys().cloned().collect())
+  }
+
+  fn read_keyset(&mut self, name: &KeySetName) -> Result<Option<KeySet>, DbError> {
+    Ok(self.keysets.get(name.to_string().as_str()).cloned())
+  }
+
+  fn write_keyset(&mut self, name: &KeySetName, keyset: KeySet) -> Result<(), DbError> {
+    let key: Text = name.to_string().into();
+    let old = self.keysets.get(&key).cloned();
+    self.record(|| Undo::KeySet(key.clone(), old));
+    self.keysets.insert(key.clone(), keyset.clone());
+    self.log("SYS:KeySets", key, TxLogValue::KeySet(keyset));
+    Ok(())
+  }
+
+  fn read_module(&mut self, name: &ModuleName) -> Result<Option<(Arc<StoredModule>, u64)>, DbError> {
+    // Values are kept unencoded, so there are no stored bytes to price the
+    // load by.
+    Ok(self.modules.get(&module_key(name)).map(|(_, m)| (m.clone(), 0)))
+  }
+
+  fn write_module(&mut self, name: &ModuleName, data: Arc<StoredModule>) -> Result<(), DbError> {
+    let key = module_key(name);
+    let old = self.modules.get(&key).cloned();
+    self.record(|| Undo::Module(key.clone(), old));
+    self.modules.insert(key.clone(), (name.clone(), data.clone()));
+    self.log("SYS:Modules", key, TxLogValue::Module(data));
+    Ok(())
+  }
+
+  fn module_names(&mut self) -> Result<Vec<ModuleName>, DbError> {
+    Ok(self.modules.values().map(|(n, _)| n.clone()).collect())
+  }
+
+  fn read_module_source(&mut self, name: &ModuleName, hash: &ModuleHash) -> Result<Option<Text>, DbError> {
+    Ok(self.sources.get(&source_key(name, hash)).cloned())
+  }
+
+  fn write_module_source(&mut self, name: &ModuleName, hash: &ModuleHash, code: Text) -> Result<(), DbError> {
+    let key = source_key(name, hash);
+    self.sources.insert(key.clone(), code.clone());
+    self.log("SYS:ModuleSources", key, TxLogValue::ModuleSource(code));
+    Ok(())
+  }
+
+  fn read_namespace(&mut self, name: &NamespaceName) -> Result<Option<Namespace>, DbError> {
+    Ok(self.namespaces.get(&name.0).cloned())
+  }
+
+  fn write_namespace(&mut self, namespace: Namespace) -> Result<(), DbError> {
+    let key = namespace.name.0.clone();
+    let old = self.namespaces.get(&key).cloned();
+    self.record(|| Undo::Namespace(key.clone(), old));
+    self.namespaces.insert(key.clone(), namespace.clone());
+    self.log("SYS:Namespaces", key, TxLogValue::Namespace(namespace));
+    Ok(())
+  }
+
+  fn read_defpact(&mut self, id: &DefPactId) -> Result<Option<DefPactState>, DbError> {
+    Ok(self.defpacts.get(&id.0).cloned())
+  }
+
+  fn write_defpact(&mut self, id: &DefPactId, state: DefPactState) -> Result<(), DbError> {
+    let key = id.0.clone();
+    let old = self.defpacts.get(&key).cloned();
+    self.record(|| Undo::DefPact(key.clone(), old));
+    self.defpacts.insert(key.clone(), state.clone());
+    self.log("SYS:Pacts", key, TxLogValue::DefPact(state));
+    Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use kda_pact_num::Integer;
+  use kda_pact_value::{Field, ModuleName, Object, PactValue, TableName};
+
+  use super::{MemoryDb, WriteSemantics};
+  use crate::{DbError, ExecutionMode, PactDb, TxId, WriteType};
+
+  fn table() -> TableName {
+    TableName {
+      name: "t".into(),
+      module: ModuleName::new("m", None),
+    }
+  }
+
+  fn row(fields: &[(&str, i64)]) -> Arc<Object> {
+    Arc::new(Object::from_fields(
+      fields
+        .iter()
+        .map(|(k, v)| (Field((*k).into()), PactValue::Integer(Integer::from(*v)))),
+    ))
+  }
+
+  fn fields(o: &Object) -> Vec<String> {
+    o.iter().map(|(k, _)| k.0.to_string()).collect()
+  }
+
+  #[test]
+  fn write_replaces_or_merges() {
+    for (semantics, expected) in [
+      (WriteSemantics::Replace, vec!["b"]),
+      (WriteSemantics::Merge, vec!["a", "b"]),
+    ] {
+      let mut db = MemoryDb::new(semantics);
+      db.create_user_table(&table()).unwrap();
+      db.write_row(WriteType::Write, &table(), "k", row(&[("a", 1)])).unwrap();
+      db.write_row(WriteType::Write, &table(), "k", row(&[("b", 2)])).unwrap();
+      assert_eq!(fields(&db.read_row(&table(), "k").unwrap().unwrap()), expected);
+    }
+  }
+
+  #[test]
+  fn insert_and_update_check_existence() {
+    let mut db = MemoryDb::new(WriteSemantics::Replace);
+    db.create_user_table(&table()).unwrap();
+    assert!(matches!(
+      db.write_row(WriteType::Update, &table(), "k", row(&[("a", 1)])),
+      Err(DbError::NoRowFound(..))
+    ));
+    db.write_row(WriteType::Insert, &table(), "k", row(&[("a", 1)]))
+      .unwrap();
+    assert!(matches!(
+      db.write_row(WriteType::Insert, &table(), "k", row(&[("a", 1)])),
+      Err(DbError::RowFound(..))
+    ));
+    db.write_row(WriteType::Update, &table(), "k", row(&[("b", 2)]))
+      .unwrap();
+    assert_eq!(fields(&db.read_row(&table(), "k").unwrap().unwrap()), ["a", "b"]);
+    assert!(matches!(
+      db.create_user_table(&table()),
+      Err(DbError::TableAlreadyExists(_))
+    ));
+  }
+
+  #[test]
+  fn keys_are_ordered_by_code_point() {
+    let mut db = MemoryDb::new(WriteSemantics::Replace);
+    db.create_user_table(&table()).unwrap();
+    for k in ["é", "b", "B", "a"] {
+      db.write_row(WriteType::Write, &table(), k, row(&[])).unwrap();
+    }
+    let keys: Vec<String> = db.keys(&table()).unwrap().iter().map(ToString::to_string).collect();
+    assert_eq!(keys, ["B", "a", "b", "é"]);
+  }
+
+  #[test]
+  fn transactions_roll_back_and_number_commits() {
+    let mut db = MemoryDb::new(WriteSemantics::Replace);
+    assert_eq!(db.begin_tx(ExecutionMode::Transactional).unwrap(), Some(TxId(0)));
+    assert_eq!(db.begin_tx(ExecutionMode::Transactional).unwrap(), None);
+    db.create_user_table(&table()).unwrap();
+    db.rollback_tx().unwrap();
+    assert!(matches!(db.read_row(&table(), "k"), Err(DbError::NoSuchTable(_))));
+    assert_eq!(db.begin_tx(ExecutionMode::Transactional).unwrap(), Some(TxId(0)));
+    db.create_user_table(&table()).unwrap();
+    db.write_row(WriteType::Write, &table(), "k", row(&[("a", 1)])).unwrap();
+    let logs = db.commit_tx().unwrap();
+    let domains: Vec<&str> = logs.iter().map(|l| &*l.domain).collect();
+    assert_eq!(domains, ["SYS:usertables", "m_t"]);
+    assert_eq!(db.begin_tx(ExecutionMode::Local).unwrap(), Some(TxId(1)));
+    db.write_row(WriteType::Write, &table(), "j", row(&[])).unwrap();
+    assert_eq!(db.commit_tx().unwrap().len(), 1);
+    assert!(db.read_row(&table(), "j").unwrap().is_none());
+    assert!(matches!(db.commit_tx(), Err(DbError::NotInTx("commit"))));
+  }
+}
