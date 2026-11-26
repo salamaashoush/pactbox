@@ -99,7 +99,7 @@ fn record_headers(
       let Some(genesis) = v.genesis_height(chain).filter(|g| *g <= to) else {
         continue;
       };
-      let headers = source.headers(chain, from.max(genesis), to)?;
+      let headers = source.api().headers(chain, from.max(genesis), to)?;
       eprintln!("chain {chain}: {} headers at {from} to {to}", headers.len());
       let entries = chains.entry(chain).or_default();
       for h in headers {

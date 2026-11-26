@@ -1,6 +1,6 @@
 [package]
 name = "kda-chainweb-sync"
-description = "Chainweb block sources: paging blocks from a node for replay and catch-up"
+description = "Chainweb block sources and peers: paging blocks from a node for replay and catch-up, the peer database, TLS to peers and their P2P API"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,7 +17,9 @@ kda-chainweb-payload.workspace = true
 kda-chainweb-version.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-value.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 kda-chainweb-data.workspace = true

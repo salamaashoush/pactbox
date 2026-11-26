@@ -1,10 +1,12 @@
-//! A node's REST API as a block source: the cut for each chain's head,
-//! `POST header/branch` for a page of the head's ancestors, and `POST
-//! payload/outputs/batch` for their payloads, each request paced by
-//! [`Pacer`].
+//! A node's REST API: the cut, the peers it knows, `POST header/branch`
+//! and `GET header` for headers, and `POST payload/outputs/batch` and `GET
+//! payload/<hash>/outputs` for payloads, each request paced by [`Pacer`].
+//! The P2P API and the service API share these endpoints; the P2P API
+//! pages 20 headers at a time and batches no payloads. [`RestSource`] is a
+//! node's API as a block source.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write};
 use std::time::{Duration, Instant, SystemTime};
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
@@ -13,7 +15,9 @@ use kda_chainweb_version::ChainId;
 use kda_pact_crypto::decode_base64url;
 use kda_pact_value::json::{Json, array, string};
 
+use crate::cut::CutHashes;
 use crate::pacer::{Observed, Pacer};
+use crate::peer::{PeerInfo, parse_peer_page};
 use crate::stream::{BlockSource, SourcedBlock};
 
 /// The most entries a node returns in a page (`defaultEntryLimit`).
@@ -55,17 +59,28 @@ impl fmt::Display for RestError {
 
 impl std::error::Error for RestError {}
 
-/// A node's service API, `<url>/chainweb/0.0/<version>`.
-pub struct RestSource {
+/// What a node's API has been sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Requests {
+  pub sent: u64,
+  /// Refused for their rate, then sent again.
+  pub refused: u64,
+}
+
+/// A node's REST API, `<url>/chainweb/0.0/<version>`: the endpoints the
+/// P2P and service APIs share, each request paced by [`Pacer`].
+pub struct NodeApi {
   agent: ureq::Agent,
   base: String,
   pacer: Pacer,
-  /// Each chain's head as the last cut reported it.
-  heads: BTreeMap<ChainId, (u64, BlockHash)>,
+  requests: Requests,
+  /// The node answered a payload batch with 404, as a P2P API does
+  /// (`p2pPayloadBatchLimit` is 0), so payloads are fetched one by one.
+  no_batches: bool,
 }
 
-impl RestSource {
-  /// A source reading `version`'s chains from the node at `url`.
+impl NodeApi {
+  /// The node at `url`, through ureq's own TLS, paced by what it says.
   #[must_use]
   pub fn new(url: &str, version: &str) -> Self {
     let agent = ureq::Agent::config_builder()
@@ -73,12 +88,23 @@ impl RestSource {
       .timeout_global(Some(Duration::from_secs(60)))
       .build()
       .into();
+    Self::with_agent(agent, url, version, Pacer::new())
+  }
+
+  #[must_use]
+  pub fn with_agent(agent: ureq::Agent, url: &str, version: &str, pacer: Pacer) -> Self {
     Self {
       agent,
       base: format!("{}/chainweb/0.0/{version}", url.trim_end_matches('/')),
-      pacer: Pacer::new(),
-      heads: BTreeMap::new(),
+      pacer,
+      requests: Requests::default(),
+      no_batches: false,
     }
+  }
+
+  #[must_use]
+  pub fn requests(&self) -> Requests {
+    self.requests
   }
 
   fn request(&mut self, path: &str, body: Option<&str>) -> Result<String, RestError> {
@@ -86,6 +112,7 @@ impl RestSource {
     for _ in 0..ATTEMPTS {
       std::thread::sleep(self.pacer.delay(Instant::now()));
       self.pacer.sent(Instant::now());
+      self.requests.sent += 1;
       let sent = match body {
         None => self.agent.get(&url).header("accept", "application/json").call(),
         Some(b) => self
@@ -108,6 +135,7 @@ impl RestSource {
       );
       self.pacer.observe(Instant::now(), observed);
       if observed.refused {
+        self.requests.refused += 1;
         continue;
       }
       let text = response
@@ -126,14 +154,38 @@ impl RestSource {
     Err(RestError::Throttled(url))
   }
 
-  /// The node's cut: each chain's head height and hash.
+  /// `GET cut`, limited to the cut height `max_height` (Chainweb's
+  /// `maxheight`: the node answers with its cut's ancestor at that cut
+  /// height divided by the number of chains on every chain above it).
   ///
   /// # Errors
   ///
   /// The request failing or a response that is not a cut.
-  pub fn cut(&mut self) -> Result<BTreeMap<ChainId, (u64, BlockHash)>, RestError> {
-    self.refresh_cut()?;
-    Ok(self.heads.clone())
+  pub fn cut(&mut self, max_height: Option<u64>) -> Result<CutHashes, RestError> {
+    let path = match max_height {
+      Some(h) => format!("cut?maxheight={h}"),
+      None => "cut".to_owned(),
+    };
+    let text = self.request(&path, None)?;
+    CutHashes::parse(&text).ok_or_else(|| RestError::Malformed {
+      url: path,
+      what: "not a cut".to_owned(),
+    })
+  }
+
+  /// `GET <network>/peer`: the peers the node knows on a P2P network
+  /// (`cut` for the cut network).
+  ///
+  /// # Errors
+  ///
+  /// The request failing or a response that is not a page of peers.
+  pub fn peers(&mut self, network: &str) -> Result<Vec<PeerInfo>, RestError> {
+    let path = format!("{network}/peer");
+    let text = self.request(&path, None)?;
+    parse_peer_page(&text).ok_or_else(|| RestError::Malformed {
+      url: path,
+      what: "not a page of peers".to_owned(),
+    })
   }
 
   /// Every header the node has on `chain` at heights `min` to `max`,
@@ -144,17 +196,51 @@ impl RestSource {
   ///
   /// A request failing or a response that is not a page of headers.
   pub fn headers(&mut self, chain: ChainId, min: u64, max: u64) -> Result<Vec<BlockHeader>, RestError> {
+    self.pages(&format!("chain/{chain}/header?minheight={min}&maxheight={max}"), None)
+  }
+
+  /// `POST header/branch`, every page: the headers that are ancestors of
+  /// one of `upper` (inclusive) and of none of `lower`, between heights
+  /// `min` and `max`, ascending by height.
+  ///
+  /// # Errors
+  ///
+  /// A request failing or a response that is not a page of headers.
+  pub fn branch(
+    &mut self,
+    chain: ChainId,
+    lower: &[BlockHash],
+    upper: &[BlockHash],
+    min: Option<u64>,
+    max: Option<u64>,
+  ) -> Result<Vec<BlockHeader>, RestError> {
+    let mut path = format!("chain/{chain}/header/branch");
+    let mut sep = '?';
+    for (name, bound) in [("minheight", min), ("maxheight", max)] {
+      if let Some(bound) = bound {
+        write!(path, "{sep}{name}={bound}").ok();
+        sep = '&';
+      }
+    }
+    let mut headers = self.pages(&path, Some(&branch_body(lower, upper)))?;
+    headers.sort_by_key(BlockHeader::height);
+    Ok(headers)
+  }
+
+  fn pages(&mut self, path: &str, body: Option<&str>) -> Result<Vec<BlockHeader>, RestError> {
     let mut out = Vec::new();
     let mut next: Option<String> = None;
     loop {
-      let mut path = format!("chain/{chain}/header?minheight={min}&maxheight={max}&limit={PAGE_LIMIT}");
+      let mut page = path.to_owned();
+      page.push(if path.contains('?') { '&' } else { '?' });
+      write!(page, "limit={PAGE_LIMIT}").ok();
       if let Some(n) = &next {
-        path.push_str("&next=");
-        path.push_str(n);
+        page.push_str("&next=");
+        page.push_str(n);
       }
-      let text = self.request(&path, None)?;
+      let text = self.request(&page, body)?;
       let malformed = || RestError::Malformed {
-        url: path.clone(),
+        url: page.clone(),
         what: "not a page of headers".to_owned(),
       };
       out.extend(parse_header_page(&text).ok_or_else(malformed)?);
@@ -169,13 +255,88 @@ impl RestSource {
     }
   }
 
-  fn refresh_cut(&mut self) -> Result<(), RestError> {
-    let text = self.request("cut", None)?;
-    self.heads = parse_cut(&text).ok_or_else(|| RestError::Malformed {
-      url: format!("{}/cut", self.base),
-      what: "not a cut".to_owned(),
-    })?;
-    Ok(())
+  /// The payloads with outputs of blocks on `chain`, by payload hash:
+  /// `POST payload/outputs/batch`, then `GET payload/<hash>/outputs` for
+  /// each the batch left out. Each is keyed by the hash its contents
+  /// hash to, so a payload the node did not have, or answered with another
+  /// one, is missing from the result.
+  ///
+  /// # Errors
+  ///
+  /// A request failing, other than for a payload the node does not have,
+  /// or a response that is not a payload.
+  pub fn payloads(
+    &mut self,
+    chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+  ) -> Result<BTreeMap<PayloadHash, PayloadWithOutputs>, RestError> {
+    let mut found = BTreeMap::new();
+    if wanted.is_empty() {
+      return Ok(found);
+    }
+    if !self.no_batches {
+      let path = format!("chain/{chain}/payload/outputs/batch");
+      match self.request(&path, Some(&batch_body(wanted))) {
+        Ok(text) => {
+          found = parse_payload_batch(&text).ok_or_else(|| RestError::Malformed {
+            url: path.clone(),
+            what: "not a list of payloads".to_owned(),
+          })?;
+        },
+        Err(RestError::Status { status: 404, .. }) => self.no_batches = true,
+        Err(e) => return Err(e),
+      }
+    }
+    for (height, hash) in wanted {
+      if found.contains_key(hash) {
+        continue;
+      }
+      let path = format!("chain/{chain}/payload/{hash}/outputs?height={height}");
+      let text = match self.request(&path, None) {
+        Ok(text) => text,
+        Err(RestError::Status { status: 404, .. }) => continue,
+        Err(e) => return Err(e),
+      };
+      let payload = PayloadWithOutputs::parse(&text).map_err(|e| RestError::Malformed {
+        url: path,
+        what: e.to_string(),
+      })?;
+      found.insert(payload.payload.hash, payload);
+    }
+    Ok(found)
+  }
+}
+
+/// A node's REST API as a block source.
+pub struct RestSource {
+  api: NodeApi,
+  /// Each chain's head as the last cut reported it.
+  heads: BTreeMap<ChainId, (u64, BlockHash)>,
+}
+
+impl RestSource {
+  /// A source reading `version`'s chains from the node at `url`.
+  #[must_use]
+  pub fn new(url: &str, version: &str) -> Self {
+    Self {
+      api: NodeApi::new(url, version),
+      heads: BTreeMap::new(),
+    }
+  }
+
+  /// The node's API, for what a block source does not cover.
+  pub fn api(&mut self) -> &mut NodeApi {
+    &mut self.api
+  }
+
+  /// The node's cut: each chain's head height and hash.
+  ///
+  /// # Errors
+  ///
+  /// The request failing or a response that is not a cut.
+  pub fn cut(&mut self) -> Result<BTreeMap<ChainId, (u64, BlockHash)>, RestError> {
+    self.heads = self.api.cut(None)?.hashes;
+    Ok(self.heads.clone())
   }
 }
 
@@ -184,78 +345,25 @@ impl BlockSource for RestSource {
 
   fn blocks(&mut self, chain: ChainId, after: u64, limit: usize) -> Result<Vec<SourcedBlock>, RestError> {
     if self.heads.get(&chain).is_none_or(|(h, _)| *h <= after) {
-      self.refresh_cut()?;
+      self.cut()?;
     }
     let Some(&(head_height, head)) = self.heads.get(&chain).filter(|(h, _)| *h > after) else {
       return Ok(Vec::new());
     };
-    let limit = limit.clamp(1, PAGE_LIMIT);
-    let top = head_height.min(after.saturating_add(limit as u64));
-    let path = format!(
-      "chain/{chain}/header/branch?minheight={}&maxheight={top}&limit={limit}",
-      after + 1
-    );
-    let text = self.request(&path, Some(&branch_body(head)))?;
-    let malformed = |what: &str| RestError::Malformed {
-      url: path.clone(),
-      what: what.to_owned(),
-    };
-    let mut headers = parse_header_page(&text).ok_or_else(|| malformed("not a page of headers"))?;
-    headers.sort_by_key(BlockHeader::height);
-    if headers.is_empty() {
-      return Ok(Vec::new());
-    }
-    // A node's P2P API batches no payloads (`p2pPayloadBatchLimit` is 0);
-    // what the batch leaves out is fetched one by one.
-    let path = format!("chain/{chain}/payload/outputs/batch");
-    let mut payloads = match self.request(&path, Some(&batch_body(&headers))) {
-      Ok(text) => parse_payload_batch(&text).ok_or_else(|| RestError::Malformed {
-        url: path.clone(),
-        what: "not a list of payloads".to_owned(),
-      })?,
-      Err(RestError::Status { status: 404, .. }) => BTreeMap::new(),
-      Err(e) => return Err(e),
-    };
-    let mut blocks = Vec::with_capacity(headers.len());
-    for h in headers {
-      let hash = h.payload_hash();
-      let payload = if let Some(p) = payloads.remove(&hash) {
-        p
-      } else {
-        let path = format!("chain/{chain}/payload/{hash}/outputs?height={}", h.height());
-        let text = self.request(&path, None)?;
-        PayloadWithOutputs::parse(&text).map_err(|e| RestError::Malformed {
-          url: path,
-          what: e.to_string(),
-        })?
-      };
-      if payload.payload.hash != hash {
-        return Err(RestError::MissingPayload(hash));
-      }
-      blocks.push((h, payload));
-    }
-    Ok(blocks)
+    let top = head_height.min(after.saturating_add(limit.max(1) as u64));
+    let headers = self.api.branch(chain, &[], &[head], Some(after + 1), Some(top))?;
+    let wanted: Vec<(u64, PayloadHash)> = headers.iter().map(|h| (h.height(), h.payload_hash())).collect();
+    let mut payloads = self.api.payloads(chain, &wanted)?;
+    headers
+      .into_iter()
+      .map(|h| {
+        let payload = payloads
+          .remove(&h.payload_hash())
+          .ok_or(RestError::MissingPayload(h.payload_hash()))?;
+        Ok((h, payload))
+      })
+      .collect()
   }
-}
-
-/// `GET cut`: each chain's head height and hash.
-#[must_use]
-pub fn parse_cut(text: &str) -> Option<BTreeMap<ChainId, (u64, BlockHash)>> {
-  let json = Json::parse(text)?;
-  let Json::Object(hashes) = json.get("hashes")? else {
-    return None;
-  };
-  hashes
-    .iter()
-    .map(|(chain, entry)| {
-      let height = match entry.get("height")? {
-        Json::Number(n) => n.parse().ok()?,
-        _ => return None,
-      };
-      let hash = BlockHash::parse(entry.get("hash")?.as_str()?)?;
-      Some((chain.parse().ok()?, (height, hash)))
-    })
-    .collect()
 }
 
 /// A page of headers, each the base64url of its binary encoding, decoded
@@ -290,18 +398,20 @@ pub fn parse_payload_batch(text: &str) -> Option<BTreeMap<PayloadHash, PayloadWi
     .collect()
 }
 
-fn branch_body(upper: BlockHash) -> String {
-  let mut out = String::from("{\"lower\":[],\"upper\":[");
-  string(&mut out, &upper.to_string());
-  out.push_str("]}");
+fn branch_body(lower: &[BlockHash], upper: &[BlockHash]) -> String {
+  let mut out = String::from("{\"lower\":");
+  array(&mut out, lower, |out, h| string(out, &h.to_string()));
+  out.push_str(",\"upper\":");
+  array(&mut out, upper, |out, h| string(out, &h.to_string()));
+  out.push('}');
   out
 }
 
-fn batch_body(headers: &[BlockHeader]) -> String {
+fn batch_body(wanted: &[(u64, PayloadHash)]) -> String {
   let mut out = String::from("{\"heights\":");
-  array(&mut out, headers, |out, h| out.push_str(&h.height().to_string()));
+  array(&mut out, wanted, |out, (h, _)| out.push_str(&h.to_string()));
   out.push_str(",\"hashes\":");
-  array(&mut out, headers, |out, h| string(out, &h.payload_hash().to_string()));
+  array(&mut out, wanted, |out, (_, p)| string(out, &p.to_string()));
   out.push('}');
   out
 }
@@ -321,15 +431,6 @@ mod tests {
     let payload = genesis_payload(&v, ChainId(3)).expect("recorded").expect("valid");
     let header = genesis_header(&v, ChainId(3), payload.payload.hash).expect("header");
 
-    let cut = format!(
-      "{{\"hashes\":{{\"3\":{{\"height\":0,\"hash\":\"{}\"}}}},\"origin\":null,\"weight\":\"AAAA\",\"height\":0,\"instance\":\"mainnet01\",\"id\":\"x\"}}",
-      header.hash()
-    );
-    assert_eq!(
-      parse_cut(&cut),
-      Some(BTreeMap::from([(ChainId(3), (0, header.hash()))]))
-    );
-
     let page = format!(
       "{{\"limit\":1,\"items\":[\"{}\"],\"next\":null}}",
       encode_base64url(&header.encode())
@@ -348,12 +449,16 @@ mod tests {
     assert_eq!(parsed.get(&header.payload_hash()), Some(&payload));
 
     assert_eq!(
-      batch_body(std::slice::from_ref(&header)),
+      batch_body(&[(0, header.payload_hash())]),
       format!("{{\"heights\":[0],\"hashes\":[\"{}\"]}}", header.payload_hash())
     );
     assert_eq!(
-      branch_body(header.hash()),
-      format!("{{\"lower\":[],\"upper\":[\"{}\"]}}", header.hash())
+      branch_body(&[header.parent()], &[header.hash()]),
+      format!(
+        "{{\"lower\":[\"{}\"],\"upper\":[\"{}\"]}}",
+        header.parent(),
+        header.hash()
+      )
     );
   }
 }

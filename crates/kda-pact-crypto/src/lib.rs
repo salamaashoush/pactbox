@@ -25,7 +25,7 @@ pub use hash::{PactHash, blake2b_256, blake2s_256};
 pub use keccak::{hash_keccak256, keccak256, sha3_256};
 pub use poseidon::{PoseidonArityError, poseidon};
 pub use secp256k1::{Secp256k1Error, secp256k1_decompress, secp256k1_recover, secp256k1_verify};
-pub use sha512t::sha512_256;
+pub use sha512t::{sha256, sha512_256};
 pub use webauthn::{
   EcCurve, EcdsaKey, WebAuthnAssertion, WebAuthnError, WebAuthnPublicKey, WebAuthnSignature,
   encode_webauthn_ed25519_key, is_ed25519_key_format, is_valid_key_format, parse_webauthn_key_text,

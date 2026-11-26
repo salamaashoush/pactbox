@@ -255,7 +255,12 @@ impl Cut {
         cut = extended;
       }
     }
-    let min = cut.headers.values().map(BlockHeader::height).min().ok_or(CutError::Empty)?;
+    let min = cut
+      .headers
+      .values()
+      .map(BlockHeader::height)
+      .min()
+      .ok_or(CutError::Empty)?;
     cut.headers.retain(|c, _| v.graph_at(min).contains(*c));
     Ok(cut)
   }
@@ -346,7 +351,9 @@ fn with_genesis(
   let mut joined = side.clone();
   for &chain in other.keys() {
     if let Entry::Vacant(slot) = joined.entry(chain) {
-      let g = headers.genesis(v.code, chain).ok_or(CutError::MissingGenesis { chain })?;
+      let g = headers
+        .genesis(v.code, chain)
+        .ok_or(CutError::MissingGenesis { chain })?;
       slot.insert(g.clone());
     }
   }

@@ -61,13 +61,15 @@ owner rather than adding a copy.
   `kda-chainweb-spv`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
   the block `Executor`, a chain's `PactState`: `kda-chainweb-pact`. Block
-  sources (a node's REST API) and their pacing: `kda-chainweb-sync`.
+  sources, the node REST client, peers and the peer database, TLS with
+  peer-id pinning, and request pacing: `kda-chainweb-sync`.
   Transaction validation before a command runs and `InsertError`:
   `kda-chainweb-pact` (`validate`). A chain's pending transactions, the
   mempool's own checks, badlist, block filling, reorganisations and the
   peer sync protocol: `kda-chainweb-mempool`.
   Header, payload and branch stores, per-chain Pact state on SQLite, and
-  replay into them: `kda-chainweb-store`.
+  replay into them: `kda-chainweb-store`. The node: following the
+  network's cut from peers, and the `kda-chainweb-node` binary.
 - The in-process multi-chain network the REPL and `pact server --chains`
   run (chains sealing blocks together, the development genesis, its REST
   views): `kda-pact-network`, built on the Chainweb crates.

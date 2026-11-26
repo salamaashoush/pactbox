@@ -1,4 +1,10 @@
-use sha2::{Digest, Sha512_256};
+use sha2::{Digest, Sha256, Sha512_256};
+
+/// SHA-256 of `bytes`: a Chainweb peer id is this hash of its certificate.
+#[must_use]
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+  Sha256::digest(bytes).into()
+}
 
 /// SHA-512/256 (`SHA512t_256`) of the concatenation of `parts`, the hash
 /// of Chainweb's Merkle trees.
@@ -29,6 +35,10 @@ mod tests {
     assert_eq!(
       encode_base16(&sha512_256(&[])),
       "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a"
+    );
+    assert_eq!(
+      encode_base16(&sha256(b"abc")),
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
   }
 }

@@ -1255,6 +1255,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kda-chainweb-node"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "kda-chainweb-data",
+ "kda-chainweb-header",
+ "kda-chainweb-payload",
+ "kda-chainweb-store",
+ "kda-chainweb-sync",
+ "kda-chainweb-version",
+ "kda-pact-crypto",
+ "kda-pact-value",
+]
+
+[[package]]
 name = "kda-chainweb-pact"
 version = "0.1.0"
 dependencies = [
@@ -1327,7 +1342,9 @@ dependencies = [
  "kda-pact-crypto",
  "kda-pact-network",
  "kda-pact-value",
+ "rustls",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

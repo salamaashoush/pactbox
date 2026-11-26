@@ -12,6 +12,7 @@ members = [
   "crates/kda-chainweb-data",
   "crates/kda-chainweb-sync",
   "crates/kda-chainweb-mempool",
+  "crates/kda-chainweb-node",
   "crates/kda-pact-api",
   "crates/kda-pact-bench",
   "crates/kda-pact-cli",
@@ -51,6 +52,7 @@ kda-chainweb-sync = { path = "crates/kda-chainweb-sync" }
 kda-chainweb-pact = { path = "crates/kda-chainweb-pact" }
 kda-chainweb-data = { path = "crates/kda-chainweb-data" }
 kda-chainweb-mempool = { path = "crates/kda-chainweb-mempool" }
+kda-chainweb-store = { path = "crates/kda-chainweb-store" }
 kda-pact-api = { path = "crates/kda-pact-api" }
 kda-pact-conformance = { path = "crates/kda-pact-conformance" }
 kda-pact-ir = { path = "crates/kda-pact-ir" }
