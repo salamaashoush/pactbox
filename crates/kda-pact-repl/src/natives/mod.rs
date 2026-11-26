@@ -9,6 +9,7 @@ mod gas;
 mod script;
 mod test;
 mod tx;
+mod typecheck;
 
 use kda_pact_ir::{HostApply, HostNativeId, Span};
 use kda_pact_value::{PactValue, Text};
@@ -265,7 +266,7 @@ pub(crate) fn call(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
     N::PactVersion => env::pact_version(call, m, args),
     N::EnforcePactVersion | N::EnforcePactVersionRange => env::enforce_pact_version(call, m, args),
     N::Load | N::LoadWithEnv => script::load(call, m, args),
-    N::Typecheck => env::typecheck(call, m, args),
+    N::Typecheck => typecheck::typecheck(call, m, args),
   }
 }
 

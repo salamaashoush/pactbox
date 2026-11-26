@@ -32,7 +32,7 @@ fn run_code(name: &str, code: &str) -> std::io::Result<Ran> {
 
 #[test]
 fn every_script_passes() {
-  let files = test_runner::discover(&[scripts()]).unwrap();
+  let files = test_runner::discover(&[scripts()], &["repl"]).unwrap();
   assert!(files.len() >= 4, "{files:?}");
   let reports = test_runner::run_files(&files, ReplConfig::default(), NonZeroUsize::new(4).unwrap(), &|_| {});
   assert_eq!(reports.len(), files.len());
@@ -49,7 +49,7 @@ fn every_script_passes() {
 
 #[test]
 fn reports_keep_the_order_of_their_files() {
-  let files = test_runner::discover(&[scripts()]).unwrap();
+  let files = test_runner::discover(&[scripts()], &["repl"]).unwrap();
   let reports = test_runner::run_files(&files, ReplConfig::default(), NonZeroUsize::new(3).unwrap(), &|_| {});
   let paths: Vec<&PathBuf> = reports.iter().map(|r| &r.path).collect();
   assert_eq!(paths, files.iter().collect::<Vec<_>>());
@@ -300,4 +300,83 @@ fn locations_name_the_file_their_code_came_from() {
   let stderr = std::fs::read_to_string("tests/data/cross_file/expected.stderr").unwrap();
   assert_eq!(capture.texts(Channel::Print), stdout.lines().collect::<Vec<_>>());
   assert_eq!(Some(error.to_string().as_str()), stderr.strip_suffix("\nLoad failed\n"));
+}
+
+#[test]
+fn typecheck_traces_success_and_fails_with_every_diagnostic() {
+  let (repl, capture, result) = run_code(
+    "typecheck.repl",
+    "(module ok g (defcap g () true) (defun f:integer (x:integer) (+ x 1)))\n(typecheck \"ok\")\n(module bad g (defcap g () true)\n  (defun f:integer (x:string) (+ x 1))\n  (defun h:string () (f \"a\")))\n(expect-failure \"bad\" \"static typechecking failed for bad\" (typecheck \"bad\"))\n(expect-failure \"missing\" \"Cannot find module\" (typecheck \"nope\"))\n(typecheck \"bad\")\n",
+  )
+  .unwrap();
+  assert!(
+    capture
+      .texts(Channel::Trace)
+      .contains(&"Typechecking successful for module ok".to_owned())
+  );
+  assert!(repl.failures().is_empty(), "{:?}", repl.failures());
+  let text = result.unwrap_err().to_string();
+  let lines: Vec<&str> = text.lines().collect();
+  assert!(
+    lines[0].ends_with("typecheck.repl:8:0: static typechecking failed for bad"),
+    "{text}"
+  );
+  assert!(
+    lines[1].ends_with("typecheck.repl:3:30-3:37: `+` cannot combine string and integer"),
+    "{text}"
+  );
+  assert!(
+    lines[2].ends_with("typecheck.repl:4:21-4:28: expected string, found integer"),
+    "{text}"
+  );
+}
+
+#[test]
+fn shadowed_natives_are_printed_and_the_first_fails_before_anything_runs() {
+  let (_, capture, result) = run_code(
+    "shadow.repl",
+    "(print \"never\")\n(defun f (length:integer) (let ((map 1)) (lambda (at) at)))\n",
+  )
+  .unwrap();
+  assert_eq!(
+    capture.texts(Channel::Print),
+    [
+      "Variable length shadows native of the same name in definition defun #repl.f at argument position 0",
+      "Variable at shadows native of the same name in the body of definition defun #repl.f",
+      "Variable map shadows native of the same name in the body of definition defun #repl.f",
+    ]
+  );
+  let text = result.unwrap_err().to_string();
+  assert!(
+    text
+      .lines()
+      .next()
+      .unwrap()
+      .ends_with("shadow.repl:2:10: Variable length shadows native with the same name"),
+    "{text}"
+  );
+  let (_, capture, result) = run_code(
+    "shadow-schema.repl",
+    "(interface i (defschema expect a:integer) (defconst take 1))\n",
+  )
+  .unwrap();
+  assert!(result.is_err());
+  assert_eq!(
+    capture.texts(Channel::Print),
+    [
+      "Variable expect shadows native of the same name in the definition name of defscema #repl.expect",
+      "Variable take shadows native of the same name in the definition name of defconst i.take",
+    ]
+  );
+}
+
+#[test]
+fn programs_shadow_only_core_natives() {
+  let (_, capture, result) = run_code(
+    "program.pact",
+    "(module m g (defcap g () true) (defun f (expect) expect))\n",
+  )
+  .unwrap();
+  result.unwrap();
+  assert_eq!(capture.texts(Channel::Print), Vec::<String>::new());
 }

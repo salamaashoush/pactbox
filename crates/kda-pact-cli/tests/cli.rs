@@ -99,22 +99,84 @@ fn test_reports_every_file_and_fails_when_one_does() {
 }
 
 #[test]
-fn check_reports_every_syntax_error() {
+fn check_reports_syntax_shadowing_and_type_errors() {
   let dir = scratch(
     "check",
-    &[("bad.repl", "(+ 1 2))\n(defun f ( 1)\n"), ("good.pact", "(+ 1 2)\n")],
+    &[
+      ("bad.repl", "(+ 1 2))\n(defun f ( 1)\n"),
+      ("good.pact", "(+ 1 2)\n"),
+      ("dep.pact", "(module dep g (defcap g () true) (defun one:integer () 1))\n"),
+      (
+        "typed.repl",
+        "(load \"dep.pact\")\n(module m g (defcap g () true)\n  (defun f:string () (dep.one))\n  (defun g2 (length) length))\n(module n g (defcap g () true) (defun h () (missing.x)))\n",
+      ),
+    ],
   )
   .unwrap();
-  let out = run(&["check", "bad.repl", "good.pact"], &dir).unwrap();
+  let out = run(&["check", "bad.repl", "good.pact", "typed.repl"], &dir).unwrap();
   assert_eq!(out.status.code(), Some(1));
   let stdout = text(&out.stdout);
   assert!(
-    stdout.contains("bad.repl:1:7: Too many closing parens, remaining tokens: [(, defun"),
+    stdout.contains("bad.repl:1:8: error: Too many closing parens, remaining tokens: [(, defun"),
     "{stdout}"
   );
-  assert!(stdout.contains("bad.repl:2:11: Expected: [')', IDENT]"), "{stdout}");
+  assert!(
+    stdout.contains("bad.repl:2:12: error: Expected: [')', IDENT]"),
+    "{stdout}"
+  );
   assert!(!stdout.contains("good.pact"), "{stdout}");
-  assert!(run(&["check", "good.pact"], &dir).unwrap().status.success());
+  assert!(
+    stdout.contains("typed.repl:3:22: error: expected string, found integer"),
+    "{stdout}"
+  );
+  assert!(
+    stdout.contains(
+      "typed.repl:4:14: error: Variable length shadows native of the same name in definition defun m.g2 at argument position 0"
+    ),
+    "{stdout}"
+  );
+  assert!(stdout.contains("typed.repl:5:45: warning: not checked: "), "{stdout}");
+  assert!(run(&["check", "good.pact", "dep.pact"], &dir).unwrap().status.success());
+
+  let out = run(&["check", "--format", "json", "typed.repl"], &dir).unwrap();
+  let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+  assert_eq!(v["summary"]["errors"], 2);
+  assert_eq!(v["summary"]["warnings"], 1);
+  assert_eq!(v["files"][0]["diagnostics"][0]["start"]["line"], 3);
+}
+
+#[test]
+fn fmt_rewrites_checks_and_leaves_unparsable_files_alone() {
+  let messy = "(module m g (defcap g () true) (defun f (x) (+ x 1)))";
+  let dir = scratch("fmt", &[("a.pact", messy), ("b.repl", "(+ 1"), ("c.repl", "(+ 1 2)\n")]).unwrap();
+  let out = run(&["fmt", "--check", "."], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  assert!(text(&out.stdout).contains("a.pact"), "{}", text(&out.stdout));
+  assert!(text(&out.stderr).contains("b.repl:1:"), "{}", text(&out.stderr));
+  assert_eq!(std::fs::read_to_string(dir.join("a.pact")).unwrap(), messy);
+
+  let out = run(&["fmt", "a.pact", "c.repl"], &dir).unwrap();
+  assert!(out.status.success(), "{}", text(&out.stderr));
+  let formatted = std::fs::read_to_string(dir.join("a.pact")).unwrap();
+  assert_ne!(formatted, messy);
+  assert!(
+    run(&["fmt", "--check", "a.pact", "c.repl"], &dir)
+      .unwrap()
+      .status
+      .success()
+  );
+  assert_eq!(std::fs::read_to_string(dir.join("b.repl")).unwrap(), "(+ 1");
+
+  let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_pact"))
+    .args(["fmt"])
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
+  std::io::Write::write_all(&mut child.stdin.take().unwrap(), messy.as_bytes()).unwrap();
+  let out = child.wait_with_output().unwrap();
+  assert!(out.status.success());
+  assert_eq!(text(&out.stdout), formatted);
 }
 
 #[test]

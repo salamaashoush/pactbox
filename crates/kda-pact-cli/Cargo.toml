@@ -19,6 +19,7 @@ path = "src/main.rs"
 clap = { version = "4.6", features = ["derive"] }
 dirs = "6"
 kda-pact-crypto.workspace = true
+kda-pact-fmt.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-repl.workspace = true
 kda-pact-syntax.workspace = true

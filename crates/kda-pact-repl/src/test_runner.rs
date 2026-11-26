@@ -109,16 +109,17 @@ pub fn run_files(
   slots.into_inner().unwrap_or_default().into_iter().flatten().collect()
 }
 
-/// Every `.repl` file at or under each path, sorted, without duplicates.
+/// Each file named, and every file with one of `extensions` under each
+/// directory named, sorted, without duplicates.
 ///
 /// # Errors
 ///
 /// A path that does not exist or a directory that cannot be read.
-pub fn discover(paths: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
+pub fn discover(paths: &[PathBuf], extensions: &[&str]) -> std::io::Result<Vec<PathBuf>> {
   let mut out = Vec::new();
   for p in paths {
     if p.is_dir() {
-      walk(p, &mut out)?;
+      walk(p, extensions, &mut out)?;
     } else if p.exists() {
       out.push(p.clone());
     } else {
@@ -133,12 +134,12 @@ pub fn discover(paths: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
   Ok(out)
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn walk(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) -> std::io::Result<()> {
   for entry in std::fs::read_dir(dir)? {
     let path = entry?.path();
     if path.is_dir() {
-      walk(&path, out)?;
-    } else if path.extension().is_some_and(|e| e == "repl") {
+      walk(&path, extensions, out)?;
+    } else if path.extension().is_some_and(|e| extensions.iter().any(|x| e == *x)) {
       out.push(path);
     }
   }

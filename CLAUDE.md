@@ -31,16 +31,20 @@ owner rather than adding a copy.
   other crate depends on `blake2`, `base64`, `sha*` or `ed25519` directly.
 - Integers, decimals, rounding: `kda-pact-num`.
 - Values, names, guards, types; their equality, ordering, rendering
-  (REPL/`show`/`format`), JSON, time, principals, keyset helpers, and the
-  CBOR storage codec (`cbor` module: encode and decode together):
-  `kda-pact-value`.
+  (REPL/`show`/`format`, and Haskell's `show` of reference types for error
+  text), JSON, time, principals, keyset helpers, and the CBOR storage codec
+  (`cbor` module: encode and decode together): `kda-pact-value`.
 - Lexing, parsing, syntax tree, syntax errors, and GHC's `Data.Char`
   predicates (`chars`: `is_space`, `is_letter`, `is_alpha_num`), which
   differ from Rust's `char` methods: `kda-pact-syntax`.
 - IR, lowering, name resolution, module hash, desugar errors, and the
   256-character bounded error text helper every error type uses:
   `kda-pact-ir`.
-- Storage trait and backends: `kda-pact-db`.
+- Storage trait, in-memory backend, stored-record codecs and the tx-log
+  hash: `kda-pact-db`; SQLite: `kda-pact-db-sqlite`.
+- Commands, request YAML, request-API bodies and command results:
+  `kda-pact-api`.
+- Type checking: `kda-pact-typecheck`. Formatting: `kda-pact-fmt`.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
   `kda-pact-vm`. REPL-only natives are host natives in the REPL crate.
 - Differential tests against the reference binary: `kda-pact-conformance`.

@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use kda_pact_db::{MemoryDb, TxId, WriteSemantics};
-use kda_pact_ir::{HostApply, HostNativeId, Locations, SourceName, Span};
+use kda_pact_ir::{HostApply, HostNativeId, Locations, LowerError, LowerErrorKind, SourceName, Span};
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::parse;
 use kda_pact_value::{Hash, PactValue, Text};
@@ -21,6 +21,7 @@ use kda_pact_vm::{
 use crate::natives::{self, Call, ReplNative};
 use crate::output::Output;
 use crate::render;
+use crate::shadow;
 use crate::source::{INTERACTIVE, Source};
 use crate::{TestOutcome, TestResult};
 
@@ -232,9 +233,9 @@ impl Host {
     self.interpret(m, &src)
   }
 
-  /// `interpretReplProgram`: the whole source is parsed before any of it
-  /// runs; then each top-level form runs in order, its warnings are
-  /// printed and its value traced.
+  /// `interpretReplProgram`: the whole source is parsed and checked for
+  /// shadowed natives before any of it runs; then each top-level form runs
+  /// in order, its warnings are printed and its value traced.
   fn interpret(&self, m: &mut Machine, src: &Rc<Source>) -> Result<()> {
     self.session.borrow_mut().loaded.insert(src.name.clone(), src.clone());
     let parsed = parse(&src.text, src.entry());
@@ -242,7 +243,14 @@ impl Host {
       self.leave_with_error(src);
       return Err(render::syntax_error(src, &parsed, e, 0));
     }
-    for item in SourceFile::new(&src.text, &parsed).items() {
+    let items: Vec<Item<'_>> = SourceFile::new(&src.text, &parsed).items().collect();
+    for item in &items {
+      if let Err(e) = self.check_shadows(*item, src) {
+        self.leave_with_error(src);
+        return Err(e);
+      }
+    }
+    for item in items {
       let range = item_node(item).byte_range();
       let span = src.source_text().span(range.start, range.end);
       self.session.borrow_mut().in_module = matches!(item, Item::Module(_));
@@ -260,6 +268,26 @@ impl Host {
       }
     }
     Ok(())
+  }
+
+  /// The first form that shadows a native prints each shadow and fails on
+  /// the first.
+  fn check_shadows(&self, item: Item<'_>, src: &Source) -> Result<()> {
+    let found = shadow::shadows(item, src.source_text(), !src.is_pact());
+    for s in &found {
+      self.print(&s.span, &s.notice());
+    }
+    match found.into_iter().next() {
+      None => Ok(()),
+      Some(s) => Err(Box::new(PactError::new(
+        ErrorKind::Lower(LowerError::new(
+          LowerErrorKind::InvalidNativeShadowing(s.name.into()),
+          s.span.clone(),
+        )),
+        Vec::new(),
+        s.span,
+      ))),
+    }
   }
 
   fn leave_with_error(&self, src: &Rc<Source>) {
@@ -328,7 +356,7 @@ impl HostNatives for Host {
 
 /// `mangleFilePath`: a path is relative to the directory of the file that
 /// loads it, unless that file is the prompt or names no directory.
-fn resolve(current: &str, path: &str) -> String {
+pub(crate) fn resolve(current: &str, path: &str) -> String {
   let p = Path::new(path);
   let cur = Path::new(current);
   if current == INTERACTIVE || p.is_absolute() {

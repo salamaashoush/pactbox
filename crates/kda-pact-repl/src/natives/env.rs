@@ -377,15 +377,6 @@ pub(super) fn enforce_pact_version(call: &Call<'_>, m: &mut Machine, args: &[Val
   call.eval_error(m, EvalError::EnforcePactVersionFailure { min, max })
 }
 
-/// The reference runs its static type checker over the module; there is no
-/// type checker here.
-pub(super) fn typecheck(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<Value> {
-  if !matches!(args, [Value::Pact(PactValue::String(_))]) {
-    return call.args_error(m, args);
-  }
-  call.unsupported(m)
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;

@@ -1,8 +1,10 @@
 //! `pact`: the interactive REPL, a script runner, a parallel test runner, a
-//! syntax checker and a key generator over the kadena-rs crates.
+//! static checker, a formatter and a key generator over the kadena-rs
+//! crates.
 
 mod builtins;
 mod check;
+mod fmt;
 mod interactive;
 mod keygen;
 mod style;
@@ -68,8 +70,11 @@ enum Command {
   /// Run every `.repl` file under the given paths in parallel and report
   /// the results.
   Test(test::TestArgs),
-  /// Report every syntax error in the given files without running them.
+  /// Report syntax errors, shadowed natives and type errors in the given
+  /// files without running them.
   Check(check::CheckArgs),
+  /// Format `.pact` and `.repl` files in place, or standard input.
+  Fmt(fmt::FmtArgs),
   /// List the natives with their arities.
   Builtins,
   /// Generate an ed25519 keypair.
@@ -131,6 +136,7 @@ fn main() -> ExitCode {
     Some(Command::Run(args)) => run(&args.files, args.trace, args.session.config(), style),
     Some(Command::Test(args)) => test::run(&args, style),
     Some(Command::Check(args)) => check::run(&args, style),
+    Some(Command::Fmt(args)) => fmt::run(&args, style),
     Some(Command::Builtins) => {
       builtins::print();
       ExitCode::SUCCESS

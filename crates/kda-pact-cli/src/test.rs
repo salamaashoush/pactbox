@@ -43,7 +43,7 @@ enum Format {
 }
 
 pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
-  let mut files = match test_runner::discover(&args.paths) {
+  let mut files = match test_runner::discover(&args.paths, &["repl"]) {
     Ok(f) => f,
     Err(e) => {
       eprintln!("pact: {e}");

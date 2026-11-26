@@ -3,6 +3,7 @@ resolver = "3"
 # Listed rather than globbed, so a crate still being created cannot break
 # everyone else's build.
 members = [
+  "crates/kda-pact-api",
   "crates/kda-pact-cli",
   "crates/kda-pact-conformance",
   "crates/kda-pact-crypto",
@@ -13,6 +14,7 @@ members = [
   "crates/kda-pact-num",
   "crates/kda-pact-repl",
   "crates/kda-pact-syntax",
+  "crates/kda-pact-typecheck",
   "crates/kda-pact-value",
   "crates/kda-pact-vm",
 ]
@@ -26,6 +28,7 @@ authors = ["Salama Ashoush"]
 publish = false
 
 [workspace.dependencies]
+kda-pact-api = { path = "crates/kda-pact-api" }
 kda-pact-ir = { path = "crates/kda-pact-ir" }
 kda-pact-crypto = { path = "crates/kda-pact-crypto" }
 kda-pact-db = { path = "crates/kda-pact-db" }
@@ -34,6 +37,7 @@ kda-pact-fmt = { path = "crates/kda-pact-fmt" }
 kda-pact-num = { path = "crates/kda-pact-num" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
 kda-pact-syntax = { path = "crates/kda-pact-syntax" }
+kda-pact-typecheck = { path = "crates/kda-pact-typecheck" }
 kda-pact-value = { path = "crates/kda-pact-value" }
 kda-pact-vm = { path = "crates/kda-pact-vm" }
 

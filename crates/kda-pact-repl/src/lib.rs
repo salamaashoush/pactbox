@@ -9,6 +9,7 @@ pub mod natives;
 pub mod output;
 mod render;
 mod repl;
+pub mod shadow;
 pub mod source;
 pub mod test_runner;
 

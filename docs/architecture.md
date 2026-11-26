@@ -218,6 +218,19 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   `msg`, not `expr`, is already a zero-argument lambda; then it is applied
   as written and fails on its argument count (`kda-pact-repl`,
   `ReplNative::application`).
+- The REPL's native-shadowing notices spell a schema `defscema`, name an
+  interface's schema as a member of `#repl`, and report a module, schema
+  or table name over the whole definition (`kda-pact-repl`, `shadow`).
+- An unknown exception (a SQLite failure, an arithmetic overflow) reports
+  no stack and no location (`<toplevel>:0`): the reference catches such
+  Haskell exceptions only around the whole transaction (`kda-pact-vm`,
+  `Machine::error`).
+- Modules Pact 4 stored are read from its JSON with the reference's
+  translation (`kda-pact-ir`, `cbor::legacy`): its decoders for defpact and
+  module guards read keys Pact 4 never wrote, so such guards read as
+  objects in values and fail the row in code; a partially applied special
+  form becomes a lambda whose parameter indices are the reference's, not
+  the binders' (`(if c t)` refers to its missing branch as index 1).
 - SQLite storage: a read or write on a table that was never created fails
   inside SQLite and reports as "Unknown exception"; creating a table twice
   succeeds and logs it again; transaction ids restart at 0 whenever the
