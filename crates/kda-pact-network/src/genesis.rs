@@ -120,7 +120,7 @@ const UTIL_NS: &str = include_str!("../genesis/util-ns.pact");
 impl Genesis {
   /// Kadena's devnet genesis; `sender00` administers the namespaces.
   #[must_use]
-  pub fn devnet() -> Self {
+  pub fn development() -> Self {
     let admin = ACCOUNTS[0].public_key;
     let keysets = |names: &[&str]| keyset_data(names.iter().map(|n| (*n, admin)));
     let mut grants = String::new();
@@ -143,27 +143,27 @@ impl Genesis {
           Tx::exec(NS)
             .data(keysets(&["ns-admin-keyset", "ns-operate-keyset", "ns-genesis-keyset"]))
             .signer(admin, Vec::new())
-            .nonce("devnet-ns"),
+            .nonce("genesis-ns"),
           Vec::new(),
         ),
         tx(
           Tx::exec(format!(
             "{FUNGIBLE_V2}\n{FUNGIBLE_XCHAIN_V1}\n{COIN_V5}\n(create-table coin.coin-table)\n(create-table coin.allocation-table)"
           ))
-          .nonce("devnet-coin"),
+          .nonce("genesis-coin"),
           Vec::new(),
         ),
         tx(
           Tx::exec(UTIL_NS)
             .data(keysets(&["util-ns-users", "util-ns-admin"]))
             .signer(admin, Vec::new())
-            .nonce("devnet-util"),
+            .nonce("genesis-util"),
           Vec::new(),
         ),
         tx(
           Tx::exec(grants)
             .data(grant_data)
-            .nonce("devnet-grants"),
+            .nonce("genesis-grants"),
           vec![coin("GENESIS"), coin("COINBASE")],
         ),
       ],

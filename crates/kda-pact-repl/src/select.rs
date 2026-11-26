@@ -23,7 +23,7 @@ use kda_pact_syntax::{Entry, parse};
 
 use crate::host::ReplConfig;
 use crate::output::Discard;
-use crate::repl::{Repl, ReplError, TestResult};
+use crate::repl::{FormGas, Repl, ReplError, TestResult};
 use crate::source::Source;
 use crate::test_runner::{FileReport, FileStatus, panic_text};
 
@@ -331,6 +331,15 @@ fn outcome(unit: &TestUnit, results: &[TestResult], error: Option<&(String, Opti
   }
 }
 
+/// The gas each unit used: that of the top-level forms within it.
+#[must_use]
+pub fn unit_gas(units: &[TestUnit], gas: &[FormGas]) -> Vec<u64> {
+  units
+    .iter()
+    .map(|u| gas.iter().filter(|g| u.contains(&g.span)).map(|g| g.milligas).sum())
+    .collect()
+}
+
 /// Runs the units of the script at `path` that `selectors` name: every
 /// form before the last of them as setup, then the units, then stops.
 ///
@@ -350,6 +359,10 @@ pub fn run_file_selected(
   let run = catch_unwind(AssertUnwindSafe(|| {
     let mut repl = Repl::new(config, Discard);
     let result = repl.run_file_until(&name, until);
+    let coverage = match &result {
+      Ok(()) | Err(ReplError::Pact { .. }) => repl.coverage(),
+      Err(ReplError::Io { .. } | ReplError::Abort(_)) => None,
+    };
     let error = match result {
       Ok(()) => None,
       Err(e) => {
@@ -360,11 +373,11 @@ pub fn run_file_selected(
         Some((e.to_string(), span))
       },
     };
-    (repl.results(), error)
+    (repl.results(), error, coverage, repl.gas())
   }));
-  let (results, error, panicked) = match run {
-    Ok((results, error)) => (results, error, None),
-    Err(panic) => (Vec::new(), None, Some(panic_text(panic.as_ref()))),
+  let (results, error, coverage, gas, panicked) = match run {
+    Ok((results, error, coverage, gas)) => (results, error, coverage, gas, None),
+    Err(panic) => (Vec::new(), None, None, Vec::new(), Some(panic_text(panic.as_ref()))),
   };
   let reports: Vec<UnitReport> = units
     .into_iter()
@@ -392,7 +405,8 @@ pub fn run_file_selected(
       status,
       results: selected,
       error_span: error.and_then(|(_, s)| s),
-      coverage: None,
+      coverage,
+      gas,
       elapsed: start.elapsed(),
     },
     units: reports,

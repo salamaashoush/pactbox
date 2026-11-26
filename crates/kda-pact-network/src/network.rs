@@ -62,12 +62,12 @@ impl NetworkConfig {
   /// genesis, Chainweb's execution settings, a block per command, thirty
   /// seconds a block, in memory.
   #[must_use]
-  pub fn devnet() -> Self {
+  pub fn development() -> Self {
     Self {
       version: ChainwebVersion::development(),
       backend: Backend::Memory,
       settings: ExecSettings::chainweb(),
-      genesis: Genesis::devnet(),
+      genesis: Genesis::development(),
       mining: Mining::PerCommand,
       genesis_time: DEVELOPMENT_GENESIS_TIME,
       block_interval: 30_000_000,
@@ -80,7 +80,7 @@ impl NetworkConfig {
 const DEVELOPMENT_GENESIS_TIME: i64 = 1_563_388_117_613_832;
 
 #[derive(Debug)]
-pub enum DevnetError {
+pub enum NetworkError {
   UnknownChain(ChainId),
   /// A chain's database could not be opened.
   Database(ChainId, String),
@@ -91,7 +91,7 @@ pub enum DevnetError {
   Rejected(String),
 }
 
-impl fmt::Display for DevnetError {
+impl fmt::Display for NetworkError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::UnknownChain(c) => write!(f, "Unknown chain id: {c}"),
@@ -102,9 +102,9 @@ impl fmt::Display for DevnetError {
   }
 }
 
-impl std::error::Error for DevnetError {}
+impl std::error::Error for NetworkError {}
 
-impl From<CommandError> for DevnetError {
+impl From<CommandError> for NetworkError {
   fn from(e: CommandError) -> Self {
     Self::Rejected(e.to_string())
   }
@@ -127,7 +127,7 @@ impl Network {
   ///
   /// A database that cannot be opened, or a genesis transaction that
   /// fails.
-  pub fn new(config: NetworkConfig) -> Result<Self, DevnetError> {
+  pub fn new(config: NetworkConfig) -> Result<Self, NetworkError> {
     let NetworkConfig {
       version,
       backend,
@@ -165,7 +165,7 @@ impl Network {
             &g.caps,
             chain_data,
           )
-          .map_err(|e| DevnetError::Genesis(cid, i, e))?;
+          .map_err(|e| NetworkError::Genesis(cid, i, e))?;
       }
       let adjacents = graph
         .adjacent(cid)
@@ -222,8 +222,8 @@ impl Network {
     self.chains.get_mut(cid.index())
   }
 
-  fn chain_or_err(&mut self, cid: ChainId) -> Result<&mut Chain, DevnetError> {
-    self.chains.get_mut(cid.index()).ok_or(DevnetError::UnknownChain(cid))
+  fn chain_or_err(&mut self, cid: ChainId) -> Result<&mut Chain, NetworkError> {
+    self.chains.get_mut(cid.index()).ok_or(NetworkError::UnknownChain(cid))
   }
 
   /// The command `tx` becomes on `cid`: a fresh nonce unless it has one,
@@ -232,11 +232,11 @@ impl Network {
   /// # Errors
   ///
   /// An unknown chain.
-  pub fn command(&mut self, cid: ChainId, tx: &Tx) -> Result<Command, DevnetError> {
+  pub fn command(&mut self, cid: ChainId, tx: &Tx) -> Result<Command, NetworkError> {
     self.build(cid, tx).map(|(command, _)| command)
   }
 
-  fn build(&mut self, cid: ChainId, tx: &Tx) -> Result<(Command, Payload), DevnetError> {
+  fn build(&mut self, cid: ChainId, tx: &Tx) -> Result<(Command, Payload), NetworkError> {
     let created = self.chain_or_err(cid)?.head().header.creation_time() / 1_000_000;
     if !tx.has_nonce() {
       self.nonces += 1;
@@ -252,7 +252,7 @@ impl Network {
   /// # Errors
   ///
   /// An unknown chain.
-  pub fn send(&mut self, cid: ChainId, tx: &Tx) -> Result<CommandResult, DevnetError> {
+  pub fn send(&mut self, cid: ChainId, tx: &Tx) -> Result<CommandResult, NetworkError> {
     let (command, payload) = self.build(cid, tx)?;
     let settings = self.settings.clone();
     let chain = self.chain_or_err(cid)?;
@@ -272,7 +272,7 @@ impl Network {
   /// # Errors
   ///
   /// The first chain whose command could not be built.
-  pub fn send_all(&mut self, tx: &Tx) -> Result<Vec<CommandResult>, DevnetError> {
+  pub fn send_all(&mut self, tx: &Tx) -> Result<Vec<CommandResult>, NetworkError> {
     let mining = std::mem::replace(&mut self.mining, Mining::Manual);
     let results: Result<Vec<_>, _> = (0..self.chains.len())
       .map(|i| self.send(self.chains[i].id(), tx))
@@ -296,7 +296,7 @@ impl Network {
   /// # Errors
   ///
   /// An unknown chain, or a command Chainweb would refuse.
-  pub fn submit(&mut self, cid: ChainId, command: &Command) -> Result<CommandResult, DevnetError> {
+  pub fn submit(&mut self, cid: ChainId, command: &Command) -> Result<CommandResult, NetworkError> {
     self.run_verified(cid, command, ExecutionMode::Transactional)
   }
 
@@ -306,7 +306,7 @@ impl Network {
   /// # Errors
   ///
   /// As [`Network::submit`].
-  pub fn local(&mut self, cid: ChainId, command: &Command) -> Result<CommandResult, DevnetError> {
+  pub fn local(&mut self, cid: ChainId, command: &Command) -> Result<CommandResult, NetworkError> {
     self.run_verified(cid, command, ExecutionMode::Local)
   }
 
@@ -315,18 +315,18 @@ impl Network {
     cid: ChainId,
     command: &Command,
     mode: ExecutionMode,
-  ) -> Result<CommandResult, DevnetError> {
+  ) -> Result<CommandResult, NetworkError> {
     let verified = command.verify()?;
     let payload = verified.payload;
     if payload.network_id.as_deref() != Some(self.version.name.as_str()) {
-      return Err(DevnetError::Rejected(format!(
+      return Err(NetworkError::Rejected(format!(
         "Network id mismatch: expected {}, got {}",
         self.version.name,
         payload.network_id.as_deref().unwrap_or("none")
       )));
     }
     if payload.meta.chain_id != cid.to_string() {
-      return Err(DevnetError::Rejected(format!(
+      return Err(NetworkError::Rejected(format!(
         "Chain id mismatch: expected {cid}, got {}",
         payload.meta.chain_id
       )));
@@ -462,12 +462,12 @@ impl Network {
   }
 }
 
-fn open(backend: &Backend, cid: ChainId) -> Result<Box<dyn PactDb>, DevnetError> {
+fn open(backend: &Backend, cid: ChainId) -> Result<Box<dyn PactDb>, NetworkError> {
   Ok(match backend {
     Backend::Memory => Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)),
     Backend::Sqlite(dir) => Box::new(
       SqliteDb::open(dir.join(format!("chain-{cid}.sqlite")), Pragmas::Fast, Locations::Line)
-        .map_err(|e| DevnetError::Database(cid, format!("{e:?}")))?,
+        .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?,
     ),
   })
 }

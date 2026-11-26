@@ -1,0 +1,17 @@
+(env-chain-data { "chain-id": "0" })
+(begin-tx)
+(defconst PAYMENT (tx-hash))
+{ "amount": 3.0, "to": "sender01" }
+(commit-tx)
+
+(env-chain-data { "chain-id": "1" })
+(expect "verify-spv returns the proved output"
+  { "amount": 3.0, "to": "sender01" }
+  (verify-spv "TXOUT" (spv-proof PAYMENT "1")))
+(expect-failure "a proof for another chain"
+  "verifySPV: cannot redeem spv proof on wrong target chain"
+  (verify-spv "TXOUT" (spv-proof PAYMENT "2")))
+(expect "the proof is Chainweb's" "SHA512t_256" (at 'algorithm (spv-proof PAYMENT "1")))
+(expect "for its target chain" 1.0 (at 'chain (spv-proof PAYMENT "1")))
+(expect-failure "an unknown request key" "Transaction hash not found"
+  (spv-proof "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" "1"))

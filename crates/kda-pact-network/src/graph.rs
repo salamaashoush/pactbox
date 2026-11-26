@@ -208,6 +208,29 @@ impl ChainGraph {
     }
   }
 
+  /// The known graph over `order` chains.
+  #[must_use]
+  pub fn of_order(order: usize) -> Option<Self> {
+    match order {
+      1 => Some(Self::singleton()),
+      2 => Some(Self::pair()),
+      3 => Some(Self::triangle()),
+      10 => Some(Self::petersen()),
+      20 => Some(Self::twenty()),
+      _ => None,
+    }
+  }
+
+  /// A known graph by its name or its number of chains, as `--chains`
+  /// takes it.
+  #[must_use]
+  pub fn parse(spec: &str) -> Option<Self> {
+    match spec.parse::<usize>() {
+      Ok(order) => Self::of_order(order),
+      Err(_) => Self::by_name(spec),
+    }
+  }
+
   #[must_use]
   pub fn name(&self) -> &str {
     &self.name

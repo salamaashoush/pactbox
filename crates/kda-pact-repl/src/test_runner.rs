@@ -16,7 +16,7 @@ use kda_pact_ir::Span;
 use crate::coverage::LcovReport;
 use crate::host::ReplConfig;
 use crate::output::Discard;
-use crate::repl::{Repl, ReplError, TestResult};
+use crate::repl::{FormGas, Repl, ReplError, TestResult};
 
 #[derive(Clone, Debug)]
 pub enum FileStatus {
@@ -39,6 +39,8 @@ pub struct FileReport {
   pub error_span: Option<Span>,
   /// When the session counted coverage and the script did not abort.
   pub coverage: Option<LcovReport>,
+  /// The gas each top-level form used.
+  pub gas: Vec<FormGas>,
   pub elapsed: Duration,
 }
 
@@ -73,19 +75,30 @@ pub fn run_file(path: &Path, config: ReplConfig) -> FileReport {
       Err(ReplError::Pact { error, .. }) => Some(error.repl_span().clone()),
       _ => None,
     };
-    (result.map_err(|e| (e.to_string(), span)), repl.results(), coverage)
+    (
+      result.map_err(|e| (e.to_string(), span)),
+      repl.results(),
+      coverage,
+      repl.gas(),
+    )
   }));
-  let (status, results, coverage, error_span) = match outcome {
-    Ok((Ok(()), results, coverage)) => {
+  let (status, results, coverage, error_span, gas) = match outcome {
+    Ok((Ok(()), results, coverage, gas)) => {
       let status = if results.iter().all(TestResult::passed) {
         FileStatus::Passed
       } else {
         FileStatus::Failed
       };
-      (status, results, coverage, None)
+      (status, results, coverage, None, gas)
     },
-    Ok((Err((rendered, span)), results, coverage)) => (FileStatus::Error(rendered), results, coverage, span),
-    Err(panic) => (FileStatus::Panicked(panic_text(panic.as_ref())), Vec::new(), None, None),
+    Ok((Err((rendered, span)), results, coverage, gas)) => (FileStatus::Error(rendered), results, coverage, span, gas),
+    Err(panic) => (
+      FileStatus::Panicked(panic_text(panic.as_ref())),
+      Vec::new(),
+      None,
+      None,
+      Vec::new(),
+    ),
   };
   FileReport {
     path: path.to_owned(),
@@ -93,6 +106,7 @@ pub fn run_file(path: &Path, config: ReplConfig) -> FileReport {
     results,
     error_span,
     coverage,
+    gas,
     elapsed: start.elapsed(),
   }
 }
@@ -101,7 +115,7 @@ pub fn run_file(path: &Path, config: ReplConfig) -> FileReport {
 /// order of `paths`. `on_done` sees each report as soon as it is ready.
 pub fn run_files(
   paths: &[PathBuf],
-  config: ReplConfig,
+  config: &ReplConfig,
   jobs: NonZeroUsize,
   on_done: &(dyn Fn(&FileReport) + Sync),
 ) -> Vec<FileReport> {
@@ -114,7 +128,7 @@ pub fn run_files(
         loop {
           let i = next.fetch_add(1, Ordering::Relaxed);
           let Some(path) = paths.get(i) else { break };
-          let report = run_file(path, config);
+          let report = run_file(path, config.clone());
           on_done(&report);
           if let Ok(mut slots) = slots.lock() {
             slots[i] = Some(report);

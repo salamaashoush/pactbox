@@ -9,7 +9,7 @@ mod tests {
   use kda_pact_crypto::decode_base16;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{
-    Backend, ChainGraph, ChainId, ChainwebVersion, DevnetError, ExecSettings, Genesis, Mining, Network, NetworkConfig,
+    Backend, ChainGraph, ChainId, ChainwebVersion, ExecSettings, Genesis, Mining, Network, NetworkConfig, NetworkError,
     OutputProof, Tx, cap,
   };
   use kda_pact_num::Decimal;
@@ -22,10 +22,10 @@ mod tests {
 
   /// Kadena's devnet genesis and execution settings over the ten-chain
   /// graph, which installs faster than twenty.
-  fn devnet() -> Network {
+  fn development_network() -> Network {
     Network::new(NetworkConfig {
       version: ChainwebVersion::development_with(ChainGraph::petersen()),
-      ..NetworkConfig::devnet()
+      ..NetworkConfig::development()
     })
     .expect("genesis runs")
   }
@@ -105,7 +105,7 @@ mod tests {
 
   #[test]
   fn cross_chain_coin_transfer() {
-    let mut net = devnet();
+    let mut net = development_network();
     let step0 = transfer_crosschain(&mut net, C1, "1.0");
     let exec = step0.continuation.as_ref().expect("defpact state");
     let provenance = exec
@@ -131,7 +131,7 @@ mod tests {
 
   #[test]
   fn a_proof_cannot_be_redeemed_twice() {
-    let mut net = devnet();
+    let mut net = development_network();
     let step0 = transfer_crosschain(&mut net, C1, "2.5");
     let proof = net
       .mine_spv_proof(C0, &step0.req_key, C1)
@@ -150,7 +150,7 @@ mod tests {
 
   #[test]
   fn a_proof_only_redeems_on_its_target_chain() {
-    let mut net = devnet();
+    let mut net = development_network();
     let step0 = transfer_crosschain(&mut net, C1, "1.0");
     let id = pact_id(&step0);
 
@@ -177,7 +177,7 @@ mod tests {
 
   #[test]
   fn a_proof_is_redeemable_only_once_its_root_is_in_the_chain() {
-    let mut net = devnet();
+    let mut net = development_network();
     let step0 = transfer_crosschain(&mut net, C2, "1.0");
     assert_eq!(
       net.spv_proof(C0, &step0.req_key, C2).map(|_| ()),
@@ -229,7 +229,7 @@ mod tests {
 
   #[test]
   fn proofs_use_chainwebs_json() {
-    let mut net = devnet();
+    let mut net = development_network();
     let step0 = transfer_crosschain(&mut net, C1, "1.0");
     let proof = net.mine_spv_proof(C0, &step0.req_key, C1).expect("provable");
     let json = proof.to_json();
@@ -246,7 +246,7 @@ mod tests {
 
   #[test]
   fn verify_spv_txout() {
-    let mut net = devnet();
+    let mut net = development_network();
     let source = net
       .send(C0, &Tx::exec("{ \"amount\": 3.0, \"to\": \"sender01\" }"))
       .expect("chain 0");
@@ -302,7 +302,7 @@ mod tests {
       version: ChainwebVersion::development_with(ChainGraph::triangle()),
       settings: ExecSettings::permissive(),
       genesis: Genesis::default(),
-      ..NetworkConfig::devnet()
+      ..NetworkConfig::development()
     })
     .expect("no genesis");
     let module = r"
@@ -329,7 +329,7 @@ mod tests {
 
   #[test]
   fn chain_data_follows_each_chains_blocks() {
-    let mut net = devnet();
+    let mut net = development_network();
     net.mine();
     let r = net
       .send(C1, &Tx::exec("(chain-data)").sender("sender00"))
@@ -352,7 +352,7 @@ mod tests {
 
   #[test]
   fn headers_braid_adjacent_chains() {
-    let mut net = devnet();
+    let mut net = development_network();
     net.mine();
     net.mine();
     let graph = ChainGraph::petersen();
@@ -377,7 +377,7 @@ mod tests {
 
   #[test]
   fn signed_commands_are_verified() {
-    let mut net = devnet();
+    let mut net = development_network();
     let sender = ACCOUNTS[0];
     let secret: [u8; 32] = decode_base16(sender.secret_key.as_bytes())
       .expect("hex")
@@ -386,10 +386,10 @@ mod tests {
     let tx = Tx::exec("(coin.get-balance \"sender00\")").signed_by(sender.public_key, secret, Vec::new());
     let command = net.command(C0, &tx).expect("chain 0");
     ok(&net.submit(C0, &command).expect("verified"));
-    assert!(matches!(net.submit(C1, &command), Err(DevnetError::Rejected(e)) if e.starts_with("Chain id mismatch")));
+    assert!(matches!(net.submit(C1, &command), Err(NetworkError::Rejected(e)) if e.starts_with("Chain id mismatch")));
     let mut tampered = command.clone();
     tampered.sigs.clear();
-    assert!(matches!(net.submit(C0, &tampered), Err(DevnetError::Rejected(_))));
+    assert!(matches!(net.submit(C0, &tampered), Err(NetworkError::Rejected(_))));
   }
 
   #[test]
@@ -400,7 +400,7 @@ mod tests {
       genesis: Genesis::default(),
       mining: Mining::Manual,
       backend: Backend::Memory,
-      ..NetworkConfig::devnet()
+      ..NetworkConfig::development()
     })
     .expect("no genesis");
     let r = net.send(C0, &Tx::exec("(+ 1 2)")).expect("chain 0");
@@ -417,13 +417,13 @@ mod tests {
   /// The full devnet: twenty chains, so chain 0 to chain 1 is three hops,
   /// each chain in its own SQLite file.
   #[test]
-  fn twenty_chain_devnet_on_sqlite() {
+  fn twenty_chain_network_on_sqlite() {
     let dir = std::env::temp_dir().join(format!("kda-pact-network-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut net = Network::new(NetworkConfig {
       backend: Backend::Sqlite(dir.clone()),
-      ..NetworkConfig::devnet()
+      ..NetworkConfig::development()
     })
     .expect("genesis runs");
     assert_eq!(net.chains().len(), 20);
@@ -443,7 +443,7 @@ mod tests {
 
   #[test]
   fn a_proof_can_target_its_own_chain() {
-    let mut net = devnet();
+    let mut net = development_network();
     let source = net.send(C0, &Tx::exec("{ \"n\": 1 }")).expect("chain 0");
     let proof = net.spv_proof(C0, &source.req_key, C0).expect("sealed on chain 0");
     let data = object(vec![(

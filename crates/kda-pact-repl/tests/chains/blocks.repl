@@ -1,0 +1,37 @@
+(env-chain-data { "chain-id": "1" })
+(expect "chain data names the selected chain" "1" (at 'chain-id (chain-data)))
+(expect "the block being built follows genesis" 1 (at 'block-height (chain-data)))
+(env-mine 2)
+(expect "env-mine seals blocks on every chain" 3 (at 'block-height (chain-data)))
+(env-chain-data { "chain-id": "0", "sender": "alice" })
+(expect "every chain advanced" 3 (at 'block-height (chain-data)))
+(expect "the session keeps its sender" "alice" (at 'sender (chain-data)))
+(expect-failure "block heights are the chain's"
+  "block-height is the chain's own in a multi-chain session"
+  (env-chain-data { "block-height": 20 }))
+(expect-failure "chains are the network's" "unknown chain id: 7"
+  (env-chain-data { "chain-id": "7" }))
+
+(begin-tx)
+(expect-failure "a transaction stays on its chain"
+  "cannot switch chains while a transaction is open"
+  (env-chain-data { "chain-id": "1" }))
+(expect-failure "its hash is its request key"
+  "a transaction's hash is its request key"
+  (env-hash "AAAA"))
+(defconst FIRST (tx-hash))
+{ "n": 1 }
+(commit-tx)
+(expect "a commit seals a block" 4 (at 'block-height (chain-data)))
+(expect "each transaction has its own hash" true (!= FIRST (tx-hash)))
+
+(env-auto-mine false)
+(begin-tx)
+(defconst SECOND (tx-hash))
+{ "n": 2 }
+(commit-tx)
+(expect "without auto-mining the block stays open" 4 (at 'block-height (chain-data)))
+(expect-failure "and its transactions unproven" "Transaction hash not found"
+  (spv-proof SECOND "0"))
+(env-mine)
+(expect "until it is mined" { "n": 2 } (verify-spv "TXOUT" (spv-proof SECOND "0")))

@@ -35,15 +35,32 @@ pub(super) fn stack_frame(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> R
 }
 
 /// Updates chain data field by field in key order; the environment is
-/// written only once every field was accepted.
+/// written only once every field was accepted. In a multi-chain session
+/// `chain-id` selects the chain later forms run on, and the block fields
+/// are the chain's own.
 pub(super) fn chain_data(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<Value> {
   let [Value::Pact(PactValue::Object(o))] = args else {
     return call.args_error(m, args);
   };
+  let multi_chain = call.host.session().chains.is_some();
+  let mut select = None;
   let mut env = m.tx_env().clone();
   let cd = &mut env.chain;
   for (Field(k), v) in o.iter() {
     match (&**k, v) {
+      ("chain-id", PactValue::String(s)) if multi_chain => {
+        let id = call.host.session().chains.as_ref().and_then(|c| c.chain_id(s));
+        match id {
+          Some(id) => select = Some(id),
+          None => return call.user_error(m, format!("env-chain-data: unknown chain id: {s}")),
+        }
+      },
+      ("block-height" | "block-time" | "prev-block-hash", _) if multi_chain => {
+        return call.user_error(
+          m,
+          format!("env-chain-data: {k} is the chain's own in a multi-chain session; env-mine seals blocks"),
+        );
+      },
       ("gas-limit", PactValue::Integer(i)) => cd.gas_limit = wrapping_u64(i),
       ("block-height", PactValue::Integer(i)) => cd.block_height = wrapping_u64(i),
       ("gas-price", PactValue::Decimal(d)) => cd.gas_price = d.clone(),
@@ -55,6 +72,23 @@ pub(super) fn chain_data(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Re
     }
   }
   m.set_tx_env(env);
+  if let Some(id) = select {
+    let refused = {
+      let mut s = call.host.session();
+      let s = &mut *s;
+      let depth = s.depth;
+      match s.chains.as_mut() {
+        Some(chains) if chains.broadcast_below(depth) => {
+          Some("a file loaded while no chain is selected runs on every chain and cannot select one")
+        },
+        Some(chains) => chains.select(m, &mut s.tx, id).err(),
+        None => None,
+      }
+    };
+    if let Some(e) = refused {
+      return call.user_error(m, format!("env-chain-data: {e}"));
+    }
+  }
   Ok(string("Updated public metadata"))
 }
 
@@ -117,6 +151,18 @@ pub(super) fn hash(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
   let [Value::Pact(PactValue::String(s))] = args else {
     return call.args_error(m, args);
   };
+  if call
+    .host
+    .session()
+    .chains
+    .as_ref()
+    .is_some_and(crate::chains::Chains::open_here)
+  {
+    return call.user_error(
+      m,
+      "env-hash: a transaction's hash is its request key in a multi-chain session",
+    );
+  }
   let bytes = match kda_pact_crypto::decode_base64url(s.as_bytes()) {
     Ok(b) => b,
     Err(e) => return call.user_error(m, e.to_string()),

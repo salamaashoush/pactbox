@@ -1,0 +1,49 @@
+(env-chain-data { "chain-id": "0" })
+
+(begin-tx "transfer to chain 1")
+(defconst TRANSFER (tx-hash))
+(env-data { "ks": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"] })
+(env-sigs
+  [{ "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+   , "caps": [(coin.TRANSFER_XCHAIN "sender00" "sender01" 1.0 "1")] }])
+(coin.transfer-crosschain "sender00" "sender01" (read-keyset "ks") "1" 1.0)
+(expect "step 0 yields from chain 0" "0" (at 'source-chain (at 'yield (pact-state))))
+(commit-tx)
+(expect "debited on chain 0" 99999999.0 (coin.get-balance "sender00"))
+
+(env-chain-data { "chain-id": "2" })
+(begin-tx "proofs for the wrong chain")
+(expect-failure "a proof for chain 1 is not redeemable on chain 2"
+  "cannot redeem continuation proof on wrong targget chain"
+  (continue-pact-with-proof 1 (spv-proof TRANSFER "1")))
+(expect-failure "a proof for chain 2 does not match the yield"
+  "Yield provenance does not match"
+  (continue-pact-with-proof 1 (spv-proof TRANSFER "2")))
+(expect-failure "no proof is built for a chain the yield does not target"
+  "No previous defpact execution found"
+  (continue-pact 1 false TRANSFER))
+(rollback-tx)
+
+(env-chain-data { "chain-id": "1" })
+(begin-tx "redeem on chain 1")
+(env-sigs [])
+(continue-pact 1)
+(expect "the step emits the receipt events"
+  ["coin.TRANSFER" "coin.TRANSFER_XCHAIN_RECD" "pact.X_RESUME"]
+  (map (at 'name) (env-events true)))
+(commit-tx)
+(expect "credited on chain 1" 110000001.0 (coin.get-balance "sender01"))
+(expect "sender00 untouched on chain 1" 100000000.0 (coin.get-balance "sender00"))
+
+(begin-tx "redeem again")
+(expect-failure "a proof cannot be redeemed twice"
+  "Requested defpact already completed"
+  (continue-pact 1 false TRANSFER))
+(expect-failure "nor through an explicit proof"
+  "Requested defpact already completed"
+  (continue-pact-with-proof 1 (spv-proof TRANSFER "1")))
+(rollback-tx)
+(expect "credited once" 110000001.0 (coin.get-balance "sender01"))
+
+(env-chain-data { "chain-id": "0" })
+(expect "sender01 untouched on chain 0" 110000000.0 (coin.get-balance "sender01"))

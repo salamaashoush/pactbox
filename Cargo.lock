@@ -1278,6 +1278,7 @@ dependencies = [
  "kda-pact-fmt",
  "kda-pact-ir",
  "kda-pact-lsp",
+ "kda-pact-network",
  "kda-pact-repl",
  "kda-pact-server",
  "kda-pact-syntax",
@@ -1405,9 +1406,11 @@ dependencies = [
 name = "kda-pact-repl"
 version = "0.1.0"
 dependencies = [
+ "kda-pact-api",
  "kda-pact-crypto",
  "kda-pact-db",
  "kda-pact-ir",
+ "kda-pact-network",
  "kda-pact-num",
  "kda-pact-syntax",
  "kda-pact-typecheck",

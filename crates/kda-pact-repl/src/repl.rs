@@ -59,7 +59,10 @@ impl Repl {
   ///
   /// As for [`run_file`](Self::run_file).
   pub fn eval(&mut self, code: &str) -> Result<(), ReplError> {
-    let result = self.host.interpret_interactive(&mut self.machine, code);
+    let result = self
+      .host
+      .ensure_chains(&mut self.machine)
+      .and_then(|()| self.host.interpret_interactive(&mut self.machine, code));
     self.finish(result)
   }
 
@@ -86,7 +89,10 @@ impl Repl {
   ///
   /// As for [`run_file`](Self::run_file).
   pub fn load(&mut self, path: &str) -> Result<(), ReplError> {
-    let result = self.host.load_file(&mut self.machine, path, false, None);
+    let result = self
+      .host
+      .ensure_chains(&mut self.machine)
+      .and_then(|()| self.host.load_file(&mut self.machine, path, false, None));
     self.finish(result)
   }
 
@@ -99,6 +105,13 @@ impl Repl {
   /// it.
   pub fn verify(&mut self, name: &ModuleName, options: &VerifyOptions) -> Option<VerifyReport> {
     crate::natives::verify::verify_loaded(&mut self.machine, name, options)
+  }
+
+  /// The gas each top-level form of the scripts run used, in execution
+  /// order; nothing is metered without a gas limit.
+  #[must_use]
+  pub fn gas(&self) -> Vec<FormGas> {
+    self.host.gas().to_vec()
   }
 
   /// Every `expect`-style result recorded so far, in execution order.
@@ -162,6 +175,21 @@ pub enum TestOutcome {
   Passed,
   /// The failure text, which is also the native's return value.
   Failed(String),
+}
+
+/// The gas a top-level form used, forms it loads included.
+#[derive(Clone, Debug)]
+pub struct FormGas {
+  pub span: Span,
+  pub milligas: u64,
+}
+
+impl FormGas {
+  /// Whole gas, rounded up, as `env-gas` reads it.
+  #[must_use]
+  pub fn gas(&self) -> u64 {
+    kda_pact_vm::gas::to_gas(self.milligas)
+  }
 }
 
 /// One `expect`, `expect-failure` or `expect-that`.

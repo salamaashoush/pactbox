@@ -32,7 +32,7 @@ pub mod version;
 pub use chain::{Block, Chain, ChainSpv, ExecSettings};
 pub use genesis::{Account, Genesis, GenesisTx};
 pub use graph::{ChainGraph, ChainId};
-pub use network::{Backend, DevnetError, Mining, Network, NetworkConfig};
+pub use network::{Backend, Mining, Network, NetworkConfig, NetworkError};
 pub use spv::{OutputProof, ProofError};
 pub use tx::{Tx, cap};
 pub use version::ChainwebVersion;

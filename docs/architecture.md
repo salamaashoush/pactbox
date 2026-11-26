@@ -174,6 +174,15 @@ SMT-LIB2 for an external solver process (z3, or cvc5), and every
 counterexample is replayed in the VM, so an encoding bug cannot pass as a
 finding. See `docs/reference/verification.md`.
 
+## Multi-chain sessions
+
+The REPL can run a session on a network of chains (`pact repl --chains
+N`, `(env-chains N)`) instead of one database: one evaluator whose
+database is the selected chain's, with each transaction a command in that
+chain's next block and cross-chain defpacts redeemed with the network's
+SPV proofs (`kda-pact-repl`, `chains`). Single-chain sessions are
+unchanged. `docs/multi-chain.md` describes the natives and flags.
+
 ## Conformance
 
 `kda-pact-conformance` compares these crates with the reference `pact`
@@ -263,8 +272,9 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   reference twice. A file is reported under the path `load` was given but
   counts only code whose resolved path is that same text, so a file loaded
   relative to another directory is reported empty; loading a module again
-  restarts its function counts (`kda-pact-vm`, `Coverage`;
-  `kda-pact-repl`, `coverage`).
+  restarts its function counts. Its `DA`, `FN` and `BRDA` lines are
+  zero-based, though lcov numbers lines from one (`kda-pact-vm`,
+  `Coverage`; `kda-pact-repl`, `coverage`).
 - Modules Pact 4 stored are read from its JSON with the reference's
   translation (`kda-pact-ir`, `cbor::legacy`): its decoders for defpact and
   module guards read keys Pact 4 never wrote, so such guards read as

@@ -34,7 +34,7 @@ fn run_code(name: &str, code: &str) -> std::io::Result<Ran> {
 fn every_script_passes() {
   let files = test_runner::discover(&[scripts()], &["repl"]).unwrap();
   assert!(files.len() >= 4, "{files:?}");
-  let reports = test_runner::run_files(&files, ReplConfig::default(), NonZeroUsize::new(4).unwrap(), &|_| {});
+  let reports = test_runner::run_files(&files, &ReplConfig::default(), NonZeroUsize::new(4).unwrap(), &|_| {});
   assert_eq!(reports.len(), files.len());
   for r in &reports {
     assert!(
@@ -50,7 +50,7 @@ fn every_script_passes() {
 #[test]
 fn reports_keep_the_order_of_their_files() {
   let files = test_runner::discover(&[scripts()], &["repl"]).unwrap();
-  let reports = test_runner::run_files(&files, ReplConfig::default(), NonZeroUsize::new(3).unwrap(), &|_| {});
+  let reports = test_runner::run_files(&files, &ReplConfig::default(), NonZeroUsize::new(3).unwrap(), &|_| {});
   let paths: Vec<&PathBuf> = reports.iter().map(|r| &r.path).collect();
   assert_eq!(paths, files.iter().collect::<Vec<_>>());
 }

@@ -1,4 +1,6 @@
-//! `begin-tx`, `commit-tx` and `rollback-tx` over the session's database.
+//! `begin-tx`, `commit-tx` and `rollback-tx` over the session's database;
+//! in a multi-chain session a committed transaction is also a command in
+//! its chain's next block.
 
 use kda_pact_value::PactValue;
 use kda_pact_vm::error::Result;
@@ -22,7 +24,13 @@ pub(super) fn begin(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<
     Err(e) => return call.eval_error(m, EvalError::from(e)),
   };
   let tx = id.map(|id| (id, name));
-  call.host.session().tx.clone_from(&tx);
+  {
+    let mut s = call.host.session();
+    s.tx.clone_from(&tx);
+    if let (Some(chains), Some(_)) = (s.chains.as_mut(), &tx) {
+      chains.begin(m);
+    }
+  }
   render(call, m, "Begin Tx", tx)
 }
 
@@ -30,10 +38,24 @@ pub(super) fn commit(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
   if !args.is_empty() {
     return call.args_error(m, args);
   }
-  if let Err(e) = m.db_mut().commit_tx() {
-    return call.eval_error(m, EvalError::from(e));
+  let logs = match m.db_mut().commit_tx() {
+    Ok(logs) => logs,
+    Err(e) => return call.eval_error(m, EvalError::from(e)),
+  };
+  {
+    let mut s = call.host.session();
+    let s = &mut *s;
+    if let Some(chains) = s.chains.as_mut() {
+      let tx_id = s.tx.as_ref().map(|(id, _)| *id);
+      let rendered = tx_id.map_or_else(String::new, |id| format!("Commit Tx {}", id.0));
+      chains.commit(m, logs, tx_id, &rendered);
+    }
   }
-  finish(call, m, "Commit Tx")
+  let result = finish(call, m, "Commit Tx");
+  if let Some(chains) = call.host.session().chains.as_mut() {
+    chains.after_tx(m, true);
+  }
+  result
 }
 
 pub(super) fn rollback(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<Value> {
@@ -43,7 +65,14 @@ pub(super) fn rollback(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Resu
   if let Err(e) = m.db_mut().rollback_tx() {
     return call.eval_error(m, EvalError::from(e));
   }
-  finish(call, m, "Rollback Tx")
+  if let Some(chains) = call.host.session().chains.as_mut() {
+    chains.rollback();
+  }
+  let result = finish(call, m, "Rollback Tx");
+  if let Some(chains) = call.host.session().chains.as_mut() {
+    chains.after_tx(m, false);
+  }
+  result
 }
 
 fn finish(call: &Call<'_>, m: &mut Machine, what: &str) -> Result<Value> {

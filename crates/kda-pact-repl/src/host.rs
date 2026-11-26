@@ -7,8 +7,9 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use kda_pact_db::{MemoryDb, TxId, WriteSemantics};
+use kda_pact_db::{MemoryDb, PactDb, TxId, WriteSemantics};
 use kda_pact_ir::{HostApply, HostNativeId, Locations, LowerError, LowerErrorKind, SourceName, Span};
+use kda_pact_network::ChainId;
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::parse;
 use kda_pact_value::{Hash, PactValue, Text};
@@ -18,22 +19,25 @@ use kda_pact_vm::{
   CodeSizes, CompileValue, ErrorKind, EvalError, GasModel, HostNatives, Machine, PactError, TxEnv, Value,
 };
 
+use crate::chains::{Chains, ChainsConfig};
 use crate::coverage::{Collector, LcovReport};
 use crate::natives::{self, Call, ReplNative};
 use crate::output::Output;
 use crate::render;
 use crate::shadow;
 use crate::source::{INTERACTIVE, Source};
-use crate::{TestOutcome, TestResult};
+use crate::{FormGas, TestOutcome, TestResult};
 
 /// What the session starts from, and what `(load f true)` resets to.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ReplConfig {
   pub gas_model: GasModel,
   /// In whole gas; `None` meters nothing, as the reference's default.
   pub gas_limit: Option<u64>,
   /// Count the lines, branches and functions evaluated in loaded files.
   pub coverage: bool,
+  /// Run on a network of chains rather than one database.
+  pub chains: Option<ChainsConfig>,
 }
 
 impl Default for ReplConfig {
@@ -42,6 +46,7 @@ impl Default for ReplConfig {
       gas_model: GasModel::Free,
       gas_limit: None,
       coverage: false,
+      chains: None,
     }
   }
 }
@@ -90,6 +95,16 @@ pub(crate) struct Session {
   /// Every file loaded so far, by name, whose lines an error shows.
   loaded: BTreeMap<SourceName, Rc<Source>>,
   io_failure: Option<IoFailure>,
+  /// The network a reset starts the session on, `env-chains` sets it.
+  pub chains_config: Option<ChainsConfig>,
+  /// The network the session runs on, once started.
+  pub chains: Option<Chains>,
+  /// How many sources are being interpreted, one inside another.
+  pub depth: usize,
+  /// Counts the networks the session has started on.
+  pub generation: u64,
+  /// The gas each top-level form of the outermost source used.
+  gas: Vec<FormGas>,
 }
 
 pub(crate) struct Host {
@@ -101,10 +116,11 @@ pub(crate) struct Host {
 
 impl Host {
   pub(crate) fn new(config: ReplConfig, output: Box<dyn Output>) -> Rc<Self> {
+    let chains_config = config.chains.clone();
     Rc::new_cyclic(|me| Self {
       me: me.clone(),
-      config,
       coverage: config.coverage.then(Rc::default),
+      config,
       session: RefCell::new(Session {
         output,
         current: Source::new(INTERACTIVE, ""),
@@ -116,12 +132,21 @@ impl Host {
         error_source: None,
         loaded: BTreeMap::new(),
         io_failure: None,
+        chains_config,
+        chains: None,
+        depth: 0,
+        generation: 0,
+        gas: Vec::new(),
       }),
     })
   }
 
   pub(crate) fn session(&self) -> std::cell::RefMut<'_, Session> {
     self.session.borrow_mut()
+  }
+
+  pub(crate) fn gas(&self) -> Ref<'_, [FormGas]> {
+    Ref::map(self.session.borrow(), |s| s.gas.as_slice())
   }
 
   pub(crate) fn results(&self) -> Ref<'_, [TestResult]> {
@@ -146,15 +171,60 @@ impl Host {
   /// A machine over a new empty database with default state and
   /// environment.
   pub(crate) fn fresh_machine(&self) -> Machine {
-    let mut m = Machine::new(
-      Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Span)),
-      self.default_env(),
-    );
+    self.machine_over(Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Span)))
+  }
+
+  fn machine_over(&self, db: Box<dyn PactDb>) -> Machine {
+    let mut m = Machine::new(db, self.default_env());
     if let Some(me) = self.me.upgrade() {
       m.set_host(me);
     }
     m.set_coverage(self.coverage.clone().map(|c| c as Rc<dyn kda_pact_vm::Coverage>));
     m
+  }
+
+  /// A machine for a fresh session: over a new network when the session
+  /// runs on chains, else over a new empty database.
+  pub(crate) fn reset_machine(&self) -> Result<Machine> {
+    let Some(config) = self.session.borrow().chains_config.clone() else {
+      self.session.borrow_mut().chains = None;
+      return Ok(self.fresh_machine());
+    };
+    self.start_chains(config)
+  }
+
+  /// A machine on a new network for `config`, which the session runs on
+  /// from now on.
+  pub(crate) fn start_chains(&self, config: ChainsConfig) -> Result<Machine> {
+    let env = self.default_env();
+    let (chains, db) = Chains::start(&config, env.hash.clone()).map_err(|e| {
+      Box::new(PactError::new(
+        ErrorKind::Eval(EvalError::Unhandled(e.to_string().into())),
+        Vec::new(),
+        Span::default(),
+      ))
+    })?;
+    let mut m = self.machine_over(db);
+    chains.refresh(&mut m);
+    let mut s = self.session.borrow_mut();
+    s.chains_config = Some(config);
+    s.chains = Some(chains);
+    s.generation += 1;
+    Ok(m)
+  }
+
+  /// Starts the network the session was configured with, unless it runs
+  /// on one already.
+  pub(crate) fn ensure_chains(&self, m: &mut Machine) -> Result<()> {
+    let config = {
+      let s = self.session.borrow();
+      match (&s.chains_config, &s.chains) {
+        (Some(c), None) => c.clone(),
+        _ => return Ok(()),
+      }
+    };
+    *m = self.start_chains(config)?;
+    Ok(())
   }
 
   pub(crate) fn coverage(&self) -> Option<LcovReport> {
@@ -230,7 +300,7 @@ impl Host {
       },
     };
     if reset {
-      *m = self.fresh_machine();
+      *m = self.reset_machine()?;
     }
     let src = Source::new(&resolved, text);
     if src.is_pact() {
@@ -253,6 +323,13 @@ impl Host {
   /// shadowed natives before any of it runs; then each top-level form runs
   /// in order, its warnings are printed and its value traced.
   fn interpret(&self, m: &mut Machine, src: &Rc<Source>, until: Option<u32>) -> Result<()> {
+    self.session.borrow_mut().depth += 1;
+    let result = self.interpret_forms(m, src, until);
+    self.session.borrow_mut().depth -= 1;
+    result
+  }
+
+  fn interpret_forms(&self, m: &mut Machine, src: &Rc<Source>, until: Option<u32>) -> Result<()> {
     self.session.borrow_mut().loaded.insert(src.name.clone(), src.clone());
     let parsed = parse(&src.text, src.entry());
     if let Some(e) = parsed.consensus_error() {
@@ -272,21 +349,90 @@ impl Host {
         break;
       }
       let span = src.source_text().span(range.start, range.end);
-      self.session.borrow_mut().in_module = matches!(item, Item::Module(_));
-      let result = m.run_item(item, src.source_text());
-      self.session.borrow_mut().in_module = false;
-      match result {
-        Ok(v) => {
-          self.flush_warnings(m);
-          self.display(&span, &v);
-        },
-        Err(e) => {
-          self.leave_with_error(src);
-          return Err(e);
-        },
+      let before = m.gas_used();
+      let result = self.run_form(m, item, src, &span);
+      let mut s = self.session.borrow_mut();
+      if s.depth == 1 {
+        let milligas = m.gas_used().saturating_sub(before);
+        s.gas.push(FormGas { span, milligas });
+      }
+      drop(s);
+      if let Err(e) = result {
+        self.leave_with_error(src);
+        return Err(e);
       }
     }
     Ok(())
+  }
+
+  /// Runs a top-level form and traces its value. In a multi-chain session
+  /// with no chain selected the form runs on every chain in turn, until it
+  /// selects one; a value every chain agrees on is traced once.
+  fn run_form(&self, m: &mut Machine, item: Item<'_>, src: &Source, span: &Span) -> Result<()> {
+    let targets = {
+      let mut s = self.session.borrow_mut();
+      let depth = s.depth;
+      s.chains.as_mut().and_then(|c| c.begin_broadcast(depth))
+    };
+    let Some(targets) = targets else {
+      let v = self.run_item(m, item, src)?;
+      self.flush_warnings(m, &mut Vec::new());
+      self.display(span, &v);
+      return Ok(());
+    };
+    let generation = self.session.borrow().generation;
+    let mut values = Vec::with_capacity(targets.len());
+    let mut warned = Vec::new();
+    let mut result = Ok(());
+    for cid in targets {
+      {
+        let mut s = self.session.borrow_mut();
+        let s = &mut *s;
+        if let Some(chains) = s.chains.as_mut() {
+          chains.switch(m, &mut s.tx, cid);
+        }
+      }
+      match self.run_item(m, item, src) {
+        Ok(v) => values.push((cid, v)),
+        Err(e) => {
+          result = Err(e);
+          break;
+        },
+      }
+      self.flush_warnings(m, &mut warned);
+      let s = self.session.borrow();
+      if s.generation != generation || s.chains.as_ref().is_none_or(|c| c.selected().is_some()) {
+        break;
+      }
+    }
+    if let Some(chains) = self.session.borrow_mut().chains.as_mut() {
+      chains.end_broadcast();
+    }
+    result?;
+    let texts: Vec<(ChainId, Option<String>)> = values.iter().map(|(c, v)| (*c, display_text(v))).collect();
+    if texts.windows(2).all(|w| w[0].1 == w[1].1) {
+      if let Some((_, Some(text))) = texts.first() {
+        self.trace(span, text);
+      }
+    } else {
+      for (cid, text) in texts {
+        if let Some(text) = text {
+          self.trace(span, &format!("chain {cid}: {text}"));
+        }
+      }
+    }
+    Ok(())
+  }
+
+  fn run_item(&self, m: &mut Machine, item: Item<'_>, src: &Source) -> Result<CompileValue> {
+    self.session.borrow_mut().in_module = matches!(item, Item::Module(_));
+    let result = m.run_item(item, src.source_text());
+    let mut s = self.session.borrow_mut();
+    s.in_module = false;
+    if let (Ok(v), Some(chains)) = (&result, s.chains.as_mut()) {
+      chains.ran(v);
+    }
+    result
   }
 
   /// The first form that shadows a native prints each shadow and fails on
@@ -316,22 +462,25 @@ impl Host {
     }
   }
 
-  fn flush_warnings(&self, m: &mut Machine) {
+  /// Prints the warnings recorded since the last flush, except those in
+  /// `printed`, the ones a form running on every chain printed already.
+  fn flush_warnings(&self, m: &mut Machine, printed: &mut Vec<(Span, Text)>) {
     for w in std::mem::take(&mut m.state_mut().warnings) {
-      self.print(&w.span, &format!("Warning: {}", w.text));
+      let key = (w.span, w.text);
+      if printed.contains(&key) {
+        continue;
+      }
+      self.print(&key.0, &format!("Warning: {}", key.1));
+      if self.session.borrow().chains.is_some() {
+        printed.push(key);
+      }
     }
   }
 
   fn display(&self, span: &Span, v: &CompileValue) {
-    let text = match v {
-      CompileValue::Value(PactValue::Unit) => return,
-      CompileValue::Value(v) => v.to_string(),
-      other => match &other.to_pact_value() {
-        PactValue::String(s) => s.to_string(),
-        v => v.to_string(),
-      },
-    };
-    self.trace(span, &text);
+    if let Some(text) = display_text(v) {
+      self.trace(span, &text);
+    }
   }
 }
 
@@ -341,7 +490,9 @@ impl HostNatives for Host {
     if s.current.is_pact() || (s.in_module && !s.natives_in_modules) {
       return None;
     }
-    ReplNative::by_name(name).map(ReplNative::id)
+    ReplNative::by_name(name)
+      .filter(|n| s.chains.is_some() || !n.multi_chain_only())
+      .map(ReplNative::id)
   }
 
   fn name(&self, id: HostNativeId) -> &'static str {
@@ -386,6 +537,18 @@ pub fn resolve(current: &str, path: &str) -> String {
     Some(dir) if !dir.as_os_str().is_empty() => dir.join(p).to_string_lossy().into_owned(),
     _ => path.to_owned(),
   }
+}
+
+/// What tracing a form's value shows; nothing for unit.
+fn display_text(v: &CompileValue) -> Option<String> {
+  Some(match v {
+    CompileValue::Value(PactValue::Unit) => return None,
+    CompileValue::Value(v) => v.to_string(),
+    other => match &other.to_pact_value() {
+      PactValue::String(s) => s.to_string(),
+      v => v.to_string(),
+    },
+  })
 }
 
 fn item_node(item: Item<'_>) -> kda_pact_syntax::ast::SyntaxNode<'_> {

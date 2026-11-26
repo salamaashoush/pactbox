@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use kda_pact_api::{CommandResult, FailureReport, PactResult, PactRpc, Payload, Signer, Verifier};
+use kda_pact_api::{Command, CommandResult, FailureReport, PactResult, PactRpc, Payload, Signer, Verifier};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{DefPactExec, ExecutionMode};
 use kda_pact_syntax::Parse;
@@ -207,6 +207,12 @@ impl Chain {
   /// on the chain directly (the REPL).
   pub fn machine_mut(&mut self) -> &mut Machine {
     &mut self.machine
+  }
+
+  /// Adds a command a host ran on this chain's database itself (a REPL
+  /// transaction) to the block being built, with its result.
+  pub fn add_transaction(&mut self, command: &Command, result: CommandResult) {
+    self.pending.push((command.to_json().into_bytes(), result));
   }
 
   /// Runs a command in the block being built and, unless `mode` is local,

@@ -1,0 +1,23 @@
+(module test GOVERNANCE
+  (defcap GOVERNANCE() true)
+
+  (defschema a-schema
+    foo:string)
+  (deftable a-table:{a-schema})
+
+  (defun add(x:string y:string)
+    (insert a-table x { 'foo: y }))
+
+  (defun get(x:string)
+    (with-read a-table x
+      { 'foo := foo }
+      { 'foo :  foo }))
+)
+(create-table test.a-table)
+
+(env-chain-data { "chain-id": "1" })
+(test.add "a" "b")
+(expect "Expect a to be found" { "foo": "b" } (test.get "a"))
+
+(env-chain-data { "chain-id": "2" })
+(expect-failure "Expect a to not exist" "No value found in table test_a-table for key: a" (test.get "a"))

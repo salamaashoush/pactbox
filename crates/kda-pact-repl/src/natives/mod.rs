@@ -1,8 +1,10 @@
 //! The REPL-only natives: their names, arities and implementations.
 //!
-//! The order is the reference's `ReplOnlyBuiltin` declaration, and a
-//! native's [`HostNativeId`] is its position in it.
+//! The order is the reference's `ReplOnlyBuiltin` declaration, then the
+//! natives of multi-chain sessions, which the reference lacks; a native's
+//! [`HostNativeId`] is its position in it.
 
+mod chains;
 mod defpact;
 mod env;
 mod gas;
@@ -104,6 +106,13 @@ natives! {
   Typecheck = "typecheck" / 1,
   Verify = "verify" / 1,
   VerifyWithDump = "verify-with-dump" / 2 overload of "verify",
+  EnvChains = "env-chains" / 1,
+  EnvChainsGenesis = "env-chains-genesis" / 2 overload of "env-chains",
+  EnvMine = "env-mine" / 0,
+  EnvMineBlocks = "env-mine-blocks" / 1 overload of "env-mine",
+  EnvAutoMine = "env-auto-mine" / 1,
+  SpvProof = "spv-proof" / 2,
+  ContinuePactWithProof = "continue-pact-with-proof" / 2,
 }
 
 impl ReplNative {
@@ -115,6 +124,19 @@ impl ReplNative {
       .iter()
       .copied()
       .find(|n| n.overload_of().is_none() && n.name() == name)
+  }
+
+  /// A native of multi-chain sessions, which the reference lacks.
+  #[must_use]
+  pub fn multi_chain(self) -> bool {
+    self >= Self::EnvChains
+  }
+
+  /// A native only a multi-chain session resolves; `env-chains`, which
+  /// starts one, resolves in every session.
+  #[must_use]
+  pub fn multi_chain_only(self) -> bool {
+    self >= Self::EnvMine
   }
 
   /// Every overload of the family `self` heads, `self` included, in
@@ -271,6 +293,11 @@ pub(crate) fn call(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
     N::Load | N::LoadWithEnv => script::load(call, m, args),
     N::Typecheck => typecheck::typecheck(call, m, args),
     N::Verify | N::VerifyWithDump => verify::verify(call, m, args),
+    N::EnvChains | N::EnvChainsGenesis => chains::env_chains(call, m, args),
+    N::EnvMine | N::EnvMineBlocks => chains::env_mine(call, m, args),
+    N::EnvAutoMine => chains::env_auto_mine(call, m, args),
+    N::SpvProof => chains::spv_proof(call, m, args),
+    N::ContinuePactWithProof => chains::continue_pact_with_proof(call, m, args),
   }
 }
 
