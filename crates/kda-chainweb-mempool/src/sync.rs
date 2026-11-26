@@ -5,8 +5,9 @@
 //! what it inserted since the last high-water mark and fetches those.
 //!
 //! [`Peer`] is the remote pool's P2P API (`getPending`, `lookup`,
-//! `insert`); [`Missing`] and [`push_batches`] are the steps over the
-//! local pool, for a transport that drives the exchange itself.
+//! `insert`) and [`Pool`] the local pool as a session reaches it: directly
+//! ([`Local`]), or from another thread through whatever owns the pool.
+//! [`Missing`] and [`push_batches`] are the steps over the local pool.
 
 use std::collections::BTreeSet;
 
@@ -70,14 +71,19 @@ impl Missing {
 
   /// Adds one group of the remote's pending hashes.
   pub fn add(&mut self, local: &Mempool, hashes: &[PactHash]) {
+    self.record(hashes, &local.member(hashes));
+  }
+
+  /// Adds one group of the remote's pending hashes, with whether the local
+  /// pool has each.
+  pub fn record(&mut self, hashes: &[PactHash], members: &[bool]) {
     if self.too_many {
       return;
     }
-    let members = local.member(hashes);
     let missing: Vec<PactHash> = hashes
       .iter()
       .zip(members)
-      .filter(|(_, known)| !known)
+      .filter(|(_, known)| !**known)
       .map(|(h, _)| *h)
       .collect();
     let count = self.count + missing.len();
@@ -133,12 +139,41 @@ pub fn push_batches(local: &Mempool, remote: &BTreeSet<PactHash>) -> Vec<Vec<Tra
     .collect()
 }
 
-/// How the local pool checks what it fetches: the node's clock and the
-/// Pact service's pre-insert check.
+/// The local pool as a session uses it.
+pub trait Pool {
+  /// `member`: whether the pool has each of these.
+  fn member(&mut self, hashes: &[PactHash]) -> Vec<bool>;
+
+  /// Transactions a peer handed over, checked and added.
+  fn insert(&mut self, txs: Vec<Transaction>);
+
+  /// [`push_batches`] for a remote that has `remote`.
+  fn batches_for(&mut self, remote: &BTreeSet<PactHash>) -> Vec<Vec<Transaction>>;
+}
+
+/// The local pool with how it checks what it fetches: the node's clock and
+/// the Pact service's pre-insert check.
 pub struct Local<'a, F> {
   pub pool: &'a mut Mempool,
   pub now: i64,
   pub check: F,
+}
+
+impl<F> Pool for Local<'_, F>
+where
+  F: FnMut(&Transaction) -> Result<(), InsertError>,
+{
+  fn member(&mut self, hashes: &[PactHash]) -> Vec<bool> {
+    self.pool.member(hashes)
+  }
+
+  fn insert(&mut self, txs: Vec<Transaction>) {
+    self.pool.insert_checked(txs, self.now, &mut self.check);
+  }
+
+  fn batches_for(&mut self, remote: &BTreeSet<PactHash>) -> Vec<Vec<Transaction>> {
+    push_batches(self.pool, remote)
+  }
 }
 
 /// One sync session with a peer.
@@ -164,14 +199,11 @@ impl Session {
   /// # Errors
   ///
   /// The transport's.
-  pub fn start<P: Peer, F>(local: &mut Local<'_, F>, remote: &mut P) -> Result<(Self, Exchanged), P::Error>
-  where
-    F: FnMut(&Transaction) -> Result<(), InsertError>,
-  {
+  pub fn start<P: Peer>(local: &mut impl Pool, remote: &mut P) -> Result<(Self, Exchanged), P::Error> {
     let (missing, high_water_mark) = Self::pull(local, remote, None)?;
     let fetched = fetch(local, remote, &missing)?;
     let mut pushed = 0;
-    for batch in push_batches(local.pool, missing.remote()) {
+    for batch in local.batches_for(missing.remote()) {
       pushed += batch.len();
       remote.insert(batch)?;
     }
@@ -184,10 +216,7 @@ impl Session {
   /// # Errors
   ///
   /// The transport's.
-  pub fn poll<P: Peer, F>(&mut self, local: &mut Local<'_, F>, remote: &mut P) -> Result<Exchanged, P::Error>
-  where
-    F: FnMut(&Transaction) -> Result<(), InsertError>,
-  {
+  pub fn poll<P: Peer>(&mut self, local: &mut impl Pool, remote: &mut P) -> Result<Exchanged, P::Error> {
     let (missing, high_water_mark) = Self::pull(local, remote, Some(self.high_water_mark))?;
     let fetched = fetch(local, remote, &missing)?;
     self.high_water_mark = high_water_mark;
@@ -200,22 +229,19 @@ impl Session {
     self.high_water_mark
   }
 
-  fn pull<P: Peer, F>(
-    local: &Local<'_, F>,
+  fn pull<P: Peer>(
+    local: &mut impl Pool,
     remote: &mut P,
     since: Option<HighwaterMark>,
   ) -> Result<(Missing, HighwaterMark), P::Error> {
     let pending = remote.get_pending(since)?;
     let mut missing = Missing::new();
-    missing.add(local.pool, &pending.hashes);
+    missing.record(&pending.hashes, &local.member(&pending.hashes));
     Ok((missing, pending.high_water_mark))
   }
 }
 
-fn fetch<P: Peer, F>(local: &mut Local<'_, F>, remote: &mut P, missing: &Missing) -> Result<usize, P::Error>
-where
-  F: FnMut(&Transaction) -> Result<(), InsertError>,
-{
+fn fetch<P: Peer>(local: &mut impl Pool, remote: &mut P, missing: &Missing) -> Result<usize, P::Error> {
   let mut fetched = 0;
   for group in missing.groups() {
     let txs: Vec<Transaction> = remote
@@ -227,7 +253,7 @@ where
       })
       .collect();
     fetched += txs.len();
-    local.pool.insert_checked(txs, local.now, &mut local.check);
+    local.insert(txs);
   }
   Ok(fetched)
 }

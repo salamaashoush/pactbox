@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 clap = { version = "4.6", features = ["derive"] }
+http-body = "1"
 kda-chainweb-data.workspace = true
 kda-chainweb-header.workspace = true
 kda-chainweb-mempool.workspace = true
@@ -30,10 +31,13 @@ kda-chainweb-sync.workspace = true
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
+kda-pact-value.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 
 [dev-dependencies]
+kda-chainweb-miner.workspace = true
 kda-pact-network.workspace = true
 kda-pact-num.workspace = true
-kda-pact-value.workspace = true
 ruzstd = "0.8"
+ureq = { version = "3", default-features = false }

@@ -1,9 +1,10 @@
 //! Chainweb's service API: each chain's Pact API (`/send`, `/local`,
-//! `/poll`, `/listen`) and SPV proofs, the cut, headers, `/info` and
-//! `/health-check`, with Chainweb's paths, bodies, status codes and error
-//! texts, over whatever [`Backend`](crate::Backend) the serving thread
-//! has installed; and the on-demand mining client's `/make-blocks` for a
-//! backend that mines.
+//! `/poll`, `/listen`) and SPV proofs, the cut, headers, payloads, `/info`
+//! and `/health-check`, with Chainweb's paths, bodies, status codes and
+//! error texts, over whatever [`Backend`](crate::Backend) the serving
+//! thread has installed; and the on-demand mining client's `/make-blocks`
+//! for a backend that mines. The cut, header and payload handlers serve the
+//! P2P API too, within its limits.
 //!
 //! `/listen` waits for blocks without holding the backend.
 
@@ -29,8 +30,10 @@ use kda_pact_value::json::{Json, string};
 use tokio::sync::Notify;
 
 use crate::backend::{Backend, Internal, Refused, SpvFailure, with_backend};
-use crate::headers::{BRANCH_BOUNDS_LIMIT, HeaderEncoding, Heights, Next, Page, PageError, cut_json};
-use crate::http::{INVALID_UTF8, logged, percent_decode, plain, poll_response, status, typed};
+use crate::headers::{
+  HeaderEncoding, HeaderLimits, Heights, Next, Page, PageError, PageQuery, SERVICE_HEADERS, cut_json,
+};
+use crate::http::{INVALID_UTF8, logged, percent_decode, plain, poll_response, stamp, status, typed};
 use crate::log::AccessLog;
 use crate::media::{JSON, JSON_HEADER_OBJECT, JSON_UTF8, OCTET_STREAM, Offer, TEXT_UTF8, negotiate, readable};
 
@@ -50,30 +53,17 @@ pub fn router(service: Service) -> Router {
 /// How long `/listen` waits, as Chainweb's handler does.
 const LISTEN_TIMEOUT: Duration = Duration::from_secs(180);
 
-const API: [Offer; 2] = [JSON_UTF8, JSON];
-const TEXT: &str = "text/plain;charset=utf-8";
+pub(crate) const API: [Offer; 2] = [JSON_UTF8, JSON];
+pub(crate) const TEXT: &str = "text/plain;charset=utf-8";
 
 async fn handle(State(node): State<Service>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
   let log = Arc::clone(&node.log);
   logged(&log, peer, req, |req| async move {
     let mut r = route(&node, req).await;
-    let headers = r.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(&(wall_seconds()).to_string()) {
-      headers.insert("x-server-timestamp", v);
-    }
-    headers.insert(
-      "x-chainweb-node-version",
-      HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
-    );
+    stamp(&mut r, env!("CARGO_PKG_VERSION"));
     r
   })
   .await
-}
-
-fn wall_seconds() -> u64 {
-  std::time::SystemTime::now()
-    .duration_since(std::time::UNIX_EPOCH)
-    .map_or(0, |d| d.as_secs())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,9 +79,11 @@ enum Endpoint {
   Branch(ChainId),
   Pact(ChainId, PactApi),
   Spv(ChainId),
+  Payload(ChainId, PayloadHash),
   Outputs(ChainId, PayloadHash),
-  /// An outputs capture that is not a payload hash.
-  BadOutputs(ChainId),
+  /// A payload capture that is not a payload hash.
+  BadPayload(ChainId),
+  PayloadBatch(ChainId),
   OutputsBatch(ChainId),
 }
 
@@ -103,7 +95,8 @@ enum PactApi {
   Local,
 }
 
-fn endpoint(path: &str, backend: &mut dyn Backend) -> Option<Endpoint> {
+/// A path's segments as WAI decodes them, without a trailing empty one.
+pub(crate) fn segments(path: &str) -> Vec<String> {
   let path = path.strip_prefix('/').unwrap_or(path);
   let mut segments: Vec<String> = path
     .split('/')
@@ -112,12 +105,17 @@ fn endpoint(path: &str, backend: &mut dyn Backend) -> Option<Endpoint> {
   if segments.last().is_some_and(String::is_empty) {
     segments.pop();
   }
+  segments
+}
+
+fn endpoint(path: &str, backend: &mut dyn Backend) -> Option<Endpoint> {
+  let segments = segments(path);
   let s: Vec<&str> = segments.iter().map(String::as_str).collect();
   let version = backend.version();
   match s.as_slice() {
     ["info"] => Some(Endpoint::Info),
     ["health-check"] => Some(Endpoint::Health),
-    ["make-blocks"] => backend.make_blocks(0).then_some(Endpoint::MakeBlocks),
+    ["make-blocks"] => backend.make_blocks(0).map(|_| Endpoint::MakeBlocks),
     ["chainweb", "0.0", v, rest @ ..] if *v == version.name => match rest {
       ["cut"] => Some(Endpoint::Cut),
       ["chain", cid, rest @ ..] => {
@@ -142,9 +140,13 @@ fn endpoint(path: &str, backend: &mut dyn Backend) -> Option<Endpoint> {
             },
           )),
           ["pact", "spv"] => Some(Endpoint::Spv(cid)),
+          ["payload", "batch"] => Some(Endpoint::PayloadBatch(cid)),
           ["payload", "outputs", "batch"] => Some(Endpoint::OutputsBatch(cid)),
+          ["payload", hash] => {
+            Some(PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| Endpoint::Payload(cid, h)))
+          },
           ["payload", hash, "outputs"] => {
-            Some(PayloadHash::parse(hash).map_or(Endpoint::BadOutputs(cid), |h| Endpoint::Outputs(cid, h)))
+            Some(PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| Endpoint::Outputs(cid, h)))
           },
           _ => None,
         }
@@ -156,7 +158,7 @@ fn endpoint(path: &str, backend: &mut dyn Backend) -> Option<Endpoint> {
 }
 
 /// The query's parameters, percent-decoded, first occurrence first.
-fn query(req: &Request) -> Vec<(String, String)> {
+pub(crate) fn query(req: &Request) -> Vec<(String, String)> {
   let decode = |s: &str| String::from_utf8_lossy(&percent_decode(&s.replace('+', " "))).into_owned();
   req
     .uri()
@@ -176,7 +178,7 @@ fn param<'q>(q: &'q [(String, String)], name: &str) -> Option<&'q str> {
 }
 
 /// A query parameter as servant parses it, with its error text.
-fn parsed<T>(
+pub(crate) fn parsed<T>(
   q: &[(String, String)],
   name: &str,
   parse: impl Fn(&str) -> Result<T, String>,
@@ -202,7 +204,7 @@ fn boolean(v: &str) -> Result<bool, String> {
 }
 
 /// http-api-data's unsigned integers.
-fn natural(v: &str) -> Result<u64, String> {
+pub(crate) fn natural(v: &str) -> Result<u64, String> {
   if !v.starts_with(|c: char| c.is_ascii_digit()) {
     return Err(format!("could not parse: `{v}' (input does not start with a digit)"));
   }
@@ -211,7 +213,7 @@ fn natural(v: &str) -> Result<u64, String> {
 
 /// Runs `f` on the installed backend; without one, or when it fails, a
 /// 500.
-fn backend<T>(f: impl FnOnce(&mut dyn Backend) -> Result<T, Internal>) -> Result<T, Failure> {
+pub(crate) fn backend<T>(f: impl FnOnce(&mut dyn Backend) -> Result<T, Internal>) -> Result<T, Failure> {
   with_backend(f)
     .and_then(Result::ok)
     .ok_or_else(|| Failure::from(status(StatusCode::INTERNAL_SERVER_ERROR)))
@@ -235,33 +237,19 @@ async fn route(node: &Service, req: Request) -> Response {
     Endpoint::Cut if get => parsed(&q, "maxheight", natural)
       .and_then(|max| backend(|b| cut_json(b, max)))
       .map(|cut| json_get(accept, cut)),
-    Endpoint::Headers(cid) if get => headers(accept, &q, cid),
-    Endpoint::Header(cid, hash) if get => header(accept, cid, hash),
+    Endpoint::Headers(cid) if get => headers(accept, &q, cid, SERVICE_HEADERS),
+    Endpoint::Header(cid, hash) if get => header(accept, cid, hash, SERVICE_HEADERS),
     Endpoint::BadHeader(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockHash")),
-    Endpoint::Outputs(cid, hash) if get => backend(|b| b.payload(cid, &hash)).map(|p| match p {
-      Some(p) => json_get(accept, p.to_json()),
-      None => key_not_found(&hash),
-    }),
-    Endpoint::BadOutputs(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockPayloadHash")),
+    Endpoint::Payload(cid, hash) if get => payload(accept, cid, hash, false),
+    Endpoint::Outputs(cid, hash) if get => payload(accept, cid, hash, true),
+    Endpoint::BadPayload(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockPayloadHash")),
+    Endpoint::PayloadBatch(cid) if method == Method::POST => {
+      payload_batch(req, accept, cid, false, PAYLOAD_BATCH_LIMIT).await
+    },
     Endpoint::OutputsBatch(cid) if method == Method::POST => {
-      let Some(offer) = negotiate(accept, &API) else {
-        return status(StatusCode::NOT_ACCEPTABLE);
-      };
-      match body(req, &API).await {
-        Err(r) => Err(r),
-        Ok(text) => outputs_batch(&text, cid).map(|json| typed(StatusCode::OK, offer.header, json)),
-      }
+      payload_batch(req, accept, cid, true, PAYLOAD_BATCH_LIMIT).await
     },
-    Endpoint::Branch(cid) if method == Method::POST => {
-      let offers = [JSON_UTF8, JSON, JSON_HEADER_OBJECT];
-      let Some(offer) = negotiate(accept, &offers) else {
-        return status(StatusCode::NOT_ACCEPTABLE);
-      };
-      match body(req, &API).await {
-        Err(r) => Err(r),
-        Ok(text) => branch(&text, &q, cid, offer),
-      }
-    },
+    Endpoint::Branch(cid) if method == Method::POST => branch_request(req, accept, &q, cid, SERVICE_HEADERS).await,
     Endpoint::MakeBlocks if method == Method::POST => match body(req, &API).await {
       Err(r) => Err(r),
       Ok(text) => Ok(make_blocks(node, &text)),
@@ -296,7 +284,7 @@ async fn route(node: &Service, req: Request) -> Response {
   answer.unwrap_or_else(Failure::response)
 }
 
-fn json_get(accept: Option<&[u8]>, json: String) -> Response {
+pub(crate) fn json_get(accept: Option<&[u8]>, json: String) -> Response {
   match negotiate(accept, &API) {
     Some(o) => typed(StatusCode::OK, o.header, json),
     None => status(StatusCode::NOT_ACCEPTABLE),
@@ -304,22 +292,32 @@ fn json_get(accept: Option<&[u8]>, json: String) -> Response {
 }
 
 /// A request body servant would read: a readable `Content-Type` and UTF-8.
-async fn body(req: Request, offers: &[Offer]) -> Result<String, Failure> {
+pub(crate) async fn body(req: Request, offers: &[Offer]) -> Result<String, Failure> {
+  body_within(req, offers, usize::MAX).await
+}
+
+/// [`body`], refused with a 413 past `limit` bytes as wai-extra's
+/// `requestSizeLimitMiddleware` refuses it.
+pub(crate) async fn body_within(req: Request, offers: &[Offer], limit: usize) -> Result<String, Failure> {
   if !readable(req.headers().get(CONTENT_TYPE).map(HeaderValue::as_bytes), offers) {
     return Err(Failure::from(status(StatusCode::UNSUPPORTED_MEDIA_TYPE)));
   }
-  let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
-    .await
-    .map_err(|_| Failure::from(status(StatusCode::BAD_REQUEST)))?;
+  let bytes = axum::body::to_bytes(req.into_body(), limit).await.map_err(|_| {
+    Failure::from(typed(
+      StatusCode::PAYLOAD_TOO_LARGE,
+      "text/plain",
+      "Request body too large to be processed.",
+    ))
+  })?;
   String::from_utf8(bytes.to_vec()).map_err(|_| Failure::from(plain(StatusCode::BAD_REQUEST, INVALID_UTF8)))
 }
 
 /// `setErrText`: a 400 with the text as plain UTF-8.
-fn refused(text: impl Into<Body>) -> Response {
+pub(crate) fn refused(text: impl Into<Body>) -> Response {
   typed(StatusCode::BAD_REQUEST, TEXT, text)
 }
 
-fn key_not_found(key: &impl ToString) -> Response {
+pub(crate) fn key_not_found(key: &impl ToString) -> Response {
   let mut out = String::from("{\"key\":");
   string(&mut out, &key.to_string());
   out.push_str(",\"reason\":\"key not found\"}");
@@ -417,13 +415,28 @@ fn page_response(page: Result<Page, PageError>, offer: Offer, version: &str) -> 
   }
 }
 
-fn headers(accept: Option<&[u8]>, q: &[(String, String)], cid: ChainId) -> Result<Response, Failure> {
-  let Some(offer) = negotiate(accept, &[JSON_UTF8, JSON, JSON_HEADER_OBJECT]) else {
+/// The JSON offers of a header endpoint, with the object encoding where
+/// the API has it.
+fn header_offers(limits: HeaderLimits) -> &'static [Offer] {
+  if limits.object_encoding {
+    &[JSON_UTF8, JSON, JSON_HEADER_OBJECT]
+  } else {
+    &API
+  }
+}
+
+pub(crate) fn headers(
+  accept: Option<&[u8]>,
+  q: &[(String, String)],
+  cid: ChainId,
+  limits: HeaderLimits,
+) -> Result<Response, Failure> {
+  let Some(offer) = negotiate(accept, header_offers(limits)) else {
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
-  let (limit, next, heights) = page_params(q)?;
+  let query = page_query(q, limits)?;
   backend(|b| {
-    let page = crate::headers::headers(b, cid, limit, next, heights);
+    let page = crate::headers::headers(b, cid, query);
     Ok(page_response(page, offer, &b.version().name))
   })?
 }
@@ -436,20 +449,30 @@ fn encoding_of(offer: Offer) -> HeaderEncoding {
   }
 }
 
-type PageParams = (Option<usize>, Option<Next>, Heights);
-
-fn page_params(q: &[(String, String)]) -> Result<PageParams, Failure> {
-  let limit = parsed(q, "limit", natural)?.map(|l| usize::try_from(l).unwrap_or(usize::MAX));
-  let next = parsed(q, "next", Next::parse)?;
-  let heights = Heights {
-    min: parsed(q, "minheight", natural)?,
-    max: parsed(q, "maxheight", natural)?,
-  };
-  Ok((limit, next, heights))
+fn page_query(q: &[(String, String)], limits: HeaderLimits) -> Result<PageQuery, Failure> {
+  Ok(PageQuery {
+    max: limits.entries,
+    limit: parsed(q, "limit", natural)?.map(|l| usize::try_from(l).unwrap_or(usize::MAX)),
+    next: parsed(q, "next", Next::parse)?,
+    heights: Heights {
+      min: parsed(q, "minheight", natural)?,
+      max: parsed(q, "maxheight", natural)?,
+    },
+  })
 }
 
-fn header(accept: Option<&[u8]>, cid: ChainId, hash: BlockHash) -> Result<Response, Failure> {
-  let Some(offer) = negotiate(accept, &[JSON_UTF8, JSON, JSON_HEADER_OBJECT, OCTET_STREAM]) else {
+pub(crate) fn header(
+  accept: Option<&[u8]>,
+  cid: ChainId,
+  hash: BlockHash,
+  limits: HeaderLimits,
+) -> Result<Response, Failure> {
+  let offers: &[Offer] = if limits.object_encoding {
+    &[JSON_UTF8, JSON, JSON_HEADER_OBJECT, OCTET_STREAM]
+  } else {
+    &[JSON_UTF8, JSON, OCTET_STREAM]
+  };
+  let Some(offer) = negotiate(accept, offers) else {
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
   backend(|b| {
@@ -467,7 +490,7 @@ fn header(accept: Option<&[u8]>, cid: ChainId, hash: BlockHash) -> Result<Respon
 }
 
 /// aeson's error for a body that is not the expected object.
-fn decode_failure(text: impl Into<Body>) -> Response {
+pub(crate) fn decode_failure(text: impl Into<Body>) -> Response {
   plain(StatusCode::BAD_REQUEST, text)
 }
 
@@ -489,8 +512,29 @@ fn hashes(j: Option<&Json>, key: &str) -> Result<Vec<BlockHash>, Failure> {
     .collect()
 }
 
-fn branch(text: &str, q: &[(String, String)], cid: ChainId, offer: Offer) -> Result<Response, Failure> {
-  let (limit, next, heights) = page_params(q)?;
+/// `POST header/branch`, read and answered within the API's limits.
+pub(crate) async fn branch_request(
+  req: Request,
+  accept: Option<&[u8]>,
+  q: &[(String, String)],
+  cid: ChainId,
+  limits: HeaderLimits,
+) -> Result<Response, Failure> {
+  let Some(offer) = negotiate(accept, header_offers(limits)) else {
+    return Ok(status(StatusCode::NOT_ACCEPTABLE));
+  };
+  let text = body(req, &API).await?;
+  branch(&text, q, cid, offer, limits)
+}
+
+fn branch(
+  text: &str,
+  q: &[(String, String)],
+  cid: ChainId,
+  offer: Offer,
+  limits: HeaderLimits,
+) -> Result<Response, Failure> {
+  let query = page_query(q, limits)?;
   let Some(j @ Json::Object(_)) = Json::parse(text) else {
     return Ok(decode_failure(
       "Error in $: parsing BranchBounds failed, expected Object",
@@ -501,17 +545,20 @@ fn branch(text: &str, q: &[(String, String)], cid: ChainId, offer: Offer) -> Res
     (Err(r), _) | (_, Err(r)) => return Err(r),
   };
   for (bound, side) in [(&upper, "upper"), (&lower, "lower")] {
-    if bound.len() > BRANCH_BOUNDS_LIMIT {
+    if bound.len() > limits.bounds {
       let mut out = String::new();
       string(
         &mut out,
-        &format!("{side} branch bound limit exceeded. Only {BRANCH_BOUNDS_LIMIT} values are supported."),
+        &format!(
+          "{side} branch bound limit exceeded. Only {} values are supported.",
+          limits.bounds
+        ),
       );
       return Ok(plain(StatusCode::BAD_REQUEST, out));
     }
   }
   backend(|b| {
-    let page = crate::headers::branch(b, cid, limit, next, heights, &lower, &upper);
+    let page = crate::headers::branch(b, cid, query, &lower, &upper);
     Ok(page_response(page, offer, &b.version().name))
   })?
 }
@@ -520,10 +567,49 @@ fn branch(text: &str, q: &[(String, String)], cid: ChainId, offer: Offer) -> Res
 /// `payloadBatchLimit`.
 const PAYLOAD_BATCH_LIMIT: usize = 1000;
 
-/// `POST payload/outputs/batch`: `[<hash>, ...]` or `{"heights": [...],
-/// "hashes": [...]}`, answered with the payloads the backend has, in the
-/// order asked, up to the batch limit.
-fn outputs_batch(text: &str, cid: ChainId) -> Answer {
+/// `GET payload/<hash>` (Chainweb's `PayloadData`) or, with `outputs`,
+/// `GET payload/<hash>/outputs`.
+pub(crate) fn payload(
+  accept: Option<&[u8]>,
+  cid: ChainId,
+  hash: PayloadHash,
+  outputs: bool,
+) -> Result<Response, Failure> {
+  backend(|b| b.payload(cid, &hash)).map(|p| match p {
+    Some(p) if outputs => json_get(accept, p.to_json()),
+    Some(p) => json_get(accept, p.data_json()),
+    None => key_not_found(&hash),
+  })
+}
+
+/// `POST payload/batch` or `POST payload/outputs/batch`, answering with
+/// at most `limit` payloads; an API whose limit is 0 serves no batches
+/// (`p2pPayloadBatchLimit`).
+pub(crate) async fn payload_batch(
+  req: Request,
+  accept: Option<&[u8]>,
+  cid: ChainId,
+  outputs: bool,
+  limit: usize,
+) -> Result<Response, Failure> {
+  if limit == 0 {
+    return Ok(typed(
+      StatusCode::NOT_FOUND,
+      "application/json;charset=utf-8",
+      "\"payload batch limit is 0\"",
+    ));
+  }
+  let Some(offer) = negotiate(accept, &API) else {
+    return Ok(status(StatusCode::NOT_ACCEPTABLE));
+  };
+  let text = body(req, &API).await?;
+  payloads_batch(&text, cid, outputs, limit).map(|json| typed(StatusCode::OK, offer.header, json))
+}
+
+/// A batch body, `[<hash>, ...]` or `{"heights": [...], "hashes": [...]}`,
+/// answered with the payloads the backend has, in the order asked, up to
+/// `limit`.
+fn payloads_batch(text: &str, cid: ChainId, outputs: bool, limit: usize) -> Answer {
   let invalid = || Failure::from(decode_failure("Error in $: Invalid payload batch body"));
   let json = Json::parse(text).ok_or_else(invalid)?;
   let items = match &json {
@@ -537,9 +623,9 @@ fn outputs_batch(text: &str, cid: ChainId) -> Answer {
     .collect::<Result<Vec<_>, _>>()?;
   let found = backend(|b| {
     let mut found = Vec::new();
-    for hash in wanted.iter().take(PAYLOAD_BATCH_LIMIT) {
+    for hash in wanted.iter().take(limit) {
       if let Some(p) = b.payload(cid, hash)? {
-        found.push(p.to_json());
+        found.push(if outputs { p.to_json() } else { p.data_json() });
       }
     }
     Ok(found)
@@ -565,13 +651,16 @@ fn make_blocks(node: &Service, text: &str) -> Response {
       _ => return decode_failure("Error in $: expected Number"),
     }
   }
-  with_backend(|b| b.make_blocks(rounds));
+  let mined = with_backend(|b| b.make_blocks(rounds)).flatten();
   node.blocks.notify_waiters();
-  status(StatusCode::OK)
+  match mined {
+    Some(Ok(())) => status(StatusCode::OK),
+    Some(Err(_)) | None => status(StatusCode::INTERNAL_SERVER_ERROR),
+  }
 }
 
 /// An error response, boxed: a `Response` is large to return by value.
-struct Failure(Box<Response>);
+pub(crate) struct Failure(Box<Response>);
 
 impl From<Response> for Failure {
   fn from(r: Response) -> Self {
@@ -580,7 +669,7 @@ impl From<Response> for Failure {
 }
 
 impl Failure {
-  fn response(self) -> Response {
+  pub(crate) fn response(self) -> Response {
     *self.0
   }
 }

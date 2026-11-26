@@ -1,31 +1,61 @@
-//! A cut as nodes tell each other about it (`GET /cut`): each chain's
-//! head height and hash, with the cut's weight and height as the node
-//! claims them. The claims only order the cuts a node is offered; what it
-//! adopts is computed from the headers themselves.
+//! A cut as nodes tell each other about it (`GET /cut`, `PUT /cut`): each
+//! chain's head height and hash, with the cut's weight, height and id as
+//! the node claims them, and for a cut a peer pushes, the peer it came
+//! from. The claims only order the cuts a node is offered; what it adopts
+//! is computed from the headers themselves.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use kda_chainweb_header::BlockHash;
-use kda_chainweb_header::difficulty::cmp_weight;
+use kda_chainweb_header::difficulty::{add_weight, cmp_weight};
+use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_version::ChainId;
-use kda_pact_crypto::decode_base64url;
-use kda_pact_value::json::Json;
+use kda_chainweb_version::hash_map::chain_order;
+use kda_pact_crypto::{decode_base64url, encode_base64url, sha512_256};
+use kda_pact_value::json::{Json, string};
+
+use crate::peer::PeerInfo;
 
 /// Chainweb's `CutHashes`, without the headers and payloads a node may
-/// attach to one it pushes.
+/// attach to one it pushes. Chainweb keeps the chains in a `HashMap`, whose
+/// order its JSON and the cut's id follow ([`chain_order`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CutHashes {
   pub hashes: BTreeMap<ChainId, (u64, BlockHash)>,
+  /// The peer that pushed the cut.
+  pub origin: Option<PeerInfo>,
   /// The claimed cut weight, a 256-bit little-endian number.
   pub weight: [u8; 32],
   /// The claimed cut height, the sum of the heads' heights.
   pub height: u64,
   /// The version's name.
   pub instance: String,
+  /// The SHA-512/256 of the heads' hashes in the chains' `HashMap` order.
+  pub id: [u8; 32],
 }
 
 impl CutHashes {
+  /// The cut of these heads, one per chain: its height and weight summed
+  /// over them, its id from their hashes in the chains' `HashMap` order.
+  #[must_use]
+  pub fn of<'h>(heads: impl IntoIterator<Item = &'h BlockHeader>, instance: &str, origin: Option<PeerInfo>) -> Self {
+    let mut hashes = BTreeMap::new();
+    let mut weight = [0u8; 32];
+    for h in heads {
+      hashes.insert(h.chain(), (h.height(), h.hash()));
+      weight = add_weight(&weight, h.weight());
+    }
+    let ids: Vec<u8> = in_map_order(&hashes).flat_map(|(_, (_, hash))| hash.0).collect();
+    Self {
+      height: hashes.values().map(|(h, _)| *h).sum(),
+      hashes,
+      origin,
+      weight,
+      instance: instance.to_owned(),
+      id: sha512_256(&[&ids]),
+    }
+  }
+
   #[must_use]
   pub fn parse(text: &str) -> Option<Self> {
     let json = Json::parse(text)?;
@@ -42,18 +72,59 @@ impl CutHashes {
         Some((chain.parse().ok()?, (height.parse().ok()?, hash)))
       })
       .collect::<Option<_>>()?;
+    let origin = match json.get("origin")? {
+      Json::Null => None,
+      origin => Some(PeerInfo::from_json(origin)?),
+    };
     let Json::Number(height) = json.get("height")? else {
       return None;
     };
-    Some(Self {
-      hashes,
-      weight: decode_base64url(json.get("weight")?.as_str()?.as_bytes())
+    let bytes32 = |key: &str| -> Option<[u8; 32]> {
+      decode_base64url(json.get(key)?.as_str()?.as_bytes())
         .ok()?
         .try_into()
-        .ok()?,
+        .ok()
+    };
+    Some(Self {
+      hashes,
+      origin,
+      weight: bytes32("weight")?,
       height: height.parse().ok()?,
       instance: json.get("instance")?.as_str()?.to_owned(),
+      id: bytes32("id")?,
     })
+  }
+
+  /// Chainweb's JSON, in its key order.
+  #[must_use]
+  pub fn to_json(&self) -> String {
+    let mut out = String::from("{\"hashes\":{");
+    for (i, (chain, (height, hash))) in in_map_order(&self.hashes).enumerate() {
+      if i > 0 {
+        out.push(',');
+      }
+      string(&mut out, &chain.to_string());
+      out.push_str(":{\"height\":");
+      out.push_str(&height.to_string());
+      out.push_str(",\"hash\":");
+      string(&mut out, &hash.to_string());
+      out.push('}');
+    }
+    out.push_str("},\"origin\":");
+    match &self.origin {
+      Some(o) => o.write_json(&mut out),
+      None => out.push_str("null"),
+    }
+    out.push_str(",\"weight\":");
+    string(&mut out, &encode_base64url(&self.weight));
+    out.push_str(",\"height\":");
+    out.push_str(&self.height.to_string());
+    out.push_str(",\"instance\":");
+    string(&mut out, &self.instance);
+    out.push_str(",\"id\":");
+    string(&mut out, &encode_base64url(&self.id));
+    out.push('}');
+    out
   }
 
   #[must_use]
@@ -71,6 +142,12 @@ impl CutHashes {
   pub fn cmp_weight(&self, other: &Self) -> Ordering {
     cmp_weight(&self.weight, &other.weight)
   }
+}
+
+fn in_map_order(hashes: &BTreeMap<ChainId, (u64, BlockHash)>) -> impl Iterator<Item = (&ChainId, &(u64, BlockHash))> {
+  let mut entries: Vec<_> = hashes.iter().collect();
+  entries.sort_by_cached_key(|(c, _)| chain_order(**c));
+  entries.into_iter()
 }
 
 #[cfg(test)]
@@ -95,5 +172,19 @@ mod tests {
     lighter.weight[0] = lighter.weight[0].wrapping_sub(1);
     assert_eq!(cut.cmp_weight(&lighter), Ordering::Greater);
     assert_eq!(CutHashes::parse(&CUT.replace("PnRd", "PnR")), None);
+  }
+
+  #[test]
+  fn a_pushed_cut_names_its_origin() {
+    let mut cut = CutHashes::parse(CUT).expect("a cut");
+    cut.origin = PeerInfo::parse("SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0@45.84.138.87:1789");
+    let text = cut.to_json();
+    assert!(text.contains(
+      r#""origin":{"id":"SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0","address":{"hostname":"45.84.138.87","port":1789}}"#
+    ));
+    assert_eq!(CutHashes::parse(&text), Some(cut.clone()));
+    cut.origin = None;
+    // In the order a `HashMap ChainId` lists the two chains.
+    assert_eq!(cut.to_json(), CUT);
   }
 }

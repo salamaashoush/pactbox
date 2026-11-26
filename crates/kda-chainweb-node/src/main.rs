@@ -13,15 +13,16 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
 use kda_chainweb_header::{BlockHeader, Cut};
-use kda_chainweb_node::{FollowError, Follower, Node, Progress, Running, Start};
-use kda_chainweb_pact::executes;
+use kda_chainweb_node::{FollowError, Follower, MiningConfig, Node, P2p, P2pConfig, Progress, Running, Start};
+use kda_chainweb_pact::{Miner, executes};
 use kda_chainweb_rest::AccessLog;
 use kda_chainweb_store::Store;
-use kda_chainweb_sync::{Dial, HostAddress, Http, Https, NodeApi, PeerDb, PeerInfo, RestSource};
+use kda_chainweb_sync::{CutHashes, Dial, Http, Https, MAX_PEERS, NetworkId, NodeApi, PeerDb, PeerInfo, RestSource};
 use kda_chainweb_version::ChainwebVersion;
 
 /// How long to wait before asking again once no peer is ahead, as
@@ -78,7 +79,68 @@ enum Command {
     /// serving.
     #[arg(long)]
     max_height: Option<u64>,
+    #[command(flatten)]
+    mining: Coordination,
+    #[command(flatten)]
+    p2p: P2pArgs,
   },
+}
+
+/// The node on the P2P network.
+#[derive(Args)]
+struct P2pArgs {
+  /// The P2P API's port.
+  #[arg(long, default_value_t = 1789)]
+  p2p_port: u16,
+  /// The interface the P2P API listens on.
+  #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::UNSPECIFIED))]
+  p2p_interface: IpAddr,
+  /// The host name or address peers reach the node at, which it announces
+  /// to them; without one it announces nothing.
+  #[arg(long)]
+  hostname: Option<String>,
+}
+
+impl P2pArgs {
+  fn config(&self, data: &Path) -> P2pConfig {
+    P2pConfig::new(
+      SocketAddr::new(self.p2p_interface, self.p2p_port),
+      self.hostname.clone(),
+      data.join("p2p"),
+    )
+  }
+}
+
+/// Mining coordination: the mining API for a miner's work.
+#[derive(Args)]
+struct Coordination {
+  /// Serve the mining API, priming blocks for the miner. Without peers
+  /// the node mines alone, its cut moved only by the blocks it mines.
+  #[arg(long)]
+  mining: bool,
+  /// The account mining rewards go to; by default `k:` and the miner's
+  /// one key.
+  #[arg(long, requires = "mining")]
+  miner_account: Option<String>,
+  /// A public key of the miner's keyset, hex; may be repeated, all of
+  /// them signing.
+  #[arg(long = "miner-key", requires = "mining")]
+  miner_keys: Vec<String>,
+}
+
+impl Coordination {
+  fn config(&self) -> Result<Option<MiningConfig>, String> {
+    if !self.mining {
+      return Ok(None);
+    }
+    let account = match (&self.miner_account, self.miner_keys.as_slice()) {
+      (_, []) => return Err("--mining needs a --miner-key".to_owned()),
+      (Some(a), _) => a.clone(),
+      (None, [key]) => format!("k:{key}"),
+      (None, _) => return Err("--miner-account is needed with more than one --miner-key".to_owned()),
+    };
+    Ok(Some(MiningConfig::new(Miner::new(account, self.miner_keys.clone()))))
+  }
 }
 
 #[derive(Args)]
@@ -88,10 +150,14 @@ struct Connect {
   /// The store's directory.
   #[arg(long)]
   data: PathBuf,
-  /// A peer, `host:port`, instead of the network's bootstrap peers; may
-  /// be repeated.
-  #[arg(long = "peer")]
+  /// A peer, `[<peer id>@]<host>:<port>`, instead of the network's
+  /// bootstrap peers; may be repeated. A peer with an id must present the
+  /// certificate whose fingerprint it is.
+  #[arg(long = "known-peer", alias = "peer")]
   peers: Vec<String>,
+  /// The most peers the peer database grows to.
+  #[arg(long, default_value_t = MAX_PEERS)]
+  max_peers: usize,
   /// Reach peers' service APIs over plain HTTP rather than their P2P APIs
   /// over TLS, as for a node one runs oneself.
   #[arg(long)]
@@ -115,6 +181,8 @@ fn main() -> ExitCode {
       port,
       interface,
       max_height,
+      mining,
+      p2p,
     } => with_dial(&connect, |dial, version, peers| {
       let config = RunConfig {
         data: &connect.data,
@@ -123,8 +191,10 @@ fn main() -> ExitCode {
         history,
         address: SocketAddr::new(interface, port),
         max_height,
+        mining: mining.config()?,
+        p2p: p2p.config(&connect.data),
       };
-      run(dial, version, peers, &config)
+      run(dial, version, peers, config)
     }),
   };
   match result {
@@ -148,14 +218,11 @@ fn with_dial(connect: &Connect, f: impl FnOnce(Dialler, ChainwebVersion, PeerDb)
     let infos = connect
       .peers
       .iter()
-      .map(|p| {
-        HostAddress::parse(p)
-          .map(|address| PeerInfo { id: None, address })
-          .ok_or_else(|| format!("not host:port: {p}"))
-      })
+      .map(|p| PeerInfo::parse(p).ok_or_else(|| format!("not [<peer id>@]<host>:<port>: {p}")))
       .collect::<Result<Vec<_>, _>>()?;
-    PeerDb::of(infos)
-  };
+    PeerDb::of(&version, infos)
+  }
+  .with_max(connect.max_peers);
   let dial = if connect.http_peers {
     Dialler::Http(Http::new(&version.name))
   } else {
@@ -177,6 +244,13 @@ impl Dial for Dialler {
     match self {
       Self::Https(d) => d.dial(peer),
       Self::Http(d) => d.dial(peer),
+    }
+  }
+
+  fn probe(&self, peer: &PeerInfo, network: NetworkId) -> Result<(), String> {
+    match self {
+      Self::Https(d) => d.probe(peer, network),
+      Self::Http(d) => d.probe(peer, network),
     }
   }
 }
@@ -202,7 +276,7 @@ fn follow(
     "starting at {} ({start:?})",
     describe(follower.cut().headers().values())
   );
-  follow_cuts(&mut follower, max_height, |_| Ok(()))
+  follow_cuts(&mut follower, max_height, None, |_| Ok(()))
 }
 
 struct RunConfig<'a> {
@@ -212,9 +286,32 @@ struct RunConfig<'a> {
   history: u64,
   address: SocketAddr,
   max_height: Option<u64>,
+  mining: Option<MiningConfig>,
+  p2p: P2pConfig,
 }
 
-fn run(dial: Dialler, version: ChainwebVersion, peers: PeerDb, config: &RunConfig<'_>) -> Outcome {
+/// The node's P2P side: its identity, peer database and listener.
+fn open_p2p(
+  config: &RunConfig<'_>,
+  version: &ChainwebVersion,
+  peers: PeerDb,
+) -> Result<P2p, Box<dyn std::error::Error>> {
+  let p2p = P2p::open(config.p2p.clone(), version, peers, now())?;
+  println!("P2P API at https://{}, peer id {}", p2p.address()?, p2p.peer_id());
+  match p2p.me() {
+    Some(me) => println!("announcing {me}"),
+    None => println!("no --hostname: announcing nothing to peers"),
+  }
+  Ok(p2p)
+}
+
+fn run(dial: Dialler, version: ChainwebVersion, peers: PeerDb, config: RunConfig<'_>) -> Outcome {
+  if config.mining.is_some() && peers.entries().is_empty() {
+    return mine_alone(version, peers, config);
+  }
+  let mut p2p = open_p2p(&config, &version, peers)?;
+  let offered = p2p.offered();
+  let version_name = version.name.clone();
   let store = Store::open(config.data, version.clone())?;
   let resumed = store.stored_cut()?.is_some() || !store.cut()?.is_empty();
   let start = match config.at {
@@ -223,7 +320,7 @@ fn run(dial: Dialler, version: ChainwebVersion, peers: PeerDb, config: &RunConfi
     None if version.graph.chains().all(|c| executes(&version, c, 0)) => Start::At(0),
     None => return Err("no Pact state to start from: give --snapshot and --at".into()),
   };
-  let mut follower = Follower::start(&store, dial, peers, start)?;
+  let mut follower = Follower::start(&store, dial, p2p.peers(), start)?;
   println!(
     "following from {} ({start:?})",
     describe(follower.cut().headers().values())
@@ -270,10 +367,18 @@ fn run(dial: Dialler, version: ChainwebVersion, peers: PeerDb, config: &RunConfi
     }
   };
   let listener = std::net::TcpListener::bind(config.address)?;
-  let running = Running::start(init, listener, AccessLog::Stdout)?;
+  let mut mining = config.mining;
+  if let Some(m) = &mut mining {
+    let (mined, joined) = mpsc::channel();
+    m.mined = Some(mined);
+    follower.join_mined(joined);
+  }
+  let (server, network) = p2p.split()?;
+  let running = Running::start_with(init, listener, AccessLog::Stdout, mining, Some(server))?;
+  network.start(Https::new(&version_name))?;
   println!("serving the service API at http://{}", running.address());
   running.advance(follower.cut().clone())?;
-  follow_cuts(&mut follower, config.max_height, |joined| {
+  follow_cuts(&mut follower, config.max_height, offered.as_ref(), |joined| {
     if let Some(cut) = joined {
       running.advance(cut.clone())?;
     }
@@ -283,6 +388,30 @@ fn run(dial: Dialler, version: ChainwebVersion, peers: PeerDb, config: &RunConfi
     Ok(())
   })?;
   println!("following stopped; serving until stopped");
+  loop {
+    report(&running.progress()?);
+  }
+}
+
+/// A node with no peers that mines: every chain from its genesis block
+/// or the store, the cut moved only by the blocks it mines.
+fn mine_alone(version: ChainwebVersion, peers: PeerDb, config: RunConfig<'_>) -> Outcome {
+  let p2p = open_p2p(&config, &version, peers)?;
+  let https = Https::new(&version.name);
+  let data = config.data.to_owned();
+  let init = move || -> Result<Node, String> {
+    let store = Store::open(&data, version).map_err(|e| e.to_string())?;
+    let mut node = Node::open(store, Box::new(now)).map_err(|e| e.to_string())?;
+    for chain in node.start_from_genesis().map_err(|e| e.to_string())? {
+      println!("chain {chain} started from its genesis block");
+    }
+    Ok(node)
+  };
+  let listener = std::net::TcpListener::bind(config.address)?;
+  let (server, network) = p2p.split()?;
+  let running = Running::start_with(init, listener, AccessLog::Stdout, config.mining, Some(server))?;
+  network.start(https)?;
+  println!("mining alone; serving the service API at http://{}", running.address());
   loop {
     report(&running.progress()?);
   }
@@ -311,16 +440,31 @@ fn report(progress: &Progress) {
 
 /// Follows peers' cuts until every chain reaches `max_height`, handing
 /// `round` each cut joined, and `None` after a round that joined none.
-fn follow_cuts<D: Dial>(
+/// Cuts peers put (`offered`) are taken between rounds, and wake the
+/// follower while it waits for peers to move.
+fn follow_cuts<D: Dial + Sync>(
   follower: &mut Follower<'_, D>,
   max_height: Option<u64>,
+  offered: Option<&Receiver<CutHashes>>,
   mut round: impl FnMut(Option<&Cut>) -> Outcome,
 ) -> Outcome {
   let began = Instant::now();
   match follower.discover() {
-    Ok(n) => println!("{n} peers discovered, {} known", follower.peers().entries().len()),
+    Ok(n) => println!(
+      "{n} peers discovered, {} known",
+      follower.peers().lock().entries().len()
+    ),
     Err(e) => println!("no peers discovered: {e}"),
   }
+  let wait = |offered: Option<&Receiver<CutHashes>>| {
+    if let Some(o) = offered {
+      o.recv_timeout(POLL).ok()
+    } else {
+      std::thread::sleep(POLL);
+      None
+    }
+  };
+  let mut pushed: Vec<CutHashes> = Vec::new();
   let (mut headers, mut payloads) = (0, 0);
   let mut silent = 0;
   loop {
@@ -334,7 +478,12 @@ fn follow_cuts<D: Dial>(
     if max_height.is_some_and(|h| lowest >= h) {
       break;
     }
-    match follower.round(max_height) {
+    pushed.extend(offered.into_iter().flat_map(Receiver::try_iter));
+    let next = match pushed.pop() {
+      Some(cut) => follower.offered(&cut),
+      None => follower.round(max_height),
+    };
+    match next {
       Ok(joined) => {
         silent = 0;
         for refused in &joined.refused {
@@ -342,7 +491,9 @@ fn follow_cuts<D: Dial>(
         }
         let Some(peer) = joined.from else {
           round(None)?;
-          std::thread::sleep(POLL);
+          if pushed.is_empty() {
+            pushed.extend(wait(offered));
+          }
           continue;
         };
         headers += joined.headers;
@@ -363,7 +514,7 @@ fn follow_cuts<D: Dial>(
       },
       Err(FollowError::NoPeer) if silent < NO_PEER_ROUNDS => {
         silent += 1;
-        std::thread::sleep(POLL);
+        pushed.extend(wait(offered));
       },
       Err(e) => return Err(e.into()),
     }

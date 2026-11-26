@@ -102,7 +102,8 @@ mod tests {
     let (peer, _, counts) = net.add("fr-1.example.com", web);
 
     let store = Store::in_memory(v.clone()).expect("a store");
-    let mut f = Follower::start(&store, net.clone(), PeerDb::of([peer.clone()]), Start::At(ROOT)).expect("a root cut");
+    let mut f =
+      Follower::start(&store, net.clone(), PeerDb::of(&v, [peer.clone()]), Start::At(ROOT)).expect("a root cut");
     assert!(f.cut().headers().values().all(|h| h.height() == ROOT));
     assert!(follow_to_the_end(&mut f) >= 1);
     assert_eq!(f.cut(), &top);
@@ -116,13 +117,13 @@ mod tests {
 
     // A restart with no root resumes from the cut the store followed.
     let mut resumed =
-      Follower::start(&store, net.clone(), PeerDb::of([peer.clone()]), Start::Stored).expect("the stored cut");
+      Follower::start(&store, net.clone(), PeerDb::of(&v, [peer.clone()]), Start::Stored).expect("the stored cut");
     assert_eq!(resumed.cut(), &top);
     assert_eq!(follow_to_the_end(&mut resumed), 0);
     assert_eq!(counts.lock().expect("a lock").payloads, first_payloads);
 
     // A restart from the same root takes what the store has.
-    let mut again = Follower::start(&store, net, PeerDb::of([peer]), Start::At(ROOT)).expect("a root cut");
+    let mut again = Follower::start(&store, net, PeerDb::of(&v, [peer]), Start::At(ROOT)).expect("a root cut");
     follow_to_the_end(&mut again);
     assert_eq!(again.cut(), &top);
     assert_eq!(counts.lock().expect("a lock").payloads, first_payloads);
@@ -214,7 +215,7 @@ mod tests {
     let (pa, _, _) = net.add("a.example.com", dev.web(&a_headers, &a));
     let (pb, web_b, _) = net.add("b.example.com", dev.web(&b_headers, &trunk));
     let store = Store::in_memory(dev.v.clone()).expect("a store");
-    let mut f = Follower::start(&store, net, PeerDb::of([pa, pb]), Start::At(3)).expect("a root cut");
+    let mut f = Follower::start(&store, net, PeerDb::of(&dev.v, [pa, pb]), Start::At(3)).expect("a root cut");
 
     follow_to_the_end(&mut f);
     assert_eq!(f.cut().headers(), &a);
@@ -251,7 +252,7 @@ mod tests {
     let mut net = FakeNet::default();
     let (peer, _, _) = net.add("forger.example.com", dev.web(&headers, &forged));
     let store = Store::in_memory(dev.v.clone()).expect("a store");
-    let mut f = Follower::start(&store, net, PeerDb::of([peer]), Start::At(2)).expect("a root cut");
+    let mut f = Follower::start(&store, net, PeerDb::of(&dev.v, [peer]), Start::At(2)).expect("a root cut");
     let round = f.round(None).expect("the peer answers");
     assert_eq!(round.from, None);
     assert!(

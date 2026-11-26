@@ -161,7 +161,8 @@ mod tests {
     let running = Running::start(init, listener, AccessLog::Stdout).expect("the node starts");
 
     let store = Store::open(&dir, version.clone()).expect("the store");
-    let mut follower = Follower::start(&store, net, PeerDb::of([peer]), Start::At(0)).expect("the genesis cut");
+    let mut follower =
+      Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0)).expect("the genesis cut");
     let executed = follow_to_the_end(&mut follower, &running);
     assert_eq!(follower.cut().headers(), &tips);
     for (chain, tip) in &tips {
@@ -284,11 +285,11 @@ mod tests {
     // Both networks start from the same genesis and part at height 1.
     let mut a = Network::new(config()).expect("genesis runs");
     let orphan = transfer(&mut a, "1.0");
-    a.mine();
+    a.mine().expect("mined");
     let mut b = Network::new(config()).expect("genesis runs");
     let mined = transfer(&mut b, "2.0");
-    b.mine();
-    b.mine();
+    b.mine().expect("mined");
+    b.mine().expect("mined");
 
     let dir = temp_dir("reorg");
     let store = Store::open(&dir, version.clone()).expect("a store");
@@ -355,8 +356,8 @@ mod tests {
     assert_eq!(ours, theirs);
 
     // Back to the first branch, now heavier once it grows.
-    a.mine();
-    a.mine();
+    a.mine().expect("mined");
+    a.mine().expect("mined");
     store_blocks(node.store(), &a);
     let cut_a = Cut::new(&versions, heads(&a)).expect("a cut");
     let advanced = node.advance(&cut_a);

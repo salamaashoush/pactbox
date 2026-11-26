@@ -1,6 +1,6 @@
 [package]
 name = "kda-chainweb-rest"
-description = "Chainweb's service API over a backend: a node or the in-process network of chains"
+description = "Chainweb's service and P2P APIs over a backend: a node or the in-process network of chains"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,11 +15,15 @@ workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 jiff = "0.2"
 kda-chainweb-header.workspace = true
+kda-chainweb-mempool.workspace = true
 kda-chainweb-pact.workspace = true
 kda-chainweb-payload.workspace = true
 kda-chainweb-spv.workspace = true
+kda-chainweb-sync.workspace = true
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-value.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

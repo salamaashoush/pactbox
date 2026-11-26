@@ -114,6 +114,19 @@ pub fn poll_response<J: AsRef<str>>(found: BTreeMap<PactHash, J>) -> String {
   out
 }
 
+/// The headers Chainweb's middlewares put on every answer of its APIs: the
+/// server's clock in seconds and the node's version.
+pub fn stamp(response: &mut Response, node_version: &'static str) {
+  let seconds = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map_or(0, |d| d.as_secs());
+  let headers = response.headers_mut();
+  if let Ok(v) = HeaderValue::from_str(&seconds.to_string()) {
+    headers.insert("x-server-timestamp", v);
+  }
+  headers.insert("x-chainweb-node-version", HeaderValue::from_static(node_version));
+}
+
 #[must_use]
 pub fn status(s: StatusCode) -> Response {
   plain(s, Body::empty())

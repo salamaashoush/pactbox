@@ -10,6 +10,7 @@
 mod chain;
 mod fork;
 mod graph;
+pub mod hash_map;
 mod version;
 mod versions;
 

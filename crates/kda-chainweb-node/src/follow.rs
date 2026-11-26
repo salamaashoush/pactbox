@@ -26,6 +26,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kda_chainweb_data::genesis_payload;
@@ -35,7 +36,9 @@ use kda_chainweb_header::{
 };
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_store::{Store, StoreError};
-use kda_chainweb_sync::{CutHashes, Dial, HostAddress, Peer, PeerDb, PeerInfo, Requests, RestError};
+use kda_chainweb_sync::{
+  CutHashes, Dial, HostAddress, NetworkId, Peer, PeerInfo, Peers, Requests, RestError, sync_peers,
+};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 
 /// Chainweb's `farAheadThreshold`: a cut whose highest block is this far
@@ -178,7 +181,7 @@ struct Net<'s, D: Dial> {
   version: ChainwebVersion,
   versions: Versions,
   index: Index,
-  peers: PeerDb,
+  peers: Peers,
   dial: D,
   open: BTreeMap<HostAddress, D::Peer>,
 }
@@ -186,6 +189,8 @@ struct Net<'s, D: Dial> {
 pub struct Follower<'s, D: Dial> {
   net: Net<'s, D>,
   cut: Cut,
+  /// Cuts the node extended with blocks it mined.
+  mined: Option<Receiver<Cut>>,
 }
 
 impl<'s, D: Dial> Follower<'s, D> {
@@ -195,7 +200,7 @@ impl<'s, D: Dial> Follower<'s, D> {
   ///
   /// No stored cut to resume, no peer answering, a starting cut that is
   /// not one, or storage failing.
-  pub fn start(store: &'s Store, dial: D, peers: PeerDb, start: Start) -> Result<Self, FollowError> {
+  pub fn start(store: &'s Store, dial: D, peers: impl Into<Peers>, start: Start) -> Result<Self, FollowError> {
     let version = store.version().clone();
     let genesis = version
       .graph
@@ -214,7 +219,7 @@ impl<'s, D: Dial> Follower<'s, D> {
         code: version.code,
       },
       version,
-      peers,
+      peers: peers.into(),
       dial,
       open: BTreeMap::new(),
     };
@@ -224,7 +229,33 @@ impl<'s, D: Dial> Follower<'s, D> {
       Start::Tip => net.root(None)?,
     };
     net.store.set_cut(&cut)?;
-    Ok(Self { net, cut })
+    Ok(Self { net, cut, mined: None })
+  }
+
+  /// Takes in, before every round, the cuts the node extends with blocks
+  /// it mines; their headers and payloads are in the store.
+  pub fn join_mined(&mut self, mined: Receiver<Cut>) {
+    self.mined = Some(mined);
+  }
+
+  fn take_mined(&mut self) -> Result<(), FollowError> {
+    let Some(mined) = &self.mined else {
+      return Ok(());
+    };
+    let mut joined = false;
+    for cut in mined.try_iter() {
+      for h in cut.headers().values() {
+        self.net.index.headers.entry(h.hash()).or_insert_with(|| h.clone());
+      }
+      self.cut = self
+        .cut
+        .join_into_heavier(&self.net.versions, cut.headers(), &self.net.index)?;
+      joined = true;
+    }
+    if joined {
+      self.net.store.set_cut(&self.cut)?;
+    }
+    Ok(())
   }
 
   #[must_use]
@@ -232,20 +263,17 @@ impl<'s, D: Dial> Follower<'s, D> {
     &self.cut
   }
 
+  /// The peer database, shared with whatever else talks to peers.
   #[must_use]
-  pub fn peers(&self) -> &PeerDb {
+  pub fn peers(&self) -> &Peers {
     &self.net.peers
   }
 
   /// A connection to one of the peers, for what following does not fetch
   /// (the history below a snapshot's block).
   pub fn dial_peer(&mut self) -> Option<D::Peer> {
-    self
-      .net
-      .peers
-      .pick(POLLED)
-      .into_iter()
-      .find_map(|info| self.net.dial.dial(&info).ok())
+    let picked = self.net.peers.lock().pick(NetworkId::Cut, POLLED);
+    picked.into_iter().find_map(|info| self.net.dial.dial(&info).ok())
   }
 
   /// Every request sent to every peer so far.
@@ -260,16 +288,31 @@ impl<'s, D: Dial> Follower<'s, D> {
     })
   }
 
-  /// Asks a peer for the peers it knows and adds those not known yet; the
-  /// number added.
+  /// Asks a peer for the peers it knows on the cut network and adds those
+  /// not known yet that answer as nodes ([`sync_peers`]); the number
+  /// added.
   ///
   /// # Errors
   ///
   /// No peer answering.
-  pub fn discover(&mut self) -> Result<usize, FollowError> {
-    for info in self.net.peers.pick(POLLED) {
-      if let Ok(found) = self.net.with_peer(&info, Peer::peers) {
-        return Ok(self.net.peers.discovered(found));
+  pub fn discover(&mut self) -> Result<usize, FollowError>
+  where
+    D: Sync,
+  {
+    let picked = self.net.peers.lock().pick(NetworkId::Cut, POLLED);
+    for info in picked {
+      let mut peer = match self.net.open.remove(&info.address) {
+        Some(p) => p,
+        None => match self.net.dial.dial(&info) {
+          Ok(p) => p,
+          Err(_) => continue,
+        },
+      };
+      let found = sync_peers(&self.net.dial, &self.net.peers, &mut peer, NetworkId::Cut, None, now());
+      self.net.open.insert(info.address.clone(), peer);
+      match found {
+        Ok(n) => return Ok(n),
+        Err(_) => self.net.peers.lock().failed(&info.address),
       }
     }
     Err(FollowError::NoPeer)
@@ -282,6 +325,7 @@ impl<'s, D: Dial> Follower<'s, D> {
   ///
   /// No peer answering, or storage failing.
   pub fn round(&mut self, max_height: Option<u64>) -> Result<Round, FollowError> {
+    self.take_mined()?;
     let chains = self.cut.headers().len() as u64;
     let mut limit = self.cut.height() + STEP * chains;
     if let Some(h) = max_height {
@@ -289,11 +333,12 @@ impl<'s, D: Dial> Follower<'s, D> {
     }
     let mut offered = Vec::new();
     let mut round = Round::default();
-    for info in self.net.peers.pick(POLLED) {
+    let picked = self.net.peers.lock().pick(NetworkId::Cut, POLLED);
+    for info in picked {
       match self.net.with_peer(&info, |p| p.cut(Some(limit))) {
         Ok(c) if c.instance == self.net.version.name => offered.push((info, c)),
         Ok(c) => {
-          self.net.peers.failed(&info.address);
+          self.net.peers.lock().failed(&info.address);
           round.refused.push(format!("{info}: a cut of {}", c.instance));
         },
         Err(e) => round.refused.push(e.to_string()),
@@ -304,26 +349,58 @@ impl<'s, D: Dial> Follower<'s, D> {
     }
     offered.sort_by(|(_, a), (_, b)| b.cmp_weight(a));
     for (info, offer) in offered {
-      if !self.is_ahead(&offer) {
-        continue;
-      }
-      match self.adopt(&info, &offer) {
-        Ok((headers, payloads)) => {
-          self.net.peers.succeeded(&info.address);
-          round.from = Some(info);
-          round.headers = headers;
-          round.payloads = payloads;
-          return Ok(round);
-        },
-        Err(FollowError::Store(e)) => return Err(FollowError::Store(e)),
-        Err(e @ FollowError::Peer { .. }) => round.refused.push(e.to_string()),
-        Err(e) => {
-          self.net.peers.failed(&info.address);
-          round.refused.push(e.to_string());
-        },
+      if self.take(info, &offer, &mut round)? {
+        return Ok(round);
       }
     }
     Ok(round)
+  }
+
+  /// A cut a peer put to the node (`PUT cut`), taken as one a round is
+  /// offered, from the peer it names as its origin: what it has beyond
+  /// the node's cut is fetched from there, validated, stored and joined.
+  ///
+  /// # Errors
+  ///
+  /// Storage failing.
+  pub fn offered(&mut self, offer: &CutHashes) -> Result<Round, FollowError> {
+    self.take_mined()?;
+    let mut round = Round::default();
+    match offer.origin.clone() {
+      Some(info) if offer.instance == self.net.version.name => {
+        self.take(info, offer, &mut round)?;
+      },
+      Some(info) => round.refused.push(format!("{info}: a cut of {}", offer.instance)),
+      None => round.refused.push("a cut with no origin".to_owned()),
+    }
+    Ok(round)
+  }
+
+  /// Joins `offer` from `info` if it is ahead of the node's cut; whether it
+  /// was.
+  fn take(&mut self, info: PeerInfo, offer: &CutHashes, round: &mut Round) -> Result<bool, FollowError> {
+    if !self.is_ahead(offer) {
+      return Ok(false);
+    }
+    match self.adopt(&info, offer) {
+      Ok((headers, payloads)) => {
+        self.net.peers.lock().succeeded(&info.address, now());
+        round.from = Some(info);
+        round.headers = headers;
+        round.payloads = payloads;
+        Ok(true)
+      },
+      Err(FollowError::Store(e)) => Err(FollowError::Store(e)),
+      Err(e @ FollowError::Peer { .. }) => {
+        round.refused.push(e.to_string());
+        Ok(false)
+      },
+      Err(e) => {
+        self.net.peers.lock().failed(&info.address);
+        round.refused.push(e.to_string());
+        Ok(false)
+      },
+    }
   }
 
   /// Chainweb's filters on offered cuts: one with no chain above the
@@ -449,13 +526,8 @@ impl<D: Dial> Net<'_, D> {
     wanted: &[(ChainId, u64, PayloadHash)],
   ) -> BTreeMap<PayloadHash, PayloadWithOutputs> {
     let mut helpers = vec![origin.clone()];
-    helpers.extend(
-      self
-        .peers
-        .pick(FETCHERS)
-        .into_iter()
-        .filter(|p| p.address != origin.address),
-    );
+    let picked = self.peers.lock().pick(NetworkId::Cut, FETCHERS);
+    helpers.extend(picked.into_iter().filter(|p| p.address != origin.address));
     helpers.truncate(FETCHERS);
     let mut taken = Vec::new();
     for info in helpers {
@@ -493,7 +565,7 @@ impl<D: Dial> Net<'_, D> {
       self.open.insert(info.address.clone(), peer);
       match result {
         Ok(found) => payloads.extend(found),
-        Err(_) => self.peers.failed(&info.address),
+        Err(_) => self.peers.lock().failed(&info.address),
       }
     }
     payloads
@@ -520,10 +592,11 @@ impl<D: Dial> Net<'_, D> {
   /// stored with their payloads.
   fn root(&mut self, height: Option<u64>) -> Result<Cut, FollowError> {
     let mut last = FollowError::NoPeer;
-    for info in self.peers.pick(POLLED) {
+    let picked = self.peers.lock().pick(NetworkId::Cut, POLLED);
+    for info in picked {
       match self.root_from(&info, height) {
         Ok(cut) => {
-          self.peers.succeeded(&info.address);
+          self.peers.lock().succeeded(&info.address, now());
           return Ok(cut);
         },
         Err(FollowError::Store(e)) => return Err(FollowError::Store(e)),
@@ -595,7 +668,7 @@ impl<D: Dial> Net<'_, D> {
     let result = f(&mut peer);
     self.open.insert(info.address.clone(), peer);
     result.map_err(|error| {
-      self.peers.failed(&info.address);
+      self.peers.lock().failed(&info.address);
       peer_error(error)
     })
   }

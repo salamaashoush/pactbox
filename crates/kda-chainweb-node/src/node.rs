@@ -15,10 +15,11 @@ use std::rc::Rc;
 
 use kda_chainweb_data::genesis_payload;
 use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
+use kda_chainweb_mempool::sync::{self, Pool};
 use kda_chainweb_mempool::{Config, Limits, Mempool, Rejected, Transaction, Unreadable, badlisted_result};
 use kda_chainweb_pact::{
   BlockEnv, BlockError, ExecSettings, Executor, Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult, Miner,
-  executes, pre_insert_check, set_legacy_natives, with_block_metadata,
+  NewBlock, executes, pre_insert_check, set_legacy_natives, validate_raw, with_block_metadata,
 };
 use kda_chainweb_payload::{BlockOutputs, BlockPayload, PayloadWithOutputs};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
@@ -383,6 +384,46 @@ impl Node {
     )
   }
 
+  /// `chain`'s mempool, for what peers ask of it.
+  ///
+  /// # Errors
+  ///
+  /// A chain the node does not run.
+  pub fn mempool(&self, chain: ChainId) -> Result<&Mempool, NodeError> {
+    Ok(&self.chains.get(&chain).ok_or(NodeError::NotRunning(chain))?.mempool)
+  }
+
+  /// Runs `f` on `chain`'s mempool as peers fill it: what they hand over
+  /// passes the mempool's checks at the node's clock, then the Pact
+  /// service's pre-insert check on the executed head's state.
+  ///
+  /// # Errors
+  ///
+  /// A chain the node does not run, or storage failing.
+  pub fn with_pool<T>(&mut self, chain: ChainId, f: impl FnOnce(&mut dyn Pool) -> T) -> Result<T, NodeError> {
+    let head = self.head(chain)?;
+    let block = BlockEnv {
+      version: &self.version,
+      chain,
+      parent: &head,
+    };
+    let store = &self.store;
+    let running = self.chains.get_mut(&chain).ok_or(NodeError::NotRunning(chain))?;
+    let (state, settings, miner) = (&mut running.state.state, &self.settings, &self.miner);
+    let mut local = sync::Local {
+      pool: &mut running.mempool,
+      now: (self.clock)(),
+      check: |tx: &Transaction| {
+        // A store that cannot say counts the command as run, so it is not
+        // taken twice.
+        pre_insert_check(state, &block, settings, miner, tx.command(), tx.payload(), |k| {
+          store.locate(chain, k).map_or(true, |found| found.is_some())
+        })
+      },
+    };
+    Ok(f(&mut local))
+  }
+
   /// `/send`: the commands, all or none, into `chain`'s mempool after its
   /// own checks and the Pact service's pre-insert check on the executed
   /// head's state.
@@ -500,6 +541,56 @@ impl Node {
     let result = CommandResult::from_json(output)
       .map_err(|e| NodeError::Missing(format!("a readable output {position} of {}: {e}", header.hash())))?;
     Ok(Some(with_block_metadata(result, &header)))
+  }
+}
+
+impl Node {
+  /// A block to mine on `chain`'s executed head paying `miner`: the
+  /// commands of `start` again, then what the mempool offers under the
+  /// node's block gas limit, each checked against the head first. The
+  /// state is left as the head left it; commands that could not pay for
+  /// their gas are badlisted.
+  ///
+  /// # Errors
+  ///
+  /// A chain the node does not run, a block the Pact service cannot
+  /// build, or storage failing.
+  pub(crate) fn new_block(
+    &mut self,
+    chain: ChainId,
+    miner: &Miner,
+    start: &[Command],
+  ) -> Result<(BlockHeader, NewBlock), NodeError> {
+    let parent = self.head(chain)?;
+    let oracle = Rc::new(self.store.oracle(&parent));
+    let now = (self.clock)();
+    let block = BlockEnv {
+      version: &self.version,
+      chain,
+      parent: &parent,
+    };
+    let store = &self.store;
+    let in_blocks = |key: &PactHash| store.locate(chain, key).ok().flatten().is_some();
+    let Running { state, mempool } = self.chains.get_mut(&chain).ok_or(NodeError::NotRunning(chain))?;
+    let state = &mut state.state;
+    state.set_spv(oracle);
+    let storage = |e| NodeError::Store(StoreError::Db(e));
+    state.db().begin_scope().map_err(storage)?;
+    let built = self
+      .executor
+      .new_block(state, &block, miner, self.limits.block_gas_limit, start, |fill| {
+        mempool.get_block(fill, now, |tx| {
+          validate_raw(&block, tx.command(), tx.payload(), in_blocks).map(|()| tx.command().clone())
+        })
+      });
+    state.db().discard_scope().map_err(storage)?;
+    let built = built.map_err(|error| NodeError::Block {
+      chain,
+      height: parent.height() + 1,
+      error,
+    })?;
+    mempool.add_to_badlist(&built.invalid, now);
+    Ok((parent, built))
   }
 }
 

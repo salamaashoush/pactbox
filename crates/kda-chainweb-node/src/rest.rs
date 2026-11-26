@@ -1,12 +1,13 @@
-//! The node as a backend of Chainweb's service API (`kda-chainweb-rest`):
-//! headers and payloads from its store, the cut of what Pact has run,
-//! and each chain's Pact service and mempool.
+//! The node as a backend of Chainweb's service and P2P APIs
+//! (`kda-chainweb-rest`): headers and payloads from its store, the cut of
+//! what Pact has run, and each chain's Pact service and mempool.
 
 use std::cell::RefCell;
 use std::ops::Bound;
 use std::rc::Rc;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
+use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
 use kda_chainweb_pact::{LocalOptions, LocalResult};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_rest::{Backend, Internal, Refused, SpvFailure};
@@ -120,5 +121,33 @@ impl Backend for Served {
       Proof::Proof(e) => SpvFailure::Proof(e),
       Proof::Node(e) => SpvFailure::Internal(internal(e)),
     })
+  }
+
+  fn mempool_pending(&self, chain: ChainId, since: Option<HighwaterMark>) -> Result<PendingTransactions, Internal> {
+    Ok(self.node.borrow().mempool(chain).map_err(internal)?.get_pending(since))
+  }
+
+  fn mempool_member(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<bool>, Internal> {
+    Ok(self.node.borrow().mempool(chain).map_err(internal)?.member(hashes))
+  }
+
+  fn mempool_lookup(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<LookupResult<String>>, Internal> {
+    let node = self.node.borrow();
+    let pool = node.mempool(chain).map_err(internal)?;
+    Ok(
+      pool
+        .lookup(hashes)
+        .into_iter()
+        .map(|r| r.map(Transaction::encode))
+        .collect(),
+    )
+  }
+
+  fn mempool_insert(&mut self, chain: ChainId, txs: Vec<Transaction>) -> Result<(), Internal> {
+    self
+      .node
+      .borrow_mut()
+      .with_pool(chain, |pool| pool.insert(txs))
+      .map_err(internal)
   }
 }

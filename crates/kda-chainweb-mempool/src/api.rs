@@ -1,8 +1,11 @@
 //! What the mempool's P2P API carries, in Chainweb's JSON: `getPending`'s
-//! answer and high-water mark, and `lookup`'s results.
+//! answer and high-water mark, `member`'s and `lookup`'s hashes and
+//! results, and `insert`'s transactions.
 
 use kda_pact_crypto::PactHash;
-use kda_pact_value::json::Json;
+use kda_pact_value::json::{Json, array};
+
+use crate::transaction::Transaction;
 
 /// Where a peer's view of a pool's recent insertions stands: the pool's
 /// nonce, which changes when the pool is recreated, and the id of the
@@ -97,13 +100,94 @@ impl LookupResult<String> {
   /// Reads the JSON [`LookupResult::to_json`] writes.
   #[must_use]
   pub fn from_json(text: &str) -> Option<Self> {
-    let json = Json::parse(text)?;
+    Self::from_value(&Json::parse(text)?)
+  }
+
+  fn from_value(json: &Json) -> Option<Self> {
     match json.get("tag")?.as_str()? {
       "Missing" => Some(Self::Missing),
       "Pending" => Some(Self::Pending(json.get("contents")?.as_str()?.to_owned())),
       _ => None,
     }
   }
+}
+
+/// `member`'s and `lookup`'s request: `[<hash>, ...]`.
+#[must_use]
+pub fn hashes_json(hashes: &[PactHash]) -> String {
+  let mut out = String::new();
+  array(&mut out, hashes, |out, h| out.push_str(&string(&h.to_text())));
+  out
+}
+
+/// Reads [`hashes_json`]'s JSON.
+#[must_use]
+pub fn parse_hashes(text: &str) -> Option<Vec<PactHash>> {
+  Json::parse(text)?
+    .as_array()?
+    .iter()
+    .map(|h| h.as_str().and_then(PactHash::parse))
+    .collect()
+}
+
+/// `member`'s answer: `[true, false, ...]`.
+#[must_use]
+pub fn members_json(members: &[bool]) -> String {
+  let mut out = String::new();
+  array(&mut out, members, |out, m| {
+    out.push_str(if *m { "true" } else { "false" });
+  });
+  out
+}
+
+/// Reads [`members_json`]'s JSON.
+#[must_use]
+pub fn parse_members(text: &str) -> Option<Vec<bool>> {
+  Json::parse(text)?
+    .as_array()?
+    .iter()
+    .map(|m| match m {
+      Json::Bool(b) => Some(*b),
+      _ => None,
+    })
+    .collect()
+}
+
+/// `lookup`'s answer, a result for each hash asked.
+#[must_use]
+pub fn lookups_json(results: &[LookupResult<String>]) -> String {
+  let mut out = String::new();
+  array(&mut out, results, |out, r| out.push_str(&r.to_json()));
+  out
+}
+
+/// Reads [`lookups_json`]'s JSON.
+#[must_use]
+pub fn parse_lookups(text: &str) -> Option<Vec<LookupResult<String>>> {
+  Json::parse(text)?
+    .as_array()?
+    .iter()
+    .map(LookupResult::from_value)
+    .collect()
+}
+
+/// `insert`'s request: each transaction's encoding as a JSON string.
+#[must_use]
+pub fn transactions_json(txs: &[Transaction]) -> String {
+  let mut out = String::new();
+  array(&mut out, txs, |out, t| out.push_str(&string(&t.encode())));
+  out
+}
+
+/// Reads [`transactions_json`]'s JSON: the transactions' encodings, each
+/// still to decode.
+#[must_use]
+pub fn parse_transactions(text: &str) -> Option<Vec<String>> {
+  Json::parse(text)?
+    .as_array()?
+    .iter()
+    .map(|t| t.as_str().map(str::to_owned))
+    .collect()
 }
 
 #[cfg(test)]

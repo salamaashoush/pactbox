@@ -7,9 +7,10 @@
 //!
 //! Peers: the database of the peers a node knows, seeded from its version's
 //! bootstrap peers ([`PeerDb`]), the TLS Chainweb's P2P network verifies
-//! peers with ([`tls`]), and a peer's P2P API as a following node uses it
-//! ([`Peer`], [`Dial`]).
+//! peers with and serves its API over ([`tls`], [`Identity`]), and a peer's
+//! P2P API as a node uses it ([`Peer`], [`Dial`], [`sync_peers`]).
 
+mod certificate;
 mod cut;
 mod p2p;
 mod pacer;
@@ -19,10 +20,14 @@ mod rest;
 mod stream;
 pub mod tls;
 
+pub use certificate::Identity;
 pub use cut::CutHashes;
-pub use p2p::{CHAINWEB_P2P_RATE, Dial, Http, Https, Peer};
+pub use p2p::{CHAINWEB_P2P_RATE, Dial, Http, Https, Peer, sync_peers};
 pub use pacer::{Observed, Pacer};
-pub use peer::{HostAddress, MAX_PEERS, NEW_PEERS_PER_PAGE, PeerDb, PeerEntry, PeerId, PeerInfo, parse_peer_page};
+pub use peer::{
+  HostAddress, MAX_PEER_PAGE_LIMIT, MAX_PEERS, NEW_PEERS_PER_PAGE, NetworkId, PEER_PAGE_LIMIT, PeerCursor, PeerDb,
+  PeerEntry, PeerId, PeerInfo, Peers, parse_peer_page, peer_page_json,
+};
 pub use recorded::Recorded;
-pub use rest::{NodeApi, PAGE_LIMIT, Requests, RestError, RestSource, parse_header_page, parse_payload_batch};
+pub use rest::{Method, NodeApi, PAGE_LIMIT, Requests, RestError, RestSource, parse_header_page, parse_payload_batch};
 pub use stream::{BlockSource, BlockStream, SourcedBlock, StreamError};

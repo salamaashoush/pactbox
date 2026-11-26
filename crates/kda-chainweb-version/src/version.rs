@@ -51,6 +51,9 @@ pub struct ChainwebVersion {
   /// The peers a new node first contacts, `host:port`, each with a public
   /// DNS name and a certificate a public authority signed.
   pub bootstrap_peers: &'static [&'static str],
+  /// Peers from reserved address ranges (loopback, private networks) are
+  /// refused, the inverse of Chainweb's `disablePeerValidation`.
+  pub peer_validation: bool,
 }
 
 impl ChainwebVersion {

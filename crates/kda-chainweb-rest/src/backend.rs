@@ -11,6 +11,7 @@ use std::fmt;
 use std::ops::Bound;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
+use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
 use kda_chainweb_pact::{LocalOptions, LocalResult};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_spv::{OutputProof, ProofError};
@@ -55,8 +56,8 @@ impl From<Internal> for SpvFailure {
   }
 }
 
-/// A Chainweb node as its service API sees it: chains with their headers,
-/// each chain's Pact service and mempool.
+/// A Chainweb node as its service and P2P APIs see it: chains with their
+/// headers, each chain's Pact service and mempool.
 pub trait Backend {
   fn version(&self) -> &ChainwebVersion;
 
@@ -134,12 +135,62 @@ pub trait Backend {
   fn spv(&mut self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure>;
 
   /// The on-demand mining client's `/make-blocks`: mines `rounds` rounds;
-  /// `false` for a backend that mines no blocks of its own, which serves
-  /// no such route.
-  fn make_blocks(&mut self, rounds: u64) -> bool {
+  /// `None` for a backend that mines no blocks of its own, which serves no
+  /// such route.
+  ///
+  /// # Errors
+  ///
+  /// A round that cannot be mined.
+  fn make_blocks(&mut self, rounds: u64) -> Option<Result<(), Internal>> {
     let _ = rounds;
-    false
+    None
   }
+
+  /// The mempool P2P API's `getPending`: the chain's pending hashes, or
+  /// those inserted since `since`, and its high-water mark.
+  ///
+  /// # Errors
+  ///
+  /// A chain without a mempool, or the backend failing.
+  fn mempool_pending(&self, chain: ChainId, since: Option<HighwaterMark>) -> Result<PendingTransactions, Internal> {
+    let _ = since;
+    Err(no_mempool(chain))
+  }
+
+  /// `member`: whether the chain's mempool holds each of these.
+  ///
+  /// # Errors
+  ///
+  /// A chain without a mempool, or the backend failing.
+  fn mempool_member(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<bool>, Internal> {
+    let _ = hashes;
+    Err(no_mempool(chain))
+  }
+
+  /// `lookup`: the pending transactions with these hashes, encoded.
+  ///
+  /// # Errors
+  ///
+  /// A chain without a mempool, or the backend failing.
+  fn mempool_lookup(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<LookupResult<String>>, Internal> {
+    let _ = hashes;
+    Err(no_mempool(chain))
+  }
+
+  /// `insert`: transactions from a peer, through the mempool's checks and
+  /// the Pact service's; those that fail them are dropped.
+  ///
+  /// # Errors
+  ///
+  /// A chain without a mempool, or the backend failing.
+  fn mempool_insert(&mut self, chain: ChainId, txs: Vec<Transaction>) -> Result<(), Internal> {
+    let _ = txs;
+    Err(no_mempool(chain))
+  }
+}
+
+fn no_mempool(chain: ChainId) -> Internal {
+  Internal(format!("no mempool for chain {chain}"))
 }
 
 thread_local! {

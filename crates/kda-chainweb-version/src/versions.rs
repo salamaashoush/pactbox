@@ -218,6 +218,7 @@ impl ChainwebVersion {
         disable_pact: false,
       },
       bootstrap_peers: &[],
+      peer_validation: false,
     }
   }
 
@@ -302,6 +303,7 @@ impl ChainwebVersion {
         disable_pact: false,
       },
       bootstrap_peers: MAINNET_BOOTSTRAP_PEERS,
+      peer_validation: true,
     }
   }
 
@@ -395,6 +397,7 @@ impl ChainwebVersion {
         disable_pact: false,
       },
       bootstrap_peers: &[],
+      peer_validation: true,
     }
   }
 
@@ -487,6 +490,7 @@ impl ChainwebVersion {
         disable_pact: false,
       },
       bootstrap_peers: &[],
+      peer_validation: false,
     }
   }
 

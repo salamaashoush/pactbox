@@ -2,6 +2,9 @@
 //! in-process network of chains `pact server --chains` serves. The routes
 //! ([`router`]) carry Chainweb's paths, bodies, status codes and error
 //! texts; the backend answers for its chains, Pact services and mempools.
+//! A node also serves Chainweb's P2P API ([`p2p`]) over the same backend,
+//! through the same cut, header and payload handlers, over TLS and within
+//! Chainweb's rate limits ([`Throttles`]).
 //!
 //! The servant semantics both this API and the single-chain `pact -s`
 //! server share live here too: content negotiation ([`media`]), the CORS
@@ -14,8 +17,11 @@ pub mod headers;
 pub mod http;
 mod log;
 pub mod media;
+pub mod p2p;
 mod routes;
+mod throttle;
 
 pub use backend::{Backend, Internal, Refused, SpvFailure, install, with_backend};
 pub use log::AccessLog;
 pub use routes::{Service, router};
+pub use throttle::Throttles;

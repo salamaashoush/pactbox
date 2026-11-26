@@ -272,6 +272,30 @@ impl PayloadWithOutputs {
     out.push('}');
     out
   }
+
+  /// Chainweb's `PayloadData`, what `/payload/<hash>` serves: the
+  /// transactions without their outputs, the miner data and the hashes.
+  #[must_use]
+  pub fn data_json(&self) -> String {
+    let b64 = |out: &mut String, bytes: &[u8]| string(out, &encode_base64url(bytes));
+    let mut out = String::from("{\"transactions\":[");
+    for (i, tx) in self.transactions.transactions.iter().enumerate() {
+      if i > 0 {
+        out.push(',');
+      }
+      b64(&mut out, tx);
+    }
+    out.push_str("],\"minerData\":");
+    b64(&mut out, &self.transactions.miner_data);
+    out.push_str(",\"transactionsHash\":");
+    string(&mut out, &self.payload.transactions_hash.to_string());
+    out.push_str(",\"outputsHash\":");
+    string(&mut out, &self.payload.outputs_hash.to_string());
+    out.push_str(",\"payloadHash\":");
+    string(&mut out, &self.payload.hash.to_string());
+    out.push('}');
+    out
+  }
 }
 
 #[cfg(test)]

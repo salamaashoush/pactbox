@@ -17,7 +17,7 @@ use kda_pact_value::json::{Json, array, string};
 
 use crate::cut::CutHashes;
 use crate::pacer::{Observed, Pacer};
-use crate::peer::{PeerInfo, parse_peer_page};
+use crate::peer::{NetworkId, PeerInfo, parse_peer_page};
 use crate::stream::{BlockSource, SourcedBlock};
 
 /// The most entries a node returns in a page (`defaultEntryLimit`).
@@ -58,6 +58,13 @@ impl fmt::Display for RestError {
 }
 
 impl std::error::Error for RestError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+  Get,
+  Post,
+  Put,
+}
 
 /// What a node's API has been sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,19 +115,40 @@ impl NodeApi {
   }
 
   fn request(&mut self, path: &str, body: Option<&str>) -> Result<String, RestError> {
+    match body {
+      None => self.call(Method::Get, path, None),
+      Some(b) => self.call(Method::Post, path, Some(b)),
+    }
+  }
+
+  /// A request to `<version>/<path>`, paced, sent again while the node
+  /// refuses it for its rate; the body of the answer.
+  ///
+  /// # Errors
+  ///
+  /// The request failing, still refused after every attempt, or answered
+  /// with a status other than success.
+  pub fn call(&mut self, method: Method, path: &str, body: Option<&str>) -> Result<String, RestError> {
     let url = format!("{}/{path}", self.base);
     for _ in 0..ATTEMPTS {
       std::thread::sleep(self.pacer.delay(Instant::now()));
       self.pacer.sent(Instant::now());
       self.requests.sent += 1;
-      let sent = match body {
-        None => self.agent.get(&url).header("accept", "application/json").call(),
-        Some(b) => self
+      let json = "application/json";
+      let sent = match (method, body) {
+        (Method::Get, _) => self.agent.get(&url).header("accept", json).call(),
+        (Method::Post, b) => self
           .agent
           .post(&url)
-          .header("accept", "application/json")
-          .header("content-type", "application/json")
-          .send(b),
+          .header("accept", json)
+          .header("content-type", json)
+          .send(b.unwrap_or("")),
+        (Method::Put, b) => self
+          .agent
+          .put(&url)
+          .header("accept", json)
+          .header("content-type", json)
+          .send(b.unwrap_or("")),
       };
       let mut response = sent.map_err(|e| RestError::Http(format!("{url}: {e}")))?;
       let status = response.status().as_u16();
@@ -173,14 +201,33 @@ impl NodeApi {
     })
   }
 
-  /// `GET <network>/peer`: the peers the node knows on a P2P network
-  /// (`cut` for the cut network).
+  /// `PUT cut`: offers the node a cut, which names the peer it comes from.
+  ///
+  /// # Errors
+  ///
+  /// The request failing or the node refusing the cut.
+  pub fn put_cut(&mut self, cut: &CutHashes) -> Result<(), RestError> {
+    self.call(Method::Put, "cut", Some(&cut.to_json())).map(drop)
+  }
+
+  /// `PUT <network>/peer`: tells the node of a peer on a P2P network.
+  ///
+  /// # Errors
+  ///
+  /// The request failing or the node refusing the peer.
+  pub fn put_peer(&mut self, network: NetworkId, peer: &PeerInfo) -> Result<(), RestError> {
+    self
+      .call(Method::Put, &format!("{}/peer", network.path()), Some(&peer.to_json()))
+      .map(drop)
+  }
+
+  /// `GET <network>/peer`: the peers the node knows on a P2P network.
   ///
   /// # Errors
   ///
   /// The request failing or a response that is not a page of peers.
-  pub fn peers(&mut self, network: &str) -> Result<Vec<PeerInfo>, RestError> {
-    let path = format!("{network}/peer");
+  pub fn peers(&mut self, network: NetworkId) -> Result<Vec<PeerInfo>, RestError> {
+    let path = format!("{}/peer", network.path());
     let text = self.request(&path, None)?;
     parse_peer_page(&text).ok_or_else(|| RestError::Malformed {
       url: path,

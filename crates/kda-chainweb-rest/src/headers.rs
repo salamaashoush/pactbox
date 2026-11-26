@@ -5,16 +5,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
+use kda_chainweb_sync::CutHashes;
 use kda_chainweb_version::ChainId;
-use kda_pact_crypto::{encode_base64url, sha512_256};
 use kda_pact_value::json::string;
 
 use crate::backend::{Backend, Internal};
 
-/// Most headers a page holds, and the default.
-pub const HEADER_PAGE_LIMIT: usize = 360;
-/// Most bounds a branch query takes on each side.
-pub const BRANCH_BOUNDS_LIMIT: usize = 32;
+/// What an API serves of a chain's headers: the most a page holds (and
+/// the default), the most bounds a branch query takes on each side, and
+/// whether it offers headers as objects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeaderLimits {
+  pub entries: usize,
+  pub bounds: usize,
+  pub object_encoding: bool,
+}
+
+/// The service API's (`defaultEntryLimit`, `defaultBoundsLimit`).
+pub const SERVICE_HEADERS: HeaderLimits = HeaderLimits {
+  entries: 360,
+  bounds: 32,
+  object_encoding: true,
+};
+
+/// The P2P API's (`p2pEntryLimit`, `p2pBoundsLimit`).
+pub const P2P_HEADERS: HeaderLimits = HeaderLimits {
+  entries: 20,
+  bounds: 4,
+  object_encoding: false,
+};
 
 /// How a header is written into a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +110,16 @@ impl Page {
   }
 }
 
+/// A page asked for: at most `limit` headers (never more than `max`, the
+/// API's), from `next`, within `heights`.
+#[derive(Clone, Copy, Debug)]
+pub struct PageQuery {
+  pub max: usize,
+  pub limit: Option<usize>,
+  pub next: Option<Next>,
+  pub heights: Heights,
+}
+
 /// Bounds on header heights.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Heights {
@@ -104,8 +133,10 @@ impl Heights {
   }
 }
 
-fn effective(limit: Option<usize>) -> usize {
-  limit.map_or(HEADER_PAGE_LIMIT, |l| l.min(HEADER_PAGE_LIMIT))
+impl PageQuery {
+  fn limit(&self) -> usize {
+    self.limit.map_or(self.max, |l| l.min(self.max))
+  }
 }
 
 /// Why a page could not be made.
@@ -121,10 +152,9 @@ impl From<Internal> for PageError {
   }
 }
 
-/// `GET /cut`: each chain's head, the cut's height and weight (each
-/// summed over the chains), and its id, the SHA-512/256 of the heads'
-/// hashes in chain order. `max_height` is a cut height, which caps each
-/// chain at that height over the number of chains.
+/// `GET /cut`: each chain's head, with the cut's height, weight and id
+/// ([`CutHashes::of`]). `max_height` is a cut height, which caps each chain
+/// at that height over the number of chains.
 ///
 /// # Errors
 ///
@@ -135,51 +165,30 @@ pub fn cut_json(backend: &dyn Backend, max_height: Option<u64>) -> Result<String
   if let Some(cap) = max_height.map(|m| m / order.max(1)) {
     for head in &mut heads {
       if head.height() > cap
-        && let Some(h) = backend.on_branch(head.chain(), cap)?
+        && let Some(h) = match backend.on_branch(head.chain(), cap)? {
+          Some(h) => Some(h),
+          None => ancestor(backend, head, cap)?,
+        }
       {
         *head = h;
       }
     }
   }
-  let mut out = String::from("{\"hashes\":{");
-  let mut weight = [0u8; 32];
-  let mut height = 0u64;
-  let mut ids = Vec::with_capacity(heads.len() * 32);
-  for (i, h) in heads.iter().enumerate() {
-    if i > 0 {
-      out.push(',');
-    }
-    string(&mut out, &h.chain().to_string());
-    out.push_str(":{\"height\":");
-    out.push_str(&h.height().to_string());
-    out.push_str(",\"hash\":");
-    string(&mut out, &h.hash().to_string());
-    out.push('}');
-    weight = add_le(&weight, &h.fields().weight);
-    height += h.height();
-    ids.extend_from_slice(&h.hash().0);
-  }
-  out.push_str("},\"origin\":null,\"weight\":");
-  string(&mut out, &encode_base64url(&weight));
-  out.push_str(",\"height\":");
-  out.push_str(&height.to_string());
-  out.push_str(",\"instance\":");
-  string(&mut out, &backend.version().name);
-  out.push_str(",\"id\":");
-  string(&mut out, &encode_base64url(&sha512_256(&[&ids])));
-  out.push('}');
-  Ok(out)
+  Ok(CutHashes::of(&heads, &backend.version().name, None).to_json())
 }
 
-fn add_le(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
-  let mut out = [0u8; 32];
-  let mut carry = 0u16;
-  for i in 0..32 {
-    let sum = u16::from(a[i]) + u16::from(b[i]) + carry;
-    out[i] = (sum & 0xff) as u8;
-    carry = sum >> 8;
+/// The ancestor of `header` at `height`, walking parents, for a height
+/// below where the backend's branch index starts (a chain started from a
+/// snapshot keeps the headers below it).
+fn ancestor(backend: &dyn Backend, header: &BlockHeader, height: u64) -> Result<Option<BlockHeader>, Internal> {
+  let mut at = header.clone();
+  while at.height() > height {
+    match backend.header(at.chain(), &at.parent())? {
+      Some(parent) => at = parent,
+      None => return Ok(None),
+    }
   }
-  out
+  Ok(Some(at))
 }
 
 fn known(backend: &dyn Backend, chain: ChainId, hash: BlockHash) -> Result<BlockHeader, PageError> {
@@ -194,13 +203,8 @@ fn known(backend: &dyn Backend, chain: ChainId, hash: BlockHash) -> Result<Block
 /// # Errors
 ///
 /// `next` naming no header of the chain, or the backend failing.
-pub fn headers(
-  backend: &dyn Backend,
-  chain: ChainId,
-  limit: Option<usize>,
-  next: Option<Next>,
-  heights: Heights,
-) -> Result<Page, PageError> {
+pub fn headers(backend: &dyn Backend, chain: ChainId, query: PageQuery) -> Result<Page, PageError> {
+  let PageQuery { next, heights, .. } = query;
   let floor = Bound::Included((heights.min.unwrap_or(0), BlockHash([0; 32])));
   let from = match next {
     None => floor,
@@ -211,7 +215,7 @@ pub fn headers(
     (Bound::Included(a) | Bound::Excluded(a), Bound::Included(f)) if f > a => floor,
     _ => from,
   };
-  let limit = effective(limit);
+  let limit = query.limit();
   let mut items = backend.headers_from(chain, from, heights.max, limit.saturating_add(1))?;
   let next = if items.len() > limit {
     items.pop().map(|h| Next::Inclusive(h.hash()))
@@ -233,12 +237,11 @@ pub fn headers(
 pub fn branch(
   backend: &dyn Backend,
   chain: ChainId,
-  limit: Option<usize>,
-  next: Option<Next>,
-  heights: Heights,
+  query: PageQuery,
   lower: &[BlockHash],
   upper: &[BlockHash],
 ) -> Result<Page, PageError> {
+  let PageQuery { next, heights, .. } = query;
   let mut frontier: BTreeMap<(u64, BlockHash), BlockHeader> = BTreeMap::new();
   for h in upper {
     let header = known(backend, chain, *h)?;
@@ -265,7 +268,7 @@ pub fn branch(
     }
   }
   let mut excluded_hashes: BTreeSet<BlockHash> = BTreeSet::new();
-  let limit = effective(limit);
+  let limit = query.limit();
   let mut items = Vec::new();
   while let Some(((height, hash), header)) = frontier.pop_last() {
     if heights.min.is_some_and(|m| height < m) {

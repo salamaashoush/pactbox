@@ -7,6 +7,9 @@
 //!
 //! ureq takes its TLS from a connector, so a peer's agent gets one built on
 //! a rustls configuration with this verifier.
+//!
+//! A node serves its own P2P API with its [`Identity`] and asks no client
+//! for a certificate, as Chainweb's servers do.
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -16,15 +19,18 @@ use std::time::Duration;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, ring};
+use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
-  CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, SignatureScheme, StreamOwned,
+  CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, ServerConfig,
+  SignatureScheme, StreamOwned,
 };
 use ureq::unversioned::resolver::DefaultResolver;
 use ureq::unversioned::transport::{
   Buffers, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout, TcpConnector, Transport, TransportAdapter,
 };
 
+use crate::certificate::Identity;
 use crate::peer::{PeerId, PeerInfo};
 
 /// A peer that does not accept a connection by then is taken as down.
@@ -128,6 +134,24 @@ pub fn peer_agent(peer: &PeerInfo, timeout: Duration) -> Result<ureq::Agent, rus
     .build();
   let connector = ().chain(TcpConnector::default()).chain(PeerTls(Arc::new(tls)));
   Ok(ureq::Agent::with_parts(config, connector, DefaultResolver::default()))
+}
+
+/// The TLS a node serves its P2P API with: its own certificate, HTTP/1.1,
+/// no client certificates.
+///
+/// # Errors
+///
+/// A key rustls cannot use.
+pub fn server_config(identity: &Identity) -> Result<Arc<ServerConfig>, rustls::Error> {
+  let mut config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(
+      vec![CertificateDer::from(identity.certificate().to_vec())],
+      PrivateKeyDer::Pkcs8(identity.key().into()),
+    )?;
+  config.alpn_protocols = vec![b"http/1.1".to_vec()];
+  Ok(Arc::new(config))
 }
 
 struct PeerTls(Arc<ClientConfig>);

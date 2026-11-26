@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
-use kda_chainweb_sync::{CutHashes, Dial, HostAddress, Peer, PeerInfo, Requests, RestError};
+use kda_chainweb_sync::{CutHashes, Dial, HostAddress, NetworkId, Peer, PeerInfo, Requests, RestError};
 use kda_chainweb_version::ChainId;
 
 /// What a peer has: headers, payloads, and its cut.
@@ -66,19 +66,8 @@ impl Peer for FakePeer {
         (*c, (h.height(), h.hash()))
       })
       .collect();
-    let headers: BTreeMap<ChainId, BlockHeader> = hashes
-      .iter()
-      .map(|(c, (_, hash))| (*c, web.headers[hash].clone()))
-      .collect();
-    let weight = headers.values().fold([0; 32], |w, h| {
-      kda_chainweb_header::difficulty::add_weight(&w, h.weight())
-    });
-    Ok(CutHashes {
-      height: headers.values().map(BlockHeader::height).sum(),
-      hashes,
-      weight,
-      instance: web.instance.clone(),
-    })
+    let headers: Vec<&BlockHeader> = hashes.values().map(|(_, hash)| &web.headers[hash]).collect();
+    Ok(CutHashes::of(headers, &web.instance, None))
   }
 
   fn branch(
@@ -121,9 +110,19 @@ impl Peer for FakePeer {
     )
   }
 
-  fn peers(&mut self) -> Result<Vec<PeerInfo>, RestError> {
+  fn peers(&mut self, _network: NetworkId) -> Result<Vec<PeerInfo>, RestError> {
     self.requests.sent += 1;
     Ok(Vec::new())
+  }
+
+  fn put_peer(&mut self, _network: NetworkId, _peer: &PeerInfo) -> Result<(), RestError> {
+    self.requests.sent += 1;
+    Ok(())
+  }
+
+  fn put_cut(&mut self, _cut: &CutHashes) -> Result<(), RestError> {
+    self.requests.sent += 1;
+    Ok(())
   }
 
   fn requests(&self) -> Requests {
@@ -170,5 +169,13 @@ impl Dial for FakeNet {
       counts: Arc::clone(counts),
       requests: Requests::default(),
     })
+  }
+
+  fn probe(&self, peer: &PeerInfo, _network: NetworkId) -> Result<(), String> {
+    if self.0.contains_key(&peer.address) {
+      Ok(())
+    } else {
+      Err(format!("no peer at {}", peer.address))
+    }
   }
 }

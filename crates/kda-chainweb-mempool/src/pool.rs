@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use kda_chainweb_pact::{InsertError, MAX_PRICE_PLACES, MAX_SIGNATURES, MAX_TTL};
+use kda_chainweb_pact::{BlockFill, InsertError, MAX_PRICE_PLACES, MAX_SIGNATURES, MAX_TTL};
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{CommandResult, ErrorInfo, OnChainError, PactResult};
 use kda_pact_crypto::PactHash;
@@ -127,16 +127,6 @@ impl fmt::Display for Rejected {
     }
     Ok(())
   }
-}
-
-/// What a new block asks of the pool: transactions within the gas it has
-/// left, other than those it holds already.
-#[derive(Clone, Debug, Default)]
-pub struct BlockFill {
-  pub gas_limit: u64,
-  pub exclude: BTreeSet<PactHash>,
-  /// How many times this block has been filled before.
-  pub count: u64,
 }
 
 /// The recent insertions, newest first, each with the log's id when it

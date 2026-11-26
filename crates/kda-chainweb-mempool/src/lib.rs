@@ -22,7 +22,10 @@ mod pool;
 pub mod sync;
 mod transaction;
 
-pub use api::{HighwaterMark, LookupResult, PendingTransactions};
-pub use kda_chainweb_pact::InsertError;
-pub use pool::{BlockFill, Checked, Config, Limits, MAX_PENDING, Mempool, Rejected, badlisted_result, ttl_check};
+pub use api::{
+  HighwaterMark, LookupResult, PendingTransactions, hashes_json, lookups_json, members_json, parse_hashes,
+  parse_lookups, parse_members, parse_transactions, transactions_json,
+};
+pub use kda_chainweb_pact::{BlockFill, InsertError};
+pub use pool::{Checked, Config, Limits, MAX_PENDING, Mempool, Rejected, badlisted_result, ttl_check};
 pub use transaction::{Transaction, Unreadable};
