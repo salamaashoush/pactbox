@@ -1,5 +1,6 @@
 //! Namespaces and module metadata.
 
+use smallvec::smallvec;
 use std::sync::Arc;
 
 use kda_pact_db::{DefView, ExecutionMode, Namespace};
@@ -79,12 +80,11 @@ pub(super) fn define_namespace(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> 
     admin: (**admin).clone(),
   };
   m.charge_with(cx.span, || GasArgs::Read(count(n.chars().count())))?;
-  let env = Machine::native_env(cx);
   match m.read_namespace(cx, n)? {
     Some(existing) => {
       m.charge_namespace_read(cx, &existing)?;
       m.with_magic_cap(cx.span, "DEFINE_NAMESPACE", n, |m| {
-        m.enforce_guard(cx.span, &env, &existing.admin)
+        m.enforce_guard(cx.span, &cx.ctx, &existing.admin)
       })?;
     },
     None => {
@@ -94,7 +94,7 @@ pub(super) fn define_namespace(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> 
           return m.native_error(cx, "Fatal error: namespace manager function is not a defun");
         }
         let admin_guard = V(P::Guard(admin.clone()));
-        let r = m.call_defun(cx.span, def, fqn, &cx.ctx, vec![string(n.clone()), admin_guard])?;
+        let r = m.call_defun(cx.span, def, fqn, &cx.ctx, smallvec![string(n.clone()), admin_guard])?;
         match r {
           V(P::Bool(true)) => {},
           V(P::Bool(false)) => return m.native_error(cx, "Namespace definition not permitted"),
@@ -219,8 +219,7 @@ pub(super) fn acquire_module_admin(m: &mut Machine, cx: &Cx<'_>, args: &[Value])
     return m.args_error(cx, args);
   };
   let module = m.get_module(cx.span, &r.module)?;
-  let env = Machine::native_env(cx);
-  m.acquire_module_admin(cx.span, &env, &module)?;
+  m.acquire_module_admin(cx.span, &cx.ctx, &module)?;
   Ok(string(format!("Module admin for module {} acquired", r.module)))
 }
 

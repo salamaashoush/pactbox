@@ -17,12 +17,13 @@ use kda_pact_syntax::{Entry, LineIndex, parse};
 use kda_pact_value::{FullyQualifiedName, Guard, Hash, ModuleHash, ModuleName, NamespaceName, PactValue, Text};
 
 use crate::caps::{After, Pop};
+use crate::compile::Code;
 use crate::env::{Flag, NamespacePolicy};
 use crate::error::{ErrorKind, EvalError, Invariant, PactError, Result};
 use crate::gas::{GasArgs, HashOp, ModuleOp};
 use crate::machine::{Env, Machine};
 use crate::state::{DefPactStep, PactEvent, State};
-use crate::value::{Code, Ctx, Locals, Purity, Value};
+use crate::value::{Args, Ctx, Purity, Value};
 
 /// What a top-level form evaluated to.
 #[derive(Clone, Debug)]
@@ -151,6 +152,7 @@ impl Machine {
   /// The state a transaction starts from; the database is untouched.
   pub fn reset_state(&mut self) {
     self.state = State::default();
+    self.code.prune();
   }
 
   /// Parses and runs `code` as one transaction, as Chainweb's exec does:
@@ -295,7 +297,7 @@ impl Machine {
     let Some(target) = self.lookup_module(span, &name)? else {
       return self.enforce_namespace_install(span);
     };
-    let env = self.top_env(Purity::Impure);
+    let ctx = self.top_ctx(Purity::Impure);
     match &target.governance {
       Governance::KeySet(ksn) => {
         let rendered = name.to_string();
@@ -308,8 +310,12 @@ impl Machine {
               c.expr(span);
             }
           }
-          let g = m.call_native_value(span, kda_pact_ir::Builtin::KeysetRefGuard, vec![Value::Pact(ksn)])?;
-          m.call_native_value(span, kda_pact_ir::Builtin::EnforceGuard, vec![g])?;
+          let g = m.call_native_value(
+            span,
+            kda_pact_ir::Builtin::KeysetRefGuard,
+            Args::from_iter([Value::Pact(ksn)]),
+          )?;
+          m.call_native_value(span, kda_pact_ir::Builtin::EnforceGuard, Args::from_iter([g]))?;
           Ok(())
         })?;
       },
@@ -323,7 +329,7 @@ impl Machine {
           };
           self.eval_cap(
             span,
-            &env,
+            &ctx,
             &token,
             Pop::Invoke,
             true,
@@ -337,8 +343,8 @@ impl Machine {
     Ok(())
   }
 
-  fn call_native_value(&mut self, span: &Span, b: kda_pact_ir::Builtin, args: Vec<Value>) -> Result<Value> {
-    let ctx = self.top_env(Purity::Impure).ctx;
+  fn call_native_value(&mut self, span: &Span, b: kda_pact_ir::Builtin, args: Args) -> Result<Value> {
+    let ctx = self.top_ctx(Purity::Impure);
     self.call_native(&crate::value::NativeFn::Core(b), args, &ctx, span)
   }
 
@@ -347,8 +353,8 @@ impl Machine {
   fn enforce_namespace_install(&mut self, span: &Span) -> Result<()> {
     match self.state.loaded.namespace.clone() {
       Some(ns) => {
-        let env = self.top_env(Purity::Impure);
-        self.with_magic_cap(span, "NAMESPACE", &ns.name.0, |m| m.enforce_guard(span, &env, &ns.user))
+        let ctx = self.top_ctx(Purity::Impure);
+        self.with_magic_cap(span, "NAMESPACE", &ns.name.0, |m| m.enforce_guard(span, &ctx, &ns.user))
       },
       None => match &self.env.namespace_policy {
         NamespacePolicy::Simple | NamespacePolicy::Smart { allow_root: true, .. } => Ok(()),
@@ -357,20 +363,23 @@ impl Machine {
     }
   }
 
-  pub(crate) fn top_env(&self, purity: Purity) -> Env {
-    Env {
-      locals: Locals::default(),
-      ctx: Ctx::top(purity, self.env.defpact_step.clone().map(Rc::new)),
-    }
+  pub(crate) fn top_ctx(&self, purity: Purity) -> Rc<Ctx> {
+    Ctx::top(purity, self.env.defpact_step.clone().map(Rc::new))
   }
 
   /// `eval`: a top-level term in a fresh environment of the given purity.
-  pub(crate) fn eval_top(&mut self, body: Rc<Body>, purity: Purity) -> Result<PactValue> {
+  pub(crate) fn eval_top(&mut self, body: &Body, purity: Purity) -> Result<PactValue> {
     let root = body.root();
     let span = body.span(root).clone();
-    let env = self.top_env(purity);
-    let v = self.eval(&Code::Term(body), root, &env)?;
-    match v {
+    let code = Rc::new(Code::compile(body, root, 0));
+    let base = self.push_frame_slots(&code.entry, [], &[]);
+    let env = Env {
+      base,
+      ctx: self.top_ctx(purity),
+    };
+    let r = self.eval(&code, code.entry.body, &env);
+    self.slots.truncate(base);
+    match r? {
       Value::Pact(p) => Ok(p),
       Value::Closure(_) => self.fail(
         &span,
@@ -387,7 +396,7 @@ impl Machine {
   /// The evaluation or installation error.
   pub fn run_top_level(&mut self, tl: TopLevel, deps: &BTreeSet<ModuleName>, code: &str) -> Result<CompileValue> {
     match tl {
-      TopLevel::Term(body) => Ok(CompileValue::Value(self.eval_top(Rc::new(body), Purity::Impure)?)),
+      TopLevel::Term(body) => Ok(CompileValue::Value(self.eval_top(&body, Purity::Impure)?)),
       TopLevel::Use(import) => Ok(CompileValue::LoadedImports(import.module)),
       TopLevel::Module(m) => self.install_module(m, deps, code),
       TopLevel::Interface(i) => self.install_interface(i, deps, code),
@@ -398,7 +407,7 @@ impl Machine {
       },
       TopLevel::ReplDefConst(mut c) => {
         if let ConstValue::Term(body) = &c.value {
-          let v = self.eval_top(Rc::new(body.clone()), Purity::SysOnly)?;
+          let v = self.eval_top(body, Purity::SysOnly)?;
           if let Some(ty) = &c.spec.ty {
             self.typecheck(&c.span, &v, ty)?;
           }
@@ -431,7 +440,7 @@ impl Machine {
       if let Def::Const(c) = def
         && let ConstValue::Term(body) = &c.value
       {
-        let v = self.eval_top(Rc::new(body.clone()), Purity::SysOnly)?;
+        let v = self.eval_top(body, Purity::SysOnly)?;
         if let Some(ty) = &c.spec.ty {
           self.typecheck(&c.span, &v, ty)?;
         }
@@ -462,7 +471,7 @@ impl Machine {
           hash: i.hash.clone(),
         };
         let unevaluated = DefRef::Owned(Arc::new(Def::Const(c.clone())));
-        let v = self.eval_top(Rc::new(body.clone()), Purity::SysOnly)?;
+        let v = self.eval_top(body, Purity::SysOnly)?;
         self.state.loaded.defs.insert(fqn, unevaluated);
         c.value = ConstValue::Value(v);
       }
@@ -481,10 +490,10 @@ impl Machine {
       c.module(&m);
     }
     if let Governance::KeySet(ksn) = &m.governance {
-      let env = self.top_env(Purity::Impure);
+      let ctx = self.top_ctx(Purity::Impure);
       let ksn = ksn.clone();
       self.with_magic_cap(&span, "MODULE_KEYSET", &m.name.to_string(), |mm| {
-        mm.enforce_guard(&span, &env, &Guard::KeySetRef(ksn))
+        mm.enforce_guard(&span, &ctx, &Guard::KeySetRef(ksn))
       })?;
     }
     let module = Arc::new(m);
@@ -523,7 +532,11 @@ impl Machine {
     let size = self.code_size(&span, 0, |s| s.interface(&i))?;
     self.charge(&span, GasArgs::Hash(HashOp::Blake(size)))?;
     kda_pact_ir::hash::hash_interface(&mut i);
-    let dep_defs = before.into_iter().filter(|(k, _)| deps.contains(&k.module)).collect();
+    let dep_defs = before
+      .iter()
+      .filter(|(k, _)| deps.contains(&k.module))
+      .map(|(k, v)| (k.clone(), v.clone()))
+      .collect();
     let iface = Arc::new(i);
     let stored = Arc::new(StoredModule {
       module: ModuleData::Interface(iface.clone()),
@@ -650,10 +663,11 @@ impl Machine {
       }
     }
     let loaded = self.state.loaded.defs.len() as u64;
-    let cost = walk
-      .cost
-      .saturating_add(crate::gas::restrict_keys_cost(loaded, walk.deps.len() as u64));
-    self.charge(span, GasArgs::ModuleOp(ModuleOp::FindTransitiveDep(cost)))?;
+    let (walked, found) = (walk.cost, walk.deps.len() as u64);
+    self.charge_with(span, || {
+      let cost = walked.saturating_add(crate::gas::restrict_keys_cost(loaded, found));
+      GasArgs::ModuleOp(ModuleOp::FindTransitiveDep(cost))
+    })?;
     if let Some(fqn) = unbound {
       return Err(Box::new(PactError::new(
         ErrorKind::Eval(EvalError::Invariant(Invariant::UnboundFreeVariable(fqn))),

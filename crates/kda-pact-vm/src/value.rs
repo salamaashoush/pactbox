@@ -4,10 +4,11 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use kda_pact_db::{DefRef, DefView};
-use kda_pact_ir::{Arg, Body, Builtin, ConstValue, ExprId, HostNativeId, Span, Step};
+use kda_pact_db::DefRef;
+use kda_pact_ir::{Arg, Builtin, HostNativeId, Span};
 use kda_pact_value::{FullyQualifiedName, ModuleName, PactValue, Type};
 
+use crate::compile::{Code, Function};
 use crate::state::DefPactStep;
 
 #[derive(Clone, Debug)]
@@ -43,11 +44,28 @@ pub struct DefunClosure {
 
 #[derive(Debug)]
 pub struct LambdaClosure {
-  pub code: Code,
-  /// The lambda expression itself; its parameters and body come from it.
-  pub lam: ExprId,
-  pub locals: Locals,
+  pub(crate) code: Rc<Code>,
+  pub(crate) function: u32,
+  /// The values of the variables it captures, in the order of its
+  /// function's captures.
+  pub(crate) captured: Box<[Value]>,
   pub ctx: Rc<Ctx>,
+}
+
+/// Which function of a body a partial application runs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FunctionRef {
+  Entry,
+  Lambda(u32),
+}
+
+impl Code {
+  pub(crate) fn function(&self, f: FunctionRef) -> &Function {
+    match f {
+      FunctionRef::Entry => &self.entry,
+      FunctionRef::Lambda(i) => self.lambda(i),
+    }
+  }
 }
 
 /// A user function or lambda applied to some of its arguments.
@@ -55,13 +73,14 @@ pub struct LambdaClosure {
 pub struct PartialClosure {
   /// Set for a defun, whose frame is pushed once the call saturates.
   pub frame: Option<FullyQualifiedName>,
-  pub code: Code,
-  pub body: ExprId,
+  pub(crate) code: Rc<Code>,
+  pub(crate) function: FunctionRef,
+  pub(crate) captured: Box<[Value]>,
+  /// The arguments supplied so far, in order.
+  pub(crate) applied: Vec<Value>,
   /// The parameters still to be supplied.
   pub remaining: Vec<Arg>,
-  pub applied: usize,
   pub ret: Option<Type>,
-  pub locals: Locals,
   pub ctx: Rc<Ctx>,
   pub span: Span,
   /// Where the function was first partially applied, which the frame of a
@@ -81,7 +100,7 @@ pub struct NativeClosure {
   /// The parameters still to be supplied.
   pub arity: usize,
   /// Arguments supplied so far, in order.
-  pub args: Vec<Value>,
+  pub args: Args,
   pub ctx: Rc<Ctx>,
   pub span: Span,
 }
@@ -160,81 +179,14 @@ impl Ctx {
   }
 }
 
-/// Locals as a persistent list: index 0 is the innermost binder, so
-/// capturing an environment is a pointer copy.
-#[derive(Clone, Debug, Default)]
-pub struct Locals(Option<Rc<LocalCell>>);
+/// Arguments on their way to a function, inline while they are few.
+pub type Args = smallvec::SmallVec<[Value; 4]>;
 
-#[derive(Debug)]
-struct LocalCell {
-  value: Value,
-  next: Locals,
-}
-
-impl Locals {
-  #[must_use]
-  pub fn push(&self, value: Value) -> Self {
-    Self(Some(Rc::new(LocalCell {
-      value,
-      next: self.clone(),
-    })))
-  }
-
-  #[must_use]
-  pub fn get(&self, index: u32) -> Option<&Value> {
-    let mut cur = self.0.as_deref()?;
-    for _ in 0..index {
-      cur = cur.next.0.as_deref()?;
-    }
-    Some(&cur.value)
-  }
-
-  /// Binds `values` in order, so the last one ends up innermost.
-  #[must_use]
-  pub fn extend(&self, values: impl IntoIterator<Item = Value>) -> Self {
-    values.into_iter().fold(self.clone(), |l, v| l.push(v))
-  }
-}
-
-/// The expression arena some code lives in, kept alive by the closure or
-/// frame that runs it.
-#[derive(Clone, Debug)]
-pub enum Code {
-  Def(DefRef, BodySel),
-  Term(Rc<Body>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which body of a definition runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BodySel {
   /// A defun's, defcap's or defconst's body.
   Main,
   Step(usize),
   Rollback(usize),
-}
-
-impl Code {
-  #[must_use]
-  pub fn body(&self) -> &Body {
-    match self {
-      Self::Term(b) => b,
-      Self::Def(d, sel) => match (d.view(), sel) {
-        (DefView::Defun(d), _) => &d.body,
-        (DefView::Cap(d), _) => &d.body,
-        (DefView::Const(d), _) => match &d.value {
-          ConstValue::Term(b) => b,
-          ConstValue::Value(_) => unreachable!("an evaluated constant has no code"),
-        },
-        (DefView::Pact(p), BodySel::Step(i)) => match &p.steps[*i] {
-          Step::Plain(b) | Step::WithRollback(b, _) => b,
-          Step::LegacyEntity { body, .. } | Step::LegacyEntityWithRollback { body, .. } => body,
-        },
-        (DefView::Pact(p), BodySel::Rollback(i)) => match &p.steps[*i] {
-          Step::Plain(b) | Step::WithRollback(_, b) => b,
-          Step::LegacyEntity { body, .. } => body,
-          Step::LegacyEntityWithRollback { rollback, .. } => rollback,
-        },
-        _ => unreachable!("code is only made for the definition kinds above"),
-      },
-    }
-  }
 }

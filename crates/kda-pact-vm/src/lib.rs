@@ -19,6 +19,7 @@
 
 mod caps;
 mod compare;
+mod compile;
 pub mod coverage;
 mod defpact;
 pub mod env;
@@ -41,5 +42,5 @@ pub use error::{ErrorKind, EvalError, PACT_VERSION, PactError, UserError, Versio
 pub use gas::GasLogEntry;
 pub use host::{HostNatives, SpvSupport};
 pub use interpret::{CompileValue, TxResult};
-pub use machine::{Env, Machine};
+pub use machine::Machine;
 pub use value::Value;

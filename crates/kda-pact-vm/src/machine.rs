@@ -1,29 +1,33 @@
-//! The evaluator: terms, application, frames, and module lookup.
+//! The evaluator: compiled bodies, application, frames, and module
+//! lookup.
 //!
-//! Evaluation is a recursive walk over the IR. Pact forbids recursion, so
-//! depth is bounded by the program's nesting and its call chain, and the
-//! walk grows its native stack on demand (`stacker`) instead of keeping its
-//! own frame stack.
+//! Evaluation is a recursive walk over compiled bodies (`compile`), with
+//! each function's locals in a frame of slots on the machine's value
+//! stack. Pact forbids recursion, so depth is bounded by the program's
+//! nesting and its call chain; the walk grows its native stack on demand
+//! (`stacker`) at function entries and every few levels of nesting
+//! instead of keeping its own frame stack.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use kda_pact_db::{DefRef, DefView, PactDb, StoredModule};
-use kda_pact_ir::{Arg, Builtin, Expr, ExprId, Form, Literal, ModuleData, Name, NameKind, Span};
+use kda_pact_ir::{Arg, Builtin, Expr, ModuleData, Span};
 use kda_pact_value::{
-  CapToken, FullyQualifiedName, ModRef, ModuleName, Object, PactValue, QualifiedName, TableName, TableValue, Type,
+  CapToken, FullyQualifiedName, ModuleName, Object, PactValue, QualifiedName, TableName, TableValue, Type,
 };
 
+use crate::compile::{Code, CodeCache, FormNode, Function, Node, NodeId};
 use crate::coverage::Coverage;
 use crate::env::{Flag, TxEnv};
 use crate::error::{Callee, ErrorKind, EvalError, Invariant, PactError, Result, UserError};
 use crate::gas::{self, Concat, GasArgs, GasLogEntry, GasMeter, ModuleOp};
 use crate::host::HostNatives;
 use crate::sizeof::Sizer;
-use crate::state::{FrameKind, StackFrame, State};
+use crate::state::{FrameKind, MergeMemo, StackFrame, State};
 use crate::value::{
-  BodySel, CapTokenClosure, Closure, Code, Ctx, DefPactClosure, DefunClosure, LambdaClosure, Locals, NativeClosure,
-  NativeFn, PartialClosure, Purity, Value,
+  Args, BodySel, CapTokenClosure, Closure, Ctx, DefPactClosure, DefunClosure, FunctionRef, LambdaClosure,
+  NativeClosure, NativeFn, PartialClosure, Purity, Value,
 };
 
 /// Below this much remaining native stack, evaluation continues on a new
@@ -33,10 +37,11 @@ const STACK_SEGMENT: usize = 4 * 1024 * 1024;
 
 const WARNING_LIMIT: usize = 100;
 
-/// The locals and context an expression is evaluated in.
+/// Where an expression is evaluated: its frame's first slot on the value
+/// stack, and its context.
 #[derive(Clone, Debug)]
-pub struct Env {
-  pub locals: Locals,
+pub(crate) struct Env {
+  pub base: usize,
   pub ctx: Rc<Ctx>,
 }
 
@@ -52,6 +57,10 @@ pub struct Machine {
   /// While a native runs away from where it was written: its span, and the
   /// call site its charges are logged at.
   pub(crate) log_site: Option<(Span, Span)>,
+  /// The frames of the functions running, innermost last.
+  pub(crate) slots: Vec<Value>,
+  pub(crate) code: CodeCache,
+  pub(crate) merges: MergeMemo,
 }
 
 impl Machine {
@@ -67,6 +76,9 @@ impl Machine {
       spv: None,
       coverage: None,
       log_site: None,
+      slots: Vec::new(),
+      code: CodeCache::default(),
+      merges: MergeMemo::default(),
     }
   }
 
@@ -153,7 +165,7 @@ impl Machine {
   /// the application raises.
   pub fn apply_value_at(&mut self, site: &Span, f: &Value, args: Vec<Value>) -> Result<Value> {
     match f {
-      Value::Closure(c) => self.apply(site, c, args),
+      Value::Closure(c) => self.apply(site, c, Args::from_vec(args)),
       Value::Pact(_) => self.fail(site, EvalError::CannotApplyValueToNonClosure),
     }
   }
@@ -167,13 +179,9 @@ impl Machine {
   ///
   /// Whatever acquiring the capability raises.
   pub fn acquire_capability(&mut self, span: &Span, token: &CapToken, normal: bool) -> Result<Value> {
-    let env = Env {
-      locals: Locals::default(),
-      ctx: Ctx::top(Purity::Impure, None),
-    };
     self.eval_cap(
       span,
-      &env,
+      &Ctx::top(Purity::Impure, None),
       token,
       crate::caps::Pop::Invoke,
       normal,
@@ -243,17 +251,28 @@ impl Machine {
 
   // Gas.
 
+  #[inline]
   pub(crate) fn charge(&mut self, span: &Span, args: GasArgs<'_>) -> Result<()> {
-    self.charge_logged(span, span, args)
+    if self.gas.active() {
+      self.charge_metered(span, span, args)
+    } else {
+      Ok(())
+    }
   }
 
   /// Charges `args`, failing at `span` past the limit, and logs the charge
   /// at `site`: an application's charge fails where the function is but is
   /// logged where it is called from.
+  #[inline]
   pub(crate) fn charge_logged(&mut self, span: &Span, site: &Span, args: GasArgs<'_>) -> Result<()> {
-    if !self.gas.active() {
-      return Ok(());
+    if self.gas.active() {
+      self.charge_metered(span, site, args)
+    } else {
+      Ok(())
     }
+  }
+
+  fn charge_metered(&mut self, span: &Span, site: &Span, args: GasArgs<'_>) -> Result<()> {
     let cost = args.cost(self.gas.model);
     let mapped = self.mapped_site(site);
     let site = mapped.as_ref().unwrap_or(site);
@@ -367,47 +386,57 @@ impl Machine {
 
   // Evaluation.
 
-  pub(crate) fn eval(&mut self, code: &Code, id: ExprId, env: &Env) -> Result<Value> {
-    stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || self.eval_expr(code, id, env))
+  pub(crate) fn eval(&mut self, code: &Rc<Code>, id: NodeId, env: &Env) -> Result<Value> {
+    if code.checked(id) {
+      stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || self.eval_node(code, id, env))
+    } else {
+      self.eval_node(code, id, env)
+    }
   }
 
-  fn eval_expr(&mut self, code: &Code, id: ExprId, env: &Env) -> Result<Value> {
-    let body = code.body();
-    let span = body.span(id);
+  fn eval_node(&mut self, code: &Rc<Code>, id: NodeId, env: &Env) -> Result<Value> {
+    let span = code.span(id);
     if let Some(c) = &self.coverage {
       c.expr(span);
     }
-    match body.expr(id) {
-      Expr::Var(name) => self.eval_var(name, env, span),
-      Expr::Const(l) => Ok(Value::Pact(literal(l))),
-      Expr::Value(v) => Ok(Value::Pact(v.clone())),
-      Expr::Lam { .. } | Expr::Nullary(_) => Ok(Value::Closure(Rc::new(Closure::Lambda(LambdaClosure {
-        code: code.clone(),
-        lam: id,
-        locals: env.locals.clone(),
-        ctx: env.ctx.clone(),
-      })))),
-      Expr::Let { arg, value, body: rest } => {
+    match code.node(id) {
+      Node::Local(slot) => Ok(self.slots[env.base + *slot as usize].clone()),
+      Node::Unbound(text) => self.invariant(span, Invariant::InvalidBoundVariable(text.clone())),
+      Node::TopLevel(fqn) => self.top_level_value(fqn, &env.ctx, span),
+      Node::Dynamic { slot, member, text } => self.eval_dynamic(*slot, member, text, env, span),
+      Node::Value(v) => Ok(Value::Pact(v.clone())),
+      Node::Lambda(i) => {
+        let f = code.lambda(*i);
+        let captured = f
+          .captures
+          .iter()
+          .map(|(outer, _)| self.slots[env.base + *outer as usize].clone())
+          .collect();
+        Ok(Value::Closure(Rc::new(Closure::Lambda(LambdaClosure {
+          code: code.clone(),
+          function: *i,
+          captured,
+          ctx: env.ctx.clone(),
+        }))))
+      },
+      Node::Let { slot, ty, value, body } => {
         let v = self.eval(code, *value, env)?;
-        if let (Value::Pact(pv), Some(ty)) = (&v, &arg.ty) {
+        if let (Value::Pact(pv), Some(ty)) = (&v, ty) {
           self.typecheck(span, pv, ty)?;
         }
-        let inner = Env {
-          locals: env.locals.push(v),
-          ctx: env.ctx.clone(),
-        };
-        self.eval(code, *rest, &inner)
+        self.slots[env.base + *slot as usize] = v;
+        self.eval(code, *body, env)
       },
-      Expr::App { func, args } => self.eval_app(code, span, *func, args, env),
-      Expr::Sequence(a, b) => {
+      Node::App { func, args } => self.eval_app(code, span, *func, args, env),
+      Node::CallNative { native, func, args } => self.eval_call_native(code, span, *native, *func, args, env),
+      Node::Sequence(a, b) => {
         let v = self.eval(code, *a, env)?;
         self.enforce_saturated(span, &v)?;
         self.eval(code, *b, env)
       },
-      Expr::Form(f) => self.eval_form(code, span, f, env),
-      Expr::Builtin(b) => Ok(self.native_closure(NativeFn::Core(*b), env, span)),
-      Expr::HostNative(h) => Ok(self.native_closure(NativeFn::Host(*h), env, span)),
-      Expr::List(items) => {
+      Node::Native(b) => Ok(self.native_closure(NativeFn::Core(*b), &env.ctx, span)),
+      Node::HostNative(h) => Ok(self.native_closure(NativeFn::Host(*h), &env.ctx, span)),
+      Node::List(items) => {
         self.charge_with(span, || GasArgs::Concat(Concat::List(len_int(items.len()))))?;
         let mut out = Vec::with_capacity(items.len());
         for item in items {
@@ -416,7 +445,7 @@ impl Machine {
         }
         Ok(Value::Pact(PactValue::List(out.into())))
       },
-      Expr::Object(fields) => {
+      Node::Object(fields) => {
         self.charge_with(span, || GasArgs::Concat(Concat::Object(len_int(fields.len()))))?;
         let mut out = Vec::with_capacity(fields.len());
         for (f, e) in fields {
@@ -425,10 +454,11 @@ impl Machine {
         }
         Ok(Value::Pact(PactValue::Object(Arc::new(Object::from_fields(out)))))
       },
+      Node::Form(form) => self.eval_form(code, span, form, env),
     }
   }
 
-  pub(crate) fn native_closure(&self, native: NativeFn, env: &Env, span: &Span) -> Value {
+  pub(crate) fn native_closure(&self, native: NativeFn, ctx: &Rc<Ctx>, span: &Span) -> Value {
     let arity = match &native {
       NativeFn::Core(b) => b.arity(),
       NativeFn::Host(h) => self.host.as_ref().map_or(0, |host| host.arity(*h)),
@@ -436,8 +466,8 @@ impl Machine {
     Value::Closure(Rc::new(Closure::Native(NativeClosure {
       native,
       arity,
-      args: Vec::new(),
-      ctx: env.ctx.clone(),
+      args: Args::new(),
+      ctx: ctx.clone(),
       span: span.clone(),
     })))
   }
@@ -455,8 +485,8 @@ impl Machine {
           span,
           EvalError::InvalidNumArgs {
             callee,
-            expected: p.remaining.len() + p.applied,
-            actual: p.applied,
+            expected: p.remaining.len() + p.applied.len(),
+            actual: p.applied.len(),
           },
         )
       },
@@ -472,74 +502,63 @@ impl Machine {
     }
   }
 
-  fn eval_var(&mut self, name: &Name, env: &Env, span: &Span) -> Result<Value> {
-    match &name.kind {
-      NameKind::Bound(i) => match env.locals.get(*i) {
-        Some(v) => Ok(v.clone()),
-        None => self.invariant(span, Invariant::InvalidBoundVariable(name.text.clone())),
-      },
-      NameKind::TopLevel(module, hash) => {
-        let fqn = FullyQualifiedName {
-          module: module.clone(),
-          name: name.text.clone(),
-          hash: hash.clone(),
-        };
-        self.top_level_value(fqn, env, span)
-      },
-      NameKind::ModRef(module, ifs) => Ok(Value::Pact(PactValue::ModRef(Arc::new(ModRef {
-        module: module.clone(),
-        implements: ifs.iter().cloned().collect(),
-      })))),
-      NameKind::Dynamic { member, index } => {
-        let Some(local) = env.locals.get(*index) else {
-          return self.invariant(span, Invariant::InvalidBoundVariable(name.text.clone()));
-        };
-        let Value::Pact(PactValue::ModRef(mr)) = local else {
-          return self.fail(span, EvalError::DynNameIsNotModRef(name.text.clone()));
-        };
-        let module = mr.module.clone();
-        let hash = self.get_module(span, &module)?.hash.clone();
-        // The reference evaluates the resolved member as a new variable
-        // at the same span, so coverage counts the expression twice.
-        if let Some(c) = &self.coverage {
-          c.expr(span);
-        }
-        let mut env = env.clone();
-        if let Some(caller) = self.calling_module() {
-          env.ctx = env.ctx.with(|c| {
-            c.reentrant.insert(caller);
-          });
-        }
-        let fqn = FullyQualifiedName {
-          module,
-          name: member.clone(),
-          hash,
-        };
-        self.top_level_value(fqn, &env, span)
-      },
+  /// `local::member`: the member of the module the local refers to, at
+  /// the module's current version, run as a call back into that module.
+  fn eval_dynamic(
+    &mut self,
+    slot: Option<u32>,
+    member: &kda_pact_value::Text,
+    text: &kda_pact_value::Text,
+    env: &Env,
+    span: &Span,
+  ) -> Result<Value> {
+    let Some(slot) = slot else {
+      return self.invariant(span, Invariant::InvalidBoundVariable(text.clone()));
+    };
+    let Value::Pact(PactValue::ModRef(mr)) = &self.slots[env.base + slot as usize] else {
+      return self.fail(span, EvalError::DynNameIsNotModRef(text.clone()));
+    };
+    let module = mr.module.clone();
+    let hash = self.get_module(span, &module)?.hash.clone();
+    // The reference evaluates the resolved member as a new variable at the
+    // same span, so coverage counts the expression twice.
+    if let Some(c) = &self.coverage {
+      c.expr(span);
     }
+    let ctx = match self.calling_module() {
+      Some(caller) => env.ctx.with(|c| {
+        c.reentrant.insert(caller);
+      }),
+      None => env.ctx.clone(),
+    };
+    let fqn = FullyQualifiedName {
+      module,
+      name: member.clone(),
+      hash,
+    };
+    self.top_level_value(&fqn, &ctx, span)
   }
 
-  fn top_level_value(&mut self, fqn: FullyQualifiedName, env: &Env, span: &Span) -> Result<Value> {
-    let Some(def) = self.state.loaded.defs.get(&fqn).cloned() else {
-      return self.invariant(span, Invariant::UnboundFreeVariable(fqn));
+  fn top_level_value(&mut self, fqn: &FullyQualifiedName, ctx: &Rc<Ctx>, span: &Span) -> Result<Value> {
+    let Some(def) = self.state.loaded.defs.get(fqn) else {
+      return self.invariant(span, Invariant::UnboundFreeVariable(fqn.clone()));
     };
     let closure = match def.view() {
       DefView::Defun(_) => Closure::Defun(DefunClosure {
-        fqn,
-        def,
-        ctx: env.ctx.clone(),
+        fqn: fqn.clone(),
+        def: def.clone(),
+        ctx: ctx.clone(),
       }),
       DefView::Const(c) => {
         return match &c.value {
           kda_pact_ir::ConstValue::Value(v) => Ok(Value::Pact(v.clone())),
-          kda_pact_ir::ConstValue::Term(_) => self.invariant(span, Invariant::DefConstNotEvaluated(fqn)),
+          kda_pact_ir::ConstValue::Term(_) => self.invariant(span, Invariant::DefConstNotEvaluated(fqn.clone())),
         };
       },
       DefView::Pact(_) => Closure::DefPact(DefPactClosure {
-        fqn,
-        def,
-        ctx: env.ctx.clone(),
+        fqn: fqn.clone(),
+        def: def.clone(),
+        ctx: ctx.clone(),
         span: span.clone(),
       }),
       DefView::Table(t) => {
@@ -548,36 +567,78 @@ impl Machine {
             name: t.name.clone(),
             module: fqn.module.clone(),
           },
-          hash: fqn.hash,
+          hash: fqn.hash.clone(),
           schema: t.schema.clone(),
         }))));
       },
       DefView::Cap(_) => Closure::CapToken(CapTokenClosure {
-        fqn,
-        def,
+        fqn: fqn.clone(),
+        def: def.clone(),
         span: span.clone(),
       }),
       DefView::Schema(s) => {
         let kind = kda_pact_ir::def::DefKind::Schema(s.schema.clone());
         return self.invariant(span, Invariant::InvalidDefKind(kind, "in var position"));
       },
-      DefView::Signature => return self.invariant(span, Invariant::UnboundFreeVariable(fqn)),
+      DefView::Signature => return self.invariant(span, Invariant::UnboundFreeVariable(fqn.clone())),
     };
     Ok(Value::Closure(Rc::new(closure)))
   }
 
-  fn eval_app(&mut self, code: &Code, span: &Span, func: ExprId, args: &[ExprId], env: &Env) -> Result<Value> {
+  fn eval_app(&mut self, code: &Rc<Code>, span: &Span, func: NodeId, args: &[NodeId], env: &Env) -> Result<Value> {
+    if let Node::TopLevel(fqn) = code.node(func)
+      && let Some(def) = self.state.loaded.defs.get(fqn)
+      && matches!(def.view(), DefView::Defun(_))
+    {
+      // What evaluating the name and applying its closure does, without
+      // the closure.
+      let def = def.clone();
+      if let Some(c) = &self.coverage {
+        c.expr(code.span(func));
+      }
+      let mut vals = Args::with_capacity(args.len());
+      for a in args {
+        vals.push(self.eval(code, *a, env)?);
+      }
+      let mapped = self.mapped_site(span);
+      let site = mapped.as_ref().unwrap_or(span);
+      return self.apply_defun(site, None, fqn, &def, &env.ctx, vals);
+    }
     let f = self.eval(code, func, env)?;
     let clo = match f {
       Value::Closure(c) if c.is_partial() => return self.fail(span, EvalError::CannotApplyPartialClosure),
       Value::Closure(c) => c,
       Value::Pact(_) => return self.fail(span, EvalError::CannotApplyValueToNonClosure),
     };
-    let mut vals = Vec::with_capacity(args.len());
+    let mut vals = Args::with_capacity(args.len());
     for a in args {
       vals.push(self.eval(code, *a, env)?);
     }
     self.apply(span, &clo, vals)
+  }
+
+  /// A native applied to its arity where it is written: what applying its
+  /// closure does, without the closure.
+  fn eval_call_native(
+    &mut self,
+    code: &Rc<Code>,
+    span: &Span,
+    native: Builtin,
+    func: NodeId,
+    args: &[NodeId],
+    env: &Env,
+  ) -> Result<Value> {
+    let native_span = code.span(func);
+    if let Some(c) = &self.coverage {
+      c.expr(native_span);
+    }
+    let mut vals = Args::with_capacity(args.len());
+    for a in args {
+      vals.push(self.eval(code, *a, env)?);
+    }
+    let mapped = self.mapped_site(span);
+    let site = mapped.as_ref().unwrap_or(span);
+    self.call_core(native, &vals, &env.ctx, native_span, site)
   }
 
   // Application.
@@ -585,12 +646,12 @@ impl Machine {
   /// Applies a closure from the call site `site`. Errors of the application
   /// itself report where the function is, as the chain does; its stack
   /// frame and its charge in the gas log report the call site.
-  pub(crate) fn apply(&mut self, site: &Span, clo: &Rc<Closure>, args: Vec<Value>) -> Result<Value> {
+  pub(crate) fn apply(&mut self, site: &Span, clo: &Rc<Closure>, args: Args) -> Result<Value> {
     let mapped = self.mapped_site(site);
     let site = mapped.as_ref().unwrap_or(site);
     match &**clo {
-      Closure::Defun(d) => self.apply_defun(site, clo, d, args),
-      Closure::Lambda(l) => self.apply_lambda(site, l, args),
+      Closure::Defun(d) => self.apply_defun(site, Some(clo), &d.fqn, &d.def, &d.ctx, args),
+      Closure::Lambda(lambda) => self.apply_lambda(site, lambda, args),
       Closure::Partial(p) => self.apply_partial(site, p, args),
       Closure::Native(n) => self.apply_native(site, clo, n, args),
       Closure::DefPact(d) => self.apply_defpact(site, d, args),
@@ -600,7 +661,7 @@ impl Machine {
 
   /// Enforces and type-checks supplied arguments against their parameters,
   /// for a function at `span` called from `site`.
-  fn check_args(&mut self, span: &Span, site: &Span, params: &[Arg], args: Vec<Value>) -> Result<Vec<PactValue>> {
+  fn check_args(&mut self, span: &Span, site: &Span, params: &[Arg], args: Args) -> Result<Vec<PactValue>> {
     let mut out = Vec::with_capacity(args.len());
     for (a, p) in args.into_iter().zip(params) {
       let pv = called_from(site, self.pact_value(span, a))?;
@@ -616,70 +677,107 @@ impl Machine {
     called_from(site, self.fail(span, EvalError::ClosureAppliedToTooManyArgs))
   }
 
-  fn apply_defun(&mut self, site: &Span, clo: &Rc<Closure>, d: &DefunClosure, args: Vec<Value>) -> Result<Value> {
-    let DefView::Defun(defun) = d.def.view() else {
-      return self.invariant(&Span::default(), Invariant::ExpectedDefun(d.fqn.clone()));
+  /// The compiled body `sel` of a definition.
+  pub(crate) fn def_code(&mut self, span: &Span, def: &DefRef, sel: BodySel) -> Result<Rc<Code>> {
+    match self.code.get(def, sel) {
+      Some(code) => Ok(code),
+      None => self.invariant(span, Invariant::InvalidBoundVariable("definition body".into())),
+    }
+  }
+
+  /// Pushes a frame for `f` holding `params` and the `captured` values, and
+  /// returns its first slot.
+  pub(crate) fn push_frame_slots(
+    &mut self,
+    f: &Function,
+    params: impl IntoIterator<Item = Value>,
+    captured: &[Value],
+  ) -> usize {
+    let base = self.slots.len();
+    self.slots.extend(params);
+    self
+      .slots
+      .resize(base + f.frame_size as usize, Value::Pact(PactValue::Unit));
+    for ((_, inner), v) in f.captures.iter().zip(captured) {
+      self.slots[base + *inner as usize] = v.clone();
+    }
+    base
+  }
+
+  /// Applies the defun `def`, named `fqn`, whose closure is `clo` when
+  /// there is one.
+  fn apply_defun(
+    &mut self,
+    site: &Span,
+    clo: Option<&Rc<Closure>>,
+    fqn: &FullyQualifiedName,
+    def: &DefRef,
+    ctx: &Rc<Ctx>,
+    args: Args,
+  ) -> Result<Value> {
+    let DefView::Defun(defun) = def.view() else {
+      return self.invariant(&Span::default(), Invariant::ExpectedDefun(fqn.clone()));
     };
     let root = defun.body.root();
     let span = defun.body.span(root);
-    let (params, inner): (&[Arg], ExprId) = match defun.body.expr(root) {
-      Expr::Lam { args, body } => (args, *body),
-      Expr::Nullary(b) => (&[], *b),
-      _ => return self.invariant(span, Invariant::MalformedDefun(d.fqn.clone())),
+    let params: &[Arg] = match defun.body.expr(root) {
+      Expr::Lam { args, .. } => args,
+      Expr::Nullary(_) => &[],
+      _ => return self.invariant(span, Invariant::MalformedDefun(fqn.clone())),
     };
     let (n, k) = (args.len(), params.len());
-    let code = Code::Def(d.def.clone(), BodySel::Main);
     if n == k {
       if k > 0 {
-        self.charge_logged(span, site, GasArgs::ApplyLam(Some(&d.fqn), n))?;
+        self.charge_logged(span, site, GasArgs::ApplyLam(Some(fqn), n))?;
       }
       let pvs = self.check_args(span, site, params, args)?;
-      let locals = Locals::default().extend(pvs.iter().cloned().map(Value::Pact));
+      let code = self.def_code(span, def, BodySel::Main)?;
+      let base = self.push_frame_slots(&code.entry, pvs.iter().cloned().map(Value::Pact), &[]);
       let frame = StackFrame {
-        name: d.fqn.clone(),
+        name: fqn.clone(),
         args: pvs,
         kind: FrameKind::Defun,
         span: site.clone(),
       };
-      let env = Env {
-        locals,
-        ctx: d.ctx.clone(),
-      };
-      return self
-        .eval_in_frame(frame, defun.spec.ty.as_ref(), &code, inner, env, span)
-        .map(Value::Pact);
+      let env = Env { base, ctx: ctx.clone() };
+      let r = self.eval_in_frame(frame, defun.spec.ty.as_ref(), &code, code.entry.body, env, span);
+      self.slots.truncate(base);
+      return r.map(Value::Pact);
     }
     if n > k {
       return self.too_many_args(span, site);
     }
     if n == 0 {
-      return Ok(Value::Closure(clo.clone()));
+      let clo = clo.cloned().unwrap_or_else(|| {
+        Rc::new(Closure::Defun(DefunClosure {
+          fqn: fqn.clone(),
+          def: def.clone(),
+          ctx: ctx.clone(),
+        }))
+      });
+      return Ok(Value::Closure(clo));
     }
-    self.charge_logged(span, site, GasArgs::ApplyLam(Some(&d.fqn), n))?;
+    self.charge_logged(span, site, GasArgs::ApplyLam(Some(fqn), n))?;
     let pvs = self.check_args(span, site, params, args)?;
+    let code = self.def_code(span, def, BodySel::Main)?;
     Ok(Value::Closure(Rc::new(Closure::Partial(PartialClosure {
-      frame: Some(d.fqn.clone()),
+      frame: Some(fqn.clone()),
       code,
-      body: inner,
+      function: FunctionRef::Entry,
+      captured: Box::default(),
+      applied: pvs.into_iter().map(Value::Pact).collect(),
       remaining: params[n..].to_vec(),
-      applied: n,
       ret: defun.spec.ty.clone(),
-      locals: Locals::default().extend(pvs.into_iter().map(Value::Pact)),
-      ctx: d.ctx.clone(),
+      ctx: ctx.clone(),
       span: span.clone(),
       site: site.clone(),
     }))))
   }
 
-  fn apply_lambda(&mut self, site: &Span, l: &LambdaClosure, args: Vec<Value>) -> Result<Value> {
-    let body = l.code.body();
-    let span = body.span(l.lam);
-    let (params, inner): (&[Arg], ExprId) = match body.expr(l.lam) {
-      Expr::Lam { args, body } => (args, *body),
-      Expr::Nullary(b) => (&[], *b),
-      _ => return self.invariant(span, Invariant::InvalidBoundVariable("lambda".into())),
-    };
-    let (n, k) = (args.len(), params.len());
+  fn apply_lambda(&mut self, site: &Span, lambda: &LambdaClosure, args: Args) -> Result<Value> {
+    let function = lambda.code.lambda(lambda.function);
+    let span = lambda.code.span(function.node);
+    let (n, k) = (args.len(), function.params.len());
     if n > k {
       return self.too_many_args(span, site);
     }
@@ -687,76 +785,81 @@ impl Machine {
       if k > 0 {
         self.charge_logged(span, site, GasArgs::ApplyLam(None, n))?;
       }
+      let base = self.push_frame_slots(function, args, &lambda.captured);
       let env = Env {
-        locals: l.locals.extend(args),
-        ctx: l.ctx.clone(),
+        base,
+        ctx: lambda.ctx.clone(),
       };
-      let v = self.eval(&l.code, inner, &env)?;
-      return Ok(Value::Pact(called_from(site, self.pact_value(span, v))?));
+      let r = self.eval(&lambda.code, function.body, &env);
+      self.slots.truncate(base);
+      return Ok(Value::Pact(called_from(site, self.pact_value(span, r?))?));
     }
     self.charge_logged(span, site, GasArgs::ApplyLam(None, n))?;
-    let pvs = self.check_args(span, site, params, args)?;
+    let pvs = self.check_args(span, site, &function.params, args)?;
     Ok(Value::Closure(Rc::new(Closure::Partial(PartialClosure {
       frame: None,
-      code: l.code.clone(),
-      body: inner,
-      remaining: params[n..].to_vec(),
-      applied: n,
+      code: lambda.code.clone(),
+      function: FunctionRef::Lambda(lambda.function),
+      captured: lambda.captured.clone(),
+      applied: pvs.into_iter().map(Value::Pact).collect(),
+      remaining: function.params[n..].to_vec(),
       ret: None,
-      locals: l.locals.extend(pvs.into_iter().map(Value::Pact)),
-      ctx: l.ctx.clone(),
+      ctx: lambda.ctx.clone(),
       span: span.clone(),
       site: site.clone(),
     }))))
   }
 
-  fn apply_partial(&mut self, site: &Span, p: &PartialClosure, args: Vec<Value>) -> Result<Value> {
+  fn apply_partial(&mut self, site: &Span, p: &PartialClosure, args: Args) -> Result<Value> {
     let span = &p.span;
     self.charge_logged(span, site, GasArgs::ApplyLam(p.frame.as_ref(), args.len()))?;
     let n = args.len();
     let matched = n.min(p.remaining.len());
-    let mut args = args;
-    let extra = args.split_off(matched);
     let pvs = self.check_args(span, site, &p.remaining, args)?;
-    if !extra.is_empty() {
+    if n > matched {
       return self.too_many_args(span, site);
     }
-    let locals = p.locals.extend(pvs.into_iter().map(Value::Pact));
+    let applied = p.applied.iter().cloned().chain(pvs.into_iter().map(Value::Pact));
     if matched < p.remaining.len() {
       return Ok(Value::Closure(Rc::new(Closure::Partial(PartialClosure {
         frame: p.frame.clone(),
         code: p.code.clone(),
-        body: p.body,
+        function: p.function,
+        captured: p.captured.clone(),
+        applied: applied.collect(),
         remaining: p.remaining[matched..].to_vec(),
-        applied: p.applied + matched,
         ret: p.ret.clone(),
-        locals,
         ctx: p.ctx.clone(),
         span: span.clone(),
         site: p.site.clone(),
       }))));
     }
+    let f = p.code.function(p.function);
+    let base = self.push_frame_slots(f, applied, &p.captured);
     let env = Env {
-      locals,
+      base,
       ctx: p.ctx.clone(),
     };
-    if let Some(fqn) = &p.frame {
-      // The reference records no arguments in this frame.
-      let frame = StackFrame {
-        name: fqn.clone(),
-        args: Vec::new(),
-        kind: FrameKind::Defun,
-        span: p.site.clone(),
-      };
-      return self
-        .eval_in_frame(frame, p.ret.as_ref(), &p.code, p.body, env, span)
-        .map(Value::Pact);
-    }
-    let v = self.eval(&p.code, p.body, &env)?;
-    Ok(Value::Pact(called_from(site, self.pact_value(span, v))?))
+    let r = match &p.frame {
+      Some(fqn) => {
+        // The reference records no arguments in this frame.
+        let frame = StackFrame {
+          name: fqn.clone(),
+          args: Vec::new(),
+          kind: FrameKind::Defun,
+          span: p.site.clone(),
+        };
+        self.eval_in_frame(frame, p.ret.as_ref(), &p.code, f.body, env, span)
+      },
+      None => self
+        .eval(&p.code, f.body, &env)
+        .and_then(|v| called_from(site, self.pact_value(span, v))),
+    };
+    self.slots.truncate(base);
+    r.map(Value::Pact)
   }
 
-  fn apply_native(&mut self, site: &Span, clo: &Rc<Closure>, n: &NativeClosure, args: Vec<Value>) -> Result<Value> {
+  fn apply_native(&mut self, site: &Span, clo: &Rc<Closure>, n: &NativeClosure, args: Args) -> Result<Value> {
     let span = &n.span;
     let len = args.len();
     if len == n.arity {
@@ -784,13 +887,7 @@ impl Machine {
     }))))
   }
 
-  pub(crate) fn call_native(
-    &mut self,
-    native: &NativeFn,
-    args: Vec<Value>,
-    ctx: &Rc<Ctx>,
-    span: &Span,
-  ) -> Result<Value> {
+  pub(crate) fn call_native(&mut self, native: &NativeFn, args: Args, ctx: &Rc<Ctx>, span: &Span) -> Result<Value> {
     self.call_native_at(native, args, ctx, span, span)
   }
 
@@ -800,30 +897,29 @@ impl Machine {
   fn call_native_at(
     &mut self,
     native: &NativeFn,
-    args: Vec<Value>,
+    args: Args,
     ctx: &Rc<Ctx>,
     span: &Span,
     site: &Span,
   ) -> Result<Value> {
     match native {
-      NativeFn::Core(b) => {
-        self.charge_logged(span, site, GasArgs::Native(*b))?;
-        let outer = std::mem::replace(
-          &mut self.log_site,
-          (site != span).then_some((span.clone(), site.clone())),
-        );
-        let r = crate::natives::call(self, *b, &args, ctx, span);
-        self.log_site = outer;
-        r
-      },
+      NativeFn::Core(b) => self.call_core(*b, &args, ctx, span, site),
       NativeFn::Host(h) => match self.host.clone() {
-        Some(host) => host.call(self, *h, args, ctx, span),
+        Some(host) => host.call(self, *h, args.into_vec(), ctx, span),
         None => self.invariant(span, Invariant::InvalidBoundVariable("host native".into())),
       },
     }
   }
 
-  fn apply_defpact(&mut self, site: &Span, d: &DefPactClosure, args: Vec<Value>) -> Result<Value> {
+  fn call_core(&mut self, b: Builtin, args: &[Value], ctx: &Rc<Ctx>, span: &Span, site: &Span) -> Result<Value> {
+    self.charge_logged(span, site, GasArgs::Native(b))?;
+    let outer = std::mem::replace(&mut self.log_site, (site != span).then(|| (span.clone(), site.clone())));
+    let r = crate::natives::call(self, b, args, ctx, span);
+    self.log_site = outer;
+    r
+  }
+
+  fn apply_defpact(&mut self, site: &Span, d: &DefPactClosure, args: Args) -> Result<Value> {
     let span = &d.span;
     let DefView::Pact(p) = d.def.view() else {
       return self.invariant(span, Invariant::ExpectedDefPact(d.fqn.clone()));
@@ -836,7 +932,7 @@ impl Machine {
     self.init_defpact(span, site, d, pvs)
   }
 
-  fn apply_cap_token(&mut self, site: &Span, c: &CapTokenClosure, args: Vec<Value>) -> Result<Value> {
+  fn apply_cap_token(&mut self, site: &Span, c: &CapTokenClosure, args: Args) -> Result<Value> {
     let span = &c.span;
     let DefView::Cap(cap) = c.def.view() else {
       return self.invariant(span, Invariant::ExpectedDefCap(c.fqn.clone()));
@@ -861,8 +957,8 @@ impl Machine {
     &mut self,
     frame: StackFrame,
     ret: Option<&Type>,
-    code: &Code,
-    body: ExprId,
+    code: &Rc<Code>,
+    body: NodeId,
     mut env: Env,
     span: &Span,
   ) -> Result<PactValue> {
@@ -916,20 +1012,8 @@ impl Machine {
   /// Merges a stored module's definitions and dependencies into the loaded
   /// map.
   pub(crate) fn merge_loaded(&mut self, stored: &Arc<StoredModule>) {
-    let name = stored.name().clone();
-    let hash = stored.hash().clone();
-    for (fqn, d) in &stored.deps {
-      self.state.loaded.defs.insert(fqn.clone(), d.clone());
-    }
-    for (n, d) in stored.own_defs() {
-      let fqn = FullyQualifiedName {
-        module: name.clone(),
-        name: n,
-        hash: hash.clone(),
-      };
-      self.state.loaded.defs.insert(fqn, d);
-    }
-    self.state.loaded.modules.insert(name, stored.clone());
+    self.merges.merge(&mut self.state.loaded.defs, stored);
+    self.state.loaded.modules.insert(stored.name().clone(), stored.clone());
   }
 
   /// Reads a module from the database, charging for the load.
@@ -1026,7 +1110,7 @@ impl Machine {
     def: DefRef,
     fqn: FullyQualifiedName,
     ctx: &Rc<Ctx>,
-    args: Vec<Value>,
+    args: Args,
   ) -> Result<Value> {
     let clo = Rc::new(Closure::Defun(DefunClosure {
       fqn,
@@ -1038,10 +1122,10 @@ impl Machine {
 
   // Forms.
 
-  fn eval_form(&mut self, code: &Code, span: &Span, form: &Form, env: &Env) -> Result<Value> {
+  fn eval_form(&mut self, code: &Rc<Code>, span: &Span, form: &FormNode, env: &Env) -> Result<Value> {
     match form {
-      Form::And(left, right) | Form::Or(left, right) => {
-        let is_and = matches!(form, Form::And(..));
+      FormNode::And(left, right) | FormNode::Or(left, right) => {
+        let is_and = matches!(form, FormNode::And(..));
         let first = self.eval(code, *left, env)?;
         if self.expect_bool(span, &first)? != is_and {
           return Ok(first);
@@ -1050,7 +1134,7 @@ impl Machine {
         self.expect_bool(span, &second)?;
         Ok(second)
       },
-      Form::If(c, t, e) => {
+      FormNode::If(c, t, e) => {
         let v = self.eval(code, *c, env)?;
         let taken = self.expect_bool(span, &v)?;
         if let Some(cov) = &self.coverage {
@@ -1062,14 +1146,14 @@ impl Machine {
           self.eval(code, *e, env)
         }
       },
-      Form::Enforce(cond, msg) => {
+      FormNode::Enforce(cond, msg) => {
         let purity = if self.flag(Flag::DisablePact53) {
           Purity::SysOnly
         } else {
           Purity::ReadOnly
         };
         let env = Env {
-          locals: env.locals.clone(),
+          base: env.base,
           ctx: env.ctx.narrowed(purity),
         };
         let v = self.eval(code, *cond, &env)?;
@@ -1079,22 +1163,22 @@ impl Machine {
         let m = self.eval(code, *msg, &env)?;
         self.enforce_error(span, m)
       },
-      Form::Error(msg) => {
+      FormNode::Error(msg) => {
         let m = self.eval(code, *msg, env)?;
         self.enforce_error(span, m)
       },
-      Form::Pure(e) => {
+      FormNode::Pure(e) => {
         let env = Env {
-          locals: env.locals.clone(),
+          base: env.base,
           ctx: env.ctx.narrowed(Purity::ReadOnly),
         };
         self.eval(code, *e, &env)
       },
-      Form::Try(default, body) => {
+      FormNode::Try(default, body) => {
         self.charge(span, GasArgs::Constant(self.gas.config().uncons_work))?;
         let saved = self.save();
         let inner = Env {
-          locals: env.locals.clone(),
+          base: env.base,
           ctx: env.ctx.narrowed(Purity::ReadOnly),
         };
         match self.eval(code, *body, &inner) {
@@ -1105,8 +1189,8 @@ impl Machine {
           r => r,
         }
       },
-      Form::EnforceOne(msg, conds) => self.eval_enforce_one(code, span, *msg, *conds, env),
-      Form::WithCapability(cap, body) => {
+      FormNode::EnforceOne { msg, conds } => self.eval_enforce_one(code, span, *msg, conds.as_deref(), env),
+      FormNode::WithCapability(cap, body) => {
         if env.ctx.in_cap {
           return self.fail(span, EvalError::FormIllegalWithinDefcap("with-capability"));
         }
@@ -1119,14 +1203,14 @@ impl Machine {
         self.guard_module_call(span, &token.name.module)?;
         self.eval_cap(
           span,
-          env,
+          &env.ctx,
           &token,
           crate::caps::Pop::Invoke,
           true,
           crate::caps::After::Expr(code, *body, env),
         )
       },
-      Form::CreateUserGuard(app) => self.eval_create_user_guard(code, span, *app, env),
+      FormNode::CreateUserGuard(target) => self.eval_create_user_guard(code, span, target.as_ref(), env),
     }
   }
 
@@ -1138,8 +1222,15 @@ impl Machine {
     }
   }
 
-  fn eval_enforce_one(&mut self, code: &Code, span: &Span, msg: ExprId, conds: ExprId, env: &Env) -> Result<Value> {
-    let Expr::List(items) = code.body().expr(conds) else {
+  fn eval_enforce_one(
+    &mut self,
+    code: &Rc<Code>,
+    span: &Span,
+    msg: NodeId,
+    conds: Option<&[NodeId]>,
+    env: &Env,
+  ) -> Result<Value> {
+    let Some(items) = conds else {
       return self.fail(
         span,
         EvalError::NativeExecution {
@@ -1158,7 +1249,7 @@ impl Machine {
     self.charge(span, GasArgs::Constant(self.gas.config().uncons_work))?;
     let saved = self.save();
     let env = Env {
-      locals: env.locals.clone(),
+      base: env.base,
       ctx: env.ctx.narrowed(Purity::ReadOnly),
     };
     for c in items {
@@ -1177,25 +1268,13 @@ impl Machine {
     self.enforce_error(span, m)
   }
 
-  fn eval_create_user_guard(&mut self, code: &Code, span: &Span, app: ExprId, env: &Env) -> Result<Value> {
-    let body = code.body();
-    let target = match body.expr(app) {
-      Expr::App { func, args } => match body.expr(*func) {
-        Expr::Var(Name {
-          text,
-          kind: NameKind::TopLevel(m, h),
-        }) => Some((
-          FullyQualifiedName {
-            module: m.clone(),
-            name: text.clone(),
-            hash: h.clone(),
-          },
-          args,
-        )),
-        _ => None,
-      },
-      _ => None,
-    };
+  fn eval_create_user_guard(
+    &mut self,
+    code: &Rc<Code>,
+    span: &Span,
+    target: Option<&(Box<FullyQualifiedName>, Box<[NodeId]>)>,
+    env: &Env,
+  ) -> Result<Value> {
     let Some((fqn, args)) = target else {
       return self.fail(
         span,
@@ -1210,18 +1289,18 @@ impl Machine {
       let v = self.eval(code, *a, env)?;
       pvs.push(self.pact_value(span, v)?);
     }
-    match self.state.loaded.defs.get(&fqn).map(DefRef::view) {
+    match self.state.loaded.defs.get(fqn).map(DefRef::view) {
       Some(DefView::Defun(_)) => Ok(Value::Pact(PactValue::Guard(Arc::new(kda_pact_value::Guard::User(
         kda_pact_value::UserGuard {
-          function: qualified(&fqn),
+          function: qualified(fqn),
           args: pvs,
         },
       ))))),
       Some(view) => {
         let kind = def_kind(view);
-        self.fail(span, EvalError::UserGuardMustBeADefun(qualified(&fqn), kind))
+        self.fail(span, EvalError::UserGuardMustBeADefun(qualified(fqn), kind))
       },
-      None => self.invariant(span, Invariant::UnboundFreeVariable(fqn)),
+      None => self.invariant(span, Invariant::UnboundFreeVariable((**fqn).clone())),
     }
   }
 
@@ -1255,16 +1334,6 @@ pub(crate) fn len_int(n: usize) -> i64 {
 /// A word as the reference's `Int`, which `fromIntegral` wraps.
 pub(crate) fn word_int(n: u64) -> i64 {
   i64::from_ne_bytes(n.to_ne_bytes())
-}
-
-pub(crate) fn literal(l: &Literal) -> PactValue {
-  match l {
-    Literal::String(s) => PactValue::String(s.clone()),
-    Literal::Integer(i) => PactValue::Integer(i.clone()),
-    Literal::Decimal(d) => PactValue::Decimal(d.clone()),
-    Literal::Unit => PactValue::Unit,
-    Literal::Bool(b) => PactValue::Bool(*b),
-  }
 }
 
 pub(crate) fn qualified(f: &FullyQualifiedName) -> QualifiedName {

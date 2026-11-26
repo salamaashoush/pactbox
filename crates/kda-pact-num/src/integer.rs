@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
+use std::sync::OnceLock;
 
 use kda_pact_syntax::chars::is_space;
 use num_bigint::{BigInt, Sign};
@@ -32,9 +34,13 @@ impl Integer {
 
   #[must_use]
   pub fn to_big(&self) -> BigInt {
+    self.big().into_owned()
+  }
+
+  fn big(&self) -> Cow<'_, BigInt> {
     match &self.0 {
-      Repr::Small(i) => BigInt::from(*i),
-      Repr::Big(b) => (**b).clone(),
+      Repr::Small(i) => Cow::Owned(BigInt::from(*i)),
+      Repr::Big(b) => Cow::Borrowed(b),
     }
   }
 
@@ -148,7 +154,7 @@ impl Integer {
     {
       return Self(Repr::Small(r));
     }
-    Self::from_big(big(&self.to_big(), &other.to_big()))
+    Self::from_big(big(&self.big(), &other.big()))
   }
 
   /// Floor division, Haskell's `div`. `None` when dividing by zero.
@@ -192,8 +198,57 @@ impl Integer {
     {
       return Some((Self(Repr::Small(q)), Self(Repr::Small(r))));
     }
-    let (q, r) = self.to_big().div_rem(&other.to_big());
+    let (q, r) = self.big().div_rem(&other.big());
     Some((Self::from_big(q), Self::from_big(r)))
+  }
+
+  /// `self / 10^k` and `k`, for the largest `k <= max` with `10^k`
+  /// dividing `self`.
+  pub(crate) fn strip_ten_powers(&self, max: u8) -> (Self, u8) {
+    match &self.0 {
+      Repr::Small(i) => {
+        let (mut i, mut k) = (*i, 0);
+        while k < max && i % 10 == 0 {
+          i /= 10;
+          k += 1;
+        }
+        (Self(Repr::Small(i)), k)
+      },
+      Repr::Big(b) => {
+        // 2^k divides anything 10^k does, so the binary trailing zeros
+        // bound `k` without dividing.
+        let twos = b.trailing_zeros().unwrap_or(0);
+        let mut limit = u64::from(max).min(twos);
+        let mut stripped = 0u8;
+        let mut cur: Cow<'_, BigInt> = Cow::Borrowed(b);
+        let mut try_strip = |cur: &mut Cow<'_, BigInt>, step: u8, limit: &mut u64| {
+          if u64::from(step) > *limit {
+            return false;
+          }
+          let (q, r) = cur.div_rem(Self::ten_pow_cached(u32::from(step)).big().as_ref());
+          if r.sign() == Sign::NoSign {
+            *cur = Cow::Owned(q);
+            *limit -= u64::from(step);
+            stripped += step;
+            true
+          } else {
+            false
+          }
+        };
+        if try_strip(&mut cur, 1, &mut limit) {
+          while try_strip(&mut cur, 19, &mut limit) {}
+          // Fewer than 19 zeros remain: one try per binary digit.
+          for step in [16, 8, 4, 2, 1] {
+            try_strip(&mut cur, step, &mut limit);
+          }
+        }
+        let rest = match cur {
+          Cow::Borrowed(_) => self.clone(),
+          Cow::Owned(q) => Self::from_big(q),
+        };
+        (rest, stripped)
+      },
+    }
   }
 
   #[must_use]
@@ -209,7 +264,29 @@ impl Integer {
   /// `10^exp`.
   #[must_use]
   pub fn ten_pow(exp: u32) -> Self {
-    Self(Repr::Small(10)).pow(exp)
+    Self::ten_pow_cached(exp).into_owned()
+  }
+
+  /// `10^exp`, shared for the exponents decimal arithmetic uses: up to
+  /// twice 255 places.
+  pub(crate) fn ten_pow_cached(exp: u32) -> Cow<'static, Self> {
+    const CACHED: u32 = 2 * 255;
+    static POWERS: OnceLock<Vec<Integer>> = OnceLock::new();
+    if exp > CACHED {
+      return Cow::Owned(Self(Repr::Small(10)).pow(exp));
+    }
+    let powers = POWERS.get_or_init(|| {
+      let ten = Self(Repr::Small(10));
+      let mut v = Vec::with_capacity(CACHED as usize + 1);
+      let mut p = Self::ONE;
+      for _ in 0..=CACHED {
+        let next = &p * &ten;
+        v.push(p);
+        p = next;
+      }
+      v
+    });
+    Cow::Borrowed(&powers[exp as usize])
   }
 
   /// `&`: bitwise and over the infinite two's-complement representation.

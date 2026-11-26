@@ -155,6 +155,9 @@ pub struct TableValue {
 /// owners.
 impl Drop for PactValue {
   fn drop(&mut self) {
+    if !self.is_compound() {
+      return;
+    }
     let mut pending = Vec::new();
     take_owned_children(self, &mut pending);
     while let Some(mut v) = pending.pop() {

@@ -1,6 +1,8 @@
 //! Guard enforcement: keysets and signature scoping, keyset references,
 //! user, capability, module and defpact guards.
 
+use std::rc::Rc;
+
 use kda_pact_db::DefView;
 use kda_pact_ir::Span;
 use kda_pact_num::Integer;
@@ -8,16 +10,16 @@ use kda_pact_value::{Guard, KeySet, KeySetName, KeySetPredicate, PactValue};
 
 use crate::env::Flag;
 use crate::error::{EvalError, Result, UserError};
-use crate::machine::{Env, Machine, builtin_by_name};
+use crate::machine::{Machine, builtin_by_name};
 use crate::state::QualCap;
-use crate::value::{NativeFn, Purity, Value};
+use crate::value::{Args, Ctx, NativeFn, Purity, Value};
 
 impl Machine {
   /// `enforceGuard`; `true` on success.
-  pub(crate) fn enforce_guard(&mut self, span: &Span, env: &Env, g: &Guard) -> Result<()> {
+  pub(crate) fn enforce_guard(&mut self, span: &Span, ctx: &Rc<Ctx>, g: &Guard) -> Result<()> {
     match g {
-      Guard::KeySet(ks) => self.enforce_keyset(span, env, ks),
-      Guard::KeySetRef(ksn) => self.enforce_keyset_name(span, env, ksn),
+      Guard::KeySet(ks) => self.enforce_keyset(span, ctx, ks),
+      Guard::KeySetRef(ksn) => self.enforce_keyset_name(span, ctx, ksn),
       Guard::User(ug) => {
         let (def, fqn) = self.module_member(span, &ug.function)?;
         let DefView::Defun(d) = def.view() else {
@@ -32,7 +34,7 @@ impl Machine {
         } else {
           Purity::ReadOnly
         };
-        let ctx = env.ctx.narrowed(purity);
+        let ctx = ctx.narrowed(purity);
         let args = ug.args.iter().cloned().map(Value::Pact).collect();
         self.call_defun(span, def, fqn, &ctx, args)?;
         Ok(())
@@ -69,7 +71,7 @@ impl Machine {
           return Ok(());
         }
         let m = self.get_module(span, &mg.module)?;
-        self.acquire_module_admin(span, env, &m)
+        self.acquire_module_admin(span, ctx, &m)
       },
       Guard::DefPact(dg) => {
         let current = self.defpact_id(span)?;
@@ -88,9 +90,9 @@ impl Machine {
     }
   }
 
-  pub(crate) fn enforce_keyset_name(&mut self, span: &Span, env: &Env, ksn: &KeySetName) -> Result<()> {
+  pub(crate) fn enforce_keyset_name(&mut self, span: &Span, ctx: &Rc<Ctx>, ksn: &KeySetName) -> Result<()> {
     match self.db.read_keyset(ksn) {
-      Ok(Some(ks)) => self.enforce_keyset(span, env, &ks),
+      Ok(Some(ks)) => self.enforce_keyset(span, ctx, &ks),
       Ok(None) => self.fail(span, EvalError::NoSuchKeySet(ksn.clone())),
       Err(e) => self.fail(span, EvalError::from(e)),
     }
@@ -98,7 +100,7 @@ impl Machine {
 
   /// `isKeysetInSigs`: counts the signers whose key is in the keyset and
   /// whose signature scope admits the capabilities in force.
-  pub(crate) fn enforce_keyset(&mut self, span: &Span, env: &Env, ks: &KeySet) -> Result<()> {
+  pub(crate) fn enforce_keyset(&mut self, span: &Span, ctx: &Rc<Ctx>, ks: &KeySet) -> Result<()> {
     let caps = &self.state.caps;
     let granted: Vec<&QualCap> = if caps.being_evaluated.is_empty() {
       caps.granted().collect()
@@ -123,14 +125,14 @@ impl Machine {
         if !matches!(def.view(), DefView::Defun(_)) {
           return self.fail(span, EvalError::InvalidCustomKeysetPredicate("expected defun"));
         }
-        let r = self.call_defun(span, def, fqn, &env.ctx, counts(count, matched))?;
+        let r = self.call_defun(span, def, fqn, ctx, counts(count, matched))?;
         self.predicate_result(span, &r)?
       },
       KeySetPredicate::CustomBare(name) => {
         let Some(b) = builtin_by_name(name, self.env.flags) else {
           return self.fail(span, EvalError::InvalidCustomKeysetPredicate("expected native"));
         };
-        let r = self.call_native(&NativeFn::Core(b), counts(count, matched), &env.ctx, span)?;
+        let r = self.call_native(&NativeFn::Core(b), counts(count, matched), ctx, span)?;
         self.predicate_result(span, &r)?
       },
     };
@@ -160,7 +162,7 @@ impl Machine {
   }
 }
 
-fn counts(count: usize, matched: usize) -> Vec<Value> {
+fn counts(count: usize, matched: usize) -> Args {
   [count, matched]
     .into_iter()
     .map(|n| Value::Pact(PactValue::Integer(Integer::from(i64::try_from(n).unwrap_or(i64::MAX)))))

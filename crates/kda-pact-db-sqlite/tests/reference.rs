@@ -362,4 +362,83 @@ mod tests {
     assert_eq!(db.tx_id(), TxId(1));
     assert!(db.read_row(&table(), "k").unwrap().is_some());
   }
+
+  fn module_version(txid: u64) -> Arc<StoredModule> {
+    Arc::new(StoredModule::decode(&stored("SYS:Modules", txid, "free.m"), Locations::Line).unwrap())
+  }
+
+  fn read_hash(db: &mut SqliteDb) -> Option<String> {
+    let (m, size) = db.read_module(&module_name()).unwrap()?;
+    assert_eq!(size, m.encode(Locations::Line).len() as u64);
+    Some(m.hash().to_string())
+  }
+
+  #[test]
+  fn cached_modules_follow_upgrades_and_rollbacks() {
+    let (v1, v2) = (module_version(2), module_version(12));
+    let (h1, h2) = (Some(v1.hash().to_string()), Some(v2.hash().to_string()));
+    assert_ne!(h1, h2);
+    let mut db = SqliteDb::open_in_memory(Locations::Line).unwrap();
+    assert_eq!(read_hash(&mut db), None);
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.write_module(&module_name(), v1).unwrap();
+    db.commit_tx().unwrap();
+    assert_eq!(read_hash(&mut db), h1);
+    assert_eq!(read_hash(&mut db), h1);
+
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.write_module(&module_name(), v2.clone()).unwrap();
+    assert_eq!(read_hash(&mut db), h2);
+    db.rollback_tx().unwrap();
+    assert_eq!(read_hash(&mut db), h1);
+
+    db.begin_tx(ExecutionMode::Local).unwrap();
+    db.write_module(&module_name(), v2.clone()).unwrap();
+    assert_eq!(read_hash(&mut db), h2);
+    db.commit_tx().unwrap();
+    assert_eq!(read_hash(&mut db), h1);
+
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    assert_eq!(read_hash(&mut db), h1);
+    db.write_module(&module_name(), v2).unwrap();
+    assert_eq!(read_hash(&mut db), h2);
+    db.commit_tx().unwrap();
+    assert_eq!(read_hash(&mut db), h2);
+  }
+
+  #[test]
+  fn another_connection_upgrading_a_module_empties_the_cache() {
+    let path = scratch("module-cache");
+    let mut ours = SqliteDb::open(&path, Pragmas::Unchanged, Locations::Line).unwrap();
+    ours.begin_tx(ExecutionMode::Transactional).unwrap();
+    ours.write_module(&module_name(), module_version(2)).unwrap();
+    ours.commit_tx().unwrap();
+    assert_eq!(read_hash(&mut ours), Some(module_version(2).hash().to_string()));
+
+    let mut other = SqliteDb::open(&path, Pragmas::Unchanged, Locations::Line).unwrap();
+    other.begin_tx(ExecutionMode::Transactional).unwrap();
+    other.write_module(&module_name(), module_version(12)).unwrap();
+    other.commit_tx().unwrap();
+    drop(other);
+    assert_eq!(read_hash(&mut ours), Some(module_version(12).hash().to_string()));
+  }
+
+  #[test]
+  fn a_module_written_after_reopening_is_shadowed_by_a_later_id() {
+    let path = scratch("module-reopen");
+    let mut db = SqliteDb::open(&path, Pragmas::Fast, Locations::Line).unwrap();
+    for _ in 0..2 {
+      db.begin_tx(ExecutionMode::Transactional).unwrap();
+      db.write_module(&module_name(), module_version(2)).unwrap();
+      db.commit_tx().unwrap();
+    }
+    drop(db);
+    let mut db = SqliteDb::open(&path, Pragmas::Fast, Locations::Line).unwrap();
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.write_module(&module_name(), module_version(12)).unwrap();
+    db.commit_tx().unwrap();
+    for _ in 0..2 {
+      assert_eq!(read_hash(&mut db), Some(module_version(2).hash().to_string()));
+    }
+  }
 }

@@ -1,14 +1,17 @@
 //! Capability acquisition, managed capabilities, events and module admin.
 
+use std::rc::Rc;
+
 use kda_pact_db::DefView;
-use kda_pact_ir::{CapMeta, ExprId, Governance, ManagedMeta, Span};
+use kda_pact_ir::{CapMeta, Governance, ManagedMeta, Span};
 use kda_pact_value::{CapToken, ModuleName, PactValue, QualifiedName, Text};
 
+use crate::compile::{Code, NodeId};
 use crate::env::Flag;
 use crate::error::{EvalError, Invariant, Result, UserError};
 use crate::machine::{Env, Machine, qualified};
 use crate::state::{CapSlot, FrameKind, Managed, ManagedCap, PactEvent, QualCap, StackFrame};
-use crate::value::{BodySel, Code, Locals, Value};
+use crate::value::{Args, BodySel, Ctx, Value};
 
 /// What happens to a capability's slot once its body is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +24,7 @@ pub(crate) enum Pop {
 
 /// What runs with the capability granted.
 pub(crate) enum After<'a> {
-  Expr(&'a Code, ExprId, &'a Env),
+  Expr(&'a Rc<Code>, NodeId, &'a Env),
   /// The reference's constant term at the capability's span.
   Value(Value),
 }
@@ -56,7 +59,7 @@ impl Machine {
   pub(crate) fn eval_cap(
     &mut self,
     span: &Span,
-    env: &Env,
+    ctx: &Rc<Ctx>,
     token: &CapToken,
     pop: Pop,
     normal: bool,
@@ -80,12 +83,8 @@ impl Machine {
         Invariant::ArgLengthMismatch(token.name.clone(), token.args.len(), cap.args.len()),
       );
     }
-    let code = Code::Def(def.clone(), BodySel::Main);
-    let root = cap.body.root();
-    let cap_env = Env {
-      locals: Locals::default().extend(token.args.iter().cloned().map(Value::Pact)),
-      ctx: env.ctx.with(|c| c.in_cap = true),
-    };
+    let code = self.def_code(span, &def, BodySel::Main)?;
+    let cap_ctx = ctx.with(|c| c.in_cap = true);
     let frame = StackFrame {
       name: token.name.clone(),
       args: token.args.clone(),
@@ -100,7 +99,7 @@ impl Machine {
           cap: qual,
           composed: Vec::new(),
         });
-        let v = self.eval_in_frame(frame, None, &code, root, cap_env, span)?;
+        let v = self.run_cap_body(span, frame, &code, token, cap_ctx, true)?;
         self.state.caps.being_evaluated = saved_evaluating;
         if !normal {
           return Ok(Value::Pact(v));
@@ -113,7 +112,7 @@ impl Machine {
           composed: Vec::new(),
         });
         self.state.caps.being_evaluated.push(qual);
-        self.run_cap_body(span, frame, &code, root, &cap_env)?;
+        self.run_cap_body(span, frame, &code, token, cap_ctx, false)?;
         self.state.caps.being_evaluated = saved_evaluating;
         self.finish_cap(span, pop, Some(event_of(token)), None, after)
       },
@@ -134,7 +133,7 @@ impl Machine {
           composed: Vec::new(),
         });
         self.state.caps.being_evaluated.push(qual);
-        self.run_cap_body(span, frame, &code, root, &cap_env)?;
+        self.run_cap_body(span, frame, &code, token, cap_ctx, false)?;
         self.state.caps.being_evaluated = saved_evaluating;
         self.finish_cap(span, pop, event, None, after)
       },
@@ -157,9 +156,9 @@ impl Machine {
           composed: Vec::new(),
         });
         self.state.caps.being_evaluated.push(mcap.original.clone());
-        self.run_cap_body(span, frame, &code, root, &cap_env)?;
+        self.run_cap_body(span, frame, &code, token, cap_ctx, false)?;
         if normal {
-          self.run_manager(span, env, &mcap, requested)?;
+          self.run_manager(span, ctx, &mcap, requested)?;
         }
         self.state.caps.being_evaluated = saved_evaluating;
         self.finish_cap(span, pop, event, Some(qual), after)
@@ -210,7 +209,7 @@ impl Machine {
 
   /// Applies the manager to the installed and requested values; its result
   /// becomes the installed value.
-  fn run_manager(&mut self, span: &Span, env: &Env, mcap: &ManagedCap, requested: PactValue) -> Result<()> {
+  fn run_manager(&mut self, span: &Span, ctx: &Rc<Ctx>, mcap: &ManagedCap, requested: PactValue) -> Result<()> {
     let Managed::Param { manager, value, index } = &mcap.managed else {
       return Ok(());
     };
@@ -219,8 +218,8 @@ impl Machine {
       span,
       manager_def,
       manager.clone(),
-      &env.ctx,
-      vec![Value::Pact(value.clone()), Value::Pact(requested)],
+      ctx,
+      Args::from_iter([Value::Pact(value.clone()), Value::Pact(requested)]),
     )?;
     let updated = self.pact_value(span, result)?;
     if let Some(entry) = self.state.caps.managed.iter_mut().find(|m| m.cap == mcap.cap) {
@@ -236,13 +235,30 @@ impl Machine {
     Ok(())
   }
 
-  /// A defcap body under its frame, without the reentrancy narrowing that
-  /// unmanaged capabilities get.
-  fn run_cap_body(&mut self, span: &Span, frame: StackFrame, code: &Code, root: ExprId, env: &Env) -> Result<()> {
-    self.push_frame(span, frame)?;
-    let v = self.eval(code, root, env)?;
-    self.pop_frame(span, None, v)?;
-    Ok(())
+  /// A defcap body under its frame, with the token's arguments as its
+  /// parameters. Only unmanaged capabilities get the reentrancy narrowing
+  /// of a function call.
+  fn run_cap_body(
+    &mut self,
+    span: &Span,
+    frame: StackFrame,
+    code: &Rc<Code>,
+    token: &CapToken,
+    ctx: Rc<Ctx>,
+    unmanaged: bool,
+  ) -> Result<PactValue> {
+    let base = self.push_frame_slots(&code.entry, token.args.iter().cloned().map(Value::Pact), &[]);
+    let env = Env { base, ctx };
+    let r = if unmanaged {
+      self.eval_in_frame(frame, None, code, code.entry.body, env, span)
+    } else {
+      self
+        .push_frame(span, frame)
+        .and_then(|()| self.eval(code, code.entry.body, &env))
+        .and_then(|v| self.pop_frame(span, None, v))
+    };
+    self.slots.truncate(base);
+    r
   }
 
   fn finish_cap(
@@ -409,13 +425,18 @@ impl Machine {
   }
 
   /// `acquireModuleAdmin`: runs the module's governance and records admin.
-  pub(crate) fn acquire_module_admin(&mut self, span: &Span, env: &Env, module: &kda_pact_ir::Module) -> Result<()> {
+  pub(crate) fn acquire_module_admin(
+    &mut self,
+    span: &Span,
+    ctx: &Rc<Ctx>,
+    module: &kda_pact_ir::Module,
+  ) -> Result<()> {
     if self.state.caps.module_admin.contains(&module.name) {
       return Ok(());
     }
     match &module.governance {
       Governance::KeySet(ksn) => {
-        self.enforce_keyset_name(span, env, ksn)?;
+        self.enforce_keyset_name(span, ctx, ksn)?;
       },
       Governance::Capability(fqn) => {
         let token = CapToken {
@@ -424,7 +445,7 @@ impl Machine {
         };
         self.eval_cap(
           span,
-          env,
+          ctx,
           &token,
           Pop::Invoke,
           true,

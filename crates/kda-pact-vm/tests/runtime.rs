@@ -158,3 +158,45 @@ fn version_and_continuation_errors() {
     "No defpact id or execution environment supplied."
   );
 }
+
+/// Lambdas capture the variables of every enclosing function they use,
+/// and partial applications carry their captures and supplied arguments.
+/// Expected values are pact 5.4.1's server's (`/local`). A lambda may not
+/// return a closure there, though its REPL allows it.
+#[test]
+fn closures_capture_through_frames() {
+  let cases = [
+    (
+      "(let ((a 1)) (let ((b 2)) (map (lambda (x) (map (lambda (y) (+ (+ a b) (+ x y))) [10 20])) [100 200])))",
+      "[[113 123] [213 223]]",
+    ),
+    (
+      "(let ((k 5)) (let ((f (lambda (x y) (+ k (+ x y))))) (map (f 1) [1 2])))",
+      "[7 8]",
+    ),
+    ("(let ((x 1)) (let ((x (+ x 1))) (let ((g (lambda () x))) (g))))", "2"),
+    ("(fold (lambda (acc x) (let ((y (* x 2))) (+ acc y))) 0 [1 2 3])", "12"),
+    (
+      "(let ((xs [1 2 3])) (filter (lambda (x) (contains x xs)) [0 1 2 3 4]))",
+      "[1 2 3]",
+    ),
+    ("(m.mk 10)", "[12 13]"),
+    ("(map (m.add3 1 2) [3 4])", "[6 7]"),
+    ("(m.around 3)", "[10 17]"),
+  ];
+  let mut m = machine();
+  m.run_program(
+    "(module m g (defcap g () true) (defun add3 (a b c) (+ a (+ b c))) \
+     (defun around (x) (let ((d 7)) (map (lambda (y) (let ((z (* y d))) (+ x z))) [1 2]))) \
+     (defun mk (n) (map (add3 n 1) [1 2])))",
+  )
+  .expect("module");
+  for (code, expected) in cases {
+    let v = m.run_program(code).expect(code);
+    assert_eq!(v[0].to_pact_value().to_string(), expected, "{code}");
+  }
+  let e = m
+    .run_program("(let* ((a 1) (f (lambda (p) (lambda (q) (+ a (+ p q))))) (g (f 10))) (map g [1 2]))")
+    .expect_err("a lambda returning a closure");
+  assert!(matches!(e.kind, ErrorKind::Eval(EvalError::ExpectedPactValue)), "{e:?}");
+}

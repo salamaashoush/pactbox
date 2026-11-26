@@ -45,8 +45,7 @@ pub(super) fn compose_capability(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -
   if !m.flag(Flag::DisablePact54Fix) {
     m.guard_module_call(cx.span, &t.name.module)?;
   }
-  let env = Machine::native_env(cx);
-  m.eval_cap(cx.span, &env, t, Pop::Composed, true, After::Value(boolean(true)))
+  m.eval_cap(cx.span, &cx.ctx, t, Pop::Composed, true, After::Value(boolean(true)))
 }
 
 pub(super) fn install_capability(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {

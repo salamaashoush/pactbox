@@ -139,7 +139,7 @@ impl Decimal {
     if places == self.places {
       self.mantissa.clone()
     } else {
-      &self.mantissa * &Integer::ten_pow(u32::from(places - self.places))
+      &self.mantissa * &Integer::ten_pow_cached(u32::from(places - self.places))
     }
   }
 
@@ -217,7 +217,7 @@ impl Decimal {
       }
       .normalize();
     }
-    let divisor = Integer::ten_pow(places - u32::from(MAX_PLACES));
+    let divisor = Integer::ten_pow_cached(places - u32::from(MAX_PLACES));
     Self {
       places: MAX_PLACES,
       mantissa: round_div(&product, &divisor, Rounding::HalfEven),
@@ -247,7 +247,7 @@ impl Decimal {
   /// `fromRational (num % den)` for positive `den`: rounded half to even
   /// to 255 places, then normalised.
   pub(crate) fn from_ratio(num: &Integer, den: &Integer) -> Self {
-    let num = num * &Integer::ten_pow(u32::from(MAX_PLACES));
+    let num = num * &Integer::ten_pow_cached(u32::from(MAX_PLACES));
     Self {
       places: MAX_PLACES,
       mantissa: round_div(&num, den, Rounding::HalfEven),
@@ -259,7 +259,7 @@ impl Decimal {
     if exp == 0 {
       self.mantissa.clone()
     } else {
-      &self.mantissa * &Integer::ten_pow(u32::from(exp))
+      &self.mantissa * &Integer::ten_pow_cached(u32::from(exp))
     }
   }
 
@@ -269,19 +269,11 @@ impl Decimal {
     if self.is_zero() {
       return Self::default();
     }
-    let ten = Integer::from(10);
-    let mut places = self.places;
-    let mut mantissa = self.mantissa.clone();
-    while places > 0 {
-      match mantissa.quot_rem(&ten) {
-        Some((q, r)) if r.is_zero() => {
-          mantissa = q;
-          places -= 1;
-        },
-        _ => break,
-      }
+    let (mantissa, stripped) = self.mantissa.strip_ten_powers(self.places);
+    Self {
+      places: self.places - stripped,
+      mantissa,
     }
-    Self { places, mantissa }
   }
 
   /// `roundTo`: rescale to `places`, rounding half to even when dropping
@@ -303,7 +295,11 @@ impl Decimal {
     let mantissa = match places.cmp(&self.places) {
       Ordering::Equal => self.mantissa.clone(),
       Ordering::Greater => self.scaled(places),
-      Ordering::Less => round_div(&self.mantissa, &Integer::ten_pow(u32::from(self.places - places)), mode),
+      Ordering::Less => round_div(
+        &self.mantissa,
+        &Integer::ten_pow_cached(u32::from(self.places - places)),
+        mode,
+      ),
     };
     Self { places, mantissa }
   }

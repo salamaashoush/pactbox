@@ -1,6 +1,6 @@
 //! Lists, objects, higher-order natives and small utilities.
 
-use std::borrow::Cow;
+use smallvec::smallvec;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use crate::gas::{Comparison, Concat, GasArgs, ObjOp, Search, StrOp};
 use crate::machine::Machine;
 use crate::machine::len_int;
 use crate::value::{
-  Closure,
+  Args, Closure,
   Value::{self, Closure as C, Pact as V},
 };
 
@@ -239,7 +239,7 @@ pub(super) fn make_list(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<
   match args {
     [V(P::Integer(n)), V(v)] => {
       let size = m.size_of_value(cx.span, v)?;
-      m.charge(cx.span, GasArgs::MakeList(Cow::Borrowed(n), size))?;
+      m.charge(cx.span, GasArgs::MakeList(n, size))?;
       let len = usize::try_from(wrap_i64(n)).unwrap_or(0);
       Ok(V(P::List(std::iter::repeat_n(v.clone(), len).collect())))
     },
@@ -258,7 +258,8 @@ pub(super) fn enumerate(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<
   };
   if from == to {
     let size = m.size_of(cx.span, |s| s.integer(&from))?;
-    m.charge(cx.span, GasArgs::MakeList(Cow::Owned(Integer::ONE), size))?;
+    let one = Integer::ONE;
+    m.charge(cx.span, GasArgs::MakeList(&one, size))?;
     return Ok(V(P::List(vec![P::Integer(from)].into())));
   }
   if step.is_zero() {
@@ -281,7 +282,7 @@ pub(super) fn enumerate(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<
   let len = &span.div_floor(&step.abs()).unwrap_or(Integer::ZERO) + &Integer::ONE;
   let largest = from.abs().max(to.abs());
   let size = m.size_of(cx.span, |s| s.integer(&largest))?;
-  m.charge(cx.span, GasArgs::MakeList(Cow::Borrowed(&len), size))?;
+  m.charge(cx.span, GasArgs::MakeList(&len, size))?;
   let n = usize::try_from(wrap_i64(&len)).unwrap_or(0);
   let mut out = Vec::with_capacity(n);
   let mut cur = from;
@@ -321,13 +322,13 @@ pub(super) fn at(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> 
 
 impl Machine {
   /// Applies a function a native was given and requires a Pact value back.
-  pub(crate) fn apply_for_value(&mut self, span: &Span, f: &Rc<Closure>, args: Vec<Value>) -> Result<P> {
+  pub(crate) fn apply_for_value(&mut self, span: &Span, f: &Rc<Closure>, args: Args) -> Result<P> {
     let v = self.apply(span, f, args)?;
     self.pact_value(span, v)
   }
 
   /// Applies a predicate and requires a boolean back.
-  pub(crate) fn apply_for_bool(&mut self, span: &Span, f: &Rc<Closure>, args: Vec<Value>) -> Result<bool> {
+  pub(crate) fn apply_for_bool(&mut self, span: &Span, f: &Rc<Closure>, args: Args) -> Result<bool> {
     let v = self.apply(span, f, args)?;
     self.expect_bool(span, &v)
   }
@@ -340,7 +341,7 @@ pub(super) fn map(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
   let mut out = Vec::with_capacity(l.len());
   for x in l.iter() {
     m.charge(cx.span, GasArgs::Constant(m.gas.config().uncons_work))?;
-    out.push(m.apply_for_value(cx.span, f, vec![V(x.clone())])?);
+    out.push(m.apply_for_value(cx.span, f, smallvec![V(x.clone())])?);
   }
   Ok(V(P::List(out.into())))
 }
@@ -352,7 +353,7 @@ pub(super) fn filter(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
   let mut out = Vec::new();
   for x in l.iter() {
     m.charge(cx.span, GasArgs::Constant(m.gas.config().uncons_work))?;
-    if m.apply_for_bool(cx.span, f, vec![V(x.clone())])? {
+    if m.apply_for_bool(cx.span, f, smallvec![V(x.clone())])? {
       out.push(x.clone());
     }
   }
@@ -366,7 +367,7 @@ pub(super) fn fold(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value
   let mut acc = init.clone();
   for x in l.iter() {
     m.charge(cx.span, GasArgs::Constant(m.gas.config().uncons_work))?;
-    acc = m.apply_for_value(cx.span, f, vec![V(acc), V(x.clone())])?;
+    acc = m.apply_for_value(cx.span, f, smallvec![V(acc), V(x.clone())])?;
   }
   Ok(V(acc))
 }
@@ -378,7 +379,7 @@ pub(super) fn zip(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
   let mut out = Vec::with_capacity(l.len().min(r.len()));
   for (x, y) in l.iter().zip(r.iter()) {
     m.charge(cx.span, GasArgs::Constant(m.gas.config().uncons_work))?;
-    out.push(m.apply_for_value(cx.span, f, vec![V(x.clone()), V(y.clone())])?);
+    out.push(m.apply_for_value(cx.span, f, smallvec![V(x.clone()), V(y.clone())])?);
   }
   Ok(V(P::List(out.into())))
 }
@@ -399,7 +400,7 @@ pub(super) fn bind(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value
   let [o @ V(P::Object(_)), C(f)] = args else {
     return m.args_error(cx, args);
   };
-  m.apply(cx.span, f, vec![o.clone()])
+  m.apply(cx.span, f, smallvec![o.clone()])
 }
 
 pub(super) fn type_of(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
@@ -428,13 +429,13 @@ pub(super) fn compose(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Va
   let [C(first), C(second), arg] = args else {
     return m.args_error(cx, args);
   };
-  let mid = m.apply(cx.span, first, vec![arg.clone()])?;
-  m.apply(cx.span, second, vec![mid])
+  let mid = m.apply(cx.span, first, smallvec![arg.clone()])?;
+  m.apply(cx.span, second, smallvec![mid])
 }
 
 pub(super) fn cond(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(f)] = args else {
     return m.args_error(cx, args);
   };
-  m.apply(cx.span, f, Vec::new())
+  m.apply(cx.span, f, Args::new())
 }

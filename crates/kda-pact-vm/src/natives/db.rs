@@ -1,5 +1,6 @@
 //! User tables and the query helpers used with `select`.
 
+use smallvec::smallvec;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -186,7 +187,7 @@ pub(super) fn with_read(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<
   match m.read_row(cx, tv, key)? {
     Some(row) => {
       m.charge_read(cx.span, &row)?;
-      m.apply(cx.span, f, vec![V(P::Object(row))])
+      m.apply(cx.span, f, smallvec![V(P::Object(row))])
     },
     None => m.fail_user(cx.span, UserError::NoSuchObjectInDb(tv.name.clone(), key.clone())),
   }
@@ -200,9 +201,9 @@ pub(super) fn with_default_read(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) ->
   match m.read_row(cx, tv, key)? {
     Some(row) => {
       m.charge_read(cx.span, &row)?;
-      m.apply(cx.span, f, vec![V(P::Object(row))])
+      m.apply(cx.span, f, smallvec![V(P::Object(row))])
     },
-    None => m.apply(cx.span, f, vec![V(P::Object(default.clone()))]),
+    None => m.apply(cx.span, f, smallvec![V(P::Object(default.clone()))]),
   }
 }
 
@@ -243,7 +244,7 @@ pub(super) fn select(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
   let mut out = Vec::new();
   for k in &keys {
     let row = m.row_for_key(cx, tv, k)?;
-    let r = m.apply(cx.span, f, vec![V(P::Object(row.clone()))])?;
+    let r = m.apply(cx.span, f, smallvec![V(P::Object(row.clone()))])?;
     if m.query_bool(cx.span, &r)? {
       out.push(match &fields {
         Some(fs) => restrict(&row, fs),
@@ -263,7 +264,11 @@ pub(super) fn fold_db(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Va
   let mut matched = Vec::new();
   for k in keys {
     let row = m.row_for_key(cx, tv, &k)?;
-    let r = m.apply(cx.span, query, vec![V(P::String(k.clone())), V(P::Object(row.clone()))])?;
+    let r = m.apply(
+      cx.span,
+      query,
+      smallvec![V(P::String(k.clone())), V(P::Object(row.clone()))],
+    )?;
     if m.query_bool(cx.span, &r)? {
       matched.push((k, row));
     }
@@ -272,7 +277,7 @@ pub(super) fn fold_db(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Va
   // order, then returns the results in key order.
   let mut out = Vec::with_capacity(matched.len());
   for (k, row) in matched.into_iter().rev() {
-    out.push(m.apply_for_value(cx.span, consumer, vec![V(P::String(k)), V(P::Object(row))])?);
+    out.push(m.apply_for_value(cx.span, consumer, smallvec![V(P::String(k)), V(P::Object(row))])?);
   }
   out.reverse();
   Ok(V(P::List(out.into())))
@@ -283,11 +288,11 @@ pub(super) fn and_or_q(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<V
     return m.args_error(cx, args);
   };
   let is_and = cx.b == Builtin::AndQ;
-  let first = m.apply_for_bool(cx.span, left, vec![V(value.clone())])?;
+  let first = m.apply_for_bool(cx.span, left, smallvec![V(value.clone())])?;
   if first != is_and {
     return Ok(boolean(first));
   }
-  let second = m.apply_for_bool(cx.span, right, vec![V(value.clone())])?;
+  let second = m.apply_for_bool(cx.span, right, smallvec![V(value.clone())])?;
   Ok(boolean(second))
 }
 
@@ -295,7 +300,7 @@ pub(super) fn not_q(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Valu
   let [C(f), V(v)] = args else {
     return m.args_error(cx, args);
   };
-  let b = m.apply_for_bool(cx.span, f, vec![V(v.clone())])?;
+  let b = m.apply_for_bool(cx.span, f, smallvec![V(v.clone())])?;
   Ok(boolean(!b))
 }
 
@@ -307,6 +312,6 @@ pub(super) fn where_(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
   let Some(value) = obj.get(field) else {
     return m.fail(cx.span, EvalError::ObjectIsMissingField(field.clone(), obj.clone()));
   };
-  let ok = m.apply_for_bool(cx.span, pred, vec![V(value.clone())])?;
+  let ok = m.apply_for_bool(cx.span, pred, smallvec![V(value.clone())])?;
   Ok(boolean(ok))
 }

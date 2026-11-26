@@ -13,11 +13,8 @@ use crate::env::Flag;
 use crate::error::{EvalError, Result};
 use crate::gas::{Comparison, Concat, GasArgs, HashOp, ObjOp, StrOp};
 use crate::machine::len_int;
-use crate::machine::{Env, Machine, qualified};
-use crate::value::{
-  Locals,
-  Value::{self, Pact as V},
-};
+use crate::machine::{Machine, qualified};
+use crate::value::Value::{self, Pact as V};
 
 fn guard(g: Guard) -> Value {
   V(P::Guard(Arc::new(g)))
@@ -53,13 +50,6 @@ impl Machine {
       None => self.fail(cx.span, EvalError::InvalidKeysetNameFormat(s.into())),
     }
   }
-
-  pub(super) fn native_env(cx: &Cx<'_>) -> Env {
-    Env {
-      locals: Locals::default(),
-      ctx: cx.ctx.clone(),
-    }
-  }
 }
 
 pub(super) fn read_keyset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
@@ -78,16 +68,15 @@ pub(super) fn read_keyset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Resul
 }
 
 pub(super) fn enforce_guard(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
-  let env = Machine::native_env(cx);
   match args {
     [V(P::Guard(g))] => {
-      m.enforce_guard(cx.span, &env, g)?;
+      m.enforce_guard(cx.span, &cx.ctx, g)?;
       Ok(boolean(true))
     },
     [V(P::String(s))] => {
       m.charge_with(cx.span, || GasArgs::StrOp(StrOp::Parse(s.chars().count())))?;
       let ksn = m.parse_keyset_name(cx, s)?;
-      m.enforce_keyset_name(cx.span, &env, &ksn)?;
+      m.enforce_keyset_name(cx.span, &cx.ctx, &ksn)?;
       Ok(boolean(true))
     },
     _ => m.args_error(cx, args),
@@ -135,11 +124,10 @@ pub(super) fn define_keyset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Res
     _ => return m.args_error(cx, args),
   };
   let ksn = m.parse_keyset_name(cx, &name)?;
-  let env = Machine::native_env(cx);
   match m.read_keyset_checked(cx, &ksn)? {
     Some(old) => {
       m.with_magic_cap(cx.span, "DEFINE_KEYSET", &name, |m| {
-        m.enforce_keyset(cx.span, &env, &old)
+        m.enforce_keyset(cx.span, &cx.ctx, &old)
       })?;
     },
     None if !m.flag(Flag::RequireKeysetNs) => {},
@@ -151,7 +139,7 @@ pub(super) fn define_keyset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Res
         return m.fail(cx.span, EvalError::MismatchingKeysetNamespace(ns.name));
       }
       m.with_magic_cap(cx.span, "NAMESPACE", &ns.name.0, |m| {
-        m.enforce_guard(cx.span, &env, &ns.user)
+        m.enforce_guard(cx.span, &cx.ctx, &ns.user)
       })?;
     },
   }

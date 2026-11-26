@@ -4,14 +4,16 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use kda_pact_db::{DefPactContinuation, DefPactExec, DefPactState, DefView, NestedDefPactExec, Provenance, Yield};
+use kda_pact_db::{
+  DefPactContinuation, DefPactExec, DefPactState, DefRef, DefView, NestedDefPactExec, Provenance, Yield,
+};
 use kda_pact_ir::{Span, Step};
 use kda_pact_value::{DefPactId, FullyQualifiedName, Object, PactValue};
 
 use crate::error::{EvalError, Invariant, Result, StepInfo};
 use crate::machine::{Env, Machine, qualified};
 use crate::state::{DefPactStep, FrameKind, PactEvent, StackFrame};
-use crate::value::{BodySel, Code, Ctx, DefPactClosure, Locals, Value};
+use crate::value::{BodySel, Ctx, DefPactClosure, Value};
 
 fn info(req: &DefPactStep) -> StepInfo {
   StepInfo {
@@ -37,7 +39,6 @@ impl Machine {
       name: qualified(&d.fqn),
       args,
     };
-    let locals = Locals::default().extend(cont.args.iter().cloned().map(Value::Pact));
     match &d.ctx.defpact_step {
       None => {
         let step = DefPactStep {
@@ -47,7 +48,7 @@ impl Machine {
           resume: None,
         };
         let ctx = d.ctx.with(|c| c.defpact_step = Some(Rc::new(step)));
-        self.apply_pact(span, site, cont, &ctx, locals, BTreeMap::new())
+        self.apply_pact(span, site, cont, &ctx, BTreeMap::new())
       },
       Some(parent) => {
         let id = nested_pact_id(&parent.id, &cont);
@@ -57,14 +58,14 @@ impl Machine {
           id,
           resume: None,
         };
-        self.apply_nested_pact(span, site, &cont, step, &d.ctx, locals)
+        self.apply_nested_pact(span, site, &cont, step, &d.ctx)
       },
     }
   }
 
   /// The defpact's definition at its current version and the requested
-  /// step: the code to run, the definition's name, its step count, and
-  /// whether the step has a rollback. A step the request cannot run fails
+  /// step: the definition and the body to run, the definition's name, its
+  /// step count, and whether the step has a rollback. A step the request cannot run fails
   /// only once [`select_step`](Self::select_step) is called, after the
   /// checks the reference makes first.
   fn defpact_step(
@@ -73,7 +74,7 @@ impl Machine {
     cont: &DefPactContinuation,
     req: &DefPactStep,
     count_for_error: Option<u32>,
-  ) -> Result<(Code, FullyQualifiedName, u32, bool)> {
+  ) -> Result<(DefRef, BodySel, FullyQualifiedName, u32, bool)> {
     let (def, fqn) = self.module_member(span, &cont.name)?;
     let DefView::Pact(pact) = def.view() else {
       return self.invariant(span, Invariant::ExpectedDefPact(fqn));
@@ -97,19 +98,23 @@ impl Machine {
     } else {
       BodySel::Step(i)
     };
-    Ok((Code::Def(def, sel), fqn, step_count, has_rollback))
+    Ok((def, sel, fqn, step_count, has_rollback))
   }
 
   /// Fails a request for a body the step lacks: the rollback of a step
   /// without one, or any part of a Pact 4 entity step.
-  fn select_step(&mut self, span: &Span, cont: &DefPactContinuation, req: &DefPactStep, code: &Code) -> Result<()> {
-    let Code::Def(def, sel) = code else {
-      return Ok(());
-    };
+  fn select_step(
+    &mut self,
+    span: &Span,
+    cont: &DefPactContinuation,
+    req: &DefPactStep,
+    def: &DefRef,
+    sel: BodySel,
+  ) -> Result<()> {
     let (DefView::Pact(pact), BodySel::Step(i) | BodySel::Rollback(i)) = (def.view(), sel) else {
       return Ok(());
     };
-    match (req.rollback, &pact.steps[*i]) {
+    match (req.rollback, &pact.steps[i]) {
       (false, Step::Plain(_) | Step::WithRollback(..)) | (true, Step::WithRollback(..)) => Ok(()),
       (true, Step::Plain(_) | Step::LegacyEntity { .. }) => {
         self.fail(span, EvalError::DefPactStepHasNoRollback(info(req)))
@@ -128,7 +133,6 @@ impl Machine {
     site: &Span,
     cont: DefPactContinuation,
     ctx: &Rc<Ctx>,
-    locals: Locals,
     nested: BTreeMap<DefPactId, NestedDefPactExec>,
   ) -> Result<Value> {
     if let Some(pe) = &self.state.defpact {
@@ -137,8 +141,8 @@ impl Machine {
     let Some(req) = ctx.defpact_step.clone() else {
       return self.invariant(span, Invariant::PactStepNotInEnv);
     };
-    let (code, fqn, step_count, has_rollback) = self.defpact_step(span, &cont, &req, None)?;
-    self.select_step(span, &cont, &req, &code)?;
+    let (def, sel, fqn, step_count, has_rollback) = self.defpact_step(span, &cont, &req, None)?;
+    self.select_step(span, &cont, &req, &def, sel)?;
     let step = u32::try_from(req.step).unwrap_or(0);
     let frame = StackFrame {
       name: fqn,
@@ -155,12 +159,7 @@ impl Machine {
       step_has_rollback: has_rollback,
       nested,
     });
-    let root = code.body().root();
-    let env = Env {
-      locals,
-      ctx: ctx.clone(),
-    };
-    let v = self.eval_in_frame(frame, None, &code, root, env, span)?;
+    let v = self.run_step(span, frame, &def, sel, ctx.clone())?;
     let Some(pe) = self.state.defpact.clone() else {
       return self.invariant(span, Invariant::PactExecNotInEnv);
     };
@@ -227,12 +226,11 @@ impl Machine {
     cont: &DefPactContinuation,
     req: DefPactStep,
     ctx: &Rc<Ctx>,
-    locals: Locals,
   ) -> Result<Value> {
     let Some(parent) = self.state.defpact.clone() else {
       return self.invariant(span, Invariant::PactExecNotInEnv);
     };
-    let (code, fqn, step_count, has_rollback) = self.defpact_step(span, cont, &req, Some(parent.step_count))?;
+    let (def, sel, fqn, step_count, has_rollback) = self.defpact_step(span, cont, &req, Some(parent.step_count))?;
     if step_count != parent.step_count {
       return self.fail(
         span,
@@ -274,7 +272,7 @@ impl Machine {
       },
       Some(_) => return self.fail(span, EvalError::NestedDefPactNeverStarted(info(&req))),
     };
-    self.select_step(span, cont, &req, &code)?;
+    self.select_step(span, cont, &req, &def, sel)?;
     let step = DefPactStep {
       resume: exec.yield_.clone(),
       ..req
@@ -287,9 +285,7 @@ impl Machine {
       kind: FrameKind::DefPact,
       span: site.clone(),
     };
-    let root = code.body().root();
-    let env = Env { locals, ctx };
-    let v = self.eval_in_frame(frame, None, &code, root, env, span)?;
+    let v = self.run_step(span, frame, &def, sel, ctx)?;
     let Some(pe) = self.state.defpact.clone() else {
       return self.invariant(span, Invariant::PactExecNotInEnv);
     };
@@ -300,6 +296,23 @@ impl Machine {
     parent.nested.insert(step.id.clone(), to_nested(pe));
     self.state.defpact = Some(parent);
     Ok(Value::Pact(v))
+  }
+
+  /// A step's body under its frame, whose arguments, the defpact's, are
+  /// its parameters.
+  fn run_step(
+    &mut self,
+    span: &Span,
+    frame: StackFrame,
+    def: &DefRef,
+    sel: BodySel,
+    ctx: Rc<Ctx>,
+  ) -> Result<PactValue> {
+    let code = self.def_code(span, def, sel)?;
+    let base = self.push_frame_slots(&code.entry, frame.args.iter().cloned().map(Value::Pact), &[]);
+    let r = self.eval_in_frame(frame, None, &code, code.entry.body, Env { base, ctx }, span);
+    self.slots.truncate(base);
+    r
   }
 
   /// `resumePact`: a continuation transaction's step, from the stored
@@ -367,9 +380,8 @@ impl Machine {
       resume: req.resume.clone().or_else(|| pe.yield_.clone()),
       ..req
     };
-    let locals = Locals::default().extend(pe.continuation.args.iter().cloned().map(Value::Pact));
     let ctx = Ctx::top(crate::value::Purity::Impure, Some(Rc::new(step)));
-    let v = self.apply_pact(span, span, pe.continuation, &ctx, locals, pe.nested)?;
+    let v = self.apply_pact(span, span, pe.continuation, &ctx, pe.nested)?;
     self.pact_value(span, v)
   }
 

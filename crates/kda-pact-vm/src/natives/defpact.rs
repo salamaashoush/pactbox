@@ -1,6 +1,7 @@
 //! Defpact natives.
 
 use kda_pact_value::PactValue as P;
+use smallvec::smallvec;
 
 use super::{Cx, string};
 use crate::error::{EvalError, Result, StepInfo};
@@ -35,7 +36,7 @@ pub(super) fn resume(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
     );
   };
   m.enforce_yield(cx.span, y)?;
-  m.apply(cx.span, f, vec![V(P::Object(y.data.clone()))])
+  m.apply(cx.span, f, smallvec![V(P::Object(y.data.clone()))])
 }
 
 pub(super) fn pact_id(m: &mut Machine, cx: &Cx<'_>, _args: &[Value]) -> Result<Value> {

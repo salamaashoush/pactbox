@@ -5,11 +5,10 @@
 //! Where it computes with `Double`, the same values are derived here with
 //! integers.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use kda_pact_ir::{Builtin, Span};
-use kda_pact_num::{Decimal, Integer};
+use kda_pact_num::{Decimal, Double, Integer};
 use kda_pact_value::FullyQualifiedName;
 
 use crate::env::{CodeSizes, GasModel};
@@ -107,10 +106,10 @@ pub enum GasArgs<'a> {
   Constant(u64),
   /// The flat cost of a native applied to all its arguments.
   Native(Builtin),
-  IntegerOp(IntOp, Cow<'a, Integer>, Cow<'a, Integer>),
+  IntegerOp(IntOp, &'a Integer, &'a Integer),
   ApplyLam(Option<&'a FullyQualifiedName>, usize),
   Concat(Concat),
-  MakeList(Cow<'a, Integer>, u64),
+  MakeList(&'a Integer, u64),
   Zk(ZkArg),
   Write(u64),
   Read(u64),
@@ -119,11 +118,11 @@ pub enum GasArgs<'a> {
   HyperlaneMessageId(usize),
   HyperlaneTokenMessage(usize),
   ModuleOp(ModuleOp),
-  Transcendental(Transcendental),
+  Transcendental(Transcendental<'a>),
   StrOp(StrOp),
   ObjOp(ObjOp<'a>),
   RequireCapability(usize),
-  Hash(HashOp),
+  Hash(HashOp<'a>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,12 +186,12 @@ pub enum ModuleOp {
 
 /// The integers `exp`, `sqrt`, `ln` and `log` are priced by.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Transcendental {
-  Exp(Integer),
-  Sqrt(Integer),
-  Ln(Integer),
+pub enum Transcendental<'a> {
+  Exp(&'a Integer),
+  Sqrt(&'a Integer),
+  Ln(&'a Integer),
   /// The base and the argument.
-  LogBase(Integer, Integer),
+  LogBase(&'a Integer, &'a Integer),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,11 +212,11 @@ pub enum ObjOp<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HashOp {
+pub enum HashOp<'a> {
   Blake(u64),
   Poseidon(usize),
   /// Each chunk's length in bytes.
-  Keccak(Vec<usize>),
+  Keccak(&'a [usize]),
 }
 
 fn chars(s: &str) -> u64 {
@@ -244,7 +243,7 @@ fn integer_word(i: &Integer) -> u64 {
 impl<'a> GasArgs<'a> {
   #[must_use]
   pub fn integer_op(op: IntOp, a: &'a Integer, b: &'a Integer) -> Self {
-    Self::IntegerOp(op, Cow::Borrowed(a), Cow::Borrowed(b))
+    Self::IntegerOp(op, a, b)
   }
 
   /// The milligas this charge costs under `model`.
@@ -338,12 +337,12 @@ impl<'a> GasArgs<'a> {
           IntOp::Shift => "PrimOpShift",
           IntOp::Pow => "PrimOpPow",
         };
-        format!("GIntegerOpCost {op} {} {}", ShowArg(&*a), ShowArg(&*b))
+        format!("GIntegerOpCost {op} {} {}", ShowArg(a), ShowArg(b))
       },
       Self::ApplyLam(None, n) => format!("GAApplyLam Nothing {n}"),
       Self::ApplyLam(Some(f), n) => format!("GAApplyLam (Just ({})) {n}", show_fqn(f)),
       Self::Concat(c) => format!("GConcat ({})", show_concat(c)),
-      Self::MakeList(len, size) => format!("GMakeList {} {size}", ShowArg(&*len)),
+      Self::MakeList(len, size) => format!("GMakeList {} {size}", ShowArg(len)),
       Self::Zk(z) => format!("GAZKArgs ({})", show_zk(z)),
       Self::Write(n) => format!("GWrite {n}"),
       Self::Read(n) => format!("GRead {n}"),
@@ -419,12 +418,12 @@ fn show_module_op(op: ModuleOp) -> String {
   }
 }
 
-fn show_transcendental(t: &Transcendental) -> String {
+fn show_transcendental(t: &Transcendental<'_>) -> String {
   match t {
-    Transcendental::Exp(p) => format!("TransExp {}", ShowArg(p)),
-    Transcendental::Sqrt(p) => format!("TransSqrt {}", ShowArg(p)),
-    Transcendental::Ln(p) => format!("TransLn {}", ShowArg(p)),
-    Transcendental::LogBase(b, n) => format!("TransLogBase {} {}", ShowArg(b), ShowArg(n)),
+    Transcendental::Exp(p) => format!("TransExp {}", ShowArg(*p)),
+    Transcendental::Sqrt(p) => format!("TransSqrt {}", ShowArg(*p)),
+    Transcendental::Ln(p) => format!("TransLn {}", ShowArg(*p)),
+    Transcendental::LogBase(b, n) => format!("TransLogBase {} {}", ShowArg(*b), ShowArg(*n)),
   }
 }
 
@@ -480,7 +479,7 @@ impl StrOp {
   }
 }
 
-impl HashOp {
+impl HashOp<'_> {
   fn cost(&self, config: &GasCostConfig) -> u64 {
     match self {
       HashOp::Blake(bytes) => bytes.saturating_mul(config.mhash_byte_penalty),
@@ -1013,25 +1012,13 @@ fn isqrt(n: &Integer) -> Integer {
   }
 }
 
-/// The ceiling of a decimal as a word: zero below one.
-fn ceil_word(d: &Decimal) -> u64 {
-  let c = d.round_with(kda_pact_num::Rounding::Ceiling, 0);
-  if c.mantissa().signum() <= 0 {
-    0
-  } else {
-    sat_u64(c.mantissa())
-  }
-}
-
 /// `ceiling (log (log n))` for an `n`-bit operand; zero where the double
 /// logarithm is negative or infinite.
 fn ceil_ln_ln(n: u64) -> u64 {
   if n < 3 {
     return 0;
   }
-  ceil_word(&ln(&ln(&Decimal::from_integer(Integer::from(
-    i64::try_from(n).unwrap_or(i64::MAX),
-  )))))
+  Double::from_u64(n).ln().ln().ceil_word()
 }
 
 /// `cost_ln`: `n * ceiling ((log n) ** 2) * ceiling (log (log n))` for the
@@ -1041,10 +1028,8 @@ fn ln_cost(p: &Integer) -> u64 {
   if n < 2 {
     return 0;
   }
-  let ln_n = ln(&Decimal::from_integer(Integer::from(
-    i64::try_from(n).unwrap_or(i64::MAX),
-  )));
-  n.saturating_mul(ceil_word(&ln_n.mul(&ln_n)))
+  let ln_n = Double::from_u64(n).ln();
+  n.saturating_mul((ln_n.clone() * &ln_n).ceil_word())
     .saturating_mul(ceil_ln_ln(n))
 }
 
@@ -1114,42 +1099,6 @@ pub fn ceil_ln(n: u64) -> u64 {
   FLOOR_EXP.iter().position(|&e| n <= e).map_or(45, |k| k as u64)
 }
 
-/// `ln x` for a decimal `x >= 1`, to 50 places: halvings bring `x` below 2,
-/// then `ln y = 2 atanh((y - 1) / (y + 1))`.
-fn ln(x: &Decimal) -> Decimal {
-  const PLACES: u8 = 50;
-  let two = Decimal::from_integer(Integer::from(2));
-  let ln2 = Decimal::parse("0.693147180559945309417232121458176568075500134360255254120680").unwrap_or_default();
-  let mut reduced = x.clone();
-  let mut halvings = 0i64;
-  while reduced >= two {
-    reduced = reduced.div(&two).unwrap_or_default().round_to(PLACES);
-    halvings += 1;
-  }
-  let one = Decimal::from_integer(Integer::ONE);
-  let ratio = reduced
-    .sub(&one)
-    .div(&reduced.add(&one))
-    .unwrap_or_default()
-    .round_to(PLACES);
-  let z2 = ratio.mul(&ratio).round_to(PLACES);
-  let mut power = ratio;
-  let mut sum = Decimal::default();
-  let mut denom = 1i64;
-  while !power.is_zero() {
-    let term = power
-      .div(&Decimal::from_integer(Integer::from(denom)))
-      .unwrap_or_default();
-    sum = sum.add(&term).round_to(PLACES);
-    power = power.mul(&z2).round_to(PLACES);
-    denom += 2;
-  }
-  sum
-    .mul(&two)
-    .add(&ln2.mul(&Decimal::from_integer(Integer::from(halvings))))
-    .round_to(PLACES)
-}
-
 /// `restrictKeysCost`: `ceiling (m * log (n / m + 1)) * 200` for a map of
 /// `n` entries restricted to a set of `m`.
 #[must_use]
@@ -1157,18 +1106,9 @@ pub fn restrict_keys_cost(n: u64, m: u64) -> u64 {
   if n == 0 {
     return 0;
   }
-  if m == 0 {
-    return u64::MAX;
-  }
-  let dec = |v: u64| Decimal::from_integer(Integer::from(i64::try_from(v).unwrap_or(i64::MAX)));
-  let ratio = dec(n.saturating_add(m)).div(&dec(m)).unwrap_or_default();
-  let product = dec(m).mul(&ln(&ratio));
-  let ceil = product.round_with(kda_pact_num::Rounding::Ceiling, 0);
-  sat_u64(ceil.mantissa()).saturating_mul(200)
-}
-
-fn sat_u64(i: &Integer) -> u64 {
-  i.to_i64().map_or(u64::MAX, |v| u64::try_from(v).unwrap_or(0))
+  let m = Double::from_u64(m);
+  let x = Double::from_u64(n) / &m + &Double::from_u64(1);
+  (m * &x.ln()).ceil_word().saturating_mul(200)
 }
 
 #[cfg(test)]
@@ -1192,10 +1132,70 @@ mod tests {
     assert_eq!(ceil_ln(2), 1);
     assert_eq!(ceil_ln(3), 2);
     assert_eq!(ceil_ln(8), 3);
-    // ceiling (3 * log (5 / 3 + 1)) = ceiling 2.94 = 3.
-    assert_eq!(restrict_keys_cost(5, 3), 600);
-    // ceiling (1 * log 2) = 1.
-    assert_eq!(restrict_keys_cost(1, 1), 200);
+  }
+
+  /// Expected values are the reference's formulas evaluated in binary64
+  /// with the platform's `log`. `645141 14026` is the nearest to an
+  /// integer (54001.0000000002) of every `m <= 20000, n <= 10^6`.
+  #[test]
+  fn restrict_keys_cost_matches_double_arithmetic() {
+    for (n, m, cost) in [
+      (645_141, 14_026, 10_800_400),
+      (153_780, 11, 21_000),
+      (91_548, 14, 24_800),
+      (1, 1, 200),
+      (5, 3, 600),
+      (2, 1, 400),
+      (1_000_000, 1, 2_800),
+      (1, 1_000_000, 200),
+      (123_456, 789, 798_400),
+      (4_000, 600, 244_600),
+      (679_127, 9_887, 8_392_200),
+      (828_005, 42_660, 25_732_600),
+      (101_264, 4_748, 2_949_400),
+      (1_722_338, 35_120, 27_484_000),
+      (197_406, 23_966, 10_656_400),
+      (1_222_196, 3_802, 4_392_200),
+      (1_907_788, 33_256, 27_048_800),
+      (450_255, 2_458, 2_564_200),
+      (180_245, 28_420, 11_332_000),
+      (876_971, 4_579, 4_817_400),
+      (504_707, 5_945, 5_294_800),
+      (1_155_630, 27_822, 20_868_600),
+      (123_964, 37_058, 10_888_200),
+      (259_632, 14_631, 8_576_600),
+      // An empty map costs nothing; an empty set makes `0 * log Infinity`,
+      // NaN, whose `ceiling` as a `SatWord` is 0.
+      (0, 5, 0),
+      (5, 0, 0),
+    ] {
+      assert_eq!(restrict_keys_cost(n, m), cost, "{n} {m}");
+    }
+  }
+
+  #[test]
+  fn ln_costs_match_double_arithmetic() {
+    for (n, ln_ln, ln_squared) in [
+      (3, 1, 2),
+      (4, 1, 2),
+      (15, 1, 8),
+      (16, 2, 8),
+      (17, 2, 9),
+      (100, 2, 22),
+      (1_000, 2, 48),
+      (1_618, 2, 55),
+      (1_619, 3, 55),
+      (4_000, 3, 69),
+      (65_536, 3, 123),
+      (1_000_000, 3, 191),
+      (3_814_280, 3, 230),
+      (528_491_311, 3, 404),
+      (528_491_312, 4, 404),
+    ] {
+      assert_eq!(ceil_ln_ln(n), ln_ln, "{n}");
+      let p = Integer::ONE.shift(&Integer::from(i64::try_from(n - 1).unwrap_or(i64::MAX)));
+      assert_eq!(ln_cost(&p), n * ln_squared * ln_ln, "{n}");
+    }
   }
 
   #[test]

@@ -9,6 +9,7 @@
 //! `(txid UNSIGNED BIG INT, rowkey TEXT, rowdata BLOB)`; both are unique on
 //! `(txid, rowkey)`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -25,6 +26,7 @@ use kda_pact_ir::Locations;
 use kda_pact_value::cbor::decode::{decode_row, decode_stored_keyset};
 use kda_pact_value::cbor::{encode_row, encode_stored_keyset};
 use kda_pact_value::{DefPactId, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, Object, TableName, Text};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, params};
 
 const KEYSETS: &str = "SYS:KeySets";
@@ -62,10 +64,29 @@ const FAST_PRAGMAS: [&str; 5] = [
 #[derive(Debug)]
 pub struct SqliteDb {
   conn: Connection,
+  pragmas: Pragmas,
   locations: Locations,
   tx_id: TxId,
   mode: Option<ExecutionMode>,
   logs: Vec<TxLog>,
+  modules: ModuleCache,
+}
+
+/// Modules as last committed, decoded once instead of in every
+/// transaction that reads them, each with the size of its stored row.
+///
+/// An entry is dropped when its module is written, and a module written
+/// in the open transaction is read from SQLite until that transaction
+/// ends, so a rolled-back upgrade is never cached. A write does not fill
+/// the cache either: after a reopen the transaction id restarts, and a row
+/// written now can be shadowed by an older one with a higher id.
+#[derive(Debug, Default)]
+struct ModuleCache {
+  committed: BTreeMap<ModuleName, (Arc<StoredModule>, u64)>,
+  written: BTreeSet<ModuleName>,
+  /// `PRAGMA data_version` when the cache was last known current: it
+  /// changes when another connection commits.
+  data_version: Option<i64>,
 }
 
 fn backend(e: &rusqlite::Error) -> DbError {
@@ -99,6 +120,13 @@ impl SqliteDb {
   }
 
   fn init(conn: Connection, pragmas: Pragmas, locations: Locations) -> Result<Self, DbError> {
+    // Each read binds its key to `rowkey = ?`, and without the query
+    // planner stability guarantee SQLite re-prepares a statement whenever
+    // such a parameter is rebound. Every query here orders what it
+    // returns, so the plan cannot change a result.
+    conn
+      .set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)
+      .map_err(|e| backend(&e))?;
     if pragmas == Pragmas::Fast {
       for p in FAST_PRAGMAS {
         let mut stmt = conn.prepare(&format!("PRAGMA {p}")).map_err(|e| backend(&e))?;
@@ -116,15 +144,41 @@ impl SqliteDb {
     }
     Ok(Self {
       conn,
+      pragmas,
       locations,
       tx_id: TxId(0),
       mode: None,
       logs: Vec::new(),
+      modules: ModuleCache::default(),
     })
   }
 
+  /// Empties the module cache if another connection has committed since
+  /// it was filled. With [`Pragmas::Fast`]'s exclusive lock, taken at the
+  /// first read, no other connection can write once anything is cached.
+  fn check_module_cache(&mut self) -> Result<(), DbError> {
+    if self.pragmas == Pragmas::Fast {
+      return Ok(());
+    }
+    let version = self
+      .conn
+      .prepare_cached("PRAGMA data_version")
+      .and_then(|mut stmt| stmt.query_row([], |r| r.get::<_, i64>(0)))
+      .map_err(|e| backend(&e))?;
+    if self.modules.data_version != Some(version) {
+      self.modules.committed.clear();
+      self.modules.data_version = Some(version);
+    }
+    Ok(())
+  }
+
   fn exec(&self, sql: &str) -> Result<(), DbError> {
-    self.conn.execute_batch(sql).map_err(|e| backend(&e))
+    self
+      .conn
+      .prepare_cached(sql)
+      .and_then(|mut stmt| stmt.execute([]))
+      .map(|_| ())
+      .map_err(|e| backend(&e))
   }
 
   fn read(&self, table: &str, key: &str) -> Result<Option<Vec<u8>>, DbError> {
@@ -201,6 +255,7 @@ impl PactDb for SqliteDb {
   fn begin_tx(&mut self, mode: ExecutionMode) -> Result<Option<TxId>, DbError> {
     self.exec("BEGIN TRANSACTION")?;
     self.logs.clear();
+    self.modules.written.clear();
     self.mode = Some(mode);
     Ok(match mode {
       ExecutionMode::Transactional => Some(self.tx_id),
@@ -220,11 +275,13 @@ impl PactDb for SqliteDb {
       None => {},
     }
     self.mode = None;
+    self.modules.written.clear();
     Ok(std::mem::take(&mut self.logs))
   }
 
   fn rollback_tx(&mut self) -> Result<(), DbError> {
     self.mode = None;
+    self.modules.written.clear();
     self.exec("ROLLBACK TRANSACTION")?;
     self.logs.clear();
     Ok(())
@@ -290,16 +347,29 @@ impl PactDb for SqliteDb {
 
   /// The size is that of the stored row, which prices the load.
   fn read_module(&mut self, name: &ModuleName) -> Result<Option<(Arc<StoredModule>, u64)>, DbError> {
+    let cacheable = !self.modules.written.contains(name);
+    if cacheable {
+      self.check_module_cache()?;
+      if let Some((module, size)) = self.modules.committed.get(name) {
+        return Ok(Some((module.clone(), *size)));
+      }
+    }
     let key = name.to_string();
     let Some(bytes) = self.read(MODULES, &key)? else {
       return Ok(None);
     };
     let module =
       StoredModule::decode(&bytes, self.locations).ok_or_else(|| DbError::RowReadDecodeFailure(key.into()))?;
-    Ok(Some((Arc::new(module), bytes.len() as u64)))
+    let read = (Arc::new(module), bytes.len() as u64);
+    if cacheable {
+      self.modules.committed.insert(name.clone(), read.clone());
+    }
+    Ok(Some(read))
   }
 
   fn write_module(&mut self, name: &ModuleName, data: Arc<StoredModule>) -> Result<(), DbError> {
+    self.modules.committed.remove(name);
+    self.modules.written.insert(name.clone());
     self.put(MODULES, true, name.to_string().into(), data.encode(self.locations))
   }
 

@@ -192,9 +192,10 @@ pub(super) fn keccak256(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<
   for v in items.iter() {
     chunks.push(m.as_string(cx, v)?);
   }
-  m.charge_with(cx.span, || {
-    GasArgs::Hash(HashOp::Keccak(chunks.iter().map(|c| c.len()).collect()))
-  })?;
+  if m.gas.active() {
+    let lengths: Vec<usize> = chunks.iter().map(|c| c.len()).collect();
+    m.charge(cx.span, GasArgs::Hash(HashOp::Keccak(&lengths)))?;
+  }
   match kda_pact_crypto::hash_keccak256(chunks.iter().map(|c| c.as_bytes())) {
     Ok(h) => Ok(string(h)),
     Err(_) => m.fail(cx.span, EvalError::Keccak256),

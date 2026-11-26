@@ -107,13 +107,17 @@ its start line and the REPL as its file and span. A module's source is
 stored apart from it. The in-memory IR is never shaped to fit a wire
 format.
 
-**VM.** HIR compiles to bytecode with locals in frame slots and calls
-resolved to function indices, so no environment lookup by name or de Bruijn
-index happens at run time. The interpreter keeps its own frame stack, which
-makes depth limits deterministic and lets defpact steps and capability scopes
-suspend and resume without native recursion. Compiled modules are immutable
-and shared across transactions and threads through a cache keyed by module
-hash; per-transaction state lives apart from them.
+**VM.** Each IR body compiles to a tree of nodes with locals in frame
+slots on one value stack and saturated native calls made directly, so no
+de Bruijn walk or per-expression allocation happens at run time
+(`kda-pact-vm`, `compile`; `docs/performance.md` gives the reasons for a
+node tree rather than bytecode). Compiled definitions are immutable and
+kept across transactions, keyed by the decoded definition they came from;
+the SQLite backend keeps decoded modules, so that is once per module
+version. Planned: names resolved to definition indices at lowering, and an
+explicit frame stack, which would make depth limits deterministic and let
+defpact steps and capability scopes suspend and resume without native
+recursion. Per-transaction state lives apart from compiled code.
 
 **Gas.** The reference charges at function application, native calls, data
 construction and concatenation, comparisons, and database reads and writes,

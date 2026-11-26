@@ -308,7 +308,7 @@ pub(super) fn exp(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
     [V(P::Decimal(d))] => (d.clone(), d.mantissa().clone()),
     _ => return m.args_error(cx, args),
   };
-  m.charge(cx.span, GasArgs::Transcendental(Transcendental::Exp(priced)))?;
+  m.charge(cx.span, GasArgs::Transcendental(Transcendental::Exp(&priced)))?;
   finite(m, cx, x.exp())
 }
 
@@ -318,7 +318,7 @@ pub(super) fn ln(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> 
     [V(P::Decimal(d))] => (d.clone(), ceiling(d)),
     _ => return m.args_error(cx, args),
   };
-  m.charge(cx.span, GasArgs::Transcendental(Transcendental::Ln(priced)))?;
+  m.charge(cx.span, GasArgs::Transcendental(Transcendental::Ln(&priced)))?;
   if x.mantissa().signum() <= 0 {
     return arithmetic(m, cx, "Natural logarithm must be greater then 0");
   }
@@ -334,7 +334,7 @@ pub(super) fn sqrt(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value
   if x.mantissa().signum() < 0 {
     return arithmetic(m, cx, "Square root must be non-negative");
   }
-  m.charge(cx.span, GasArgs::Transcendental(Transcendental::Sqrt(priced)))?;
+  m.charge(cx.span, GasArgs::Transcendental(Transcendental::Sqrt(&priced)))?;
   finite(m, cx, x.sqrt())
 }
 
@@ -356,11 +356,14 @@ pub(super) fn log(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
   if x.mantissa().signum() <= 0 {
     return arithmetic(m, cx, "Non-positive log argument");
   }
-  let priced = match n {
-    Nums::Ints(b, x) => Transcendental::LogBase(b, x),
-    Nums::Decs(b, x) => Transcendental::LogBase(ceiling(&b), ceiling(&x)),
+  let (priced_base, priced_x) = match n {
+    Nums::Ints(b, x) => (b, x),
+    Nums::Decs(b, x) => (ceiling(&b), ceiling(&x)),
   };
-  m.charge(cx.span, GasArgs::Transcendental(priced))?;
+  m.charge(
+    cx.span,
+    GasArgs::Transcendental(Transcendental::LogBase(&priced_base, &priced_x)),
+  )?;
   let r = finite_decimal(m, cx, x.log(&base))?;
   if let [V(P::Integer(_)), V(P::Integer(_))] = args {
     return Ok(int(r.round_with(Rounding::HalfEven, 0).mantissa().clone()));
