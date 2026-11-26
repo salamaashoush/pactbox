@@ -1,0 +1,114 @@
+==================
+Type annotations
+==================
+
+(defun f:[object{account}] (m:module{fungible-v2, gas} t:table{account} o:object{ns.mod.schema} l:[integer] a:<a>) 1)
+
+---
+
+(source_file
+  (defun
+    (identifier)
+    (type_annotation
+      (type
+        (type
+          (identifier)
+          (identifier))))
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_annotation
+          (type
+            (identifier)
+            (identifier))))
+      (parameter
+        (identifier)
+        (type_annotation
+          (type
+            (identifier)
+            (identifier))))
+      (parameter
+        (identifier)
+        (type_annotation
+          (type
+            (identifier)
+            (qualified_identifier
+              (identifier)
+              (identifier)
+              (identifier)))))
+      (parameter
+        (identifier)
+        (type_annotation
+          (type
+            (type
+              (identifier)))))
+      (parameter
+        (identifier)
+        (type_annotation
+          (type
+            (identifier)))))
+    (number)))
+
+==================
+Pact 4 type spellings
+==================
+
+(defun f:[object:{account}] (o:object:* p:object:{ns.schema}) 1)
+
+---
+
+(source_file
+  (defun
+    (identifier)
+    (type_annotation
+      (type
+        (type
+          (identifier)
+          (identifier))))
+    (parameter_list
+      (parameter
+        (identifier)
+        (type_annotation
+          (type
+            (identifier)
+            (identifier))))
+      (parameter
+        (identifier)
+        (type_annotation
+          (type
+            (identifier)
+            (qualified_identifier
+              (identifier)
+              (identifier))))))
+    (number)))
+
+==================
+Model properties
+==================
+
+(defun f ()
+  @model [(property (forall (x:integer) (> x 0))) (invariant { } : ,)]
+  1)
+
+---
+
+(source_file
+  (defun
+    (identifier)
+    (parameter_list)
+    (model_annotation
+      (property_list
+        (property_group
+          (identifier)
+          (property_group
+            (identifier)
+            (property_group
+              (identifier)
+              (identifier))
+            (property_group
+              (identifier)
+              (identifier)
+              (number))))
+        (property_group
+          (identifier))))
+    (number)))

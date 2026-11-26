@@ -1,0 +1,110 @@
+==================
+Literals
+==================
+
+1 -2 1.5 -0.25 true false "a\"b" "multi\
+   \line" 'sym
+
+---
+
+(source_file
+  (number)
+  (number)
+  (number)
+  (number)
+  (boolean)
+  (boolean)
+  (string)
+  (string)
+  (symbol))
+
+==================
+Names
+==================
+
+coin coin.transfer free.coin.transfer m::transfer <= enforce-one is-charset? @foo
+
+---
+
+(source_file
+  (identifier)
+  (qualified_identifier
+    (identifier)
+    (identifier))
+  (qualified_identifier
+    (identifier)
+    (identifier)
+    (identifier))
+  (dynamic_identifier
+    (identifier)
+    (identifier))
+  (identifier)
+  (identifier)
+  (identifier)
+  (identifier))
+
+==================
+Let, lambda and binding forms
+==================
+
+(let* ((x:integer 1) (y (+ x 1)))
+  (with-read t "k" { "balance" := b, 'guard := g }
+    (map (lambda (z) (* z b)) [1, 2, 3])))
+
+---
+
+(source_file
+  (let
+    (binding_list
+      (binding
+        (identifier)
+        (type_annotation
+          (type
+            (identifier)))
+        (number))
+      (binding
+        (identifier)
+        (list
+          (identifier)
+          (identifier)
+          (number))))
+    (list
+      (identifier)
+      (identifier)
+      (string)
+      (object
+        (string)
+        (identifier)
+        (symbol)
+        (identifier))
+      (list
+        (identifier)
+        (lambda
+          (parameter_list
+            (parameter
+              (identifier)))
+          (list
+            (identifier)
+            (identifier)
+            (identifier)))
+        (array
+          (number)
+          (number)
+          (number))))))
+
+==================
+Comments
+==================
+
+; leading
+(+ 1 2) ; trailing
+
+---
+
+(source_file
+  (comment)
+  (list
+    (identifier)
+    (number)
+    (number))
+  (comment))

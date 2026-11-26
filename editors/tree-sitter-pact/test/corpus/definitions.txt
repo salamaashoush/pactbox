@@ -1,0 +1,171 @@
+==================
+Module with definitions
+==================
+
+(module coin GOV
+  @doc "Coin contract"
+  (implements fungible-v2)
+  (use util.guards "hash" [enforce-guard-any])
+  (defschema account balance:decimal guard:guard)
+  (deftable coin-table:{account})
+  (defconst MIN:decimal 0.0 "minimum")
+  (defcap TRANSFER:bool (sender:string amount:decimal)
+    @managed amount TRANSFER-mgr
+    true)
+  (defcap TRANSFER_XCHAIN (sender:string) @event true)
+  (defun transfer:string (sender:string amount:decimal)
+    "Transfer."
+    (enforce (> amount 0.0) "positive"))
+  (defpact cross ()
+    (step-with-rollback (debit) (credit))
+    (step (finish))))
+
+---
+
+(source_file
+  (module
+    (identifier)
+    (identifier)
+    (doc_annotation
+      (string))
+    (implements
+      (identifier))
+    (use
+      (qualified_identifier
+        (identifier)
+        (identifier))
+      (string)
+      (array
+        (identifier)))
+    (defschema
+      (identifier)
+      (identifier)
+      (type_annotation
+        (type
+          (identifier)))
+      (identifier)
+      (type_annotation
+        (type
+          (identifier))))
+    (deftable
+      (identifier)
+      (type_annotation
+        (type
+          (identifier))))
+    (defconst
+      (identifier)
+      (type_annotation
+        (type
+          (identifier)))
+      (number)
+      (string))
+    (defcap
+      (identifier)
+      (type_annotation
+        (type
+          (identifier)))
+      (parameter_list
+        (parameter
+          (identifier)
+          (type_annotation
+            (type
+              (identifier))))
+        (parameter
+          (identifier)
+          (type_annotation
+            (type
+              (identifier)))))
+      (annotation)
+      (identifier)
+      (identifier)
+      (boolean))
+    (defcap
+      (identifier)
+      (parameter_list
+        (parameter
+          (identifier)
+          (type_annotation
+            (type
+              (identifier)))))
+      (annotation)
+      (boolean))
+    (defun
+      (identifier)
+      (type_annotation
+        (type
+          (identifier)))
+      (parameter_list
+        (parameter
+          (identifier)
+          (type_annotation
+            (type
+              (identifier))))
+        (parameter
+          (identifier)
+          (type_annotation
+            (type
+              (identifier)))))
+      (string)
+      (list
+        (identifier)
+        (list
+          (identifier)
+          (identifier)
+          (number))
+        (string)))
+    (defpact
+      (identifier)
+      (parameter_list)
+      (step
+        (list
+          (identifier))
+        (list
+          (identifier)))
+      (step
+        (list
+          (identifier))))))
+
+==================
+Interface
+==================
+
+(interface fungible-v2
+  (defun transfer:string (sender:string amount:decimal)
+    @doc "Transfer."
+    @model [(property (> amount 0.0))])
+  (defpact cross ()))
+
+---
+
+(source_file
+  (interface
+    (identifier)
+    (defun
+      (identifier)
+      (type_annotation
+        (type
+          (identifier)))
+      (parameter_list
+        (parameter
+          (identifier)
+          (type_annotation
+            (type
+              (identifier))))
+        (parameter
+          (identifier)
+          (type_annotation
+            (type
+              (identifier)))))
+      (doc_annotation
+        (string))
+      (model_annotation
+        (property_list
+          (property_group
+            (identifier)
+            (property_group
+              (identifier)
+              (identifier)
+              (number))))))
+    (defpact
+      (identifier)
+      (parameter_list))))

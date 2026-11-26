@@ -1,0 +1,43 @@
+==================
+REPL script
+==================
+
+(begin-tx)
+(env-data { "ks": ["key"] })
+(defun helper (x) (+ x 1))
+(defconst LIMIT 10)
+(expect "adds" 2 (helper 1))
+(commit-tx)
+
+---
+
+(source_file
+  (list
+    (identifier))
+  (list
+    (identifier)
+    (object
+      (string)
+      (array
+        (string))))
+  (defun
+    (identifier)
+    (parameter_list
+      (parameter
+        (identifier)))
+    (list
+      (identifier)
+      (identifier)
+      (number)))
+  (defconst
+    (identifier)
+    (number))
+  (list
+    (identifier)
+    (string)
+    (number)
+    (list
+      (identifier)
+      (number)))
+  (list
+    (identifier)))

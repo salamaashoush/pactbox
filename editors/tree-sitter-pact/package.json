@@ -1,0 +1,23 @@
+{
+  "name": "tree-sitter-pact",
+  "version": "0.1.0",
+  "description": "Pact grammar for tree-sitter, for editor highlighting, indentation and outline",
+  "private": true,
+  "license": "BSD-3-Clause",
+  "main": "grammar.js",
+  "scripts": {
+    "generate": "tree-sitter generate --abi 14",
+    "test": "tree-sitter test",
+    "check-corpus": "scripts/check-corpus.sh"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "0.27.2"
+  },
+  "tree-sitter": [
+    {
+      "scope": "source.pact",
+      "file-types": ["pact", "repl"],
+      "highlights": "queries/highlights.scm"
+    }
+  ]
+}
