@@ -1,0 +1,302 @@
+//! Writing JSON in a fixed field order, and reading it with aeson's error
+//! messages and paths (`Error in $.signers[0]: key "pubKey" not found`),
+//! which the reference returns to clients and records in failed results.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use kda_pact_value::json::{Json, decimal_from_number};
+pub(crate) use kda_pact_value::json::{array, string};
+use kda_pact_value::{PactValue, show};
+
+/// An object written in the order its fields are added.
+pub(crate) struct ObjectWriter<'a> {
+  out: &'a mut String,
+  first: bool,
+}
+
+impl<'a> ObjectWriter<'a> {
+  pub(crate) fn new(out: &'a mut String) -> Self {
+    out.push('{');
+    Self { out, first: true }
+  }
+
+  /// Starts a field; the caller writes its value into the returned buffer.
+  pub(crate) fn key(&mut self, key: &str) -> &mut String {
+    if !self.first {
+      self.out.push(',');
+    }
+    self.first = false;
+    string(self.out, key);
+    self.out.push(':');
+    self.out
+  }
+
+  pub(crate) fn finish(self) {
+    self.out.push('}');
+  }
+}
+
+pub(crate) fn optional_string(out: &mut String, s: Option<&str>) {
+  match s {
+    Some(s) => string(out, s),
+    None => out.push_str("null"),
+  }
+}
+
+/// Writes a parsed document back out. Numbers keep the text they were read
+/// with and object keys come out in ascending order, as aeson writes a
+/// `Value`.
+pub(crate) fn write_json(out: &mut String, json: &Json) {
+  match json {
+    Json::Null => out.push_str("null"),
+    Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+    Json::Number(n) => out.push_str(n),
+    Json::String(s) => string(out, s),
+    Json::Array(items) => array(out, items, write_json),
+    Json::Object(members) => {
+      let mut o = ObjectWriter::new(out);
+      for (k, v) in members {
+        write_json(o.key(k), v);
+      }
+      o.finish();
+    },
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Segment {
+  Key(String),
+  Index(usize),
+}
+
+/// Where a decoder is in the document, rendered as aeson renders it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JsonPath(Vec<Segment>);
+
+impl JsonPath {
+  fn key(&self, key: &str) -> Self {
+    let mut p = self.clone();
+    p.0.push(Segment::Key(key.to_owned()));
+    p
+  }
+
+  fn index(&self, i: usize) -> Self {
+    let mut p = self.clone();
+    p.0.push(Segment::Index(i));
+    p
+  }
+}
+
+impl fmt::Display for JsonPath {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("$")?;
+    for s in &self.0 {
+      match s {
+        Segment::Index(i) => write!(f, "[{i}]")?,
+        Segment::Key(k) if is_identifier_key(k) => write!(f, ".{k}")?,
+        Segment::Key(k) => {
+          f.write_str("['")?;
+          for c in k.chars() {
+            match c {
+              '\'' => f.write_str("\\'")?,
+              '\\' => f.write_str("\\\\")?,
+              c => write!(f, "{c}")?,
+            }
+          }
+          f.write_str("']")?;
+        },
+      }
+    }
+    Ok(())
+  }
+}
+
+fn is_identifier_key(k: &str) -> bool {
+  let mut chars = k.chars();
+  chars.next().is_some_and(char::is_alphabetic) && chars.all(char::is_alphanumeric)
+}
+
+/// A decoding failure: aeson's `Error in <path>: <message>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodeError {
+  pub path: JsonPath,
+  pub message: String,
+}
+
+impl fmt::Display for DecodeError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "Error in {}: {}", self.path, self.message)
+  }
+}
+
+impl std::error::Error for DecodeError {}
+
+pub(crate) type Decoded<T> = Result<T, DecodeError>;
+
+pub(crate) fn fail<T>(path: &JsonPath, message: impl Into<String>) -> Decoded<T> {
+  Err(DecodeError {
+    path: path.clone(),
+    message: message.into(),
+  })
+}
+
+/// A JSON text, or the error aeson reports for text that is not JSON.
+pub(crate) fn parse(text: &str) -> Decoded<Json> {
+  Json::parse(text).ok_or_else(|| DecodeError {
+    path: JsonPath::default(),
+    message: "Failed reading: not a valid json value".to_owned(),
+  })
+}
+
+pub(crate) fn type_name(j: &Json) -> &'static str {
+  match j {
+    Json::Null => "Null",
+    Json::Bool(_) => "Boolean",
+    Json::Number(_) => "Number",
+    Json::String(_) => "String",
+    Json::Array(_) => "Array",
+    Json::Object(_) => "Object",
+  }
+}
+
+fn mismatch<T>(path: &JsonPath, name: &str, expected: &str, j: &Json) -> Decoded<T> {
+  fail(
+    path,
+    format!(
+      "parsing {name} failed, expected {expected}, but encountered {}",
+      type_name(j)
+    ),
+  )
+}
+
+/// A value and where it sits.
+#[derive(Clone, Copy)]
+pub(crate) struct At<'a> {
+  pub(crate) json: &'a Json,
+  pub(crate) path: &'a JsonPath,
+}
+
+/// An object being decoded field by field (aeson's `withObject`).
+pub(crate) struct Obj<'a> {
+  members: &'a BTreeMap<String, Json>,
+  path: &'a JsonPath,
+}
+
+/// A member's value and its path, owned so decoders can borrow it.
+pub(crate) struct Member<'a> {
+  pub(crate) json: &'a Json,
+  pub(crate) path: JsonPath,
+}
+
+impl Member<'_> {
+  pub(crate) fn at(&self) -> At<'_> {
+    At {
+      json: self.json,
+      path: &self.path,
+    }
+  }
+}
+
+impl<'a> Obj<'a> {
+  /// `.:`: the member must be present (it may be `null`).
+  pub(crate) fn required(&self, key: &str) -> Decoded<Member<'a>> {
+    match self.members.get(key) {
+      Some(json) => Ok(Member {
+        json,
+        path: self.path.key(key),
+      }),
+      None => fail(self.path, format!("key {} not found", show::string(key))),
+    }
+  }
+
+  /// `.:?`: absent and `null` are both `None`.
+  pub(crate) fn optional(&self, key: &str) -> Option<Member<'a>> {
+    self.members.get(key).filter(|j| **j != Json::Null).map(|json| Member {
+      json,
+      path: self.path.key(key),
+    })
+  }
+}
+
+impl<'a> At<'a> {
+  pub(crate) fn object(self, name: &str) -> Decoded<Obj<'a>> {
+    match self.json {
+      Json::Object(members) => Ok(Obj {
+        members,
+        path: self.path,
+      }),
+      j => mismatch(self.path, name, "Object", j),
+    }
+  }
+
+  pub(crate) fn text_named(self, name: &str) -> Decoded<&'a str> {
+    match self.json {
+      Json::String(s) => Ok(s),
+      j => mismatch(self.path, name, "String", j),
+    }
+  }
+
+  pub(crate) fn text(self) -> Decoded<&'a str> {
+    self.text_named("Text")
+  }
+
+  /// A list, each element decoded at its index.
+  pub(crate) fn list<T>(self, mut item: impl FnMut(At<'_>) -> Decoded<T>) -> Decoded<Vec<T>> {
+    match self.json {
+      Json::Array(items) => items
+        .iter()
+        .enumerate()
+        .map(|(i, json)| {
+          let path = self.path.index(i);
+          item(At { json, path: &path })
+        })
+        .collect(),
+      j => mismatch(self.path, "[]", "Array", j),
+    }
+  }
+}
+
+pub(crate) fn boolean(at: At<'_>) -> Decoded<bool> {
+  match at.json {
+    Json::Bool(b) => Ok(*b),
+    j => fail(at.path, format!("expected Bool, but encountered {}", type_name(j))),
+  }
+}
+
+/// Haskell's `Int`: a number with an integral value in 64 bits.
+pub(crate) fn int(at: At<'_>) -> Decoded<i64> {
+  match at.json {
+    Json::Number(n) => {
+      let d = decimal_from_number(n).ok_or_else(|| DecodeError {
+        path: at.path.clone(),
+        message: "parsing Int failed, number out of range".to_owned(),
+      })?;
+      let whole = d.normalize();
+      match (whole.places(), whole.mantissa().to_i64()) {
+        (0, Some(i)) => Ok(i),
+        _ => fail(
+          at.path,
+          format!(
+            "parsing Int failed, value is either floating or will cause over or underflow {}",
+            show::scientific(&d)
+          ),
+        ),
+      }
+    },
+    j => mismatch(at.path, "Int", "Number", j),
+  }
+}
+
+/// The reference's stable value decoder.
+pub(crate) fn pact_value(at: At<'_>) -> Decoded<PactValue> {
+  PactValue::from_json(at.json).map_or_else(|| fail(at.path, "parsing PactValue failed"), Ok)
+}
+
+/// Decodes the root of `json`.
+pub(crate) fn root<T>(json: &Json, decode: impl FnOnce(At<'_>) -> Decoded<T>) -> Decoded<T> {
+  decode(At {
+    json,
+    path: &JsonPath::default(),
+  })
+}

@@ -1,0 +1,25 @@
+code: |
+  (+ 1 2)
+nonce: !!str 0x10
+data:
+  base: &b
+    k1: v1
+    k2: 0o17
+  merged:
+    <<: *b
+    k2: override
+  multi:
+    <<: [{m1: 1}, {m1: 2, m2: 3}]
+  bools: [y, Yes, NO, on, OFF, true, False, TRUE, yEs]
+  nulls: [null, Null, ~, "", '']
+  nums: [+5, 007, 1.5e+3, -0.0, .5, 1., 0x1g, 1_000, 2e-400]
+  quoted: ['1', "true"]
+  folded: >
+    a
+    b
+  lit: |
+    x
+  dup: 1
+  dup: 2
+  "": empty-key
+  ref: *b

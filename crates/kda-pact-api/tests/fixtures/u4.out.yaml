@@ -1,0 +1,5 @@
+cmd: '{"networkId":"mainnet01","payload":{"cont":{"proof":"abc","data":{"g":-1.0e-6,"zz":[1,2.5,"x",true,null],"a":{"int":5},"d":true,"b":31,"e":"yes","h":{"decimal":"123456789012345678901234567890"},"c":1000,"f":null},"pactId":"hHTBrGycqwDpMRpmJiPicK_cgzoDi26BBz0xwduF0Ek","rollback":false,"step":1}},"signers":[{"pubKey":"ba54b224d1924dd98403f5c751abdd10de6cd81b0121800bf7bdbdcfaec7388d","clist":[{"name":"coin.GAS","args":[]},{"name":"ns.coin.TRANSFER","args":["k:abc","bob",10.5]}]}],"verifiers":[{"name":"hyperlane_v3_message","proof":"p","clist":[{"name":"coin.X","args":[1]}]}],"meta":{"creationTime":1700000000,"ttl":1800,"gasLimit":2500,"chainId":"1","gasPrice":1.0e-8,"sender":"k:abc"},"nonce":"\"n\\\"2\""}'
+hash: ILwTuDv4ZEL9O4JYsGsPWVDVk62Y4G18UZi4MvxntBQ
+sigs:
+  ba54b224d1924dd98403f5c751abdd10de6cd81b0121800bf7bdbdcfaec7388d: null
+

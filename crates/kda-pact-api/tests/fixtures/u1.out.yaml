@@ -1,0 +1,6 @@
+cmd: '{"networkId":"testnet04","payload":{"exec":{"data":{"a":1},"code":"(+ 1 2)"}},"signers":[{"pubKey":"ba54b224d1924dd98403f5c751abdd10de6cd81b0121800bf7bdbdcfaec7388d","clist":[{"name":"coin.TRANSFER","args":["a","b",1]}]},{"scheme":"WebAuthn","pubKey":"368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"}],"meta":{"creationTime":0,"ttl":0,"gasLimit":0,"chainId":"","gasPrice":0,"sender":""},"nonce":"n1"}'
+hash: twtoBl8eq8jrkbLpqTvg12DuQBbp5g6zhsQ2ZtUSjZs
+sigs:
+  368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca: null
+  ba54b224d1924dd98403f5c751abdd10de6cd81b0121800bf7bdbdcfaec7388d: null
+

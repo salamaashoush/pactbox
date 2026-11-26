@@ -1,0 +1,11 @@
+cmd: '{"networkId":null,"payload":{"exec":{"data":null,"code":"(+ 1 2)"}},"signers":[{"pubKey":"123456"},{"scheme":"WebAuthn","pubKey":"WEBAUTHN-a501020326200121582083ad2a2b24bc6e2d2a2c0f7ec5f97a0c9bb3e0a3b5d06c8f6c9ad18f04bb1ab9e2258208b5cf3c3df48fd37b8b7d6d7f44fe5b4b4e2ff2b2b3d6a1e1a2c2e5b7c9b6a1c"},{"pubKey":""},{"pubKey":"it''s"},{"pubKey":"-x"},{"pubKey":"é"}],"meta":{"creationTime":0,"ttl":0,"gasLimit":0,"chainId":"","gasPrice":0,"sender":""},"nonce":"1234"}'
+hash: -j6Gw28ChBV7dC0yT6SkAFWANiBKxVKWX8fZhcZGGWE
+sigs:
+  '': null
+  -x: null
+  '123456': null
+  ? WEBAUTHN-a501020326200121582083ad2a2b24bc6e2d2a2c0f7ec5f97a0c9bb3e0a3b5d06c8f6c9ad18f04bb1ab9e2258208b5cf3c3df48fd37b8b7d6d7f44fe5b4b4e2ff2b2b3d6a1e1a2c2e5b7c9b6a1c
+  : null
+  it's: null
+  é: null
+

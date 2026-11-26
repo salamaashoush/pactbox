@@ -1,0 +1,12 @@
+code: "(+ 1 2)"
+data:
+  a: 1
+signers:
+  - public: ba54b224d1924dd98403f5c751abdd10de6cd81b0121800bf7bdbdcfaec7388d
+    caps:
+      - name: coin.TRANSFER
+        args: ["a", "b", 1.0]
+  - public: 368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca
+    scheme: WebAuthn
+nonce: n1
+networkId: testnet04

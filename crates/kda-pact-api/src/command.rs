@@ -1,0 +1,553 @@
+//! Commands and their payloads, in the reference's JSON: field names and
+//! order, optional fields, number formats, and decoding that ignores
+//! unknown fields and reports aeson's errors.
+
+use kda_pact_crypto::PactHash;
+use kda_pact_num::{Decimal, Integer, NumLiteral, parse_num_literal};
+use kda_pact_value::json::{Json, decimal_from_number, integer_from_number};
+use kda_pact_value::names::{DefPactId, QualifiedName};
+use kda_pact_value::{PactValue, show};
+
+use crate::json::{self, At, DecodeError, Decoded, ObjectWriter, array, fail, string};
+
+/// A signed command: the payload's JSON text exactly as hashed and signed,
+/// its hash, and one signature per signer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+  pub cmd: String,
+  pub hash: PactHash,
+  pub sigs: Vec<UserSig>,
+}
+
+/// A signature as it travels in a command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserSig {
+  /// Lower-case hex of the 64-byte signature.
+  Ed25519(String),
+  WebAuthn(WebAuthnSig),
+}
+
+/// A WebAuthn assertion: `clientDataJSON` in base64url, the other two in
+/// padded standard base64.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebAuthnSig {
+  pub client_data_json: String,
+  pub authenticator_data: String,
+  pub signature: String,
+}
+
+/// What a command asks for, with its signers, gas and chain metadata.
+#[derive(Clone, Debug)]
+pub struct Payload {
+  pub rpc: PactRpc,
+  pub nonce: String,
+  pub meta: PublicMeta,
+  pub signers: Vec<Signer>,
+  /// `None` and an empty list differ on the wire: `None` omits the field.
+  pub verifiers: Option<Vec<Verifier>>,
+  pub network_id: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PactRpc {
+  Exec(ExecMsg),
+  Continuation(ContMsg),
+}
+
+#[derive(Clone, Debug)]
+pub struct ExecMsg {
+  pub code: String,
+  pub data: PactValue,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContMsg {
+  pub pact_id: DefPactId,
+  pub step: i64,
+  pub rollback: bool,
+  pub data: PactValue,
+  /// The SPV proof text of a cross-chain continuation.
+  pub proof: Option<String>,
+}
+
+/// Chainweb's public metadata. The gas limit saturates to 64 bits when
+/// decoded; TTL and creation time keep any integer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicMeta {
+  pub chain_id: String,
+  pub sender: String,
+  pub gas_limit: u64,
+  pub gas_price: Decimal,
+  pub ttl: Integer,
+  pub creation_time: Integer,
+}
+
+impl Default for PublicMeta {
+  fn default() -> Self {
+    Self {
+      chain_id: String::new(),
+      sender: String::new(),
+      gas_limit: 0,
+      gas_price: Decimal::from_integer(Integer::ZERO),
+      ttl: Integer::ZERO,
+      creation_time: Integer::ZERO,
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+  Ed25519,
+  WebAuthn,
+}
+
+impl Scheme {
+  #[must_use]
+  pub fn name(self) -> &'static str {
+    match self {
+      Self::Ed25519 => "ED25519",
+      Self::WebAuthn => "WebAuthn",
+    }
+  }
+}
+
+/// A key that signs the command, optionally scoped to capabilities.
+#[derive(Clone, Debug)]
+pub struct Signer {
+  /// Absent means ED25519.
+  pub scheme: Option<Scheme>,
+  pub pub_key: String,
+  pub address: Option<String>,
+  pub clist: Vec<SigCapability>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SigCapability {
+  pub name: QualifiedName,
+  pub args: Vec<PactValue>,
+}
+
+/// A verifier plugin invocation and the capabilities it grants.
+#[derive(Clone, Debug)]
+pub struct Verifier {
+  pub name: String,
+  pub proof: PactValue,
+  pub clist: Vec<SigCapability>,
+}
+
+impl Command {
+  /// Builds the command for a payload text, hashing it.
+  #[must_use]
+  pub fn new(cmd: String, sigs: Vec<UserSig>) -> Self {
+    Self {
+      hash: PactHash::of(cmd.as_bytes()),
+      cmd,
+      sigs,
+    }
+  }
+
+  /// The request key, which is the command hash.
+  #[must_use]
+  pub fn request_key(&self) -> PactHash {
+    self.hash
+  }
+
+  #[must_use]
+  pub fn to_json(&self) -> String {
+    let mut out = String::new();
+    self.write_json(&mut out);
+    out
+  }
+
+  pub(crate) fn write_json(&self, out: &mut String) {
+    let mut o = ObjectWriter::new(out);
+    string(o.key("hash"), &self.hash.to_text());
+    array(o.key("sigs"), &self.sigs, |out, s| s.write_json(out));
+    string(o.key("cmd"), &self.cmd);
+    o.finish();
+  }
+
+  /// Decodes a command, leaving its payload text unparsed.
+  ///
+  /// # Errors
+  ///
+  /// aeson's error for the first field that fails, in the reference's order.
+  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
+    json::root(&json::parse(text)?, Self::decode)
+  }
+
+  pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
+    let o = at.object("Command")?;
+    let cmd = o.required("cmd")?.at().text()?.to_owned();
+    let sigs = o.required("sigs")?.at().list(UserSig::decode)?;
+    let hash = decode_hash(o.required("hash")?.at())?;
+    Ok(Self { cmd, hash, sigs })
+  }
+}
+
+pub(crate) fn decode_hash(at: At<'_>) -> Decoded<PactHash> {
+  let text = at.text_named("Hash")?;
+  match kda_pact_crypto::decode_base64url(text.as_bytes()) {
+    Err(e) => fail(at.path, e.to_string()),
+    Ok(bytes) => match <[u8; 32]>::try_from(bytes) {
+      Ok(b) => Ok(PactHash::from_bytes(b)),
+      Err(_) => fail(at.path, format!("Invalid hash length {}", text.chars().count())),
+    },
+  }
+}
+
+impl UserSig {
+  pub(crate) fn write_json(&self, out: &mut String) {
+    let mut o = ObjectWriter::new(out);
+    match self {
+      Self::Ed25519(sig) => string(o.key("sig"), sig),
+      Self::WebAuthn(sig) => string(o.key("sig"), &sig.to_json()),
+    }
+    o.finish();
+  }
+
+  /// A `sig` that is itself the JSON of a WebAuthn assertion is one;
+  /// anything else is taken as an ed25519 signature.
+  pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
+    let member = at.object("UserSig")?.required("sig")?;
+    let sig = member.at().text()?;
+    Ok(match Json::parse(sig).as_ref().and_then(WebAuthnSig::decode) {
+      Some(w) => Self::WebAuthn(w),
+      None => Self::Ed25519(sig.to_owned()),
+    })
+  }
+}
+
+impl WebAuthnSig {
+  #[must_use]
+  pub fn to_json(&self) -> String {
+    let mut out = String::new();
+    let mut o = ObjectWriter::new(&mut out);
+    string(o.key("authenticatorData"), &self.authenticator_data);
+    string(o.key("clientDataJSON"), &self.client_data_json);
+    string(o.key("signature"), &self.signature);
+    o.finish();
+    out
+  }
+
+  fn decode(json: &Json) -> Option<Self> {
+    let Json::Object(o) = json else { return None };
+    let field = |k: &str| match o.get(k)? {
+      Json::String(s) => Some(s.clone()),
+      _ => None,
+    };
+    Some(Self {
+      client_data_json: field("clientDataJSON")?,
+      authenticator_data: field("authenticatorData")?,
+      signature: field("signature")?,
+    })
+  }
+}
+
+impl Payload {
+  /// The payload's JSON, the text a command hashes and signs.
+  #[must_use]
+  pub fn to_json(&self) -> String {
+    let mut out = String::new();
+    let mut o = ObjectWriter::new(&mut out);
+    json::optional_string(o.key("networkId"), self.network_id.as_deref());
+    self.rpc.write_json(o.key("payload"));
+    array(o.key("signers"), &self.signers, |out, s| s.write_json(out));
+    if let Some(vs) = &self.verifiers {
+      array(o.key("verifiers"), vs, |out, v| v.write_json(out));
+    }
+    self.meta.write_json(o.key("meta"));
+    string(o.key("nonce"), &self.nonce);
+    o.finish();
+    out
+  }
+
+  /// Decodes a command's payload text.
+  ///
+  /// # Errors
+  ///
+  /// aeson's error for the first field that fails, in the reference's order.
+  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
+    json::root(&json::parse(text)?, Self::decode)
+  }
+
+  fn decode(at: At<'_>) -> Decoded<Self> {
+    let o = at.object("Payload")?;
+    let rpc = PactRpc::decode(o.required("payload")?.at())?;
+    let nonce = o.required("nonce")?.at().text()?.to_owned();
+    let meta = PublicMeta::decode(o.required("meta")?.at())?;
+    let signers = o.required("signers")?.at().list(Signer::decode)?;
+    let verifiers = match o.optional("verifiers") {
+      Some(m) => Some(m.at().list(Verifier::decode)?),
+      None => None,
+    };
+    let network_id = match o.optional("networkId") {
+      Some(m) => Some(m.at().text()?.to_owned()),
+      None => None,
+    };
+    Ok(Self {
+      rpc,
+      nonce,
+      meta,
+      signers,
+      verifiers,
+      network_id,
+    })
+  }
+}
+
+impl PactRpc {
+  fn write_json(&self, out: &mut String) {
+    let mut o = ObjectWriter::new(out);
+    match self {
+      Self::Exec(e) => {
+        let mut m = ObjectWriter::new(o.key("exec"));
+        m.key("data").push_str(&e.data.to_stable_json());
+        string(m.key("code"), &e.code);
+        m.finish();
+      },
+      Self::Continuation(c) => {
+        let mut m = ObjectWriter::new(o.key("cont"));
+        json::optional_string(m.key("proof"), c.proof.as_deref());
+        m.key("data").push_str(&c.data.to_stable_json());
+        string(m.key("pactId"), &c.pact_id.0);
+        m.key("rollback").push_str(if c.rollback { "true" } else { "false" });
+        m.key("step").push_str(&c.step.to_string());
+        m.finish();
+      },
+    }
+    o.finish();
+  }
+
+  /// `exec`, or else `cont`, whose failure is the one reported.
+  fn decode(at: At<'_>) -> Decoded<Self> {
+    let o = at.object("RPC")?;
+    let exec = o.required("exec").and_then(|m| {
+      let e = m.at().object("PactMsg")?;
+      let code = e.required("code")?.at().text()?.to_owned();
+      let data = match e.optional("data") {
+        Some(d) => json::pact_value(d.at())?,
+        None => PactValue::Unit,
+      };
+      Ok(ExecMsg { code, data })
+    });
+    if let Ok(exec) = exec {
+      return Ok(Self::Exec(exec));
+    }
+    let m = o.required("cont")?;
+    let c = m.at().object("ContMsg")?;
+    let pact_id = DefPactId(c.required("pactId")?.at().text_named("DefPactId")?.into());
+    let step = json::int(c.required("step")?.at())?;
+    let rollback = json::boolean(c.required("rollback")?.at())?;
+    let data = json::pact_value(c.required("data")?.at())?;
+    let proof = match c.optional("proof") {
+      Some(p) => Some(p.at().text_named("ByteString")?.to_owned()),
+      None => None,
+    };
+    Ok(Self::Continuation(ContMsg {
+      pact_id,
+      step,
+      rollback,
+      data,
+      proof,
+    }))
+  }
+}
+
+impl PublicMeta {
+  pub(crate) fn write_json(&self, out: &mut String) {
+    let mut o = ObjectWriter::new(out);
+    o.key("creationTime").push_str(&self.creation_time.to_string());
+    o.key("ttl").push_str(&self.ttl.to_string());
+    o.key("gasLimit").push_str(&self.gas_limit.to_string());
+    string(o.key("chainId"), &self.chain_id);
+    kda_pact_value::json::number(o.key("gasPrice"), &self.gas_price);
+    string(o.key("sender"), &self.sender);
+    o.finish();
+  }
+
+  fn decode(at: At<'_>) -> Decoded<Self> {
+    let o = at.object("PublicMeta")?;
+    let chain_id = o.required("chainId")?.at().text()?.to_owned();
+    let sender = o.required("sender")?.at().text()?.to_owned();
+    let gas_limit = saturate(&parsed_integer(o.required("gasLimit")?.at())?);
+    let gas_price = gas_price(o.required("gasPrice")?.at())?;
+    let ttl = parsed_integer(o.required("ttl")?.at())?;
+    let creation_time = parsed_integer(o.required("creationTime")?.at())?;
+    Ok(Self {
+      chain_id,
+      sender,
+      gas_limit,
+      gas_price,
+      ttl,
+      creation_time,
+    })
+  }
+}
+
+/// `SatWord`'s `fromInteger`, which clamps.
+pub(crate) fn saturate(i: &Integer) -> u64 {
+  if i.signum() < 0 {
+    0
+  } else {
+    u64::try_from(&i.to_big()).unwrap_or(u64::MAX)
+  }
+}
+
+/// The reference's `ParsedInteger`: a number rounded half to even, a
+/// string of digits, or a stable-encoded integer object.
+pub(crate) fn parsed_integer(at: At<'_>) -> Decoded<Integer> {
+  match at.json {
+    Json::String(s) => match parse_num_literal(s) {
+      Some(NumLiteral::Integer(i)) => Ok(i),
+      _ => fail(at.path, format!("Failure parsing integer string: {}", show::string(s))),
+    },
+    Json::Number(n) => {
+      integer_from_number(n).map_or_else(|| fail(at.path, "parsing Integer failed, number out of range"), Ok)
+    },
+    Json::Object(_) => match &json::pact_value(at)? {
+      PactValue::Integer(i) => Ok(i.clone()),
+      v => fail(
+        at.path,
+        format!("Failure parsing integer PactValue object: {}", show::pact_value(v)),
+      ),
+    },
+    j => fail(at.path, format!("Failure parsing integer: {}", show::json(j))),
+  }
+}
+
+pub(crate) fn gas_price(at: At<'_>) -> Decoded<Decimal> {
+  match at.json {
+    Json::String(s) => match parse_num_literal(s) {
+      Some(NumLiteral::Decimal(d)) => Ok(d),
+      Some(NumLiteral::Integer(i)) => Ok(Decimal::from_integer(i)),
+      None => fail(at.path, format!("Failure parsing decimal string: {}", show::string(s))),
+    },
+    Json::Number(n) => {
+      decimal_from_number(n).map_or_else(|| fail(at.path, "parsing Decimal failed, number out of range"), Ok)
+    },
+    j => fail(at.path, format!("Failure parsing decimal: {}", show::json(j))),
+  }
+}
+
+impl Signer {
+  pub(crate) fn write_json(&self, out: &mut String) {
+    let mut o = ObjectWriter::new(out);
+    if let Some(a) = &self.address {
+      string(o.key("addr"), a);
+    }
+    if let Some(s) = self.scheme {
+      string(o.key("scheme"), s.name());
+    }
+    string(o.key("pubKey"), &self.pub_key);
+    if !self.clist.is_empty() {
+      array(o.key("clist"), &self.clist, |out, c| c.write_json(out));
+    }
+    o.finish();
+  }
+
+  pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
+    let o = at.object("Signer")?;
+    let scheme = match o.optional("scheme") {
+      Some(m) => Some(decode_scheme(m.at())?),
+      None => None,
+    };
+    let pub_key = o.required("pubKey")?.at().text()?.to_owned();
+    let address = match o.optional("addr") {
+      Some(m) => Some(m.at().text()?.to_owned()),
+      None => None,
+    };
+    let clist = match o.optional("clist") {
+      Some(m) => m.at().list(SigCapability::decode)?,
+      None => Vec::new(),
+    };
+    Ok(Self {
+      scheme,
+      pub_key,
+      address,
+      clist,
+    })
+  }
+
+  /// The derived `show` the reference keys signature failures by.
+  #[must_use]
+  pub fn haskell_show(&self) -> String {
+    let mut out = String::new();
+    show::record(
+      &mut out,
+      0,
+      "Signer",
+      &[
+        ("_siScheme", &|out| {
+          show::maybe(out, 0, self.scheme, |out, s| out.push_str(s.name()));
+        }),
+        ("_siPubKey", &|out| show::text(out, &self.pub_key)),
+        ("_siAddress", &|out| {
+          show::maybe(out, 0, self.address.as_deref(), show::text);
+        }),
+        ("_siCapList", &|out| {
+          show::list(out, &self.clist, |out, c| c.haskell_show(out));
+        }),
+      ],
+    );
+    out
+  }
+}
+
+pub(crate) fn decode_scheme(at: At<'_>) -> Decoded<Scheme> {
+  match at.text_named("PPKScheme")? {
+    "ED25519" => Ok(Scheme::Ed25519),
+    "WebAuthn" => Ok(Scheme::WebAuthn),
+    _ => fail(at.path, "Invalid PPKScheme"),
+  }
+}
+
+impl SigCapability {
+  pub(crate) fn write_json(&self, out: &mut String) {
+    let mut o = ObjectWriter::new(out);
+    string(o.key("name"), &self.name.to_string());
+    array(o.key("args"), &self.args, |out, v| out.push_str(&v.to_stable_json()));
+    o.finish();
+  }
+
+  pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
+    let o = at.object("SigCapability")?;
+    let name_at = o.required("name")?;
+    let name = name_at.at().text_named("QualifiedName")?;
+    let Some(name) = QualifiedName::parse(name) else {
+      return fail(&name_at.path, "could not parse qualified name");
+    };
+    let args = o.required("args")?.at().list(json::pact_value)?;
+    Ok(Self { name, args })
+  }
+
+  fn haskell_show(&self, out: &mut String) {
+    show::record(
+      out,
+      0,
+      "CapToken",
+      &[
+        ("_ctName", &|out| show::qualified_name(out, 0, &self.name)),
+        ("_ctArgs", &|out| show::values(out, &self.args)),
+      ],
+    );
+  }
+}
+
+impl Verifier {
+  fn write_json(&self, out: &mut String) {
+    let mut o = ObjectWriter::new(out);
+    string(o.key("name"), &self.name);
+    o.key("proof").push_str(&self.proof.to_stable_json());
+    array(o.key("clist"), &self.clist, |out, c| c.write_json(out));
+    o.finish();
+  }
+
+  pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
+    let o = at.object("Verifier")?;
+    let name = o.required("name")?.at().text()?.to_owned();
+    let proof = json::pact_value(o.required("proof")?.at())?;
+    let clist = o.required("clist")?.at().list(SigCapability::decode)?;
+    Ok(Self { name, proof, clist })
+  }
+}

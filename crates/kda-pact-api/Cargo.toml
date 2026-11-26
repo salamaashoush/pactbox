@@ -1,0 +1,19 @@
+[package]
+name = "kda-pact-api"
+description = "Pact commands and the request API: wire types, hashing and signature checks, request YAML, command results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kda-pact-crypto.workspace = true
+kda-pact-num.workspace = true
+kda-pact-syntax.workspace = true
+kda-pact-value.workspace = true
+yaml-rust2 = "0.11"

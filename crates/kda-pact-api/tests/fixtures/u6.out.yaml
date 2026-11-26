@@ -1,0 +1,24 @@
+cmd: "{\"networkId\":null,\"payload\":{\"exec\":{\"data\":null,\"code\":\"1\"}},\"signers\":[{\"pubKey\":\"a\\tb\"},{\"pubKey\":\"\U0001F600\"},{\"pubKey\":\"x\\ny\"},{\"pubKey\":\" lead\"},{\"pubKey\":\"trail \"},{\"pubKey\":\"a: b\"},{\"pubKey\":\"#c\"},{\"pubKey\":\"a #b\"},{\"pubKey\":\"---x\"},{\"pubKey\":\"null\"},{\"pubKey\":\"1e5\"},{\"pubKey\":\"0x1F\"},{\"pubKey\":\"1.\"},{\"pubKey\":\"x\\n\"},{\"pubKey\":\"q'q\"}],\"meta\":{\"creationTime\":0,\"ttl\":0,\"gasLimit\":0,\"chainId\":\"\",\"gasPrice\":0,\"sender\":\"\"},\"nonce\":\"é\Lx\\ty\"}"
+hash: VPqotFkZxvDl3CCSfj5mnwudJe2lvHEhN3NyZyxiWb0
+sigs:
+  ' lead': null
+  '#c': null
+  '---x': null
+  '0x1F': null
+  '1.': null
+  '1e5': null
+  "a\tb": null
+  'a #b': null
+  'a: b': null
+  'null': null
+  q'q: null
+  'trail ': null
+  ? |
+    x
+  : null
+  ? |-
+    x
+    y
+  : null
+  "\U0001F600": null
+

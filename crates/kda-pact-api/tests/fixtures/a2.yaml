@@ -1,0 +1,37 @@
+type: cont
+pactTxHash: hHTBrGycqwDpMRpmJiPicK_cgzoDi26BBz0xwduF0Ek
+step: 1
+rollback: false
+proof: "abc"
+data:
+  zz: [1, 2.50, "x", true, null]
+  a: {int: 5}
+  b: 0x1F
+  c: 1e3
+  d: yes
+  e: "yes"
+  f: ~
+  g: -0.000001
+  h: 123456789012345678901234567890
+keyPairs:
+  - public: ba54b224d1924dd98403f5c751abdd10de6cd81b0121800bf7bdbdcfaec7388d
+    secret: 8693e641ae2bbe9ea802c736f42027b03f86afe63cae315e7169c9c496c17332
+    caps:
+      - name: coin.GAS
+        args: []
+      - name: ns.coin.TRANSFER
+        args: ["k:abc", "bob", 10.5]
+nonce: "n\"2"
+networkId: mainnet01
+publicMeta:
+  chainId: "1"
+  sender: k:abc
+  gasLimit: "2500"
+  gasPrice: "0.000000010"
+  creationTime: 1700000000
+verifiers:
+  - name: hyperlane_v3_message
+    proof: "p"
+    clist:
+      - name: coin.X
+        args: [1]
