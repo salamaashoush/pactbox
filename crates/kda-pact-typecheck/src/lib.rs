@@ -1,0 +1,150 @@
+//! Static type checking of Pact modules.
+//!
+//! The checker infers a type for every definition of a lowered module and
+//! reports each place where the code cannot be well typed, without
+//! stopping at the first. It is Hindley-Milner inference with three
+//! extensions Pact needs:
+//!
+//! - Objects and tables are typed by rows: a schema type or object literal
+//!   is a closed row, a field access on an unknown object opens a row with
+//!   that field, so functions over "any object with a `balance`" infer and
+//!   generalise. The partial object `update` writes is a subset
+//!   constraint on rows.
+//! - Natives whose typing depends on their operands (`+` on numbers,
+//!   strings, lists and objects; mixed integer and decimal arithmetic;
+//!   `contains`, `at` with a computed key, `take`) are constraints solved
+//!   once the operand types are known, and stay in a function's scheme
+//!   while they are not.
+//! - `*` is the type of values only known at run time: the `*`, `list`
+//!   and `object` annotations, list literals and `if` branches whose
+//!   types disagree, and calls through a module reference whose interface
+//!   is unknown. Every type is consistent with `*`, so code whose types
+//!   only the runtime knows is not reported.
+//!
+//! Module references are typed by the interfaces they implement; a module
+//! named in the code must implement what the context requires, while a
+//! reference of a weaker static type may be passed on, as the runtime
+//! checks it at the boundary.
+
+mod defs;
+mod expr;
+mod natives;
+mod solve;
+mod ty;
+mod unify;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use kda_pact_ir::{Interface, Module, ModuleData, Span};
+use kda_pact_value::{ModuleHash, ModuleName, Text};
+
+use crate::ty::{Constraint, Scheme};
+use crate::unify::Vars;
+
+/// Where the checker finds the modules and interfaces a module refers to.
+pub trait ModuleSource {
+  fn module(&self, name: &ModuleName) -> Option<ModuleData>;
+}
+
+/// A type error at a place in the source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+  pub span: Span,
+  pub message: String,
+}
+
+/// The inferred type of one definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+  pub name: Text,
+  pub ty: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Report {
+  pub module: ModuleName,
+  /// In definition order, and in source order within a definition.
+  pub diagnostics: Vec<Diagnostic>,
+  /// Every definition that has a type, in definition order.
+  pub signatures: Vec<Signature>,
+}
+
+impl Report {
+  #[must_use]
+  pub fn is_ok(&self) -> bool {
+    self.diagnostics.is_empty()
+  }
+}
+
+/// A constraint waiting for its types, with the native it came from and
+/// where it was applied.
+#[derive(Clone, Debug)]
+struct Pending {
+  native: &'static str,
+  constraint: Constraint,
+  span: Span,
+}
+
+#[derive(Clone, Debug)]
+enum Entry {
+  InProgress,
+  Done(Arc<Scheme>),
+}
+
+/// Checks modules against one source of dependencies. Definition types are
+/// cached by module hash, so checking several modules with one checker
+/// infers each dependency once.
+pub struct Checker<'s> {
+  source: &'s dyn ModuleSource,
+  vars: Vars,
+  pending: Vec<Pending>,
+  diagnostics: Vec<Diagnostic>,
+  /// Whether diagnostics are kept: only for the module being checked, not
+  /// for dependencies inferred on the way.
+  reporting: bool,
+  schemes: BTreeMap<(ModuleName, ModuleHash, Text), Entry>,
+  target: Option<Arc<Module>>,
+}
+
+impl<'s> Checker<'s> {
+  #[must_use]
+  pub fn new(source: &'s dyn ModuleSource) -> Self {
+    Self {
+      source,
+      vars: Vars::default(),
+      pending: Vec::new(),
+      diagnostics: Vec::new(),
+      reporting: false,
+      schemes: BTreeMap::new(),
+      target: None,
+    }
+  }
+
+  fn report(&mut self, span: Span, message: String) {
+    if self.reporting {
+      self.diagnostics.push(Diagnostic { span, message });
+    }
+  }
+
+  /// The module or interface `name`: the module being checked, or one from
+  /// the source.
+  fn module_data(&self, name: &ModuleName) -> Option<ModuleData> {
+    match &self.target {
+      Some(m) if &m.name == name => Some(ModuleData::Module(m.clone())),
+      _ => self.source.module(name),
+    }
+  }
+}
+
+/// Checks `module`, taking its dependencies from `source`.
+#[must_use]
+pub fn check_module(module: &Arc<Module>, source: &dyn ModuleSource) -> Report {
+  Checker::new(source).check_module(module)
+}
+
+/// Checks the constants of `interface`, taking dependencies from `source`.
+#[must_use]
+pub fn check_interface(interface: &Interface, source: &dyn ModuleSource) -> Report {
+  Checker::new(source).check_interface(interface)
+}

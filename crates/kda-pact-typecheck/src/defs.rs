@@ -1,0 +1,355 @@
+//! Definitions: each gets a scheme, inferred on first use. A module's own
+//! definitions come in dependency order, and a dependency in another
+//! module is inferred when first referenced, its diagnostics left to the
+//! check of its own module.
+
+use std::sync::Arc;
+
+use kda_pact_ir::{
+  Arg, Body, CapMeta, ConstValue, Def, DefCap, DefConst, DefPact, Defun, Expr, ExprId, IfDef, Interface, ManagedMeta,
+  Module, ModuleData, Span, Step,
+};
+use kda_pact_value::{ModuleHash, ModuleName, PactValue, Text, Type};
+
+use crate::expr::{Cx, PactCx};
+use crate::natives::interface_names;
+use crate::ty::{Kind, ModRef, Printer, Row, Scheme, Ty};
+use crate::{Checker, Entry, Report, Signature};
+
+/// The expression a function's body evaluates: the body inside the
+/// lambda lowering wraps it in.
+fn function_body(body: &Body) -> ExprId {
+  match body.expr(body.root()) {
+    Expr::Lam { body, .. } | Expr::Nullary(body) => *body,
+    _ => body.root(),
+  }
+}
+
+impl Checker<'_> {
+  /// Checks every definition of `module`.
+  pub fn check_module(&mut self, module: &Arc<Module>) -> Report {
+    self.target = Some(module.clone());
+    self.diagnostics.clear();
+    // Types cached while the module was a dependency were inferred without
+    // reporting; checking it infers them again.
+    self.schemes.retain(|(name, _, _), _| name != &module.name);
+    let mut signatures = Vec::new();
+    for def in &module.defs {
+      if let Some(scheme) = self.def_scheme(&module.name, &module.hash, def) {
+        signatures.push(Signature {
+          name: Text::from(def.name()),
+          ty: render_scheme(&scheme),
+        });
+      }
+    }
+    self.target = None;
+    Report {
+      module: module.name.clone(),
+      diagnostics: self.take_diagnostics(),
+      signatures,
+    }
+  }
+
+  /// Checks the constants of `interface` against their annotations.
+  pub fn check_interface(&mut self, interface: &Interface) -> Report {
+    self.diagnostics.clear();
+    self.reporting = true;
+    let mut signatures = Vec::new();
+    for def in &interface.defs {
+      let ty = match def {
+        IfDef::Const(c) => {
+          let ty = self.const_type(c);
+          self.generalize(&ty).ty
+        },
+        _ => self.interface_member(def),
+      };
+      signatures.push(Signature {
+        name: Text::from(def.name()),
+        ty: Printer::default().ty(&ty),
+      });
+    }
+    self.reporting = false;
+    Report {
+      module: interface.name.clone(),
+      diagnostics: self.take_diagnostics(),
+      signatures,
+    }
+  }
+
+  /// The diagnostics so far, in source order.
+  fn take_diagnostics(&mut self) -> Vec<crate::Diagnostic> {
+    let mut out = std::mem::take(&mut self.diagnostics);
+    out.sort_by(|a, b| {
+      let key = |d: &crate::Diagnostic| (d.span.source.as_str().to_owned(), d.span.start.line, d.span.start.col);
+      key(a).cmp(&key(b))
+    });
+    out
+  }
+
+  fn def_scheme(&mut self, module: &ModuleName, hash: &ModuleHash, def: &Def) -> Option<Arc<Scheme>> {
+    let key = (module.clone(), hash.clone(), Text::from(def.name()));
+    match self.schemes.get(&key) {
+      Some(Entry::Done(s)) => return Some(s.clone()),
+      Some(Entry::InProgress) => return None,
+      None => {},
+    }
+    self.schemes.insert(key.clone(), Entry::InProgress);
+    let outer_pending = std::mem::take(&mut self.pending);
+    let reporting = self.target.as_ref().is_some_and(|m| &m.name == module);
+    let outer_reporting = std::mem::replace(&mut self.reporting, reporting);
+    let scheme = self.infer_def(def).map(Arc::new);
+    self.reporting = outer_reporting;
+    self.pending = outer_pending;
+    match &scheme {
+      Some(s) => self.schemes.insert(key, Entry::Done(s.clone())),
+      None => self.schemes.remove(&key),
+    };
+    scheme
+  }
+
+  fn infer_def(&mut self, def: &Def) -> Option<Scheme> {
+    Some(match def {
+      Def::Defun(d) => self.infer_defun(d),
+      Def::Const(c) => {
+        let ty = self.const_type(c);
+        self.generalize(&ty)
+      },
+      Def::Cap(c) => self.infer_defcap(c),
+      Def::Pact(p) => self.infer_defpact(p),
+      Def::Table(t) => Scheme::mono(Ty::Table(self.schema_row(&t.schema.fields))),
+      Def::Schema(_) => return None,
+    })
+  }
+
+  fn infer_defun(&mut self, d: &Defun) -> Scheme {
+    let args: Vec<Ty> = d.args.iter().map(|a| self.arg_type(a)).collect();
+    let mut cx = Cx {
+      body: &d.body,
+      locals: args.clone(),
+      pact: None,
+    };
+    let body = function_body(&d.body);
+    let ret = self.result(&mut cx, body, d.spec.ty.as_ref());
+    self.generalize(&Ty::fun(args, ret))
+  }
+
+  /// The type of `body`, checked against the annotation if there is one.
+  fn result(&mut self, cx: &mut Cx<'_>, body: ExprId, annotation: Option<&Type>) -> Ty {
+    match annotation {
+      Some(t) => {
+        let t = self.lift(t);
+        self.check(cx, body, &t);
+        t
+      },
+      None => self.infer(cx, body),
+    }
+  }
+
+  fn infer_defcap(&mut self, d: &DefCap) -> Scheme {
+    let args: Vec<Ty> = d.args.iter().map(|a| self.arg_type(a)).collect();
+    let mut cx = Cx {
+      body: &d.body,
+      locals: args.clone(),
+      pact: None,
+    };
+    let root = d.body.root();
+    self.result(&mut cx, root, d.spec.ty.as_ref());
+    if let CapMeta::Managed(ManagedMeta::User { index, manager, .. }) = &d.meta
+      && let Some(param) = args.get(*index as usize)
+    {
+      let found = self.top_level(&manager.module, &manager.name, &d.span, None);
+      let expected = Ty::fun(vec![param.clone(), param.clone()], param.clone());
+      if !self.vars.trial(|v| v.unify(&expected, &found)) {
+        let mut p = Printer::default();
+        let message = format!(
+          "manager function {} must have type {}, found {}",
+          manager.name,
+          p.ty(&self.vars.zonk(&expected)),
+          p.ty(&self.vars.zonk(&found)),
+        );
+        self.report(d.span.clone(), message);
+      }
+    }
+    self.generalize(&Ty::fun(args, Ty::Cap))
+  }
+
+  fn infer_defpact(&mut self, d: &DefPact) -> Scheme {
+    let args: Vec<Ty> = d.args.iter().map(|a| self.arg_type(a)).collect();
+    let yields: Vec<_> = d.steps.iter().map(|_| self.vars.fresh_var(Kind::Row)).collect();
+    let mut results = Vec::with_capacity(d.steps.len());
+    for (step, s) in d.steps.iter().enumerate() {
+      // A Pact 4 entity step fails when run, but its code is still code.
+      let (entity, bodies): (Option<&Body>, Vec<&Body>) = match s {
+        Step::Plain(b) => (None, vec![b]),
+        Step::WithRollback(b, rollback) => (None, vec![b, rollback]),
+        Step::LegacyEntity { entity, body } => (Some(entity), vec![body]),
+        Step::LegacyEntityWithRollback { entity, body, rollback } => (Some(entity), vec![body, rollback]),
+      };
+      let pact = Some(PactCx {
+        step,
+        yields: yields.clone(),
+      });
+      if let Some(entity) = entity {
+        let mut cx = Cx {
+          body: entity,
+          locals: args.clone(),
+          pact: pact.clone(),
+        };
+        self.check(&mut cx, entity.root(), &Ty::STRING);
+      }
+      for (i, body) in bodies.into_iter().enumerate() {
+        let mut cx = Cx {
+          body,
+          locals: args.clone(),
+          pact: pact.clone(),
+        };
+        let t = self.infer(&mut cx, body.root());
+        if i == 0 {
+          results.push(t);
+        }
+      }
+    }
+    // Starting a defpact runs its first step, whose value the call returns.
+    let ret = results.first().cloned().unwrap_or(Ty::Dyn);
+    let steps: Vec<Ty> = results.into_iter().map(|r| Ty::fun(args.clone(), r)).collect();
+    self.generalize_steps(&Ty::fun(args, ret), &steps)
+  }
+
+  fn const_type(&mut self, c: &DefConst) -> Ty {
+    let found = match &c.value {
+      ConstValue::Value(v) => self.value_type(v),
+      ConstValue::Term(body) => {
+        let mut cx = Cx {
+          body,
+          locals: Vec::new(),
+          pact: None,
+        };
+        self.infer(&mut cx, body.root())
+      },
+    };
+    match &c.spec.ty {
+      Some(t) => {
+        let t = self.lift(t);
+        self.unify_at(&t, &found, &c.span);
+        t
+      },
+      None => found,
+    }
+  }
+
+  pub(crate) fn value_type(&mut self, v: &PactValue) -> Ty {
+    match v {
+      PactValue::String(_) => Ty::STRING,
+      PactValue::Integer(_) => Ty::INTEGER,
+      PactValue::Decimal(_) => Ty::DECIMAL,
+      PactValue::Bool(_) => Ty::BOOL,
+      PactValue::Unit => Ty::UNIT,
+      PactValue::Time(_) => Ty::TIME,
+      PactValue::List(items) => {
+        let types: Vec<Ty> = items.iter().map(|i| self.value_type(i)).collect();
+        Ty::list(self.join(&types))
+      },
+      PactValue::Object(o) => Ty::Object(Row::closed(
+        o.iter().map(|(k, v)| (k.clone(), self.value_type(v))).collect(),
+      )),
+      PactValue::Guard(_) => Ty::GUARD,
+      PactValue::ModRef(m) => Ty::ModRef(ModRef::Known {
+        interfaces: m.implements.clone(),
+        module: Some(m.module.clone()),
+      }),
+      PactValue::CapToken(_) => Ty::Cap,
+      PactValue::Table(t) => Ty::Table(self.schema_row(&t.schema.fields)),
+    }
+  }
+
+  /// The type of a module member or interface constant named in code, in
+  /// step `step` of a defpact if the code is in one.
+  pub(crate) fn top_level(&mut self, module: &ModuleName, name: &str, span: &Span, step: Option<usize>) -> Ty {
+    match self.module_data(module) {
+      Some(ModuleData::Module(m)) => {
+        let Some(def) = m.defs.iter().find(|d| d.name() == name) else {
+          return Ty::Dyn;
+        };
+        let Some(scheme) = self.def_scheme(&m.name, &m.hash, def) else {
+          return Ty::Dyn;
+        };
+        match (self.instantiate_at(&scheme, span, step), step) {
+          (Some(t), _) => t,
+          (None, Some(i)) => {
+            self.report(
+              span.clone(),
+              format!("defpact {name} has no step {i} to run in this step"),
+            );
+            Ty::Dyn
+          },
+          (None, None) => Ty::Dyn,
+        }
+      },
+      Some(ModuleData::Interface(i)) => match i.defs.iter().find(|d| d.name() == name) {
+        Some(IfDef::Const(c)) => {
+          let outer = std::mem::replace(&mut self.reporting, false);
+          let t = self.const_type(c);
+          self.reporting = outer;
+          t
+        },
+        Some(d) => self.interface_member(d),
+        None => Ty::Dyn,
+      },
+      None => Ty::Dyn,
+    }
+  }
+
+  /// The type of `member` called through a module reference of type
+  /// `holder`: its signature in the first interface that declares it.
+  pub(crate) fn dynamic(&mut self, holder: &Ty, member: &str, span: &Span) -> Ty {
+    let Ty::ModRef(ModRef::Known { interfaces, .. }) = self.vars.shallow(holder) else {
+      return Ty::Dyn;
+    };
+    if interfaces.is_empty() {
+      return Ty::Dyn;
+    }
+    for name in &interfaces {
+      if let Some(ModuleData::Interface(i)) = self.module_data(name)
+        && let Some(def) = i.defs.iter().find(|d| d.name() == member)
+      {
+        return self.interface_member(def);
+      }
+    }
+    let names: Vec<ModuleName> = interfaces.into_iter().collect();
+    self.report(
+      span.clone(),
+      format!("no interface among {} declares `{member}`", interface_names(&names)),
+    );
+    Ty::Dyn
+  }
+
+  /// The declared type of an interface member; an unannotated parameter or
+  /// result is `*`, as implementations may differ in it.
+  fn interface_member(&mut self, def: &IfDef) -> Ty {
+    match def {
+      IfDef::Defun(f) => self.signature(&f.args, f.spec.ty.as_ref(), Ty::Dyn),
+      IfDef::Pact(p) => self.signature(&p.args, p.spec.ty.as_ref(), Ty::Dyn),
+      IfDef::Cap(c) => self.signature(&c.args, None, Ty::Cap),
+      IfDef::Const(c) => {
+        let outer = std::mem::replace(&mut self.reporting, false);
+        let t = self.const_type(c);
+        self.reporting = outer;
+        t
+      },
+      IfDef::Schema(_) => Ty::Dyn,
+    }
+  }
+
+  fn signature(&mut self, args: &[Arg], ret: Option<&Type>, unannotated: Ty) -> Ty {
+    let params = args
+      .iter()
+      .map(|a| a.ty.as_ref().map_or(Ty::Dyn, |t| self.lift(t)))
+      .collect();
+    let ret = ret.map_or(unannotated, |t| self.lift(t));
+    Ty::fun(params, ret)
+  }
+}
+
+fn render_scheme(s: &Scheme) -> String {
+  Printer::default().ty(&s.ty)
+}

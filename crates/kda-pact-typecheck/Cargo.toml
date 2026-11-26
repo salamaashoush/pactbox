@@ -1,0 +1,20 @@
+[package]
+name = "kda-pact-typecheck"
+description = "Static type checking of Pact modules: inference over the IR with row-typed objects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+stacker = "0.1"
+kda-pact-ir.workspace = true
+kda-pact-value.workspace = true
+
+[dev-dependencies]
+kda-pact-syntax.workspace = true
