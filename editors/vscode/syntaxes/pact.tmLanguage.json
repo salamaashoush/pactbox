@@ -1,0 +1,269 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Pact",
+  "scopeName": "source.pact",
+  "patterns": [
+    {
+      "include": "#forms"
+    }
+  ],
+  "repository": {
+    "forms": {
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#definition"
+        },
+        {
+          "include": "#type"
+        },
+        {
+          "include": "#keyword"
+        },
+        {
+          "include": "#annotation"
+        },
+        {
+          "include": "#constant"
+        },
+        {
+          "include": "#call"
+        },
+        {
+          "include": "#name"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.semicolon.pact",
+      "match": ";.*$"
+    },
+    "string": {
+      "name": "string.quoted.double.pact",
+      "begin": "\"",
+      "end": "\"",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.pact"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.pact"
+        }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.pact",
+          "match": "\\\\[nt\\\\\"']"
+        },
+        {
+          "name": "constant.character.escape.line-continuation.pact",
+          "match": "\\\\\\s*$"
+        },
+        {
+          "name": "constant.character.escape.line-continuation.pact",
+          "match": "^\\s*\\\\"
+        },
+        {
+          "name": "invalid.illegal.escape.pact",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "definition": {
+      "patterns": [
+        {
+          "match": "(?<=\\()\\s*(defun|defcap|defpact)\\s+([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.pact"
+            },
+            "2": {
+              "name": "entity.name.function.pact"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(module|interface)\\s+([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.module.pact"
+            },
+            "2": {
+              "name": "entity.name.type.module.pact"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(defschema)\\s+([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.schema.pact"
+            },
+            "2": {
+              "name": "entity.name.type.schema.pact"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(deftable)\\s+([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.table.pact"
+            },
+            "2": {
+              "name": "entity.name.type.table.pact"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(defconst)\\s+([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.constant.pact"
+            },
+            "2": {
+              "name": "variable.other.constant.pact"
+            }
+          }
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "storage.type.pact",
+          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?:module|interface|defun|defcap|defpact|defconst|defschema|deftable)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+        },
+        {
+          "name": "keyword.other.pact",
+          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?:let\\*|let|lambda|use|implements|bless|step-with-rollback|step)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+        }
+      ]
+    },
+    "annotation": {
+      "name": "storage.type.annotation.pact",
+      "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])@(?:doc|model|event|managed)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+    },
+    "type": {
+      "patterns": [
+        {
+          "match": "(?<=[a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(:)\\s*(\\[)?\\s*((?:integer|decimal|bool|string|time|guard|keyset|unit|list|object|table|value))(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?!\\s*\\{)",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.type.pact"
+            },
+            "2": {
+              "name": "punctuation.section.brackets.begin.pact"
+            },
+            "3": {
+              "name": "support.type.primitive.pact"
+            }
+          }
+        },
+        {
+          "match": "(?:(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(object|table|module)\\s*|(?<=[a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]:)\\s*)(\\{)([^}]*)(\\})",
+          "captures": {
+            "1": {
+              "name": "support.type.primitive.pact"
+            },
+            "2": {
+              "name": "punctuation.section.braces.begin.pact"
+            },
+            "3": {
+              "name": "entity.name.type.pact"
+            },
+            "4": {
+              "name": "punctuation.section.braces.end.pact"
+            }
+          }
+        }
+      ]
+    },
+    "constant": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.pact",
+          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?:true|false)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+        },
+        {
+          "name": "constant.numeric.decimal.pact",
+          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])-?[0-9]+\\.[0-9]+(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+        },
+        {
+          "name": "constant.numeric.integer.pact",
+          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])-?[0-9]+(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+        },
+        {
+          "name": "constant.other.symbol.pact",
+          "match": "'[a-zA-Z][a-zA-Z0-9\\-_]*"
+        }
+      ]
+    },
+    "call": {
+      "match": "(?<=\\()\\s*(?:([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)(\\.|::))?(?:([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)(\\.))?([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?!\\s*:(?![:=]))",
+      "captures": {
+        "1": {
+          "name": "entity.name.namespace.pact"
+        },
+        "2": {
+          "name": "punctuation.accessor.pact"
+        },
+        "3": {
+          "name": "entity.name.namespace.pact"
+        },
+        "4": {
+          "name": "punctuation.accessor.pact"
+        },
+        "5": {
+          "name": "entity.name.function.call.pact"
+        }
+      }
+    },
+    "name": {
+      "patterns": [
+        {
+          "name": "punctuation.accessor.pact",
+          "match": "::|\\."
+        },
+        {
+          "name": "variable.other.pact",
+          "match": "[a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.section.parens.pact",
+          "match": "[()]"
+        },
+        {
+          "name": "punctuation.section.brackets.pact",
+          "match": "[\\[\\]]"
+        },
+        {
+          "name": "punctuation.section.braces.pact",
+          "match": "[{}]"
+        },
+        {
+          "name": "keyword.operator.bind.pact",
+          "match": ":="
+        },
+        {
+          "name": "punctuation.separator.pact",
+          "match": "[,:]"
+        }
+      ]
+    }
+  }
+}

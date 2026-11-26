@@ -1,0 +1,19 @@
+[
+  {
+    "label": "pact test $ZED_FILENAME transaction $ZED_CUSTOM_name",
+    "command": "pact",
+    "args": ["test", "$ZED_FILE:$ZED_ROW"],
+    "tags": ["pact-transaction"]
+  },
+  {
+    "label": "pact test $ZED_FILENAME $ZED_CUSTOM_name",
+    "command": "pact",
+    "args": ["test", "$ZED_FILE:$ZED_ROW"],
+    "tags": ["pact-test"]
+  },
+  {
+    "label": "pact test $ZED_FILENAME",
+    "command": "pact",
+    "args": ["test", "$ZED_FILE"]
+  }
+]

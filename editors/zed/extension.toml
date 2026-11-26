@@ -1,0 +1,16 @@
+id = "pact"
+name = "Pact"
+version = "0.1.0"
+schema_version = 1
+authors = ["Salama Ashoush"]
+description = "Pact smart-contract language support, backed by the `pact lsp` language server."
+
+# `rev` must be a commit of the repository that contains `path`.
+[grammars.pact]
+repository = "https://github.com/salamaashoush/kadena-rs"
+rev = "4885c8cf73f13f3735bb32e4a173b7b0fe91084a"
+path = "editors/tree-sitter-pact"
+
+[language_servers.pact]
+name = "Pact Language Server"
+languages = ["Pact"]

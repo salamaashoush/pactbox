@@ -1,0 +1,22 @@
+{
+  "comments": {
+    "lineComment": ";"
+  },
+  "brackets": [["(", ")"], ["[", "]"], ["{", "}"]],
+  "autoClosingPairs": [
+    { "open": "(", "close": ")" },
+    { "open": "[", "close": "]" },
+    { "open": "{", "close": "}" },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  ],
+  "autoCloseBefore": ";:,)]} \n\t",
+  "surroundingPairs": [["(", ")"], ["[", "]"], ["{", "}"], ["\"", "\""]],
+  "wordPattern": "-?\\d+(?:\\.\\d+)?|[a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*",
+  "indentationRules": {
+    // Indent after a line that leaves a bracket open. A regex cannot count,
+    // so the pattern matches brackets balanced up to four levels deep
+    // before and after the first one left open.
+    "increaseIndentPattern": "^(?:[^()\\[\\]{}]|[(\\[{](?:[^()\\[\\]{}]|[(\\[{](?:[^()\\[\\]{}]|[(\\[{](?:[^()\\[\\]{}]|[(\\[{][^()\\[\\]{}]*[)\\]}])*[)\\]}])*[)\\]}])*[)\\]}])*[(\\[{](?:[^()\\[\\]{}]|[(\\[{](?:[^()\\[\\]{}]|[(\\[{](?:[^()\\[\\]{}]|[(\\[{](?:[^()\\[\\]{}]|[(\\[{](?:[^()\\[\\]{}]|[(\\[{][^()\\[\\]{}]*[)\\]}])*[)\\]}])*[)\\]}])*[)\\]}])*[)\\]}]|[(\\[{])*$",
+    "decreaseIndentPattern": "^\\s*[)\\]}]"
+  }
+}

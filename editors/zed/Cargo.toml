@@ -1,0 +1,17 @@
+[package]
+name = "zed-pact"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+# Its own workspace: the extension builds for wasm32-wasip2 with Zed's
+# extension API and must not join the compiler's workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/pact.rs"
+
+[dependencies]
+zed_extension_api = "0.7.0"

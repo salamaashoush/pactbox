@@ -1,0 +1,141 @@
+{
+  "name": "pact",
+  "displayName": "Pact",
+  "description": "Pact smart-contract language support, backed by the `pact lsp` language server",
+  "version": "0.1.0",
+  "publisher": "kadena-rs",
+  "license": "BSD-3-Clause",
+  "private": true,
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "pact",
+        "aliases": [
+          "Pact",
+          "pact"
+        ],
+        "extensions": [
+          ".pact",
+          ".repl"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pact",
+        "scopeName": "source.pact",
+        "path": "./syntaxes/pact.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "pact.restartServer",
+        "title": "Restart Language Server",
+        "category": "Pact"
+      }
+    ],
+    "configurationDefaults": {
+      "[pact]": {
+        "editor.tabSize": 2,
+        "editor.insertSpaces": true
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "title": "Pact",
+      "properties": {
+        "pact.server.path": {
+          "type": "string",
+          "default": "pact",
+          "scope": "machine-overridable",
+          "markdownDescription": "The `pact` executable that runs the language server with `pact lsp`. A bare name is looked up on `PATH`."
+        },
+        "pact.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Log the messages exchanged with the language server to its output channel."
+        },
+        "pact.lints.unusedLocals": {
+          "type": "boolean",
+          "default": true,
+          "description": "Warn about let bindings and parameters that are never used."
+        },
+        "pact.lints.unusedImports": {
+          "type": "boolean",
+          "default": true,
+          "description": "Warn about `use` imports that are never used."
+        },
+        "pact.lints.unusedDefinitions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Warn about module definitions that nothing references."
+        },
+        "pact.lints.shadowing": {
+          "type": "boolean",
+          "default": true,
+          "description": "Warn when a name shadows another binding or a native."
+        },
+        "pact.lints.unreachable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Warn about code that can never run."
+        },
+        "pact.lints.missingDocs": {
+          "type": "boolean",
+          "default": false,
+          "description": "Warn about modules and definitions without documentation."
+        },
+        "pact.inlayHints.parameterNames": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show parameter names at call sites."
+        },
+        "pact.inlayHints.types": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inferred types of bindings and definitions."
+        },
+        "pact.codeLens.references": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show reference counts above definitions."
+        },
+        "pact.codeLens.run": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show run actions above REPL scripts and tests."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^11.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^5.9.3"
+  }
+}
