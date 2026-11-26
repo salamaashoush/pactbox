@@ -1,0 +1,12 @@
+code: "(coin.transfer \"alice\" \"bob\" 1.0)"
+keyPairs:
+  - public: ba54b224d1924dd98403f5c751abdd10de6cd81b0121800bf7bdbdcfaec7388d
+    secret: 8693e641ae2bbe9ea802c736f42027b03f86afe63cae315e7169c9c496c17332
+    caps:
+      - name: coin.TRANSFER
+        args: ["alice", "bob", 1.0]
+  - secret: f41f4acdfcc8cc36a92209db9155bfc6342d46b864c72c37244b6f069f05c183
+    caps:
+      - name: coin.GAS
+        args: []
+nonce: two-signers

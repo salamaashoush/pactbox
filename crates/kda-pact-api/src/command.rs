@@ -172,8 +172,8 @@ impl Command {
   /// # Errors
   ///
   /// aeson's error for the first field that fails, in the reference's order.
-  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
-    json::root(&json::parse(text)?, Self::decode)
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), Self::decode)
   }
 
   pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
@@ -248,10 +248,16 @@ impl Payload {
   /// The payload's JSON, the text a command hashes and signs.
   #[must_use]
   pub fn to_json(&self) -> String {
+    self.json_with_data(None)
+  }
+
+  /// The payload's JSON with `data`, when given, as the message data's
+  /// text.
+  pub(crate) fn json_with_data(&self, data: Option<&str>) -> String {
     let mut out = String::new();
     let mut o = ObjectWriter::new(&mut out);
     json::optional_string(o.key("networkId"), self.network_id.as_deref());
-    self.rpc.write_json(o.key("payload"));
+    self.rpc.write_json(o.key("payload"), data);
     array(o.key("signers"), &self.signers, |out, s| s.write_json(out));
     if let Some(vs) = &self.verifiers {
       array(o.key("verifiers"), vs, |out, v| v.write_json(out));
@@ -267,8 +273,8 @@ impl Payload {
   /// # Errors
   ///
   /// aeson's error for the first field that fails, in the reference's order.
-  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
-    json::root(&json::parse(text)?, Self::decode)
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), Self::decode)
   }
 
   fn decode(at: At<'_>) -> Decoded<Self> {
@@ -297,19 +303,23 @@ impl Payload {
 }
 
 impl PactRpc {
-  fn write_json(&self, out: &mut String) {
+  fn write_json(&self, out: &mut String, data: Option<&str>) {
     let mut o = ObjectWriter::new(out);
+    let write_data = |out: &mut String, value: &PactValue| match data {
+      Some(text) => out.push_str(text),
+      None => out.push_str(&value.to_stable_json()),
+    };
     match self {
       Self::Exec(e) => {
         let mut m = ObjectWriter::new(o.key("exec"));
-        m.key("data").push_str(&e.data.to_stable_json());
+        write_data(m.key("data"), &e.data);
         string(m.key("code"), &e.code);
         m.finish();
       },
       Self::Continuation(c) => {
         let mut m = ObjectWriter::new(o.key("cont"));
         json::optional_string(m.key("proof"), c.proof.as_deref());
-        m.key("data").push_str(&c.data.to_stable_json());
+        write_data(m.key("data"), &c.data);
         string(m.key("pactId"), &c.pact_id.0);
         m.key("rollback").push_str(if c.rollback { "true" } else { "false" });
         m.key("step").push_str(&c.step.to_string());

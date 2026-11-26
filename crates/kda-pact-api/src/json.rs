@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use kda_pact_value::json::{Json, decimal_from_number};
+use kda_pact_value::json::{Json, decimal_from_number, legacy_key_order};
 pub(crate) use kda_pact_value::json::{array, string};
 use kda_pact_value::{PactValue, show};
 
@@ -61,6 +61,22 @@ pub(crate) fn write_json(out: &mut String, json: &Json) {
       }
       o.finish();
     },
+  }
+}
+
+/// Writes a document as Pact 4 wrote message data: as
+/// [`write_json`], but every object's keys in the legacy hash-map order.
+pub(crate) fn write_legacy_json(out: &mut String, json: &Json) {
+  match json {
+    Json::Array(items) => array(out, items, write_legacy_json),
+    Json::Object(members) => {
+      let mut o = ObjectWriter::new(out);
+      for (k, v) in legacy_key_order(members) {
+        write_legacy_json(o.key(k), v);
+      }
+      o.finish();
+    },
+    scalar => write_json(out, scalar),
   }
 }
 
@@ -134,16 +150,20 @@ fn is_identifier_key(k: &str) -> bool {
   chars.next().is_some_and(char::is_alphabetic) && chars.all(char::is_alphanumeric)
 }
 
-/// A decoding failure: aeson's `Error in <path>: <message>`.
+/// A decoding failure: aeson's `Error in <path>: <message>`, or with no
+/// path its bare message for input that is not JSON.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodeError {
-  pub path: JsonPath,
+  pub path: Option<JsonPath>,
   pub message: String,
 }
 
 impl fmt::Display for DecodeError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "Error in {}: {}", self.path, self.message)
+    match &self.path {
+      Some(path) => write!(f, "Error in {path}: {}", self.message),
+      None => f.write_str(&self.message),
+    }
   }
 }
 
@@ -153,17 +173,27 @@ pub(crate) type Decoded<T> = Result<T, DecodeError>;
 
 pub(crate) fn fail<T>(path: &Path<'_>, message: impl Into<String>) -> Decoded<T> {
   Err(DecodeError {
-    path: path.to_json_path(),
+    path: Some(path.to_json_path()),
     message: message.into(),
   })
 }
 
-/// A JSON text, or the error aeson reports for text that is not JSON.
-pub(crate) fn parse(text: &str) -> Decoded<Json> {
-  Json::parse(text).ok_or_else(|| DecodeError {
-    path: JsonPath::default(),
-    message: "Failed reading: not a valid json value".to_owned(),
-  })
+/// aeson's `eitherDecode`: the JSON value in `bytes`, decoded. Input that is
+/// not JSON fails first, then the decoder, and only then anything after the
+/// value.
+pub(crate) fn decode<T>(bytes: &[u8], decoder: impl FnOnce(At<'_>) -> Decoded<T>) -> Decoded<T> {
+  let leading = Json::read(bytes).map_err(|e| DecodeError {
+    path: None,
+    message: e.0,
+  })?;
+  let value = root(&leading.json, decoder)?;
+  if leading.trailing {
+    return Err(DecodeError {
+      path: None,
+      message: "Trailing garbage".to_owned(),
+    });
+  }
+  Ok(value)
 }
 
 pub(crate) fn type_name(j: &Json) -> &'static str {

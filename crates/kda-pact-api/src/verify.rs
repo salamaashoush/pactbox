@@ -169,9 +169,7 @@ fn ed25519_part<const N: usize>(hex: &str, what: &str, title: &str) -> Result<[u
 /// The `challenge` of WebAuthn client data, read as the reference's
 /// `ClientDataJSON` decoder reads it.
 fn challenge(client_data: &[u8]) -> Result<String, String> {
-  let text = std::str::from_utf8(client_data).map_err(|_| "Error in $: Failed reading: invalid UTF-8".to_owned())?;
-  let doc = json::parse(text).map_err(|e| e.to_string())?;
-  json::root(&doc, |at| {
+  json::decode(client_data, |at| {
     Ok(
       at.object("ClientDataJSON")?
         .required("challenge")?

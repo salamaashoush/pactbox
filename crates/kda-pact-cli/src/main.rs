@@ -1,12 +1,13 @@
 //! `pact`: the interactive REPL, a script runner, a parallel test runner, a
-//! static checker, a formatter and a key generator over the kadena-rs
-//! crates.
+//! static checker, a formatter, a key generator and a request builder over
+//! the kadena-rs crates.
 
 mod builtins;
 mod check;
 mod fmt;
 mod interactive;
 mod keygen;
+mod request;
 mod style;
 mod test;
 mod verify;
@@ -103,6 +104,9 @@ enum Command {
   },
   /// Generate an ed25519 keypair.
   Keygen(keygen::KeygenArgs),
+  /// Build a signed command from a request YAML file, as JSON for `/send`
+  /// or `/local`, or the YAML for offline signing.
+  Request(request::RequestArgs),
   /// Run the language server on standard input and output.
   Lsp,
   /// Serve the Pact HTTP API (`/send`, `/local`, `/poll`, `/listen`) with
@@ -311,6 +315,7 @@ fn main() -> ExitCode {
     },
     Some(Command::Doc { native }) => builtins::doc(&native),
     Some(Command::Keygen(args)) => keygen::run(&args),
+    Some(Command::Request(args)) => request::run(&args),
     Some(Command::Server(args)) => match (&args.config, args.chains.clone()) {
       (Some(config), _) => server(config),
       (None, Some(graph)) => node(&NodeConfig {

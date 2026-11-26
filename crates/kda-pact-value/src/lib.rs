@@ -20,6 +20,7 @@ pub use names::{
   DefPactId, Field, FullyQualifiedName, Hash, KeySetName, ModuleHash, ModuleName, NamespaceName, QualifiedName,
   TableName, Text,
 };
+pub use pretty::text_and_list;
 pub use time::Time;
 pub use type_name::TypeName;
 pub use types::{PrimType, Schema, Type};

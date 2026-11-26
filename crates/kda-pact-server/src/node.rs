@@ -19,13 +19,13 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{ACCEPT, CONTENT_TYPE};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::Response;
-use kda_pact_api::{Command, ListenRequest, PollRequest, RequestKeys, SubmitBatch};
+use kda_pact_api::{Command, ListenRequest, PollRequest, RequestKeys, SpvRequest, SubmitBatch};
 use kda_pact_crypto::{PactHash, decode_base64url};
 use kda_pact_network::header::BlockHash;
 use kda_pact_network::rest::{BRANCH_BOUNDS_LIMIT, HeaderEncoding, Heights, Next};
 use kda_pact_network::{
-  BlockTime, ChainGraph, ChainId, ChainwebVersion, ExecSettings, Fees, Genesis, LocalOptions, LocalResult, Miner,
-  Mining, Network, NetworkConfig, ProofError,
+  BlockTime, ChainGraph, ChainId, ChainwebVersion, ExecSettings, Fees, LocalOptions, LocalResult, Miner, Mining,
+  Network, NetworkConfig, ProofError,
 };
 use kda_pact_value::json::{Json, string};
 use kda_pact_vm::NamespacePolicy;
@@ -80,11 +80,7 @@ impl NodeConfig {
         ..ChainwebVersion::development_with(self.graph.clone())
       },
       settings,
-      genesis: if self.genesis {
-        Genesis::development()
-      } else {
-        Genesis::default()
-      },
+      genesis: self.genesis,
       mining: match self.mining {
         MiningMode::OnDemand => Mining::PerCommand,
         MiningMode::Interval(_) | MiningMode::Manual => Mining::Manual,
@@ -697,24 +693,10 @@ async fn listen(node: &Node, cid: ChainId, text: &str) -> Answer {
 /// with the proof's base64url text as a JSON string. On demand, the
 /// rounds the target chain needs are mined first.
 fn spv(node: &Node, cid: ChainId, text: &str) -> Answer {
-  let j = Json::parse(text).ok_or_else(|| decode_failure("Error in $: Failed reading: not a valid json value"))?;
-  if !matches!(j, Json::Object(_)) {
-    return Err(Failure::from(decode_failure(
-      "Error in $: parsing SpvRequest failed, expected Object",
-    )));
-  }
-  let key = j
-    .get("requestKey")
-    .ok_or_else(|| decode_failure("Error in $: key \"requestKey\" not found"))?
-    .as_str()
-    .ok_or_else(|| decode_failure("Error in $.requestKey: expected Text"))?
-    .to_owned();
-  let target = j
-    .get("targetChainId")
-    .ok_or_else(|| decode_failure("Error in $: key \"targetChainId\" not found"))?
-    .as_str()
-    .ok_or_else(|| decode_failure("Error in $.targetChainId: expected Text"))?
-    .to_owned();
+  let SpvRequest {
+    request_key: key,
+    target_chain_id: target,
+  } = SpvRequest::from_json(text).map_err(|e| decode_failure(e.to_string()))?;
   let bytes = decode_base64url(key.as_bytes()).map_err(|e| decode_failure(format!("Error in $.requestKey: {e}")))?;
   let Ok(bytes) = <[u8; 32]>::try_from(bytes.as_slice()) else {
     return Err(Failure::from(refused(format!(

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use kda_pact_crypto::{PactHash, decode_base16, ed25519_public_key, ed25519_sign, encode_base16};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_syntax::{Entry, parse};
+use kda_pact_value::json::Json;
 use kda_pact_value::names::DefPactId;
 use kda_pact_value::{PactValue, Time};
 
@@ -25,7 +26,8 @@ pub struct ApiRequest {
   pub pact_tx_hash: Option<PactHash>,
   pub step: Option<i64>,
   pub rollback: Option<bool>,
-  pub data: Option<PactValue>,
+  /// Message data as written; it reads as a Pact value.
+  pub data: Option<Json>,
   pub proof: Option<String>,
   pub data_file: Option<String>,
   pub code: Option<String>,
@@ -124,6 +126,30 @@ impl fmt::Display for RequestError {
 
 impl std::error::Error for RequestError {}
 
+/// Where a request's `codeFile` and `dataFile` are read from: a directory,
+/// or files held in memory.
+pub trait RequestFiles {
+  /// The bytes of the file `name`, a path relative to the request.
+  ///
+  /// # Errors
+  ///
+  /// A file that cannot be read.
+  fn read(&self, name: &str) -> Result<Vec<u8>, RequestError>;
+}
+
+impl RequestFiles for Path {
+  fn read(&self, name: &str) -> Result<Vec<u8>, RequestError> {
+    let path = self.join(name);
+    std::fs::read(&path).map_err(|error| RequestError::Io { path, error })
+  }
+}
+
+impl RequestFiles for PathBuf {
+  fn read(&self, name: &str) -> Result<Vec<u8>, RequestError> {
+    self.as_path().read(name)
+  }
+}
+
 fn die<T>(message: impl Into<String>) -> Result<T, RequestError> {
   Err(RequestError::Request(message.into()))
 }
@@ -168,7 +194,7 @@ impl ApiRequest {
     let o = at.object("ApiReq")?;
     let public_meta = opt(&o, "publicMeta", ApiPublicMeta::decode)?;
     let proof = opt(&o, "proof", |a| a.text_named("ByteString").map(str::to_owned))?;
-    let data = opt(&o, "data", json::pact_value)?;
+    let data = opt(&o, "data", |a| json::pact_value(a).map(|_| a.json.clone()))?;
     let network_id = opt(&o, "networkId", owned)?;
     let rollback = opt(&o, "rollback", json::boolean)?;
     let signers = opt(&o, "signers", |a| a.list(ApiSigner::decode))?;
@@ -202,21 +228,34 @@ impl ApiRequest {
 
   /// The signed command `pact -a` prints: as a `/send` body
   /// (`{"cmds":[...]}`, see [`crate::SubmitBatch`]) or, with `-l`, bare.
-  /// Files are read relative to `dir`, the request file's directory; `now`
-  /// supplies the default nonce and creation time.
+  /// Files are read from `files`, usually the request file's directory;
+  /// `now` supplies the default nonce and creation time.
   ///
   /// # Errors
   ///
   /// The reference's request failure, or an unreadable file.
-  pub fn signed_command(&self, dir: &Path, now: Time) -> Result<Command, RequestError> {
-    let (payload, keys) = self.payload(dir, now, false)?;
-    let cmd = payload.to_json();
-    let hash = PactHash::of(cmd.as_bytes());
-    let sigs = keys
-      .iter()
-      .map(|secret| UserSig::Ed25519(encode_base16(&ed25519_sign(secret, hash.as_bytes()))))
-      .collect();
-    Ok(Command { cmd, hash, sigs })
+  pub fn signed_command<F: RequestFiles + ?Sized>(&self, files: &F, now: Time) -> Result<Command, RequestError> {
+    let (payload, keys) = self.payload(files, now, false)?;
+    Ok(sign(payload.to_json(), &keys))
+  }
+
+  /// The signed command Pact 4's `pact -a` built, with which Chainweb's
+  /// `ea` tool builds genesis transactions: as
+  /// [`ApiRequest::signed_command`], but the message data is the request's
+  /// JSON with every object's keys in the legacy hash-map order, where
+  /// Pact 5 reads it as a Pact value (whose keysets sort their keys).
+  ///
+  /// # Errors
+  ///
+  /// As [`ApiRequest::signed_command`].
+  pub fn legacy_signed_command<F: RequestFiles + ?Sized>(&self, files: &F, now: Time) -> Result<Command, RequestError> {
+    let (payload, keys) = self.payload(files, now, false)?;
+    let mut data = String::new();
+    match self.data_json(files)? {
+      Some(json) => json::write_legacy_json(&mut data, &json),
+      None => data.push_str("null"),
+    }
+    Ok(sign(payload.json_with_data(Some(&data)), &keys))
   }
 
   /// The YAML `pact -u` prints for offline signing: the payload, its hash,
@@ -226,8 +265,8 @@ impl ApiRequest {
   ///
   /// The reference's request failure, a payload whose code does not parse,
   /// or an unreadable file.
-  pub fn unsigned_sig_data(&self, dir: &Path, now: Time) -> Result<String, RequestError> {
-    let (payload, _) = self.payload(dir, now, true)?;
+  pub fn unsigned_sig_data<F: RequestFiles + ?Sized>(&self, files: &F, now: Time) -> Result<String, RequestError> {
+    let (payload, _) = self.payload(files, now, true)?;
     if let PactRpc::Exec(e) = &payload.rpc {
       let parsed = parse(&e.code, Entry::Program);
       if let Some(err) = parsed.consensus_error() {
@@ -250,25 +289,31 @@ impl ApiRequest {
   }
 
   /// The payload, and the secret keys that sign it in signer order.
-  fn payload(&self, dir: &Path, now: Time, unsigned: bool) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
+  fn payload<F: RequestFiles + ?Sized>(
+    &self,
+    files: &F,
+    now: Time,
+    unsigned: bool,
+  ) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
     match self.kind.as_deref() {
-      None | Some("exec") => self.exec(dir, now, unsigned),
-      Some("cont") => self.cont(dir, now, unsigned),
+      None | Some("exec") => self.exec(files, now, unsigned),
+      Some("cont") => self.cont(files, now, unsigned),
       Some(_) => die("Expected a valid message type: either 'exec' or 'cont'"),
     }
   }
 
-  fn exec(&self, dir: &Path, now: Time, unsigned: bool) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
+  fn exec<F: RequestFiles + ?Sized>(
+    &self,
+    files: &F,
+    now: Time,
+    unsigned: bool,
+  ) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
     let code = match (&self.code_file, &self.code) {
       (None, Some(c)) => c.clone(),
-      (Some(f), None) => {
-        let path = dir.join(f);
-        let bytes = std::fs::read(&path).map_err(|error| RequestError::Io { path, error })?;
-        String::from_utf8_lossy(&bytes).into_owned()
-      },
+      (Some(f), None) => String::from_utf8_lossy(&files.read(f)?).into_owned(),
       _ => return die("Expected either a 'code' or 'codeFile' entry"),
     };
-    let data = self.data(dir)?;
+    let data = self.data(files)?;
     let meta = self.public_meta(now);
     let (signers, keys) = self.signers(unsigned)?;
     let nonce = self.nonce.clone().unwrap_or_else(|| show::time(now));
@@ -278,7 +323,12 @@ impl ApiRequest {
     ))
   }
 
-  fn cont(&self, dir: &Path, now: Time, unsigned: bool) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
+  fn cont<F: RequestFiles + ?Sized>(
+    &self,
+    files: &F,
+    now: Time,
+    unsigned: bool,
+  ) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
     let Some(pact_id) = self.pact_tx_hash else {
       return die("Expected a 'pactTxHash' entry");
     };
@@ -288,7 +338,7 @@ impl ApiRequest {
     let Some(rollback) = self.rollback else {
       return die("Expected a 'rollback' entry");
     };
-    let data = self.data(dir)?;
+    let data = self.data(files)?;
     let meta = self.public_meta(now);
     let (signers, keys) = self.signers(unsigned)?;
     let nonce = self.nonce.clone().unwrap_or_else(|| show::time(now));
@@ -315,23 +365,27 @@ impl ApiRequest {
     }
   }
 
-  /// `data`, or `dataFile` read as JSON, or unit.
-  fn data(&self, dir: &Path) -> Result<PactValue, RequestError> {
+  /// `data`, or `dataFile` read as JSON, as a Pact value; unit without
+  /// either.
+  fn data<F: RequestFiles + ?Sized>(&self, files: &F) -> Result<PactValue, RequestError> {
+    match self.data_json(files)? {
+      Some(j) => Ok(json::root(&j, json::pact_value)?),
+      None => Ok(PactValue::Unit),
+    }
+  }
+
+  /// `data`, or `dataFile` read as JSON, either checked to read as a Pact
+  /// value.
+  fn data_json<F: RequestFiles + ?Sized>(&self, files: &F) -> Result<Option<Json>, RequestError> {
     match (&self.data_file, &self.data) {
-      (None, Some(v)) => Ok(v.clone()),
+      (None, Some(j)) => Ok(Some(j.clone())),
       (Some(f), None) => {
-        let path = dir.join(f);
-        let bytes = std::fs::read(&path).map_err(|error| RequestError::Io { path, error })?;
-        let decoded = std::str::from_utf8(&bytes)
-          .map_err(|_| DecodeError {
-            path: json::JsonPath::default(),
-            message: "Failed reading: Cannot decode byte".to_owned(),
-          })
-          .and_then(json::parse)
-          .and_then(|j| json::root(&j, json::pact_value));
-        decoded.or_else(|e| die(format!("Data file load failed: {}", show::string(&e.to_string()))))
+        let bytes = files.read(f)?;
+        json::decode(&bytes, |at| json::pact_value(at).map(|_| at.json.clone()))
+          .map(Some)
+          .or_else(|e| die(format!("Data file load failed: {}", show::string(&e.to_string()))))
       },
-      (None, None) => Ok(PactValue::Unit),
+      (None, None) => Ok(None),
       (Some(_), Some(_)) => die("Expected either a 'data' or 'dataFile' entry, or neither"),
     }
   }
@@ -387,6 +441,16 @@ impl ApiRequest {
       (_, Some(_), true) => die("'keyPairs' invalid in unsigned request"),
     }
   }
+}
+
+/// A command for the payload text `cmd`, signed by each key in turn.
+fn sign(cmd: String, keys: &[[u8; 32]]) -> Command {
+  let hash = PactHash::of(cmd.as_bytes());
+  let sigs = keys
+    .iter()
+    .map(|secret| UserSig::Ed25519(encode_base16(&ed25519_sign(secret, hash.as_bytes()))))
+    .collect();
+  Command { cmd, hash, sigs }
 }
 
 impl ApiKeyPair {

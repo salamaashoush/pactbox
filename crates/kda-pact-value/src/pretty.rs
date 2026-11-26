@@ -253,9 +253,22 @@ fn fits<'d>(mut w: i64, mut local: Vec<Item<'d>>, rest: &[Item<'d>]) -> bool {
   }
 }
 
+/// `text <> pretty items`, an error message ending in a list, as the
+/// reference's REPL lays it out: in 80 columns from the start of the
+/// message, so a list that does not fit after the text breaks one item per
+/// line, aligned, and a single item is spaced inside its brackets.
+#[must_use]
+pub fn text_and_list(text: &str, items: &[String]) -> String {
+  let doc = Doc::Cat(vec![
+    Doc::pretty_text(text),
+    Doc::list(items.iter().map(|i| Doc::pretty_text(i)).collect()),
+  ]);
+  doc.render()
+}
+
 #[cfg(test)]
 mod tests {
-  use super::Doc;
+  use super::{Doc, text_and_list};
 
   #[test]
   fn list_breaks_aligned_when_too_wide() {
@@ -274,5 +287,18 @@ mod tests {
   fn soft_newlines_flatten_only_inside_fitting_groups() {
     assert_eq!(Doc::pretty_text("a\nb").render(), "a\nb");
     assert_eq!(Doc::list(vec![Doc::pretty_text("a\nb")]).render(), "[a b]");
+  }
+
+  #[test]
+  fn messages_ending_in_lists() {
+    let one = ["nonexistent".to_owned()];
+    assert_eq!(text_and_list("short: ", &one), "short: [nonexistent]");
+    let long = "x".repeat(81);
+    assert_eq!(text_and_list(&long, &one), format!("{long}[ nonexistent ]"));
+    let two = ["a".to_owned(), "b".to_owned()];
+    assert_eq!(
+      text_and_list(&long, &two),
+      format!("{long}[ a\n{}, b ]", " ".repeat(81))
+    );
   }
 }

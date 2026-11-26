@@ -1,0 +1,5 @@
+cmd: '{"networkId":null,"payload":{"exec":{"data":null,"code":"(free.m.f)"}},"signers":[{"pubKey":"6b9b8d291fc4ea3d0c2250d4695fe616d5e4d2ae654dd8d54397e48102c141e2","clist":[{"name":"free.m.CAP","args":[{"a":1},[true]]}]}],"verifiers":[{"name":"allow","proof":{"k":"v"},"clist":[]}],"meta":{"creationTime":1700000000,"ttl":1800,"gasLimit":1000,"chainId":"0","gasPrice":0,"sender":"k:6b9b8d291fc4ea3d0c2250d4695fe616d5e4d2ae654dd8d54397e48102c141e2"},"nonce":"verified"}'
+hash: M3iN0wUdtK9yA5vfcx7ylT0lPTzMBB9gRrKVmBtWSJI
+sigs:
+  6b9b8d291fc4ea3d0c2250d4695fe616d5e4d2ae654dd8d54397e48102c141e2: null
+

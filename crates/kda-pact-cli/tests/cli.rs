@@ -564,3 +564,104 @@ fn doc_prints_a_natives_page() {
   assert_eq!(missing.status.code(), Some(2));
   assert!(text(&missing.stderr).contains("no documentation for `no-such-native`"));
 }
+
+/// The request files `kda-pact-api` tests against, with `pact -a` and
+/// `pact -u` output recorded from the reference binary beside them.
+fn request_fixtures() -> PathBuf {
+  Path::new(env!("CARGO_MANIFEST_DIR")).join("../kda-pact-api/tests/fixtures")
+}
+
+#[test]
+fn request_prints_the_reference_commands() {
+  let dir = request_fixtures();
+  let mut checked = 0;
+  for entry in std::fs::read_dir(&dir).unwrap() {
+    let name = entry.unwrap().file_name().into_string().unwrap();
+    let Some(stem) = name
+      .strip_suffix(".yaml")
+      .filter(|s| std::path::Path::new(s).extension().is_none_or(|e| e != "out"))
+    else {
+      continue;
+    };
+    let cases: &[(&[&str], String)] = if stem.starts_with('u') {
+      &[(&["request", "--unsigned"], format!("{stem}.out.yaml"))]
+    } else {
+      &[
+        (&["request"], format!("{stem}.send.json")),
+        (&["request", "--local"], format!("{stem}.local.json")),
+      ]
+    };
+    for (args, expected) in cases {
+      let out = run(&[args, &[name.as_str()][..]].concat(), &dir).unwrap();
+      assert!(out.status.success(), "{name}: {}", text(&out.stderr));
+      assert_eq!(
+        text(&out.stdout),
+        std::fs::read_to_string(dir.join(expected)).unwrap(),
+        "{args:?} {name}"
+      );
+      checked += 1;
+    }
+  }
+  assert_eq!(checked, 17);
+}
+
+#[test]
+fn request_reads_files_beside_the_request() {
+  let fixtures = request_fixtures();
+  let parent = fixtures.parent().unwrap();
+  let out = run(&["request", "-l", "fixtures/a3.yaml"], parent).unwrap();
+  assert!(out.status.success(), "{}", text(&out.stderr));
+  assert_eq!(
+    text(&out.stdout),
+    std::fs::read_to_string(fixtures.join("a3.local.json")).unwrap()
+  );
+}
+
+#[test]
+fn request_defaults_the_nonce_and_creation_time_to_now() {
+  let dir = scratch(
+    "request-now",
+    &[("r.yaml", "code: \"1\"\npublicMeta:\n  chainId: \"0\"\n")],
+  )
+  .unwrap();
+  let seconds = || {
+    std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .unwrap()
+      .as_secs()
+  };
+  let before = seconds();
+  let out = run(&["request", "--local", "r.yaml"], &dir).unwrap();
+  let after = seconds();
+  assert!(out.status.success(), "{}", text(&out.stderr));
+  let command: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+  let payload: serde_json::Value = serde_json::from_str(command["cmd"].as_str().unwrap()).unwrap();
+  let created = payload["meta"]["creationTime"].as_u64().unwrap();
+  assert!((before..=after).contains(&created), "{payload}");
+  assert_eq!(payload["meta"]["ttl"], 1800);
+  let nonce = payload["nonce"].as_str().unwrap();
+  let (date, rest) = nonce.split_once(' ').unwrap();
+  assert_eq!(date.len(), 10, "{nonce}");
+  assert!(rest.ends_with(" UTC"), "{nonce}");
+}
+
+#[test]
+fn request_failures_go_to_stderr() {
+  let dir = scratch("request-fail", &[("cont.yaml", "type: cont\n")]).unwrap();
+  let out = run(&["request", "cont.yaml"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  assert_eq!(text(&out.stdout), "");
+  let expected = std::fs::read_to_string(request_fixtures().join("cont-without-hash.err")).unwrap();
+  assert_eq!(text(&out.stderr), format!("pact: {expected}\n"));
+
+  let missing = run(&["request", "-u", "none.yaml"], &dir).unwrap();
+  assert_eq!(missing.status.code(), Some(1));
+  assert!(
+    text(&missing.stderr).starts_with("pact: none.yaml: "),
+    "{}",
+    text(&missing.stderr)
+  );
+
+  let both = run(&["request", "-l", "-u", "cont.yaml"], &dir).unwrap();
+  assert_eq!(both.status.code(), Some(2));
+}

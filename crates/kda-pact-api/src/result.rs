@@ -199,9 +199,8 @@ impl CommandResult {
   /// # Errors
   ///
   /// Text that is not such a result, with aeson's message and path.
-  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
-    let doc = json::parse(text)?;
-    json::root(&doc, |at| {
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| {
       let o = at.object("CommandResult")?;
       let optional = |key| o.optional(key);
       Ok(Self {
@@ -422,12 +421,18 @@ fn empty_input() -> PactError {
   )
 }
 
+/// A `Word` or `Word64`, which reach 2^64 - 1, past an `Int`.
 fn word(at: At<'_>) -> Decoded<u64> {
-  let n = json::int(at)?;
-  match u64::try_from(n) {
-    Ok(w) => Ok(w),
-    Err(_) => fail(at.path, format!("parsing Word failed, negative {n}")),
+  if let Json::Number(n) = at.json
+    && let Some(d) = kda_pact_value::json::decimal_from_number(n)
+    && let whole = d.normalize()
+    && whole.places() == 0
+    && let Ok(w) = u64::try_from(whole.mantissa().to_big())
+  {
+    return Ok(w);
   }
+  let n = json::int(at)?;
+  fail(at.path, format!("parsing Word failed, negative {n}"))
 }
 
 fn pact_result(at: At<'_>) -> Decoded<PactResult> {

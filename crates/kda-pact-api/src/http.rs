@@ -31,6 +31,14 @@ pub struct ListenRequest {
   pub listen: PactHash,
 }
 
+/// Chainweb's `/spv` request body. Both fields stay text: the node
+/// answers a malformed key or chain with its own messages, not aeson's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpvRequest {
+  pub request_key: String,
+  pub target_chain_id: String,
+}
+
 /// The `/poll` response: each known request key's result.
 #[derive(Clone, Debug)]
 pub struct PollResponse {
@@ -73,8 +81,8 @@ impl SubmitBatch {
   /// # Errors
   ///
   /// aeson's error for the first field that fails.
-  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
-    json::root(&json::parse(text)?, |at| {
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| {
       let o = at.object("SubmitBatch")?;
       Ok(Self {
         cmds: non_empty(o.required("cmds")?.at(), Command::decode)?,
@@ -92,8 +100,8 @@ impl RequestKeys {
   /// # Errors
   ///
   /// aeson's error for the first field that fails.
-  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
-    json::root(&json::parse(text)?, |at| {
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| {
       let o = at.object("RequestKeys")?;
       let m = o.required("requestKeys")?;
       let request_keys = m.at().list(decode_hash)?;
@@ -101,6 +109,21 @@ impl RequestKeys {
         return fail(at.path, "Empty requestKeys");
       }
       Ok(Self { request_keys })
+    })
+  }
+}
+
+impl SpvRequest {
+  /// # Errors
+  ///
+  /// aeson's error for the first field that fails.
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| {
+      let o = at.object("SpvRequest")?;
+      Ok(Self {
+        request_key: o.required("requestKey")?.at().text()?.to_owned(),
+        target_chain_id: o.required("targetChainId")?.at().text()?.to_owned(),
+      })
     })
   }
 }
@@ -114,8 +137,8 @@ impl PollRequest {
   /// # Errors
   ///
   /// aeson's error for the first field that fails.
-  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
-    json::root(&json::parse(text)?, |at| {
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| {
       let o = at.object("Poll")?;
       Ok(Self {
         request_keys: non_empty(o.required("requestKeys")?.at(), decode_hash)?,
@@ -137,8 +160,8 @@ impl ListenRequest {
   /// # Errors
   ///
   /// aeson's error for the first field that fails.
-  pub fn from_json(text: &str) -> Result<Self, DecodeError> {
-    json::root(&json::parse(text)?, |at| {
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| {
       let o = at.object("ListenRequest")?;
       Ok(Self {
         listen: decode_hash(o.required("listen")?.at())?,

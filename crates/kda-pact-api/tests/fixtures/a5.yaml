@@ -1,0 +1,16 @@
+type: cont
+pactTxHash: hHTBrGycqwDpMRpmJiPicK_cgzoDi26BBz0xwduF0Ek
+step: 0
+rollback: true
+keyPairs:
+  - public: 6b9b8d291fc4ea3d0c2250d4695fe616d5e4d2ae654dd8d54397e48102c141e2
+    secret: f41f4acdfcc8cc36a92209db9155bfc6342d46b864c72c37244b6f069f05c183
+nonce: cont-rollback
+networkId: development
+publicMeta:
+  chainId: "3"
+  sender: bob
+  gasLimit: 150000
+  gasPrice: 1.0e-8
+  ttl: 28800
+  creationTime: 1600000000

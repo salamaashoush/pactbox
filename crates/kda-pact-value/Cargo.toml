@@ -16,3 +16,6 @@ kda-pact-crypto.workspace = true
 kda-pact-num.workspace = true
 num-bigint = "0.4"
 kda-pact-syntax.workspace = true
+
+[dev-dependencies]
+fastrand = "2"

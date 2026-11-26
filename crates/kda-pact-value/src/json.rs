@@ -7,6 +7,7 @@
 //! milliseconds lose them.
 
 mod decode;
+mod parse;
 
 use std::fmt::Write as _;
 
@@ -21,6 +22,7 @@ use crate::types::{Schema, Type};
 use crate::value::{Guard, KeySet, ModRef, PactValue};
 
 pub use decode::{Json, decimal_from_number, decode_legacy_row, integer_from_number};
+pub use parse::{Leading, SyntaxError};
 
 /// A field name and the writer of its value.
 type Member<'a> = (&'a str, &'a dyn Fn(&mut String));

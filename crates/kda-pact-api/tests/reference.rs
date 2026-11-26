@@ -1,6 +1,7 @@
 //! Expected outputs recorded from the pact 5.4.1 binary: `pact -a` and
 //! `pact -u` on the request files in `fixtures/` (the `.json` and `.yaml`
-//! outputs beside them), and `pact -s` responses to the commands below.
+//! outputs beside them, recorded by `kda-pact-conformance`'s
+//! `oracle/request_rec.py`), and `pact -s` responses to the commands below.
 
 #[cfg(test)]
 mod tests {
@@ -40,7 +41,7 @@ mod tests {
 
   #[test]
   fn signed_requests_match_pact_a() {
-    for name in ["a1", "a2", "a3", "y1"] {
+    for name in ["a1", "a2", "a3", "a4", "a5", "y1"] {
       let cmd = request(&format!("{name}.yaml"))
         .signed_command(&fixtures(), now())
         .unwrap();
@@ -63,7 +64,7 @@ mod tests {
 
   #[test]
   fn unsigned_requests_match_pact_u() {
-    for name in ["u1", "u4", "u5", "u6"] {
+    for name in ["u1", "u4", "u5", "u6", "u7"] {
       let yaml = request(&format!("{name}.yaml"))
         .unsigned_sig_data(&fixtures(), now())
         .unwrap();
@@ -778,6 +779,37 @@ mod tests {
     );
   }
 
+  /// `pact -s` answers: input that is not JSON fails first, then the
+  /// decoder, and only then anything after the value.
+  #[test]
+  fn bodies_fail_in_aesons_order() {
+    let zero = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let valid = format!(r#"{{"hash":"{zero}","sigs":[],"cmd":"c"}}"#);
+    for (body, expected) in [
+      (&b"{} x"[..], r#"Error in $: key "cmd" not found"#),
+      (
+        b"1}",
+        "Error in $: parsing Command failed, expected Object, but encountered Number",
+      ),
+      (b"{\"a\" 1}", r#"Unexpected "1}", expecting :"#),
+      (b"\xff", r#"Unexpected "\255", expecting JSON value"#),
+      (
+        b"\"\\x\"",
+        "Cannot decode input: Data.Text.Internal.Encoding.decodeUtf8: Invalid UTF-8 stream",
+      ),
+      (format!("{valid} x").as_bytes(), "Trailing garbage"),
+      (format!("{valid}}}").as_bytes(), "Trailing garbage"),
+    ] {
+      assert_eq!(Command::from_json(body).unwrap_err().to_string(), expected);
+    }
+    assert!(Command::from_json(format!(" {valid}\n")).is_ok());
+    let payload = Command::from_json(&valid).unwrap().verify().unwrap_err();
+    assert_eq!(
+      payload.to_string(),
+      r#"Invalid command: Unexpected "c", expecting JSON value"#
+    );
+  }
+
   #[test]
   fn submit_batches_round_trip() {
     let send = fixture("a2.send.json");
@@ -817,7 +849,7 @@ mod tests {
       );
     }
     let encoded = r#"{"sig":"{\"authenticatorData\":\"a\",\"clientDataJSON\":\"b\",\"signature\":\"c\"}"}"#;
-    let cmd = Command::from_json(&format!(
+    let cmd = Command::from_json(format!(
       r#"{{"hash":"NAClnfjBbOj7GfnE86c2NeVGi0YRDJrYbuAtrhES2bc","sigs":[{encoded}],"cmd":"x"}}"#
     ))
     .unwrap();

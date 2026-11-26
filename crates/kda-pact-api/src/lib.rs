@@ -9,6 +9,7 @@ mod http;
 mod json;
 mod request;
 mod result;
+mod sig_data;
 mod verify;
 mod yaml;
 
@@ -16,9 +17,10 @@ pub use command::{
   Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, Signer, UserSig, Verifier,
   WebAuthnSig,
 };
-pub use http::{ListenRequest, PollRequest, PollResponse, RequestKeys, SubmitBatch};
+pub use http::{ListenRequest, PollRequest, PollResponse, RequestKeys, SpvRequest, SubmitBatch};
 pub use json::{DecodeError, JsonPath};
-pub use request::{ApiKeyPair, ApiPublicMeta, ApiRequest, ApiSigner, RequestError};
+pub use request::{ApiKeyPair, ApiPublicMeta, ApiRequest, ApiSigner, RequestError, RequestFiles};
 pub use result::{CommandResult, ErrorInfo, FailureReport, OnChainError, PactEvent, PactResult, RequestKey};
+pub use sig_data::{KeyFile, SigData, add_sigs, combine_sigs, sign_hash};
 pub use verify::{CommandError, VerifiedCommand, verify_user_sig};
 pub use yaml::{PathElement, YamlError, parse_yaml};

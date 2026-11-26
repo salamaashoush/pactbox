@@ -188,14 +188,11 @@ async fn route(app: &App, req: Request) -> Response {
   let Ok(body) = axum::body::to_bytes(req.into_body(), usize::MAX).await else {
     return status(StatusCode::BAD_REQUEST);
   };
-  let Ok(text) = std::str::from_utf8(&body) else {
-    return plain(StatusCode::BAD_REQUEST, INVALID_UTF8);
-  };
   let result = match api {
-    Api::Send => send(text),
-    Api::Local => local(text),
-    Api::Listen => listen(app, text),
-    Api::Poll => poll(app, text),
+    Api::Send => send(&body),
+    Api::Local => local(&body),
+    Api::Listen => listen(app, &body),
+    Api::Poll => poll(app, &body),
   };
   match result {
     Ok(json) => typed(StatusCode::OK, offer.header, json),
@@ -230,19 +227,19 @@ impl From<Refusal> for Failure {
   }
 }
 
-fn send(text: &str) -> Answer {
-  let batch = SubmitBatch::from_json(text).map_err(|e| bad_request(&e))?;
+fn send(body: &[u8]) -> Answer {
+  let batch = SubmitBatch::from_json(body).map_err(|e| bad_request(&e))?;
   let request_keys = exec::send(&batch.cmds)?;
   Ok(RequestKeys { request_keys }.to_json())
 }
 
-fn local(text: &str) -> Answer {
-  let cmd = Command::from_json(text).map_err(|e| bad_request(&e))?;
+fn local(body: &[u8]) -> Answer {
+  let cmd = Command::from_json(body).map_err(|e| bad_request(&e))?;
   Ok(exec::local(&cmd)?.to_string())
 }
 
-fn listen(app: &App, text: &str) -> Answer {
-  let req = ListenRequest::from_json(text).map_err(|e| bad_request(&e))?;
+fn listen(app: &App, body: &[u8]) -> Answer {
+  let req = ListenRequest::from_json(body).map_err(|e| bad_request(&e))?;
   match app.history.get(&req.listen) {
     Some(json) => Ok(json.to_string()),
     None => Err(Failure::Status(StatusCode::NOT_FOUND)),
@@ -251,8 +248,8 @@ fn listen(app: &App, text: &str) -> Answer {
 
 /// An object of the requested results, each key once, in the reference's
 /// legacy hash-map order; any unknown key makes the whole poll a 404.
-fn poll(app: &App, text: &str) -> Answer {
-  let req = PollRequest::from_json(text).map_err(|e| bad_request(&e))?;
+fn poll(app: &App, body: &[u8]) -> Answer {
+  let req = PollRequest::from_json(body).map_err(|e| bad_request(&e))?;
   let mut found: BTreeMap<PactHash, ResultJson> = BTreeMap::new();
   for key in req.request_keys {
     let json = app.history.get(&key).ok_or(Failure::Status(StatusCode::NOT_FOUND))?;
