@@ -1,0 +1,169 @@
+//! The `pact` binary's streams and exit codes.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn run(args: &[&str], dir: &Path) -> std::io::Result<Output> {
+  Command::new(env!("CARGO_BIN_EXE_pact"))
+    .args(args)
+    .current_dir(dir)
+    .env("NO_COLOR", "1")
+    .output()
+}
+
+fn scratch(name: &str, files: &[(&str, &str)]) -> std::io::Result<PathBuf> {
+  let dir = std::env::temp_dir().join(format!("kda-pact-cli-{}-{name}", std::process::id()));
+  std::fs::create_dir_all(&dir)?;
+  for (file, text) in files {
+    std::fs::write(dir.join(file), text)?;
+  }
+  Ok(dir)
+}
+
+fn text(bytes: &[u8]) -> String {
+  String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn a_passing_script_loads_successfully() {
+  let dir = scratch("ok", &[("ok.repl", "(print \"hi\")\n(expect \"one\" 1 1)\n")]).unwrap();
+  for args in [&["ok.repl"][..], &["run", "ok.repl"]] {
+    let out = run(args, &dir).unwrap();
+    assert!(out.status.success());
+    assert_eq!(text(&out.stdout), "\"hi\"\nLoad successful\n");
+    assert_eq!(text(&out.stderr), "");
+  }
+}
+
+#[test]
+fn failed_expectations_go_to_stdout_and_load_failed_to_stderr() {
+  let dir = scratch("fail", &[("f.repl", "(expect \"one\" 1 1)\n(expect \"two\" 1 2)\n")]).unwrap();
+  let out = run(&["run", "f.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  let stdout = text(&out.stdout);
+  assert!(stdout.starts_with("f.repl:1:"), "{stdout}");
+  assert!(stdout.ends_with(":FAILURE: two expected: 1, received: 2\n"), "{stdout}");
+  assert_eq!(text(&out.stderr), "Load failed\n");
+}
+
+#[test]
+fn an_error_and_load_failed_go_to_stderr() {
+  let dir = scratch("err", &[("e.repl", "(+ 1\n")]).unwrap();
+  let out = run(&["run", "e.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  let stderr = text(&out.stderr);
+  assert!(stderr.starts_with("e.repl:1:0: "), "{stderr}");
+  assert!(stderr.ends_with(" 1 | (+ 1\n   | ^\n\n\nLoad failed\n"), "{stderr:?}");
+}
+
+#[test]
+fn trace_prefixes_lines_with_their_location() {
+  let dir = scratch("trace", &[("t.repl", "(+ 1 2)\n(print \"p\")\n")]).unwrap();
+  let out = run(&["run", "--trace", "t.repl"], &dir).unwrap();
+  let stdout = text(&out.stdout);
+  let lines: Vec<&str> = stdout.lines().collect();
+  assert_eq!(lines[0], "t.repl:0:0-0:7:Trace: 3");
+  assert!(
+    lines[1].starts_with("t.repl:1:") && lines[1].ends_with(":Print: \"p\""),
+    "{stdout}"
+  );
+  assert_eq!(lines[2], "Load successful");
+}
+
+#[test]
+fn test_reports_every_file_and_fails_when_one_does() {
+  let dir = scratch(
+    "test",
+    &[
+      ("a.repl", "(expect \"a\" 1 1)\n"),
+      ("b.repl", "(expect \"b\" 1 2)\n"),
+      ("c.repl", "(enforce false \"boom\")\n"),
+    ],
+  )
+  .unwrap();
+  let out = run(&["test", "--format", "json", "."], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+  let statuses: Vec<&str> = report["files"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|f| f["status"].as_str().unwrap())
+    .collect();
+  assert_eq!(statuses, ["passed", "failed", "error"]);
+  assert_eq!(report["summary"]["passed"], 1);
+
+  let filtered = run(&["test", "--filter", "a.repl", "."], &dir).unwrap();
+  assert!(filtered.status.success(), "{}", text(&filtered.stdout));
+  assert!(text(&filtered.stdout).contains("1 of 1 files passed"));
+}
+
+#[test]
+fn check_reports_every_syntax_error() {
+  let dir = scratch(
+    "check",
+    &[("bad.repl", "(+ 1 2))\n(defun f ( 1)\n"), ("good.pact", "(+ 1 2)\n")],
+  )
+  .unwrap();
+  let out = run(&["check", "bad.repl", "good.pact"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  let stdout = text(&out.stdout);
+  assert!(
+    stdout.contains("bad.repl:1:7: Too many closing parens, remaining tokens: [(, defun"),
+    "{stdout}"
+  );
+  assert!(stdout.contains("bad.repl:2:11: Expected: [')', IDENT]"), "{stdout}");
+  assert!(!stdout.contains("good.pact"), "{stdout}");
+  assert!(run(&["check", "good.pact"], &dir).unwrap().status.success());
+}
+
+#[test]
+fn builtins_lists_core_and_repl_natives() {
+  let out = run(&["builtins"], Path::new(".")).unwrap();
+  let stdout = text(&out.stdout);
+  assert!(stdout.lines().any(|l| l.split_whitespace().eq(["+", "2"])));
+  assert!(
+    stdout
+      .lines()
+      .any(|l| l.split_whitespace().eq(["continue-pact", "1,", "2,", "3,", "4"]))
+  );
+}
+
+#[test]
+fn keygen_prints_a_matching_keypair() {
+  fn key(hex: &str) -> [u8; 32] {
+    let bytes = kda_pact_crypto::decode_base16(hex.as_bytes()).unwrap();
+    bytes.try_into().unwrap()
+  }
+  let out = run(&["keygen"], Path::new(".")).unwrap();
+  assert!(out.status.success());
+  let stdout = text(&out.stdout);
+  let lines: Vec<&str> = stdout.lines().collect();
+  let [public, secret] = lines[..] else {
+    panic!("{stdout}")
+  };
+  let public = public.strip_prefix("public: ").unwrap();
+  let secret = secret.strip_prefix("secret: ").unwrap();
+  assert_eq!(kda_pact_crypto::ed25519_public_key(&key(secret)), key(public));
+
+  let out = run(&["keygen", "--json"], Path::new(".")).unwrap();
+  let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+  let (public, secret) = (v["public"].as_str().unwrap(), v["secret"].as_str().unwrap());
+  assert_eq!(kda_pact_crypto::ed25519_public_key(&key(secret)), key(public));
+}
+
+#[test]
+fn an_abort_escapes_handlers_and_ends_the_run() {
+  let dir = scratch(
+    "abort",
+    &[(
+      "abort.repl",
+      "(print \"before\")\n(expect-failure \"x\" (+ 1 1\u{130}))\n(print \"after\")\n",
+    )],
+  )
+  .unwrap();
+  let out = run(&["abort.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1));
+  assert_eq!(text(&out.stdout), "\"before\"\n");
+  assert_eq!(text(&out.stderr), "pact: Char.digitToInt: not a digit '\\304'\n\n");
+}

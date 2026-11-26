@@ -1,0 +1,180 @@
+//! `pact`: the interactive REPL, a script runner, a parallel test runner, a
+//! syntax checker and a key generator over the kadena-rs crates.
+
+mod builtins;
+mod check;
+mod interactive;
+mod keygen;
+mod style;
+mod test;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::LazyLock;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use kda_pact_repl::{Console, Repl, ReplConfig};
+use kda_pact_vm::{GasModel, PACT_VERSION};
+
+use crate::style::Style;
+
+/// `println!` that ignores a closed stdout: output piped into `head` must
+/// not panic.
+macro_rules! outln {
+  ($($arg:tt)*) => {{
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout().lock(), $($arg)*);
+  }};
+}
+pub(crate) use outln;
+
+/// `print!` that ignores a closed stdout.
+macro_rules! out {
+  ($($arg:tt)*) => {{
+    use std::io::Write as _;
+    let _ = write!(std::io::stdout().lock(), $($arg)*);
+  }};
+}
+pub(crate) use out;
+
+static VERSION: LazyLock<String> = LazyLock::new(|| format!("{} (Pact {PACT_VERSION})", env!("CARGO_PKG_VERSION")));
+
+#[derive(Parser)]
+#[command(
+  name = "pact",
+  version = VERSION.as_str(),
+  about = "Run, test and explore Pact code",
+  args_conflicts_with_subcommands = true,
+  after_help = "With no command and no files, starts the interactive REPL. `pact FILE...` is `pact run FILE...`."
+)]
+struct Cli {
+  #[command(subcommand)]
+  command: Option<Command>,
+
+  /// Scripts to run, as with `pact run`.
+  files: Vec<PathBuf>,
+
+  #[command(flatten)]
+  session: SessionArgs,
+}
+
+#[derive(Subcommand)]
+enum Command {
+  /// Start the interactive REPL.
+  Repl(SessionArgs),
+  /// Run `.repl` or `.pact` files with REPL semantics, each in a fresh
+  /// session.
+  Run(RunArgs),
+  /// Run every `.repl` file under the given paths in parallel and report
+  /// the results.
+  Test(test::TestArgs),
+  /// Report every syntax error in the given files without running them.
+  Check(check::CheckArgs),
+  /// List the natives with their arities.
+  Builtins,
+  /// Generate an ed25519 keypair.
+  Keygen(keygen::KeygenArgs),
+}
+
+#[derive(Args, Clone, Copy, Default)]
+pub(crate) struct SessionArgs {
+  /// Charge gas with this model.
+  #[arg(long, value_enum)]
+  gas_model: Option<GasModelArg>,
+
+  /// Fail once this much gas is used. Without a limit nothing is metered.
+  #[arg(long, value_name = "GAS")]
+  gas_limit: Option<u64>,
+}
+
+impl SessionArgs {
+  pub(crate) fn config(self) -> ReplConfig {
+    ReplConfig {
+      gas_model: match self.gas_model {
+        Some(GasModelArg::Table) => GasModel::Table,
+        Some(GasModelArg::Free) | None => GasModel::Free,
+      },
+      gas_limit: self.gas_limit,
+    }
+  }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum GasModelArg {
+  /// Nothing is charged.
+  Free,
+  /// The on-chain cost table.
+  Table,
+}
+
+#[derive(Args)]
+struct RunArgs {
+  /// Files to run, in order.
+  #[arg(required = true)]
+  files: Vec<PathBuf>,
+
+  /// Show every top-level result, each line prefixed with its location.
+  #[arg(short, long)]
+  trace: bool,
+
+  #[command(flatten)]
+  session: SessionArgs,
+}
+
+fn main() -> ExitCode {
+  let cli = Cli::parse();
+  let style = Style::detect();
+  match cli.command {
+    None if cli.files.is_empty() => interactive::run(cli.session.config(), style),
+    None => run(&cli.files, false, cli.session.config(), style),
+    Some(Command::Repl(session)) => interactive::run(session.config(), style),
+    Some(Command::Run(args)) => run(&args.files, args.trace, args.session.config(), style),
+    Some(Command::Test(args)) => test::run(&args, style),
+    Some(Command::Check(args)) => check::run(&args, style),
+    Some(Command::Builtins) => {
+      builtins::print();
+      ExitCode::SUCCESS
+    },
+    Some(Command::Keygen(args)) => keygen::run(&args),
+  }
+}
+
+/// Each file as the reference's `pact FILE`: `Load successful` on stdout;
+/// or each failed result on stdout and `Load failed` on stderr; or the
+/// uncaught error and `Load failed` on stderr. An abort ends the run, as
+/// it ends the reference's process.
+fn run(files: &[PathBuf], trace: bool, config: ReplConfig, style: Style) -> ExitCode {
+  let console = if trace { Console::Traced } else { Console::Script };
+  let mut ok = true;
+  for file in files {
+    let mut repl = Repl::new(config, console);
+    match repl.run_file(&file.to_string_lossy()) {
+      Ok(()) => {
+        let failures = repl.failures();
+        if failures.is_empty() {
+          outln!("Load successful");
+        } else {
+          for f in &failures {
+            outln!("{f}");
+          }
+          eprintln!("{}", style.error("Load failed"));
+          ok = false;
+        }
+      },
+      Err(e @ kda_pact_repl::ReplError::Io { .. }) => {
+        eprintln!("pact: {e}");
+        ok = false;
+      },
+      Err(e @ kda_pact_repl::ReplError::Abort(_)) => {
+        // GHC's top-level handler ends the abort's message with a blank line.
+        eprintln!("pact: {e}\n");
+        return ExitCode::FAILURE;
+      },
+      Err(e) => {
+        eprintln!("{}\n{}", style.error_block(&e.to_string()), style.error("Load failed"));
+        ok = false;
+      },
+    }
+  }
+  if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
