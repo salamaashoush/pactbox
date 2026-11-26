@@ -1,6 +1,20 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+# Listed rather than globbed, so a crate still being created cannot break
+# everyone else's build.
+members = [
+  "crates/kda-pact-cli",
+  "crates/kda-pact-conformance",
+  "crates/kda-pact-crypto",
+  "crates/kda-pact-db",
+  "crates/kda-pact-db-sqlite",
+  "crates/kda-pact-ir",
+  "crates/kda-pact-num",
+  "crates/kda-pact-repl",
+  "crates/kda-pact-syntax",
+  "crates/kda-pact-value",
+  "crates/kda-pact-vm",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +28,7 @@ publish = false
 kda-pact-ir = { path = "crates/kda-pact-ir" }
 kda-pact-crypto = { path = "crates/kda-pact-crypto" }
 kda-pact-db = { path = "crates/kda-pact-db" }
+kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
 kda-pact-num = { path = "crates/kda-pact-num" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
 kda-pact-syntax = { path = "crates/kda-pact-syntax" }

@@ -80,9 +80,14 @@ is index arithmetic. Typed views (`Module`, `Defun`, `App`, ...) are
 reparse per keystroke costs microseconds, so the tree has no structural
 sharing.
 
-**Positions.** Everything stores byte offsets (`u32`). A line index built
-on demand converts to the reference's line and code-point column for error
-output, and to UTF-16 for LSP.
+**Positions.** Tokens and syntax nodes store byte offsets (`u32`). A line
+index converts them to the reference's zero-based line and code-point
+column, and to UTF-16 for LSP. Lowering converts once: every IR `Span`
+carries the name of its source (the file path in the REPL, empty for
+transaction code) and its start and end positions, the reference's
+`SpanInfo`. Errors, stack frames and gas log entries render from the span
+alone, so code defined in one file and run from another reports its own
+file. A module read from chain storage keeps only its start lines.
 
 ## IR and execution
 
@@ -94,9 +99,13 @@ number.
 
 **Reference formats are codecs.** Module hashes are Blake2b over the
 reference's CBOR encoding of its desugared module, and stored modules and
-rows are in the reference's formats. `kda-pact-encoding` encodes HIR into
-those bytes and decodes them back into HIR. The in-memory IR is never shaped
-to fit a wire format.
+rows are in the reference's formats. `kda-pact-ir`'s `cbor` module encodes
+a module, interface or stored module into those bytes and decodes a stored
+one back; the hash pre-image is the same encoding with every location
+`null` and the module's own hashes empty, the chain stores a location as
+its start line and the REPL as its file and span. A module's source is
+stored apart from it. The in-memory IR is never shaped to fit a wire
+format.
 
 **VM.** HIR compiles to bytecode with locals in frame slots and calls
 resolved to function indices, so no environment lookup by name or de Bruijn
@@ -179,6 +188,9 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
 - Module definitions are stored in dependency (SCC) order, which puts
   independent definitions in reverse name order; the module hash depends on
   it.
+- A stored module's outer array declares two items and holds three (the
+  tag, the module, then the dependency map); the reference's decoder reads
+  it the same way (`kda-pact-ir`, `cbor::encode_module_data`).
 - `(and a b c)` and other non-binary uses of `and`, `or`, `enforce` lower to
   a call of a two-parameter lambda rather than an arity error.
 - `map` eta-expands any application in function position.
@@ -206,3 +218,10 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   `msg`, not `expr`, is already a zero-argument lambda; then it is applied
   as written and fails on its argument count (`kda-pact-repl`,
   `ReplNative::application`).
+- SQLite storage: a read or write on a table that was never created fails
+  inside SQLite and reports as "Unknown exception"; creating a table twice
+  succeeds and logs it again; transaction ids restart at 0 whenever the
+  database is reopened, so a later write can land under a lower id than an
+  earlier one; module sources are looked up in the modules table, so
+  `describe-module` returns empty code; and a source is stored as a CBOR
+  byte string of its UTF-8, not as text.

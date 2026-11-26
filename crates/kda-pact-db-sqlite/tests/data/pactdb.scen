@@ -1,0 +1,62 @@
+(define-namespace 'free (read-keyset "ks") (read-keyset "ks"))
+----
+(namespace 'free)
+(define-keyset "free.admin" (read-keyset "ks"))
+----
+(namespace 'free)
+(module m GOV
+  (defcap GOV () true)
+  (defschema s a:integer b:decimal c:string d:bool e:time f:guard g:[integer] h:object i:guard)
+  (deftable t:{s})
+  (defun put (k:string)
+    (insert t k {"a": 1, "b": 1.5, "c": "héllo", "d": true, "e": (time "2020-01-01T00:00:00Z"), "f": (read-keyset "ks"), "g": [1 2 3], "h": {"x": [], "y": {"z": 1}}, "i": (create-user-guard (ug 1))}))
+  (defun ug (x:integer) true)
+  (defun wr (k:string a:integer) (write t k {"a": a, "b": 2.0, "c": "w", "d": false, "e": (time "2021-01-01T00:00:00Z"), "f": (read-keyset "ks"), "g": [], "h": {}, "i": (create-user-guard (ug 2))}))
+  (defun up (k:string a:integer) (update t k {"a": a}))
+  (defpact p (x:integer)
+    (step (yield {"r": x}))
+    (step (resume {"r" := r} r))
+    (step x)))
+(create-table free.m.t)
+----
+(free.m.put "k1")
+(free.m.put "k2")
+----
+(free.m.wr "k3" 7)
+(free.m.up "k1" 42)
+----
+(free.m.up "k1" 43)
+(free.m.wr "k2" 9)
+----
+(free.m.p 5)
+----
+(free.m.p 6)
+----
+#cont 1 false 6
+----
+#cont 1 false 7
+----
+#cont 2 false 7
+----
+(free.m.wr "é" 1)
+(free.m.wr "B" 1)
+(free.m.wr "a" 1)
+----
+(namespace 'free)
+(module m GOV
+  (defcap GOV () true)
+  (defschema s a:integer b:decimal c:string d:bool e:time f:guard g:[integer] h:object i:guard)
+  (deftable t:{s})
+  (defun put (k:string)
+    (insert t k {"a": 1, "b": 1.5, "c": "héllo", "d": true, "e": (time "2020-01-01T00:00:00Z"), "f": (read-keyset "ks"), "g": [1 2 3], "h": {"x": [], "y": {"z": 1}}, "i": (create-user-guard (ug 1))}))
+  (defun ug (x:integer) true)
+  (defun extra () 1)
+  (defun wr (k:string a:integer) (write t k {"a": a, "b": 2.0, "c": "w", "d": false, "e": (time "2021-01-01T00:00:00Z"), "f": (read-keyset "ks"), "g": [], "h": {}, "i": (create-user-guard (ug 2))}))
+  (defun up (k:string a:integer) (update t k {"a": a}))
+  (defpact p (x:integer)
+    (step (yield {"r": x}))
+    (step (resume {"r" := r} r))
+    (step x)))
+(create-table free.m.t)
+----
+(keys free.m.t)
