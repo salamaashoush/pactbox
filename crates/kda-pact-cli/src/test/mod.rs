@@ -88,7 +88,7 @@ pub(crate) struct TestArgs {
 struct Control {
   /// Stop at the first test that does not pass: the scripts running stop
   /// before their next form and no more start.
-  #[arg(long, alias = "bail")]
+  #[arg(long)]
   fail_fast: bool,
 
   /// Run again whenever a script, or a file one loads, changes.

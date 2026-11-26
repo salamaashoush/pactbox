@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kda_pact_network::{ChainGraph, Miner};
+use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
 use kda_pact_repl::{ChainsConfig, Console, Repl, ReplConfig};
 use kda_pact_server::{MiningMode, NodeConfig};
 use kda_pact_vm::{GasModel, PACT_VERSION};
@@ -51,30 +51,10 @@ pub(crate) use out;
 static VERSION: LazyLock<String> = LazyLock::new(|| format!("{} (Pact {PACT_VERSION})", env!("CARGO_PKG_VERSION")));
 
 #[derive(Parser)]
-#[command(
-  name = "pact",
-  version = VERSION.as_str(),
-  about = "Run, test and explore Pact code",
-  args_conflicts_with_subcommands = true,
-  after_help = "With no command and no files, starts the interactive REPL. `pact FILE...` is `pact run FILE...`."
-)]
+#[command(name = "pact", version = VERSION.as_str(), about = "Run, test and explore Pact code", arg_required_else_help = true)]
 struct Cli {
   #[command(subcommand)]
-  command: Option<Command>,
-
-  /// Scripts to run, as with `pact run`.
-  files: Vec<PathBuf>,
-
-  /// As with `pact run --coverage`.
-  #[arg(short, long)]
-  coverage: bool,
-
-  /// As with `pact server`, spelled as the reference spells it.
-  #[arg(short = 's', long = "server", value_name = "CONFIG", conflicts_with_all = ["files", "coverage"])]
-  server: Option<PathBuf>,
-
-  #[command(flatten)]
-  session: SessionArgs,
+  command: Command,
 }
 
 #[derive(Subcommand)]
@@ -136,8 +116,10 @@ struct ServerArgs {
   #[arg(long, requires = "chains")]
   genesis: bool,
 
-  /// When blocks are mined: on-demand (for each /send, and for the proofs
-  /// /spv is asked for), interval:MS, or manual (POST /make-blocks).
+  /// When blocks are mined: on-demand, as devnet's mining trigger mines
+  /// (sent transactions taken together for 50 ms, then a block to take
+  /// them in and five confirmations a second apart, a round after ten
+  /// idle seconds), or manual (POST /make-blocks).
   #[arg(long, value_name = "MODE", requires = "chains", default_value = "on-demand", value_parser = parse_mining)]
   mining: MiningMode,
 
@@ -157,18 +139,13 @@ struct ServerArgs {
 
 fn parse_mining(spec: &str) -> Result<MiningMode, String> {
   match spec {
-    "on-demand" => Ok(MiningMode::OnDemand),
+    "on-demand" => Ok(MiningMode::OnDemand(MiningPolicy::devnet())),
     "manual" => Ok(MiningMode::Manual),
-    _ => spec
-      .strip_prefix("interval:")
-      .and_then(|ms| ms.parse::<u64>().ok())
-      .filter(|ms| *ms > 0)
-      .map(|ms| MiningMode::Interval(std::time::Duration::from_millis(ms)))
-      .ok_or_else(|| "expected on-demand, manual or interval:MS".to_owned()),
+    _ => Err("expected on-demand or manual".to_owned()),
   }
 }
 
-#[derive(Args, Clone, Default)]
+#[derive(Args, Clone)]
 pub(crate) struct SessionArgs {
   /// Charge gas with this model.
   #[arg(long, value_enum)]
@@ -297,26 +274,21 @@ fn node(config: &NodeConfig) -> ExitCode {
 fn main() -> ExitCode {
   let cli = Cli::parse();
   let style = Style::detect();
-  if let Some(config) = &cli.server {
-    return server(config);
-  }
   match cli.command {
-    None if cli.files.is_empty() => interactive::run(cli.session.config(false), style),
-    None => run(&cli.files, false, &cli.session.config(cli.coverage), style),
-    Some(Command::Repl(session)) => interactive::run(session.config(false), style),
-    Some(Command::Run(args)) => run(&args.files, args.trace, &args.session.config(args.coverage), style),
-    Some(Command::Test(args)) => test::run(&args, style),
-    Some(Command::Check(args)) => check::run(&args, style),
-    Some(Command::Fmt(args)) => fmt::run(&args, style),
-    Some(Command::Verify(args)) => verify::run(&args, style),
-    Some(Command::Builtins) => {
+    Command::Repl(session) => interactive::run(session.config(false), style),
+    Command::Run(args) => run(&args.files, args.trace, &args.session.config(args.coverage), style),
+    Command::Test(args) => test::run(&args, style),
+    Command::Check(args) => check::run(&args, style),
+    Command::Fmt(args) => fmt::run(&args, style),
+    Command::Verify(args) => verify::run(&args, style),
+    Command::Builtins => {
       builtins::print();
       ExitCode::SUCCESS
     },
-    Some(Command::Doc { native }) => builtins::doc(&native),
-    Some(Command::Keygen(args)) => keygen::run(&args),
-    Some(Command::Request(args)) => request::run(&args),
-    Some(Command::Server(args)) => match (&args.config, args.chains.clone()) {
+    Command::Doc { native } => builtins::doc(&native),
+    Command::Keygen(args) => keygen::run(&args),
+    Command::Request(args) => request::run(&args),
+    Command::Server(args) => match (&args.config, args.chains.clone()) {
       (Some(config), _) => server(config),
       (None, Some(graph)) => node(&NodeConfig {
         port: args.port,
@@ -330,7 +302,7 @@ fn main() -> ExitCode {
       }),
       (None, None) => ExitCode::FAILURE,
     },
-    Some(Command::Lsp) => match kda_pact_lsp::run_stdio() {
+    Command::Lsp => match kda_pact_lsp::run_stdio() {
       Ok(()) => ExitCode::SUCCESS,
       Err(e) => {
         eprintln!("pact lsp: {e}");

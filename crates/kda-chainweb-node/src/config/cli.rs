@@ -1,7 +1,8 @@
 //! chainweb-node's command line flags over the configuration, under its
-//! names (the node's earlier names kept as aliases).
+//! names.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::Args;
 use kda_chainweb_pact::Miner;
@@ -25,15 +26,15 @@ pub struct Overrides {
 
   /// The network: mainnet01, testnet04, development or
   /// recap-development.
-  #[arg(short = 'v', long = "chainweb-version", alias = "network")]
+  #[arg(short = 'v', long = "chainweb-version")]
   pub chainweb_version: Option<String>,
   /// Where the node keeps its store.
-  #[arg(long = "database-directory", alias = "data")]
+  #[arg(long = "database-directory")]
   pub database_directory: Option<PathBuf>,
 
   /// The host name or address peers reach the node at, which it announces;
   /// without one the node asks its peers which host they see.
-  #[arg(long = "p2p-hostname", alias = "hostname")]
+  #[arg(long = "p2p-hostname")]
   pub p2p_hostname: Option<String>,
   #[arg(long)]
   pub p2p_port: Option<u16>,
@@ -43,13 +44,13 @@ pub struct Overrides {
   #[arg(long)]
   pub p2p_max_session_count: Option<usize>,
   /// The most peers the peer database grows to.
-  #[arg(long = "p2p-max-peer-count", alias = "max-peers")]
+  #[arg(long = "p2p-max-peer-count")]
   pub p2p_max_peer_count: Option<usize>,
   /// How long a P2P session lasts, in seconds.
   #[arg(long)]
   pub p2p_session_timeout: Option<u64>,
   /// A known peer, `[<peer id>@]<host>:<port>`; may be repeated.
-  #[arg(long = "known-peer-info", visible_alias = "known-peer", alias = "peer")]
+  #[arg(long = "known-peer-info")]
   pub known_peers: Vec<String>,
   #[arg(
     long,
@@ -67,16 +68,15 @@ pub struct Overrides {
   pub disable_ignore_bootstrap_nodes: Option<bool>,
 
   /// The service API's port.
-  #[arg(long = "service-port", alias = "port")]
+  #[arg(long = "service-port")]
   pub service_port: Option<u16>,
   /// The interface the service API listens on: `*`, `*6` or an address.
-  #[arg(long = "service-interface", alias = "interface")]
+  #[arg(long = "service-interface")]
   pub service_interface: Option<String>,
 
   /// Serve the mining API, priming blocks for the configured miners.
   #[arg(
     long,
-    alias = "mining",
     num_args = 0,
     default_missing_value = "true",
     overrides_with = "disable_mining_coordination"
@@ -93,13 +93,6 @@ pub struct Overrides {
   /// repeated, each a miner.
   #[arg(long = "mining-public-key")]
   pub mining_public_keys: Vec<String>,
-  /// A key of one miner guarded by all the keys given; may be repeated.
-  #[arg(long = "miner-key")]
-  pub miner_keys: Vec<String>,
-  /// The account of the miner `--miner-key` names; by default `k:` and
-  /// its one key.
-  #[arg(long)]
-  pub miner_account: Option<String>,
   /// Work handed out and not solved within five minutes, beyond which
   /// work requests are refused.
   #[arg(long)]
@@ -115,7 +108,60 @@ pub struct Overrides {
   /// Hold back the vote for the next fork number.
   #[arg(long)]
   pub mining_target_fork_override: bool,
+  /// Mine in the node, for testing networks: blocks for the node's own
+  /// miner, as the in-node schedule wants them. Needs mining coordination.
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_node_mining"
+  )]
+  pub enable_node_mining: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_node_mining"
+  )]
+  pub disable_node_mining: Option<bool>,
+  /// The in-node miner's public key, hex: the miner is `k:` and the key.
+  #[arg(long)]
+  pub node_mining_public_key: Option<String>,
+  /// Microseconds the in-node miner waits for more transactions after
+  /// the first.
+  #[arg(long)]
+  pub node_mining_batch_period: Option<u64>,
+  /// Blocks the in-node miner adds after the one that takes a
+  /// transaction in.
+  #[arg(long)]
+  pub node_mining_confirmations: Option<u64>,
+  /// Microseconds between the in-node miner's rounds of confirmations.
+  #[arg(long)]
+  pub node_mining_confirmation_period: Option<u64>,
+  /// Microseconds without blocks or transactions before the in-node
+  /// miner adds a block on every chain anyway; 0 for never.
+  #[arg(long)]
+  pub node_mining_idle_period: Option<u64>,
+  /// The least microseconds between two of the in-node miner's blocks of
+  /// one round.
+  #[arg(long)]
+  pub node_mining_cooldown: Option<u64>,
 
+  /// Serve the header and block update streams.
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "no_header_stream"
+  )]
+  pub header_stream: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "header_stream"
+  )]
+  pub no_header_stream: Option<bool>,
   #[arg(
     long,
     num_args = 0,
@@ -210,7 +256,8 @@ fn put<T: Clone>(slot: &mut T, value: Option<&T>) {
   }
 }
 
-/// The last of an `--enable-` and `--disable-` pair given.
+/// The last of an `--enable-` and `--disable-` pair given, or of an
+/// `--<flag>` and `--no-<flag>` pair.
 fn flag(enable: Option<bool>, disable: Option<bool>) -> Option<bool> {
   enable.or(disable)
 }
@@ -254,11 +301,11 @@ impl Overrides {
     if let Some(i) = &self.service_interface {
       config.service.interface = interface(i)?;
     }
-    self.apply_mining(config)?;
+    self.apply_mining(config);
     self.apply_rest(config)
   }
 
-  fn apply_mining(&self, config: &mut Config) -> Result<(), String> {
+  fn apply_mining(&self, config: &mut Config) {
     let mining = &mut config.mining;
     put(
       &mut mining.enabled,
@@ -269,12 +316,6 @@ impl Overrides {
       .iter()
       .map(|k| Miner::new(format!("k:{k}"), [k.clone()]))
       .collect();
-    match (&self.miner_account, self.miner_keys.as_slice()) {
-      (_, []) => {},
-      (Some(a), keys) => miners.push(Miner::new(a.clone(), keys.to_vec())),
-      (None, [key]) => miners.push(Miner::new(format!("k:{key}"), [key.clone()])),
-      (None, _) => return Err("--miner-account is needed with more than one --miner-key".to_owned()),
-    }
     miners.append(&mut mining.miners);
     mining.miners = miners;
     put(&mut mining.limit, self.mining_request_limit.as_ref());
@@ -289,10 +330,32 @@ impl Overrides {
       mining.payload_refresh_delay = std::time::Duration::from_micros(d);
     }
     mining.target_fork_override |= self.mining_target_fork_override;
-    Ok(())
+    let node = &mut mining.node;
+    put(
+      &mut node.enabled,
+      flag(self.enable_node_mining, self.disable_node_mining).as_ref(),
+    );
+    if let Some(k) = &self.node_mining_public_key {
+      node.miner = Miner::new(format!("k:{k}"), [k.clone()]);
+    }
+    let micros = |slot: &mut Duration, value: Option<u64>| {
+      if let Some(v) = value {
+        *slot = Duration::from_micros(v);
+      }
+    };
+    let policy = &mut node.policy;
+    micros(&mut policy.batch_period, self.node_mining_batch_period);
+    put(&mut policy.confirmations, self.node_mining_confirmations.as_ref());
+    micros(&mut policy.confirmation_period, self.node_mining_confirmation_period);
+    micros(&mut policy.idle_period, self.node_mining_idle_period);
+    micros(&mut policy.cooldown, self.node_mining_cooldown);
   }
 
   fn apply_rest(&self, config: &mut Config) -> Result<(), String> {
+    put(
+      &mut config.header_stream,
+      flag(self.header_stream, self.no_header_stream).as_ref(),
+    );
     put(
       &mut config.reintroduce,
       flag(self.enable_tx_reintro, self.disable_tx_reintro).as_ref(),

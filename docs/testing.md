@@ -82,7 +82,7 @@ zero-based, durations in microseconds.
   `testcase` per test; an error no test holds is a case of its own.
 - `--filter PATTERN`: files whose path contains it run whole; of the
   others, only the tests and transactions whose path contains it.
-- `--fail-fast` (`--bail`): running scripts stop before their next form
+- `--fail-fast`: running scripts stop before their next form
   and no more start.
 - `--watch`: runs again when a script, or any file it loaded, changes,
   rerunning only the scripts the change touches.

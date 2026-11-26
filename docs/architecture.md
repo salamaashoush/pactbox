@@ -60,7 +60,7 @@ kda-chainweb-payload  Merkle trees and block payloads
 kda-chainweb-header   block headers, encodings, genesis headers, consensus, cuts
 kda-chainweb-data     recorded genesis payloads and upgrade transactions
 kda-chainweb-spv      SPV output proofs and their verification
-kda-chainweb-pact     the Pact service: commands, coinbase, block validation
+kda-chainweb-pact     the Pact service: commands, coinbase, block validation, mining schedule
 kda-chainweb-sync     block sources for replay and catch-up
 kda-chainweb-store    header, payload and branch stores, per-chain Pact state, replay
 kda-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
@@ -418,10 +418,11 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
 - Every transaction of one mempool insertion takes the same recent-log
   id, and a sync session looks up the group of missing hashes it
   collected even when it is empty (`kda-chainweb-mempool`, `sync`).
-- Coverage (`pact -c`) counts each term the reference's REPL evaluator
-  evaluates, including terms it builds itself: a constant at the call's
-  span after `compose-capability`, after `test-capability` of a managed or
-  event capability, and after capability governance; the five terms of
+- Coverage (`pact run --coverage`) counts each term the reference's
+  REPL evaluator evaluates, including terms it builds itself: a constant
+  at the call's span after `compose-capability`, after `test-capability`
+  of a managed or event capability, and after capability governance; the
+  five terms of
   `(enforce-guard (keyset-ref-guard ksn))` at the module's span when a
   keyset-governed module is upgraded; and a call through a module
   reference twice. A file is reported under the path `load` was given but
@@ -564,3 +565,8 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
 - `--print-config` prints the throttles' `global` and `mempool` rates as
   `50.0` and `20.0` and `putPeer` as `11`, aeson's encodings of chainweb-node's
   values (`kda-chainweb-node`, `config`).
+- `GET /config` writes the same rates as `50` and `20`, aeson's JSON
+  encoding of the `Double`s the YAML shows as `50.0`, and answers a
+  service port of `0` on interface `invalid`, no miners, the default
+  node miner and backup settings, and no P2P certificate or key, which
+  chainweb-node hides (`kda-chainweb-node`, `config`).

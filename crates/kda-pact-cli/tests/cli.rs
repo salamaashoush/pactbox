@@ -27,12 +27,10 @@ fn text(bytes: &[u8]) -> String {
 #[test]
 fn a_passing_script_loads_successfully() {
   let dir = scratch("ok", &[("ok.repl", "(print \"hi\")\n(expect \"one\" 1 1)\n")]).unwrap();
-  for args in [&["ok.repl"][..], &["run", "ok.repl"]] {
-    let out = run(args, &dir).unwrap();
-    assert!(out.status.success());
-    assert_eq!(text(&out.stdout), "\"hi\"\nLoad successful\n");
-    assert_eq!(text(&out.stderr), "");
-  }
+  let out = run(&["run", "ok.repl"], &dir).unwrap();
+  assert!(out.status.success());
+  assert_eq!(text(&out.stdout), "\"hi\"\nLoad successful\n");
+  assert_eq!(text(&out.stderr), "");
 }
 
 #[test]
@@ -227,7 +225,7 @@ fn verify_proves_properties_and_reports_counterexamples() {
   assert_eq!(unknown.status.code(), Some(2));
 
   // In a script, `verify` prints the failures and returns the summary.
-  let script = run(&["m.repl"], &dir).unwrap();
+  let script = run(&["run", "m.repl"], &dir).unwrap();
   assert!(script.status.success(), "{}", text(&script.stderr));
   assert!(text(&script.stdout).contains("OutputFailure: Invalidating model found in m.bad"));
 }
@@ -392,7 +390,7 @@ fn an_abort_escapes_handlers_and_ends_the_run() {
     )],
   )
   .unwrap();
-  let out = run(&["abort.repl"], &dir).unwrap();
+  let out = run(&["run", "abort.repl"], &dir).unwrap();
   assert_eq!(out.status.code(), Some(1));
   assert_eq!(text(&out.stdout), "\"before\"\n");
   assert_eq!(text(&out.stderr), "pact: Char.digitToInt: not a digit '\\304'\n\n");
@@ -408,22 +406,19 @@ fn coverage_fixture(name: &str) -> std::io::Result<PathBuf> {
 #[test]
 fn coverage_is_the_reference_report_even_when_the_script_fails() {
   let dir = coverage_fixture("coverage").unwrap();
-  for args in [&["-c", "coverage.repl"][..], &["run", "--coverage", "coverage.repl"]] {
-    let _ = std::fs::remove_dir_all(dir.join("coverage"));
-    let out = run(args, &dir).unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
-    assert_eq!(
-      std::fs::read_to_string(dir.join("coverage/lcov.info")).unwrap(),
-      include_str!("coverage/coverage.lcov")
-    );
-  }
+  let out = run(&["run", "--coverage", "coverage.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+  assert_eq!(
+    std::fs::read_to_string(dir.join("coverage/lcov.info")).unwrap(),
+    include_str!("coverage/coverage.lcov")
+  );
 }
 
 #[test]
 fn coverage_misses_a_load_resolved_against_another_directory() {
   let dir = coverage_fixture("coverage-elsewhere").unwrap();
   let script = dir.join("coverage.repl");
-  run(&["-c", &script.to_string_lossy()], Path::new(".")).unwrap();
+  run(&["run", "--coverage", &script.to_string_lossy()], Path::new(".")).unwrap();
   let lcov = std::fs::read_to_string(dir.join("coverage/lcov.info")).unwrap();
   assert!(
     lcov.ends_with("SF:sub/lib.pact\nFNF:0\nFNH:0\nBRF:0\nBRH:0\nLF:0\nLH:0\nend_of_record\n"),
@@ -725,9 +720,9 @@ fn fail_fast_stops_at_the_first_failure() {
   let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
   assert_eq!(report["not_run"], serde_json::json!(["b.repl"]));
   assert_eq!(report["summary"]["tests"]["skipped"], 1);
-  let bail = run(&["test", "--bail", "-j", "1", "."], &dir).unwrap();
-  assert_eq!(bail.status.code(), Some(1));
-  assert!(text(&bail.stdout).contains("1 not run"), "{}", text(&bail.stdout));
+  let stopped = run(&["test", "--fail-fast", "-j", "1", "."], &dir).unwrap();
+  assert_eq!(stopped.status.code(), Some(1));
+  assert!(text(&stopped.stdout).contains("1 not run"), "{}", text(&stopped.stdout));
 }
 
 #[test]

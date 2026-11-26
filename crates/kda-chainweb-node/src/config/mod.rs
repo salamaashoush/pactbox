@@ -11,6 +11,11 @@
 //! refused, naming it, since the node would not do what it says. Lists
 //! chainweb-node accumulates across files (known peers, miners, log
 //! filter rules) are appended to; everything else is replaced.
+//!
+//! The tree has keys of this node's own beside chainweb-node's ([`OWN`]):
+//! when the in-node miner produces blocks. `--print-config` prints them,
+//! and `GET /config`, which answers in chainweb-node's format, leaves them
+//! out.
 
 mod cli;
 mod log;
@@ -19,7 +24,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use kda_chainweb_pact::Miner;
+use kda_chainweb_pact::{Miner, MiningPolicy};
 use kda_chainweb_store::ForkPruning;
 use kda_chainweb_sync::PeerInfo;
 use kda_pact_api::{emit_yaml, parse_yaml};
@@ -35,6 +40,7 @@ const DEFAULTS: &str = include_str!("defaults.yaml");
 pub const SUPPORTED: &[&str] = &[
   "chainweb.chainwebVersion",
   "chainweb.cuts.pruneChainDatabase",
+  "chainweb.headerStream",
   "chainweb.mining.coordination.enabled",
   "chainweb.mining.coordination.limit",
   "chainweb.mining.coordination.miners",
@@ -42,6 +48,13 @@ pub const SUPPORTED: &[&str] = &[
   "chainweb.mining.coordination.targetForkOverride",
   "chainweb.mining.coordination.updateStreamLimit",
   "chainweb.mining.coordination.updateStreamTimeout",
+  "chainweb.mining.nodeMining.enabled",
+  "chainweb.mining.nodeMining.miner",
+  "chainweb.mining.nodeMining.batchPeriod",
+  "chainweb.mining.nodeMining.confirmations",
+  "chainweb.mining.nodeMining.confirmationPeriod",
+  "chainweb.mining.nodeMining.idlePeriod",
+  "chainweb.mining.nodeMining.cooldown",
   "chainweb.reintroTxs",
   "chainweb.p2p.ignoreBootstrapNodes",
   "chainweb.p2p.maxPeerCount",
@@ -88,6 +101,8 @@ pub struct Config {
   pub database_directory: Option<PathBuf>,
   pub prune: ForkPruning,
   pub mining: Mining,
+  /// Serve the header and block update streams.
+  pub header_stream: bool,
   pub reintroduce: bool,
   pub p2p: P2p,
   pub throttling: Throttling,
@@ -110,6 +125,16 @@ pub struct Mining {
   pub update_stream_timeout: Duration,
   pub payload_refresh_delay: Duration,
   pub target_fork_override: bool,
+  pub node: NodeMining,
+}
+
+/// chainweb-node's in-node mining, for testing networks: blocks for a
+/// miner of its own, produced in the node as `policy` schedules them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeMining {
+  pub enabled: bool,
+  pub miner: Miner,
+  pub policy: MiningPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,9 +190,47 @@ pub struct Loaded {
   pub unknown: Vec<String>,
 }
 
-/// The tree chainweb-node starts from.
+/// What chainweb-node's `GET /config` puts back to its defaults: the P2P
+/// certificate and key, the miners, and the backup settings.
+const HIDDEN: &[&str] = &[
+  "chainweb.p2p.peer.certificateChain",
+  "chainweb.p2p.peer.certificateChainFile",
+  "chainweb.p2p.peer.key",
+  "chainweb.p2p.peer.keyFile",
+  "chainweb.mining.coordination.miners",
+  "chainweb.mining.nodeMining.miner",
+  "chainweb.backup",
+];
+
+/// The keys of this node's own, under `chainweb.mining.nodeMining`: the
+/// in-node miner's schedule, periods in microseconds as chainweb-node's
+/// `payloadRefreshDelay`.
+pub const OWN: &[&str] = &[
+  "chainweb.mining.nodeMining.batchPeriod",
+  "chainweb.mining.nodeMining.confirmations",
+  "chainweb.mining.nodeMining.confirmationPeriod",
+  "chainweb.mining.nodeMining.idlePeriod",
+  "chainweb.mining.nodeMining.cooldown",
+];
+
+/// The tree the node starts from: chainweb-node's, with the node's own
+/// keys at their defaults.
 fn defaults() -> Json {
-  parse_yaml(DEFAULTS).unwrap_or(Json::Null)
+  let mut tree = parse_yaml(DEFAULTS).unwrap_or(Json::Null);
+  write_policy(&mut tree, &MiningPolicy::devnet());
+  tree
+}
+
+fn write_policy(tree: &mut Json, policy: &MiningPolicy) {
+  let micros = |d: Duration| number(&d.as_micros());
+  let [batch, confirmations, confirmation_period, idle, cooldown] = OWN else {
+    return;
+  };
+  set(tree, batch, micros(policy.batch_period));
+  set(tree, confirmations, number(&policy.confirmations));
+  set(tree, confirmation_period, micros(policy.confirmation_period));
+  set(tree, idle, micros(policy.idle_period));
+  set(tree, cooldown, micros(policy.cooldown));
 }
 
 fn join(path: &[String]) -> String {
@@ -176,6 +239,18 @@ fn join(path: &[String]) -> String {
 
 fn get<'a>(tree: &'a Json, path: &str) -> Option<&'a Json> {
   path.split('.').try_fold(tree, |at, key| at.get(key))
+}
+
+fn remove(tree: &mut Json, path: &str) {
+  let Some((parent, key)) = path.rsplit_once('.') else {
+    return;
+  };
+  if let Some(Json::Object(o)) = parent.split('.').try_fold(tree, |at, key| match at {
+    Json::Object(o) => o.get_mut(key),
+    _ => None,
+  }) {
+    o.remove(key);
+  }
 }
 
 fn set(tree: &mut Json, path: &str, value: Json) {
@@ -234,6 +309,23 @@ fn unsupported(tree: &Json, defaults: &Json, path: &mut Vec<String>, found: &mut
     },
     _ if !same(tree, defaults) => found.push(here),
     _ => {},
+  }
+}
+
+/// Numbers as aeson writes a `Scientific`, where the YAML has Haskell's
+/// `show` of a `Double` (`50.0` becomes `50`).
+fn aeson_numbers(json: &mut Json) {
+  match json {
+    Json::Number(n) => {
+      if let Some(d) = Decimal::read_haskell(n) {
+        let mut text = String::new();
+        kda_pact_value::json::number(&mut text, &d);
+        *n = text;
+      }
+    },
+    Json::Array(items) => items.iter_mut().for_each(aeson_numbers),
+    Json::Object(members) => members.values_mut().for_each(aeson_numbers),
+    Json::Null | Json::Bool(_) | Json::String(_) => {},
   }
 }
 
@@ -307,9 +399,39 @@ impl Loaded {
   /// The configuration in chainweb-node's layout, as YAML.
   #[must_use]
   pub fn print(&self) -> String {
+    emit_yaml(&self.effective())
+  }
+
+  /// The configuration as the P2P API's `GET /config` answers it:
+  /// chainweb-node's `chainweb` section as JSON, numbers as aeson writes
+  /// them, with what chainweb-node hides set as it sets it.
+  #[must_use]
+  pub fn published(&self) -> String {
+    let mut tree = self.effective();
+    let defaults = defaults();
+    for path in HIDDEN {
+      if let Some(default) = get(&defaults, path) {
+        set(&mut tree, path, default.clone());
+      }
+    }
+    set(&mut tree, "chainweb.serviceApi.port", Json::Number("0".to_owned()));
+    set(
+      &mut tree,
+      "chainweb.serviceApi.interface",
+      Json::String("invalid".to_owned()),
+    );
+    for path in OWN {
+      remove(&mut tree, path);
+    }
+    let mut chainweb = get(&tree, "chainweb").cloned().unwrap_or(Json::Null);
+    aeson_numbers(&mut chainweb);
+    chainweb.encode()
+  }
+
+  fn effective(&self) -> Json {
     let mut tree = self.tree.clone();
     self.config.write(&mut tree);
-    emit_yaml(&tree)
+    tree
   }
 }
 
@@ -485,7 +607,22 @@ impl Config {
         update_stream_timeout: Duration::from_secs(at.natural("chainweb.mining.coordination.updateStreamTimeout")?),
         payload_refresh_delay: Duration::from_micros(at.natural("chainweb.mining.coordination.payloadRefreshDelay")?),
         target_fork_override: at.bool("chainweb.mining.coordination.targetForkOverride")?,
+        node: NodeMining {
+          enabled: at.bool("chainweb.mining.nodeMining.enabled")?,
+          miner: miner_of(
+            at.json("chainweb.mining.nodeMining.miner")?,
+            "chainweb.mining.nodeMining.miner",
+          )?,
+          policy: MiningPolicy {
+            batch_period: Duration::from_micros(at.natural("chainweb.mining.nodeMining.batchPeriod")?),
+            confirmations: at.natural("chainweb.mining.nodeMining.confirmations")?,
+            confirmation_period: Duration::from_micros(at.natural("chainweb.mining.nodeMining.confirmationPeriod")?),
+            idle_period: Duration::from_micros(at.natural("chainweb.mining.nodeMining.idlePeriod")?),
+            cooldown: Duration::from_micros(at.natural("chainweb.mining.nodeMining.cooldown")?),
+          },
+        },
       },
+      header_stream: at.bool("chainweb.headerStream")?,
       reintroduce: at.bool("chainweb.reintroTxs")?,
       p2p: P2p {
         hostname: (hostname != "0.0.0.0").then_some(hostname),
@@ -553,6 +690,9 @@ impl Config {
       "chainweb.mining.coordination.targetForkOverride",
       Json::Bool(m.target_fork_override),
     );
+    put("chainweb.mining.nodeMining.enabled", Json::Bool(m.node.enabled));
+    put("chainweb.mining.nodeMining.miner", miner_json(&m.node.miner));
+    put("chainweb.headerStream", Json::Bool(self.header_stream));
     put("chainweb.reintroTxs", Json::Bool(self.reintroduce));
     let p = &self.p2p;
     put(
@@ -603,5 +743,6 @@ impl Config {
     put("chainweb.backup.api.enabled", Json::Bool(self.backup.api));
     put("chainweb.backup.directory", path_text(&self.backup.directory));
     self.logging.write(&mut put);
+    write_policy(tree, &self.mining.node.policy);
   }
 }

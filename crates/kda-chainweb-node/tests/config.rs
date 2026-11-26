@@ -1,7 +1,8 @@
 //! The configuration as chainweb-node reads and prints it: its defaults
 //! print as chainweb-node 3.2.1 prints them, files lay over them in turn,
 //! flags over the files, keys chainweb-node does not have are reported,
-//! and a key the node does not act on is refused unless at its default.
+//! a key the node does not act on is refused unless at its default, and
+//! the P2P API's `GET /config` answers as chainweb-node 3.2.1 does.
 
 #[cfg(test)]
 mod tests {
@@ -30,10 +31,19 @@ mod tests {
     Loaded::read(&files)
   }
 
+  /// chainweb-node's print, with the in-node miner's schedule, the node's
+  /// own keys, where they sort.
   #[test]
   fn the_defaults_print_as_chainweb_node_prints_them() {
     let loaded = read(&[]).expect("the defaults");
     let printed = DEFAULTS.split_once('\n').expect("a comment line").1;
+    let node_mining = "    nodeMining:\n      enabled: false\n";
+    assert!(printed.contains(node_mining));
+    let printed = printed.replace(
+      node_mining,
+      "    nodeMining:\n      batchPeriod: 50000\n      confirmationPeriod: 1000000\n      confirmations: 5\n      \
+       cooldown: 50000\n      enabled: false\n      idlePeriod: 10000000\n",
+    );
     assert_eq!(loaded.print(), printed);
     let c = &loaded.config;
     assert_eq!(c, &Config::chainweb());
@@ -147,11 +157,74 @@ logging:
     assert_eq!(config.prune, ForkPruning::Full);
     assert!(config.backup.api);
     assert_eq!(config.min_gas_price.normalize().to_string(), "0.0000001");
-    // The last of an enable and disable pair wins.
+  }
+
+  #[test]
+  fn the_last_of_a_flag_pair_wins_and_node_mining_has_flags() {
     let cli = Cli::parse_from(["node", "--disable-tx-reintro", "--enable-tx-reintro"]);
     let mut config = Config::chainweb();
     cli.overrides.apply(&mut config).expect("the flags apply");
     assert!(config.reintroduce);
+    let cli = Cli::parse_from([
+      "node",
+      "--enable-node-mining",
+      "--node-mining-public-key",
+      "cc",
+      "--node-mining-confirmations",
+      "2",
+      "--node-mining-idle-period",
+      "0",
+    ]);
+    let mut config = Config::chainweb();
+    cli.overrides.apply(&mut config).expect("the flags apply");
+    let node = &config.mining.node;
+    assert!(node.enabled);
+    assert_eq!(node.miner.account, "k:cc");
+    assert_eq!(
+      (node.policy.confirmations, node.policy.idle_period),
+      (2, Duration::ZERO)
+    );
+    assert_eq!(node.policy.batch_period, Duration::from_millis(50));
+    let cli = Cli::parse_from(["node", "--header-stream"]);
+    let mut config = Config::chainweb();
+    cli.overrides.apply(&mut config).expect("the flags apply");
+    assert!(config.header_stream);
+    let cli = Cli::parse_from(["node", "--header-stream", "--no-header-stream"]);
+    cli.overrides.apply(&mut config).expect("the flags apply");
+    assert!(!config.header_stream);
+  }
+
+  /// The recorded node ran with `--enable-private`, which this node
+  /// refuses since it does not implement it; otherwise the configuration
+  /// is the recording's (`kda-chainweb-data`'s README).
+  #[test]
+  fn get_config_answers_as_chainweb_node_does() {
+    let recorded = include_str!("../../kda-chainweb-data/fixtures/development-service/config.json");
+    let mut loaded = read(&["chainweb:\n  backup:\n    api:\n      enabled: true\n"]).expect("read");
+    let cli = Cli::parse_from([
+      "node",
+      "--chainweb-version",
+      "development",
+      "--database-directory",
+      "/db",
+      "--enable-mining-coordination",
+      "--mining-public-key",
+      "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca",
+      "--service-port",
+      "1848",
+      "--service-interface",
+      "0.0.0.0",
+      "--p2p-port",
+      "1789",
+      "--log-level",
+      "warn",
+      "--header-stream",
+    ]);
+    cli.overrides.apply(&mut loaded.config).expect("the flags apply");
+    assert_eq!(
+      loaded.published(),
+      recorded.trim_end().replace("\"private\":true", "\"private\":false")
+    );
   }
 
   #[test]
