@@ -3,7 +3,6 @@
 //! comes from here, so the whole of a module passes through this phase
 //! before any name is resolved.
 
-use crate::{RED_ZONE, STACK_SEGMENT};
 use std::collections::{BTreeMap, BTreeSet};
 
 use kda_pact_crypto::PactHash;
@@ -478,7 +477,7 @@ impl Desugarer<'_> {
   }
 
   pub(super) fn expr(&self, e: AstExpr<'_>) -> Result<Node> {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.expr_inner(e))
+    kda_pact_syntax::stack::grow(|| self.expr_inner(e))
   }
 
   pub(super) fn expr_inner(&self, e: AstExpr<'_>) -> Result<Node> {

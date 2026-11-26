@@ -1,4 +1,4 @@
-use sha3::{Digest, Keccak256};
+use sha3::{Digest, Keccak256, Sha3_256};
 
 use crate::base64::{Base64Error, decode_base64url, encode_base64url};
 
@@ -6,6 +6,12 @@ use crate::base64::{Base64Error, decode_base64url, encode_base64url};
 #[must_use]
 pub fn keccak256(bytes: &[u8]) -> [u8; 32] {
   Keccak256::digest(bytes).into()
+}
+
+/// SHA3-256, the standard's padding.
+#[must_use]
+pub fn sha3_256(bytes: &[u8]) -> [u8; 32] {
+  Sha3_256::digest(bytes).into()
 }
 
 /// The `hash-keccak256` native: decodes each chunk as base64url, hashes

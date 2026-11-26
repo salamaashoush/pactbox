@@ -19,7 +19,6 @@ kda-pact-num.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-value.workspace = true
 smallvec = "1"
-stacker = "0.1"
 
 [dev-dependencies]
 kda-pact-db-sqlite.workspace = true

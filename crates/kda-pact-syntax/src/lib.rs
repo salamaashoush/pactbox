@@ -7,6 +7,7 @@ mod kind;
 mod lexer;
 mod line_index;
 mod parser;
+pub mod stack;
 mod tree;
 
 pub use error::{ErrorAt, SyntaxError, SyntaxErrorKind};

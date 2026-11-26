@@ -273,7 +273,7 @@ impl Compiler<'_> {
   }
 
   fn expr(&mut self, id: ExprId, depth: u32) -> NodeId {
-    stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.expr_inner(id, depth))
+    kda_pact_syntax::stack::grow(|| self.expr_inner(id, depth))
   }
 
   fn expr_inner(&mut self, id: ExprId, depth: u32) -> NodeId {

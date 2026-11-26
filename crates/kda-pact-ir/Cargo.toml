@@ -12,7 +12,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-stacker = "0.1"
 kda-pact-crypto.workspace = true
 kda-pact-num.workspace = true
 kda-pact-syntax.workspace = true

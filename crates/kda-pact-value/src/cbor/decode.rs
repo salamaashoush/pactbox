@@ -25,7 +25,6 @@ use crate::value::{
   CapToken, CapabilityGuard, DefPactGuard, Guard, KeySet, KeySetPredicate, ModRef, ModuleGuard, Object, PactValue,
   TableValue, UserGuard,
 };
-use crate::{RED_ZONE, STACK_SEGMENT};
 
 /// A read position in CBOR input.
 #[derive(Clone, Debug)]
@@ -307,7 +306,7 @@ pub fn decode_schema(d: &mut Decoder<'_>) -> Option<Schema> {
 }
 
 pub fn decode_type(d: &mut Decoder<'_>) -> Option<Type> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || decode_type_inner(d))
+  kda_pact_syntax::stack::grow(|| decode_type_inner(d))
 }
 
 fn decode_type_inner(d: &mut Decoder<'_>) -> Option<Type> {
@@ -399,7 +398,7 @@ pub fn decode_object(d: &mut Decoder<'_>) -> Option<Object> {
 }
 
 pub fn decode_pact_value(d: &mut Decoder<'_>) -> Option<PactValue> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || decode_pact_value_inner(d))
+  kda_pact_syntax::stack::grow(|| decode_pact_value_inner(d))
 }
 
 fn decode_pact_value_inner(d: &mut Decoder<'_>) -> Option<PactValue> {

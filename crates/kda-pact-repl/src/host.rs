@@ -21,6 +21,7 @@ use kda_pact_vm::{
 
 use crate::chains::{Chains, ChainsConfig};
 use crate::coverage::{Collector, LcovReport};
+use crate::files::{Disk, Files};
 use crate::natives::{self, Call, ReplNative};
 use crate::output::Output;
 use crate::render;
@@ -38,6 +39,8 @@ pub struct ReplConfig {
   pub coverage: bool,
   /// Run on a network of chains rather than one database.
   pub chains: Option<ChainsConfig>,
+  /// Where `load` reads files.
+  pub files: Arc<dyn Files>,
 }
 
 impl Default for ReplConfig {
@@ -47,6 +50,7 @@ impl Default for ReplConfig {
       gas_limit: None,
       coverage: false,
       chains: None,
+      files: Arc::new(Disk),
     }
   }
 }
@@ -287,7 +291,7 @@ impl Host {
     }
     let current = self.current();
     let resolved = resolve(current.name.as_str(), path);
-    let text = match std::fs::read_to_string(&resolved) {
+    let text = match self.config.files.read(&resolved) {
       Ok(t) => t,
       Err(error) => {
         let text = format!("{resolved}: {error}");

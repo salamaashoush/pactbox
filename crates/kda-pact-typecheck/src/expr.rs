@@ -19,11 +19,6 @@ pub(crate) struct PactCx {
   pub(crate) yields: Vec<Tv>,
 }
 
-/// Inference recurses over expression nesting, which the source controls,
-/// so it grows the native stack on demand.
-const RED_ZONE: usize = 64 * 1024;
-const STACK_SEGMENT: usize = 1024 * 1024;
-
 pub(crate) struct Cx<'a> {
   pub(crate) body: &'a Body,
   /// Innermost last, as de Bruijn indices count from the end.
@@ -154,11 +149,11 @@ impl Checker<'_> {
   }
 
   pub(crate) fn check(&mut self, cx: &mut Cx<'_>, id: ExprId, expected: &Ty) {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.check_expr(cx, id, expected));
+    kda_pact_syntax::stack::grow(|| self.check_expr(cx, id, expected));
   }
 
   pub(crate) fn infer(&mut self, cx: &mut Cx<'_>, id: ExprId) -> Ty {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.infer_expr(cx, id))
+    kda_pact_syntax::stack::grow(|| self.infer_expr(cx, id))
   }
 
   fn check_expr<'a>(&mut self, cx: &mut Cx<'a>, id: ExprId, expected: &Ty) {

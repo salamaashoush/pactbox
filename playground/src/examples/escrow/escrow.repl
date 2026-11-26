@@ -1,0 +1,27 @@
+;; Runs the escrow defpact to completion, and another one back through its rollback.
+
+(begin-tx "Deploy")
+(load "escrow.pact")
+(commit-tx)
+
+(begin-tx "Pay")
+(escrow.purchase "sale-1" "alice" "bob" 10.0)
+(defconst SALE-1 (at 'pactId (pact-state)))
+(expect "the buyer paid" "paid" (escrow.state-of "sale-1"))
+(expect "the defpact waits at step 0" 0 (at 'step (pact-state)))
+(commit-tx)
+
+(begin-tx "Deliver")
+(continue-pact 1 false SALE-1)
+(expect "the seller delivered" "delivered" (escrow.state-of "sale-1"))
+(commit-tx)
+
+(begin-tx "Pay again")
+(escrow.purchase "sale-2" "carol" "bob" 5.0)
+(defconst SALE-2 (at 'pactId (pact-state)))
+(commit-tx)
+
+(begin-tx "Refund")
+(continue-pact 0 true SALE-2)
+(expect "the sale was refunded" "refunded" (escrow.state-of "sale-2"))
+(commit-tx)

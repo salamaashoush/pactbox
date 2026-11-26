@@ -10,10 +10,6 @@ use kda_pact_syntax::{Child, NodeId, Parse, SyntaxKind as K};
 
 use crate::doc::{Doc, align, concat, group, nest};
 
-/// Very deeply nested input grows the stack instead of overflowing it.
-const RED_ZONE: usize = 64 * 1024;
-const STACK_SEGMENT: usize = 1024 * 1024;
-
 pub(crate) struct Layout<'a> {
   pub(crate) src: &'a str,
   pub(crate) parse: &'a Parse,
@@ -283,7 +279,7 @@ impl<'a> Layout<'a> {
   }
 
   fn node(&self, id: NodeId) -> Doc<'a> {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.node_inner(id))
+    kda_pact_syntax::stack::grow(|| self.node_inner(id))
   }
 
   fn node_inner(&self, id: NodeId) -> Doc<'a> {

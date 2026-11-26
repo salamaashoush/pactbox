@@ -415,7 +415,7 @@ term.
 - **Transitive-dependency gas** (`gas::restrict_keys_cost`). The cost is
   worked out only when gas is metered (`charge_with`), and in the
   reference's `Double` arithmetic: `kda_pact_num::Double` performs each
-  operation with MPFR at 53 bits, round to nearest, which is binary64 for
+  operation correctly rounded at 53 bits, round to nearest (`float`), which is binary64 for
   these magnitudes. `ln_cost` and `sqrt_cost` use it too, so the 50-digit
   decimal logarithm is gone. Before switching, five deployments of 9 to
   500 definitions were recorded from the reference's gas log

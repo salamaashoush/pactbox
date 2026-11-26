@@ -43,6 +43,11 @@ fn entry(native: &str) -> Option<&'static (&'static str, &'static str, &'static 
     .map(|i| &DOCS[i])
 }
 
+/// Every documentation page as `(name, category)`, sorted by name.
+pub(crate) fn pages() -> impl Iterator<Item = (&'static str, &'static str)> {
+  DOCS.iter().map(|&(name, category, _)| (name, category))
+}
+
 pub(crate) fn markdown(native: &str) -> Option<&'static str> {
   entry(native).map(|e| e.2)
 }

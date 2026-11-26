@@ -22,6 +22,7 @@ members = [
   "crates/kda-pact-value",
   "crates/kda-pact-verify",
   "crates/kda-pact-vm",
+  "crates/kda-pact-wasm",
 ]
 
 [workspace.package]
@@ -39,7 +40,7 @@ kda-pact-lsp = { path = "crates/kda-pact-lsp" }
 kda-pact-crypto = { path = "crates/kda-pact-crypto" }
 kda-pact-db = { path = "crates/kda-pact-db" }
 kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
-kda-pact-network = { path = "crates/kda-pact-network" }
+kda-pact-network = { path = "crates/kda-pact-network", default-features = false }
 kda-pact-fmt = { path = "crates/kda-pact-fmt" }
 kda-pact-num = { path = "crates/kda-pact-num" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
@@ -83,5 +84,13 @@ float_arithmetic = "deny"
 # every link, so `release` keeps the defaults for development and the gates.
 [profile.production]
 inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+# The browser build (`just wasm`): smallest code over speed, which also
+# keeps the download small; `wasm-opt -Oz` runs on the result.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1

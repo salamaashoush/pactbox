@@ -28,7 +28,9 @@ mod workspace;
 
 use std::fmt;
 
+pub use lsp_server::Message;
 use lsp_server::{Connection, ProtocolError};
+pub use server::Session;
 
 #[derive(Debug)]
 pub enum LspError {
@@ -74,6 +76,12 @@ impl From<std::io::Error> for LspError {
 #[must_use]
 pub fn builtin_doc(name: &str) -> Option<&'static str> {
   docs::markdown(name)
+}
+
+/// The reference's documentation pages as `(name, category)`, sorted by
+/// name. Operators are filed under words (`add` for `+`).
+pub fn builtin_pages() -> impl Iterator<Item = (&'static str, &'static str)> {
+  docs::pages()
 }
 
 /// Serves the client on standard input and output until it exits.

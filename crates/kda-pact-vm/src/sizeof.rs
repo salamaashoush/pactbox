@@ -374,7 +374,7 @@ impl Sizer {
   }
 
   fn expr(&mut self, arena: &Body, id: ExprId) -> R {
-    stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.expr_inner(arena, id))
+    kda_pact_syntax::stack::grow(|| self.expr_inner(arena, id))
   }
 
   fn expr_inner(&mut self, arena: &Body, id: ExprId) -> R {

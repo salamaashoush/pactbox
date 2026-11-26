@@ -57,11 +57,24 @@ kda-pact-cli          the `pact` binary
 kda-pact-network       in-process multi-chain network for local testing
 kda-pact-bench        benchmarks against the reference
 kda-pact-conformance  differential tests against the reference binary
+kda-pact-wasm         the toolchain for a browser, through wasm-bindgen
 ```
 
 Syntax, numbers, values, IR, the VM and the analysis crates do no I/O
-and take no async runtime, so they are meant to build for wasm (the MPFR
-dependency of `kda-pact-num` is the remaining obstacle).
+and take no async runtime, and everything up to the REPL and the language
+server builds for `wasm32-unknown-unknown` (`just wasm-check`).
+`kda-pact-wasm` exposes REPL sessions over files the page supplies
+(`kda-pact-repl`'s `files::Files`), the check, the formatter, key
+generation and the language server driven one message at a time
+(`kda-pact-lsp`'s `Session`, the same server the threaded `serve` runs, with
+its requests run inline). `playground/` is the page.
+
+**Deep nesting.** Every recursive walk over source or values goes through
+`kda_pact_syntax::stack::grow`. Natively it grows the stack on demand
+(`stacker`), so no depth overflows. A browser cannot switch stacks and caps
+its engine's call stack, so a WebAssembly build stops past 256 levels with
+a panic naming the limit; the trap leaves the instance unusable, and the
+playground starts a new worker.
 
 ## Front end
 
@@ -143,12 +156,17 @@ big integer; decimals are a scale and such an integer, with `Data.Decimal`'s
 scale and rounding rules (`*` and `/` exact to 255 places, half-even beyond,
 then normalised). The reference computes `^` on decimals, `log`, `ln`, `exp`
 and `sqrt` with MPFR at 53 bits over MPFR's exponent range (about
-2^±2^30), which no binary64 libm covers, so `kda-pact-num` links MPFR
-through `rug` (LGPL-3.0+) and checks it against recorded reference
-results. Strings, lists
-and objects are reference-counted and immutable; small objects are sorted
-vectors, not trees. A transaction runs on one thread, so values use `Rc`;
-parallelism is across chains and blocks.
+2^±2^30), which no binary64 libm covers. `kda-pact-num`'s `float` module
+computes the same correctly rounded results in integer arithmetic: the
+algebraic operations round their exact result, and `exp`, `ln` and `pow`
+round both ends of a fixed-point interval with a proven error bound,
+doubling the precision until they agree (Ziv's strategy), after answering
+the exactly representable cases (`pow`'s exact powers) exactly. It matches
+110,166 results recorded from the reference and 2,000,000 random cases
+against MPFR; gas formulas' `Double` arithmetic uses the same module.
+Strings, lists and objects are reference-counted and immutable; small
+objects are sorted vectors, not trees. A transaction runs on one thread,
+so values use `Rc`; parallelism is across chains and blocks.
 
 **Determinism.** No hash-map iteration, floating point, or platform-sized
 integer on a consensus path.
@@ -181,7 +199,10 @@ N`, `(env-chains N)`) instead of one database: one evaluator whose
 database is the selected chain's, with each transaction a command in that
 chain's next block and cross-chain defpacts redeemed with the network's
 SPV proofs (`kda-pact-repl`, `chains`). Single-chain sessions are
-unchanged. `docs/multi-chain.md` describes the natives and flags.
+unchanged. `pact server --chains` serves such a network as a Chainweb
+node (`kda-pact-server`, `node`), running commands as Chainweb's
+`applyCmd` does (`kda-pact-network`, `apply`). `docs/multi-chain.md`
+describes the natives, flags and routes.
 
 ## Conformance
 
@@ -298,3 +319,30 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   key already has a result before refusing it with a 400, so a resent
   `/send` keeps its writes; `/poll` fails with 404 if any key is unknown,
   and `/listen` answers 404 at once rather than waiting.
+- Chainweb's error texts show Haskell values: `/send`'s refusal quotes
+  each transaction hash (`Transaction "<key>" at index 0 failed with:`),
+  a gas purchase failure the request key, `/spv` the hash it cannot find,
+  and a defpact id is shown quoted; a gas limit over the block's is
+  `(ParsedInteger 150000)`; a transaction too big for its gas limit fails
+  to "purchas" gas (`kda-pact-network`, `validate`, `apply`).
+- Initial gas adds a size penalty of `(cost / 512)^7` that is never
+  zero, so a command of exactly a hundred bytes is charged two gas, not
+  one (`kda-pact-network`, `apply::initial_gas`).
+- The gas `coin.buy-gas` itself uses counts toward the command's gas and
+  its limit, before the initial gas and the payload's; a payload that
+  runs out reports that shared total (`kda-pact-network`, `apply`).
+- The coinbase's request key is the text of the parent block's hash, 43
+  bytes rather than a 32-byte hash, base64url-encoded again in its
+  output (`kda-pact-network`, `apply::coinbase_output`).
+- A verifier plugin charges whole gas from the gas left rounded up, and
+  only the difference in milligas is charged to the command. Plugins see
+  Pact 4 values (a decimal loses its trailing zeros); the Hyperlane
+  message plugin quotes Haskell's `show` of them in its errors, tries the
+  Merkle metadata layout before the message id one even when the first
+  runs out of gas, and ignores a signature tail shorter than 65 bytes;
+  secp256k1 recovery reduces r and s modulo n and accepts high s
+  (`kda-pact-network`, `verifier`; `kda-pact-crypto`, `secp256k1`).
+- `/header` pages report as their `limit` the number of items they hold,
+  and a branch query over too many bounds answers 400 with its message as
+  a JSON string and no content type (`kda-pact-network`, `rest`;
+  `kda-pact-server`, `node`).

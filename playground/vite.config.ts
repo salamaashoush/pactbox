@@ -1,0 +1,27 @@
+import barq from "@barqjs/vite";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [barq()],
+  resolve: {
+    // The linked barq packages resolve their imports from the barq checkout;
+    // these must be the one copy the page uses, or signals and editor state
+    // split in two.
+    dedupe: [
+      "@barqjs/aria",
+      "@barqjs/core",
+      "@barqjs/css",
+      "@barqjs/lucide",
+      "@barqjs/primitives",
+      "@barqjs/router",
+      "@barqjs/server",
+      "@barqjs/ui",
+      "@barqjs/web",
+      "@codemirror/language",
+      "@codemirror/state",
+      "@codemirror/view",
+    ],
+  },
+  worker: { format: "es" },
+  build: { target: "es2022" },
+});

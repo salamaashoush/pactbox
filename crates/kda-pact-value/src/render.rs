@@ -12,7 +12,6 @@ use crate::names::{FullyQualifiedName, QualifiedName};
 use crate::pretty::Doc;
 use crate::show;
 use crate::value::{Guard, KeySet, KeySetPredicate, PactValue};
-use crate::{RED_ZONE, STACK_SEGMENT};
 
 /// A field name and the writer of its value.
 type Member<'a> = (&'a str, &'a dyn Fn(&mut String));
@@ -88,7 +87,7 @@ fn quoted(s: &str) -> Doc {
 }
 
 fn doc(v: &PactValue) -> Doc {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || doc_inner(v))
+  kda_pact_syntax::stack::grow(|| doc_inner(v))
 }
 
 fn doc_inner(v: &PactValue) -> Doc {
@@ -203,7 +202,7 @@ fn guard_doc(g: &Guard, arg: fn(&PactValue) -> Doc) -> Doc {
 }
 
 fn abbrev_doc(v: &PactValue) -> Doc {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || abbrev_doc_inner(v))
+  kda_pact_syntax::stack::grow(|| abbrev_doc_inner(v))
 }
 
 fn abbrev_doc_inner(v: &PactValue) -> Doc {
@@ -293,7 +292,7 @@ fn show_record(out: &mut String, name: &str, fields: &[Member<'_>]) {
 }
 
 fn show_into(out: &mut String, v: &PactValue) {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || show_into_inner(out, v));
+  kda_pact_syntax::stack::grow(|| show_into_inner(out, v));
 }
 
 fn show_into_inner(out: &mut String, v: &PactValue) {

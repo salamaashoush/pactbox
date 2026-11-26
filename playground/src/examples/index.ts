@@ -1,0 +1,40 @@
+import crosschainRepl from "./crosschain/crosschain.repl?raw";
+import escrowPact from "./escrow/escrow.pact?raw";
+import escrowRepl from "./escrow/escrow.repl?raw";
+import tokenPact from "./token/token.pact?raw";
+import tokenRepl from "./token/token.repl?raw";
+
+import type { Files } from "../pact/protocol.ts";
+
+export interface Example {
+  id: string;
+  title: string;
+  description: string;
+  /** The script Run and the tests start from. */
+  entry: string;
+  files: Files;
+}
+
+export const EXAMPLES: readonly Example[] = [
+  {
+    id: "token",
+    title: "Token transfer",
+    description: "A fungible token with keyset-guarded accounts and a managed TRANSFER capability.",
+    entry: "token.repl",
+    files: { "token.pact": tokenPact, "token.repl": tokenRepl },
+  },
+  {
+    id: "escrow",
+    title: "Escrow defpact",
+    description: "A two-step sale as a defpact, continued to completion and rolled back.",
+    entry: "escrow.repl",
+    files: { "escrow.pact": escrowPact, "escrow.repl": escrowRepl },
+  },
+  {
+    id: "crosschain",
+    title: "Cross-chain transfer",
+    description: "coin moved from chain 0 to chain 1 of a three-chain network with an SPV proof.",
+    entry: "crosschain.repl",
+    files: { "crosschain.repl": crosschainRepl },
+  },
+];

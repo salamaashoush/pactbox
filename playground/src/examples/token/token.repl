@@ -1,0 +1,42 @@
+;; Deploys the token into a namespace and tests transfers between two accounts.
+
+(env-data
+  { "ns": "free"
+  , "upgrade": false
+  , "token-admin": ["admin-key"]
+  , "alice": ["alice-key"]
+  , "bob": ["bob-key"] })
+(env-keys ["admin-key"])
+
+(begin-tx "Deploy")
+(define-namespace "free" (read-keyset 'token-admin) (read-keyset 'token-admin))
+(load "token.pact")
+(commit-tx)
+
+(begin-tx "Accounts")
+(use free.token)
+(create-account "alice" (read-keyset 'alice))
+(create-account "bob" (read-keyset 'bob))
+(mint "alice" 100.0)
+(expect "alice starts with 100" 100.0 (get-balance "alice"))
+(commit-tx)
+
+(begin-tx "Transfer")
+(use free.token)
+(env-sigs [{ "key": "alice-key", "caps": [(TRANSFER "alice" "bob" 25.0)] }])
+(transfer "alice" "bob" 25.0)
+(expect "alice paid 25" 75.0 (get-balance "alice"))
+(expect "bob received 25" 25.0 (get-balance "bob"))
+(expect-failure "the managed amount is spent" "TRANSFER exceeded"
+  (transfer "alice" "bob" 1.0))
+(commit-tx)
+
+(begin-tx "Refusals")
+(use free.token)
+(env-sigs [{ "key": "bob-key", "caps": [(TRANSFER "bob" "alice" 50.0)] }])
+(expect-failure "bob cannot overdraw" "insufficient funds"
+  (transfer "bob" "alice" 50.0))
+(env-sigs [])
+(expect-failure "a transfer needs its capability signed" "Managed capability not installed"
+  (transfer "alice" "bob" 1.0))
+(rollback-tx)

@@ -352,7 +352,10 @@ pub fn run_file_selected(
   config: ReplConfig,
 ) -> Result<SelectedReport, SelectError> {
   let name = path.to_string_lossy();
-  let text = std::fs::read_to_string(path).map_err(|e| SelectError::Io(format!("{name}: {e}")))?;
+  let text = config
+    .files
+    .read(&name)
+    .map_err(|e| SelectError::Io(format!("{name}: {e}")))?;
   let units = select(&list_tests(&name, &text), selectors)?;
   let until = units.iter().map(|u| u.bytes.end).max().unwrap_or(0);
   let start = Instant::now();

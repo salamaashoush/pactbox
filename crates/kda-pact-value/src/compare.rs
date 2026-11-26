@@ -5,7 +5,6 @@
 use std::cmp::Ordering;
 
 use crate::value::{Guard, PactValue};
-use crate::{RED_ZONE, STACK_SEGMENT};
 
 impl PactValue {
   /// `=`: deep value equality. Values of different types are unequal, so
@@ -14,7 +13,7 @@ impl PactValue {
   /// not even to themselves.
   #[must_use]
   pub fn pact_eq(&self, other: &PactValue) -> bool {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || pact_eq_inner(self, other))
+    kda_pact_syntax::stack::grow(|| pact_eq_inner(self, other))
   }
 
   /// The ordering of `<`, `<=`, `>` and `>=`: two values of the same
@@ -77,7 +76,7 @@ impl PactValue {
   /// by module before name.
   #[must_use]
   pub fn total_cmp(&self, other: &PactValue) -> Ordering {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || total_cmp_inner(self, other))
+    kda_pact_syntax::stack::grow(|| total_cmp_inner(self, other))
   }
 
   /// [`PactValue::total_cmp`] extended lexicographically to lists, the

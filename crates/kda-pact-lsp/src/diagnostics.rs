@@ -93,41 +93,73 @@ pub(crate) fn spawn(client: Sender<Message>, push: bool) -> std::io::Result<Work
   let (jobs, rx) = crossbeam_channel::unbounded();
   let thread = std::thread::Builder::new()
     .name("pact-diagnostics".to_owned())
-    .spawn(move || run(&rx, &client, push))?;
+    .spawn(move || run(&rx, Publisher::new(client, push)))?;
   Ok(Worker { jobs, thread })
 }
 
-fn run(rx: &Receiver<Job>, client: &Sender<Message>, push: bool) {
-  let mut latest: Option<Snapshot> = None;
-  let mut published: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
-  let mut cleared: Vec<Uri> = Vec::new();
-  let take = |job: Job, latest: &mut Option<Snapshot>, cleared: &mut Vec<Uri>| match job {
-    Job::Check(s) => *latest = Some(s),
-    Job::Republish => {},
-    Job::Clear(uri) => cleared.push(uri),
-  };
+fn run(rx: &Receiver<Job>, mut publisher: Publisher) {
   while let Ok(job) = rx.recv() {
-    take(job, &mut latest, &mut cleared);
+    publisher.take(job);
     loop {
       match rx.recv_timeout(DEBOUNCE) {
-        Ok(job) => take(job, &mut latest, &mut cleared),
+        Ok(job) => publisher.take(job),
         Err(RecvTimeoutError::Timeout) => break,
         Err(RecvTimeoutError::Disconnected) => return,
       }
     }
-    for uri in std::mem::take(&mut cleared) {
-      if published.remove(uri.as_str()).is_some() && push {
+    if !publisher.publish() {
+      return;
+    }
+  }
+}
+
+/// The jobs taken since the last check, and what the client was last
+/// sent.
+pub(crate) struct Publisher {
+  client: Sender<Message>,
+  push: bool,
+  latest: Option<Snapshot>,
+  published: BTreeMap<String, Vec<Diagnostic>>,
+  cleared: Vec<Uri>,
+}
+
+impl Publisher {
+  pub(crate) fn new(client: Sender<Message>, push: bool) -> Self {
+    Self {
+      client,
+      push,
+      latest: None,
+      published: BTreeMap::new(),
+      cleared: Vec::new(),
+    }
+  }
+
+  pub(crate) fn take(&mut self, job: Job) {
+    match job {
+      Job::Check(s) => self.latest = Some(s),
+      Job::Republish => {},
+      Job::Clear(uri) => self.cleared.push(uri),
+    }
+  }
+
+  /// Checks the open documents of the latest snapshot and sends what
+  /// changed; `false` once the client is gone.
+  pub(crate) fn publish(&mut self) -> bool {
+    for uri in std::mem::take(&mut self.cleared) {
+      if self.published.remove(uri.as_str()).is_some() && self.push {
         let params = PublishDiagnosticsParams {
           uri,
           diagnostics: Vec::new(),
           version: None,
         };
-        if !send(client, params) {
-          return;
+        if !send(&self.client, params) {
+          return false;
         }
       }
     }
-    let Some(snapshot) = &latest else { continue };
+    let Some(snapshot) = &self.latest else {
+      return true;
+    };
     let open: Vec<FileId> = snapshot
       .ws
       .files()
@@ -139,19 +171,20 @@ fn run(rx: &Receiver<Job>, client: &Sender<Message>, push: bool) {
       let Ok(diagnostics) = catch_unwind(AssertUnwindSafe(|| collect(snapshot, id))) else {
         continue;
       };
-      if !push || published.get(file.uri.as_str()) == Some(&diagnostics) {
+      if !self.push || self.published.get(file.uri.as_str()) == Some(&diagnostics) {
         continue;
       }
-      published.insert(file.uri.as_str().to_owned(), diagnostics.clone());
+      self.published.insert(file.uri.as_str().to_owned(), diagnostics.clone());
       let params = PublishDiagnosticsParams {
         uri: file.uri.clone(),
         diagnostics,
         version: file.version,
       };
-      if !send(client, params) {
-        return;
+      if !send(&self.client, params) {
+        return false;
       }
     }
+    true
   }
 }
 

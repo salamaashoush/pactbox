@@ -5,7 +5,6 @@
 //! The order is observable: it is the order definitions are renamed in
 //! (which error is reported first) and the order the module hash encodes.
 
-use crate::{RED_ZONE, STACK_SEGMENT};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
@@ -182,7 +181,7 @@ impl<'a> Deps<'a> {
   }
 
   fn term(&mut self, n: &Node) {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.term_inner(n));
+    kda_pact_syntax::stack::grow(|| self.term_inner(n));
   }
 
   fn term_inner(&mut self, n: &Node) {

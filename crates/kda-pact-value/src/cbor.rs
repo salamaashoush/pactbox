@@ -10,7 +10,6 @@ use kda_pact_num::{Decimal, Integer};
 use crate::names::{FullyQualifiedName, KeySetName, ModuleHash, ModuleName, QualifiedName};
 use crate::types::{PrimType, Schema, Type};
 use crate::value::{Guard, KeySet, KeySetPredicate, Object, PactValue};
-use crate::{RED_ZONE, STACK_SEGMENT};
 
 pub mod decode;
 
@@ -280,7 +279,7 @@ pub fn encode_schema(e: &mut Encoder, s: &Schema) {
 }
 
 pub fn encode_type(e: &mut Encoder, t: &Type) {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || encode_type_inner(e, t));
+  kda_pact_syntax::stack::grow(|| encode_type_inner(e, t));
 }
 
 fn encode_type_inner(e: &mut Encoder, t: &Type) {
@@ -376,7 +375,7 @@ pub fn encode_guard(e: &mut Encoder, g: &Guard) {
 
 /// `PactValue`, `C:1032` onward.
 pub fn encode_pact_value(e: &mut Encoder, v: &PactValue) {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || encode_pact_value_inner(e, v));
+  kda_pact_syntax::stack::grow(|| encode_pact_value_inner(e, v));
 }
 
 fn encode_pact_value_inner(e: &mut Encoder, v: &PactValue) {

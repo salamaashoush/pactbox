@@ -1,0 +1,25 @@
+;; Moves coin between two chains of a three-chain network: step 0 debits on
+;; chain 0 and yields, step 1 redeems the SPV proof on chain 1.
+
+(env-chains "triangle" true)
+
+(env-chain-data { "chain-id": "0" })
+(begin-tx "Transfer to chain 1")
+(env-data { "ks": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"] })
+(env-sigs
+  [{ "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+   , "caps": [(coin.TRANSFER_XCHAIN "sender00" "sender01" 1.0 "1")] }])
+(coin.transfer-crosschain "sender00" "sender01" (read-keyset "ks") "1" 1.0)
+(expect "step 0 yields from chain 0" "0" (at 'source-chain (at 'yield (pact-state))))
+(commit-tx)
+(expect "debited on chain 0" 99999999.0 (coin.get-balance "sender00"))
+
+(env-chain-data { "chain-id": "1" })
+(begin-tx "Redeem on chain 1")
+(env-sigs [])
+(continue-pact 1)
+(commit-tx)
+(expect "credited on chain 1" 110000001.0 (coin.get-balance "sender01"))
+
+(env-chain-data { "chain-id": "0" })
+(expect "chain 0 never saw the credit" 110000000.0 (coin.get-balance "sender01"))

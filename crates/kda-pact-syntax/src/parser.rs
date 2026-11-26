@@ -145,11 +145,6 @@ pub const PRIM_TYPES: &[&str] = &[
   "integer", "bool", "unit", "guard", "decimal", "time", "string", "list", "object", "keyset",
 ];
 
-/// Deeply nested input (untrusted transaction code) grows the native stack
-/// instead of overflowing it.
-const RED_ZONE: usize = 64 * 1024;
-const STACK_SEGMENT: usize = 1024 * 1024;
-
 /// An error was recorded and the current form must be abandoned.
 struct Bail;
 
@@ -746,7 +741,7 @@ impl Parser<'_> {
   }
 
   fn prop(&mut self) -> PResult {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.prop_inner())
+    crate::stack::grow(|| self.prop_inner())
   }
 
   fn prop_inner(&mut self) -> PResult {
@@ -798,7 +793,7 @@ impl Parser<'_> {
   }
 
   fn ty(&mut self) -> PResult {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.ty_inner())
+    crate::stack::grow(|| self.ty_inner())
   }
 
   fn ty_inner(&mut self) -> PResult {
@@ -859,7 +854,7 @@ impl Parser<'_> {
   // Expressions.
 
   fn expr(&mut self) -> PResult {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.expr_inner())
+    crate::stack::grow(|| self.expr_inner())
   }
 
   fn expr_inner(&mut self) -> PResult {

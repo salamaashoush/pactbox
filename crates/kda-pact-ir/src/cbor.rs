@@ -10,8 +10,6 @@
 mod decode;
 mod legacy;
 
-use crate::{RED_ZONE, STACK_SEGMENT};
-
 use kda_pact_value::cbor::{
   Encoder, encode_decimal, encode_document, encode_fully_qualified_name, encode_keyset_name, encode_module_hash,
   encode_module_name, encode_pact_value, encode_schema, encode_type,
@@ -399,7 +397,7 @@ fn form(e: &mut Encoder, locs: Locations, arena: &Body, f: &Form) {
 }
 
 fn expr(e: &mut Encoder, locs: Locations, b: &Body, id: ExprId) {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || expr_inner(e, locs, b, id));
+  kda_pact_syntax::stack::grow(|| expr_inner(e, locs, b, id));
 }
 
 fn expr_inner(e: &mut Encoder, locs: Locations, b: &Body, id: ExprId) {

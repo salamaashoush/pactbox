@@ -1,0 +1,61 @@
+import type { Files, Method, Params, Result, SessionReply } from "./protocol.ts";
+
+/** Why a call did not answer: the session trapped and was started again. */
+export class SessionStopped extends Error {}
+
+function start(): Worker {
+  return new Worker(new URL("../worker/session.worker.ts", import.meta.url), { type: "module" });
+}
+
+/**
+ * The page's side of the session worker. A call that traps (nesting past
+ * the browser's stack, say) rejects with `SessionStopped`; the worker is
+ * replaced and handed the files again, and the REPL state starts over.
+ */
+export class Session {
+  #worker = start();
+  #next = 0;
+  #waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  #files: Files = {};
+
+  constructor() {
+    this.#listen();
+  }
+
+  #listen(): void {
+    this.#worker.onmessage = (event: MessageEvent<SessionReply>) => {
+      const reply = event.data;
+      const waiting = this.#waiting.get(reply.id);
+      if (waiting === undefined) return;
+      this.#waiting.delete(reply.id);
+      if ("stopped" in reply) {
+        this.#restart();
+        waiting.reject(new SessionStopped(reply.stopped));
+      } else {
+        waiting.resolve(reply.result);
+      }
+    };
+  }
+
+  #restart(): void {
+    this.#worker.terminate();
+    for (const waiting of this.#waiting.values()) waiting.reject(new SessionStopped("the session restarted"));
+    this.#waiting.clear();
+    this.#worker = start();
+    this.#listen();
+    void this.call("setFiles", [this.#files]);
+  }
+
+  call<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
+    if (method === "setFiles") this.#files = { ...(params as Params<"setFiles">)[0] };
+    const id = this.#next++;
+    return new Promise<Result<M>>((resolve, reject) => {
+      this.#waiting.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      this.#worker.postMessage({ id, method, params });
+    });
+  }
+
+  dispose(): void {
+    this.#worker.terminate();
+  }
+}

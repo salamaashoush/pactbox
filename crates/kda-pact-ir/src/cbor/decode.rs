@@ -20,7 +20,6 @@ use crate::def::{
 use crate::env::ModuleData;
 use crate::model::Models;
 use crate::term::{Arg, Body, ConstValue, Expr, ExprId, Form, HostNativeId, Literal, Name, NameKind, SourceName, Span};
-use crate::{RED_ZONE, STACK_SEGMENT};
 
 /// A stored module or interface row, written with `locations`, and the
 /// definitions of other modules it depends on. Spans read from the chain's
@@ -335,7 +334,7 @@ impl Reader<'_> {
   }
 
   fn expr(&mut self, b: &mut Body) -> Option<ExprId> {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.expr_inner(b))
+    kda_pact_syntax::stack::grow(|| self.expr_inner(b))
   }
 
   fn expr_inner(&mut self, b: &mut Body) -> Option<ExprId> {

@@ -6,8 +6,6 @@
 //! into a space, so the layout has to be the reference's algorithm rather
 //! than a fixed rendering.
 
-use crate::{RED_ZONE, STACK_SEGMENT};
-
 pub(crate) enum Doc {
   Empty,
   /// Text without newlines.
@@ -245,7 +243,7 @@ fn fits<'d>(mut w: i64, mut local: Vec<Item<'d>>, rest: &[Item<'d>]) -> bool {
             doc: d,
           });
           let rest = &rest[..next_rest];
-          if stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || fits(w, trial, rest)) {
+          if kda_pact_syntax::stack::grow(|| fits(w, trial, rest)) {
             return true;
           }
         }

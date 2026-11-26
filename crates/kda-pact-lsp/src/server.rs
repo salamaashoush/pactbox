@@ -249,9 +249,8 @@ struct InFlight {
   cancelled: Arc<AtomicBool>,
 }
 
-pub(crate) fn serve(connection: &Connection) -> Result<(), LspError> {
-  let (id, raw) = connection.initialize_start()?;
-  let params: InitializeParams = serde_json::from_value(raw.clone())?;
+/// The `initialize` result for a client with these parameters.
+fn initialize_result(params: &InitializeParams) -> Result<serde_json::Value, serde_json::Error> {
   let result = InitializeResult {
     capabilities: ServerCapabilities::default(),
     server_info: Some(ServerInfo {
@@ -261,46 +260,173 @@ pub(crate) fn serve(connection: &Connection) -> Result<(), LspError> {
   };
   let mut result = serde_json::to_value(result)?;
   result["capabilities"] = capabilities(&params.capabilities)?;
-  connection.initialize_finish(id, result)?;
+  Ok(result)
+}
 
-  let mut config = Config::default();
-  if let Some(options) = &params.initialization_options {
-    config.update(options.get("pact").unwrap_or(options));
-  }
-  let client = Arc::new(params.capabilities.clone());
-  let runs = Arc::new(RunResults::default());
-  let analyses = Arc::new(Analyses::default());
-  let push = !pull_diagnostics(&client);
+pub(crate) fn serve(connection: &Connection) -> Result<(), LspError> {
+  let (id, raw) = connection.initialize_start()?;
+  let params: InitializeParams = serde_json::from_value(raw.clone())?;
+  connection.initialize_finish(id, initialize_result(&params)?)?;
+  let push = !pull_diagnostics(&params.capabilities);
   let worker = diagnostics::spawn(connection.sender.clone(), push)?;
   let (events_tx, events) = crossbeam_channel::unbounded();
-  let pool = Pool::new()?;
-  let mut server = Server {
-    connection,
-    ws: Arc::new(Workspace::default()),
-    config,
-    analyses,
-    runs,
-    client,
-    jobs: worker.jobs.clone(),
-    pool,
+  let executor = Executor::Threads(Pool::new()?);
+  let mut server = Server::start(
+    &params,
+    &raw,
+    connection.sender.clone(),
+    worker.jobs.clone(),
     events_tx,
-    in_flight: Vec::new(),
-    outgoing: Vec::new(),
-    next_request: 0,
-    indexing: Vec::new(),
-    next_index: 0,
-    deferred: Vec::new(),
-  };
-  let roots = roots(&params, &raw);
-  Arc::make_mut(&mut server.ws).roots.clone_from(&roots);
-  server.index(roots);
-  server.register();
-  server.pull_configuration();
-  let result = server.main_loop(&events);
+    executor,
+  );
+  let result = server.main_loop(connection, &events);
   drop(server);
   drop(worker.jobs);
   worker.thread.join().map_err(|_| LspError::Worker)?;
   result
+}
+
+/// A server driven one message at a time on the caller's thread, for
+/// hosts without threads such as a browser worker. Requests and commands
+/// run to completion inside [`Session::handle`]; diagnostics wait for
+/// [`Session::idle`], which the host calls once edits pause.
+pub struct Session {
+  server: Option<Server>,
+  outbox: Sender<Message>,
+  messages: Receiver<Message>,
+  jobs_tx: Sender<Job>,
+  jobs: Receiver<Job>,
+  events_tx: Sender<Event>,
+  events: Receiver<Event>,
+  publisher: Option<diagnostics::Publisher>,
+}
+
+impl Default for Session {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+impl Session {
+  #[must_use]
+  pub fn new() -> Self {
+    let (outbox, messages) = crossbeam_channel::unbounded();
+    let (jobs_tx, jobs) = crossbeam_channel::unbounded();
+    let (events_tx, events) = crossbeam_channel::unbounded();
+    Self {
+      server: None,
+      outbox,
+      messages,
+      jobs_tx,
+      jobs,
+      events_tx,
+      events,
+      publisher: None,
+    }
+  }
+
+  /// Handles one message from the client.
+  pub fn handle(&mut self, message: Message) {
+    match (&mut self.server, message) {
+      (None, Message::Request(req)) if req.method == "initialize" => self.initialize(req),
+      (None, Message::Request(req)) => {
+        let _ = self.outbox.send(
+          Response::new_err(
+            req.id,
+            ErrorCode::ServerNotInitialized as i32,
+            "the server is not initialized".to_owned(),
+          )
+          .into(),
+        );
+      },
+      (None, _) => {},
+      (Some(server), Message::Request(req)) if req.method == "shutdown" => {
+        server.send(Response::new_ok(req.id, ()));
+      },
+      (Some(server), message) => server.on_message(message),
+    }
+    while let Ok(event) = self.events.try_recv() {
+      if let Some(server) = &mut self.server {
+        server.on_event(event);
+      }
+    }
+  }
+
+  /// Checks the open documents if anything changed since the last call.
+  pub fn idle(&mut self) {
+    let Some(publisher) = &mut self.publisher else {
+      return;
+    };
+    let mut pending = false;
+    while let Ok(job) = self.jobs.try_recv() {
+      publisher.take(job);
+      pending = true;
+    }
+    if pending {
+      publisher.publish();
+    }
+  }
+
+  /// The messages for the client since the last call.
+  pub fn drain(&mut self) -> Vec<Message> {
+    self.messages.try_iter().collect()
+  }
+
+  fn initialize(&mut self, req: Request) {
+    let params = match serde_json::from_value::<InitializeParams>(req.params.clone()) {
+      Ok(p) => p,
+      Err(e) => {
+        let _ = self
+          .outbox
+          .send(Response::new_err(req.id, ErrorCode::InvalidParams as i32, e.to_string()).into());
+        return;
+      },
+    };
+    let response = match initialize_result(&params) {
+      Ok(result) => Response::new_ok(req.id, result),
+      Err(e) => Response::new_err(req.id, ErrorCode::InternalError as i32, e.to_string()),
+    };
+    let _ = self.outbox.send(response.into());
+    let push = !pull_diagnostics(&params.capabilities);
+    self.publisher = Some(diagnostics::Publisher::new(self.outbox.clone(), push));
+    self.server = Some(Server::start(
+      &params,
+      &req.params,
+      self.outbox.clone(),
+      self.jobs_tx.clone(),
+      self.events_tx.clone(),
+      Executor::Inline,
+    ));
+  }
+}
+
+/// Where requests, commands and index runs execute.
+enum Executor {
+  /// Worker threads, so the main loop never waits for a request.
+  Threads(Pool),
+  /// The caller's thread.
+  Inline,
+}
+
+impl Executor {
+  fn request(&self, task: impl FnOnce() + Send + 'static) {
+    match self {
+      Self::Threads(pool) => pool.spawn(task),
+      Self::Inline => task(),
+    }
+  }
+
+  /// Runs `task` apart from the request workers, since it can take longer
+  /// than any request should hold one.
+  fn long(&self, name: &str, task: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    match self {
+      Self::Threads(_) => std::thread::Builder::new().name(name.to_owned()).spawn(task).map(drop),
+      Self::Inline => {
+        task();
+        Ok(())
+      },
+    }
+  }
 }
 
 /// Request workers: each runs one request at a time to completion.
@@ -330,15 +456,15 @@ impl Pool {
   }
 }
 
-struct Server<'c> {
-  connection: &'c Connection,
+struct Server {
+  sender: Sender<Message>,
   ws: Arc<Workspace>,
   config: Config,
   analyses: Arc<Analyses>,
   runs: Arc<RunResults>,
   client: Arc<ClientCapabilities>,
   jobs: Sender<Job>,
-  pool: Pool,
+  executor: Executor,
   events_tx: Sender<Event>,
   in_flight: Vec<InFlight>,
   outgoing: Vec<(RequestId, Outgoing)>,
@@ -393,10 +519,50 @@ fn document_key(params: &serde_json::Value) -> Option<String> {
   uri.parse::<Uri>().ok().map(|u| key(&u))
 }
 
-impl Server<'_> {
+impl Server {
+  /// A server for a client that has just been initialized with `params`
+  /// (`raw` as sent): it starts indexing the workspace folders and asks the
+  /// client for what it needs.
+  fn start(
+    params: &InitializeParams,
+    raw: &serde_json::Value,
+    sender: Sender<Message>,
+    jobs: Sender<Job>,
+    events_tx: Sender<Event>,
+    executor: Executor,
+  ) -> Self {
+    let mut config = Config::default();
+    if let Some(options) = &params.initialization_options {
+      config.update(options.get("pact").unwrap_or(options));
+    }
+    let mut server = Self {
+      sender,
+      ws: Arc::new(Workspace::default()),
+      config,
+      analyses: Arc::new(Analyses::default()),
+      runs: Arc::new(RunResults::default()),
+      client: Arc::new(params.capabilities.clone()),
+      jobs,
+      executor,
+      events_tx,
+      in_flight: Vec::new(),
+      outgoing: Vec::new(),
+      next_request: 0,
+      indexing: Vec::new(),
+      next_index: 0,
+      deferred: Vec::new(),
+    };
+    let roots = roots(params, raw);
+    Arc::make_mut(&mut server.ws).roots.clone_from(&roots);
+    server.index(roots);
+    server.register();
+    server.pull_configuration();
+    server
+  }
+
   fn send(&self, message: impl Into<Message>) {
     // The client is gone; the main loop ends when the receiver closes.
-    let _ = self.connection.sender.send(message.into());
+    let _ = self.sender.send(message.into());
   }
 
   fn snapshot(&self, cancelled: Arc<AtomicBool>) -> Snapshot {
@@ -410,31 +576,37 @@ impl Server<'_> {
     }
   }
 
-  fn main_loop(&mut self, events: &Receiver<Event>) -> Result<(), LspError> {
+  fn main_loop(&mut self, connection: &Connection, events: &Receiver<Event>) -> Result<(), LspError> {
     loop {
       select! {
-        recv(self.connection.receiver) -> message => {
+        recv(connection.receiver) -> message => {
           let Ok(message) = message else { return Ok(()) };
-          match message {
-            Message::Request(req) => {
-              if self.connection.handle_shutdown(&req)? {
-                return Ok(());
-              }
-              if self.indexing.is_empty() {
-                self.on_request(req);
-              } else {
-                self.deferred.push(req);
-              }
-            },
-            Message::Notification(n) => self.on_notification(n),
-            Message::Response(r) => self.on_response(r),
+          if let Message::Request(req) = &message
+            && connection.handle_shutdown(req)?
+          {
+            return Ok(());
           }
+          self.on_message(message);
         },
         recv(events) -> event => {
           let Ok(event) = event else { return Ok(()) };
           self.on_event(event);
         },
       }
+    }
+  }
+
+  fn on_message(&mut self, message: Message) {
+    match message {
+      Message::Request(req) => {
+        if self.indexing.is_empty() {
+          self.on_request(req);
+        } else {
+          self.deferred.push(req);
+        }
+      },
+      Message::Notification(n) => self.on_notification(n),
+      Message::Response(r) => self.on_response(r),
     }
   }
 
@@ -557,7 +729,7 @@ impl Server<'_> {
       self.request_client::<WorkDoneProgressCreate>(params, Outgoing::ProgressCreated(id));
     }
     let events = self.events_tx.clone();
-    let client = self.connection.sender.clone();
+    let client = self.sender.clone();
     let report = move |done: usize, total: usize| {
       if accepted.load(Ordering::Relaxed) {
         let params = ProgressParams {
@@ -571,14 +743,12 @@ impl Server<'_> {
         let _ = client.send(Notification::new(Progress::METHOD.to_owned(), params).into());
       }
     };
-    let spawned = std::thread::Builder::new()
-      .name("pact-index".to_owned())
-      .spawn(move || {
-        let paths = discover(&roots);
-        let models =
-          catch_unwind(AssertUnwindSafe(|| read_all(&paths, &|done| report(done, paths.len())))).unwrap_or_default();
-        let _ = events.send(Event::Indexed(id, roots, models));
-      });
+    let spawned = self.executor.long("pact-index", move || {
+      let paths = discover(&roots);
+      let models =
+        catch_unwind(AssertUnwindSafe(|| read_all(&paths, &|done| report(done, paths.len())))).unwrap_or_default();
+      let _ = events.send(Event::Indexed(id, roots, models));
+    });
     if spawned.is_err() {
       let _ = self.events_tx.send(Event::Indexed(id, Vec::new(), Vec::new()));
     }
@@ -716,43 +886,39 @@ impl Server<'_> {
     let cancelled = self.track(&req);
     let snapshot = self.snapshot(cancelled);
     let events = self.events_tx.clone();
-    self.pool.spawn(move || {
+    self.executor.request(move || {
       let response = answer::<R>(req.id, &snapshot, req.params, handler);
       let _ = events.send(Event::Response(response));
     });
   }
 
-  /// Runs a command on a thread of its own: a script can run for longer
-  /// than any request should hold a worker.
   fn execute(&mut self, req: Request) {
     let cancelled = self.track(&req);
     let snapshot = self.snapshot(cancelled);
     let events = self.events_tx.clone();
     let jobs = self.jobs.clone();
-    let client = self.connection.sender.clone();
+    let client = self.sender.clone();
     let id = req.id.clone();
-    let spawned = std::thread::Builder::new()
-      .name("pact-command".to_owned())
-      .spawn(move || {
-        let response = match serde_json::from_value::<lsp_types::ExecuteCommandParams>(req.params) {
-          Err(e) => Response::new_err(req.id, ErrorCode::InvalidParams as i32, e.to_string()),
-          Ok(params) => match catch_unwind(AssertUnwindSafe(|| lens::execute(&snapshot, &params))) {
-            Ok(Ok(done)) => {
-              let note = Notification::new(lsp_types::notification::ShowMessage::METHOD.to_owned(), done.message);
-              let _ = client.send(note.into());
-              Response::new_ok(req.id, done.result)
-            },
-            Ok(Err(message)) => Response::new_err(req.id, ErrorCode::RequestFailed as i32, message),
-            Err(panic) => Response::new_err(
-              req.id,
-              ErrorCode::InternalError as i32,
-              format!("{} failed: {}", params.command, panic_message(panic.as_ref())),
-            ),
+    let spawned = self.executor.long("pact-command", move || {
+      let response = match serde_json::from_value::<lsp_types::ExecuteCommandParams>(req.params) {
+        Err(e) => Response::new_err(req.id, ErrorCode::InvalidParams as i32, e.to_string()),
+        Ok(params) => match catch_unwind(AssertUnwindSafe(|| lens::execute(&snapshot, &params))) {
+          Ok(Ok(done)) => {
+            let note = Notification::new(lsp_types::notification::ShowMessage::METHOD.to_owned(), done.message);
+            let _ = client.send(note.into());
+            Response::new_ok(req.id, done.result)
           },
-        };
-        let _ = jobs.send(Job::Republish);
-        let _ = events.send(Event::Response(response));
-      });
+          Ok(Err(message)) => Response::new_err(req.id, ErrorCode::RequestFailed as i32, message),
+          Err(panic) => Response::new_err(
+            req.id,
+            ErrorCode::InternalError as i32,
+            format!("{} failed: {}", params.command, panic_message(panic.as_ref())),
+          ),
+        },
+      };
+      let _ = jobs.send(Job::Republish);
+      let _ = events.send(Event::Response(response));
+    });
     if let Err(e) = spawned {
       let _ = self.events_tx.send(Event::Response(Response::new_err(
         id,

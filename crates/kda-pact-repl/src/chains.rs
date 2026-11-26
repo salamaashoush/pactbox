@@ -515,6 +515,14 @@ impl PactDb for CurrentChainDb {
     self.with(|db| Ok(db.tx_id())).unwrap_or_default()
   }
 
+  fn begin_scope(&mut self) -> Result<(), DbError> {
+    self.with(|db| db.begin_scope())
+  }
+
+  fn discard_scope(&mut self) -> Result<(), DbError> {
+    self.with(|db| db.discard_scope())
+  }
+
   fn create_user_table(&mut self, table: &TableName) -> Result<(), DbError> {
     self.with(|db| db.create_user_table(table))
   }

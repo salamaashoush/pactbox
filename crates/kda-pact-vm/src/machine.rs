@@ -5,7 +5,7 @@
 //! each function's locals in a frame of slots on the machine's value
 //! stack. Pact forbids recursion, so depth is bounded by the program's
 //! nesting and its call chain; the walk grows its native stack on demand
-//! (`stacker`) at function entries and every few levels of nesting
+//! (`kda_pact_syntax::stack`) at function entries and every few levels of nesting
 //! instead of keeping its own frame stack.
 
 use std::rc::Rc;
@@ -392,7 +392,7 @@ impl Machine {
 
   pub(crate) fn eval(&mut self, code: &Rc<Code>, id: NodeId, env: &Env) -> Result<Value> {
     if code.checked(id) {
-      stacker::maybe_grow(STACK_RED_ZONE, STACK_SEGMENT, || self.eval_node(code, id, env))
+      kda_pact_syntax::stack::grow_by(STACK_RED_ZONE, STACK_SEGMENT, || self.eval_node(code, id, env))
     } else {
       self.eval_node(code, id, env)
     }

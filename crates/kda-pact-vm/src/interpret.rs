@@ -165,7 +165,9 @@ impl Machine {
   /// command's verification parses it.
   pub fn exec_parsed(&mut self, code: &str, parsed: &Parse) -> TxResult {
     self.reset_state();
-    self.gas.used = 0;
+    if let Err(e) = self.start_gas() {
+      return self.finish(Err(e), Vec::new(), None);
+    }
     self.in_tx(|m| m.run_parsed(&SourceName::default(), code, parsed))
   }
 
@@ -173,7 +175,9 @@ impl Machine {
   /// transaction, as Chainweb runs its genesis transactions.
   pub fn exec_granted(&mut self, code: &str, granted: impl IntoIterator<Item = QualCap>) -> TxResult {
     self.reset_state();
-    self.gas.used = 0;
+    if let Err(e) = self.start_gas() {
+      return self.finish(Err(e), Vec::new(), None);
+    }
     self.state.caps.slots.extend(granted.into_iter().map(|cap| CapSlot {
       cap,
       composed: Vec::new(),
@@ -182,13 +186,63 @@ impl Machine {
     self.in_tx(|m| m.run_parsed(&SourceName::default(), code, &parsed))
   }
 
+  /// Runs `code`, an expression, as one transaction inside the scope of
+  /// the capability `cap`, which is acquired as `with-capability` would
+  /// acquire it from within its module, with `granted` in force: Pact's
+  /// `evalWithinCap`, how Chainweb buys gas through a gas station's
+  /// `GAS_PAYER` capability. The result holds no values.
+  pub fn exec_within_cap(&mut self, code: &str, cap: &QualCap, granted: impl IntoIterator<Item = QualCap>) -> TxResult {
+    self.reset_state();
+    if let Err(e) = self.start_gas() {
+      return self.finish(Err(e), Vec::new(), None);
+    }
+    self.state.caps.slots.extend(granted.into_iter().map(|cap| CapSlot {
+      cap,
+      composed: Vec::new(),
+    }));
+    let parsed = parse(code, Entry::Program);
+    self.in_tx(|m| {
+      let name = SourceName::default();
+      let lines = LineIndex::new(code);
+      let source = SourceText {
+        name: &name,
+        text: code,
+        lines: &lines,
+      };
+      if let Some(e) = parsed.consensus_error() {
+        let at = e.offset(&parsed.tokens).unwrap_or(0);
+        return Err(Box::new(PactError::new(
+          ErrorKind::Syntax(e.message(code, &parsed.tokens).into()),
+          Vec::new(),
+          source.span(at, at),
+        )));
+      }
+      for item in SourceFile::new(code, &parsed).items() {
+        let lowered = kda_pact_ir::lower(item, source, m)?;
+        let TopLevel::Term(body) = lowered.top_level else {
+          return m.fail(&Span::default(), EvalError::Unhandled("expected an expression".into()));
+        };
+        let span = body.span(body.root()).clone();
+        let (_, fqn) = m.module_member(&span, &cap.name)?;
+        let token = kda_pact_value::CapToken {
+          name: fqn,
+          args: cap.args.clone(),
+        };
+        m.eval_top_within(&body, &token)?;
+      }
+      Ok(Vec::new())
+    })
+  }
+
   /// Runs the continuation step `step`, from the stored state or, given a
   /// cross-chain `proof`, from the state the SPV support verifies it
   /// proves. Without SPV support a proof fails, as in the reference's
   /// server.
   pub fn continue_pact(&mut self, step: DefPactStep, proof: Option<&str>) -> TxResult {
     self.reset_state();
-    self.gas.used = 0;
+    if let Err(e) = self.start_gas() {
+      return self.finish(Err(e), Vec::new(), None);
+    }
     self.env.defpact_step = Some(step);
     let cross_chain = match proof {
       None => None,
@@ -233,6 +287,26 @@ impl Machine {
         let _ = self.db.rollback_tx();
         self.finish(Err(e), Vec::new(), None)
       },
+    }
+  }
+
+  /// Starts a transaction's meter at what the environment says was spent
+  /// before it began, failing as any charge past the limit does.
+  fn start_gas(&mut self) -> Result<()> {
+    self.gas.used = 0;
+    let charged = self.env.gas_charged;
+    if charged == 0 {
+      return Ok(());
+    }
+    match self.gas.charge(charged) {
+      Ok(()) => Ok(()),
+      Err(e) => self.fail(
+        &Span::default(),
+        EvalError::GasExceeded {
+          limit: crate::gas::to_gas(e.limit),
+          used: crate::gas::to_gas(e.used),
+        },
+      ),
     }
   }
 
@@ -422,6 +496,35 @@ impl Machine {
       ctx: self.top_ctx(purity),
     };
     let r = self.eval(&code, code.entry.body, &env);
+    self.slots.truncate(base);
+    match r? {
+      Value::Pact(p) => Ok(p),
+      Value::Closure(_) => self.fail(
+        &span,
+        EvalError::Unhandled("Evaluation did not reduce to a value".into()),
+      ),
+    }
+  }
+
+  /// [`eval_top`](Self::eval_top) of an impure term inside the scope of
+  /// `token`.
+  fn eval_top_within(&mut self, body: &Body, token: &kda_pact_value::CapToken) -> Result<PactValue> {
+    let root = body.root();
+    let span = body.span(root).clone();
+    let code = Rc::new(Code::compile(body, root, 0));
+    let base = self.push_frame_slots(&code.entry, [], &[]);
+    let env = Env {
+      base,
+      ctx: self.top_ctx(Purity::Impure),
+    };
+    let r = self.eval_cap(
+      &span,
+      &env.ctx,
+      token,
+      Pop::Invoke,
+      true,
+      After::Expr(&code, code.entry.body, &env),
+    );
     self.slots.truncate(base);
     match r? {
       Value::Pact(p) => Ok(p),
@@ -777,7 +880,7 @@ impl DepWalk {
   /// Every node is ticked; a top-level name is checked. Children come
   /// before their parent, left to right.
   fn expr(&mut self, arena: &Body, id: kda_pact_ir::ExprId) {
-    stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.expr_inner(arena, id));
+    kda_pact_syntax::stack::grow(|| self.expr_inner(arena, id));
   }
 
   fn expr_inner(&mut self, arena: &Body, id: kda_pact_ir::ExprId) {

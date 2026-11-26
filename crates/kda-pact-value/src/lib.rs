@@ -27,9 +27,3 @@ pub use value::{
   CapToken, CapabilityGuard, DefPactGuard, Guard, KeySet, KeySetPredicate, ModRef, ModuleGuard, Object, PactValue,
   TableValue, UserGuard,
 };
-
-/// Value walks recurse once per nesting level, and values nest as deep as
-/// a transaction builds them, so each level checks for this much native
-/// stack and otherwise continues on a fresh segment.
-const RED_ZONE: usize = 64 * 1024;
-const STACK_SEGMENT: usize = 1024 * 1024;

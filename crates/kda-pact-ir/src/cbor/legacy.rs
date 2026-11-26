@@ -46,7 +46,6 @@ use crate::def::{
 use crate::env::ModuleData;
 use crate::model::Models;
 use crate::term::{Arg, Body, ConstValue, Expr, ExprId, Form, Literal, Name, NameKind, Span};
-use crate::{RED_ZONE, STACK_SEGMENT};
 
 /// A `SYS:Modules` row Pact 4 wrote, with the definitions it depends on
 /// from other modules; `None` for anything else, as for a row the
@@ -255,7 +254,7 @@ fn mod_ref(j: &Json) -> Option<(ModuleName, Option<Vec<ModuleName>>)> {
 }
 
 fn value(j: &Json) -> Option<LValue> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || {
+  kda_pact_syntax::stack::grow(|| {
     if let Some(l) = literal(j) {
       return Some(LValue::Lit(l));
     }
@@ -373,7 +372,7 @@ fn prim(j: &Json) -> Option<PrimType> {
 }
 
 fn ty(j: &Json, level: u32) -> Option<LType> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || {
+  kda_pact_syntax::stack::grow(|| {
     if j.as_str() == Some("*") {
       return Some(LType::Any);
     }
@@ -565,7 +564,7 @@ fn import(j: &Json) -> Option<Import> {
 }
 
 fn term(j: &Json, level: u32) -> Option<LTerm> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || term_inner(j, level))
+  kda_pact_syntax::stack::grow(|| term_inner(j, level))
 }
 
 fn term_inner(j: &Json, level: u32) -> Option<LTerm> {
@@ -833,7 +832,7 @@ fn untvar(mut t: &LTerm) -> &LTerm {
 }
 
 fn value_of(v: &LValue) -> Option<PactValue> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || {
+  kda_pact_syntax::stack::grow(|| {
     Some(match v {
       LValue::Lit(l) => match literal_value(l) {
         Ok(l) => PactValue::from(l),
@@ -947,7 +946,7 @@ fn schema_of(t: &LTerm) -> Option<Schema> {
 }
 
 fn type_of(t: &LType) -> Option<Type> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || {
+  kda_pact_syntax::stack::grow(|| {
     Some(match t {
       LType::Any | LType::User(_) | LType::Var => Type::Any,
       LType::List(inner) if matches!(**inner, LType::Any) => Type::AnyList,
@@ -1326,7 +1325,7 @@ impl Translator {
 
   /// `fromLegacyTerm`.
   fn term(&mut self, mh: &ModuleHash, t: &LTerm) -> Option<P> {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.term_inner(mh, t))
+    kda_pact_syntax::stack::grow(|| self.term_inner(mh, t))
   }
 
   fn term_inner(&mut self, mh: &ModuleHash, t: &LTerm) -> Option<P> {
@@ -1652,7 +1651,7 @@ fn emit_body(p: &P, depth: u32) -> Body {
 }
 
 fn emit(b: &mut Body, p: &P, depth: u32) -> ExprId {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || emit_inner(b, p, depth))
+  kda_pact_syntax::stack::grow(|| emit_inner(b, p, depth))
 }
 
 fn emit_inner(b: &mut Body, p: &P, depth: u32) -> ExprId {

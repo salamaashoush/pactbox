@@ -22,7 +22,6 @@ use crate::value::{
   CapToken, CapabilityGuard, DefPactGuard, Guard, KeySet, KeySetPredicate, ModRef, ModuleGuard, Object, PactValue,
   TableValue, UserGuard,
 };
-use crate::{RED_ZONE, STACK_SEGMENT};
 
 /// A parsed JSON document. Numbers keep their text; of duplicate object
 /// keys the first is kept, as the reference's decoder does.
@@ -148,7 +147,7 @@ impl Parser<'_> {
   }
 
   fn value(&mut self) -> Option<Json> {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.value_inner())
+    kda_pact_syntax::stack::grow(|| self.value_inner())
   }
 
   fn value_inner(&mut self) -> Option<Json> {
@@ -360,7 +359,7 @@ fn text(j: &Json) -> Option<Text> {
 }
 
 fn pact_value(j: &Json) -> Option<PactValue> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || pact_value_inner(j))
+  kda_pact_syntax::stack::grow(|| pact_value_inner(j))
 }
 
 fn pact_value_inner(j: &Json) -> Option<PactValue> {
@@ -559,7 +558,7 @@ fn schema(j: &Json) -> Option<Schema> {
 }
 
 fn ty(j: &Json) -> Option<Type> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || ty_inner(j))
+  kda_pact_syntax::stack::grow(|| ty_inner(j))
 }
 
 fn ty_inner(j: &Json) -> Option<Type> {

@@ -12,9 +12,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-stacker = "0.1"
 kda-pact-ir.workspace = true
-kda-pact-value.workspace = true
-
-[dev-dependencies]
 kda-pact-syntax.workspace = true
+kda-pact-value.workspace = true

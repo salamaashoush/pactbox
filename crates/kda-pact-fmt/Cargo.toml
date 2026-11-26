@@ -13,4 +13,3 @@ workspace = true
 
 [dependencies]
 kda-pact-syntax.workspace = true
-stacker = "0.1"

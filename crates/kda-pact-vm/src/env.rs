@@ -185,6 +185,10 @@ pub struct TxEnv {
   pub gas_model: GasModel,
   /// In milligas; no limit records no gas at all, as in the reference.
   pub gas_limit: Option<u64>,
+  /// Milligas charged before the transaction's code runs, toward its
+  /// limit: Chainweb's purchase of the gas and the command's initial gas,
+  /// which share the payload's meter.
+  pub gas_charged: u64,
   /// The step a continuation transaction runs.
   pub defpact_step: Option<DefPactStep>,
   pub code_sizes: CodeSizes,
@@ -206,6 +210,7 @@ impl TxEnv {
       namespace_policy: NamespacePolicy::Simple,
       gas_model: GasModel::Free,
       gas_limit: None,
+      gas_charged: 0,
       defpact_step: None,
       code_sizes: CodeSizes::Chain,
     }

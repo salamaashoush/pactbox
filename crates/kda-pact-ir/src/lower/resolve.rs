@@ -1,7 +1,6 @@
 //! Name resolution: surface terms to IR bodies with de Bruijn locals and
 //! pinned module members, in the reference's lookup order.
 
-use crate::{RED_ZONE, STACK_SEGMENT};
 use std::collections::{BTreeMap, BTreeSet};
 
 use kda_pact_value::{FullyQualifiedName, ModuleHash, ModuleName, NamespaceName, QualifiedName, Schema, Text, Type};
@@ -452,7 +451,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
   }
 
   fn term(&mut self, n: &Node) -> Res<ExprId, E> {
-    stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || self.term_inner(n))
+    kda_pact_syntax::stack::grow(|| self.term_inner(n))
   }
 
   fn term_inner(&mut self, n: &Node) -> Res<ExprId, E> {

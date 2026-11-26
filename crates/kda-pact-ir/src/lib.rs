@@ -1,10 +1,5 @@
 //! The intermediate representation between syntax and execution.
 
-/// Lowering and hashing recurse over source nesting, which untrusted
-/// transaction code controls, so they grow the native stack on demand.
-const RED_ZONE: usize = 64 * 1024;
-const STACK_SEGMENT: usize = 1024 * 1024;
-
 pub mod builtin;
 pub mod cbor;
 pub mod def;

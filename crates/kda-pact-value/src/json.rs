@@ -19,7 +19,6 @@ use crate::time::{ISO_FORMAT, Time};
 use crate::type_name::prim_name;
 use crate::types::{Schema, Type};
 use crate::value::{Guard, KeySet, ModRef, PactValue};
-use crate::{RED_ZONE, STACK_SEGMENT};
 
 pub use decode::{Json, decimal_from_number, decode_legacy_row, integer_from_number};
 
@@ -48,7 +47,7 @@ impl Json {
 }
 
 fn json_text(out: &mut String, j: &Json) {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || match j {
+  kda_pact_syntax::stack::grow(|| match j {
     Json::Null => out.push_str("null"),
     Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
     Json::Number(n) => out.push_str(n),
@@ -351,7 +350,7 @@ fn schema(out: &mut String, s: &Schema) {
 }
 
 fn ty(out: &mut String, t: &Type) {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || ty_inner(out, t));
+  kda_pact_syntax::stack::grow(|| ty_inner(out, t));
 }
 
 fn ty_inner(out: &mut String, t: &Type) {
@@ -369,7 +368,7 @@ fn ty_inner(out: &mut String, t: &Type) {
 }
 
 fn value(out: &mut String, v: &PactValue) {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || value_inner(out, v));
+  kda_pact_syntax::stack::grow(|| value_inner(out, v));
 }
 
 fn value_inner(out: &mut String, v: &PactValue) {
