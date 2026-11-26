@@ -24,7 +24,12 @@ fn main() -> Result<(), Box<dyn Error>> {
       if file.extension().is_some_and(|e| e == "md")
         && let Some(stem) = file.file_stem().and_then(|s| s.to_str())
       {
-        docs.push((stem.to_owned(), name.clone(), file.clone()));
+        let file_name = file.file_name().and_then(|f| f.to_str()).unwrap_or(stem).to_owned();
+        docs.push((
+          stem.to_owned(),
+          name.clone(),
+          PathBuf::from(format!("{name}/{file_name}")),
+        ));
       }
     }
   }
@@ -32,10 +37,12 @@ fn main() -> Result<(), Box<dyn Error>> {
   let mut out =
     String::from("/// Page name, category and markdown.\npub(crate) static DOCS: &[(&str, &str, &str)] = &[\n");
   for (stem, category, path) in &docs {
+    // Relative to the crate, so the generated code stays valid wherever the
+    // crate is built from.
     writeln!(
       out,
-      "  ({stem:?}, {category:?}, include_str!({:?})),",
-      path.display().to_string()
+      "  ({stem:?}, {category:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/docs/builtins/{}\"))),",
+      path.display()
     )?;
   }
   out.push_str("];\n");
