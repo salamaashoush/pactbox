@@ -1,0 +1,60 @@
+{"setup": "", "code": "(+ 1 2)", "milligas": 130, "error": null}
+{"setup": "", "code": "(+ 1.5 2.25)", "milligas": 130, "error": null}
+{"setup": "", "code": "(* 12345678901234567890 98765432109876543210)", "milligas": 136, "error": null}
+{"setup": "", "code": "(^ 2 10)", "milligas": 316, "error": null}
+{"setup": "", "code": "(^ 10 100)", "milligas": 12388, "error": null}
+{"setup": "", "code": "(shift 1 64)", "milligas": 3207, "error": null}
+{"setup": "", "code": "(- 7.0 2)", "milligas": 130, "error": null}
+{"setup": "", "code": "(/ 7.0 2)", "milligas": 127, "error": null}
+{"setup": "", "code": "(< 1 2)", "milligas": 264, "error": null}
+{"setup": "", "code": "(< 1.5 2.25)", "milligas": 291, "error": null}
+{"setup": "", "code": "(< \"abc\" \"b\")", "milligas": 203, "error": null}
+{"setup": "", "code": "(= [1 2 3] [1 2 3])", "milligas": 1492, "error": null}
+{"setup": "", "code": "(= {\"a\": 1, \"b\": \"x\"} {\"a\": 1, \"b\": \"x\"})", "milligas": 965, "error": null}
+{"setup": "", "code": "(concat [\"ab\" \"c\"])", "milligas": 680, "error": null}
+{"setup": "", "code": "(format \"{} {}\" [\"a\" 12])", "milligas": 1900, "error": null}
+{"setup": "", "code": "(show 1)", "milligas": 1300, "error": null}
+{"setup": "", "code": "(show \"ab\")", "milligas": 1100, "error": null}
+{"setup": "", "code": "(hash \"hello\")", "milligas": 600, "error": null}
+{"setup": "", "code": "(hash 1)", "milligas": 1300, "error": null}
+{"setup": "", "code": "(hash [1 2])", "milligas": 3400, "error": null}
+{"setup": "", "code": "(length \"hello\")", "milligas": 101, "error": null}
+{"setup": "", "code": "(take 2 [1 2 3])", "milligas": 600, "error": null}
+{"setup": "", "code": "(take -5 \"abc\")", "milligas": 600, "error": null}
+{"setup": "", "code": "(reverse [1 2 3])", "milligas": 700, "error": null}
+{"setup": "", "code": "(contains 2 [1 2 3])", "milligas": 728, "error": null}
+{"setup": "", "code": "(contains \"b\" \"abc\")", "milligas": 204, "error": null}
+{"setup": "", "code": "(sort [3 1 2])", "milligas": 400, "error": null}
+{"setup": "", "code": "(distinct [1 2 1])", "milligas": 728, "error": null}
+{"setup": "", "code": "(make-list 3 \"a\")", "milligas": 127, "error": null}
+{"setup": "", "code": "(enumerate 0 10)", "milligas": 188, "error": null}
+{"setup": "", "code": "(at \"a\" {\"a\": 1})", "milligas": 201, "error": null}
+{"setup": "", "code": "(map (lambda (x) x) [1 2 3])", "milligas": 925, "error": null}
+{"setup": "", "code": "(map (+ 1) [1 2 3])", "milligas": 1315, "error": null}
+{"setup": "", "code": "(filter (lambda (x) true) [1 2])", "milligas": 650, "error": null}
+{"setup": "", "code": "(fold (+) 0 [1 2 3])", "milligas": 1090, "error": null}
+{"setup": "", "code": "(zip (+) [1 2] [3 4])", "milligas": 960, "error": null}
+{"setup": "", "code": "(remove \"a\" {\"a\": 1, \"b\": 2})", "milligas": 320, "error": null}
+{"setup": "", "code": "(bind {\"a\": 1} {\"a\" := x} x)", "milligas": 376, "error": null}
+{"setup": "", "code": "(let ((x 1) (y 2)) [x y])", "milligas": 200, "error": null}
+{"setup": "", "code": "(try 1 (enforce false \"x\"))", "milligas": 100, "error": null}
+{"setup": "", "code": "(enforce-one \"m\" [false true])", "milligas": 200, "error": null}
+{"setup": "", "code": "(str-to-int \"123\")", "milligas": 116, "error": null}
+{"setup": "", "code": "(int-to-str 16 255)", "milligas": 300, "error": null}
+{"setup": "", "code": "(base64-encode \"hello\")", "milligas": 276, "error": null}
+{"setup": "", "code": "(parse-time \"%Y-%m-%d\" \"2016-07-22\")", "milligas": 617, "error": null}
+{"setup": "", "code": "(format-time \"%Y\" (time \"2016-07-22T12:00:00Z\"))", "milligas": 1041, "error": null}
+{"setup": "", "code": "(hours 2)", "milligas": 277, "error": null}
+{"setup": "", "code": "(minutes 1.5)", "milligas": 276, "error": null}
+{"setup": "", "code": "(is-charset 0 \"abc\")", "milligas": 516, "error": null}
+{"setup": "", "code": "(str-to-list \"abc\")", "milligas": 551, "error": null}
+{"setup": "", "code": "(read-msg \"a\")", "milligas": 202, "error": null}
+{"setup": "(define-keyset \"ks\" (read-keyset \"ks\"))", "code": "(create-principal (keyset-ref-guard \"ks\"))", "milligas": 3111, "error": null}
+{"setup": "", "code": "(define-keyset \"ks\" (read-keyset \"ks\"))", "milligas": 8004, "error": null}
+{"setup": "(module m g (defcap g () true)\n  (defschema s a:integer b:string)\n  (deftable t:{s})\n  (defun f (x) (* x 2))\n  (defcap C (x:integer) @event true)\n  (defun c () (with-capability (C 1) (require-capability (C 1)))))\n(create-table t)", "code": "(m.f 3)", "milligas": 201, "error": null}
+{"setup": "(module m g (defcap g () true)\n  (defschema s a:integer b:string)\n  (deftable t:{s}))\n(create-table t)", "code": "(write t \"a\" {\"a\": 2, \"b\": \"y\"})", "milligas": 32850, "error": null}
+{"setup": "(module m g (defcap g () true)\n  (defschema s a:integer b:string)\n  (deftable t:{s}))\n(create-table t)\n(write t \"a\" {\"a\": 2, \"b\": \"y\"})", "code": "[(read t \"a\") (keys t) (select t (where 'a (= 2))) (update t \"a\" {\"a\": 3})]", "milligas": 80036816, "error": null}
+{"setup": "(module m g (defcap g () true)\n  (defcap C (x:integer) @event true)\n  (defun c () (with-capability (C 1) (require-capability (C 1)))))", "code": "(m.c)", "milligas": 750, "error": null}
+{"setup": "(module m g (defcap g () true)\n  (defpact p (x) (step (yield {\"a\": x})) (step 2)))", "code": "(m.p 1)", "milligas": 25475, "error": null}
+{"setup": "", "code": "(define-namespace \"ns1\" (read-keyset \"ks\") (read-keyset \"ks\"))", "milligas": 33708, "error": null}
+{"setup": "(module m g (defcap g () true)\n  (defun f:[integer] (x:[integer]) x))", "code": "(m.f [1 2 3])", "milligas": 525, "error": null}

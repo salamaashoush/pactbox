@@ -1,0 +1,758 @@
+//! Top-level forms and transactions: lowering through the machine's
+//! environment, module installation with governance, and the exec and
+//! continuation entry points.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use kda_pact_db::{DefPactExec, DefRef, DefView, StoredModule, TxId, TxLog};
+use kda_pact_ir::def::DefKind;
+use kda_pact_ir::{
+  Body, CapMeta, ConstValue, Def, Expr, Governance, IfDef, Interface, LowerEnv, LowerError, Module, ModuleData,
+  NameKind, Span, Step, TopLevel,
+};
+use kda_pact_syntax::ast::{Item, SourceFile};
+use kda_pact_syntax::{Entry, LineIndex, parse};
+use kda_pact_value::{FullyQualifiedName, Guard, Hash, ModuleHash, ModuleName, NamespaceName, PactValue, Text};
+
+use crate::caps::{After, Pop};
+use crate::env::{Flag, NamespacePolicy};
+use crate::error::{ErrorKind, EvalError, Invariant, PactError, Result};
+use crate::gas::{GasArgs, HashOp, ModuleOp};
+use crate::machine::{Env, Machine};
+use crate::state::{DefPactStep, PactEvent, State};
+use crate::value::{Code, Ctx, Locals, Purity, Value};
+
+/// What a top-level form evaluated to.
+#[derive(Clone, Debug)]
+pub enum CompileValue {
+  LoadedModule(ModuleName, ModuleHash),
+  LoadedInterface(ModuleName, ModuleHash),
+  LoadedImports(ModuleName),
+  Value(PactValue),
+  /// A REPL script's top-level `defun` or `defconst`.
+  ReplDefinition(DefKind, Text),
+}
+
+impl CompileValue {
+  /// The value a transaction result reports.
+  #[must_use]
+  pub fn to_pact_value(&self) -> PactValue {
+    let hash = |h: &ModuleHash| kda_pact_crypto::encode_base64url(&h.0.0);
+    match self {
+      Self::Value(v) => v.clone(),
+      Self::LoadedModule(m, h) => PactValue::String(format!("Loaded module {m}, hash {}", hash(h)).into()),
+      Self::LoadedInterface(m, h) => PactValue::String(format!("Loaded interface {m}, hash {}", hash(h)).into()),
+      Self::LoadedImports(m) => PactValue::String(format!("Loaded imports from {m}").into()),
+      Self::ReplDefinition(DefKind::Defun, n) => PactValue::String(format!("Loaded repl defun {n}").into()),
+      Self::ReplDefinition(_, n) => PactValue::String(format!("Loaded repl defconst {n}").into()),
+    }
+  }
+}
+
+/// The outcome of a transaction.
+#[derive(Debug)]
+pub struct TxResult {
+  pub result: std::result::Result<Vec<CompileValue>, Box<PactError>>,
+  /// In emission order.
+  pub events: Vec<PactEvent>,
+  pub logs: Vec<TxLog>,
+  /// Whole gas, rounded up.
+  pub gas: u64,
+  /// The defpact state the transaction left, for a continuation.
+  pub continuation: Option<DefPactExec>,
+  pub tx_id: Option<TxId>,
+}
+
+impl From<LowerError> for Box<PactError> {
+  fn from(e: LowerError) -> Self {
+    let span = e.span;
+    Box::new(PactError::new(ErrorKind::Lower(e), Vec::new(), span))
+  }
+}
+
+impl LowerEnv for Machine {
+  type Error = Box<PactError>;
+
+  fn flags(&self) -> kda_pact_ir::Flags {
+    kda_pact_ir::Flags {
+      disable_pact51: self.flag(Flag::DisablePact51),
+      disable_pact53: self.flag(Flag::DisablePact53),
+    }
+  }
+
+  fn namespace(&self) -> Option<NamespaceName> {
+    self.state.loaded.namespace.as_ref().map(|n| n.name.clone())
+  }
+
+  fn tx_hash(&self) -> Hash {
+    self.env.hash.clone()
+  }
+
+  fn host_native(&self, name: &str) -> Option<kda_pact_ir::HostNativeId> {
+    self.host.as_ref().and_then(|h| h.lookup(name))
+  }
+
+  fn host_apply(&self, native: kda_pact_ir::HostNativeId, argc: usize) -> Option<kda_pact_ir::HostApply> {
+    self.host.as_ref().and_then(|h| h.host_apply(native, argc))
+  }
+
+  fn lookup_module_data(&mut self, name: &ModuleName, span: Span) -> Result<Option<ModuleData>> {
+    Ok(Machine::lookup_module_data(self, span, name)?.map(|m| m.module.clone()))
+  }
+
+  fn lookup_module(&mut self, name: &ModuleName, span: Span) -> Result<Option<ModuleData>> {
+    if let Some(m) = self.state.loaded.modules.get(name) {
+      return Ok(Some(m.module.clone()));
+    }
+    let Some(m) = self.read_stored_module(span, name)? else {
+      return Ok(None);
+    };
+    if let ModuleData::Module(_) = m.module {
+      self.merge_loaded(&m);
+    }
+    Ok(Some(m.module.clone()))
+  }
+
+  fn top_level(&self, name: &str) -> Option<(FullyQualifiedName, DefKind)> {
+    self.state.loaded.top_level.get(name).cloned()
+  }
+
+  fn bind_top_level(&mut self, name: Text, fqn: FullyQualifiedName, kind: DefKind) {
+    self.state.loaded.top_level.insert(name, (fqn, kind));
+  }
+
+  /// `MOpDesugarModule` over the lowered module, locations erased.
+  fn module_lowered(&mut self, module: &Module) -> Result<()> {
+    let size = self.code_size(module.span, 0, |s| s.module(module))?;
+    self.charge(module.span, GasArgs::ModuleOp(ModuleOp::Desugar(size)))
+  }
+
+  fn interface_lowered(&mut self, interface: &Interface) -> Result<()> {
+    let size = self.code_size(interface.span, 0, |s| s.interface(interface))?;
+    self.charge(interface.span, GasArgs::ModuleOp(ModuleOp::Desugar(size)))
+  }
+}
+
+impl Machine {
+  /// The state a transaction starts from; the database is untouched.
+  pub fn reset_state(&mut self) {
+    self.state = State::default();
+  }
+
+  /// Parses and runs `code` as one transaction, as Chainweb's exec does:
+  /// every top-level form in order, committed together or not at all.
+  pub fn exec(&mut self, code: &str) -> TxResult {
+    self.reset_state();
+    self.gas.used = 0;
+    self.in_tx(|m| m.run_program(code))
+  }
+
+  /// Runs the continuation step in the environment's defpact step, from
+  /// the stored state or a cross-chain one.
+  pub fn continue_pact(&mut self, step: DefPactStep, cross_chain: Option<DefPactExec>) -> TxResult {
+    self.reset_state();
+    self.gas.used = 0;
+    self.env.defpact_step = Some(step);
+    self.in_tx(|m| {
+      let v = m.resume_pact(Span::default(), cross_chain)?;
+      Ok(vec![CompileValue::Value(v)])
+    })
+  }
+
+  fn in_tx(&mut self, run: impl FnOnce(&mut Self) -> Result<Vec<CompileValue>>) -> TxResult {
+    let tx_id = match self.db.begin_tx(self.env.mode) {
+      Ok(id) => id,
+      Err(e) => return self.finish(Err(self.error(Span::default(), EvalError::Db(e))), Vec::new(), None),
+    };
+    match run(self) {
+      Ok(values) => match self.db.commit_tx() {
+        Ok(logs) => self.finish(Ok(values), logs, tx_id),
+        Err(e) => {
+          let e = self.error(Span::default(), EvalError::Db(e));
+          self.finish(Err(e), Vec::new(), None)
+        },
+      },
+      Err(e) => {
+        let _ = self.db.rollback_tx();
+        self.finish(Err(e), Vec::new(), None)
+      },
+    }
+  }
+
+  fn finish(
+    &mut self,
+    result: std::result::Result<Vec<CompileValue>, Box<PactError>>,
+    logs: Vec<TxLog>,
+    tx_id: Option<TxId>,
+  ) -> TxResult {
+    TxResult {
+      result,
+      events: std::mem::take(&mut self.state.events),
+      logs,
+      gas: crate::gas::to_gas(self.gas.used),
+      continuation: self.state.defpact.clone(),
+      tx_id,
+    }
+  }
+
+  /// Parses a program and runs each of its top-level forms.
+  ///
+  /// # Errors
+  ///
+  /// The first syntax, lowering or evaluation error.
+  pub fn run_program(&mut self, code: &str) -> Result<Vec<CompileValue>> {
+    self.run_source(code, Entry::Program)
+  }
+
+  /// Parses `code` with `entry` and runs each top-level form against the
+  /// current state, without any transaction boundary.
+  ///
+  /// # Errors
+  ///
+  /// The first syntax, lowering or evaluation error; forms before it have
+  /// run.
+  pub fn run_source(&mut self, code: &str, entry: Entry) -> Result<Vec<CompileValue>> {
+    let parsed = parse(code, entry);
+    let lines = LineIndex::new(code);
+    if let Some(e) = parsed.consensus_error() {
+      let pos = e.position(code, &parsed.tokens, &lines);
+      let at = e.offset(&parsed.tokens).unwrap_or(0);
+      return Err(Box::new(PactError::new(
+        ErrorKind::Syntax(e.message(code, &parsed.tokens).into()),
+        Vec::new(),
+        Span {
+          start: at,
+          end: at,
+          line: pos.line,
+        },
+      )));
+    }
+    let mut out = Vec::new();
+    for item in SourceFile::new(code, &parsed).items() {
+      out.push(self.run_item(item, code, &lines)?);
+    }
+    Ok(out)
+  }
+
+  /// Lowers and runs one top-level form: module governance first, then
+  /// lowering, then evaluation or installation.
+  ///
+  /// # Errors
+  ///
+  /// The governance, lowering or evaluation error.
+  pub fn run_item(&mut self, item: Item<'_>, src: &str, lines: &LineIndex) -> Result<CompileValue> {
+    match item {
+      Item::Module(m) => {
+        let span = syntax_span(m.0, src, lines);
+        let raw = m.name().map_or_else(Text::default, |t| Text::from(t.text()));
+        self.module_governance(span, raw, false)?;
+      },
+      Item::Interface(i) => {
+        let span = syntax_span(i.0, src, lines);
+        let raw = i.name().map_or_else(Text::default, |t| Text::from(t.text()));
+        self.module_governance(span, raw, true)?;
+      },
+      _ => {},
+    }
+    let lowered = kda_pact_ir::lower(item, src, lines, self)?;
+    self.run_top_level(lowered.top_level, &lowered.deps)
+  }
+
+  fn mangle(&self, name: Text) -> ModuleName {
+    ModuleName::new(name, self.state.loaded.namespace.as_ref().map(|n| n.name.clone()))
+  }
+
+  /// `evalModuleGovernance`: before lowering, an upgrade must satisfy the
+  /// existing module's governance, and a new module or interface the
+  /// namespace's.
+  fn module_governance(&mut self, span: Span, raw: Text, interface: bool) -> Result<()> {
+    let name = self.mangle(raw);
+    if interface {
+      return match Machine::lookup_module_data(self, span, &name)? {
+        None => self.enforce_namespace_install(span),
+        Some(_) => self.fail(span, EvalError::CannotUpgradeInterface(name)),
+      };
+    }
+    let saved = self.state.loaded.clone();
+    let Some(target) = self.lookup_module(span, &name)? else {
+      return self.enforce_namespace_install(span);
+    };
+    let env = self.top_env(Purity::Impure);
+    match &target.governance {
+      Governance::KeySet(ksn) => {
+        let rendered = name.to_string();
+        let ksn = PactValue::String(ksn.to_string().into());
+        self.with_magic_cap(span, "MODULE_KEYSET", &rendered, |m| {
+          let g = m.call_native_value(span, kda_pact_ir::Builtin::KeysetRefGuard, vec![Value::Pact(ksn)])?;
+          m.call_native_value(span, kda_pact_ir::Builtin::EnforceGuard, vec![g])?;
+          Ok(())
+        })?;
+      },
+      Governance::Capability(fqn) => {
+        if !self.state.caps.module_admin.contains(&name) {
+          let qn = crate::machine::qualified(fqn);
+          let (_, cap_fqn) = self.module_member(span, &qn)?;
+          let token = kda_pact_value::CapToken {
+            name: cap_fqn,
+            args: Vec::new(),
+          };
+          self.eval_cap(
+            span,
+            &env,
+            &token,
+            Pop::Invoke,
+            true,
+            After::Value(Value::Pact(PactValue::Unit)),
+          )?;
+          self.state.caps.module_admin.insert(name.clone());
+        }
+      },
+    }
+    self.state.loaded = saved;
+    Ok(())
+  }
+
+  fn call_native_value(&mut self, span: Span, b: kda_pact_ir::Builtin, args: Vec<Value>) -> Result<Value> {
+    let ctx = self.top_env(Purity::Impure).ctx;
+    self.call_native(&crate::value::NativeFn::Core(b), args, &ctx, span)
+  }
+
+  /// `enforceNamespaceInstall`: the namespace's user guard, or the policy's
+  /// verdict on the root namespace.
+  fn enforce_namespace_install(&mut self, span: Span) -> Result<()> {
+    match self.state.loaded.namespace.clone() {
+      Some(ns) => {
+        let env = self.top_env(Purity::Impure);
+        self.with_magic_cap(span, "NAMESPACE", &ns.name.0, |m| m.enforce_guard(span, &env, &ns.user))
+      },
+      None => match &self.env.namespace_policy {
+        NamespacePolicy::Simple | NamespacePolicy::Smart { allow_root: true, .. } => Ok(()),
+        NamespacePolicy::Smart { allow_root: false, .. } => self.fail(span, EvalError::RootNamespaceInstall),
+      },
+    }
+  }
+
+  pub(crate) fn top_env(&self, purity: Purity) -> Env {
+    Env {
+      locals: Locals::default(),
+      ctx: Ctx::top(purity, self.env.defpact_step.clone().map(Rc::new)),
+    }
+  }
+
+  /// `eval`: a top-level term in a fresh environment of the given purity.
+  pub(crate) fn eval_top(&mut self, body: Rc<Body>, purity: Purity) -> Result<PactValue> {
+    let root = body.root();
+    let span = body.span(root);
+    let env = self.top_env(purity);
+    let v = self.eval(&Code::Term(body), root, &env)?;
+    match v {
+      Value::Pact(p) => Ok(p),
+      Value::Closure(_) => self.fail(
+        span,
+        EvalError::Unhandled("Evaluation did not reduce to a value".into()),
+      ),
+    }
+  }
+
+  /// Runs a lowered top-level form.
+  ///
+  /// # Errors
+  ///
+  /// The evaluation or installation error.
+  pub fn run_top_level(&mut self, tl: TopLevel, deps: &BTreeSet<ModuleName>) -> Result<CompileValue> {
+    match tl {
+      TopLevel::Term(body) => Ok(CompileValue::Value(self.eval_top(Rc::new(body), Purity::Impure)?)),
+      TopLevel::Use(import) => Ok(CompileValue::LoadedImports(import.module)),
+      TopLevel::Module(m) => self.install_module(m, deps),
+      TopLevel::Interface(i) => self.install_interface(i, deps),
+      TopLevel::ReplDefun(d) => {
+        let name = d.spec.name.clone();
+        self.bind_repl(Def::Defun(d), DefKind::Defun);
+        Ok(CompileValue::ReplDefinition(DefKind::Defun, name))
+      },
+      TopLevel::ReplDefConst(mut c) => {
+        if let ConstValue::Term(body) = &c.value {
+          let v = self.eval_top(Rc::new(body.clone()), Purity::SysOnly)?;
+          if let Some(ty) = &c.spec.ty {
+            self.typecheck(c.span, &v, ty)?;
+          }
+          c.value = ConstValue::Value(v);
+        }
+        let name = c.spec.name.clone();
+        self.bind_repl(Def::Const(c), DefKind::Const);
+        Ok(CompileValue::ReplDefinition(DefKind::Const, name))
+      },
+    }
+  }
+
+  fn bind_repl(&mut self, def: Def, kind: DefKind) {
+    let (module, hash) = kda_pact_ir::lower::repl_module();
+    let name = Text::from(def.name());
+    let fqn = FullyQualifiedName {
+      module,
+      name: name.clone(),
+      hash,
+    };
+    self.state.loaded.defs.insert(fqn.clone(), DefRef::Owned(Arc::new(def)));
+    self.state.loaded.top_level.insert(name, (fqn, kind));
+  }
+
+  /// `evalModuleDefConsts`: each constant evaluated in a system-only
+  /// environment, in definition order, seeing the definitions before it.
+  fn eval_module_consts(&mut self, m: &mut Module) -> Result<()> {
+    let saved = self.state.loaded.clone();
+    for def in &mut m.defs {
+      if let Def::Const(c) = def
+        && let ConstValue::Term(body) = &c.value
+      {
+        let v = self.eval_top(Rc::new(body.clone()), Purity::SysOnly)?;
+        if let Some(ty) = &c.spec.ty {
+          self.typecheck(c.span, &v, ty)?;
+        }
+        c.value = ConstValue::Value(v);
+      }
+      let fqn = FullyQualifiedName {
+        module: m.name.clone(),
+        name: def.name().into(),
+        hash: m.hash.clone(),
+      };
+      self.state.loaded.defs.insert(fqn, DefRef::Owned(Arc::new(def.clone())));
+    }
+    self.state.loaded = saved;
+    Ok(())
+  }
+
+  /// The interface version: a constant is recorded unevaluated for the
+  /// constants after it, as the reference does.
+  fn eval_interface_consts(&mut self, i: &mut Interface) -> Result<()> {
+    let saved = self.state.loaded.clone();
+    for def in &mut i.defs {
+      if let IfDef::Const(c) = def
+        && let ConstValue::Term(body) = &c.value
+      {
+        let fqn = FullyQualifiedName {
+          module: i.name.clone(),
+          name: c.spec.name.clone(),
+          hash: i.hash.clone(),
+        };
+        let unevaluated = DefRef::Owned(Arc::new(Def::Const(c.clone())));
+        let v = self.eval_top(Rc::new(body.clone()), Purity::SysOnly)?;
+        self.state.loaded.defs.insert(fqn, unevaluated);
+        c.value = ConstValue::Value(v);
+      }
+    }
+    self.state.loaded = saved;
+    Ok(())
+  }
+
+  fn install_module(&mut self, mut m: Module, deps: &BTreeSet<ModuleName>) -> Result<CompileValue> {
+    let span = m.span;
+    self.eval_module_consts(&mut m)?;
+    let size = self.code_size(span, 0, |s| s.module(&m))?;
+    self.charge(span, GasArgs::Hash(HashOp::Blake(size)))?;
+    if let Err(e) = kda_pact_ir::hash::hash_module(&mut m) {
+      return self.fail(span, EvalError::Unhandled(format!("{e:?}").into()));
+    }
+    if let Governance::KeySet(ksn) = &m.governance {
+      let env = self.top_env(Purity::Impure);
+      let ksn = ksn.clone();
+      self.with_magic_cap(span, "MODULE_KEYSET", &m.name.to_string(), |mm| {
+        mm.enforce_guard(span, &env, &Guard::KeySetRef(ksn))
+      })?;
+    }
+    let module = Arc::new(m);
+    let own: Vec<(FullyQualifiedName, DefRef, DefKind)> = (0..module.defs.len())
+      .map(|i| {
+        let fqn = FullyQualifiedName {
+          module: module.name.clone(),
+          name: module.defs[i].name().into(),
+          hash: module.hash.clone(),
+        };
+        (fqn, DefRef::Module(module.clone(), i), module.defs[i].kind())
+      })
+      .collect();
+    for (fqn, d, _) in &own {
+      self.state.loaded.defs.insert(fqn.clone(), d.clone());
+    }
+    let deps = self.transitive_deps(span, &own, deps)?;
+    let stored = Arc::new(StoredModule {
+      module: ModuleData::Module(module.clone()),
+      deps,
+    });
+    self.write_module(span, &stored)?;
+    for (fqn, _, kind) in own {
+      self.state.loaded.top_level.insert(fqn.name.clone(), (fqn, kind));
+    }
+    self.state.loaded.modules.insert(module.name.clone(), stored);
+    self.state.caps.module_admin.insert(module.name.clone());
+    Ok(CompileValue::LoadedModule(module.name.clone(), module.hash.clone()))
+  }
+
+  fn install_interface(&mut self, mut i: Interface, deps: &BTreeSet<ModuleName>) -> Result<CompileValue> {
+    let span = i.span;
+    let before = self.state.loaded.defs.clone();
+    self.eval_interface_consts(&mut i)?;
+    let size = self.code_size(span, 0, |s| s.interface(&i))?;
+    self.charge(span, GasArgs::Hash(HashOp::Blake(size)))?;
+    if let Err(e) = kda_pact_ir::hash::hash_interface(&mut i) {
+      return self.fail(span, EvalError::Unhandled(format!("{e:?}").into()));
+    }
+    let dep_defs = before.into_iter().filter(|(k, _)| deps.contains(&k.module)).collect();
+    let iface = Arc::new(i);
+    let stored = Arc::new(StoredModule {
+      module: ModuleData::Interface(iface.clone()),
+      deps: dep_defs,
+    });
+    self.write_module(span, &stored)?;
+    for (n, d) in stored.own_defs() {
+      let kind = match d.view() {
+        DefView::Schema(s) => DefKind::Schema(s.schema.clone()),
+        _ => DefKind::Const,
+      };
+      let fqn = FullyQualifiedName {
+        module: iface.name.clone(),
+        name: n.clone(),
+        hash: iface.hash.clone(),
+      };
+      self.state.loaded.defs.insert(fqn.clone(), d);
+      self.state.loaded.top_level.insert(n, (fqn, kind));
+    }
+    self.state.loaded.modules.insert(iface.name.clone(), stored);
+    Ok(CompileValue::LoadedInterface(iface.name.clone(), iface.hash.clone()))
+  }
+
+  /// `sizeOf` over definitions, with `info` bytes per location (0 where the
+  /// reference erases locations).
+  fn code_size(
+    &mut self,
+    span: Span,
+    info: u64,
+    f: impl FnOnce(&mut crate::sizeof::Sizer) -> std::result::Result<(), crate::sizeof::LimitReached>,
+  ) -> Result<u64> {
+    let builtin = self.env.code_sizes.builtin_bytes();
+    self.size_of_with(span, info, builtin, f)
+  }
+
+  fn write_module(&mut self, span: Span, stored: &Arc<StoredModule>) -> Result<()> {
+    let info = self.env.code_sizes.info_bytes();
+    let size = self.code_size(span, info, |s| s.stored_module(stored))?;
+    self.charge(span, GasArgs::Write(size))?;
+    let (name, hash, code) = match &stored.module {
+      ModuleData::Module(m) => (m.name.clone(), m.hash.clone(), m.code.clone()),
+      ModuleData::Interface(i) => (i.name.clone(), i.hash.clone(), i.code.clone()),
+    };
+    if let Err(e) = self.db.write_module(&name, stored.clone()) {
+      return self.fail(span, EvalError::Db(e));
+    }
+    if let Err(e) = self.db.write_module_source(&name, &hash, code) {
+      return self.fail(span, EvalError::Db(e));
+    }
+    Ok(())
+  }
+
+  /// `getAllTransitiveDependencies`: every definition of another module
+  /// the new module's code reaches, through the definitions it reaches,
+  /// charged as the reference's set searches and tree walk.
+  fn transitive_deps(
+    &mut self,
+    span: Span,
+    own: &[(FullyQualifiedName, DefRef, DefKind)],
+    direct: &BTreeSet<ModuleName>,
+  ) -> Result<BTreeMap<FullyQualifiedName, DefRef>> {
+    let initial: BTreeSet<FullyQualifiedName> = own.iter().map(|(f, _, _)| f.clone()).collect();
+    if self.flag(Flag::DisablePact51) {
+      return Ok(
+        self
+          .state
+          .loaded
+          .defs
+          .iter()
+          .filter(|(k, _)| direct.contains(&k.module))
+          .map(|(k, v)| (k.clone(), v.clone()))
+          .collect(),
+      );
+    }
+    let mut walk = DepWalk {
+      deps: initial.clone(),
+      work: initial.clone(),
+      cost: 0,
+      budget: self.gas.limit.map(|l| l.saturating_sub(self.gas.used)),
+      stopped: false,
+    };
+    let mut unbound = None;
+    while let Some(fqn) = walk.work.pop_first() {
+      if walk.stopped {
+        break;
+      }
+      let Some(def) = self.state.loaded.defs.get(&fqn).cloned() else {
+        unbound = Some(fqn);
+        break;
+      };
+      match def.view() {
+        DefView::Defun(d) => walk.body(&d.body),
+        DefView::Cap(c) => {
+          if let CapMeta::Managed(kda_pact_ir::ManagedMeta::User { manager, .. }) = &c.meta {
+            walk.check(manager);
+          }
+          walk.body(&c.body);
+        },
+        DefView::Pact(p) => {
+          for s in &p.steps {
+            match s {
+              Step::Step(b) => walk.body(b),
+              Step::WithRollback(b, r) => {
+                walk.body(b);
+                walk.body(r);
+              },
+            }
+          }
+        },
+        _ => {},
+      }
+    }
+    let loaded = self.state.loaded.defs.len() as u64;
+    let cost = walk
+      .cost
+      .saturating_add(crate::gas::restrict_keys_cost(loaded, walk.deps.len() as u64));
+    self.charge(span, GasArgs::ModuleOp(ModuleOp::FindTransitiveDep(cost)))?;
+    if let Some(fqn) = unbound {
+      return Err(Box::new(PactError::new(
+        ErrorKind::Eval(EvalError::Invariant(Invariant::UnboundFreeVariable(fqn))),
+        Vec::new(),
+        span,
+      )));
+    }
+    Ok(
+      walk
+        .deps
+        .difference(&initial)
+        .filter_map(|f| self.state.loaded.defs.get(f).map(|d| (f.clone(), d.clone())))
+        .collect(),
+    )
+  }
+}
+
+/// The reference's transitive-closure walk and the gas it accrues.
+struct DepWalk {
+  deps: BTreeSet<FullyQualifiedName>,
+  work: BTreeSet<FullyQualifiedName>,
+  cost: u64,
+  /// The gas left when the walk started; it stops once it has spent more.
+  budget: Option<u64>,
+  stopped: bool,
+}
+
+impl DepWalk {
+  const FQN_COMPARISON: u64 = 200;
+  const TICK: u64 = 5;
+
+  fn charge(&mut self, cost: u64) {
+    if self.stopped {
+      return;
+    }
+    self.cost = self.cost.saturating_add(cost);
+    self.stopped = self.budget.is_some_and(|b| self.cost > b);
+  }
+
+  fn search(&mut self, size: usize) {
+    if size > 0 {
+      self.charge(crate::gas::ceil_ln(size as u64).saturating_mul(Self::FQN_COMPARISON));
+    }
+  }
+
+  fn check(&mut self, fqn: &FullyQualifiedName) {
+    if self.stopped {
+      return;
+    }
+    self.search(self.deps.len());
+    if !self.deps.contains(fqn) {
+      self.search(self.deps.len());
+      self.search(self.work.len());
+      self.work.insert(fqn.clone());
+      self.deps.insert(fqn.clone());
+    }
+  }
+
+  fn body(&mut self, b: &Body) {
+    self.expr(b, b.root());
+  }
+
+  /// Every node is ticked; a top-level name is checked. Children come
+  /// before their parent, left to right.
+  fn expr(&mut self, arena: &Body, id: kda_pact_ir::ExprId) {
+    stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.expr_inner(arena, id));
+  }
+
+  fn expr_inner(&mut self, arena: &Body, id: kda_pact_ir::ExprId) {
+    use kda_pact_ir::Form;
+    if self.stopped {
+      return;
+    }
+    match arena.expr(id) {
+      Expr::Lam { body, .. } | Expr::Nullary(body) => self.expr(arena, *body),
+      Expr::Let { value, body, .. } => {
+        self.expr(arena, *value);
+        self.expr(arena, *body);
+      },
+      Expr::App { func, args } => {
+        self.expr(arena, *func);
+        for a in args {
+          self.expr(arena, *a);
+        }
+      },
+      Expr::Sequence(first, second) => {
+        self.expr(arena, *first);
+        self.expr(arena, *second);
+      },
+      Expr::Form(f) => match f {
+        Form::And(first, second)
+        | Form::Or(first, second)
+        | Form::Enforce(first, second)
+        | Form::WithCapability(first, second)
+        | Form::EnforceOne(first, second)
+        | Form::Try(first, second) => {
+          self.expr(arena, *first);
+          self.expr(arena, *second);
+        },
+        Form::If(first, second, third) => {
+          self.expr(arena, *first);
+          self.expr(arena, *second);
+          self.expr(arena, *third);
+        },
+        Form::CreateUserGuard(first) | Form::Error(first) | Form::Pure(first) => self.expr(arena, *first),
+      },
+      Expr::List(items) => {
+        for first in items {
+          self.expr(arena, *first);
+        }
+      },
+      Expr::Object(fields) => {
+        for (_, first) in fields {
+          self.expr(arena, *first);
+        }
+      },
+      Expr::Var(_) | Expr::Builtin(_) | Expr::HostNative(_) | Expr::Const(_) => {},
+    }
+    self.charge(Self::TICK);
+    if let Expr::Var(n) = arena.expr(id)
+      && let NameKind::TopLevel(m, h) = &n.kind
+    {
+      self.check(&FullyQualifiedName {
+        module: m.clone(),
+        name: n.text.clone(),
+        hash: h.clone(),
+      });
+    }
+  }
+}
+
+fn syntax_span(node: kda_pact_syntax::ast::SyntaxNode<'_>, src: &str, lines: &LineIndex) -> Span {
+  let r = node.byte_range();
+  Span {
+    start: r.start,
+    end: r.end,
+    line: lines.line_col(src, r.start).line,
+  }
+}

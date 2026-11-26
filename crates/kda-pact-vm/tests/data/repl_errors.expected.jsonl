@@ -1,0 +1,28 @@
+{"code": "(at 5 [1 2])", "repl": "Array index out of bounds. Length (2), Index (5)"}
+{"code": "(at \"b\" {\"a\": 1})", "repl": "Key \"b\" not found in object: {\"a\": 1}"}
+{"code": "(+ 1 \"a\")", "repl": "Type error: failed to call native function + with argument(s) of type(s): integer, string"}
+{"code": "(enforce 1 \"x\")", "repl": "expected bool value, got 1"}
+{"code": "(enforce false 1)", "repl": "expected string value, got: 1"}
+{"code": "(and true 1)", "repl": "expected bool value, got 1"}
+{"code": "(/ 1 0)", "repl": "Arithmetic exception: div by zero"}
+{"code": "(1 2)", "repl": "Cannot apply value to non-closure"}
+{"code": "(let ((f round)) (f 1.5 2))", "repl": "Attempted to apply a closure to too many arguments"}
+{"code": "(do (+ 1) 2)", "repl": "Incorrect number of arguments (1) for native function + supplied; expected (2)"}
+{"code": "(pact-id)", "repl": "Attempted to fetch defpact data, but currently not within defpact execution"}
+{"code": "(yield {\"a\": 1})", "repl": "Try to yield a value outside a running defpact execution"}
+{"code": "(read-msg \"zz\")", "repl": "read-msg failure"}
+{"code": "(enforce-keyset (read-keyset \"ks\"))", "repl": "Keyset failure (keys-all): [k1...]"}
+{"code": "(module m g (defcap g () true) (defcap C (x:integer) true) (defun f () (require-capability (C 1))))\n(m.f)", "repl": "require-capability: not granted: (m.C 1)"}
+{"code": "(module m g (defcap g () true) (defschema s a:integer) (deftable t:{s}))\n(create-table t)\n(insert t \"k\" {\"a\": \"x\"})", "repl": "Attempted insert failed due to schema mismatch. Expected: {\"a\": integer}, received {\"a\": \"x\"}"}
+{"code": "(module m g (defcap g () true) (defschema s a:integer) (deftable t:{s}))\n(create-table t)\n(insert t \"k\" {\"a\": 1})\n(insert t \"k\" {\"a\": 1})", "repl": "Error during database operation: Value already found while in Insert mode in table m_t at key \"k\""}
+{"code": "(module m g (defcap g () true) (defschema s a:integer) (deftable t:{s}))\n(create-table t)\n(read t \"zz\")", "repl": "No value found in table m_t for key: zz"}
+{"code": "(module m g (defcap g () true) (defun f (x:integer) x))\n(m.f \"a\")", "repl": "Runtime typecheck failure, argument is string , but expected type integer"}
+{"code": "(module m g (defcap g () true) (defcap O () @managed true) (defun f () (install-capability (O)) (with-capability (O) 1) (with-capability (O) 2)))\n(m.f)", "repl": "One-shot managed capability used more than once"}
+{"code": "(module m g (defcap g () true) (defcap U () true) (defun f () (install-capability (U))))\n(m.f)", "repl": "Install capability error: capability is not managed and cannot be installed: m.U"}
+{"code": "(module m g (defcap g () true) (defcap C (x:integer) true) (defun f () (enforce-guard (create-capability-guard (C 1)))))\n(m.f)", "repl": "Capability not acquired: CapabilityGuard {name: m.C,args: [1],pactId: }"}
+{"code": "(namespace \"nope\")", "repl": "Namespace not found: nope"}
+{"code": "(describe-keyset \"nope\")", "repl": "Cannot find keyset in database: 'nope"}
+{"code": "(str-to-int \"1a\")", "repl": "Decoding error: character 'a' is out of range for base 10: 1a"}
+{"code": "(format \"{} {}\" [1])", "repl": "native execution failure, format failed with message: not enough arguments for template"}
+{"code": "(enumerate 0 10 -1)", "repl": "Enumeration error: enumerate: increment diverges below from interval bounds."}
+{"code": "(module m g (defcap g () true) (defpact p () (step 1) (step 2)))\n(m.p)\n(m.p)", "repl": "defpact execution context already in the environment:  defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g"}

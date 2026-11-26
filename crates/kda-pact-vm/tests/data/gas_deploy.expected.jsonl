@@ -1,0 +1,4 @@
+{"setup": "", "code": "(module m g (defcap g () true) (defun f () 1))", "milligas": 161015, "error": null}
+{"setup": "(module m g (defcap g () true) (defun f () 1))", "code": "(module n g (defcap g () true) (defun h () (m.f)) (defun k () (+ (h) (m.f))))", "milligas": 369465, "error": null}
+{"setup": "", "code": "(interface i (defun f:integer (x:integer)) (defconst K 1) (defschema s a:integer))", "milligas": 137900, "error": null}
+{"setup": "(interface i (defun f:integer (x:integer)))", "code": "(module m g (implements i) (defcap g () true) (defun f:integer (x:integer) x))", "milligas": 200915, "error": null}

@@ -1,0 +1,213 @@
+//! What a transaction runs with: signers, message data, chain data, flags
+//! and the gas limit.
+
+use std::collections::BTreeMap;
+
+use kda_pact_db::ExecutionMode;
+use kda_pact_num::Decimal;
+use kda_pact_value::{Hash, PactValue, QualifiedName, Text};
+
+use crate::state::{DefPactStep, QualCap};
+
+/// The reference's execution flags, in its order; Chainweb sets them per
+/// fork.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Flag {
+  /// Accepted and recorded; the Pact 5 evaluator never reads it.
+  DisableModuleInstall,
+  DisableHistoryInTransactionalMode,
+  AllowReadInLocal,
+  DisablePactEvents,
+  EnforceKeyFormats,
+  RequireKeysetNs,
+  DisableRuntimeRtc,
+  EnableLegacyEventHashes,
+  DisablePact51,
+  DisablePact52,
+  DisablePact53,
+  DisablePact54,
+  DisableReentrancyCheck,
+  DisablePact54Fix,
+}
+
+impl Flag {
+  pub const ALL: [Self; 14] = [
+    Self::DisableModuleInstall,
+    Self::DisableHistoryInTransactionalMode,
+    Self::AllowReadInLocal,
+    Self::DisablePactEvents,
+    Self::EnforceKeyFormats,
+    Self::RequireKeysetNs,
+    Self::DisableRuntimeRtc,
+    Self::EnableLegacyEventHashes,
+    Self::DisablePact51,
+    Self::DisablePact52,
+    Self::DisablePact53,
+    Self::DisablePact54,
+    Self::DisableReentrancyCheck,
+    Self::DisablePact54Fix,
+  ];
+
+  /// The reference's `flagRep`: its constructor name without `Flag`, as
+  /// `env-exec-config` reads and returns it.
+  #[must_use]
+  pub fn name(self) -> &'static str {
+    match self {
+      Self::DisableModuleInstall => "DisableModuleInstall",
+      Self::DisableHistoryInTransactionalMode => "DisableHistoryInTransactionalMode",
+      Self::AllowReadInLocal => "AllowReadInLocal",
+      Self::DisablePactEvents => "DisablePactEvents",
+      Self::EnforceKeyFormats => "EnforceKeyFormats",
+      Self::RequireKeysetNs => "RequireKeysetNs",
+      Self::DisableRuntimeRtc => "DisableRuntimeRTC",
+      Self::EnableLegacyEventHashes => "EnableLegacyEventHashes",
+      Self::DisablePact51 => "DisablePact51",
+      Self::DisablePact52 => "DisablePact52",
+      Self::DisablePact53 => "DisablePact53",
+      Self::DisablePact54 => "DisablePact54",
+      Self::DisableReentrancyCheck => "DisableReentrancyCheck",
+      Self::DisablePact54Fix => "DisablePact54Fix",
+    }
+  }
+
+  #[must_use]
+  pub fn from_name(name: &str) -> Option<Self> {
+    Self::ALL.into_iter().find(|f| f.name() == name)
+  }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags(u32);
+
+impl Flags {
+  #[must_use]
+  pub fn with(self, flag: Flag) -> Self {
+    Self(self.0 | (1 << flag as u32))
+  }
+
+  #[must_use]
+  pub fn has(self, flag: Flag) -> bool {
+    self.0 & (1 << flag as u32) != 0
+  }
+
+  /// The flags Chainweb sets for every transaction on the current fork.
+  #[must_use]
+  pub fn chainweb() -> Self {
+    Self::default()
+      .with(Flag::DisableRuntimeRtc)
+      .with(Flag::DisableHistoryInTransactionalMode)
+      .with(Flag::EnforceKeyFormats)
+      .with(Flag::RequireKeysetNs)
+  }
+}
+
+#[derive(Clone, Debug)]
+pub struct ChainData {
+  pub chain_id: Text,
+  pub block_height: u64,
+  /// Microseconds since the POSIX epoch.
+  pub block_time: i64,
+  pub prev_block_hash: Text,
+  pub sender: Text,
+  pub gas_limit: u64,
+  pub gas_price: Decimal,
+}
+
+impl Default for ChainData {
+  fn default() -> Self {
+    Self {
+      chain_id: "".into(),
+      block_height: 0,
+      block_time: 0,
+      prev_block_hash: "".into(),
+      sender: "".into(),
+      gas_limit: 0,
+      gas_price: Decimal::default(),
+    }
+  }
+}
+
+#[derive(Clone, Debug)]
+pub enum NamespacePolicy {
+  /// Root deployment allowed; any new namespace may be defined.
+  Simple,
+  /// Chainweb's: whether root deployment is allowed, and the defun that
+  /// decides whether a new namespace may be defined.
+  Smart { allow_root: bool, manager: QualifiedName },
+}
+
+/// How the reference's types size stored definitions, which prices module
+/// installation: the chain records each location as a line, the REPL as a
+/// span, and the REPL wraps every native reference in its own builtin type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodeSizes {
+  #[default]
+  Chain,
+  Repl,
+}
+
+impl CodeSizes {
+  pub(crate) fn info_bytes(self) -> u64 {
+    match self {
+      Self::Chain => 5,
+      Self::Repl => 21,
+    }
+  }
+
+  pub(crate) fn builtin_bytes(self) -> u64 {
+    match self {
+      Self::Chain => 2,
+      Self::Repl => 4,
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GasModel {
+  /// Nothing is charged.
+  Free,
+  /// The on-chain table model.
+  Table,
+}
+
+#[derive(Clone, Debug)]
+pub struct TxEnv {
+  /// Each signer's public key and the capabilities its signature is scoped
+  /// to (empty: unscoped).
+  pub signers: BTreeMap<Text, Vec<QualCap>>,
+  pub verifiers: BTreeMap<Text, Vec<QualCap>>,
+  pub data: PactValue,
+  pub hash: Hash,
+  pub chain: ChainData,
+  pub mode: ExecutionMode,
+  pub flags: Flags,
+  pub namespace_policy: NamespacePolicy,
+  pub gas_model: GasModel,
+  /// In milligas; no limit records no gas at all, as in the reference.
+  pub gas_limit: Option<u64>,
+  /// The step a continuation transaction runs.
+  pub defpact_step: Option<DefPactStep>,
+  pub code_sizes: CodeSizes,
+}
+
+impl TxEnv {
+  /// The REPL's defaults: no signers, empty data, the hash of the empty
+  /// string, transactional, no flags, simple namespace policy, free gas.
+  #[must_use]
+  pub fn new(hash: Hash) -> Self {
+    Self {
+      signers: BTreeMap::new(),
+      verifiers: BTreeMap::new(),
+      data: PactValue::Object(std::sync::Arc::default()),
+      hash,
+      chain: ChainData::default(),
+      mode: ExecutionMode::Transactional,
+      flags: Flags::default(),
+      namespace_policy: NamespacePolicy::Simple,
+      gas_model: GasModel::Free,
+      gas_limit: None,
+      defpact_step: None,
+      code_sizes: CodeSizes::Chain,
+    }
+  }
+}

@@ -1,0 +1,43 @@
+//! Pact's evaluator: terms, natives, gas, capabilities, defpacts and module
+//! installation, over a [`kda_pact_db::PactDb`], with the reference's chain
+//! (CEK) semantics.
+//!
+//! A [`Machine`] owns a database and a [`TxEnv`]. [`Machine::exec`] runs a
+//! program as one transaction and [`Machine::continue_pact`] runs a defpact
+//! continuation, each returning a [`TxResult`]. A REPL drives the same
+//! machine one form at a time instead: [`Machine::run_source`] and
+//! [`Machine::run_item`] evaluate against the current state without any
+//! transaction boundary, [`Machine::db_mut`] begins and ends transactions,
+//! [`Machine::set_tx_env`] changes data, signers, chain data, flags and gas
+//! between forms, and [`Machine::state_mut`] reads and resets loaded
+//! modules, capabilities, events and defpact state. Host natives
+//! ([`HostNatives`]) are called with the machine and can apply closures
+//! through [`Machine::apply_value`].
+//!
+//! Errors carry both renderings: [`PactError::on_chain_message`] is the
+//! bounded text a transaction result records, and `Display` is the REPL's.
+
+mod caps;
+mod compare;
+mod defpact;
+pub mod env;
+pub mod error;
+pub mod gas;
+mod guards;
+pub mod host;
+mod interpret;
+mod machine;
+mod natives;
+mod repl_text;
+mod sizeof;
+pub mod state;
+mod typecheck;
+pub mod value;
+
+pub use env::{ChainData, CodeSizes, Flag, Flags, GasModel, NamespacePolicy, TxEnv};
+pub use error::{ErrorKind, EvalError, PACT_VERSION, PactError, UserError, Version};
+pub use gas::GasLogEntry;
+pub use host::{HostNatives, SpvSupport};
+pub use interpret::{CompileValue, TxResult};
+pub use machine::{Env, Machine};
+pub use value::Value;
