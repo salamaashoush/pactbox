@@ -4,6 +4,7 @@ resolver = "3"
 # everyone else's build.
 members = [
   "crates/kda-pact-api",
+  "crates/kda-pact-bench",
   "crates/kda-pact-cli",
   "crates/kda-pact-conformance",
   "crates/kda-pact-crypto",
@@ -14,6 +15,7 @@ members = [
   "crates/kda-pact-lsp",
   "crates/kda-pact-num",
   "crates/kda-pact-repl",
+  "crates/kda-pact-server",
   "crates/kda-pact-syntax",
   "crates/kda-pact-typecheck",
   "crates/kda-pact-value",
@@ -38,6 +40,7 @@ kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
 kda-pact-fmt = { path = "crates/kda-pact-fmt" }
 kda-pact-num = { path = "crates/kda-pact-num" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
+kda-pact-server = { path = "crates/kda-pact-server" }
 kda-pact-syntax = { path = "crates/kda-pact-syntax" }
 kda-pact-typecheck = { path = "crates/kda-pact-typecheck" }
 kda-pact-value = { path = "crates/kda-pact-value" }
