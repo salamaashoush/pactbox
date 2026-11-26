@@ -83,6 +83,8 @@ enum Command {
   Builtins,
   /// Generate an ed25519 keypair.
   Keygen(keygen::KeygenArgs),
+  /// Run the language server on standard input and output.
+  Lsp,
 }
 
 #[derive(Args, Clone, Copy, Default)]
@@ -164,6 +166,13 @@ fn main() -> ExitCode {
       ExitCode::SUCCESS
     },
     Some(Command::Keygen(args)) => keygen::run(&args),
+    Some(Command::Lsp) => match kda_pact_lsp::run_stdio() {
+      Ok(()) => ExitCode::SUCCESS,
+      Err(e) => {
+        eprintln!("pact lsp: {e}");
+        ExitCode::FAILURE
+      },
+    },
   }
 }
 

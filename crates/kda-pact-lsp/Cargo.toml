@@ -1,0 +1,22 @@
+[package]
+name = "kda-pact-lsp"
+description = "Language server for the Pact smart contract language"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crossbeam-channel = "0.5"
+kda-pact-fmt.workspace = true
+kda-pact-ir.workspace = true
+kda-pact-repl.workspace = true
+kda-pact-syntax.workspace = true
+lsp-server = "0.10"
+lsp-types = "0.97"
+serde_json = "1"

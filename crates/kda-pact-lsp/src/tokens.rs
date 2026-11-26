@@ -1,0 +1,210 @@
+//! Semantic tokens: every token classified by what it is, names by what
+//! they resolve to.
+
+use std::collections::BTreeMap;
+
+use kda_pact_syntax::SyntaxKind as K;
+use kda_pact_syntax::ast::SyntaxNode;
+use lsp_types::{
+  SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens, SemanticTokensLegend, SemanticTokensParams,
+  SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult,
+};
+
+use crate::lines::to_u32;
+use crate::model::{DefKind, LocalKind};
+use crate::workspace::{FileId, Resolved, Workspace};
+
+const TYPES: [SemanticTokenType; 13] = [
+  SemanticTokenType::NAMESPACE,
+  SemanticTokenType::TYPE,
+  SemanticTokenType::STRUCT,
+  SemanticTokenType::INTERFACE,
+  SemanticTokenType::FUNCTION,
+  SemanticTokenType::PARAMETER,
+  SemanticTokenType::VARIABLE,
+  SemanticTokenType::PROPERTY,
+  SemanticTokenType::KEYWORD,
+  SemanticTokenType::STRING,
+  SemanticTokenType::NUMBER,
+  SemanticTokenType::COMMENT,
+  SemanticTokenType::OPERATOR,
+];
+
+const MODIFIERS: [SemanticTokenModifier; 4] = [
+  SemanticTokenModifier::DECLARATION,
+  SemanticTokenModifier::READONLY,
+  SemanticTokenModifier::DEFAULT_LIBRARY,
+  SemanticTokenModifier::DOCUMENTATION,
+];
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum Ty {
+  Namespace,
+  Type,
+  Struct,
+  Interface,
+  Function,
+  Parameter,
+  Variable,
+  Property,
+  Keyword,
+  String,
+  Number,
+  Comment,
+  Operator,
+}
+
+const DECLARATION: u32 = 1;
+const READONLY: u32 = 1 << 1;
+const DEFAULT_LIBRARY: u32 = 1 << 2;
+const DOCUMENTATION: u32 = 1 << 3;
+
+pub(crate) fn legend() -> SemanticTokensLegend {
+  SemanticTokensLegend {
+    token_types: TYPES.to_vec(),
+    token_modifiers: MODIFIERS.to_vec(),
+  }
+}
+
+fn def_class(kind: DefKind) -> (Ty, u32) {
+  match kind {
+    DefKind::Defun | DefKind::Defcap | DefKind::Defpact => (Ty::Function, 0),
+    DefKind::Defconst => (Ty::Variable, READONLY),
+    DefKind::Defschema => (Ty::Struct, 0),
+    DefKind::Deftable => (Ty::Variable, 0),
+  }
+}
+
+fn class(ws: &Workspace, symbol: Resolved, text: &str) -> (Ty, u32) {
+  match symbol {
+    Resolved::Native if text.starts_with(|c: char| c.is_alphabetic()) => (Ty::Function, DEFAULT_LIBRARY),
+    Resolved::Native => (Ty::Operator, DEFAULT_LIBRARY),
+    Resolved::TypeName => (Ty::Type, DEFAULT_LIBRARY),
+    Resolved::Module(f, m) if ws.module_decl(f, m).interface => (Ty::Interface, 0),
+    Resolved::Module(..) | Resolved::Namespace => (Ty::Namespace, 0),
+    Resolved::Def(f, d) => def_class(ws.def(f, d).kind),
+    Resolved::Local(f, l) => match ws.local(f, l).kind {
+      LocalKind::Param | LocalKind::Lambda => (Ty::Parameter, 0),
+      LocalKind::Let | LocalKind::Bind => (Ty::Variable, 0),
+    },
+  }
+}
+
+/// The string tokens that are docstrings or `@doc` text.
+fn doc_strings(node: SyntaxNode<'_>, out: &mut Vec<u32>) {
+  for child in node.child_nodes() {
+    if matches!(child.kind(), K::DocString | K::DocAnnotation) {
+      out.extend(child.token(K::String).map(kda_pact_syntax::ast::SyntaxToken::offset));
+    } else {
+      doc_strings(child, out);
+    }
+  }
+}
+
+/// Names classified by start offset.
+fn names(ws: &Workspace, file: FileId) -> BTreeMap<u32, (Ty, u32)> {
+  let model = ws.model(file);
+  let mut out = BTreeMap::new();
+  for r in &model.refs {
+    if let Some(symbol) = ws.resolve(file, r) {
+      out.insert(r.span.start, class(ws, symbol, model.slice(&r.span)));
+    }
+  }
+  for m in &model.modules {
+    let ty = if m.interface { Ty::Interface } else { Ty::Namespace };
+    out.insert(m.name_span.start, (ty, DECLARATION));
+  }
+  for d in &model.defs {
+    let (ty, mods) = def_class(d.kind);
+    out.insert(d.name_span.start, (ty, mods | DECLARATION));
+    if d.kind == DefKind::Defschema {
+      for f in &d.params {
+        out.insert(f.span.start, (Ty::Property, DECLARATION));
+      }
+    }
+  }
+  for l in &model.locals {
+    let ty = match l.kind {
+      LocalKind::Param | LocalKind::Lambda => Ty::Parameter,
+      LocalKind::Let | LocalKind::Bind => Ty::Variable,
+    };
+    out.insert(l.span.start, (ty, DECLARATION));
+  }
+  out
+}
+
+fn encode(ws: &Workspace, file: FileId, within: Option<&std::ops::Range<u32>>) -> Vec<SemanticToken> {
+  let model = ws.model(file);
+  let names = names(ws, file);
+  let mut docs = Vec::new();
+  doc_strings(SyntaxNode::root(&model.text, &model.parse), &mut docs);
+  let tokens = &model.parse.tokens;
+  let mut out = Vec::new();
+  let (mut line, mut col) = (0, 0);
+  for i in 0..tokens.len() {
+    let start = tokens.starts[i];
+    let end = tokens.starts[i + 1];
+    if within.as_ref().is_some_and(|r| end <= r.start || start >= r.end) {
+      continue;
+    }
+    let kind = tokens.kinds[i];
+    let class = match kind {
+      K::Comment => Some((Ty::Comment, 0)),
+      K::String if docs.binary_search(&start).is_ok() => Some((Ty::String, DOCUMENTATION)),
+      K::String | K::Tick => Some((Ty::String, 0)),
+      K::Number => Some((Ty::Number, 0)),
+      K::Ident => names.get(&start).copied(),
+      k if k.is_token() && !k.canonical_text().is_empty() && k.canonical_text().starts_with(char::is_alphabetic) => {
+        Some((Ty::Keyword, 0))
+      },
+      K::DocAnn | K::ModelAnn | K::EventAnn | K::ManagedAnn => Some((Ty::Keyword, 0)),
+      _ => None,
+    };
+    let Some((ty, mods)) = class else { continue };
+    // Tokens may not span lines, so a multi-line string is one per line.
+    let text = &model.text[start as usize..end as usize];
+    let mut offset = start;
+    for piece in text.split_inclusive('\n') {
+      let content = piece.trim_end_matches(['\n', '\r']);
+      let length = to_u32(content.encode_utf16().count());
+      if length > 0 {
+        let pos = model.lines.position(&model.text, offset);
+        let delta_line = pos.line - line;
+        let delta_start = if delta_line == 0 {
+          pos.character - col
+        } else {
+          pos.character
+        };
+        out.push(SemanticToken {
+          delta_line,
+          delta_start,
+          length,
+          token_type: ty as u32,
+          token_modifiers_bitset: mods,
+        });
+        (line, col) = (pos.line, pos.character);
+      }
+      offset += to_u32(piece.len());
+    }
+  }
+  out
+}
+
+pub(crate) fn full(ws: &Workspace, p: &SemanticTokensParams) -> Option<SemanticTokensResult> {
+  let file = ws.lookup(&p.text_document.uri)?;
+  Some(SemanticTokensResult::Tokens(SemanticTokens {
+    result_id: None,
+    data: encode(ws, file, None),
+  }))
+}
+
+pub(crate) fn range(ws: &Workspace, p: &SemanticTokensRangeParams) -> Option<SemanticTokensRangeResult> {
+  let file = ws.lookup(&p.text_document.uri)?;
+  let model = ws.model(file);
+  let within = model.offset(p.range.start)..model.offset(p.range.end);
+  Some(SemanticTokensRangeResult::Tokens(SemanticTokens {
+    result_id: None,
+    data: encode(ws, file, Some(&within)),
+  }))
+}

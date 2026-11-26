@@ -140,7 +140,8 @@ const PROP_START: TokenSet = set(&[
 ]);
 const PROP_IN_PARENS: TokenSet = PROP_START.union(set(&[K::RParen]));
 const PROP_IN_BRACKETS: TokenSet = PROP_START.union(set(&[K::RBracket]));
-const PRIM_TYPES: &[&str] = &[
+/// The primitive type names a type annotation accepts.
+pub const PRIM_TYPES: &[&str] = &[
   "integer", "bool", "unit", "guard", "decimal", "time", "string", "list", "object", "keyset",
 ];
 

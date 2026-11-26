@@ -11,6 +11,7 @@ members = [
   "crates/kda-pact-fmt",
   "crates/kda-pact-db-sqlite",
   "crates/kda-pact-ir",
+  "crates/kda-pact-lsp",
   "crates/kda-pact-num",
   "crates/kda-pact-repl",
   "crates/kda-pact-syntax",
@@ -30,6 +31,7 @@ publish = false
 [workspace.dependencies]
 kda-pact-api = { path = "crates/kda-pact-api" }
 kda-pact-ir = { path = "crates/kda-pact-ir" }
+kda-pact-lsp = { path = "crates/kda-pact-lsp" }
 kda-pact-crypto = { path = "crates/kda-pact-crypto" }
 kda-pact-db = { path = "crates/kda-pact-db" }
 kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
