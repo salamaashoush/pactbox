@@ -512,6 +512,31 @@ The outer command is `{"hash":...,"sigs":[{"sig":"<hex>"}],"cmd":"<payload>"}`.
   the same command fails with
   `Request key: <k> has already been submitted. If you are resubmitting a valid transaction, try changing the nonce in the payload`
   (HTTP 400).
+  The command runs (and a `/send` commits) before the history check, so a
+  resubmitted command's writes are kept; a batch stops at its first such
+  command, the ones before it recorded (probed).
+- Request keys are the hash the command claims; a command that fails
+  verification is recorded as `EvalError`
+  `Program encountered an unhandled error: Invalid command: <reason>`.
+  Empty code fails with `... unhandled error: empty input` but keeps its
+  `logs` and `txId`. A continuation with a proof fails with
+  `Continuation error: Cross-chain continuations not supported`.
+- `/poll` answers 404 if any key is unknown, otherwise an object keyed in
+  the legacy hash-map order, each key once; `/listen` never waits.
+- servant's checks, in order: unknown path 404 (one trailing `/` is
+  ignored, segments are percent-decoded), method 405 (`/version` takes GET
+  and HEAD), `Accept` 406 (http-media matching; the answer is
+  `application/json;charset=utf-8`), `Content-Type` 415 (any
+  `application/json`, parameters ignored; none is `octet-stream`), body
+  400 with aeson's message. Error bodies are plain text with no
+  `Content-Type`. JSON syntax errors carry aeson 2.2's decoder messages
+  (`Unexpected end-of-input, expecting JSON value`, `Trailing garbage`).
+- CORS is wai-cors: with an `Origin`, `OPTIONS` is answered for any path
+  (`Access-Control-Allow-Methods: GET, POST, HEAD`, the allowed headers
+  `authorization, content-type, Accept, Accept-Language, Content-Language`,
+  `Max-Age: 86400`), a refused preflight is a 400 with
+  `Content-Type: text/html; charset-utf-8`, and other responses gain
+  `Access-Control-Allow-Origin: *`.
 - Result shape (observed):
   `{"gas":0,"result":{"status":"success","data":<value>},"reqKey":...,"logs":<b64 hash of tx logs>,"metaData":null,"continuation":<defpact exec or null>,"txId":<n or null>}`;
   failures carry

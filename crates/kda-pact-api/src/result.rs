@@ -1,14 +1,12 @@
 //! Command results as the reference's request API and chainweb encode them.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use kda_pact_crypto::PactHash;
+use kda_pact_db::{DefPactContinuation, DefPactExec, NestedDefPactExec, Yield};
+use kda_pact_value::PactValue;
 use kda_pact_value::json::Json;
-use kda_pact_value::names::QualifiedName;
 use kda_pact_value::names::{DefPactId, FullyQualifiedName, ModuleHash, ModuleName};
-use kda_pact_value::value::Object;
-use kda_pact_value::{PactValue, Text};
 
 use crate::json::{ObjectWriter, array, optional_string, string, write_json};
 
@@ -151,50 +149,6 @@ impl PactEvent {
     string(o.key("moduleHash"), &self.module_hash.to_string());
     o.finish();
   }
-}
-
-/// The state of the defpact a command started or continued.
-#[derive(Clone, Debug)]
-pub struct DefPactExec {
-  pub step_count: u32,
-  pub yield_: Option<Yield>,
-  pub step: u32,
-  pub id: DefPactId,
-  pub continuation: DefPactContinuation,
-  pub step_has_rollback: bool,
-  pub nested: BTreeMap<DefPactId, NestedDefPactExec>,
-}
-
-/// A nested defpact's state, kept inside its parent's.
-#[derive(Clone, Debug)]
-pub struct NestedDefPactExec {
-  pub step_count: u32,
-  pub yield_: Option<Yield>,
-  pub step: u32,
-  pub id: DefPactId,
-  pub continuation: DefPactContinuation,
-  pub nested: BTreeMap<DefPactId, NestedDefPactExec>,
-}
-
-/// The defpact being run and the arguments it started with.
-#[derive(Clone, Debug)]
-pub struct DefPactContinuation {
-  pub name: QualifiedName,
-  pub args: Vec<PactValue>,
-}
-
-/// What a step yields, and for a cross-chain yield where it may resume.
-#[derive(Clone, Debug)]
-pub struct Yield {
-  pub data: Arc<Object>,
-  pub provenance: Option<Provenance>,
-  pub source_chain: Option<Text>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Provenance {
-  pub target_chain: Text,
-  pub module_hash: ModuleHash,
 }
 
 /// The fields a running defpact and a nested one share.

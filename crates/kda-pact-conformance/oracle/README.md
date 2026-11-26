@@ -40,3 +40,10 @@ Storage and logs:
   module rows, for the legacy decoding tests.
 - `p4send.py <file>`: sends each `----`-separated program to a Pact 4
   server (`PACT_SERVER`) and prints the results.
+
+Server (in `server/`):
+
+- `probe.py <host> <port>`: sends the recorded request sequence to a
+  server (ours or `pact -s`) and saves every response; `diff.py` compares
+  two such recordings; `restart.py` repeats a run across a restart with a
+  `persistDir`; `mk.py` builds the signed requests; `lib.py` is shared.

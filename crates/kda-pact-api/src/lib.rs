@@ -19,9 +19,6 @@ pub use command::{
 pub use http::{ListenRequest, PollRequest, PollResponse, RequestKeys, SubmitBatch};
 pub use json::{DecodeError, JsonPath};
 pub use request::{ApiKeyPair, ApiPublicMeta, ApiRequest, ApiSigner, RequestError};
-pub use result::{
-  CommandResult, DefPactContinuation, DefPactExec, ErrorInfo, NestedDefPactExec, OnChainError, PactEvent, PactResult,
-  Provenance, Yield,
-};
+pub use result::{CommandResult, ErrorInfo, OnChainError, PactEvent, PactResult};
 pub use verify::{CommandError, VerifiedCommand, verify_user_sig};
 pub use yaml::{PathElement, YamlError, parse_yaml};

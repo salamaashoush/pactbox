@@ -60,6 +60,10 @@ struct Cli {
   #[arg(short, long)]
   coverage: bool,
 
+  /// As with `pact server`, spelled as the reference spells it.
+  #[arg(short = 's', long = "server", value_name = "CONFIG", conflicts_with_all = ["files", "coverage"])]
+  server: Option<PathBuf>,
+
   #[command(flatten)]
   session: SessionArgs,
 }
@@ -85,6 +89,12 @@ enum Command {
   Keygen(keygen::KeygenArgs),
   /// Run the language server on standard input and output.
   Lsp,
+  /// Serve the Pact HTTP API (`/send`, `/local`, `/poll`, `/listen`) with
+  /// the settings in a YAML config file.
+  Server {
+    /// The config file: `port`, `persistDir`, `logDir`, `gasLimit`.
+    config: PathBuf,
+  },
 }
 
 #[derive(Args, Clone, Copy, Default)]
@@ -150,9 +160,31 @@ pub(crate) fn write_coverage(path: &Path, report: &kda_pact_repl::LcovReport) ->
   std::fs::write(path, report.to_string()).map_err(with_path)
 }
 
+/// A config the server cannot load is reported on standard output with a
+/// zero exit status, as the reference does.
+fn server(config: &Path) -> ExitCode {
+  let config = match kda_pact_server::ServerConfig::load(config) {
+    Ok(c) => c,
+    Err(e) => {
+      outln!("{e}");
+      return ExitCode::SUCCESS;
+    },
+  };
+  match kda_pact_server::serve_blocking(config) {
+    Ok(()) => ExitCode::SUCCESS,
+    Err(e) => {
+      eprintln!("pact server: {e}");
+      ExitCode::FAILURE
+    },
+  }
+}
+
 fn main() -> ExitCode {
   let cli = Cli::parse();
   let style = Style::detect();
+  if let Some(config) = &cli.server {
+    return server(config);
+  }
   match cli.command {
     None if cli.files.is_empty() => interactive::run(cli.session.config(false), style),
     None => run(&cli.files, false, cli.session.config(cli.coverage), style),
@@ -166,6 +198,7 @@ fn main() -> ExitCode {
       ExitCode::SUCCESS
     },
     Some(Command::Keygen(args)) => keygen::run(&args),
+    Some(Command::Server { config }) => server(&config),
     Some(Command::Lsp) => match kda_pact_lsp::run_stdio() {
       Ok(()) => ExitCode::SUCCESS,
       Err(e) => {

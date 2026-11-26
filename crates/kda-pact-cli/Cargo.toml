@@ -23,6 +23,7 @@ kda-pact-fmt.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-lsp.workspace = true
 kda-pact-repl.workspace = true
+kda-pact-server.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-vm.workspace = true
 rustyline = "19"

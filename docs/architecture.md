@@ -261,3 +261,8 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   earlier one; module sources are looked up in the modules table, so
   `describe-module` returns empty code; and a source is stored as a CBOR
   byte string of its UTF-8, not as text.
+- The `pact -s` server (`kda-pact-server`) records a result under the hash
+  a command claims, `/local` results included, and runs a command whose
+  key already has a result before refusing it with a 400, so a resent
+  `/send` keeps its writes; `/poll` fails with 404 if any key is unknown,
+  and `/listen` answers 404 at once rather than waiting.
