@@ -54,11 +54,26 @@ kda-pact-repl         REPL engine, REPL natives, test runner, static check
 kda-pact-fmt          formatter
 kda-pact-lsp          language server (lsp-server), per-file cached analyses
 kda-pact-cli          the `pact` binary
-kda-pact-network       in-process multi-chain network for local testing
+kda-pact-network      in-process multi-chain network for local testing
+kda-chainweb-version  network definitions: graphs, forks, upgrades, rules
+kda-chainweb-payload  Merkle trees and block payloads
+kda-chainweb-header   block headers, encodings, genesis headers, consensus, cuts
+kda-chainweb-data     recorded genesis payloads and upgrade transactions
+kda-chainweb-spv      SPV output proofs and their verification
+kda-chainweb-pact     the Pact service: commands, coinbase, block validation
+kda-chainweb-sync     block sources for replay and catch-up
+kda-chainweb-store    header, payload and branch stores, per-chain Pact state, replay
+kda-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
 kda-pact-bench        benchmarks against the reference
 kda-pact-conformance  differential tests against the reference binary
 kda-pact-wasm         the toolchain for a browser, through wasm-bindgen
 ```
+
+Chainweb ran Pact 4 before its Pact 5 fork. As in the reference's Pact 5
+there is no Pact 4 evaluator: Pact 5 reads what Pact 4 stored (modules,
+rows, keysets, defpacts) and runs it with Pact 5 semantics, and a node
+starts from a snapshot of a chain's state at or after the fork instead of
+executing the blocks before it.
 
 Syntax, numbers, values, IR, the VM and the analysis crates do no I/O
 and take no async runtime, and everything up to the REPL and the language
@@ -201,8 +216,21 @@ chain's next block and cross-chain defpacts redeemed with the network's
 SPV proofs (`kda-pact-repl`, `chains`). Single-chain sessions are
 unchanged. `pact server --chains` serves such a network as a Chainweb
 node (`kda-pact-server`, `node`), running commands as Chainweb's
-`applyCmd` does (`kda-pact-network`, `apply`). `docs/multi-chain.md`
-describes the natives, flags and routes.
+`applyCmd` does (`kda-chainweb-pact`). `docs/multi-chain.md` describes
+the natives, flags and routes; `docs/plans/chainweb.md` the Chainweb
+crates the network is built on and the node they lead to.
+
+## Tests
+
+`pact test` runs scripts as test files (`kda-pact-repl`, `test_runner`):
+transactions are suites and top-level expectations are tests, found
+statically (`select`) and filled in as the script runs into one result
+model (`report`) that every reporter, the language server and the
+playground read. The REPL natives added for testing (`expect-emitted`)
+are host natives the reference lacks: appended after the reference's
+natives, outside the shadowing check, and yielding to a script's own
+definition of the same name. `docs/testing.md` describes the model, the
+reporters and why each native exists.
 
 ## Conformance
 
@@ -351,6 +379,19 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   no stack and no location (`<toplevel>:0`): the reference catches such
   Haskell exceptions only around the whole transaction (`kda-pact-vm`,
   `Machine::error`).
+- Chainweb's mempool visits transactions in the order of a Haskell
+  `HashMap` keyed by transaction hash (hashable 1.5.1.0's hash of the
+  hash's first eight bytes, then unordered-containers' five-bit groups
+  from the lowest). It decides which of the transactions with one gas
+  price fill a block, their order there (the reverse of the order taken
+  within a round, later rounds first), and `getPending`'s order
+  (`kda-chainweb-mempool`, `order`).
+- `/send` checks a batch keyed by transaction hash, so a command repeated
+  in one batch has one result, at its last position, and joins the block
+  once (`kda-chainweb-mempool`, `Mempool::insert_check`).
+- Every transaction of one mempool insertion takes the same recent-log
+  id, and a sync session looks up the group of missing hashes it
+  collected even when it is empty (`kda-chainweb-mempool`, `sync`).
 - Coverage (`pact -c`) counts each term the reference's REPL evaluator
   evaluates, including terms it builds itself: a constant at the call's
   span after `compose-capability`, after `test-capability` of a managed or
@@ -369,6 +410,9 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   objects in values and fail the row in code; a partially applied special
   form becomes a lambda whose parameter indices are the reference's, not
   the binders' (`(if c t)` refers to its missing branch as index 1).
+  Before Chainweb's `chainweb228Pact` fork a stored module naming
+  `hash-keccak256` or `hash-poseidon` does not decode
+  (`pact5Serialiser`; `kda-pact-ir`, `LegacyNatives`).
 - SQLite storage: a read or write on a table that was never created fails
   inside SQLite and reports as "Unknown exception"; creating a table twice
   succeeds and logs it again; transaction ids restart at 0 whenever the
@@ -423,3 +467,33 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   and a branch query over too many bounds answers 400 with its message as
   a JSON string and no content type (`kda-pact-network`, `rest`;
   `kda-pact-server`, `node`).
+- Header validation reports every failure Chainweb's does, in its order,
+  a kind repeated where Chainweb checks it more than once (fork votes,
+  three ways). `IncorrectGenesisParent` is never reported: Chainweb's
+  check reads `isGenesis ==> (hasGenesisParent && hasGenesisParent) ==>
+  isGenesis` by operator precedence, which always holds, so a header at
+  its chain's genesis height is its own parent whatever parent it names.
+  An adjacent parent named by a chain's genesis parent hash is that
+  chain's genesis header, which a header past genesis then fails as an
+  `AdjacentParentChainMismatch`. A header's version is resolved from the
+  code it carries, so a header claiming another network's code is judged
+  by that network's rules; an unknown code or chain is an error, not a
+  failure. A division by zero (a target of zero, an epoch of no duration
+  under the legacy adjustment) rejects the header with the failures
+  found before it, or with an arithmetic error if there were none, as
+  Chainweb's lazy failure list does (`kda-chainweb-header`, `validation`).
+- Targets, difficulties and weights are 256-bit words that wrap: an
+  adjusted target is rounded up and reduced modulo 2^256, so the clamp to
+  the largest target never applies and a negative epoch duration wraps;
+  the legacy adjustment rounds the difficulty up before dividing, so a
+  target rounded down in one epoch drifts harder in the next. The
+  emergency adjustment before `slowEpoch` measures against the version's
+  window, not the first epoch's, and leaves the epoch start where it was.
+  Fork vote counts are summed in 32 bits and the decision rounds half to
+  even (`kda-chainweb-header`, `difficulty`, `validation`).
+- Chainweb's `checkBraidingOfCut`, used only in its tests, throws for a
+  cut in the middle of a graph transition, where a new chain's header
+  names an old chain's header that follows the old graph and does not
+  name it back, though monotonic extension builds such cuts. Cut
+  validity here follows extension: such a pair braids when the newer
+  header names the other or its parent (`kda-chainweb-header`, `cut`).

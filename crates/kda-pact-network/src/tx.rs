@@ -5,7 +5,7 @@ use kda_pact_crypto::{ed25519_sign, encode_base16};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::{DefPactId, PactValue, QualifiedName};
 
-use crate::graph::ChainId;
+use kda_chainweb_version::ChainId;
 
 /// A command before it is addressed to a chain and hashed. Unless given,
 /// the sender is empty, the gas limit is 150,000 at 0.00000001 a unit,

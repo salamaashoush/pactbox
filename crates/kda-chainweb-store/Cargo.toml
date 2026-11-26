@@ -1,0 +1,32 @@
+[package]
+name = "kda-chainweb-store"
+description = "Chainweb node storage: headers, payloads, cut and branches, per-chain Pact state, and replay into them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kda-chainweb-header.workspace = true
+kda-chainweb-pact.workspace = true
+kda-chainweb-payload.workspace = true
+kda-chainweb-spv.workspace = true
+kda-chainweb-sync.workspace = true
+kda-chainweb-version.workspace = true
+kda-pact-db.workspace = true
+kda-pact-db-sqlite.workspace = true
+kda-pact-ir.workspace = true
+kda-pact-value.workspace = true
+kda-pact-vm.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[dev-dependencies]
+kda-chainweb-data.workspace = true
+kda-pact-api.workspace = true
+kda-pact-network.workspace = true
+kda-pact-num.workspace = true

@@ -1,7 +1,7 @@
-//! What every chain starts with: its version's genesis block, built as
-//! Chainweb's `ea` tool builds it. Each transaction comes from a request
-//! YAML file copied from chainweb-node (`genesis/<version>/`, whose README
-//! names the revision), built as Pact 4's `pact -a` builds it. `ea` then
+//! What every chain starts with: the development network's genesis block,
+//! built as Chainweb's `ea` tool builds it. Each transaction comes from a
+//! request YAML file copied from chainweb-node (`genesis/development/`,
+//! whose README names the revision), built as Pact 4's `pact -a` builds it. `ea` then
 //! sets the payload's creation time to 0 and its TTL to two days and
 //! encodes it again, keeping the request key and signatures of the payload
 //! it was built with, so a genesis command's hash is not the hash of its
@@ -13,14 +13,13 @@ use kda_pact_api::{ApiPublicMeta, ApiRequest, Command, Payload, RequestError, Re
 use kda_pact_num::Integer;
 use kda_pact_value::Time;
 
-use crate::graph::ChainId;
-use crate::version::{ChainwebVersion, GenesisRequest};
+use kda_chainweb_version::ChainId;
 
 /// `defaultMaxTTL`, two days in seconds, which `ea` gives every genesis
 /// payload.
 const EA_TTL: i64 = 172_800;
 
-/// The files of a version's genesis directory, by path within it.
+/// The files of a genesis directory, by path within it.
 pub type GenesisFiles = &'static [(&'static str, &'static str)];
 
 macro_rules! genesis_file {
@@ -29,7 +28,7 @@ macro_rules! genesis_file {
   };
 }
 
-pub(crate) const DEVELOPMENT_FILES: GenesisFiles = &[
+const DEVELOPMENT_FILES: GenesisFiles = &[
   genesis_file!("pact/coin-contract/v1/load-fungible-asset.yaml"),
   genesis_file!("pact/coin-contract/v1/fungible-v1.pact"),
   genesis_file!("pact/coin-contract/v4/load-fungible-xchain-v1.yaml"),
@@ -55,18 +54,64 @@ pub struct GenesisTx {
   pub payload: Payload,
 }
 
-/// Every genesis transaction of `version`, with the chains that hold it,
+/// A genesis transaction as Chainweb's `ea` tool builds it: a request
+/// YAML file, relative to the genesis directory, and the chains whose
+/// genesis block holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GenesisRequest {
+  pub file: &'static str,
+  pub first: ChainId,
+  pub last: ChainId,
+}
+
+impl GenesisRequest {
+  #[must_use]
+  pub fn holds(&self, chain: ChainId) -> bool {
+    (self.first..=self.last).contains(&chain)
+  }
+}
+
+const fn every_chain(file: &'static str) -> GenesisRequest {
+  GenesisRequest {
+    file,
+    first: ChainId(0),
+    last: ChainId(19),
+  }
+}
+
+/// `fastDevelopment0` and `fastDevelopmentN` in `Ea/Genesis.hs`, in `ea`'s
+/// order: coin contracts, namespaces, keysets, allocations, grants.
+const DEVELOPMENT_REQUESTS: &[GenesisRequest] = &[
+  every_chain("pact/coin-contract/v1/load-fungible-asset.yaml"),
+  every_chain("pact/coin-contract/v4/load-fungible-xchain-v1.yaml"),
+  every_chain("pact/coin-contract/v2/load-fungible-asset-v2.yaml"),
+  every_chain("pact/coin-contract/install-coin-contract.yaml"),
+  every_chain("pact/gas-payer/load-gas-payer.yaml"),
+  every_chain("pact/genesis/ns-v2.yaml"),
+  every_chain("pact/genesis/devnet/keysets.yaml"),
+  every_chain("pact/genesis/devnet/allocations.yaml"),
+  GenesisRequest {
+    file: "pact/genesis/devnet/grants0.yaml",
+    first: ChainId(0),
+    last: ChainId(0),
+  },
+  GenesisRequest {
+    file: "pact/genesis/devnet/grantsN.yaml",
+    first: ChainId(1),
+    last: ChainId(19),
+  },
+];
+
+/// Every development genesis transaction, with the chains that hold it,
 /// in block order.
 ///
 /// # Errors
 ///
 /// A request file that is missing or does not build.
-pub fn transactions(version: &ChainwebVersion) -> Result<Vec<(GenesisRequest, GenesisTx)>, RequestError> {
-  let recipe = version.genesis;
-  recipe
-    .requests
+pub fn development() -> Result<Vec<(GenesisRequest, GenesisTx)>, RequestError> {
+  DEVELOPMENT_REQUESTS
     .iter()
-    .map(|request| Ok((*request, build(recipe.files, request.file)?)))
+    .map(|request| Ok((*request, build(DEVELOPMENT_FILES, request.file)?)))
     .collect()
 }
 

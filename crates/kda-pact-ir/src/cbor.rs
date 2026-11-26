@@ -22,7 +22,7 @@ use crate::env::ModuleData;
 use crate::term::{Arg, Body, ConstValue, Expr, ExprId, Form, Literal, Name, NameKind, Span};
 
 pub use decode::decode_module_data;
-pub use legacy::decode_legacy_module_data;
+pub use legacy::{LegacyNatives, decode_legacy_module_data, decode_legacy_module_data_with};
 
 /// What a location is encoded as, which depends on where the encoding goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

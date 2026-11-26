@@ -1,8 +1,8 @@
 //! Pact's cryptography with the reference's encodings and acceptance rules:
-//! hashing (and Chainweb's SHA-512/256), base64url and hex, Keccak,
-//! Poseidon, BN254 points and pairings, and the ed25519 and WebAuthn
-//! signature schemes. No I/O apart from the random seed of a generated key
-//! pair.
+//! hashing (and Chainweb's SHA-512/256 and Blake2s proof of work),
+//! base64url and hex, Keccak, Poseidon, BN254 points and pairings, and the
+//! ed25519 and WebAuthn signature schemes. No I/O apart from the random
+//! seed of a generated key pair.
 
 mod base16;
 mod base64;
@@ -21,7 +21,7 @@ pub use base64::{
 };
 pub use bn254::{CurveError, G1Point, G2Check, G2Point, g1_add, g1_scalar_mul, g2_add, g2_scalar_mul, pairing_check};
 pub use ed25519::{Ed25519Keypair, ed25519_public_key, ed25519_sign, generate_ed25519_keypair, verify_ed25519};
-pub use hash::{PactHash, blake2b_256};
+pub use hash::{PactHash, blake2b_256, blake2s_256};
 pub use keccak::{hash_keccak256, keccak256, sha3_256};
 pub use poseidon::{PoseidonArityError, poseidon};
 pub use secp256k1::{Secp256k1Error, secp256k1_decompress, secp256k1_recover, secp256k1_verify};

@@ -49,12 +49,39 @@ use crate::term::{Arg, Body, ConstValue, Expr, ExprId, Form, Literal, Name, Name
 
 /// A `SYS:Modules` row Pact 4 wrote, with the definitions it depends on
 /// from other modules; `None` for anything else, as for a row the
-/// reference cannot translate.
+/// reference cannot translate. Natives are read as Chainweb reads them
+/// from its `chainweb228Pact` fork on.
 #[must_use]
 pub fn decode_legacy_module_data(stored: &[u8]) -> Option<(ModuleData, BTreeMap<FullyQualifiedName, Def>)> {
+  decode_legacy_module_data_with(stored, LegacyNatives::All)
+}
+
+/// [`decode_legacy_module_data`] with the natives a stored module may name.
+#[must_use]
+pub fn decode_legacy_module_data_with(
+  stored: &[u8],
+  natives: LegacyNatives,
+) -> Option<(ModuleData, BTreeMap<FullyQualifiedName, Def>)> {
   let json = Json::parse(std::str::from_utf8(stored).ok()?)?;
   let parsed = module_data(&json)?;
-  Translator::default().module_data(&parsed)
+  Translator {
+    natives,
+    ..Translator::default()
+  }
+  .module_data(&parsed)
+}
+
+/// Which natives a module Pact 4 stored may name when Pact 5 reads it
+/// (`IsLegacyPactKeccakPatchEnabled`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LegacyNatives {
+  /// Every native: Chainweb from its `chainweb228Pact` fork on.
+  #[default]
+  All,
+  /// Every native but `hash-poseidon` and `hash-keccak256`, so a module
+  /// naming either does not decode: Chainweb's Pact 5 serialiser before
+  /// `chainweb228Pact` (`serialisePact_lineinfo_pact50`).
+  WithoutKeccakAndPoseidon,
 }
 
 // Pact 4's JSON instances.
@@ -1008,6 +1035,7 @@ fn schema_def(name: &Text, owner: &ModuleName, fields: &[LArg]) -> Option<DefSch
 /// inline Pact 4 definitions and tables, and the names they took.
 #[derive(Default)]
 struct Translator {
+  natives: LegacyNatives,
   generated: BTreeMap<QualifiedName, FullyQualifiedName>,
   defns: BTreeMap<FullyQualifiedName, Def>,
   depth: u32,
@@ -1446,6 +1474,9 @@ impl Translator {
           vec![plain("#constantlyA1"), plain("#constantlyA2")],
           Box::new(bound("#constantlyA1", 1, self.depth + 2)),
         ),
+        "hash-poseidon" | "hash-keccak256" if self.natives == LegacyNatives::WithoutKeccakAndPoseidon => {
+          return None;
+        },
         name => P::Builtin(Builtin::from_name(name)?),
       },
     })
@@ -1809,6 +1840,19 @@ mod tests {
     };
     assert_eq!(index(*cond), ("x".into(), 1));
     assert_eq!(index(*other), ("`lamArg1".into(), 1));
+  }
+
+  /// Before Chainweb's `chainweb228Pact` fork a stored reference to
+  /// `hash-keccak256` or `hash-poseidon` fails the module.
+  #[test]
+  fn keccak_and_poseidon_are_hidden_before_chainweb_2_28() {
+    use super::{LegacyNatives, decode_legacy_module_data_with};
+    for native in ["hash-keccak256", "hash-poseidon"] {
+      let body = format!(r#"{{"var":{{"f":{{"var":{{"direct":{{"pdnat":"{native}"}}}}}}}}}}"#);
+      let json = module(&defun("f", r#"{"name":"x","type":"*"}"#, &body));
+      assert!(decode_legacy_module_data_with(json.as_bytes(), LegacyNatives::All).is_some());
+      assert!(decode_legacy_module_data_with(json.as_bytes(), LegacyNatives::WithoutKeccakAndPoseidon).is_none());
+    }
   }
 
   #[test]

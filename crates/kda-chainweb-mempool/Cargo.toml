@@ -1,0 +1,20 @@
+[package]
+name = "kda-chainweb-mempool"
+description = "A chain's pending transactions as Chainweb keeps them: insert checks, badlist, block filling, reorgs and the sync protocol between peers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kda-chainweb-pact.workspace = true
+kda-chainweb-version.workspace = true
+kda-pact-api.workspace = true
+kda-pact-crypto.workspace = true
+kda-pact-num.workspace = true
+kda-pact-value.workspace = true

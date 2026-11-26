@@ -52,7 +52,23 @@ owner rather than adding a copy.
   processes, counterexample replay): `kda-pact-verify`.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
   `kda-pact-vm`. REPL-only natives are host natives in the REPL crate.
-- Local multi-chain network (Chainweb's Merkle log, headers, payloads,
-  chain graphs, SPV proofs): `kda-pact-network`, which moves into the
-  Chainweb crates when they exist.
+- Chainweb (`docs/plans/chainweb.md` has the layout): network
+  definitions, chain graphs, the fork table, upgrade schedule and height
+  rules: `kda-chainweb-version`. Merkle trees, their tags and block
+  payloads: `kda-chainweb-payload`. Block headers, their encodings and
+  genesis headers: `kda-chainweb-header`. Recorded genesis payloads and
+  upgrade transactions: `kda-chainweb-data`. SPV proofs:
+  `kda-chainweb-spv`. Running commands, coinbase and genesis transactions
+  as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
+  the block `Executor`, a chain's `PactState`: `kda-chainweb-pact`. Block
+  sources (a node's REST API) and their pacing: `kda-chainweb-sync`.
+  Transaction validation before a command runs and `InsertError`:
+  `kda-chainweb-pact` (`validate`). A chain's pending transactions, the
+  mempool's own checks, badlist, block filling, reorganisations and the
+  peer sync protocol: `kda-chainweb-mempool`.
+  Header, payload and branch stores, per-chain Pact state on SQLite, and
+  replay into them: `kda-chainweb-store`.
+- The in-process multi-chain network the REPL and `pact server --chains`
+  run (chains sealing blocks together, the development genesis, its REST
+  views): `kda-pact-network`, built on the Chainweb crates.
 - Differential tests against the reference binary: `kda-pact-conformance`.

@@ -1,0 +1,36 @@
+//! The Pact service: how a chain runs Pact for Chainweb. A command runs
+//! as Chainweb's `applyCmd` runs it (gas bought and redeemed through
+//! `coin`, verifier plugins, the initial gas of its size), a block opens
+//! with the miner's coinbase, genesis transactions run with Chainweb's
+//! grants, and a block's payload is validated by running it on its
+//! parent's state. The version's fork table decides the execution flags.
+//! Every block runs on Pact 5, behind one [`Engine`] trait and one block
+//! [`Executor`]; blocks before the `pact5` fork are not executed, and a
+//! node starts from a snapshot of a chain's state at or after the fork.
+
+mod apply;
+mod block;
+mod engine;
+mod exec;
+mod flags;
+mod miner;
+mod state;
+mod validate;
+mod verifier;
+
+pub use apply::{CommandSizes, GasPurchaseFailure};
+pub use block::{
+  BlockError, Difference, Executed, Executor, executes, no_coinbase, set_legacy_natives, validate_block,
+};
+pub use engine::{CommandOutput, Engine, GenesisEnv, Pact5};
+pub use exec::{
+  BlockEnv, ExecSettings, Fees, Submitted, apply_coinbase, apply_command, apply_genesis, apply_local_command,
+  command_sizes, public_data, try_buy_gas,
+};
+pub use flags::{disabled_before, fork_flags};
+pub use miner::{Miner, block_reward};
+pub use state::PactState;
+pub use validate::{
+  InsertError, MAX_PRICE_PLACES, MAX_SIGNATURES, MAX_TTL, pre_insert_check, preflight, signatures, times,
+  validate_parsed, validate_raw, within_ttl,
+};

@@ -3,6 +3,15 @@ resolver = "3"
 # Listed rather than globbed, so a crate still being created cannot break
 # everyone else's build.
 members = [
+  "crates/kda-chainweb-version",
+  "crates/kda-chainweb-payload",
+  "crates/kda-chainweb-header",
+  "crates/kda-chainweb-spv",
+  "crates/kda-chainweb-store",
+  "crates/kda-chainweb-pact",
+  "crates/kda-chainweb-data",
+  "crates/kda-chainweb-sync",
+  "crates/kda-chainweb-mempool",
   "crates/kda-pact-api",
   "crates/kda-pact-bench",
   "crates/kda-pact-cli",
@@ -34,6 +43,14 @@ authors = ["Salama Ashoush"]
 publish = false
 
 [workspace.dependencies]
+kda-chainweb-version = { path = "crates/kda-chainweb-version" }
+kda-chainweb-payload = { path = "crates/kda-chainweb-payload" }
+kda-chainweb-header = { path = "crates/kda-chainweb-header" }
+kda-chainweb-spv = { path = "crates/kda-chainweb-spv" }
+kda-chainweb-sync = { path = "crates/kda-chainweb-sync" }
+kda-chainweb-pact = { path = "crates/kda-chainweb-pact" }
+kda-chainweb-data = { path = "crates/kda-chainweb-data" }
+kda-chainweb-mempool = { path = "crates/kda-chainweb-mempool" }
 kda-pact-api = { path = "crates/kda-pact-api" }
 kda-pact-conformance = { path = "crates/kda-pact-conformance" }
 kda-pact-ir = { path = "crates/kda-pact-ir" }

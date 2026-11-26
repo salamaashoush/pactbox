@@ -1,0 +1,14 @@
+[package]
+name = "kda-chainweb-version"
+description = "Chainweb network definitions: chain graphs, the fork table, upgrades, difficulty and genesis settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

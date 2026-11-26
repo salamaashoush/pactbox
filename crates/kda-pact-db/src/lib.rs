@@ -9,6 +9,8 @@ mod memory;
 use kda_pact_crypto::PactHash;
 use kda_pact_value::{DefPactId, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, Object, TableName, Text};
 
+pub use kda_pact_ir::cbor::LegacyNatives;
+
 pub use data::{
   DefPactContinuation, DefPactExec, DefRef, DefView, Namespace, NestedDefPactExec, Provenance, StoredModule, Yield,
 };
@@ -251,4 +253,21 @@ pub trait PactDb {
   ///
   /// See the trait.
   fn write_defpact(&mut self, id: &DefPactId, state: DefPactState) -> Result<(), DbError>;
+
+  /// Selects the natives a module Pact 4 stored may name when
+  /// [`PactDb::read_module`] reads it as Pact 5 does: Chainweb hides
+  /// `hash-keccak256` and `hash-poseidon` before its `chainweb228Pact`
+  /// fork, so a module naming either does not decode there. It is set
+  /// between transactions, per block, and a module decoded under one
+  /// setting is never served under the other. The default is
+  /// [`LegacyNatives::All`]; a backend that never holds a module Pact 4
+  /// stored, as the in-memory one, has nothing the setting changes.
+  ///
+  /// # Errors
+  ///
+  /// A transaction open.
+  fn set_legacy_natives(&mut self, natives: LegacyNatives) -> Result<(), DbError> {
+    let _ = natives;
+    Ok(())
+  }
 }

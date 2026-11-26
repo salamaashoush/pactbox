@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use kda_pact_ir::cbor::LegacyNatives;
 use kda_pact_ir::{
   Def, DefCap, DefConst, DefPact, DefSchema, DefTable, Defun, IfDef, Interface, Locations, Module, ModuleData,
 };
@@ -67,7 +68,14 @@ impl StoredModule {
   /// them in that order.
   #[must_use]
   pub fn decode(stored: &[u8], locations: Locations) -> Option<Self> {
-    let (module, deps) = kda_pact_ir::cbor::decode_legacy_module_data(stored)
+    Self::decode_with(stored, locations, LegacyNatives::All)
+  }
+
+  /// [`decode`](Self::decode), with the natives a module Pact 4 stored may
+  /// name.
+  #[must_use]
+  pub fn decode_with(stored: &[u8], locations: Locations, natives: LegacyNatives) -> Option<Self> {
+    let (module, deps) = kda_pact_ir::cbor::decode_legacy_module_data_with(stored, natives)
       .or_else(|| kda_pact_ir::cbor::decode_module_data(stored, locations))?;
     let deps = deps.into_iter().map(|(f, d)| (f, DefRef::Owned(Arc::new(d)))).collect();
     Some(Self { module, deps })

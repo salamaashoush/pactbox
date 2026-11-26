@@ -1,6 +1,6 @@
 [package]
 name = "kda-pact-network"
-description = "A local Chainweb: chains with separate Pact state, blocks, and cross-chain defpacts with Chainweb's SPV proofs"
+description = "A local Chainweb for developing Pact: chains with separate Pact state that seal blocks together, built on the Chainweb crates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,12 @@ default = ["sqlite"]
 sqlite = ["dep:kda-pact-db-sqlite"]
 
 [dependencies]
+kda-chainweb-header.workspace = true
+kda-chainweb-mempool.workspace = true
+kda-chainweb-payload.workspace = true
+kda-chainweb-pact.workspace = true
+kda-chainweb-spv.workspace = true
+kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
@@ -26,3 +32,6 @@ kda-pact-num.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-value.workspace = true
 kda-pact-vm.workspace = true
+
+[dev-dependencies]
+kda-chainweb-data.workspace = true

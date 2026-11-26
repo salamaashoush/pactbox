@@ -1,0 +1,23 @@
+//! What defines a Chainweb network: chain ids and the graphs that braid
+//! the chains over time, the fork table, the upgrade schedule, difficulty
+//! and genesis settings, and the rules that change with height. The
+//! networks Chainweb runs (`development`, `mainnet01`, `testnet04`,
+//! `recap-development`) are defined here as data.
+//!
+//! This is the bottom of the Chainweb crates: it depends on nothing, does
+//! no I/O and holds no payload bytes, so the browser build carries it.
+
+mod chain;
+mod fork;
+mod graph;
+mod version;
+mod versions;
+
+pub use chain::ChainId;
+pub use fork::{Fork, ForkHeight, Forks, OnChains};
+pub use graph::{ChainGraph, GraphError};
+pub use version::{
+  ChainwebVersion, Cheats, GasFeeQuirk, Genesis, HashTarget, InitialGasModel, MAX_TARGET, Rule, ScheduledUpgrade,
+  Upgrade, UpgradeAt, VOTE_COUNTING_LENGTH, VOTE_STEP, max_target_div, target_from_hex,
+};
+pub use versions::DEVELOPMENT_TARGET;

@@ -18,34 +18,25 @@
 //! coinbase opening each block), and [`Network::submit_batch`] and
 //! [`Network::local`] check commands as its mempool and `/local` do.
 //!
-//! The Merkle trees, headers, payloads and proofs here are Chainweb's
-//! formats byte for byte (a header hashes to the hash mainnet gave it), so
-//! they can serve a Chainweb node later.
+//! The network is built on the Chainweb crates: versions and chain graphs
+//! (`kda-chainweb-version`), headers (`kda-chainweb-header`), payloads and
+//! Merkle trees (`kda-chainweb-payload`), SPV (`kda-chainweb-spv`) and the
+//! Pact service (`kda-chainweb-pact`), which runs every command, coinbase
+//! and genesis transaction here. What is its own is the simulation: chains
+//! that seal blocks together in one process, at a clock it controls, with
+//! the mempool's checks and the REST views a development node serves.
 
-mod apply;
 mod chain;
 pub mod genesis;
-pub mod graph;
-pub mod header;
-pub mod merkle;
-pub mod miner;
 mod network;
-mod output;
-pub mod payload;
 pub mod rest;
-pub mod spv;
 mod tx;
-pub mod validate;
-mod verifier;
-pub mod version;
 
-pub use apply::GasPurchaseFailure;
-pub use chain::{Block, Chain, ChainSpv, ExecSettings, Fees};
+pub use chain::{Block, Chain, ChainSpv};
 pub use genesis::{Account, GenesisTx};
-pub use graph::{ChainGraph, ChainId};
-pub use miner::Miner;
+pub use kda_chainweb_mempool::{InsertError, Limits};
+pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, Miner};
+pub use kda_chainweb_spv::{OutputProof, ProofError};
+pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
 pub use network::{Backend, BlockTime, LocalOptions, LocalResult, Mining, Network, NetworkConfig, NetworkError};
-pub use spv::{OutputProof, ProofError};
 pub use tx::{Tx, cap};
-pub use validate::{InsertError, Limits};
-pub use version::{ChainwebVersion, Fork, ForkHeight, Forks, OnChains};

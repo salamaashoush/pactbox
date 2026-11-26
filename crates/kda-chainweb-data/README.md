@@ -1,0 +1,107 @@
+# Recorded chain data
+
+Copied from chainweb-node (`kda-community/chainweb-node`) at revision
+`4a16005f8eb9f11cbbfe19bda5e67aa958931aa4` (tag `3.2.1` plus three
+commits) by `extract.py`, which takes the base64url text of chainweb-node's
+generated modules unchanged:
+
+- `genesis/<Module>.json` from `src/Chainweb/BlockHeader/Genesis/<Module>.hs`:
+  `payloadHash` is the module's `expectedHash`, then `minerData`,
+  `coinbase` and `transactions` (each `[transaction, output]`), the JSON
+  shape of Chainweb's `/payload/<hash>/outputs`. Modules:
+  `Mainnet0Payload` to `Mainnet9Payload`, `Mainnet10to19Payload`,
+  `Testnet040Payload`, `Testnet041to19Payload`,
+  `RecapDevelopment0Payload`, `RecapDevelopment1to9Payload`,
+  `RecapDevelopment10to19Payload`, `Development0Payload`,
+  `Development1to19Payload`.
+- `upgrades/<Module>.txt` from `src/Chainweb/Pact/Transactions/<Module>.hs`:
+  one command per line, the unpadded base64url of its JSON, in the
+  module's order. Modules: `Mainnet0Transactions` to
+  `Mainnet9Transactions` (coin v2 per chain, mainnet01 and testnet04),
+  `RecapDevelopmentTransactions` (coin v2, recap-development),
+  `CoinV3Transactions`, `CoinV4Transactions` (fungible-xchain-v1 and coin
+  v4), `CoinV5Transactions`, `CoinV6Transactions` and
+  `MainnetKADTransactions` (the remediation at the twenty-chain fork).
+  `FungibleV2Transactions` and `OtherTransactions` belong to testnet06,
+  which is not defined here.
+- `tests/golden/<version>-block-hashes-expected.txt` from
+  `test/golden/`: each chain's genesis header hash, padded base64url, in
+  chain order, for mainnet01, testnet04 and recap-development (the
+  versions chainweb-node's `Chainweb.Test.BlockHeader.Genesis` checks;
+  its development file is stale and not copied).
+
+Which payload a chain starts from and which upgrade runs at which fork are
+`kda-chainweb-version`'s definitions (`src/versions.rs`), transcribed from
+`src/Chainweb/Version/{Mainnet,Testnet04,RecapDevelopment,Development}.hs`
+at the same revision.
+
+`tests/genesis.rs` checks that every payload hashes to its recorded hash,
+that the genesis headers built over them hash to the golden hashes, and
+that every upgrade command decodes.
+
+To move to another revision: run `python3 -I extract.py <chainweb-node>`
+from this directory, copy the golden files, update the revision here, and
+check the version definitions against that revision's `Version/*.hs`.
+
+## Recent mainnet blocks
+
+`fixtures/mainnet01-recent.json` holds four consecutive blocks of each of
+mainnet01's twenty chains, heights 7,439,002 to 7,439,007, ten blocks
+below the heads, recorded on 2026-11-26 (POSIX time 1795714285, in the
+file) from `https://fr-1.chainweb-community.org`, the first of
+chainweb-node's `mainnetBootstrapHosts` (`src/P2P/BootstrapNodes.hs`), by
+
+```
+cargo run -p kda-chainweb-sync --example record_blocks -- \
+  https://fr-1.chainweb-community.org mainnet01 \
+  crates/kda-chainweb-data/fixtures/mainnet01-recent.json 4 10
+```
+
+through `RestSource` and its pacer: one cut, then per chain one branch
+page of headers and each payload with its outputs. Headers are the binary
+encoding in base64url; payloads are as the node served them, hashes
+included, and both are checked against their hashes when read.
+`tests/recent.rs` uses them without the network.
+
+They are not enough to run the blocks: that needs each block's parent
+Pact state, which a bootstrap node's P2P API does not serve. What the
+blocks touch is coin's module (stored in Pact 4's format, so its load gas
+depends on those bytes), the miner's and senders' `coin-table` rows, and
+the parent's ending transaction id; the first two need a service API
+(`/local` at the parent) or a snapshot of a node's Pact database.
+
+## Mainnet headers
+
+`fixtures/mainnet01-headers.json` holds every header
+`https://fr-1.chainweb-community.org` had, on every chain that existed
+there, at the heights of these windows: 0 to 13, 238 to 241, 452,758 to
+452,761, 452,878 to 452,881, 530,498 to 530,501, 771,358 to 771,361,
+771,412 to 771,416, 771,478 to 771,481, 852,052 to 852,057, 852,118 to
+852,121, 7,156,798 to 7,156,801, 7,430,279 to 7,430,281, 7,430,398 to
+7,430,401, 7,439,001 to 7,439,006 and 7,439,038 to 7,439,041. 1,033
+headers, one of them an orphan, recorded on 2026-11-26 (POSIX time
+1795718588, in the file) by
+
+```
+cargo run -p kda-chainweb-sync --example record_blocks -- \
+  https://fr-1.chainweb-community.org mainnet01 \
+  crates/kda-chainweb-data/fixtures/mainnet01-headers.json headers \
+  0-13 238-241 452758-452761 452878-452881 530498-530501 771358-771361 \
+  771412-771416 771478-771481 852052-852057 852118-852121 \
+  7156798-7156801 7430279-7430281 7430398-7430401 7439001-7439006 \
+  7439038-7439041
+```
+
+through `RestSource::headers` (`GET header?minheight&maxheight`, paged at
+the node's 20 entries, paced by its pacer). The windows cross the first
+epochs' twelve-block adjustments, the first full-window one, the last
+epochs before and after `oldTargetGuard`, `skipFeatureFlagValidation`, the
+last legacy and first averaged adjustment around `oldDAGuard`, the
+twenty-chain transition with the new chains' genesis and first epoch, the
+fork number's rise to 1 at 7,156,800, a fork epoch's vote counting and
+reset, and a recent epoch boundary; 7,439,001 to 7,439,006 are the parents
+and adjacent parents of the recent blocks above. A header validates
+against the headers below it in its window, so the lowest height of each
+window is recorded only as their parents. `tests/consensus.rs` uses them
+without the network; testnet04 has no bootstrap node and development no
+public network, so `tests/synthetic.rs` grows those from their genesis.

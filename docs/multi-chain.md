@@ -208,7 +208,10 @@ the mempool's checks, with Chainweb's text for each (`Transaction
 gas limit (150,000 a block) and price (at least 10^-8, at most twelve
 places), creation time and TTL against the clock and against the block's
 parent, chain and network id, hash and signatures, a request key already
-seen, and a gas purchase that fails. An accepted command buys its gas
+seen or badlisted, a gas purchase that fails, and a continuation of a
+defpact that has completed (`kda-chainweb-mempool` and the Pact service's
+pre-insert check). A command repeated in one batch has one result, at its
+last position, and runs once. An accepted command buys its gas
 limit's worth from the sender through `coin.buy-gas` (inside a gas
 station's `GAS_PAYER` capability when a signer is scoped to one), is charged the
 initial gas for its size and signatures, has its verifier plugins

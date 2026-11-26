@@ -2,10 +2,20 @@
 //! each round, each header committing to its neighbours' previous headers,
 //! as a Chainweb cut does.
 
+use std::collections::BTreeSet;
 use std::fmt;
 #[cfg(feature = "sqlite")]
 use std::path::PathBuf;
 
+use kda_chainweb_header::{BlockHash, PARENT_POSITION, PAYLOAD_POSITION, genesis_fields};
+use kda_chainweb_mempool::{Config, InsertError, Limits, Transaction};
+use kda_chainweb_pact::{
+  ExecSettings, GasPurchaseFailure, Miner, PactState, Submitted, block_reward, preflight, signatures,
+};
+use kda_chainweb_payload::merkle::{MerkleProof, MerkleTree};
+use kda_chainweb_payload::{OUTPUTS_POSITION, PayloadHash};
+use kda_chainweb_spv::{OutputProof, ProofError};
+use kda_chainweb_version::{ChainId, ChainwebVersion};
 use kda_pact_api::{Command, CommandResult, ErrorInfo, OnChainError, PactResult, PactRpc, Payload};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{MemoryDb, PactDb, WriteSemantics};
@@ -13,23 +23,12 @@ use kda_pact_db::{MemoryDb, PactDb, WriteSemantics};
 use kda_pact_db_sqlite::{Pragmas, SqliteDb};
 use kda_pact_ir::Locations;
 use kda_pact_syntax::{Entry, parse};
-use kda_pact_value::Hash;
-use kda_pact_vm::{ChainData, Machine, PactError, TxEnv};
 
-use crate::apply::GasPurchaseFailure;
-use crate::chain::{Block, Chain, ExecSettings, Fees, Submitted};
+use kda_pact_vm::{ChainData, PactError};
+
+use crate::chain::{Block, Chain};
 use crate::genesis;
-use crate::graph::ChainId;
-use crate::header::{
-  BlockHash, HeaderFields, PARENT_POSITION, PAYLOAD_POSITION, development_target, genesis_parent_hash,
-};
-use crate::merkle::{MerkleProof, MerkleTree};
-use crate::miner::{Miner, block_reward};
-use crate::payload::OUTPUTS_POSITION;
-use crate::spv::{OutputProof, ProofError};
 use crate::tx::Tx;
-use crate::validate::{self, InsertError, Limits};
-use crate::version::ChainwebVersion;
 
 /// Where each chain keeps its Pact state.
 #[derive(Clone, Debug)]
@@ -72,9 +71,6 @@ pub struct NetworkConfig {
   /// genesis blocks hold nothing.
   pub genesis: bool,
   pub mining: Mining,
-  /// The genesis headers' creation time, in microseconds since the POSIX
-  /// epoch.
-  pub genesis_time: i64,
   pub block_time: BlockTime,
   /// How many blocks back a proof's root may be; `None` for any.
   pub spv_proof_window: Option<u64>,
@@ -95,7 +91,6 @@ impl NetworkConfig {
       settings: ExecSettings::chainweb(),
       genesis: true,
       mining: Mining::PerCommand,
-      genesis_time: DEVELOPMENT_GENESIS_TIME,
       block_time: BlockTime::Interval(30_000_000),
       spv_proof_window: None,
       miner: Miner::none(),
@@ -103,9 +98,6 @@ impl NetworkConfig {
     }
   }
 }
-
-/// 2019-07-17T18:28:37.613832Z, the development network's genesis time.
-const DEVELOPMENT_GENESIS_TIME: i64 = 1_563_388_117_613_832;
 
 #[derive(Debug)]
 pub enum NetworkError {
@@ -207,7 +199,6 @@ impl Network {
       settings,
       genesis,
       mining,
-      genesis_time,
       block_time,
       spv_proof_window,
       miner,
@@ -215,7 +206,7 @@ impl Network {
     } = config;
     let graph = version.graph.clone();
     let transactions = if genesis {
-      genesis::transactions(&version).map_err(|e| NetworkError::GenesisRequest(e.to_string()))?
+      genesis::development().map_err(|e| NetworkError::GenesisRequest(e.to_string()))?
     } else {
       Vec::new()
     };
@@ -226,40 +217,22 @@ impl Network {
         #[cfg(feature = "sqlite")]
         Backend::Sqlite(dir) => open_sqlite(dir, cid)?,
       };
-      let machine = Machine::new(db, TxEnv::new(Hash(Vec::new().into())));
-      let mut chain = Chain::new(cid, machine, version.forks.clone(), spv_proof_window);
-      let parent = genesis_parent_hash(version.code, cid);
+      let mempool = Config::new(cid, version.name.clone(), limits.clone());
+      let mut chain = Chain::new(cid, PactState::new(db), version.clone(), spv_proof_window, mempool);
+      let fields = genesis_fields(&version, cid, PayloadHash([0; 32])).ok_or(NetworkError::UnknownChain(cid))?;
       for (i, tx) in genesis::on_chain(&transactions, cid).enumerate() {
         let chain_data = ChainData {
           chain_id: cid.to_string().into(),
           block_height: 0,
-          block_time: genesis_time,
-          prev_block_hash: parent.to_string().into(),
+          block_time: fields.creation_time,
+          prev_block_hash: fields.parent.to_string().into(),
           ..ChainData::default()
         };
         chain
           .execute_genesis(tx, chain_data)
           .map_err(|e| NetworkError::Genesis(cid, i, e))?;
       }
-      let adjacents = graph
-        .adjacent(cid)
-        .iter()
-        .map(|&a| (a, genesis_parent_hash(version.code, a)))
-        .collect();
-      chain.seal_genesis(HeaderFields {
-        fork_state: 0,
-        creation_time: genesis_time,
-        parent,
-        adjacents,
-        target: development_target(),
-        payload_hash: BlockHash([0; 32]),
-        chain: cid,
-        weight: [0; 32],
-        height: 0,
-        version: version.code,
-        epoch_start: genesis_time,
-        nonce: 0,
-      });
+      chain.seal_genesis(fields);
       chains.push(chain);
     }
     let mut network = Self {
@@ -370,23 +343,18 @@ impl Network {
   /// gas.
   pub fn send(&mut self, cid: ChainId, tx: &Tx) -> Result<CommandResult, NetworkError> {
     let (command, payload) = self.build(cid, tx)?;
-    let sub = Submitted {
-      command_json: command.to_json().into_bytes(),
-      req_key: command.hash,
-      payload,
-      code: None,
-      size: size(&command),
-    };
-    let result = self.run(cid, sub)?;
+    let sub = Submitted::new(&command, payload);
+    let result = self.run(cid, command.to_json().into_bytes(), &sub)?;
     Ok(self.after_command(cid, result))
   }
 
-  fn run(&mut self, cid: ChainId, sub: Submitted<'_>) -> Result<CommandResult, NetworkError> {
+  fn run(&mut self, cid: ChainId, command_json: Vec<u8>, sub: &Submitted<'_>) -> Result<CommandResult, NetworkError> {
     let settings = self.settings.clone();
     let miner = self.miner.clone();
+    let now = self.now();
     self
       .chain_or_err(cid)?
-      .execute(&settings, &miner, sub)
+      .execute(&settings, &miner, command_json, sub, now)
       .map_err(NetworkError::GasPurchase)
   }
 
@@ -436,8 +404,9 @@ impl Network {
   /// (readable payload, gas limit and price, TTL, chain and network,
   /// signatures, no earlier command with its request key, a gas purchase
   /// that succeeds) or none is accepted. Accepted commands join the block
-  /// being built, in order; one that can no longer pay for its gas when
-  /// its turn comes is left out and badlisted.
+  /// being built, in order, a request key repeated in the batch once; one
+  /// that can no longer pay for its gas when its turn comes is left out
+  /// and badlisted.
   ///
   /// # Errors
   ///
@@ -445,86 +414,46 @@ impl Network {
   /// why.
   pub fn submit_batch(&mut self, cid: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, NetworkError> {
     self.chain_or_err(cid)?;
-    let payloads = commands
+    let txs = commands
       .iter()
-      .map(|c| Payload::from_json(&c.cmd))
+      .map(|c| Payload::from_json(&c.cmd).map(|p| Transaction::new(c.clone(), p)))
       .collect::<Result<Vec<_>, _>>()
       .map_err(|e| NetworkError::Unreadable(e.to_string()))?;
-    let mut rejected = Vec::new();
-    for (i, (command, payload)) in commands.iter().zip(&payloads).enumerate() {
-      if let Err(e) = self.check(cid, command, payload) {
-        rejected.push((i, command.hash, e));
-      }
-    }
+    let now = self.now();
+    let settings = self.settings.clone();
+    let miner = self.miner.clone();
+    let rejected: Vec<(usize, PactHash, InsertError)> = self.chains[cid.index()]
+      .insert_check(&txs, now, &settings, &miner)
+      .into_iter()
+      .filter_map(|c| c.result.err().map(|e| (c.index, c.hash, e)))
+      .collect();
     if !rejected.is_empty() {
       return Err(NetworkError::Rejected(rejected));
     }
-    let mut keys = Vec::with_capacity(commands.len());
-    for (command, payload) in commands.iter().zip(payloads) {
+    let mut keys = Vec::with_capacity(txs.len());
+    let mut run = BTreeSet::new();
+    for tx in txs {
+      keys.push(tx.hash());
+      if !run.insert(tx.hash()) {
+        continue;
+      }
+      let (command, payload) = tx.into_parts();
       let parsed = match &payload.rpc {
         PactRpc::Exec(e) => Some(parse(&e.code, Entry::Program)),
         PactRpc::Continuation(_) => None,
       };
       let sub = Submitted {
-        command_json: command.to_json().into_bytes(),
-        req_key: command.hash,
-        payload,
         code: parsed.as_ref(),
-        size: size(command),
+        ..Submitted::new(&command, payload)
       };
       // A command that can no longer pay is badlisted, as Chainweb's
       // block builder drops it; `/poll` reports that.
-      let _ = self.run(cid, sub);
-      keys.push(command.hash);
+      let _ = self.run(cid, command.to_json().into_bytes(), &sub);
     }
     if self.mining == Mining::PerCommand {
       self.mine();
     }
     Ok(keys)
-  }
-
-  /// The mempool's checks of one command, in Chainweb's order.
-  fn check(&mut self, cid: ChainId, command: &Command, payload: &Payload) -> Result<(), InsertError> {
-    let now = self.now();
-    let settings = self.settings.clone();
-    let miner = self.miner.clone();
-    let network = self.version.name.clone();
-    let limits = self.limits.clone();
-    let chain = &mut self.chains[cid.index()];
-    validate::mempool(payload, &limits, now)?;
-    if chain.contains(&command.hash) {
-      return Err(InsertError::Duplicate);
-    }
-    if chain.is_badlisted(&command.hash) {
-      return Err(InsertError::Badlisted);
-    }
-    validate::metadata(payload, &command.sigs, &cid.to_string(), &network)?;
-    if let PactRpc::Exec(e) = &payload.rpc {
-      let parsed = parse(&e.code, Entry::Program);
-      if let Some(err) = parsed.consensus_error() {
-        return Err(InsertError::PactParseError(err.repl_message(&e.code, &parsed.tokens)));
-      }
-    }
-    validate::hash_and_sigs(command, payload)?;
-    validate::times(payload, chain.head().header.creation_time())?;
-    if settings.fees == Fees::Coin {
-      let sub = Submitted {
-        command_json: Vec::new(),
-        req_key: command.hash,
-        payload: payload.clone(),
-        code: None,
-        size: size(command),
-      };
-      chain
-        .try_buy_gas(&settings, &miner, &sub)
-        .map_err(|e| InsertError::BuyGas(e.to_string()))?;
-    }
-    if let PactRpc::Continuation(c) = &payload.rpc
-      && chain.defpact_completed(&c.pact_id)
-    {
-      return Err(InsertError::DefPactComplete(kda_pact_value::show::string(&c.pact_id.0)));
-    }
-    Ok(())
   }
 
   /// Chainweb's `/local`: a command against a new block on the head, or
@@ -557,7 +486,7 @@ impl Network {
           "The hash of the payload was invalid.".to_owned(),
         ]));
       }
-      if let Err(e) = validate::signatures(command, &payload) {
+      if let Err(e) = signatures(command, &payload) {
         return Ok(LocalResult::MetadataFailure(vec![e]));
       }
     }
@@ -569,11 +498,8 @@ impl Network {
     // Chainweb's `readFromNthParent`, which never goes past genesis.
     let height = chain.height().saturating_sub(options.rewind_depth);
     let sub = Submitted {
-      command_json: Vec::new(),
-      req_key: command.hash,
-      payload,
       code: parsed.as_ref(),
-      size: size(command),
+      ..Submitted::new(command, payload)
     };
     // Code that does not parse fails as without preflight.
     if !options.preflight || unparsable {
@@ -582,10 +508,10 @@ impl Network {
         .map_err(|e| NetworkError::Database(cid, format!("{e:?}")));
     }
     let parent_time = chain.block(height).map_or(0, |b| b.header.creation_time());
-    let failures = validate::preflight(
+    let failures = preflight(
       command,
       &sub.payload,
-      &limits,
+      limits.block_gas_limit,
       &cid.to_string(),
       &network,
       parent_time,
@@ -773,17 +699,6 @@ impl Network {
     }
     self.spv_proof(source, req_key, target)
   }
-}
-
-/// The bytes Chainweb charges initial gas for: the payload text and each
-/// signature's JSON, measured on the command's own encoding of them.
-fn size(command: &Command) -> usize {
-  let bare = Command {
-    sigs: Vec::new(),
-    ..command.clone()
-  };
-  let commas = command.sigs.len().saturating_sub(1);
-  command.cmd.len() + command.to_json().len() - bare.to_json().len() - commas
 }
 
 fn wall_clock() -> i64 {

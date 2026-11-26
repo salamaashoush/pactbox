@@ -1,0 +1,146 @@
+//! The account a chain's blocks pay: its coinbase reward and the gas
+//! fees of the commands in them.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, LazyLock};
+
+use kda_pact_num::{Decimal, Integer, Rounding};
+use kda_pact_value::json::{Json, array, string};
+use kda_pact_value::{Field, Object, PactValue};
+
+/// A miner: its account and the keyset guarding it, which a coinbase
+/// creates the account with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Miner {
+  pub account: String,
+  pub predicate: String,
+  /// Ascending, as Chainweb keeps them in a set.
+  pub public_keys: Vec<String>,
+}
+
+impl Miner {
+  /// Chainweb's `noMiner`, which local execution and a node without a
+  /// configured miner use: the account `NoMiner`, guarded by no keys.
+  #[must_use]
+  pub fn none() -> Self {
+    Self {
+      account: "NoMiner".to_owned(),
+      predicate: "<".to_owned(),
+      public_keys: Vec::new(),
+    }
+  }
+
+  /// An account guarded by all of `keys`.
+  #[must_use]
+  pub fn new(account: impl Into<String>, keys: impl IntoIterator<Item = String>) -> Self {
+    Self {
+      account: account.into(),
+      predicate: "keys-all".to_owned(),
+      public_keys: keys.into_iter().collect::<BTreeSet<_>>().into_iter().collect(),
+    }
+  }
+
+  /// The miner data a block's payload records.
+  #[must_use]
+  pub fn to_json(&self) -> String {
+    let mut out = String::from("{\"account\":");
+    string(&mut out, &self.account);
+    out.push_str(",\"predicate\":");
+    string(&mut out, &self.predicate);
+    out.push_str(",\"public-keys\":");
+    array(&mut out, &self.public_keys, |out, k| string(out, k));
+    out.push('}');
+    out
+  }
+
+  /// The miner a block's payload records, as [`Miner::to_json`] writes
+  /// it; the keys stay in the order they were recorded.
+  #[must_use]
+  pub fn from_json(bytes: &[u8]) -> Option<Self> {
+    let json = Json::parse(std::str::from_utf8(bytes).ok()?)?;
+    let text = |key: &str| json.get(key).and_then(Json::as_str).map(str::to_owned);
+    let public_keys = json
+      .get("public-keys")?
+      .as_array()?
+      .iter()
+      .map(|k| k.as_str().map(str::to_owned))
+      .collect::<Option<Vec<_>>>()?;
+    Some(Self {
+      account: text("account")?,
+      predicate: text("predicate")?,
+      public_keys,
+    })
+  }
+
+  /// The keyset as coinbase and gas redemption pass it in message data.
+  pub(crate) fn keyset(&self) -> PactValue {
+    let keys = self.public_keys.iter().map(|k| PactValue::String(k.as_str().into()));
+    PactValue::Object(Arc::new(Object::from_fields([
+      (Field("keys".into()), PactValue::List(keys.collect())),
+      (Field("pred".into()), PactValue::String(self.predicate.as_str().into())),
+    ])))
+  }
+}
+
+/// Chainweb's miner reward table: up to each height, the reward of a block
+/// summed over all chains, in stu (10^-12 KDA).
+static REWARDS: LazyLock<Vec<(u64, Integer)>> = LazyLock::new(|| {
+  include_str!("../rewards/miner_rewards.csv")
+    .lines()
+    .filter_map(|line| {
+      let (height, kda) = line.split_once(',')?;
+      let stu = Decimal::parse(kda)?.round_to(12).mantissa().clone();
+      Some((height.parse().ok()?, stu))
+    })
+    .collect()
+});
+
+/// `blockMinerReward`: the reward of a block at `height` on one of
+/// `chains` chains, the table's entry at or above the height divided
+/// among the chains with banker's rounding, in KDA with as few places as
+/// it needs.
+#[must_use]
+pub fn block_reward(height: u64, chains: usize) -> Decimal {
+  let i = REWARDS.partition_point(|(h, _)| *h < height);
+  let Some((_, total)) = REWARDS.get(i) else {
+    return Decimal::from_integer(Integer::ZERO);
+  };
+  let n = Decimal::from_integer(Integer::from(i64::try_from(chains).unwrap_or(i64::MAX)));
+  let stu = Decimal::from_integer(total.clone())
+    .div(&n)
+    .map_or(Decimal::from_integer(Integer::ZERO), |d| {
+      d.round_with(Rounding::HalfEven, 0)
+    });
+  Decimal::new(12, stu.mantissa().clone()).normalize()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn rewards_follow_chainwebs_table() {
+    assert_eq!(block_reward(1, 20).to_string(), "1.1522615");
+    assert_eq!(block_reward(87_600, 20).to_string(), "1.1522615");
+    assert_eq!(block_reward(87_601, 20).to_string(), "1.148939");
+    assert_eq!(block_reward(1, 10).to_string(), "2.304523");
+    assert_eq!(block_reward(1, 3).to_string(), "7.681743333333");
+    assert_eq!(block_reward(200_000_000, 20).to_string(), "0");
+    assert_eq!(REWARDS.len(), 1436);
+  }
+
+  #[test]
+  fn miner_data() {
+    assert_eq!(
+      Miner::none().to_json(),
+      r#"{"account":"NoMiner","predicate":"<","public-keys":[]}"#
+    );
+    assert_eq!(
+      Miner::new("m", ["b".to_owned(), "a".to_owned(), "b".to_owned()]).to_json(),
+      r#"{"account":"m","predicate":"keys-all","public-keys":["a","b"]}"#
+    );
+    let m = Miner::new("m", ["k".to_owned()]);
+    assert_eq!(Miner::from_json(m.to_json().as_bytes()), Some(m));
+    assert_eq!(Miner::from_json(b"{}"), None);
+  }
+}

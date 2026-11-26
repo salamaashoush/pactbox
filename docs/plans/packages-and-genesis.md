@@ -104,25 +104,25 @@ hand-assembled files go.
 `ChainwebVersion` (`version.rs`) gains, as data, each version's genesis
 recipe per chain, its fork table (height per chain, or at genesis, or never)
 and its upgrade list per fork (vendored commands from
-`Transactions/*.hs`, decoded once, with the precocious flag). The network
-runs upgrades where Chainweb does: inside the coinbase at the fork height,
-gas free, permissive namespace policy, with `REMEDIATE` and coin admin. The
-VM reads the same table for semantic forks, so one table drives both.
+`Transactions/*.hs`, decoded once, with the precocious flag). Every
+upgrade transaction runs below the Pact 5 fork, which is never executed
+here, so the list is reference data; the one Pact 5 migration
+(`MigratePlatformShare`) runs before the coinbase at its height. The VM
+reads the same table for semantic forks, so one table drives both.
 
 Fork heights map to local heights in two ways, chosen per network:
 
 - Current rules (the default for local work): the `development` version,
   every fork at genesis, coin v6, nothing to replay. This is already "the
   current mainnet rules" and starts in milliseconds.
-- Replay: a real version's genesis and upgrade transactions in order.
-  recap-development's own schedule reaches every fork by height 710; for
-  mainnet01 and testnet04 a compressed schedule keeps the real order of
-  forks and upgrades per chain but packs them into consecutive heights.
-  A few hundred in-process rounds take well under a second. Real heights
-  stay for replaying real blocks (roadmap item 8).
+- Snapshot: a real version's chains started from a snapshot of their Pact
+  state at or after the Pact 5 fork, at real heights, and run on Pact 5
+  from there (roadmap item 8).
 
-Replaying anything before the Pact 5 fork needs the Pact 4 evaluator
-(roadmap item 5), since those outputs and hashes are Pact 4's. Development
+Nothing before the Pact 5 fork is executed: those outputs and hashes are
+Pact 4's, and there is no Pact 4 evaluator, as in the reference's Pact 5,
+which reads what Pact 4 stored and runs it with Pact 5 semantics. Genesis
+payloads of real versions are checked by hash, not run. Development
 genesis runs under Pact 5 and is reproducible now.
 
 Verification, in order of strength:
@@ -146,7 +146,8 @@ beyond genesis (`util.guards`, `util.fungible-util`, the `kip` interfaces,
 marmalade) arrived as ordinary signed transactions, and becomes packages
 (section 3). One caveat: a module deployed on mainnet before the Pact 5
 fork carries a Pact 4 hash, and redeploying its source under Pact 5 yields
-a different one; matching it locally needs the Pact 4 evaluator.
+a different one; locally it keeps that hash only in a snapshot of a real
+chain's state.
 
 ## 3. Packages
 
@@ -309,16 +310,17 @@ hash, and recomputed where our compiler can reproduce it.
    playground bundles (phase 4). Done: go-to-definition into
    marmalade from a consumer; generated `fungible-v2` types pass
    `tsc --strict`.
-6. After the Pact 4 evaluator: replay of mainnet01, testnet04 and
-   recap-development. Done: their genesis payload and block hashes match,
-   coin hashes match v2 to v6 after each upgrade, and `pact network
-   verify` agrees with a live node on every chain.
+6. Local networks from snapshots of mainnet01 and testnet04 at or after
+   the Pact 5 fork. Done: their genesis payload and block hashes match
+   (hashed, not executed), modules keep the hashes Pact 4 gave them, and
+   `pact network verify` agrees with a live node on every chain.
 
 ## 6. Settled questions
 
-- Local networks offer only `development`, which is exact, until the
-  Pact 4 evaluator can replay mainnet and testnet history with the hashes
-  Pact 4 gave their modules. No mainnet-like mode before then.
+- Local networks offer only `development`, which is exact, until a
+  snapshot of mainnet or testnet state at or after the Pact 5 fork can
+  seed one; history before the fork is never replayed. No mainnet-like
+  mode before then.
 - No registry at first: path, git and on-chain sources only. The lockfile
   format leaves room for an index later.
 - `util` leaves `--genesis`, so genesis is exactly Chainweb's. `util.guards`

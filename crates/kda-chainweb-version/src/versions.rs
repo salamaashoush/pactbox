@@ -1,0 +1,639 @@
+//! The networks: `development`, `mainnet01`, `testnet04` and
+//! `recap-development`, as chainweb-node defines them in
+//! `src/Chainweb/Version/*.hs` (the revision `kda-chainweb-data`'s README
+//! names).
+
+use std::collections::BTreeMap;
+
+use crate::chain::ChainId;
+use crate::fork::{Fork, ForkHeight, Forks, OnChains};
+use crate::graph::ChainGraph;
+use crate::version::{
+  ChainwebVersion, Cheats, GasFeeQuirk, Genesis, InitialGasModel, MAX_TARGET, Rule, ScheduledUpgrade, Upgrade,
+  UpgradeAt, max_target_div, target_from_hex,
+};
+
+/// Every verifier plugin Chainweb has.
+const ALL_PLUGINS: &[&str] = &["hyperlane_v3_message", "allow", "signed_list"];
+const HYPERLANE: &[&str] = &["hyperlane_v3_message"];
+
+/// 2019-07-17T18:28:37.613832Z.
+const TESTNET_GENESIS_TIME: i64 = 1_563_388_117_613_832;
+/// 2019-10-30T00:01:00Z.
+const MAINNET_GENESIS_TIME: i64 = 1_572_393_660_000_000;
+
+/// The development network's target, a hundred thousand times as hard as
+/// the easiest, which it never adjusts.
+pub const DEVELOPMENT_TARGET: [u8; 32] = max_target_div(100_000);
+
+const MAINNET_TO_20_CHAINS: u64 = 852_054;
+const TESTNET_TO_20_CHAINS: u64 = 332_604;
+const RECAP_TO_20_CHAINS: u64 = 60;
+
+/// `P2P.BootstrapNodes.mainnetBootstrapHosts`.
+const MAINNET_BOOTSTRAP_PEERS: &[&str] = &[
+  "fr-1.chainweb-community.org:443",
+  "nl-1.chainweb-community.org:443",
+  "pl-1.chainweb-community.org:443",
+  "pl-2.chainweb-community.org:443",
+  "ca-1.chainweb-community.org:443",
+  "us-e1.bootstrap.kadinic.com:443",
+];
+
+fn each<T>(entries: impl IntoIterator<Item = (u32, T)>) -> OnChains<T> {
+  OnChains::Each(
+    entries
+      .into_iter()
+      .map(|(c, v)| (ChainId(c), v))
+      .collect::<BTreeMap<_, _>>(),
+  )
+}
+
+fn first_ten_then<T: Clone>(first: T, rest: T) -> OnChains<T> {
+  each((0..20).map(|c| (c, if c < 10 { first.clone() } else { rest.clone() })))
+}
+
+fn heights(table: impl IntoIterator<Item = (Fork, ForkHeight)>) -> impl Iterator<Item = (Fork, OnChains<ForkHeight>)> {
+  table.into_iter().map(|(f, h)| (f, OnChains::All(h)))
+}
+
+/// Coin v2 on each of the first ten chains, the transactions mainnet and
+/// testnet04 run at the `coinV2` fork.
+fn coin_v2_per_chain() -> ScheduledUpgrade {
+  ScheduledUpgrade {
+    at: UpgradeAt::Fork(Fork::CoinV2),
+    transactions: each((0..10u8).map(|c| (u32::from(c), Upgrade::CoinV2(c)))),
+    precocious: false,
+  }
+}
+
+/// The coin upgrades from v3, at their forks on every chain.
+fn coin_upgrades(with_v6: bool) -> Vec<ScheduledUpgrade> {
+  let mut upgrades = vec![
+    (Fork::Pact4Coin3, Upgrade::CoinV3, true),
+    (Fork::Chainweb214Pact, Upgrade::CoinV4, true),
+    (Fork::Chainweb215Pact, Upgrade::CoinV5, true),
+  ];
+  if with_v6 {
+    upgrades.push((Fork::Chainweb223Pact, Upgrade::CoinV6, false));
+  }
+  upgrades
+    .into_iter()
+    .map(|(fork, upgrade, precocious)| ScheduledUpgrade {
+      at: UpgradeAt::Fork(fork),
+      transactions: OnChains::All(upgrade),
+      precocious,
+    })
+    .collect()
+}
+
+fn kad_remediation(height: u64) -> ScheduledUpgrade {
+  ScheduledUpgrade {
+    at: UpgradeAt::Height(height),
+    transactions: each([(0, Upgrade::Kad20Chains)]),
+    precocious: false,
+  }
+}
+
+fn gas_fee_quirks(quirks: &[(u32, u64, u64)]) -> Vec<GasFeeQuirk> {
+  quirks
+    .iter()
+    .map(|&(chain, height, gas)| GasFeeQuirk {
+      chain: ChainId(chain),
+      height,
+      index: 0,
+      gas,
+    })
+    .collect()
+}
+
+/// Mainnet's fork table. The first ten chains reached `vuln797Fix` and
+/// `coinV2` at slightly different heights; the chains the twenty-chain
+/// graph added have them from genesis.
+fn mainnet_forks() -> Forks {
+  use ForkHeight::{Height, Number};
+  let mut forks: Vec<(Fork, OnChains<ForkHeight>)> = vec![
+    (
+      Fork::Vuln797Fix,
+      each(
+        [
+          121_452, 121_452, 121_452, 121_451, 121_451, 121_452, 121_452, 121_451, 121_452, 121_451,
+        ]
+        .into_iter()
+        .map(Height)
+        .chain(std::iter::repeat_n(ForkHeight::Genesis, 10))
+        .zip(0..)
+        .map(|(h, c)| (c, h)),
+      ),
+    ),
+    (
+      Fork::CoinV2,
+      each(
+        [
+          140_808, 140_809, 140_808, 140_809, 140_808, 140_808, 140_808, 140_809, 140_808, 140_808,
+        ]
+        .into_iter()
+        .map(Height)
+        .chain(std::iter::repeat_n(ForkHeight::Genesis, 10))
+        .zip(0..)
+        .map(|(h, c)| (c, h)),
+      ),
+    ),
+  ];
+  forks.extend(heights([
+    (Fork::SlowEpoch, Height(80_000)),
+    (Fork::PactBackCompatV16, Height(328_000)),
+    (Fork::ModuleNameFix, Height(448_501)),
+    (Fork::SkipTxTimingValidation, Height(449_940)),
+    (Fork::OldTargetGuard, Height(452_820)),
+    (Fork::SkipFeatureFlagValidation, Height(530_500)),
+    (Fork::ModuleNameFix2, Height(752_214)),
+    (Fork::OldDaGuard, Height(771_414)),
+    (Fork::PactEvents, Height(1_138_000)),
+    (Fork::SpvBridge, Height(1_275_000)),
+    (Fork::Pact4Coin3, Height(1_722_500)),
+    (Fork::EnforceKeysetFormats, Height(2_162_000)),
+    (Fork::Pact42, Height(2_334_500)),
+    (Fork::CheckTxHash, Height(2_349_800)),
+    (Fork::Chainweb213Pact, Height(2_447_315)),
+    (Fork::Chainweb214Pact, Height(2_605_663)),
+    (Fork::Chainweb215Pact, Height(2_766_630)),
+    (Fork::Pact44NewTrans, Height(2_939_323)),
+    (Fork::Chainweb216Pact, Height(2_988_324)),
+    (Fork::Chainweb217Pact, Height(3_250_348)),
+    (Fork::Chainweb218Pact, Height(3_512_363)),
+    (Fork::Chainweb219Pact, Height(3_774_423)),
+    (Fork::Chainweb220Pact, Height(4_056_499)),
+    (Fork::Chainweb221Pact, Height(4_177_889)),
+    (Fork::Chainweb222Pact, Height(4_335_753)),
+    (Fork::Chainweb223Pact, Height(4_577_530)),
+    (Fork::Chainweb224Pact, Height(4_819_246)),
+    (Fork::Chainweb225Pact, Height(5_060_924)),
+    (Fork::Pact5, Height(5_555_698)),
+    (Fork::Chainweb228Pact, Height(5_659_280)),
+    (Fork::Chainweb230Pact, Height(6_027_616)),
+    (Fork::Chainweb231Pact, Height(6_269_344)),
+    (Fork::MigratePlatformShare, Height(6_335_858)),
+    (Fork::Chainweb31, Height(6_510_742)),
+    (Fork::Chainweb32, Number(1)),
+  ]));
+  Forks::new(forks)
+}
+
+impl ChainwebVersion {
+  /// Chainweb's `development` network: twenty chains, every fork at
+  /// genesis except `migratePlatformShare`, which never activates, and no
+  /// upgrade transactions.
+  #[must_use]
+  pub fn development() -> Self {
+    Self {
+      name: "development".to_owned(),
+      code: 0x0000_0002,
+      graph: ChainGraph::twenty(),
+      earlier_graphs: Vec::new(),
+      forks: Forks::new(Fork::ALL.into_iter().map(|fork| {
+        let height = match fork {
+          Fork::MigratePlatformShare => ForkHeight::Never,
+          _ => ForkHeight::Genesis,
+        };
+        (fork, OnChains::All(height))
+      })),
+      fork_number: 1,
+      fork_vote_casting_length: 120 * 119,
+      block_delay: 30_000_000,
+      window: 120,
+      genesis: Genesis {
+        time: OnChains::All(TESTNET_GENESIS_TIME),
+        target: OnChains::All(DEVELOPMENT_TARGET),
+      },
+      upgrades: Vec::new(),
+      max_block_gas_limit: Rule::always(None),
+      spv_proof_root_valid_window: Rule::always(None),
+      initial_gas_model: Rule::always(InitialGasModel::Post32),
+      verifier_plugins: Rule::always(ALL_PLUGINS),
+      gas_fee_quirks: Vec::new(),
+      cheats: Cheats {
+        disable_pow: true,
+        fake_first_epoch_start: true,
+        disable_pact: false,
+      },
+      bootstrap_peers: &[],
+    }
+  }
+
+  /// The development network's definition over another graph.
+  #[must_use]
+  pub fn development_with(graph: ChainGraph) -> Self {
+    Self {
+      graph,
+      ..Self::development()
+    }
+  }
+
+  /// Kadena's main network.
+  #[must_use]
+  pub fn mainnet01() -> Self {
+    use ForkHeight::{Height, Number};
+    let mut upgrades = vec![coin_v2_per_chain()];
+    upgrades.extend(coin_upgrades(true));
+    upgrades.push(kad_remediation(MAINNET_TO_20_CHAINS));
+    Self {
+      name: "mainnet01".to_owned(),
+      code: 0x0000_0005,
+      graph: ChainGraph::twenty(),
+      earlier_graphs: vec![(ChainGraph::petersen(), MAINNET_TO_20_CHAINS)],
+      forks: mainnet_forks(),
+      fork_number: 1,
+      fork_vote_casting_length: 120 * 119,
+      block_delay: 30_000_000,
+      window: 120,
+      genesis: Genesis {
+        time: OnChains::All(MAINNET_GENESIS_TIME),
+        // A quarter of chain 0's difficulty at 2020-07-09, for the chains
+        // the twenty-chain graph added.
+        target: first_ten_then(
+          MAX_TARGET,
+          target_from_hex("000000000000cb73de4be95ba21db5b9178dd85974c194e3ee05717dd8afa830"),
+        ),
+      },
+      upgrades,
+      max_block_gas_limit: Rule {
+        above: vec![(Height(2_988_325), Some(180_000))],
+        bottom: None,
+      },
+      spv_proof_root_valid_window: Rule {
+        above: vec![
+          (Number(1), Some(525_600)),
+          (Height(6_510_743), None),
+          (Height(6_269_345), Some(20_000)),
+        ],
+        bottom: None,
+      },
+      initial_gas_model: Rule {
+        above: vec![
+          (Number(1), InitialGasModel::Post32),
+          (Height(6_510_743), InitialGasModel::Post31),
+        ],
+        bottom: InitialGasModel::Pre31,
+      },
+      verifier_plugins: Rule {
+        above: vec![(Height(4_577_530), HYPERLANE)],
+        bottom: &[],
+      },
+      gas_fee_quirks: gas_fee_quirks(&[
+        (0, 4_585_419, 67_618),
+        (0, 4_585_422, 67_754),
+        (2, 4_594_041, 69_092),
+        (3, 4_594_046, 69_092),
+        (4, 4_594_048, 69_092),
+        (5, 4_594_048, 69_092),
+        (6, 4_594_048, 69_092),
+        (7, 4_594_047, 69_092),
+        (8, 4_594_051, 69_092),
+        (9, 4_594_049, 69_092),
+        (9, 4_594_066, 67_777),
+        (10, 4_594_048, 69_092),
+        (15, 4_594_049, 69_092),
+        (19, 4_594_050, 69_092),
+      ]),
+      cheats: Cheats {
+        disable_pow: false,
+        fake_first_epoch_start: false,
+        disable_pact: false,
+      },
+      bootstrap_peers: MAINNET_BOOTSTRAP_PEERS,
+    }
+  }
+
+  /// Kadena's test network.
+  #[must_use]
+  pub fn testnet04() -> Self {
+    use ForkHeight::{Height, Never};
+    let mut forks = vec![(Fork::CoinV2, first_ten_then(Height(1), Height(337_000)))];
+    forks.extend(heights([
+      (Fork::SlowEpoch, ForkHeight::Genesis),
+      (Fork::Vuln797Fix, ForkHeight::Genesis),
+      (Fork::PactBackCompatV16, Height(0)),
+      (Fork::ModuleNameFix, Height(2)),
+      (Fork::SkipTxTimingValidation, Height(1)),
+      (Fork::OldTargetGuard, Height(0)),
+      (Fork::SkipFeatureFlagValidation, Height(0)),
+      (Fork::ModuleNameFix2, Height(289_966)),
+      (Fork::OldDaGuard, Height(318_204)),
+      (Fork::PactEvents, Height(660_000)),
+      (Fork::SpvBridge, Height(820_000)),
+      (Fork::Pact4Coin3, Height(1_261_000)),
+      (Fork::EnforceKeysetFormats, Height(1_701_000)),
+      (Fork::Pact42, Height(1_862_000)),
+      (Fork::CheckTxHash, Height(1_889_000)),
+      (Fork::Chainweb213Pact, Height(1_974_556)),
+      (Fork::Chainweb214Pact, Height(2_134_331)),
+      (Fork::Chainweb215Pact, Height(2_295_437)),
+      (Fork::Pact44NewTrans, Height(2_500_369)),
+      (Fork::Chainweb216Pact, Height(2_516_739)),
+      (Fork::Chainweb217Pact, Height(2_777_367)),
+      (Fork::Chainweb218Pact, Height(3_038_343)),
+      (Fork::Chainweb219Pact, Height(3_299_753)),
+      (Fork::Chainweb220Pact, Height(3_580_964)),
+      (Fork::Chainweb221Pact, Height(3_702_250)),
+      (Fork::Chainweb222Pact, Height(3_859_808)),
+      (Fork::Chainweb223Pact, Height(4_100_681)),
+      (Fork::Chainweb224Pact, Height(4_333_587)),
+      (Fork::Chainweb225Pact, Height(4_575_072)),
+      (Fork::Pact5, Height(5_058_738)),
+      (Fork::Chainweb228Pact, Height(5_155_146)),
+      (Fork::Chainweb230Pact, Height(5_542_190)),
+      (Fork::Chainweb231Pact, Height(5_783_985)),
+      (Fork::Chainweb31, Never),
+      (Fork::Chainweb32, Never),
+      (Fork::MigratePlatformShare, Never),
+    ]));
+    let mut upgrades = vec![coin_v2_per_chain()];
+    upgrades.extend(coin_upgrades(true));
+    upgrades.push(kad_remediation(TESTNET_TO_20_CHAINS));
+    Self {
+      name: "testnet04".to_owned(),
+      code: 0x0000_0007,
+      graph: ChainGraph::twenty(),
+      earlier_graphs: vec![(ChainGraph::petersen(), TESTNET_TO_20_CHAINS)],
+      forks: Forks::new(forks),
+      fork_number: 0,
+      fork_vote_casting_length: 120 * 119,
+      block_delay: 30_000_000,
+      window: 120,
+      genesis: Genesis {
+        time: OnChains::All(TESTNET_GENESIS_TIME),
+        target: first_ten_then(
+          MAX_TARGET,
+          target_from_hex("000000001b9bf15be43824bae4c4f17722572883f7b53ed2e8c6ba9596249235"),
+        ),
+      },
+      upgrades,
+      max_block_gas_limit: Rule {
+        above: vec![(Height(2_516_740), Some(180_000))],
+        bottom: None,
+      },
+      spv_proof_root_valid_window: Rule {
+        above: vec![(Height(5_783_986), Some(20_000))],
+        bottom: None,
+      },
+      initial_gas_model: Rule {
+        above: vec![
+          (Never, InitialGasModel::Post32),
+          (Height(5_783_986), InitialGasModel::Post31),
+        ],
+        bottom: InitialGasModel::Pre31,
+      },
+      verifier_plugins: Rule {
+        above: vec![(Height(4_100_681), HYPERLANE)],
+        bottom: &[],
+      },
+      gas_fee_quirks: gas_fee_quirks(&[(1, 4_104_500, 66_239), (2, 4_108_311, 65_130)]),
+      cheats: Cheats {
+        disable_pow: false,
+        fake_first_epoch_start: false,
+        disable_pact: false,
+      },
+      bootstrap_peers: &[],
+    }
+  }
+
+  /// Chainweb's `recap-development`: mainnet's history of forks and
+  /// upgrades replayed within its first 710 blocks.
+  #[must_use]
+  pub fn recap_development() -> Self {
+    use ForkHeight::{Height, Never};
+    let mut forks = vec![(
+      Fork::CoinV2,
+      each((0..20).map(|c| (c, Height(if c == 0 { 3 } else { 4 })))),
+    )];
+    forks.extend(heights([
+      (Fork::SlowEpoch, Height(0)),
+      (Fork::Vuln797Fix, Height(0)),
+      (Fork::PactBackCompatV16, Height(0)),
+      (Fork::SkipTxTimingValidation, Height(2)),
+      (Fork::OldTargetGuard, Height(0)),
+      (Fork::SkipFeatureFlagValidation, Height(0)),
+      (Fork::ModuleNameFix, Height(2)),
+      (Fork::ModuleNameFix2, Height(2)),
+      (Fork::OldDaGuard, Height(13)),
+      (Fork::PactEvents, Height(40)),
+      (Fork::SpvBridge, Height(50)),
+      (Fork::Pact4Coin3, Height(80)),
+      (Fork::EnforceKeysetFormats, Height(100)),
+      (Fork::Pact42, Height(90)),
+      (Fork::CheckTxHash, Height(110)),
+      (Fork::Chainweb213Pact, Height(95)),
+      (Fork::Chainweb214Pact, Height(115)),
+      (Fork::Chainweb215Pact, Height(165)),
+      (Fork::Pact44NewTrans, Height(0)),
+      (Fork::Chainweb216Pact, Height(215)),
+      (Fork::Chainweb217Pact, Height(470)),
+      (Fork::Chainweb218Pact, Height(500)),
+      (Fork::Chainweb219Pact, Height(550)),
+      (Fork::Chainweb220Pact, Height(560)),
+      (Fork::Chainweb221Pact, Height(580)),
+      (Fork::Chainweb222Pact, Height(590)),
+      (Fork::Chainweb223Pact, Height(600)),
+      (Fork::Chainweb224Pact, Height(610)),
+      (Fork::Chainweb225Pact, Height(620)),
+      (Fork::Pact5, Height(640)),
+      (Fork::Chainweb228Pact, Height(650)),
+      (Fork::Chainweb230Pact, Height(680)),
+      (Fork::Chainweb231Pact, Height(690)),
+      (Fork::MigratePlatformShare, Height(700)),
+      (Fork::Chainweb31, Height(710)),
+      (Fork::Chainweb32, ForkHeight::Genesis),
+    ]));
+    let mut upgrades = vec![ScheduledUpgrade {
+      at: UpgradeAt::Fork(Fork::CoinV2),
+      transactions: each((0..10).map(|c| (c, Upgrade::RecapCoinV2))),
+      precocious: false,
+    }];
+    upgrades.extend(coin_upgrades(false));
+    upgrades.push(kad_remediation(RECAP_TO_20_CHAINS));
+    Self {
+      name: "recap-development".to_owned(),
+      code: 0x0000_0001,
+      graph: ChainGraph::twenty(),
+      earlier_graphs: vec![(ChainGraph::petersen(), RECAP_TO_20_CHAINS)],
+      forks: Forks::new(forks),
+      fork_number: 0,
+      fork_vote_casting_length: 120 * 119,
+      block_delay: 30_000_000,
+      window: 120,
+      genesis: Genesis {
+        time: OnChains::All(TESTNET_GENESIS_TIME),
+        target: first_ten_then(
+          DEVELOPMENT_TARGET,
+          target_from_hex("0000088f99632cadf39b0db7655be62cb7dbc84ebbd9a90e5b5756d3e7d9196c"),
+        ),
+      },
+      upgrades,
+      max_block_gas_limit: Rule::always(Some(180_000)),
+      spv_proof_root_valid_window: Rule::always(None),
+      initial_gas_model: Rule {
+        above: vec![(Never, InitialGasModel::Post32), (Height(691), InitialGasModel::Post31)],
+        bottom: InitialGasModel::Pre31,
+      },
+      verifier_plugins: Rule {
+        above: vec![(Height(600), ALL_PLUGINS)],
+        bottom: &[],
+      },
+      gas_fee_quirks: Vec::new(),
+      cheats: Cheats {
+        disable_pow: false,
+        fake_first_epoch_start: true,
+        disable_pact: false,
+      },
+      bootstrap_peers: &[],
+    }
+  }
+
+  /// A known network by the code its block headers carry.
+  #[must_use]
+  pub fn by_code(code: u32) -> Option<Self> {
+    match code {
+      0x0000_0001 => Some(Self::recap_development()),
+      0x0000_0002 => Some(Self::development()),
+      0x0000_0005 => Some(Self::mainnet01()),
+      0x0000_0007 => Some(Self::testnet04()),
+      _ => None,
+    }
+  }
+
+  /// A known network by the name its commands carry.
+  #[must_use]
+  pub fn by_name(name: &str) -> Option<Self> {
+    match name {
+      "development" => Some(Self::development()),
+      "mainnet01" => Some(Self::mainnet01()),
+      "testnet04" => Some(Self::testnet04()),
+      "recap-development" => Some(Self::recap_development()),
+      _ => None,
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn development_has_every_fork_at_genesis_but_the_platform_share_migration() {
+    let v = ChainwebVersion::development();
+    for chain in (0..20).map(ChainId) {
+      for fork in Fork::ALL {
+        let expected = if fork == Fork::MigratePlatformShare {
+          ForkHeight::Never
+        } else {
+          ForkHeight::Genesis
+        };
+        assert_eq!(v.forks.height(fork, chain), expected, "{} on {chain}", fork.name());
+        assert_eq!(v.forks.active(fork, chain, 0, 0), fork != Fork::MigratePlatformShare);
+      }
+      assert_eq!(v.upgrade_at(chain, 0), None);
+    }
+  }
+
+  #[test]
+  fn real_networks_define_every_fork_on_every_chain() {
+    for v in [
+      ChainwebVersion::mainnet01(),
+      ChainwebVersion::testnet04(),
+      ChainwebVersion::recap_development(),
+    ] {
+      for chain in v.graph.chains() {
+        for fork in Fork::ALL {
+          assert!(v.forks.defines(fork, chain), "{} {} on {chain}", v.name, fork.name());
+        }
+        assert!(v.genesis.time.get(chain).is_some());
+        assert!(v.genesis.target.get(chain).is_some());
+      }
+    }
+  }
+
+  #[test]
+  fn graphs_change_at_twenty_chains() {
+    let v = ChainwebVersion::mainnet01();
+    assert_eq!(v.graph_at(0).order(), 10);
+    assert_eq!(v.graph_at(852_053).order(), 10);
+    assert_eq!(v.graph_at(852_054).order(), 20);
+    assert_eq!(v.genesis_height(ChainId(9)), Some(0));
+    assert_eq!(v.genesis_height(ChainId(10)), Some(852_054));
+    assert_eq!(v.genesis_height(ChainId(20)), None);
+    assert_eq!(v.genesis_graph(ChainId(19)).map(ChainGraph::order), Some(20));
+    let d = ChainwebVersion::development();
+    assert_eq!(d.genesis_height(ChainId(19)), Some(0));
+  }
+
+  #[test]
+  fn upgrades_run_at_their_fork_heights() {
+    let v = ChainwebVersion::mainnet01();
+    let at = |c: u32, h: u64| v.upgrade_at(ChainId(c), h).map(|(u, s)| (u, s.precocious));
+    assert_eq!(at(0, 140_808), Some((Upgrade::CoinV2(0), false)));
+    assert_eq!(at(1, 140_808), None);
+    assert_eq!(at(1, 140_809), Some((Upgrade::CoinV2(1), false)));
+    assert_eq!(at(12, 140_808), None);
+    assert_eq!(at(5, 1_722_500), Some((Upgrade::CoinV3, true)));
+    assert_eq!(at(17, 2_605_663), Some((Upgrade::CoinV4, true)));
+    assert_eq!(at(3, 2_766_630), Some((Upgrade::CoinV5, true)));
+    assert_eq!(at(19, 4_577_530), Some((Upgrade::CoinV6, false)));
+    assert_eq!(at(0, 852_054), Some((Upgrade::Kad20Chains, false)));
+    assert_eq!(at(1, 852_054), None);
+    let t = ChainwebVersion::testnet04();
+    assert_eq!(t.upgrade_at(ChainId(4), 1).map(|(u, _)| u), Some(Upgrade::CoinV2(4)));
+    assert_eq!(t.upgrade_at(ChainId(14), 337_000), None);
+    let r = ChainwebVersion::recap_development();
+    assert_eq!(r.upgrade_at(ChainId(0), 3).map(|(u, _)| u), Some(Upgrade::RecapCoinV2));
+    assert_eq!(r.upgrade_at(ChainId(0), 600), None);
+  }
+
+  #[test]
+  fn rules_follow_the_fork_table() {
+    let v = ChainwebVersion::mainnet01();
+    assert_eq!(*v.initial_gas_model.at(6_510_742, 0), InitialGasModel::Pre31);
+    assert_eq!(*v.initial_gas_model.at(6_510_743, 0), InitialGasModel::Post31);
+    assert_eq!(*v.initial_gas_model.at(6_510_743, 1), InitialGasModel::Post32);
+    assert_eq!(*v.spv_proof_root_valid_window.at(6_269_345, 0), Some(20_000));
+    assert_eq!(*v.spv_proof_root_valid_window.at(6_510_743, 0), None);
+    assert_eq!(*v.max_block_gas_limit.at(2_988_324, 0), None);
+    assert_eq!(*v.max_block_gas_limit.at(2_988_325, 0), Some(180_000));
+    assert_eq!(*v.verifier_plugins.at(4_577_529, 0), &[] as &[&str]);
+    assert_eq!(*v.verifier_plugins.at(4_577_530, 0), HYPERLANE);
+  }
+
+  #[test]
+  fn names_resolve() {
+    for name in ["development", "mainnet01", "testnet04", "recap-development"] {
+      assert_eq!(ChainwebVersion::by_name(name).map(|v| v.name), Some(name.to_owned()));
+    }
+    assert_eq!(ChainwebVersion::by_name("devnet"), None);
+    for code in [1, 2, 5, 7] {
+      assert_eq!(ChainwebVersion::by_code(code).map(|v| v.code), Some(code));
+    }
+    assert_eq!(ChainwebVersion::by_code(6), None);
+  }
+
+  #[test]
+  fn epochs_and_fork_epochs() {
+    let v = ChainwebVersion::mainnet01();
+    assert_eq!(v.effective_window(0), 12);
+    assert_eq!(v.effective_window(120), 12);
+    assert_eq!(v.effective_window(121), 120);
+    assert!(v.is_last_in_epoch(11));
+    assert!(v.is_last_in_epoch(119));
+    assert!(!v.is_last_in_epoch(120));
+    assert!(!v.is_last_in_epoch(131));
+    assert!(v.is_last_in_epoch(239));
+    assert_eq!(v.fork_epoch_length(), 14_400);
+    assert!(v.is_fork_epoch_start(7_430_400));
+    assert!(v.is_fork_vote_block(7_430_400 + 14_279));
+    assert!(!v.is_fork_vote_block(7_430_400 + 14_280));
+    // Two thirds of 14,280 casting blocks is 9,520 votes.
+    assert!(v.votes_decide(9_520_000));
+    assert!(v.votes_decide(9_519_500));
+    assert!(!v.votes_decide(9_518_500));
+    assert!(!v.votes_decide(9_519_499));
+  }
+}

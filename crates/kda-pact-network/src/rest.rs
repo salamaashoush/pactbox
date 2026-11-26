@@ -1,10 +1,10 @@
 //! What Chainweb's REST API reports about a network's blocks: the current
 //! cut, and pages of a chain's headers.
 
+use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_pact_crypto::{encode_base64url, sha512_256};
 use kda_pact_value::json::string;
 
-use crate::header::{BlockHash, BlockHeader};
 use crate::network::Network;
 
 /// Most headers a page holds, and the default.

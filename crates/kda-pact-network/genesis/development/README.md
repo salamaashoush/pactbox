@@ -15,14 +15,15 @@ so that each request's `codeFile` resolves as it does there:
 
 The order and the chains each file goes to are `fastDevelopment0` and
 `fastDevelopmentN` in `cwtools/ea/Ea/Genesis.hs`, recorded in
-`ChainwebVersion::development` (`src/version.rs`). At that revision the
+`DEVELOPMENT_REQUESTS` (`src/genesis.rs`). At that revision the
 payloads they produce hash to the `expectedHash` of
 `src/Chainweb/BlockHeader/Genesis/Development0Payload.hs`
 (`GB8YsdVgd50IaJ_shYGN3pnzOohPi-gE3YaP2pvhw0w`) and
 `Development1to19Payload.hs` (`tL8Um8Zql3uKtYX5yo9-YoW_cKGf_BFBONzVD5JDd5k`),
-which `tests/genesis.rs` checks.
+which `tests/genesis.rs` checks, with each genesis block byte for byte
+against the payloads `kda-chainweb-data` records from the same revision.
 
-To move to another revision, copy the same files from it, update the
-revision above and the expected hashes in `tests/genesis.rs` from its
-`Development*Payload.hs`, and check the recipe in `Ea/Genesis.hs` still
-lists these files in this order.
+To move to another revision (together with `kda-chainweb-data`), copy the
+same files from it, update the revision above and the expected hashes in
+`tests/genesis.rs` from its `Development*Payload.hs`, and check the recipe
+in `Ea/Genesis.hs` still lists these files in this order.

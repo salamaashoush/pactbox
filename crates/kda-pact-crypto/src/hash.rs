@@ -1,8 +1,8 @@
 use std::fmt;
 
-use blake2::Blake2b;
 use blake2::digest::Digest;
 use blake2::digest::consts::U32;
+use blake2::{Blake2b, Blake2s256};
 
 use crate::base64::{decode_base64url, encode_base64url};
 
@@ -59,6 +59,12 @@ pub fn blake2b_256(bytes: &[u8]) -> [u8; 32] {
   Blake2b::<U32>::digest(bytes).into()
 }
 
+/// Blake2s-256, Chainweb's proof-of-work hash.
+#[must_use]
+pub fn blake2s_256(bytes: &[u8]) -> [u8; 32] {
+  Blake2s256::digest(bytes).into()
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -92,5 +98,17 @@ mod tests {
     assert_eq!(PactHash::parse(&format!("{h}=")), Some(h));
     assert_eq!(PactHash::parse(&format!("{h}A")), None);
     assert_eq!(PactHash::parse("YQ"), None);
+  }
+
+  /// RFC 7693, appendix B.
+  #[test]
+  fn blake2s_of_abc() {
+    assert_eq!(
+      blake2s_256(b"abc"),
+      [
+        0x50, 0x8c, 0x5e, 0x8c, 0x32, 0x7c, 0x14, 0xe2, 0xe1, 0xa7, 0x2b, 0xa3, 0x4e, 0xeb, 0x45, 0x2f, 0x37, 0x45,
+        0x8b, 0x20, 0x9e, 0xd6, 0x3a, 0x29, 0x4d, 0x99, 0x9b, 0x4c, 0x86, 0x67, 0x59, 0x82,
+      ]
+    );
   }
 }

@@ -29,8 +29,8 @@ use kda_pact_db::codec::{
   encode_user_table,
 };
 use kda_pact_db::{
-  DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType, future_tx_id,
-  render_table_name,
+  DbError, DefPactState, ExecutionMode, LegacyNatives, Namespace, PactDb, RowData, StoredModule, TxId, TxLog,
+  WriteType, future_tx_id, render_table_name,
 };
 use kda_pact_ir::Locations;
 use kda_pact_value::cbor::decode::{decode_row, decode_stored_keyset};
@@ -77,6 +77,7 @@ pub struct SqliteDb {
   conn: Connection,
   pragmas: Pragmas,
   locations: Locations,
+  natives: LegacyNatives,
   tx_id: TxId,
   mode: Option<ExecutionMode>,
   /// The id an open scope began at: transactions in it are savepoints
@@ -133,6 +134,30 @@ impl SqliteDb {
     )
   }
 
+  /// The database as it stood before transaction `at`, for good: what `at`
+  /// and later transactions wrote and the tables they created are
+  /// deleted, and the next commit takes `at`. A node reopening a chain
+  /// resumes so from the ending transaction id it recorded for its head,
+  /// which also undoes a block it was interrupted in.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope open, or SQLite failing.
+  pub fn reset_to(&mut self, at: TxId) -> Result<(), DbError> {
+    if self.mode.is_some() || self.scope.is_some() {
+      return Err(DbError::Backend("a reset runs outside any transaction or scope".into()));
+    }
+    self.exec("BEGIN TRANSACTION")?;
+    if let Err(e) = self.rewind(at) {
+      self.exec("ROLLBACK TRANSACTION")?;
+      return Err(e);
+    }
+    self.exec("COMMIT TRANSACTION")?;
+    self.tx_id = at;
+    self.modules.committed.clear();
+    Ok(())
+  }
+
   fn init(conn: Connection, pragmas: Pragmas, locations: Locations) -> Result<Self, DbError> {
     // Each read binds its key to `rowkey = ?`, and without the query
     // planner stability guarantee SQLite re-prepares a statement whenever
@@ -165,6 +190,7 @@ impl SqliteDb {
       conn,
       pragmas,
       locations,
+      natives: LegacyNatives::All,
       tx_id: TxId(0),
       mode: None,
       scope: None,
@@ -487,8 +513,8 @@ impl PactDb for SqliteDb {
     let Some(bytes) = self.read(MODULES, &key)? else {
       return Ok(None);
     };
-    let module =
-      StoredModule::decode(&bytes, self.locations).ok_or_else(|| DbError::RowReadDecodeFailure(key.into()))?;
+    let module = StoredModule::decode_with(&bytes, self.locations, self.natives)
+      .ok_or_else(|| DbError::RowReadDecodeFailure(key.into()))?;
     let read = (Arc::new(module), bytes.len() as u64);
     if cacheable {
       self.modules.committed.insert(name.clone(), read.clone());
@@ -541,5 +567,20 @@ impl PactDb for SqliteDb {
 
   fn write_defpact(&mut self, id: &DefPactId, state: DefPactState) -> Result<(), DbError> {
     self.put(DEFPACTS, true, id.0.clone(), encode_defpact(&state))
+  }
+
+  /// Empties the module cache when the setting changes, so a module
+  /// decoded under one setting is never served under the other.
+  fn set_legacy_natives(&mut self, natives: LegacyNatives) -> Result<(), DbError> {
+    if self.mode.is_some() {
+      return Err(DbError::Backend(
+        "the legacy natives are set outside any transaction".into(),
+      ));
+    }
+    if natives != self.natives {
+      self.modules.committed.clear();
+      self.natives = natives;
+    }
+    Ok(())
   }
 }

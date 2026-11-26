@@ -1,0 +1,420 @@
+# Chainweb
+
+The order is agreed: finish Pact by replaying mainnet, which needs the
+first Chainweb pieces (network definitions, headers, payloads, the Pact
+service and a block source), then build the full node on the same crates.
+This document lays out the crates for the whole node, what each owns, the
+one-way dependencies between them, what has moved out of
+`kda-pact-network`, and the phases with their done criteria.
+
+The reference is chainweb-node at `4a16005f` (tag `3.2.1` plus three
+commits, `kda-community/chainweb-node`). As with Pact, parity is observable
+behaviour: header and payload hashes, the binary and JSON encodings, block
+outputs byte for byte, REST bodies and error texts. Nothing here mirrors
+the Haskell module tree.
+
+## Shape
+
+Chainweb-node grew two parallel trees, `Chainweb.Pact4.*` and
+`Chainweb.Pact5.*`, each with its own transaction execution, block
+execution, validation, SPV support and types, joined by a fork check at
+the top of the Pact service. A node built that way carries two copies of
+everything around the evaluator, and every rule outside the evaluator
+(transaction validation, the block gas limit, gas fee quirks, output
+assembly) has to be kept the same in both.
+
+Here there is one block executor and one evaluator. The executor
+validates transactions, runs the coinbase and any migration, runs each
+command, assembles the outputs and hashes them, once, for every height
+from the `pact5` fork on. The evaluator is always Pact 5: the `Engine`
+trait (`upgrade`, `coinbase`, `command`, `genesis`) is implemented by
+`Pact5` over `kda-pact-vm`, which reads and writes the chain's state
+(`PactState`) through the one `kda-pact-db` trait and reads what Pact 4
+stored there as Chainweb's Pact 5 does.
+
+There is no Pact 4 evaluator, as in the reference's Pact 5. Blocks before
+a network's `pact5` fork are not executed: `executes` says which heights
+run, and the executor refuses an earlier block or genesis with
+`BlockError::PreFork`. A node bootstraps from a snapshot of each chain's
+Pact state at or after the fork and replays from there.
+
+The same holds for every other rule that changes with height: the version
+definition says where it changes (forks, upgrades, graphs, gas models,
+plugin sets, SPV windows) and the code asks the version, rather than a
+second code path existing for older blocks.
+
+## Crates
+
+From the bottom up. Each depends only on crates above it in this list (and
+on the Pact crates), so the graph is acyclic by construction.
+
+`kda-chainweb-version` (exists). Chain ids, the chain graphs and the
+graph history (`graph_at`, genesis heights of chains a later graph added).
+The fork table (`Fork`, `ForkHeight`, `Forks`, `OnChains`) and the upgrade
+schedule (`ScheduledUpgrade`, `Upgrade`, `upgrade_at`). Difficulty and
+genesis settings: block delay, window, genesis time and target per chain.
+The rules that change at fork points (`Rule`: block gas limit, SPV root
+window, initial gas model, verifier plugins), the gas fee quirks, and the
+cheats a test network takes. The networks are data here:
+`development`, `mainnet01`, `testnet04` and `recap-development`. No
+dependencies, no I/O, no payload bytes: the REPL and the browser build
+carry it.
+
+`kda-chainweb-payload` (exists). Chainweb's Merkle trees (the merkle-log
+construction, its tags, inclusion proofs and their object encoding) and
+block payloads: transactions, outputs, the payload hashes, and
+`PayloadWithOutputs` with its JSON, which is both what a node's
+`/payload/<hash>/outputs` serves and what the recorded genesis payloads
+are stored as.
+
+`kda-chainweb-header` (exists). Block headers: fields, Merkle hash, the
+binary and object JSON encodings, and genesis headers built from the
+version (`genesis_header`), including the chains that start at the
+twenty-chain fork. Consensus lives here because it is a function of a
+header, its parent, its adjacent parents and the version, with no
+storage: `validate` looks the parents up through the `Headers` trait (a
+store implements it) and reports Chainweb's `ValidationFailureType`s
+(`Failure`) in Chainweb's order. Proof of work is Blake2s-256 over the
+header bytes without the hash against the target; the difficulty
+adjustment (`pow_target`, `epoch_start`, the `difficulty` module) covers
+the first epochs' twelve-block window, the emergency adjustment before
+`slowEpoch`, the epoch measured to the new block before `oldTargetGuard`,
+the legacy adjustment before `oldDAGuard` and the averaged one after it,
+and new chains' first epochs, all in exact 256-bit arithmetic. Then
+weight, height, creation time against the parent, the adjacent parents
+and a clock, the adjacent chains of the graph in force, versions, and the
+fork state (votes cast, counted and reset, the fork number raised when
+they decide it). `child_fields` makes a new header's fields as a miner
+does. `Cut` checks a set of headers is a cut (the graph's chains at its
+lowest height, adjacent headers a block apart at most and braided) and
+extends one header by header as Chainweb's monotonic extension does,
+adding new chains' genesis headers when the graph changes.
+
+`kda-chainweb-data` (exists). The bytes Chainweb ships rather than
+computes: each network's recorded genesis payloads and the upgrade
+transactions of its forks, extracted unchanged from chainweb-node's
+generated modules (`README.md` names the revision and the modules). Kept
+apart from the version so that only builds that need a real network carry
+1.9 MB of payloads.
+
+`kda-chainweb-spv` (exists; proof construction to come). Transaction
+output proofs: their JSON and base64 forms, `verify-spv "TXOUT"` and
+continuation proof verification against a `HeaderOracle`. Building a proof
+(today `Network::spv_proof`) moves here once headers live in a store it can
+walk through a trait: the proof is a function of the source block, the
+target header and the header path between them.
+
+`kda-chainweb-pact` (exists). The Pact service. It runs commands as
+Chainweb's Pact 5 `applyCmd` does: gas bought and redeemed through `coin`,
+initial gas on the version's model, the verifier plugins the block allows.
+It runs the coinbase, upgrades and migrations and genesis transactions,
+with the fork-guarded execution flags, the miner and the reward table. It
+holds the chain's `PactState` (its database as Chainweb's block handle
+presents it), the `Engine` trait with the `Pact5` engine, and the
+`Executor`, which validates genesis and blocks from the `pact5` fork on:
+a block runs on its parent's state under the block gas limit and its
+outputs hash is compared. To come:
+
+- Block creation for mining: select from the mempool under the block gas
+  limit, run, assemble.
+- Transaction validation before execution in a block: `validate`
+  (`validate_raw`, `validate_parsed`: parse, duplicates, hash, chain,
+  signatures, time and TTL against the parent, by the block's forks)
+  exists and the mempool's pre-insert check runs it; the `Executor` does
+  not call it yet. A node needs it for blocks it has not seen validated;
+  replay of a chain already agreed on does not.
+
+`kda-chainweb-store` (exists). Persistence for the node, in a directory.
+`blocks.sqlite` holds the header store (by hash) and the payload store
+(payloads with outputs by payload hash). It also holds each chain's
+branch, its header at each height from genesis to the head with the
+transaction id the block's Pact state ended at, and so the cut. Each
+chain's Pact state is `chain-<id>.sqlite` (`kda-pact-db-sqlite`), every
+row kept under the transaction that wrote it, so a block's state is a
+scope away. Opening a
+chain resets its state to the head's ending transaction id, which also
+undoes a block interrupted part way. `Store::init_genesis` starts a chain
+from its genesis payload, run and checked; `Store::replay` fills it from a
+`BlockSource`, with SPV against the chain's own branch and the version's
+proof window (`StoreOracle`). To come: reorganisations (a rewind of the
+branch and the state to a fork point, then the other branch), and pruning.
+
+`kda-chainweb-mempool` (exists). The pending transactions of each chain,
+as Chainweb's in-memory mempool keeps them: its own insert checks (gas
+limit and price, TTL and creation time against the node's clock, chain
+and network id, transactions already in blocks, the badlist), then the
+Pact service's pre-insert check on the latest state
+(`kda-chainweb-pact`'s `pre_insert_check`: parse, hash, signatures, times
+against the parent, the gas purchase, completed defpacts), which the host
+supplies. Block filling (`get_block`) in Chainweb's order with the Pact
+service's check per transaction, the recent log and `getPending`,
+`member` and `lookup`, reorganisations (`process_fork`: orphaned
+transactions back, mined ones out) and expiry. The mempool sync protocol
+between peers (`sync`) is here without a transport: a `Peer` trait for
+the remote's P2P API, and the steps for a transport that drives the
+exchange itself. No clock is read: every operation that depends on the
+time takes the node's.
+
+`kda-chainweb-sync` (exists as the block source; `record_blocks` records
+test data through it). Getting headers, payloads
+and transactions from elsewhere. Today: the `BlockSource` trait, the
+`BlockStream` that pages a source into a checked chain of blocks, and
+`RestSource`, a node's REST API as a source, paced by what its responses
+say about its rate limit (chainweb-node publishes no quota headers, so the
+pacer honours `Retry-After` and `RateLimit-*` when a gateway sends them and
+otherwise measures from refusals). To come: the peer database, cut gossip,
+fetching headers and payloads from peers (through the same REST endpoints:
+Chainweb's P2P API is HTTP), and the transport that runs the mempool's
+`sync` sessions with peers.
+
+`kda-chainweb-miner` (to come). The mining API: work for a chain
+(`/mining/work`: the header bytes without nonce, from a block the Pact
+service created on the current cut), solved work (`/mining/solved`:
+validate, insert, extend the cut), and update streams; plus the
+development network's in-process miner that the simulator uses today.
+
+`kda-chainweb-rest` (to come). The service and P2P APIs over a backend
+trait: Pact endpoints (`send`, `poll`, `listen`, `local`, `spv`), headers,
+blocks, payloads, cut, mempool and peer routes, with Chainweb's bodies,
+status codes and error texts. `kda-pact-server`'s `node` module and
+`kda-pact-network`'s `rest` move here; the backend is either a node or the
+in-process network, so `pact server --chains` and the node serve the same
+code.
+
+`kda-chainweb-node` (to come). The binary: configuration, the database
+directory, wiring store, Pact service, mempool, sync, miner and REST, and
+the `replay` command (below).
+
+### Replay
+
+Replay (`Store::replay`) composes the crates without the source or the
+Pact service knowing the store. A `BlockStream` over a `BlockSource`
+(sync) starts at the chain's head, at first its genesis header, built
+locally from the version and checked against chainweb-node's golden
+hashes. Each block it yields is stored, run by the `Executor` (pact) on
+the chain's Pact state, and joins the branch with its ending transaction
+id once its outputs match, so a restart resumes from the store's head. A Haskell node's REST API is the first
+source; its RocksDB, read directly, can be a second without changing
+anything downstream. Tests use an in-memory source over the development
+network's own blocks and make no requests.
+
+### `kda-pact-network`
+
+It stays, as the in-process multi-chain simulator, built on these crates
+and owning only what a simulation needs: chains that seal blocks together
+in one process at a clock it controls, an in-memory store, the
+development genesis built from its request files as `ea` builds it, and a
+`Tx` builder for tests. Every Chainweb concern in it is delegated: version
+and graphs, headers, payloads, SPV verification and every command,
+coinbase and genesis transaction already go through the Chainweb crates,
+and so do the mempool's checks, duplicates and badlist (each chain holds a
+`Mempool`; `/send` runs its `insert_check` with the Pact service's
+pre-insert check on the block being built, and a sealed block's commands
+are marked validated). The simulator runs accepted commands at once, in
+the order sent, rather than filling blocks from the pool. The REST views
+follow when their crate exists.
+
+Replacing it with a node mode was considered and rejected. The REPL's
+multi-chain sessions and the browser playground run it inside
+WebAssembly, synchronously, with no threads, disk or sockets, and tests
+rely on its determinism (blocks at fixed intervals, every chain at one
+height). A node is asynchronous, persistent and networked. Forcing one to
+be the other would either put an async runtime and storage into the
+browser build or make the node carry a synchronous mode. Two thin
+compositions of the same crates are cheaper than one compromised one, as
+long as neither grows a second implementation of a concern: the rule is
+that anything a node also needs lives in a Chainweb crate.
+
+## What moved
+
+In the first refactor, with no change in behaviour (every network, server
+and REPL multi-chain test, and the development genesis payload tests, pass
+unchanged):
+
+- `graph.rs` and the version and fork table (`version.rs`) to
+  `kda-chainweb-version`, which gained the mainnet01, testnet04 and
+  recap-development definitions, the graph history, the upgrade schedule
+  and the height rules. The development genesis recipe moved next to its
+  files in `kda-pact-network`'s `genesis.rs`; the fork-to-flags mapping
+  moved to `kda-chainweb-pact` (`flags`), since flags are the Pact
+  service's concern.
+- `merkle.rs` and `payload.rs` to `kda-chainweb-payload`, the Merkle tags
+  with them; payload hashes became their own type (`PayloadHash`).
+- `header.rs` to `kda-chainweb-header`, with genesis headers built from the
+  version (the network now takes its genesis time and target from the
+  version rather than its own constants).
+- `spv.rs` to `kda-chainweb-spv`.
+- `apply.rs`, `verifier.rs`, `miner.rs` (with the reward table) and the
+  command, coinbase and genesis execution that was in `chain.rs` to
+  `kda-chainweb-pact`; `Chain` now asks the Pact service to run each
+  command on its block (`BlockEnv`).
+
+`kda-pact-network` re-exports the types its own API takes (`ChainId`,
+`ChainGraph`, `ChainwebVersion`, `ExecSettings`, `Fees`, `Miner`,
+`OutputProof`, `ProofError`), so the REPL needed no change.
+
+Then the mempool: `kda-pact-network`'s `validate` split along Chainweb's
+own line. The pool's checks (gas, price, TTL against the clock, chain,
+network, signature count), duplicates and the badlist went to
+`kda-chainweb-mempool`, with `Limits`; the transaction checks (parse,
+hash, signatures, times against the parent), the gas purchase and defpact
+check of the pre-insert check, and `/local`'s preflight checks to
+`kda-chainweb-pact` (`validate`), with `InsertError`, which both report
+and a block's validation will. The network and
+server tests pass unchanged. Two observable changes, both toward
+Chainweb: a time-to-live over two days is capped as Chainweb's mempool
+caps it (refused as expired at the pool's own check rather than at the
+parent's), and a command repeated in one `/send` batch has one result
+and runs once.
+
+## The Pact 5 era, by height
+
+Everything that changed in Pact 5 execution between the `pact5` fork
+(mainnet 5,555,698) and today, from chainweb-node's guards on its Pact 5
+paths (`Chainweb.Version.Guards` and its callers) and pact-5's
+`ExecutionFlag` checks at `72f42760`. Chainweb runs one pact commit, so
+every Pact change is behind a flag the fork table sets.
+
+- Execution flags (`guardDisablePact*Flags`): `DisablePact51` before
+  `chainweb228Pact`; `DisablePact52`, `DisablePact53` and
+  `DisableReentrancyCheck` before `chainweb230Pact`; `DisablePact54` before
+  `chainweb231Pact`; `DisablePact54Fix` before `Chainweb32`, by the
+  parent's fork number. Payloads take all four, gas purchase, redemption
+  and the coinbase the 230 guard, genesis the 230 and 231 guards
+  (`kda-chainweb-pact`, `flags`, existing). pact-5 checks them at these sites.
+  5.1: the natives `hash-poseidon` and `hash-keccak256`, a managed
+  capability's manager kind, and the pre-5.1 transitive dependencies.
+  5.2: magic capabilities and capability composition. 5.3: `error` and
+  `pure` as special forms, the binding desugaring and guard purity. 5.4:
+  `hash-keccak256`'s input check. The 5.4 fix: module-admin guarding of a
+  capability's module, and a signer with an address signing as the
+  address. The VM implements every site;
+  the signer is the Pact service's (`apply::signer`).
+- Initial gas: `pre31GasModel` (the payload without its continuation
+  proof), `post31GasModel` (the whole payload) and `post32GasModel` (payload
+  and signatures, plus each signature's scheme), chosen at the parent's
+  height and fork number (`initialGasOf` is called with the parent's).
+- Verifier plugins: the set the version allows at the block
+  (`verifiersAt`); a verifier outside it does not exist.
+- SPV: the proof window (`minimumBlockHeaderHistory`, 20,000 blocks from
+  `chainweb231Pact`, unbounded from `Chainweb31`, 525,600 from
+  `Chainweb32`) at the parent, and before `chainweb231Pact` the shorter
+  text of a root out of bounds.
+- `keys` before `chainweb230Pact`: Chainweb's block cache returned the keys
+  stored before the block followed by every key the block had read or
+  written, sorted with duplicates (`PactState`, `BlockDb`).
+- `migratePlatformShare`: sixteen keysets rewritten to the platform
+  share's, outside any transaction and before the coinbase, at its height.
+- The block gas limit: each command's gas limit lowered to what the block
+  has left, and a block refused when a command fails with a limit above it.
+- Each command commits three Pact transactions (gas purchase, payload,
+  redemption) and a failed payload none, which recent mainnet blocks
+  confirm through their transaction ids.
+- The module serialiser before `chainweb228Pact` (`serialisePact_lineinfo_pact50`)
+  differs only in decoding modules Pact 4 stored: `hash-poseidon` and
+  `hash-keccak256` are left out of the natives a legacy module can name
+  (`LegacyKeccakPatchEnabled`). The legacy decoder takes the setting
+  (`kda-pact-ir`, `LegacyNatives`) and the executor sets it on the
+  database before each block (`set_legacy_natives`).
+- Not Pact: `Chainweb31` starts fork numbers and votes in headers
+  (consensus, phase 4). Gas fee quirks are consulted on the Pact 5 path
+  too, but every mainnet and testnet04 entry is below the `pact5` fork.
+
+## Verified
+
+- Genesis headers: every chain of mainnet01, testnet04 and
+  recap-development hashes to chainweb-node's golden genesis block hashes
+  (`test/golden/<version>-block-hashes-expected.txt`), including chains 10
+  to 19, which start at the twenty-chain fork with their own targets.
+- Genesis payloads: every recorded payload of those versions, and of
+  development, hashes to the `expectedHash` chainweb-node recorded with
+  it; the development network's genesis blocks are byte for byte the
+  recorded development payloads.
+- Upgrade transactions: every command of every upgrade decodes and its
+  payload parses.
+- Block validation: every block of a development network with transfers,
+  a failing command, a module deployment and a cross-chain transfer
+  redeemed with an SPV proof validates on its parent's state, also when
+  streamed through a `BlockSource`. A block with an altered output is
+  refused, naming the first differing output. A block gas limit lowers
+  command limits and refuses a command that fails above it.
+- Store: the development network replays into a store from its genesis
+  (chainweb-node's recorded development payloads, executed and matched),
+  with a cross-chain transfer proved against the store's own branch, each
+  head's ending transaction id equal to the network's; it resumes after
+  reopening, and a block that fails part way is undone when its chain
+  reopens.
+- Consensus: chainweb-node's own header validation cases (real mainnet
+  headers mutated field by field, with the failure lists it expects)
+  give the same failures. 839 recorded mainnet headers validate against
+  their recorded parents (`kda-chainweb-data`, `fixtures/mainnet01-headers.json`):
+  all twenty genesis headers, the first epochs and the first full-window
+  boundary, both sides of `oldTargetGuard`, `skipFeatureFlagValidation`
+  and `oldDAGuard`, the twenty-chain transition with the new chains'
+  first blocks and epoch, the fork number's rise to 1, a fork epoch's
+  vote count and reset, ten epoch boundaries in all, and the 80 recent
+  blocks. Cuts at those heights braid and extend across the transition.
+  testnet04 (from genesis and across its transition) and development
+  are grown from their genesis headers and validate block by block.
+- Recent mainnet: 80 blocks, four per chain at heights near 7,439,000
+  (`kda-chainweb-data/fixtures`), decode, hash and chain; today's rules
+  hold at their heights; every coinbase output is byte for byte the one
+  the Pact service writes, given the transaction id, log hash and coin
+  module hash recorded with it; and the transaction ids follow the three
+  commits a command makes.
+
+chainweb-node's own development golden file predates its current
+development genesis (its test leaves development out), so development
+headers are not checked against it.
+
+## Before the Pact 5 fork
+
+Everything before each network's `pact5` fork ran on Pact 4, which is not
+implemented: `validate_block` and `Executor::genesis` refuse such a block
+with `PreFork`, so the genesis payloads of mainnet01, testnet04 and
+recap-development are hashed and their headers checked, but not executed.
+Upgrade transactions (coin v2 to v6, the twenty-chain remediation) all
+run below the fork; their recorded commands are kept and decoded as
+reference data.
+
+A node starts a chain from a snapshot of its Pact state at a height at or
+after the fork, with the branch's headers and the parent's ending
+transaction id, and replays from there. What Pact 5 then needs of the
+snapshot is what Chainweb's Pact 5 reads from the same database: the
+modules, user tables, keysets, namespaces and defpacts Pact 4 stored, in
+Pact 4's JSON, which `kda-pact-db` decodes as the reference's legacy
+decoders do, and the stored bytes of each module, whose length prices
+every load. To come: the snapshot's format and its import into
+`kda-chainweb-store` (a copy of a node's Pact database at a block, checked
+against the block's header).
+
+## Phases
+
+1. Definitions and the first crates (done). Done: the crates above marked
+   as existing, `kda-pact-network` built on them with its tests unchanged;
+   mainnet01, testnet04 and recap-development defined; their genesis
+   headers equal chainweb-node's golden hashes and their genesis payloads
+   their recorded hashes; development blocks validate through
+   `validate_block` and through a `BlockStream`.
+2. One block executor on Pact 5. The `Engine` trait, the Pact 5 engine
+   over `kda-pact-vm`, and the block executor (done); blocks before the
+   `pact5` fork refused as pre-fork.
+3. Store, snapshot bootstrap and mainnet replay. `kda-chainweb-store`
+   (started: stores, branches, Pact state, replay, resume), snapshot
+   import, and the node's `replay` command over `RestSource`. Done: a
+   mainnet chain starts from a snapshot at or after the `pact5` fork and
+   replays to a recent height on all twenty chains with every block's
+   outputs hash equal to the node's, and resumes from its store after a
+   restart. The Pact 5-era rules above are in, the legacy keccak patch
+   included.
+4. Consensus. Header and cut validation in `kda-chainweb-header`
+   (implemented; the recorded windows above validate). Done: every
+   mainnet header from genesis validates (proof of work, targets across
+   the difficulty forks, epochs, weight, braiding), and tampering with
+   any field is refused.
+5. The node. Mempool, sync from peers, mining API, REST, the binary. Done:
+   a node syncs mainnet from peers and follows the tip; its service API
+   answers wallets and the SDK as chainweb-node's does (bodies, codes,
+   errors); it mines a development network through the mining API; and
+   `pact server --chains` serves the simulator through the same REST
+   crate.

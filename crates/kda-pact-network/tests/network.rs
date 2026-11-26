@@ -186,6 +186,60 @@ mod tests {
     );
   }
 
+  /// A command sent twice in one batch is accepted once, as Chainweb's
+  /// pending set holds a request key once, and both request keys come
+  /// back.
+  #[test]
+  fn a_command_repeated_in_a_batch_runs_once() {
+    let mut net = development_network();
+    let payer = ACCOUNTS[9];
+    let secret: [u8; 32] = decode_base16(payer.secret_key.as_bytes())
+      .expect("hex")
+      .try_into()
+      .expect("32 bytes");
+    let tx = Tx::exec("(+ 1 2)")
+      .sender(payer.name)
+      .signed_by(payer.public_key, secret, Vec::new());
+    let command = net.command(C0, &tx).expect("chain 0");
+    let keys = net
+      .submit_batch(C0, &[command.clone(), command.clone()])
+      .expect("accepted");
+    assert_eq!(keys, [command.hash, command.hash]);
+    let chain = net.chain(C0).expect("chain 0");
+    let (height, _) = chain.locate(&command.hash).expect("sealed");
+    assert_eq!(chain.block(height).expect("its block").results.len(), 1);
+  }
+
+  /// The mempool refuses a continuation of a defpact that has completed,
+  /// before it runs.
+  #[test]
+  fn the_mempool_refuses_continuing_a_completed_defpact() {
+    let mut net = development_network();
+    let step0 = transfer_crosschain(&mut net, C1, "2.5");
+    let proof = net.mine_spv_proof(C0, &key(&step0), C1).expect("provable").to_base64();
+    ok(&net.send(C1, &cont(pact_id(&step0), proof.clone())).expect("chain 1"));
+    let payer = ACCOUNTS[1];
+    let secret: [u8; 32] = decode_base16(payer.secret_key.as_bytes())
+      .expect("hex")
+      .try_into()
+      .expect("32 bytes");
+    let again = Tx::cont(pact_id(&step0), 1)
+      .proof(proof)
+      .sender(payer.name)
+      .signed_by(payer.public_key, secret, Vec::new())
+      .nonce("again");
+    let command = net.command(C1, &again).expect("chain 1");
+    let refused = net.submit(C1, &command).expect_err("completed");
+    assert_eq!(
+      refused.to_string(),
+      format!(
+        "One or more transactions were invalid: Transaction \"{}\" at index 0 failed with: This transaction is attempting to complete an already-completed defpact ID: \"{}\"",
+        command.hash,
+        pact_id(&step0).0
+      )
+    );
+  }
+
   #[test]
   fn a_proof_only_redeems_on_its_target_chain() {
     let mut net = development_network();
@@ -233,11 +287,11 @@ mod tests {
     assert_eq!(root, target.header.hash());
 
     let mut forged = proof.clone();
-    forged.proof = kda_pact_network::merkle::MerkleProof::compose(
-      kda_pact_network::merkle::MerkleNode::Input(b"\x00\x14{}".to_vec()),
+    forged.proof = kda_chainweb_payload::merkle::MerkleProof::compose(
+      kda_chainweb_payload::merkle::MerkleNode::Input(b"\x00\x14{}".to_vec()),
       &[(
         0,
-        &kda_pact_network::merkle::MerkleTree::new(&[kda_pact_network::merkle::MerkleNode::Input(
+        &kda_chainweb_payload::merkle::MerkleTree::new(&[kda_chainweb_payload::merkle::MerkleNode::Input(
           b"\x00\x14{}".to_vec(),
         )]),
       )],
