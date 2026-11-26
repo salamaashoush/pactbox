@@ -34,6 +34,14 @@ pub struct Decoder<'a> {
   pos: usize,
 }
 
+/// How many items a Haskell list holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListLen {
+  Definite(u64),
+  /// The items run until [`Decoder::end_of_list`].
+  Indefinite,
+}
+
 /// A data item's head: its major type and argument, `None` for an
 /// indefinite length.
 struct Head {
@@ -132,7 +140,7 @@ impl<'a> Decoder<'a> {
     std::str::from_utf8(self.take(n)?).ok()
   }
 
-  fn shared_text(&mut self) -> Option<Text> {
+  pub fn shared_text(&mut self) -> Option<Text> {
     self.text().map(Text::from)
   }
 
@@ -150,7 +158,7 @@ impl<'a> Decoder<'a> {
   }
 
   /// An array of exactly `n` items.
-  fn array_of(&mut self, n: usize) -> Option<()> {
+  pub fn array_of(&mut self, n: usize) -> Option<()> {
     (self.array_len()? == n).then_some(())
   }
 
@@ -161,13 +169,13 @@ impl<'a> Decoder<'a> {
 
   /// A constructor: its array (length ignored, as the reference ignores
   /// it for these types) and its tag.
-  fn constructor(&mut self) -> Option<u64> {
+  pub fn constructor(&mut self) -> Option<u64> {
     self.array_len()?;
     self.uint()
   }
 
   /// A constructor whose array must hold exactly `n` items, tag included.
-  fn constructor_of(&mut self, n: usize) -> Option<u64> {
+  pub fn constructor_of(&mut self, n: usize) -> Option<u64> {
     self.array_of(n)?;
     self.uint()
   }
@@ -180,18 +188,34 @@ impl<'a> Decoder<'a> {
 
   /// A Haskell list: a definite or an indefinite array.
   pub fn list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Option<T>) -> Option<Vec<T>> {
-    match self.head()? {
-      Head { major: 4, arg: Some(n) } => (0..n).map(|_| item(self)).collect(),
-      Head { major: 4, arg: None } => {
+    match self.list_header()? {
+      ListLen::Definite(n) => (0..n).map(|_| item(self)).collect(),
+      ListLen::Indefinite => {
         let mut items = Vec::new();
-        while self.peek()? != 0xff {
+        while !self.end_of_list()? {
           items.push(item(self)?);
         }
-        self.pos += 1;
         Some(items)
       },
+    }
+  }
+
+  /// A Haskell list's header.
+  pub fn list_header(&mut self) -> Option<ListLen> {
+    match self.head()? {
+      Head { major: 4, arg: Some(n) } => Some(ListLen::Definite(n)),
+      Head { major: 4, arg: None } => Some(ListLen::Indefinite),
       _ => None,
     }
+  }
+
+  /// Whether an indefinite list ends here, reading its break if so.
+  pub fn end_of_list(&mut self) -> Option<bool> {
+    let end = self.peek()? == 0xff;
+    if end {
+      self.pos += 1;
+    }
+    Some(end)
   }
 
   /// A `Maybe`'s array header: whether one item follows.
@@ -203,7 +227,7 @@ impl<'a> Decoder<'a> {
     }
   }
 
-  fn set<T: Ord>(&mut self, item: impl FnMut(&mut Self) -> Option<T>) -> Option<BTreeSet<T>> {
+  pub fn set<T: Ord>(&mut self, item: impl FnMut(&mut Self) -> Option<T>) -> Option<BTreeSet<T>> {
     Some(self.vector(item)?.into_iter().collect())
   }
 }
@@ -362,7 +386,9 @@ pub fn decode_guard(d: &mut Decoder<'_>) -> Option<Guard> {
   })
 }
 
-fn decode_object(d: &mut Decoder<'_>) -> Option<Object> {
+/// An object's field map, the counterpart of [`crate::cbor::encode_object`].
+#[must_use]
+pub fn decode_object(d: &mut Decoder<'_>) -> Option<Object> {
   let n = d.map_len()?;
   let mut fields = Vec::with_capacity(n);
   for _ in 0..n {
@@ -548,5 +574,23 @@ mod tests {
       r#""i":{"args":[{"int":1}],"fun":"m.ug"}}"#
     );
     assert_eq!(PactValue::Object(std::sync::Arc::new(o)).to_stable_json(), json);
+  }
+
+  #[test]
+  fn stored_rows_and_keysets_round_trip() {
+    let row = obj(vec![("a", int(1)), ("b", list(vec![string("x")]))])
+      .into_object()
+      .unwrap();
+    let decoded = decode_row(&crate::cbor::encode_row(&row)).unwrap();
+    assert!(PactValue::Object(row).pact_eq(&PactValue::Object(decoded.into())));
+    let ks = keyset(&[K1], KeySetPredicate::KeysAll);
+    let PactValue::Guard(g) = &ks else { unreachable!() };
+    let crate::value::Guard::KeySet(ks) = &**g else {
+      unreachable!()
+    };
+    assert_eq!(
+      super::decode_stored_keyset(&crate::cbor::encode_stored_keyset(ks)).as_ref(),
+      Some(ks)
+    );
   }
 }

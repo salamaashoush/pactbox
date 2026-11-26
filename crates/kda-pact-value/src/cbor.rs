@@ -9,7 +9,7 @@ use kda_pact_num::{Decimal, Integer};
 
 use crate::names::{FullyQualifiedName, KeySetName, ModuleHash, ModuleName, QualifiedName};
 use crate::types::{PrimType, Schema, Type};
-use crate::value::{Guard, KeySetPredicate, PactValue};
+use crate::value::{Guard, KeySet, KeySetPredicate, Object, PactValue};
 use crate::{RED_ZONE, STACK_SEGMENT};
 
 pub mod decode;
@@ -313,28 +313,34 @@ fn encode_type_inner(e: &mut Encoder, t: &Type) {
   }
 }
 
-fn encode_guard(e: &mut Encoder, g: &Guard) {
-  use tag::{guard, parsed_name, predicate};
+/// A keyset as the keysets table stores it: the bare `[keys, predicate]`.
+pub fn encode_keyset(e: &mut Encoder, ks: &KeySet) {
+  use tag::{parsed_name, predicate};
+  e.array(2);
+  e.vector(ks.keys.iter(), |e, k| e.text(k));
+  match &ks.predicate {
+    KeySetPredicate::KeysAll => e.tagged(predicate::KEYS_ALL, 0),
+    KeySetPredicate::Keys2 => e.tagged(predicate::KEYS_2, 0),
+    KeySetPredicate::KeysAny => e.tagged(predicate::KEYS_ANY, 0),
+    KeySetPredicate::Custom(q) => {
+      e.tagged(predicate::CUSTOM, 1);
+      e.tagged(parsed_name::QUALIFIED, 1);
+      encode_qualified_name(e, q);
+    },
+    KeySetPredicate::CustomBare(n) => {
+      e.tagged(predicate::CUSTOM, 1);
+      e.tagged(parsed_name::BARE, 1);
+      e.text(n);
+    },
+  }
+}
+
+pub fn encode_guard(e: &mut Encoder, g: &Guard) {
+  use tag::guard;
   match g {
     Guard::KeySet(ks) => {
       e.tagged(guard::KEYSET, 1);
-      e.array(2);
-      e.vector(ks.keys.iter(), |e, k| e.text(k));
-      match &ks.predicate {
-        KeySetPredicate::KeysAll => e.tagged(predicate::KEYS_ALL, 0),
-        KeySetPredicate::Keys2 => e.tagged(predicate::KEYS_2, 0),
-        KeySetPredicate::KeysAny => e.tagged(predicate::KEYS_ANY, 0),
-        KeySetPredicate::Custom(q) => {
-          e.tagged(predicate::CUSTOM, 1);
-          e.tagged(parsed_name::QUALIFIED, 1);
-          encode_qualified_name(e, q);
-        },
-        KeySetPredicate::CustomBare(n) => {
-          e.tagged(predicate::CUSTOM, 1);
-          e.tagged(parsed_name::BARE, 1);
-          e.text(n);
-        },
-      }
+      encode_keyset(e, ks);
     },
     Guard::KeySetRef(k) => {
       e.tagged(guard::KEYSET_REF, 1);
@@ -410,11 +416,7 @@ fn encode_pact_value_inner(e: &mut Encoder, v: &PactValue) {
     },
     PactValue::Object(o) => {
       e.tagged(value::OBJECT, 1);
-      e.map(o.len());
-      for (k, v) in o.iter() {
-        e.text(&k.0);
-        encode_pact_value(e, v);
-      }
+      encode_object(e, o);
     },
     PactValue::ModRef(m) => {
       e.tagged(value::MOD_REF, 1);
@@ -442,6 +444,41 @@ fn encode_pact_value_inner(e: &mut Encoder, v: &PactValue) {
       encode_schema(e, &t.schema);
     },
   }
+}
+
+/// An object's fields as a map, in field order.
+pub fn encode_object(e: &mut Encoder, o: &Object) {
+  e.map(o.len());
+  for (k, v) in o.iter() {
+    e.text(&k.0);
+    encode_pact_value(e, v);
+  }
+}
+
+/// A user table row; [`decode::decode_row`] reads it back.
+#[must_use]
+pub fn encode_row(row: &Object) -> Vec<u8> {
+  let mut e = Encoder::new();
+  encode_object(&mut e, row);
+  encode_document(&e.into_bytes())
+}
+
+/// A `SYS:KeySets` row; [`decode::decode_stored_keyset`] reads it back.
+#[must_use]
+pub fn encode_stored_keyset(ks: &KeySet) -> Vec<u8> {
+  let mut e = Encoder::new();
+  encode_keyset(&mut e, ks);
+  encode_document(&e.into_bytes())
+}
+
+/// A stored document: format version 0, then the encoding as a byte string.
+/// [`decode::document`] reads it back.
+#[must_use]
+pub fn encode_document(inner: &[u8]) -> Vec<u8> {
+  let mut e = Encoder::new();
+  e.uint(0);
+  e.bytes(inner);
+  e.into_bytes()
 }
 
 #[cfg(test)]

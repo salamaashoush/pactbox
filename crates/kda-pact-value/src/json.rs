@@ -35,6 +35,26 @@ impl PactValue {
   }
 }
 
+impl ModuleName {
+  /// The stable JSON encoding: `{"namespace":...,"name":...}`.
+  #[must_use]
+  pub fn to_stable_json(&self) -> String {
+    let mut out = String::new();
+    module_name(&mut out, self);
+    out
+  }
+}
+
+/// The transaction-log value of `create-table`, the reference's
+/// `UserTableInfo`: `{"utModule":<module name>}`. It enters the hash of the
+/// transaction logs a result reports.
+#[must_use]
+pub fn user_table_info_json(module: &ModuleName) -> String {
+  let mut out = String::new();
+  object(&mut out, &[("utModule", &|out: &mut String| module_name(out, module))]);
+  out
+}
+
 impl Type {
   /// The stable JSON encoding of a type annotation, as table schemas carry
   /// them.
@@ -388,6 +408,16 @@ fn value_inner(out: &mut String, v: &PactValue) {
 
 #[cfg(test)]
 mod tests {
+  /// The create-table log value, as pact 5.4.1's server hashes it.
+  #[test]
+  fn user_table_info() {
+    let m = crate::names::ModuleName::new("m", Some(crate::names::NamespaceName("free".into())));
+    assert_eq!(
+      super::user_table_info_json(&m),
+      r#"{"utModule":{"namespace":"free","name":"m"}}"#
+    );
+  }
+
   use std::collections::{BTreeMap, BTreeSet};
   use std::sync::Arc;
 

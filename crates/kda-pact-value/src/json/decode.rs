@@ -69,7 +69,8 @@ impl Json {
     (p.pos == p.s.len()).then_some(v)
   }
 
-  fn get(&self, key: &str) -> Option<&Json> {
+  #[must_use]
+  pub fn get(&self, key: &str) -> Option<&Json> {
     match self {
       Json::Object(m) => m.get(key),
       _ => None,
@@ -77,18 +78,21 @@ impl Json {
   }
 
   /// aeson's `.:?`: absent and `null` are both `Nothing`.
-  fn get_opt(&self, key: &str) -> Option<&Json> {
+  #[must_use]
+  pub fn get_opt(&self, key: &str) -> Option<&Json> {
     self.get(key).filter(|v| **v != Json::Null)
   }
 
-  fn as_str(&self) -> Option<&str> {
+  #[must_use]
+  pub fn as_str(&self) -> Option<&str> {
     match self {
       Json::String(s) => Some(s),
       _ => None,
     }
   }
 
-  fn as_array(&self) -> Option<&[Json]> {
+  #[must_use]
+  pub fn as_array(&self) -> Option<&[Json]> {
     match self {
       Json::Array(a) => Some(a),
       _ => None,
@@ -567,6 +571,14 @@ fn guard_with(j: &Json, value: fn(&Json) -> Option<PactValue>) -> Option<Guard> 
 
 fn guard(j: &Json) -> Option<Guard> {
   guard_with(j, pact_value)
+}
+
+impl Guard {
+  /// A guard in the stable JSON encoding, as Pact 4 rows store it.
+  #[must_use]
+  pub fn from_json(j: &Json) -> Option<Self> {
+    guard(j)
+  }
 }
 
 fn mod_ref(j: &Json) -> Option<ModRef> {
