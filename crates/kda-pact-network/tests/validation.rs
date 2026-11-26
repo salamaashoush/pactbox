@@ -1,12 +1,14 @@
 //! The Pact service validates the development network's own blocks: each
 //! block, run on its parent's state, gives the outputs its payload
-//! records, and a block whose outputs were altered is refused.
+//! records, and a block whose outputs were altered is refused. Every
+//! header passes Chainweb's consensus validation against its parent and
+//! adjacent parents.
 
 #[cfg(test)]
 mod tests {
   use std::sync::Arc;
 
-  use kda_chainweb_header::BlockHeader;
+  use kda_chainweb_header::{BlockHash, BlockHeader, Headers, Versions};
   use kda_chainweb_pact::{BlockError, Difference, executes, validate_block};
   use kda_chainweb_payload::PayloadWithOutputs;
   use kda_pact_api::{CommandResult, PactResult};
@@ -205,7 +207,7 @@ mod tests {
       .block(0)
       .expect("genesis")
       .clone();
-    net.mine();
+    net.mine().expect("mined");
     let child = net
       .chain(ChainId(0))
       .expect("chain 0")
@@ -246,6 +248,64 @@ mod tests {
       matches!(starved, Err(BlockError::BlockGasLimitExceeded { index: 0, .. })),
       "{starved:?}"
     );
+  }
+
+  /// The network's sealed headers, as a node that validated them holds
+  /// them.
+  struct Sealed<'a>(&'a Network);
+
+  impl Headers for Sealed<'_> {
+    fn header(&self, chain: ChainId, hash: &BlockHash) -> Option<&BlockHeader> {
+      self.0.chain(chain)?.block_by_hash(hash).map(|b| &b.header)
+    }
+
+    fn genesis(&self, _code: u32, chain: ChainId) -> Option<&BlockHeader> {
+      self.0.chain(chain)?.block(0).map(|b| &b.header)
+    }
+  }
+
+  /// Mines past the development network's second difficulty epoch (its
+  /// first window adjusts every 12 blocks, then every 120) and validates
+  /// every header as a node receiving it would.
+  fn every_header_validates(graph: ChainGraph) {
+    let mut net = Network::new(NetworkConfig {
+      version: ChainwebVersion::development_with(graph),
+      ..NetworkConfig::development()
+    })
+    .expect("genesis runs");
+    for _ in 0..250 {
+      net.mine().expect("mined");
+    }
+    let versions = Versions::new(vec![net.version().clone()]);
+    let now = net
+      .chains()
+      .iter()
+      .map(|c| c.head().header.creation_time())
+      .max()
+      .expect("a chain");
+    let sealed = Sealed(&net);
+    for chain in net.chains() {
+      assert_eq!(chain.height(), 250);
+      let mut epochs = Vec::new();
+      for block in chain.blocks() {
+        let header = &block.header;
+        kda_chainweb_header::validate(&versions, now, &sealed, header, header.hash())
+          .unwrap_or_else(|e| panic!("chain {} block {}: {e}", chain.id(), header.height()));
+        epochs.push(header.epoch_start());
+      }
+      epochs.dedup();
+      assert_eq!(epochs.len(), 13, "chain {}: {epochs:?}", chain.id());
+    }
+  }
+
+  #[test]
+  fn every_header_of_three_chains_validates() {
+    every_header_validates(ChainGraph::triangle());
+  }
+
+  #[test]
+  fn every_header_of_twenty_chains_validates() {
+    every_header_validates(ChainGraph::twenty());
   }
 
   /// `bytes` with its last digit changed, still JSON.

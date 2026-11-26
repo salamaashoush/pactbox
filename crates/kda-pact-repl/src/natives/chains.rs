@@ -68,8 +68,12 @@ pub(super) fn env_mine(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Resu
     drop(s);
     return call.unsupported(m);
   };
-  let height = chains.mine(m, rounds);
-  Ok(string(format!("Mined to height {height}")))
+  let mined = chains.mine(m, rounds);
+  drop(s);
+  match mined {
+    Ok(height) => Ok(string(format!("Mined to height {height}"))),
+    Err(e) => call.user_error(m, format!("env-mine: {e}")),
+  }
 }
 
 /// `(env-auto-mine on)`: whether each `commit-tx` seals a block on every

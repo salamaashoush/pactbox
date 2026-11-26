@@ -52,10 +52,16 @@ pub(super) fn commit(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
     }
   }
   let result = finish(call, m, "Commit Tx");
-  if let Some(chains) = call.host.session().chains.as_mut() {
-    chains.after_tx(m, true);
+  let mined = call
+    .host
+    .session()
+    .chains
+    .as_mut()
+    .map_or(Ok(()), |chains| chains.after_commit(m));
+  match mined {
+    Ok(()) => result,
+    Err(e) => call.user_error(m, format!("commit-tx: {e}")),
   }
-  result
 }
 
 pub(super) fn rollback(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<Value> {
@@ -69,8 +75,8 @@ pub(super) fn rollback(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Resu
     chains.rollback();
   }
   let result = finish(call, m, "Rollback Tx");
-  if let Some(chains) = call.host.session().chains.as_mut() {
-    chains.after_tx(m, false);
+  if let Some(chains) = call.host.session().chains.as_ref() {
+    chains.refresh(m);
   }
   result
 }

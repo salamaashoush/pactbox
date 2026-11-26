@@ -11,7 +11,7 @@ use kda_chainweb_pact::{
   BlockEnv, ExecSettings, GasPurchaseFailure, LocalCommand, LocalResult, Miner, PactState, Submitted, apply_coinbase,
   apply_command, apply_genesis, no_coinbase, pre_insert_check, with_block_metadata,
 };
-use kda_chainweb_payload::{BlockOutputs, BlockPayload, BlockTransactions, PayloadHash};
+use kda_chainweb_payload::{BlockOutputs, BlockPayload, BlockTransactions};
 use kda_chainweb_spv::{self as spv, HeaderOracle};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult};
@@ -303,9 +303,32 @@ impl Chain {
   }
 
   /// Seals the genesis block, holding the genesis transactions.
-  pub(crate) fn seal_genesis(&mut self, fields: HeaderFields) {
-    let pending = std::mem::take(&mut self.pending);
-    self.push_block(fields, Miner::none().to_json().into_bytes(), pending);
+  pub(crate) fn seal_genesis(&mut self, mut fields: HeaderFields) {
+    let block = self.build(Miner::none().to_json().into_bytes());
+    fields.payload_hash = block.payload.hash;
+    self.commit(fields, block);
+  }
+
+  /// The block being built on top of the head, carrying `miner_data`: its
+  /// transactions, outputs and payload, ready for its header.
+  pub(crate) fn build(&self, miner_data: Vec<u8>) -> Built {
+    let transactions = BlockTransactions {
+      miner_data,
+      transactions: self.pending.iter().map(|(json, _)| json.clone()).collect(),
+    };
+    let outputs = BlockOutputs {
+      coinbase: self
+        .coinbase
+        .clone()
+        .unwrap_or_else(|| no_coinbase().to_json().into_bytes()),
+      outputs: self.pending.iter().map(|(_, r)| r.to_json().into_bytes()).collect(),
+    };
+    let payload = BlockPayload::new(&transactions, &outputs);
+    Built {
+      transactions,
+      outputs,
+      payload,
+    }
   }
 
   /// Starts the block after the head: with fees, the miner's coinbase for
@@ -324,32 +347,11 @@ impl Chain {
     Ok(())
   }
 
-  /// Seals the block being built on top of the head, created at
-  /// `creation_time` (microseconds since the POSIX epoch).
-  pub(crate) fn seal(&mut self, version: u32, adjacents: Vec<(ChainId, BlockHash)>, creation_time: i64, miner: &Miner) {
-    let parent = &self.head().header;
-    let fields = parent.fields();
-    let height = parent.height() + 1;
-    let header = HeaderFields {
-      fork_state: 0,
-      creation_time,
-      parent: parent.hash(),
-      adjacents,
-      target: fields.target,
-      payload_hash: PayloadHash([0; 32]),
-      chain: self.id,
-      weight: add_u256(&fields.weight, DEVELOPMENT_DIFFICULTY),
-      height,
-      version,
-      epoch_start: if height.is_multiple_of(EPOCH_LENGTH) {
-        parent.creation_time()
-      } else {
-        fields.epoch_start
-      },
-      nonce: 0,
-    };
-    let pending = std::mem::take(&mut self.pending);
-    self.push_block(header, miner.to_json().into_bytes(), pending);
+  /// Seals the block being built on top of the head under the header
+  /// `fields`, which commit to its payload.
+  pub(crate) fn seal(&mut self, fields: HeaderFields, block: Built) {
+    let creation_time = fields.creation_time;
+    self.commit(fields, block);
     // The block's commands leave the mempool as a new head's do, the
     // block's time standing in for the node's clock.
     let sealed: Vec<Transaction> = self
@@ -362,40 +364,25 @@ impl Chain {
     self.mempool.mark_validated(&sealed, creation_time);
   }
 
-  /// Seals a block from its header fields, miner data and commands, with
-  /// the coinbase the block opened with; the payload hash is computed
-  /// here.
-  pub(crate) fn push_block(
-    &mut self,
-    mut fields: HeaderFields,
-    miner_data: Vec<u8>,
-    commands: Vec<(Vec<u8>, CommandResult)>,
-  ) {
+  /// Adds the block being built, as [`Chain::build`] made it, under its
+  /// header.
+  fn commit(&mut self, fields: HeaderFields, block: Built) {
     let height = fields.height;
-    let mut transactions = BlockTransactions {
-      miner_data,
-      transactions: Vec::with_capacity(commands.len()),
-    };
-    let mut outputs = BlockOutputs {
-      coinbase: self
-        .coinbase
-        .take()
-        .unwrap_or_else(|| no_coinbase().to_json().into_bytes()),
-      outputs: Vec::with_capacity(commands.len()),
-    };
-    let mut results = Vec::with_capacity(commands.len());
+    let Built {
+      transactions,
+      outputs,
+      payload,
+    } = block;
     let first_tx_id = self.blocks.last().map_or(TxId(0), |b| b.end_tx_id);
     let end_tx_id = self.state.db().tx_id();
-    for (i, (json, result)) in commands.into_iter().enumerate() {
+    self.coinbase = None;
+    let mut results = Vec::with_capacity(self.pending.len());
+    for (i, (_, result)) in std::mem::take(&mut self.pending).into_iter().enumerate() {
       if let Some(key) = result.req_key.hash() {
         self.located.insert(key, (height, i));
       }
-      transactions.transactions.push(json);
-      outputs.outputs.push(result.to_json().into_bytes());
       results.push(result);
     }
-    let payload = BlockPayload::new(&transactions, &outputs);
-    fields.payload_hash = payload.hash;
     let header = BlockHeader::new(fields);
     self.headers.borrow_mut().insert(header.hash(), height);
     self.blocks.push(Block {
@@ -408,6 +395,13 @@ impl Chain {
       end_tx_id,
     });
   }
+}
+
+/// The payload of a block about to be sealed.
+pub(crate) struct Built {
+  transactions: BlockTransactions,
+  outputs: BlockOutputs,
+  pub(crate) payload: BlockPayload,
 }
 
 /// Whether a command is in a sealed block or the block being built.
@@ -436,27 +430,6 @@ fn block_env<'a>(
     chain,
     parent: &parent.header,
   }
-}
-
-/// The weight a block adds on the development target, which the local
-/// network never adjusts.
-const DEVELOPMENT_DIFFICULTY: u64 = 100_000;
-
-/// Blocks per difficulty epoch; a header records when its epoch began.
-const EPOCH_LENGTH: u64 = 120;
-
-fn add_u256(a: &[u8; 32], b: u64) -> [u8; 32] {
-  let mut out = *a;
-  let mut carry = u128::from(b);
-  for byte in &mut out {
-    if carry == 0 {
-      break;
-    }
-    let sum = u128::from(*byte) + carry;
-    *byte = (sum & 0xff) as u8;
-    carry = sum >> 8;
-  }
-  out
 }
 
 /// A chain's SPV support while it builds a block: `verify-spv` and

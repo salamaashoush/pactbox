@@ -409,7 +409,7 @@ mod tests {
   #[test]
   fn chain_data_follows_each_chains_blocks() {
     let mut net = development_network();
-    net.mine();
+    net.mine().expect("mined");
     let r = net
       .send(
         C1,
@@ -437,8 +437,8 @@ mod tests {
   #[test]
   fn headers_braid_adjacent_chains() {
     let mut net = development_network();
-    net.mine();
-    net.mine();
+    net.mine().expect("mined");
+    net.mine().expect("mined");
     let graph = ChainGraph::petersen();
     for chain in net.chains() {
       let block = chain.block(2).expect("sealed");
@@ -513,7 +513,7 @@ mod tests {
     assert!(r.meta_data.is_none());
     assert!(net.poll(C0, &key(&r)).is_none());
     assert_eq!(net.chain(C0).expect("chain 0").pending().count(), 1);
-    net.mine();
+    net.mine().expect("mined");
     assert_eq!(
       net.poll(C0, &key(&r)).map(|p| ok(&p).to_stable_json()),
       Some("{\"int\":3}".to_owned())

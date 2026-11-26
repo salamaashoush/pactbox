@@ -9,12 +9,12 @@ use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_pact::{LocalOptions, LocalResult};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_rest::{Backend, Internal, Refused, SpvFailure};
-use kda_chainweb_spv::{OutputProof, ProofError};
+use kda_chainweb_spv::OutputProof;
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 use kda_pact_api::{Command, CommandResult};
 use kda_pact_crypto::PactHash;
 
-use crate::network::{Mining, Network};
+use crate::network::{Mining, Network, NetworkError};
 
 /// How long a block may be old before a command arrives on demand: the
 /// development network's block delay, so a command created now is never
@@ -86,7 +86,7 @@ impl Backend for Network {
 
   fn send(&mut self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused> {
     if self.mining() == Mining::PerCommand {
-      self.refresh(STALE_HEAD);
+      self.refresh(STALE_HEAD).map_err(|e| Internal(e.to_string()))?;
     }
     self
       .submit_batch(chain, commands)
@@ -102,18 +102,17 @@ impl Backend for Network {
   }
 
   fn spv(&mut self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure> {
-    let proof: Result<OutputProof, ProofError> = if self.mining() == Mining::PerCommand {
-      self.mine_spv_proof(chain, key, target)
-    } else {
-      self.spv_proof(chain, key, target)
-    };
-    proof.map_err(SpvFailure::Proof)
+    if self.mining() != Mining::PerCommand {
+      return self.spv_proof(chain, key, target).map_err(SpvFailure::Proof);
+    }
+    self.mine_spv_proof(chain, key, target).map_err(|e| match e {
+      NetworkError::Proof(e) => SpvFailure::Proof(e),
+      e => SpvFailure::Internal(Internal(e.to_string())),
+    })
   }
 
-  fn make_blocks(&mut self, rounds: u64) -> bool {
-    for _ in 0..rounds {
-      self.mine();
-    }
-    true
+  fn make_blocks(&mut self, rounds: u64) -> Option<Result<(), Internal>> {
+    let mined = (0..rounds).try_for_each(|_| self.mine());
+    Some(mined.map_err(|e| Internal(e.to_string())))
   }
 }

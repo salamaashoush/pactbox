@@ -8,7 +8,7 @@ use std::fmt;
 #[cfg(feature = "sqlite")]
 use std::path::PathBuf;
 
-use kda_chainweb_header::{BlockHash, BlockHeader, genesis_fields};
+use kda_chainweb_header::{BlockHash, BlockHeader, ValidationError, child_fields, genesis_fields};
 use kda_chainweb_mempool::{Config, InsertError, Limits, Rejected, Transaction, Unreadable, badlisted_result};
 use kda_chainweb_pact::{
   ExecSettings, GasPurchaseFailure, Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult, Miner, PactState,
@@ -115,6 +115,10 @@ pub enum NetworkError {
   GasPurchase(GasPurchaseFailure),
   /// Commands Chainweb's mempool refuses.
   Rejected(Rejected),
+  /// A new block's header could not be made.
+  Header(ChainId, ValidationError),
+  /// No SPV proof.
+  Proof(ProofError),
   /// A command whose payload is not JSON Chainweb can read.
   Unreadable(Unreadable),
   /// A command `/local` cannot validate, and why.
@@ -131,6 +135,8 @@ impl fmt::Display for NetworkError {
       Self::Coinbase(c, e) => write!(f, "chain {c}: the coinbase failed: {e}"),
       Self::GasPurchase(e) => write!(f, "{e}"),
       Self::Rejected(r) => write!(f, "{r}"),
+      Self::Header(c, e) => write!(f, "chain {c}: cannot make the next block's header: {e}"),
+      Self::Proof(e) => write!(f, "{e}"),
       Self::Unreadable(e) => write!(f, "{e}"),
       Self::Invalid(e) => write!(f, "{e}"),
     }
@@ -138,6 +144,12 @@ impl fmt::Display for NetworkError {
 }
 
 impl std::error::Error for NetworkError {}
+
+impl From<ProofError> for NetworkError {
+  fn from(e: ProofError) -> Self {
+    Self::Proof(e)
+  }
+}
 
 pub struct Network {
   version: ChainwebVersion,
@@ -156,8 +168,9 @@ impl Network {
   ///
   /// # Errors
   ///
-  /// A database that cannot be opened, or a genesis transaction or the
-  /// first coinbase that fails.
+  /// A database that cannot be opened, a genesis transaction or the first
+  /// coinbase that fails, or with wall-clock blocks, a first round that
+  /// cannot be mined.
   pub fn new(config: NetworkConfig) -> Result<Self, NetworkError> {
     let NetworkConfig {
       version,
@@ -218,7 +231,7 @@ impl Network {
         .map_err(|e| NetworkError::Coinbase(chain.id(), e))?;
     }
     if network.block_time == BlockTime::WallClock {
-      network.mine();
+      network.mine()?;
     }
     Ok(network)
   }
@@ -305,13 +318,13 @@ impl Network {
   ///
   /// # Errors
   ///
-  /// An unknown chain, or with fees a command that cannot pay for its
-  /// gas.
+  /// An unknown chain, with fees a command that cannot pay for its gas,
+  /// or a block that cannot be mined.
   pub fn send(&mut self, cid: ChainId, tx: &Tx) -> Result<CommandResult, NetworkError> {
     let (command, payload) = self.build(cid, tx)?;
     let sub = Submitted::new(&command, payload);
     let result = self.run(cid, command.to_json().into_bytes(), &sub)?;
-    Ok(self.after_command(cid, result))
+    self.after_command(cid, result)
   }
 
   fn run(&mut self, cid: ChainId, command_json: Vec<u8>, sub: &Submitted<'_>) -> Result<CommandResult, NetworkError> {
@@ -328,7 +341,8 @@ impl Network {
   ///
   /// # Errors
   ///
-  /// The first chain whose command could not be built or paid for.
+  /// The first chain whose command could not be built or paid for, or a
+  /// block that cannot be mined.
   pub fn send_all(&mut self, tx: &Tx) -> Result<Vec<CommandResult>, NetworkError> {
     let mining = std::mem::replace(&mut self.mining, Mining::Manual);
     let results: Result<Vec<_>, _> = (0..self.chains.len())
@@ -337,7 +351,7 @@ impl Network {
     self.mining = mining;
     let mut results = results?;
     if self.mining == Mining::PerCommand {
-      self.mine();
+      self.mine()?;
       for (i, r) in results.iter_mut().enumerate() {
         if let Some(polled) = r.req_key.hash().and_then(|k| self.chains[i].poll(&k)) {
           *r = polled;
@@ -376,8 +390,8 @@ impl Network {
   ///
   /// # Errors
   ///
-  /// An unknown chain, an unreadable payload, or the commands refused and
-  /// why.
+  /// An unknown chain, an unreadable payload, the commands refused and
+  /// why, or a block that cannot be mined.
   pub fn submit_batch(&mut self, cid: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, NetworkError> {
     self.chain_or_err(cid)?;
     let txs = commands
@@ -412,7 +426,7 @@ impl Network {
       let _ = self.run(cid, command.to_json().into_bytes(), &sub);
     }
     if self.mining == Mining::PerCommand {
-      self.mine();
+      self.mine()?;
     }
     Ok(keys)
   }
@@ -442,40 +456,67 @@ impl Network {
       .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))
   }
 
-  fn after_command(&mut self, cid: ChainId, result: CommandResult) -> CommandResult {
+  fn after_command(&mut self, cid: ChainId, result: CommandResult) -> Result<CommandResult, NetworkError> {
     if self.mining == Mining::Manual {
-      return result;
+      return Ok(result);
     }
-    self.mine();
-    match result.req_key.hash().and_then(|k| self.chains[cid.index()].poll(&k)) {
-      Some(polled) => polled,
-      None => result,
-    }
+    self.mine()?;
+    Ok(
+      match result.req_key.hash().and_then(|k| self.chains[cid.index()].poll(&k)) {
+        Some(polled) => polled,
+        None => result,
+      },
+    )
   }
 
-  /// Seals a block on every chain: a new cut. Each header's adjacent
-  /// parents are its neighbours' heads before the round. Each chain then
-  /// opens its next block, with fees by paying the miner its coinbase.
-  pub fn mine(&mut self) {
-    let heads: Vec<BlockHash> = self.chains.iter().map(|c| c.head().header.hash()).collect();
+  /// Seals a block on every chain: a new cut. Each header is made as
+  /// Chainweb's miner makes it, on its chain's head with its neighbours'
+  /// heads before the round as adjacent parents, voting for the version's
+  /// fork number. Each chain then opens its next block, with fees by paying
+  /// the miner its coinbase.
+  ///
+  /// # Errors
+  ///
+  /// A header whose fields Chainweb's arithmetic cannot compute; no chain
+  /// is sealed then.
+  pub fn mine(&mut self) -> Result<(), NetworkError> {
+    let heads: Vec<BlockHeader> = self.chains.iter().map(|c| c.head().header.clone()).collect();
     let now = match self.block_time {
       BlockTime::WallClock => Some(wall_clock()),
       BlockTime::Interval(_) => None,
     };
-    for chain in &mut self.chains {
-      let adjacents = self
+    let miner_data = self.miner.to_json().into_bytes();
+    let mut sealed = Vec::with_capacity(self.chains.len());
+    for chain in &self.chains {
+      let adjacents: Vec<&BlockHeader> = self
         .version
         .graph
         .adjacent(chain.id())
         .iter()
-        .map(|&a| (a, heads[a.index()]))
+        .map(|a| &heads[a.index()])
         .collect();
-      let parent = chain.head().header.creation_time();
+      let parent = &chain.head().header;
       let time = match (self.block_time, now) {
-        (BlockTime::Interval(i), _) => parent.saturating_add(i),
-        (BlockTime::WallClock, now) => now.unwrap_or(parent).max(parent.saturating_add(1)),
+        (BlockTime::Interval(i), _) => parent.creation_time().saturating_add(i),
+        (BlockTime::WallClock, now) => now
+          .unwrap_or(parent.creation_time())
+          .max(parent.creation_time().saturating_add(1)),
       };
-      chain.seal(self.version.code, adjacents, time, &self.miner);
+      let block = chain.build(miner_data.clone());
+      let fields = child_fields(
+        &self.version,
+        parent,
+        &adjacents,
+        block.payload.hash,
+        time,
+        0,
+        self.version.fork_number,
+      )
+      .map_err(|e| NetworkError::Header(chain.id(), e))?;
+      sealed.push((fields, block));
+    }
+    for (chain, (fields, block)) in self.chains.iter_mut().zip(sealed) {
+      chain.seal(fields, block);
     }
     let reward = self.reward();
     for chain in &mut self.chains {
@@ -483,19 +524,25 @@ impl Network {
       // were it to fail, the block would pay none.
       let _ = chain.open_block(&self.settings, &self.miner, &reward);
     }
+    Ok(())
   }
 
   /// Seals rounds until every chain's head is no older than `age`
   /// microseconds by the node's clock.
-  pub fn refresh(&mut self, age: i64) {
+  ///
+  /// # Errors
+  ///
+  /// As [`Network::mine`].
+  pub fn refresh(&mut self, age: i64) -> Result<(), NetworkError> {
     let now = self.now();
     if self
       .chains
       .iter()
       .any(|c| now.saturating_sub(c.head().header.creation_time()) > age)
     {
-      self.mine();
+      self.mine()?;
     }
+    Ok(())
   }
 
   /// A sealed command's result on `cid`, as `/poll` returns it, or the
@@ -540,13 +587,14 @@ impl Network {
   ///
   /// # Errors
   ///
-  /// As [`Network::spv_proof`], except that the target is always reached.
+  /// As [`Network::spv_proof`], except that the target is always reached,
+  /// or a block that cannot be mined.
   pub fn mine_spv_proof(
     &mut self,
     source: ChainId,
     req_key: &PactHash,
     target: ChainId,
-  ) -> Result<OutputProof, ProofError> {
+  ) -> Result<OutputProof, NetworkError> {
     let src = self.chain(source).ok_or(ProofError::UnknownChain(source))?;
     let trg = self.chain(target).ok_or(ProofError::UnknownChain(target))?;
     let (height, _) = src.locate(req_key).ok_or(ProofError::TransactionNotFound(*req_key))?;
@@ -557,9 +605,9 @@ impl Network {
       .ok_or(ProofError::TargetNotReachable)?;
     let needed = height + distance as u64;
     for _ in trg.height()..needed {
-      self.mine();
+      self.mine()?;
     }
-    self.spv_proof(source, req_key, target)
+    self.spv_proof(source, req_key, target).map_err(NetworkError::Proof)
   }
 }
 

@@ -71,15 +71,20 @@ impl NodeConfig {
   }
 }
 
-/// Mines a round every `period` on the server's runtime.
+/// Mines a round every `period` on the server's runtime. A round that
+/// cannot be mined ends it: the next would fail on the same heads.
 pub(crate) fn mine_every(period: Duration, blocks: Arc<Notify>) {
   tokio::spawn(async move {
     let mut ticks = tokio::time::interval(period);
     ticks.tick().await;
     loop {
       ticks.tick().await;
-      with_backend(|b| b.make_blocks(1));
+      let mined = with_backend(|b| b.make_blocks(1)).flatten();
       blocks.notify_waiters();
+      if let Some(Err(e)) = mined {
+        eprintln!("pact server: interval mining stopped: {e}");
+        return;
+      }
     }
   });
 }

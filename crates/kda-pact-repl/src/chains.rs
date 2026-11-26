@@ -378,23 +378,33 @@ impl Chains {
     self.open[i] = None;
   }
 
-  /// After a transaction ends: the transaction hash outside transactions
-  /// again, and after a commit, with auto-mining on and no transaction
-  /// open anywhere, a block on every chain.
-  pub(crate) fn after_tx(&mut self, m: &mut Machine, committed: bool) {
-    if committed && self.auto_mine && !self.any_open() {
-      self.network.borrow_mut().mine();
-    }
+  /// After a transaction commits: the transaction hash outside
+  /// transactions again, and with auto-mining on and no transaction open
+  /// anywhere, a block on every chain. After a rollback, [`Chains::refresh`]
+  /// alone.
+  ///
+  /// # Errors
+  ///
+  /// The block cannot be mined.
+  pub(crate) fn after_commit(&mut self, m: &mut Machine) -> Result<(), NetworkError> {
+    let mined = if self.auto_mine && !self.any_open() {
+      self.network.borrow_mut().mine()
+    } else {
+      Ok(())
+    };
     self.refresh(m);
+    mined
   }
 
   /// Seals `rounds` blocks on every chain; the height the chains reach.
-  pub(crate) fn mine(&mut self, m: &mut Machine, rounds: u64) -> u64 {
-    for _ in 0..rounds {
-      self.network.borrow_mut().mine();
-    }
+  ///
+  /// # Errors
+  ///
+  /// A round that cannot be mined; the rounds before it stay.
+  pub(crate) fn mine(&mut self, m: &mut Machine, rounds: u64) -> Result<u64, NetworkError> {
+    let mined = (0..rounds).try_for_each(|_| self.network.borrow_mut().mine());
     self.refresh(m);
-    self.height()
+    mined.map(|()| self.height())
   }
 
   /// The proof that the command `id` names produced its output, for
