@@ -14,6 +14,7 @@ use kda_pact_value::{
   CapToken, FullyQualifiedName, ModRef, ModuleName, Object, PactValue, QualifiedName, TableName, TableValue, Type,
 };
 
+use crate::coverage::Coverage;
 use crate::env::{Flag, TxEnv};
 use crate::error::{Callee, ErrorKind, EvalError, Invariant, PactError, Result, UserError};
 use crate::gas::{self, Concat, GasArgs, GasLogEntry, GasMeter, ModuleOp};
@@ -47,6 +48,7 @@ pub struct Machine {
   pub(crate) gas: GasMeter,
   pub(crate) host: Option<Rc<dyn HostNatives>>,
   pub(crate) spv: Option<Rc<dyn crate::host::SpvSupport>>,
+  pub(crate) coverage: Option<Rc<dyn Coverage>>,
   /// While a native runs away from where it was written: its span, and the
   /// call site its charges are logged at.
   pub(crate) log_site: Option<(Span, Span)>,
@@ -63,6 +65,7 @@ impl Machine {
       gas,
       host: None,
       spv: None,
+      coverage: None,
       log_site: None,
     }
   }
@@ -73,6 +76,10 @@ impl Machine {
 
   pub fn set_spv(&mut self, spv: Rc<dyn crate::host::SpvSupport>) {
     self.spv = Some(spv);
+  }
+
+  pub fn set_coverage(&mut self, coverage: Option<Rc<dyn Coverage>>) {
+    self.coverage = coverage;
   }
 
   pub fn db_mut(&mut self) -> &mut dyn PactDb {
@@ -367,6 +374,9 @@ impl Machine {
   fn eval_expr(&mut self, code: &Code, id: ExprId, env: &Env) -> Result<Value> {
     let body = code.body();
     let span = body.span(id);
+    if let Some(c) = &self.coverage {
+      c.expr(span);
+    }
     match body.expr(id) {
       Expr::Var(name) => self.eval_var(name, env, span),
       Expr::Const(l) => Ok(Value::Pact(literal(l))),
@@ -489,6 +499,11 @@ impl Machine {
         };
         let module = mr.module.clone();
         let hash = self.get_module(span, &module)?.hash.clone();
+        // The reference evaluates the resolved member as a new variable
+        // at the same span, so coverage counts the expression twice.
+        if let Some(c) = &self.coverage {
+          c.expr(span);
+        }
         let mut env = env.clone();
         if let Some(caller) = self.calling_module() {
           env.ctx = env.ctx.with(|c| {
@@ -870,6 +885,12 @@ impl Machine {
     if recursing {
       return self.fail(span, EvalError::RuntimeRecursionDetected(qualified(&frame.name)));
     }
+    if let Some(c) = &self.coverage
+      && let Some(def) = self.state.loaded.defs.get(&frame.name)
+      && let Some(def_span) = def_span(def.view())
+    {
+      c.function(&frame.name, def_span);
+    }
     self.state.stack.push(frame);
     Ok(())
   }
@@ -1031,7 +1052,11 @@ impl Machine {
       },
       Form::If(c, t, e) => {
         let v = self.eval(code, *c, env)?;
-        if self.expect_bool(span, &v)? {
+        let taken = self.expect_bool(span, &v)?;
+        if let Some(cov) = &self.coverage {
+          cov.branch(span, taken);
+        }
+        if taken {
           self.eval(code, *t, env)
         } else {
           self.eval(code, *e, env)
@@ -1246,6 +1271,15 @@ pub(crate) fn qualified(f: &FullyQualifiedName) -> QualifiedName {
   QualifiedName {
     name: f.name.clone(),
     module: f.module.clone(),
+  }
+}
+
+fn def_span(v: DefView<'_>) -> Option<&Span> {
+  match v {
+    DefView::Defun(d) => Some(&d.span),
+    DefView::Cap(d) => Some(&d.span),
+    DefView::Pact(d) => Some(&d.span),
+    DefView::Const(_) | DefView::Schema(_) | DefView::Table(_) | DefView::Signature => None,
   }
 }
 

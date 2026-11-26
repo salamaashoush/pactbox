@@ -1,0 +1,18 @@
+(module lib GOV
+  (defcap GOV () true)
+  (defconst K:integer (+ 1 2))
+  (defun pick:string (n:integer)
+    (cond ((< n 0) "neg")
+          ((= n 0) "zero")
+          "pos"))
+  (defun go:[string] (xs:[integer])
+    (map (lambda (x) (pick x)) xs))
+  (defcap OUTER () (compose-capability (INNER)))
+  (defcap INNER () true)
+  (defun capped:integer () (with-capability (OUTER) 1))
+  (defpact two (a:integer)
+    (step-with-rollback
+      (let* ((b (+ a K)) (c (* b 2)))
+        (if (and (> c 0) (or false true)) c 0))
+      "rb")
+    (step (enforce-one "none" [(enforce false "x") (= 1 1)]))))

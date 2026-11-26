@@ -73,6 +73,12 @@ impl Repl {
     self.host.results().to_vec()
   }
 
+  /// The coverage of the files loaded so far, when the session counts it.
+  #[must_use]
+  pub fn coverage(&self) -> Option<crate::LcovReport> {
+    self.host.coverage()
+  }
+
   /// The recorded results that did not pass, in execution order.
   #[must_use]
   pub fn failures(&self) -> Vec<TestResult> {

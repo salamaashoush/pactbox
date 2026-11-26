@@ -10,7 +10,7 @@ mod keygen;
 mod style;
 mod test;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
@@ -56,6 +56,10 @@ struct Cli {
   /// Scripts to run, as with `pact run`.
   files: Vec<PathBuf>,
 
+  /// As with `pact run --coverage`.
+  #[arg(short, long)]
+  coverage: bool,
+
   #[command(flatten)]
   session: SessionArgs,
 }
@@ -93,13 +97,14 @@ pub(crate) struct SessionArgs {
 }
 
 impl SessionArgs {
-  pub(crate) fn config(self) -> ReplConfig {
+  pub(crate) fn config(self, coverage: bool) -> ReplConfig {
     ReplConfig {
       gas_model: match self.gas_model {
         Some(GasModelArg::Table) => GasModel::Table,
         Some(GasModelArg::Free) | None => GasModel::Free,
       },
       gas_limit: self.gas_limit,
+      coverage,
     }
   }
 }
@@ -122,18 +127,35 @@ struct RunArgs {
   #[arg(short, long)]
   trace: bool,
 
+  /// Write each file's line, branch and function coverage to
+  /// `coverage/lcov.info` in the file's directory.
+  #[arg(short, long)]
+  coverage: bool,
+
   #[command(flatten)]
   session: SessionArgs,
+}
+
+/// Where a coverage report goes, relative to the directory it covers.
+pub(crate) const COVERAGE_FILE: &str = "coverage/lcov.info";
+
+/// Writes `report` to `path`, creating its directory.
+pub(crate) fn write_coverage(path: &Path, report: &kda_pact_repl::LcovReport) -> std::io::Result<()> {
+  let with_path = |e: std::io::Error| std::io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+  if let Some(dir) = path.parent() {
+    std::fs::create_dir_all(dir).map_err(with_path)?;
+  }
+  std::fs::write(path, report.to_string()).map_err(with_path)
 }
 
 fn main() -> ExitCode {
   let cli = Cli::parse();
   let style = Style::detect();
   match cli.command {
-    None if cli.files.is_empty() => interactive::run(cli.session.config(), style),
-    None => run(&cli.files, false, cli.session.config(), style),
-    Some(Command::Repl(session)) => interactive::run(session.config(), style),
-    Some(Command::Run(args)) => run(&args.files, args.trace, args.session.config(), style),
+    None if cli.files.is_empty() => interactive::run(cli.session.config(false), style),
+    None => run(&cli.files, false, cli.session.config(cli.coverage), style),
+    Some(Command::Repl(session)) => interactive::run(session.config(false), style),
+    Some(Command::Run(args)) => run(&args.files, args.trace, args.session.config(args.coverage), style),
     Some(Command::Test(args)) => test::run(&args, style),
     Some(Command::Check(args)) => check::run(&args, style),
     Some(Command::Fmt(args)) => fmt::run(&args, style),
@@ -154,7 +176,14 @@ fn run(files: &[PathBuf], trace: bool, config: ReplConfig, style: Style) -> Exit
   let mut ok = true;
   for file in files {
     let mut repl = Repl::new(config, console);
-    match repl.run_file(&file.to_string_lossy()) {
+    let result = repl.run_file(&file.to_string_lossy());
+    if let (Ok(()) | Err(kda_pact_repl::ReplError::Pact { .. }), Some(report)) = (&result, repl.coverage())
+      && let Err(e) = write_coverage(&file.parent().unwrap_or(Path::new("")).join(COVERAGE_FILE), &report)
+    {
+      eprintln!("pact: {e}");
+      ok = false;
+    }
+    match result {
       Ok(()) => {
         let failures = repl.failures();
         if failures.is_empty() {

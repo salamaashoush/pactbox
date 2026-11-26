@@ -4,6 +4,7 @@
 //! parallel.
 
 pub mod check;
+mod coverage;
 mod host;
 pub mod natives;
 pub mod output;
@@ -13,6 +14,7 @@ pub mod shadow;
 pub mod source;
 pub mod test_runner;
 
+pub use coverage::LcovReport;
 pub use host::ReplConfig;
 pub use natives::ReplNative;
 pub use output::{Capture, Channel, Console, Discard, Output};

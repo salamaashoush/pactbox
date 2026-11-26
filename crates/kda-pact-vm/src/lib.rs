@@ -19,6 +19,7 @@
 
 mod caps;
 mod compare;
+pub mod coverage;
 mod defpact;
 pub mod env;
 pub mod error;
@@ -34,6 +35,7 @@ pub mod state;
 mod typecheck;
 pub mod value;
 
+pub use coverage::Coverage;
 pub use env::{ChainData, CodeSizes, Flag, Flags, GasModel, NamespacePolicy, TxEnv};
 pub use error::{ErrorKind, EvalError, PACT_VERSION, PactError, UserError, Version};
 pub use gas::GasLogEntry;

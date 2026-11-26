@@ -301,6 +301,13 @@ impl Machine {
         let rendered = name.to_string();
         let ksn = PactValue::String(ksn.to_string().into());
         self.with_magic_cap(span, "MODULE_KEYSET", &rendered, |m| {
+          // The reference evaluates `(enforce-guard (keyset-ref-guard
+          // ksn))` built at the module's span, five terms coverage counts.
+          if let Some(c) = &m.coverage {
+            for _ in 0..5 {
+              c.expr(span);
+            }
+          }
           let g = m.call_native_value(span, kda_pact_ir::Builtin::KeysetRefGuard, vec![Value::Pact(ksn)])?;
           m.call_native_value(span, kda_pact_ir::Builtin::EnforceGuard, vec![g])?;
           Ok(())
@@ -470,6 +477,9 @@ impl Machine {
     let size = self.code_size(&span, 0, |s| s.module(&m))?;
     self.charge(&span, GasArgs::Hash(HashOp::Blake(size)))?;
     kda_pact_ir::hash::hash_module(&mut m);
+    if let Some(c) = &self.coverage {
+      c.module(&m);
+    }
     if let Governance::KeySet(ksn) = &m.governance {
       let env = self.top_env(Purity::Impure);
       let ksn = ksn.clone();

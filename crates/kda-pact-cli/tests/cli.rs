@@ -229,3 +229,58 @@ fn an_abort_escapes_handlers_and_ends_the_run() {
   assert_eq!(text(&out.stdout), "\"before\"\n");
   assert_eq!(text(&out.stderr), "pact: Char.digitToInt: not a digit '\\304'\n\n");
 }
+
+fn coverage_fixture(name: &str) -> std::io::Result<PathBuf> {
+  let dir = scratch(name, &[("coverage.repl", include_str!("coverage/coverage.repl"))])?;
+  std::fs::create_dir_all(dir.join("sub"))?;
+  std::fs::write(dir.join("sub/lib.pact"), include_str!("coverage/sub/lib.pact"))?;
+  Ok(dir)
+}
+
+#[test]
+fn coverage_is_the_reference_report_even_when_the_script_fails() {
+  let dir = coverage_fixture("coverage").unwrap();
+  for args in [&["-c", "coverage.repl"][..], &["run", "--coverage", "coverage.repl"]] {
+    let _ = std::fs::remove_dir_all(dir.join("coverage"));
+    let out = run(args, &dir).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert_eq!(
+      std::fs::read_to_string(dir.join("coverage/lcov.info")).unwrap(),
+      include_str!("coverage/coverage.lcov")
+    );
+  }
+}
+
+#[test]
+fn coverage_misses_a_load_resolved_against_another_directory() {
+  let dir = coverage_fixture("coverage-elsewhere").unwrap();
+  let script = dir.join("coverage.repl");
+  run(&["-c", &script.to_string_lossy()], Path::new(".")).unwrap();
+  let lcov = std::fs::read_to_string(dir.join("coverage/lcov.info")).unwrap();
+  assert!(
+    lcov.ends_with("SF:sub/lib.pact\nFNF:0\nFNH:0\nBRF:0\nBRH:0\nLF:0\nLH:0\nend_of_record\n"),
+    "{lcov}"
+  );
+}
+
+#[test]
+fn test_coverage_adds_up_every_file() {
+  let dir = scratch(
+    "test-coverage",
+    &[
+      (
+        "lib.pact",
+        "(module lib g (defcap g () true) (defun f (x) (if x 1 2)))\n",
+      ),
+      ("a.repl", "(load \"lib.pact\")\n(lib.f true)\n"),
+      ("b.repl", "(load \"lib.pact\")\n(lib.f false)\n"),
+    ],
+  )
+  .unwrap();
+  let out = run(&["test", "--coverage"], &dir).unwrap();
+  assert!(out.status.success(), "{}", text(&out.stdout));
+  let lcov = std::fs::read_to_string(dir.join("coverage/lcov.info")).unwrap();
+  assert!(lcov.contains("SF:a.repl\n") && lcov.contains("SF:b.repl\n"), "{lcov}");
+  assert!(lcov.contains("\nFNDA:2,lib.f.{"), "{lcov}");
+  assert!(lcov.contains("\nBRDA:0,0,0,1\nBRDA:0,0,1,1\n"), "{lcov}");
+}

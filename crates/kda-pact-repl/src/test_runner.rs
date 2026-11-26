@@ -11,9 +11,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::coverage::LcovReport;
 use crate::host::ReplConfig;
 use crate::output::Discard;
-use crate::repl::{Repl, TestResult};
+use crate::repl::{Repl, ReplError, TestResult};
 
 #[derive(Clone, Debug)]
 pub enum FileStatus {
@@ -32,6 +33,8 @@ pub struct FileReport {
   pub path: PathBuf,
   pub status: FileStatus,
   pub results: Vec<TestResult>,
+  /// When the session counted coverage and the script did not abort.
+  pub coverage: Option<LcovReport>,
   pub elapsed: Duration,
 }
 
@@ -58,24 +61,29 @@ pub fn run_file(path: &Path, config: ReplConfig) -> FileReport {
   let outcome = catch_unwind(AssertUnwindSafe(|| {
     let mut repl = Repl::new(config, Discard);
     let result = repl.run_file(&path.to_string_lossy());
-    (result.map_err(|e| e.to_string()), repl.results())
+    let coverage = match &result {
+      Ok(()) | Err(ReplError::Pact { .. }) => repl.coverage(),
+      Err(ReplError::Io { .. } | ReplError::Abort(_)) => None,
+    };
+    (result.map_err(|e| e.to_string()), repl.results(), coverage)
   }));
-  let (status, results) = match outcome {
-    Ok((Ok(()), results)) => {
+  let (status, results, coverage) = match outcome {
+    Ok((Ok(()), results, coverage)) => {
       let status = if results.iter().all(TestResult::passed) {
         FileStatus::Passed
       } else {
         FileStatus::Failed
       };
-      (status, results)
+      (status, results, coverage)
     },
-    Ok((Err(rendered), results)) => (FileStatus::Error(rendered), results),
-    Err(panic) => (FileStatus::Panicked(panic_text(panic.as_ref())), Vec::new()),
+    Ok((Err(rendered), results, coverage)) => (FileStatus::Error(rendered), results, coverage),
+    Err(panic) => (FileStatus::Panicked(panic_text(panic.as_ref())), Vec::new(), None),
   };
   FileReport {
     path: path.to_owned(),
     status,
     results,
+    coverage,
     elapsed: start.elapsed(),
   }
 }
@@ -140,7 +148,9 @@ fn walk(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) -> std::io::Res
     if path.is_dir() {
       walk(&path, extensions, out)?;
     } else if path.extension().is_some_and(|e| extensions.iter().any(|x| e == *x)) {
-      out.push(path);
+      // A script found under `.` runs as `pact FILE` would run it from
+      // here, which decides the names its loads are covered under.
+      out.push(path.strip_prefix(".").map_or_else(|_| path.clone(), Path::to_path_buf));
     }
   }
   Ok(())

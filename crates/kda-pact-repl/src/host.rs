@@ -18,6 +18,7 @@ use kda_pact_vm::{
   CodeSizes, CompileValue, ErrorKind, EvalError, GasModel, HostNatives, Machine, PactError, TxEnv, Value,
 };
 
+use crate::coverage::{Collector, LcovReport};
 use crate::natives::{self, Call, ReplNative};
 use crate::output::Output;
 use crate::render;
@@ -31,6 +32,8 @@ pub struct ReplConfig {
   pub gas_model: GasModel,
   /// In whole gas; `None` meters nothing, as the reference's default.
   pub gas_limit: Option<u64>,
+  /// Count the lines, branches and functions evaluated in loaded files.
+  pub coverage: bool,
 }
 
 impl Default for ReplConfig {
@@ -38,6 +41,7 @@ impl Default for ReplConfig {
     Self {
       gas_model: GasModel::Free,
       gas_limit: None,
+      coverage: false,
     }
   }
 }
@@ -92,6 +96,7 @@ pub(crate) struct Host {
   me: Weak<Host>,
   config: ReplConfig,
   session: RefCell<Session>,
+  coverage: Option<Rc<Collector>>,
 }
 
 impl Host {
@@ -99,6 +104,7 @@ impl Host {
     Rc::new_cyclic(|me| Self {
       me: me.clone(),
       config,
+      coverage: config.coverage.then(Rc::default),
       session: RefCell::new(Session {
         output,
         current: Source::new(INTERACTIVE, ""),
@@ -147,7 +153,12 @@ impl Host {
     if let Some(me) = self.me.upgrade() {
       m.set_host(me);
     }
+    m.set_coverage(self.coverage.clone().map(|c| c as Rc<dyn kda_pact_vm::Coverage>));
     m
+  }
+
+  pub(crate) fn coverage(&self) -> Option<LcovReport> {
+    self.coverage.as_ref().map(|c| c.report())
   }
 
   pub(crate) fn print(&self, at: &Span, text: &str) {
@@ -199,6 +210,9 @@ impl Host {
   /// run, and runs it. `reset` first replaces the machine with a fresh one;
   /// test results and REPL settings survive either way.
   pub(crate) fn load_file(&self, m: &mut Machine, path: &str, reset: bool) -> Result<()> {
+    if let Some(c) = &self.coverage {
+      c.loading(path);
+    }
     let current = self.current();
     let resolved = resolve(current.name.as_str(), path);
     let text = match std::fs::read_to_string(&resolved) {

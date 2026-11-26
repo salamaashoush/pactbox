@@ -22,14 +22,20 @@ pub(crate) enum Pop {
 /// What runs with the capability granted.
 pub(crate) enum After<'a> {
   Expr(&'a Code, ExprId, &'a Env),
+  /// The reference's constant term at the capability's span.
   Value(Value),
 }
 
 impl Machine {
-  fn run_after(&mut self, after: After<'_>) -> Result<Value> {
+  fn run_after(&mut self, span: &Span, after: After<'_>) -> Result<Value> {
     match after {
       After::Expr(code, id, env) => self.eval(code, id, env),
-      After::Value(v) => Ok(v),
+      After::Value(v) => {
+        if let Some(c) = &self.coverage {
+          c.expr(span);
+        }
+        Ok(v)
+      },
     }
   }
 
@@ -61,7 +67,7 @@ impl Machine {
       args: token.args.clone(),
     };
     if self.state.caps.is_granted(&qual) {
-      return self.run_after(after);
+      return self.run_after(span, after);
     }
     let saved_evaluating = self.state.caps.being_evaluated.clone();
     let def = self.defcap(span, &token.name)?;
@@ -256,7 +262,7 @@ impl Machine {
         None => return self.invariant(span, Invariant::EmptyCapStack),
       }
     }
-    let v = self.run_after(after)?;
+    let v = self.run_after(span, after)?;
     match pop {
       Pop::Invoke => {
         self.state.caps.slots.pop();

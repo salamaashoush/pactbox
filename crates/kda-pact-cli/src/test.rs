@@ -32,6 +32,11 @@ pub(crate) struct TestArgs {
   #[arg(long, value_enum, default_value_t = Format::Human)]
   format: Format,
 
+  /// Write the line, branch and function coverage of every file run,
+  /// added together, to `coverage/lcov.info` in the current directory.
+  #[arg(short, long)]
+  coverage: bool,
+
   #[command(flatten)]
   session: SessionArgs,
 }
@@ -60,12 +65,24 @@ pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
   let start = Instant::now();
   let out = Mutex::new(());
   let human = args.format == Format::Human;
-  let reports = test_runner::run_files(&files, args.session.config(), jobs, &|r: &FileReport| {
+  let reports = test_runner::run_files(&files, args.session.config(args.coverage), jobs, &|r: &FileReport| {
     if human && let Ok(_guard) = out.lock() {
       crate::out!("{}", describe(r, style));
     }
   });
   let elapsed = start.elapsed();
+  if args.coverage {
+    let mut total = kda_pact_repl::LcovReport::default();
+    for r in &reports {
+      if let Some(c) = &r.coverage {
+        total.merge(c.clone());
+      }
+    }
+    if let Err(e) = crate::write_coverage(std::path::Path::new(crate::COVERAGE_FILE), &total) {
+      eprintln!("pact: {e}");
+      return ExitCode::from(2);
+    }
+  }
   let passed = reports.iter().filter(|r| r.passed()).count();
   match args.format {
     Format::Human => {
