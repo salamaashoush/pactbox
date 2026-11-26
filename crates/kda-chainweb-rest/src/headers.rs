@@ -7,11 +7,13 @@ use std::ops::Bound;
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_sync::CutHashes;
 use kda_chainweb_version::ChainId;
+use kda_chainweb_version::hash_map::xor_salted_order;
 use kda_pact_value::json::string;
+use kda_pact_value::show;
 
 use crate::backend::{Backend, Internal};
 
-/// What an API serves of a chain's headers: the most a page holds (and
+/// What an API serves of a chain's blocks: the most a page holds (and
 /// the default), the most bounds a branch query takes on each side, and
 /// whether it offers headers as objects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,27 +23,43 @@ pub struct HeaderLimits {
   pub object_encoding: bool,
 }
 
-/// The service API's (`defaultEntryLimit`, `defaultBoundsLimit`).
+/// The service API's headers (`defaultEntryLimit`, `defaultBoundsLimit`).
 pub const SERVICE_HEADERS: HeaderLimits = HeaderLimits {
   entries: 360,
   bounds: 32,
   object_encoding: true,
 };
 
-/// The P2P API's (`p2pEntryLimit`, `p2pBoundsLimit`).
+/// The service API's block hashes (`defaultKeyLimit`).
+pub const SERVICE_HASHES: HeaderLimits = HeaderLimits {
+  entries: 4096,
+  bounds: 32,
+  object_encoding: false,
+};
+
+/// The service API's blocks, headers with their payloads.
+pub const SERVICE_BLOCKS: HeaderLimits = HeaderLimits {
+  entries: 360,
+  bounds: 32,
+  object_encoding: false,
+};
+
+/// The P2P API's headers (`p2pEntryLimit`, `p2pBoundsLimit`).
 pub const P2P_HEADERS: HeaderLimits = HeaderLimits {
   entries: 20,
   bounds: 4,
   object_encoding: false,
 };
 
-/// How a header is written into a page.
+/// How a block is written into a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderEncoding {
   /// The base64url string of the binary header.
   Binary,
   /// `ObjectEncoded BlockHeader`.
   Object,
+  /// The block hash.
+  Hash,
 }
 
 /// Where a page starts: at a header, or after it.
@@ -56,16 +74,18 @@ impl Next {
   ///
   /// # Errors
   ///
-  /// Chainweb's text for a parameter it cannot read.
+  /// Chainweb's text for a parameter it cannot read: the `show` of its
+  /// `TextFormatException`.
   pub fn parse(text: &str) -> Result<Self, String> {
+    let refuse = |message: String| format!("TextFormatException {}", show::string(&message));
     let Some((kind, hash)) = text.split_once(':') else {
-      return Err(format!("missing ':' in next item: \"{text}\"."));
+      return Err(refuse(format!("missing ':' in next item: \"{text}\".")));
     };
-    let hash = BlockHash::parse(hash).ok_or_else(|| format!("unrecognized next item: \"{text}\"."))?;
+    let hash = BlockHash::parse(hash).ok_or_else(|| refuse(format!("unrecognized next item: \"{text}\".")))?;
     match kind {
       "inclusive" => Ok(Self::Inclusive(hash)),
       "exclusive" => Ok(Self::Exclusive(hash)),
-      _ => Err(format!("unrecognized next item: \"{text}\".")),
+      _ => Err(refuse(format!("unrecognized next item: \"{text}\"."))),
     }
   }
 
@@ -88,6 +108,15 @@ impl Page {
   /// number of items the page holds.
   #[must_use]
   pub fn to_json(&self, encoding: HeaderEncoding, version: &str) -> String {
+    self.write(|out, h| match encoding {
+      HeaderEncoding::Binary => out.push_str(&h.to_json()),
+      HeaderEncoding::Object => out.push_str(&h.to_object_json(version)),
+      HeaderEncoding::Hash => string(out, &h.hash().to_string()),
+    })
+  }
+
+  /// The page with each header written by `item`.
+  pub fn write(&self, mut item: impl FnMut(&mut String, &BlockHeader)) -> String {
     let mut out = String::from("{\"limit\":");
     out.push_str(&self.items.len().to_string());
     out.push_str(",\"items\":[");
@@ -95,10 +124,7 @@ impl Page {
       if i > 0 {
         out.push(',');
       }
-      out.push_str(&match encoding {
-        HeaderEncoding::Binary => h.to_json(),
-        HeaderEncoding::Object => h.to_object_json(version),
-      });
+      item(&mut out, h);
     }
     out.push_str("],\"next\":");
     match self.next {
@@ -243,7 +269,14 @@ pub fn branch(
 ) -> Result<Page, PageError> {
   let PageQuery { next, heights, .. } = query;
   let mut frontier: BTreeMap<(u64, BlockHash), BlockHeader> = BTreeMap::new();
-  for h in upper {
+  // The upper bounds are a `HashSet`, checked in its order.
+  let mut upper = upper.to_vec();
+  upper.sort_by_key(|h| {
+    let mut word = [0; 8];
+    word.copy_from_slice(&h.0[..8]);
+    xor_salted_order(u64::from_le_bytes(word))
+  });
+  for h in &upper {
     let header = known(backend, chain, *h)?;
     frontier.insert((header.height(), *h), header);
   }

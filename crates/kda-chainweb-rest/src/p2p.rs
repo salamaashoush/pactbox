@@ -3,7 +3,8 @@
 //! network's peers (`cut/peer`, `chain/<id>/mempool/peer`), each chain's
 //! headers and payloads within the P2P API's limits (pages of 20 headers,
 //! 4 branch bounds, no payload batches), and each chain's mempool
-//! (`insert`, `member`, `lookup`, `getPending`).
+//! (`insert`, `member`, `lookup`, `getPending`), and the node's
+//! configuration (`GET /config`) for a backend that has one.
 //!
 //! What a request goes through is what Chainweb's middlewares do, outermost
 //! first: the throttles ([`Throttles`]), the 2 MB request size limit, then
@@ -45,8 +46,8 @@ use crate::headers::{P2P_HEADERS, cut_json};
 use crate::http::{plain, stamp, status, typed};
 use crate::media::JSON_UTF8;
 use crate::routes::{
-  API, Failure, TEXT, backend, body_within, branch_request, decode_failure, header, headers, json_get, natural, parsed,
-  payload, payload_batch, query, refused, segments,
+  API, Failure, Items, TEXT, backend, body_within, branch_request, decode_failure, header, headers, json_get, natural,
+  parsed, payload, payload_batch, query, refused, segments,
 };
 use crate::throttle::{Throttles, too_many_requests};
 
@@ -175,6 +176,7 @@ fn too_large() -> Response {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Endpoint {
+  Config,
   Cut,
   Peer(NetworkId),
   Headers(ChainId),
@@ -194,6 +196,9 @@ enum Endpoint {
 
 fn endpoint(s: &[&str]) -> Option<Endpoint> {
   let (name, graph) = with_backend(|b| (b.version().name.clone(), b.version().graph.clone()))?;
+  if s == ["config"] {
+    return Some(Endpoint::Config);
+  }
   let ["chainweb", "0.0", v, rest @ ..] = s else {
     return None;
   };
@@ -239,6 +244,10 @@ async fn route(p2p: &P2p, segments: Vec<String>, req: Request) -> Result<Respons
   let accept = accept.as_deref();
   let q = query(&req);
   match ep {
+    Endpoint::Config if get => match with_backend(|b| b.config()).flatten() {
+      Some(config) => Ok(json_get(accept, config)),
+      None => Ok(status(StatusCode::NOT_FOUND)),
+    },
     Endpoint::Cut if get => parsed(&q, "maxheight", natural)
       .and_then(|max| backend(|b| cut_json(b, max)))
       .map(|cut| json_get(accept, cut)),
@@ -256,12 +265,14 @@ async fn route(p2p: &P2p, segments: Vec<String>, req: Request) -> Result<Respons
       let text = body_within(req, &API, REQUEST_SIZE_LIMIT).await?;
       Ok(put_peer(p2p, network, &text).await)
     },
-    Endpoint::Headers(cid) if get => headers(accept, &q, cid, P2P_HEADERS),
+    Endpoint::Headers(cid) if get => headers(accept, &q, cid, P2P_HEADERS, Items::Headers),
     Endpoint::Header(cid, hash) if get => header(accept, cid, hash, P2P_HEADERS),
     Endpoint::BadHeader(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockHash")),
-    Endpoint::Branch(cid) if method == Method::POST => branch_request(req, accept, &q, cid, P2P_HEADERS).await,
-    Endpoint::Payload(cid, hash) if get => payload(accept, cid, hash, false),
-    Endpoint::Outputs(cid, hash) if get => payload(accept, cid, hash, true),
+    Endpoint::Branch(cid) if method == Method::POST => {
+      branch_request(req, accept, &q, cid, P2P_HEADERS, Items::Headers).await
+    },
+    Endpoint::Payload(cid, hash) if get => payload(accept, &q, cid, hash, false),
+    Endpoint::Outputs(cid, hash) if get => payload(accept, &q, cid, hash, true),
     Endpoint::BadPayload(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockPayloadHash")),
     Endpoint::PayloadBatch(cid) if method == Method::POST => payload_batch(req, accept, cid, false, 0).await,
     Endpoint::OutputsBatch(cid) if method == Method::POST => payload_batch(req, accept, cid, true, 0).await,

@@ -1,7 +1,9 @@
 //! Chainweb's binary Merkle trees, as the merkle-log version Chainweb pins
-//! builds and proves them: SHA-512/256 over a leaf tag `0x00` or a node tag
+//! builds and proves them: a hash over a leaf tag `0x00` or a node tag
 //! `0x01`, the tree flattened in construction order, and self-contained
 //! inclusion proofs whose object encodes each step's side and sibling.
+//! Chainweb's own trees hash with SHA-512/256; the SPV API also builds
+//! trees over Keccak-256 for proofs checked on Ethereum.
 //!
 //! A tree's items are either input bytes, hashed as leaves, or the roots of
 //! other trees, taken as they are; that nesting is how a block header's
@@ -9,7 +11,7 @@
 
 use std::fmt;
 
-use kda_pact_crypto::sha512_256;
+use kda_pact_crypto::{keccak256, sha512_256};
 
 pub const HASH_SIZE: usize = 32;
 
@@ -38,6 +40,7 @@ pub mod tag {
   pub const COINBASE_OUTPUT: u16 = 0x0018;
   pub const EPOCH_START_TIME: u16 = 0x0019;
   pub const BLOCK_NONCE: u16 = 0x0020;
+  pub const OUTPUT_EVENTS: u16 = 0x0030;
 }
 
 /// An input leaf of the type `tag` names.
@@ -57,22 +60,52 @@ pub enum MerkleNode {
 }
 
 impl MerkleNode {
-  fn hash(&self) -> Digest {
+  fn hash(&self, algorithm: MerkleHash) -> Digest {
     match self {
-      Self::Input(bytes) => leaf_hash(bytes),
+      Self::Input(bytes) => algorithm.leaf(bytes),
       Self::Tree(root) => *root,
     }
   }
 }
 
-#[must_use]
-pub fn leaf_hash(bytes: &[u8]) -> Digest {
-  sha512_256(&[&[0], bytes])
+/// The hash a tree is built with, named as the SPV API names it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MerkleHash {
+  #[default]
+  Sha512t256,
+  Keccak256,
 }
 
-#[must_use]
-pub fn node_hash(left: &Digest, right: &Digest) -> Digest {
-  sha512_256(&[&[1], left, right])
+impl MerkleHash {
+  #[must_use]
+  pub fn name(self) -> &'static str {
+    match self {
+      Self::Sha512t256 => "SHA512t_256",
+      Self::Keccak256 => "Keccak_256",
+    }
+  }
+
+  fn digest(self, parts: &[&[u8]]) -> Digest {
+    match self {
+      Self::Sha512t256 => sha512_256(parts),
+      Self::Keccak256 => keccak256(&parts.concat()),
+    }
+  }
+
+  #[must_use]
+  pub fn leaf(self, bytes: &[u8]) -> Digest {
+    self.digest(&[&[0], bytes])
+  }
+
+  #[must_use]
+  pub fn node(self, left: &Digest, right: &Digest) -> Digest {
+    self.digest(&[&[1], left, right])
+  }
+
+  /// The root of a tree with no items.
+  fn empty(self) -> Digest {
+    self.digest(&[])
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,16 +151,25 @@ impl std::error::Error for MerkleError {}
 /// inner node as soon as its two children are complete, the root last.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MerkleTree {
+  algorithm: MerkleHash,
   nodes: Vec<Digest>,
 }
 
 impl MerkleTree {
-  /// The tree over `items`; with no items, the single hash of nothing.
+  /// Chainweb's tree over `items`, with SHA-512/256.
   #[must_use]
   pub fn new(items: &[MerkleNode]) -> Self {
+    Self::with_hash(MerkleHash::Sha512t256, items)
+  }
+
+  /// The tree over `items` with `algorithm`; with no items, the single
+  /// hash of nothing.
+  #[must_use]
+  pub fn with_hash(algorithm: MerkleHash, items: &[MerkleNode]) -> Self {
     if items.is_empty() {
       return Self {
-        nodes: vec![sha512_256(&[])],
+        algorithm,
+        nodes: vec![algorithm.empty()],
       };
     }
     let mut nodes = Vec::with_capacity(2 * items.len() - 1);
@@ -137,17 +179,17 @@ impl MerkleTree {
       if let [.., (left, _), (right, _)] = stack[..]
         && left == right
       {
-        merge(&mut nodes, &mut stack);
+        merge(algorithm, &mut nodes, &mut stack);
         continue;
       }
       let Some(item) = items.next() else { break };
       stack.push((0, nodes.len()));
-      nodes.push(item.hash());
+      nodes.push(item.hash(algorithm));
     }
     while stack.len() > 1 {
-      merge(&mut nodes, &mut stack);
+      merge(algorithm, &mut nodes, &mut stack);
     }
-    Self { nodes }
+    Self { algorithm, nodes }
   }
 
   #[must_use]
@@ -157,7 +199,7 @@ impl MerkleTree {
 
   #[must_use]
   pub fn leaf_count(&self) -> usize {
-    if self.nodes.len() == 1 && self.nodes[0] == sha512_256(&[]) {
+    if self.nodes.len() == 1 && self.nodes[0] == self.algorithm.empty() {
       0
     } else {
       self.nodes.len().div_ceil(2)
@@ -184,7 +226,7 @@ impl MerkleTree {
       return Err(MerkleError::IndexOutOfBounds { position, leaves });
     }
     let (at, path) = proof_path(position, leaves);
-    if self.nodes[at] != subject.hash() {
+    if self.nodes[at] != subject.hash(self.algorithm) {
       return Err(MerkleError::NotInTree { position });
     }
     let mut steps = Vec::with_capacity(STEP_SIZE * path.len());
@@ -196,11 +238,11 @@ impl MerkleTree {
   }
 }
 
-fn merge(nodes: &mut Vec<Digest>, stack: &mut Vec<(u32, usize)>) {
+fn merge(algorithm: MerkleHash, nodes: &mut Vec<Digest>, stack: &mut Vec<(u32, usize)>) {
   let (level, right) = stack.pop().unwrap_or_default();
   let (_, left) = stack.pop().unwrap_or_default();
   stack.push((level + 1, nodes.len()));
-  let node = node_hash(&nodes[left], &nodes[right]);
+  let node = algorithm.node(&nodes[left], &nodes[right]);
   nodes.push(node);
 }
 
@@ -305,19 +347,28 @@ impl MerkleProof {
     &self.object
   }
 
-  /// The root the proof leads to.
+  /// The root the proof leads to in Chainweb's trees.
   ///
   /// # Errors
   ///
   /// A step whose side byte is invalid.
   pub fn run(&self) -> Result<Digest, MerkleError> {
-    let mut current = self.subject.hash();
+    self.run_with(MerkleHash::Sha512t256)
+  }
+
+  /// The root the proof leads to in trees built with `algorithm`.
+  ///
+  /// # Errors
+  ///
+  /// A step whose side byte is invalid.
+  pub fn run_with(&self, algorithm: MerkleHash) -> Result<Digest, MerkleError> {
+    let mut current = self.subject.hash(algorithm);
     for step in self.object[OBJECT_HEADER..].as_chunks::<STEP_SIZE>().0 {
       let mut sibling = [0; HASH_SIZE];
       sibling.copy_from_slice(&step[1..]);
       current = match step[0] {
-        0 => node_hash(&sibling, &current),
-        1 => node_hash(&current, &sibling),
+        0 => algorithm.node(&sibling, &current),
+        1 => algorithm.node(&current, &sibling),
         b => return Err(MerkleError::InvalidSide(b)),
       };
     }
@@ -340,10 +391,10 @@ mod tests {
   fn reference_root(items: &[MerkleNode]) -> Digest {
     match items {
       [] => sha512_256(&[]),
-      [one] => one.hash(),
+      [one] => one.hash(MerkleHash::Sha512t256),
       _ => {
         let k = largest_power_of_two_below(items.len());
-        node_hash(&reference_root(&items[..k]), &reference_root(&items[k..]))
+        MerkleHash::Sha512t256.node(&reference_root(&items[..k]), &reference_root(&items[k..]))
       },
     }
   }

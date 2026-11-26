@@ -162,3 +162,57 @@ request keys of `a1` to `b7` on chain 0 and `c1` on chain 1. Each entry
 has the command or keys sent, the status and the body as the node sent
 it. `kda-chainweb-node`'s `tests/node.rs` replays them against its own
 node.
+
+## Development service
+
+`fixtures/development-service` holds chainweb-node 3.2.1's answers to
+its service API over a development network of its own, for the routes
+that read blocks and build proofs (`kda-chainweb-rest`,
+`tests/recorded.rs`, and `kda-chainweb-node`, `tests/service.rs`).
+Recorded on 2026-11-26 from the `cw-node:3.2.1` image (the binaries of
+the development snapshot above) in a fresh container on its own volume,
+removed afterwards:
+
+```
+chainweb-node --chainweb-version=development --database-directory=/db \
+  --disable-pow --enable-mining-coordination --mining-public-key=<sender00> \
+  --service-port=1848 --service-interface=0.0.0.0 --p2p-port=1789 \
+  --enable-private --log-level=warn --disable-telemetry-logger --header-stream
+chainweb-mining-client --node=127.0.0.1:1848 --no-tls --worker=on-demand \
+  '--on-demand-interface="0.0.0.0"' --on-demand-port=1790 \
+  --public-key=<sender00>
+```
+
+Blocks were mined on demand and the commands in `requests/` sent to
+`/send`, formatted by pact 5.4.1's `pact -a` and signed with `sender00`.
+On chain 0: at height 7 a module `free.ev-test` whose capabilities are
+events of a string, an integer and a decimal (`NOTE`), a boolean (`FLAG`)
+and a module reference (`REF`) (`e1`); at 8 a transfer (`e2`), a `NOTE`
+event (`e3`) and a failing `enforce` (`e4`); then one block each for a
+`FLAG` event (`f1`, 10), a `REF` event (`g1`, 11), a decimal of 19 places
+(`h1`, 12), an integer of 2^256 (`i1`, 13), and a cross-chain transfer to
+chain 1 (`x1`, 14). On chain 1, a continuation of it without a proof,
+which fails (`c1`, 18), and with the node's `/spv` proof (`c2`, 19). The
+node's cut was at heights 25 to 27 when the answers were recorded.
+
+- `blocks.json`: every chain's blocks from height 1 to that cut, by
+  `record_blocks` (see above) with `40 0`.
+- `service.json`: each request (`method`, `path`, `body`, `contentType`,
+  `accept`) with the node's `status`, `Content-Type` (`responseType`, absent
+  when the node sent none) and body: `/spv2` events and result proofs over
+  SHA-512/256 and Keccak-256 for every command above and their refusals
+  and decoding errors; `/hash`, `/hash/branch`, `/block`, `/block/branch`
+  and `/header/branch` pages, cursors and bound limits; payloads and
+  batches by height; `/info`, `/cut`, `/health-check`; and routes the
+  service API does not serve (mempool, `/config`, backups, the SPV API);
+  `p2p` lists routes the P2P API does not serve.
+- `eth.json`: Ethereum mainnet block 6,008,149 and its 80 receipts as
+  JSON-RPC returns them, from kadena-ethereum-bridge's tests
+  (`test/Test/Ethereum/Receipt.hs` at `96bff6b3`, the revision
+  chainweb-node pins), and the node's answers to `/spv/eth` requests built
+  from them; `tests/recorded.rs` builds the same requests by name.
+- `header-updates.txt` and `block-updates.txt`: the first 40 and 10
+  events of `/header/updates` and `/block/updates`, opened at the cut in
+  `stream-cut.json` (every chain's genesis) before any block was mined.
+- `config.json`: the P2P API's `GET /config`, for the node's
+  configuration, which no test reads yet.

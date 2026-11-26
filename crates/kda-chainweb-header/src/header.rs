@@ -11,6 +11,7 @@ use kda_pact_value::json::string;
 use kda_chainweb_payload::PayloadHash;
 use kda_chainweb_payload::merkle::{Digest, MerkleNode, MerkleTree, tag, tagged};
 use kda_chainweb_version::ChainId;
+use kda_chainweb_version::hash_map::chain_order;
 
 /// The hash of a block header: the root of its Merkle tree, written as
 /// unpadded base64url.
@@ -272,6 +273,7 @@ impl BlockHeader {
   /// `ObjectEncoded BlockHeader`, what `Accept:
   /// application/json;blockheader-encoding=object` asks for. `version` is
   /// the network's name, which the object carries in place of the code.
+  /// The adjacent parents are a Haskell `HashMap`, written in its order.
   #[must_use]
   pub fn to_object_json(&self, version: &str) -> String {
     let f = &self.fields;
@@ -283,7 +285,9 @@ impl BlockHeader {
     out.push_str(",\"parent\":");
     hash(&mut out, &f.parent);
     out.push_str(",\"adjacents\":{");
-    for (i, (c, h)) in f.adjacents.iter().enumerate() {
+    let mut adjacents: Vec<&(ChainId, BlockHash)> = f.adjacents.iter().collect();
+    adjacents.sort_by_key(|(c, _)| chain_order(*c));
+    for (i, (c, h)) in adjacents.into_iter().enumerate() {
       if i > 0 {
         out.push(',');
       }
@@ -428,8 +432,8 @@ mod tests {
       concat!(
         r#"{"nonce":"110239794631051275","creationTime":1602382678045236,"#,
         r#""parent":"k0an0qEORusqQg9ZjKrxa-0Bo0-hQVYLXqWi5LHxg3k","#,
-        r#""adjacents":{"5":"ALcxv1ZiwwQ_QX9eOBZMbzIop6n7XtveS1FqOFwyvGM","#,
-        r#""10":"C76ElC60qXSJQCHePpzzJxsCYvvrqvmkoHPyZnex-4Q","#,
+        r#""adjacents":{"10":"C76ElC60qXSJQCHePpzzJxsCYvvrqvmkoHPyZnex-4Q","#,
+        r#""5":"ALcxv1ZiwwQ_QX9eOBZMbzIop6n7XtveS1FqOFwyvGM","#,
         r#""15":"Kv0sz_rTANjoiJwMrdZFCJNFwdH0U_M5ouwMr3BXBfo"},"#,
         r#""target":"QrcsbEm-3WjyCGAGlzIEhLEN3ZMWORoyYy8AAAAAAAA","#,
         r#""payloadHash":"smUiDW9jfD_0vrdt4-fXKT_lqC90RsgEGObdp3FznFY","chainId":0,"#,

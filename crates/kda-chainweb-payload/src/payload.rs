@@ -273,10 +273,135 @@ impl PayloadWithOutputs {
     out
   }
 
-  /// Chainweb's `PayloadData`, what `/payload/<hash>` serves: the
-  /// transactions without their outputs, the miner data and the hashes.
+  /// Chainweb's `PayloadData` of the payload ([`PayloadData::to_json`]).
   #[must_use]
   pub fn data_json(&self) -> String {
+    PayloadData {
+      transactions: self.transactions.clone(),
+      payload: self.payload,
+    }
+    .to_json()
+  }
+
+  /// Chainweb's binary `PayloadWithOutputs`, what `application/octet-stream`
+  /// asks for: each transaction and its output, the miner data and the
+  /// coinbase output, each a big-endian `u64` length and the bytes, then
+  /// the payload, transactions and outputs hashes.
+  #[must_use]
+  pub fn encode(&self) -> Vec<u8> {
+    let mut out = Vec::new();
+    let count = |out: &mut Vec<u8>, n: usize| out.extend_from_slice(&(n as u64).to_be_bytes());
+    let bytes = |out: &mut Vec<u8>, b: &[u8]| {
+      count(out, b.len());
+      out.extend_from_slice(b);
+    };
+    count(&mut out, self.transactions.transactions.len());
+    for (tx, output) in self.transactions.transactions.iter().zip(&self.outputs.outputs) {
+      bytes(&mut out, tx);
+      bytes(&mut out, output);
+    }
+    bytes(&mut out, &self.transactions.miner_data);
+    bytes(&mut out, &self.outputs.coinbase);
+    self.hashes(&mut out);
+    out
+  }
+
+  /// Chainweb's binary `PayloadData` of the payload: as [`Self::encode`]
+  /// without the outputs.
+  #[must_use]
+  pub fn encode_data(&self) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(self.transactions.transactions.len() as u64).to_be_bytes());
+    for tx in &self.transactions.transactions {
+      out.extend_from_slice(&(tx.len() as u64).to_be_bytes());
+      out.extend_from_slice(tx);
+    }
+    out.extend_from_slice(&(self.transactions.miner_data.len() as u64).to_be_bytes());
+    out.extend_from_slice(&self.transactions.miner_data);
+    self.hashes(&mut out);
+    out
+  }
+
+  fn hashes(&self, out: &mut Vec<u8>) {
+    out.extend_from_slice(&self.payload.hash.0);
+    out.extend_from_slice(&self.payload.transactions_hash.0);
+    out.extend_from_slice(&self.payload.outputs_hash.0);
+  }
+}
+
+/// Chainweb's `PayloadData`: a block's transactions and its payload's
+/// hashes, without the outputs. `/payload/<hash>` serves it, and a pushed
+/// cut may carry it; the outputs come from running the transactions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayloadData {
+  pub transactions: BlockTransactions,
+  pub payload: BlockPayload,
+}
+
+impl PayloadData {
+  /// Chainweb's JSON: `transactions` and `minerData` unpadded base64url,
+  /// and the hashes. The transactions hash is computed from the contents,
+  /// and the payload hash from it and the outputs hash the JSON carries;
+  /// the carried ones must agree.
+  ///
+  /// # Errors
+  ///
+  /// Malformed JSON, or a carried hash the contents do not hash to.
+  pub fn from_json(json: &Json) -> Result<Self, PayloadError> {
+    let bytes = |j: Option<&Json>, what: &'static str| -> Result<Vec<u8>, PayloadError> {
+      j.and_then(Json::as_str)
+        .and_then(|t| decode_base64url(t.as_bytes()).ok())
+        .ok_or(PayloadError::Malformed(what))
+    };
+    let hash = |field: &'static str| {
+      json
+        .get(field)
+        .and_then(Json::as_str)
+        .and_then(PayloadHash::parse)
+        .ok_or(PayloadError::Malformed(field))
+    };
+    let transactions = BlockTransactions {
+      miner_data: bytes(json.get("minerData"), "minerData")?,
+      transactions: json
+        .get("transactions")
+        .and_then(Json::as_array)
+        .ok_or(PayloadError::Malformed("transactions"))?
+        .iter()
+        .map(|t| bytes(Some(t), "transaction"))
+        .collect::<Result<_, _>>()?,
+    };
+    let transactions_hash = PayloadHash(transactions.tree().root());
+    let outputs_hash = hash("outputsHash")?;
+    let payload = BlockPayload {
+      hash: PayloadHash(payload_tree(transactions_hash, outputs_hash).root()),
+      transactions_hash,
+      outputs_hash,
+    };
+    for (field, computed) in [("transactionsHash", transactions_hash), ("payloadHash", payload.hash)] {
+      let carried = hash(field)?;
+      if carried != computed {
+        return Err(PayloadError::HashMismatch {
+          field,
+          carried,
+          computed,
+        });
+      }
+    }
+    Ok(Self { transactions, payload })
+  }
+
+  /// [`PayloadData::from_json`] of text.
+  ///
+  /// # Errors
+  ///
+  /// As [`PayloadData::from_json`].
+  pub fn parse(text: &str) -> Result<Self, PayloadError> {
+    Self::from_json(&Json::parse(text).ok_or(PayloadError::Malformed("not JSON"))?)
+  }
+
+  /// Chainweb's JSON, in its key order.
+  #[must_use]
+  pub fn to_json(&self) -> String {
     let b64 = |out: &mut String, bytes: &[u8]| string(out, &encode_base64url(bytes));
     let mut out = String::from("{\"transactions\":[");
     for (i, tx) in self.transactions.transactions.iter().enumerate() {
@@ -295,6 +420,21 @@ impl PayloadWithOutputs {
     string(&mut out, &self.payload.hash.to_string());
     out.push('}');
     out
+  }
+
+  /// The payload with `outputs`, if they hash to its outputs hash;
+  /// otherwise what they hash to.
+  ///
+  /// # Errors
+  ///
+  /// Outputs that are not this payload's.
+  pub fn with_outputs(self, outputs: BlockOutputs) -> Result<PayloadWithOutputs, PayloadHash> {
+    let full = PayloadWithOutputs::new(self.transactions, outputs);
+    if full.payload == self.payload {
+      Ok(full)
+    } else {
+      Err(full.payload.outputs_hash)
+    }
   }
 }
 
@@ -316,6 +456,21 @@ mod tests {
     );
     let json = p.to_json();
     assert_eq!(PayloadWithOutputs::parse(&json), Ok(p.clone()));
+    let data = PayloadData::parse(&p.data_json()).expect("its data");
+    assert_eq!(data.payload, p.payload);
+    assert_eq!(data.clone().with_outputs(p.outputs.clone()), Ok(p.clone()));
+    assert!(
+      data
+        .with_outputs(BlockOutputs {
+          coinbase: b"cb".to_vec(),
+          outputs: vec![]
+        })
+        .is_err()
+    );
+    let other = p
+      .data_json()
+      .replace(&p.payload.transactions_hash.to_string(), &p.payload.hash.to_string());
+    assert!(PayloadData::parse(&other).is_err());
     let tampered = json.replace(&p.payload.outputs_hash.to_string(), &p.payload.hash.to_string());
     assert!(matches!(
       PayloadWithOutputs::parse(&tampered),

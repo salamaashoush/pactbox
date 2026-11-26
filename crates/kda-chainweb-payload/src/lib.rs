@@ -6,6 +6,6 @@ pub mod merkle;
 mod payload;
 
 pub use payload::{
-  BlockOutputs, BlockPayload, BlockTransactions, OUTPUTS_POSITION, PayloadError, PayloadHash, PayloadWithOutputs,
-  output_bytes, output_node,
+  BlockOutputs, BlockPayload, BlockTransactions, OUTPUTS_POSITION, PayloadData, PayloadError, PayloadHash,
+  PayloadWithOutputs, output_bytes, output_node,
 };

@@ -101,6 +101,13 @@ impl Backend for Network {
     Ok(self.poll_confirmed(chain, key, depth))
   }
 
+  fn locate(&self, chain: ChainId, key: &PactHash) -> Result<Option<BlockHeader>, Internal> {
+    Ok(self.chain(chain).and_then(|c| {
+      let (height, _) = c.locate(key)?;
+      Some(c.block(height)?.header.clone())
+    }))
+  }
+
   fn spv(&mut self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure> {
     if self.mining() != Mining::PerCommand {
       return self.spv_proof(chain, key, target).map_err(SpvFailure::Proof);

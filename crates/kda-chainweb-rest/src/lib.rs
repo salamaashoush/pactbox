@@ -18,8 +18,10 @@ pub mod http;
 mod log;
 pub mod media;
 pub mod p2p;
+mod proofs;
 mod routes;
 mod throttle;
+mod updates;
 
 pub use backend::{Backend, Internal, Refused, SpvFailure, install, with_backend};
 pub use log::AccessLog;

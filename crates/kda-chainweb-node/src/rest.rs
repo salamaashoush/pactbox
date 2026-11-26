@@ -23,13 +23,26 @@ use crate::node::{Local, Node, NodeError, Proof, Submission};
 pub struct Served {
   node: Rc<RefCell<Node>>,
   version: ChainwebVersion,
+  header_stream: bool,
 }
 
 impl Served {
   #[must_use]
   pub fn new(node: Rc<RefCell<Node>>) -> Self {
     let version = node.borrow().version().clone();
-    Self { node, version }
+    Self {
+      node,
+      version,
+      header_stream: false,
+    }
+  }
+
+  /// The node serving the header and block update streams, as
+  /// chainweb-node's `--header-stream` does.
+  #[must_use]
+  pub fn with_header_stream(mut self, header_stream: bool) -> Self {
+    self.header_stream = header_stream;
+    self
   }
 }
 
@@ -116,11 +129,27 @@ impl Backend for Served {
     }
   }
 
+  fn locate(&self, chain: ChainId, key: &PactHash) -> Result<Option<BlockHeader>, Internal> {
+    Ok(
+      self
+        .node
+        .borrow()
+        .store()
+        .locate(chain, key)
+        .map_err(internal)?
+        .map(|(header, _)| header),
+    )
+  }
+
   fn spv(&mut self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure> {
     self.node.borrow().spv_proof(chain, key, target).map_err(|e| match e {
       Proof::Proof(e) => SpvFailure::Proof(e),
       Proof::Node(e) => SpvFailure::Internal(internal(e)),
     })
+  }
+
+  fn header_stream(&self) -> bool {
+    self.header_stream
   }
 
   fn mempool_pending(&self, chain: ChainId, since: Option<HighwaterMark>) -> Result<PendingTransactions, Internal> {

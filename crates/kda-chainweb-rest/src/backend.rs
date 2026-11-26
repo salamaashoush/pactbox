@@ -126,6 +126,13 @@ pub trait Backend {
   /// The backend failing.
   fn poll(&self, chain: ChainId, key: &PactHash, depth: u64) -> Result<Option<CommandResult>, Internal>;
 
+  /// The block on `chain`'s branch that holds the command `key`.
+  ///
+  /// # Errors
+  ///
+  /// The backend failing.
+  fn locate(&self, chain: ChainId, key: &PactHash) -> Result<Option<BlockHeader>, Internal>;
+
   /// `/spv`: the proof of the output of the command `key` on `chain`,
   /// for redemption on `target`.
   ///
@@ -143,6 +150,18 @@ pub trait Backend {
   /// A round that cannot be mined.
   fn make_blocks(&mut self, rounds: u64) -> Option<Result<(), Internal>> {
     let _ = rounds;
+    None
+  }
+
+  /// Whether the service API serves the header and block update streams
+  /// (chainweb-node's `--header-stream`).
+  fn header_stream(&self) -> bool {
+    false
+  }
+
+  /// The node's configuration as the P2P API's `GET /config` answers it,
+  /// for a backend that is a configured node.
+  fn config(&self) -> Option<String> {
     None
   }
 

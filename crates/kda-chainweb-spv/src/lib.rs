@@ -1,5 +1,8 @@
 //! Chainweb's SPV: transaction output proofs, as `/spv` returns them and
-//! as `verify-spv "TXOUT"` and cross-chain continuations redeem them.
+//! as `verify-spv "TXOUT"` and cross-chain continuations redeem them;
+//! events proofs, as `/spv2` returns them ([`events_proof`]); and Ethereum
+//! receipt proofs, as `/spv/eth` returns them ([`eth`]). Pact 5 redeems
+//! only output proofs.
 //!
 //! A proof runs from a command's output, tagged, through its block's
 //! outputs tree, payload tree and header tree, up the source chain and
@@ -9,6 +12,8 @@
 //! output's bytes, the command result's JSON.
 
 mod build;
+pub mod eth;
+mod events;
 
 use std::fmt;
 use std::sync::Arc;
@@ -25,6 +30,7 @@ use kda_chainweb_payload::output_bytes;
 use kda_chainweb_version::ChainId;
 
 pub use build::{ProofSource, output_proof};
+pub use events::{EventsError, EventsProof, events_proof};
 
 const ALGORITHM: &str = "SHA512t_256";
 

@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use kda_pact_num::Decimal;
 
 use crate::json::{Json, decimal_from_number};
-use crate::names::{FullyQualifiedName, ModuleHash, ModuleName, QualifiedName};
+use crate::names::{FullyQualifiedName, ModuleHash, ModuleName, NamespaceName, QualifiedName};
 use crate::types::{PrimType, Schema, Type};
 use crate::value::{Guard, KeySetPredicate};
 use crate::{PactValue, Time};
@@ -583,8 +583,255 @@ pub fn values(out: &mut String, vs: &[PactValue]) {
   list(out, vs, |out, v| value(out, 0, v));
 }
 
+/// Pact 4's derived `show` of the value its decoder reads from this
+/// value's JSON, which Chainweb quotes where it reads Pact 5's outputs
+/// with Pact 4's types (events proofs). Pact 4 reads a keyset predicate or
+/// a function name as a `Name`, every module reference as naming its
+/// interfaces, and shows a missing source location as nothing.
+#[must_use]
+pub fn legacy_pact_value(v: &PactValue) -> String {
+  let mut out = String::new();
+  legacy_value(&mut out, 0, v);
+  out
+}
+
+fn legacy_literal(out: &mut String, prec: u8, name: &str, field: &str, body: &dyn Fn(&mut String)) {
+  paren(out, prec, ARG, |out| {
+    out.push_str("PLiteral ");
+    record(out, ARG, name, &[(field, body)]);
+  });
+}
+
+fn legacy_value(out: &mut String, prec: u8, v: &PactValue) {
+  match v {
+    PactValue::String(s) => legacy_literal(out, prec, "LString", "_lString", &|out| text(out, s)),
+    PactValue::Integer(i) => legacy_literal(out, prec, "LInteger", "_lInteger", &|out| {
+      let _ = write!(out, "{i}");
+    }),
+    PactValue::Decimal(d) => legacy_literal(out, prec, "LDecimal", "_lDecimal", &|out| {
+      let _ = write!(out, "{d}");
+    }),
+    PactValue::Bool(b) => legacy_literal(out, prec, "LBool", "_lBool", &|out| {
+      out.push_str(if *b { "True" } else { "False" });
+    }),
+    PactValue::Time(t) => legacy_literal(out, prec, "LTime", "_lTime", &|out| out.push_str(&time(*t))),
+    PactValue::List(items) => paren(out, prec, ARG, |out| {
+      out.push_str("PList ");
+      list(out, items.iter(), |out, v| legacy_value(out, 0, v));
+    }),
+    PactValue::Object(o) => paren(out, prec, ARG, |out| {
+      out.push_str("PObject ");
+      record(
+        out,
+        ARG,
+        "ObjectMap",
+        &[("_objectMap", &|out| {
+          from_list(out, 0, o.iter(), |out, (k, v)| {
+            out.push_str("(FieldKey ");
+            text(out, &k.0);
+            out.push(',');
+            legacy_value(out, 0, v);
+            out.push(')');
+          });
+        })],
+      );
+    }),
+    PactValue::Guard(g) => paren(out, prec, ARG, |out| {
+      out.push_str("PGuard ");
+      legacy_guard(out, ARG, g);
+    }),
+    PactValue::ModRef(m) => paren(out, prec, ARG, |out| {
+      out.push_str("PModRef ");
+      record(
+        out,
+        ARG,
+        "ModRef",
+        &[
+          ("_modRefName", &|out| legacy_module_name(out, 0, &m.module)),
+          ("_modRefSpec", &|out| {
+            maybe(out, 0, Some(&m.implements), |out, ms| {
+              list(out, ms, |out, m| legacy_module_name(out, 0, m));
+            });
+          }),
+          ("_modRefInfo", &|_| {}),
+        ],
+      );
+    }),
+    // No Pact 4 counterpart, and never in a command's output.
+    PactValue::Unit | PactValue::CapToken(_) | PactValue::Table(_) => value(out, prec, v),
+  }
+}
+
+fn legacy_module_name(out: &mut String, prec: u8, m: &ModuleName) {
+  record(
+    out,
+    prec,
+    "ModuleName",
+    &[
+      ("_mnName", &|out| text(out, &m.name)),
+      ("_mnNamespace", &|out| legacy_namespace(out, m.namespace.as_ref())),
+    ],
+  );
+}
+
+fn legacy_namespace(out: &mut String, ns: Option<&NamespaceName>) {
+  maybe(out, 0, ns, |out, ns| {
+    record(
+      out,
+      ARG,
+      "NamespaceName",
+      &[("_namespaceName", &|out| text(out, &ns.0))],
+    );
+  });
+}
+
+fn legacy_pact_id(out: &mut String, id: &str) {
+  out.push_str("PactId ");
+  text(out, id);
+}
+
+fn legacy_qualified_name(out: &mut String, prec: u8, q: &QualifiedName) {
+  record(
+    out,
+    prec,
+    "QualifiedName",
+    &[
+      ("_qnQual", &|out| legacy_module_name(out, 0, &q.module)),
+      ("_qnName", &|out| text(out, &q.name)),
+      ("_qnInfo", &|_| {}),
+    ],
+  );
+}
+
+/// A `Name` as Pact 4 parses one from text, as an argument.
+fn legacy_name(out: &mut String, bare: Option<&str>, qualified: Option<&QualifiedName>) {
+  if let Some(q) = qualified {
+    out.push_str("QName ");
+    legacy_qualified_name(out, ARG, q);
+  } else {
+    out.push_str("Name ");
+    record(
+      out,
+      ARG,
+      "BareName",
+      &[
+        ("_bnName", &|out| text(out, bare.unwrap_or_default())),
+        ("_bnInfo", &|_| {}),
+      ],
+    );
+  }
+}
+
+fn legacy_guard(out: &mut String, prec: u8, g: &Guard) {
+  paren(out, prec, ARG, |out| match g {
+    Guard::KeySet(ks) => {
+      out.push_str("GKeySet ");
+      record(
+        out,
+        ARG,
+        "KeySet",
+        &[
+          ("_ksKeys", &|out| {
+            from_list(out, 0, &ks.keys, |out, k| {
+              record(out, 0, "PublicKeyText", &[("_pubKey", &|out| text(out, k))]);
+            });
+          }),
+          ("_ksPredFun", &|out| match &ks.predicate {
+            KeySetPredicate::KeysAll => legacy_name(out, Some("keys-all"), None),
+            KeySetPredicate::Keys2 => legacy_name(out, Some("keys-2"), None),
+            KeySetPredicate::KeysAny => legacy_name(out, Some("keys-any"), None),
+            KeySetPredicate::CustomBare(name) => legacy_name(out, Some(name), None),
+            KeySetPredicate::Custom(q) => legacy_name(out, None, Some(q)),
+          }),
+        ],
+      );
+    },
+    Guard::KeySetRef(name) => {
+      out.push_str("GKeySetRef ");
+      record(
+        out,
+        ARG,
+        "KeySetName",
+        &[
+          ("_ksnName", &|out| text(out, &name.name)),
+          ("_ksnNamespace", &|out| legacy_namespace(out, name.namespace.as_ref())),
+        ],
+      );
+    },
+    Guard::User(u) => {
+      out.push_str("GUser ");
+      record(
+        out,
+        ARG,
+        "UserGuard",
+        &[
+          ("_ugFun", &|out| legacy_name(out, None, Some(&u.function))),
+          ("_ugArgs", &|out| list(out, &u.args, |out, v| legacy_value(out, 0, v))),
+        ],
+      );
+    },
+    Guard::Capability(c) => {
+      out.push_str("GCapability ");
+      record(
+        out,
+        ARG,
+        "CapabilityGuard",
+        &[
+          ("_cgName", &|out| legacy_qualified_name(out, 0, &c.name)),
+          ("_cgArgs", &|out| list(out, &c.args, |out, v| legacy_value(out, 0, v))),
+          ("_cgPactId", &|out| {
+            maybe(out, 0, c.pact_id.as_ref(), |out, id| legacy_pact_id(out, &id.0));
+          }),
+        ],
+      );
+    },
+    Guard::Module(m) => {
+      out.push_str("GModule ");
+      record(
+        out,
+        ARG,
+        "ModuleGuard",
+        &[
+          ("_mgModuleName", &|out| legacy_module_name(out, 0, &m.module)),
+          ("_mgName", &|out| text(out, &m.name)),
+        ],
+      );
+    },
+    Guard::DefPact(d) => {
+      out.push_str("GPact ");
+      record(
+        out,
+        ARG,
+        "PactGuard",
+        &[
+          ("_pgPactId", &|out| legacy_pact_id(out, &d.pact_id.0)),
+          ("_pgName", &|out| text(out, &d.name)),
+        ],
+      );
+    },
+  });
+}
+
 #[cfg(test)]
 mod tests {
+  use crate::PactValue;
+  use crate::json::Json;
+
+  /// Chainweb 3.2.1's texts for event parameters it cannot encode, from a
+  /// cross-chain transfer's `X_YIELD` and a boolean.
+  #[test]
+  fn pact_4_values_show_as_chainweb_quotes_them() {
+    let show =
+      |text: &str| super::legacy_pact_value(&PactValue::from_json(&Json::parse(text).expect("JSON")).expect("a value"));
+    assert_eq!(show("true"), "PLiteral (LBool {_lBool = True})");
+    assert_eq!(
+      show(r#"["sender00",{"pred":"keys-all","keys":["3688"]},"1",1]"#),
+      "PList [PLiteral (LString {_lString = \"sender00\"}),PGuard (GKeySet (KeySet {_ksKeys = fromList \
+       [PublicKeyText {_pubKey = \"3688\"}], _ksPredFun = Name (BareName {_bnName = \"keys-all\", _bnInfo = \
+       })})),PLiteral (LString {_lString = \"1\"}),PLiteral (LDecimal {_lDecimal = 1})]"
+    );
+  }
+
   #[test]
   fn char_escapes_as_haskell_shows_them() {
     let cases = [

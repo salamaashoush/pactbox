@@ -65,6 +65,14 @@ pub fn order_key(hash: u64) -> u128 {
   key
 }
 
+/// Where a key comes in a `HashMap` or `HashSet` whose `Hashable` instance
+/// xors the salt into the key's first machine word, as Chainweb's Merkle
+/// hashes (block hashes) do; `word` is that word, little-endian.
+#[must_use]
+pub fn xor_salted_order(word: u64) -> u128 {
+  order_key(DEFAULT_SALT ^ word)
+}
+
 /// Where a chain comes in a `HashMap ChainId`: a chain id hashes as its
 /// `Word32` does (`deriving anyclass Hashable`).
 #[must_use]

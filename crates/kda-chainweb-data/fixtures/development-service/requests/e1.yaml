@@ -1,0 +1,27 @@
+code: |-
+  (namespace 'free)
+  (define-keyset "free.ev-ks" (read-keyset "ks"))
+  (module ev-test GOV
+    (defcap GOV () (enforce-keyset "free.ev-ks"))
+    (defcap NOTE (s:string i:integer d:decimal) @event true)
+    (defcap FLAG (b:bool) @event true)
+    (defcap REF (m:module{fungible-v2}) @event true)
+    (defun note (s:string i:integer d:decimal) (emit-event (NOTE s i d)))
+    (defun flag (b:bool) (emit-event (FLAG b)))
+    (defun ref () (emit-event (REF coin))))
+data:
+  ks:
+    keys: [368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca]
+    pred: keys-all
+nonce: e1-deploy
+keyPairs:
+  - public: 368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca
+    secret: 251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898
+networkId: development
+publicMeta:
+  chainId: "0"
+  sender: sender00
+  gasLimit: 100000
+  gasPrice: 0.00000001
+  ttl: 28800
+  creationTime: 1795729149
