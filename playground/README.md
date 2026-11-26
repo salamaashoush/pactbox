@@ -24,9 +24,15 @@ bun run check      # barq check
 - `src/worker/lsp.worker.ts`: the language server, standard LSP JSON-RPC,
   one message per `postMessage` as a string each way, diagnostics once edits
   pause.
-- `src/pact/language.ts`: Pact's tokens for highlighting before the server
-  answers, registered as the `pact` language.
-- `src/pact/workspace.ts`: the workspace in the link's hash (Share).
+- `src/App.tsx`: arc's `Workbench` with a `FileExplorer` over a
+  `virtualFs` (the workspace, which the session worker reads as its files),
+  `EditorTabs` of `CodeEditor`s on `languageClient`, and a bottom panel with
+  the `Repl`, `ProblemsPanel` and `TestResults`; `CommandMenu` binds the keys,
+  `ShareDialog` puts the workspace in the link.
+- `src/pact/language.ts`: Pact for `defineLanguage`, highlighting before the
+  server's semantic tokens arrive.
+- `src/pact/workspace.ts`: paths and URIs, the examples as trees, the shared
+  state's shape.
 - `src/examples`: the example workspaces, each tested by its own `.repl`.
 
 ## Before publishing

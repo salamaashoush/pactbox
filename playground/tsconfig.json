@@ -7,11 +7,32 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "lib": ["ESNext", "DOM", "DOM.Iterable", "WebWorker"],
+    "lib": [
+      "ESNext",
+      "DOM",
+      "DOM.Iterable",
+      "WebWorker"
+    ],
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
-    "jsxImportSource": "@barqjs/web"
+    "jsxImportSource": "@barqjs/web",
+    "paths": {
+      "@codemirror/language": [
+        "./node_modules/@codemirror/language"
+      ],
+      "@codemirror/state": [
+        "./node_modules/@codemirror/state"
+      ],
+      "@codemirror/view": [
+        "./node_modules/@codemirror/view"
+      ]
+    }
   },
-  "include": ["src/**/*", "vite.config.ts"],
-  "exclude": ["node_modules"]
+  "include": [
+    "src/**/*",
+    "vite.config.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
 }

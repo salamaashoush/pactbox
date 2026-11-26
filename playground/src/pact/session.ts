@@ -55,6 +55,11 @@ export class Session {
     });
   }
 
+  /** Stops whatever is running: the worker is replaced, the files kept. */
+  stop(): void {
+    this.#restart();
+  }
+
   dispose(): void {
     this.#worker.terminate();
   }

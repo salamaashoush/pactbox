@@ -1,168 +1,387 @@
 import {
   ArcProvider,
   Button,
-  ConsoleLogView,
+  CommandMenu,
+  FileExplorer,
   Heading,
   Inline,
-  type LogEntry,
   NativeSelect,
   NativeSelectOption,
+  type Problem,
+  ProblemsPanel,
+  Repl,
+  type ReplHandle,
+  type ReplOutput,
   ResponsiveTabs,
+  ShareDialog,
+  type SourceLocation,
+  StatusBar,
+  type StatusCursor,
+  type TabItem,
+  type TestNode,
+  TestResults,
+  Text,
   ThemeToggle,
   Toolbar,
   ToolbarSeparator,
+  Workbench,
+  nameOf,
+  problemCounts,
   toast,
+  useCommands,
+  virtualFs,
 } from "@barqjs/arc";
-import { CodeEditor } from "@barqjs/arc/code";
-import { For, createSignal, createStore, onCleanup, onSettled } from "@barqjs/core";
+import { CodeEditor, EditorTabs, formatCode, languageClient, portTransport } from "@barqjs/arc/code";
+import { place } from "@barqjs/arc/style";
+import { For, createMemo, createSignal, onCleanup, onSettled } from "@barqjs/core";
+import { readUrlState } from "@barqjs/primitives/url-state";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
+import { EditorView } from "@codemirror/view";
 
 import { EXAMPLES } from "./examples/index.ts";
-import "./pact/language.ts";
-import type { RunResult } from "./pact/protocol.ts";
+import { registerPact } from "./pact/language.ts";
+import type { RunResult, SourceSpan } from "./pact/protocol.ts";
 import { Session, SessionStopped } from "./pact/session.ts";
-import { type Workspace, exampleWorkspace, share, sharedWorkspace } from "./pact/workspace.ts";
-import { editorPanel, main, shell, topBar } from "./styles.ts";
+import {
+  ROOT_URI,
+  SHARE_KEY,
+  exampleTree,
+  filesOf,
+  isShared,
+  pathOf,
+  uriOf,
+} from "./pact/workspace.ts";
 
-function location(span: { source: string; start: { line: number } }): string {
-  return `${span.source}:${span.start.line + 1}`;
+const SEVERITIES = ["error", "warning", "info", "hint"] as const;
+
+type Bottom = "console" | "problems" | "tests";
+
+function locationOf(span: SourceSpan): SourceLocation {
+  return {
+    uri: uriOf(span.source),
+    line: span.start.line + 1,
+    column: span.start.col + 1,
+    endLine: span.end.line + 1,
+    endColumn: span.end.col + 1,
+  };
 }
 
-/** A run's lines in the order the session produced them, then its tests. */
-function entries(run: RunResult, label: string): LogEntry[] {
-  const lines: LogEntry[] = [{ level: "debug", source: "playground", text: label }];
-  for (const line of run.output) {
-    lines.push({
-      level: line.channel === "print" ? "log" : "info",
-      source: location(line.span),
-      text: line.text,
-    });
-  }
-  for (const test of run.tests) {
-    lines.push({
-      level: test.passed ? "info" : "error",
-      source: location(test.span),
-      text: test.passed ? `PASS ${test.name}` : `FAIL ${test.name}: ${test.message ?? ""}`,
-    });
-  }
+/** What a run printed, then its error, as the console shows them. */
+function outputsOf(run: RunResult): ReplOutput[] {
+  const outputs: ReplOutput[] = run.output.map((line) => ({
+    kind: line.channel === "print" ? "stdout" : "result",
+    text: line.text,
+  }));
+  if (run.error !== null) outputs.push({ kind: "error", text: run.error });
+  return outputs;
+}
+
+/** A script's tests as one node per file. */
+function testNode(path: string, run: RunResult): TestNode {
+  const children: TestNode[] = run.tests.map((test, at) => ({
+    id: `${path}#${String(at)}`,
+    name: test.name,
+    status: test.passed ? "passed" : "failed",
+    location: locationOf(test.span),
+    failure:
+      test.passed || test.message === null
+        ? undefined
+        : { message: test.message, location: locationOf(test.span) },
+  }));
   if (run.error !== null) {
-    lines.push({ level: "error", source: run.errorSpan ? location(run.errorSpan) : "pact", text: run.error });
+    children.push({
+      id: `${path}#error`,
+      name: "the script stopped",
+      status: "failed",
+      failure: {
+        message: run.error,
+        location: run.errorSpan === null ? undefined : locationOf(run.errorSpan),
+      },
+      location: run.errorSpan === null ? undefined : locationOf(run.errorSpan),
+    });
   }
-  return lines;
+  return { id: path, name: path, location: { uri: uriOf(path), line: 1 }, children };
 }
 
-export function App() {
+function Playground() {
   const session = new Session();
-  onCleanup(() => session.dispose());
+  registerPact(async () =>
+    (await session.call("builtinPages", [])).map(([name]) => name),
+  );
 
-  const [workspace, setWorkspace] = createStore<Workspace>(exampleWorkspace(EXAMPLES[0]!.id));
-  const [example, setExample] = createSignal(EXAMPLES[0]!.id);
-  const [log, setLog] = createSignal<LogEntry[]>([]);
-  const [busy, setBusy] = createSignal(false);
+  const first = EXAMPLES[0]!;
+  const fs = virtualFs(exampleTree(first.id));
+  const [example, setExample] = createSignal(first.id);
+  const [open, setOpen] = createSignal<string[]>([first.entry]);
+  const [active, setActive] = createSignal<string | undefined>(first.entry);
+  const [bottom, setBottom] = createSignal<Bottom>("console");
+  const [tests, setTests] = createSignal<TestNode[]>([]);
+  const [running, setRunning] = createSignal(false);
+  const [cursor, setCursor] = createSignal<StatusCursor>({ line: 1, column: 1 });
+  const [sharing, setSharing] = createSignal(false);
+  const views = new Map<string, EditorView>();
+  let repl: ReplHandle | undefined;
 
-  function append(lines: LogEntry[]): void {
-    setLog((previous) => [...previous, ...lines]);
-  }
-
-  function open(next: Workspace): void {
-    setWorkspace((draft) => {
-      draft.files = next.files;
-      draft.active = next.active;
-      draft.entry = next.entry;
-    });
-  }
-
-  onSettled(() => {
-    void sharedWorkspace().then((shared) => {
-      if (shared !== undefined) open(shared);
-    });
+  const client = languageClient({
+    transport: () =>
+      portTransport(new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), { type: "module" })),
+    rootUri: ROOT_URI,
+    languageId: "pact",
+    onNavigate: (uri) => show(pathOf(uri)),
+    onEdit: (uri, text) => fs.write(pathOf(uri), text),
+    onMessage: (message) => toast(message.message),
   });
 
-  async function guarded(task: () => Promise<void>): Promise<void> {
-    setBusy(true);
+  /** Every file is open in the server, shown or not, so `load` and names resolve across them. */
+  function syncServer(): void {
+    for (const path of fs.files()) client.open(uriOf(path), fs.read(path) ?? "");
+  }
+
+  const stopWatching = fs.onChange((change) => {
+    if (change.kind === "write" || change.kind === "create") {
+      const text = fs.read(change.path);
+      if (text !== undefined) client.update(uriOf(change.path), text);
+    } else if (change.kind === "remove") {
+      client.close(uriOf(change.path));
+    } else {
+      syncServer();
+    }
+  });
+
+  onSettled(() => {
+    syncServer();
+    void readUrlState<unknown>({ key: SHARE_KEY }).then((shared) => {
+      if (!isShared(shared)) return;
+      load(shared.tree, shared.active);
+    });
+    return () => {
+      stopWatching();
+      client.dispose();
+      session.dispose();
+    };
+  });
+  onCleanup(() => views.clear());
+
+  function load(tree: Parameters<typeof fs.load>[0], entry: string): void {
+    for (const path of fs.files()) client.close(uriOf(path));
+    fs.load(tree);
+    syncServer();
+    const shown = fs.exists(entry) ? [entry] : fs.files().slice(0, 1);
+    setOpen(shown);
+    setActive(shown[0]);
+    setTests([]);
+  }
+
+  function show(path: string): void {
+    if (fs.entry(path)?.kind !== "file") return;
+    if (!open().includes(path)) setOpen([...open(), path]);
+    setActive(path);
+  }
+
+  function retarget(from: string, to: string): void {
+    const moved = (path: string): string =>
+      path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
+    setOpen(open().map(moved));
+    const current = active();
+    if (current !== undefined) setActive(moved(current));
+  }
+
+  function forget(gone: string): void {
+    const kept = (path: string): boolean => path !== gone && !path.startsWith(`${gone}/`);
+    const left = open().filter(kept);
+    setOpen(left);
+    if (!kept(active() ?? "")) setActive(left[0]);
+  }
+
+  /** The script Run starts from: the open `.repl` file, or the first one. */
+  function entry(): string | undefined {
+    const current = active();
+    if (current?.endsWith(".repl") === true) return current;
+    return fs.files().find((path) => path.endsWith(".repl"));
+  }
+
+  async function guarded<T>(task: () => Promise<T>): Promise<T | undefined> {
     try {
-      await task();
+      return await task();
     } catch (error) {
-      const stopped = error instanceof SessionStopped;
-      append([
-        {
-          level: "error",
-          source: "playground",
-          text: stopped ? `Stopped: ${error.message}. The session started over.` : String(error),
-        },
-      ]);
-    } finally {
-      setBusy(false);
+      const text =
+        error instanceof SessionStopped
+          ? `Stopped: ${error.message}. The session started over.`
+          : String(error);
+      repl?.print({ kind: "error", text });
+      return undefined;
     }
   }
 
   function run(): void {
+    const path = entry();
+    if (path === undefined) {
+      toast("Nothing to run", { description: "Add a .repl script to the workspace." });
+      return;
+    }
+    setBottom("console");
     void guarded(async () => {
-      await session.call("setFiles", [{ ...workspace.files }]);
-      const result = await session.call("runScript", [workspace.entry]);
-      append(entries(result, `Run ${workspace.entry}`));
+      await session.call("setFiles", [filesOf(fs)]);
+      const result = await session.call("runScript", [path]);
+      repl?.print({ kind: "info", text: `Ran ${path}` }, ...outputsOf(result));
+      setTests([testNode(path, result), ...tests().filter((node) => node.id !== path)]);
     });
   }
 
-  function runTests(): void {
+  function runTests(paths: readonly string[]): void {
+    setBottom("tests");
+    setRunning(true);
+    setTests(
+      paths.map((path) => ({
+        id: path,
+        name: path,
+        status: "running",
+        location: { uri: uriOf(path), line: 1 },
+      })),
+    );
     void guarded(async () => {
-      await session.call("setFiles", [{ ...workspace.files }]);
-      let passed = 0;
-      let failed = 0;
-      for (const path of Object.keys(workspace.files).filter((p) => p.endsWith(".repl"))) {
-        const result = await session.call("runScript", [path]);
-        passed += result.tests.filter((t) => t.passed).length;
-        failed += result.tests.filter((t) => !t.passed).length + (result.ok ? 0 : 1);
-        append(entries({ ...result, output: [] }, `Test ${path}`));
+      await session.call("setFiles", [filesOf(fs)]);
+      const nodes: TestNode[] = [];
+      for (const path of paths) {
+        nodes.push(testNode(path, await session.call("runScript", [path])));
+        setTests([...nodes, ...tests().slice(nodes.length)]);
       }
-      append([
-        {
-          level: failed === 0 ? "info" : "error",
-          source: "playground",
-          text: `${passed} passed, ${failed} failed`,
-        },
-      ]);
+    }).finally(() => setRunning(false));
+  }
+
+  function scripts(): string[] {
+    return fs.files().filter((path) => path.endsWith(".repl"));
+  }
+
+  function fileOfTest(id: string): string {
+    const at = id.indexOf("#");
+    return at === -1 ? id : id.slice(0, at);
+  }
+
+  function evaluate(code: string, signal: AbortSignal): Promise<ReplOutput[]> {
+    const stop = (): void => session.stop();
+    signal.addEventListener("abort", stop, { once: true });
+    return guarded(async () => {
+      await session.call("setFiles", [filesOf(fs)]);
+      const result = await session.call("eval", [code]);
+      const failed = result.tests.filter((t) => !t.passed);
+      return [
+        ...outputsOf(result),
+        ...failed.map((t): ReplOutput => ({ kind: "error", text: `FAIL ${t.name}: ${t.message ?? ""}` })),
+      ];
+    }).then((outputs) => {
+      signal.removeEventListener("abort", stop);
+      return outputs ?? [];
     });
+  }
+
+  /** A fresh script beside the open file, named so it does not clash. */
+  function newFile(): void {
+    let n = 1;
+    while (fs.exists(`untitled-${String(n)}.repl`)) n += 1;
+    const path = `untitled-${String(n)}.repl`;
+    fs.write(path, "");
+    show(path);
   }
 
   function format(): void {
-    void guarded(async () => {
-      const path = workspace.active;
-      const formatted = await session.call("format", [workspace.files[path] ?? "", path.endsWith(".repl"), 100]);
-      if ("text" in formatted) {
-        setWorkspace((draft) => {
-          draft.files[path] = formatted.text;
-        });
-      } else {
-        append([
-          {
-            level: "error",
-            source: `${path}:${formatted.line + 1}`,
-            text: `Not formatted: ${formatted.error}`,
-          },
-        ]);
-      }
-    });
-  }
-
-  function shareLink(): void {
-    void guarded(async () => {
-      const link = await share({ ...workspace, files: { ...workspace.files } });
-      await navigator.clipboard.writeText(link);
-      toast("Link copied", { description: "The link holds every file of this workspace." });
-    });
+    const path = active();
+    const view = path === undefined ? undefined : views.get(path);
+    if (view !== undefined) formatCode(view);
   }
 
   function chooseExample(event: Event): void {
     const id = (event.currentTarget as HTMLSelectElement).value;
     setExample(id);
-    open(exampleWorkspace(id));
+    const chosen = EXAMPLES.find((e) => e.id === id) ?? first;
+    load(exampleTree(id), chosen.entry);
   }
 
+  const problems = createMemo<Problem[]>(() =>
+    client.diagnostics().flatMap((file) =>
+      file.diagnostics.map((one, at) => ({
+        id: `${file.uri}#${String(at)}`,
+        severity: SEVERITIES[(one.severity ?? 1) - 1] ?? "error",
+        message: typeof one.message === "string" ? one.message : one.message.value,
+        location: {
+          uri: file.uri,
+          line: one.range.start.line + 1,
+          column: one.range.start.character + 1,
+          endLine: one.range.end.line + 1,
+          endColumn: one.range.end.character + 1,
+        },
+        source: one.source,
+        code: one.code === undefined ? undefined : String(one.code),
+      })),
+    ),
+  );
+
+  function goTo(location: SourceLocation): void {
+    const line = location.line - 1;
+    const character = (location.column ?? 1) - 1;
+    client.navigate(location.uri, {
+      start: { line, character },
+      end: { line: (location.endLine ?? location.line) - 1, character: (location.endColumn ?? location.column ?? 1) - 1 },
+    });
+  }
+
+  useCommands(() => [
+    {
+      heading: "Workspace",
+      actions: [
+        { label: "Run the script", keys: "mod+enter", onSelect: run },
+        { label: "Run every test", keys: "mod+shift+t", onSelect: () => runTests(scripts()) },
+        { label: "Format the file", keys: "mod+s", onSelect: format },
+        { label: "Share the workspace", keys: "mod+shift+s", onSelect: () => setSharing(true) },
+        { label: "New file", keys: "mod+alt+n", onSelect: newFile },
+        {
+          label: "Focus the REPL",
+          keys: "mod+`",
+          onSelect: () => {
+            setBottom("console");
+            repl?.focus();
+          },
+        },
+      ],
+    },
+    {
+      heading: "Go to",
+      actions: [
+        { label: "Console", keys: "g c", onSelect: () => setBottom("console") },
+        { label: "Problems", keys: "g p", onSelect: () => setBottom("problems") },
+        { label: "Tests", keys: "g t", onSelect: () => setBottom("tests") },
+      ],
+    },
+    {
+      heading: "Examples",
+      actions: EXAMPLES.map((e) => ({
+        label: `Open the ${e.title} example`,
+        onSelect: () => {
+          setExample(e.id);
+          load(exampleTree(e.id), e.entry);
+        },
+      })),
+    },
+  ]);
+
+  function tabs(): TabItem[] {
+    return open().map((path) => ({ id: path, label: nameOf(path), title: path }));
+  }
+
+  const trackCursor = EditorView.updateListener.of((update) => {
+    if (!update.selectionSet && !update.focusChanged) return;
+    const head = update.state.selection.main;
+    const line = update.state.doc.lineAt(head.head);
+    setCursor({ line: line.number, column: head.head - line.from + 1, selected: head.to - head.from });
+  });
+
   return (
-    <ArcProvider theme={{ base: "neutral", accent: "blue" }}>
-      <div class={shell}>
-        <header class={topBar}>
+    <>
+      <CommandMenu bindKeys />
+      <Workbench
+        fill="viewport"
+        aria-label="Pact playground"
+        bar={
           <Inline gap={3} justify="between">
             <Inline gap={3}>
               <Heading level={1} size="md">
@@ -175,66 +394,141 @@ export function App() {
               </NativeSelect>
             </Inline>
             <Toolbar aria-label="Workspace">
-              <Button onPress={run} disabled={busy()}>
-                Run
-              </Button>
-              <Button variant="outline" onPress={runTests} disabled={busy()}>
+              <Button onPress={run}>Run</Button>
+              <Button variant="outline" onPress={() => runTests(scripts())} disabled={running()}>
                 Run tests
               </Button>
               <ToolbarSeparator />
-              <Button variant="ghost" onPress={format} disabled={busy()}>
+              <Button variant="ghost" onPress={format}>
                 Format
               </Button>
-              <Button variant="ghost" onPress={shareLink}>
-                Share
-              </Button>
-              <Button variant="ghost" onPress={() => setLog([])}>
-                Clear
-              </Button>
+              <ShareDialog
+                state={{ tree: fs.toJSON(), active: active() ?? "" }}
+                stateKey={SHARE_KEY}
+                open={sharing()}
+                onOpenChange={setSharing}
+                trigger={<Button variant="ghost">Share</Button>}
+              />
               <ThemeToggle />
             </Toolbar>
           </Inline>
-        </header>
-        <main class={main}>
-          <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground">
-            <ResizablePanel defaultSize={58} minSize={25}>
-              <div class={editorPanel}>
-                <ResponsiveTabs
-                  aria-label="Files"
-                  overflow="scroll"
-                  items={Object.keys(workspace.files).map((path) => ({ id: path, label: path }))}
-                  selectedKey={workspace.active}
-                  onSelectionChange={(id) =>
-                    setWorkspace((draft) => {
-                      draft.active = id;
-                    })
-                  }
+        }
+        status={
+          <StatusBar
+            language="Pact"
+            cursor={cursor()}
+            problems={problemCounts(problems())}
+            onProblemsClick={() => setBottom("problems")}
+            tasks={[
+              ...client.progress().map((task) => ({
+                id: String(task.token),
+                label: task.title,
+                progress: task.percentage === undefined ? undefined : task.percentage / 100,
+              })),
+              ...(running() ? [{ id: "tests", label: "Running the tests" }] : []),
+            ]}
+          />
+        }
+      >
+        <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground">
+          <ResizablePanel id="files" defaultSize={18} minSize="10rem">
+            <FileExplorer fs={fs} title="Workspace" activePath={active()} onOpen={show} onMove={retarget} onDelete={forget} />
+          </ResizablePanel>
+          <ResizableHandle withHandle />
+          <ResizablePanel id="main" defaultSize={82}>
+            <ResizablePanelGroup orientation="vertical" autoSaveId="pact-playground-main">
+              <ResizablePanel id="editor" defaultSize={62} minSize={20}>
+                <EditorTabs
+                  aria-label="Open files"
+                  items={tabs()}
+                  selectedKey={active()}
+                  onSelectionChange={setActive}
+                  onClose={(ids) => {
+                    const left = open().filter((path) => !ids.includes(path));
+                    setOpen(left);
+                    if (ids.includes(active() ?? "")) setActive(left[0]);
+                  }}
+                  onReorder={setOpen}
+                  empty={<Text color="muted">Open a file from the workspace.</Text>}
                 >
                   {(tab) => (
                     <CodeEditor
-                      label={tab.id}
+                      label={tab.title ?? tab.label}
                       language="pact"
-                      value={workspace.files[tab.id] ?? ""}
-                      onChange={(text) =>
-                        setWorkspace((draft) => {
-                          draft.files[tab.id] = text;
-                        })
-                      }
+                      value={fs.read(tab.id) ?? ""}
+                      onChange={(text) => fs.write(tab.id, text)}
                       onSubmit={run}
+                      onView={(view) => {
+                        views.set(tab.id, view);
+                        return () => views.delete(tab.id);
+                      }}
+                      extensions={[client.document(uriOf(tab.id)), trackCursor]}
+                      class={place.fill}
                       lineNumbers
+                      folding
                       minHeight="100%"
+                      maxHeight="100%"
                     />
                   )}
+                </EditorTabs>
+              </ResizablePanel>
+              <ResizableHandle withHandle />
+              <ResizablePanel id="panel" defaultSize={38} minSize={15}>
+                <ResponsiveTabs
+                  aria-label="Panels"
+                  keepMounted
+                  fill
+                  selectedKey={bottom()}
+                  onSelectionChange={(id) => setBottom(id as Bottom)}
+                  items={[
+                    { id: "console", label: "Console" },
+                    { id: "problems", label: "Problems", count: problems().length },
+                    { id: "tests", label: "Tests" },
+                  ]}
+                >
+                  {(tab) =>
+                    tab.id === "console" ? (
+                      <Repl
+                        aria-label="Pact REPL"
+                        fill
+                        storageKey="pact-playground-repl"
+                        banner="Pact REPL: forms run against what the last script left. Mod+Enter in the editor runs the script."
+                        handle={(given) => {
+                          repl = given;
+                        }}
+                        onSubmit={evaluate}
+                      />
+                    ) : tab.id === "problems" ? (
+                      <ProblemsPanel problems={problems()} onSelect={goTo} />
+                    ) : (
+                      <TestResults
+                        tests={tests()}
+                        running={running()}
+                        onRun={(id) => runTests([fileOfTest(id)])}
+                        onRunAll={() => runTests(scripts())}
+                        onRerunFailed={(ids) => runTests([...new Set(ids.map(fileOfTest))])}
+                        onStop={() => {
+                          session.stop();
+                          setRunning(false);
+                        }}
+                        onSelect={goTo}
+                      />
+                    )
+                  }
                 </ResponsiveTabs>
-              </div>
-            </ResizablePanel>
-            <ResizableHandle withHandle />
-            <ResizablePanel minSize={20}>
-              <ConsoleLogView aria-label="Output" entries={log()} live={busy()} timestamps="none" height="100%" />
-            </ResizablePanel>
-          </ResizablePanelGroup>
-        </main>
-      </div>
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </Workbench>
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <ArcProvider theme={{ base: "neutral", accent: "blue" }}>
+      <Playground />
     </ArcProvider>
   );
 }

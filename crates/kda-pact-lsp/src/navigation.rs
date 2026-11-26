@@ -43,7 +43,10 @@ pub(crate) fn definition(ws: &Workspace, p: &GotoDefinitionParams) -> Option<Got
   let model = ws.model(file);
   if let Some((_, path)) = model.loads.iter().find(|(s, _)| s.start <= offset && offset < s.end) {
     let target = load_target(ws, file, path);
-    return path_to_uri(&target).filter(|_| target.is_file()).map(|uri| {
+    // A file the client has open counts though nothing is on disk: a browser
+    // workspace has no disk at all.
+    let exists = ws.lookup_path(&target).is_some() || target.is_file();
+    return path_to_uri(&target).filter(|_| exists).map(|uri| {
       GotoDefinitionResponse::Scalar(Location {
         uri,
         range: lsp_types::Range::default(),

@@ -958,3 +958,14 @@ fn verify_lens_reports_counterexamples_as_diagnostics() {
   assert!(related[0].message.contains("x = 0"), "{}", related[0].message);
   c.shutdown();
 }
+
+#[test]
+fn a_load_goes_to_an_open_document_with_nothing_on_disk() {
+  let root = crate::support::workspace("load-open", &[]);
+  let mut c = Client::start(root.clone());
+  c.open("token.pact", "(module token g (defcap g () true))\n");
+  let script = c.open("token.repl", "(load \"token.pact\")\n");
+  let def = c.definition(&script, Position::new(0, 8)).unwrap();
+  assert_eq!(def.uri, c.uri("token.pact"));
+  c.shutdown();
+}

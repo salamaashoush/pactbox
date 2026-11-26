@@ -1,39 +1,40 @@
-import { readUrlState, writeUrlState } from "@barqjs/primitives";
+import type { VirtualFs, VirtualFsTree } from "@barqjs/arc";
 
 import { EXAMPLES } from "../examples/index.ts";
 import type { Files } from "./protocol.ts";
 
-/** Everything a shared link carries. */
-export interface Workspace {
-  files: Files;
+/** What a shared link carries. */
+export interface SharedWorkspace {
+  tree: VirtualFsTree;
   active: string;
-  entry: string;
 }
 
-function valid(value: unknown): value is Workspace {
-  if (typeof value !== "object" || value === null) return false;
-  const w = value as Partial<Workspace>;
-  return (
-    typeof w.active === "string" &&
-    typeof w.entry === "string" &&
-    typeof w.files === "object" &&
-    w.files !== null &&
-    Object.values(w.files).every((text) => typeof text === "string")
-  );
+export const SHARE_KEY = "workspace";
+
+export const ROOT_URI = "file:///workspace/";
+
+export function uriOf(path: string): string {
+  return ROOT_URI + path;
 }
 
-export function exampleWorkspace(id: string): Workspace {
+export function pathOf(uri: string): string {
+  return uri.startsWith(ROOT_URI) ? uri.slice(ROOT_URI.length) : uri;
+}
+
+export function exampleTree(id: string): VirtualFsTree {
   const example = EXAMPLES.find((e) => e.id === id) ?? EXAMPLES[0]!;
-  return { files: { ...example.files }, active: example.entry, entry: example.entry };
+  return { ...example.files };
 }
 
-/** The workspace a link opened, if it carries one. */
-export async function sharedWorkspace(): Promise<Workspace | undefined> {
-  const shared = await readUrlState<unknown>();
-  return valid(shared) ? shared : undefined;
+export function isShared(value: unknown): value is SharedWorkspace {
+  if (typeof value !== "object" || value === null) return false;
+  const w = value as Partial<SharedWorkspace>;
+  return typeof w.active === "string" && typeof w.tree === "object" && w.tree !== null;
 }
 
-/** Puts the workspace into the address bar and returns the link. */
-export function share(workspace: Workspace): Promise<string> {
-  return writeUrlState(workspace);
+/** Every file's text by path, as the session worker's `load` reads them. */
+export function filesOf(fs: VirtualFs): Files {
+  const files: Files = {};
+  for (const path of fs.files()) files[path] = fs.read(path) ?? "";
+  return files;
 }
