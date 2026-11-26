@@ -1,0 +1,30 @@
+# Oracle recorders
+
+Scripts that record what the reference binary does, for the expected files
+under `crates/kda-pact-vm/tests/data`. They find the binary through
+`PACT_ORACLE` (default `../kadena-refs/bin/pact-5.4.1/pact` beside this
+repository). Run them with `python3 -I`.
+
+- `oracle.py <file>`: programs separated by `----` lines, each run through
+  the chain evaluator's `/local` (or `/send` with `#send`). Optional header
+  lines: `#data {...}`, `#signers [...]`, `#keys [{"key": "K1", "caps": [...]}]`.
+  Needs the server: `pact -s server.yaml` (port 18081, or set
+  `PACT_SERVER`). `K1` and `K2` are throwaway key pairs whose public keys
+  appear in the recorded expectations; they sign nothing but requests to
+  that local server.
+- `scen.py <file>`: multi-transaction scenarios through `/send`; scenarios
+  are separated by `====`, steps by `----`, and a step
+  `#cont <step> <rollback> <ref>` continues the defpact step `<ref>` started.
+- `gasrec.py <file>`: table-model milligas through the REPL. Each case may
+  have setup forms, then a `;;;` line, then the measured forms.
+- `replerr.py <file>`: the REPL's error text, first line, location
+  stripped.
+
+Each prints one JSON line per case on stdout. Two more take the binary
+and an output file as arguments and write tab-separated cases for
+`kda-pact-num`'s tests:
+
+- `gen_trans.py <pact> <out> [seed] [count]`: `exp`, `ln`, `sqrt`, `log`
+  and decimal `^` results, or `error` where the reference raises.
+- `gen_bits.py <pact> <out> [seed] [count]`: `&`, `|`, `xor`, `~` and
+  `shift` results.
