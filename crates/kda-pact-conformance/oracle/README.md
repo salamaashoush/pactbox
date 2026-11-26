@@ -24,9 +24,9 @@ repository). Run them with `python3 -I`.
   server with a `persistDir`, writing `<db>`.
 
 - `request_rec.py <request.yaml>...`: records `pact -a`, `pact -a -l`
-  (`.send.json`, `.local.json`) or, for `u*.yaml`, `pact -u`
-  (`.out.yaml`) beside each request, for `kda-pact-api`'s
-  `tests/fixtures`.
+  (`.send.json`, `.local.json`), for `u*.yaml` `pact -u` (`.out.yaml`),
+  or for `e*.yaml` the `pact -a` error message (`.err`) beside each
+  request, for `kda-pact-api`'s `tests/fixtures`.
 
 Except `request_rec.py`, each prints one JSON line per case on stdout. Two more take the binary
 and an output file as arguments and write tab-separated cases for

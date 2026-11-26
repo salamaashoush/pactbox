@@ -41,7 +41,7 @@ mod tests {
 
   #[test]
   fn signed_requests_match_pact_a() {
-    for name in ["a1", "a2", "a3", "a4", "a5", "y1"] {
+    for name in ["a1", "a2", "a3", "a4", "a5", "y1", "w1"] {
       let cmd = request(&format!("{name}.yaml"))
         .signed_command(&fixtures(), now())
         .unwrap();

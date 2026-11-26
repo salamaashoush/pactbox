@@ -566,7 +566,8 @@ fn doc_prints_a_natives_page() {
 }
 
 /// The request files `kda-pact-api` tests against, with `pact -a` and
-/// `pact -u` output recorded from the reference binary beside them.
+/// `pact -u` output, or for `e*` files the failure, recorded from the
+/// reference binary beside them.
 fn request_fixtures() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).join("../kda-pact-api/tests/fixtures")
 }
@@ -583,6 +584,15 @@ fn request_prints_the_reference_commands() {
     else {
       continue;
     };
+    if stem.starts_with('e') {
+      let out = run(&["request", name.as_str()], &dir).unwrap();
+      assert_eq!(out.status.code(), Some(1), "{name}");
+      assert_eq!(text(&out.stdout), "", "{name}");
+      let expected = std::fs::read_to_string(dir.join(format!("{stem}.err"))).unwrap();
+      assert_eq!(text(&out.stderr), format!("pact: {expected}\n"), "{name}");
+      checked += 1;
+      continue;
+    }
     let cases: &[(&[&str], String)] = if stem.starts_with('u') {
       &[(&["request", "--unsigned"], format!("{stem}.out.yaml"))]
     } else {
@@ -602,7 +612,7 @@ fn request_prints_the_reference_commands() {
       checked += 1;
     }
   }
-  assert_eq!(checked, 17);
+  assert_eq!(checked, 25);
 }
 
 #[test]

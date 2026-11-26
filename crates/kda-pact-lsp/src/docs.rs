@@ -1,5 +1,6 @@
-//! The reference's builtin documentation: one markdown page per native,
-//! with its syntax and an argument table that signature help reads.
+//! The reference's builtin documentation, and pages in its format for the
+//! REPL natives it lacks: one markdown page per native, with its syntax and
+//! an argument table that signature help reads.
 
 include!(concat!(env!("OUT_DIR"), "/builtin_docs.rs"));
 
@@ -177,8 +178,7 @@ mod tests {
 
   /// The reference's `DocsTests`: every core and REPL native but the
   /// overloads has a page (but `env-stackframe`, which it exempts), and
-  /// every page reads. The natives the reference lacks (the multi-chain
-  /// ones and `verify`) have no page.
+  /// every page reads. The natives the reference lacks have theirs too.
   #[test]
   fn every_native_has_a_page() {
     use kda_pact_repl::ReplNative;
@@ -189,7 +189,7 @@ mod tests {
       .chain(
         ReplNative::ALL
           .iter()
-          .filter(|n| n.overload_of().is_none() && !n.multi_chain() && **n != ReplNative::Verify)
+          .filter(|n| n.overload_of().is_none())
           .map(|n| n.name()),
       );
     let missing: Vec<&str> = natives

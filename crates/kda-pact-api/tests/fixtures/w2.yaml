@@ -1,0 +1,12 @@
+type: cont
+pactTxHash: hHTBrGycqwDpMRpmJiPicK_cgzoDi26BBz0xwduF0Ek
+step: 0
+rollback: true
+keyPairs:
+  - public: A4010103272006215820BB54B224D1924DD98403F5C751ABDD10DE6CD81B0121800BF7BDBDCFAEC7388D00
+    secret: 8693e641ae2bbe9ea802c736f42027b03f86afe63cae315e7169c9c496c17332
+    scheme: WebAuthn
+nonce: w2
+publicMeta:
+  chainId: "3"
+  creationTime: 1700000000

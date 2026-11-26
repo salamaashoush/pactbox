@@ -4,7 +4,10 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use kda_pact_crypto::{PactHash, decode_base16, ed25519_public_key, ed25519_sign, encode_base16};
+use kda_pact_crypto::{
+  PactHash, WebAuthnPublicKey, decode_base16, ed25519_public_key, ed25519_sign, encode_base16,
+  encode_webauthn_ed25519_key, parse_webauthn_public_key, sign_webauthn_ed25519,
+};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_syntax::{Entry, parse};
 use kda_pact_value::json::Json;
@@ -13,7 +16,7 @@ use kda_pact_value::{PactValue, Time};
 
 use crate::command::{
   Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, Signer, UserSig, Verifier,
-  decode_hash, decode_scheme, parsed_integer,
+  WebAuthnSig, decode_hash, decode_scheme, parsed_integer,
 };
 use crate::json::{self, At, DecodeError, Decoded, fail};
 use crate::yaml::{Emitter, Scalar, YamlError, parse_yaml};
@@ -77,9 +80,11 @@ pub enum RequestError {
   Request(String),
   /// A code or data file could not be read.
   Io { path: PathBuf, error: std::io::Error },
-  /// A WebAuthn key pair, which the reference signs with a mock
-  /// authenticator for testing.
-  WebAuthnKeyPair,
+  /// A WebAuthn key pair whose public key is an ECDSA key: the reference
+  /// reads every 32-byte secret as an Ed25519 key, so its mock
+  /// authenticator cannot sign with one. Reported after every key pair has
+  /// been read.
+  WebAuthnSigning,
 }
 
 /// The help text the reference prints around a request failure.
@@ -119,7 +124,9 @@ impl fmt::Display for RequestError {
     match self {
       Self::Request(m) => write!(f, "{HELP}{m}"),
       Self::Io { path, error } => write!(f, "{}: {error}", path.display()),
-      Self::WebAuthnKeyPair => f.write_str("signing with a WebAuthn key pair is not supported"),
+      Self::WebAuthnSigning => {
+        f.write_str("Failed to sign with mock WebAuthn keypair: invalid pubkey/privkey pair or invalid key type")
+      },
     }
   }
 }
@@ -294,7 +301,7 @@ impl ApiRequest {
     files: &F,
     now: Time,
     unsigned: bool,
-  ) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
+  ) -> Result<(Payload, Vec<SigningKey>), RequestError> {
     match self.kind.as_deref() {
       None | Some("exec") => self.exec(files, now, unsigned),
       Some("cont") => self.cont(files, now, unsigned),
@@ -307,7 +314,7 @@ impl ApiRequest {
     files: &F,
     now: Time,
     unsigned: bool,
-  ) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
+  ) -> Result<(Payload, Vec<SigningKey>), RequestError> {
     let code = match (&self.code_file, &self.code) {
       (None, Some(c)) => c.clone(),
       (Some(f), None) => String::from_utf8_lossy(&files.read(f)?).into_owned(),
@@ -328,7 +335,7 @@ impl ApiRequest {
     files: &F,
     now: Time,
     unsigned: bool,
-  ) -> Result<(Payload, Vec<[u8; 32]>), RequestError> {
+  ) -> Result<(Payload, Vec<SigningKey>), RequestError> {
     let Some(pact_id) = self.pact_tx_hash else {
       return die("Expected a 'pactTxHash' entry");
     };
@@ -412,15 +419,26 @@ impl ApiRequest {
     }
   }
 
-  fn signers(&self, unsigned: bool) -> Result<(Vec<Signer>, Vec<[u8; 32]>), RequestError> {
+  fn signers(&self, unsigned: bool) -> Result<(Vec<Signer>, Vec<SigningKey>), RequestError> {
     match (&self.signers, &self.key_pairs, unsigned) {
       (None, Some(kps), false) => {
         let mut signers = Vec::new();
         let mut keys = Vec::new();
+        let mut unsignable = false;
         for kp in kps {
-          let (signer, secret) = kp.import()?;
-          signers.push(signer);
-          keys.push(secret);
+          match kp.import() {
+            Ok((signer, key)) => {
+              signers.push(signer);
+              keys.push(key);
+            },
+            // The reference reads every key pair before it signs with any,
+            // and nothing between the two can fail.
+            Err(RequestError::WebAuthnSigning) => unsignable = true,
+            Err(e) => return Err(e),
+          }
+        }
+        if unsignable {
+          return Err(RequestError::WebAuthnSigning);
         }
         Ok((signers, keys))
       },
@@ -443,12 +461,30 @@ impl ApiRequest {
   }
 }
 
+/// A key a request signs with.
+enum SigningKey {
+  Ed25519([u8; 32]),
+  /// A WebAuthn Ed25519 key, signed with as the reference's mock
+  /// authenticator signs, with no authenticator data.
+  WebAuthn([u8; 32]),
+}
+
 /// A command for the payload text `cmd`, signed by each key in turn.
-fn sign(cmd: String, keys: &[[u8; 32]]) -> Command {
+fn sign(cmd: String, keys: &[SigningKey]) -> Command {
   let hash = PactHash::of(cmd.as_bytes());
   let sigs = keys
     .iter()
-    .map(|secret| UserSig::Ed25519(encode_base16(&ed25519_sign(secret, hash.as_bytes()))))
+    .map(|key| match key {
+      SigningKey::Ed25519(secret) => UserSig::Ed25519(encode_base16(&ed25519_sign(secret, hash.as_bytes()))),
+      SigningKey::WebAuthn(secret) => {
+        let a = sign_webauthn_ed25519(secret, &[], &hash);
+        UserSig::WebAuthn(WebAuthnSig {
+          client_data_json: a.client_data_json,
+          authenticator_data: a.authenticator_data,
+          signature: a.signature,
+        })
+      },
+    })
     .collect();
   Command { cmd, hash, sigs }
 }
@@ -470,14 +506,11 @@ impl ApiKeyPair {
     })
   }
 
-  /// The signer this key pair produces and its secret key, with the
-  /// reference's checks of the supplied public key and address.
-  fn import(&self) -> Result<(Signer, [u8; 32]), RequestError> {
+  /// The signer this key pair produces and the key it signs with, with
+  /// the reference's checks of the supplied public key and address.
+  fn import(&self) -> Result<(Signer, SigningKey), RequestError> {
     if self.scheme == Some(Scheme::WebAuthn) {
-      if self.address.is_none() && self.public.is_some() {
-        return Err(RequestError::WebAuthnKeyPair);
-      }
-      return die("Attempted to mix Ed25519 and WebAuthn keys.");
+      return self.import_webauthn();
     }
     let address = match &self.address {
       Some(a) => {
@@ -522,7 +555,34 @@ impl ApiKeyPair {
       address: None,
       clist: self.caps.clone().unwrap_or_default(),
     };
-    Ok((signer, secret))
+    Ok((signer, SigningKey::Ed25519(secret)))
+  }
+
+  /// A WebAuthn key pair: a COSE public key, required and unchecked
+  /// against the secret, and no address. The signer carries the key
+  /// re-encoded, without the `WEBAUTHN-` prefix; the signature is the
+  /// secret's own, so a public key that is not the secret's yields a
+  /// command that does not verify.
+  fn import_webauthn(&self) -> Result<(Signer, SigningKey), RequestError> {
+    let (Some(public), None) = (&self.public, &self.address) else {
+      return die("Attempted to mix Ed25519 and WebAuthn keys.");
+    };
+    let Some(public) = parse_webauthn_public_key(public) else {
+      return die("WebAuthn public key parsing: not a COSE EdDSA or ES256 key");
+    };
+    let Ok(secret) = <[u8; 32]>::try_from(self.secret.as_slice()) else {
+      return die("Could not parse WebAuthn private key");
+    };
+    let WebAuthnPublicKey::Ed25519(public) = public else {
+      return Err(RequestError::WebAuthnSigning);
+    };
+    let signer = Signer {
+      scheme: Some(Scheme::WebAuthn),
+      pub_key: encode_base16(&encode_webauthn_ed25519_key(&public)),
+      address: None,
+      clist: self.caps.clone().unwrap_or_default(),
+    };
+    Ok((signer, SigningKey::WebAuthn(secret)))
   }
 }
 
