@@ -157,7 +157,9 @@ module.exports = grammar({
     // not balance or pair up the way they do in code.
     property_list: $ => seq('[', repeat($._property), ']'),
     property_group: $ => seq('(', repeat($._property), ')'),
+    defproperty: $ => seq('(', 'defproperty', field('name', $.identifier), repeat($._property), ')'),
     _property: $ => choice(
+      $.defproperty,
       $.property_group,
       $.property_list,
       $._atom,
@@ -169,7 +171,15 @@ module.exports = grammar({
 
     list: $ => seq('(', repeat($._element), ')'),
     array: $ => seq('[', repeat($._element), ']'),
-    object: $ => seq('{', repeat(choice($._form, ',', ':', ':=')), '}'),
+    object: $ => seq('{', repeat(choice($.pair, $._form, ',', ':', ':=')), '}'),
+
+    // `key: value` in an object literal, `key := name` in a binding.
+    pair: $ => prec.right(1, seq(
+      field('key', $._form),
+      choice(':', ':='),
+      field('value', $._form),
+      optional(field('type', $.type_annotation)),
+    )),
 
     qualified_identifier: $ => seq($.identifier, repeat1(seq('.', $.identifier))),
     dynamic_identifier: $ => seq($.identifier, '::', $.identifier),

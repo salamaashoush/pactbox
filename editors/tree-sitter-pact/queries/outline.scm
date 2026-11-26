@@ -1,6 +1,11 @@
 (module
   "module" @context
-  name: (identifier) @name) @item
+  name: (identifier) @name
+  .
+  [
+    (identifier)
+    (string)
+  ]? @context) @item
 
 (interface
   "interface" @context
@@ -28,4 +33,20 @@
 
 (deftable
   "deftable" @context
+  name: (identifier) @name
+  .
+  (type_annotation)? @context) @item
+
+(defproperty
+  "defproperty" @context
   name: (identifier) @name) @item
+
+; A REPL script's transactions and expectations, by their labels.
+(source_file
+  (list
+    .
+    (identifier) @context
+    .
+    (string) @name
+    (#any-of? @context
+      "begin-tx" "begin-named-tx" "expect" "expect-failure" "expect-that" "typecheck" "verify")) @item)

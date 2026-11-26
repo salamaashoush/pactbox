@@ -17,9 +17,10 @@ REPL script
   (list
     (identifier)
     (object
-      (string)
-      (array
-        (string))))
+      (pair
+        (string)
+        (array
+          (string)))))
   (defun
     (identifier)
     (parameter_list

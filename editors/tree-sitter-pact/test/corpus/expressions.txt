@@ -73,10 +73,12 @@ Let, lambda and binding forms
       (identifier)
       (string)
       (object
-        (string)
-        (identifier)
-        (symbol)
-        (identifier))
+        (pair
+          (string)
+          (identifier))
+        (pair
+          (symbol)
+          (identifier)))
       (list
         (identifier)
         (lambda
@@ -108,3 +110,31 @@ Comments
     (number)
     (number))
   (comment))
+
+==================
+Object fields and typed binders
+==================
+
+{ "balance": 0.0, 'guard: g }
+{ "balance" := b:decimal "guard" := g }
+
+---
+
+(source_file
+  (object
+    (pair
+      (string)
+      (number))
+    (pair
+      (symbol)
+      (identifier)))
+  (object
+    (pair
+      (string)
+      (identifier)
+      (type_annotation
+        (type
+          (identifier))))
+    (pair
+      (string)
+      (identifier))))

@@ -112,3 +112,30 @@ Model properties
         (property_group
           (identifier))))
     (number)))
+
+==================
+Model property definitions
+==================
+
+@model [(defproperty positive (x:integer) (> x 0))
+        (property (positive 1))]
+
+---
+
+(source_file
+  (model_annotation
+    (property_list
+      (defproperty
+        (identifier)
+        (property_group
+          (identifier)
+          (identifier))
+        (property_group
+          (identifier)
+          (identifier)
+          (number)))
+      (property_group
+        (identifier)
+        (property_group
+          (identifier)
+          (number))))))

@@ -7,6 +7,8 @@
       "path": ".",
       "file-types": ["pact", "repl"],
       "highlights": "queries/highlights.scm",
+      "locals": "queries/locals.scm",
+      "tags": "queries/tags.scm",
       "injection-regex": "^pact$"
     }
   ],

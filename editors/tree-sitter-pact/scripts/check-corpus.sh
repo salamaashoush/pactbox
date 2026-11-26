@@ -32,8 +32,13 @@ cd "$here"
     \( -name '*.pact' -o -name '*.repl' \) -type f -print
 } | LC_ALL=C sort > "$work/files"
 
+# Built here rather than through the CLI's shared cache, which is keyed by
+# language name and reuses any `pact` parser newer than src/, including one
+# built from another checkout of a Pact grammar.
+npx tree-sitter build -o "$work/pact.so" . > /dev/null
 # The CLI exits non-zero when any file has errors; its report is the result.
-npx tree-sitter parse --quiet --stat --paths "$work/files" 2>/dev/null > "$work/out" || true
+npx tree-sitter parse --quiet --stat --lib-path "$work/pact.so" --lang-name pact \
+  --paths "$work/files" 2>/dev/null > "$work/out" || true
 grep '^Total parses' "$work/out"
 
 grep -E '\((ERROR|MISSING)' "$work/out" | cut -f1 | sed 's/ *$//' | LC_ALL=C sort -u > "$work/failed" || true
