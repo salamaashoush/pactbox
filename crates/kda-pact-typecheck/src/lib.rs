@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kda_pact_ir::{Interface, Module, ModuleData, Span};
-use kda_pact_value::{ModuleHash, ModuleName, Text};
+use kda_pact_value::{ModuleHash, ModuleName, Text, Type};
 
 use crate::ty::{Constraint, Scheme};
 use crate::unify::Vars;
@@ -59,6 +59,14 @@ pub struct Diagnostic {
 pub struct Signature {
   pub name: Text,
   pub ty: String,
+  /// A function's, capability's or defpact's parameter types, each where
+  /// inference fixed it completely (no variable, `*` or open row); empty
+  /// for other definitions.
+  pub params: Vec<Option<Type>>,
+  /// The definition's result type (a constant's or table's own type), where
+  /// inference fixed it completely. Objects of an inferred row type are
+  /// unnamed schemas.
+  pub result: Option<Type>,
 }
 
 #[derive(Clone, Debug)]

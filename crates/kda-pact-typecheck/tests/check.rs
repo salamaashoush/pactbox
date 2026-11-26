@@ -364,3 +364,26 @@ fn a_nullary_function_is_not_its_result() {
     ["m 3:42 expected string, found () -> string"]
   );
 }
+
+#[test]
+fn signatures_carry_ground_parameter_and_result_types() {
+  use kda_pact_value::{PrimType, Type};
+
+  let src = module("(defun both (x) (and x true))\n(defun pick (b x y) (if b x y))\n(defun named:string (s:string) s)");
+  let mut loader = Loader::default();
+  let mut found = Vec::new();
+  for loaded in loader.load("test.pact", &src, None).expect("loads") {
+    if let Loaded::Module(m) = loaded {
+      found.extend(check_module(&m, &loader).signatures);
+    }
+  }
+  let get = |n: &str| found.iter().find(|s| &*s.name == n).expect("signature").clone();
+  let boolean = Some(Type::Prim(PrimType::Bool));
+  let both = get("both");
+  assert_eq!((both.params, both.result), (vec![boolean.clone()], boolean));
+  let pick = get("pick");
+  assert_eq!(pick.params, vec![Some(Type::Prim(PrimType::Bool)), None, None]);
+  assert_eq!(pick.result, None);
+  let named = get("named");
+  assert_eq!(named.params, vec![Some(Type::Prim(PrimType::String))]);
+}

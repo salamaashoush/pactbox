@@ -106,3 +106,26 @@ fn repl_native_hashes_match_the_reference() {
   assert_eq!(hash("rn"), "MQVA3tEnG2c5vqCs0dQlS8yAK4QPffd2n66eKPM-vqo");
   assert_eq!(hash("rn2"), "dpT0cwanxXJ1jy3YWjF7yfdd4MLp2ndZX8Ymu7d9vC4");
 }
+
+/// `@model` annotations are kept beside the module and never hashed: the
+/// `keyset_bless` module's reference hash holds with models everywhere.
+#[test]
+fn models_are_kept_and_not_hashed() {
+  use kda_pact_ir::{PropAtom, PropKind};
+
+  let code = "(define-keyset \"ks\" (read-keyset \"ks\"))\n(module ksm \"ks\"\n  @model [(defproperty p (x:integer) (> x 0)) (property (p 1) {'except: [b]})]\n  (bless \"IjE2rAjhVgdsRN96NOwmmPnXDZZZQmKqV_ywTIfpTzs\")\n  (bless \"DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g\")\n  (defun z () @model [(property (= result 1))] 1)\n  (defun a () (z))\n  (defun m () (a))\n  (defun b () 2)\n)";
+  let mut env = TestEnv::default();
+  run(&mut env, code).unwrap_or_else(|e| panic!("{}", e.message()));
+  let Some(ModuleData::Module(m)) = env.modules.get(&module_name("ksm")) else {
+    panic!("ksm not deployed");
+  };
+  assert_eq!(m.hash.to_string(), "cO4BEOvJMasoLm2n3CTYr7151rUYjtlAeqte3L0yGts");
+  let module = m.models.module.as_ref().map(|model| model.props.len());
+  assert_eq!(module, Some(2));
+  let z = &m.models.defs[&Text::from("z")].props[0];
+  let PropKind::Seq(items) = &z.kind else {
+    panic!("{z:?}");
+  };
+  assert_eq!(items[0].kind, PropKind::Atom(PropAtom::Name(Text::from("property"))));
+  assert_eq!((z.span.start.line, z.span.start.col), (5, 22));
+}

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use kda_pact_value::{Field, ModuleName, PrimType};
+use kda_pact_value::{Field, ModuleName, PrimType, QualifiedName, Schema, Text, Type};
 
 /// A unification variable: an index into the checker's variable table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -144,6 +144,60 @@ impl Ty {
       Self::Table(r) => Self::Table(r.map_vars(f)),
       Self::Dyn | Self::Prim(_) | Self::ModRef(ModRef::Known { .. }) | Self::Cap => self.clone(),
     }
+  }
+}
+
+impl Ty {
+  /// The type as an annotation would write it, when it is fully known: no
+  /// variable, no `*`, no open row, not a function.
+  pub(crate) fn ground(&self) -> Option<Type> {
+    Some(match self {
+      Self::Prim(p) => Type::Prim(*p),
+      Self::List(t) => Type::List(Box::new(t.ground()?)),
+      Self::Object(r) => Type::Object(r.ground()?),
+      Self::Table(r) => Type::Table(r.ground()?),
+      Self::ModRef(ModRef::Known { interfaces, .. }) => Type::ModRef(interfaces.clone()),
+      Self::Cap => Type::CapToken,
+      Self::Dyn | Self::Var(_) | Self::ModRef(ModRef::Var(_)) | Self::Fun(..) | Self::Nullary(_) => return None,
+    })
+  }
+
+  /// A function type's parameters and result; a non-function is a result
+  /// with no parameters.
+  pub(crate) fn params_and_result(&self) -> (Vec<&Self>, &Self) {
+    let mut params = Vec::new();
+    let mut t = self;
+    loop {
+      match t {
+        Self::Fun(a, b) => {
+          params.push(&**a);
+          t = b;
+        },
+        Self::Nullary(r) => return (params, r),
+        _ => return (params, t),
+      }
+    }
+  }
+}
+
+impl Row {
+  /// A closed row as an unnamed schema.
+  fn ground(&self) -> Option<Schema> {
+    if self.tail != Tail::Closed {
+      return None;
+    }
+    let fields = self
+      .fields
+      .iter()
+      .map(|(k, t)| Some((k.clone(), t.ground()?)))
+      .collect::<Option<_>>()?;
+    Some(Schema {
+      name: QualifiedName {
+        name: Text::default(),
+        module: ModuleName::new("", None),
+      },
+      fields,
+    })
   }
 }
 

@@ -18,6 +18,7 @@ use crate::builtin::Builtin;
 use crate::def::Import;
 use crate::env::{Flags, HostApply};
 use crate::error::{LowerError, LowerErrorKind as K};
+use crate::model::Models;
 use crate::term::{HostNativeId, Literal, Span};
 
 use super::SourceText;
@@ -197,6 +198,7 @@ pub(super) struct SModule {
   pub blessed: BTreeSet<ModuleHash>,
   pub imports: Vec<SImport>,
   pub implements: Vec<ModuleName>,
+  pub models: Models,
   pub span: Span,
 }
 
@@ -204,6 +206,7 @@ pub(super) struct SInterface {
   pub name: Text,
   pub defs: Vec<SDef>,
   pub imports: Vec<SImport>,
+  pub models: Models,
   pub span: Span,
 }
 
@@ -974,6 +977,7 @@ impl Desugarer<'_> {
       blessed,
       imports,
       implements,
+      models: self.module_models(m),
       span,
     })
   }
@@ -1018,6 +1022,7 @@ impl Desugarer<'_> {
       name: text(i.name()),
       defs,
       imports,
+      models: self.interface_models(i),
       span,
     })
   }

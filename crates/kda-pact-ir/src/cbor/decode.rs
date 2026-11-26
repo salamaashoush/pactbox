@@ -18,6 +18,7 @@ use crate::def::{
   IfDefPact, IfDefun, IfManaged, Import, Interface, ManagedMeta, Module, Step,
 };
 use crate::env::ModuleData;
+use crate::model::Models;
 use crate::term::{Arg, Body, ConstValue, Expr, ExprId, Form, HostNativeId, Literal, Name, NameKind, SourceName, Span};
 use crate::{RED_ZONE, STACK_SEGMENT};
 
@@ -132,6 +133,7 @@ impl Reader<'_> {
       hash,
       tx_hash,
       code: Text::default(),
+      models: Models::default(),
       span,
     })
   }
@@ -151,6 +153,7 @@ impl Reader<'_> {
       hash,
       tx_hash,
       code: Text::default(),
+      models: Models::default(),
       span,
     })
   }

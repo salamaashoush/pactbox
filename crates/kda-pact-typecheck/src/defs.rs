@@ -36,10 +36,7 @@ impl Checker<'_> {
     let mut signatures = Vec::new();
     for def in &module.defs {
       if let Some(scheme) = self.def_scheme(&module.name, &module.hash, def) {
-        signatures.push(Signature {
-          name: Text::from(def.name()),
-          ty: render_scheme(&scheme),
-        });
+        signatures.push(signature(def.name(), &scheme.ty));
       }
     }
     self.target = None;
@@ -63,10 +60,7 @@ impl Checker<'_> {
         },
         _ => self.interface_member(def),
       };
-      signatures.push(Signature {
-        name: Text::from(def.name()),
-        ty: Printer::default().ty(&ty),
-      });
+      signatures.push(signature(def.name(), &ty));
     }
     self.reporting = false;
     Report {
@@ -350,6 +344,18 @@ impl Checker<'_> {
   }
 }
 
-fn render_scheme(s: &Scheme) -> String {
-  Printer::default().ty(&s.ty)
+fn signature(name: &str, ty: &Ty) -> Signature {
+  let (params, result) = match ty {
+    Ty::Fun(..) | Ty::Nullary(_) => {
+      let (params, result) = ty.params_and_result();
+      (params.into_iter().map(Ty::ground).collect(), result.ground())
+    },
+    _ => (Vec::new(), ty.ground()),
+  };
+  Signature {
+    name: Text::from(name),
+    ty: Printer::default().ty(ty),
+    params,
+    result,
+  }
 }

@@ -8,6 +8,7 @@
 //! the module is hashed.
 
 mod desugar;
+mod models;
 mod resolve;
 mod scc;
 
@@ -271,6 +272,7 @@ fn lower_module<E: LowerEnv>(sm: SModule, env: &mut E) -> Result<Lowered, E::Err
     hash: placeholder,
     tx_hash: r.env.tx_hash(),
     code: Text::default(),
+    models: sm.models,
     span: sm.span,
   };
   r.env.module_lowered(&module)?;
@@ -317,6 +319,7 @@ fn lower_interface<E: LowerEnv>(si: SInterface, env: &mut E) -> Result<Lowered, 
     hash: placeholder,
     tx_hash: r.env.tx_hash(),
     code: Text::default(),
+    models: si.models,
     span: si.span,
   };
   r.env.interface_lowered(&interface)?;

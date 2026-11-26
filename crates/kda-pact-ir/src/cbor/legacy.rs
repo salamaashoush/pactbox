@@ -44,6 +44,7 @@ use crate::def::{
   IfDefPact, IfDefun, IfManaged, Import, Interface, ManagedMeta, Module, Step,
 };
 use crate::env::ModuleData;
+use crate::model::Models;
 use crate::term::{Arg, Body, ConstValue, Expr, ExprId, Form, Literal, Name, NameKind, Span};
 use crate::{RED_ZONE, STACK_SEGMENT};
 
@@ -1044,6 +1045,7 @@ impl Translator {
           hash,
           tx_hash: Hash(Arc::from(&[][..])),
           code: i.code.clone(),
+          models: Models::default(),
           span: Span::default(),
         };
         Some((ModuleData::Interface(Arc::new(interface)), BTreeMap::new()))
@@ -1092,6 +1094,7 @@ impl Translator {
       hash: m.hash.clone(),
       tx_hash: Hash(Arc::from(&[][..])),
       code: m.code.clone(),
+      models: Models::default(),
       span: Span::default(),
     })
   }

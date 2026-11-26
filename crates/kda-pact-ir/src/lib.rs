@@ -12,6 +12,7 @@ pub mod env;
 pub mod error;
 pub mod hash;
 pub mod lower;
+pub mod model;
 pub mod term;
 
 pub use builtin::Builtin;
@@ -24,4 +25,5 @@ pub use env::{Flags, HostApply, LowerEnv, ModuleData};
 pub use error::{ErrorCategory, LowerError, LowerErrorKind, abbrev, comma_separated, thsep};
 pub use kda_pact_syntax::LineCol;
 pub use lower::{Lowered, SourceText, lower};
+pub use model::{Model, Models, Prop, PropAtom, PropKind, Punct};
 pub use term::{Arg, Body, ConstValue, Expr, ExprId, Form, HostNativeId, Literal, Name, NameKind, SourceName, Span};

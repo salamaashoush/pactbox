@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use kda_pact_value::{FullyQualifiedName, Hash, KeySetName, ModuleHash, ModuleName, Schema, Text};
 
+use crate::model::Models;
 use crate::term::{Arg, Body, ConstValue, Span};
 
 #[derive(Clone, Debug)]
@@ -142,6 +143,9 @@ pub struct Module {
   /// module; empty for anything deployed since, whose source is stored
   /// apart from it.
   pub code: Text,
+  /// The `@model` annotations, which neither the hash nor the stored form
+  /// encodes.
+  pub models: Models,
   pub span: Span,
 }
 
@@ -204,6 +208,9 @@ pub struct Interface {
   /// module; empty for anything deployed since, whose source is stored
   /// apart from it.
   pub code: Text,
+  /// The `@model` annotations, which neither the hash nor the stored form
+  /// encodes.
+  pub models: Models,
   pub span: Span,
 }
 
