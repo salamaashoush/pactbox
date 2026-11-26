@@ -14,7 +14,7 @@ here.
 pactup (one crate): `install`, `use`, `ls`, `ls-remote`, `default`, `alias`,
 `exec`, `which`, `env --use-on-cd`, `completions`; reads `.pact-version`,
 `.pactrc`, `package.json` `engines.pact`; lists releases of
-`kadena-io/pact` and `kadena-io/pact-5` through an `ungh` proxy and matches
+the now archived `kadena-io/pact` and `kadena-io/pact-5` through an `ungh` proxy and matches
 assets with a regex over a dozen naming schemes. Pact developers and CI.
 
 pact-toolbox, toolchain side (Pact developers, CI):
@@ -126,9 +126,12 @@ The existing pactup CLI and version-file reading carry over. What changes:
   `chainweb-node`, `chainweb-mining-client`. When Chainweb is rewritten
   here, its entry's source changes to this repo's release assets; the
   install, select and run path stays the same.
-- `kadena-io/chainweb-node` publishes only `chainweb-<v>.ghc-<v>.ubuntu-22.04.<sha>.tar.gz`
-  and `chainweb-mining-client` 0.7 publishes no assets. Elsewhere the entry
-  falls back to the published container image (open question 2).
+- `kda-community/chainweb-node` (3.2.1) publishes only
+  `chainweb-<v>.ghc-<v>.ubuntu-22.04.<sha>.tar.gz`, and
+  `kda-community/chainweb-mining-client` (0.8) publishes Ubuntu 22.04 and
+  24.04 archives. Elsewhere the entry falls back to a container image.
+- Every source is a `kda-community` repository; the `kadena-io`
+  originals are archived.
 - Version files: `.pact-version`, `.pactrc`, `engines.pact`, and
   `[toolchain]` in `pact.toml`. A 4.x or Haskell 5.x request fails with a
   message pointing to the old pactup.
@@ -178,7 +181,7 @@ tests = ["pact/**/*.repl"]
 pact = "0.4"
 
 [dependencies]
-marmalade = { git = "https://github.com/kadena-io/marmalade", rev = "...", path = "pact" }
+marmalade = { git = "https://github.com/kda-community/marmalade", rev = "...", path = "pact" }
 
 [networks.local]
 chains = "petersen"

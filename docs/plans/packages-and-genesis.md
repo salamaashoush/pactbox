@@ -169,7 +169,7 @@ ns = "namespace"
 upgrade = "is-upgrade"
 
 [package.dependencies]
-kip = { git = "https://github.com/kadena-io/marmalade", rev = "0404eb7", path = "pact/kip" }
+kip = { git = "https://github.com/kda-community/marmalade", rev = "0404eb7", path = "pact/kip" }
 util = { chain = "mainnet01", modules = ["util.fungible-util"] }
 
 [package.deployed.mainnet01]
@@ -181,7 +181,7 @@ A consumer's `pact.toml` extends the ecosystem plan's `[dependencies]`:
 
 ```toml
 [dependencies]
-marmalade = { git = "https://github.com/kadena-io/marmalade", rev = "0404eb7" }
+marmalade = { git = "https://github.com/kda-community/marmalade", rev = "0404eb7" }
 mylib = { path = "../mylib" }
 guards = { chain = "mainnet01", modules = ["util.guards"] }
 

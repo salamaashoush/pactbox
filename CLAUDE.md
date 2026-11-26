@@ -14,7 +14,10 @@ Rust reimplementation of Pact, and later Chainweb. Read
   carry the reference's expected-token sets), and the conformance tool
   checks them against the reference binary.
 - Reference sources live in `../kadena-refs` (pact-5, pact, chainweb-node,
-  happy, pact-corpus). The reference binary is
+  happy, pact-corpus). Clone Kadena repositories from `kda-community`: the
+  `kadena-io` originals are archived. Only repositories with no
+  `kda-community` copy (pact-corpus, pact-fv) come from `kadena-io`.
+  The reference binary is
   `../kadena-refs/bin/pact-5.4.1/pact` (needs `brew install mpfr`).
 - `just ready` is the gate. `just conformance` runs the differential tests
   against the reference binary.
