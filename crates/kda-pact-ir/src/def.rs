@@ -127,6 +127,9 @@ pub struct Module {
   pub implements: Vec<ModuleName>,
   pub hash: ModuleHash,
   pub tx_hash: Hash,
+  /// The source of a module deployed by Pact 4, which kept it in the
+  /// module; empty for anything deployed since, whose source is stored
+  /// apart from it.
   pub code: Text,
   pub span: Span,
 }
@@ -186,6 +189,9 @@ pub struct Interface {
   pub imports: Vec<Import>,
   pub hash: ModuleHash,
   pub tx_hash: Hash,
+  /// The source of a module deployed by Pact 4, which kept it in the
+  /// module; empty for anything deployed since, whose source is stored
+  /// apart from it.
   pub code: Text,
   pub span: Span,
 }

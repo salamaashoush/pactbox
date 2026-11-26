@@ -26,7 +26,7 @@ fn guard(g: Guard) -> Value {
 impl Machine {
   /// `readKeyset'`: a keyset from the message data, charging for each
   /// lookup it makes.
-  pub(super) fn read_keyset_data(&mut self, cx: &Cx, key: &str) -> Result<Option<KeySet>> {
+  pub(super) fn read_keyset_data(&mut self, cx: &Cx<'_>, key: &str) -> Result<Option<KeySet>> {
     let Some(v) = self.read_data(cx, key)? else {
       return Ok(None);
     };
@@ -47,14 +47,14 @@ impl Machine {
     Ok(KeySet::from_data(&v))
   }
 
-  pub(super) fn parse_keyset_name(&self, cx: &Cx, s: &str) -> Result<KeySetName> {
+  pub(super) fn parse_keyset_name(&self, cx: &Cx<'_>, s: &str) -> Result<KeySetName> {
     match KeySetName::parse(s) {
       Some(k) => Ok(k),
       None => self.fail(cx.span, EvalError::InvalidKeysetNameFormat(s.into())),
     }
   }
 
-  pub(super) fn native_env(cx: &Cx) -> Env {
+  pub(super) fn native_env(cx: &Cx<'_>) -> Env {
     Env {
       locals: Locals::default(),
       ctx: cx.ctx.clone(),
@@ -62,7 +62,7 @@ impl Machine {
   }
 }
 
-pub(super) fn read_keyset(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn read_keyset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(k))] = args else {
     return m.args_error(cx, args);
   };
@@ -77,7 +77,7 @@ pub(super) fn read_keyset(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Va
   }
 }
 
-pub(super) fn enforce_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn enforce_guard(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let env = Machine::native_env(cx);
   match args {
     [V(P::Guard(g))] => {
@@ -94,7 +94,7 @@ pub(super) fn enforce_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<
   }
 }
 
-pub(super) fn keyset_ref_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn keyset_ref_guard(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -108,15 +108,15 @@ pub(super) fn keyset_ref_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> Resu
 
 impl Machine {
   /// A keyset read; keyset reads are allowed in every purity.
-  fn read_keyset_checked(&mut self, cx: &Cx, ksn: &KeySetName) -> Result<Option<KeySet>> {
+  fn read_keyset_checked(&mut self, cx: &Cx<'_>, ksn: &KeySetName) -> Result<Option<KeySet>> {
     match self.db.read_keyset(ksn) {
       Ok(k) => Ok(k),
-      Err(e) => self.fail(cx.span, EvalError::Db(e)),
+      Err(e) => self.fail(cx.span, EvalError::from(e)),
     }
   }
 }
 
-pub(super) fn define_keyset(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn define_keyset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (name, ks) = match args {
     [V(P::String(n)), V(P::Guard(g))] if cx.b == Builtin::DefineKeySet => match &**g {
       Guard::KeySet(ks) => {
@@ -159,12 +159,12 @@ pub(super) fn define_keyset(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<
   m.charge(cx.span, GasArgs::Write(size))?;
   m.check_write(cx.span, &cx.ctx)?;
   if let Err(e) = m.db.write_keyset(&ksn, ks) {
-    return m.fail(cx.span, EvalError::Db(e));
+    return m.fail(cx.span, EvalError::from(e));
   }
   Ok(string("Keyset write success"))
 }
 
-pub(super) fn describe_keyset(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn describe_keyset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -176,7 +176,7 @@ pub(super) fn describe_keyset(m: &mut Machine, cx: &Cx, args: &[Value]) -> Resul
   }
 }
 
-pub(super) fn create_capability_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn create_capability_guard(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::CapToken(t))] = args else {
     return m.args_error(cx, args);
   };
@@ -192,7 +192,7 @@ pub(super) fn create_capability_guard(m: &mut Machine, cx: &Cx, args: &[Value]) 
   })))
 }
 
-pub(super) fn create_module_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn create_module_guard(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(name))] = args else {
     return m.args_error(cx, args);
   };
@@ -209,7 +209,7 @@ pub(super) fn create_module_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> R
   }
 }
 
-pub(super) fn create_defpact_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn create_defpact_guard(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(name))] = args else {
     return m.args_error(cx, args);
   };
@@ -225,12 +225,12 @@ pub(super) fn create_defpact_guard(m: &mut Machine, cx: &Cx, args: &[Value]) -> 
 }
 
 impl Machine {
-  fn warn_deprecated(&mut self, cx: &Cx, why: &str) {
+  fn warn_deprecated(&mut self, cx: &Cx<'_>, why: &str) {
     self.warn(cx.span, &format!("Using deprecated native {}: {why}", cx.b.name()));
   }
 
   /// `createPrincipalForGuard`'s charges.
-  fn charge_principal(&mut self, cx: &Cx, g: &Guard) -> Result<()> {
+  fn charge_principal(&mut self, cx: &Cx<'_>, g: &Guard) -> Result<()> {
     match g {
       Guard::KeySet(ks) => {
         let single = matches!(Principal::for_guard(g), Principal::Key(_));
@@ -253,7 +253,7 @@ impl Machine {
   }
 }
 
-pub(super) fn create_principal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn create_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Guard(g))] = args else {
     return m.args_error(cx, args);
   };
@@ -261,7 +261,7 @@ pub(super) fn create_principal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Resu
   Ok(string(Principal::for_guard(g).to_string()))
 }
 
-pub(super) fn is_principal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn is_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -269,7 +269,7 @@ pub(super) fn is_principal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<V
   Ok(boolean(kda_pact_value::principal::is_principal(s)))
 }
 
-pub(super) fn typeof_principal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn typeof_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -277,7 +277,7 @@ pub(super) fn typeof_principal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Resu
   Ok(string(kda_pact_value::principal::typeof_principal(s)))
 }
 
-pub(super) fn validate_principal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn validate_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Guard(g)), V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };

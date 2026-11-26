@@ -127,6 +127,7 @@ fn db(e: &DbError) -> String {
     DbError::NotInTx(c) => format!("No Transaction currently in progress, cannot execute \"{c}\""),
     DbError::OpDisallowed => "Operation disallowed in read-only or sys-only mode".into(),
     DbError::MultipleRowsReturnedFromSingleWrite => "Multiple rows returned from single write".into(),
+    DbError::Backend(t) => t.to_string(),
   }
 }
 

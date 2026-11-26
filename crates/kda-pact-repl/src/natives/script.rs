@@ -15,7 +15,7 @@ pub(super) fn print(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<
     Value::Pact(p) => p.to_string(),
     Value::Closure(_) => "<#closure>".to_owned(),
   };
-  call.host.print(&call.location(), &text);
+  call.host.print(call.span, &text);
   Ok(Value::Pact(PactValue::Unit))
 }
 
@@ -28,7 +28,7 @@ pub(super) fn load(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
     _ => return call.args_error(m, args),
   };
   let banner = PactValue::String(format!("Loading {path}...").into());
-  call.host.trace(&call.location(), &banner.to_string());
+  call.host.trace(call.span, &banner.to_string());
   call.host.load_file(m, &path, reset)?;
   Ok(Value::Pact(PactValue::Unit))
 }

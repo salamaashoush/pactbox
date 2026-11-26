@@ -71,6 +71,10 @@ pub enum DbError {
   NotInTx(&'static str),
   OpDisallowed,
   MultipleRowsReturnedFromSingleWrite,
+  /// The storage engine itself failed (an I/O error, a corrupt file, a
+  /// statement it rejected). The reference lets such an exception escape
+  /// as an unknown exception.
+  Backend(Text),
 }
 
 /// A user table's storage name, `ns.module_table`.

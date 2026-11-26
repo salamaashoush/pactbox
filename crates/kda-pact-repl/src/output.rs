@@ -8,11 +8,11 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
 
-use crate::source::Location;
+use kda_pact_ir::Span;
 
 pub trait Output {
-  fn print(&mut self, at: &Location, text: &str);
-  fn trace(&mut self, at: &Location, text: &str);
+  fn print(&mut self, at: &Span, text: &str);
+  fn trace(&mut self, at: &Span, text: &str);
 }
 
 /// Standard output, laid out as the reference's `pact` binary does.
@@ -28,7 +28,7 @@ pub enum Console {
 }
 
 impl Console {
-  fn write(self, at: &Location, tag: &str, text: &str) {
+  fn write(self, at: &Span, tag: &str, text: &str) {
     let mut out = std::io::stdout().lock();
     // A closed stdout must not abort a script; there is nowhere to report it.
     let _ = match self {
@@ -39,11 +39,11 @@ impl Console {
 }
 
 impl Output for Console {
-  fn print(&mut self, at: &Location, text: &str) {
+  fn print(&mut self, at: &Span, text: &str) {
     self.write(at, "Print", text);
   }
 
-  fn trace(&mut self, at: &Location, text: &str) {
+  fn trace(&mut self, at: &Span, text: &str) {
     if *self != Self::Script {
       self.write(at, "Trace", text);
     }
@@ -55,8 +55,8 @@ impl Output for Console {
 pub struct Discard;
 
 impl Output for Discard {
-  fn print(&mut self, _: &Location, _: &str) {}
-  fn trace(&mut self, _: &Location, _: &str) {}
+  fn print(&mut self, _: &Span, _: &str) {}
+  fn trace(&mut self, _: &Span, _: &str) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,12 +70,12 @@ pub enum Channel {
 /// REPL owns another.
 #[derive(Clone, Debug, Default)]
 pub struct Capture {
-  lines: Rc<RefCell<Vec<(Channel, Location, String)>>>,
+  lines: Rc<RefCell<Vec<(Channel, Span, String)>>>,
 }
 
 impl Capture {
   #[must_use]
-  pub fn lines(&self) -> Vec<(Channel, Location, String)> {
+  pub fn lines(&self) -> Vec<(Channel, Span, String)> {
     self.lines.borrow().clone()
   }
 
@@ -93,14 +93,14 @@ impl Capture {
 }
 
 impl Output for Capture {
-  fn print(&mut self, at: &Location, text: &str) {
+  fn print(&mut self, at: &Span, text: &str) {
     self
       .lines
       .borrow_mut()
       .push((Channel::Print, at.clone(), text.to_owned()));
   }
 
-  fn trace(&mut self, at: &Location, text: &str) {
+  fn trace(&mut self, at: &Span, text: &str) {
     self
       .lines
       .borrow_mut()

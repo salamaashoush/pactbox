@@ -9,7 +9,6 @@ use std::sync::LazyLock;
 
 use kda_pact_crypto::PactHash;
 use kda_pact_num::{Decimal, Integer};
-use kda_pact_syntax::LineIndex;
 use kda_pact_syntax::ast::{
   self, CapMeta as AstCapMeta, Expr as AstExpr, ModuleItem, NameParts, PactStep, SyntaxNode, SyntaxToken,
   Type as AstType,
@@ -21,6 +20,8 @@ use crate::def::Import;
 use crate::env::{Flags, HostApply};
 use crate::error::{LowerError, LowerErrorKind as K};
 use crate::term::{HostNativeId, Literal, Span};
+
+use super::SourceText;
 
 pub(super) type Result<T> = std::result::Result<T, LowerError>;
 
@@ -288,8 +289,7 @@ enum ArgSrc<'a> {
 }
 
 pub(super) struct Desugarer<'a> {
-  pub lines: &'a LineIndex,
-  pub src: &'a str,
+  pub source: SourceText<'a>,
   pub flags: Flags,
   pub host: &'a dyn Fn(&str) -> Option<HostNativeId>,
   pub host_apply: &'a dyn Fn(HostNativeId, usize) -> Option<HostApply>,
@@ -317,7 +317,7 @@ fn seq(mut nodes: Vec<Node>, span: Span) -> Node {
     return node(Term::Const(Literal::Unit), span);
   };
   while let Some(n) = nodes.pop() {
-    acc = node(Term::Seq(Box::new(n), Box::new(acc)), span);
+    acc = node(Term::Seq(Box::new(n), Box::new(acc)), span.clone());
   }
   acc
 }
@@ -362,11 +362,7 @@ impl Desugarer<'_> {
   }
 
   fn span_of(&self, start: u32, end: u32) -> Span {
-    Span {
-      start,
-      end,
-      line: self.lines.line_col(self.src, start).line,
-    }
+    self.source.span(start, end)
   }
 
   fn token_span(&self, t: Option<SyntaxToken<'_>>) -> Span {
@@ -388,9 +384,9 @@ impl Desugarer<'_> {
           let arg = |n: &str| SArg {
             name: Text::from(n),
             ty: None,
-            span,
+            span: span.clone(),
           };
-          let body = node(Term::Var(PName::Bare(Text::from("#constantlyA1"))), span);
+          let body = node(Term::Var(PName::Bare(Text::from("#constantlyA1"))), span.clone());
           Term::Lam(vec![arg("#constantlyA1"), arg("#constantlyA2")], Box::new(body))
         },
         "CHARSET_ASCII" => Term::Const(Literal::Integer(Integer::ZERO)),
@@ -516,16 +512,16 @@ impl Desugarer<'_> {
           let key = Field(string_text(f.key()));
           let value = match f.value() {
             Some(v) => self.expr(v)?,
-            None => node(Term::Const(Literal::Unit), span),
+            None => node(Term::Const(Literal::Unit), span.clone()),
           };
           fields.push((key, value));
         }
         node(Term::Object(fields), span)
       },
-      AstExpr::App(a) => self.app(a.head(), group(a.args(), span), span)?,
-      AstExpr::Let(l) => self.let_expr(l, span)?,
+      AstExpr::App(a) => self.app(a.head(), group(a.args(), span.clone()), span)?,
+      AstExpr::Let(l) => self.let_expr(l, &span)?,
       AstExpr::Lambda(l) => {
-        let body = self.block(l.body(), span)?;
+        let body = self.block(l.body(), span.clone())?;
         let args: Vec<SArg> = l.params().map(|p| self.param(p)).collect();
         if args.is_empty() {
           node(Term::Nullary(Box::new(body)), span)
@@ -544,21 +540,21 @@ impl Desugarer<'_> {
 
   /// `let` and `let*` alike: the body first, then the binders from the
   /// last, each binder taking the whole form's span.
-  fn let_expr(&self, l: ast::LetExpr<'_>, span: Span) -> Result<Node> {
-    let mut acc = self.block(l.body(), span)?;
+  fn let_expr(&self, l: ast::LetExpr<'_>, span: &Span) -> Result<Node> {
+    let mut acc = self.block(l.body(), span.clone())?;
     let binders: Vec<ast::Binder<'_>> = l.binders().collect();
     for b in binders.into_iter().rev() {
       let value = match b.value() {
         Some(v) => self.expr(v)?,
-        None => node(Term::Const(Literal::Unit), span),
+        None => node(Term::Const(Literal::Unit), span.clone()),
       };
       let p = b.param();
       let arg = SArg {
         name: text(p.and_then(ast::Param::name)),
         ty: p.and_then(ast::Param::ty).map(Self::ty),
-        span,
+        span: span.clone(),
       };
-      acc = node(Term::Let(arg, Box::new(value), Box::new(acc)), span);
+      acc = node(Term::Let(arg, Box::new(value), Box::new(acc)), span.clone());
     }
     Ok(acc)
   }
@@ -570,27 +566,34 @@ impl Desugarer<'_> {
     if body.is_empty() {
       return err(K::EmptyBindingBody, span);
     }
-    let mut acc = seq(body, span);
+    let mut acc = seq(body, span.clone());
     for pair in b.pairs() {
       let arg = match pair.param() {
         Some(p) => self.param(p),
         None => SArg {
           name: Text::from(""),
           ty: None,
-          span,
+          span: span.clone(),
         },
       };
-      let access_span = if self.flags.disable_pact53 { span } else { arg.span };
-      let field = node(Term::Const(Literal::String(string_text(pair.key()))), access_span);
-      let object = node(Term::Var(PName::Bare(Text::from(BIND_OBJECT))), span);
-      let at = node(Term::Builtin(Builtin::At), access_span);
+      let access_span = if self.flags.disable_pact53 {
+        span.clone()
+      } else {
+        arg.span.clone()
+      };
+      let field = node(
+        Term::Const(Literal::String(string_text(pair.key()))),
+        access_span.clone(),
+      );
+      let object = node(Term::Var(PName::Bare(Text::from(BIND_OBJECT))), span.clone());
+      let at = node(Term::Builtin(Builtin::At), access_span.clone());
       let access = node(Term::App(Box::new(at), vec![field, object]), access_span);
-      acc = node(Term::Let(arg, Box::new(access), Box::new(acc)), span);
+      acc = node(Term::Let(arg, Box::new(access), Box::new(acc)), span.clone());
     }
     let object = SArg {
       name: Text::from(BIND_OBJECT),
       ty: None,
-      span,
+      span: span.clone(),
     };
     Ok(node(Term::Lam(vec![object], Box::new(acc)), span))
   }
@@ -602,13 +605,13 @@ impl Desugarer<'_> {
       ArgSrc::Bind { binding, body, span } => self.binding(binding, body, span),
       ArgSrc::Eta { app, var_span } => {
         let span = self.span(app.0);
-        let mut args = group(app.args(), span);
+        let mut args = group(app.args(), span.clone());
         args.push(ArgSrc::Var(ETA_ARG, var_span));
-        let body = self.app(app.head(), args, span)?;
+        let body = self.app(app.head(), args, span.clone())?;
         let arg = SArg {
           name: Text::from(ETA_ARG),
           ty: None,
-          span,
+          span: span.clone(),
         };
         Ok(node(Term::Lam(vec![arg], Box::new(body)), span))
       },
@@ -649,7 +652,7 @@ impl Desugarer<'_> {
   /// span. The reference picks it only when the application is forced, so
   /// the argument it inspects is forced with the application.
   fn apply_host(&self, native: HostNativeId, args: Vec<Node>, span: Span) -> Node {
-    let app = |native, args| Term::App(Box::new(node(Term::Host(native), span)), args);
+    let app = |native, args| Term::App(Box::new(node(Term::Host(native), span.clone())), args);
     let Some(rewrite) = (self.host_apply)(native, args.len()) else {
       return node(app(native, args), span);
     };
@@ -663,7 +666,7 @@ impl Desugarer<'_> {
         .enumerate()
         .map(|(i, a)| {
           if rewrite.suspend.contains(&i) {
-            let span = a.span;
+            let span = a.span.clone();
             node(Term::Nullary(Box::new(a)), span)
           } else {
             a
@@ -681,7 +684,7 @@ impl Desugarer<'_> {
       let args = self.args(args)?;
       return Ok(self.apply(f, args, span));
     };
-    let form = |kind, children| Ok(node(Term::Form(kind, children), span));
+    let form = |kind, children| Ok(node(Term::Form(kind, children), span.clone()));
     let n = args.len();
     match sf {
       Special::And | Special::Or | Special::Enforce => {
@@ -704,7 +707,7 @@ impl Desugarer<'_> {
       Special::WithCapability if n >= 2 => {
         let mut nodes = self.args(args)?;
         let rest = nodes.split_off(1);
-        nodes.push(seq(rest, span));
+        nodes.push(seq(rest, span.clone()));
         form(FormKind::WithCapability, nodes)
       },
       Special::WithCapability => err(
@@ -715,7 +718,7 @@ impl Desugarer<'_> {
         let body = self
           .args(args)?
           .pop()
-          .unwrap_or_else(|| node(Term::Const(Literal::Unit), span));
+          .unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
         Ok(node(Term::Nullary(Box::new(body)), span))
       },
       Special::Suspend => err(K::InvalidSyntax("suspend must take only 1 argument"), span),
@@ -735,7 +738,7 @@ impl Desugarer<'_> {
         if let Some(ArgSrc::Expr(AstExpr::App(app))) = args.first() {
           args[0] = ArgSrc::Eta {
             app: *app,
-            var_span: span,
+            var_span: span.clone(),
           };
         }
         let f = self.bare_var(name, var_span);
@@ -764,7 +767,7 @@ impl Desugarer<'_> {
         return err(K::InvalidSyntax("cond: expected application of conditions"), span);
       };
       let clause_span = self.span(app.0);
-      let mut body = group(app.args(), clause_span);
+      let mut body = group(app.args(), clause_span.clone());
       let (Some(head), Some(body), true) = (app.head(), body.pop(), body.is_empty()) else {
         return err(K::InvalidSyntax("cond: expected application of conditions"), span);
       };
@@ -772,8 +775,8 @@ impl Desugarer<'_> {
       let b = self.arg(body)?;
       acc = node(Term::Form(FormKind::If, vec![c, b, acc]), clause_span);
     }
-    let cond = node(Term::Builtin(Builtin::Cond), span);
-    let thunk = node(Term::Nullary(Box::new(acc)), span);
+    let cond = node(Term::Builtin(Builtin::Cond), span.clone());
+    let thunk = node(Term::Nullary(Box::new(acc)), span.clone());
     Ok(node(Term::App(Box::new(cond), vec![thunk]), span))
   }
 
@@ -817,11 +820,11 @@ impl Desugarer<'_> {
   pub(super) fn defun(&self, d: ast::Defun<'_>) -> Result<SDef> {
     let span = self.span(d.0);
     let sig = self.signature(d.name(), d.return_type(), d.params());
-    let body = self.block(d.body(), span)?;
+    let body = self.block(d.body(), span.clone())?;
     let body = if sig.args.is_empty() {
-      node(Term::Nullary(Box::new(body)), span)
+      node(Term::Nullary(Box::new(body)), span.clone())
     } else {
-      node(Term::Lam(sig.args.clone(), Box::new(body)), span)
+      node(Term::Lam(sig.args.clone(), Box::new(body)), span.clone())
     };
     Ok(SDef {
       name: text(d.name()),
@@ -834,7 +837,7 @@ impl Desugarer<'_> {
     let span = self.span(d.0);
     let value = match d.value() {
       Some(v) => self.expr(v)?,
-      None => node(Term::Const(Literal::Unit), span),
+      None => node(Term::Const(Literal::Unit), span.clone()),
     };
     Ok(SDef {
       name: text(d.name()),
@@ -850,8 +853,8 @@ impl Desugarer<'_> {
   fn defcap(&self, d: ast::Defcap<'_>) -> Result<SDef> {
     let span = self.span(d.0);
     let sig = self.signature(d.name(), d.return_type(), d.params());
-    let body = self.block(d.body(), span)?;
-    let meta = Self::meta(d.meta(), &sig.args, span)?;
+    let body = self.block(d.body(), span.clone())?;
+    let meta = Self::meta(d.meta(), &sig.args, span.clone())?;
     Ok(SDef {
       name: text(d.name()),
       span,
@@ -903,7 +906,7 @@ impl Desugarer<'_> {
         .map(|e| self.expr(e))
         .collect::<Result<Vec<_>>>()?
         .into_iter();
-      let unit = || node(Term::Const(Literal::Unit), span);
+      let unit = || node(Term::Const(Literal::Unit), span.clone());
       let first = nodes.next().unwrap_or_else(unit);
       steps.push(if rollback {
         SStep::WithRollback(first, nodes.next().unwrap_or_else(unit))
@@ -934,7 +937,7 @@ impl Desugarer<'_> {
     let span = self.span(u.0);
     let hash = match u.hash() {
       None => None,
-      Some(t) => Some(parse_hash(string_text(Some(t)), span)?),
+      Some(t) => Some(parse_hash(string_text(Some(t)), span.clone())?),
     };
     Ok(SImport {
       import: Import {
@@ -1008,7 +1011,7 @@ impl Desugarer<'_> {
         ModuleItem::Defcap(d) => {
           let span = self.span(d.0);
           let sig = self.signature(d.name(), d.return_type(), d.params());
-          let meta = Self::meta(d.meta(), &sig.args, span)?;
+          let meta = Self::meta(d.meta(), &sig.args, span.clone())?;
           SDef {
             name: text(d.name()),
             span,
@@ -1057,7 +1060,7 @@ fn group<'a>(args: impl Iterator<Item = AstExpr<'a>>, span: Span) -> Vec<ArgSrc<
   if let Some((binding, rest)) = tail {
     out.push(ArgSrc::Bind {
       binding,
-      body: group(rest.into_iter(), span),
+      body: group(rest.into_iter(), span.clone()),
       span,
     });
   }
@@ -1070,10 +1073,10 @@ fn conditional_lambda(kind: FormKind, span: Span) -> Node {
   let arg = |n: &str| SArg {
     name: Text::from(n),
     ty: Some(SType::Prim(PrimType::Bool)),
-    span,
+    span: span.clone(),
   };
-  let var = |n: &str| node(Term::Var(PName::Bare(Text::from(n))), span);
-  let body = node(Term::Form(kind, vec![var("#condArg1"), var("#condArg2")]), span);
+  let var = |n: &str| node(Term::Var(PName::Bare(Text::from(n))), span.clone());
+  let body = node(Term::Form(kind, vec![var("#condArg1"), var("#condArg2")]), span.clone());
   node(
     Term::Lam(vec![arg("#condArg1"), arg("#condArg2")], Box::new(body)),
     span,
@@ -1097,8 +1100,8 @@ fn apply_builtin(b: Builtin, args: Vec<Node>, span: Span) -> Node {
     (Builtin::DefineKeySet, 1) => (Builtin::DefineKeysetData, args),
     (Builtin::Yield, 2) => (Builtin::YieldToChain, args),
     (Builtin::Read, 3) => (Builtin::ReadWithFields, args),
-    (Builtin::PoseidonHashHackachain | Builtin::HashPoseidon, _) => (b, vec![node(Term::List(args), span)]),
+    (Builtin::PoseidonHashHackachain | Builtin::HashPoseidon, _) => (b, vec![node(Term::List(args), span.clone())]),
     _ => (b, args),
   };
-  node(Term::App(Box::new(node(Term::Builtin(b), span)), args), span)
+  node(Term::App(Box::new(node(Term::Builtin(b), span.clone())), args), span)
 }

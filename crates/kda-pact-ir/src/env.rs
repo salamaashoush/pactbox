@@ -96,7 +96,7 @@ pub trait LowerEnv {
   /// # Errors
   ///
   /// Running out of gas, or a database failure.
-  fn lookup_module_data(&mut self, name: &ModuleName, span: Span) -> Result<Option<ModuleData>, Self::Error>;
+  fn lookup_module_data(&mut self, name: &ModuleName, span: &Span) -> Result<Option<ModuleData>, Self::Error>;
 
   /// `lookupModule`, used for `ns.module` references: like
   /// [`lookup_module_data`](Self::lookup_module_data) without the charge
@@ -106,7 +106,7 @@ pub trait LowerEnv {
   /// # Errors
   ///
   /// As for [`lookup_module_data`](Self::lookup_module_data).
-  fn lookup_module(&mut self, name: &ModuleName, span: Span) -> Result<Option<ModuleData>, Self::Error>;
+  fn lookup_module(&mut self, name: &ModuleName, span: &Span) -> Result<Option<ModuleData>, Self::Error>;
 
   /// A name in the transaction's top-level map (deployed modules and
   /// imports so far).

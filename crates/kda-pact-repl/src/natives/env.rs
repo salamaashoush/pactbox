@@ -225,7 +225,7 @@ pub(super) fn exec_config(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> R
   }
   if !unknown.is_empty() {
     m.state_mut().warnings.push(Warning {
-      span: call.span,
+      span: call.span.clone(),
       text: format!("Repl flags not recognized: {}", unknown.join(", ")).into(),
     });
   }
@@ -309,10 +309,9 @@ pub(super) fn set_debug_flag(call: &Call<'_>, m: &mut Machine, args: &[Value]) -
     s.debug.clone()
   };
   let rendered: Vec<&str> = now.iter().map(|f| f.name()).collect();
-  call.host.trace(
-    &call.location(),
-    &format!("set debug flags to [{}]", rendered.join(", ")),
-  );
+  call
+    .host
+    .trace(call.span, &format!("set debug flags to [{}]", rendered.join(", ")));
   Ok(unit())
 }
 

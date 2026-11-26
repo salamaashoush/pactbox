@@ -1,0 +1,6 @@
+tests/data/cross_file/sub/lib.repl:6:6: too small
+ 6 |       (enforce (> x 1) "too small")) xs)))
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(m.check.{LxGmQhxKuFoZVJpz544t3OGiflhxbRWNtQTsjj5FaUU} [3 0]):tests/data/cross_file/main.repl:9:0-9:15
+
+Load failed

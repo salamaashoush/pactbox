@@ -3,24 +3,17 @@
 //! `Serialise/CBOR_V1.hs`).
 //!
 //! Spans, docs and source never enter the pre-image: every info field is
-//! `null`, and the module's own hash and transaction hash are empty.
+//! `null`, and the module's own hash and transaction hash are empty
+//! ([`Locations::Erased`]).
 
-use crate::{RED_ZONE, STACK_SEGMENT};
-use std::fmt;
 use std::sync::Arc;
 
 use kda_pact_crypto::blake2b_256;
-use kda_pact_value::cbor::{
-  Encoder, encode_decimal, encode_fully_qualified_name, encode_keyset_name, encode_module_hash, encode_module_name,
-  encode_pact_value, encode_schema, encode_type,
-};
-use kda_pact_value::{
-  CapToken, FullyQualifiedName, Hash, ModuleHash, ModuleName, Object, PactValue, Schema, TableValue,
-};
+use kda_pact_value::{CapToken, FullyQualifiedName, Hash, ModuleHash, ModuleName, Object, PactValue, TableValue};
 
-use crate::builtin::Builtin;
-use crate::def::{CapMeta, Def, Governance, IfCapMeta, IfDef, Import, Interface, ManagedMeta, Module, Step, TopLevel};
-use crate::term::{Arg, Body, ConstValue, Expr, ExprId, Form, Literal, Name, NameKind};
+use crate::cbor::{EncodeError, Locations, encode_interface, encode_module};
+use crate::def::{CapMeta, Def, Governance, IfDef, Interface, ManagedMeta, Module, Step, TopLevel};
+use crate::term::{Body, ConstValue, Expr, Name, NameKind};
 
 /// A module's references to its own members carry this hash until the
 /// module is hashed.
@@ -35,24 +28,7 @@ pub fn interface_placeholder() -> ModuleHash {
   ModuleHash(Hash(Arc::from(&b"placeholder"[..])))
 }
 
-/// Why a definition cannot be hashed: a caller bug, since hashing comes
-/// after constant evaluation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HashError {
-  UnevaluatedConstant(String),
-}
-
-impl fmt::Display for HashError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      Self::UnevaluatedConstant(n) => write!(f, "constant {n} is not evaluated"),
-    }
-  }
-}
-
-impl std::error::Error for HashError {}
-
-type Result<T> = std::result::Result<T, HashError>;
+type Result<T> = std::result::Result<T, EncodeError>;
 
 fn digest(bytes: &[u8]) -> ModuleHash {
   ModuleHash(Hash(Arc::from(&blake2b_256(bytes)[..])))
@@ -64,27 +40,7 @@ fn digest(bytes: &[u8]) -> ModuleHash {
 ///
 /// A constant not yet evaluated.
 pub fn module_preimage(m: &Module) -> Result<Vec<u8>> {
-  let mut e = Encoder::new();
-  e.array(9);
-  encode_module_name(&mut e, &m.name);
-  match &m.governance {
-    Governance::KeySet(k) => {
-      e.tagged(0, 1);
-      encode_keyset_name(&mut e, k);
-    },
-    Governance::Capability(f) => {
-      e.tagged(1, 1);
-      encode_fully_qualified_name(&mut e, f);
-    },
-  }
-  try_list(&mut e, &m.defs, encode_def)?;
-  e.vector(m.blessed.iter(), encode_module_hash);
-  e.list(&m.imports, encode_import);
-  e.list(&m.implements, encode_module_name);
-  e.bytes(&[]);
-  e.bytes(&[]);
-  e.null();
-  Ok(e.into_bytes())
+  encode_module(m, Locations::Erased)
 }
 
 /// The bytes an interface's hash is taken over.
@@ -93,15 +49,7 @@ pub fn module_preimage(m: &Module) -> Result<Vec<u8>> {
 ///
 /// A constant not yet evaluated.
 pub fn interface_preimage(i: &Interface) -> Result<Vec<u8>> {
-  let mut e = Encoder::new();
-  e.array(6);
-  encode_module_name(&mut e, &i.name);
-  try_list(&mut e, &i.defs, encode_if_def)?;
-  e.list(&i.imports, encode_import);
-  e.bytes(&[]);
-  e.bytes(&[]);
-  e.null();
-  Ok(e.into_bytes())
+  encode_interface(i, Locations::Erased)
 }
 
 /// `hashModulePure`: the module's hash, without replacing anything.
@@ -239,320 +187,4 @@ fn repin_value(v: &PactValue, own: &ModuleName, hash: &ModuleHash) -> PactValue 
     })),
     _ => v.clone(),
   }
-}
-
-fn try_list<T>(e: &mut Encoder, items: &[T], mut item: impl FnMut(&mut Encoder, &T) -> Result<()>) -> Result<()> {
-  let mut out = Ok(());
-  e.list(items, |e, x| {
-    if out.is_ok() {
-      out = item(e, x);
-    }
-  });
-  out
-}
-
-fn encode_import(e: &mut Encoder, i: &Import) {
-  e.array(3);
-  encode_module_name(e, &i.module);
-  e.maybe(i.hash.as_ref(), encode_module_hash);
-  e.maybe(i.imported.as_ref(), |e, names| e.list(names, |e, n| e.text(n)));
-}
-
-fn encode_arg(e: &mut Encoder, a: &Arg) {
-  e.array(3);
-  e.text(&a.name);
-  e.maybe(a.ty.as_ref(), encode_type);
-  e.null();
-}
-
-fn encode_args(e: &mut Encoder, args: &[Arg]) {
-  e.list(args, encode_arg);
-}
-
-fn encode_schema_fields(e: &mut Encoder, name: &str, s: &Schema) {
-  e.array(3);
-  e.text(name);
-  e.map(s.fields.len());
-  for (field, ty) in &s.fields {
-    e.text(&field.0);
-    encode_type(e, ty);
-  }
-  e.null();
-}
-
-fn encode_const(e: &mut Encoder, spec: &Arg, value: &ConstValue) -> Result<()> {
-  let ConstValue::Value(v) = value else {
-    return Err(HashError::UnevaluatedConstant(spec.name.to_string()));
-  };
-  e.array(3);
-  encode_arg(e, spec);
-  e.tagged(1, 1);
-  encode_pact_value(e, v);
-  e.null();
-  Ok(())
-}
-
-fn encode_def(e: &mut Encoder, d: &Def) -> Result<()> {
-  match d {
-    Def::Defun(d) => {
-      e.tagged(0, 1);
-      e.array(4);
-      encode_arg(e, &d.spec);
-      encode_args(e, &d.args);
-      encode_body(e, &d.body)?;
-      e.null();
-    },
-    Def::Const(d) => {
-      e.tagged(1, 1);
-      encode_const(e, &d.spec, &d.value)?;
-    },
-    Def::Cap(d) => {
-      e.tagged(2, 1);
-      e.array(5);
-      encode_arg(e, &d.spec);
-      encode_args(e, &d.args);
-      encode_body(e, &d.body)?;
-      match &d.meta {
-        CapMeta::Event => e.tagged(0, 0),
-        CapMeta::Managed(m) => {
-          e.tagged(1, 1);
-          match m {
-            ManagedMeta::User { index, param, manager } => {
-              e.tagged(0, 2);
-              e.array(2);
-              e.uint(u64::from(*index));
-              e.text(param);
-              encode_fully_qualified_name(e, manager);
-            },
-            ManagedMeta::Auto => e.tagged(1, 0),
-          }
-        },
-        CapMeta::Unmanaged => e.tagged(2, 0),
-      }
-      e.null();
-    },
-    Def::Schema(d) => {
-      e.tagged(3, 1);
-      encode_schema_fields(e, &d.name, &d.schema);
-    },
-    Def::Table(d) => {
-      e.tagged(4, 1);
-      e.array(3);
-      e.text(&d.name);
-      encode_schema(e, &d.schema);
-      e.null();
-    },
-    Def::Pact(d) => {
-      e.tagged(5, 1);
-      e.array(4);
-      encode_arg(e, &d.spec);
-      encode_args(e, &d.args);
-      try_list(e, &d.steps, |e, s| match s {
-        Step::Step(b) => {
-          e.tagged(0, 1);
-          encode_body(e, b)
-        },
-        Step::WithRollback(b, r) => {
-          e.tagged(1, 2);
-          encode_body(e, b)?;
-          encode_body(e, r)
-        },
-      })?;
-      e.null();
-    },
-  }
-  Ok(())
-}
-
-fn encode_if_def(e: &mut Encoder, d: &IfDef) -> Result<()> {
-  match d {
-    IfDef::Defun(d) => {
-      e.tagged(0, 1);
-      e.array(3);
-      encode_arg(e, &d.spec);
-      encode_args(e, &d.args);
-      e.null();
-    },
-    IfDef::Const(d) => {
-      e.tagged(1, 1);
-      encode_const(e, &d.spec, &d.value)?;
-    },
-    IfDef::Cap(d) => {
-      e.tagged(2, 1);
-      e.array(4);
-      encode_arg(e, &d.spec);
-      encode_args(e, &d.args);
-      match &d.meta {
-        IfCapMeta::Event => e.tagged(0, 0),
-        IfCapMeta::Managed(m) => {
-          e.tagged(1, 1);
-          match m {
-            Some(m) => {
-              e.tagged(0, 2);
-              e.array(2);
-              e.uint(u64::from(m.index));
-              e.text(&m.param);
-              e.text(&m.manager);
-            },
-            None => e.tagged(1, 0),
-          }
-        },
-        IfCapMeta::Unmanaged => e.tagged(2, 0),
-      }
-      e.null();
-    },
-    IfDef::Schema(d) => {
-      e.tagged(3, 1);
-      encode_schema_fields(e, &d.name, &d.schema);
-    },
-    IfDef::Pact(d) => {
-      e.tagged(4, 1);
-      e.array(3);
-      encode_arg(e, &d.spec);
-      encode_args(e, &d.args);
-      e.null();
-    },
-  }
-  Ok(())
-}
-
-fn encode_body(e: &mut Encoder, b: &Body) -> Result<()> {
-  encode_expr(e, b, b.root())
-}
-
-fn encode_name(e: &mut Encoder, n: &Name) {
-  e.array(2);
-  e.text(&n.text);
-  match &n.kind {
-    NameKind::Bound(i) => {
-      e.tagged(0, 1);
-      e.uint(u64::from(*i));
-    },
-    NameKind::TopLevel(m, h) => {
-      e.tagged(1, 2);
-      encode_module_name(e, m);
-      encode_module_hash(e, h);
-    },
-    NameKind::ModRef(m, implements) => {
-      e.tagged(2, 2);
-      encode_module_name(e, m);
-      e.list(implements, encode_module_name);
-    },
-    NameKind::Dynamic { member, index } => {
-      e.tagged(3, 1);
-      e.array(2);
-      e.text(member);
-      e.uint(u64::from(*index));
-    },
-  }
-}
-
-fn encode_literal(e: &mut Encoder, l: &Literal) {
-  match l {
-    Literal::String(s) => {
-      e.tagged(0, 1);
-      e.text(s);
-    },
-    Literal::Integer(i) => {
-      e.tagged(1, 1);
-      e.integer(i);
-    },
-    Literal::Decimal(d) => {
-      e.tagged(2, 1);
-      encode_decimal(e, d);
-    },
-    Literal::Unit => e.tagged(3, 0),
-    Literal::Bool(b) => {
-      e.tagged(4, 1);
-      e.bool(*b);
-    },
-  }
-}
-
-fn encode_form(e: &mut Encoder, body: &Body, form: &Form) -> Result<()> {
-  let (tag, children): (u64, &[ExprId]) = match form {
-    Form::And(x, y) => (0, &[*x, *y]),
-    Form::Or(x, y) => (1, &[*x, *y]),
-    Form::If(cond, then, other) => (2, &[*cond, *then, *other]),
-    Form::EnforceOne(x, y) => (3, &[*x, *y]),
-    Form::Enforce(x, y) => (4, &[*x, *y]),
-    Form::WithCapability(x, y) => (5, &[*x, *y]),
-    Form::Try(x, y) => (6, &[*x, *y]),
-    Form::CreateUserGuard(x) => (7, &[*x]),
-    Form::Error(x) => (8, &[*x]),
-    Form::Pure(x) => (9, &[*x]),
-  };
-  e.tagged(tag, children.len());
-  for &c in children {
-    encode_expr(e, body, c)?;
-  }
-  Ok(())
-}
-
-fn encode_expr(e: &mut Encoder, b: &Body, id: ExprId) -> Result<()> {
-  stacker::maybe_grow(RED_ZONE, STACK_SEGMENT, || encode_expr_inner(e, b, id))
-}
-
-fn encode_expr_inner(e: &mut Encoder, b: &Body, id: ExprId) -> Result<()> {
-  match b.expr(id) {
-    Expr::Var(n) => {
-      e.tagged(0, 2);
-      encode_name(e, n);
-    },
-    Expr::Lam { args, body } => {
-      e.tagged(1, 3);
-      encode_args(e, args);
-      encode_expr(e, b, *body)?;
-    },
-    Expr::Let { arg, value, body } => {
-      e.tagged(2, 4);
-      encode_arg(e, arg);
-      encode_expr(e, b, *value)?;
-      encode_expr(e, b, *body)?;
-    },
-    Expr::App { func, args } => {
-      e.tagged(3, 3);
-      encode_expr(e, b, *func)?;
-      try_list(e, args, |e, a| encode_expr(e, b, *a))?;
-    },
-    Expr::Sequence(x, y) => {
-      e.tagged(4, 3);
-      encode_expr(e, b, *x)?;
-      encode_expr(e, b, *y)?;
-    },
-    Expr::Nullary(x) => {
-      e.tagged(5, 2);
-      encode_expr(e, b, *x)?;
-    },
-    Expr::Form(f) => {
-      e.tagged(6, 2);
-      encode_form(e, b, f)?;
-    },
-    Expr::Builtin(builtin) => {
-      e.tagged(7, 2);
-      e.uint(u64::from(builtin.ordinal()));
-    },
-    Expr::HostNative(native) => {
-      e.tagged(7, 2);
-      e.uint(Builtin::ALL.len() as u64 + u64::from(native.0));
-    },
-    Expr::Const(l) => {
-      e.tagged(8, 2);
-      encode_literal(e, l);
-    },
-    Expr::List(items) => {
-      e.tagged(9, 2);
-      try_list(e, items, |e, x| encode_expr(e, b, *x))?;
-    },
-    Expr::Object(fields) => {
-      e.tagged(10, 2);
-      try_list(e, fields, |e, (k, x)| {
-        e.array(2);
-        e.text(&k.0);
-        encode_expr(e, b, *x)
-      })?;
-    },
-  }
-  e.null();
-  Ok(())
 }

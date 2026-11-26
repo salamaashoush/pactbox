@@ -17,4 +17,3 @@ pub use natives::ReplNative;
 pub use output::{Capture, Channel, Console, Discard, Output};
 pub use render::message;
 pub use repl::{Repl, ReplError, TestOutcome, TestResult, is_incomplete};
-pub use source::{Location, SpanInfo};

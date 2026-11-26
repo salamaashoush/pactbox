@@ -12,7 +12,7 @@
 //! between forms, and [`Machine::state_mut`] reads and resets loaded
 //! modules, capabilities, events and defpact state. Host natives
 //! ([`HostNatives`]) are called with the machine and can apply closures
-//! through [`Machine::apply_value`].
+//! through [`Machine::apply_value_at`].
 //!
 //! Errors carry both renderings: [`PactError::on_chain_message`] is the
 //! bounded text a transaction result records, and `Display` is the REPL's.

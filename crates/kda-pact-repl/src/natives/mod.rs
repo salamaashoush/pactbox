@@ -10,15 +10,12 @@ mod script;
 mod test;
 mod tx;
 
-use std::rc::Rc;
-
 use kda_pact_ir::{HostApply, HostNativeId, Span};
 use kda_pact_value::{PactValue, Text};
 use kda_pact_vm::error::{ArgKind, Result};
 use kda_pact_vm::{EvalError, Machine, PactError, UserError, Value};
 
 use crate::host::Host;
-use crate::source::{Location, Source};
 
 macro_rules! natives {
   ($($variant:ident = $name:literal / $arity:literal $(overload of $source:literal)?,)*) => {
@@ -163,16 +160,10 @@ impl ReplNative {
 pub(crate) struct Call<'a> {
   pub host: &'a Host,
   pub native: ReplNative,
-  pub span: Span,
-  /// The source `span` is in.
-  pub source: Rc<Source>,
+  pub span: &'a Span,
 }
 
 impl Call<'_> {
-  pub(crate) fn location(&self) -> Location {
-    self.source.location(self.span)
-  }
-
   /// Forces a thunk the desugarer made of an argument, or takes an
   /// argument that was already evaluated.
   pub(crate) fn force(&self, m: &mut Machine, v: &Value) -> Result<Value> {
@@ -183,7 +174,7 @@ impl Call<'_> {
   }
 
   pub(crate) fn error(&self, m: &Machine, kind: kda_pact_vm::ErrorKind) -> Box<PactError> {
-    Box::new(PactError::new(kind, m.state().stack.clone(), self.span))
+    Box::new(PactError::new(kind, m.state().stack.clone(), self.span.clone()))
   }
 
   /// A recoverable failure with the reference's `UserEnforceError` text.

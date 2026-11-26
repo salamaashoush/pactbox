@@ -14,7 +14,7 @@ use crate::value::{NativeFn, Purity, Value};
 
 impl Machine {
   /// `enforceGuard`; `true` on success.
-  pub(crate) fn enforce_guard(&mut self, span: Span, env: &Env, g: &Guard) -> Result<()> {
+  pub(crate) fn enforce_guard(&mut self, span: &Span, env: &Env, g: &Guard) -> Result<()> {
     match g {
       Guard::KeySet(ks) => self.enforce_keyset(span, env, ks),
       Guard::KeySetRef(ksn) => self.enforce_keyset_name(span, env, ksn),
@@ -88,17 +88,17 @@ impl Machine {
     }
   }
 
-  pub(crate) fn enforce_keyset_name(&mut self, span: Span, env: &Env, ksn: &KeySetName) -> Result<()> {
+  pub(crate) fn enforce_keyset_name(&mut self, span: &Span, env: &Env, ksn: &KeySetName) -> Result<()> {
     match self.db.read_keyset(ksn) {
       Ok(Some(ks)) => self.enforce_keyset(span, env, &ks),
       Ok(None) => self.fail(span, EvalError::NoSuchKeySet(ksn.clone())),
-      Err(e) => self.fail(span, EvalError::Db(e)),
+      Err(e) => self.fail(span, EvalError::from(e)),
     }
   }
 
   /// `isKeysetInSigs`: counts the signers whose key is in the keyset and
   /// whose signature scope admits the capabilities in force.
-  pub(crate) fn enforce_keyset(&mut self, span: Span, env: &Env, ks: &KeySet) -> Result<()> {
+  pub(crate) fn enforce_keyset(&mut self, span: &Span, env: &Env, ks: &KeySet) -> Result<()> {
     let caps = &self.state.caps;
     let granted: Vec<&QualCap> = if caps.being_evaluated.is_empty() {
       caps.granted().collect()
@@ -144,7 +144,7 @@ impl Machine {
     }
   }
 
-  fn predicate_result(&self, span: Span, v: &Value) -> Result<bool> {
+  fn predicate_result(&self, span: &Span, v: &Value) -> Result<bool> {
     match v {
       Value::Pact(PactValue::Bool(b)) => Ok(*b),
       Value::Pact(p) => self.fail(span, EvalError::ExpectedBoolValue(p.clone())),
@@ -152,7 +152,7 @@ impl Machine {
     }
   }
 
-  pub(crate) fn defpact_id(&self, span: Span) -> Result<kda_pact_value::DefPactId> {
+  pub(crate) fn defpact_id(&self, span: &Span) -> Result<kda_pact_value::DefPactId> {
     match &self.state.defpact {
       Some(e) => Ok(e.id.clone()),
       None => self.fail(span, EvalError::NotInDefPactExecution),

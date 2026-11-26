@@ -3,20 +3,30 @@
 //! version errors.
 
 use kda_pact_db::{MemoryDb, WriteSemantics};
-use kda_pact_ir::Span;
+use kda_pact_ir::{LineCol, Locations, Span};
 use kda_pact_value::Hash;
 use kda_pact_vm::error::{EvalError, PACT_VERSION, Version};
 use kda_pact_vm::{ErrorKind, Flag, GasModel, Machine, PactError, TxEnv};
 
 fn machine() -> Machine {
   Machine::new(
-    Box::new(MemoryDb::new(WriteSemantics::Replace)),
+    Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Line)),
     TxEnv::new(Hash(Vec::new().into())),
   )
 }
 
-fn text(src: &str, span: Span) -> &str {
-  &src[span.start as usize..span.end as usize]
+/// The text `span` covers; the sources here are ASCII, so a column is a
+/// byte count.
+fn text<'a>(src: &'a str, span: &Span) -> &'a str {
+  let offset = |p: LineCol| {
+    src
+      .split_inclusive('\n')
+      .take(p.line as usize)
+      .map(str::len)
+      .sum::<usize>()
+      + p.col as usize
+  };
+  &src[offset(span.start)..offset(span.end)]
 }
 
 const MODULE: &str = r#"(module m g (defcap g () true)
@@ -31,7 +41,7 @@ fn frames_report_call_sites() {
   let mut m = machine();
   let src = format!("{MODULE}(f 1)");
   let e = m.run_program(&src).expect_err("boom");
-  let sites: Vec<&str> = e.stack.iter().map(|f| text(&src, f.span)).collect();
+  let sites: Vec<&str> = e.stack.iter().map(|f| text(&src, &f.span)).collect();
   assert_eq!(sites, ["(f 1)", "(g2 x)"]);
 }
 
@@ -41,7 +51,7 @@ fn application_errors_carry_the_call_site() {
   let src = format!("{MODULE}(h \"x\")");
   let e = m.run_program(&src).expect_err("type error");
   assert_eq!(text(&src, e.repl_span()), "(h \"x\")");
-  assert_ne!(e.span, e.repl_span());
+  assert_ne!(&e.span, e.repl_span());
 }
 
 #[test]

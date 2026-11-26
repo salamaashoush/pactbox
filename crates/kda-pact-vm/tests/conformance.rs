@@ -9,6 +9,7 @@ mod tests {
   use std::sync::Arc;
 
   use kda_pact_db::{ExecutionMode, MemoryDb, WriteSemantics};
+  use kda_pact_ir::Locations;
   use kda_pact_num::{Decimal, Integer};
   use kda_pact_value::DefPactId;
   use kda_pact_value::{Field, Hash, Object, PactValue, QualifiedName};
@@ -49,7 +50,7 @@ mod tests {
 
   fn run_case(line: &str) -> (String, Json, Json) {
     let mut m = Machine::new(
-      Box::new(MemoryDb::new(WriteSemantics::Merge)),
+      Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)),
       TxEnv::new(Hash(Vec::new().into())),
     );
     run_on(&mut m, line, ExecutionMode::Local)
@@ -153,7 +154,7 @@ mod tests {
     let mut failures = Vec::new();
     let mut current = None;
     let mut m = Machine::new(
-      Box::new(MemoryDb::new(WriteSemantics::Merge)),
+      Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)),
       TxEnv::new(Hash(Vec::new().into())),
     );
     for line in text.lines() {
@@ -161,7 +162,7 @@ mod tests {
       if current != Some(case["scenario"].as_u64()) {
         current = Some(case["scenario"].as_u64());
         m = Machine::new(
-          Box::new(MemoryDb::new(WriteSemantics::Merge)),
+          Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)),
           TxEnv::new(Hash(Vec::new().into())),
         );
       }
@@ -203,7 +204,10 @@ mod tests {
       let case: Json = serde_json::from_str(line).expect("case");
       let mut env = TxEnv::new(Hash(kda_pact_crypto::blake2b_256(b"").to_vec().into()));
       env.data = data(&json!({"a": 1, "ks": ["k1"]}));
-      let mut m = Machine::new(Box::new(MemoryDb::new(WriteSemantics::Replace)), env.clone());
+      let mut m = Machine::new(
+        Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Line)),
+        env.clone(),
+      );
       let setup = case["setup"].as_str().expect("setup");
       if !setup.is_empty() {
         m.run_program(setup).expect("setup");
@@ -259,7 +263,10 @@ mod tests {
       let mut env = TxEnv::new(Hash(kda_pact_crypto::blake2b_256(b"").to_vec().into()));
       env.data = data(&json!({"a": 1, "ks": ["k1"]}));
       env.code_sizes = CodeSizes::Repl;
-      let mut m = Machine::new(Box::new(MemoryDb::new(WriteSemantics::Replace)), env.clone());
+      let mut m = Machine::new(
+        Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Line)),
+        env.clone(),
+      );
       m.run_program(&setup_only).expect("setup");
       env.gas_model = kda_pact_vm::GasModel::Table;
       env.gas_limit = Some(100_000_000_000_000);
@@ -281,16 +288,12 @@ mod tests {
           continue;
         },
       }
-      let lines = kda_pact_syntax::LineIndex::new(&code_only);
       let got: Vec<Json> = m
         .take_gas_log()
         .expect("log")
         .into_iter()
         .map(|e| {
-          let (start, end) = (
-            lines.line_col(&code_only, e.span.start),
-            lines.line_col(&code_only, e.span.end),
-          );
+          let (start, end) = (e.span.start, e.span.end);
           json!([e.args, start.line, start.col, end.line, end.col, e.milligas])
         })
         .collect();
@@ -353,7 +356,7 @@ mod tests {
       let case: Json = serde_json::from_str(line).expect("case");
       let mut env = TxEnv::new(Hash(kda_pact_crypto::blake2b_256(b"").to_vec().into()));
       env.data = data(&json!({"ks": ["k1"], "a": 1}));
-      let mut m = Machine::new(Box::new(MemoryDb::new(WriteSemantics::Replace)), env);
+      let mut m = Machine::new(Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Line)), env);
       let code = case["code"].as_str().expect("code");
       let got = match m.run_program(code) {
         Ok(_) => "no error".to_owned(),

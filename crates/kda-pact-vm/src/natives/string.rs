@@ -11,7 +11,7 @@ use crate::gas::{Concat, GasArgs, HashOp, StrOp};
 use crate::machine::{Machine, len_int, word_int};
 use crate::value::Value::{self, Pact as V};
 
-pub(super) fn concat(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn concat(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::List(l))] = args else {
     return m.args_error(cx, args);
   };
@@ -30,7 +30,7 @@ pub(super) fn concat(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
   Ok(string(parts.concat()))
 }
 
-pub(super) fn format(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn format(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(template)), V(P::List(items))] = args else {
     return m.args_error(cx, args);
   };
@@ -64,14 +64,14 @@ pub(super) fn format(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
 
 impl Machine {
   /// `renderPactValue`: `show`'s text, charged by the value's size.
-  pub(super) fn render_value(&mut self, cx: &Cx, v: &P) -> Result<String> {
+  pub(super) fn render_value(&mut self, cx: &Cx<'_>, v: &P) -> Result<String> {
     let size = self.size_of_value(cx.span, v)?;
     self.charge(cx.span, GasArgs::Concat(Concat::Text(word_int(size))))?;
     Ok(v.render_show())
   }
 }
 
-pub(super) fn show(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn show(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(v)] = args else {
     return m.args_error(cx, args);
   };
@@ -79,7 +79,7 @@ pub(super) fn show(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   Ok(string(s))
 }
 
-pub(super) fn str_to_list(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn str_to_list(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -115,7 +115,7 @@ fn integer_bytes(v: &Integer) -> Vec<u8> {
   out
 }
 
-pub(super) fn int_to_str(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn int_to_str(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Integer(base)), V(P::Integer(n))] = args else {
     return m.args_error(cx, args);
   };
@@ -148,7 +148,7 @@ pub(super) fn int_to_str(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Val
   m.native_error(cx, "invalid base for base64URL conversion")
 }
 
-pub(super) fn str_to_int(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn str_to_int(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (base, s) = match args {
     [V(P::String(s))] if cx.b == Builtin::StrToInt => (10, s),
     [V(P::Integer(b)), V(P::String(s))] => {
@@ -206,7 +206,7 @@ fn base_str_to_int(base: i64, t: &str) -> std::result::Result<Integer, String> {
   Ok(acc)
 }
 
-pub(super) fn is_charset(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn is_charset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Integer(set)), V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -218,7 +218,7 @@ pub(super) fn is_charset(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Val
   }
 }
 
-pub(super) fn base64_encode(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn base64_encode(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -226,7 +226,7 @@ pub(super) fn base64_encode(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<
   Ok(string(kda_pact_crypto::encode_base64url(s.as_bytes())))
 }
 
-pub(super) fn base64_decode(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn base64_decode(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -240,7 +240,7 @@ pub(super) fn base64_decode(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<
   }
 }
 
-pub(super) fn hash(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn hash(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let bytes = match args {
     [V(P::String(s))] => {
       m.charge(cx.span, GasArgs::Hash(HashOp::Blake(count(s.len()))))?;

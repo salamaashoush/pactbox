@@ -10,7 +10,7 @@ use crate::machine::Machine;
 
 impl Machine {
   /// `typecheckArgument`.
-  pub(crate) fn typecheck(&mut self, span: Span, v: &PactValue, ty: &Type) -> Result<()> {
+  pub(crate) fn typecheck(&mut self, span: &Span, v: &PactValue, ty: &Type) -> Result<()> {
     if self.type_matches(span, ty, v)? {
       Ok(())
     } else {
@@ -24,13 +24,13 @@ impl Machine {
     }
   }
 
-  fn tick(&mut self, span: Span, n: usize) -> Result<()> {
+  fn tick(&mut self, span: &Span, n: usize) -> Result<()> {
     let tick = self.gas.config().machine_tick_cost;
     self.charge(span, GasArgs::Constant(tick.saturating_mul(n as u64)))
   }
 
   /// `gassedRuntimeTypecheck`.
-  pub(crate) fn type_matches(&mut self, span: Span, ty: &Type, v: &PactValue) -> Result<bool> {
+  pub(crate) fn type_matches(&mut self, span: &Span, ty: &Type, v: &PactValue) -> Result<bool> {
     if *ty == Type::Any {
       return Ok(true);
     }
@@ -77,7 +77,7 @@ impl Machine {
   }
 
   /// `gassedTypecheckObj`: the same fields, each of its declared type.
-  pub(crate) fn object_matches(&mut self, span: Span, o: &Object, sc: &Schema) -> Result<bool> {
+  pub(crate) fn object_matches(&mut self, span: &Span, o: &Object, sc: &Schema) -> Result<bool> {
     if o.len() != sc.fields.len() {
       return Ok(false);
     }
@@ -91,7 +91,7 @@ impl Machine {
   }
 
   /// `checkPartialSchema`: every field in the schema, of its type.
-  pub(crate) fn partial_object_matches(&mut self, span: Span, o: &Object, sc: &Schema) -> Result<bool> {
+  pub(crate) fn partial_object_matches(&mut self, span: &Span, o: &Object, sc: &Schema) -> Result<bool> {
     self.tick(span, o.len())?;
     if !o.iter().all(|(f, _)| sc.fields.contains_key(f)) {
       return Ok(false);
@@ -109,7 +109,7 @@ impl Machine {
   }
 
   /// `gassedTypecheckSchemas`: structural equality of two schemas' fields.
-  fn schemas_match(&mut self, span: Span, a: &Schema, b: &Schema) -> Result<bool> {
+  fn schemas_match(&mut self, span: &Span, a: &Schema, b: &Schema) -> Result<bool> {
     if a.fields.len() != b.fields.len() {
       return Ok(false);
     }
@@ -122,7 +122,7 @@ impl Machine {
     Ok(true)
   }
 
-  fn types_equal(&mut self, span: Span, a: &Type, b: &Type) -> Result<bool> {
+  fn types_equal(&mut self, span: &Span, a: &Type, b: &Type) -> Result<bool> {
     Ok(match (a, b) {
       (Type::Prim(x), Type::Prim(y)) => x == y,
       (Type::List(x), Type::List(y)) => self.types_equal(span, x, y)?,

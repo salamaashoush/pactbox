@@ -4,6 +4,7 @@ use std::sync::Arc;
 use kda_pact_value::{DefPactId, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, Object, TableName, Text};
 
 use kda_pact_crypto::encode_base64url;
+use kda_pact_ir::Locations;
 
 use crate::{
   DbError, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, TxLogValue, WriteType,
@@ -29,7 +30,7 @@ pub enum WriteSemantics {
 pub struct MemoryDb {
   tables: BTreeMap<Text, Table>,
   keysets: BTreeMap<Text, KeySet>,
-  modules: BTreeMap<Text, (ModuleName, Arc<StoredModule>)>,
+  modules: BTreeMap<Text, ModuleRow>,
   sources: BTreeMap<Text, Text>,
   namespaces: BTreeMap<Text, Namespace>,
   defpacts: BTreeMap<Text, DefPactState>,
@@ -39,6 +40,17 @@ pub struct MemoryDb {
   tx: Option<OpenTx>,
   tx_id: TxId,
   semantics: WriteSemantics,
+  /// What locations a module's stored encoding carries, which sizes it.
+  locations: Locations,
+}
+
+/// A stored module, kept decoded, with the length of the encoding the
+/// reference would have stored, which prices a load.
+#[derive(Debug, Clone)]
+struct ModuleRow {
+  name: ModuleName,
+  module: Arc<StoredModule>,
+  size: u64,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -59,16 +71,19 @@ enum Undo {
   Table(Text, Option<Table>),
   Row(Text, Text, Option<RowData>),
   KeySet(Text, Option<KeySet>),
-  Module(Text, Option<(ModuleName, Arc<StoredModule>)>),
+  Module(Text, Option<ModuleRow>),
   Namespace(Text, Option<Namespace>),
   DefPact(Text, Option<DefPactState>),
 }
 
 impl MemoryDb {
+  /// A database whose modules are sized as encoded with `locations`: the
+  /// chain's for transactions, the REPL's for scripts.
   #[must_use]
-  pub fn new(semantics: WriteSemantics) -> Self {
+  pub fn new(semantics: WriteSemantics, locations: Locations) -> Self {
     Self {
       semantics,
+      locations,
       ..Self::default()
     }
   }
@@ -240,22 +255,26 @@ impl PactDb for MemoryDb {
   }
 
   fn read_module(&mut self, name: &ModuleName) -> Result<Option<(Arc<StoredModule>, u64)>, DbError> {
-    // Values are kept unencoded, so there are no stored bytes to price the
-    // load by.
-    Ok(self.modules.get(&module_key(name)).map(|(_, m)| (m.clone(), 0)))
+    Ok(self.modules.get(&module_key(name)).map(|r| (r.module.clone(), r.size)))
   }
 
   fn write_module(&mut self, name: &ModuleName, data: Arc<StoredModule>) -> Result<(), DbError> {
+    let size = data.encode(self.locations).map_err(|_| DbError::WriteError)?.len() as u64;
     let key = module_key(name);
     let old = self.modules.get(&key).cloned();
     self.record(|| Undo::Module(key.clone(), old));
-    self.modules.insert(key.clone(), (name.clone(), data.clone()));
+    let row = ModuleRow {
+      name: name.clone(),
+      module: data.clone(),
+      size,
+    };
+    self.modules.insert(key.clone(), row);
     self.log("SYS:Modules", key, TxLogValue::Module(data));
     Ok(())
   }
 
   fn module_names(&mut self) -> Result<Vec<ModuleName>, DbError> {
-    Ok(self.modules.values().map(|(n, _)| n.clone()).collect())
+    Ok(self.modules.values().map(|r| r.name.clone()).collect())
   }
 
   fn read_module_source(&mut self, name: &ModuleName, hash: &ModuleHash) -> Result<Option<Text>, DbError> {
@@ -303,6 +322,8 @@ mod tests {
   use kda_pact_num::Integer;
   use kda_pact_value::{Field, ModuleName, Object, PactValue, TableName};
 
+  use kda_pact_ir::Locations;
+
   use super::{MemoryDb, WriteSemantics};
   use crate::{DbError, ExecutionMode, PactDb, TxId, WriteType};
 
@@ -331,7 +352,7 @@ mod tests {
       (WriteSemantics::Replace, vec!["b"]),
       (WriteSemantics::Merge, vec!["a", "b"]),
     ] {
-      let mut db = MemoryDb::new(semantics);
+      let mut db = MemoryDb::new(semantics, Locations::Line);
       db.create_user_table(&table()).unwrap();
       db.write_row(WriteType::Write, &table(), "k", row(&[("a", 1)])).unwrap();
       db.write_row(WriteType::Write, &table(), "k", row(&[("b", 2)])).unwrap();
@@ -341,7 +362,7 @@ mod tests {
 
   #[test]
   fn insert_and_update_check_existence() {
-    let mut db = MemoryDb::new(WriteSemantics::Replace);
+    let mut db = MemoryDb::new(WriteSemantics::Replace, Locations::Line);
     db.create_user_table(&table()).unwrap();
     assert!(matches!(
       db.write_row(WriteType::Update, &table(), "k", row(&[("a", 1)])),
@@ -364,7 +385,7 @@ mod tests {
 
   #[test]
   fn keys_are_ordered_by_code_point() {
-    let mut db = MemoryDb::new(WriteSemantics::Replace);
+    let mut db = MemoryDb::new(WriteSemantics::Replace, Locations::Line);
     db.create_user_table(&table()).unwrap();
     for k in ["é", "b", "B", "a"] {
       db.write_row(WriteType::Write, &table(), k, row(&[])).unwrap();
@@ -375,7 +396,7 @@ mod tests {
 
   #[test]
   fn transactions_roll_back_and_number_commits() {
-    let mut db = MemoryDb::new(WriteSemantics::Replace);
+    let mut db = MemoryDb::new(WriteSemantics::Replace, Locations::Line);
     assert_eq!(db.begin_tx(ExecutionMode::Transactional).unwrap(), Some(TxId(0)));
     assert_eq!(db.begin_tx(ExecutionMode::Transactional).unwrap(), None);
     db.create_user_table(&table()).unwrap();

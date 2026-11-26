@@ -1,7 +1,11 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kda_pact_ir::{Def, DefCap, DefConst, DefPact, DefSchema, DefTable, Defun, IfDef, Interface, Module, ModuleData};
+use kda_pact_ir::{
+  Def, DefCap, DefConst, DefPact, DefSchema, DefTable, Defun, EncodeError, IfDef, Interface, Locations, Module,
+  ModuleData,
+};
 use kda_pact_value::{
   DefPactId, FullyQualifiedName, Guard, ModuleHash, ModuleName, NamespaceName, Object, PactValue, QualifiedName, Text,
 };
@@ -49,6 +53,28 @@ impl StoredModule {
   }
 }
 
+impl StoredModule {
+  /// The stored row: the reference's document of the module and its
+  /// dependencies, with locations as `locations`.
+  ///
+  /// # Errors
+  ///
+  /// A constant not yet evaluated.
+  pub fn encode(&self, locations: Locations) -> Result<Vec<u8>, EncodeError> {
+    let deps: Vec<(&FullyQualifiedName, Cow<'_, Def>)> =
+      self.deps.iter().filter_map(|(f, d)| Some((f, d.to_def()?))).collect();
+    kda_pact_ir::cbor::encode_module_data(&self.module, deps.iter().map(|(f, d)| (*f, &**d)), locations)
+  }
+
+  /// A row [`encode`](Self::encode) wrote with `locations`.
+  #[must_use]
+  pub fn decode(stored: &[u8], locations: Locations) -> Option<Self> {
+    let (module, deps) = kda_pact_ir::cbor::decode_module_data(stored, locations)?;
+    let deps = deps.into_iter().map(|(f, d)| (f, DefRef::Owned(Arc::new(d)))).collect();
+    Some(Self { module, deps })
+  }
+}
+
 /// A shared reference to one definition.
 #[derive(Clone, Debug)]
 pub enum DefRef {
@@ -82,6 +108,21 @@ fn of_def(d: &Def) -> DefView<'_> {
 }
 
 impl DefRef {
+  /// The definition as a module member; `None` for an interface's
+  /// function, capability or defpact signature, which is not one.
+  #[must_use]
+  pub fn to_def(&self) -> Option<Cow<'_, Def>> {
+    match self {
+      Self::Module(m, i) => Some(Cow::Borrowed(&m.defs[*i])),
+      Self::Owned(d) => Some(Cow::Borrowed(d)),
+      Self::Interface(m, i) => match &m.defs[*i] {
+        IfDef::Const(d) => Some(Cow::Owned(Def::Const(d.clone()))),
+        IfDef::Schema(d) => Some(Cow::Owned(Def::Schema(d.clone()))),
+        IfDef::Defun(_) | IfDef::Cap(_) | IfDef::Pact(_) => None,
+      },
+    }
+  }
+
   #[must_use]
   pub fn view(&self) -> DefView<'_> {
     match self {

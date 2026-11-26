@@ -49,8 +49,8 @@ pub(super) struct Resolver<'e, E: LowerEnv> {
 
 type Res<T, E> = Result<T, <E as LowerEnv>::Error>;
 
-fn fail<T, E: LowerEnv>(kind: K, span: Span) -> Res<T, E> {
-  Err(LowerError::new(kind, span).into())
+fn fail<T, E: LowerEnv>(kind: K, span: &Span) -> Res<T, E> {
+  Err(LowerError::new(kind, span.clone()).into())
 }
 
 impl<'e, E: LowerEnv> Resolver<'e, E> {
@@ -111,7 +111,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
 
   // Modules.
 
-  fn get_module_data(&mut self, name: &ModuleName, span: Span) -> Res<ModuleData, E> {
+  fn get_module_data(&mut self, name: &ModuleName, span: &Span) -> Res<ModuleData, E> {
     match self.env.lookup_module_data(name, span)? {
       Some(md) => Ok(md),
       None => fail::<_, E>(K::ModuleDoesNotExist(name.clone()), span),
@@ -120,7 +120,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
 
   /// `resolveModuleData`: a root name not found is retried in the active
   /// namespace, where its absence is an execution error.
-  pub(super) fn resolve_module_data(&mut self, name: &ModuleName, span: Span) -> Res<ModuleData, E> {
+  pub(super) fn resolve_module_data(&mut self, name: &ModuleName, span: &Span) -> Res<ModuleData, E> {
     if let Some(md) = self.env.lookup_module_data(name, span)? {
       return Ok(md);
     }
@@ -130,14 +130,14 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
     }
   }
 
-  fn module_ref_of(md: &ModuleData, asked: &ModuleName, span: Span) -> Res<(ModuleName, Vec<ModuleName>), E> {
+  fn module_ref_of(md: &ModuleData, asked: &ModuleName, span: &Span) -> Res<(ModuleName, Vec<ModuleName>), E> {
     match md {
       ModuleData::Module(m) => Ok((m.name.clone(), m.implements.clone())),
       ModuleData::Interface(_) => fail::<_, E>(K::InvalidModuleReference(asked.clone()), span),
     }
   }
 
-  fn interface_of(md: &ModuleData, asked: &ModuleName, span: Span) -> Res<ModuleName, E> {
+  fn interface_of(md: &ModuleData, asked: &ModuleName, span: &Span) -> Res<ModuleName, E> {
     match md {
       ModuleData::Interface(i) => Ok(i.name.clone()),
       ModuleData::Module(_) => fail::<_, E>(K::InvalidModuleReference(asked.clone()), span),
@@ -145,7 +145,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
   }
 
   /// `resolveModuleName`: a module used as a value.
-  fn resolve_module_name(&mut self, name: &ModuleName, span: Span) -> Res<(ModuleName, Vec<ModuleName>), E> {
+  fn resolve_module_name(&mut self, name: &ModuleName, span: &Span) -> Res<(ModuleName, Vec<ModuleName>), E> {
     let current = match &self.current {
       Some(c) if !c.interface => Some((c.name.clone(), c.implements.clone())),
       _ => None,
@@ -175,7 +175,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
   }
 
   /// `resolveInterfaceName`, for `implements` and `module{...}` types.
-  pub(super) fn resolve_interface_name(&mut self, name: &ModuleName, span: Span) -> Res<ModuleName, E> {
+  pub(super) fn resolve_interface_name(&mut self, name: &ModuleName, span: &Span) -> Res<ModuleName, E> {
     let curr = match &self.current {
       Some(c) if c.interface => Some(c.name.clone()),
       _ => None,
@@ -208,7 +208,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
 
   /// `handleImport`: checks the pinned hash, then the imported names, and
   /// brings the members into scope and into the top-level map.
-  pub(super) fn import(&mut self, import: &Import, span: Span) -> Res<(), E> {
+  pub(super) fn import(&mut self, import: &Import, span: &Span) -> Res<(), E> {
     let md = self.resolve_module_data(&import.module, span)?;
     if let Some(h) = &import.hash
       && h != md.hash()
@@ -266,7 +266,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
     Some(u32::try_from(index).unwrap_or(u32::MAX))
   }
 
-  fn resolve_bare(&mut self, name: &Text, span: Span) -> Res<(Name, Option<DefKind>), E> {
+  fn resolve_bare(&mut self, name: &Text, span: &Span) -> Res<(Name, Option<DefKind>), E> {
     let named = |kind| Name {
       text: name.clone(),
       kind,
@@ -292,7 +292,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
   }
 
   /// A member of `module` found by its current definitions or in storage.
-  fn member(&mut self, name: &Text, module: &ModuleName, span: Span) -> Res<Option<(Name, Option<DefKind>)>, E> {
+  fn member(&mut self, name: &Text, module: &ModuleName, span: &Span) -> Res<Option<(Name, Option<DefKind>)>, E> {
     if self.current_name() == Some(module)
       && let Some(m) = self.own.get(name)
     {
@@ -328,7 +328,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
 
   /// `resolveQualified`: `a.b` as a member of `a`, as module `b` in
   /// namespace `a`, then as a member of `a` in the active namespace.
-  fn resolve_qualified(&mut self, q: &QualifiedName, span: Span) -> Res<(Name, Option<DefKind>), E> {
+  fn resolve_qualified(&mut self, q: &QualifiedName, span: &Span) -> Res<(Name, Option<DefKind>), E> {
     let missing = || K::NoSuchModuleMember(q.module.clone(), q.name.clone());
     if let Some(found) = self.member(&q.name, &q.module, span)? {
       return Ok(found);
@@ -358,7 +358,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
   }
 
   /// `x::f`: `x` must be a local; any other binding in scope is invalid.
-  fn resolve_dynamic(&mut self, name: &Text, member: &Text, span: Span) -> Res<Name, E> {
+  fn resolve_dynamic(&mut self, name: &Text, member: &Text, span: &Span) -> Res<Name, E> {
     if let Some(index) = self.local(name) {
       return Ok(Name {
         text: name.clone(),
@@ -382,7 +382,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
     }
   }
 
-  fn resolve_name(&mut self, n: &PName, span: Span) -> Res<(Name, Option<DefKind>), E> {
+  fn resolve_name(&mut self, n: &PName, span: &Span) -> Res<(Name, Option<DefKind>), E> {
     match n {
       PName::Bare(b) => self.resolve_bare(b, span),
       PName::Qualified(q) => self.resolve_qualified(q, span),
@@ -392,7 +392,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
 
   // Types.
 
-  fn resolve_schema(&mut self, n: &TyName, span: Span) -> Res<Schema, E> {
+  fn resolve_schema(&mut self, n: &TyName, span: &Span) -> Res<Schema, E> {
     match n {
       TyName::Bare(b) => match self.resolve_bare(b, span)?.1 {
         Some(DefKind::Schema(s)) => Ok(s),
@@ -406,7 +406,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
     }
   }
 
-  fn ty(&mut self, t: &SType, span: Span) -> Res<Type, E> {
+  fn ty(&mut self, t: &SType, span: &Span) -> Res<Type, E> {
     Ok(match t {
       SType::Prim(p) => Type::Prim(*p),
       SType::List(t) => Type::List(Box::new(self.ty(t, span)?)),
@@ -425,19 +425,19 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
     })
   }
 
-  fn arg(&mut self, a: &SArg, span: Span) -> Res<Arg, E> {
+  fn arg(&mut self, a: &SArg, span: &Span) -> Res<Arg, E> {
     Ok(Arg {
       name: a.name.clone(),
       ty: a.ty.as_ref().map(|t| self.ty(t, span)).transpose()?,
-      span: a.span,
+      span: a.span.clone(),
     })
   }
 
-  fn args(&mut self, args: &[SArg], span: Span) -> Res<Vec<Arg>, E> {
+  fn args(&mut self, args: &[SArg], span: &Span) -> Res<Vec<Arg>, E> {
     args.iter().map(|a| self.arg(a, span)).collect()
   }
 
-  fn ret(&mut self, ret: Option<&SType>, span: Span) -> Res<Option<Type>, E> {
+  fn ret(&mut self, ret: Option<&SType>, span: &Span) -> Res<Option<Type>, E> {
     ret.map(|t| self.ty(t, span)).transpose()
   }
 
@@ -457,12 +457,12 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
 
   fn term_inner(&mut self, n: &Node) -> Res<ExprId, E> {
     n.force()?;
-    let span = n.span;
+    let span = n.span.clone();
     let expr = match &n.term {
       Term::Var(name) => {
-        let (resolved, kind) = self.resolve_name(name, span)?;
+        let (resolved, kind) = self.resolve_name(name, &span)?;
         if matches!(kind, Some(DefKind::Schema(_))) {
-          return fail::<_, E>(K::InvalidDefInTermVariable(name.raw().clone()), span);
+          return fail::<_, E>(K::InvalidDefInTermVariable(name.raw().clone()), &span);
         }
         Expr::Var(resolved)
       },
@@ -473,12 +473,12 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
         self.unbind(mark);
         let body = body?;
         Expr::Lam {
-          args: self.args(args, span)?,
+          args: self.args(args, &span)?,
           body,
         }
       },
       Term::Let(arg, value, body) => {
-        let arg = self.arg(arg, span)?;
+        let arg = self.arg(arg, &span)?;
         let value = self.term(value)?;
         let mark = self.locals.len();
         self.bind([arg.name.clone()]);
@@ -502,7 +502,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
       Term::Nullary(x) => Expr::Nullary(self.term(x)?),
       Term::Form(kind, children) => {
         if *kind == FormKind::WithCapability && self.in_defcap {
-          return fail::<_, E>(K::NotAllowedWithinDefcap("with-capability"), span);
+          return fail::<_, E>(K::NotAllowedWithinDefcap("with-capability"), &span);
         }
         let ids = children.iter().map(|c| self.term(c)).collect::<Res<Vec<_>, E>>()?;
         let at = |i: usize| ids.get(i).copied().unwrap_or(ExprId(0));
@@ -559,7 +559,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
     Arg {
       name: name.clone(),
       ty: ret,
-      span: sig.spec_span,
+      span: sig.spec_span.clone(),
     }
   }
 
@@ -577,8 +577,8 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
     before_body: impl FnOnce(&mut Self),
   ) -> Res<Defun, E> {
     body.force()?;
-    let args = self.args(&sig.args, d.span)?;
-    let ret = self.ret(sig.ret.as_ref(), d.span)?;
+    let args = self.args(&sig.args, &d.span)?;
+    let ret = self.ret(sig.ret.as_ref(), &d.span)?;
     before_body(self);
     self.in_defcap = false;
     let body = self.body(body)?;
@@ -586,13 +586,13 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
       spec: Self::spec(&d.name, sig, ret),
       args,
       body,
-      span: d.span,
+      span: d.span.clone(),
     })
   }
 
   pub(super) fn defconst(&mut self, d: &SDef, spec_span: Span, ty: Option<&SType>, value: &Node) -> Res<DefConst, E> {
     value.force()?;
-    let ty = self.ret(ty, d.span)?;
+    let ty = self.ret(ty, &d.span)?;
     self.in_defcap = false;
     let value = self.body(value)?;
     Ok(DefConst {
@@ -602,11 +602,11 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
         span: spec_span,
       },
       value: ConstValue::Term(value),
-      span: d.span,
+      span: d.span.clone(),
     })
   }
 
-  fn manager(&mut self, manager: &PName, span: Span) -> Res<FullyQualifiedName, E> {
+  fn manager(&mut self, manager: &PName, span: &Span) -> Res<FullyQualifiedName, E> {
     let (name, kind) = self.resolve_name(manager, span)?;
     let NameKind::TopLevel(module, hash) = name.kind else {
       return fail::<_, E>(K::ExpectedFreeVariable(name.text), span);
@@ -634,11 +634,11 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
       SMeta::Managed { index, param, manager } => CapMeta::Managed(ManagedMeta::User {
         index: *index,
         param: param.clone(),
-        manager: self.manager(manager, d.span)?,
+        manager: self.manager(manager, &d.span)?,
       }),
     };
-    let args = self.args(&sig.args, d.span)?;
-    let ret = self.ret(sig.ret.as_ref(), d.span)?;
+    let args = self.args(&sig.args, &d.span)?;
+    let ret = self.ret(sig.ret.as_ref(), &d.span)?;
     self.in_defcap = true;
     let body = self.with_params(&sig.args, |r| r.body(body));
     self.in_defcap = false;
@@ -647,7 +647,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
       args,
       body: body?,
       meta,
-      span: d.span,
+      span: d.span.clone(),
     })
   }
 
@@ -658,7 +658,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
       .unwrap_or_else(|| ModuleName::new("", None));
     let mut out = BTreeMap::new();
     for (k, t) in fields {
-      out.insert(k.clone(), self.ty(t, d.span)?);
+      out.insert(k.clone(), self.ty(t, &d.span)?);
     }
     Ok(DefSchema {
       name: d.name.clone(),
@@ -669,25 +669,25 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
         },
         fields: out,
       },
-      span: d.span,
+      span: d.span.clone(),
     })
   }
 
   fn table(&mut self, d: &SDef, schema: &PName) -> Res<DefTable, E> {
-    match self.resolve_name(schema, d.span)? {
+    match self.resolve_name(schema, &d.span)? {
       (_, Some(DefKind::Schema(s))) => Ok(DefTable {
         name: d.name.clone(),
         schema: s,
-        span: d.span,
+        span: d.span.clone(),
       }),
-      (n, Some(_)) => fail::<_, E>(K::InvalidDefInSchemaPosition(n.text), d.span),
-      (_, None) => fail::<_, E>(K::UnboundTypeVariable(schema.raw().clone()), d.span),
+      (n, Some(_)) => fail::<_, E>(K::InvalidDefInSchemaPosition(n.text), &d.span),
+      (_, None) => fail::<_, E>(K::UnboundTypeVariable(schema.raw().clone()), &d.span),
     }
   }
 
   fn defpact(&mut self, d: &SDef, sig: &Signature, steps: &[SStep]) -> Res<DefPact, E> {
-    let args = self.args(&sig.args, d.span)?;
-    let ret = self.ret(sig.ret.as_ref(), d.span)?;
+    let args = self.args(&sig.args, &d.span)?;
+    let ret = self.ret(sig.ret.as_ref(), &d.span)?;
     self.in_defcap = false;
     let steps = self.with_params(&sig.args, |r| {
       steps
@@ -707,14 +707,16 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
       spec: Self::spec(&d.name, sig, ret),
       args,
       steps,
-      span: d.span,
+      span: d.span.clone(),
     })
   }
 
   pub(super) fn def(&mut self, d: &SDef) -> Res<Def, E> {
     Ok(match &d.kind {
       SDefKind::Defun(sig, body) => Def::Defun(self.defun(d, sig, body)?),
-      SDefKind::Const { spec_span, ty, value } => Def::Const(self.defconst(d, *spec_span, ty.as_ref(), value)?),
+      SDefKind::Const { spec_span, ty, value } => {
+        Def::Const(self.defconst(d, spec_span.clone(), ty.as_ref(), value)?)
+      },
       SDefKind::Cap(sig, body, meta) => Def::Cap(self.defcap(d, sig, body, meta)?),
       SDefKind::Schema(fields) => Def::Schema(self.schema(d, fields)?),
       SDefKind::Table(schema) => Def::Table(self.table(d, schema)?),
@@ -729,8 +731,8 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
   /// functions renamed before it.
   pub(super) fn if_def(&mut self, d: &SDef, functions: &BTreeSet<Text>) -> Res<IfDef, E> {
     let sig_of = |r: &mut Self, sig: &Signature| -> Res<(Vec<Arg>, Arg), E> {
-      let args = r.args(&sig.args, d.span)?;
-      let ret = r.ret(sig.ret.as_ref(), d.span)?;
+      let args = r.args(&sig.args, &d.span)?;
+      let ret = r.ret(sig.ret.as_ref(), &d.span)?;
       Ok((args, Self::spec(&d.name, sig, ret)))
     };
     Ok(match &d.kind {
@@ -739,7 +741,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
         IfDef::Defun(IfDefun {
           spec,
           args,
-          span: d.span,
+          span: d.span.clone(),
         })
       },
       SDefKind::IfPact(sig) | SDefKind::Pact(sig, _) => {
@@ -747,7 +749,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
         IfDef::Pact(IfDefPact {
           spec,
           args,
-          span: d.span,
+          span: d.span.clone(),
         })
       },
       SDefKind::IfCap(sig, meta) | SDefKind::Cap(sig, _, meta) => {
@@ -763,7 +765,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
                 .current_name()
                 .cloned()
                 .unwrap_or_else(|| ModuleName::new("", None));
-              return fail::<_, E>(K::NoSuchModuleMember(module, manager), d.span);
+              return fail::<_, E>(K::NoSuchModuleMember(module, manager), &d.span);
             }
             IfCapMeta::Managed(Some(IfManaged {
               index: *index,
@@ -776,10 +778,12 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
           spec,
           args,
           meta,
-          span: d.span,
+          span: d.span.clone(),
         })
       },
-      SDefKind::Const { spec_span, ty, value } => IfDef::Const(self.defconst(d, *spec_span, ty.as_ref(), value)?),
+      SDefKind::Const { spec_span, ty, value } => {
+        IfDef::Const(self.defconst(d, spec_span.clone(), ty.as_ref(), value)?)
+      },
       SDefKind::Schema(fields) => IfDef::Schema(self.schema(d, fields)?),
       SDefKind::Table(_) => unreachable!("an interface has no tables"),
     })
@@ -803,7 +807,7 @@ pub(super) fn check_implements<E: LowerEnv>(
   defs: &[Def],
   module: &ModuleName,
   interface: &ModuleName,
-  span: Span,
+  span: &Span,
 ) -> Res<(), E> {
   let ModuleData::Interface(iface) = r.resolve_module_data(interface, span)? else {
     return fail::<_, E>(K::NoSuchInterface(interface.clone()), span);

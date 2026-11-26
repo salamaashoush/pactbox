@@ -1,7 +1,6 @@
 //! Error text and the reference's located error block (`replError`).
 
 use std::fmt::Write as _;
-use std::rc::Rc;
 
 use kda_pact_ir::{LowerErrorKind, Span};
 use kda_pact_syntax::{ErrorAt, Parse, SyntaxError};
@@ -38,15 +37,10 @@ pub(crate) fn syntax_error(src: &Source, parsed: &Parse, e: &SyntaxError, eof: u
     ErrorAt::Offset(o) => (o, o),
     ErrorAt::Eof => (eof, eof),
   };
-  let span = Span {
-    start,
-    end,
-    line: src.lines.line_col(&src.text, start).line,
-  };
   Box::new(PactError::new(
     ErrorKind::Syntax(e.repl_message(&src.text, &parsed.tokens).into()),
     Vec::new(),
-    span,
+    src.source_text().span(start, end),
   ))
 }
 
@@ -59,36 +53,31 @@ pub(crate) fn syntax_error(src: &Source, parsed: &Parse, e: &SyntaxError, eof: u
 ///   at(<frame>):<file>:<span>
 /// ```
 ///
-/// Only `max 1 (endLine - startLine)` source lines are shown, so a span
-/// over three lines shows two; the caret count uses the end line's column.
-/// Every line ends in a newline and the frames are the last line, so
-/// without frames the block ends in an empty line. `frames` holds the
-/// source of each of `e`'s frames, which may differ from `src`.
+/// The header and the shown lines come from `src`, the file the error's
+/// location names when it is loaded, which the caller resolves; each
+/// frame names its own file. Only `max 1 (endLine - startLine)` source
+/// lines are shown, so a span over three lines shows two; the caret count
+/// uses the end line's column. Every line ends in a newline and the frames
+/// are the last line, so without frames the block ends in an empty line.
 #[must_use]
-pub(crate) fn located(e: &PactError, src: &Rc<Source>, frames: &[Rc<Source>]) -> String {
-  let info = src.span_info(e.repl_span());
-  let mut out = format!(
-    "{}:{}:{}: {}\n",
-    src.name,
-    info.start_line + 1,
-    info.start_col,
-    message(e)
-  );
-  let width = (info.end_line + 1).to_string().len() + 1;
-  let shown = info.end_line.saturating_sub(info.start_line).max(1);
-  for line in info.start_line..info.start_line + shown {
+pub(crate) fn located(e: &PactError, src: &Source) -> String {
+  let Span { start, end, .. } = e.repl_span();
+  let mut out = format!("{}:{}:{}: {}\n", src.name, start.line + 1, start.col, message(e));
+  let width = (end.line + 1).to_string().len() + 1;
+  let shown = end.line.saturating_sub(start.line).max(1);
+  for line in start.line..start.line + shown {
     let Some(text) = src.line(line) else { break };
     let _ = writeln!(out, "{:>width$} | {text}", line + 1);
   }
-  let carets = info.end_col.saturating_sub(info.start_col).max(1);
+  let carets = end.col.saturating_sub(start.col).max(1);
   let _ = writeln!(
     out,
     "{} | {}{}",
     " ".repeat(width),
-    " ".repeat(info.start_col as usize),
+    " ".repeat(start.col as usize),
     "^".repeat(carets as usize)
   );
-  let frames: Vec<String> = e.stack.iter().zip(frames).rev().map(|(f, src)| frame(f, src)).collect();
+  let frames: Vec<String> = e.stack.iter().rev().map(frame).collect();
   out.push_str(&frames.join("\n"));
   out.push('\n');
   out
@@ -97,11 +86,11 @@ pub(crate) fn located(e: &PactError, src: &Rc<Source>, frames: &[Rc<Source>]) ->
 /// `  at(m.f.{hash} args):file:span`. The reference abbreviates long
 /// arguments (`AbbrevPretty`); the value crate has no abbreviated rendering
 /// yet, so arguments print in full.
-fn frame(f: &StackFrame, src: &Source) -> String {
+fn frame(f: &StackFrame) -> String {
   let mut app = format!("({}", render_fqn_hash(&f.name));
   for a in &f.args {
     let _ = write!(app, " {a}");
   }
   app.push(')');
-  format!("  at{app}:{}:{}", src.name, src.span_info(f.span))
+  format!("  at{app}:{}", f.span)
 }

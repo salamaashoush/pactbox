@@ -1,0 +1,10 @@
+(begin-tx)
+(module m g
+  (defcap g () true)
+  (defun check (xs)
+    (map (lambda (x)
+      (enforce (> x 1) "too small")) xs)))
+(commit-tx)
+(defun bump (x)
+  (enforce (> x 0) "negative")
+  (+ x 1))

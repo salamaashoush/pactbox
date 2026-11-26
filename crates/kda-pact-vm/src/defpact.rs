@@ -28,8 +28,8 @@ impl Machine {
   /// reports; errors report `span`.
   pub(crate) fn init_defpact(
     &mut self,
-    span: Span,
-    site: Span,
+    span: &Span,
+    site: &Span,
     d: &DefPactClosure,
     args: Vec<PactValue>,
   ) -> Result<Value> {
@@ -65,7 +65,7 @@ impl Machine {
   /// The defpact's definition at its current version, and the step's body.
   fn defpact_step_code(
     &mut self,
-    span: Span,
+    span: &Span,
     cont: &DefPactContinuation,
     req: &DefPactStep,
     count_for_error: Option<u32>,
@@ -100,8 +100,8 @@ impl Machine {
   /// persists it.
   fn apply_pact(
     &mut self,
-    span: Span,
-    site: Span,
+    span: &Span,
+    site: &Span,
     cont: DefPactContinuation,
     ctx: &Rc<Ctx>,
     locals: Locals,
@@ -119,7 +119,7 @@ impl Machine {
       name: fqn,
       args: cont.args.clone(),
       kind: FrameKind::DefPact,
-      span: site,
+      span: site.clone(),
     };
     self.state.defpact = Some(DefPactExec {
       step_count,
@@ -153,7 +153,7 @@ impl Machine {
       DefPactState::Active(pe.clone())
     };
     if let Err(e) = self.db.write_defpact(&req.id, state) {
-      return self.fail(span, EvalError::Db(e));
+      return self.fail(span, EvalError::from(e));
     }
     self.emit_xchain_events(req.resume.as_ref(), &pe);
     Ok(Value::Pact(v))
@@ -197,8 +197,8 @@ impl Machine {
   /// own step of the same number, its state kept in the parent's.
   fn apply_nested_pact(
     &mut self,
-    span: Span,
-    site: Span,
+    span: &Span,
+    site: &Span,
     cont: &DefPactContinuation,
     req: DefPactStep,
     ctx: &Rc<Ctx>,
@@ -259,7 +259,7 @@ impl Machine {
       name: fqn,
       args: cont.args.clone(),
       kind: FrameKind::DefPact,
-      span: site,
+      span: site.clone(),
     };
     let root = code.body().root();
     let env = Env { locals, ctx };
@@ -278,13 +278,13 @@ impl Machine {
 
   /// `resumePact`: a continuation transaction's step, from the stored
   /// state or a cross-chain proof's.
-  pub(crate) fn resume_pact(&mut self, span: Span, cross_chain: Option<DefPactExec>) -> Result<PactValue> {
+  pub(crate) fn resume_pact(&mut self, span: &Span, cross_chain: Option<DefPactExec>) -> Result<PactValue> {
     let Some(req) = self.env.defpact_step.clone() else {
       return self.fail(span, EvalError::DefPactStepNotInEnvironment);
     };
     let stored = match self.db.read_defpact(&req.id) {
       Ok(s) => s,
-      Err(e) => return self.fail(span, EvalError::Db(e)),
+      Err(e) => return self.fail(span, EvalError::from(e)),
     };
     let pe = match (stored, cross_chain) {
       (Some(DefPactState::Completed), _) => return self.fail(span, EvalError::DefPactAlreadyCompleted(info(&req))),
@@ -350,7 +350,7 @@ impl Machine {
   /// `yield`: sets the step's yield, optionally for another chain.
   pub(crate) fn defpact_yield(
     &mut self,
-    span: Span,
+    span: &Span,
     obj: Arc<Object>,
     target: Option<kda_pact_value::Text>,
   ) -> Result<()> {
@@ -390,7 +390,7 @@ impl Machine {
   }
 
   /// `getCallingModule`'s current hash.
-  fn calling_module_hash(&mut self, span: Span) -> Result<kda_pact_value::ModuleHash> {
+  fn calling_module_hash(&mut self, span: &Span) -> Result<kda_pact_value::ModuleHash> {
     match self.calling_module() {
       Some(m) => Ok(self.get_module(span, &m)?.hash.clone()),
       None => self.fail(span, EvalError::Unhandled("no module call in stack".into())),
@@ -399,7 +399,7 @@ impl Machine {
 
   /// `enforceYield`: a cross-chain yield may only be resumed by the module
   /// that yielded it, at its current or a blessed hash.
-  pub(crate) fn enforce_yield(&mut self, span: Span, y: &Yield) -> Result<()> {
+  pub(crate) fn enforce_yield(&mut self, span: &Span, y: &Yield) -> Result<()> {
     let Some(p) = &y.provenance else { return Ok(()) };
     let Some(caller) = self.calling_module() else {
       return self.fail(span, EvalError::Unhandled("no module call in stack".into()));

@@ -18,7 +18,7 @@ use crate::value::{
   Value::{self, Closure as C, Pact as V},
 };
 
-pub(super) fn length(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn length(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::String(s))] => {
       let n = s.chars().count();
@@ -58,11 +58,11 @@ fn split_point(n: &Integer, len: usize) -> (bool, usize) {
   }
 }
 
-fn object_keys(m: &Machine, cx: &Cx, keys: &[P]) -> Result<Vec<Field>> {
+fn object_keys(m: &Machine, cx: &Cx<'_>, keys: &[P]) -> Result<Vec<Field>> {
   keys.iter().map(|k| m.as_string(cx, k).map(Field)).collect()
 }
 
-pub(super) fn take(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn take(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(n)), V(P::String(s))] => {
       let chars: Vec<char> = s.chars().collect();
@@ -98,7 +98,7 @@ pub(super) fn take(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn drop(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn drop(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(n)), V(P::String(s))] => {
       let chars: Vec<char> = s.chars().collect();
@@ -127,7 +127,7 @@ pub(super) fn drop(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn reverse(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn reverse(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::List(l))] => {
       m.charge(cx.span, GasArgs::Concat(Concat::List(len_int(l.len()))))?;
@@ -142,7 +142,7 @@ pub(super) fn reverse(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value>
   }
 }
 
-pub(super) fn contains(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn contains(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::String(f)), V(P::Object(o))] => {
       m.charge(cx.span, GasArgs::Search(Search::Field(o.len())))?;
@@ -164,7 +164,7 @@ pub(super) fn contains(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value
   }
 }
 
-pub(super) fn sort(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn sort(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::List(l))] => {
       if l.is_empty() {
@@ -183,7 +183,7 @@ pub(super) fn sort(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn sort_object(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn sort_object(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::List(fields)), V(P::List(objs))] => {
       if fields.is_empty() || objs.is_empty() {
@@ -214,7 +214,7 @@ pub(super) fn sort_object(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Va
   }
 }
 
-pub(super) fn distinct(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn distinct(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::List(l))] = args else {
     return m.args_error(cx, args);
   };
@@ -235,7 +235,7 @@ pub(super) fn distinct(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value
   Ok(V(P::List(out.into())))
 }
 
-pub(super) fn make_list(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn make_list(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(n)), V(v)] => {
       let size = m.size_of_value(cx.span, v)?;
@@ -247,7 +247,7 @@ pub(super) fn make_list(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Valu
   }
 }
 
-pub(super) fn enumerate(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn enumerate(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (from, to, step) = match args {
     [V(P::Integer(f)), V(P::Integer(t))] if cx.b == Builtin::Enumerate => {
       let step = Integer::from(if f > t { -1 } else { 1 });
@@ -293,7 +293,7 @@ pub(super) fn enumerate(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Valu
   Ok(V(P::List(out.into())))
 }
 
-pub(super) fn at(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn at(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(i)), V(P::List(l))] => {
       let ix = wrap_i64(i);
@@ -321,19 +321,19 @@ pub(super) fn at(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
 
 impl Machine {
   /// Applies a function a native was given and requires a Pact value back.
-  pub(crate) fn apply_for_value(&mut self, span: Span, f: &Rc<Closure>, args: Vec<Value>) -> Result<P> {
+  pub(crate) fn apply_for_value(&mut self, span: &Span, f: &Rc<Closure>, args: Vec<Value>) -> Result<P> {
     let v = self.apply(span, f, args)?;
     self.pact_value(span, v)
   }
 
   /// Applies a predicate and requires a boolean back.
-  pub(crate) fn apply_for_bool(&mut self, span: Span, f: &Rc<Closure>, args: Vec<Value>) -> Result<bool> {
+  pub(crate) fn apply_for_bool(&mut self, span: &Span, f: &Rc<Closure>, args: Vec<Value>) -> Result<bool> {
     let v = self.apply(span, f, args)?;
     self.expect_bool(span, &v)
   }
 }
 
-pub(super) fn map(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn map(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(f), V(P::List(l))] = args else {
     return m.args_error(cx, args);
   };
@@ -345,7 +345,7 @@ pub(super) fn map(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   Ok(V(P::List(out.into())))
 }
 
-pub(super) fn filter(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn filter(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(f), V(P::List(l))] = args else {
     return m.args_error(cx, args);
   };
@@ -359,7 +359,7 @@ pub(super) fn filter(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
   Ok(V(P::List(out.into())))
 }
 
-pub(super) fn fold(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn fold(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(f), V(init), V(P::List(l))] = args else {
     return m.args_error(cx, args);
   };
@@ -371,7 +371,7 @@ pub(super) fn fold(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   Ok(V(acc))
 }
 
-pub(super) fn zip(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn zip(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(f), V(P::List(l)), V(P::List(r))] = args else {
     return m.args_error(cx, args);
   };
@@ -383,7 +383,7 @@ pub(super) fn zip(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   Ok(V(P::List(out.into())))
 }
 
-pub(super) fn remove(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn remove(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(k)), V(P::Object(o))] = args else {
     return m.args_error(cx, args);
   };
@@ -395,14 +395,14 @@ pub(super) fn remove(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
   Ok(V(P::Object(Arc::new(Object::from_fields(kept)))))
 }
 
-pub(super) fn bind(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn bind(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [o @ V(P::Object(_)), C(f)] = args else {
     return m.args_error(cx, args);
   };
   m.apply(cx.span, f, vec![o.clone()])
 }
 
-pub(super) fn type_of(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn type_of(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(v)] => Ok(string(v.type_name().to_string())),
     [C(_)] => Ok(string("<<closure>>")),
@@ -410,21 +410,21 @@ pub(super) fn type_of(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value>
   }
 }
 
-pub(super) fn identity(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn identity(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(v)] => Ok(V(v.clone())),
     _ => m.args_error(cx, args),
   }
 }
 
-pub(super) fn continue_(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn continue_(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [v] => Ok(v.clone()),
     _ => m.args_error(cx, args),
   }
 }
 
-pub(super) fn compose(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn compose(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(first), C(second), arg] = args else {
     return m.args_error(cx, args);
   };
@@ -432,7 +432,7 @@ pub(super) fn compose(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value>
   m.apply(cx.span, second, vec![mid])
 }
 
-pub(super) fn cond(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn cond(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(f)] = args else {
     return m.args_error(cx, args);
   };

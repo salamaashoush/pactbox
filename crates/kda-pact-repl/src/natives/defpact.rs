@@ -60,7 +60,7 @@ pub(super) fn continue_pact(call: &Call<'_>, m: &mut Machine, args: &[Value]) ->
     resume,
   };
   m.state_mut().defpact = None;
-  let result = m.resume_defpact(step, None);
+  let result = m.resume_defpact(call.span, step, None);
   let mut env = m.tx_env().clone();
   env.defpact_step = None;
   m.set_tx_env(env);

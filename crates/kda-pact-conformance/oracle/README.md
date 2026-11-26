@@ -19,6 +19,9 @@ repository). Run them with `python3 -I`.
   have setup forms, then a `;;;` line, then the measured forms.
 - `replerr.py <file>`: the REPL's error text, first line, location
   stripped.
+- `stored_modules.py <db> <file.pact>...`: deploys each file through
+  `/send` and prints the module's `SYS:Modules` row as hex. Needs the
+  server with a `persistDir`, writing `<db>`.
 
 Each prints one JSON line per case on stdout. Two more take the binary
 and an output file as arguments and write tab-separated cases for

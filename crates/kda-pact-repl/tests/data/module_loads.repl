@@ -1,0 +1,52 @@
+;; Module loads after a commit, priced by the size of the stored module, with
+;; the REPL's locations (file, start and end).
+(env-data {"ks": ["k1"]})
+(begin-tx)
+(interface iface
+  "An interface."
+  (defconst LIMIT:integer 10)
+  (defschema point x:integer y:decimal)
+  (defun area:decimal (p:object{point}))
+  (defun TRANSFER-mgr:decimal (managed:decimal requested:decimal))
+  (defcap TRANSFER:bool (from:string amount:decimal)
+    @managed amount TRANSFER-mgr)
+  (defcap EV:bool () @event)
+  (defpact two-step:string (a:integer)))
+(define-keyset "ks" (read-keyset "ks"))
+(module m GOV
+  @doc "A module."
+  (implements iface)
+  (use iface)
+  (defcap GOV () (enforce-keyset "ks"))
+  (defschema point x:integer y:decimal)
+  (deftable points:{point})
+  (defconst C:object{point} { "x": 1, "y": 2.5 })
+  (defconst L [1 2.0 "é" true (time "2020-01-01T00:00:00Z")])
+  (defcap TRANSFER:bool (from:string amount:decimal)
+    @managed amount TRANSFER-mgr
+    (enforce (> amount 0.0) "positive"))
+  (defun TRANSFER-mgr:decimal (managed:decimal requested:decimal)
+    (- managed requested))
+  (defcap EV:bool () @event true)
+  (defun area:decimal (p:object{iface.point})
+    (bind p { "x" := x, "y" := y }
+      (* (dec x) y)))
+  (defun f (a:integer b)
+    (let* ((c (+ a 1)) (d (* c 2)))
+      (if (and (> d 1) (or false true))
+        (map (lambda (z) (+ z d)) [a b c])
+        (with-capability (EV) (try 0 (enforce-one "x" [(= a 1)]))))))
+  (defun g (m:module{iface}) (m::area { "x": 1, "y": 2.0 }))
+  (defun h () (create-user-guard (f 1 2)) (error "no") (format "{}" [LIMIT]))
+  (defpact two-step:string (a:integer)
+    (step-with-rollback (yield { "a": a }) "rb")
+    (step (resume { "a" := b } (int-to-str 10 b)))))
+(commit-tx)
+(begin-tx)
+(env-gasmodel "table")
+(env-gaslimit 100000000)
+(env-gaslog)
+(m.f 1 2)
+iface.LIMIT
+(map (print) (env-gaslog))
+(commit-tx)

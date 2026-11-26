@@ -532,7 +532,7 @@ fn errors_match_the_reference() {
   for &(name, code, expected) in CASES {
     let got = run(&mut TestEnv::default(), code)
       .err()
-      .map(|e| (e.message(), e.span.line));
+      .map(|e| (e.message(), e.span.start.line));
     let expected = expected.map(|(m, l)| (m.to_owned(), l));
     if got != expected {
       failures.push(format!("{name}: expected {expected:?}, got {got:?}"));

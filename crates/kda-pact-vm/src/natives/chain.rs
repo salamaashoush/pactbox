@@ -15,19 +15,19 @@ use crate::value::Value::{self, Pact as V};
 impl Machine {
   /// Looks a key up in the message data, charging for the lookup. `None`
   /// when the data is not an object or lacks the key.
-  pub(super) fn read_data(&mut self, cx: &Cx, key: &str) -> Result<Option<P>> {
+  pub(super) fn read_data(&mut self, cx: &Cx<'_>, key: &str) -> Result<Option<P>> {
     let P::Object(o) = &self.env.data else { return Ok(None) };
     let o = o.clone();
     self.charge(cx.span, GasArgs::ObjOp(ObjOp::Lookup(key, o.len())))?;
     Ok(o.get(key).cloned())
   }
 
-  pub(super) fn read_failure<T>(&self, cx: &Cx) -> Result<T> {
+  pub(super) fn read_failure<T>(&self, cx: &Cx<'_>) -> Result<T> {
     self.fail_user(cx.span, UserError::EnvReadFunctionFailure(cx.b.name()))
   }
 }
 
-pub(super) fn read_msg(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn read_msg(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [] => Ok(V(m.env.data.clone())),
     [V(P::String(k))] => match m.read_data(cx, k)? {
@@ -55,7 +55,7 @@ fn parse_number(s: &str) -> Option<P> {
   }
 }
 
-pub(super) fn read_integer(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn read_integer(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(k))] = args else {
     return m.args_error(cx, args);
   };
@@ -73,7 +73,7 @@ pub(super) fn read_integer(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<V
   }
 }
 
-pub(super) fn read_decimal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn read_decimal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(k))] = args else {
     return m.args_error(cx, args);
   };
@@ -92,7 +92,7 @@ pub(super) fn read_decimal(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<V
   }
 }
 
-pub(super) fn read_string(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn read_string(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(k))] = args else {
     return m.args_error(cx, args);
   };
@@ -102,7 +102,7 @@ pub(super) fn read_string(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Va
   }
 }
 
-pub(super) fn chain_data(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn chain_data(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   if !args.is_empty() {
     return m.args_error(cx, args);
   }
@@ -122,14 +122,14 @@ pub(super) fn chain_data(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Val
   )))))
 }
 
-pub(super) fn tx_hash(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn tx_hash(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   if !args.is_empty() {
     return m.args_error(cx, args);
   }
   Ok(string(kda_pact_crypto::encode_base64url(&m.env.hash.0)))
 }
 
-pub(super) fn verify_spv(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn verify_spv(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(proof_type)), V(P::Object(payload))] = args else {
     return m.args_error(cx, args);
   };
@@ -145,7 +145,7 @@ pub(super) fn verify_spv(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Val
   }
 }
 
-pub(super) fn enforce_verifier(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn enforce_verifier(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(name))] = args else {
     return m.args_error(cx, args);
   };
@@ -165,7 +165,7 @@ pub(super) fn enforce_verifier(m: &mut Machine, cx: &Cx, args: &[Value]) -> Resu
 
 impl Machine {
   /// `enforceStackTopIsDefcap`.
-  pub(super) fn stack_top_is_defcap(&self, cx: &Cx) -> Result<()> {
+  pub(super) fn stack_top_is_defcap(&self, cx: &Cx<'_>) -> Result<()> {
     match self.state.stack.last() {
       Some(f) if f.kind == FrameKind::Defcap => Ok(()),
       _ => self.native_error(cx, "native must be called within a defcap body"),

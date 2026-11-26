@@ -24,7 +24,7 @@ use crate::def::{DefKind, Governance, Interface, Module, TopLevel};
 use crate::env::LowerEnv;
 use crate::error::{LowerError, LowerErrorKind as K};
 use crate::hash::{interface_placeholder, module_placeholder};
-use crate::term::Span;
+use crate::term::{SourceName, Span};
 
 /// A lowered top-level form and the modules it depends on.
 #[derive(Debug)]
@@ -43,20 +43,40 @@ pub fn repl_module() -> (ModuleName, ModuleHash) {
   )
 }
 
-/// Lowers one top-level form. `src` must have parsed without errors, and
-/// `lines` must index it.
+/// The text a form is lowered from and the name its spans carry.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceText<'a> {
+  pub name: &'a SourceName,
+  pub text: &'a str,
+  /// Indexes `text`.
+  pub lines: &'a LineIndex,
+}
+
+impl SourceText<'_> {
+  /// The span of the byte range `start..end` of the text.
+  #[must_use]
+  pub fn span(&self, start: u32, end: u32) -> Span {
+    Span {
+      source: self.name.clone(),
+      start: self.lines.line_col(self.text, start),
+      end: self.lines.line_col(self.text, end.max(start)),
+    }
+  }
+}
+
+/// Lowers one top-level form of `source`, which must have parsed without
+/// errors. A module's or interface's `code` is left empty.
 ///
 /// # Errors
 ///
 /// The reference's desugar and resolution errors, or whatever the
 /// environment fails with while loading modules.
-pub fn lower<E: LowerEnv>(item: Item<'_>, src: &str, lines: &LineIndex, env: &mut E) -> Result<Lowered, E::Error> {
+pub fn lower<E: LowerEnv>(item: Item<'_>, source: SourceText<'_>, env: &mut E) -> Result<Lowered, E::Error> {
   let flags = env.flags();
   let host = |name: &str| env.host_native(name);
   let host_apply = |native, argc| env.host_apply(native, argc);
   let d = Desugarer {
-    lines,
-    src,
+    source,
     flags,
     host: &host,
     host_apply: &host_apply,
@@ -65,19 +85,17 @@ pub fn lower<E: LowerEnv>(item: Item<'_>, src: &str, lines: &LineIndex, env: &mu
   // mutably, so each arm desugars fully before resolving.
   match item {
     Item::Module(m) => {
-      let code = Text::from(m.0.text());
       let sm = d.module(m)?;
-      lower_module(sm, code, env)
+      lower_module(sm, env)
     },
     Item::Interface(i) => {
-      let code = Text::from(i.0.text());
       let si = d.interface(i)?;
-      lower_interface(si, code, env)
+      lower_interface(si, env)
     },
     Item::Use(u) => {
       let si = d.import(u)?;
       let mut r = Resolver::new(env);
-      r.import(&si.import, si.span)?;
+      r.import(&si.import, &si.span)?;
       let deps = r.deps;
       Ok(Lowered {
         top_level: TopLevel::Use(si.import),
@@ -131,7 +149,7 @@ fn lower_repl_def<E: LowerEnv>(sd: &SDef, env: &mut E) -> Result<Lowered, E::Err
     },
     SDefKind::Const { spec_span, ty, value } => {
       r.replace_top_level(&sd.name, fqn, DefKind::Const);
-      TopLevel::ReplDefConst(r.defconst(sd, *spec_span, ty.as_ref(), value)?)
+      TopLevel::ReplDefConst(r.defconst(sd, spec_span.clone(), ty.as_ref(), value)?)
     },
     _ => unreachable!("REPL scripts define only functions and constants at top level"),
   };
@@ -159,7 +177,7 @@ fn ordered(defs: &[SDef], module: &ModuleName) -> Result<Vec<usize>, LowerError>
         let names = cycle.iter().map(|&i| defs[i].name.clone()).collect();
         return Err(LowerError::new(
           K::RecursionDetected(module.clone(), names),
-          defs[cycle[0]].span,
+          defs[cycle[0]].span.clone(),
         ));
       },
     }
@@ -174,13 +192,13 @@ fn governance<E: LowerEnv>(sm: &SModule, name: &ModuleName, hash: &ModuleHash) -
         name: n.clone(),
         module: name.clone(),
       }),
-      sm.span,
+      sm.span.clone(),
     )
   };
   match &sm.governance {
     SGov::KeySet(raw) => match KeySetName::parse(raw) {
       Some(k) => Ok(Governance::KeySet(k)),
-      None => Err(LowerError::new(K::InvalidKeysetNameFormat(raw.clone()), sm.span).into()),
+      None => Err(LowerError::new(K::InvalidKeysetNameFormat(raw.clone()), sm.span.clone()).into()),
     },
     SGov::Cap(cap) => match find_forcing(&sm.defs, cap)? {
       Some(SDef {
@@ -210,18 +228,18 @@ fn find_forcing<'d>(defs: &'d [SDef], name: &Text) -> Result<Option<&'d SDef>, L
   Ok(None)
 }
 
-fn lower_module<E: LowerEnv>(sm: SModule, code: Text, env: &mut E) -> Result<Lowered, E::Error> {
+fn lower_module<E: LowerEnv>(sm: SModule, env: &mut E) -> Result<Lowered, E::Error> {
   let placeholder = module_placeholder();
   let mut r = Resolver::new(env);
   let name = r.mangle(sm.name.clone());
   let governance = governance::<E>(&sm, &name, &placeholder)?;
   let order = ordered(&sm.defs, &name)?;
   for imp in &sm.imports {
-    r.import(&imp.import, sm.span)?;
+    r.import(&imp.import, &sm.span)?;
   }
   let mut implements = Vec::with_capacity(sm.implements.len());
   for i in &sm.implements {
-    implements.push(r.resolve_interface_name(i, sm.span)?);
+    implements.push(r.resolve_interface_name(i, &sm.span)?);
   }
   r.current = Some(Current {
     name: name.clone(),
@@ -233,7 +251,7 @@ fn lower_module<E: LowerEnv>(sm: SModule, code: Text, env: &mut E) -> Result<Low
   for i in order {
     let sd = &sm.defs[i];
     if !seen.insert(sd.name.clone()) {
-      return Err(duplicate(&sd.name, &name, sm.span).into());
+      return Err(duplicate(&sd.name, &name, &sm.span).into());
     }
     let def = r.def(sd)?;
     r.bind_own(&sd.name, &placeholder, def.kind(), true);
@@ -241,7 +259,7 @@ fn lower_module<E: LowerEnv>(sm: SModule, code: Text, env: &mut E) -> Result<Low
   }
   r.current = None;
   for i in &implements {
-    check_implements(&mut r, &defs, &name, i, sm.span)?;
+    check_implements(&mut r, &defs, &name, i, &sm.span)?;
   }
   let module = Module {
     name,
@@ -252,7 +270,7 @@ fn lower_module<E: LowerEnv>(sm: SModule, code: Text, env: &mut E) -> Result<Low
     implements,
     hash: placeholder,
     tx_hash: r.env.tx_hash(),
-    code,
+    code: Text::default(),
     span: sm.span,
   };
   r.env.module_lowered(&module)?;
@@ -262,13 +280,13 @@ fn lower_module<E: LowerEnv>(sm: SModule, code: Text, env: &mut E) -> Result<Low
   })
 }
 
-fn lower_interface<E: LowerEnv>(si: SInterface, code: Text, env: &mut E) -> Result<Lowered, E::Error> {
+fn lower_interface<E: LowerEnv>(si: SInterface, env: &mut E) -> Result<Lowered, E::Error> {
   let placeholder = interface_placeholder();
   let mut r = Resolver::new(env);
   let name = r.mangle(si.name.clone());
   let order = ordered(&si.defs, &name)?;
   for imp in &si.imports {
-    r.import(&imp.import, si.span)?;
+    r.import(&imp.import, &si.span)?;
   }
   r.current = Some(Current {
     name: name.clone(),
@@ -281,7 +299,7 @@ fn lower_interface<E: LowerEnv>(si: SInterface, code: Text, env: &mut E) -> Resu
   for i in order {
     let sd = &si.defs[i];
     if !seen.insert(sd.name.clone()) {
-      return Err(duplicate(&sd.name, &name, si.span).into());
+      return Err(duplicate(&sd.name, &name, &si.span).into());
     }
     let def = r.if_def(sd, &functions)?;
     if let Some(kind) = def.kind() {
@@ -298,7 +316,7 @@ fn lower_interface<E: LowerEnv>(si: SInterface, code: Text, env: &mut E) -> Resu
     imports: si.imports.into_iter().map(|i| i.import).collect(),
     hash: placeholder,
     tx_hash: r.env.tx_hash(),
-    code,
+    code: Text::default(),
     span: si.span,
   };
   r.env.interface_lowered(&interface)?;
@@ -308,12 +326,12 @@ fn lower_interface<E: LowerEnv>(si: SInterface, code: Text, env: &mut E) -> Resu
   })
 }
 
-fn duplicate(def: &Text, module: &ModuleName, span: Span) -> LowerError {
+fn duplicate(def: &Text, module: &ModuleName, span: &Span) -> LowerError {
   LowerError::new(
     K::DuplicateDefinition(QualifiedName {
       name: def.clone(),
       module: module.clone(),
     }),
-    span,
+    span.clone(),
   )
 }

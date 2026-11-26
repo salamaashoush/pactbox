@@ -19,7 +19,7 @@ pub(super) fn begin(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<
   let mode = m.tx_env().mode;
   let id = match m.db_mut().begin_tx(mode) {
     Ok(id) => id,
-    Err(e) => return call.eval_error(m, EvalError::Db(e)),
+    Err(e) => return call.eval_error(m, EvalError::from(e)),
   };
   let tx = id.map(|id| (id, name));
   call.host.session().tx.clone_from(&tx);
@@ -31,7 +31,7 @@ pub(super) fn commit(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
     return call.args_error(m, args);
   }
   if let Err(e) = m.db_mut().commit_tx() {
-    return call.eval_error(m, EvalError::Db(e));
+    return call.eval_error(m, EvalError::from(e));
   }
   finish(call, m, "Commit Tx")
 }
@@ -41,7 +41,7 @@ pub(super) fn rollback(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Resu
     return call.args_error(m, args);
   }
   if let Err(e) = m.db_mut().rollback_tx() {
-    return call.eval_error(m, EvalError::Db(e));
+    return call.eval_error(m, EvalError::from(e));
   }
   finish(call, m, "Rollback Tx")
 }

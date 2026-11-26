@@ -580,7 +580,14 @@ impl Sizer {
     self.list(m.implements.iter(), Self::module_name)?;
     self.bytes_of(&m.hash.0)?;
     self.bytes_of(&m.tx_hash)?;
+    self.legacy_code(&m.code)?;
     self.info()
+  }
+
+  /// A Pact 4 module's source, which the reference sizes only when there
+  /// is one.
+  fn legacy_code(&mut self, code: &str) -> R {
+    if code.is_empty() { Ok(()) } else { self.text(code) }
   }
 
   fn if_def(&mut self, d: &IfDef) -> R {
@@ -624,6 +631,7 @@ impl Sizer {
     self.list(i.imports.iter(), Self::import)?;
     self.bytes_of(&i.hash.0)?;
     self.bytes_of(&i.tx_hash)?;
+    self.legacy_code(&i.code)?;
     self.info()
   }
 

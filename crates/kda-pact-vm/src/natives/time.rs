@@ -12,7 +12,7 @@ use crate::value::Value::{self, Pact as V};
 
 const ISO: &str = "%Y-%m-%dT%H:%M:%SZ";
 
-pub(super) fn time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -22,7 +22,7 @@ pub(super) fn time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn parse_time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn parse_time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(fmt)), V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };
@@ -35,7 +35,7 @@ pub(super) fn parse_time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Val
   }
 }
 
-pub(super) fn format_time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn format_time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(fmt)), V(P::Time(t))] = args else {
     return m.args_error(cx, args);
   };
@@ -43,7 +43,7 @@ pub(super) fn format_time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Va
   Ok(string(t.format(fmt)))
 }
 
-pub(super) fn add_time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn add_time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Time(t)), V(P::Decimal(d))] => Ok(V(P::Time(t.add_seconds(d)))),
     [V(P::Time(t)), V(P::Integer(i))] => Ok(V(P::Time(t.add_seconds(&Decimal::from_integer(i.clone()))))),
@@ -51,7 +51,7 @@ pub(super) fn add_time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value
   }
 }
 
-pub(super) fn diff_time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn diff_time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Time(a)), V(P::Time(b))] => Ok(V(P::Decimal(a.diff_seconds(*b)))),
     _ => m.args_error(cx, args),
@@ -60,7 +60,7 @@ pub(super) fn diff_time(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Valu
 
 /// `hours`, `minutes` and `days`: seconds as a decimal, multiplied in the
 /// steps the reference takes.
-pub(super) fn duration(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn duration(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let steps: &[i64] = match cx.b {
     Builtin::Minutes => &[60],
     Builtin::Hours => &[60, 60],

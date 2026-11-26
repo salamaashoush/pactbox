@@ -721,8 +721,26 @@ Encodings, each an array, tag first where there is one:
   `stepHasRollback`. `Yield`: `[map data, maybe provenance, maybe source
   chain]`. `Provenance`: `[chain id, module hash]`. `DefPactContinuation`:
   `[qualifiedname, list args]`.
-- Module data (`CB:740-925`) belongs to the module hash work; see
-  `docs/reference/lowering.md`.
+- `ModuleData` (`CB:740-925`), the `SYS:Modules` row: `[0, module, map
+  fqn->def]` or `[1, interface, map fqn->def]`, but the array header says
+  **2** items while three follow; the decoder expects the same header.
+  The map holds the definitions of other modules the code reaches, keys
+  ascending. `Module`: `[name, governance, list defs, set blessed, list
+  imports, list implements, hash, tx hash, info]`; `Interface`: `[name,
+  list defs, list imports, hash, tx hash, info]`. The source is not in
+  the encoding (decoded modules get empty code); it is written separately
+  to `SYS:ModuleSources` under `module{hash}`. Definitions and terms are
+  the module hash's grammar (`docs/reference/lowering.md`) with real
+  hashes and each `info` filled in: on chain (`LineInfo`,
+  `serialisePact_lineinfo_pact51`) the zero-based start line as a bare
+  integer; in the REPL (`FileLocSpanInfo`,
+  `serialisePact_repl_fileLocSpanInfo`) `[file text, [start line, start
+  column, end line, end column]]`, and natives are numbered as
+  `ReplCoreBuiltin`. Both verified byte for byte against the server's
+  rows and the REPL's `MOpLoadModule` sizes.
+- A module read from the database is charged
+  `MOpLoadModule <length of the stored document>`
+  (`MockPersistence.hs:262-270`, `SQLite.hs:408`).
 
 Decoded example, row `k1` of a user table (observed bytes):
 

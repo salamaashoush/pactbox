@@ -54,8 +54,8 @@ impl PactError {
 
   /// Where the REPL reports the error.
   #[must_use]
-  pub fn repl_span(&self) -> Span {
-    self.call_site.unwrap_or(self.span)
+  pub fn repl_span(&self) -> &Span {
+    self.call_site.as_ref().unwrap_or(&self.span)
   }
 
   #[must_use]
@@ -92,7 +92,7 @@ impl PactError {
       Some(f) => render_fqn_hash(&f.name),
       None => "<toplevel>".to_owned(),
     };
-    format!("{origin}:{}", self.span.line)
+    format!("{origin}:{}", self.span.start.line)
   }
 }
 
@@ -222,6 +222,17 @@ impl std::fmt::Display for Version {
 }
 
 /// A defpact step as the defpact errors report it.
+/// A database failure as the evaluator raises it: the reference's
+/// `DbOpError`, or an unknown exception for a failure of the storage engine.
+impl From<DbError> for EvalError {
+  fn from(e: DbError) -> Self {
+    match e {
+      DbError::Backend(t) => Self::UnknownException(t),
+      e => Self::Db(e),
+    }
+  }
+}
+
 #[derive(Clone, Debug)]
 pub struct StepInfo {
   pub id: DefPactId,
@@ -814,6 +825,7 @@ fn db_pieces(e: &DbError) -> Vec<String> {
     ],
     DbError::OpDisallowed => vec![s("Operation is not allowed in read-only or system-only mode.")],
     DbError::MultipleRowsReturnedFromSingleWrite => vec![s("Multiple rows were returned from a single write.")],
+    DbError::Backend(t) => vec![t.to_string()],
   }
 }
 

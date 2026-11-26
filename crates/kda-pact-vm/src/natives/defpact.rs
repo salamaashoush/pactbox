@@ -7,7 +7,7 @@ use crate::error::{EvalError, Result, StepInfo};
 use crate::machine::Machine;
 use crate::value::Value::{self, Closure as C, Pact as V};
 
-pub(super) fn yield_(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn yield_(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (o, target) = match args {
     [V(P::Object(o))] => (o.clone(), None),
     [V(P::Object(o)), V(P::String(c))] => (o.clone(), Some(c.clone())),
@@ -17,7 +17,7 @@ pub(super) fn yield_(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
   Ok(V(P::Object(o)))
 }
 
-pub(super) fn resume(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn resume(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(f)] = args else {
     return m.args_error(cx, args);
   };
@@ -38,7 +38,7 @@ pub(super) fn resume(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
   m.apply(cx.span, f, vec![V(P::Object(y.data.clone()))])
 }
 
-pub(super) fn pact_id(m: &mut Machine, cx: &Cx, _args: &[Value]) -> Result<Value> {
+pub(super) fn pact_id(m: &mut Machine, cx: &Cx<'_>, _args: &[Value]) -> Result<Value> {
   let id = m.defpact_id(cx.span)?;
   Ok(string(id.0))
 }

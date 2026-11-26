@@ -22,14 +22,14 @@ fn restore(m: &mut Machine, saved: State) {
 }
 
 fn pass(call: &Call<'_>, name: &str, text: String) -> Value {
-  call.host.record(name, call.location(), TestOutcome::Passed);
+  call.host.record(name, call.span.clone(), TestOutcome::Passed);
   string(text)
 }
 
 fn fail(call: &Call<'_>, name: &str, text: String) -> Value {
   call
     .host
-    .record(name, call.location(), TestOutcome::Failed(text.clone()));
+    .record(name, call.span.clone(), TestOutcome::Failed(text.clone()));
   string(text)
 }
 
@@ -67,7 +67,7 @@ pub(super) fn expect(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
       let text = "FAILURE: expect expression did not return a pact value for comparison";
       call
         .host
-        .record(name, call.location(), TestOutcome::Failed(text.to_owned()));
+        .record(name, call.span.clone(), TestOutcome::Failed(text.to_owned()));
       call.user_error(m, text)
     },
     Err(e) if call.host.catchable(&e) => {
@@ -144,7 +144,7 @@ pub(super) fn expect_that(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> R
     _ => {
       call.host.record(
         name,
-        call.location(),
+        call.span.clone(),
         TestOutcome::Failed("FAILURE: expect-that expression did not return a boolean".to_owned()),
       );
       call.native_failure(m, "Expect-that: condition did not return a boolean")

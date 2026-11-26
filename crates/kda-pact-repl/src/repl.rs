@@ -4,6 +4,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use kda_pact_ir::Span;
 use kda_pact_syntax::{Entry, ErrorAt, SyntaxErrorKind, SyntaxKind, parse};
 use kda_pact_value::Text;
 use kda_pact_vm::{Machine, PactError};
@@ -11,7 +12,7 @@ use kda_pact_vm::{Machine, PactError};
 use crate::host::{Host, ReplConfig};
 use crate::output::Output;
 use crate::render;
-use crate::source::{Location, Source};
+use crate::source::Source;
 
 /// One REPL session: an evaluator over an in-memory database, plus the
 /// state REPL natives keep.
@@ -52,7 +53,7 @@ impl Repl {
 
   fn finish(&self, result: Result<(), Box<PactError>>) -> Result<(), ReplError> {
     let Err(error) = result else { return Ok(()) };
-    let top = self.host.take_error_source();
+    let current = self.host.take_error_source();
     if let Some(io) = self.host.take_io_failure() {
       return Err(ReplError::Io {
         path: io.path,
@@ -62,8 +63,8 @@ impl Repl {
     if render::is_abort(&error) {
       return Err(ReplError::Abort(error.to_string()));
     }
-    let (source, frames) = self.host.error_sources(&error, &top);
-    Err(ReplError::Pact { error, source, frames })
+    let source = self.host.loaded(&error.repl_span().source).unwrap_or(current);
+    Err(ReplError::Pact { error, source })
   }
 
   /// Every `expect`-style result recorded so far, in execution order.
@@ -91,13 +92,9 @@ pub fn is_incomplete(code: &str) -> bool {
 
 #[derive(Debug)]
 pub enum ReplError {
-  /// A Pact error, with the source its location is in and the source
-  /// each of its stack frames' locations is in.
-  Pact {
-    error: Box<PactError>,
-    source: Rc<Source>,
-    frames: Vec<Rc<Source>>,
-  },
+  /// A Pact error, with the source whose lines it shows: the loaded file
+  /// its location names, or else the file it left.
+  Pact { error: Box<PactError>, source: Rc<Source> },
   /// A script, or a file it loads, could not be read.
   Io { path: String, error: std::io::Error },
   /// The reference's process aborted with this message, which no handler
@@ -111,7 +108,7 @@ impl fmt::Display for ReplError {
   /// read; the bare message of an abort.
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Pact { error, source, frames } => f.write_str(&render::located(error, source, frames)),
+      Self::Pact { error, source } => f.write_str(&render::located(error, source)),
       Self::Io { path, error } => write!(f, "{path}: {error}"),
       Self::Abort(message) => f.write_str(message),
     }
@@ -131,7 +128,7 @@ pub enum TestOutcome {
 #[derive(Clone, Debug)]
 pub struct TestResult {
   pub name: Text,
-  pub location: Location,
+  pub location: Span,
   pub outcome: TestOutcome,
 }
 

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use kda_pact_ir::{Body, Def, Expr, ExprId, Form, HostNativeId, Literal, LowerError, NameKind, TopLevel};
+use kda_pact_ir::{Body, Def, Expr, ExprId, Form, HostNativeId, LineCol, Literal, LowerError, NameKind, TopLevel};
 use kda_pact_value::{NamespaceName, Text, Type};
 
 use crate::env::{TestEnv, run};
@@ -313,12 +313,12 @@ fn host_natives_take_the_application_span() {
     panic!("not an application")
   };
   assert_eq!(b.span(*func), b.span(app));
-  assert_eq!((b.span(app).start, b.span(app).line), (7, 1));
+  assert_eq!(b.span(app).start, LineCol { line: 1, col: 2 });
   let Expr::Nullary(inner) = b.expr(args[2]) else {
     panic!("not suspended")
   };
   assert_eq!(b.span(args[2]), b.span(*inner));
-  assert_eq!(b.span(*inner).start, 21);
+  assert_eq!(b.span(*inner).start, LineCol { line: 1, col: 16 });
 }
 
 #[test]
@@ -363,8 +363,12 @@ fn deps_name_other_modules_used() {
   let parse = kda_pact_syntax::parse(src, kda_pact_syntax::Entry::Repl);
   let lines = kda_pact_syntax::LineIndex::new(src);
   let item = kda_pact_syntax::ast::SourceFile::new(src, &parse).items().next();
-  let lowered =
-    kda_pact_ir::lower(item.expect("item"), src, &lines, &mut env).unwrap_or_else(|e| panic!("{}", e.message()));
+  let source = kda_pact_ir::SourceText {
+    name: &kda_pact_ir::SourceName::default(),
+    text: src,
+    lines: &lines,
+  };
+  let lowered = kda_pact_ir::lower(item.expect("item"), source, &mut env).unwrap_or_else(|e| panic!("{}", e.message()));
   let deps: Vec<String> = lowered.deps.iter().map(ToString::to_string).collect();
   assert_eq!(deps, ["a"]);
 }

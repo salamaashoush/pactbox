@@ -80,7 +80,7 @@ fn pack_message(o: &Object) -> std::result::Result<Vec<u8>, HyperlaneError> {
   Ok(out)
 }
 
-pub(super) fn message_id(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn message_id(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Object(o))] = args else {
     return m.args_error(cx, args);
   };
@@ -122,7 +122,7 @@ fn encode_token(o: &Object) -> std::result::Result<String, HyperlaneError> {
   Ok(kda_pact_crypto::encode_base64url(&out))
 }
 
-pub(super) fn encode_token_message(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn encode_token_message(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Object(o))] = args else {
     return m.args_error(cx, args);
   };
@@ -135,7 +135,7 @@ pub(super) fn encode_token_message(m: &mut Machine, cx: &Cx, args: &[Value]) -> 
   }
 }
 
-pub(super) fn decode_token_message(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn decode_token_message(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(s))] = args else {
     return m.args_error(cx, args);
   };

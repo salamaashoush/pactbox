@@ -13,7 +13,7 @@ use crate::machine::{Machine, qualified};
 use crate::state::{PactEvent, QualCap};
 use crate::value::Value::{self, Pact as V};
 
-pub(super) fn require_capability(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn require_capability(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::CapToken(t))] = args else {
     return m.args_error(cx, args);
   };
@@ -30,7 +30,7 @@ pub(super) fn require_capability(m: &mut Machine, cx: &Cx, args: &[Value]) -> Re
   }
 }
 
-pub(super) fn compose_capability(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn compose_capability(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::CapToken(t))] = args else {
     return m.args_error(cx, args);
   };
@@ -49,7 +49,7 @@ pub(super) fn compose_capability(m: &mut Machine, cx: &Cx, args: &[Value]) -> Re
   m.eval_cap(cx.span, &env, t, Pop::Composed, true, After::Value(boolean(true)))
 }
 
-pub(super) fn install_capability(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn install_capability(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::CapToken(t))] = args else {
     return m.args_error(cx, args);
   };
@@ -60,7 +60,7 @@ pub(super) fn install_capability(m: &mut Machine, cx: &Cx, args: &[Value]) -> Re
   Ok(string("Installed capability"))
 }
 
-pub(super) fn emit_event(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn emit_event(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::CapToken(t))] = args else {
     return m.args_error(cx, args);
   };

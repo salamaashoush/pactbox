@@ -26,14 +26,14 @@ use crate::value::{Ctx, Value};
 /// What every native receives besides its arguments: which native it is
 /// (several share an implementation), where it was referenced, and the
 /// context it captured there.
-pub(crate) struct Cx {
+pub(crate) struct Cx<'a> {
   pub b: Builtin,
-  pub span: Span,
+  pub span: &'a Span,
   pub ctx: Rc<Ctx>,
 }
 
 /// A native's implementation.
-type NativeImpl = fn(&mut Machine, &Cx, &[Value]) -> Result<Value>;
+type NativeImpl = fn(&mut Machine, &Cx<'_>, &[Value]) -> Result<Value>;
 
 /// Implementations indexed by `Builtin` ordinal.
 const NATIVES: [NativeImpl; 138] = [
@@ -172,24 +172,18 @@ const NATIVES: [NativeImpl; 138] = [
   hyperlane::encode_token_message, // HyperlaneEncodeMessage
   db::read,                        // ReadWithFields
   namespace::list_modules,         // ListModules
-  unsupported,                     // StaticRedeploy
+  namespace::static_redeploy,      // StaticRedeploy
   crypto::keccak256,               // HashKeccak256
   crypto::poseidon,                // HashPoseidon
 ];
 
-pub(crate) fn call(m: &mut Machine, b: Builtin, args: &[Value], ctx: &Rc<Ctx>, span: Span) -> Result<Value> {
+pub(crate) fn call(m: &mut Machine, b: Builtin, args: &[Value], ctx: &Rc<Ctx>, span: &Span) -> Result<Value> {
   let cx = Cx {
     b,
     span,
     ctx: ctx.clone(),
   };
   NATIVES[usize::from(b.ordinal())](m, &cx, args)
-}
-
-/// A native this evaluator does not implement yet. It fails rather than
-/// guess.
-fn unsupported(m: &mut Machine, cx: &Cx, _args: &[Value]) -> Result<Value> {
-  m.fail(cx.span, EvalError::Unsupported(cx.b.name()))
 }
 
 pub(crate) fn kind(v: &Value) -> ArgKind {
@@ -201,7 +195,7 @@ pub(crate) fn kind(v: &Value) -> ArgKind {
 
 impl Machine {
   /// The native was given arguments of the wrong shape.
-  pub(crate) fn args_error<T>(&self, cx: &Cx, args: &[Value]) -> Result<T> {
+  pub(crate) fn args_error<T>(&self, cx: &Cx<'_>, args: &[Value]) -> Result<T> {
     self.fail(
       cx.span,
       EvalError::NativeArguments {
@@ -211,7 +205,7 @@ impl Machine {
     )
   }
 
-  pub(crate) fn native_error<T>(&self, cx: &Cx, message: &str) -> Result<T> {
+  pub(crate) fn native_error<T>(&self, cx: &Cx<'_>, message: &str) -> Result<T> {
     self.fail(
       cx.span,
       EvalError::NativeExecution {
@@ -222,7 +216,7 @@ impl Machine {
   }
 
   /// The call stack must be empty.
-  pub(crate) fn top_level_only(&self, cx: &Cx) -> Result<()> {
+  pub(crate) fn top_level_only(&self, cx: &Cx<'_>) -> Result<()> {
     if self.state.stack.is_empty() {
       Ok(())
     } else {
@@ -231,7 +225,7 @@ impl Machine {
   }
 
   /// `asString` on a list element: the error names only that element.
-  pub(crate) fn as_string(&self, cx: &Cx, v: &PactValue) -> Result<kda_pact_value::Text> {
+  pub(crate) fn as_string(&self, cx: &Cx<'_>, v: &PactValue) -> Result<kda_pact_value::Text> {
     match v {
       PactValue::String(s) => Ok(s.clone()),
       other => self.fail(

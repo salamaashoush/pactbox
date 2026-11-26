@@ -8,7 +8,7 @@ use std::sync::Arc;
 use kda_pact_ir::hash::hash_top_level;
 use kda_pact_ir::{
   Body, Builtin, ConstValue, Def, DefKind, Expr, ExprId, Flags, HostApply, HostNativeId, IfDef, Literal, LowerEnv,
-  LowerError, ModuleData, Span, TopLevel, lower,
+  LowerError, ModuleData, SourceName, SourceText, Span, TopLevel, lower,
 };
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::{Entry, LineIndex, parse};
@@ -97,11 +97,11 @@ impl LowerEnv for TestEnv {
     Hash(Arc::from(&[][..]))
   }
 
-  fn lookup_module_data(&mut self, name: &ModuleName, _: Span) -> Result<Option<ModuleData>, LowerError> {
+  fn lookup_module_data(&mut self, name: &ModuleName, _: &Span) -> Result<Option<ModuleData>, LowerError> {
     Ok(self.modules.get(name).cloned())
   }
 
-  fn lookup_module(&mut self, name: &ModuleName, _: Span) -> Result<Option<ModuleData>, LowerError> {
+  fn lookup_module(&mut self, name: &ModuleName, _: &Span) -> Result<Option<ModuleData>, LowerError> {
     Ok(self.modules.get(name).cloned())
   }
 
@@ -211,7 +211,12 @@ pub(crate) fn run(env: &mut TestEnv, src: &str) -> Result<Vec<TopLevel>, LowerEr
   let mut out = Vec::new();
   let items: Vec<Item<'_>> = SourceFile::new(src, &parse).items().collect();
   for item in items {
-    let lowered = lower(item, src, &lines, env)?;
+    let source = SourceText {
+      name: &SourceName::default(),
+      text: src,
+      lines: &lines,
+    };
+    let lowered = lower(item, source, env)?;
     out.push(env.commit(lowered.top_level));
   }
   Ok(out)

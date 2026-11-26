@@ -2,17 +2,86 @@
 //! sugar removed. This is the language the module hash encodes, so its
 //! shape follows the reference's term language; spans never affect the hash.
 
+use std::fmt;
+use std::sync::Arc;
+
+use kda_pact_syntax::LineCol;
 use kda_pact_value::{Field, ModuleHash, ModuleName, PactValue, Text, Type};
 
 use crate::builtin::Builtin;
 
-/// Where an expression came from: a byte range in its source text and the
-/// zero-based line, which is all a module loaded from storage still has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// The name of the source a span is in: a file path in the REPL, empty for
+/// transaction code. Cloning shares the name.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SourceName(Option<Arc<str>>);
+
+impl SourceName {
+  #[must_use]
+  pub fn new(name: &str) -> Self {
+    Self((!name.is_empty()).then(|| Arc::from(name)))
+  }
+
+  #[must_use]
+  pub fn as_str(&self) -> &str {
+    self.0.as_deref().unwrap_or_default()
+  }
+
+  #[must_use]
+  pub fn is_empty(&self) -> bool {
+    self.0.is_none()
+  }
+}
+
+impl From<&str> for SourceName {
+  fn from(name: &str) -> Self {
+    Self::new(name)
+  }
+}
+
+impl fmt::Display for SourceName {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.as_str())
+  }
+}
+
+impl fmt::Debug for SourceName {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Debug::fmt(self.as_str(), f)
+  }
+}
+
+/// Where an expression came from: its source and the zero-based lines and
+/// code-point columns it starts and ends at, the reference's `SpanInfo`.
+/// A module read from chain storage keeps only its start lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Span {
-  pub start: u32,
-  pub end: u32,
-  pub line: u32,
+  pub source: SourceName,
+  pub start: LineCol,
+  pub end: LineCol,
+}
+
+impl Span {
+  /// The positions alone, `sl:sc-el:ec`.
+  #[must_use]
+  pub fn positions(&self) -> impl fmt::Display + '_ {
+    Positions(self)
+  }
+}
+
+struct Positions<'a>(&'a Span);
+
+impl fmt::Display for Positions<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let Span { start, end, .. } = self.0;
+    write!(f, "{}:{}-{}:{}", start.line, start.col, end.line, end.col)
+  }
+}
+
+/// `file:sl:sc-el:ec`, as the REPL reports a location.
+impl fmt::Display for Span {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "{}:{}", self.source, self.positions())
+  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,8 +203,8 @@ impl Body {
   }
 
   #[must_use]
-  pub fn span(&self, id: ExprId) -> Span {
-    self.spans[id.0 as usize]
+  pub fn span(&self, id: ExprId) -> &Span {
+    &self.spans[id.0 as usize]
   }
 
   pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {

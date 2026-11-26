@@ -35,7 +35,7 @@ impl Machine {
 
   /// The module guard on capabilities and tables: the caller must be the
   /// module itself or hold its admin.
-  pub(crate) fn guard_module_call(&self, span: Span, module: &ModuleName) -> Result<()> {
+  pub(crate) fn guard_module_call(&self, span: &Span, module: &ModuleName) -> Result<()> {
     if self.calling_module().as_ref() == Some(module) || self.state.caps.module_admin.contains(module) {
       Ok(())
     } else {
@@ -49,7 +49,7 @@ impl Machine {
   /// unmanaged capability stays granted.
   pub(crate) fn eval_cap(
     &mut self,
-    span: Span,
+    span: &Span,
     env: &Env,
     token: &CapToken,
     pop: Pop,
@@ -84,7 +84,7 @@ impl Machine {
       name: token.name.clone(),
       args: token.args.clone(),
       kind: FrameKind::Defcap,
-      span,
+      span: span.clone(),
     };
     let event = normal.then(|| event_of(token));
     match &cap.meta {
@@ -163,7 +163,7 @@ impl Machine {
 
   /// The installed one-shot capability, installing it from a signature
   /// scoped to exactly this token if needed.
-  fn auto_managed(&mut self, span: Span, token: &CapToken, qual: &QualCap) -> Result<usize> {
+  fn auto_managed(&mut self, span: &Span, token: &CapToken, qual: &QualCap) -> Result<usize> {
     if let Some(i) = self.state.caps.managed.iter().position(|m| m.cap == *qual) {
       return Ok(i);
     }
@@ -176,7 +176,7 @@ impl Machine {
   /// The installed capability matching the token without its managed
   /// argument, installing the signed token with the same other arguments
   /// if needed.
-  fn user_managed(&mut self, span: Span, token: &CapToken, qual: &QualCap, index: usize) -> Result<ManagedCap> {
+  fn user_managed(&mut self, span: &Span, token: &CapToken, qual: &QualCap, index: usize) -> Result<ManagedCap> {
     let filtered = QualCap {
       name: qual.name.clone(),
       args: without(&token.args, index),
@@ -204,7 +204,7 @@ impl Machine {
 
   /// Applies the manager to the installed and requested values; its result
   /// becomes the installed value.
-  fn run_manager(&mut self, span: Span, env: &Env, mcap: &ManagedCap, requested: PactValue) -> Result<()> {
+  fn run_manager(&mut self, span: &Span, env: &Env, mcap: &ManagedCap, requested: PactValue) -> Result<()> {
     let Managed::Param { manager, value, index } = &mcap.managed else {
       return Ok(());
     };
@@ -232,7 +232,7 @@ impl Machine {
 
   /// A defcap body under its frame, without the reentrancy narrowing that
   /// unmanaged capabilities get.
-  fn run_cap_body(&mut self, span: Span, frame: StackFrame, code: &Code, root: ExprId, env: &Env) -> Result<()> {
+  fn run_cap_body(&mut self, span: &Span, frame: StackFrame, code: &Code, root: ExprId, env: &Env) -> Result<()> {
     self.push_frame(span, frame)?;
     let v = self.eval(code, root, env)?;
     self.pop_frame(span, None, v)?;
@@ -241,7 +241,7 @@ impl Machine {
 
   fn finish_cap(
     &mut self,
-    span: Span,
+    span: &Span,
     pop: Pop,
     event: Option<PactEvent>,
     replace: Option<QualCap>,
@@ -281,7 +281,7 @@ impl Machine {
   }
 
   /// `installCap`: records a managed capability; returns its index.
-  pub(crate) fn install_cap(&mut self, span: Span, token: &CapToken, autonomous: bool) -> Result<usize> {
+  pub(crate) fn install_cap(&mut self, span: &Span, token: &CapToken, autonomous: bool) -> Result<usize> {
     let def = self.defcap(span, &token.name)?;
     let DefView::Cap(cap) = def.view() else {
       return self.invariant(span, Invariant::ExpectedDefCap(token.name.clone()));
@@ -344,7 +344,7 @@ impl Machine {
 
   /// Emits an event without checking the caller, applying the legacy-hash
   /// and disabled-events flags.
-  pub(crate) fn emit_event_unchecked(&mut self, span: Span, mut e: PactEvent) -> Result<()> {
+  pub(crate) fn emit_event_unchecked(&mut self, span: &Span, mut e: PactEvent) -> Result<()> {
     if self.flag(Flag::EnableLegacyEventHashes) {
       e.module_hash = self.get_module(span, &e.module)?.hash.clone();
     }
@@ -355,7 +355,7 @@ impl Machine {
   }
 
   /// `emitEvent`: the calling module must be the event's.
-  pub(crate) fn emit_event_checked(&mut self, span: Span, e: PactEvent) -> Result<()> {
+  pub(crate) fn emit_event_checked(&mut self, span: &Span, e: PactEvent) -> Result<()> {
     match self.calling_module() {
       Some(m) if m == e.module => {
         if !self.flag(Flag::DisablePactEvents) {
@@ -372,7 +372,7 @@ impl Machine {
   /// signers can scope signatures to.
   pub(crate) fn with_magic_cap<T>(
     &mut self,
-    span: Span,
+    span: &Span,
     name: &str,
     param: &str,
     f: impl FnOnce(&mut Self) -> Result<T>,
@@ -403,7 +403,7 @@ impl Machine {
   }
 
   /// `acquireModuleAdmin`: runs the module's governance and records admin.
-  pub(crate) fn acquire_module_admin(&mut self, span: Span, env: &Env, module: &kda_pact_ir::Module) -> Result<()> {
+  pub(crate) fn acquire_module_admin(&mut self, span: &Span, env: &Env, module: &kda_pact_ir::Module) -> Result<()> {
     if self.state.caps.module_admin.contains(&module.name) {
       return Ok(());
     }

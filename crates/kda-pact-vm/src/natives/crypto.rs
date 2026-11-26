@@ -59,7 +59,7 @@ fn from_g2(p: G2Point) -> Value {
 }
 
 impl Machine {
-  fn curve_error<T>(&self, cx: &Cx, e: CurveError) -> Result<T> {
+  fn curve_error<T>(&self, cx: &Cx<'_>, e: CurveError) -> Result<T> {
     match e {
       CurveError::NotOnCurve => self.fail(cx.span, EvalError::PointNotOnCurve),
       // The reference's field arithmetic throws a Haskell exception here.
@@ -72,7 +72,7 @@ impl Machine {
   }
 }
 
-pub(super) fn pairing_check(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn pairing_check(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::List(p1s)), V(P::List(p2s))] = args else {
     return m.args_error(cx, args);
   };
@@ -106,7 +106,7 @@ pub(super) fn pairing_check(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<
   }
 }
 
-pub(super) fn scalar_mult(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn scalar_mult(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(group)), V(P::Object(point)), V(P::Integer(scalar))] = args else {
     return m.args_error(cx, args);
   };
@@ -135,7 +135,7 @@ pub(super) fn scalar_mult(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Va
   }
 }
 
-pub(super) fn point_add(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn point_add(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(group)), V(P::Object(a)), V(P::Object(b))] = args else {
     return m.args_error(cx, args);
   };
@@ -164,7 +164,7 @@ pub(super) fn point_add(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Valu
   }
 }
 
-pub(super) fn poseidon(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn poseidon(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::List(items))] = args else {
     return m.args_error(cx, args);
   };
@@ -185,7 +185,7 @@ pub(super) fn poseidon(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value
   }
 }
 
-pub(super) fn keccak256(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn keccak256(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::List(items))] = args else {
     return m.args_error(cx, args);
   };

@@ -173,7 +173,7 @@ fn an_uncaught_error_renders_with_its_excerpt_and_frames() {
 fn a_syntax_error_stops_the_file_before_anything_runs() {
   let (_, capture, result) = run_code("syntax.repl", "(print \"never\")\n(+ 1\n").unwrap();
   let text = result.unwrap_err().to_string();
-  assert!(capture.lines().is_empty());
+  assert_eq!(capture.lines(), []);
   assert_eq!(text.lines().nth(1), Some(" 1 | (print \"never\")"));
   assert!(text.ends_with("   | ^\n\n"), "{text:?}");
 }
@@ -272,4 +272,32 @@ fn interactive_input_runs_against_one_session() {
   assert_eq!(capture.texts(Channel::Trace), ["\"Setting transaction data\"", "5"]);
   let e = repl.eval("(enforce false \"no\")").unwrap_err().to_string();
   assert!(e.starts_with("(interactive):1:0: no\n"), "{e}");
+}
+
+/// Module loads after a commit, against the gas log pact 5.4.1 printed for
+/// the same script: each load is priced by the length of the stored module,
+/// whose locations name the file as the script was run, relative to this
+/// crate.
+#[test]
+fn module_loads_are_priced_by_their_stored_size() {
+  let capture = Capture::default();
+  let mut repl = Repl::new(ReplConfig::default(), capture.clone());
+  repl.run_file("tests/data/module_loads.repl").unwrap();
+  let expected = std::fs::read_to_string("tests/data/module_loads.expected").unwrap();
+  assert_eq!(capture.texts(Channel::Print), expected.lines().collect::<Vec<_>>());
+}
+
+/// Code from one file run from another, against pact 5.4.1's output for
+/// the same scripts: an error inside a lambda `sub/lib.repl` defined shows
+/// that file's line, its frame the call site in `main.repl`, and each gas
+/// log entry names the file its code is in.
+#[test]
+fn locations_name_the_file_their_code_came_from() {
+  let capture = Capture::default();
+  let mut repl = Repl::new(ReplConfig::default(), capture.clone());
+  let error = repl.run_file("tests/data/cross_file/main.repl").unwrap_err();
+  let stdout = std::fs::read_to_string("tests/data/cross_file/expected.stdout").unwrap();
+  let stderr = std::fs::read_to_string("tests/data/cross_file/expected.stderr").unwrap();
+  assert_eq!(capture.texts(Channel::Print), stdout.lines().collect::<Vec<_>>());
+  assert_eq!(Some(error.to_string().as_str()), stderr.strip_suffix("\nLoad failed\n"));
 }

@@ -37,10 +37,10 @@ pub trait HostNatives {
   }
   /// Runs the native on all its arguments. `ctx` is the context the
   /// native was referenced in; the machine is free to apply closures among
-  /// the arguments with [`Machine::apply_value`].
+  /// the arguments with [`Machine::apply_value_at`].
   ///
   /// # Errors
   ///
   /// Whatever the native raises.
-  fn call(&self, m: &mut Machine, id: HostNativeId, args: Vec<Value>, ctx: &Rc<Ctx>, span: Span) -> Result<Value>;
+  fn call(&self, m: &mut Machine, id: HostNativeId, args: Vec<Value>, ctx: &Rc<Ctx>, span: &Span) -> Result<Value>;
 }

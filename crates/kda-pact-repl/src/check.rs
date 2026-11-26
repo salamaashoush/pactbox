@@ -20,7 +20,7 @@ pub fn syntax_errors(name: &str, text: &str) -> Vec<String> {
   let end = u32::try_from(src.text.trim_end().len()).unwrap_or(u32::MAX);
   let mut out: Vec<String> = Vec::new();
   for e in &parsed.errors {
-    let rendered = render::located(&render::syntax_error(&src, &parsed, e, end), &src, &[]);
+    let rendered = render::located(&render::syntax_error(&src, &parsed, e, end), &src);
     if !out.contains(&rendered) {
       out.push(rendered);
     }

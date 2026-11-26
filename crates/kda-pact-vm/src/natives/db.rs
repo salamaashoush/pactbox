@@ -28,7 +28,7 @@ enum Access {
 impl Machine {
   /// `guardTable`: the module guard for the table's module, then the
   /// table's hash must be the module's current or a blessed one.
-  fn guard_table(&mut self, span: Span, tv: &TableValue, access: Access) -> Result<()> {
+  fn guard_table(&mut self, span: &Span, tv: &TableValue, access: Access) -> Result<()> {
     if access == Access::Read && self.flag(Flag::AllowReadInLocal) {
       return Ok(());
     }
@@ -42,12 +42,12 @@ impl Machine {
     }
   }
 
-  fn db_error<T>(&self, span: Span, e: DbError) -> Result<T> {
-    self.fail(span, EvalError::Db(e))
+  fn db_error<T>(&self, span: &Span, e: DbError) -> Result<T> {
+    self.fail(span, EvalError::from(e))
   }
 
   /// Reads of user tables are refused in a system-only context.
-  pub(crate) fn check_read(&self, span: Span, ctx: &Rc<Ctx>, user_table: bool) -> Result<()> {
+  pub(crate) fn check_read(&self, span: &Span, ctx: &Rc<Ctx>, user_table: bool) -> Result<()> {
     if user_table && ctx.purity == Purity::SysOnly {
       return self.db_error(span, DbError::OpDisallowed);
     }
@@ -55,7 +55,7 @@ impl Machine {
   }
 
   /// Writes, key listing and table creation need an unrestricted context.
-  pub(crate) fn check_write(&self, span: Span, ctx: &Rc<Ctx>) -> Result<()> {
+  pub(crate) fn check_write(&self, span: &Span, ctx: &Rc<Ctx>) -> Result<()> {
     if ctx.purity == Purity::Impure {
       Ok(())
     } else {
@@ -63,7 +63,7 @@ impl Machine {
     }
   }
 
-  fn read_row(&mut self, cx: &Cx, tv: &TableValue, key: &str) -> Result<Option<Arc<Object>>> {
+  fn read_row(&mut self, cx: &Cx<'_>, tv: &TableValue, key: &str) -> Result<Option<Arc<Object>>> {
     self.check_read(cx.span, &cx.ctx, true)?;
     match self.db.read_row(&tv.name, key) {
       Ok(r) => Ok(r),
@@ -71,7 +71,7 @@ impl Machine {
     }
   }
 
-  fn table_keys(&mut self, cx: &Cx, tv: &TableValue) -> Result<Vec<Text>> {
+  fn table_keys(&mut self, cx: &Cx<'_>, tv: &TableValue) -> Result<Vec<Text>> {
     self.check_write(cx.span, &cx.ctx)?;
     match self.db.keys(&tv.name) {
       Ok(k) => Ok(k),
@@ -79,12 +79,12 @@ impl Machine {
     }
   }
 
-  fn charge_read(&mut self, span: Span, row: &Object) -> Result<()> {
+  fn charge_read(&mut self, span: &Span, row: &Object) -> Result<()> {
     let size = self.size_of(span, |s| s.object(row))?;
     self.charge(span, GasArgs::Read(size))
   }
 
-  fn field_list(&self, cx: &Cx, fields: &[P]) -> Result<Vec<Field>> {
+  fn field_list(&self, cx: &Cx<'_>, fields: &[P]) -> Result<Vec<Field>> {
     fields.iter().map(|f| self.as_string(cx, f).map(Field)).collect()
   }
 }
@@ -97,7 +97,7 @@ fn restrict(o: &Object, fields: &[Field]) -> P {
   )))
 }
 
-pub(super) fn create_table(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn create_table(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Table(tv))] = args else {
     return m.args_error(cx, args);
   };
@@ -110,7 +110,7 @@ pub(super) fn create_table(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<V
   Ok(string("TableCreated"))
 }
 
-pub(super) fn describe_table(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn describe_table(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Table(tv))] = args else {
     return m.args_error(cx, args);
   };
@@ -125,7 +125,7 @@ pub(super) fn describe_table(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result
   )))))
 }
 
-pub(super) fn write(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn write(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Table(tv)), V(P::String(key)), V(P::Object(row))] = args else {
     return m.args_error(cx, args);
   };
@@ -155,7 +155,7 @@ pub(super) fn write(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   Ok(string("Write succeeded"))
 }
 
-pub(super) fn read(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn read(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (tv, key, fields) = match args {
     [V(P::Table(tv)), V(P::String(k))] => (tv, k, None),
     [V(P::Table(tv)), V(P::String(k)), V(P::List(fs))] => (tv, k, (!fs.is_empty()).then_some(fs)),
@@ -178,7 +178,7 @@ pub(super) fn read(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn with_read(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn with_read(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Table(tv)), V(P::String(key)), C(f)] = args else {
     return m.args_error(cx, args);
   };
@@ -192,7 +192,7 @@ pub(super) fn with_read(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Valu
   }
 }
 
-pub(super) fn with_default_read(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn with_default_read(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Table(tv)), V(P::String(key)), V(P::Object(default)), C(f)] = args else {
     return m.args_error(cx, args);
   };
@@ -206,7 +206,7 @@ pub(super) fn with_default_read(m: &mut Machine, cx: &Cx, args: &[Value]) -> Res
   }
 }
 
-pub(super) fn keys(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn keys(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Table(tv))] = args else {
     return m.args_error(cx, args);
   };
@@ -217,7 +217,7 @@ pub(super) fn keys(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
 
 impl Machine {
   /// A listed key whose row cannot be read.
-  fn row_for_key(&mut self, cx: &Cx, tv: &TableValue, key: &Text) -> Result<Arc<Object>> {
+  fn row_for_key(&mut self, cx: &Cx<'_>, tv: &TableValue, key: &Text) -> Result<Arc<Object>> {
     match self.read_row(cx, tv, key)? {
       Some(r) => Ok(r),
       None => self.invariant(cx.span, Invariant::NoSuchKeyInTable(tv.name.clone(), key.clone())),
@@ -225,12 +225,12 @@ impl Machine {
   }
 
   /// A query result that must be a boolean.
-  fn query_bool(&self, span: Span, v: &Value) -> Result<bool> {
+  fn query_bool(&self, span: &Span, v: &Value) -> Result<bool> {
     self.expect_bool(span, v)
   }
 }
 
-pub(super) fn select(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn select(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (tv, fields, f) = match args {
     [V(P::Table(tv)), C(f)] => (tv, None, f),
     [V(P::Table(tv)), V(P::List(fs)), C(f)] if cx.b == Builtin::SelectWithFields => {
@@ -254,7 +254,7 @@ pub(super) fn select(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
   Ok(V(P::List(out.into())))
 }
 
-pub(super) fn fold_db(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn fold_db(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::Table(tv)), C(query), C(consumer)] = args else {
     return m.args_error(cx, args);
   };
@@ -278,7 +278,7 @@ pub(super) fn fold_db(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value>
   Ok(V(P::List(out.into())))
 }
 
-pub(super) fn and_or_q(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn and_or_q(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(left), C(right), V(value)] = args else {
     return m.args_error(cx, args);
   };
@@ -291,7 +291,7 @@ pub(super) fn and_or_q(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value
   Ok(boolean(second))
 }
 
-pub(super) fn not_q(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn not_q(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(f), V(v)] = args else {
     return m.args_error(cx, args);
   };
@@ -299,7 +299,7 @@ pub(super) fn not_q(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   Ok(boolean(!b))
 }
 
-pub(super) fn where_(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn where_(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(field)), C(pred), V(P::Object(obj))] = args else {
     return m.args_error(cx, args);
   };

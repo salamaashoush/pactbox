@@ -40,7 +40,7 @@ fn decimal(d: Decimal) -> Value {
   V(P::Decimal(d))
 }
 
-pub(super) fn add(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn add(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   if let Some(n) = nums(args) {
     return match n {
       Nums::Ints(a, b) => {
@@ -75,7 +75,7 @@ pub(super) fn add(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn sub(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn sub(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match nums(args) {
     Some(Nums::Ints(a, b)) => {
       m.charge(cx.span, GasArgs::integer_op(IntOp::Sub, &a, &b))?;
@@ -89,7 +89,7 @@ pub(super) fn sub(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn mul(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn mul(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match nums(args) {
     Some(Nums::Ints(a, b)) => {
       m.charge(cx.span, GasArgs::integer_op(IntOp::Mul, &a, &b))?;
@@ -103,7 +103,7 @@ pub(super) fn mul(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn div(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn div(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match nums(args) {
     Some(Nums::Ints(a, b)) => {
       if b.is_zero() {
@@ -129,7 +129,7 @@ pub(super) fn div(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn negate(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn negate(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(i))] => Ok(int(-i)),
     [V(P::Decimal(d))] => Ok(decimal(d.neg())),
@@ -137,7 +137,7 @@ pub(super) fn negate(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
   }
 }
 
-pub(super) fn abs(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn abs(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(i))] => Ok(int(i.abs())),
     [V(P::Decimal(d))] => Ok(decimal(d.abs())),
@@ -145,7 +145,7 @@ pub(super) fn abs(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn pow(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn pow(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match nums(args) {
     Some(Nums::Ints(a, b)) => {
       m.charge(cx.span, GasArgs::integer_op(IntOp::Pow, &a, &b))?;
@@ -199,7 +199,7 @@ fn unknown_exception(message: &str) -> Box<PactError> {
   ))
 }
 
-pub(super) fn modulo(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn modulo(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(a)), V(P::Integer(b))] => match a.mod_floor(b) {
       Some(r) => Ok(int(r)),
@@ -210,14 +210,14 @@ pub(super) fn modulo(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> 
   }
 }
 
-pub(super) fn not(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn not(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Bool(b))] => Ok(boolean(!b)),
     _ => m.args_error(cx, args),
   }
 }
 
-pub(super) fn eq(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn eq(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(a), V(b)] => {
       let e = m.eq_gassed(cx.span, a, b)?;
@@ -227,7 +227,7 @@ pub(super) fn eq(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn cmp(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn cmp(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let ord = match args {
     [V(a), V(b)] if is_literal(a) && is_literal(b) || matches!((a, b), (P::Time(_), P::Time(_))) => {
       m.compare_gassed(cx.span, a, b)?
@@ -247,7 +247,7 @@ fn is_literal(v: &P) -> bool {
   matches!(v, P::String(_) | P::Integer(_) | P::Decimal(_) | P::Bool(_) | P::Unit)
 }
 
-pub(super) fn round(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn round(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let mode = match cx.b {
     Builtin::Round | Builtin::RoundPrec => Rounding::HalfEven,
     Builtin::Ceiling | Builtin::CeilingPrec => Rounding::Ceiling,
@@ -268,14 +268,14 @@ pub(super) fn round(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   }
 }
 
-pub(super) fn dec(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn dec(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(i))] => Ok(decimal(Decimal::from_integer(i.clone()))),
     _ => m.args_error(cx, args),
   }
 }
 
-pub(super) fn bitwise(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn bitwise(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match (cx.b, args) {
     (Builtin::BitwiseFlip, [V(P::Integer(a))]) => Ok(int(a.bit_not())),
     (Builtin::BitwiseAnd, [V(P::Integer(a)), V(P::Integer(b))]) => Ok(int(a.bit_and(b))),
@@ -290,11 +290,11 @@ pub(super) fn bitwise(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value>
 }
 
 /// `guardNanOrInf`: MPFR's result, failing where it is not a number.
-fn finite(m: &Machine, cx: &Cx, r: Option<Decimal>) -> Result<Value> {
+fn finite(m: &Machine, cx: &Cx<'_>, r: Option<Decimal>) -> Result<Value> {
   finite_decimal(m, cx, r).map(decimal)
 }
 
-fn finite_decimal(m: &Machine, cx: &Cx, r: Option<Decimal>) -> Result<Decimal> {
+fn finite_decimal(m: &Machine, cx: &Cx<'_>, r: Option<Decimal>) -> Result<Decimal> {
   match r {
     Some(d) => Ok(d),
     None => m.fail(
@@ -308,11 +308,11 @@ fn ceiling(d: &Decimal) -> Integer {
   d.round_with(Rounding::Ceiling, 0).mantissa().clone()
 }
 
-fn arithmetic<T>(m: &Machine, cx: &Cx, message: &str) -> Result<T> {
+fn arithmetic<T>(m: &Machine, cx: &Cx<'_>, message: &str) -> Result<T> {
   m.fail(cx.span, EvalError::Arithmetic(message.into()))
 }
 
-pub(super) fn exp(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn exp(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (x, priced) = match args {
     [V(P::Integer(i))] => (Decimal::from_integer(i.clone()), i.clone()),
     [V(P::Decimal(d))] => (d.clone(), d.mantissa().clone()),
@@ -322,7 +322,7 @@ pub(super) fn exp(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   finite(m, cx, x.exp())
 }
 
-pub(super) fn ln(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn ln(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (x, priced) = match args {
     [V(P::Integer(i))] => (Decimal::from_integer(i.clone()), i.clone()),
     [V(P::Decimal(d))] => (d.clone(), ceiling(d)),
@@ -335,7 +335,7 @@ pub(super) fn ln(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
   finite(m, cx, x.ln())
 }
 
-pub(super) fn sqrt(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn sqrt(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let (x, priced) = match args {
     [V(P::Integer(i))] => (Decimal::from_integer(i.clone()), i.clone()),
     [V(P::Decimal(d))] => (d.clone(), d.mantissa().clone()),
@@ -349,7 +349,7 @@ pub(super) fn sqrt(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
 }
 
 /// `(log base x)`: an integer for two integers, rounded half to even.
-pub(super) fn log(m: &mut Machine, cx: &Cx, args: &[Value]) -> Result<Value> {
+pub(super) fn log(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let Some(n) = nums(args) else {
     return m.args_error(cx, args);
   };

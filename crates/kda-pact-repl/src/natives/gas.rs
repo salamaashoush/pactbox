@@ -94,12 +94,12 @@ pub(super) fn log(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<Va
     return Ok(list(vec![PactValue::String("Enabled gas log".into())]));
   };
   let total = entries.iter().fold(0u64, |t, e| t.saturating_add(e.milligas));
-  let top = call.host.current();
   let mut lines = vec![PactValue::String(format!("TOTAL: {total}mG").into())];
-  lines.extend(entries.iter().map(|e| {
-    let at = call.host.source_in(e.frame.as_ref(), &top).location(e.span);
-    PactValue::String(format!("{} {at}: {}mG", e.args, e.milligas).into())
-  }));
+  lines.extend(
+    entries
+      .iter()
+      .map(|e| PactValue::String(format!("{} {}: {}mG", e.args, e.span, e.milligas).into())),
+  );
   Ok(list(lines))
 }
 

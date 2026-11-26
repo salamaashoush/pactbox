@@ -17,7 +17,7 @@ pub(crate) fn values_eq(a: &[PactValue], b: &[PactValue]) -> bool {
 impl Machine {
   /// `litCmpGassed`: the ordering of two literals or times, charging for
   /// numbers and strings. `None` when they do not compare.
-  pub(crate) fn compare_gassed(&mut self, span: Span, a: &PactValue, b: &PactValue) -> Result<Option<Ordering>> {
+  pub(crate) fn compare_gassed(&mut self, span: &Span, a: &PactValue, b: &PactValue) -> Result<Option<Ordering>> {
     match (a, b) {
       (PactValue::Integer(l), PactValue::Integer(r)) => {
         self.charge(span, GasArgs::Comparison(Comparison::Int(l, r)))?;
@@ -35,7 +35,7 @@ impl Machine {
 
   /// `valEqGassed`: `=` charging per literal compared and per element of
   /// each list, object and argument list of equal length.
-  pub(crate) fn eq_gassed(&mut self, span: Span, a: &PactValue, b: &PactValue) -> Result<bool> {
+  pub(crate) fn eq_gassed(&mut self, span: &Span, a: &PactValue, b: &PactValue) -> Result<bool> {
     match (a, b) {
       (PactValue::List(x), PactValue::List(y)) => {
         if x.len() != y.len() {
@@ -85,7 +85,7 @@ impl Machine {
     }
   }
 
-  fn eq_all<'a>(&mut self, span: Span, pairs: impl Iterator<Item = (&'a PactValue, &'a PactValue)>) -> Result<bool> {
+  fn eq_all<'a>(&mut self, span: &Span, pairs: impl Iterator<Item = (&'a PactValue, &'a PactValue)>) -> Result<bool> {
     for (x, y) in pairs {
       if !self.eq_gassed(span, x, y)? {
         return Ok(false);

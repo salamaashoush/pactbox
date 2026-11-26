@@ -750,9 +750,6 @@ pub struct GasLogEntry {
   /// The charge, rendered as the reference's `Show` of its `GasArgs`.
   pub args: String,
   pub span: Span,
-  /// The innermost function running when the charge was made, whose
-  /// source `span` is in.
-  pub frame: Option<FullyQualifiedName>,
   pub milligas: u64,
 }
 
