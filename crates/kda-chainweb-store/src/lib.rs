@@ -17,6 +17,8 @@
 //! chain's state with SPV bounded to the chain's own history, and added to
 //! the branch only once its outputs match.
 
+mod backup;
+mod compact;
 mod oracle;
 mod snapshot;
 
@@ -28,7 +30,7 @@ use std::rc::Rc;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, Cut, Versions, genesis_header};
 use kda_chainweb_pact::{BlockError, Executor, PactState};
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{PayloadData, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_sync::{BlockSource, BlockStream, StreamError};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 use kda_pact_api::Command;
@@ -38,6 +40,7 @@ use kda_pact_db_sqlite::{Pragmas, SqliteDb};
 use kda_pact_ir::Locations;
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub use compact::{Compacted, ForkPruning, Retention};
 pub use oracle::StoreOracle;
 pub use snapshot::{ImportError, Imported, Rows, Snapshot};
 
@@ -167,11 +170,7 @@ impl Store {
   /// SQLite failing, or a store created for another version.
   pub fn open(dir: &Path, version: ChainwebVersion) -> Result<Self, StoreError> {
     std::fs::create_dir_all(dir).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    Self::init(
-      Connection::open(dir.join("blocks.sqlite"))?,
-      Some(dir.to_owned()),
-      version,
-    )
+    Self::init(Connection::open(dir.join(BLOCKS))?, Some(dir.to_owned()), version)
   }
 
   /// A store held in memory, chains' Pact state included.
@@ -188,8 +187,9 @@ impl Store {
       "PRAGMA journal_mode = WAL;
        PRAGMA synchronous = NORMAL;
        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-       CREATE TABLE IF NOT EXISTS headers (hash BLOB PRIMARY KEY, chain INTEGER NOT NULL, height INTEGER NOT NULL, header BLOB NOT NULL);
+       CREATE TABLE IF NOT EXISTS headers (hash BLOB PRIMARY KEY, chain INTEGER NOT NULL, height INTEGER NOT NULL, header BLOB NOT NULL, payload BLOB);
        CREATE TABLE IF NOT EXISTS payloads (hash BLOB PRIMARY KEY, payload TEXT NOT NULL);
+       CREATE TABLE IF NOT EXISTS payload_data (hash BLOB PRIMARY KEY, data TEXT NOT NULL);
        CREATE TABLE IF NOT EXISTS branch (chain INTEGER NOT NULL, height INTEGER NOT NULL, hash BLOB NOT NULL, end_tx_id INTEGER, PRIMARY KEY (chain, height));
        CREATE INDEX IF NOT EXISTS branch_by_hash ON branch (hash);
        CREATE TABLE IF NOT EXISTS cut (chain INTEGER PRIMARY KEY, hash BLOB NOT NULL);
@@ -208,6 +208,7 @@ impl Store {
         opened: version.code,
       });
     }
+    index_header_payloads(&conn)?;
     Ok(Self {
       conn: Rc::new(conn),
       dir,
@@ -225,12 +226,13 @@ impl Store {
   /// SQLite failing.
   pub fn insert_header(&self, header: &BlockHeader) -> Result<(), StoreError> {
     self.conn.execute(
-      "INSERT OR IGNORE INTO headers (hash, chain, height, header) VALUES (?, ?, ?, ?)",
+      "INSERT OR IGNORE INTO headers (hash, chain, height, header, payload) VALUES (?, ?, ?, ?, ?)",
       params![
         &header.hash().0[..],
         header.chain().0,
         int(header.height()),
-        header.encode()
+        header.encode(),
+        &header.payload_hash().0[..]
       ],
     )?;
     Ok(())
@@ -255,7 +257,44 @@ impl Store {
       "INSERT OR IGNORE INTO payloads (hash, payload) VALUES (?, ?)",
       params![&payload.payload.hash.0[..], payload.to_json()],
     )?;
+    self
+      .conn
+      .execute("DELETE FROM payload_data WHERE hash = ?", [&payload.payload.hash.0[..]])?;
     Ok(())
+  }
+
+  /// Stores a payload without its outputs, as a pushed cut carries one,
+  /// until running its block gives them ([`Store::insert_payload`]).
+  ///
+  /// # Errors
+  ///
+  /// SQLite failing.
+  pub fn insert_payload_data(&self, data: &PayloadData) -> Result<(), StoreError> {
+    if self.payload(&data.payload.hash)?.is_some() {
+      return Ok(());
+    }
+    self.conn.execute(
+      "INSERT OR IGNORE INTO payload_data (hash, data) VALUES (?, ?)",
+      params![&data.payload.hash.0[..], data.to_json()],
+    )?;
+    Ok(())
+  }
+
+  /// A payload stored without its outputs.
+  ///
+  /// # Errors
+  ///
+  /// SQLite failing, or stored data that no longer decodes.
+  pub fn payload_data(&self, hash: &PayloadHash) -> Result<Option<PayloadData>, StoreError> {
+    let text: Option<String> = self
+      .conn
+      .query_row("SELECT data FROM payload_data WHERE hash = ?", [&hash.0[..]], |r| {
+        r.get(0)
+      })
+      .optional()?;
+    text
+      .map(|t| PayloadData::parse(&t).map_err(|e| StoreError::Corrupt(e.to_string())))
+      .transpose()
   }
 
   /// Stores a header with its payload, both or neither.
@@ -657,11 +696,7 @@ impl Store {
       return Err(StoreError::UnknownChain(chain));
     }
     let mut db = match &self.dir {
-      Some(dir) => SqliteDb::open(
-        dir.join(format!("chain-{chain}.sqlite")),
-        Pragmas::Fast,
-        Locations::Line,
-      )?,
+      Some(dir) => SqliteDb::open(dir.join(chain_file(chain)), Pragmas::Fast, Locations::Line)?,
       None => SqliteDb::open_in_memory(Locations::Line)?,
     };
     let end = self.head(chain)?.map_or(TxId(0), |(_, end)| end);
@@ -748,6 +783,50 @@ impl Store {
     }
     Ok(replayed)
   }
+}
+
+/// Gives the headers of a store made before headers recorded their
+/// payload hash that column, filled from the headers themselves, and the
+/// indexes pruning reads by.
+fn index_header_payloads(conn: &Connection) -> Result<(), StoreError> {
+  let has_column: bool = conn.query_row(
+    "SELECT EXISTS (SELECT 1 FROM pragma_table_info('headers') WHERE name = 'payload')",
+    [],
+    |r| r.get(0),
+  )?;
+  if !has_column {
+    conn.execute_batch("ALTER TABLE headers ADD COLUMN payload BLOB")?;
+  }
+  let unfilled = {
+    let mut stmt = conn.prepare("SELECT header FROM headers WHERE payload IS NULL")?;
+    stmt
+      .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+      .map(|b| decode_header(&b?))
+      .collect::<Result<Vec<_>, _>>()?
+  };
+  if !unfilled.is_empty() {
+    conn.execute_batch("SAVEPOINT payloads")?;
+    for h in &unfilled {
+      conn.execute(
+        "UPDATE headers SET payload = ? WHERE hash = ?",
+        params![&h.payload_hash().0[..], &h.hash().0[..]],
+      )?;
+    }
+    conn.execute_batch("RELEASE payloads")?;
+  }
+  conn.execute_batch(
+    "CREATE INDEX IF NOT EXISTS headers_by_payload ON headers (payload);
+     CREATE INDEX IF NOT EXISTS headers_by_height ON headers (chain, height);",
+  )?;
+  Ok(())
+}
+
+/// The block store's file in a store's directory.
+const BLOCKS: &str = "blocks.sqlite";
+
+/// A chain's Pact database's file in a store's directory.
+fn chain_file(chain: ChainId) -> String {
+  format!("chain-{chain}.sqlite")
 }
 
 fn decode_header(bytes: &[u8]) -> Result<BlockHeader, StoreError> {

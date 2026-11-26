@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, genesis_parent_hash};
-use kda_chainweb_payload::{BlockOutputs, PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{BlockOutputs, BlockTransactions, PayloadData, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult, PactResult};
 use kda_pact_crypto::PactHash;
@@ -181,16 +181,64 @@ impl Executor {
     header: &BlockHeader,
     payload: &PayloadWithOutputs,
   ) -> Result<Executed, BlockError> {
+    let executed = self.run(
+      state,
+      version,
+      parent,
+      header,
+      payload.payload.hash,
+      &payload.transactions,
+    )?;
+    check(&executed, payload)?;
+    Ok(executed)
+  }
+
+  /// Runs `header`'s block on `state`, whose state is `parent`'s, from
+  /// its transactions alone, as a block whose payload came without
+  /// outputs: the payload with the outputs it gave, which must hash to
+  /// what the payload commits to.
+  ///
+  /// # Errors
+  ///
+  /// As [`Executor::validate`].
+  pub fn validate_data(
+    &mut self,
+    state: &mut PactState,
+    version: &ChainwebVersion,
+    parent: &BlockHeader,
+    header: &BlockHeader,
+    data: PayloadData,
+  ) -> Result<PayloadWithOutputs, BlockError> {
+    let executed = self.run(state, version, parent, header, data.payload.hash, &data.transactions)?;
+    let expected = data.payload.outputs_hash;
+    data
+      .with_outputs(executed.outputs)
+      .map_err(|actual| BlockError::OutputsMismatch {
+        expected,
+        actual,
+        first: None,
+      })
+  }
+
+  fn run(
+    &mut self,
+    state: &mut PactState,
+    version: &ChainwebVersion,
+    parent: &BlockHeader,
+    header: &BlockHeader,
+    payload: PayloadHash,
+    transactions: &BlockTransactions,
+  ) -> Result<Executed, BlockError> {
     if header.parent() != parent.hash() || header.chain() != parent.chain() || header.height() != parent.height() + 1 {
       return Err(BlockError::NotAChild {
         parent: parent.hash(),
         header: header.hash(),
       });
     }
-    if header.payload_hash() != payload.payload.hash {
+    if header.payload_hash() != payload {
       return Err(BlockError::PayloadMismatch {
         header: header.payload_hash(),
-        payload: payload.payload.hash,
+        payload,
       });
     }
     let block = BlockEnv {
@@ -204,11 +252,9 @@ impl Executor {
     }
     set_legacy_natives(state, version, block.chain, height, block.fork_number())?;
     state.begin_block(!block.active(Fork::Chainweb230Pact));
-    let r = execute(&mut self.pact5, state, &block, payload);
+    let r = execute(&mut self.pact5, state, &block, transactions);
     state.end_block();
-    let executed = r?;
-    check(&executed, payload)?;
-    Ok(executed)
+    r
   }
 }
 
@@ -348,18 +394,18 @@ fn execute(
   engine: &mut dyn Engine,
   state: &mut PactState,
   block: &BlockEnv<'_>,
-  payload: &PayloadWithOutputs,
+  transactions: &BlockTransactions,
 ) -> Result<Executed, BlockError> {
   let height = block.height();
-  let miner = Miner::from_json(&payload.transactions.miner_data).ok_or(BlockError::MinerData)?;
+  let miner = Miner::from_json(&transactions.miner_data).ok_or(BlockError::MinerData)?;
   engine.upgrade(state, block)?;
   let reward = block_reward(height, block.version.graph_at(height).order());
   let coinbase = engine.coinbase(state, block, &miner, &reward)?;
   // Chainweb lowers each command's gas limit to what the block has left.
   let mut remaining = *block.version.max_block_gas_limit.at(height, block.fork_number());
-  let mut outputs = Vec::with_capacity(payload.transactions.transactions.len());
+  let mut outputs = Vec::with_capacity(transactions.transactions.len());
   let mut gas = 0u64;
-  for (index, tx) in payload.transactions.transactions.iter().enumerate() {
+  for (index, tx) in transactions.transactions.iter().enumerate() {
     let command = Command::from_json(tx).map_err(|e| BlockError::Transaction {
       index,
       error: e.to_string(),

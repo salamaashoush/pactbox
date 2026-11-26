@@ -85,8 +85,14 @@ struct OpenTx {
 /// began at.
 #[derive(Debug)]
 struct Scope {
-  undo: Vec<Undo>,
+  /// What [`PactDb::begin_scope_at`] undid, to redo on discarding.
+  redo: Vec<Undo>,
+  /// The writes committed in the scope, each with its transaction's id.
+  undo: Vec<(TxId, Undo)>,
+  /// The id to restore on discarding.
   tx_id: TxId,
+  /// The id the scope's first commit took.
+  start: TxId,
 }
 
 /// The previous state of one entry, restored on rollback.
@@ -124,7 +130,7 @@ impl MemoryDb {
     if let Some(tx) = &mut self.tx {
       tx.undo.push(undo());
     } else if let Some(scope) = &mut self.scope {
-      scope.undo.push(undo());
+      scope.undo.push((self.tx_id, undo()));
     } else if let Some(history) = &mut self.history {
       history.push((self.tx_id, undo()));
     }
@@ -215,10 +221,10 @@ impl PactDb for MemoryDb {
     match tx.mode {
       ExecutionMode::Transactional => {
         if let Some(tx) = self.tx.take() {
+          let id = self.tx_id;
           if let Some(scope) = &mut self.scope {
-            scope.undo.extend(tx.undo);
+            scope.undo.extend(tx.undo.into_iter().map(|u| (id, u)));
           } else if let Some(history) = &mut self.history {
-            let id = self.tx_id;
             history.extend(tx.undo.into_iter().map(|u| (id, u)));
           }
         }
@@ -253,8 +259,10 @@ impl PactDb for MemoryDb {
       ));
     }
     self.scope = Some(Scope {
+      redo: Vec::new(),
       undo: Vec::new(),
       tx_id: self.tx_id,
+      start: self.tx_id,
     });
     Ok(())
   }
@@ -275,7 +283,8 @@ impl PactDb for MemoryDb {
     let redo: Vec<Undo> = newer.iter().rev().map(|(_, undo)| self.apply(undo.clone())).collect();
     self.history = history;
     if let Some(scope) = &mut self.scope {
-      scope.undo = redo;
+      scope.redo = redo;
+      scope.start = at;
     }
     self.tx_id = at;
     Ok(())
@@ -288,8 +297,30 @@ impl PactDb for MemoryDb {
     let Some(scope) = self.scope.take() else {
       return Err(DbError::NotInTx("discard"));
     };
-    self.undo(scope.undo);
+    self.undo(scope.undo.into_iter().map(|(_, u)| u).collect());
+    self.undo(scope.redo);
     self.tx_id = scope.tx_id;
+    self.logs.clear();
+    Ok(())
+  }
+
+  fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError> {
+    if self.tx.is_some() {
+      return Err(DbError::Backend("a scope rewinds outside any transaction".into()));
+    }
+    let Some(scope) = &mut self.scope else {
+      return Err(DbError::NotInTx("rewind"));
+    };
+    if at > self.tx_id {
+      return Err(future_tx_id(at, self.tx_id));
+    }
+    if at < scope.start {
+      return Err(DbError::Backend("a scope rewinds only what it committed".into()));
+    }
+    let keep = scope.undo.partition_point(|(id, _)| *id < at);
+    let undone: Vec<Undo> = scope.undo.split_off(keep).into_iter().map(|(_, u)| u).collect();
+    self.undo(undone);
+    self.tx_id = at;
     self.logs.clear();
     Ok(())
   }
@@ -474,6 +505,42 @@ mod tests {
       vec!["k".into()] as Vec<kda_pact_value::Text>
     );
     assert!(db.discard_scope().is_err());
+  }
+
+  /// A scope goes back to one of its transactions, keeping those before.
+  #[test]
+  fn a_scope_rewinds_to_one_of_its_transactions() {
+    let mut db = MemoryDb::new(WriteSemantics::Merge, Locations::Line);
+    db.create_user_table(&table()).unwrap();
+    db.write_row(WriteType::Write, &table(), "k", row(&[("a", 1)])).unwrap();
+    let before = db.tx_id();
+    assert!(db.rewind_scope(before).is_err());
+    db.begin_scope().unwrap();
+    let mut marks = Vec::new();
+    for v in [2, 3] {
+      marks.push(db.tx_id());
+      db.begin_tx(ExecutionMode::Transactional).unwrap();
+      db.write_row(WriteType::Write, &table(), "k", row(&[("a", v)])).unwrap();
+      db.write_row(WriteType::Write, &table(), &format!("new{v}"), row(&[("a", v)]))
+        .unwrap();
+      db.commit_tx().unwrap();
+    }
+    db.rewind_scope(marks[1]).unwrap();
+    assert_eq!(db.tx_id(), marks[1]);
+    assert_eq!(
+      PactValue::Object(db.read_row(&table(), "k").unwrap().unwrap()).to_stable_json(),
+      PactValue::Object(row(&[("a", 2)])).to_stable_json()
+    );
+    assert_eq!(
+      db.keys(&table()).unwrap(),
+      vec!["k".into(), "new2".into()] as Vec<kda_pact_value::Text>
+    );
+    db.discard_scope().unwrap();
+    assert_eq!(db.tx_id(), before);
+    assert_eq!(
+      PactValue::Object(db.read_row(&table(), "k").unwrap().unwrap()).to_stable_json(),
+      PactValue::Object(row(&[("a", 1)])).to_stable_json()
+    );
   }
 
   #[test]

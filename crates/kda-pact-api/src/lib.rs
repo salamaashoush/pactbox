@@ -17,10 +17,19 @@ pub use command::{
   Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, Signer, UserSig, Verifier,
   WebAuthnSig,
 };
-pub use http::{ListenRequest, PollRequest, PollResponse, RequestKeys, SpvRequest, SubmitBatch};
+pub use http::{
+  ListenRequest, PollRequest, PollResponse, RequestKeys, Spv2Request, SpvAlgorithm, SpvRequest, SpvSubject,
+  SpvSubjectType, SubmitBatch,
+};
 pub use json::{DecodeError, JsonPath};
+
+/// Decoding a request body with aeson's error messages and paths, for the
+/// request bodies of APIs beside Pact's.
+pub mod aeson {
+  pub use crate::json::{At, Decoded, Member, Obj, Path, decode, fail, type_name};
+}
 pub use request::{ApiKeyPair, ApiPublicMeta, ApiRequest, ApiSigner, RequestError, RequestFiles};
 pub use result::{CommandResult, ErrorInfo, FailureReport, OnChainError, PactEvent, PactResult, RequestKey};
 pub use sig_data::{KeyFile, SigData, add_sigs, combine_sigs, sign_hash};
 pub use verify::{CommandError, VerifiedCommand, verify_user_sig};
-pub use yaml::{PathElement, YamlError, parse_yaml};
+pub use yaml::{PathElement, YamlError, emit_yaml, parse_yaml};

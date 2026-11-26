@@ -93,7 +93,7 @@ pub struct JsonPath(Vec<Segment>);
 /// Where a decoder is in the document: steps back to the root, built
 /// without allocating and turned into a [`JsonPath`] only on failure.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Path<'a> {
+pub enum Path<'a> {
   Root,
   Key(&'a Path<'a>, &'a str),
   Index(&'a Path<'a>, usize),
@@ -169,9 +169,14 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-pub(crate) type Decoded<T> = Result<T, DecodeError>;
+pub type Decoded<T> = Result<T, DecodeError>;
 
-pub(crate) fn fail<T>(path: &Path<'_>, message: impl Into<String>) -> Decoded<T> {
+/// aeson's failure at `path`.
+///
+/// # Errors
+///
+/// Always.
+pub fn fail<T>(path: &Path<'_>, message: impl Into<String>) -> Decoded<T> {
   Err(DecodeError {
     path: Some(path.to_json_path()),
     message: message.into(),
@@ -181,7 +186,11 @@ pub(crate) fn fail<T>(path: &Path<'_>, message: impl Into<String>) -> Decoded<T>
 /// aeson's `eitherDecode`: the JSON value in `bytes`, decoded. Input that is
 /// not JSON fails first, then the decoder, and only then anything after the
 /// value.
-pub(crate) fn decode<T>(bytes: &[u8], decoder: impl FnOnce(At<'_>) -> Decoded<T>) -> Decoded<T> {
+///
+/// # Errors
+///
+/// The syntax error, the decoder's, or trailing garbage.
+pub fn decode<T>(bytes: &[u8], decoder: impl FnOnce(At<'_>) -> Decoded<T>) -> Decoded<T> {
   let leading = Json::read(bytes).map_err(|e| DecodeError {
     path: None,
     message: e.0,
@@ -196,7 +205,9 @@ pub(crate) fn decode<T>(bytes: &[u8], decoder: impl FnOnce(At<'_>) -> Decoded<T>
   Ok(value)
 }
 
-pub(crate) fn type_name(j: &Json) -> &'static str {
+/// aeson's name for the kind of a value, in its mismatch messages.
+#[must_use]
+pub fn type_name(j: &Json) -> &'static str {
   match j {
     Json::Null => "Null",
     Json::Bool(_) => "Boolean",
@@ -219,25 +230,26 @@ fn mismatch<T>(path: &Path<'_>, name: &str, expected: &str, j: &Json) -> Decoded
 
 /// A value and where it sits.
 #[derive(Clone, Copy)]
-pub(crate) struct At<'a> {
-  pub(crate) json: &'a Json,
-  pub(crate) path: &'a Path<'a>,
+pub struct At<'a> {
+  pub json: &'a Json,
+  pub path: &'a Path<'a>,
 }
 
 /// An object being decoded field by field (aeson's `withObject`).
-pub(crate) struct Obj<'a> {
+pub struct Obj<'a> {
   members: &'a BTreeMap<String, Json>,
   path: &'a Path<'a>,
 }
 
 /// A member's value and its path, held so decoders can borrow it.
-pub(crate) struct Member<'a> {
-  pub(crate) json: &'a Json,
-  pub(crate) path: Path<'a>,
+pub struct Member<'a> {
+  pub json: &'a Json,
+  pub path: Path<'a>,
 }
 
 impl Member<'_> {
-  pub(crate) fn at(&self) -> At<'_> {
+  #[must_use]
+  pub fn at(&self) -> At<'_> {
     At {
       json: self.json,
       path: &self.path,
@@ -247,7 +259,11 @@ impl Member<'_> {
 
 impl<'a> Obj<'a> {
   /// `.:`: the member must be present (it may be `null`).
-  pub(crate) fn required(&self, key: &'a str) -> Decoded<Member<'a>> {
+  ///
+  /// # Errors
+  ///
+  /// The key missing.
+  pub fn required(&self, key: &'a str) -> Decoded<Member<'a>> {
     match self.members.get(key) {
       Some(json) => Ok(Member {
         json,
@@ -258,7 +274,8 @@ impl<'a> Obj<'a> {
   }
 
   /// `.:?`: absent and `null` are both `None`.
-  pub(crate) fn optional(&self, key: &'a str) -> Option<Member<'a>> {
+  #[must_use]
+  pub fn optional(&self, key: &'a str) -> Option<Member<'a>> {
     self.members.get(key).filter(|j| **j != Json::Null).map(|json| Member {
       json,
       path: Path::Key(self.path, key),
@@ -267,7 +284,12 @@ impl<'a> Obj<'a> {
 }
 
 impl<'a> At<'a> {
-  pub(crate) fn object(self, name: &str) -> Decoded<Obj<'a>> {
+  /// `withObject name`.
+  ///
+  /// # Errors
+  ///
+  /// A value that is not an object.
+  pub fn object(self, name: &str) -> Decoded<Obj<'a>> {
     match self.json {
       Json::Object(members) => Ok(Obj {
         members,
@@ -277,19 +299,31 @@ impl<'a> At<'a> {
     }
   }
 
-  pub(crate) fn text_named(self, name: &str) -> Decoded<&'a str> {
+  /// `withText name`.
+  ///
+  /// # Errors
+  ///
+  /// A value that is not a string.
+  pub fn text_named(self, name: &str) -> Decoded<&'a str> {
     match self.json {
       Json::String(s) => Ok(s),
       j => mismatch(self.path, name, "String", j),
     }
   }
 
-  pub(crate) fn text(self) -> Decoded<&'a str> {
+  /// # Errors
+  ///
+  /// A value that is not a string.
+  pub fn text(self) -> Decoded<&'a str> {
     self.text_named("Text")
   }
 
   /// A list, each element decoded at its index.
-  pub(crate) fn list<T>(self, mut item: impl FnMut(At<'_>) -> Decoded<T>) -> Decoded<Vec<T>> {
+  ///
+  /// # Errors
+  ///
+  /// A value that is not an array, or the first element that fails.
+  pub fn list<T>(self, mut item: impl FnMut(At<'_>) -> Decoded<T>) -> Decoded<Vec<T>> {
     match self.json {
       Json::Array(items) => items
         .iter()

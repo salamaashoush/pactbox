@@ -15,7 +15,7 @@ use kda_chainweb_version::ChainId;
 
 use crate::cut::CutHashes;
 use crate::pacer::Pacer;
-use crate::peer::{NetworkId, PeerInfo, Peers};
+use crate::peer::{HostAddress, NetworkId, PeerInfo, Peers};
 use crate::rest::{NodeApi, Requests, RestError};
 use crate::tls::peer_agent;
 
@@ -109,6 +109,64 @@ pub trait Dial {
   ///
   /// Why it is not taken.
   fn probe(&self, peer: &PeerInfo, network: NetworkId) -> Result<(), String>;
+
+  /// The host the peer sees the node's requests come from: the
+  /// `X-Peer-Addr` of its answer to `HEAD cut`, as Chainweb's
+  /// `requestRemoteNodeInfo` reads it.
+  ///
+  /// # Errors
+  ///
+  /// The peer failing or not naming the host.
+  fn remote_host(&self, peer: &PeerInfo) -> Result<String, String>;
+}
+
+/// The node's own host as its peers see it, as Chainweb's `getHost` finds
+/// it when no hostname is configured: every peer is asked at once, and
+/// they must name one host between them.
+///
+/// # Errors
+///
+/// No peer naming a host, or peers naming different ones.
+pub fn detect_host<D: Dial + Sync>(dial: &D, peers: &[PeerInfo]) -> Result<String, String> {
+  let found: Vec<Option<String>> = std::thread::scope(|s| {
+    let handles: Vec<_> = peers
+      .iter()
+      .map(|p| s.spawn(move || dial.remote_host(p).ok()))
+      .collect();
+    handles
+      .into_iter()
+      .map(|h| h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+      .collect()
+  });
+  let hosts: std::collections::BTreeSet<String> = found.into_iter().flatten().collect();
+  let mut hosts = hosts.into_iter();
+  match (hosts.next(), hosts.len()) {
+    (Some(host), 0) => Ok(host),
+    (None, _) => {
+      Err("failed to identify external IP address. Attempt to request IP address returned no result.".to_owned())
+    },
+    (Some(first), _) => {
+      let all: Vec<String> = std::iter::once(first).chain(hosts).map(|h| format!("{h:?}")).collect();
+      Err(format!(
+        "failed to identify external IP. Expected a unique IP address but got [{}]",
+        all.join(",")
+      ))
+    },
+  }
+}
+
+/// `HEAD cut` on a peer, for the host its `X-Peer-Addr` names.
+fn remote_host(agent: &ureq::Agent, url: &str, version: &str) -> Result<String, String> {
+  let url = format!("{url}/chainweb/0.0/{version}/cut");
+  let response = agent.head(&url).call().map_err(|e| e.to_string())?;
+  let header = response
+    .headers()
+    .get("x-peer-addr")
+    .and_then(|v| v.to_str().ok())
+    .ok_or("no X-Peer-Addr header")?;
+  HostAddress::parse(header)
+    .map(|a| a.hostname)
+    .ok_or_else(|| format!("{header} is not a host address"))
 }
 
 /// Peers over HTTPS, as Chainweb's P2P network connects.
@@ -142,6 +200,11 @@ impl Dial for Https {
   fn probe(&self, peer: &PeerInfo, network: NetworkId) -> Result<(), String> {
     let agent = peer_agent(peer, PROBE_TIMEOUT).map_err(|e| e.to_string())?;
     probe(&agent, &peer.address.url(), &self.version, network)
+  }
+
+  fn remote_host(&self, peer: &PeerInfo) -> Result<String, String> {
+    let agent = peer_agent(peer, PROBE_TIMEOUT).map_err(|e| e.to_string())?;
+    remote_host(&agent, &peer.address.url(), &self.version)
   }
 }
 
@@ -246,6 +309,15 @@ impl Dial for Http {
       .into();
     probe(&agent, &format!("http://{}", peer.address), &self.version, network)
   }
+
+  fn remote_host(&self, peer: &PeerInfo) -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+      .http_status_as_error(false)
+      .timeout_global(Some(PROBE_TIMEOUT))
+      .build()
+      .into();
+    remote_host(&agent, &format!("http://{}", peer.address), &self.version)
+  }
 }
 
 impl Peer for NodeApi {
@@ -286,5 +358,66 @@ impl Peer for NodeApi {
 
   fn requests(&self) -> Requests {
     NodeApi::requests(self)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::BTreeMap;
+
+  use super::*;
+
+  /// Peers that each name the host they see.
+  struct Seen(BTreeMap<String, String>);
+
+  impl Dial for Seen {
+    type Peer = NodeApi;
+
+    fn dial(&self, peer: &PeerInfo) -> Result<NodeApi, RestError> {
+      Err(RestError::Http(format!("{peer}: no connection")))
+    }
+
+    fn probe(&self, peer: &PeerInfo, _network: NetworkId) -> Result<(), String> {
+      Err(format!("{peer}: no connection"))
+    }
+
+    fn remote_host(&self, peer: &PeerInfo) -> Result<String, String> {
+      self
+        .0
+        .get(&peer.address.hostname)
+        .cloned()
+        .ok_or_else(|| format!("{peer} did not answer"))
+    }
+  }
+
+  fn peers(names: &[&str]) -> Vec<PeerInfo> {
+    names
+      .iter()
+      .map(|n| PeerInfo::parse(&format!("{n}:1789")).expect("a peer"))
+      .collect()
+  }
+
+  #[test]
+  fn the_host_is_the_one_every_answering_peer_names() {
+    let seen = Seen(BTreeMap::from([
+      ("a".to_owned(), "203.0.113.7".to_owned()),
+      ("b".to_owned(), "203.0.113.7".to_owned()),
+      ("c".to_owned(), "198.51.100.1".to_owned()),
+    ]));
+    assert_eq!(
+      detect_host(&seen, &peers(&["a", "b", "silent"])),
+      Ok("203.0.113.7".to_owned())
+    );
+    assert_eq!(
+      detect_host(&seen, &peers(&["a", "c"])),
+      Err(
+        "failed to identify external IP. Expected a unique IP address but got [\"198.51.100.1\",\"203.0.113.7\"]"
+          .to_owned()
+      )
+    );
+    assert_eq!(
+      detect_host(&seen, &peers(&["silent"])),
+      Err("failed to identify external IP address. Attempt to request IP address returned no result.".to_owned())
+    );
   }
 }

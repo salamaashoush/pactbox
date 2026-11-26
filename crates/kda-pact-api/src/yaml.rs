@@ -295,6 +295,23 @@ fn number_text(t: &str) -> Option<String> {
   Some(out)
 }
 
+/// `value` as the yaml package's `encode` writes it: block mappings and
+/// sequences, keys in order, with unlimited line width.
+#[must_use]
+pub fn emit_yaml(value: &Json) -> String {
+  let mut e = Emitter::new();
+  match value {
+    Json::Object(o) if !o.is_empty() => {
+      for (k, v) in o {
+        e.value_entry(k, v);
+      }
+    },
+    Json::Array(items) if !items.is_empty() => e.sequence(items),
+    v => e.leaf(v),
+  }
+  e.finish()
+}
+
 /// A string the yaml package's encoder quotes so that it reads back as a
 /// string.
 fn is_special_string(s: &str) -> bool {
@@ -310,6 +327,8 @@ fn is_special_string(s: &str) -> bool {
 pub(crate) enum Scalar<'a> {
   /// A string, styled by the package's `defaultStringStyle`.
   Text(&'a str),
+  /// A number or boolean, always plain.
+  Plain(&'a str),
   Null,
 }
 
@@ -493,6 +512,65 @@ impl Emitter {
     self.indent = outer;
   }
 
+  /// A mapping entry with any value, as `Data.Yaml.encode` writes it.
+  fn value_entry(&mut self, key: &str, value: &Json) {
+    let simple = self.key(key);
+    self.value_indicator(simple);
+    match value {
+      Json::Object(o) if !o.is_empty() => {
+        let outer = self.indent;
+        self.indent += 2;
+        for (k, v) in o {
+          self.value_entry(k, v);
+        }
+        self.indent = outer;
+      },
+      Json::Array(items) if !items.is_empty() => self.sequence(items),
+      v => self.leaf(v),
+    }
+  }
+
+  /// A block sequence at the current indentation.
+  fn sequence(&mut self, items: &[Json]) {
+    for item in items {
+      self.write_indent();
+      self.indicator("-", true, false, true);
+      let outer = self.indent;
+      self.indent += 2;
+      match item {
+        Json::Object(o) if !o.is_empty() => {
+          for (k, v) in o {
+            self.value_entry(k, v);
+          }
+        },
+        Json::Array(items) if !items.is_empty() => self.sequence(items),
+        v => {
+          self.indent = outer;
+          self.leaf(v);
+        },
+      }
+      self.indent = outer;
+    }
+  }
+
+  /// A scalar or an empty collection.
+  fn leaf(&mut self, value: &Json) {
+    match value {
+      Json::Null => self.scalar(Scalar::Null, false),
+      Json::Bool(b) => self.scalar(Scalar::Plain(if *b { "true" } else { "false" }), false),
+      Json::Number(n) => self.scalar(Scalar::Plain(n), false),
+      Json::String(s) => self.scalar(Scalar::Text(s), false),
+      Json::Array(_) => {
+        self.indicator("[", true, true, false);
+        self.indicator("]", false, false, false);
+      },
+      Json::Object(_) => {
+        self.indicator("{", true, true, false);
+        self.indicator("}", false, false, false);
+      },
+    }
+  }
+
   /// Writes a key, simple when it fits on one line in 128 bytes.
   fn key(&mut self, key: &str) -> bool {
     self.write_indent();
@@ -519,7 +597,7 @@ impl Emitter {
       Scalar::Text("") => ("", Style::SingleQuoted),
       Scalar::Text(s) if s.contains('\n') => (s, Style::Literal),
       Scalar::Text(s) if is_special_string(s) => (s, Style::SingleQuoted),
-      Scalar::Text(s) => (s, Style::Plain),
+      Scalar::Text(s) | Scalar::Plain(s) => (s, Style::Plain),
     };
     let style = select_style(text, requested, simple_key);
     let outer = self.indent;
@@ -652,5 +730,18 @@ impl Emitter {
         breaks = false;
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn nested_documents_are_written_in_block_style_and_read_back() {
+    let text = "a:\n- b: 1\n  c:\n  - x\n  - 'yes'\n- 2\nd: []\ne: {}\nf:\n  g: ''\n";
+    let json = parse_yaml(text).expect("YAML");
+    assert_eq!(emit_yaml(&json), text);
+    assert_eq!(parse_yaml(&emit_yaml(&json)), Ok(json));
   }
 }

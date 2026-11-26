@@ -83,6 +83,8 @@ pub struct SqliteDb {
   /// The id an open scope began at: transactions in it are savepoints
   /// within the scope's own.
   scope: Option<TxId>,
+  /// The id the open scope's first commit took.
+  scope_start: TxId,
   logs: Vec<TxLog>,
   modules: ModuleCache,
 }
@@ -194,6 +196,7 @@ impl SqliteDb {
       tx_id: TxId(0),
       mode: None,
       scope: None,
+      scope_start: TxId(0),
       logs: Vec::new(),
       modules: ModuleCache::default(),
     })
@@ -400,6 +403,7 @@ impl PactDb for SqliteDb {
     }
     self.exec("SAVEPOINT scope")?;
     self.scope = Some(self.tx_id);
+    self.scope_start = self.tx_id;
     Ok(())
   }
 
@@ -415,6 +419,7 @@ impl PactDb for SqliteDb {
       return Err(e);
     }
     self.tx_id = at;
+    self.scope_start = at;
     self.modules.committed.clear();
     Ok(())
   }
@@ -431,6 +436,26 @@ impl PactDb for SqliteDb {
     self.exec("ROLLBACK TO scope")?;
     self.exec("RELEASE scope")?;
     self.tx_id = tx_id;
+    self.modules.committed.clear();
+    self.logs.clear();
+    Ok(())
+  }
+
+  fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError> {
+    if self.mode.is_some() {
+      return Err(DbError::Backend("a scope rewinds outside any transaction".into()));
+    }
+    if self.scope.is_none() {
+      return Err(DbError::NotInTx("rewind"));
+    }
+    if at > self.tx_id {
+      return Err(future_tx_id(at, self.tx_id));
+    }
+    if at < self.scope_start {
+      return Err(DbError::Backend("a scope rewinds only what it committed".into()));
+    }
+    self.rewind(at)?;
+    self.tx_id = at;
     self.modules.committed.clear();
     self.logs.clear();
     Ok(())

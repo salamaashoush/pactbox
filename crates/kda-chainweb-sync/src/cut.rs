@@ -1,14 +1,17 @@
 //! A cut as nodes tell each other about it (`GET /cut`, `PUT /cut`): each
 //! chain's head height and hash, with the cut's weight, height and id as
 //! the node claims them, and for a cut a peer pushes, the peer it came
-//! from. The claims only order the cuts a node is offered; what it adopts
-//! is computed from the headers themselves.
+//! from and any headers and payloads (without outputs) it attached. The
+//! claims only order the cuts a node is offered; what it adopts is
+//! computed from the headers themselves, and an attachment is used only
+//! for the hash its contents hash to.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use kda_chainweb_header::difficulty::{add_weight, cmp_weight};
 use kda_chainweb_header::{BlockHash, BlockHeader};
+use kda_chainweb_payload::{PayloadData, PayloadHash};
 use kda_chainweb_version::ChainId;
 use kda_chainweb_version::hash_map::chain_order;
 use kda_pact_crypto::{decode_base64url, encode_base64url, sha512_256};
@@ -16,8 +19,7 @@ use kda_pact_value::json::{Json, string};
 
 use crate::peer::PeerInfo;
 
-/// Chainweb's `CutHashes`, without the headers and payloads a node may
-/// attach to one it pushes. Chainweb keeps the chains in a `HashMap`, whose
+/// Chainweb's `CutHashes`. Chainweb keeps the chains in a `HashMap`, whose
 /// order its JSON and the cut's id follow ([`chain_order`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CutHashes {
@@ -32,6 +34,10 @@ pub struct CutHashes {
   pub instance: String,
   /// The SHA-512/256 of the heads' hashes in the chains' `HashMap` order.
   pub id: [u8; 32],
+  /// Headers the pushing node attached, by their hash.
+  pub headers: BTreeMap<BlockHash, BlockHeader>,
+  /// Payloads the pushing node attached, without outputs, by their hash.
+  pub payloads: BTreeMap<PayloadHash, PayloadData>,
 }
 
 impl CutHashes {
@@ -53,6 +59,8 @@ impl CutHashes {
       weight,
       instance: instance.to_owned(),
       id: sha512_256(&[&ids]),
+      headers: BTreeMap::new(),
+      payloads: BTreeMap::new(),
     }
   }
 
@@ -85,6 +93,29 @@ impl CutHashes {
         .try_into()
         .ok()
     };
+    let headers = match json.get("headers") {
+      None => BTreeMap::new(),
+      Some(Json::Object(attached)) => attached
+        .iter()
+        .map(|(key, bytes)| {
+          let bytes = decode_base64url(bytes.as_str()?.as_bytes()).ok()?;
+          let (header, carried) = BlockHeader::decode(&bytes)?;
+          (header.hash() == carried && BlockHash::parse(key)? == carried).then_some((carried, header))
+        })
+        .collect::<Option<_>>()?,
+      Some(_) => return None,
+    };
+    let payloads = match json.get("payloads") {
+      None => BTreeMap::new(),
+      Some(Json::Object(attached)) => attached
+        .iter()
+        .map(|(key, data)| {
+          let data = PayloadData::from_json(data).ok()?;
+          (PayloadHash::parse(key)? == data.payload.hash).then_some((data.payload.hash, data))
+        })
+        .collect::<Option<_>>()?,
+      Some(_) => return None,
+    };
     Some(Self {
       hashes,
       origin,
@@ -92,6 +123,8 @@ impl CutHashes {
       height: height.parse().ok()?,
       instance: json.get("instance")?.as_str()?.to_owned(),
       id: bytes32("id")?,
+      headers,
+      payloads,
     })
   }
 
@@ -123,6 +156,30 @@ impl CutHashes {
     string(&mut out, &self.instance);
     out.push_str(",\"id\":");
     string(&mut out, &encode_base64url(&self.id));
+    if !self.headers.is_empty() {
+      out.push_str(",\"headers\":{");
+      for (i, (hash, header)) in self.headers.iter().enumerate() {
+        if i > 0 {
+          out.push(',');
+        }
+        string(&mut out, &hash.to_string());
+        out.push(':');
+        string(&mut out, &encode_base64url(&header.encode()));
+      }
+      out.push('}');
+    }
+    if !self.payloads.is_empty() {
+      out.push_str(",\"payloads\":{");
+      for (i, (hash, data)) in self.payloads.iter().enumerate() {
+        if i > 0 {
+          out.push(',');
+        }
+        string(&mut out, &hash.to_string());
+        out.push(':');
+        out.push_str(&data.to_json());
+      }
+      out.push('}');
+    }
     out.push('}');
     out
   }
@@ -172,6 +229,36 @@ mod tests {
     lighter.weight[0] = lighter.weight[0].wrapping_sub(1);
     assert_eq!(cut.cmp_weight(&lighter), Ordering::Greater);
     assert_eq!(CutHashes::parse(&CUT.replace("PnRd", "PnR")), None);
+  }
+
+  #[test]
+  fn a_pushed_cut_carries_headers_and_payloads() {
+    let v = kda_chainweb_version::ChainwebVersion::development();
+    let payload = kda_chainweb_payload::PayloadWithOutputs::new(
+      kda_chainweb_payload::BlockTransactions {
+        miner_data: b"{}".to_vec(),
+        transactions: vec![b"tx".to_vec()],
+      },
+      kda_chainweb_payload::BlockOutputs {
+        coinbase: b"cb".to_vec(),
+        outputs: vec![b"out".to_vec()],
+      },
+    );
+    let header = kda_chainweb_header::genesis_header(&v, ChainId(0), payload.payload.hash).expect("a header");
+    let mut cut = CutHashes::of([&header], "development", None);
+    let data = PayloadData::parse(&payload.data_json()).expect("its data");
+    cut.headers.insert(header.hash(), header.clone());
+    cut.payloads.insert(data.payload.hash, data);
+    let text = cut.to_json();
+    assert!(text.contains("\"headers\":{"), "{text}");
+    assert_eq!(CutHashes::parse(&text), Some(cut.clone()));
+    // An attachment filed under another hash than its own is refused.
+    let (head, attached) = text.split_once("\"headers\":{").expect("attached headers");
+    let wrong = format!(
+      "{head}\"headers\":{{{}",
+      attached.replacen(&header.hash().to_string(), &BlockHash([0; 32]).to_string(), 1)
+    );
+    assert_eq!(CutHashes::parse(&wrong), None);
   }
 
   #[test]

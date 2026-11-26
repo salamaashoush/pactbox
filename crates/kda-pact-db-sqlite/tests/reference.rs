@@ -474,6 +474,51 @@ mod tests {
     }
   }
 
+  /// A scope goes back to one of its transactions, keeping those before;
+  /// a table created after it goes too.
+  #[test]
+  fn a_scope_rewinds_to_one_of_its_transactions() {
+    let mut db = SqliteDb::open_in_memory(Locations::Line).unwrap();
+    let table = |name: &str| TableName {
+      name: name.into(),
+      module: ModuleName::new("m", None),
+    };
+    let row = |v: i64| {
+      Arc::new(Object::from_fields([(
+        Field("a".into()),
+        PactValue::Integer(Integer::from(v)),
+      )]))
+    };
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.create_user_table(&table("t")).unwrap();
+    db.write_row(WriteType::Write, &table("t"), "k", row(1)).unwrap();
+    db.commit_tx().unwrap();
+    assert!(db.rewind_scope(TxId(1)).is_err());
+    db.begin_scope().unwrap();
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.write_row(WriteType::Write, &table("t"), "k", row(2)).unwrap();
+    db.commit_tx().unwrap();
+    let mark = db.tx_id();
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.write_row(WriteType::Write, &table("t"), "k", row(3)).unwrap();
+    db.create_user_table(&table("u")).unwrap();
+    db.commit_tx().unwrap();
+    assert!(db.rewind_scope(TxId(0)).is_err());
+    db.rewind_scope(mark).unwrap();
+    assert_eq!(db.tx_id(), mark);
+    assert_eq!(
+      PactValue::Object(db.read_row(&table("t"), "k").unwrap().unwrap()).to_stable_json(),
+      PactValue::Object(row(2)).to_stable_json()
+    );
+    assert!(db.read_row(&table("u"), "k").is_err());
+    db.discard_scope().unwrap();
+    assert_eq!(db.tx_id(), TxId(1));
+    assert_eq!(
+      PactValue::Object(db.read_row(&table("t"), "k").unwrap().unwrap()).to_stable_json(),
+      PactValue::Object(row(1)).to_stable_json()
+    );
+  }
+
   /// Transactions committed in a scope are savepoints of the scope's own,
   /// all undone with it, and the transaction id comes back.
   #[test]

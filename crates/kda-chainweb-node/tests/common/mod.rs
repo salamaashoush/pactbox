@@ -178,4 +178,13 @@ impl Dial for FakeNet {
       Err(format!("no peer at {}", peer.address))
     }
   }
+
+  /// Every in-process peer sees the node at the loopback address.
+  fn remote_host(&self, peer: &PeerInfo) -> Result<String, String> {
+    if self.0.contains_key(&peer.address) {
+      Ok("127.0.0.1".to_owned())
+    } else {
+      Err(format!("no peer at {}", peer.address))
+    }
+  }
 }

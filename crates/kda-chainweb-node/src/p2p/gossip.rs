@@ -10,13 +10,14 @@
 //! A cut names the node as its origin, which a peer must know to take it,
 //! so a node with no address to announce puts none.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use kda_chainweb_sync::{CutHashes, Dial, NetworkId, NodeApi, PeerInfo, Peers, sync_peers};
+use kda_chainweb_sync::{CutHashes, Dial, HostAddress, NetworkId, NodeApi, PeerInfo, Peers, sync_peers};
 
-use super::{P2pConfig, now, save};
+use super::{Draw, P2pConfig, now, save};
 
 /// How long the loop waits for a new cut before tending its sessions.
 const TICK: Duration = Duration::from_secs(2);
@@ -58,9 +59,10 @@ where
     let mut sessions: Vec<Session> = Vec::new();
     let mut latest: Option<CutHashes> = None;
     let mut saved = Instant::now();
+    let mut draw = Draw::new();
     save(&self.peers, &self.file);
     loop {
-      self.start_sessions(&mut sessions, latest.as_ref());
+      self.start_sessions(&mut sessions, latest.as_ref(), &mut draw);
       match published.recv_timeout(TICK) {
         Ok(cut) => {
           let cut = published.try_iter().last().unwrap_or(cut);
@@ -74,7 +76,9 @@ where
       let (ended, open): (Vec<Session>, Vec<Session>) = sessions.into_iter().partition(|s| s.until <= now_instant);
       sessions = open;
       for s in ended {
-        self.peers.lock().succeeded(&s.info.address, now());
+        let mut db = self.peers.lock();
+        db.succeeded(&s.info.address, now());
+        db.session_ended(&s.info.address);
       }
       if saved.elapsed() >= self.save_every {
         save(&self.peers, &self.file);
@@ -85,19 +89,15 @@ where
   }
 
   /// Starts sessions with peers on the cut network until there are as
-  /// many as configured, putting the node's latest cut to each.
-  fn start_sessions(&self, sessions: &mut Vec<Session>, latest: Option<&CutHashes>) {
-    let room = self.sessions.saturating_sub(sessions.len());
-    if room == 0 {
-      return;
-    }
-    let picked = self.peers.lock().pick(NetworkId::Cut, usize::MAX);
-    let fresh: Vec<PeerInfo> = picked
-      .into_iter()
-      .filter(|p| sessions.iter().all(|s| s.info.address != p.address))
-      .take(room)
-      .collect();
-    for info in fresh {
+  /// many as configured, or no peer is left to try, putting the node's
+  /// latest cut to each.
+  fn start_sessions(&self, sessions: &mut Vec<Session>, latest: Option<&CutHashes>, draw: &mut Draw) {
+    let mut tried: BTreeSet<HostAddress> = sessions.iter().map(|s| s.info.address.clone()).collect();
+    while sessions.len() < self.sessions {
+      let Some(info) = self.peers.lock().next_peer(NetworkId::Cut, &tried, &mut || draw.next()) else {
+        return;
+      };
+      tried.insert(info.address.clone());
       let Ok(mut api) = self.dial.dial(&info) else {
         self.peers.lock().failed(&info.address);
         continue;
@@ -115,10 +115,12 @@ where
         _ => Ok(()),
       });
       if started.is_ok() {
+        tracing::debug!(target: "p2p", "cut session with {info}");
+        self.peers.lock().session_started(&info.address);
         sessions.push(Session {
           info,
           api,
-          until: Instant::now() + self.timeout,
+          until: Instant::now() + draw.jitter(self.timeout),
         });
       } else {
         self.peers.lock().failed(&info.address);
@@ -147,7 +149,9 @@ where
       if ok {
         kept.push(session);
       } else {
-        self.peers.lock().failed(&session.info.address);
+        let mut db = self.peers.lock();
+        db.failed(&session.info.address);
+        db.session_ended(&session.info.address);
       }
     }
     *sessions = kept;

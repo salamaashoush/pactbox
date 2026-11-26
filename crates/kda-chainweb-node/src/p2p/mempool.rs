@@ -6,8 +6,10 @@
 //! transactions fetched, the peer's missing ones pushed) and asks for
 //! what is new at every poll until its time is up.
 //!
-//! The node's mempools live on its thread; the sessions reach them through
-//! work they hand it ([`NodePool`]).
+//! Each chain's network runs on a thread of its own, so the chains sync in
+//! parallel, as Chainweb runs a P2P node per mempool network. The node's
+//! mempools live on its thread; the sessions reach them through work they
+//! hand it ([`NodePool`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -17,10 +19,10 @@ use kda_chainweb_mempool::{
   HighwaterMark, LookupResult, PendingTransactions, Transaction, hashes_json, parse_lookups, transactions_json,
 };
 use kda_chainweb_sync::{Dial, HostAddress, Method, NetworkId, NodeApi, PeerInfo, Peers, RestError, sync_peers};
-use kda_chainweb_version::{ChainId, ChainwebVersion};
+use kda_chainweb_version::ChainId;
 use kda_pact_crypto::PactHash;
 
-use super::{NodeJobs, P2pConfig, now};
+use super::{Draw, NodeJobs, P2pConfig, now};
 
 /// How often the loop tends its sessions.
 const TICK: Duration = Duration::from_secs(1);
@@ -117,15 +119,15 @@ impl Pool for NodePool {
 }
 
 struct ChainSession {
-  chain: ChainId,
   peer: HostAddress,
   session: Session,
   until: Instant,
   next: Instant,
 }
 
-pub(super) struct Mempools<D> {
-  chains: Vec<ChainId>,
+/// Mempool sync on one chain's network, on a thread of its own.
+pub(super) struct ChainSync<D> {
+  chain: ChainId,
   sessions: usize,
   timeout: Duration,
   poll: Duration,
@@ -135,20 +137,20 @@ pub(super) struct Mempools<D> {
   dial: D,
 }
 
-impl<D> Mempools<D>
+impl<D> ChainSync<D>
 where
   D: Dial<Peer = NodeApi> + std::marker::Sync,
 {
   pub(super) fn new(
     config: &P2pConfig,
-    version: &ChainwebVersion,
+    chain: ChainId,
     me: Option<PeerInfo>,
     peers: Peers,
     jobs: NodeJobs,
     dial: D,
   ) -> Self {
     Self {
-      chains: version.graph.chains().collect(),
+      chain,
       sessions: config.mempool_sessions,
       timeout: config.mempool_session_timeout,
       poll: config.mempool_poll,
@@ -161,20 +163,24 @@ where
 
   /// Runs until the node's thread stops.
   pub(super) fn run(self) {
+    let chain = self.chain;
     let mut open: BTreeMap<HostAddress, NodeApi> = BTreeMap::new();
     let mut sessions: Vec<ChainSession> = Vec::new();
+    let mut draw = Draw::new();
     loop {
-      let Some(running) = self.jobs.run(|node| node.running().collect::<BTreeSet<ChainId>>()) else {
+      let Some(running) = self.jobs.run(move |node| node.running().any(|c| c == chain)) else {
         return;
       };
-      for &chain in self.chains.iter().filter(|c| running.contains(c)) {
-        self.start_sessions(chain, &mut open, &mut sessions);
+      if running {
+        self.start_sessions(&mut open, &mut sessions, &mut draw);
       }
       let now_instant = Instant::now();
       let mut kept = Vec::with_capacity(sessions.len());
       for mut s in sessions {
         if s.until <= now_instant {
-          self.peers.lock().succeeded(&s.peer, now());
+          let mut db = self.peers.lock();
+          db.succeeded(&s.peer, now());
+          db.session_ended(&s.peer);
           continue;
         }
         if s.next > now_instant {
@@ -182,18 +188,21 @@ where
           continue;
         }
         let Some(api) = open.get_mut(&s.peer) else {
+          self.peers.lock().session_ended(&s.peer);
           continue;
         };
         let mut pool = NodePool {
-          chain: s.chain,
+          chain,
           jobs: self.jobs.clone(),
         };
-        let mut remote = Remote { api, chain: s.chain };
+        let mut remote = Remote { api, chain };
         if s.session.poll(&mut pool, &mut remote).is_ok() {
           s.next = Instant::now() + self.poll;
           kept.push(s);
         } else {
-          self.peers.lock().failed(&s.peer);
+          let mut db = self.peers.lock();
+          db.failed(&s.peer);
+          db.session_ended(&s.peer);
         }
       }
       sessions = kept;
@@ -201,27 +210,21 @@ where
     }
   }
 
-  /// Starts sessions on `chain`'s mempool network until there are as many
-  /// as configured.
+  /// Starts sessions on the chain's mempool network until there are as
+  /// many as configured, or no peer is left to try.
   fn start_sessions(
     &self,
-    chain: ChainId,
     open: &mut BTreeMap<HostAddress, NodeApi>,
     sessions: &mut Vec<ChainSession>,
+    draw: &mut Draw,
   ) {
-    let on_chain = sessions.iter().filter(|s| s.chain == chain).count();
-    let room = self.sessions.saturating_sub(on_chain);
-    if room == 0 {
-      return;
-    }
-    let network = NetworkId::Mempool(chain);
-    let picked = self.peers.lock().pick(network, usize::MAX);
-    let fresh: Vec<PeerInfo> = picked
-      .into_iter()
-      .filter(|p| sessions.iter().all(|s| s.chain != chain || s.peer != p.address))
-      .take(room)
-      .collect();
-    for info in fresh {
+    let (chain, network) = (self.chain, NetworkId::Mempool(self.chain));
+    let mut tried: BTreeSet<HostAddress> = sessions.iter().map(|s| s.peer.clone()).collect();
+    while sessions.len() < self.sessions {
+      let Some(info) = self.peers.lock().next_peer(network, &tried, &mut || draw.next()) else {
+        return;
+      };
+      tried.insert(info.address.clone());
       let Some(mut api) = open.remove(&info.address).or_else(|| self.dial.dial(&info).ok()) else {
         self.peers.lock().failed(&info.address);
         continue;
@@ -235,13 +238,16 @@ where
       });
       open.insert(info.address.clone(), api);
       match started {
-        Ok(session) => sessions.push(ChainSession {
-          chain,
-          peer: info.address,
-          session,
-          until: Instant::now() + self.timeout,
-          next: Instant::now() + self.poll,
-        }),
+        Ok(session) => {
+          tracing::debug!(target: "mempool", "chain {chain}: mempool session with {info}");
+          self.peers.lock().session_started(&info.address);
+          sessions.push(ChainSession {
+            peer: info.address,
+            session,
+            until: Instant::now() + draw.jitter(self.timeout),
+            next: Instant::now() + self.poll,
+          });
+        },
         Err(_) => self.peers.lock().failed(&info.address),
       }
     }

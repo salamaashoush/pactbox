@@ -103,6 +103,12 @@ against a `HeaderOracle`, and building one (`output_proof`) over a
 `ProofSource` (the blocks on each chain's branch), which the in-process
 network and the node both implement: the proof is a function of the
 source block, the target header and the header path between them.
+`/spv2`'s events proofs (`events_proof`): a command's Pact events in a
+tree of the block's, over SHA-512/256 or Keccak-256, the events read as
+Pact 4 reads them. Ethereum receipt proofs (`eth`, `/spv/eth`): RLP, the
+Merkle Patricia trie, consensus headers and the JSON-RPC blocks and
+receipts a request carries. Pact 5 redeems only output proofs; the
+others are for contracts elsewhere.
 
 `kda-chainweb-pact` (exists). The Pact service. It runs commands as
 Chainweb's Pact 5 `applyCmd` does: gas bought and redeemed through `coin`,
@@ -149,7 +155,14 @@ from a chainweb-node's Pact database at a block (below). Each block on a
 branch has its commands indexed by request key (`locate`, for `/poll`,
 `/spv` and duplicate checks), imported blocks included; `rewind` takes a
 branch back to a block whose state it holds, and the chain reopens there
-for a reorganisation. To come: pruning.
+for a reorganisation. Maintenance as chainweb-node defines it: backups
+(`backup_blocks`, then `backup_chain` per chain, each chain's copied
+state and branch kept in agreement), compaction (`compact_chain`: of
+the rows before the target block's ending transaction id only each
+key's latest; `compact_blocks`: old payloads, headers outside the SPV
+window, the transaction index), and fork pruning (`prune_forks`,
+`--prune-chain-database`). Payloads a pushed cut attaches come without
+outputs (`insert_payload_data`) until their block runs.
 
 `kda-chainweb-mempool` (exists). The pending transactions of each chain,
 as Chainweb's in-memory mempool keeps them: its own insert checks (gas
@@ -221,8 +234,15 @@ payload handlers within its limits (pages of 20 headers, 4 branch bounds,
 no payload batches), with the peer endpoints of the cut and mempool
 networks, `PUT cut`, the mempool routes, Chainweb's three throttles
 (`Throttles`) and its 2 MB request limit; its answers are byte for byte
-chainweb-node's. To come: block routes, header update streams, `/spv2`,
-`GET /config`.
+chainweb-node's. Block hashes and blocks (pages and branches, `/hash`,
+`/block`), payloads in Chainweb's binary encoding and by height, the
+header and block update streams for a backend that serves them
+(`--header-stream`), `/spv2`, `/spv/eth`, and the P2P API's `GET /config`
+for a backend with a configuration; all checked against chainweb-node
+3.2.1's own answers (`kda-chainweb-data`, `fixtures/development-service`).
+To come: the node's configuration for `GET /config` and its
+`--header-stream` flag, and the backup API, with the node's
+configuration.
 
 `kda-chainweb-node` (exists). Following the cut from peers (`Follower`),
 the validating `Node` (each chain's Pact state brought to the followed
@@ -246,9 +266,21 @@ mempool's sync protocol), and hands the cuts peers put to the follower
 (`Follower::offered`); `--p2p-port`, `--known-peer [<id>@]host:port`,
 `--max-peers`. Against chainweb-node 3.2.1 it syncs a development network
 from it and the node syncs from it, cuts byte for byte equal, and a
-transaction sent to one is mined by the other. To come: pruning, and a block
-refused by Pact taking its cut back out of the followed one (today the
-chain stays at the block before it).
+transaction sent to one is mined by the other. The node reads
+chainweb-node's configuration (`config`: its YAML files and flags,
+`--print-config` byte for byte its layout, unsupported keys refused
+unless at their defaults, unknown ones reported), logs through `tracing`
+with Chainweb's components as targets, and serves `/metrics` in
+Prometheus's text format and the backup API (`--enable-backup-api`). A
+block Pact refuses takes the followed cut back to its parent and the
+branch out (`Follower::refuse`), and is not run again; blocks being
+built get Chainweb's transaction time limit (the VM's interrupt) and a
+command that cannot pay for or redeem its gas, or runs out of time, is
+undone alone. New P2P sessions pick peers as `findNextPeer` does
+(`PeerDb::next_peer`), each chain's mempool syncs on a thread of its
+own, a node without a hostname takes the one its peers see
+(`X-Peer-Addr`), and a pushed cut's attached headers and payloads are
+used. `compact` compacts a stopped node's store.
 
 ### Replay
 

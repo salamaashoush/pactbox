@@ -72,15 +72,17 @@ owner rather than adding a copy.
   mempool's own checks, badlist, block filling, reorganisations and the
   peer sync protocol: `kda-chainweb-mempool`.
   Header, payload and branch stores, per-chain Pact state on SQLite, and
-  replay into them, snapshot import: `kda-chainweb-store`. Chainweb's
+  replay into them, snapshot import, compaction and backups:
+  `kda-chainweb-store`. Chainweb's
   service and P2P APIs (P2P over TLS with throttling) over a `Backend`
   trait, and the HTTP pieces both servers share (content negotiation,
   CORS, access log): `kda-chainweb-rest`. Haskell `HashMap` iteration
   order, which Chainweb's wire formats expose: `kda-chainweb-version`
-  (`hash_map`). The
-  node: following the network's cut from peers, executing blocks,
-  reorganisations, its mempool and REST service, mining coordination
-  (`mining`), and the `kda-chainweb-node` binary. The mining client (CPU
+  (`hash_map`). The node: following the network's cut from peers,
+  executing blocks, reorganisations, its mempool and REST service, mining
+  coordination (`mining`), chainweb-node's config file format
+  (`config`), backups, metrics and logging, and the `kda-chainweb-node`
+  binary. YAML reading and writing: `kda-pact-api`. The mining client (CPU
   and GPU workers, the WGSL kernel, Stratum, test workers) and the
   `kda-chainweb-miner` binary: `kda-chainweb-miner`.
 - The in-process multi-chain network the REPL and `pact server --chains`

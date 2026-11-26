@@ -106,7 +106,7 @@ mod tests {
     let (server, network) = p2p.split().expect("TLS");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let running = Running::start_with(init, listener, AccessLog::Stdout, None, Some(server)).expect("the node starts");
-    network.start(Https::new("development")).expect("sessions start");
+    network.start(&Https::new("development")).expect("sessions start");
     let address = running.address();
     (running, address)
   }

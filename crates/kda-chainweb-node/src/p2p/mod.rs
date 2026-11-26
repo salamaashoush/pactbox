@@ -11,10 +11,12 @@
 //! cut gossip ([`gossip`]), which keeps sessions with peers on the cut
 //! network, exchanges peers when one starts and announces the node when it
 //! has an address peers can reach, and puts each cut the node moves to to
-//! every session's peer; and mempool sync ([`mempool`]), which keeps
-//! sessions on each chain's mempool network and runs the mempool's sync
-//! protocol over them. A cut a peer puts reaches the follower through
-//! [`P2p::offered`].
+//! every session's peer; and mempool sync ([`mempool`]), a thread per
+//! chain, which keeps sessions on the chain's mempool network and runs the
+//! mempool's sync protocol over them. Each network picks the peer of a new
+//! session as `P2P.Node` does ([`PeerDb::next_peer`]), preferring peers it
+//! already has sessions with on other networks. A cut a peer puts reaches
+//! the follower through [`P2p::offered`].
 
 mod gossip;
 mod mempool;
@@ -32,7 +34,7 @@ use std::time::Duration;
 use kda_chainweb_rest::Throttles;
 use kda_chainweb_rest::p2p::{P2p as Routes, p2p_router, serve_tls};
 use kda_chainweb_sync::tls::server_config;
-use kda_chainweb_sync::{CutHashes, Dial, HostAddress, Https, Identity, PeerDb, PeerId, PeerInfo, Peers};
+use kda_chainweb_sync::{CutHashes, Dial, HostAddress, Https, Identity, PeerDb, PeerId, PeerInfo, Peers, detect_host};
 use kda_chainweb_version::ChainwebVersion;
 use tokio::sync::{Notify, mpsc as channel};
 
@@ -69,6 +71,15 @@ pub struct P2pConfig {
   pub mempool_poll: Duration,
   /// How often the peer database is written to disk.
   pub save_every: Duration,
+  /// Requests a second each of Chainweb's throttles lets a client make:
+  /// `PUT` to a network's `peer`, the mempool endpoints, and all.
+  pub throttle_put_peer: u32,
+  pub throttle_mempool: u32,
+  pub throttle_all: u32,
+  /// Without a hostname, ask the known peers which host they see the
+  /// node's requests come from (`X-Peer-Addr`) and announce that, as
+  /// Chainweb does when its hostname is `0.0.0.0`.
+  pub detect_host: bool,
 }
 
 impl P2pConfig {
@@ -84,6 +95,10 @@ impl P2pConfig {
       mempool_session_timeout: Duration::from_secs(300),
       mempool_poll: Duration::from_secs(15),
       save_every: Duration::from_secs(60),
+      throttle_put_peer: 11,
+      throttle_mempool: 20,
+      throttle_all: 50,
+      detect_host: false,
     }
   }
 }
@@ -107,9 +122,20 @@ impl P2p {
   /// # Errors
   ///
   /// The identity, the database or the listener failing.
-  pub fn open(config: P2pConfig, version: &ChainwebVersion, known: PeerDb, now: i64) -> io::Result<Self> {
+  pub fn open(mut config: P2pConfig, version: &ChainwebVersion, known: PeerDb, now: i64) -> io::Result<Self> {
     let listener = std::net::TcpListener::bind(config.listen)?;
     let port = listener.local_addr()?.port();
+    if config.hostname.is_none() && config.detect_host {
+      let infos: Vec<PeerInfo> = known.entries().iter().map(|e| e.info.clone()).collect();
+      if infos.is_empty() {
+        tracing::warn!(target: "p2p", "Unable to verify configured host 0.0.0.0: No peers are available.");
+      } else {
+        let host = detect_host(&Https::new(&version.name), &infos)
+          .map_err(|e| io::Error::other(format!("withHost failed: {e}")))?;
+        tracing::info!(target: "p2p", "detected the node's host {host} from its peers");
+        config.hostname = Some(host);
+      }
+    }
     let host = config.hostname.clone().unwrap_or_else(|| "0.0.0.0".to_owned());
     let identity = Identity::load_or_create(&config.dir, &host, now)?;
     let me = config.hostname.clone().map(|hostname| PeerInfo {
@@ -183,7 +209,11 @@ impl P2p {
       peers: self.peers.clone(),
       offered: self.offered.0,
       probe: Arc::new(move |peer, network| probe_dial.probe(peer, network)),
-      throttles: Throttles::default(),
+      throttles: Throttles::new(
+        self.config.throttle_put_peer,
+        self.config.throttle_mempool,
+        self.config.throttle_all,
+      ),
     };
     let server = Server {
       listener: self.listener,
@@ -231,9 +261,10 @@ impl Server {
       instance,
       me,
     } = self;
+    let router = crate::metrics::counted(p2p_router(routes), "p2p", Arc::clone(node.borrow().metrics()));
     tokio::task::spawn_local(async move {
-      if let Err(e) = serve_tls(listener, tls, p2p_router(routes)).await {
-        eprintln!("the P2P API stopped: {e}");
+      if let Err(e) = serve_tls(listener, tls, router).await {
+        tracing::error!(target: "p2p", "the P2P API stopped: {e}");
       }
     });
     let worker = Rc::clone(&node);
@@ -280,7 +311,7 @@ impl Network {
   /// # Errors
   ///
   /// A thread failing to start.
-  pub fn start<D>(self, dial: D) -> io::Result<()>
+  pub fn start<D>(self, dial: &D) -> io::Result<()>
   where
     D: Dial<Peer = kda_chainweb_sync::NodeApi> + Clone + Send + Sync + 'static,
   {
@@ -297,10 +328,19 @@ impl Network {
     std::thread::Builder::new()
       .name("cut-gossip".to_owned())
       .spawn(move || gossip.run(&published))?;
-    let sync = mempool::Mempools::new(&config, &version, me, peers, NodeJobs(jobs), dial);
-    std::thread::Builder::new()
-      .name("mempool-sync".to_owned())
-      .spawn(move || sync.run())?;
+    for chain in version.graph.chains() {
+      let sync = mempool::ChainSync::new(
+        &config,
+        chain,
+        me.clone(),
+        peers.clone(),
+        NodeJobs(jobs.clone()),
+        dial.clone(),
+      );
+      std::thread::Builder::new()
+        .name(format!("mempool-sync-{chain}"))
+        .spawn(move || sync.run())?;
+    }
     Ok(())
   }
 }
@@ -327,6 +367,33 @@ fn save(peers: &Peers, file: &Path) {
   // A failed write keeps the last one; the next tries again.
   if fs::write(&partial, text).is_ok() {
     let _ = fs::rename(&partial, file);
+  }
+}
+
+/// Random numbers for picking peers and spreading session timeouts.
+struct Draw {
+  state: std::hash::RandomState,
+  n: u64,
+}
+
+impl Draw {
+  fn new() -> Self {
+    Self {
+      state: std::hash::RandomState::new(),
+      n: 0,
+    }
+  }
+
+  fn next(&mut self) -> u64 {
+    use std::hash::BuildHasher;
+    self.n = self.n.wrapping_add(1);
+    self.state.hash_one(self.n)
+  }
+
+  /// `timeout` give or take a tenth, as Chainweb spreads sessions' ends.
+  fn jitter(&mut self, timeout: Duration) -> Duration {
+    let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    Duration::from_millis(millis.saturating_mul(900 + self.next() % 201) / 1000)
   }
 }
 

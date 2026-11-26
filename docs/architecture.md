@@ -522,9 +522,45 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   window, not the first epoch's, and leaves the epoch start where it was.
   Fork vote counts are summed in 32 bits and the decision rounds half to
   even (`kda-chainweb-header`, `difficulty`, `validation`).
+- `/spv2` refuses every result proof: chainweb-node 3.2.1 checks that the
+  stored payload's hash differs from its block's, so its own consistent
+  payload fails as `SpvExceptionInconsistentPayloadData`; a Keccak-256
+  result proof is refused first, quoting the whole request as Haskell
+  shows it. Events proofs read every output of the block with Pact 4's
+  decoders and fail the whole block for any parameter the encoding does
+  not take (a boolean, a list, a guard, more than 18 decimal places, an
+  integer past 256 bits, a module reference that names interfaces),
+  quoting the first as Haskell shows the Pact 4 value (`kda-chainweb-spv`,
+  `events`; `kda-pact-value`, `show::legacy_pact_value`; `kda-chainweb-rest`,
+  `proofs`).
+- `/spv/eth` proves the receipt at index 28 whatever transaction it is
+  asked about, so the proof shows that receipt or its absence; blocks
+  after the transaction's are chained by the hashes they claim, then
+  checked by the hashes of their headers (`kda-chainweb-spv`, `eth`).
+- Chainweb writes `/info` and the update streams' events through aeson's
+  `Value`, so with sorted keys, and lists chains and adjacent parents in
+  `HashMap` order there and in a header's object encoding; a branch
+  query's upper bounds are a `HashSet`, checked in its order, which
+  for block hashes xors the salt into their first eight bytes, so the
+  unknown bound reported is the first in that order, and a hash given
+  twice counts once against the bound limit. A `next` cursor that does
+  not parse is reported as the `show` of its `TextFormatException`; a
+  payload asked for at a `height` is found only under the height of a
+  block it belongs to (`kda-chainweb-rest`, `routes`, `headers`,
+  `updates`).
 - Chainweb's `checkBraidingOfCut`, used only in its tests, throws for a
   cut in the middle of a graph transition, where a new chain's header
   names an old chain's header that follows the old graph and does not
   name it back, though monotonic extension builds such cuts. Cut
   validity here follows extension: such a pair braids when the newer
   header names the other or its parent (`kda-chainweb-header`, `cut`).
+- The backup API writes a failed backup's status to `<name>/0/status`
+  and reads `<name>/status`, so a failed backup reads as
+  `backup-in-progress` for good (`kda-chainweb-node`, `backup`).
+- A command of a block being built that finishes after the transaction
+  time limit counts as timed out even if the interrupt never stopped it,
+  as Chainweb's `newTimeout` measures the whole call: it is undone,
+  badlisted and ends the filling (`kda-chainweb-pact`, `create`).
+- `--print-config` prints the throttles' `global` and `mempool` rates as
+  `50.0` and `20.0` and `putPeer` as `11`, aeson's encodings of chainweb-node's
+  values (`kda-chainweb-node`, `config`).

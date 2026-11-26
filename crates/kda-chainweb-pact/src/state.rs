@@ -118,6 +118,10 @@ impl PactDb for BlockDb {
     self.inner.borrow_mut().discard_scope()
   }
 
+  fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError> {
+    self.inner.borrow_mut().rewind_scope(at)
+  }
+
   fn create_user_table(&mut self, table: &TableName) -> Result<(), DbError> {
     self.inner.borrow_mut().create_user_table(table)
   }
@@ -276,6 +280,38 @@ impl PactState {
   pub fn end_block(&mut self) {
     *self.db.cache.borrow_mut() = BlockCache::default();
   }
+
+  /// Where the block in progress stands, inside a scope, to come back to
+  /// with [`PactState::rewind`].
+  pub fn mark(&mut self) -> Mark {
+    let cache = self.db.cache.borrow();
+    Mark {
+      tx_id: self.db.tx_id(),
+      committed: cache.committed.clone(),
+      created: cache.created.clone(),
+    }
+  }
+
+  /// Undoes what the block's transactions committed since `mark`, the
+  /// rows they touched included.
+  ///
+  /// # Errors
+  ///
+  /// No scope open, a transaction open, or the database failing.
+  pub fn rewind(&mut self, mark: Mark) -> Result<(), DbError> {
+    self.db.rewind_scope(mark.tx_id)?;
+    let mut cache = self.db.cache.borrow_mut();
+    cache.committed = mark.committed;
+    cache.created = mark.created;
+    Ok(())
+  }
+}
+
+/// A point in a block in progress ([`PactState::mark`]).
+pub struct Mark {
+  tx_id: TxId,
+  committed: Touched,
+  created: Touched,
 }
 
 #[cfg(test)]

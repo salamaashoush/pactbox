@@ -1,0 +1,185 @@
+//! The configuration as chainweb-node reads and prints it: its defaults
+//! print as chainweb-node 3.2.1 prints them, files lay over them in turn,
+//! flags over the files, keys chainweb-node does not have are reported,
+//! and a key the node does not act on is refused unless at its default.
+
+#[cfg(test)]
+mod tests {
+  use std::net::{IpAddr, Ipv4Addr};
+  use std::time::Duration;
+
+  use clap::Parser;
+  use kda_chainweb_node::config::{Config, Handle, Level, Loaded, Overrides};
+  use kda_chainweb_store::ForkPruning;
+  use tracing::Level as TracingLevel;
+
+  const DEFAULTS: &str = include_str!("../src/config/defaults.yaml");
+
+  #[derive(Parser)]
+  struct Cli {
+    #[command(flatten)]
+    overrides: Overrides,
+  }
+
+  fn read(files: &[&str]) -> Result<Loaded, String> {
+    let files: Vec<(String, String)> = files
+      .iter()
+      .enumerate()
+      .map(|(i, t)| (format!("file{i}.yaml"), (*t).to_owned()))
+      .collect();
+    Loaded::read(&files)
+  }
+
+  #[test]
+  fn the_defaults_print_as_chainweb_node_prints_them() {
+    let loaded = read(&[]).expect("the defaults");
+    let printed = DEFAULTS.split_once('\n').expect("a comment line").1;
+    assert_eq!(loaded.print(), printed);
+    let c = &loaded.config;
+    assert_eq!(c, &Config::chainweb());
+    assert_eq!(c.version, "mainnet01");
+    assert_eq!(c.service.port, 1848);
+    assert_eq!(c.service.interface, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    assert_eq!((c.p2p.port, c.p2p.hostname.as_deref()), (1789, None));
+    assert_eq!((c.p2p.max_session_count, c.p2p.max_peer_count), (10, 50));
+    assert_eq!(c.mining.limit, 1200);
+    assert_eq!(c.mining.payload_refresh_delay, Duration::from_secs(15));
+    assert_eq!(
+      (c.throttling.global, c.throttling.put_peer, c.throttling.mempool),
+      (50, 11, 20)
+    );
+    assert_eq!((c.block_gas_limit, c.reorg_limit), (150_000, 480));
+    assert_eq!(c.mempool_p2p.poll_interval, Duration::from_secs(30));
+    assert_eq!(c.logging.level, Level::Info);
+  }
+
+  #[test]
+  fn files_lay_over_each_other_and_flags_over_them() {
+    let first = "
+chainweb:
+  chainwebVersion: development
+  p2p:
+    peer:
+      hostaddress:
+        hostname: node.example.com
+        port: 1790
+    peers:
+    - id: null
+      address:
+        hostname: a.example.com
+        port: 1789
+  mining:
+    coordination:
+      enabled: true
+      limit: 10
+      miners:
+      - account: k:aa
+        predicate: keys-all
+        public-keys: [aa]
+  cuts:
+    pruneChainDatabase: true
+  minGasPrice: 2.0e-8
+  throttling:
+    global: 100.0
+logging:
+  logger:
+    log_level: debug
+  backend:
+    handle: file:/tmp/node.log
+    format: json
+  filter:
+    default: warn
+    rules:
+    - key: component
+      value: pact
+      level: debug
+";
+    let second = r#"{"chainweb": {"p2p": {"peers": [{"id": null, "address": {"hostname": "b.example.com", "port": 1789}}]}, "gasLimitOfBlock": 180000}, "databaseDirectory": "/var/db"}"#;
+    let loaded = read(&[first, second]).expect("both read");
+    let c = &loaded.config;
+    assert_eq!(c.version, "development");
+    assert_eq!(c.p2p.hostname.as_deref(), Some("node.example.com"));
+    assert_eq!(c.p2p.port, 1790);
+    let peers: Vec<String> = c.p2p.peers.iter().map(ToString::to_string).collect();
+    assert_eq!(peers, ["b.example.com:1789", "a.example.com:1789"]);
+    assert!(c.mining.enabled);
+    assert_eq!(c.mining.limit, 10);
+    assert_eq!(c.mining.miners[0].account, "k:aa");
+    assert_eq!(c.prune, ForkPruning::Headers);
+    assert_eq!(c.min_gas_price.normalize().to_string(), "0.00000002");
+    assert_eq!(c.throttling.global, 100);
+    assert_eq!(c.block_gas_limit, 180_000);
+    assert_eq!(c.database_directory.as_deref(), Some(std::path::Path::new("/var/db")));
+    assert_eq!(c.logging.handle, Handle::File("/tmp/node.log".into()));
+    // The threshold holds every component; a rule holds its own to it.
+    let targets = c.logging.targets();
+    assert!(targets.would_enable("pact", &TracingLevel::DEBUG));
+    assert!(!targets.would_enable("cut", &TracingLevel::INFO));
+    assert!(targets.would_enable("cut", &TracingLevel::WARN));
+
+    let cli = Cli::parse_from([
+      "node",
+      "--p2p-port",
+      "1791",
+      "--known-peer-info",
+      "c.example.com:1789",
+      "--disable-mining-coordination",
+      "--mining-public-key",
+      "bb",
+      "--log-level",
+      "warn",
+      "--log-filter-rule",
+      "component:cut:debug",
+      "--prune-chain-database",
+      "full",
+      "--enable-backup-api",
+      "--min-gas-price",
+      "1.0e-7",
+    ]);
+    let mut config = c.clone();
+    cli.overrides.apply(&mut config).expect("the flags apply");
+    assert_eq!(config.p2p.port, 1791);
+    assert_eq!(config.p2p.peers.len(), 3);
+    assert!(!config.mining.enabled);
+    assert_eq!(config.mining.miners[0].account, "k:bb");
+    assert_eq!(config.logging.level, Level::Warn);
+    assert!(!config.logging.targets().would_enable("cut", &TracingLevel::INFO));
+    assert_eq!(config.prune, ForkPruning::Full);
+    assert!(config.backup.api);
+    assert_eq!(config.min_gas_price.normalize().to_string(), "0.0000001");
+    // The last of an enable and disable pair wins.
+    let cli = Cli::parse_from(["node", "--disable-tx-reintro", "--enable-tx-reintro"]);
+    let mut config = Config::chainweb();
+    cli.overrides.apply(&mut config).expect("the flags apply");
+    assert!(config.reintroduce);
+  }
+
+  #[test]
+  fn printing_writes_what_was_configured() {
+    let mut loaded = read(&["chainweb:\n  reorgLimit: 100\n"]).expect("read");
+    let cli = Cli::parse_from(["node", "--service-port", "1849", "--p2p-hostname", "me.example.com"]);
+    cli.overrides.apply(&mut loaded.config).expect("the flags apply");
+    let printed = loaded.print();
+    assert!(printed.contains("  reorgLimit: 100\n"), "{printed}");
+    assert!(printed.contains("    port: 1849\n"), "{printed}");
+    assert!(printed.contains("        hostname: me.example.com\n"), "{printed}");
+    let again = read(&[&printed]).expect("the printed configuration reads back");
+    assert_eq!(again.config, loaded.config);
+  }
+
+  #[test]
+  fn unknown_keys_are_reported_and_unsupported_ones_refused() {
+    let loaded = read(&["chainweb:\n  noSuchKey: 1\n  p2p:\n    color: red\nextra: true\n"]).expect("read");
+    assert_eq!(loaded.unknown, ["chainweb.noSuchKey", "chainweb.p2p.color", "extra"]);
+    // At chainweb-node's default an unsupported key is what the node does.
+    read(&["chainweb:\n  onlySyncPact: false\n  pactQueueSize: 2000\n"]).expect("defaults are fine");
+    let refused = read(&["chainweb:\n  onlySyncPact: true\n  p2p:\n    private: true\n"]).expect_err("refused");
+    assert!(refused.contains("chainweb.onlySyncPact"), "{refused}");
+    assert!(refused.contains("chainweb.p2p.private"), "{refused}");
+    let refused = read(&["logging:\n  filter:\n    rules:\n    - key: chain\n      value: '0'\n      level: debug\n"])
+      .expect_err("refused");
+    assert!(refused.contains("only the key component"), "{refused}");
+    let refused = read(&["chainweb:\n  serviceApi:\n    port: many\n"]).expect_err("refused");
+    assert!(refused.contains("chainweb.serviceApi.port"), "{refused}");
+  }
+}

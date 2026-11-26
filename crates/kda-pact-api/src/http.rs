@@ -1,7 +1,9 @@
-//! Bodies of the request API: `/send`, `/poll`, `/listen` and `/local`.
+//! Bodies of the request API: `/send`, `/poll`, `/listen` and `/local`,
+//! and Chainweb's `/spv` and `/spv2`.
 
-use kda_pact_crypto::PactHash;
-use kda_pact_value::json::{Json, legacy_key_order};
+use kda_pact_crypto::{PactHash, decode_base64url, encode_base64url};
+use kda_pact_value::json::{Json, decimal_from_number, legacy_key_order};
+use kda_pact_value::show;
 
 use crate::command::{Command, decode_hash};
 use crate::json::{self, At, DecodeError, Decoded, ObjectWriter, array, fail, string};
@@ -37,6 +39,38 @@ pub struct ListenRequest {
 pub struct SpvRequest {
   pub request_key: String,
   pub target_chain_id: String,
+}
+
+/// Chainweb's `/spv2` request body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spv2Request {
+  pub subject: SpvSubject,
+  /// How many blocks the proof's block must be below the chain's highest;
+  /// without it, the chain graph's diameter.
+  pub minimal_proof_depth: Option<u64>,
+  pub algorithm: SpvAlgorithm,
+}
+
+/// What a `/spv2` proof is of: a command's result or its events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpvSubject {
+  pub kind: SpvSubjectType,
+  pub chain: u32,
+  /// The request key's bytes, of whatever length it decoded to.
+  pub request_key: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpvSubjectType {
+  Result,
+  Events,
+}
+
+/// The hash a `/spv2` proof's Merkle tree is built with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpvAlgorithm {
+  Sha512t256,
+  Keccak256,
 }
 
 /// The `/poll` response: each known request key's result.
@@ -182,6 +216,183 @@ impl PollResponse {
       r.write_json(o.key(&k));
     }
     o.finish();
+    out
+  }
+}
+
+/// aeson's `Word32`.
+fn word32(at: At<'_>) -> Decoded<u32> {
+  match at.json {
+    Json::Number(n) => {
+      let d = decimal_from_number(n);
+      let whole = d.as_ref().map(kda_pact_num::Decimal::normalize);
+      match whole
+        .as_ref()
+        .filter(|w| w.places() == 0)
+        .and_then(|w| w.mantissa().to_i64())
+      {
+        Some(i) if let Ok(w) = u32::try_from(i) => Ok(w),
+        _ => fail(
+          at.path,
+          format!(
+            "parsing Word32 failed, value is either floating or will cause over or underflow {}",
+            d.map(|d| show::scientific(&d)).unwrap_or_default()
+          ),
+        ),
+      }
+    },
+    j => fail(
+      at.path,
+      format!(
+        "parsing Word32 failed, expected Number, but encountered {}",
+        json::type_name(j)
+      ),
+    ),
+  }
+}
+
+/// aeson's `Natural`.
+fn natural(at: At<'_>) -> Decoded<u64> {
+  match at.json {
+    Json::Number(n) => {
+      let Some(d) = decimal_from_number(n) else {
+        return fail(at.path, "parsing Natural failed, number out of range");
+      };
+      let whole = d.normalize();
+      if whole.places() > 0 {
+        return fail(
+          at.path,
+          format!(
+            "parsing Natural failed, unexpected floating number {}",
+            show::scientific(&d)
+          ),
+        );
+      }
+      if whole.mantissa().signum() < 0 {
+        return fail(
+          at.path,
+          format!(
+            "parsing Natural failed, unexpected negative number {}",
+            whole.mantissa()
+          ),
+        );
+      }
+      Ok(
+        whole
+          .mantissa()
+          .to_i64()
+          .and_then(|i| u64::try_from(i).ok())
+          .unwrap_or(u64::MAX),
+      )
+    },
+    j => fail(
+      at.path,
+      format!(
+        "parsing Natural failed, expected Number, but encountered {}",
+        json::type_name(j)
+      ),
+    ),
+  }
+}
+
+impl SpvSubjectType {
+  fn decode(at: At<'_>) -> Decoded<Self> {
+    match at.text_named("SpvType")? {
+      "result" => Ok(Self::Result),
+      "events" => Ok(Self::Events),
+      t => fail(at.path, format!("unrecognized SPV Subject type: {t}")),
+    }
+  }
+}
+
+impl SpvAlgorithm {
+  fn decode(at: At<'_>) -> Decoded<Self> {
+    match at.text_named("SpvAlgorithm")? {
+      "SHA512t_256" => Ok(Self::Sha512t256),
+      "Keccak_256" => Ok(Self::Keccak256),
+      t => fail(at.path, format!("unrecognized SPV algorithm: {t}")),
+    }
+  }
+}
+
+impl Spv2Request {
+  /// # Errors
+  ///
+  /// aeson's error for the first field that fails.
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| {
+      let o = at.object("Spv2Request")?;
+      let subject = {
+        let member = o.required("subjectIdentifier")?;
+        let s = member.at().object("SpvSubjectIdentifier")?;
+        let kind = SpvSubjectType::decode(s.required("type")?.at())?;
+        let chain = word32(s.required("chain")?.at())?;
+        let key = s.required("requestKey")?;
+        let text = key.at().text_named("Hash")?;
+        let request_key = match decode_base64url(text.as_bytes()) {
+          Ok(bytes) => bytes,
+          Err(e) => return fail(&key.path, format!("Base64URL decode failed: {e}")),
+        };
+        SpvSubject {
+          kind,
+          chain,
+          request_key,
+        }
+      };
+      let minimal_proof_depth = o.optional("minimalProofDepth").map(|m| natural(m.at())).transpose()?;
+      let algorithm = SpvAlgorithm::decode(o.required("algorithm")?.at())?;
+      Ok(Self {
+        subject,
+        minimal_proof_depth,
+        algorithm,
+      })
+    })
+  }
+
+  /// Haskell's derived `show`, which Chainweb puts in the text refusing an
+  /// algorithm.
+  #[must_use]
+  pub fn show(&self) -> String {
+    let mut out = String::new();
+    let subject = |out: &mut String| {
+      show::record(
+        out,
+        0,
+        "SpvSubjectIdentifier",
+        &[
+          ("_spvSubjectIdType", &|out| {
+            out.push_str(match self.subject.kind {
+              SpvSubjectType::Result => "SpvSubjectResult",
+              SpvSubjectType::Events => "SpvSubjectEvents",
+            });
+          }),
+          ("_spvSubjectIdChain", &|out| {
+            out.push_str("ChainId ");
+            out.push_str(&self.subject.chain.to_string());
+          }),
+          ("_spvSubjectIdReqKey", &|out| {
+            show::text(out, &encode_base64url(&self.subject.request_key));
+          }),
+        ],
+      );
+    };
+    show::record(
+      &mut out,
+      0,
+      "Spv2Request",
+      &[
+        ("_spv2ReqSubjectIdentifier", &subject),
+        ("_spv2ReqMinimalProofDepth", &|out| {
+          show::maybe(out, 0, self.minimal_proof_depth, |out, d| out.push_str(&d.to_string()));
+        }),
+        ("_spv2ReqAlgorithm", &|out| {
+          out.push_str(match self.algorithm {
+            SpvAlgorithm::Sha512t256 => "SpvSHA512t_256",
+            SpvAlgorithm::Keccak256 => "SpvKeccak_256",
+          });
+        }),
+      ],
+    );
     out
   }
 }

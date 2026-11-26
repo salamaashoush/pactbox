@@ -10,6 +10,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kda_pact_db::{DefRef, DefView, PactDb, StoredModule};
 use kda_pact_ir::{Arg, Builtin, Expr, ModuleData, Span};
@@ -61,6 +62,7 @@ pub struct Machine {
   pub(crate) slots: Vec<Value>,
   pub(crate) code: CodeCache,
   pub(crate) merges: MergeMemo,
+  pub(crate) interrupt: Option<Arc<AtomicBool>>,
 }
 
 impl Machine {
@@ -79,6 +81,7 @@ impl Machine {
       slots: Vec::new(),
       code: CodeCache::default(),
       merges: MergeMemo::default(),
+      interrupt: None,
     }
   }
 
@@ -92,6 +95,13 @@ impl Machine {
 
   pub fn set_coverage(&mut self, coverage: Option<Rc<dyn Coverage>>) {
     self.coverage = coverage;
+  }
+
+  /// A flag another thread may raise to stop the running transaction: once
+  /// it is up, the next gas charge fails with [`EvalError::Interrupted`],
+  /// which nothing catches.
+  pub fn set_interrupt(&mut self, flag: Option<Arc<AtomicBool>>) {
+    self.interrupt = flag;
   }
 
   pub fn db_mut(&mut self) -> &mut dyn PactDb {
@@ -273,6 +283,9 @@ impl Machine {
   }
 
   fn charge_metered(&mut self, span: &Span, site: &Span, args: GasArgs<'_>) -> Result<()> {
+    if self.interrupt.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+      return self.fail(span, EvalError::Interrupted);
+    }
     let cost = args.cost(self.gas.model);
     if self.gas.log.is_some() {
       let mapped = self.mapped_site(site);

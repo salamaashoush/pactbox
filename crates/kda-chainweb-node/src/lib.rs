@@ -5,7 +5,10 @@
 //! taking part in the P2P network: its P2P API, cut gossip and mempool
 //! sync with peers.
 
+mod backup;
+pub mod config;
 mod follow;
+mod metrics;
 mod mining;
 mod node;
 mod p2p;
@@ -13,8 +16,9 @@ mod rest;
 mod serve;
 
 pub use follow::{FollowError, Follower, Round, Start};
+pub use metrics::Metrics;
 pub use mining::MiningConfig;
-pub use node::{Advanced, Clock, Local, Node, NodeError, Proof, Submission};
+pub use node::{Advanced, Clock, Local, Node, NodeConfig, NodeError, Proof, Submission};
 pub use p2p::{Network, P2p, P2pConfig, Server};
 pub use rest::Served;
-pub use serve::{Progress, Running};
+pub use serve::{Failure, Progress, Running, Services};

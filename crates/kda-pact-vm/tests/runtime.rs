@@ -65,6 +65,25 @@ fn free_model_with_a_limit_charges_its_own_costs() {
   assert_eq!(m.gas_used(), 166);
 }
 
+/// A raised interrupt stops evaluation at the next gas charge, and `try`
+/// does not catch it.
+#[test]
+fn an_interrupt_stops_evaluation_uncaught() {
+  let mut m = machine();
+  let mut env = m.tx_env().clone();
+  env.gas_limit = Some(100_000_000);
+  m.set_tx_env(env);
+  let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+  m.set_interrupt(Some(std::sync::Arc::clone(&flag)));
+  m.run_program("(+ 1 2)").expect("runs while the flag is down");
+  flag.store(true, std::sync::atomic::Ordering::Relaxed);
+  let e = m.run_program("(try 0 (+ 1 2))").expect_err("interrupted");
+  assert!(!e.is_recoverable());
+  assert_eq!(e.on_chain_message(), "Interrupted by the host");
+  m.set_interrupt(None);
+  m.run_program("(+ 1 2)").expect("runs without the flag");
+}
+
 #[test]
 fn gas_log_only_while_enabled_and_limited() {
   let mut m = machine();

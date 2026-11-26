@@ -23,8 +23,15 @@
 //! Headers in the store were validated before they were stored, so after a
 //! restart they are taken as they are, and payloads already stored are not
 //! fetched again.
+//!
+//! A block Pact refuses ([`Follower::refuse`]) takes the cut back to its
+//! parent on that chain, and every other chain back as far as braiding
+//! needs; the block and what descends from it are refused from then on,
+//! so a cut that holds them is not taken again, and the peer it came from
+//! counts a failure, as Chainweb rejects a cut whose block fails
+//! validation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,6 +85,11 @@ pub enum FollowError {
     peer: String,
     what: String,
   },
+  /// A cut holding a block Pact refused, or one descending from it.
+  Refused {
+    peer: String,
+    hash: BlockHash,
+  },
   /// No peer answered.
   NoPeer,
 }
@@ -91,6 +103,7 @@ impl fmt::Display for FollowError {
       Self::Invalid { hash, error } => write!(f, "header {hash}: {error}"),
       Self::Missing { peer, what } => write!(f, "{peer} did not send {what}"),
       Self::Unexpected { peer, what } => write!(f, "{peer}: {what}"),
+      Self::Refused { peer, hash } => write!(f, "{peer}: a cut holding {hash}, a block Pact refused"),
       Self::NoPeer => f.write_str("no peer answered"),
     }
   }
@@ -138,6 +151,8 @@ struct Index {
   headers: BTreeMap<BlockHash, BlockHeader>,
   genesis: BTreeMap<ChainId, BlockHeader>,
   code: u32,
+  /// The peer each header came from, for blame if Pact refuses it.
+  sources: BTreeMap<BlockHash, HostAddress>,
 }
 
 impl Headers for Index {
@@ -191,6 +206,8 @@ pub struct Follower<'s, D: Dial> {
   cut: Cut,
   /// Cuts the node extended with blocks it mined.
   mined: Option<Receiver<Cut>>,
+  /// Blocks Pact refused, and the blocks seen to descend from them.
+  refused: BTreeSet<BlockHash>,
 }
 
 impl<'s, D: Dial> Follower<'s, D> {
@@ -217,6 +234,7 @@ impl<'s, D: Dial> Follower<'s, D> {
         headers: BTreeMap::new(),
         genesis,
         code: version.code,
+        sources: BTreeMap::new(),
       },
       version,
       peers: peers.into(),
@@ -229,7 +247,109 @@ impl<'s, D: Dial> Follower<'s, D> {
       Start::Tip => net.root(None)?,
     };
     net.store.set_cut(&cut)?;
-    Ok(Self { net, cut, mined: None })
+    Ok(Self {
+      net,
+      cut,
+      mined: None,
+      refused: BTreeSet::new(),
+    })
+  }
+
+  /// Pact refused the block `hash`: the cut goes back to its parent on its
+  /// chain, and other chains back as far as braiding needs, and the block
+  /// and its descendants are refused from now on. The peer it came from
+  /// counts a failure. Nothing changes for a block the cut does not hold.
+  ///
+  /// # Errors
+  ///
+  /// A header the cut goes back through that the store does not have, or
+  /// storage failing.
+  pub fn refuse(&mut self, hash: BlockHash) -> Result<(), FollowError> {
+    if !self.refused.insert(hash) {
+      return Ok(());
+    }
+    let Some(bad) = self.lookup(&hash)? else {
+      return Ok(());
+    };
+    if let Some(peer) = self.net.index.sources.get(&hash) {
+      self.net.peers.lock().failed(peer);
+    }
+    let mut descendants: Vec<&BlockHeader> = self.net.index.headers.values().collect();
+    descendants.sort_by_key(|h| h.height());
+    for h in descendants {
+      if self.refused.contains(&h.parent()) {
+        self.refused.insert(h.hash());
+      }
+    }
+    let refused = &self.refused;
+    self.net.index.headers.retain(|h, _| !refused.contains(h));
+    let chain = bad.chain();
+    let Some(mut at) = self.cut.get(chain).cloned() else {
+      return Ok(());
+    };
+    while at.height() > bad.height() {
+      at = self.parent(&at)?;
+    }
+    if at.hash() != bad.hash() {
+      return Ok(());
+    }
+    let parent = self.parent(&bad)?;
+    self.cut = self.retreat(chain, parent)?;
+    self.net.store.set_cut(&self.cut)?;
+    Ok(())
+  }
+
+  /// The cut with `header` on `chain`, every other chain's header stepped
+  /// back until the headers braid again.
+  fn retreat(&self, chain: ChainId, header: BlockHeader) -> Result<Cut, FollowError> {
+    let mut headers = self.cut.headers().clone();
+    headers.insert(chain, header);
+    loop {
+      let pair = match Cut::new(&self.net.versions, headers.clone()) {
+        Ok(cut) => return Ok(cut),
+        Err(CutError::InvalidPair { source, target }) => (source, target),
+        Err(e) => return Err(FollowError::Cut(e)),
+      };
+      let find = |hash: BlockHash| {
+        headers
+          .iter()
+          .find(|(_, h)| h.hash() == hash)
+          .map(|(c, h)| (*c, h.height()))
+      };
+      let (Some(a), Some(b)) = (find(pair.0), find(pair.1)) else {
+        return Err(FollowError::Cut(CutError::InvalidPair {
+          source: pair.0,
+          target: pair.1,
+        }));
+      };
+      let back: Vec<ChainId> = match a.1.cmp(&b.1) {
+        std::cmp::Ordering::Greater => vec![a.0],
+        std::cmp::Ordering::Less => vec![b.0],
+        std::cmp::Ordering::Equal => [a.0, b.0].into_iter().filter(|c| *c != chain).collect(),
+      };
+      for c in back {
+        if let Some(h) = headers.get(&c) {
+          let parent = self.parent(h)?;
+          headers.insert(c, parent);
+        }
+      }
+    }
+  }
+
+  fn lookup(&self, hash: &BlockHash) -> Result<Option<BlockHeader>, FollowError> {
+    match self.net.index.headers.get(hash) {
+      Some(h) => Ok(Some(h.clone())),
+      None => Ok(self.net.store.header(hash)?),
+    }
+  }
+
+  fn parent(&self, header: &BlockHeader) -> Result<BlockHeader, FollowError> {
+    self.lookup(&header.parent())?.ok_or_else(|| {
+      FollowError::Cut(CutError::MissingAncestor {
+        chain: header.chain(),
+        hash: header.parent(),
+      })
+    })
   }
 
   /// Takes in, before every round, the cuts the node extends with blocks
@@ -358,7 +478,10 @@ impl<'s, D: Dial> Follower<'s, D> {
 
   /// A cut a peer put to the node (`PUT cut`), taken as one a round is
   /// offered, from the peer it names as its origin: what it has beyond
-  /// the node's cut is fetched from there, validated, stored and joined.
+  /// the node's cut is validated, stored and joined, the headers and
+  /// payloads it attached taken from it and the rest fetched from the
+  /// origin. A payload attached without outputs gets them when its block
+  /// runs.
   ///
   /// # Errors
   ///
@@ -422,7 +545,10 @@ impl<'s, D: Dial> Follower<'s, D> {
         continue;
       }
       let lower: Vec<BlockHash> = self.cut.get(chain).map(BlockHeader::hash).into_iter().collect();
-      let branch = net.with_peer(info, |p| p.branch(chain, &lower, hash, Some(floor), Some(height)))?;
+      let branch = match net.attached_branch(&offer.headers, hash)? {
+        Some(branch) => branch,
+        None => net.with_peer(info, |p| p.branch(chain, &lower, hash, Some(floor), Some(height)))?,
+      };
       if branch.last().map(BlockHeader::hash) != Some(hash) {
         return Err(FollowError::Missing {
           peer: info.to_string(),
@@ -438,6 +564,28 @@ impl<'s, D: Dial> Follower<'s, D> {
         }
         fetched.insert((h.height(), chain), h);
       }
+    }
+    for h in fetched.values() {
+      if self.refused.contains(&h.parent()) {
+        self.refused.insert(h.hash());
+      }
+      if self.refused.contains(&h.hash()) {
+        return Err(FollowError::Refused {
+          peer: info.to_string(),
+          hash: h.hash(),
+        });
+      }
+    }
+    if let Some(hash) = offer
+      .hashes
+      .values()
+      .map(|(_, h)| *h)
+      .find(|h| self.refused.contains(h))
+    {
+      return Err(FollowError::Refused {
+        peer: info.to_string(),
+        hash,
+      });
     }
     let now = now();
     let mut pending: BTreeMap<BlockHash, BlockHeader> = BTreeMap::new();
@@ -457,7 +605,15 @@ impl<'s, D: Dial> Follower<'s, D> {
       pending.insert(h.hash(), h.clone());
       ordered.push(h);
     }
+    for h in &ordered {
+      if let Some(data) = offer.payloads.get(&h.payload_hash()) {
+        net.store.insert_payload_data(data)?;
+      }
+    }
     let payloads = net.store_blocks(info, &ordered)?;
+    for h in &ordered {
+      net.index.sources.insert(h.hash(), info.address.clone());
+    }
     let theirs = offer
       .hashes
       .iter()
@@ -477,18 +633,46 @@ impl<'s, D: Dial> Follower<'s, D> {
     net.store.set_cut(&self.cut)?;
     let floor = min_height(&self.cut).saturating_sub(DEPTH);
     net.index.headers.retain(|_, h| h.height() >= floor);
+    let kept = &net.index.headers;
+    net.index.sources.retain(|h, _| kept.contains_key(h));
     Ok((ordered.len() as u64, payloads))
   }
 }
 
 impl<D: Dial> Net<'_, D> {
+  /// The headers a pushed cut attached that lead from a header the node
+  /// knows to `hash`, ascending; `None` unless the attachments hold every
+  /// one of them.
+  fn attached_branch(
+    &self,
+    attached: &BTreeMap<BlockHash, BlockHeader>,
+    hash: BlockHash,
+  ) -> Result<Option<Vec<BlockHeader>>, FollowError> {
+    let mut branch = Vec::new();
+    let mut at = hash;
+    while let Some(h) = attached.get(&at) {
+      branch.push(h.clone());
+      at = h.parent();
+      if self.index.headers.contains_key(&at) || self.store.header(&at)?.is_some() {
+        branch.reverse();
+        return Ok(Some(branch));
+      }
+    }
+    Ok(None)
+  }
+
+  /// Whether the store has `hash`'s payload, with outputs or without.
+  fn has_payload(&self, hash: &PayloadHash) -> Result<bool, FollowError> {
+    Ok(self.store.payload(hash)?.is_some() || self.store.payload_data(hash)?.is_some())
+  }
+
   /// Stores each header after its payload, fetching the payloads the store
   /// does not have from the peer; the payloads stored. `headers` are in
   /// height order.
   fn store_blocks(&mut self, info: &PeerInfo, headers: &[BlockHeader]) -> Result<u64, FollowError> {
     let mut wanted = Vec::new();
     for h in headers {
-      if self.store.payload(&h.payload_hash())?.is_none() {
+      if !self.has_payload(&h.payload_hash())? {
         wanted.push((h.chain(), h.height(), h.payload_hash()));
       }
     }
@@ -503,7 +687,7 @@ impl<D: Dial> Net<'_, D> {
       if let Some(p) = payloads.remove(&h.payload_hash()) {
         self.store.insert_payload(&p)?;
         stored += 1;
-      } else if self.store.payload(&h.payload_hash())?.is_none() {
+      } else if !self.has_payload(&h.payload_hash())? {
         return Err(FollowError::Missing {
           peer: info.to_string(),
           what: format!("payload {} of {}", h.payload_hash(), h.hash()),

@@ -59,9 +59,9 @@ use crate::node::Node;
 /// with its defaults.
 #[derive(Clone, Debug)]
 pub struct MiningConfig {
-  /// The miner whose blocks the node primes, and the only one whose work
-  /// requests it answers.
-  pub miner: Miner,
+  /// The miners whose blocks the node primes, and the only ones whose
+  /// work requests it answers.
+  pub miners: Vec<Miner>,
   /// Work handed out and not solved, beyond which requests are refused.
   pub request_limit: usize,
   /// Update streams open at once.
@@ -70,6 +70,9 @@ pub struct MiningConfig {
   pub update_stream_timeout: Duration,
   /// How often primed blocks take in what the mempool gained.
   pub payload_refresh: Duration,
+  /// Hold back the vote for the next fork number: new headers target the
+  /// version's fork number less one (`targetForkOverride`).
+  pub target_fork_override: bool,
   /// Where cuts the node extended with a block it mined go, for whatever
   /// follows the network to take them in.
   pub mined: Option<mpsc::Sender<Cut>>,
@@ -79,11 +82,12 @@ impl MiningConfig {
   #[must_use]
   pub fn new(miner: Miner) -> Self {
     Self {
-      miner,
+      miners: vec![miner],
       request_limit: 1200,
       update_stream_limit: 2000,
       update_stream_timeout: Duration::from_secs(240),
       payload_refresh: Duration::from_secs(15),
+      target_fork_override: false,
       mined: None,
     }
   }
@@ -139,9 +143,11 @@ struct Coordinator {
   genesis: BTreeMap<ChainId, BlockHeader>,
   /// The executed cut work is made on.
   cut: Option<Cut>,
-  primed: BTreeMap<ChainId, Primed>,
-  /// Work handed out, by its payload hash, with when.
-  issued: BTreeMap<PayloadHash, (PayloadWithOutputs, Instant)>,
+  /// Each miner's block on each chain, by the miner's place among the
+  /// configured ones.
+  primed: BTreeMap<(usize, ChainId), Primed>,
+  /// Work handed out, by its payload hash, with its miner and when.
+  issued: BTreeMap<PayloadHash, (usize, PayloadWithOutputs, Instant)>,
   /// Woken whenever a primed block changes.
   changed: Arc<Notify>,
   /// Woken whenever blocks are added, for `/listen`.
@@ -440,7 +446,7 @@ async fn updates(req: Request) -> Response {
   let slot = StreamSlot(streams);
   let first = loop {
     let wake = Arc::clone(&changed).notified_owned();
-    match with(|c| c.primed.get(&chain).map(Primed::seen)) {
+    match with(|c| c.primed.get(&(0, chain)).map(Primed::seen)) {
       Some(Some(seen @ Seen::Ready { .. })) => break seen,
       Some(_) => wake.await,
       None => return refuse(StatusCode::NOT_FOUND, ""),
@@ -491,7 +497,7 @@ impl http_body::Body for Events {
       if self.deadline.as_mut().poll(cx).is_ready() {
         return Poll::Ready(None);
       }
-      let Some(Some(current)) = with(|c| c.primed.get(&self.chain).map(Primed::seen)) else {
+      let Some(Some(current)) = with(|c| c.primed.get(&(0, self.chain)).map(Primed::seen)) else {
         return Poll::Ready(None);
       };
       let event = match (self.last, current) {
@@ -576,30 +582,32 @@ impl Coordinator {
     let heads = match self.node.borrow().store().cut() {
       Ok(heads) => heads,
       Err(e) => {
-        println!("mining: no cut to mine on: {e}");
+        tracing::warn!(target: "miner", "no cut to mine on: {e}");
         return;
       },
     };
     let cut = match Cut::new(&self.versions, heads) {
       Ok(cut) => cut,
       Err(e) => {
-        println!("mining: the executed heads are not a cut: {e}");
+        tracing::warn!(target: "miner", "the executed heads are not a cut: {e}");
         return;
       },
     };
     let mut changed = false;
-    for (&chain, head) in cut.headers() {
-      let current = match self.primed.get(&chain) {
-        Some(Primed::Ready(r)) => r.parent.hash() == head.hash(),
-        Some(Primed::AlreadyMined(parent)) => *parent == head.hash(),
-        Some(Primed::Stale) | None => false,
-      };
-      if !current {
-        let primed = self
-          .prime(chain, &[])
-          .map_or(Primed::Stale, |r| Primed::Ready(Box::new(r)));
-        self.primed.insert(chain, primed);
-        changed = true;
+    for miner in 0..self.config.miners.len() {
+      for (&chain, head) in cut.headers() {
+        let current = match self.primed.get(&(miner, chain)) {
+          Some(Primed::Ready(r)) => r.parent.hash() == head.hash(),
+          Some(Primed::AlreadyMined(parent)) => *parent == head.hash(),
+          Some(Primed::Stale) | None => false,
+        };
+        if !current {
+          let primed = self
+            .prime(miner, chain, &[])
+            .map_or(Primed::Stale, |r| Primed::Ready(Box::new(r)));
+          self.primed.insert((miner, chain), primed);
+          changed = true;
+        }
       }
     }
     self.cut = Some(cut);
@@ -608,16 +616,20 @@ impl Coordinator {
     }
   }
 
-  /// A block on `chain`'s head, starting with `start`.
-  fn prime(&self, chain: ChainId, start: &[Command]) -> Option<Ready> {
-    match self.node.borrow_mut().new_block(chain, &self.config.miner, start) {
+  /// A block for `miner` on `chain`'s head, starting with `start`.
+  fn prime(&self, miner: usize, chain: ChainId, start: &[Command]) -> Option<Ready> {
+    match self
+      .node
+      .borrow_mut()
+      .new_block(chain, &self.config.miners[miner], start)
+    {
       Ok((parent, block)) => Some(Ready {
         parent,
         commands: block.commands,
         payload: block.payload,
       }),
       Err(e) => {
-        println!("mining: no block on chain {chain}: {e}");
+        tracing::warn!(target: "miner", "no block on chain {chain}: {e}");
         None
       },
     }
@@ -629,19 +641,19 @@ impl Coordinator {
     let now = Instant::now();
     self
       .issued
-      .retain(|_, (_, at)| now.saturating_duration_since(*at) < WORK_MAX_AGE);
-    let chains: Vec<ChainId> = self.primed.keys().copied().collect();
+      .retain(|_, (_, _, at)| now.saturating_duration_since(*at) < WORK_MAX_AGE);
+    let keys: Vec<(usize, ChainId)> = self.primed.keys().copied().collect();
     let mut changed = false;
-    for chain in chains {
-      let Some(Primed::Ready(r)) = self.primed.get(&chain) else {
+    for (miner, chain) in keys {
+      let Some(Primed::Ready(r)) = self.primed.get(&(miner, chain)) else {
         continue;
       };
       let (parent, held) = (r.parent.hash(), r.commands.clone());
-      let Some(refilled) = self.prime(chain, &held) else {
+      let Some(refilled) = self.prime(miner, chain, &held) else {
         continue;
       };
       if refilled.parent.hash() == parent && refilled.commands.len() != held.len() {
-        self.primed.insert(chain, Primed::Ready(Box::new(refilled)));
+        self.primed.insert((miner, chain), Primed::Ready(Box::new(refilled)));
         changed = true;
       }
     }
@@ -659,19 +671,20 @@ impl Coordinator {
         "Too many work requests",
       )));
     }
-    if *miner != self.config.miner {
+    let Some(index) = self.config.miners.iter().position(|m| m == miner) else {
       return Err(Box::new(refuse(
         StatusCode::FORBIDDEN,
         format!("Unauthorized Miner: {}", miner.account),
       )));
-    }
+    };
     let Some(cut) = &self.cut else {
       return Ok(None);
     };
     let mineable: Vec<_> = self
       .primed
       .iter()
-      .filter_map(|(&chain, primed)| match primed {
+      .filter(|((m, _), _)| *m == index)
+      .filter_map(|(&(_, chain), primed)| match primed {
         Primed::Ready(r) => cut
           .extension(&self.version, chain)
           .filter(|e| e.parent.hash() == r.parent.hash())
@@ -689,7 +702,7 @@ impl Coordinator {
       usize::try_from(draw(&self.random, &mut self.draws) % n).unwrap_or(0)
     };
     let (chain, extension) = &mineable[pick];
-    let Some(Primed::Ready(ready)) = self.primed.get(chain) else {
+    let Some(Primed::Ready(ready)) = self.primed.get(&(index, *chain)) else {
       return Ok(None);
     };
     let node = self.node.borrow();
@@ -711,20 +724,21 @@ impl Coordinator {
       ready.payload.payload.hash,
       now_micros(),
       0,
-      self.version.fork_number,
+      self.target_fork(),
     )
     .map_err(|e| Box::new(refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))?;
     let header = BlockHeader::new(fields);
-    self
-      .issued
-      .insert(ready.payload.payload.hash, (ready.payload.clone(), Instant::now()));
+    self.issued.insert(
+      ready.payload.payload.hash,
+      (index, ready.payload.clone(), Instant::now()),
+    );
     Ok(Some(WorkHeader::of(&header)))
   }
 
   /// Takes solved work into the cut, as chainweb-node's `solve` and
   /// `publish` do, then validates, stores and runs the block.
   fn solve(&mut self, header: &BlockHeader) -> Result<(), Refusal> {
-    let Some((payload, _)) = self.issued.remove(&header.payload_hash()) else {
+    let Some((miner, payload, _)) = self.issued.remove(&header.payload_hash()) else {
       return Err(Box::new(refuse(StatusCode::NOT_FOUND, "No associated Payload")));
     };
     if !(self.version.cheats.disable_pow || meets(header)) {
@@ -733,9 +747,10 @@ impl Coordinator {
         "Invalid solved work: Invalid POW hash",
       )));
     }
-    let outcome = self.publish(header, &payload);
-    println!(
-      "mining: chain {} block {} {} with {} transactions: {outcome}",
+    let outcome = self.publish(miner, header, &payload);
+    tracing::info!(
+      target: "miner",
+      "chain {} block {} {} with {} transactions: {outcome}",
       header.chain(),
       header.height(),
       header.hash(),
@@ -744,7 +759,16 @@ impl Coordinator {
     Ok(())
   }
 
-  fn publish(&mut self, header: &BlockHeader, payload: &PayloadWithOutputs) -> Outcome {
+  /// The fork number new headers vote for.
+  fn target_fork(&self) -> u32 {
+    if self.config.target_fork_override {
+      self.version.fork_number.max(1) - 1
+    } else {
+      self.version.fork_number
+    }
+  }
+
+  fn publish(&mut self, miner: usize, header: &BlockHeader, payload: &PayloadWithOutputs) -> Outcome {
     let Some(cut) = &self.cut else {
       return Outcome::Orphaned("no cut".to_owned());
     };
@@ -758,7 +782,7 @@ impl Coordinator {
     };
     self
       .primed
-      .insert(header.chain(), Primed::AlreadyMined(header.parent()));
+      .insert((miner, header.chain()), Primed::AlreadyMined(header.parent()));
     self.changed.notify_waiters();
     if let Err(e) = validate(&self.versions, now_micros(), &known, header, header.hash()) {
       return Outcome::Refused(e.to_string());
@@ -811,7 +835,7 @@ impl Coordinator {
     match ours.join_into_heavier(&self.versions, theirs.headers(), &known) {
       Ok(joined) => Some(joined),
       Err(e) => {
-        println!("mining: a cut that does not join the node's: {e}");
+        tracing::warn!(target: "miner", "a cut that does not join the node's: {e}");
         None
       },
     }

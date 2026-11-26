@@ -25,7 +25,7 @@ pub use block::{
   BlockError, Difference, Executed, Executor, executes, no_coinbase, set_legacy_natives, validate_block,
   with_block_metadata,
 };
-pub use create::{BlockFill, NewBlock};
+pub use create::{BlockFill, BlockLimits, NewBlock};
 pub use engine::{CommandOutput, Engine, GenesisEnv, Pact5};
 pub use exec::{
   BlockEnv, ExecSettings, Fees, Submitted, apply_coinbase, apply_command, apply_genesis, apply_local_command,
@@ -34,7 +34,7 @@ pub use exec::{
 pub use flags::{disabled_before, fork_flags};
 pub use local::{Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult};
 pub use miner::{Miner, block_reward};
-pub use state::PactState;
+pub use state::{Mark, PactState};
 pub use validate::{
   InsertError, MAX_PRICE_PLACES, MAX_SIGNATURES, MAX_TTL, pre_insert_check, preflight, signatures, times,
   validate_parsed, validate_raw, within_ttl,

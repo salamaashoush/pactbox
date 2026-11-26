@@ -181,6 +181,16 @@ pub trait PactDb {
   ///
   /// No scope open, a transaction still open, or the backend failing.
   fn discard_scope(&mut self) -> Result<(), DbError>;
+  /// Inside an open scope, undoes the transactions committed in it from
+  /// `at` on, so that the next commit takes `at` again. Chainweb drops a
+  /// command from a block it builds so when the command cannot pay for
+  /// its gas or runs out of time, keeping the commands before it.
+  ///
+  /// # Errors
+  ///
+  /// No scope open, a transaction open, an `at` the scope did not commit,
+  /// or the backend failing.
+  fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError>;
 
   /// # Errors
   ///

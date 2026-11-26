@@ -1,0 +1,336 @@
+//! chainweb-node's command line flags over the configuration, under its
+//! names (the node's earlier names kept as aliases).
+
+use std::path::PathBuf;
+
+use clap::Args;
+use kda_chainweb_pact::Miner;
+use kda_chainweb_store::ForkPruning;
+use kda_chainweb_sync::PeerInfo;
+use kda_pact_num::Decimal;
+
+use super::log::{Color, Format, Handle, Level};
+use super::{Config, Rule, interface};
+
+/// Flags given on the command line, which win over the files.
+#[derive(Args, Clone, Debug, Default)]
+pub struct Overrides {
+  /// A configuration file, YAML or JSON; may be repeated, later files
+  /// laid over earlier ones.
+  #[arg(long = "config-file")]
+  pub config_files: Vec<PathBuf>,
+  /// Print the configuration and exit.
+  #[arg(long)]
+  pub print_config: bool,
+
+  /// The network: mainnet01, testnet04, development or
+  /// recap-development.
+  #[arg(short = 'v', long = "chainweb-version", alias = "network")]
+  pub chainweb_version: Option<String>,
+  /// Where the node keeps its store.
+  #[arg(long = "database-directory", alias = "data")]
+  pub database_directory: Option<PathBuf>,
+
+  /// The host name or address peers reach the node at, which it announces;
+  /// without one the node asks its peers which host they see.
+  #[arg(long = "p2p-hostname", alias = "hostname")]
+  pub p2p_hostname: Option<String>,
+  #[arg(long)]
+  pub p2p_port: Option<u16>,
+  /// The interface the P2P API listens on: `*`, `*6` or an address.
+  #[arg(long)]
+  pub p2p_interface: Option<String>,
+  #[arg(long)]
+  pub p2p_max_session_count: Option<usize>,
+  /// The most peers the peer database grows to.
+  #[arg(long = "p2p-max-peer-count", alias = "max-peers")]
+  pub p2p_max_peer_count: Option<usize>,
+  /// How long a P2P session lasts, in seconds.
+  #[arg(long)]
+  pub p2p_session_timeout: Option<u64>,
+  /// A known peer, `[<peer id>@]<host>:<port>`; may be repeated.
+  #[arg(long = "known-peer-info", visible_alias = "known-peer", alias = "peer")]
+  pub known_peers: Vec<String>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_ignore_bootstrap_nodes"
+  )]
+  pub enable_ignore_bootstrap_nodes: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_ignore_bootstrap_nodes"
+  )]
+  pub disable_ignore_bootstrap_nodes: Option<bool>,
+
+  /// The service API's port.
+  #[arg(long = "service-port", alias = "port")]
+  pub service_port: Option<u16>,
+  /// The interface the service API listens on: `*`, `*6` or an address.
+  #[arg(long = "service-interface", alias = "interface")]
+  pub service_interface: Option<String>,
+
+  /// Serve the mining API, priming blocks for the configured miners.
+  #[arg(
+    long,
+    alias = "mining",
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_mining_coordination"
+  )]
+  pub enable_mining_coordination: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_mining_coordination"
+  )]
+  pub disable_mining_coordination: Option<bool>,
+  /// A miner's public key, hex: the miner is `k:` and the key; may be
+  /// repeated, each a miner.
+  #[arg(long = "mining-public-key")]
+  pub mining_public_keys: Vec<String>,
+  /// A key of one miner guarded by all the keys given; may be repeated.
+  #[arg(long = "miner-key")]
+  pub miner_keys: Vec<String>,
+  /// The account of the miner `--miner-key` names; by default `k:` and
+  /// its one key.
+  #[arg(long)]
+  pub miner_account: Option<String>,
+  /// Work handed out and not solved within five minutes, beyond which
+  /// work requests are refused.
+  #[arg(long)]
+  pub mining_request_limit: Option<usize>,
+  #[arg(long)]
+  pub mining_update_stream_limit: Option<usize>,
+  /// Seconds an update stream stays open.
+  #[arg(long)]
+  pub mining_update_stream_timeout: Option<u64>,
+  /// Microseconds between refills of primed blocks.
+  #[arg(long)]
+  pub mining_payload_refresh_delay: Option<u64>,
+  /// Hold back the vote for the next fork number.
+  #[arg(long)]
+  pub mining_target_fork_override: bool,
+
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_tx_reintro"
+  )]
+  pub enable_tx_reintro: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_tx_reintro"
+  )]
+  pub disable_tx_reintro: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_mempool_p2p"
+  )]
+  pub enable_mempool_p2p: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_mempool_p2p"
+  )]
+  pub disable_mempool_p2p: Option<bool>,
+  #[arg(long)]
+  pub mempool_p2p_max_session_count: Option<usize>,
+  /// Seconds a mempool session lasts.
+  #[arg(long)]
+  pub mempool_p2p_session_timeout: Option<u64>,
+  /// Seconds between mempool syncs with a peer.
+  #[arg(long)]
+  pub mempool_p2p_poll_interval: Option<u64>,
+  #[arg(long)]
+  pub block_gas_limit: Option<u64>,
+  #[arg(long)]
+  pub min_gas_price: Option<String>,
+  /// The deepest reorganisation the node follows.
+  #[arg(long)]
+  pub reorg_limit: Option<u64>,
+
+  /// Prune stale forks at start: none, headers, headers-checked or full.
+  #[arg(long)]
+  pub prune_chain_database: Option<ForkPruning>,
+
+  /// Serve the backup API.
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_backup_api"
+  )]
+  pub enable_backup_api: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_backup_api"
+  )]
+  pub disable_backup_api: Option<bool>,
+  /// Where backups go; by default `backups` in the database directory.
+  #[arg(long)]
+  pub backup_directory: Option<PathBuf>,
+
+  /// quiet, error, warn, info or debug.
+  #[arg(long)]
+  pub log_level: Option<Level>,
+  /// stdout, stderr or file:<path>.
+  #[arg(long)]
+  pub log_handle: Option<Handle>,
+  /// text or json.
+  #[arg(long)]
+  pub log_format: Option<Format>,
+  /// auto, true or false.
+  #[arg(long)]
+  pub color: Option<Color>,
+  /// `component:<component>:<level>`: the component's messages above the
+  /// level are dropped; may be repeated.
+  #[arg(long = "log-filter-rule")]
+  pub log_filter_rules: Vec<Rule>,
+  /// The level of components no rule names.
+  #[arg(long)]
+  pub log_filter_default: Option<Level>,
+}
+
+fn put<T: Clone>(slot: &mut T, value: Option<&T>) {
+  if let Some(v) = value {
+    *slot = v.clone();
+  }
+}
+
+/// The last of an `--enable-` and `--disable-` pair given.
+fn flag(enable: Option<bool>, disable: Option<bool>) -> Option<bool> {
+  enable.or(disable)
+}
+
+impl Overrides {
+  /// Lays the flags over `config`.
+  ///
+  /// # Errors
+  ///
+  /// A flag whose value does not read.
+  pub fn apply(&self, config: &mut Config) -> Result<(), String> {
+    put(&mut config.version, self.chainweb_version.as_ref());
+    if let Some(d) = &self.database_directory {
+      config.database_directory = Some(d.clone());
+    }
+    let p2p = &mut config.p2p;
+    if let Some(h) = &self.p2p_hostname {
+      p2p.hostname = (h != "0.0.0.0").then(|| h.clone());
+    }
+    put(&mut p2p.port, self.p2p_port.as_ref());
+    if let Some(i) = &self.p2p_interface {
+      p2p.interface = interface(i)?;
+    }
+    put(&mut p2p.max_session_count, self.p2p_max_session_count.as_ref());
+    put(&mut p2p.max_peer_count, self.p2p_max_peer_count.as_ref());
+    if let Some(t) = self.p2p_session_timeout {
+      p2p.session_timeout = std::time::Duration::from_secs(t);
+    }
+    let mut peers = self
+      .known_peers
+      .iter()
+      .map(|p| PeerInfo::parse(p).ok_or_else(|| format!("not [<peer id>@]<host>:<port>: {p}")))
+      .collect::<Result<Vec<_>, _>>()?;
+    peers.append(&mut p2p.peers);
+    p2p.peers = peers;
+    put(
+      &mut p2p.ignore_bootstrap_nodes,
+      flag(self.enable_ignore_bootstrap_nodes, self.disable_ignore_bootstrap_nodes).as_ref(),
+    );
+    put(&mut config.service.port, self.service_port.as_ref());
+    if let Some(i) = &self.service_interface {
+      config.service.interface = interface(i)?;
+    }
+    self.apply_mining(config)?;
+    self.apply_rest(config)
+  }
+
+  fn apply_mining(&self, config: &mut Config) -> Result<(), String> {
+    let mining = &mut config.mining;
+    put(
+      &mut mining.enabled,
+      flag(self.enable_mining_coordination, self.disable_mining_coordination).as_ref(),
+    );
+    let mut miners: Vec<Miner> = self
+      .mining_public_keys
+      .iter()
+      .map(|k| Miner::new(format!("k:{k}"), [k.clone()]))
+      .collect();
+    match (&self.miner_account, self.miner_keys.as_slice()) {
+      (_, []) => {},
+      (Some(a), keys) => miners.push(Miner::new(a.clone(), keys.to_vec())),
+      (None, [key]) => miners.push(Miner::new(format!("k:{key}"), [key.clone()])),
+      (None, _) => return Err("--miner-account is needed with more than one --miner-key".to_owned()),
+    }
+    miners.append(&mut mining.miners);
+    mining.miners = miners;
+    put(&mut mining.limit, self.mining_request_limit.as_ref());
+    put(
+      &mut mining.update_stream_limit,
+      self.mining_update_stream_limit.as_ref(),
+    );
+    if let Some(t) = self.mining_update_stream_timeout {
+      mining.update_stream_timeout = std::time::Duration::from_secs(t);
+    }
+    if let Some(d) = self.mining_payload_refresh_delay {
+      mining.payload_refresh_delay = std::time::Duration::from_micros(d);
+    }
+    mining.target_fork_override |= self.mining_target_fork_override;
+    Ok(())
+  }
+
+  fn apply_rest(&self, config: &mut Config) -> Result<(), String> {
+    put(
+      &mut config.reintroduce,
+      flag(self.enable_tx_reintro, self.disable_tx_reintro).as_ref(),
+    );
+    let mp = &mut config.mempool_p2p;
+    put(
+      &mut mp.enabled,
+      flag(self.enable_mempool_p2p, self.disable_mempool_p2p).as_ref(),
+    );
+    put(&mut mp.max_session_count, self.mempool_p2p_max_session_count.as_ref());
+    if let Some(t) = self.mempool_p2p_session_timeout {
+      mp.session_timeout = std::time::Duration::from_secs(t);
+    }
+    if let Some(t) = self.mempool_p2p_poll_interval {
+      mp.poll_interval = std::time::Duration::from_secs(t);
+    }
+    put(&mut config.block_gas_limit, self.block_gas_limit.as_ref());
+    if let Some(p) = &self.min_gas_price {
+      config.min_gas_price = Decimal::read_haskell(p).ok_or_else(|| format!("--min-gas-price {p}: not a number"))?;
+    }
+    put(&mut config.reorg_limit, self.reorg_limit.as_ref());
+    put(&mut config.prune, self.prune_chain_database.as_ref());
+    put(
+      &mut config.backup.api,
+      flag(self.enable_backup_api, self.disable_backup_api).as_ref(),
+    );
+    if let Some(d) = &self.backup_directory {
+      config.backup.directory = Some(d.clone());
+    }
+    let log = &mut config.logging;
+    put(&mut log.level, self.log_level.as_ref());
+    put(&mut log.handle, self.log_handle.as_ref());
+    put(&mut log.format, self.log_format.as_ref());
+    put(&mut log.color, self.color.as_ref());
+    put(&mut log.default, self.log_filter_default.as_ref());
+    let mut rules = self.log_filter_rules.clone();
+    rules.append(&mut log.rules);
+    log.rules = rules;
+    Ok(())
+  }
+}

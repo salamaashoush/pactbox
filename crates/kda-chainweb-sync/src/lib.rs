@@ -22,7 +22,7 @@ pub mod tls;
 
 pub use certificate::Identity;
 pub use cut::CutHashes;
-pub use p2p::{CHAINWEB_P2P_RATE, Dial, Http, Https, Peer, sync_peers};
+pub use p2p::{CHAINWEB_P2P_RATE, Dial, Http, Https, Peer, detect_host, sync_peers};
 pub use pacer::{Observed, Pacer};
 pub use peer::{
   HostAddress, MAX_PEER_PAGE_LIMIT, MAX_PEERS, NEW_PEERS_PER_PAGE, NetworkId, PEER_PAGE_LIMIT, PeerCursor, PeerDb,

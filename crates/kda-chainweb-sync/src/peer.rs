@@ -322,6 +322,8 @@ pub struct PeerEntry {
   pub networks: BTreeSet<NetworkId>,
   /// A peer the node was configured with, never pruned.
   pub sticky: bool,
+  /// Sessions open with it, on any network.
+  pub active_sessions: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -368,6 +370,7 @@ impl PeerDb {
           last_success: None,
           networks: networks.clone(),
           sticky: true,
+          active_sessions: 0,
         });
       }
     }
@@ -433,11 +436,17 @@ impl PeerDb {
       last_success: Some(now),
       failures: 0,
       sticky: false,
+      active_sessions: 0,
       info,
     };
     let len = self.entries.len();
     match self.entries.iter_mut().find(|e| e.info.address == fresh.info.address) {
-      Some(e) if e.info.id.is_some() && e.info.id != fresh.info.id => *e = fresh,
+      Some(e) if e.info.id.is_some() && e.info.id != fresh.info.id => {
+        *e = PeerEntry {
+          active_sessions: e.active_sessions,
+          ..fresh
+        };
+      },
       Some(e) => {
         e.last_success = e.last_success.max(fresh.last_success);
         e.networks.insert(network);
@@ -481,6 +490,67 @@ impl PeerDb {
       !stale
     });
     dropped
+  }
+
+  /// A session with the peer at `address` started, on any network.
+  pub fn session_started(&mut self, address: &HostAddress) {
+    if let Some(e) = self.entries.iter_mut().find(|e| e.info.address == *address) {
+      e.active_sessions = e.active_sessions.saturating_add(1);
+    }
+  }
+
+  /// A session with the peer at `address` ended.
+  pub fn session_ended(&mut self, address: &HostAddress) {
+    if let Some(e) = self.entries.iter_mut().find(|e| e.info.address == *address) {
+      e.active_sessions = e.active_sessions.saturating_sub(1);
+    }
+  }
+
+  /// The peer a new session on `network` goes to, as `P2P.Node`'s
+  /// `findNextPeer` samples it: among the peers on the network with no
+  /// session on it yet (`in_session`), those with a session on another
+  /// network and at most one failure come first, then the rest by their
+  /// failures, fewest first. A category is drawn geometrically, the first
+  /// 19 times in 20, then each next one with the same odds, never past the
+  /// last non-empty one, and a peer at random within it. `draw` gives
+  /// random numbers.
+  pub fn next_peer(
+    &self,
+    network: NetworkId,
+    in_session: &BTreeSet<HostAddress>,
+    draw: &mut dyn FnMut() -> u64,
+  ) -> Option<PeerInfo> {
+    let mut candidates: Vec<&PeerEntry> = self
+      .entries
+      .iter()
+      .filter(|e| e.networks.contains(&network) && !in_session.contains(&e.info.address))
+      .filter(|e| !self.is_local(&e.info.address))
+      .collect();
+    candidates.sort_by_key(|e| e.failures);
+    let (shared, rest): (Vec<&PeerEntry>, Vec<&PeerEntry>) = candidates
+      .into_iter()
+      .partition(|e| e.active_sessions > 0 && e.failures <= 1);
+    let mut groups: Vec<Vec<&PeerEntry>> = vec![shared];
+    for e in rest {
+      let same = groups.len() > 1
+        && groups
+          .last()
+          .and_then(|g| g.first())
+          .is_some_and(|f| f.failures == e.failures);
+      match groups.last_mut() {
+        Some(g) if same => g.push(e),
+        _ => groups.push(vec![e]),
+      }
+    }
+    let mut n = 0;
+    while draw().is_multiple_of(20) {
+      n += 1;
+    }
+    let from = n.min(groups.len() - 1);
+    let group = groups[from..].iter().find(|g| !g.is_empty())?;
+    let n = u64::try_from(group.len()).unwrap_or(u64::MAX);
+    let i = usize::try_from(draw() % n).unwrap_or(0);
+    Some(group[i].info.clone())
   }
 
   /// Up to `n` peers on `network` to ask next: the fewest failures first,
@@ -585,6 +655,7 @@ impl PeerDb {
         last_success: number("lastSuccess"),
         networks,
         sticky: false,
+        active_sessions: 0,
       });
       added += 1;
     }
@@ -769,6 +840,60 @@ mod tests {
       };
       assert_eq!(address.is_reserved(), reserved, "{host}");
     }
+  }
+
+  /// A draw that answers `values` in turn, then zeros.
+  fn draws(values: &[u64]) -> impl FnMut() -> u64 + '_ {
+    let mut i = 0;
+    move || {
+      let v = values.get(i).copied().unwrap_or(0);
+      i += 1;
+      v
+    }
+  }
+
+  #[test]
+  fn a_new_session_prefers_peers_in_session_elsewhere_then_by_failures() {
+    let v = ChainwebVersion::development();
+    let infos: Vec<PeerInfo> = (0..5)
+      .map(|i| PeerInfo::parse(&format!("p{i}.example.com:1789")).expect("a peer"))
+      .collect();
+    let mut db = PeerDb::of(&v, infos.clone());
+    let me = PeerInfo::parse("me.example.com:1789").expect("a peer");
+    db.set_local(me);
+    // p0 has a session on another network; p1 too but failed twice; p2
+    // failed once, p3 twice, p4 never.
+    db.session_started(&infos[0].address);
+    db.session_started(&infos[1].address);
+    for (i, n) in [(1, 2), (2, 1), (3, 2)] {
+      for _ in 0..n {
+        db.failed(&infos[i].address);
+      }
+    }
+    let none = BTreeSet::new();
+    let pick = |db: &PeerDb, values: &[u64], busy: &BTreeSet<HostAddress>| {
+      db.next_peer(NetworkId::Cut, busy, &mut draws(values))
+        .map(|p| p.address.hostname)
+    };
+    // 19 times in 20 the first category: the peer already in session.
+    assert_eq!(pick(&db, &[1, 0], &none).as_deref(), Some("p0.example.com"));
+    // Once past it, the peers with the fewest failures, at random.
+    assert_eq!(pick(&db, &[0, 1, 0], &none).as_deref(), Some("p4.example.com"));
+    // Twice past it, the peers that failed once.
+    assert_eq!(pick(&db, &[0, 0, 1, 0], &none).as_deref(), Some("p2.example.com"));
+    // Never past the last category.
+    let last = pick(&db, &[0, 0, 0, 0, 0, 0, 1, 1], &none);
+    assert!(
+      matches!(last.as_deref(), Some("p1.example.com" | "p3.example.com")),
+      "{last:?}"
+    );
+    // A peer this network has a session with is not picked again.
+    let busy = BTreeSet::from([infos[0].address.clone()]);
+    assert_eq!(pick(&db, &[1, 0], &busy).as_deref(), Some("p4.example.com"));
+    db.session_ended(&infos[0].address);
+    assert_eq!(db.get(&infos[0].address).map(|e| e.active_sessions), Some(0));
+    let all: BTreeSet<HostAddress> = infos.iter().map(|i| i.address.clone()).collect();
+    assert_eq!(pick(&db, &[1, 0], &all), None);
   }
 
   #[test]

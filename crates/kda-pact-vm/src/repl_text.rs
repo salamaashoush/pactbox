@@ -149,6 +149,7 @@ impl fmt::Display for EvalError {
       E::Decode(t) => write!(f, "Decoding error: {t}"),
       E::FloatingPoint(t) => write!(f, "Floating point error: {t}"),
       E::GasExceeded { limit, used } => write!(f, "Gas limit \"{limit}\"exceeded: {used}"),
+      E::Interrupted => f.write_str("Interrupted by the host"),
       E::Invariant(i) => write!(f, "Fatal execution error, invariant violated: {i}"),
       E::NativeArguments { native, kinds } => {
         let kinds: Vec<&str> = kinds.iter().map(|k| k.name()).collect();

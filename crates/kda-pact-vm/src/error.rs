@@ -255,6 +255,10 @@ pub enum EvalError {
     limit: u64,
     used: u64,
   },
+  /// The host stopped the transaction ([`crate::Machine::set_interrupt`]).
+  /// A host that interrupts discards the transaction, so this never
+  /// reaches a command's result.
+  Interrupted,
   Invariant(Invariant),
   NativeArguments {
     native: &'static str,
@@ -686,6 +690,7 @@ impl EvalError {
       E::Decode(t) => vec![s("Decoding error:"), t.to_string()],
       E::FloatingPoint(t) => vec![s("Floating point error:"), t.to_string()],
       E::GasExceeded { limit, used } => vec![format!("Gas limit \"{limit}\"exceeded: {used}")],
+      E::Interrupted => vec![s("Interrupted by the host")],
       E::Invariant(i) => vec![
         s("Execution Invariant error, please report this to the Pact team @kadena:"),
         i.message(),

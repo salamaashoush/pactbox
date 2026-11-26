@@ -6,24 +6,79 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
-use kda_chainweb_header::Cut;
+use kda_chainweb_header::{BlockHash, Cut};
 use kda_chainweb_rest::{AccessLog, Service};
 use kda_chainweb_version::ChainId;
 use tokio::sync::{Notify, mpsc as channel};
 
 use crate::mining::{self, MiningConfig};
-use crate::node::{Advanced, Node};
+use crate::node::{Advanced, Node, NodeError};
 use crate::p2p;
 use crate::rest::Served;
+use crate::{backup, metrics};
 
 /// What bringing the node to one cut did, chain by chain.
-pub type Progress = BTreeMap<ChainId, Result<Advanced, String>>;
+pub type Progress = BTreeMap<ChainId, Result<Advanced, Failure>>;
+
+/// Why a chain did not reach the cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+  /// The block Pact refused, which the cut must give up.
+  pub refused: Option<BlockHash>,
+  pub message: String,
+}
+
+impl Failure {
+  fn of(e: &NodeError) -> Self {
+    Self {
+      refused: match e {
+        NodeError::Refused { header, .. } => Some(header.hash()),
+        NodeError::RefusedBefore(hash) => Some(*hash),
+        _ => None,
+      },
+      message: e.to_string(),
+    }
+  }
+}
+
+impl fmt::Display for Failure {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.message)
+  }
+}
+
+/// What the node's thread serves beside the service API.
+#[derive(Default)]
+pub struct Services {
+  /// Mining coordination, which adds the mining API.
+  pub mining: Option<MiningConfig>,
+  /// The P2P API and the sessions with peers.
+  pub p2p: Option<p2p::Server>,
+  /// The backup API, backing up into this directory.
+  pub backup: Option<PathBuf>,
+}
+
+thread_local! {
+  /// The node `/metrics` reads, on its thread.
+  static SCRAPED: RefCell<Option<Rc<RefCell<Node>>>> = const { RefCell::new(None) };
+}
+
+fn scrape() -> Option<String> {
+  SCRAPED.with_borrow(|n| {
+    n.as_ref().map(|n| {
+      let node = n.borrow();
+      node.metrics().render(&node.scrape())
+    })
+  })
+}
 
 /// The node's thread, serving.
 pub struct Running {
@@ -76,6 +131,31 @@ impl Running {
     mining: Option<MiningConfig>,
     p2p: Option<p2p::Server>,
   ) -> Result<Self, String> {
+    Self::start_services(
+      init,
+      listener,
+      log,
+      Services {
+        mining,
+        p2p,
+        backup: None,
+      },
+    )
+  }
+
+  /// Starts the node's thread with `services` beside the service API,
+  /// which also serves `/metrics`.
+  ///
+  /// # Errors
+  ///
+  /// As [`Running::start`].
+  pub fn start_services(
+    init: impl FnOnce() -> Result<Node, String> + Send + 'static,
+    listener: std::net::TcpListener,
+    log: AccessLog,
+    services: Services,
+  ) -> Result<Self, String> {
+    let Services { mining, p2p, backup } = services;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let (cuts, mut incoming) = channel::unbounded_channel::<Cut>();
@@ -100,11 +180,19 @@ impl Running {
         };
         let mut router = kda_chainweb_rest::router(service);
         let mines = mining.is_some();
+        let version = node.borrow().version().name.clone();
+        let metrics = Arc::clone(node.borrow().metrics());
         if let Some(config) = mining {
-          let version = node.borrow().version().name.clone();
           mining::install(Rc::clone(&node), config, Arc::clone(&blocks));
-          router = router.merge(mining::router(&version, log));
+          router = router.merge(mining::router(&version, Arc::clone(&log)));
         }
+        let backups = backup.map(|dir| {
+          router = std::mem::take(&mut router).merge(backup::router(&version, Arc::clone(&log)));
+          backup::install(Rc::clone(&node), dir)
+        });
+        SCRAPED.set(Some(Rc::clone(&node)));
+        router = router.merge(metrics::router(scrape));
+        let router = metrics::counted(router, "service", Arc::clone(&metrics));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         let local = tokio::task::LocalSet::new();
         let _ = ready.send(Ok(()));
@@ -115,12 +203,13 @@ impl Running {
           tokio::task::spawn_local(async move {
             while let Some(cut) = incoming.recv().await {
               let cut = mining::joined(cut);
+              metrics.followed(cut.headers().iter().map(|(c, h)| (*c, h.height())));
               let advanced = node.borrow_mut().advance(&cut);
               blocks.notify_waiters();
               mining::refresh();
               let progress = advanced
                 .into_iter()
-                .map(|(chain, r)| (chain, r.map_err(|e| e.to_string())))
+                .map(|(chain, r)| (chain, r.map_err(|e| Failure::of(&e))))
                 .collect();
               if report.send(progress).is_err() {
                 break;
@@ -129,6 +218,9 @@ impl Running {
           });
           if mines {
             tokio::task::spawn_local(mining::run());
+          }
+          if let Some(backups) = backups {
+            tokio::task::spawn_local(backups);
           }
           axum::serve(
             tokio::net::TcpListener::from_std(listener)?,
