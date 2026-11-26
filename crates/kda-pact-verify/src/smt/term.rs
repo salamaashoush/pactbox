@@ -18,6 +18,11 @@ pub(crate) enum Sort {
   Guard,
   Seq(Box<Sort>),
   Array(Box<Sort>, Box<Sort>),
+  /// A lambda's: an array indexed by its parameters.
+  Fun(Vec<Sort>, Box<Sort>),
+  /// An object as one value: a datatype with one constructor whose
+  /// fields are the object's, in name order.
+  Rec(Vec<(Text, Sort)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -95,6 +100,14 @@ pub(crate) enum Op {
   /// An array mapping every index to its argument; the node's sort names
   /// the index sort.
   ConstArray,
+  /// The record of the node's sort from its fields.
+  Mk,
+  /// A record's field, by position.
+  Field(u32),
+  /// `seq.map f s`.
+  SeqMap,
+  /// `seq.foldl f init s`.
+  SeqFoldl,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -113,6 +126,10 @@ pub(crate) enum Node {
     vars: Vec<(u32, Sort)>,
     body: TermId,
   },
+  Lambda {
+    vars: Vec<(u32, Sort)>,
+    body: TermId,
+  },
 }
 
 #[derive(Default)]
@@ -125,6 +142,7 @@ pub(crate) struct Terms {
   funs: Vec<FunDecl>,
   fun_index: HashMap<String, FunId>,
   next_bound: u32,
+  lambdas: bool,
 }
 
 impl Terms {
@@ -159,7 +177,7 @@ impl Terms {
     let open = match &node {
       Node::Bound(..) => true,
       Node::App(_, args) | Node::Op(_, args) => args.iter().any(|a| self.is_open(*a)),
-      Node::Quant { body, vars, .. } => self.mentions_other(*body, vars),
+      Node::Quant { body, vars, .. } | Node::Lambda { body, vars } => self.mentions_other(*body, vars),
       Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::EmptySeq(_) => false,
     };
     let id = TermId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
@@ -178,13 +196,37 @@ impl Terms {
     match self.node(t) {
       Node::Bound(v, _) => !vars.iter().any(|(w, _)| w == v),
       Node::App(_, args) | Node::Op(_, args) => args.iter().any(|a| self.mentions_other(*a, vars)),
-      Node::Quant { body, vars: inner, .. } => {
+      Node::Quant { body, vars: inner, .. } | Node::Lambda { body, vars: inner } => {
         let mut all = vars.to_vec();
         all.extend(inner.iter().cloned());
         self.mentions_other(*body, &all)
       },
       _ => false,
     }
+  }
+
+  /// Whether any term is a lambda (a sequence map or fold, a key set).
+  pub(crate) fn has_lambdas(&self) -> bool {
+    self.lambdas
+  }
+
+  /// Whether `t` mentions the bound variable `v`.
+  pub(crate) fn mentions(&self, t: TermId, v: TermId) -> bool {
+    let Node::Bound(n, _) = self.node(v) else { return false };
+    let n = *n;
+    let mut stack = vec![t];
+    while let Some(t) = stack.pop() {
+      if !self.is_open(t) {
+        continue;
+      }
+      match self.node(t) {
+        Node::Bound(m, _) if *m == n => return true,
+        Node::App(_, args) | Node::Op(_, args) => stack.extend(args.iter().copied()),
+        Node::Quant { body, .. } | Node::Lambda { body, .. } => stack.push(*body),
+        _ => {},
+      }
+    }
+    false
   }
 
   /// Declares (once) a function by name.
@@ -235,6 +277,57 @@ impl Terms {
       return self.bool(b);
     }
     self.intern(Node::Quant { forall, vars, body }, Sort::Bool)
+  }
+
+  /// The record of sort `sort` (a `Sort::Rec`) with these fields.
+  pub(crate) fn mk(&mut self, sort: Sort, fields: Vec<TermId>) -> TermId {
+    self.intern(Node::Op(Op::Mk, fields), sort)
+  }
+
+  /// Field `i` of a record.
+  pub(crate) fn field(&mut self, r: TermId, i: usize) -> TermId {
+    if let Node::Op(Op::Mk, args) = self.node(r)
+      && let Some(a) = args.get(i)
+    {
+      return *a;
+    }
+    let Sort::Rec(fields) = self.sort(r).clone() else {
+      return r;
+    };
+    let sort = fields.get(i).map_or(Sort::Bool, |(_, s)| s.clone());
+    self.intern(Node::Op(Op::Field(u32::try_from(i).unwrap_or(u32::MAX)), vec![r]), sort)
+  }
+
+  /// `(lambda (vars) body)`.
+  pub(crate) fn lambda(&mut self, vars: &[TermId], body: TermId) -> TermId {
+    let vars: Vec<(u32, Sort)> = vars
+      .iter()
+      .filter_map(|v| match self.node(*v) {
+        Node::Bound(n, s) => Some((*n, s.clone())),
+        _ => None,
+      })
+      .collect();
+    let sort = Sort::Fun(
+      vars.iter().map(|(_, s)| s.clone()).collect(),
+      Box::new(self.sort(body).clone()),
+    );
+    self.lambdas = true;
+    self.intern(Node::Lambda { vars, body }, sort)
+  }
+
+  /// `f` applied to each element of `s`, for a one-parameter lambda `f`.
+  pub(crate) fn seq_map(&mut self, f: TermId, s: TermId) -> TermId {
+    let Sort::Fun(_, r) = self.sort(f).clone() else {
+      return s;
+    };
+    self.intern(Node::Op(Op::SeqMap, vec![f, s]), Sort::Seq(r))
+  }
+
+  /// `f` folded from the left over `s` from `init`, for a two-parameter
+  /// lambda `f`.
+  pub(crate) fn seq_foldl(&mut self, f: TermId, init: TermId, s: TermId) -> TermId {
+    let sort = self.sort(init).clone();
+    self.intern(Node::Op(Op::SeqFoldl, vec![f, init, s]), sort)
   }
 
   pub(crate) fn bool(&mut self, b: bool) -> TermId {

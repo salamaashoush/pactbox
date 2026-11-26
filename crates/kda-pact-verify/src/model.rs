@@ -102,6 +102,39 @@ impl Model {
     })
   }
 
+  /// Reads more terms of the same model from the solver.
+  pub(crate) fn extend(&mut self, session: &mut Session, t: &Terms, terms: &[TermId]) -> Result<(), String> {
+    let wanted: Vec<TermId> = terms
+      .iter()
+      .copied()
+      .filter(|x| !is_literal(t, *x) && !t.is_open(*x) && !self.values.contains_key(x))
+      .collect();
+    for chunk in wanted.chunks(256) {
+      let vals = session.values(t, chunk)?;
+      for (k, v) in chunk.iter().zip(vals) {
+        if *t.sort(*k) == crate::smt::Sort::Guard {
+          let n = self.guards.len();
+          self.guards.entry(v.text()).or_insert(n);
+        }
+        self.values.insert(*k, v);
+      }
+    }
+    Ok(())
+  }
+
+  /// The guard terms the model gives values, in term order: their
+  /// equalities fix how guard elements are numbered.
+  pub(crate) fn guard_terms(&self, t: &Terms) -> Vec<TermId> {
+    let mut out: Vec<TermId> = self
+      .values
+      .keys()
+      .copied()
+      .filter(|k| *t.sort(*k) == crate::smt::Sort::Guard)
+      .collect();
+    out.sort();
+    out
+  }
+
   fn sexp(&self, t: &Terms, x: TermId) -> Option<Sexp> {
     match t.node(x) {
       Node::Bool(b) => Some(Sexp::Atom(b.to_string())),
@@ -211,6 +244,8 @@ impl Model {
           .map(|(k, v)| Some((Field(k.clone()), self.value(t, v)?)))
           .collect::<Option<Vec<_>>>()?,
       ))),
+      Val::Rec(fields, x) => sexp_value(&crate::prop::Ty::Obj(fields.clone()), &self.sexp(t, *x)?)?,
+      Val::ModName(ifaces, x) => sexp_value(&crate::prop::Ty::ModRef(ifaces.clone()), &self.sexp(t, *x)?)?,
       Val::ModRef(_) | Val::Closure(_) | Val::Cap(_) | Val::Table(_) | Val::Msg { .. } => return None,
     })
   }
@@ -351,6 +386,27 @@ fn sexp_value(ty: &crate::prop::Ty, s: &Sexp) -> Option<PactValue> {
         .collect::<Option<Vec<_>>>()?
         .into(),
     ),
-    Ty::Guard | Ty::Obj(_) => return None,
+    Ty::Obj(fields) => {
+      let args: Vec<Sexp> = match s {
+        Sexp::List(items) => items.get(1..)?.to_vec(),
+        Sexp::Atom(_) => Vec::new(),
+        Sexp::Str(_) => return None,
+      };
+      if args.len() != fields.len() {
+        return None;
+      }
+      PactValue::Object(Arc::new(Object::from_fields(
+        fields
+          .iter()
+          .zip(&args)
+          .map(|((k, t), a)| Some((Field(k.clone()), sexp_value(t, a)?)))
+          .collect::<Option<Vec<_>>>()?,
+      )))
+    },
+    Ty::ModRef(ifaces) => PactValue::ModRef(Arc::new(kda_pact_value::ModRef {
+      module: kda_pact_value::ModuleName::parse(s.as_str()?)?,
+      implements: ifaces.clone(),
+    })),
+    Ty::Guard => return None,
   })
 }

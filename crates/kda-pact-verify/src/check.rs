@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use kda_pact_db::StoredModule;
 use kda_pact_ir::{Def, Governance, Interface, Module, ModuleData, Span, Step};
-use kda_pact_value::{ModuleName, PactValue, Text};
+use kda_pact_value::{ModuleHash, ModuleName, PactValue, Text};
 
 use crate::encode::{self, Facts};
 use crate::model::{Model, event_terms, val_terms};
@@ -29,6 +29,13 @@ pub trait ModuleSource {
   fn stored(&self, name: &ModuleName) -> Option<Arc<StoredModule>>;
   /// Every loaded module and interface.
   fn names(&self) -> Vec<ModuleName>;
+  /// The source a module was deployed with, for a module whose stored form
+  /// has lost its models (storage keeps neither them nor, since Pact 5, the
+  /// source inside the module).
+  fn source(&self, name: &ModuleName, hash: &ModuleHash) -> Option<Text> {
+    let _ = (name, hash);
+    None
+  }
 }
 
 #[derive(Clone, Debug)]
@@ -56,7 +63,7 @@ pub fn verify_module(name: &ModuleName, source: &dyn ModuleSource, options: &Ver
   let stored: BTreeMap<ModuleName, Arc<StoredModule>> = source
     .names()
     .into_iter()
-    .filter_map(|n| source.stored(&n).map(|s| (n, s)))
+    .filter_map(|n| source.stored(&n).map(|s| (n.clone(), with_models(source, &n, s))))
     .collect();
   let world = World {
     modules: stored.iter().map(|(n, s)| (n.clone(), s.module.clone())).collect(),
@@ -91,6 +98,57 @@ pub fn verify_module(name: &ModuleName, source: &dyn ModuleSource, options: &Ver
     lines,
     checks: v.checks,
   }
+}
+
+/// Whether a loaded module has models to verify, counting those its stored
+/// source carries.
+#[must_use]
+pub fn has_models(source: &dyn ModuleSource, name: &ModuleName) -> bool {
+  source
+    .stored(name)
+    .is_some_and(|s| matches!(&with_models(source, name, s).module, ModuleData::Module(m) if !m.models.is_empty()))
+}
+
+/// A stored module with its models read again from its source when it
+/// has none; the module itself, and so its hash, is unchanged.
+fn with_models(source: &dyn ModuleSource, name: &ModuleName, s: Arc<StoredModule>) -> Arc<StoredModule> {
+  let (models, code, span, hash) = match &s.module {
+    ModuleData::Module(m) => (&m.models, &m.code, &m.span, &m.hash),
+    ModuleData::Interface(i) => (&i.models, &i.code, &i.span, &i.hash),
+  };
+  if !models.is_empty() {
+    return s;
+  }
+  let text = if code.is_empty() {
+    match source.source(name, hash) {
+      Some(t) => t,
+      None => return s,
+    }
+  } else {
+    code.clone()
+  };
+  let Some(models) = kda_pact_ir::source_models(&text, &name.name, &span.source, span.start) else {
+    return s;
+  };
+  if models.is_empty() {
+    return s;
+  }
+  let module = match &s.module {
+    ModuleData::Module(m) => {
+      let mut m = (**m).clone();
+      m.models = models;
+      ModuleData::Module(Arc::new(m))
+    },
+    ModuleData::Interface(i) => {
+      let mut i = (**i).clone();
+      i.models = models;
+      ModuleData::Interface(Arc::new(i))
+    },
+  };
+  Arc::new(StoredModule {
+    module,
+    deps: s.deps.clone(),
+  })
 }
 
 fn location(span: &Span) -> String {
@@ -133,6 +191,8 @@ struct ModuleCtx {
 struct Job<'m> {
   m: &'m Arc<Module>,
   def: usize,
+  /// For a defpact step's own model: the step.
+  step: Option<usize>,
   name: Text,
   args: Vec<(Text, Option<Ty>)>,
   pending: Vec<Pending>,
@@ -388,6 +448,13 @@ impl Verifier<'_> {
         Err(()) => return,
       }
     }
+    for ((pact, step), model) in &m.models.steps {
+      match self.step_job(m, &ctx, pact, *step, model) {
+        Ok(Some(job)) => jobs.push(job),
+        Ok(None) => {},
+        Err(()) => return,
+      }
+    }
     let invariants: BTreeMap<Text, Vec<Prop>> = ctx
       .invariants
       .iter()
@@ -400,21 +467,6 @@ impl Verifier<'_> {
         }
       }
       self.checks.extend(checks);
-    }
-    for ((pact, _), model) in &m.models.steps {
-      let p = Pending {
-        kind: CheckKind::Property,
-        prop: Err(String::new()),
-        invariant: None,
-        span: model.span.clone(),
-      };
-      let why = "the model of a single defpact step is not checked";
-      self.record(
-        pact,
-        &p,
-        Verdict::Unsupported(why.to_owned()),
-        Some(format!("Unsupported: {why}")),
-      );
     }
   }
 
@@ -551,8 +603,95 @@ impl Verifier<'_> {
     Ok((!pending.is_empty()).then(|| Job {
       m,
       def,
+      step: None,
       name: name.clone(),
       args: arg_tys,
+      pending,
+    }))
+  }
+
+  /// The checks of a defpact step's own model: properties of the step's
+  /// transaction, reached after the steps before it.
+  fn step_job<'m>(
+    &mut self,
+    m: &'m Arc<Module>,
+    ctx: &ModuleCtx,
+    pact: &Text,
+    step: u32,
+    model: &kda_pact_ir::Model,
+  ) -> Result<Option<Job<'m>>, ()> {
+    let Some(def) = m
+      .defs
+      .iter()
+      .position(|d| matches!(d, Def::Pact(p) if p.spec.name == *pact))
+    else {
+      return Ok(None);
+    };
+    let Def::Pact(p) = &m.defs[def] else { return Ok(None) };
+    let sig = ctx.signatures.get(pact);
+    let args: Vec<(Text, Option<Ty>)> = p
+      .args
+      .iter()
+      .enumerate()
+      .map(|(k, a)| {
+        let ty = match &a.ty {
+          Some(t) => ty_of(t),
+          None => sig
+            .and_then(|s| s.params.get(k).cloned().flatten())
+            .as_ref()
+            .and_then(ty_of),
+        };
+        (a.name.clone(), ty)
+      })
+      .collect();
+    let pres = match parse::function_checks(model) {
+      Ok(c) => c,
+      Err(e) => {
+        self.parse_failure(&e);
+        return Err(());
+      },
+    };
+    let env = Env {
+      args: &args,
+      result: None,
+      consts: &ctx.consts,
+      props: &ctx.props,
+      tables: &ctx.tables,
+      columns: None,
+    };
+    let mut pending = Vec::new();
+    for (kind, pre) in &pres {
+      let prop = match elab::elaborate(&env, pre) {
+        Ok(p) => Ok(p),
+        Err(e) if e.unsupported => Err(e.message),
+        Err(e) => {
+          self.parse_failure(&ParseError {
+            span: pre.span.clone(),
+            expr: pre.to_string(),
+            message: e.message,
+          });
+          return Err(());
+        },
+      };
+      let kind = match kind {
+        PropKind::Property => CheckKind::Property,
+        PropKind::SucceedsWhen => CheckKind::SucceedsWhen,
+        PropKind::FailsWhen => CheckKind::FailsWhen,
+      };
+      pending.push(Pending {
+        kind,
+        prop,
+        invariant: None,
+        span: pre.span.clone(),
+      });
+    }
+    let step = usize::try_from(step).ok().filter(|s| *s < p.steps.len());
+    Ok((!pending.is_empty() && step.is_some()).then(|| Job {
+      m,
+      def,
+      step,
+      name: pact.clone(),
+      args,
       pending,
     }))
   }
@@ -602,7 +741,7 @@ impl Verifier<'_> {
       .filter_map(|(n, t)| Some((n.clone(), t.clone()?)))
       .collect();
     let world = self.world;
-    let Run { mut sym, result } = match evaluate(world, job.m, job.def, &arg_tys, invariants) {
+    let Run { mut sym, result } = match evaluate(world, job.m, job.def, job.step, &arg_tys, invariants) {
       Ok(r) => r,
       Err(stop) => return self.unsupported(job, &stop.message, stop.span),
     };
@@ -620,6 +759,10 @@ impl Verifier<'_> {
       }
     }
     let facts = facts(&mut sym, job.m, result);
+    let fqn = match job.step {
+      Some(i) => format!("{}.{} step {i}", job.m.name, job.name),
+      None => format!("{}.{}", job.m.name, job.name),
+    };
     let encoded: Vec<Result<encode::Encoded, String>> = job
       .pending
       .iter()
@@ -634,10 +777,26 @@ impl Verifier<'_> {
             keysets: Vec::new(),
           })
         },
+        (None, Ok(prop)) if sym.reads_unrecorded && reads_rows(prop) => {
+          Err("a property of the rows read, where rows are read at keys `keys` lists".to_owned())
+        },
         (None, Ok(prop)) => encode::property(&mut sym.t, prop, &facts),
         (None, Err(why)) => Err(why.clone()),
       })
       .collect();
+    if self.options.solver.kind == crate::smt::SolverKind::Cvc5 && sym.t.has_lambdas() {
+      let why = "cvc5 has no lambdas, which this function's lists of unknown length or table keys are encoded with";
+      for p in &job.pending {
+        self.record(
+          &job.name,
+          p,
+          Verdict::Unknown(why.to_owned()),
+          Some(format!("The solver returned 'unknown':\n{why}")),
+        );
+      }
+      return;
+    }
+    let _slot = SolverSlot::take();
     let mut session = match Session::start(&self.options.solver) {
       Ok(s) => s,
       Err(e) => {
@@ -658,7 +817,7 @@ impl Verifier<'_> {
     let mut an = Analysis {
       sym,
       facts,
-      fqn: format!("{}.{}", job.m.name, job.name),
+      fqn,
       session,
     };
     for (index, (p, e)) in job.pending.iter().zip(encoded).enumerate() {
@@ -704,7 +863,7 @@ impl Verifier<'_> {
       CheckKind::SucceedsWhen => ([e.holds, not_success], false),
       CheckKind::FailsWhen => ([e.holds, success], true),
     };
-    match self.query(an, &main, &job.name, index, "check") {
+    match self.refined(an, e, &main, false, (&job.name, index, "check")) {
       Answer::Unsat => self.record(&job.name, p, Verdict::Verified, None),
       Answer::Sat => {
         let mut found = self.counterexample(job, an, p, e, expect_success);
@@ -713,9 +872,16 @@ impl Verifier<'_> {
         if matches!(found.0, Replay::Diverged(_)) && !an.sym.prefer.is_empty() {
           let mut preferred = main.to_vec();
           preferred.extend(an.sym.prefer.iter().copied());
-          if self.query(an, &preferred, &job.name, index, "check-preferred") == Answer::Sat {
+          if self.refined(an, e, &preferred, false, (&job.name, index, "check-preferred")) == Answer::Sat {
             found = self.counterexample(job, an, p, e, expect_success);
           }
+        }
+        // Then one whose guards have the texts replay gives them.
+        if matches!(found.0, Replay::Diverged(_))
+          && !an.sym.inputs.guard_texts.is_empty()
+          && self.refined(an, e, &main, true, (&job.name, index, "check-realized")) == Answer::Sat
+        {
+          found = self.counterexample(job, an, p, e, expect_success);
         }
         let (replay, text) = found;
         self.record(&job.name, p, Verdict::Falsified { replay }, Some(text));
@@ -757,6 +923,61 @@ impl Verifier<'_> {
     r
   }
 
+  /// Runs a query whose model is a counterexample, correcting the model
+  /// until it is one the VM agrees with: each abstracted native takes the
+  /// VM's value at the arguments the model gives it (a fact about the
+  /// native, kept for every later query), and with `realize` each guard
+  /// whose principal or rendering the code derives takes those of the
+  /// keyset replay builds for it (a restriction of this query, dropped if
+  /// nothing satisfies it). Leaves the query pushed when satisfiable.
+  fn refined(
+    &mut self,
+    an: &mut Analysis<'_>,
+    e: &encode::Encoded,
+    assertions: &[TermId],
+    realize: bool,
+    (name, index, what): (&str, usize, &str),
+  ) -> Answer {
+    const ROUNDS: usize = 16;
+    let mut restrictions: Vec<TermId> = Vec::new();
+    let mut pins: Vec<TermId> = Vec::new();
+    let mut realize = realize;
+    for _ in 0..ROUNDS {
+      let mut all = assertions.to_vec();
+      all.extend(restrictions.iter().copied());
+      all.extend(pins.iter().copied());
+      let r = self.query(an, &all, name, index, what);
+      if r == Answer::Unsat && !pins.is_empty() {
+        pins.clear();
+        continue;
+      }
+      if r == Answer::Unsat && !restrictions.is_empty() {
+        restrictions.clear();
+        realize = false;
+        continue;
+      }
+      if r != Answer::Sat {
+        return r;
+      }
+      let Some(c) = corrections(an, e, realize) else {
+        an.session.pop();
+        return Answer::Unknown("a counterexample needs a native's value at arguments too large to compute".to_owned());
+      };
+      if c.facts.is_empty() && c.restrict.is_empty() {
+        return Answer::Sat;
+      }
+      an.session.pop();
+      for f in c.facts {
+        an.session.assert(&an.sym.t, f);
+      }
+      if !c.restrict.is_empty() {
+        restrictions = c.restrict;
+      }
+      pins = c.pins;
+    }
+    Answer::Unknown("the values of natives the encoding abstracts did not converge to the VM's".to_owned())
+  }
+
   /// Reads the counterexample of the satisfied query (and pops it), replays
   /// it, and renders it.
   fn counterexample(
@@ -767,22 +988,22 @@ impl Verifier<'_> {
     e: &encode::Encoded,
     expect_success: bool,
   ) -> (Replay, String) {
-    let sym = &an.sym;
-    let mut terms = Vec::new();
-    for ev in &sym.events {
-      event_terms(ev, &mut terms);
-    }
-    if let Some(r) = &an.facts.result {
-      val_terms(r, &mut terms);
-    }
-    terms.push(an.facts.success);
-    replay::input_terms(sym, &mut terms);
-    for (n, g) in &e.keysets {
-      terms.push(*n);
-      terms.push(*g);
-    }
-    let model = Model::query(&mut an.session, &sym.t, &terms);
+    let terms = model_terms(an, e);
+    let model = Model::query(&mut an.session, &an.sym.t, &terms);
+    let extra = match &model {
+      Ok(m) => listed_rows(an, m),
+      Err(_) => Vec::new(),
+    };
+    let model = model.and_then(|mut m| {
+      let wanted: Vec<TermId> = extra
+        .iter()
+        .flat_map(|r| std::iter::once(r.exists).chain(r.cols.values().map(|(_, t)| *t)))
+        .collect();
+      m.extend(&mut an.session, &an.sym.t, &wanted)?;
+      Ok(m)
+    });
     an.session.pop();
+    let sym = &an.sym;
     let mut model = match model {
       Ok(m) => m,
       Err(err) => {
@@ -801,6 +1022,8 @@ impl Verifier<'_> {
         stored: self.stored,
         module: job.m,
         function: &job.name,
+        step: job.step,
+        extra_rows: &extra,
         sym,
         facts: &an.facts,
         model: &model,
@@ -824,24 +1047,298 @@ impl Verifier<'_> {
   }
 }
 
+/// A solver process for one function's checks, at most one per core in the
+/// whole process however many modules and functions are verified at once:
+/// an oversubscribed solver runs into its timeout.
+struct SolverSlot;
+
+static SLOTS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+impl SolverSlot {
+  fn take() -> Self {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let mut used = SLOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    while *used >= cores {
+      used = FREED.wait(used).unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    *used += 1;
+    Self
+  }
+}
+
+impl Drop for SolverSlot {
+  fn drop(&mut self) {
+    let mut used = SLOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *used = used.saturating_sub(1);
+    FREED.notify_one();
+  }
+}
+
+/// The terms a counterexample's trace and replay read from the model.
+fn model_terms(an: &Analysis<'_>, e: &encode::Encoded) -> Vec<TermId> {
+  let sym = &an.sym;
+  let mut terms = Vec::new();
+  for ev in &sym.events {
+    event_terms(ev, &mut terms);
+  }
+  if let Some(r) = &an.facts.result {
+    val_terms(r, &mut terms);
+  }
+  terms.push(an.facts.success);
+  replay::input_terms(sym, &mut terms);
+  for (n, g) in &e.keysets {
+    terms.push(*n);
+    terms.push(*g);
+  }
+  for a in &sym.abstractions {
+    for v in &a.args {
+      val_terms(v, &mut terms);
+    }
+    val_terms(&a.result, &mut terms);
+    if let Some((_, _, u, x)) = a.failures {
+      terms.extend([u, x]);
+    }
+  }
+  terms
+}
+
+/// Where the satisfied query's model disagrees with the VM: facts about
+/// abstracted natives, and (when `realize`) restrictions that make each
+/// guard's derived texts those of the keyset replay builds for it, with
+/// the guards' equalities as the model has them so the keysets stay the
+/// same. Empty when the model agrees, or cannot be read; `None` when a
+/// native's value is too costly to compute at the model's arguments.
+fn corrections(an: &mut Analysis<'_>, e: &encode::Encoded, realize: bool) -> Option<Corrections> {
+  let terms = model_terms(an, e);
+  let Ok(mut model) = Model::query(&mut an.session, &an.sym.t, &terms) else {
+    return Some(Corrections::default());
+  };
+  let mut pins = Vec::new();
+  model.bind_keys(&an.sym.t, &an.sym.inputs.guard_texts);
+  let mut facts = Vec::new();
+  for a in &an.sym.abstractions.clone() {
+    let t = &mut an.sym.t;
+    let Some(args) = a.args.iter().map(|v| model.value(t, v)).collect::<Option<Vec<_>>>() else {
+      continue;
+    };
+    let Some(lits) = args
+      .iter()
+      .zip(&a.args)
+      .map(|(v, at)| literal_term(t, v, at.ty().as_ref()))
+      .collect::<Option<Vec<_>>>()
+    else {
+      continue;
+    };
+    if too_costly(a.native, &args) {
+      return None;
+    }
+    let got_fail = a
+      .failures
+      .map(|(_, _, u, x)| (model.bool(t, u) == Some(true), model.bool(t, x) == Some(true)));
+    let mut parts = Vec::new();
+    match crate::sym::concrete::run(a.native, &args) {
+      crate::sym::concrete::Ran::Value(v) => {
+        let rty = a.result.ty();
+        let Some(want) = literal_term(t, &v, rty.as_ref()) else {
+          continue;
+        };
+        let got = model
+          .value(t, &a.result)
+          .and_then(|g| literal_term(t, &g, rty.as_ref()));
+        let agrees = got == Some(want) && got_fail.is_none_or(|f| f == (false, false));
+        if agrees {
+          continue;
+        }
+        pin(t, a, &lits, &mut pins);
+        let app = t.app(a.fun, lits.clone());
+        parts.push(t.eq(app, want));
+        if let Some((u, x, ..)) = a.failures {
+          let (ua, xa) = (t.app(u, lits.clone()), t.app(x, lits));
+          parts.push(t.not(ua));
+          parts.push(t.not(xa));
+        }
+      },
+      crate::sym::concrete::Ran::Failed(user) => {
+        let Some((u, x, ..)) = a.failures else { continue };
+        if got_fail == Some((user, !user)) {
+          continue;
+        }
+        pin(t, a, &lits, &mut pins);
+        let (ua, xa) = (t.app(u, lits.clone()), t.app(x, lits));
+        parts.push(if user { ua } else { t.not(ua) });
+        parts.push(if user { t.not(xa) } else { xa });
+      },
+    }
+    facts.push(t.and_all(&parts));
+  }
+  let restrict = if realize {
+    guard_restrictions(an, &model)
+  } else {
+    Vec::new()
+  };
+  Some(Corrections { facts, restrict, pins })
+}
+
+/// Restrictions making each guard's derived texts (principal, rendering)
+/// those of the keyset replay builds for it, with every guard equality as
+/// the model has it, so the keysets stay the same; empty when the texts
+/// agree.
+fn guard_restrictions(an: &mut Analysis<'_>, model: &Model) -> Vec<TermId> {
+  let mut restrict = Vec::new();
+  let texts = an.sym.inputs.guard_texts.clone();
+  let mut guards: Vec<TermId> = Vec::new();
+  for (g, text) in texts {
+    let t = &mut an.sym.t;
+    if !opaque_guard(t, g) {
+      continue;
+    }
+    let (Some(id), Some(got)) = (model.guard(t, g), model.string(t, text)) else {
+      continue;
+    };
+    let keyset = model.keyset(id);
+    let PactValue::Guard(guard) = &keyset else { continue };
+    let want = match t.node(text) {
+      crate::smt::term::Node::App(f, _) if t.fun(*f).name == "principal" => {
+        kda_pact_value::principal::Principal::for_guard(guard).to_string()
+      },
+      _ => keyset.render_show(),
+    };
+    if !guards.contains(&g) {
+      guards.push(g);
+    }
+    if got != want {
+      let lit = t.str(&want);
+      restrict.push(t.eq(text, lit));
+    }
+  }
+  if !restrict.is_empty() {
+    let t = &mut an.sym.t;
+    guards = model.guard_terms(t);
+    for (i, a) in guards.iter().enumerate() {
+      for b in &guards[i + 1..] {
+        let same = model.guard(t, *a) == model.guard(t, *b);
+        let eq = t.eq(*a, *b);
+        restrict.push(if same { eq } else { t.not(eq) });
+      }
+    }
+  }
+  restrict
+}
+
+/// A value as a literal term of the type it has in the encoding: an empty
+/// list is a list of that type's elements.
+fn literal_term(t: &mut crate::smt::Terms, v: &PactValue, ty: Option<&Ty>) -> Option<TermId> {
+  if let (PactValue::List(items), Some(Ty::List(e))) = (v, ty)
+    && items.is_empty()
+  {
+    return Some(t.empty_seq(crate::sym::value::sort_of(e)?));
+  }
+  let lit = Val::literal(t, v)?;
+  crate::sym::value::pack(t, &lit)
+}
+
+/// What a model needs to agree with the VM.
+#[derive(Default)]
+struct Corrections {
+  /// Facts about natives, true in every model.
+  facts: Vec<TermId>,
+  /// Guard texts as replay builds them.
+  restrict: Vec<TermId>,
+  /// The arguments of each corrected application, as the model had them:
+  /// asked first, so a counterexample at those arguments is found with the
+  /// native's true value if there is one.
+  pins: Vec<TermId>,
+}
+
+fn pin(t: &mut crate::smt::Terms, a: &crate::sym::Abstraction, lits: &[TermId], out: &mut Vec<TermId>) {
+  for (arg, lit) in a.args.iter().filter_map(Val::term).zip(lits) {
+    out.push(t.eq(arg, *lit));
+  }
+}
+
+/// Whether running the native would build a number too large to use: an
+/// integer power or shift with a large result.
+fn too_costly(native: kda_pact_ir::Builtin, args: &[PactValue]) -> bool {
+  const MAX_BITS: u64 = 1 << 16;
+  match (native, args) {
+    (kda_pact_ir::Builtin::Pow, [PactValue::Integer(x), PactValue::Integer(y)]) => y
+      .to_i64()
+      .is_none_or(|y| y.unsigned_abs().saturating_mul(x.bits()) > MAX_BITS),
+    (kda_pact_ir::Builtin::BitShift, [_, PactValue::Integer(n)]) => {
+      n.to_i64().is_none_or(|n| n > 0 && n.unsigned_abs() > MAX_BITS)
+    },
+    _ => false,
+  }
+}
+
+/// A guard the model is free to choose: not one the code built from a
+/// function, capability, module or defpact.
+fn opaque_guard(t: &crate::smt::Terms, g: TermId) -> bool {
+  match t.node(g) {
+    crate::smt::term::Node::App(f, _) => {
+      let n = &t.fun(*f).name;
+      !["user_guard", "cap_guard", "module_guard", "pact_guard", "keyset_ref"]
+        .iter()
+        .any(|p| n.starts_with(p))
+    },
+    _ => true,
+  }
+}
+
+/// The rows `keys` listed that the transaction found, as row inputs at the
+/// keys the model lists, for replay to seed.
+fn listed_rows(an: &mut Analysis<'_>, model: &Model) -> Vec<crate::sym::RowInput> {
+  let mut out = Vec::new();
+  for l in an.sym.inputs.listed.clone() {
+    let listed = model.value(&an.sym.t, &Val::List(Ty::Str, l.keys));
+    let Some(PactValue::List(keys)) = &listed else {
+      continue;
+    };
+    let leaves = crate::sym::column_leaves(&l.types.clone().into_iter().collect::<Vec<_>>());
+    for k in keys.iter() {
+      let PactValue::String(k) = k else { continue };
+      let t = &mut an.sym.t;
+      let key = t.str(k);
+      let exists = t.select(l.initial.exists, key);
+      let mut cols = BTreeMap::new();
+      for (c, ty) in &leaves {
+        if let Some(arr) = l.initial.cols.get(c) {
+          let x = t.select(*arr, key);
+          cols.insert(c.clone(), (ty.clone(), x));
+        }
+      }
+      out.push(crate::sym::RowInput {
+        tx: l.tx,
+        table: l.table.clone(),
+        key,
+        exists,
+        cols,
+      });
+    }
+  }
+  out
+}
+
 /// A function or defpact evaluated symbolically, with the capabilities it
 /// requires without acquiring assumed granted by its caller.
 fn evaluate<'w>(
   world: &'w World,
   m: &Arc<Module>,
   def: usize,
+  step: Option<usize>,
   args: &[(Text, Ty)],
   invariants: &'w BTreeMap<Text, Vec<Prop>>,
 ) -> Result<Run<'w>, Stop> {
   let mut assumed = BTreeSet::new();
   for _ in 0..4 {
-    let run = evaluate_once(world, m, def, args, invariants, assumed.clone())?;
+    let run = evaluate_once(world, m, def, step, args, invariants, assumed.clone())?;
     if run.sym.unenclosed.is_subset(&assumed) {
       return Ok(run);
     }
     assumed.extend(run.sym.unenclosed.iter().cloned());
   }
-  evaluate_once(world, m, def, args, invariants, assumed)
+  evaluate_once(world, m, def, step, args, invariants, assumed)
 }
 
 fn module_tables(sym: &mut Sym<'_>, m: &Arc<Module>) -> Result<(), Stop> {
@@ -862,6 +1359,7 @@ fn evaluate_once<'w>(
   world: &'w World,
   m: &Arc<Module>,
   def: usize,
+  step: Option<usize>,
   args: &[(Text, Ty)],
   invariants: &'w BTreeMap<Text, Vec<Prop>>,
   assumed: BTreeSet<(ModuleName, Text)>,
@@ -877,6 +1375,7 @@ fn evaluate_once<'w>(
       });
     };
     vals.push(v.clone());
+    sym.prefer_loaded_modules(&v);
     sym.inputs.args.push((n.clone(), v));
   }
   module_tables(&mut sym, m)?;
@@ -901,8 +1400,8 @@ fn evaluate_once<'w>(
       Ok(Run { sym, result: Some(r) })
     },
     Def::Pact(p) => {
-      evaluate_pact(&mut sym, m, def, p, &locals, span)?;
-      Ok(Run { sym, result: None })
+      let result = evaluate_pact(&mut sym, m, def, p, &locals, span, step)?;
+      Ok(Run { sym, result })
     },
     _ => Err(Stop {
       span,
@@ -913,6 +1412,8 @@ fn evaluate_once<'w>(
 
 /// A defpact's steps in order, each later one a new transaction that the
 /// model may cancel (running the previous step's rollback) or never run.
+/// With `upto`, the steps up to that one, whose transaction is then the
+/// one the checks are about; its value is the result.
 fn evaluate_pact(
   sym: &mut Sym<'_>,
   m: &Arc<Module>,
@@ -920,7 +1421,8 @@ fn evaluate_pact(
   p: &kda_pact_ir::DefPact,
   locals: &Locals,
   span: Span,
-) -> Result<(), Stop> {
+  upto: Option<usize>,
+) -> Result<Option<Val>, Stop> {
   sym.event(EventKind::Enter {
     what: "pact",
     name: format!("{}.{}", m.name, p.spec.name),
@@ -978,11 +1480,22 @@ fn evaluate_pact(
     };
     let body = code.body().root();
     sym.st.path = path;
+    if upto == Some(i) {
+      sym.step_start = Some(crate::sym::StepStart {
+        writes: sym.writes.len(),
+        reads: sym.reads.len(),
+        enforced: sym.enforced.len(),
+        reached: path,
+      });
+      let v = sym.eval(&code, body, locals)?;
+      sym.st.depth = 0;
+      return Ok(Some(v));
+    }
     sym.eval(&code, body, locals)?;
   }
   sym.st.path = root_path;
   sym.st.depth = 0;
-  Ok(())
+  Ok(None)
 }
 
 /// A defpact's next step: a new transaction, after which anything in the
@@ -1026,19 +1539,25 @@ fn facts(sym: &mut Sym<'_>, m: &Arc<Module>, result: Option<Val>) -> Facts {
       }
     }
   }
+  // A step's checks are about its own transaction, reached when the steps
+  // before it succeeded and the defpact was continued.
+  let (success, from, tx) = match &sym.step_start {
+    Some(s) => (sym.t.and(sym.st.ok, s.reached), (s.writes, s.reads, s.enforced), sym.tx),
+    None => (sym.st.ok, (0, 0, 0), 0),
+  };
   Facts {
     module_prefix: format!("{}.", m.name),
     args: sym.inputs.args.iter().map(|(_, v)| v.clone()).collect(),
     result,
-    success: sym.st.ok,
+    success,
     governance,
-    reads: sym.reads.clone(),
-    writes: sym.writes.clone(),
-    enforced: sym.enforced.clone(),
+    reads: sym.reads[from.1..].to_vec(),
+    writes: sym.writes[from.0..].to_vec(),
+    enforced: sym.enforced[from.2..].to_vec(),
     initial: sym
       .inputs
       .tables
-      .first()
+      .get(tx)
       .map(|t| t.iter().map(|(k, (s, _))| (k.clone(), s.clone())).collect())
       .unwrap_or_default(),
     last: sym.st.db.clone(),
@@ -1055,6 +1574,18 @@ fn def_span(d: &Def) -> &Span {
     Def::Table(d) => &d.span,
     Def::Pact(d) => &d.span,
   }
+}
+
+fn reads_rows(p: &Prop) -> bool {
+  use crate::prop::Op;
+  let mut found = false;
+  p.visit(&mut |n| {
+    found |= matches!(
+      n.op,
+      Op::TableRead(_) | Op::ColumnRead(..) | Op::RowRead(_) | Op::RowReadCount(_)
+    );
+  });
+  found
 }
 
 fn invariant_ok(p: &Prop) -> bool {

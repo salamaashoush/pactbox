@@ -68,6 +68,9 @@ pub(crate) struct Session {
   transcript: String,
   timeout: Duration,
   dead: Option<String>,
+  /// The solver discards its model on any declaration or definition, so
+  /// values are asked for with expressions written out in full.
+  inline_values: bool,
 }
 
 impl Session {
@@ -112,6 +115,7 @@ impl Session {
       transcript: String::new(),
       timeout: Duration::from_millis(config.timeout_ms.saturating_add(1000)),
       dead: None,
+      inline_values: config.kind == SolverKind::Cvc5,
     };
     s.send("(set-option :produce-models true)\n");
     if config.kind == SolverKind::Z3 {
@@ -217,25 +221,73 @@ impl Session {
     if ts.is_empty() {
       return Ok(Vec::new());
     }
+    let mut exprs = Vec::new();
+    let mut fixed: Vec<Option<Sexp>> = Vec::with_capacity(ts.len());
     for &t in ts {
-      self.ensure(terms, t);
+      if self.inline_values {
+        // A term over a function no assertion mentions is unconstrained:
+        // any value of its sort is the model's.
+        match self.emitter.inline(terms, t) {
+          Some(e) => {
+            exprs.push(e);
+            fixed.push(None);
+          },
+          None => fixed.push(Some(unconstrained(terms.sort(t)))),
+        }
+      } else {
+        self.ensure(terms, t);
+        exprs.push(self.emitter.expr(terms, t));
+        fixed.push(None);
+      }
     }
-    let exprs: Vec<String> = ts.iter().map(|t| self.emitter.expr(terms, *t)).collect();
+    if exprs.is_empty() {
+      return Ok(fixed.into_iter().flatten().collect());
+    }
     self.send(&format!("(get-value ({}))\n", exprs.join(" ")));
     let answer = self.read_response()?;
     let parsed = parse_sexp(&answer).ok_or_else(|| format!("unreadable model: {answer}"))?;
-    match parsed {
-      Sexp::List(pairs) if pairs.len() == ts.len() => Ok(
-        pairs
-          .into_iter()
-          .map(|p| match p {
-            Sexp::List(mut kv) if kv.len() == 2 => kv.pop().unwrap_or(Sexp::List(Vec::new())),
-            other => other,
-          })
-          .collect(),
-      ),
-      other => Err(format!("unexpected model: {other:?}")),
-    }
+    let got: Vec<Sexp> = match parsed {
+      Sexp::List(pairs) if pairs.len() == exprs.len() => pairs
+        .into_iter()
+        .map(|p| match p {
+          Sexp::List(mut kv) if kv.len() == 2 => kv.pop().unwrap_or(Sexp::List(Vec::new())),
+          other => other,
+        })
+        .collect(),
+      other => return Err(format!("unexpected model: {other:?}")),
+    };
+    let mut got = got.into_iter();
+    Ok(
+      fixed
+        .into_iter()
+        .map(|f| f.or_else(|| got.next()).unwrap_or(Sexp::List(Vec::new())))
+        .collect(),
+    )
+  }
+}
+
+/// A value of a sort, for a term no assertion constrains.
+fn unconstrained(sort: &super::term::Sort) -> Sexp {
+  use super::term::Sort;
+  match sort {
+    Sort::Bool => Sexp::Atom("false".to_owned()),
+    Sort::Int => Sexp::Atom("0".to_owned()),
+    Sort::Str => Sexp::Str(String::new()),
+    Sort::Seq(e) => Sexp::List(vec![
+      Sexp::Atom("as".to_owned()),
+      Sexp::Atom("seq.empty".to_owned()),
+      Sexp::List(vec![Sexp::Atom("Seq".to_owned()), Sexp::Atom(super::print::sort(e))]),
+    ]),
+    Sort::Rec(fields) => {
+      let mut items = vec![Sexp::Atom(format!("mk_{}", super::print::record_name(fields)))];
+      items.extend(fields.iter().map(|(_, f)| unconstrained(f)));
+      if items.len() == 1 {
+        items.pop().unwrap_or(Sexp::List(Vec::new()))
+      } else {
+        Sexp::List(items)
+      }
+    },
+    Sort::Guard | Sort::Array(..) | Sort::Fun(..) => Sexp::Atom("verify-unconstrained".to_owned()),
   }
 }
 

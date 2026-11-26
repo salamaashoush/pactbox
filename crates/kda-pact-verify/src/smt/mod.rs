@@ -10,4 +10,4 @@ pub(crate) mod term;
 pub(crate) use sexp::Sexp;
 pub(crate) use solver::{Answer, Session};
 pub use solver::{SolverConfig, SolverKind};
-pub(crate) use term::{Sort, TermId, Terms};
+pub(crate) use term::{FunId, Sort, TermId, Terms};

@@ -2,12 +2,75 @@
 //! lowering ignores models, so a malformed one is verification's to report.
 
 use kda_pact_num::{NumLiteral, parse_num_literal};
-use kda_pact_syntax::SyntaxKind as K;
-use kda_pact_syntax::ast::{self, ModuleItem, PactStep, SyntaxNode};
+use kda_pact_syntax::ast::{self, Item, ModuleItem, PactStep, SourceFile, SyntaxNode};
+use kda_pact_syntax::{Entry, LineCol, LineIndex, SyntaxKind as K, parse};
 use kda_pact_value::Text;
 
+use super::SourceText;
 use super::desugar::Desugarer;
+use crate::env::Flags;
 use crate::model::{Model, Models, Prop, PropAtom, PropKind, Punct};
+use crate::term::{SourceName, Span};
+
+/// The models of the module or interface named `name` (unqualified) in
+/// `text`, a stored module's source, with spans placed as if the text
+/// started at `origin` of `source`. Storage keeps a module's source but not
+/// its models; `None` when the text does not parse or defines no such
+/// module.
+#[must_use]
+pub fn source_models(text: &str, name: &str, source: &SourceName, origin: LineCol) -> Option<Models> {
+  let parsed = parse(text, Entry::Program);
+  if parsed.consensus_error().is_some() {
+    return None;
+  }
+  let lines = LineIndex::new(text);
+  let host = |_: &str| None;
+  let host_apply = |_, _| None;
+  let d = Desugarer {
+    source: SourceText {
+      name: source,
+      text,
+      lines: &lines,
+    },
+    flags: Flags::default(),
+    host: &host,
+    host_apply: &host_apply,
+  };
+  let mut models = SourceFile::new(text, &parsed).items().find_map(|item| match item {
+    Item::Module(m) if m.name().is_some_and(|t| t.text() == name) => Some(d.module_models(m)),
+    Item::Interface(i) if i.name().is_some_and(|t| t.text() == name) => Some(d.interface_models(i)),
+    _ => None,
+  })?;
+  let shift = |s: &mut Span| {
+    for at in [&mut s.start, &mut s.end] {
+      if at.line == 0 {
+        at.col += origin.col;
+      }
+      at.line += origin.line;
+    }
+  };
+  let all = models
+    .module
+    .iter_mut()
+    .chain(models.defs.values_mut())
+    .chain(models.steps.values_mut());
+  for model in all {
+    shift(&mut model.span);
+    for p in &mut model.props {
+      shift_prop(p, &shift);
+    }
+  }
+  Some(models)
+}
+
+fn shift_prop(p: &mut Prop, shift: &dyn Fn(&mut Span)) {
+  shift(&mut p.span);
+  if let PropKind::Seq(items) | PropKind::List(items) = &mut p.kind {
+    for i in items {
+      shift_prop(i, shift);
+    }
+  }
+}
 
 impl Desugarer<'_> {
   pub(super) fn module_models(&self, m: ast::Module<'_>) -> Models {

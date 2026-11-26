@@ -35,12 +35,47 @@ pub(crate) fn dec_unscaled(i: &Integer) -> Decimal {
 pub(crate) fn sort_of(t: &Ty) -> Option<Sort> {
   Some(match t {
     Ty::Int | Ty::Dec | Ty::Time => Sort::Int,
-    Ty::Str => Sort::Str,
+    Ty::Str | Ty::ModRef(_) => Sort::Str,
     Ty::Bool => Sort::Bool,
     Ty::Guard => Sort::Guard,
     Ty::List(e) => Sort::Seq(Box::new(sort_of(e)?)),
-    Ty::Obj(_) => return None,
+    Ty::Obj(fields) => Sort::Rec(
+      fields
+        .iter()
+        .map(|(k, t)| Some((k.clone(), sort_of(t)?)))
+        .collect::<Option<_>>()?,
+    ),
   })
+}
+
+/// A value as one term: an object as the record of its fields.
+pub(crate) fn pack(terms: &mut Terms, v: &Val) -> Option<TermId> {
+  match v {
+    Val::Obj(fields) => {
+      let sort = sort_of(&v.ty()?)?;
+      let parts: Vec<TermId> = fields.values().map(|f| pack(terms, f)).collect::<Option<_>>()?;
+      Some(terms.mk(sort, parts))
+    },
+    _ => v.term(),
+  }
+}
+
+/// An object held as one record term, as its fields.
+pub(crate) fn unpack(terms: &mut Terms, v: Val) -> Val {
+  match v {
+    Val::Rec(fields, r) => Val::Obj(
+      fields
+        .iter()
+        .enumerate()
+        .map(|(i, (k, ty))| {
+          let f = terms.field(r, i);
+          (k.clone(), unpack(terms, Val::of(ty, f)))
+        })
+        .collect(),
+    ),
+    Val::Obj(fields) => Val::Obj(fields.into_iter().map(|(k, v)| (k, unpack(terms, v))).collect()),
+    other => other,
+  }
 }
 
 /// Separates a column from its fields in the path of a stored leaf: an
@@ -203,6 +238,13 @@ pub(crate) enum Closure {
     body: ExprId,
     env: Locals,
   },
+  /// A member of a module a module reference not known statically names.
+  Dynamic {
+    ifaces: std::collections::BTreeSet<ModuleName>,
+    module: TermId,
+    member: Text,
+    args: Vec<Val>,
+  },
   /// A module function, partially applied.
   User {
     module: ModuleName,
@@ -244,6 +286,11 @@ pub(crate) enum Val {
   /// kept element by element.
   Tuple(Vec<Val>),
   Obj(BTreeMap<Text, Val>),
+  /// An object as one record term (an element of a list of objects).
+  Rec(BTreeMap<Text, Ty>, TermId),
+  /// A module reference not known statically: the module's name, and the
+  /// interfaces its type requires.
+  ModName(std::collections::BTreeSet<ModuleName>, TermId),
   Closure(Rc<Closure>),
   Cap(CapVal),
   ModRef(ModuleName),
@@ -270,6 +317,8 @@ impl Val {
           .map(|(k, v)| Some((k.clone(), v.ty()?)))
           .collect::<Option<_>>()?,
       ),
+      Self::Rec(fields, _) => Ty::Obj(fields.clone()),
+      Self::ModName(ifaces, _) => Ty::ModRef(ifaces.clone()),
       Self::Unit
       | Self::Tuple(_)
       | Self::Closure(_)
@@ -285,7 +334,14 @@ impl Val {
   /// The term of a value with a sort.
   pub(crate) fn term(&self) -> Option<TermId> {
     match self {
-      Self::Bool(t) | Self::Int(t) | Self::Dec(t) | Self::Str(t) | Self::Time(t) | Self::List(_, t) => Some(*t),
+      Self::Bool(t)
+      | Self::Int(t)
+      | Self::Dec(t)
+      | Self::Str(t)
+      | Self::Time(t)
+      | Self::List(_, t)
+      | Self::Rec(_, t)
+      | Self::ModName(_, t) => Some(*t),
       Self::Guard(g) => Some(g.term),
       _ => None,
     }
@@ -305,7 +361,8 @@ impl Val {
         prov: Vec::new(),
       }),
       Ty::List(e) => Self::List((**e).clone(), t),
-      Ty::Obj(_) => unreachable!("objects have no single term"),
+      Ty::Obj(fields) => Self::Rec(fields.clone(), t),
+      Ty::ModRef(ifaces) => Self::ModName(ifaces.clone(), t),
     }
   }
 
@@ -327,7 +384,7 @@ impl Val {
         match homogeneous {
           Some(elem) => {
             let sort = sort_of(elem)?;
-            let ts: Vec<TermId> = vals.iter().map(Self::term).collect::<Option<_>>()?;
+            let ts: Vec<TermId> = vals.iter().map(|v| pack(terms, v)).collect::<Option<_>>()?;
             Self::List(elem.clone(), terms.seq_of(sort, &ts))
           },
           None => Self::Tuple(vals),

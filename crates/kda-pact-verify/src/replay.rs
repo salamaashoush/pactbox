@@ -52,6 +52,15 @@ pub(crate) fn input_terms(sym: &Sym<'_>, out: &mut Vec<TermId>) {
   for (_, g, p) in &i.passes {
     out.extend([*g, *p]);
   }
+  for site in &i.sites {
+    out.extend([site.guard, site.passes, site.unscoped]);
+    for (cond, cap) in &site.scope {
+      out.push(*cond);
+      for a in &cap.args {
+        crate::model::val_terms(a, out);
+      }
+    }
+  }
   for (_, _, _, args, granted) in &i.granted {
     for a in args {
       crate::model::val_terms(a, out);
@@ -60,6 +69,9 @@ pub(crate) fn input_terms(sym: &Sym<'_>, out: &mut Vec<TermId>) {
   }
   for (_, c) in &i.cancels {
     out.push(*c);
+  }
+  for l in &i.listed {
+    out.push(l.keys);
   }
   for (g, text) in &i.guard_texts {
     out.extend([*g, *text]);
@@ -251,7 +263,12 @@ fn at_path<'v>(row: &'v Object, path: &str) -> Option<&'v PactValue> {
   Some(v)
 }
 
-fn seed(stored: &BTreeMap<ModuleName, Arc<StoredModule>>, sym: &Sym<'_>, model: &Model) -> Result<Seed, String> {
+fn seed(
+  stored: &BTreeMap<ModuleName, Arc<StoredModule>>,
+  sym: &Sym<'_>,
+  model: &Model,
+  extra: &[crate::sym::RowInput],
+) -> Result<Seed, String> {
   let t = &sym.t;
   let err = |e: DbError| format!("{e:?}");
   let mut db = MemoryDb::new(WriteSemantics::Merge, Locations::Line);
@@ -270,7 +287,7 @@ fn seed(stored: &BTreeMap<ModuleName, Arc<StoredModule>>, sym: &Sym<'_>, model: 
     }
   }
   let mut rows: BTreeMap<Text, BTreeMap<Text, Object>> = BTreeMap::new();
-  for row in sym.inputs.rows.iter().filter(|r| r.tx == 0) {
+  for row in sym.inputs.rows.iter().chain(extra).filter(|r| r.tx == 0) {
     let table = table_name(&row.table, stored).ok_or("a table of an unknown module")?;
     let key = Text::from(model.string(t, row.key).ok_or("a row key without a value")?);
     let entry = rows.entry(row.table.clone()).or_default();
@@ -305,8 +322,10 @@ struct TxPlan {
   env: TxEnv,
   /// Capabilities a caller granted.
   slots: Vec<QualCap>,
-  /// Guard elements that pass.
+  /// Guard elements signed for.
   signers: Vec<usize>,
+  /// Those signed for without a capability scope.
+  unscoped: Vec<usize>,
 }
 
 fn chain_data(sym: &Sym<'_>, model: &Model, tx: usize) -> Result<ChainData, String> {
@@ -363,10 +382,18 @@ fn plan(
       signers.push(id);
     }
   }
-  for id in &signers {
-    env.signers.insert(Text::from(model.guard_key(*id)), Vec::new());
-  }
+  let unscoped = signers.clone();
   let value_of = |a: &Val| model.value(t, a);
+  let granted_by_caller = caller_grants(sym, model, tx);
+  for (id, caps) in scopes(sym, model, tx, &signers, &granted_by_caller) {
+    if !signers.contains(&id) {
+      signers.push(id);
+    }
+    env.signers.insert(Text::from(model.guard_key(id)), caps);
+  }
+  for id in &signers {
+    env.signers.entry(Text::from(model.guard_key(*id))).or_default();
+  }
   let mut caps = Vec::new();
   for (_, module, name, filtered, installed, amount) in sym.inputs.installed.iter().filter(|i| i.0 == tx) {
     if model.bool(t, *installed) != Some(true) {
@@ -412,7 +439,89 @@ fn plan(
         .ok_or("a granted capability argument without a value")?,
     });
   }
-  Ok(TxPlan { env, slots, signers })
+  Ok(TxPlan {
+    env,
+    slots,
+    signers,
+    unscoped,
+  })
+}
+
+/// The capabilities a caller granted, as the model has them.
+fn caller_grants(sym: &Sym<'_>, model: &Model, tx: usize) -> Vec<QualCap> {
+  let t = &sym.t;
+  sym
+    .inputs
+    .granted
+    .iter()
+    .filter(|g| g.0 == tx && model.bool(t, g.4) == Some(true))
+    .filter_map(|(_, module, name, args, _)| {
+      Some(QualCap {
+        name: QualifiedName {
+          name: name.clone(),
+          module: module.clone(),
+        },
+        args: args.iter().map(|a| model.value(t, a)).collect::<Option<_>>()?,
+      })
+    })
+    .collect()
+}
+
+/// The capabilities to scope each guard element's signature to, for the
+/// enforcements its unscoped signature (if any) does not explain: those in
+/// scope where it passes, less those in scope where it fails.
+fn scopes(
+  sym: &Sym<'_>,
+  model: &Model,
+  tx: usize,
+  unscoped: &[usize],
+  caller: &[QualCap],
+) -> Vec<(usize, Vec<QualCap>)> {
+  let t = &sym.t;
+  let mut wanted: BTreeMap<usize, (Vec<QualCap>, Vec<QualCap>)> = BTreeMap::new();
+  for site in sym.inputs.sites.iter().filter(|s| s.tx == tx) {
+    let Some(id) = model.guard(t, site.guard) else { continue };
+    let passes = model.bool(t, site.passes) == Some(true);
+    let allowed = model.bool(t, site.unscoped) == Some(true);
+    if passes && allowed && unscoped.contains(&id) {
+      continue;
+    }
+    let mut tokens: Vec<QualCap> = site
+      .scope
+      .iter()
+      .filter(|(c, _)| model.bool(t, *c) == Some(true))
+      .filter_map(|(_, cap)| {
+        Some(QualCap {
+          name: QualifiedName {
+            name: cap.name.clone(),
+            module: cap.module.clone(),
+          },
+          args: cap.args.iter().map(|a| model.value(t, a)).collect::<Option<_>>()?,
+        })
+      })
+      .collect();
+    if site.caller {
+      tokens.extend(caller.iter().cloned());
+    }
+    let entry = wanted.entry(id).or_default();
+    if passes {
+      entry.0.extend(tokens);
+    } else {
+      entry.1.extend(tokens);
+    }
+  }
+  wanted
+    .into_iter()
+    .filter_map(|(id, (pass, fail))| {
+      let mut caps: Vec<QualCap> = Vec::new();
+      for c in pass {
+        if !fail.contains(&c) && !caps.contains(&c) {
+          caps.push(c);
+        }
+      }
+      (!caps.is_empty() && !unscoped.contains(&id)).then_some((id, caps))
+    })
+    .collect()
 }
 
 fn managed_index(stored: &BTreeMap<ModuleName, Arc<StoredModule>>, module: &ModuleName, name: &str) -> Option<usize> {
@@ -458,7 +567,7 @@ fn begin(machine: &mut Machine, plan: TxPlan, drop_signer: Option<&str>) {
 /// or the rollback when the model cancels.
 fn run(case: &Case<'_>, args: &[PactValue], drop_signer: Option<usize>) -> Result<(Outcome, Seed), String> {
   let (stored, sym, model, m) = (case.stored, case.sym, case.model, case.module);
-  let seed_db = seed(stored, sym, model)?;
+  let seed_db = seed(stored, sym, model, case.extra_rows)?;
   let rows = seed_db.rows.clone();
   let log = Rc::new(RefCell::new(Log::default()));
   let recorder = Recorder {
@@ -469,8 +578,13 @@ fn run(case: &Case<'_>, args: &[PactValue], drop_signer: Option<usize>) -> Resul
   let _ = machine.db_mut().begin_tx(ExecutionMode::Transactional);
   let dropped = drop_signer.map(|id| model.guard_key(id));
   begin(&mut machine, plan(stored, sym, model, 0, args)?, dropped.as_deref());
-  let refs: Vec<String> = (0..args.len())
-    .map(|i| format!("(read-msg \"__verify_arg_{i}\")"))
+  let refs: Vec<String> = args
+    .iter()
+    .enumerate()
+    .map(|(i, a)| match a {
+      PactValue::ModRef(m) => m.module.to_string(),
+      _ => format!("(read-msg \"__verify_arg_{i}\")"),
+    })
     .collect();
   let code = format!("({}.{} {})", m.name, case.function, refs.join(" "));
   let mut result = match machine.run_source(&SourceName::default(), &code, kda_pact_syntax::Entry::Program) {
@@ -480,16 +594,14 @@ fn run(case: &Case<'_>, args: &[PactValue], drop_signer: Option<usize>) -> Resul
       .ok_or_else(|| "no value".to_owned()),
     Err(e) => Err(e.to_string()),
   };
+  let mut rows = rows;
   if let Some(Def::Pact(p)) = m.defs.iter().find(|d| d.name() == case.function) {
-    result = continue_steps(
-      case,
-      &mut machine,
-      &log,
-      p.steps.len(),
-      result,
-      args,
-      dropped.as_deref(),
-    )?;
+    let steps = case.step.map_or(p.steps.len(), |s| s + 1);
+    let (r, at_step) = continue_steps(case, &mut machine, &log, steps, result, args, dropped.as_deref())?;
+    result = r;
+    if let Some(at_step) = at_step {
+      rows = at_step;
+    }
   }
   let after = rows_after(stored, &mut machine, &log, &rows);
   drop(machine);
@@ -505,7 +617,9 @@ fn run(case: &Case<'_>, args: &[PactValue], drop_signer: Option<usize>) -> Resul
 }
 
 /// Each later defpact step the model reaches, after writing the rows it
-/// says other transactions left, or the rollback when it cancels.
+/// says other transactions left, or the rollback when it cancels. For a
+/// step's own checks, also the rows its transaction starts from, as the
+/// model has them.
 fn continue_steps(
   case: &Case<'_>,
   machine: &mut Machine,
@@ -514,8 +628,9 @@ fn continue_steps(
   mut result: Result<PactValue, String>,
   args: &[PactValue],
   dropped: Option<&str>,
-) -> Result<Result<PactValue, String>, String> {
+) -> Result<(Result<PactValue, String>, Option<SeededRows>), String> {
   let (stored, sym, model) = (case.stored, case.sym, case.model);
+  let mut at_step = None;
   for i in 1..steps {
     if result.is_err() {
       break;
@@ -533,7 +648,11 @@ fn continue_steps(
     if cancelled && !exec.step_has_rollback {
       break;
     }
-    for row in sym.inputs.rows.iter().filter(|r| r.tx == i) {
+    let target = case.step == Some(i);
+    let mut seeded: SeededRows = BTreeMap::new();
+    // Rows other transactions left are not this defpact's writes.
+    let logged = log.borrow().writes.len();
+    for row in sym.inputs.rows.iter().chain(case.extra_rows).filter(|r| r.tx == i) {
       let table = table_name(&row.table, stored).ok_or("a table of an unknown module")?;
       let key = model.string(&sym.t, row.key).ok_or("a row key without a value")?;
       let exists = model.bool(&sym.t, row.exists) == Some(true);
@@ -541,6 +660,10 @@ fn continue_steps(
       match (exists, current) {
         (true, _) => {
           let obj = row_object(sym, model, row)?;
+          seeded
+            .entry(row.table.clone())
+            .or_default()
+            .insert(Text::from(key.as_str()), obj.clone());
           machine
             .db_mut()
             .write_row(WriteType::Write, &table, &key, Arc::new(obj))
@@ -550,7 +673,12 @@ fn continue_steps(
         (false, None) => {},
       }
     }
+    log.borrow_mut().writes.truncate(logged);
     log.borrow_mut().reads.clear();
+    if target {
+      log.borrow_mut().writes.clear();
+      at_step = Some(seeded);
+    }
     begin(machine, plan(stored, sym, model, i, args)?, dropped);
     let step = DefPactStep {
       step: i64::try_from(if cancelled { i - 1 } else { i }).unwrap_or(i64::MAX),
@@ -565,8 +693,11 @@ fn continue_steps(
       break;
     }
   }
-  Ok(result)
+  Ok((result, at_step))
 }
+
+/// Rows by table key and row key.
+type SeededRows = BTreeMap<Text, BTreeMap<Text, Object>>;
 
 /// The rows the run read or wrote, and the seeded ones, as they are now.
 fn rows_after(
@@ -612,6 +743,10 @@ pub(crate) struct Case<'a> {
   pub(crate) stored: &'a BTreeMap<ModuleName, Arc<StoredModule>>,
   pub(crate) module: &'a Arc<Module>,
   pub(crate) function: &'a str,
+  /// For a defpact step's own checks: the step.
+  pub(crate) step: Option<usize>,
+  /// Rows the model lists that no read touched.
+  pub(crate) extra_rows: &'a [crate::sym::RowInput],
   pub(crate) sym: &'a Sym<'a>,
   pub(crate) facts: &'a Facts,
   pub(crate) model: &'a Model,
@@ -643,20 +778,30 @@ pub(crate) fn replay(case: &Case<'_>) -> Result<(), String> {
     .map(|(_, v)| model.value(t, v))
     .collect::<Option<_>>()
     .ok_or("an argument without a value")?;
+  if args
+    .iter()
+    .any(|a| matches!(a, PactValue::ModRef(m) if !stored.contains_key(&m.module)))
+  {
+    return Err("the counterexample calls a module no model knows, which replay does not build".to_owned());
+  }
   let model_success = model.bool(t, case.facts.success).ok_or("success without a value")?;
   if model_success != case.expect_success {
     return Err("the model contradicts its own check".to_owned());
   }
   let (outcome, seeded) = run(case, &args, None)?;
   let rows = seeded.rows;
-  let signers: Vec<usize> = {
-    let mut ids = Vec::new();
+  let (signers, unscoped) = {
+    let (mut ids, mut free) = (Vec::new(), Vec::new());
     for tx in 0..sym.inputs.tables.len().max(1) {
-      ids.extend(plan(stored, sym, model, tx, &args)?.signers);
+      let p = plan(stored, sym, model, tx, &args)?;
+      ids.extend(p.signers);
+      free.extend(p.unscoped);
     }
     ids.sort_unstable();
     ids.dedup();
-    ids
+    free.sort_unstable();
+    free.dedup();
+    (ids, free)
   };
   match (&outcome.result, model_success) {
     (Ok(_), true) | (Err(_), false) => {},
@@ -683,7 +828,7 @@ pub(crate) fn replay(case: &Case<'_>) -> Result<(), String> {
     outcome,
     rows,
     enforced,
-    signers,
+    signers: unscoped,
   };
   let holds = evaluate(case, prop, &observed)?;
   let wanted = case.kind != CheckKind::Property;
@@ -1001,5 +1146,10 @@ fn default_of(terms: &mut Terms, sort: &Sort) -> TermId {
       let d = default_of(terms, v);
       terms.const_array((**k).clone(), d)
     },
+    Sort::Rec(fields) => {
+      let parts: Vec<TermId> = fields.iter().map(|(_, f)| default_of(terms, f)).collect();
+      terms.mk(sort.clone(), parts)
+    },
+    Sort::Fun(..) => unreachable!("no column holds a function"),
   }
 }

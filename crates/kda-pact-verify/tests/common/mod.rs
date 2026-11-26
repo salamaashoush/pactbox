@@ -6,8 +6,10 @@ use std::sync::Arc;
 use kda_pact_db::{MemoryDb, StoredModule, WriteSemantics};
 use kda_pact_ir::{Locations, SourceName};
 use kda_pact_syntax::Entry;
-use kda_pact_value::{Field, Guard, Hash, KeySet, KeySetPredicate, ModuleName, NamespaceName, Object, PactValue, Text};
-use kda_pact_verify::{ModuleSource, VerifyOptions, VerifyReport, verify_module};
+use kda_pact_value::{
+  Field, Guard, Hash, KeySet, KeySetPredicate, ModuleHash, ModuleName, NamespaceName, Object, PactValue, Text,
+};
+use kda_pact_verify::{ModuleSource, SolverConfig, VerifyOptions, VerifyReport, verify_module};
 use kda_pact_vm::{Machine, TxEnv};
 
 pub(crate) struct Loaded {
@@ -28,6 +30,16 @@ impl ModuleSource for Loaded {
 
   fn names(&self) -> Vec<ModuleName> {
     self.machine.borrow_mut().db_mut().module_names().unwrap_or_default()
+  }
+
+  fn source(&self, name: &ModuleName, hash: &ModuleHash) -> Option<Text> {
+    self
+      .machine
+      .borrow_mut()
+      .db_mut()
+      .read_module_source(name, hash)
+      .ok()
+      .flatten()
   }
 }
 
@@ -67,6 +79,19 @@ pub(crate) fn module(name: &str) -> ModuleName {
   }
 }
 
+/// The solver the suites run with: z3, or cvc5 when `KDA_VERIFY_SOLVER`
+/// is `cvc5`, so each suite checks both backends against the same verdicts.
+pub(crate) fn options() -> VerifyOptions {
+  let solver = match std::env::var("KDA_VERIFY_SOLVER").as_deref() {
+    Ok("cvc5") => SolverConfig::cvc5(),
+    _ => SolverConfig::z3(),
+  };
+  VerifyOptions {
+    solver,
+    ..VerifyOptions::default()
+  }
+}
+
 pub(crate) fn verify(loaded: &Loaded, name: &str) -> VerifyReport {
-  verify_module(&module(name), loaded, &VerifyOptions::default())
+  verify_module(&module(name), loaded, &options())
 }

@@ -97,6 +97,22 @@ pub(crate) fn dec_round_to(terms: &mut Terms, x: TermId, places: TermId, mode: R
   Some(terms.mul(q, f))
 }
 
+/// Rounding to a number of places not known statically, `places` being in
+/// `0..256`: one case per number of places below Pact's precision.
+pub(crate) fn dec_round_to_any(terms: &mut Terms, x: TermId, places: TermId, mode: Rounding) -> TermId {
+  let mut out = x;
+  for p in (0..DEC_PLACES).rev() {
+    let factor = Integer::ten_pow(DEC_PLACES - p);
+    let f = terms.int(factor);
+    let q = round_by(terms, x, f, mode);
+    let r = terms.mul(q, f);
+    let at = terms.small(i64::from(p));
+    let is = terms.eq(places, at);
+    out = terms.ite(is, r, out);
+  }
+  out
+}
+
 /// Pact's `take` on a string: a prefix for a non-negative count, a suffix
 /// otherwise, clamped to the string.
 pub(crate) fn str_take(terms: &mut Terms, n: TermId, s: TermId) -> TermId {

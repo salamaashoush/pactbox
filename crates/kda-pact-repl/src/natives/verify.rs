@@ -10,9 +10,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kda_pact_db::StoredModule;
-use kda_pact_ir::ModuleData;
-use kda_pact_value::{ModuleName, PactValue};
-use kda_pact_verify::{ModuleSource, VerifyOptions, VerifyReport, verify_module};
+use kda_pact_value::{ModuleHash, ModuleName, PactValue, Text};
+use kda_pact_verify::{ModuleSource, VerifyOptions, VerifyReport, has_models, verify_module};
 use kda_pact_vm::error::Result;
 use kda_pact_vm::{EvalError, Machine, Value};
 
@@ -38,20 +37,22 @@ impl ModuleSource for Loaded<'_> {
     names.dedup();
     names
   }
+
+  fn source(&self, name: &ModuleName, hash: &ModuleHash) -> Option<Text> {
+    self
+      .0
+      .borrow_mut()
+      .db_mut()
+      .read_module_source(name, hash)
+      .ok()
+      .flatten()
+  }
 }
 
 /// The loaded modules that carry `@model` annotations, by name.
 pub(crate) fn modules_with_models(m: &mut Machine) -> Vec<ModuleName> {
   let source = Loaded(RefCell::new(m));
-  source
-    .names()
-    .into_iter()
-    .filter(|n| {
-      source
-        .stored(n)
-        .is_some_and(|s| matches!(&s.module, ModuleData::Module(module) if !module.models.is_empty()))
-    })
-    .collect()
+  source.names().into_iter().filter(|n| has_models(&source, n)).collect()
 }
 
 /// Verifies the module `name` if the session has it.

@@ -1,7 +1,7 @@
 //! Verifies every module with `@model` annotations in a `pact-corpus`
 //! checkout and tallies the verdicts.
 //!
-//! `cargo run --release -p kda-pact-verify --example corpus -- <pact-corpus> [prelude.pact ...] [--timeout ms] [--show file] [--reports dir]`
+//! `cargo run --release -p kda-pact-verify --example corpus -- <pact-corpus> [prelude.pact ...] [--timeout ms] [--show file] [--reports dir] [--smt-dir dir] [--solver z3|cvc5]`
 //!
 //! Each chain's `latest` modules are loaded into one in-memory database,
 //! in whatever order their dependencies allow; the prelude files (the coin
@@ -306,7 +306,16 @@ fn tally(p: &Path, took: Duration, report: &VerifyReport, out: &Output<'_>, tota
     println!("{}", report.render());
   }
   if let (Some(dir), Some(file)) = (out.reports, p.file_name()) {
-    let _ = std::fs::write(dir.join(format!("{}.txt", file.to_string_lossy())), report.render());
+    let chain = p
+      .parent()
+      .and_then(Path::parent)
+      .and_then(Path::file_name)
+      .map(|c| c.to_string_lossy().into_owned())
+      .unwrap_or_default();
+    let _ = std::fs::write(
+      dir.join(format!("{chain}-{}.txt", file.to_string_lossy())),
+      report.render(),
+    );
   }
   println!(
     "{}\t{}\t{:.2}s\t{counts:?}",
@@ -325,6 +334,7 @@ fn main() {
   let mut prelude = Vec::new();
   let mut show = None;
   let mut reports = None;
+  let mut smt_dir = None;
   let mut solver = SolverConfig::z3();
   solver.timeout_ms = 10_000;
   while let Some(a) = args.next() {
@@ -333,6 +343,18 @@ fn main() {
       if let Some(d) = &reports {
         let _ = std::fs::create_dir_all(d);
       }
+      continue;
+    }
+    if a == "--solver" {
+      if args.next().as_deref() == Some("cvc5") {
+        let timeout = solver.timeout_ms;
+        solver = SolverConfig::cvc5();
+        solver.timeout_ms = timeout;
+      }
+      continue;
+    }
+    if a == "--smt-dir" {
+      smt_dir = args.next().map(PathBuf::from);
       continue;
     }
     if a == "--show" {
@@ -350,7 +372,7 @@ fn main() {
   }
   let options = VerifyOptions {
     solver,
-    smt_dir: None,
+    smt_dir,
     replay: true,
   };
   let mut chains: Vec<PathBuf> = std::fs::read_dir(&root)

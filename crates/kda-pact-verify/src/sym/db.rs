@@ -92,13 +92,51 @@ impl Sym<'_> {
       Sort::Array(Box::new(Sort::Str), Box::new(Sort::Bool)),
     );
     let s = TableState { cols, exists };
-    self.st.db.insert(table.key.clone(), s.clone());
     let tx = self.tx;
     if self.inputs.tables.len() <= tx {
       self.inputs.tables.resize(tx + 1, BTreeMap::new());
     }
     self.inputs.tables[tx].insert(table.key.clone(), (s.clone(), Vec::new()));
+    let changed = self.changed_by_unknown(&table.module);
+    let s = self.havocked(&table.key, &s, changed);
+    self.st.db.insert(table.key.clone(), s.clone());
     Ok(s)
+  }
+
+  /// The table's arrays, replaced by unknown ones when `changed` holds.
+  fn havocked(&mut self, key: &str, s: &TableState, changed: TermId) -> TableState {
+    if self.t.as_bool(changed) == Some(false) {
+      return s.clone();
+    }
+    let base = crate::smt::term::sanitize(key);
+    let mut cols = BTreeMap::new();
+    for (c, arr) in &s.cols {
+      let sort = self.t.sort(*arr).clone();
+      let fresh = self
+        .t
+        .fresh(&format!("{base}__{}__changed", crate::smt::term::sanitize(c)), sort);
+      cols.insert(c.clone(), self.t.ite(changed, fresh, *arr));
+    }
+    let sort = self.t.sort(s.exists).clone();
+    let fresh = self.t.fresh(&format!("{base}__exists__changed"), sort);
+    let exists = self.t.ite(changed, fresh, s.exists);
+    TableState { cols, exists }
+  }
+
+  /// After a call into a module no model knows (when `g` holds), every
+  /// table not of `caller`, whose functions run read-only meanwhile.
+  pub(crate) fn havoc_tables(&mut self, g: TermId, caller: &kda_pact_value::ModuleName) {
+    let keys: Vec<Text> = self.st.db.keys().cloned().collect();
+    for k in keys {
+      let owner = k.rsplit_once('.').map(|(m, _)| m.to_owned()).unwrap_or_default();
+      if owner == caller.to_string() {
+        continue;
+      }
+      if let Some(s) = self.st.db.get(&k).cloned() {
+        let h = self.havocked(&k, &s, g);
+        self.st.db.insert(k, h);
+      }
+    }
   }
 
   /// Records a key the transaction touches: replay seeds it, and the
@@ -117,6 +155,7 @@ impl Sym<'_> {
     let mut cols = BTreeMap::new();
     for (c, t) in column_leaves(&types.clone().into_iter().collect::<Vec<_>>()) {
       let x = self.t.select(initial.cols[&c], key);
+      self.prefer_loaded_modules(&Val::of(&t, x));
       cols.insert(c, (t, x));
     }
     let exists_term = self.t.select(initial.exists, key);
@@ -184,8 +223,11 @@ impl Sym<'_> {
   ) -> R<Val> {
     self.table_access(table);
     let s = self.table_state(span, table)?;
-    self.touch(span, table, key)?;
     let types = Self::column_types(span, table)?;
+    if self.t.is_open(key) {
+      return self.read_listed(span, &s, &types, key, fields, default);
+    }
+    self.touch(span, table, key)?;
     let exists = self.t.select(s.exists, key);
     let guard = self.guard();
     let mut row = self.row_at(&types, &s, key);
@@ -211,6 +253,9 @@ impl Sym<'_> {
           }],
         }),
       );
+    }
+    for v in row.values().cloned().collect::<Vec<_>>() {
+      self.prefer_loaded_modules(&v);
     }
     let bound = used.clone();
     self.reads.push(ReadRecord {
@@ -260,6 +305,83 @@ impl Sym<'_> {
         Ok(Val::Obj(out))
       },
     }
+  }
+
+  /// A read at a key bound by a quantifier (a key of `keys`, under a
+  /// `map`): the row from the table's arrays, with nothing recorded for
+  /// the key, which no model names; properties about which rows were read
+  /// are then not checked.
+  fn read_listed(
+    &mut self,
+    span: &Span,
+    s: &TableState,
+    types: &BTreeMap<Text, Ty>,
+    key: TermId,
+    fields: Option<Vec<Text>>,
+    default: Option<BTreeMap<Text, Val>>,
+  ) -> R<Val> {
+    self.reads_unrecorded = true;
+    let exists = self.t.select(s.exists, key);
+    let row = self.row_at(types, s, key);
+    let row = match fields {
+      Some(fs) => row.into_iter().filter(|(k, _)| fs.contains(k)).collect(),
+      None => row,
+    };
+    match default {
+      None => {
+        let missing = self.t.not(exists);
+        self.fail_if(missing, false);
+        Ok(Val::Obj(row))
+      },
+      Some(d) if d.keys().eq(row.keys()) => self.merge(span, exists, Val::Obj(row), Val::Obj(d)),
+      Some(_) => stop(
+        span,
+        "with-default-read under a quantifier whose default has other fields than the row",
+      ),
+    }
+  }
+
+  /// `keys`: the keys of the rows that exist, as a sequence the table's
+  /// existence array is exactly the members of. That the VM lists them in
+  /// code-point order, once each, is left out: solvers do not decide it in
+  /// incremental sessions, and leaving it out only admits more lists, so a
+  /// property proved still holds; a counterexample that needs another
+  /// order does not replay.
+  pub(crate) fn keys(&mut self, span: &Span, table: &TableRef) -> R<TermId> {
+    self.table_access(table);
+    let s = self.table_state(span, table)?;
+    let name = self.tx_name(&format!("keys__{}", crate::smt::term::sanitize(&table.key)));
+    let k = self.t.fresh(&name, Sort::Seq(Box::new(Sort::Str)));
+    let x = self.t.bound(Sort::Str);
+    let member = self.t.seq_contains(k, x);
+    let set = self.t.lambda(&[x], member);
+    let listed = self.t.eq(s.exists, set);
+    self.assumptions.push(listed);
+    let tx = self.tx;
+    let initial = self
+      .inputs
+      .tables
+      .get(tx)
+      .and_then(|t| t.get(&table.key))
+      .map(|(st, _)| st.clone());
+    if let Some(initial) = initial {
+      self.inputs.listed.push(super::Listed {
+        tx,
+        table: table.key.clone(),
+        keys: k,
+        initial,
+        types: Self::column_types(span, table)?,
+      });
+    }
+    Ok(k)
+  }
+
+  /// The row at a key as an object of the table's columns.
+  pub(crate) fn listed_row(&mut self, span: &Span, table: &TableRef, key: TermId) -> R<Val> {
+    self.reads_unrecorded = true;
+    let s = self.table_state(span, table)?;
+    let types = Self::column_types(span, table)?;
+    Ok(Val::Obj(self.row_at(&types, &s, key)))
   }
 
   pub(crate) fn write_row(

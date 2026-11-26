@@ -116,6 +116,19 @@ pub(crate) struct State {
   pub(crate) managed: Vec<ManagedUpdate>,
   pub(crate) purity: Purity,
   pub(crate) in_cap: bool,
+  /// The capabilities whose defcaps are running, outermost first: while
+  /// one runs, only signatures scoped to these count.
+  pub(crate) evaluating: Vec<CapVal>,
+  /// When code has installed a managed capability itself, after which
+  /// signatures without a scope no longer count.
+  pub(crate) autonomous: TermId,
+  /// Calls into modules no model knows, each with when it happened and
+  /// the module that made it: after one, any other module's tables and
+  /// any managed capability may have changed.
+  pub(crate) unknown_calls: Vec<(TermId, ModuleName)>,
+  /// Modules that made a call through a module reference still running:
+  /// their functions run read-only until it returns.
+  pub(crate) reentrant: Vec<ModuleName>,
   pub(crate) depth: usize,
   pub(crate) modules: Vec<ModuleName>,
   pub(crate) pact: Option<PactCtx>,
@@ -200,6 +213,55 @@ pub(crate) struct EnforceRecord {
 /// `(tx, module, name, filtered args, installed, amount)`.
 pub(crate) type Installed = (usize, ModuleName, Text, Vec<Val>, TermId, Option<Val>);
 
+/// A native applied to values the encoding cannot compute it on: an
+/// uninterpreted function and failure conditions of the arguments.
+#[derive(Clone, Debug)]
+pub(crate) struct Abstraction {
+  pub(crate) native: kda_pact_ir::Builtin,
+  pub(crate) args: Vec<Val>,
+  pub(crate) result: Val,
+  pub(crate) fun: crate::smt::FunId,
+  /// The user and other failure predicates, for a native that can fail,
+  /// and their applications to the arguments.
+  pub(crate) failures: Option<(crate::smt::FunId, crate::smt::FunId, TermId, TermId)>,
+}
+
+/// An enforcement of a guard: whether it passes there, and the
+/// signature scope in force.
+#[derive(Clone, Debug)]
+pub(crate) struct Site {
+  pub(crate) tx: usize,
+  pub(crate) guard: TermId,
+  pub(crate) passes: TermId,
+  /// The capabilities in scope, each with when it is.
+  pub(crate) scope: Vec<(TermId, CapVal)>,
+  /// Whether signatures without a scope count.
+  pub(crate) unscoped: TermId,
+  /// Whether capabilities a caller granted are in scope.
+  pub(crate) caller: bool,
+}
+
+/// The keys `keys` listed of a table, for replay to seed the rows the
+/// transaction found.
+#[derive(Clone, Debug)]
+pub(crate) struct Listed {
+  pub(crate) tx: usize,
+  pub(crate) table: Text,
+  pub(crate) keys: TermId,
+  pub(crate) initial: TableState,
+  pub(crate) types: BTreeMap<Text, Ty>,
+}
+
+/// Where the defpact step a step's own checks are about begins.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StepStart {
+  pub(crate) writes: usize,
+  pub(crate) reads: usize,
+  pub(crate) enforced: usize,
+  /// The step is reached: the defpact was continued to it.
+  pub(crate) reached: TermId,
+}
+
 /// A row a transaction touched, as it was before.
 #[derive(Clone, Debug)]
 pub(crate) struct RowInput {
@@ -222,8 +284,12 @@ pub(crate) struct Inputs {
   pub(crate) chain: Vec<(usize, Text, Val)>,
   /// `(tx, name, defined, guard)`.
   pub(crate) keysets: Vec<(usize, TermId, TermId, TermId)>,
-  /// `(tx, guard, passes)`.
+  /// `(tx, guard, passes)`: whether the guard passes with no capability
+  /// in scope.
   pub(crate) passes: Vec<(usize, TermId, TermId)>,
+  /// Enforcements whose outcome is not that.
+  pub(crate) sites: Vec<Site>,
+  pub(crate) listed: Vec<Listed>,
   /// Capabilities assumed granted by a caller:
   /// `(tx, module, name, args, granted)`.
   pub(crate) granted: Vec<(usize, ModuleName, Text, Vec<Val>, TermId)>,
@@ -259,6 +325,10 @@ pub(crate) struct Sym<'w> {
   pub(crate) inv_goals: BTreeMap<(Text, usize), Vec<TermId>>,
   pub(crate) invariants: &'w BTreeMap<Text, Vec<Prop>>,
   pub(crate) inputs: Inputs,
+  pub(crate) abstractions: Vec<Abstraction>,
+  pub(crate) step_start: Option<StepStart>,
+  /// Rows were read at keys no model names (under a quantifier).
+  pub(crate) reads_unrecorded: bool,
   /// Capabilities a caller may already have granted: those the code
   /// requires without acquiring them first.
   pub(crate) assumed: BTreeSet<(ModuleName, Text)>,
@@ -298,6 +368,10 @@ impl<'w> Sym<'w> {
         managed: Vec::new(),
         purity: Purity::Impure,
         in_cap: false,
+        evaluating: Vec::new(),
+        autonomous: fls,
+        unknown_calls: Vec::new(),
+        reentrant: Vec::new(),
         depth: 0,
         modules: vec![target],
         pact: None,
@@ -315,6 +389,9 @@ impl<'w> Sym<'w> {
         tables: vec![BTreeMap::new()],
         ..Inputs::default()
       },
+      abstractions: Vec::new(),
+      step_start: None,
+      reads_unrecorded: false,
       assumed,
       unenclosed: BTreeSet::new(),
       tx: 0,
@@ -466,8 +543,11 @@ impl<'w> Sym<'w> {
     match homogeneous {
       Some(elem) => {
         let sort = value::sort_of(elem).unwrap_or(crate::smt::Sort::Bool);
-        let ts: Vec<TermId> = vals.iter().filter_map(Val::term).collect();
-        Val::List(elem.clone(), self.t.seq_of(sort, &ts))
+        let ts: Option<Vec<TermId>> = vals.iter().map(|v| value::pack(&mut self.t, v)).collect();
+        match ts {
+          Some(ts) => Val::List(elem.clone(), self.t.seq_of(sort, &ts)),
+          None => Val::Tuple(vals),
+        }
       },
       None => Val::Tuple(vals),
     }
@@ -481,7 +561,20 @@ impl<'w> Sym<'w> {
       },
       NameKind::TopLevel(m, _) => self.top_level(span, m, &n.text),
       NameKind::ModRef(m, _) => Ok(Val::ModRef(m.clone())),
-      NameKind::Dynamic { .. } => stop(span, "a call through a module reference"),
+      NameKind::Dynamic { member, index } => match env.get(*index) {
+        Some(Val::ModRef(m)) => Ok(Val::Closure(Rc::new(Closure::User {
+          module: m.clone(),
+          name: member.clone(),
+          args: Vec::new(),
+        }))),
+        Some(Val::ModName(ifaces, t)) => Ok(Val::Closure(Rc::new(Closure::Dynamic {
+          ifaces: ifaces.clone(),
+          module: *t,
+          member: member.clone(),
+          args: Vec::new(),
+        }))),
+        _ => stop(span, "a call through a value that is not a module reference"),
+      },
     }
   }
 
@@ -559,6 +652,16 @@ impl<'w> Sym<'w> {
         let code = code.clone();
         self.eval(&code, *body, &inner)
       },
+      Closure::Dynamic {
+        ifaces,
+        module,
+        member,
+        args: pre,
+      } => {
+        let mut all = pre.clone();
+        all.extend(args);
+        self.call_dynamic(span, ifaces, *module, member, &all)
+      },
       Closure::User {
         module,
         name,
@@ -624,7 +727,12 @@ impl<'w> Sym<'w> {
         let root = function_body(&d.body);
         self.st.depth += 1;
         self.st.modules.push(module.clone());
+        let purity = self.st.purity;
+        if self.st.reentrant.contains(module) {
+          self.st.purity = Purity::ReadOnly;
+        }
         let r = self.eval(&code, root, &Locals::default().extend(checked));
+        self.st.purity = purity;
         self.st.modules.pop();
         self.st.depth -= 1;
         let v = self.returned(span, r?, d.spec.ty.as_ref())?;
@@ -656,6 +764,159 @@ impl<'w> Sym<'w> {
     }
   }
 
+  /// A call through a module reference not known statically: to each
+  /// loaded module implementing its interfaces, under the condition that
+  /// the reference names it, and otherwise to a module no model knows,
+  /// which returns any value of the member's declared type and may fail.
+  /// The calling module's functions run read-only meanwhile, as the VM's
+  /// reentrancy rule has them; anything else (another module's tables, a
+  /// managed capability's remaining amount) the unknown module may change.
+  fn call_dynamic(
+    &mut self,
+    span: &Span,
+    ifaces: &BTreeSet<ModuleName>,
+    module: TermId,
+    member: &Text,
+    args: &[Val],
+  ) -> R<Val> {
+    if self.st.pact.is_some() {
+      return stop(span, "a call through a module reference in a defpact");
+    }
+    let Some(declared) = ifaces.iter().find_map(|i| match self.world.modules.get(i) {
+      Some(ModuleData::Interface(iface)) => iface.defs.iter().find_map(|d| match d {
+        kda_pact_ir::IfDef::Defun(f) if f.spec.name == *member => Some(f.spec.ty.clone()),
+        _ => None,
+      }),
+      _ => None,
+    }) else {
+      return stop(
+        span,
+        format!("a call to {member} through a module reference whose interface is not loaded"),
+      );
+    };
+    let unit = matches!(
+      declared,
+      Some(kda_pact_value::Type::Prim(kda_pact_value::PrimType::Unit))
+    );
+    let ret = declared.as_ref().and_then(crate::prop::elab::ty_of);
+    if ret.is_none() && !unit {
+      return stop(
+        span,
+        format!("a call to {member} through a module reference with no declared result type"),
+      );
+    }
+    let candidates: Vec<ModuleName> = self
+      .world
+      .modules
+      .iter()
+      .filter_map(|(n, d)| match d {
+        ModuleData::Module(m)
+          if ifaces.iter().all(|i| m.implements.contains(i)) && m.defs.iter().any(|d| d.name() == &**member) =>
+        {
+          Some(n.clone())
+        },
+        _ => None,
+      })
+      .collect();
+    let caller = self.current_module();
+    let saved = self.st.path;
+    self.st.reentrant.push(caller.clone());
+    let mut named = Vec::new();
+    let mut outcomes = Vec::new();
+    for c in &candidates {
+      let name = self.t.str(&c.to_string());
+      let is = self.t.eq(module, name);
+      self.st.path = self.t.and(saved, is);
+      let v = self.call(span, c, member, args.to_vec());
+      self.st.path = saved;
+      let v = match v {
+        Ok(v) => v,
+        Err(e) => {
+          self.st.reentrant.pop();
+          return Err(e);
+        },
+      };
+      named.push(is);
+      outcomes.push((is, v));
+    }
+    self.st.reentrant.pop();
+    let known = self.t.or_all(&named);
+    if !named.is_empty() {
+      self.prefer.push(known);
+    }
+    let other = self.t.not(known);
+    self.st.path = self.t.and(saved, other);
+    let user = self.t.fresh(&format!("{member}__user"), crate::smt::Sort::Bool);
+    let fatal = self.t.fresh(&format!("{member}__fatal"), crate::smt::Sort::Bool);
+    self.fail_if(fatal, true);
+    self.fail_if(user, false);
+    let g = self.guard();
+    self.havoc_tables(g, &caller);
+    self.st.unknown_calls.push((g, caller));
+    self.st.path = saved;
+    let mut result = match &ret {
+      Some(t) => match Val::fresh(&mut self.t, &format!("{member}__result"), t) {
+        Some(v) => v,
+        None => return stop(span, "a call through a module reference with a result of this type"),
+      },
+      None => Val::Unit,
+    };
+    for (is, v) in outcomes.into_iter().rev() {
+      let v = match &ret {
+        Some(t) => self.coerce(span, v, t)?,
+        None => v,
+      };
+      result = self.merge(span, is, v, result)?;
+    }
+    self.event(EventKind::Return(result.clone()));
+    Ok(result)
+  }
+
+  /// Prefers models in which each module reference in `v` names a loaded
+  /// module implementing its interfaces, which replay can pass.
+  pub(crate) fn prefer_loaded_modules(&mut self, v: &Val) {
+    match v {
+      Val::ModName(ifaces, t) => {
+        let names: Vec<String> = self
+          .world
+          .modules
+          .iter()
+          .filter(|(_, d)| matches!(d, ModuleData::Module(m) if ifaces.iter().all(|i| m.implements.contains(i))))
+          .map(|(n, _)| n.to_string())
+          .collect();
+        let eqs: Vec<TermId> = names
+          .iter()
+          .map(|n| {
+            let lit = self.t.str(n);
+            self.t.eq(*t, lit)
+          })
+          .collect();
+        if !eqs.is_empty() {
+          let any = self.t.or_all(&eqs);
+          self.prefer.push(any);
+        }
+      },
+      Val::Obj(fields) => {
+        for f in fields.values() {
+          self.prefer_loaded_modules(f);
+        }
+      },
+      _ => {},
+    }
+  }
+
+  /// When a module no model knows may have changed a table of `owner`.
+  pub(crate) fn changed_by_unknown(&mut self, owner: &ModuleName) -> TermId {
+    let conds: Vec<TermId> = self
+      .st
+      .unknown_calls
+      .iter()
+      .filter(|(_, caller)| caller != owner)
+      .map(|(c, _)| *c)
+      .collect();
+    self.t.or_all(&conds)
+  }
+
   /// The VM's runtime check of a value against an annotation: a mismatch
   /// fails the transaction. A `read-msg` value takes the annotated type.
   pub(crate) fn check_type(&mut self, span: &Span, v: Val, t: &kda_pact_value::Type) -> R<Val> {
@@ -673,7 +934,7 @@ impl<'w> Sym<'w> {
         _ => true,
       },
       (Type::Prim(kda_pact_value::PrimType::Unit), Val::Unit)
-      | (Type::ModRef(_), Val::ModRef(_))
+      | (Type::ModRef(_), Val::ModRef(_) | Val::ModName(..))
       | (Type::Table(_), Val::Table(_))
       | (Type::CapToken, Val::Cap(_)) => true,
       (Type::Object(s), Val::Obj(fields)) => {
@@ -932,6 +1193,12 @@ impl<'w> Sym<'w> {
           prov,
         })
       },
+      (Val::Rec(f1, x), Val::Rec(f2, y)) if f1 == f2 => Val::Rec(f1, self.t.ite(cond, x, y)),
+      (then @ Val::Rec(..), otherwise @ Val::Obj(_)) | (then @ Val::Obj(_), otherwise @ Val::Rec(..)) => {
+        let then = value::unpack(&mut self.t, then);
+        let otherwise = value::unpack(&mut self.t, otherwise);
+        return self.merge(span, cond, then, otherwise);
+      },
       (Val::Obj(x), Val::Obj(y)) if x.keys().eq(y.keys()) => {
         let mut out = BTreeMap::new();
         for ((k, then), (_, otherwise)) in x.into_iter().zip(y) {
@@ -940,6 +1207,15 @@ impl<'w> Sym<'w> {
         Val::Obj(out)
       },
       (Val::Msg { key: k1 }, Val::Msg { key: k2 }) if k1 == k2 => Val::Msg { key: k1 },
+      (Val::ModName(i, x), Val::ModName(_, y)) => Val::ModName(i, self.t.ite(cond, x, y)),
+      (Val::ModName(i, x), Val::ModRef(m)) => {
+        let y = self.t.str(&m.to_string());
+        Val::ModName(i, self.t.ite(cond, x, y))
+      },
+      (Val::ModRef(m), Val::ModName(i, y)) => {
+        let x = self.t.str(&m.to_string());
+        Val::ModName(i, self.t.ite(cond, x, y))
+      },
       (then, otherwise) => {
         // A branch whose value cannot be used because it always fails
         // does not need to agree with the other.

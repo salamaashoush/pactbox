@@ -4,7 +4,45 @@
 
 mod common;
 
-use kda_pact_verify::{Replay, Verdict, VerifyReport};
+use std::sync::Arc;
+
+use kda_pact_db::StoredModule;
+use kda_pact_ir::{Models, ModuleData};
+use kda_pact_value::{ModuleHash, ModuleName, Text};
+use kda_pact_verify::{ModuleSource, Replay, SolverConfig, SolverKind, Verdict, VerifyOptions, VerifyReport};
+
+/// The loaded modules as storage gives them back: without their models.
+struct Stored<'a>(&'a common::Loaded);
+
+impl ModuleSource for Stored<'_> {
+  fn stored(&self, name: &ModuleName) -> Option<Arc<StoredModule>> {
+    let s = self.0.stored(name)?;
+    let module = match &s.module {
+      ModuleData::Module(m) => {
+        let mut m = (**m).clone();
+        m.models = Models::default();
+        ModuleData::Module(Arc::new(m))
+      },
+      ModuleData::Interface(i) => {
+        let mut i = (**i).clone();
+        i.models = Models::default();
+        ModuleData::Interface(Arc::new(i))
+      },
+    };
+    Some(Arc::new(StoredModule {
+      module,
+      deps: s.deps.clone(),
+    }))
+  }
+
+  fn names(&self) -> Vec<ModuleName> {
+    self.0.names()
+  }
+
+  fn source(&self, name: &ModuleName, hash: &ModuleHash) -> Option<Text> {
+    self.0.source(name, hash)
+  }
+}
 
 fn report(code: &str) -> VerifyReport {
   let loaded = common::load(&[("test.pact", code)]).unwrap_or_else(|e| panic!("{e}"));
@@ -20,6 +58,19 @@ fn verdict(r: &VerifyReport, function: &str, line: u32) -> Verdict {
       || panic!("no check of {function} at line {line}:\n{}", r.render()),
       |c| c.verdict.clone(),
     )
+}
+
+const NO_LAMBDAS: &str =
+  "cvc5 has no lambdas, which this function's lists of unknown length or table keys are encoded with";
+
+/// The verdict of a check whose encoding needs lambdas (sequence map and
+/// fold, key sets): cvc5, which has none, must say it cannot decide.
+fn with_lambdas(v: Verdict) -> Verdict {
+  if common::options().solver.kind == SolverKind::Cvc5 {
+    Verdict::Unknown(NO_LAMBDAS.to_owned())
+  } else {
+    v
+  }
 }
 
 fn confirmed() -> Verdict {
@@ -107,4 +158,275 @@ fn let_annotations_are_checked_at_run_time() {
     (let ((o:object{two} {"a": x, "b": 1, "c": 2})) (at 'a o))))"#,
   );
   assert_eq!(verdict(&r, "narrow", 4), Verdict::Vacuous, "{}", r.render());
+}
+
+#[test]
+fn stored_modules_take_their_models_from_their_source() {
+  let code = r#"(define-keyset 'other (read-keyset "keyset"))
+  (module test 'ks
+  (defschema row n:integer)
+  (deftable rows:{row})
+  (defun put (k:string x:integer)
+    @model [(property (> x 0))]
+    (enforce (> x 0) "positive")
+    (write rows k {"n": x}))
+  (defun get:integer (k:string)
+    @model [(property (>= result 0))]
+    (at 'n (read rows k))))"#;
+  let loaded = common::load(&[("test.pact", code)]).unwrap_or_else(|e| panic!("{e}"));
+  let direct = common::verify(&loaded, "test");
+  let stored = kda_pact_verify::verify_module(&common::module("test"), &Stored(&loaded), &common::options());
+  assert_eq!(stored.checks.len(), 2, "{}", stored.render());
+  assert_eq!(verdict(&stored, "put", 6), Verdict::Verified, "{}", stored.render());
+  assert_eq!(verdict(&stored, "get", 10), confirmed(), "{}", stored.render());
+  assert_eq!(direct.render(), stored.render());
+}
+
+#[test]
+fn natives_the_encoding_abstracts_take_the_vms_values() {
+  let r = report(
+    r#"(module test 'ks
+  (defun square:integer (x:integer)
+    @model [(property (>= result 0))]
+    (^ x 2))
+  (defun power:integer (x:integer y:integer)
+    @model [(property (>= result 0))]
+    (enforce (<= y 1) "small")
+    (^ x y))
+  (defun masked:integer (x:integer)
+    @model [(property (!= result 0))]
+    (& x 6))
+  (defun rounded:decimal (x:decimal p:integer)
+    @model [(property (= result x))]
+    (round x p))
+  (defun grows:decimal (x:decimal)
+    @model [(property (> result -1.0))]
+    (exp x)))"#,
+  );
+  assert_eq!(verdict(&r, "square", 3), Verdict::Verified, "{}", r.render());
+  assert_eq!(verdict(&r, "power", 6), confirmed(), "{}", r.render());
+  assert_eq!(verdict(&r, "masked", 10), confirmed(), "{}", r.render());
+  assert_eq!(verdict(&r, "rounded", 13), confirmed(), "{}", r.render());
+  assert_eq!(verdict(&r, "grows", 16), Verdict::Verified, "{}", r.render());
+}
+
+#[test]
+fn guards_take_the_principals_replay_can_build() {
+  let r = report(
+    r#"(module test 'ks
+  (defun account:string (g:guard a:string)
+    @model [(property (!= (take 2 a) "w:"))]
+    (enforce (validate-principal g a) "not the guard's principal")
+    a))"#,
+  );
+  assert_eq!(verdict(&r, "account", 3), confirmed(), "{}", r.render());
+}
+
+#[test]
+fn signatures_count_only_where_their_capabilities_are_in_scope() {
+  let r = report(
+    r"(module test 'ks
+  (defcap OUTER () true)
+  (defun scoped:bool (g:guard)
+    @model [(property (= result false))]
+    (let ((inside (with-capability (OUTER) (try false (enforce-guard g)))))
+      (let ((outside (try false (enforce-guard g))))
+        (and inside (not outside)))))
+  (defun monotone:bool ()
+    @model [(property (= result false))]
+    (let ((outside (try false (enforce-keyset 'ks))))
+      (let ((inside (with-capability (OUTER) (try false (enforce-keyset 'ks)))))
+        (and outside (not inside))))))",
+  );
+  // A signature scoped to OUTER passes inside it and nowhere else.
+  assert_eq!(verdict(&r, "scoped", 4), confirmed(), "{}", r.render());
+  // A keyset passing with no capability in force passes with more.
+  assert_eq!(verdict(&r, "monotone", 9), Verdict::Verified, "{}", r.render());
+}
+
+#[test]
+fn a_steps_model_is_checked_on_its_own_transaction() {
+  let r = report(
+    r#"(module test 'ks
+  (defschema row n:integer)
+  (deftable rows:{row})
+  (defpact two (k:string x:integer)
+    (step
+      (enforce (> x 0) "positive")
+      @model [(property (> x 0))])
+    (step
+      (write rows k {"n": x})
+      @model [(property (> x 0)) (property (= (column-delta rows 'n) x))])))"#,
+  );
+  assert_eq!(verdict(&r, "two", 7), Verdict::Verified, "{}", r.render());
+  // The step runs only once the first has succeeded.
+  let at = |col: u32| {
+    r.checks
+      .iter()
+      .find(|c| c.span.start.line + 1 == 10 && c.span.start.col == col)
+      .map(|c| c.verdict.clone())
+  };
+  assert_eq!(at(24), Some(Verdict::Verified), "{}", r.render());
+  // Another transaction may have written the row between the steps.
+  assert_eq!(at(43), Some(confirmed()), "{}", r.render());
+}
+
+#[test]
+fn lists_of_unknown_length_are_mapped_and_folded_exactly() {
+  let r = report(
+    r#"(module test 'ks
+  (defun total:integer (xs:[integer])
+    @model [(property (>= result 0))]
+    (fold (+) 0 xs))
+  (defun positives:integer (xs:[integer])
+    @model [(property (= result 0))]
+    (length (filter (< 0) xs)))
+  (defun halves:integer (xs:[integer])
+    @model [(property (= result 0))]
+    (length (map (lambda (x) (enforce (> x 0) "positive")) xs))))"#,
+  );
+  assert_eq!(verdict(&r, "total", 3), with_lambdas(confirmed()), "{}", r.render());
+  assert_eq!(verdict(&r, "positives", 6), with_lambdas(confirmed()), "{}", r.render());
+  assert_eq!(verdict(&r, "halves", 9), with_lambdas(confirmed()), "{}", r.render());
+}
+
+#[test]
+fn lists_of_objects_are_lists_of_records() {
+  let r = report(
+    r#"(module test 'ks
+  (defschema option days:integer rate:decimal)
+  (defschema sale options:[object{option}] total:decimal)
+  (deftable sales:{sale})
+  (defun check-option:integer (o:object{option})
+    (enforce (> (at 'days o) 0) "positive days")
+    (at 'days o))
+  (defun create:string (k:string options:[object{option}])
+    @model [(property (> (length options) 0))]
+    (enforce (> (length options) 0) "an option")
+    (map (check-option) options)
+    (write sales k {"options": options, "total": 0.0}))
+  (defun first-days:integer (k:string)
+    @model [(property (> result 0))]
+    (at 'days (at 0 (at 'options (read sales k))))))"#,
+  );
+  assert_eq!(
+    verdict(&r, "create", 9),
+    with_lambdas(Verdict::Verified),
+    "{}",
+    r.render()
+  );
+  // Another writer may have stored a list whose first option has no days.
+  assert_eq!(verdict(&r, "first-days", 14), confirmed(), "{}", r.render());
+}
+
+#[test]
+fn keys_and_select_list_the_rows_that_exist() {
+  let r = report(
+    r#"(module test 'ks
+  (defschema item owner:string n:integer)
+  (deftable items:{item})
+  (defun all-items:[object{item}] ()
+    (map (read items) (keys items)))
+  (defun count-of:integer (who:string)
+    @model [(property (= result 0))]
+    (length (select items (where 'owner (= who)))))
+  (defun none-negative:bool ()
+    @model [(property (= result true))]
+    (enforce (= [] (filter (lambda (o) (< (at 'n o) 0)) (all-items))) "negative")
+    true)
+  (defun listed:integer ()
+    @model [(property (= result 0))]
+    (length (keys items))))"#,
+  );
+  assert_eq!(verdict(&r, "count-of", 7), with_lambdas(confirmed()), "{}", r.render());
+  assert_eq!(
+    verdict(&r, "none-negative", 10),
+    with_lambdas(Verdict::Verified),
+    "{}",
+    r.render()
+  );
+  assert_eq!(verdict(&r, "listed", 14), with_lambdas(confirmed()), "{}", r.render());
+}
+
+#[test]
+fn calls_through_module_references_reach_every_implementation() {
+  let loaded = common::load(&[(
+    "test.pact",
+    r#"(interface priced
+  (defun price:decimal (item:string)))
+(module shop 'ks
+  (implements priced)
+  (defun price:decimal (item:string) 1.0))
+(module test 'ks
+  (defschema row total:decimal)
+  (deftable totals:{row})
+  (defun buy:decimal (seller:module{priced} item:string)
+    @model [(property (>= result 0.0))]
+    (seller::price item))
+  (defun record:string (seller:module{priced} k:string)
+    @model [(property (= (column-delta totals 'total) 0.0))]
+    (with-read totals k { "total" := t }
+      (seller::price "x")
+      (update totals k { "total": t }))))"#,
+  )])
+  .unwrap_or_else(|e| panic!("{e}"));
+  let r = common::verify(&loaded, "test");
+  // A module no one has loaded may return any price; none can change this
+  // module's table while it runs.
+  assert!(
+    matches!(verdict(&r, "buy", 10), Verdict::Falsified { .. }),
+    "{}",
+    r.render()
+  );
+  assert_eq!(verdict(&r, "record", 13), Verdict::Verified, "{}", r.render());
+}
+
+#[test]
+fn cvc5_leaves_lambda_encodings_undecided() {
+  if std::process::Command::new("cvc5").arg("--version").output().is_err() {
+    eprintln!("cvc5 is not on PATH; skipped");
+    return;
+  }
+  let loaded = common::load(&[(
+    "test.pact",
+    r"(module test 'ks
+  (defun total:integer (xs:[integer])
+    @model [(property (>= result 0))]
+    (fold (+) 0 xs))
+  (defun first:integer (xs:[integer])
+    @model [(property (>= (length xs) 0))]
+    (length xs)))",
+  )])
+  .unwrap_or_else(|e| panic!("{e}"));
+  let options = VerifyOptions {
+    solver: SolverConfig::cvc5(),
+    ..VerifyOptions::default()
+  };
+  let r = kda_pact_verify::verify_module(&common::module("test"), &loaded, &options);
+  assert_eq!(
+    verdict(&r, "total", 3),
+    Verdict::Unknown(NO_LAMBDAS.to_owned()),
+    "{}",
+    r.render()
+  );
+  assert_eq!(verdict(&r, "first", 6), Verdict::Verified, "{}", r.render());
+}
+
+#[test]
+fn time_formats_and_lists_of_unknown_length_are_rendered_by_the_vm() {
+  let r = report(
+    r#"(module test 'ks
+  (defun stamp:string (when:time)
+    @model [(property (= result "x"))]
+    (format-time "%Y-%m-%d" when))
+  (defun shown:string (xs:[integer])
+    @model [(property (= result "x"))]
+    (format "{}" xs))
+  (defun digests:[string] (rows:[[string]])
+    @model [(property (= (length rows) 0))]
+    (map (lambda (row) (hash row)) rows)))"#,
+  );
+  assert_eq!(verdict(&r, "stamp", 3), confirmed(), "{}", r.render());
+  assert_eq!(verdict(&r, "shown", 6), confirmed(), "{}", r.render());
+  assert_eq!(verdict(&r, "digests", 9), with_lambdas(confirmed()), "{}", r.render());
 }

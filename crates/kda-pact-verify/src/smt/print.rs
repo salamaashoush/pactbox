@@ -7,14 +7,34 @@ use std::fmt::Write as _;
 
 use super::term::{Node, Op, Sort, TermId, Terms};
 
+/// The datatype name of a record sort: a digest of its structure, so equal
+/// sorts share one declaration.
+pub(crate) fn record_name(fields: &[(kda_pact_value::Text, Sort)]) -> String {
+  let mut text = String::new();
+  for (k, s) in fields {
+    let _ = write!(text, "{k}:{};", sort(s));
+  }
+  let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+  for b in text.bytes() {
+    h ^= u64::from(b);
+    h = h.wrapping_mul(0x0100_0000_01b3);
+  }
+  format!("Rec{h:016x}")
+}
+
 pub(crate) fn sort(s: &Sort) -> String {
   match s {
+    Sort::Rec(fields) => record_name(fields),
     Sort::Bool => "Bool".to_owned(),
     Sort::Int => "Int".to_owned(),
     Sort::Str => "String".to_owned(),
     Sort::Guard => "Guard".to_owned(),
     Sort::Seq(e) => format!("(Seq {})", sort(e)),
     Sort::Array(k, v) => format!("(Array {} {})", sort(k), sort(v)),
+    Sort::Fun(ps, r) => {
+      let ps: Vec<String> = ps.iter().map(sort).collect();
+      format!("(Array {} {})", ps.join(" "), sort(r))
+    },
   }
 }
 
@@ -73,6 +93,9 @@ fn op_name(op: Op) -> &'static str {
     Op::Select => "select",
     Op::Store => "store",
     Op::ConstArray => "const",
+    Op::Mk | Op::Field(_) => "",
+    Op::SeqMap => "seq.map",
+    Op::SeqFoldl => "seq.foldl",
   }
 }
 
@@ -85,6 +108,8 @@ pub(crate) struct Emitter {
   defined: Vec<bool>,
   /// Per open scope: the terms defined and functions declared in it.
   scopes: Vec<(Vec<usize>, Vec<usize>)>,
+  /// Record datatypes declared, with the scope depth they were declared at.
+  records: Vec<(String, usize)>,
 }
 
 impl Emitter {
@@ -92,7 +117,7 @@ impl Emitter {
     match terms.node(t) {
       Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::EmptySeq(_) | Node::Bound(..) => true,
       Node::App(_, args) => args.is_empty(),
-      Node::Op(..) | Node::Quant { .. } => false,
+      Node::Op(..) | Node::Quant { .. } | Node::Lambda { .. } => false,
     }
   }
 
@@ -101,6 +126,8 @@ impl Emitter {
   }
 
   pub(crate) fn pop(&mut self) {
+    let depth = self.scopes.len();
+    self.records.retain(|(_, d)| *d < depth);
     if let Some((terms, funs)) = self.scopes.pop() {
       for t in terms {
         self.defined[t] = false;
@@ -138,15 +165,62 @@ impl Emitter {
         continue;
       }
       stack.push((t, true));
+      self.ensure_sort(terms.sort(t), out);
+      match terms.node(t) {
+        Node::Quant { vars, .. } | Node::Lambda { vars, .. } => {
+          for (_, s) in vars {
+            self.ensure_sort(s, out);
+          }
+        },
+        _ => {},
+      }
       match terms.node(t) {
         Node::App(_, args) | Node::Op(_, args) => {
           for &a in args.iter().rev() {
             stack.push((a, false));
           }
         },
-        Node::Quant { body, .. } => stack.push((*body, false)),
+        Node::Quant { body, .. } | Node::Lambda { body, .. } => stack.push((*body, false)),
         _ => {},
       }
+    }
+  }
+
+  /// Declares the record datatypes a sort mentions.
+  fn ensure_sort(&mut self, s: &Sort, out: &mut String) {
+    match s {
+      Sort::Seq(e) => self.ensure_sort(e, out),
+      Sort::Array(k, v) => {
+        self.ensure_sort(k, out);
+        self.ensure_sort(v, out);
+      },
+      Sort::Fun(ps, r) => {
+        for p in ps {
+          self.ensure_sort(p, out);
+        }
+        self.ensure_sort(r, out);
+      },
+      Sort::Rec(fields) => {
+        let name = record_name(fields);
+        if self.records.iter().any(|(n, _)| *n == name) {
+          return;
+        }
+        for (_, f) in fields {
+          self.ensure_sort(f, out);
+        }
+        let selectors: Vec<String> = fields
+          .iter()
+          .enumerate()
+          .map(|(i, (_, f))| format!("({name}_{i} {})", sort(f)))
+          .collect();
+        let _ = writeln!(
+          out,
+          "(declare-datatypes (({name} 0)) (((mk_{name} {}))))",
+          selectors.join(" ")
+        );
+        self.records.push((name, self.scopes.len()));
+      },
+      Sort::Bool | Sort::Int | Sort::Str | Sort::Guard => {},
     }
   }
 
@@ -154,6 +228,11 @@ impl Emitter {
     if let Node::App(f, _) = terms.node(t) {
       let fi = f.index();
       if !self.declared[fi] {
+        let d = terms.fun(*f);
+        for p in &d.params {
+          self.ensure_sort(p, out);
+        }
+        self.ensure_sort(&d.result, out);
         self.declared[fi] = true;
         if let Some(scope) = self.scopes.last_mut() {
           scope.1.push(fi);
@@ -168,6 +247,48 @@ impl Emitter {
           sort(&d.result)
         );
       }
+    }
+  }
+
+  /// A term written out in full over the definitions already made, for a
+  /// solver that drops its model on any new definition; `None` when it
+  /// applies a function not declared yet.
+  pub(crate) fn inline(&self, terms: &Terms, t: TermId) -> Option<String> {
+    let i = t.index();
+    let defined = self.defined.get(i).copied().unwrap_or(false);
+    if defined && !terms.is_open(t) && !Self::is_leaf(terms, t) {
+      return Some(format!("t{i}"));
+    }
+    let args_of = |args: &[TermId]| -> Option<Vec<String>> { args.iter().map(|a| self.inline(terms, *a)).collect() };
+    match terms.node(t) {
+      Node::App(f, args) => {
+        if !self.declared.get(f.index()).copied().unwrap_or(false) {
+          return None;
+        }
+        let name = &terms.fun(*f).name;
+        if args.is_empty() {
+          return Some(name.clone());
+        }
+        Some(format!("({name} {})", args_of(args)?.join(" ")))
+      },
+      Node::Op(Op::Field(n), args) => {
+        let r = self.inline(terms, args[0])?;
+        Some(format!("({}_{n} {r})", sort(terms.sort(args[0]))))
+      },
+      Node::Op(Op::Mk, args) => {
+        let name = sort(terms.sort(t));
+        let args = args_of(args)?;
+        Some(if args.is_empty() {
+          format!("mk_{name}")
+        } else {
+          format!("(mk_{name} {})", args.join(" "))
+        })
+      },
+      Node::Op(Op::StrMaxChar(_) | Op::KeyPrincipal | Op::ConstArray, _) | Node::Quant { .. } | Node::Lambda { .. } => {
+        defined.then(|| self.body(terms, t))
+      },
+      Node::Op(op, args) => Some(format!("({} {})", op_name(*op), args_of(args)?.join(" "))),
+      Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::EmptySeq(_) | Node::Bound(..) => Some(self.body(terms, t)),
     }
   }
 
@@ -210,9 +331,22 @@ impl Emitter {
         self.expr(terms, args[0])
       ),
       Node::Op(Op::ConstArray, args) => format!("((as const {}) {})", sort(terms.sort(t)), self.expr(terms, args[0])),
+      Node::Op(Op::Mk, args) => {
+        let args: Vec<String> = args.iter().map(|a| self.expr(terms, *a)).collect();
+        if args.is_empty() {
+          format!("mk_{}", sort(terms.sort(t)))
+        } else {
+          format!("(mk_{} {})", sort(terms.sort(t)), args.join(" "))
+        }
+      },
+      Node::Op(Op::Field(i), args) => format!("({}_{i} {})", sort(terms.sort(args[0])), self.expr(terms, args[0])),
       Node::Op(op, args) => {
         let args: Vec<String> = args.iter().map(|a| self.expr(terms, *a)).collect();
         format!("({} {})", op_name(*op), args.join(" "))
+      },
+      Node::Lambda { vars, body } => {
+        let binders: Vec<String> = vars.iter().map(|(v, s)| format!("(b{v} {})", sort(s))).collect();
+        format!("(lambda ({}) {})", binders.join(" "), self.expr(terms, *body))
       },
       Node::Quant { forall, vars, body } => {
         let binders: Vec<String> = vars.iter().map(|(v, s)| format!("(b{v} {})", sort(s))).collect();

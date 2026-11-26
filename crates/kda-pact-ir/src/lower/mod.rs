@@ -19,6 +19,7 @@ use kda_pact_syntax::ast::Item;
 use kda_pact_value::{FullyQualifiedName, Hash, KeySetName, ModuleHash, ModuleName, QualifiedName, Text};
 
 use self::desugar::{Desugarer, SDef, SDefKind, SGov, SInterface, SModule};
+pub use self::models::source_models;
 use self::resolve::{Current, Resolver, check_implements};
 use self::scc::{Component, Deps, components};
 use crate::def::{DefKind, Governance, Interface, Module, TopLevel};

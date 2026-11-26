@@ -80,7 +80,16 @@ impl Sym<'_> {
           .collect();
         PactValue::Object(Arc::new(Object::from_fields(fields?)))
       },
-      Val::Guard(_) | Val::Closure(_) | Val::Cap(_) | Val::ModRef(_) | Val::Table(_) | Val::Msg { .. } => return None,
+      Val::Guard(_)
+      | Val::Closure(_)
+      | Val::Cap(_)
+      | Val::ModRef(_)
+      | Val::Table(_)
+      | Val::Msg { .. }
+      | Val::Rec(..)
+      | Val::ModName(..) => {
+        return None;
+      },
     })
   }
 

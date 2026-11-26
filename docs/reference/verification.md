@@ -1233,8 +1233,11 @@ what it does where it differs from Pact 4, and what it does not support.
 
 1. **Models.** Lowering keeps each `@model` as an owned tree
    (`kda_pact_ir::Models`: the module's, each definition's by name, each
-   defpact step's), never hashed or stored. A module read back from SQLite
-   storage has none.
+   defpact step's), never hashed or stored. A module read back from storage
+   has none; verification reads them again from the module's stored source
+   (`kda_pact_ir::source_models`: the module's own `code` for one deployed
+   by Pact 4, `ModuleSource::source` otherwise), leaving the module and its
+   hash as stored.
 2. **Property language** (`prop`): the trees are read into surface
    properties (Pact 4's declaration and list rules and messages), then
    elaborated: names resolved, `defproperty` inlined, `table` and
@@ -1245,9 +1248,25 @@ what it does where it differs from Pact 4, and what it does not support.
    `enforce-one`) or other errors (not recovered), as in the VM.
 4. **Terms** (`smt::term`): hash-consed, folded at construction; printed as
    SMT-LIB2 with one `define-fun` per shared closed term.
-5. **Solver** (`smt::solver`): z3 (or cvc5) as a process, one incremental
-   session per function, a wall-clock backstop on each query, every query
-   optionally saved as a replayable script (`VerifyOptions::smt_dir`).
+5. **Solver** (`smt::solver`): z3 or cvc5 as a process, one incremental
+   session per function, at most one session per core in the process, a
+   wall-clock backstop on each query, every query optionally saved as a
+   replayable script (`VerifyOptions::smt_dir`). A satisfied check's model
+   is corrected until the VM agrees with it (`check::refined`): each
+   abstracted native takes the VM's value at the model's arguments (a fact
+   about the native, kept for later queries; the arguments are pinned first,
+   so a counterexample at them is found with the true value), up to sixteen
+   rounds, after which the check is `Unknown`. When a counterexample does
+   not replay, models whose guards a single key explains are preferred, and
+   then the texts code derived from guards (principals, renderings) are
+   pinned to those of the keysets replay builds. cvc5 drops its model on
+   any new declaration or definition, so values are asked of it with
+   expressions written out in full over existing definitions; a term over
+   a function no assertion mentions takes any value of its sort. cvc5 has
+   no lambdas, so a function whose encoding uses one (`map`, `filter`,
+   `fold` over a list of unknown length, `keys`, `select`, `fold-db`) has
+   every check `Unknown` under cvc5, with that reason; `tests/semantics.rs`
+   pins it. The suites run under either solver (`KDA_VERIFY_SOLVER=cvc5`).
 6. **Replay** (`replay`): every counterexample is run in `kda-pact-vm` on an
    in-memory database seeded from the model, with the model's message data,
    chain data, keysets, signatures, installed and granted capabilities and,
@@ -1270,15 +1289,55 @@ what it does where it differs from Pact 4, and what it does not support.
   an integer and a decimal never compare equal; `str-to-int` fails on
   anything but 1 to 512 decimal digits.
 - **No constant stand-ins.** A native the encoding does not model is
-  computed by the VM itself when its arguments are known; `hash`,
-  `is-principal`, `typeof-principal` and the `format` rendering of values
-  the encoding cannot spell are uninterpreted functions of their arguments
-  (sound, as each is deterministic); anything else is reported as
-  unsupported for the function, never approximated.
+  computed by the VM itself when its arguments are known. Bitwise natives
+  with one known operand and `shift` by a known amount are exact (bits as
+  floor divisions by powers of two), as are integer powers with a small
+  known exponent and rounding to a precision not known statically (one case
+  per number of places). `hash`, `^`, `exp`, `ln`, `log`, `sqrt`, the other
+  bitwise forms, `int-to-str` and `str-to-int` in bases not known,
+  `sort`, `distinct` and `reverse` of lists of unknown length,
+  `format-time` of a time not known statically and `format` of a list of
+  unknown length are
+  uninterpreted functions of their arguments with uninterpreted failure
+  conditions (sound, as each is deterministic), plus facts that hold of the
+  native wherever it succeeds (`exp` and `sqrt` are not negative, `x^0` is
+  1, `sort` keeps the length, ...); counterexamples are corrected against
+  the VM as above. Under a lambda (a `map` or `fold` over a list of unknown
+  length) such a native is applied to the bound variable without those
+  facts, which would need a quantifier, and without corrections: a
+  counterexample that depends on its value there may not replay. A counterexample needing a power or shift too large to
+  compute is `Unknown`. Anything else is reported as unsupported for the
+  function, never approximated.
 - **Lists are exact.** `contains`, `=`, `take`, `drop`, `at`, concatenation
-  are exact on lists of any length; `sort`, `distinct`, `map`, `filter`,
-  `fold` and `reverse` are exact on lists whose length is known and
-  unsupported otherwise. There is no ten-element bound.
+  are exact on lists of any length; `sort`, `distinct` and `reverse` are
+  exact on lists whose length is known. `map`, `filter` and `fold` over a
+  list of unknown length are `seq.map` and `seq.foldl` of a lambda: the
+  function is evaluated once on bound variables, and must not read at a
+  key it computes from them, write, enforce a guard, require or acquire a
+  capability, or read message data; the first element that fails decides
+  the failure. `filter` with a predicate not known statically is exact on a
+  list whose length is known. There is no ten-element bound. Lists of
+  objects are sequences of records (an SMT datatype per object type);
+  objects as message data become possible the same way.
+- **Tables as key sets.** `keys` is a sequence whose members are exactly
+  the keys whose rows exist (the table's existence array is that set);
+  `select` and `fold-db` filter and map it with lambdas over a bound key,
+  reading rows from the arrays. That the VM lists keys in code-point order,
+  once each, is left out: z3 does not decide it in incremental sessions,
+  and leaving it out only admits more lists. Rows read this way are not
+  recorded, so a property about which rows were read (`row-read`,
+  `column-read`, `table-read`, `row-read-count`) is unsupported in such a
+  function. Replay seeds the rows the model lists.
+- **Module references** of type `module{i}` are module names. A call
+  through one goes to each loaded module implementing `i`, under the
+  condition that the reference names it, and otherwise to a module no
+  model knows: any value of the member's declared type, any failure, and
+  (the VM's reentrancy rule running the calling module's functions
+  read-only meanwhile) any change to another module's tables or to a
+  managed capability's remaining amount. Replay does not build such a
+  module, so a counterexample needing one is reported as not replayed,
+  with that reason; one through a loaded module replays. Calls through a
+  module reference inside a defpact are unsupported.
 - **`row-read`, `row-written`** mean at least once; `table-written` is the
   disjunction of the writes; `column-read` counts the columns a binding
   takes.
@@ -1286,8 +1345,18 @@ what it does where it differs from Pact 4, and what it does not support.
   function requires without acquiring are assumed possibly granted by a
   caller (an uninterpreted predicate on the token, with Pact 4's warning
   `Direct execution restricted by capability`); replay grants them.
-- **Guards** are an uninterpreted sort with one `passes` outcome per guard
-  per transaction; `authorized-by` is the registered keyset's outcome;
+- **Guards** are an uninterpreted sort. A keyset passes as its signers'
+  scopes and the capabilities in force allow: in a defcap, signatures
+  scoped to the capabilities being evaluated (a managed one with its
+  installed amount); elsewhere, those scoped to any granted capability;
+  signatures with no scope until code installs a managed capability
+  itself. `passes` (one outcome per guard per transaction) is the outcome
+  with no capability in force; an enforcement with more in force passes at
+  least then, and any other guard (an opaque one may be a user guard)
+  passes or fails at each enforcement on its own. Models a single key
+  explains (unscoped, or scoped to capabilities in force) are preferred,
+  and replay signs that key with that scope. `authorized-by` is the
+  registered keyset's `passes`;
   `row-enforced` follows provenance as in Pact 4. `create-principal` of an
   opaque guard is an uninterpreted principal of a valid shape (`k:` and 64
   hex digits for single keys); replay builds each guard as a keyset whose
@@ -1313,16 +1382,17 @@ what it does where it differs from Pact 4, and what it does not support.
 
 Each is reported once, where the code uses it, as
 `Unsupported in <module>.<function>: <reason> (<n> checks not verified)`,
-and leaves every check of that function unconcluded: `keys`, `select`, `fold-db` and the other whole-table natives;
-`map`, `filter`, `fold`, `sort` over lists of unknown length; lists of
-objects (as values or table columns; an object column is stored as one
-array per field); calls through module references; nested defpacts;
-`^`, `log`, `ln`, `exp`, `sqrt` and bitwise operators on unknown values;
-rounding to a precision that is not known; `read-msg` values whose type the
-code never fixes; objects as message data, capability or guard arguments;
-the `@model` of a single defpact step (reported, not checked). SMT strings stop at U+2FFFF, so
-string arguments with later characters are not explored. A module read from
-SQLite storage has no models (its source would have to be lowered again).
+and leaves every check of that function unconcluded: functions over lists
+of unknown length with effects (reads at computed keys, writes, guards,
+capabilities); folds whose failure depends on the accumulator; calls
+through module references inside defpacts or to members with no declared
+result type; nested defpacts; `read-msg` values whose type the code never
+fixes; objects as capability or guard arguments. SMT strings stop at
+U+2FFFF, so string arguments with later characters are not explored.
+
+A defpact step's own `@model` is checked on the step's transaction alone,
+reached after the steps before it succeeded and the defpact was continued:
+its writes, reads and success, from the rows the transaction found.
 
 ### 14.4 Entry points
 
@@ -1343,6 +1413,8 @@ as the REPL does and `summary()` is `Verification of <m> succeeded|failed`.
   Pact 4's three counterexamples (`redeem-gas` with `total` 0.0, and
   `fund-tx` and `transfer-crosschain` stopping after their first step), each
   replayed, and verifies everything else.
+- `tests/semantics.rs`: the departures above, each with the verdict it
+  must give and a replayed counterexample where there is one.
 - `examples/corpus.rs` verifies every module with models in a `pact-corpus`
   checkout.
 

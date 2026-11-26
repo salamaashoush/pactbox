@@ -23,6 +23,8 @@ pub(crate) enum Ty {
   List(Box<Ty>),
   /// Fields by name.
   Obj(BTreeMap<Text, Ty>),
+  /// A module reference to a module implementing these interfaces.
+  ModRef(std::collections::BTreeSet<kda_pact_value::ModuleName>),
 }
 
 impl fmt::Display for Ty {
@@ -44,6 +46,10 @@ impl fmt::Display for Ty {
           write!(f, "{k}: {t}")?;
         }
         f.write_str("}")
+      },
+      Self::ModRef(ifaces) => {
+        let names: Vec<String> = ifaces.iter().map(ToString::to_string).collect();
+        write!(f, "module{{{}}}", names.join(", "))
       },
     }
   }

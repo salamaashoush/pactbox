@@ -85,6 +85,7 @@ impl Sym<'_> {
     if args.len() < native.arity() && !matches!(native, Builtin::ReadMsgDefault) {
       return Ok(Val::Closure(Rc::new(Closure::Native { builtin: native, args })));
     }
+    let args: Vec<Val> = args.into_iter().map(|a| super::value::unpack(&mut self.t, a)).collect();
     let saved = args.clone();
     match self.dispatch(span, native, args) {
       Err(stop) => match self.run_known(native, &saved) {
@@ -150,32 +151,64 @@ impl Sym<'_> {
   }
 
   /// A deterministic native on arguments the encoding cannot compute it
-  /// on, as an uninterpreted function of them: sound, as the native's
-  /// result depends on its arguments alone.
+  /// on, as an uninterpreted function of them, with uninterpreted failure
+  /// conditions: sound, as the native's result and failure depend on its
+  /// arguments alone. A counterexample's values for each application are
+  /// checked against the VM and corrected until they agree
+  /// (`check::refine`).
   fn abstracted(&mut self, span: &Span, native: Builtin, args: &[Val]) -> Option<R<Val>> {
-    let [a] = args else { return None };
-    let (Some(ty), Some(x)) = (a.ty(), a.term()) else {
-      return None;
-    };
-    let sort = sort_of(&ty)?;
-    let (name, result) = match native {
-      Builtin::Hash => ("hash", Ty::Str),
-      Builtin::IsPrincipal => {
-        if let crate::smt::term::Node::App(f, _) = self.t.node(x)
-          && self.t.fun(*f).name == "principal"
-        {
-          return Some(Ok(Val::Bool(self.t.tru())));
-        }
-        ("is_principal", Ty::Bool)
-      },
-      Builtin::TypeOfPrincipal => ("typeof_principal", Ty::Str),
-      _ => return None,
-    };
+    let tys: Vec<Ty> = args.iter().map(Val::ty).collect::<Option<_>>()?;
+    let terms: Vec<TermId> = args.iter().map(Val::term).collect::<Option<_>>()?;
+    let sorts: Vec<Sort> = tys.iter().map(sort_of).collect::<Option<_>>()?;
+    let (result, fails) = abstract_result(native, &tys)?;
+    if native == Builtin::IsPrincipal
+      && let crate::smt::term::Node::App(f, _) = self.t.node(terms[0])
+      && self.t.fun(*f).name == "principal"
+    {
+      return Some(Ok(Val::Bool(self.t.tru())));
+    }
     let rs = sort_of(&result)?;
-    let uf = crate::smt::term::sanitize(&format!("{name}__{}", crate::smt::print_sort(&sort)));
-    let f = self.t.declare(&uf, vec![sort], rs);
+    let tags: Vec<String> = sorts.iter().map(crate::smt::print_sort).collect();
+    let base = crate::smt::term::sanitize(&format!("{}__{}", native.name(), tags.join("_")));
+    let f = self.t.declare(&base, sorts.clone(), rs);
+    let value = Val::of(&result, self.t.app(f, terms.clone()));
+    let fails = fails && !never_fails(native);
+    let failures = if fails {
+      let u = self.t.declare(&format!("{base}__user"), sorts.clone(), Sort::Bool);
+      let x = self.t.declare(&format!("{base}__fatal"), sorts, Sort::Bool);
+      let user = self.t.app(u, terms.clone());
+      let fatal = self.t.app(x, terms);
+      let both = self.t.and(user, fatal);
+      let one = self.t.not(both);
+      if !self.t.is_open(one) {
+        self.assumptions.push(one);
+      }
+      self.fail_if(fatal, true);
+      self.fail_if(user, false);
+      Some((u, x, user, fatal))
+    } else {
+      None
+    };
+    let failed = match failures {
+      Some((.., user, fatal)) => self.t.or(user, fatal),
+      None => self.t.fls(),
+    };
+    // Facts about an application under a quantifier would need the
+    // quantifier; they only strengthen the encoding, so they are left out.
+    for fact in facts_of(&mut self.t, native, &terms_of(args), &value, failed) {
+      if !self.t.is_open(fact) {
+        self.assumptions.push(fact);
+      }
+    }
+    self.abstractions.push(super::Abstraction {
+      native,
+      args: args.to_vec(),
+      result: value.clone(),
+      fun: f,
+      failures,
+    });
     let _ = span;
-    Some(Ok(Val::of(&result, self.t.app(f, vec![x]))))
+    Some(Ok(value))
   }
 
   fn dispatch(&mut self, span: &Span, native: Builtin, args: Vec<Val>) -> R<Val> {
@@ -242,6 +275,7 @@ impl Sym<'_> {
       | Builtin::Update
       | Builtin::Write
       | Builtin::Bind => self.tables(span, native, args),
+      Builtin::Keys | Builtin::Select | Builtin::SelectWithFields | Builtin::FoldDb => self.queries(span, native, args),
       Builtin::Yield
       | Builtin::YieldToChain
       | Builtin::Resume
@@ -255,6 +289,10 @@ impl Sym<'_> {
       | Builtin::Days
       | Builtin::Time
       | Builtin::ParseTime => self.time(span, native, args),
+      Builtin::Pow => self.power(span, &args),
+      Builtin::BitwiseAnd | Builtin::BitwiseOr | Builtin::BitwiseXor | Builtin::BitwiseFlip | Builtin::BitShift => {
+        self.bitwise(span, native, &args)
+      },
       Builtin::IsCharset
       | Builtin::TypeOf
       | Builtin::Identity
@@ -265,6 +303,283 @@ impl Sym<'_> {
       | Builtin::Where => self.misc(span, native, args),
       _ => stop(span, format!("`{}`", native.name())),
     }
+  }
+
+  /// `map`, `filter` and `fold` over a list of unknown length, exactly:
+  /// the function is evaluated once on bound variables, and the list is
+  /// mapped or folded by a lambda of what it computed. A function with
+  /// effects other than failing cannot be.
+  fn over_sequence(&mut self, span: &Span, native: Builtin, f: &Val, init: Option<Val>, list: &Val) -> R<Val> {
+    let unknown = || format!("{} over a list of unknown length", native.name());
+    let Val::List(elem, s) = list else {
+      return stop(span, unknown());
+    };
+    let (elem, s) = (elem.clone(), *s);
+    let Some(esort) = sort_of(&elem) else {
+      return stop(span, unknown());
+    };
+    let x = self.t.bound(esort.clone());
+    let xv = Val::of(&elem, x);
+    match native {
+      Builtin::Map => {
+        let (r, user, fatal) = self.effect_free(span, |me| me.apply(span, f, vec![xv]))?;
+        let (Some(rty), Some(rt)) = (r.ty(), super::value::pack(&mut self.t, &r)) else {
+          return stop(span, format!("{} to values of this type", unknown()));
+        };
+        if sort_of(&rty).is_none() {
+          return stop(span, format!("{} to values of this type", unknown()));
+        }
+        let lam = self.t.lambda(&[x], rt);
+        let out = self.t.seq_map(lam, s);
+        self.sequence_failures(span, user, fatal, x, None, s)?;
+        Ok(Val::List(rty, out))
+      },
+      Builtin::Filter => {
+        let (keep, user, fatal) = self.effect_free(span, |me| {
+          let r = me.apply(span, f, vec![xv.clone()])?;
+          Ok(Val::Bool(me.bool_of(span, r)?))
+        })?;
+        let Val::Bool(keep) = keep else {
+          return stop(span, unknown());
+        };
+        let acc = self.t.bound(Sort::Seq(Box::new(esort.clone())));
+        let unit = self.t.seq_unit(x);
+        let with = self.t.seq_concat(acc, unit);
+        let body = self.t.ite(keep, with, acc);
+        let lam = self.t.lambda(&[acc, x], body);
+        let empty = self.t.empty_seq(esort);
+        let out = self.t.seq_foldl(lam, empty, s);
+        self.sequence_failures(span, user, fatal, x, None, s)?;
+        Ok(Val::List(elem, out))
+      },
+      _ => {
+        let Some(init) = init else {
+          return stop(span, unknown());
+        };
+        let (Some(ity), Some(it)) = (init.ty(), init.term()) else {
+          return stop(span, format!("{} from a value of this type", unknown()));
+        };
+        let Some(isort) = sort_of(&ity) else {
+          return stop(span, format!("{} from a value of this type", unknown()));
+        };
+        let acc = self.t.bound(isort);
+        let accv = Val::of(&ity, acc);
+        let (r, user, fatal) = self.effect_free(span, |me| me.apply(span, f, vec![accv, xv]))?;
+        let r = self.coerce(span, r, &ity)?;
+        let (Some(rty), Some(rt)) = (r.ty(), r.term()) else {
+          return stop(span, format!("{} to values of this type", unknown()));
+        };
+        if rty != ity {
+          return stop(span, format!("{} whose accumulator changes type", unknown()));
+        }
+        let lam = self.t.lambda(&[acc, x], rt);
+        let out = self.t.seq_foldl(lam, it, s);
+        self.sequence_failures(span, user, fatal, x, Some(acc), s)?;
+        Ok(Val::of(&ity, out))
+      },
+    }
+  }
+
+  /// Evaluates `f` as a function over bound variables: with no path, no
+  /// failure so far, and nothing recorded that a model would have to give
+  /// a value for. Returns its value and when it fails with a user error
+  /// first, or with another.
+  fn effect_free(&mut self, span: &Span, f: impl FnOnce(&mut Self) -> R<Val>) -> R<(Val, TermId, TermId)> {
+    let counts = |me: &Self| {
+      let i = &me.inputs;
+      [
+        me.writes.len(),
+        me.reads.len(),
+        me.enforced.len(),
+        me.prefer.len(),
+        me.st.managed.len(),
+        me.st.grants.len(),
+        i.rows.len(),
+        i.msg.len(),
+        i.keysets.len(),
+        i.passes.len(),
+        i.sites.len(),
+        i.granted.len(),
+        i.installed.len(),
+        i.guard_texts.len(),
+        me.unenclosed.len(),
+      ]
+    };
+    let before = counts(self);
+    let (events, assumptions) = (self.events.len(), self.assumptions.len());
+    let saved = (self.st.path, self.st.ok, self.st.user, self.st.fatal);
+    let (tru, fls) = (self.t.tru(), self.t.fls());
+    (self.st.path, self.st.ok, self.st.user, self.st.fatal) = (tru, tru, fls, fls);
+    let r = f(self);
+    let (user, fatal) = (self.st.user, self.st.fatal);
+    (self.st.path, self.st.ok, self.st.user, self.st.fatal) = saved;
+    self.events.truncate(events);
+    let v = r?;
+    let open_facts = self.assumptions[assumptions..].iter().any(|a| self.t.is_open(*a));
+    if counts(self) != before || open_facts {
+      return stop(
+        span,
+        "a function over a list of unknown length that reads, writes or authorizes",
+      );
+    }
+    Ok((v, user, fatal))
+  }
+
+  /// The failure of the first element whose function fails, over a list
+  /// of unknown length; the failure may not depend on a fold's
+  /// accumulator.
+  fn sequence_failures(
+    &mut self,
+    span: &Span,
+    user: TermId,
+    fatal: TermId,
+    x: TermId,
+    acc: Option<TermId>,
+    s: TermId,
+  ) -> R<()> {
+    if self.t.as_bool(user) == Some(false) && self.t.as_bool(fatal) == Some(false) {
+      return Ok(());
+    }
+    if let Some(a) = acc
+      && (self.t.mentions(user, a) || self.t.mentions(fatal, a))
+    {
+      return stop(
+        span,
+        "a fold over a list of unknown length that fails depending on its accumulator",
+      );
+    }
+    let (zero, one, two) = (self.t.small(0), self.t.small(1), self.t.small(2));
+    let k = self.t.bound(Sort::Int);
+    let failed = self.t.eq(k, zero);
+    let so_far = self.t.not(failed);
+    let user_or_none = self.t.ite(user, one, zero);
+    let this = self.t.ite(fatal, two, user_or_none);
+    let body = self.t.ite(so_far, k, this);
+    let lam = self.t.lambda(&[k, x], body);
+    let kind = self.t.seq_foldl(lam, zero, s);
+    let is_fatal = self.t.eq(kind, two);
+    self.fail_if(is_fatal, true);
+    let is_user = self.t.eq(kind, one);
+    self.fail_if(is_user, false);
+    Ok(())
+  }
+
+  /// `filter` of a list whose length is known: the elements whose
+  /// predicate holds, decided element by element where the predicate is
+  /// known and as a conditional sequence where it is not.
+  fn filter(&mut self, span: &Span, pred: &Val, list: &Val, items: Vec<Val>) -> R<Val> {
+    let elem = match list {
+      Val::List(e, _) => Some(e.clone()),
+      _ => items.first().and_then(Val::ty),
+    };
+    let mut known = Vec::new();
+    let mut acc: Option<TermId> = None;
+    for i in items {
+      let kept = self.apply(span, pred, vec![i.clone()])?;
+      let keep = self.bool_of(span, kept)?;
+      if acc.is_none() && self.t.as_bool(keep).is_some() {
+        if self.t.as_bool(keep) == Some(true) {
+          known.push(i);
+        }
+        continue;
+      }
+      let (Some(elem), Some(x)) = (elem.as_ref(), i.term()) else {
+        return stop(
+          span,
+          "filter of a list of this type whose predicate is not known statically",
+        );
+      };
+      let Some(sort) = sort_of(elem) else {
+        return stop(
+          span,
+          "filter of a list of this type whose predicate is not known statically",
+        );
+      };
+      let so_far = if let Some(a) = acc {
+        a
+      } else {
+        let ts: Vec<TermId> = known.iter().filter_map(Val::term).collect();
+        self.t.seq_of(sort, &ts)
+      };
+      let unit = self.t.seq_unit(x);
+      let with = self.t.seq_concat(so_far, unit);
+      acc = Some(self.t.ite(keep, with, so_far));
+    }
+    if let (Some(a), Some(e)) = (acc, elem.clone()) {
+      return Ok(Val::List(e, a));
+    }
+    if known.is_empty()
+      && let Some(e) = elem
+      && let Some(sort) = sort_of(&e)
+    {
+      return Ok(Val::List(e, self.t.empty_seq(sort)));
+    }
+    Ok(self.list(known))
+  }
+
+  /// Bitwise natives on integers as Pact computes them (two's complement
+  /// of unbounded width), exactly where one operand is known: each bit of
+  /// a mask is a floor division and a remainder by a power of two.
+  fn bitwise(&mut self, span: &Span, native: Builtin, args: &[Val]) -> R<Val> {
+    const WIDTH: u64 = 512;
+    let ints: Option<Vec<TermId>> = args
+      .iter()
+      .map(|a| match a {
+        Val::Int(t) => Some(*t),
+        _ => None,
+      })
+      .collect();
+    let Some(ints) = ints else {
+      return Ok(self.type_error());
+    };
+    let known = |t: &Self, x: TermId| t.t.as_int(x).filter(|i| i.bits() <= WIDTH).cloned();
+    let r = match (native, ints.as_slice()) {
+      (Builtin::BitwiseFlip, [x]) => flip(&mut self.t, *x),
+      (Builtin::BitShift, [x, n]) => {
+        let Some(n) = known(self, *n)
+          .and_then(|n| n.to_i64())
+          .filter(|n| n.unsigned_abs() <= WIDTH)
+        else {
+          return stop(span, "`shift` by an amount not known statically");
+        };
+        let f = self
+          .t
+          .int(Integer::from(2).pow(u32::try_from(n.unsigned_abs()).unwrap_or(0)));
+        if n >= 0 {
+          self.t.mul(*x, f)
+        } else {
+          self.t.floor_div(*x, f)
+        }
+      },
+      (_, [a, b]) => {
+        let (x, c) = match (known(self, *a), known(self, *b)) {
+          (_, Some(c)) => (*a, c),
+          (Some(c), None) => (*b, c),
+          (None, None) => return stop(span, format!("`{}` of values not known statically", native.name())),
+        };
+        mask(&mut self.t, native, x, &c)
+      },
+      _ => return Ok(self.type_error()),
+    };
+    Ok(Val::Int(r))
+  }
+
+  /// An integer to a small known power, as repeated multiplication.
+  fn power(&mut self, span: &Span, args: &[Val]) -> R<Val> {
+    if let [Val::Int(x), Val::Int(n)] = args
+      && let Some(n) = self
+        .t
+        .as_int(*n)
+        .and_then(Integer::to_i64)
+        .filter(|n| (0..=16).contains(n))
+    {
+      let mut acc = self.t.small(1);
+      for _ in 0..n {
+        acc = self.t.mul(acc, *x);
+      }
+      return Ok(Val::Int(acc));
+    }
+    stop(span, "`^`")
   }
 
   fn arithmetic(&mut self, span: &Span, native: Builtin, args: Vec<Val>) -> R<Val> {
@@ -415,13 +730,16 @@ impl Sym<'_> {
         let (x, p) = (arg(), arg());
         let x = self.dec_term(span, x)?;
         let p = self.int_term(span, p)?;
-        let Some(places) = self.t.as_int(p).and_then(|p| p.mod_floor(&Integer::from(256))) else {
-          return stop(span, "rounding to a precision that is not known");
-        };
-        let places = self.t.int(places);
+        let byte = self.t.small(256);
+        let places = self.t.floor_mod(p, byte);
         match arith::dec_round_to(&mut self.t, x, places, rounding(native)) {
           Some(r) => Ok(Val::Dec(r)),
-          None => stop(span, "rounding to a precision that is not known"),
+          None => Ok(Val::Dec(arith::dec_round_to_any(
+            &mut self.t,
+            x,
+            places,
+            rounding(native),
+          ))),
         }
       },
       Builtin::Dec => {
@@ -528,8 +846,8 @@ impl Sym<'_> {
           },
           Val::List(e, s) => {
             let x = self.coerce(span, x, &e)?;
-            match x.term() {
-              Some(x) => Val::Bool(self.t.seq_contains(s, x)),
+            match super::value::pack(&mut self.t, &x) {
+              Some(x) if x_ty_matches(x, &e, &self.t) => Val::Bool(self.t.seq_contains(s, x)),
               _ => Val::Bool(self.t.fls()),
             }
           },
@@ -617,35 +935,21 @@ impl Sym<'_> {
       Builtin::Map | Builtin::Filter => {
         let (f, l) = (arg(), arg());
         let Some(items) = self.elems(&l) else {
-          return stop(span, format!("{} over a list of unknown length", native.name()));
+          return self.over_sequence(span, native, &f, None, &l);
         };
+        if native == Builtin::Filter {
+          return self.filter(span, &f, &l, items);
+        }
         let mut out = Vec::new();
         for i in items {
-          let r = self.apply(span, &f, vec![i.clone()])?;
-          if native == Builtin::Map {
-            out.push(r);
-          } else {
-            let keep = self.bool_of(span, r)?;
-            match self.t.as_bool(keep) {
-              Some(true) => out.push(i),
-              Some(false) => {},
-              None => return stop(span, "filter whose predicate is not known statically"),
-            }
-          }
-        }
-        if out.is_empty()
-          && native == Builtin::Filter
-          && let Val::List(e, _) = &l
-        {
-          let sort = sort_of(e).unwrap_or(Sort::Bool);
-          return Ok(Val::List(e.clone(), self.t.empty_seq(sort)));
+          out.push(self.apply(span, &f, vec![i])?);
         }
         Ok(self.list(out))
       },
       Builtin::Fold => {
         let (f, init, l) = (arg(), arg(), arg());
         let Some(items) = self.elems(&l) else {
-          return stop(span, "fold over a list of unknown length");
+          return self.over_sequence(span, native, &f, Some(init), &l);
         };
         let mut acc = init;
         for i in items {
@@ -769,7 +1073,7 @@ impl Sym<'_> {
       },
       Builtin::EnforceGuard | Builtin::EnforceKeyset => match arg() {
         Val::Guard(g) => self.enforce_guard(span, &g),
-        Val::Str(name) => Ok(self.enforce_keyset_name(name)),
+        Val::Str(name) => Ok(self.enforce_keyset_name(span, name)),
         Val::Msg { key } => {
           let g = self.msg_value(span, key, &Ty::Guard)?;
           let Val::Guard(g) = g else {
@@ -913,6 +1217,78 @@ impl Sym<'_> {
       },
       _ => stop(span, format!("`{}`", native.name())),
     }
+  }
+
+  /// `keys`, `select` and `fold-db`: the table's keys as a sequence, the
+  /// rows at them filtered and mapped by lambdas over a bound key.
+  fn queries(&mut self, span: &Span, native: Builtin, args: Vec<Val>) -> R<Val> {
+    let mut it = args.into_iter();
+    let Some(Val::Table(table)) = it.next() else {
+      return Ok(self.type_error());
+    };
+    let keys = self.keys(span, &table)?;
+    if native == Builtin::Keys {
+      return Ok(Val::List(Ty::Str, keys));
+    }
+    let rest: Vec<Val> = it.collect();
+    let (fields, query, consumer) = match (native, rest.as_slice()) {
+      (Builtin::Select, [q]) => (None, q.clone(), None),
+      (Builtin::SelectWithFields, [fs, q]) => {
+        let Some(items) = self.elems(fs) else {
+          return stop(span, "select of fields not known statically");
+        };
+        let mut names = Vec::new();
+        for i in items {
+          let t = self.str_term(span, i)?;
+          match self.t.as_str(t) {
+            Some(n) => names.push(Text::from(n)),
+            None => return stop(span, "select of fields not known statically"),
+          }
+        }
+        (Some(names), q.clone(), None)
+      },
+      (Builtin::FoldDb, [q, c]) => (None, q.clone(), Some(c.clone())),
+      _ => return Ok(self.type_error()),
+    };
+    let k = self.t.bound(Sort::Str);
+    let key = Val::Str(k);
+    let (keep, user, fatal) = self.effect_free(span, |me| {
+      let row = me.listed_row(span, &table, k)?;
+      let args = if native == Builtin::FoldDb {
+        vec![key.clone(), row]
+      } else {
+        vec![row]
+      };
+      let r = me.apply(span, &query, args)?;
+      Ok(Val::Bool(me.bool_of(span, r)?))
+    })?;
+    let Val::Bool(keep) = keep else {
+      return stop(span, "a query of this type");
+    };
+    self.sequence_failures(span, user, fatal, k, None, keys)?;
+    let acc = self.t.bound(Sort::Seq(Box::new(Sort::Str)));
+    let unit = self.t.seq_unit(k);
+    let with = self.t.seq_concat(acc, unit);
+    let body = self.t.ite(keep, with, acc);
+    let lam = self.t.lambda(&[acc, k], body);
+    let empty = self.t.empty_seq(Sort::Str);
+    let matched = self.t.seq_foldl(lam, empty, keys);
+    let (value, user, fatal) = self.effect_free(span, |me| {
+      let row = me.listed_row(span, &table, k)?;
+      match &consumer {
+        Some(c) => me.apply(span, c, vec![key.clone(), row]),
+        None => Ok(match (&fields, row) {
+          (Some(fs), Val::Obj(r)) => Val::Obj(r.into_iter().filter(|(n, _)| fs.contains(n)).collect()),
+          (_, row) => row,
+        }),
+      }
+    })?;
+    self.sequence_failures(span, user, fatal, k, None, matched)?;
+    let (Some(ty), Some(term)) = (value.ty(), super::value::pack(&mut self.t, &value)) else {
+      return stop(span, "fold-db to values of this type");
+    };
+    let lam = self.t.lambda(&[k], term);
+    Ok(Val::List(ty, self.t.seq_map(lam, matched)))
   }
 
   fn pact(&mut self, span: &Span, native: Builtin, args: Vec<Val>) -> R<Val> {
@@ -1103,7 +1479,7 @@ impl Sym<'_> {
           Some(Ty::Guard) => "guard",
           Some(Ty::List(_)) => "list",
           Some(Ty::Obj(_)) => "object",
-          None => return stop(span, "typeof of this value"),
+          Some(Ty::ModRef(_)) | None => return stop(span, "typeof of this value"),
         };
         Ok(Val::Str(self.t.str(name)))
       },
@@ -1216,6 +1592,201 @@ fn bound_fields(func: &Val) -> Option<Vec<Text>> {
     expr = *body;
   }
   (!out.is_empty()).then_some(out)
+}
+
+/// Whether a packed value has the sort of a list's elements.
+fn x_ty_matches(x: TermId, elem: &Ty, t: &crate::smt::Terms) -> bool {
+  sort_of(elem).as_ref() == Some(t.sort(x))
+}
+
+fn flip(t: &mut crate::smt::Terms, x: TermId) -> TermId {
+  let n = t.neg(x);
+  let one = t.small(1);
+  t.sub(n, one)
+}
+
+/// Bit `b` of `x`, 0 or 1.
+fn bit(t: &mut crate::smt::Terms, x: TermId, b: u32) -> TermId {
+  let power = t.int(Integer::from(2).pow(b));
+  let shifted = t.floor_div(x, power);
+  let two = t.small(2);
+  t.floor_mod(shifted, two)
+}
+
+/// `&`, `|` or `xor` of `x` with the known `c`.
+fn mask(t: &mut crate::smt::Terms, native: Builtin, x: TermId, c: &Integer) -> TermId {
+  if c.signum() < 0 {
+    // With `~c` non-negative: `x & c = x - (x & ~c)`,
+    // `x | c = ~(~x & ~c)`, `x xor c = ~(x xor ~c)`.
+    let nc = c.bit_not();
+    return match native {
+      Builtin::BitwiseAnd => {
+        let m = mask(t, Builtin::BitwiseAnd, x, &nc);
+        t.sub(x, m)
+      },
+      Builtin::BitwiseOr => {
+        let nx = flip(t, x);
+        let m = mask(t, Builtin::BitwiseAnd, nx, &nc);
+        flip(t, m)
+      },
+      _ => {
+        let m = mask(t, Builtin::BitwiseXor, x, &nc);
+        flip(t, m)
+      },
+    };
+  }
+  let mut acc = match native {
+    Builtin::BitwiseAnd => t.small(0),
+    _ => x,
+  };
+  let bits = u32::try_from(c.bits()).unwrap_or(0);
+  for b in 0..bits {
+    let p = Integer::from(2).pow(b);
+    if p.bit_and(c).is_zero() {
+      continue;
+    }
+    let xb = bit(t, x, b);
+    let pw = t.int(p);
+    let term = match native {
+      Builtin::BitwiseAnd => t.mul(xb, pw),
+      Builtin::BitwiseOr => {
+        let one = t.small(1);
+        let unset = t.sub(one, xb);
+        t.mul(unset, pw)
+      },
+      _ => {
+        let one = t.small(1);
+        let two = t.small(2);
+        let twice = t.mul(two, xb);
+        let sign = t.sub(one, twice);
+        t.mul(sign, pw)
+      },
+    };
+    acc = t.add(acc, term);
+  }
+  acc
+}
+
+fn terms_of(args: &[Val]) -> Vec<TermId> {
+  args.iter().filter_map(Val::term).collect()
+}
+
+/// Natives that fail on no arguments of the types the encoding abstracts
+/// them at.
+fn never_fails(native: Builtin) -> bool {
+  matches!(
+    native,
+    Builtin::BitwiseAnd | Builtin::BitwiseOr | Builtin::BitwiseXor | Builtin::BitwiseFlip | Builtin::Reverse
+  )
+}
+
+/// What is known of an abstracted native's result whatever its arguments,
+/// for the solver to use before the VM's values: each holds of the VM's
+/// native wherever it succeeds.
+fn facts_of(
+  terms: &mut crate::smt::Terms,
+  native: Builtin,
+  args: &[TermId],
+  value: &Val,
+  failed: TermId,
+) -> Vec<TermId> {
+  let ok = terms.not(failed);
+  let zero = terms.small(0);
+  let one = terms.small(1);
+  let mut holds = Vec::new();
+  let mut always = Vec::new();
+  match (native, args, value) {
+    (Builtin::Exp, _, Val::Dec(r)) => holds.push(terms.ge(*r, zero)),
+    (Builtin::Sqrt, [x], Val::Dec(r)) => {
+      holds.push(terms.ge(*r, zero));
+      let bad = terms.lt(*x, zero);
+      always.push(terms.implies(bad, failed));
+    },
+    (Builtin::Ln, [x], _) => {
+      let bad = terms.le(*x, zero);
+      always.push(terms.implies(bad, failed));
+    },
+    (Builtin::Pow, [x, y], Val::Int(r)) => {
+      let neg = terms.lt(*y, zero);
+      always.push(terms.implies(neg, failed));
+      let y0 = terms.eq(*y, zero);
+      let r1 = terms.eq(*r, one);
+      holds.push(terms.implies(y0, r1));
+      let y1 = terms.eq(*y, one);
+      let rx = terms.eq(*r, *x);
+      holds.push(terms.implies(y1, rx));
+      let x0 = terms.eq(*x, zero);
+      let ypos = terms.gt(*y, zero);
+      let both = terms.and(x0, ypos);
+      let r0 = terms.eq(*r, zero);
+      holds.push(terms.implies(both, r0));
+      let x1 = terms.eq(*x, one);
+      let ynn = terms.ge(*y, zero);
+      let one_case = terms.and(x1, ynn);
+      holds.push(terms.implies(one_case, r1));
+      let xnn = terms.ge(*x, zero);
+      let rnn = terms.ge(*r, zero);
+      holds.push(terms.implies(xnn, rnn));
+    },
+    (Builtin::Pow, [x, _], Val::Dec(r)) => {
+      let xnn = terms.ge(*x, zero);
+      let rnn = terms.ge(*r, zero);
+      holds.push(terms.implies(xnn, rnn));
+    },
+    (Builtin::BitwiseAnd, [x, y], Val::Int(r)) => {
+      let xnn = terms.ge(*x, zero);
+      let ynn = terms.ge(*y, zero);
+      let either = terms.or(xnn, ynn);
+      let rnn = terms.ge(*r, zero);
+      holds.push(terms.implies(either, rnn));
+      let below_x = terms.le(*r, *x);
+      holds.push(terms.implies(xnn, below_x));
+      let below_y = terms.le(*r, *y);
+      holds.push(terms.implies(ynn, below_y));
+    },
+    (Builtin::Sort | Builtin::Reverse, [list], Val::List(_, out)) => {
+      let before = terms.seq_len(*list);
+      let after = terms.seq_len(*out);
+      holds.push(terms.eq(before, after));
+    },
+    (Builtin::Distinct, [list], Val::List(_, out)) => {
+      let before = terms.seq_len(*list);
+      let after = terms.seq_len(*out);
+      holds.push(terms.le(after, before));
+      let empty = terms.eq(before, zero);
+      let none = terms.eq(after, zero);
+      holds.push(terms.eq(empty, none));
+    },
+    _ => {},
+  }
+  always.extend(holds.into_iter().map(|h| terms.implies(ok, h)));
+  always
+}
+
+/// The result type of a native the encoding abstracts, for arguments of
+/// these types, and whether it can fail.
+fn abstract_result(native: Builtin, args: &[Ty]) -> Option<(Ty, bool)> {
+  let ints = args.iter().all(|t| *t == Ty::Int);
+  let numbers = args.iter().all(|t| matches!(t, Ty::Int | Ty::Dec));
+  Some(match (native, args) {
+    (Builtin::Hash | Builtin::HashKeccak256 | Builtin::HashPoseidon, [_]) | (Builtin::TypeOfPrincipal, [Ty::Str]) => {
+      (Ty::Str, false)
+    },
+    (Builtin::IsPrincipal, [Ty::Str]) => (Ty::Bool, false),
+    (Builtin::Pow | Builtin::LogBase, [_, _]) if numbers => (if ints { Ty::Int } else { Ty::Dec }, true),
+    (Builtin::Exp | Builtin::Ln | Builtin::Sqrt, [Ty::Int | Ty::Dec])
+    | (Builtin::RoundPrec | Builtin::CeilingPrec | Builtin::FloorPrec, [Ty::Dec, Ty::Int]) => (Ty::Dec, true),
+    (Builtin::BitwiseAnd | Builtin::BitwiseOr | Builtin::BitwiseXor | Builtin::BitShift, [Ty::Int, Ty::Int])
+    | (Builtin::BitwiseFlip, [Ty::Int])
+    | (Builtin::StrToIntBase, [Ty::Int, Ty::Str]) => (Ty::Int, true),
+    (Builtin::IntToStr, [Ty::Int, Ty::Int])
+    | (Builtin::FormatTime, [Ty::Str, Ty::Time])
+    | (Builtin::Format, [Ty::Str, Ty::List(_)]) => (Ty::Str, true),
+    (Builtin::Sort | Builtin::Distinct | Builtin::Reverse, [t @ Ty::List(e)]) if !matches!(**e, Ty::Obj(_)) => {
+      (t.clone(), true)
+    },
+    _ => return None,
+  })
 }
 
 fn rounding(b: Builtin) -> Rounding {

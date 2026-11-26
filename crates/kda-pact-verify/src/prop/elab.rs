@@ -102,13 +102,8 @@ pub(crate) fn ty_of(t: &kda_pact_value::Type) -> Option<Ty> {
         .map(|(k, t)| Some((k.0.clone(), ty_of(t)?)))
         .collect::<Option<_>>()?,
     ),
-    Type::Prim(PrimType::Unit)
-    | Type::AnyList
-    | Type::AnyObject
-    | Type::ModRef(_)
-    | Type::Table(_)
-    | Type::CapToken
-    | Type::Any => {
+    Type::ModRef(ifaces) => Ty::ModRef(ifaces.iter().cloned().collect()),
+    Type::Prim(PrimType::Unit) | Type::AnyList | Type::AnyObject | Type::Table(_) | Type::CapToken | Type::Any => {
       return None;
     },
   })

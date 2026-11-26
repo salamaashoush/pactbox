@@ -18,7 +18,8 @@ fn ty_tag(t: &Ty) -> String {
     Ty::Time => "time".to_owned(),
     Ty::Guard => "guard".to_owned(),
     Ty::List(e) => format!("list_{}", ty_tag(e)),
-    Ty::Obj(_) => "obj".to_owned(),
+    Ty::Obj(_) => sort_of(t).map_or_else(|| "obj".to_owned(), |s| crate::smt::print_sort(&s)),
+    Ty::ModRef(_) => "modref".to_owned(),
   }
 }
 
@@ -38,6 +39,11 @@ impl Sym<'_> {
         self.t.and_all(&parts)
       },
       (Val::ModRef(x), Val::ModRef(y)) => self.t.bool(x == y),
+      (Val::ModName(_, x), Val::ModName(_, y)) => self.t.eq(*x, *y),
+      (Val::ModName(_, x), Val::ModRef(m)) | (Val::ModRef(m), Val::ModName(_, x)) => {
+        let y = self.t.str(&m.to_string());
+        self.t.eq(*x, y)
+      },
       (Val::Cap(x), Val::Cap(y)) => match self.cap_eq(span, x, y)? {
         Some(t) => t,
         None => self.t.fls(),
@@ -264,13 +270,27 @@ impl Sym<'_> {
     self.st.depth += 1;
     self.st.composing.push(Vec::new());
     self.st.modules.push(token.module.clone());
+    let scoped = match &managed {
+      Some(((_, _, Some(installed)), index, _)) => {
+        let mut args = token.args.clone();
+        args[*index] = installed.clone();
+        CapVal {
+          module: token.module.clone(),
+          name: token.name.clone(),
+          args,
+        }
+      },
+      _ => token.clone(),
+    };
+    self.st.evaluating.push(scoped);
     let r = self.eval(&code, root, &Locals::default().extend(token.args.iter().cloned()));
+    self.st.evaluating.pop();
     self.st.modules.pop();
     let composed = self.st.composing.pop().unwrap_or_default();
     self.st.in_cap = in_cap;
     self.st.depth = depth;
     r?;
-    if let Some(((current, filtered), index, manager)) = managed {
+    if let Some(((current, filtered, _), index, manager)) = managed {
       let requested = token.args[index].clone();
       self.st.modules.push(token.module.clone());
       let new = self.call(span, &manager.module, &manager.name, vec![current, requested]);
@@ -346,6 +366,11 @@ impl Sym<'_> {
 
   fn auto_managed(&mut self, span: &Span, token: &CapVal) -> R<()> {
     let used = self.prior_managed(span, &token.module, &token.name, &token.args)?;
+    let unknown: Vec<TermId> = self.st.unknown_calls.iter().map(|(c, _)| *c).collect();
+    let unknown = self.t.or_all(&unknown);
+    let by_unknown = self.t.fresh(&format!("{}__used", token.name), Sort::Bool);
+    let by_unknown = self.t.and(unknown, by_unknown);
+    let used = self.t.or(used, by_unknown);
     let (installed, _) = self.installed0(span, &token.module, &token.name, &token.args, None)?;
     let ok = self.t.or(installed, used);
     let not_installed = self.t.not(ok);
@@ -364,7 +389,7 @@ impl Sym<'_> {
 
   /// The managed amount in force for the token (failing if none is
   /// installed) and the token's other arguments.
-  fn user_managed(&mut self, span: &Span, token: &CapVal, index: usize) -> R<(Val, Vec<Val>)> {
+  fn user_managed(&mut self, span: &Span, token: &CapVal, index: usize) -> R<(Val, Vec<Val>, Option<Val>)> {
     let Some(requested) = token.args.get(index) else {
       return stop(span, "a managed parameter out of range");
     };
@@ -383,7 +408,17 @@ impl Sym<'_> {
     let ok = self.t.or(installed, prior);
     let not_installed = self.t.not(ok);
     self.fail_if(not_installed, true);
+    let installed_amount = amount0.clone();
     let mut current = amount0.unwrap_or(Val::Unit);
+    // A module no model knows may have used the capability since.
+    let unknown: Vec<TermId> = self.st.unknown_calls.iter().map(|(c, _)| *c).collect();
+    let unknown = self.t.or_all(&unknown);
+    if self.t.as_bool(unknown) != Some(false)
+      && let Some(t) = current.ty()
+      && let Some(fresh) = Val::fresh(&mut self.t, &format!("{}__remaining", token.name), &t)
+    {
+      current = self.merge(span, unknown, fresh, current)?;
+    }
     let updates: Vec<ManagedUpdate> = self
       .st
       .managed
@@ -400,7 +435,7 @@ impl Sym<'_> {
       let c = self.t.and_all(&eqs);
       current = self.merge(span, c, amount, current)?;
     }
-    Ok((current, filtered))
+    Ok((current, filtered, installed_amount))
   }
 
   pub(crate) fn install_capability(&mut self, span: &Span, token: &CapVal) -> R<Val> {
@@ -434,6 +469,7 @@ impl Sym<'_> {
     let prior = self.prior_managed(span, &token.module, &token.name, &filtered)?;
     self.fail_if(prior, true);
     let guard = self.guard();
+    self.st.autonomous = self.t.or(self.st.autonomous, guard);
     self.st.managed.push(ManagedUpdate {
       module: token.module.clone(),
       name: token.name.clone(),
@@ -484,11 +520,79 @@ impl Sym<'_> {
     (g, defined)
   }
 
-  pub(crate) fn enforce_keyset_name(&mut self, name: TermId) -> Val {
+  /// Whether a guard passes at this enforcement. A keyset passes as its
+  /// signers' scopes and the capabilities in force allow, monotonically: in
+  /// a defcap only signatures scoped to the capabilities being evaluated
+  /// count, elsewhere those scoped to any granted one, and signatures with
+  /// no scope count until code installs a managed capability itself.
+  /// Another guard (a user guard) may pass or fail at each enforcement on
+  /// its own. Models where a single key, unscoped or scoped to some of the
+  /// capabilities in force, explains every outcome are preferred, as replay
+  /// builds those.
+  pub(crate) fn site_passes(&mut self, span: &Span, g: TermId, keyset: bool) -> TermId {
+    let base = self.passes(g);
+    let scope: Vec<(TermId, CapVal)> = if self.st.evaluating.is_empty() {
+      self
+        .st
+        .grants
+        .iter()
+        .chain(self.st.composing.iter().flatten())
+        .map(|g| (g.cond, g.cap.clone()))
+        .collect()
+    } else {
+      let tru = self.t.tru();
+      self.st.evaluating.iter().map(|c| (tru, c.clone())).collect()
+    };
+    let caller = self.st.evaluating.is_empty() && !self.assumed.is_empty();
+    let autonomous = self.st.autonomous;
+    let trivial = scope.is_empty() && !caller && self.t.as_bool(autonomous) == Some(false);
+    if trivial && keyset {
+      return base;
+    }
+    let p = self.t.fresh(&self.tx_name("passes_at"), Sort::Bool);
+    let unscoped = self.t.not(autonomous);
+    let mut parts = vec![self.t.and(unscoped, base)];
+    for (cond, token) in &scope {
+      let Ok((mut terms, mut sorts, tag)) = Self::arg_terms(span, &token.args) else {
+        continue;
+      };
+      terms.insert(0, g);
+      sorts.insert(0, Sort::Guard);
+      let name = crate::smt::term::sanitize(&format!("scoped__{}.{}__{tag}", token.module, token.name));
+      let f = self.t.declare(&self.tx_name(&name), sorts, Sort::Bool);
+      let signed = self.t.app(f, terms);
+      parts.push(self.t.and(*cond, signed));
+    }
+    if caller {
+      let f = self
+        .t
+        .declare(&self.tx_name("caller_scoped"), vec![Sort::Guard], Sort::Bool);
+      parts.push(self.t.app(f, vec![g]));
+    }
+    let single_key = self.t.or_all(&parts);
+    if keyset {
+      let floor = self.t.and(unscoped, base);
+      let monotone = self.t.implies(floor, p);
+      self.assumptions.push(monotone);
+    }
+    let explained = self.t.eq(p, single_key);
+    self.prefer.push(explained);
+    self.inputs.sites.push(super::Site {
+      tx: self.tx,
+      guard: g,
+      passes: p,
+      scope,
+      unscoped,
+      caller,
+    });
+    p
+  }
+
+  pub(crate) fn enforce_keyset_name(&mut self, span: &Span, name: TermId) -> Val {
     let (g, defined) = self.registry(name);
     let nd = self.t.not(defined);
     self.fail_if(nd, true);
-    let passes = self.passes(g);
+    let passes = self.site_passes(span, g, true);
     let what = match self.t.as_str(name) {
       Some(n) => format!("guard named '{n}"),
       None => "guard named by a string".to_owned(),
@@ -524,7 +628,7 @@ impl Sym<'_> {
       },
       GuardKind::KeysetRef(name) => {
         let name = *name;
-        self.enforce_keyset_name(name);
+        self.enforce_keyset_name(span, name);
       },
       GuardKind::Module(module) => {
         // The VM passes a module guard whenever the module is on the call
@@ -533,14 +637,14 @@ impl Sym<'_> {
           match self.world.module(module).map(|m| m.governance.clone()) {
             Some(kda_pact_ir::Governance::KeySet(ks)) => {
               let name = self.t.str(&ks.to_string());
-              self.enforce_keyset_name(name);
+              self.enforce_keyset_name(span, name);
             },
             _ => return stop(span, "enforcing the guard of a module governed by a capability"),
           }
         }
       },
       GuardKind::Opaque => {
-        let passes = self.passes(g.term);
+        let passes = self.site_passes(span, g.term, false);
         let what = if g.prov.is_empty() {
           "guard".to_owned()
         } else {

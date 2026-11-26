@@ -14,6 +14,6 @@ mod report;
 pub mod smt;
 mod sym;
 
-pub use check::{ModuleSource, VerifyOptions, verify_module};
+pub use check::{ModuleSource, VerifyOptions, has_models, verify_module};
 pub use report::{CheckKind, CheckOutcome, CheckSummary, Line, LineKind, Replay, Verdict, VerifyReport};
 pub use smt::{SolverConfig, SolverKind};
