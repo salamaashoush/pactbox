@@ -15,15 +15,29 @@ use kda_pact_syntax::Parse;
 use kda_pact_value::json::Json;
 use kda_pact_value::{Hash, Object, QualifiedName, Text};
 use kda_pact_vm::state::{DefPactStep, QualCap};
-use kda_pact_vm::{ChainData, Flags, GasModel, Machine, NamespacePolicy, PactError, SpvSupport, TxEnv, TxResult};
+use kda_pact_vm::{ChainData, Flag, Flags, GasModel, Machine, NamespacePolicy, PactError, SpvSupport, TxEnv, TxResult};
 
 use crate::apply::{self, GasPurchaseFailure, Paying};
+use crate::genesis::GenesisTx;
 use crate::graph::ChainId;
 use crate::header::{BlockHash, BlockHeader, DEVELOPMENT_DIFFICULTY, HeaderFields};
 use crate::miner::Miner;
 use crate::output::unhandled;
 use crate::payload::{BlockOutputs, BlockPayload, BlockTransactions};
 use crate::spv::{self, HeaderOracle};
+use crate::version::{Fork, Forks};
+
+/// The forks whose flags each of Chainweb's code paths consults: a
+/// command's payload, buying and redeeming gas and the coinbase, and a
+/// genesis transaction.
+const PAYLOAD_FORKS: [Fork; 4] = [
+  Fork::Chainweb228Pact,
+  Fork::Chainweb230Pact,
+  Fork::Chainweb231Pact,
+  Fork::Chainweb32,
+];
+const FEE_FORKS: [Fork; 1] = [Fork::Chainweb230Pact];
+const GENESIS_FORKS: [Fork; 2] = [Fork::Chainweb230Pact, Fork::Chainweb231Pact];
 
 /// Who pays for a command's gas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +124,7 @@ type HeaderIndex = Rc<RefCell<BTreeMap<BlockHash, u64>>>;
 pub struct Chain {
   id: ChainId,
   machine: Machine,
+  forks: Forks,
   blocks: Vec<Block>,
   headers: HeaderIndex,
   /// The block being built: each command's JSON and result.
@@ -135,10 +150,11 @@ pub(crate) struct Submitted<'a> {
 }
 
 impl Chain {
-  pub(crate) fn new(id: ChainId, machine: Machine, spv_window: Option<u64>) -> Self {
+  pub(crate) fn new(id: ChainId, machine: Machine, forks: Forks, spv_window: Option<u64>) -> Self {
     Self {
       id,
       machine,
+      forks,
       blocks: Vec::new(),
       headers: Rc::default(),
       pending: Vec::new(),
@@ -270,13 +286,21 @@ impl Chain {
     )
   }
 
+  /// `base` with the flags of `forks` for the block being built, which
+  /// carries the parent's fork number.
+  fn fork_flags(&self, base: Flags, forks: &[Fork]) -> Flags {
+    let parent = self.head().header.fields();
+    let fork_number = u32::try_from(parent.fork_state & 0xffff_ffff).unwrap_or(u32::MAX);
+    self.forks.flags(base, forks, self.id, parent.height + 1, fork_number)
+  }
+
   /// The environment a command's payload runs in on the block being
   /// built.
   fn payload_env(&self, settings: &ExecSettings, req_key: PactHash, payload: &Payload, mode: ExecutionMode) -> TxEnv {
     let meta = &payload.meta;
     let mut env = TxEnv::new(Hash(req_key.as_bytes().to_vec().into()));
     env.mode = mode;
-    env.flags = settings.flags;
+    env.flags = self.fork_flags(settings.flags, &PAYLOAD_FORKS);
     env.namespace_policy = settings.namespace_policy.clone();
     env.gas_model = settings.gas_model;
     if settings.gas_model == GasModel::Table {
@@ -369,6 +393,7 @@ impl Chain {
           verifiers,
           size: sub.size,
           miner,
+          fee_flags: self.fork_flags(apply::fee_flags(), &FEE_FORKS),
         };
         apply::apply_cmd(&mut self.machine, env, &paying, run)?
       },
@@ -473,42 +498,51 @@ impl Chain {
       verifiers: &[],
       size: sub.size,
       miner,
+      fee_flags: self.fork_flags(apply::fee_flags(), &FEE_FORKS),
     };
     apply::buy_gas(&mut self.machine, env, &paying).map(|_| ())
   }
 
-  /// Runs a genesis transaction with `caps` granted and adds it to the
-  /// genesis block.
-  pub(crate) fn execute_genesis(
-    &mut self,
-    command_json: Vec<u8>,
-    req_key: PactHash,
-    payload: Payload,
-    caps: &[QualifiedName],
-    chain: ChainData,
-  ) -> Result<(), Box<PactError>> {
-    let PactRpc::Exec(exec) = payload.rpc else {
+  /// Runs a genesis transaction as Chainweb's `runGenesisPayload` does,
+  /// with `coin.GENESIS` and `coin.COINBASE` granted, no gas and the simple
+  /// namespace policy, and adds it to the genesis block.
+  pub(crate) fn execute_genesis(&mut self, tx: &GenesisTx, chain: ChainData) -> Result<(), Box<PactError>> {
+    let PactRpc::Exec(exec) = &tx.payload.rpc else {
       return Err(Box::new(unhandled("a genesis transaction runs code")));
     };
+    let req_key = tx.command.hash;
     let mut env = TxEnv::new(Hash(req_key.as_bytes().to_vec().into()));
     env.chain = chain;
-    env.data = exec.data;
-    env.signers = payload.signers.iter().map(apply::signer).collect();
+    env.data = exec.data.clone();
+    env.signers = tx.payload.signers.iter().map(apply::signer).collect();
+    env.flags = self.forks.flags(
+      Flags::default().with(Flag::DisableRuntimeRtc),
+      &GENESIS_FORKS,
+      self.id,
+      0,
+      0,
+    );
     self.machine.set_tx_env(env);
-    let granted = caps.iter().map(|name| QualCap {
-      name: name.clone(),
+    let coin = |name: &str| QualCap {
+      name: QualifiedName {
+        name: name.into(),
+        module: kda_pact_value::ModuleName::new("coin", None),
+      },
       args: Vec::new(),
-    });
-    let tx = self.machine.exec_granted(&exec.code, granted);
-    let values = tx.result?;
-    let tx = TxResult {
+    };
+    let tx_result = self
+      .machine
+      .exec_granted(&exec.code, [coin("GENESIS"), coin("COINBASE")]);
+    let values = tx_result.result?;
+    let tx_result = TxResult {
       result: Ok(values),
-      ..tx
+      ..tx_result
     };
     let report = FailureReport::Chain { gas_limit: 0 };
-    self
-      .pending
-      .push((command_json, CommandResult::from_tx_result(req_key, tx, report)));
+    self.pending.push((
+      tx.command.to_json().into_bytes(),
+      CommandResult::from_tx_result(req_key, tx_result, report),
+    ));
     Ok(())
   }
 
@@ -541,7 +575,8 @@ impl Chain {
       gas_price: Decimal::default(),
       ..self.chain_data("", 0, Decimal::default())
     };
-    let tx = apply::coinbase(&mut self.machine, env, miner, reward);
+    let flags = self.fork_flags(apply::fee_flags(), &FEE_FORKS);
+    let tx = apply::coinbase(&mut self.machine, env, miner, reward, flags);
     self.coinbase = Some(apply::coinbase_output(tx, &parent)?);
     Ok(())
   }

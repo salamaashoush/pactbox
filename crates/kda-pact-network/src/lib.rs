@@ -41,11 +41,11 @@ pub mod version;
 
 pub use apply::GasPurchaseFailure;
 pub use chain::{Block, Chain, ChainSpv, ExecSettings, Fees};
-pub use genesis::{Account, Genesis, GenesisTx};
+pub use genesis::{Account, GenesisTx};
 pub use graph::{ChainGraph, ChainId};
 pub use miner::Miner;
 pub use network::{Backend, BlockTime, LocalOptions, LocalResult, Mining, Network, NetworkConfig, NetworkError};
 pub use spv::{OutputProof, ProofError};
 pub use tx::{Tx, cap};
 pub use validate::{InsertError, Limits};
-pub use version::ChainwebVersion;
+pub use version::{ChainwebVersion, Fork, ForkHeight, Forks, OnChains};

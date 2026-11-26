@@ -9,8 +9,7 @@ mod tests {
   use kda_pact_crypto::decode_base16;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{
-    Backend, ChainGraph, ChainId, ChainwebVersion, ExecSettings, Genesis, Mining, Network, NetworkConfig, OutputProof,
-    Tx, cap,
+    Backend, ChainGraph, ChainId, ChainwebVersion, ExecSettings, Mining, Network, NetworkConfig, OutputProof, Tx, cap,
   };
   use kda_pact_num::Decimal;
   use kda_pact_value::json::Json;
@@ -326,7 +325,7 @@ mod tests {
     let mut net = Network::new(NetworkConfig {
       version: ChainwebVersion::development_with(ChainGraph::triangle()),
       settings: ExecSettings::permissive(),
-      genesis: Genesis::default(),
+      genesis: false,
       ..NetworkConfig::development()
     })
     .expect("no genesis");
@@ -449,7 +448,7 @@ mod tests {
     let mut net = Network::new(NetworkConfig {
       version: ChainwebVersion::development_with(ChainGraph::pair()),
       settings: ExecSettings::permissive(),
-      genesis: Genesis::default(),
+      genesis: false,
       mining: Mining::Manual,
       backend: Backend::Memory,
       ..NetworkConfig::development()

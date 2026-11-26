@@ -1,28 +1,141 @@
-//! What every chain starts with. Chainweb's development network installs
-//! the `ns` module with the `free`, `user`, `kadena` and `util`
-//! namespaces, the `coin` contract with its interfaces, and funds the test
-//! accounts `sender00` to `sender09`, whose keys are public.
+//! What every chain starts with: its version's genesis block, built as
+//! Chainweb's `ea` tool builds it. Each transaction comes from a request
+//! YAML file copied from chainweb-node (`genesis/<version>/`, whose README
+//! names the revision), built as Pact 4's `pact -a` builds it. `ea` then
+//! sets the payload's creation time to 0 and its TTL to two days and
+//! encodes it again, keeping the request key and signatures of the payload
+//! it was built with, so a genesis command's hash is not the hash of its
+//! own payload text.
 
-use std::fmt::Write as _;
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use kda_pact_value::{Field, ModuleName, Object, PactValue, QualifiedName};
+use kda_pact_api::{ApiPublicMeta, ApiRequest, Command, Payload, RequestError, RequestFiles};
+use kda_pact_num::Integer;
+use kda_pact_value::Time;
 
-use crate::tx::Tx;
+use crate::graph::ChainId;
+use crate::version::{ChainwebVersion, GenesisRequest};
 
-/// A genesis transaction and the capabilities Chainweb grants it without
-/// a signature (`coin.GENESIS`, `coin.COINBASE`).
-#[derive(Clone, Debug)]
-pub struct GenesisTx {
-  pub tx: Tx,
-  pub caps: Vec<QualifiedName>,
+/// `defaultMaxTTL`, two days in seconds, which `ea` gives every genesis
+/// payload.
+const EA_TTL: i64 = 172_800;
+
+/// The files of a version's genesis directory, by path within it.
+pub type GenesisFiles = &'static [(&'static str, &'static str)];
+
+macro_rules! genesis_file {
+  ($path:literal) => {
+    ($path, include_str!(concat!("../genesis/development/", $path)))
+  };
 }
 
-/// The transactions of every chain's genesis block, in order. They run
-/// with no execution flags, the simple namespace policy and no gas.
-#[derive(Clone, Debug, Default)]
-pub struct Genesis {
-  pub transactions: Vec<GenesisTx>,
+pub(crate) const DEVELOPMENT_FILES: GenesisFiles = &[
+  genesis_file!("pact/coin-contract/v1/load-fungible-asset.yaml"),
+  genesis_file!("pact/coin-contract/v1/fungible-v1.pact"),
+  genesis_file!("pact/coin-contract/v4/load-fungible-xchain-v1.yaml"),
+  genesis_file!("pact/coin-contract/v4/fungible-xchain-v1.pact"),
+  genesis_file!("pact/coin-contract/v2/load-fungible-asset-v2.yaml"),
+  genesis_file!("pact/coin-contract/v2/fungible-v2.pact"),
+  genesis_file!("pact/coin-contract/install-coin-contract.yaml"),
+  genesis_file!("pact/coin-contract/coin-install.pact"),
+  genesis_file!("pact/gas-payer/load-gas-payer.yaml"),
+  genesis_file!("pact/gas-payer/gas-payer-v1.pact"),
+  genesis_file!("pact/genesis/ns-v2.yaml"),
+  genesis_file!("pact/namespaces/ns-install.pact"),
+  genesis_file!("pact/genesis/devnet/keysets.yaml"),
+  genesis_file!("pact/genesis/devnet/allocations.yaml"),
+  genesis_file!("pact/genesis/devnet/grants0.yaml"),
+  genesis_file!("pact/genesis/devnet/grantsN.yaml"),
+];
+
+/// A genesis transaction: the command its block holds, and its payload.
+#[derive(Clone, Debug)]
+pub struct GenesisTx {
+  pub command: Command,
+  pub payload: Payload,
+}
+
+/// Every genesis transaction of `version`, with the chains that hold it,
+/// in block order.
+///
+/// # Errors
+///
+/// A request file that is missing or does not build.
+pub fn transactions(version: &ChainwebVersion) -> Result<Vec<(GenesisRequest, GenesisTx)>, RequestError> {
+  let recipe = version.genesis;
+  recipe
+    .requests
+    .iter()
+    .map(|request| Ok((*request, build(recipe.files, request.file)?)))
+    .collect()
+}
+
+/// The genesis transactions `chain` holds.
+pub fn on_chain(transactions: &[(GenesisRequest, GenesisTx)], chain: ChainId) -> impl Iterator<Item = &GenesisTx> {
+  transactions
+    .iter()
+    .filter(move |(request, _)| request.holds(chain))
+    .map(|(_, tx)| tx)
+}
+
+fn build(files: GenesisFiles, file: &str) -> Result<GenesisTx, RequestError> {
+  let yaml = Embedded { files, dir: "" }.read(file)?;
+  let embedded = Embedded {
+    files,
+    dir: file.rsplit_once('/').map_or("", |(dir, _)| dir),
+  };
+  let request = ApiRequest::from_yaml(&String::from_utf8_lossy(&yaml))?;
+  let now = Time::from_posix_micros(0);
+  let built = request.legacy_signed_command(&embedded, now)?;
+  let meta = Payload::from_json(&built.cmd)?.meta;
+  let stamped = ApiRequest {
+    public_meta: Some(ApiPublicMeta {
+      chain_id: Some(meta.chain_id),
+      sender: Some(meta.sender),
+      gas_limit: Some(meta.gas_limit),
+      gas_price: Some(meta.gas_price),
+      ttl: Some(Integer::from(EA_TTL)),
+      creation_time: Some(Integer::ZERO),
+    }),
+    ..request
+  };
+  let cmd = stamped.legacy_signed_command(&embedded, now)?.cmd;
+  let payload = Payload::from_json(&cmd)?;
+  let command = Command {
+    cmd,
+    hash: built.hash,
+    sigs: built.sigs,
+  };
+  Ok(GenesisTx { command, payload })
+}
+
+/// A genesis directory held in the binary, read from `dir` within it.
+struct Embedded<'a> {
+  files: GenesisFiles,
+  dir: &'a str,
+}
+
+impl RequestFiles for Embedded<'_> {
+  fn read(&self, name: &str) -> Result<Vec<u8>, RequestError> {
+    let mut path: Vec<&str> = self.dir.split('/').filter(|s| !s.is_empty()).collect();
+    for segment in name.split('/') {
+      match segment {
+        "" | "." => {},
+        ".." => {
+          path.pop();
+        },
+        s => path.push(s),
+      }
+    }
+    let path = path.join("/");
+    match self.files.iter().find(|(p, _)| *p == path) {
+      Some((_, text)) => Ok(text.as_bytes().to_vec()),
+      None => Err(RequestError::Io {
+        path: PathBuf::from(path),
+        error: std::io::ErrorKind::NotFound.into(),
+      }),
+    }
+  }
 }
 
 /// A funded development account; its keys are Kadena's published
@@ -111,73 +224,3 @@ pub const ACCOUNTS: [Account; 10] = [
     "190000000.0",
   ),
 ];
-
-const NS: &str = include_str!("../genesis/ns.pact");
-const FUNGIBLE_V2: &str = include_str!("../genesis/fungible-v2.pact");
-const FUNGIBLE_XCHAIN_V1: &str = include_str!("../genesis/fungible-xchain-v1.pact");
-const COIN_V5: &str = include_str!("../genesis/coin-v5.pact");
-const UTIL_NS: &str = include_str!("../genesis/util-ns.pact");
-
-impl Genesis {
-  /// The development genesis; `sender00` administers the namespaces.
-  #[must_use]
-  pub fn development() -> Self {
-    let admin = ACCOUNTS[0].public_key;
-    let keysets = |names: &[&str]| keyset_data(names.iter().map(|n| (*n, admin)));
-    let mut grants = String::new();
-    for a in ACCOUNTS {
-      let _ = writeln!(
-        grants,
-        "(coin.coinbase \"{0}\" (read-keyset \"{0}\") {1})",
-        a.name, a.balance
-      );
-    }
-    let grant_data = keyset_data(ACCOUNTS.iter().map(|a| (a.name, a.public_key)));
-    let coin = |name: &str| QualifiedName {
-      name: name.into(),
-      module: ModuleName::new("coin", None),
-    };
-    let tx = |tx: Tx, caps: Vec<QualifiedName>| GenesisTx { tx, caps };
-    Self {
-      transactions: vec![
-        tx(
-          Tx::exec(NS)
-            .data(keysets(&["ns-admin-keyset", "ns-operate-keyset", "ns-genesis-keyset"]))
-            .signer(admin, Vec::new())
-            .nonce("genesis-ns"),
-          Vec::new(),
-        ),
-        tx(
-          Tx::exec(format!(
-            "{FUNGIBLE_V2}\n{FUNGIBLE_XCHAIN_V1}\n{COIN_V5}\n(create-table coin.coin-table)\n(create-table coin.allocation-table)"
-          ))
-          .nonce("genesis-coin"),
-          Vec::new(),
-        ),
-        tx(
-          Tx::exec(UTIL_NS)
-            .data(keysets(&["util-ns-users", "util-ns-admin"]))
-            .signer(admin, Vec::new())
-            .nonce("genesis-util"),
-          Vec::new(),
-        ),
-        tx(
-          Tx::exec(grants)
-            .data(grant_data)
-            .nonce("genesis-grants"),
-          vec![coin("GENESIS"), coin("COINBASE")],
-        ),
-      ],
-    }
-  }
-}
-
-/// Message data holding a one-key keyset under each name.
-fn keyset_data<'a>(keysets: impl Iterator<Item = (&'a str, &'a str)>) -> PactValue {
-  PactValue::Object(Arc::new(Object::from_fields(keysets.map(|(name, key)| {
-    (
-      Field(name.into()),
-      PactValue::List(Arc::new([PactValue::String(key.into())])),
-    )
-  }))))
-}

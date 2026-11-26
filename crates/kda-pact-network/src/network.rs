@@ -18,7 +18,7 @@ use kda_pact_vm::{ChainData, Machine, PactError, TxEnv};
 
 use crate::apply::GasPurchaseFailure;
 use crate::chain::{Block, Chain, ExecSettings, Fees, Submitted};
-use crate::genesis::Genesis;
+use crate::genesis;
 use crate::graph::ChainId;
 use crate::header::{
   BlockHash, HeaderFields, PARENT_POSITION, PAYLOAD_POSITION, development_target, genesis_parent_hash,
@@ -66,7 +66,9 @@ pub struct NetworkConfig {
   pub version: ChainwebVersion,
   pub backend: Backend,
   pub settings: ExecSettings,
-  pub genesis: Genesis,
+  /// Start every chain from its version's genesis block; without it the
+  /// genesis blocks hold nothing.
+  pub genesis: bool,
   pub mining: Mining,
   /// The genesis headers' creation time, in microseconds since the POSIX
   /// epoch.
@@ -89,7 +91,7 @@ impl NetworkConfig {
       version: ChainwebVersion::development(),
       backend: Backend::Memory,
       settings: ExecSettings::chainweb(),
-      genesis: Genesis::development(),
+      genesis: true,
       mining: Mining::PerCommand,
       genesis_time: DEVELOPMENT_GENESIS_TIME,
       block_time: BlockTime::Interval(30_000_000),
@@ -108,6 +110,8 @@ pub enum NetworkError {
   UnknownChain(ChainId),
   /// A chain's database could not be opened.
   Database(ChainId, String),
+  /// A genesis request file that does not build.
+  GenesisRequest(String),
   /// A genesis transaction failed.
   Genesis(ChainId, usize, Box<PactError>),
   /// The miner's coinbase failed.
@@ -128,6 +132,7 @@ impl fmt::Display for NetworkError {
     match self {
       Self::UnknownChain(c) => write!(f, "Unknown chain id: {c}"),
       Self::Database(c, e) => write!(f, "chain {c}: cannot open its database: {e}"),
+      Self::GenesisRequest(e) => write!(f, "genesis: {e}"),
       Self::Genesis(c, i, e) => write!(f, "chain {c}: genesis transaction {i} failed: {e}"),
       Self::Coinbase(c, e) => write!(f, "chain {c}: the coinbase failed: {e}"),
       Self::GasPurchase(e) => write!(f, "{e}"),
@@ -204,6 +209,11 @@ impl Network {
       limits,
     } = config;
     let graph = version.graph.clone();
+    let transactions = if genesis {
+      genesis::transactions(&version).map_err(|e| NetworkError::GenesisRequest(e.to_string()))?
+    } else {
+      Vec::new()
+    };
     let mut chains = Vec::with_capacity(graph.order());
     for cid in graph.chains() {
       let db: Box<dyn PactDb> = match &backend {
@@ -212,13 +222,9 @@ impl Network {
         Backend::Sqlite(dir) => open_sqlite(dir, cid)?,
       };
       let machine = Machine::new(db, TxEnv::new(Hash(Vec::new().into())));
-      let mut chain = Chain::new(cid, machine, spv_proof_window);
+      let mut chain = Chain::new(cid, machine, version.forks.clone(), spv_proof_window);
       let parent = genesis_parent_hash(version.code, cid);
-      for (i, g) in genesis.transactions.iter().enumerate() {
-        let payload = g
-          .tx
-          .payload(&version.name, cid, genesis_time / 1_000_000, &format!("genesis-{i}"));
-        let command = g.tx.command(&payload);
+      for (i, tx) in genesis::on_chain(&transactions, cid).enumerate() {
         let chain_data = ChainData {
           chain_id: cid.to_string().into(),
           block_height: 0,
@@ -227,13 +233,7 @@ impl Network {
           ..ChainData::default()
         };
         chain
-          .execute_genesis(
-            command.to_json().into_bytes(),
-            command.hash,
-            payload,
-            &g.caps,
-            chain_data,
-          )
+          .execute_genesis(tx, chain_data)
           .map_err(|e| NetworkError::Genesis(cid, i, e))?;
       }
       let adjacents = graph

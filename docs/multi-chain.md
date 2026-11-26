@@ -21,14 +21,64 @@ pact test --chains 3 tests/
 (`singleton`, `pair`, `triangle`, `petersen`, `twenty`), the graphs
 Chainweb braids its chains with. `--network-id` names the network the
 session's commands carry (`development` by default). `--genesis` starts
-every chain with the development genesis: the `coin` contract and its
-interfaces, the `ns` module with the `free`, `user`, `kadena` and `util`
-namespaces, and the accounts `sender00` to `sender09`, funded and keyed
-with the published development keys.
+every chain with Chainweb's `development` genesis, payload for payload
+(`kda-pact-network/genesis/development` names the chainweb-node revision
+it is copied from):
+
+- `fungible-v1`, `fungible-xchain-v1`, `fungible-v2`, `coin` (v6) and
+  `gas-payer-v1`, at the root.
+- The `ns` module (v2) with the `kadena`, `user` and `free` namespaces;
+  `ns-admin-keyset` and `ns-operate-keyset` hold `sender00`'s key.
+- The accounts `sender00` to `sender09`, funded with 100,000,000 to
+  190,000,000 and keyed with the published development keys; `multi-00-01`
+  (101,000,000, both `sender00`'s and `sender01`'s keys);
+  `multi-02-03-04-any` (123,400,000, any of `sender02`, `sender03` and
+  `sender04`'s keys); and `e7f7634e...11805` (150), on every chain.
+- The allocations `allocation00` to `allocation02`, `allocation-test01`
+  and `allocation-test02`, each with an account guarded by the keyset of
+  its name; on chain 0, `allocation00` to `allocation02` also hold
+  100,000 to pay for releasing them.
+
+There is no `util` namespace: on mainnet `util` arrived after genesis, as
+ordinary transactions.
 
 From a script, `(env-chains 10)`, `(env-chains "petersen")` or
 `(env-chains "petersen" true)` (with genesis) starts the session over on a
 new network, as `(load file true)` starts it over on a new database.
+
+## Forks
+
+A network's version carries Chainweb's fork table: where each of its 37
+forks activates on each chain, by height or by fork number. `development`
+has every fork at genesis except `migratePlatformShare`, which never
+activates, and schedules no upgrade transactions, so a network runs
+today's rules from its first block.
+
+Four forks change what the VM does, through the execution flags Chainweb
+sets before them (`guardDisablePact*Flags`); the network takes them from
+the table for each command, the gas purchase and redemption, the coinbase
+and the genesis transactions, and under `development` sets none:
+
+- `chainweb228Pact` (Pact 5.1): `DisablePact51`.
+- `chainweb230Pact` (Pact 5.2 and 5.3): `DisablePact52`, `DisablePact53`
+  and `DisableReentrancyCheck`.
+- `chainweb231Pact` (Pact 5.4): `DisablePact54`.
+- `Chainweb32` (Pact 5.4.1), by fork number: `DisablePact54Fix`.
+
+Everything else a fork changes exists only in its post-fork form, which
+is all `development` needs:
+
+- Forks before `pact5` select Pact 4 behaviour, and the VM is Pact 5 only.
+- Outside the VM, `chainweb228Pact` also selects the module serialiser,
+  `chainweb230Pact` removes duplicates from `keys`, `chainweb231Pact`
+  bounds an SPV proof's root and changes its error text, and `Chainweb31`
+  starts fork numbering and changes the initial gas model (`development`
+  uses `post32GasModel` throughout). `migratePlatformShare` rewrites
+  keysets at its height.
+- Upgrade transactions: every version that has them (mainnet01,
+  testnet04, testnet06, recap-development) schedules Pact 4 commands
+  before the Pact 5 fork, and a Pact 5 node refuses to run them. Replaying
+  them waits for a Pact 4 evaluator.
 
 ## Chains
 

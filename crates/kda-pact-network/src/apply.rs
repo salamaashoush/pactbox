@@ -57,6 +57,8 @@ pub(crate) struct Paying<'a> {
   /// Bytes of the payload text and its signatures' JSON.
   pub size: usize,
   pub miner: &'a Miner,
+  /// The flags buying and redeeming gas run with.
+  pub fee_flags: Flags,
 }
 
 /// `initialGasOf` on Chainweb's `post32GasModel`: a hundredth of a gas a
@@ -125,8 +127,9 @@ fn suffixed(req_key: PactHash, suffix: &[u8]) -> Hash {
   Hash(bytes.into())
 }
 
-/// The flags buy-gas, redeem-gas and coinbase run with.
-fn fee_flags() -> Flags {
+/// The flags buy-gas, redeem-gas and coinbase run with on the current
+/// fork, before those the version's forks add.
+pub(crate) fn fee_flags() -> Flags {
   Flags::default().with(Flag::DisableRuntimeRtc)
 }
 
@@ -166,12 +169,12 @@ fn pact_events(tx: &mut TxResult) -> Vec<PactEvent> {
     .collect()
 }
 
-/// Runs `code` with `granted` in force and no gas charged, as Chainweb
-/// runs its own redeem-gas and coinbase terms.
-fn run_free(machine: &mut Machine, mut env: TxEnv, code: &str, granted: QualCap) -> TxResult {
+/// Runs `code` with `granted` in force, no gas charged and `flags`, as
+/// Chainweb runs its own redeem-gas and coinbase terms.
+fn run_free(machine: &mut Machine, mut env: TxEnv, code: &str, granted: QualCap, flags: Flags) -> TxResult {
   env.gas_model = GasModel::Free;
   env.gas_limit = None;
-  env.flags = fee_flags();
+  env.flags = flags;
   env.namespace_policy = NamespacePolicy::Simple;
   env.verifiers.clear();
   machine.set_tx_env(env);
@@ -217,7 +220,7 @@ pub(crate) fn buy_gas(machine: &mut Machine, env: TxEnv, paying: &Paying<'_>) ->
   buy_env.verifiers.clear();
   buy_env.gas_model = GasModel::Table;
   buy_env.gas_limit = Some(BUY_GAS_LIMIT);
-  buy_env.flags = fee_flags();
+  buy_env.flags = paying.fee_flags;
   buy_env.namespace_policy = NamespacePolicy::Simple;
   machine.set_tx_env(buy_env);
   let code = format!("(coin.buy-gas {} (read-decimal \"total\"))", literal(sender));
@@ -342,6 +345,7 @@ pub(crate) fn apply_cmd(
       literal(sender)
     ),
     coin_cap("GAS", Vec::new()),
+    paying.fee_flags,
   );
   if let Err(e) = &redeemed.result {
     return Err(GasPurchaseFailure::RedeemGas(rk, message(e)));
@@ -451,7 +455,7 @@ fn verifier_error(text: &str) -> OnChainError {
 /// `applyCoinbase`: `coin.coinbase` pays `reward` to the miner, run with
 /// `COINBASE` granted, no gas and no signers. `hash` is the transaction
 /// hash Chainweb gives it, the text of the parent block's hash.
-pub(crate) fn coinbase(machine: &mut Machine, env: TxEnv, miner: &Miner, reward: &Decimal) -> TxResult {
+pub(crate) fn coinbase(machine: &mut Machine, env: TxEnv, miner: &Miner, reward: &Decimal, flags: Flags) -> TxResult {
   let mut env = env;
   env.data = object(vec![
     ("miner-keyset", miner.keyset()),
@@ -466,6 +470,7 @@ pub(crate) fn coinbase(machine: &mut Machine, env: TxEnv, miner: &Miner, reward:
       literal(&miner.account)
     ),
     coin_cap("COINBASE", Vec::new()),
+    flags,
   )
 }
 
