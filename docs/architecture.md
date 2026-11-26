@@ -448,6 +448,11 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
 - The coinbase's request key is the text of the parent block's hash, 43
   bytes rather than a 32-byte hash, base64url-encoded again in its
   output (`kda-pact-network`, `apply::coinbase_output`).
+- Chainweb keeps a defpact under `PactId "<id>"`, Haskell's `show` of
+  Pact 4's id, and names it so in the write's log, which enters the
+  command's log hash; Pact's own databases use the bare id
+  (`kda-chainweb-pact`, `PactState`; `kda-chainweb-store`,
+  `tests/snapshot.rs`, against chainweb-node's outputs).
 - A verifier plugin charges whole gas from the gas left rounded up, and
   only the difference in milligas is charged to the command. Plugins see
   Pact 4 values (a decimal loses its trailing zeros); the Hyperlane

@@ -127,8 +127,12 @@ outputs hash is compared. To come:
 `kda-chainweb-store` (exists). Persistence for the node, in a directory.
 `blocks.sqlite` holds the header store (by hash) and the payload store
 (payloads with outputs by payload hash). It also holds each chain's
-branch, its header at each height from genesis to the head with the
-transaction id the block's Pact state ended at, and so the cut. Each
+branch, its header at each height from where the chain started to the
+head with the transaction id the block's Pact state ended at, and so the
+cut of what Pact ran; and, apart from it, the cut the node follows
+(`set_cut`, `stored_cut`), which runs ahead of Pact. A branch starts at
+genesis or at an imported snapshot (`start_branch`); headers below a
+snapshot join it for SPV with no state of their own. Each
 chain's Pact state is `chain-<id>.sqlite` (`kda-pact-db-sqlite`), every
 row kept under the transaction that wrote it, so a block's state is a
 scope away. Opening a
@@ -136,7 +140,9 @@ chain resets its state to the head's ending transaction id, which also
 undoes a block interrupted part way. `Store::init_genesis` starts a chain
 from its genesis payload, run and checked; `Store::replay` fills it from a
 `BlockSource`, with SPV against the chain's own branch and the version's
-proof window (`StoreOracle`). To come: reorganisations (a rewind of the
+proof window (`StoreOracle`). `Store::import_snapshot` starts a chain
+from a chainweb-node's Pact database at a block (below). To come:
+reorganisations (a rewind of the
 branch and the state to a fork point, then the other branch), and pruning.
 
 `kda-chainweb-mempool` (exists). The pending transactions of each chain,
@@ -356,6 +362,16 @@ every Pact change is behind a flag the fork table sets.
   blocks. Cuts at those heights braid and extend across the transition.
   testnet04 (from genesis and across its transition) and development
   are grown from their genesis headers and validate block by block.
+- Snapshot import: chainweb-node 3.2.1's own development databases
+  (`kda-chainweb-data`, `fixtures/development-snapshot`) import at height
+  8 on chains 0 and 1, trimmed from height 20 with a table created later
+  dropped, every row and module checked; the next twelve blocks of each
+  run on the imported state with every outputs hash equal to the node's:
+  transfers, calls into a module and table from before the block, a
+  module deployed after it, a failure, a payload out of gas in `keys`, a
+  cross-chain transfer and its continuation, proved against a header
+  imported below the block. Through `RestSource` against the running node
+  as well.
 - Recent mainnet: 80 blocks, four per chain at heights near 7,439,000
   (`kda-chainweb-data/fixtures`), decode, hash and chain; today's rules
   hold at their heights; every coinbase output is byte for byte the one
@@ -384,9 +400,53 @@ snapshot is what Chainweb's Pact 5 reads from the same database: the
 modules, user tables, keysets, namespaces and defpacts Pact 4 stored, in
 Pact 4's JSON, which `kda-pact-db` decodes as the reference's legacy
 decoders do, and the stored bytes of each module, whose length prices
-every load. To come: the snapshot's format and its import into
-`kda-chainweb-store` (a copy of a node's Pact database at a block, checked
-against the block's header).
+every load.
+
+The snapshot is a chainweb-node's own Pact database of the chain,
+`<database>/0/sqlite/pact-v1-chain-<id>.sqlite`, and the import
+(`Store::import_snapshot`) adopts it rather than converting it. Its Pact
+tables already have the layout the store's chain databases use (a row per
+key and transaction id, `rowkey`, `txid`, `rowdata`, under the same table
+names), so the import copies the file (`VACUUM INTO`, as the node's own
+backup does, one read transaction, so the node may be running), drops the
+checkpointer's bookkeeping (`BlockHistory`, `VersionedTableCreation`,
+`VersionedTableMutation`, `TransactionIndex`) and the user tables created
+after the block, and rewinds the copy to the block's ending transaction
+id with the store's own `reset_to`. Every row keeps its bytes; Pact 4's
+rows are read through the legacy decoding on every read, as before. The
+block's hash must be the one the node's `BlockHistory` holds at its
+height; its header and the headers below it (SPV's window) come from a
+`BlockSource` and start the branch. The copy is checked against the node's
+file: each table's rows and distinct keys as of the block, every module
+decoding, and every module Pact 5 stored hashing again to its own hash
+(`kda-pact-ir`, `rehash`); Pact 4's module hashes are of source text the
+stored module no longer has. Converting into a fresh database would
+instead rewrite every row (on mainnet, the whole Pact state) to get the
+same rows under the same names, and leave two layouts to keep apart; the
+only difference adoption keeps is that tables the node created have its
+`UNIQUE (rowkey, txid)` index where ours declare `(rowkey, txid)`, which
+serve the same reads. Chainweb's defpact rows are keyed `PactId "<id>"`
+(Pact 4's key, which Pact 5 kept and logs), which `PactState` uses for
+every chain, so outputs match whichever wrote the row. What it does not
+carry yet: `TransactionIndex`, the request keys of past blocks, which the
+store has no table for (duplicate checks against recent blocks, `/poll`).
+
+An operator starting mainnet needs a chainweb-node database whose Pact
+state is at or after the block to start from: their own node's (stop it,
+or ask a running one for a copy with `--enable-backup-api
+--backup-directory <dir>` and `POST /chainweb/0.0/mainnet01/make-backup?backupPact`,
+then `GET .../check-backup/<name>`), or a copy someone publishes (the
+chainweb-node docker image's `initialize-db.sh` initialises its database
+from a download; whether that includes the Pact databases, and their
+size, have not been checked here).
+Only `0/sqlite/pact-v1-chain-<id>.sqlite` of each chain is read (twenty
+files); the RocksDB directory is not. A database compacted with
+chainweb-node's `compact` keeps only its target block in `BlockHistory`,
+so it imports at exactly that height. The headers and payloads come from
+any node's REST API (`RestSource`), the block and its SPV window (525,600
+headers on mainnet since `Chainweb32`, fewer if proofs are known to be
+recent). The `import_snapshot` example of `kda-chainweb-store` does both
+steps and replays from the node.
 
 ## Phases
 
@@ -400,8 +460,8 @@ against the block's header).
    over `kda-pact-vm`, and the block executor (done); blocks before the
    `pact5` fork refused as pre-fork.
 3. Store, snapshot bootstrap and mainnet replay. `kda-chainweb-store`
-   (started: stores, branches, Pact state, replay, resume), snapshot
-   import, and the node's `replay` command over `RestSource`. Done: a
+   (started: stores, branches, Pact state, replay, resume, snapshot
+   import), and the node's `replay` command over `RestSource`. Done: a
    mainnet chain starts from a snapshot at or after the `pact5` fork and
    replays to a recent height on all twenty chains with every block's
    outputs hash equal to the node's, and resumes from its store after a

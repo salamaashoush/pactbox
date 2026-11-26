@@ -105,3 +105,50 @@ against the headers below it in its window, so the lowest height of each
 window is recorded only as their parents. `tests/consensus.rs` uses them
 without the network; testnet04 has no bootstrap node and development no
 public network, so `tests/synthetic.rs` grows those from their genesis.
+
+## Development snapshot
+
+`fixtures/development-snapshot` holds chainweb-node's Pact databases of
+the development network's chains 0 and 1 and the blocks it made, for
+importing a chain's state at a block and running the blocks after it
+(`kda-chainweb-store`, `tests/snapshot.rs`). Recorded on 2026-11-26 from
+chainweb-node 3.2.1 (kda-community release `3.2.1`, the
+`ubuntu-22.04` binary, revision `d89bb5307`) and chainweb-mining-client
+0.8 (`ubuntu-22.04`), both run as x86_64 binaries under emulation in a
+Docker container (`ubuntu:22.04` with `ca-certificates libmpfr6 libgmp10
+libssl3 libsnappy1v5 zlib1g liblz4-1 libbz2-1.0 libgflags2.2 zstd`):
+
+```
+chainweb-node --chainweb-version=development --database-directory=/db \
+  --disable-pow --enable-mining-coordination --mining-public-key=<sender00> \
+  --service-port=1848 --service-interface=0.0.0.0 --enable-private
+chainweb-mining-client --node=127.0.0.1:1848 --no-tls --worker=on-demand \
+  '--on-demand-interface="0.0.0.0"' --on-demand-port=1790 \
+  --public-key=<sender00>
+```
+
+Blocks were mined on demand (`POST /make-blocks`) and the commands in
+`requests/` sent to `/send`, built by `pact request` and signed with
+`sender00`, the development network's public test key. On chain 0: at
+height 7 a module `free.snap-test` with a table and a row (`a1`) and a
+transfer (`a2`); at 10 a transfer (`b1`) and a call that runs out of gas
+in `keys` (`b2`); at 11 a second module `free.snap-two` whose deployment
+creates a table and writes to the first one's (`b3`), a cross-chain
+transfer to chain 1 (`b4`) and a failing `enforce` (`b5`); at 17 a read
+and a write of the first table (`b6`) and its `keys` (`b7`). On chain 1,
+at 18, the transfer's continuation (`c1`), proved with the node's
+`/spv` proof. Both chains end at height 20.
+
+`chain-<id>.sqlite.zst` is the node's `0/sqlite/pact-v1-chain-<id>.sqlite`
+after it stopped, as `VACUUM INTO` copies it (the node's own backup copies
+it so), compressed with `zstd -19`: 22 KB and 20 KB, from 250 KB and
+217 KB. `blocks.json` holds both chains' blocks from height 1 to 20 in the
+format of the recordings above, recorded through `RestSource` by
+
+```
+cargo run -p kda-chainweb-sync --example record_blocks -- \
+  http://localhost:1848 development <file> 30 0
+```
+
+and kept to chains 0 and 1. The genesis blocks are the recorded
+development payloads above.

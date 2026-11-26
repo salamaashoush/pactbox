@@ -8,6 +8,8 @@
 //! before the block and touched in it came back twice. The block cache
 //! here records what a block touches and reproduces that list; from
 //! `chainweb230Pact` on, and outside a block, `keys` is the database's.
+//!
+//! Defpacts are kept under Chainweb's key for them, not Pact's.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +60,14 @@ impl BlockCache {
     }
     self.mode = None;
   }
+}
+
+/// Chainweb keeps a defpact under `PactId "<id>"`, Haskell's `show` of
+/// Pact 4's id, which Pact 4 wrote and Pact 5 kept (`convPactId`): rows
+/// a snapshot holds are found under it, and a write's log names it, so it
+/// enters the command's log hash.
+fn stored_defpact_id(id: &DefPactId) -> DefPactId {
+  DefPactId(format!("PactId \"{}\"", id.0).into())
 }
 
 /// The database as Chainweb's block handle presents it. Each engine holds
@@ -200,11 +210,11 @@ impl PactDb for BlockDb {
   }
 
   fn read_defpact(&mut self, id: &DefPactId) -> Result<Option<DefPactState>, DbError> {
-    self.inner.borrow_mut().read_defpact(id)
+    self.inner.borrow_mut().read_defpact(&stored_defpact_id(id))
   }
 
   fn write_defpact(&mut self, id: &DefPactId, state: DefPactState) -> Result<(), DbError> {
-    self.inner.borrow_mut().write_defpact(id, state)
+    self.inner.borrow_mut().write_defpact(&stored_defpact_id(id), state)
   }
 
   fn set_legacy_natives(&mut self, natives: LegacyNatives) -> Result<(), DbError> {
@@ -299,6 +309,21 @@ mod tests {
     } else {
       db.rollback_tx().expect("rollback");
     }
+  }
+
+  #[test]
+  fn defpacts_are_kept_under_chainwebs_key() {
+    let mut state = PactState::new(Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)));
+    let db = state.db();
+    db.begin_tx(ExecutionMode::Transactional).expect("begin");
+    db.write_defpact(&DefPactId("abc".into()), DefPactState::Completed)
+      .expect("write");
+    let logs = db.commit_tx().expect("commit");
+    assert_eq!(&*logs[0].key, "PactId \"abc\"");
+    assert!(matches!(
+      db.read_defpact(&DefPactId("abc".into())),
+      Ok(Some(DefPactState::Completed))
+    ));
   }
 
   #[test]

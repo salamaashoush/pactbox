@@ -1,0 +1,22 @@
+code: |-
+  (namespace 'free)
+  (module snap-two GOV
+    (defcap GOV () (enforce-keyset "free.snap-ks"))
+    (defschema s v:integer)
+    (deftable t2:{s})
+    (defun bump (k:string) (with-default-read t2 k { "v": 0 } { "v" := v } (write t2 k { "v": (+ v 1) }))))
+  (create-table t2)
+  (bump "x")
+  (free.snap-test.put "c" 3 "from snap-two's deploy")
+nonce: b3-deploy
+keyPairs:
+  - public: 368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca
+    secret: 251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898
+networkId: development
+publicMeta:
+  chainId: "0"
+  sender: sender00
+  gasLimit: 100000
+  gasPrice: 0.00000001
+  ttl: 28800
+  creationTime: 1795721200

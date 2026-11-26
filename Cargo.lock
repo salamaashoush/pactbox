@@ -1320,6 +1320,7 @@ dependencies = [
  "kda-chainweb-sync",
  "kda-chainweb-version",
  "kda-pact-api",
+ "kda-pact-crypto",
  "kda-pact-db",
  "kda-pact-db-sqlite",
  "kda-pact-ir",
@@ -1328,6 +1329,7 @@ dependencies = [
  "kda-pact-value",
  "kda-pact-vm",
  "rusqlite",
+ "ruzstd",
 ]
 
 [[package]]

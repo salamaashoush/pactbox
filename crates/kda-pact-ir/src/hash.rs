@@ -13,6 +13,7 @@ use kda_pact_value::{CapToken, FullyQualifiedName, Hash, ModuleHash, ModuleName,
 
 use crate::cbor::{Locations, encode_interface, encode_module};
 use crate::def::{CapMeta, Def, Governance, IfDef, Interface, ManagedMeta, Module, Step, TopLevel};
+use crate::env::ModuleData;
 use crate::term::{Body, ConstValue, Expr, Name, NameKind};
 
 /// A module's references to its own members carry this hash until the
@@ -61,27 +62,60 @@ pub fn interface_hash(i: &Interface) -> ModuleHash {
 /// entity steps keep their hashes, as the reference's do.
 pub fn hash_module(m: &mut Module) {
   let hash = module_hash(m);
+  pin_module(m, &hash);
+  m.hash = hash;
+}
+
+/// `hashInterfaceAndReplace` without its gas charge.
+pub fn hash_interface(i: &mut Interface) {
+  let hash = interface_hash(i);
+  pin_interface(i, &hash);
+  i.hash = hash;
+}
+
+/// The hash of a module or interface as stored after deployment, taken
+/// again: its references to itself put back to the placeholder they held
+/// when it was first hashed. A module Pact 5 deployed hashes to its own
+/// hash; one Pact 4 stored carries Pact 4's hash, which this does not
+/// reproduce.
+#[must_use]
+pub fn rehash(m: &ModuleData) -> ModuleHash {
+  match m {
+    ModuleData::Module(m) => {
+      let mut m = Module::clone(m);
+      pin_module(&mut m, &module_placeholder());
+      module_hash(&m)
+    },
+    ModuleData::Interface(i) => {
+      let mut i = Interface::clone(i);
+      pin_interface(&mut i, &interface_placeholder());
+      interface_hash(&i)
+    },
+  }
+}
+
+fn pin_module(m: &mut Module, hash: &ModuleHash) {
   let own = m.name.clone();
   if let Governance::Capability(f) = &mut m.governance {
-    repin_fqn(f, &own, &hash);
+    repin_fqn(f, &own, hash);
   }
   for def in &mut m.defs {
     match def {
-      Def::Defun(d) => repin_body(&mut d.body, &own, &hash),
-      Def::Const(d) => repin_const(&mut d.value, &own, &hash),
+      Def::Defun(d) => repin_body(&mut d.body, &own, hash),
+      Def::Const(d) => repin_const(&mut d.value, &own, hash),
       Def::Cap(d) => {
-        repin_body(&mut d.body, &own, &hash);
+        repin_body(&mut d.body, &own, hash);
         if let CapMeta::Managed(ManagedMeta::User { manager, .. }) = &mut d.meta {
-          repin_fqn(manager, &own, &hash);
+          repin_fqn(manager, &own, hash);
         }
       },
       Def::Pact(d) => {
         for step in &mut d.steps {
           match step {
-            Step::Plain(b) => repin_body(b, &own, &hash),
+            Step::Plain(b) => repin_body(b, &own, hash),
             Step::WithRollback(b, r) => {
-              repin_body(b, &own, &hash);
-              repin_body(r, &own, &hash);
+              repin_body(b, &own, hash);
+              repin_body(r, &own, hash);
             },
             Step::LegacyEntity { .. } | Step::LegacyEntityWithRollback { .. } => {},
           }
@@ -90,19 +124,15 @@ pub fn hash_module(m: &mut Module) {
       Def::Schema(_) | Def::Table(_) => {},
     }
   }
-  m.hash = hash;
 }
 
-/// `hashInterfaceAndReplace` without its gas charge.
-pub fn hash_interface(i: &mut Interface) {
-  let hash = interface_hash(i);
+fn pin_interface(i: &mut Interface, hash: &ModuleHash) {
   let own = i.name.clone();
   for def in &mut i.defs {
     if let IfDef::Const(d) = def {
-      repin_const(&mut d.value, &own, &hash);
+      repin_const(&mut d.value, &own, hash);
     }
   }
-  i.hash = hash;
 }
 
 /// Hashes a lowered module or interface in place; terms and imports have

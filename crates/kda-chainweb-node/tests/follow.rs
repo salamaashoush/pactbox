@@ -274,6 +274,13 @@ mod tests {
     let first_payloads = counts.lock().expect("a lock").payloads;
     assert_eq!(first_payloads, 20 + above_root);
 
+    // A restart with no root resumes from the cut the store followed.
+    let mut resumed =
+      Follower::start(&store, net.clone(), PeerDb::of([peer.clone()]), Start::Stored).expect("the stored cut");
+    assert_eq!(resumed.cut(), &top);
+    assert_eq!(follow_to_the_end(&mut resumed), 0);
+    assert_eq!(counts.lock().expect("a lock").payloads, first_payloads);
+
     // A restart from the same root takes what the store has.
     let mut again = Follower::start(&store, net, PeerDb::of([peer]), Start::At(ROOT)).expect("a root cut");
     follow_to_the_end(&mut again);

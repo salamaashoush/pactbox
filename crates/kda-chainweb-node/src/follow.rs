@@ -15,9 +15,10 @@
 //! conflict. Both branches of a fork stay in the store.
 //!
 //! Without Pact a node starts from a cut it trusts, as a node bootstrapping
-//! from a state snapshot does: the stored branch's cut when the store has
-//! one, otherwise a cut peers agree on at a given height, whose headers are
-//! checked on their own (hash, proof of work, time) and as a cut.
+//! from a state snapshot does: the cut it last followed, which the store
+//! keeps after every round, or the stored branches' cut; otherwise a cut
+//! peers agree on at a given height, whose headers are checked on their
+//! own (hash, proof of work, time) and as a cut.
 //!
 //! Headers in the store were validated before they were stored, so after a
 //! restart they are taken as they are, and payloads already stored are not
@@ -109,7 +110,7 @@ impl From<CutError> for FollowError {
 /// Where following starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
-  /// The cut of the store's branch.
+  /// The cut the store last followed, or its branches' cut.
   Stored,
   /// The cut peers have at this height on every chain.
   At(u64),
@@ -222,6 +223,7 @@ impl<'s, D: Dial> Follower<'s, D> {
       Start::At(height) => net.root(Some(height))?,
       Start::Tip => net.root(None)?,
     };
+    net.store.set_cut(&cut)?;
     Ok(Self { net, cut })
   }
 
@@ -384,6 +386,7 @@ impl<'s, D: Dial> Follower<'s, D> {
       })
       .collect::<Result<_, _>>()?;
     self.cut = self.cut.join_into_heavier(&net.versions, &theirs, &net.index)?;
+    net.store.set_cut(&self.cut)?;
     let floor = min_height(&self.cut).saturating_sub(DEPTH);
     net.index.headers.retain(|_, h| h.height() >= floor);
     Ok((ordered.len() as u64, payloads))
@@ -485,16 +488,20 @@ impl<D: Dial> Net<'_, D> {
     payloads
   }
 
-  /// The store's branch cut, with the headers it braids with.
+  /// The cut the store last followed, or without one its branches' cut,
+  /// with the headers it braids with.
   fn stored_cut(&mut self) -> Result<Cut, FollowError> {
-    let heads = self.store.cut()?;
-    for h in heads.values() {
+    let cut = match self.store.stored_cut()? {
+      Some(cut) => cut,
+      None => Cut::new(&self.versions, self.store.cut()?)?,
+    };
+    for h in cut.headers().values() {
       if let Some(parent) = self.store.header(&h.parent())? {
         self.index.headers.insert(parent.hash(), parent);
       }
       self.index.headers.insert(h.hash(), h.clone());
     }
-    Ok(Cut::new(&self.versions, heads)?)
+    Ok(cut)
   }
 
   /// A cut peers have at `height` on every chain, or at the lowest height

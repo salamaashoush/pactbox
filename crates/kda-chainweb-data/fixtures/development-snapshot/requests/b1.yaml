@@ -1,0 +1,18 @@
+code: (coin.transfer "sender00" "sender02" 2.0)
+nonce: b1-transfer
+keyPairs:
+  - public: 368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca
+    secret: 251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898
+    caps:
+      - name: coin.GAS
+        args: []
+      - name: coin.TRANSFER
+        args: ["sender00", "sender02", 2.0]
+networkId: development
+publicMeta:
+  chainId: "0"
+  sender: sender00
+  gasLimit: 2000
+  gasPrice: 0.00000001
+  ttl: 28800
+  creationTime: 1795721200

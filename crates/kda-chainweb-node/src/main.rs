@@ -70,7 +70,7 @@ fn follow(
   let version = ChainwebVersion::by_name(network).ok_or_else(|| format!("unknown network {network}"))?;
   let peers = PeerDb::bootstrap(&version);
   let store = Store::open(data, version.clone())?;
-  let start = if !store.cut()?.is_empty() {
+  let start = if store.stored_cut()?.is_some() || !store.cut()?.is_empty() {
     Start::Stored
   } else if let Some(h) = from {
     Start::At(h)
