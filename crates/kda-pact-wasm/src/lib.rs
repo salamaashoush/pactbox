@@ -13,6 +13,7 @@ use kda_pact_ir::{ModuleData, Span};
 use kda_pact_lsp::{Message, Session};
 use kda_pact_repl::check::{self, DiagnosticKind, Severity};
 use kda_pact_repl::files::{Files, Memory};
+use kda_pact_repl::select::{TestSelector, select};
 use kda_pact_repl::{Capture, Channel, Repl, ReplConfig, ReplError, TestOutcome};
 use kda_pact_syntax::Entry;
 use kda_pact_value::ModuleName;
@@ -94,6 +95,34 @@ impl Playground {
     self.finish(&result, before)
   }
 
+  /// Runs the script at `path` as [`runScript`](Self::run_script) does,
+  /// but only through the transaction or expectation around the
+  /// zero-based `line`, the forms before it as setup: what a Run lens on
+  /// that unit asks for. `tests` are that unit's alone.
+  #[wasm_bindgen(js_name = runUnit)]
+  pub fn run_unit(&mut self, path: &str, line: u32) -> String {
+    let unit = self
+      .files
+      .read(path)
+      .map_err(|e| format!("{path}: {e}"))
+      .and_then(|text| {
+        select(
+          &kda_pact_repl::select::list_tests(path, &text),
+          &[TestSelector::Line(line + 1)],
+        )
+        .map_err(|e| e.to_string())
+      });
+    let unit = match unit {
+      Ok(mut units) => units.remove(0),
+      Err(error) => {
+        return json!({ "ok": false, "output": [], "error": error, "errorSpan": null, "tests": [] }).to_string();
+      },
+    };
+    let before = self.repl.results().len();
+    let result = self.repl.run_file_until(path, unit.bytes.end);
+    self.finish_within(&result, before, Some(&unit.span))
+  }
+
   /// Evaluates `code` in the session, as typed at the prompt. Returns
   /// JSON: `ok`, the `output` lines (`channel` `print` or `trace`, `text`,
   /// `span`), the rendered `error` and its `errorSpan`, and the `tests`
@@ -135,6 +164,11 @@ impl Playground {
   }
 
   fn finish(&mut self, result: &Result<(), ReplError>, before: usize) -> String {
+    self.finish_within(result, before, None)
+  }
+
+  /// As [`finish`](Self::finish), keeping only the tests inside `within`.
+  fn finish_within(&mut self, result: &Result<(), ReplError>, before: usize, within: Option<&Span>) -> String {
     let lines = self.capture.lines();
     let output: Vec<Value> = lines[self.seen.min(lines.len())..]
       .iter()
@@ -151,8 +185,15 @@ impl Playground {
       .collect();
     self.seen = lines.len();
     let results = self.repl.results();
+    let inside = |t: &&kda_pact_repl::TestResult| {
+      within.is_none_or(|unit| {
+        let at = |p: kda_pact_ir::LineCol| (p.line, p.col);
+        t.location.source == unit.source && at(unit.start) <= at(t.location.start) && at(t.location.end) <= at(unit.end)
+      })
+    };
     let tests: Vec<Value> = results[before.min(results.len())..]
       .iter()
+      .filter(inside)
       .map(|t| {
         json!({
           "name": t.name.to_string(),

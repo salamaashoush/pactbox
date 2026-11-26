@@ -168,6 +168,11 @@
           "default": true,
           "description": "Show run actions above REPL scripts and tests."
         },
+        "pact.codeLens.verify": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Verify above modules with @model properties."
+        },
         "pact.verify.solver": {
           "type": "string",
           "enum": [

@@ -54,6 +54,7 @@ export type Files = Record<string, string>;
 interface Methods {
   setFiles: [[files: Files], null];
   runScript: [[path: string], RunResult];
+  runUnit: [[path: string, line: number], RunResult];
   eval: [[code: string], RunResult];
   reset: [[], null];
   check: [[path: string, text: string], Diagnostic[]];

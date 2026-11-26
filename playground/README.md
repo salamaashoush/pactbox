@@ -17,8 +17,8 @@ bun run check      # barq check
 ## Layout
 
 - `src/worker/session.worker.ts`: a REPL session over the page's files
-  (`runScript`, `eval`, `check`, `format`, `listTests`, `keygen`, builtin
-  docs). A call that traps (nesting past the browser's stack) answers
+  (`runScript`, `runUnit`, `eval`, `check`, `format`, `listTests`, `keygen`,
+  builtin docs). A call that traps (nesting past the browser's stack) answers
   `stopped` and the worker closes; `src/pact/session.ts` starts a new one
   and hands it the files again.
 - `src/worker/lsp.worker.ts`: the language server, standard LSP JSON-RPC,
@@ -28,7 +28,9 @@ bun run check      # barq check
   `virtualFs` (the workspace, which the session worker reads as its files),
   `EditorTabs` of `CodeEditor`s on `languageClient`, and a bottom panel with
   the `Repl`, `ProblemsPanel` and `TestResults`; `CommandMenu` binds the keys,
-  `ShareDialog` puts the workspace in the link.
+  `ShareDialog` puts the workspace in the link. The server's Run lenses run
+  through the page's session and its reference counts open the references
+  panel; Verify is switched off, since no solver runs in a browser.
 - `src/pact/language.ts`: Pact for `defineLanguage`, highlighting before the
   server's semantic tokens arrive.
 - `src/pact/workspace.ts`: paths and URIs, the examples as trees, the shared

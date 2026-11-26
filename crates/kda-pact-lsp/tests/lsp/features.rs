@@ -897,6 +897,41 @@ fn bad_requests_fail_alone_and_cancelled_ones_are_answered_once() {
 }
 
 #[test]
+fn verify_lens_is_left_out_where_no_solver_runs() {
+  let module = "(module m g\n  (defcap g () true)\n  (defun pos:integer (x:integer)\n    @model [(property (> result 0))]\n    x))\n";
+  let titles = |c: &mut Client, uri: &Uri| -> Vec<String> {
+    c.request::<CodeLensRequest>(CodeLensParams {
+      text_document: document(uri),
+      work_done_progress_params: WorkDoneProgressParams::default(),
+      partial_result_params: PartialResultParams::default(),
+    })
+    .unwrap()
+    .iter()
+    .filter_map(|l| l.command.as_ref().map(|c| c.title.clone()))
+    .collect()
+  };
+  let mut c = Client::start(workspace("verify-on", &[("m.pact", module)]));
+  let uri = c.open("m.pact", module);
+  assert_eq!(titles(&mut c, &uri), ["Verify"]);
+  c.shutdown();
+
+  let caps = ClientCapabilities {
+    workspace: Some(WorkspaceClientCapabilities {
+      configuration: Some(true),
+      ..WorkspaceClientCapabilities::default()
+    }),
+    ..ClientCapabilities::default()
+  };
+  let settings = json!({"codeLens": {"verify": false}, "lints": {"missingDocs": true}});
+  let mut c = Client::start_with(workspace("verify-off", &[("m.pact", module)]), caps, settings);
+  let uri = c.open("m.pact", module);
+  // The lint shows once the server has the settings it asked for.
+  while !c.diagnostics(&uri).iter().any(|d| code_of(d) == "missing-docs") {}
+  assert_eq!(titles(&mut c, &uri), Vec::<String>::new());
+  c.shutdown();
+}
+
+#[test]
 fn verify_lens_reports_counterexamples_as_diagnostics() {
   let module = "(module m g\n  (defcap g () true)\n  (defun pos:integer (x:integer)\n    @model [(property (> result 0))]\n    (enforce (> x 0) \"positive\")\n    x)\n  (defun bad:integer (x:integer)\n    @model [(property (> result 0))]\n    x))\n";
   let root = workspace("verify", &[("m.pact", module)]);

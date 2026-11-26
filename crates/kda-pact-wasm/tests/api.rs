@@ -50,6 +50,31 @@ fn runs_a_script_that_loads_another_file() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn runs_the_unit_at_a_line_after_its_setup() {
+  let mut p = Playground::new();
+  p.set_file("counter.pact", MODULE);
+  p.set_file("main.repl", SCRIPT);
+  // Line 6 is the second bump, which passes only if the first ran before it.
+  let run = parse(&p.run_unit("main.repl", 6));
+  assert_eq!(run["ok"], true, "{run}");
+  let names: Vec<&str> = run["tests"]
+    .as_array()
+    .expect("tests")
+    .iter()
+    .map(|t| t["name"].as_str().expect("name"))
+    .collect();
+  assert_eq!(names, ["second bump"], "{run}");
+  assert_eq!(run["tests"][0]["passed"], true, "{run}");
+  let outside = parse(&p.run_unit("main.repl", 0));
+  assert_eq!(outside["ok"], false, "{outside}");
+  assert!(
+    outside["error"].as_str().is_some_and(|e| e.contains("line 1")),
+    "{outside}"
+  );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn evaluates_against_what_the_script_left() {
   let mut p = Playground::new();
   p.set_file("counter.pact", MODULE);

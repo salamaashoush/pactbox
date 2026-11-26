@@ -24,6 +24,7 @@ import {
   ThemeToggle,
   Toolbar,
   ToolbarSeparator,
+  type VirtualFsEntry,
   Workbench,
   nameOf,
   problemCounts,
@@ -31,9 +32,25 @@ import {
   useCommands,
   virtualFs,
 } from "@barqjs/arc";
-import { CodeEditor, EditorTabs, formatCode, languageClient, portTransport } from "@barqjs/arc/code";
+import {
+  CodeEditor,
+  EditorTabs,
+  findReferences,
+  formatCode,
+  languageClient,
+  portTransport,
+} from "@barqjs/arc/code";
 import { place } from "@barqjs/arc/style";
-import { For, createMemo, createSignal, onCleanup, onSettled } from "@barqjs/core";
+import { type Child, For, createMemo, createSignal, onCleanup, onSettled } from "@barqjs/core";
+import { FileCode } from "@barqjs/lucide/icons/file-code";
+import { FileTerminal } from "@barqjs/lucide/icons/file-terminal";
+import { FileText } from "@barqjs/lucide/icons/file-text";
+import { FlaskConical } from "@barqjs/lucide/icons/flask-conical";
+import { Folder } from "@barqjs/lucide/icons/folder";
+import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
+import { Play } from "@barqjs/lucide/icons/play";
+import { Share2 } from "@barqjs/lucide/icons/share-2";
+import { WandSparkles } from "@barqjs/lucide/icons/wand-sparkles";
 import { readUrlState } from "@barqjs/primitives/url-state";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
 import { EditorView } from "@codemirror/view";
@@ -54,7 +71,31 @@ import {
 
 const SEVERITIES = ["error", "warning", "info", "hint"] as const;
 
+/** An editor's chrome: small corners and 13px interface text, as an IDE sets them. */
+const THEME = {
+  base: "neutral",
+  accent: "blue",
+  radius: "0.375rem",
+  tokens: { light: { "text-sm": "0.8125rem", "text-sm--line-height": "calc(1.125 / 0.8125)" } },
+} as const;
+
+/** The server's settings: a browser has no SMT solver, so no Verify lens. */
+const SERVER_SETTINGS = { codeLens: { verify: false } };
+
+function fileIcon(entry: VirtualFsEntry, expanded: boolean): Child {
+  if (entry.kind === "folder") return expanded ? <FolderOpen /> : <Folder />;
+  if (entry.path.endsWith(".repl")) return <FileTerminal />;
+  if (entry.path.endsWith(".pact")) return <FileCode />;
+  return <FileText />;
+}
+
 type Bottom = "console" | "problems" | "tests";
+
+function isPosition(value: unknown): value is { line: number; character: number } {
+  if (typeof value !== "object" || value === null) return false;
+  const at = value as { line?: unknown; character?: unknown };
+  return typeof at.line === "number" && typeof at.character === "number";
+}
 
 function locationOf(span: SourceSpan): SourceLocation {
   return {
@@ -120,6 +161,8 @@ function Playground() {
   const [cursor, setCursor] = createSignal<StatusCursor>({ line: 1, column: 1 });
   const [sharing, setSharing] = createSignal(false);
   const views = new Map<string, EditorView>();
+  /** What to do with a file's editor once it is up, for a lens that opens another file. */
+  const awaiting = new Map<string, (view: EditorView) => void>();
   let repl: ReplHandle | undefined;
 
   const client = languageClient({
@@ -130,7 +173,44 @@ function Playground() {
     onNavigate: (uri) => show(pathOf(uri)),
     onEdit: (uri, text) => fs.write(pathOf(uri), text),
     onMessage: (message) => toast(message.message),
+    onCommand: lensCommand,
+    initializationOptions: { pact: SERVER_SETTINGS },
+    configuration: (section) => (section === "pact" ? SERVER_SETTINGS : null),
   });
+
+  /**
+   * The server's lenses name commands its editor runs: Run goes to this
+   * page's session, so its output reaches the console and the tests, and a
+   * reference count opens the references panel.
+   */
+  function lensCommand(command: { command: string; arguments?: unknown[] }): boolean {
+    const [uri, at] = command.arguments ?? [];
+    if (typeof uri !== "string") return false;
+    if (command.command === "pact.run") {
+      runScript(pathOf(uri), typeof at === "number" ? at : undefined);
+      return true;
+    }
+    if (command.command === "pact.showReferences" && isPosition(at)) {
+      withEditor(pathOf(uri), (view) => {
+        const line = view.state.doc.line(Math.min(at.line + 1, view.state.doc.lines));
+        view.dispatch({
+          selection: { anchor: Math.min(line.from + at.character, line.to) },
+          scrollIntoView: true,
+        });
+        view.focus();
+        findReferences(view);
+      });
+      return true;
+    }
+    return false;
+  }
+
+  function withEditor(path: string, act: (view: EditorView) => void): void {
+    show(path);
+    const view = views.get(path);
+    if (view === undefined) awaiting.set(path, act);
+    else act(view);
+  }
 
   /** Every file is open in the server, shown or not, so `load` and names resolve across them. */
   function syncServer(): void {
@@ -219,11 +299,20 @@ function Playground() {
       toast("Nothing to run", { description: "Add a .repl script to the workspace." });
       return;
     }
+    runScript(path);
+  }
+
+  /** Runs a script, or with a zero-based `line` the transaction or test there after its setup. */
+  function runScript(path: string, line?: number): void {
     setBottom("console");
     void guarded(async () => {
       await session.call("setFiles", [filesOf(fs)]);
-      const result = await session.call("runScript", [path]);
-      repl?.print({ kind: "info", text: `Ran ${path}` }, ...outputsOf(result));
+      const result =
+        line === undefined
+          ? await session.call("runScript", [path])
+          : await session.call("runUnit", [path, line]);
+      const what = line === undefined ? path : `${path}:${String(line + 1)}`;
+      repl?.print({ kind: "info", text: `Ran ${what}` }, ...outputsOf(result));
       setTests([testNode(path, result), ...tests().filter((node) => node.id !== path)]);
     });
   }
@@ -384,22 +473,27 @@ function Playground() {
         bar={
           <Inline gap={3} justify="between">
             <Inline gap={3}>
-              <Heading level={1} size="md">
+              <Heading level={1} size="sm">
                 Pact playground
               </Heading>
-              <NativeSelect aria-label="Example" value={example()} onChange={chooseExample}>
+              <NativeSelect aria-label="Example" size="sm" value={example()} onChange={chooseExample}>
                 <For each={EXAMPLES}>
                   {(e) => <NativeSelectOption value={e.id}>{e.title}</NativeSelectOption>}
                 </For>
               </NativeSelect>
             </Inline>
             <Toolbar aria-label="Workspace">
-              <Button onPress={run}>Run</Button>
-              <Button variant="outline" onPress={() => runTests(scripts())} disabled={running()}>
+              <Button size="sm" onPress={run}>
+                <Play aria-hidden="true" />
+                Run
+              </Button>
+              <Button size="sm" variant="outline" onPress={() => runTests(scripts())} disabled={running()}>
+                <FlaskConical aria-hidden="true" />
                 Run tests
               </Button>
               <ToolbarSeparator />
-              <Button variant="ghost" onPress={format}>
+              <Button size="sm" variant="ghost" onPress={format}>
+                <WandSparkles aria-hidden="true" />
                 Format
               </Button>
               <ShareDialog
@@ -407,9 +501,15 @@ function Playground() {
                 stateKey={SHARE_KEY}
                 open={sharing()}
                 onOpenChange={setSharing}
-                trigger={<Button variant="ghost">Share</Button>}
+                trigger={
+                  <Button size="sm" variant="ghost">
+                    <Share2 aria-hidden="true" />
+                    Share
+                  </Button>
+                }
               />
-              <ThemeToggle />
+              <ToolbarSeparator />
+              <ThemeToggle size="icon-sm" />
             </Toolbar>
           </Inline>
         }
@@ -432,9 +532,17 @@ function Playground() {
       >
         <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground">
           <ResizablePanel id="files" defaultSize={18} minSize="10rem">
-            <FileExplorer fs={fs} title="Workspace" activePath={active()} onOpen={show} onMove={retarget} onDelete={forget} />
+            <FileExplorer
+              fs={fs}
+              title="Workspace"
+              icon={fileIcon}
+              activePath={active()}
+              onOpen={show}
+              onMove={retarget}
+              onDelete={forget}
+            />
           </ResizablePanel>
-          <ResizableHandle withHandle />
+          <ResizableHandle />
           <ResizablePanel id="main" defaultSize={82}>
             <ResizablePanelGroup orientation="vertical" autoSaveId="pact-playground-main">
               <ResizablePanel id="editor" defaultSize={62} minSize={20}>
@@ -460,10 +568,14 @@ function Playground() {
                       onSubmit={run}
                       onView={(view) => {
                         views.set(tab.id, view);
+                        const act = awaiting.get(tab.id);
+                        awaiting.delete(tab.id);
+                        act?.(view);
                         return () => views.delete(tab.id);
                       }}
                       extensions={[client.document(uriOf(tab.id)), trackCursor]}
                       class={place.fill}
+                      flush
                       lineNumbers
                       folding
                       minHeight="100%"
@@ -472,7 +584,7 @@ function Playground() {
                   )}
                 </EditorTabs>
               </ResizablePanel>
-              <ResizableHandle withHandle />
+              <ResizableHandle />
               <ResizablePanel id="panel" defaultSize={38} minSize={15}>
                 <ResponsiveTabs
                   aria-label="Panels"
@@ -491,17 +603,19 @@ function Playground() {
                       <Repl
                         aria-label="Pact REPL"
                         fill
+                        flush
                         storageKey="pact-playground-repl"
-                        banner="Pact REPL: forms run against what the last script left. Mod+Enter in the editor runs the script."
+                        placeholder="Forms run against what the last script left. Mod+Enter in the editor runs the script."
                         handle={(given) => {
                           repl = given;
                         }}
                         onSubmit={evaluate}
                       />
                     ) : tab.id === "problems" ? (
-                      <ProblemsPanel problems={problems()} onSelect={goTo} />
+                      <ProblemsPanel flush problems={problems()} onSelect={goTo} />
                     ) : (
                       <TestResults
+                        flush
                         tests={tests()}
                         running={running()}
                         onRun={(id) => runTests([fileOfTest(id)])}
@@ -527,7 +641,7 @@ function Playground() {
 
 export function App() {
   return (
-    <ArcProvider theme={{ base: "neutral", accent: "blue" }}>
+    <ArcProvider theme={THEME} density="compact">
       <Playground />
     </ArcProvider>
   );

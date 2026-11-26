@@ -71,7 +71,7 @@ pub(crate) fn lenses(s: &Snapshot, p: &CodeLensParams) -> Option<Vec<CodeLens>> 
       out.push(reference_lens(model, &f.uri, &d.name_span));
     }
   }
-  if s.config.code_lens.run && f.path.is_some() {
+  if s.config.code_lens.verify && f.path.is_some() {
     for m in model.modules.iter().filter(|m| m.has_models && !m.interface) {
       out.push(CodeLens {
         range: model.range(&m.name_span),

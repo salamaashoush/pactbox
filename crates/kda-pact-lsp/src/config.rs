@@ -29,6 +29,8 @@ pub(crate) struct InlayHints {
 pub(crate) struct CodeLens {
   pub(crate) references: bool,
   pub(crate) run: bool,
+  /// Off where no solver can run, as in the browser.
+  pub(crate) verify: bool,
 }
 
 /// How `pact.verify` runs the solver.
@@ -83,6 +85,7 @@ impl Default for Config {
       code_lens: CodeLens {
         references: true,
         run: true,
+        verify: true,
       },
       verify: Verify {
         solver: kda_pact_verify::SolverKind::Z3,
@@ -119,6 +122,7 @@ impl Config {
     let lens = expanded.get("codeLens");
     set(&mut self.code_lens.references, lens, "references");
     set(&mut self.code_lens.run, lens, "run");
+    set(&mut self.code_lens.verify, lens, "verify");
     let verify = expanded.get("verify");
     match verify.and_then(|v| v.get("solver")).and_then(Value::as_str) {
       Some("z3") => self.verify.solver = kda_pact_verify::SolverKind::Z3,
@@ -170,7 +174,9 @@ mod tests {
     assert!(!c.inlay_hints.parameter_names);
     assert!(c.inlay_hints.types);
     c.update(&serde_json::json!({"codeLens": {"run": false}}));
-    assert!(!c.code_lens.run && c.lints.missing_docs);
+    assert!(!c.code_lens.run && c.code_lens.verify && c.lints.missing_docs);
+    c.update(&serde_json::json!({"codeLens.verify": false}));
+    assert!(!c.code_lens.verify);
   }
 
   #[test]

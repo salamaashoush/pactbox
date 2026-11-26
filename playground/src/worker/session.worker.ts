@@ -39,6 +39,8 @@ function answer(request: SessionRequest): unknown {
     }
     case "runScript":
       return JSON.parse(p.runScript(request.params[0]));
+    case "runUnit":
+      return JSON.parse(p.runUnit(request.params[0], request.params[1]));
     case "eval":
       return JSON.parse(p.eval(request.params[0]));
     case "reset":
