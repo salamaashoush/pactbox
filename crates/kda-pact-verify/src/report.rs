@@ -131,6 +131,101 @@ impl VerifyReport {
     out.push('\n');
     out
   }
+
+  /// Each check as tools report it (`pact verify --format json`, the
+  /// editor's `pact.verify`), in the order they ran.
+  #[must_use]
+  pub fn check_summaries(&self) -> Vec<CheckSummary<'_>> {
+    self
+      .checks
+      .iter()
+      .map(|check| {
+        let message = self
+          .lines
+          .iter()
+          .find(|l| l.span.as_ref() == Some(&check.span))
+          .map(|l| l.text.as_str());
+        let counterexample = match check.verdict {
+          Verdict::Falsified { .. } => message
+            .and_then(|m| m.split_once('\n'))
+            .map(|(_, model)| model.trim_end())
+            .filter(|m| !m.is_empty()),
+          _ => None,
+        };
+        CheckSummary {
+          function: &check.function,
+          kind: check.kind.name(),
+          verdict: check.verdict.name(),
+          detail: check.verdict.detail(),
+          message,
+          counterexample,
+          span: &check.span,
+        }
+      })
+      .collect()
+  }
+}
+
+/// One check as tools report it.
+#[derive(Clone, Debug)]
+pub struct CheckSummary<'a> {
+  pub function: &'a str,
+  pub kind: &'static str,
+  pub verdict: &'static str,
+  /// The reason behind the verdict, or how a counterexample replayed.
+  pub detail: Option<String>,
+  /// The failure or warning the check reported.
+  pub message: Option<&'a str>,
+  /// The model the solver found, for a falsified check.
+  pub counterexample: Option<&'a str>,
+  /// The property or invariant body.
+  pub span: &'a Span,
+}
+
+impl CheckKind {
+  #[must_use]
+  pub fn name(self) -> &'static str {
+    match self {
+      Self::Property => "property",
+      Self::SucceedsWhen => "succeeds-when",
+      Self::FailsWhen => "fails-when",
+      Self::Invariant => "invariant",
+    }
+  }
+}
+
+impl Verdict {
+  #[must_use]
+  pub fn name(&self) -> &'static str {
+    match self {
+      Self::Verified => "verified",
+      Self::Falsified { .. } => "falsified",
+      Self::Vacuous => "vacuous",
+      Self::InvalidProperty => "invalid-property",
+      Self::Unknown(_) => "unknown",
+      Self::Unsupported(_) => "unsupported",
+    }
+  }
+
+  /// The reason behind the verdict, or how a counterexample replayed.
+  #[must_use]
+  pub fn detail(&self) -> Option<String> {
+    match self {
+      Self::Falsified {
+        replay: Replay::Confirmed,
+      } => Some("counterexample confirmed by the evaluator".to_owned()),
+      Self::Falsified {
+        replay: Replay::Diverged(reason),
+      } => Some(format!("counterexample not reproduced by the evaluator: {reason}")),
+      Self::Unknown(reason) | Self::Unsupported(reason) => Some(reason.clone()),
+      Self::Falsified {
+        replay: Replay::Skipped,
+      }
+      | Self::Verified
+      | Self::Vacuous
+      | Self::InvalidProperty => None,
+    }
+  }
 }
 
 pub(crate) const VACUOUS: &str = "Vacuous property encountered! There is no way for a transaction to succeed if this function is called from the top-level. Because all `property` expressions in Pact assume transaction success, in this case it would be possible to validate *any* `property`, even e.g. `false`.";

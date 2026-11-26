@@ -16,7 +16,8 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kda_pact_repl::{Console, Repl, ReplConfig};
+use kda_pact_network::ChainGraph;
+use kda_pact_repl::{ChainsConfig, Console, Repl, ReplConfig};
 use kda_pact_vm::{GasModel, PACT_VERSION};
 
 use crate::style::Style;
@@ -94,6 +95,11 @@ enum Command {
   Verify(verify::VerifyArgs),
   /// List the natives with their arities.
   Builtins,
+  /// Print a native's documentation.
+  Doc {
+    /// The native, as source code names it.
+    native: String,
+  },
   /// Generate an ed25519 keypair.
   Keygen(keygen::KeygenArgs),
   /// Run the language server on standard input and output.
@@ -106,7 +112,7 @@ enum Command {
   },
 }
 
-#[derive(Args, Clone, Copy, Default)]
+#[derive(Args, Clone, Default)]
 pub(crate) struct SessionArgs {
   /// Charge gas with this model.
   #[arg(long, value_enum)]
@@ -115,10 +121,35 @@ pub(crate) struct SessionArgs {
   /// Fail once this much gas is used. Without a limit nothing is metered.
   #[arg(long, value_name = "GAS")]
   gas_limit: Option<u64>,
+
+  /// Run on a network of chains, each with its own database and blocks:
+  /// 1, 2, 3, 10 or 20 chains, or the graph singleton, pair, triangle,
+  /// petersen or twenty.
+  #[arg(long, value_name = "N|GRAPH", value_parser = parse_graph)]
+  chains: Option<ChainGraph>,
+
+  /// The network id the session's commands name.
+  #[arg(long, value_name = "ID", requires = "chains")]
+  network_id: Option<String>,
+
+  /// Start every chain with the development genesis: the coin contract,
+  /// the ns module and its namespaces, and the funded accounts sender00 to
+  /// sender09.
+  #[arg(long, requires = "chains")]
+  genesis: bool,
+}
+
+fn parse_graph(spec: &str) -> Result<ChainGraph, String> {
+  ChainGraph::parse(spec)
+    .ok_or_else(|| "expected 1, 2, 3, 10 or 20, or singleton, pair, triangle, petersen or twenty".to_owned())
 }
 
 impl SessionArgs {
-  pub(crate) fn config(self, coverage: bool) -> ReplConfig {
+  pub(crate) fn has_gas_model(&self) -> bool {
+    self.gas_model.is_some()
+  }
+
+  pub(crate) fn config(&self, coverage: bool) -> ReplConfig {
     ReplConfig {
       gas_model: match self.gas_model {
         Some(GasModelArg::Table) => GasModel::Table,
@@ -126,6 +157,14 @@ impl SessionArgs {
       },
       gas_limit: self.gas_limit,
       coverage,
+      chains: self.chains.clone().map(|graph| {
+        let mut chains = ChainsConfig::new(graph);
+        chains.genesis = self.genesis;
+        if let Some(id) = &self.network_id {
+          chains.network_id.clone_from(id);
+        }
+        chains
+      }),
     }
   }
 }
@@ -196,9 +235,9 @@ fn main() -> ExitCode {
   }
   match cli.command {
     None if cli.files.is_empty() => interactive::run(cli.session.config(false), style),
-    None => run(&cli.files, false, cli.session.config(cli.coverage), style),
+    None => run(&cli.files, false, &cli.session.config(cli.coverage), style),
     Some(Command::Repl(session)) => interactive::run(session.config(false), style),
-    Some(Command::Run(args)) => run(&args.files, args.trace, args.session.config(args.coverage), style),
+    Some(Command::Run(args)) => run(&args.files, args.trace, &args.session.config(args.coverage), style),
     Some(Command::Test(args)) => test::run(&args, style),
     Some(Command::Check(args)) => check::run(&args, style),
     Some(Command::Fmt(args)) => fmt::run(&args, style),
@@ -207,6 +246,7 @@ fn main() -> ExitCode {
       builtins::print();
       ExitCode::SUCCESS
     },
+    Some(Command::Doc { native }) => builtins::doc(&native),
     Some(Command::Keygen(args)) => keygen::run(&args),
     Some(Command::Server { config }) => server(&config),
     Some(Command::Lsp) => match kda_pact_lsp::run_stdio() {
@@ -223,11 +263,11 @@ fn main() -> ExitCode {
 /// or each failed result on stdout and `Load failed` on stderr; or the
 /// uncaught error and `Load failed` on stderr. An abort ends the run, as
 /// it ends the reference's process.
-fn run(files: &[PathBuf], trace: bool, config: ReplConfig, style: Style) -> ExitCode {
+fn run(files: &[PathBuf], trace: bool, config: &ReplConfig, style: Style) -> ExitCode {
   let console = if trace { Console::Traced } else { Console::Script };
   let mut ok = true;
   for file in files {
-    let mut repl = Repl::new(config, console);
+    let mut repl = Repl::new(config.clone(), console);
     let result = repl.run_file(&file.to_string_lossy());
     if let (Ok(()) | Err(kda_pact_repl::ReplError::Pact { .. }), Some(report)) = (&result, repl.coverage())
       && let Err(e) = write_coverage(&file.parent().unwrap_or(Path::new("")).join(COVERAGE_FILE), &report)

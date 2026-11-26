@@ -1,4 +1,6 @@
-//! `pact builtins`.
+//! `pact builtins` and `pact doc`.
+
+use std::process::ExitCode;
 
 use kda_pact_ir::Builtin;
 use kda_pact_repl::ReplNative;
@@ -19,4 +21,17 @@ pub(crate) fn print() {
     let arities: Vec<String> = n.family().map(|f| f.arity().to_string()).collect();
     crate::outln!("  {:<32} {}", n.name(), arities.join(", "));
   }
+}
+
+/// `pact doc NATIVE`: the native's documentation page.
+pub(crate) fn doc(name: &str) -> ExitCode {
+  let Some(page) = kda_pact_lsp::builtin_doc(name) else {
+    eprintln!("pact: no documentation for `{name}`; `pact builtins` lists the natives");
+    return ExitCode::from(2);
+  };
+  crate::out!("{page}");
+  if !page.ends_with('\n') {
+    crate::outln!();
+  }
+  ExitCode::SUCCESS
 }

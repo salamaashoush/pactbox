@@ -1,14 +1,18 @@
 //! `pact verify`: loads each file as `pact run` does, in a fresh session,
 //! then checks the properties and invariants of its modules with
-//! `kda-pact-verify` and prints what failed in Pact 4's format.
+//! `kda-pact-verify` and prints what failed in Pact 4's format, or every
+//! check as JSON. A `.pact` file that a `.repl` script under the current
+//! directory loads is set up by that script, as the editor sets it up.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
+use kda_pact_ir::LineCol;
 use kda_pact_repl::{Discard, Repl};
 use kda_pact_value::ModuleName;
-use kda_pact_verify::{SolverConfig, VerifyOptions};
+use kda_pact_verify::{LineKind, SolverConfig, VerifyOptions, VerifyReport};
+use serde_json::json;
 
 use crate::SessionArgs;
 use crate::style::Style;
@@ -17,6 +21,14 @@ use crate::style::Style;
 enum Solver {
   Z3,
   Cvc5,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Format {
+  /// Pact 4's failure lines and a summary per module.
+  Human,
+  /// One object per module with every check.
+  Json,
 }
 
 #[derive(Args)]
@@ -49,6 +61,10 @@ pub(crate) struct VerifyArgs {
   /// Report counterexamples without running them in the evaluator.
   #[arg(long)]
   no_replay: bool,
+
+  /// Report format.
+  #[arg(long, value_enum, default_value_t = Format::Human)]
+  format: Format,
 
   #[command(flatten)]
   session: SessionArgs,
@@ -93,6 +109,46 @@ fn solver_found(options: &VerifyOptions) -> Result<(), String> {
   }
 }
 
+/// The script that sets up a `.pact` file, if one under the current
+/// directory loads it.
+fn setup_script(file: &Path) -> std::io::Result<Option<PathBuf>> {
+  if file.extension().is_none_or(|e| e != "pact") {
+    return Ok(None);
+  }
+  kda_pact_repl::setup::find_setup_script(file, Path::new("."))
+}
+
+/// A module's report with every check, as the editor's `pact.verify`
+/// returns it, and the file and script it came from.
+fn to_json(report: &VerifyReport, file: &Path, setup: Option<&Path>) -> serde_json::Value {
+  let position = |at: LineCol| json!({ "line": at.line, "character": at.col });
+  let checks: Vec<serde_json::Value> = report
+    .check_summaries()
+    .into_iter()
+    .map(|check| {
+      json!({
+        "function": check.function,
+        "kind": check.kind,
+        "verdict": check.verdict,
+        "detail": check.detail,
+        "message": check.message,
+        "counterexample": check.counterexample,
+        "file": check.span.source.as_str(),
+        "range": { "start": position(check.span.start), "end": position(check.span.end) },
+      })
+    })
+    .collect();
+  json!({
+    "module": report.module.to_string(),
+    "file": file.to_string_lossy(),
+    "setup": setup.map(|s| s.to_string_lossy()),
+    "failed": report.failed(),
+    "failures": report.lines.iter().filter(|l| l.kind == LineKind::Failure).count(),
+    "summary": report.summary(),
+    "checks": checks,
+  })
+}
+
 pub(crate) fn run(args: &VerifyArgs, style: Style) -> ExitCode {
   let options = args.options();
   if let Err(e) = solver_found(&options) {
@@ -110,9 +166,18 @@ pub(crate) fn run(args: &VerifyArgs, style: Style) -> ExitCode {
   let mut found = vec![false; requested.len()];
   let mut load_failed = false;
   let mut failed = false;
+  let mut reports = Vec::new();
   for file in &args.files {
+    let setup = match setup_script(file) {
+      Ok(s) => s,
+      Err(e) => {
+        eprintln!("pact: {e}");
+        return ExitCode::from(2);
+      },
+    };
+    let script = setup.as_deref().unwrap_or(file);
     let mut repl = Repl::new(args.session.config(false), Discard);
-    if let Err(e) = repl.run_file(&file.to_string_lossy()) {
+    if let Err(e) = repl.run_file(&script.to_string_lossy()) {
       eprintln!("{}", e.to_string().trim_end());
       eprintln!("{}", style.error("Load failed"));
       load_failed = true;
@@ -131,8 +196,14 @@ pub(crate) fn run(args: &VerifyArgs, style: Style) -> ExitCode {
         found[i] = true;
       }
       failed |= report.failed();
-      crate::out!("{}", report.render());
+      match args.format {
+        Format::Human => crate::out!("{}", report.render()),
+        Format::Json => reports.push(to_json(&report, file, setup.as_deref())),
+      }
     }
+  }
+  if args.format == Format::Json {
+    crate::outln!("{}", serde_json::Value::Array(reports));
   }
   for (name, found) in requested.iter().zip(&found) {
     if !found {

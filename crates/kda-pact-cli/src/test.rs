@@ -3,6 +3,7 @@
 //! `FILE:LINE` it runs only some tests of one script, and with `--list` it
 //! lists the tests instead of running them.
 
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,8 +11,11 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use clap::{Args, ValueEnum};
-use kda_pact_repl::select::{self, TestSelector, UnitOutcome};
+use kda_pact_repl::ReplConfig;
+use kda_pact_repl::select::{self, SelectedReport, TestSelector, TestUnit, UnitOutcome};
 use kda_pact_repl::test_runner::{self, FileReport, FileStatus};
+use kda_pact_vm::GasModel;
+use kda_pact_vm::gas::to_gas;
 use serde_json::json;
 
 use crate::SessionArgs;
@@ -51,6 +55,12 @@ pub(crate) struct TestArgs {
   #[arg(short, long)]
   coverage: bool,
 
+  /// Report the gas each test and each top-level form used. Meters with
+  /// the table model and no effective limit unless `--gas-model` or
+  /// `--gas-limit` say otherwise.
+  #[arg(long)]
+  gas_report: bool,
+
   #[command(flatten)]
   session: SessionArgs,
 }
@@ -59,6 +69,85 @@ pub(crate) struct TestArgs {
 enum Format {
   Human,
   Json,
+}
+
+impl TestArgs {
+  fn config(&self, coverage: bool) -> ReplConfig {
+    let mut config = self.session.config(coverage);
+    if self.gas_report {
+      if !self.session.has_gas_model() {
+        config.gas_model = GasModel::Table;
+      }
+      config.gas_limit.get_or_insert(u64::MAX);
+    }
+    config
+  }
+}
+
+/// The gas of each unit of the script `r` ran, and of each of its
+/// top-level forms.
+struct GasReport {
+  units: Vec<(TestUnit, u64)>,
+  total: u64,
+}
+
+impl GasReport {
+  fn of(r: &FileReport) -> Self {
+    let name = r.path.to_string_lossy();
+    let units = std::fs::read_to_string(&r.path)
+      .map(|text| select::list_tests(&name, &text))
+      .unwrap_or_default();
+    let gas = select::unit_gas(&units, &r.gas);
+    Self {
+      units: units.into_iter().zip(gas).collect(),
+      total: r.gas.iter().map(|g| g.milligas).sum(),
+    }
+  }
+
+  fn describe(&self) -> String {
+    let mut out = String::new();
+    for (u, milligas) in &self.units {
+      let _ = writeln!(
+        out,
+        "gas {:>10}  {} {} (line {})",
+        to_gas(*milligas),
+        u.kind.as_str(),
+        u.path.as_deref().unwrap_or("(unnamed)"),
+        u.span.start.line + 1
+      );
+    }
+    let _ = writeln!(out, "gas {:>10}  total", to_gas(self.total));
+    out
+  }
+
+  fn to_json(&self, r: &FileReport) -> serde_json::Value {
+    let units: Vec<serde_json::Value> = self
+      .units
+      .iter()
+      .map(|(u, milligas)| {
+        json!({
+          "path": u.path,
+          "kind": u.kind.as_str(),
+          "line": u.span.start.line + 1,
+          "gas": to_gas(*milligas),
+          "milligas": milligas,
+        })
+      })
+      .collect();
+    let calls: Vec<serde_json::Value> = r
+      .gas
+      .iter()
+      .map(|g| {
+        json!({
+          "line": g.span.start.line + 1,
+          "end_line": g.span.end.line + 1,
+          "gas": g.gas(),
+          "milligas": g.milligas,
+        })
+      })
+      .collect();
+    json!({ "total": to_gas(self.total), "milligas": self.total, "units": units, "calls": calls })
+  }
 }
 
 /// `FILE:LINE` as the file and the line, when `FILE` exists and the whole
@@ -106,9 +195,13 @@ pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
   let start = Instant::now();
   let out = Mutex::new(());
   let human = args.format == Format::Human;
-  let reports = test_runner::run_files(&files, args.session.config(args.coverage), jobs, &|r: &FileReport| {
+  let gas_report = args.gas_report;
+  let reports = test_runner::run_files(&files, &args.config(args.coverage), jobs, &|r: &FileReport| {
     if human && let Ok(_guard) = out.lock() {
       crate::out!("{}", describe(r, style));
+      if gas_report {
+        crate::out!("{}", indent(&GasReport::of(r).describe()));
+      }
     }
   });
   let elapsed = start.elapsed();
@@ -119,7 +212,7 @@ pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
         total.merge(c.clone());
       }
     }
-    if let Err(e) = crate::write_coverage(std::path::Path::new(crate::COVERAGE_FILE), &total) {
+    if let Err(e) = crate::write_coverage(Path::new(crate::COVERAGE_FILE), &total) {
       eprintln!("pact: {e}");
       return ExitCode::from(2);
     }
@@ -140,7 +233,7 @@ pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
         elapsed.as_secs_f64()
       );
     },
-    Format::Json => crate::outln!("{}", to_json(&reports, elapsed.as_secs_f64())),
+    Format::Json => crate::outln!("{}", to_json(&reports, elapsed.as_secs_f64(), args.gas_report)),
   }
   if passed == reports.len() {
     ExitCode::SUCCESS
@@ -204,80 +297,99 @@ fn selected(args: &TestArgs, paths: &[PathBuf], lines: &[(PathBuf, u32)], style:
   }
   let mut selectors: Vec<TestSelector> = args.names.iter().cloned().map(TestSelector::Path).collect();
   selectors.extend(lines.iter().map(|&(_, l)| TestSelector::Line(l)));
-  let report = match select::run_file_selected(file, &selectors, args.session.config(false)) {
+  let report = match select::run_file_selected(file, &selectors, args.config(args.coverage)) {
     Ok(r) => r,
     Err(e) => {
       eprintln!("pact: {e}");
       return ExitCode::from(2);
     },
   };
-  let passed = report.units.iter().filter(|u| u.outcome == UnitOutcome::Passed).count();
+  if let Some(coverage) = &report.file.coverage
+    && let Err(e) = crate::write_coverage(Path::new(crate::COVERAGE_FILE), coverage)
+  {
+    eprintln!("pact: {e}");
+    return ExitCode::from(2);
+  }
+  let units: Vec<TestUnit> = report.units.iter().map(|u| u.unit.clone()).collect();
+  let gas = args.gas_report.then(|| select::unit_gas(&units, &report.file.gas));
   match args.format {
-    Format::Human => {
-      for u in &report.units {
-        let name = u.unit.path.as_deref().unwrap_or("(unnamed)");
-        let line = u.unit.span.start.line + 1;
-        match &u.outcome {
-          UnitOutcome::Passed => crate::out!("{} {name} (line {line})\n", style.pass("PASS ")),
-          UnitOutcome::Failed(f) => {
-            crate::out!(
-              "{} {name} (line {line})\n{}",
-              style.fail("FAIL "),
-              indent(&f.join("\n"))
-            );
-          },
-          UnitOutcome::Error(e) => {
-            crate::out!("{} {name} (line {line})\n{}", style.fail("ERROR"), indent(e.trim_end()));
-          },
-        }
-      }
-      let verdict = if report.passed() {
-        style.pass("ok")
-      } else {
-        style.fail("FAILED")
-      };
-      crate::outln!(
-        "\n{verdict}: {passed} of {} selected tests passed in {} ({:.2}s)",
-        report.units.len(),
-        file.display(),
-        report.file.elapsed.as_secs_f64()
-      );
-    },
-    Format::Json => {
-      let units: Vec<serde_json::Value> = report
-        .units
-        .iter()
-        .map(|u| {
-          let (status, failures, error) = match &u.outcome {
-            UnitOutcome::Passed => ("passed", Vec::new(), None),
-            UnitOutcome::Failed(f) => ("failed", f.clone(), None),
-            UnitOutcome::Error(e) => ("error", Vec::new(), Some(e.clone())),
-          };
-          json!({
-            "path": u.unit.path,
-            "kind": u.unit.kind.as_str(),
-            "line": u.unit.span.start.line + 1,
-            "status": status,
-            "failures": failures,
-            "error": error,
-          })
-        })
-        .collect();
-      crate::outln!(
-        "{}",
-        json!({
-          "path": file.to_string_lossy(),
-          "units": units,
-          "summary": {"units": report.units.len(), "passed": passed, "failed": report.units.len() - passed},
-        })
-      );
-    },
+    Format::Human => print_selected(&report, file, gas.as_deref(), style),
+    Format::Json => crate::outln!("{}", selected_json(&report, file, gas.as_deref())),
   }
   if report.passed() {
     ExitCode::SUCCESS
   } else {
     ExitCode::FAILURE
   }
+}
+
+/// The selected tests' outcomes, each with its gas when `gas` is given.
+fn print_selected(report: &SelectedReport, file: &Path, gas: Option<&[u64]>, style: Style) {
+  let passed = report.units.iter().filter(|u| u.outcome == UnitOutcome::Passed).count();
+  for (i, u) in report.units.iter().enumerate() {
+    let name = u.unit.path.as_deref().unwrap_or("(unnamed)");
+    let line = u.unit.span.start.line + 1;
+    let gas = gas.map_or_else(String::new, |g| format!(" gas {}", to_gas(g[i])));
+    let name = format!("{name}{gas}");
+    match &u.outcome {
+      UnitOutcome::Passed => crate::out!("{} {name} (line {line})\n", style.pass("PASS ")),
+      UnitOutcome::Failed(f) => {
+        crate::out!(
+          "{} {name} (line {line})\n{}",
+          style.fail("FAIL "),
+          indent(&f.join("\n"))
+        );
+      },
+      UnitOutcome::Error(e) => {
+        crate::out!("{} {name} (line {line})\n{}", style.fail("ERROR"), indent(e.trim_end()));
+      },
+    }
+  }
+  let verdict = if report.passed() {
+    style.pass("ok")
+  } else {
+    style.fail("FAILED")
+  };
+  crate::outln!(
+    "\n{verdict}: {passed} of {} selected tests passed in {} ({:.2}s)",
+    report.units.len(),
+    file.display(),
+    report.file.elapsed.as_secs_f64()
+  );
+}
+
+fn selected_json(report: &SelectedReport, file: &Path, gas: Option<&[u64]>) -> serde_json::Value {
+  let passed = report.units.iter().filter(|u| u.outcome == UnitOutcome::Passed).count();
+  let units: Vec<serde_json::Value> = report
+    .units
+    .iter()
+    .enumerate()
+    .map(|(i, u)| {
+      let (status, failures, error) = match &u.outcome {
+        UnitOutcome::Passed => ("passed", Vec::new(), None),
+        UnitOutcome::Failed(f) => ("failed", f.clone(), None),
+        UnitOutcome::Error(e) => ("error", Vec::new(), Some(e.clone())),
+      };
+      let mut unit = json!({
+        "path": u.unit.path,
+        "kind": u.unit.kind.as_str(),
+        "line": u.unit.span.start.line + 1,
+        "status": status,
+        "failures": failures,
+        "error": error,
+      });
+      if let Some(g) = gas {
+        unit["gas"] = json!(to_gas(g[i]));
+        unit["milligas"] = json!(g[i]);
+      }
+      unit
+    })
+    .collect();
+  json!({
+    "path": file.to_string_lossy(),
+    "units": units,
+    "summary": {"units": report.units.len(), "passed": passed, "failed": report.units.len() - passed},
+  })
 }
 
 fn indent(text: &str) -> String {
@@ -310,7 +422,7 @@ fn describe(r: &FileReport, style: Style) -> String {
   }
 }
 
-fn to_json(reports: &[FileReport], seconds: f64) -> serde_json::Value {
+fn to_json(reports: &[FileReport], seconds: f64, gas_report: bool) -> serde_json::Value {
   let files: Vec<serde_json::Value> = reports
     .iter()
     .map(|r| {
@@ -333,14 +445,18 @@ fn to_json(reports: &[FileReport], seconds: f64) -> serde_json::Value {
           })
         })
         .collect();
-      json!({
+      let mut file = json!({
         "path": r.path.to_string_lossy(),
         "status": status,
         "passed": r.passed_count(),
         "failures": failures,
         "error": error,
         "elapsed_ms": u64::try_from(r.elapsed.as_millis()).unwrap_or(u64::MAX),
-      })
+      });
+      if gas_report {
+        file["gas"] = GasReport::of(r).to_json(r);
+      }
+      file
     })
     .collect();
   let passed = reports.iter().filter(|r| r.passed()).count();

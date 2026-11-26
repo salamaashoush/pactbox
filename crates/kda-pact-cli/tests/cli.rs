@@ -233,6 +233,40 @@ fn verify_proves_properties_and_reports_counterexamples() {
 }
 
 #[test]
+fn verify_reports_every_check_as_json_set_up_by_the_script_that_loads_it() {
+  let module = "(module m \"m-admin\"\n  (defun pos:integer (x:integer)\n    @model [(property (> result 0))]\n    (enforce (> x 0) \"positive\")\n    x)\n  (defun bad:integer (x:integer)\n    @model [(property (> result 0))]\n    x))\n";
+  let setup = "(env-data { \"ks\": [\"k\"] })\n(env-keys [\"k\"])\n(begin-tx)\n(define-keyset \"m-admin\" (read-keyset \"ks\"))\n(load \"m.pact\")\n(commit-tx)\n";
+  let dir = scratch("verify-json", &[("m.pact", module)]).unwrap();
+  std::fs::create_dir_all(dir.join("tests")).unwrap();
+  std::fs::write(dir.join("tests/setup.repl"), setup.replace("m.pact", "../m.pact")).unwrap();
+  let out = run(&["verify", "--format", "json", "m.pact"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+  let reports: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+  let report = &reports[0];
+  assert_eq!(report["module"], "m");
+  assert_eq!(report["setup"], "tests/setup.repl");
+  assert_eq!(report["failed"], true);
+  let checks = report["checks"].as_array().unwrap();
+  let verdicts: Vec<(&str, &str)> = checks
+    .iter()
+    .map(|c| (c["function"].as_str().unwrap(), c["verdict"].as_str().unwrap()))
+    .collect();
+  assert_eq!(verdicts, [("pos", "verified"), ("bad", "falsified")]);
+  assert_eq!(checks[1]["kind"], "property");
+  assert_eq!(checks[1]["detail"], "counterexample confirmed by the evaluator");
+  assert!(
+    checks[1]["counterexample"].as_str().is_some_and(|c| c.contains('x')),
+    "{}",
+    checks[1]
+  );
+  assert_eq!(checks[1]["range"]["start"]["line"], 6);
+
+  let unset = scratch("verify-unset", &[("m.pact", module)]).unwrap();
+  let out = run(&["verify", "m.pact"], &unset).unwrap();
+  assert_eq!(out.status.code(), Some(2), "without its setup the module does not load");
+}
+
+#[test]
 fn check_reports_syntax_shadowing_and_type_errors() {
   let dir = scratch(
     "check",
@@ -417,4 +451,116 @@ fn test_coverage_adds_up_every_file() {
   assert!(lcov.contains("SF:a.repl\n") && lcov.contains("SF:b.repl\n"), "{lcov}");
   assert!(lcov.contains("\nFNDA:2,lib.f.{"), "{lcov}");
   assert!(lcov.contains("\nBRDA:0,0,0,1\nBRDA:0,0,1,1\n"), "{lcov}");
+}
+
+#[test]
+fn selected_tests_write_their_coverage() {
+  let dir = scratch(
+    "selected-coverage",
+    &[
+      (
+        "lib.pact",
+        "(module lib g (defcap g () true) (defun f (x) (if x 1 2)))\n",
+      ),
+      (
+        "a.repl",
+        "(load \"lib.pact\")\n(expect \"one\" 1 (lib.f true))\n(expect \"two\" 2 (lib.f false))\n",
+      ),
+    ],
+  )
+  .unwrap();
+  for args in [
+    &["test", "a.repl:2", "--coverage"][..],
+    &["test", "a.repl", "--name", "one", "--coverage"],
+  ] {
+    let _ = std::fs::remove_dir_all(dir.join("coverage"));
+    let out = run(args, &dir).unwrap();
+    assert!(out.status.success(), "{args:?}: {}", text(&out.stdout));
+    let lcov = std::fs::read_to_string(dir.join("coverage/lcov.info")).unwrap();
+    assert!(lcov.contains("SF:a.repl\n"), "{lcov}");
+    assert!(lcov.contains("\nFNDA:1,lib.f.{"), "{lcov}");
+    assert!(lcov.contains("\nBRDA:0,0,0,1\nBRDA:0,0,1,0\n"), "{lcov}");
+  }
+}
+
+#[test]
+fn test_reports_gas_per_test_and_top_level_form() {
+  let dir = scratch(
+    "gas-report",
+    &[
+      ("lib.pact", "(module lib g (defcap g () true) (defun f (x) (if x 1 (fold (+) 0 [1 2 3]))))\n"),
+      (
+        "a.repl",
+        "(load \"lib.pact\")\n(begin-tx \"calls\")\n(expect \"one\" 1 (lib.f true))\n(commit-tx)\n(expect \"two\" 6 (lib.f false))\n",
+      ),
+    ],
+  )
+  .unwrap();
+  let out = run(&["test", "--gas-report", "--format", "json", "a.repl"], &dir).unwrap();
+  assert!(out.status.success(), "{}", text(&out.stdout));
+  let report: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+  let gas = &report["files"][0]["gas"];
+  let calls = gas["calls"].as_array().unwrap();
+  assert_eq!(calls.len(), 5);
+  let milligas = |v: &serde_json::Value| v["milligas"].as_u64().unwrap();
+  assert!(milligas(&calls[0]) > 0, "loading a module costs gas");
+  assert_eq!(milligas(gas), calls.iter().map(milligas).sum::<u64>());
+  let units = gas["units"].as_array().unwrap();
+  let paths: Vec<&str> = units.iter().map(|u| u["path"].as_str().unwrap()).collect();
+  assert_eq!(paths, ["calls", "calls -> one", "two"]);
+  assert_eq!(
+    milligas(&units[0]),
+    milligas(&calls[1]) + milligas(&calls[2]) + milligas(&calls[3])
+  );
+  assert_eq!(milligas(&units[2]), milligas(&calls[4]));
+  assert!(
+    milligas(&units[2]) > milligas(&units[1]),
+    "the fold costs more than a constant"
+  );
+
+  let out = run(&["test", "--gas-report", "a.repl"], &dir).unwrap();
+  let stdout = text(&out.stdout);
+  assert!(stdout.contains("  expect two (line 5)\n"), "{stdout}");
+  assert!(stdout.contains("  total\n"), "{stdout}");
+}
+
+#[test]
+fn chains_run_each_script_on_a_network() {
+  let script = "(module test G (defcap G () true)\n  (defschema s foo:string) (deftable t:{s})\n  (defun add (k:string) (insert t k { 'foo: k }))\n  (defun has (k:string) (contains k (keys t))))\n(create-table test.t)\n(env-chain-data { \"chain-id\": \"1\" })\n(test.add \"a\")\n(expect \"on chain 1\" true (test.has \"a\"))\n(env-chain-data { \"chain-id\": \"2\" })\n(expect \"not on chain 2\" false (test.has \"a\"))\n";
+  let dir = scratch("chains", &[("c.repl", script)]).unwrap();
+  for args in [
+    &["run", "--chains", "3", "c.repl"][..],
+    &["test", "--chains", "triangle", "c.repl"],
+  ] {
+    let out = run(args, &dir).unwrap();
+    assert!(
+      out.status.success(),
+      "{args:?}: {}{}",
+      text(&out.stdout),
+      text(&out.stderr)
+    );
+  }
+  let out = run(&["run", "c.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(1), "one database: the row is on every chain");
+  let out = run(&["run", "--genesis", "c.repl"], &dir).unwrap();
+  assert_eq!(out.status.code(), Some(2), "--genesis needs --chains");
+  let genesis =
+    "(env-chain-data { \"chain-id\": \"9\" })\n(expect \"funded\" 190000000.0 (coin.get-balance \"sender09\"))\n";
+  let dir = scratch("genesis", &[("g.repl", genesis)]).unwrap();
+  let out = run(&["run", "--chains", "petersen", "--genesis", "g.repl"], &dir).unwrap();
+  assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+}
+
+#[test]
+fn doc_prints_a_natives_page() {
+  let dir = scratch("doc", &[]).unwrap();
+  let out = run(&["doc", "fold"], &dir).unwrap();
+  assert!(out.status.success());
+  let page = text(&out.stdout);
+  assert!(page.starts_with("## fold\n"), "{page}");
+  assert!(page.contains("(fold app init [list])"), "{page}");
+  assert!(text(&run(&["doc", "+"], &dir).unwrap().stdout).starts_with("## add (+)\n"));
+  let missing = run(&["doc", "no-such-native"], &dir).unwrap();
+  assert_eq!(missing.status.code(), Some(2));
+  assert!(text(&missing.stderr).contains("no documentation for `no-such-native`"));
 }

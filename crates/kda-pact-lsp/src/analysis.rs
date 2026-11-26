@@ -9,12 +9,13 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kda_pact_ir::ModuleData;
 use kda_pact_repl::check::{Analysis, AnalyzedModule, Host, analyze};
+use kda_pact_repl::setup::normalize;
 use kda_pact_value::ModuleName;
 
 use crate::model::{FileModel, ModName};
@@ -60,24 +61,6 @@ fn same(a: Option<&Arc<FileModel>>, b: Option<&Arc<FileModel>>) -> bool {
     (None, None) => true,
     _ => false,
   }
-}
-
-/// `a/./b/../c` as `a/c`, so a path a `load` builds finds the workspace's
-/// copy of the file.
-pub(crate) fn normalize(path: &Path) -> PathBuf {
-  let mut out = PathBuf::new();
-  for c in path.components() {
-    match c {
-      Component::CurDir => {},
-      Component::ParentDir => {
-        if !out.pop() {
-          out.push("..");
-        }
-      },
-      c => out.push(c),
-    }
-  }
-  out
 }
 
 /// The workspace file declaring the module `name`, other than `from`:

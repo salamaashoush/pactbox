@@ -70,6 +70,12 @@ impl From<std::io::Error> for LspError {
   }
 }
 
+/// The reference's documentation page of the native `name`, in markdown.
+#[must_use]
+pub fn builtin_doc(name: &str) -> Option<&'static str> {
+  docs::markdown(name)
+}
+
 /// Serves the client on standard input and output until it exits.
 ///
 /// # Errors

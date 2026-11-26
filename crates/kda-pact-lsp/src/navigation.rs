@@ -1,14 +1,11 @@
 //! Go to definition, type definition and implementation, find references,
 //! highlights and document links.
 
-use std::path::Path;
-
 use lsp_types::{
   DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams, DocumentLink, DocumentLinkParams,
   GotoDefinitionParams, GotoDefinitionResponse, Location, ReferenceParams,
 };
 
-use crate::analysis::normalize;
 use crate::model::{DefKind, ModName, Span};
 use crate::server::locate;
 use crate::workspace::{FileId, Resolved, Workspace, path_to_uri};
@@ -38,7 +35,7 @@ pub(crate) fn declaration(ws: &Workspace, symbol: Resolved) -> Option<(FileId, S
 
 /// The path a `load` in `file` reads.
 pub(crate) fn load_target(ws: &Workspace, file: FileId, path: &str) -> std::path::PathBuf {
-  normalize(Path::new(&kda_pact_repl::resolve_load(&ws.file(file).name(), path)))
+  kda_pact_repl::setup::load_target(&ws.file(file).name(), path)
 }
 
 pub(crate) fn definition(ws: &Workspace, p: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
