@@ -157,7 +157,7 @@ pub struct Executed {
 /// on.
 #[derive(Default)]
 pub struct Executor {
-  pact5: Pact5,
+  pub(crate) pact5: Pact5,
 }
 
 impl Executor {

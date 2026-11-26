@@ -24,6 +24,7 @@ num-integer = "0.1"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 p521 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+pulp = { version = "0.22", default-features = false, features = ["std", "x86-v3", "x86-v4"] }
 sha2 = "0.10"
 sha3 = "0.10"
 

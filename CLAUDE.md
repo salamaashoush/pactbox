@@ -29,8 +29,10 @@ Rust reimplementation of Pact, and later Chainweb. Read
 Each concern has one home. Search here before writing a helper; extend the
 owner rather than adding a copy.
 
-- Hashing (Blake2b-256, `PactHash` text form), base64/base64url, base16,
-  signatures, keccak, poseidon, pairing, WebAuthn: `kda-pact-crypto`. No
+- Hashing (Blake2b-256, `PactHash` text form, Blake2s-256 with its
+  midstate and multi-lane final block for proof of work), base64/base64url,
+  base16, signatures, keccak, poseidon, pairing, WebAuthn:
+  `kda-pact-crypto`. No
   other crate depends on `blake2`, `base64`, `sha*` or `ed25519` directly.
 - Integers, decimals, rounding: `kda-pact-num`.
 - Values, names, guards, types; their equality, ordering, rendering
@@ -56,11 +58,13 @@ owner rather than adding a copy.
   definitions, chain graphs, the fork table, upgrade schedule and height
   rules: `kda-chainweb-version`. Merkle trees, their tags and block
   payloads: `kda-chainweb-payload`. Block headers, their encodings and
-  genesis headers: `kda-chainweb-header`. Recorded genesis payloads and
+  genesis headers, cut extension, and the mining API's work and solution
+  wire format (`work`): `kda-chainweb-header`. Recorded genesis payloads and
   upgrade transactions: `kda-chainweb-data`. SPV proofs:
   `kda-chainweb-spv`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
-  the block `Executor`, a chain's `PactState`: `kda-chainweb-pact`. Block
+  the block `Executor` (validating blocks and building them to mine), a
+  chain's `PactState`: `kda-chainweb-pact`. Block
   sources, the node REST client, peers and the peer database, TLS with
   peer-id pinning, and request pacing: `kda-chainweb-sync`.
   Transaction validation before a command runs and `InsertError`:
@@ -69,11 +73,16 @@ owner rather than adding a copy.
   peer sync protocol: `kda-chainweb-mempool`.
   Header, payload and branch stores, per-chain Pact state on SQLite, and
   replay into them, snapshot import: `kda-chainweb-store`. Chainweb's
-  service API over a `Backend` trait, and the HTTP pieces both servers
-  share (content negotiation, CORS, access log): `kda-chainweb-rest`. The
+  service and P2P APIs (P2P over TLS with throttling) over a `Backend`
+  trait, and the HTTP pieces both servers share (content negotiation,
+  CORS, access log): `kda-chainweb-rest`. Haskell `HashMap` iteration
+  order, which Chainweb's wire formats expose: `kda-chainweb-version`
+  (`hash_map`). The
   node: following the network's cut from peers, executing blocks,
-  reorganisations, its mempool and REST service, and the
-  `kda-chainweb-node` binary.
+  reorganisations, its mempool and REST service, mining coordination
+  (`mining`), and the `kda-chainweb-node` binary. The mining client (CPU
+  and GPU workers, the WGSL kernel, Stratum, test workers) and the
+  `kda-chainweb-miner` binary: `kda-chainweb-miner`.
 - The in-process multi-chain network the REPL and `pact server --chains`
   run (chains sealing blocks together, the development genesis, its REST
   views): `kda-pact-network`, built on the Chainweb crates.

@@ -10,6 +10,7 @@
 
 mod apply;
 mod block;
+mod create;
 mod engine;
 mod exec;
 mod flags;
@@ -24,6 +25,7 @@ pub use block::{
   BlockError, Difference, Executed, Executor, executes, no_coinbase, set_legacy_natives, validate_block,
   with_block_metadata,
 };
+pub use create::{BlockFill, NewBlock};
 pub use engine::{CommandOutput, Engine, GenesisEnv, Pact5};
 pub use exec::{
   BlockEnv, ExecSettings, Fees, Submitted, apply_coinbase, apply_command, apply_genesis, apply_local_command,

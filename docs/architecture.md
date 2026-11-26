@@ -66,6 +66,7 @@ kda-chainweb-store    header, payload and branch stores, per-chain Pact state, r
 kda-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
 kda-chainweb-rest     Chainweb's service API over a backend: a node or the simulator
 kda-chainweb-node     the node: following peers, running blocks, reorgs, the binary
+kda-chainweb-miner    the mining client: CPU and GPU workers, Stratum, test workers
 kda-pact-bench        benchmarks against the reference
 kda-pact-conformance  differential tests against the reference binary
 kda-pact-wasm         the toolchain for a browser, through wasm-bindgen
@@ -389,6 +390,24 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   price fill a block, their order there (the reverse of the order taken
   within a round, later rounds first), and `getPending`'s order
   (`kda-chainweb-mempool`, `order`).
+- Mining coordination marks a chain's work as mined when solved work
+  extends the cut, before the header is validated, as Chainweb's
+  `publish` does; a block the node then refuses (a creation time ahead of
+  its clock, say) leaves the chain without work until its head moves,
+  which on a node mining alone is never. Solved work for a payload
+  already solved (two miners on the same work) is `404 No associated
+  Payload`, its key deleted by the first. A chain id of the update stream
+  that does not decode is warp's `500 Something went wrong`, Chainweb
+  decoding it inside the stream (`kda-chainweb-node`, `mining`).
+- chainweb-mining-client's Stratum server numbers jobs from -1, sent as
+  `ffffffffffffffff`; writes numbers in hex without padding (the session's
+  nonce prefix, `9e8`); answers `mining.authorize` with `[]`; keeps the
+  dot in a share's worker name (`user.w1` is worker `.w1`); never sends the
+  job current at subscription, only the ones after it; and ends a session
+  on any request it does not know with a bare `[code, message, data]`.
+  Its on-demand worker lets any chain's work through while any chain has
+  blocks asked for, taking one off the work's own chain only
+  (`kda-chainweb-miner`, `stratum`, `worker::on_demand`).
 - `/send` checks a batch keyed by transaction hash, so a command repeated
   in one batch has one result, at its last position, and joins the block
   once (`kda-chainweb-mempool`, `Mempool::insert_check`).

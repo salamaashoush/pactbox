@@ -215,6 +215,15 @@ impl BlockHeader {
   /// which a well-formed header's fields hash to.
   #[must_use]
   pub fn decode(bytes: &[u8]) -> Option<(Self, BlockHash)> {
+    let (fields, rest) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
+    let header = Self::decode_without_hash(fields)?;
+    Some((header, BlockHash(rest.try_into().ok()?)))
+  }
+
+  /// Reads [`BlockHeader::encode_without_hash`]'s bytes: what a miner
+  /// sends back once it has solved work.
+  #[must_use]
+  pub fn decode_without_hash(bytes: &[u8]) -> Option<Self> {
     let mut r = Reader(bytes);
     let fork_state = u64::from_le_bytes(r.take()?);
     let creation_time = i64::from_le_bytes(r.take()?);
@@ -232,11 +241,10 @@ impl BlockHeader {
     let version = u32::from_le_bytes(r.take()?);
     let epoch_start = i64::from_le_bytes(r.take()?);
     let nonce = u64::from_le_bytes(r.take()?);
-    let hash = BlockHash(r.take()?);
     if !r.0.is_empty() {
       return None;
     }
-    let header = Self::new(HeaderFields {
+    Some(Self::new(HeaderFields {
       fork_state,
       creation_time,
       parent,
@@ -249,8 +257,7 @@ impl BlockHeader {
       version,
       epoch_start,
       nonce,
-    });
-    Some((header, hash))
+    }))
   }
 
   /// The header as Chainweb's API sends it by default: a JSON string of

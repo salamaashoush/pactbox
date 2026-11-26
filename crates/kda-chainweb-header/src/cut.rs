@@ -111,6 +111,14 @@ pub struct Cut {
   headers: BTreeMap<ChainId, BlockHeader>,
 }
 
+/// Where a new block on a chain of a cut goes: on the cut's header there,
+/// naming for each adjacent chain the parent that braids it with the cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extension {
+  pub parent: BlockHeader,
+  pub adjacents: Vec<(ChainId, BlockHash)>,
+}
+
 impl Cut {
   /// The headers as a cut, if they form one.
   ///
@@ -181,6 +189,44 @@ impl Cut {
   #[must_use]
   pub fn weight(&self) -> [u8; 32] {
     weight(&self.headers)
+  }
+
+  /// Chainweb's `getCutExtension`: where a new block on `chain` goes, or
+  /// `None` while the chain is blocked, because an adjacent chain is a
+  /// block behind or because the cut is in a graph transition and the
+  /// chain has already reached the new graph. Adjacent chains are those of
+  /// the graph at the parent's height; one a block ahead is named by its
+  /// parent, one level with the parent by itself.
+  #[must_use]
+  pub fn extension(&self, v: &ChainwebVersion, chain: ChainId) -> Option<Extension> {
+    let parent = self.headers.get(&chain)?;
+    let height = parent.height();
+    let heights = self.headers.values().map(BlockHeader::height);
+    let (min, max) = (heights.clone().min()?, heights.max()?);
+    let changes = || std::iter::once(0).chain(v.earlier_graphs.iter().map(|(_, until)| *until));
+    let last_change = changes().filter(|h| *h <= max).max().unwrap_or(0);
+    if min < last_change && changes().any(|h| h == height) {
+      return None;
+    }
+    let adjacents = v
+      .graph_at(height)
+      .adjacent(chain)
+      .iter()
+      .map(|&c| {
+        let b = self.headers.get(&c)?;
+        if b.height() == height + 1 {
+          Some((c, b.parent()))
+        } else if b.height() == height {
+          Some((c, b.hash()))
+        } else {
+          None
+        }
+      })
+      .collect::<Option<Vec<_>>>()?;
+    Some(Extension {
+      parent: parent.clone(),
+      adjacents,
+    })
   }
 
   /// Chainweb's `joinIntoHeavier`: this cut joined with the headers of

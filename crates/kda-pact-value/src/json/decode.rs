@@ -102,6 +102,37 @@ impl Json {
       _ => None,
     }
   }
+
+  /// The document as text: numbers as they were read, strings escaped as
+  /// aeson escapes them, object members in key order.
+  #[must_use]
+  pub fn encode(&self) -> String {
+    let mut out = String::new();
+    self.write(&mut out);
+    out
+  }
+
+  fn write(&self, out: &mut String) {
+    match self {
+      Json::Null => out.push_str("null"),
+      Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+      Json::Number(n) => out.push_str(n),
+      Json::String(s) => crate::json::string(out, s),
+      Json::Array(items) => crate::json::array(out, items, |out, j| j.write(out)),
+      Json::Object(members) => {
+        out.push('{');
+        for (i, (k, v)) in members.iter().enumerate() {
+          if i > 0 {
+            out.push(',');
+          }
+          crate::json::string(out, k);
+          out.push(':');
+          v.write(out);
+        }
+        out.push('}');
+      },
+    }
+  }
 }
 
 /// A JSON number as an exact rational `coefficient * 10^exponent`.
@@ -456,7 +487,14 @@ fn row_value(j: &Json) -> Option<PactValue> {
 
 #[cfg(test)]
 mod tests {
-  use super::{PactValue, decode_legacy_row};
+  use super::{Json, PactValue, decode_legacy_row};
+
+  #[test]
+  fn documents_encode_as_read() {
+    let text = r#"{"b":[1,2.50,null,true],"a":"x\"y\n","c":{}}"#;
+    let json = Json::parse(text).expect("json");
+    assert_eq!(json.encode(), r#"{"a":"x\"y\n","b":[1,2.50,null,true],"c":{}}"#);
+  }
 
   fn round(json: &str) -> Option<(String, String)> {
     PactValue::from_stable_json(json).map(|v| (v.type_name().to_string(), v.to_stable_json()))

@@ -113,10 +113,14 @@ holds the chain's `PactState` (its database as Chainweb's block handle
 presents it), the `Engine` trait with the `Pact5` engine, and the
 `Executor`, which validates genesis and blocks from the `pact5` fork on:
 a block runs on its parent's state under the block gas limit and its
-outputs hash is compared. To come:
+outputs hash is compared. It also builds blocks to mine
+(`Executor::new_block`, Chainweb's `newBlock` and `continueBlock`): the
+upgrades and the miner's coinbase on the parent's state, then the
+mempool's transactions in rounds under the node's block gas limit, each
+command's limit lowered to what the block has left, a command that cannot
+buy its gas left out for the badlist; a refill runs the block's commands
+again first and adds to them. To come:
 
-- Block creation for mining: select from the mempool under the block gas
-  limit, run, assemble.
 - Transaction validation before execution in a block: `validate`
   (`validate_raw`, `validate_parsed`: parse, duplicates, hash, chain,
   signatures, time and TTL against the parent, by the block's forks)
@@ -170,16 +174,32 @@ and transactions from elsewhere. Today: the `BlockSource` trait, the
 `RestSource`, a node's REST API as a source, paced by what its responses
 say about its rate limit (chainweb-node publishes no quota headers, so the
 pacer honours `Retry-After` and `RateLimit-*` when a gateway sends them and
-otherwise measures from refusals). To come: the peer database, cut gossip,
-fetching headers and payloads from peers (through the same REST endpoints:
-Chainweb's P2P API is HTTP), and the transport that runs the mempool's
-`sync` sessions with peers.
+otherwise measures from refusals). Peers: the peer database (`PeerDb`,
+`P2P.Node.PeerDB`'s merge of announced entries, networks, pruning of peers
+failing for twelve hours, written to disk and read back), the exchange of
+peers that starts every session (`sync_peers`, with Chainweb's check that
+a new peer answers as a node of at least 3.0), the node's own TLS identity
+(`Identity`: Chainweb's self-signed Ed25519 certificate, kept beside the
+data, its fingerprint the peer id) and the client of every P2P endpoint
+the node uses (`NodeApi`: cut, peers, headers, payloads, `PUT cut`,
+`PUT peer`, and the mempool endpoints through `call`).
 
-`kda-chainweb-miner` (to come). The mining API: work for a chain
-(`/mining/work`: the header bytes without nonce, from a block the Pact
-service created on the current cut), solved work (`/mining/solved`:
-validate, insert, extend the cut), and update streams; plus the
-development network's in-process miner that the simulator uses today.
+Mining (exists). The node's side is `kda-chainweb-node`'s `mining`
+module, chainweb-node's mining coordination: a block primed per chain on
+its executed head by the `Executor` and refilled every fifteen seconds,
+`/mining/work` on a random chain the cut lets through
+(`Cut::extension`, Chainweb's `getCutExtension`) with the header from
+`child_fields`, `/mining/solved` (proof of work, monotonic extension of
+the cut, header validation, store, run) and `/mining/updates` (`New Cut`,
+`Refreshed Block`), with chainweb-node's codes, texts and content types.
+`run --mining --miner-key K [--miner-account A]` mines alone without
+peers, or hands mined cuts to the follower to join. The wire format
+(`WorkHeader`, solved work, chain bytes) is `kda-chainweb-header`'s
+`work`. `kda-chainweb-miner` is the mining client, chainweb-mining-client
+0.8's workers, flags and Stratum protocol: CPU (midstate, SIMD lanes, all
+cores), GPU (wgpu: Metal, Vulkan, DX12), CPU and GPU together, Stratum
+for ASICs, external, on demand, constant delay and simulation. The
+simulator's in-process sealing stays in `kda-pact-network`.
 
 `kda-chainweb-rest` (exists). Chainweb's service API over a backend
 trait (`Backend`): the Pact endpoints (`send`, `poll`, `listen`, `local`
@@ -195,9 +215,14 @@ for paging, which the crate does itself, with branch queries walking
 parents), payloads, Pact service and mempool. The servant semantics the
 single-chain `pact -s` server shares (content negotiation, the CORS
 policy, the access log, response helpers) live here too. Two backends:
-`kda-pact-network` (feature `rest`) and the node. To come: the P2P API
-and mempool routes, `/payload/<hash>` without outputs, block routes,
-header update streams, `/spv2`.
+`kda-pact-network` (feature `rest`) and the node. The P2P API (`p2p`) is
+served over TLS from the same backend through the same cut, header and
+payload handlers within its limits (pages of 20 headers, 4 branch bounds,
+no payload batches), with the peer endpoints of the cut and mempool
+networks, `PUT cut`, the mempool routes, Chainweb's three throttles
+(`Throttles`) and its 2 MB request limit; its answers are byte for byte
+chainweb-node's. To come: block routes, header update streams, `/spv2`,
+`GET /config`.
 
 `kda-chainweb-node` (exists). Following the cut from peers (`Follower`),
 the validating `Node` (each chain's Pact state brought to the followed
@@ -213,8 +238,15 @@ service APIs over plain HTTP, `--port`, `--interface`, `--history`,
 database at the cut's block (`pact-v1-chain-<id>.sqlite` in the snapshot
 directory), from its genesis block where Pact 5 runs it, or from what the
 store already holds; the follower then runs on its own store connection
-and hands each joined cut to the node's thread. To come: mining, the
-peer database's persistence, mempool sync with peers, pruning, and a block
+and hands each joined cut to the node's thread. On the P2P network
+(`p2p`) the node serves the P2P API on its own thread, keeps sessions on
+the cut network (exchanging peers, announcing itself with `--hostname`,
+putting every cut it moves to) and on each chain's mempool network (the
+mempool's sync protocol), and hands the cuts peers put to the follower
+(`Follower::offered`); `--p2p-port`, `--known-peer [<id>@]host:port`,
+`--max-peers`. Against chainweb-node 3.2.1 it syncs a development network
+from it and the node syncs from it, cuts byte for byte equal, and a
+transaction sent to one is mined by the other. To come: pruning, and a block
 refused by Pact taking its cut back out of the followed one (today the
 chain stays at the block before it).
 
