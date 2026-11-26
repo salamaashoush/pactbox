@@ -810,6 +810,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kda-pact-fmt"
+version = "0.1.0"
+dependencies = [
+ "kda-pact-syntax",
+ "stacker",
+]
+
+[[package]]
 name = "kda-pact-ir"
 version = "0.1.0"
 dependencies = [

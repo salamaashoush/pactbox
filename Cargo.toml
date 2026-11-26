@@ -7,6 +7,7 @@ members = [
   "crates/kda-pact-conformance",
   "crates/kda-pact-crypto",
   "crates/kda-pact-db",
+  "crates/kda-pact-fmt",
   "crates/kda-pact-db-sqlite",
   "crates/kda-pact-ir",
   "crates/kda-pact-num",
@@ -29,6 +30,7 @@ kda-pact-ir = { path = "crates/kda-pact-ir" }
 kda-pact-crypto = { path = "crates/kda-pact-crypto" }
 kda-pact-db = { path = "crates/kda-pact-db" }
 kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
+kda-pact-fmt = { path = "crates/kda-pact-fmt" }
 kda-pact-num = { path = "crates/kda-pact-num" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
 kda-pact-syntax = { path = "crates/kda-pact-syntax" }
