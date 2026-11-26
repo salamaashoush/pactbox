@@ -1,0 +1,3 @@
+Warning: Repl flags not recognized: DisablePact44
+soul-bound-policy-v1.repl:38:2-40:146:FAILURE: Failed to create a token without mint-guard: expected error message 'Failure: Tx Failed: No such key in message: mint_guard', got 'read-msg failure'
+soul-bound-policy-v1.repl:47:2-49:146:FAILURE: Failed to create a token without burn-guard: expected error message 'Failure: Tx Failed: No such key in message: burn_guard', got 'read-msg failure'

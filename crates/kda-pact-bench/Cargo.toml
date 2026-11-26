@@ -19,6 +19,7 @@ count-allocations = ["dep:allocation-counter"]
 [dependencies]
 allocation-counter = { version = "0.8", optional = true }
 kda-pact-api.workspace = true
+kda-pact-conformance.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
 kda-pact-db-sqlite.workspace = true

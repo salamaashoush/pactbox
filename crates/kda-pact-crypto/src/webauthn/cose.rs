@@ -37,6 +37,16 @@ const ALG_ES256: i128 = -7;
 const KTY_OKP: i128 = 1;
 const KTY_EC2: i128 = 2;
 
+/// The COSE key of an Ed25519 public key, in the canonical order the
+/// parser reads.
+#[must_use]
+pub fn encode_webauthn_ed25519_key(public: &[u8; 32]) -> Vec<u8> {
+  // map(4) {1: 1 (OKP), 3: -8 (EdDSA), -1: 6 (Ed25519), -2: bytes(32)}
+  let mut out = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
+  out.extend_from_slice(public);
+  out
+}
+
 /// Parses the CBOR encoding of a COSE key, accepting the keys Pact accepts.
 #[must_use]
 pub fn parse_webauthn_public_key(bytes: &[u8]) -> Option<WebAuthnPublicKey> {

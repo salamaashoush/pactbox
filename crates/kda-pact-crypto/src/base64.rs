@@ -59,6 +59,23 @@ static STD_TABLE: [u8; 256] = decode_table(STD_ALPHABET);
 /// `base64-encode`.
 #[must_use]
 pub fn encode_base64url(bytes: &[u8]) -> String {
+  encode(URL_ALPHABET, bytes, false)
+}
+
+/// Encodes as padded base64url, the form a WebAuthn client sends its
+/// client data in.
+#[must_use]
+pub fn encode_base64url_padded(bytes: &[u8]) -> String {
+  encode(URL_ALPHABET, bytes, true)
+}
+
+/// Encodes as padded standard-alphabet base64.
+#[must_use]
+pub fn encode_base64(bytes: &[u8]) -> String {
+  encode(STD_ALPHABET, bytes, true)
+}
+
+fn encode(alphabet: &[u8; 64], bytes: &[u8], pad: bool) -> String {
   let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
   for chunk in bytes.chunks(3) {
     let b0 = chunk[0];
@@ -71,7 +88,12 @@ pub fn encode_base64url(bytes: &[u8]) -> String {
       b2 & 0x3f,
     ];
     for &s in &sextets[..=chunk.len()] {
-      out.push(char::from(URL_ALPHABET[usize::from(s)]));
+      out.push(char::from(alphabet[usize::from(s)]));
+    }
+    if pad {
+      for _ in chunk.len()..3 {
+        out.push('=');
+      }
     }
   }
   out
@@ -167,6 +189,19 @@ mod tests {
       let text = encode_base64url(&bytes);
       assert!(!text.contains('='));
       assert_eq!(decode_base64url(text.as_bytes()), Ok(bytes));
+    }
+  }
+
+  #[test]
+  fn round_trips_padded() {
+    assert_eq!(encode_base64(b"ab"), "YWI=");
+    assert_eq!(encode_base64url_padded(&[0xfb, 0xff]), "-_8=");
+    for len in 0u8..40 {
+      let bytes: Vec<u8> = (0..len).map(|i| i.wrapping_mul(37).wrapping_add(11)).collect();
+      let text = encode_base64(&bytes);
+      assert_eq!(text.len() % 4, 0);
+      assert_eq!(decode_base64(text.as_bytes()), Ok(bytes.clone()));
+      assert_eq!(decode_base64url(encode_base64url_padded(&bytes).as_bytes()), Ok(bytes));
     }
   }
 

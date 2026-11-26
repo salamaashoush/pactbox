@@ -5,7 +5,7 @@
 use std::fmt;
 
 use kda_pact_db::{DbError, render_table_name};
-use kda_pact_value::{FullyQualifiedName, KeySetName, ModuleHash, Object, PactValue, Schema};
+use kda_pact_value::{FullyQualifiedName, KeySetName, ModuleHash, Object, PactValue, Schema, text_and_list};
 
 use crate::error::{
   Callee, ErrorKind, EvalError, HyperlaneDecodeError, HyperlaneError, Invariant, PactError, UserError, def_kind_text,
@@ -69,7 +69,10 @@ impl fmt::Display for UserError {
           .iter()
           .map(|k| format!("{}...", k.chars().take(8).collect::<String>()))
           .collect();
-        write!(f, "Keyset failure ({}): [{}]", predicate_text(p), keys.join(", "))
+        f.write_str(&text_and_list(
+          &format!("Keyset failure ({}): ", predicate_text(p)),
+          &keys,
+        ))
       },
       Self::CapabilityPactGuardInvalidPactId { current, expected } => write!(
         f,
@@ -320,10 +323,9 @@ impl EvalError {
       E::YieldProvenanceDoesNotMatch { got, expected } => {
         let prov = |(c, h): &(kda_pact_value::Text, ModuleHash)| format!("(Provenance {c} {})", hash(h));
         let expected: Vec<String> = expected.iter().map(prov).collect();
-        format!(
-          "Yield provenance does not match, received {}, expected [{}]",
-          prov(got),
-          expected.join(", ")
+        text_and_list(
+          &format!("Yield provenance does not match, received {}, expected ", prov(got)),
+          &expected,
         )
       },
       E::EntityNotAllowedInDefPact(q) => format!(

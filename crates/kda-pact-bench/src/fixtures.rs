@@ -2,31 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-/// `KADENA_REFS`, or `../kadena-refs` beside the workspace.
-#[must_use]
-pub fn refs() -> PathBuf {
-  std::env::var_os("KADENA_REFS").map_or_else(
-    || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../kadena-refs"),
-    PathBuf::from,
-  )
-}
-
-/// `PACT_ORACLE`, or the reference binary in the checkout.
-#[must_use]
-pub fn reference_binary() -> PathBuf {
-  std::env::var_os("PACT_ORACLE").map_or_else(|| refs().join("bin/pact-5.4.1/pact"), PathBuf::from)
-}
+pub use kda_pact_conformance::{corpus, reference_binary};
 
 /// The reference's own Pact test files.
 #[must_use]
 pub fn pact_tests() -> PathBuf {
-  refs().join("pact-5/pact-tests/pact-tests")
-}
-
-/// The mainnet module corpus.
-#[must_use]
-pub fn corpus() -> PathBuf {
-  std::env::var_os("PACT_CORPUS").map_or_else(|| refs().join("pact-corpus"), PathBuf::from)
+  kda_pact_conformance::refs_dir().join("pact-5/pact-tests/pact-tests")
 }
 
 /// Reads a fixture.

@@ -3,8 +3,10 @@
 
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use kda_pact_ir::Span;
+use kda_pact_db::{DbError, StoredModule};
+use kda_pact_ir::{Locations, Span};
 use kda_pact_syntax::{Entry, ErrorAt, SyntaxErrorKind, SyntaxKind, parse};
 use kda_pact_value::{ModuleName, Text};
 use kda_pact_verify::{VerifyOptions, VerifyReport};
@@ -96,6 +98,40 @@ impl Repl {
     self.finish(result)
   }
 
+  /// Writes a `SYS:Modules` row straight into the session's database, as
+  /// a host seeds it before running a script: a row Pact 4 stored, in its
+  /// JSON, or one the REPL stores. The module is read as the reference
+  /// reads such a row, and is written with the REPL's locations. `None`
+  /// for a row the reference cannot read.
+  ///
+  /// # Errors
+  ///
+  /// The database refusing the write.
+  pub fn write_module_row(&mut self, row: &[u8]) -> Result<Option<ModuleName>, DbError> {
+    let Some(stored) = StoredModule::decode(row, Locations::Span) else {
+      return Ok(None);
+    };
+    let name = stored.module.name().clone();
+    self.machine.db_mut().write_module(&name, Arc::new(stored))?;
+    Ok(Some(name))
+  }
+
+  /// Every module in the session's database, by name.
+  ///
+  /// # Errors
+  ///
+  /// The database failing to list or read them.
+  pub fn stored_modules(&mut self) -> Result<Vec<(ModuleName, Arc<StoredModule>)>, DbError> {
+    let db = self.machine.db_mut();
+    let mut out = Vec::new();
+    for name in db.module_names()? {
+      if let Some((module, _)) = db.read_module(&name)? {
+        out.push((name, module));
+      }
+    }
+    Ok(out)
+  }
+
   /// The loaded modules that carry `@model` annotations.
   pub fn modules_with_models(&mut self) -> Vec<ModuleName> {
     crate::natives::verify::modules_with_models(&mut self.machine)
@@ -112,6 +148,12 @@ impl Repl {
   #[must_use]
   pub fn gas(&self) -> Vec<FormGas> {
     self.host.gas().to_vec()
+  }
+
+  /// The milligas the session has used, across transactions.
+  #[must_use]
+  pub fn milligas(&self) -> u64 {
+    self.machine.gas_used()
   }
 
   /// Every `expect`-style result recorded so far, in execution order.

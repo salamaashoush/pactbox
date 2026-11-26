@@ -1332,7 +1332,7 @@ impl Machine {
 
 /// Marks an error raised in applying a function as reported, in the REPL,
 /// at the call site.
-fn called_from<T>(site: &Span, r: Result<T>) -> Result<T> {
+pub(crate) fn called_from<T>(site: &Span, r: Result<T>) -> Result<T> {
   r.map_err(|mut e| {
     e.call_site = Some(site.clone());
     e

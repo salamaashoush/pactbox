@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use kda_pact_ir::{LowerErrorKind, Span};
 use kda_pact_syntax::{ErrorAt, Parse, SyntaxError};
-use kda_pact_vm::error::render_fqn_hash;
+use kda_pact_value::PactValue;
 use kda_pact_vm::state::StackFrame;
 use kda_pact_vm::{ErrorKind, PactError};
 
@@ -83,14 +83,6 @@ pub(crate) fn located(e: &PactError, src: &Source) -> String {
   out
 }
 
-/// `  at(m.f.{hash} args):file:span`. The reference abbreviates long
-/// arguments (`AbbrevPretty`); the value crate has no abbreviated rendering
-/// yet, so arguments print in full.
 fn frame(f: &StackFrame) -> String {
-  let mut app = format!("({}", render_fqn_hash(&f.name));
-  for a in &f.args {
-    let _ = write!(app, " {a}");
-  }
-  app.push(')');
-  format!("  at{app}:{}", f.span)
+  PactValue::render_stack_frame(&f.name, &f.args, &f.span.to_string())
 }

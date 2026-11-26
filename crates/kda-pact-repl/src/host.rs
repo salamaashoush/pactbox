@@ -16,7 +16,7 @@ use kda_pact_value::{Hash, PactValue, Text};
 use kda_pact_vm::error::Result;
 use kda_pact_vm::value::Ctx;
 use kda_pact_vm::{
-  CodeSizes, CompileValue, ErrorKind, EvalError, GasModel, HostNatives, Machine, PactError, TxEnv, Value,
+  CodeSizes, CompileValue, ErrorKind, EvalError, Flags, GasModel, HostNatives, Machine, PactError, TxEnv, Value,
 };
 
 use crate::chains::{Chains, ChainsConfig};
@@ -35,12 +35,32 @@ pub struct ReplConfig {
   pub gas_model: GasModel,
   /// In whole gas; `None` meters nothing, as the reference's default.
   pub gas_limit: Option<u64>,
+  /// The execution flags every transaction starts with.
+  pub flags: Flags,
   /// Count the lines, branches and functions evaluated in loaded files.
   pub coverage: bool,
   /// Run on a network of chains rather than one database.
   pub chains: Option<ChainsConfig>,
   /// Where `load` reads files.
   pub files: Arc<dyn Files>,
+  /// The database a session starts on, and each reset after.
+  pub database: Arc<dyn Database>,
+}
+
+/// Opens the empty database a session starts on.
+pub trait Database: std::fmt::Debug + Send + Sync {
+  fn open(&self) -> Box<dyn PactDb>;
+}
+
+/// The reference REPL's database: in memory, storing modules with their
+/// source names and spans.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InMemory;
+
+impl Database for InMemory {
+  fn open(&self) -> Box<dyn PactDb> {
+    Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Span))
+  }
 }
 
 impl Default for ReplConfig {
@@ -48,9 +68,11 @@ impl Default for ReplConfig {
     Self {
       gas_model: GasModel::Free,
       gas_limit: None,
+      flags: Flags::default(),
       coverage: false,
       chains: None,
       files: Arc::new(Disk),
+      database: Arc::new(InMemory),
     }
   }
 }
@@ -169,13 +191,14 @@ impl Host {
     env.gas_model = self.config.gas_model;
     env.code_sizes = CodeSizes::Repl;
     env.gas_limit = self.config.gas_limit.map(|g| g.saturating_mul(1000));
+    env.flags = self.config.flags;
     env
   }
 
   /// A machine over a new empty database with default state and
   /// environment.
   pub(crate) fn fresh_machine(&self) -> Machine {
-    self.machine_over(Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Span)))
+    self.machine_over(self.config.database.open())
   }
 
   fn machine_over(&self, db: Box<dyn PactDb>) -> Machine {

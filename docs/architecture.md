@@ -221,6 +221,35 @@ against the reference's server mode (`pact -s`), which runs the chain
 evaluator. Detailed reference behaviour lives in `docs/reference/`:
 `lowering.md`, `runtime.md`, `builtins.md`, `repl-and-values.md`.
 
+The reference's own test suites (`pact-5/pact-tests`) run as
+`kda-pact-conformance`'s tests on its data, found through `KADENA_REFS` or
+`../kadena-refs` (`kda_pact_conformance::pact_tests`); without the checkout
+each says so on stderr and passes. They cover every top-level script on
+the in-memory database and on SQLite with `ReplTests.hs`'s criteria
+(`repl_tests`), the scripts below the top level against what the reference
+binary prints once its own type checker's `typecheck` forms are removed
+(`nested_scripts`), the gas goldens under the latest and the 5.0 flags
+(`gas_goldens`), Pact 4 module rows written into a session before its
+script runs (`legacy_serial_tests`, through the host API
+`Repl::write_module_row`; the reference has no native for it), native
+numbering against `CoreBuiltin.golden` and the on-chain error type of each
+error family (`con_tag_goldens`), the continuation tests through the
+server's execution path with a stub SPV (`pact_continuation`), the
+signing round trip (`sign_scripts`), every static-error program with the
+reference's printed output (`static_errors`), the type-checker suite's
+scripts as programs (`typechecker`; its verdicts are the reference
+checker's and not held to here), the builtin documentation (`docs`), the
+generated codec, persistence and dependency properties (`roundtrip`),
+every row of the reference's Pact 4 chain 9 database when its fixture is
+present (`legacy_db_regression`), and the 100,083 recorded transcendental
+results (`transcendentals`). Suites with inline vectors live in their
+crates: lexer spans and parser round trips (`kda-pact-syntax`), name
+render and parse and principals (`kda-pact-value`), keccak, Poseidon and
+pairing (`kda-pact-crypto`), sizes (`kda-pact-vm`, `sizeof`), signature
+schemes (`kda-pact-api`) and the language server's (`kda-pact-lsp`).
+The constructor order of the reference's error types is pinned by its
+goldens but reaches no output, so it is not checked.
+
 Observable reference behaviours, reproduced where they surface (runtime
 quirks are listed in `docs/reference/runtime.md`, section 16):
 
@@ -269,6 +298,14 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
 - Stable JSON writes a time with whole milliseconds as whole seconds; JSON
   decoding keeps the first of duplicate keys and reads any object with an
   `int` key as an integer.
+- JSON is read as aeson 2.2's `eitherDecode` reads it, failures included
+  (`kda-pact-value`, `json::parse`): as bytes, with only string literals
+  checked for UTF-8, so a stray byte is shown as Haskell shows a
+  `ByteString` (`Unexpected "\255", expecting JSON value`) and a string
+  that does not unescape reports `Data.Text`'s `Cannot decode input`; a
+  control character is "Unespected"; a missing key after `,` shows the
+  input from the comma; and text after the value is `Trailing garbage`
+  only once the value has decoded, so `{} x` reports its missing key.
 - A keyset name `ns.name` ignores anything after the whitespace that
   follows it (`"ns.ks extra"` names `ns.ks`), and principal names keep the
   whitespace after an identifier (`"w:<hash>:keys-all "` is a principal).
@@ -277,6 +314,36 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   `msg`, not `expr`, is already a zero-argument lambda; then it is applied
   as written and fails on its argument count (`kda-pact-repl`,
   `ReplNative::application`).
+- A REPL error's stack frames abbreviate their arguments (`AbbrevPretty`):
+  a string of 15 characters or more keeps its first 12 and `...`, a
+  number keeps 12 digits (`kda-pact-value`,
+  `PactValue::render_stack_frame`; `kda-pact-repl`, `render`).
+- The REPL lays out an error message whose text ends in a list (missing
+  imports, a recursion cycle, a keyset failure's keys, expected yield
+  provenances) as prettyprinter does in 80 columns from the start of the
+  message: a list that does not fit after the text breaks one item per
+  line aligned under its bracket, and a single item is spaced inside its
+  brackets, `[ x ]` (`kda-pact-value`, `text_and_list`).
+- The checks a defpact makes when it is applied (no defpact already
+  running, its step, a nested defpact's step count, rollback and progress)
+  are reported at the application, `(p)`, not at the defpact's name, as
+  other errors in applying a function are (`kda-pact-vm`, `defpact`).
+- A REPL module's stored locations carry its file name, and loading the
+  module back charges for its stored size, so the same script costs more
+  gas run from a longer path; the gas goldens hold only under the names
+  the reference's suite gives its scripts (`kda-pact-repl`, `tests/repl.rs`,
+  `session_milligas_spans_transactions_and_prices_module_loads_by_name`).
+- A signer's capabilities are a set ordered by value, as the reference's
+  `Map PublicKeyText (Set CapToken)`: a user-managed capability installs
+  from the least signed token matching it (`(PAY "a" 3.0)` and
+  `(PAY "a" 2.0)` install 2.0), across signers in key order, and a later
+  signer with the same key replaces an earlier one; the payload's own order
+  reaches only its hash (`kda-pact-vm`, `caps::user_managed`;
+  `kda-pact-server`, `tests/signer_caps.rs`).
+- An event capability whose argument is a module reference fails the
+  transaction on the server (`Expected a Pact value, but got a closure or
+  table reference.`), so no event and no `refInfo` reaches the result
+  (`kda-pact-conformance`, `tests/pact_continuation.rs`).
 - The REPL's native-shadowing notices spell a schema `defscema`, name an
   interface's schema as a member of `#repl`, and report a module, schema
   or table name over the whole definition (`kda-pact-repl`, `shadow`).
@@ -342,6 +409,13 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   runs out of gas, and ignores a signature tail shorter than 65 bytes;
   secp256k1 recovery reduces r and s modulo n and accepts high s
   (`kda-pact-network`, `verifier`; `kda-pact-crypto`, `secp256k1`).
+- A genesis command's request key is not the hash of its payload text:
+  Chainweb's `ea` built each from request YAML with Pact 4's `pact -a`,
+  then set the payload's creation time to 0 and TTL to 172800 and encoded
+  it again, keeping the first payload's hash. Pact 4 kept message data as
+  JSON, objects in the legacy hash-map key order, so a keyset in the data
+  keeps its keys' order where Pact 5 sorts them (`kda-pact-network`,
+  `genesis`; `kda-pact-api`, `ApiRequest::legacy_signed_command`).
 - `/header` pages report as their `limit` the number of items they hold,
   and a branch query over too many bounds answers 400 with its message as
   a JSON string and no content type (`kda-pact-network`, `rest`;

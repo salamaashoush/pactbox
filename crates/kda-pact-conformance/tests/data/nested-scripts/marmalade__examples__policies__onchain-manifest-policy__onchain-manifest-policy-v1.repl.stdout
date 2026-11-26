@@ -1,0 +1,2 @@
+Warning: Repl flags not recognized: DisablePact44
+onchain-manifest-policy-v1.repl:42:2-44:130:FAILURE: fail to create token with invalid manifest: expected error message 'Failure: Missing fields for {manifest-spec}', got 'Runtime typecheck failure, argument is object , but expected type object{marmalade-examples.onchain-manifest-policy-v1.manifest-spec}'

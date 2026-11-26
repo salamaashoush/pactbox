@@ -1,0 +1,1177 @@
+=== 000 defpact_empty
+000-defpact_empty.repl:3:15: Expected: ['(']
+ 3 |   (defpact f ())
+   |                ^
+
+=== 001 defpact_outside_module
+001-defpact_outside_module.repl:2:1: Expected: [let, letstar, lam, module, interface, import, defun, defconst, true, false, ...]
+ 2 | (defpact f ()
+   |  ^^^^^^^
+
+=== 002 defcap_outside_module
+002-defcap_outside_module.repl:2:1: Expected: [let, letstar, lam, module, interface, import, defun, defconst, true, false, ...]
+ 2 | (defcap G () true)
+   |  ^^^^^^
+
+=== 003 no_bind_body
+003-no_bind_body.repl:2:0: Bind expression lacks an accompanying body
+ 2 | (bind {"a":1} {"a":=a})
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 004 defpact_last_step_rollback
+004-defpact_last_step_rollback.repl:4:2: rollbacks aren't allowed on the last step in: m.f
+ 4 |   (defpact f ()
+ 5 |     (step-with-rollback 1 1)
+   |   ^^^
+
+=== 005 user_guard_no_app
+005-user_guard_no_app.repl:2:0: Desugar syntax failure: create-user-guard must take one argument, which must be an application
+ 2 | (create-user-guard 1)
+   | ^^^^^^^^^^^^^^^^^^^^^
+
+=== 006 empty_if
+006-empty_if.repl:2:0: Desugar syntax failure: if must take three arguments
+ 2 | (if)
+   | ^^^^
+
+=== 007 if_invalid_args
+007-if_invalid_args.repl:2:0: Desugar syntax failure: if must take three arguments
+ 2 | (if 1)
+   | ^^^^^^
+
+=== 008 empty_do
+008-empty_do.repl:2:0: Desugar syntax failure: do form must have at least 1 expression
+ 2 | (do)
+   | ^^^^
+
+=== 009 empty_with_cap
+009-empty_with_cap.repl:2:0: Desugar syntax failure: with-capability must take at least 2 expressions
+ 2 | (with-capability)
+   | ^^^^^^^^^^^^^^^^^
+
+=== 010 one_arg_with_cap
+010-one_arg_with_cap.repl:2:0: Desugar syntax failure: with-capability must take at least 2 expressions
+ 2 | (with-capability 1)
+   | ^^^^^^^^^^^^^^^^^^^
+
+=== 011 empty_enforce_one
+011-empty_enforce_one.repl:2:0: Desugar syntax failure: enforce-one must take two arguments
+ 2 | (enforce-one)
+   | ^^^^^^^^^^^^^
+
+=== 012 one_arg_enforce_one
+012-one_arg_enforce_one.repl:2:0: Desugar syntax failure: enforce-one must take two arguments
+ 2 | (enforce-one 1)
+   | ^^^^^^^^^^^^^^^
+
+=== 013 empty_suspend
+013-empty_suspend.repl:2:0: Desugar syntax failure: suspend must take only 1 argument
+ 2 | (suspend)
+   | ^^^^^^^^^
+
+=== 014 n-ary_suspend
+014-n-ary_suspend.repl:2:0: Desugar syntax failure: suspend must take only 1 argument
+ 2 | (suspend 2 3 4 5 6)
+   | ^^^^^^^^^^^^^^^^^^^
+
+=== 015 empty_cond
+015-empty_cond.repl:2:0: Desugar syntax failure: cond: expected list of conditions with a default case
+ 2 | (cond)
+   | ^^^^^^
+
+=== 016 invalid_cond
+016-invalid_cond.repl:2:0: Desugar syntax failure: cond: expected application of conditions
+ 2 | (cond 1 2 3)
+   | ^^^^^^^^^^^^
+
+=== 017 empty_create-user-guard
+017-empty_create-user-guard.repl:2:0: Desugar syntax failure: create-user-guard must take one argument, which must be an application
+ 2 | (create-user-guard)
+   | ^^^^^^^^^^^^^^^^^^^
+
+=== 018 n-ary_create-user-guard
+018-n-ary_create-user-guard.repl:2:0: Desugar syntax failure: create-user-guard must take one argument, which must be an application
+ 2 | (create-user-guard 2 3 4 5 6)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 019 empty_try
+019-empty_try.repl:2:0: Desugar syntax failure: try must take two arguments
+ 2 | (try)
+   | ^^^^^
+
+=== 020 n-ary_try
+020-n-ary_try.repl:2:0: Desugar syntax failure: try must take two arguments
+ 2 | (try 2 3 4 5 6)
+   | ^^^^^^^^^^^^^^^
+
+=== 021 managed_invalid
+021-managed_invalid.repl:4:2: Invalid Managed arg: no such arg with name notId
+ 4 |   (defcap C:bool (id:string) @managed notId foo true)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 022 import_invalid_set
+022-import_invalid_set.repl:4:0: Invalid imports, module or interface m does not implement the following members: [ nonexistent ]
+ 4 | (module n ng (defcap ng () true)
+ 5 |   (use m [ nonexistent ])
+   | ^^^
+
+=== 023 module_instead_of_interface
+023-module_instead_of_interface.repl:5:0: Invalid Interface attempted to be used as module reference: iface
+ 5 | iface
+   | ^^^^^
+
+=== 024 interface_instead_of_module
+024-interface_instead_of_module.repl:5:2: Invalid Interface attempted to be used as module reference: modl
+ 5 |   (defun foo:string (a:string b:module{modl}) a)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 025 interface_instead_of_module_same
+025-interface_instead_of_module_same.repl:3:2: Cannot find module:  modl
+ 3 |   (defun foo:string (a:string b:module{modl}) a)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 026 import_unknown_module
+026-import_unknown_module.repl:2:0: Cannot find module:  nonexistent
+ 2 | (module m g (defcap g () true)
+ 3 |   (use nonexistent)
+   | ^^^
+
+=== 027 import_unknown_module_self
+027-import_unknown_module_self.repl:2:0: Cannot find module:  m
+ 2 | (module m g (defcap g () true)
+ 3 |   (use m)
+   | ^^^
+
+=== 028 import_unknown_module_namespaced_self
+028-import_unknown_module_namespaced_self.repl:7:0: Cannot find module:  carl.m
+ 7 | (module m g (defcap g () true)
+ 8 |   (use carl.m)
+   | ^^^
+
+=== 029 import_unknown_module_namespaced_outside
+029-import_unknown_module_namespaced_outside.repl:11:0: Cannot find module:  carl.n
+ 11 | (module n ng (defcap ng () true)
+ 12 |   (use carl.n)
+    | ^^^
+
+=== 030 invalid_schema_iface_wrong_name
+030-invalid_schema_iface_wrong_name.repl:3:2: Cannot find module:  nonexistent
+ 3 |   (defconst c:object{nonexistent} { 'flag:true })
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 031 invalid_schema_iface_wrong_ref
+031-invalid_schema_iface_wrong_ref.repl:4:2: Cannot find module:  i
+ 4 |   (defconst c:object{i} { 'flag:true })
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 032 invalid_schema_iface_wrong_ref_qual
+032-invalid_schema_iface_wrong_ref_qual.repl:6:2: Module m has no such member: i
+ 6 |   (defconst c:object{m.i} { 'flag:true })
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 033 invalid_schema_mod_wrong_name
+033-invalid_schema_mod_wrong_name.repl:3:2: Cannot find module:  nonexistent
+ 3 |   (defconst c:object{nonexistent} { 'flag:true })
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 034 invalid_schema_mod_wrong_ref
+034-invalid_schema_mod_wrong_ref.repl:4:2: Invalid def in defschema position: i is not a valid schema
+ 4 |   (defconst c:object{i} { 'flag:true })
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 035 invalid_schema_mod_wrong_ref_other
+035-invalid_schema_mod_wrong_ref_other.repl:6:2: Invalid def in defschema position: i is not a valid schema
+ 6 |   (defconst c:object{m.i} { 'flag:true })
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 036 invalid_var_kind
+036-invalid_var_kind.repl:4:14: Invalid definition in term variable position: p
+ 4 |   (defun i () p)
+   |               ^
+
+=== 037 invalid_def_table_nonexistent
+037-invalid_def_table_nonexistent.repl:4:2: Cannot find module:  fdb-test
+ 4 |   (deftable fdb-tbl:{fdb-test})
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 038 invalid_def_table_wrong_type
+038-invalid_def_table_wrong_type.repl:5:2: Invalid def in defschema position: i is not a valid schema
+ 5 |   (deftable fdb-tbl:{i})
+   |   ^^^^^^^^^^^^^^^^^^^^^^
+
+=== 039 defmanaged_wrong_ref
+039-defmanaged_wrong_ref.repl:3:2: Cannot find module:  b
+ 3 |   (defcap CAP:bool (a:integer b:integer)
+ 4 |     @managed a b
+ 5 |     true
+   |   ^
+
+=== 040 invalid_ifdefcap_ref_mod
+040-invalid_ifdefcap_ref_mod.repl:6:2: Module iface has no such member: m
+ 6 |   (defcap CAP:bool (a:integer)
+ 7 |     @managed a m
+   |   ^
+
+=== 041 invalid_ifdefcap_ref_qual
+041-invalid_ifdefcap_ref_qual.repl:6:2: Module iface has no such member: i
+ 6 |   (defcap CAP:bool (a:integer)
+ 7 |     @managed a m.i
+   |   ^
+
+=== 042 resolve_qualified_failure
+042-resolve_qualified_failure.repl:6:14: Module m has no such member: nonexistent
+ 6 |   (defun f () m.nonexistent)
+   |               ^^^^^^^^^^^^^
+
+=== 043 resolve_qualified_shadowing
+043-resolve_qualified_shadowing.repl:6:14: Module m has no such member: f
+ 6 |   (defun f () m.f)
+   |               ^^^
+
+=== 044 dyninvoke_unbound
+044-dyninvoke_unbound.repl:6:14: Unbound variable m
+ 6 |   (defun g () m::i)
+   |               ^^^^
+
+=== 045 dyninvoke_invalid_bound
+045-dyninvoke_invalid_bound.repl:3:34: Invalid dynamic call: f::g
+ 3 | (defun invalid-dynamic-invoke () (f::g))
+   |                                   ^^^^
+
+=== 046 cyclic_defs
+046-cyclic_defs.repl:3:2: Recursive cycle detected in Module m in the following functions: [f1, f2]
+ 3 |   (defun f1 () f2)
+   |   ^^^^^^^^^^^^^^^^
+
+=== 047 cyclic_defs_longer
+047-cyclic_defs_longer.repl:3:2: Recursive cycle detected in Module m in the following functions: [f1, f2, f3]
+ 3 |   (defun f1 () f2)
+   |   ^^^^^^^^^^^^^^^^
+
+=== 048 cyclic_defcap
+048-cyclic_defcap.repl:3:2: Recursive cycle detected in Module m1 in the following functions: [c]
+ 3 |   (defcap c ()
+ 4 |     (with-capability (c) 1)
+   |   ^^^
+
+=== 049 dup_defs
+049-dup_defs.repl:2:0: Duplicate definition: m.f
+ 2 | (module m g (defcap g () true)
+ 3 |   (defun f () true)
+ 4 |   (defun f () false)
+   | ^^^
+
+=== 050 dup_defs_different_kind
+050-dup_defs_different_kind.repl:2:0: Duplicate definition: m.f
+ 2 | (module m g (defcap g () true)
+ 3 |   (defun f () true)
+ 4 |   (defconst f true)
+   | ^^^
+
+=== 051 governance_wrong
+051-governance_wrong.repl:2:0: Invalid governance. Must be a 0-argument defcap or a keyset. Found m.g
+ 2 | (module m g (defconst g true))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 052 governance_nonexistent
+052-governance_nonexistent.repl:2:0: Invalid governance. Must be a 0-argument defcap or a keyset. Found m.g
+ 2 | (module m g (defconst k true))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 053 module_implements_nonexistent
+053-module_implements_nonexistent.repl:2:0: Cannot find module:  nonexistent
+ 2 | (module m g (defcap g () true)
+ 3 |   (implements nonexistent)
+   | ^^^
+
+=== 054 module_implements_module
+054-module_implements_module.repl:4:0: Invalid Interface attempted to be used as module reference: notiface
+ 4 | (module m g (defcap g () true)
+ 5 |   (implements notiface)
+   | ^^^
+
+=== 055 module_implements_dfun_missing
+055-module_implements_dfun_missing.repl:6:0: Interface member not implemented, module m does not implement interface iface member: f
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+   | ^^^
+
+=== 056 module_implements_dfun_wrong_kind
+056-module_implements_dfun_wrong_kind.repl:6:0: Module m does not correctly implement the function f from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defconst f true)
+   | ^^^
+
+=== 057 module_implements_dfun_wrong_ret
+057-module_implements_dfun_wrong_ret.repl:6:0: Module m does not correctly implement the function f from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defun f:bool (a:integer b:integer) true)
+   | ^^^
+
+=== 058 module_implements_dfun_wrong_args_type
+058-module_implements_dfun_wrong_args_type.repl:6:0: Module m does not correctly implement the function f from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defun f:bool (a:integer b:bool) true)
+   | ^^^
+
+=== 059 module_implements_dfun_wrong_args_count_less
+059-module_implements_dfun_wrong_args_count_less.repl:6:0: Module m does not correctly implement the function f from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defun f:bool (a:integer) true)
+   | ^^^
+
+=== 060 module_implements_dfun_wrong_args_count_more
+060-module_implements_dfun_wrong_args_count_more.repl:6:0: Module m does not correctly implement the function f from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defun f:bool (a:integer b:integer c:integer) true)
+   | ^^^
+
+=== 061 module_implements_dfun_wrong_args_unspec
+061-module_implements_dfun_wrong_args_unspec.repl:6:0: Module m does not correctly implement the function f from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defun f:integer (a b) a)
+   | ^^^
+
+=== 062 module_implements_defcap_missing
+062-module_implements_defcap_missing.repl:6:0: Interface member not implemented, module m does not implement interface iface member: CAP
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+   | ^^^
+
+=== 063 module_implements_defcap_wrong_kind
+063-module_implements_defcap_wrong_kind.repl:6:0: Module m does not correctly implement the function CAP from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defun CAP:bool (a:integer) true)
+   | ^^^
+
+=== 064 module_implements_defcap_wrong_meta
+064-module_implements_defcap_wrong_meta.repl:9:0: Module m does not correctly implement the function : defcap mismatch for CAP from Interface iface
+  9 | (module m g (defcap g () true)
+ 10 |   (implements iface)
+ 11 | 
+ 12 |   (defcap CAP:bool (a:integer) true)
+ 13 |   (defun CAP-MGR:integer (a:integer b:integer) 1)
+    | ^^^
+
+=== 065 module_implements_defcap_wrong_args_count_more
+065-module_implements_defcap_wrong_args_count_more.repl:6:0: Module m does not correctly implement the function CAP from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defcap CAP:bool (a:integer b:bool) true)
+   | ^^^
+
+=== 066 module_implements_defcap_wrong_args_count_less
+066-module_implements_defcap_wrong_args_count_less.repl:6:0: Module m does not correctly implement the function CAP from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defcap CAP:bool () true)
+   | ^^^
+
+=== 067 module_implements_defcap_wrong_args_type
+067-module_implements_defcap_wrong_args_type.repl:6:0: Module m does not correctly implement the function CAP from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defcap CAP:bool (a:bool) true)
+   | ^^^
+
+=== 068 module_implements_defcap_wrong_ret_type
+068-module_implements_defcap_wrong_ret_type.repl:6:0: Module m does not correctly implement the function CAP from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defcap CAP:integer (a:integer) 1)
+   | ^^^
+
+=== 069 module_implements_defpact_missing
+069-module_implements_defpact_missing.repl:6:0: Interface member not implemented, module m does not implement interface iface member: p
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+   | ^^^
+
+=== 070 module_implements_defpact_wrong_kind
+070-module_implements_defpact_wrong_kind.repl:6:0: Module m does not correctly implement the function p from Interface iface
+ 6 | (module m g (defcap g () true)
+ 7 |   (implements iface)
+ 8 |   (defun p:string (arg:string) arg)
+   | ^^^
+
+=== 071 module_implements_defpact_wrong_ret_type
+071-module_implements_defpact_wrong_ret_type.repl:6:0: Module m does not correctly implement the function p from Interface iface
+  6 | (module m g (defcap g () true)
+  7 |   (implements iface)
+  8 |   (defpact p:bool (arg:string)
+  9 |     (step "step-0"))
+    | ^^^
+
+=== 072 module_implements_defpact_wrong_arg_type
+072-module_implements_defpact_wrong_arg_type.repl:6:0: Module m does not correctly implement the function p from Interface iface
+  6 | (module m g (defcap g () true)
+  7 |   (implements iface)
+  8 |   (defpact p:string (arg:bool)
+  9 |     (step "step-0"))
+    | ^^^
+
+=== 073 module_implements_defpact_wrong_arg_count_less
+073-module_implements_defpact_wrong_arg_count_less.repl:6:0: Module m does not correctly implement the function p from Interface iface
+  6 | (module m g (defcap g () true)
+  7 |   (implements iface)
+  8 |   (defpact p:string ()
+  9 |     (step "step-0"))
+    | ^^^
+
+=== 074 module_implements_defpact_wrong_arg_count_more
+074-module_implements_defpact_wrong_arg_count_more.repl:6:0: Module m does not correctly implement the function p from Interface iface
+  6 | (module m g (defcap g () true)
+  7 |   (implements iface)
+  8 |   (defpact p:string (arg:string b:bool)
+  9 |     (step "step-0"))
+    | ^^^
+
+=== 075 module_use_invalid_hash
+075-module_use_invalid_hash.repl:4:0: Invalid blessed hash, incorrect format: definitelynotanykindofhash
+ 4 | (use m "definitelynotanykindofhash")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 076 module_use_wrong_hash
+076-module_use_wrong_hash.repl:4:0: Import error for module m , hash not blessed: yJVwxzHZ66akpUFGenwFuvjRQZ2qCuGifygkNe_gcLU
+ 4 | (use m "A_fIcwIweiXXYXnKU59CNCAUoIXHXwQtB_D8xhEflLY")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 077 with_capability_in_defcap
+077-with_capability_in_defcap.repl:5:4: with-capability form not allowed within defcap
+ 5 |     (with-capability (c1) 1)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 078 shadowing_disallowed_letbinds
+Variable identity shadows native of the same name in top level expression
+078-shadowing_disallowed_letbinds.repl:2:7: Variable identity shadows native with the same name
+ 2 | (let ((identity 1)) 1)
+   |        ^^^^^^^^
+
+=== 079 shadowing_disallowed_letbinds_nested
+Variable identity shadows native of the same name in top level expression
+079-shadowing_disallowed_letbinds_nested.repl:2:17: Variable identity shadows native with the same name
+ 2 | (let ((i (let* ((identity 1)) 2))) 1)
+   |                  ^^^^^^^^
+
+=== 080 shadowing_disallowed_lambdas
+Variable identity shadows native of the same name in top level expression
+080-shadowing_disallowed_lambdas.repl:2:9: Variable identity shadows native with the same name
+ 2 | (lambda (identity) identity)
+   |          ^^^^^^^^
+
+=== 081 shadowing_disallowed_module_name
+Variable identity shadows native of the same name in module name identity
+081-shadowing_disallowed_module_name.repl:2:0: Variable identity shadows native with the same name
+ 2 | (module identity g
+ 3 |   (defcap g () true)
+ 4 |   (defun foo () 1)
+   | ^
+
+=== 082 shadowing_disallowed_defun_name
+Variable identity shadows native of the same name in the definition name of defun m.identity
+082-shadowing_disallowed_defun_name.repl:4:9: Variable identity shadows native with the same name
+ 4 |   (defun identity () 1)
+   |          ^^^^^^^^
+
+=== 083 shadowing_disallowed_defun_arg
+Variable identity shadows native of the same name in definition defun m.f at argument position 0
+083-shadowing_disallowed_defun_arg.repl:4:12: Variable identity shadows native with the same name
+ 4 |   (defun f (identity:string) 1)
+   |             ^^^^^^^^
+
+=== 084 shadowing_disallowed_defun_inner_term
+Variable identity shadows native of the same name in the body of definition defun m.f
+084-shadowing_disallowed_defun_inner_term.repl:5:22: Variable identity shadows native with the same name
+ 5 |     (let ((f (lambda (identity) 1))) 2)
+   |                       ^^^^^^^^
+
+=== 085 shadowing_disallowed_defcap_name
+Variable identity shadows native of the same name in the definition name of defcap m.identity
+085-shadowing_disallowed_defcap_name.repl:4:10: Variable identity shadows native with the same name
+ 4 |   (defcap identity () 1)
+   |           ^^^^^^^^
+
+=== 086 shadowing_disallowed_defcap_arg
+Variable identity shadows native of the same name in definition defcap m.f at argument position 0
+086-shadowing_disallowed_defcap_arg.repl:4:13: Variable identity shadows native with the same name
+ 4 |   (defcap f (identity:string) 1)
+   |              ^^^^^^^^
+
+=== 087 shadowing_disallowed_defcap_inner_term
+Variable identity shadows native of the same name in the body of definition defcap m.f
+087-shadowing_disallowed_defcap_inner_term.repl:5:22: Variable identity shadows native with the same name
+ 5 |     (let ((f (lambda (identity) 1))) 2)
+   |                       ^^^^^^^^
+
+=== 088 shadowing_disallowed_defpact_name
+Variable identity shadows native of the same name in the definition name of defpact m.identity
+088-shadowing_disallowed_defpact_name.repl:4:11: Variable identity shadows native with the same name
+ 4 |   (defpact identity () (step 2))
+   |            ^^^^^^^^
+
+=== 089 shadowing_disallowed_defpact_arg
+Variable identity shadows native of the same name in definition defpact m.f at argument position 0
+089-shadowing_disallowed_defpact_arg.repl:4:14: Variable identity shadows native with the same name
+ 4 |   (defpact f (identity:string) (step 1))
+   |               ^^^^^^^^
+
+=== 090 shadowing_disallowed_defpact_inner_term
+Variable identity shadows native of the same name in the body of definition defpact m.f
+090-shadowing_disallowed_defpact_inner_term.repl:4:41: Variable identity shadows native with the same name
+ 4 |   (defpact f (foo:string) (step (lambda (identity) 1)))
+   |                                          ^^^^^^^^
+
+=== 091 shadowing_disallowed_defconst
+Variable identity shadows native of the same name in the definition name of defconst m.identity
+091-shadowing_disallowed_defconst.repl:4:12: Variable identity shadows native with the same name
+ 4 |   (defconst identity 1)
+   |             ^^^^^^^^
+
+=== 092 shadowing_disallowed_defconst_term
+Variable identity shadows native of the same name in the body of definition defconst m.foo
+092-shadowing_disallowed_defconst_term.repl:4:23: Variable identity shadows native with the same name
+ 4 |   (defconst foo (let ((identity 1)) 2))
+   |                        ^^^^^^^^
+
+=== 093 shadowing_disallowed_defschema
+Variable identity shadows native of the same name in the definition name of defscema m.identity
+093-shadowing_disallowed_defschema.repl:4:2: Variable identity shadows native with the same name
+ 4 |   (defschema identity a:integer)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 094 shadowing_disallowed_deftable
+Variable identity shadows native of the same name in the definition name of deftable m.identity
+094-shadowing_disallowed_deftable.repl:5:2: Variable identity shadows native with the same name
+ 5 |   (deftable identity:{ident-schema})
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 095 shadowing_disallowed_interface
+Variable identity shadows native of the same name in interface name identity
+095-shadowing_disallowed_interface.repl:2:0: Variable identity shadows native with the same name
+ 2 | (interface identity
+ 3 |  (defun foobar:integer (a:integer))
+   | ^
+
+=== 096 shadowing_disallowed_interface_defun_name
+Variable identity shadows native of the same name in the definition name of defun foobar.identity
+096-shadowing_disallowed_interface_defun_name.repl:3:8: Variable identity shadows native with the same name
+ 3 |  (defun identity:integer (a:integer))
+   |         ^^^^^^^^
+
+=== 097 shadowing_disallowed_interface_defun_arg
+Variable identity shadows native of the same name in definition defun foointerface.foobar at argument position 0
+097-shadowing_disallowed_interface_defun_arg.repl:3:24: Variable identity shadows native with the same name
+ 3 |  (defun foobar:integer (identity:integer))
+   |                         ^^^^^^^^
+
+=== 098 shadowing_disallowed_interface_defcap_name
+Variable identity shadows native of the same name in the definition name of defcap foobar.identity
+098-shadowing_disallowed_interface_defcap_name.repl:3:9: Variable identity shadows native with the same name
+ 3 |  (defcap identity:integer (a:integer))
+   |          ^^^^^^^^
+
+=== 099 shadowing_disallowed_interface_defcap_arg
+Variable identity shadows native of the same name in definition defcap foointerface.foobar at argument position 0
+099-shadowing_disallowed_interface_defcap_arg.repl:3:25: Variable identity shadows native with the same name
+ 3 |  (defcap foobar:integer (identity:integer))
+   |                          ^^^^^^^^
+
+=== 100 shadowing_disallowed_interface_defpact_name
+Variable identity shadows native of the same name in the definition name of defpact foobar.identity
+100-shadowing_disallowed_interface_defpact_name.repl:3:10: Variable identity shadows native with the same name
+ 3 |  (defpact identity:integer (a:integer))
+   |           ^^^^^^^^
+
+=== 101 shadowing_disallowed_interface_defpact_arg
+Variable identity shadows native of the same name in definition defpact foointerface.foobar at argument position 0
+101-shadowing_disallowed_interface_defpact_arg.repl:3:26: Variable identity shadows native with the same name
+ 3 |  (defpact foobar:integer (identity:integer))
+   |                           ^^^^^^^^
+
+=== 102 shadowing_disallowed_interface_defconst
+Variable identity shadows native of the same name in the definition name of defconst foointerface.identity
+102-shadowing_disallowed_interface_defconst.repl:3:11: Variable identity shadows native with the same name
+ 3 |  (defconst identity foobar)
+   |            ^^^^^^^^
+
+=== 103 invalid_mgr_fun
+103-invalid_mgr_fun.repl:5:2: m.foo-mgr is not a valid managed capability manager function. m.foo-mgr must be a defun
+ 5 |   (defcap FOO_MANAGED (a:string b:integer)
+ 6 |     @managed b foo-mgr
+ 7 |     true
+   |   ^
+
+=== 104 enforce_ns_install_module
+104-enforce_ns_install_module.repl:7:0: Namespace installation error: cannot install in root namespace
+ 7 | (module another ag (defcap ag () true))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 105 enforce-one_no_list
+105-enforce-one_no_list.repl:2:0: native execution failure, enforce-one failed with message: enforce-one: expected a list of conditions
+ 2 | (enforce-one "asdf" 1)
+   | ^^^^^^^^^^^^^^^^^^^^^^
+
+=== 106 enforce_ns_install_interface
+106-enforce_ns_install_interface.repl:7:0: Namespace installation error: cannot install in root namespace
+ 7 | (interface iface
+ 8 |   (defun foo:string ())
+   | ^^^
+
+=== 107 enforce_ns_define_namespace
+107-enforce_ns_define_namespace.repl:10:0: native execution failure, define-namespace failed with message: Namespace definition not permitted
+ 10 | (define-namespace 'carl (read-keyset 'carl-keys) (read-keyset 'carl-keys))
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 108 interface_upgrade
+108-interface_upgrade.repl:5:0: Interface cannot be upgraded: iface
+ 5 | (interface iface
+ 6 |   (defun foo:string ())
+ 7 |   (defun bar:string ())
+   | ^^^
+
+=== 109 interface_module
+109-interface_module.repl:5:0: Expected module, found interface: iface
+ 5 | (module iface g (defcap g () true))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 110 modref_namespace
+110-modref_namespace.repl:13:0: Expected module, found interface: carl.iface
+ 13 | carl.iface
+    | ^^^^^^^^^^
+
+=== 111 import_unknown_module_namespaced_self_nons
+111-import_unknown_module_namespaced_self_nons.repl:7:0: Cannot find module: carl.m
+ 7 | (module m g (defcap g () true)
+ 8 |   (use m)
+   | ^^^
+
+=== 112 get_module_unknown
+112-get_module_unknown.repl:2:0: Cannot find module: nonexistent
+ 2 | (describe-module 'nonexistent)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 113 reexposed_module_missing_name
+113-reexposed_module_missing_name.repl:19:0: Module member does not exist m.f.{fohSRq42Go-w0P0aP6RfdfGtN8xEImbtrEKd0c1gFKQ}
+ 19 | (enforce-guard (at "elem" (read foo "k")))
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 114 module_gov_keyset_nonexistent
+114-module_gov_keyset_nonexistent.repl:2:0: Cannot find keyset in database: 'nonexistent
+ 2 | (module m 'nonexistent (defun f () true))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 115 module_gov_keyset_different
+115-module_gov_keyset_different.repl:4:0: Keyset failure (keys-all): [jose...]
+ 4 | (module m 'somekeyset (defun f () 1))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 116 module_gov_keyset_empty
+116-module_gov_keyset_empty.repl:2:0: Invalid keyset name format: 
+ 2 | (module m "" (defun f () true))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 117 module_gov_keyset_not_in_sigs
+117-module_gov_keyset_not_in_sigs.repl:7:0: Keyset failure (keys-all): [a..., b..., c...]
+ 7 | (module m 'kall (defun f () true))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 118 defconst_not_a_value_module
+118-defconst_not_a_value_module.repl:3:24: Program encountered an unhandled raised error: Evaluation did not reduce to a value
+ 3 |   (defconst not-a-value (lambda (x) x))
+   |                         ^^^^^^^^^^^^^^
+
+=== 119 defconst_not_a_value_iface
+119-defconst_not_a_value_iface.repl:3:24: Program encountered an unhandled raised error: Evaluation did not reduce to a value
+ 3 |   (defconst not-a-value (lambda (x) x))
+   |                         ^^^^^^^^^^^^^^
+
+=== 120 defpact_not_init
+120-defpact_not_init.repl:3:0: No defpact id or execution environment supplied
+ 3 | (continue-pact 1)
+   | ^^^^^^^^^^^^^^^^^
+
+=== 121 defpact_args
+121-defpact_args.repl:9:0: Attempted to apply a closure to too many arguments
+ 9 | (p 'meh)
+   | ^^^^^^^^
+
+=== 122 defpact_continuing_completed_samestep
+122-defpact_continuing_completed_samestep.repl:12:0: Requested defpact already completed:  defpact id:DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 12 | (continue-pact 3)
+    | ^^^^^^^^^^^^^^^^^
+
+=== 123 defpact_continuing_completed_samestep
+123-defpact_continuing_completed_samestep.repl:12:0: Requested defpact already completed:  defpact id:DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 12 | (continue-pact 2)
+    | ^^^^^^^^^^^^^^^^^
+
+=== 124 defpact_continuing_completed_prevstep
+124-defpact_continuing_completed_prevstep.repl:12:0: Requested defpact already completed:  defpact id:DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 12 | (continue-pact 1)
+    | ^^^^^^^^^^^^^^^^^
+
+=== 125 defpact_continuing_firststep
+125-defpact_continuing_firststep.repl:10:0: Step mismatch in DefPactStep and defpact execution environment: defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g step: 0 DefPactExec step: 1
+ 10 | (continue-pact 0)
+    | ^^^^^^^^^^^^^^^^^
+
+=== 126 defpact_continuing_incomplete_samestep
+126-defpact_continuing_incomplete_samestep.repl:11:0: Step mismatch in DefPactStep and defpact execution environment: defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g step: 1 DefPactExec step: 2
+ 11 | (continue-pact 1)
+    | ^^^^^^^^^^^^^^^^^
+
+=== 127 defpact_continuing_incomplete_badstep
+127-defpact_continuing_incomplete_badstep.repl:10:0: DefPactStep does not match defpact properties: requested: 100 step count:3
+ 10 | (continue-pact 100)
+    | ^^^^^^^^^^^^^^^^^^^
+
+=== 128 defpact_continuing_incomplete_negstep
+128-defpact_continuing_incomplete_negstep.repl:10:0: DefPactStep does not match defpact properties: requested: -1 step count:3
+ 10 | (continue-pact (- 1))
+    | ^^^^^^^^^^^^^^^^^^^^^
+
+=== 129 defpact_same_nested
+129-defpact_same_nested.repl:10:0: defpact execution context already in the environment:  defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 10 | (p)
+    | ^^^
+
+=== 130 defpact_same_nested_inprogress
+130-defpact_same_nested_inprogress.repl:11:0: defpact execution context already in the environment:  defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 11 | (p)
+    | ^^^
+
+=== 131 defpact_continuing_norollback_samestep
+131-defpact_continuing_norollback_samestep.repl:11:0: Step has no rollback: defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 11 | (continue-pact 1 true)
+    | ^^^^^^^^^^^^^^^^^^^^^^
+
+=== 132 defpact_continuing_norollback_diffstep
+132-defpact_continuing_norollback_diffstep.repl:10:0: Step has no rollback: defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 10 | (continue-pact 0 true)
+    | ^^^^^^^^^^^^^^^^^^^^^^
+
+=== 133 defpact_continuing_norollback_diffstep
+133-defpact_continuing_norollback_diffstep.repl:11:0: Rollback mismatch in DefPactStep and defpact execution environment: defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g step rollback: True DefPactExec rollback: False
+ 11 | (continue-pact 2 true)
+    | ^^^^^^^^^^^^^^^^^^^^^^
+
+=== 134 defpact_continuing_rollback_final
+134-defpact_continuing_rollback_final.repl:12:0: Requested defpact already completed:  defpact id:DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 12 | (continue-pact 2 true)
+    | ^^^^^^^^^^^^^^^^^^^^^^
+
+=== 135 defpact_nested_stepcount
+135-defpact_nested_stepcount.repl:9:10: Nested defpact execution failed, parameter mismatch: PactId: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g step count: 3 Parent step count: 1
+ 9 |     (step (n))
+   |           ^^^
+  at(m.p.{oQ0-LZu3si1PR81M0vfwmghX2Gkugr5zvxCSFS2wDCg}):135-defpact_nested_stepcount.repl:11:0-11:3
+=== 136 defpact_nested_already_started_before
+136-defpact_nested_already_started_before.repl:15:0: defpact execution context already in the environment:  defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 15 | (p)
+    | ^^^
+
+=== 137 defpact_nested_already_started_after
+137-defpact_nested_already_started_after.repl:15:0: defpact execution context already in the environment:  defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 15 | (n)
+    | ^^^
+
+=== 138 defpact_nested_rollback_mismatch_outer_missing
+138-defpact_nested_rollback_mismatch_outer_missing.repl:10:20: Nested defpact execution failed, parameter mismatch: defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g Rollback: True Parent rollback:False
+ 10 |     (step (continue (n)))
+    |                     ^^^
+  at(m.p.{1PMLErZdvwc5wk-V-bsGap__uUA8t3N-TtygCvngKXE}):138-defpact_nested_rollback_mismatch_outer_missing.repl:14:0-14:17
+=== 139 defpact_nested_rollback_mismatch_inner_missing
+139-defpact_nested_rollback_mismatch_inner_missing.repl:10:34: Nested defpact execution failed, parameter mismatch: defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g Rollback: False Parent rollback:True
+ 10 |     (step-with-rollback (continue (n)) "bye-outer")
+    |                                   ^^^
+  at(m.p.{m02TRPdY-WDLER12K0KoRbhmCOqpO60x79t-Ycgtkpo}):139-defpact_nested_rollback_mismatch_inner_missing.repl:14:0-14:17
+=== 140 defpact_nested_dynamic_step_count_mismatch
+140-defpact_nested_dynamic_step_count_mismatch.repl:10:38: Requested nested defpact never started: defpact id: dQyJUeDITdolXh3stg9DeNTRY93bENH8GvU728FNiSw
+ 10 |     (step (+ (continue (n)) (continue (n))))
+    |                                       ^^^
+  at(m.p.{JdQH8WBJreVymAg0WRgX8fvt19sMTUtkbAS755vBcGk}):140-defpact_nested_dynamic_step_count_mismatch.repl:14:0-14:17
+=== 141 defpact_nested_double_execution
+141-defpact_nested_double_execution.repl:13:10: Requested nested defpact double execution: defpact id: _NS9HUm_EfM2JD89ZQHUVsXK-H8UooLHF_4iCzM51CM
+ 13 |     (step (n2))
+    |           ^^^^
+  at(m.p.{oUllUrCK6jz9VnwsyWBtgCuFrTf4Jwv08bsLtMxQCk8}):141-defpact_nested_double_execution.repl:16:0-16:17
+=== 142 defpact_nested_advance_all
+142-defpact_nested_advance_all.repl:17:0: Nested defpact not advanced DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 17 | (continue-pact 1)
+    | ^^^^^^^^^^^^^^^^^
+
+=== 143 defpact_nested_advance_some
+143-defpact_nested_advance_some.repl:17:0: Nested defpact not advanced DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 17 | (continue-pact 1)
+    | ^^^^^^^^^^^^^^^^^
+
+=== 144 env_namespace_wrong_kind
+144-env_namespace_wrong_kind.repl:3:0: Type error: failed to call native function env-namespace-policy with argument(s) of type(s): bool, closure
+ 3 | (env-namespace-policy false (m.g))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 145 changing_hash_makes_it_nonblessed
+145-changing_hash_makes_it_nonblessed.repl:8:19: Execution aborted, hash not blessed for module impure: GJs2NrH3KhRHB6dk-P_QVc0Hsl6gF3PE1HPlIKRyYO0
+ 8 |   (defun ins (k v) (insert foo k v)))
+   |                    ^^^^^^^^^^^^^^^^
+  at(impure.ins.{GJs2NrH3KhRHB6dk-P_QVc0Hsl6gF3PE1HPlIKRyYO0} "b" {"value": 1}):145-changing_hash_makes_it_nonblessed.repl:10:26-10:48
+  at(dep.dep-impure.{ulOhGxYrzqaFedG9aXQWJhgQ2pnO9-PGi7Gt2rCpnuo} "b" 1):145-changing_hash_makes_it_nonblessed.repl:18:0-18:22
+=== 146 managed_auto_cap_not_installed
+146-managed_auto_cap_not_installed.repl:8:4: Managed capability not installed: (m.PAY "alice" "bob" 10)
+ 8 |     (with-capability (PAY sender receiver amount) amount)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(m.pay.{M0OML_Z6E8IKwrbRtv7SJNRUFQyJ-G5X8wUe38n8JDM} "alice" "bob" 10):146-managed_auto_cap_not_installed.repl:14:0-14:22
+=== 147 managed_cap_not_installed
+147-managed_cap_not_installed.repl:9:4: Managed capability not installed: (m.PAY "alice" "bob" 10)
+ 9 |     (with-capability (PAY sender receiver amount) amount)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(m.pay.{NFOso_LmNTB3dLIe4BTfvLm-ThiTCHaybypMbqfemEg} "alice" "bob" 10):147-managed_cap_not_installed.repl:15:0-15:22
+=== 148 emit_event_module_mismatch
+148-emit_event_module_mismatch.repl:7:4: Emitted event does not match module: m2
+ 7 |     (emit-event (ev))
+   |     ^^^^^^^^^^^^^^^^^
+  at(m2.emit-ev.{_i3T4ZqILIGjOV3rvfbzpIfOYWiQwwaP4NCXsX9TjpE}):148-emit_event_module_mismatch.repl:9:0-9:9
+=== 149 install_cap_not_managed
+149-install_cap_not_managed.repl:6:0: Install capability error: capability is not managed and cannot be installed: m.c
+ 6 | (install-capability (c))
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 150 partial_defun_user
+150-partial_defun_user.repl:5:0: Attempted to apply a closure outside of native callsite
+ 5 | ((f 1) "foo")
+   | ^^^^^^^^^^^^^
+
+=== 151 partial_defun_native
+151-partial_defun_native.repl:2:0: Attempted to apply a closure outside of native callsite
+ 2 | ((take 1) "foo")
+   | ^^^^^^^^^^^^^^^^
+
+=== 152 closure_too_many_user
+152-closure_too_many_user.repl:5:0: Attempted to apply a closure to too many arguments
+ 5 | (f 1 "foo" "bar")
+   | ^^^^^^^^^^^^^^^^^
+
+=== 153 closure_too_many_native
+153-closure_too_many_native.repl:2:0: Attempted to apply a closure to too many arguments
+ 2 | (take 1 "foo" "bar")
+   | ^^^^^^^^^^^^^^^^^^^^
+
+=== 154 closure_too_many_user_map
+154-closure_too_many_user_map.repl:5:5: Attempted to apply a closure to too many arguments
+ 5 | (map (f 1 "foo") ["meh"])
+   |      ^^^^^^^^^^^
+
+=== 155 closure_too_many_native_map
+155-closure_too_many_native_map.repl:2:5: Attempted to apply a closure to too many arguments
+ 2 | (map (take 1 "foo") ["meh"])
+   |      ^^^^^^^^^^^^^^
+
+=== 156 closure_too_many_user_map_unary
+156-closure_too_many_user_map_unary.repl:5:0: Attempted to apply a closure to too many arguments
+ 5 | (map f ["meh"])
+   | ^^^^^^^^^^^^^^^
+
+=== 157 closure_too_many_defcap
+157-closure_too_many_defcap.repl:7:20: Attempted to apply a closure to too many arguments
+ 7 | (install-capability (c "meh"))
+   |                     ^^^^^^^^^
+
+=== 158 entity_not_allowed
+158-entity_not_allowed.repl:3:2: Pact 5 does not support entity expressions in defpact m.tester. Please ensure your defpact steps have the correct number of expressions
+ 3 |   (defpact tester ()
+ 4 |     (step 1 2)
+   |   ^
+
+=== 159 entity_not_allowed_rb
+159-entity_not_allowed_rb.repl:3:2: Pact 5 does not support entity expressions in defpact m.tester. Please ensure your defpact steps have the correct number of expressions
+ 3 |   (defpact tester ()
+ 4 |     (step-with-rollback 1 2 3)
+   |   ^
+
+=== 160 bad-gov-cap-acquire
+160-bad-gov-cap-acquire.repl:11:4: Keyset failure (keys-all): [gov...]
+ 11 |     (enforce-guard (read-keyset 'gov)))
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(ns.govcap-acquire.GOV.{sXj444cPSgCjF3ye2M7RDedWT1yoAWF7CQGcoucAL0M}):160-bad-gov-cap-acquire.repl:20:0-21:23
+=== 161 bad-magic-module-keyset-install
+161-bad-magic-module-keyset-install.repl:26:0: Keyset failure (keys-all): [magic...]
+ 26 | (module magic-module "ns.magic"
+    | ^^^^^^^^^^^^^^^^^
+
+=== 162 bad-magic-module-keyset-upgrade
+162-bad-magic-module-keyset-upgrade.repl:25:0: Keyset failure (keys-all): [magic...]
+ 25 | (module magic-module GOV
+    | ^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 163 bad-ns-entry-iface.repl
+163-bad-ns-entry-iface.repl.repl:20:0: Keyset failure (keys-all): [magic...]
+ 20 | (interface boom
+    | ^^^^^^^^^^^^^^^
+
+=== 164 bad-ns-entry-module
+164-bad-ns-entry-module.repl:20:0: Keyset failure (keys-all): [magic...]
+ 20 | (module boom GOV
+    | ^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 165 integer_pow_negative
+165-integer_pow_negative.repl:2:0: Arithmetic exception: negative exponent in integer power
+ 2 | (^ 0 -1)
+   | ^^^^^^^^
+
+=== 166 floating_pow_negative
+166-floating_pow_negative.repl:2:0: Floating point error: zero to a negative power is undefined
+ 2 | (^ 0.0 -1.0)
+   | ^^^^^^^^^^^^
+
+=== 167 mixed_pow_negative_flr
+167-mixed_pow_negative_flr.repl:2:0: Floating point error: zero to a negative power is undefined
+ 2 | (^ 0 -1.0)
+   | ^^^^^^^^^^
+
+=== 168 mixed_pow_negative_fll
+168-mixed_pow_negative_fll.repl:2:0: Floating point error: zero to a negative power is undefined
+ 2 | (^ 0.0 -1)
+   | ^^^^^^^^^^
+
+=== 169 integer_log_negative_base
+169-integer_log_negative_base.repl:2:0: Arithmetic exception: Negative log base
+ 2 | (log -1 10)
+   | ^^^^^^^^^^^
+
+=== 170 integer_log_negative_arg
+170-integer_log_negative_arg.repl:2:0: Arithmetic exception: Non-positive log argument
+ 2 | (log 2 -1)
+   | ^^^^^^^^^^
+
+=== 171 integer_log_zero_arg
+171-integer_log_zero_arg.repl:2:0: Arithmetic exception: Non-positive log argument
+ 2 | (log 2 0)
+   | ^^^^^^^^^
+
+=== 172 floating_log_negative_base
+172-floating_log_negative_base.repl:2:0: Arithmetic exception: Negative log base
+ 2 | (log -1.0 10.0)
+   | ^^^^^^^^^^^^^^^
+
+=== 173 floating_log_negative_arg
+173-floating_log_negative_arg.repl:2:0: Arithmetic exception: Non-positive log argument
+ 2 | (log 2.0 -1.0)
+   | ^^^^^^^^^^^^^^
+
+=== 174 floating_log_zero_arg
+174-floating_log_zero_arg.repl:2:0: Arithmetic exception: Non-positive log argument
+ 2 | (log 2.0 0.0)
+   | ^^^^^^^^^^^^^
+
+=== 175 mixed_log_negative_base_fll
+175-mixed_log_negative_base_fll.repl:2:0: Arithmetic exception: Negative log base
+ 2 | (log -1.0 10)
+   | ^^^^^^^^^^^^^
+
+=== 176 mixed_log_negative_arg_fll
+176-mixed_log_negative_arg_fll.repl:2:0: Arithmetic exception: Non-positive log argument
+ 2 | (log 2.0 -1)
+   | ^^^^^^^^^^^^
+
+=== 177 mixed_log_zero_arg_fll
+177-mixed_log_zero_arg_fll.repl:2:0: Arithmetic exception: Non-positive log argument
+ 2 | (log 2.0 0)
+   | ^^^^^^^^^^^
+
+=== 178 mixed_log_negative_base_flr
+178-mixed_log_negative_base_flr.repl:2:0: Arithmetic exception: Negative log base
+ 2 | (log -1 10.0)
+   | ^^^^^^^^^^^^^
+
+=== 179 mixed_log_negative_arg_flr
+179-mixed_log_negative_arg_flr.repl:2:0: Arithmetic exception: Non-positive log argument
+ 2 | (log 2 -1.0)
+   | ^^^^^^^^^^^^
+
+=== 180 mixed_log_zero_arg_flr
+180-mixed_log_zero_arg_flr.repl:2:0: Arithmetic exception: Non-positive log argument
+ 2 | (log 2 0.0)
+   | ^^^^^^^^^^^
+
+=== 181 integer_div_zero
+181-integer_div_zero.repl:2:0: Arithmetic exception: div by zero
+ 2 | (/ 2 0)
+   | ^^^^^^^
+
+=== 182 floating_div_zero
+182-floating_div_zero.repl:2:0: Arithmetic exception: div by zero, decimal
+ 2 | (/ 2.0 0.0)
+   | ^^^^^^^^^^^
+
+=== 183 mixed_div_zero_fll
+183-mixed_div_zero_fll.repl:2:0: Arithmetic exception: div by zero, decimal
+ 2 | (/ 2.0 0)
+   | ^^^^^^^^^
+
+=== 184 mixed_div_zero_flr
+184-mixed_div_zero_flr.repl:2:0: Arithmetic exception: div by zero, decimal
+ 2 | (/ 2 0.0)
+   | ^^^^^^^^^
+
+=== 185 integer_square_negative
+185-integer_square_negative.repl:2:0: Arithmetic exception: Square root must be non-negative
+ 2 | (sqrt -1)
+   | ^^^^^^^^^
+
+=== 186 floating_square_negative
+186-floating_square_negative.repl:2:0: Arithmetic exception: Square root must be non-negative
+ 2 | (sqrt -1.0)
+   | ^^^^^^^^^^^
+
+=== 187 enumerate_up_diverging
+187-enumerate_up_diverging.repl:2:0: Enumeration error: enumerate: increment diverges below from interval bounds.
+ 2 | (enumerate 0 10 -1)
+   | ^^^^^^^^^^^^^^^^^^^
+
+=== 188 enumerate_down_diverging
+188-enumerate_down_diverging.repl:2:0: Enumeration error: enumerate: increment diverges above from interval bounds.
+ 2 | (enumerate 10 0 1)
+   | ^^^^^^^^^^^^^^^^^^
+
+=== 189 at_oob_bigger
+189-at_oob_bigger.repl:2:0: Array index out of bounds. Length (3), Index (100)
+ 2 | (at 100 [1 2 3])
+   | ^^^^^^^^^^^^^^^^
+
+=== 190 at_oob_bound
+190-at_oob_bound.repl:2:0: Array index out of bounds. Length (3), Index (3)
+ 2 | (at 3 [1 2 3])
+   | ^^^^^^^^^^^^^^
+
+=== 191 at_oob_smaller
+191-at_oob_smaller.repl:2:0: Array index out of bounds. Length (3), Index (-1)
+ 2 | (at -1 [1 2 3])
+   | ^^^^^^^^^^^^^^^
+
+=== 192 at_oob_empty
+192-at_oob_empty.repl:2:0: Array index out of bounds. Length (0), Index (0)
+ 2 | (at 0 [])
+   | ^^^^^^^^^
+
+=== 193 at_key_missing
+193-at_key_missing.repl:2:0: Key "bar" not found in object: {"foo": 1}
+ 2 | (at 'bar { 'foo: 1 })
+   | ^^^^^^^^^^^^^^^^^^^^^
+
+=== 194 yield_outside
+194-yield_outside.repl:2:0: Try to yield a value outside a running defpact execution
+ 2 | (yield {})
+   | ^^^^^^^^^^
+
+=== 195 resume_no_defpact
+195-resume_no_defpact.repl:2:0: No active defpact execution in the environment
+ 2 | (resume { 'field := binder } binder)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 196 resume_no_yield
+196-resume_no_yield.repl:5:10: No yield value found from previous pact step. Current step: 1 defpact Id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g
+ 5 |     (step (resume { 'field := binder } binder)))
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(m.p.{3HF_m2q-3aikLnJ6lRaBINocN8JgA1Hx7dGvKvepwFM}):196-resume_no_yield.repl:8:0-8:17
+=== 197 yield_provenance_mismatch
+197-yield_provenance_mismatch.repl:5:10: Yield provenance does not match, received (Provenance 1 elQgh_yM9KYzM5wSWOhSAcjLOJk6HTB50FqkqGymoP4), expected [ (Provenance 0 elQgh_yM9KYzM5wSWOhSAcjLOJk6HTB50FqkqGymoP4) ]
+ 5 |     (step (resume { 'field := binder } binder)))
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(m.p.{elQgh_yM9KYzM5wSWOhSAcjLOJk6HTB50FqkqGymoP4}):197-yield_provenance_mismatch.repl:9:0-9:17
+=== 198 toplevel_create_table
+198-toplevel_create_table.repl:5:14: Top-level call used in module create-table
+ 5 |   (defun f () (create-table t))
+   |               ^^^^^^^^^^^^^^^^
+  at(m.f.{0aBZkAS1Vdqyb4DhVibDt7glnJN08Fz6t3jOVONRbHc}):198-toplevel_create_table.repl:6:0-6:3
+=== 199 toplevel_describe_table
+199-toplevel_describe_table.repl:5:14: Top-level call used in module describe-table
+ 5 |   (defun f () (describe-table t))
+   |               ^^^^^^^^^^^^^^^^^^
+  at(m.f.{rbADsCTROyB-ccbbGm6G3_hTUuFMlw9WGxk5GWFHRj0}):199-toplevel_describe_table.repl:6:0-6:3
+=== 200 toplevel_define_keyset
+200-toplevel_define_keyset.repl:4:14: Top-level call used in module define-read-keyset
+ 4 |   (defun f () (define-keyset 'kall))
+   |               ^^^^^^^^^^^^^^^^^^^^^
+  at(m.f.{ivTfa90K8_hETBNERyOWatqbK7c_zRQ9t4OMIGWZO_w}):200-toplevel_define_keyset.repl:5:0-5:3
+=== 201 toplevel_define_keyset_guarded
+201-toplevel_define_keyset_guarded.repl:4:14: Top-level call used in module define-keyset
+ 4 |   (defun f () (define-keyset 'kall (sig-keyset)))
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(m.f.{ZpbYWKJm3Yd_EPC3E7fLZVTsEtgHUGNhIPtLgCcbsMs}):201-toplevel_define_keyset_guarded.repl:5:0-5:3
+=== 202 toplevel_describe_module
+202-toplevel_describe_module.repl:3:14: Top-level call used in module describe-module
+ 3 |   (defun f () (describe-module 'm))
+   |               ^^^^^^^^^^^^^^^^^^^^
+  at(m.f.{jmH7ooP-GRQamS7HkOXA3x9Dukcl0JvTg_tLh54yXYY}):202-toplevel_describe_module.repl:4:0-4:3
+=== 203 toplevel_describe_keyset
+203-toplevel_describe_keyset.repl:5:14: Top-level call used in module describe-keyset
+ 5 |   (defun f () (describe-keyset 'kall))
+   |               ^^^^^^^^^^^^^^^^^^^^^^^
+  at(m.f.{3pdaOLFoxXZgzXOaiSpJLUEUGg6kzB8fTHuNaJ7EogI}):203-toplevel_describe_keyset.repl:6:0-6:3
+=== 204 toplevel_namespace
+204-toplevel_namespace.repl:7:14: Top-level call used in module namespace
+ 7 |   (defun f () (namespace 'carl))
+   |               ^^^^^^^^^^^^^^^^^
+  at(m.f.{72UfG5y5ak4gftWVYWp-KLBBqb5nxrnG-urJQELWkbo}):204-toplevel_namespace.repl:8:0-8:3
+=== 205 toplevel_define_namespace
+205-toplevel_define_namespace.repl:6:14: Top-level call used in module define-namespace
+ 6 |   (defun f () (define-namespace 'carl (read-keyset 'carl-keys) (read-keyset 'carl-keys)))
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(m.f.{5g772y6g9dFGqlblWt7Lsz26XHd0M9LgJF3n1Kn7MDM}):205-toplevel_define_namespace.repl:7:0-7:3
+=== 206 b64decode
+206-b64decode.repl:2:0: Decoding error: invalid b64 encoding
+ 2 | (base64-decode "foobar!")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 207 b64decode-str-to-int
+207-b64decode-str-to-int.repl:2:0: Decoding error: invalid b64 encoding
+ 2 | (str-to-int 64 "foobar!")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 208 str-to-int-too-long
+208-str-to-int-too-long.repl:2:0: Decoding error: Invalid input, only up to 512 length supported
+ 2 | (str-to-int "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 209 str-to-int-base-too-long
+209-str-to-int-base-too-long.repl:2:0: Decoding error: Invalid input, only up to 512 length supported
+ 2 | (str-to-int 2 "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 210 str-to-int-empty
+210-str-to-int-empty.repl:2:0: Decoding error: empty text: 
+ 2 | (str-to-int "")
+   | ^^^^^^^^^^^^^^^
+
+=== 211 str-to-int-base-empty
+211-str-to-int-base-empty.repl:2:0: Decoding error: empty text: 
+ 2 | (str-to-int 2 "")
+   | ^^^^^^^^^^^^^^^^^
+
+=== 212 keyset_def_ns_mismatch
+212-keyset_def_ns_mismatch.repl:19:0: Error defining keyset, namespace mismatch, expected alice
+ 19 | (define-keyset "bob.bob-keys")
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== 213 emit_event_unmanaged
+213-emit_event_unmanaged.repl:3:0: Invalid event capability m.g.{yJVwxzHZ66akpUFGenwFuvjRQZ2qCuGifygkNe_gcLU}
+ 3 | (emit-event (g))
+   | ^^^^^^^^^^^^^^^^
+
+=== 214 pact51_hash-keccak_does_not_resolve
+214-pact51_hash-keccak_does_not_resolve.repl:3:1: Cannot find module:  hash-keccak256
+ 3 | (hash-keccak256 [""])
+   |  ^^^^^^^^^^^^^^
+
+=== 215 pact51_hash-poseidon_does_not_resolve
+215-pact51_hash-poseidon_does_not_resolve.repl:3:1: Cannot find module:  hash-poseidon
+ 3 | (hash-poseidon 1 2 3)
+   |  ^^^^^^^^^^^^^
+

@@ -18,8 +18,9 @@ use crate::workspace::{FileId, Resolved, Workspace};
 /// new name replaces there.
 fn renamable(ws: &Workspace, at: &TextDocumentPositionParams) -> Result<(Resolved, FileId, Span), String> {
   let (file, offset) = locate(ws, at).ok_or("the document is not open")?;
-  let symbol = ws.symbol_at(file, offset).ok_or("there is nothing to rename here")?;
   let model = ws.model(file);
+  let offset = definition_keyword(model, offset).unwrap_or(offset);
+  let symbol = ws.symbol_at(file, offset).ok_or("there is nothing to rename here")?;
   match symbol {
     Resolved::Local(..) | Resolved::Def(..) | Resolved::Module(..) => {
       let token = model.token_at(offset).ok_or("there is nothing to rename here")?;
@@ -34,6 +35,22 @@ fn renamable(ws: &Workspace, at: &TextDocumentPositionParams) -> Result<(Resolve
     Resolved::TypeName => Err("a built-in type cannot be renamed".to_owned()),
     Resolved::Namespace => Err("a namespace is defined on chain and cannot be renamed".to_owned()),
   }
+}
+
+/// The offset of the name of the definition whose keyword (`defun`,
+/// `defcap`, ...) is at `offset`: a rename there renames the definition,
+/// as in the reference's server.
+fn definition_keyword(model: &crate::model::FileModel, offset: u32) -> Option<u32> {
+  use SyntaxKind as K;
+  let token = model.token_at(offset)?;
+  if !matches!(
+    token.kind(),
+    K::DefunKw | K::DefcapKw | K::DefpactKw | K::DefconstKw | K::DefschemaKw | K::DeftableKw
+  ) {
+    return None;
+  }
+  let def = model.def_at(offset)?;
+  Some(model.defs[def as usize].name_span.start)
 }
 
 pub(crate) fn prepare(ws: &Workspace, p: &TextDocumentPositionParams) -> Result<Option<PrepareRenameResponse>, String> {

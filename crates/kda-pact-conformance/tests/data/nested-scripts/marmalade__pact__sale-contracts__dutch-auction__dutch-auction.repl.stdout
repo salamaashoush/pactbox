@@ -1,0 +1,5 @@
+Warning: Repl flags not recognized: DisablePact44
+dutch-auction.repl:553:3-555:75:FAILURE: Claim the token succeeds evaluation of actual failed with error message:
+Capability already installed: (coin.TRANSFER "k:15071b931200c63c8d84870c387534216533810919b382924514003b2c90c0d7" "c:DV0QnjBHsKRN2U4DU590W_EDB7EDpPU4ui0wWlkCfuk" 66.43)
+dutch-auction.repl:557:3-560:4:FAILURE: Buyer account balance has been deducted expected: 183.57, received: 250.0
+dutch-auction.repl:562:3-565:4:FAILURE: Seller balance has increased expected: 316.43, received: 250.0

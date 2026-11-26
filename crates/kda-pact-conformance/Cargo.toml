@@ -15,3 +15,17 @@ workspace = true
 kda-pact-syntax.workspace = true
 fastrand = "2"
 kda-pact-num.workspace = true
+
+[dev-dependencies]
+kda-pact-api.workspace = true
+kda-pact-crypto.workspace = true
+kda-pact-db.workspace = true
+kda-pact-db-sqlite.workspace = true
+kda-pact-ir.workspace = true
+kda-pact-lsp.workspace = true
+kda-pact-repl.workspace = true
+kda-pact-server.workspace = true
+kda-pact-value.workspace = true
+kda-pact-vm.workspace = true
+rusqlite = "0.43"
+ruzstd = "0.8"

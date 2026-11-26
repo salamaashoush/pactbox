@@ -23,7 +23,12 @@ repository). Run them with `python3 -I`.
   `/send` and prints the module's `SYS:Modules` row as hex. Needs the
   server with a `persistDir`, writing `<db>`.
 
-Each prints one JSON line per case on stdout. Two more take the binary
+- `request_rec.py <request.yaml>...`: records `pact -a`, `pact -a -l`
+  (`.send.json`, `.local.json`) or, for `u*.yaml`, `pact -u`
+  (`.out.yaml`) beside each request, for `kda-pact-api`'s
+  `tests/fixtures`.
+
+Except `request_rec.py`, each prints one JSON line per case on stdout. Two more take the binary
 and an output file as arguments and write tab-separated cases for
 `kda-pact-num`'s tests:
 
@@ -31,6 +36,15 @@ and an output file as arguments and write tab-separated cases for
   and decimal `^` results, or `error` where the reference raises.
 - `gen_bits.py <pact> <out> [seed] [count]`: `&`, `|`, `xor`, `~` and
   `shift` results.
+
+One takes the binary, the reference's `pact-tests/pact-tests` directory
+and an output directory:
+
+- `nested_scripts.py <pact> <dir> <out>`: what `pact FILE` prints for
+  each script below the top level of `dir` (which the reference's own
+  suite never runs), with every `(typecheck "...")` form removed first, as
+  the reference's type checker rejects most of those modules. It wrote
+  `tests/data/nested-scripts` for the `nested_scripts` test.
 
 Storage and logs:
 

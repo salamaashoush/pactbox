@@ -11,7 +11,7 @@ use kda_pact_ir::{Span, Step};
 use kda_pact_value::{DefPactId, FullyQualifiedName, Object, PactValue};
 
 use crate::error::{EvalError, Invariant, Result, StepInfo};
-use crate::machine::{Env, Machine, qualified};
+use crate::machine::{Env, Machine, called_from, qualified};
 use crate::state::{DefPactStep, FrameKind, PactEvent, StackFrame};
 use crate::value::{BodySel, Ctx, DefPactClosure, Value};
 
@@ -136,13 +136,16 @@ impl Machine {
     nested: BTreeMap<DefPactId, NestedDefPactExec>,
   ) -> Result<Value> {
     if let Some(pe) = &self.state.defpact {
-      return self.fail(span, EvalError::MultipleOrNestedDefPactExecFound(pe.id.clone()));
+      return called_from(
+        site,
+        self.fail(span, EvalError::MultipleOrNestedDefPactExecFound(pe.id.clone())),
+      );
     }
     let Some(req) = ctx.defpact_step.clone() else {
-      return self.invariant(span, Invariant::PactStepNotInEnv);
+      return called_from(site, self.invariant(span, Invariant::PactStepNotInEnv));
     };
-    let (def, sel, fqn, step_count, has_rollback) = self.defpact_step(span, &cont, &req, None)?;
-    self.select_step(span, &cont, &req, &def, sel)?;
+    let (def, sel, fqn, step_count, has_rollback) = called_from(site, self.defpact_step(span, &cont, &req, None))?;
+    called_from(site, self.select_step(span, &cont, &req, &def, sel))?;
     let step = u32::try_from(req.step).unwrap_or(0);
     let frame = StackFrame {
       name: fqn,
@@ -160,6 +163,13 @@ impl Machine {
       nested,
     });
     let v = self.run_step(span, frame, &def, sel, ctx.clone())?;
+    called_from(site, self.finish_pact(span, &req, ctx))?;
+    Ok(Value::Pact(v))
+  }
+
+  /// What `applyPact` does after the step: checks nested defpacts
+  /// advanced, then persists the execution state.
+  fn finish_pact(&mut self, span: &Span, req: &DefPactStep, ctx: &Rc<Ctx>) -> Result<()> {
     let Some(pe) = self.state.defpact.clone() else {
       return self.invariant(span, Invariant::PactExecNotInEnv);
     };
@@ -180,7 +190,7 @@ impl Machine {
       return self.fail(span, EvalError::from(e));
     }
     self.emit_xchain_events(req.resume.as_ref(), &pe);
-    Ok(Value::Pact(v))
+    Ok(())
   }
 
   fn emit_xchain_events(&mut self, resume: Option<&Yield>, exec: &DefPactExec) {
@@ -228,27 +238,34 @@ impl Machine {
     ctx: &Rc<Ctx>,
   ) -> Result<Value> {
     let Some(parent) = self.state.defpact.clone() else {
-      return self.invariant(span, Invariant::PactExecNotInEnv);
+      return called_from(site, self.invariant(span, Invariant::PactExecNotInEnv));
     };
-    let (def, sel, fqn, step_count, has_rollback) = self.defpact_step(span, cont, &req, Some(parent.step_count))?;
+    let (def, sel, fqn, step_count, has_rollback) =
+      called_from(site, self.defpact_step(span, cont, &req, Some(parent.step_count)))?;
     if step_count != parent.step_count {
-      return self.fail(
-        span,
-        EvalError::NestedDefPactParentStepCountMismatch {
-          id: parent.id.clone(),
-          count: step_count,
-          parent: parent.step_count,
-        },
+      return called_from(
+        site,
+        self.fail(
+          span,
+          EvalError::NestedDefPactParentStepCountMismatch {
+            id: parent.id.clone(),
+            count: step_count,
+            parent: parent.step_count,
+          },
+        ),
       );
     }
     if has_rollback != parent.step_has_rollback {
-      return self.fail(
-        span,
-        EvalError::NestedDefPactParentRollbackMismatch {
-          id: parent.id.clone(),
-          rollback: has_rollback,
-          parent: parent.step_has_rollback,
-        },
+      return called_from(
+        site,
+        self.fail(
+          span,
+          EvalError::NestedDefPactParentRollbackMismatch {
+            id: parent.id.clone(),
+            rollback: has_rollback,
+            parent: parent.step_has_rollback,
+          },
+        ),
       );
     }
     let exec = match parent.nested.get(&req.id) {
@@ -261,7 +278,12 @@ impl Machine {
         step_has_rollback: has_rollback,
         nested: BTreeMap::new(),
       },
-      None => return self.fail(span, EvalError::NestedDefPactDoubleExecution(info(&req))),
+      None => {
+        return called_from(
+          site,
+          self.fail(span, EvalError::NestedDefPactDoubleExecution(info(&req))),
+        );
+      },
       // The reference tests the step's own rollback flag here, not the
       // request's.
       Some(n) if req.step >= 0 && has_rollback && i64::from(n.step) == req.step => from_nested(has_rollback, n.clone()),
@@ -270,9 +292,9 @@ impl Machine {
         e.step += 1;
         e
       },
-      Some(_) => return self.fail(span, EvalError::NestedDefPactNeverStarted(info(&req))),
+      Some(_) => return called_from(site, self.fail(span, EvalError::NestedDefPactNeverStarted(info(&req)))),
     };
-    self.select_step(span, cont, &req, &def, sel)?;
+    called_from(site, self.select_step(span, cont, &req, &def, sel))?;
     let step = DefPactStep {
       resume: exec.yield_.clone(),
       ..req
@@ -287,10 +309,13 @@ impl Machine {
     };
     let v = self.run_step(span, frame, &def, sel, ctx)?;
     let Some(pe) = self.state.defpact.clone() else {
-      return self.invariant(span, Invariant::PactExecNotInEnv);
+      return called_from(site, self.invariant(span, Invariant::PactExecNotInEnv));
     };
     if pe.nested.values().any(|n| i64::from(n.step) != step.step) {
-      return self.fail(span, EvalError::NestedDefpactsNotAdvanced(pe.id.clone()));
+      return called_from(
+        site,
+        self.fail(span, EvalError::NestedDefpactsNotAdvanced(pe.id.clone())),
+      );
     }
     let mut parent = parent;
     parent.nested.insert(step.id.clone(), to_nested(pe));

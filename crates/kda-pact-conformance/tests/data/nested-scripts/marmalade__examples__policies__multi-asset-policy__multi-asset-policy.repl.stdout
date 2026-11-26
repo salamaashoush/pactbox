@@ -1,0 +1,4 @@
+Warning: Repl flags not recognized: DisablePact44
+multi-asset-policy.repl:41:2-43:124:FAILURE: fail to create the token without assets: expected error message 'No such key in message: assets', got 'read-msg failure'
+multi-asset-policy.repl:105:2-107:164:FAILURE: fail to create the token without operator_guard: expected error message 'No such key in message: operator_guard', got 'read-msg failure'
+multi-asset-policy.repl:329:2-332:3:FAILURE: active asset does not exist: expected error message 'row not found: t:KaIJSvJEBJI8fV2LxDG6Jk_ASLRdQ-0SIr5CiAR2noM', got 'No value found in table marmalade-examples.multi-asset-policy_token-assets for key: t:KaIJSvJEBJI8fV2LxDG6Jk_ASLRdQ-0SIr5CiAR2noM'

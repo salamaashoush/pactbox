@@ -677,4 +677,27 @@ mod tests {
     assert_eq!(size(&PactValue::Unit), 4);
     assert_eq!(size(&PactValue::Bool(true)), 5);
   }
+
+  /// The reference's `SizeOfTests`.
+  #[test]
+  fn reference_sizes() {
+    let mut s = Sizer::new(u64::MAX);
+    s.int().unwrap();
+    assert_eq!(s.total(), 5, "Int 1");
+    let mut s = Sizer::new(u64::MAX);
+    s.text("a").unwrap();
+    assert_eq!(s.total(), 5, "the text \"a\"");
+    let mut s = Sizer::new(u64::MAX);
+    s.object(&Object::from_fields([])).unwrap();
+    let empty = s.total();
+    s.object(&Object::from_fields([(
+      kda_pact_value::Field("a".into()),
+      PactValue::Unit,
+    )]))
+    .unwrap();
+    assert_eq!(s.total() - empty - 5 - 1 - size(&PactValue::Unit), 5, "Field \"a\"");
+    assert_eq!(size(&PactValue::Integer(Integer::from(1))), 12, "PInteger 1");
+    let small = Object::from_fields([(kda_pact_value::Field("a".into()), PactValue::Integer(Integer::from(1)))]);
+    assert_eq!(size(&PactValue::Object(small.into())), 25, "{{a: 1}}");
+  }
 }

@@ -35,6 +35,7 @@ publish = false
 
 [workspace.dependencies]
 kda-pact-api = { path = "crates/kda-pact-api" }
+kda-pact-conformance = { path = "crates/kda-pact-conformance" }
 kda-pact-ir = { path = "crates/kda-pact-ir" }
 kda-pact-lsp = { path = "crates/kda-pact-lsp" }
 kda-pact-crypto = { path = "crates/kda-pact-crypto" }

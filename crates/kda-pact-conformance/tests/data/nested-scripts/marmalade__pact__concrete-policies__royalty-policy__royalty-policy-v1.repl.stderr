@@ -1,0 +1,6 @@
+../../policy-manager/.././ledger/ledger.pact:456:4: No value found in table marmalade-v2.ledger_ledger for key: t:9Tr3TgMobksfQaUNWQEdSjK4h-qGlNbKxANSkvxE94c:c:WkjYGRQKZsGJEvaQovu3B6V1VC9LBTtMRVMXm9l9IiI
+ 456 |     (with-read ledger (key id account) { 'guard := g } g)
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  at(marmalade-v2.ledger.account-guard.{eGzQKd6s0hUgnK19CaJR-L2JeV1CavWNBcc5DXHJaQI} "t:9Tr3TgMobk..." "c:WkjYGRQKZs..."):royalty-policy-v1.repl:379:131-379:215
+
+Load failed

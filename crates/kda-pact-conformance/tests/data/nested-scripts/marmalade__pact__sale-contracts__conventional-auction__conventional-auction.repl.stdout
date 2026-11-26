@@ -1,0 +1,25 @@
+Warning: Repl flags not recognized: DisablePact44
+conventional-auction.repl:250:2-253:3:FAILURE: Bid on non-existent auction fails: expected error message 'row not found', got 'No value found in table marmalade-sale.conventional-auction_auctions for key: bogus-sale-id'
+conventional-auction.repl:435:2-437:74:FAILURE: Claim the token succeeds evaluation of actual failed with error message:
+Capability already installed: (coin.TRANSFER "c:DV0QnjBHsKRN2U4DU590W_EDB7EDpPU4ui0wWlkCfuk" "k:e4c6807d79d8bf4695e10e5678ebf72862f59b71f971d39dd3349f4beeacd6e3" 112.500000000000)
+conventional-auction.repl:444:2-447:3:FAILURE: Seller balance has increased expected: 375.0, received: 262.500000000000
+conventional-auction.repl:483:2-485:61:FAILURE: Offer token up for sale evaluation of actual failed with error message:
+No value found in table marmalade-v2.ledger_ledger for key: t:v7r6U7PnXnuTC_0GVFWg0bxZWchdDk9g4lZuz3T-3m0:k:ae511ecee78c71793b7915bc51f2e2b9a0b274aefa0ece5cb76bfcb8e0e1151c
+conventional-auction.repl:497:2-500:3:FAILURE: Create a conventional auction evaluation of actual failed with error message:
+No value found in table marmalade-v2.ledger_ledger for key: t:v7r6U7PnXnuTC_0GVFWg0bxZWchdDk9g4lZuz3T-3m0:k:ae511ecee78c71793b7915bc51f2e2b9a0b274aefa0ece5cb76bfcb8e0e1151c
+conventional-auction.repl:529:2-532:3:FAILURE: Place bid fails when marketplace account doesn't exist: expected error message 'row not found', got 'No value found in table marmalade-sale.conventional-auction_auctions for key: L8MyXGnK9uOtzMsi8JPGcdMrOybW862pHZHnnuYHVhs'
+conventional-auction.repl:576:2-579:3:FAILURE: Place bid succeeds evaluation of actual failed with error message:
+No value found in table marmalade-sale.conventional-auction_auctions for key: L8MyXGnK9uOtzMsi8JPGcdMrOybW862pHZHnnuYHVhs
+conventional-auction.repl:581:2-584:3:FAILURE: Buyer balance has been deducted expected: 140.0, received: 250.0
+conventional-auction.repl:586:2-588:102:FAILURE: Escrow account contains bid amount including marketplace fees evaluation of actual failed with error message:
+No value found in table coin_coin-table for key: u:util.guards1.enforce-guard-any:pL1c4j8Ex_J4FE6nlpKwUhyyNuj2PCE2zvTb_2pmfV0
+conventional-auction.repl:590:2-599:3:FAILURE: The highest bid has been noted in the auction evaluation of actual failed with error message:
+No value found in table marmalade-sale.conventional-auction_auctions for key: L8MyXGnK9uOtzMsi8JPGcdMrOybW862pHZHnnuYHVhs
+conventional-auction.repl:619:2-621:74:FAILURE: Claim the token fails when the marketplace_fee account differs: expected error message 'Marketplace fee account does not match stored marketplace fee account', got 'No previous defpact execution found for defpact id:  L8MyXGnK9uOtzMsi8JPGcdMrOybW862pHZHnnuYHVhs'
+conventional-auction.repl:634:2-636:74:FAILURE: Claim the token fails when the marketplace_fee percentage differs: expected error message 'Marketplace fee percentage does not match stored marketplace fee percentage', got 'No previous defpact execution found for defpact id:  L8MyXGnK9uOtzMsi8JPGcdMrOybW862pHZHnnuYHVhs'
+conventional-auction.repl:659:2-661:74:FAILURE: Claim the token succeeds evaluation of actual failed with error message:
+No previous defpact execution found for defpact id:  L8MyXGnK9uOtzMsi8JPGcdMrOybW862pHZHnnuYHVhs
+conventional-auction.repl:663:2-666:3:FAILURE: Escrow account balance has been deducted evaluation of actual failed with error message:
+No value found in table coin_coin-table for key: u:util.guards1.enforce-guard-any:pL1c4j8Ex_J4FE6nlpKwUhyyNuj2PCE2zvTb_2pmfV0
+conventional-auction.repl:668:2-671:3:FAILURE: Seller balance has increased with sell amount minus royalties expected: 215.0, received: 125.0
+conventional-auction.repl:673:2-676:3:FAILURE: Marketplace balance has been increased with marketplace fees expected: 260.0, received: 250.0

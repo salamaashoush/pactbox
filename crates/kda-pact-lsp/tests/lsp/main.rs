@@ -5,4 +5,6 @@ mod basics;
 #[cfg(test)]
 mod features;
 #[cfg(test)]
+mod reference;
+#[cfg(test)]
 mod support;

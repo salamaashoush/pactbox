@@ -1,0 +1,24 @@
+; A signer's capabilities are a set ordered by value: a user-managed
+; capability installs from the least signed token that matches it, and a
+; later signer with the same key replaces an earlier one.
+
+(begin-tx)
+(module m g (defcap g () true)
+  (defcap PAY (a:string amt:decimal) @managed amt mgr true)
+  (defun mgr (m:decimal r:decimal)
+    (enforce (>= m r) (format "managed {}" [m]))
+    (- m r))
+  (defun pay (amt) (with-capability (PAY "a" amt) true)))
+(commit-tx)
+(begin-tx)
+(env-sigs [{"key": "k", "caps": [(m.PAY "a" 3.0) (m.PAY "a" 2.0) (m.PAY "a" 2.5)]}])
+(expect-failure "least signed amount installs" "managed 2.0" (m.pay 5.0))
+(rollback-tx)
+(begin-tx)
+(env-sigs [{"key": "b", "caps": [(m.PAY "a" 2.0)]} {"key": "a", "caps": [(m.PAY "a" 3.0)]}])
+(expect-failure "least across signers" "managed 2.0" (m.pay 5.0))
+(rollback-tx)
+(begin-tx)
+(env-sigs [{"key": "b", "caps": [(m.PAY "a" 4.0)]} {"key": "b", "caps": [(m.PAY "a" 3.0)]}])
+(expect-failure "a later signer with the same key replaces" "managed 3.0" (m.pay 5.0))
+(rollback-tx)

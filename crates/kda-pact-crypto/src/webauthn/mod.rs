@@ -7,10 +7,10 @@ use num_bigint::{BigInt, Sign};
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use sha2::{Digest, Sha256};
 
-pub use cose::{EcCurve, EcdsaKey, WebAuthnPublicKey, parse_webauthn_public_key};
+pub use cose::{EcCurve, EcdsaKey, WebAuthnPublicKey, encode_webauthn_ed25519_key, parse_webauthn_public_key};
 
-use crate::base64::{Base64Error, decode_base64, decode_base64url};
-use crate::{PactHash, verify_ed25519};
+use crate::base64::{Base64Error, decode_base64, decode_base64url, encode_base64, encode_base64url_padded};
+use crate::{PactHash, ed25519_sign, verify_ed25519};
 
 /// The three fields of a WebAuthn signature as Pact receives them:
 /// `clientDataJSON` in base64url, the other two in padded standard base64.
@@ -105,6 +105,41 @@ pub fn verify_webauthn(
     return Err(WebAuthnError::HashMismatch);
   }
   Ok(())
+}
+
+/// A WebAuthn assertion with owned fields, encoded as a client sends them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebAuthnAssertion {
+  pub client_data_json: String,
+  pub authenticator_data: String,
+  pub signature: String,
+}
+
+impl WebAuthnAssertion {
+  #[must_use]
+  pub fn as_signature(&self) -> WebAuthnSignature<'_> {
+    WebAuthnSignature {
+      client_data_json: &self.client_data_json,
+      authenticator_data: &self.authenticator_data,
+      signature: &self.signature,
+    }
+  }
+}
+
+/// The assertion an authenticator holding the Ed25519 key `secret` makes
+/// over a transaction hash, as the reference's test signer makes it: client
+/// data `{"challenge":"<hash>"}` in padded base64url, and the signature of
+/// `authenticator_data || sha256(client data)`.
+#[must_use]
+pub fn sign_webauthn_ed25519(secret: &[u8; 32], authenticator_data: &[u8], hash: &PactHash) -> WebAuthnAssertion {
+  let client_data = format!("{{\"challenge\":\"{}\"}}", hash.to_text());
+  let mut payload = authenticator_data.to_vec();
+  payload.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+  WebAuthnAssertion {
+    client_data_json: encode_base64url_padded(client_data.as_bytes()),
+    authenticator_data: encode_base64(authenticator_data),
+    signature: encode_base64(&ed25519_sign(secret, &payload)),
+  }
 }
 
 fn verify_ecdsa_sha256(key: &EcdsaKey, message: &[u8], r: &BigInt, s: &BigInt) -> bool {

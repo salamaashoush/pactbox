@@ -1,0 +1,7 @@
+fungible.repl:92:2: Cannot find module:  fungible-v2
+ 92 |   (defun precision-min-value (f:module{fungible-v2})
+ 93 |     "Compute minimum value for F fungible."
+    |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+Load failed

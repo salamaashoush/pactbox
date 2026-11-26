@@ -268,8 +268,10 @@ current source) and calls `replError` (RU:268-298):
   `max 1 (endCol - startCol)` carets, where `endCol` is the column on the
   **end** line.
 - Stack frames, innermost first: two spaces, `at`, the frame as a Lisp
-  application of the fully qualified name with abbreviated arguments,
-  `:`, the 0-based span:
+  application of the fully qualified name with abbreviated arguments
+  (`AbbrevPretty`, `StackFrame.hs:49`: a string of 15 characters or more
+  keeps its first 12 and `...`, so `"a string of ..."`; a number keeps 12
+  digits and `...`), `:`, the 0-based span:
   `  at(dm.f.{JVvX...5fE} -1):sub/deeper/d.repl:1:104-1:109`.
 - The block is `T.unlines`, and the frame list is the last element, so
   with no frames the output ends in an empty line; `main` then appends
@@ -414,6 +416,15 @@ test passes when:
 3. for every module in the database, its hash equals the hash of the same
    module with repl-builtin wrappers removed (`:87-97`), so repl natives
    must not perturb module hashes.
+
+`kda-pact-conformance`'s `repl_tests` runs the same files on both
+databases with these criteria; criterion 3 becomes a module's hash
+surviving a round trip through the REPL's stored encoding.
+`LegacySerialiseTests.hs` reuses the driver after writing Pact 4 module
+rows into the mock database (`legacy_serial_tests`, through
+`Repl::write_module_row`). The scripts below the top level are not run by
+the reference's suite; `nested_scripts` compares them with what the
+reference binary prints once their `(typecheck ...)` forms are removed.
 
 ## B. The command line
 

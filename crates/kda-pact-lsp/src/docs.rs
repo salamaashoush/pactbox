@@ -174,4 +174,31 @@ mod tests {
     assert_eq!(args.iter().map(|a| a.name).collect::<Vec<_>>(), ["app", "init", "list"]);
     assert_eq!(args[1].ty, "`<a>`");
   }
+
+  /// The reference's `DocsTests`: every core and REPL native but the
+  /// overloads has a page (but `env-stackframe`, which it exempts), and
+  /// every page reads. The natives the reference lacks (the multi-chain
+  /// ones and `verify`) have no page.
+  #[test]
+  fn every_native_has_a_page() {
+    use kda_pact_repl::ReplNative;
+    let natives = kda_pact_ir::Builtin::ALL
+      .iter()
+      .filter(|b| !b.is_overload())
+      .map(|b| b.name())
+      .chain(
+        ReplNative::ALL
+          .iter()
+          .filter(|n| n.overload_of().is_none() && !n.multi_chain() && **n != ReplNative::Verify)
+          .map(|n| n.name()),
+      );
+    let missing: Vec<&str> = natives
+      .filter(|&n| n != "env-stackframe" && markdown(n).is_none())
+      .collect();
+    assert_eq!(missing, Vec::<&str>::new());
+    for (name, _) in pages() {
+      let doc = markdown(native_of(name)).unwrap();
+      assert!(doc.starts_with("## "), "{name}");
+    }
+  }
 }

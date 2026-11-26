@@ -47,21 +47,15 @@ pgo:
   cp target/pgo-data/merged.profdata target/pgo-data/merged-$(cksum < target/pgo-data/merged.profdata | cut -d' ' -f1).profdata
   RUSTFLAGS="-Cprofile-use=$(ls $PWD/target/pgo-data/merged-*.profdata)" CARGO_TARGET_DIR=target/pgo cargo build --profile production -p kda-pact-cli -p kda-pact-bench
 
-# SQLite, which `kda-pact-network` links for its on-disk backend, is C and
-# needs a clang that targets wasm32: Homebrew's LLVM on macOS (Apple's
-# clang has no wasm32 target), the system clang elsewhere.
-wasm_cc := if os() == "macos" { "$(brew --prefix llvm)/bin/clang" } else { "clang" }
-wasm_ar := if os() == "macos" { "$(brew --prefix llvm)/bin/llvm-ar" } else { "llvm-ar" }
-
 # The browser build: `kda-pact-wasm` and its bindings into
 # `playground/src/wasm`, optimised with `wasm-opt -Oz`. Needs `wasm-pack`.
 wasm:
-  CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-{{wasm_cc}}}" AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-{{wasm_ar}}}" wasm-pack build crates/kda-pact-wasm --target web --out-dir ../../playground/src/wasm --profile wasm --no-pack
+  wasm-pack build crates/kda-pact-wasm --target web --out-dir ../../playground/src/wasm --profile wasm --no-pack
   @ls -l playground/src/wasm/kda_pact_wasm_bg.wasm | awk '{print "kda_pact_wasm_bg.wasm: " $5 " bytes"}'
 
 # The toolchain builds for wasm32 and the playground API passes its tests
 # in Node.
 wasm-check:
-  CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-{{wasm_cc}}}" AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-{{wasm_ar}}}" cargo build --locked --target wasm32-unknown-unknown -p kda-pact-wasm
-  CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-{{wasm_cc}}}" AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-{{wasm_ar}}}" cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-wasm -- -D warnings
-  CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-{{wasm_cc}}}" AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-{{wasm_ar}}}" wasm-pack test --node crates/kda-pact-wasm
+  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-wasm
+  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-wasm -- -D warnings
+  wasm-pack test --node crates/kda-pact-wasm

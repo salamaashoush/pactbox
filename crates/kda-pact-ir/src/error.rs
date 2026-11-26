@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use kda_pact_value::{ModuleHash, ModuleName, QualifiedName, Text};
+use kda_pact_value::{ModuleHash, ModuleName, QualifiedName, Text, text_and_list};
 
 use crate::term::Span;
 
@@ -249,8 +249,8 @@ pub fn abbrev(t: &str, limit: usize) -> String {
   }
 }
 
-fn bracket_list(names: &[Text]) -> String {
-  format!("[{}]", names.join(", "))
+fn strings(names: &[Text]) -> Vec<String> {
+  names.iter().map(ToString::to_string).collect()
 }
 
 /// The reference REPL's rendering.
@@ -279,11 +279,10 @@ impl fmt::Display for LowerError {
         f,
         "Interface member not implemented, module {module} does not implement interface {interface} member: {member}"
       ),
-      K::RecursionDetected(m, names) => write!(
-        f,
-        "Recursive cycle detected in Module {m} in the following functions: {}",
-        bracket_list(names)
-      ),
+      K::RecursionDetected(m, names) => f.write_str(&text_and_list(
+        &format!("Recursive cycle detected in Module {m} in the following functions: "),
+        &strings(names),
+      )),
       K::NotAllowedWithinDefcap(form) => write!(f, "{form} form not allowed within defcap"),
       K::InvalidGovernanceRef(q) => write!(
         f,
@@ -295,11 +294,10 @@ impl fmt::Display for LowerError {
       K::LastStepWithRollback(q) => write!(f, "rollbacks aren't allowed on the last step in: {q}"),
       K::ExpectedFreeVariable(t) => write!(f, "Expected free variable in expression, found locally bound:  {t}"),
       K::InvalidManagedArg(a) => write!(f, "Invalid Managed arg: no such arg with name {a}"),
-      K::InvalidImports(m, names) => write!(
-        f,
-        "Invalid imports, module or interface {m} does not implement the following members: {}",
-        bracket_list(names)
-      ),
+      K::InvalidImports(m, names) => f.write_str(&text_and_list(
+        &format!("Invalid imports, module or interface {m} does not implement the following members: "),
+        &strings(names),
+      )),
       K::InvalidImportModuleHash(m, h) => {
         write!(f, "Import error for module {m} , hash not blessed: {h}")
       },

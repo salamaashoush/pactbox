@@ -26,8 +26,7 @@ use kda_pact_db::{
   DbError, DefPactExec, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType,
 };
 use kda_pact_network::{
-  ChainGraph, ChainId, ChainwebVersion, ExecSettings, Genesis, Mining, Network, NetworkConfig, NetworkError,
-  OutputProof, Tx,
+  ChainGraph, ChainId, ChainwebVersion, ExecSettings, Mining, Network, NetworkConfig, NetworkError, OutputProof, Tx,
 };
 use kda_pact_value::{
   DefPactId, Hash, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, PactValue, TableName, Text,
@@ -64,11 +63,7 @@ impl ChainsConfig {
         ..ChainwebVersion::development_with(self.graph.clone())
       },
       settings: ExecSettings::permissive(),
-      genesis: if self.genesis {
-        Genesis::development()
-      } else {
-        Genesis::default()
-      },
+      genesis: self.genesis,
       mining: Mining::Manual,
       ..NetworkConfig::development()
     })

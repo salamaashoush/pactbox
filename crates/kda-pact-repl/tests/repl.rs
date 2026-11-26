@@ -4,9 +4,12 @@
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use kda_pact_repl::files::Memory;
 use kda_pact_repl::test_runner::{self, FileStatus};
-use kda_pact_repl::{Capture, Channel, Repl, ReplConfig, ReplError, TestOutcome, is_incomplete};
+use kda_pact_repl::{Capture, Channel, Discard, Repl, ReplConfig, ReplError, TestOutcome, is_incomplete};
+use kda_pact_vm::{Flag, Flags};
 
 fn scripts() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("scripts")
@@ -170,6 +173,52 @@ fn an_uncaught_error_renders_with_its_excerpt_and_frames() {
 }
 
 #[test]
+fn stack_frames_abbreviate_long_arguments() {
+  let (_, _, result) = run_code(
+    "frame.repl",
+    "(module m g (defcap g () true) (defun f (s n) (enforce false s)))\n\
+     (m.f \"a string of twenty two\" 1234567890123456789)\n",
+  )
+  .unwrap();
+  let text = result.unwrap_err().to_string();
+  let frame = text.lines().nth(3).unwrap_or_default();
+  assert!(frame.contains("} \"a string of ...\" 123456789012...):"), "{text}");
+}
+
+/// Checked against pact 5.4.1: the message is laid out in 80 columns, so
+/// a list after a long text breaks one item per line and a single item is
+/// spaced inside its brackets.
+#[test]
+fn a_list_in_a_message_is_laid_out_as_the_reference_does() {
+  let imports = |list: &str| {
+    let code = format!("(module m mg (defcap mg () true))\n(module n ng (defcap ng () true)\n  (use m [ {list} ]))\n");
+    let (_, _, result) = run_code("imports.repl", &code).unwrap();
+    let text = result.unwrap_err().to_string();
+    let message = text.split_once(": ").unwrap().1.to_owned();
+    message[..message.find("\n 2 |").unwrap()].to_owned()
+  };
+  let head = "Invalid imports, module or interface m does not implement the following members: ";
+  assert_eq!(imports("x"), format!("{head}[ x ]"));
+  assert_eq!(imports("x y"), format!("{head}[ x\n{}, y ]", " ".repeat(head.len())));
+}
+
+/// Checked against pact 5.4.1: a defpact's own checks on being applied
+/// (here, that no defpact is running) report the application, not the
+/// defpact's name.
+#[test]
+fn a_defpact_application_error_spans_the_application() {
+  let code = "(module m g (defcap g () true)\n  (defpact p () (step 1) (step 2)))\n(p)\n(p)\n";
+  let (_, _, result) = run_code("nested.repl", code).unwrap();
+  let text = result.unwrap_err().to_string();
+  let lines: Vec<&str> = text.lines().collect();
+  assert!(
+    lines[0].ends_with("nested.repl:4:0: defpact execution context already in the environment:  defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g"),
+    "{text}"
+  );
+  assert_eq!(lines[2], "   | ^^^");
+}
+
+#[test]
 fn a_syntax_error_stops_the_file_before_anything_runs() {
   let (_, capture, result) = run_code("syntax.repl", "(print \"never\")\n(+ 1\n").unwrap();
   let text = result.unwrap_err().to_string();
@@ -300,6 +349,42 @@ fn locations_name_the_file_their_code_came_from() {
   let stderr = std::fs::read_to_string("tests/data/cross_file/expected.stderr").unwrap();
   assert_eq!(capture.texts(Channel::Print), stdout.lines().collect::<Vec<_>>());
   assert_eq!(Some(error.to_string().as_str()), stderr.strip_suffix("\nLoad failed\n"));
+}
+
+/// The milligas a session used spans its transactions, as the reference's
+/// gas goldens read it after a whole script. Against pact 5.4.1's gas log
+/// for the same script run under both names: the longer name stores
+/// longer locations, so loading the module back costs 3 milligas more.
+#[test]
+fn session_milligas_spans_transactions_and_prices_module_loads_by_name() {
+  let script = "(env-gasmodel \"table\")\n(env-gaslimit 100000000000)\n(env-gaslog)\n(begin-tx)\n(module m g\n  (defcap g ()\n  (map (+ 1) (enumerate 0 20))))\n(commit-tx)\n(env-gaslog)\n(begin-tx)\n(acquire-module-admin m)\n(env-gaslog)\n(acquire-module-admin m)\n(env-gaslog)\n(commit-tx)\n(env-gaslog)\n";
+  for (name, milligas) in [
+    ("ama.repl", 295_840),
+    ("a-much-longer-directory-name-for-spans/ama.repl", 295_843),
+  ] {
+    let files = Memory::default();
+    files.insert(name, script);
+    let config = ReplConfig {
+      files: Arc::new(files),
+      ..ReplConfig::default()
+    };
+    let mut repl = Repl::new(config, Discard);
+    repl.run_file(name).unwrap();
+    assert_eq!(repl.milligas(), milligas, "{name}");
+  }
+}
+
+#[test]
+fn configured_flags_hold_from_the_start_of_the_session() {
+  let config = ReplConfig {
+    flags: Flags::default().with(Flag::DisablePact51),
+    ..ReplConfig::default()
+  };
+  let mut repl = Repl::new(config, Discard);
+  let e = repl.eval("(hash-keccak256 [\"\"])").unwrap_err().to_string();
+  assert!(e.contains("hash-keccak256"), "{e}");
+  let mut repl = Repl::new(ReplConfig::default(), Discard);
+  repl.eval("(hash-keccak256 [\"\"])").unwrap();
 }
 
 #[test]

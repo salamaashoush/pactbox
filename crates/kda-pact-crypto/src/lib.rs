@@ -16,7 +16,9 @@ mod sha512t;
 mod webauthn;
 
 pub use base16::{Base16Error, decode_base16, encode_base16};
-pub use base64::{Base64Error, decode_base64, decode_base64url, encode_base64url};
+pub use base64::{
+  Base64Error, decode_base64, decode_base64url, encode_base64, encode_base64url, encode_base64url_padded,
+};
 pub use bn254::{CurveError, G1Point, G2Check, G2Point, g1_add, g1_scalar_mul, g2_add, g2_scalar_mul, pairing_check};
 pub use ed25519::{Ed25519Keypair, ed25519_public_key, ed25519_sign, generate_ed25519_keypair, verify_ed25519};
 pub use hash::{PactHash, blake2b_256};
@@ -25,6 +27,7 @@ pub use poseidon::{PoseidonArityError, poseidon};
 pub use secp256k1::{Secp256k1Error, secp256k1_decompress, secp256k1_recover, secp256k1_verify};
 pub use sha512t::sha512_256;
 pub use webauthn::{
-  EcCurve, EcdsaKey, WebAuthnError, WebAuthnPublicKey, WebAuthnSignature, is_ed25519_key_format, is_valid_key_format,
-  parse_webauthn_key_text, parse_webauthn_public_key, verify_webauthn,
+  EcCurve, EcdsaKey, WebAuthnAssertion, WebAuthnError, WebAuthnPublicKey, WebAuthnSignature,
+  encode_webauthn_ed25519_key, is_ed25519_key_format, is_valid_key_format, parse_webauthn_key_text,
+  parse_webauthn_public_key, sign_webauthn_ed25519, verify_webauthn,
 };

@@ -1,0 +1,2 @@
+Warning: Repl flags not recognized: DisablePact44
+ledger.repl:115:2-118:3:FAILURE: offer fails when called directly: expected error message 'pact-id: not in pact execution', got 'Attempted to fetch defpact data, but currently not within defpact execution'
