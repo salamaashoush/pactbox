@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use kda_pact_value::{ModuleHash, ModuleName, QualifiedName, Text, text_and_list};
+use kda_pact_value::{ModuleHash, ModuleName, NamespaceName, QualifiedName, Text, text_and_list};
 
 use crate::term::Span;
 
@@ -76,6 +76,13 @@ pub enum LowerErrorKind {
   /// A variable named like a native. Only the REPL and its shadowing check
   /// raise it; on chain the native simply wins.
   InvalidNativeShadowing(Text),
+  /// A string literal `"<home>.<rest>"` under a binding that moves `home`,
+  /// where `rest` is not a declared keyset or module: what it names cannot
+  /// follow the binding. Never raised on chain, which lowers unbound.
+  UndeclaredBoundName {
+    namespace: NamespaceName,
+    literal: Text,
+  },
 }
 
 impl LowerErrorKind {
@@ -194,6 +201,23 @@ impl LowerError {
         q.to_string(),
         s("must be a defun"),
       ],
+      K::EntityNotAllowedInDefPact(_)
+      | K::InvalidKeysetNameFormat(_)
+      | K::ModuleDoesNotExist(_)
+      | K::ExpectedModule(_)
+      | K::InvalidDigit(_)
+      | K::InvalidNativeShadowing(_)
+      | K::UndeclaredBoundName { .. } => self.execution_pieces(),
+    };
+    thsep(&pieces)
+  }
+
+  /// The pieces of the errors that are not the desugarer's own: execution
+  /// errors raised while lowering, and the REPL's and the binding's.
+  fn execution_pieces(&self) -> Vec<String> {
+    use LowerErrorKind as K;
+    let s = |t: &str| t.to_owned();
+    match &self.kind {
       K::EntityNotAllowedInDefPact(q) => vec![
         s("Pact 5 does not support entity expressions in defpact"),
         format!("{q}."),
@@ -204,8 +228,15 @@ impl LowerError {
       K::ExpectedModule(m) => vec![s("Expected module, found interface:"), m.to_string()],
       K::InvalidDigit(_) => vec![s("Unknown exception")],
       K::InvalidNativeShadowing(t) => vec![s("Variable"), t.to_string(), s("shadows native with same name")],
-    };
-    thsep(&pieces)
+      K::UndeclaredBoundName { namespace, literal } => vec![
+        s("String literal"),
+        format!("{literal:?}"),
+        s("names something in bound namespace"),
+        namespace.0.to_string(),
+        s("that is neither a declared keyset nor a module of it"),
+      ],
+      _ => Vec::new(),
+    }
   }
 }
 
@@ -319,6 +350,7 @@ impl fmt::Display for LowerError {
       K::ExpectedModule(m) => write!(f, "Expected module, found interface: {m}"),
       K::InvalidDigit(c) => write!(f, "Char.digitToInt: not a digit {}", kda_pact_value::show::char(*c)),
       K::InvalidNativeShadowing(t) => write!(f, "Variable {t} shadows native with the same name"),
+      K::UndeclaredBoundName { .. } => f.write_str(&self.message()),
     }
   }
 }

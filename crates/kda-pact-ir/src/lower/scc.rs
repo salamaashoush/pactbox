@@ -148,7 +148,7 @@ impl<'a> Deps<'a> {
       PName::Bare(b) if self.visible(b) => {
         self.out.insert(b.clone());
       },
-      PName::Qualified(q) if self.visible(&q.name) && &q.module == self.module => {
+      PName::Qualified(q, _) if self.visible(&q.name) && &q.module == self.module => {
         self.out.insert(q.name.clone());
       },
       _ => {},
@@ -160,7 +160,7 @@ impl<'a> Deps<'a> {
       SType::List(t) => self.ty(t),
       SType::Object(n) | SType::Table(n) => match n {
         TyName::Bare(b) => self.name(&PName::Bare(b.clone())),
-        TyName::Qualified(q) => self.name(&PName::Qualified(q.clone())),
+        TyName::Qualified(q, head) => self.name(&PName::Qualified(q.clone(), *head)),
       },
       SType::Prim(_) | SType::AnyList | SType::AnyObject | SType::Any | SType::ModRef(_) => {},
     }

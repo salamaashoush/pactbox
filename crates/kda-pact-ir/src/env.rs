@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleHash, ModuleName, NamespaceName, Text};
 
+use crate::bind::Binding;
 use crate::def::{DefKind, Interface, Module};
 use crate::error::LowerError;
 use crate::term::{HostNativeId, Span};
@@ -70,6 +71,12 @@ pub trait LowerEnv {
 
   fn flags(&self) -> Flags {
     Flags::default()
+  }
+
+  /// The namespaces the forms are lowered under instead of the ones they
+  /// are written against.
+  fn binding(&self) -> Option<&Binding> {
+    None
   }
 
   /// The namespace set by `(namespace ...)`, which names are mangled into.

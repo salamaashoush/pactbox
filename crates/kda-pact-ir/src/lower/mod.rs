@@ -18,10 +18,13 @@ use kda_pact_syntax::LineIndex;
 use kda_pact_syntax::ast::Item;
 use kda_pact_value::{FullyQualifiedName, Hash, KeySetName, ModuleHash, ModuleName, QualifiedName, Text};
 
+use std::cell::RefCell;
+
 use self::desugar::{Desugarer, SDef, SDefKind, SGov, SInterface, SModule};
 pub use self::models::source_models;
 use self::resolve::{Current, Resolver, check_implements};
 use self::scc::{Component, Deps, components};
+use crate::bind::Rebound;
 use crate::def::{DefKind, Governance, Interface, Module, TopLevel};
 use crate::env::LowerEnv;
 use crate::error::{LowerError, LowerErrorKind as K};
@@ -34,6 +37,8 @@ pub struct Lowered {
   pub top_level: TopLevel,
   /// Other modules whose members the form refers to.
   pub deps: BTreeSet<ModuleName>,
+  /// The sites the environment's binding changed, in source order.
+  pub rebound: Vec<Rebound>,
 }
 
 /// The module REPL top-level definitions belong to.
@@ -82,46 +87,69 @@ pub fn lower<E: LowerEnv>(item: Item<'_>, source: SourceText<'_>, env: &mut E) -
     flags,
     host: &host,
     host_apply: &host_apply,
+    binding: env.binding(),
+    rebound: RefCell::default(),
   };
   // The desugar phase only reads the environment; resolution needs it
   // mutably, so each arm desugars fully before resolving.
-  match item {
+  let mut lowered = match item {
     Item::Module(m) => {
       let sm = d.module(m)?;
-      lower_module(sm, env)
+      let sites = d.rebound.take();
+      with_sites(lower_module(sm, env)?, sites)
     },
     Item::Interface(i) => {
       let si = d.interface(i)?;
-      lower_interface(si, env)
+      let sites = d.rebound.take();
+      with_sites(lower_interface(si, env)?, sites)
     },
     Item::Use(u) => {
       let si = d.import(u)?;
+      let sites = d.rebound.take();
       let mut r = Resolver::new(env);
       r.import(&si.import, &si.span)?;
-      let deps = r.deps;
-      Ok(Lowered {
-        top_level: TopLevel::Use(si.import),
-        deps,
-      })
+      with_sites(
+        Lowered {
+          top_level: TopLevel::Use(si.import),
+          deps: r.deps,
+          rebound: r.rebound,
+        },
+        sites,
+      )
     },
     Item::Expr(e) => {
       let node = d.expr(e)?;
+      let sites = d.rebound.take();
       let mut r = Resolver::new(env);
       let body = r.top_term(&node)?;
-      Ok(Lowered {
-        top_level: TopLevel::Term(body),
-        deps: r.deps,
-      })
+      with_sites(
+        Lowered {
+          top_level: TopLevel::Term(body),
+          deps: r.deps,
+          rebound: r.rebound,
+        },
+        sites,
+      )
     },
     Item::Defun(f) => {
       let sd = d.defun(f)?;
-      lower_repl_def(&sd, env)
+      let sites = d.rebound.take();
+      with_sites(lower_repl_def(&sd, env)?, sites)
     },
     Item::Defconst(c) => {
       let sd = d.defconst(c)?;
-      lower_repl_def(&sd, env)
+      let sites = d.rebound.take();
+      with_sites(lower_repl_def(&sd, env)?, sites)
     },
-  }
+  };
+  lowered.rebound.sort();
+  lowered.rebound.dedup();
+  Ok(lowered)
+}
+
+fn with_sites(mut lowered: Lowered, mut desugared: Vec<Rebound>) -> Lowered {
+  lowered.rebound.append(&mut desugared);
+  lowered
 }
 
 fn repl_resolver<E: LowerEnv>(env: &mut E) -> Resolver<'_, E> {
@@ -158,6 +186,7 @@ fn lower_repl_def<E: LowerEnv>(sd: &SDef, env: &mut E) -> Result<Lowered, E::Err
   Ok(Lowered {
     top_level,
     deps: r.deps,
+    rebound: r.rebound,
   })
 }
 
@@ -280,6 +309,7 @@ fn lower_module<E: LowerEnv>(sm: SModule, env: &mut E) -> Result<Lowered, E::Err
   Ok(Lowered {
     top_level: TopLevel::Module(module),
     deps: r.deps,
+    rebound: r.rebound,
   })
 }
 
@@ -327,6 +357,7 @@ fn lower_interface<E: LowerEnv>(si: SInterface, env: &mut E) -> Result<Lowered, 
   Ok(Lowered {
     top_level: TopLevel::Interface(interface),
     deps: r.deps,
+    rebound: r.rebound,
   })
 }
 

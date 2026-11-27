@@ -3,6 +3,7 @@
 //! comes from here, so the whole of a module passes through this phase
 //! before any name is resolved.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kda_pact_crypto::PactHash;
@@ -13,6 +14,7 @@ use kda_pact_syntax::ast::{
 };
 use kda_pact_value::{Field, Hash, ModuleHash, ModuleName, NamespaceName, PrimType, QualifiedName, Text};
 
+use crate::bind::{Binding, LiteralBinding, Rebound};
 use crate::builtin::Builtin;
 use crate::def::Import;
 use crate::env::{Flags, HostApply};
@@ -24,11 +26,33 @@ use super::SourceText;
 
 pub(super) type Result<T> = std::result::Result<T, LowerError>;
 
+/// The bytes of a two-part name's first part, which resolution may read
+/// as a namespace.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Head {
+  pub start: u32,
+  pub end: u32,
+}
+
+impl Head {
+  fn of(t: SyntaxToken<'_>) -> Self {
+    let start = t.offset();
+    Self {
+      start,
+      end: start + u32::try_from(t.text().len()).unwrap_or(0),
+    }
+  }
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum PName {
   Bare(Text),
-  Qualified(QualifiedName),
-  Dynamic { name: Text, member: Text },
+  /// With the head of a two-part name.
+  Qualified(QualifiedName, Option<Head>),
+  Dynamic {
+    name: Text,
+    member: Text,
+  },
 }
 
 impl PName {
@@ -36,7 +60,7 @@ impl PName {
   pub(super) fn raw(&self) -> &Text {
     match self {
       Self::Bare(n) | Self::Dynamic { name: n, .. } => n,
-      Self::Qualified(q) => &q.name,
+      Self::Qualified(q, _) => &q.name,
     }
   }
 }
@@ -44,7 +68,7 @@ impl PName {
 #[derive(Clone, Debug)]
 pub(super) enum TyName {
   Bare(Text),
-  Qualified(QualifiedName),
+  Qualified(QualifiedName, Option<Head>),
 }
 
 #[derive(Clone, Debug)]
@@ -281,6 +305,9 @@ pub(super) struct Desugarer<'a> {
   pub flags: Flags,
   pub host: &'a dyn Fn(&str) -> Option<HostNativeId>,
   pub host_apply: &'a dyn Fn(HostNativeId, usize) -> Option<HostApply>,
+  pub binding: Option<&'a Binding>,
+  /// The sites the binding changed so far.
+  pub rebound: RefCell<Vec<Rebound>>,
 }
 
 fn text(t: Option<SyntaxToken<'_>>) -> Text {
@@ -289,11 +316,6 @@ fn text(t: Option<SyntaxToken<'_>>) -> Text {
 
 fn string_text(t: Option<SyntaxToken<'_>>) -> Text {
   Text::from(t.and_then(SyntaxToken::string_value).unwrap_or_default())
-}
-
-fn module_ref(r: Option<ast::ModuleRef<'_>>) -> ModuleName {
-  let (ns, name) = r.map_or((None, None), ast::ModuleRef::parts);
-  ModuleName::new(text(name), ns.map(|n| NamespaceName(text(Some(n)))))
 }
 
 fn err<T>(kind: K, span: Span) -> Result<T> {
@@ -361,6 +383,53 @@ impl Desugarer<'_> {
     })
   }
 
+  /// A namespace token, moved by the binding.
+  fn namespace(&self, t: SyntaxToken<'_>) -> NamespaceName {
+    let home = NamespaceName(text(Some(t)));
+    let Some(target) = self.binding.and_then(|b| b.target(&home)) else {
+      return home;
+    };
+    let head = Head::of(t);
+    self.rebound.borrow_mut().push(Rebound {
+      start: head.start,
+      end: head.end,
+      text: target.0.clone(),
+    });
+    target.clone()
+  }
+
+  fn module_ref(&self, r: Option<ast::ModuleRef<'_>>) -> ModuleName {
+    let (ns, name) = r.map_or((None, None), ast::ModuleRef::parts);
+    ModuleName::new(text(name), ns.map(|n| self.namespace(n)))
+  }
+
+  /// A string or symbol literal's value, moved by the binding when it names
+  /// a bound namespace or a declared name in one.
+  fn string(&self, t: Option<SyntaxToken<'_>>) -> Result<Text> {
+    let value = string_text(t);
+    let (Some(binding), Some(t)) = (self.binding, t) else {
+      return Ok(value);
+    };
+    match binding.literal(&value) {
+      LiteralBinding::Unchanged => Ok(value),
+      LiteralBinding::Rebound(bound) => {
+        let head = Head::of(t);
+        self
+          .rebound
+          .borrow_mut()
+          .push(Rebound::string(head.start, head.end, &bound));
+        Ok(bound)
+      },
+      LiteralBinding::Undeclared(namespace) => err(
+        K::UndeclaredBoundName {
+          namespace,
+          literal: value,
+        },
+        self.token_span(Some(t)),
+      ),
+    }
+  }
+
   fn bare_var(&self, name: &str, span: Span) -> Node {
     let term = if let Some(b) = native(name, self.flags) {
       Term::Builtin(b)
@@ -385,7 +454,7 @@ impl Desugarer<'_> {
     node(term, span)
   }
 
-  pub(super) fn ty(t: AstType<'_>) -> SType {
+  pub(super) fn ty(&self, t: AstType<'_>) -> SType {
     match t {
       AstType::Named(tok) => match tok.text() {
         "integer" => SType::Prim(PrimType::Integer),
@@ -399,18 +468,21 @@ impl Desugarer<'_> {
         "object" => SType::AnyObject,
         _ => SType::Any,
       },
-      AstType::List(_) => SType::List(Box::new(t.element().map_or(SType::Any, Self::ty))),
-      AstType::ModRef(_) => SType::ModRef(t.interfaces().map(|r| module_ref(Some(r))).collect()),
+      AstType::List(_) => SType::List(Box::new(t.element().map_or(SType::Any, |e| self.ty(e)))),
+      AstType::ModRef(_) => SType::ModRef(t.interfaces().map(|r| self.module_ref(Some(r))).collect()),
       AstType::Schema { head, schema } => {
         let name = match schema.parts() {
           Some(NameParts::Qualified {
             namespace,
             module,
             name,
-          }) => TyName::Qualified(QualifiedName {
-            name: text(Some(name)),
-            module: ModuleName::new(text(Some(module)), namespace.map(|n| NamespaceName(text(Some(n))))),
-          }),
+          }) => TyName::Qualified(
+            QualifiedName {
+              name: text(Some(name)),
+              module: ModuleName::new(text(Some(module)), namespace.map(|n| self.namespace(n))),
+            },
+            namespace.is_none().then(|| Head::of(module)),
+          ),
           Some(NameParts::Bare(n) | NameParts::Dynamic { reference: n, .. }) => TyName::Bare(text(Some(n))),
           None => TyName::Bare(Text::from("")),
         };
@@ -426,22 +498,25 @@ impl Desugarer<'_> {
   fn param(&self, p: ast::Param<'_>) -> SArg {
     SArg {
       name: text(p.name()),
-      ty: p.ty().map(Self::ty),
+      ty: p.ty().map(|t| self.ty(t)),
       span: self.token_span(p.name()),
     }
   }
 
-  fn name(parts: Option<NameParts<'_>>) -> PName {
+  fn name(&self, parts: Option<NameParts<'_>>) -> PName {
     match parts {
       Some(NameParts::Bare(t)) => PName::Bare(text(Some(t))),
       Some(NameParts::Qualified {
         namespace,
         module,
         name,
-      }) => PName::Qualified(QualifiedName {
-        name: text(Some(name)),
-        module: ModuleName::new(text(Some(module)), namespace.map(|n| NamespaceName(text(Some(n))))),
-      }),
+      }) => PName::Qualified(
+        QualifiedName {
+          name: text(Some(name)),
+          module: ModuleName::new(text(Some(module)), namespace.map(|n| self.namespace(n))),
+        },
+        namespace.is_none().then(|| Head::of(module)),
+      ),
       Some(NameParts::Dynamic { reference, name }) => PName::Dynamic {
         name: text(Some(reference)),
         member: text(Some(name)),
@@ -450,13 +525,13 @@ impl Desugarer<'_> {
     }
   }
 
-  fn literal(e: AstExpr<'_>) -> Term {
+  fn literal(&self, e: AstExpr<'_>) -> Result<Term> {
     let literal = match e {
       AstExpr::Integer(i) => {
         let (negative, rest) = split_sign(i.token().map_or("0", |t| t.text()));
         match digits(rest, Integer::ZERO) {
           Ok(n) => Literal::Integer(if negative { -&n } else { n }),
-          Err(c) => return Term::InvalidNumber(c),
+          Err(c) => return Ok(Term::InvalidNumber(c)),
         }
       },
       AstExpr::Decimal(d) => {
@@ -464,16 +539,16 @@ impl Desugarer<'_> {
         let (negative, whole) = split_sign(whole);
         let mantissa = match digits(whole, Integer::ZERO).and_then(|w| digits(frac, w)) {
           Ok(m) => m,
-          Err(c) => return Term::InvalidNumber(c),
+          Err(c) => return Ok(Term::InvalidNumber(c)),
         };
         let places = u8::try_from(frac.chars().count()).unwrap_or(u8::MAX);
         Literal::Decimal(Decimal::new(places, if negative { -&mantissa } else { mantissa }))
       },
-      AstExpr::String(s) => Literal::String(string_text(s.token())),
+      AstExpr::String(s) => Literal::String(self.string(s.token())?),
       AstExpr::Bool(b) => Literal::Bool(b.value()),
       _ => Literal::Unit,
     };
-    Term::Const(literal)
+    Ok(Term::Const(literal))
   }
 
   pub(super) fn expr(&self, e: AstExpr<'_>) -> Result<Node> {
@@ -485,10 +560,10 @@ impl Desugarer<'_> {
     Ok(match e {
       AstExpr::Var(v) => match v.parts() {
         Some(NameParts::Bare(t)) => self.bare_var(t.text(), span),
-        parts => node(Term::Var(Self::name(parts)), span),
+        parts => node(Term::Var(self.name(parts)), span),
       },
       AstExpr::Integer(_) | AstExpr::Decimal(_) | AstExpr::String(_) | AstExpr::Bool(_) | AstExpr::Unit(_) => {
-        node(Self::literal(e), span)
+        node(self.literal(e)?, span)
       },
       AstExpr::List(l) => node(
         Term::List(l.items().map(|x| self.expr(x)).collect::<Result<_>>()?),
@@ -539,7 +614,7 @@ impl Desugarer<'_> {
       let p = b.param();
       let arg = SArg {
         name: text(p.and_then(ast::Param::name)),
-        ty: p.and_then(ast::Param::ty).map(Self::ty),
+        ty: p.and_then(ast::Param::ty).map(|t| self.ty(t)),
         span: span.clone(),
       };
       acc = node(Term::Let(arg, Box::new(value), Box::new(acc)), span.clone());
@@ -776,14 +851,14 @@ impl Desugarer<'_> {
   ) -> Signature {
     Signature {
       spec_span: self.token_span(name),
-      ret: ret.map(Self::ty),
+      ret: ret.map(|t| self.ty(t)),
       args: params.map(|p| self.param(p)).collect(),
     }
   }
 
   /// `@managed param manager` must name a parameter; the first match's
   /// position is kept.
-  fn meta(meta: Option<AstCapMeta<'_>>, args: &[SArg], span: Span) -> Result<SMeta> {
+  fn meta(&self, meta: Option<AstCapMeta<'_>>, args: &[SArg], span: Span) -> Result<SMeta> {
     Ok(match meta {
       None => SMeta::Unmanaged,
       Some(AstCapMeta::Event) => SMeta::Event,
@@ -799,7 +874,7 @@ impl Desugarer<'_> {
         SMeta::Managed {
           index: u32::try_from(index).unwrap_or(u32::MAX),
           param,
-          manager: Self::name(manager.and_then(ast::Name::parts)),
+          manager: self.name(manager.and_then(ast::Name::parts)),
         }
       },
     })
@@ -832,7 +907,7 @@ impl Desugarer<'_> {
       span,
       kind: SDefKind::Const {
         spec_span: self.token_span(d.name()),
-        ty: d.ty().map(Self::ty),
+        ty: d.ty().map(|t| self.ty(t)),
         value,
       },
     })
@@ -842,7 +917,7 @@ impl Desugarer<'_> {
     let span = self.span(d.0);
     let sig = self.signature(d.name(), d.return_type(), d.params());
     let body = self.block(d.body(), span.clone())?;
-    let meta = Self::meta(d.meta(), &sig.args, span.clone())?;
+    let meta = self.meta(d.meta(), &sig.args, span.clone())?;
     Ok(SDef {
       name: text(d.name()),
       span,
@@ -853,7 +928,7 @@ impl Desugarer<'_> {
   fn defschema(&self, d: ast::Defschema<'_>) -> SDef {
     let mut fields = BTreeMap::new();
     for f in d.fields() {
-      fields.insert(Field(text(f.name())), f.ty().map_or(SType::Any, Self::ty));
+      fields.insert(Field(text(f.name())), f.ty().map_or(SType::Any, |t| self.ty(t)));
     }
     SDef {
       name: text(d.name()),
@@ -866,7 +941,7 @@ impl Desugarer<'_> {
     SDef {
       name: text(d.name()),
       span: self.span(d.0),
-      kind: SDefKind::Table(Self::name(d.schema().and_then(ast::Name::parts))),
+      kind: SDefKind::Table(self.name(d.schema().and_then(ast::Name::parts))),
     }
   }
 
@@ -929,7 +1004,7 @@ impl Desugarer<'_> {
     };
     Ok(SImport {
       import: Import {
-        module: module_ref(u.module()),
+        module: self.module_ref(u.module()),
         hash,
         imported: u.imports().map(|names| names.map(|n| text(Some(n))).collect()),
       },
@@ -942,7 +1017,7 @@ impl Desugarer<'_> {
     let name = text(m.name());
     let governance = match m.governance() {
       Some(t) if t.kind() == kda_pact_syntax::SyntaxKind::Ident => SGov::Cap(text(Some(t))),
-      t => SGov::KeySet(string_text(t)),
+      t => SGov::KeySet(self.string(t)?),
     };
     let mut imports = Vec::new();
     let mut blessed = BTreeSet::new();
@@ -950,7 +1025,7 @@ impl Desugarer<'_> {
     for item in m.items() {
       match item {
         ModuleItem::Use(u) => imports.push(self.import(u)?),
-        ModuleItem::Implements(i) => implements.push(module_ref(i.interface())),
+        ModuleItem::Implements(i) => implements.push(self.module_ref(i.interface())),
         ModuleItem::Bless(b) => {
           blessed.insert(parse_hash(string_text(b.hash()), self.span(b.0))?);
         },
@@ -1000,7 +1075,7 @@ impl Desugarer<'_> {
         ModuleItem::Defcap(d) => {
           let span = self.span(d.0);
           let sig = self.signature(d.name(), d.return_type(), d.params());
-          let meta = Self::meta(d.meta(), &sig.args, span.clone())?;
+          let meta = self.meta(d.meta(), &sig.args, span.clone())?;
           SDef {
             name: text(d.name()),
             span,

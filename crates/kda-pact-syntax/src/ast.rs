@@ -284,6 +284,20 @@ impl<'a> Expr<'a> {
   }
 }
 
+impl<'a> Item<'a> {
+  #[must_use]
+  pub fn syntax(self) -> SyntaxNode<'a> {
+    match self {
+      Self::Module(n) => n.0,
+      Self::Interface(n) => n.0,
+      Self::Use(n) => n.0,
+      Self::Defun(n) => n.0,
+      Self::Defconst(n) => n.0,
+      Self::Expr(e) => e.syntax(),
+    }
+  }
+}
+
 impl<'a> SourceFile<'a> {
   #[must_use]
   pub fn new(src: &'a str, parse: &'a Parse) -> Self {

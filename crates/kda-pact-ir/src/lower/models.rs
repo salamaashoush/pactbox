@@ -1,6 +1,8 @@
 //! Collecting `@model` annotations into [`Models`]. Nothing here can fail:
 //! lowering ignores models, so a malformed one is verification's to report.
 
+use std::cell::RefCell;
+
 use kda_pact_num::{NumLiteral, parse_num_literal};
 use kda_pact_syntax::ast::{self, Item, ModuleItem, PactStep, SourceFile, SyntaxNode};
 use kda_pact_syntax::{Entry, LineCol, LineIndex, SyntaxKind as K, parse};
@@ -35,6 +37,8 @@ pub fn source_models(text: &str, name: &str, source: &SourceName, origin: LineCo
     flags: Flags::default(),
     host: &host,
     host_apply: &host_apply,
+    binding: None,
+    rebound: RefCell::default(),
   };
   let mut models = SourceFile::new(text, &parsed).items().find_map(|item| match item {
     Item::Module(m) if m.name().is_some_and(|t| t.text() == name) => Some(d.module_models(m)),

@@ -1,5 +1,6 @@
 //! The intermediate representation between syntax and execution.
 
+pub mod bind;
 pub mod builtin;
 pub mod cbor;
 pub mod def;
@@ -10,6 +11,7 @@ pub mod lower;
 pub mod model;
 pub mod term;
 
+pub use bind::{Binding, Bound, Mismatch, Overlap, Rebound};
 pub use builtin::Builtin;
 pub use cbor::Locations;
 pub use def::{

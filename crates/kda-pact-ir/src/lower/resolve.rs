@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kda_pact_value::{FullyQualifiedName, ModuleHash, ModuleName, NamespaceName, QualifiedName, Schema, Text, Type};
 
-use super::desugar::{FormKind, Node, PName, SArg, SDef, SDefKind, SMeta, SStep, SType, Signature, Term, TyName};
+use super::desugar::{FormKind, Head, Node, PName, SArg, SDef, SDefKind, SMeta, SStep, SType, Signature, Term, TyName};
+use crate::bind::Rebound;
 use crate::def::{
   CapMeta, Def, DefCap, DefConst, DefKind, DefPact, DefSchema, DefTable, Defun, IfCapMeta, IfDef, IfDefCap, IfDefPact,
   IfDefun, IfManaged, Import, ManagedMeta, Step,
@@ -33,6 +34,8 @@ pub(super) struct Resolver<'e, E: LowerEnv> {
   pub env: &'e mut E,
   pub current: Option<Current>,
   pub deps: BTreeSet<ModuleName>,
+  /// Two-part names the binding read as a moved namespace.
+  pub rebound: Vec<Rebound>,
   in_defcap: bool,
   /// Imports and the current module's definitions renamed so far.
   scope: BTreeMap<Text, Member>,
@@ -58,6 +61,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
       env,
       current: None,
       deps: BTreeSet::new(),
+      rebound: Vec::new(),
       in_defcap: false,
       scope: BTreeMap::new(),
       own: BTreeMap::new(),
@@ -326,8 +330,14 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
   }
 
   /// `resolveQualified`: `a.b` as a member of `a`, as module `b` in
-  /// namespace `a`, then as a member of `a` in the active namespace.
-  fn resolve_qualified(&mut self, q: &QualifiedName, span: &Span) -> Res<(Name, Option<DefKind>), E> {
+  /// namespace `a`, then as a member of `a` in the active namespace. Only
+  /// the second reading takes `a` as a namespace, so only it is bound.
+  fn resolve_qualified(
+    &mut self,
+    q: &QualifiedName,
+    head: Option<Head>,
+    span: &Span,
+  ) -> Res<(Name, Option<DefKind>), E> {
     let missing = || K::NoSuchModuleMember(q.module.clone(), q.name.clone());
     if let Some(found) = self.member(&q.name, &q.module, span)? {
       return Ok(found);
@@ -335,9 +345,18 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
     if q.module.namespace.is_some() {
       return fail::<_, E>(missing(), span);
     }
-    let as_module = ModuleName::new(q.name.clone(), Some(NamespaceName(q.module.name.clone())));
+    let home = NamespaceName(q.module.name.clone());
+    let target = self.env.binding().and_then(|b| b.target(&home)).cloned();
+    let as_module = ModuleName::new(q.name.clone(), Some(target.clone().unwrap_or(home)));
     match self.env.lookup_module(&as_module, span)? {
       Some(ModuleData::Module(m)) => {
+        if let (Some(target), Some(head)) = (target, head) {
+          self.rebound.push(Rebound {
+            start: head.start,
+            end: head.end,
+            text: target.0,
+          });
+        }
         let n = Name {
           text: q.name.clone(),
           kind: NameKind::ModRef(as_module, m.implements.clone()),
@@ -384,7 +403,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
   fn resolve_name(&mut self, n: &PName, span: &Span) -> Res<(Name, Option<DefKind>), E> {
     match n {
       PName::Bare(b) => self.resolve_bare(b, span),
-      PName::Qualified(q) => self.resolve_qualified(q, span),
+      PName::Qualified(q, head) => self.resolve_qualified(q, *head, span),
       PName::Dynamic { name, member } => Ok((self.resolve_dynamic(name, member, span)?, None)),
     }
   }
@@ -398,7 +417,7 @@ impl<'e, E: LowerEnv> Resolver<'e, E> {
         Some(_) => fail::<_, E>(K::InvalidDefInSchemaPosition(b.clone()), span),
         None => fail::<_, E>(K::UnboundTypeVariable(b.clone()), span),
       },
-      TyName::Qualified(q) => match self.resolve_qualified(q, span)?.1 {
+      TyName::Qualified(q, head) => match self.resolve_qualified(q, *head, span)?.1 {
         Some(DefKind::Schema(s)) => Ok(s),
         _ => fail::<_, E>(K::InvalidDefInSchemaPosition(q.name.clone()), span),
       },
