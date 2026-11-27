@@ -790,3 +790,126 @@ fn test_shows_each_test_and_expands_failures_with_a_diff() {
   assert_eq!(listed[1]["role"], "test");
   assert_eq!(listed[1]["suite"]["name"], "tx");
 }
+
+#[test]
+fn a_new_project_passes_its_own_tests() {
+  let dir = scratch("new", &[]).unwrap();
+  let project = dir.join("todos");
+  let _ = std::fs::remove_dir_all(&project);
+  let out = run(&["new", "todos"], &dir).unwrap();
+  assert!(out.status.success(), "{}", text(&out.stderr));
+  assert_eq!(
+    text(&out.stdout),
+    "Created todos/\n  pact.toml\n  pact/todos.pact\n  pact/todos.repl\n  .gitignore\nRun its tests with: cd todos && pact test\n"
+  );
+  let tested = run(&["test"], &project).unwrap();
+  assert!(
+    tested.status.success(),
+    "{}{}",
+    text(&tested.stdout),
+    text(&tested.stderr)
+  );
+
+  let again = run(&["new", "todos"], &dir).unwrap();
+  assert_eq!(again.status.code(), Some(1));
+  assert_eq!(text(&again.stderr), "pact: todos already exists\n");
+  let bad = run(&["new", "9lives"], &dir).unwrap();
+  assert_eq!(bad.status.code(), Some(1));
+  assert_eq!(
+    text(&bad.stderr),
+    "pact: `9lives` cannot name a project: start with a letter, then use letters, digits, `-` or `_`\n"
+  );
+}
+
+/// A child process stopped when the test ends, however it ends.
+struct Stop(std::process::Child);
+
+impl Drop for Stop {
+  fn drop(&mut self) {
+    let _ = self.0.kill();
+    let _ = self.0.wait();
+  }
+}
+
+/// Lines of a child's standard output as they come, for waiting on one.
+fn lines(stdout: std::process::ChildStdout) -> std::sync::mpsc::Receiver<String> {
+  let (tx, rx) = std::sync::mpsc::channel();
+  std::thread::spawn(move || {
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok) {
+      if tx.send(line).is_err() {
+        return;
+      }
+    }
+  });
+  rx
+}
+
+fn wait_for(rx: &std::sync::mpsc::Receiver<String>, needle: &str) -> Vec<String> {
+  let mut seen = Vec::new();
+  while let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(60)) {
+    let found = line.contains(needle);
+    seen.push(line);
+    if found {
+      return seen;
+    }
+  }
+  panic!("no line with {needle:?} in {seen:#?}");
+}
+
+#[test]
+fn dev_deploys_a_new_project_and_upgrades_it_on_save() {
+  let dir = scratch("dev", &[]).unwrap();
+  let project = dir.join("todos");
+  let _ = std::fs::remove_dir_all(&project);
+  assert!(run(&["new", "todos"], &dir).unwrap().status.success());
+  let manifest = project.join("pact.toml");
+  let text = std::fs::read_to_string(&manifest).unwrap();
+  let text = text.replace("chains = \"petersen\"", "chains = 3\nport = 0");
+  std::fs::write(&manifest, text).unwrap();
+
+  let mut child = Stop(
+    Command::new(env!("CARGO_BIN_EXE_pact"))
+      .args(["dev"])
+      .current_dir(&project)
+      .env("NO_COLOR", "1")
+      .stdout(std::process::Stdio::piped())
+      .spawn()
+      .unwrap(),
+  );
+  let rx = lines(child.0.stdout.take().unwrap());
+  let started = wait_for(&rx, "Watching for changes");
+  assert!(started[0].starts_with("Serving 3 chains of `development` at http://127.0.0.1:"));
+  assert!(
+    started
+      .iter()
+      .any(|l| l.trim_start().starts_with("alice") && l.contains("k:"))
+  );
+  assert!(
+    started
+      .iter()
+      .any(|l| l == "  chains 0, 1, 2: install: todos.todos (gas 851)"),
+    "{started:#?}"
+  );
+  assert!(started.iter().any(|l| l == "15 sent; namespace todos"), "{started:#?}");
+  let dev: serde_json::Value =
+    serde_json::from_str(&std::fs::read_to_string(project.join(".pact/dev.json")).unwrap()).unwrap();
+  assert_eq!(dev["namespace"], "todos");
+  assert_eq!(dev["chains"], serde_json::json!([0, 1, 2]));
+  assert_eq!(dev["accounts"].as_array().map(Vec::len), Some(12));
+
+  let module = project.join("pact/todos.pact");
+  let source = std::fs::read_to_string(&module).unwrap();
+  let source = source.replace(
+    "  (defun get-message:string",
+    "  (defun message-count:integer ()\n    (length (keys messages)))\n\n  (defun get-message:string",
+  );
+  std::fs::write(&module, source).unwrap();
+  let upgraded = wait_for(&rx, "sent; namespace todos");
+  assert!(
+    upgraded
+      .iter()
+      .any(|l| l.starts_with("  chains 0, 1, 2: upgrade: todos.todos: ")),
+    "{upgraded:#?}"
+  );
+  assert_eq!(upgraded.last().map(String::as_str), Some("3 sent; namespace todos"));
+}

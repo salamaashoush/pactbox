@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use kda_pact_api::{Command, CommandResult, ErrorInfo, OnChainError, PactResult, PactRpc, Payload};
+use kda_pact_api::{Command, CommandResult, ErrorInfo, LocalOptions, OnChainError, PactResult, PactRpc, Payload};
 use kda_pact_crypto::PactHash;
 use kda_pact_syntax::{Entry, Parse, parse};
 
@@ -15,19 +15,6 @@ use crate::exec::{BlockEnv, ExecSettings, Submitted, apply_command, apply_local_
 use crate::miner::Miner;
 use crate::state::PactState;
 use crate::validate::{preflight, signatures};
-
-/// How `/local` runs a command.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LocalOptions {
-  /// Run the whole of `applyCmd`, gas purchase included, after Chainweb's
-  /// metadata checks.
-  pub preflight: bool,
-  /// Skip signature checks.
-  pub skip_signatures: bool,
-  /// Run against the block this many below the head, as its child would
-  /// see the chain; past the genesis block, against the genesis block.
-  pub rewind_depth: u64,
-}
 
 /// What `/local` answers.
 #[derive(Clone, Debug)]

@@ -18,8 +18,8 @@ pub use command::{
   WebAuthnSig,
 };
 pub use http::{
-  ListenRequest, PollRequest, PollResponse, RequestKeys, Spv2Request, SpvAlgorithm, SpvRequest, SpvSubject,
-  SpvSubjectType, SubmitBatch,
+  ListenRequest, LocalOptions, PollRequest, PollResponse, RequestKeys, Spv2Request, SpvAlgorithm, SpvRequest,
+  SpvSubject, SpvSubjectType, SubmitBatch,
 };
 pub use json::{DecodeError, JsonPath};
 

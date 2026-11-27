@@ -19,8 +19,8 @@ use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
 use kda_chainweb_mempool::sync::{self, Pool};
 use kda_chainweb_mempool::{Config, Limits, Mempool, Rejected, Transaction, Unreadable, badlisted_result};
 use kda_chainweb_pact::{
-  BlockEnv, BlockError, BlockLimits, ExecSettings, Executor, Invalid, LocalCommand, LocalOptions, LocalRefusal,
-  LocalResult, Miner, NewBlock, executes, pre_insert_check, set_legacy_natives, validate_raw, with_block_metadata,
+  BlockEnv, BlockError, BlockLimits, ExecSettings, Executor, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner,
+  NewBlock, executes, pre_insert_check, set_legacy_natives, validate_raw, with_block_metadata,
 };
 use kda_chainweb_payload::{BlockOutputs, BlockPayload, PayloadWithOutputs};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
@@ -29,7 +29,7 @@ use kda_chainweb_store::{
 };
 use kda_chainweb_sync::BlockSource;
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
-use kda_pact_api::{Command, CommandResult};
+use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
 use crate::metrics::{Metrics, Scrape};

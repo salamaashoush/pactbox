@@ -21,6 +21,19 @@ pub struct RequestKeys {
   pub request_keys: Vec<PactHash>,
 }
 
+/// `/local`'s query options: how the node runs the command.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LocalOptions {
+  /// Run the whole of `applyCmd`, gas purchase included, after Chainweb's
+  /// metadata checks.
+  pub preflight: bool,
+  /// Skip signature checks.
+  pub skip_signatures: bool,
+  /// Run against the block this many below the head, as its child would
+  /// see the chain; past the genesis block, against the genesis block.
+  pub rewind_depth: u64,
+}
+
 /// The `/poll` request body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PollRequest {
@@ -205,6 +218,31 @@ impl ListenRequest {
 }
 
 impl PollResponse {
+  /// Reads a `/poll` answer, an object from request key to result.
+  ///
+  /// # Errors
+  ///
+  /// Text that is not such an object, with aeson's message and path.
+  pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| match at.json {
+      Json::Object(members) => members
+        .iter()
+        .map(|(key, json)| {
+          let path = json::Path::Key(at.path, key);
+          CommandResult::decode(At { json, path: &path })
+        })
+        .collect::<Decoded<Vec<_>>>()
+        .map(|results| Self { results }),
+      j => fail(
+        at.path,
+        format!(
+          "parsing PollResponse failed, expected Object, but encountered {}",
+          json::type_name(j)
+        ),
+      ),
+    })
+  }
+
   /// An object from request key to result, keys in the reference's legacy
   /// hash-map order.
   #[must_use]

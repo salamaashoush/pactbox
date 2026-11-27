@@ -26,9 +26,10 @@ mod tests {
   use kda_chainweb_store::Store;
   use kda_chainweb_sync::{Dial, PeerDb, Recorded};
   use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
+  use kda_pact_api::LocalOptions;
   use kda_pact_api::{Command, CommandResult, PactResult};
   use kda_pact_network::genesis::ACCOUNTS;
-  use kda_pact_network::{LocalOptions, LocalResult, Network, NetworkConfig, Tx, cap};
+  use kda_pact_network::{LocalResult, Network, NetworkConfig, Tx, cap};
   use kda_pact_num::Decimal;
   use kda_pact_value::PactValue;
   use kda_pact_value::json::Json;

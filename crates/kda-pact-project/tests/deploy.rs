@@ -1,0 +1,187 @@
+//! Deploys on the in-process network, served as `pact server --chains`
+//! serves it and reached over loopback through `NodeApi`, the path every
+//! deploy takes: install, skip what is unchanged, upgrade what changed,
+//! refuse a changed interface before sending anything, dry runs, and
+//! principal namespaces.
+
+use std::path::{Path, PathBuf};
+
+use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
+use kda_pact_project::{DeployOptions, PlanOptions, ProjectFiles, Report, Status, deploy, scaffold};
+use kda_pact_server::{AccessLog, MiningMode, NodeConfig, spawn_node};
+
+type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// A network of two chains with the development genesis; its URL.
+fn serve() -> Fallible<String> {
+  let config = NodeConfig {
+    port: 0,
+    graph: ChainGraph::parse("2").ok_or("no graph of two chains")?,
+    network_id: "development".to_owned(),
+    genesis: true,
+    mining: MiningMode::OnDemand(MiningPolicy::devnet()),
+    miner: Miner::none(),
+  };
+  Ok(format!("http://{}", spawn_node(&config, AccessLog::Stdout)?))
+}
+
+/// A new project, `pact new todos` on two chains, in a fresh directory.
+fn project(name: &str) -> Fallible<PathBuf> {
+  let dir = std::env::temp_dir().join(format!("kda-pact-project-{}-{name}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  for file in scaffold("todos")? {
+    let path = dir.join(&file.path);
+    std::fs::create_dir_all(path.parent().ok_or("a file at the root")?)?;
+    std::fs::write(path, file.contents.replace("chains = \"petersen\"", "chains = 2"))?;
+  }
+  Ok(dir)
+}
+
+fn run(root: &Path, url: &str, dry_run: bool, plan: PlanOptions) -> Fallible<Report> {
+  let files = ProjectFiles::load(root)?;
+  let options = DeployOptions {
+    dry_run,
+    plan,
+    url: Some(url.to_owned()),
+    ..DeployOptions::default()
+  };
+  Ok(deploy(&files, "local", &options, &|_| None)?)
+}
+
+/// Each step's status on each chain, as `step chain status action`.
+fn summary(report: &Report) -> Vec<String> {
+  report
+    .outcomes
+    .iter()
+    .map(|o| format!("{} {} {:?} {}", o.step, o.chain, o.status, o.action))
+    .collect()
+}
+
+fn edit(root: &Path, path: &str, from: &str, to: &str) -> Fallible<()> {
+  let file = root.join(path);
+  let text = std::fs::read_to_string(&file)?;
+  if !text.contains(from) {
+    return Err(format!("{path} has no {from:?}").into());
+  }
+  Ok(std::fs::write(file, text.replace(from, to))?)
+}
+
+#[test]
+fn deploys_skips_upgrades_and_refuses() {
+  let url = serve().unwrap();
+  let root = project("lifecycle").unwrap();
+
+  let first = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(first.ok(), "{:#?}", first.outcomes);
+  assert_eq!(
+    summary(&first),
+    [
+      "namespace 0 Done define",
+      "namespace 1 Done define",
+      "keyset admin 0 Done define",
+      "keyset admin 1 Done define",
+      "fund alice 0 Done fund",
+      "fund alice 1 Done fund",
+      "fund bob 0 Done fund",
+      "fund bob 1 Done fund",
+      "pact/todos.pact 0 Done install",
+      "pact/todos.pact 1 Done install",
+    ]
+  );
+  assert_eq!(first.namespace.as_deref(), Some("todos"));
+  let journal = std::fs::read_to_string(root.join(".pact/deployments/local/journal.jsonl")).unwrap();
+  assert!(journal.lines().next().unwrap().contains("\"type\":\"network\""));
+  assert_eq!(journal.matches("\"type\":\"prepared\"").count(), 10);
+  assert_eq!(journal.matches("\"type\":\"result\"").count(), 10);
+  assert!(!root.join(".pact/deployments/local/journal.lock").exists());
+
+  let again = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(again.ok());
+  assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
+  assert!(again.outcomes.iter().all(|o| o.status == Status::Skipped));
+
+  let defun = "  (defun get-message:string";
+  let added = "  (defun count-messages:integer ()\n    (length (keys messages)))\n\n  (defun get-message:string";
+  edit(&root, "pact/todos.pact", defun, added).unwrap();
+  let planned = run(&root, &url, true, PlanOptions::default()).unwrap();
+  let file: Vec<&_> = planned
+    .outcomes
+    .iter()
+    .filter(|o| o.step == "pact/todos.pact")
+    .collect();
+  assert_eq!(file.len(), 2);
+  assert!(
+    file
+      .iter()
+      .all(|o| o.status == Status::Planned && o.action == "upgrade" && o.gas.is_some())
+  );
+  assert!(file[0].detail.starts_with("todos.todos: "), "{}", file[0].detail);
+  assert_eq!(planned.sent(), 0);
+
+  let upgraded = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(upgraded.ok(), "{:#?}", upgraded.outcomes);
+  assert_eq!(upgraded.sent(), 2);
+  assert!(
+    upgraded
+      .outcomes
+      .iter()
+      .filter(|o| o.status == Status::Done)
+      .all(|o| o.step == "pact/todos.pact" && o.action == "upgrade")
+  );
+  assert_eq!(run(&root, &url, false, PlanOptions::default()).unwrap().sent(), 0);
+
+  let interface = "(namespace \"todos\")\n\n(interface greeter\n  (defun greet:string (name:string)))\n";
+  std::fs::write(root.join("pact/greeter.pact"), interface).unwrap();
+  let installed = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(installed.ok(), "{:#?}", installed.outcomes);
+  assert_eq!(installed.sent(), 2);
+
+  edit(
+    &root,
+    "pact/greeter.pact",
+    "(name:string)",
+    "(name:string greeting:string)",
+  )
+  .unwrap();
+  edit(&root, "pact/todos.pact", "count-messages", "message-count").unwrap();
+  let refused = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(!refused.ok());
+  assert_eq!(refused.sent(), 0, "{:#?}", refused.outcomes);
+  let refusal = &refused.outcomes[0];
+  assert_eq!(
+    (refusal.step.as_str(), refusal.status),
+    ("pact/greeter.pact", Status::Refused)
+  );
+  assert!(
+    refusal.detail.starts_with("interface todos.greeter changed"),
+    "{}",
+    refusal.detail
+  );
+}
+
+#[test]
+fn a_principal_namespace_is_derived_and_defined_once() {
+  let url = serve().unwrap();
+  let root = project("principal").unwrap();
+  std::fs::remove_file(root.join("pact/todos.pact")).unwrap();
+  edit(
+    &root,
+    "pact.toml",
+    "accounts = [\"alice\", \"bob\"]\nnamespace = \"todos\"",
+    "accounts = [\"alice\"]\nnamespace = { principal = \"admin\" }",
+  )
+  .unwrap();
+
+  let first = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(first.ok(), "{:#?}", first.outcomes);
+  let namespace = first.namespace.clone().unwrap();
+  assert!(namespace.starts_with("n_") && namespace.len() == 42, "{namespace}");
+  let define: Vec<&_> = first.outcomes.iter().filter(|o| o.step == "namespace").collect();
+  assert!(define.iter().all(|o| o.status == Status::Done && o.action == "define"));
+  let keyset = first.outcomes.iter().find(|o| o.step == "keyset admin").unwrap();
+  assert_eq!(keyset.detail, format!("{namespace}.admin"));
+
+  let again = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
+  assert_eq!(again.namespace, Some(namespace));
+}

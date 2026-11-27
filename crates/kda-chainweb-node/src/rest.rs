@@ -8,12 +8,12 @@ use std::rc::Rc;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
-use kda_chainweb_pact::{LocalOptions, LocalResult};
+use kda_chainweb_pact::LocalResult;
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_rest::{Backend, Internal, Refused, SpvFailure};
 use kda_chainweb_spv::OutputProof;
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_api::{Command, CommandResult};
+use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
 use crate::node::{Local, Node, NodeError, Proof, Submission};

@@ -230,7 +230,7 @@ hash it did not compute (kadena-cli).
 name = "todos"
 contracts = ["pact/**/*.pact"]
 tests = ["pact/**/*.repl"]
-namespace = "free"
+namespace = "app"
 
 [toolchain]
 pact = "0.4"
@@ -251,19 +251,23 @@ port = 8080
 mining = "on-demand"
 accounts = ["alice", "bob"]
 packages = ["marmalade"]
+namespace = { principal = "admin" }
+
+[networks.local.signers]
+deployer = { dev = "alice" }
 
 [networks.testnet]
 url = "https://api.testnet.chainweb.com"
 network-id = "testnet04"
 chains = [0, 1]
-namespace = "n_5b4c..."
+namespace = { principal = "admin" }
 gas-payer = { account = "k:5b4c...", signer = "deployer" }
 
 [networks.testnet.signers]
 deployer = { keystore = "testnet-deployer" }
 
 [networks.testnet.bind]
-marmalade-v2 = "n_4e47..."
+marmalade-v2 = { principal = "admin" }
 
 [[deploy]]
 name = "seed"
@@ -271,39 +275,55 @@ code-file = "deploy/seed.pact"
 data-file = "deploy/seed.yaml"
 after = ["todos"]
 when = "once"
-check = "(free.todos.seeded)"
+check = "(app.todos.seeded)"
 signers = [{ name = "deployer" }]
 ```
 
-- `[project]`: the contract and test globs; the namespace the project
-  deploys into (overridden per network), which a contract file may instead
-  select itself with a literal `(namespace ...)`; and `upgrade-key`, the
-  message data key the deployer sets to whether a step is an upgrade
-  (default `upgrade`, 2.3).
+- `[project]`: the contract and test globs; `namespace`, the project's
+  home namespace, the one its sources and `.repl` tests are written
+  against (`(namespace 'app)`, `"app.admin"`), exactly as a package's
+  `[package] namespace` is; and `upgrade-key`, the message data key the
+  deployer sets to whether a step is an upgrade (default `upgrade`, 2.3).
 - `[toolchain]`: pactup's (`ecosystem-tools.md` section 3).
-- `[dependencies]` and `[package]`: `packages-and-genesis.md` section 3;
-  this crate parses them into typed data and the packages work resolves
-  them.
+- `[dependencies]` and `[package]`: `packages-design.md` sections 3 and
+  4; this crate parses them into typed data and the packages work resolves
+  them. A dependency is `{ path }`, `{ git, rev | tag, path? }` or `{ chain,
+  modules }`; a `[package.data]` entry is `"namespace"`,
+  `"keyset:<name>"` or a literal `{ value = ... }`.
 - `[keysets.<name>]`: keysets the project defines in its namespace
   (`"<ns>.<name>"`), their keys named by signer, so each network fills in
-  its own keys and the same manifest serves every network. They are also
-  the roles a package's `[package.keysets]` map to (3).
+  its own keys and the same manifest serves every network (`pred`
+  defaults to `keys-all`). They are also the roles a package's
+  `[package.keysets]` map to (3). A key written as a public key is an
+  error: keys are named, and every network's `signers` must name a key for
+  each.
 - `[networks.<name>]`: a local network has `chains` (a count or graph
-  name), `genesis`, `port`, `mining` (`on-demand` or `manual`), `accounts`
-  and `packages`; a remote network has `url`, `network-id` and the chains
-  it deploys to. Both have `namespace`, `gas-payer`, `gas-price`,
-  `signers` and `bind`. A network with both `url` and a chain graph is an
-  error. On a local network the development accounts (`sender00` to
-  `sender09` and the project's own) are signers by name.
+  name), `genesis` (`development`, the default), `port` (1848, `pact server
+  --chains`'s), `mining` (`on-demand`, the default, or `manual`), `accounts`
+  and `packages`; a remote network has `url`, `network-id`, the chains it
+  deploys to (`"all"`, the default, or a list checked against the
+  network's graph when Chainweb defines it) and a required `gas-payer`.
+  Both have `namespace` (required: where the home namespace
+  goes on this network, 2.10), `gas-payer`, `gas-price`, `signers` and
+  `bind`. A network with both `url` and a chain graph is an error. A local
+  network's signers may also be `{ dev = "<account>" }`, a development
+  account's key (`sender00` to `sender09` or the project's own), which a
+  remote network refuses.
 - `[[deploy]]`: transactions besides modules (2.3, 2.5): `code` or
   `code-file`, `data` or `data-file`, `after`, `when` (`install`,
-  `upgrade`, `once` or `always`), `chains`, `check` and `signers`.
+  `upgrade`, `once`, the default, or `always`), `chains`, `check` and
+  `signers`. Inline `data` is TOML turned into message data; a TOML float
+  is refused, since it cannot carry a Pact decimal, and a decimal is
+  written as Pact's JSON writes it, `{ decimal = "1.5" }`.
 
 Every key has one spelling, kebab-case as in Cargo. An unknown key, a
 wrong type, or a value out of range is an error with the file, line,
 column and key path (`pact.toml:14:10: networks.testnet.chains[1]:
-expected a chain id of the network, 0 to 19`), and so is a value that
-looks like a secret key (4.2).
+expected a chain id of testnet04, 0 to 19`), and all of a manifest's
+errors are reported at once, in source order. A key that names a secret
+(`secret`, `private`, `password`, `passphrase`, `mnemonic`) is refused
+with the signer forms that replace it (4.2). The types are
+`kda-pact-project`'s `manifest.rs`.
 
 ### 2.1 Units and steps
 
@@ -516,6 +536,114 @@ Signing is an action rather than a callback so a browser wallet can take
 its time, and an offline signer can take days (4.6). `pact dev` is the
 native driver run against the network it started, and again on every
 change.
+
+### 2.10 Namespaces and principal namespaces
+
+The project's sources are written against its home namespace
+(`[project] namespace`), and each network says where that home goes with
+a required `namespace`, so there is no default and nothing to type twice:
+
+- `namespace = "free"`: an existing namespace by name. On a real network
+  it must exist (a registered name needs `ns-operate-keyset`, which no
+  user holds); on a local network an absent one is registered
+  (`ns.write-registry`, signed by `sender00` scoped to `(ns.OPERATE)`) and
+  defined with `sender00`'s keyset as both guards, so entering it is
+  signed by `sender00` scoped to `(pact.NAMESPACE "<name>")`. `pact new`
+  writes its local network this way, with the home namespace's own name,
+  which needs no binding.
+- `namespace = { principal = "admin" }`: the principal namespace of the
+  declared keyset `admin` as this network's signers fill it in. This is
+  how a user gets a namespace on Kadena without asking anyone.
+
+The home namespace is bound to the target through the compiler's
+namespace binding (`packages-design.md` section 5), the same mechanism a
+dependency uses, so `(namespace 'app)`, `"app.admin"` and `app.todos`
+reach the chain as the target's names, and the hash check guards the
+emitted text. Until the binding lands, a deploy is possible only where the
+target equals the home name.
+
+The rules, from chainweb-node `4a16005f` `pact/namespaces/ns.pact` (ns v2,
+byte for byte what our development genesis installs, and what mainnet and
+testnet run):
+
+- `ns.create-principal-namespace g` is `"n_"` followed by the first 40
+  characters of the base-16 rendering of `(str-to-int 64 (hash g))`, and
+  only for a guard whose `create-principal` is `k:` or `w:`; anything else
+  fails with `Unsupported guard protocol`. `create-principal` gives `k:`
+  for a `keys-all` keyset of one Ed25519 key and `w:<hash>:<pred>` for any
+  other keyset (`kda-pact-value/src/principal.rs`, `for_guard`); a keyset
+  reference is `r:` and is refused, so the namespace's guards are the
+  keyset itself, never `(keyset-ref-guard ...)`.
+- `ns.validate` admits a new namespace when its name equals the principal
+  namespace of the admin guard given to `define-namespace`; any other name
+  needs an active registry row with that admin guard.
+- `define-namespace` on an absent name calls the namespace manager
+  (`ns.validate`) and nothing else: defining a principal namespace needs
+  no signature from its keyset. On a name that exists it enforces the
+  existing admin guard inside `(pact.DEFINE_NAMESPACE "<name>")` and does
+  not call the manager again (`kda-pact-vm/src/natives/namespace.rs`,
+  `define_namespace`).
+- Defining a keyset or installing a module in a namespace enforces the
+  namespace's user guard inside `(pact.NAMESPACE "<name>")`
+  (`guards.rs`, `interpret.rs`); `(namespace "<name>")` itself enforces
+  nothing.
+
+How the planner derives and checks it, on each chain:
+
+1. The keyset comes from `[keysets.<role>]` with the network's signers'
+   public keys. Its name is asked of the target, `/local` of
+   `(ns.create-principal-namespace (read-keyset "ks"))` with the keyset as
+   data, so the rule is the target's own `ns` and nothing reimplements its
+   hex rendering (which drops leading zeros before taking 40 characters).
+2. `describe-namespace` through `/local` reads the namespace:
+   - Absent: a `namespace` step,
+     `(define-namespace "<n>" (read-keyset "ks") (read-keyset "ks"))`, the
+     keyset as both user and admin guard. Its only signer is the gas payer.
+   - Present with both guards equal to the keyset: skip.
+   - Present with the keyset as admin but another user guard: anyone could
+     have defined it first with our admin guard and their own user guard,
+     since creation checks only the admin guard. The plan shows a
+     `namespace` step that redefines it with our user guard, signed by the
+     keyset scoped to `(pact.DEFINE_NAMESPACE "<n>")`, and the deploy
+     sends it only with `--accept-namespace-change`.
+   - Present with another admin guard: refused. Its admin rotated it away
+     (a redefinition does not consult `ns.validate`), so only that admin can
+     act on it.
+3. The journal records the derived name per network. Since the name is a
+   function of the keys, changing `[keysets.admin]`'s keys would quietly
+   point the deploy at a new, empty namespace; the planner refuses when the
+   derived name differs from the journal's, and says to pin the old name
+   (`namespace = "n_..."`) and rotate the keyset with a `keyset` step.
+
+The flow is the same on every network; only key material differs:
+
+- Local: the role's signers are development accounts (`{ dev = "alice" }`),
+  so the name is the principal namespace of a key derived from the project
+  name, the same on every start, and a fresh network always takes the
+  absent branch. The name differs from testnet's and mainnet's because
+  the keys do; `.pact/dev.json` and the JS layer read it from the run,
+  never from the manifest.
+- Testnet and mainnet: the same `ns` v2, so one keyset yields the same
+  `n_...` on both, and on both the first deploy defines it with a
+  gas-only transaction per chain. A principal namespace exists per chain
+  like everything else, so it is planned and defined on each target chain.
+
+Packages bind into a principal namespace with the same form,
+`[networks.testnet.bind] marmalade-v2 = { principal = "admin" }`, which
+satisfies the decision that deploying a dependency to a real network
+needs a binding to a namespace the project controls. Several home
+namespaces may bind into one target only when the names they declare there
+(modules, interfaces, keysets, from the packages' manifests and lowering)
+do not collide; a collision is refused naming both packages. The package's
+keyset roles are filled from the consumer's `[keysets.<role>]`, and its
+keysets are defined in the bound namespace as `"<n>.<name>"`.
+
+Signer scoping for these steps: defining an absent principal namespace,
+gas only, scoped to `(coin.GAS)`; redefining one, the keyset scoped to
+`(pact.DEFINE_NAMESPACE "<n>")`; defining the project's keysets and
+installing its modules there, the keyset scoped to `(pact.NAMESPACE
+"<n>")` (plus `(pact.DEFINE_KEYSET "<n>.<name>")` when rotating, and
+`(pact.MODULE_KEYSET "<module>")` for keyset-governed modules, 4.5).
 
 ## 3. Dependencies
 
@@ -737,9 +865,32 @@ Reused as is:
 - `pact test --watch`'s polling watcher for `pact dev`'s redeploy.
 - `pact keygen` and `pact request`, unchanged.
 
-Built so far for this work: nothing in code. The research before coding
-found that the module hash cannot be computed from source by `kda-pact-ir`
-alone (2.4), which changed the design before any code was written.
+Built (phases 1 to 4 of section 7):
+
+- `kda-pact-project`: the manifest (2.0), `pact new`'s scaffold, project
+  loading and globs, key material (`env` and development signers), the
+  plan (2.1 to 2.3, 2.10), the I/O-free engine (2.4 to 2.8: probes,
+  interface check before anything is sent, preflight gas, scoped signing,
+  polling, dry runs, resume from the journal), the journal (2.5) and, behind
+  the default `node` feature, the native driver over `NodeApi`.
+- `NodeApi` gained `send`, `local` and `poll` over `kda-pact-api`'s types
+  and `kda-chainweb-pact`'s `LocalOptions`; `kda-pact-api` gained
+  `CommandResult::from_preflight_json`, `PollResponse::from_json` and a
+  public `KeyFile::sign`; `kda-pact-server` gained `spawn_node` and
+  `bind_node_logging`, so `pact dev` logs requests to
+  `.pact/pact-server.log`.
+- CLI: `pact new`, `pact dev`, `pact deploy [--network] [--dry-run]
+  [--json] [--accept-namespace-change] [--rerun STEP]`, `pact send`,
+  `pact local [--preflight]`, `pact poll KEY... --chain N`.
+
+Not yet: capability-scoped `caps` on `[[deploy]]` signers (refused at plan
+time), keystore and external signers (phase 6), the module signature diff
+of 2.6 (phase 5; interfaces are already refused), a deploy outside the
+home namespace (it waits for the packages binding, and the plan says so),
+and handing `[networks.local] packages` to the local network. `pact dev`
+starts its network through `NodeConfig`, so the prelude the packages work
+installs after genesis (`kda-pact-network`'s `install`) is there with
+nothing of its own.
 
 Changes to the earlier plans:
 

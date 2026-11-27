@@ -16,12 +16,13 @@ mod tests {
 
   use kda_chainweb_data::genesis_payload;
   use kda_chainweb_header::{BlockHash, BlockHeader, genesis_header};
-  use kda_chainweb_pact::{LocalOptions, LocalResult};
+  use kda_chainweb_pact::LocalResult;
   use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
   use kda_chainweb_rest::{AccessLog, Backend, Internal, Refused, Service, SpvFailure};
   use kda_chainweb_spv::OutputProof;
   use kda_chainweb_sync::Recorded;
   use kda_chainweb_version::{ChainId, ChainwebVersion};
+  use kda_pact_api::LocalOptions;
   use kda_pact_api::{Command, CommandResult};
   use kda_pact_crypto::{PactHash, decode_base64url};
   use kda_pact_value::json::Json;

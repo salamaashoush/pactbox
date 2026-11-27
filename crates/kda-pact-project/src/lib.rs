@@ -1,0 +1,50 @@
+//! Pact projects: the `pact.toml` manifest ([`Manifest`]), its typed
+//! contents and located errors, the files `pact new` starts a project with
+//! ([`scaffold`]), and deploying: the plan for a network ([`Plan`]), the
+//! engine that runs it without doing I/O ([`Engine`]), its journal, and,
+//! with the `node` feature, the driver that runs it against a node
+//! ([`deploy`]). The design is `docs/plans/project-and-deploy.md`.
+
+mod decode;
+#[cfg(feature = "node")]
+mod driver;
+mod engine;
+mod error;
+mod files;
+mod journal;
+mod keys;
+mod manifest;
+mod plan;
+mod scaffold;
+
+#[cfg(feature = "node")]
+pub use driver::{DeployError, DeployOptions, deploy, journal_dir};
+pub use engine::{Engine, Next, Outcome, Report, Request, Response, Status};
+pub use files::{LoadError, ProjectFiles, SourceFile, find_root, glob_matches, stamps};
+pub use journal::{Journal, JournalError, Pending, Record};
+pub use keys::{DevAccount, Key, KeyError, KeyRing, dev_accounts};
+pub use plan::{
+  BLOCK_GAS_LIMIT, DEV_FUNDING, FileStep, Form, GasPayment, Plan, PlanError, PlanOptions, Step, StepKind, TxStep,
+};
+
+pub use error::{ManifestError, ManifestErrors};
+pub use manifest::{
+  Chains, Code, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer, Genesis, GitPin, KeysetDecl, LOCAL_PORT,
+  LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind, Package, Predicate, Project, RemoteNetwork,
+  SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
+};
+pub use scaffold::{ScaffoldError, ScaffoldFile, scaffold};
+
+/// The manifest's file name.
+pub const MANIFEST: &str = "pact.toml";
+
+impl Manifest {
+  /// Reads a manifest's text; `file` names it in errors.
+  ///
+  /// # Errors
+  ///
+  /// Every problem the manifest has, each with its line, column and key.
+  pub fn parse(file: &str, text: &str) -> Result<Self, ManifestErrors> {
+    decode::parse(file, text)
+  }
+}

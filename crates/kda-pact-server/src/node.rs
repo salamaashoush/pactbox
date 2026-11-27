@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use kda_chainweb_rest::with_backend;
 use kda_pact_network::{
-  BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, Miner, Mining, MiningPolicy, NetworkConfig,
+  BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, Miner, Mining, MiningPolicy, NetworkConfig, prelude,
 };
 use kda_pact_vm::NamespacePolicy;
 use tokio::sync::Notify;
@@ -31,9 +31,10 @@ pub struct NodeConfig {
   pub port: u16,
   pub graph: ChainGraph,
   pub network_id: String,
-  /// Start every chain with the development genesis; without it there is
-  /// no `coin` to pay gas with, so commands run without fees under the
-  /// simple namespace policy.
+  /// Start every chain with the development genesis and then the
+  /// prelude of mainnet's `kip` and `util` modules; without it there is no
+  /// `coin` to pay gas with, so commands run without fees under the simple
+  /// namespace policy.
   pub genesis: bool,
   pub mining: MiningMode,
   pub miner: Miner,
@@ -66,6 +67,7 @@ impl NodeConfig {
       },
       block_time: BlockTime::WallClock,
       miner: self.miner.clone(),
+      packages: if self.genesis { prelude() } else { Vec::new() },
       ..NetworkConfig::development()
     }
   }

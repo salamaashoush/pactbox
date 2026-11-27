@@ -27,6 +27,8 @@ members = [
   "crates/kda-pact-ir",
   "crates/kda-pact-lsp",
   "crates/kda-pact-num",
+  "crates/kda-pact-packages",
+  "crates/kda-pact-project",
   "crates/kda-pact-repl",
   "crates/kda-pact-server",
   "crates/kda-pact-syntax",
@@ -67,6 +69,7 @@ kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
 kda-pact-network = { path = "crates/kda-pact-network", default-features = false }
 kda-pact-fmt = { path = "crates/kda-pact-fmt" }
 kda-pact-num = { path = "crates/kda-pact-num" }
+kda-pact-project = { path = "crates/kda-pact-project" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
 kda-pact-server = { path = "crates/kda-pact-server" }
 kda-pact-syntax = { path = "crates/kda-pact-syntax" }

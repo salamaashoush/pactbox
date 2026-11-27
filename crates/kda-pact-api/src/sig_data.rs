@@ -52,11 +52,14 @@ impl KeyFile {
     })
   }
 
-  fn public_hex(&self) -> String {
+  #[must_use]
+  pub fn public_hex(&self) -> String {
     encode_base16(&self.public)
   }
 
-  fn sign(&self, hash: &PactHash) -> String {
+  /// The hex Ed25519 signature of a command hash.
+  #[must_use]
+  pub fn sign(&self, hash: &PactHash) -> String {
     encode_base16(&ed25519_sign(&self.secret, hash.as_bytes()))
   }
 }

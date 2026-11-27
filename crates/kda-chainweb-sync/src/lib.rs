@@ -3,7 +3,9 @@
 //! [`BlockStream`] turns one into a checked chain of blocks for replay or
 //! catch-up to validate. [`NodeApi`] is a node's REST API, the same API
 //! Chainweb's peers sync through, paced by what the node's responses say
-//! about its rate limit; [`RestSource`] reads blocks through it.
+//! about its rate limit, and the Pact API (`send`, `local`, `poll`)
+//! deploys and one-off requests use; [`RestSource`] reads blocks through
+//! it.
 //!
 //! Peers: the database of the peers a node knows, seeded from its version's
 //! bootstrap peers ([`PeerDb`]), the TLS Chainweb's P2P network verifies
@@ -14,6 +16,7 @@ mod certificate;
 mod cut;
 mod p2p;
 mod pacer;
+mod pact;
 mod peer;
 mod recorded;
 mod rest;

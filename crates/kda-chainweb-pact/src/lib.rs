@@ -35,7 +35,7 @@ pub use exec::{
   command_sizes, public_data, try_buy_gas,
 };
 pub use flags::{disabled_before, fork_flags};
-pub use local::{Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult};
+pub use local::{Invalid, LocalCommand, LocalRefusal, LocalResult};
 pub use miner::{Miner, block_reward};
 pub use schedule::{MiningPolicy, MiningSchedule, MiningStep};
 pub use state::{Mark, PactState};

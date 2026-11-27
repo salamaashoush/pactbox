@@ -29,11 +29,12 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, mpsc};
 
 use axum::Router;
-use kda_chainweb_rest::{AccessLog, Service};
+use kda_chainweb_rest::Service;
 use tokio::net::TcpListener;
 
 pub use config::{ConfigError, ServerConfig};
 pub use exec::execute;
+pub use kda_chainweb_rest::AccessLog;
 pub use node::{MiningMode, NodeConfig};
 
 use crate::exec::Store;
@@ -118,6 +119,15 @@ impl Server {
   /// The network failing to start (a genesis transaction or the first
   /// coinbase failing), or the port.
   pub async fn bind_node(config: &NodeConfig) -> Result<Self, ServerError> {
+    Self::bind_node_logging(config, AccessLog::Stdout).await
+  }
+
+  /// [`Server::bind_node`], logging requests to `log`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Server::bind_node`].
+  pub async fn bind_node_logging(config: &NodeConfig, log: AccessLog) -> Result<Self, ServerError> {
     let network = config.network();
     let blocks = Arc::new(tokio::sync::Notify::new());
     let startup: exec::Startup = match config.mining {
@@ -143,7 +153,7 @@ impl Server {
     Ok(Self {
       listener,
       router: kda_chainweb_rest::router(Service {
-        log: Arc::new(AccessLog::Stdout),
+        log: Arc::new(log),
         blocks,
       }),
       thread,
@@ -191,6 +201,29 @@ pub fn serve_node_blocking(config: &NodeConfig) -> Result<(), ServerError> {
     .build()
     .map_err(ServerError::Io)?
     .block_on(async { Server::bind_node(config).await?.run().await })
+}
+
+/// Binds a network of chains as [`Server::bind_node_logging`] does and
+/// serves it on a thread of its own, for a caller that goes on to use it,
+/// as `pact dev` does; the address it listens on.
+///
+/// # Errors
+///
+/// The runtime, the network or the port failing, as for
+/// [`Server::bind_node`].
+pub fn spawn_node(config: &NodeConfig, log: AccessLog) -> Result<SocketAddr, ServerError> {
+  let runtime = tokio::runtime::Builder::new_multi_thread()
+    .enable_all()
+    .build()
+    .map_err(ServerError::Io)?;
+  let server = runtime.block_on(Server::bind_node_logging(config, log))?;
+  let addr = server.local_addr().map_err(ServerError::Io)?;
+  std::thread::spawn(move || {
+    if let Err(e) = runtime.block_on(server.run()) {
+      eprintln!("pact server: {e}");
+    }
+  });
+  Ok(addr)
 }
 
 /// [`serve`] on a runtime of its own, for a caller without one.

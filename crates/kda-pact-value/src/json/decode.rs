@@ -103,6 +103,13 @@ impl Json {
     }
   }
 
+  /// An object of these members; a later duplicate key replaces an
+  /// earlier one.
+  #[must_use]
+  pub fn object<K: Into<String>>(members: impl IntoIterator<Item = (K, Json)>) -> Self {
+    Json::Object(members.into_iter().map(|(k, v)| (k.into(), v)).collect())
+  }
+
   /// The document as text: numbers as they were read, strings escaped as
   /// aeson escapes them, object members in key order.
   #[must_use]

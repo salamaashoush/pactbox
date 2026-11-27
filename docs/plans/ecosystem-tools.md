@@ -170,38 +170,9 @@ dependencies, serves Chainweb routes, writes its endpoint and dev accounts
 to `.pact/dev.json`, and redeploys on change. Vite, Vitest, the dev wallet
 and scripts share that one process.
 
-One config, `pact.toml`:
-
-```toml
-[project]
-contracts = ["pact/**/*.pact"]
-tests = ["pact/**/*.repl"]
-
-[toolchain]
-pact = "0.4"
-
-[dependencies]
-marmalade = { git = "https://github.com/kda-community/marmalade", rev = "...", path = "pact" }
-
-[networks.local]
-chains = "petersen"
-genesis = true
-port = 8080
-
-[networks.node]
-chainweb-node = "2.32"
-
-[networks.testnet]
-url = "https://api.testnet.chainweb.com"
-network-id = "testnet04"
-signer = { env = "DEPLOYER_SECRET_KEY" }
-
-[[deploy]]
-contract = "pact/todos.pact"
-namespace = "free"
-chains = "all"
-data = "deploy/todos-data.yaml"
-```
+One config, `pact.toml`. Its schema is `project-and-deploy.md` section
+2.0, and its Rust types are `kda-pact-project`'s (`src/manifest.rs`),
+which the packages work and the JS layer read it through.
 
 Secret keys never sit in the file or the bundle; only the local network's
 published genesis keys reach the browser, from `pact dev`.

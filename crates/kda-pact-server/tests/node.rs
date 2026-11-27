@@ -137,9 +137,9 @@ mod tests {
   }
 
   /// `start` plus `delta` less `gas` at the default price.
-  fn after(start: &str, delta: &str, gas: &[Decimal]) -> Decimal {
+  fn after(start: &Decimal, delta: &str, gas: &[Decimal]) -> Decimal {
     let price = dec("0.00000001");
-    let mut d = dec(start).add(&dec(delta));
+    let mut d = start.add(&dec(delta));
     for g in gas {
       d = d.sub(&g.mul(&price));
     }
@@ -151,6 +151,8 @@ mod tests {
   /// step paid for by `sender01`, and both balances.
   async fn transfer(port: u16, source: u32, target: u32, amount: &str) {
     let [from, to, ..] = ACCOUNTS;
+    let from_before = balance(port, source, from.name).await;
+    let to_before = balance(port, target, to.name).await;
     let ks = PactValue::Object(Arc::new(Object::from_fields([(
       Field("ks".into()),
       PactValue::List(Arc::new([string(to.public_key)])),
@@ -225,11 +227,11 @@ mod tests {
 
     assert_eq!(
       balance(port, source, from.name).await.normalize(),
-      after("100000000", &format!("-{amount}"), &[gas(first)])
+      after(&from_before, &format!("-{amount}"), &[gas(first)])
     );
     assert_eq!(
       balance(port, target, to.name).await.normalize(),
-      after("110000000", amount, &[gas(&second)])
+      after(&to_before, amount, &[gas(&second)])
     );
   }
 
@@ -620,7 +622,9 @@ mod tests {
       }
     };
     let (start_balance, start_height) = local(0, false).await;
-    assert_eq!(start_height, "2");
+    let start: u64 = start_height.parse().unwrap();
+    // A rewound read never goes below the first block after genesis.
+    let at = |depth: u64| (start + 1).saturating_sub(depth).max(1).to_string();
 
     let transfer = Tx::exec(format!("(coin.transfer \"{}\" \"{}\" 100.0)", from.name, to.name))
       .sender(from.name)
@@ -638,23 +642,24 @@ mod tests {
       );
     let transfer = command(&transfer, 0, "rewind");
     assert_eq!(send(port, 0, &transfer).await.status, 200);
-    assert_eq!(local(0, false).await, (start_balance.clone(), "2".to_owned()));
+    assert_eq!(local(0, false).await, (start_balance.clone(), at(1)));
     assert_eq!(post(port, "/make-blocks", r#"{"0":1}"#).await.status, 200);
 
     let (now, height) = local(0, false).await;
     assert!(now < start_balance, "{now} after the transfer");
-    assert_eq!(height, "3");
-    assert_eq!(local(1, false).await, (start_balance.clone(), "2".to_owned()));
-    assert_eq!(local(2, false).await, (start_balance.clone(), "1".to_owned()));
-    assert_eq!(local(3, false).await, (start_balance.clone(), "1".to_owned()));
+    assert_eq!(height, at(0));
+    assert_eq!(local(1, false).await, (start_balance.clone(), at(1)));
+    for depth in 2..=start + 1 {
+      assert_eq!(local(depth, false).await, (start_balance.clone(), at(depth)));
+    }
     assert_eq!(local(u64::MAX, false).await, (start_balance.clone(), "1".to_owned()));
     let (bought, height) = local(1, true).await;
     assert!(
       bought < start_balance && bought > now,
       "{bought}: only the gas is bought"
     );
-    assert_eq!(height, "2");
-    assert_eq!(local(0, false).await, (now, "3".to_owned()));
+    assert_eq!(height, at(1));
+    assert_eq!(local(0, false).await, (now, at(0)));
   }
 
   #[tokio::test]

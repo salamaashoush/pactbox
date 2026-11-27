@@ -200,7 +200,24 @@ impl CommandResult {
   ///
   /// Text that is not such a result, with aeson's message and path.
   pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), Self::decode)
+  }
+
+  /// The result in a preflight `/local` answer,
+  /// `{"preflightResult": ..., "preflightWarnings": [...]}`.
+  ///
+  /// # Errors
+  ///
+  /// Text that is not such an answer, with aeson's message and path.
+  pub fn from_preflight_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
     json::decode(text.as_ref(), |at| {
+      let o = at.object("LocalResult")?;
+      Self::decode(o.required("preflightResult")?.at())
+    })
+  }
+
+  pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
+    {
       let o = at.object("CommandResult")?;
       let optional = |key| o.optional(key);
       Ok(Self {
@@ -221,7 +238,7 @@ impl CommandResult {
           .transpose()?
           .unwrap_or_default(),
       })
-    })
+    }
   }
 
   pub(crate) fn write_json(&self, out: &mut String) {

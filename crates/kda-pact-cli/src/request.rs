@@ -36,11 +36,7 @@ pub(crate) fn run(args: &RequestArgs) -> ExitCode {
     },
   };
   let dir = args.request.parent().unwrap_or(Path::new(""));
-  let now = Time::from_posix_micros(
-    SystemTime::now()
-      .duration_since(UNIX_EPOCH)
-      .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX)),
-  );
+  let now = now();
   let request = ApiRequest::from_yaml(&text);
   let output = if args.unsigned {
     request.and_then(|r| r.unsigned_sig_data(dir, now))
@@ -63,4 +59,13 @@ pub(crate) fn run(args: &RequestArgs) -> ExitCode {
       ExitCode::FAILURE
     },
   }
+}
+
+/// The wall clock, for a request's default nonce and creation time.
+pub(crate) fn now() -> Time {
+  Time::from_posix_micros(
+    SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX)),
+  )
 }

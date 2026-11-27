@@ -1578,6 +1578,7 @@ dependencies = [
  "kda-chainweb-pact",
  "kda-chainweb-payload",
  "kda-chainweb-version",
+ "kda-pact-api",
  "kda-pact-crypto",
  "kda-pact-network",
  "kda-pact-value",
@@ -1631,12 +1632,14 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dirs",
+ "kda-chainweb-sync",
  "kda-pact-api",
  "kda-pact-crypto",
  "kda-pact-fmt",
  "kda-pact-ir",
  "kda-pact-lsp",
  "kda-pact-network",
+ "kda-pact-project",
  "kda-pact-repl",
  "kda-pact-server",
  "kda-pact-syntax",
@@ -1778,6 +1781,35 @@ dependencies = [
  "num-integer",
  "num-traits",
  "proptest",
+]
+
+[[package]]
+name = "kda-pact-packages"
+version = "0.1.0"
+dependencies = [
+ "kda-chainweb-version",
+ "kda-pact-crypto",
+ "kda-pact-project",
+ "kda-pact-syntax",
+ "toml_edit",
+]
+
+[[package]]
+name = "kda-pact-project"
+version = "0.1.0"
+dependencies = [
+ "kda-chainweb-sync",
+ "kda-chainweb-version",
+ "kda-pact-api",
+ "kda-pact-crypto",
+ "kda-pact-ir",
+ "kda-pact-network",
+ "kda-pact-num",
+ "kda-pact-repl",
+ "kda-pact-server",
+ "kda-pact-syntax",
+ "kda-pact-value",
+ "toml_edit",
 ]
 
 [[package]]
@@ -3244,6 +3276,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -3255,6 +3288,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"

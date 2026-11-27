@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
-use kda_chainweb_pact::{LocalOptions, LocalResult};
+use kda_chainweb_pact::LocalResult;
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_spv::{OutputProof, ProofError};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_api::{Command, CommandResult};
+use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
 /// A failure of the backend itself, answered with a 500.

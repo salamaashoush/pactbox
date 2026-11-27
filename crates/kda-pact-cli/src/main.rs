@@ -4,9 +4,13 @@
 
 mod builtins;
 mod check;
+mod deploy;
+mod dev;
 mod fmt;
 mod interactive;
 mod keygen;
+mod new;
+mod node;
 mod request;
 mod style;
 mod test;
@@ -84,6 +88,22 @@ enum Command {
   },
   /// Generate an ed25519 keypair.
   Keygen(keygen::KeygenArgs),
+  /// Create a project: `pact.toml`, a module, a test and a `.gitignore`.
+  New(new::NewArgs),
+  /// Start the project's local network, deploy the project to it, and
+  /// redeploy whenever a project file changes.
+  Dev(dev::DevArgs),
+  /// Deploy the project to one of its networks: install what is absent,
+  /// upgrade what changed, skip what is in place.
+  Deploy(deploy::DeployArgs),
+  /// Send a command built from a request YAML file to a network of the
+  /// project; prints its request key.
+  Send(node::SendArgs),
+  /// Run a command built from a request YAML file on a network of the
+  /// project through `/local`, keeping nothing.
+  Local(node::LocalArgs),
+  /// The results of sent commands, by request key.
+  Poll(node::PollArgs),
   /// Build a signed command from a request YAML file, as JSON for `/send`
   /// or `/local`, or the YAML for offline signing.
   Request(request::RequestArgs),
@@ -287,6 +307,12 @@ fn main() -> ExitCode {
     },
     Command::Doc { native } => builtins::doc(&native),
     Command::Keygen(args) => keygen::run(&args),
+    Command::New(args) => new::run(&args),
+    Command::Dev(args) => dev::run(&args, style),
+    Command::Deploy(args) => deploy::run(&args, style),
+    Command::Send(args) => node::send(&args),
+    Command::Local(args) => node::local(&args),
+    Command::Poll(args) => node::poll(&args),
     Command::Request(args) => request::run(&args),
     Command::Server(args) => match (&args.config, args.chains.clone()) {
       (Some(config), _) => server(config),
