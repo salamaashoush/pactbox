@@ -1080,3 +1080,13 @@ phases 5 and 7; the public `salamaashoush/kadena-rs` release workflow
 - Tooling targets testnet06, which kda-chainweb-version gains (graph,
   forks, genesis checked against chainweb-node); testnet04 stays as a
   historical definition.
+- Packaging (user, 2026-11-27): one package per runtime, each carrying
+  its own tree-shakable TypeScript glue (ESM, `sideEffects: false`).
+  `@pact-toolbox/wasm` is universal (browser, Node, Bun, Deno, workers)
+  with subpath entries: `/client` loads only the client wasm (budget
+  300 KB gzip), `/full` loads the full wasm (REPL, checker, network, LSP,
+  deploy engine); each wasm file loads only when its entry is imported.
+  `@pact-toolbox/node` is the napi addon with its TypeScript glue; its
+  per-platform binaries stay in napi-rs's optional platform packages, so
+  users install only `@pact-toolbox/node`. There are no separate
+  `@pact-toolbox/client` or `@pact-toolbox/pact-wasm` packages.
