@@ -180,3 +180,118 @@ fn scripts_load_package_files_by_name_and_the_checker_sees_package_modules() {
   );
   assert!(out.status.success());
 }
+
+/// A child process stopped when the test ends, however it ends.
+struct Stop(std::process::Child);
+
+impl Drop for Stop {
+  fn drop(&mut self) {
+    let _ = self.0.kill();
+    let _ = self.0.wait();
+  }
+}
+
+/// Lines of the child's output up to and including the first that holds
+/// `needle`.
+fn until(rx: &std::sync::mpsc::Receiver<String>, needle: &str) -> Vec<String> {
+  let mut seen = Vec::new();
+  while let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(60)) {
+    let found = line.contains(needle);
+    seen.push(line);
+    if found {
+      return seen;
+    }
+  }
+  panic!("no line with {needle:?} in {seen:#?}");
+}
+
+#[test]
+fn dev_binds_a_dependency_and_the_project_into_the_principal_namespace() {
+  let dir = scratch("bound");
+  write(
+    &dir.join("marmalade/pact.toml"),
+    "[package]\nname = \"marmalade\"\nversion = \"2.1.0\"\nnamespace = \"marmalade-v2\"\ncontracts = [\"*.pact\"]\n\n[package.keysets]\nmarmalade-contract-admin = \"admin\"\n\n[package.data]\nns = \"namespace\"\n",
+  );
+  write(
+    &dir.join("marmalade/ledger.pact"),
+    "(namespace (read-msg \"ns\"))\n\n(module ledger \"marmalade-v2.marmalade-contract-admin\"\n  (defun owner:string () (+ \"marmalade\" \"\")))\n",
+  );
+  write(
+    &dir.join("app/pact.toml"),
+    "[project]\nname = \"app\"\nnamespace = \"app\"\ncontracts = [\"pact/*.pact\"]\n\n[keysets.admin]\nkeys = [\"deployer\"]\n\n[networks.local]\nchains = 1\nport = 0\naccounts = [\"alice\"]\nnamespace = { principal = \"admin\" }\n\n[networks.local.signers]\ndeployer = { dev = \"alice\" }\n\n[networks.local.bind]\nmarmalade-v2 = { principal = \"admin\" }\n",
+  );
+  write(
+    &dir.join("app/pact/app.pact"),
+    "(namespace \"app\")\n\n(module app \"app.admin\"\n  (defun owner:string () (marmalade-v2.ledger.owner)))\n",
+  );
+  ok(&pact(&dir, &["add", "marmalade", "--path", "../marmalade"]));
+
+  let mut child = Stop(
+    Command::new(env!("CARGO_BIN_EXE_pact"))
+      .args(["dev"])
+      .current_dir(dir.join("app"))
+      .env("NO_COLOR", "1")
+      .env("PACT_HOME", dir.join("home"))
+      .stdout(std::process::Stdio::piped())
+      .spawn()
+      .unwrap_or_else(|e| panic!("{e}")),
+  );
+  let (tx, rx) = std::sync::mpsc::channel();
+  let stdout = child.0.stdout.take().unwrap_or_else(|| panic!("no stdout"));
+  std::thread::spawn(move || {
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok) {
+      if tx.send(line).is_err() {
+        return;
+      }
+    }
+  });
+  let started = until(&rx, "Watching for changes");
+  let summary = started.iter().find(|l| l.contains(" sent; namespace n_"));
+  let ns = summary
+    .and_then(|l| l.rsplit("namespace ").next())
+    .unwrap_or_else(|| panic!("{started:#?}"))
+    .to_owned();
+  let has = |line: &str| started.iter().any(|l| l == line);
+  assert!(
+    started
+      .iter()
+      .any(|l| l.starts_with(&format!("  chain 0: define: {ns}.marmalade-contract-admin "))),
+    "{started:#?}"
+  );
+  assert!(has("marmalade/ledger.pact"), "{started:#?}");
+  assert!(
+    started
+      .iter()
+      .any(|l| l.starts_with(&format!("  chain 0: install: {ns}.ledger"))),
+    "{started:#?}"
+  );
+  assert!(
+    started
+      .iter()
+      .any(|l| l.starts_with(&format!("  chain 0: install: {ns}.app"))),
+    "{started:#?}"
+  );
+
+  write(
+    &dir.join("app/pact/app.pact"),
+    "(namespace \"app\")\n\n(module app \"app.admin\"\n  (defun owner:string () (marmalade-v2.ledger.owner))\n  (defun owners:[string] () [(owner)]))\n",
+  );
+  let upgraded = until(&rx, "sent; namespace");
+  assert!(
+    upgraded
+      .iter()
+      .any(|l| l.starts_with(&format!("  chain 0: upgrade: {ns}.app: "))),
+    "{upgraded:#?}"
+  );
+  assert_eq!(
+    upgraded.last().map(String::as_str),
+    Some(format!("1 sent; namespace {ns}").as_str())
+  );
+}
+
+fn write(path: &Path, text: &str) {
+  if let Some(dir) = path.parent() {
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));
+  }
+  std::fs::write(path, text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}

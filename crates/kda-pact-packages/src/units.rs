@@ -10,9 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use kda_pact_ir::ModuleData;
 use kda_pact_ir::bind::Binding;
-use kda_pact_ir::{LowerErrorKind, ModuleData};
-use kda_pact_project::glob_matches;
+use kda_pact_project::{DependencyUnit, glob_matches};
 use kda_pact_repl::check::{BindError, BoundFile, Host, bind_file};
 use kda_pact_value::{ModuleName, NamespaceName, Text};
 
@@ -171,7 +171,7 @@ fn package_units(r: &Resolved, binding: &Binding, outer: &Chained<'_>) -> Result
           });
           progressed = true;
         },
-        Err(BindError::Lower(e)) if missing(&e.kind) => deferred.push((path, text, BindError::Lower(e))),
+        Err(e) if e.lacks_module() => deferred.push((path, text, e)),
         Err(error) => {
           return Err(UnitError::Bind {
             package: r.name().to_owned(),
@@ -196,13 +196,51 @@ fn package_units(r: &Resolved, binding: &Binding, outer: &Chained<'_>) -> Result
   Ok(out)
 }
 
-/// A failure that a module defined by another file could cure.
-fn missing(kind: &LowerErrorKind) -> bool {
-  matches!(
-    kind,
-    LowerErrorKind::NoSuchModule(_)
-      | LowerErrorKind::NoSuchInterface(_)
-      | LowerErrorKind::ModuleDoesNotExist(_)
-      | LowerErrorKind::NoSuchModuleMember(..)
-  )
+/// The deploy's view of the packages a network receives, in resolution
+/// order: each contract file unbound, with its package's home namespace,
+/// data, keysets and declared names, for the planner to bind once it knows
+/// where each namespace goes.
+///
+/// # Errors
+///
+/// A file that cannot be read.
+pub fn dependency_units(
+  resolution: &Resolution,
+  packages: &BTreeSet<String>,
+) -> Result<Vec<DependencyUnit>, UnitError> {
+  let mut out = Vec::new();
+  for r in resolution.packages.iter().filter(|r| packages.contains(r.name())) {
+    let (Some(package), Some(tree), Some(root)) = (&r.package, &r.tree, &r.root) else {
+      continue;
+    };
+    let read_error = |path: &str, error: String| UnitError::Read {
+      package: r.name().to_owned(),
+      path: path.to_owned(),
+      error,
+    };
+    let prefix = format!("{}.", package.namespace);
+    let mut names: Vec<String> = package.keysets.keys().cloned().collect();
+    names.extend(
+      declared(r)
+        .map_err(|e| read_error("", e.to_string()))?
+        .iter()
+        .filter_map(|m| m.strip_prefix(&prefix).map(str::to_owned)),
+    );
+    for (path, _) in &tree.files {
+      if !package.contracts.iter().any(|g| glob_matches(g, path)) {
+        continue;
+      }
+      let text = std::fs::read_to_string(root.join(path)).map_err(|e| read_error(path, e.to_string()))?;
+      out.push(DependencyUnit {
+        package: r.name().to_owned(),
+        home: package.namespace.clone(),
+        path: path.clone(),
+        text,
+        data: package.data.clone(),
+        keysets: package.keysets.clone(),
+        names: names.clone(),
+      });
+    }
+  }
+  Ok(out)
 }

@@ -125,7 +125,14 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
 
 /// Deploys and prints what happened; the namespace deployed into.
 fn redeploy(files: &ProjectFiles, network: &str, options: &DeployOptions, style: Style) -> Option<String> {
-  match kda_pact_project::deploy(files, network, options, &crate::deploy::secrets()) {
+  let input = match kda_pact_packages::plan_input(&files.root, &files.manifest, network) {
+    Ok(i) => i,
+    Err(e) => {
+      eprintln!("pact: {e}");
+      return None;
+    },
+  };
+  match kda_pact_project::deploy(files, network, options, &crate::deploy::secrets(), input) {
     Ok(report) => {
       print_changes(&report, style);
       report.namespace

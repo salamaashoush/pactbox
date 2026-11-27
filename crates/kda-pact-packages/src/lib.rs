@@ -25,8 +25,8 @@ pub use fetch::Fetcher;
 pub use host::PackageHost;
 pub use local::local_packages;
 pub use lock::{LOCK, LOCK_VERSION, Lock, LockError, LockedModule, LockedNetwork, LockedPackage, Source};
-pub use project::{VENDOR, cache_for, locked, nodes, read_lock, roots, write_lock};
+pub use project::{VENDOR, cache_for, locked, nodes, plan_input, read_lock, roots, write_lock};
 pub use resolve::{
   Checkout, Fetch, FetchedModule, Mode, Requirement, Resolution, ResolveError, Resolved, from_lock, resolve,
 };
-pub use units::{Unit, UnitError, binding, units};
+pub use units::{Unit, UnitError, binding, dependency_units, units};

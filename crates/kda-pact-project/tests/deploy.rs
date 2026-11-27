@@ -7,10 +7,20 @@
 use std::path::{Path, PathBuf};
 
 use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
-use kda_pact_project::{DeployOptions, PlanOptions, ProjectFiles, Report, Secrets, Status, deploy, scaffold};
+use kda_pact_project::{
+  DeployOptions, PlanInput, PlanOptions, ProjectFiles, Report, Secrets, Status, TargetModules, deploy, scaffold,
+};
 use kda_pact_server::{AccessLog, MiningMode, NodeConfig, spawn_node};
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// What a local network with the prelude has, and no dependencies.
+fn input() -> Fallible<PlanInput> {
+  Ok(PlanInput {
+    target: TargetModules::development(&kda_pact_network::prelude())?,
+    dependencies: Vec::new(),
+  })
+}
 
 /// A network of two chains with the development genesis; its URL.
 fn serve() -> Fallible<String> {
@@ -50,7 +60,7 @@ fn run(root: &Path, url: &str, dry_run: bool, plan: PlanOptions) -> Fallible<Rep
     env: &|_| None,
     keystore: &|name, _| Err(format!("no keystore key {name} in tests")),
   };
-  Ok(deploy(&files, "local", &options, &secrets)?)
+  Ok(deploy(&files, "local", &options, &secrets, input()?)?)
 }
 
 /// Each step's status on each chain, as `step chain status action`.
@@ -247,4 +257,43 @@ fn an_upgrade_that_breaks_callers_needs_accepting() {
   let forced = run(&root, &url, false, accepted).unwrap();
   assert!(forced.ok(), "{:#?}", forced.outcomes);
   assert_eq!(forced.sent(), 2);
+}
+
+#[test]
+fn a_project_is_bound_into_its_principal_namespace() {
+  let url = serve().unwrap();
+  let root = project("bound").unwrap();
+  edit(
+    &root,
+    "pact.toml",
+    "accounts = [\"alice\", \"bob\"]\nnamespace = \"todos\"",
+    "accounts = [\"alice\"]\nnamespace = { principal = \"admin\" }",
+  )
+  .unwrap();
+  let first = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(first.complete(), "{:#?}", first.outcomes);
+  let ns = first.namespace.clone().unwrap();
+  assert!(ns.starts_with("n_"), "{ns}");
+  let install = first.outcomes.iter().find(|o| o.step == "pact/todos.pact").unwrap();
+  assert_eq!((install.status, install.action), (Status::Done, "install"));
+  assert_eq!(install.detail, format!("{ns}.todos"));
+
+  edit(
+    &root,
+    "pact/todos.pact",
+    "  (defun get-message:string",
+    "  (defun count-messages:integer ()\n    (length (keys messages)))\n\n  (defun get-message:string",
+  )
+  .unwrap();
+  let upgraded = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(upgraded.complete(), "{:#?}", upgraded.outcomes);
+  assert_eq!(upgraded.sent(), 2);
+  let upgrade = upgraded.outcomes.iter().find(|o| o.step == "pact/todos.pact").unwrap();
+  assert_eq!(upgrade.action, "upgrade");
+  assert!(
+    upgrade.detail.starts_with(&format!("{ns}.todos: ")),
+    "{}",
+    upgrade.detail
+  );
+  assert_eq!(run(&root, &url, false, PlanOptions::default()).unwrap().sent(), 0);
 }

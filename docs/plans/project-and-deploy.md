@@ -566,8 +566,13 @@ The home namespace is bound to the target through the compiler's
 namespace binding (`packages-design.md` section 5), the same mechanism a
 dependency uses, so `(namespace 'app)`, `"app.admin"` and `app.todos`
 reach the chain as the target's names, and the hash check guards the
-emitted text. Until the binding lands, a deploy is possible only where the
-target equals the home name.
+emitted text. The engine binds once it knows every target: before
+anything else it names each principal namespace through the target's
+`ns`, then binds the dependencies' files and the project's, and the
+`[[deploy]]` code, through `kda_pact_repl::check::bind_file`, the one
+binding path the packages work uses too, each file after those defining
+what it uses. A file that does not bind stops the deploy before anything
+is sent.
 
 The rules, from chainweb-node `4a16005f` `pact/namespaces/ns.pact` (ns v2,
 byte for byte what our development genesis installs, and what mainnet and
@@ -677,18 +682,22 @@ The boundary with the packages work, as `packages-design.md` sections 3
 and 6 also state it:
 
 - `kda-pact-project` owns `pact.toml`, parses `[package]` and
-  `[dependencies]` into typed data, and defines the deploy unit the
-  planner consumes. `kda-pact-packages` depends on it for those types and
-  produces units; `kda-pact-project` does not depend on
+  `[dependencies]` into typed data, and defines what the planner takes
+  besides the project, `PlanInput`: the target's modules
+  (`TargetModules`) and the dependency files (`DependencyUnit`).
+  `kda-pact-packages` depends on it for those types and fills them
+  (`plan_input`); `kda-pact-project` does not depend on
   `kda-pact-packages`, and the CLI composes the two.
-- Per network, the packages side hands the planner every deployed
-  package's units (file, emitted text under the binding, rebound sites,
-  data keys with their values, keysets to define with their roles, the
-  package's `deploy` entries) and the existing modules with their pinned
-  hashes. It has already run the binding's hash check.
-- The planner owns everything after: one topological sort over the
-  project's and the packages' files together, the probes against the
-  chain, plans, journals, signing, key material, gas and sending. A
+- Per network, the packages side hands over the target's modules
+  (Chainweb's genesis, the prelude, on-chain dependencies' code, and on a
+  local network what its install puts there) and, unbound, every file of
+  each package the network's `bind` moves, with its home namespace, data
+  keys, keysets and roles, and declared names.
+- The planner owns everything after: binding (above), the order the
+  files go in, the probes against the chain, plans, journals, signing,
+  key material, gas and sending. A dependency's keysets are defined in its
+  bound namespace with the keys of their roles, and its declared data is
+  filled with its bound namespace and keyset names. A
   package's keyset roles are filled from the consumer's `[keysets.<name>]`
   and the network's signers, the mechanism the project uses for its own.
 - On a real network a package is deployed only under an explicit `bind`
@@ -915,11 +924,14 @@ Built (phases 1 to 6 and the Rust side of 8 of section 7):
   sign`, `pact combine-sigs`.
 - `kda-pact-wasm`: `Playground.deploy()`.
 
-Not yet: a deploy outside the home namespace (it waits for the packages
-binding's units, and the plan says so), the packages in the plan (phase
-7, with the packages work's units), the playground's user interface for
-deploying and the native addon of phase 8, and handing `[networks.local]
-packages` to the local network.
+Phase 7 is in: projects bind into any namespace, principal ones
+included, and dependencies bound by `bind` deploy with them, tested end
+to end through `pact dev` with a package bound into the project's
+principal namespace. A dependency bound to a principal namespace other
+than the project's is refused at plan time.
+
+Not yet: the playground's user interface for deploying and the native
+addon of phase 8.
 
 Changes to the earlier plans:
 

@@ -5,23 +5,10 @@
 //! declared signatures.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use kda_pact_ir::{Def, Governance, ModuleData};
 use kda_pact_repl::check::{DiagnosticKind, Host, analyze};
-use kda_pact_value::{Field, ModuleName, Type};
-
-struct NoHost;
-
-impl Host for NoHost {
-  fn module(&self, _: &ModuleName) -> Option<ModuleData> {
-    None
-  }
-
-  fn read(&self, _: &str) -> Option<Arc<str>> {
-    None
-  }
-}
+use kda_pact_value::{Field, Type};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
@@ -60,12 +47,12 @@ pub(crate) struct Surface {
 /// # Errors
 ///
 /// Code that does not parse or lower, or holds no module.
-pub(crate) fn surface(namespace: Option<&str>, code: &str) -> Result<Surface, String> {
+pub(crate) fn surface(namespace: Option<&str>, code: &str, host: &dyn Host) -> Result<Surface, String> {
   let text = match namespace {
     Some(ns) => format!("(namespace \"{ns}\")\n{code}"),
     None => code.to_owned(),
   };
-  let analysis = analyze("module.pact", &text, &NoHost);
+  let analysis = analyze("module.pact", &text, host);
   if let Some(d) = analysis
     .diagnostics
     .iter()
@@ -202,8 +189,9 @@ mod tests {
   use super::{breaking, surface};
 
   fn changes(old: &str, new: &str) -> Vec<String> {
-    let old = surface(Some("free"), old).unwrap();
-    let new = surface(Some("free"), new).unwrap();
+    let host = crate::target::TargetModules::new();
+    let old = surface(Some("free"), old, &host).unwrap();
+    let new = surface(Some("free"), new, &host).unwrap();
     breaking(&old, &new)
   }
 

@@ -266,6 +266,41 @@ impl CommandResult {
   }
 }
 
+/// What `describe-module` answers for a module or interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleDescription {
+  /// The hash in base64url.
+  pub hash: String,
+  /// The form's source as it was deployed.
+  pub code: String,
+}
+
+impl ModuleDescription {
+  /// Reads the result of `(describe-module "<name>")`: `None` when the
+  /// chain has no such module, which it says with `Cannot find module`.
+  ///
+  /// # Errors
+  ///
+  /// Any other failure, or a value that is not a description.
+  pub fn from_result(result: &PactResult) -> Result<Option<Self>, String> {
+    match result {
+      PactResult::Failure(e) if e.message.starts_with("Cannot find module") => Ok(None),
+      PactResult::Failure(e) => Err(e.message.clone()),
+      PactResult::Success(PactValue::Object(o)) => {
+        let text = |field: &str| match o.get(field) {
+          Some(PactValue::String(s)) => Some(s.to_string()),
+          _ => None,
+        };
+        Ok(Some(Self {
+          hash: text("hash").ok_or("describe-module gave no hash")?,
+          code: text("code").ok_or("describe-module gave no code")?,
+        }))
+      },
+      PactResult::Success(v) => Err(format!("describe-module gave {}", v.render_show())),
+    }
+  }
+}
+
 impl PactResult {
   fn write_json(&self, out: &mut String) {
     let mut o = ObjectWriter::new(out);

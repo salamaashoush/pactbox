@@ -7,11 +7,20 @@ use kda_pact_api::{KeyFile, SigData, add_sigs, combine_sigs};
 use kda_pact_crypto::{KdfParams, ed25519_public_key, encode_base16};
 use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
 use kda_pact_project::{
-  DeployOptions, Key, Keystore, PlanOptions, ProjectFiles, Report, Secrets, Status, deploy, scaffold,
+  DeployOptions, Key, Keystore, PlanInput, PlanOptions, ProjectFiles, Report, Secrets, Status, TargetModules, deploy,
+  scaffold,
 };
 use kda_pact_server::{AccessLog, MiningMode, NodeConfig, spawn_node};
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// What a local network with the prelude has, and no dependencies.
+fn input() -> Fallible<PlanInput> {
+  Ok(PlanInput {
+    target: TargetModules::development(&kda_pact_network::prelude())?,
+    dependencies: Vec::new(),
+  })
+}
 
 fn serve() -> Fallible<String> {
   let config = NodeConfig {
@@ -69,6 +78,7 @@ fn run(
       env: &|_| None,
       keystore,
     },
+    input()?,
   )?)
 }
 

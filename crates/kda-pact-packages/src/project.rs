@@ -2,14 +2,17 @@
 //! `pact.toml`, the cache it reads (its own `vendor/` once vendored, else
 //! the user's), and the nodes its on-chain dependencies are read from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use kda_pact_project::{Manifest, NetworkKind};
+use kda_pact_network::prelude;
+use kda_pact_project::{Manifest, NetworkKind, PlanInput, TargetModules};
 
 use crate::cache::Cache;
+use crate::local::local_packages;
 use crate::lock::{LOCK, Lock};
 use crate::resolve::{Resolution, ResolveError, from_lock};
+use crate::units::dependency_units;
 
 /// The directory `pact vendor` writes, a cache in the project.
 pub const VENDOR: &str = "vendor";
@@ -84,4 +87,52 @@ pub fn roots(resolution: &Resolution) -> BTreeMap<String, PathBuf> {
     .iter()
     .filter_map(|r| r.root.clone().map(|root| (r.name().to_owned(), root)))
     .collect()
+}
+
+/// What deploying the project to `network` takes from its packages: the
+/// modules the network has (Chainweb's genesis, the prelude, the on-chain
+/// dependencies' code, and on a local network the packages its install
+/// puts there) and the files of the packages the network's `bind` moves,
+/// which the deploy binds and sends.
+///
+/// # Errors
+///
+/// No such network, an unreadable lock or package file, or a local
+/// install that does not lower.
+pub fn plan_input(root: &Path, manifest: &Manifest, network: &str) -> Result<PlanInput, String> {
+  let net = manifest
+    .networks
+    .get(network)
+    .ok_or_else(|| format!("pact.toml has no network `{network}`"))?;
+  let prelude = match &net.kind {
+    NetworkKind::Local(l) if !l.prelude => Vec::new(),
+    _ => prelude(),
+  };
+  let mut target = TargetModules::development(&prelude)?;
+  let Some(resolution) = locked(root)? else {
+    return Ok(PlanInput {
+      target,
+      dependencies: Vec::new(),
+    });
+  };
+  for r in &resolution.packages {
+    for m in &r.modules {
+      target.define(&m.code);
+    }
+  }
+  if let NetworkKind::Local(l) = &net.kind {
+    for package in local_packages(&resolution, &l.packages, &prelude)? {
+      for file in &package.files {
+        target.define(&file.code);
+      }
+    }
+  }
+  let bound: BTreeSet<String> = resolution
+    .packages
+    .iter()
+    .filter(|r| r.package.as_ref().is_some_and(|p| net.bind.contains_key(&p.namespace)))
+    .map(|r| r.name().to_owned())
+    .collect();
+  let dependencies = dependency_units(&resolution, &bound).map_err(|e| e.to_string())?;
+  Ok(PlanInput { target, dependencies })
 }

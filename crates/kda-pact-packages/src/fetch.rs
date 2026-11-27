@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kda_chainweb_sync::NodeApi;
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_api::{Command, ExecMsg, LocalOptions, PactResult, PactRpc, Payload, PublicMeta};
+use kda_pact_api::{Command, ExecMsg, LocalOptions, ModuleDescription, PactRpc, Payload, PublicMeta};
 use kda_pact_num::Integer;
 use kda_pact_project::{Chains, GitPin};
 use kda_pact_value::{Object, PactValue};
@@ -48,12 +48,6 @@ impl Fetcher {
   }
 }
 
-/// What a chain answered for one module.
-enum Described {
-  Absent,
-  Present { hash: String, code: String },
-}
-
 fn describe_command(network: &str, chain: ChainId, module: &str) -> Command {
   let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
   let payload = Payload {
@@ -77,24 +71,6 @@ fn describe_command(network: &str, chain: ChainId, module: &str) -> Command {
   Command::new(payload.to_json(), Vec::new())
 }
 
-fn described(result: &PactResult) -> Result<Described, String> {
-  match result {
-    PactResult::Failure(e) if e.message.starts_with("Cannot find module") => Ok(Described::Absent),
-    PactResult::Failure(e) => Err(e.message.clone()),
-    PactResult::Success(PactValue::Object(o)) => {
-      let text = |field: &str| match o.get(field) {
-        Some(PactValue::String(s)) => Some(s.to_string()),
-        _ => None,
-      };
-      Ok(Described::Present {
-        hash: text("hash").ok_or("describe-module gave no hash")?,
-        code: text("code").ok_or("describe-module gave no code")?,
-      })
-    },
-    PactResult::Success(v) => Err(format!("describe-module gave {v}")),
-  }
-}
-
 impl Fetch for Fetcher {
   fn git(&mut self, url: &str, pin: &GitPin) -> Result<Checkout, String> {
     self.cache.git(url, pin)
@@ -116,9 +92,10 @@ impl Fetch for Fetcher {
           .api(network)?
           .local(chain, &command, options)
           .map_err(|e| format!("{module} on chain {chain}: {e}"))?;
-        match described(&r.result).map_err(|e| format!("{module} on chain {chain}: {e}"))? {
-          Described::Absent => {},
-          Described::Present { hash, code } => seen.entry((hash, code)).or_default().push(chain),
+        if let Some(d) =
+          ModuleDescription::from_result(&r.result).map_err(|e| format!("{module} on chain {chain}: {e}"))?
+        {
+          seen.entry((d.hash, d.code)).or_default().push(chain);
         }
       }
       if seen.is_empty() {

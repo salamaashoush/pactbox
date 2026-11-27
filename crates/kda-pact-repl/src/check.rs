@@ -478,6 +478,24 @@ pub enum BindError {
   Mismatch(Box<Mismatch>),
 }
 
+impl BindError {
+  /// The file uses a module or interface the host does not have yet,
+  /// which a file bound later could define.
+  #[must_use]
+  pub fn lacks_module(&self) -> bool {
+    matches!(
+      self,
+      Self::Lower(e) if matches!(
+        e.kind,
+        LowerErrorKind::NoSuchModule(_)
+          | LowerErrorKind::NoSuchInterface(_)
+          | LowerErrorKind::ModuleDoesNotExist(_)
+          | LowerErrorKind::NoSuchModuleMember(..)
+      )
+    )
+  }
+}
+
 impl std::fmt::Display for BindError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {

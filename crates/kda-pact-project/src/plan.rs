@@ -13,14 +13,14 @@ use kda_pact_api::SigCapability;
 use kda_pact_crypto::{blake2b_256, encode_base64url};
 use kda_pact_ir::{Governance, ModuleData};
 use kda_pact_num::Decimal;
-use kda_pact_repl::check::{DiagnosticKind, Host, analyze};
-use kda_pact_syntax::ast::{Item, SourceFile as Ast};
+use kda_pact_syntax::ast::{Expr, Item, SourceFile as Ast, SyntaxToken};
 use kda_pact_syntax::{Entry, parse};
-use kda_pact_value::{KeySet, KeySetPredicate, ModuleName, PactValue, Text};
+use kda_pact_value::{KeySet, KeySetPredicate, PactValue, Text};
 
 use crate::files::ProjectFiles;
 use crate::keys::{DevAccount, KeyRing};
-use crate::manifest::{Chains, NamespaceTarget, Network, NetworkKind, Predicate, When};
+use crate::manifest::{Chains, DataSource, NamespaceTarget, Network, NetworkKind, Predicate, When};
+use crate::target::TargetModules;
 
 /// The development network's genesis account that administers `ns`, pays
 /// for local deploys by default and funds the project's accounts.
@@ -52,9 +52,17 @@ pub struct Plan {
   pub network_id: String,
   pub local: bool,
   pub chains: Vec<ChainId>,
-  /// The home namespace the sources are written against.
+  /// The home namespace the project's sources are written against.
   pub home: String,
   pub target: NamespaceTarget,
+  /// Every home namespace the deploy binds (the project's, and those of the
+  /// dependencies it deploys) and where it goes on this network.
+  pub homes: BTreeMap<String, NamespaceTarget>,
+  /// The names each home namespace declares, which string literals may
+  /// name as `"<home>.<name>"`: keysets and modules.
+  pub names: BTreeMap<String, BTreeSet<String>>,
+  /// What the network already has, which files are bound against.
+  pub target_modules: TargetModules,
   /// Each declared keyset with this network's keys, by role.
   pub keysets: BTreeMap<String, KeySet>,
   pub gas: GasPayment,
@@ -86,7 +94,11 @@ pub struct Step {
 pub enum StepKind {
   /// Make the target namespace exist with the project's guards.
   Namespace,
+  /// A keyset `<target of home>.<name>`, with the keys of the project's
+  /// keyset `role`.
   Keyset {
+    home: String,
+    name: String,
     role: String,
   },
   /// Fund a project account on a local network.
@@ -100,13 +112,56 @@ pub enum StepKind {
 
 #[derive(Clone, Debug)]
 pub struct FileStep {
+  /// The dependency the file belongs to; `None` for the project's own.
+  pub package: Option<String>,
   pub path: String,
+  /// The namespace the file is written against.
+  pub home: String,
+  /// The file as written.
+  pub source: String,
+  /// The file as sent: `source` bound to the network's namespaces. Until
+  /// the engine binds it, `source`.
   pub text: String,
-  /// The modules and interfaces it defines, in source order.
+  /// The modules and interfaces it defines, in source order; until the
+  /// engine binds the file, only their names in the home namespace.
   pub forms: Vec<Form>,
   /// `[[deploy]]` code appended when the file is installed or upgraded.
   pub on_install: Vec<String>,
   pub on_upgrade: Vec<String>,
+  /// Message data a dependency's files read.
+  pub data: BTreeMap<String, DataSource>,
+  /// Keyset names the file's governance may use, within its namespace,
+  /// with the project's keyset role whose keys they hold.
+  pub keysets: BTreeMap<String, String>,
+}
+
+/// A dependency's contract file, as `kda-pact-packages` hands it over for
+/// the deploy to bind and send: unbound, with what the binding and the
+/// deploy need to know of its package.
+#[derive(Clone, Debug)]
+pub struct DependencyUnit {
+  pub package: String,
+  /// The package's home namespace, which the network's `bind` moves.
+  pub home: String,
+  /// Within the package, with `/` separators.
+  pub path: String,
+  pub text: String,
+  /// The package's `[package.data]`.
+  pub data: BTreeMap<String, DataSource>,
+  /// The package's `[package.keysets]`: keyset name to role.
+  pub keysets: BTreeMap<String, String>,
+  /// The names the package declares in its home namespace (keysets and
+  /// modules), which its string literals may name.
+  pub names: Vec<String>,
+}
+
+/// What planning takes besides the project: the network's existing
+/// modules and the dependency files to deploy, both from
+/// `kda-pact-packages`.
+#[derive(Clone, Debug, Default)]
+pub struct PlanInput {
+  pub target: TargetModules,
+  pub dependencies: Vec<DependencyUnit>,
 }
 
 #[derive(Clone, Debug)]
@@ -138,14 +193,16 @@ pub enum PlanError {
   NoGasPayer(String),
   /// A signer a step needs has no key on this network.
   NoSigner(String),
-  /// A file that does not parse or lower: the check's text.
+  /// A file that does not parse: its location and the error.
   Source(String),
-  Cycle(Vec<String>),
-  /// The sources go to a namespace other than their home: that is the
-  /// compiler's namespace binding.
-  NeedsBinding {
-    home: String,
-    target: String,
+  /// A dependency bound to a principal namespace other than the
+  /// project's.
+  BindTarget(String),
+  /// A dependency's keyset holds a role the project declares no keyset for.
+  NoRole {
+    package: String,
+    keyset: String,
+    role: String,
   },
   NoModule {
     step: String,
@@ -175,14 +232,13 @@ impl fmt::Display for PlanError {
       Self::NoGasPayer(n) => write!(f, "network `{n}` has no `gas-payer`"),
       Self::NoSigner(s) => write!(f, "no key for signer `{s}` on this network"),
       Self::Source(e) => write!(f, "{e}"),
-      Self::Cycle(files) => write!(
+      Self::BindTarget(home) => write!(
         f,
-        "contract files depend on each other in a cycle: {}",
-        files.join(" -> ")
+        "`{home}` is bound to a principal namespace other than the project's; bind it to the project's or to a namespace by name"
       ),
-      Self::NeedsBinding { home, target } => write!(
+      Self::NoRole { package, keyset, role } => write!(
         f,
-        "the sources are written in namespace `{home}`; deploying them under `{target}` needs the compiler's namespace binding, which kda-pact-packages provides"
+        "package `{package}` keyset `{keyset}` takes role `{role}`, but pact.toml has no [keysets.{role}]"
       ),
       Self::NoModule { step, module } => {
         write!(f, "deploy step `{step}` follows `{module}`, which no contract defines")
@@ -196,18 +252,6 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-struct NoHost;
-
-impl Host for NoHost {
-  fn module(&self, _: &ModuleName) -> Option<ModuleData> {
-    None
-  }
-
-  fn read(&self, _: &str) -> Option<Arc<str>> {
-    None
-  }
-}
-
 /// A digest of what a step sends.
 fn digest(parts: &[&str]) -> String {
   let joined = parts.join("\0");
@@ -215,15 +259,23 @@ fn digest(parts: &[&str]) -> String {
 }
 
 impl Plan {
-  /// Plans deploying `project` to its network `network`, signing with
-  /// `keys`.
+  /// Plans deploying `project` with the dependencies `input` names to its
+  /// network `network`, signing with `keys`. A dependency is deployed when
+  /// the network's `bind` moves its home namespace; the others are the
+  /// network's already, or a local network's install.
   ///
   /// # Errors
   ///
-  /// The network or a key missing, a contract that does not lower, a
-  /// dependency cycle, a deploy step that names nothing, or sources that
-  /// need a namespace binding.
-  pub fn build(project: &ProjectFiles, network: &str, keys: &KeyRing, options: PlanOptions) -> Result<Self, PlanError> {
+  /// The network or a key missing, a contract that does not parse, a
+  /// deploy step that names nothing, or a dependency bound where it cannot
+  /// go.
+  pub fn build(
+    project: &ProjectFiles,
+    network: &str,
+    keys: &KeyRing,
+    options: PlanOptions,
+    input: PlanInput,
+  ) -> Result<Self, PlanError> {
     let manifest = &project.manifest;
     let Some(config) = manifest.project.as_ref() else {
       return Err(PlanError::Source("pact.toml has no [project]".to_owned()));
@@ -235,16 +287,8 @@ impl Plan {
     let (local, network_id, chains) = network_chains(net)?;
     let keysets = keysets(project, keys)?;
     let gas = gas_payment(net, network, local, keys)?;
-    let bound = matches!(&net.namespace, NamespaceTarget::Name(n) if *n == config.namespace);
-    if !bound && !project.contracts.is_empty() {
-      return Err(PlanError::NeedsBinding {
-        home: config.namespace.clone(),
-        target: match &net.namespace {
-          NamespaceTarget::Name(n) => n.clone(),
-          NamespaceTarget::Principal { keyset } => format!("the principal namespace of keyset `{keyset}`"),
-        },
-      });
-    }
+    let (dependencies, mut homes, mut names) = bound_dependencies(net, &keysets, input.dependencies)?;
+    homes.insert(config.namespace.clone(), net.namespace.clone());
 
     let mut steps = vec![Step {
       name: "namespace".to_owned(),
@@ -252,38 +296,54 @@ impl Plan {
       digest: digest(&[&format!("{:?}", net.namespace)]),
       kind: StepKind::Namespace,
     }];
-    for (role, set) in &keysets {
-      let keys: Vec<&str> = set.keys.iter().map(|k| &**k).collect();
-      steps.push(Step {
-        name: format!("keyset {role}"),
-        chains: chains.clone(),
-        digest: digest(&[role, &keys.join(","), &set.predicate.render()]),
-        kind: StepKind::Keyset { role: role.clone() },
-      });
+    steps.extend(keyset_steps(&config.namespace, &keysets, &dependencies, &chains));
+    steps.extend(fund_steps(&config.name, net, &chains));
+    let roles: BTreeMap<String, String> = keysets.keys().map(|r| (r.clone(), r.clone())).collect();
+    let mut files = Vec::new();
+    for unit in dependencies {
+      files.push(file_step(
+        Some(unit.package),
+        unit.path,
+        unit.home,
+        unit.text,
+        unit.data,
+        unit.keysets,
+      )?);
     }
-    if let NetworkKind::Local(l) = &net.kind {
-      for name in &l.accounts {
-        let account = DevAccount::project(&config.name, name);
-        steps.push(Step {
-          name: format!("fund {name}"),
-          chains: chains.clone(),
-          digest: digest(&[&account.account, DEV_FUNDING]),
-          kind: StepKind::Fund {
-            account: account.account,
-            public: account.public,
-          },
-        });
-      }
+    for file in &project.contracts {
+      let step = file_step(
+        None,
+        file.path.clone(),
+        config.namespace.clone(),
+        file.text.clone(),
+        BTreeMap::new(),
+        roles.clone(),
+      )?;
+      let own = names.entry(config.namespace.clone()).or_default();
+      let prefix = format!("{}.", config.namespace);
+      own.extend(
+        step
+          .forms
+          .iter()
+          .filter_map(|f| f.name.strip_prefix(&prefix).map(str::to_owned)),
+      );
+      files.push(step);
     }
-    let mut files = file_steps(project)?;
+    names
+      .entry(config.namespace.clone())
+      .or_default()
+      .extend(keysets.keys().cloned());
     let transactions = deploy_steps(project, &config.namespace, &chains, keys, &mut files)?;
     for file in files {
-      let mut parts = vec![file.text.as_str()];
+      let mut parts = vec![file.home.as_str(), file.source.as_str()];
       parts.extend(file.on_install.iter().map(String::as_str));
       parts.push("\0upgrade");
       parts.extend(file.on_upgrade.iter().map(String::as_str));
       steps.push(Step {
-        name: file.path.clone(),
+        name: file
+          .package
+          .as_ref()
+          .map_or_else(|| file.path.clone(), |p| format!("{p}/{}", file.path)),
         chains: chains.clone(),
         digest: digest(&parts),
         kind: StepKind::File(file),
@@ -297,6 +357,9 @@ impl Plan {
       chains,
       home: config.namespace.clone(),
       target: net.namespace.clone(),
+      homes,
+      names,
+      target_modules: input.target,
       keysets,
       gas,
       ns_admin: local
@@ -313,6 +376,104 @@ impl Plan {
   pub fn keyset(&self, role: &str) -> Option<&KeySet> {
     self.keysets.get(role)
   }
+}
+
+/// The dependencies the network's `bind` moves, each checked against where
+/// it is bound and the roles its keysets take, with their home namespaces'
+/// targets and declared names.
+type Bound = (
+  Vec<DependencyUnit>,
+  BTreeMap<String, NamespaceTarget>,
+  BTreeMap<String, BTreeSet<String>>,
+);
+
+fn bound_dependencies(
+  net: &Network,
+  keysets: &BTreeMap<String, KeySet>,
+  units: Vec<DependencyUnit>,
+) -> Result<Bound, PlanError> {
+  let mut homes = BTreeMap::new();
+  let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+  let dependencies: Vec<DependencyUnit> = units.into_iter().filter(|u| net.bind.contains_key(&u.home)).collect();
+  for unit in &dependencies {
+    let target = net.bind[&unit.home].clone();
+    if matches!(target, NamespaceTarget::Principal { .. }) && target != net.namespace {
+      return Err(PlanError::BindTarget(unit.home.clone()));
+    }
+    for (keyset, role) in &unit.keysets {
+      if !keysets.contains_key(role) {
+        return Err(PlanError::NoRole {
+          package: unit.package.clone(),
+          keyset: keyset.clone(),
+          role: role.clone(),
+        });
+      }
+    }
+    homes.insert(unit.home.clone(), target);
+    names
+      .entry(unit.home.clone())
+      .or_default()
+      .extend(unit.names.iter().cloned());
+  }
+  Ok((dependencies, homes, names))
+}
+
+/// A step for each keyset: the project's, by role, and each deployed
+/// dependency's, under its own name with the keys of its role.
+fn keyset_steps(
+  home: &str,
+  keysets: &BTreeMap<String, KeySet>,
+  dependencies: &[DependencyUnit],
+  chains: &[ChainId],
+) -> Vec<Step> {
+  let mut wanted: BTreeSet<(String, String, String)> = keysets
+    .keys()
+    .map(|role| (home.to_owned(), role.clone(), role.clone()))
+    .collect();
+  for unit in dependencies {
+    for (keyset, role) in &unit.keysets {
+      wanted.insert((unit.home.clone(), keyset.clone(), role.clone()));
+    }
+  }
+  wanted
+    .into_iter()
+    .map(|(h, name, role)| {
+      let set = &keysets[&role];
+      let keys: Vec<&str> = set.keys.iter().map(|k| &**k).collect();
+      Step {
+        name: if h == home {
+          format!("keyset {name}")
+        } else {
+          format!("keyset {h}.{name}")
+        },
+        chains: chains.to_vec(),
+        digest: digest(&[&h, &name, &keys.join(","), &set.predicate.render()]),
+        kind: StepKind::Keyset { home: h, name, role },
+      }
+    })
+    .collect()
+}
+
+/// On a local network, a step funding each of the project's accounts.
+fn fund_steps(project: &str, net: &Network, chains: &[ChainId]) -> Vec<Step> {
+  let NetworkKind::Local(l) = &net.kind else {
+    return Vec::new();
+  };
+  l.accounts
+    .iter()
+    .map(|name| {
+      let account = DevAccount::project(project, name);
+      Step {
+        name: format!("fund {name}"),
+        chains: chains.to_vec(),
+        digest: digest(&[&account.account, DEV_FUNDING]),
+        kind: StepKind::Fund {
+          account: account.account,
+          public: account.public,
+        },
+      }
+    })
+    .collect()
 }
 
 fn public(keys: &KeyRing, signer: &str) -> Result<String, PlanError> {
@@ -487,90 +648,100 @@ fn network_chains(net: &Network) -> Result<(bool, String, Vec<ChainId>), PlanErr
   }
 }
 
-/// Each contract file lowered on its own, its modules found and the files
-/// ordered so each comes after the files defining what it uses.
-fn file_steps(project: &ProjectFiles) -> Result<Vec<FileStep>, PlanError> {
-  let mut analysed = Vec::new();
-  for file in &project.contracts {
-    let analysis = analyze(&file.path, &file.text, &NoHost);
-    if let Some(d) = analysis
-      .diagnostics
-      .iter()
-      .find(|d| matches!(d.kind, DiagnosticKind::Syntax | DiagnosticKind::Lowering(_)))
-    {
-      return Err(PlanError::Source(format!(
-        "{}:{}:{}: {}",
-        file.path, d.span.start.line, d.span.start.col, d.message
-      )));
-    }
-    let parsed = parse(&file.text, Entry::Program);
-    let codes: Vec<String> = Ast::new(&file.text, &parsed)
-      .items()
-      .filter_map(|item| match item {
-        Item::Module(m) => Some(m.0.text().to_owned()),
-        Item::Interface(i) => Some(i.0.text().to_owned()),
-        _ => None,
-      })
-      .collect();
-    let forms: Vec<Form> = analysis
-      .modules
-      .iter()
-      .zip(codes)
-      .map(|(m, code)| Form {
-        name: m.data.name().to_string(),
-        interface: matches!(m.data, ModuleData::Interface(_)),
-        governance: match &m.data {
-          ModuleData::Module(module) => Some(module.governance.clone()),
-          ModuleData::Interface(_) => None,
-        },
-        code,
-      })
-      .collect();
-    let uses: Vec<String> = analysis.external.iter().map(|(n, _)| n.to_string()).collect();
-    analysed.push((
-      FileStep {
-        path: file.path.clone(),
-        text: file.text.clone(),
-        forms,
-        on_install: Vec::new(),
-        on_upgrade: Vec::new(),
-      },
-      uses,
-    ));
+/// A contract file as planned: checked for syntax, its modules and
+/// interfaces named in its home namespace (or the one a literal
+/// `(namespace ...)` selects). Lowering, binding and the order the files
+/// go in are the engine's, once it knows where each namespace goes.
+fn file_step(
+  package: Option<String>,
+  path: String,
+  home: String,
+  text: String,
+  data: BTreeMap<String, DataSource>,
+  keysets: BTreeMap<String, String>,
+) -> Result<FileStep, PlanError> {
+  let parsed = parse(&text, Entry::Program);
+  if let Some(e) = parsed.errors.first() {
+    let (line, col) = line_col(&text, e.offset(&parsed.tokens).unwrap_or(0));
+    return Err(PlanError::Source(format!(
+      "{path}:{line}:{col}: {}",
+      e.message(&text, &parsed.tokens)
+    )));
   }
-  order(analysed)
+  let mut namespace = home.clone();
+  let mut forms = Vec::new();
+  for item in Ast::new(&text, &parsed).items() {
+    let (name, interface, code) = match item {
+      Item::Module(m) => (m.name(), false, m.0.text()),
+      Item::Interface(i) => (i.name(), true, i.0.text()),
+      Item::Expr(Expr::App(app)) => {
+        let head = match app.head() {
+          Some(Expr::Var(v)) => v.syntax().text(),
+          _ => "",
+        };
+        if let (true, Some(Expr::String(ns))) = (head == "namespace", app.args().next())
+          && let Some(ns) = ns.token().and_then(SyntaxToken::string_value)
+        {
+          namespace = ns;
+        }
+        continue;
+      },
+      _ => continue,
+    };
+    let bare = name.map(|t| t.text().to_owned()).unwrap_or_default();
+    forms.push(Form {
+      name: if namespace.is_empty() {
+        bare
+      } else {
+        format!("{namespace}.{bare}")
+      },
+      interface,
+      governance: None,
+      code: code.to_owned(),
+    });
+  }
+  Ok(FileStep {
+    package,
+    path,
+    home,
+    source: text.clone(),
+    text,
+    forms,
+    on_install: Vec::new(),
+    on_upgrade: Vec::new(),
+    data,
+    keysets,
+  })
 }
 
-/// Kahn's sort over files, ties broken by path, so the order is the same
-/// on every run.
-fn order(files: Vec<(FileStep, Vec<String>)>) -> Result<Vec<FileStep>, PlanError> {
-  let definer: BTreeMap<&str, usize> = files
+/// The forms of a bound file: each module and interface it defines, with
+/// its text as `describe-module` will give it back.
+pub(crate) fn forms_of(text: &str, modules: &[ModuleData]) -> Vec<Form> {
+  let parsed = parse(text, Entry::Program);
+  let codes = Ast::new(text, &parsed).items().filter_map(|item| match item {
+    Item::Module(m) => Some(m.0.text().to_owned()),
+    Item::Interface(i) => Some(i.0.text().to_owned()),
+    _ => None,
+  });
+  modules
     .iter()
-    .enumerate()
-    .flat_map(|(i, (f, _))| f.forms.iter().map(move |m| (m.name.as_str(), i)))
-    .collect();
-  let deps: Vec<BTreeSet<usize>> = files
-    .iter()
-    .enumerate()
-    .map(|(i, (_, uses))| {
-      uses
-        .iter()
-        .filter_map(|u| definer.get(u.as_str()).copied())
-        .filter(|d| *d != i)
-        .collect()
+    .zip(codes)
+    .map(|(m, code)| Form {
+      name: m.name().to_string(),
+      interface: matches!(m, ModuleData::Interface(_)),
+      governance: match m {
+        ModuleData::Module(module) => Some(module.governance.clone()),
+        ModuleData::Interface(_) => None,
+      },
+      code,
     })
-    .collect();
-  let mut done: Vec<usize> = Vec::new();
-  let mut left: BTreeSet<usize> = (0..files.len()).collect();
-  while !left.is_empty() {
-    let Some(&next) = left.iter().find(|i| deps[**i].iter().all(|d| done.contains(d))) else {
-      let mut cycle: Vec<String> = left.iter().map(|i| files[*i].0.path.clone()).collect();
-      cycle.sort();
-      return Err(PlanError::Cycle(cycle));
-    };
-    left.remove(&next);
-    done.push(next);
-  }
-  let mut slots: Vec<Option<FileStep>> = files.into_iter().map(|(f, _)| Some(f)).collect();
-  Ok(done.into_iter().filter_map(|i| slots[i].take()).collect())
+    .collect()
+}
+
+fn line_col(text: &str, at: u32) -> (usize, usize) {
+  let before = text.get(..at as usize).unwrap_or(text);
+  (
+    before.matches('\n').count() + 1,
+    before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1,
+  )
 }

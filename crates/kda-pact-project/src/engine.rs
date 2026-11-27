@@ -16,19 +16,24 @@ use std::sync::Arc;
 
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{
-  Command, CommandResult, ExecMsg, PactResult, PactRpc, Payload, PublicMeta, SigCapability, Signer, UserSig,
+  Command, CommandResult, ExecMsg, ModuleDescription, PactResult, PactRpc, Payload, PublicMeta, SigCapability, Signer,
+  UserSig,
 };
 use kda_pact_crypto::PactHash;
-use kda_pact_ir::Governance;
+use kda_pact_ir::bind::Binding;
+use kda_pact_ir::{Governance, ModuleData};
 use kda_pact_num::Integer;
+use kda_pact_repl::check::{BindError, bind_file};
+use kda_pact_value::NamespaceName;
 use kda_pact_value::json::Json;
 use kda_pact_value::names::Field;
 use kda_pact_value::{Guard, KeySet, KeySetPredicate, Object, PactValue, QualifiedName, Text, Time};
 
 use crate::journal::{Journal, Pending, Record};
-use crate::manifest::{NamespaceTarget, When};
-use crate::plan::{BLOCK_GAS_LIMIT, DEV_FUNDING, FileStep, Plan, Step, StepKind};
+use crate::manifest::{DataSource, NamespaceTarget, When};
+use crate::plan::{BLOCK_GAS_LIMIT, DEV_FUNDING, FileStep, Plan, Step, StepKind, forms_of};
 use crate::surface::{breaking, surface};
+use crate::target::TargetModules;
 
 /// The time-to-live of every command a deploy sends, in seconds.
 const TTL: i64 = 3600;
@@ -292,8 +297,10 @@ enum Probe {
   Refuse(String),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Outstanding {
+  /// Naming the principal namespace a home namespace goes to.
+  Derive(String),
   Check,
   Unit(usize),
   Poll(ChainId),
@@ -315,7 +322,14 @@ pub struct Engine {
   step: usize,
   units: Vec<Unit>,
   outstanding: Option<Outstanding>,
-  namespace: Option<String>,
+  /// Where each home namespace goes, once known: a principal namespace is
+  /// named by the target's `ns` before anything is bound.
+  targets: BTreeMap<String, String>,
+  /// The files are bound and the check before sending is queued.
+  prepared: bool,
+  /// The target's modules and every bound file's, which code on chain is
+  /// lowered against to compare an upgrade with.
+  host: TargetModules,
   /// The keys that satisfy the namespace's user guard, per chain.
   ns_signers: BTreeMap<ChainId, Vec<String>>,
   /// Chains on which a dry run has planned a step.
@@ -408,26 +422,8 @@ fn keyset_of(v: Option<&PactValue>) -> Option<&KeySet> {
 }
 
 /// `describe-module`'s answer: absent, or the hash and code on chain.
-enum Described {
-  Absent,
-  Present { hash: String, code: String },
-}
-
-fn described(r: &CommandResult) -> Result<Described, String> {
-  if let Some(message) = failure(r) {
-    return if message.starts_with("Cannot find module") {
-      Ok(Described::Absent)
-    } else {
-      Err(message.to_owned())
-    };
-  }
-  let v = success(r).ok_or("no result")?;
-  let hash = field(v, "hash").and_then(text).ok_or("describe-module gave no hash")?;
-  let code = field(v, "code").and_then(text).unwrap_or_default();
-  Ok(Described::Present {
-    hash: hash.to_owned(),
-    code: code.to_owned(),
-  })
+fn described(r: &CommandResult) -> Result<Option<ModuleDescription>, String> {
+  ModuleDescription::from_result(&r.result)
 }
 
 impl Engine {
@@ -435,12 +431,13 @@ impl Engine {
   /// network. A dry run probes and preflights, and sends nothing.
   #[must_use]
   pub fn new(plan: Plan, journal: Journal, dry_run: bool, now: Time) -> Self {
-    let queue: Vec<(usize, ChainId)> = plan
-      .steps
+    let targets = plan
+      .homes
       .iter()
-      .enumerate()
-      .filter(|(_, s)| matches!(&s.kind, StepKind::File(_)))
-      .flat_map(|(i, s)| s.chains.iter().map(move |c| (i, *c)))
+      .filter_map(|(home, target)| match target {
+        NamespaceTarget::Name(n) => Some((home.clone(), n.clone())),
+        NamespaceTarget::Principal { .. } => None,
+      })
       .collect();
     let mut records = Vec::new();
     if !dry_run {
@@ -449,17 +446,16 @@ impl Engine {
       });
     }
     Self {
-      check: (!queue.is_empty()).then_some(Check {
-        queue,
-        answers: Vec::new(),
-      }),
+      check: None,
       plan,
       journal,
       dry_run,
       step: 0,
       units: Vec::new(),
       outstanding: None,
-      namespace: None,
+      targets,
+      prepared: false,
+      host: TargetModules::new(),
       ns_signers: BTreeMap::new(),
       planned: BTreeSet::new(),
       outcomes: Vec::new(),
@@ -486,13 +482,19 @@ impl Engine {
   pub fn next(&mut self, now: Time) -> Next {
     assert!(self.outstanding.is_none(), "answer the last request first");
     self.now = now;
+    if !self.prepared {
+      if let Some(request) = self.next_derive() {
+        return Next::Request(request);
+      }
+      self.prepare();
+    }
     if let Some(request) = self.next_check() {
       return Next::Request(request);
     }
     loop {
       if self.stopped || self.step >= self.plan.steps.len() {
         return Next::Done(Report {
-          namespace: self.namespace.clone(),
+          namespace: self.targets.get(&self.plan.home).cloned(),
           outcomes: std::mem::take(&mut self.outcomes),
         });
       }
@@ -515,10 +517,199 @@ impl Engine {
       return;
     };
     match outstanding {
+      Outstanding::Derive(home) => self.answer_derive(&home, response),
       Outstanding::Check => self.answer_check(response),
       Outstanding::Unit(i) => self.answer_unit(i, response),
       Outstanding::Poll(chain) => self.answer_poll(chain, response),
     }
+  }
+
+  /// A `/local` naming the principal namespace of the first home
+  /// namespace bound to one and not named yet.
+  fn next_derive(&mut self) -> Option<Request> {
+    let (home, keyset) = self.plan.homes.iter().find_map(|(home, target)| match target {
+      NamespaceTarget::Principal { keyset } if !self.targets.contains_key(home) => Some((home.clone(), keyset.clone())),
+      _ => None,
+    })?;
+    let chain = self.plan.chains.first().copied()?;
+    let guard = self.plan.keyset(&keyset).cloned()?;
+    let query = Run::query(
+      "(ns.create-principal-namespace (read-keyset \"ks\"))".to_owned(),
+      object(vec![("ks", keyset_value(&guard))]),
+      vec![self.gas_signer()],
+    );
+    let command = self.command(chain, &query, BLOCK_GAS_LIMIT, "derive");
+    self.outstanding = Some(Outstanding::Derive(home));
+    Some(Request::Local {
+      chain,
+      command,
+      preflight: false,
+    })
+  }
+
+  fn answer_derive(&mut self, home: &str, response: Response) {
+    let chain = self.plan.chains.first().copied().unwrap_or(ChainId(0));
+    let named = match response {
+      Response::Local(Ok(r)) => match success(&r).and_then(text) {
+        Some(name) => Ok(name.to_owned()),
+        None => Err(failure(&r).unwrap_or("no principal namespace").to_owned()),
+      },
+      Response::Local(Err(e)) => Err(e),
+      _ => Err("unexpected answer".to_owned()),
+    };
+    match named {
+      Ok(name) => {
+        self.targets.insert(home.to_owned(), name);
+      },
+      Err(e) => {
+        self.push(Outcome::new("namespace", chain, Status::Refused, "skip", e));
+        self.stopped = true;
+        self.prepared = true;
+      },
+    }
+  }
+
+  /// Binds every file, the dependencies' and the project's, to the
+  /// network's namespaces through the checker's binding
+  /// (`kda_pact_repl::check::bind_file`), in an order where each comes
+  /// after the files defining what it uses, and queues the check before
+  /// sending.
+  fn prepare(&mut self) {
+    self.prepared = true;
+    if self.stopped {
+      return;
+    }
+    let mut binding = Binding::new();
+    for (home, names) in &self.plan.names {
+      if let Some(target) = self.targets.get(home) {
+        binding.bind(
+          NamespaceName(Text::from(home.as_str())),
+          NamespaceName(Text::from(target.as_str())),
+          names.iter().map(|n| Text::from(n.as_str())),
+        );
+      }
+    }
+    let mut host = self.plan.target_modules.clone();
+    let files: Vec<usize> = (0..self.plan.steps.len())
+      .filter(|&i| matches!(self.plan.steps[i].kind, StepKind::File(_)))
+      .collect();
+    let mut pending = files.clone();
+    let mut order = Vec::new();
+    while !pending.is_empty() {
+      let mut deferred = Vec::new();
+      let mut first_lack = None;
+      for &i in &pending {
+        match self.bind_step(i, &host, &binding) {
+          Ok(modules) => {
+            for m in modules {
+              host.insert(m);
+            }
+            order.push(i);
+          },
+          Err(e) if e.lacks_module() => {
+            first_lack.get_or_insert((i, e.to_string()));
+            deferred.push(i);
+          },
+          Err(e) => return self.refuse_binding(i, &e.to_string()),
+        }
+      }
+      if deferred.len() == pending.len() {
+        if let Some((i, e)) = first_lack {
+          return self.refuse_binding(i, &e);
+        }
+        break;
+      }
+      pending = deferred;
+    }
+    let mut steps: Vec<Option<Step>> = self.plan.steps.drain(..).map(Some).collect();
+    let bound: Vec<Step> = order.iter().filter_map(|&i| steps[i].take()).collect();
+    for (slot, step) in files.iter().zip(bound) {
+      steps[*slot] = Some(step);
+    }
+    self.plan.steps = steps.into_iter().flatten().collect();
+    let project = self.targets.get(&self.plan.home).cloned();
+    for i in 0..self.plan.steps.len() {
+      if let StepKind::Transaction(tx) = &self.plan.steps[i].kind {
+        let name = self.plan.steps[i].name.clone();
+        let bind = |code: &str| {
+          bind_file(
+            &name,
+            code,
+            &host,
+            project.as_ref().map(|p| NamespaceName(Text::from(p.as_str()))).as_ref(),
+            &binding,
+          )
+        };
+        let code = match bind(&tx.code) {
+          Ok(f) => f.text,
+          Err(e) => return self.refuse_binding(i, &e.to_string()),
+        };
+        let check = match tx.check.as_deref().map(bind).transpose() {
+          Ok(c) => c.map(|f| f.text),
+          Err(e) => return self.refuse_binding(i, &e.to_string()),
+        };
+        if let StepKind::Transaction(tx) = &mut self.plan.steps[i].kind {
+          tx.code = code;
+          tx.check = check;
+        }
+      }
+    }
+    self.host = host;
+    let queue: Vec<(usize, ChainId)> = self
+      .plan
+      .steps
+      .iter()
+      .enumerate()
+      .filter(|(_, s)| matches!(&s.kind, StepKind::File(_)))
+      .flat_map(|(i, s)| s.chains.iter().map(move |c| (i, *c)))
+      .collect();
+    self.check = (!queue.is_empty()).then_some(Check {
+      queue,
+      answers: Vec::new(),
+    });
+  }
+
+  /// Binds the file of step `i` and the code its install and upgrade
+  /// append; the modules it defines.
+  fn bind_step(&mut self, i: usize, host: &TargetModules, binding: &Binding) -> Result<Vec<ModuleData>, BindError> {
+    let StepKind::File(file) = &self.plan.steps[i].kind else {
+      return Ok(Vec::new());
+    };
+    let namespace = self
+      .targets
+      .get(&file.home)
+      .map(|t| NamespaceName(Text::from(t.as_str())));
+    let bound = bind_file(&file.path, &file.source, host, namespace.as_ref(), binding)?;
+    let mut after = host.clone();
+    for m in &bound.modules {
+      after.insert(m.clone());
+    }
+    let extra = |code: &String| bind_file(&file.path, code, &after, namespace.as_ref(), binding).map(|f| f.text);
+    let on_install = file.on_install.iter().map(extra).collect::<Result<Vec<_>, _>>()?;
+    let on_upgrade = file.on_upgrade.iter().map(extra).collect::<Result<Vec<_>, _>>()?;
+    let forms = forms_of(&bound.text, &bound.modules);
+    let modules = bound.modules.clone();
+    if let StepKind::File(file) = &mut self.plan.steps[i].kind {
+      file.text = bound.text;
+      file.forms = forms;
+      file.on_install = on_install;
+      file.on_upgrade = on_upgrade;
+    }
+    Ok(modules)
+  }
+
+  fn refuse_binding(&mut self, i: usize, message: &str) {
+    let step = &self.plan.steps[i];
+    let chain = step.chains.first().copied().unwrap_or(ChainId(0));
+    let name = step.name.clone();
+    self.push(Outcome::new(
+      &name,
+      chain,
+      Status::Refused,
+      "skip",
+      format!("does not bind: {message}"),
+    ));
+    self.stopped = true;
   }
 
   fn next_check(&mut self) -> Option<Request> {
@@ -585,7 +776,7 @@ impl Engine {
   /// the plan accepts that module's break.
   fn breaking(&mut self, file: &FileStep, answers: &[CommandResult]) -> Result<(), String> {
     for (form, answer) in file.forms.iter().zip(answers) {
-      let Ok(Described::Present { code, .. }) = described(answer) else {
+      let Ok(Some(ModuleDescription { code, .. })) = described(answer) else {
         continue;
       };
       if form.interface || code == form.code || self.accepts_break(&form.name) {
@@ -597,8 +788,8 @@ impl Engine {
         .breaks
         .entry(key)
         .or_insert_with(|| {
-          let old = surface(namespace.as_deref(), &code)?;
-          let new = surface(namespace.as_deref(), &form.code)?;
+          let old = surface(namespace.as_deref(), &code, &self.host)?;
+          let new = surface(namespace.as_deref(), &form.code, &self.host)?;
           Ok(breaking(&old, &new))
         })
         .clone();
@@ -1200,15 +1391,16 @@ impl Engine {
   }
 
   fn file_signers(&self, chain: ChainId, file: &FileStep) -> Vec<(String, Vec<SigCapability>)> {
-    let ns = self.namespace.clone().unwrap_or_default();
+    let ns = self.targets.get(&file.home).cloned().unwrap_or_default();
     let mut extra = Vec::new();
-    for key in self.ns_signers.get(&chain).into_iter().flatten() {
+    for key in self.namespace_signers(chain, &ns) {
       extra.extend(cap("pact.NAMESPACE", vec![string(&ns)]).map(|c| (key.clone(), c)));
     }
     for form in &file.forms {
       match &form.governance {
         Some(Governance::KeySet(ksn)) => {
-          if let Some(ks) = self.plan.keysets.get(&*ksn.name) {
+          let role = file.keysets.get(&*ksn.name);
+          if let Some(ks) = role.and_then(|r| self.plan.keysets.get(r)) {
             for key in &ks.keys {
               extra.extend(cap("pact.MODULE_KEYSET", vec![string(&form.name)]).map(|c| (key.to_string(), c)));
             }
@@ -1227,11 +1419,23 @@ impl Engine {
     self.signers(extra)
   }
 
+  /// The keys that satisfy namespace `ns`'s user guard on `chain`: the
+  /// project's namespace's as its namespace step found them; none for a
+  /// namespace a dependency is bound to by name, whose user guard is its
+  /// own business.
+  fn namespace_signers(&self, chain: ChainId, ns: &str) -> Vec<String> {
+    if self.targets.get(&self.plan.home).is_some_and(|p| p == ns) {
+      self.ns_signers.get(&chain).cloned().unwrap_or_default()
+    } else {
+      Vec::new()
+    }
+  }
+
   fn probe(&mut self, chain: ChainId, answers: &[CommandResult]) -> Probe {
     let step = self.plan.steps[self.step].clone();
     match &step.kind {
       StepKind::Namespace => self.probe_namespace(chain, answers),
-      StepKind::Keyset { role } => self.probe_keyset(chain, role, answers),
+      StepKind::Keyset { home, name, role } => self.probe_keyset(chain, home, name, role, answers),
       StepKind::Fund { account, public } => probe_fund(account, public, answers),
       StepKind::File(file) => self.probe_file(chain, file, answers),
       StepKind::Transaction(tx) => self.probe_transaction(&step, chain, tx, answers),
@@ -1252,7 +1456,6 @@ impl Engine {
     let Some(found) = answers.first() else {
       return Probe::Ask(format!("(describe-namespace {})", literal(name)), object(Vec::new()));
     };
-    self.namespace = Some(name.to_owned());
     if failure(found).is_some_and(|m| m.starts_with("Namespace not found")) {
       let Some(admin) = self.plan.ns_admin.clone().filter(|_| self.plan.local) else {
         return Probe::Refuse(format!("namespace `{name}` does not exist on {}", self.plan.network));
@@ -1290,14 +1493,10 @@ impl Engine {
       return Probe::Refuse(format!("no keyset `{keyset}`"));
     };
     let data = object(vec![("ks", keyset_value(&guard))]);
-    let Some(derived) = answers.first() else {
-      return Probe::Ask("(ns.create-principal-namespace (read-keyset \"ks\"))".to_owned(), data);
+    let Some(name) = self.targets.get(&self.plan.home).cloned() else {
+      return Probe::Refuse("the principal namespace was not named".to_owned());
     };
-    let Some(name) = success(derived).and_then(text).map(str::to_owned) else {
-      return Probe::Refuse(failure(derived).unwrap_or("no principal namespace").to_owned());
-    };
-    self.namespace = Some(name.clone());
-    let Some(found) = answers.get(1) else {
+    let Some(found) = answers.first() else {
       return Probe::Ask(format!("(describe-namespace {})", literal(&name)), object(Vec::new()));
     };
     let ours: Vec<String> = guard.keys.iter().map(ToString::to_string).collect();
@@ -1352,14 +1551,14 @@ impl Engine {
     })
   }
 
-  fn probe_keyset(&mut self, chain: ChainId, role: &str, answers: &[CommandResult]) -> Probe {
-    let Some(ns) = self.namespace.clone() else {
-      return Probe::Refuse("the namespace is not known".to_owned());
+  fn probe_keyset(&mut self, chain: ChainId, home: &str, local: &str, role: &str, answers: &[CommandResult]) -> Probe {
+    let Some(ns) = self.targets.get(home).cloned() else {
+      return Probe::Refuse(format!("namespace `{home}` was not named"));
     };
     let Some(wanted) = self.plan.keyset(role).cloned() else {
       return Probe::Refuse(format!("no keyset `{role}`"));
     };
-    let name = format!("{ns}.{role}");
+    let name = format!("{ns}.{local}");
     let Some(found) = answers.first() else {
       return Probe::Ask(format!("(describe-keyset {})", literal(&name)), object(Vec::new()));
     };
@@ -1371,7 +1570,7 @@ impl Engine {
     let data = object(vec![("ks", keyset_value(&wanted))]);
     if failure(found).is_some_and(|m| m.starts_with("Cannot find keyset")) {
       let mut extra = Vec::new();
-      for key in self.ns_signers.get(&chain).into_iter().flatten() {
+      for key in self.namespace_signers(chain, &ns) {
         extra.extend(cap("pact.NAMESPACE", vec![string(&ns)]).map(|c| (key.clone(), c)));
       }
       return Probe::Run(Run {
@@ -1402,10 +1601,22 @@ impl Engine {
     })
   }
 
-  fn file_data(&self, upgrade: bool) -> PactValue {
+  /// The message data a file reads: whether this is an upgrade, the
+  /// project's keysets by role, and a dependency's declared data, its
+  /// namespace and keyset names as bound.
+  fn file_data(&self, file: &FileStep, upgrade: bool) -> PactValue {
     let mut fields: Vec<(&str, PactValue)> = vec![(self.plan.upgrade_key.as_str(), PactValue::Bool(upgrade))];
     for (role, ks) in &self.plan.keysets {
       fields.push((role.as_str(), keyset_value(ks)));
+    }
+    let ns = self.targets.get(&file.home).cloned().unwrap_or_default();
+    for (key, source) in &file.data {
+      let value = match source {
+        DataSource::Namespace => string(&ns),
+        DataSource::Keyset(k) => string(&format!("{ns}.{k}")),
+        DataSource::Value(j) => PactValue::from_json(j).unwrap_or(PactValue::Unit),
+      };
+      fields.push((key.as_str(), value));
     }
     object(fields)
   }
@@ -1427,7 +1638,7 @@ impl Engine {
       Err(e) => return Probe::Refuse(e),
     };
     let signers = self.file_signers(chain, file);
-    if present.iter().all(|d| matches!(d, Described::Absent)) {
+    if present.iter().all(Option::is_none) {
       let mut code = file.text.clone();
       for extra in &file.on_install {
         code.push('\n');
@@ -1437,7 +1648,7 @@ impl Engine {
       return Probe::Run(Run {
         action: "install",
         code,
-        data: self.file_data(false),
+        data: self.file_data(file, false),
         signers,
         sender: None,
         detail: names.join(", "),
@@ -1451,7 +1662,7 @@ impl Engine {
         .collect();
       return Probe::Ask(
         format!("{}\n[{}]", file.text, describes.join(" ")),
-        self.file_data(true),
+        self.file_data(file, true),
       );
     };
     if let Some(message) = failure(probed) {
@@ -1467,9 +1678,9 @@ impl Engine {
     let mut changes = Vec::new();
     for ((form, before), after) in file.forms.iter().zip(&present).zip(&new_hashes) {
       match before {
-        Described::Present { hash, .. } if hash == after => {},
-        Described::Present { hash, .. } => changes.push(format!("{}: {hash} -> {after}", form.name)),
-        Described::Absent => changes.push(format!("{}: new, {after}", form.name)),
+        Some(ModuleDescription { hash, .. }) if hash == after => {},
+        Some(ModuleDescription { hash, .. }) => changes.push(format!("{}: {hash} -> {after}", form.name)),
+        None => changes.push(format!("{}: new, {after}", form.name)),
       }
     }
     if changes.is_empty() {
@@ -1483,7 +1694,7 @@ impl Engine {
     Probe::Run(Run {
       action: "upgrade",
       code,
-      data: self.file_data(true),
+      data: self.file_data(file, true),
       signers,
       sender: None,
       detail: changes.join("; "),
@@ -1581,19 +1792,19 @@ fn probe_fund(account: &str, public: &str, answers: &[CommandResult]) -> Probe {
 /// cannot upgrade an interface. `Ok(Some(_))` when every form is on chain
 /// with the file's text, `Ok(None)` when no interface is on chain.
 fn interfaces(file: &FileStep, answers: &[CommandResult]) -> Result<Option<String>, String> {
-  let described: Vec<Described> = answers.iter().map(described).collect::<Result<_, _>>()?;
+  let described: Vec<Option<ModuleDescription>> = answers.iter().map(described).collect::<Result<_, _>>()?;
   let deployed_interface = file
     .forms
     .iter()
     .zip(&described)
-    .find(|(m, d)| m.interface && matches!(d, Described::Present { .. }));
+    .find(|(m, d)| m.interface && d.is_some());
   let Some((interface, _)) = deployed_interface else {
     return Ok(None);
   };
   let mut changed = Vec::new();
   for (form, d) in file.forms.iter().zip(&described) {
     match d {
-      Described::Present { code, .. } if *code == form.code => {},
+      Some(ModuleDescription { code, .. }) if *code == form.code => {},
       _ => changed.push(form),
     }
   }

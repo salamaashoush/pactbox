@@ -29,7 +29,9 @@ pub mod aeson {
   pub use crate::json::{At, Decoded, Member, Obj, Path, decode, fail, type_name};
 }
 pub use request::{ApiKeyPair, ApiPublicMeta, ApiRequest, ApiSigner, RequestError, RequestFiles};
-pub use result::{CommandResult, ErrorInfo, FailureReport, OnChainError, PactEvent, PactResult, RequestKey};
+pub use result::{
+  CommandResult, ErrorInfo, FailureReport, ModuleDescription, OnChainError, PactEvent, PactResult, RequestKey,
+};
 pub use sig_data::{KeyFile, SigData, add_sigs, combine_sigs, sign_hash};
 pub use verify::{CommandError, VerifiedCommand, verify_user_sig};
 pub use yaml::{PathElement, YamlError, emit_yaml, parse_yaml};

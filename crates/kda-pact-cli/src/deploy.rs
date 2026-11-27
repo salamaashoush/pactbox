@@ -109,7 +109,8 @@ pub(crate) fn run(args: &DeployArgs, style: Style) -> ExitCode {
       },
       ..DeployOptions::default()
     };
-    deploy(&files, &network, &options, &secrets()).map_err(|e| e.to_string())
+    let input = kda_pact_packages::plan_input(&files.root, &files.manifest, &network)?;
+    deploy(&files, &network, &options, &secrets(), input).map_err(|e| e.to_string())
   });
   match outcome {
     Ok(report) => {

@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{Command, CommandResult};
 use kda_pact_project::{
-  Engine, Journal, KeyRing, Manifest, Next, Plan, PlanOptions, ProjectFiles, Record, Request, Response, dev_accounts,
+  Engine, Journal, KeyRing, Manifest, Next, Plan, PlanInput, PlanOptions, ProjectFiles, Record, Request, Response,
+  dev_accounts,
 };
 use kda_pact_value::Time;
 
@@ -39,7 +40,13 @@ fn plan() -> Fallible<Plan> {
     contracts: Vec::new(),
     steps: BTreeMap::new(),
   };
-  Ok(Plan::build(&files, "local", &keys, PlanOptions::default())?)
+  Ok(Plan::build(
+    &files,
+    "local",
+    &keys,
+    PlanOptions::default(),
+    PlanInput::default(),
+  )?)
 }
 
 fn interrupted(command: &Command) -> Journal {

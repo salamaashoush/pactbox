@@ -19,7 +19,7 @@ use crate::files::ProjectFiles;
 use crate::journal::{Journal, Record};
 use crate::keys::{Key, KeyError, KeyRing, dev_accounts};
 use crate::manifest::NetworkKind;
-use crate::plan::{Plan, PlanError, PlanOptions};
+use crate::plan::{Plan, PlanError, PlanInput, PlanOptions};
 
 #[derive(Clone, Debug)]
 pub struct DeployOptions {
@@ -72,8 +72,8 @@ fn now() -> Time {
   )
 }
 
-/// Deploys `project` to its network `network`; `env` reads the
-/// environment variables signers name.
+/// Deploys `project` with the dependencies `input` names to its network
+/// `network`, with the key material `secrets` gives.
 ///
 /// # Errors
 ///
@@ -84,6 +84,7 @@ pub fn deploy(
   network: &str,
   options: &DeployOptions,
   secrets: &Secrets<'_>,
+  input: PlanInput,
 ) -> Result<Report, DeployError> {
   let manifest = &project.manifest;
   let net = manifest
@@ -105,7 +106,7 @@ pub fn deploy(
   for account in dev_accounts(name, net) {
     keys.insert(format!("development account {}", account.name), account.key());
   }
-  let plan = Plan::build(project, network, &keys, options.plan.clone()).map_err(DeployError::Plan)?;
+  let plan = Plan::build(project, network, &keys, options.plan.clone(), input).map_err(DeployError::Plan)?;
   let url = match (&options.url, &net.kind) {
     (Some(url), _) => url.clone(),
     (None, NetworkKind::Remote(r)) => r.url.clone(),

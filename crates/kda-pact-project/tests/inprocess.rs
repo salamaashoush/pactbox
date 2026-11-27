@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use kda_pact_network::{ChainGraph, ChainwebVersion, Mining, Network, NetworkConfig};
 use kda_pact_project::{
-  Journal, KeyRing, Plan, PlanOptions, ProjectFiles, Status, deploy_in_process, dev_accounts, scaffold,
+  Journal, KeyRing, Plan, PlanInput, PlanOptions, ProjectFiles, Status, TargetModules, deploy_in_process, dev_accounts,
+  scaffold,
 };
 
 #[test]
@@ -34,7 +35,14 @@ fn a_project_in_memory_deploys_to_an_in_process_network() {
   for a in dev_accounts("todos", net) {
     keys.insert(a.name.clone(), a.key());
   }
-  let plan = || Plan::build(&project, "local", &keys, PlanOptions::default()).unwrap();
+  let target = TargetModules::development(&kda_pact_network::prelude()).unwrap();
+  let plan = || {
+    let input = PlanInput {
+      target: target.clone(),
+      dependencies: Vec::new(),
+    };
+    Plan::build(&project, "local", &keys, PlanOptions::default(), input).unwrap()
+  };
 
   let (report, records) = deploy_in_process(&mut network, plan(), Journal::default(), &keys);
   assert!(report.complete(), "{:#?}", report.outcomes);

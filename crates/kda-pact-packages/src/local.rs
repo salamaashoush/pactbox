@@ -7,55 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use kda_pact_api::{PactRpc, parse_yaml};
-use kda_pact_ir::ModuleData;
+use kda_pact_api::parse_yaml;
 use kda_pact_network::{LocalFile, LocalPackage};
-use kda_pact_project::{Code, Data, DataSource, Package, When};
-use kda_pact_repl::check::{Host, analyze, bind_file};
+use kda_pact_project::{Code, Data, DataSource, Package, TargetModules, When};
+use kda_pact_repl::check::bind_file;
 use kda_pact_value::{Field, KeySetName, ModuleName, NamespaceName, Object, PactValue, Text};
 
 use crate::resolve::{Resolution, Resolved};
 use crate::units::{binding, units};
-
-/// The modules a fresh local network has: Chainweb's development genesis,
-/// then `prelude` when it is installed.
-struct Local {
-  modules: BTreeMap<ModuleName, ModuleData>,
-}
-
-impl Host for Local {
-  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
-    self.modules.get(name).cloned()
-  }
-
-  fn read(&self, _: &str) -> Option<Arc<str>> {
-    None
-  }
-}
-
-impl Local {
-  fn new(prelude: &[LocalPackage]) -> Result<Self, String> {
-    let mut local = Self {
-      modules: BTreeMap::new(),
-    };
-    let genesis = kda_pact_network::genesis::development().map_err(|e| e.to_string())?;
-    let codes = genesis.iter().filter_map(|(_, tx)| match &tx.payload.rpc {
-      PactRpc::Exec(e) => Some(e.code.clone()),
-      PactRpc::Continuation(_) => None,
-    });
-    let prelude = prelude.iter().flat_map(|p| p.files.iter().map(|f| f.code.clone()));
-    for code in codes.chain(prelude) {
-      local.define(&code);
-    }
-    Ok(local)
-  }
-
-  fn define(&mut self, code: &str) {
-    for m in analyze("genesis.pact", code, self).modules {
-      self.modules.insert(m.data.name().clone(), m.data);
-    }
-  }
-}
 
 fn ns(s: &str) -> NamespaceName {
   NamespaceName(Text::from(s))
@@ -119,7 +78,7 @@ pub fn local_packages(
   prelude: &[LocalPackage],
 ) -> Result<Vec<LocalPackage>, String> {
   let wanted = closure(resolution, names);
-  let mut local = Local::new(prelude)?;
+  let mut local = TargetModules::development(prelude)?;
   let home = binding(resolution, &BTreeMap::new());
   let mut out = Vec::new();
   for r in resolution.packages.iter().filter(|r| wanted.contains(r.name())) {
@@ -129,7 +88,7 @@ pub fn local_packages(
       let mut files = Vec::new();
       for unit in units(resolution, &only, &home, &local).map_err(|e| e.to_string())? {
         for m in &unit.file.modules {
-          local.modules.insert(m.name().clone(), m.clone());
+          local.insert(m.clone());
         }
         files.push(LocalFile {
           name: format!("{}/{}", unit.package, unit.path),
@@ -159,12 +118,12 @@ pub fn local_packages(
           continue;
         };
         let name = ModuleName::new(m.name.split_once('.').map_or("", |(_, n)| n), Some(ns(namespace)));
-        if local.modules.contains_key(&name) {
+        if local.contains(&name) {
           continue;
         }
         let file = bind_file(&m.name, &m.code, &local, Some(&ns(namespace)), &home).map_err(|e| e.to_string())?;
         for module in file.modules {
-          local.modules.insert(module.name().clone(), module);
+          local.insert(module);
         }
         out.push(LocalPackage {
           namespace: ns(namespace),

@@ -22,6 +22,7 @@ mod manifest;
 mod plan;
 mod scaffold;
 mod surface;
+mod target;
 
 #[cfg(feature = "node")]
 pub use driver::{DeployError, DeployOptions, Secrets, deploy, journal_dir};
@@ -32,7 +33,8 @@ pub use journal::{Journal, JournalError, Pending, Record};
 pub use keys::{DevAccount, Key, KeyError, KeyRing, dev_accounts};
 pub use keystore::{Keystore, KeystoreError, StoredKey};
 pub use plan::{
-  BLOCK_GAS_LIMIT, DEV_FUNDING, FileStep, Form, GasPayment, Plan, PlanError, PlanOptions, Step, StepKind, TxStep,
+  BLOCK_GAS_LIMIT, DEV_FUNDING, DependencyUnit, FileStep, Form, GasPayment, Plan, PlanError, PlanInput, PlanOptions,
+  Step, StepKind, TxStep,
 };
 
 pub use error::{ManifestError, ManifestErrors};
@@ -42,6 +44,7 @@ pub use manifest::{
   SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
 };
 pub use scaffold::{ScaffoldError, ScaffoldFile, scaffold};
+pub use target::TargetModules;
 
 /// The manifest's file name.
 pub const MANIFEST: &str = "pact.toml";
