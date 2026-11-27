@@ -202,7 +202,7 @@ fn deploy_sends_a_project_to_an_in_browser_network_once() {
     );
   }
   let mut p = p;
-  let first: Value = serde_json::from_str(&p.deploy()).unwrap();
+  let first: Value = serde_json::from_str(&p.deploy("")).unwrap();
   assert_eq!(first["ok"], json!(true), "{first}");
   let install = first["outcomes"]
     .as_array()
@@ -212,7 +212,7 @@ fn deploy_sends_a_project_to_an_in_browser_network_once() {
     .map(|o| (o["status"].clone(), o["action"].clone()))
     .collect::<Vec<_>>();
   assert_eq!(install, vec![(json!("done"), json!("install")); 2]);
-  let again: Value = serde_json::from_str(&p.deploy()).unwrap();
+  let again: Value = serde_json::from_str(&p.deploy("")).unwrap();
   assert!(
     again["outcomes"]
       .as_array()
@@ -394,7 +394,7 @@ fn a_send_is_signed_with_development_keys_mined_and_polled() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_plan_sends_nothing_and_a_reset_forgets_the_deploy() {
   let mut p = project();
-  let planned = parsed(&p.plan());
+  let planned = parsed(&p.plan(""));
   let statuses: Vec<&str> = planned["outcomes"]
     .as_array()
     .unwrap()
@@ -407,9 +407,9 @@ fn a_plan_sends_nothing_and_a_reset_forgets_the_deploy() {
   );
   assert_eq!(parsed(&p.describe(0, "todos.todos")), json!({ "absent": true }));
 
-  assert_eq!(parsed(&p.deploy())["ok"], true);
+  assert_eq!(parsed(&p.deploy(""))["ok"], true);
   assert!(parsed(&p.describe(0, "todos.todos"))["hash"].is_string());
-  let again = parsed(&p.plan());
+  let again = parsed(&p.plan(""));
   assert!(
     again["outcomes"]
       .as_array()
@@ -431,7 +431,7 @@ fn a_surface_is_checked_against_the_modules_its_chain_holds() {
     "pact/helper.pact",
     "(namespace \"todos\")\n(module helper \"todos.admin\"\n  (defun read-it (id:string) (todos.get-message id))\n)\n",
   );
-  assert_eq!(parsed(&p.deploy())["ok"], true);
+  assert_eq!(parsed(&p.deploy(""))["ok"], true);
   let helper = parsed(&p.surface(0, "todos.helper"));
   assert_eq!(helper["checked"], true, "{helper}");
   let read_it = helper["defs"]
@@ -578,8 +578,193 @@ fn a_call_argument_written_as_pact_goes_into_the_code() {
     .unwrap();
   assert_eq!(
     transfer["params"][2],
-    json!({ "name": "amount", "type": "decimal", "inferred": "decimal" }),
+    json!({ "name": "amount", "type": "decimal", "inferred": null, "schema": { "type": "number" } }),
     "{transfer}"
   );
   assert_eq!(transfer["acquires"], json!(["TRANSFER"]), "{transfer}");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_call_builds_structured_arguments_from_the_surfaces_schemas() {
+  let mut p = project();
+  let sender00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
+  let surface = parsed(&p.surface(0, "coin"));
+  let create = surface["defs"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|d| d["name"] == "create-account")
+    .unwrap();
+  assert_eq!(create["params"][1]["schema"]["x-guard"], true, "{create}");
+  assert_eq!(
+    create["params"][1]["schema"]["properties"]["pred"]["enum"],
+    json!(["keys-all", "keys-any", "keys-2"]),
+    "{create}"
+  );
+  let details = surface["defs"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|d| d["name"] == "details")
+    .unwrap();
+  assert_eq!(details["params"][0]["schema"], json!({ "type": "string" }), "{details}");
+
+  let call = |guard: Value| {
+    json!({
+      "chain": 0, "module": "coin", "function": "create-account", "mode": "simulate",
+      "args": [format!("k:{sender00}"), { "value": guard }],
+      "sender": "sender00", "gasLimit": 2000,
+      "signers": [{ "public": sender00, "caps": [{ "name": "coin.GAS", "args": [] }] }],
+    })
+    .to_string()
+  };
+  let made = parsed(&p.call(&call(json!({ "keys": [sender00], "pred": "keys-all" }))));
+  assert_eq!(made["shown"]["value"], "\"Write succeeded\"", "{made}");
+
+  let refused = parsed(&p.call(&call(json!({ "keys": "none", "pred": "keys-all" }))));
+  assert!(refused["error"].as_str().unwrap().starts_with("args.1: "), "{refused}");
+
+  let details = parsed(&p.call(
+    &json!({ "chain": 0, "module": "coin", "function": "details", "args": ["sender00"], "mode": "read" }).to_string(),
+  ));
+  let shown = &details["shown"]["inspected"];
+  assert_eq!(shown["kind"], "object", "{details}");
+  let entries = shown["entries"].as_array().unwrap();
+  let balance = entries.iter().find(|e| e["key"] == "balance").unwrap();
+  assert_eq!(balance["value"]["kind"], "decimal", "{details}");
+  let guard = entries.iter().find(|e| e["key"] == "guard").unwrap();
+  assert_eq!(guard["value"]["tag"], "KeySet", "{details}");
+  assert_eq!(guard["value"]["entries"][0]["key"], "keys", "{details}");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_object_and_a_list_argument_are_built_by_their_schema() {
+  let p = Playground::new();
+  for file in kda_pact_project::scaffold("todos").unwrap() {
+    let contents = file
+      .contents
+      .replace("chains = \"petersen\"", "chains = 2")
+      .replace(
+        "  (defun get-message:string",
+        "  (defun hello (who) (concat [\"hello \" who]))\n  (defun total:decimal (items:[object{message-count}])\n    (fold (+) 0.0 (map (lambda (i) (* (at 'weight i) (dec (at 'count i)))) items)))\n  (defschema message-count count:integer weight:decimal)\n  (defun get-message:string",
+      );
+    p.set_file(&file.path, &contents);
+  }
+  let mut p = p;
+  let deployed: Value = serde_json::from_str(&p.deploy("")).unwrap();
+  assert_eq!(deployed["ok"], json!(true), "{deployed}");
+
+  let surface = parsed(&p.surface(0, "todos.todos"));
+  let total = surface["defs"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|d| d["name"] == "total")
+    .unwrap();
+  assert_eq!(
+    total["params"][0]["schema"],
+    json!({
+      "type": "array",
+      "items": {
+        "type": "object",
+        "title": "message-count",
+        "properties": { "count": { "type": "integer" }, "weight": { "type": "number" } },
+        "required": ["count", "weight"],
+      },
+    }),
+    "{total}"
+  );
+
+  let hello = surface["defs"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|d| d["name"] == "hello")
+    .unwrap();
+  // An undeclared parameter's type comes from inference, and its form from that.
+  assert_eq!(
+    hello["params"][0],
+    json!({ "name": "who", "type": null, "inferred": "string", "schema": { "type": "string" } }),
+    "{hello}"
+  );
+  assert_eq!(hello["inferred"], "string -> string", "{hello}");
+  let mut call = |items: Value| {
+    parsed(&p.call(
+      &json!({ "chain": 0, "module": "todos.todos", "function": "total", "args": [{ "value": items }] }).to_string(),
+    ))
+  };
+  let read = call(json!([{ "count": "2", "weight": "0.1" }, { "count": "3", "weight": "1" }]));
+  assert_eq!(read["shown"]["value"], "3.2", "{read}");
+  assert_eq!(
+    read["shown"]["inspected"],
+    json!({ "kind": "decimal", "value": "3.2" }),
+    "{read}"
+  );
+  assert_eq!(
+    read["call"], "(todos.todos.total [{\"count\": 2,\"weight\": 0.1}, {\"count\": 3,\"weight\": 1.0}])",
+    "{read}"
+  );
+
+  let bad = call(json!([{ "count": "2", "weight": "0.1" }, { "count": "two", "weight": "1" }]));
+  assert!(bad["error"].as_str().unwrap().starts_with("args.0.1.count: "), "{bad}");
+  let missing = call(json!([{ "count": "2" }]));
+  assert!(
+    missing["error"].as_str().unwrap().starts_with("args.0.0.weight: "),
+    "{missing}"
+  );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_deploy_reports_each_step_as_it_lands_on_the_network_it_names() {
+  let mut p = project();
+  let setup = parsed(&p.deploy_setup());
+  let local = setup["networks"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|n| n["kind"] == "local")
+    .unwrap();
+  assert_eq!(local["usable"], true, "{setup}");
+  let name = local["name"].as_str().unwrap().to_owned();
+  let signers = setup["signers"][&name].as_array().unwrap();
+  assert!(
+    signers.iter().all(|s| s["public"].is_string() && s["error"].is_null()),
+    "{setup}"
+  );
+
+  let mut steps = Vec::new();
+  let report = parsed(&p.deploy_with(&name, &mut |step| steps.push(parsed(&step))));
+  assert_eq!(report["ok"], true, "{report}");
+  let done: Vec<&Value> = steps.iter().filter(|s| s["status"] == "done").collect();
+  let sent = report["outcomes"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter(|o| o["status"] == "done")
+    .count();
+  assert_eq!(done.len(), sent, "{steps:?}");
+  // A step is sent before it lands, and its request key is the report's.
+  let first = done[0];
+  let sending = steps
+    .iter()
+    .position(|s| s["status"] == "sending" && s["step"] == first["step"] && s["chain"] == first["chain"]);
+  let landed = steps.iter().position(|s| s == first);
+  assert!(sending < landed, "{steps:?}");
+  assert!(
+    report["outcomes"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|o| o["request-key"] == first["request-key"])
+  );
+
+  assert!(
+    parsed(&p.deploy("nowhere"))["error"]
+      .as_str()
+      .unwrap()
+      .contains("no network nowhere")
+  );
 }

@@ -8,7 +8,7 @@ use kda_pact_value::Type;
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, InlayHintParams, TextEdit};
 
 use crate::docs;
-use crate::hover::inferred;
+use crate::hover::{inferred, inferred_params, inferred_result};
 use crate::model::{DefKind, FileModel, ModName, Span};
 use crate::server::Snapshot;
 use crate::workspace::{FileId, Resolved, Workspace};
@@ -74,14 +74,14 @@ fn type_hints(s: &Snapshot, file: FileId, within: &Span, out: &mut Vec<InlayHint
     if !needs_result && !needs_params {
       continue;
     }
-    let Some(sig) = inferred(s, file, crate::lines::to_u32(i)) else {
+    let Some(member) = inferred(s, file, crate::lines::to_u32(i)) else {
       continue;
     };
-    if needs_result && let Some(text) = sig.result.as_ref().and_then(|t| annotation(t, Some(own))) {
+    if needs_result && let Some(text) = inferred_result(&member).as_ref().and_then(|t| annotation(t, Some(own))) {
       out.push(type_hint(model, def.name_span.end, &text));
     }
     if needs_params {
-      for (p, ty) in def.params.iter().zip(&sig.params) {
+      for (p, ty) in def.params.iter().zip(&inferred_params(&member)) {
         if p.ty.is_none()
           && let Some(text) = ty.as_ref().and_then(|t| annotation(t, Some(own)))
         {

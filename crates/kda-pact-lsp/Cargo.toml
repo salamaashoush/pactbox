@@ -16,6 +16,7 @@ crossbeam-channel = "0.5"
 kda-pact-fmt.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-repl.workspace = true
+kda-pact-typecheck.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-value.workspace = true
 kda-pact-verify.workspace = true

@@ -27,6 +27,9 @@ export const shell = {
   }),
   scroll: app(layout.grow, layout.minZeroBlock, layout.scrollBlock),
   section: app(layout.column, gap[1.5], edge.bottom, place.padded),
+  // A status column as wide as its longest word, so a row does not move as
+  // its step goes from planned to sending to installed.
+  status: app(layout.noShrink, { display: "inline-flex", inlineSize: "8.5rem" }),
 };
 
 /** A side bar view's header, as the file explorer draws its own. */

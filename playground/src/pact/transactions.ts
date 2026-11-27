@@ -1,5 +1,5 @@
 import { outcomeLook } from "./deploy.ts";
-import type { CallAnswer, CallRequest, DeployOutcome } from "./protocol.ts";
+import type { CallAnswer, CallRequest, DeployOutcome, RawInspected } from "./protocol.ts";
 
 /** A command the playground ran: a call through `/local` or `/send`, or a deploy step. */
 export interface Transaction {
@@ -19,8 +19,10 @@ export interface Transaction {
   gas: number | null;
   blockHeight: number | null;
   value: string | null;
+  /** The value as the engine describes it for an inspector. */
+  inspected: RawInspected | null;
   error: string | null;
-  events: { name: string; params: string[] }[];
+  events: { name: string; params: string[]; inspected?: RawInspected[] }[];
 }
 
 const KEY = "pact-playground-transactions";
@@ -64,6 +66,7 @@ export function fromCall(request: CallRequest, answer: CallAnswer): Transaction 
       gas: null,
       blockHeight: null,
       value: null,
+      inspected: null,
       error: answer.error,
       events: [],
     };
@@ -83,6 +86,7 @@ export function fromCall(request: CallRequest, answer: CallAnswer): Transaction 
     gas: answer.shown.gas,
     blockHeight: kind === "send" ? (meta?.blockHeight ?? null) : null,
     value: answer.shown.value,
+    inspected: answer.shown.inspected,
     error: answer.shown.error,
     events: answer.shown.events,
   };
@@ -106,6 +110,7 @@ export function fromDeploy(outcome: DeployOutcome): Transaction | undefined {
     gas: outcome.gas,
     blockHeight: null,
     value: ok ? outcome.detail : null,
+    inspected: null,
     error: ok ? null : outcome.detail,
     events: [],
   };

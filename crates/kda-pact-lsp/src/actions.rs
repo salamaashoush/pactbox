@@ -12,7 +12,7 @@ use lsp_types::{
 
 use crate::diagnostics::code;
 use crate::docs;
-use crate::hover::inferred;
+use crate::hover::{inferred, inferred_params, inferred_result};
 use crate::inlay::annotation;
 use crate::lines::to_u32;
 use crate::model::{DefKind, FileModel, LocalKind, ModName, Span, Target};
@@ -407,12 +407,12 @@ fn add_annotation(a: &mut Actions<'_>, offset: u32) {
   };
   let d = &model.defs[def as usize];
   let Some(m) = d.module else { return };
-  let Some(sig) = inferred(a.s, a.file, def) else {
+  let Some(member) = inferred(a.s, a.file, def) else {
     return;
   };
   let ty = match index {
-    Some(i) => sig.params.get(i).cloned().flatten(),
-    None => sig.result.clone(),
+    Some(i) => inferred_params(&member).get(i).cloned().flatten(),
+    None => inferred_result(&member),
   };
   let Some(text) = ty
     .as_ref()

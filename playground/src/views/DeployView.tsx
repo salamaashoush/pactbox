@@ -15,7 +15,17 @@ import {
   TreeView,
 } from "@barqjs/arc";
 import { place } from "@barqjs/arc/style";
-import { type Child, Show, createMemo, createSignal } from "@barqjs/core";
+import {
+  type Child,
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+} from "@barqjs/core";
+import { Label } from "@barqjs/ui/label";
+import { NativeSelect, NativeSelectOption } from "@barqjs/ui/native-select";
 import { Box } from "@barqjs/lucide/icons/box";
 import { Coins } from "@barqjs/lucide/icons/coins";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
@@ -35,7 +45,7 @@ import {
   outcomeLook,
   summarise,
 } from "../pact/deploy.ts";
-import type { DeployOutcome, DeployReport, DevNetwork } from "../pact/protocol.ts";
+import type { DeployOutcome, DeployReport, DeploySetup, DevNetwork } from "../pact/protocol.ts";
 import { uriOf } from "../pact/workspace.ts";
 import { shell, viewHeader } from "../shell.ts";
 
@@ -58,7 +68,18 @@ export interface DeployViewProps {
   onPlan: () => void;
   onSelect: (location: SourceLocation) => void;
   onShowProblems: () => void;
+  /** The manifest's networks and each one's signers, with what keys they have. */
+  setup: DeploySetup | undefined;
+  /** The network deploys go to; `""` is the manifest's first local one. */
+  chosenNetwork: string;
+  onNetwork: (name: string) => void;
+  /** The project's modules the last deploy holds. */
+  deployed: readonly string[];
+  onOpenModule: (name: string) => void;
 }
+
+/** A run shows it is busy only once it outlasts this, so a quick one does not flash. */
+const BUSY_AFTER_MS = 200;
 
 function outcomeId(o: DeployOutcome): string {
   return `${o.step}#${String(o.chain)}`;
@@ -112,6 +133,35 @@ export function DeployView(props: DeployViewProps) {
   const groups = createMemo(() => groupSteps(outcomes(), props.files));
   const accounts = () =>
     props.network !== undefined && "accounts" in props.network ? props.network.accounts : [];
+  const networkId = createUniqueId();
+  const networks = () =>
+    props.setup !== undefined && "networks" in props.setup ? props.setup.networks : [];
+  const chosen = (): string =>
+    props.chosenNetwork === ""
+      ? (networks().find((n) => n.kind === "local")?.name ?? "")
+      : props.chosenNetwork;
+  const usable = (): boolean => networks().find((n) => n.name === chosen())?.usable ?? true;
+  const signers = () =>
+    props.setup !== undefined && "signers" in props.setup
+      ? (props.setup.signers[chosen()] ?? [])
+      : [];
+  /** Signers with no key: named before anything is planned. */
+  const missing = () => signers().filter((signer) => signer.error !== null);
+  /** The plan upgrades a module already on the network: the button says so. */
+  const upgrading = (): boolean =>
+    outcomes().some((o) => o.status === "planned" && o.action === "upgrade");
+  const [busy, setBusy] = createSignal(false);
+  createEffect(
+    () => props.running,
+    (running) => {
+      if (!running) {
+        setBusy(false);
+        return undefined;
+      }
+      const timer = setTimeout(() => setBusy(true), BUSY_AFTER_MS);
+      return () => clearTimeout(timer);
+    },
+  );
 
   /**
    * Whether a step is open, as the reader left it across deploys; until
@@ -164,7 +214,11 @@ export function DeployView(props: DeployViewProps) {
       id: group.step,
       label: group.step,
       icon: ICONS[group.kind],
-      end: <OutcomeMark look={groupLook(group)} />,
+      end: (
+        <span class={shell.status}>
+          <OutcomeMark look={groupLook(group)} />
+        </span>
+      ),
       children: group.outcomes.map((o) => ({
         id: outcomeId(o),
         label: `chain ${String(o.chain)}`,
@@ -173,7 +227,9 @@ export function DeployView(props: DeployViewProps) {
             <Text as="span" size="xs" color="muted" numeric>
               {gasText(o.gas)}
             </Text>
-            <OutcomeMark look={outcomeLook(o)} />
+            <span class={shell.status}>
+              <OutcomeMark look={outcomeLook(o)} />
+            </span>
           </Inline>
         ),
       })),
@@ -301,21 +357,108 @@ export function DeployView(props: DeployViewProps) {
         <span class={viewHeader.title}>Deploy and run</span>
       </div>
       <div class={shell.section}>
+        <Show when={networks().length > 0}>
+          <Inline gap={2}>
+            <Label for={networkId}>
+              <Text as="span" size="xs" color="muted">
+                Network
+              </Text>
+            </Label>
+            <NativeSelect
+              id={networkId}
+              size="sm"
+              value={chosen()}
+              disabled={props.running}
+              onChange={(event: Event) =>
+                props.onNetwork((event.currentTarget as HTMLSelectElement).value)
+              }
+            >
+              <For each={networks()}>
+                {(n) => (
+                  <NativeSelectOption value={n.name} disabled={!n.usable}>
+                    {`${n.name}, ${n.detail}`}
+                  </NativeSelectOption>
+                )}
+              </For>
+            </NativeSelect>
+          </Inline>
+          <For each={networks().filter((n) => !n.usable)}>
+            {(n) => (
+              <Text as="span" size="xs" color="muted">
+                {`${n.name}: ${n.reason ?? ""}`}
+              </Text>
+            )}
+          </For>
+        </Show>
+        <Show when={signers().length > 0}>
+          <DescriptionList
+            aria-label="Signers"
+            density="compact"
+            items={signers().map((signer) => ({
+              id: signer.name,
+              term: signer.name,
+              details: (
+                <Text as="div" size="xs" mono lines={1} title={signer.public ?? signer.error ?? ""}>
+                  {signer.public ?? signer.source}
+                </Text>
+              ),
+              action: (
+                <StatusIcon
+                  kind={signer.error === null ? "success" : "failure"}
+                  label={signer.error === null ? `Key from ${signer.source}` : signer.error}
+                />
+              ),
+            }))}
+          />
+        </Show>
+        <Show when={missing().length > 0}>
+          <InlineAlert tone="warning" title="Keys missing">
+            {missing()
+              .map((signer) => `${signer.name}: ${signer.error ?? ""}`)
+              .join(" ")}
+          </InlineAlert>
+        </Show>
         <Inline gap={2}>
-          <Button size="sm" onPress={props.onDeploy} isDisabled={props.running}>
+          <Button
+            size="sm"
+            onPress={props.onDeploy}
+            isPending={busy()}
+            isDisabled={props.running || missing().length > 0 || !usable()}
+          >
             <Rocket aria-hidden="true" />
-            Deploy
+            {upgrading() ? "Upgrade" : "Deploy"}
           </Button>
-          <Button size="sm" variant="ghost" onPress={props.onPlan} isDisabled={props.running}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={props.onPlan}
+            isDisabled={props.running || missing().length > 0 || !usable()}
+          >
             Preview plan
           </Button>
         </Inline>
         <Text as="span" size="xs" color="muted" numeric>
           {summary()}
         </Text>
-        <Text as="span" size="xs" color="muted">
-          {networkLine()}
-        </Text>
+        <Show when={networks().length === 0}>
+          <Text as="span" size="xs" color="muted">
+            {networkLine()}
+          </Text>
+        </Show>
+        <Show when={props.deployed.length > 0}>
+          <Inline gap={1}>
+            <Text as="span" size="xs" color="muted">
+              Deployed
+            </Text>
+            <For each={props.deployed}>
+              {(name) => (
+                <Button size="sm" variant="link" onPress={() => props.onOpenModule(name)}>
+                  {name}
+                </Button>
+              )}
+            </For>
+          </Inline>
+        </Show>
         <Show when={failure()}>
           {(message) => (
             <InlineAlert
@@ -332,85 +475,88 @@ export function DeployView(props: DeployViewProps) {
           )}
         </Show>
       </div>
-      <ResizablePanelGroup orientation="vertical" autoSaveId="pact-playground-deploy-view">
-        <ResizablePanel id="deploy-steps" defaultSize={50} minSize={15}>
-          <Pane title="Steps">
-            <Show
-              when={outcomes().length > 0}
-              fallback={
-                <div class={place.padded}>
-                  <EmptyState
-                    placement="section"
-                    icon={<Rocket />}
-                    heading="Nothing deployed"
-                    description="Deploy sends the project in pact.toml to the local network, step by step."
-                  />
-                </div>
-              }
-            >
-              <TreeView
-                aria-label="Deploy steps"
-                items={nodes()}
-                selectionMode="single"
-                selectedKeys={selected() === undefined ? [] : [selected() as string]}
-                onSelectionChange={(keys) => {
-                  if (keys === "all") return;
-                  setSelected([...keys].map(String)[0]);
-                }}
-                expandedKeys={expanded()}
-                onExpandedChange={remember}
-              />
-            </Show>
-          </Pane>
-        </ResizablePanel>
-        <ResizableHandle />
-        <ResizablePanel id="deploy-outcome" defaultSize={25} minSize={10}>
-          <Pane title="Outcome">
-            <Outcome />
-          </Pane>
-        </ResizablePanel>
-        <ResizableHandle />
-        <ResizablePanel id="deploy-accounts" defaultSize={25} minSize={10}>
-          <Pane title="Accounts">
-            <Show
-              when={accounts().length > 0}
-              fallback={
-                <div class={place.padded}>
-                  <EmptyState
-                    placement="section"
-                    heading="No local network"
-                    description="Accounts come from the local network in pact.toml."
-                  />
-                </div>
-              }
-            >
-              <div class={shell.section}>
-                <DescriptionList
-                  aria-label="Development accounts"
-                  layout="stacked"
-                  density="compact"
-                  items={accounts().map((a) => ({
-                    id: a.name,
-                    term: a.name,
-                    details: (
-                      <Text
-                        as="div"
-                        size="xs"
-                        mono
-                        lines={1}
-                        title={a.account === a.name ? a.public : a.account}
-                      >
-                        {a.account === a.name ? a.public : a.account}
-                      </Text>
-                    ),
-                    action: <MaskedValue label={`secret key of ${a.name}`} value={a.secret} />,
-                  }))}
+      {/* The panes take what the settings above leave, not the whole view. */}
+      <div class={shell.scroll}>
+        <ResizablePanelGroup orientation="vertical" autoSaveId="pact-playground-deploy-view">
+          <ResizablePanel id="deploy-steps" defaultSize={50} minSize={15}>
+            <Pane title="Steps">
+              <Show
+                when={outcomes().length > 0}
+                fallback={
+                  <div class={place.padded}>
+                    <EmptyState
+                      placement="section"
+                      icon={<Rocket />}
+                      heading="Nothing deployed"
+                      description="Deploy sends the project in pact.toml to the local network, step by step."
+                    />
+                  </div>
+                }
+              >
+                <TreeView
+                  aria-label="Deploy steps"
+                  items={nodes()}
+                  selectionMode="single"
+                  selectedKeys={selected() === undefined ? [] : [selected() as string]}
+                  onSelectionChange={(keys) => {
+                    if (keys === "all") return;
+                    setSelected([...keys].map(String)[0]);
+                  }}
+                  expandedKeys={expanded()}
+                  onExpandedChange={remember}
                 />
-              </div>
-            </Show>
-          </Pane>
-        </ResizablePanel>
-      </ResizablePanelGroup>
+              </Show>
+            </Pane>
+          </ResizablePanel>
+          <ResizableHandle />
+          <ResizablePanel id="deploy-outcome" defaultSize={25} minSize={10}>
+            <Pane title="Outcome">
+              <Outcome />
+            </Pane>
+          </ResizablePanel>
+          <ResizableHandle />
+          <ResizablePanel id="deploy-accounts" defaultSize={25} minSize={10}>
+            <Pane title="Accounts">
+              <Show
+                when={accounts().length > 0}
+                fallback={
+                  <div class={place.padded}>
+                    <EmptyState
+                      placement="section"
+                      heading="No local network"
+                      description="Accounts come from the local network in pact.toml."
+                    />
+                  </div>
+                }
+              >
+                <div class={shell.section}>
+                  <DescriptionList
+                    aria-label="Development accounts"
+                    layout="stacked"
+                    density="compact"
+                    items={accounts().map((a) => ({
+                      id: a.name,
+                      term: a.name,
+                      details: (
+                        <Text
+                          as="div"
+                          size="xs"
+                          mono
+                          lines={1}
+                          title={a.account === a.name ? a.public : a.account}
+                        >
+                          {a.account === a.name ? a.public : a.account}
+                        </Text>
+                      ),
+                      action: <MaskedValue label={`secret key of ${a.name}`} value={a.secret} />,
+                    }))}
+                  />
+                </div>
+              </Show>
+            </Pane>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </div>
     </>
   );
 }

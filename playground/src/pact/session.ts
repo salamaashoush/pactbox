@@ -15,7 +15,14 @@ function start(): Worker {
 export class Session {
   #worker = start();
   #next = 0;
-  #waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  #waiting = new Map<
+    number,
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      progress?: (value: unknown) => void;
+    }
+  >();
   #files: Files = {};
 
   constructor() {
@@ -27,6 +34,10 @@ export class Session {
       const reply = event.data;
       const waiting = this.#waiting.get(reply.id);
       if (waiting === undefined) return;
+      if ("progress" in reply) {
+        waiting.progress?.(reply.progress);
+        return;
+      }
       this.#waiting.delete(reply.id);
       if ("stopped" in reply) {
         this.#restart();
@@ -46,11 +57,16 @@ export class Session {
     void this.call("setFiles", [this.#files]);
   }
 
-  call<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
+  /** `progress` hears what the call reports before it answers: a deploy's steps as they land. */
+  call<M extends Method>(
+    method: M,
+    params: Params<M>,
+    progress?: (value: unknown) => void,
+  ): Promise<Result<M>> {
     if (method === "setFiles") this.#files = { ...(params as Params<"setFiles">)[0] };
     const id = this.#next++;
     return new Promise<Result<M>>((resolve, reject) => {
-      this.#waiting.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      this.#waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, progress });
       this.#worker.postMessage({ id, method, params });
     });
   }

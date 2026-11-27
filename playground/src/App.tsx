@@ -90,6 +90,8 @@ import { EXAMPLES } from "./examples/index.ts";
 import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
 import type {
+  DeploySetup,
+  StepProgress,
   CallAnswer,
   CallRequest,
   ChainResult,
@@ -299,6 +301,11 @@ function Playground() {
   const [report, setReport] = createSignal<DeployReport | undefined>();
   const [network, setNetwork] = createSignal<DevNetwork | undefined>();
   const [deploying, setDeploying] = createSignal(false);
+  /** The manifest network deploys go to; `""` is its first local one. */
+  const [deployNetwork, setDeployNetwork] = createSignal("");
+  const [setup, setSetup] = createSignal<DeploySetup | undefined>();
+  /** The project's modules the last deploy holds, by name. */
+  const [deployed, setDeployed] = createSignal<readonly string[]>([]);
   const [chain, setChain] = createSignal(0);
   const [account, setAccount] = createSignal<string | undefined>();
   const [pick, setPick] = createSignal<Pick | undefined>();
@@ -424,8 +431,14 @@ function Playground() {
     for (const path of fs.files().filter(isPact)) client.open(uriOf(path), fs.read(path) ?? "");
   }
 
+  /** A manifest edit changes the networks and signers: read them again once typing pauses. */
+  let manifestTimer: ReturnType<typeof setTimeout> | undefined;
   const stopWatching = fs.onChange((change) => {
     setRevision((count) => count + 1);
+    if (change.path === "pact.toml") {
+      clearTimeout(manifestTimer);
+      manifestTimer = setTimeout(() => void refreshNetwork(), 400);
+    }
     if (change.kind === "write" || change.kind === "create") {
       if (!isPact(change.path)) return;
       const text = fs.read(change.path);
@@ -446,6 +459,7 @@ function Playground() {
     });
     return () => {
       stopWatching();
+      clearTimeout(manifestTimer);
       client.dispose();
       session.dispose();
     };
@@ -461,6 +475,7 @@ function Playground() {
     setActive(shown[0]);
     setTests([]);
     setReport(undefined);
+    setDeployed([]);
     void refreshNetwork();
   }
 
@@ -616,6 +631,7 @@ function Playground() {
     await session.call("setFiles", [filesOf(fs)]);
     const next = await session.call("devAccounts", []);
     setNetwork(next);
+    setSetup(await session.call("deploySetup", []));
     if ("accounts" in next) {
       const names = next.accounts.map((a) => a.name);
       const current = account();
@@ -641,8 +657,14 @@ function Playground() {
     void (async () => {
       try {
         await session.call("setFiles", [filesOf(fs)]);
-        const next = await session.call("deploy", []);
+        // The plan first, so every step has its row before any lands.
+        const planned = await session.call("plan", [deployNetwork()]);
+        if ("outcomes" in planned) setReport(planned);
+        const next = await session.call("deploy", [deployNetwork()], (value) => {
+          land(value as StepProgress);
+        });
         setReport(next);
+        void collectDeployed(next);
         if ("outcomes" in next) {
           for (const o of next.outcomes) {
             const sent = fromDeploy(o);
@@ -670,6 +692,44 @@ function Playground() {
         setDeploying(false);
       }
     })();
+  }
+
+  /** A step's progress on a chain, written into its row as it lands. */
+  function land(progress: StepProgress): void {
+    setReport((current) => {
+      if (current === undefined || !("outcomes" in current)) return current;
+      const outcomes = [...current.outcomes];
+      const i = outcomes.findIndex((o) => o.step === progress.step && o.chain === progress.chain);
+      const before = outcomes[i];
+      const next: DeployOutcome = {
+        step: progress.step,
+        chain: progress.chain,
+        status: progress.status,
+        action: before?.action ?? "",
+        detail: progress.detail ?? before?.detail ?? "",
+        gas: before?.gas ?? null,
+        "request-key": progress["request-key"] ?? before?.["request-key"] ?? null,
+      };
+      if (i === -1) outcomes.push(next);
+      else outcomes[i] = next;
+      return { ...current, outcomes };
+    });
+  }
+
+  /** The modules the report's file steps hold, read from the workspace's files. */
+  async function collectDeployed(next: DeployReport): Promise<void> {
+    if (!("outcomes" in next)) return;
+    const files = new Set(
+      next.outcomes
+        .filter((o) => o.status === "done" || o.status === "skipped")
+        .map((o) => o.step)
+        .filter((step) => fs.exists(step) && isPact(step)),
+    );
+    const names: string[] = [];
+    for (const path of files) {
+      for (const m of await session.call("outline", [fs.read(path) ?? ""])) names.push(m.name);
+    }
+    setDeployed(names);
   }
 
   /** Without a pact.toml there is nothing to deploy: offer `pact new`'s files. */
@@ -1139,7 +1199,7 @@ function Playground() {
   async function plannedFor(path: string, at: number): Promise<DeployOutcome | undefined> {
     if (!fs.exists("pact.toml")) return undefined;
     await session.call("setFiles", [filesOf(fs)]);
-    const report = await session.call("plan", []);
+    const report = await session.call("plan", [deployNetwork()]);
     if ("error" in report) return undefined;
     return report.outcomes.find((o) => o.step === path && o.chain === at);
   }
@@ -1192,6 +1252,7 @@ function Playground() {
     if (!sure) return;
     await session.call("resetNetwork", []);
     setReport(undefined);
+    setDeployed([]);
     // What the chains held is gone: their documents with them.
     closeTabs([...chainDocs().keys()]);
     for (const uri of served) {
@@ -1218,7 +1279,7 @@ function Playground() {
     void (async () => {
       try {
         await session.call("setFiles", [filesOf(fs)]);
-        const next = await session.call("plan", []);
+        const next = await session.call("plan", [deployNetwork()]);
         setReport(next);
         if ("error" in next) log("plan", "error", next.error);
         else {
@@ -1476,6 +1537,11 @@ function Playground() {
                   running={deploying()}
                   onDeploy={deploy}
                   onPlan={previewPlan}
+                  setup={setup()}
+                  chosenNetwork={deployNetwork()}
+                  onNetwork={setDeployNetwork}
+                  deployed={deployed()}
+                  onOpenModule={(name) => openPage(chain(), name)}
                   onSelect={goTo}
                   onShowProblems={() => showPanel("problems")}
                 />

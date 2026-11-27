@@ -11,6 +11,10 @@ import {
   Stack,
   StatusIcon,
   Text,
+  type SchemaValue,
+  SchemaValueField,
+  ValueInspector,
+  schemaValueDefault,
   setServerErrors,
   useArcForm,
 } from "@barqjs/arc";
@@ -34,6 +38,7 @@ import type {
   SurfaceDef,
 } from "../pact/protocol.ts";
 import type { Transaction } from "../pact/transactions.ts";
+import { inspectedOf } from "../pact/values.ts";
 import { shell } from "../shell.ts";
 
 /** A capability a signer can scope its signature to, with its parameters. */
@@ -51,6 +56,8 @@ interface Values {
   sender: string;
   signers: string[];
   caps: Record<string, string[]>;
+  /** Signers allowed to sign with no capability: for anything the code does. */
+  unrestricted: Record<string, boolean>;
   capArgs: Record<string, string[][]>;
   gasLimit: string;
   gasPrice: string;
@@ -84,14 +91,25 @@ function nth<const P extends string>(list: P, i: number): `${P}[${number}]` {
   return `${list}[${String(i)}]` as `${P}[${number}]`;
 }
 
-/** The parameter's type as the form reads it: declared, else inferred. */
-function typeOf(param: SurfaceDef["params"][number]): string | null {
-  return param.type ?? param.inferred;
+type Param = SurfaceDef["params"][number];
+
+/** How a parameter is entered, by the schema the engine gives its type. */
+type Entry = "string" | "integer" | "number" | "boolean" | "time" | "keyset" | "built" | "json";
+
+function entryOf(param: Param): Entry {
+  const schema = param.schema;
+  if (schema["x-guard"] === true) return "keyset";
+  if (schema.type === "object" || schema.type === "array") return "built";
+  if (schema.type === "string") return schema.format === "date-time" ? "time" : "string";
+  if (schema.type === "integer" || schema.type === "number" || schema.type === "boolean") {
+    return schema.type;
+  }
+  return "json";
 }
 
-function isGuard(param: SurfaceDef["params"][number]): boolean {
-  const ty = typeOf(param);
-  return ty === "guard" || ty === "keyset";
+/** The parameter's type in words: declared, else inferred. */
+function typeOf(param: Param): string | null {
+  return param.type ?? param.inferred;
 }
 
 /** The values a form holds for `request`, or the defaults. */
@@ -108,25 +126,23 @@ function initialValues(props: CallFormProps): Values {
     sender: props.account ?? props.accounts[0]?.name ?? "",
     signers: [],
     caps: {},
+    unrestricted: {},
     capArgs: {},
     gasLimit: "",
     gasPrice: "0.00000001",
   };
   if (given === undefined) return values;
   given.args.forEach((arg, i) => {
-    if (typeof arg !== "string") {
+    if (typeof arg === "string") {
+      values.args[i] = arg;
+    } else if ("pact" in arg) {
       values.args[i] = arg.pact;
       values.pact[i] = true;
-      return;
-    }
-    const param = params[i];
-    if (param !== undefined && isGuard(param)) {
-      const set = JSON.parse(arg) as { keys?: string[]; pred?: string };
+    } else if (params[i] !== undefined && entryOf(params[i]) === "keyset") {
+      const set = arg.value as { keys?: string[]; pred?: string };
       values.keys[i] = (set.keys ?? []).flatMap((k) => nameOf(k) ?? []);
       values.preds[i] = set.pred ?? "keys-all";
-      return;
     }
-    values.args[i] = arg;
   });
   values.sender = given.sender ?? values.sender;
   if (given.gasLimit !== undefined) values.gasLimit = String(given.gasLimit);
@@ -141,6 +157,7 @@ function initialValues(props: CallFormProps): Values {
     if (name === undefined) continue;
     values.signers.push(name);
     values.caps[name] = signer.caps.map((c) => c.name);
+    values.unrestricted[name] = signer.caps.length === 0;
     values.capArgs[name] = props.caps.map(
       (offered) => signer.caps.find((c) => c.name === offered.name)?.args ?? [],
     );
@@ -163,6 +180,19 @@ export function CallForm(props: CallFormProps) {
   /** The request a successful simulation ran, which Send must match. */
   const [simulated, setSimulated] = createSignal<string | undefined>();
   const values = form.useStore((state) => state.values);
+  /** Values built field by field, by argument: held beside the form, which holds text. */
+  const [trees, setTrees] = createSignal<readonly SchemaValue[]>(
+    props.def.params.map((param, i) => {
+      const given = props.initial?.args[i];
+      return typeof given === "object" && "value" in given
+        ? given.value
+        : schemaValueDefault(param.schema);
+    }),
+  );
+  /** What the engine refused inside a built argument, by its part's path. */
+  const [refused, setRefused] = createSignal<ReadonlyMap<number, Record<string, string>>>(
+    new Map(),
+  );
   /** The sender the sole signer was last made to match. */
   let previousSender = form.state.values.sender;
 
@@ -181,12 +211,16 @@ export function CallForm(props: CallFormProps) {
     const args: CallArg[] = props.def.params.map((param, i) => {
       fields.push(nth("args", i));
       if (v.pact[i] === true) return { pact: v.args[i] ?? "" };
-      if (isGuard(param)) {
+      const entry = entryOf(param);
+      if (entry === "keyset") {
         fields[i] = nth("keys", i);
-        return JSON.stringify({
-          keys: (v.keys[i] ?? []).map(accountKey),
-          pred: v.preds[i] ?? "keys-all",
-        });
+        return {
+          value: { keys: (v.keys[i] ?? []).map(accountKey), pred: v.preds[i] ?? "keys-all" },
+        };
+      }
+      if (entry === "built") {
+        fields[i] = `tree:${String(i)}`;
+        return { value: trees()[i] ?? null };
       }
       return v.args[i] ?? "";
     });
@@ -217,7 +251,7 @@ export function CallForm(props: CallFormProps) {
         ];
       });
       capFields.push(capRows);
-      return { public: accountKey(name), caps };
+      return { public: accountKey(name), caps: v.unrestricted[name] === true ? [] : caps };
     });
     request.sender = v.sender;
     request.signers = signers;
@@ -239,11 +273,19 @@ export function CallForm(props: CallFormProps) {
 
   /** Where an error the engine names (`args.2: ...`) belongs in the form. */
   function place(error: string, fields: string[]): void {
-    const match = /^([\w.]+): (.*)$/s.exec(error);
+    const match = /^([\w.-]+): (.*)$/s.exec(error);
     const path = match?.[1];
     const message = match?.[2] ?? error;
     let field: string | undefined;
-    if (path?.startsWith("args.") === true) field = fields[Number(path.slice(5))];
+    const arg = /^args\.(\d+)(?:\.(.+))?$/.exec(path ?? "");
+    if (arg !== null) {
+      const i = Number(arg[1]);
+      field = fields[i];
+      if (field?.startsWith("tree:") === true) {
+        setRefused(new Map([[i, { [arg[2] ?? ""]: message }]]));
+        return;
+      }
+    }
     const cap = /^signers\.(\d+)\.caps\.(\d+)\.args\.(\d+)$/.exec(path ?? "");
     if (cap !== null) {
       const row = fields
@@ -254,7 +296,27 @@ export function CallForm(props: CallFormProps) {
     setServerErrors(form, field === undefined ? { form: error } : { fields: { [field]: message } });
   }
 
+  /** Signers with nothing chosen and no unrestricted signature allowed: the form says which. */
+  function unscoped(): boolean {
+    const v = form.state.values;
+    const missing = v.signers.filter(
+      (name) => v.unrestricted[name] !== true && (v.caps[name] ?? []).length === 0,
+    );
+    if (missing.length === 0) return false;
+    setServerErrors(form, {
+      fields: Object.fromEntries(
+        missing.map((name) => [
+          `caps.${name}`,
+          `Choose what ${name} signs for, or allow an unrestricted signature.`,
+        ]),
+      ),
+    });
+    return true;
+  }
+
   async function run(mode: CallRequest["mode"]): Promise<void> {
+    if (mode !== "read" && unscoped()) return;
+    setRefused(new Map());
     const { request, fields } = build(mode);
     setBusy(mode);
     try {
@@ -277,6 +339,7 @@ export function CallForm(props: CallFormProps) {
   /** Send is offered once the request as it stands now simulated cleanly. */
   const ready = createMemo(() => {
     values();
+    trees();
     return simulated() === JSON.stringify({ ...build("send").request, gasLimit: 0 });
   });
 
@@ -320,8 +383,9 @@ export function CallForm(props: CallFormProps) {
     setSending(!sending());
   }
 
-  function argumentField(param: SurfaceDef["params"][number], i: number) {
+  function argumentField(param: Param, i: number) {
     const ty = typeOf(param);
+    const entry = entryOf(param);
     const described = param.type === null && ty !== null ? `${ty}, inferred` : (ty ?? "any value");
     const asPact = (): boolean => values().pact[i] === true;
     const toggle = (
@@ -362,23 +426,23 @@ export function CallForm(props: CallFormProps) {
               </form.AppField>
             }
           >
-            {ty === "string" ? (
+            {entry === "string" ? (
               <form.AppField name={nth("args", i)}>
                 {(field) => <field.SuggestionField label={label} suggestions={suggestions()} />}
               </form.AppField>
-            ) : ty === "integer" || ty === "decimal" ? (
+            ) : entry === "integer" || entry === "number" ? (
               <form.AppField name={nth("args", i)}>
                 {(field) => (
                   <field.TextField
                     label={label}
-                    inputMode={ty === "integer" ? "numeric" : "decimal"}
+                    inputMode={entry === "integer" ? "numeric" : "decimal"}
                     classes={{ control: type.mono }}
                     spellCheck={false}
-                    placeholder={ty === "integer" ? "1" : "1.0"}
+                    placeholder={entry === "integer" ? "1" : "1.0"}
                   />
                 )}
               </form.AppField>
-            ) : ty === "bool" ? (
+            ) : entry === "boolean" ? (
               <form.AppField name={nth("args", i)}>
                 {(field) => (
                   <field.SegmentedField
@@ -391,7 +455,7 @@ export function CallForm(props: CallFormProps) {
                   />
                 )}
               </form.AppField>
-            ) : ty === "time" ? (
+            ) : entry === "time" ? (
               <form.AppField name={nth("args", i)}>
                 {(field) => (
                   <field.TextField
@@ -402,7 +466,19 @@ export function CallForm(props: CallFormProps) {
                   />
                 )}
               </form.AppField>
-            ) : isGuard(param) ? (
+            ) : entry === "built" ? (
+              <SchemaValueField
+                label={label}
+                schema={param.schema}
+                value={trees()[i] ?? null}
+                onChange={(next) => {
+                  setTrees(trees().map((tree, j) => (j === i ? next : tree)));
+                  setRefused(new Map());
+                }}
+                partErrors={refused().get(i)}
+                errorMessage={refused().get(i)?.[""]}
+              />
+            ) : entry === "keyset" ? (
               <Stack gap={1}>
                 <form.AppField name={nth("keys", i)}>
                   {(field) => (
@@ -591,11 +667,27 @@ export function CallForm(props: CallFormProps) {
             <For each={values().signers}>
               {(name) => (
                 <Stack gap={1}>
+                  <form.AppField name={`unrestricted.${name}`}>
+                    {(field) => (
+                      <field.SwitchField
+                        label={`Unrestricted signature for ${name}`}
+                        description="Signs for anything the code does, with no capability to limit it"
+                      />
+                    )}
+                  </form.AppField>
+                  <Show when={values().unrestricted[name] === true}>
+                    <InlineAlert tone="warning" title={`${name} signs for anything`}>
+                      Its signature satisfies every keyset holding its key, wherever the code checks
+                      one: any account it guards can be debited. A managed capability, such as a
+                      transfer, still needs to be named.
+                    </InlineAlert>
+                  </Show>
                   <form.AppField name={`caps.${name}`}>
                     {(field) => (
                       <field.CheckboxGroupField
+                        isDisabled={values().unrestricted[name] === true}
                         label={`What ${name} signs for`}
-                        description="No capability leaves the signature unrestricted: it signs for anything the code does"
+                        description="The signature is valid only for these"
                         layout="grid"
                         minColumnWidth="14rem"
                         options={props.caps.map((c) => ({
@@ -728,22 +820,6 @@ export function ResultFacts(props: { transaction: Transaction }) {
   const items = (): DescriptionItem[] => {
     const t = props.transaction;
     const out: DescriptionItem[] = [];
-    if (t.value !== null) {
-      out.push({ id: "value", term: "Value", details: <Code>{t.value}</Code> });
-    }
-    if (t.events.length > 0) {
-      out.push({
-        id: "events",
-        term: "Events",
-        details: (
-          <Stack gap={0.5}>
-            <For each={t.events}>
-              {(e) => <Code>{`(${e.name}${e.params.map((p) => ` ${p}`).join("")})`}</Code>}
-            </For>
-          </Stack>
-        ),
-      });
-    }
     if (t.requestKey !== null) {
       out.push({
         id: "key",
@@ -762,8 +838,33 @@ export function ResultFacts(props: { transaction: Transaction }) {
     return out;
   };
   return (
-    <Show when={items().length > 0}>
-      <DescriptionList aria-label="Result" density="compact" items={items()} />
-    </Show>
+    <Stack gap={1.5}>
+      <Show
+        when={props.transaction.inspected}
+        fallback={<Show when={props.transaction.value}>{(text) => <Code>{text()}</Code>}</Show>}
+      >
+        {(value) => <ValueInspector aria-label="Value" name="value" value={inspectedOf(value())} />}
+      </Show>
+      <Show when={props.transaction.events.length > 0}>
+        <Stack gap={0.5}>
+          <Text as="span" size="xs" color="muted">
+            Events
+          </Text>
+          <For each={props.transaction.events}>
+            {(e) => (
+              <ValueInspector
+                aria-label={`Event ${e.name}`}
+                name={e.name}
+                openLevels={0}
+                value={{ kind: "list", items: (e.inspected ?? []).map(inspectedOf) }}
+              />
+            )}
+          </For>
+        </Stack>
+      </Show>
+      <Show when={items().length > 0}>
+        <DescriptionList aria-label="Result" density="compact" items={items()} />
+      </Show>
+    </Stack>
   );
 }

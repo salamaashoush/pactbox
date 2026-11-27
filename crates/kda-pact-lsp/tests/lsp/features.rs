@@ -266,6 +266,8 @@ fn hover_shows_inferred_types_values_schemas_and_metadata() {
   assert!(constant.contains("value: `0.1`"), "{constant}");
   let event = c.hover(&uri, find(TOKEN, "DEBIT (", 0, 1)).unwrap();
   assert!(event.contains("an event"), "{event}");
+  // What acquiring a capability gives is a capability, as the checker words it.
+  assert!(event.contains("-> capability`"), "{event}");
   let debit = c.hover(&uri, find(TOKEN, "debit", 0, 1)).unwrap();
   assert!(debit.contains("requires `DEBIT`"), "{debit}");
   let module = c.hover(&uri, find(TOKEN, "token", 0, 1)).unwrap();

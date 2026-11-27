@@ -5,7 +5,8 @@
 
 use std::fmt::Write as _;
 
-use kda_pact_repl::check::Signature;
+use kda_pact_typecheck::{Member, MemberKind};
+use kda_pact_value::Type;
 use lsp_types::{Hover, HoverContents, HoverParams, MarkupContent, MarkupKind};
 
 use crate::docs;
@@ -58,14 +59,55 @@ fn code(text: &str) -> String {
   format!("```pact\n{text}\n```")
 }
 
-/// The type the checker inferred for a definition, if its module checked.
-pub(crate) fn inferred(s: &Snapshot, file: FileId, def: u32) -> Option<Signature> {
+/// What the checker knows of a definition, if its module checked.
+pub(crate) fn inferred(s: &Snapshot, file: FileId, def: u32) -> Option<Member> {
   let ws = &s.ws;
   let d = ws.def(file, def);
   let module = ws.module_decl(file, d.module?);
   let entry = s.analyses.get(ws, file);
   let analyzed = entry.module(&module.name)?;
-  analyzed.signatures.iter().find(|sig| *sig.name == *d.name).cloned()
+  analyzed.interface.member(&d.name).cloned()
+}
+
+/// The types inference fixed for a member's parameters that declare none.
+pub(crate) fn inferred_params(member: &Member) -> Vec<Option<Type>> {
+  member
+    .callable()
+    .map(|c| c.params.iter().map(|p| p.ty.inferred.clone()).collect())
+    .unwrap_or_default()
+}
+
+/// The type inference fixed for a member's result (a constant's own type)
+/// where it declares none.
+pub(crate) fn inferred_result(member: &Member) -> Option<Type> {
+  match &member.kind {
+    MemberKind::Constant { ty, .. } => ty.inferred.clone(),
+    _ => member.callable()?.result.inferred.clone(),
+  }
+}
+
+/// A member's type as declared and inferred: `string -> decimal -> string`,
+/// `() -> integer` for no parameters, a constant's or table's own type, `*`
+/// where neither fixes one. `None` for a schema, which has no type of its own.
+#[must_use]
+pub fn member_type(member: &Member) -> Option<String> {
+  let show = |t: &kda_pact_typecheck::Typed| t.get().map_or_else(|| "*".to_owned(), ToString::to_string);
+  let callable = |c: &kda_pact_typecheck::Callable, result: String| {
+    let params = if c.params.is_empty() {
+      "()".to_owned()
+    } else {
+      c.params.iter().map(|p| show(&p.ty)).collect::<Vec<_>>().join(" -> ")
+    };
+    format!("{params} -> {result}")
+  };
+  match &member.kind {
+    MemberKind::Function(c) | MemberKind::Pact { callable: c, .. } => Some(callable(c, show(&c.result))),
+    // What acquiring one gives is a capability, whatever its body returns.
+    MemberKind::Capability { callable: c, .. } => Some(callable(c, "capability".to_owned())),
+    MemberKind::Constant { ty, .. } => Some(show(ty)),
+    MemberKind::Table(schema) => Some(format!("table{{{}}}", schema.name.name)),
+    MemberKind::Schema(_) => None,
+  }
 }
 
 /// A markdown link to where `span` of `file` is.
@@ -90,8 +132,8 @@ fn describe_def(s: &Snapshot, f: FileId, d: u32) -> String {
   let def = ws.def(f, d);
   let model = ws.model(f);
   let mut out = code(&signature(def));
-  if let Some(sig) = inferred(s, f, d) {
-    let _ = write!(out, "\n\n`{}`", sig.ty);
+  if let Some(ty) = inferred(s, f, d).as_ref().and_then(member_type) {
+    let _ = write!(out, "\n\n`{ty}`");
   }
   if def.kind == DefKind::Deftable
     && let Some(schema) = &def.ty

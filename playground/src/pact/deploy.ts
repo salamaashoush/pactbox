@@ -59,6 +59,10 @@ export function outcomeLook(outcome: DeployOutcome): Look {
       return { label: "Planned", kind: "pending" };
     case "deferred":
       return { label: "Deferred", kind: "pending" };
+    case "sending":
+      return { label: "Sending", kind: "running" };
+    case "sent":
+      return { label: "In the mempool", kind: "running" };
   }
 }
 
@@ -88,7 +92,17 @@ export function groupSteps(
 /** A step's outcome across its chains: the worst one, so a refusal on one chain shows. */
 export function groupLook(group: StepGroup): Look {
   const rank = (o: DeployOutcome): number =>
-    ["failed", "refused", "waiting", "done", "planned", "deferred", "skipped"].indexOf(o.status);
+    [
+      "failed",
+      "refused",
+      "sending",
+      "sent",
+      "waiting",
+      "done",
+      "planned",
+      "deferred",
+      "skipped",
+    ].indexOf(o.status);
   const worst = [...group.outcomes].sort((a, b) => rank(a) - rank(b))[0];
   return worst === undefined ? { label: "", kind: "skipped" } : outcomeLook(worst);
 }

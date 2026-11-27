@@ -66,13 +66,19 @@ function answer(request: SessionRequest): unknown {
     case "version":
       return version();
     case "deploy":
-      return JSON.parse(p.deploy());
+      return JSON.parse(
+        p.deployWatched(request.params[0], (step: string) => {
+          self.postMessage({ id: request.id, progress: JSON.parse(step) });
+        }),
+      );
+    case "deploySetup":
+      return JSON.parse(p.deploySetup());
     case "devAccounts":
       return JSON.parse(p.devAccounts());
     case "scaffold":
       return JSON.parse(scaffold(request.params[0]));
     case "plan":
-      return JSON.parse(p.plan());
+      return JSON.parse(p.plan(request.params[0]));
     case "resetNetwork":
       p.resetNetwork();
       return null;

@@ -15,24 +15,25 @@ use kda_pact_api::{
 };
 use kda_pact_crypto::PactHash;
 use kda_pact_fmt::FormatOptions;
-use kda_pact_ir::{Def, Governance, IfDef, ModuleData, Span};
+use kda_pact_ir::{Governance, ModuleData, Span};
 use kda_pact_lsp::{Message, Session};
 use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_network::{ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining, Network, NetworkConfig, prelude};
 use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
-  DevAccount, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanInput, PlanOptions, ProjectFiles, TargetModules,
-  chain_modules, deploy_in_process, dev_accounts, plan_in_process,
+  DevAccount, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanInput, PlanOptions, ProjectFiles, Record,
+  SignerSource, TargetModules, chain_modules, deploy_in_process, dev_accounts, plan_in_process,
 };
 use kda_pact_repl::check::{self, DiagnosticKind, Severity};
 use kda_pact_repl::files::{Files, Memory};
 use kda_pact_repl::select::{TestSelector, select};
 use kda_pact_repl::{Capture, Channel, Repl, ReplConfig, ReplError, TestOutcome};
 use kda_pact_syntax::Entry;
+use kda_pact_typecheck::{Callable, CapabilityMeta, Member, MemberKind, Typed};
 use kda_pact_value::json::Json;
 use kda_pact_value::{ModuleName, NamespaceName, PactValue, PrimType, TableName, Time, Type};
 use serde_json::{Value, json};
-use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 fn span_json(span: &Span) -> Value {
   json!({
@@ -100,12 +101,33 @@ impl Playground {
   /// network of its local network's chains, kept between calls as `pact
   /// dev` keeps its network, with the engine `pact deploy` runs: the report
   /// as JSON (`namespace`, `ok`, `outcomes`), or `{"error": ...}`.
-  pub fn deploy(&mut self) -> String {
-    let files = self.contents();
-    match deploy(&mut self.devnet, &files) {
-      Ok(report) => report,
-      Err(e) => json!({ "error": e }).to_string(),
-    }
+  /// `network` names one of the manifest's local networks; `""` is the
+  /// first.
+  pub fn deploy(&mut self, network: &str) -> String {
+    self.deploy_with(network, &mut |_| {})
+  }
+
+  /// As [`deploy`](Self::deploy), calling `on_step` with each step's
+  /// progress on a chain as it lands: JSON `step`, `chain`, `status`
+  /// (`sending`, `sent`, `done`, `failed`, `refused`, `waiting`), and the
+  /// `request-key` or the refusal's `detail`.
+  #[wasm_bindgen(js_name = deployWatched)]
+  pub fn deploy_watched(&mut self, network: &str, on_step: &js_sys::Function) -> String {
+    self.deploy_with(network, &mut |step| {
+      let _ = on_step.call1(&JsValue::NULL, &JsValue::from_str(&step));
+    })
+  }
+
+  /// What a deploy of the files' project needs settled first: the
+  /// manifest's `networks` (`name`, `kind`, `detail`, and whether the
+  /// playground can deploy to it, with the `reason` when not), and each
+  /// network's `signers` (`name`, the key `source`, and the `public` key
+  /// it gives or the `error` saying why it gives none). JSON, or
+  /// `{"error": ...}`.
+  #[wasm_bindgen(js_name = deploySetup)]
+  #[must_use]
+  pub fn deploy_setup(&self) -> String {
+    answer(deploy_setup(&self.contents()))
   }
 
   /// The in-browser network's development accounts, as `pact dev` prints
@@ -133,9 +155,10 @@ impl Playground {
   /// The dry run of the files' project: what each step would do on each
   /// chain of the in-browser network, as `pact deploy --dry-run --json`
   /// reports it, with nothing sent.
-  pub fn plan(&mut self) -> String {
+  /// `network` as [`deploy`](Self::deploy) takes it.
+  pub fn plan(&mut self, network: &str) -> String {
     let files = self.contents();
-    match plan(&mut self.devnet, &files) {
+    match plan(&mut self.devnet, &files, network) {
       Ok(report) => report,
       Err(e) => json!({ "error": e }).to_string(),
     }
@@ -218,9 +241,8 @@ impl Playground {
         let _ = write!(call, " {expression}");
         continue;
       }
-      let text = arg.as_str().unwrap_or_default();
       let key = format!("arg{i}");
-      let value = typed(ty.as_ref(), text).map_err(|e| field_error(&format!("args.{i}"), &e))?;
+      let value = arg_value(ty.as_ref(), arg, &format!("args.{i}"))?;
       let _ = write!(call, " {}", value.render_show());
       let reader = if matches!(ty, Some(Type::Prim(PrimType::Guard))) {
         "read-keyset"
@@ -930,16 +952,135 @@ fn answer(result: Result<String, String>) -> String {
   result.unwrap_or_else(|e| json!({ "error": e }).to_string())
 }
 
-fn deploy(devnet: &mut Option<Devnet>, files: &BTreeMap<String, String>) -> Result<String, String> {
-  let (devnet, project, name, keys) = prepare(devnet, files)?;
+impl Playground {
+  /// [`deploy`](Self::deploy) with each step's progress handed to
+  /// `on_step` as JSON as it lands.
+  pub fn deploy_with(&mut self, network: &str, on_step: &mut dyn FnMut(String)) -> String {
+    let files = self.contents();
+    match deploy(&mut self.devnet, &files, network, on_step) {
+      Ok(report) => report,
+      Err(e) => json!({ "error": e }).to_string(),
+    }
+  }
+}
+
+fn deploy(
+  devnet: &mut Option<Devnet>,
+  files: &BTreeMap<String, String>,
+  network: &str,
+  on_step: &mut dyn FnMut(String),
+) -> Result<String, String> {
+  let (devnet, project, name, keys) = prepare(devnet, files, network)?;
   let plan = build_plan(&project, &name, &keys)?;
-  let (report, records) = deploy_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys);
+  let (report, records) = deploy_in_process(
+    &mut devnet.network,
+    plan,
+    devnet.journal.clone(),
+    &keys,
+    &mut |record| {
+      if let Some(step) = progress(record) {
+        on_step(step.to_string());
+      }
+    },
+  );
   devnet.journal.records.extend(records);
   Ok(report.to_json())
 }
 
-fn plan(devnet: &mut Option<Devnet>, files: &BTreeMap<String, String>) -> Result<String, String> {
-  let (devnet, project, name, keys) = prepare(devnet, files)?;
+/// A record as a step's progress on a chain, for what shows it as it lands.
+fn progress(record: &Record) -> Option<Value> {
+  let at = |step: &str, chain: ChainId, status: &str| json!({ "step": step, "chain": chain.0, "status": status });
+  Some(match record {
+    Record::Prepared { step, chain, key, .. } => {
+      let mut v = at(step, *chain, "sending");
+      v["request-key"] = Value::from(key.to_text());
+      v
+    },
+    Record::Sent { step, chain, key } => {
+      let mut v = at(step, *chain, "sent");
+      v["request-key"] = Value::from(key.to_text());
+      v
+    },
+    Record::Result {
+      step, chain, key, ok, ..
+    } => {
+      let mut v = at(step, *chain, if *ok { "done" } else { "failed" });
+      v["request-key"] = Value::from(key.to_text());
+      v
+    },
+    Record::Awaiting { step, chain, .. } => at(step, *chain, "waiting"),
+    Record::Refused { step, chain, message } => {
+      let mut v = at(step, *chain, "refused");
+      v["detail"] = Value::from(message.as_str());
+      v
+    },
+    Record::Network { .. } | Record::Plan { .. } => return None,
+  })
+}
+
+fn deploy_setup(files: &BTreeMap<String, String>) -> Result<String, String> {
+  let project = ProjectFiles::from_memory(files).map_err(|e| e.to_string())?;
+  let manifest = &project.manifest;
+  let project_name = manifest.project.as_ref().map_or("", |p| p.name.as_str());
+  let mut networks = Vec::new();
+  let mut signers = serde_json::Map::new();
+  for (name, net) in &manifest.networks {
+    let (kind, detail, reason) = match &net.kind {
+      NetworkKind::Local(local) => {
+        let order = local.chains.order();
+        let chains = if order == 1 {
+          "1 chain".to_owned()
+        } else {
+          format!("{order} chains")
+        };
+        ("local", format!("{chains} in the browser"), None)
+      },
+      NetworkKind::Remote(remote) => (
+        "remote",
+        format!("{} at {}", remote.network_id, remote.url),
+        Some("A remote network needs the engine's remote driver, which does not run in the browser yet."),
+      ),
+    };
+    networks.push(json!({
+      "name": name,
+      "kind": kind,
+      "detail": detail,
+      "usable": reason.is_none(),
+      "reason": reason,
+    }));
+    let list: Vec<Value> = net
+      .signers
+      .iter()
+      .map(|(signer, source)| {
+        let mut alone = net.clone();
+        alone.signers = BTreeMap::from([(signer.clone(), source.clone())]);
+        let found = KeyRing::load(project_name, &alone, true, false, &|_| None, &|key, _| {
+          Err(format!("keystore key `{key}`: the browser has no keystore"))
+        });
+        let (public, error) = match &found {
+          Ok(ring) => (ring.public(signer).map(str::to_owned), None),
+          Err(e) => (None, Some(e.to_string())),
+        };
+        json!({ "name": signer, "source": source_text(source), "public": public, "error": error })
+      })
+      .collect();
+    signers.insert(name.clone(), Value::from(list));
+  }
+  Ok(json!({ "networks": networks, "signers": signers }).to_string())
+}
+
+/// Where a signer's key comes from, in words.
+fn source_text(source: &SignerSource) -> String {
+  match source {
+    SignerSource::Dev(account) => format!("development account {account}"),
+    SignerSource::Keystore(key) => format!("keystore key {key}"),
+    SignerSource::Env { var, .. } => format!("environment variable {var}"),
+    SignerSource::External { program, .. } => format!("signer program {program}"),
+  }
+}
+
+fn plan(devnet: &mut Option<Devnet>, files: &BTreeMap<String, String>, network: &str) -> Result<String, String> {
+  let (devnet, project, name, keys) = prepare(devnet, files, network)?;
   let plan = build_plan(&project, &name, &keys)?;
   Ok(plan_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys).to_json())
 }
@@ -949,9 +1090,28 @@ fn plan(devnet: &mut Option<Devnet>, files: &BTreeMap<String, String>) -> Result
 fn prepare<'d>(
   devnet: &'d mut Option<Devnet>,
   files: &BTreeMap<String, String>,
+  network: &str,
 ) -> Result<(&'d mut Devnet, ProjectFiles, String, KeyRing), String> {
   let project = ProjectFiles::from_memory(files).map_err(|e| e.to_string())?;
-  let (name, net, local) = local_network(&project)?;
+  let (name, net, local) = match network {
+    "" => local_network(&project)?,
+    wanted => {
+      let (name, net) = project
+        .manifest
+        .networks
+        .iter()
+        .find(|(name, _)| name.as_str() == wanted)
+        .ok_or_else(|| format!("pact.toml has no network {wanted}"))?;
+      match &net.kind {
+        NetworkKind::Local(local) => (name, net, local),
+        NetworkKind::Remote(_) => {
+          return Err(format!(
+            "{wanted} is a remote network: the playground deploys to local networks until the engine's remote driver runs in the browser"
+          ));
+        },
+      }
+    },
+  };
   let name = name.clone();
   let devnet = ensure(devnet, &local.chains.clone())?;
   let manifest = &project.manifest;
@@ -974,9 +1134,6 @@ fn build_plan(project: &ProjectFiles, network: &str, keys: &KeyRing) -> Result<P
   Plan::build(project, network, keys, PlanOptions::default(), input).map_err(|e| e.to_string())
 }
 
-/// A module's surface: the editor's outline of its code, the checker's
-/// inferred types, and what lowering knows of it, read against the modules
-/// its chain holds.
 /// The error of an argument that did not read, prefixed with its path.
 fn field_error(field: &str, error: &str) -> String {
   format!("{field}: {error}")
@@ -992,42 +1149,23 @@ fn param_types(module: &str, code: &str, function: &str, host: &TargetModules) -
     .into_iter()
     .find(|m| m.data.name().to_string() == module)
     .ok_or_else(|| format!("{module} did not check against its chain"))?;
-  let ModuleData::Module(m) = &analyzed.data else {
+  if matches!(analyzed.data, ModuleData::Interface(_)) {
     return Err(format!("{module} is an interface: its functions have no code to call"));
-  };
-  let declared = m
-    .defs
-    .iter()
-    .find_map(|d| match d {
-      Def::Defun(f) if *f.spec.name == *function => Some(&f.args),
-      Def::Pact(p) if *p.spec.name == *function => Some(&p.args),
-      _ => None,
-    })
-    .ok_or_else(|| format!("{module} has no function {function}"))?;
-  let inferred = analyzed.signatures.iter().find(|s| &*s.name == function);
-  Ok(
-    declared
-      .iter()
-      .enumerate()
-      .map(|(i, a)| {
-        a.ty
-          .clone()
-          .or_else(|| inferred.and_then(|s| s.params.get(i).cloned().flatten()))
-      })
-      .collect(),
-  )
+  }
+  match analyzed.interface.member(function).map(|m| &m.kind) {
+    Some(MemberKind::Function(c) | MemberKind::Pact { callable: c, .. }) => Ok(types_of(c)),
+    _ => Err(format!("{module} has no function {function}")),
+  }
+}
+
+/// Each parameter's type: as declared, else as the checker infers it.
+fn types_of(callable: &Callable) -> Vec<Option<Type>> {
+  callable.params.iter().map(|p| p.ty.get().cloned()).collect()
 }
 
 /// The request's signers with each capability's arguments read by the
 /// capability's declared parameter types.
 fn typed_signers(given: &Value, host: &TargetModules) -> Result<Vec<Value>, String> {
-  let texts = |v: &Value| -> Vec<String> {
-    v.as_array()
-      .into_iter()
-      .flatten()
-      .map(|a| a.as_str().unwrap_or_default().to_owned())
-      .collect()
-  };
   let mut signers = Vec::new();
   for (i, signer) in given.as_array().into_iter().flatten().enumerate() {
     let mut caps = Vec::new();
@@ -1035,9 +1173,9 @@ fn typed_signers(given: &Value, host: &TargetModules) -> Result<Vec<Value>, Stri
       let name = cap["name"].as_str().unwrap_or_default();
       let kinds = cap_types(name, host);
       let mut values = Vec::new();
-      for (k, text) in texts(&cap["args"]).iter().enumerate() {
+      for (k, arg) in cap["args"].as_array().into_iter().flatten().enumerate() {
         let ty = kinds.get(k).cloned().flatten();
-        let value = typed(ty.as_ref(), text).map_err(|e| field_error(&format!("signers.{i}.caps.{j}.args.{k}"), &e))?;
+        let value = arg_value(ty.as_ref(), arg, &format!("signers.{i}.caps.{j}.args.{k}"))?;
         values.push(json_of(&value)?);
       }
       caps.push(json!({ "name": name, "args": values }));
@@ -1052,24 +1190,173 @@ fn cap_types(name: &str, host: &TargetModules) -> Vec<Option<Type>> {
   let Some((module, cap)) = name.rsplit_once('.') else {
     return Vec::new();
   };
-  match check::Host::module(host, &module_name(module)) {
-    Some(ModuleData::Module(m)) => m
-      .defs
+  host
+    .interface(&module_name(module))
+    .and_then(|i| i.member(cap).and_then(Member::callable).map(types_of))
+    .unwrap_or_default()
+}
+
+/// An argument of type `ty` as a request names it: the text typed in a
+/// form, or `{"value": ...}`, a value built field by field (an object's
+/// fields, a list's items, a keyset's `keys` and `pred`), each leaf the
+/// text typed. A part that does not read is an error prefixed with `at`
+/// and the part's path.
+fn arg_value(ty: Option<&Type>, arg: &Value, at: &str) -> Result<PactValue, String> {
+  match arg.get("value") {
+    Some(tree) if arg.is_object() => from_tree(ty, tree, at),
+    _ => typed(ty, arg.as_str().unwrap_or_default()).map_err(|e| field_error(at, &e)),
+  }
+}
+
+/// A value built field by field, read by `ty`.
+fn from_tree(ty: Option<&Type>, tree: &Value, at: &str) -> Result<PactValue, String> {
+  match (ty, tree) {
+    (_, Value::String(text)) => typed(ty, text).map_err(|e| field_error(at, &e)),
+    (None | Some(Type::Prim(PrimType::Bool) | Type::Any), Value::Bool(b)) => Ok(PactValue::Bool(*b)),
+    (None | Some(Type::Prim(PrimType::Unit) | Type::Any), Value::Null) => Ok(PactValue::Unit),
+    (Some(Type::List(inner)), Value::Array(items)) => items
       .iter()
-      .find_map(|d| match d {
-        Def::Cap(c) if *c.spec.name == *cap => Some(c.args.iter().map(|a| a.ty.clone()).collect()),
-        _ => None,
-      })
-      .unwrap_or_default(),
-    Some(ModuleData::Interface(i)) => i
-      .defs
+      .enumerate()
+      .map(|(i, item)| from_tree(Some(inner), item, &format!("{at}.{i}")))
+      .collect::<Result<Vec<_>, _>>()
+      .map(|items| PactValue::List(items.into())),
+    (None | Some(Type::AnyList | Type::Any), Value::Array(items)) => items
       .iter()
-      .find_map(|d| match d {
-        IfDef::Cap(c) if *c.spec.name == *cap => Some(c.args.iter().map(|a| a.ty.clone()).collect()),
-        _ => None,
+      .enumerate()
+      .map(|(i, item)| from_tree(None, item, &format!("{at}.{i}")))
+      .collect::<Result<Vec<_>, _>>()
+      .map(|items| PactValue::List(items.into())),
+    (Some(Type::Object(schema)), Value::Object(fields)) => {
+      let mut out = Vec::new();
+      for (field, field_ty) in &schema.fields {
+        let name = field.0.to_string();
+        let given = fields
+          .get(&name)
+          .ok_or_else(|| field_error(&format!("{at}.{name}"), "required by the schema"))?;
+        out.push((
+          field.clone(),
+          from_tree(Some(field_ty), given, &format!("{at}.{name}"))?,
+        ));
+      }
+      Ok(PactValue::Object(Arc::new(kda_pact_value::Object::from_fields(out))))
+    },
+    (Some(Type::Prim(PrimType::Guard)), Value::Object(_)) => {
+      let json = Json::parse(&tree.to_string()).ok_or_else(|| field_error(at, "is not JSON"))?;
+      match PactValue::from_json(&json) {
+        Some(guard @ PactValue::Guard(_)) => Ok(guard),
+        _ => Err(field_error(at, "is not a keyset: it needs keys and pred")),
+      }
+    },
+    (None | Some(Type::AnyObject | Type::Any), Value::Object(fields)) => {
+      let mut out = Vec::new();
+      for (name, given) in fields {
+        out.push((
+          kda_pact_value::Field(name.as_str().into()),
+          from_tree(None, given, &format!("{at}.{name}"))?,
+        ));
+      }
+      Ok(PactValue::Object(Arc::new(kda_pact_value::Object::from_fields(out))))
+    },
+    (Some(ty), _) => Err(field_error(at, &format!("is not a value of type {ty}"))),
+    (None, _) => Err(field_error(at, "is not a value")),
+  }
+}
+
+/// A type as a JSON Schema, which a form builds a value from: a schema's
+/// fields, a list's items, a keyset's keys and predicate. A type no value
+/// in a request can carry (a module reference, a table) is `{}`, any value.
+fn type_schema(ty: Option<&Type>) -> Value {
+  match ty {
+    Some(Type::Prim(PrimType::String)) => json!({ "type": "string" }),
+    Some(Type::Prim(PrimType::Integer)) => json!({ "type": "integer" }),
+    Some(Type::Prim(PrimType::Decimal)) => json!({ "type": "number" }),
+    Some(Type::Prim(PrimType::Bool)) => json!({ "type": "boolean" }),
+    Some(Type::Prim(PrimType::Time)) => json!({ "type": "string", "format": "date-time" }),
+    Some(Type::Prim(PrimType::Unit)) => json!({ "type": "null" }),
+    // A guard a request can carry is a keyset; `x-guard` says it is one.
+    Some(Type::Prim(PrimType::Guard)) => json!({
+      "type": "object",
+      "title": "keyset",
+      "x-guard": true,
+      "properties": {
+        "keys": { "type": "array", "items": { "type": "string" } },
+        "pred": { "type": "string", "enum": ["keys-all", "keys-any", "keys-2"] },
+      },
+      "required": ["keys", "pred"],
+    }),
+    Some(Type::List(inner)) => json!({ "type": "array", "items": type_schema(Some(inner)) }),
+    Some(Type::AnyList) => json!({ "type": "array", "items": {} }),
+    Some(Type::Object(schema)) => {
+      let properties: serde_json::Map<String, Value> = schema
+        .fields
+        .iter()
+        .map(|(field, ty)| (field.0.to_string(), type_schema(Some(ty))))
+        .collect();
+      json!({
+        "type": "object",
+        "title": schema.name.name.to_string(),
+        "properties": properties,
+        "required": schema.fields.keys().map(|f| f.0.to_string()).collect::<Vec<_>>(),
       })
-      .unwrap_or_default(),
-    None => Vec::new(),
+    },
+    _ => json!({}),
+  }
+}
+
+/// A value as a value inspector draws it: its kind, and an object's or a
+/// guard's fields in order. Integers and decimals are their digits.
+fn inspected(value: &PactValue) -> Value {
+  match value {
+    PactValue::String(s) => json!({ "kind": "string", "value": s.to_string() }),
+    PactValue::Integer(i) => json!({ "kind": "integer", "value": i.to_string() }),
+    PactValue::Decimal(_) => json!({ "kind": "decimal", "value": value.render_show() }),
+    PactValue::Bool(b) => json!({ "kind": "boolean", "value": b }),
+    PactValue::Unit => json!({ "kind": "null" }),
+    PactValue::Time(t) => json!({ "kind": "time", "value": t.to_iso_string() }),
+    PactValue::List(items) => json!({ "kind": "list", "items": items.iter().map(inspected).collect::<Vec<_>>() }),
+    PactValue::Object(object) => json!({
+      "kind": "object",
+      "entries": object
+        .iter()
+        .map(|(k, v)| json!({ "key": k.0.to_string(), "value": inspected(v) }))
+        .collect::<Vec<_>>(),
+    }),
+    PactValue::Guard(guard) => {
+      let tag = match guard.as_ref() {
+        kda_pact_value::Guard::KeySet(_) => "KeySet",
+        kda_pact_value::Guard::KeySetRef(_) => "KeySetRef",
+        kda_pact_value::Guard::User(_) => "UserGuard",
+        kda_pact_value::Guard::Capability(_) => "CapabilityGuard",
+        kda_pact_value::Guard::Module(_) => "ModuleGuard",
+        kda_pact_value::Guard::DefPact(_) => "DefPactGuard",
+      };
+      let json: Value = serde_json::from_str(&value.to_stable_json()).unwrap_or(Value::Null);
+      let mut shown = inspected_json(&json);
+      shown["tag"] = Value::from(tag);
+      shown
+    },
+    PactValue::ModRef(_) => json!({ "kind": "other", "text": value.render_show(), "type": "module reference" }),
+    PactValue::CapToken(_) => json!({ "kind": "other", "text": value.render_show(), "type": "capability" }),
+    PactValue::Table(_) => json!({ "kind": "other", "text": value.render_show(), "type": "table" }),
+  }
+}
+
+/// A guard's stable JSON as a value inspector draws it.
+fn inspected_json(json: &Value) -> Value {
+  match json {
+    Value::String(s) => json!({ "kind": "string", "value": s }),
+    Value::Number(n) if n.is_i64() || n.is_u64() => json!({ "kind": "integer", "value": n.to_string() }),
+    Value::Number(n) => json!({ "kind": "decimal", "value": n.to_string() }),
+    Value::Bool(b) => json!({ "kind": "boolean", "value": b }),
+    Value::Null => json!({ "kind": "null" }),
+    Value::Array(items) => json!({ "kind": "list", "items": items.iter().map(inspected_json).collect::<Vec<_>>() }),
+    Value::Object(fields) => json!({
+      "kind": "object",
+      "entries": fields
+        .iter()
+        .map(|(k, v)| json!({ "key": k, "value": inspected_json(v) }))
+        .collect::<Vec<_>>(),
+    }),
   }
 }
 
@@ -1113,9 +1400,9 @@ fn json_of(value: &PactValue) -> Result<Value, String> {
 
 /// A result as Pact shows it: the value or the error, and each event.
 fn shown(result: &CommandResult) -> Value {
-  let (value, error) = match &result.result {
-    PactResult::Success(v) => (Some(v.render_show()), None),
-    PactResult::Failure(e) => (None, Some(e.message.clone())),
+  let (value, inspect, error) = match &result.result {
+    PactResult::Success(v) => (Some(v.render_show()), Some(inspected(v)), None),
+    PactResult::Failure(e) => (None, None, Some(e.message.clone())),
   };
   let events: Vec<Value> = result
     .events
@@ -1124,10 +1411,11 @@ fn shown(result: &CommandResult) -> Value {
       json!({
         "name": format!("{}.{}", e.module, e.name),
         "params": e.params.iter().map(PactValue::render_show).collect::<Vec<_>>(),
+        "inspected": e.params.iter().map(inspected).collect::<Vec<_>>(),
       })
     })
     .collect();
-  json!({ "value": value, "error": error, "events": events, "gas": result.gas })
+  json!({ "value": value, "inspected": inspect, "error": error, "events": events, "gas": result.gas })
 }
 
 /// `ns.name` or `name` as a module's name.
@@ -1138,6 +1426,9 @@ fn module_name(name: &str) -> ModuleName {
   }
 }
 
+/// A module's surface: the editor's outline of its code, the checker's
+/// inferred types, and what lowering knows of it, read against the modules
+/// its chain holds.
 fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<String, String> {
   let namespace = name.rsplit_once('.').map(|(ns, _)| ns);
   let outline = kda_pact_lsp::outline(code, namespace)
@@ -1146,41 +1437,32 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<S
     .ok_or_else(|| format!("the code of {name} holds no module"))?;
   let ns = namespace.map(|n| NamespaceName(n.into()));
   let analysis = check::analyze_in("module.pact", code, host, ns.as_ref());
-  let analyzed = analysis.modules.into_iter().find(|m| m.data.name().to_string() == name);
-  let inferred = |def: &str| -> Option<String> {
-    analyzed
-      .as_ref()?
-      .signatures
-      .iter()
-      .find(|s| &*s.name == def)
-      .map(|s| s.ty.clone())
-  };
-  let (governance, imports) = match analyzed.as_ref().map(|m| &m.data) {
-    Some(ModuleData::Module(m)) => (
-      Some(match &m.governance {
-        Governance::KeySet(k) => json!({ "keyset": k.to_string() }),
-        Governance::Capability(c) => json!({ "capability": c.to_string() }),
-      }),
-      m.imports.iter().map(|i| i.module.to_string()).collect::<Vec<_>>(),
-    ),
-    Some(ModuleData::Interface(i)) => (None, i.imports.iter().map(|i| i.module.to_string()).collect()),
-    None => (None, Vec::new()),
-  };
-  let inferred_param = |def: &str, i: usize| -> Option<String> {
-    analyzed
-      .as_ref()?
-      .signatures
-      .iter()
-      .find(|s| &*s.name == def)?
-      .params
-      .get(i)?
-      .as_ref()
-      .map(ToString::to_string)
-  };
+  let interface = analysis
+    .modules
+    .into_iter()
+    .find(|m| m.data.name().to_string() == name)
+    .map(|m| m.interface);
+  let governance = interface.as_ref().and_then(|i| i.governance.as_ref()).map(|g| match g {
+    Governance::KeySet(k) => json!({ "keyset": k.to_string() }),
+    Governance::Capability(c) => json!({ "capability": c.to_string() }),
+  });
+  let imports: Vec<String> = interface
+    .as_ref()
+    .map(|i| i.imports.iter().map(ToString::to_string).collect())
+    .unwrap_or_default();
   let defs: Vec<Value> = outline
     .defs
     .iter()
     .map(|d| {
+      let member = interface.as_ref().and_then(|i| i.member(&d.name));
+      let params = member
+        .and_then(Member::callable)
+        .map(|c| c.params.as_slice())
+        .unwrap_or_default();
+      let meta = match member.map(|m| &m.kind) {
+        Some(MemberKind::Capability { meta, .. }) => capability_meta(meta),
+        _ => d.meta.clone(),
+      };
       json!({
         "name": d.name,
         "kind": d.kind,
@@ -1189,12 +1471,20 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<S
           .params
           .iter()
           .enumerate()
-          .map(|(i, (n, t))| json!({ "name": n, "type": t, "inferred": inferred_param(&d.name, i) }))
+          .map(|(i, (n, t))| {
+            let ty = params.get(i).map(|p| &p.ty);
+            json!({
+              "name": n,
+              "type": t,
+              "inferred": ty.and_then(|t| t.inferred.as_ref()).map(ToString::to_string),
+              "schema": type_schema(ty.and_then(Typed::get)),
+            })
+          })
           .collect::<Vec<_>>(),
         "type": d.ty,
-        "inferred": inferred(&d.name),
-        "docs": d.docs,
-        "meta": d.meta,
+        "inferred": member.and_then(kda_pact_lsp::member_type),
+        "docs": member.and_then(|m| m.docs.clone()).or_else(|| d.docs.clone()),
+        "meta": meta,
         "requires": d.requires,
         "acquires": d.acquires,
         "line": d.line,
@@ -1206,13 +1496,27 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<S
       "name": name,
       "interface": outline.interface,
       "hash": hash,
-      "docs": outline.docs,
+      "docs": interface.as_ref().and_then(|i| i.docs.clone()).or(outline.docs),
       "governance": governance,
       "implements": outline.implements,
       "uses": imports,
-      "checked": analyzed.is_some(),
+      "checked": interface.is_some(),
       "defs": defs,
     })
     .to_string(),
   )
+}
+
+/// A capability's metadata as written: `@managed amount TRANSFER-mgr`,
+/// `@managed`, `@event`; none for a plain one.
+fn capability_meta(meta: &CapabilityMeta) -> Option<String> {
+  match meta {
+    CapabilityMeta::Plain => None,
+    CapabilityMeta::Event => Some("@event".to_owned()),
+    CapabilityMeta::ManagedAuto => Some("@managed".to_owned()),
+    CapabilityMeta::Managed { param, manager, .. } => Some(match manager {
+      Some(manager) => format!("@managed {param} {manager}"),
+      None => format!("@managed {param}"),
+    }),
+  }
 }

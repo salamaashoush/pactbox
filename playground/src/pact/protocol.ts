@@ -1,5 +1,7 @@
 /** What the session worker answers, as `kda-pact-wasm` returns it. */
 
+import type { JsonSchema, SchemaValue } from "@barqjs/arc";
+
 export interface Position {
   line: number;
   col: number;
@@ -55,7 +57,16 @@ export type Files = Record<string, string>;
 export interface DeployOutcome {
   step: string;
   chain: number;
-  status: "skipped" | "done" | "planned" | "deferred" | "refused" | "failed" | "waiting";
+  status:
+    | "skipped"
+    | "done"
+    | "planned"
+    | "deferred"
+    | "refused"
+    | "failed"
+    | "waiting"
+    | "sending"
+    | "sent";
   action: string;
   detail: string;
   gas: number | null;
@@ -81,8 +92,21 @@ export type Scaffold = { path: string; contents: string }[] | { error: string };
 /** A command result as `/local` and `/poll` answer, or why there is none. */
 export type ChainResult = Record<string, unknown> | { error: string };
 
-/** An argument as typed in a form, or a Pact expression written into the code. */
-export type CallArg = string | { pact: string };
+/**
+ * An argument as typed in a form, a value built field by field (each leaf
+ * the text typed), or a Pact expression written into the code.
+ */
+export type CallArg = string | { value: SchemaValue } | { pact: string };
+
+/** A value as the engine describes it for an inspector: integers are their digits. */
+export type RawInspected =
+  | { kind: "string" | "decimal" | "time"; value: string }
+  | { kind: "integer"; value: string }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "null" }
+  | { kind: "list"; items: RawInspected[] }
+  | { kind: "object"; entries: { key: string; value: RawInspected }[]; tag?: string }
+  | { kind: "other"; text: string; type?: string };
 
 export interface CallCap {
   name: string;
@@ -112,8 +136,9 @@ export interface CallRequest {
 /** A result and its events as Pact shows them. */
 export interface Shown {
   value: string | null;
+  inspected: RawInspected | null;
   error: string | null;
-  events: { name: string; params: string[] }[];
+  events: { name: string; params: string[]; inspected: RawInspected[] }[];
   gas: number;
 }
 
@@ -137,7 +162,13 @@ export interface SurfaceDef {
   name: string;
   kind: "defun" | "defcap" | "defconst" | "defschema" | "deftable" | "defpact";
   head: string;
-  params: { name: string; type: string | null; inferred: string | null }[];
+  params: {
+    name: string;
+    type: string | null;
+    inferred: string | null;
+    /** The declared or inferred type as a JSON Schema: `{}` where none is known. */
+    schema: JsonSchema;
+  }[];
   type: string | null;
   inferred: string | null;
   docs: string | null;
@@ -189,10 +220,11 @@ interface Methods {
   builtinDoc: [[name: string], string | null];
   builtinPages: [[], [string, string][]];
   version: [[], string];
-  deploy: [[], DeployReport];
+  deploy: [[network: string], DeployReport];
+  deploySetup: [[], DeploySetup];
   devAccounts: [[], DevNetwork];
   scaffold: [[name: string], Scaffold];
-  plan: [[], DeployReport];
+  plan: [[network: string], DeployReport];
   resetNetwork: [[], null];
   local: [[request: string, preflight: boolean], ChainResult];
   send: [[request: string], ChainResult];
@@ -213,4 +245,33 @@ export type SessionRequest = {
   [M in Method]: { id: number; method: M; params: Params<M> };
 }[Method];
 
-export type SessionReply = { id: number; result: unknown } | { id: number; stopped: string };
+export type SessionReply =
+  | { id: number; result: unknown }
+  | { id: number; stopped: string }
+  | { id: number; progress: unknown };
+
+/** A deploy step's progress on a chain, as it lands. */
+export interface StepProgress {
+  step: string;
+  chain: number;
+  status: "sending" | "sent" | "done" | "failed" | "refused" | "waiting";
+  "request-key"?: string;
+  detail?: string;
+}
+
+/** What a deploy needs settled first: where it goes and who signs. */
+export type DeploySetup =
+  | {
+      networks: {
+        name: string;
+        kind: "local" | "remote";
+        detail: string;
+        usable: boolean;
+        reason: string | null;
+      }[];
+      signers: Record<
+        string,
+        { name: string; source: string; public: string | null; error: string | null }[]
+      >;
+    }
+  | { error: string };

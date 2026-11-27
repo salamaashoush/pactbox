@@ -54,20 +54,29 @@ bun run check      # barq check
   palette turns on and off. Run lenses run through the page's session;
   Verify is off, since no solver runs in a browser.
 - `src/views/CallForm.tsx`: a function's call, one field per parameter by
-  its declared type (or the checker's inferred one): Read runs it through
-  `/local` unsigned; Send opens the sender, gas, signers and the
-  capabilities each scopes to, simulates signed as the send will be (the
-  gas filling the limit), then sends. The engine's `call` reads each
-  argument by its type, so no value is converted here. Every call and every
+  its declared type (or the checker's inferred one). Read runs it through
+  `/local` unsigned. Send opens the sender, gas, signers and the
+  capabilities each scopes to (or an unrestricted signature, off until
+  switched on, with a warning), and simulates signed as the send will be (the
+  gas filling the limit), then sends. An object or list argument is built
+  field by field with arc's `SchemaValueField` from the JSON Schema the
+  engine gives its type; any argument can be written as Pact instead. The
+  engine's `call` reads each argument by its type, so no value is
+  converted here, and results and events are drawn by arc's
+  `ValueInspector` from the values the engine describes. Every call and every
   command a deploy sends is kept in the Transactions panel
   (`TransactionsPanel.tsx`, `src/pact/transactions.ts`) across reloads,
   where Re-run fills the form again; a watched read reruns after each send.
 - `src/views`: the side bar's views besides arc's `FileExplorer` and
-  `TestResults`: Search (every line of the workspace that holds the text)
-  and Deploy and run (`DeployView.tsx`: the deploy's steps in plan order as
-  a `TreeView`, each with what it did on each chain, the chosen outcome,
-  and the network's development accounts; without a `pact.toml`, Deploy
-  offers `pact new`'s files). `src/pact/deploy.ts` reads the report.
+  `TestResults`. Search lists every line of the workspace that holds the
+  text. Deploy and run (`DeployView.tsx`) shows the manifest's networks,
+  a remote one listed with why it waits, and each signer with the key it
+  gives, a missing one named before anything is planned. The dry run's
+  steps follow in plan order as a `TreeView` with each chain's outcome and
+  gas, filled in place as a deploy's steps land. Then come the deployed
+  modules, each opening its page, and the network's development accounts.
+  Without a `pact.toml`, Deploy offers `pact new`'s files.
+  `src/pact/deploy.ts` reads the report.
 - `src/shell.ts`: the few classes arc has no pattern for (the activity
   bar, a view that fills the side bar) and the delay before a quick run
   shows as a task.
