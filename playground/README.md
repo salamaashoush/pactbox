@@ -18,24 +18,54 @@ bun run check      # barq check
 
 - `src/worker/session.worker.ts`: a REPL session over the page's files
   (`runScript`, `runUnit`, `eval`, `check`, `format`, `listTests`, `keygen`,
-  builtin docs). A call that traps (nesting past the browser's stack) answers
-  `stopped` and the worker closes; `src/pact/session.ts` starts a new one
+  builtin docs). It also holds the in-browser network, which lives as long
+  as the worker. `deploy` and `plan` send the files' `pact.toml` project
+  through `pact deploy`'s engine, or dry-run it. `local`, `send` and `poll`
+  take a request as `pact -a` reads it, a send signed with development
+  keys. `surface` is a module's outline as the language server reads it,
+  with the checker's inferred types, beside `modules` and `describe`.
+  `devAccounts`, `resetNetwork` and `scaffold` (`pact new`'s files) close
+  the list. A call that traps (nesting past the browser's stack)
+  answers `stopped` and the worker closes; `src/pact/session.ts` starts a new one
   and hands it the files again.
 - `src/worker/lsp.worker.ts`: the language server, standard LSP JSON-RPC,
   one message per `postMessage` as a string each way, diagnostics once edits
   pause.
-- `src/App.tsx`: arc's `Workbench` with a `FileExplorer` over a
-  `virtualFs` (the workspace, which the session worker reads as its files),
-  `EditorTabs` of `CodeEditor`s on `languageClient`, and a bottom panel with
-  the `Repl`, `ProblemsPanel` and `TestResults`; `CommandMenu` binds the keys,
-  `ShareDialog` puts the workspace in the link. The server's Run lenses run
-  through the page's session and its reference counts open the references
-  panel; Verify is switched off, since no solver runs in a browser.
+- `src/App.tsx`: the editor, laid out as `DESIGN.md` section 2 has it.
+  arc's `Workbench` holds an activity bar, a vertical `Toolbar` of view
+  buttons; pressing the shown view folds the side bar. The editor area is
+  `EditorTabs` of `CodeEditor`s on `languageClient`, with Run and Format at
+  the tab row's end. The bottom panel holds the `Repl`, the `ProblemsPanel`
+  and an Output `ConsoleLogView`, with clear, maximise and close at its tab
+  row's end. The `StatusBar`
+  carries the network, chain and account, each a picker (a `CommandMenu`
+  of its own choices), and every action is in the palette with its keys;
+  F6 moves between the side bar, the editor and the panel. The Modules
+  view lists every module on the chosen chain, or all chains, by
+  namespace, found by its name or a member's; a module opens as a page
+  (`src/views/ModulePage.tsx`) of its facts, members with declared and
+  inferred types, table rows, and a comparison with the workspace's copy
+  beside the deploy's dry run of it. Its code opens read-only through the
+  language server's `pact/openModule`, which reads it in its namespace,
+  with the modules it implements and uses registered the same way. Only `.pact`
+  and `.repl` files reach the language server, whose lenses and hints the
+  palette turns on and off. Run lenses run through the page's session;
+  Verify is off, since no solver runs in a browser.
+- `src/views`: the side bar's views besides arc's `FileExplorer` and
+  `TestResults`: Search (every line of the workspace that holds the text)
+  and Deploy and run (`DeployView.tsx`: the deploy's steps in plan order as
+  a `TreeView`, each with what it did on each chain, the chosen outcome,
+  and the network's development accounts; without a `pact.toml`, Deploy
+  offers `pact new`'s files). `src/pact/deploy.ts` reads the report.
+- `src/shell.ts`: the few classes arc has no pattern for (the activity
+  bar, a view that fills the side bar) and the delay before a quick run
+  shows as a task.
 - `src/pact/language.ts`: Pact for `defineLanguage`, highlighting before the
   server's semantic tokens arrive.
 - `src/pact/workspace.ts`: paths and URIs, the examples as trees, the shared
   state's shape.
-- `src/examples`: the example workspaces, each tested by its own `.repl`.
+- `src/examples`: the example workspaces, each tested by its own `.repl`;
+  the token example is also a project (`pact.toml`) that Deploy sends.
 
 ## Before publishing
 

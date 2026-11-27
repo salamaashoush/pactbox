@@ -1,7 +1,7 @@
 //! The playground API, natively under `cargo test` and in a JavaScript
 //! engine under `wasm-pack test --node`.
 
-use kda_pact_wasm::{LanguageServer, Playground, format, keygen, list_tests};
+use kda_pact_wasm::{LanguageServer, Playground, format, keygen, list_tests, outline, scaffold};
 use serde_json::{Value, json};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test;
@@ -221,4 +221,252 @@ fn deploy_sends_a_project_to_an_in_browser_network_once() {
       .all(|o| o["status"] == "skipped"),
     "{again}"
   );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_scaffolded_project_lists_its_development_accounts() {
+  let mut p = project();
+  let dev: Value = serde_json::from_str(&p.dev_accounts()).unwrap();
+  assert_eq!(dev["chains"], json!([0, 1]), "{dev}");
+  let names: Vec<&str> = dev["accounts"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(|a| a["name"].as_str())
+    .collect();
+  assert_eq!(names.first(), Some(&"sender00"), "{dev}");
+  assert_eq!(names[names.len() - 2..], ["alice", "bob"], "{dev}");
+  let alice = &dev["accounts"][names.len() - 2];
+  assert_eq!(
+    alice["account"],
+    json!(format!("k:{}", alice["public"].as_str().unwrap()))
+  );
+
+  let invalid: Value = serde_json::from_str(&scaffold("1todos")).unwrap();
+  assert!(invalid["error"].is_string(), "{invalid}");
+  assert_eq!(dev["project"], "todos", "{dev}");
+  p.remove_file("pact.toml");
+  p.reset_network();
+  let none: Value = serde_json::from_str(&p.dev_accounts()).unwrap();
+  assert_eq!(none["project"], Value::Null, "{none}");
+  assert_eq!(none["chains"].as_array().map(Vec::len), Some(10), "{none}");
+  assert_eq!(none["accounts"][0]["name"], "sender00", "{none}");
+}
+
+/// A playground holding the scaffolded project, on two chains.
+fn project() -> Playground {
+  let p = Playground::new();
+  let files = parsed(&scaffold("todos"));
+  for file in files.as_array().into_iter().flatten() {
+    p.set_file(
+      file["path"].as_str().unwrap_or_default(),
+      &file["contents"]
+        .as_str()
+        .unwrap_or_default()
+        .replace("chains = \"petersen\"", "chains = 2"),
+    );
+  }
+  p
+}
+
+/// The JSON a call answers, `null` where it is not JSON.
+fn parsed(text: &str) -> Value {
+  serde_json::from_str(text).unwrap_or_default()
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn the_network_reads_and_describes_its_modules() {
+  let mut p = project();
+  let modules = parsed(&p.modules(0));
+  let names: Vec<&str> = modules["modules"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(Value::as_str)
+    .collect();
+  assert!(names.contains(&"coin") && names.contains(&"ns"), "{modules}");
+
+  let coin = parsed(&p.describe(0, "coin"));
+  assert!(coin["hash"].is_string(), "{coin}");
+  assert!(coin["code"].as_str().unwrap().contains("(module coin"), "{coin}");
+  assert_eq!(parsed(&p.describe(0, "nothing-here")), json!({ "absent": true }));
+
+  let read = parsed(
+    &p.local(
+      &json!({
+        "code": "(coin.get-balance \"sender00\")",
+        "publicMeta": { "chainId": "1", "gasLimit": 1000 },
+      })
+      .to_string(),
+      false,
+    ),
+  );
+  assert_eq!(read["result"]["status"], "success", "{read}");
+  assert!(parsed(&p.modules(7))["error"].is_string());
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_module_surface_is_its_outline_with_inferred_types() {
+  let mut p = project();
+  let coin = parsed(&p.surface(0, "coin"));
+  assert_eq!(coin["name"], "coin", "{coin}");
+  assert_eq!(coin["checked"], true, "{coin}");
+  assert_eq!(coin["governance"]["capability"], "coin.GOVERNANCE", "{coin}");
+  assert!(
+    coin["implements"].as_array().unwrap().contains(&json!("fungible-v2")),
+    "{coin}"
+  );
+  let def = |name: &str| {
+    coin["defs"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|d| d["name"] == name)
+      .cloned()
+      .unwrap()
+  };
+  let transfer = def("transfer");
+  assert_eq!(transfer["kind"], "defun");
+  assert!(
+    transfer["head"]
+      .as_str()
+      .unwrap()
+      .starts_with("(defun transfer:string ("),
+    "{transfer}"
+  );
+  assert!(transfer["inferred"].is_string(), "{transfer}");
+  assert!(def("coinbase")["docs"].is_string(), "{coin}");
+  assert!(def("TRANSFER")["meta"].as_str().unwrap().starts_with("@managed"));
+  assert_eq!(def("coin-table")["type"], "coin-schema");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_send_is_signed_with_development_keys_mined_and_polled() {
+  let mut p = project();
+  let sender00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
+  let request = |public: &str| {
+    json!({
+      "code": "(coin.transfer \"sender00\" \"sender01\" 1.0)",
+      "publicMeta": { "chainId": "0", "sender": "sender00", "gasLimit": 2000, "gasPrice": 0.000_000_01, "ttl": 600 },
+      "signers": [{
+        "public": public,
+        "caps": [
+          { "name": "coin.GAS", "args": [] },
+          { "name": "coin.TRANSFER", "args": ["sender00", "sender01", 1.0] },
+        ],
+      }],
+    })
+    .to_string()
+  };
+  let preflight = parsed(&p.local(&request(sender00), true));
+  assert_eq!(preflight["result"]["status"], "success", "{preflight}");
+
+  let sent = parsed(&p.send(&request(sender00)));
+  assert_eq!(sent["result"]["status"], "success", "{sent}");
+  assert!(sent["gas"].as_u64().unwrap() > 0, "{sent}");
+  assert!(sent["metaData"]["blockHeight"].is_number(), "{sent}");
+  let events: Vec<&str> = sent["events"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(|e| e["name"].as_str())
+    .collect();
+  assert!(events.contains(&"TRANSFER"), "{sent}");
+
+  let key = sent["reqKey"].as_str().unwrap();
+  let polled = parsed(&p.poll(0, &json!([key]).to_string()));
+  assert_eq!(polled[key]["reqKey"], key, "{polled}");
+
+  let stranger = "0000000000000000000000000000000000000000000000000000000000000000";
+  assert!(
+    parsed(&p.send(&request(stranger)))["error"]
+      .as_str()
+      .unwrap()
+      .contains("no development key")
+  );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_plan_sends_nothing_and_a_reset_forgets_the_deploy() {
+  let mut p = project();
+  let planned = parsed(&p.plan());
+  let statuses: Vec<&str> = planned["outcomes"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(|o| o["status"].as_str())
+    .collect();
+  assert!(
+    statuses.iter().all(|s| ["planned", "deferred", "skipped"].contains(s)),
+    "{planned}"
+  );
+  assert_eq!(parsed(&p.describe(0, "todos.todos")), json!({ "absent": true }));
+
+  assert_eq!(parsed(&p.deploy())["ok"], true);
+  assert!(parsed(&p.describe(0, "todos.todos"))["hash"].is_string());
+  let again = parsed(&p.plan());
+  assert!(
+    again["outcomes"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .all(|o| o["status"] == "skipped"),
+    "{again}"
+  );
+
+  p.reset_network();
+  assert_eq!(parsed(&p.describe(0, "todos.todos")), json!({ "absent": true }));
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_surface_is_checked_against_the_modules_its_chain_holds() {
+  let mut p = project();
+  p.set_file(
+    "pact/helper.pact",
+    "(namespace \"todos\")\n(module helper \"todos.admin\"\n  (defun read-it (id:string) (todos.get-message id))\n)\n",
+  );
+  assert_eq!(parsed(&p.deploy())["ok"], true);
+  let helper = parsed(&p.surface(0, "todos.helper"));
+  assert_eq!(helper["checked"], true, "{helper}");
+  let read_it = helper["defs"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .find(|d| d["name"] == "read-it")
+    .cloned()
+    .unwrap_or_default();
+  assert_eq!(read_it["inferred"], "string -> string", "{helper}");
+  assert_eq!(helper["uses"], json!([]), "{helper}");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_outline_names_a_files_modules_in_their_namespace() {
+  let modules = parsed(&outline(
+    "(namespace \"free\")\n(module token GOV\n  (defcap GOV () true)\n)\n",
+  ));
+  assert_eq!(modules[0]["name"], "free.token", "{modules}");
+  assert_eq!(modules[0]["defs"][0]["name"], "GOV", "{modules}");
+  assert_eq!(modules[0]["defs"][0]["line"], 2, "{modules}");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_tables_rows_are_read_from_the_chain_a_page_at_a_time() {
+  let mut p = project();
+  let page = parsed(&p.rows(0, "coin", "coin-table", 1, 2));
+  assert!(page["total"].as_u64().unwrap_or_default() >= 10, "{page}");
+  let rows = page["rows"].as_array().cloned().unwrap_or_default();
+  assert_eq!(rows.len(), 2, "{page}");
+  assert!(rows[0]["key"].is_string(), "{page}");
+  assert!(rows[0]["fields"]["balance"].is_string(), "{page}");
+  assert_eq!(rows[0]["fields"]["guard"], "'allocation-test01", "{page}");
+  let empty = parsed(&p.rows(0, "coin", "nothing", 0, 10));
+  assert!(empty["error"].is_string() || empty["total"] == 0, "{empty}");
 }

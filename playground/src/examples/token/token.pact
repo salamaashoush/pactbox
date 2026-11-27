@@ -1,12 +1,10 @@
-(namespace (read-msg 'ns))
-
-(define-keyset (+ (read-msg 'ns) ".token-admin") (read-keyset 'token-admin))
+(namespace "free")
 
 (module token GOVERNANCE
   @doc "A fungible token: accounts guarded by keysets, transfers under a managed capability."
 
   (defcap GOVERNANCE ()
-    (enforce-keyset (+ (read-msg 'ns) ".token-admin")))
+    (enforce-keyset "free.token-admin"))
 
   (defschema account
     balance:decimal

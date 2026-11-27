@@ -19,7 +19,6 @@ use kda_pact_repl::setup::normalize;
 use kda_pact_value::{ModuleName, NamespaceName};
 
 use crate::model::{FileModel, ModName};
-use crate::workspace::package_namespace;
 use crate::workspace::{FileId, Workspace};
 
 enum Dep {
@@ -119,11 +118,7 @@ impl Analyses {
       deps: RefCell::new(Vec::new()),
       stack,
     };
-    let namespace = f
-      .path
-      .as_ref()
-      .and_then(|p| package_namespace(&ws.packages, p))
-      .map(|n| NamespaceName(n.into()));
+    let namespace = f.origin.namespace.as_deref().map(|n| NamespaceName(n.into()));
     let analysis = analyze_in(&f.name(), &f.model.text, &host, namespace.as_ref());
     stack.borrow_mut().pop();
     let entry = Arc::new(Entry {

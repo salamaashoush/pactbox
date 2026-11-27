@@ -18,6 +18,7 @@ mod lines;
 mod lints;
 mod model;
 mod navigation;
+mod outline;
 mod ranges;
 mod rename;
 mod server;
@@ -30,7 +31,8 @@ use std::fmt;
 
 pub use lsp_server::Message;
 use lsp_server::{Connection, ProtocolError};
-pub use server::Session;
+pub use outline::{OutlineDef, OutlineModule, outline};
+pub use server::{OPEN_MODULE, Session};
 pub use workspace::{PackageRoot, Packages};
 
 #[derive(Debug)]

@@ -1,8 +1,8 @@
 //! One scripted exchange per feature beyond the basics.
 
 use lsp_types::notification::{
-  Cancel, DidChangeConfiguration, DidChangeWatchedFiles, DidChangeWorkspaceFolders, Notification as _, Progress,
-  ShowMessage,
+  Cancel, DidChangeConfiguration, DidChangeWatchedFiles, DidChangeWorkspaceFolders, DidOpenTextDocument,
+  Notification as _, Progress, ShowMessage,
 };
 use lsp_types::request::{
   CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare, CodeActionRequest, CodeLensRequest,
@@ -15,12 +15,12 @@ use lsp_types::{
   CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams, ClientCapabilities,
   CodeActionContext, CodeActionOrCommand, CodeActionParams, CodeLensParams, Diagnostic, DiagnosticClientCapabilities,
   DiagnosticTag, DidChangeConfigurationParams, DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams,
-  DocumentChanges, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
-  DocumentLinkParams, DocumentOnTypeFormattingParams, DocumentRangeFormattingParams, ExecuteCommandParams,
-  FileChangeType, FileEvent, FoldingRangeKind, FoldingRangeParams, FormattingOptions, GotoDefinitionParams,
-  GotoDefinitionResponse, HoverParams, InlayHintLabel, InlayHintParams, NumberOrString, OneOf, PartialResultParams,
-  Position, Range, ReferenceContext, ReferenceParams, RenameParams, SelectionRangeParams,
-  TextDocumentClientCapabilities, TextEdit, TypeHierarchyPrepareParams, TypeHierarchySubtypesParams,
+  DidOpenTextDocumentParams, DocumentChanges, DocumentDiagnosticParams, DocumentDiagnosticReport,
+  DocumentDiagnosticReportResult, DocumentLinkParams, DocumentOnTypeFormattingParams, DocumentRangeFormattingParams,
+  ExecuteCommandParams, FileChangeType, FileEvent, FoldingRangeKind, FoldingRangeParams, FormattingOptions,
+  GotoDefinitionParams, GotoDefinitionResponse, HoverParams, InlayHintLabel, InlayHintParams, NumberOrString, OneOf,
+  PartialResultParams, Position, Range, ReferenceContext, ReferenceParams, RenameParams, SelectionRangeParams,
+  TextDocumentClientCapabilities, TextDocumentItem, TextEdit, TypeHierarchyPrepareParams, TypeHierarchySubtypesParams,
   TypeHierarchySupertypesParams, Uri, WindowClientCapabilities, WorkDoneProgressParams, WorkspaceClientCapabilities,
   WorkspaceEdit, WorkspaceFolder, WorkspaceFoldersChangeEvent,
 };
@@ -1002,5 +1002,64 @@ fn a_load_goes_to_an_open_document_with_nothing_on_disk() {
   let script = c.open("token.repl", "(load \"token.pact\")\n");
   let def = c.definition(&script, Position::new(0, 8)).unwrap();
   assert_eq!(def.uri, c.uri("token.pact"));
+  c.shutdown();
+}
+
+#[test]
+fn a_document_without_a_path_is_named_by_its_uri() {
+  let root = workspace("hover-chain", &[]);
+  let mut c = Client::start(root);
+  let text = "(module chained GOV\n  (defcap GOV () true)\n  (defun greet:string () \"hi\")\n)\n";
+  let uri: Uri = "pact-chain:///0/chained.pact".parse().unwrap();
+  c.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+    text_document: TextDocumentItem {
+      uri: uri.clone(),
+      language_id: "pact".to_owned(),
+      version: 1,
+      text: text.to_owned(),
+    },
+  });
+  let greet = c.hover(&uri, find(text, "greet", 0, 1)).unwrap();
+  assert!(
+    greet.contains("[chained.pact:3](pact-chain:///0/chained.pact#L3)"),
+    "{greet}"
+  );
+  c.shutdown();
+}
+
+#[test]
+fn a_deployed_module_is_read_in_its_namespace_and_never_edited() {
+  let root = workspace("open-module", &[]);
+  let mut c = Client::start(root);
+  let guards = "(module guards GOV\n  (defcap GOV () true)\n  (defun always:bool () true)\n)\n";
+  let module: Uri = "pact-chain:///0/util.guards.pact".parse().unwrap();
+  c.notify_raw(
+    kda_pact_lsp::OPEN_MODULE,
+    json!({
+      "textDocument": { "uri": module.as_str(), "languageId": "pact", "version": 1, "text": guards },
+      "namespace": "util",
+    }),
+  );
+  let user = "(module app GOV\n  (defcap GOV () true)\n  (defun check:bool () (util.guards.always))\n)\n";
+  let uri = c.open("app.pact", user);
+  let ds = c.diagnostics(&uri);
+  assert!(!ds.iter().any(|d| code_of(d) == "not-checked"), "{ds:#?}");
+  let at = find(user, "always", 0, 1);
+  assert_eq!(c.definition(&uri, at).map(|l| l.uri), Some(module.clone()));
+  let hover = c.hover(&uri, at).unwrap();
+  assert!(hover.contains("in `util.guards`"), "{hover}");
+
+  // An editor opening it keeps it the module it was registered as, and an
+  // edit to it is not taken: the chain's code stands.
+  c.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+    text_document: TextDocumentItem {
+      uri: module.clone(),
+      language_id: "pact".to_owned(),
+      version: 2,
+      text: guards.to_owned(),
+    },
+  });
+  c.replace(&module, 3, "(module guards GOV)");
+  assert_eq!(c.definition(&uri, at).map(|l| l.uri), Some(module));
   c.shutdown();
 }

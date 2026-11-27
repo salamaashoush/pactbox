@@ -1,10 +1,11 @@
 /// <reference lib="webworker" />
 /**
  * A REPL session in a worker: the page's files, script runs and evaluated
- * forms, the static check, the formatter and the builtin docs. Each request
- * is `{ id, method, params }` and each answer `{ id, result }`; a call that
- * traps answers `{ id, stopped }` and the worker closes, since the instance
- * is unusable after a trap.
+ * forms, the static check, the formatter, the builtin docs, and deploys of
+ * the files' project to an in-browser network that lives as long as the
+ * worker. Each request is `{ id, method, params }` and each answer
+ * `{ id, result }`; a call that traps answers `{ id, stopped }` and the
+ * worker closes, since the instance is unusable after a trap.
  */
 import init, {
   Playground,
@@ -14,6 +15,8 @@ import init, {
   isIncomplete,
   keygen,
   listTests,
+  outline,
+  scaffold,
   takePanic,
   version,
 } from "../wasm/kda_pact_wasm.js";
@@ -62,6 +65,33 @@ function answer(request: SessionRequest): unknown {
       return JSON.parse(builtinPages());
     case "version":
       return version();
+    case "deploy":
+      return JSON.parse(p.deploy());
+    case "devAccounts":
+      return JSON.parse(p.devAccounts());
+    case "scaffold":
+      return JSON.parse(scaffold(request.params[0]));
+    case "plan":
+      return JSON.parse(p.plan());
+    case "resetNetwork":
+      p.resetNetwork();
+      return null;
+    case "local":
+      return JSON.parse(p.local(request.params[0], request.params[1]));
+    case "send":
+      return JSON.parse(p.send(request.params[0]));
+    case "poll":
+      return JSON.parse(p.poll(request.params[0], JSON.stringify(request.params[1])));
+    case "modules":
+      return JSON.parse(p.modules(request.params[0]));
+    case "describe":
+      return JSON.parse(p.describe(request.params[0], request.params[1]));
+    case "surface":
+      return JSON.parse(p.surface(request.params[0], request.params[1]));
+    case "outline":
+      return JSON.parse(outline(request.params[0]));
+    case "rows":
+      return JSON.parse(p.rows(...request.params));
   }
 }
 

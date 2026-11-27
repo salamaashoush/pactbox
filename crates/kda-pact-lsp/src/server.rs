@@ -83,6 +83,12 @@ impl Snapshot {
 }
 
 pub(crate) const RUN_COMMAND: &str = "pact.run";
+
+/// `pact/openModule`: a deployed module's code, opened read-only and read
+/// in the namespace it was installed in, as a chain holds it. Its
+/// parameters are `textDocument` (a `TextDocumentItem`) and `namespace`,
+/// absent for the root namespace. Closed with `textDocument/didClose`.
+pub const OPEN_MODULE: &str = "pact/openModule";
 pub(crate) const VERIFY_COMMAND: &str = "pact.verify";
 pub(crate) const SHOW_REFERENCES_COMMAND: &str = "pact.showReferences";
 
@@ -632,7 +638,8 @@ impl Server {
           let path = uri_to_path(&uri);
           let inside = path.as_ref().is_some_and(|p| roots.iter().any(|r| p.starts_with(r)));
           if inside && ws.lookup(&uri).is_none_or(|id| ws.file(id).version.is_none()) {
-            ws.insert(uri, model, None);
+            let origin = ws.origin_of(&uri);
+            ws.insert(uri, model, None, origin);
           }
         }
         if let Some(i) = self.indexing.iter().position(|r| r.id == run) {
@@ -993,6 +1000,18 @@ impl Server {
           }
         }
       },
+      OPEN_MODULE => {
+        let namespace = n.params.get("namespace").and_then(|v| v.as_str()).map(str::to_owned);
+        let doc = n
+          .params
+          .get("textDocument")
+          .cloned()
+          .and_then(|v| serde_json::from_value::<lsp_types::TextDocumentItem>(v).ok());
+        if let Some(doc) = doc {
+          Arc::make_mut(&mut self.ws).set_module(doc.uri, Arc::from(doc.text), doc.version, namespace);
+          self.changed();
+        }
+      },
       DidOpenTextDocument::METHOD => {
         if let Ok(p) = n.extract::<lsp_types::DidOpenTextDocumentParams>(DidOpenTextDocument::METHOD) {
           let doc = p.text_document;
@@ -1084,6 +1103,9 @@ impl Server {
     let Some(id) = self.ws.lookup(&p.text_document.uri) else {
       return;
     };
+    if self.ws.read_only(id) && self.ws.file(id).path.is_none() {
+      return;
+    }
     let mut text = self.ws.model(id).text.to_string();
     for change in p.content_changes {
       match change.range {

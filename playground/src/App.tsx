@@ -2,11 +2,14 @@ import {
   ArcProvider,
   Button,
   CommandMenu,
+  type CommandMenuGroup,
+  EmptyState,
   FileExplorer,
   Heading,
+  IconButton,
   Inline,
-  NativeSelect,
-  NativeSelectOption,
+  type LogEntry,
+  ConsoleLogView,
   type Problem,
   ProblemsPanel,
   Repl,
@@ -16,16 +19,16 @@ import {
   ShareDialog,
   type SourceLocation,
   StatusBar,
+  StatusBarItem,
   type StatusCursor,
   type TabItem,
   type TestNode,
   TestResults,
-  Text,
   ThemeToggle,
   Toolbar,
-  ToolbarSeparator,
   type VirtualFsEntry,
   Workbench,
+  confirm,
   nameOf,
   problemCounts,
   toast,
@@ -41,33 +44,80 @@ import {
   portTransport,
 } from "@barqjs/arc/code";
 import { place } from "@barqjs/arc/style";
-import { type Child, For, createMemo, createSignal, onCleanup, onSettled } from "@barqjs/core";
+import {
+  type Child,
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  untrack,
+} from "@barqjs/core";
+import { Check } from "@barqjs/lucide/icons/check";
+import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
+import { CircleUser } from "@barqjs/lucide/icons/circle-user";
+import { Eraser } from "@barqjs/lucide/icons/eraser";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
+import { FileCog } from "@barqjs/lucide/icons/file-cog";
 import { FileTerminal } from "@barqjs/lucide/icons/file-terminal";
 import { FileText } from "@barqjs/lucide/icons/file-text";
+import { Files } from "@barqjs/lucide/icons/files";
 import { FlaskConical } from "@barqjs/lucide/icons/flask-conical";
 import { Folder } from "@barqjs/lucide/icons/folder";
 import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
+import { Layers } from "@barqjs/lucide/icons/layers";
+import { Library } from "@barqjs/lucide/icons/library";
+import { Maximize2 } from "@barqjs/lucide/icons/maximize-2";
+import { Minimize2 } from "@barqjs/lucide/icons/minimize-2";
+import { Network } from "@barqjs/lucide/icons/network";
 import { Play } from "@barqjs/lucide/icons/play";
+import { Rocket } from "@barqjs/lucide/icons/rocket";
+import { Search } from "@barqjs/lucide/icons/search";
 import { Share2 } from "@barqjs/lucide/icons/share-2";
 import { WandSparkles } from "@barqjs/lucide/icons/wand-sparkles";
+import { X } from "@barqjs/lucide/icons/x";
 import { readUrlState } from "@barqjs/primitives/url-state";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+  type ResizablePanelHandle,
+} from "@barqjs/ui/resizable";
 import { EditorView } from "@codemirror/view";
 
 import { EXAMPLES } from "./examples/index.ts";
+import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
-import type { RunResult, SourceSpan } from "./pact/protocol.ts";
+import type {
+  ChainResult,
+  DeployOutcome,
+  DeployReport,
+  DevNetwork,
+  RunResult,
+  SourceSpan,
+} from "./pact/protocol.ts";
 import { Session, SessionStopped } from "./pact/session.ts";
 import {
   ROOT_URI,
   SHARE_KEY,
   exampleTree,
   filesOf,
+  isPact,
   isShared,
+  languageOf,
+  type ChainDoc,
+  chainTab,
   pathOf,
+  chainUri,
+  tabOf,
   uriOf,
 } from "./pact/workspace.ts";
+import { shell, viewHeader } from "./shell.ts";
+import { DeployView } from "./views/DeployView.tsx";
+import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
+import { type Described, ModulesView } from "./views/ModulesView.tsx";
+import { type Match, SearchView } from "./views/SearchView.tsx";
 
 const SEVERITIES = ["error", "warning", "info", "hint"] as const;
 
@@ -79,17 +129,93 @@ const THEME = {
   tokens: { light: { "text-sm": "0.8125rem", "text-sm--line-height": "calc(1.125 / 0.8125)" } },
 } as const;
 
+/** How long work runs before the status bar says so: a quick run never flashes a task. */
+const BUSY_AFTER_MS = 200;
+
+/** What the reader chose to see from the language server, kept between visits. */
+interface Settings {
+  references: boolean;
+  run: boolean;
+  parameterNames: boolean;
+  types: boolean;
+}
+
+const SETTINGS_KEY = "pact-playground-settings";
+const DEFAULT_SETTINGS: Settings = {
+  references: false,
+  run: true,
+  parameterNames: false,
+  types: false,
+};
+
+function storedSettings(): Settings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return raw === null
+      ? DEFAULT_SETTINGS
+      : { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<Settings>) };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
 /** The server's settings: a browser has no SMT solver, so no Verify lens. */
-const SERVER_SETTINGS = { codeLens: { verify: false } };
+function serverSettings(settings: Settings): unknown {
+  return {
+    codeLens: { verify: false, references: settings.references, run: settings.run },
+    inlayHints: { parameterNames: settings.parameterNames, types: settings.types },
+  };
+}
+
+type View = "explorer" | "modules" | "search" | "tests" | "deploy";
+type Bottom = "console" | "problems" | "output";
+type Pick = "example" | "chain" | "account" | "module";
+
+const PICKS: Record<Pick, { title: string; placeholder: string }> = {
+  example: { title: "Open example", placeholder: "Open an example" },
+  chain: { title: "Choose chain", placeholder: "Choose a chain" },
+  account: { title: "Choose account", placeholder: "Choose an account" },
+  module: { title: "Open module", placeholder: "Open a module on this chain" },
+};
+
+const VIEWS: readonly {
+  id: View;
+  label: string;
+  icon: Child;
+  keys?: string;
+  shortcut?: string;
+}[] = [
+  { id: "explorer", label: "Explorer", icon: <Files />, keys: "mod+shift+e", shortcut: "⇧⌘E" },
+  { id: "modules", label: "Modules", icon: <Library />, keys: "mod+shift+m", shortcut: "⇧⌘M" },
+  { id: "search", label: "Search", icon: <Search />, keys: "mod+shift+f", shortcut: "⇧⌘F" },
+  { id: "tests", label: "Tests", icon: <FlaskConical /> },
+  { id: "deploy", label: "Deploy and run", icon: <Rocket />, keys: "mod+shift+d", shortcut: "⇧⌘D" },
+];
+
+/** The parts F6 moves between, and what in each takes focus. */
+const PARTS = [
+  {
+    id: "side-bar",
+    focus: "[role=region]:not([hidden]) [role=treegrid], [role=region]:not([hidden]) input",
+  },
+  { id: "editor-area", focus: "[role=tabpanel]:not([hidden]) .cm-content" },
+  { id: "bottom-panel", focus: "[role=tab][aria-selected=true]" },
+] as const;
 
 function fileIcon(entry: VirtualFsEntry, expanded: boolean): Child {
   if (entry.kind === "folder") return expanded ? <FolderOpen /> : <Folder />;
   if (entry.path.endsWith(".repl")) return <FileTerminal />;
   if (entry.path.endsWith(".pact")) return <FileCode />;
+  if (entry.path.endsWith(".toml")) return <FileCog />;
   return <FileText />;
 }
 
-type Bottom = "console" | "problems" | "tests";
+function languageName(path: string | undefined): string {
+  const language = path === undefined ? undefined : languageOf(path);
+  if (language === "pact") return "Pact";
+  if (language === "toml") return "TOML";
+  return "Plain text";
+}
 
 function isPosition(value: unknown): value is { line: number; character: number } {
   if (typeof value !== "object" || value === null) return false;
@@ -110,7 +236,7 @@ function locationOf(span: SourceSpan): SourceLocation {
 /** What a run printed, then its error, as the console shows them. */
 function outputsOf(run: RunResult): ReplOutput[] {
   const outputs: ReplOutput[] = run.output.map((line) => ({
-    kind: line.channel === "print" ? "stdout" : "result",
+    kind: line.channel === "print" ? "stdout" : "info",
     text: line.text,
   }));
   if (run.error !== null) outputs.push({ kind: "error", text: run.error });
@@ -146,37 +272,90 @@ function testNode(path: string, run: RunResult): TestNode {
 
 function Playground() {
   const session = new Session();
-  registerPact(async () =>
-    (await session.call("builtinPages", [])).map(([name]) => name),
-  );
+  registerPact(async () => (await session.call("builtinPages", [])).map(([name]) => name));
 
   const first = EXAMPLES[0]!;
   const fs = virtualFs(exampleTree(first.id));
   const [example, setExample] = createSignal(first.id);
   const [open, setOpen] = createSignal<string[]>([first.entry]);
   const [active, setActive] = createSignal<string | undefined>(first.entry);
+  const [view, setView] = createSignal<View>("explorer");
   const [bottom, setBottom] = createSignal<Bottom>("console");
   const [tests, setTests] = createSignal<TestNode[]>([]);
   const [running, setRunning] = createSignal(false);
   const [cursor, setCursor] = createSignal<StatusCursor>({ line: 1, column: 1 });
   const [sharing, setSharing] = createSignal(false);
+  const [report, setReport] = createSignal<DeployReport | undefined>();
+  const [network, setNetwork] = createSignal<DevNetwork | undefined>();
+  const [deploying, setDeploying] = createSignal(false);
+  const [chain, setChain] = createSignal(0);
+  const [account, setAccount] = createSignal<string | undefined>();
+  const [pick, setPick] = createSignal<Pick | undefined>();
+  const [moduleNames, setModuleNames] = createSignal<readonly string[]>([]);
+  const [chainDocs, setChainDocs] = createSignal<ReadonlyMap<string, ChainDoc>>(new Map());
+  /** Module pages open in the editor area. */
+  const [pages, setPages] = createSignal<
+    ReadonlyMap<string, { chain: number; name: string; focus?: string }>
+  >(new Map());
+  /** Moves whenever the network's modules may have changed. */
+  const [networkVersion, setNetworkVersion] = createSignal(0);
+  const surfaces = new Map<string, Described>();
+  /** Moves whenever a workspace file changes, for what compares against the workspace. */
+  const [revision, setRevision] = createSignal(0);
+  const [output, setOutput] = createSignal<LogEntry[]>([]);
+  const [settings, setSettings] = createSignal<Settings>(storedSettings());
+  const [sideOpen, setSideOpen] = createSignal(true);
+  const [panelOpen, setPanelOpen] = createSignal(true);
+  const [maximised, setMaximised] = createSignal(false);
   const views = new Map<string, EditorView>();
+  /** The chain documents the language server holds, shown or not. */
+  const served = new Set<string>();
   /** What to do with a file's editor once it is up, for a lens that opens another file. */
   const awaiting = new Map<string, (view: EditorView) => void>();
   let repl: ReplHandle | undefined;
+  let side: ResizablePanelHandle | null = null;
+  let editor: ResizablePanelHandle | null = null;
+  let panel: ResizablePanelHandle | null = null;
+  let logged = 0;
+
+  function log(source: string, level: LogEntry["level"], text: string): void {
+    logged += 1;
+    const entry: LogEntry = { id: String(logged), time: new Date(), source, level, text };
+    setOutput((before) => [...before, entry]);
+  }
 
   const client = languageClient({
     transport: () =>
-      portTransport(new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), { type: "module" })),
+      portTransport(
+        new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), { type: "module" }),
+      ),
     rootUri: ROOT_URI,
     languageId: "pact",
-    onNavigate: (uri) => show(pathOf(uri)),
-    onEdit: (uri, text) => fs.write(pathOf(uri), text),
-    onMessage: (message) => toast(message.message),
+    onNavigate: (uri) => show(tabOf(uri)),
+    onEdit: (uri, text) => {
+      if (uri.startsWith(ROOT_URI)) fs.write(pathOf(uri), text);
+    },
+    onMessage: (message) => {
+      log(
+        "language server",
+        message.type === "error" ? "error" : message.type === "warning" ? "warn" : "info",
+        message.message,
+      );
+      if (message.type === "error") toast(message.message);
+    },
     onCommand: lensCommand,
-    initializationOptions: { pact: SERVER_SETTINGS },
-    configuration: (section) => (section === "pact" ? SERVER_SETTINGS : null),
+    initializationOptions: { pact: serverSettings(settings()) },
+    configuration: (section) => (section === "pact" ? serverSettings(settings()) : null),
   });
+
+  function change(next: Partial<Settings>): void {
+    const merged = { ...settings(), ...next };
+    setSettings(merged);
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+    client.notify("workspace/didChangeConfiguration", {
+      settings: { pact: serverSettings(merged) },
+    });
+  }
 
   /**
    * The server's lenses name commands its editor runs: Run goes to this
@@ -191,7 +370,7 @@ function Playground() {
       return true;
     }
     if (command.command === "pact.showReferences" && isPosition(at)) {
-      withEditor(pathOf(uri), (view) => {
+      withEditor(tabOf(uri), (view) => {
         const line = view.state.doc.line(Math.min(at.line + 1, view.state.doc.lines));
         view.dispatch({
           selection: { anchor: Math.min(line.from + at.character, line.to) },
@@ -212,13 +391,15 @@ function Playground() {
     else act(view);
   }
 
-  /** Every file is open in the server, shown or not, so `load` and names resolve across them. */
+  /** Every Pact file is open in the server, shown or not, so `load` and names resolve across them. */
   function syncServer(): void {
-    for (const path of fs.files()) client.open(uriOf(path), fs.read(path) ?? "");
+    for (const path of fs.files().filter(isPact)) client.open(uriOf(path), fs.read(path) ?? "");
   }
 
   const stopWatching = fs.onChange((change) => {
+    setRevision((count) => count + 1);
     if (change.kind === "write" || change.kind === "create") {
+      if (!isPact(change.path)) return;
       const text = fs.read(change.path);
       if (text !== undefined) client.update(uriOf(change.path), text);
     } else if (change.kind === "remove") {
@@ -230,6 +411,7 @@ function Playground() {
 
   onSettled(() => {
     syncServer();
+    void refreshNetwork();
     void readUrlState<unknown>({ key: SHARE_KEY }).then((shared) => {
       if (!isShared(shared)) return;
       load(shared.tree, shared.active);
@@ -243,17 +425,25 @@ function Playground() {
   onCleanup(() => views.clear());
 
   function load(tree: Parameters<typeof fs.load>[0], entry: string): void {
-    for (const path of fs.files()) client.close(uriOf(path));
+    for (const path of fs.files().filter(isPact)) client.close(uriOf(path));
     fs.load(tree);
     syncServer();
     const shown = fs.exists(entry) ? [entry] : fs.files().slice(0, 1);
     setOpen(shown);
     setActive(shown[0]);
     setTests([]);
+    setReport(undefined);
+    void refreshNetwork();
+  }
+
+  function openExample(id: string): void {
+    const chosen = EXAMPLES.find((e) => e.id === id) ?? first;
+    setExample(chosen.id);
+    load(exampleTree(chosen.id), chosen.entry);
   }
 
   function show(path: string): void {
-    if (fs.entry(path)?.kind !== "file") return;
+    if (fs.entry(path)?.kind !== "file" && !chainDocs().has(path) && !pages().has(path)) return;
     if (!open().includes(path)) setOpen([...open(), path]);
     setActive(path);
   }
@@ -304,7 +494,7 @@ function Playground() {
 
   /** Runs a script, or with a zero-based `line` the transaction or test there after its setup. */
   function runScript(path: string, line?: number): void {
-    setBottom("console");
+    showPanel("console");
     void guarded(async () => {
       await session.call("setFiles", [filesOf(fs)]);
       const result =
@@ -318,24 +508,49 @@ function Playground() {
   }
 
   function runTests(paths: readonly string[]): void {
-    setBottom("tests");
+    showView("tests");
     setRunning(true);
-    setTests(
-      paths.map((path) => ({
-        id: path,
-        name: path,
-        status: "running",
-        location: { uri: uriOf(path), line: 1 },
-      })),
-    );
     void guarded(async () => {
+      // Each script's expectations, as the REPL selects them, wait in place
+      // so the results fill rows that are already there.
+      const queued = await Promise.all(
+        paths.map(async (path): Promise<TestNode> => {
+          const units = await session.call("listTests", [path, fs.read(path) ?? ""]);
+          return {
+            id: path,
+            name: path,
+            status: "running",
+            location: { uri: uriOf(path), line: 1 },
+            children: units
+              .filter((unit) => unit.kind !== "Transaction")
+              .map((unit, at) => ({
+                id: `${path}#${String(at)}`,
+                name: unit.path ?? unit.kind,
+                status: "queued",
+                location: locationOf(unit.span),
+              })),
+          };
+        }),
+      );
+      setTests(queued);
       await session.call("setFiles", [filesOf(fs)]);
       const nodes: TestNode[] = [];
       for (const path of paths) {
-        nodes.push(testNode(path, await session.call("runScript", [path])));
+        const result = await session.call("runScript", [path]);
+        const node = testNode(path, result);
+        nodes.push(node);
         setTests([...nodes, ...tests().slice(nodes.length)]);
+        const failed = (node.children ?? []).filter((t) => t.status === "failed").length;
+        const passed = (node.children ?? []).length - failed;
+        log(
+          "tests",
+          failed > 0 ? "error" : "info",
+          `${path}: ${String(passed)} passed, ${String(failed)} failed`,
+        );
       }
-    }).finally(() => setRunning(false));
+    }).finally(() => {
+      setRunning(false);
+    });
   }
 
   function scripts(): string[] {
@@ -355,13 +570,96 @@ function Playground() {
       const result = await session.call("eval", [code]);
       const failed = result.tests.filter((t) => !t.passed);
       return [
-        ...outputsOf(result),
-        ...failed.map((t): ReplOutput => ({ kind: "error", text: `FAIL ${t.name}: ${t.message ?? ""}` })),
+        ...outputsOf(result).map((o): ReplOutput =>
+          o.kind === "info" ? { ...o, kind: "result" } : o,
+        ),
+        ...failed.map((t): ReplOutput => ({
+          kind: "error",
+          text: `FAIL ${t.name}: ${t.message ?? ""}`,
+        })),
       ];
     }).then((outputs) => {
       signal.removeEventListener("abort", stop);
       return outputs ?? [];
     });
+  }
+
+  async function refreshNetwork(): Promise<void> {
+    await session.call("setFiles", [filesOf(fs)]);
+    const next = await session.call("devAccounts", []);
+    setNetwork(next);
+    if ("accounts" in next) {
+      const names = next.accounts.map((a) => a.name);
+      const current = account();
+      if (current === undefined || !names.includes(current)) {
+        setAccount(next.accounts.find((a) => !a.name.startsWith("sender"))?.name ?? names[0]);
+      }
+      if (!next.chains.includes(chain())) setChain(next.chains[0] ?? 0);
+    }
+  }
+
+  /**
+   * Deploys the workspace's project to the session's in-browser network,
+   * which keeps what earlier deploys sent, so a second deploy upgrades or
+   * skips. A trap starts the session over, and its network with it.
+   */
+  function deploy(): void {
+    if (!fs.exists("pact.toml")) {
+      void offerProject();
+      return;
+    }
+    showView("deploy");
+    setDeploying(true);
+    void (async () => {
+      try {
+        await session.call("setFiles", [filesOf(fs)]);
+        const next = await session.call("deploy", []);
+        setReport(next);
+        if ("outcomes" in next) {
+          for (const o of next.outcomes) {
+            const level =
+              o.status === "failed" ? "error" : o.status === "refused" ? "warn" : "info";
+            log(
+              "deploy",
+              level,
+              `${o.step}, chain ${String(o.chain)}: ${outcomeLook(o).label}. ${o.detail}`,
+            );
+          }
+        } else {
+          log("deploy", "error", next.error);
+        }
+        setNetworkVersion(networkVersion() + 1);
+        await refreshNetwork();
+      } catch (error) {
+        const why = error instanceof SessionStopped ? error.message : String(error);
+        const text = `Stopped: ${why}. The session and its network started over.`;
+        setReport({ error: text });
+        log("deploy", "error", text);
+      } finally {
+        setDeploying(false);
+      }
+    })();
+  }
+
+  /** Without a pact.toml there is nothing to deploy: offer `pact new`'s files. */
+  async function offerProject(): Promise<void> {
+    let made: string | undefined;
+    const answer = await confirm({
+      title: "Create a project?",
+      description:
+        "Deploy reads pact.toml, which this workspace does not have. The files pact new writes add one, with a module and its test.",
+      confirmLabel: "Create",
+      field: { kind: "text", label: "Project name", defaultValue: "app" },
+      action: async (name) => {
+        const files = await session.call("scaffold", [name.trim()]);
+        if ("error" in files) throw new Error(files.error);
+        for (const file of files) if (!fs.exists(file.path)) fs.write(file.path, file.contents);
+        made = files.find((file) => file.path.endsWith(".pact"))?.path;
+      },
+    });
+    if (answer === null) return;
+    if (made !== undefined) show(made);
+    deploy();
   }
 
   /** A fresh script beside the open file, named so it does not clash. */
@@ -379,123 +677,514 @@ function Playground() {
     if (view !== undefined) formatCode(view);
   }
 
-  function chooseExample(event: Event): void {
-    const id = (event.currentTarget as HTMLSelectElement).value;
-    setExample(id);
-    const chosen = EXAMPLES.find((e) => e.id === id) ?? first;
-    load(exampleTree(id), chosen.entry);
+  function showView(next: View): void {
+    setView(next);
+    if (!sideOpen()) side?.expand();
   }
 
-  const problems = createMemo<Problem[]>(() =>
-    client.diagnostics().flatMap((file) =>
-      file.diagnostics.map((one, at) => ({
-        id: `${file.uri}#${String(at)}`,
-        severity: SEVERITIES[(one.severity ?? 1) - 1] ?? "error",
-        message: typeof one.message === "string" ? one.message : one.message.value,
-        location: {
-          uri: file.uri,
-          line: one.range.start.line + 1,
-          column: one.range.start.character + 1,
-          endLine: one.range.end.line + 1,
-          endColumn: one.range.end.character + 1,
-        },
-        source: one.source,
-        code: one.code === undefined ? undefined : String(one.code),
-      })),
-    ),
-  );
+  /** The activity bar: a view's button shows it, and pressed again folds the side bar. */
+  function pressView(next: View): void {
+    if (sideOpen() && view() === next) side?.collapse();
+    else showView(next);
+  }
+
+  function toggleSide(): void {
+    if (sideOpen()) side?.collapse();
+    else side?.expand();
+  }
+
+  function showPanel(next: Bottom): void {
+    setBottom(next);
+    if (!panelOpen()) panel?.expand();
+  }
+
+  function togglePanel(): void {
+    if (panelOpen()) panel?.collapse();
+    else panel?.expand();
+  }
+
+  function toggleMaximised(): void {
+    if (maximised()) editor?.expand();
+    else editor?.collapse();
+  }
+
+  /** F6 moves between the side bar, the editor and the panel, as an editor's parts. */
+  function focusPart(step: 1 | -1): void {
+    const parts = PARTS.map((part) => ({
+      ...part,
+      element: document.getElementById(part.id),
+    })).filter(
+      (part) => part.element !== null && part.element.getAttribute("data-panel-size") !== "0",
+    );
+    if (parts.length === 0) return;
+    const at = parts.findIndex((part) => part.element?.contains(document.activeElement) === true);
+    const next = parts[(at + step + parts.length) % parts.length];
+    next?.element?.querySelector<HTMLElement>(next.focus)?.focus();
+  }
+
+  /** The deploy's own failure, as the planner places it, beside the language server's. */
+  const deployProblem = createMemo<Problem[]>(() => {
+    const current = report();
+    if (current === undefined || !("error" in current)) return [];
+    const at = located(current.error, new Set(fs.files()));
+    return [
+      {
+        id: "deploy",
+        severity: "error",
+        message: at?.message ?? current.error,
+        source: "deploy",
+        location:
+          at === undefined
+            ? { uri: uriOf("pact.toml"), line: 1 }
+            : { uri: uriOf(at.path), line: at.line, column: at.column },
+      },
+    ];
+  });
+
+  const problems = createMemo<Problem[]>(() => [
+    ...deployProblem(),
+    ...client
+      .diagnostics()
+      .filter((file) => file.uri.startsWith(ROOT_URI))
+      .flatMap((file) =>
+        file.diagnostics.map((one, at) => ({
+          id: `${file.uri}#${String(at)}`,
+          severity: SEVERITIES[(one.severity ?? 1) - 1] ?? "error",
+          message: typeof one.message === "string" ? one.message : one.message.value,
+          location: {
+            uri: file.uri,
+            line: one.range.start.line + 1,
+            column: one.range.start.character + 1,
+            endLine: one.range.end.line + 1,
+            endColumn: one.range.end.character + 1,
+          },
+          source: one.source,
+          code: one.code === undefined ? undefined : String(one.code),
+        })),
+      ),
+  ]);
 
   function goTo(location: SourceLocation): void {
     const line = location.line - 1;
     const character = (location.column ?? 1) - 1;
     client.navigate(location.uri, {
       start: { line, character },
-      end: { line: (location.endLine ?? location.line) - 1, character: (location.endColumn ?? location.column ?? 1) - 1 },
+      end: {
+        line: (location.endLine ?? location.line) - 1,
+        character: (location.endColumn ?? location.column ?? 1) - 1,
+      },
     });
+  }
+
+  function openMatch(match: Match): void {
+    goTo({
+      uri: uriOf(match.path),
+      line: match.line,
+      column: match.column,
+      endColumn: match.column + match.length,
+    });
+  }
+
+  const accounts = () => {
+    const current = network();
+    return current !== undefined && "accounts" in current ? current.accounts : [];
+  };
+  /** Where the network comes from, for the status bar's words to a screen reader. */
+  const networkSource = () => {
+    const current = network();
+    return current !== undefined && "project" in current && current.project !== null
+      ? `the local network of ${current.project}`
+      : "the playground's own network";
+  };
+  const chains = () => {
+    const current = network();
+    return current !== undefined && "chains" in current ? current.chains : [];
+  };
+
+  function toggle(key: keyof Settings, on: string, off: string) {
+    return {
+      label: settings()[key] ? off : on,
+      onSelect: () => change({ [key]: !settings()[key] }),
+    };
   }
 
   useCommands(() => [
     {
-      heading: "Workspace",
+      heading: "File",
       actions: [
-        { label: "Run the script", keys: "mod+enter", onSelect: run },
-        { label: "Run every test", keys: "mod+shift+t", onSelect: () => runTests(scripts()) },
-        { label: "Format the file", keys: "mod+s", onSelect: format },
-        { label: "Share the workspace", keys: "mod+shift+s", onSelect: () => setSharing(true) },
         { label: "New file", keys: "mod+alt+n", onSelect: newFile },
+        { label: "Format document", keys: "mod+s", onSelect: format },
+        { label: "Open example", onSelect: () => setPick("example") },
+        { label: "Open module", keys: "mod+alt+o", onSelect: chooseModule },
+        { label: "Share workspace", keys: "mod+shift+s", onSelect: () => setSharing(true) },
+      ],
+    },
+    {
+      heading: "Run",
+      actions: [
+        { label: "Run script", keys: "mod+enter", onSelect: run },
+        { label: "Run all tests", keys: "mod+shift+t", onSelect: () => runTests(scripts()) },
+        { label: "Deploy project", keys: "mod+alt+d", onSelect: deploy },
+        { label: "Choose chain", onSelect: () => setPick("chain") },
+        { label: "Choose account", onSelect: () => setPick("account") },
+        { label: "Preview deploy plan", onSelect: previewPlan },
+        { label: "Reset network", onSelect: () => void resetNetwork() },
+      ],
+    },
+    {
+      heading: "View",
+      actions: [
+        ...VIEWS.map((v) => ({
+          label: `Show ${v.label}`,
+          keys: v.keys,
+          onSelect: () => showView(v.id),
+        })),
+        { label: "Toggle side bar", keys: "mod+b", onSelect: toggleSide },
+        { label: "Toggle panel", keys: "mod+j", onSelect: togglePanel },
+        { label: "Show Console", keys: "g c", onSelect: () => showPanel("console") },
+        { label: "Show Problems", keys: "g p", onSelect: () => showPanel("problems") },
+        { label: "Show Output", keys: "g o", onSelect: () => showPanel("output") },
+        { label: "Focus next part", keys: "f6", onSelect: () => focusPart(1) },
+        { label: "Focus previous part", keys: "shift+f6", onSelect: () => focusPart(-1) },
         {
-          label: "Focus the REPL",
+          label: "Focus REPL",
           keys: "mod+`",
           onSelect: () => {
-            setBottom("console");
+            showPanel("console");
             repl?.focus();
           },
         },
       ],
     },
     {
-      heading: "Go to",
+      heading: "Editor",
       actions: [
-        { label: "Console", keys: "g c", onSelect: () => setBottom("console") },
-        { label: "Problems", keys: "g p", onSelect: () => setBottom("problems") },
-        { label: "Tests", keys: "g t", onSelect: () => setBottom("tests") },
+        toggle("references", "Show reference counts", "Hide reference counts"),
+        toggle("run", "Show run lenses", "Hide run lenses"),
+        toggle("parameterNames", "Show parameter names", "Hide parameter names"),
+        toggle("types", "Show inferred types", "Hide inferred types"),
       ],
-    },
-    {
-      heading: "Examples",
-      actions: EXAMPLES.map((e) => ({
-        label: `Open the ${e.title} example`,
-        onSelect: () => {
-          setExample(e.id);
-          load(exampleTree(e.id), e.entry);
-        },
-      })),
     },
   ]);
 
+  function pickGroups(): CommandMenuGroup[] {
+    const mark = (on: boolean) => (on ? Check : undefined);
+    switch (pick()) {
+      case "example":
+        return [
+          {
+            heading: "Examples",
+            actions: EXAMPLES.map((e) => ({
+              label: e.title,
+              icon: mark(e.id === example()),
+              keywords: [e.description],
+              onSelect: () => openExample(e.id),
+            })),
+          },
+        ];
+      case "chain":
+        return [
+          {
+            heading: "Chains",
+            actions: chains().map((c) => ({
+              label: `Chain ${String(c)}`,
+              icon: mark(c === chain()),
+              onSelect: () => setChain(c),
+            })),
+          },
+        ];
+      case "module":
+        return [
+          {
+            heading: `Modules on chain ${String(chain())}`,
+            actions: moduleNames().map((name) => ({
+              label: name,
+              onSelect: () => openPage(chain(), name),
+            })),
+          },
+        ];
+      case "account":
+        return [
+          {
+            heading: "Accounts",
+            actions: accounts().map((a) => ({
+              label: a.name,
+              icon: mark(a.name === account()),
+              keywords: [a.account],
+              onSelect: () => setAccount(a.name),
+            })),
+          },
+        ];
+      case undefined:
+        return [];
+    }
+  }
+
   function tabs(): TabItem[] {
-    return open().map((path) => ({ id: path, label: nameOf(path), title: path }));
+    return open().map((path) => {
+      const page = pages().get(path);
+      if (page !== undefined) {
+        return { id: path, label: page.name, title: `${page.name} on chain ${String(page.chain)}` };
+      }
+      const doc = chainDocs().get(path);
+      return doc === undefined
+        ? { id: path, label: nameOf(path), title: path }
+        : {
+            id: path,
+            label: doc.name,
+            title: `${doc.name} on chain ${String(doc.chain)}, read-only`,
+          };
+    });
+  }
+
+  /** Lists the chain's modules in a picker. */
+  function chooseModule(): void {
+    void (async () => {
+      const found = await session.call("modules", [chain()]);
+      if ("error" in found) {
+        log("network", "error", found.error);
+        toast("No modules", { description: found.error });
+        return;
+      }
+      setModuleNames(found.modules);
+      setPick("module");
+    })();
+  }
+
+  /** Opens `name`'s code as the chain holds it, read-only, in the language server. */
+  /** Opens `name`'s code on `at` as the chain holds it, at `line` (zero-based) when given. */
+  function openSource(at: number, name: string, line?: number): void {
+    const id = chainTab(at, name);
+    const reveal = (): void => {
+      if (line === undefined) return;
+      withEditor(id, (view) => {
+        const target = view.state.doc.line(Math.min(line + 1, view.state.doc.lines));
+        view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true });
+        view.focus();
+      });
+    };
+    if (chainDocs().has(id)) {
+      show(id);
+      reveal();
+      return;
+    }
+    void (async () => {
+      const found = await session.call("describe", [at, name]);
+      if (!("code" in found)) {
+        const why = "error" in found ? found.error : `chain ${String(at)} has no module ${name}`;
+        log("network", "error", why);
+        toast(`Cannot open ${name}`, { description: why });
+        return;
+      }
+      setChainDocs(new Map([...chainDocs(), [id, { chain: at, name, code: found.code }]]));
+      serveModule(at, name, found.code);
+      client.open(chainUri(at, name), found.code);
+      setOpen([...open(), id]);
+      setActive(id);
+      if (line !== undefined) {
+        awaiting.set(id, (view) => {
+          const target = view.state.doc.line(Math.min(line + 1, view.state.doc.lines));
+          view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true });
+        });
+      }
+      await serveDependencies(at, name);
+    })();
+  }
+
+  /** Opens the page of `name` on `at`, at `focus`'s section when one is named. */
+  function openPage(at: number, name: string, focus?: string): void {
+    const id = `page:${String(at)}/${name}`;
+    setPages(new Map([...pages(), [id, { chain: at, name, focus }]]));
+    if (!open().includes(id)) setOpen([...open(), id]);
+    setActive(id);
+  }
+
+  /** A module's surface on `at`, read once per network change. */
+  async function surfaceOf(at: number, name: string): Promise<Described | undefined> {
+    const key = `${String(untrack(networkVersion))}/${String(at)}/${name}`;
+    const held = surfaces.get(key);
+    if (held !== undefined) return held;
+    const found = await session.call("surface", [at, name]);
+    if ("error" in found) return undefined;
+    surfaces.set(key, found);
+    return found;
+  }
+
+  async function moduleCode(
+    at: number,
+    name: string,
+  ): Promise<{ hash: string; code: string } | undefined> {
+    const found = await session.call("describe", [at, name]);
+    return "code" in found ? found : undefined;
+  }
+
+  /** A read through `/local` on `at`, as the page composes it. */
+  function readOn(at: number, code: string): Promise<ChainResult> {
+    const request = JSON.stringify({
+      code,
+      publicMeta: { chainId: String(at), gasLimit: 150_000 },
+    });
+    return session.call("local", [request, false]);
+  }
+
+  /** The workspace file whose outline defines `name`. */
+  async function workspaceCopy(name: string): Promise<WorkspaceCopy | undefined> {
+    for (const path of fs.files().filter((p) => p.endsWith(".pact"))) {
+      const text = fs.read(path) ?? "";
+      const modules = await session.call("outline", [text]);
+      if (modules.some((m) => m.name === name)) return { path, text };
+    }
+    return undefined;
+  }
+
+  async function plannedFor(path: string, at: number): Promise<DeployOutcome | undefined> {
+    if (!fs.exists("pact.toml")) return undefined;
+    await session.call("setFiles", [filesOf(fs)]);
+    const report = await session.call("plan", []);
+    if ("error" in report) return undefined;
+    return report.outcomes.find((o) => o.step === path && o.chain === at);
+  }
+
+  /**
+   * Registers a deployed module's code with the language server: read-only,
+   * and read in the namespace the chain installed it in.
+   */
+  function serveModule(at: number, name: string, code: string): void {
+    const uri = chainUri(at, name);
+    served.add(uri);
+    const cut = name.lastIndexOf(".");
+    client.notify("pact/openModule", {
+      textDocument: { uri, languageId: "pact", version: 1, text: code },
+      namespace: cut === -1 ? null : name.slice(0, cut),
+    });
+  }
+
+  /** Hands the language server the modules `name` implements and uses, as the chain holds them. */
+  async function serveDependencies(at: number, name: string): Promise<void> {
+    const surface = await session.call("surface", [at, name]);
+    if ("error" in surface) return;
+    for (const dep of [...surface.implements, ...surface.uses]) {
+      if (served.has(chainUri(at, dep))) continue;
+      const found = await session.call("describe", [at, dep]);
+      if (!("code" in found)) continue;
+      serveModule(at, dep, found.code);
+      await serveDependencies(at, dep);
+    }
+  }
+
+  function closeTabs(ids: readonly string[]): void {
+    const left = open().filter((path) => !ids.includes(path));
+    setOpen(left);
+    if (ids.includes(active() ?? "")) setActive(left[0]);
+    // The language server keeps a closed chain document: another may use it.
+    setChainDocs(new Map([...chainDocs()].filter(([id]) => !ids.includes(id))));
+    setPages(new Map([...pages()].filter(([id]) => !ids.includes(id))));
+  }
+
+  /** Starts the in-browser network over, after asking. */
+  async function resetNetwork(): Promise<void> {
+    const sure = await confirm({
+      title: "Reset the network?",
+      description:
+        "Every chain starts again from genesis: deployed modules, accounts funded since and transactions are gone.",
+      confirmLabel: "Reset",
+      tone: "danger",
+    });
+    if (!sure) return;
+    await session.call("resetNetwork", []);
+    setReport(undefined);
+    // What the chains held is gone: their documents with them.
+    closeTabs([...chainDocs().keys()]);
+    for (const uri of served) {
+      client.close(uri);
+      client.notify("textDocument/didClose", { textDocument: { uri } });
+    }
+    served.clear();
+    log("network", "info", "The network started again from genesis.");
+    setPages(new Map());
+    closeTabs([...pages().keys()]);
+    setNetworkVersion(networkVersion() + 1);
+    await refreshNetwork();
+  }
+
+  /** The deploy's dry run: what each step would do, with nothing sent. */
+  function previewPlan(): void {
+    if (!fs.exists("pact.toml")) {
+      void offerProject();
+      return;
+    }
+    showView("deploy");
+    setDeploying(true);
+    void (async () => {
+      try {
+        await session.call("setFiles", [filesOf(fs)]);
+        const next = await session.call("plan", []);
+        setReport(next);
+        if ("error" in next) log("plan", "error", next.error);
+        else {
+          for (const o of next.outcomes) {
+            log(
+              "plan",
+              "info",
+              `${o.step}, chain ${String(o.chain)}: ${outcomeLook(o).label}. ${o.detail}`,
+            );
+          }
+        }
+      } finally {
+        setDeploying(false);
+      }
+    })();
   }
 
   const trackCursor = EditorView.updateListener.of((update) => {
     if (!update.selectionSet && !update.focusChanged) return;
     const head = update.state.selection.main;
     const line = update.state.doc.lineAt(head.head);
-    setCursor({ line: line.number, column: head.head - line.from + 1, selected: head.to - head.from });
+    setCursor({
+      line: line.number,
+      column: head.head - line.from + 1,
+      selected: head.to - head.from,
+    });
   });
+
+  /** The language server's view of a tab's document, where it has one. */
+  function documentOf(id: string) {
+    const doc = chainDocs().get(id);
+    if (doc !== undefined) return [client.document(chainUri(doc.chain, doc.name)), trackCursor];
+    return isPact(id) ? [client.document(uriOf(id)), trackCursor] : [trackCursor];
+  }
+
+  const exampleTitle = () => EXAMPLES.find((e) => e.id === example())?.title ?? "Examples";
 
   return (
     <>
       <CommandMenu bindKeys />
+      <CommandMenu
+        registered={false}
+        shortcut={false}
+        open={pick() !== undefined}
+        onOpenChange={(next) => {
+          if (!next) setPick(undefined);
+        }}
+        title={PICKS[pick() ?? "example"].title}
+        placeholder={PICKS[pick() ?? "example"].placeholder}
+        groups={pickGroups()}
+      />
       <Workbench
         fill="viewport"
         aria-label="Pact playground"
         bar={
           <Inline gap={3} justify="between">
-            <Inline gap={3}>
+            <Inline gap={2}>
               <Heading level={1} size="sm">
                 Pact playground
               </Heading>
-              <NativeSelect aria-label="Example" size="sm" value={example()} onChange={chooseExample}>
-                <For each={EXAMPLES}>
-                  {(e) => <NativeSelectOption value={e.id}>{e.title}</NativeSelectOption>}
-                </For>
-              </NativeSelect>
+              <Button size="sm" variant="ghost" onPress={() => setPick("example")}>
+                {exampleTitle()}
+                <ChevronDown aria-hidden="true" />
+              </Button>
             </Inline>
-            <Toolbar aria-label="Workspace">
-              <Button size="sm" onPress={run}>
-                <Play aria-hidden="true" />
-                Run
-              </Button>
-              <Button size="sm" variant="outline" onPress={() => runTests(scripts())} disabled={running()}>
-                <FlaskConical aria-hidden="true" />
-                Run tests
-              </Button>
-              <ToolbarSeparator />
-              <Button size="sm" variant="ghost" onPress={format}>
-                <WandSparkles aria-hidden="true" />
-                Format
-              </Button>
+            <Inline gap={1}>
               <ShareDialog
                 state={{ tree: fs.toJSON(), active: active() ?? "" }}
                 stateKey={SHARE_KEY}
@@ -508,132 +1197,394 @@ function Playground() {
                   </Button>
                 }
               />
-              <ToolbarSeparator />
               <ThemeToggle size="icon-sm" />
-            </Toolbar>
+            </Inline>
           </Inline>
         }
         status={
           <StatusBar
-            language="Pact"
+            start={
+              <Show
+                when={chains().length > 0}
+                fallback={
+                  <StatusBarItem label="Starting the local network">
+                    <Network aria-hidden="true" />
+                    Starting network
+                  </StatusBarItem>
+                }
+              >
+                <StatusBarItem
+                  label={`Local network, ${networkSource()}, ${String(chains().length)} chains. Show Deploy and run`}
+                  onPress={() => showView("deploy")}
+                >
+                  <Network aria-hidden="true" />
+                  {`Local network · ${String(chains().length)} chains`}
+                </StatusBarItem>
+                <StatusBarItem
+                  label={`Chain ${String(chain())}. Choose chain`}
+                  onPress={() => setPick("chain")}
+                >
+                  <Layers aria-hidden="true" />
+                  {`Chain ${String(chain())}`}
+                </StatusBarItem>
+                <StatusBarItem
+                  label={`Account ${account() ?? "none"}. Choose account`}
+                  onPress={() => setPick("account")}
+                >
+                  <CircleUser aria-hidden="true" />
+                  {account() ?? "No account"}
+                </StatusBarItem>
+              </Show>
+            }
+            language={
+              chainDocs().has(active() ?? "") || pages().has(active() ?? "")
+                ? "Pact"
+                : languageName(active())
+            }
             cursor={cursor()}
             problems={problemCounts(problems())}
-            onProblemsClick={() => setBottom("problems")}
+            onProblemsClick={() => showPanel("problems")}
+            taskDelay={BUSY_AFTER_MS}
             tasks={[
               ...client.progress().map((task) => ({
                 id: String(task.token),
                 label: task.title,
                 progress: task.percentage === undefined ? undefined : task.percentage / 100,
               })),
-              ...(running() ? [{ id: "tests", label: "Running the tests" }] : []),
+              ...(running() ? [{ id: "tests", label: "Running tests" }] : []),
+              ...(deploying() ? [{ id: "deploy", label: "Deploying" }] : []),
             ]}
           />
         }
       >
-        <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground">
-          <ResizablePanel id="files" defaultSize={18} minSize="10rem">
-            <FileExplorer
-              fs={fs}
-              title="Workspace"
-              icon={fileIcon}
-              activePath={active()}
-              onOpen={show}
-              onMove={retarget}
-              onDelete={forget}
-            />
-          </ResizablePanel>
-          <ResizableHandle />
-          <ResizablePanel id="main" defaultSize={82}>
-            <ResizablePanelGroup orientation="vertical" autoSaveId="pact-playground-main">
-              <ResizablePanel id="editor" defaultSize={62} minSize={20}>
-                <EditorTabs
-                  aria-label="Open files"
-                  items={tabs()}
-                  selectedKey={active()}
-                  onSelectionChange={setActive}
-                  onClose={(ids) => {
-                    const left = open().filter((path) => !ids.includes(path));
-                    setOpen(left);
-                    if (ids.includes(active() ?? "")) setActive(left[0]);
+        <div class={shell.frame}>
+          <Toolbar aria-label="Views" orientation="vertical" class={shell.activity}>
+            <For each={VIEWS}>
+              {(v) => (
+                <IconButton
+                  label={v.label}
+                  shortcut={v.shortcut}
+                  tooltipSide="right"
+                  isPressed={sideOpen() && view() === v.id}
+                  onPress={() => pressView(v.id)}
+                >
+                  {v.icon}
+                </IconButton>
+              )}
+            </For>
+          </Toolbar>
+          <ResizablePanelGroup
+            orientation="horizontal"
+            autoSaveId="pact-playground-shell"
+            class={shell.panels}
+          >
+            <ResizablePanel
+              id="side-bar"
+              defaultSize={20}
+              minSize="12rem"
+              collapsible
+              panelRef={(handle) => {
+                side = handle;
+              }}
+              onCollapse={() => setSideOpen(false)}
+              onExpand={() => setSideOpen(true)}
+            >
+              <div
+                class={shell.view}
+                hidden={view() !== "explorer"}
+                role="region"
+                aria-label="Explorer"
+              >
+                <FileExplorer
+                  fs={fs}
+                  title="Explorer"
+                  icon={fileIcon}
+                  activePath={active()}
+                  onOpen={show}
+                  onMove={retarget}
+                  onDelete={forget}
+                />
+              </div>
+              <div
+                class={shell.view}
+                hidden={view() !== "modules"}
+                role="region"
+                aria-label="Modules"
+              >
+                <ModulesView
+                  chains={chains()}
+                  chain={chain()}
+                  version={networkVersion()}
+                  modules={async (at) => {
+                    const found = await session.call("modules", [at]);
+                    if ("error" in found) throw new Error(found.error);
+                    return found.modules;
                   }}
-                  onReorder={setOpen}
-                  empty={<Text color="muted">Open a file from the workspace.</Text>}
-                >
-                  {(tab) => (
-                    <CodeEditor
-                      label={tab.title ?? tab.label}
-                      language="pact"
-                      value={fs.read(tab.id) ?? ""}
-                      onChange={(text) => fs.write(tab.id, text)}
-                      onSubmit={run}
-                      onView={(view) => {
-                        views.set(tab.id, view);
-                        const act = awaiting.get(tab.id);
-                        awaiting.delete(tab.id);
-                        act?.(view);
-                        return () => views.delete(tab.id);
-                      }}
-                      extensions={[client.document(uriOf(tab.id)), trackCursor]}
-                      class={place.fill}
-                      flush
-                      lineNumbers
-                      folding
-                      minHeight="100%"
-                      maxHeight="100%"
+                  surface={surfaceOf}
+                  onOpen={openPage}
+                />
+              </div>
+              <div
+                class={shell.view}
+                hidden={view() !== "search"}
+                role="region"
+                aria-label="Search"
+              >
+                <SearchView
+                  files={() => fs.files()}
+                  read={(path) => fs.read(path)}
+                  onOpen={openMatch}
+                />
+              </div>
+              <div class={shell.view} hidden={view() !== "tests"} role="region" aria-label="Tests">
+                <div class={viewHeader.header}>
+                  <span class={viewHeader.title}>Tests</span>
+                </div>
+                <TestResults
+                  flush
+                  class={shell.scroll}
+                  tests={tests()}
+                  running={running()}
+                  onRun={(id) => runTests([fileOfTest(id)])}
+                  onRunAll={() => runTests(scripts())}
+                  onRerunFailed={(ids) => runTests([...new Set(ids.map(fileOfTest))])}
+                  onStop={() => {
+                    session.stop();
+                    setRunning(false);
+                  }}
+                  onSelect={goTo}
+                  empty={
+                    <EmptyState
+                      placement="section"
+                      icon={<FlaskConical />}
+                      heading="No test runs yet"
+                      description="Run all finds every .repl script's expectations."
                     />
-                  )}
-                </EditorTabs>
-              </ResizablePanel>
-              <ResizableHandle />
-              <ResizablePanel id="panel" defaultSize={38} minSize={15}>
-                <ResponsiveTabs
-                  aria-label="Panels"
-                  keepMounted
-                  fill
-                  selectedKey={bottom()}
-                  onSelectionChange={(id) => setBottom(id as Bottom)}
-                  items={[
-                    { id: "console", label: "Console" },
-                    { id: "problems", label: "Problems", count: problems().length },
-                    { id: "tests", label: "Tests" },
-                  ]}
-                >
-                  {(tab) =>
-                    tab.id === "console" ? (
-                      <Repl
-                        aria-label="Pact REPL"
-                        fill
-                        flush
-                        storageKey="pact-playground-repl"
-                        placeholder="Forms run against what the last script left. Mod+Enter in the editor runs the script."
-                        handle={(given) => {
-                          repl = given;
-                        }}
-                        onSubmit={evaluate}
-                      />
-                    ) : tab.id === "problems" ? (
-                      <ProblemsPanel flush problems={problems()} onSelect={goTo} />
-                    ) : (
-                      <TestResults
-                        flush
-                        tests={tests()}
-                        running={running()}
-                        onRun={(id) => runTests([fileOfTest(id)])}
-                        onRunAll={() => runTests(scripts())}
-                        onRerunFailed={(ids) => runTests([...new Set(ids.map(fileOfTest))])}
-                        onStop={() => {
-                          session.stop();
-                          setRunning(false);
-                        }}
-                        onSelect={goTo}
-                      />
-                    )
                   }
-                </ResponsiveTabs>
-              </ResizablePanel>
-            </ResizablePanelGroup>
-          </ResizablePanel>
-        </ResizablePanelGroup>
+                />
+              </div>
+              <div
+                class={shell.view}
+                hidden={view() !== "deploy"}
+                role="region"
+                aria-label="Deploy and run"
+              >
+                <DeployView
+                  report={report()}
+                  network={network()}
+                  files={new Set(fs.files())}
+                  running={deploying()}
+                  onDeploy={deploy}
+                  onPlan={previewPlan}
+                  onSelect={goTo}
+                  onShowProblems={() => showPanel("problems")}
+                />
+              </div>
+            </ResizablePanel>
+            <ResizableHandle />
+            <ResizablePanel id="main-area" defaultSize={80}>
+              <ResizablePanelGroup orientation="vertical" autoSaveId="pact-playground-main">
+                <ResizablePanel
+                  id="editor-area"
+                  defaultSize={62}
+                  minSize={20}
+                  collapsible
+                  panelRef={(handle) => {
+                    editor = handle;
+                  }}
+                  onCollapse={() => setMaximised(true)}
+                  onExpand={() => setMaximised(false)}
+                >
+                  <EditorTabs
+                    aria-label="Open files"
+                    items={tabs()}
+                    selectedKey={active()}
+                    onSelectionChange={setActive}
+                    onClose={closeTabs}
+                    onReorder={setOpen}
+                    actions={
+                      <>
+                        <IconButton
+                          label="Run script"
+                          shortcut="⌘↵"
+                          size="sm"
+                          tooltipSide="bottom"
+                          isDisabled={entry() === undefined}
+                          onPress={run}
+                        >
+                          <Play />
+                        </IconButton>
+                        <IconButton
+                          label="Format document"
+                          shortcut="⌘S"
+                          size="sm"
+                          tooltipSide="bottom"
+                          isDisabled={active() === undefined || !isPact(active() ?? "")}
+                          onPress={format}
+                        >
+                          <WandSparkles />
+                        </IconButton>
+                      </>
+                    }
+                    empty={
+                      <EmptyState
+                        placement="section"
+                        icon={<FileCode />}
+                        heading="No file open"
+                        description="Open a file from the Explorer, or press Mod+K for every command."
+                      />
+                    }
+                  >
+                    {(tab) =>
+                      pages().has(tab.id) ? (
+                        <ModulePage
+                          chain={pages().get(tab.id)?.chain ?? 0}
+                          name={pages().get(tab.id)?.name ?? ""}
+                          focus={pages().get(tab.id)?.focus}
+                          chains={chains()}
+                          surface={surfaceOf}
+                          hash={async (at, name) => (await moduleCode(at, name))?.hash}
+                          code={async (at, name) => (await moduleCode(at, name))?.code}
+                          read={readOn}
+                          revision={revision()}
+                          rows={(at, module, table, offset, limit) =>
+                            session.call("rows", [at, module, table, offset, limit])
+                          }
+                          workspace={() => workspaceCopy(untrack(pages).get(tab.id)?.name ?? "")}
+                          planned={plannedFor}
+                          onOpenSource={(line) => {
+                            const page = pages().get(tab.id);
+                            if (page !== undefined) openSource(page.chain, page.name, line);
+                          }}
+                          onOpenModule={(name) =>
+                            openPage(pages().get(tab.id)?.chain ?? chain(), name)
+                          }
+                        />
+                      ) : (
+                        <CodeEditor
+                          label={tab.title ?? tab.label}
+                          language={chainDocs().has(tab.id) ? "pact" : languageOf(tab.id)}
+                          value={chainDocs().get(tab.id)?.code ?? fs.read(tab.id) ?? ""}
+                          readOnly={chainDocs().has(tab.id)}
+                          onChange={(text) => {
+                            if (!chainDocs().has(tab.id)) fs.write(tab.id, text);
+                          }}
+                          onSubmit={run}
+                          onView={(view) => {
+                            views.set(tab.id, view);
+                            const act = awaiting.get(tab.id);
+                            awaiting.delete(tab.id);
+                            act?.(view);
+                            return () => views.delete(tab.id);
+                          }}
+                          extensions={documentOf(tab.id)}
+                          class={place.fill}
+                          flush
+                          lineNumbers
+                          folding
+                          minHeight="100%"
+                          maxHeight="100%"
+                        />
+                      )
+                    }
+                  </EditorTabs>
+                </ResizablePanel>
+                <ResizableHandle />
+                <ResizablePanel
+                  id="bottom-panel"
+                  defaultSize={38}
+                  minSize={15}
+                  collapsible
+                  panelRef={(handle) => {
+                    panel = handle;
+                  }}
+                  onCollapse={() => setPanelOpen(false)}
+                  onExpand={() => setPanelOpen(true)}
+                >
+                  <ResponsiveTabs
+                    aria-label="Panel"
+                    keepMounted
+                    fill
+                    selectedKey={bottom()}
+                    onSelectionChange={(id) => setBottom(id as Bottom)}
+                    items={[
+                      { id: "console", label: "Console" },
+                      { id: "problems", label: "Problems", count: problems().length },
+                      { id: "output", label: "Output" },
+                    ]}
+                    actions={
+                      <>
+                        <IconButton
+                          label="Clear output"
+                          size="sm"
+                          tooltipSide="bottom"
+                          isDisabled={bottom() !== "output" || output().length === 0}
+                          onPress={() => setOutput([])}
+                        >
+                          <Eraser />
+                        </IconButton>
+                        <IconButton
+                          label={maximised() ? "Restore panel" : "Maximise panel"}
+                          size="sm"
+                          tooltipSide="bottom"
+                          onPress={toggleMaximised}
+                        >
+                          {maximised() ? <Minimize2 /> : <Maximize2 />}
+                        </IconButton>
+                        <IconButton
+                          label="Close panel"
+                          shortcut="⌘J"
+                          size="sm"
+                          tooltipSide="bottom"
+                          onPress={togglePanel}
+                        >
+                          <X />
+                        </IconButton>
+                      </>
+                    }
+                  >
+                    {(tab) =>
+                      tab.id === "console" ? (
+                        <Repl
+                          aria-label="Pact REPL"
+                          title={false}
+                          fill
+                          flush
+                          storageKey="pact-playground-repl"
+                          placeholder="Forms run against what the last script left. Mod+Enter in the editor runs the script."
+                          handle={(given) => {
+                            repl = given;
+                          }}
+                          onSubmit={evaluate}
+                        />
+                      ) : tab.id === "problems" ? (
+                        <ProblemsPanel
+                          flush
+                          problems={problems()}
+                          onSelect={goTo}
+                          empty={
+                            <EmptyState
+                              placement="section"
+                              heading="No problems"
+                              description="The language server and the deploy report what they find here."
+                            />
+                          }
+                        />
+                      ) : (
+                        <ConsoleLogView
+                          entries={output()}
+                          height="100%"
+                          timestamps="auto"
+                          defaultFollow
+                        />
+                      )
+                    }
+                  </ResponsiveTabs>
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </div>
       </Workbench>
     </>
   );

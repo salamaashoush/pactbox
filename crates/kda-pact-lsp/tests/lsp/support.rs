@@ -116,6 +116,15 @@ impl Client {
       .unwrap();
   }
 
+  /// Sends a notification the protocol does not define, such as `pact/openModule`.
+  pub(crate) fn notify_raw(&self, method: &str, params: serde_json::Value) {
+    self
+      .conn
+      .sender
+      .send(Notification::new(method.to_owned(), params).into())
+      .unwrap();
+  }
+
   fn recv(&mut self) -> Message {
     self.conn.receiver.recv_timeout(Duration::from_secs(30)).unwrap()
   }

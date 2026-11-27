@@ -108,7 +108,7 @@ pub(crate) fn rename(ws: &Workspace, p: &RenameParams) -> Result<Option<Workspac
   if let Some(why) = conflict(ws, symbol, &p.new_name) {
     return Err(why);
   }
-  if ws.references(symbol, true).iter().any(|(f, _)| ws.in_package(*f)) {
+  if ws.references(symbol, true).iter().any(|(f, _)| ws.read_only(*f)) {
     return Err("this name is also used in a package's sources, which are read-only".to_owned());
   }
   let mut edits: BTreeMap<FileId, Vec<OneOf<TextEdit, AnnotatedTextEdit>>> = BTreeMap::new();

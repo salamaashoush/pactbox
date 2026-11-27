@@ -2,6 +2,7 @@ import crosschainRepl from "./crosschain/crosschain.repl?raw";
 import escrowPact from "./escrow/escrow.pact?raw";
 import escrowRepl from "./escrow/escrow.repl?raw";
 import tokenPact from "./token/token.pact?raw";
+import tokenManifest from "./token/pact.toml?raw";
 import tokenRepl from "./token/token.repl?raw";
 
 import type { Files } from "../pact/protocol.ts";
@@ -19,9 +20,10 @@ export const EXAMPLES: readonly Example[] = [
   {
     id: "token",
     title: "Token transfer",
-    description: "A fungible token with keyset-guarded accounts and a managed TRANSFER capability.",
+    description:
+      "A fungible token with keyset-guarded accounts and a managed TRANSFER capability, deployable as a project.",
     entry: "token.repl",
-    files: { "token.pact": tokenPact, "token.repl": tokenRepl },
+    files: { "pact.toml": tokenManifest, "token.pact": tokenPact, "token.repl": tokenRepl },
   },
   {
     id: "escrow",

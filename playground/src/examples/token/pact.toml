@@ -1,0 +1,17 @@
+[project]
+name = "token"
+namespace = "free"
+contracts = ["token.pact"]
+tests = ["token.repl"]
+
+[keysets.token-admin]
+keys = ["deployer"]
+
+[networks.local]
+chains = 2
+genesis = "development"
+accounts = ["alice", "bob"]
+namespace = "free"
+
+[networks.local.signers]
+deployer = { dev = "alice" }

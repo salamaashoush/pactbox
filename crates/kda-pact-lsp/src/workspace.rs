@@ -28,6 +28,19 @@ pub(crate) struct File {
   /// The client's version while the document is open.
   pub(crate) version: Option<i32>,
   pub(crate) model: Arc<FileModel>,
+  pub(crate) origin: Origin,
+}
+
+/// Where a file's code comes from, which decides the namespace it is read
+/// in and whether it may be edited.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Origin {
+  /// The namespace the code is written in when no literal `(namespace ...)`
+  /// says: a package's, or a deployed module's.
+  pub(crate) namespace: Option<String>,
+  /// A package's source or a deployed module's code: never edited, and
+  /// checked only as what others depend on.
+  pub(crate) read_only: bool,
 }
 
 impl File {
@@ -233,27 +246,53 @@ impl Workspace {
     self.by_key.get(&key(uri)).copied()
   }
 
-  /// Whether the file is a package's, which is never edited.
-  pub(crate) fn in_package(&self, id: FileId) -> bool {
-    self
-      .file(id)
-      .path
-      .as_ref()
-      .is_some_and(|p| package_namespace(&self.packages, p).is_some())
+  /// Whether the file is a package's source or a deployed module's code,
+  /// which are never edited.
+  pub(crate) fn read_only(&self, id: FileId) -> bool {
+    self.file(id).origin.read_only
+  }
+
+  /// A file at `uri` is a package's when a package root holds its path.
+  pub(crate) fn origin_of(&self, uri: &Uri) -> Origin {
+    let namespace = uri_to_path(uri).and_then(|p| package_namespace(&self.packages, &p));
+    Origin {
+      read_only: namespace.is_some(),
+      namespace,
+    }
   }
 
   pub(crate) fn lookup_path(&self, path: &Path) -> Option<FileId> {
     self.by_key.get(path.to_string_lossy().as_ref()).copied()
   }
 
-  /// Adds or replaces the text of the file at `uri`.
+  /// Adds or replaces the text of the file at `uri`. A deployed module's
+  /// code stays the module it was registered as when an editor opens it.
   pub(crate) fn set(&mut self, uri: Uri, text: Arc<str>, version: Option<i32>) -> FileId {
-    let namespace = uri_to_path(&uri).and_then(|p| package_namespace(&self.packages, &p));
-    let model = FileModel::new(text, is_script(&key(&uri)), namespace);
-    self.insert(uri, Arc::new(model), version)
+    let registered = self
+      .lookup(&uri)
+      .map(|id| self.file(id))
+      .filter(|f| f.origin.read_only && f.path.is_none())
+      .map(|f| f.origin.clone());
+    let origin = registered.unwrap_or_else(|| self.origin_of(&uri));
+    self.set_with(uri, text, version, origin)
   }
 
-  pub(crate) fn insert(&mut self, uri: Uri, model: Arc<FileModel>, version: Option<i32>) -> FileId {
+  /// Adds the code of a deployed module, read in `namespace` as the chain
+  /// installed it, which is never edited.
+  pub(crate) fn set_module(&mut self, uri: Uri, text: Arc<str>, version: i32, namespace: Option<String>) -> FileId {
+    let origin = Origin {
+      namespace,
+      read_only: true,
+    };
+    self.set_with(uri, text, Some(version), origin)
+  }
+
+  fn set_with(&mut self, uri: Uri, text: Arc<str>, version: Option<i32>, origin: Origin) -> FileId {
+    let model = FileModel::new(text, is_script(&key(&uri)), origin.namespace.clone());
+    self.insert(uri, Arc::new(model), version, origin)
+  }
+
+  pub(crate) fn insert(&mut self, uri: Uri, model: Arc<FileModel>, version: Option<i32>, origin: Origin) -> FileId {
     let path = uri_to_path(&uri);
     let k = key(&uri);
     let id = if let Some(&id) = self.by_key.get(&k) {
@@ -280,6 +319,7 @@ impl Workspace {
       path,
       version,
       model,
+      origin,
     }));
     id
   }

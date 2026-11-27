@@ -76,7 +76,12 @@ pub(crate) fn link(ws: &Workspace, file: FileId, span: &crate::model::Span) -> S
     .path
     .as_ref()
     .and_then(|p| p.file_name())
-    .map_or_else(|| f.uri.as_str().to_owned(), |n| n.to_string_lossy().into_owned());
+    // A document with no path (a module's code read back from a chain) is
+    // named by the last part of its URI.
+    .map_or_else(
+      || f.uri.as_str().rsplit('/').next().unwrap_or_default().to_owned(),
+      |n| n.to_string_lossy().into_owned(),
+    );
   format!("[{name}:{}]({}#L{})", at.line + 1, f.uri.as_str(), at.line + 1)
 }
 

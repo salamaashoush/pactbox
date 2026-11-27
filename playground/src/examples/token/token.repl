@@ -1,8 +1,7 @@
 ;; Deploys the token into a namespace and tests transfers between two accounts.
 
 (env-data
-  { "ns": "free"
-  , "upgrade": false
+  { "upgrade": false
   , "token-admin": ["admin-key"]
   , "alice": ["alice-key"]
   , "bob": ["bob-key"] })
@@ -10,6 +9,8 @@
 
 (begin-tx "Deploy")
 (define-namespace "free" (read-keyset 'token-admin) (read-keyset 'token-admin))
+(namespace "free")
+(define-keyset "free.token-admin" (read-keyset 'token-admin))
 (load "token.pact")
 (commit-tx)
 

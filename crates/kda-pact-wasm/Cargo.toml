@@ -15,7 +15,9 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
+kda-pact-db.workspace = true
 kda-pact-fmt.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-lsp.workspace = true

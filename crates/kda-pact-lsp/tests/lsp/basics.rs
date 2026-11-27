@@ -407,3 +407,39 @@ fn positions_count_utf16_units() {
   );
   c.shutdown();
 }
+
+#[test]
+fn outline_reads_a_module_as_written() {
+  let text = r#"(module token GOV
+  @doc "A token."
+  (defcap GOV () true)
+  (defcap TRANSFER:bool (sender:string amount:decimal)
+    @managed amount TRANSFER-mgr
+    true)
+  (defun TRANSFER-mgr:decimal (managed:decimal requested:decimal) managed)
+  (defschema account balance:decimal)
+  (deftable accounts:{account})
+  (defun transfer:string (sender:string amount:decimal)
+    @doc "Moves AMOUNT."
+    (require-capability (TRANSFER sender amount))
+    "done")
+)"#;
+  let modules = kda_pact_lsp::outline(text, Some("free"));
+  assert_eq!(modules.len(), 1);
+  let m = &modules[0];
+  assert_eq!(m.name, "free.token");
+  assert_eq!(m.governance.as_deref(), Some("GOV"));
+  assert_eq!(m.docs.as_deref(), Some("A token."));
+  let transfer = m.defs.iter().find(|d| d.name == "transfer").unwrap();
+  assert_eq!(transfer.kind, "defun");
+  assert_eq!(transfer.head, "(defun transfer:string (sender:string amount:decimal))");
+  assert_eq!(transfer.docs.as_deref(), Some("Moves AMOUNT."));
+  assert_eq!(transfer.requires, ["TRANSFER"]);
+  assert_eq!(transfer.line, 9);
+  let cap = m.defs.iter().find(|d| d.name == "TRANSFER").unwrap();
+  assert_eq!(cap.meta.as_deref(), Some("@managed amount TRANSFER-mgr"));
+  let table = m.defs.iter().find(|d| d.name == "accounts").unwrap();
+  assert_eq!(table.ty.as_deref(), Some("account"));
+  let schema = m.defs.iter().find(|d| d.name == "account").unwrap();
+  assert_eq!(schema.params, [("balance".to_owned(), Some("decimal".to_owned()))]);
+}
