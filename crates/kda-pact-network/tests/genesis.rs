@@ -50,13 +50,13 @@ mod tests {
 
   /// Byte for byte: every command and every output of every chain's
   /// genesis block is the one chainweb-node recorded in its generated
-  /// development payload modules (`kda-chainweb-data`).
+  /// development payload modules (`kda-chainweb-genesis`).
   #[test]
   fn every_chains_genesis_block_is_chainwebs_recorded_payload() {
     let net = Network::new(NetworkConfig::development()).expect("genesis runs");
     let version = net.version().clone();
     for chain in net.chains() {
-      let recorded = kda_chainweb_data::genesis_payload(&version, chain.id())
+      let recorded = kda_chainweb_genesis::genesis_payload(&version, chain.id())
         .expect("a recorded payload")
         .expect("it hashes to its recorded hash");
       let genesis = chain.block(0).expect("genesis block");

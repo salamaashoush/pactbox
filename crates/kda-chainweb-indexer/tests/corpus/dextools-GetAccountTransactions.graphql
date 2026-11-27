@@ -1,0 +1,50 @@
+# source: dextools/dextools-api/clients/graphql.js:15
+# variables: {"accountName":"sender00","first":50,"after":null}
+# note: src/api/getAccountTransactionHistoryGraphQL.js:35, graphql-request; loops after=endCursor, first=min(50, remaining); explicit after: null on page one; optional x-api-key header
+  query GetAccountTransactions(
+    $accountName: String!
+    $first: Int
+    $after: String
+  ) {
+    transfers(accountName: $accountName, first: $first, after: $after) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      edges {
+        node {
+          creationTime
+          amount
+          moduleName
+          requestKey
+          senderAccount
+          receiverAccount
+          transaction {
+            result {
+              ... on TransactionResult {
+                block {
+                  chainId
+                }
+                gas
+                continuation
+                badResult
+                goodResult
+              }
+            }
+            cmd {
+              payload {
+                ... on ExecutionPayload {
+                  code
+                }
+              }
+              meta {
+                creationTime
+                gasLimit
+                gasPrice
+              }
+            }
+          }
+        }
+      }
+    }
+  }

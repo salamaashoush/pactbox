@@ -1,0 +1,39 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/completed-block-heights.graph.ts:8
+# variables: {"first":80,"completedHeights":false,"heightCount":4}
+  query completedBlockHeights(
+    $first: Int
+    $last: Int
+    $before: String
+    $after: String
+    $chainIds: [String!]
+    $completedHeights: Boolean
+    $heightCount: Int
+  ) {
+    completedBlockHeights(
+      first: $first
+      last: $last
+      before: $before
+      after: $after
+      chainIds: $chainIds
+      completedHeights: $completedHeights
+      heightCount: $heightCount
+    ) {
+      edges {
+        node {
+          ...CoreBlockFields
+          transactions {
+            totalCount
+          }
+        }
+      }
+    }
+  }
+
+  fragment CoreBlockFields on Block {
+    id
+    height
+    hash
+    chainId
+    creationTime
+    difficulty
+  }

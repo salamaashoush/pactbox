@@ -1,0 +1,17 @@
+# source: kadena.js/packages/e2e/e2e-graph/queries/getTransactions.ts:133
+# variables: {"requestKey":"0lm8bA0qO5lR0QGq7H0WAD8NYOgvZxC4Q4yltXzVJ8A","chainId":"0"}
+# note: tests/transaction.test.ts:578, graphql-ws client.iterate; variable definitions and arguments are separated by spaces, no commas
+subscription tx($requestKey: String! $chainId: String!) {
+                transaction(requestKey: $requestKey chainId: $chainId){
+                  result {
+                    __typename
+                    ... on TransactionMempoolInfo {
+                      status
+                    }
+			              ...on TransactionResult {
+                      badResult
+                      goodResult
+                    }
+                  }
+                }
+              }

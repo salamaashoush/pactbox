@@ -1,47 +1,7 @@
-# Recorded chain data
+# Recordings of real nodes
 
-Copied from chainweb-node (`kda-community/chainweb-node`) at revision
-`4a16005f8eb9f11cbbfe19bda5e67aa958931aa4` (tag `3.2.1` plus three
-commits) by `extract.py`, which takes the base64url text of chainweb-node's
-generated modules unchanged:
-
-- `genesis/<Module>.json` from `src/Chainweb/BlockHeader/Genesis/<Module>.hs`:
-  `payloadHash` is the module's `expectedHash`, then `minerData`,
-  `coinbase` and `transactions` (each `[transaction, output]`), the JSON
-  shape of Chainweb's `/payload/<hash>/outputs`. Modules:
-  `Mainnet0Payload` to `Mainnet9Payload`, `Mainnet10to19Payload`,
-  `Testnet040Payload`, `Testnet041to19Payload`,
-  `RecapDevelopment0Payload`, `RecapDevelopment1to9Payload`,
-  `RecapDevelopment10to19Payload`, `Development0Payload`,
-  `Development1to19Payload`.
-- `upgrades/<Module>.txt` from `src/Chainweb/Pact/Transactions/<Module>.hs`:
-  one command per line, the unpadded base64url of its JSON, in the
-  module's order. Modules: `Mainnet0Transactions` to
-  `Mainnet9Transactions` (coin v2 per chain, mainnet01 and testnet04),
-  `RecapDevelopmentTransactions` (coin v2, recap-development),
-  `CoinV3Transactions`, `CoinV4Transactions` (fungible-xchain-v1 and coin
-  v4), `CoinV5Transactions`, `CoinV6Transactions` and
-  `MainnetKADTransactions` (the remediation at the twenty-chain fork).
-  `FungibleV2Transactions` and `OtherTransactions` belong to testnet06,
-  which is not defined here.
-- `tests/golden/<version>-block-hashes-expected.txt` from
-  `test/golden/`: each chain's genesis header hash, padded base64url, in
-  chain order, for mainnet01, testnet04 and recap-development (the
-  versions chainweb-node's `Chainweb.Test.BlockHeader.Genesis` checks;
-  its development file is stale and not copied).
-
-Which payload a chain starts from and which upgrade runs at which fork are
-`kda-chainweb-version`'s definitions (`src/versions.rs`), transcribed from
-`src/Chainweb/Version/{Mainnet,Testnet04,RecapDevelopment,Development}.hs`
-at the same revision.
-
-`tests/genesis.rs` checks that every payload hashes to its recorded hash,
-that the genesis headers built over them hash to the golden hashes, and
-that every upgrade command decodes.
-
-To move to another revision: run `python3 -I extract.py <chainweb-node>`
-from this directory, copy the golden files, update the revision here, and
-check the version definitions against that revision's `Version/*.hs`.
+Tests replay these without the network; `kda_chainweb_fixtures::path`
+names a file under `fixtures/`.
 
 ## Recent mainnet blocks
 
@@ -54,7 +14,7 @@ chainweb-node's `mainnetBootstrapHosts` (`src/P2P/BootstrapNodes.hs`), by
 ```
 cargo run -p kda-chainweb-sync --example record_blocks -- \
   https://fr-1.chainweb-community.org mainnet01 \
-  crates/kda-chainweb-data/fixtures/mainnet01-recent.json 4 10
+  crates/kda-chainweb-fixtures/fixtures/mainnet01-recent.json 4 10
 ```
 
 through `RestSource` and its pacer: one cut, then per chain one branch
@@ -85,7 +45,7 @@ headers, one of them an orphan, recorded on 2026-11-26 (POSIX time
 ```
 cargo run -p kda-chainweb-sync --example record_blocks -- \
   https://fr-1.chainweb-community.org mainnet01 \
-  crates/kda-chainweb-data/fixtures/mainnet01-headers.json headers \
+  crates/kda-chainweb-fixtures/fixtures/mainnet01-headers.json headers \
   0-13 238-241 452758-452761 452878-452881 530498-530501 771358-771361 \
   771412-771416 771478-771481 852052-852057 852118-852121 \
   7156798-7156801 7430279-7430281 7430398-7430401 7439001-7439006 \
@@ -104,7 +64,8 @@ and adjacent parents of the recent blocks above. A header validates
 against the headers below it in its window, so the lowest height of each
 window is recorded only as their parents. `tests/consensus.rs` uses them
 without the network; testnet04 has no bootstrap node and development no
-public network, so `tests/synthetic.rs` grows those from their genesis.
+public network, so `kda-chainweb-genesis`'s `tests/synthetic.rs` grows
+those from their genesis.
 
 ## Development snapshot
 
@@ -152,7 +113,8 @@ cargo run -p kda-chainweb-sync --example record_blocks -- \
   http://localhost:1848 development <file> 30 0
 ```
 
-The genesis blocks are the recorded development payloads above.
+The genesis blocks are the development payloads `kda-chainweb-genesis`
+records.
 
 `service.json` holds the node's answers to the service API: `/local` for
 the commands `requests/l1.yaml` to `l4.yaml` build (`pact request -l`),

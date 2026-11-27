@@ -1,0 +1,18 @@
+# source: kadena.js/packages/e2e/e2e-graph/queries/getTransactions.ts:107
+# variables: {"requestKey":"0lm8bA0qO5lR0QGq7H0WAD8NYOgvZxC4Q4yltXzVJ8A"}
+# note: exported but not called by any test
+query getTransactionsByRequestKey($requestKey: String!) {
+      transactions(requestKey: $requestKey) {
+        edges {
+          node {
+            result {
+              ... on TransactionResult {
+                block {
+                  hash
+                }
+              }
+            }
+          }
+        }
+      }
+    }

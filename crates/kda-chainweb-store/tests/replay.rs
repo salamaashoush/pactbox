@@ -145,7 +145,7 @@ mod tests {
   fn start(store: &Store) {
     let mut executor = Executor::new();
     for chain in store.version().graph.chains() {
-      let payload = kda_chainweb_data::genesis_payload(store.version(), chain)
+      let payload = kda_chainweb_genesis::genesis_payload(store.version(), chain)
         .expect("recorded")
         .expect("valid");
       let mut state = store.open_chain(chain).expect("chain");

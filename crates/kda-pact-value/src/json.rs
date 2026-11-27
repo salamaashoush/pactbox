@@ -211,6 +211,27 @@ pub fn number(out: &mut String, d: &Decimal) {
   }
 }
 
+/// aeson's encoding of a `UTCTime` (without the quotes):
+/// `YYYY-MM-DDTHH:MM:SS`, a fraction only when there is one, written in
+/// groups of three digits with the last group's trailing zeros dropped,
+/// and `Z`.
+#[must_use]
+pub fn utc_time(t: Time) -> String {
+  let micros = t.posix_micros().rem_euclid(1_000_000);
+  let mut out = t.format("%Y-%m-%dT%H:%M:%S");
+  if micros != 0 {
+    let digits = if micros % 1000 == 0 {
+      format!("{:03}", micros / 1000)
+    } else {
+      format!("{micros:06}")
+    };
+    out.push('.');
+    out.push_str(digits.trim_end_matches('0'));
+  }
+  out.push('Z');
+  out
+}
+
 /// `timeCodec`: whole seconds as `{"time": ...}`, anything else as
 /// `{"timep": ...}` with microseconds. The reference tests for a multiple
 /// of 1000 microseconds rather than 1000000, a bug kept for replay, so a
@@ -422,6 +443,16 @@ fn value_inner(out: &mut String, v: &PactValue) {
 #[cfg(test)]
 mod tests {
   /// The create-table log value, as pact 5.4.1's server hashes it.
+  #[test]
+  fn utc_times_as_aeson_writes_them() {
+    let at = |micros: i64| super::utc_time(super::Time::from_posix_micros(micros));
+    assert_eq!(at(1_709_296_496_000_000), "2024-03-01T12:34:56Z");
+    assert_eq!(at(1_709_296_496_500_000), "2024-03-01T12:34:56.5Z");
+    assert_eq!(at(1_709_296_496_120_000), "2024-03-01T12:34:56.12Z");
+    assert_eq!(at(1_709_296_496_123_400), "2024-03-01T12:34:56.1234Z");
+    assert_eq!(at(1_709_296_496_123_456), "2024-03-01T12:34:56.123456Z");
+  }
+
   #[test]
   fn user_table_info() {
     let m = crate::names::ModuleName::new("m", Some(crate::names::NamespaceName("free".into())));

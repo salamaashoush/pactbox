@@ -1,0 +1,49 @@
+# source: kadena.js/packages/apps/explorer/src/hooks/eventsPerChainQuery.ts:47
+# note: built per request: one aliased events(...) per selected chain (chains0..chains19), arguments inlined as literals, no variables; Array.map output is interpolated directly so aliases are comma-separated
+# note: rendered here for chains [0, 1, 19], qualifiedName coin.TRANSFER, minHeight 5000000, maxHeight 5000100; minHeight/maxHeight are dropped when falsy
+  query events {
+    
+        chains0: events(qualifiedEventName: "coin.TRANSFER", chainId: "0" minHeight: 5000000 maxHeight: 5000100 ) {
+            edges {
+                node {
+                ...CoreEventsFields
+                __typename
+                }
+                __typename
+            }
+            __typename
+            }
+    ,
+        chains1: events(qualifiedEventName: "coin.TRANSFER", chainId: "1" minHeight: 5000000 maxHeight: 5000100 ) {
+            edges {
+                node {
+                ...CoreEventsFields
+                __typename
+                }
+                __typename
+            }
+            __typename
+            }
+    ,
+        chains19: events(qualifiedEventName: "coin.TRANSFER", chainId: "19" minHeight: 5000000 maxHeight: 5000100 ) {
+            edges {
+                node {
+                ...CoreEventsFields
+                __typename
+                }
+                __typename
+            }
+            __typename
+            }
+    
+    
+  }
+
+  fragment CoreEventsFields on Event {
+    chainId
+    block {
+      height
+    }
+    requestKey
+    parameters
+  }

@@ -1,0 +1,98 @@
+# source: kadena.js/packages/libs/wallet-sdk/src/services/graphql/transfer.query.ts:97
+# variables: {"accountName":"sender00","fungibleName":"coin","chainId":"0","first":20}
+# note: getChainTransfers.ts:16; no default for first/last, they come from the caller
+  query accountChainTransfers(
+    $accountName: String!
+    $chainId: String
+    $fungibleName: String
+    $first: Int
+    $last: Int
+    $before: String
+    $after: String
+  ) {
+    lastBlockHeight
+    transfers(
+      accountName: $accountName
+      chainId: $chainId
+      fungibleName: $fungibleName
+      first: $first
+      last: $last
+      before: $before
+      after: $after
+    ) {
+      pageInfo {
+        startCursor
+        endCursor
+        hasNextPage
+        hasPreviousPage
+      }
+      edges {
+        node {
+          ...TransferFields
+          crossChainTransfer {
+            ...TransferFields
+          }
+        }
+      }
+    }
+  }
+
+  fragment TransferFields on Transfer {
+    amount
+    chainId
+    orderIndex
+    receiverAccount
+    requestKey
+    senderAccount
+    moduleName
+    block {
+      hash
+      height
+      creationTime
+      minerAccount {
+        accountName
+      }
+    }
+    transaction {
+      cmd {
+        networkId
+        meta {
+          gasPrice
+          sender
+        }
+        payload {
+          __typename
+          ... on ExecutionPayload {
+            code
+            data
+          }
+          ... on ContinuationPayload {
+            step
+            pactId
+          }
+        }
+        signers {
+          clist {
+            name
+            args
+          }
+        }
+      }
+      result {
+        __typename
+        ... on TransactionResult {
+          goodResult
+          badResult
+          gas
+          events {
+            edges {
+              node {
+                name
+                parameters
+              }
+            }
+          }
+        }
+      }
+    }
+  }

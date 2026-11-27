@@ -23,6 +23,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 webpki-roots = "1"
 
 [dev-dependencies]
-kda-chainweb-data.workspace = true
+kda-chainweb-genesis.workspace = true
 kda-chainweb-pact.workspace = true
 kda-pact-network.workspace = true

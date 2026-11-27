@@ -1,0 +1,14 @@
+# source: kadena.js/packages/apps/rwa-demo/src/services/graph/eventSubscriptionFiltered.graph.ts:5
+# variables: {"qualifiedName":"coin.TRANSFER","parametersFilter":"{\"array_contains\":\"sender00\"}"}
+# note: hooks/getAccountKDABalance.ts:12; array_contains takes a bare string here, not an array
+  subscription eventSubscriptionFiltered(
+    $qualifiedName: String!
+    $parametersFilter: String!
+  ) {
+    events(
+      qualifiedEventName: $qualifiedName
+      parametersFilter: $parametersFilter
+    ) {
+      parameters
+    }
+  }

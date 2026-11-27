@@ -472,7 +472,7 @@ fn batch_body(wanted: &[(u64, PayloadHash)]) -> String {
 
 #[cfg(test)]
 mod tests {
-  use kda_chainweb_data::genesis_payload;
+  use kda_chainweb_genesis::genesis_payload;
   use kda_chainweb_header::genesis_header;
   use kda_chainweb_version::ChainwebVersion;
   use kda_pact_crypto::encode_base64url;

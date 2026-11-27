@@ -1,0 +1,48 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/block.graph.ts:10
+# variables: {"hash":"nqSAO6hdfLdXHK0v3w5Rx8d9mb8JRxRtVaR8s5lOuzI","transactions":{"first":1,"last":1}}
+# note: variables include an undeclared "transactions" object; source also interpolates CoreTransactionFields but never spreads it (codegen drops it)
+  query block($hash: String!) {
+    block(hash: $hash) {
+      hash
+      ...AllBlockFields
+      parent {
+        hash
+      }
+      minerAccount {
+        accountName
+        guard {
+          keys
+          predicate
+          # raw
+        }
+      }
+      neighbors {
+        chainId
+        hash
+      }
+      transactions {
+        totalCount
+      }
+    }
+  }
+
+  fragment AllBlockFields on Block {
+    ...CoreBlockFields
+    epoch
+    id
+    weight
+    payloadHash
+    powHash
+    target
+    flags
+    nonce
+  }
+
+  fragment CoreBlockFields on Block {
+    id
+    height
+    hash
+    chainId
+    creationTime
+    difficulty
+  }

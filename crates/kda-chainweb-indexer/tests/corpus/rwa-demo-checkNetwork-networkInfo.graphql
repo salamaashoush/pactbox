@@ -1,0 +1,9 @@
+# source: kadena.js/packages/apps/rwa-demo/src/utils/checkNetwork.ts:18
+# variables: {}
+# note: raw fetch with headers x-api-key, bypass-tunnel-reminder; body {query, variables: {}, operationName: "networkInfo", extensions: {}}
+query networkInfo {
+                  networkInfo {
+                    totalDifficulty
+                    networkId
+                  }
+                }

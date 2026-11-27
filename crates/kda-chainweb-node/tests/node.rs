@@ -1,5 +1,5 @@
 //! The node without the network. Over chainweb-node 3.2.1's development
-//! network (`kda-chainweb-data/fixtures/development-snapshot`): chains 0
+//! network (`kda-chainweb-fixtures/fixtures/development-snapshot`): chains 0
 //! and 1 imported from the node's Pact databases at height 8 and the
 //! other eighteen started from genesis, following in-process peers that
 //! serve the node's recorded blocks, every block run with the node's
@@ -18,7 +18,7 @@ mod tests {
   use std::net::{SocketAddr, TcpStream};
   use std::path::{Path, PathBuf};
 
-  use kda_chainweb_data::genesis_payload;
+  use kda_chainweb_genesis::genesis_payload;
   use kda_chainweb_header::{BlockHeader, Cut, Versions, genesis_header};
   use kda_chainweb_node::{Advanced, Follower, Node, Running, Start};
   use kda_chainweb_payload::PayloadWithOutputs;
@@ -36,11 +36,6 @@ mod tests {
 
   use crate::common::{Chainweb, FakeNet};
 
-  const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../kda-chainweb-data/fixtures/development-snapshot"
-  );
-
   /// The block chains 0 and 1 are imported at.
   const AT: u64 = 8;
 
@@ -55,7 +50,8 @@ mod tests {
   }
 
   fn recorded() -> Recorded {
-    let text = std::fs::read_to_string(format!("{FIXTURES}/blocks.json")).expect("the recorded blocks");
+    let text = std::fs::read_to_string(kda_chainweb_fixtures::path("development-snapshot/blocks.json"))
+      .expect("the recorded blocks");
     Recorded::parse(&text).expect("a recording")
   }
 
@@ -63,7 +59,10 @@ mod tests {
   /// under the names chainweb-node gives them.
   fn databases(dir: &Path) {
     for chain in [0, 1] {
-      let compressed = std::fs::read(format!("{FIXTURES}/chain-{chain}.sqlite.zst")).expect("the recorded database");
+      let compressed = std::fs::read(kda_chainweb_fixtures::path(&format!(
+        "development-snapshot/chain-{chain}.sqlite.zst"
+      )))
+      .expect("the recorded database");
       let mut bytes = Vec::new();
       ruzstd::decoding::StreamingDecoder::new(compressed.as_slice())
         .expect("zstd")
@@ -175,8 +174,10 @@ mod tests {
       );
     }
 
-    let service =
-      Json::parse(&std::fs::read_to_string(format!("{FIXTURES}/service.json")).expect("recorded")).expect("JSON");
+    let service = Json::parse(
+      &std::fs::read_to_string(kda_chainweb_fixtures::path("development-snapshot/service.json")).expect("recorded"),
+    )
+    .expect("JSON");
     let pact =
       |chain: &Json, api: &str| format!("/chainweb/0.0/development/chain/{}/pact/api/v1/{api}", chain.to_text());
     let recorded_reply = |r: &Json| {

@@ -11,7 +11,7 @@ mod common;
 mod tests {
   use std::collections::BTreeMap;
 
-  use kda_chainweb_data::genesis_payload;
+  use kda_chainweb_genesis::genesis_payload;
   use kda_chainweb_header::{BlockHash, BlockHeader, Cut, Headers, Versions, child_fields, genesis_header};
   use kda_chainweb_node::{Follower, Start};
   use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
@@ -62,7 +62,10 @@ mod tests {
   }
 
   fn recorded_mainnet() -> Chainweb {
-    let json = Json::parse(include_str!("../../kda-chainweb-data/fixtures/mainnet01-recent.json")).expect("JSON");
+    let json = Json::parse(
+      &std::fs::read_to_string(kda_chainweb_fixtures::path("mainnet01-recent.json")).expect("the recording"),
+    )
+    .expect("JSON");
     let Some(Json::Object(chains)) = json.get("chains") else {
       panic!("no chains")
     };

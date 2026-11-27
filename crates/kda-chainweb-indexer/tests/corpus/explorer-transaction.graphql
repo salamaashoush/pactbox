@@ -1,0 +1,32 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/transactions.graph.ts:50
+# variables: {"requestKey":"0lm8bA0qO5lR0QGq7H0WAD8NYOgvZxC4Q4yltXzVJ8A"}
+# note: defined and codegen-exported but not referenced by any call site
+  query transaction($requestKey: String!) {
+    transaction(requestKey: $requestKey) {
+      ...CoreTransactionFields
+    }
+  }
+
+  fragment CoreTransactionFields on Transaction {
+    hash
+    cmd {
+      meta {
+        sender
+        chainId
+      }
+      payload {
+        ... on ExecutionPayload {
+          code
+        }
+      }
+    }
+    result {
+      ... on TransactionResult {
+        badResult
+        goodResult
+        block {
+          height
+        }
+      }
+    }
+  }

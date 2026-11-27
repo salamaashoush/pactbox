@@ -1,6 +1,6 @@
 //! The networks: `development`, `mainnet01`, `testnet04` and
 //! `recap-development`, as chainweb-node defines them in
-//! `src/Chainweb/Version/*.hs` (the revision `kda-chainweb-data`'s README
+//! `src/Chainweb/Version/*.hs` (the revision `kda-chainweb-genesis`'s README
 //! names).
 
 use std::collections::BTreeMap;

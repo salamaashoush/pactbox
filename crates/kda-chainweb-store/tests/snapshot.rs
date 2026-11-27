@@ -1,6 +1,6 @@
 //! Starting chains from a chainweb-node's Pact database: the development
 //! network's chains 0 and 1 as chainweb-node 3.2.1 left them
-//! (`kda-chainweb-data/fixtures/development-snapshot`, whose README has the
+//! (`kda-chainweb-fixtures/fixtures/development-snapshot`, whose README has the
 //! provenance), imported at a block, then the node's later blocks run on
 //! the imported state with every outputs hash equal to the node's: coin
 //! transfers, calls into a module and table deployed before the block, a
@@ -19,17 +19,13 @@ mod tests {
   use kda_chainweb_version::{ChainId, ChainwebVersion};
   use kda_pact_db::TxId;
 
-  const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../kda-chainweb-data/fixtures/development-snapshot"
-  );
-
   /// The block the chains are imported at, after a module deployment and
   /// a transfer on chain 0 and before everything else.
   const AT: u64 = 8;
 
   fn recorded() -> Recorded {
-    let text = std::fs::read_to_string(format!("{FIXTURES}/blocks.json")).expect("the recorded blocks");
+    let text = std::fs::read_to_string(kda_chainweb_fixtures::path("development-snapshot/blocks.json"))
+      .expect("the recorded blocks");
     let recorded = Recorded::parse(&text).expect("a recording");
     assert_eq!(recorded.version(), "development");
     recorded
@@ -52,7 +48,10 @@ mod tests {
   /// The node's database of `chain`, unpacked into `dir` under the name
   /// chainweb-node gives it.
   fn node_database(dir: &Path, chain: u32) -> PathBuf {
-    let compressed = std::fs::read(format!("{FIXTURES}/chain-{chain}.sqlite.zst")).expect("the recorded database");
+    let compressed = std::fs::read(kda_chainweb_fixtures::path(&format!(
+      "development-snapshot/chain-{chain}.sqlite.zst"
+    )))
+    .expect("the recorded database");
     let mut bytes = Vec::new();
     ruzstd::decoding::StreamingDecoder::new(compressed.as_slice())
       .expect("zstd")

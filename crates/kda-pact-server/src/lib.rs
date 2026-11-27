@@ -35,7 +35,7 @@ use tokio::net::TcpListener;
 pub use config::{ConfigError, ServerConfig};
 pub use exec::execute;
 pub use kda_chainweb_rest::AccessLog;
-pub use node::{MiningMode, NodeConfig};
+pub use node::{MiningMode, NodeConfig, NodeIndex};
 
 use crate::exec::Store;
 use crate::history::History;
@@ -72,6 +72,8 @@ pub struct Server {
   listener: TcpListener,
   router: Router,
   thread: mpsc::Sender<exec::Serve>,
+  /// The writer of the network's index, while the server serves.
+  indexer: Option<kda_chainweb_indexer::Indexer>,
 }
 
 impl Server {
@@ -108,6 +110,7 @@ impl Server {
       listener,
       router: Router::new().fallback(http::handle).with_state(app),
       thread,
+      indexer: None,
     })
   }
 
@@ -122,21 +125,34 @@ impl Server {
     Self::bind_node_logging(config, AccessLog::Stdout).await
   }
 
-  /// [`Server::bind_node`], logging requests to `log`.
+  /// [`Server::bind_node`], logging requests to `log`. With
+  /// `config.indexer`, the network is indexed: the writer on a thread of
+  /// its own, reading the network through a task on the server's thread,
+  /// and the index's routes beside the service API's.
   ///
   /// # Errors
   ///
-  /// As for [`Server::bind_node`].
+  /// As for [`Server::bind_node`], or the index failing to open.
   pub async fn bind_node_logging(config: &NodeConfig, log: AccessLog) -> Result<Self, ServerError> {
     let network = config.network();
+    let version = network.version.clone();
     let blocks = Arc::new(tokio::sync::Notify::new());
-    let startup: exec::Startup = match config.mining {
-      MiningMode::OnDemand(_) => {
-        let blocks = Arc::clone(&blocks);
-        Box::new(move || node::produce(blocks))
-      },
-      MiningMode::Manual => Box::new(|| {}),
+    let index = config.indexer.as_ref();
+    let linked = index.map(|_| kda_chainweb_indexer::backend_link(&config.network_id, Arc::clone(&blocks)));
+    let (link, task) = match linked {
+      Some((link, task, woken)) => (Some((link, woken)), Some(task)),
+      None => (None, None),
     };
+    let on_demand = matches!(config.mining, MiningMode::OnDemand(_));
+    let producing = Arc::clone(&blocks);
+    let startup: exec::Startup = Box::new(move || {
+      if on_demand {
+        node::produce(producing);
+      }
+      if let Some(task) = task {
+        tokio::spawn(task.run());
+      }
+    });
     let thread = exec::spawn_server(
       move || {
         let mut network = kda_pact_network::Network::new(network).map_err(|e| e.to_string())?;
@@ -150,13 +166,23 @@ impl Server {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))
       .await
       .map_err(ServerError::Bind)?;
+    let log = Arc::new(log);
+    let mut router = kda_chainweb_rest::router(Service {
+      log: Arc::clone(&log),
+      blocks,
+    });
+    let mut indexer = None;
+    if let (Some(index), Some((link, woken))) = (index, link) {
+      let host = format!("http://{}", listener.local_addr().map_err(ServerError::Io)?);
+      let (served, writer) = node::index(index, version, link, woken, host, &log).map_err(ServerError::Database)?;
+      router = router.merge(served);
+      indexer = Some(writer);
+    }
     Ok(Self {
       listener,
-      router: kda_chainweb_rest::router(Service {
-        log: Arc::new(log),
-        blocks,
-      }),
+      router,
       thread,
+      indexer,
     })
   }
 
@@ -174,6 +200,7 @@ impl Server {
   /// Accepting connections failing, or the server thread being gone.
   pub async fn run(self) -> Result<(), ServerError> {
     let gone = || ServerError::Io(io::Error::other("the server thread has stopped"));
+    let _indexer = self.indexer;
     let listener = self.listener.into_std().map_err(ServerError::Io)?;
     let (done, finished) = tokio::sync::oneshot::channel();
     self.thread.send((listener, self.router, done)).map_err(|_| gone())?;
@@ -200,7 +227,7 @@ pub fn serve_node_blocking(config: &NodeConfig) -> Result<(), ServerError> {
     .enable_all()
     .build()
     .map_err(ServerError::Io)?
-    .block_on(async { Server::bind_node(config).await?.run().await })
+    .block_on(async { Server::bind_node_logging(config, AccessLog::Stdout).await?.run().await })
 }
 
 /// Binds a network of chains as [`Server::bind_node_logging`] does and

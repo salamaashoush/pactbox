@@ -13,7 +13,7 @@ mod tests {
   use std::collections::BTreeMap;
   use std::time::Duration;
 
-  use kda_chainweb_data::genesis_payload;
+  use kda_chainweb_genesis::genesis_payload;
   use kda_chainweb_header::{BlockHash, BlockHeader, Cut, Versions, child_fields, genesis_header};
   use kda_chainweb_node::{Follower, Node, NodeConfig, NodeError, Start};
   use kda_chainweb_payload::{BlockOutputs, PayloadHash, PayloadWithOutputs};

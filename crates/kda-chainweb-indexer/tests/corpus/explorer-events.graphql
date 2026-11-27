@@ -1,0 +1,25 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/events.graph.ts:8
+# variables: {"qualifiedName":"coin.TRANSFER","minHeight":5000000,"maxHeight":5000100}
+# note: minHeight/maxHeight are omitted from the JSON when unset; sent only when no chain filter is selected
+  query events($qualifiedName: String!, $minHeight: Int, $maxHeight: Int) {
+    events(
+      qualifiedEventName: $qualifiedName
+      minHeight: $minHeight
+      maxHeight: $maxHeight
+    ) {
+      edges {
+        node {
+          ...CoreEventsFields
+        }
+      }
+    }
+  }
+
+  fragment CoreEventsFields on Event {
+    chainId
+    block {
+      height
+    }
+    requestKey
+    parameters
+  }

@@ -1,5 +1,5 @@
 //! The service API over chainweb-node 3.2.1's development network
-//! (`kda-chainweb-data/fixtures/development-service`), served from the
+//! (`kda-chainweb-fixtures/fixtures/development-service`), served from the
 //! blocks that node made: every recorded request about blocks, payloads
 //! and proofs answered with the node's status, content type and body, byte
 //! for byte, and the header and block update streams sending the node's
@@ -14,7 +14,7 @@ mod tests {
   use std::ops::{Bound, RangeBounds};
   use std::sync::{Arc, Mutex, mpsc};
 
-  use kda_chainweb_data::genesis_payload;
+  use kda_chainweb_genesis::genesis_payload;
   use kda_chainweb_header::{BlockHash, BlockHeader, genesis_header};
   use kda_chainweb_pact::LocalResult;
   use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
@@ -28,13 +28,9 @@ mod tests {
   use kda_pact_value::json::Json;
   use tokio::sync::Notify;
 
-  const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../kda-chainweb-data/fixtures/development-service"
-  );
-
   fn fixture(name: &str) -> String {
-    std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap_or_else(|e| panic!("{name}: {e}"))
+    std::fs::read_to_string(kda_chainweb_fixtures::path(&format!("development-service/{name}")))
+      .unwrap_or_else(|e| panic!("{name}: {e}"))
   }
 
   /// The cut the test moves while the server answers from it.

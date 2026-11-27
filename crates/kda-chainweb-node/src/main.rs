@@ -26,8 +26,8 @@ use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
 use kda_chainweb_mempool::Limits;
 use kda_chainweb_node::config::{Config, Loaded, Overrides};
 use kda_chainweb_node::{
-  Divergence, FollowError, Follower, InNode, Metrics, MiningConfig, Node, NodeConfig, P2p, P2pConfig, Progress,
-  Running, Services, Shadow, Start, local_api, read_queries,
+  Divergence, FollowError, Follower, InNode, IndexerService, Metrics, MiningConfig, Node, NodeConfig, P2p, P2pConfig,
+  Progress, Running, Services, Shadow, Start, local_api, read_queries,
 };
 use kda_chainweb_pact::executes;
 use kda_chainweb_rest::AccessLog;
@@ -394,7 +394,24 @@ fn services(loaded: &Loaded, data: &Path) -> Result<Services, String> {
       .then(|| config.backup.directory.clone().unwrap_or_else(|| data.join("backups"))),
     header_stream: config.header_stream,
     config: Some(loaded.published()),
+    indexer: indexer_of(config, data)?,
   })
+}
+
+/// The index the configuration asks for: by default `index.sqlite` in
+/// the database directory, from the `pact5` fork.
+fn indexer_of(config: &Config, data: &Path) -> Result<Option<IndexerService>, String> {
+  let ix = &config.indexer;
+  if !ix.enabled {
+    return Ok(None);
+  }
+  let database = ix.database.clone().unwrap_or_else(|| data.join("index.sqlite"));
+  let mut index = kda_chainweb_indexer::Config::new(database, version_of(config)?);
+  index.floor = ix.floor;
+  Ok(Some(IndexerService {
+    config: index,
+    rest: ix.rest,
+  }))
 }
 
 fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome {

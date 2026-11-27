@@ -1,0 +1,18 @@
+# source: kadena-agents/kadena-chat-app/src/components/Leaderboard.tsx:192
+# variables: {"accountName":"sender00","chainId":"2","first":1000,"after":null}
+# note: raw fetch, body {query, variables}; first: 1000 per page; paginates on pageInfo.endCursor
+            query Transfers($accountName: String!, $chainId: String!, $first: Int, $after: String) {
+              transfers(accountName: $accountName, chainId: $chainId, first: $first, after: $after) {
+                edges {
+                  node {
+                    amount
+                    senderAccount
+                    receiverAccount
+                  }
+                }
+                pageInfo {
+                  hasNextPage
+                  endCursor
+                }
+              }
+            }

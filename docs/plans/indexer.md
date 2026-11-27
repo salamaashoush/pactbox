@@ -898,3 +898,126 @@ Total for phases 1 to 6: about 11,000 lines, sixteen days.
 - `pact dev` runs the indexer only when `[networks.local] indexer` asks.
 - Use async-graphql.
 - The standalone indexer is its own binary, `kda-chainweb-indexer`.
+
+## Built (2026-11-27)
+
+Phases 1 to 4 and the wiring of 5 and 6, in `kda-chainweb-indexer`:
+the schema, the writer over `Source` (`BackendSource` in the node, `pact
+dev` and `pact server --chains --indexer`; `RemoteSource` in the
+`kda-chainweb-indexer` binary), reorganisation by deleting above the fork
+point, backfill from the floor (clamped to the first block the source
+holds), the queries, GraphQL and chainweb-data's endpoints. Where it
+departs from the design above:
+
+- A request key is unique per chain, not globally: the genesis payloads
+  chains share carry the same commands.
+- `crosschain` takes either side first, since the target chain may be
+  indexed before the source chain; a row both of whose sides a
+  reorganisation removes goes with them.
+- Rows lists sort on carry `block_time` (the block's creation time) and
+  sort by it and row id; the reference sorts by the transaction's own
+  creation time, which its sender sets.
+- Balances are cached by the writer, which reads stale ones once the
+  index is caught up; a query reads an entry the writer has not
+  refreshed through chain state without writing it, so the index keeps
+  one writer.
+- The depth limit is 12 fields with a selection (the depth library's
+  default), not the reference's 9, which refuses the wallet SDK's
+  `accountTransfers` (10) and kadena.js's e2e `getTransactions` (11).
+- An account's transfers are read as two index scans (as sender, as
+  receiver) each bounded to the page, which a single `OR` would read and
+  sort in full: 2.4 s for an account with a million transfers before,
+  0.3 ms after.
+
+Differential against indexer-kadena (`90a4be1`, built from
+`Dockerfile.development`), both following one chainweb-node 3.2.1
+development node (fresh volume, removed afterwards) with 300 transfers
+and a redeemed cross-chain transfer, mining stopped, both from height 1:
+every corpus query sent to both. Equal after normalising cursors, JSON
+text inside strings parsed (key order and number spelling differ:
+jsonb's against the chain's) and list order (the sort key above), except:
+the reference failing (`networkInfo`, `completedBlockHeights` and
+`blocksFromHeight`'s `totalCount` on its node-info cache, the depth
+limit, `transfers(accountName, requestKey)` with invalid SQL, account
+transfers capped at 101 rows), and the fixes listed in 2.5 (a failed
+continuation's `pactId` and `rollback`). Fixed in ours from the
+differential: `difficulty` as an integer, `scheme` and absent payload
+`data` as the reference writes them, and `{}` rather than `null` for a
+union member the query selects nothing of (async-graphql 7.2 answers
+`null`; `graphql::Selected` until the issue below is fixed in a stable
+release). Of whole lists compared by node id, 101 of 101 transfers, 873 of
+873 events and 195 of 196 transactions are equal; the one is the failed
+continuation.
+
+Measured on our node (development, 20 chains) mined by our CPU miner with
+5 transfers a second for 300 s, the indexer in process: 707 blocks and
+1,637 transactions, 9.2 MB. A block with only a coinbase costs about
+1.9 KB with its event, transfer and index entries (header 286 B, coinbase
+output 450 B, miner data 182 B); a transfer transaction about 3.2 KB.
+Tip lag, the time from a block in the node's cut to the block in the
+index, polled every 20 ms: p50 0.8 ms, p99 28 ms, max 31 ms over 415
+blocks. Lookups over HTTP on one connection, 300 to 500 each: `block` p50
+0.15 ms p99 0.33 ms, `transaction` p50 0.12 ms p99 0.24 ms, an account's
+first 20 transfers p50 0.72 ms p99 0.95 ms (busy node), and with a
+million transfers on one account p50 0.26 ms p99 0.33 ms.
+
+Mainnet projection: the Pact 5 era is about 26 million blocks; at 1.9 KB
+a block that is about 50 GB, and at the recorded blocks' 0.04
+transactions a block and 3 to 5 KB a transaction, 3 to 5 GB more: about
+55 GB. The coinbase output (450 B a block, 12 GB raw) and the miner data
+the `miner` column already holds (182 B, 5 GB) are the first levers.
+
+Not built: node metrics for the indexer, `verify`, lowering the floor
+after the fact, reading chains concurrently during backfill, an SSE
+`changed` for `RemoteSource`, three of `gasLimitEstimate`'s six input
+types, and Pact 4 history (phase 7). Not run: the kadena.js explorer
+against `pact dev`, a subscription differential, a mainnet backfill.
+
+### Upstream issue draft (async-graphql, not posted)
+
+Title: A union value whose member has no selected fields resolves to
+`null`, not `{}`
+
+async-graphql 7.2.1. When a query selects a union (or interface) field
+only through fragments on members other than the one the value resolves
+to, the field is answered `null`, even when its type is non-null.
+
+```rust
+use async_graphql::*;
+
+#[derive(SimpleObject)]
+struct A { a: i32 }
+
+#[derive(SimpleObject)]
+struct B { b: i32 }
+
+#[derive(Union)]
+enum U { A(A), B(B) }
+
+struct Query;
+
+#[Object]
+impl Query {
+  async fn u(&self) -> U { U::A(A { a: 1 }) }
+}
+
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+let res = schema.execute("{ u { ... on B { b } } }").await;
+// Actual:   {"data":{"u":null}}, no error.
+// Expected: {"data":{"u":{}}}
+```
+
+Expected, by the GraphQL specification (October 2021), section 6.3
+"Executing Selection Sets": `ExecuteSelectionSet` returns the ordered map
+of the fields `CollectFields` collects, which for an object type that no
+fragment's type condition matches is empty, so the value is `{}`.
+Section 6.4.4 allows `null` for a non-null field only when a field error
+propagates, and none is raised here. graphql-js answers `{}`.
+
+Cause: `do_resolve_container` (`src/resolver_utils/container.rs`) returns
+`Value::Null` when no field was resolved. 8.0.0-rc.5 builds the object in
+`create_value_object` and answers `{}`, but it is a release candidate,
+and with it a nullable variable that is declared and not sent is refused
+(`Variable last is not defined.`), which breaks kadena.js's explorer, so
+the indexer stays on 7.2.1.
+

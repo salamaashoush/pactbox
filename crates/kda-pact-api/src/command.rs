@@ -146,6 +146,29 @@ impl Command {
     }
   }
 
+  /// An unsigned command that only reads chain state through `/local`:
+  /// `code` with `data` on `chain_id` of `network_id`, created at
+  /// `creation_time` (POSIX seconds).
+  #[must_use]
+  pub fn local_read(network_id: &str, chain_id: &str, code: String, data: PactValue, creation_time: i64) -> Self {
+    let payload = Payload {
+      nonce: format!("read {creation_time}"),
+      rpc: PactRpc::Exec(ExecMsg { code, data }),
+      meta: PublicMeta {
+        chain_id: chain_id.to_owned(),
+        // Chainweb's per-transaction maximum; a `/local` without preflight
+        // buys no gas, so this costs nothing.
+        gas_limit: 150_000,
+        creation_time: Integer::from(creation_time),
+        ..PublicMeta::default()
+      },
+      signers: Vec::new(),
+      verifiers: None,
+      network_id: Some(network_id.to_owned()),
+    };
+    Self::new(payload.to_json(), Vec::new())
+  }
+
   /// The request key, which is the command hash.
   #[must_use]
   pub fn request_key(&self) -> PactHash {

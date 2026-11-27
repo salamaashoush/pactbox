@@ -1,0 +1,4 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/last-block-height.graph.ts:5
+  query lastBlockHeight {
+    lastBlockHeight
+  }

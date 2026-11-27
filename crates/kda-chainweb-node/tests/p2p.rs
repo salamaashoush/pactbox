@@ -1,6 +1,6 @@
 //! Two nodes on the P2P network, in-process over TLS on localhost, over
 //! chainweb-node 3.2.1's development network
-//! (`kda-chainweb-data/fixtures/development-snapshot`). The first runs the
+//! (`kda-chainweb-fixtures/fixtures/development-snapshot`). The first runs the
 //! recorded blocks to a cut below the recorded node's; the second knows
 //! only the first, by its peer id, and syncs from its P2P API alone:
 //! headers and payloads, and the history its snapshot import needs. Then
@@ -19,7 +19,7 @@ mod tests {
   use std::sync::mpsc::Receiver;
   use std::time::{Duration, Instant};
 
-  use kda_chainweb_data::genesis_payload;
+  use kda_chainweb_genesis::genesis_payload;
   use kda_chainweb_header::{BlockHeader, Cut, Versions, genesis_header};
   use kda_chainweb_mempool::{hashes_json, parse_members};
   use kda_chainweb_node::{Follower, Node, P2p, P2pConfig, Running, Start};
@@ -32,11 +32,6 @@ mod tests {
   use kda_pact_network::{Tx, cap};
   use kda_pact_num::Decimal;
   use kda_pact_value::PactValue;
-
-  const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../kda-chainweb-data/fixtures/development-snapshot"
-  );
 
   /// The block chains 0 and 1 are imported at.
   const AT: u64 = 8;
@@ -54,7 +49,8 @@ mod tests {
   }
 
   fn recorded() -> Recorded {
-    let text = std::fs::read_to_string(format!("{FIXTURES}/blocks.json")).expect("the recorded blocks");
+    let text = std::fs::read_to_string(kda_chainweb_fixtures::path("development-snapshot/blocks.json"))
+      .expect("the recorded blocks");
     Recorded::parse(&text).expect("a recording")
   }
 
@@ -62,7 +58,10 @@ mod tests {
   /// `dir`.
   fn databases(dir: &Path) {
     for chain in [0, 1] {
-      let compressed = std::fs::read(format!("{FIXTURES}/chain-{chain}.sqlite.zst")).expect("the recorded database");
+      let compressed = std::fs::read(kda_chainweb_fixtures::path(&format!(
+        "development-snapshot/chain-{chain}.sqlite.zst"
+      )))
+      .expect("the recorded database");
       let mut bytes = Vec::new();
       ruzstd::decoding::StreamingDecoder::new(compressed.as_slice())
         .expect("zstd")

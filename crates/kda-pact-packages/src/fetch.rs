@@ -9,8 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kda_chainweb_sync::NodeApi;
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_api::{Command, ExecMsg, LocalOptions, ModuleDescription, PactRpc, Payload, PublicMeta};
-use kda_pact_num::Integer;
+use kda_pact_api::{Command, LocalOptions, ModuleDescription};
 use kda_pact_project::{Chains, GitPin};
 use kda_pact_value::{Object, PactValue};
 
@@ -50,25 +49,13 @@ impl Fetcher {
 
 fn describe_command(network: &str, chain: ChainId, module: &str) -> Command {
   let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-  let payload = Payload {
-    rpc: PactRpc::Exec(ExecMsg {
-      code: format!("(describe-module \"{module}\")"),
-      data: PactValue::Object(Arc::new(Object::default())),
-    }),
-    nonce: format!("describe {module} {now}"),
-    meta: PublicMeta {
-      chain_id: chain.to_string(),
-      // Chainweb's per-transaction maximum; a `/local` without preflight
-      // buys no gas, so this costs nothing.
-      gas_limit: 150_000,
-      creation_time: Integer::from(i64::try_from(now).unwrap_or(i64::MAX)),
-      ..PublicMeta::default()
-    },
-    signers: Vec::new(),
-    verifiers: None,
-    network_id: Some(network.to_owned()),
-  };
-  Command::new(payload.to_json(), Vec::new())
+  Command::local_read(
+    network,
+    &chain.to_string(),
+    format!("(describe-module \"{module}\")"),
+    PactValue::Object(Arc::new(Object::default())),
+    i64::try_from(now).unwrap_or(i64::MAX),
+  )
 }
 
 impl Fetch for Fetcher {

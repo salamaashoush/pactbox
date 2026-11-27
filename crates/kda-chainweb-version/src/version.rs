@@ -3,7 +3,7 @@
 //! time, where each fork activates, the upgrade transactions it runs, its
 //! difficulty and genesis settings, and the rules that change with height.
 //! Everything here is consensus data; the bytes of genesis payloads and
-//! upgrade transactions are in `kda-chainweb-data`.
+//! upgrade transactions are in `kda-chainweb-genesis`.
 
 use crate::chain::ChainId;
 use crate::fork::{Fork, ForkHeight, Forks, OnChains};

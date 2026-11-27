@@ -1,0 +1,7 @@
+# source: kadena.js/packages/apps/rwa-demo/src/services/graph/network-info.graph.ts:5
+# note: polled (pollInterval NETWORK_POLLING_RATE) by GraphOnlineBanner
+  query networkInfo {
+    networkInfo {
+      apiVersion
+    }
+  }

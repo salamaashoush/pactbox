@@ -36,7 +36,7 @@ pub use exec::{
 };
 pub use flags::{disabled_before, fork_flags};
 pub use local::{Invalid, LocalCommand, LocalRefusal, LocalResult};
-pub use miner::{Miner, block_reward};
+pub use miner::{Miner, block_reward, rewards_between};
 pub use schedule::{MiningPolicy, MiningSchedule, MiningStep};
 pub use state::{Mark, PactState};
 pub use validate::{

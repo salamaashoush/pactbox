@@ -21,9 +21,9 @@ payloads they produce hash to the `expectedHash` of
 (`GB8YsdVgd50IaJ_shYGN3pnzOohPi-gE3YaP2pvhw0w`) and
 `Development1to19Payload.hs` (`tL8Um8Zql3uKtYX5yo9-YoW_cKGf_BFBONzVD5JDd5k`),
 which `tests/genesis.rs` checks, with each genesis block byte for byte
-against the payloads `kda-chainweb-data` records from the same revision.
+against the payloads `kda-chainweb-genesis` records from the same revision.
 
-To move to another revision (together with `kda-chainweb-data`), copy the
+To move to another revision (together with `kda-chainweb-genesis`), copy the
 same files from it, update the revision above and the expected hashes in
 `tests/genesis.rs` from its `Development*Payload.hs`, and check the recipe
 in `Ea/Genesis.hs` still lists these files in this order.

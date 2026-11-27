@@ -39,6 +39,18 @@ pub struct NodeConfig {
   pub miner: Miner,
   /// Installed after genesis, which they need: `prelude()` by default.
   pub packages: Vec<LocalPackage>,
+  /// Index the network and serve the index beside the service API.
+  pub indexer: Option<NodeIndex>,
+}
+
+/// An index of the network the server runs, served beside its service
+/// API: the Kadena GraphQL API on `/graphql` and, with `rest`,
+/// chainweb-data's endpoints.
+#[derive(Clone, Debug)]
+pub struct NodeIndex {
+  /// The index's file, which must belong to this network or not exist.
+  pub database: std::path::PathBuf,
+  pub rest: bool,
 }
 
 impl NodeConfig {
@@ -101,4 +113,33 @@ pub(crate) fn produce(blocks: Arc<Notify>) {
       }
     }
   });
+}
+
+/// Opens the index `index` names and starts its writer over the link to
+/// the server's thread; the routes over it, and the writer.
+pub(crate) fn index(
+  index: &NodeIndex,
+  version: ChainwebVersion,
+  link: kda_chainweb_indexer::BackendLink,
+  woken: std::sync::mpsc::Receiver<()>,
+  host: String,
+  log: &Arc<kda_chainweb_rest::AccessLog>,
+) -> Result<(axum::Router, kda_chainweb_indexer::Indexer), String> {
+  use kda_chainweb_indexer::graphql::{self, Api};
+  use kda_chainweb_indexer::{BackendSource, Config, Indexer, Reader, rest};
+  let config = Config::new(index.database.clone(), version.clone());
+  let writer = Indexer::start(config, BackendSource::new(link.clone(), woken)).map_err(|e| e.to_string())?;
+  let reader = Arc::new(Reader::open(&index.database).map_err(|e| e.to_string())?);
+  let api = Api::new(
+    Arc::clone(&reader),
+    Some(Arc::new(link)),
+    version.clone(),
+    writer.events(),
+    host,
+  );
+  let mut routes = graphql::router(api.schema(), Arc::clone(log));
+  if index.rest {
+    routes = routes.merge(rest::router(reader, version, Arc::clone(log)));
+  }
+  Ok((routes, writer))
 }

@@ -31,8 +31,8 @@ mod tests {
     Loaded::read(&files)
   }
 
-  /// chainweb-node's print, with the in-node miner's schedule, the node's
-  /// own keys, where they sort.
+  /// chainweb-node's print, with the node's own keys (the in-node miner's
+  /// schedule and the indexer) where they sort.
   #[test]
   fn the_defaults_print_as_chainweb_node_prints_them() {
     let loaded = read(&[]).expect("the defaults");
@@ -43,6 +43,11 @@ mod tests {
       node_mining,
       "    nodeMining:\n      batchPeriod: 50000\n      confirmationPeriod: 1000000\n      confirmations: 5\n      \
        cooldown: 50000\n      enabled: false\n      idlePeriod: 10000000\n",
+    );
+    let header_stream = "  headerStream: false\n";
+    let printed = printed.replace(
+      header_stream,
+      "  headerStream: false\n  indexer:\n    database: null\n    enabled: false\n    floor: null\n    rest: false\n",
     );
     assert_eq!(loaded.print(), printed);
     let c = &loaded.config;
@@ -192,14 +197,37 @@ logging:
     let cli = Cli::parse_from(["node", "--header-stream", "--no-header-stream"]);
     cli.overrides.apply(&mut config).expect("the flags apply");
     assert!(!config.header_stream);
+    let cli = Cli::parse_from([
+      "node",
+      "--enable-indexer",
+      "--indexer-floor",
+      "7",
+      "--indexer-database",
+      "/tmp/x.sqlite",
+      "--enable-indexer-rest",
+      "--disable-indexer-rest",
+    ]);
+    cli.overrides.apply(&mut config).expect("the flags apply");
+    let ix = &config.indexer;
+    assert!(ix.enabled && !ix.rest);
+    assert_eq!(ix.floor, Some(7));
+    assert_eq!(ix.database.as_deref(), Some(std::path::Path::new("/tmp/x.sqlite")));
+    let loaded = read(&["chainweb:\n  indexer:\n    enabled: true\n    rest: true\n    floor: 3\n"]).expect("read");
+    assert!(loaded.config.indexer.enabled && loaded.config.indexer.rest);
+    assert_eq!(loaded.config.indexer.floor, Some(3));
+    assert!(
+      !loaded.published().contains("indexer"),
+      "GET /config leaves the node's own keys out"
+    );
   }
 
   /// The recorded node ran with `--enable-private`, which this node
   /// refuses since it does not implement it; otherwise the configuration
-  /// is the recording's (`kda-chainweb-data`'s README).
+  /// is the recording's (`kda-chainweb-fixtures`'s README).
   #[test]
   fn get_config_answers_as_chainweb_node_does() {
-    let recorded = include_str!("../../kda-chainweb-data/fixtures/development-service/config.json");
+    let recorded =
+      std::fs::read_to_string(kda_chainweb_fixtures::path("development-service/config.json")).expect("the recording");
     let mut loaded = read(&["chainweb:\n  backup:\n    api:\n      enabled: true\n"]).expect("read");
     let cli = Cli::parse_from([
       "node",

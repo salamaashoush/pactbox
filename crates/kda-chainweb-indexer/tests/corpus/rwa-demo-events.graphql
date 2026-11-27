@@ -1,0 +1,22 @@
+# source: kadena.js/packages/apps/rwa-demo/src/services/graph/agent.graph.ts:7
+# variables: {"qualifiedName":"RWA.acme-token.IDENTITY-REGISTERED"}
+# note: qualifiedName is `${namespace}.${contractName}.<EVENT>` (IDENTITY-REGISTERED, IDENTITY-REMOVED, AGENT-ADDED, ...); fetchPolicy no-cache
+  query events($qualifiedName: String!) {
+    events(qualifiedEventName: $qualifiedName) {
+      edges {
+        node {
+          ...CoreEventsFields
+        }
+      }
+    }
+  }
+
+  fragment CoreEventsFields on Event {
+    chainId
+    block {
+      height
+      creationTime
+    }
+    requestKey
+    parameters
+  }

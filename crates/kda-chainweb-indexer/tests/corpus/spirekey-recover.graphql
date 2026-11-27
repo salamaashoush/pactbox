@@ -1,0 +1,19 @@
+# source: spirekey/spirekey/src/resolvers/recover-account.ts:12
+# variables: {"filter":"{\"array_contains\":[\"credential-id-base64url\"]}","networkId":"mainnet01"}
+# note: undeclared networkId variable sent (includeUnusedVariables); a duplicate unused copy lives in components/Recover/Recover.tsx:20
+  query recover($filter: String) {
+    events(
+      qualifiedEventName: "kadena.spirekey.ADD_DEVICE"
+      parametersFilter: $filter
+      first: 1
+    ) {
+      totalCount
+      edges {
+        cursor
+        node {
+          chainId
+          parameters
+        }
+      }
+    }
+  }

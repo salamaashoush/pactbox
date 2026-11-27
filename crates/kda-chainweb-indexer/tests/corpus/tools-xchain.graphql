@@ -1,0 +1,11 @@
+# source: kadena.js/packages/apps/tools/src/utils/fetchAccount.ts:20
+# variables: {}
+# note: account name interpolated into the document; body {query, variables: {}, operationName: "xchain", extensions: {}}; header x-api-key
+query xchain {
+  fungibleAccount(accountName: "sender00"){
+    chainAccounts {
+      balance
+      chainId
+    }
+  }
+}

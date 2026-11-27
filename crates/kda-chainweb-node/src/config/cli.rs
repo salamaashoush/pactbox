@@ -229,6 +229,43 @@ pub struct Overrides {
   #[arg(long)]
   pub backup_directory: Option<PathBuf>,
 
+  /// Index the chain and serve the Kadena GraphQL API on `/graphql`.
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_indexer"
+  )]
+  pub enable_indexer: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_indexer"
+  )]
+  pub disable_indexer: Option<bool>,
+  /// The index; by default `index.sqlite` in the database directory.
+  #[arg(long)]
+  pub indexer_database: Option<PathBuf>,
+  /// The lowest height indexed; by default the `pact5` fork's.
+  #[arg(long)]
+  pub indexer_floor: Option<u64>,
+  /// Serve chainweb-data's endpoints (`/txs/...`, `/stats`) from the index.
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "true",
+    overrides_with = "disable_indexer_rest"
+  )]
+  pub enable_indexer_rest: Option<bool>,
+  #[arg(
+    long,
+    num_args = 0,
+    default_missing_value = "false",
+    overrides_with = "enable_indexer_rest"
+  )]
+  pub disable_indexer_rest: Option<bool>,
+
   /// quiet, error, warn, info or debug.
   #[arg(long)]
   pub log_level: Option<Level>,
@@ -385,6 +422,21 @@ impl Overrides {
     if let Some(d) = &self.backup_directory {
       config.backup.directory = Some(d.clone());
     }
+    let ix = &mut config.indexer;
+    put(
+      &mut ix.enabled,
+      flag(self.enable_indexer, self.disable_indexer).as_ref(),
+    );
+    if let Some(d) = &self.indexer_database {
+      ix.database = Some(d.clone());
+    }
+    if let Some(f) = self.indexer_floor {
+      ix.floor = Some(f);
+    }
+    put(
+      &mut ix.rest,
+      flag(self.enable_indexer_rest, self.disable_indexer_rest).as_ref(),
+    );
     let log = &mut config.logging;
     put(&mut log.level, self.log_level.as_ref());
     put(&mut log.handle, self.log_handle.as_ref());

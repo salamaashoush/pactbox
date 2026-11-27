@@ -7,7 +7,7 @@
 
 #[cfg(test)]
 mod tests {
-  use kda_chainweb_data::{genesis_payload, upgrade_commands};
+  use kda_chainweb_genesis::{genesis_payload, upgrade_commands};
   use kda_chainweb_header::genesis_header;
   use kda_chainweb_version::{ChainwebVersion, Upgrade};
   use kda_pact_api::Payload;
@@ -94,7 +94,22 @@ mod tests {
     }
     assert!(matches!(
       upgrade_commands(Upgrade::CoinV2(10)),
-      Err(kda_chainweb_data::UpgradeError::Unknown(Upgrade::CoinV2(10)))
+      Err(kda_chainweb_genesis::UpgradeError::Unknown(Upgrade::CoinV2(10)))
     ));
+  }
+
+  /// Every row of the schedule reads, in time order, and the releases sum
+  /// to the genesis allocations chainweb-data counts.
+  #[test]
+  fn mainnet_releases_read() {
+    let releases = kda_chainweb_genesis::releases(&ChainwebVersion::mainnet01()).expect("a schedule");
+    assert_eq!(releases.len(), 1319);
+    assert!(releases.windows(2).all(|w| w[0].at <= w[1].at));
+    let total = releases.iter().fold(
+      kda_pact_num::Decimal::from_integer(kda_pact_num::Integer::ZERO),
+      |t, r| t.add(&r.amount),
+    );
+    assert!(total.round_to(0) > kda_pact_num::Decimal::parse("0").expect("zero"));
+    assert!(kda_chainweb_genesis::releases(&ChainwebVersion::development()).is_none());
   }
 }

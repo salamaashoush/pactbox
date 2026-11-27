@@ -1,0 +1,50 @@
+# Genesis payloads and upgrade transactions
+
+Copied from chainweb-node (`kda-community/chainweb-node`) at revision
+`4a16005f8eb9f11cbbfe19bda5e67aa958931aa4` (tag `3.2.1` plus three
+commits) by `extract.py`, which takes the base64url text of chainweb-node's
+generated modules unchanged:
+
+- `genesis/<Module>.json` from `src/Chainweb/BlockHeader/Genesis/<Module>.hs`:
+  `payloadHash` is the module's `expectedHash`, then `minerData`,
+  `coinbase` and `transactions` (each `[transaction, output]`), the JSON
+  shape of Chainweb's `/payload/<hash>/outputs`. Modules:
+  `Mainnet0Payload` to `Mainnet9Payload`, `Mainnet10to19Payload`,
+  `Testnet040Payload`, `Testnet041to19Payload`,
+  `RecapDevelopment0Payload`, `RecapDevelopment1to9Payload`,
+  `RecapDevelopment10to19Payload`, `Development0Payload`,
+  `Development1to19Payload`.
+- `upgrades/<Module>.txt` from `src/Chainweb/Pact/Transactions/<Module>.hs`:
+  one command per line, the unpadded base64url of its JSON, in the
+  module's order. Modules: `Mainnet0Transactions` to
+  `Mainnet9Transactions` (coin v2 per chain, mainnet01 and testnet04),
+  `RecapDevelopmentTransactions` (coin v2, recap-development),
+  `CoinV3Transactions`, `CoinV4Transactions` (fungible-xchain-v1 and coin
+  v4), `CoinV5Transactions`, `CoinV6Transactions` and
+  `MainnetKADTransactions` (the remediation at the twenty-chain fork).
+  `FungibleV2Transactions` and `OtherTransactions` belong to testnet06,
+  which is not defined here.
+- `tests/golden/<version>-block-hashes-expected.txt` from
+  `test/golden/`: each chain's genesis header hash, padded base64url, in
+  chain order, for mainnet01, testnet04 and recap-development (the
+  versions chainweb-node's `Chainweb.Test.BlockHeader.Genesis` checks;
+  its development file is stale and not copied).
+
+Which payload a chain starts from and which upgrade runs at which fork are
+`kda-chainweb-version`'s definitions (`src/versions.rs`), transcribed from
+`src/Chainweb/Version/{Mainnet,Testnet04,RecapDevelopment,Development}.hs`
+at the same revision.
+
+`tests/genesis.rs` checks that every payload hashes to its recorded hash,
+that the genesis headers built over them hash to the golden hashes, and
+that every upgrade command decodes.
+
+To move to another revision: run `python3 -I extract.py <chainweb-node>`
+from this directory, copy the golden files, update the revision here, and
+check the version definitions against that revision's `Version/*.hs`.
+
+`allocations/mainnet01.csv` is chainweb-data's `data/token_payments.csv`
+(kda-community/chainweb-data at `3c86eb5`, unchanged): mainnet's genesis
+allocations as they are released, one row per release (name, release
+time, account, amount, chain). `releases` reads it for the circulating
+supply the indexer reports.

@@ -1,0 +1,106 @@
+# source: spirekey/spirekey/src/utils/shared/account.ts:129
+# variables: {"detailsCode":"(kadena.spirekey.details \"r:user-acme\" coin)"}
+# note: utils/graphql.ts getGraphClient: raw fetch, body {extensions: {}, query, variables}; same Array.map/list-coercion pattern as GetAccount
+query getAccount($detailsCode: String!) {
+  chain0: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "0"
+  }) {
+    result
+  },chain1: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "1"
+  }) {
+    result
+  },chain2: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "2"
+  }) {
+    result
+  },chain3: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "3"
+  }) {
+    result
+  },chain4: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "4"
+  }) {
+    result
+  },chain5: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "5"
+  }) {
+    result
+  },chain6: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "6"
+  }) {
+    result
+  },chain7: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "7"
+  }) {
+    result
+  },chain8: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "8"
+  }) {
+    result
+  },chain9: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "9"
+  }) {
+    result
+  },chain10: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "10"
+  }) {
+    result
+  },chain11: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "11"
+  }) {
+    result
+  },chain12: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "12"
+  }) {
+    result
+  },chain13: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "13"
+  }) {
+    result
+  },chain14: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "14"
+  }) {
+    result
+  },chain15: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "15"
+  }) {
+    result
+  },chain16: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "16"
+  }) {
+    result
+  },chain17: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "17"
+  }) {
+    result
+  },chain18: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "18"
+  }) {
+    result
+  },chain19: pactQuery(pactQuery: {
+    code: $detailsCode
+    chainId: "19"
+  }) {
+    result
+  }
+}

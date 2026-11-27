@@ -12,7 +12,7 @@
 mod tests {
   use std::collections::BTreeMap;
 
-  use kda_chainweb_data::genesis_payload;
+  use kda_chainweb_genesis::genesis_payload;
   use kda_chainweb_header::{
     BlockHash, BlockHeader, Cut, CutError, Failure, Headers, ValidationError, Versions, genesis_header, validate,
   };

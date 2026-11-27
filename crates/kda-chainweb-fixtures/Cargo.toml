@@ -1,6 +1,6 @@
 [package]
-name = "kda-chainweb-data"
-description = "Recorded Chainweb chain data: genesis payloads and upgrade transactions"
+name = "kda-chainweb-fixtures"
+description = "Recordings of real Chainweb nodes for tests"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,15 +11,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+[dev-dependencies]
+kda-chainweb-genesis.workspace = true
+kda-chainweb-header.workspace = true
+kda-chainweb-pact.workspace = true
 kda-chainweb-payload.workspace = true
+kda-chainweb-sync.workspace = true
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
-
-[dev-dependencies]
-kda-chainweb-header.workspace = true
-kda-chainweb-pact.workspace = true
-kda-chainweb-sync.workspace = true
-kda-pact-num.workspace = true
 kda-pact-value.workspace = true

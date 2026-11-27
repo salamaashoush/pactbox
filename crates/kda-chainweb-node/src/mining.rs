@@ -47,7 +47,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::any;
 use http_body::Frame;
-use kda_chainweb_data::genesis_payload;
+use kda_chainweb_genesis::genesis_payload;
 use kda_chainweb_header::{
   BlockHash, BlockHeader, Cut, Extension, Headers, Versions, WorkHeader, child_fields, decode_chain, genesis_header,
   validate,

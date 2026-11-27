@@ -28,7 +28,8 @@ kda-pact-vm.workspace = true
 rusqlite = { version = "0.43", features = ["bundled"] }
 
 [dev-dependencies]
-kda-chainweb-data.workspace = true
+kda-chainweb-fixtures.workspace = true
+kda-chainweb-genesis.workspace = true
 kda-pact-network.workspace = true
 kda-pact-num.workspace = true
 ruzstd = "0.8"

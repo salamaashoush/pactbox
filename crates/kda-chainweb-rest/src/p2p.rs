@@ -43,11 +43,12 @@ use tokio_rustls::server::TlsStream;
 
 use crate::backend::{Backend, Internal, with_backend};
 use crate::headers::{P2P_HEADERS, cut_json};
+use crate::http::{natural, query};
 use crate::http::{plain, stamp, status, typed};
 use crate::media::JSON_UTF8;
 use crate::routes::{
-  API, Failure, Items, TEXT, backend, body_within, branch_request, decode_failure, header, headers, json_get, natural,
-  parsed, payload, payload_batch, query, refused, segments,
+  API, Failure, Items, TEXT, backend, body_within, branch_request, decode_failure, header, headers, json_get, parsed,
+  payload, payload_batch, refused, segments,
 };
 use crate::throttle::{Throttles, too_many_requests};
 

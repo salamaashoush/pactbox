@@ -144,3 +144,32 @@ pub fn typed(s: StatusCode, content_type: &'static str, body: impl Into<Body>) -
     .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
   r
 }
+
+/// The query's parameters, percent-decoded, first occurrence first.
+#[must_use]
+pub fn query(req: &Request) -> Vec<(String, String)> {
+  let decode = |s: &str| String::from_utf8_lossy(&percent_decode(&s.replace('+', " "))).into_owned();
+  req
+    .uri()
+    .query()
+    .unwrap_or("")
+    .split('&')
+    .filter(|p| !p.is_empty())
+    .map(|p| match p.split_once('=') {
+      Some((k, v)) => (decode(k), decode(v)),
+      None => (decode(p), String::new()),
+    })
+    .collect()
+}
+
+/// http-api-data's unsigned integers, with its error text.
+///
+/// # Errors
+///
+/// Text that is not one.
+pub fn natural(v: &str) -> Result<u64, String> {
+  if !v.starts_with(|c: char| c.is_ascii_digit()) {
+    return Err(format!("could not parse: `{v}' (input does not start with a digit)"));
+  }
+  v.parse::<u64>().map_err(|_| format!("could not parse: `{v}'"))
+}

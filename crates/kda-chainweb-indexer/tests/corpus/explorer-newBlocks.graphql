@@ -1,0 +1,18 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/subscriptions/newBlocks.graph.ts:8
+  subscription newBlocks {
+    newBlocks {
+      ...CoreBlockFields
+      transactions {
+        totalCount
+      }
+    }
+  }
+
+  fragment CoreBlockFields on Block {
+    id
+    height
+    hash
+    chainId
+    creationTime
+    difficulty
+  }

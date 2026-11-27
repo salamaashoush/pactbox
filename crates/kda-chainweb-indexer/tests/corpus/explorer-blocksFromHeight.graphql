@@ -1,0 +1,17 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/block-height.graph.ts:5
+# variables: {"first":200,"startHeight":5000000,"endHeight":5000000}
+  query blocksFromHeight($startHeight: Int!, $endHeight: Int!, $first: Int!) {
+    blocksFromHeight(
+      startHeight: $startHeight
+      endHeight: $endHeight
+      first: $first
+    ) {
+      edges {
+        node {
+          height
+          hash
+          chainId
+        }
+      }
+    }
+  }

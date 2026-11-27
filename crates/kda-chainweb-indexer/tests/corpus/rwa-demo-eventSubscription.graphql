@@ -1,0 +1,8 @@
+# source: kadena.js/packages/apps/rwa-demo/src/services/graph/eventSubscription.graph.ts:5
+# variables: {"qualifiedName":"RWA.acme-token.IDENTITY-REGISTERED"}
+# note: graphql-ws; many concurrent subscriptions, one per event name
+  subscription eventSubscription($qualifiedName: String!) {
+    events(qualifiedEventName: $qualifiedName) {
+      parameters
+    }
+  }

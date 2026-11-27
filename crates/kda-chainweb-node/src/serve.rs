@@ -78,6 +78,17 @@ pub struct Services {
   pub header_stream: bool,
   /// The P2P API's answer to `GET /config`.
   pub config: Option<String>,
+  /// The indexer, which adds `/graphql` and, when asked, chainweb-data's
+  /// endpoints.
+  pub indexer: Option<IndexerService>,
+}
+
+/// The index the node keeps of its chain, from its own thread.
+#[derive(Clone, Debug)]
+pub struct IndexerService {
+  pub config: kda_chainweb_indexer::Config,
+  /// Serve chainweb-data's endpoints too.
+  pub rest: bool,
 }
 
 thread_local! {
@@ -92,6 +103,38 @@ fn scrape() -> Option<String> {
       node.metrics().render(&node.scrape())
     })
   })
+}
+
+/// Starts the index of the node's chain: the writer on a thread of its
+/// own reading the node through the task this thread will run, and the
+/// routes over the index, merged into `router`.
+fn index(
+  ix: IndexerService,
+  node: &Rc<RefCell<Node>>,
+  blocks: &Arc<Notify>,
+  log: &Arc<AccessLog>,
+  address: SocketAddr,
+  router: &mut axum::Router,
+) -> Result<(kda_chainweb_indexer::Indexer, kda_chainweb_indexer::BackendTask), String> {
+  use kda_chainweb_indexer::graphql::{self, Api};
+  use kda_chainweb_indexer::{BackendSource, Indexer, Reader, backend_link, rest};
+  let version = node.borrow().version().clone();
+  let (link, task, woken) = backend_link(&version.name, Arc::clone(blocks));
+  let database = ix.config.database.clone();
+  let writer = Indexer::start(ix.config, BackendSource::new(link.clone(), woken)).map_err(|e| e.to_string())?;
+  let reader = Arc::new(Reader::open(&database).map_err(|e| e.to_string())?);
+  let api = Api::new(
+    Arc::clone(&reader),
+    Some(Arc::new(link)),
+    version.clone(),
+    writer.events(),
+    format!("http://{address}"),
+  );
+  *router = std::mem::take(router).merge(graphql::router(api.schema(), Arc::clone(log)));
+  if ix.rest {
+    *router = std::mem::take(router).merge(rest::router(reader, version, Arc::clone(log)));
+  }
+  Ok((writer, task))
 }
 
 /// The node's thread, serving.
@@ -175,6 +218,7 @@ impl Running {
       backup,
       header_stream,
       config,
+      indexer,
     } = services;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -214,6 +258,10 @@ impl Running {
           router = std::mem::take(&mut router).merge(backup::router(&version, Arc::clone(&log)));
           backup::install(Rc::clone(&node), dir)
         });
+        let started = indexer.map(|ix| index(ix, &node, &blocks, &log, address, &mut router));
+        let Ok(indexing) = started.transpose().map_err(|e| ready.send(Err(e))) else {
+          return Ok(());
+        };
         SCRAPED.set(Some(Rc::clone(&node)));
         router = router.merge(metrics::router(scrape));
         let router = metrics::counted(router, "service", Arc::clone(&metrics));
@@ -224,6 +272,7 @@ impl Running {
           if let Some(server) = p2p {
             server.spawn(Rc::clone(&node), Arc::clone(&blocks));
           }
+          let _indexer = indexing.map(|(writer, task)| (writer, tokio::spawn(task.run())));
           tokio::task::spawn_local(async move {
             while let Some(cut) = incoming.recv().await {
               let cut = mining::joined(cut);

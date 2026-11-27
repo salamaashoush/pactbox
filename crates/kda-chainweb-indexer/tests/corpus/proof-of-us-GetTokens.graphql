@@ -1,0 +1,16 @@
+# source: kadena.js/packages/apps/proof-of-us/src/graphql/queries.graph.ts:5
+# variables: {"accountName":"sender00"}
+# note: hooks/data/getAllProofOfUs.ts:9; accountName may be "" before login
+  query GetTokens($accountName: String!) {
+    nonFungibleAccount(accountName: $accountName) {
+      accountName
+      id
+      nonFungibleTokenBalances {
+        balance
+        tokenId
+        info {
+          uri
+        }
+      }
+    }
+  }

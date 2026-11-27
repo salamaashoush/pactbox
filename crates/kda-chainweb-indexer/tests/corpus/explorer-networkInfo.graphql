@@ -1,0 +1,13 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/network-info.graph.ts:5
+# note: polled every CONSTANTS.NETWORK_POLLING_RATE ms (pollInterval)
+  query networkInfo {
+    networkInfo {
+      apiVersion
+      networkHost
+      networkId
+      transactionCount
+      coinsInCirculation
+      networkHashRate
+      totalDifficulty
+    }
+  }

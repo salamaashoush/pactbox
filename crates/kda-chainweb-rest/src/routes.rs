@@ -40,7 +40,7 @@ use crate::headers::{
   HeaderEncoding, HeaderLimits, Heights, Next, Page, PageError, PageQuery, SERVICE_BLOCKS, SERVICE_HASHES,
   SERVICE_HEADERS, cut_json,
 };
-use crate::http::{INVALID_UTF8, logged, percent_decode, plain, poll_response, stamp, status, typed};
+use crate::http::{INVALID_UTF8, logged, natural, percent_decode, plain, poll_response, query, stamp, status, typed};
 use crate::log::AccessLog;
 use crate::media::{JSON, JSON_HEADER_OBJECT, JSON_UTF8, OCTET_STREAM, Offer, TEXT_UTF8, negotiate, readable};
 
@@ -179,22 +179,6 @@ fn endpoint(path: &str, backend: &mut dyn Backend) -> Option<Endpoint> {
   }
 }
 
-/// The query's parameters, percent-decoded, first occurrence first.
-pub(crate) fn query(req: &Request) -> Vec<(String, String)> {
-  let decode = |s: &str| String::from_utf8_lossy(&percent_decode(&s.replace('+', " "))).into_owned();
-  req
-    .uri()
-    .query()
-    .unwrap_or("")
-    .split('&')
-    .filter(|p| !p.is_empty())
-    .map(|p| match p.split_once('=') {
-      Some((k, v)) => (decode(k), decode(v)),
-      None => (decode(p), String::new()),
-    })
-    .collect()
-}
-
 fn param<'q>(q: &'q [(String, String)], name: &str) -> Option<&'q str> {
   q.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
@@ -223,14 +207,6 @@ fn boolean(v: &str) -> Result<bool, String> {
     "false" => Ok(false),
     _ => Err(format!("could not parse: `{v}'")),
   }
-}
-
-/// http-api-data's unsigned integers.
-pub(crate) fn natural(v: &str) -> Result<u64, String> {
-  if !v.starts_with(|c: char| c.is_ascii_digit()) {
-    return Err(format!("could not parse: `{v}' (input does not start with a digit)"));
-  }
-  v.parse::<u64>().map_err(|_| format!("could not parse: `{v}'"))
 }
 
 /// Runs `f` on the installed backend; without one, or when it fails, a

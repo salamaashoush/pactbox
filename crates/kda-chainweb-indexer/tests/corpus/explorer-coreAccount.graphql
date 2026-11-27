@@ -1,0 +1,23 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/account.graph.ts:21
+# variables: {"accountName":"sender00"}
+# note: defined and codegen-exported (CoreAccountDocument) but not referenced by any call site
+  query coreAccount($accountName: String!) {
+    fungibleAccount(accountName: $accountName) {
+      ...CoreAccountFields
+    }
+  }
+
+  fragment CoreAccountFields on FungibleAccount {
+    accountName
+    totalBalance
+    chainAccounts {
+      chainId
+      balance
+
+      guard {
+        keys
+        predicate
+        raw
+      }
+    }
+  }

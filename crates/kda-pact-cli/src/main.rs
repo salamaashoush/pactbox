@@ -178,6 +178,12 @@ struct ServerArgs {
   /// A public key guarding the miner account (repeat for more).
   #[arg(long, value_name = "KEY", requires = "miner_account")]
   miner_key: Vec<String>,
+
+  /// Index the network into this file and serve the Kadena GraphQL API on
+  /// `/graphql` and chainweb-data's endpoints beside the node's API. An
+  /// existing index must be of the same network.
+  #[arg(long, value_name = "FILE", requires = "chains")]
+  indexer: Option<PathBuf>,
 }
 
 fn parse_mining(spec: &str) -> Result<MiningMode, String> {
@@ -368,6 +374,9 @@ fn main() -> ExitCode {
         } else {
           Vec::new()
         },
+        indexer: args
+          .indexer
+          .map(|database| kda_pact_server::NodeIndex { database, rest: true }),
       }),
       (None, None) => ExitCode::FAILURE,
     },

@@ -1,6 +1,6 @@
 //! chainweb-node's own header validation cases
 //! (`test/unit/Chainweb/Test/BlockHeader/Validation.hs` at the revision
-//! `kda-chainweb-data`'s README names): real mainnet headers with their
+//! `kda-chainweb-genesis`'s README names): real mainnet headers with their
 //! parents and adjacent parents, each mutated the way the reference test
 //! mutates it and expected to fail with exactly the failure kinds it
 //! expects.

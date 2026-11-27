@@ -1,0 +1,12 @@
+# source: kadena.js/packages/apps/tools/src/app/api/alerts/utils/alerts/slack/graphAlert.ts:79
+# variables: {}
+# note: raw fetch, body {query, variables: {}, extensions: {}}, no operationName; accept: application/graphql-response+json, application/json, multipart/mixed
+query graphBlockHeight {
+        completedBlockHeights(heightCount: 1) {
+          edges {
+            node {
+              height
+            }
+          }
+        }
+      }

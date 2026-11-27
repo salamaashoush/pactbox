@@ -90,12 +90,14 @@ lowest height, adjacent headers a block apart at most and braided) and
 extends one header by header as Chainweb's monotonic extension does,
 adding new chains' genesis headers when the graph changes.
 
-`kda-chainweb-data` (exists). The bytes Chainweb ships rather than
+`kda-chainweb-genesis` (exists). The bytes Chainweb ships rather than
 computes: each network's recorded genesis payloads and the upgrade
 transactions of its forks, extracted unchanged from chainweb-node's
 generated modules (`README.md` names the revision and the modules). Kept
 apart from the version so that only builds that need a real network carry
-1.9 MB of payloads.
+1.9 MB of payloads. The recordings tests replay (mainnet headers and
+blocks, a development node's databases and answers) are
+`kda-chainweb-fixtures`, a dev-dependency only.
 
 `kda-chainweb-spv` (exists). Transaction output proofs: their JSON and
 base64 forms, `verify-spv "TXOUT"` and continuation proof verification
@@ -264,7 +266,7 @@ chainweb-node's. Block hashes and blocks (pages and branches, `/hash`,
 header and block update streams for a backend that serves them
 (`--header-stream`), `/spv2`, `/spv/eth`, and the P2P API's `GET /config`
 for a backend with a configuration; all checked against chainweb-node
-3.2.1's own answers (`kda-chainweb-data`, `fixtures/development-service`).
+3.2.1's own answers (`kda-chainweb-fixtures`, `fixtures/development-service`).
 The node turns the update streams on with `headerStream`
 (`--header-stream`) and answers `GET /config` with its configuration as
 chainweb-node renders it (`config::Loaded::published`), hiding what
@@ -474,7 +476,7 @@ every Pact change is behind a flag the fork table sets.
 - Consensus: chainweb-node's own header validation cases (real mainnet
   headers mutated field by field, with the failure lists it expects)
   give the same failures. 839 recorded mainnet headers validate against
-  their recorded parents (`kda-chainweb-data`, `fixtures/mainnet01-headers.json`):
+  their recorded parents (`kda-chainweb-fixtures`, `fixtures/mainnet01-headers.json`):
   all twenty genesis headers, the first epochs and the first full-window
   boundary, both sides of `oldTargetGuard`, `skipFeatureFlagValidation`
   and `oldDAGuard`, the twenty-chain transition with the new chains'
@@ -484,7 +486,7 @@ every Pact change is behind a flag the fork table sets.
   testnet04 (from genesis and across its transition) and development
   are grown from their genesis headers and validate block by block.
 - Snapshot import: chainweb-node 3.2.1's own development databases
-  (`kda-chainweb-data`, `fixtures/development-snapshot`) import at height
+  (`kda-chainweb-fixtures`, `fixtures/development-snapshot`) import at height
   8 on chains 0 and 1, trimmed from height 20 with a table created later
   dropped, every row and module checked; the next twelve blocks of each
   run on the imported state with every outputs hash equal to the node's:
@@ -508,7 +510,7 @@ every Pact change is behind a flag the fork table sets.
   the same cut, and the same `/local`, `/poll`, `/send` (a mined and a
   fresh command), header, branch and payload answers.
 - Recent mainnet: 80 blocks, four per chain at heights near 7,439,000
-  (`kda-chainweb-data/fixtures`), decode, hash and chain; today's rules
+  (`kda-chainweb-fixtures/fixtures`), decode, hash and chain; today's rules
   hold at their heights; every coinbase output is byte for byte the one
   the Pact service writes, given the transaction id, log hash and coin
   module hash recorded with it; and the transaction ids follow the three

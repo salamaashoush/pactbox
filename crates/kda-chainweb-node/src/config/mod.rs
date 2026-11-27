@@ -13,13 +13,14 @@
 //! filter rules) are appended to; everything else is replaced.
 //!
 //! The tree has keys of this node's own beside chainweb-node's ([`OWN`]):
-//! when the in-node miner produces blocks. `--print-config` prints them,
-//! and `GET /config`, which answers in chainweb-node's format, leaves them
-//! out.
+//! when the in-node miner produces blocks, and the indexer
+//! (`chainweb.indexer`). `--print-config` prints them, and `GET /config`,
+//! which answers in chainweb-node's format, leaves them out.
 
 mod cli;
 mod log;
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -78,6 +79,10 @@ pub const SUPPORTED: &[&str] = &[
   "chainweb.serviceApi.interface",
   "chainweb.backup.api.enabled",
   "chainweb.backup.directory",
+  "chainweb.indexer.enabled",
+  "chainweb.indexer.database",
+  "chainweb.indexer.floor",
+  "chainweb.indexer.rest",
   "databaseDirectory",
   "logging.backend.color",
   "logging.backend.format",
@@ -112,6 +117,7 @@ pub struct Config {
   pub reorg_limit: u64,
   pub service: Service,
   pub backup: Backup,
+  pub indexer: Indexer,
   pub logging: Logging,
 }
 
@@ -180,6 +186,19 @@ pub struct Backup {
   pub directory: Option<PathBuf>,
 }
 
+/// The indexer, which serves the Kadena GraphQL API and, when asked,
+/// chainweb-data's endpoints on the service port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Indexer {
+  pub enabled: bool,
+  /// The index; by default `index.sqlite` in the database directory.
+  pub database: Option<PathBuf>,
+  /// The lowest height indexed; by default the `pact5` fork's.
+  pub floor: Option<u64>,
+  /// Serve chainweb-data's endpoints too.
+  pub rest: bool,
+}
+
 /// A configuration that was read, and what reading it reported.
 #[derive(Clone, Debug)]
 pub struct Loaded {
@@ -202,10 +221,9 @@ const HIDDEN: &[&str] = &[
   "chainweb.backup",
 ];
 
-/// The keys of this node's own, under `chainweb.mining.nodeMining`: the
-/// in-node miner's schedule, periods in microseconds as chainweb-node's
-/// `payloadRefreshDelay`.
-pub const OWN: &[&str] = &[
+/// The in-node miner's schedule, under `chainweb.mining.nodeMining`,
+/// periods in microseconds as chainweb-node's `payloadRefreshDelay`.
+const POLICY: [&str; 5] = [
   "chainweb.mining.nodeMining.batchPeriod",
   "chainweb.mining.nodeMining.confirmations",
   "chainweb.mining.nodeMining.confirmationPeriod",
@@ -213,19 +231,37 @@ pub const OWN: &[&str] = &[
   "chainweb.mining.nodeMining.cooldown",
 ];
 
+/// The indexer.
+const INDEXER: [&str; 4] = [
+  "chainweb.indexer.enabled",
+  "chainweb.indexer.database",
+  "chainweb.indexer.floor",
+  "chainweb.indexer.rest",
+];
+
+/// The keys of this node's own: the in-node miner's schedule and the
+/// indexer.
+pub const OWN: &[&str] = &[
+  POLICY[0], POLICY[1], POLICY[2], POLICY[3], POLICY[4], INDEXER[0], INDEXER[1], INDEXER[2], INDEXER[3],
+];
+
 /// The tree the node starts from: chainweb-node's, with the node's own
 /// keys at their defaults.
 fn defaults() -> Json {
   let mut tree = parse_yaml(DEFAULTS).unwrap_or(Json::Null);
   write_policy(&mut tree, &MiningPolicy::devnet());
+  set(&mut tree, "chainweb.indexer", Json::Object(BTreeMap::new()));
+  let [enabled, database, floor, rest] = INDEXER;
+  set(&mut tree, enabled, Json::Bool(false));
+  set(&mut tree, database, Json::Null);
+  set(&mut tree, floor, Json::Null);
+  set(&mut tree, rest, Json::Bool(false));
   tree
 }
 
 fn write_policy(tree: &mut Json, policy: &MiningPolicy) {
   let micros = |d: Duration| number(&d.as_micros());
-  let [batch, confirmations, confirmation_period, idle, cooldown] = OWN else {
-    return;
-  };
+  let [batch, confirmations, confirmation_period, idle, cooldown] = POLICY;
   set(tree, batch, micros(policy.batch_period));
   set(tree, confirmations, number(&policy.confirmations));
   set(tree, confirmation_period, micros(policy.confirmation_period));
@@ -422,6 +458,11 @@ impl Loaded {
     );
     for path in OWN {
       remove(&mut tree, path);
+      if let Some((parent, _)) = path.rsplit_once('.')
+        && matches!(get(&tree, parent), Some(Json::Object(o)) if o.is_empty())
+      {
+        remove(&mut tree, parent);
+      }
     }
     let mut chainweb = get(&tree, "chainweb").cloned().unwrap_or(Json::Null);
     aeson_numbers(&mut chainweb);
@@ -656,6 +697,15 @@ impl Config {
         api: at.bool("chainweb.backup.api.enabled")?,
         directory: at.optional_text("chainweb.backup.directory")?.map(PathBuf::from),
       },
+      indexer: Indexer {
+        enabled: at.bool("chainweb.indexer.enabled")?,
+        database: at.optional_text("chainweb.indexer.database")?.map(PathBuf::from),
+        floor: match at.json("chainweb.indexer.floor")? {
+          Json::Null => None,
+          _ => Some(at.natural("chainweb.indexer.floor")?),
+        },
+        rest: at.bool("chainweb.indexer.rest")?,
+      },
       logging: Logging::of(tree)?,
     })
   }
@@ -742,6 +792,13 @@ impl Config {
     );
     put("chainweb.backup.api.enabled", Json::Bool(self.backup.api));
     put("chainweb.backup.directory", path_text(&self.backup.directory));
+    put("chainweb.indexer.enabled", Json::Bool(self.indexer.enabled));
+    put("chainweb.indexer.database", path_text(&self.indexer.database));
+    put(
+      "chainweb.indexer.floor",
+      self.indexer.floor.as_ref().map_or(Json::Null, |f| number(f)),
+    );
+    put("chainweb.indexer.rest", Json::Bool(self.indexer.rest));
     self.logging.write(&mut put);
     write_policy(tree, &self.mining.node.policy);
   }

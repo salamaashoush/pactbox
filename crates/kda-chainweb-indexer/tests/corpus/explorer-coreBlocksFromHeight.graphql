@@ -1,0 +1,40 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/blocks-from-height.graph.ts:8
+# variables: {"startHeight":5000000,"chainIds":["0"],"first":20}
+# note: defined and codegen-exported but not referenced by any call site
+  query coreBlocksFromHeight(
+    $startHeight: Int!
+    $endHeight: Int
+    $chainIds: [String!]
+    $first: Int
+    $last: Int
+    $before: String
+    $after: String
+  ) {
+    blocksFromHeight(
+      startHeight: $startHeight
+      endHeight: $endHeight
+      chainIds: $chainIds
+      first: $first
+      last: $last
+      before: $before
+      after: $after
+    ) {
+      edges {
+        node {
+          ...CoreBlockFields
+          transactions {
+            totalCount
+          }
+        }
+      }
+    }
+  }
+
+  fragment CoreBlockFields on Block {
+    id
+    height
+    hash
+    chainId
+    creationTime
+    difficulty
+  }

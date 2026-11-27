@@ -1,0 +1,107 @@
+# source: spirekey/spirekey/src/resolvers/accounts.ts:14
+# variables: {"code":"[(kadena.spirekey.details \"r:user-acme\" coin)\n      (describe-keyset \"user-acme\")\n      ]","networkId":"mainnet01"}
+# note: Apollo HttpLink with includeUnusedVariables: true, so the undeclared networkId variable is sent (it selects the endpoint)
+# note: 20 aliased pactQuery fields chain0..chain19 built with Array.map interpolation (comma-separated); pactQuery argument is a single object where the schema declares [PactQuery!]! (list input coercion)
+  query GetAccount($code: String!) {
+    
+    chain0: pactQuery(pactQuery: { chainId: "0", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain1: pactQuery(pactQuery: { chainId: "1", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain2: pactQuery(pactQuery: { chainId: "2", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain3: pactQuery(pactQuery: { chainId: "3", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain4: pactQuery(pactQuery: { chainId: "4", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain5: pactQuery(pactQuery: { chainId: "5", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain6: pactQuery(pactQuery: { chainId: "6", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain7: pactQuery(pactQuery: { chainId: "7", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain8: pactQuery(pactQuery: { chainId: "8", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain9: pactQuery(pactQuery: { chainId: "9", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain10: pactQuery(pactQuery: { chainId: "10", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain11: pactQuery(pactQuery: { chainId: "11", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain12: pactQuery(pactQuery: { chainId: "12", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain13: pactQuery(pactQuery: { chainId: "13", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain14: pactQuery(pactQuery: { chainId: "14", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain15: pactQuery(pactQuery: { chainId: "15", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain16: pactQuery(pactQuery: { chainId: "16", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain17: pactQuery(pactQuery: { chainId: "17", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain18: pactQuery(pactQuery: { chainId: "18", code: $code }) {
+      chainId
+      result
+    }
+   ,
+    chain19: pactQuery(pactQuery: { chainId: "19", code: $code }) {
+      chainId
+      result
+    }
+   
+  }

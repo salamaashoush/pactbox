@@ -36,7 +36,7 @@ use std::fmt;
 use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kda_chainweb_data::genesis_payload;
+use kda_chainweb_genesis::genesis_payload;
 use kda_chainweb_header::{
   BlockHash, BlockHeader, Cut, CutError, Headers, ValidationError, Versions, genesis_header, validate,
   validate_intrinsic,

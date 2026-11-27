@@ -13,7 +13,7 @@ use kda_pact_network::{Miner, MiningPolicy};
 use kda_pact_project::{
   DeployOptions, Genesis, Mining, NetworkKind, ProjectFiles, Report, dev_accounts, find_root, stamps,
 };
-use kda_pact_server::{AccessLog, MiningMode, NodeConfig, spawn_node};
+use kda_pact_server::{AccessLog, MiningMode, NodeConfig, NodeIndex, spawn_node};
 use serde_json::json;
 
 use crate::deploy::{network, print};
@@ -75,16 +75,27 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
     },
     miner: Miner::none(),
     packages,
+    indexer: local.indexer.then(|| NodeIndex {
+      database: root.join(".pact").join("index.sqlite"),
+      rest: true,
+    }),
   };
   let logs = root.join(".pact");
   std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
   let log = AccessLog::file(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+  if let Some(index) = &config.indexer {
+    fresh(&index.database)?;
+  }
   let addr = spawn_node(&config, log).map_err(|e| e.to_string())?;
   let url = format!("http://{addr}");
   crate::outln!(
     "Serving {} chains of `development` at {url}/chainweb/0.0/development",
     local.chains.order()
   );
+  let graphql = config.indexer.as_ref().map(|_| format!("{url}/graphql"));
+  if let Some(g) = &graphql {
+    crate::outln!("Indexing it; GraphQL at {g}");
+  }
   let project = files
     .manifest
     .project
@@ -100,7 +111,13 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
     ..DeployOptions::default()
   };
   let mut namespace = redeploy(&files, &name, &options, style);
-  write_dev_json(&root, &url, &config, namespace.as_deref(), &accounts)?;
+  let dev = Dev {
+    url: &url,
+    graphql: graphql.as_deref(),
+    config: &config,
+    accounts: &accounts,
+  };
+  write_dev_json(&root, &dev, namespace.as_deref())?;
   crate::outln!("Watching for changes; Ctrl-C stops the network.");
   let mut seen = stamps(&root);
   loop {
@@ -115,7 +132,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
         let deployed = redeploy(&files, &name, &options, style);
         if deployed.is_some() && deployed != namespace {
           namespace = deployed;
-          write_dev_json(&root, &url, &config, namespace.as_deref(), &accounts)?;
+          write_dev_json(&root, &dev, namespace.as_deref())?;
         }
       },
       Err(e) => eprintln!("pact: {e}"),
@@ -161,27 +178,47 @@ fn print_changes(report: &Report, style: Style) {
 /// What the JS tooling and the dev wallet read: the endpoint, the chains,
 /// the namespace and every development account with its keys. These keys
 /// exist only on this local network.
-fn write_dev_json(
-  root: &std::path::Path,
-  url: &str,
-  config: &NodeConfig,
-  namespace: Option<&str>,
-  accounts: &[kda_pact_project::DevAccount],
-) -> Result<(), String> {
+/// What `.pact/dev.json` says of the running network.
+struct Dev<'a> {
+  url: &'a str,
+  graphql: Option<&'a str>,
+  config: &'a NodeConfig,
+  accounts: &'a [kda_pact_project::DevAccount],
+}
+
+fn write_dev_json(root: &std::path::Path, dev: &Dev<'_>, namespace: Option<&str>) -> Result<(), String> {
   let dir = root.join(".pact");
   std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-  let value = json!({
-    "endpoint": url,
-    "network-id": config.network_id,
-    "chains": config.graph.chains().map(|c| c.0).collect::<Vec<_>>(),
+  let mut value = json!({
+    "endpoint": dev.url,
+    "network-id": dev.config.network_id,
+    "chains": dev.config.graph.chains().map(|c| c.0).collect::<Vec<_>>(),
     "namespace": namespace,
-    "accounts": accounts.iter().map(|a| json!({
+    "accounts": dev.accounts.iter().map(|a| json!({
       "name": a.name,
       "account": a.account,
       "public": a.public,
       "secret": a.secret,
     })).collect::<Vec<_>>(),
   });
+  if let Some(g) = dev.graphql {
+    value["graphql"] = json!(g);
+  }
   let path = dir.join("dev.json");
   std::fs::write(&path, format!("{value:#}\n")).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Removes an index of an earlier run, which indexed another network:
+/// the local network starts from genesis at every start.
+fn fresh(database: &std::path::Path) -> Result<(), String> {
+  for suffix in ["", "-wal", "-shm"] {
+    let mut name = database.as_os_str().to_owned();
+    name.push(suffix);
+    match std::fs::remove_file(&name) {
+      Ok(()) => {},
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+      Err(e) => return Err(format!("{}: {e}", std::path::Path::new(&name).display())),
+    }
+  }
+  Ok(())
 }

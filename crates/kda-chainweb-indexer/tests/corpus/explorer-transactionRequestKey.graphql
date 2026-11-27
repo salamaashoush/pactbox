@@ -1,0 +1,82 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/pages/transaction/transaction-requestkey.graph.ts:6
+# variables: {"requestKey":"0lm8bA0qO5lR0QGq7H0WAD8NYOgvZxC4Q4yltXzVJ8A"}
+  query transactionRequestKey($requestKey: String!) {
+    transaction(requestKey: $requestKey) {
+      id
+      hash
+      sigs {
+        sig
+      }
+      cmd {
+        payload {
+          __typename
+          ... on ExecutionPayload {
+            data
+            code
+          }
+          ... on ContinuationPayload {
+            data
+            pactId
+            proof
+            rollback
+            step
+          }
+        }
+        meta {
+          chainId
+          gasLimit
+          gasPrice
+          sender
+          ttl
+          creationTime
+        }
+        networkId
+        nonce
+        signers {
+          pubkey
+          clist {
+            args
+            name
+          }
+          scheme
+        }
+      }
+
+      result {
+        ... on TransactionResult {
+          goodResult
+          badResult
+          transactionId
+          logs
+          gas
+          block {
+            height
+            hash
+            creationTime
+          }
+          continuation
+          events {
+            edges {
+              node {
+                qualifiedName
+                parameters
+              }
+            }
+          }
+          transfers {
+            edges {
+              node {
+                crossChainTransfer {
+                  transaction {
+                    hash
+                  }
+                  senderAccount
+                  receiverAccount
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }

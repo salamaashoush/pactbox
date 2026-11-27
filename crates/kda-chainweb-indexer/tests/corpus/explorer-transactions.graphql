@@ -1,0 +1,99 @@
+# source: kadena.js/packages/apps/explorer/src/graphql/queries/transactions.graph.ts:11
+# variables: {"accountName":"sender00","fungibleName":"coin","first":20}
+# note: defined and codegen-exported but not referenced by any call site; source omits the CoreTransactionFields interpolation, codegen adds it from the spread
+  query transactions(
+    $fungibleName: String
+    $accountName: String
+    $chainId: String
+    $blockHash: String
+    $after: String
+    $before: String
+    $first: Int
+    $last: Int
+  ) {
+    transactions(
+      fungibleName: $fungibleName
+      accountName: $accountName
+      chainId: $chainId
+      blockHash: $blockHash
+      after: $after
+      before: $before
+      first: $first
+      last: $last
+    ) {
+      totalCount
+      pageInfo {
+        startCursor
+        endCursor
+        hasPreviousPage
+        hasNextPage
+      }
+      edges {
+        node {
+          ...AllTransactionFields
+        }
+      }
+    }
+  }
+
+  fragment AllTransactionFields on Transaction {
+    ...CoreTransactionFields
+    id
+    cmd {
+      meta {
+        creationTime
+        gasLimit
+        gasPrice
+        ttl
+      }
+      networkId
+      nonce
+      payload {
+        ... on ContinuationPayload {
+          data
+          pactId
+          proof
+          rollback
+          step
+        }
+        ... on ExecutionPayload {
+          data
+        }
+      }
+      signers {
+        id
+        address
+        clist {
+          args
+          name
+        }
+        orderIndex
+        pubkey
+        scheme
+      }
+    }
+  }
+
+  fragment CoreTransactionFields on Transaction {
+    hash
+    cmd {
+      meta {
+        sender
+        chainId
+      }
+      payload {
+        ... on ExecutionPayload {
+          code
+        }
+      }
+    }
+    result {
+      ... on TransactionResult {
+        badResult
+        goodResult
+        block {
+          height
+        }
+      }
+    }
+  }

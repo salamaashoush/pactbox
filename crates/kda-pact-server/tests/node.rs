@@ -29,6 +29,7 @@ mod tests {
       mining,
       miner: Miner::none(),
       packages: kda_pact_network::prelude(),
+      indexer: None,
     };
     let server = Server::bind_node(&config).await.unwrap();
     let port = server.local_addr().unwrap().port();

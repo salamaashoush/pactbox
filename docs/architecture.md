@@ -58,7 +58,8 @@ kda-pact-network      in-process multi-chain network for local testing
 kda-chainweb-version  network definitions: graphs, forks, upgrades, rules
 kda-chainweb-payload  Merkle trees and block payloads
 kda-chainweb-header   block headers, encodings, genesis headers, consensus, cuts
-kda-chainweb-data     recorded genesis payloads and upgrade transactions
+kda-chainweb-genesis  recorded genesis payloads and upgrade transactions
+kda-chainweb-fixtures recordings of real nodes that tests replay
 kda-chainweb-spv      SPV output proofs and their verification
 kda-chainweb-pact     the Pact service: commands, coinbase, block validation, mining schedule
 kda-chainweb-sync     block sources for replay and catch-up
@@ -66,6 +67,7 @@ kda-chainweb-store    header, payload and branch stores, per-chain Pact state, r
 kda-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
 kda-chainweb-rest     Chainweb's service API over a backend: a node or the simulator
 kda-chainweb-node     the node: following peers, running blocks, reorgs, the binary
+kda-chainweb-indexer  the index of the canonical chain: GraphQL and chainweb-data REST
 kda-chainweb-miner    the mining client: CPU and GPU workers, Stratum, test workers
 kda-pact-bench        benchmarks against the reference
 kda-pact-conformance  differential tests against the reference binary
@@ -223,6 +225,32 @@ the network its backend), running commands as Chainweb's `applyCmd` does
 (`kda-chainweb-pact`). `docs/multi-chain.md` describes
 the natives, flags and routes; `docs/plans/chainweb.md` the Chainweb
 crates the network is built on and the node they lead to.
+
+## Indexer
+
+`kda-chainweb-indexer` keeps an index of the canonical chain in SQLite,
+filled by one writer from a `Source` (the host's `Backend` through a task
+on the host's thread, or a node's REST API), and serves the Kadena GraphQL
+API on `/graphql` and chainweb-data's endpoints over it, in the node
+(`--enable-indexer`), in `pact dev` (`[networks.local] indexer = true`),
+in `pact server --chains --indexer FILE`, and alone
+(`kda-chainweb-indexer`). `docs/plans/indexer.md` has the design and what
+was measured. What indexer-kadena's clients see and the index reproduces,
+each at the one place it is written and pinned by `tests/index`:
+
+- Node ids are base64 of `Type:payload` and `BigInt` and `Decimal` are a
+  JSON number for some fields and a string for others, per field
+  (`graphql::scalars`); `ExecutionPayload.code` is the code as a JSON
+  string.
+- `parametersFilter` is Prisma's JSON filter on Postgres, `LIKE` is
+  Postgres's (case counts, `%` and `_` are wildcards), as SQLite
+  functions (`filter`).
+- chainweb-data's JSON has aeson 2's sorted keys, a `Scientific`'s and a
+  `UTCTime`'s renderings (`kda-pact-value`'s `show::scientific`,
+  `json::number`, `json::utc_time`), and a coinbase's request key
+  `<coinbase>` (`rest`).
+- An object none of whose fields a query selects is `{}`, where
+  async-graphql 7.2 answers `null` (`graphql::Selected`).
 
 ## Tests
 

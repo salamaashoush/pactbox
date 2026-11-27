@@ -22,5 +22,5 @@ pub use mining::{InNode, MiningConfig};
 pub use node::{Advanced, Clock, Local, Node, NodeConfig, NodeError, Proof, Submission};
 pub use p2p::{Network, P2p, P2pConfig, Server};
 pub use rest::Served;
-pub use serve::{Failure, Progress, Running, Services};
+pub use serve::{Failure, IndexerService, Progress, Running, Services};
 pub use shadow::{Compared, Divergence, PayloadSummary, Query, Shadow, local_api, read_queries};

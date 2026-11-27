@@ -14,7 +14,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use kda_chainweb_data::genesis_payload;
+use kda_chainweb_genesis::genesis_payload;
 use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
 use kda_chainweb_mempool::sync::{self, Pool};
 use kda_chainweb_mempool::{Config, Limits, Mempool, Rejected, Transaction, Unreadable, badlisted_result};

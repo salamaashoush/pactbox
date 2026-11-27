@@ -1,0 +1,22 @@
+# source: kadena.js/packages/apps/rwa-demo/src/services/graph/investorFromtransfers.graph.ts:5
+# variables: {"qualifiedName":"RWA.acme-token.RECONCILE","parametersFilter":"{\"path\": [\"1\", \"account\"] ,\"string_contains\":\"sender00\"}"}
+# note: hooks/investorTransactions.ts:28 (path ["1","account"]) and :35 (path ["2","account"]); Prisma-style JSON filter
+  query investorTransfersEvents(
+    $qualifiedName: String!
+    $parametersFilter: String!
+  ) {
+    events(
+      qualifiedEventName: $qualifiedName
+      parametersFilter: $parametersFilter
+    ) {
+      edges {
+        node {
+          requestKey
+          parameterText
+          block {
+            creationTime
+          }
+        }
+      }
+    }
+  }

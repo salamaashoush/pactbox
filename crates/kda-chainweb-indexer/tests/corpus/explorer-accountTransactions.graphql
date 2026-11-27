@@ -1,0 +1,48 @@
+# source: kadena.js/packages/apps/explorer/src/components/AccountTransactionsTable/AccountTransactions.graph.ts:5
+# variables: {"id":"RnVuZ2libGVBY2NvdW50OlsiY29pbiIsICJzZW5kZXIwMCJd","first":20}
+# note: id = btoa(`FungibleAccount:["coin", "<account>"]`) (note the space after the comma); later pages pass first/after or last/before from pageInfo cursors, page size 20
+  query accountTransactions(
+    $id: ID!
+    $first: Int
+    $last: Int
+    $after: String
+    $before: String
+  ) {
+    node(id: $id) {
+      ... on FungibleAccount {
+        transactions(
+          first: $first
+          after: $after
+          last: $last
+          before: $before
+        ) {
+          pageInfo {
+            endCursor
+            hasNextPage
+            hasPreviousPage
+            startCursor
+          }
+          edges {
+            node {
+              hash
+              cmd {
+                payload {
+                  ... on ExecutionPayload {
+                    code
+                  }
+                }
+              }
+              result {
+                ... on TransactionResult {
+                  goodResult
+                  block {
+                    height
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }

@@ -1,0 +1,9 @@
+# source: kadena.js/packages/apps/explorer/src/utils/checkNetwork.ts:20
+# variables: {}
+# note: raw fetch, body {query, variables: {}, operationName: "networkInfo", extensions: {}}; sent when adding/switching a network
+query networkInfo {
+                  networkInfo {
+                    totalDifficulty
+                    networkId
+                  }
+                }

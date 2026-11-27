@@ -60,7 +60,9 @@ owner rather than adding a copy.
   payloads: `kda-chainweb-payload`. Block headers, their encodings and
   genesis headers, cut extension, and the mining API's work and solution
   wire format (`work`): `kda-chainweb-header`. Recorded genesis payloads and
-  upgrade transactions: `kda-chainweb-data`. SPV proofs:
+  upgrade transactions: `kda-chainweb-genesis`. Recordings of real nodes
+  for tests (`path(name)`), a dev-dependency only:
+  `kda-chainweb-fixtures`. SPV proofs:
   `kda-chainweb-spv`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
   the block `Executor` (validating blocks and building them to mine), a
@@ -86,6 +88,13 @@ owner rather than adding a copy.
   binary. YAML reading and writing: `kda-pact-api`. The mining client (CPU
   and GPU workers, the WGSL kernel, Stratum, test workers) and the
   `kda-chainweb-miner` binary: `kda-chainweb-miner`.
+- The index of the canonical chain (SQLite schema and migrations, the
+  writer over a `Source`: a host's `Backend` in process or a node's REST
+  API), its queries, the Kadena GraphQL API (async-graphql) and
+  chainweb-data's REST endpoints over it, the circulating supply, and the
+  `kda-chainweb-indexer` binary: `kda-chainweb-indexer`. Genesis
+  allocation releases ship in `kda-chainweb-genesis`; miner rewards are
+  `kda-chainweb-pact`'s.
 - The in-process multi-chain network the REPL and `pact server --chains`
   run (chains sealing blocks together, the development genesis, its REST
   views): `kda-pact-network`, built on the Chainweb crates.

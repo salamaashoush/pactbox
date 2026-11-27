@@ -7,12 +7,15 @@
 //! The definitions that say which payload a chain starts from and which
 //! upgrade runs where are `kda-chainweb-version`'s; this crate holds only
 //! the bytes, so builds that need no real network (the REPL, the browser)
-//! do not carry them.
+//! do not carry them. Beside them, mainnet's schedule of releases of its
+//! genesis allocations, which the circulating supply counts.
 
 use kda_chainweb_payload::{PayloadError, PayloadWithOutputs};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Upgrade};
 use kda_pact_api::{Command, DecodeError};
 use kda_pact_crypto::decode_base64url;
+use kda_pact_num::Decimal;
+use kda_pact_value::Time;
 
 macro_rules! genesis {
   ($name:literal) => {
@@ -127,4 +130,36 @@ pub fn upgrade_commands(upgrade: Upgrade) -> Result<Vec<Command>, UpgradeError> 
       Command::from_json(json).map_err(|e| UpgradeError::Command(i, e))
     })
     .collect()
+}
+
+/// A release of genesis allocations: when, and how many coins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+  /// Microseconds since the POSIX epoch.
+  pub at: i64,
+  pub amount: Decimal,
+}
+
+/// The releases of `version`'s genesis allocations in time order, as
+/// chainweb-data records them (`data/token_payments.csv`: name, release
+/// time, account, amount, chain); `None` for a version without a schedule.
+#[must_use]
+pub fn releases(version: &ChainwebVersion) -> Option<Vec<Release>> {
+  let text = match version.code {
+    0x0000_0005 => include_str!("../allocations/mainnet01.csv"),
+    _ => return None,
+  };
+  let mut out: Vec<Release> = text
+    .lines()
+    .filter_map(|line| {
+      let mut cells = line.split(',');
+      let (_, at, _, amount) = (cells.next()?, cells.next()?, cells.next()?, cells.next()?);
+      Some(Release {
+        at: Time::parse("%Y-%m-%dT%H:%M:%SZ", at)?.posix_micros(),
+        amount: Decimal::parse(amount)?,
+      })
+    })
+    .collect();
+  out.sort_by_key(|r| r.at);
+  Some(out)
 }

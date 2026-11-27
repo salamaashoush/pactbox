@@ -37,4 +37,4 @@ kda-pact-value.workspace = true
 kda-pact-vm.workspace = true
 
 [dev-dependencies]
-kda-chainweb-data.workspace = true
+kda-chainweb-genesis.workspace = true

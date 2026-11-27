@@ -1,5 +1,5 @@
 //! The node's service API against chainweb-node 3.2.1's
-//! (`kda-chainweb-data/fixtures/development-service`): every chain of
+//! (`kda-chainweb-fixtures/fixtures/development-service`): every chain of
 //! the development network started from genesis, following an
 //! in-process peer that serves the recorded node's blocks to its cut, every
 //! block run with that node's outputs hash, and then every recorded
@@ -15,7 +15,7 @@ mod tests {
   use std::io::{Read, Write};
   use std::net::{SocketAddr, TcpStream};
 
-  use kda_chainweb_data::genesis_payload;
+  use kda_chainweb_genesis::genesis_payload;
   use kda_chainweb_header::genesis_header;
   use kda_chainweb_node::{Follower, Node, Running, Start};
   use kda_chainweb_rest::AccessLog;
@@ -26,16 +26,12 @@ mod tests {
 
   use crate::common::{Chainweb, FakeNet};
 
-  const FIXTURES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../kda-chainweb-data/fixtures/development-service"
-  );
-
   /// A little after the recorded node's last block, in microseconds.
   const CLOCK: i64 = 1_795_729_700_000_000;
 
   fn fixture(name: &str) -> String {
-    std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap_or_else(|e| panic!("{name}: {e}"))
+    std::fs::read_to_string(kda_chainweb_fixtures::path(&format!("development-service/{name}")))
+      .unwrap_or_else(|e| panic!("{name}: {e}"))
   }
 
   /// A peer with the recorded network: its genesis blocks, every recorded

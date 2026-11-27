@@ -1,0 +1,13 @@
+# source: kadena.js/packages/apps/rwa-demo/src/services/graph/transactionSubscription.graph.ts:5
+# variables: {"requestKey":"0lm8bA0qO5lR0QGq7H0WAD8NYOgvZxC4Q4yltXzVJ8A"}
+# note: providers/TransactionsProvider/TransactionsProvider.tsx:57, client.subscribe over graphql-ws
+  subscription transaction($requestKey: String!) {
+    transaction(requestKey: $requestKey) {
+      result {
+        ... on TransactionResult {
+          badResult
+          goodResult
+        }
+      }
+    }
+  }

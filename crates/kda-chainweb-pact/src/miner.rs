@@ -114,6 +114,26 @@ pub fn block_reward(height: u64, chains: usize) -> Decimal {
   Decimal::new(12, stu.mantissa().clone()).normalize()
 }
 
+/// The rewards of the blocks at heights `from` to `to` (inclusive) on
+/// one of `chains` chains, summed a row of the table at a time.
+#[must_use]
+pub fn rewards_between(from: u64, to: u64, chains: usize) -> Decimal {
+  let mut total = Decimal::from_integer(Integer::ZERO);
+  let mut low = 1u64;
+  for (high, _) in REWARDS.iter() {
+    let (a, b) = (low.max(from), (*high).min(to));
+    if a <= b {
+      let blocks = Decimal::from_integer(Integer::from(i64::try_from(b - a + 1).unwrap_or(i64::MAX)));
+      total = total.add(&block_reward(*high, chains).mul(&blocks));
+    }
+    if *high >= to {
+      break;
+    }
+    low = high + 1;
+  }
+  total
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -126,6 +146,10 @@ mod tests {
     assert_eq!(block_reward(1, 10).to_string(), "2.304523");
     assert_eq!(block_reward(1, 3).to_string(), "7.681743333333");
     assert_eq!(block_reward(200_000_000, 20).to_string(), "0");
+    let summed = (1..=87_602).fold(Decimal::from_integer(Integer::ZERO), |t, h| t.add(&block_reward(h, 20)));
+    assert_eq!(rewards_between(1, 87_602, 20), summed);
+    assert_eq!(rewards_between(87_601, 87_601, 20), block_reward(87_601, 20));
+    assert_eq!(rewards_between(5, 4, 20), Decimal::from_integer(Integer::ZERO));
     assert_eq!(REWARDS.len(), 1436);
   }
 
