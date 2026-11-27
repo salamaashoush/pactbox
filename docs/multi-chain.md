@@ -39,8 +39,16 @@ it is copied from):
   its name; on chain 0, `allocation00` to `allocation02` also hold
   100,000 to pay for releasing them.
 
-There is no `util` namespace: on mainnet `util` arrived after genesis, as
-ordinary transactions.
+The first block after genesis then installs the prelude, the well-known
+modules mainnet has beyond its genesis, from their mainnet code
+(`packages/README.md` gives the provenance): `kip.account-protocols-v1`,
+`util.fungible-util`, `util.guards` and `util.guards1`. The `kip` and
+`util` namespaces are guarded by `sender00`'s key, which pays for the
+installs. `util.guards1` is governed by the root keyset `util-ns-admin`,
+which no transaction can create under `RequireKeysetNs`, so the network
+writes it into the genesis state holding `sender00`'s key; that is the
+only state a local network has that no transaction made. With wall-clock
+blocks (`pact server`), the prelude is in the second block.
 
 From a script, `(env-chains 10)`, `(env-chains "petersen")` or
 `(env-chains "petersen" true)` (with genesis) starts the session over on a

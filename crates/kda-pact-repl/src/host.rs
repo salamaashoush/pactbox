@@ -426,7 +426,7 @@ impl Host {
       }
     }
     for item in items {
-      let range = item_node(item).byte_range();
+      let range = item.syntax().byte_range();
       if until.is_some_and(|u| range.start >= u) || self.stopped.get() {
         break;
       }
@@ -653,17 +653,6 @@ fn display_text(v: &CompileValue) -> Option<String> {
       v => v.to_string(),
     },
   })
-}
-
-fn item_node(item: Item<'_>) -> kda_pact_syntax::ast::SyntaxNode<'_> {
-  match item {
-    Item::Module(n) => n.0,
-    Item::Interface(n) => n.0,
-    Item::Use(n) => n.0,
-    Item::Defun(n) => n.0,
-    Item::Defconst(n) => n.0,
-    Item::Expr(e) => e.syntax(),
-  }
 }
 
 #[cfg(test)]

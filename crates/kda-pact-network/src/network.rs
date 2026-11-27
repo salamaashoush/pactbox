@@ -12,13 +12,13 @@ use std::time::Duration;
 use kda_chainweb_header::{BlockHash, BlockHeader, ValidationError, child_fields, genesis_fields};
 use kda_chainweb_mempool::{Config, InsertError, Limits, Rejected, Transaction, Unreadable, badlisted_result};
 use kda_chainweb_pact::{
-  ExecSettings, GasPurchaseFailure, Invalid, LocalCommand, LocalOptions, LocalRefusal, LocalResult, Miner,
-  MiningPolicy, MiningSchedule, MiningStep, PactState, Submitted, block_reward,
+  ExecSettings, GasPurchaseFailure, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner, MiningPolicy,
+  MiningSchedule, MiningStep, PactState, Submitted, block_reward,
 };
 use kda_chainweb_payload::{BlockOutputs, BlockPayload, PayloadHash};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_api::{Command, CommandResult, PactRpc, Payload};
+use kda_pact_api::{Command, CommandResult, LocalOptions, PactRpc, Payload};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{MemoryDb, PactDb, WriteSemantics};
 #[cfg(feature = "sqlite")]
@@ -30,6 +30,7 @@ use kda_pact_vm::{ChainData, PactError};
 
 use crate::chain::Chain;
 use crate::genesis;
+use crate::install::{LocalPackage, operator_keyset};
 use crate::tx::Tx;
 
 /// Where each chain keeps its Pact state.
@@ -79,6 +80,10 @@ pub struct NetworkConfig {
   /// Who the blocks pay, with fees.
   pub miner: Miner,
   pub limits: Limits,
+  /// Installed in the first block after genesis, which they need; with
+  /// wall-clock blocks, in the first block after the round that brings the
+  /// heads to the present.
+  pub packages: Vec<LocalPackage>,
 }
 
 impl NetworkConfig {
@@ -97,6 +102,7 @@ impl NetworkConfig {
       spv_proof_window: None,
       miner: Miner::none(),
       limits: Limits::default(),
+      packages: Vec::new(),
     }
   }
 }
@@ -124,6 +130,14 @@ pub enum NetworkError {
   Unreadable(Unreadable),
   /// A command `/local` cannot validate, and why.
   Invalid(Invalid),
+  /// Packages to install on a network without the genesis they need.
+  PackagesWithoutGenesis,
+  /// A package's transaction failed.
+  Install {
+    chain: ChainId,
+    file: String,
+    error: String,
+  },
 }
 
 impl fmt::Display for NetworkError {
@@ -140,6 +154,8 @@ impl fmt::Display for NetworkError {
       Self::Proof(e) => write!(f, "{e}"),
       Self::Unreadable(e) => write!(f, "{e}"),
       Self::Invalid(e) => write!(f, "{e}"),
+      Self::PackagesWithoutGenesis => f.write_str("packages are installed after genesis, and there is none"),
+      Self::Install { chain, file, error } => write!(f, "chain {chain}: installing {file} failed: {error}"),
     }
   }
 }
@@ -186,7 +202,11 @@ impl Network {
       spv_proof_window,
       miner,
       limits,
+      packages,
     } = config;
+    if !genesis && !packages.is_empty() {
+      return Err(NetworkError::PackagesWithoutGenesis);
+    }
     let graph = version.graph.clone();
     let transactions = if genesis {
       genesis::development().map_err(|e| NetworkError::GenesisRequest(e.to_string()))?
@@ -215,6 +235,11 @@ impl Network {
           .execute_genesis(tx, chain_data)
           .map_err(|e| NetworkError::Genesis(cid, i, e))?;
       }
+      for name in packages.iter().flat_map(|p| &p.root_keysets) {
+        chain
+          .seed_keyset(name, operator_keyset())
+          .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
+      }
       chain.seal_genesis(fields);
       chains.push(chain);
     }
@@ -237,6 +262,9 @@ impl Network {
     }
     if network.block_time == BlockTime::WallClock {
       network.mine()?;
+    }
+    if !packages.is_empty() {
+      network.install(&packages)?;
     }
     network.set_mining(mining);
     Ok(network)

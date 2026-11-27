@@ -6,9 +6,10 @@
 
 #[cfg(test)]
 mod tests {
+  use kda_pact_api::LocalOptions;
   use kda_pact_api::PactResult;
   use kda_pact_network::genesis::ACCOUNTS;
-  use kda_pact_network::{ChainId, LocalOptions, LocalResult, Network, NetworkConfig, Tx};
+  use kda_pact_network::{ChainId, LocalResult, Network, NetworkConfig, Tx};
   use kda_pact_value::PactValue;
 
   /// `expectedHash` of `Development0Payload.hs`.

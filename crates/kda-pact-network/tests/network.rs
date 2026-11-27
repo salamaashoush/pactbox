@@ -5,12 +5,13 @@
 mod tests {
   use std::sync::Arc;
 
+  use kda_pact_api::LocalOptions;
   use kda_pact_api::{CommandResult, PactResult};
   use kda_pact_crypto::decode_base16;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{
-    Backend, BlockTime, ChainGraph, ChainId, ChainwebVersion, ExecSettings, LocalOptions, LocalResult, Mining,
-    MiningPolicy, Network, NetworkConfig, OutputProof, Tx, cap,
+    Backend, BlockTime, ChainGraph, ChainId, ChainwebVersion, ExecSettings, LocalResult, Mining, MiningPolicy, Network,
+    NetworkConfig, OutputProof, Tx, cap,
   };
   use kda_pact_num::Decimal;
   use kda_pact_value::json::Json;

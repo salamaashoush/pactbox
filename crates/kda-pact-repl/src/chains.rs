@@ -27,7 +27,7 @@ use kda_pact_db::{
 };
 use kda_pact_network::{
   ChainGraph, ChainId, ChainwebVersion, ExecSettings, Mining, MiningPolicy, Network, NetworkConfig, NetworkError,
-  OutputProof, Tx,
+  OutputProof, Tx, prelude,
 };
 use kda_pact_value::{
   DefPactId, Hash, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, PactValue, TableName, Text,
@@ -47,7 +47,8 @@ pub struct ChainsConfig {
   pub network_id: String,
   /// Start every chain with Kadena's development genesis: the `coin`
   /// contract, the `ns` module and its namespaces, and the funded accounts
-  /// `sender00` to `sender09`.
+  /// `sender00` to `sender09`; then the prelude of mainnet's `kip` and
+  /// `util` modules.
   pub genesis: bool,
 }
 
@@ -70,6 +71,7 @@ impl ChainsConfig {
       settings: ExecSettings::permissive(),
       genesis: self.genesis,
       mining: AUTO_MINE,
+      packages: if self.genesis { prelude() } else { Vec::new() },
       ..NetworkConfig::development()
     })
   }

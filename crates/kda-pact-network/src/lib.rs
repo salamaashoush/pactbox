@@ -30,6 +30,7 @@
 
 mod chain;
 pub mod genesis;
+mod install;
 mod network;
 #[cfg(feature = "rest")]
 mod rest;
@@ -37,8 +38,9 @@ mod tx;
 
 pub use chain::{Block, Chain, ChainSpv};
 pub use genesis::{Account, GenesisTx};
+pub use install::{LocalFile, LocalPackage, prelude};
 pub use kda_chainweb_mempool::{InsertError, Limits, Rejected};
-pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalOptions, LocalResult, Miner, MiningPolicy};
+pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalResult, Miner, MiningPolicy};
 pub use kda_chainweb_spv::{OutputProof, ProofError};
 pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
 pub use network::{Backend, BlockTime, Mining, Network, NetworkConfig, NetworkError};

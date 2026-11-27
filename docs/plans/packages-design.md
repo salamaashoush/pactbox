@@ -331,7 +331,8 @@ version = 1
 [[package]]
 name = "marmalade"
 version = "2.1.0"
-source = "git+https://github.com/acme/marmalade?rev=0404eb7#0404eb7c<full sha>"
+source = "git+https://github.com/acme/marmalade#<full commit>"
+tag = "v2.1.0"
 member = "pact/marmalade"
 checksum = "blake2b256:<base64url>"
 dependencies = ["kip", "util"]
@@ -339,7 +340,12 @@ dependencies = ["kip", "util"]
 [[package]]
 name = "guards"
 source = "chain+mainnet01"
-modules = [{ name = "util.guards", hash = "<hash>", code = "blake2b256:<...>", chains = "all" }]
+
+[[package.module]]
+name = "util.guards"
+hash = "<hash>"
+code = "blake2b256:<...>"
+chains = [0, 2, 3]
 
 [[network]]
 name = "testnet04"
@@ -436,9 +442,12 @@ Governance is parameterised by the same means: keyset governance strings
 and keyset constants rebind as declared keysets; capability governance
 reaches its keyset through those constants or through data
 (marmalade-ng); `AUTONOMOUS`-style governance needs nothing. A root
-keyset such as `util-ns-admin` is not rebound: on a fresh network it
-cannot exist, so the module installs and can never be upgraded there,
-which is what `util` is for any user anyway.
+keyset such as `util-ns-admin` is not rebound. Pact 5 refuses to install
+a module whose governance keyset does not exist, and under
+`RequireKeysetNs` no transaction can create a root one, so a fresh network
+can only have such a module if the network itself writes the keyset into
+state: local networks do that for the prelude (section 8), and nothing
+else does.
 
 Rejected alternatives: text templating (m4, pact-toolbox's `{{var}}`) is
 blind to syntax and unchecked; aliasing names at module lookup would leave
@@ -527,10 +536,15 @@ has `kip-ng` and `marmalade-ng`, the latter depending on on-chain
 
 `util` becomes a package in this repository (`packages/util`), with
 `util.guards`, `util.guards1` and `util.fungible-util` byte-identical to
-mainnet's `describe-module` code, depending on a `kip` package for
-`kip.account-protocols-v1`, and listing `deployed.mainnet01` and
-`deployed.testnet04`. Locally `[networks.local] packages = ["util"]`
-installs it right after genesis; on real networks it is always existing.
+mainnet's stored code (`packages/README.md` has the provenance), depending
+on a `kip` package (`packages/kip`) for `kip.account-protocols-v1`, and
+listing `deployed.mainnet01` on the chains pact-corpus shows them on.
+Local networks install both by default as the prelude
+(`kda_pact_network::prelude`) in the first block after genesis, through the
+same hook `[networks.local] packages` uses, with `util-ns-admin` written
+into the genesis state holding the development operator's key so
+`util.guards1` installs and can be upgraded locally. On real networks they
+are always existing.
 
 ## 9. Reuse and what changes
 

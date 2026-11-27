@@ -16,9 +16,9 @@ use kda_chainweb_spv::{self as spv, HeaderOracle};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult};
 use kda_pact_crypto::PactHash;
-use kda_pact_db::{DbError, DefPactExec, TxId};
+use kda_pact_db::{DbError, DefPactExec, ExecutionMode, TxId};
 use kda_pact_num::Decimal;
-use kda_pact_value::{Object, Text};
+use kda_pact_value::{KeySet, KeySetName, Object, Text};
 use kda_pact_vm::{ChainData, Machine, PactError, SpvSupport};
 
 use crate::genesis::GenesisTx;
@@ -300,6 +300,15 @@ impl Chain {
     )?;
     self.pending.push((tx.command.to_json().into_bytes(), result));
     Ok(())
+  }
+
+  /// Writes a keyset into the state outside any transaction, as Chainweb
+  /// only does at genesis.
+  pub(crate) fn seed_keyset(&mut self, name: &KeySetName, keyset: KeySet) -> Result<(), DbError> {
+    let db = self.state.db();
+    db.begin_tx(ExecutionMode::Transactional)?;
+    db.write_keyset(name, keyset)?;
+    db.commit_tx().map(drop)
   }
 
   /// Seals the genesis block, holding the genesis transactions.
