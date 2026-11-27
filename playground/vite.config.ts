@@ -8,6 +8,7 @@ export default defineConfig({
     // these must be the one copy the page uses, or signals and editor state
     // split in two.
     dedupe: [
+      "@barqjs/arc",
       "@barqjs/aria",
       "@barqjs/core",
       "@barqjs/css",
@@ -20,6 +21,8 @@ export default defineConfig({
       "@codemirror/language",
       "@codemirror/state",
       "@codemirror/view",
+      "@pact-toolbox/dev-wallet",
+      "@pact-toolbox/wallet",
     ],
   },
   worker: { format: "es" },

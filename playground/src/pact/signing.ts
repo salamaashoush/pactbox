@@ -1,6 +1,12 @@
-import type { Wallet } from "../wallet/devwallet.ts";
 import type { CallAnswer, CallRequest, DeployReport, StepProgress } from "./protocol.ts";
 import type { Session } from "./session.ts";
+
+/** Any quicksign signer (the dev wallet or a wallet adapter): quicksign in, quicksign out. */
+export interface QuicksignWallet {
+  readonly id: string;
+  readonly name: string;
+  sign(request: string): Promise<string>;
+}
 
 /** A wallet that failed or declined, as quicksign words a refusal of the whole request. */
 function refusal(error: unknown): string {
@@ -8,7 +14,7 @@ function refusal(error: unknown): string {
   return JSON.stringify({ error: { type: "reject", msg } });
 }
 
-async function signed(wallet: Wallet, request: string): Promise<string> {
+async function signed(wallet: QuicksignWallet, request: string): Promise<string> {
   try {
     return await wallet.sign(request);
   } catch (error) {
@@ -23,7 +29,7 @@ async function signed(wallet: Wallet, request: string): Promise<string> {
  */
 export async function sendCall(
   session: Session,
-  wallet: Wallet,
+  wallet: QuicksignWallet,
   request: CallRequest,
 ): Promise<CallAnswer> {
   const built = await session.call("build", [request]);
@@ -41,7 +47,7 @@ export async function sendCall(
  */
 export async function deployWith(
   session: Session,
-  wallet: Wallet,
+  wallet: QuicksignWallet,
   network: string,
   onProgress: (progress: StepProgress) => void,
 ): Promise<DeployReport> {

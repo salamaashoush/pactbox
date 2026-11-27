@@ -1,0 +1,240 @@
+import {
+  type Account,
+  type DetectedWallet,
+  type NetworkInfo,
+  type StorageLike,
+  type Wallet,
+  WalletError,
+} from "./types.js";
+
+export interface WalletRegistryOptions {
+  /** Storage for persisting the last connected wallet id per origin; defaults to `globalThis.localStorage`. */
+  readonly storage?: StorageLike | null;
+  readonly storageKey?: string;
+}
+
+const DEFAULT_STORAGE_KEY = "pact-toolbox:wallet";
+
+function defaultStorage(): StorageLike | null {
+  try {
+    return typeof globalThis !== "undefined" && "localStorage" in globalThis && globalThis.localStorage !== null
+      ? globalThis.localStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Headless wallet registry: discovers available adapters, connects, remembers
+ * the last connected wallet per origin, reconnects on reload, and forwards
+ * wallet state changes to subscribers.
+ */
+export class WalletRegistry {
+  readonly #wallets = new Map<string, Wallet>();
+  readonly #storage: StorageLike | null;
+  readonly #storageKey: string;
+  readonly #listeners = new Set<() => void>();
+  #active: Wallet | null = null;
+  #accounts: readonly Account[] = [];
+  #account: Account | null = null;
+  #network: NetworkInfo | null = null;
+  #unsubscribes: (() => void)[] = [];
+
+  constructor(wallets: readonly Wallet[] = [], options: WalletRegistryOptions = {}) {
+    this.#storage = options.storage === undefined ? defaultStorage() : options.storage;
+    this.#storageKey = options.storageKey ?? DEFAULT_STORAGE_KEY;
+    for (const wallet of wallets) this.register(wallet);
+  }
+
+  register(wallet: Wallet): void {
+    this.#wallets.set(wallet.id, wallet);
+    this.#notify();
+  }
+
+  unregister(walletId: string): void {
+    if (this.#active?.id === walletId) {
+      this.#clearActive(false);
+    }
+    this.#wallets.delete(walletId);
+    this.#notify();
+  }
+
+  get wallets(): readonly Wallet[] {
+    return [...this.#wallets.values()];
+  }
+
+  get(walletId: string): Wallet | undefined {
+    return this.#wallets.get(walletId);
+  }
+
+  get active(): Wallet | null {
+    return this.#active;
+  }
+
+  get accounts(): readonly Account[] {
+    return this.#accounts;
+  }
+
+  get account(): Account | null {
+    return this.#account;
+  }
+
+  get network(): NetworkInfo | null {
+    return this.#network;
+  }
+
+  get lastWalletId(): string | null {
+    try {
+      return this.#storage?.getItem(this.#storageKey) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /** Probes every registered adapter in parallel. */
+  async detect(): Promise<readonly DetectedWallet[]> {
+    const entries = this.wallets;
+    return Promise.all(
+      entries.map(async (wallet) => {
+        try {
+          return { wallet, available: await wallet.detect() };
+        } catch {
+          return { wallet, available: false };
+        }
+      }),
+    );
+  }
+
+  /** Connects `walletId` on `networkId`, persists the choice, and subscribes to events. */
+  async connect(walletId: string, networkId: string): Promise<readonly Account[]> {
+    const wallet = this.#wallets.get(walletId);
+    if (wallet === undefined) {
+      throw new WalletError(`unknown wallet: ${walletId}`);
+    }
+    if (this.#active !== null && this.#active.id !== wallet.id) {
+      await this.disconnect();
+    }
+    const accounts = await wallet.connect(networkId);
+    const network = await wallet.network().catch(() => ({
+      networkName: networkId,
+      networkId,
+      urls: [],
+    }));
+    this.#clearSubscriptions();
+    this.#active = wallet;
+    this.#accounts = accounts;
+    this.#account = accounts[0] ?? null;
+    this.#network = network;
+    this.#persist(wallet.id);
+    this.#subscribe(wallet);
+    this.#notify();
+    return accounts;
+  }
+
+  /** Reconnects the previously chosen wallet if it is registered and detected. */
+  async reconnect(networkId: string): Promise<readonly Account[] | null> {
+    const last = this.lastWalletId;
+    if (last === null) return null;
+    const wallet = this.#wallets.get(last);
+    if (wallet === undefined) {
+      this.#persist(null);
+      return null;
+    }
+    const available = await wallet.detect().catch(() => false);
+    if (!available) return null;
+    try {
+      return await this.connect(last, networkId);
+    } catch {
+      this.#persist(null);
+      return null;
+    }
+  }
+
+  /** Selects the active account from the currently connected wallet's accounts. */
+  selectAccount(account: Account | null): void {
+    this.#account = account;
+    this.#notify();
+  }
+
+  async disconnect(): Promise<void> {
+    const current = this.#active;
+    this.#clearActive(true);
+    if (current !== null) {
+      try {
+        await current.disconnect();
+      } catch {
+        // Disconnecting an already-gone provider still clears local state.
+      }
+    }
+    this.#notify();
+  }
+
+  #subscribe(wallet: Wallet): void {
+    this.#unsubscribes.push(
+      wallet.on("accounts", () => {
+        void wallet.accounts().then((next) => {
+          if (this.#active !== wallet) return;
+          this.#accounts = next;
+          const kept =
+            this.#account !== null
+              ? next.find(
+                  (a) =>
+                    a.accountName === this.#account?.accountName &&
+                    a.networkId === this.#account.networkId &&
+                    a.contract === this.#account.contract,
+                )
+              : undefined;
+          this.#account = kept ?? next[0] ?? null;
+          this.#notify();
+        });
+      }),
+      wallet.on("network", () => {
+        void wallet.network().then((next) => {
+          if (this.#active !== wallet) return;
+          this.#network = next;
+          this.#notify();
+        });
+      }),
+      wallet.on("disconnect", () => {
+        if (this.#active !== wallet) return;
+        this.#clearActive(true);
+        this.#notify();
+      }),
+    );
+  }
+
+  #clearSubscriptions(): void {
+    for (const off of this.#unsubscribes) off();
+    this.#unsubscribes = [];
+  }
+
+  #clearActive(clearStorage: boolean): void {
+    this.#clearSubscriptions();
+    this.#active = null;
+    this.#accounts = [];
+    this.#account = null;
+    this.#network = null;
+    if (clearStorage) this.#persist(null);
+  }
+
+  #persist(walletId: string | null): void {
+    try {
+      if (walletId === null) this.#storage?.removeItem(this.#storageKey);
+      else this.#storage?.setItem(this.#storageKey, walletId);
+    } catch {
+      // Storage may be unavailable in private browsing or restricted iframes.
+    }
+  }
+
+  #notify(): void {
+    for (const listener of [...this.#listeners]) listener();
+  }
+}

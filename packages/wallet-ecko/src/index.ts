@@ -1,0 +1,225 @@
+import {
+  type Account,
+  type NetworkInfo,
+  type UnsignedCommand,
+  type Wallet,
+  type WalletEvent,
+  WalletEvents,
+  type WalletRuntime,
+  applyQuicksignResponse,
+  makeWalletError,
+  resolveRuntime,
+} from "@pact-toolbox/wallet";
+
+/** Shape of the injected `window.kadena` provider exposed by eckoWALLET. */
+export interface EckoProvider {
+  readonly isKadena?: boolean;
+  request(args: Readonly<Record<string, unknown>>): Promise<unknown>;
+  on?(event: string, listener: (...args: unknown[]) => void): void;
+  off?(event: string, listener: (...args: unknown[]) => void): void;
+}
+
+export interface EckoWalletOptions {
+  /** Override `window.kadena`, for tests or custom hosts. */
+  readonly provider?: () => EckoProvider | undefined;
+  /** Milliseconds to wait for `kadena#initialized` when `window.kadena` is absent. Defaults to 100. */
+  readonly detectTimeoutMs?: number;
+  readonly runtime?: WalletRuntime;
+}
+
+interface EckoAccountResponse {
+  readonly status?: string;
+  readonly message?: string;
+  readonly wallet?: {
+    readonly account?: string;
+    readonly publicKey?: string;
+  };
+}
+
+interface EckoNetworkResponse {
+  readonly name?: string;
+  readonly networkId?: string;
+  readonly url?: string;
+}
+
+interface EckoStatusResponse {
+  readonly status?: string;
+  readonly message?: string;
+  readonly error?: string;
+}
+
+function windowKadena(): EckoProvider | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { kadena?: EckoProvider }).kadena;
+}
+
+function checkStatus(response: unknown, fallback: string, runtime?: WalletRuntime): void {
+  if (response !== null && typeof response === "object") {
+    const status = (response as EckoStatusResponse).status;
+    if (status === "fail") {
+      const msg = (response as EckoStatusResponse).message ?? (response as EckoStatusResponse).error ?? fallback;
+      throw makeWalletError(msg, runtime);
+    }
+  }
+}
+
+function toAccount(response: unknown, networkId: string, runtime?: WalletRuntime): Account {
+  checkStatus(response, "eckoWALLET refused the account request", runtime);
+  const wallet = (response as EckoAccountResponse | undefined)?.wallet;
+  if (wallet?.account === undefined || wallet.publicKey === undefined) {
+    throw makeWalletError("eckoWALLET returned no account information", runtime);
+  }
+  return {
+    accountName: wallet.account,
+    networkId,
+    contract: "coin",
+    keyset: { keys: [wallet.publicKey], pred: "keys-all" },
+    existsOnChains: [],
+    publicKeys: [wallet.publicKey],
+  };
+}
+
+function toNetworkInfo(response: unknown, fallbackId: string): NetworkInfo {
+  const data = (response ?? {}) as EckoNetworkResponse;
+  const networkId = data.networkId ?? fallbackId;
+  return {
+    networkName: data.name ?? networkId,
+    networkId,
+    urls: data.url !== undefined && data.url !== "" ? [data.url] : [],
+  };
+}
+
+/**
+ * eckoWALLET adapter over `window.kadena` using KIP-15 quicksign
+ * (`kda_requestQuickSign` with `commandSigDatas`). Every returned signature is
+ * verified in Rust before leaving `sign`.
+ */
+export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
+  const getProvider = options.provider ?? windowKadena;
+  const detectTimeoutMs = options.detectTimeoutMs ?? 100;
+  const events = new WalletEvents();
+  let connectedNetwork: string | undefined;
+  let subscribedProvider: EckoProvider | undefined;
+
+  const onAccountChange = () => events.emit("accounts");
+  const onNetworkChange = () => events.emit("network");
+  const onDisconnect = () => {
+    connectedNetwork = undefined;
+    events.emit("disconnect");
+  };
+
+  function bindEvents(provider: EckoProvider): void {
+    if (subscribedProvider === provider) return;
+    unbindEvents();
+    provider.on?.("res_accountChange", onAccountChange);
+    provider.on?.("res_networkChange", onNetworkChange);
+    provider.on?.("res_disconnect", onDisconnect);
+    subscribedProvider = provider;
+  }
+
+  function unbindEvents(): void {
+    if (subscribedProvider === undefined) return;
+    subscribedProvider.off?.("res_accountChange", onAccountChange);
+    subscribedProvider.off?.("res_networkChange", onNetworkChange);
+    subscribedProvider.off?.("res_disconnect", onDisconnect);
+    subscribedProvider = undefined;
+  }
+
+  function requireProvider(runtime?: WalletRuntime): EckoProvider {
+    const provider = getProvider();
+    if (provider?.isKadena !== true) {
+      throw makeWalletError("eckoWALLET is not installed", runtime);
+    }
+    return provider;
+  }
+
+  return {
+    id: "ecko",
+    name: "eckoWALLET",
+    kind: "injected",
+    detect(): Promise<boolean> {
+      const current = getProvider();
+      if (current?.isKadena === true) return Promise.resolve(true);
+      if (detectTimeoutMs <= 0 || typeof window === "undefined") return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          window.removeEventListener("kadena#initialized", onInit);
+          resolve(getProvider()?.isKadena === true);
+        }, detectTimeoutMs);
+        const onInit = () => {
+          clearTimeout(timer);
+          resolve(getProvider()?.isKadena === true);
+        };
+        window.addEventListener("kadena#initialized", onInit, { once: true });
+      });
+    },
+    async connect(networkId: string): Promise<readonly Account[]> {
+      const rt = await resolveRuntime(options.runtime);
+      const provider = requireProvider(rt);
+      try {
+        const res = await provider.request({ method: "kda_connect", networkId });
+        checkStatus(res, "eckoWALLET connection was rejected", rt);
+        const accountRes = await provider.request({ method: "kda_requestAccount", networkId });
+        const account = toAccount(accountRes, networkId, rt);
+        connectedNetwork = networkId;
+        bindEvents(provider);
+        return [account];
+      } catch (error) {
+        if (error instanceof Error && error.name === "WalletError") throw error;
+        throw makeWalletError(error instanceof Error ? error.message : String(error), rt);
+      }
+    },
+    async disconnect(): Promise<void> {
+      const provider = getProvider();
+      const networkId = connectedNetwork;
+      connectedNetwork = undefined;
+      unbindEvents();
+      if (provider?.isKadena === true) {
+        await provider.request({
+          method: "kda_disconnect",
+          ...(networkId !== undefined ? { networkId } : {}),
+        });
+      }
+      events.emit("disconnect");
+    },
+    async accounts(): Promise<readonly Account[]> {
+      if (connectedNetwork === undefined) return [];
+      const rt = await resolveRuntime(options.runtime);
+      const provider = requireProvider(rt);
+      const res = await provider.request({ method: "kda_requestAccount", networkId: connectedNetwork });
+      return [toAccount(res, connectedNetwork, rt)];
+    },
+    async network(): Promise<NetworkInfo> {
+      const rt = await resolveRuntime(options.runtime);
+      const provider = requireProvider(rt);
+      const res = await provider.request({ method: "kda_getNetwork" });
+      return toNetworkInfo(res, connectedNetwork ?? "");
+    },
+    async sign(commands: readonly UnsignedCommand[]): Promise<readonly UnsignedCommand[]> {
+      if (commands.length === 0) return [];
+      const rt = await resolveRuntime(options.runtime);
+      const provider = requireProvider(rt);
+      const first = commands[0];
+      if (first === undefined) return [];
+      const networkId = rt.decodePayload(first.cmd).networkId ?? connectedNetwork;
+      const req = rt.quicksignRequest(commands, "kip15");
+      let response: unknown;
+      try {
+        response = await provider.request({
+          method: "kda_requestQuickSign",
+          data: {
+            ...(networkId !== undefined && networkId !== null ? { networkId } : {}),
+            ...req,
+          },
+        });
+      } catch (error) {
+        throw makeWalletError(error instanceof Error ? error.message : String(error), rt);
+      }
+      checkStatus(response, "eckoWALLET refused to sign", rt);
+      return applyQuicksignResponse(rt, commands, response as string | object);
+    },
+    on(event: WalletEvent, listener: () => void): () => void {
+      return events.on(event, listener);
+    },
+  };
+}

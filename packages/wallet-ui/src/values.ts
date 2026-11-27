@@ -1,7 +1,7 @@
 import type { InspectedValue } from "@barqjs/arc";
-import type { RawInspected } from "./protocol.ts";
+import type { RawInspected } from "@pact-toolbox/dev-wallet";
 
-/** The engine's description of a value as the inspector takes it: integers as `bigint`. */
+/** Converts Rust's `RawInspected` payload description into `@barqjs/arc`'s `InspectedValue` (`bigint` integers). */
 export function inspectedOf(raw: RawInspected): InspectedValue {
   switch (raw.kind) {
     case "integer":

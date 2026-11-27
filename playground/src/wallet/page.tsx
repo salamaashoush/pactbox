@@ -1,5 +1,5 @@
-import { DevWallet } from "./devwallet.ts";
-import { mountDevWallet } from "./mount.tsx";
+import { DevWallet } from "@pact-toolbox/dev-wallet";
+import { mountDevWallet } from "@pact-toolbox/wallet-ui";
 
 /**
  * The development wallet on a page of its own, mounted in a shadow root as

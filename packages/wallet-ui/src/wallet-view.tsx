@@ -36,16 +36,16 @@ import { Lock } from "@barqjs/lucide/icons/lock";
 import { LockOpen } from "@barqjs/lucide/icons/lock-open";
 import { Trash2 } from "@barqjs/lucide/icons/trash-2";
 import { toast } from "@barqjs/ui/sonner";
-
-import type { DevAccount } from "../pact/protocol.ts";
 import {
+  type DevAccount,
   type DevWallet,
+  type HeldKey,
+  type StoredRecord,
   TESTNET,
   type WalletLogEntry,
-} from "../wallet/devwallet.ts";
-import type { HeldKey } from "../wallet/protocol.ts";
-import type { StoredRecord } from "../wallet/store.ts";
-import { shell, viewHeader } from "../shell.ts";
+} from "@pact-toolbox/dev-wallet";
+
+import { walletHeader, walletStyles } from "./styles.ts";
 
 /** What the faucet gives a request, as Kadena's own wallet asks for. */
 export const FUND_AMOUNT = "20.0";
@@ -55,7 +55,7 @@ export interface WalletViewProps {
   /** The local network's development accounts. */
   accounts: readonly DevAccount[];
   chains: readonly number[];
-  /** The chain the playground calls on, which Fund funds. */
+  /** The chain the host calls on, which Fund funds. */
   chain: number;
   /** Each account's balance on each of `chains`, `null` where it has none. */
   balances: (
@@ -65,7 +65,7 @@ export interface WalletViewProps {
   total: (values: readonly string[]) => Promise<string | null>;
   /**
    * Funds `account` from the faucet on `chain`, a new account guarded by
-   * `key`; absent where the network has no faucet the playground reaches.
+   * `key`; absent where the network has no faucet the host reaches.
    */
   fund?: (account: string, key: string, chain: number) => Promise<void>;
   /** Moves whenever the chains' state may have changed. */
@@ -91,8 +91,8 @@ const LOOKS: Record<WalletLogEntry["outcome"], StatusIconKind> = {
 function Pane(props: { title: string; children: Child }) {
   return (
     <Stack gap={0}>
-      <div class={viewHeader.header}>
-        <span class={viewHeader.title}>{props.title}</span>
+      <div class={walletHeader.header}>
+        <span class={walletHeader.title}>{props.title}</span>
       </div>
       {props.children}
     </Stack>
@@ -114,8 +114,8 @@ const compact = (balance: string | undefined): string =>
   balance === undefined ? "" : COMPACT.format(balance as `${number}`);
 
 /**
- * The development wallet: its keys and the local network's development
- * accounts with their balances, what it signed, and its settings.
+ * The development wallet panel: sealed keystore keys and local development
+ * accounts with per-chain balances, signing log, and network settings.
  */
 export function WalletView(props: WalletViewProps) {
   const [held, setHeld] = createSignal<readonly HeldKey[]>(props.wallet.held);
@@ -293,7 +293,7 @@ export function WalletView(props: WalletViewProps) {
   function breakdown(row: Row) {
     return (
       <div
-        class={shell.breakdown}
+        class={walletStyles.breakdown}
         role="group"
         aria-label={`${row.name} by chain`}
       >
@@ -318,8 +318,8 @@ export function WalletView(props: WalletViewProps) {
 
   return (
     <>
-      <div class={viewHeader.header}>
-        <span class={viewHeader.title}>Wallet</span>
+      <div class={walletHeader.header}>
+        <span class={walletHeader.title}>Wallet</span>
         <Show
           when={anyOpen()}
           fallback={
@@ -360,7 +360,7 @@ export function WalletView(props: WalletViewProps) {
           New key
         </SplitButton>
       </div>
-      <div class={shell.scroll}>
+      <div class={walletStyles.scroll}>
         <List
           aria-label="Wallet accounts"
           items={rows()}
@@ -399,7 +399,7 @@ export function WalletView(props: WalletViewProps) {
                     {r.name}
                   </Text>
                   <Show when={!r.dev && !r.open}>
-                    <Lock aria-label="sealed" class={shell.glyph} />
+                    <Lock aria-label="sealed" class={walletStyles.glyph} />
                   </Show>
                 </Inline>
               }

@@ -124,10 +124,8 @@ import {
 import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
-import { FUND_AMOUNT, WalletView } from "./views/WalletView.tsx";
-import { approveSigning } from "./views/Approval.tsx";
-import { DevWallet } from "./wallet/devwallet.ts";
-import type { HeldKey } from "./wallet/protocol.ts";
+import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
+import { FUND_AMOUNT, WalletView, approveSigning } from "@pact-toolbox/wallet-ui";
 import { deployWith, sendCall } from "./pact/signing.ts";
 import { literal } from "./pact/modules.ts";
 import { TransactionsPanel } from "./views/TransactionsPanel.tsx";

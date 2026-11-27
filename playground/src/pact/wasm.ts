@@ -4,7 +4,6 @@
  * change to this file alone.
  */
 export {
-  DevWallet,
   LanguageServer,
   PactToolboxError,
   Playground,
@@ -15,13 +14,11 @@ export {
   builtinPages,
   format,
   isIncomplete,
-  keyRecord,
   keygen,
   listTests,
   networks,
   outline,
   scaffold,
-  sealKey,
   sumDecimals,
   takePanic,
   version,

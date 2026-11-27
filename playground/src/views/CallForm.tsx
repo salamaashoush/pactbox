@@ -59,7 +59,7 @@ import type {
   SurfaceDef,
 } from "../pact/protocol.ts";
 import type { Transaction } from "../pact/transactions.ts";
-import { inspectedOf } from "../pact/values.ts";
+import { inspectedOf } from "@pact-toolbox/wallet-ui";
 import { shell } from "../shell.ts";
 
 /** A capability a signer can scope its signature to, with its parameters. */

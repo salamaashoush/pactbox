@@ -18,7 +18,11 @@
         "@codemirror/language": "^6.13.1",
         "@codemirror/state": "^6.7.6",
         "@codemirror/view": "^6.43.15",
+        "@pact-toolbox/dev-wallet": "link:../packages/dev-wallet/dist",
         "@pact-toolbox/toolchain-wasm": "link:../packages/toolchain/dist/wasm",
+        "@pact-toolbox/wallet": "link:../packages/wallet/dist",
+        "@pact-toolbox/wallet-dev": "link:../packages/wallet-dev/dist",
+        "@pact-toolbox/wallet-ui": "link:../packages/wallet-ui",
       },
       "devDependencies": {
         "@barqjs/cli": "link:../../barq/packages/cli",
@@ -71,7 +75,15 @@
 
     "@oxc-project/types": ["@oxc-project/types@0.160.0", "", {}, "sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA=="],
 
+    "@pact-toolbox/dev-wallet": ["@pact-toolbox/dev-wallet@link:../packages/dev-wallet/dist", {}],
+
     "@pact-toolbox/toolchain-wasm": ["@pact-toolbox/toolchain-wasm@link:../packages/toolchain/dist/wasm", {}],
+
+    "@pact-toolbox/wallet": ["@pact-toolbox/wallet@link:../packages/wallet/dist", {}],
+
+    "@pact-toolbox/wallet-dev": ["@pact-toolbox/wallet-dev@link:../packages/wallet-dev/dist", {}],
+
+    "@pact-toolbox/wallet-ui": ["@pact-toolbox/wallet-ui@link:../packages/wallet-ui", {}],
 
     "@rolldown/binding-android-arm-eabi": ["@rolldown/binding-android-arm-eabi@1.3.4", "", { "os": "android", "cpu": "arm" }, "sha512-xCW8CkL/ualx/SbYqeG9iK87lJCZGDQ0soE+kaORJ0Bd+pHALyE4qK7BStmEAyYWLEzZ3/biSIpA6/7GDFvzIg=="],
 
