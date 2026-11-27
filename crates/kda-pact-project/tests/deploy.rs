@@ -32,6 +32,7 @@ fn serve() -> Fallible<String> {
     mining: MiningMode::OnDemand(MiningPolicy::devnet()),
     miner: Miner::none(),
     packages: kda_pact_network::prelude(),
+    indexer: None,
   };
   Ok(format!("http://{}", spawn_node(&config, AccessLog::Stdout)?))
 }
@@ -296,4 +297,40 @@ fn a_project_is_bound_into_its_principal_namespace() {
     upgrade.detail
   );
   assert_eq!(run(&root, &url, false, PlanOptions::default()).unwrap().sent(), 0);
+}
+
+#[test]
+fn an_upgrade_using_an_unbound_name_is_refused() {
+  let url = serve().unwrap();
+  let root = project("unbound").unwrap();
+  assert!(run(&root, &url, false, PlanOptions::default()).unwrap().complete());
+  edit(
+    &root,
+    "pact/todos.pact",
+    "  (defun get-message:string",
+    "  (defun extra:integer () (undefined-thing 1))\n\n  (defun get-message:string",
+  )
+  .unwrap();
+  let refused = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert_eq!(refused.sent(), 0, "{:#?}", refused.outcomes);
+  let outcome = refused.outcomes.iter().find(|o| o.step == "pact/todos.pact").unwrap();
+  assert_eq!(outcome.status, Status::Refused);
+  assert!(outcome.detail.contains("undefined-thing"), "{}", outcome.detail);
+}
+
+#[test]
+fn a_contract_without_a_module_is_refused_before_anything_runs() -> Fallible<()> {
+  let url = serve()?;
+  let root = project("moduleless")?;
+  std::fs::write(root.join("pact/setup.pact"), "(+ 1 2)\n")?;
+  let refused = run(&root, &url, false, PlanOptions::default())
+    .err()
+    .ok_or("the plan built")?;
+  assert!(
+    refused
+      .to_string()
+      .contains("pact/setup.pact defines no module or interface"),
+    "{refused}"
+  );
+  Ok(())
 }

@@ -394,9 +394,12 @@ fn bound_dependencies(
 ) -> Result<Bound, PlanError> {
   let mut homes = BTreeMap::new();
   let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-  let dependencies: Vec<DependencyUnit> = units.into_iter().filter(|u| net.bind.contains_key(&u.home)).collect();
-  for unit in &dependencies {
-    let target = net.bind[&unit.home].clone();
+  let bound: Vec<(DependencyUnit, NamespaceTarget)> = units
+    .into_iter()
+    .filter_map(|u| net.bind.get(&u.home).cloned().map(|target| (u, target)))
+    .collect();
+  let mut dependencies = Vec::new();
+  for (unit, target) in bound {
     if matches!(target, NamespaceTarget::Principal { .. }) && target != net.namespace {
       return Err(PlanError::BindTarget(unit.home.clone()));
     }
@@ -414,6 +417,7 @@ fn bound_dependencies(
       .entry(unit.home.clone())
       .or_default()
       .extend(unit.names.iter().cloned());
+    dependencies.push(unit);
   }
   Ok((dependencies, homes, names))
 }
@@ -437,8 +441,8 @@ fn keyset_steps(
   }
   wanted
     .into_iter()
-    .map(|(h, name, role)| {
-      let set = &keysets[&role];
+    .filter_map(|(h, name, role)| keysets.get(&role).map(|set| (h, name, role, set)))
+    .map(|(h, name, role, set)| {
       let keys: Vec<&str> = set.keys.iter().map(|k| &**k).collect();
       Step {
         name: if h == home {
@@ -699,6 +703,12 @@ fn file_step(
       governance: None,
       code: code.to_owned(),
     });
+  }
+  if forms.is_empty() {
+    return Err(PlanError::Source(format!(
+      "{path} defines no module or interface: a contract is redeployed by its module hash, so code that runs \
+       once belongs in a [[deploy]] step with when = \"once\""
+    )));
   }
   Ok(FileStep {
     package,

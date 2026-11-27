@@ -153,6 +153,9 @@ pub struct LocalNetwork {
   /// Install mainnet's well-known modules (`util`, `kip`) after genesis,
   /// as `kda_pact_network::prelude` lists them; on unless turned off.
   pub prelude: bool,
+  /// Index the network and serve the Kadena GraphQL API and
+  /// chainweb-data's endpoints beside it; off unless asked.
+  pub indexer: bool,
 }
 
 /// `pact server --chains`'s port, Chainweb's service port.

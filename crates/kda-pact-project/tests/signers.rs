@@ -31,6 +31,7 @@ fn serve() -> Fallible<String> {
     mining: MiningMode::OnDemand(MiningPolicy::devnet()),
     miner: Miner::none(),
     packages: kda_pact_network::prelude(),
+    indexer: None,
   };
   Ok(format!("http://{}", spawn_node(&config, AccessLog::Stdout)?))
 }

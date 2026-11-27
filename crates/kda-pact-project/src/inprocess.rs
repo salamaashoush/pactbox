@@ -6,14 +6,16 @@
 //! offline signing here.
 
 use kda_chainweb_version::ChainId;
-use kda_pact_api::{LocalOptions, UserSig};
-use kda_pact_network::{LocalResult, Network};
-use kda_pact_value::Time;
+use kda_pact_api::{LocalOptions, ModuleDescription, PactResult, UserSig};
+use kda_pact_network::{LocalResult, Network, Tx};
+use kda_pact_repl::check::analyze_in;
+use kda_pact_value::{ModuleName, NamespaceName, PactValue, Time};
 
 use crate::engine::{Engine, Next, Report, Request, Response};
 use crate::journal::{Journal, Record};
 use crate::keys::KeyRing;
 use crate::plan::Plan;
+use crate::target::TargetModules;
 
 /// The hash of chain 0's genesis header, which names the network in the
 /// journal.
@@ -52,7 +54,22 @@ pub fn deploy_in_process(network: &mut Network, plan: Plan, journal: Journal, ke
       genesis: genesis(network),
     });
   }
-  let mut engine = Engine::new(plan, journal, false, now(network));
+  let (report, run) = drive(network, plan, journal, keys, false);
+  records.extend(run);
+  (report, records)
+}
+
+/// `pact deploy --dry-run` against `network`: what each step would do on
+/// each chain, from the same probes, with nothing sent and nothing for the
+/// journal.
+#[must_use]
+pub fn plan_in_process(network: &mut Network, plan: Plan, journal: Journal, keys: &KeyRing) -> Report {
+  drive(network, plan, journal, keys, true).0
+}
+
+fn drive(network: &mut Network, plan: Plan, journal: Journal, keys: &KeyRing, dry_run: bool) -> (Report, Vec<Record>) {
+  let mut records = Vec::new();
+  let mut engine = Engine::new(plan, journal, dry_run, now(network));
   loop {
     let wanted = engine.next(now(network));
     records.extend(engine.take_records());
@@ -106,5 +123,87 @@ pub fn deploy_in_process(network: &mut Network, plan: Plan, journal: Journal, ke
       Request::Collect { .. } => Response::Collected(Err("offline signing is not available in process".to_owned())),
     };
     engine.answer(response);
+  }
+}
+
+/// The modules and interfaces `chain` of `network` holds, as lowering sees
+/// them: `base` (what every development network has), then each other
+/// module the chain lists, read back with `describe-module` and lowered in
+/// its namespace once the modules it needs are here. A module whose
+/// dependencies never arrive is left out.
+///
+/// # Errors
+///
+/// A chain the network does not have, or a read it refuses.
+pub fn chain_modules(network: &mut Network, chain: ChainId, base: TargetModules) -> Result<TargetModules, String> {
+  let mut host = base;
+  let names = match &read(network, chain, "(list-modules)")? {
+    PactResult::Success(PactValue::List(names)) => names
+      .iter()
+      .filter_map(|n| match n {
+        PactValue::String(s) => Some(s.to_string()),
+        _ => None,
+      })
+      .collect::<Vec<_>>(),
+    PactResult::Success(v) => return Err(format!("list-modules gave {}", v.render_show())),
+    PactResult::Failure(e) => return Err(e.message.clone()),
+  };
+  let mut pending = Vec::new();
+  for name in names {
+    let module = module_name(&name);
+    if host.contains(&module) {
+      continue;
+    }
+    let code = format!(
+      "(describe-module {})",
+      PactValue::String(name.as_str().into()).render_show()
+    );
+    if let Some(described) = ModuleDescription::from_result(&read(network, chain, &code)?)? {
+      pending.push((module, described.code));
+    }
+  }
+  while !pending.is_empty() {
+    let before = pending.len();
+    pending.retain(|(module, code)| {
+      let analysis = analyze_in("target.pact", code, &host, module.namespace.as_ref());
+      if analysis.external.iter().any(|(_, found)| !found) {
+        return true;
+      }
+      for m in analysis.modules {
+        host.insert(m.data);
+      }
+      false
+    });
+    if pending.len() == before {
+      break;
+    }
+  }
+  Ok(host)
+}
+
+fn module_name(name: &str) -> ModuleName {
+  match name.rsplit_once('.') {
+    Some((ns, n)) => ModuleName::new(n, Some(NamespaceName(ns.into()))),
+    None => ModuleName::new(name, None),
+  }
+}
+
+/// A read through `/local`, signatures unchecked.
+fn read(network: &mut Network, chain: ChainId, code: &str) -> Result<PactResult, String> {
+  let command = network.command(chain, &Tx::exec(code)).map_err(|e| e.to_string())?;
+  match network
+    .local(
+      chain,
+      &command,
+      LocalOptions {
+        preflight: false,
+        skip_signatures: true,
+        rewind_depth: 0,
+      },
+    )
+    .map_err(|e| e.to_string())?
+  {
+    LocalResult::Legacy(r) | LocalResult::Preflight(r) => Ok(r.result),
+    LocalResult::MetadataFailure(errors) => Err(format!("Metadata validation failed: {}", errors.join(", "))),
   }
 }

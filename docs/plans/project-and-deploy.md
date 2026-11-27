@@ -284,6 +284,9 @@ signers = [{ name = "deployer" }]
   against (`(namespace 'app)`, `"app.admin"`), exactly as a package's
   `[package] namespace` is; and `upgrade-key`, the message data key the
   deployer sets to whether a step is an upgrade (default `upgrade`, 2.3).
+  Every contract file defines a module or an interface: a contract is
+  redeployed by its module hash, so a file with none is refused when the
+  plan is built, and code that runs once is a `[[deploy]]` step.
 - `[toolchain]`: pactup's (`ecosystem-tools.md` section 3).
 - `[dependencies]` and `[package]`: `packages-design.md` sections 3 and
   4; this crate parses them into typed data and the packages work resolves

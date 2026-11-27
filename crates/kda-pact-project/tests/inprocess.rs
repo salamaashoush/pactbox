@@ -52,7 +52,32 @@ fn a_project_in_memory_deploys_to_an_in_process_network() {
       .iter()
       .any(|o| o.step == "pact/todos.pact" && o.status == Status::Done && o.action == "install")
   );
-  let (again, more) = deploy_in_process(&mut network, plan(), Journal { records }, &keys);
+  let (again, more) = deploy_in_process(
+    &mut network,
+    plan(),
+    Journal {
+      records: records.clone(),
+    },
+    &keys,
+  );
   assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
   assert!(more.iter().all(|r| matches!(r, kda_pact_project::Record::Plan { .. })));
+
+  let mut edited = files.clone();
+  let module = edited.get_mut("pact/todos.pact").unwrap();
+  *module = module.replace(
+    "  (defun get-message:string",
+    "  (defun extra:integer () (undefined-thing 1))\n\n  (defun get-message:string",
+  );
+  let project = ProjectFiles::from_memory(&edited).unwrap();
+  let input = PlanInput {
+    target: target.clone(),
+    dependencies: Vec::new(),
+  };
+  let plan = Plan::build(&project, "local", &keys, PlanOptions::default(), input).unwrap();
+  let (refused, _) = deploy_in_process(&mut network, plan, Journal { records }, &keys);
+  assert_eq!(refused.sent(), 0, "{:#?}", refused.outcomes);
+  let outcome = refused.outcomes.iter().find(|o| o.step == "pact/todos.pact").unwrap();
+  assert_eq!(outcome.status, Status::Refused, "{outcome:#?}");
+  assert!(outcome.detail.contains("undefined-thing"), "{}", outcome.detail);
 }

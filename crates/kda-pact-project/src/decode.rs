@@ -901,6 +901,7 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
   let accounts = f.get("accounts");
   let packages = f.get("packages");
   let prelude = f.get("prelude");
+  let indexer = f.get("indexer");
   let namespace = f.require(cx, "namespace").and_then(|n| namespace_target(cx, &n, refs));
   let gas_payer_node = f.get("gas-payer");
   let gas_price = absent_or(cx, f.get("gas-price"), None, |cx, n| gas_price(cx, n).map(Some));
@@ -920,6 +921,7 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
       (accounts, "accounts"),
       (packages, "packages"),
       (prelude, "prelude"),
+      (indexer, "indexer"),
     ] {
       only_local &= refuse(cx, node, &format!("only a local network has `{key}`")).is_some();
     }
@@ -939,6 +941,7 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
       accounts,
       packages,
       prelude,
+      indexer,
     };
     local_network(cx, n, keys, refs)
       .filter(|_| id.is_some())
@@ -1019,6 +1022,7 @@ struct LocalNodes<'a> {
   accounts: Option<Node<'a>>,
   packages: Option<Node<'a>>,
   prelude: Option<Node<'a>>,
+  indexer: Option<Node<'a>>,
 }
 
 fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &References<'_>) -> Option<LocalNetwork> {
@@ -1030,6 +1034,7 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     accounts,
     packages,
     prelude,
+    indexer,
   } = keys;
   let graph = if let Some(c) = chains {
     graph(cx, &c)
@@ -1096,6 +1101,13 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     }
     b
   });
+  let indexer = absent_or(cx, indexer, false, |cx, n| {
+    let b = n.value().and_then(Value::as_bool);
+    if b.is_none() {
+      n.expected(cx, "true or false");
+    }
+    b
+  });
   Some(LocalNetwork {
     chains: graph?,
     genesis: genesis?,
@@ -1104,6 +1116,7 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     accounts: accounts?,
     packages: packages?,
     prelude: prelude?,
+    indexer: indexer?,
   })
 }
 

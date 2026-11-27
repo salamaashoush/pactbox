@@ -660,7 +660,7 @@ impl Engine {
       .steps
       .iter()
       .enumerate()
-      .filter(|(_, s)| matches!(&s.kind, StepKind::File(_)))
+      .filter(|(_, s)| matches!(&s.kind, StepKind::File(f) if !f.forms.is_empty()))
       .flat_map(|(i, s)| s.chains.iter().map(move |c| (i, *c)))
       .collect();
     self.check = (!queue.is_empty()).then_some(Check {
@@ -721,7 +721,11 @@ impl Engine {
     let StepKind::File(file) = &self.plan.steps[index].kind else {
       return None;
     };
-    let form = &file.forms[check.answers.len()];
+    let Some(form) = file.forms.get(check.answers.len()) else {
+      check.queue.remove(0);
+      check.answers.clear();
+      return self.next_check();
+    };
     let code = format!("(describe-module {})", literal(&form.name));
     let command = self.command(
       chain,
@@ -1623,11 +1627,8 @@ impl Engine {
 
   fn probe_file(&mut self, chain: ChainId, file: &FileStep, answers: &[CommandResult]) -> Probe {
     let n = file.forms.len();
-    if answers.len() < n {
-      return Probe::Ask(
-        format!("(describe-module {})", literal(&file.forms[answers.len()].name)),
-        object(Vec::new()),
-      );
+    if let Some(form) = file.forms.get(answers.len()) {
+      return Probe::Ask(format!("(describe-module {})", literal(&form.name)), object(Vec::new()));
     }
     let present = match interfaces(file, &answers[..n]) {
       Ok(Some(skip)) => return Probe::Skip(skip),
