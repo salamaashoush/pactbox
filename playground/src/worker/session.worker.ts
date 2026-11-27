@@ -8,16 +8,17 @@
  * worker closes, since the instance is unusable after a trap.
  */
 import {
+  PactToolboxError,
+  Playground,
+  type ToolchainCallRequest,
   builtinDoc,
   builtinPages,
   format,
-  init,
   isIncomplete,
   keygen,
   listTests,
   networks,
   outline,
-  Playground,
   scaffold,
   sumDecimals,
   takePanic,
@@ -28,111 +29,108 @@ import type { SessionRequest } from "../pact/protocol.ts";
 
 declare const self: DedicatedWorkerGlobalScope;
 
-let playground: Playground | undefined;
-const pending: SessionRequest[] = [];
+const playground = new Playground();
+
+/** Operational errors from Rust become `{ error }` for the page's protocol; traps still propagate. */
+function orError<T>(f: () => T): T | { error: string } {
+  try {
+    return f();
+  } catch (error) {
+    if (error instanceof PactToolboxError) return { error: error.message };
+    throw error;
+  }
+}
 
 function answer(request: SessionRequest): unknown {
-  const p = playground!;
+  const p = playground;
   switch (request.method) {
     case "setFiles": {
       const [files] = request.params;
       const keep = new Set(Object.keys(files));
-      for (const path of JSON.parse(p.files()) as string[]) {
+      for (const path of p.files()) {
         if (!keep.has(path)) p.removeFile(path);
       }
       for (const [path, text] of Object.entries(files)) p.setFile(path, text);
       return null;
     }
     case "runScript":
-      return JSON.parse(p.runScript(request.params[0]));
+      return p.runScript(request.params[0]);
     case "runUnit":
-      return JSON.parse(p.runUnit(request.params[0], request.params[1]));
+      return p.runUnit(request.params[0], request.params[1]);
     case "eval":
-      return JSON.parse(p.eval(request.params[0]));
+      return p.eval(request.params[0]);
     case "reset":
       p.reset();
       return null;
     case "check":
-      return JSON.parse(p.check(request.params[0], request.params[1]));
+      return p.check(request.params[0], request.params[1]);
     case "format":
-      return JSON.parse(
-        format(request.params[0], request.params[1], request.params[2]),
-      );
+      return format(request.params[0], request.params[1], request.params[2]);
     case "listTests":
-      return JSON.parse(listTests(request.params[0], request.params[1]));
+      return listTests(request.params[0], request.params[1]);
     case "isIncomplete":
       return isIncomplete(request.params[0]);
     case "keygen":
-      return JSON.parse(keygen());
+      return orError(() => {
+        const k = keygen();
+        return { public: k.publicKey, secret: k.secretKey };
+      });
     case "builtinDoc":
-      return builtinDoc(request.params[0]) ?? null;
+      return builtinDoc(request.params[0]);
     case "builtinPages":
-      return JSON.parse(builtinPages());
+      return builtinPages();
     case "version":
       return version();
     case "deployBegin":
-      return JSON.parse(p.deployBegin(request.params[0]));
+      return orError(() => p.deployBegin(request.params[0]));
     case "deployAnswer":
-      return JSON.parse(p.deployAnswer(request.params[0]));
+      return orError(() => p.deployAnswer(request.params[0]));
     case "networks":
-      return JSON.parse(networks());
+      return networks();
     case "fund":
-      return JSON.parse(p.fund(...request.params));
+      return orError(() => p.fund(...request.params));
     case "sumDecimals":
-      return sumDecimals(JSON.stringify(request.params[0])) ?? null;
+      return sumDecimals(request.params[0]);
     case "submit":
-      return JSON.parse(p.submit(request.params[0], request.params[1]));
+      return orError(() => p.submit(request.params[0], request.params[1]));
     case "deploySetup":
-      return JSON.parse(p.deploySetup());
+      return orError(() => p.deploySetup());
     case "devAccounts":
-      return JSON.parse(p.devAccounts());
+      return orError(() => p.devAccounts());
     case "scaffold":
-      return JSON.parse(scaffold(request.params[0]));
+      return orError(() => scaffold(request.params[0]));
     case "plan":
-      return JSON.parse(p.plan(request.params[0]));
+      return orError(() => p.plan(request.params[0]));
     case "resetNetwork":
       p.resetNetwork();
       return null;
     case "local":
-      return JSON.parse(p.local(request.params[0], request.params[1]));
+      return orError(() => p.local(request.params[0], request.params[1]));
     case "poll":
-      return JSON.parse(
-        p.poll(request.params[0], JSON.stringify(request.params[1])),
-      );
+      return orError(() => p.poll(request.params[0], request.params[1]));
     case "modules":
-      return JSON.parse(p.modules(request.params[0]));
+      return orError(() => p.modules(request.params[0]));
     case "describe":
-      return JSON.parse(p.describe(request.params[0], request.params[1]));
+      return orError(() => p.describe(request.params[0], request.params[1]) ?? { absent: true });
     case "surface":
-      return JSON.parse(p.surface(request.params[0], request.params[1]));
+      return orError(() => p.surface(request.params[0], request.params[1]));
     case "call":
-      return JSON.parse(p.call(JSON.stringify(request.params[0])));
+      return orError(() => p.call(request.params[0] as ToolchainCallRequest));
     case "build":
-      return JSON.parse(
-        p.call(JSON.stringify({ ...request.params[0], mode: "build" })),
-      );
+      return orError(() => p.call({ ...request.params[0], mode: "build" }));
     case "outline":
-      return JSON.parse(outline(request.params[0]));
+      return outline(request.params[0]);
     case "rows":
-      return JSON.parse(p.rows(...request.params));
+      return orError(() => p.rows(...request.params));
   }
 }
 
-function handle(request: SessionRequest): void {
+self.onmessage = (event: MessageEvent<SessionRequest>) => {
+  const request = event.data;
   try {
     self.postMessage({ id: request.id, result: answer(request) });
   } catch (error) {
     self.postMessage({ id: request.id, stopped: takePanic() ?? String(error) });
     self.close();
   }
-}
-
-self.onmessage = (event: MessageEvent<SessionRequest>) => {
-  if (playground === undefined) pending.push(event.data);
-  else handle(event.data);
 };
-
-void init().then(() => {
-  playground = new Playground();
-  for (const request of pending.splice(0)) handle(request);
-});

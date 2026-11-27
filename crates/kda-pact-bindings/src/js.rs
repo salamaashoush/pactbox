@@ -44,6 +44,8 @@ pub enum ErrorTag {
   ValueError,
   /// A command ran and failed, in a helper that returns its value.
   PactFailure,
+  /// A toolchain operation (project, deploy, local network, codegen) failed.
+  ToolchainError,
 }
 
 impl ErrorTag {
@@ -59,6 +61,7 @@ impl ErrorTag {
       Self::WalletError => "WalletError",
       Self::ValueError => "ValueError",
       Self::PactFailure => "PactFailure",
+      Self::ToolchainError => "ToolchainError",
     }
   }
 }
@@ -87,6 +90,11 @@ impl BindingError {
   }
 
   #[must_use]
+  pub fn toolchain(message: impl Into<String>) -> Self {
+    Self::new(ErrorTag::ToolchainError, message)
+  }
+
+  #[must_use]
   pub fn with(mut self, key: &str, value: Js) -> Self {
     self.fields.push((key.to_owned(), value));
     self
@@ -102,6 +110,27 @@ impl fmt::Display for BindingError {
 impl std::error::Error for BindingError {}
 
 pub(crate) type Result<T> = std::result::Result<T, BindingError>;
+
+/// Bridges infallible (`T`) and fallible (`Result<T, BindingError>`) binding
+/// implementations into one `Result` for the wasm and napi adapter macros.
+pub trait IntoBindingResult<T> {
+  /// # Errors
+  ///
+  /// The binding's error, when the implementation is fallible.
+  fn into_binding_result(self) -> std::result::Result<T, BindingError>;
+}
+
+impl<T> IntoBindingResult<T> for T {
+  fn into_binding_result(self) -> std::result::Result<T, BindingError> {
+    Ok(self)
+  }
+}
+
+impl<T> IntoBindingResult<T> for std::result::Result<T, BindingError> {
+  fn into_binding_result(self) -> std::result::Result<T, BindingError> {
+    self
+  }
+}
 
 impl Js {
   #[must_use]
@@ -154,6 +183,15 @@ impl Js {
     self
       .as_str()
       .ok_or_else(|| BindingError::value(format!("{path}: expected a string")))
+  }
+
+  /// A boolean argument.
+  #[cfg(feature = "toolchain")]
+  pub(crate) fn boolean(&self, path: &str) -> Result<bool> {
+    match self {
+      Self::Bool(b) => Ok(*b),
+      _ => Err(BindingError::value(format!("{path}: expected a boolean"))),
+    }
   }
 
   /// A string field, absent as `None`.
@@ -219,7 +257,7 @@ impl Js {
 /// The value of `n` when it is a whole, non-negative number, read from its
 /// bits: formatting or parsing a float would link both of the standard
 /// library's float algorithms into the client's wasm.
-fn whole_number(n: f64) -> Option<u64> {
+pub(crate) fn whole_number(n: f64) -> Option<u64> {
   let bits = n.to_bits();
   let biased = (bits >> 52) & 0x7ff;
   let exponent = i64::try_from(biased).ok()? - 1075;

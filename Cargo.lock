@@ -3335,10 +3335,20 @@ dependencies = [
  "kda-chainweb-version",
  "kda-pact-accounts",
  "kda-pact-api",
+ "kda-pact-codegen",
  "kda-pact-crypto",
  "kda-pact-db",
+ "kda-pact-fmt",
+ "kda-pact-ir",
+ "kda-pact-lsp",
+ "kda-pact-network",
  "kda-pact-num",
+ "kda-pact-project",
+ "kda-pact-repl",
+ "kda-pact-syntax",
+ "kda-pact-typecheck",
  "kda-pact-value",
+ "serde_json",
 ]
 
 [[package]]
@@ -3642,6 +3652,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "kda-pact-toolchain-node"
+version = "0.1.0"
+dependencies = [
+ "kda-pact-bindings",
+ "kda-pact-num",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "num-bigint",
+]
+
+[[package]]
+name = "kda-pact-toolchain-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "kda-pact-bindings",
+ "kda-pact-num",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "kda-pact-typecheck"
 version = "0.1.0"
 dependencies = [
@@ -3687,29 +3720,6 @@ dependencies = [
  "kda-pact-value",
  "serde_json",
  "smallvec",
-]
-
-[[package]]
-name = "kda-pact-wasm"
-version = "0.1.0"
-dependencies = [
- "kda-pact-accounts",
- "kda-pact-api",
- "kda-pact-crypto",
- "kda-pact-db",
- "kda-pact-fmt",
- "kda-pact-ir",
- "kda-pact-lsp",
- "kda-pact-network",
- "kda-pact-num",
- "kda-pact-project",
- "kda-pact-repl",
- "kda-pact-syntax",
- "kda-pact-typecheck",
- "kda-pact-value",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-test",
 ]
 
 [[package]]

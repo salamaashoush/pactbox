@@ -1,48 +1,40 @@
-//! The toolchain behind a browser playground, through `wasm-bindgen`: a
-//! REPL session over files the page supplies, the static check, the
-//! formatter, the builtin documentation, and the language server driven
-//! one JSON-RPC message at a time.
-//!
-//! Structured results cross to JavaScript as JSON text, which keeps the
-//! boundary to strings and lets native tests call the same functions.
+//! A REPL session, checker, in-process Chainweb network, deploy engine,
+//! and TypeScript code generator over an in-memory workspace of files.
 
-mod wallet;
-
-use wallet::asked_from_request;
-pub use wallet::{DevWallet, key_record, seal_key, seal_with};
-
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use kda_pact_accounts::{Answer, Context, Flow, FundSource, Need, Outcome, Step, fund};
 use kda_pact_api::{
   ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, QuicksignDialect,
   QuicksignOutcome, SigData, UserSig, quicksign_request, quicksign_response,
 };
+use kda_pact_codegen::project::{ProjectError, generate};
 use kda_pact_crypto::PactHash;
-use kda_pact_fmt::FormatOptions;
 use kda_pact_ir::{Governance, ModuleData, Span};
-use kda_pact_lsp::{Message, Session};
 use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_network::{ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining, Network, NetworkConfig, prelude};
 use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
-  DevAccount, Halt, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanInput, PlanOptions, ProjectFiles, Record,
-  Run, SignerSource, TargetModules, chain_modules, deploy_in_process, dev_accounts, plan_in_process,
+  CodegenRuntime, DevAccount, Halt, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanInput, PlanOptions,
+  ProjectFiles, Record, Run, SignerSource, TargetModules, chain_modules, deploy_in_process, dev_accounts,
+  plan_in_process,
 };
 use kda_pact_repl::check::{self, DiagnosticKind, Severity};
 use kda_pact_repl::files::{Files, Memory};
 use kda_pact_repl::select::{TestSelector, select};
 use kda_pact_repl::{Capture, Channel, Repl, ReplConfig, ReplError, TestOutcome};
-use kda_pact_syntax::Entry;
 use kda_pact_typecheck::{Callable, CapabilityMeta, Member, MemberKind, Typed};
 use kda_pact_value::json::Json;
 use kda_pact_value::{ModuleName, NamespaceName, PactValue, PrimType, TableName, Time, Type};
 use serde_json::{Value, json};
-use wasm_bindgen::prelude::wasm_bindgen;
 
-fn span_json(span: &Span) -> Value {
+use crate::js::{BindingError, Js, Result};
+use crate::toolchain::json as js_json;
+use crate::toolchain::wallet::asked_from_request;
+
+pub(crate) fn span_json(span: &Span) -> Value {
   json!({
     "source": span.source.as_str(),
     "start": { "line": span.start.line, "col": span.start.col },
@@ -50,17 +42,43 @@ fn span_json(span: &Span) -> Value {
   })
 }
 
-/// A REPL session over a set of files held in memory. A script run
-/// replaces the session's database as `pact FILE` does; evaluated forms
-/// then run against what the script left, as at the prompt.
-#[wasm_bindgen]
+fn chain_id(value: &Js, path: &str) -> Result<u32> {
+  let raw = value
+    .whole(path)?
+    .ok_or_else(|| BindingError::value(format!("{path}: expected a chain number")))?;
+  u32::try_from(raw).map_err(|_| BindingError::value(format!("{path}: chain id out of range")))
+}
+
+fn count_usize(value: &Js, path: &str) -> Result<usize> {
+  let raw = value
+    .whole(path)?
+    .ok_or_else(|| BindingError::value(format!("{path}: expected a whole number")))?;
+  usize::try_from(raw).map_err(|_| BindingError::value(format!("{path}: value out of range")))
+}
+
+fn optional_str<'a>(value: &'a Js, path: &str) -> Result<&'a str> {
+  if value.is_nullish() { "" } else { value.text(path)? }.pipe_ok()
+}
+
+trait PipeOk: Sized {
+  fn pipe_ok(self) -> Result<Self> {
+    Ok(self)
+  }
+}
+
+impl<T> PipeOk for T {}
+
+/// A REPL session over a set of files held in memory, together with an
+/// in-process Chainweb network and deploy engine. A script run replaces
+/// the session's database as `pact FILE` does; evaluated forms then run
+/// against what the script left, as at the prompt.
 pub struct Playground {
   files: Memory,
   repl: Repl,
   capture: Capture,
   /// Lines of `capture` already returned.
   seen: usize,
-  /// The in-browser network deploys go to, with its journal.
+  /// The in-process network deploys go to, with its journal.
   devnet: Option<Devnet>,
   /// A deploy waiting for a wallet's signatures.
   deploying: Option<Deploying>,
@@ -68,15 +86,6 @@ pub struct Playground {
 
 impl Default for Playground {
   fn default() -> Self {
-    Self::new()
-  }
-}
-
-#[wasm_bindgen]
-impl Playground {
-  #[wasm_bindgen(constructor)]
-  #[must_use]
-  pub fn new() -> Self {
     let files = Memory::default();
     let capture = Capture::default();
     let repl = Repl::new(config(&files), capture.clone());
@@ -89,109 +98,132 @@ impl Playground {
       deploying: None,
     }
   }
+}
+
+impl Playground {
+  #[must_use]
+  pub fn new() -> Self {
+    Self::default()
+  }
 
   /// Adds or replaces the file at `path`, which `load` and the check read.
-  #[wasm_bindgen(js_name = setFile)]
-  pub fn set_file(&self, path: &str, text: &str) {
-    self.files.insert(path, text);
+  ///
+  /// # Errors
+  ///
+  /// Non-string `path` or `text`.
+  pub fn set_file(&mut self, path: &Js, text: &Js) -> Result<Js> {
+    self.files.insert(path.text("path")?, text.text("text")?);
+    Ok(Js::Undefined)
   }
 
-  #[wasm_bindgen(js_name = removeFile)]
-  pub fn remove_file(&self, path: &str) {
-    self.files.remove(path);
+  /// Removes the file at `path`.
+  ///
+  /// # Errors
+  ///
+  /// Non-string `path`.
+  pub fn remove_file(&mut self, path: &Js) -> Result<Js> {
+    self.files.remove(path.text("path")?);
+    Ok(Js::Undefined)
   }
 
-  /// The paths of the files, as JSON.
+  /// The paths of the files held in memory.
   #[must_use]
-  pub fn files(&self) -> String {
-    Value::from(self.files.paths()).to_string()
+  pub fn files(&mut self) -> Js {
+    Js::Array(self.files.paths().into_iter().map(Js::String).collect())
   }
 
-  /// Deploys the files' project (their `pact.toml`) to an in-browser
+  /// Deploys the files' project (their `pact.toml`) to an in-process
   /// network of its local network's chains, kept between calls as `pact
-  /// dev` keeps its network, with the engine `pact deploy` runs: the report
-  /// as JSON (`namespace`, `ok`, `outcomes`), or `{"error": ...}`.
-  /// `network` names one of the manifest's local networks; `""` is the
-  /// first.
-  /// Signs with the network's development keys, as `pact dev` deploys; a
-  /// deploy signed by a wallet is [`deploy_begin`](Self::deploy_begin).
-  pub fn deploy(&mut self, network: &str) -> String {
+  /// dev` keeps its network, with the engine `pact deploy` runs. `network`
+  /// names one of the manifest's local networks; `""` or omitted is the
+  /// first. Signs with the network's development keys, as `pact dev`
+  /// deploys; a deploy signed by a wallet is [`deploy_begin`](Self::deploy_begin).
+  ///
+  /// # Errors
+  ///
+  /// Invalid manifest, missing network, or plan error.
+  pub fn deploy(&mut self, network: &Js) -> Result<Js> {
+    let network = optional_str(network, "network")?;
     let files = self.contents();
-    answer(deploy(&mut self.devnet, &files, network))
+    let report = deploy(&mut self.devnet, &files, network).map_err(BindingError::toolchain)?;
+    parse_json_result(&report)
   }
 
-  /// Starts a deploy that a wallet signs, as [`deploy`](Self::deploy) runs
-  /// one, and runs it to its first signature: JSON `progress`, each step's
-  /// progress on a chain since the last answer (`step`, `chain`, `status`:
-  /// `sending`, `sent`, `done`, `failed`, `refused` or `waiting`, with the
-  /// `request-key` or the refusal's `detail`), then either `sign` (the
-  /// `step`, `chain`, the `keys` wanted and the quicksign `request` for a
-  /// wallet) or `done`, the report. `{"error": ...}` when it cannot start.
-  #[wasm_bindgen(js_name = deployBegin)]
-  pub fn deploy_begin(&mut self, network: &str) -> String {
+  /// Starts a deploy that a wallet signs, and runs it to its first
+  /// signature or its end.
+  ///
+  /// # Errors
+  ///
+  /// Invalid manifest, missing network, or plan error.
+  pub fn deploy_begin(&mut self, network: &Js) -> Result<Js> {
+    let network = optional_str(network, "network")?;
     let files = self.contents();
-    answer((|| {
-      let (devnet, project, name, keys) = prepare(&mut self.devnet, &files, network)?;
-      let plan = build_plan(&project, &name, &keys)?;
-      self.deploying = Some(Deploying {
-        run: Run::new(&devnet.network, plan, devnet.journal.clone(), false),
-        asked: None,
-      });
-      self.deploy_step()
-    })())
+    let (devnet, project, name, keys) = prepare(&mut self.devnet, &files, network).map_err(BindingError::toolchain)?;
+    let plan = build_plan(&project, &name, &keys).map_err(BindingError::toolchain)?;
+    self.deploying = Some(Deploying {
+      run: Run::new(&devnet.network, plan, devnet.journal.clone(), false),
+      asked: None,
+    });
+    self.deploy_step().map_err(BindingError::toolchain)
   }
 
   /// A wallet's quicksign `response` to the deploy's last `sign`: each
   /// signature verified against the text and key asked for before the
-  /// step goes on; a refusal fails the step with the wallet's reason. The
-  /// next halt, as [`deploy_begin`](Self::deploy_begin) answers.
-  #[wasm_bindgen(js_name = deployAnswer)]
-  pub fn deploy_answer(&mut self, response: &str) -> String {
-    answer((|| {
-      let deploying = self.deploying.as_mut().ok_or("no deploy is waiting for signatures")?;
-      let (asked, wanted) = deploying.asked.take().ok_or("the deploy asked for no signatures")?;
-      let signatures = match quicksign_response(std::slice::from_ref(&asked), response) {
-        Err(e) => Err(e.to_string()),
-        Ok(outcomes) => match outcomes.into_iter().next() {
-          Some(QuicksignOutcome::Signed(signed)) => wanted
-            .iter()
-            .map(|key| {
-              signed
-                .sigs
-                .iter()
-                .find(|(k, _)| k == key)
-                .and_then(|(_, s)| s.as_deref())
-                .map(UserSig::parse)
-                .ok_or_else(|| format!("the wallet did not sign for {key}"))
-            })
-            .collect(),
-          Some(QuicksignOutcome::Failure(reason)) => Err(reason),
-          Some(QuicksignOutcome::NoSig) | None => Err(format!("no wallet holds {}", wanted.join(", "))),
-        },
-      };
-      deploying.run.answer(signatures);
-      self.deploy_step()
-    })())
+  /// step goes on; a refusal fails the step with the wallet's reason.
+  ///
+  /// # Errors
+  ///
+  /// No deploy waiting for signatures, or invalid argument.
+  pub fn deploy_answer(&mut self, response: &Js) -> Result<Js> {
+    let response = response.text("response")?;
+    let deploying = self
+      .deploying
+      .as_mut()
+      .ok_or_else(|| BindingError::toolchain("no deploy is waiting for signatures"))?;
+    let (asked, wanted) = deploying
+      .asked
+      .take()
+      .ok_or_else(|| BindingError::toolchain("the deploy asked for no signatures"))?;
+    let signatures = match quicksign_response(std::slice::from_ref(&asked), response) {
+      Err(e) => Err(e.to_string()),
+      Ok(outcomes) => match outcomes.into_iter().next() {
+        Some(QuicksignOutcome::Signed(signed)) => wanted
+          .iter()
+          .map(|key| {
+            signed
+              .sigs
+              .iter()
+              .find(|(k, _)| k == key)
+              .and_then(|(_, s)| s.as_deref())
+              .map(UserSig::parse)
+              .ok_or_else(|| format!("the wallet did not sign for {key}"))
+          })
+          .collect(),
+        Some(QuicksignOutcome::Failure(reason)) => Err(reason),
+        Some(QuicksignOutcome::NoSig) | None => Err(format!("no wallet holds {}", wanted.join(", "))),
+      },
+    };
+    deploying.run.answer(signatures);
+    self.deploy_step().map_err(BindingError::toolchain)
   }
 
   /// What a deploy of the files' project needs settled first: the
-  /// manifest's `networks` (`name`, `kind`, `detail`, and whether the
-  /// playground can deploy to it, with the `reason` when not), and each
-  /// network's `signers` (`name`, the key `source`, and the `public` key
-  /// it gives or the `error` saying why it gives none). JSON, or
-  /// `{"error": ...}`.
-  #[wasm_bindgen(js_name = deploySetup)]
-  #[must_use]
-  pub fn deploy_setup(&self) -> String {
-    answer(deploy_setup(&self.contents()))
+  /// manifest's networks and each network's signers.
+  ///
+  /// # Errors
+  ///
+  /// Missing or invalid `pact.toml`.
+  pub fn deploy_setup(&mut self) -> Result<Js> {
+    deploy_setup(&self.contents()).map_err(BindingError::toolchain)
   }
 
-  /// The in-browser network's development accounts, as `pact dev` prints
-  /// them: JSON `accounts` (`name`, `account`, `public`, `secret`), the
-  /// network's `chains`, and the `project` whose local network it is, or
-  /// `null` when the files have none and the network is the default.
-  #[wasm_bindgen(js_name = devAccounts)]
-  pub fn dev_accounts(&mut self) -> String {
+  /// The in-process network's development accounts, as `pact dev` prints
+  /// them, its chains, and the project whose local network it is.
+  ///
+  /// # Errors
+  ///
+  /// The in-process network could not start.
+  pub fn dev_accounts(&mut self) -> Result<Js> {
     let accounts: Vec<Value> = self
       .dev_keys()
       .iter()
@@ -202,73 +234,406 @@ impl Playground {
       .ok()
       .filter(|p| local_network(p).is_ok())
       .and_then(|p| p.manifest.project.map(|c| c.name));
-    answer(self.network().map(|devnet| {
-      let chains: Vec<u32> = devnet.network.chains().iter().map(|c| c.id().0).collect();
-      json!({ "accounts": accounts, "chains": chains, "project": project }).to_string()
-    }))
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    let chains: Vec<u32> = devnet.network.chains().iter().map(|c| c.id().0).collect();
+    Ok(js_json::from_value(&json!({
+      "accounts": accounts,
+      "chains": chains,
+      "project": project,
+    })))
   }
 
   /// The dry run of the files' project: what each step would do on each
-  /// chain of the in-browser network, as `pact deploy --dry-run --json`
-  /// reports it, with nothing sent.
-  /// `network` as [`deploy`](Self::deploy) takes it.
-  pub fn plan(&mut self, network: &str) -> String {
+  /// chain of the in-process network, with nothing sent.
+  ///
+  /// # Errors
+  ///
+  /// Invalid manifest, missing network, or plan error.
+  pub fn plan(&mut self, network: &Js) -> Result<Js> {
+    let network = optional_str(network, "network")?;
     let files = self.contents();
-    match plan(&mut self.devnet, &files, network) {
-      Ok(report) => report,
-      Err(e) => json!({ "error": e }).to_string(),
-    }
+    let report = plan(&mut self.devnet, &files, network).map_err(BindingError::toolchain)?;
+    parse_json_result(&report)
   }
 
-  /// Starts the in-browser network over: a fresh genesis, nothing deployed.
-  #[wasm_bindgen(js_name = resetNetwork)]
-  pub fn reset_network(&mut self) {
+  /// Starts the in-process network over: a fresh genesis, nothing deployed.
+  pub fn reset_network(&mut self) -> Js {
     self.devnet = None;
+    Js::Undefined
   }
 
-  /// `/local` on the in-browser network: `request` is a request as `pact
-  /// -a` reads it (`code`, `data`, `publicMeta` with `chainId`, `signers`
-  /// with their `caps`), run with signatures unchecked, or as a preflight
-  /// when `preflight`. The command result as JSON, or `{"error": ...}`.
-  pub fn local(&mut self, request: &str, preflight: bool) -> String {
-    answer(self.run_local(request, preflight).map(|r| r.to_json()))
+  /// `/local` on the in-process network: `request` is a request as `pact
+  /// -a` reads it, run with signatures unchecked, or as a preflight when
+  /// `preflight`.
+  ///
+  /// # Errors
+  ///
+  /// Invalid request or metadata validation failure.
+  pub fn local(&mut self, request: &Js, preflight: &Js) -> Result<Js> {
+    let request = request.text("request")?;
+    let preflight = if preflight.is_nullish() {
+      false
+    } else {
+      preflight.boolean("preflight")?
+    };
+    let result = self.run_local(request, preflight).map_err(BindingError::toolchain)?;
+    parse_json_result(&result.to_json())
   }
 
   /// Sends a command a wallet signed: `request` is the quicksign request
   /// a `build` call made, `response` the wallet's answer to it. Every
   /// signature is verified against the text asked for before the command
-  /// goes to `/send`; a block is mined and its result polled. JSON `result`
-  /// as `/poll` writes it and `shown` as [`call`](Self::call) answers, or
-  /// `{"error": ...}`, the wallet's refusal included.
-  pub fn submit(&mut self, request: &str, response: &str) -> String {
-    answer(self.submit_signed(request, response).map(|result| {
-      let result_json: Value = serde_json::from_str(&result.to_json()).unwrap_or(Value::Null);
-      json!({ "result": result_json, "shown": shown(&result) }).to_string()
-    }))
+  /// goes to `/send`; a block is mined and its result polled.
+  ///
+  /// # Errors
+  ///
+  /// Invalid signature, wallet refusal, or execution failure.
+  pub fn submit(&mut self, request: &Js, response: &Js) -> Result<Js> {
+    let request = request.text("request")?;
+    let response = response.text("response")?;
+    let result = self.submit_signed(request, response).map_err(BindingError::toolchain)?;
+    let result_json: Value = serde_json::from_str(&result.to_json()).unwrap_or(Value::Null);
+    Ok(js_json::from_value(
+      &json!({ "result": result_json, "shown": shown(&result) }),
+    ))
   }
 
-  /// A call of a module's function on the in-browser network, built from
-  /// the function's declared types (or the checker's inferred ones where a
-  /// parameter has none). `request` is JSON: `chain`, `module`,
-  /// `function`, `args` (each argument as typed in a form, or `{"pact":
-  /// ...}`, an expression written into the code as it is), `mode`
-  /// (`read` through `/local` unsigned; `simulate`, a preflight sized as
-  /// the signed command will be; or `build`, which runs nothing and answers
-  /// the quicksign `request` a wallet signs for [`submit`](Self::submit)),
-  /// and for the last two `sender`, `gasLimit`,
-  /// `gasPrice`, `ttl` and `signers` (`public` and `caps`, each `name` and
-  /// `args` typed by the capability's parameters). The answer is JSON: the
-  /// `code` and `data` sent, the `call` with each value written in place
-  /// as Pact shows it, the command `result` as `/poll` writes it, and
-  /// `shown`: the value or error and each event as Pact shows them; or
-  /// `{"error": ...}`, prefixed with the path of an argument that did not
-  /// read (`args.2: ...`).
-  pub fn call(&mut self, request: &str) -> String {
-    answer(self.call_with(request))
+  /// A call of a module's function on the in-process network, built from
+  /// the function's declared or inferred types.
+  ///
+  /// # Errors
+  ///
+  /// Invalid request, missing module/function, or an argument that does
+  /// not read as its parameter's type.
+  pub fn call(&mut self, request: &Js) -> Result<Js> {
+    let req: Value = match request {
+      Js::String(text) => serde_json::from_str(text).map_err(|e| BindingError::value(e.to_string()))?,
+      Js::Object(_) => js_json::to_value(request),
+      _ => return Err(BindingError::value("request: expected an object")),
+    };
+    self.call_with(&req).map_err(BindingError::toolchain)
   }
 
-  fn call_with(&mut self, request: &str) -> Result<String, String> {
-    let req: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
+  /// Funds `account` on `chain` with `amount` from testnet06's coin faucet,
+  /// which the in-process network has at the same name and principal.
+  ///
+  /// # Errors
+  ///
+  /// Invalid amount, key, or faucet refusal.
+  pub fn fund(&mut self, chain: &Js, account: &Js, public: &Js, amount: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let account = account.text("account")?;
+    let public = public.text("public")?;
+    let amount = amount.text("amount")?;
+    let result = self
+      .fund_with(ChainId(chain), account, public, amount)
+      .map_err(BindingError::toolchain)?;
+    let result_json: Value = serde_json::from_str(&result.to_json()).unwrap_or(Value::Null);
+    Ok(js_json::from_value(
+      &json!({ "result": result_json, "shown": shown(&result) }),
+    ))
+  }
+
+  /// The results of earlier sends with these request keys on `chain`, as
+  /// `/poll` answers.
+  ///
+  /// # Errors
+  ///
+  /// Invalid arguments or network failure.
+  pub fn poll(&mut self, chain: &Js, keys: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let wanted: Vec<String> = match keys {
+      Js::String(text) => serde_json::from_str(text).unwrap_or_default(),
+      Js::Array(items) => items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v.text(&format!("keys.{i}")).map(str::to_owned))
+        .collect::<Result<_>>()?,
+      v if v.is_nullish() => Vec::new(),
+      _ => return Err(BindingError::value("keys: expected an array of request keys")),
+    };
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    let found: serde_json::Map<String, Value> = wanted
+      .iter()
+      .filter_map(|text| {
+        let key = PactHash::parse(text)?;
+        let result = devnet.network.poll_confirmed(ChainId(chain), &key, 0)?;
+        Some((text.clone(), serde_json::from_str(&result.to_json()).ok()?))
+      })
+      .collect();
+    Ok(js_json::from_value(&Value::Object(found)))
+  }
+
+  /// The modules and interfaces on `chain`, as `(list-modules)` names them.
+  ///
+  /// # Errors
+  ///
+  /// Unknown chain or read failure.
+  pub fn modules(&mut self, chain: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let result = self.read(chain, "(list-modules)").map_err(BindingError::toolchain)?;
+    match &result {
+      PactResult::Success(PactValue::List(names)) => Ok(Js::object([(
+        "modules",
+        Js::Array(
+          names
+            .iter()
+            .filter_map(|n| match n {
+              PactValue::String(s) => Some(Js::String(s.to_string())),
+              _ => None,
+            })
+            .collect(),
+        ),
+      )])),
+      PactResult::Success(v) => Err(BindingError::toolchain(format!(
+        "list-modules gave {}",
+        v.render_show()
+      ))),
+      PactResult::Failure(e) => Err(BindingError::toolchain(e.message.clone())),
+    }
+  }
+
+  /// `(describe-module NAME)` on `chain`: `name`, `hash` and `code`, or
+  /// `null` where the chain has no such module.
+  ///
+  /// # Errors
+  ///
+  /// Unknown chain or read failure.
+  pub fn describe(&mut self, chain: &Js, name: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let name = name.text("name")?;
+    match self.describe_on(chain, name).map_err(BindingError::toolchain)? {
+      Some(d) => Ok(Js::object([
+        ("name", Js::String(name.to_owned())),
+        ("hash", Js::String(d.hash)),
+        ("code", Js::String(d.code)),
+      ])),
+      None => Ok(Js::Null),
+    }
+  }
+
+  /// What the module `name` on `chain` offers: its outline, inferred types,
+  /// hash, governance, interfaces, and imports.
+  ///
+  /// # Errors
+  ///
+  /// Unknown chain or absent module.
+  pub fn surface(&mut self, chain: &Js, name: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let name = name.text("name")?;
+    let described = self
+      .describe_on(chain, name)
+      .map_err(BindingError::toolchain)?
+      .ok_or_else(|| BindingError::toolchain(format!("chain {chain} has no module {name}")))?;
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    let host = chain_modules(
+      &mut devnet.network,
+      ChainId(chain),
+      TargetModules::development(&prelude()).map_err(BindingError::toolchain)?,
+    )
+    .map_err(BindingError::toolchain)?;
+    surface(name, &described.hash, &described.code, &host).map_err(BindingError::toolchain)
+  }
+
+  /// The rows of `module`'s table `table` on `chain`, read from the chain's
+  /// own database, a page of `limit` keys from `offset`.
+  ///
+  /// # Errors
+  ///
+  /// Unknown chain or database error.
+  pub fn rows(&mut self, chain: &Js, module: &Js, table: &Js, offset: &Js, limit: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let module = module.text("module")?;
+    let table = table.text("table")?;
+    let offset = count_usize(offset, "offset")?;
+    let limit = count_usize(limit, "limit")?;
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    let cid = ChainId(chain);
+    let chain = devnet
+      .network
+      .chain_mut(cid)
+      .ok_or_else(|| BindingError::toolchain(format!("the network has no chain {}", cid.0)))?;
+    let db = chain.state_mut().db();
+    let name = TableName {
+      name: table.into(),
+      module: module_name(module),
+    };
+    let keys = db.keys(&name).map_err(|e| BindingError::toolchain(format!("{e:?}")))?;
+    let mut rows = Vec::new();
+    for key in keys.iter().skip(offset).take(limit) {
+      let Some(row) = db
+        .read_row(&name, key)
+        .map_err(|e| BindingError::toolchain(format!("{e:?}")))?
+      else {
+        continue;
+      };
+      let fields: serde_json::Map<String, Value> = row
+        .iter()
+        .map(|(field, value)| (field.0.to_string(), Value::from(value.render_show())))
+        .collect();
+      rows.push(json!({ "key": key.to_string(), "fields": fields }));
+    }
+    Ok(js_json::from_value(&json!({ "total": keys.len(), "rows": rows })))
+  }
+
+  /// Starts a fresh REPL session; the files stay.
+  pub fn reset(&mut self) -> Js {
+    self.capture = Capture::default();
+    self.seen = 0;
+    self.repl = Repl::new(config(&self.files), self.capture.clone());
+    Js::Undefined
+  }
+
+  /// Runs the script at `path` from an empty database, as `pact FILE`.
+  ///
+  /// # Errors
+  ///
+  /// Non-string `path`.
+  pub fn run_script(&mut self, path: &Js) -> Result<Js> {
+    let path = path.text("path")?;
+    let before = self.repl.results().len();
+    let result = self.repl.run_file(path);
+    Ok(self.finish(&result, before))
+  }
+
+  /// Runs the script at `path` through the transaction or expectation around
+  /// the zero-based `line`, the forms before it as setup.
+  ///
+  /// # Errors
+  ///
+  /// Non-string `path` or non-integer `line`.
+  pub fn run_unit(&mut self, path: &Js, line: &Js) -> Result<Js> {
+    let path = path.text("path")?;
+    let line_raw = line
+      .whole("line")?
+      .ok_or_else(|| BindingError::value("line: expected a line number"))?;
+    let line = u32::try_from(line_raw).map_err(|_| BindingError::value("line: line number out of range"))?;
+    let unit = self
+      .files
+      .read(path)
+      .map_err(|e| format!("{path}: {e}"))
+      .and_then(|text| {
+        select(
+          &kda_pact_repl::select::list_tests(path, &text),
+          &[TestSelector::Line(line + 1)],
+        )
+        .map_err(|e| e.to_string())
+      });
+    let unit = match unit {
+      Ok(mut units) => units.remove(0),
+      Err(error) => {
+        return Ok(js_json::from_value(
+          &json!({ "ok": false, "output": [], "error": error, "errorSpan": null, "tests": [] }),
+        ));
+      },
+    };
+    let before = self.repl.results().len();
+    let result = self.repl.run_file_until(path, unit.bytes.end);
+    Ok(self.finish_within(&result, before, Some(&unit.span)))
+  }
+
+  /// Evaluates `code` in the session, as typed at the prompt.
+  ///
+  /// # Errors
+  ///
+  /// Non-string `code`.
+  pub fn eval(&mut self, code: &Js) -> Result<Js> {
+    let code = code.text("code")?;
+    let before = self.repl.results().len();
+    let result = self.repl.eval(code);
+    Ok(self.finish(&result, before))
+  }
+
+  /// The static check of the file at `path` (or of `text` under that name):
+  /// every syntax, lowering and type diagnostic.
+  ///
+  /// # Errors
+  ///
+  /// Non-string `path` or `text`.
+  pub fn check(&mut self, path: &Js, text: &Js) -> Result<Js> {
+    let path = path.text("path")?;
+    let text = text.text("text")?;
+    let analysis = check::analyze(path, text, &FileHost(&self.files));
+    let diagnostics: Vec<Value> = analysis
+      .diagnostics
+      .iter()
+      .map(|d| {
+        json!({
+          "severity": match d.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+          },
+          "kind": match &d.kind {
+            DiagnosticKind::Syntax => "syntax",
+            DiagnosticKind::Shadowing => "shadowing",
+            DiagnosticKind::Lowering(_) => "lowering",
+            DiagnosticKind::NotChecked(_) => "not-checked",
+            DiagnosticKind::Type => "type",
+          },
+          "message": d.message,
+          "span": span_json(&d.span),
+        })
+      })
+      .collect();
+    Ok(js_json::from_value(&Value::from(diagnostics)))
+  }
+
+  /// Generates TypeScript modules for the files' project (`pact.toml`), as
+  /// `pact codegen` writes them: `files` (relative path -> TypeScript) and
+  /// `errors`.
+  ///
+  /// # Errors
+  ///
+  /// Missing or invalid `pact.toml`, or invalid options.
+  pub fn codegen(&mut self, options: &Js) -> Result<Js> {
+    let files = self.contents();
+    let project = ProjectFiles::from_memory(&files).map_err(|e| BindingError::toolchain(e.to_string()))?;
+    let declared_only = match options.get("declaredOnly") {
+      v if v.is_nullish() => false,
+      v => v.boolean("options.declaredOnly")?,
+    };
+    let runtime = match options.optional_text("runtime", "options")? {
+      None => project.manifest.codegen.runtime,
+      Some("wasm") => CodegenRuntime::Wasm,
+      Some("node") => CodegenRuntime::Node,
+      Some(other) => {
+        return Err(BindingError::value(format!(
+          "options.runtime: expected \"wasm\" or \"node\", got {other:?}"
+        )));
+      },
+    };
+    let (generated, errors) = generate(
+      &project,
+      &FileHost(&self.files),
+      &BTreeSet::new(),
+      kda_pact_codegen::Options { declared_only, runtime },
+    );
+    let files = Js::Object(generated.into_iter().map(|(k, v)| (k, Js::String(v))).collect());
+    let errors = Js::Array(
+      errors
+        .into_iter()
+        .map(|e| match &e {
+          ProjectError::Source {
+            file,
+            line,
+            col,
+            message,
+          } => Js::object([
+            ("message", Js::String(message.clone())),
+            ("file", Js::String(file.clone())),
+            ("line", Js::count(u64::from(*line))),
+            ("col", Js::count(u64::from(*col))),
+          ]),
+          other => Js::object([("message", Js::String(other.to_string()))]),
+        })
+        .collect(),
+    );
+    Ok(Js::object([("files", files), ("errors", errors)]))
+  }
+}
+
+impl Playground {
+  fn call_with(&mut self, req: &Value) -> std::result::Result<Js, String> {
     let chain = req["chain"]
       .as_u64()
       .and_then(|c| u32::try_from(c).ok())
@@ -341,7 +706,9 @@ impl Playground {
     if mode == "build" {
       let (_, _, unsigned) = self.prepare(&text)?;
       let request = quicksign_request(std::slice::from_ref(&unsigned), QuicksignDialect::Kip15)?;
-      return Ok(json!({ "code": code, "call": call, "data": data, "request": request }).to_string());
+      return Ok(js_json::from_value(
+        &json!({ "code": code, "call": call, "data": data, "request": request }),
+      ));
     }
     let result = match mode {
       "read" => self.run_local(&text, false)?,
@@ -349,22 +716,19 @@ impl Playground {
       other => return Err(format!("no call mode {other}: read, simulate or build")),
     };
     let result_json: Value = serde_json::from_str(&result.to_json()).map_err(|e| e.to_string())?;
-    Ok(
-      json!({
-        "code": code,
-        "call": call,
-        "data": data,
-        "result": result_json,
-        "shown": shown(&result),
-      })
-      .to_string(),
-    )
+    Ok(js_json::from_value(&json!({
+      "code": code,
+      "call": call,
+      "data": data,
+      "result": result_json,
+      "shown": shown(&result),
+    })))
   }
 
   /// `/local` of `request`, signatures unchecked. A preflight carries a
   /// placeholder signature per signer: the network charges gas for the
   /// signatures' bytes, so the estimate is the signed command's.
-  fn run_local(&mut self, request: &str, preflight: bool) -> Result<CommandResult, String> {
+  fn run_local(&mut self, request: &str, preflight: bool) -> std::result::Result<CommandResult, String> {
     let (devnet, chain, unsigned) = self.prepare(request)?;
     let cmd = unsigned.cmd.ok_or("the request built no command")?;
     let sigs = if preflight {
@@ -397,7 +761,7 @@ impl Playground {
 
   /// `/send` of a command a wallet signed, once every signature verifies;
   /// a block mined, and its result polled.
-  fn submit_signed(&mut self, request: &str, response: &str) -> Result<CommandResult, String> {
+  fn submit_signed(&mut self, request: &str, response: &str) -> std::result::Result<CommandResult, String> {
     let asked = asked_from_request(request)?;
     let [outcome] = quicksign_response(&asked, response)
       .map_err(|e| e.to_string())?
@@ -428,22 +792,13 @@ impl Playground {
       .ok_or_else(|| "the command was not in the block".to_owned())
   }
 
-  /// Funds `account` on `chain` with `amount` from testnet06's coin faucet,
-  /// which the in-browser network has at the same name and principal, so
-  /// funding behaves as it does on testnet06: `create-and-request-coin`
-  /// guarded by `public` for an account the chain does not have,
-  /// `request-coin` for one it has, with the faucet's gas station paying.
-  /// The accounts toolkit's flow runs it, its node requests answered by
-  /// the in-browser network. JSON `result` and `shown` as
-  /// [`submit`](Self::submit) answers, or `{"error": ...}`.
-  pub fn fund(&mut self, chain: u32, account: &str, public: &str, amount: &str) -> String {
-    answer(self.fund_with(ChainId(chain), account, public, amount).map(|result| {
-      let result_json: Value = serde_json::from_str(&result.to_json()).unwrap_or(Value::Null);
-      json!({ "result": result_json, "shown": shown(&result) }).to_string()
-    }))
-  }
-
-  fn fund_with(&mut self, chain: ChainId, account: &str, public: &str, amount: &str) -> Result<CommandResult, String> {
+  fn fund_with(
+    &mut self,
+    chain: ChainId,
+    account: &str,
+    public: &str,
+    amount: &str,
+  ) -> std::result::Result<CommandResult, String> {
     let source = FundSource::of(&ChainwebVersion::testnet06().name)
       .map_err(|e| e.to_string())?
       .ok_or("testnet06 has no faucet")?;
@@ -496,107 +851,9 @@ impl Playground {
     }
   }
 
-  /// The results of earlier sends with these request keys on `chain`, as
-  /// `/poll` answers: JSON keyed by request key.
-  pub fn poll(&mut self, chain: u32, keys: &str) -> String {
-    let wanted: Vec<String> = serde_json::from_str(keys).unwrap_or_default();
-    answer(self.network().map(|devnet| {
-      let found: serde_json::Map<String, Value> = wanted
-        .iter()
-        .filter_map(|text| {
-          let key = PactHash::parse(text)?;
-          let result = devnet.network.poll_confirmed(ChainId(chain), &key, 0)?;
-          Some((text.clone(), serde_json::from_str(&result.to_json()).ok()?))
-        })
-        .collect();
-      Value::Object(found).to_string()
-    }))
-  }
-
-  /// The modules and interfaces on `chain`, as `(list-modules)` names them:
-  /// JSON `modules`, or `{"error": ...}`.
-  pub fn modules(&mut self, chain: u32) -> String {
-    answer(self.read(chain, "(list-modules)").and_then(|result| {
-      match &result {
-        PactResult::Success(PactValue::List(names)) => Ok(
-          json!({
-            "modules": names.iter().filter_map(|n| match n {
-              PactValue::String(s) => Some(s.to_string()),
-              _ => None,
-            }).collect::<Vec<_>>(),
-          })
-          .to_string(),
-        ),
-        PactResult::Success(v) => Err(format!("list-modules gave {}", v.render_show())),
-        PactResult::Failure(e) => Err(e.message.clone()),
-      }
-    }))
-  }
-
-  /// `(describe-module NAME)` on `chain`: JSON `name`, `hash` and `code`,
-  /// `{"absent": true}` where the chain has no such module, or
-  /// `{"error": ...}`.
-  pub fn describe(&mut self, chain: u32, name: &str) -> String {
-    answer(self.describe_on(chain, name).map(|found| match found {
-      Some(d) => json!({ "name": name, "hash": d.hash, "code": d.code }).to_string(),
-      None => json!({ "absent": true }).to_string(),
-    }))
-  }
-
-  /// What the module `name` on `chain` offers: its outline as the editor
-  /// reads its code (each definition's head, parameters, declared types,
-  /// docs, `@managed` or `@event`, what it requires), each definition's
-  /// type as the checker infers it, and the module's hash, governance,
-  /// interfaces and the modules it uses, as JSON.
-  pub fn surface(&mut self, chain: u32, name: &str) -> String {
-    answer(self.describe_on(chain, name).and_then(|found| {
-      let described = found.ok_or_else(|| format!("chain {chain} has no module {name}"))?;
-      let devnet = self.network()?;
-      let host = chain_modules(
-        &mut devnet.network,
-        ChainId(chain),
-        TargetModules::development(&prelude())?,
-      )?;
-      surface(name, &described.hash, &described.code, &host)
-    }))
-  }
-
-  /// The rows of `module`'s table `table` on `chain`, read from the chain's
-  /// own database as an explorer reads it (Pact keeps tables from code
-  /// outside their module), a page of `limit` keys from `offset`: JSON
-  /// `total` and `rows`, each its `key` and every field's value as `show`
-  /// renders it.
-  pub fn rows(&mut self, chain: u32, module: &str, table: &str, offset: usize, limit: usize) -> String {
-    answer(self.network().and_then(|devnet| {
-      let cid = ChainId(chain);
-      let chain = devnet
-        .network
-        .chain_mut(cid)
-        .ok_or_else(|| format!("the network has no chain {}", cid.0))?;
-      let db = chain.state_mut().db();
-      let name = TableName {
-        name: table.into(),
-        module: module_name(module),
-      };
-      let keys = db.keys(&name).map_err(|e| format!("{e:?}"))?;
-      let mut rows = Vec::new();
-      for key in keys.iter().skip(offset).take(limit) {
-        let Some(row) = db.read_row(&name, key).map_err(|e| format!("{e:?}"))? else {
-          continue;
-        };
-        let fields: serde_json::Map<String, Value> = row
-          .iter()
-          .map(|(field, value)| (field.0.to_string(), Value::from(value.render_show())))
-          .collect();
-        rows.push(json!({ "key": key.to_string(), "fields": fields }));
-      }
-      Ok(json!({ "total": keys.len(), "rows": rows }).to_string())
-    }))
-  }
-
   /// The network, made for the files' local network (or a Petersen graph
   /// when there is none) and kept while its chain graph stays the same.
-  fn network(&mut self) -> Result<&mut Devnet, String> {
+  fn network(&mut self) -> std::result::Result<&mut Devnet, String> {
     let files = self.contents();
     let graph = ProjectFiles::from_memory(&files)
       .ok()
@@ -607,12 +864,10 @@ impl Playground {
     ensure(&mut self.devnet, &graph.unwrap_or_else(ChainGraph::petersen))
   }
 
-  /// `request` as the command for its chain, unsigned for `/local` and
-  /// signed with development keys for `/send`.
   /// The command `request` (as `pact -a` reads it) builds on the
-  /// in-browser network, unsigned: its signature data, one entry per
+  /// in-process network, unsigned: its signature data, one entry per
   /// signer, none signed.
-  fn prepare(&mut self, request: &str) -> Result<(&mut Devnet, ChainId, SigData), String> {
+  fn prepare(&mut self, request: &str) -> std::result::Result<(&mut Devnet, ChainId, SigData), String> {
     let mut req = ApiRequest::from_yaml(request).map_err(|e| e.to_string())?;
     if req.network_id.is_none() {
       req.network_id = Some("development".to_owned());
@@ -648,7 +903,7 @@ impl Playground {
   }
 
   /// A read of `code` on `chain` through `/local`: its result.
-  fn read(&mut self, chain: u32, code: &str) -> Result<PactResult, String> {
+  fn read(&mut self, chain: u32, code: &str) -> std::result::Result<PactResult, String> {
     // Chainweb's per-transaction most: a `/local` without preflight buys no
     // gas, so a read's limit costs nothing.
     let request = json!({
@@ -676,7 +931,7 @@ impl Playground {
     }
   }
 
-  fn describe_on(&mut self, chain: u32, name: &str) -> Result<Option<ModuleDescription>, String> {
+  fn describe_on(&mut self, chain: u32, name: &str) -> std::result::Result<Option<ModuleDescription>, String> {
     let result = self.read(
       chain,
       &format!("(describe-module {})", PactValue::String(name.into()).render_show()),
@@ -706,96 +961,12 @@ impl Playground {
       .collect()
   }
 
-  /// Starts a fresh session; the files stay.
-  pub fn reset(&mut self) {
-    self.capture = Capture::default();
-    self.seen = 0;
-    self.repl = Repl::new(config(&self.files), self.capture.clone());
-  }
-
-  /// Runs the script at `path` from an empty database, as `pact FILE`.
-  /// Returns a [run result](Self::eval) whose `tests` are the script's.
-  #[wasm_bindgen(js_name = runScript)]
-  pub fn run_script(&mut self, path: &str) -> String {
-    let before = self.repl.results().len();
-    let result = self.repl.run_file(path);
-    self.finish(&result, before)
-  }
-
-  /// Runs the script at `path` as [`runScript`](Self::run_script) does,
-  /// but only through the transaction or expectation around the
-  /// zero-based `line`, the forms before it as setup: what a Run lens on
-  /// that unit asks for. `tests` are that unit's alone.
-  #[wasm_bindgen(js_name = runUnit)]
-  pub fn run_unit(&mut self, path: &str, line: u32) -> String {
-    let unit = self
-      .files
-      .read(path)
-      .map_err(|e| format!("{path}: {e}"))
-      .and_then(|text| {
-        select(
-          &kda_pact_repl::select::list_tests(path, &text),
-          &[TestSelector::Line(line + 1)],
-        )
-        .map_err(|e| e.to_string())
-      });
-    let unit = match unit {
-      Ok(mut units) => units.remove(0),
-      Err(error) => {
-        return json!({ "ok": false, "output": [], "error": error, "errorSpan": null, "tests": [] }).to_string();
-      },
-    };
-    let before = self.repl.results().len();
-    let result = self.repl.run_file_until(path, unit.bytes.end);
-    self.finish_within(&result, before, Some(&unit.span))
-  }
-
-  /// Evaluates `code` in the session, as typed at the prompt. Returns
-  /// JSON: `ok`, the `output` lines (`channel` `print` or `trace`, `text`,
-  /// `span`), the rendered `error` and its `errorSpan`, and the `tests`
-  /// this call recorded (`name`, `passed`, `message`, `span`).
-  pub fn eval(&mut self, code: &str) -> String {
-    let before = self.repl.results().len();
-    let result = self.repl.eval(code);
-    self.finish(&result, before)
-  }
-
-  /// The static check of the file at `path` (or of `text` under that
-  /// name): every syntax, lowering and type error, as JSON diagnostics
-  /// with `severity`, `kind`, `message` and `span`.
-  #[must_use]
-  pub fn check(&self, path: &str, text: &str) -> String {
-    let analysis = check::analyze(path, text, &FileHost(&self.files));
-    let diagnostics: Vec<Value> = analysis
-      .diagnostics
-      .iter()
-      .map(|d| {
-        json!({
-          "severity": match d.severity {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-          },
-          "kind": match &d.kind {
-            DiagnosticKind::Syntax => "syntax",
-            DiagnosticKind::Shadowing => "shadowing",
-            DiagnosticKind::Lowering(_) => "lowering",
-            DiagnosticKind::NotChecked(_) => "not-checked",
-            DiagnosticKind::Type => "type",
-          },
-          "message": d.message,
-          "span": span_json(&d.span),
-        })
-      })
-      .collect();
-    Value::from(diagnostics).to_string()
-  }
-
-  fn finish(&mut self, result: &Result<(), ReplError>, before: usize) -> String {
+  fn finish(&mut self, result: &std::result::Result<(), ReplError>, before: usize) -> Js {
     self.finish_within(result, before, None)
   }
 
   /// As [`finish`](Self::finish), keeping only the tests inside `within`.
-  fn finish_within(&mut self, result: &Result<(), ReplError>, before: usize, within: Option<&Span>) -> String {
+  fn finish_within(&mut self, result: &std::result::Result<(), ReplError>, before: usize, within: Option<&Span>) -> Js {
     let lines = self.capture.lines();
     let output: Vec<Value> = lines[self.seen.min(lines.len())..]
       .iter()
@@ -838,15 +1009,54 @@ impl Playground {
       Err(e @ ReplError::Pact { error, .. }) => (Some(e.to_string()), Some(span_json(error.repl_span()))),
       Err(e) => (Some(e.to_string()), None),
     };
-    json!({
+    js_json::from_value(&json!({
       "ok": result.is_ok(),
       "output": output,
       "error": error,
       "errorSpan": error_span,
       "tests": tests,
-    })
-    .to_string()
+    }))
   }
+
+  /// Runs the deploy in progress to its next signature or its end.
+  fn deploy_step(&mut self) -> std::result::Result<Js, String> {
+    let deploying = self.deploying.as_mut().ok_or("no deploy is in progress")?;
+    let devnet = self.devnet.as_mut().ok_or("the network is gone")?;
+    let mut steps = Vec::new();
+    let halt = deploying.run.resume(&mut devnet.network, &mut |record| {
+      if let Some(step) = progress(record) {
+        steps.push(step);
+      }
+    });
+    match halt {
+      Halt::Sign {
+        step,
+        chain,
+        payload,
+        keys,
+        ..
+      } => {
+        let asked = SigData::unsigned(payload)?;
+        let request = quicksign_request(std::slice::from_ref(&asked), QuicksignDialect::Kip15)?;
+        deploying.asked = Some((asked, keys.clone()));
+        Ok(js_json::from_value(&json!({
+          "progress": steps,
+          "sign": { "step": step, "chain": chain.0, "keys": keys, "request": request },
+        })))
+      },
+      Halt::Done(report) => {
+        let finished = self.deploying.take().ok_or("no deploy is in progress")?;
+        devnet.journal.records.extend(finished.run.records);
+        let report: Value = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
+        Ok(js_json::from_value(&json!({ "progress": steps, "done": report })))
+      },
+    }
+  }
+}
+
+fn parse_json_result(text: &str) -> Result<Js> {
+  let value: Value = serde_json::from_str(text).map_err(|e| BindingError::toolchain(e.to_string()))?;
+  Ok(js_json::from_value(&value))
 }
 
 fn config(files: &Memory) -> ReplConfig {
@@ -856,7 +1066,7 @@ fn config(files: &Memory) -> ReplConfig {
   }
 }
 
-/// The check's view of the playground: its files, and no deployed modules.
+/// The check's view of the workspace: its files, and no deployed modules.
 struct FileHost<'a>(&'a Memory);
 
 impl check::Host for FileHost<'_> {
@@ -869,238 +1079,26 @@ impl check::Host for FileHost<'_> {
   }
 }
 
-/// The tests of the script `text`: each `expect` and transaction a
-/// runner can select, as JSON with `path` (its name, if any), `kind`
-/// and `span`.
-#[wasm_bindgen(js_name = listTests)]
-#[must_use]
-pub fn list_tests(path: &str, text: &str) -> String {
-  let units: Vec<Value> = kda_pact_repl::select::list_tests(path, text)
-    .iter()
-    .map(|u| {
-      json!({
-        "path": u.path,
-        "kind": format!("{:?}", u.kind),
-        "span": span_json(&u.span),
-      })
-    })
-    .collect();
-  Value::from(units).to_string()
-}
-
-/// Formats `text`, a `.repl` script when `repl` and transaction code
-/// otherwise, to `width` columns. Returns JSON: `text`, or `error` with
-/// its zero-based `line` and `col`.
-#[wasm_bindgen]
-#[must_use]
-pub fn format(text: &str, repl: bool, width: usize) -> String {
-  let options = FormatOptions {
-    width,
-    entry: if repl { Entry::Repl } else { Entry::Program },
-  };
-  match kda_pact_fmt::format(text, &options) {
-    Ok(text) => json!({ "text": text }).to_string(),
-    Err(e) => json!({ "error": e.message, "line": e.line, "col": e.col }).to_string(),
-  }
-}
-
-/// The public networks a playground can browse and sign for, as
-/// `kda-chainweb-version` defines them: JSON `id`, today's chain `count`,
-/// and whether a development wallet may be turned on for it (`signable`;
-/// never mainnet).
-#[wasm_bindgen]
-#[must_use]
-pub fn networks() -> String {
-  let entry = |version: ChainwebVersion, signable: bool| {
-    json!({
-      "id": version.name,
-      "count": version.graph_at(u64::MAX).order(),
-      "signable": signable,
-    })
-  };
-  Value::from(vec![
-    entry(ChainwebVersion::testnet06(), true),
-    entry(ChainwebVersion::mainnet01(), false),
-  ])
-  .to_string()
-}
-
-/// The modules and interfaces `text` defines, as the language server reads
-/// them: JSON `[{name, interface, governance, implements, defs}]`, each
-/// definition's `name`, `kind`, `head` and zero-based `line`.
-#[wasm_bindgen]
-#[must_use]
-pub fn outline(text: &str) -> String {
-  let modules: Vec<Value> = kda_pact_lsp::outline(text, None)
-    .iter()
-    .map(|m| {
-      json!({
-        "name": m.name,
-        "interface": m.interface,
-        "governance": m.governance,
-        "implements": m.implements,
-        "defs": m.defs.iter().map(|d| json!({ "name": d.name, "kind": d.kind, "head": d.head, "line": d.line })).collect::<Vec<_>>(),
-      })
-    })
-    .collect();
-  Value::from(modules).to_string()
-}
-
-/// The files `pact new NAME` writes, as JSON `[{path, contents}]`, or
-/// `{"error": ...}` for a name a project cannot have.
-#[wasm_bindgen]
-#[must_use]
-pub fn scaffold(name: &str) -> String {
-  match kda_pact_project::scaffold(name) {
-    Ok(files) => Value::from(
-      files
-        .into_iter()
-        .map(|f| json!({ "path": f.path, "contents": f.contents }))
-        .collect::<Vec<_>>(),
-    )
-    .to_string(),
-    Err(e) => json!({ "error": e.to_string() }).to_string(),
-  }
-}
-
-/// The sum of `values`, a JSON list of decimals as Pact writes them;
-/// `None` when one does not read as a decimal.
-#[wasm_bindgen(js_name = sumDecimals)]
-#[must_use]
-pub fn sum_decimals(values: &str) -> Option<String> {
-  let values: Vec<String> = serde_json::from_str(values).ok()?;
-  let mut total = Decimal::from_integer(0.into());
-  for value in &values {
-    total = total.add(&Decimal::parse(value)?);
-  }
-  Some(total.to_pact_string())
-}
-
-/// Whether `code` is unfinished input the prompt would wait on.
-#[wasm_bindgen(js_name = isIncomplete)]
-#[must_use]
-pub fn is_incomplete(code: &str) -> bool {
-  kda_pact_repl::is_incomplete(code)
-}
-
-/// The reference's documentation page for the native `name`, in markdown.
-#[wasm_bindgen(js_name = builtinDoc)]
-#[must_use]
-pub fn builtin_doc(name: &str) -> Option<String> {
-  kda_pact_lsp::builtin_doc(name).map(str::to_owned)
-}
-
-/// Every documentation page as JSON `[name, category]` pairs.
-#[wasm_bindgen(js_name = builtinPages)]
-#[must_use]
-pub fn builtin_pages() -> String {
-  let pages: Vec<Value> = kda_pact_lsp::builtin_pages()
-    .map(|(name, category)| json!([name, category]))
-    .collect();
-  Value::from(pages).to_string()
-}
-
-/// A fresh ed25519 key pair from the browser's random source, as JSON
-/// `public` and `secret` in base16, or `error`.
-#[wasm_bindgen]
-#[must_use]
-pub fn keygen() -> String {
-  match kda_pact_crypto::generate_ed25519_keypair() {
-    Ok(k) => json!({
-      "public": kda_pact_crypto::encode_base16(&k.public),
-      "secret": kda_pact_crypto::encode_base16(&k.secret),
-    })
-    .to_string(),
-    Err(e) => json!({ "error": e.to_string() }).to_string(),
-  }
-}
-
-static LAST_PANIC: Mutex<Option<String>> = Mutex::new(None);
-
-/// A panic aborts the instance; its message waits here for
-/// [`take_panic`], which the page calls when a call traps.
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen(start)]
-fn start() {
-  std::panic::set_hook(Box::new(|info| {
-    let message = info.payload_as_str().unwrap_or("panic").to_owned();
-    *LAST_PANIC.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
-  }));
-}
-
-/// The message of the panic that aborted the last call, once.
-#[wasm_bindgen(js_name = takePanic)]
-#[must_use]
-pub fn take_panic() -> Option<String> {
-  LAST_PANIC.lock().unwrap_or_else(PoisonError::into_inner).take()
-}
-
-#[wasm_bindgen]
-#[must_use]
-pub fn version() -> String {
-  env!("CARGO_PKG_VERSION").to_owned()
-}
-
-/// The language server, driven one JSON-RPC message at a time, for a
-/// client in the page talking to it in a worker.
-#[wasm_bindgen]
-pub struct LanguageServer {
-  session: Session,
-}
-
-impl Default for LanguageServer {
-  fn default() -> Self {
-    Self::new()
-  }
-}
-
-#[wasm_bindgen]
-impl LanguageServer {
-  #[wasm_bindgen(constructor)]
-  #[must_use]
-  pub fn new() -> Self {
-    Self {
-      session: Session::new(),
-    }
-  }
-
-  /// Handles one message (its JSON text) and returns the messages for the
-  /// client as a JSON array. A malformed message is dropped.
-  pub fn handle(&mut self, message: &str) -> String {
-    if let Ok(message) = serde_json::from_str::<Message>(message) {
-      self.session.handle(message);
-    }
-    self.drain()
-  }
-
-  /// Checks the open documents after edits pause and returns the
-  /// diagnostics to publish, as [`handle`](Self::handle) returns messages.
-  pub fn idle(&mut self) -> String {
-    self.session.idle();
-    self.drain()
-  }
-
-  fn drain(&mut self) -> String {
-    let messages: Vec<Value> = self
-      .session
-      .drain()
-      .into_iter()
-      .filter_map(|m| serde_json::to_value(m).ok())
-      .collect();
-    Value::from(messages).to_string()
-  }
-}
-
-/// An in-browser network and the journal of what was deployed to it.
+/// An in-process network and the journal of what was deployed to it.
 struct Devnet {
   graph: String,
   network: Network,
   journal: Journal,
 }
 
+/// A deploy a wallet signs, waiting for its next signatures.
+struct Deploying {
+  run: Run,
+  /// The signature data of the last `sign`, and the keys it wants, in
+  /// the order the step wants them.
+  asked: Option<(SigData, Vec<String>)>,
+}
+
 /// The manifest's first local network: its name, its definition and its
 /// local settings.
-fn local_network(project: &ProjectFiles) -> Result<(&String, &kda_pact_project::Network, &LocalNetwork), String> {
+fn local_network(
+  project: &ProjectFiles,
+) -> std::result::Result<(&String, &kda_pact_project::Network, &LocalNetwork), String> {
   project
     .manifest
     .networks
@@ -1114,7 +1112,7 @@ fn local_network(project: &ProjectFiles) -> Result<(&String, &kda_pact_project::
 
 /// The network over `graph`: the one held when its graph is the same, a
 /// fresh development network otherwise.
-fn ensure<'d>(devnet: &'d mut Option<Devnet>, graph: &ChainGraph) -> Result<&'d mut Devnet, String> {
+fn ensure<'d>(devnet: &'d mut Option<Devnet>, graph: &ChainGraph) -> std::result::Result<&'d mut Devnet, String> {
   if devnet.as_ref().is_none_or(|d| d.graph != graph.name()) {
     let network = Network::new(NetworkConfig {
       version: ChainwebVersion {
@@ -1135,60 +1133,11 @@ fn ensure<'d>(devnet: &'d mut Option<Devnet>, graph: &ChainGraph) -> Result<&'d 
   devnet.as_mut().ok_or_else(|| "no network".to_owned())
 }
 
-/// `{"error": ...}` for a failure, the answer as it is otherwise.
-fn answer(result: Result<String, String>) -> String {
-  result.unwrap_or_else(|e| json!({ "error": e }).to_string())
-}
-
-/// A deploy a wallet signs, waiting for its next signatures.
-struct Deploying {
-  run: Run,
-  /// The signature data of the last `sign`, and the keys it wants, in
-  /// the order the step wants them.
-  asked: Option<(SigData, Vec<String>)>,
-}
-
-impl Playground {
-  /// Runs the deploy in progress to its next signature or its end.
-  fn deploy_step(&mut self) -> Result<String, String> {
-    let deploying = self.deploying.as_mut().ok_or("no deploy is in progress")?;
-    let devnet = self.devnet.as_mut().ok_or("the network is gone")?;
-    let mut steps = Vec::new();
-    let halt = deploying.run.resume(&mut devnet.network, &mut |record| {
-      if let Some(step) = progress(record) {
-        steps.push(step);
-      }
-    });
-    match halt {
-      Halt::Sign {
-        step,
-        chain,
-        payload,
-        keys,
-        ..
-      } => {
-        let asked = SigData::unsigned(payload)?;
-        let request = quicksign_request(std::slice::from_ref(&asked), QuicksignDialect::Kip15)?;
-        deploying.asked = Some((asked, keys.clone()));
-        Ok(
-          json!({
-            "progress": steps,
-            "sign": { "step": step, "chain": chain.0, "keys": keys, "request": request },
-          })
-          .to_string(),
-        )
-      },
-      Halt::Done(report) => {
-        let finished = self.deploying.take().ok_or("no deploy is in progress")?;
-        devnet.journal.records.extend(finished.run.records);
-        let report: Value = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
-        Ok(json!({ "progress": steps, "done": report }).to_string())
-      },
-    }
-  }
-}
-
-fn deploy(devnet: &mut Option<Devnet>, files: &BTreeMap<String, String>, network: &str) -> Result<String, String> {
+fn deploy(
+  devnet: &mut Option<Devnet>,
+  files: &BTreeMap<String, String>,
+  network: &str,
+) -> std::result::Result<String, String> {
   let (devnet, project, name, keys) = prepare(devnet, files, network)?;
   let plan = build_plan(&project, &name, &keys)?;
   let (report, records) = deploy_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys, &mut |_| {});
@@ -1227,7 +1176,7 @@ fn progress(record: &Record) -> Option<Value> {
   })
 }
 
-fn deploy_setup(files: &BTreeMap<String, String>) -> Result<String, String> {
+fn deploy_setup(files: &BTreeMap<String, String>) -> std::result::Result<Js, String> {
   let project = ProjectFiles::from_memory(files).map_err(|e| e.to_string())?;
   let manifest = &project.manifest;
   let project_name = manifest.project.as_ref().map_or("", |p| p.name.as_str());
@@ -1275,7 +1224,9 @@ fn deploy_setup(files: &BTreeMap<String, String>) -> Result<String, String> {
       .collect();
     signers.insert(name.clone(), Value::from(list));
   }
-  Ok(json!({ "networks": networks, "signers": signers }).to_string())
+  Ok(js_json::from_value(
+    &json!({ "networks": networks, "signers": signers }),
+  ))
 }
 
 /// Where a signer's key comes from, in words.
@@ -1288,7 +1239,11 @@ fn source_text(source: &SignerSource) -> String {
   }
 }
 
-fn plan(devnet: &mut Option<Devnet>, files: &BTreeMap<String, String>, network: &str) -> Result<String, String> {
+fn plan(
+  devnet: &mut Option<Devnet>,
+  files: &BTreeMap<String, String>,
+  network: &str,
+) -> std::result::Result<String, String> {
   let (devnet, project, name, keys) = prepare(devnet, files, network)?;
   let plan = build_plan(&project, &name, &keys)?;
   Ok(plan_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys).to_json())
@@ -1300,7 +1255,7 @@ fn prepare<'d>(
   devnet: &'d mut Option<Devnet>,
   files: &BTreeMap<String, String>,
   network: &str,
-) -> Result<(&'d mut Devnet, ProjectFiles, String, KeyRing), String> {
+) -> std::result::Result<(&'d mut Devnet, ProjectFiles, String, KeyRing), String> {
   let project = ProjectFiles::from_memory(files).map_err(|e| e.to_string())?;
   let (name, net, local) = match network {
     "" => local_network(&project)?,
@@ -1335,7 +1290,7 @@ fn prepare<'d>(
   Ok((devnet, project, name, keys))
 }
 
-fn build_plan(project: &ProjectFiles, network: &str, keys: &KeyRing) -> Result<Plan, String> {
+fn build_plan(project: &ProjectFiles, network: &str, keys: &KeyRing) -> std::result::Result<Plan, String> {
   let input = PlanInput {
     target: TargetModules::development(&prelude())?,
     dependencies: Vec::new(),
@@ -1350,7 +1305,12 @@ fn field_error(field: &str, error: &str) -> String {
 
 /// Each parameter's type of `function` (a `defun` or `defpact`) of the
 /// module whose code is `code`: as declared, else as the checker infers it.
-fn param_types(module: &str, code: &str, function: &str, host: &TargetModules) -> Result<Vec<Option<Type>>, String> {
+fn param_types(
+  module: &str,
+  code: &str,
+  function: &str,
+  host: &TargetModules,
+) -> std::result::Result<Vec<Option<Type>>, String> {
   let namespace = module.rsplit_once('.').map(|(ns, _)| NamespaceName(ns.into()));
   let analysis = check::analyze_in("module.pact", code, host, namespace.as_ref());
   let analyzed = analysis
@@ -1374,7 +1334,7 @@ fn types_of(callable: &Callable) -> Vec<Option<Type>> {
 
 /// The request's signers with each capability's arguments read by the
 /// capability's declared parameter types.
-fn typed_signers(given: &Value, host: &TargetModules) -> Result<Vec<Value>, String> {
+fn typed_signers(given: &Value, host: &TargetModules) -> std::result::Result<Vec<Value>, String> {
   let mut signers = Vec::new();
   for (i, signer) in given.as_array().into_iter().flatten().enumerate() {
     let mut caps = Vec::new();
@@ -1406,11 +1366,8 @@ fn cap_types(name: &str, host: &TargetModules) -> Vec<Option<Type>> {
 }
 
 /// An argument of type `ty` as a request names it: the text typed in a
-/// form, or `{"value": ...}`, a value built field by field (an object's
-/// fields, a list's items, a keyset's `keys` and `pred`), each leaf the
-/// text typed. A part that does not read is an error prefixed with `at`
-/// and the part's path.
-fn arg_value(ty: Option<&Type>, arg: &Value, at: &str) -> Result<PactValue, String> {
+/// form, or `{"value": ...}`, a value built field by field.
+fn arg_value(ty: Option<&Type>, arg: &Value, at: &str) -> std::result::Result<PactValue, String> {
   match arg.get("value") {
     Some(tree) if arg.is_object() => from_tree(ty, tree, at),
     _ => typed(ty, arg.as_str().unwrap_or_default()).map_err(|e| field_error(at, &e)),
@@ -1418,7 +1375,7 @@ fn arg_value(ty: Option<&Type>, arg: &Value, at: &str) -> Result<PactValue, Stri
 }
 
 /// A value built field by field, read by `ty`.
-fn from_tree(ty: Option<&Type>, tree: &Value, at: &str) -> Result<PactValue, String> {
+fn from_tree(ty: Option<&Type>, tree: &Value, at: &str) -> std::result::Result<PactValue, String> {
   match (ty, tree) {
     (_, Value::String(text)) => typed(ty, text).map_err(|e| field_error(at, &e)),
     (None | Some(Type::Prim(PrimType::Bool) | Type::Any), Value::Bool(b)) => Ok(PactValue::Bool(*b)),
@@ -1427,13 +1384,13 @@ fn from_tree(ty: Option<&Type>, tree: &Value, at: &str) -> Result<PactValue, Str
       .iter()
       .enumerate()
       .map(|(i, item)| from_tree(Some(inner), item, &format!("{at}.{i}")))
-      .collect::<Result<Vec<_>, _>>()
+      .collect::<std::result::Result<Vec<_>, _>>()
       .map(|items| PactValue::List(items.into())),
     (None | Some(Type::AnyList | Type::Any), Value::Array(items)) => items
       .iter()
       .enumerate()
       .map(|(i, item)| from_tree(None, item, &format!("{at}.{i}")))
-      .collect::<Result<Vec<_>, _>>()
+      .collect::<std::result::Result<Vec<_>, _>>()
       .map(|items| PactValue::List(items.into())),
     (Some(Type::Object(schema)), Value::Object(fields)) => {
       let mut out = Vec::new();
@@ -1471,9 +1428,7 @@ fn from_tree(ty: Option<&Type>, tree: &Value, at: &str) -> Result<PactValue, Str
   }
 }
 
-/// A type as a JSON Schema, which a form builds a value from: a schema's
-/// fields, a list's items, a keyset's keys and predicate. A type no value
-/// in a request can carry (a module reference, a table) is `{}`, any value.
+/// A type as a JSON Schema, which a form builds a value from.
 fn type_schema(ty: Option<&Type>) -> Value {
   match ty {
     Some(Type::Prim(PrimType::String)) => json!({ "type": "string" }),
@@ -1569,10 +1524,8 @@ fn inspected_json(json: &Value) -> Value {
   }
 }
 
-/// An argument as typed in a form, read as a value of `ty`. A type the
-/// form cannot say (an object, a list, a parameter with no type) is read
-/// as JSON.
-fn typed(ty: Option<&Type>, text: &str) -> Result<PactValue, String> {
+/// An argument as typed in a form, read as a value of `ty`.
+fn typed(ty: Option<&Type>, text: &str) -> std::result::Result<PactValue, String> {
   let value = match ty {
     Some(Type::Prim(PrimType::String)) => PactValue::String(text.into()),
     Some(Type::Prim(PrimType::Integer)) => match parse_num_literal(text.trim()) {
@@ -1603,7 +1556,7 @@ fn typed(ty: Option<&Type>, text: &str) -> Result<PactValue, String> {
 
 /// A value in Pact's JSON, which `read-msg` and a request's capabilities
 /// read back exactly.
-fn json_of(value: &PactValue) -> Result<Value, String> {
+fn json_of(value: &PactValue) -> std::result::Result<Value, String> {
   serde_json::from_str(&value.to_stable_json()).map_err(|e| e.to_string())
 }
 
@@ -1638,7 +1591,7 @@ fn module_name(name: &str) -> ModuleName {
 /// A module's surface: the editor's outline of its code, the checker's
 /// inferred types, and what lowering knows of it, read against the modules
 /// its chain holds.
-fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<String, String> {
+fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> std::result::Result<Js, String> {
   let namespace = name.rsplit_once('.').map(|(ns, _)| ns);
   let outline = kda_pact_lsp::outline(code, namespace)
     .into_iter()
@@ -1701,20 +1654,17 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<S
       })
     })
     .collect();
-  Ok(
-    json!({
-      "name": name,
-      "interface": outline.interface,
-      "hash": hash,
-      "docs": interface.as_ref().and_then(|i| i.docs.clone()).or(outline.docs),
-      "governance": governance,
-      "implements": outline.implements,
-      "uses": imports,
-      "checked": interface.is_some(),
-      "defs": defs,
-    })
-    .to_string(),
-  )
+  Ok(js_json::from_value(&json!({
+    "name": name,
+    "interface": outline.interface,
+    "hash": hash,
+    "docs": interface.as_ref().and_then(|i| i.docs.clone()).or(outline.docs),
+    "governance": governance,
+    "implements": outline.implements,
+    "uses": imports,
+    "checked": interface.is_some(),
+    "defs": defs,
+  })))
 }
 
 /// A capability's metadata as written: `@managed amount TRANSFER-mgr`,

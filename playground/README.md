@@ -1,18 +1,18 @@
 # Pact playground
 
-The Pact toolchain in the browser: `kda-pact-wasm` runs REPL scripts, the
-check, the formatter and the language server in Web Workers, and the page is
-a barq app on `@barqjs/arc`.
+The Pact toolchain in the browser: `@pact-toolbox/toolchain-wasm` runs REPL
+scripts, the check, the formatter and the language server in Web Workers, and
+the page is a barq app on `@barqjs/arc`.
 
 ```bash
-just wasm          # from the repository root: builds src/wasm (needs wasm-pack)
+just wasm          # from the repository root: builds @pact-toolbox/toolchain-wasm (needs wasm-pack)
 bun install
 bun run dev
 bun run build      # into dist/
 bun run check      # barq check
 ```
 
-`src/wasm` is generated and not committed; `just wasm` writes it.
+`packages/toolchain/dist` is generated and not committed; `just wasm` writes it.
 
 ## Layout
 

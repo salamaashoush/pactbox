@@ -1,0 +1,360 @@
+#![cfg(feature = "toolchain")]
+//! The toolchain surface in `kda-pact-bindings`, tested directly in Rust
+//! before either JS engine wraps it.
+
+#[cfg(test)]
+mod tests {
+  use kda_pact_bindings::Js;
+  use kda_pact_bindings::toolchain::{
+    DevWallet, LanguageServer, Playground, format, key_record, keygen, list_tests, networks, outline, scaffold,
+    seal_with, sum_decimals,
+  };
+  use serde_json::{Value, json};
+
+  const MODULE: &str = r"
+(module counter GOV
+  (defcap GOV () true)
+  (defschema row count:integer)
+  (deftable counts:{row})
+  (defun bump:integer (key:string)
+    (with-default-read counts key { 'count: 0 } { 'count := c }
+      (write counts key { 'count: (+ c 1) })
+      (+ c 1)))
+)
+(create-table counts)
+";
+
+  const SCRIPT: &str = r#"
+(begin-tx)
+(load "counter.pact")
+(commit-tx)
+(begin-tx)
+(expect "first bump" 1 (counter.bump "a"))
+(expect "second bump" 2 (counter.bump "a"))
+(expect-failure "a key must be a string" (counter.bump 1))
+(commit-tx)
+"#;
+
+  fn js_to_json(value: &Js) -> Value {
+    match value {
+      Js::Undefined | Js::Null => Value::Null,
+      Js::Bool(b) => Value::Bool(*b),
+      Js::Number(n) => n.to_string().parse::<u64>().map_or_else(
+        |_| serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number),
+        Value::from,
+      ),
+      Js::BigInt(i) => Value::String(i.to_string()),
+      Js::String(s) => Value::String(s.clone()),
+      Js::Array(items) => Value::Array(items.iter().map(js_to_json).collect()),
+      Js::Object(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), js_to_json(v))).collect()),
+    }
+  }
+
+  fn json_to_js(value: &Value) -> Js {
+    match value {
+      Value::Null => Js::Null,
+      Value::Bool(b) => Js::Bool(*b),
+      Value::Number(n) => n
+        .as_u64()
+        .map(Js::count)
+        .or_else(|| n.as_f64().map(Js::Number))
+        .unwrap_or(Js::Null),
+      Value::String(s) => Js::String(s.clone()),
+      Value::Array(items) => Js::Array(items.iter().map(json_to_js).collect()),
+      Value::Object(fields) => Js::Object(fields.iter().map(|(k, v)| (k.clone(), json_to_js(v))).collect()),
+    }
+  }
+
+  fn s(text: &str) -> Js {
+    Js::string(text)
+  }
+
+  fn n(v: u64) -> Js {
+    Js::count(v)
+  }
+
+  fn project() -> Playground {
+    let mut p = Playground::new();
+    let files = js_to_json(&scaffold(&s("todos")).unwrap());
+    for file in files.as_array().into_iter().flatten() {
+      p.set_file(
+        &s(file["path"].as_str().unwrap_or_default()),
+        &s(&file["contents"]
+          .as_str()
+          .unwrap_or_default()
+          .replace("chains = \"petersen\"", "chains = 2")),
+      )
+      .unwrap();
+    }
+    p
+  }
+
+  fn dev_wallet(p: &mut Playground) -> DevWallet {
+    let mut wallet = DevWallet::new(&s("development")).unwrap();
+    let accounts = p.dev_accounts().unwrap().get("accounts").clone();
+    assert!(matches!(wallet.hold_dev_accounts(&accounts).unwrap(), Js::Array(_)));
+    wallet
+  }
+
+  fn send_through_wallet(p: &mut Playground, request: &Value) -> Value {
+    let built = js_to_json(&p.call(&json_to_js(request)).unwrap());
+    let quicksign = built["request"].as_str().unwrap().to_owned();
+    let mut wallet = dev_wallet(p);
+    let signed = wallet.sign(&s(&quicksign), &Js::Array(vec![Js::Bool(true)])).unwrap();
+    js_to_json(&p.submit(&s(&quicksign), &signed).unwrap())
+  }
+
+  #[test]
+  fn runs_a_script_and_unit_and_evaluates() {
+    let mut p = Playground::new();
+    p.set_file(&s("counter.pact"), &s(MODULE)).unwrap();
+    p.set_file(&s("main.repl"), &s(SCRIPT)).unwrap();
+    let run = js_to_json(&p.run_script(&s("main.repl")).unwrap());
+    assert_eq!(run["ok"], true, "{run}");
+    assert_eq!(run["tests"].as_array().unwrap().len(), 3);
+    assert_eq!(run["tests"][0]["name"], "first bump");
+
+    let unit = js_to_json(&p.run_unit(&s("main.repl"), &n(6)).unwrap());
+    assert_eq!(unit["ok"], true, "{unit}");
+    assert_eq!(unit["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(unit["tests"][0]["name"], "second bump");
+
+    let outside = js_to_json(&p.run_unit(&s("main.repl"), &n(0)).unwrap());
+    assert_eq!(outside["ok"], false, "{outside}");
+
+    let eval = js_to_json(&p.eval(&s("(counter.bump \"a\")")).unwrap());
+    assert_eq!(eval["ok"], true, "{eval}");
+    assert_eq!(eval["output"].as_array().unwrap().last().unwrap()["text"], "3");
+
+    let math = js_to_json(
+      &p.eval(&s("[(sqrt 2.0) (exp 1) (ln 10) (^ 2.0 0.5) (log 10 1000)]"))
+        .unwrap(),
+    );
+    let out = math["output"][0]["text"].as_str().unwrap();
+    assert!(out.starts_with("[1.4142135623730951454746218587388284504413604736328125 2.71828182845904509"));
+    assert!(out.ends_with(" 3]"), "{out}");
+  }
+
+  #[test]
+  fn checks_formats_lists_tests_and_generates_keys() {
+    let mut p = Playground::new();
+    let diags = js_to_json(
+      &p.check(
+        &s("bad.pact"),
+        &s("(module m G (defcap G () true) (defun f:integer () \"doc\" \"s\"))"),
+      )
+      .unwrap(),
+    );
+    assert!(diags.as_array().unwrap().iter().any(|x| x["kind"] == "type"), "{diags}");
+
+    let formatted = js_to_json(&format(&s("(defun f ()  (+ 1   2))"), &Js::Bool(true), &n(80)).unwrap());
+    let text = formatted["text"].as_str().unwrap();
+    assert_eq!(
+      js_to_json(&format(&s(text), &Js::Bool(true), &n(80)).unwrap())["text"],
+      text
+    );
+    let bad_fmt = js_to_json(&format(&s("(defun"), &Js::Bool(true), &n(80)).unwrap());
+    assert!(bad_fmt["error"].is_string());
+
+    let units = js_to_json(&list_tests(&s("main.repl"), &s(SCRIPT)).unwrap());
+    assert_ne!(units.as_array().unwrap().len(), 0);
+
+    let k = js_to_json(&keygen().unwrap());
+    assert_eq!(k["publicKey"].as_str().map(str::len), Some(64), "{k}");
+    assert_eq!(k["secretKey"].as_str().map(str::len), Some(64), "{k}");
+
+    let mods = js_to_json(
+      &outline(&s(
+        "(namespace \"free\")\n(module token GOV\n  (defcap GOV () true)\n)\n",
+      ))
+      .unwrap(),
+    );
+    assert_eq!(mods[0]["name"], "free.token", "{mods}");
+    assert_eq!(mods[0]["defs"][0]["name"], "GOV", "{mods}");
+  }
+
+  #[test]
+  fn serves_the_language_server_over_messages() {
+    let mut server = LanguageServer::new();
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } });
+    let out = js_to_json(&server.handle(&s(&init.to_string())));
+    assert_eq!(out[0]["result"]["capabilities"]["hoverProvider"], true, "{out}");
+    server.handle(&json_to_js(
+      &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+    ));
+    let uri = "file:///playground/counter.pact";
+    server.handle(&json_to_js(&json!({
+      "jsonrpc": "2.0", "method": "textDocument/didOpen",
+      "params": { "textDocument": { "uri": uri, "languageId": "pact", "version": 1, "text": MODULE } },
+    })));
+    let published = js_to_json(&server.idle());
+    assert!(
+      published
+        .as_array()
+        .is_some_and(|m| m.iter().any(|m| m["method"] == "textDocument/publishDiagnostics")),
+      "{published}"
+    );
+    let hover = json!({
+      "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+      "params": { "textDocument": { "uri": uri }, "position": { "line": 6, "character": 6 } },
+    });
+    let out = js_to_json(&server.handle(&json_to_js(&hover)));
+    assert_eq!(out[0]["id"], 2, "{out}");
+    assert!(out[0]["result"]["contents"].is_object(), "{out}");
+  }
+
+  #[test]
+  fn deploy_plan_modules_surface_rows_and_codegen() {
+    let mut p = project();
+    assert!(scaffold(&s("1todos")).is_err());
+
+    let setup = js_to_json(&p.deploy_setup().unwrap());
+    let local = setup["networks"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|n| n["kind"] == "local")
+      .unwrap();
+    assert_eq!(local["usable"], true, "{setup}");
+
+    let planned = js_to_json(&p.plan(&s("")).unwrap());
+    assert!(
+      planned["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| { ["planned", "deferred", "skipped"].contains(&o["status"].as_str().unwrap()) })
+    );
+    assert_eq!(p.describe(&n(0), &s("todos.todos")).unwrap(), Js::Null);
+
+    let deployed = js_to_json(&p.deploy(&s("")).unwrap());
+    assert_eq!(deployed["ok"], true, "{deployed}");
+    let desc = js_to_json(&p.describe(&n(0), &s("todos.todos")).unwrap());
+    assert!(desc["hash"].is_string(), "{desc}");
+
+    let mods = js_to_json(&p.modules(&n(0)).unwrap());
+    let names: Vec<&str> = mods["modules"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .filter_map(Value::as_str)
+      .collect();
+    assert!(names.contains(&"coin") && names.contains(&"todos.todos"), "{mods}");
+
+    let surface = js_to_json(&p.surface(&n(0), &s("coin")).unwrap());
+    assert_eq!(surface["checked"], true, "{surface}");
+    assert_eq!(surface["governance"]["capability"], "coin.GOVERNANCE", "{surface}");
+
+    let page = js_to_json(&p.rows(&n(0), &s("coin"), &s("coin-table"), &n(1), &n(2)).unwrap());
+    assert!(page["total"].as_u64().unwrap() >= 10, "{page}");
+    assert_eq!(page["rows"].as_array().unwrap().len(), 2, "{page}");
+
+    let generated = js_to_json(&p.codegen(&Js::Undefined).unwrap());
+    assert_eq!(generated["errors"], json!([]), "{generated}");
+    assert!(
+      generated["files"]["todos.ts"]
+        .as_str()
+        .unwrap()
+        .contains("@pact-toolbox/wasm")
+    );
+    assert!(
+      generated["files"]["index.ts"]
+        .as_str()
+        .unwrap()
+        .contains("export { todos }")
+    );
+
+    let node_gen = js_to_json(&p.codegen(&json_to_js(&json!({ "runtime": "node" }))).unwrap());
+    assert!(
+      node_gen["files"]["todos.ts"]
+        .as_str()
+        .unwrap()
+        .contains("@pact-toolbox/node")
+    );
+
+    p.reset_network();
+    assert_eq!(p.describe(&n(0), &s("todos.todos")).unwrap(), Js::Null);
+  }
+
+  #[test]
+  fn wallet_signed_deploy_calls_faucet_and_gate() {
+    let mut p = project();
+    let mut wallet = dev_wallet(&mut p);
+    let mut halt = js_to_json(&p.deploy_begin(&s("")).unwrap());
+    let mut signed = 0;
+    let report = loop {
+      if !halt["done"].is_null() {
+        break halt["done"].clone();
+      }
+      let request = halt["sign"]["request"].as_str().unwrap().to_owned();
+      let review = js_to_json(&wallet.review(&s(&request)).unwrap());
+      assert_eq!(review[0]["verdict"], "silent", "{review}");
+      signed += 1;
+      let answer = wallet.sign(&s(&request), &Js::Array(vec![Js::Bool(true)])).unwrap();
+      halt = js_to_json(&p.deploy_answer(&answer).unwrap());
+    };
+    assert!(signed > 0);
+    assert_eq!(report["ok"], true, "{report}");
+
+    let sender00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
+    let transfer = |mode: &str| {
+      json!({
+        "chain": 0, "module": "coin", "function": "transfer", "mode": mode,
+        "args": ["sender00", "sender01", "1"],
+        "sender": "sender00", "gasLimit": 2000,
+        "signers": [{
+          "public": sender00,
+          "caps": [
+            { "name": "coin.GAS", "args": [] },
+            { "name": "coin.TRANSFER", "args": ["sender00", "sender01", "1"] },
+          ],
+        }],
+      })
+    };
+    let sim = js_to_json(&p.call(&json_to_js(&transfer("simulate"))).unwrap());
+    assert_eq!(sim["shown"]["value"], "\"Write succeeded\"", "{sim}");
+    let sent = send_through_wallet(&mut p, &transfer("build"));
+    assert_eq!(sent["result"]["result"]["status"], "success", "{sent}");
+    assert_eq!(sent["shown"]["gas"], sim["shown"]["gas"], "{sent}");
+
+    let funded = js_to_json(
+      &p.fund(&n(1), &s(&format!("k:{sender00}")), &s(sender00), &s("20.0"))
+        .unwrap(),
+    );
+    assert_eq!(funded["result"]["result"]["status"], "success", "{funded}");
+
+    assert!(wallet.allow_network(&s("mainnet01"), &Js::Bool(true)).is_err());
+    assert!(wallet.allow_network(&s("testnet06"), &Js::Bool(true)).is_ok());
+
+    let record = seal_with(
+      "tester",
+      "",
+      "correct horse",
+      kda_pact_crypto::KdfParams {
+        memory_kib: 64,
+        passes: 1,
+        lanes: 1,
+      },
+    )
+    .unwrap();
+    let info = js_to_json(&key_record(&s(&record)).unwrap());
+    assert_eq!(info["name"], "tester");
+    assert!(wallet.unlock(&s(&record), &s("wrong")).is_err());
+    let opened = js_to_json(&wallet.unlock(&s(&record), &s("correct horse")).unwrap());
+    assert_eq!(opened["public"], info["public"]);
+
+    let nets = js_to_json(&networks());
+    assert_eq!(nets[0]["id"], "testnet06");
+    assert_eq!(nets[1]["id"], "mainnet01");
+    assert_eq!(
+      sum_decimals(&Js::Array(vec![
+        s("99999999.99991524"),
+        s("110000000.0"),
+        s("0.00000001")
+      ]))
+      .unwrap(),
+      s("209999999.99991525")
+    );
+    assert_eq!(sum_decimals(&Js::Array(vec![s("1.0"), s("x")])).unwrap(), Js::Null);
+  }
+}

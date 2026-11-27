@@ -7,25 +7,24 @@
  * The server runs one message at a time on this thread. Diagnostics are
  * computed once edits pause, as the native server debounces them.
  */
-import { LanguageServer, init, takePanic } from "../pact/wasm.ts";
+import { LanguageServer, takePanic } from "../pact/wasm.ts";
 
 declare const self: DedicatedWorkerGlobalScope;
 
 const QUIET_MS = 150;
 
-let server: LanguageServer | undefined;
-const pending: string[] = [];
+const server = new LanguageServer();
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
-function emit(messages: string): void {
-  for (const message of JSON.parse(messages) as unknown[]) {
+function emit(messages: readonly unknown[]): void {
+  for (const message of messages) {
     self.postMessage(JSON.stringify(message));
   }
 }
 
 function idle(): void {
   idleTimer = undefined;
-  run(() => emit(server!.idle()));
+  run(() => emit(server.idle()));
 }
 
 /** A trap leaves the instance unusable: say why, then stop, and the page starts a new worker. */
@@ -42,19 +41,9 @@ function run(step: () => void): void {
   }
 }
 
-function handle(text: string): void {
-  run(() => emit(server!.handle(text)));
-  if (idleTimer !== undefined) clearTimeout(idleTimer);
-  idleTimer = setTimeout(idle, QUIET_MS);
-}
-
 self.onmessage = (event: MessageEvent<string>) => {
   const text = typeof event.data === "string" ? event.data : JSON.stringify(event.data);
-  if (server === undefined) pending.push(text);
-  else handle(text);
+  run(() => emit(server.handle(text)));
+  if (idleTimer !== undefined) clearTimeout(idleTimer);
+  idleTimer = setTimeout(idle, QUIET_MS);
 };
-
-void init().then(() => {
-  server = new LanguageServer();
-  for (const text of pending.splice(0)) handle(text);
-});

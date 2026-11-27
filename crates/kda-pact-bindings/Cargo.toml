@@ -11,15 +11,44 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# The toolchain surface (`@pact-toolbox/toolchain` and
+# `@pact-toolbox/toolchain-wasm`): REPL, type checker, formatter, LSP,
+# codegen, in-process network, deploy engine, and development wallet.
+# Off by default so the runtime pair never depends on any toolchain crate.
+toolchain = [
+  "dep:kda-pact-codegen",
+  "dep:kda-pact-fmt",
+  "dep:kda-pact-ir",
+  "dep:kda-pact-lsp",
+  "dep:kda-pact-network",
+  "dep:kda-pact-project",
+  "dep:kda-pact-repl",
+  "dep:kda-pact-syntax",
+  "dep:kda-pact-typecheck",
+  "dep:serde_json",
+]
+
 [dependencies]
 kda-pact-accounts.workspace = true
 kda-chainweb-sync.workspace = true
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
+kda-pact-codegen = { workspace = true, optional = true }
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
+kda-pact-fmt = { workspace = true, optional = true }
+kda-pact-ir = { workspace = true, optional = true }
+kda-pact-lsp = { workspace = true, optional = true }
+kda-pact-network = { workspace = true, optional = true }
 kda-pact-num.workspace = true
+kda-pact-project = { workspace = true, default-features = false, optional = true }
+kda-pact-repl = { workspace = true, optional = true }
+kda-pact-syntax = { workspace = true, optional = true }
+kda-pact-typecheck = { workspace = true, optional = true }
 kda-pact-value.workspace = true
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 kda-pact-crypto = { workspace = true, features = ["webauthn-p384-p521"] }

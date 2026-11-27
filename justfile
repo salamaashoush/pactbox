@@ -47,21 +47,40 @@ pgo:
   cp target/pgo-data/merged.profdata target/pgo-data/merged-$(cksum < target/pgo-data/merged.profdata | cut -d' ' -f1).profdata
   RUSTFLAGS="-Cprofile-use=$(ls $PWD/target/pgo-data/merged-*.profdata)" CARGO_TARGET_DIR=target/pgo cargo build --profile production -p kda-pact-cli -p kda-pact-bench
 
-# The browser build: `kda-pact-wasm` and its bindings into
-# `playground/src/wasm`, optimised with `wasm-opt -Oz`. Needs `wasm-pack`.
+# The browser build: `kda-pact-toolchain-wasm` assembled into
+# `@pact-toolbox/toolchain-wasm` (`packages/toolchain/dist/wasm`),
+# optimised with `wasm-opt -Oz`. Needs `wasm-pack`.
 wasm:
-  wasm-pack build crates/kda-pact-wasm --target web --out-dir ../../playground/src/wasm --profile wasm --no-pack
-  @ls -l playground/src/wasm/kda_pact_wasm_bg.wasm | awk '{print "kda_pact_wasm_bg.wasm: " $5 " bytes"}'
+  wasm-pack build crates/kda-pact-toolchain-wasm --target web --weak-refs --out-dir ../../packages/toolchain/src/wasm --profile wasm --no-pack
+  node packages/toolchain/build.mjs --tsc {{tsc}}
+  @ls -l packages/toolchain/dist/wasm/wasm/kda_pact_toolchain_wasm_bg.wasm | awk '{print "kda_pact_toolchain_wasm_bg.wasm: " $5 " bytes"}'
 
-# The toolchain builds for wasm32 and the playground API passes its tests
-# in Node.
+# The toolchain builds for wasm32 and its wasm tests pass in Node.
 wasm-check:
-  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-wasm
-  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-wasm -- -D warnings
-  wasm-pack test --node crates/kda-pact-wasm
+  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm
+  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -- -D warnings
+  wasm-pack test --node crates/kda-pact-toolchain-wasm
 
 tsc := env_var_or_default("TSC", "playground/node_modules/.bin/tsc")
 dylib := if os() == "macos" { "libkda_pact_runtime_node.dylib" } else if os() == "windows" { "kda_pact_runtime_node.dll" } else { "libkda_pact_runtime_node.so" }
+toolchain_dylib := if os() == "macos" { "libkda_pact_toolchain_node.dylib" } else if os() == "windows" { "kda_pact_toolchain_node.dll" } else { "libkda_pact_toolchain_node.so" }
+
+# The toolchain pair, `@pact-toolbox/toolchain-wasm` and
+# `@pact-toolbox/toolchain`, built into packages/toolchain/dist from one
+# TypeScript source. Needs `wasm-pack`.
+toolchain:
+  wasm-pack build crates/kda-pact-toolchain-wasm --target web --weak-refs --out-dir ../../packages/toolchain/src/wasm --profile wasm --no-pack
+  cargo build --locked --release -p kda-pact-toolchain-node
+  node packages/toolchain/build.mjs --tsc {{tsc}} --addon target/release/{{toolchain_dylib}}
+
+# The toolchain pair's gate: one contract suite passing against both
+# `@pact-toolbox/toolchain-wasm` and `@pact-toolbox/toolchain`.
+toolchain-check: toolchain
+  #!/usr/bin/env bash
+  set -euo pipefail
+  for package in wasm node; do
+    PACT_TOOLCHAIN=packages/toolchain/dist/$package node --test packages/toolchain/test/contract.test.mjs
+  done
 
 # The runtime pair, `@pact-toolbox/wasm` and `@pact-toolbox/node`, built
 # into packages/runtime/dist from one TypeScript source. Needs `wasm-pack`.
@@ -78,7 +97,7 @@ runtime-check: runtime
   set -euo pipefail
   size=$(gzip -9c packages/runtime/dist/wasm/wasm/kda_pact_runtime_wasm_bg.wasm | wc -c | tr -d ' ')
   echo "kda_pact_runtime_wasm_bg.wasm: $size bytes gzipped, budget 307200"
-  toolchain='^kda-pact-(vm|repl|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm) '
+  toolchain='^kda-pact-(vm|repl|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain) '
   for crate in kda-pact-runtime-wasm kda-pact-runtime-node; do
     if cargo tree --locked -p "$crate" -e normal --prefix none --target all | grep -E "$toolchain"; then
       echo "$crate depends on the toolchain"; exit 1

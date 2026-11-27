@@ -4,10 +4,13 @@
  * change to this file alone.
  */
 export {
-  default as init,
   DevWallet,
   LanguageServer,
+  PactToolboxError,
   Playground,
+  ToolchainError,
+  ValueError,
+  WalletError,
   builtinDoc,
   builtinPages,
   format,
@@ -22,4 +25,5 @@ export {
   sumDecimals,
   takePanic,
   version,
-} from "../wasm/kda_pact_wasm.js";
+} from "@pact-toolbox/toolchain-wasm";
+export type { CallRequest as ToolchainCallRequest } from "@pact-toolbox/toolchain-wasm";

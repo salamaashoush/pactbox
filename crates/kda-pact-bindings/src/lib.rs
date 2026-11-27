@@ -11,10 +11,16 @@
 //! checked, quicksign, values across the boundary, and node calls as
 //! state machines a `fetch` loop drives. It never depends on the
 //! toolchain.
+//!
+//! [`toolchain`] (behind the `toolchain` feature) is what tools and the
+//! playground depend on: REPL, type checker, formatter, LSP, codegen, the
+//! in-process network, the deploy engine, and the development wallet.
 
 pub mod dts;
 mod js;
 pub mod runtime;
+#[cfg(feature = "toolchain")]
+pub mod toolchain;
 mod values;
 
-pub use js::{BindingError, ErrorTag, Js};
+pub use js::{BindingError, ErrorTag, IntoBindingResult, Js};

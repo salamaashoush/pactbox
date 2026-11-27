@@ -13,9 +13,10 @@ use kda_pact_num::{Decimal, Integer};
 use kda_pact_project::KeyRecord;
 use kda_pact_value::PactValue;
 use serde_json::{Value, json};
-use wasm_bindgen::prelude::wasm_bindgen;
 
-use crate::{answer, inspected};
+use crate::js::{BindingError, ErrorTag, Js, Result};
+use crate::toolchain::json as js_json;
+use crate::toolchain::playground::inspected;
 
 /// The network no development wallet signs for.
 const MAINNET: &str = "mainnet01";
@@ -28,9 +29,8 @@ struct Held {
   dev: bool,
 }
 
-/// A wallet of development keys, kept by the worker that holds it open:
-/// dropping it (terminating the worker) forgets every opened key.
-#[wasm_bindgen]
+/// A wallet of development keys, kept by the worker or process that holds
+/// it open: dropping it forgets every opened key.
 pub struct DevWallet {
   local: String,
   /// Networks besides the local one the owner turned on.
@@ -38,75 +38,162 @@ pub struct DevWallet {
   keys: Vec<Held>,
 }
 
-#[wasm_bindgen]
+fn wallet_err(message: impl Into<String>) -> BindingError {
+  BindingError::new(ErrorTag::WalletError, message)
+}
+
 impl DevWallet {
-  /// A locked wallet for the local network with the id `local`.
-  #[wasm_bindgen(constructor)]
-  #[must_use]
-  pub fn new(local: &str) -> Self {
-    Self {
-      local: local.to_owned(),
+  /// A locked wallet for the local network with the id `local` (default
+  /// `"development"`).
+  ///
+  /// # Errors
+  ///
+  /// A `local` argument that is neither a string nor omitted.
+  pub fn new(local: &Js) -> Result<Self> {
+    let local = if local.is_nullish() {
+      "development".to_owned()
+    } else {
+      local.text("local")?.to_owned()
+    };
+    Ok(Self {
+      local,
       allowed: BTreeSet::new(),
       keys: Vec::new(),
+    })
+  }
+
+  /// Turns signing for `network` on or off. Mainnet cannot be turned on.
+  ///
+  /// # Errors
+  ///
+  /// `WalletError` for `mainnet01`, or `ValueError` for bad arguments.
+  pub fn allow_network(&mut self, network: &Js, on: &Js) -> Result<Js> {
+    let network = network.text("network")?;
+    let on = on.boolean("on")?;
+    if network == MAINNET {
+      return Err(wallet_err("the development wallet never signs for mainnet01"));
     }
+    if on {
+      self.allowed.insert(network.to_owned());
+    } else {
+      self.allowed.remove(network);
+    }
+    Ok(Js::Undefined)
   }
 
-  /// Turns signing for `network` on or off. Mainnet cannot be turned on:
-  /// `{"error": ...}` says so; otherwise `null`.
-  #[wasm_bindgen(js_name = allowNetwork)]
-  pub fn allow_network(&mut self, network: &str, on: bool) -> String {
-    answer(self.set_allowed(network, on).map(|()| "null".to_owned()))
-  }
-
-  /// Holds the local network's development accounts (JSON `name`,
-  /// `public`, `secret`), which are published and so not sealed.
-  #[wasm_bindgen(js_name = holdDevAccounts)]
-  pub fn hold_dev_accounts(&mut self, accounts: &str) -> String {
-    answer(self.hold_dev(accounts).map(|()| self.held()))
+  /// Holds the local network's development accounts (`name`, `public`,
+  /// `secret`), which are published and so not sealed.
+  ///
+  /// # Errors
+  ///
+  /// An account whose secret is not 32 bytes of hex.
+  pub fn hold_dev_accounts(&mut self, accounts: &Js) -> Result<Js> {
+    let list: Vec<Value> = match accounts {
+      Js::String(text) => serde_json::from_str(text).map_err(|e| wallet_err(e.to_string()))?,
+      Js::Array(items) => items.iter().map(js_json::to_value).collect(),
+      _ => return Err(BindingError::value("accounts: expected an array")),
+    };
+    for account in list {
+      let name = account["name"].as_str().unwrap_or_default().to_owned();
+      let secret: [u8; 32] = account["secret"]
+        .as_str()
+        .and_then(|s| kda_pact_crypto::decode_base16(s.as_bytes()).ok())
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| wallet_err(format!("{name}: a secret key is 32 bytes of hex")))?;
+      let key = KeyFile {
+        public: kda_pact_crypto::ed25519_public_key(&secret),
+        secret,
+      };
+      if self.keys.iter().any(|k| k.key.public == key.public) {
+        continue;
+      }
+      self.keys.push(Held { name, key, dev: true });
+    }
+    Ok(self.held())
   }
 
   /// Opens a sealed record with its passphrase and holds its key until the
-  /// wallet is dropped: JSON `name` and `public`, or `{"error": ...}`.
-  pub fn unlock(&mut self, record: &str, passphrase: &str) -> String {
-    answer(self.open(record, passphrase))
+  /// wallet is dropped.
+  ///
+  /// # Errors
+  ///
+  /// A malformed record or a wrong passphrase.
+  pub fn unlock(&mut self, record: &Js, passphrase: &Js) -> Result<Js> {
+    let record = record.text("record")?;
+    let passphrase = passphrase.text("passphrase")?;
+    let record = KeyRecord::parse(record).ok_or_else(|| wallet_err("not a pact keystore record of version 1"))?;
+    let key = record.open(passphrase).map_err(|e| wallet_err(e.to_string()))?;
+    let public = key.public_hex();
+    self.keys.retain(|k| k.key.public_hex() != public);
+    self.keys.push(Held {
+      name: record.name.clone(),
+      key,
+      dev: false,
+    });
+    Ok(Js::object([
+      ("name", Js::String(record.name)),
+      ("public", Js::String(public)),
+    ]))
   }
 
-  /// The keys held: JSON `name`, `public` and whether each is a
-  /// development account's.
+  /// The keys held: `name`, `public` and whether each is a development
+  /// account's.
   #[must_use]
-  pub fn held(&self) -> String {
-    Value::from(
+  pub fn held(&mut self) -> Js {
+    Js::Array(
       self
         .keys
         .iter()
-        .map(|k| json!({ "name": k.name, "public": k.key.public_hex(), "dev": k.dev }))
-        .collect::<Vec<_>>(),
+        .map(|k| {
+          Js::object([
+            ("name", Js::String(k.name.clone())),
+            ("public", Js::String(k.key.public_hex())),
+            ("dev", Js::Bool(k.dev)),
+          ])
+        })
+        .collect(),
     )
-    .to_string()
   }
 
   /// What a quicksign `request` asks of this wallet, one entry per
-  /// command: what the payload says (network, chain, sender, gas and the
-  /// fee ceiling, the code or continuation, the data as values, each
-  /// signer with its capabilities and whether this wallet holds its key),
-  /// and the `verdict`: `refused` with the reason, `silent` for a
-  /// development account signing on the local network, else `ask`.
-  #[must_use]
-  pub fn review(&self, request: &str) -> String {
-    answer(
-      asked_from_request(request)
-        .map(|asked| Value::from(asked.iter().map(|data| self.review_one(data)).collect::<Vec<_>>()).to_string()),
-    )
+  /// command: what the payload says and the `verdict` (`refused`, `silent`,
+  /// or `ask`).
+  ///
+  /// # Errors
+  ///
+  /// Text that is not a quicksign request.
+  pub fn review(&mut self, request: &Js) -> Result<Js> {
+    let request = request.text("request")?;
+    let asked = asked_from_request(request).map_err(wallet_err)?;
+    Ok(Js::Array(
+      asked
+        .iter()
+        .map(|data| js_json::from_value(&self.review_one(data)))
+        .collect(),
+    ))
   }
 
-  /// Quicksign's answer to `request`: each command signed by the keys this
-  /// wallet holds where `approved` (JSON, one boolean per command) says
-  /// so and the gate allows it, `failure` with the reason where not, and
-  /// `noSig` where it holds none of the command's keys.
-  #[must_use]
-  pub fn sign(&self, request: &str, approved: &str) -> String {
-    let approved: Vec<bool> = serde_json::from_str(approved).unwrap_or_default();
-    match asked_from_request(request) {
+  /// Quicksign's answer to `request`, as JSON text: each command signed by
+  /// the keys this wallet holds where `approved` (one boolean per command)
+  /// says so and the gate allows it, `failure` with the reason where not,
+  /// and `noSig` where it holds none of the command's keys.
+  ///
+  /// # Errors
+  ///
+  /// Non-string `request` or non-array `approved`.
+  pub fn sign(&mut self, request: &Js, approved: &Js) -> Result<Js> {
+    let request = request.text("request")?;
+    let approved: Vec<bool> = match approved {
+      Js::String(text) => serde_json::from_str(text).unwrap_or_default(),
+      Js::Array(items) => items
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v.boolean(&format!("approved.{i}")))
+        .collect::<Result<_>>()?,
+      v if v.is_nullish() => Vec::new(),
+      _ => return Err(BindingError::value("approved: expected an array of booleans")),
+    };
+    let text = match asked_from_request(request) {
       Ok(asked) => json!({
         "responses": asked
           .iter()
@@ -116,29 +203,41 @@ impl DevWallet {
       })
       .to_string(),
       Err(e) => json!({ "error": { "type": "reject", "msg": e } }).to_string(),
-    }
+    };
+    Ok(Js::String(text))
   }
 }
 
 /// A new key sealed under `passphrase` as `name`: the keystore record's
-/// text, which `pact`'s keystore reads as it is, or `{"error": ...}`.
-/// `secret` is the key as hex, or empty for a new random one.
-#[wasm_bindgen(js_name = sealKey)]
-#[must_use]
-pub fn seal_key(name: &str, secret: &str, passphrase: &str) -> String {
-  answer(seal_with(name, secret, passphrase, KdfParams::RECOMMENDED))
+/// text, which `pact`'s keystore reads as it is. `secret` is the key as
+/// hex, or empty for a new random one.
+///
+/// # Errors
+///
+/// A secret that is not 32 bytes of hex, an invalid name, or no randomness.
+pub fn seal_key(name: &Js, secret: &Js, passphrase: &Js) -> Result<Js> {
+  let name = name.text("name")?;
+  let secret = if secret.is_nullish() {
+    ""
+  } else {
+    secret.text("secret")?
+  };
+  let passphrase = passphrase.text("passphrase")?;
+  seal_with(name, secret, passphrase, KdfParams::RECOMMENDED)
+    .map(Js::String)
+    .map_err(wallet_err)
 }
 
-/// A keystore record's name and public key, read without its passphrase:
-/// JSON, or `{"error": ...}` for text that is not a record.
-#[wasm_bindgen(js_name = keyRecord)]
-#[must_use]
-pub fn key_record(record: &str) -> String {
-  answer(
-    KeyRecord::parse(record)
-      .map(|r| json!({ "name": r.name, "public": r.public }).to_string())
-      .ok_or_else(|| "not a pact keystore record of version 1".to_owned()),
-  )
+/// A keystore record's name and public key, read without its passphrase.
+///
+/// # Errors
+///
+/// Text that is not a keystore record of version 1.
+pub fn key_record(record: &Js) -> Result<Js> {
+  let record = record.text("record")?;
+  KeyRecord::parse(record)
+    .map(|r| Js::object([("name", Js::String(r.name)), ("public", Js::String(r.public))]))
+    .ok_or_else(|| wallet_err("not a pact keystore record of version 1"))
 }
 
 /// [`seal_key`] at a chosen cost, for tests that cannot spend 64 MiB.
@@ -147,7 +246,7 @@ pub fn key_record(record: &str) -> String {
 ///
 /// A secret that is not 32 bytes of hex, an invalid name, or no
 /// randomness.
-pub fn seal_with(name: &str, secret: &str, passphrase: &str, params: KdfParams) -> Result<String, String> {
+pub fn seal_with(name: &str, secret: &str, passphrase: &str, params: KdfParams) -> std::result::Result<String, String> {
   let secret: [u8; 32] = if secret.is_empty() {
     random_bytes().map_err(|e| e.to_string())?
   } else {
@@ -163,7 +262,7 @@ pub fn seal_with(name: &str, secret: &str, passphrase: &str, params: KdfParams) 
 
 /// The commands of a quicksign request (`commandSigDatas`, or
 /// Chainweaver's `cmdSigDatas`), each with its hash computed from its text.
-pub(crate) fn asked_from_request(request: &str) -> Result<Vec<SigData>, String> {
+pub(crate) fn asked_from_request(request: &str) -> std::result::Result<Vec<SigData>, String> {
   let json: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
   let list = json
     .get("commandSigDatas")
@@ -185,7 +284,7 @@ pub(crate) fn asked_from_request(request: &str) -> Result<Vec<SigData>, String> 
           let key = s["pubKey"].as_str().ok_or("a signer without its key")?.to_owned();
           Ok((key, s["sig"].as_str().map(str::to_owned)))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<std::result::Result<Vec<_>, String>>()?;
       Ok(SigData {
         hash: PactHash::of(cmd.as_bytes()),
         sigs,
@@ -196,52 +295,6 @@ pub(crate) fn asked_from_request(request: &str) -> Result<Vec<SigData>, String> 
 }
 
 impl DevWallet {
-  fn set_allowed(&mut self, network: &str, on: bool) -> Result<(), String> {
-    if network == MAINNET {
-      return Err("the development wallet never signs for mainnet01".to_owned());
-    }
-    if on {
-      self.allowed.insert(network.to_owned());
-    } else {
-      self.allowed.remove(network);
-    }
-    Ok(())
-  }
-
-  fn hold_dev(&mut self, accounts: &str) -> Result<(), String> {
-    let list: Vec<Value> = serde_json::from_str(accounts).map_err(|e| e.to_string())?;
-    for account in list {
-      let name = account["name"].as_str().unwrap_or_default().to_owned();
-      let secret: [u8; 32] = account["secret"]
-        .as_str()
-        .and_then(|s| kda_pact_crypto::decode_base16(s.as_bytes()).ok())
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| format!("{name}: a secret key is 32 bytes of hex"))?;
-      let key = KeyFile {
-        public: kda_pact_crypto::ed25519_public_key(&secret),
-        secret,
-      };
-      if self.keys.iter().any(|k| k.key.public == key.public) {
-        continue;
-      }
-      self.keys.push(Held { name, key, dev: true });
-    }
-    Ok(())
-  }
-
-  fn open(&mut self, record: &str, passphrase: &str) -> Result<String, String> {
-    let record = KeyRecord::parse(record).ok_or("not a pact keystore record of version 1")?;
-    let key = record.open(passphrase).map_err(|e| e.to_string())?;
-    let public = key.public_hex();
-    self.keys.retain(|k| k.key.public_hex() != public);
-    self.keys.push(Held {
-      name: record.name.clone(),
-      key,
-      dev: false,
-    });
-    Ok(json!({ "name": record.name, "public": public }).to_string())
-  }
-
   fn holding(&self, public: &str) -> Option<&Held> {
     self.keys.iter().find(|k| k.key.public_hex() == public)
   }

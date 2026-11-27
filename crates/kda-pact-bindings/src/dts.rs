@@ -186,3 +186,15 @@ pub fn runtime() -> String {
     &items,
   )
 }
+
+/// The toolchain surface's declarations.
+#[cfg(feature = "toolchain")]
+#[must_use]
+pub fn toolchain() -> String {
+  let items: Vec<Item> = crate::for_each_toolchain!(dts_items);
+  render(
+    "The native module of @pact-toolbox/toolchain and @pact-toolbox/toolchain-wasm.",
+    crate::toolchain::SHAPES,
+    &items,
+  )
+}
