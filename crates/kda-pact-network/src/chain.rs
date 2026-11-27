@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, HeaderFields};
 use kda_chainweb_mempool::{Checked, Config, Mempool, Transaction};
@@ -16,9 +17,9 @@ use kda_chainweb_spv::{self as spv, HeaderOracle};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult};
 use kda_pact_crypto::PactHash;
-use kda_pact_db::{DbError, DefPactExec, ExecutionMode, TxId};
+use kda_pact_db::{DbError, DefPactExec, ExecutionMode, TxId, WriteType};
 use kda_pact_num::Decimal;
-use kda_pact_value::{KeySet, KeySetName, Object, Text};
+use kda_pact_value::{Field, KeySet, KeySetName, ModuleName, Object, PactValue, TableName, Text};
 use kda_pact_vm::{ChainData, Machine, PactError, SpvSupport};
 
 use crate::genesis::GenesisTx;
@@ -308,6 +309,29 @@ impl Chain {
     let db = self.state.db();
     db.begin_tx(ExecutionMode::Transactional)?;
     db.write_keyset(name, keyset)?;
+    db.commit_tx().map(drop)
+  }
+
+  /// Writes a coin account into the state: its row in `coin`'s table, as
+  /// `coin.create-account` and a credit would leave it.
+  pub(crate) fn seed_account(&mut self, account: &crate::install::SeededAccount) -> Result<(), DbError> {
+    let table = TableName {
+      name: Text::from("coin-table"),
+      module: ModuleName::new("coin", None),
+    };
+    let row = Object::from_fields([
+      (
+        Field(Text::from("balance")),
+        PactValue::Decimal(account.balance.clone()),
+      ),
+      (
+        Field(Text::from("guard")),
+        PactValue::Guard(Arc::new(account.guard.clone())),
+      ),
+    ]);
+    let db = self.state.db();
+    db.begin_tx(ExecutionMode::Transactional)?;
+    db.write_row(WriteType::Insert, &table, &account.name, Arc::new(row))?;
     db.commit_tx().map(drop)
   }
 

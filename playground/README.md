@@ -77,6 +77,29 @@ bun run check      # barq check
   modules, each opening its page, and the network's development accounts.
   Without a `pact.toml`, Deploy offers `pact new`'s files.
   `src/pact/deploy.ts` reads the report.
+- `src/wallet`, `src/views/WalletView.tsx` and `src/worker/wallet.worker.ts`:
+  the development wallet. Its own keys are the keystore's records, kept in
+  IndexedDB as they are and sealed and opened in Rust inside a worker of
+  their own; locking ends the worker. It holds the local network's
+  development accounts too. Every call and deploy is signed through it by
+  quicksign: the session builds the command unsigned, the wallet answers,
+  and the session verifies each signature in Rust before anything is sent
+  (`src/pact/signing.ts`). The gate is in Rust, on the payload: mainnet
+  never, testnet only once turned on with a warning, a development key on
+  the local network only. A development account signing on the local
+  network asks nothing; every other signature opens the approval dialog
+  (`Approval.tsx`). `wallet.html` mounts the same wallet in a shadow root,
+  as a page of any framework would.
+  Fund asks testnet06's coin faucet for 20 KDA; the local network has the
+  same faucet module at the same principal (`packages/faucet`), so it
+  funds the same way locally, run by `kda-pact-accounts`' funding flow
+  with its node requests answered by the in-browser network.
+- The status bar's network picks where the playground reads and calls: the
+  local network, testnet06, mainnet01 (from `kda-chainweb-version`) or a
+  node by its URL. A real network is read through the shared Rust client's
+  fetch transport, which the playground does not have yet; until then a
+  real network shows what it waits for.
+- `src/pact/wasm.ts`: the one module the workers reach the wasm through.
 - `src/shell.ts`: the few classes arc has no pattern for (the activity
   bar, a view that fills the side bar) and the delay before a quick run
   shows as a task.

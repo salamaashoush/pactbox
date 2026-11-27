@@ -38,7 +38,7 @@ mod tx;
 
 pub use chain::{Block, Chain, ChainSpv};
 pub use genesis::{Account, GenesisTx};
-pub use install::{LocalFile, LocalPackage, prelude};
+pub use install::{FAUCET_ACCOUNT, FAUCET_NAMESPACE, LocalFile, LocalPackage, SeededAccount, prelude};
 pub use kda_chainweb_mempool::{InsertError, Limits, Rejected};
 pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalResult, Miner, MiningPolicy};
 pub use kda_chainweb_spv::{OutputProof, ProofError};

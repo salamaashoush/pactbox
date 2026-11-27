@@ -10,7 +10,11 @@ use std::sync::Arc;
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{Command, PactResult};
 use kda_pact_crypto::decode_base16;
-use kda_pact_value::{Field, Guard, KeySet, KeySetName, KeySetPredicate, NamespaceName, Object, PactValue, Text};
+use kda_pact_num::{Decimal, Integer};
+use kda_pact_value::{
+  CapabilityGuard, Field, Guard, KeySet, KeySetName, KeySetPredicate, NamespaceName, Object, PactValue, QualifiedName,
+  Text,
+};
 
 use crate::genesis::ACCOUNTS;
 use crate::network::{Network, NetworkError};
@@ -31,6 +35,18 @@ pub struct LocalPackage {
   pub keysets: Vec<KeySetName>,
   /// Sent in order, each as one transaction signed by the operator.
   pub files: Vec<LocalFile>,
+  /// Coin accounts the package's code holds, funded as its own network
+  /// has them: written into the genesis state, since no transaction can
+  /// fund an account without debiting another's.
+  pub accounts: Vec<SeededAccount>,
+}
+
+/// A coin account a local network starts with.
+#[derive(Clone, Debug)]
+pub struct SeededAccount {
+  pub name: String,
+  pub guard: Guard,
+  pub balance: Decimal,
 }
 
 #[derive(Clone, Debug)]
@@ -57,8 +73,58 @@ macro_rules! prelude_file {
   };
 }
 
+/// testnet06's coin faucet: its module, its namespace (a principal one on
+/// testnet06, registered here for the operator) and its admin keyset.
+pub const FAUCET_NAMESPACE: &str = "n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49";
+
+/// The faucet's own account, the principal of its gas-payer guard: the
+/// same as testnet06's, since the module and namespace are the same.
+pub const FAUCET_ACCOUNT: &str = "c:Ecwy85aCW3eogZUnIQxknH8tG8uXHM5QiC__jeI0nWA";
+
+/// What the local faucet holds on each chain.
+const FAUCET_FUNDS: i64 = 1_000_000;
+
+/// The faucet as testnet06 has it: its module, its admin keyset and its
+/// history table, and its account (which its deploy script opens with
+/// `init`) seeded with funds, guarded as `create-gas-payer-guard` guards
+/// it.
+fn faucet() -> LocalPackage {
+  let text = |s: &str| PactValue::String(Text::from(s));
+  let admin = format!("{FAUCET_NAMESPACE}.admin-keyset");
+  let data = PactValue::Object(Arc::new(Object::from_fields([
+    (Field(Text::from("coin-faucet-namespace")), text(FAUCET_NAMESPACE)),
+    (Field(Text::from("coin-faucet-admin-keyset-name")), text(&admin)),
+  ])));
+  let allow_funding = QualifiedName::parse(&format!("{FAUCET_NAMESPACE}.coin-faucet.ALLOW_FUNDING"))
+    .unwrap_or_else(|| unreachable!("a qualified name"));
+  LocalPackage {
+    namespace: NamespaceName(Text::from(FAUCET_NAMESPACE)),
+    root_keysets: Vec::new(),
+    keysets: vec![KeySetName::parse(&admin).unwrap_or_else(|| unreachable!("a keyset name"))],
+    files: vec![LocalFile {
+      name: "packages/faucet/coin-faucet.pact".to_owned(),
+      code: format!(
+        "(namespace \"{FAUCET_NAMESPACE}\")\n{}\n(create-table history-table)",
+        include_str!("../../../packages/faucet/coin-faucet.pact")
+      ),
+      data,
+    }],
+    accounts: vec![SeededAccount {
+      name: FAUCET_ACCOUNT.to_owned(),
+      guard: Guard::Capability(CapabilityGuard {
+        name: allow_funding,
+        args: Vec::new(),
+        pact_id: None,
+      }),
+      balance: Decimal::from_integer(Integer::from(FAUCET_FUNDS)),
+    }],
+  }
+}
+
 /// mainnet01's `kip.account-protocols-v1` and the `util` modules, from
-/// their stored code; the order is the one their references need.
+/// their stored code; the order is the one their references need. Then
+/// testnet06's coin faucet, so funding an account works locally as it
+/// does there.
 #[must_use]
 pub fn prelude() -> Vec<LocalPackage> {
   vec![
@@ -67,6 +133,7 @@ pub fn prelude() -> Vec<LocalPackage> {
       root_keysets: Vec::new(),
       keysets: Vec::new(),
       files: vec![prelude_file!("kip", "kip/account-protocols-v1.pact")],
+      accounts: Vec::new(),
     },
     LocalPackage {
       namespace: NamespaceName(Text::from("util")),
@@ -77,7 +144,9 @@ pub fn prelude() -> Vec<LocalPackage> {
         prelude_file!("util", "util/guards.pact"),
         prelude_file!("util", "util/guards1.pact"),
       ],
+      accounts: Vec::new(),
     },
+    faucet(),
   ]
 }
 

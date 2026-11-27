@@ -7,19 +7,22 @@
  * `{ id, result }`; a call that traps answers `{ id, stopped }` and the
  * worker closes, since the instance is unusable after a trap.
  */
-import init, {
-  Playground,
+import {
   builtinDoc,
   builtinPages,
   format,
+  init,
   isIncomplete,
   keygen,
   listTests,
+  networks,
   outline,
+  Playground,
   scaffold,
+  sumDecimals,
   takePanic,
   version,
-} from "../wasm/kda_pact_wasm.js";
+} from "../pact/wasm.ts";
 
 import type { SessionRequest } from "../pact/protocol.ts";
 
@@ -52,7 +55,9 @@ function answer(request: SessionRequest): unknown {
     case "check":
       return JSON.parse(p.check(request.params[0], request.params[1]));
     case "format":
-      return JSON.parse(format(request.params[0], request.params[1], request.params[2]));
+      return JSON.parse(
+        format(request.params[0], request.params[1], request.params[2]),
+      );
     case "listTests":
       return JSON.parse(listTests(request.params[0], request.params[1]));
     case "isIncomplete":
@@ -65,12 +70,18 @@ function answer(request: SessionRequest): unknown {
       return JSON.parse(builtinPages());
     case "version":
       return version();
-    case "deploy":
-      return JSON.parse(
-        p.deployWatched(request.params[0], (step: string) => {
-          self.postMessage({ id: request.id, progress: JSON.parse(step) });
-        }),
-      );
+    case "deployBegin":
+      return JSON.parse(p.deployBegin(request.params[0]));
+    case "deployAnswer":
+      return JSON.parse(p.deployAnswer(request.params[0]));
+    case "networks":
+      return JSON.parse(networks());
+    case "fund":
+      return JSON.parse(p.fund(...request.params));
+    case "sumDecimals":
+      return sumDecimals(JSON.stringify(request.params[0])) ?? null;
+    case "submit":
+      return JSON.parse(p.submit(request.params[0], request.params[1]));
     case "deploySetup":
       return JSON.parse(p.deploySetup());
     case "devAccounts":
@@ -84,10 +95,10 @@ function answer(request: SessionRequest): unknown {
       return null;
     case "local":
       return JSON.parse(p.local(request.params[0], request.params[1]));
-    case "send":
-      return JSON.parse(p.send(request.params[0]));
     case "poll":
-      return JSON.parse(p.poll(request.params[0], JSON.stringify(request.params[1])));
+      return JSON.parse(
+        p.poll(request.params[0], JSON.stringify(request.params[1])),
+      );
     case "modules":
       return JSON.parse(p.modules(request.params[0]));
     case "describe":
@@ -96,6 +107,10 @@ function answer(request: SessionRequest): unknown {
       return JSON.parse(p.surface(request.params[0], request.params[1]));
     case "call":
       return JSON.parse(p.call(JSON.stringify(request.params[0])));
+    case "build":
+      return JSON.parse(
+        p.call(JSON.stringify({ ...request.params[0], mode: "build" })),
+      );
     case "outline":
       return JSON.parse(outline(request.params[0]));
     case "rows":

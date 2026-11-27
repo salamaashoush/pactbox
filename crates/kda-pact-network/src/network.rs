@@ -240,6 +240,11 @@ impl Network {
           .seed_keyset(name, operator_keyset())
           .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
       }
+      for account in packages.iter().flat_map(|p| &p.accounts) {
+        chain
+          .seed_account(account)
+          .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
+      }
       chain.seal_genesis(fields);
       chains.push(chain);
     }

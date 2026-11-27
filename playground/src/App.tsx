@@ -73,6 +73,7 @@ import { Minimize2 } from "@barqjs/lucide/icons/minimize-2";
 import { Network } from "@barqjs/lucide/icons/network";
 import { Play } from "@barqjs/lucide/icons/play";
 import { Rocket } from "@barqjs/lucide/icons/rocket";
+import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
 import { Search } from "@barqjs/lucide/icons/search";
 import { Share2 } from "@barqjs/lucide/icons/share-2";
 import { WandSparkles } from "@barqjs/lucide/icons/wand-sparkles";
@@ -91,12 +92,14 @@ import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
 import type {
   DeploySetup,
+  PublicNetwork,
   StepProgress,
   CallAnswer,
   CallRequest,
   ChainResult,
   DeployOutcome,
   DeployReport,
+  DevAccount,
   DevNetwork,
   RunResult,
   SourceSpan,
@@ -121,6 +124,12 @@ import {
 import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
+import { FUND_AMOUNT, WalletView } from "./views/WalletView.tsx";
+import { approveSigning } from "./views/Approval.tsx";
+import { DevWallet } from "./wallet/devwallet.ts";
+import type { HeldKey } from "./wallet/protocol.ts";
+import { deployWith, sendCall } from "./pact/signing.ts";
+import { literal } from "./pact/modules.ts";
 import { TransactionsPanel } from "./views/TransactionsPanel.tsx";
 import {
   type Transaction,
@@ -131,16 +140,9 @@ import {
 } from "./pact/transactions.ts";
 import { type Described, ModulesView } from "./views/ModulesView.tsx";
 import { type Match, SearchView } from "./views/SearchView.tsx";
+import { THEME } from "./theme.ts";
 
 const SEVERITIES = ["error", "warning", "info", "hint"] as const;
-
-/** An editor's chrome: small corners and 13px interface text, as an IDE sets them. */
-const THEME = {
-  base: "neutral",
-  accent: "blue",
-  radius: "0.375rem",
-  tokens: { light: { "text-sm": "0.8125rem", "text-sm--line-height": "calc(1.125 / 0.8125)" } },
-} as const;
 
 /** How long work runs before the status bar says so: a quick run never flashes a task. */
 const BUSY_AFTER_MS = 200;
@@ -175,20 +177,37 @@ function storedSettings(): Settings {
 /** The server's settings: a browser has no SMT solver, so no Verify lens. */
 function serverSettings(settings: Settings): unknown {
   return {
-    codeLens: { verify: false, references: settings.references, run: settings.run },
-    inlayHints: { parameterNames: settings.parameterNames, types: settings.types },
+    codeLens: {
+      verify: false,
+      references: settings.references,
+      run: settings.run,
+    },
+    inlayHints: {
+      parameterNames: settings.parameterNames,
+      types: settings.types,
+    },
   };
 }
 
-type View = "explorer" | "modules" | "search" | "tests" | "deploy";
+type View = "explorer" | "modules" | "search" | "tests" | "deploy" | "wallet";
 type Bottom = "console" | "problems" | "output" | "transactions";
-type Pick = "example" | "chain" | "account" | "module";
+type Pick = "example" | "chain" | "account" | "module" | "network";
+
+/** Where the playground reads and calls: the in-browser network, or a real one. */
+type Target =
+  | { kind: "local" }
+  | { kind: "public"; id: string; count: number }
+  | { kind: "custom"; url: string };
 
 const PICKS: Record<Pick, { title: string; placeholder: string }> = {
   example: { title: "Open example", placeholder: "Open an example" },
   chain: { title: "Choose chain", placeholder: "Choose a chain" },
   account: { title: "Choose account", placeholder: "Choose an account" },
   module: { title: "Open module", placeholder: "Open a module on this chain" },
+  network: {
+    title: "Choose network",
+    placeholder: "Choose where to read and call",
+  },
 };
 
 const VIEWS: readonly {
@@ -198,18 +217,51 @@ const VIEWS: readonly {
   keys?: string;
   shortcut?: string;
 }[] = [
-  { id: "explorer", label: "Explorer", icon: <Files />, keys: "mod+shift+e", shortcut: "⇧⌘E" },
-  { id: "modules", label: "Modules", icon: <Library />, keys: "mod+shift+m", shortcut: "⇧⌘M" },
-  { id: "search", label: "Search", icon: <Search />, keys: "mod+shift+f", shortcut: "⇧⌘F" },
+  {
+    id: "explorer",
+    label: "Explorer",
+    icon: <Files />,
+    keys: "mod+shift+e",
+    shortcut: "⇧⌘E",
+  },
+  {
+    id: "modules",
+    label: "Modules",
+    icon: <Library />,
+    keys: "mod+shift+m",
+    shortcut: "⇧⌘M",
+  },
+  {
+    id: "search",
+    label: "Search",
+    icon: <Search />,
+    keys: "mod+shift+f",
+    shortcut: "⇧⌘F",
+  },
   { id: "tests", label: "Tests", icon: <FlaskConical /> },
-  { id: "deploy", label: "Deploy and run", icon: <Rocket />, keys: "mod+shift+d", shortcut: "⇧⌘D" },
+  {
+    id: "deploy",
+    label: "Deploy and run",
+    icon: <Rocket />,
+    keys: "mod+shift+d",
+    shortcut: "⇧⌘D",
+  },
+  // Not ⇧⌘W: browsers close the window on it.
+  {
+    id: "wallet",
+    label: "Wallet",
+    icon: <WalletIcon />,
+    keys: "mod+shift+k",
+    shortcut: "⇧⌘K",
+  },
 ];
 
 /** The parts F6 moves between, and what in each takes focus. */
 const PARTS = [
   {
     id: "side-bar",
-    focus: "[role=region]:not([hidden]) [role=treegrid], [role=region]:not([hidden]) input",
+    focus:
+      "[role=region]:not([hidden]) [role=treegrid], [role=region]:not([hidden]) input",
   },
   { id: "editor-area", focus: "[role=tabpanel]:not([hidden]) .cm-content" },
   { id: "bottom-panel", focus: "[role=tab][aria-selected=true]" },
@@ -230,7 +282,9 @@ function languageName(path: string | undefined): string {
   return "Plain text";
 }
 
-function isPosition(value: unknown): value is { line: number; character: number } {
+function isPosition(
+  value: unknown,
+): value is { line: number; character: number } {
   if (typeof value !== "object" || value === null) return false;
   const at = value as { line?: unknown; character?: unknown };
   return typeof at.line === "number" && typeof at.character === "number";
@@ -275,17 +329,32 @@ function testNode(path: string, run: RunResult): TestNode {
       status: "failed",
       failure: {
         message: run.error,
-        location: run.errorSpan === null ? undefined : locationOf(run.errorSpan),
+        location:
+          run.errorSpan === null ? undefined : locationOf(run.errorSpan),
       },
       location: run.errorSpan === null ? undefined : locationOf(run.errorSpan),
     });
   }
-  return { id: path, name: path, location: { uri: uriOf(path), line: 1 }, children };
+  return {
+    id: path,
+    name: path,
+    location: { uri: uriOf(path), line: 1 },
+    children,
+  };
 }
 
 function Playground() {
   const session = new Session();
-  registerPact(async () => (await session.call("builtinPages", [])).map(([name]) => name));
+  const wallet = new DevWallet();
+  wallet.onApproval(approveSigning);
+  /** The wallet's own keys it holds open, which sign beside the development accounts. */
+  const [walletKeys, setWalletKeys] = createSignal<readonly HeldKey[]>([]);
+  onCleanup(
+    wallet.onChange(() => setWalletKeys(wallet.held.filter((k) => !k.dev))),
+  );
+  registerPact(async () =>
+    (await session.call("builtinPages", [])).map(([name]) => name),
+  );
 
   const first = EXAMPLES[0]!;
   const fs = virtualFs(exampleTree(first.id));
@@ -296,7 +365,10 @@ function Playground() {
   const [bottom, setBottom] = createSignal<Bottom>("console");
   const [tests, setTests] = createSignal<TestNode[]>([]);
   const [running, setRunning] = createSignal(false);
-  const [cursor, setCursor] = createSignal<StatusCursor>({ line: 1, column: 1 });
+  const [cursor, setCursor] = createSignal<StatusCursor>({
+    line: 1,
+    column: 1,
+  });
   const [sharing, setSharing] = createSignal(false);
   const [report, setReport] = createSignal<DeployReport | undefined>();
   const [network, setNetwork] = createSignal<DevNetwork | undefined>();
@@ -309,8 +381,14 @@ function Playground() {
   const [chain, setChain] = createSignal(0);
   const [account, setAccount] = createSignal<string | undefined>();
   const [pick, setPick] = createSignal<Pick | undefined>();
+  const [target, setTarget] = createSignal<Target>({ kind: "local" });
+  const [publicNetworks, setPublicNetworks] = createSignal<
+    readonly PublicNetwork[]
+  >([]);
   const [moduleNames, setModuleNames] = createSignal<readonly string[]>([]);
-  const [chainDocs, setChainDocs] = createSignal<ReadonlyMap<string, ChainDoc>>(new Map());
+  const [chainDocs, setChainDocs] = createSignal<ReadonlyMap<string, ChainDoc>>(
+    new Map(),
+  );
   /** Module pages open in the editor area. */
   const [pages, setPages] = createSignal<
     ReadonlyMap<
@@ -324,7 +402,8 @@ function Playground() {
       }
     >
   >(new Map());
-  const [transactions, setTransactions] = createSignal<readonly Transaction[]>(loadTransactions());
+  const [transactions, setTransactions] =
+    createSignal<readonly Transaction[]>(loadTransactions());
   const [transaction, setTransaction] = createSignal<string | undefined>();
   /** Moves whenever the chains' state may have changed: a send, a deploy, a reset. */
   const [ledger, setLedger] = createSignal(0);
@@ -350,14 +429,22 @@ function Playground() {
 
   function log(source: string, level: LogEntry["level"], text: string): void {
     logged += 1;
-    const entry: LogEntry = { id: String(logged), time: new Date(), source, level, text };
+    const entry: LogEntry = {
+      id: String(logged),
+      time: new Date(),
+      source,
+      level,
+      text,
+    };
     setOutput((before) => [...before, entry]);
   }
 
   const client = languageClient({
     transport: () =>
       portTransport(
-        new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), { type: "module" }),
+        new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), {
+          type: "module",
+        }),
       ),
     rootUri: ROOT_URI,
     languageId: "pact",
@@ -373,14 +460,19 @@ function Playground() {
     onMessage: (message) => {
       log(
         "language server",
-        message.type === "error" ? "error" : message.type === "warning" ? "warn" : "info",
+        message.type === "error"
+          ? "error"
+          : message.type === "warning"
+            ? "warn"
+            : "info",
         message.message,
       );
       if (message.type === "error") toast(message.message);
     },
     onCommand: lensCommand,
     initializationOptions: { pact: serverSettings(settings()) },
-    configuration: (section) => (section === "pact" ? serverSettings(settings()) : null),
+    configuration: (section) =>
+      section === "pact" ? serverSettings(settings()) : null,
   });
 
   function change(next: Partial<Settings>): void {
@@ -397,7 +489,10 @@ function Playground() {
    * page's session, so its output reaches the console and the tests, and a
    * reference count opens the references panel.
    */
-  function lensCommand(command: { command: string; arguments?: unknown[] }): boolean {
+  function lensCommand(command: {
+    command: string;
+    arguments?: unknown[];
+  }): boolean {
     const [uri, at] = command.arguments ?? [];
     if (typeof uri !== "string") return false;
     if (command.command === "pact.run") {
@@ -406,7 +501,9 @@ function Playground() {
     }
     if (command.command === "pact.showReferences" && isPosition(at)) {
       withEditor(tabOf(uri), (view) => {
-        const line = view.state.doc.line(Math.min(at.line + 1, view.state.doc.lines));
+        const line = view.state.doc.line(
+          Math.min(at.line + 1, view.state.doc.lines),
+        );
         view.dispatch({
           selection: { anchor: Math.min(line.from + at.character, line.to) },
           scrollIntoView: true,
@@ -428,7 +525,8 @@ function Playground() {
 
   /** Every Pact file is open in the server, shown or not, so `load` and names resolve across them. */
   function syncServer(): void {
-    for (const path of fs.files().filter(isPact)) client.open(uriOf(path), fs.read(path) ?? "");
+    for (const path of fs.files().filter(isPact))
+      client.open(uriOf(path), fs.read(path) ?? "");
   }
 
   /** A manifest edit changes the networks and signers: read them again once typing pauses. */
@@ -452,6 +550,7 @@ function Playground() {
 
   onSettled(() => {
     syncServer();
+    void session.call("networks", []).then(setPublicNetworks);
     void refreshNetwork();
     void readUrlState<unknown>({ key: SHARE_KEY }).then((shared) => {
       if (!isShared(shared)) return;
@@ -486,21 +585,29 @@ function Playground() {
   }
 
   function show(path: string): void {
-    if (fs.entry(path)?.kind !== "file" && !chainDocs().has(path) && !pages().has(path)) return;
+    if (
+      fs.entry(path)?.kind !== "file" &&
+      !chainDocs().has(path) &&
+      !pages().has(path)
+    )
+      return;
     if (!open().includes(path)) setOpen([...open(), path]);
     setActive(path);
   }
 
   function retarget(from: string, to: string): void {
     const moved = (path: string): string =>
-      path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path;
+      path === from || path.startsWith(`${from}/`)
+        ? to + path.slice(from.length)
+        : path;
     setOpen(open().map(moved));
     const current = active();
     if (current !== undefined) setActive(moved(current));
   }
 
   function forget(gone: string): void {
-    const kept = (path: string): boolean => path !== gone && !path.startsWith(`${gone}/`);
+    const kept = (path: string): boolean =>
+      path !== gone && !path.startsWith(`${gone}/`);
     const left = open().filter(kept);
     setOpen(left);
     if (!kept(active() ?? "")) setActive(left[0]);
@@ -529,7 +636,9 @@ function Playground() {
   function run(): void {
     const path = entry();
     if (path === undefined) {
-      toast("Nothing to run", { description: "Add a .repl script to the workspace." });
+      toast("Nothing to run", {
+        description: "Add a .repl script to the workspace.",
+      });
       return;
     }
     runScript(path);
@@ -546,7 +655,10 @@ function Playground() {
           : await session.call("runUnit", [path, line]);
       const what = line === undefined ? path : `${path}:${String(line + 1)}`;
       repl?.print({ kind: "info", text: `Ran ${what}` }, ...outputsOf(result));
-      setTests([testNode(path, result), ...tests().filter((node) => node.id !== path)]);
+      setTests([
+        testNode(path, result),
+        ...tests().filter((node) => node.id !== path),
+      ]);
     });
   }
 
@@ -558,7 +670,10 @@ function Playground() {
       // so the results fill rows that are already there.
       const queued = await Promise.all(
         paths.map(async (path): Promise<TestNode> => {
-          const units = await session.call("listTests", [path, fs.read(path) ?? ""]);
+          const units = await session.call("listTests", [
+            path,
+            fs.read(path) ?? "",
+          ]);
           return {
             id: path,
             name: path,
@@ -583,7 +698,9 @@ function Playground() {
         const node = testNode(path, result);
         nodes.push(node);
         setTests([...nodes, ...tests().slice(nodes.length)]);
-        const failed = (node.children ?? []).filter((t) => t.status === "failed").length;
+        const failed = (node.children ?? []).filter(
+          (t) => t.status === "failed",
+        ).length;
         const passed = (node.children ?? []).length - failed;
         log(
           "tests",
@@ -631,12 +748,16 @@ function Playground() {
     await session.call("setFiles", [filesOf(fs)]);
     const next = await session.call("devAccounts", []);
     setNetwork(next);
+    if ("accounts" in next) void wallet.holdDevAccounts(next.accounts);
     setSetup(await session.call("deploySetup", []));
     if ("accounts" in next) {
       const names = next.accounts.map((a) => a.name);
       const current = account();
       if (current === undefined || !names.includes(current)) {
-        setAccount(next.accounts.find((a) => !a.name.startsWith("sender"))?.name ?? names[0]);
+        setAccount(
+          next.accounts.find((a) => !a.name.startsWith("sender"))?.name ??
+            names[0],
+        );
       }
       if (!next.chains.includes(chain())) setChain(next.chains[0] ?? 0);
     }
@@ -660,9 +781,7 @@ function Playground() {
         // The plan first, so every step has its row before any lands.
         const planned = await session.call("plan", [deployNetwork()]);
         if ("outcomes" in planned) setReport(planned);
-        const next = await session.call("deploy", [deployNetwork()], (value) => {
-          land(value as StepProgress);
-        });
+        const next = await deployWith(session, wallet, deployNetwork(), land);
         setReport(next);
         void collectDeployed(next);
         if ("outcomes" in next) {
@@ -670,7 +789,11 @@ function Playground() {
             const sent = fromDeploy(o);
             if (sent !== undefined) record(sent);
             const level =
-              o.status === "failed" ? "error" : o.status === "refused" ? "warn" : "info";
+              o.status === "failed"
+                ? "error"
+                : o.status === "refused"
+                  ? "warn"
+                  : "info";
             log(
               "deploy",
               level,
@@ -684,7 +807,8 @@ function Playground() {
         setLedger(ledger() + 1);
         await refreshNetwork();
       } catch (error) {
-        const why = error instanceof SessionStopped ? error.message : String(error);
+        const why =
+          error instanceof SessionStopped ? error.message : String(error);
         const text = `Stopped: ${why}. The session and its network started over.`;
         setReport({ error: text });
         log("deploy", "error", text);
@@ -699,7 +823,9 @@ function Playground() {
     setReport((current) => {
       if (current === undefined || !("outcomes" in current)) return current;
       const outcomes = [...current.outcomes];
-      const i = outcomes.findIndex((o) => o.step === progress.step && o.chain === progress.chain);
+      const i = outcomes.findIndex(
+        (o) => o.step === progress.step && o.chain === progress.chain,
+      );
       const before = outcomes[i];
       const next: DeployOutcome = {
         step: progress.step,
@@ -708,7 +834,8 @@ function Playground() {
         action: before?.action ?? "",
         detail: progress.detail ?? before?.detail ?? "",
         gas: before?.gas ?? null,
-        "request-key": progress["request-key"] ?? before?.["request-key"] ?? null,
+        "request-key":
+          progress["request-key"] ?? before?.["request-key"] ?? null,
       };
       if (i === -1) outcomes.push(next);
       else outcomes[i] = next;
@@ -727,7 +854,8 @@ function Playground() {
     );
     const names: string[] = [];
     for (const path of files) {
-      for (const m of await session.call("outline", [fs.read(path) ?? ""])) names.push(m.name);
+      for (const m of await session.call("outline", [fs.read(path) ?? ""]))
+        names.push(m.name);
     }
     setDeployed(names);
   }
@@ -744,7 +872,8 @@ function Playground() {
       action: async (name) => {
         const files = await session.call("scaffold", [name.trim()]);
         if ("error" in files) throw new Error(files.error);
-        for (const file of files) if (!fs.exists(file.path)) fs.write(file.path, file.contents);
+        for (const file of files)
+          if (!fs.exists(file.path)) fs.write(file.path, file.contents);
         made = files.find((file) => file.path.endsWith(".pact"))?.path;
       },
     });
@@ -806,10 +935,14 @@ function Playground() {
       ...part,
       element: document.getElementById(part.id),
     })).filter(
-      (part) => part.element !== null && part.element.getAttribute("data-panel-size") !== "0",
+      (part) =>
+        part.element !== null &&
+        part.element.getAttribute("data-panel-size") !== "0",
     );
     if (parts.length === 0) return;
-    const at = parts.findIndex((part) => part.element?.contains(document.activeElement) === true);
+    const at = parts.findIndex(
+      (part) => part.element?.contains(document.activeElement) === true,
+    );
     const next = parts[(at + step + parts.length) % parts.length];
     next?.element?.querySelector<HTMLElement>(next.focus)?.focus();
   }
@@ -842,7 +975,8 @@ function Playground() {
         file.diagnostics.map((one, at) => ({
           id: `${file.uri}#${String(at)}`,
           severity: SEVERITIES[(one.severity ?? 1) - 1] ?? "error",
-          message: typeof one.message === "string" ? one.message : one.message.value,
+          message:
+            typeof one.message === "string" ? one.message : one.message.value,
           location: {
             uri: file.uri,
             line: one.range.start.line + 1,
@@ -879,12 +1013,16 @@ function Playground() {
 
   const accounts = () => {
     const current = network();
-    return current !== undefined && "accounts" in current ? current.accounts : [];
+    return current !== undefined && "accounts" in current
+      ? current.accounts
+      : [];
   };
   /** Where the network comes from, for the status bar's words to a screen reader. */
   const networkSource = () => {
     const current = network();
-    return current !== undefined && "project" in current && current.project !== null
+    return current !== undefined &&
+      "project" in current &&
+      current.project !== null
       ? `the local network of ${current.project}`
       : "the playground's own network";
   };
@@ -908,14 +1046,22 @@ function Playground() {
         { label: "Format document", keys: "mod+s", onSelect: format },
         { label: "Open example", onSelect: () => setPick("example") },
         { label: "Open module", keys: "mod+alt+o", onSelect: chooseModule },
-        { label: "Share workspace", keys: "mod+shift+s", onSelect: () => setSharing(true) },
+        {
+          label: "Share workspace",
+          keys: "mod+shift+s",
+          onSelect: () => setSharing(true),
+        },
       ],
     },
     {
       heading: "Run",
       actions: [
         { label: "Run script", keys: "mod+enter", onSelect: run },
-        { label: "Run all tests", keys: "mod+shift+t", onSelect: () => runTests(scripts()) },
+        {
+          label: "Run all tests",
+          keys: "mod+shift+t",
+          onSelect: () => runTests(scripts()),
+        },
         { label: "Deploy project", keys: "mod+alt+d", onSelect: deploy },
         { label: "Choose chain", onSelect: () => setPick("chain") },
         { label: "Choose account", onSelect: () => setPick("account") },
@@ -933,16 +1079,32 @@ function Playground() {
         })),
         { label: "Toggle side bar", keys: "mod+b", onSelect: toggleSide },
         { label: "Toggle panel", keys: "mod+j", onSelect: togglePanel },
-        { label: "Show Console", keys: "g c", onSelect: () => showPanel("console") },
-        { label: "Show Problems", keys: "g p", onSelect: () => showPanel("problems") },
-        { label: "Show Output", keys: "g o", onSelect: () => showPanel("output") },
+        {
+          label: "Show Console",
+          keys: "g c",
+          onSelect: () => showPanel("console"),
+        },
+        {
+          label: "Show Problems",
+          keys: "g p",
+          onSelect: () => showPanel("problems"),
+        },
+        {
+          label: "Show Output",
+          keys: "g o",
+          onSelect: () => showPanel("output"),
+        },
         {
           label: "Show Transactions",
           keys: "g t",
           onSelect: () => showPanel("transactions"),
         },
         { label: "Focus next part", keys: "f6", onSelect: () => focusPart(1) },
-        { label: "Focus previous part", keys: "shift+f6", onSelect: () => focusPart(-1) },
+        {
+          label: "Focus previous part",
+          keys: "shift+f6",
+          onSelect: () => focusPart(-1),
+        },
         {
           label: "Focus REPL",
           keys: "mod+`",
@@ -958,7 +1120,11 @@ function Playground() {
       actions: [
         toggle("references", "Show reference counts", "Hide reference counts"),
         toggle("run", "Show run lenses", "Hide run lenses"),
-        toggle("parameterNames", "Show parameter names", "Hide parameter names"),
+        toggle(
+          "parameterNames",
+          "Show parameter names",
+          "Hide parameter names",
+        ),
         toggle("types", "Show inferred types", "Hide inferred types"),
       ],
     },
@@ -1000,6 +1166,41 @@ function Playground() {
             })),
           },
         ];
+      case "network":
+        return [
+          {
+            heading: "In the browser",
+            actions: [
+              {
+                label: `Local network, ${String(chains().length)} chains`,
+                icon: mark(target().kind === "local"),
+                onSelect: () => setTarget({ kind: "local" }),
+              },
+            ],
+          },
+          {
+            heading: "Public networks",
+            actions: publicNetworks().map((n) => ({
+              label: `${n.id}, ${String(n.count)} chains`,
+              icon: mark(
+                target().kind === "public" &&
+                  (target() as { id: string }).id === n.id,
+              ),
+              keywords: [n.signable ? "testnet" : "mainnet"],
+              onSelect: () =>
+                setTarget({ kind: "public", id: n.id, count: n.count }),
+            })),
+          },
+          {
+            heading: "Custom",
+            actions: [
+              {
+                label: "A node by its URL…",
+                onSelect: () => void chooseCustom(),
+              },
+            ],
+          },
+        ];
       case "account":
         return [
           {
@@ -1017,11 +1218,42 @@ function Playground() {
     }
   }
 
+  /** A node of the reader's own, by its service URL. */
+  async function chooseCustom(): Promise<void> {
+    const url = await confirm({
+      title: "A node by its URL",
+      description: "Its network id and chains come from the node's /info.",
+      confirmLabel: "Use this node",
+      field: {
+        kind: "text",
+        label: "Service URL",
+        placeholder: "https://node.example.com",
+        defaultValue:
+          target().kind === "custom" ? (target() as { url: string }).url : "",
+      },
+    });
+    const given = url?.value.trim() ?? "";
+    if (given !== "") setTarget({ kind: "custom", url: given });
+  }
+
+  /** The target in words, for the status bar. */
+  function targetText(): string {
+    const t = target();
+    if (t.kind === "local")
+      return `Local network · ${String(chains().length)} chains`;
+    if (t.kind === "public") return `${t.id} · ${String(t.count)} chains`;
+    return t.url.replace(/^https?:\/\//, "");
+  }
+
   function tabs(): TabItem[] {
     return open().map((path) => {
       const page = pages().get(path);
       if (page !== undefined) {
-        return { id: path, label: page.name, title: `${page.name} on chain ${String(page.chain)}` };
+        return {
+          id: path,
+          label: page.name,
+          title: `${page.name} on chain ${String(page.chain)}`,
+        };
       }
       const doc = chainDocs().get(path);
       return doc === undefined
@@ -1055,8 +1287,13 @@ function Playground() {
     const reveal = (): void => {
       if (line === undefined) return;
       withEditor(id, (view) => {
-        const target = view.state.doc.line(Math.min(line + 1, view.state.doc.lines));
-        view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true });
+        const target = view.state.doc.line(
+          Math.min(line + 1, view.state.doc.lines),
+        );
+        view.dispatch({
+          selection: { anchor: target.from },
+          scrollIntoView: true,
+        });
         view.focus();
       });
     };
@@ -1068,20 +1305,30 @@ function Playground() {
     void (async () => {
       const found = await session.call("describe", [at, name]);
       if (!("code" in found)) {
-        const why = "error" in found ? found.error : `chain ${String(at)} has no module ${name}`;
+        const why =
+          "error" in found
+            ? found.error
+            : `chain ${String(at)} has no module ${name}`;
         log("network", "error", why);
         toast(`Cannot open ${name}`, { description: why });
         return;
       }
-      setChainDocs(new Map([...chainDocs(), [id, { chain: at, name, code: found.code }]]));
+      setChainDocs(
+        new Map([...chainDocs(), [id, { chain: at, name, code: found.code }]]),
+      );
       serveModule(at, name, found.code);
       client.open(chainUri(at, name), found.code);
       setOpen([...open(), id]);
       setActive(id);
       if (line !== undefined) {
         awaiting.set(id, (view) => {
-          const target = view.state.doc.line(Math.min(line + 1, view.state.doc.lines));
-          view.dispatch({ selection: { anchor: target.from }, scrollIntoView: true });
+          const target = view.state.doc.line(
+            Math.min(line + 1, view.state.doc.lines),
+          );
+          view.dispatch({
+            selection: { anchor: target.from },
+            scrollIntoView: true,
+          });
         });
       }
       await serveDependencies(at, name);
@@ -1107,15 +1354,76 @@ function Playground() {
     });
   }
 
+  /**
+   * Everyone a call can name as a signer: the development accounts, and the
+   * wallet's own keys open now, as `k:` accounts (their secrets stay in the
+   * wallet).
+   */
+  function signers(): DevAccount[] {
+    return [
+      ...walletKeys().map((k) => ({
+        name: k.name,
+        account: `k:${k.public}`,
+        public: k.public,
+        secret: "",
+      })),
+      ...accounts(),
+    ];
+  }
+
+  /** Each account's coin balance on each chain of the local network, in one read per chain. */
+  async function balancesOf(
+    names: readonly string[],
+  ): Promise<ReadonlyMap<string, (string | null)[]>> {
+    const out = new Map<string, (string | null)[]>(names.map((n) => [n, []]));
+    for (const at of untrack(chains)) {
+      const list = names.map((n) => literal(n)).join(" ");
+      const read = await readOn(
+        at,
+        `(map (lambda (a) (try "" (format "{}" [(coin.get-balance a)]))) [${list}])`,
+      );
+      const values =
+        "result" in read &&
+        (read.result as { status?: string }).status === "success"
+          ? ((read.result as { data?: string[] }).data ?? [])
+          : [];
+      names.forEach((n, i) =>
+        out
+          .get(n)
+          ?.push(
+            values[i] === "" || values[i] === undefined
+              ? null
+              : (values[i] ?? null),
+          ),
+      );
+    }
+    return out;
+  }
+
   /** A call of a module's function, recorded in the Transactions panel. */
   async function callOn(
     request: CallRequest,
   ): Promise<{ answer: CallAnswer; recorded: Transaction }> {
-    const answer = await session.call("call", [request]);
+    const answer =
+      request.mode === "send"
+        ? await sendCall(session, wallet, request)
+        : await session.call("call", [request]);
     const recorded = fromCall(request, answer);
     record(recorded);
     if (request.mode === "send") setLedger(untrack(ledger) + 1);
     return { answer, recorded };
+  }
+
+  /** Funds an account from the faucet the local network shares with testnet06. */
+  async function fundFromFaucet(
+    account: string,
+    key: string,
+    at: number,
+  ): Promise<void> {
+    const answer = await session.call("fund", [at, account, key, FUND_AMOUNT]);
+    setLedger(untrack(ledger) + 1);
+    if ("error" in answer) throw new Error(answer.error);
+    if (answer.shown.error !== null) throw new Error(answer.shown.error);
   }
 
   function showTransaction(id: string): void {
@@ -1159,7 +1467,10 @@ function Playground() {
   }
 
   /** A module's surface on `at`, read once per network change. */
-  async function surfaceOf(at: number, name: string): Promise<Described | undefined> {
+  async function surfaceOf(
+    at: number,
+    name: string,
+  ): Promise<Described | undefined> {
     const key = `${String(untrack(networkVersion))}/${String(at)}/${name}`;
     const held = surfaces.get(key);
     if (held !== undefined) return held;
@@ -1187,7 +1498,9 @@ function Playground() {
   }
 
   /** The workspace file whose outline defines `name`. */
-  async function workspaceCopy(name: string): Promise<WorkspaceCopy | undefined> {
+  async function workspaceCopy(
+    name: string,
+  ): Promise<WorkspaceCopy | undefined> {
     for (const path of fs.files().filter((p) => p.endsWith(".pact"))) {
       const text = fs.read(path) ?? "";
       const modules = await session.call("outline", [text]);
@@ -1196,7 +1509,10 @@ function Playground() {
     return undefined;
   }
 
-  async function plannedFor(path: string, at: number): Promise<DeployOutcome | undefined> {
+  async function plannedFor(
+    path: string,
+    at: number,
+  ): Promise<DeployOutcome | undefined> {
     if (!fs.exists("pact.toml")) return undefined;
     await session.call("setFiles", [filesOf(fs)]);
     const report = await session.call("plan", [deployNetwork()]);
@@ -1311,11 +1627,15 @@ function Playground() {
   /** The language server's view of a tab's document, where it has one. */
   function documentOf(id: string) {
     const doc = chainDocs().get(id);
-    if (doc !== undefined) return [client.document(chainUri(doc.chain, doc.name)), trackCursor];
-    return isPact(id) ? [client.document(uriOf(id)), trackCursor] : [trackCursor];
+    if (doc !== undefined)
+      return [client.document(chainUri(doc.chain, doc.name)), trackCursor];
+    return isPact(id)
+      ? [client.document(uriOf(id)), trackCursor]
+      : [trackCursor];
   }
 
-  const exampleTitle = () => EXAMPLES.find((e) => e.id === example())?.title ?? "Examples";
+  const exampleTitle = () =>
+    EXAMPLES.find((e) => e.id === example())?.title ?? "Examples";
 
   return (
     <>
@@ -1340,7 +1660,11 @@ function Playground() {
               <Heading level={1} size="sm">
                 Pact playground
               </Heading>
-              <Button size="sm" variant="ghost" onPress={() => setPick("example")}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onPress={() => setPick("example")}
+              >
                 {exampleTitle()}
                 <ChevronDown aria-hidden="true" />
               </Button>
@@ -1375,11 +1699,11 @@ function Playground() {
                 }
               >
                 <StatusBarItem
-                  label={`Local network, ${networkSource()}, ${String(chains().length)} chains. Show Deploy and run`}
-                  onPress={() => showView("deploy")}
+                  label={`${targetText()}${target().kind === "local" ? `, ${networkSource()}` : ""}. Choose network`}
+                  onPress={() => setPick("network")}
                 >
                   <Network aria-hidden="true" />
-                  {`Local network · ${String(chains().length)} chains`}
+                  {targetText()}
                 </StatusBarItem>
                 <StatusBarItem
                   label={`Chain ${String(chain())}. Choose chain`}
@@ -1410,7 +1734,10 @@ function Playground() {
               ...client.progress().map((task) => ({
                 id: String(task.token),
                 label: task.title,
-                progress: task.percentage === undefined ? undefined : task.percentage / 100,
+                progress:
+                  task.percentage === undefined
+                    ? undefined
+                    : task.percentage / 100,
               })),
               ...(running() ? [{ id: "tests", label: "Running tests" }] : []),
               ...(deploying() ? [{ id: "deploy", label: "Deploying" }] : []),
@@ -1419,7 +1746,11 @@ function Playground() {
         }
       >
         <div class={shell.frame}>
-          <Toolbar aria-label="Views" orientation="vertical" class={shell.activity}>
+          <Toolbar
+            aria-label="Views"
+            orientation="vertical"
+            class={shell.activity}
+          >
             <For each={VIEWS}>
               {(v) => (
                 <IconButton
@@ -1472,18 +1803,39 @@ function Playground() {
                 role="region"
                 aria-label="Modules"
               >
-                <ModulesView
-                  chains={chains()}
-                  chain={chain()}
-                  version={networkVersion()}
-                  modules={async (at) => {
-                    const found = await session.call("modules", [at]);
-                    if ("error" in found) throw new Error(found.error);
-                    return found.modules;
-                  }}
-                  surface={surfaceOf}
-                  onOpen={openPage}
-                />
+                <Show when={target().kind !== "local"}>
+                  <div class={place.padded}>
+                    <EmptyState
+                      placement="section"
+                      icon={<Network />}
+                      heading={`Reading ${targetText()}`}
+                      description="A real network is read through the toolchain's one Rust client with a fetch transport, which the playground is not built with yet. The local network stays a pick away in the status bar."
+                      actions={
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => setTarget({ kind: "local" })}
+                        >
+                          Back to the local network
+                        </Button>
+                      }
+                    />
+                  </div>
+                </Show>
+                <Show when={target().kind === "local"}>
+                  <ModulesView
+                    chains={chains()}
+                    chain={chain()}
+                    version={networkVersion()}
+                    modules={async (at) => {
+                      const found = await session.call("modules", [at]);
+                      if ("error" in found) throw new Error(found.error);
+                      return found.modules;
+                    }}
+                    surface={surfaceOf}
+                    onOpen={openPage}
+                  />
+                </Show>
               </div>
               <div
                 class={shell.view}
@@ -1497,7 +1849,12 @@ function Playground() {
                   onOpen={openMatch}
                 />
               </div>
-              <div class={shell.view} hidden={view() !== "tests"} role="region" aria-label="Tests">
+              <div
+                class={shell.view}
+                hidden={view() !== "tests"}
+                role="region"
+                aria-label="Tests"
+              >
                 <div class={viewHeader.header}>
                   <span class={viewHeader.title}>Tests</span>
                 </div>
@@ -1508,7 +1865,9 @@ function Playground() {
                   running={running()}
                   onRun={(id) => runTests([fileOfTest(id)])}
                   onRunAll={() => runTests(scripts())}
-                  onRerunFailed={(ids) => runTests([...new Set(ids.map(fileOfTest))])}
+                  onRerunFailed={(ids) =>
+                    runTests([...new Set(ids.map(fileOfTest))])
+                  }
                   onStop={() => {
                     session.stop();
                     setRunning(false);
@@ -1546,10 +1905,30 @@ function Playground() {
                   onShowProblems={() => showPanel("problems")}
                 />
               </div>
+              <div
+                class={shell.view}
+                hidden={view() !== "wallet"}
+                role="region"
+                aria-label="Wallet"
+              >
+                <WalletView
+                  wallet={wallet}
+                  accounts={accounts()}
+                  chains={chains()}
+                  chain={chain()}
+                  balances={balancesOf}
+                  total={(values) => session.call("sumDecimals", [[...values]])}
+                  fund={target().kind === "local" ? fundFromFaucet : undefined}
+                  version={ledger()}
+                />
+              </div>
             </ResizablePanel>
             <ResizableHandle />
             <ResizablePanel id="main-area" defaultSize={80}>
-              <ResizablePanelGroup orientation="vertical" autoSaveId="pact-playground-main">
+              <ResizablePanelGroup
+                orientation="vertical"
+                autoSaveId="pact-playground-main"
+              >
                 <ResizablePanel
                   id="editor-area"
                   defaultSize={62}
@@ -1585,7 +1964,9 @@ function Playground() {
                           shortcut="⌘S"
                           size="sm"
                           tooltipSide="bottom"
-                          isDisabled={active() === undefined || !isPact(active() ?? "")}
+                          isDisabled={
+                            active() === undefined || !isPact(active() ?? "")
+                          }
                           onPress={format}
                         >
                           <WandSparkles />
@@ -1612,7 +1993,12 @@ function Playground() {
                             const page = pages().get(tab.id);
                             return page === undefined
                               ? []
-                              : [client.document(chainUri(page.chain, page.name)), trackCursor];
+                              : [
+                                  client.document(
+                                    chainUri(page.chain, page.name),
+                                  ),
+                                  trackCursor,
+                                ];
                           }}
                           symbols={() => {
                             const page = pages().get(tab.id);
@@ -1622,24 +2008,42 @@ function Playground() {
                           }}
                           chains={chains()}
                           surface={surfaceOf}
-                          hash={async (at, name) => (await moduleCode(at, name))?.hash}
-                          code={async (at, name) => (await moduleCode(at, name))?.code}
+                          hash={async (at, name) =>
+                            (await moduleCode(at, name))?.hash
+                          }
+                          code={async (at, name) =>
+                            (await moduleCode(at, name))?.code
+                          }
                           read={readOn}
                           revision={revision()}
                           rows={(at, module, table, offset, limit) =>
-                            session.call("rows", [at, module, table, offset, limit])
+                            session.call("rows", [
+                              at,
+                              module,
+                              table,
+                              offset,
+                              limit,
+                            ])
                           }
-                          workspace={() => workspaceCopy(untrack(pages).get(tab.id)?.name ?? "")}
+                          workspace={() =>
+                            workspaceCopy(
+                              untrack(pages).get(tab.id)?.name ?? "",
+                            )
+                          }
                           planned={plannedFor}
                           onOpenSource={(line) => {
                             const page = pages().get(tab.id);
-                            if (page !== undefined) openSource(page.chain, page.name, line);
+                            if (page !== undefined)
+                              openSource(page.chain, page.name, line);
                           }}
                           onOpenModule={(name) =>
-                            openPage(pages().get(tab.id)?.chain ?? chain(), name)
+                            openPage(
+                              pages().get(tab.id)?.chain ?? chain(),
+                              name,
+                            )
                           }
                           version={ledger()}
-                          accounts={accounts()}
+                          accounts={signers()}
                           account={account()}
                           call={callOn}
                           peek={(request) => session.call("call", [request])}
@@ -1649,11 +2053,20 @@ function Playground() {
                       ) : (
                         <CodeEditor
                           label={tab.title ?? tab.label}
-                          language={chainDocs().has(tab.id) ? "pact" : languageOf(tab.id)}
-                          value={chainDocs().get(tab.id)?.code ?? fs.read(tab.id) ?? ""}
+                          language={
+                            chainDocs().has(tab.id)
+                              ? "pact"
+                              : languageOf(tab.id)
+                          }
+                          value={
+                            chainDocs().get(tab.id)?.code ??
+                            fs.read(tab.id) ??
+                            ""
+                          }
                           readOnly={chainDocs().has(tab.id)}
                           onChange={(text) => {
-                            if (!chainDocs().has(tab.id)) fs.write(tab.id, text);
+                            if (!chainDocs().has(tab.id))
+                              fs.write(tab.id, text);
                           }}
                           onSubmit={run}
                           onView={(view) => {
@@ -1693,15 +2106,25 @@ function Playground() {
                     onSelectionChange={(id) => setBottom(id as Bottom)}
                     items={[
                       { id: "console", label: "Console" },
-                      { id: "problems", label: "Problems", count: problems().length },
+                      {
+                        id: "problems",
+                        label: "Problems",
+                        count: problems().length,
+                      },
                       { id: "output", label: "Output" },
-                      { id: "transactions", label: "Transactions", count: transactions().length },
+                      {
+                        id: "transactions",
+                        label: "Transactions",
+                        count: transactions().length,
+                      },
                     ]}
                     actions={
                       <>
                         <IconButton
                           label={
-                            bottom() === "transactions" ? "Clear transactions" : "Clear output"
+                            bottom() === "transactions"
+                              ? "Clear transactions"
+                              : "Clear output"
                           }
                           size="sm"
                           tooltipSide="bottom"
@@ -1723,7 +2146,9 @@ function Playground() {
                           <Eraser />
                         </IconButton>
                         <IconButton
-                          label={maximised() ? "Restore panel" : "Maximise panel"}
+                          label={
+                            maximised() ? "Restore panel" : "Maximise panel"
+                          }
                           size="sm"
                           tooltipSide="bottom"
                           onPress={toggleMaximised}
@@ -1773,7 +2198,7 @@ function Playground() {
                         <TransactionsPanel
                           transactions={transactions()}
                           selected={transaction()}
-                          accounts={accounts()}
+                          accounts={signers()}
                           onSelect={setTransaction}
                           onRerun={rerun}
                         />

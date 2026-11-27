@@ -95,6 +95,8 @@ pub(crate) struct Def {
   /// The capabilities the body acquires with `with-capability`, by the name
   /// the capability is applied as: what a signer scopes its signature to.
   pub(crate) acquires: Vec<String>,
+  /// Whether the body writes a table itself (`insert`, `update`, `write`).
+  pub(crate) writes: bool,
   /// A constant's value.
   pub(crate) value: Option<Span>,
 }
@@ -575,6 +577,7 @@ impl Builder {
       doc_at,
       requires: Vec::new(),
       acquires: Vec::new(),
+      writes: false,
       value: None,
     });
   }
@@ -1046,6 +1049,11 @@ impl Builder {
       "require-capability" => {
         if let (Some(name), Some(d)) = (cap_name(), self.current) {
           self.defs[d as usize].requires.push(name);
+        }
+      },
+      "insert" | "update" | "write" => {
+        if let Some(d) = self.current {
+          self.defs[d as usize].writes = true;
         }
       },
       native @ ("define-keyset" | "keyset-ref-guard" | "enforce-keyset" | "describe-keyset") => {

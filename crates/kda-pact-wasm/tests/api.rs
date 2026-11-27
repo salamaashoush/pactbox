@@ -1,7 +1,9 @@
 //! The playground API, natively under `cargo test` and in a JavaScript
 //! engine under `wasm-pack test --node`.
 
-use kda_pact_wasm::{LanguageServer, Playground, format, keygen, list_tests, outline, scaffold};
+use kda_pact_wasm::{
+  DevWallet, LanguageServer, Playground, format, keygen, list_tests, networks, outline, scaffold, sum_decimals,
+};
 use serde_json::{Value, json};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test;
@@ -345,53 +347,6 @@ fn a_module_surface_is_its_outline_with_inferred_types() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn a_send_is_signed_with_development_keys_mined_and_polled() {
-  let mut p = project();
-  let sender00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
-  let request = |public: &str| {
-    json!({
-      "code": "(coin.transfer \"sender00\" \"sender01\" 1.0)",
-      "publicMeta": { "chainId": "0", "sender": "sender00", "gasLimit": 2000, "gasPrice": 0.000_000_01, "ttl": 600 },
-      "signers": [{
-        "public": public,
-        "caps": [
-          { "name": "coin.GAS", "args": [] },
-          { "name": "coin.TRANSFER", "args": ["sender00", "sender01", 1.0] },
-        ],
-      }],
-    })
-    .to_string()
-  };
-  let preflight = parsed(&p.local(&request(sender00), true));
-  assert_eq!(preflight["result"]["status"], "success", "{preflight}");
-
-  let sent = parsed(&p.send(&request(sender00)));
-  assert_eq!(sent["result"]["status"], "success", "{sent}");
-  assert!(sent["gas"].as_u64().unwrap() > 0, "{sent}");
-  assert!(sent["metaData"]["blockHeight"].is_number(), "{sent}");
-  let events: Vec<&str> = sent["events"]
-    .as_array()
-    .unwrap()
-    .iter()
-    .filter_map(|e| e["name"].as_str())
-    .collect();
-  assert!(events.contains(&"TRANSFER"), "{sent}");
-
-  let key = sent["reqKey"].as_str().unwrap();
-  let polled = parsed(&p.poll(0, &json!([key]).to_string()));
-  assert_eq!(polled[key]["reqKey"], key, "{polled}");
-
-  let stranger = "0000000000000000000000000000000000000000000000000000000000000000";
-  assert!(
-    parsed(&p.send(&request(stranger)))["error"]
-      .as_str()
-      .unwrap()
-      .contains("no development key")
-  );
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_plan_sends_nothing_and_a_reset_forgets_the_deploy() {
   let mut p = project();
   let planned = parsed(&p.plan(""));
@@ -508,7 +463,7 @@ fn a_call_reads_its_arguments_by_the_functions_types() {
   assert_eq!(simulated["shown"]["value"], "\"Write succeeded\"", "{simulated}");
   assert!(simulated["shown"]["gas"].as_u64().unwrap() > 0, "{simulated}");
 
-  let sent = parsed(&p.call(&transfer("send", "1")));
+  let sent = send_through_wallet(&mut p, &transfer("build", "1"));
   assert_eq!(sent["result"]["result"]["status"], "success", "{sent}");
   // A simulation is charged what the send is, signatures included, so its
   // gas is a limit the send fits in.
@@ -735,8 +690,23 @@ fn a_deploy_reports_each_step_as_it_lands_on_the_network_it_names() {
     "{setup}"
   );
 
-  let mut steps = Vec::new();
-  let report = parsed(&p.deploy_with(&name, &mut |step| steps.push(parsed(&step))));
+  let wallet = dev_wallet(&mut p);
+  let mut steps: Vec<Value> = Vec::new();
+  let mut halt = parsed(&p.deploy_begin(&name));
+  let mut signed = 0;
+  let report = loop {
+    steps.extend(halt["progress"].as_array().unwrap().iter().cloned());
+    if !halt["done"].is_null() {
+      break halt["done"].clone();
+    }
+    let request = halt["sign"]["request"].as_str().unwrap().to_owned();
+    // A development account on the local network signs with no prompt.
+    let review = parsed(&wallet.review(&request));
+    assert_eq!(review[0]["verdict"], "silent", "{review}");
+    signed += 1;
+    halt = parsed(&p.deploy_answer(&wallet.sign(&request, "[true]")));
+  };
+  assert!(signed > 0);
   assert_eq!(report["ok"], true, "{report}");
   let done: Vec<&Value> = steps.iter().filter(|s| s["status"] == "done").collect();
   let sent = report["outcomes"]
@@ -767,4 +737,206 @@ fn a_deploy_reports_each_step_as_it_lands_on_the_network_it_names() {
       .unwrap()
       .contains("no network nowhere")
   );
+}
+
+/// The development wallet holding the playground network's development
+/// accounts, as the page's wallet worker does.
+fn dev_wallet(p: &mut Playground) -> DevWallet {
+  let mut wallet = DevWallet::new("development");
+  let accounts = parsed(&p.dev_accounts())["accounts"].to_string();
+  assert!(parsed(&wallet.hold_dev_accounts(&accounts)).is_array());
+  wallet
+}
+
+/// A call `build` sends after the development wallet signs it.
+fn send_through_wallet(p: &mut Playground, request: &str) -> Value {
+  let built = parsed(&p.call(request));
+  let quicksign = built["request"]
+    .as_str()
+    .unwrap_or_else(|| panic!("{built}"))
+    .to_owned();
+  let wallet = dev_wallet(p);
+  parsed(&p.submit(&quicksign, &wallet.sign(&quicksign, "[true]")))
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn nothing_a_wallet_answers_is_sent_unverified() {
+  let mut p = project();
+  let sender00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
+  let transfer = json!({
+    "chain": 0, "module": "coin", "function": "transfer", "mode": "build",
+    "args": ["sender00", "sender01", "1"], "sender": "sender00", "gasLimit": 2000,
+    "signers": [{ "public": sender00, "caps": [{ "name": "coin.GAS", "args": [] }, { "name": "coin.TRANSFER", "args": ["sender00", "sender01", "1"] }] }],
+  })
+  .to_string();
+  let built = parsed(&p.call(&transfer));
+  let request = built["request"].as_str().unwrap().to_owned();
+  let wallet = dev_wallet(&mut p);
+  let answer = wallet.sign(&request, "[true]");
+
+  // Another key's signature in the answer does not verify.
+  let other = DevWallet::new("development");
+  let mut forged: Value = serde_json::from_str(&answer).unwrap();
+  let sig = forged["responses"][0]["commandSigData"]["sigs"][0]["sig"]
+    .as_str()
+    .unwrap()
+    .to_owned();
+  let flipped = format!("{}{}", if sig.starts_with('0') { "1" } else { "0" }, &sig[1..]);
+  forged["responses"][0]["commandSigData"]["sigs"][0]["sig"] = Value::from(flipped);
+  let refused = parsed(&p.submit(&request, &forged.to_string()));
+  assert!(
+    refused["error"].as_str().unwrap().contains("does not verify"),
+    "{refused}"
+  );
+  // A declined command, and a wallet that holds none of its keys.
+  let declined = parsed(&p.submit(&request, &wallet.sign(&request, "[false]")));
+  assert!(declined["error"].as_str().unwrap().contains("declined"), "{declined}");
+  let none = parsed(&p.submit(&request, &other.sign(&request, "[true]")));
+  assert!(
+    none["error"].as_str().unwrap().contains("none of the command's keys"),
+    "{none}"
+  );
+  // The genuine answer sends.
+  let sent = parsed(&p.submit(&request, &answer));
+  assert_eq!(sent["result"]["result"]["status"], "success", "{sent}");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn the_wallet_gate_is_on_the_payload_it_signs() {
+  let sender00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
+  let secret = "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898";
+  let request = |network: &str| {
+    let cmd = json!({
+      "networkId": network,
+      "payload": { "exec": { "code": "(+ 1 2)", "data": {} } },
+      "signers": [{ "pubKey": sender00, "clist": [] }],
+      "meta": { "chainId": "0", "sender": "sender00", "gasLimit": 1000, "gasPrice": 0.000_000_01, "ttl": 600, "creationTime": 0 },
+      "nonce": "n",
+    })
+    .to_string();
+    json!({ "commandSigDatas": [{ "cmd": cmd, "sigs": [{ "pubKey": sender00, "sig": null }] }] }).to_string()
+  };
+  let outcome = |wallet: &DevWallet, network: &str| {
+    let answer = parsed(&wallet.sign(&request(network), "[true]"));
+    answer["responses"][0]["outcome"].clone()
+  };
+
+  let mut wallet = DevWallet::new("development");
+  wallet.hold_dev_accounts(&json!([{ "name": "sender00", "public": sender00, "secret": secret }]).to_string());
+  assert_eq!(outcome(&wallet, "development")["result"], "success");
+  let review = parsed(&wallet.review(&request("development")));
+  assert_eq!(review[0]["verdict"], "silent", "{review}");
+  assert_eq!(review[0]["signers"][0]["unrestricted"], true, "{review}");
+  assert_eq!(review[0]["maxFee"], "0.00001", "{review}");
+
+  // Mainnet is refused, and cannot be turned on.
+  assert!(
+    outcome(&wallet, "mainnet01")["msg"]
+      .as_str()
+      .unwrap()
+      .contains("never signs for mainnet01")
+  );
+  assert!(parsed(&wallet.allow_network("mainnet01", true))["error"].is_string());
+  // Testnet is off until turned on, and even then a development key stays local.
+  assert!(
+    outcome(&wallet, "testnet06")["msg"]
+      .as_str()
+      .unwrap()
+      .contains("turn it on")
+  );
+  assert_eq!(wallet.allow_network("testnet06", true), "null");
+  assert!(
+    outcome(&wallet, "testnet06")["msg"]
+      .as_str()
+      .unwrap()
+      .contains("local network only")
+  );
+
+  // A sealed key of its own signs on testnet once allowed, after asking.
+  let record = kda_pact_wasm::seal_with(
+    "tester",
+    "",
+    "correct horse",
+    kda_pact_crypto::KdfParams {
+      memory_kib: 64,
+      passes: 1,
+      lanes: 1,
+    },
+  )
+  .unwrap();
+  let info = parsed(&kda_pact_wasm::key_record(&record));
+  assert_eq!(info["name"], "tester");
+  assert!(parsed(&wallet.unlock(&record, "wrong"))["error"].is_string());
+  let opened = parsed(&wallet.unlock(&record, "correct horse"));
+  assert_eq!(opened["public"], info["public"]);
+  let public = info["public"].as_str().unwrap();
+  let cmd = json!({
+    "networkId": "testnet06",
+    "payload": { "exec": { "code": "(+ 1 2)", "data": {} } },
+    "signers": [{ "pubKey": public, "clist": [] }],
+    "meta": { "chainId": "0", "sender": "k:x", "gasLimit": 1000, "gasPrice": 0.000_000_01, "ttl": 600, "creationTime": 0 },
+    "nonce": "n",
+  })
+  .to_string();
+  let own = json!({ "commandSigDatas": [{ "cmd": cmd, "sigs": [{ "pubKey": public, "sig": null }] }] }).to_string();
+  assert_eq!(parsed(&wallet.review(&own))[0]["verdict"], "ask");
+  let signed = parsed(&wallet.sign(&own, "[true]"));
+  assert_eq!(signed["responses"][0]["outcome"]["result"], "success", "{signed}");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn the_public_networks_come_from_their_definitions() {
+  let list = parsed(&networks());
+  assert_eq!(
+    list[0],
+    json!({ "id": "testnet06", "count": 20, "signable": true }),
+    "{list}"
+  );
+  assert_eq!(
+    list[1],
+    json!({ "id": "mainnet01", "count": 20, "signable": false }),
+    "{list}"
+  );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn the_faucet_funds_an_account_as_testnet06s_does() {
+  let mut p = project();
+  let public = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
+  let account = format!("k:{public}");
+  let balance = |p: &mut Playground| {
+    let code = format!("(coin.get-balance \"{account}\")");
+    parsed(&p.local(
+      &json!({ "code": code, "publicMeta": { "chainId": "1", "gasLimit": 1000 } }).to_string(),
+      false,
+    ))
+  };
+
+  let created = parsed(&p.fund(1, &account, public, "20.0"));
+  assert_eq!(created["result"]["result"]["status"], "success", "{created}");
+  // The whole amount: the gas station paid for gas.
+  assert_eq!(balance(&mut p)["result"]["data"], 20.0, "{created}");
+  // Within the half hour testnet06's faucet waits between requests.
+  let again = parsed(&p.fund(1, &account, public, "20.0"));
+  assert!(again.to_string().contains("every 30 minutes"), "{again}");
+  assert_eq!(balance(&mut p)["result"]["data"], 20.0);
+  assert!(
+    parsed(&p.fund(1, &account, public, "101.0"))["error"]
+      .as_str()
+      .unwrap()
+      .contains("at most 100.0")
+  );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn balances_add_up_as_decimals() {
+  let values = json!(["99999999.99991524", "110000000.0", "0.00000001"]).to_string();
+  assert_eq!(sum_decimals(&values).as_deref(), Some("209999999.99991525"));
+  assert_eq!(sum_decimals(r#"["1.0", "x"]"#), None);
+  assert_eq!(sum_decimals("[]").as_deref(), Some("0.0"));
 }

@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-kda-chainweb-sync.workspace = true
+kda-chainweb-sync = { workspace = true, features = ["native"] }
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true

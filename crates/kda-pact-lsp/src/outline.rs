@@ -38,6 +38,8 @@ pub struct OutlineDef {
   pub requires: Vec<String>,
   /// The capabilities the body acquires with `with-capability`.
   pub acquires: Vec<String>,
+  /// Whether the body writes a table itself; what it calls is not followed.
+  pub writes: bool,
   /// The zero-based line of its name.
   pub line: u32,
 }
@@ -69,6 +71,7 @@ pub fn outline(text: &str, namespace: Option<&str>) -> Vec<OutlineModule> {
           meta: d.meta.clone(),
           requires: d.requires.clone(),
           acquires: d.acquires.clone(),
+          writes: d.writes,
           line: model.range(&d.name_span).start.line,
         })
         .collect(),

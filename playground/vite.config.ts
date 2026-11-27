@@ -23,5 +23,14 @@ export default defineConfig({
     ],
   },
   worker: { format: "es" },
-  build: { target: "es2022" },
+  build: {
+    target: "es2022",
+    rollupOptions: {
+      input: {
+        main: new URL("./index.html", import.meta.url).pathname,
+        // The development wallet alone, mounted in a shadow root.
+        wallet: new URL("./wallet.html", import.meta.url).pathname,
+      },
+    },
+  },
 });

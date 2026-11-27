@@ -41,7 +41,8 @@ export interface Diagnostic {
   span: SourceSpan;
 }
 
-export type Formatted = { text: string } | { error: string; line: number; col: number };
+export type Formatted =
+  { text: string } | { error: string; line: number; col: number };
 
 export interface TestUnit {
   path: string | null;
@@ -74,7 +75,8 @@ export interface DeployOutcome {
 }
 
 export type DeployReport =
-  { namespace: string | null; ok: boolean; outcomes: DeployOutcome[] } | { error: string };
+  | { namespace: string | null; ok: boolean; outcomes: DeployOutcome[] }
+  | { error: string };
 
 export interface DevAccount {
   name: string;
@@ -85,7 +87,8 @@ export interface DevAccount {
 
 /** The in-browser network: its accounts, its chains, and the project whose local network it is. */
 export type DevNetwork =
-  { accounts: DevAccount[]; chains: number[]; project: string | null } | { error: string };
+  | { accounts: DevAccount[]; chains: number[]; project: string | null }
+  | { error: string };
 
 export type Scaffold = { path: string; contents: string }[] | { error: string };
 
@@ -105,7 +108,11 @@ export type RawInspected =
   | { kind: "boolean"; value: boolean }
   | { kind: "null" }
   | { kind: "list"; items: RawInspected[] }
-  | { kind: "object"; entries: { key: string; value: RawInspected }[]; tag?: string }
+  | {
+      kind: "object";
+      entries: { key: string; value: RawInspected }[];
+      tag?: string;
+    }
   | { kind: "other"; text: string; type?: string };
 
 export interface CallCap {
@@ -142,6 +149,16 @@ export interface Shown {
   gas: number;
 }
 
+/** What `build` answers: the call's code, and the quicksign request a wallet signs. */
+export type CallBuilt =
+  | {
+      code: string;
+      call: string;
+      data: Record<string, unknown>;
+      request: string;
+    }
+  | { error: string };
+
 export type CallAnswer =
   | {
       code: string;
@@ -156,7 +173,9 @@ export type CallAnswer =
 export type ModuleList = { modules: string[] } | { error: string };
 
 export type ModuleSource =
-  { name: string; hash: string; code: string } | { absent: true } | { error: string };
+  | { name: string; hash: string; code: string }
+  | { absent: true }
+  | { error: string };
 
 export interface SurfaceDef {
   name: string;
@@ -176,12 +195,15 @@ export interface SurfaceDef {
   requires: string[];
   /** The capabilities it acquires with `with-capability`: what a signer scopes to. */
   acquires: string[];
+  /** Whether the body writes a table itself; what it calls is not followed. */
+  writes: boolean;
   line: number;
 }
 
 /** A page of a table's rows, each field as `show` renders its value. */
 export type TableRows =
-  { total: number; rows: { key: string; fields: Record<string, string> }[] } | { error: string };
+  | { total: number; rows: { key: string; fields: Record<string, string> }[] }
+  | { error: string };
 
 /** A file's modules as the language server reads them. */
 export interface OutlineModule {
@@ -189,7 +211,12 @@ export interface OutlineModule {
   interface: boolean;
   governance: string | null;
   implements: string[];
-  defs: { name: string; kind: SurfaceDef["kind"]; head: string; line: number }[];
+  defs: {
+    name: string;
+    kind: SurfaceDef["kind"];
+    head: string;
+    line: number;
+  }[];
 }
 
 export type Surface =
@@ -220,21 +247,39 @@ interface Methods {
   builtinDoc: [[name: string], string | null];
   builtinPages: [[], [string, string][]];
   version: [[], string];
-  deploy: [[network: string], DeployReport];
+  deployBegin: [[network: string], DeployHalt];
+  deployAnswer: [[response: string], DeployHalt];
+  submit: [[request: string, response: string], SubmitAnswer];
+  networks: [[], PublicNetwork[]];
+  fund: [
+    [chain: number, account: string, key: string, amount: string],
+    SubmitAnswer,
+  ];
+  sumDecimals: [[values: string[]], string | null];
   deploySetup: [[], DeploySetup];
   devAccounts: [[], DevNetwork];
   scaffold: [[name: string], Scaffold];
   plan: [[network: string], DeployReport];
   resetNetwork: [[], null];
   local: [[request: string, preflight: boolean], ChainResult];
-  send: [[request: string], ChainResult];
   poll: [[chain: number, keys: string[]], Record<string, unknown>];
   modules: [[chain: number], ModuleList];
   describe: [[chain: number, name: string], ModuleSource];
   surface: [[chain: number, name: string], Surface];
   outline: [[text: string], OutlineModule[]];
-  rows: [[chain: number, module: string, table: string, offset: number, limit: number], TableRows];
+  rows: [
+    [
+      chain: number,
+      module: string,
+      table: string,
+      offset: number,
+      limit: number,
+    ],
+    TableRows,
+  ];
   call: [[request: CallRequest], CallAnswer];
+  /** The call unsigned, as the quicksign request a wallet signs. */
+  build: [[request: CallRequest], CallBuilt];
 }
 
 export type Method = keyof Methods;
@@ -249,6 +294,31 @@ export type SessionReply =
   | { id: number; result: unknown }
   | { id: number; stopped: string }
   | { id: number; progress: unknown };
+
+/**
+ * Where a deploy a wallet signs stops: each step's progress since the last
+ * stop, then the signatures it needs (a quicksign request) or its report.
+ */
+export type DeployHalt =
+  | {
+      progress: StepProgress[];
+      sign: { step: string; chain: number; keys: string[]; request: string };
+    }
+  | { progress: StepProgress[]; done: DeployReport }
+  | { error: string };
+
+/** A public network, as `kda-chainweb-version` defines it. */
+export interface PublicNetwork {
+  id: string;
+  /** Chains today. */
+  count: number;
+  /** Whether the development wallet may be turned on for it: never mainnet. */
+  signable: boolean;
+}
+
+/** A signed call's result. */
+export type SubmitAnswer =
+  { result: Record<string, unknown>; shown: Shown } | { error: string };
 
 /** A deploy step's progress on a chain, as it lands. */
 export interface StepProgress {
@@ -271,7 +341,12 @@ export type DeploySetup =
       }[];
       signers: Record<
         string,
-        { name: string; source: string; public: string | null; error: string | null }[]
+        {
+          name: string;
+          source: string;
+          public: string | null;
+          error: string | null;
+        }[]
       >;
     }
   | { error: string };

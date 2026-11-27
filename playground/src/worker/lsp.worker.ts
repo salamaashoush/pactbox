@@ -7,7 +7,7 @@
  * The server runs one message at a time on this thread. Diagnostics are
  * computed once edits pause, as the native server debounces them.
  */
-import init, { LanguageServer, takePanic } from "../wasm/kda_pact_wasm.js";
+import { LanguageServer, init, takePanic } from "../pact/wasm.ts";
 
 declare const self: DedicatedWorkerGlobalScope;
 

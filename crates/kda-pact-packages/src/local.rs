@@ -110,6 +110,7 @@ pub fn local_packages(
         root_keysets: Vec::new(),
         keysets,
         files,
+        accounts: Vec::new(),
       });
     } else {
       let mut seen = BTreeSet::new();
@@ -134,6 +135,7 @@ pub fn local_packages(
             code: format!("(namespace \"{namespace}\")\n{}", m.code),
             data: PactValue::Object(Arc::new(Object::default())),
           }],
+          accounts: Vec::new(),
         });
       }
     }

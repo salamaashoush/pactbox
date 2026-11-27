@@ -17,8 +17,10 @@ members = [
   "crates/kda-chainweb-miner",
   "crates/kda-chainweb-node",
   "crates/kda-chainweb-rest",
+  "crates/kda-pact-accounts",
   "crates/kda-pact-api",
   "crates/kda-pact-bench",
+  "crates/kda-pact-bindings",
   "crates/kda-pact-cli",
   "crates/kda-pact-codegen",
   "crates/kda-pact-conformance",
@@ -33,6 +35,8 @@ members = [
   "crates/kda-pact-packages",
   "crates/kda-pact-project",
   "crates/kda-pact-repl",
+  "crates/kda-pact-runtime-node",
+  "crates/kda-pact-runtime-wasm",
   "crates/kda-pact-server",
   "crates/kda-pact-syntax",
   "crates/kda-pact-typecheck",
@@ -55,7 +59,7 @@ kda-chainweb-version = { path = "crates/kda-chainweb-version" }
 kda-chainweb-payload = { path = "crates/kda-chainweb-payload" }
 kda-chainweb-header = { path = "crates/kda-chainweb-header" }
 kda-chainweb-spv = { path = "crates/kda-chainweb-spv" }
-kda-chainweb-sync = { path = "crates/kda-chainweb-sync" }
+kda-chainweb-sync = { path = "crates/kda-chainweb-sync", default-features = false }
 kda-chainweb-pact = { path = "crates/kda-chainweb-pact" }
 kda-chainweb-genesis = { path = "crates/kda-chainweb-genesis" }
 kda-chainweb-fixtures = { path = "crates/kda-chainweb-fixtures" }
@@ -64,7 +68,9 @@ kda-chainweb-mempool = { path = "crates/kda-chainweb-mempool" }
 kda-chainweb-miner = { path = "crates/kda-chainweb-miner" }
 kda-chainweb-store = { path = "crates/kda-chainweb-store" }
 kda-chainweb-rest = { path = "crates/kda-chainweb-rest" }
-kda-pact-api = { path = "crates/kda-pact-api" }
+kda-pact-accounts = { path = "crates/kda-pact-accounts" }
+kda-pact-api = { path = "crates/kda-pact-api", default-features = false }
+kda-pact-bindings = { path = "crates/kda-pact-bindings" }
 kda-pact-codegen = { path = "crates/kda-pact-codegen" }
 kda-pact-conformance = { path = "crates/kda-pact-conformance" }
 kda-pact-ir = { path = "crates/kda-pact-ir" }

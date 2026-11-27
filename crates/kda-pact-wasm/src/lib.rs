@@ -6,12 +6,19 @@
 //! Structured results cross to JavaScript as JSON text, which keeps the
 //! boundary to strings and lets native tests call the same functions.
 
+mod wallet;
+
+use wallet::asked_from_request;
+pub use wallet::{DevWallet, key_record, seal_key, seal_with};
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use kda_pact_accounts::{Answer, Context, Flow, FundSource, Need, Outcome, Step, fund};
 use kda_pact_api::{
-  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, SigData, add_sigs,
+  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, QuicksignDialect,
+  QuicksignOutcome, SigData, UserSig, quicksign_request, quicksign_response,
 };
 use kda_pact_crypto::PactHash;
 use kda_pact_fmt::FormatOptions;
@@ -21,8 +28,8 @@ use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_network::{ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining, Network, NetworkConfig, prelude};
 use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
-  DevAccount, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanInput, PlanOptions, ProjectFiles, Record,
-  SignerSource, TargetModules, chain_modules, deploy_in_process, dev_accounts, plan_in_process,
+  DevAccount, Halt, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanInput, PlanOptions, ProjectFiles, Record,
+  Run, SignerSource, TargetModules, chain_modules, deploy_in_process, dev_accounts, plan_in_process,
 };
 use kda_pact_repl::check::{self, DiagnosticKind, Severity};
 use kda_pact_repl::files::{Files, Memory};
@@ -33,7 +40,7 @@ use kda_pact_typecheck::{Callable, CapabilityMeta, Member, MemberKind, Typed};
 use kda_pact_value::json::Json;
 use kda_pact_value::{ModuleName, NamespaceName, PactValue, PrimType, TableName, Time, Type};
 use serde_json::{Value, json};
-use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
+use wasm_bindgen::prelude::wasm_bindgen;
 
 fn span_json(span: &Span) -> Value {
   json!({
@@ -55,6 +62,8 @@ pub struct Playground {
   seen: usize,
   /// The in-browser network deploys go to, with its journal.
   devnet: Option<Devnet>,
+  /// A deploy waiting for a wallet's signatures.
+  deploying: Option<Deploying>,
 }
 
 impl Default for Playground {
@@ -77,6 +86,7 @@ impl Playground {
       capture,
       seen: 0,
       devnet: None,
+      deploying: None,
     }
   }
 
@@ -103,19 +113,65 @@ impl Playground {
   /// as JSON (`namespace`, `ok`, `outcomes`), or `{"error": ...}`.
   /// `network` names one of the manifest's local networks; `""` is the
   /// first.
+  /// Signs with the network's development keys, as `pact dev` deploys; a
+  /// deploy signed by a wallet is [`deploy_begin`](Self::deploy_begin).
   pub fn deploy(&mut self, network: &str) -> String {
-    self.deploy_with(network, &mut |_| {})
+    let files = self.contents();
+    answer(deploy(&mut self.devnet, &files, network))
   }
 
-  /// As [`deploy`](Self::deploy), calling `on_step` with each step's
-  /// progress on a chain as it lands: JSON `step`, `chain`, `status`
-  /// (`sending`, `sent`, `done`, `failed`, `refused`, `waiting`), and the
-  /// `request-key` or the refusal's `detail`.
-  #[wasm_bindgen(js_name = deployWatched)]
-  pub fn deploy_watched(&mut self, network: &str, on_step: &js_sys::Function) -> String {
-    self.deploy_with(network, &mut |step| {
-      let _ = on_step.call1(&JsValue::NULL, &JsValue::from_str(&step));
-    })
+  /// Starts a deploy that a wallet signs, as [`deploy`](Self::deploy) runs
+  /// one, and runs it to its first signature: JSON `progress`, each step's
+  /// progress on a chain since the last answer (`step`, `chain`, `status`:
+  /// `sending`, `sent`, `done`, `failed`, `refused` or `waiting`, with the
+  /// `request-key` or the refusal's `detail`), then either `sign` (the
+  /// `step`, `chain`, the `keys` wanted and the quicksign `request` for a
+  /// wallet) or `done`, the report. `{"error": ...}` when it cannot start.
+  #[wasm_bindgen(js_name = deployBegin)]
+  pub fn deploy_begin(&mut self, network: &str) -> String {
+    let files = self.contents();
+    answer((|| {
+      let (devnet, project, name, keys) = prepare(&mut self.devnet, &files, network)?;
+      let plan = build_plan(&project, &name, &keys)?;
+      self.deploying = Some(Deploying {
+        run: Run::new(&devnet.network, plan, devnet.journal.clone(), false),
+        asked: None,
+      });
+      self.deploy_step()
+    })())
+  }
+
+  /// A wallet's quicksign `response` to the deploy's last `sign`: each
+  /// signature verified against the text and key asked for before the
+  /// step goes on; a refusal fails the step with the wallet's reason. The
+  /// next halt, as [`deploy_begin`](Self::deploy_begin) answers.
+  #[wasm_bindgen(js_name = deployAnswer)]
+  pub fn deploy_answer(&mut self, response: &str) -> String {
+    answer((|| {
+      let deploying = self.deploying.as_mut().ok_or("no deploy is waiting for signatures")?;
+      let (asked, wanted) = deploying.asked.take().ok_or("the deploy asked for no signatures")?;
+      let signatures = match quicksign_response(std::slice::from_ref(&asked), response) {
+        Err(e) => Err(e.to_string()),
+        Ok(outcomes) => match outcomes.into_iter().next() {
+          Some(QuicksignOutcome::Signed(signed)) => wanted
+            .iter()
+            .map(|key| {
+              signed
+                .sigs
+                .iter()
+                .find(|(k, _)| k == key)
+                .and_then(|(_, s)| s.as_deref())
+                .map(UserSig::parse)
+                .ok_or_else(|| format!("the wallet did not sign for {key}"))
+            })
+            .collect(),
+          Some(QuicksignOutcome::Failure(reason)) => Err(reason),
+          Some(QuicksignOutcome::NoSig) | None => Err(format!("no wallet holds {}", wanted.join(", "))),
+        },
+      };
+      deploying.run.answer(signatures);
+      self.deploy_step()
+    })())
   }
 
   /// What a deploy of the files' project needs settled first: the
@@ -175,14 +231,20 @@ impl Playground {
   /// with their `caps`), run with signatures unchecked, or as a preflight
   /// when `preflight`. The command result as JSON, or `{"error": ...}`.
   pub fn local(&mut self, request: &str, preflight: bool) -> String {
-    answer(self.run_local(request, preflight, false).map(|r| r.to_json()))
+    answer(self.run_local(request, preflight).map(|r| r.to_json()))
   }
 
-  /// `/send` on the in-browser network, then a block mined and the result
-  /// polled: as [`local`](Self::local), with each signer's signature made
-  /// with the development account key it names, as `pact add-sig` would.
-  pub fn send(&mut self, request: &str) -> String {
-    answer(self.run_send(request).map(|r| r.to_json()))
+  /// Sends a command a wallet signed: `request` is the quicksign request
+  /// a `build` call made, `response` the wallet's answer to it. Every
+  /// signature is verified against the text asked for before the command
+  /// goes to `/send`; a block is mined and its result polled. JSON `result`
+  /// as `/poll` writes it and `shown` as [`call`](Self::call) answers, or
+  /// `{"error": ...}`, the wallet's refusal included.
+  pub fn submit(&mut self, request: &str, response: &str) -> String {
+    answer(self.submit_signed(request, response).map(|result| {
+      let result_json: Value = serde_json::from_str(&result.to_json()).unwrap_or(Value::Null);
+      json!({ "result": result_json, "shown": shown(&result) }).to_string()
+    }))
   }
 
   /// A call of a module's function on the in-browser network, built from
@@ -190,8 +252,10 @@ impl Playground {
   /// parameter has none). `request` is JSON: `chain`, `module`,
   /// `function`, `args` (each argument as typed in a form, or `{"pact":
   /// ...}`, an expression written into the code as it is), `mode`
-  /// (`read` through `/local` unsigned, `simulate` as a preflight signed as
-  /// the send will be, or `send`), and for the last two `sender`, `gasLimit`,
+  /// (`read` through `/local` unsigned; `simulate`, a preflight sized as
+  /// the signed command will be; or `build`, which runs nothing and answers
+  /// the quicksign `request` a wallet signs for [`submit`](Self::submit)),
+  /// and for the last two `sender`, `gasLimit`,
   /// `gasPrice`, `ttl` and `signers` (`public` and `caps`, each `name` and
   /// `args` typed by the capability's parameters). The answer is JSON: the
   /// `code` and `data` sent, the `call` with each value written in place
@@ -274,12 +338,15 @@ impl Playground {
       request["signers"] = Value::from(signers);
     }
     let text = request.to_string();
+    if mode == "build" {
+      let (_, _, unsigned) = self.prepare(&text)?;
+      let request = quicksign_request(std::slice::from_ref(&unsigned), QuicksignDialect::Kip15)?;
+      return Ok(json!({ "code": code, "call": call, "data": data, "request": request }).to_string());
+    }
     let result = match mode {
-      "read" => self.run_local(&text, false, false)?,
-      // Signed as the send will be: the signatures' bytes are charged gas.
-      "simulate" => self.run_local(&text, true, true)?,
-      "send" => self.run_send(&text)?,
-      other => return Err(format!("no call mode {other}: read, simulate or send")),
+      "read" => self.run_local(&text, false)?,
+      "simulate" => self.run_local(&text, true)?,
+      other => return Err(format!("no call mode {other}: read, simulate or build")),
     };
     let result_json: Value = serde_json::from_str(&result.to_json()).map_err(|e| e.to_string())?;
     Ok(
@@ -294,10 +361,22 @@ impl Playground {
     )
   }
 
-  /// `/local` of `request`, signatures unchecked, signed with development
-  /// keys when `signed`.
-  fn run_local(&mut self, request: &str, preflight: bool, signed: bool) -> Result<CommandResult, String> {
-    let (devnet, chain, command) = self.request(request, signed)?;
+  /// `/local` of `request`, signatures unchecked. A preflight carries a
+  /// placeholder signature per signer: the network charges gas for the
+  /// signatures' bytes, so the estimate is the signed command's.
+  fn run_local(&mut self, request: &str, preflight: bool) -> Result<CommandResult, String> {
+    let (devnet, chain, unsigned) = self.prepare(request)?;
+    let cmd = unsigned.cmd.ok_or("the request built no command")?;
+    let sigs = if preflight {
+      unsigned
+        .sigs
+        .iter()
+        .map(|_| UserSig::Ed25519("0".repeat(128)))
+        .collect()
+    } else {
+      Vec::new()
+    };
+    let command = Command::new(cmd, sigs);
     let result = devnet
       .network
       .local(
@@ -316,10 +395,28 @@ impl Playground {
     }
   }
 
-  /// `/send` of `request` signed with development keys, a block mined, and
-  /// its result polled.
-  fn run_send(&mut self, request: &str) -> Result<CommandResult, String> {
-    let (devnet, chain, command) = self.request(request, true)?;
+  /// `/send` of a command a wallet signed, once every signature verifies;
+  /// a block mined, and its result polled.
+  fn submit_signed(&mut self, request: &str, response: &str) -> Result<CommandResult, String> {
+    let asked = asked_from_request(request)?;
+    let [outcome] = quicksign_response(&asked, response)
+      .map_err(|e| e.to_string())?
+      .try_into()
+      .map_err(|_| "a submit sends one command".to_owned())?;
+    let signed = match outcome {
+      QuicksignOutcome::Signed(signed) => signed,
+      QuicksignOutcome::Failure(reason) => return Err(format!("the wallet did not sign: {reason}")),
+      QuicksignOutcome::NoSig => return Err("the wallet holds none of the command's keys".to_owned()),
+    };
+    let command = signed.command()?;
+    let payload = Payload::from_json(&command.cmd).map_err(|e| e.to_string())?;
+    let chain = payload
+      .meta
+      .chain_id
+      .parse::<u32>()
+      .map(ChainId)
+      .map_err(|e| e.to_string())?;
+    let devnet = self.network()?;
     let keys = devnet
       .network
       .submit_batch(chain, std::slice::from_ref(&command))
@@ -329,6 +426,74 @@ impl Playground {
       .first()
       .and_then(|key| devnet.network.poll_confirmed(chain, key, 0))
       .ok_or_else(|| "the command was not in the block".to_owned())
+  }
+
+  /// Funds `account` on `chain` with `amount` from testnet06's coin faucet,
+  /// which the in-browser network has at the same name and principal, so
+  /// funding behaves as it does on testnet06: `create-and-request-coin`
+  /// guarded by `public` for an account the chain does not have,
+  /// `request-coin` for one it has, with the faucet's gas station paying.
+  /// The accounts toolkit's flow runs it, its node requests answered by
+  /// the in-browser network. JSON `result` and `shown` as
+  /// [`submit`](Self::submit) answers, or `{"error": ...}`.
+  pub fn fund(&mut self, chain: u32, account: &str, public: &str, amount: &str) -> String {
+    answer(self.fund_with(ChainId(chain), account, public, amount).map(|result| {
+      let result_json: Value = serde_json::from_str(&result.to_json()).unwrap_or(Value::Null);
+      json!({ "result": result_json, "shown": shown(&result) }).to_string()
+    }))
+  }
+
+  fn fund_with(&mut self, chain: ChainId, account: &str, public: &str, amount: &str) -> Result<CommandResult, String> {
+    let source = FundSource::of(&ChainwebVersion::testnet06().name)
+      .map_err(|e| e.to_string())?
+      .ok_or("testnet06 has no faucet")?;
+    let amount = Decimal::parse(amount).ok_or_else(|| format!("{amount} is not an amount"))?;
+    let keyset = Json::parse(&json!({ "keys": [public], "pred": "keys-all" }).to_string())
+      .and_then(|j| PactValue::from_json(&j))
+      .ok_or("not a public key")?;
+    let devnet = self.network()?;
+    let network = &mut devnet.network;
+    let cx = Context::new(&network.version().name);
+    let now = |network: &Network| u64::try_from(network.now() / 1_000).unwrap_or_default();
+    let mut flow = fund(&cx, chain, source, account, Some(keyset), amount, now(network)).map_err(|e| e.to_string())?;
+    loop {
+      let need = match flow.next(now(network)).map_err(|e| e.to_string())? {
+        Step::Done(Outcome::Result(result)) => return Ok(*result),
+        Step::Done(_) => return Err("funding ended without a result".to_owned()),
+        Step::Need(need) => need,
+      };
+      let answered = match need {
+        Need::Local { chain, command } => match network.local(
+          chain,
+          &command,
+          LocalOptions {
+            preflight: false,
+            skip_signatures: true,
+            rewind_depth: 0,
+          },
+        ) {
+          Ok(LocalResult::Legacy(r) | LocalResult::Preflight(r)) => Ok(Answer::Local(Box::new(r))),
+          Ok(LocalResult::MetadataFailure(why)) => Err(why.join("; ")),
+          Err(e) => Err(e.to_string()),
+        },
+        Need::Send { chain, command } => network
+          .submit_batch(chain, std::slice::from_ref(&command))
+          .and_then(|keys| network.mine().map(|()| keys))
+          .map_err(|e| e.to_string())
+          .and_then(|keys| {
+            keys
+              .first()
+              .copied()
+              .map(Answer::Sent)
+              .ok_or_else(|| "no request key".to_owned())
+          }),
+        Need::Poll { chain, key } => Ok(Answer::Polled(network.poll_confirmed(chain, &key, 0).map(Box::new))),
+        // Blocks are mined as commands are sent, so a wait has nothing to wait for.
+        Need::Wait(_) => continue,
+        Need::Spv { .. } | Need::Sign(_) => Err("funding asks for no proof or signature".to_owned()),
+      };
+      flow.answer(answered);
+    }
   }
 
   /// The results of earlier sends with these request keys on `chain`, as
@@ -444,7 +609,10 @@ impl Playground {
 
   /// `request` as the command for its chain, unsigned for `/local` and
   /// signed with development keys for `/send`.
-  fn request(&mut self, request: &str, signed: bool) -> Result<(&mut Devnet, ChainId, Command), String> {
+  /// The command `request` (as `pact -a` reads it) builds on the
+  /// in-browser network, unsigned: its signature data, one entry per
+  /// signer, none signed.
+  fn prepare(&mut self, request: &str) -> Result<(&mut Devnet, ChainId, SigData), String> {
     let mut req = ApiRequest::from_yaml(request).map_err(|e| e.to_string())?;
     if req.network_id.is_none() {
       req.network_id = Some("development".to_owned());
@@ -457,7 +625,6 @@ impl Playground {
       .parse::<u32>()
       .map(ChainId)
       .map_err(|e| e.to_string())?;
-    let keys = if signed { self.dev_keys() } else { Vec::new() };
     let devnet = self.network()?;
     let head = devnet
       .network
@@ -470,28 +637,14 @@ impl Playground {
     // deploy engine creates its commands.
     let now = Time::from_posix_micros(head);
     let nowhere = std::path::Path::new("");
-    let command = if req.signers.is_none() {
-      req.signed_command(nowhere, now).map_err(|e| e.to_string())?
+    let unsigned = if req.signers.is_none() {
+      SigData::unsigned(req.signed_command(nowhere, now).map_err(|e| e.to_string())?.cmd)?
     } else {
-      let unsigned = SigData::from_yaml(&req.unsigned_sig_data(nowhere, now).map_err(|e| e.to_string())?)?;
-      if signed {
-        let mut secrets = Vec::new();
-        for (public, _) in &unsigned.sigs {
-          let key = keys
-            .iter()
-            .find(|a| a.public == *public)
-            .and_then(|a| a.key().secret)
-            .ok_or_else(|| {
-              format!("no development key for {public}: the playground signs with development accounts")
-            })?;
-          secrets.push(key);
-        }
-        Command::from_json(add_sigs(unsigned, &secrets, true)?).map_err(|e| e.to_string())?
-      } else {
-        Command::new(unsigned.cmd.ok_or("the signature data has no command")?, Vec::new())
-      }
+      // Each signer in the payload's order, as a wallet is asked.
+      let data = SigData::from_yaml(&req.unsigned_sig_data(nowhere, now).map_err(|e| e.to_string())?)?;
+      SigData::unsigned(data.cmd.ok_or("the request built no command")?)?
     };
-    Ok((devnet, chain, command))
+    Ok((devnet, chain, unsigned))
   }
 
   /// A read of `code` on `chain` through `/local`: its result.
@@ -503,7 +656,8 @@ impl Playground {
       "publicMeta": { "chainId": chain.to_string(), "gasLimit": 150_000 },
     })
     .to_string();
-    let (devnet, chain, command) = self.request(&request, false)?;
+    let (devnet, chain, unsigned) = self.prepare(&request)?;
+    let command = Command::new(unsigned.cmd.ok_or("the read built no command")?, Vec::new());
     match devnet
       .network
       .local(
@@ -750,6 +904,27 @@ pub fn format(text: &str, repl: bool, width: usize) -> String {
   }
 }
 
+/// The public networks a playground can browse and sign for, as
+/// `kda-chainweb-version` defines them: JSON `id`, today's chain `count`,
+/// and whether a development wallet may be turned on for it (`signable`;
+/// never mainnet).
+#[wasm_bindgen]
+#[must_use]
+pub fn networks() -> String {
+  let entry = |version: ChainwebVersion, signable: bool| {
+    json!({
+      "id": version.name,
+      "count": version.graph_at(u64::MAX).order(),
+      "signable": signable,
+    })
+  };
+  Value::from(vec![
+    entry(ChainwebVersion::testnet06(), true),
+    entry(ChainwebVersion::mainnet01(), false),
+  ])
+  .to_string()
+}
+
 /// The modules and interfaces `text` defines, as the language server reads
 /// them: JSON `[{name, interface, governance, implements, defs}]`, each
 /// definition's `name`, `kind`, `head` and zero-based `line`.
@@ -786,6 +961,19 @@ pub fn scaffold(name: &str) -> String {
     .to_string(),
     Err(e) => json!({ "error": e.to_string() }).to_string(),
   }
+}
+
+/// The sum of `values`, a JSON list of decimals as Pact writes them;
+/// `None` when one does not read as a decimal.
+#[wasm_bindgen(js_name = sumDecimals)]
+#[must_use]
+pub fn sum_decimals(values: &str) -> Option<String> {
+  let values: Vec<String> = serde_json::from_str(values).ok()?;
+  let mut total = Decimal::from_integer(0.into());
+  for value in &values {
+    total = total.add(&Decimal::parse(value)?);
+  }
+  Some(total.to_pact_string())
 }
 
 /// Whether `code` is unfinished input the prompt would wait on.
@@ -952,37 +1140,58 @@ fn answer(result: Result<String, String>) -> String {
   result.unwrap_or_else(|e| json!({ "error": e }).to_string())
 }
 
+/// A deploy a wallet signs, waiting for its next signatures.
+struct Deploying {
+  run: Run,
+  /// The signature data of the last `sign`, and the keys it wants, in
+  /// the order the step wants them.
+  asked: Option<(SigData, Vec<String>)>,
+}
+
 impl Playground {
-  /// [`deploy`](Self::deploy) with each step's progress handed to
-  /// `on_step` as JSON as it lands.
-  pub fn deploy_with(&mut self, network: &str, on_step: &mut dyn FnMut(String)) -> String {
-    let files = self.contents();
-    match deploy(&mut self.devnet, &files, network, on_step) {
-      Ok(report) => report,
-      Err(e) => json!({ "error": e }).to_string(),
+  /// Runs the deploy in progress to its next signature or its end.
+  fn deploy_step(&mut self) -> Result<String, String> {
+    let deploying = self.deploying.as_mut().ok_or("no deploy is in progress")?;
+    let devnet = self.devnet.as_mut().ok_or("the network is gone")?;
+    let mut steps = Vec::new();
+    let halt = deploying.run.resume(&mut devnet.network, &mut |record| {
+      if let Some(step) = progress(record) {
+        steps.push(step);
+      }
+    });
+    match halt {
+      Halt::Sign {
+        step,
+        chain,
+        payload,
+        keys,
+        ..
+      } => {
+        let asked = SigData::unsigned(payload)?;
+        let request = quicksign_request(std::slice::from_ref(&asked), QuicksignDialect::Kip15)?;
+        deploying.asked = Some((asked, keys.clone()));
+        Ok(
+          json!({
+            "progress": steps,
+            "sign": { "step": step, "chain": chain.0, "keys": keys, "request": request },
+          })
+          .to_string(),
+        )
+      },
+      Halt::Done(report) => {
+        let finished = self.deploying.take().ok_or("no deploy is in progress")?;
+        devnet.journal.records.extend(finished.run.records);
+        let report: Value = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
+        Ok(json!({ "progress": steps, "done": report }).to_string())
+      },
     }
   }
 }
 
-fn deploy(
-  devnet: &mut Option<Devnet>,
-  files: &BTreeMap<String, String>,
-  network: &str,
-  on_step: &mut dyn FnMut(String),
-) -> Result<String, String> {
+fn deploy(devnet: &mut Option<Devnet>, files: &BTreeMap<String, String>, network: &str) -> Result<String, String> {
   let (devnet, project, name, keys) = prepare(devnet, files, network)?;
   let plan = build_plan(&project, &name, &keys)?;
-  let (report, records) = deploy_in_process(
-    &mut devnet.network,
-    plan,
-    devnet.journal.clone(),
-    &keys,
-    &mut |record| {
-      if let Some(step) = progress(record) {
-        on_step(step.to_string());
-      }
-    },
-  );
+  let (report, records) = deploy_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys, &mut |_| {});
   devnet.journal.records.extend(records);
   Ok(report.to_json())
 }
@@ -1305,7 +1514,7 @@ fn type_schema(ty: Option<&Type>) -> Value {
 
 /// A value as a value inspector draws it: its kind, and an object's or a
 /// guard's fields in order. Integers and decimals are their digits.
-fn inspected(value: &PactValue) -> Value {
+pub(crate) fn inspected(value: &PactValue) -> Value {
   match value {
     PactValue::String(s) => json!({ "kind": "string", "value": s.to_string() }),
     PactValue::Integer(i) => json!({ "kind": "integer", "value": i.to_string() }),
@@ -1487,6 +1696,7 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<S
         "meta": meta,
         "requires": d.requires,
         "acquires": d.acquires,
+        "writes": d.writes,
         "line": d.line,
       })
     })

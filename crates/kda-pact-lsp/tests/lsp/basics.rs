@@ -423,6 +423,7 @@ fn outline_reads_a_module_as_written() {
     @doc "Moves AMOUNT."
     (require-capability (TRANSFER sender amount))
     "done")
+  (defun open:string (owner:string) (insert accounts owner { 'balance: 0.0 }))
   (defun send:string (sender:string amount:decimal)
     (with-capability (TRANSFER sender amount)
       (with-capability (GOV) (transfer sender amount))
@@ -443,6 +444,13 @@ fn outline_reads_a_module_as_written() {
   let send = m.defs.iter().find(|d| d.name == "send").unwrap();
   assert_eq!(send.acquires, ["TRANSFER", "GOV"]);
   assert_eq!(send.requires, Vec::<String>::new());
+  assert!(
+    !send.writes,
+    "send writes nothing itself; transfer, which it calls, would"
+  );
+  let mgr = m.defs.iter().find(|d| d.name == "TRANSFER-mgr").unwrap();
+  assert!(!mgr.writes);
+  assert!(m.defs.iter().find(|d| d.name == "open").unwrap().writes);
   assert_eq!(transfer.line, 9);
   let cap = m.defs.iter().find(|d| d.name == "TRANSFER").unwrap();
   assert_eq!(cap.meta.as_deref(), Some("@managed amount TRANSFER-mgr"));
