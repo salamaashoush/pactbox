@@ -1115,3 +1115,20 @@ phases 5 and 7; the public `salamaashoush/kadena-rs` release workflow
   at one version with `pact`, checked by one contract suite per pair; the
   runtime never depends on the toolchain. This replaces the `/client` and
   `/full` entries above.
+- Wallet packages (user, 2026-11-27): `@pact-toolbox/wallet` is the
+  wallet-agnostic API (one `Wallet` interface: connect, accounts, network
+  switch, events, one quicksign `sign`; an adapter registry with
+  detection; every returned signature verified in Rust through the
+  runtime package). Adapters are separate packages so apps install only
+  what they use: `wallet-ecko`, `wallet-walletconnect`, `wallet-spirekey`
+  and `wallet-chainweaver` (kept only if hosted), `wallet-magic`
+  (optional), `wallet-dev`. `@pact-toolbox/wallet-ui` holds
+  framework-agnostic web components built with barq and arc in a shadow
+  root: connect dialog, account picker, signing approval listing each
+  signature's capabilities. `@pact-toolbox/dev-wallet` is a standalone
+  widget for apps, separate from the playground: keys in the Rust
+  keystore through the runtime package (no compiler), encrypted in
+  IndexedDB, the project's dev accounts by default, testnet opt-in,
+  mainnet refused in Rust, injected only into dev builds by the bundler
+  plugin so it can never reach a production bundle. The playground uses
+  the same widget.
