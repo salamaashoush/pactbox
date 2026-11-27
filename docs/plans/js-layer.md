@@ -1132,3 +1132,13 @@ phases 5 and 7; the public `salamaashoush/kadena-rs` release workflow
   mainnet refused in Rust, injected only into dev builds by the bundler
   plugin so it can never reach a production bundle. The playground uses
   the same widget.
+- Runtime size (user, 2026-11-27): the runtime builds drop WebAuthn
+  P-384/P-521 verification (a kda-pact-crypto feature, on wherever the VM
+  is, so nodes keep full parity) to meet the 300 KB gzip budget.
+- Accounts toolkit (user, 2026-11-27): one Rust module driven by the Call
+  state machine: balance, details and exists across chains; create,
+  transfer, transfer-create; cross-chain transfer with automatic SPV
+  continuation paid by kadena-xchain-gas; network-aware fund (local
+  operator, testnet06 faucet gas station, or a named account). Exposed
+  as `pact account ...`, runtime helpers, toolchain test helpers and the
+  playground wallet's Fund.

@@ -67,9 +67,6 @@ one gate on the live tree:
   wallet view, and the faucet (testnet06's
   `n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet` in the local
   prelude and a Fund action).
-- Design only: `js-testing-and-bundlers.md` (runner plugins for Vitest
-  and Rstest with snapshot fixtures, `pact test` launching the JS runner,
-  unplugin bundler adapters, `pact new` scaffolding prompts).
 
 If any of these stopped midway, check `git status`: their files are the
 uncommitted ones under `crates/kda-pact-bindings`, `crates/kda-pact-
@@ -88,9 +85,13 @@ run check`) before committing.
    namespaces; wallet packages (`@pact-toolbox/wallet`, adapters,
    `wallet-ui`, standalone `@pact-toolbox/dev-wallet`, extracted from the
    playground); batched signing per step in the deploy engine.
-3. Testing and bundlers: review `js-testing-and-bundlers.md`, then build
-   it (runner plugins, `pact test` orchestration, bundler adapters,
-   scaffolding, `create-pact-toolbox-app`).
+3. Testing and bundlers: `js-testing-and-bundlers.md` is written; answer
+   its 11 open decisions (its last section), then build it in its seven
+   phases (about 23 days; phases 1 to 4 give tested contracts and apps
+   from the command line): runner plugins with per-worker networks and
+   snapshot isolation, `pact test` launching the JS runner, `pact dev` as
+   the dev session for every bundler, `pact new` scaffolding,
+   `create-pact-toolbox-app`.
 4. Playground: real networks once the runtime's fetch transport is in
    (read testnet06/mainnet01, deploy to testnet with wallet signing,
    journal in IndexedDB); the remaining `DESIGN.md` phase.
