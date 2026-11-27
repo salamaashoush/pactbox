@@ -96,7 +96,7 @@ export interface StepProgress {
   readonly detail?: string;
 }
 
-export type DeployHalt = { readonly progress: readonly StepProgress[]; readonly sign: { readonly step: string; readonly chain: number; readonly keys: readonly string[]; readonly request: string } } | { readonly progress: readonly StepProgress[]; readonly done: DeployReport };
+export type DeployHalt = { readonly progress: readonly StepProgress[]; readonly sign: { readonly step: string; readonly chains: readonly number[]; readonly keys: readonly string[]; readonly request: string } } | { readonly progress: readonly StepProgress[]; readonly done: DeployReport };
 
 export interface DeploySetup {
   readonly networks: readonly { readonly name: string; readonly kind: "local" | "remote"; readonly detail: string; readonly usable: boolean; readonly reason: string | null }[];

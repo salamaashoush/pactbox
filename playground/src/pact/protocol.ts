@@ -302,7 +302,7 @@ export type SessionReply =
 export type DeployHalt =
   | {
       progress: StepProgress[];
-      sign: { step: string; chain: number; keys: string[]; request: string };
+      sign: { step: string; chains: number[]; keys: string[]; request: string };
     }
   | { progress: StepProgress[]; done: DeployReport }
   | { error: string };

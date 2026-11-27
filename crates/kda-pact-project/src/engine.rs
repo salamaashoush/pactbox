@@ -43,6 +43,24 @@ const OFFLINE_TTL: i64 = 172_800;
 /// later run, in seconds.
 const RESULT_WAIT: i64 = 300;
 
+/// One chain's command to sign inside a step's batch.
+#[derive(Clone, Debug)]
+pub struct SignItem {
+  pub chain: ChainId,
+  pub hash: PactHash,
+  pub payload: String,
+  pub keys: Vec<String>,
+}
+
+/// The signer's answer for one [`SignItem`].
+#[derive(Clone, Debug)]
+pub enum SignOutcome {
+  Signed(Vec<UserSig>),
+  /// The signatures are to be gathered offline; where to put them.
+  Pending(String),
+  Failed(String),
+}
+
 /// What the engine needs done.
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -64,14 +82,11 @@ pub enum Request {
     keys: Vec<PactHash>,
     attempt: u32,
   },
-  /// Signatures of `hash` by each of `keys`, in order. `payload` is the
-  /// command text, for a signer to show and check against the hash.
+  /// Signatures for every chain of `step` that needs signing, in one batch
+  /// so a wallet prompts once per step rather than once per chain.
   Sign {
     step: String,
-    chain: ChainId,
-    hash: PactHash,
-    payload: String,
-    keys: Vec<String>,
+    items: Vec<SignItem>,
   },
   /// The signatures gathered offline for the command waiting with this
   /// hash.
@@ -88,9 +103,8 @@ pub enum Response {
   Local(Result<Box<CommandResult>, String>),
   Sent(Result<Vec<PactHash>, String>),
   Polled(Result<Vec<CommandResult>, String>),
-  Signed(Result<Vec<UserSig>, String>),
-  /// The signatures are to be gathered offline; where to put them.
-  Pending(String),
+  /// One outcome per item of the last [`Request::Sign`], in order.
+  Signed(Vec<SignOutcome>),
   /// The command signed offline, or why it is not complete yet.
   Collected(Result<Command, String>),
 }
@@ -303,6 +317,7 @@ enum Outstanding {
   Derive(String),
   Check,
   Unit(usize),
+  Sign(Vec<usize>),
   Poll(ChainId),
 }
 
@@ -520,6 +535,7 @@ impl Engine {
       Outstanding::Derive(home) => self.answer_derive(&home, response),
       Outstanding::Check => self.answer_check(response),
       Outstanding::Unit(i) => self.answer_unit(i, response),
+      Outstanding::Sign(indices) => self.answer_sign(&indices, response),
       Outstanding::Poll(chain) => self.answer_poll(chain, response),
     }
   }
@@ -866,10 +882,37 @@ impl Engine {
           self.abandon_unsent();
           return None;
         }
-        self
+        let signing: Vec<usize> = self
           .units
           .iter()
-          .position(|u| matches!(u.phase, Phase::Sign(..) | Phase::Send(..)))?
+          .enumerate()
+          .filter_map(|(i, u)| matches!(u.phase, Phase::Sign(..)).then_some(i))
+          .collect();
+        if !signing.is_empty() {
+          let items = signing
+            .iter()
+            .filter_map(|&i| match &self.units[i].phase {
+              Phase::Sign(run, payload, _) => {
+                let cmd = payload.to_json();
+                let hash = PactHash::of(cmd.as_bytes());
+                let keys = run.signers.iter().map(|(k, _)| k.clone()).collect();
+                Some(SignItem {
+                  chain: self.units[i].chain,
+                  hash,
+                  payload: cmd,
+                  keys,
+                })
+              },
+              _ => None,
+            })
+            .collect();
+          self.outstanding = Some(Outstanding::Sign(signing));
+          return Some(Request::Sign {
+            step: self.plan.steps[self.step].name.clone(),
+            items,
+          });
+        }
+        self.units.iter().position(|u| matches!(u.phase, Phase::Send(..)))?
       };
       if let Some(request) = self.step_unit(index) {
         self.outstanding = Some(Outstanding::Unit(index));
@@ -955,17 +998,8 @@ impl Engine {
         })
       },
       Phase::Sign(run, payload, gas) => {
-        let cmd = payload.to_json();
-        let hash = PactHash::of(cmd.as_bytes());
-        let keys = run.signers.iter().map(|(k, _)| k.clone()).collect();
         self.units[i].phase = Phase::Sign(run, payload, gas);
-        Some(Request::Sign {
-          step: self.plan.steps[self.step].name.clone(),
-          chain,
-          hash,
-          payload: cmd,
-          keys,
-        })
+        None
       },
       Phase::Send(command, sent) => {
         let step = &self.plan.steps[self.step];
@@ -1076,7 +1110,6 @@ impl Engine {
   fn answer_unit(&mut self, i: usize, response: Response) {
     let chain = self.units[i].chain;
     let name = self.plan.steps[self.step].name.clone();
-    let digest = self.plan.steps[self.step].digest.clone();
     let phase = std::mem::replace(&mut self.units[i].phase, Phase::Done);
     match (phase, response) {
       (Phase::Resume(p), Response::Polled(Ok(results))) => match results.into_iter().find(|r| r.req_key == p.key) {
@@ -1101,26 +1134,11 @@ impl Engine {
       },
       (Phase::Resend(_), Response::Sent(Err(_))) => self.units[i].phase = Phase::Probe(Vec::new()),
       (Phase::Collect(p), Response::Collected(collected)) => self.collected(i, &name, p, collected),
-      (Phase::Sign(run, payload, _), Response::Pending(path)) => {
-        self.awaiting(&name, chain, digest, &run, &payload, &path);
-      },
       (Phase::Probe(mut answers), Response::Local(Ok(r))) => {
         answers.push(*r);
         self.units[i].phase = Phase::Probe(answers);
       },
       (Phase::Preflight(run), Response::Local(Ok(r))) => self.preflighted(i, chain, &name, run, &r),
-      (Phase::Sign(run, payload, gas), Response::Signed(Ok(sigs))) => {
-        let command = Command::new(payload.to_json(), sigs);
-        self.units[i].phase = Phase::Send(
-          command,
-          Sent {
-            action: run.action,
-            detail: run.detail,
-            gas: Some(gas),
-            digest,
-          },
-        );
-      },
       (Phase::Send(command, sent), Response::Sent(Ok(_))) => {
         self.records.push(Record::Sent {
           step: name,
@@ -1142,7 +1160,7 @@ impl Engine {
         });
         self.push(Outcome::new(&name, chain, Status::Failed, sent.action, e).with(None, Some(command.hash)));
       },
-      (phase, Response::Local(Err(e)) | Response::Polled(Err(e)) | Response::Signed(Err(e))) => {
+      (phase, Response::Local(Err(e)) | Response::Polled(Err(e))) => {
         let action = match &phase {
           Phase::Preflight(r) | Phase::Sign(r, ..) => r.action,
           _ => "skip",
@@ -1159,6 +1177,67 @@ impl Engine {
           "unexpected answer".to_owned(),
         ));
       },
+    }
+  }
+
+  fn answer_sign(&mut self, indices: &[usize], response: Response) {
+    let name = self.plan.steps[self.step].name.clone();
+    let digest = self.plan.steps[self.step].digest.clone();
+    let Response::Signed(outcomes) = response else {
+      for &i in indices {
+        let chain = self.units[i].chain;
+        let phase = std::mem::replace(&mut self.units[i].phase, Phase::Done);
+        let action = match &phase {
+          Phase::Sign(r, ..) => r.action,
+          _ => "skip",
+        };
+        self.push(Outcome::new(
+          &name,
+          chain,
+          Status::Failed,
+          action,
+          "unexpected answer".to_owned(),
+        ));
+      }
+      return;
+    };
+    let mut outcomes = outcomes.into_iter();
+    for &i in indices {
+      let chain = self.units[i].chain;
+      let phase = std::mem::replace(&mut self.units[i].phase, Phase::Done);
+      let Phase::Sign(run, payload, gas) = phase else {
+        self.units[i].phase = phase;
+        continue;
+      };
+      match outcomes.next() {
+        Some(SignOutcome::Signed(sigs)) => {
+          let command = Command::new(payload.to_json(), sigs);
+          self.units[i].phase = Phase::Send(
+            command,
+            Sent {
+              action: run.action,
+              detail: run.detail,
+              gas: Some(gas),
+              digest: digest.clone(),
+            },
+          );
+        },
+        Some(SignOutcome::Pending(path)) => {
+          self.awaiting(&name, chain, digest.clone(), &run, &payload, &path);
+        },
+        Some(SignOutcome::Failed(e)) => {
+          self.push(Outcome::new(&name, chain, Status::Failed, run.action, e));
+        },
+        None => {
+          self.push(Outcome::new(
+            &name,
+            chain,
+            Status::Failed,
+            run.action,
+            "the signer omitted this chain".to_owned(),
+          ));
+        },
+      }
     }
   }
 

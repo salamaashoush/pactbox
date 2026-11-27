@@ -26,7 +26,7 @@ mod target;
 
 #[cfg(feature = "node")]
 pub use driver::{DeployError, DeployOptions, Secrets, deploy, journal_dir};
-pub use engine::{Engine, Next, Outcome, Report, Request, Response, Status};
+pub use engine::{Engine, Next, Outcome, Report, Request, Response, SignItem, SignOutcome, Status};
 pub use files::{LoadError, ProjectFiles, SourceFile, find_root, glob_matches, stamps};
 pub use inprocess::{Halt, Run, chain_modules, deploy_in_process, genesis, plan_in_process};
 pub use journal::{Journal, JournalError, Pending, Record};

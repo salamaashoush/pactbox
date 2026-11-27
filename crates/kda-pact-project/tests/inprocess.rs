@@ -126,22 +126,33 @@ fn a_run_hands_each_signature_to_its_caller() {
   let report = loop {
     match run.resume(&mut network, &mut |_| {}) {
       Halt::Done(report) => break report,
-      Halt::Sign { hash, keys: wanted, .. } => {
+      Halt::Sign { items, .. } => {
         asked += 1;
-        if refused_once {
-          let sigs = wanted
-            .iter()
-            .map(|public| UserSig::Ed25519(keys.secret(public).unwrap().sign(&hash)))
-            .collect();
-          run.answer(Ok(sigs));
-        } else {
-          refused_once = true;
-          run.answer(Err("declined in the wallet".to_owned()));
-        }
+        // Every chain of a step is batched into a single sign halt.
+        assert_eq!(items.len(), 2, "expected both chains in one batch");
+        let answers = items
+          .iter()
+          .enumerate()
+          .map(|(i, item)| {
+            if !refused_once && i == 0 {
+              refused_once = true;
+              Err("declined in the wallet".to_owned())
+            } else {
+              Ok(
+                item
+                  .keys
+                  .iter()
+                  .map(|public| UserSig::Ed25519(keys.secret(public).unwrap().sign(&item.hash)))
+                  .collect(),
+              )
+            }
+          })
+          .collect();
+        run.answer(answers);
       },
     }
   };
-  assert!(asked > 1, "{asked}");
+  assert_eq!(asked, 1, "a failed first step stops before asking again");
   // The declined step fails with the signer's reason; the rest are signed and land.
   let failed: Vec<_> = report.outcomes.iter().filter(|o| o.status == Status::Failed).collect();
   assert_eq!(failed.len(), 1, "{:#?}", report.outcomes);

@@ -184,10 +184,17 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     let halt = p.deployBegin("");
     let signed = 0;
     while (!("done" in halt)) {
+      assert.equal(halt.sign.chains.length, 2);
       const review = wallet.review(halt.sign.request);
-      assert.equal(review[0].verdict, "silent");
+      assert.equal(review.length, 2);
+      assert.ok(review.every((r) => r.verdict === "silent"));
       signed += 1;
-      halt = p.deployAnswer(wallet.sign(halt.sign.request, [true]));
+      halt = p.deployAnswer(
+        wallet.sign(
+          halt.sign.request,
+          review.map(() => true),
+        ),
+      );
     }
     assert.ok(signed > 0);
     assert.equal(halt.done.ok, true);

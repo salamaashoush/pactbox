@@ -460,7 +460,7 @@ pub const SHAPES: &[Shape] = &[
   Alias {
     name: "DeployHalt",
     doc: "",
-    ty: "{ readonly progress: readonly StepProgress[]; readonly sign: { readonly step: string; readonly chain: number; readonly keys: readonly string[]; readonly request: string } } | { readonly progress: readonly StepProgress[]; readonly done: DeployReport }",
+    ty: "{ readonly progress: readonly StepProgress[]; readonly sign: { readonly step: string; readonly chains: readonly number[]; readonly keys: readonly string[]; readonly request: string } } | { readonly progress: readonly StepProgress[]; readonly done: DeployReport }",
   },
   Interface {
     name: "DeploySetup",

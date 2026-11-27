@@ -180,27 +180,37 @@ impl Playground {
       .deploying
       .as_mut()
       .ok_or_else(|| BindingError::toolchain("no deploy is waiting for signatures"))?;
-    let (asked, wanted) = deploying
+    let asked = deploying
       .asked
       .take()
       .ok_or_else(|| BindingError::toolchain("the deploy asked for no signatures"))?;
-    let signatures = match quicksign_response(std::slice::from_ref(&asked), response) {
-      Err(e) => Err(e.to_string()),
-      Ok(outcomes) => match outcomes.into_iter().next() {
-        Some(QuicksignOutcome::Signed(signed)) => wanted
+    let datas: Vec<SigData> = asked.iter().map(|(d, _)| d.clone()).collect();
+    let signatures: Vec<std::result::Result<Vec<UserSig>, String>> = match quicksign_response(&datas, response) {
+      Err(e) => {
+        let reason = e.to_string();
+        asked.iter().map(|_| Err(reason.clone())).collect()
+      },
+      Ok(outcomes) => {
+        let mut outcomes = outcomes.into_iter();
+        asked
           .iter()
-          .map(|key| {
-            signed
-              .sigs
+          .map(|(_, wanted)| match outcomes.next() {
+            Some(QuicksignOutcome::Signed(signed)) => wanted
               .iter()
-              .find(|(k, _)| k == key)
-              .and_then(|(_, s)| s.as_deref())
-              .map(UserSig::parse)
-              .ok_or_else(|| format!("the wallet did not sign for {key}"))
+              .map(|key| {
+                signed
+                  .sigs
+                  .iter()
+                  .find(|(k, _)| k == key)
+                  .and_then(|(_, s)| s.as_deref())
+                  .map(UserSig::parse)
+                  .ok_or_else(|| format!("the wallet did not sign for {key}"))
+              })
+              .collect(),
+            Some(QuicksignOutcome::Failure(reason)) => Err(reason),
+            Some(QuicksignOutcome::NoSig) | None => Err(format!("no wallet holds {}", wanted.join(", "))),
           })
-          .collect(),
-        Some(QuicksignOutcome::Failure(reason)) => Err(reason),
-        Some(QuicksignOutcome::NoSig) | None => Err(format!("no wallet holds {}", wanted.join(", "))),
+          .collect()
       },
     };
     deploying.run.answer(signatures);
@@ -1029,19 +1039,27 @@ impl Playground {
       }
     });
     match halt {
-      Halt::Sign {
-        step,
-        chain,
-        payload,
-        keys,
-        ..
-      } => {
-        let asked = SigData::unsigned(payload)?;
-        let request = quicksign_request(std::slice::from_ref(&asked), QuicksignDialect::Kip15)?;
-        deploying.asked = Some((asked, keys.clone()));
+      Halt::Sign { step, items } => {
+        let mut asked = Vec::with_capacity(items.len());
+        let mut datas = Vec::with_capacity(items.len());
+        let mut chains = Vec::with_capacity(items.len());
+        let mut keys = Vec::new();
+        for item in items {
+          let data = SigData::unsigned(item.payload)?;
+          for key in &item.keys {
+            if !keys.contains(key) {
+              keys.push(key.clone());
+            }
+          }
+          chains.push(item.chain.0);
+          datas.push(data.clone());
+          asked.push((data, item.keys));
+        }
+        let request = quicksign_request(&datas, QuicksignDialect::Kip15)?;
+        deploying.asked = Some(asked);
         Ok(js_json::from_value(&json!({
           "progress": steps,
-          "sign": { "step": step, "chain": chain.0, "keys": keys, "request": request },
+          "sign": { "step": step, "chains": chains, "keys": keys, "request": request },
         })))
       },
       Halt::Done(report) => {
@@ -1089,9 +1107,9 @@ struct Devnet {
 /// A deploy a wallet signs, waiting for its next signatures.
 struct Deploying {
   run: Run,
-  /// The signature data of the last `sign`, and the keys it wants, in
-  /// the order the step wants them.
-  asked: Option<(SigData, Vec<String>)>,
+  /// Each chain's signature data of the last `sign` batch, and the keys it
+  /// wants, in the order the step wants them.
+  asked: Option<Vec<(SigData, Vec<String>)>>,
 }
 
 /// The manifest's first local network: its name, its definition and its

@@ -12,7 +12,7 @@ use kda_pact_network::{LocalResult, Network, Tx};
 use kda_pact_repl::check::analyze_in;
 use kda_pact_value::{ModuleName, NamespaceName, PactValue, Time};
 
-use crate::engine::{Engine, Next, Report, Request, Response};
+use crate::engine::{Engine, Next, Report, Request, Response, SignItem, SignOutcome};
 use crate::journal::{Journal, Record};
 use crate::keys::KeyRing;
 use crate::plan::Plan;
@@ -60,12 +60,12 @@ pub fn deploy_in_process(
   loop {
     match run.resume(network, on_record) {
       Halt::Done(report) => return (report, run.records),
-      Halt::Sign {
-        hash,
-        payload,
-        keys: wanted,
-        ..
-      } => run.answer(signed_with(keys, &hash, &payload, &wanted)),
+      Halt::Sign { items, .. } => run.answer(
+        items
+          .iter()
+          .map(|item| signed_with(keys, &item.hash, &item.payload, &item.keys))
+          .collect(),
+      ),
     }
   }
 }
@@ -79,12 +79,12 @@ pub fn plan_in_process(network: &mut Network, plan: Plan, journal: Journal, keys
   loop {
     match run.resume(network, &mut |_| {}) {
       Halt::Done(report) => return report,
-      Halt::Sign {
-        hash,
-        payload,
-        keys: wanted,
-        ..
-      } => run.answer(signed_with(keys, &hash, &payload, &wanted)),
+      Halt::Sign { items, .. } => run.answer(
+        items
+          .iter()
+          .map(|item| signed_with(keys, &item.hash, &item.payload, &item.keys))
+          .collect(),
+      ),
     }
   }
 }
@@ -102,14 +102,11 @@ fn signed_with(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String]
 /// make itself, or with the report.
 #[derive(Clone, Debug)]
 pub enum Halt {
-  /// Signatures of `hash` by each of `keys` (public keys), in order;
-  /// `payload` is the command text they sign.
+  /// Every chain's command for `step`, in one batch so a wallet approves a
+  /// step once across all chains.
   Sign {
     step: String,
-    chain: ChainId,
-    hash: PactHash,
-    payload: String,
-    keys: Vec<String>,
+    items: Vec<SignItem>,
   },
   Done(Report),
 }
@@ -189,20 +186,8 @@ impl Run {
             .filter_map(|k| network.poll_confirmed(chain, k, 0))
             .collect(),
         )),
-        Request::Sign {
-          step,
-          chain,
-          hash,
-          payload,
-          keys,
-        } => {
-          return Halt::Sign {
-            step,
-            chain,
-            hash,
-            payload,
-            keys,
-          };
+        Request::Sign { step, items } => {
+          return Halt::Sign { step, items };
         },
         Request::Collect { .. } => Response::Collected(Err("offline signing is not available in process".to_owned())),
       };
@@ -210,10 +195,17 @@ impl Run {
     }
   }
 
-  /// The signatures the last [`Halt::Sign`] asked for, in its order, or
-  /// why there are none.
-  pub fn answer(&mut self, signatures: Result<Vec<UserSig>, String>) {
-    self.engine.answer(Response::Signed(signatures));
+  /// The signatures for each item the last [`Halt::Sign`] asked for, in its
+  /// order, or why there are none.
+  pub fn answer(&mut self, signatures: Vec<Result<Vec<UserSig>, String>>) {
+    let outcomes = signatures
+      .into_iter()
+      .map(|r| match r {
+        Ok(sigs) => SignOutcome::Signed(sigs),
+        Err(e) => SignOutcome::Failed(e),
+      })
+      .collect();
+    self.engine.answer(Response::Signed(outcomes));
   }
 }
 

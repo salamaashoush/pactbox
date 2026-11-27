@@ -287,10 +287,15 @@ mod tests {
         break halt["done"].clone();
       }
       let request = halt["sign"]["request"].as_str().unwrap().to_owned();
+      let chains = halt["sign"]["chains"].as_array().unwrap();
+      assert_eq!(chains.len(), 2, "{halt}");
       let review = js_to_json(&wallet.review(&s(&request)).unwrap());
-      assert_eq!(review[0]["verdict"], "silent", "{review}");
+      let reviews = review.as_array().unwrap();
+      assert_eq!(reviews.len(), 2, "{review}");
+      assert!(reviews.iter().all(|r| r["verdict"] == "silent"), "{review}");
       signed += 1;
-      let answer = wallet.sign(&s(&request), &Js::Array(vec![Js::Bool(true)])).unwrap();
+      let approved = Js::Array(vec![Js::Bool(true); reviews.len()]);
+      let answer = wallet.sign(&s(&request), &approved).unwrap();
       halt = js_to_json(&p.deploy_answer(&answer).unwrap());
     };
     assert!(signed > 0);
