@@ -81,7 +81,7 @@ Known leftovers from that round:
 
 ## Next, in order
 
-1. Finish and commit the three items above.
+1. Answer the 11 open decisions in `js-testing-and-bundlers.md`.
 2. JS layer (`js-layer.md`), remaining phases: move the playground's
    wasm exports into the toolchain pair (`@pact-toolbox/toolchain`,
    `@pact-toolbox/toolchain-wasm`); typed refs for modules in bound
