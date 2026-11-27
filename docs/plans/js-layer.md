@@ -1090,3 +1090,13 @@ phases 5 and 7; the public `salamaashoush/kadena-rs` release workflow
   per-platform binaries stay in napi-rs's optional platform packages, so
   users install only `@pact-toolbox/node`. There are no separate
   `@pact-toolbox/client` or `@pact-toolbox/pact-wasm` packages.
+- Same API surface on both runtimes (user, 2026-11-27):
+  `@pact-toolbox/node` exposes the whole API natively through napi
+  (client, codegen, checker, network, deploy) for Node and Bun, never
+  going through wasm; `@pact-toolbox/wasm` exposes the identical API for
+  browsers and other runtimes. The surface is defined once in a Rust
+  bindings crate (plain Rust functions and types); `kda-pact-wasm`
+  (wasm-bindgen) and `kda-pact-node` (napi-rs) are thin adapters with no
+  logic. One set of TypeScript types is generated from the Rust
+  definitions and exported identically by both packages, and one
+  contract test suite runs against both.
