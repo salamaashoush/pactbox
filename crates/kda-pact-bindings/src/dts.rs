@@ -187,6 +187,17 @@ pub fn runtime() -> String {
   )
 }
 
+/// The development wallet surface's declarations.
+#[must_use]
+pub fn wallet() -> String {
+  let items: Vec<Item> = crate::for_each_wallet!(dts_items);
+  render(
+    "The native module of @pact-toolbox/dev-wallet.",
+    crate::wallet::SHAPES,
+    &items,
+  )
+}
+
 /// The toolchain surface's declarations.
 #[cfg(feature = "toolchain")]
 #[must_use]

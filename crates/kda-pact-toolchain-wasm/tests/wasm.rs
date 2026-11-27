@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests {
   use js_sys::{Array, JSON, Reflect};
-  use kda_pact_toolchain_wasm::{DevWallet, LanguageServer, Playground, format, keygen, scaffold};
+  use kda_pact_toolchain_wasm::{LanguageServer, Playground, format, keygen, scaffold};
   use wasm_bindgen::JsValue;
   use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -73,17 +73,5 @@ mod tests {
 
     let keys = keygen().unwrap();
     assert_eq!(get(&keys, "publicKey").as_string().unwrap().len(), 64);
-
-    let mut wallet = DevWallet::new(JsValue::from_str("development")).unwrap();
-    assert!(
-      wallet
-        .allow_network(JsValue::from_str("mainnet01"), JsValue::TRUE)
-        .is_err()
-    );
-    assert!(
-      wallet
-        .allow_network(JsValue::from_str("testnet06"), JsValue::TRUE)
-        .is_ok()
-    );
   }
 }

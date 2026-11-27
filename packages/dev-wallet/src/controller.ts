@@ -1,0 +1,273 @@
+import { type WalletBackend, inlineBackend, workerBackend } from "./backend.js";
+import type { DevAccount, HeldKey, Review } from "./native.js";
+import type { Approver, WalletLogEntry } from "./protocol.js";
+import { type RecordStore, type StoredRecord, indexedDbStore, memoryStore } from "./store.js";
+
+/** The one public network besides the local one this wallet can be turned on for. */
+export const TESTNET = "testnet06";
+
+export interface SettingsStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface DevWalletOptions {
+  /** Local network id; defaults to `"development"`. */
+  readonly local?: string;
+  /** Persistent store for sealed keystore records; defaults to IndexedDB in browsers, in-memory otherwise. */
+  readonly store?: RecordStore;
+  /** Key-value store for settings (testnet opt-in); defaults to `localStorage` when available. */
+  readonly settingsStorage?: SettingsStorage | null;
+  /** Storage key for settings; defaults to `"pact-toolbox-dev-wallet-settings"`. */
+  readonly settingsKey?: string;
+  /** Rust wallet transport; defaults to a dedicated Web Worker when `Worker` exists, inline otherwise. */
+  readonly backend?: WalletBackend;
+  /** Custom worker factory when using the default worker transport. */
+  readonly spawnWorker?: () => Worker;
+}
+
+interface Settings {
+  readonly testnet: boolean;
+}
+
+const DEFAULT_SETTINGS_KEY = "pact-toolbox-dev-wallet-settings";
+
+function defaultSettingsStorage(): SettingsStorage | null {
+  try {
+    return typeof globalThis !== "undefined" && "localStorage" in globalThis && globalThis.localStorage !== null
+      ? globalThis.localStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function defaultRecordStore(): RecordStore {
+  return typeof indexedDB !== "undefined" ? indexedDbStore() : memoryStore();
+}
+
+function defaultBackend(spawnWorker?: () => Worker): WalletBackend {
+  if (spawnWorker !== undefined) return workerBackend(spawnWorker);
+  return typeof Worker !== "undefined" ? workerBackend() : inlineBackend();
+}
+
+function readSettings(storage: SettingsStorage | null, key: string): Settings {
+  try {
+    const raw = storage?.getItem(key);
+    if (raw === null || raw === undefined) return { testnet: false };
+    return { testnet: false, ...(JSON.parse(raw) as Partial<Settings>) };
+  } catch {
+    return { testnet: false };
+  }
+}
+
+/**
+ * The standalone development wallet: holds the local network's published
+ * development accounts plus sealed keystore records (`pact` keystore v1 format)
+ * stored in IndexedDB and opened in a dedicated worker. The network gate runs
+ * in Rust: mainnet is always refused, testnet requires explicit opt-in, and
+ * development accounts sign on the local network only.
+ */
+export class DevWallet {
+  readonly id = "dev";
+  readonly name = "Development wallet";
+  readonly localNetwork: string;
+  readonly #store: RecordStore;
+  readonly #settingsStorage: SettingsStorage | null;
+  readonly #settingsKey: string;
+  readonly #backend: WalletBackend;
+  #dev: readonly DevAccount[] = [];
+  #approver: Approver | undefined;
+  readonly #listeners = new Set<() => void>();
+  #held: readonly HeldKey[] = [];
+  readonly #log: WalletLogEntry[] = [];
+  #testnet: boolean;
+  #ready: Promise<void>;
+
+  constructor(options: DevWalletOptions | string = {}) {
+    const opts: DevWalletOptions = typeof options === "string" ? { local: options } : options;
+    this.localNetwork = opts.local ?? "development";
+    this.#store = opts.store ?? defaultRecordStore();
+    this.#settingsStorage = opts.settingsStorage === undefined ? defaultSettingsStorage() : opts.settingsStorage;
+    this.#settingsKey = opts.settingsKey ?? DEFAULT_SETTINGS_KEY;
+    this.#backend = opts.backend ?? defaultBackend(opts.spawnWorker);
+    this.#testnet = readSettings(this.#settingsStorage, this.#settingsKey).testnet;
+    this.#ready = this.#init();
+  }
+
+  async #init(): Promise<void> {
+    await this.#backend.call("start", this.localNetwork);
+    if (this.#testnet) {
+      await this.#backend.call("allowNetwork", TESTNET, true);
+    }
+  }
+
+  #changed(): void {
+    for (const listener of [...this.#listeners]) listener();
+  }
+
+  async #refresh(): Promise<void> {
+    await this.#ready;
+    this.#held = await this.#backend.call("held");
+    this.#changed();
+  }
+
+  /** Calls `listener` whenever the keys, the log, or the settings change. */
+  onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /** Sets the callback deciding whether to approve commands that require user review. */
+  onApproval(approver: Approver): void {
+    this.#approver = approver;
+  }
+
+  get held(): readonly HeldKey[] {
+    return this.#held;
+  }
+
+  get log(): readonly WalletLogEntry[] {
+    return this.#log;
+  }
+
+  get testnet(): boolean {
+    return this.#testnet;
+  }
+
+  /** Holds the local network's published development accounts (no passphrase). */
+  async holdDevAccounts(accounts: readonly DevAccount[]): Promise<void> {
+    this.#dev = accounts;
+    await this.#ready;
+    const res = await this.#backend.call("holdDevAccounts", accounts);
+    if ("error" in res) throw new Error(res.error);
+    await this.#refresh();
+  }
+
+  /** Forgets every opened key: terminates and restarts the worker, freeing Argon2id memory. */
+  async lock(): Promise<void> {
+    this.#backend.reset();
+    this.#ready = this.#init();
+    await this.#ready;
+    await this.holdDevAccounts(this.#dev);
+  }
+
+  /** Permanently shuts down the worker/backend. */
+  destroy(): void {
+    this.#backend.destroy();
+  }
+
+  records(): Promise<StoredRecord[]> {
+    return this.#store.list();
+  }
+
+  /** Opens the sealed key `name` with its passphrase inside the worker. */
+  async unlock(name: string, passphrase: string): Promise<void> {
+    await this.#ready;
+    const stored = (await this.#store.list()).find((r) => r.name === name);
+    if (stored === undefined) throw new Error(`no key named ${name}`);
+    const opened = await this.#backend.call("unlock", stored.record, passphrase);
+    if ("error" in opened) throw new Error(opened.error);
+    await this.#refresh();
+  }
+
+  /** Creates a new key sealed under `passphrase`, stores it, and opens it. */
+  async create(name: string, passphrase: string, secret = ""): Promise<StoredRecord> {
+    await this.#ready;
+    if ((await this.#store.list()).some((r) => r.name === name)) {
+      throw new Error(`a key named ${name} exists`);
+    }
+    const record = await this.#backend.call("seal", name, secret, passphrase);
+    const stored = await this.import(record);
+    await this.unlock(name, passphrase);
+    return stored;
+  }
+
+  /** Imports a keystore record (`pact` key file JSON), keeping it sealed. */
+  async import(record: string): Promise<StoredRecord> {
+    await this.#ready;
+    const info = await this.#backend.call("keyRecord", record);
+    if ("error" in info) throw new Error(info.error);
+    const stored: StoredRecord = { name: info.name, public: info.public, record };
+    await this.#store.put(stored);
+    this.#changed();
+    return stored;
+  }
+
+  /** Removes a stored key record and locks the wallet so the opened key is forgotten. */
+  async forget(name: string): Promise<void> {
+    await this.#store.delete(name);
+    await this.lock();
+  }
+
+  /** Turns signing for a network on or off; Rust always refuses `mainnet01`. */
+  async allowNetwork(network: string, on: boolean): Promise<void> {
+    await this.#ready;
+    const refused = await this.#backend.call("allowNetwork", network, on);
+    if (refused !== null) throw new Error(refused.error);
+    if (network === TESTNET) {
+      this.#testnet = on;
+      try {
+        this.#settingsStorage?.setItem(
+          this.#settingsKey,
+          JSON.stringify({ ...readSettings(this.#settingsStorage, this.#settingsKey), testnet: on }),
+        );
+      } catch {
+        // Ignore storage write errors in restricted contexts.
+      }
+      this.#changed();
+    }
+  }
+
+  /** Signing for testnet: off until turned on here. Mainnet has no switch. */
+  setTestnet(on: boolean): Promise<void> {
+    return this.allowNetwork(TESTNET, on);
+  }
+
+  /**
+   * Answers a KIP-15 quicksign JSON request string. Local development accounts
+   * sign without a prompt; every other allowed signature goes through the
+   * approval callback; refused commands are declined by Rust regardless of approval.
+   */
+  async sign(request: string): Promise<string> {
+    await this.#ready;
+    const reviews = await this.#backend.call("review", request);
+    if ("error" in reviews) throw new Error(reviews.error);
+    const asks = reviews.some((r) => r.verdict === "ask");
+    const approver = this.#approver;
+    const approved =
+      asks && approver !== undefined ? await approver(reviews) : reviews.map((r) => r.verdict === "silent");
+    const response = await this.#backend.call("sign", request, approved);
+    this.#record(reviews, approved, response);
+    return response;
+  }
+
+  #record(reviews: readonly Review[], approved: readonly boolean[], response: string): void {
+    const answers = (
+      JSON.parse(response) as { responses?: { outcome: { result: string; msg?: string } }[] }
+    ).responses;
+    reviews.forEach((review, i) => {
+      const outcome = answers?.[i]?.outcome;
+      const refused = typeof review.verdict === "object" ? review.verdict.refused : null;
+      this.#log.push({
+        time: Date.now(),
+        network: review.network,
+        chain: review.chain,
+        hash: review.hash,
+        outcome:
+          outcome?.result === "success"
+            ? "signed"
+            : outcome?.result === "noSig"
+              ? "no key"
+              : refused !== null
+                ? "refused"
+                : "declined",
+        reason: refused ?? (approved[i] === true ? null : (outcome?.msg ?? null)),
+        silent: review.verdict === "silent",
+      });
+    });
+    this.#changed();
+  }
+}

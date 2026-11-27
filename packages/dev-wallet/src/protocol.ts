@@ -1,0 +1,41 @@
+import type { DevAccount, HeldKey, KeyRecordInfo, Review } from "./native.js";
+
+/** One command the wallet was asked to sign, and what came of it. */
+export interface WalletLogEntry {
+  readonly time: number;
+  readonly network: string | null;
+  readonly chain: string;
+  readonly hash: string;
+  readonly outcome: "signed" | "declined" | "refused" | "no key";
+  readonly reason: string | null;
+  /** Signed with no prompt: a development account on the local network. */
+  readonly silent: boolean;
+}
+
+/** Decides, per command, whether to sign what the wallet was asked. */
+export type Approver = (reviews: readonly Review[]) => Promise<readonly boolean[]>;
+
+/** The wallet worker's RPC methods: parameters and answer. */
+export interface WalletMethods {
+  start: [[local: string], null];
+  allowNetwork: [[network: string, on: boolean], null | { error: string }];
+  holdDevAccounts: [[accounts: readonly DevAccount[]], readonly HeldKey[] | { error: string }];
+  unlock: [[record: string, passphrase: string], KeyRecordInfo | { error: string }];
+  held: [[], readonly HeldKey[]];
+  review: [[request: string], readonly Review[] | { error: string }];
+  sign: [[request: string, approved: readonly boolean[]], string];
+  seal: [[name: string, secret: string, passphrase: string], string];
+  keyRecord: [[record: string], KeyRecordInfo | { error: string }];
+}
+
+export type WalletMethod = keyof WalletMethods;
+
+export type WalletRequest = {
+  [M in WalletMethod]: { readonly id: number; readonly method: M; readonly params: WalletMethods[M][0] };
+}[WalletMethod];
+
+export interface WalletReply {
+  readonly id: number;
+  readonly result?: unknown;
+  readonly failed?: string;
+}

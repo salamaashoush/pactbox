@@ -9,6 +9,8 @@ import { pathToFileURL } from "node:url";
 const dir = process.env.PACT_TOOLCHAIN;
 assert.ok(dir, "PACT_TOOLCHAIN names the package directory to test");
 const tc = await import(pathToFileURL(join(dir, "index.js")).href);
+const devWalletPkg = await import(pathToFileURL(join(dir, "../../..", "dev-wallet/dist/index.js")).href);
+const dwNative = await devWalletPkg.loadNative();
 
 const MODULE = `
 (module counter GOV
@@ -176,7 +178,7 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
 
   test("wallet-signed deploy, calls, faucet and network gate", () => {
     const p = scaffoldedProject();
-    const wallet = new tc.DevWallet("development");
+    const wallet = new dwNative.DevWallet("development");
     const dev = p.devAccounts();
     assert.deepEqual(dev.chains, [0, 1]);
     wallet.holdDevAccounts(dev.accounts);
@@ -229,15 +231,15 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     const funded = p.fund(1, `k:${SENDER00}`, SENDER00, "20.0");
     assert.equal(funded.result.result.status, "success");
 
-    assert.throws(() => wallet.allowNetwork("mainnet01", true), tc.WalletError);
+    assert.throws(() => wallet.allowNetwork("mainnet01", true), /mainnet01/);
     wallet.allowNetwork("testnet06", true);
 
     // Sealing and unlocking a real keystore record (uses full Argon2id).
-    const record = tc.sealKey("tester", SENDER00_SECRET, "correct horse");
-    const info = tc.keyRecord(record);
+    const record = dwNative.sealKey("tester", SENDER00_SECRET, "correct horse");
+    const info = dwNative.keyRecord(record);
     assert.equal(info.name, "tester");
     assert.equal(info.public, SENDER00);
-    assert.throws(() => wallet.unlock(record, "wrong"), tc.WalletError);
+    assert.throws(() => wallet.unlock(record, "wrong"));
     const opened = wallet.unlock(record, "correct horse");
     assert.equal(opened.public, SENDER00);
   });

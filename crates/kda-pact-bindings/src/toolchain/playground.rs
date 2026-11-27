@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use crate::js::{BindingError, Js, Result};
 use crate::toolchain::json as js_json;
-use crate::toolchain::wallet::asked_from_request;
+use crate::wallet::asked_from_request;
 
 pub(crate) fn span_json(span: &Span) -> Value {
   json!({

@@ -6,9 +6,9 @@
 mod tests {
   use kda_pact_bindings::Js;
   use kda_pact_bindings::toolchain::{
-    DevWallet, LanguageServer, Playground, format, key_record, keygen, list_tests, networks, outline, scaffold,
-    seal_with, sum_decimals,
+    LanguageServer, Playground, format, keygen, list_tests, networks, outline, scaffold, sum_decimals,
   };
+  use kda_pact_bindings::wallet::{DevWallet, key_record, seal_with};
   use serde_json::{Value, json};
 
   const MODULE: &str = r"

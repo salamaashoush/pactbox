@@ -3303,6 +3303,7 @@ dependencies = [
  "kda-pact-syntax",
  "kda-pact-value",
  "kda-pact-vm",
+ "unicode-normalization",
  "yaml-rust2",
 ]
 
@@ -3465,6 +3466,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kda-pact-dev-wallet-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "kda-pact-bindings",
+ "kda-pact-num",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "kda-pact-fmt"
 version = "0.1.0"
 dependencies = [
@@ -3577,7 +3589,6 @@ dependencies = [
  "keyring-core",
  "linux-keyutils-keyring-store",
  "toml_edit",
- "unicode-normalization",
  "windows-native-keyring-store",
 ]
 

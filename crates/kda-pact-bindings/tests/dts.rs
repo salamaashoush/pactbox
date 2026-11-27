@@ -27,6 +27,14 @@ mod dts {
     );
   }
 
+  #[test]
+  fn dev_wallet_declarations_are_current() {
+    check(
+      "../../packages/dev-wallet/src/native.d.ts",
+      &kda_pact_bindings::dts::wallet(),
+    );
+  }
+
   #[cfg(feature = "toolchain")]
   #[test]
   fn toolchain_declarations_are_current() {

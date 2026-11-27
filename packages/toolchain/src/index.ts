@@ -9,18 +9,14 @@ import type {
   DeployHalt,
   DeployReport,
   DeploySetup,
-  DevAccount,
   DevNetwork,
   Diagnostic,
   Formatted,
-  HeldKey,
   KeyPair,
-  KeyRecordInfo,
   ModuleDescription,
   ModuleList,
   OutlineModule,
   PublicNetwork,
-  Review,
   RunResult,
   ScaffoldFile,
   SubmitAnswer,
@@ -51,9 +47,7 @@ export type {
   DevNetwork,
   Diagnostic,
   Formatted,
-  HeldKey,
   KeyPair,
-  KeyRecordInfo,
   ModuleDescription,
   ModuleList,
   OutlineModule,
@@ -61,7 +55,6 @@ export type {
   Position,
   PublicNetwork,
   RawInspected,
-  Review,
   RunResult,
   ScaffoldFile,
   Shown,
@@ -201,39 +194,6 @@ export class LanguageServer {
   }
 }
 
-/** A development wallet holding local dev accounts and opened keystore records, gated in Rust. */
-export class DevWallet {
-  readonly #inner: InstanceType<typeof native.DevWallet>;
-
-  constructor(local = "development") {
-    this.#inner = guarded(() => new native.DevWallet(local));
-  }
-
-  allowNetwork(network: string, on: boolean): void {
-    guarded(() => this.#inner.allowNetwork(network, on));
-  }
-
-  holdDevAccounts(accounts: readonly DevAccount[]): readonly HeldKey[] {
-    return guarded(() => this.#inner.holdDevAccounts(accounts));
-  }
-
-  unlock(record: string, passphrase: string): KeyRecordInfo {
-    return guarded(() => this.#inner.unlock(record, passphrase));
-  }
-
-  held(): readonly HeldKey[] {
-    return guarded(() => this.#inner.held());
-  }
-
-  review(request: string): readonly Review[] {
-    return guarded(() => this.#inner.review(request));
-  }
-
-  sign(request: string, approved: readonly boolean[]): string {
-    return guarded(() => this.#inner.sign(request, approved));
-  }
-}
-
 export function format(text: string, repl = false, width = 80): Formatted {
   return guarded(() => native.format(text, repl, width));
 }
@@ -272,14 +232,6 @@ export function builtinPages(): readonly (readonly [string, string])[] {
 
 export function keygen(): KeyPair {
   return guarded(() => native.keygen());
-}
-
-export function sealKey(name: string, secret: string, passphrase: string): string {
-  return guarded(() => native.sealKey(name, secret, passphrase));
-}
-
-export function keyRecord(record: string): KeyRecordInfo {
-  return guarded(() => native.keyRecord(record));
 }
 
 export function takePanic(): string | null {

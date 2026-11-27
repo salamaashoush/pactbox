@@ -22,5 +22,6 @@ pub mod runtime;
 #[cfg(feature = "toolchain")]
 pub mod toolchain;
 mod values;
+pub mod wallet;
 
 pub use js::{BindingError, ErrorTag, IntoBindingResult, Js};

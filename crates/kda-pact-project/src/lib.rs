@@ -31,7 +31,7 @@ pub use files::{LoadError, ProjectFiles, SourceFile, find_root, glob_matches, st
 pub use inprocess::{Halt, Run, chain_modules, deploy_in_process, genesis, plan_in_process};
 pub use journal::{Journal, JournalError, Pending, Record};
 pub use keys::{DevAccount, Key, KeyError, KeyRing, dev_accounts};
-pub use keystore::{KeyRecord, Keystore, KeystoreError, StoredKey};
+pub use keystore::{Keystore, KeystoreError, StoredKey};
 pub use plan::{
   BLOCK_GAS_LIMIT, DEV_FUNDING, DependencyUnit, FileStep, Form, GasPayment, Plan, PlanError, PlanInput, PlanOptions,
   Step, StepKind, TxStep,

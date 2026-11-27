@@ -5,7 +5,6 @@
 mod json;
 mod lsp;
 mod playground;
-mod wallet;
 
 use std::sync::{Mutex, PoisonError};
 
@@ -17,7 +16,6 @@ use serde_json::{Value, json as serde_json_macro};
 
 pub use lsp::LanguageServer;
 pub use playground::Playground;
-pub use wallet::{DevWallet, key_record, seal_key, seal_with};
 
 use crate::dts::Shape::{self, Alias, Interface};
 use crate::js::{BindingError, Js, Result};
@@ -249,10 +247,6 @@ macro_rules! for_each_toolchain {
         builtin_pages "builtinPages" () -> "readonly (readonly [string, string])[]";
         /// A fresh Ed25519 keypair in hex.
         keygen "keygen" () -> "KeyPair";
-        /// Seals a key (`secret` hex, or empty for a new random key) in the keystore record format.
-        seal_key "sealKey" (name "string", secret "string", passphrase "string") -> "string";
-        /// Reads a keystore record's name and public key without its passphrase.
-        key_record "keyRecord" (record "string") -> "KeyRecordInfo";
         /// The message of the panic that aborted the last wasm call, once.
         take_panic "takePanic" () -> "string | null";
         /// The toolchain version.
@@ -296,19 +290,6 @@ macro_rules! for_each_toolchain {
           methods {
             handle "handle" (message "string | Record<string, unknown>") -> "readonly unknown[]";
             idle "idle" () -> "readonly unknown[]";
-          }
-          factories {}
-        }
-        /// A development wallet holding local dev accounts and opened keystore records,
-        /// enforcing its network gate in Rust.
-        DevWallet "DevWallet" constructor (local "string") {
-          methods {
-            allow_network "allowNetwork" (network "string", on "boolean") -> "void";
-            hold_dev_accounts "holdDevAccounts" (accounts "readonly DevAccount[]") -> "readonly HeldKey[]";
-            unlock "unlock" (record "string", passphrase "string") -> "KeyRecordInfo";
-            held "held" () -> "readonly HeldKey[]";
-            review "review" (request "string") -> "readonly Review[]";
-            sign "sign" (request "string", approved "readonly boolean[]") -> "string";
           }
           factories {}
         }
@@ -396,11 +377,6 @@ pub const SHAPES: &[Shape] = &[
     name: "KeyPair",
     doc: "",
     fields: &[("publicKey", "string", false), ("secretKey", "string", false)],
-  },
-  Interface {
-    name: "KeyRecordInfo",
-    doc: "",
-    fields: &[("name", "string", false), ("public", "string", false)],
   },
   Interface {
     name: "ScaffoldFile",
@@ -657,36 +633,6 @@ pub const SHAPES: &[Shape] = &[
     fields: &[
       ("files", "Readonly<Record<string, string>>", false),
       ("errors", "readonly CodegenIssue[]", false),
-    ],
-  },
-  Interface {
-    name: "HeldKey",
-    doc: "",
-    fields: &[
-      ("name", "string", false),
-      ("public", "string", false),
-      ("dev", "boolean", false),
-    ],
-  },
-  Interface {
-    name: "Review",
-    doc: "",
-    fields: &[
-      ("network", "string | null", false),
-      ("chain", "string", false),
-      ("sender", "string", false),
-      ("gasLimit", "number", false),
-      ("gasPrice", "string", false),
-      ("maxFee", "string", false),
-      ("code", "string", false),
-      ("data", "RawInspected", false),
-      ("hash", "string", false),
-      (
-        "signers",
-        "readonly { readonly public: string; readonly held: string | null; readonly caps: readonly { readonly name: string; readonly args: readonly string[] }[]; readonly unrestricted: boolean }[]",
-        false,
-      ),
-      ("verdict", "\"silent\" | \"ask\" | { readonly refused: string }", false),
     ],
   },
 ];

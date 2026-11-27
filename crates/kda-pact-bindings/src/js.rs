@@ -186,7 +186,6 @@ impl Js {
   }
 
   /// A boolean argument.
-  #[cfg(feature = "toolchain")]
   pub(crate) fn boolean(&self, path: &str) -> Result<bool> {
     match self {
       Self::Bool(b) => Ok(*b),

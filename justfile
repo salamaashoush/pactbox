@@ -55,11 +55,12 @@ wasm:
   node packages/toolchain/build.mjs --tsc {{tsc}}
   @ls -l packages/toolchain/dist/wasm/wasm/kda_pact_toolchain_wasm_bg.wasm | awk '{print "kda_pact_toolchain_wasm_bg.wasm: " $5 " bytes"}'
 
-# The toolchain builds for wasm32 and its wasm tests pass in Node.
+# The toolchain and dev-wallet build for wasm32 and their wasm tests pass in Node.
 wasm-check:
-  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm
-  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -- -D warnings
+  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm
+  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -- -D warnings
   wasm-pack test --node crates/kda-pact-toolchain-wasm
+  wasm-pack test --node crates/kda-pact-dev-wallet-wasm
 
 tsc := env_var_or_default("TSC", "playground/node_modules/.bin/tsc")
 dylib := if os() == "macos" { "libkda_pact_runtime_node.dylib" } else if os() == "windows" { "kda_pact_runtime_node.dll" } else { "libkda_pact_runtime_node.so" }
@@ -73,9 +74,29 @@ toolchain:
   cargo build --locked --release -p kda-pact-toolchain-node
   node packages/toolchain/build.mjs --tsc {{tsc}} --addon target/release/{{toolchain_dylib}}
 
+# The standalone development wallet (`@pact-toolbox/dev-wallet`), zero compiler.
+dev-wallet:
+  wasm-pack build crates/kda-pact-dev-wallet-wasm --target web --weak-refs --out-dir ../../packages/dev-wallet/src/wasm --profile wasm --no-pack
+  node packages/dev-wallet/build.mjs --tsc {{tsc}}
+
+# Wallet core, adapters, and standalone dev-wallet built and tested against both runtimes.
+wallets-check: runtime dev-wallet
+  #!/usr/bin/env bash
+  set -euo pipefail
+  toolchain='^kda-pact-(vm|repl|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain) '
+  if cargo tree --locked -p kda-pact-dev-wallet-wasm -e normal --prefix none --target all | grep -E "$toolchain"; then
+    echo "kda-pact-dev-wallet-wasm depends on the toolchain"; exit 1
+  fi
+  for pkg in wallet wallet-ecko wallet-chainweaver wallet-walletconnect wallet-magic wallet-dev; do
+    node "packages/$pkg/build.mjs" --tsc {{tsc}}
+  done
+  for rt in wasm node; do
+    PACT_RUNTIME=packages/runtime/dist/$rt node --import ./packages/wallet/test/resolve-workspace.mjs --test packages/wallet/test/wallets.test.mjs packages/dev-wallet/test/dev-wallet.test.mjs
+  done
+
 # The toolchain pair's gate: one contract suite passing against both
 # `@pact-toolbox/toolchain-wasm` and `@pact-toolbox/toolchain`.
-toolchain-check: toolchain
+toolchain-check: toolchain dev-wallet
   #!/usr/bin/env bash
   set -euo pipefail
   for package in wasm node; do

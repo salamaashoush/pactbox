@@ -40,7 +40,6 @@ kda-pact-value.workspace = true
 dirs = { version = "6", optional = true }
 keyring-core = { version = "1", optional = true }
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
-unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"], optional = true }
