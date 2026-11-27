@@ -470,3 +470,116 @@ fn a_tables_rows_are_read_from_the_chain_a_page_at_a_time() {
   let empty = parsed(&p.rows(0, "coin", "nothing", 0, 10));
   assert!(empty["error"].is_string() || empty["total"] == 0, "{empty}");
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_call_reads_its_arguments_by_the_functions_types() {
+  let mut p = project();
+  let sender00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
+  let read = parsed(
+    &p.call(
+      &json!({ "chain": 0, "module": "coin", "function": "get-balance", "args": ["sender00"], "mode": "read" })
+        .to_string(),
+    ),
+  );
+  assert_eq!(read["result"]["result"]["status"], "success", "{read}");
+  assert_eq!(read["code"], "(coin.get-balance (read-msg \"arg0\"))", "{read}");
+  assert_eq!(read["call"], "(coin.get-balance \"sender00\")", "{read}");
+  assert!(read["shown"]["value"].as_str().unwrap().contains('.'), "{read}");
+
+  let transfer_capped = |mode: &str, amount: &str, capped: &str| {
+    json!({
+      "chain": 0, "module": "coin", "function": "transfer", "mode": mode,
+      "args": ["sender00", "sender01", amount],
+      "sender": "sender00", "gasLimit": 2000,
+      "signers": [{
+        "public": sender00,
+        "caps": [
+          { "name": "coin.GAS", "args": [] },
+          { "name": "coin.TRANSFER", "args": ["sender00", "sender01", capped] },
+        ],
+      }],
+    })
+    .to_string()
+  };
+  let transfer = |mode: &str, amount: &str| transfer_capped(mode, amount, amount);
+  // An amount typed as `1` is a decimal because `transfer` declares one.
+  let simulated = parsed(&p.call(&transfer("simulate", "1")));
+  assert_eq!(simulated["shown"]["value"], "\"Write succeeded\"", "{simulated}");
+  assert!(simulated["shown"]["gas"].as_u64().unwrap() > 0, "{simulated}");
+
+  let sent = parsed(&p.call(&transfer("send", "1")));
+  assert_eq!(sent["result"]["result"]["status"], "success", "{sent}");
+  // A simulation is charged what the send is, signatures included, so its
+  // gas is a limit the send fits in.
+  assert_eq!(sent["shown"]["gas"], simulated["shown"]["gas"], "{sent}");
+  assert!(sent["result"]["reqKey"].is_string(), "{sent}");
+  let events = sent["shown"]["events"].as_array().unwrap();
+  let shown = events.iter().find(|e| e["name"] == "coin.TRANSFER").unwrap();
+  assert_eq!(
+    shown["params"],
+    json!(["\"sender00\"", "\"sender01\"", "1.0"]),
+    "{sent}"
+  );
+
+  let bad = parsed(&p.call(&transfer("simulate", "one")));
+  assert!(bad["error"].as_str().unwrap().starts_with("args.2: "), "{bad}");
+  let bad_cap = parsed(&p.call(&transfer_capped("simulate", "1", "x")));
+  assert!(
+    bad_cap["error"]
+      .as_str()
+      .unwrap()
+      .starts_with("signers.0.caps.1.args.2: "),
+    "{bad_cap}"
+  );
+
+  let guard = parsed(
+    &p.call(
+      &json!({
+        "chain": 0, "module": "coin", "function": "create-account", "mode": "simulate",
+        "args": [format!("k:{sender00}"), format!("{{\"keys\":[\"{sender00}\"],\"pred\":\"keys-all\"}}")],
+        "sender": "sender00", "gasLimit": 2000,
+        "signers": [{ "public": sender00, "caps": [{ "name": "coin.GAS", "args": [] }] }],
+      })
+      .to_string(),
+    ),
+  );
+  assert_eq!(
+    guard["code"], "(coin.create-account (read-msg \"arg0\") (read-keyset \"arg1\"))",
+    "{guard}"
+  );
+  assert_eq!(guard["shown"]["value"], "\"Write succeeded\"", "{guard}");
+
+  let interface = parsed(&p.call(
+    &json!({ "chain": 0, "module": "fungible-v2", "function": "transfer", "args": [], "mode": "read" }).to_string(),
+  ));
+  assert!(
+    interface["error"].as_str().unwrap().contains("interface"),
+    "{interface}"
+  );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_call_argument_written_as_pact_goes_into_the_code() {
+  let mut p = project();
+  let read = parsed(&p.call(
+    &json!({ "chain": 0, "module": "coin", "function": "get-balance", "args": [{ "pact": "(+ \"sender\" \"00\")" }] })
+      .to_string(),
+  ));
+  assert_eq!(read["code"], "(coin.get-balance (+ \"sender\" \"00\"))", "{read}");
+  assert_eq!(read["result"]["result"]["status"], "success", "{read}");
+  let surface = parsed(&p.surface(0, "coin"));
+  let transfer = surface["defs"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|d| d["name"] == "transfer")
+    .unwrap();
+  assert_eq!(
+    transfer["params"][2],
+    json!({ "name": "amount", "type": "decimal", "inferred": "decimal" }),
+    "{transfer}"
+  );
+  assert_eq!(transfer["acquires"], json!(["TRANSFER"]), "{transfer}");
+}

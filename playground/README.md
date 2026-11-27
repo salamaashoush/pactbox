@@ -35,22 +35,33 @@ bun run check      # barq check
   arc's `Workbench` holds an activity bar, a vertical `Toolbar` of view
   buttons; pressing the shown view folds the side bar. The editor area is
   `EditorTabs` of `CodeEditor`s on `languageClient`, with Run and Format at
-  the tab row's end. The bottom panel holds the `Repl`, the `ProblemsPanel`
-  and an Output `ConsoleLogView`, with clear, maximise and close at its tab
-  row's end. The `StatusBar`
+  the tab row's end. The bottom panel holds the `Repl`, the `ProblemsPanel`,
+  an Output `ConsoleLogView` and the Transactions log, with clear, maximise
+  and close at its tab row's end. The `StatusBar`
   carries the network, chain and account, each a picker (a `CommandMenu`
   of its own choices), and every action is in the palette with its keys;
   F6 moves between the side bar, the editor and the panel. The Modules
   view lists every module on the chosen chain, or all chains, by
-  namespace, found by its name or a member's; a module opens as a page
-  (`src/views/ModulePage.tsx`) of its facts, members with declared and
-  inferred types, table rows, and a comparison with the workspace's copy
-  beside the deploy's dry run of it. Its code opens read-only through the
-  language server's `pact/openModule`, which reads it in its namespace,
-  with the modules it implements and uses registered the same way. Only `.pact`
+  namespace, found by its name or a member's. A module opens as a page
+  (`src/views/ModulePage.tsx`) on its code, read-only beside its outline,
+  then its facts, members with declared and inferred types, table rows, and
+  a comparison with the workspace's copy beside the deploy's dry run of it.
+  The code is the document the language server reads through
+  `pact/openModule`, in its namespace, with the modules it implements and
+  uses registered the same way; a member, a search result or a definition in
+  another module selects its definition there. Only `.pact`
   and `.repl` files reach the language server, whose lenses and hints the
   palette turns on and off. Run lenses run through the page's session;
   Verify is off, since no solver runs in a browser.
+- `src/views/CallForm.tsx`: a function's call, one field per parameter by
+  its declared type (or the checker's inferred one): Read runs it through
+  `/local` unsigned; Send opens the sender, gas, signers and the
+  capabilities each scopes to, simulates signed as the send will be (the
+  gas filling the limit), then sends. The engine's `call` reads each
+  argument by its type, so no value is converted here. Every call and every
+  command a deploy sends is kept in the Transactions panel
+  (`TransactionsPanel.tsx`, `src/pact/transactions.ts`) across reloads,
+  where Re-run fills the form again; a watched read reruns after each send.
 - `src/views`: the side bar's views besides arc's `FileExplorer` and
   `TestResults`: Search (every line of the workspace that holds the text)
   and Deploy and run (`DeployView.tsx`: the deploy's steps in plan order as

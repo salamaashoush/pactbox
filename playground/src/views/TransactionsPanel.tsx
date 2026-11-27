@@ -1,0 +1,231 @@
+import {
+  Button,
+  Code,
+  DataTable,
+  type DataTableColumn,
+  type DescriptionItem,
+  DescriptionList,
+  EmptyState,
+  Inline,
+  InlineAlert,
+  Stack,
+  StatusIcon,
+  Text,
+} from "@barqjs/arc";
+import { place } from "@barqjs/arc/style";
+import { History } from "@barqjs/lucide/icons/history";
+import { RotateCcw } from "@barqjs/lucide/icons/rotate-ccw";
+import { For, Show } from "@barqjs/core";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
+import type { DevAccount } from "../pact/protocol.ts";
+import type { Transaction } from "../pact/transactions.ts";
+import { shell } from "../shell.ts";
+import { ResultFacts } from "./CallForm.tsx";
+
+export interface TransactionsPanelProps {
+  transactions: readonly Transaction[];
+  selected: string | undefined;
+  accounts: readonly DevAccount[];
+  onSelect: (id: string | undefined) => void;
+  onRerun: (transaction: Transaction) => void;
+}
+
+const TIME = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+/** Every command the playground ran, newest first, and the one chosen opened beside them. */
+export function TransactionsPanel(props: TransactionsPanelProps) {
+  const rows = (): Transaction[] => props.transactions.toReversed();
+  const chosen = (): Transaction | undefined =>
+    props.transactions.find((t) => t.id === props.selected);
+
+  const columns: DataTableColumn<Transaction>[] = [
+    {
+      id: "time",
+      header: "Time",
+      accessorFn: (t: Transaction) => TIME.format(t.time),
+      width: "7.5rem",
+    },
+    {
+      id: "status",
+      header: "Status",
+      accessorFn: (t: Transaction) => (t.ok ? "Succeeded" : "Failed"),
+      cell: (info) => (
+        <Inline gap={1} wrap={false}>
+          <StatusIcon
+            kind={info.row.original.ok ? "success" : "failure"}
+            label={info.row.original.ok ? "Succeeded" : "Failed"}
+          />
+          <Text as="span" size="xs">
+            {info.row.original.ok ? "Succeeded" : "Failed"}
+          </Text>
+        </Inline>
+      ),
+      width: "7rem",
+    },
+    {
+      id: "kind",
+      header: "Kind",
+      accessorFn: (t: Transaction) => (t.kind === "send" ? "Send" : "Local"),
+      width: "4.5rem",
+    },
+    {
+      id: "chain",
+      header: "Chain",
+      accessorFn: (t: Transaction) => t.chain,
+      align: "end",
+      width: "4rem",
+    },
+    {
+      id: "code",
+      header: "Code",
+      accessorFn: (t: Transaction) => t.code,
+      cell: (info) => (
+        <Text as="span" size="xs" mono lines={1}>
+          {info.row.original.code}
+        </Text>
+      ),
+      width: "minmax(12rem, 2fr)",
+    },
+    {
+      id: "gas",
+      header: "Gas",
+      accessorFn: (t: Transaction) => t.gas ?? "",
+      align: "end",
+      width: "5rem",
+    },
+    {
+      id: "key",
+      header: "Request key",
+      accessorFn: (t: Transaction) => t.requestKey ?? "",
+      cell: (info) => (
+        <Text as="span" size="xs" mono lines={1}>
+          {info.row.original.requestKey ?? ""}
+        </Text>
+      ),
+      width: "minmax(8rem, 1fr)",
+      hideBelow: "md",
+    },
+  ];
+
+  const nameOf = (key: string): string =>
+    props.accounts.find((a) => a.public === key)?.name ?? `${key.slice(0, 8)}…`;
+
+  function facts(t: Transaction): DescriptionItem[] {
+    const out: DescriptionItem[] = [{ id: "code", term: "Code", details: <Code>{t.code}</Code> }];
+    if (t.sent !== null) {
+      out.push({ id: "sent", term: "Sent as", details: <Code>{t.sent}</Code> });
+    }
+    if (t.data !== null && Object.keys(t.data).length > 0) {
+      out.push({ id: "data", term: "Data", details: <Code>{JSON.stringify(t.data)}</Code> });
+    }
+    const signers = t.request?.signers ?? [];
+    if (t.request !== null && t.kind === "send") {
+      out.push({
+        id: "sender",
+        term: "Sender",
+        details: t.request.sender ?? "",
+      });
+    }
+    if (signers.length > 0) {
+      out.push({
+        id: "signers",
+        term: "Signers",
+        details: (
+          <Stack gap={0.5}>
+            <For each={signers}>
+              {(s) => (
+                <Text as="span" size="xs">
+                  {`${nameOf(s.public)}: `}
+                  {s.caps.length === 0 ? (
+                    "unrestricted"
+                  ) : (
+                    <Code>
+                      {s.caps
+                        .map((c) => `(${c.name}${c.args.map((a) => ` ${a}`).join("")})`)
+                        .join(" ")}
+                    </Code>
+                  )}
+                </Text>
+              )}
+            </For>
+          </Stack>
+        ),
+      });
+    }
+    if (t.blockHeight !== null) {
+      out.push({ id: "block", term: "Block", details: String(t.blockHeight) });
+    }
+    if (t.gas !== null) out.push({ id: "gas", term: "Gas", details: String(t.gas) });
+    return out;
+  }
+
+  return (
+    <Show
+      when={props.transactions.length > 0}
+      fallback={
+        <EmptyState
+          placement="section"
+          icon={<History />}
+          heading="No transactions yet"
+          description="Calls from a module page and the steps a deploy sends are kept here."
+        />
+      }
+    >
+      <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground-transactions">
+        <ResizablePanel id="transactions-list" defaultSize={chosen() === undefined ? 100 : 60}>
+          <div class={shell.scroll}>
+            <DataTable
+              label="Transactions"
+              density="compact"
+              data={rows()}
+              getRowId={(t) => t.id}
+              columns={columns}
+              selectionMode="single"
+              selectedKeys={new Set(props.selected === undefined ? [] : [props.selected])}
+              onSelectionChange={(keys) => props.onSelect([...keys][0])}
+            />
+          </div>
+        </ResizablePanel>
+        <Show when={chosen()}>
+          {(t) => (
+            <>
+              <ResizableHandle />
+              <ResizablePanel id="transactions-detail" defaultSize={40} minSize="16rem">
+                <div class={shell.scroll}>
+                  <Stack gap={1.5} class={place.padded}>
+                    <Inline gap={1} justify="between">
+                      <Inline gap={1}>
+                        <StatusIcon
+                          kind={t().ok ? "success" : "failure"}
+                          label={t().ok ? "Succeeded" : "Failed"}
+                        />
+                        <Text as="span" size="sm" weight="medium">
+                          {`${t().kind === "send" ? "Sent" : "Local"} on chain ${String(t().chain)}`}
+                        </Text>
+                      </Inline>
+                      <Show when={t().request !== null}>
+                        <Button size="sm" variant="secondary" onPress={() => props.onRerun(t())}>
+                          <RotateCcw aria-hidden="true" />
+                          Re-run
+                        </Button>
+                      </Show>
+                    </Inline>
+                    <Show when={t().error}>
+                      {(error) => <InlineAlert tone="danger">{error()}</InlineAlert>}
+                    </Show>
+                    <DescriptionList aria-label="Command" density="compact" items={facts(t())} />
+                    <ResultFacts transaction={t()} />
+                  </Stack>
+                </div>
+              </ResizablePanel>
+            </>
+          )}
+        </Show>
+      </ResizablePanelGroup>
+    </Show>
+  );
+}

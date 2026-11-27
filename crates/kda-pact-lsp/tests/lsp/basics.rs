@@ -423,6 +423,10 @@ fn outline_reads_a_module_as_written() {
     @doc "Moves AMOUNT."
     (require-capability (TRANSFER sender amount))
     "done")
+  (defun send:string (sender:string amount:decimal)
+    (with-capability (TRANSFER sender amount)
+      (with-capability (GOV) (transfer sender amount))
+      (with-capability (TRANSFER sender amount) "again")))
 )"#;
   let modules = kda_pact_lsp::outline(text, Some("free"));
   assert_eq!(modules.len(), 1);
@@ -435,6 +439,10 @@ fn outline_reads_a_module_as_written() {
   assert_eq!(transfer.head, "(defun transfer:string (sender:string amount:decimal))");
   assert_eq!(transfer.docs.as_deref(), Some("Moves AMOUNT."));
   assert_eq!(transfer.requires, ["TRANSFER"]);
+  assert_eq!(transfer.acquires, Vec::<String>::new());
+  let send = m.defs.iter().find(|d| d.name == "send").unwrap();
+  assert_eq!(send.acquires, ["TRANSFER", "GOV"]);
+  assert_eq!(send.requires, Vec::<String>::new());
   assert_eq!(transfer.line, 9);
   let cap = m.defs.iter().find(|d| d.name == "TRANSFER").unwrap();
   assert_eq!(cap.meta.as_deref(), Some("@managed amount TRANSFER-mgr"));

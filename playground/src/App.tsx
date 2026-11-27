@@ -90,6 +90,8 @@ import { EXAMPLES } from "./examples/index.ts";
 import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
 import type {
+  CallAnswer,
+  CallRequest,
   ChainResult,
   DeployOutcome,
   DeployReport,
@@ -107,6 +109,7 @@ import {
   isShared,
   languageOf,
   type ChainDoc,
+  chainDocOf,
   chainTab,
   pathOf,
   chainUri,
@@ -116,6 +119,14 @@ import {
 import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
+import { TransactionsPanel } from "./views/TransactionsPanel.tsx";
+import {
+  type Transaction,
+  fromCall,
+  fromDeploy,
+  loadTransactions,
+  saveTransactions,
+} from "./pact/transactions.ts";
 import { type Described, ModulesView } from "./views/ModulesView.tsx";
 import { type Match, SearchView } from "./views/SearchView.tsx";
 
@@ -168,7 +179,7 @@ function serverSettings(settings: Settings): unknown {
 }
 
 type View = "explorer" | "modules" | "search" | "tests" | "deploy";
-type Bottom = "console" | "problems" | "output";
+type Bottom = "console" | "problems" | "output" | "transactions";
 type Pick = "example" | "chain" | "account" | "module";
 
 const PICKS: Record<Pick, { title: string; placeholder: string }> = {
@@ -295,8 +306,21 @@ function Playground() {
   const [chainDocs, setChainDocs] = createSignal<ReadonlyMap<string, ChainDoc>>(new Map());
   /** Module pages open in the editor area. */
   const [pages, setPages] = createSignal<
-    ReadonlyMap<string, { chain: number; name: string; focus?: string }>
+    ReadonlyMap<
+      string,
+      {
+        chain: number;
+        name: string;
+        focus?: string;
+        focusAt: number;
+        rerun?: { request: CallRequest; at: number };
+      }
+    >
   >(new Map());
+  const [transactions, setTransactions] = createSignal<readonly Transaction[]>(loadTransactions());
+  const [transaction, setTransaction] = createSignal<string | undefined>();
+  /** Moves whenever the chains' state may have changed: a send, a deploy, a reset. */
+  const [ledger, setLedger] = createSignal(0);
   /** Moves whenever the network's modules may have changed. */
   const [networkVersion, setNetworkVersion] = createSignal(0);
   const surfaces = new Map<string, Described>();
@@ -305,7 +329,6 @@ function Playground() {
   const [output, setOutput] = createSignal<LogEntry[]>([]);
   const [settings, setSettings] = createSignal<Settings>(storedSettings());
   const [sideOpen, setSideOpen] = createSignal(true);
-  const [panelOpen, setPanelOpen] = createSignal(true);
   const [maximised, setMaximised] = createSignal(false);
   const views = new Map<string, EditorView>();
   /** The chain documents the language server holds, shown or not. */
@@ -331,7 +354,12 @@ function Playground() {
       ),
     rootUri: ROOT_URI,
     languageId: "pact",
-    onNavigate: (uri) => show(tabOf(uri)),
+    onNavigate: (uri) => {
+      // A deployed module opens as its page, whose code the client then selects in.
+      const doc = chainDocOf(uri);
+      if (doc === undefined || chainDocs().has(tabOf(uri))) show(tabOf(uri));
+      else openPage(doc.chain, doc.name);
+    },
     onEdit: (uri, text) => {
       if (uri.startsWith(ROOT_URI)) fs.write(pathOf(uri), text);
     },
@@ -617,6 +645,8 @@ function Playground() {
         setReport(next);
         if ("outcomes" in next) {
           for (const o of next.outcomes) {
+            const sent = fromDeploy(o);
+            if (sent !== undefined) record(sent);
             const level =
               o.status === "failed" ? "error" : o.status === "refused" ? "warn" : "info";
             log(
@@ -629,6 +659,7 @@ function Playground() {
           log("deploy", "error", next.error);
         }
         setNetworkVersion(networkVersion() + 1);
+        setLedger(ledger() + 1);
         await refreshNetwork();
       } catch (error) {
         const why = error instanceof SessionStopped ? error.message : String(error);
@@ -695,12 +726,13 @@ function Playground() {
 
   function showPanel(next: Bottom): void {
     setBottom(next);
-    if (!panelOpen()) panel?.expand();
+    if (panel?.isCollapsed() === true) panel.expand();
   }
 
   function togglePanel(): void {
-    if (panelOpen()) panel?.collapse();
-    else panel?.expand();
+    // The panel's own state: a layout restored collapsed reports no collapse.
+    if (panel?.isCollapsed() === true) panel.expand();
+    else panel?.collapse();
   }
 
   function toggleMaximised(): void {
@@ -844,6 +876,11 @@ function Playground() {
         { label: "Show Console", keys: "g c", onSelect: () => showPanel("console") },
         { label: "Show Problems", keys: "g p", onSelect: () => showPanel("problems") },
         { label: "Show Output", keys: "g o", onSelect: () => showPanel("output") },
+        {
+          label: "Show Transactions",
+          keys: "g t",
+          onSelect: () => showPanel("transactions"),
+        },
         { label: "Focus next part", keys: "f6", onSelect: () => focusPart(1) },
         { label: "Focus previous part", keys: "shift+f6", onSelect: () => focusPart(-1) },
         {
@@ -994,9 +1031,71 @@ function Playground() {
   /** Opens the page of `name` on `at`, at `focus`'s section when one is named. */
   function openPage(at: number, name: string, focus?: string): void {
     const id = `page:${String(at)}/${name}`;
-    setPages(new Map([...pages(), [id, { chain: at, name, focus }]]));
+    const focusAt = (pages().get(id)?.focusAt ?? 0) + 1;
+    setPages(new Map([...pages(), [id, { chain: at, name, focus, focusAt }]]));
     if (!open().includes(id)) setOpen([...open(), id]);
     setActive(id);
+    void serve(at, name);
+  }
+
+  function record(t: Transaction): void {
+    // An updater: a deploy records its steps in one batch, before a read would see the last.
+    setTransactions((before) => {
+      const next = [...before, t];
+      saveTransactions(next);
+      return next;
+    });
+  }
+
+  /** A call of a module's function, recorded in the Transactions panel. */
+  async function callOn(
+    request: CallRequest,
+  ): Promise<{ answer: CallAnswer; recorded: Transaction }> {
+    const answer = await session.call("call", [request]);
+    const recorded = fromCall(request, answer);
+    record(recorded);
+    if (request.mode === "send") setLedger(untrack(ledger) + 1);
+    return { answer, recorded };
+  }
+
+  function showTransaction(id: string): void {
+    setTransaction(id);
+    showPanel("transactions");
+  }
+
+  /** Opens a recorded call's function with its form filled as it was. */
+  function rerun(t: Transaction): void {
+    const request = t.request;
+    if (request === null) return;
+    const id = `page:${String(request.chain)}/${request.module}`;
+    const page = pages().get(id);
+    setPages(
+      new Map([
+        ...pages(),
+        [
+          id,
+          {
+            chain: request.chain,
+            name: request.module,
+            focus: page?.focus,
+            focusAt: page?.focusAt ?? 0,
+            rerun: { request, at: Date.now() },
+          },
+        ],
+      ]),
+    );
+    if (!open().includes(id)) setOpen([...open(), id]);
+    setActive(id);
+    void serve(request.chain, request.module);
+  }
+
+  /** Registers `name`'s code on `at` with the language server once, with what it depends on. */
+  async function serve(at: number, name: string): Promise<void> {
+    if (served.has(chainUri(at, name))) return;
+    const found = await session.call("describe", [at, name]);
+    if (!("code" in found)) return;
+    serveModule(at, name, found.code);
+    await serveDependencies(at, name);
   }
 
   /** A module's surface on `at`, read once per network change. */
@@ -1104,6 +1203,7 @@ function Playground() {
     setPages(new Map());
     closeTabs([...pages().keys()]);
     setNetworkVersion(networkVersion() + 1);
+    setLedger(ledger() + 1);
     await refreshNetwork();
   }
 
@@ -1441,6 +1541,19 @@ function Playground() {
                           chain={pages().get(tab.id)?.chain ?? 0}
                           name={pages().get(tab.id)?.name ?? ""}
                           focus={pages().get(tab.id)?.focus}
+                          focusAt={pages().get(tab.id)?.focusAt ?? 0}
+                          extensions={() => {
+                            const page = pages().get(tab.id);
+                            return page === undefined
+                              ? []
+                              : [client.document(chainUri(page.chain, page.name)), trackCursor];
+                          }}
+                          symbols={() => {
+                            const page = pages().get(tab.id);
+                            return page === undefined
+                              ? undefined
+                              : client.symbols(chainUri(page.chain, page.name));
+                          }}
                           chains={chains()}
                           surface={surfaceOf}
                           hash={async (at, name) => (await moduleCode(at, name))?.hash}
@@ -1459,6 +1572,13 @@ function Playground() {
                           onOpenModule={(name) =>
                             openPage(pages().get(tab.id)?.chain ?? chain(), name)
                           }
+                          version={ledger()}
+                          accounts={accounts()}
+                          account={account()}
+                          call={callOn}
+                          peek={(request) => session.call("call", [request])}
+                          onShowTransaction={showTransaction}
+                          rerun={pages().get(tab.id)?.rerun}
                         />
                       ) : (
                         <CodeEditor
@@ -1498,8 +1618,6 @@ function Playground() {
                   panelRef={(handle) => {
                     panel = handle;
                   }}
-                  onCollapse={() => setPanelOpen(false)}
-                  onExpand={() => setPanelOpen(true)}
                 >
                   <ResponsiveTabs
                     aria-label="Panel"
@@ -1511,15 +1629,30 @@ function Playground() {
                       { id: "console", label: "Console" },
                       { id: "problems", label: "Problems", count: problems().length },
                       { id: "output", label: "Output" },
+                      { id: "transactions", label: "Transactions", count: transactions().length },
                     ]}
                     actions={
                       <>
                         <IconButton
-                          label="Clear output"
+                          label={
+                            bottom() === "transactions" ? "Clear transactions" : "Clear output"
+                          }
                           size="sm"
                           tooltipSide="bottom"
-                          isDisabled={bottom() !== "output" || output().length === 0}
-                          onPress={() => setOutput([])}
+                          isDisabled={
+                            bottom() === "transactions"
+                              ? transactions().length === 0
+                              : bottom() !== "output" || output().length === 0
+                          }
+                          onPress={() => {
+                            if (bottom() === "transactions") {
+                              setTransactions([]);
+                              saveTransactions([]);
+                              setTransaction(undefined);
+                            } else {
+                              setOutput([]);
+                            }
+                          }}
                         >
                           <Eraser />
                         </IconButton>
@@ -1569,6 +1702,14 @@ function Playground() {
                               description="The language server and the deploy report what they find here."
                             />
                           }
+                        />
+                      ) : tab.id === "transactions" ? (
+                        <TransactionsPanel
+                          transactions={transactions()}
+                          selected={transaction()}
+                          accounts={accounts()}
+                          onSelect={setTransaction}
+                          onRerun={rerun}
                         />
                       ) : (
                         <ConsoleLogView

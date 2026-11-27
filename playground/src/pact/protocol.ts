@@ -63,8 +63,7 @@ export interface DeployOutcome {
 }
 
 export type DeployReport =
-  | { namespace: string | null; ok: boolean; outcomes: DeployOutcome[] }
-  | { error: string };
+  { namespace: string | null; ok: boolean; outcomes: DeployOutcome[] } | { error: string };
 
 export interface DevAccount {
   name: string;
@@ -75,38 +74,83 @@ export interface DevAccount {
 
 /** The in-browser network: its accounts, its chains, and the project whose local network it is. */
 export type DevNetwork =
-  | { accounts: DevAccount[]; chains: number[]; project: string | null }
-  | { error: string };
+  { accounts: DevAccount[]; chains: number[]; project: string | null } | { error: string };
 
 export type Scaffold = { path: string; contents: string }[] | { error: string };
 
 /** A command result as `/local` and `/poll` answer, or why there is none. */
 export type ChainResult = Record<string, unknown> | { error: string };
 
+/** An argument as typed in a form, or a Pact expression written into the code. */
+export type CallArg = string | { pact: string };
+
+export interface CallCap {
+  name: string;
+  args: string[];
+}
+
+export interface CallSigner {
+  public: string;
+  /** None scopes the signature to nothing: it signs for anything. */
+  caps: CallCap[];
+}
+
+/** A call of a module's function, its arguments read by its types in the engine. */
+export interface CallRequest {
+  chain: number;
+  module: string;
+  function: string;
+  args: CallArg[];
+  mode: "read" | "simulate" | "send";
+  sender?: string;
+  gasLimit?: number;
+  gasPrice?: number;
+  ttl?: number;
+  signers?: CallSigner[];
+}
+
+/** A result and its events as Pact shows them. */
+export interface Shown {
+  value: string | null;
+  error: string | null;
+  events: { name: string; params: string[] }[];
+  gas: number;
+}
+
+export type CallAnswer =
+  | {
+      code: string;
+      /** The call with each value written in place, as Pact shows it. */
+      call: string;
+      data: Record<string, unknown>;
+      result: Record<string, unknown>;
+      shown: Shown;
+    }
+  | { error: string };
+
 export type ModuleList = { modules: string[] } | { error: string };
 
 export type ModuleSource =
-  | { name: string; hash: string; code: string }
-  | { absent: true }
-  | { error: string };
+  { name: string; hash: string; code: string } | { absent: true } | { error: string };
 
 export interface SurfaceDef {
   name: string;
   kind: "defun" | "defcap" | "defconst" | "defschema" | "deftable" | "defpact";
   head: string;
-  params: { name: string; type: string | null }[];
+  params: { name: string; type: string | null; inferred: string | null }[];
   type: string | null;
   inferred: string | null;
   docs: string | null;
   meta: string | null;
   requires: string[];
+  /** The capabilities it acquires with `with-capability`: what a signer scopes to. */
+  acquires: string[];
   line: number;
 }
 
 /** A page of a table's rows, each field as `show` renders its value. */
 export type TableRows =
-  | { total: number; rows: { key: string; fields: Record<string, string> }[] }
-  | { error: string };
+  { total: number; rows: { key: string; fields: Record<string, string> }[] } | { error: string };
 
 /** A file's modules as the language server reads them. */
 export interface OutlineModule {
@@ -158,6 +202,7 @@ interface Methods {
   surface: [[chain: number, name: string], Surface];
   outline: [[text: string], OutlineModule[]];
   rows: [[chain: number, module: string, table: string, offset: number, limit: number], TableRows];
+  call: [[request: CallRequest], CallAnswer];
 }
 
 export type Method = keyof Methods;

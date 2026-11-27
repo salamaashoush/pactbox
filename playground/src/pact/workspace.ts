@@ -50,11 +50,17 @@ export function chainUri(chain: number, name: string): string {
   return `${CHAIN_URI}${String(chain)}/${name}.pact`;
 }
 
+/** The chain and module a deployed module's document is, if `uri` names one. */
+export function chainDocOf(uri: string): { chain: number; name: string } | undefined {
+  if (!uri.startsWith(CHAIN_URI)) return undefined;
+  const [chain = "0", file = ""] = uri.slice(CHAIN_URI.length).split("/");
+  return { chain: Number(chain), name: file.replace(/\.pact$/, "") };
+}
+
 /** The tab a document the language server names is shown in. */
 export function tabOf(uri: string): string {
-  if (!uri.startsWith(CHAIN_URI)) return pathOf(uri);
-  const [chain = "0", file = ""] = uri.slice(CHAIN_URI.length).split("/");
-  return chainTab(Number(chain), file.replace(/\.pact$/, ""));
+  const doc = chainDocOf(uri);
+  return doc === undefined ? pathOf(uri) : chainTab(doc.chain, doc.name);
 }
 
 export function exampleTree(id: string): VirtualFsTree {

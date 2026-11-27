@@ -15,16 +15,40 @@ import {
   ResponsiveTabs,
   StatusIcon,
   Text,
+  type TreeNode,
+  TreeView,
 } from "@barqjs/arc";
-import { CodeDiff } from "@barqjs/arc/code";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
+import { Box } from "@barqjs/lucide/icons/box";
+import { Braces } from "@barqjs/lucide/icons/braces";
+import { Component } from "@barqjs/lucide/icons/component";
+import { Hash } from "@barqjs/lucide/icons/hash";
+import { SquareFunction } from "@barqjs/lucide/icons/square-function";
+import { Table } from "@barqjs/lucide/icons/table";
+import { Workflow } from "@barqjs/lucide/icons/workflow";
+import { Zap } from "@barqjs/lucide/icons/zap";
+import { CodeDiff, CodeEditor, type LanguageClient } from "@barqjs/arc/code";
+import type { Extension } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import { place } from "@barqjs/arc/style";
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "@barqjs/core";
+import { EyeOff } from "@barqjs/lucide/icons/eye-off";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
+import { SquareArrowOutUpRight } from "@barqjs/lucide/icons/square-arrow-out-up-right";
 
 import { outcomeLook } from "../pact/deploy.ts";
 import { type DefGroup, GROUP_LABELS, capabilityKind, groupOf, literal } from "../pact/modules.ts";
-import type { ChainResult, DeployOutcome, SurfaceDef, TableRows } from "../pact/protocol.ts";
-import { shell } from "../shell.ts";
+import type {
+  CallAnswer,
+  CallRequest,
+  ChainResult,
+  DeployOutcome,
+  DevAccount,
+  SurfaceDef,
+  TableRows,
+} from "../pact/protocol.ts";
+import { CallForm, type CallFormProps, type OfferedCap } from "./CallForm.tsx";
+import { shell, viewHeader } from "../shell.ts";
 import type { Described } from "./ModulesView.tsx";
 
 /** What the workspace holds of a module: the file that defines it and its text. */
@@ -58,12 +82,31 @@ export interface ModulePageProps {
   planned: (path: string, chain: number) => Promise<DeployOutcome | undefined>;
   /** Opens the code as the chain holds it, at the zero-based `line` when one is given. */
   onOpenSource: (line: number | undefined) => void;
+  /** Moves each time the page is asked to show `focus` again. */
+  focusAt: number;
+  /** The language server's view of the module's code: the document it registered. */
+  extensions: () => Extension;
+  /** The code's outline, as the language server's document symbols. */
+  symbols: () => readonly DocumentSymbol[] | undefined;
   /** Moves whenever a workspace file changes. */
   revision: number;
+  /** Moves whenever the network changes: a deploy, a send, a reset. */
+  version: number;
   onOpenModule: (name: string) => void;
+  accounts: readonly DevAccount[];
+  account: string | undefined;
+  call: CallFormProps["call"];
+  /** A read for a watch, which the Transactions panel does not keep. */
+  peek: (request: CallRequest) => Promise<CallAnswer>;
+  onShowTransaction: (id: string) => void;
+  /** A recorded call to fill its function's form with again, and when it was asked for. */
+  rerun: { request: CallRequest; at: number } | undefined;
 }
 
-type Section = "overview" | DefGroup | "compare";
+/** A symbol of the language server's outline of a document. */
+type DocumentSymbol = NonNullable<ReturnType<LanguageClient["symbols"]>>[number];
+
+type Section = "code" | "overview" | DefGroup | "compare";
 
 const PAGE = 20;
 
@@ -96,7 +139,103 @@ export function ModulePage(props: ModulePageProps) {
   const [failure, setFailure] = createSignal<string | undefined>();
   const [hashes, setHashes] = createSignal<ReadonlyMap<number, string | undefined>>(new Map());
   const [keyset, setKeyset] = createSignal<string | undefined>();
-  const [section, setSection] = createSignal<Section>("overview");
+  const [section, setSection] = createSignal<Section>("code");
+  const [code, setCode] = createSignal<string | undefined>();
+  /** The function whose call form is shown, in the Functions and Pacts tabs. */
+  const [chosen, setChosen] = createSignal<string | undefined>();
+  /** A recorded call the chosen function's form starts from. */
+  const [initial, setInitial] = createSignal<{ request: CallRequest; at: number } | undefined>();
+  /** Reads rerun after every change to the network, by function. */
+  const [watches, setWatches] = createSignal<ReadonlyMap<string, CallRequest>>(new Map());
+  const [watched, setWatched] = createSignal<
+    ReadonlyMap<string, { code: string; value: string | null; error: string | null }>
+  >(new Map());
+
+  /** Shows a recorded call's function with its form filled as the call was. */
+  function refill(rerun: { request: CallRequest; at: number }, found: Described | undefined): void {
+    const def = found?.defs.find((d) => d.name === rerun.request.function);
+    if (def === undefined) return;
+    setInitial(rerun);
+    setChosen(def.name);
+    setSection(groupOf(def));
+  }
+
+  createEffect(
+    () => props.rerun,
+    (rerun) => {
+      if (rerun !== undefined) refill(rerun, untrack(surface));
+    },
+  );
+
+  async function reread(name: string, request: CallRequest): Promise<void> {
+    const answer = await props.peek(request);
+    const shown =
+      "error" in answer
+        ? { code: `(${request.module}.${name} …)`, value: null, error: answer.error }
+        : { code: answer.call, value: answer.shown.value, error: answer.shown.error };
+    setWatched(new Map([...untrack(watched), [name, shown]]));
+  }
+
+  createEffect(
+    () => [props.version, watches()] as const,
+    ([, all]) => {
+      for (const [name, request] of all) void reread(name, request);
+    },
+  );
+
+  function watch(name: string, request: CallRequest): void {
+    const next = new Map(watches());
+    if (next.has(name)) {
+      next.delete(name);
+      const values = new Map(watched());
+      values.delete(name);
+      setWatched(values);
+    } else {
+      next.set(name, request);
+    }
+    setWatches(next);
+  }
+
+  /** The capabilities a signer can scope to: this module's, and gas. */
+  function offeredCaps(): OfferedCap[] {
+    const own = defs("capabilities").map((d) => ({
+      name: `${props.name}.${d.name}`,
+      params: d.params,
+      docs: d.docs,
+    }));
+    return own.some((c) => c.name === "coin.GAS")
+      ? own
+      : [{ name: "coin.GAS", params: [], docs: "Pays for the transaction's gas" }, ...own];
+  }
+  let view: EditorView | undefined;
+  /** A line to show once the code's editor is up. */
+  let pending: { line: number; name?: string } | undefined;
+
+  /** Shows the code at the zero-based `line`, its definition's name selected. */
+  function jump(line: number, name?: string): void {
+    setSection("code");
+    if (view === undefined) pending = { line, name };
+    else reveal(view, line, name);
+  }
+
+  /** Selects `name` on the zero-based `line` of `editor` and scrolls to it. */
+  function reveal(editor: EditorView, line: number, name?: string): void {
+    const at = editor.state.doc.line(Math.min(line + 1, editor.state.doc.lines));
+    const column = name === undefined ? -1 : at.text.indexOf(name);
+    const from = column === -1 ? at.from : at.from + column;
+    const to = column === -1 ? at.from : from + (name?.length ?? 0);
+    editor.dispatch({ selection: { anchor: from, head: to }, scrollIntoView: true });
+    editor.focus();
+  }
+
+  createEffect(
+    () => [props.focus, props.focusAt] as const,
+    ([wanted]) => {
+      const found = untrack(surface)?.defs.find((d) => d.name === wanted);
+      if (found !== undefined) jump(found.line, found.name);
+      else setSection("code");
+    },
+  );
 
   createEffect(
     () => [props.chain, props.name] as const,
@@ -105,9 +244,12 @@ export function ModulePage(props: ModulePageProps) {
         const found = await props.surface(chain, name);
         if (found === undefined) setFailure(`Chain ${String(chain)} has no module ${name}.`);
         setSurface(found);
+        setCode(await props.code(chain, name));
         const wanted = untrack(() => props.focus);
         const focus = found?.defs.find((d) => d.name === wanted);
-        if (focus !== undefined) setSection(groupOf(focus));
+        const rerun = untrack(() => props.rerun);
+        if (focus !== undefined) jump(focus.line, focus.name);
+        else if (rerun !== undefined) refill(rerun, found);
         const next = new Map<number, string | undefined>();
         for (const at of untrack(() => props.chains)) next.set(at, await props.hash(at, name));
         setHashes(next);
@@ -140,6 +282,7 @@ export function ModulePage(props: ModulePageProps) {
 
   function tabs() {
     return [
+      { id: "code", label: "Code" },
       { id: "overview", label: "Overview" },
       ...groups
         .filter((g) => defs(g).length > 0)
@@ -225,14 +368,78 @@ export function ModulePage(props: ModulePageProps) {
     );
   }
 
-  function members(group: DefGroup) {
+  /** A function list beside the chosen function's call form. */
+  function callable(group: DefGroup) {
+    const current = (): SurfaceDef | undefined => {
+      const all = defs(group);
+      return all.find((d) => d.name === chosen()) ?? all[0];
+    };
+    return (
+      <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground-module-call">
+        <ResizablePanel id="module-call-list" defaultSize={36} minSize="12rem">
+          <div class={shell.view}>
+            <div class={shell.scroll}>{members(group, () => current()?.name)}</div>
+          </div>
+        </ResizablePanel>
+        <ResizableHandle />
+        <ResizablePanel id="module-call-form" defaultSize={64} minSize="18rem">
+          <div class={shell.view}>
+            <div class={shell.scroll}>
+              <For
+                each={current() === undefined ? [] : [current()]}
+                keyed={(d) => `${d?.name ?? ""}@${String(initial()?.at ?? 0)}`}
+              >
+                {(def) => (
+                  <Show when={def()}>
+                    {(d) => (
+                      <CallForm
+                        chain={props.chain}
+                        module={props.name}
+                        def={d()}
+                        caps={offeredCaps()}
+                        accounts={props.accounts}
+                        account={props.account}
+                        initial={
+                          untrack(initial)?.request.function === d().name
+                            ? untrack(initial)?.request
+                            : undefined
+                        }
+                        watched={watches().has(d().name)}
+                        call={props.call}
+                        onWatch={(request) => watch(d().name, request)}
+                        onShowTransaction={props.onShowTransaction}
+                        onShowInCode={() => jump(d().line, d().name)}
+                      />
+                    )}
+                  </Show>
+                )}
+              </For>
+            </div>
+          </div>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    );
+  }
+
+  function members(group: DefGroup, selected?: () => string | undefined) {
+    const choosing = group === "functions" || group === "pacts";
     return (
       <List
         aria-label={GROUP_LABELS[group]}
         items={defs(group)}
         getKey={(d: SurfaceDef) => d.name}
         getTextValue={(d: SurfaceDef) => d.name}
-        selectionMode="none"
+        selectionMode={choosing ? "single" : "none"}
+        disallowEmptySelection={choosing}
+        selectedKeys={[selected?.()].filter((k) => k !== undefined)}
+        onSelectionChange={(keys) => {
+          if (keys === "all") return;
+          const key = [...keys][0];
+          if (key !== undefined) {
+            setInitial(undefined);
+            setChosen(String(key));
+          }
+        }}
         divided
       >
         {(d: SurfaceDef) => (
@@ -261,9 +468,9 @@ export function ModulePage(props: ModulePageProps) {
             meta={group === "capabilities" ? capabilityKind(d) : undefined}
             actions={
               <IconButton
-                label={`Go to ${d.name} in the source`}
+                label={`Show ${d.name} in the code`}
                 size="sm"
-                onPress={() => props.onOpenSource(d.line)}
+                onPress={() => jump(d.line, d.name)}
               >
                 <FileCode />
               </IconButton>
@@ -287,15 +494,46 @@ export function ModulePage(props: ModulePageProps) {
             </Text>
           </Inline>
           <Inline gap={1}>
-            <Button size="sm" variant="ghost" onPress={() => props.onOpenSource(undefined)}>
-              <FileCode aria-hidden="true" />
-              Open source
-            </Button>
+            <IconButton
+              label="Open in an editor tab"
+              size="sm"
+              onPress={() => props.onOpenSource(undefined)}
+            >
+              <SquareArrowOutUpRight />
+            </IconButton>
             <CopyButton value={props.name} label="Copy name" size="sm" variant="ghost">
               Copy name
             </CopyButton>
           </Inline>
         </Inline>
+        <Show when={watched().size > 0}>
+          <DescriptionList
+            aria-label="Watched reads"
+            density="compact"
+            items={[...watched()].map(([name, w]) => ({
+              id: name,
+              term: <Code>{w.code}</Code>,
+              details:
+                w.error === null ? (
+                  <Code>{w.value ?? ""}</Code>
+                ) : (
+                  <Text as="span" size="xs" color="danger">
+                    {w.error}
+                  </Text>
+                ),
+              action: (
+                <IconButton
+                  label={`Stop watching ${name}`}
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => watch(name, watches().get(name) as CallRequest)}
+                >
+                  <EyeOff />
+                </IconButton>
+              ),
+            }))}
+          />
+        </Show>
       </div>
       <Show
         when={surface()}
@@ -320,7 +558,29 @@ export function ModulePage(props: ModulePageProps) {
           >
             {(tab) => (
               <div class={shell.scroll}>
-                {tab.id === "overview" ? (
+                {tab.id === "code" ? (
+                  <CodeView
+                    code={code()}
+                    name={props.name}
+                    extensions={props.extensions}
+                    symbols={props.symbols}
+                    onView={(given) => {
+                      view = given;
+                      if (pending === undefined) {
+                        // Opening a module lands in its code.
+                        given.focus();
+                      } else {
+                        const { line, name } = pending;
+                        pending = undefined;
+                        reveal(given, line, name);
+                      }
+                      return () => {
+                        view = undefined;
+                      };
+                    }}
+                    onJump={(line, name) => jump(line, name)}
+                  />
+                ) : tab.id === "overview" ? (
                   <div class={place.padded}>
                     <DescriptionList
                       aria-label="Facts"
@@ -338,6 +598,8 @@ export function ModulePage(props: ModulePageProps) {
                   />
                 ) : tab.id === "compare" ? (
                   <Compare {...props} shown={section() === "compare"} />
+                ) : tab.id === "functions" || tab.id === "pacts" ? (
+                  callable(tab.id)
                 ) : (
                   members(tab.id as DefGroup)
                 )}
@@ -347,6 +609,128 @@ export function ModulePage(props: ModulePageProps) {
         )}
       </Show>
     </div>
+  );
+}
+
+interface CodeViewProps {
+  code: string | undefined;
+  name: string;
+  extensions: () => Extension;
+  symbols: () => readonly DocumentSymbol[] | undefined;
+  onView: (view: EditorView) => () => void;
+  onJump: (line: number, name: string) => void;
+}
+
+/** The language server's kinds as the outline's glyphs. */
+function symbolIcon(kind: number) {
+  switch (kind) {
+    case 12:
+      return <SquareFunction />;
+    case 24:
+      return <Zap />;
+    case 6:
+      return <Workflow />;
+    case 19:
+      return <Table />;
+    case 23:
+      return <Braces />;
+    case 14:
+      return <Hash />;
+    case 11:
+      return <Component />;
+    default:
+      return <Box />;
+  }
+}
+
+function outlineNodes(symbols: readonly DocumentSymbol[], parent = ""): TreeNode[] {
+  return symbols.map((s) => {
+    const id = `${parent}/${s.name}@${String(s.selectionRange.start.line)}`;
+    return {
+      id,
+      label: s.name,
+      icon: symbolIcon(s.kind),
+      children:
+        s.children === undefined || s.children.length === 0 || s.kind === 23
+          ? undefined
+          : outlineNodes(s.children, id),
+    };
+  });
+}
+
+/** The module's code as the chain holds it, read-only, with its outline beside it. */
+function CodeView(props: CodeViewProps) {
+  const nodes = createMemo(() => outlineNodes(props.symbols() ?? []));
+  /** The outline's modules the reader folded; every other one is open. */
+  const [closed, setClosed] = createSignal<ReadonlySet<string>>(new Set());
+  function choose(id: string): void {
+    const at = id.lastIndexOf("@");
+    const line = Number(id.slice(at + 1));
+    const name = id.slice(id.lastIndexOf("/") + 1, at);
+    props.onJump(line, name);
+  }
+  return (
+    <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground-module-code">
+      <ResizablePanel id="module-code" defaultSize={76} minSize={40}>
+        <Show
+          when={props.code !== undefined}
+          fallback={
+            <div class={place.padded}>
+              <Text as="span" size="xs" color="muted">
+                Reading the code from the chain
+              </Text>
+            </div>
+          }
+        >
+          <CodeEditor
+            label={`${props.name}, read-only`}
+            language="pact"
+            value={props.code ?? ""}
+            readOnly
+            extensions={props.extensions}
+            onView={props.onView}
+            class={place.fill}
+            flush
+            lineNumbers
+            folding
+            minHeight="100%"
+            maxHeight="100%"
+          />
+        </Show>
+      </ResizablePanel>
+      <ResizableHandle />
+      <ResizablePanel id="module-outline" defaultSize={24} minSize="10rem">
+        <div class={shell.view}>
+          <div class={viewHeader.header}>
+            <span class={viewHeader.title}>Outline</span>
+          </div>
+          <div class={shell.scroll}>
+            <TreeView
+              aria-label={`Outline of ${props.name}`}
+              items={nodes()}
+              selectionMode="single"
+              expandedKeys={nodes()
+                .map((n) => n.id)
+                .filter((id) => !closed().has(id))}
+              onExpandedChange={(keys) => {
+                setClosed(
+                  new Set(
+                    nodes()
+                      .map((n) => n.id)
+                      .filter((id) => !keys.has(id)),
+                  ),
+                );
+              }}
+              onSelectionChange={(keys) => {
+                if (keys === "all") return;
+                const key = [...keys][0];
+                if (key !== undefined) choose(String(key));
+              }}
+            />
+          </div>
+        </div>
+      </ResizablePanel>
+    </ResizablePanelGroup>
   );
 }
 

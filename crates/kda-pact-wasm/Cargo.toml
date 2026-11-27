@@ -21,6 +21,7 @@ kda-pact-db.workspace = true
 kda-pact-fmt.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-lsp.workspace = true
+kda-pact-num.workspace = true
 kda-pact-network.workspace = true
 kda-pact-project = { workspace = true, default-features = false }
 kda-pact-repl.workspace = true

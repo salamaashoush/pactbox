@@ -7,15 +7,19 @@
 //! boundary to strings and lets native tests call the same functions.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kda_pact_api::{ApiRequest, Command, LocalOptions, ModuleDescription, PactResult, SigData, add_sigs};
+use kda_pact_api::{
+  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, SigData, add_sigs,
+};
 use kda_pact_crypto::PactHash;
 use kda_pact_fmt::FormatOptions;
-use kda_pact_ir::{Governance, ModuleData, Span};
+use kda_pact_ir::{Def, Governance, IfDef, ModuleData, Span};
 use kda_pact_lsp::{Message, Session};
 use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_network::{ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining, Network, NetworkConfig, prelude};
+use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
   DevAccount, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanInput, PlanOptions, ProjectFiles, TargetModules,
   chain_modules, deploy_in_process, dev_accounts, plan_in_process,
@@ -25,7 +29,8 @@ use kda_pact_repl::files::{Files, Memory};
 use kda_pact_repl::select::{TestSelector, select};
 use kda_pact_repl::{Capture, Channel, Repl, ReplConfig, ReplError, TestOutcome};
 use kda_pact_syntax::Entry;
-use kda_pact_value::{ModuleName, NamespaceName, PactValue, TableName, Time};
+use kda_pact_value::json::Json;
+use kda_pact_value::{ModuleName, NamespaceName, PactValue, PrimType, TableName, Time, Type};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -147,42 +152,161 @@ impl Playground {
   /// with their `caps`), run with signatures unchecked, or as a preflight
   /// when `preflight`. The command result as JSON, or `{"error": ...}`.
   pub fn local(&mut self, request: &str, preflight: bool) -> String {
-    answer(self.request(request, false).and_then(|(devnet, chain, command)| {
-      let result = devnet
-        .network
-        .local(
-          chain,
-          &command,
-          LocalOptions {
-            preflight,
-            skip_signatures: true,
-            rewind_depth: 0,
-          },
-        )
-        .map_err(|e| e.to_string())?;
-      match result {
-        LocalResult::Legacy(r) | LocalResult::Preflight(r) => Ok(r.to_json()),
-        LocalResult::MetadataFailure(errors) => Err(format!("Metadata validation failed: {}", errors.join(", "))),
-      }
-    }))
+    answer(self.run_local(request, preflight, false).map(|r| r.to_json()))
   }
 
   /// `/send` on the in-browser network, then a block mined and the result
   /// polled: as [`local`](Self::local), with each signer's signature made
   /// with the development account key it names, as `pact add-sig` would.
   pub fn send(&mut self, request: &str) -> String {
-    answer(self.request(request, true).and_then(|(devnet, chain, command)| {
-      let keys = devnet
-        .network
-        .submit_batch(chain, std::slice::from_ref(&command))
-        .map_err(|e| e.to_string())?;
-      devnet.network.mine().map_err(|e| e.to_string())?;
-      keys
-        .first()
-        .and_then(|key| devnet.network.poll_confirmed(chain, key, 0))
-        .map(|r| r.to_json())
-        .ok_or_else(|| "the command was not in the block".to_owned())
-    }))
+    answer(self.run_send(request).map(|r| r.to_json()))
+  }
+
+  /// A call of a module's function on the in-browser network, built from
+  /// the function's declared types (or the checker's inferred ones where a
+  /// parameter has none). `request` is JSON: `chain`, `module`,
+  /// `function`, `args` (each argument as typed in a form, or `{"pact":
+  /// ...}`, an expression written into the code as it is), `mode`
+  /// (`read` through `/local` unsigned, `simulate` as a preflight signed as
+  /// the send will be, or `send`), and for the last two `sender`, `gasLimit`,
+  /// `gasPrice`, `ttl` and `signers` (`public` and `caps`, each `name` and
+  /// `args` typed by the capability's parameters). The answer is JSON: the
+  /// `code` and `data` sent, the `call` with each value written in place
+  /// as Pact shows it, the command `result` as `/poll` writes it, and
+  /// `shown`: the value or error and each event as Pact shows them; or
+  /// `{"error": ...}`, prefixed with the path of an argument that did not
+  /// read (`args.2: ...`).
+  pub fn call(&mut self, request: &str) -> String {
+    answer(self.call_with(request))
+  }
+
+  fn call_with(&mut self, request: &str) -> Result<String, String> {
+    let req: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
+    let chain = req["chain"]
+      .as_u64()
+      .and_then(|c| u32::try_from(c).ok())
+      .ok_or("the call names no chain")?;
+    let module = req["module"].as_str().ok_or("the call names no module")?;
+    let function = req["function"].as_str().ok_or("the call names no function")?;
+    let mode = req["mode"].as_str().unwrap_or("read");
+    let raw = req["args"].as_array().cloned().unwrap_or_default();
+    let described = self
+      .describe_on(chain, module)?
+      .ok_or_else(|| format!("chain {chain} has no module {module}"))?;
+    let devnet = self.network()?;
+    let host = chain_modules(
+      &mut devnet.network,
+      ChainId(chain),
+      TargetModules::development(&prelude())?,
+    )?;
+    let types = param_types(module, &described.code, function, &host)?;
+    if raw.len() != types.len() {
+      return Err(format!(
+        "{module}.{function} takes {} arguments, given {}",
+        types.len(),
+        raw.len()
+      ));
+    }
+    let mut code = format!("({module}.{function}");
+    // The call as a reader reads it, each argument's value written in place.
+    let mut call = code.clone();
+    let mut data = serde_json::Map::new();
+    for (i, (arg, ty)) in raw.iter().zip(&types).enumerate() {
+      // A value no form can say is written as Pact and goes into the code.
+      if let Some(expression) = arg["pact"].as_str() {
+        let _ = write!(code, " {expression}");
+        let _ = write!(call, " {expression}");
+        continue;
+      }
+      let text = arg.as_str().unwrap_or_default();
+      let key = format!("arg{i}");
+      let value = typed(ty.as_ref(), text).map_err(|e| field_error(&format!("args.{i}"), &e))?;
+      let _ = write!(call, " {}", value.render_show());
+      let reader = if matches!(ty, Some(Type::Prim(PrimType::Guard))) {
+        "read-keyset"
+      } else {
+        "read-msg"
+      };
+      let _ = write!(
+        code,
+        " ({reader} {})",
+        PactValue::String(key.as_str().into()).render_show()
+      );
+      data.insert(key, json_of(&value)?);
+    }
+    code.push(')');
+    call.push(')');
+    let signers = typed_signers(&req["signers"], &host)?;
+    let mut request = json!({
+      "code": code,
+      "data": data,
+      "publicMeta": {
+        "chainId": chain.to_string(),
+        "sender": req["sender"].as_str().unwrap_or_default(),
+        "gasLimit": req["gasLimit"].as_u64().unwrap_or(150_000),
+        "gasPrice": req["gasPrice"].as_f64().unwrap_or(0.000_000_01),
+        "ttl": req["ttl"].as_u64().unwrap_or(600),
+      },
+    });
+    if mode != "read" && !signers.is_empty() {
+      request["signers"] = Value::from(signers);
+    }
+    let text = request.to_string();
+    let result = match mode {
+      "read" => self.run_local(&text, false, false)?,
+      // Signed as the send will be: the signatures' bytes are charged gas.
+      "simulate" => self.run_local(&text, true, true)?,
+      "send" => self.run_send(&text)?,
+      other => return Err(format!("no call mode {other}: read, simulate or send")),
+    };
+    let result_json: Value = serde_json::from_str(&result.to_json()).map_err(|e| e.to_string())?;
+    Ok(
+      json!({
+        "code": code,
+        "call": call,
+        "data": data,
+        "result": result_json,
+        "shown": shown(&result),
+      })
+      .to_string(),
+    )
+  }
+
+  /// `/local` of `request`, signatures unchecked, signed with development
+  /// keys when `signed`.
+  fn run_local(&mut self, request: &str, preflight: bool, signed: bool) -> Result<CommandResult, String> {
+    let (devnet, chain, command) = self.request(request, signed)?;
+    let result = devnet
+      .network
+      .local(
+        chain,
+        &command,
+        LocalOptions {
+          preflight,
+          skip_signatures: true,
+          rewind_depth: 0,
+        },
+      )
+      .map_err(|e| e.to_string())?;
+    match result {
+      LocalResult::Legacy(r) | LocalResult::Preflight(r) => Ok(r),
+      LocalResult::MetadataFailure(errors) => Err(format!("Metadata validation failed: {}", errors.join(", "))),
+    }
+  }
+
+  /// `/send` of `request` signed with development keys, a block mined, and
+  /// its result polled.
+  fn run_send(&mut self, request: &str) -> Result<CommandResult, String> {
+    let (devnet, chain, command) = self.request(request, true)?;
+    let keys = devnet
+      .network
+      .submit_batch(chain, std::slice::from_ref(&command))
+      .map_err(|e| e.to_string())?;
+    devnet.network.mine().map_err(|e| e.to_string())?;
+    keys
+      .first()
+      .and_then(|key| devnet.network.poll_confirmed(chain, key, 0))
+      .ok_or_else(|| "the command was not in the block".to_owned())
   }
 
   /// The results of earlier sends with these request keys on `chain`, as
@@ -853,6 +977,159 @@ fn build_plan(project: &ProjectFiles, network: &str, keys: &KeyRing) -> Result<P
 /// A module's surface: the editor's outline of its code, the checker's
 /// inferred types, and what lowering knows of it, read against the modules
 /// its chain holds.
+/// The error of an argument that did not read, prefixed with its path.
+fn field_error(field: &str, error: &str) -> String {
+  format!("{field}: {error}")
+}
+
+/// Each parameter's type of `function` (a `defun` or `defpact`) of the
+/// module whose code is `code`: as declared, else as the checker infers it.
+fn param_types(module: &str, code: &str, function: &str, host: &TargetModules) -> Result<Vec<Option<Type>>, String> {
+  let namespace = module.rsplit_once('.').map(|(ns, _)| NamespaceName(ns.into()));
+  let analysis = check::analyze_in("module.pact", code, host, namespace.as_ref());
+  let analyzed = analysis
+    .modules
+    .into_iter()
+    .find(|m| m.data.name().to_string() == module)
+    .ok_or_else(|| format!("{module} did not check against its chain"))?;
+  let ModuleData::Module(m) = &analyzed.data else {
+    return Err(format!("{module} is an interface: its functions have no code to call"));
+  };
+  let declared = m
+    .defs
+    .iter()
+    .find_map(|d| match d {
+      Def::Defun(f) if *f.spec.name == *function => Some(&f.args),
+      Def::Pact(p) if *p.spec.name == *function => Some(&p.args),
+      _ => None,
+    })
+    .ok_or_else(|| format!("{module} has no function {function}"))?;
+  let inferred = analyzed.signatures.iter().find(|s| &*s.name == function);
+  Ok(
+    declared
+      .iter()
+      .enumerate()
+      .map(|(i, a)| {
+        a.ty
+          .clone()
+          .or_else(|| inferred.and_then(|s| s.params.get(i).cloned().flatten()))
+      })
+      .collect(),
+  )
+}
+
+/// The request's signers with each capability's arguments read by the
+/// capability's declared parameter types.
+fn typed_signers(given: &Value, host: &TargetModules) -> Result<Vec<Value>, String> {
+  let texts = |v: &Value| -> Vec<String> {
+    v.as_array()
+      .into_iter()
+      .flatten()
+      .map(|a| a.as_str().unwrap_or_default().to_owned())
+      .collect()
+  };
+  let mut signers = Vec::new();
+  for (i, signer) in given.as_array().into_iter().flatten().enumerate() {
+    let mut caps = Vec::new();
+    for (j, cap) in signer["caps"].as_array().into_iter().flatten().enumerate() {
+      let name = cap["name"].as_str().unwrap_or_default();
+      let kinds = cap_types(name, host);
+      let mut values = Vec::new();
+      for (k, text) in texts(&cap["args"]).iter().enumerate() {
+        let ty = kinds.get(k).cloned().flatten();
+        let value = typed(ty.as_ref(), text).map_err(|e| field_error(&format!("signers.{i}.caps.{j}.args.{k}"), &e))?;
+        values.push(json_of(&value)?);
+      }
+      caps.push(json!({ "name": name, "args": values }));
+    }
+    signers.push(json!({ "public": signer["public"], "caps": caps }));
+  }
+  Ok(signers)
+}
+
+/// Each parameter's declared type of the capability `name` (`module.CAP`).
+fn cap_types(name: &str, host: &TargetModules) -> Vec<Option<Type>> {
+  let Some((module, cap)) = name.rsplit_once('.') else {
+    return Vec::new();
+  };
+  match check::Host::module(host, &module_name(module)) {
+    Some(ModuleData::Module(m)) => m
+      .defs
+      .iter()
+      .find_map(|d| match d {
+        Def::Cap(c) if *c.spec.name == *cap => Some(c.args.iter().map(|a| a.ty.clone()).collect()),
+        _ => None,
+      })
+      .unwrap_or_default(),
+    Some(ModuleData::Interface(i)) => i
+      .defs
+      .iter()
+      .find_map(|d| match d {
+        IfDef::Cap(c) if *c.spec.name == *cap => Some(c.args.iter().map(|a| a.ty.clone()).collect()),
+        _ => None,
+      })
+      .unwrap_or_default(),
+    None => Vec::new(),
+  }
+}
+
+/// An argument as typed in a form, read as a value of `ty`. A type the
+/// form cannot say (an object, a list, a parameter with no type) is read
+/// as JSON.
+fn typed(ty: Option<&Type>, text: &str) -> Result<PactValue, String> {
+  let value = match ty {
+    Some(Type::Prim(PrimType::String)) => PactValue::String(text.into()),
+    Some(Type::Prim(PrimType::Integer)) => match parse_num_literal(text.trim()) {
+      Some(NumLiteral::Integer(i)) => PactValue::Integer(i),
+      _ => return Err(format!("{text:?} is not an integer")),
+    },
+    Some(Type::Prim(PrimType::Decimal)) => match parse_num_literal(text.trim()) {
+      Some(NumLiteral::Integer(i)) => PactValue::Decimal(Decimal::from_integer(i)),
+      Some(NumLiteral::Decimal(d)) => PactValue::Decimal(d),
+      None => return Err(format!("{text:?} is not a decimal")),
+    },
+    Some(Type::Prim(PrimType::Bool)) => match text.trim() {
+      "true" => PactValue::Bool(true),
+      "false" => PactValue::Bool(false),
+      _ => return Err(format!("{text:?} is neither true nor false")),
+    },
+    Some(Type::Prim(PrimType::Time)) => PactValue::Time(
+      Time::parse("%Y-%m-%dT%H:%M:%SZ", text.trim())
+        .ok_or_else(|| format!("{text:?} is not a time such as 2024-01-01T00:00:00Z"))?,
+    ),
+    _ => {
+      let json = Json::parse(text).ok_or_else(|| format!("{text:?} is not JSON"))?;
+      PactValue::from_json(&json).ok_or_else(|| format!("{text:?} is not a Pact value"))?
+    },
+  };
+  Ok(value)
+}
+
+/// A value in Pact's JSON, which `read-msg` and a request's capabilities
+/// read back exactly.
+fn json_of(value: &PactValue) -> Result<Value, String> {
+  serde_json::from_str(&value.to_stable_json()).map_err(|e| e.to_string())
+}
+
+/// A result as Pact shows it: the value or the error, and each event.
+fn shown(result: &CommandResult) -> Value {
+  let (value, error) = match &result.result {
+    PactResult::Success(v) => (Some(v.render_show()), None),
+    PactResult::Failure(e) => (None, Some(e.message.clone())),
+  };
+  let events: Vec<Value> = result
+    .events
+    .iter()
+    .map(|e| {
+      json!({
+        "name": format!("{}.{}", e.module, e.name),
+        "params": e.params.iter().map(PactValue::render_show).collect::<Vec<_>>(),
+      })
+    })
+    .collect();
+  json!({ "value": value, "error": error, "events": events, "gas": result.gas })
+}
+
 /// `ns.name` or `name` as a module's name.
 fn module_name(name: &str) -> ModuleName {
   match name.rsplit_once('.') {
@@ -889,6 +1166,17 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<S
     Some(ModuleData::Interface(i)) => (None, i.imports.iter().map(|i| i.module.to_string()).collect()),
     None => (None, Vec::new()),
   };
+  let inferred_param = |def: &str, i: usize| -> Option<String> {
+    analyzed
+      .as_ref()?
+      .signatures
+      .iter()
+      .find(|s| &*s.name == def)?
+      .params
+      .get(i)?
+      .as_ref()
+      .map(ToString::to_string)
+  };
   let defs: Vec<Value> = outline
     .defs
     .iter()
@@ -897,12 +1185,18 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> Result<S
         "name": d.name,
         "kind": d.kind,
         "head": d.head,
-        "params": d.params.iter().map(|(n, t)| json!({ "name": n, "type": t })).collect::<Vec<_>>(),
+        "params": d
+          .params
+          .iter()
+          .enumerate()
+          .map(|(i, (n, t))| json!({ "name": n, "type": t, "inferred": inferred_param(&d.name, i) }))
+          .collect::<Vec<_>>(),
         "type": d.ty,
         "inferred": inferred(&d.name),
         "docs": d.docs,
         "meta": d.meta,
         "requires": d.requires,
+        "acquires": d.acquires,
         "line": d.line,
       })
     })

@@ -3583,6 +3583,7 @@ dependencies = [
  "kda-pact-ir",
  "kda-pact-lsp",
  "kda-pact-network",
+ "kda-pact-num",
  "kda-pact-project",
  "kda-pact-repl",
  "kda-pact-syntax",

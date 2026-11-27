@@ -88,6 +88,8 @@ function answer(request: SessionRequest): unknown {
       return JSON.parse(p.describe(request.params[0], request.params[1]));
     case "surface":
       return JSON.parse(p.surface(request.params[0], request.params[1]));
+    case "call":
+      return JSON.parse(p.call(JSON.stringify(request.params[0])));
     case "outline":
       return JSON.parse(outline(request.params[0]));
     case "rows":
