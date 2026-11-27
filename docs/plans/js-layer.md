@@ -1100,3 +1100,18 @@ phases 5 and 7; the public `salamaashoush/kadena-rs` release workflow
   logic. One set of TypeScript types is generated from the Rust
   definitions and exported identically by both packages, and one
   contract test suite runs against both.
+- Runtime and toolchain are separate (user, 2026-11-27), after
+  surveying esbuild/esbuild-wasm, swc, lightningcss, tree-sitter, Biome,
+  oxc (whose wasm build drifted to 0.60.0 against 0.160.0 native), Prisma,
+  Sui and viem. Four packages in two pairs, each pair one API surface:
+  runtime (apps' dependency): `@pact-toolbox/node` (napi) and
+  `@pact-toolbox/wasm` (browsers, workers, Deno): commands, hashing,
+  signing, quicksign and wallet signing, the Chainweb client, value
+  encoding, descriptor calls for generated code; no compiler.
+  Toolchain (devDependency): `@pact-toolbox/toolchain` (napi) and
+  `@pact-toolbox/toolchain-wasm`: compiler and type checker, REPL, LSP,
+  formatter, codegen, the in-process network, the deploy engine (the
+  verifier is native only). Both pairs are defined once in Rust, released
+  at one version with `pact`, checked by one contract suite per pair; the
+  runtime never depends on the toolchain. This replaces the `/client` and
+  `/full` entries above.
