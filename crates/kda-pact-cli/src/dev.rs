@@ -42,6 +42,9 @@ pub(crate) fn run(args: &DevArgs, style: Style) -> ExitCode {
 fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
   let root = find_root(&cwd).ok_or_else(|| format!("no pact.toml in {} or above it", cwd.display()))?;
+  // Taken before the files are read, so that an edit made while the
+  // network starts and the first deploy runs is deployed after it.
+  let mut seen = stamps(&root);
   let files = ProjectFiles::load(&root).map_err(|e| e.to_string())?;
   let name = network(&files.manifest, args.network.as_deref(), true)?;
   let net = files.manifest.networks[&name].clone();
@@ -119,7 +122,6 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   };
   write_dev_json(&root, &dev, namespace.as_deref())?;
   crate::outln!("Watching for changes; Ctrl-C stops the network.");
-  let mut seen = stamps(&root);
   loop {
     std::thread::sleep(WATCH);
     let now = stamps(&root);

@@ -289,6 +289,60 @@ fn dev_binds_a_dependency_and_the_project_into_the_principal_namespace() {
   );
 }
 
+/// An edit saved while `pact dev` starts, after it has read the project
+/// and before its first deploy ends, is deployed once that one is: the
+/// watch compares against the files as they were read, not as they were
+/// when the first deploy finished.
+#[test]
+fn dev_deploys_an_edit_saved_while_it_starts() {
+  let dir = scratch("starting");
+  write(
+    &dir.join("app/pact.toml"),
+    "[project]\nname = \"app\"\nnamespace = \"app\"\ncontracts = [\"pact/*.pact\"]\n\n[keysets.admin]\nkeys = [\"deployer\"]\n\n[networks.local]\nchains = 1\nport = 0\naccounts = [\"alice\"]\nnamespace = { principal = \"admin\" }\n\n[networks.local.signers]\ndeployer = { dev = \"alice\" }\n",
+  );
+  let module = dir.join("app/pact/app.pact");
+  write(
+    &module,
+    "(namespace \"app\")\n\n(module app \"app.admin\"\n  (defun one:integer () 1))\n",
+  );
+  let mut child = Stop(
+    Command::new(env!("CARGO_BIN_EXE_pact"))
+      .args(["dev"])
+      .current_dir(dir.join("app"))
+      .env("NO_COLOR", "1")
+      .env("PACT_HOME", dir.join("home"))
+      .stdout(std::process::Stdio::piped())
+      .spawn()
+      .unwrap_or_else(|e| panic!("{e}")),
+  );
+  let (tx, rx) = std::sync::mpsc::channel();
+  let stdout = child.0.stdout.take().unwrap_or_else(|| panic!("no stdout"));
+  std::thread::spawn(move || {
+    for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok) {
+      if tx.send(line).is_err() {
+        return;
+      }
+    }
+  });
+  until(&rx, "Serving 1 chains");
+  write(
+    &module,
+    "(namespace \"app\")\n\n(module app \"app.admin\"\n  (defun one:integer () 1)\n  (defun two:integer () 2))\n",
+  );
+  let started = until(&rx, "Watching for changes");
+  assert!(
+    started.iter().any(|l| l.contains(": install: ") && l.contains(".app")),
+    "{started:#?}"
+  );
+  let upgraded = until(&rx, "sent; namespace");
+  assert!(
+    upgraded
+      .iter()
+      .any(|l| l.contains(": upgrade: ") && l.contains(".app: ")),
+    "{upgraded:#?}"
+  );
+}
+
 fn write(path: &Path, text: &str) {
   if let Some(dir) = path.parent() {
     std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{e}"));

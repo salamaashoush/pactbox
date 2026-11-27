@@ -3,11 +3,14 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+/// `pact` in `dir`, with `PACT_HOME` there too, so that no test reads or
+/// writes the user's cache and keystore or another test's.
 fn run(args: &[&str], dir: &Path) -> std::io::Result<Output> {
   Command::new(env!("CARGO_BIN_EXE_pact"))
     .args(args)
     .current_dir(dir)
     .env("NO_COLOR", "1")
+    .env("PACT_HOME", dir.join(".pact-home"))
     .output()
 }
 
@@ -872,6 +875,7 @@ fn dev_deploys_a_new_project_and_upgrades_it_on_save() {
       .args(["dev"])
       .current_dir(&project)
       .env("NO_COLOR", "1")
+      .env("PACT_HOME", project.join(".pact-home"))
       .stdout(std::process::Stdio::piped())
       .spawn()
       .unwrap(),
