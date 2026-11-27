@@ -47,8 +47,8 @@ owner rather than adding a copy.
   `kda-pact-ir`.
 - Storage trait, in-memory backend, stored-record codecs and the tx-log
   hash: `kda-pact-db`; SQLite: `kda-pact-db-sqlite`.
-- Commands, request YAML, request-API bodies and command results:
-  `kda-pact-api`.
+- Commands, request YAML, request-API bodies, command results, quicksign
+  codecs, and sealed keystore records (`KeyRecord`): `kda-pact-api`.
 - Type checking, and the one model of a module's public surface
   (`ModuleInterface`: members, declared and inferred types, capabilities,
   defpacts, constants): `kda-pact-typecheck`. Formatting: `kda-pact-fmt`.
@@ -70,6 +70,12 @@ owner rather than adding a copy.
   `kda-pact-toolchain-node`, `kda-pact-toolchain-wasm`, TypeScript glue in
   `packages/toolchain` (`@pact-toolbox/toolchain`,
   `@pact-toolbox/toolchain-wasm`).
+  Development wallet bindings (`kda-pact-bindings::wallet`), zero-compiler
+  wasm adapter `kda-pact-dev-wallet-wasm`, standalone widget package
+  `packages/dev-wallet` (`@pact-toolbox/dev-wallet`). Wallet core,
+  adapters and shadow-root UI: `packages/wallet` (`@pact-toolbox/wallet`),
+  `packages/wallet-{ecko,chainweaver,walletconnect,magic,dev}` and
+  `packages/wallet-ui` (`@pact-toolbox/wallet-ui`).
 - Formal verification (`@model` properties, SMT encoding, solver
   processes, counterexample replay): `kda-pact-verify`.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:

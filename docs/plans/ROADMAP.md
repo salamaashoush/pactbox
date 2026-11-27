@@ -76,9 +76,31 @@ Tooling, plans in `project-and-deploy.md`, `packages-design.md`:
   `toolchain` feature, `kda-pact-toolchain-node`,
   `kda-pact-toolchain-wasm`, `packages/toolchain`): replaces
   `kda-pact-wasm` with one API (REPL, checker, LSP, formatter, codegen,
-  in-process network, deploy engine, dev wallet), generated `.d.ts`,
-  contract suite 5/5 on both packages (`just toolchain-check`), and the
-  playground wired through `playground/src/pact/wasm.ts`.
+  in-process network, deploy engine), generated `.d.ts`, contract suite
+  5/5 on both packages (`just toolchain-check`), and the playground wired
+  through `playground/src/pact/wasm.ts`.
+- Typed module refs in bound namespaces (`c1d7467`): lazy `BoundModRef<I>`
+  for bound-namespace modules resolved by Rust at `.build(network)` and
+  explicit `resolveRef(ref, network)` (`just runtime-check` 16/16 on both
+  packages, 278.5 KB gzip wasm).
+- Batched per-step deploy signing (`b5a4208`): `Request::Sign` carries all
+  chains of a deploy step at once so multi-chain deploys ask for one
+  wallet approval per step.
+- Standalone zero-compiler `@pact-toolbox/dev-wallet` (`5210856`):
+  `KeyRecord` moved to `kda-pact-api` (shared with `kda-pact-project`),
+  `DevWallet` moved out of toolchain into `kda-pact-bindings::wallet` and
+  `kda-pact-dev-wallet-wasm` (229.8 KB gzip, zero compiler), worker
+  isolation and IndexedDB storage, keeping `@pact-toolbox/wasm` under its
+  300 KB gzip budget.
+- Wallet core, adapters and shadow-root UI (`ba36ad1`):
+  `@pact-toolbox/wallet` (KIP-37/39 interface, `WalletRegistry`,
+  `keypairWallet`, Rust signature verification), separate adapter packages
+  (`wallet-ecko`, `wallet-chainweaver`, `wallet-walletconnect`,
+  `wallet-magic`, `wallet-dev`; `just wallets-check` passing on both
+  runtimes), `@pact-toolbox/wallet-ui` (barq + arc in a shadow root:
+  connect dialog, account picker, batch approval, dev wallet panel), and
+  the playground switched to import `@pact-toolbox/dev-wallet` and
+  `@pact-toolbox/wallet-ui` directly.
 - Accounts toolkit `kda-pact-accounts` and `pact account
   balance|create|transfer|fund`: cross-chain transfers with automatic SPV
   continuation through `kadena-xchain-gas`, resumable; fund from the
@@ -100,45 +122,44 @@ Known leftovers from that round:
   never updates; the playground wraps it in a fragment until barq fixes
   the compiler. `barq/packages/aria/src/tree.tsx:320` fails `tsc`.
 - Playground Fund and calls on real networks wait for wiring the runtime
-  package's `accounts(...)` and client (step 4 below).
+  package's `accounts(...)` and client (step 2 below).
+- Wallet adapters (`wallet-ecko`, `wallet-chainweaver`,
+  `wallet-walletconnect`, `wallet-magic`) are verified against protocol
+  mocks and real Rust signature verification (`just wallets-check`); manual
+  testnet06 smoke-tests with real wallets wait on live testnet06 access.
 
 ## Next, in order
 
-1. JS layer (`js-layer.md`), remaining phases: typed refs for modules in
-   bound namespaces; wallet packages (`@pact-toolbox/wallet`, adapters,
-   `wallet-ui`, standalone `@pact-toolbox/dev-wallet`, extracted from the
-   playground with keystore primitives moved onto the runtime pair);
-   batched signing per step in the deploy engine.
-2. Testing and bundlers: answer the 11 open decisions at the end of
+1. Testing and bundlers: answer the 11 open decisions at the end of
    `js-testing-and-bundlers.md`. Then build its seven phases, about 23
    days; phases 1 to 4 give tested contracts and apps from the command
    line. It covers runner plugins with per-worker networks and
    snapshot isolation, `pact test` launching the JS runner, `pact dev` as
    the dev session for every bundler, `pact new` scaffolding,
    `create-pact-toolbox-app`.
-3. Playground: real networks once the runtime's fetch transport is in
+2. Playground: real networks once the runtime's fetch transport is in
    (read testnet06/mainnet01, deploy to testnet with wallet signing,
    journal in IndexedDB); the remaining `DESIGN.md` phase.
-4. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
+3. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
    `chainweb-node` and `kda-chainweb-miner`; needs a public repo and a
    release workflow (your decision).
-5. Leftover gaps: node (remember refused blocks across restarts,
+4. Leftover gaps: node (remember refused blocks across restarts,
    compaction while running, backups without pausing requests),
    indexer (history from genesis, metrics, faster backfill), verifier
    (24 unsupported folds with effects).
-6. Chainweb in production, the end goal for the node: mainnet shadow
+5. Chainweb in production, the end goal for the node: mainnet shadow
    mode against a Haskell node from a real snapshot (needs about 600 GB
    or a published snapshot; your decision), a long soak on testnet06 as a
    real peer, a security review of the P2P and REST surfaces, and an
    operator guide. Until then the node is proven on the development
    network and follows mainnet without executing it.
-7. Release preparation: `python3 ~/.claude/mylint.py --private --history`,
+6. Release preparation: `python3 ~/.claude/mylint.py --private --history`,
    remove the throwaway ed25519 keys hard-coded in
    `crates/kda-pact-conformance/oracle/oracle.py`, decide when to
    publish this repo and barq; then the release workflow builds `pact`,
    the node, the miner, the napi prebuilds and the npm packages at one
    version, and the VS Code and Zed extensions are published.
-8. Last: gas-transparent functional optimizations (in-place updates of
+7. Last: gas-transparent functional optimizations (in-place updates of
    uniquely owned values, map/filter fusion, partial-application loops,
    inlining with replayed charges, constant folding, persistent
    structures, superinstructions).

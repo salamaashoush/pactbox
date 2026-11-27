@@ -1146,3 +1146,25 @@ phases 5 and 7; the public `salamaashoush/kadena-rs` release workflow
   are a kda-pact-crypto feature (`precomputed-tables`), on wherever the
   VM is; runtime builds sign Ed25519 more slowly with identical results.
   The runtime wasm is 277.6 KB gzip.
+- Bound module refs (user, 2026-11-27): modules in bound namespaces export
+  a lazy `BoundModRef<I>` via `.ref` that works directly in generated
+  calls, capabilities, message data and `iface.at(ref)`, resolved by Rust
+  at `.build(network)` against `network.bindings`, plus an explicit
+  `resolveRef(ref, network)` helper returning a concrete `ModRef<I>`.
+- Keystore and dev-wallet wasm budget (user, 2026-11-27): keep
+  `@pact-toolbox/wasm` under the 300 KB gzip budget (`307,200` bytes).
+  Because `KeyRecord` (`unicode-normalization` NFKC + Argon2id +
+  XChaCha20-Poly1305) plus `DevWallet` measured 368.2 KB gzip in the
+  runtime wasm, `KeyRecord` lives in `kda-pact-api` (shared with
+  `kda-pact-project::keystore`), `DevWallet` lives in
+  `kda-pact-bindings::wallet`, and `@pact-toolbox/dev-wallet` ships its
+  own zero-compiler wasm (`kda-pact-dev-wallet-wasm`, 229.8 KB gzip) so
+  production apps never pay for dev-wallet crypto.
+- Wallet adapters (user, 2026-11-27): SpireKey and web Chainweaver
+  adapters are dropped. Ship `@pact-toolbox/wallet` (interface, registry,
+  keypair signer, Rust verification helpers) plus separate packages
+  `@pact-toolbox/wallet-ecko`, `@pact-toolbox/wallet-chainweaver`
+  (desktop `127.0.0.1:9467/v1/quicksign`),
+  `@pact-toolbox/wallet-walletconnect`, `@pact-toolbox/wallet-magic`,
+  `@pact-toolbox/wallet-dev`, `@pact-toolbox/wallet-ui` (barq + arc in a
+  shadow root) and standalone `@pact-toolbox/dev-wallet`.
