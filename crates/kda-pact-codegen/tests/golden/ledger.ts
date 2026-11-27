@@ -26,6 +26,7 @@ export interface Version {
 
 /** `marmalade-v2.ledger` */
 export const ledger = defineModule<{
+  bound: true;
   implements: "marmalade-v2.ledger-v2" | "kip.poly-fungible-v3";
   functions: {
     /** `TRANSFER-mgr` */

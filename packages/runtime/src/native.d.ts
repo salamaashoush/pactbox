@@ -13,6 +13,11 @@ export interface ModRef {
   readonly refSpec: readonly ModuleName[];
 }
 
+/** A module reference in a bound namespace, resolved against a network's bindings when a command is built or by `resolveRef`. */
+export interface BoundModRef {
+  readonly boundRef: string;
+}
+
 export interface KeySet {
   readonly keys: readonly string[];
   readonly pred: string;
@@ -47,7 +52,7 @@ export interface DefPactGuard {
 export type Guard = KeySet | KeySetRef | UserGuard | CapabilityGuard | ModuleGuard | DefPactGuard;
 
 /** A value whose type is not known statically: integers are bigints, decimals and times take Pact's JSON forms. */
-export type PactValue = string | bigint | boolean | null | { readonly decimal: string } | { readonly time: string } | Guard | ModRef | readonly PactValue[] | { readonly [field: string]: PactValue };
+export type PactValue = string | bigint | boolean | null | { readonly decimal: string } | { readonly time: string } | Guard | ModRef | BoundModRef | readonly PactValue[] | { readonly [field: string]: PactValue };
 
 /** A capability by its qualified name, its arguments untyped. */
 export interface PlainCapability {
@@ -60,7 +65,7 @@ export interface GeneratedMember {
   readonly descriptor: string;
   readonly member: string;
   readonly args: readonly unknown[];
-  readonly at?: ModRef;
+  readonly at?: ModRef | BoundModRef;
 }
 
 export type CapabilitySpec = PlainCapability | GeneratedMember;
@@ -70,7 +75,7 @@ export interface GeneratedCall {
   readonly member: string;
   readonly kind?: "function" | "pact";
   readonly args: readonly unknown[];
-  readonly at?: ModRef;
+  readonly at?: ModRef | BoundModRef;
 }
 
 export interface SignerSpec {
@@ -316,10 +321,17 @@ export declare function matchEvents(events: readonly PactEvent[], descriptor: st
 export declare function constants(descriptor: string): Readonly<Record<string, unknown>>;
 
 /**
- * A reference to a generated module, by the name its descriptor
- * gives it.
+ * A reference to a generated module: concrete for fixed/root
+ * namespaces, or a `BoundModRef` resolved against a network's
+ * bindings when a command is built.
  */
-export declare function moduleRef(descriptor: string): ModRef;
+export declare function moduleRef(descriptor: string): ModRef | BoundModRef;
+
+/**
+ * Resolves a module reference (concrete or bound) against a network's
+ * namespace bindings.
+ */
+export declare function resolveRef(reference: ModRef | BoundModRef, bindings: Readonly<Record<string, string>>): ModRef;
 
 /** A fresh Ed25519 keypair in hex. */
 export declare function keygen(): KeyPair;

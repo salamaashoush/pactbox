@@ -83,6 +83,7 @@ export {
   exec,
 } from "./transaction.js";
 export {
+  type BoundModRef,
   type CapabilityGuard,
   type DefPactGuard,
   type Guard,
@@ -96,5 +97,6 @@ export {
   type PactValue,
   type UserGuard,
   decimal,
+  resolveRef,
   time,
 } from "./values.js";

@@ -7,8 +7,10 @@
 //! (`{decimal: "1.5"}`, `{time: "..."}`, guards and module references as
 //! their JSON objects), read and written by `kda-pact-value`'s codec.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use kda_pact_api::ModuleDescriptor;
 use kda_pact_num::{Decimal, Integer, NumLiteral, parse_num_literal};
 use kda_pact_value::json::{Json, decimal_from_number};
 use kda_pact_value::time::ISO_FORMAT;
@@ -19,8 +21,14 @@ use crate::js::{BindingError, Js, Result};
 /// Times with a fraction: microseconds, as Pact keeps them.
 const MICROS_FORMAT: &str = "%Y-%m-%dT%H:%M:%S.%vZ";
 
-/// A value from JavaScript, read as `ty` where it is known.
-pub(crate) fn from_js(value: &Js, ty: Option<&Type>, path: &str) -> Result<PactValue> {
+/// A value from JavaScript, read as `ty` where it is known, resolving any
+/// bound module references with `bindings`.
+pub(crate) fn from_js(
+  value: &Js,
+  ty: Option<&Type>,
+  path: &str,
+  bindings: &BTreeMap<String, String>,
+) -> Result<PactValue> {
   let wrong = |what: &str| Err(BindingError::value(format!("{path}: expected {what}")));
   match (ty, value) {
     (Some(Type::Prim(PrimType::Integer)), Js::BigInt(i)) => Ok(PactValue::Integer(i.clone())),
@@ -39,7 +47,7 @@ pub(crate) fn from_js(value: &Js, ty: Option<&Type>, path: &str) -> Result<PactV
       items
         .iter()
         .enumerate()
-        .map(|(i, v)| from_js(v, Some(t), &format!("{path}.{i}")))
+        .map(|(i, v)| from_js(v, Some(t), &format!("{path}.{i}"), bindings))
         .collect::<Result<Arc<[_]>>>()?,
     )),
     (Some(Type::List(_)), _) => wrong("an array"),
@@ -55,23 +63,27 @@ pub(crate) fn from_js(value: &Js, ty: Option<&Type>, path: &str) -> Result<PactV
         .iter()
         .map(|(field, t)| match value.get(&field.0) {
           Js::Undefined => Err(BindingError::value(format!("{path}: no field {}", field.0))),
-          v => Ok((field.clone(), from_js(v, Some(t), &format!("{path}.{}", field.0))?)),
+          v => Ok((
+            field.clone(),
+            from_js(v, Some(t), &format!("{path}.{}", field.0), bindings)?,
+          )),
         })
         .collect::<Result<Vec<_>>>()?;
       Ok(PactValue::Object(Arc::new(Object::from_fields(fields))))
     },
     (Some(Type::Object(schema)), _) if !schema.fields.is_empty() => wrong("an object"),
-    _ => untyped(value, path),
+    _ => untyped(value, path, bindings),
   }
 }
 
-/// A value from JavaScript in Pact's JSON forms.
-pub(crate) fn untyped(value: &Js, path: &str) -> Result<PactValue> {
-  let json = to_json(value, path)?;
+/// A value from JavaScript in Pact's JSON forms, resolving any bound module
+/// references with `bindings`.
+pub(crate) fn untyped(value: &Js, path: &str, bindings: &BTreeMap<String, String>) -> Result<PactValue> {
+  let json = to_json(value, path, bindings)?;
   PactValue::from_json(&json).ok_or_else(|| BindingError::value(format!("{path}: not a Pact value")))
 }
 
-fn to_json(value: &Js, path: &str) -> Result<Json> {
+fn to_json(value: &Js, path: &str, bindings: &BTreeMap<String, String>) -> Result<Json> {
   Ok(match value {
     Js::Null => Json::Null,
     Js::Bool(b) => Json::Bool(*b),
@@ -87,10 +99,21 @@ fn to_json(value: &Js, path: &str) -> Result<Json> {
       items
         .iter()
         .enumerate()
-        .map(|(i, v)| to_json(v, &format!("{path}.{i}")))
+        .map(|(i, v)| to_json(v, &format!("{path}.{i}"), bindings))
         .collect::<Result<_>>()?,
     ),
     Js::Object(fields) => {
+      // A bound module reference `{ boundRef: "<descriptor>" }` resolves against the network's bindings.
+      if let [(key, Js::String(desc))] = fields.as_slice()
+        && key == "boundRef"
+      {
+        let descriptor = ModuleDescriptor::parse(desc).map_err(|e| BindingError::value(format!("{path}: {e}")))?;
+        let reference = descriptor
+          .module_ref(bindings)
+          .map_err(|e| BindingError::value(format!("{path}: {e}")))?;
+        let text = PactValue::ModRef(Arc::new(reference)).to_stable_json();
+        return Json::parse(&text).ok_or_else(|| BindingError::value(format!("{path}: not a module reference")));
+      }
       // A time with a fraction is Pact's `timep`.
       if let [(key, Js::String(t))] = fields.as_slice()
         && key == "time"
@@ -101,7 +124,7 @@ fn to_json(value: &Js, path: &str) -> Result<Json> {
       Json::object(
         fields
           .iter()
-          .map(|(k, v)| Ok((k.clone(), to_json(v, &format!("{path}.{k}"))?)))
+          .map(|(k, v)| Ok((k.clone(), to_json(v, &format!("{path}.{k}"), bindings)?)))
           .collect::<Result<Vec<_>>>()?,
       )
     },
@@ -205,23 +228,25 @@ mod tests {
 
   #[test]
   fn typed_positions_take_bigints_and_pact_text() {
+    let none = std::collections::BTreeMap::new();
     let decimal = Type::Prim(PrimType::Decimal);
     let integer = Type::Prim(PrimType::Integer);
     let time = Type::Prim(PrimType::Time);
-    let v = from_js(&Js::string("100.0"), Some(&decimal), "a0").unwrap();
+    let v = from_js(&Js::string("100.0"), Some(&decimal), "a0", &none).unwrap();
     assert!(matches!(v, PactValue::Decimal(_)));
     assert_eq!(to_js(&v, Some(&decimal)), Js::string("100.0"));
     let big = kda_pact_num::Integer::parse("170141183460469231731687303715884105727").unwrap();
-    let v = from_js(&Js::BigInt(big.clone()), Some(&integer), "a0").unwrap();
+    let v = from_js(&Js::BigInt(big.clone()), Some(&integer), "a0", &none).unwrap();
     assert_eq!(to_js(&v, Some(&integer)), Js::BigInt(big));
-    assert!(from_js(&Js::Number(1.0), Some(&integer), "a0").is_err());
-    assert!(from_js(&Js::Number(1.5), Some(&decimal), "a0").is_err());
-    let t = from_js(&Js::string("2024-01-01T00:00:00.123456Z"), Some(&time), "a0").unwrap();
+    assert!(from_js(&Js::Number(1.0), Some(&integer), "a0", &none).is_err());
+    assert!(from_js(&Js::Number(1.5), Some(&decimal), "a0", &none).is_err());
+    let t = from_js(&Js::string("2024-01-01T00:00:00.123456Z"), Some(&time), "a0", &none).unwrap();
     assert_eq!(to_js(&t, Some(&time)), Js::string("2024-01-01T00:00:00.123456Z"));
   }
 
   #[test]
   fn untyped_positions_take_pact_json_forms() {
+    let none = std::collections::BTreeMap::new();
     let v = untyped(
       &Js::object([
         ("d", Js::object([("decimal", Js::string("1.5"))])),
@@ -236,6 +261,7 @@ mod tests {
         ),
       ]),
       "data",
+      &none,
     )
     .unwrap();
     let PactValue::Object(o) = &v else {
@@ -256,6 +282,6 @@ mod tests {
     assert_eq!(back.get("d"), &Js::object([("decimal", Js::string("1.5"))]));
     assert_eq!(back.get("i"), &Js::BigInt(7.into()));
     assert!(matches!(back.get("t").get("time"), Js::String(_)));
-    assert!(untyped(&Js::Number(1.0), "x").is_err());
+    assert!(untyped(&Js::Number(1.0), "x", &none).is_err());
   }
 }

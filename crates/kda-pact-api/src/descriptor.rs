@@ -8,7 +8,9 @@ use std::fmt;
 use std::fmt::Write as _;
 
 use kda_pact_value::json::{Json, string};
-use kda_pact_value::{Field, ModuleName, NamespaceName, PactValue, PrimType, QualifiedName, Schema, Text, Type};
+use kda_pact_value::{
+  Field, ModRef, ModuleName, NamespaceName, PactValue, PrimType, QualifiedName, Schema, Text, Type,
+};
 
 use crate::SigCapability;
 
@@ -117,6 +119,29 @@ impl ModuleDescriptor {
       )),
     };
     Ok(ModuleName::new(self.name.clone(), namespace.map(NamespaceName)))
+  }
+
+  /// A concrete module reference on a network whose home namespaces are
+  /// bound by `bindings`: both the module's own namespace and any bound
+  /// interface it implements are resolved.
+  ///
+  /// # Errors
+  ///
+  /// A bound namespace the network does not bind.
+  pub fn module_ref(&self, bindings: &BTreeMap<String, String>) -> Result<ModRef, DescriptorError> {
+    let module = self.module_name(bindings)?;
+    let implements = self
+      .implements
+      .iter()
+      .map(|iface| match &iface.namespace {
+        Some(ns) if bindings.contains_key(&*ns.0) => ModuleName::new(
+          iface.name.clone(),
+          Some(NamespaceName(Text::from(bindings[&*ns.0].as_str()))),
+        ),
+        _ => iface.clone(),
+      })
+      .collect();
+    Ok(ModRef { module, implements })
   }
 
   /// A call of the function or defpact `member` (its Pact name) with
@@ -579,5 +604,23 @@ mod tests {
       d.capability("CREATED", vec![PactValue::Unit], &BTreeMap::new(), None),
       Err(DescriptorError::NoImplementation(_))
     ));
+  }
+
+  #[test]
+  fn module_ref_resolves_bound_module_and_interfaces() {
+    let mut d = todos();
+    d.implements = vec![
+      ModuleName::new("fungible-v2", None::<NamespaceName>),
+      ModuleName::new("extra", Some(NamespaceName("app".into()))),
+    ];
+    assert_eq!(
+      d.module_ref(&BTreeMap::new()).err(),
+      Some(DescriptorError::Unbound("app".to_owned()))
+    );
+    let bindings = BTreeMap::from([("app".to_owned(), "n_abc".to_owned())]);
+    let r = d.module_ref(&bindings).unwrap();
+    assert_eq!(r.module.to_string(), "n_abc.todos");
+    let specs: Vec<String> = r.implements.iter().map(ToString::to_string).collect();
+    assert_eq!(specs, ["n_abc.extra", "fungible-v2"]);
   }
 }

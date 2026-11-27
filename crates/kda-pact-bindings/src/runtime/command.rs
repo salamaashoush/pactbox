@@ -8,8 +8,8 @@ use std::sync::Arc;
 use kda_chainweb_sync::PollSchedule;
 use kda_chainweb_version::service_api;
 use kda_pact_api::{
-  ContMsg, Described, ExecMsg, KeyFile, ModuleDescriptor, PactRpc, Payload, PublicMeta, QuicksignDialect,
-  QuicksignError, QuicksignOutcome, Scheme, SigCapability, SigData, Signer, Verifier, fresh_nonce,
+  ContMsg, Described, DescribedNamespace, ExecMsg, KeyFile, ModuleDescriptor, PactRpc, Payload, PublicMeta,
+  QuicksignDialect, QuicksignError, QuicksignOutcome, Scheme, SigCapability, SigData, Signer, Verifier, fresh_nonce,
 };
 use kda_pact_crypto::{PactHash, decode_base16, ed25519_public_key, encode_base16, generate_ed25519_keypair};
 use kda_pact_num::Integer;
@@ -34,7 +34,10 @@ pub fn build_command(spec: &Js, now_ms: &Js) -> Result<Js> {
   let bindings = spec.get("bindings").strings("spec.bindings")?;
   let mut data: Vec<(Field, PactValue)> = Vec::new();
   for (k, v) in fields(spec.get("data"), "spec.data")? {
-    data.push((Field(Text::from(k.as_str())), untyped(v, &format!("spec.data.{k}"))?));
+    data.push((
+      Field(Text::from(k.as_str())),
+      untyped(v, &format!("spec.data.{k}"), &bindings)?,
+    ));
   }
   let rpc = rpc(spec, &bindings, data)?;
   let signers = spec
@@ -54,7 +57,7 @@ pub fn build_command(spec: &Js, now_ms: &Js) -> Result<Js> {
           let path = format!("spec.verifiers.{i}");
           Ok(Verifier {
             name: v.get("name").text(&format!("{path}.name"))?.to_owned(),
-            proof: untyped(v.get("proof"), &format!("{path}.proof"))?,
+            proof: untyped(v.get("proof"), &format!("{path}.proof"), &bindings)?,
             clist: capabilities(v.get("caps"), &bindings, &format!("{path}.caps"))?,
           })
         })
@@ -127,10 +130,11 @@ fn rpc(spec: &Js, bindings: &BTreeMap<String, String>, mut data: Vec<(Field, Pac
             a,
             described.params.get(i).and_then(Option::as_ref),
             &format!("spec.call.args.{i}"),
+            bindings,
           )
         })
         .collect::<Result<Vec<_>>>()?;
-      let at = at(call.get("at"))?;
+      let at = at(call.get("at"), bindings)?;
       let made = descriptor
         .call(&pact_name, &args, bindings, at.as_ref())
         .map_err(|e| BindingError::value(e.to_string()))?;
@@ -224,11 +228,11 @@ fn described<'d>(descriptor: &'d ModuleDescriptor, kind: Kind, name: &str) -> Re
 }
 
 /// The module a reference names, for an interface's members.
-fn at(value: &Js) -> Result<Option<ModuleName>> {
+fn at(value: &Js, bindings: &BTreeMap<String, String>) -> Result<Option<ModuleName>> {
   if value.is_nullish() {
     return Ok(None);
   }
-  match &untyped(value, "at")? {
+  match &untyped(value, "at", bindings)? {
     PactValue::ModRef(m) => Ok(Some(m.module.clone())),
     _ => Err(BindingError::value("at: expected a module reference")),
   }
@@ -273,7 +277,7 @@ fn capabilities(value: &Js, bindings: &BTreeMap<String, String>, path: &str) -> 
           args: args
             .iter()
             .enumerate()
-            .map(|(j, a)| untyped(a, &format!("{path}.args.{j}")))
+            .map(|(j, a)| untyped(a, &format!("{path}.args.{j}"), bindings))
             .collect::<Result<_>>()?,
         });
       }
@@ -286,10 +290,17 @@ fn capabilities(value: &Js, bindings: &BTreeMap<String, String>, path: &str) -> 
       let args = args
         .iter()
         .enumerate()
-        .map(|(j, a)| from_js(a, params.get(j).and_then(Option::as_ref), &format!("{path}.args.{j}")))
+        .map(|(j, a)| {
+          from_js(
+            a,
+            params.get(j).and_then(Option::as_ref),
+            &format!("{path}.args.{j}"),
+            bindings,
+          )
+        })
         .collect::<Result<Vec<_>>>()?;
       descriptor
-        .capability(&name, args, bindings, at(c.get("at"))?.as_ref())
+        .capability(&name, args, bindings, at(c.get("at"), bindings)?.as_ref())
         .map_err(|e| BindingError::value(e.to_string()))
     })
     .collect()
@@ -589,7 +600,7 @@ pub fn retype(value: &Js, descriptor: &Js, member_ref: &Js) -> Result<Js> {
   }
   let (descriptor, name, kind) = member(&reference, "member")?;
   let result: Option<&Type> = described(&descriptor, kind, &name)?.result.as_ref();
-  Ok(to_js(&untyped(value, "value")?, result))
+  Ok(to_js(&untyped(value, "value", &BTreeMap::new())?, result))
 }
 
 /// # Errors
@@ -603,6 +614,7 @@ pub fn match_events(events: &Js, descriptor: &Js, capability: &Js) -> Result<Js>
   ]);
   let (descriptor, name, _) = member(&reference, "capability")?;
   let params = &described(&descriptor, Kind::Capability, &name)?.params;
+  let none = BTreeMap::new();
   let mut out = Vec::new();
   for (i, e) in events.items("events")?.iter().enumerate() {
     let module = e.get("module").text(&format!("events.{i}.module"))?;
@@ -617,7 +629,7 @@ pub fn match_events(events: &Js, descriptor: &Js, capability: &Js) -> Result<Js>
       .enumerate()
       .map(|(j, p)| {
         Ok(to_js(
-          &untyped(p, &format!("events.{i}.params.{j}"))?,
+          &untyped(p, &format!("events.{i}.params.{j}"), &none)?,
           params.get(j).and_then(Option::as_ref),
         ))
       })
@@ -653,18 +665,31 @@ fn own_type(v: &PactValue) -> Option<Type> {
 
 /// # Errors
 ///
-/// Text that is not a descriptor, or one whose namespace a network binds,
-/// which has no fixed name.
+/// Text that is not a descriptor.
 pub fn module_ref(descriptor: &Js) -> Result<Js> {
-  let descriptor = parse_descriptor(descriptor)?;
-  let name = descriptor
-    .module_name(&BTreeMap::new())
+  let text = descriptor.text("descriptor")?;
+  let parsed = ModuleDescriptor::parse(text).map_err(|e| BindingError::value(e.to_string()))?;
+  if matches!(parsed.namespace, DescribedNamespace::Bound(_)) {
+    return Ok(Js::object([("boundRef", Js::String(text.to_owned()))]));
+  }
+  let reference = parsed
+    .module_ref(&BTreeMap::new())
     .map_err(|e| BindingError::value(e.to_string()))?;
-  let reference = kda_pact_value::ModRef {
-    module: name,
-    implements: descriptor.implements.iter().cloned().collect(),
-  };
   Ok(to_js(&PactValue::ModRef(Arc::new(reference)), None))
+}
+
+/// Resolves a module reference (concrete or bound) against `bindings`.
+///
+/// # Errors
+///
+/// Not a module reference, or a bound namespace missing from `bindings`.
+pub fn resolve_ref(reference: &Js, bindings: &Js) -> Result<Js> {
+  let bindings = bindings.strings("bindings")?;
+  let value = untyped(reference, "reference", &bindings)?;
+  if !matches!(value, PactValue::ModRef(_)) {
+    return Err(BindingError::value("reference: expected a module reference"));
+  }
+  Ok(to_js(&value, None))
 }
 
 fn parse_descriptor(descriptor: &Js) -> Result<ModuleDescriptor> {

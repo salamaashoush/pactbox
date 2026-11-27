@@ -148,6 +148,9 @@ pub fn module(
   if interface.is_interface() {
     let _ = writeln!(out, "  name: {};", names::quoted(&module));
   } else {
+    if matches!(descriptor.namespace, DescribedNamespace::Bound(_)) {
+      let _ = writeln!(out, "  bound: true;");
+    }
     let implements: Vec<String> = interface
       .implements
       .iter()

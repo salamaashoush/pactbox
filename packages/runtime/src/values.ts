@@ -1,4 +1,8 @@
-import type { ModRef as NativeModRef } from "./native.js";
+import { native } from "#native";
+
+import { guarded } from "./errors.js";
+import type { BoundModRef as NativeBoundModRef, ModRef as NativeModRef } from "./native.js";
+import type { Network } from "./network.js";
 
 export type {
   CapabilityGuard,
@@ -23,11 +27,24 @@ export type PactDecimal = string & { readonly [decimalBrand]: true };
 export type PactTime = string & { readonly [timeBrand]: true };
 
 /**
- * A module reference implementing at least the interfaces `I`: one that
- * implements more is accepted where fewer are asked for.
+ * A concrete module reference implementing at least the interfaces `I`: one
+ * that implements more is accepted where fewer are asked for.
  */
 export interface ModRef<I extends string = string> extends NativeModRef {
   readonly [implemented]?: { readonly [K in I]: true };
+}
+
+/**
+ * A module reference in a bound namespace, resolved against a network's
+ * bindings when a command is built or by `resolveRef`.
+ */
+export interface BoundModRef<I extends string = string> extends NativeBoundModRef {
+  readonly [implemented]?: { readonly [K in I]: true };
+}
+
+/** Resolves a concrete or bound module reference against `net`'s namespace bindings. */
+export function resolveRef<I extends string>(ref: ModRef<I> | BoundModRef<I>, net: Network): ModRef<I> {
+  return guarded(() => native.resolveRef(ref, net.bindings)) as ModRef<I>;
 }
 
 /**

@@ -9,8 +9,8 @@ mod node;
 pub use accounts::AccountFlow;
 pub use command::{
   add_signatures, build_command, combine_sigs, constants, decode_payload, hash, is_signed, keygen, match_events,
-  module_ref, poll_wait, public_key, quicksign_request, quicksign_response, read_sig_data, retype, service_url,
-  sig_data, sign_with_key,
+  module_ref, poll_wait, public_key, quicksign_request, quicksign_response, read_sig_data, resolve_ref, retype,
+  service_url, sig_data, sign_with_key,
 };
 pub use node::{ClientCall, NodeClient};
 
@@ -55,9 +55,13 @@ macro_rules! for_each_runtime {
         /// A generated module's literal constants, each as its type is
         /// written in generated code.
         constants "constants" (descriptor "string") -> "Readonly<Record<string, unknown>>";
-        /// A reference to a generated module, by the name its descriptor
-        /// gives it.
-        module_ref "moduleRef" (descriptor "string") -> "ModRef";
+        /// A reference to a generated module: concrete for fixed/root
+        /// namespaces, or a `BoundModRef` resolved against a network's
+        /// bindings when a command is built.
+        module_ref "moduleRef" (descriptor "string") -> "ModRef | BoundModRef";
+        /// Resolves a module reference (concrete or bound) against a network's
+        /// namespace bindings.
+        resolve_ref "resolveRef" (reference "ModRef | BoundModRef", bindings "Readonly<Record<string, string>>") -> "ModRef";
         /// A fresh Ed25519 keypair in hex.
         keygen "keygen" () -> "KeyPair";
         /// The public key of a hex Ed25519 secret.
@@ -129,6 +133,11 @@ pub const SHAPES: &[Shape] = &[
     ],
   },
   Interface {
+    name: "BoundModRef",
+    doc: "A module reference in a bound namespace, resolved against a network's bindings when a command is built or by `resolveRef`.",
+    fields: &[("boundRef", "string", false)],
+  },
+  Interface {
     name: "KeySet",
     doc: "",
     fields: &[("keys", "readonly string[]", false), ("pred", "string", false)],
@@ -174,7 +183,7 @@ pub const SHAPES: &[Shape] = &[
   Alias {
     name: "PactValue",
     doc: "A value whose type is not known statically: integers are bigints, decimals and times take Pact's JSON forms.",
-    ty: "string | bigint | boolean | null | { readonly decimal: string } | { readonly time: string } | Guard | ModRef | readonly PactValue[] | { readonly [field: string]: PactValue }",
+    ty: "string | bigint | boolean | null | { readonly decimal: string } | { readonly time: string } | Guard | ModRef | BoundModRef | readonly PactValue[] | { readonly [field: string]: PactValue }",
   },
   Interface {
     name: "PlainCapability",
@@ -188,7 +197,7 @@ pub const SHAPES: &[Shape] = &[
       ("descriptor", "string", false),
       ("member", "string", false),
       ("args", "readonly unknown[]", false),
-      ("at", "ModRef", true),
+      ("at", "ModRef | BoundModRef", true),
     ],
   },
   Alias {
@@ -204,7 +213,7 @@ pub const SHAPES: &[Shape] = &[
       ("member", "string", false),
       ("kind", "\"function\" | \"pact\"", true),
       ("args", "readonly unknown[]", false),
-      ("at", "ModRef", true),
+      ("at", "ModRef | BoundModRef", true),
     ],
   },
   Interface {

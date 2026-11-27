@@ -1,7 +1,16 @@
 // An application's use of generated modules: what must type-check, and,
 // under `@ts-expect-error`, what must not.
 
-import { decimal, time, type ManagedCapability, type ModRef, type PactDecimal } from "@pact-toolbox/wasm";
+import {
+  decimal,
+  network,
+  resolveRef,
+  time,
+  type BoundModRef,
+  type ManagedCapability,
+  type ModRef,
+  type PactDecimal,
+} from "@pact-toolbox/wasm";
 import { coin, escrow, fungibleV2, guards } from "./index";
 import type { Deal } from "./escrow";
 
@@ -30,6 +39,10 @@ const fungible: ModRef<"fungible-v2"> = coin.ref;
 fungibleV2.at(coin.ref).transfer("k:alice", "k:bob", amount);
 // @ts-expect-error escrow implements no interface
 fungibleV2.at(escrow.ref);
+const boundEscrow: BoundModRef<never> = escrow.ref;
+// @ts-expect-error a bound ref has no concrete refName until resolved against a network
+void boundEscrow.refName;
+const resolvedEscrow: ModRef<never> = resolveRef(escrow.ref, network("testnet06", { bindings: { app: "n_abc" } }));
 
 guards.afterDate(time(new Date(0)));
 const minimum: bigint = coin.constants.MINIMUM_PRECISION;
@@ -52,4 +65,4 @@ escrow.openDeal(
 );
 escrow.pact.settle("id", fee);
 
-export const used = [precision, balance, transfer, crosschain, fungible, minimum];
+export const used = [precision, balance, transfer, crosschain, fungible, minimum, boundEscrow, resolvedEscrow];

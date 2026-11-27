@@ -3,7 +3,7 @@ import { native } from "#native";
 import { guarded } from "./errors.js";
 import type { PactEvent } from "./native.js";
 import { type Capability, Transaction } from "./transaction.js";
-import type { ModRef } from "./values.js";
+import type { BoundModRef, ModRef } from "./values.js";
 
 /** A defpact as generated code types it: how it starts, and whether each step has a rollback. */
 export interface Pact<Start extends (...args: never[]) => unknown, Steps extends readonly boolean[]> {
@@ -20,6 +20,7 @@ type Callable = (...args: never[]) => unknown;
 
 /** What generated code declares a module to offer. */
 export interface ModuleSpec {
+  readonly bound?: true;
   readonly implements: string;
   readonly functions: Record<string, Callable>;
   readonly pacts: Record<string, Pact<Callable, readonly boolean[]>>;
@@ -28,34 +29,49 @@ export interface ModuleSpec {
   readonly constants: Record<string, unknown>;
 }
 
-export interface InterfaceSpec extends Omit<ModuleSpec, "implements"> {
+export interface InterfaceSpec extends Omit<ModuleSpec, "implements" | "bound"> {
   readonly name: string;
 }
 
+/** Allows lazy `BoundModRef`s wherever a call or capability argument takes a `ModRef`. */
+type RefInput<T> =
+  T extends ModRef<infer I> ? ModRef<I> | BoundModRef<I>
+  : T extends readonly (infer U)[] ? readonly RefInput<U>[]
+  : T extends object ? { readonly [K in keyof T]: RefInput<T[K]> }
+  : T;
+
+type RefArgs<A extends readonly unknown[]> = { readonly [K in keyof A]: RefInput<A[K]> };
+
 type Calls<F extends Record<string, Callable>> = {
-  readonly [K in keyof F]: (...args: Parameters<F[K]>) => Transaction<ReturnType<F[K]>>;
+  readonly [K in keyof F]: (...args: RefArgs<Parameters<F[K]>>) => Transaction<ReturnType<F[K]>>;
 };
 
-export type Members<S extends Omit<ModuleSpec, "implements">> = Calls<S["functions"]> & {
+export type Members<S extends Omit<ModuleSpec, "implements" | "bound">> = Calls<S["functions"]> & {
   readonly pact: {
     readonly [K in keyof S["pacts"]]: (
-      ...args: Parameters<S["pacts"][K]["start"]>
+      ...args: RefArgs<Parameters<S["pacts"][K]["start"]>>
     ) => Transaction<ReturnType<S["pacts"][K]["start"]>>;
   };
-  readonly cap: S["capabilities"];
+  readonly cap: {
+    readonly [K in keyof S["capabilities"]]: (
+      ...args: RefArgs<Parameters<S["capabilities"][K]>>
+    ) => ReturnType<S["capabilities"][K]>;
+  };
   readonly event: { readonly [K in keyof S["events"]]: EventMatcher<Parameters<S["events"][K]>> };
   readonly constants: S["constants"];
 };
 
-export type PactModule<S extends ModuleSpec> = Members<S> & { readonly ref: ModRef<S["implements"]> };
+export type PactModule<S extends ModuleSpec> = Members<S> & {
+  readonly ref: S extends { readonly bound: true } ? BoundModRef<S["implements"]> : ModRef<S["implements"]>;
+};
 
 export interface PactInterface<S extends InterfaceSpec> {
   /** The interface's members, called on a module that implements it. */
-  at(ref: ModRef<S["name"]>): Members<S>;
+  at(ref: ModRef<S["name"]> | BoundModRef<S["name"]>): Members<S>;
 }
 
 /** Property access on a generated module, turned into calls the client builds in Rust. */
-function members(descriptor: string, at?: ModRef): object {
+function members(descriptor: string, at?: ModRef | BoundModRef): object {
   const named = (make: (member: string) => unknown) =>
     new Proxy({}, { get: (_, member) => (typeof member === "string" ? make(member) : undefined) });
   const own: Record<string, unknown> = {

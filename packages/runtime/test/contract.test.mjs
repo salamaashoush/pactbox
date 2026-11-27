@@ -98,6 +98,80 @@ describe("values", () => {
     assert.equal(rt.time(new Date(Date.UTC(2024, 0, 1, 0, 0, 0, 123))), "2024-01-01T00:00:00.123000Z");
     assert.equal(rt.time(new Date(Date.UTC(2024, 0, 1))), "2024-01-01T00:00:00Z");
   });
+
+  test("bound module refs resolve lazily at build time and explicitly via resolveRef", () => {
+    const readDescriptor = (file) =>
+      JSON.parse(
+        /}>\((".*")\);\n$/s.exec(
+          readFileSync(new URL(`../../../crates/kda-pact-codegen/tests/golden/${file}`, import.meta.url), "utf8"),
+        )[1],
+      );
+    const escrow = rt.defineModule(readDescriptor("escrow.ts"));
+    const fungibleV2 = rt.defineInterface(readDescriptor("fungible-v2.ts"));
+    const tokenDesc = JSON.stringify({
+      name: "my-token",
+      namespace: { bound: "app" },
+      implements: ["fungible-v2", "app.extra"],
+      functions: {},
+      pacts: {},
+      capabilities: {},
+    });
+    const myToken = rt.defineModule(tokenDesc);
+    assert.ok(typeof myToken.ref.boundRef === "string");
+
+    const boundNet = rt.network("testnet06", { bindings: { app: "n_abc" } });
+    const unboundNet = rt.network("testnet06");
+
+    // Explicit resolution resolves both module and bound interfaces in refSpec.
+    const resolved = rt.resolveRef(myToken.ref, boundNet);
+    assert.deepEqual(resolved, {
+      refName: { namespace: "n_abc", name: "my-token" },
+      refSpec: [
+        { namespace: "n_abc", name: "extra" },
+        { namespace: null, name: "fungible-v2" },
+      ],
+    });
+    assert.deepEqual(rt.resolveRef(coin.ref, unboundNet).refName, { namespace: null, name: "coin" });
+    assert.throws(() => rt.resolveRef(myToken.ref, unboundNet), rt.ValueError);
+
+    // Lazy resolution in interface.at(...) and capability.
+    const ifaceTx = fungibleV2
+      .at(myToken.ref)
+      .transfer("k:a", "k:b", rt.decimal("1.0"))
+      .signer("ab", [fungibleV2.at(myToken.ref).cap.TRANSFER("k:a", "k:b", rt.decimal("1.0"))])
+      .meta({ chainId: "0" })
+      .build(boundNet);
+    const ifacePayload = rt.decodePayload(ifaceTx.cmd);
+    assert.equal(ifacePayload.exec.code, '(n_abc.my-token.transfer (read-msg "a0") (read-msg "a1") (read-msg "a2"))');
+    assert.equal(ifacePayload.signers[0].caps[0].name, "n_abc.my-token.TRANSFER");
+
+    // Lazy resolution in generated call argument and untyped data.
+    const dealTx = escrow
+      .openDeal(
+        "d1",
+        "k:a",
+        "k:b",
+        rt.decimal("1.0"),
+        5n,
+        rt.time("2024-01-01T00:00:00Z"),
+        { keys: ["ab"], pred: "keys-all" },
+        ["t"],
+        { ref: myToken.ref },
+        myToken.ref,
+      )
+      .meta({ chainId: "0" })
+      .build(boundNet);
+    const dealPayload = rt.decodePayload(dealTx.cmd);
+    assert.equal(dealPayload.exec.data.a9.refName.namespace, "n_abc");
+    assert.equal(dealPayload.exec.data.a9.refName.name, "my-token");
+    assert.equal(dealPayload.exec.data.a8.ref.refName.namespace, "n_abc");
+
+    // Missing binding fails cleanly at build time.
+    assert.throws(
+      () => fungibleV2.at(myToken.ref).getBalance("k:a").meta({ chainId: "0" }).build(unboundNet),
+      rt.ValueError,
+    );
+  });
 });
 
 describe("signing", () => {

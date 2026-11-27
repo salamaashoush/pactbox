@@ -27,6 +27,7 @@ export interface Deal {
  * `app.escrow`
  */
 export const escrow = defineModule<{
+  bound: true;
   implements: never;
   functions: {
     /** `DEPOSIT-mgr` */

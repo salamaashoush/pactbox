@@ -43,7 +43,7 @@ fn guard(value: &Js, path: &str) -> Result<Option<PactValue>> {
   if value.is_nullish() {
     Ok(None)
   } else {
-    untyped(value, path).map(Some)
+    untyped(value, path, &std::collections::BTreeMap::new()).map(Some)
   }
 }
 
