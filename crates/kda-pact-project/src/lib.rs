@@ -39,9 +39,9 @@ pub use plan::{
 
 pub use error::{ManifestError, ManifestErrors};
 pub use manifest::{
-  Chains, Code, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer, Genesis, GitPin, KeysetDecl, LOCAL_PORT,
-  LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind, Package, Predicate, Project, RemoteNetwork,
-  SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
+  CODEGEN_OUT, Chains, Code, Codegen, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer, Genesis, GitPin,
+  KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind, Package, Predicate,
+  Project, RemoteNetwork, SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
 };
 pub use scaffold::{ScaffoldError, ScaffoldFile, scaffold};
 pub use target::TargetModules;

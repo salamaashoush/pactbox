@@ -56,7 +56,8 @@ genesis settings: block delay, window, genesis time and target per chain.
 The rules that change at fork points (`Rule`: block gas limit, SPV root
 window, initial gas model, verifier plugins), the gas fee quirks, and the
 cheats a test network takes. The networks are data here:
-`development`, `mainnet01`, `testnet04` and `recap-development`. No
+`development`, `mainnet01`, `testnet04`, `testnet06` and
+`recap-development`. No
 dependencies, no I/O, no payload bytes: the REPL and the browser build
 carry it.
 
@@ -455,6 +456,8 @@ every Pact change is behind a flag the fork table sets.
   recap-development hashes to chainweb-node's golden genesis block hashes
   (`test/golden/<version>-block-hashes-expected.txt`), including chains 10
   to 19, which start at the twenty-chain fork with their own targets.
+  Every chain of testnet06, for which chainweb-node has no golden file,
+  hashes to the genesis headers chainweb-node 3.2.1 serves for it.
 - Genesis payloads: every recorded payload of those versions, and of
   development, hashes to the `expectedHash` chainweb-node recorded with
   it; the development network's genesis blocks are byte for byte the

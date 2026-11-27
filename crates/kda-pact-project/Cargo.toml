@@ -34,6 +34,7 @@ kda-pact-ir.workspace = true
 kda-pact-network.workspace = true
 kda-pact-num.workspace = true
 kda-pact-repl.workspace = true
+kda-pact-typecheck.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-value.workspace = true
 dirs = { version = "6", optional = true }

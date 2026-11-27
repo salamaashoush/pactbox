@@ -71,6 +71,8 @@ pub fn genesis_payload_json(version: &ChainwebVersion, chain: ChainId) -> Option
     0x0000_0005 => genesis!("Mainnet10to19Payload"),
     0x0000_0007 if c == 0 => genesis!("Testnet040Payload"),
     0x0000_0007 => genesis!("Testnet041to19Payload"),
+    0x0000_0008 if c == 0 => genesis!("Testnet060Payload"),
+    0x0000_0008 => genesis!("Testnet061to19Payload"),
     0x0000_0001 if c == 0 => genesis!("RecapDevelopment0Payload"),
     0x0000_0001 if c < 10 => genesis!("RecapDevelopment1to9Payload"),
     0x0000_0001 => genesis!("RecapDevelopment10to19Payload"),
@@ -98,6 +100,7 @@ pub fn upgrade_text(upgrade: Upgrade) -> Option<&'static str> {
   Some(match upgrade {
     Upgrade::CoinV2(n) => COIN_V2.get(usize::from(n)).copied()?,
     Upgrade::RecapCoinV2 => upgrade!("RecapDevelopmentTransactions"),
+    Upgrade::OtherCoinV2 => upgrade!("OtherTransactions"),
     Upgrade::CoinV3 => upgrade!("CoinV3Transactions"),
     Upgrade::CoinV4 => upgrade!("CoinV4Transactions"),
     Upgrade::CoinV5 => upgrade!("CoinV5Transactions"),

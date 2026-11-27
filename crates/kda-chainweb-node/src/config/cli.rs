@@ -24,7 +24,7 @@ pub struct Overrides {
   #[arg(long)]
   pub print_config: bool,
 
-  /// The network: mainnet01, testnet04, development or
+  /// The network: mainnet01, testnet04, testnet06, development or
   /// recap-development.
   #[arg(short = 'v', long = "chainweb-version")]
   pub chainweb_version: Option<String>,

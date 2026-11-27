@@ -17,7 +17,8 @@ use kda_chainweb_version::ChainwebVersion;
 #[derive(Parser)]
 #[command(name = "kda-chainweb-indexer", about = "Index a Chainweb node's chain and serve it")]
 struct Args {
-  /// The network: mainnet01, testnet04, development or recap-development.
+  /// The network: mainnet01, testnet04, testnet06, development or
+  /// recap-development.
   #[arg(long)]
   chainweb_version: String,
   /// The node's service API, such as `http://localhost:1848`.

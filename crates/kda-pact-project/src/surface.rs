@@ -4,50 +4,18 @@
 //! lowered by `kda-pact-ir` in their namespace and compared by their
 //! declared signatures.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use kda_pact_ir::{Def, Governance, ModuleData};
+use kda_pact_ir::Governance;
 use kda_pact_repl::check::{DiagnosticKind, Host, analyze};
-use kda_pact_value::{Field, Type};
+use kda_pact_typecheck::{Member, MemberKind, ModuleInterface};
+use kda_pact_value::Type;
 
-#[derive(Debug, PartialEq, Eq)]
-enum Entry {
-  Callable {
-    kind: &'static str,
-    args: Vec<Option<Type>>,
-    result: Option<Type>,
-  },
-  Const(Option<Type>),
-  Schema(BTreeMap<Field, Type>),
-  Table(String),
-}
-
-impl Entry {
-  fn kind(&self) -> &'static str {
-    match self {
-      Self::Callable { kind, .. } => kind,
-      Self::Const(_) => "defconst",
-      Self::Schema(_) => "defschema",
-      Self::Table(_) => "deftable",
-    }
-  }
-}
-
-/// A module's definitions as callers see them.
-#[derive(Debug)]
-pub(crate) struct Surface {
-  defs: BTreeMap<String, Entry>,
-  implements: BTreeSet<String>,
-  governance: String,
-}
-
-/// The surface of the module form `code`, lowered in `namespace` as the
+/// The interface of the module form `code`, lowered in `namespace` as the
 /// chain lowers it.
 ///
 /// # Errors
 ///
 /// Code that does not parse or lower, or holds no module.
-pub(crate) fn surface(namespace: Option<&str>, code: &str, host: &dyn Host) -> Result<Surface, String> {
+pub(crate) fn surface(namespace: Option<&str>, code: &str, host: &dyn Host) -> Result<ModuleInterface, String> {
   let text = match namespace {
     Some(ns) => format!("(namespace \"{ns}\")\n{code}"),
     None => code.to_owned(),
@@ -60,128 +28,116 @@ pub(crate) fn surface(namespace: Option<&str>, code: &str, host: &dyn Host) -> R
   {
     return Err(d.message.clone());
   }
-  let Some(ModuleData::Module(m)) = analysis.modules.first().map(|m| &m.data) else {
-    return Err(
+  match analysis.modules.into_iter().next() {
+    Some(m) if !m.interface.is_interface() => Ok(m.interface),
+    _ => Err(
       analysis
         .diagnostics
         .first()
         .map_or_else(|| "no module".to_owned(), |d| d.message.clone()),
-    );
-  };
-  let callable = |kind, args: &[kda_pact_ir::Arg], result: &Option<Type>| Entry::Callable {
-    kind,
-    args: args.iter().map(|a| a.ty.clone()).collect(),
-    result: result.clone(),
-  };
-  let defs = m
-    .defs
-    .iter()
-    .map(|d| {
-      let entry = match d {
-        Def::Defun(f) => callable("defun", &f.args, &f.spec.ty),
-        Def::Cap(c) => callable("defcap", &c.args, &c.spec.ty),
-        Def::Pact(p) => callable("defpact", &p.args, &p.spec.ty),
-        Def::Const(c) => Entry::Const(c.spec.ty.clone()),
-        Def::Schema(s) => Entry::Schema(s.schema.fields.clone()),
-        Def::Table(t) => Entry::Table(t.schema.name.to_string()),
-      };
-      (d.name().to_owned(), entry)
-    })
-    .collect();
-  Ok(Surface {
-    defs,
-    implements: m.implements.iter().map(ToString::to_string).collect(),
-    governance: match &m.governance {
-      Governance::KeySet(k) => format!("keyset {k}"),
-      Governance::Capability(c) => format!("capability {}.{}", c.module, c.name),
-    },
-  })
+    ),
+  }
 }
 
 fn shown(ty: Option<&Type>) -> String {
   ty.map_or_else(|| "untyped".to_owned(), ToString::to_string)
 }
 
-/// What `new` breaks of `old`, each change in a sentence: a definition
-/// removed or of another kind, a callable with another arity or argument
-/// type, or that now returns another declared type, a constant of another
-/// declared type, a schema with other fields, a table of another schema,
-/// an interface no longer implemented, or other governance. Adding
-/// definitions, and dropping a type annotation, break no caller.
-pub(crate) fn breaking(old: &Surface, new: &Surface) -> Vec<String> {
+/// Governance by name: a capability's hash moves with every upgrade of
+/// its module, which changes nothing for callers.
+fn governance(g: Option<&Governance>) -> String {
+  match g {
+    Some(Governance::KeySet(k)) => format!("keyset {k}"),
+    Some(Governance::Capability(c)) => format!("capability {}.{}", c.module, c.name),
+    None => "none".to_owned(),
+  }
+}
+
+/// What `new` breaks of `old`, each change in a sentence, by declared
+/// types only: a definition removed or of another kind, a callable with
+/// another arity or argument type, or that now returns another declared
+/// type, a constant of another declared type, a schema with other fields,
+/// a table of another schema, an interface no longer implemented, or
+/// other governance. Adding definitions, and dropping a type annotation,
+/// break no caller.
+pub(crate) fn breaking(old: &ModuleInterface, new: &ModuleInterface) -> Vec<String> {
   let mut out = Vec::new();
-  for (name, before) in &old.defs {
-    let Some(after) = new.defs.get(name) else {
-      out.push(format!("removes {} {name}", before.kind()));
+  for before in &old.members {
+    let name = &before.name;
+    let Some(after) = new.member(name) else {
+      out.push(format!("removes {} {name}", before.keyword()));
       continue;
     };
-    if before.kind() != after.kind() {
+    if before.keyword() != after.keyword() {
       out.push(format!(
         "makes {name} a {} rather than a {}",
-        after.kind(),
-        before.kind()
+        after.keyword(),
+        before.keyword()
       ));
       continue;
     }
-    match (before, after) {
-      (
-        Entry::Callable {
-          args: a,
-          result: r,
-          kind,
-        },
-        Entry::Callable { args: b, result: s, .. },
-      ) => {
-        if a.len() == b.len() {
-          for (i, (x, y)) in a.iter().zip(b).enumerate() {
-            if y.is_some() && x != y {
-              out.push(format!(
-                "types argument {} of {name} as {} rather than {}",
-                i + 1,
-                shown(y.as_ref()),
-                shown(x.as_ref())
-              ));
-            }
-          }
-        } else {
-          out.push(format!(
-            "gives {kind} {name} {} arguments rather than {}",
-            b.len(),
-            a.len()
-          ));
-        }
-        if r.is_some() && r != s {
-          out.push(format!(
-            "makes {name} return {} rather than {}",
-            shown(s.as_ref()),
-            shown(r.as_ref())
-          ));
-        }
-      },
-      (Entry::Const(x), Entry::Const(y)) if x.is_some() && x != y => {
-        out.push(format!(
-          "types {name} as {} rather than {}",
-          shown(y.as_ref()),
-          shown(x.as_ref())
-        ));
-      },
-      (Entry::Schema(x), Entry::Schema(y)) if x != y => out.push(format!("changes the fields of schema {name}")),
-      (Entry::Table(x), Entry::Table(y)) if x != y => {
-        out.push(format!("gives table {name} schema {y} rather than {x}"));
-      },
-      _ => {},
+    changes(before, after, &mut out);
+  }
+  for i in &old.implements {
+    if !new.implements.contains(i) {
+      out.push(format!("no longer implements {i}"));
     }
   }
-  for i in old.implements.difference(&new.implements) {
-    out.push(format!("no longer implements {i}"));
-  }
-  if old.governance != new.governance {
-    out.push(format!(
-      "changes governance from {} to {}",
-      old.governance, new.governance
-    ));
+  let (was, now) = (governance(old.governance.as_ref()), governance(new.governance.as_ref()));
+  if was != now {
+    out.push(format!("changes governance from {was} to {now}"));
   }
   out
+}
+
+/// The changes between two definitions of one kind.
+fn changes(before: &Member, after: &Member, out: &mut Vec<String>) {
+  let name = &before.name;
+  if let (Some(a), Some(b)) = (before.callable(), after.callable()) {
+    if a.params.len() == b.params.len() {
+      for (i, (x, y)) in a.params.iter().zip(&b.params).enumerate() {
+        let (x, y) = (x.ty.declared.as_ref(), y.ty.declared.as_ref());
+        if y.is_some() && x != y {
+          out.push(format!(
+            "types argument {} of {name} as {} rather than {}",
+            i + 1,
+            shown(y),
+            shown(x)
+          ));
+        }
+      }
+    } else {
+      out.push(format!(
+        "gives {} {name} {} arguments rather than {}",
+        before.keyword(),
+        b.params.len(),
+        a.params.len()
+      ));
+    }
+    let (r, s) = (a.result.declared.as_ref(), b.result.declared.as_ref());
+    if r.is_some() && r != s {
+      out.push(format!("makes {name} return {} rather than {}", shown(s), shown(r)));
+    }
+    return;
+  }
+  match (&before.kind, &after.kind) {
+    (MemberKind::Constant { ty: x, .. }, MemberKind::Constant { ty: y, .. })
+      if x.declared.is_some() && x.declared != y.declared =>
+    {
+      out.push(format!(
+        "types {name} as {} rather than {}",
+        shown(y.declared.as_ref()),
+        shown(x.declared.as_ref())
+      ));
+    },
+    (MemberKind::Schema(x), MemberKind::Schema(y)) if x.fields != y.fields => {
+      out.push(format!("changes the fields of schema {name}"));
+    },
+    (MemberKind::Table(x), MemberKind::Table(y)) if x.name != y.name => {
+      out.push(format!("gives table {name} schema {} rather than {}", y.name, x.name));
+    },
+    _ => {},
+  }
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ pub struct Manifest {
   pub project: Option<Project>,
   pub package: Option<Package>,
   pub toolchain: Option<Toolchain>,
+  pub codegen: Codegen,
   pub dependencies: BTreeMap<String, Dependency>,
   pub keysets: BTreeMap<String, KeysetDecl>,
   pub networks: BTreeMap<String, Network>,
@@ -34,6 +35,28 @@ pub struct Project {
 
 /// The default of [`Project::upgrade_key`].
 pub const UPGRADE_KEY: &str = "upgrade";
+
+/// `[codegen]`: where `pact codegen` writes TypeScript, and which
+/// modules besides the project's own it generates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Codegen {
+  /// Relative to the manifest.
+  pub out: String,
+  /// Dependencies' modules, `module` or `namespace.module`.
+  pub modules: Vec<String>,
+}
+
+/// The default of [`Codegen::out`].
+pub const CODEGEN_OUT: &str = "src/pact";
+
+impl Default for Codegen {
+  fn default() -> Self {
+    Self {
+      out: CODEGEN_OUT.to_owned(),
+      modules: Vec::new(),
+    }
+  }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolchain {

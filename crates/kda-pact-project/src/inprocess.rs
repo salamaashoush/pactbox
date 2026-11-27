@@ -44,9 +44,17 @@ fn now(network: &Network) -> Time {
 
 /// Runs `plan` on `network` after `journal`; the report and the records
 /// the run adds to the journal. A block is mined after each send, as the
-/// development mining schedule mines one for a batch.
+/// development mining schedule mines one for a batch. `on_record` sees each
+/// record as the run writes it, so a step's progress can be shown as it
+/// lands rather than once the run ends.
 #[must_use]
-pub fn deploy_in_process(network: &mut Network, plan: Plan, journal: Journal, keys: &KeyRing) -> (Report, Vec<Record>) {
+pub fn deploy_in_process(
+  network: &mut Network,
+  plan: Plan,
+  journal: Journal,
+  keys: &KeyRing,
+  on_record: &mut dyn FnMut(&Record),
+) -> (Report, Vec<Record>) {
   let mut records = Vec::new();
   if journal.records.is_empty() {
     records.push(Record::Network {
@@ -54,7 +62,7 @@ pub fn deploy_in_process(network: &mut Network, plan: Plan, journal: Journal, ke
       genesis: genesis(network),
     });
   }
-  let (report, run) = drive(network, plan, journal, keys, false);
+  let (report, run) = drive(network, plan, journal, keys, false, on_record);
   records.extend(run);
   (report, records)
 }
@@ -64,15 +72,26 @@ pub fn deploy_in_process(network: &mut Network, plan: Plan, journal: Journal, ke
 /// journal.
 #[must_use]
 pub fn plan_in_process(network: &mut Network, plan: Plan, journal: Journal, keys: &KeyRing) -> Report {
-  drive(network, plan, journal, keys, true).0
+  drive(network, plan, journal, keys, true, &mut |_| {}).0
 }
 
-fn drive(network: &mut Network, plan: Plan, journal: Journal, keys: &KeyRing, dry_run: bool) -> (Report, Vec<Record>) {
+fn drive(
+  network: &mut Network,
+  plan: Plan,
+  journal: Journal,
+  keys: &KeyRing,
+  dry_run: bool,
+  on_record: &mut dyn FnMut(&Record),
+) -> (Report, Vec<Record>) {
   let mut records = Vec::new();
   let mut engine = Engine::new(plan, journal, dry_run, now(network));
   loop {
     let wanted = engine.next(now(network));
-    records.extend(engine.take_records());
+    let written = engine.take_records();
+    for record in &written {
+      on_record(record);
+    }
+    records.extend(written);
     let request = match wanted {
       Next::Done(report) => return (report, records),
       Next::Request(r) => r,

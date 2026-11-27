@@ -3,8 +3,8 @@
 
 use kda_chainweb_version::ChainId;
 use kda_pact_project::{
-  Chains, Code, Data, DataSource, Dependency, GitPin, Manifest, Mining, NamespaceTarget, NetworkKind, Predicate,
-  SignerSource, When, scaffold,
+  Chains, Code, Codegen, Data, DataSource, Dependency, GitPin, Manifest, Mining, NamespaceTarget, NetworkKind,
+  Predicate, SignerSource, When, scaffold,
 };
 use kda_pact_value::json::Json;
 
@@ -238,6 +238,25 @@ fn syntax_errors_are_located() {
 }
 
 #[test]
+fn codegen_says_where_and_which_dependency_modules() {
+  let m = parse(&format!(
+    "{PROJECT}\n[codegen]\nout = \"web/src/pact\"\nmodules = [\"coin\", \"util.guards\"]\n"
+  ));
+  assert_eq!(
+    m.codegen,
+    Codegen {
+      out: "web/src/pact".to_owned(),
+      modules: vec!["coin".to_owned(), "util.guards".to_owned()],
+    }
+  );
+  assert_eq!(parse(PROJECT).codegen, Codegen::default());
+  assert_eq!(
+    errors(&format!("{PROJECT}\n[codegen]\nout = \"../web\"\n")),
+    ["pact.toml:8:7: codegen.out: expected a path relative to pact.toml that stays inside its directory"]
+  );
+}
+
+#[test]
 fn unknown_keys_name_the_expected_ones() {
   assert_eq!(
     errors(&format!("{PROJECT}colour = \"blue\"\n")),
@@ -246,7 +265,7 @@ fn unknown_keys_name_the_expected_ones() {
   assert_eq!(
     errors(&format!("{PROJECT}\n[workspace]\n")),
     [
-      "pact.toml:7:2: workspace: unknown key; expected `project`, `package`, `toolchain`, `dependencies`, `keysets`, `deploy`, `networks`"
+      "pact.toml:7:2: workspace: unknown key; expected `project`, `package`, `toolchain`, `codegen`, `dependencies`, `keysets`, `deploy`, `networks`"
     ]
   );
 }

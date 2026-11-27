@@ -13,10 +13,12 @@ use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_version::ChainId;
 
+use crate::call::{Requests, RestError};
 use crate::cut::CutHashes;
 use crate::pacer::Pacer;
 use crate::peer::{HostAddress, NetworkId, PeerInfo, Peers};
-use crate::rest::{NodeApi, Requests, RestError};
+use crate::rest::NodeApi;
+use crate::route::{Route, api_url};
 use crate::tls::peer_agent;
 
 /// chainweb-node's P2P throttle: 50 requests a second per client address,
@@ -157,7 +159,7 @@ pub fn detect_host<D: Dial + Sync>(dial: &D, peers: &[PeerInfo]) -> Result<Strin
 
 /// `HEAD cut` on a peer, for the host its `X-Peer-Addr` names.
 fn remote_host(agent: &ureq::Agent, url: &str, version: &str) -> Result<String, String> {
-  let url = format!("{url}/chainweb/0.0/{version}/cut");
+  let url = Route::Cut(None).url(url, version);
   let response = agent.head(&url).call().map_err(|e| e.to_string())?;
   let header = response
     .headers()
@@ -211,7 +213,7 @@ impl Dial for Https {
 /// `GET <network>/peer` on a new peer: it must answer with success and a
 /// Chainweb node version no older than [`OLDEST_ACCEPTED`].
 fn probe(agent: &ureq::Agent, url: &str, version: &str, network: NetworkId) -> Result<(), String> {
-  let url = format!("{url}/chainweb/0.0/{version}/{}/peer", network.path());
+  let url = format!("{}/{}/peer", api_url(url, version), network.path());
   let response = agent.get(&url).call().map_err(|e| format!("can't be reached: {e}"))?;
   if !response.status().is_success() {
     return Err(format!("can't be reached: {}", response.status()));

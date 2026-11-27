@@ -2,8 +2,9 @@
 //! recorded with them, and the genesis headers built over them hash to
 //! chainweb-node's golden genesis block hashes
 //! (`test/golden/<version>-block-hashes-expected.txt`, copied into
-//! `tests/golden`): each chain's header hash, padded base64url, in chain
-//! order.
+//! `tests/golden`, and for testnet06, which has none, the hashes
+//! chainweb-node served for its own genesis): each chain's header hash,
+//! padded base64url, in chain order.
 
 #[cfg(test)]
 mod tests {
@@ -16,6 +17,7 @@ mod tests {
     let text = match version.name.as_str() {
       "mainnet01" => include_str!("golden/mainnet01-block-hashes-expected.txt"),
       "testnet04" => include_str!("golden/testnet04-block-hashes-expected.txt"),
+      "testnet06" => include_str!("golden/testnet06-block-hashes-expected.txt"),
       "recap-development" => include_str!("golden/recap-development-block-hashes-expected.txt"),
       other => panic!("no golden hashes for {other}"),
     };
@@ -55,6 +57,12 @@ mod tests {
   }
 
   #[test]
+  fn testnet06_genesis_headers_are_chainwebs() {
+    let v = ChainwebVersion::testnet06();
+    assert_eq!(genesis_hashes(&v), golden(&v));
+  }
+
+  #[test]
   fn recap_development_genesis_headers_are_chainwebs() {
     let v = ChainwebVersion::recap_development();
     assert_eq!(genesis_hashes(&v), golden(&v));
@@ -79,6 +87,7 @@ mod tests {
   fn upgrade_commands_decode() {
     let upgrades = (0..10).map(Upgrade::CoinV2).chain([
       Upgrade::RecapCoinV2,
+      Upgrade::OtherCoinV2,
       Upgrade::CoinV3,
       Upgrade::CoinV4,
       Upgrade::CoinV5,

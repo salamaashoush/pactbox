@@ -1,11 +1,13 @@
-//! A node's Pact API, `chain/<id>/pact/api/v1/{send,local,poll}`, through
-//! the same paced requests as the rest of [`NodeApi`].
+//! A node's Pact API, `send`, `local` and `poll`, through the same paced
+//! requests as the rest of [`NodeApi`].
 
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{Command, CommandResult, LocalOptions, PollRequest, PollResponse, RequestKeys, SubmitBatch};
 use kda_pact_crypto::PactHash;
 
-use crate::rest::{Method, NodeApi, RestError};
+use crate::call::{Method, RestError};
+use crate::rest::NodeApi;
+use crate::route::Route;
 
 impl NodeApi {
   /// `/send`: submits commands to the chain's mempool; their request keys.
@@ -15,7 +17,7 @@ impl NodeApi {
   /// The request failing, the node refusing the batch (with its text), or
   /// an answer that is not a list of request keys.
   pub fn send(&mut self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, RestError> {
-    let path = format!("chain/{chain}/pact/api/v1/send");
+    let path = Route::Send(chain).path();
     let body = SubmitBatch {
       cmds: commands.to_vec(),
     }
@@ -42,10 +44,7 @@ impl NodeApi {
     command: &Command,
     options: LocalOptions,
   ) -> Result<CommandResult, RestError> {
-    let path = format!(
-      "chain/{chain}/pact/api/v1/local?preflight={}&signatureVerification={}&rewindDepth={}",
-      options.preflight, !options.skip_signatures, options.rewind_depth
-    );
+    let path = Route::Local(chain, options).path();
     let text = self.call(Method::Post, &path, Some(&command.to_json()))?;
     let result = if options.preflight {
       CommandResult::from_preflight_json(&text)
@@ -64,7 +63,7 @@ impl NodeApi {
   ///
   /// The request failing or an answer that is not a map of results.
   pub fn poll(&mut self, chain: ChainId, keys: &[PactHash]) -> Result<Vec<CommandResult>, RestError> {
-    let path = format!("chain/{chain}/pact/api/v1/poll");
+    let path = Route::Poll(chain).path();
     let body = PollRequest {
       request_keys: keys.to_vec(),
     }

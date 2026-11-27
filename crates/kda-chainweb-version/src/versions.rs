@@ -1,4 +1,4 @@
-//! The networks: `development`, `mainnet01`, `testnet04` and
+//! The networks: `development`, `mainnet01`, `testnet04`, `testnet06` and
 //! `recap-development`, as chainweb-node defines them in
 //! `src/Chainweb/Version/*.hs` (the revision `kda-chainweb-genesis`'s README
 //! names).
@@ -21,6 +21,8 @@ const HYPERLANE: &[&str] = &["hyperlane_v3_message"];
 const TESTNET_GENESIS_TIME: i64 = 1_563_388_117_613_832;
 /// 2019-10-30T00:01:00Z.
 const MAINNET_GENESIS_TIME: i64 = 1_572_393_660_000_000;
+/// 2026-02-16T08:15:00Z.
+const TESTNET06_GENESIS_TIME: i64 = 1_771_229_700_000_000;
 
 /// The development network's target, a hundred thousand times as hard as
 /// the easiest, which it never adjusts.
@@ -38,6 +40,12 @@ const MAINNET_BOOTSTRAP_PEERS: &[&str] = &[
   "pl-2.chainweb-community.org:443",
   "ca-1.chainweb-community.org:443",
   "us-e1.bootstrap.kadinic.com:443",
+];
+
+/// `P2P.BootstrapNodes.testnet06BootstrapHosts`.
+const TESTNET06_BOOTSTRAP_PEERS: &[&str] = &[
+  "testnet06-1.chainweb-community.org:443",
+  "testnet06-2.chainweb-community.org:443",
 ];
 
 fn each<T>(entries: impl IntoIterator<Item = (u32, T)>) -> OnChains<T> {
@@ -401,6 +409,96 @@ impl ChainwebVersion {
     }
   }
 
+  /// Kadena's test network: twenty chains from genesis, mainnet's history
+  /// of forks and upgrades replayed within its first 700 blocks, and fork
+  /// voting from the start.
+  #[must_use]
+  pub fn testnet06() -> Self {
+    use ForkHeight::{Height, Never, Number};
+    let mut forks = vec![(
+      Fork::CoinV2,
+      each((0..20).map(|c| (c, Height(if c == 0 { 3 } else { 4 })))),
+    )];
+    forks.extend(heights([
+      (Fork::SlowEpoch, Height(0)),
+      (Fork::Vuln797Fix, Height(0)),
+      (Fork::PactBackCompatV16, Height(0)),
+      (Fork::OldTargetGuard, Height(0)),
+      (Fork::SkipFeatureFlagValidation, Height(0)),
+      (Fork::SkipTxTimingValidation, Height(2)),
+      (Fork::ModuleNameFix, Height(2)),
+      (Fork::ModuleNameFix2, Height(2)),
+      (Fork::OldDaGuard, Height(13)),
+      (Fork::PactEvents, Height(40)),
+      (Fork::SpvBridge, Height(50)),
+      (Fork::Pact4Coin3, Height(80)),
+      (Fork::Pact42, Height(90)),
+      (Fork::EnforceKeysetFormats, Height(100)),
+      (Fork::CheckTxHash, Height(110)),
+      (Fork::Chainweb213Pact, Height(95)),
+      (Fork::Chainweb214Pact, Height(115)),
+      (Fork::Chainweb215Pact, Height(165)),
+      (Fork::Pact44NewTrans, Height(185)),
+      (Fork::Chainweb216Pact, Height(215)),
+      (Fork::Chainweb217Pact, Height(470)),
+      (Fork::Chainweb218Pact, Height(500)),
+      (Fork::Chainweb219Pact, Height(550)),
+      (Fork::Chainweb220Pact, Height(560)),
+      (Fork::Chainweb221Pact, Height(580)),
+      (Fork::Chainweb222Pact, Height(590)),
+      (Fork::Chainweb223Pact, Height(600)),
+      (Fork::Chainweb224Pact, Height(610)),
+      (Fork::Chainweb225Pact, Height(620)),
+      (Fork::Pact5, Height(640)),
+      (Fork::Chainweb228Pact, Height(650)),
+      (Fork::Chainweb230Pact, Height(680)),
+      (Fork::Chainweb231Pact, Height(690)),
+      (Fork::Chainweb31, Height(700)),
+      (Fork::Chainweb32, Number(1)),
+      (Fork::MigratePlatformShare, Never),
+    ]));
+    let mut upgrades = vec![ScheduledUpgrade {
+      at: UpgradeAt::Fork(Fork::CoinV2),
+      transactions: OnChains::All(Upgrade::OtherCoinV2),
+      precocious: false,
+    }];
+    upgrades.extend(coin_upgrades(true));
+    Self {
+      name: "testnet06".to_owned(),
+      code: 0x0000_0008,
+      graph: ChainGraph::twenty(),
+      earlier_graphs: Vec::new(),
+      forks: Forks::new(forks),
+      fork_number: 1,
+      fork_vote_casting_length: 120 * 119,
+      block_delay: 30_000_000,
+      window: 120,
+      genesis: Genesis {
+        time: OnChains::All(TESTNET06_GENESIS_TIME),
+        target: OnChains::All(max_target_div(100_000)),
+      },
+      upgrades,
+      max_block_gas_limit: Rule::always(Some(180_000)),
+      spv_proof_root_valid_window: Rule::always(None),
+      initial_gas_model: Rule {
+        above: vec![(Number(1), InitialGasModel::Post32)],
+        bottom: InitialGasModel::Post31,
+      },
+      verifier_plugins: Rule {
+        above: vec![(Height(600), HYPERLANE)],
+        bottom: &[],
+      },
+      gas_fee_quirks: Vec::new(),
+      cheats: Cheats {
+        disable_pow: false,
+        fake_first_epoch_start: false,
+        disable_pact: false,
+      },
+      bootstrap_peers: TESTNET06_BOOTSTRAP_PEERS,
+      peer_validation: true,
+    }
+  }
+
   /// Chainweb's `recap-development`: mainnet's history of forks and
   /// upgrades replayed within its first 710 blocks.
   #[must_use]
@@ -502,6 +600,7 @@ impl ChainwebVersion {
       0x0000_0002 => Some(Self::development()),
       0x0000_0005 => Some(Self::mainnet01()),
       0x0000_0007 => Some(Self::testnet04()),
+      0x0000_0008 => Some(Self::testnet06()),
       _ => None,
     }
   }
@@ -513,6 +612,7 @@ impl ChainwebVersion {
       "development" => Some(Self::development()),
       "mainnet01" => Some(Self::mainnet01()),
       "testnet04" => Some(Self::testnet04()),
+      "testnet06" => Some(Self::testnet06()),
       "recap-development" => Some(Self::recap_development()),
       _ => None,
     }
@@ -545,6 +645,7 @@ mod tests {
     for v in [
       ChainwebVersion::mainnet01(),
       ChainwebVersion::testnet04(),
+      ChainwebVersion::testnet06(),
       ChainwebVersion::recap_development(),
     ] {
       for chain in v.graph.chains() {
@@ -569,6 +670,9 @@ mod tests {
     assert_eq!(v.genesis_graph(ChainId(19)).map(ChainGraph::order), Some(20));
     let d = ChainwebVersion::development();
     assert_eq!(d.genesis_height(ChainId(19)), Some(0));
+    let t = ChainwebVersion::testnet06();
+    assert_eq!(t.graph_at(0).order(), 20);
+    assert_eq!(t.genesis_height(ChainId(19)), Some(0));
   }
 
   #[test]
@@ -588,6 +692,16 @@ mod tests {
     let t = ChainwebVersion::testnet04();
     assert_eq!(t.upgrade_at(ChainId(4), 1).map(|(u, _)| u), Some(Upgrade::CoinV2(4)));
     assert_eq!(t.upgrade_at(ChainId(14), 337_000), None);
+    let t = ChainwebVersion::testnet06();
+    let at = |c: u32, h: u64| t.upgrade_at(ChainId(c), h).map(|(u, s)| (u, s.precocious));
+    assert_eq!(at(0, 3), Some((Upgrade::OtherCoinV2, false)));
+    assert_eq!(at(1, 3), None);
+    assert_eq!(at(19, 4), Some((Upgrade::OtherCoinV2, false)));
+    assert_eq!(at(7, 80), Some((Upgrade::CoinV3, true)));
+    assert_eq!(at(7, 115), Some((Upgrade::CoinV4, true)));
+    assert_eq!(at(7, 165), Some((Upgrade::CoinV5, true)));
+    assert_eq!(at(7, 600), Some((Upgrade::CoinV6, false)));
+    assert_eq!(at(0, 60), None);
     let r = ChainwebVersion::recap_development();
     assert_eq!(r.upgrade_at(ChainId(0), 3).map(|(u, _)| u), Some(Upgrade::RecapCoinV2));
     assert_eq!(r.upgrade_at(ChainId(0), 600), None);
@@ -605,15 +719,36 @@ mod tests {
     assert_eq!(*v.max_block_gas_limit.at(2_988_325, 0), Some(180_000));
     assert_eq!(*v.verifier_plugins.at(4_577_529, 0), &[] as &[&str]);
     assert_eq!(*v.verifier_plugins.at(4_577_530, 0), HYPERLANE);
+    let t = ChainwebVersion::testnet06();
+    assert_eq!(*t.initial_gas_model.at(0, 0), InitialGasModel::Post31);
+    assert_eq!(*t.initial_gas_model.at(u64::MAX, 0), InitialGasModel::Post31);
+    assert_eq!(*t.initial_gas_model.at(0, 1), InitialGasModel::Post32);
+    assert_eq!(*t.max_block_gas_limit.at(0, 0), Some(180_000));
+    assert_eq!(*t.spv_proof_root_valid_window.at(u64::MAX, 1), None);
+    assert_eq!(*t.verifier_plugins.at(599, 0), &[] as &[&str]);
+    assert_eq!(*t.verifier_plugins.at(600, 0), HYPERLANE);
+    assert!(!t.forks.active(Fork::Chainweb32, ChainId(0), u64::MAX, 0));
+    assert!(t.forks.active(Fork::Chainweb32, ChainId(0), 0, 1));
+    assert!(
+      !t.forks
+        .active(Fork::MigratePlatformShare, ChainId(0), u64::MAX, u32::MAX)
+    );
+    assert_eq!(t.latest_behavior_height(), 701);
   }
 
   #[test]
   fn names_resolve() {
-    for name in ["development", "mainnet01", "testnet04", "recap-development"] {
+    for name in [
+      "development",
+      "mainnet01",
+      "testnet04",
+      "testnet06",
+      "recap-development",
+    ] {
       assert_eq!(ChainwebVersion::by_name(name).map(|v| v.name), Some(name.to_owned()));
     }
     assert_eq!(ChainwebVersion::by_name("devnet"), None);
-    for code in [1, 2, 5, 7] {
+    for code in [1, 2, 5, 7, 8] {
       assert_eq!(ChainwebVersion::by_code(code).map(|v| v.code), Some(code));
     }
     assert_eq!(ChainwebVersion::by_code(6), None);

@@ -5,6 +5,7 @@
 //! with the command results they return.
 
 mod command;
+mod descriptor;
 mod http;
 mod json;
 mod request;
@@ -17,6 +18,7 @@ pub use command::{
   Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, Signer, UserSig, Verifier,
   WebAuthnSig,
 };
+pub use descriptor::{Call, Described, DescribedNamespace, DescriptorError, ModuleDescriptor};
 pub use http::{
   ListenRequest, LocalOptions, PollRequest, PollResponse, RequestKeys, Spv2Request, SpvAlgorithm, SpvRequest,
   SpvSubject, SpvSubjectType, SubmitBatch,

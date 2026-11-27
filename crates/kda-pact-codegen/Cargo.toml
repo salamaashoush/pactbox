@@ -1,0 +1,26 @@
+[package]
+name = "kda-pact-codegen"
+description = "TypeScript generated from Pact module interfaces, for the JavaScript client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kda-pact-api.workspace = true
+kda-pact-ir.workspace = true
+kda-pact-network.workspace = true
+kda-pact-project = { workspace = true, default-features = false }
+kda-pact-repl.workspace = true
+kda-pact-typecheck.workspace = true
+kda-pact-value.workspace = true
+
+[dev-dependencies]
+kda-pact-num.workspace = true
+kda-pact-syntax.workspace = true
+kda-pact-vm.workspace = true

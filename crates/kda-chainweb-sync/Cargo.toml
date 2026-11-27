@@ -11,6 +11,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["native"]
+native = ["dep:rustls", "dep:ureq", "dep:webpki-roots"]
+
 [dependencies]
 kda-chainweb-header.workspace = true
 kda-chainweb-payload.workspace = true
@@ -18,11 +22,15 @@ kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-value.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-ureq = { version = "3", default-features = false, features = ["rustls"] }
-webpki-roots = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
+webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
 kda-chainweb-genesis.workspace = true
 kda-chainweb-pact.workspace = true
 kda-pact-network.workspace = true
+
+[[example]]
+name = "record_blocks"
+required-features = ["native"]

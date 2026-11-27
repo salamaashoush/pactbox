@@ -12,9 +12,9 @@ use toml_edit::{Item, Table, TableLike, Value};
 
 use crate::error::{ManifestError, ManifestErrors};
 use crate::manifest::{
-  Chains, Code, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer, Genesis, GitPin, KeysetDecl, LOCAL_PORT,
-  LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind, Package, Predicate, Project, RemoteNetwork,
-  SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
+  CODEGEN_OUT, Chains, Code, Codegen, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer, Genesis, GitPin,
+  KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind, Package, Predicate,
+  Project, RemoteNetwork, SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
 };
 
 pub(crate) fn parse(file: &str, text: &str) -> Result<Manifest, ManifestErrors> {
@@ -403,6 +403,7 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
   let package_node = f.get("package");
   let package = absent_or(cx, package_node, None, |cx, n| package(cx, n).map(Some));
   let toolchain = absent_or(cx, f.get("toolchain"), None, |cx, n| toolchain(cx, n).map(Some));
+  let codegen = absent_or(cx, f.get("codegen"), Codegen::default(), codegen);
   let dependencies = absent_or(cx, f.get("dependencies"), BTreeMap::new(), dependencies);
   let keysets = absent_or(cx, f.get("keysets"), BTreeMap::new(), |cx, n| n.entries(cx, keyset));
   let deploy = absent_or(cx, f.get("deploy"), Vec::new(), deploy_steps);
@@ -427,6 +428,7 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
     project: project?,
     package: package?,
     toolchain: toolchain?,
+    codegen: codegen?,
     dependencies: dependencies?,
     keysets: keysets?,
     networks: networks?,
@@ -456,6 +458,17 @@ fn toolchain(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Toolchain> {
   let pact = absent_or(cx, f.get("pact"), None, |cx, n| n.string(cx).map(Some));
   f.finish(cx);
   Some(Toolchain { pact: pact? })
+}
+
+fn codegen(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Codegen> {
+  let mut f = n.table(cx)?;
+  let out = absent_or(cx, f.get("out"), CODEGEN_OUT.to_owned(), relative_path);
+  let modules = absent_or(cx, f.get("modules"), Vec::new(), |cx, n| n.each(cx, module_name));
+  f.finish(cx);
+  Some(Codegen {
+    out: out?,
+    modules: modules?,
+  })
 }
 
 fn package(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Package> {

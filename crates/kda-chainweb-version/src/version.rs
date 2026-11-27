@@ -222,6 +222,9 @@ pub enum Upgrade {
   CoinV2(u8),
   /// `RecapDevelopmentTransactions`: coin v2 on recap-development.
   RecapCoinV2,
+  /// `OtherTransactions`: fungible-v2 and coin v2, without the
+  /// remediations, on every chain of testnet06.
+  OtherCoinV2,
   CoinV3,
   /// fungible-xchain-v1 and coin v4.
   CoinV4,
@@ -239,6 +242,7 @@ impl Upgrade {
     match self {
       Self::CoinV2(n) => format!("Mainnet{n}Transactions"),
       Self::RecapCoinV2 => "RecapDevelopmentTransactions".to_owned(),
+      Self::OtherCoinV2 => "OtherTransactions".to_owned(),
       Self::CoinV3 => "CoinV3Transactions".to_owned(),
       Self::CoinV4 => "CoinV4Transactions".to_owned(),
       Self::CoinV5 => "CoinV5Transactions".to_owned(),

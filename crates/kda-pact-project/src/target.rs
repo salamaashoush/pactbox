@@ -10,11 +10,15 @@ use kda_pact_api::PactRpc;
 use kda_pact_ir::ModuleData;
 use kda_pact_network::LocalPackage;
 use kda_pact_repl::check::{Host, analyze};
+use kda_pact_typecheck::ModuleInterface;
 use kda_pact_value::ModuleName;
 
 #[derive(Clone, Debug, Default)]
 pub struct TargetModules {
   modules: BTreeMap<ModuleName, ModuleData>,
+  /// The interfaces of modules defined from code, with their docs and
+  /// inferred types.
+  interfaces: BTreeMap<ModuleName, ModuleInterface>,
 }
 
 impl Host for TargetModules {
@@ -59,11 +63,24 @@ impl TargetModules {
   pub fn define(&mut self, code: &str) {
     for m in analyze("target.pact", code, self).modules {
       self.insert(m.data);
+      self.interfaces.insert(m.interface.name.clone(), m.interface);
     }
   }
 
   pub fn insert(&mut self, module: ModuleData) {
+    self.interfaces.remove(module.name());
     self.modules.insert(module.name().clone(), module);
+  }
+
+  /// The interface of the module `name`; declared types only for a module
+  /// inserted without its code.
+  #[must_use]
+  pub fn interface(&self, name: &ModuleName) -> Option<ModuleInterface> {
+    self
+      .interfaces
+      .get(name)
+      .cloned()
+      .or_else(|| Some(ModuleInterface::new(self.modules.get(name)?, &[], None)))
   }
 
   #[must_use]

@@ -22,7 +22,7 @@ use kda_pact_ir::{
 use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile, SyntaxToken};
 use kda_pact_syntax::parse;
 use kda_pact_typecheck::{Checker, ModuleSource};
-pub use kda_pact_typecheck::{Related, Signature};
+pub use kda_pact_typecheck::{ModuleInterface, Related, Signature};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
 use crate::host::resolve;
@@ -108,6 +108,7 @@ pub struct AnalyzedModule {
   /// Every definition that has a type, in the module's definition order;
   /// empty when the module did not lower.
   pub signatures: Vec<Signature>,
+  pub interface: ModuleInterface,
 }
 
 /// Everything a check of one source finds.
@@ -308,7 +309,7 @@ fn run(src: &Rc<Source>, env: &mut Env<'_>, mut out: Option<&mut Found>, loading
         let lowered = lower(item, src.source_text(), env);
         if let Some(out) = out.as_deref_mut() {
           match &lowered {
-            Ok(l) => typecheck(&l.top_level, env, out),
+            Ok(l) => typecheck(&l.top_level, item, env, out),
             Err(e) => out.diagnostics.push(lowering_failure(e, env)),
           }
         }
@@ -353,7 +354,7 @@ fn define(top_level: TopLevel, env: &mut Env<'_>) {
   env.modules.insert(data.name().clone(), data);
 }
 
-fn typecheck(lowered: &TopLevel, env: &Env<'_>, out: &mut Found) {
+fn typecheck(lowered: &TopLevel, item: Item<'_>, env: &Env<'_>, out: &mut Found) {
   let (report, data) = match lowered {
     TopLevel::Module(m) => {
       let m = Arc::new(m.clone());
@@ -375,6 +376,7 @@ fn typecheck(lowered: &TopLevel, env: &Env<'_>, out: &mut Found) {
       related: d.related,
     }));
   out.modules.push(AnalyzedModule {
+    interface: ModuleInterface::new(&data, &report.signatures, Some(item)),
     data,
     signatures: report.signatures,
   });

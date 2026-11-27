@@ -49,7 +49,12 @@ owner rather than adding a copy.
   hash: `kda-pact-db`; SQLite: `kda-pact-db-sqlite`.
 - Commands, request YAML, request-API bodies and command results:
   `kda-pact-api`.
-- Type checking: `kda-pact-typecheck`. Formatting: `kda-pact-fmt`.
+- Type checking, and the one model of a module's public surface
+  (`ModuleInterface`: members, declared and inferred types, capabilities,
+  defpacts, constants): `kda-pact-typecheck`. Formatting: `kda-pact-fmt`.
+- TypeScript code generation from `ModuleInterface` and `pact codegen`'s
+  output: `kda-pact-codegen`. Building a call's code and message data from
+  a generated descriptor: `kda-pact-api` (`descriptor`).
 - Formal verification (`@model` properties, SMT encoding, solver
   processes, counterexample replay): `kda-pact-verify`.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
@@ -68,7 +73,8 @@ owner rather than adding a copy.
   the block `Executor` (validating blocks and building them to mine), a
   chain's `PactState`, the development mining schedule
   (`MiningSchedule`): `kda-chainweb-pact`. Block
-  sources, the node REST client, peers and the peer database, TLS with
+  sources, the node REST client (the `Call` state machine with its
+  transports, and service routes), peers and the peer database, TLS with
   peer-id pinning, and request pacing: `kda-chainweb-sync`.
   Transaction validation before a command runs and `InsertError`:
   `kda-chainweb-pact` (`validate`). A chain's pending transactions, the

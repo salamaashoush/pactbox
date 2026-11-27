@@ -3276,6 +3276,7 @@ dependencies = [
  "dirs",
  "kda-chainweb-sync",
  "kda-pact-api",
+ "kda-pact-codegen",
  "kda-pact-crypto",
  "kda-pact-fmt",
  "kda-pact-ir",
@@ -3293,6 +3294,22 @@ dependencies = [
  "rpassword",
  "rustyline",
  "serde_json",
+]
+
+[[package]]
+name = "kda-pact-codegen"
+version = "0.1.0"
+dependencies = [
+ "kda-pact-api",
+ "kda-pact-ir",
+ "kda-pact-network",
+ "kda-pact-num",
+ "kda-pact-project",
+ "kda-pact-repl",
+ "kda-pact-syntax",
+ "kda-pact-typecheck",
+ "kda-pact-value",
+ "kda-pact-vm",
 ]
 
 [[package]]
@@ -3388,6 +3405,7 @@ dependencies = [
  "kda-pact-ir",
  "kda-pact-repl",
  "kda-pact-syntax",
+ "kda-pact-typecheck",
  "kda-pact-value",
  "kda-pact-verify",
  "lsp-server",
@@ -3468,6 +3486,7 @@ dependencies = [
  "kda-pact-repl",
  "kda-pact-server",
  "kda-pact-syntax",
+ "kda-pact-typecheck",
  "kda-pact-value",
  "keyring-core",
  "linux-keyutils-keyring-store",
@@ -3576,6 +3595,7 @@ dependencies = [
 name = "kda-pact-wasm"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "kda-pact-api",
  "kda-pact-crypto",
  "kda-pact-db",
@@ -3587,6 +3607,7 @@ dependencies = [
  "kda-pact-project",
  "kda-pact-repl",
  "kda-pact-syntax",
+ "kda-pact-typecheck",
  "kda-pact-value",
  "serde_json",
  "wasm-bindgen",

@@ -32,6 +32,7 @@
 
 mod defs;
 mod expr;
+mod interface;
 mod natives;
 mod solve;
 mod ty;
@@ -43,6 +44,7 @@ use std::sync::Arc;
 use kda_pact_ir::{Interface, Module, ModuleData, Span};
 use kda_pact_value::{ModuleHash, ModuleName, Text, Type};
 
+pub use crate::interface::{Callable, CapabilityMeta, Member, MemberKind, ModuleInterface, Param, Typed};
 use crate::ty::{Constraint, Scheme};
 use crate::unify::Vars;
 

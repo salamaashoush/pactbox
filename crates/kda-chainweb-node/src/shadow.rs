@@ -14,9 +14,9 @@ use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_mempool::Transaction;
 use kda_chainweb_pact::{Difference, first_difference};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
-use kda_chainweb_sync::{Method, NodeApi, RestError};
+use kda_chainweb_sync::{Method, NodeApi, RestError, Route};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_api::{ApiPublicMeta, ApiRequest, Command, Payload};
+use kda_pact_api::{ApiPublicMeta, ApiRequest, Command, LocalOptions, Payload};
 use kda_pact_crypto::decode_base64url;
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::Time;
@@ -547,7 +547,7 @@ impl Shadow {
     let mut body = String::from("{\"requestKeys\":");
     kda_pact_value::json::array(&mut body, &sampled, |out, k| kda_pact_value::json::string(out, k));
     body.push('}');
-    let path = format!("chain/{chain}/pact/api/v1/poll");
+    let path = Route::Poll(chain).path();
     let sent = body.clone();
     let differs = self.ask_both(|api| api.call(Method::Post, &path, Some(&sent)))?;
     self.compared.polls += sampled.len() as u64;
@@ -578,17 +578,19 @@ impl Shadow {
     }
     for (origin, command) in commands {
       let body = command.to_json();
-      let path = format!("chain/{chain}/pact/api/v1/local");
       let differs = self.ask_both(|api| {
         let head = api.cut(None)?.hashes.get(&chain).map_or(height, |(h, _)| *h);
-        let depth = head.saturating_sub(height);
-        api.call(Method::Post, &format!("{path}?rewindDepth={depth}"), Some(&body))
+        let options = LocalOptions {
+          rewind_depth: head.saturating_sub(height),
+          ..LocalOptions::default()
+        };
+        api.call(Method::Post, &Route::Local(chain, options).path(), Some(&body))
       })?;
       self.compared.locals += 1;
       if let Some((ours, reference)) = differs {
         found.push(Divergence::Response {
           chain,
-          request: format!("POST {path} at height {height} ({origin})"),
+          request: format!("POST /local at height {height} ({origin})"),
           body,
           ours,
           reference,

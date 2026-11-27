@@ -12,6 +12,8 @@ GENESIS = [
     "Mainnet10to19Payload",
     "Testnet040Payload",
     "Testnet041to19Payload",
+    "Testnet060Payload",
+    "Testnet061to19Payload",
     "RecapDevelopment0Payload",
     "RecapDevelopment1to9Payload",
     "RecapDevelopment10to19Payload",
@@ -21,6 +23,7 @@ GENESIS = [
 UPGRADES = [
     *(f"Mainnet{n}Transactions" for n in range(10)),
     "RecapDevelopmentTransactions",
+    "OtherTransactions",
     "CoinV3Transactions",
     "CoinV4Transactions",
     "CoinV5Transactions",

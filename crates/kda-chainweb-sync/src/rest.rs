@@ -6,8 +6,8 @@
 //! node's API as a block source.
 
 use std::collections::BTreeMap;
-use std::fmt::{self, Write};
-use std::time::{Duration, Instant, SystemTime};
+use std::fmt::Write;
+use std::time::Duration;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
@@ -15,65 +15,15 @@ use kda_chainweb_version::ChainId;
 use kda_pact_crypto::decode_base64url;
 use kda_pact_value::json::{Json, array, string};
 
+use crate::call::{Call, Fetch, Method, Requests, RestError, Step};
 use crate::cut::CutHashes;
-use crate::pacer::{Observed, Pacer};
+use crate::pacer::{Pacer, monotonic_ms, unix_seconds};
 use crate::peer::{NetworkId, PeerInfo, parse_peer_page};
+use crate::route::{Route, api_url};
 use crate::stream::{BlockSource, SourcedBlock};
 
 /// The most entries a node returns in a page (`defaultEntryLimit`).
 pub const PAGE_LIMIT: usize = 360;
-/// How many times a refused request is sent again before giving up.
-const ATTEMPTS: u32 = 8;
-
-#[derive(Debug)]
-pub enum RestError {
-  Http(String),
-  /// A response other than success or a refusal for rate.
-  Status {
-    url: String,
-    status: u16,
-    body: String,
-  },
-  /// Still refused after every attempt.
-  Throttled(String),
-  /// A response that is not what the endpoint returns.
-  Malformed {
-    url: String,
-    what: String,
-  },
-  /// A payload the node did not return.
-  MissingPayload(PayloadHash),
-}
-
-impl fmt::Display for RestError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      Self::Http(e) => write!(f, "{e}"),
-      Self::Status { url, status, body } => write!(f, "{url}: {status} {body}"),
-      Self::Throttled(url) => write!(f, "{url}: still throttled after {ATTEMPTS} attempts"),
-      Self::Malformed { url, what } => write!(f, "{url}: {what}"),
-      Self::MissingPayload(h) => write!(f, "the node did not return payload {h}"),
-    }
-  }
-}
-
-impl std::error::Error for RestError {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Method {
-  Get,
-  Post,
-  Put,
-}
-
-/// What a node's API has been sent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Requests {
-  pub sent: u64,
-  /// Refused for their rate, then sent again.
-  pub refused: u64,
-}
-
 /// A node's REST API, `<url>/chainweb/0.0/<version>`: the endpoints the
 /// P2P and service APIs share, each request paced by [`Pacer`].
 pub struct NodeApi {
@@ -102,7 +52,7 @@ impl NodeApi {
   pub fn with_agent(agent: ureq::Agent, url: &str, version: &str, pacer: Pacer) -> Self {
     Self {
       agent,
-      base: format!("{}/chainweb/0.0/{version}", url.trim_end_matches('/')),
+      base: api_url(url, version),
       pacer,
       requests: Requests::default(),
       no_batches: false,
@@ -129,57 +79,49 @@ impl NodeApi {
   /// The request failing, still refused after every attempt, or answered
   /// with a status other than success.
   pub fn call(&mut self, method: Method, path: &str, body: Option<&str>) -> Result<String, RestError> {
-    let url = format!("{}/{path}", self.base);
-    for _ in 0..ATTEMPTS {
-      std::thread::sleep(self.pacer.delay(Instant::now()));
-      self.pacer.sent(Instant::now());
-      self.requests.sent += 1;
-      let json = "application/json";
-      let sent = match (method, body) {
-        (Method::Get, _) => self.agent.get(&url).header("accept", json).call(),
-        (Method::Post, b) => self
-          .agent
-          .post(&url)
-          .header("accept", json)
-          .header("content-type", json)
-          .send(b.unwrap_or("")),
-        (Method::Put, b) => self
-          .agent
-          .put(&url)
-          .header("accept", json)
-          .header("content-type", json)
-          .send(b.unwrap_or("")),
-      };
-      let mut response = sent.map_err(|e| RestError::Http(format!("{url}: {e}")))?;
-      let status = response.status().as_u16();
-      let unix_now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-      let headers = response.headers();
-      let observed = Observed::read(
-        status,
-        |name| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned),
-        unix_now,
-      );
-      self.pacer.observe(Instant::now(), observed);
-      if observed.refused {
-        self.requests.refused += 1;
-        continue;
+    let mut call = Call::new(method, format!("{}/{path}", self.base), body.map(str::to_owned));
+    let result = loop {
+      match call.next(&mut self.pacer, monotonic_ms()) {
+        Step::Wait(ms) => std::thread::sleep(Duration::from_millis(ms)),
+        Step::Fetch(fetch) => self.fetch(&mut call, &fetch),
+        Step::Done(result) => break result,
       }
-      let text = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| RestError::Http(format!("{url}: {e}")))?;
-      if !(200..300).contains(&status) {
-        return Err(RestError::Status {
-          url,
-          status,
-          body: text,
-        });
+    };
+    let requests = call.requests();
+    self.requests.sent += requests.sent;
+    self.requests.refused += requests.refused;
+    result
+  }
+
+  fn fetch(&mut self, call: &mut Call, fetch: &Fetch) {
+    fn headers<B>(mut request: ureq::RequestBuilder<B>, fetch: &Fetch) -> ureq::RequestBuilder<B> {
+      for (name, value) in fetch.headers() {
+        request = request.header(*name, *value);
       }
-      return Ok(text);
+      request
     }
-    Err(RestError::Throttled(url))
+    let body = fetch.body.as_deref().unwrap_or_default();
+    let sent = match fetch.method {
+      Method::Get => headers(self.agent.get(&fetch.url), fetch).call(),
+      Method::Post => headers(self.agent.post(&fetch.url), fetch).send(body),
+      Method::Put => headers(self.agent.put(&fetch.url), fetch).send(body),
+    };
+    let mut response = match sent {
+      Ok(response) => response,
+      Err(e) => return call.fail(e),
+    };
+    let (now, unix) = (monotonic_ms(), unix_seconds());
+    let status = response.status().as_u16();
+    let text = response.body_mut().read_to_string().map_err(|e| e.to_string());
+    let headers = response.headers();
+    call.answer(
+      &mut self.pacer,
+      now,
+      unix,
+      status,
+      |name| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned),
+      text,
+    );
   }
 
   /// `GET cut`, limited to the cut height `max_height` (Chainweb's
@@ -190,10 +132,7 @@ impl NodeApi {
   ///
   /// The request failing or a response that is not a cut.
   pub fn cut(&mut self, max_height: Option<u64>) -> Result<CutHashes, RestError> {
-    let path = match max_height {
-      Some(h) => format!("cut?maxheight={h}"),
-      None => "cut".to_owned(),
-    };
+    let path = Route::Cut(max_height).path();
     let text = self.request(&path, None)?;
     CutHashes::parse(&text).ok_or_else(|| RestError::Malformed {
       url: path,
@@ -207,7 +146,9 @@ impl NodeApi {
   ///
   /// The request failing or the node refusing the cut.
   pub fn put_cut(&mut self, cut: &CutHashes) -> Result<(), RestError> {
-    self.call(Method::Put, "cut", Some(&cut.to_json())).map(drop)
+    self
+      .call(Method::Put, &Route::Cut(None).path(), Some(&cut.to_json()))
+      .map(drop)
   }
 
   /// `PUT <network>/peer`: tells the node of a peer on a P2P network.

@@ -20,6 +20,7 @@ members = [
   "crates/kda-pact-api",
   "crates/kda-pact-bench",
   "crates/kda-pact-cli",
+  "crates/kda-pact-codegen",
   "crates/kda-pact-conformance",
   "crates/kda-pact-crypto",
   "crates/kda-pact-db",
@@ -64,6 +65,7 @@ kda-chainweb-miner = { path = "crates/kda-chainweb-miner" }
 kda-chainweb-store = { path = "crates/kda-chainweb-store" }
 kda-chainweb-rest = { path = "crates/kda-chainweb-rest" }
 kda-pact-api = { path = "crates/kda-pact-api" }
+kda-pact-codegen = { path = "crates/kda-pact-codegen" }
 kda-pact-conformance = { path = "crates/kda-pact-conformance" }
 kda-pact-ir = { path = "crates/kda-pact-ir" }
 kda-pact-lsp = { path = "crates/kda-pact-lsp" }

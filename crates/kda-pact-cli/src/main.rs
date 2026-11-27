@@ -4,6 +4,7 @@
 
 mod builtins;
 mod check;
+mod codegen;
 mod deploy;
 mod dev;
 mod fmt;
@@ -96,6 +97,9 @@ enum Command {
   /// Start the project's local network, deploy the project to it, and
   /// redeploy whenever a project file changes.
   Dev(dev::DevArgs),
+  /// Write TypeScript for the project's modules and the dependency
+  /// modules `[codegen]` lists, for the JavaScript client.
+  Codegen(codegen::CodegenArgs),
   /// Deploy the project to one of its networks: install what is absent,
   /// upgrade what changed, skip what is in place.
   Deploy(deploy::DeployArgs),
@@ -347,6 +351,7 @@ fn main() -> ExitCode {
     Command::New(args) => new::run(&args),
     Command::Dev(args) => dev::run(&args, style),
     Command::Deploy(args) => deploy::run(&args, style),
+    Command::Codegen(args) => codegen::run(&args),
     Command::Add(args) => package::add(&args),
     Command::Remove(args) => package::remove(&args),
     Command::Update(args) => package::update(&args),

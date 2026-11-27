@@ -13,9 +13,13 @@
 //! it, doubling on each further refusal and narrowing again while
 //! requests succeed. A pacer for a node whose throttle is known
 //! ([`Pacer::at_most`]) never narrows below that node's rate.
+//!
+//! Time is the caller's monotonic clock in milliseconds, since
+//! `wasm32-unknown-unknown` has no `Instant`; `monotonic_ms` is that
+//! clock natively.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// chainweb-node's throttle period: its token buckets refill over one
 /// second (`throttleSettingsPeriod = 1_000_000` microseconds).
@@ -84,11 +88,11 @@ pub struct Pacer {
   gap: Duration,
   /// The gap never narrows below this.
   floor: Duration,
-  /// No request before this.
-  not_before: Option<Instant>,
+  /// No request before this, on the caller's clock.
+  not_before: Option<Duration>,
   backoff: Duration,
   /// When the requests of the last throttle period went out.
-  recent: VecDeque<Instant>,
+  recent: VecDeque<Duration>,
 }
 
 impl Pacer {
@@ -108,23 +112,25 @@ impl Pacer {
     }
   }
 
-  /// How long to wait at `now` before sending the next request.
+  /// How long to wait at `now_ms` before sending the next request.
   #[must_use]
-  pub fn delay(&self, now: Instant) -> Duration {
+  pub fn delay(&self, now_ms: u64) -> Duration {
+    let now = Duration::from_millis(now_ms);
     let after_last = self.recent.back().map(|&t| t + self.gap);
     [self.not_before, after_last]
       .into_iter()
       .flatten()
       .max()
-      .map_or(Duration::ZERO, |at| at.saturating_duration_since(now))
+      .map_or(Duration::ZERO, |at| at.saturating_sub(now))
   }
 
-  /// Records a request sent at `now`.
-  pub fn sent(&mut self, now: Instant) {
+  /// Records a request sent at `now_ms`.
+  pub fn sent(&mut self, now_ms: u64) {
+    let now = Duration::from_millis(now_ms);
     while self
       .recent
       .front()
-      .is_some_and(|&t| now.saturating_duration_since(t) > THROTTLE_PERIOD)
+      .is_some_and(|&t| now.saturating_sub(t) > THROTTLE_PERIOD)
     {
       self.recent.pop_front();
     }
@@ -132,8 +138,9 @@ impl Pacer {
   }
 
   /// Learns from the response to the request last sent, received at
-  /// `now`.
-  pub fn observe(&mut self, now: Instant, observed: Observed) {
+  /// `now_ms`.
+  pub fn observe(&mut self, now_ms: u64, observed: Observed) {
+    let now = Duration::from_millis(now_ms);
     if observed.refused {
       self.backoff = (self.backoff * 2).clamp(THROTTLE_PERIOD, MAX_BACKOFF);
       self.not_before = Some(now + observed.retry_after.unwrap_or(self.backoff));
@@ -164,6 +171,24 @@ impl Pacer {
   }
 }
 
+/// Milliseconds on a monotonic clock that starts at the process's first
+/// reading.
+#[cfg(feature = "native")]
+#[must_use]
+pub fn monotonic_ms() -> u64 {
+  static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+  let start = *START.get_or_init(std::time::Instant::now);
+  u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(feature = "native")]
+#[must_use]
+pub fn unix_seconds() -> u64 {
+  std::time::SystemTime::now()
+    .duration_since(std::time::SystemTime::UNIX_EPOCH)
+    .map_or(0, |d| d.as_secs())
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -175,16 +200,16 @@ mod tests {
 
   #[test]
   fn a_known_rate_is_a_floor() {
-    let t0 = Instant::now();
+    let t0 = 5_000;
     let mut p = Pacer::at_most(50);
     assert_eq!(p.delay(t0), Duration::ZERO);
     for i in 0..20 {
-      let t = t0 + Duration::from_millis(i * 20);
+      let t = t0 + i * 20;
       p.sent(t);
       p.observe(t, Observed::default());
     }
     assert_eq!(p.gap, Duration::from_millis(20));
-    let last = t0 + Duration::from_millis(380);
+    let last = t0 + 380;
     assert_eq!(p.delay(last), Duration::from_millis(20));
   }
 
@@ -212,7 +237,7 @@ mod tests {
 
   #[test]
   fn a_quota_spreads_the_remaining_requests_over_the_window() {
-    let t0 = Instant::now();
+    let t0 = 5_000;
     let mut p = Pacer::new();
     p.sent(t0);
     p.observe(
@@ -235,14 +260,14 @@ mod tests {
 
   #[test]
   fn refusals_without_headers_measure_the_rate_and_back_off() {
-    let t0 = Instant::now();
+    let t0 = 5_000;
     let mut p = Pacer::new();
     assert_eq!(p.delay(t0), Duration::ZERO);
     for i in 0..4 {
-      p.sent(t0 + Duration::from_millis(i * 10));
-      p.observe(t0 + Duration::from_millis(i * 10), Observed::default());
+      p.sent(t0 + i * 10);
+      p.observe(t0 + i * 10, Observed::default());
     }
-    let refused = t0 + Duration::from_millis(40);
+    let refused = t0 + 40;
     p.observe(
       refused,
       Observed {
@@ -264,7 +289,7 @@ mod tests {
     );
     assert_eq!(p.gap, Duration::from_millis(500));
     assert_eq!(p.delay(refused), Duration::from_secs(5));
-    let later = refused + Duration::from_secs(5);
+    let later = refused + 5_000;
     p.sent(later);
     p.observe(later, Observed::default());
     assert_eq!(p.gap, Duration::from_millis(437) + Duration::from_micros(500));

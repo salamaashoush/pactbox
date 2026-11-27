@@ -7,10 +7,10 @@
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use kda_chainweb_header::{Work, WorkHeader, encode_chain};
-use kda_chainweb_sync::{Observed, Pacer};
+use kda_chainweb_sync::{Observed, Pacer, api_url, info_url, monotonic_ms, unix_seconds};
 use kda_chainweb_version::ChainId;
 use kda_pact_value::json::Json;
 use ureq::Agent;
@@ -95,7 +95,7 @@ impl Client {
   ///
   /// The request failing or an answer without the network or its chains.
   pub fn info(&mut self) -> Result<Info, ClientError> {
-    let url = format!("{}/info", self.origin);
+    let url = info_url(&self.origin);
     let body = self.send(&url, Request::Get, None)?;
     let malformed = |what: &str| ClientError::Malformed {
       url: url.clone(),
@@ -115,7 +115,7 @@ impl Client {
       _ => None,
     }
     .ok_or_else(|| malformed("failed to parse chain count from node info"))?;
-    self.base = format!("{}/chainweb/0.0/{version}", self.origin);
+    self.base = api_url(&self.origin, &version);
     Ok(Info { version, chains })
   }
 
@@ -181,13 +181,13 @@ impl Client {
       .pacer
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .delay(Instant::now());
+      .delay(monotonic_ms());
     std::thread::sleep(wait);
     self
       .pacer
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .sent(Instant::now());
+      .sent(monotonic_ms());
     let sent = match request {
       Request::Get => self.agent.get(url).call(),
       Request::Work => self
@@ -200,7 +200,7 @@ impl Client {
     };
     let mut response = sent.map_err(|e| ClientError::Http(format!("{url}: {e}")))?;
     let status = response.status().as_u16();
-    let unix_now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let unix_now = unix_seconds();
     let headers = response.headers();
     let observed = Observed::read(
       status,
@@ -211,7 +211,7 @@ impl Client {
       .pacer
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .observe(Instant::now(), observed);
+      .observe(monotonic_ms(), observed);
     let bytes = response
       .body_mut()
       .read_to_vec()

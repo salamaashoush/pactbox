@@ -21,6 +21,7 @@ dirs = "6"
 mimalloc = { version = "0.1", default-features = false }
 kda-chainweb-sync.workspace = true
 kda-pact-api.workspace = true
+kda-pact-codegen.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-fmt.workspace = true
 kda-pact-ir.workspace = true

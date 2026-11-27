@@ -44,8 +44,13 @@ fn a_project_in_memory_deploys_to_an_in_process_network() {
     Plan::build(&project, "local", &keys, PlanOptions::default(), input).unwrap()
   };
 
-  let (report, records) = deploy_in_process(&mut network, plan(), Journal::default(), &keys);
+  let mut seen = Vec::new();
+  let (report, records) = deploy_in_process(&mut network, plan(), Journal::default(), &keys, &mut |r| {
+    seen.push(r.clone());
+  });
   assert!(report.complete(), "{:#?}", report.outcomes);
+  // Each record reaches the caller as it is written, in the journal's order.
+  assert_eq!(seen, records[1..], "the network record comes first, from the caller");
   assert!(
     report
       .outcomes
@@ -59,6 +64,7 @@ fn a_project_in_memory_deploys_to_an_in_process_network() {
       records: records.clone(),
     },
     &keys,
+    &mut |_| {},
   );
   assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
   assert!(more.iter().all(|r| matches!(r, kda_pact_project::Record::Plan { .. })));
@@ -75,7 +81,7 @@ fn a_project_in_memory_deploys_to_an_in_process_network() {
     dependencies: Vec::new(),
   };
   let plan = Plan::build(&project, "local", &keys, PlanOptions::default(), input).unwrap();
-  let (refused, _) = deploy_in_process(&mut network, plan, Journal { records }, &keys);
+  let (refused, _) = deploy_in_process(&mut network, plan, Journal { records }, &keys, &mut |_| {});
   assert_eq!(refused.sent(), 0, "{:#?}", refused.outcomes);
   let outcome = refused.outcomes.iter().find(|o| o.step == "pact/todos.pact").unwrap();
   assert_eq!(outcome.status, Status::Refused, "{outcome:#?}");

@@ -2,7 +2,7 @@
 //! the chains over time, the fork table, the upgrade schedule, difficulty
 //! and genesis settings, and the rules that change with height. The
 //! networks Chainweb runs (`development`, `mainnet01`, `testnet04`,
-//! `recap-development`) are defined here as data.
+//! `testnet06`, `recap-development`) are defined here as data.
 //!
 //! This is the bottom of the Chainweb crates: it depends on nothing, does
 //! no I/O and holds no payload bytes, so the browser build carries it.
