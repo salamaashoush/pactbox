@@ -12,9 +12,9 @@ use toml_edit::{Item, Table, TableLike, Value};
 
 use crate::error::{ManifestError, ManifestErrors};
 use crate::manifest::{
-  CODEGEN_OUT, Chains, Code, Codegen, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer, Genesis, GitPin,
-  KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind, Package, Predicate,
-  Project, RemoteNetwork, SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
+  CODEGEN_OUT, Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer,
+  Genesis, GitPin, KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind,
+  Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
 };
 
 pub(crate) fn parse(file: &str, text: &str) -> Result<Manifest, ManifestErrors> {
@@ -464,10 +464,19 @@ fn codegen(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Codegen> {
   let mut f = n.table(cx)?;
   let out = absent_or(cx, f.get("out"), CODEGEN_OUT.to_owned(), relative_path);
   let modules = absent_or(cx, f.get("modules"), Vec::new(), |cx, n| n.each(cx, module_name));
+  let runtime = absent_or(cx, f.get("runtime"), CodegenRuntime::Wasm, |cx, n| match n.str(cx)? {
+    "wasm" => Some(CodegenRuntime::Wasm),
+    "node" => Some(CodegenRuntime::Node),
+    _ => {
+      n.invalid(cx, "expected wasm or node");
+      None
+    },
+  });
   f.finish(cx);
   Some(Codegen {
     out: out?,
     modules: modules?,
+    runtime: runtime?,
   })
 }
 
@@ -1003,7 +1012,7 @@ fn remote(
   let network_id = if let Some(id) = network_id {
     id.str(cx).and_then(|s| {
       if s.is_empty() {
-        id.invalid(cx, "expected the network's id, such as testnet04");
+        id.invalid(cx, "expected the network's id, such as testnet06");
         None
       } else {
         Some(s.to_owned())

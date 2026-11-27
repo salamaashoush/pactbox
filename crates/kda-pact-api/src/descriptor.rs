@@ -90,12 +90,12 @@ impl fmt::Display for DescriptorError {
 
 impl std::error::Error for DescriptorError {}
 
-/// An `exec` call: its code and the message data it reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An `exec` call: its code and the message data it reads, each argument
+/// under its key (`a0`, `a1`, ...).
+#[derive(Clone, Debug)]
 pub struct Call {
   pub code: String,
-  /// A JSON object, Pact's stable encoding per argument.
-  pub data: String,
+  pub data: Vec<(Text, PactValue)>,
 }
 
 impl ModuleDescriptor {
@@ -143,18 +143,12 @@ impl ModuleDescriptor {
     arity(member, described.params.len(), args.len())?;
     let module = self.target(bindings, at)?;
     let mut code = format!("({module}.{member}");
-    let mut data = String::from("{");
+    let mut data = Vec::with_capacity(args.len());
     for (i, arg) in args.iter().enumerate() {
       let _ = write!(code, " (read-msg \"a{i}\")");
-      if i > 0 {
-        data.push(',');
-      }
-      string(&mut data, &format!("a{i}"));
-      data.push(':');
-      data.push_str(&arg.to_stable_json());
+      data.push((Text::from(format!("a{i}")), arg.clone()));
     }
     code.push(')');
-    data.push('}');
     Ok(Call { code, data })
   }
 
@@ -534,23 +528,36 @@ mod tests {
       call.code,
       r#"(n_abc.todos.create-todo (read-msg "a0") (read-msg "a1"))"#
     );
-    assert_eq!(call.data, r#"{"a0":"\") (coin.transfer \"x","a1":true}"#);
+    let data: Vec<(String, String)> = call
+      .data
+      .iter()
+      .map(|(k, v)| (k.to_string(), v.to_stable_json()))
+      .collect();
     assert_eq!(
-      todos().call("create-todo", &[], &bindings, None),
-      Err(DescriptorError::Arity {
+      data,
+      [
+        ("a0".to_owned(), r#""\") (coin.transfer \"x""#.to_owned()),
+        ("a1".to_owned(), "true".to_owned())
+      ]
+    );
+    assert_eq!(
+      todos().call("create-todo", &[], &bindings, None).err(),
+      Some(DescriptorError::Arity {
         member: "create-todo".to_owned(),
         expected: 2,
         given: 0
       })
     );
     assert_eq!(
-      todos().call(
-        "create-todo",
-        &[PactValue::Unit, PactValue::Unit],
-        &BTreeMap::new(),
-        None
-      ),
-      Err(DescriptorError::Unbound("app".to_owned()))
+      todos()
+        .call(
+          "create-todo",
+          &[PactValue::Unit, PactValue::Unit],
+          &BTreeMap::new(),
+          None
+        )
+        .err(),
+      Some(DescriptorError::Unbound("app".to_owned()))
     );
   }
 

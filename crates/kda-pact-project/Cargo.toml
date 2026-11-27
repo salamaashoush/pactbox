@@ -26,7 +26,7 @@ node = [
 ]
 
 [dependencies]
-kda-chainweb-sync = { workspace = true, optional = true }
+kda-chainweb-sync = { workspace = true, optional = true, features = ["native"] }
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true

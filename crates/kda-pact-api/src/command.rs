@@ -229,15 +229,19 @@ impl UserSig {
     o.finish();
   }
 
-  /// A `sig` that is itself the JSON of a WebAuthn assertion is one;
-  /// anything else is taken as an ed25519 signature.
   pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
     let member = at.object("UserSig")?.required("sig")?;
-    let sig = member.at().text()?;
-    Ok(match Json::parse(sig).as_ref().and_then(WebAuthnSig::decode) {
+    Ok(Self::parse(member.at().text()?))
+  }
+
+  /// A command's `sig` text: the JSON of a WebAuthn assertion is one;
+  /// anything else is taken as an ed25519 signature.
+  #[must_use]
+  pub fn parse(sig: &str) -> Self {
+    match Json::parse(sig).as_ref().and_then(WebAuthnSig::decode) {
       Some(w) => Self::WebAuthn(w),
       None => Self::Ed25519(sig.to_owned()),
-    })
+    }
   }
 }
 
@@ -267,11 +271,35 @@ impl WebAuthnSig {
   }
 }
 
+/// A nonce for a command created at `creation_time` (POSIX seconds): the
+/// time and 72 random bits, so that two commands built in one instant
+/// differ.
+///
+/// # Errors
+///
+/// No randomness from the host.
+pub fn fresh_nonce(creation_time: u64) -> Result<String, String> {
+  let bits: [u8; 9] = kda_pact_crypto::random_bytes().map_err(|e| e.to_string())?;
+  Ok(format!("{creation_time}:{}", kda_pact_crypto::encode_base64url(&bits)))
+}
+
 impl Payload {
   /// The payload's JSON, the text a command hashes and signs.
   #[must_use]
   pub fn to_json(&self) -> String {
     self.json_with_data(None)
+  }
+
+  /// The payload's JSON in a form JavaScript parses and writes back
+  /// unchanged, for commands built and signed in JavaScript hosts
+  /// ([`crate::js`]); it means what [`Self::to_json`] means.
+  ///
+  /// # Errors
+  ///
+  /// An object key JavaScript would reorder, or a whole number outside
+  /// message data that JavaScript cannot hold.
+  pub fn to_client_json(&self) -> Result<String, crate::ClientEncodingError> {
+    crate::js::client_payload(&self.to_json())
   }
 
   /// The payload's JSON with `data`, when given, as the message data's

@@ -59,3 +59,33 @@ wasm-check:
   cargo build --locked --target wasm32-unknown-unknown -p kda-pact-wasm
   cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-wasm -- -D warnings
   wasm-pack test --node crates/kda-pact-wasm
+
+tsc := env_var_or_default("TSC", "playground/node_modules/.bin/tsc")
+dylib := if os() == "macos" { "libkda_pact_runtime_node.dylib" } else if os() == "windows" { "kda_pact_runtime_node.dll" } else { "libkda_pact_runtime_node.so" }
+
+# The runtime pair, `@pact-toolbox/wasm` and `@pact-toolbox/node`, built
+# into packages/runtime/dist from one TypeScript source. Needs `wasm-pack`.
+runtime:
+  wasm-pack build crates/kda-pact-runtime-wasm --target web --weak-refs --out-dir ../../packages/runtime/src/wasm --profile wasm --no-pack
+  cargo build --locked --release -p kda-pact-runtime-node
+  node packages/runtime/build.mjs --tsc {{tsc}} --addon target/release/{{dylib}}
+
+# The runtime pair's gates: the wasm under its 300 KB gzip budget, no
+# toolchain crate in either native module, and one contract suite passing
+# against both packages and a local network.
+runtime-check: runtime
+  #!/usr/bin/env bash
+  set -euo pipefail
+  size=$(gzip -9c packages/runtime/dist/wasm/wasm/kda_pact_runtime_wasm_bg.wasm | wc -c | tr -d ' ')
+  echo "kda_pact_runtime_wasm_bg.wasm: $size bytes gzipped, budget 307200"
+  toolchain='^kda-pact-(vm|repl|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm) '
+  for crate in kda-pact-runtime-wasm kda-pact-runtime-node; do
+    if cargo tree --locked -p "$crate" -e normal --prefix none --target all | grep -E "$toolchain"; then
+      echo "$crate depends on the toolchain"; exit 1
+    fi
+  done
+  cargo build --locked -p kda-pact-cli
+  for package in wasm node; do
+    PACT_RUNTIME=packages/runtime/dist/$package PACT_BIN=target/debug/pact node --test packages/runtime/test/contract.test.mjs
+  done
+  test "$size" -le 307200

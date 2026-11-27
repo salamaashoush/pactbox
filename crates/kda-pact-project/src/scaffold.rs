@@ -73,8 +73,8 @@ deployer = {{ dev = "alice" }}
 # A real network:
 #
 # [networks.testnet]
-# url = "https://api.testnet.chainweb.com"
-# network-id = "testnet04"
+# url = "https://api.testnet.chainweb-community.org"
+# network-id = "testnet06"
 # namespace = {{ principal = "admin" }}
 # gas-payer = {{ account = "k:<public key>", signer = "deployer" }}
 #

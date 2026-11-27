@@ -1,0 +1,75 @@
+// Assembles the runtime pair from one TypeScript source: `tsc` compiles
+// `src` once, then each package gets the compiled glue, its own loader
+// behind `#native`, its native module and its manifest, all at the
+// workspace's version.
+//
+//   node build.mjs --tsc <tsc> [--addon <compiled addon>]
+
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const argument = (name) => {
+  const i = process.argv.indexOf(name);
+  return i < 0 ? undefined : process.argv[i + 1];
+};
+const tsc = argument("--tsc") ?? "tsc";
+const addon = argument("--addon");
+
+const cargo = readFileSync(join(here, "../../Cargo.toml"), "utf8");
+const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo)[1];
+
+const dist = join(here, "dist");
+rmSync(dist, { recursive: true, force: true });
+execFileSync(tsc, ["-p", join(here, "tsconfig.json")], { stdio: "inherit" });
+const js = join(dist, "js");
+cpSync(join(here, "src/native.d.ts"), join(js, "native.d.ts"));
+
+const loaders = ["load-wasm", "load-wasm-file", "load-node"];
+const common = {
+  version,
+  type: "module",
+  sideEffects: false,
+  license: "BSD-3-Clause",
+  exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+};
+
+function assemble(name, description, imports, keep, extra) {
+  const out = join(dist, name);
+  mkdirSync(out, { recursive: true });
+  for (const file of readdirSync(js)) {
+    const base = file.replace(/\.(d\.ts|js)$/, "");
+    if (loaders.includes(base) && !keep.includes(base)) continue;
+    cpSync(join(js, file), join(out, file), { recursive: true });
+  }
+  extra(out);
+  writeFileSync(
+    join(out, "package.json"),
+    `${JSON.stringify({ name: `@pact-toolbox/${name}`, description, ...common, imports: { "#native": imports } }, null, 2)}\n`,
+  );
+}
+
+assemble(
+  "wasm",
+  "Pact commands, signing and the Chainweb client for browsers, workers and Deno, over wasm",
+  { node: "./load-wasm-file.js", default: "./load-wasm.js" },
+  ["load-wasm", "load-wasm-file"],
+  (out) => {
+    mkdirSync(join(out, "wasm"), { recursive: true });
+    for (const file of ["kda_pact_runtime_wasm.js", "kda_pact_runtime_wasm_bg.wasm"]) {
+      cpSync(join(here, "src/wasm", file), join(out, "wasm", file));
+    }
+  },
+);
+
+if (addon !== undefined) {
+  assemble(
+    "node",
+    "Pact commands, signing and the Chainweb client for Node and Bun, as a native addon",
+    "./load-node.js",
+    ["load-node"],
+    (out) => cpSync(addon, join(out, "runtime.node")),
+  );
+}

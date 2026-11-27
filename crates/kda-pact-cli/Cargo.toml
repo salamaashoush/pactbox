@@ -19,13 +19,16 @@ path = "src/main.rs"
 clap = { version = "4.6", features = ["derive"] }
 dirs = "6"
 mimalloc = { version = "0.1", default-features = false }
-kda-chainweb-sync.workspace = true
+kda-chainweb-sync = { workspace = true, features = ["native"] }
+kda-chainweb-version.workspace = true
+kda-pact-accounts = { workspace = true, features = ["native"] }
 kda-pact-api.workspace = true
 kda-pact-codegen.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-fmt.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-lsp.workspace = true
+kda-pact-num.workspace = true
 kda-pact-network = { workspace = true, features = ["sqlite"] }
 kda-pact-packages.workspace = true
 kda-pact-project.workspace = true

@@ -10,6 +10,7 @@ use kda_pact_db::{DefPactContinuation, DefPactExec, NestedDefPactExec, Yield};
 use kda_pact_value::PactValue;
 use kda_pact_value::json::Json;
 use kda_pact_value::names::{DefPactId, FullyQualifiedName, ModuleHash, ModuleName, NamespaceName, QualifiedName};
+#[cfg(feature = "vm")]
 use kda_pact_vm::{ErrorKind, EvalError, PactError, TxResult};
 
 use crate::command::decode_hash;
@@ -132,6 +133,7 @@ pub enum FailureReport {
 
 impl CommandResult {
   /// The result of the transaction `tx` ran for the command `req_key`.
+  #[cfg(feature = "vm")]
   #[must_use]
   pub fn from_tx_result(req_key: impl Into<RequestKey>, tx: TxResult, report: FailureReport) -> Self {
     let req_key = req_key.into();
@@ -171,6 +173,7 @@ impl CommandResult {
   }
 
   /// A command that failed: `gas` and nothing else besides the error.
+  #[cfg(feature = "vm")]
   #[must_use]
   pub fn failure(req_key: impl Into<RequestKey>, e: &PactError, gas: u64) -> Self {
     Self {
@@ -320,6 +323,7 @@ impl PactResult {
 
 impl OnChainError {
   /// How the chain records `e`.
+  #[cfg(feature = "vm")]
   #[must_use]
   pub fn of(e: &PactError) -> Self {
     Self {
@@ -465,6 +469,7 @@ fn yield_json(out: &mut String, y: &Yield) {
   o.finish();
 }
 
+#[cfg(feature = "vm")]
 fn empty_input() -> PactError {
   PactError::new(
     ErrorKind::Eval(EvalError::Unhandled("empty input".into())),

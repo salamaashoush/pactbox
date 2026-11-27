@@ -8,12 +8,14 @@
 mod calls {
   use std::collections::BTreeMap;
 
-  use kda_pact_api::{DescribedNamespace, PactResult, PactRpc, Payload};
+  use std::sync::Arc;
+
+  use kda_pact_api::{Call, DescribedNamespace, ExecMsg, PactResult, PactRpc, Payload, PublicMeta};
   use kda_pact_codegen::{Options, module};
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{ChainId, Network, NetworkConfig, Tx};
   use kda_pact_repl::check::{Disk, analyze};
-  use kda_pact_value::PactValue;
+  use kda_pact_value::{Field, Object, PactValue};
 
   const ECHO: &str = r"
   (namespace 'free)
@@ -43,13 +45,28 @@ mod calls {
     PactValue::from_stable_json(json).unwrap_or_else(|| panic!("not a value: {json}"))
   }
 
-  /// The message data as a chain reads it from a command's payload.
-  fn decoded(data: &str, code: &str) -> PactValue {
-    let payload = format!(
-      r#"{{"payload":{{"exec":{{"data":{data},"code":{}}}}},"nonce":"n","meta":{{"chainId":"0","sender":"","gasLimit":1000,"gasPrice":0.0,"ttl":600,"creationTime":0}},"signers":[]}}"#,
-      kda_pact_value::json::Json::String(code.to_owned()).encode()
-    );
-    match Payload::from_json(&payload).unwrap().rpc {
+  /// The message data as a chain reads it from the payload a JavaScript
+  /// client writes.
+  fn decoded(call: &Call) -> PactValue {
+    let data = PactValue::Object(Arc::new(Object::from_fields(
+      call
+        .data
+        .iter()
+        .map(|(k, v)| (Field(k.clone()), v.clone()))
+        .collect::<Vec<_>>(),
+    )));
+    let payload = Payload {
+      rpc: PactRpc::Exec(ExecMsg {
+        code: call.code.clone(),
+        data,
+      }),
+      nonce: "n".to_owned(),
+      meta: PublicMeta::default(),
+      signers: Vec::new(),
+      verifiers: None,
+      network_id: None,
+    };
+    match Payload::from_json(payload.to_client_json().unwrap()).unwrap().rpc {
       PactRpc::Exec(e) => e.data,
       PactRpc::Continuation(_) => unreachable!("an exec payload"),
     }
@@ -146,17 +163,17 @@ mod calls {
       let call = descriptor.call(function, &args, &BTreeMap::new(), None).unwrap();
       let reads: Vec<String> = (0..args.len()).map(|i| format!("(read-msg \"a{i}\")")).collect();
       assert_eq!(call.code, format!("(free.echo.{function} {})", reads.join(" ")));
-      let data = decoded(&call.data, &call.code);
+      let data = decoded(&call);
+      let sent = data.to_stable_json();
       let result = net.send(chain, &paid(Tx::exec(call.code.clone()).data(data))).unwrap();
       match &result.result {
         PactResult::Success(v) => assert_eq!(
           v.to_stable_json(),
           expected.to_stable_json(),
-          "{function}: {} with {}",
+          "{function}: {} with {sent}",
           call.code,
-          call.data
         ),
-        PactResult::Failure(e) => panic!("{function}: {} with {}: {}", call.code, call.data, e.message),
+        PactResult::Failure(e) => panic!("{function}: {} with {sent}: {}", call.code, e.message),
       }
     }
   }

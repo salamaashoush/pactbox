@@ -32,6 +32,8 @@ pub use poseidon::{PoseidonArityError, poseidon};
 pub use seal::{KdfParams, SealError, argon2id, open, random_bytes, seal};
 pub use secp256k1::{Secp256k1Error, secp256k1_decompress, secp256k1_recover, secp256k1_verify};
 pub use sha512t::{sha256, sha512_256};
+#[cfg(feature = "webauthn-p384-p521")]
+pub use webauthn::sign_webauthn_ecdsa;
 pub use webauthn::{
   EcCurve, EcdsaKey, WebAuthnAssertion, WebAuthnError, WebAuthnPublicKey, WebAuthnSignature,
   encode_webauthn_ed25519_key, is_ed25519_key_format, is_valid_key_format, parse_webauthn_key_text,

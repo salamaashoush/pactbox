@@ -202,11 +202,6 @@ mod golden {
     }
     write(&dir, "index.ts", &index(&exports).unwrap());
     let ts = here().join("tests/ts");
-    write(
-      &dir,
-      "client.d.ts",
-      &std::fs::read_to_string(ts.join("client.d.ts")).unwrap(),
-    );
     write(&dir, "usage.ts", &std::fs::read_to_string(ts.join("usage.ts")).unwrap());
     if marmalade {
       write(
@@ -215,24 +210,29 @@ mod golden {
         &std::fs::read_to_string(ts.join("usage-marmalade.ts")).unwrap(),
       );
     }
-    write(
-      &dir,
-      "tsconfig.json",
-      r#"{
-    "compilerOptions": {
-      "strict": true,
-      "noEmit": true,
-      "target": "es2022",
-      "module": "esnext",
-      "moduleResolution": "bundler",
-      "noUnusedLocals": true,
-      "exactOptionalPropertyTypes": true,
-      "paths": { "@pact-toolbox/client": ["./client.d.ts"] }
-    },
-    "include": ["*.ts"]
-  }
-  "#,
+    let runtime = here().join("../../packages/runtime/src");
+    let path = |file: &str| runtime.join(file).display().to_string();
+    let tsconfig = format!(
+      r#"{{
+  "compilerOptions": {{
+    "strict": true,
+    "noEmit": true,
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "noUnusedLocals": true,
+    "exactOptionalPropertyTypes": true,
+    "lib": ["esnext", "dom"],
+    "types": [],
+    "paths": {{ "@pact-toolbox/wasm": [{}], "\u0023native": [{}] }}
+  }},
+  "include": ["*.ts"]
+}}
+"#,
+      kda_pact_value::json::Json::String(path("index.ts")).encode(),
+      kda_pact_value::json::Json::String(path("native-module.d.ts")).encode(),
     );
+    write(&dir, "tsconfig.json", &tsconfig);
     let out = Command::new(&tsc)
       .arg("-p")
       .arg(dir.join("tsconfig.json"))

@@ -118,41 +118,11 @@ impl Keystore {
     if path.exists() {
       return Err(KeystoreError::Exists(name.to_owned()));
     }
-    let public = encode_base16(&ed25519_public_key(secret));
-    let salt: [u8; 16] = random_bytes().map_err(KeystoreError::Seal)?;
-    let nonce: [u8; 24] = random_bytes().map_err(KeystoreError::Seal)?;
-    let key = argon2id(normalized(passphrase).as_bytes(), &salt, self.params).map_err(KeystoreError::Seal)?;
-    let sealed = seal(&key, &nonce, &associated(name, &public), secret);
-    let text = |s: &str| Json::String(s.to_owned());
-    let number = |n: u32| Json::Number(n.to_string());
-    let file = Json::object([
-      ("version", Json::Number(VERSION.to_owned())),
-      ("name", text(name)),
-      ("scheme", text(SCHEME)),
-      ("public", text(&public)),
-      (
-        "kdf",
-        Json::object([
-          ("name", text("argon2id")),
-          ("m", number(self.params.memory_kib)),
-          ("t", number(self.params.passes)),
-          ("p", number(self.params.lanes)),
-          ("salt", text(&encode_base64url(&salt))),
-        ]),
-      ),
-      (
-        "cipher",
-        Json::object([
-          ("name", text("xchacha20-poly1305")),
-          ("nonce", text(&encode_base64url(&nonce))),
-        ]),
-      ),
-      ("ciphertext", text(&encode_base64url(&sealed))),
-    ]);
-    write_private(&self.dir, &path, &(file.encode() + "\n"))?;
+    let record = KeyRecord::seal(name, secret, passphrase, self.params)?;
+    write_private(&self.dir, &path, &(record.encode() + "\n"))?;
     Ok(StoredKey {
       name: name.to_owned(),
-      public,
+      public: record.public,
     })
   }
 
@@ -212,22 +182,11 @@ impl Keystore {
   ///
   /// No such key, a wrong passphrase, or a file that was changed.
   pub fn unlock(&self, name: &str, passphrase: &str) -> Result<KeyFile, KeystoreError> {
-    let (path, file) = self.read(name)?;
-    let key = argon2id(normalized(passphrase).as_bytes(), &file.salt, file.params).map_err(KeystoreError::Seal)?;
-    let secret =
-      open(&key, &file.nonce, &associated(name, &file.public), &file.ciphertext).map_err(KeystoreError::Seal)?;
-    let secret: [u8; 32] = secret.try_into().map_err(|_| KeystoreError::Format {
-      path: path.clone(),
-      message: "the sealed secret is not 32 bytes".to_owned(),
-    })?;
-    let public = ed25519_public_key(&secret);
-    if encode_base16(&public) != file.public {
-      return Err(KeystoreError::Format {
-        path,
-        message: "the secret does not match the public key".to_owned(),
-      });
-    }
-    Ok(KeyFile { public, secret })
+    let (path, record) = self.read(name)?;
+    record.open(passphrase).map_err(|e| match e {
+      KeystoreError::Format { message, .. } => KeystoreError::Format { path, message },
+      other => other,
+    })
   }
 
   /// Deletes the key's file.
@@ -246,7 +205,7 @@ impl Keystore {
     })
   }
 
-  fn read(&self, name: &str) -> Result<(PathBuf, Sealed), KeystoreError> {
+  fn read(&self, name: &str) -> Result<(PathBuf, KeyRecord), KeystoreError> {
     let path = self.path(name)?;
     let text = std::fs::read_to_string(&path).map_err(|error| {
       if error.kind() == std::io::ErrorKind::NotFound {
@@ -258,25 +217,90 @@ impl Keystore {
         }
       }
     })?;
-    let sealed = Sealed::parse(&text).ok_or_else(|| KeystoreError::Format {
-      path: path.clone(),
-      message: "not a pact keystore file of version 1".to_owned(),
-    })?;
-    Ok((path, sealed))
+    let record = KeyRecord::parse(&text)
+      .filter(|r| r.name == name)
+      .ok_or_else(|| KeystoreError::Format {
+        path: path.clone(),
+        message: "not a pact keystore file of version 1".to_owned(),
+      })?;
+    Ok((path, record))
   }
 }
 
-/// A key file's contents.
-struct Sealed {
-  public: String,
+/// One sealed key: the keystore's file for it, and the record the
+/// browser's development wallet keeps, the same text either way. The name,
+/// scheme and public key are in clear and authenticated with the secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyRecord {
+  pub name: String,
+  pub public: String,
   params: KdfParams,
   salt: Vec<u8>,
   nonce: [u8; 24],
   ciphertext: Vec<u8>,
 }
 
-impl Sealed {
-  fn parse(text: &str) -> Option<Self> {
+impl KeyRecord {
+  /// `secret` sealed under `passphrase` as the key `name`.
+  ///
+  /// # Errors
+  ///
+  /// An invalid name, or no randomness.
+  pub fn seal(name: &str, secret: &[u8; 32], passphrase: &str, params: KdfParams) -> Result<Self, KeystoreError> {
+    if !valid_name(name) {
+      return Err(KeystoreError::Name(name.to_owned()));
+    }
+    let public = encode_base16(&ed25519_public_key(secret));
+    let salt: [u8; 16] = random_bytes().map_err(KeystoreError::Seal)?;
+    let nonce: [u8; 24] = random_bytes().map_err(KeystoreError::Seal)?;
+    let key = argon2id(normalized(passphrase).as_bytes(), &salt, params).map_err(KeystoreError::Seal)?;
+    let ciphertext = seal(&key, &nonce, &associated(name, &public), secret);
+    Ok(Self {
+      name: name.to_owned(),
+      public,
+      params,
+      salt: salt.to_vec(),
+      nonce,
+      ciphertext,
+    })
+  }
+
+  /// The record's text, as the keystore writes it.
+  #[must_use]
+  pub fn encode(&self) -> String {
+    let text = |s: &str| Json::String(s.to_owned());
+    let number = |n: u32| Json::Number(n.to_string());
+    Json::object([
+      ("version", Json::Number(VERSION.to_owned())),
+      ("name", text(&self.name)),
+      ("scheme", text(SCHEME)),
+      ("public", text(&self.public)),
+      (
+        "kdf",
+        Json::object([
+          ("name", text("argon2id")),
+          ("m", number(self.params.memory_kib)),
+          ("t", number(self.params.passes)),
+          ("p", number(self.params.lanes)),
+          ("salt", text(&encode_base64url(&self.salt))),
+        ]),
+      ),
+      (
+        "cipher",
+        Json::object([
+          ("name", text("xchacha20-poly1305")),
+          ("nonce", text(&encode_base64url(&self.nonce))),
+        ]),
+      ),
+      ("ciphertext", text(&encode_base64url(&self.ciphertext))),
+    ])
+    .encode()
+  }
+
+  /// A record from its text; `None` for anything that is not a key of
+  /// this version and scheme.
+  #[must_use]
+  pub fn parse(text: &str) -> Option<Self> {
     let json = Json::parse(text)?;
     let text = |j: &Json, key: &str| j.get(key).and_then(Json::as_str).map(str::to_owned);
     let number = |j: &Json, key: &str| match j.get(key) {
@@ -295,7 +319,12 @@ impl Sealed {
     {
       return None;
     }
+    let name = text(&json, "name")?;
+    if !valid_name(&name) {
+      return None;
+    }
     Some(Self {
+      name,
       public: text(&json, "public")?,
       params: KdfParams {
         memory_kib: number(kdf, "m")?,
@@ -306,6 +335,34 @@ impl Sealed {
       nonce: bytes(cipher, "nonce")?.try_into().ok()?,
       ciphertext: bytes(&json, "ciphertext")?,
     })
+  }
+
+  /// The key itself, with its passphrase.
+  ///
+  /// # Errors
+  ///
+  /// A wrong passphrase, or a record that was changed.
+  pub fn open(&self, passphrase: &str) -> Result<KeyFile, KeystoreError> {
+    let format = |message: &str| KeystoreError::Format {
+      path: PathBuf::new(),
+      message: message.to_owned(),
+    };
+    let key = argon2id(normalized(passphrase).as_bytes(), &self.salt, self.params).map_err(KeystoreError::Seal)?;
+    let secret = open(
+      &key,
+      &self.nonce,
+      &associated(&self.name, &self.public),
+      &self.ciphertext,
+    )
+    .map_err(KeystoreError::Seal)?;
+    let secret: [u8; 32] = secret
+      .try_into()
+      .map_err(|_| format("the sealed secret is not 32 bytes"))?;
+    let public = ed25519_public_key(&secret);
+    if encode_base16(&public) != self.public {
+      return Err(format("the secret does not match the public key"));
+    }
+    Ok(KeyFile { public, secret })
   }
 }
 
@@ -367,6 +424,32 @@ mod tests {
     assert_eq!(ks.list().unwrap(), [stored]);
     ks.remove("deployer").unwrap();
     assert!(matches!(ks.public("deployer"), Err(KeystoreError::Missing(_))));
+  }
+
+  #[test]
+  fn a_record_is_the_keystore_file_and_opens_on_its_own() {
+    let ks = store("record");
+    let stored = ks.create("deployer", &[7u8; 32], "pass").unwrap();
+    let text = std::fs::read_to_string(ks.path("deployer").unwrap()).unwrap();
+    let record = KeyRecord::parse(&text).unwrap();
+    assert_eq!(record.encode() + "\n", text);
+    assert_eq!(record.public, stored.public);
+    assert_eq!(record.open("pass").unwrap().secret, [7u8; 32]);
+    assert!(matches!(
+      record.open("other"),
+      Err(KeystoreError::Seal(SealError::Open))
+    ));
+    // A record sealed away from any keystore is one the keystore reads.
+    let sealed = KeyRecord::seal("imported", &[6u8; 32], "pass", CHEAP).unwrap();
+    std::fs::write(ks.path("imported").unwrap(), sealed.encode()).unwrap();
+    assert_eq!(ks.unlock("imported", "pass").unwrap().secret, [6u8; 32]);
+    // A file renamed is not the key it names.
+    std::fs::write(ks.path("renamed").unwrap(), sealed.encode()).unwrap();
+    assert!(matches!(
+      ks.unlock("renamed", "pass"),
+      Err(KeystoreError::Format { .. })
+    ));
+    assert!(KeyRecord::seal("1bad", &[6u8; 32], "pass", CHEAP).is_err());
   }
 
   #[test]

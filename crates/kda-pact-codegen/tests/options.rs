@@ -25,7 +25,15 @@ mod options {
       inferred.text
     );
     assert!(inferred.text.contains("@inferred"));
-    let declared = module(&m, DescribedNamespace::Root, Options { declared_only: true }).unwrap();
+    let declared = module(
+      &m,
+      DescribedNamespace::Root,
+      Options {
+        declared_only: true,
+        ..Options::default()
+      },
+    )
+    .unwrap();
     assert!(
       declared
         .text

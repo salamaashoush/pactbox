@@ -7,7 +7,9 @@
 mod command;
 mod descriptor;
 mod http;
+mod js;
 mod json;
+mod quicksign;
 mod request;
 mod result;
 mod sig_data;
@@ -16,13 +18,14 @@ mod yaml;
 
 pub use command::{
   Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, Signer, UserSig, Verifier,
-  WebAuthnSig,
+  WebAuthnSig, fresh_nonce,
 };
 pub use descriptor::{Call, Described, DescribedNamespace, DescriptorError, ModuleDescriptor};
 pub use http::{
   ListenRequest, LocalOptions, PollRequest, PollResponse, RequestKeys, Spv2Request, SpvAlgorithm, SpvRequest,
   SpvSubject, SpvSubjectType, SubmitBatch,
 };
+pub use js::ClientEncodingError;
 pub use json::{DecodeError, JsonPath};
 
 /// Decoding a request body with aeson's error messages and paths, for the
@@ -30,6 +33,7 @@ pub use json::{DecodeError, JsonPath};
 pub mod aeson {
   pub use crate::json::{At, Decoded, Member, Obj, Path, decode, fail, type_name};
 }
+pub use quicksign::{QuicksignDialect, QuicksignError, QuicksignOutcome, quicksign_request, quicksign_response};
 pub use request::{ApiKeyPair, ApiPublicMeta, ApiRequest, ApiSigner, RequestError, RequestFiles};
 pub use result::{
   CommandResult, ErrorInfo, FailureReport, ModuleDescription, OnChainError, PactEvent, PactResult, RequestKey,

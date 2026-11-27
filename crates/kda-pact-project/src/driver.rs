@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use kda_chainweb_sync::{NodeApi, RestError};
+use kda_chainweb_sync::{NodeApi, PollSchedule, RestError};
 use kda_pact_api::{Command, LocalOptions, SigData, UserSig, add_sigs};
 use kda_pact_crypto::PactHash;
 use kda_pact_value::Time;
@@ -21,26 +21,16 @@ use crate::keys::{Key, KeyError, KeyRing, dev_accounts};
 use crate::manifest::NetworkKind;
 use crate::plan::{Plan, PlanError, PlanInput, PlanOptions};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DeployOptions {
   pub dry_run: bool,
   pub plan: PlanOptions,
   /// The node to talk to, when not the network's own (`pact dev` binds a
   /// port of its choosing).
   pub url: Option<String>,
-  /// The wait between polls for a result not yet in a block.
-  pub poll_interval: Duration,
-}
-
-impl Default for DeployOptions {
-  fn default() -> Self {
-    Self {
-      dry_run: false,
-      plan: PlanOptions::default(),
-      url: None,
-      poll_interval: Duration::from_millis(100),
-    }
-  }
+  /// The waits between polls for a result not yet in a block; by default
+  /// the local or public schedule, as the network is.
+  pub poll: Option<PollSchedule>,
 }
 
 #[derive(Debug)]
@@ -112,6 +102,10 @@ pub fn deploy(
     (None, NetworkKind::Remote(r)) => r.url.clone(),
     (None, NetworkKind::Local(l)) => format!("http://127.0.0.1:{}", l.port),
   };
+  let poll = options.poll.unwrap_or(match net.kind {
+    NetworkKind::Local(_) => PollSchedule::LOCAL,
+    NetworkKind::Remote(_) => PollSchedule::PUBLIC,
+  });
   let mut api = NodeApi::new(&url, &plan.network_id);
   let first = plan.chains.first().copied().unwrap_or(kda_chainweb_version::ChainId(0));
   let genesis = api
@@ -155,7 +149,7 @@ pub fn deploy(
           Request::Collect { step, chain, hash, .. } => {
             Response::Collected(collect(&pending_file(&pending, &step, chain), &hash))
           },
-          request => perform(&mut api, request, options.poll_interval),
+          request => perform(&mut api, request, poll),
         };
         engine.answer(response);
       },
@@ -171,7 +165,7 @@ pub struct Secrets<'a> {
   pub keystore: &'a dyn Fn(&str, bool) -> Result<Key, String>,
 }
 
-fn perform(api: &mut NodeApi, request: Request, poll_interval: Duration) -> Response {
+fn perform(api: &mut NodeApi, request: Request, poll: PollSchedule) -> Response {
   match request {
     Request::Local {
       chain,
@@ -193,8 +187,8 @@ fn perform(api: &mut NodeApi, request: Request, poll_interval: Duration) -> Resp
     ),
     Request::Send { chain, command } => Response::Sent(api.send(chain, &[command]).map_err(|e| e.to_string())),
     Request::Poll { chain, keys, attempt } => {
-      if attempt > 0 {
-        std::thread::sleep(poll_interval);
+      if let Some(ms) = poll.wait(attempt, 0, None) {
+        std::thread::sleep(Duration::from_millis(ms));
       }
       Response::Polled(api.poll(chain, &keys).map_err(|e| e.to_string()))
     },

@@ -50,31 +50,34 @@ Tooling, plans in `project-and-deploy.md`, `packages-design.md`:
 - Playground phases 1 to 5 (`6e6dfa1`, `c8269cf`, `8db9d7a`), design in
   `../../playground/DESIGN.md`.
 
-## In flight when this was written (2026-11-27)
+## Last round (2026-11-27), committed
 
-Three agents were finishing; their work is uncommitted until each passes
-one gate on the live tree:
+- JS runtime pair `@pact-toolbox/node` and `@pact-toolbox/wasm`
+  (`kda-pact-bindings`, `kda-pact-runtime-wasm`, `kda-pact-runtime-node`,
+  `packages/runtime`): one API, 277.6 KB gzip wasm, contract suite 15/15
+  on both packages, `just runtime-check`.
+- Accounts toolkit `kda-pact-accounts` and `pact account
+  balance|create|transfer|fund`: cross-chain transfers with automatic SPV
+  continuation through `kadena-xchain-gas`, resumable; fund from the
+  development operator or testnet06's faucet.
+- Playground phase 6 for the local network (network selector, dev wallet
+  with the Rust keystore, wallet signing), the redesigned call form and
+  wallet, and testnet06's faucet in the local prelude with a Fund action.
+- Design `js-testing-and-bundlers.md` (11 open decisions in its last
+  section).
 
-- JS runtime pair (`@pact-toolbox/node`, `@pact-toolbox/wasm`, crates
-  `kda-pact-bindings`, `kda-pact-runtime-wasm`, `kda-pact-runtime-node`,
-  TypeScript in `packages/runtime`): built, contract suite 13/13. Open:
-  meet the 300 KB gzip budget by dropping WebAuthn P-384/P-521 from the
-  runtime builds only; then the accounts toolkit (balance, create,
-  transfer, cross-chain with automatic SPV continuation, network-aware
-  `fund`, `pact account ...`).
-- Playground phase 6 (network selector, dev wallet, wallet signing,
-  done for the local network) plus a redesign of the call form and
-  wallet view, and the faucet (testnet06's
-  `n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet` in the local
-  prelude and a Fund action).
-
-If any of these stopped midway, check `git status`: their files are the
-uncommitted ones under `crates/kda-pact-bindings`, `crates/kda-pact-
-runtime-*`, `packages/runtime`, `playground/`, `crates/kda-pact-wasm`,
-`crates/kda-pact-network` (prelude), `docs/plans/js-*.md`. Run the gate
-(`just ready` or fmt, clippy `-D warnings`, `cargo test --workspace`, the
-62 pact-tests, `just wasm-check`, `cd playground && bun run build && bun
-run check`) before committing.
+Known leftovers from that round:
+- Fund in the wallet asks for no approval: the faucet flow signs with its
+  own one-off key. The amount is shown on the button and in the toast.
+- The faucet's code and chain list are from kadena.js `ca2b5fb`
+  (deploy-faucet); check them against testnet06 once its API answers.
+- `sender00`'s public keys live in both `kda-chainweb-version` and
+  `kda-pact-network` (a test pins them equal); fold into one table.
+- barq compiler bug: JSX in a ternary passed as a prop is built once and
+  never updates; the playground wraps it in a fragment until barq fixes
+  the compiler. `barq/packages/aria/src/tree.tsx:320` fails `tsc`.
+- Playground Fund and calls on real networks wait for wiring the runtime
+  package's `accounts(...)` and client (step 4 below).
 
 ## Next, in order
 

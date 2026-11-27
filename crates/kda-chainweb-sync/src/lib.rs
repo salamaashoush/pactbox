@@ -27,6 +27,7 @@ mod pacer;
 mod pact;
 #[cfg(feature = "native")]
 mod peer;
+mod poll;
 mod recorded;
 #[cfg(feature = "native")]
 mod rest;
@@ -50,6 +51,7 @@ pub use peer::{
   HostAddress, MAX_PEER_PAGE_LIMIT, MAX_PEERS, NEW_PEERS_PER_PAGE, NetworkId, PEER_PAGE_LIMIT, PeerCursor, PeerDb,
   PeerEntry, PeerId, PeerInfo, Peers, parse_peer_page, peer_page_json,
 };
+pub use poll::PollSchedule;
 pub use recorded::Recorded;
 #[cfg(feature = "native")]
 pub use rest::{NodeApi, PAGE_LIMIT, RestSource, parse_header_page, parse_payload_batch};

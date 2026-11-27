@@ -44,6 +44,18 @@ pub struct Codegen {
   pub out: String,
   /// Dependencies' modules, `module` or `namespace.module`.
   pub modules: Vec<String>,
+  /// The runtime package generated code imports.
+  pub runtime: CodegenRuntime,
+}
+
+/// Which runtime package generated code is written against: the wasm
+/// build for browsers, workers and Deno, or the native addon for Node and
+/// Bun. Bundler plugins choose per build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodegenRuntime {
+  #[default]
+  Wasm,
+  Node,
 }
 
 /// The default of [`Codegen::out`].
@@ -54,6 +66,7 @@ impl Default for Codegen {
     Self {
       out: CODEGEN_OUT.to_owned(),
       modules: Vec::new(),
+      runtime: CodegenRuntime::Wasm,
     }
   }
 }

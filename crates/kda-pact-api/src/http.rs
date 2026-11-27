@@ -161,6 +161,16 @@ impl RequestKeys {
 }
 
 impl SpvRequest {
+  #[must_use]
+  pub fn to_json(&self) -> String {
+    let mut out = String::new();
+    let mut o = ObjectWriter::new(&mut out);
+    string(o.key("requestKey"), &self.request_key);
+    string(o.key("targetChainId"), &self.target_chain_id);
+    o.finish();
+    out
+  }
+
   /// # Errors
   ///
   /// aeson's error for the first field that fails.

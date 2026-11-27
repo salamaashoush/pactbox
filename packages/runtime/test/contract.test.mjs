@@ -1,0 +1,289 @@
+// One contract for both runtime packages: run with PACT_RUNTIME set to a
+// built package directory (dist/wasm or dist/node). With PACT_BIN set to a
+// `pact` binary, the client is also checked against a local network it
+// serves.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const dir = process.env.PACT_RUNTIME;
+assert.ok(dir, "PACT_RUNTIME names the package directory to test");
+const rt = await import(pathToFileURL(join(dir, "index.js")).href);
+const vectors = JSON.parse(readFileSync(new URL("./vectors.json", import.meta.url), "utf8"));
+
+const SENDER00 = {
+  account: "sender00",
+  public: "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca",
+  secret: "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898",
+};
+
+// coin's descriptor as `pact codegen` writes it (crates/kda-pact-codegen/tests/golden/coin.ts).
+const COIN = JSON.parse(
+  /}>\((".*")\);\n$/s.exec(
+    readFileSync(new URL("../../../crates/kda-pact-codegen/tests/golden/coin.ts", import.meta.url), "utf8"),
+  )[1],
+);
+const coin = rt.defineModule(COIN);
+
+describe("vectors shared with kda-pact-api", () => {
+  test("hashes and keys", () => {
+    for (const [text, hash] of vectors.hashes) assert.equal(rt.hash(text), hash);
+    assert.equal(rt.publicKey(vectors.secret), vectors.public);
+  });
+
+  test("a command is built as kda-pact-api encodes it, and signed as it signs", () => {
+    const testnet = rt.network("testnet06");
+    const tx = rt
+      .exec('(coin.transfer "a" "b" (read-decimal "amount"))')
+      .data("amount", { decimal: "1.5" })
+      .data("count", 170141183460469231731687303715884105727n)
+      .data("note", "tab\there \b")
+      .signer(vectors.public, [rt.capability("coin.TRANSFER", "a", "b", { decimal: "1.5" })])
+      .meta({ chainId: "1", sender: `k:${vectors.public}`, creationTime: 1700000000 })
+      .nonce("vector")
+      .build(testnet);
+    assert.equal(tx.cmd, vectors.cmd);
+    assert.equal(tx.hash, vectors.hash);
+    assert.equal(JSON.stringify(JSON.parse(tx.cmd)), tx.cmd, "the text survives JavaScript");
+    const signed = rt.signWithKey(tx, vectors.secret);
+    assert.deepEqual(signed.sigs, [{ pubKey: vectors.public, sig: vectors.sig }]);
+    assert.equal(rt.isSigned(signed), true);
+    assert.equal(rt.isSigned(tx), false);
+  });
+});
+
+describe("signatures the runtime does not verify", () => {
+  test("WebAuthn on P-384 is refused, naming the curve", () => {
+    const { publicKey, cmd, sig } = vectors.p384;
+    const command = { cmd, hash: rt.hash(cmd), sigs: [{ pubKey: publicKey, sig: null }] };
+    assert.throws(
+      () => rt.addSignatures(command, [{ pubKey: publicKey, sig }]),
+      (e) => e instanceof rt.SignatureError && e.message.includes("P-384") && e.publicKey === publicKey,
+    );
+  });
+});
+
+describe("values", () => {
+  test("a JavaScript number is never a Pact value", () => {
+    assert.throws(
+      () => rt.exec("1").data("n", 1).meta({ chainId: "0" }).build(rt.network("development", { url: "http://x" })),
+      rt.ValueError,
+    );
+  });
+
+  test("generated calls read typed arguments from message data", () => {
+    const local = rt.network("development", { url: "http://x" });
+    const tx = coin.transfer("k:a", "k:b", rt.decimal("1.0")).meta({ chainId: "0" }).build(local);
+    const payload = rt.decodePayload(tx.cmd);
+    assert.equal(payload.exec.code, '(coin.transfer (read-msg "a0") (read-msg "a1") (read-msg "a2"))');
+    assert.deepEqual(payload.exec.data.a2, { decimal: "1.0" });
+    assert.throws(() => coin.transfer("k:a", "k:b", 1).meta({ chainId: "0" }).build(local), rt.ValueError);
+    assert.equal(typeof coin.constants.MINIMUM_PRECISION, "bigint");
+    assert.deepEqual(coin.ref.refName, { namespace: null, name: "coin" });
+    const cap = coin.cap.TRANSFER("k:a", "k:b", rt.decimal("1.0"));
+    const capTx = rt.exec("1").signer("ab", [cap]).meta({ chainId: "0" }).build(local);
+    assert.deepEqual(rt.decodePayload(capTx.cmd).signers[0].caps, [
+      { name: "coin.TRANSFER", args: ["k:a", "k:b", { decimal: "1.0" }] },
+    ]);
+    const events = [{ name: "TRANSFER", module: "coin", moduleHash: "h", params: ["k:a", "k:b", { decimal: "2.5" }] }];
+    assert.deepEqual(coin.event.TRANSFER.match(events), [["k:a", "k:b", "2.5"]]);
+  });
+
+  test("times keep microseconds", () => {
+    assert.equal(rt.time(new Date(Date.UTC(2024, 0, 1, 0, 0, 0, 123))), "2024-01-01T00:00:00.123000Z");
+    assert.equal(rt.time(new Date(Date.UTC(2024, 0, 1))), "2024-01-01T00:00:00Z");
+  });
+});
+
+describe("signing", () => {
+  const local = rt.network("development", { url: "http://x" });
+  const keys = rt.keygen();
+  const tx = rt.exec("(+ 1 2)").signer(keys.publicKey).meta({ chainId: "0" }).build(local);
+
+  test("a signature that does not verify names its key", () => {
+    const other = rt.keygen();
+    const forged = rt.signWithKey(rt.exec("(+ 1 3)").signer(keys.publicKey).meta({ chainId: "0" }).build(local), keys.secretKey);
+    assert.throws(
+      () => rt.addSignatures(tx, [{ pubKey: keys.publicKey, sig: forged.sigs[0].sig }]),
+      (e) => e instanceof rt.SignatureError && e.publicKey === keys.publicKey,
+    );
+    assert.throws(() => rt.signWithKey(tx, other.secretKey), rt.SignatureError);
+  });
+
+  test("quicksign answers are checked before they are kept", () => {
+    const request = rt.quicksignRequest([tx]);
+    assert.deepEqual(request.commandSigDatas, [{ cmd: tx.cmd, sigs: [{ pubKey: keys.publicKey, sig: null }] }]);
+    assert.ok(rt.quicksignRequest([tx], "chainweaver").cmdSigDatas);
+    const sig = rt.signWithKey(tx, keys.secretKey).sigs[0].sig;
+    const answer = {
+      responses: [
+        { commandSigData: { cmd: tx.cmd, sigs: [{ pubKey: keys.publicKey, sig }] }, outcome: { result: "success", hash: "ignored" } },
+      ],
+    };
+    const [outcome] = rt.quicksignResponse([tx], answer);
+    assert.equal(outcome.status, "signed");
+    assert.equal(rt.isSigned(outcome.command), true);
+    const changed = { responses: [{ ...answer.responses[0], commandSigData: { cmd: `${tx.cmd} `, sigs: [] } }] };
+    assert.throws(() => rt.quicksignResponse([tx], changed), rt.WalletError);
+    assert.throws(() => rt.quicksignResponse([tx], { error: { type: "reject" } }), rt.WalletError);
+  });
+
+  test("signature data round-trips and combines", () => {
+    const yaml = rt.sigData(tx);
+    assert.deepEqual(rt.readSigData(yaml), tx);
+    const signed = rt.signWithKey(tx, keys.secretKey);
+    assert.deepEqual(rt.combineSigs([yaml, rt.sigData(signed)]), signed);
+  });
+});
+
+describe("the client's transport", () => {
+  test("a refusal for rate is retried after the wait the node asks for", async () => {
+    const answers = [
+      new Response("slow down", { status: 429, headers: { "retry-after": "0" } }),
+      new Response('{"hashes":{},"origin":null,"weight":"AAAA","height":7,"instance":"x","id":"y"}', { status: 200 }),
+    ];
+    const seen = [];
+    const client = rt.createClient(rt.network("development", { url: "http://node.example" }), {
+      fetch: async (url, init) => {
+        seen.push([init.method, url]);
+        return answers.shift();
+      },
+    });
+    const cut = await client.cut();
+    assert.equal(cut.height, 7);
+    assert.deepEqual(seen, [
+      ["GET", "http://node.example/chainweb/0.0/development/cut"],
+      ["GET", "http://node.example/chainweb/0.0/development/cut"],
+    ]);
+  });
+
+  test("a refused command keeps the node's text", async () => {
+    const client = rt.createClient(rt.network("development", { url: "http://node.example" }), {
+      fetch: async () => new Response("Validation failed: bad nonce", { status: 400 }),
+    });
+    const tx = rt.signWithKey(
+      rt.exec("1").signer(SENDER00.public).meta({ chainId: "0" }).build(rt.network("development", { url: "http://x" })),
+      SENDER00.secret,
+    );
+    await assert.rejects(client.send(tx), (e) => e instanceof rt.CommandRefused && e.message === "Validation failed: bad nonce");
+  });
+
+  test("a fetch that fails is a NetworkError", async () => {
+    const client = rt.createClient(rt.network("development", { url: "http://node.example" }), {
+      fetch: async () => {
+        throw new TypeError("fetch failed");
+      },
+    });
+    await assert.rejects(client.cut(), rt.NetworkError);
+  });
+});
+
+const pactBin = process.env.PACT_BIN;
+describe("against a local network", { skip: pactBin ? false : "PACT_BIN is not set" }, () => {
+  let child;
+  let net;
+
+  before(async () => {
+    const port = await new Promise((resolve) => {
+      const s = createServer();
+      s.listen(0, () => {
+        const { port } = s.address();
+        s.close(() => resolve(port));
+      });
+    });
+    child = spawn(pactBin, ["server", "--chains", "3", "--genesis", "--port", String(port)], { stdio: "ignore" });
+    net = rt.network("development", { url: `http://127.0.0.1:${port}` });
+    for (let i = 0; ; i++) {
+      try {
+        if ((await fetch(`${net.url}/info`)).ok) break;
+      } catch {
+        if (i > 100) throw new Error("pact server did not start");
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  });
+
+  after(() => child?.kill());
+
+  test("a generated read runs through local, its result typed", async () => {
+    const client = rt.createClient(net);
+    const tx = coin.getBalance(SENDER00.account).meta({ chainId: "0" }).build(net);
+    const result = await client.local(tx, { signatureVerification: false });
+    assert.equal(result.result.status, "success");
+    assert.equal(typeof result.result.data, "string", "a decimal result is Pact's text");
+  });
+
+  test("a signed transfer is sent, polled and paid for", async () => {
+    const client = rt.createClient(net);
+    const receiver = rt.keygen();
+    const amount = rt.decimal("1.25");
+    const tx = coin
+      .transferCreate(SENDER00.account, `k:${receiver.publicKey}`, { keys: [receiver.publicKey], pred: "keys-all" }, amount)
+      .signer(SENDER00.public, [coin.cap.TRANSFER(SENDER00.account, `k:${receiver.publicKey}`, amount), coin.cap.GAS()])
+      .meta({ chainId: "0", sender: SENDER00.account })
+      .build(net);
+    const preflight = await client.local(tx, { preflight: true, signatureVerification: false });
+    assert.equal(preflight.result.status, "success", JSON.stringify(preflight.result));
+    const sent = await client.send(rt.signWithKey(tx, SENDER00.secret));
+    const results = await client.poll(sent);
+    const result = results[sent[0].requestKey];
+    assert.equal(result.result.status, "success", JSON.stringify(result.result));
+    assert.deepEqual(coin.event.TRANSFER.match(result.events)[0], [SENDER00.account, `k:${receiver.publicKey}`, "1.25"]);
+    const balance = await client.local(coin.getBalance(`k:${receiver.publicKey}`).meta({ chainId: "0" }).build(net));
+    assert.equal(balance.result.data, "1.25");
+  });
+
+  test("accounts: fund, details, transfer and a cross-chain transfer resumed", async () => {
+    const keys = rt.keygen();
+    const me = `k:${keys.publicKey}`;
+    const sign = (command) => rt.signWithKey(command, keys.secretKey);
+    const acc = rt.accounts(net, { sign });
+    const funded = await acc.fund(me, { chain: "0", amount: rt.decimal("50.0") });
+    assert.equal(funded.result.status, "success");
+    const found = await acc.details(me, ["0", "1", "2"]);
+    assert.equal(found[0].details.balance, "50.0");
+    assert.deepEqual(found[0].details.guard, { pred: "keys-all", keys: [keys.publicKey] });
+    assert.equal(found[1].details, null);
+
+    const other = rt.keygen();
+    const paid = await acc.transfer({ from: me, publicKey: keys.publicKey, to: `k:${other.publicKey}`, amount: rt.decimal("2.5"), chain: "0", toGuard: { keys: [other.publicKey], pred: "keys-all" } });
+    assert.equal(paid.result.status, "success");
+    await assert.rejects(
+      acc.transfer({ from: me, publicKey: keys.publicKey, to: `k:${other.publicKey}`, amount: rt.decimal("5000.0"), chain: "0" }),
+      (e) => e instanceof rt.PactFailure && e.result.result.status === "failure",
+    );
+
+    const controller = new AbortController();
+    let saved;
+    const interrupted = rt.accounts(net, { sign, signal: controller.signal });
+    await assert.rejects(
+      interrupted.transfer({
+        from: me,
+        publicKey: keys.publicKey,
+        to: me,
+        amount: rt.decimal("10.0"),
+        chain: "0",
+        toChain: "2",
+        onState: (state) => {
+          if (state.start && !saved) {
+            saved = state;
+            controller.abort(new Error("stopped"));
+          }
+        },
+      }),
+    );
+    assert.ok(saved?.start, "the first step was sent before the stop");
+    const states = [];
+    const done = await acc.resume(saved, { onState: (s) => states.push(s) });
+    assert.equal(done.start.result.status, "success");
+    assert.equal(done.finish.result.status, "success");
+    assert.ok(states.at(-1).finish, "the continuation's request key is reported");
+    const after = await acc.details(me, ["2"]);
+    assert.equal(after[0].details.balance, "10.0");
+  });
+});

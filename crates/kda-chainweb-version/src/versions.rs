@@ -33,6 +33,72 @@ const TESTNET_TO_20_CHAINS: u64 = 332_604;
 const RECAP_TO_20_CHAINS: u64 = 60;
 
 /// `P2P.BootstrapNodes.mainnetBootstrapHosts`.
+/// A public host of a network's service API (`/chainweb/0.0/...`), which
+/// clients use when given no URL of their own: kda-community's, as
+/// `@kadena/client`'s `kadenaHostGenerator` names them since the original
+/// hosts were retired. A function of the name alone, so a client needs no
+/// version table to find a host.
+#[must_use]
+pub fn service_api(network: &str) -> Option<&'static str> {
+  match network {
+    "mainnet01" => Some("https://api.chainweb-community.org"),
+    "testnet06" => Some("https://api.testnet.chainweb-community.org"),
+    _ => None,
+  }
+}
+
+/// Where test funds come from on a network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Funding {
+  /// An account whose key is published, which transfers from itself: the
+  /// development genesis's first account.
+  Operator {
+    account: &'static str,
+    public: &'static str,
+    secret: &'static str,
+  },
+  /// A coin faucet: `module`'s `create-and-request-coin` and `request-coin`,
+  /// paying from `account` with gas from its own `GAS_PAYER`, at most
+  /// `max` per request.
+  Faucet {
+    module: &'static str,
+    account: &'static str,
+    max: &'static str,
+  },
+}
+
+/// How a network funds test accounts: the development network from its
+/// genesis operator, testnet06 from its faucet.
+#[must_use]
+pub fn funding(network: &str) -> Option<Funding> {
+  match network {
+    "development" => Some(Funding::Operator {
+      account: "sender00",
+      public: "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca",
+      secret: "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898",
+    }),
+    "testnet06" => Some(Funding::Faucet {
+      module: "n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet",
+      account: "c:Ecwy85aCW3eogZUnIQxknH8tG8uXHM5QiC__jeI0nWA",
+      max: "100.0",
+    }),
+    _ => None,
+  }
+}
+
+/// The account that pays gas for the second step of a cross-chain
+/// transfer on its target chain, with no signature: guarded by
+/// `coin.gas-only`, a gas price of at most 0.00000001 and a gas limit of at
+/// most [`XCHAIN_GAS_LIMIT`] (kadena.js's `crosschain-transfer`, and the
+/// station's guard in its devnet deploy).
+#[must_use]
+pub fn xchain_gas_station(network: &str) -> Option<&'static str> {
+  matches!(network, "mainnet01" | "testnet06").then_some("kadena-xchain-gas")
+}
+
+/// The most gas the cross-chain gas station pays for.
+pub const XCHAIN_GAS_LIMIT: u64 = 850;
+
 const MAINNET_BOOTSTRAP_PEERS: &[&str] = &[
   "fr-1.chainweb-community.org:443",
   "nl-1.chainweb-community.org:443",

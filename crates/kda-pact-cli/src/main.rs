@@ -2,6 +2,7 @@
 //! static checker, a formatter, a key generator and a request builder over
 //! the kadena-rs crates.
 
+mod account;
 mod builtins;
 mod check;
 mod codegen;
@@ -121,6 +122,10 @@ enum Command {
   Local(node::LocalArgs),
   /// The results of sent commands, by request key.
   Poll(node::PollArgs),
+  /// Coin accounts on a network: balances, creating, transferring
+  /// (across chains too) and funding for testing.
+  #[command(subcommand)]
+  Account(account::AccountCommand),
   /// Manage the keystore: keys sealed under a passphrase, outside any
   /// project.
   #[command(subcommand)]
@@ -360,6 +365,7 @@ fn main() -> ExitCode {
     Command::Local(args) => node::local(&args),
     Command::Poll(args) => node::poll(&args),
     Command::Key(command) => key::run(&command),
+    Command::Account(command) => account::run(&command),
     Command::Sign(args) => offline::sign(&args),
     Command::CombineSigs(args) => offline::combine(&args),
     Command::Request(args) => request::run(&args),

@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-kda-pact-crypto.workspace = true
+kda-pact-crypto = { workspace = true, features = ["precomputed-tables", "webauthn-p384-p521"] }
 kda-pact-db.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-num.workspace = true

@@ -16,7 +16,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 jiff = "0.2"
 kda-chainweb-indexer.workspace = true
 kda-chainweb-rest.workspace = true
-kda-pact-api.workspace = true
+kda-pact-api = { workspace = true, features = ["vm"] }
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
 kda-pact-db-sqlite.workspace = true

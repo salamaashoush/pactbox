@@ -30,6 +30,8 @@ pub enum WebAuthnError {
   Ed25519Invalid,
   EcdsaEncoding,
   EcdsaInvalid,
+  /// A key on a curve this build does not verify (`webauthn-p384-p521`).
+  UnsupportedCurve(EcCurve),
   /// The caller's reading of `challenge` from the client data failed.
   Challenge(String),
   HashMismatch,
@@ -51,6 +53,7 @@ impl fmt::Display for WebAuthnError {
       Self::Ed25519Invalid => write!(f, "{CHECK}EdDSA Signature invalid"),
       Self::EcdsaEncoding => write!(f, "{CHECK}Failed to decode ECDSA DER value"),
       Self::EcdsaInvalid => write!(f, "{CHECK}ECDSA Signature invalid"),
+      Self::UnsupportedCurve(c) => write!(f, "{CHECK}{} signatures are not verified by this build", c.name()),
       Self::Challenge(e) => write!(f, "challenge: {e}"),
       Self::HashMismatch => f.write_str("Hash mismatch, signature signs for the wrong transaction"),
     }
@@ -94,7 +97,7 @@ pub fn verify_webauthn(
     },
     WebAuthnPublicKey::EcdsaSha256(key) => {
       let (r, s) = der::parse_signature(&sig).ok_or(WebAuthnError::EcdsaEncoding)?;
-      if !verify_ecdsa_sha256(key, &payload, &r, &s) {
+      if !verify_ecdsa_sha256(key, &payload, &r, &s)? {
         return Err(WebAuthnError::EcdsaInvalid);
       }
     },
@@ -142,39 +145,151 @@ pub fn sign_webauthn_ed25519(secret: &[u8; 32], authenticator_data: &[u8], hash:
   }
 }
 
-fn verify_ecdsa_sha256(key: &EcdsaKey, message: &[u8], r: &BigInt, s: &BigInt) -> bool {
-  let digest = Sha256::digest(message);
-  match key.curve {
-    EcCurve::P256 => {
-      let Ok(key) = p256::ecdsa::VerifyingKey::from_sec1_bytes(&key.sec1) else {
-        return false;
-      };
-      let Some((r, s)) = scalars::<32>(r, s) else {
-        return false;
-      };
-      let Ok(sig) = p256::ecdsa::Signature::from_scalars(r, s) else {
-        return false;
-      };
-      key.verify_prehash(&digest, &sig).is_ok()
-    },
+/// The COSE key and assertion of an authenticator holding the ECDSA key
+/// `secret` on P-384 or P-521 with SHA-256 (COSE algorithm ES256), as Pact
+/// accepts them, for tests of builds that verify those curves; `None` for
+/// P-256 or a `secret` that is not a scalar of the curve.
+#[cfg(feature = "webauthn-p384-p521")]
+#[must_use]
+pub fn sign_webauthn_ecdsa(
+  curve: EcCurve,
+  secret: &[u8],
+  authenticator_data: &[u8],
+  hash: &PactHash,
+) -> Option<(Vec<u8>, WebAuthnAssertion)> {
+  use p384::ecdsa::signature::hazmat::{PrehashSigner, RandomizedPrehashSigner};
+
+  let client_data = format!("{{\"challenge\":\"{}\"}}", hash.to_text());
+  let mut payload = authenticator_data.to_vec();
+  payload.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+  let digest = Sha256::digest(&payload);
+  let (crv, point, r, s) = match curve {
     EcCurve::P384 => {
-      let Ok(key) = p384::ecdsa::VerifyingKey::from_sec1_bytes(&key.sec1) else {
-        return false;
-      };
-      let Some((r, s)) = scalars::<48>(r, s) else {
-        return false;
-      };
-      let Ok(sig) = p384::ecdsa::Signature::from_scalars(r, s) else {
-        return false;
-      };
-      key.verify_prehash(&digest, &sig).is_ok()
+      let key = p384::ecdsa::SigningKey::from_slice(secret).ok()?;
+      let sig: p384::ecdsa::Signature = key.sign_prehash(&digest).ok()?;
+      let point = key.verifying_key().to_encoded_point(false);
+      let (r, s) = sig.split_bytes();
+      (2, point.as_bytes().to_vec(), r.to_vec(), s.to_vec())
     },
     EcCurve::P521 => {
+      let key = p521::ecdsa::SigningKey::from_slice(secret).ok()?;
+      let mut prehash = [0u8; 66];
+      prehash[66 - 32..].copy_from_slice(&digest);
+      let mut nonces = Nonces(Sha256::digest([secret, &prehash[..]].concat()).into());
+      let sig: p521::ecdsa::Signature = key.sign_prehash_with_rng(&mut nonces, &prehash).ok()?;
+      let point = p521::ecdsa::VerifyingKey::from(&key).to_encoded_point(false);
+      let (r, s) = sig.split_bytes();
+      (3, point.as_bytes().to_vec(), r.to_vec(), s.to_vec())
+    },
+    EcCurve::P256 => return None,
+  };
+  let size = (point.len() - 1) / 2;
+  let length = u8::try_from(size).ok()?;
+  let mut cose = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, crv, 0x21, 0x58, length];
+  cose.extend_from_slice(&point[1..=size]);
+  cose.extend_from_slice(&[0x22, 0x58, length]);
+  cose.extend_from_slice(&point[size + 1..]);
+  let integer = |b: &[u8]| {
+    let b = &b[b.iter().take_while(|x| **x == 0).count()..];
+    let mut out = if b.first().is_some_and(|x| x & 0x80 != 0) {
+      vec![0]
+    } else {
+      Vec::new()
+    };
+    out.extend_from_slice(b);
+    out
+  };
+  let (r, s) = (integer(&r), integer(&s));
+  let mut body = vec![0x02, u8::try_from(r.len()).ok()?];
+  body.extend_from_slice(&r);
+  body.extend_from_slice(&[0x02, u8::try_from(s.len()).ok()?]);
+  body.extend_from_slice(&s);
+  let mut der = vec![0x30];
+  if body.len() >= 0x80 {
+    der.push(0x81);
+  }
+  der.push(u8::try_from(body.len()).ok()?);
+  der.extend_from_slice(&body);
+  Some((
+    cose,
+    WebAuthnAssertion {
+      client_data_json: encode_base64url_padded(client_data.as_bytes()),
+      authenticator_data: encode_base64(authenticator_data),
+      signature: encode_base64(&der),
+    },
+  ))
+}
+
+/// Nonce bytes drawn from a hash chain, so that the test signer needs no
+/// system randomness.
+#[cfg(feature = "webauthn-p384-p521")]
+struct Nonces([u8; 32]);
+
+#[cfg(feature = "webauthn-p384-p521")]
+impl p521::elliptic_curve::rand_core::RngCore for Nonces {
+  fn next_u32(&mut self) -> u32 {
+    let mut b = [0; 4];
+    self.fill_bytes(&mut b);
+    u32::from_le_bytes(b)
+  }
+
+  fn next_u64(&mut self) -> u64 {
+    let mut b = [0; 8];
+    self.fill_bytes(&mut b);
+    u64::from_le_bytes(b)
+  }
+
+  fn fill_bytes(&mut self, dest: &mut [u8]) {
+    for chunk in dest.chunks_mut(32) {
+      self.0 = Sha256::digest(self.0).into();
+      chunk.copy_from_slice(&self.0[..chunk.len()]);
+    }
+  }
+
+  fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), p521::elliptic_curve::rand_core::Error> {
+    self.fill_bytes(dest);
+    Ok(())
+  }
+}
+
+#[cfg(feature = "webauthn-p384-p521")]
+impl p521::elliptic_curve::rand_core::CryptoRng for Nonces {}
+
+fn verify_ecdsa_sha256(key: &EcdsaKey, message: &[u8], r: &BigInt, s: &BigInt) -> Result<bool, WebAuthnError> {
+  let digest = Sha256::digest(message);
+  Ok(match key.curve {
+    EcCurve::P256 => {
+      let Ok(key) = p256::ecdsa::VerifyingKey::from_sec1_bytes(&key.sec1) else {
+        return Ok(false);
+      };
+      let Some((r, s)) = scalars::<32>(r, s) else {
+        return Ok(false);
+      };
+      let Ok(sig) = p256::ecdsa::Signature::from_scalars(r, s) else {
+        return Ok(false);
+      };
+      key.verify_prehash(&digest, &sig).is_ok()
+    },
+    #[cfg(feature = "webauthn-p384-p521")]
+    EcCurve::P384 => {
+      let Ok(key) = p384::ecdsa::VerifyingKey::from_sec1_bytes(&key.sec1) else {
+        return Ok(false);
+      };
+      let Some((r, s)) = scalars::<48>(r, s) else {
+        return Ok(false);
+      };
+      let Ok(sig) = p384::ecdsa::Signature::from_scalars(r, s) else {
+        return Ok(false);
+      };
+      key.verify_prehash(&digest, &sig).is_ok()
+    },
+    #[cfg(feature = "webauthn-p384-p521")]
+    EcCurve::P521 => {
       let Ok(key) = p521::ecdsa::VerifyingKey::from_sec1_bytes(&key.sec1) else {
-        return false;
+        return Ok(false);
       };
       let Some((r, s)) = scalars::<66>(r, s) else {
-        return false;
+        return Ok(false);
       };
       let field = |b: [u8; 66]| {
         let mut f = p521::FieldBytes::default();
@@ -182,7 +297,7 @@ fn verify_ecdsa_sha256(key: &EcdsaKey, message: &[u8], r: &BigInt, s: &BigInt) -
         f
       };
       let Ok(sig) = p521::ecdsa::Signature::from_scalars(field(r), field(s)) else {
-        return false;
+        return Ok(false);
       };
       // The digest is shorter than P-521's field; left-padding it keeps its
       // value, which is how the reference converts it to an integer, and
@@ -191,7 +306,9 @@ fn verify_ecdsa_sha256(key: &EcdsaKey, message: &[u8], r: &BigInt, s: &BigInt) -
       prehash[66 - 32..].copy_from_slice(&digest);
       key.verify_prehash(&prehash, &sig).is_ok()
     },
-  }
+    #[cfg(not(feature = "webauthn-p384-p521"))]
+    curve @ (EcCurve::P384 | EcCurve::P521) => return Err(WebAuthnError::UnsupportedCurve(curve)),
+  })
 }
 
 /// Fixed-width big-endian scalars, or `None` for values the reference

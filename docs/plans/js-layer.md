@@ -1142,3 +1142,7 @@ phases 5 and 7; the public `salamaashoush/kadena-rs` release workflow
   operator, testnet06 faucet gas station, or a named account). Exposed
   as `pact account ...`, runtime helpers, toolchain test helpers and the
   playground wallet's Fund.
+- Runtime size (user, 2026-11-27): curve25519-dalek's precomputed tables
+  are a kda-pact-crypto feature (`precomputed-tables`), on wherever the
+  VM is; runtime builds sign Ed25519 more slowly with identical results.
+  The runtime wasm is 277.6 KB gzip.

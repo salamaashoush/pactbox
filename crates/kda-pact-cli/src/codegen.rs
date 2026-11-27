@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use kda_pact_codegen::project::generate;
 use kda_pact_codegen::{HEADER, Options};
 use kda_pact_packages::PackageHost;
+use kda_pact_project::CodegenRuntime;
 use kda_pact_repl::check::{Disk, Host};
 
 #[derive(Args)]
@@ -28,6 +29,17 @@ pub(crate) struct CodegenArgs {
   /// a library publishes.
   #[arg(long)]
   declared_only: bool,
+
+  /// The runtime package generated code imports, `@pact-toolbox/wasm` or
+  /// `@pact-toolbox/node`; `[codegen] runtime` by default.
+  #[arg(long, value_enum)]
+  runtime: Option<Runtime>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Runtime {
+  Wasm,
+  Node,
 }
 
 pub(crate) fn run(args: &CodegenArgs) -> ExitCode {
@@ -57,6 +69,11 @@ fn codegen(args: &CodegenArgs) -> Result<bool, String> {
   let host: &dyn Host = packages.as_ref().map_or(&Disk, |p| p);
   let options = Options {
     declared_only: args.declared_only,
+    runtime: match args.runtime {
+      Some(Runtime::Wasm) => CodegenRuntime::Wasm,
+      Some(Runtime::Node) => CodegenRuntime::Node,
+      None => project.manifest.codegen.runtime,
+    },
   };
   let (files, errors) = generate(&project, host, &bound, options);
   for e in &errors {

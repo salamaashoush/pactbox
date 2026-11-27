@@ -28,10 +28,10 @@ mod target;
 pub use driver::{DeployError, DeployOptions, Secrets, deploy, journal_dir};
 pub use engine::{Engine, Next, Outcome, Report, Request, Response, Status};
 pub use files::{LoadError, ProjectFiles, SourceFile, find_root, glob_matches, stamps};
-pub use inprocess::{chain_modules, deploy_in_process, genesis, plan_in_process};
+pub use inprocess::{Halt, Run, chain_modules, deploy_in_process, genesis, plan_in_process};
 pub use journal::{Journal, JournalError, Pending, Record};
 pub use keys::{DevAccount, Key, KeyError, KeyRing, dev_accounts};
-pub use keystore::{Keystore, KeystoreError, StoredKey};
+pub use keystore::{KeyRecord, Keystore, KeystoreError, StoredKey};
 pub use plan::{
   BLOCK_GAS_LIMIT, DEV_FUNDING, DependencyUnit, FileStep, Form, GasPayment, Plan, PlanError, PlanInput, PlanOptions,
   Step, StepKind, TxStep,
@@ -39,9 +39,9 @@ pub use plan::{
 
 pub use error::{ManifestError, ManifestErrors};
 pub use manifest::{
-  CODEGEN_OUT, Chains, Code, Codegen, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer, Genesis, GitPin,
-  KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind, Package, Predicate,
-  Project, RemoteNetwork, SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
+  CODEGEN_OUT, Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer,
+  Genesis, GitPin, KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind,
+  Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
 };
 pub use scaffold::{ScaffoldError, ScaffoldFile, scaffold};
 pub use target::TargetModules;

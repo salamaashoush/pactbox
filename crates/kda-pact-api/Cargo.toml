@@ -11,12 +11,19 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["vm"]
+# Results from the VM's transaction results and errors; without it the
+# crate builds commands and reads results without linking the VM, as the
+# JavaScript client does.
+vm = ["dep:kda-pact-ir", "dep:kda-pact-vm"]
+
 [dependencies]
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
-kda-pact-ir.workspace = true
+kda-pact-ir = { workspace = true, optional = true }
 kda-pact-num.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-value.workspace = true
-kda-pact-vm.workspace = true
+kda-pact-vm = { workspace = true, optional = true }
 yaml-rust2 = "0.11"

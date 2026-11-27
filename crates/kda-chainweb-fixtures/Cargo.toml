@@ -16,7 +16,7 @@ kda-chainweb-genesis.workspace = true
 kda-chainweb-header.workspace = true
 kda-chainweb-pact.workspace = true
 kda-chainweb-payload.workspace = true
-kda-chainweb-sync.workspace = true
+kda-chainweb-sync = { workspace = true, features = ["native"] }
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true

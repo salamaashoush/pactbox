@@ -243,4 +243,30 @@ mod tests {
     let other = PactHash::of(b"fake-data");
     assert!(verify_user_sig(&other, &sig, &signer).is_err());
   }
+
+  /// Builds that run Pact verify WebAuthn signatures on P-384 and P-521,
+  /// which the JavaScript runtime packages leave out.
+  #[test]
+  fn builds_with_the_vm_verify_p384_and_p521_webauthn() {
+    use kda_pact_crypto::{EcCurve, sign_webauthn_ecdsa};
+
+    let hash = PactHash::of(b"a command");
+    for (curve, secret) in [(EcCurve::P384, [5u8; 48].to_vec()), (EcCurve::P521, [1u8; 66].to_vec())] {
+      let (cose, assertion) = sign_webauthn_ecdsa(curve, &secret, &[9; 37], &hash).unwrap();
+      let signer = Signer {
+        scheme: Some(Scheme::WebAuthn),
+        pub_key: format!("WEBAUTHN-{}", encode_base16(&cose)),
+        address: None,
+        clist: Vec::new(),
+      };
+      let sig = UserSig::WebAuthn(WebAuthnSig {
+        client_data_json: assertion.client_data_json.clone(),
+        authenticator_data: assertion.authenticator_data.clone(),
+        signature: assertion.signature.clone(),
+      });
+      assert_eq!(verify_user_sig(&hash, &sig, &signer), Ok(()), "{}", curve.name());
+      let other = PactHash::of(b"another command");
+      assert!(verify_user_sig(&other, &sig, &signer).is_err(), "{}", curve.name());
+    }
+  }
 }

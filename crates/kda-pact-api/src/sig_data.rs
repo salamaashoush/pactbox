@@ -130,6 +130,78 @@ impl SigData {
     e.finish()
   }
 
+  /// The signature data of the payload text `cmd`: its hash, and each
+  /// signer's key with no signature yet.
+  ///
+  /// # Errors
+  ///
+  /// Text that is not a payload.
+  pub fn unsigned(cmd: String) -> Result<Self, String> {
+    let payload = Payload::from_json(&cmd).map_err(|e| e.to_string())?;
+    Ok(Self {
+      hash: PactHash::of(cmd.as_bytes()),
+      sigs: payload.signers.into_iter().map(|s| (s.pub_key, None)).collect(),
+      cmd: Some(cmd),
+    })
+  }
+
+  /// Places `sig`, a signature in a command's `sig` text (hex for Ed25519,
+  /// the assertion's JSON for WebAuthn), for every entry of `key`, once it
+  /// verifies against the payload's signer for that key.
+  ///
+  /// # Errors
+  ///
+  /// No payload, no signer with that key, or a signature that does not
+  /// verify, each naming the key.
+  pub fn add_signature(&mut self, key: &str, sig: &str) -> Result<(), String> {
+    let cmd = self.cmd.as_ref().ok_or("signature data without its payload")?;
+    let payload = Payload::from_json(cmd).map_err(|e| e.to_string())?;
+    let signer = payload
+      .signers
+      .iter()
+      .find(|s| s.pub_key == key)
+      .ok_or_else(|| format!("{key} is not a signer of this command"))?;
+    verify_user_sig(&self.hash, &UserSig::parse(sig), signer).map_err(|e| format!("{key}: {e}"))?;
+    for (k, s) in &mut self.sigs {
+      if k == key {
+        *s = Some(sig.to_owned());
+      }
+    }
+    Ok(())
+  }
+
+  /// Every signer has signed.
+  #[must_use]
+  pub fn is_signed(&self) -> bool {
+    !self.is_partial()
+  }
+
+  /// The signed command, signatures in the order of the payload's
+  /// signers.
+  ///
+  /// # Errors
+  ///
+  /// No payload, or a signer without a signature.
+  pub fn command(&self) -> Result<Command, String> {
+    let cmd = self.cmd.as_ref().ok_or("signature data without its payload")?;
+    let payload = Payload::from_json(cmd).map_err(|e| e.to_string())?;
+    let sigs = payload
+      .signers
+      .iter()
+      .map(|s| {
+        self
+          .lookup(&s.pub_key)
+          .map(|sig| UserSig::parse(sig))
+          .ok_or_else(|| format!("{} has not signed", s.pub_key))
+      })
+      .collect::<Result<_, _>>()?;
+    Ok(Command {
+      cmd: cmd.clone(),
+      hash: self.hash,
+      sigs,
+    })
+  }
+
   /// Signs with `key` for every entry of its public key.
   pub fn add_sig(&mut self, key: &KeyFile) {
     let public = key.public_hex();

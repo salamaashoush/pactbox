@@ -7,6 +7,7 @@
 
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{LocalOptions, ModuleDescription, PactResult, UserSig};
+use kda_pact_crypto::PactHash;
 use kda_pact_network::{LocalResult, Network, Tx};
 use kda_pact_repl::check::analyze_in;
 use kda_pact_value::{ModuleName, NamespaceName, PactValue, Time};
@@ -55,16 +56,18 @@ pub fn deploy_in_process(
   keys: &KeyRing,
   on_record: &mut dyn FnMut(&Record),
 ) -> (Report, Vec<Record>) {
-  let mut records = Vec::new();
-  if journal.records.is_empty() {
-    records.push(Record::Network {
-      network_id: plan.network_id.clone(),
-      genesis: genesis(network),
-    });
+  let mut run = Run::new(network, plan, journal, false);
+  loop {
+    match run.resume(network, on_record) {
+      Halt::Done(report) => return (report, run.records),
+      Halt::Sign {
+        hash,
+        payload,
+        keys: wanted,
+        ..
+      } => run.answer(signed_with(keys, &hash, &payload, &wanted)),
+    }
   }
-  let (report, run) = drive(network, plan, journal, keys, false, on_record);
-  records.extend(run);
-  (report, records)
 }
 
 /// `pact deploy --dry-run` against `network`: what each step would do on
@@ -72,76 +75,145 @@ pub fn deploy_in_process(
 /// journal.
 #[must_use]
 pub fn plan_in_process(network: &mut Network, plan: Plan, journal: Journal, keys: &KeyRing) -> Report {
-  drive(network, plan, journal, keys, true, &mut |_| {}).0
-}
-
-fn drive(
-  network: &mut Network,
-  plan: Plan,
-  journal: Journal,
-  keys: &KeyRing,
-  dry_run: bool,
-  on_record: &mut dyn FnMut(&Record),
-) -> (Report, Vec<Record>) {
-  let mut records = Vec::new();
-  let mut engine = Engine::new(plan, journal, dry_run, now(network));
+  let mut run = Run::new(network, plan, journal, true);
   loop {
-    let wanted = engine.next(now(network));
-    let written = engine.take_records();
-    for record in &written {
-      on_record(record);
-    }
-    records.extend(written);
-    let request = match wanted {
-      Next::Done(report) => return (report, records),
-      Next::Request(r) => r,
-    };
-    let response = match request {
-      Request::Local {
-        chain,
-        command,
-        preflight,
-      } => Response::Local(
-        match network.local(
-          chain,
-          &command,
-          LocalOptions {
-            preflight,
-            skip_signatures: true,
-            rewind_depth: 0,
-          },
-        ) {
-          Ok(LocalResult::Legacy(r) | LocalResult::Preflight(r)) => Ok(Box::new(r)),
-          Ok(LocalResult::MetadataFailure(errors)) => Err(format!("Metadata validation failed: {}", errors.join(", "))),
-          Err(e) => Err(e.to_string()),
-        },
-      ),
-      Request::Send { chain, command } => Response::Sent(
-        network
-          .submit_batch(chain, &[command])
-          .and_then(|keys| network.mine().map(|()| keys))
-          .map_err(|e| e.to_string()),
-      ),
-      Request::Poll { chain, keys, .. } => Response::Polled(Ok(
-        keys
-          .iter()
-          .filter_map(|k| network.poll_confirmed(chain, k, 0))
-          .collect(),
-      )),
-      Request::Sign {
+    match run.resume(network, &mut |_| {}) {
+      Halt::Done(report) => return report,
+      Halt::Sign {
         hash,
         payload,
         keys: wanted,
         ..
-      } => Response::Signed(keys.sign_held(&hash, &payload, &wanted).and_then(|sigs| {
-        sigs
-          .into_iter()
-          .map(|(public, sig)| sig.map(UserSig::Ed25519).ok_or(format!("no secret key for {public}")))
-          .collect()
-      })),
-      Request::Collect { .. } => Response::Collected(Err("offline signing is not available in process".to_owned())),
-    };
-    engine.answer(response);
+      } => run.answer(signed_with(keys, &hash, &payload, &wanted)),
+    }
+  }
+}
+
+fn signed_with(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String]) -> Result<Vec<UserSig>, String> {
+  keys.sign_held(hash, payload, wanted).and_then(|sigs| {
+    sigs
+      .into_iter()
+      .map(|(public, sig)| sig.map(UserSig::Ed25519).ok_or(format!("no secret key for {public}")))
+      .collect()
+  })
+}
+
+/// Where a run on an in-process network stops: for signatures it cannot
+/// make itself, or with the report.
+#[derive(Clone, Debug)]
+pub enum Halt {
+  /// Signatures of `hash` by each of `keys` (public keys), in order;
+  /// `payload` is the command text they sign.
+  Sign {
+    step: String,
+    chain: ChainId,
+    hash: PactHash,
+    payload: String,
+    keys: Vec<String>,
+  },
+  Done(Report),
+}
+
+/// A deploy on an in-process network that hands each signing to its
+/// caller, as a browser hands it to a wallet: [`resume`](Self::resume)
+/// runs it to its next signature or its end, and [`answer`](Self::answer)
+/// gives the signatures. The network's own requests are answered here.
+pub struct Run {
+  engine: Engine,
+  /// The records the run wrote for the journal, in order.
+  pub records: Vec<Record>,
+}
+
+impl Run {
+  /// A run of `plan` after `journal`; a deploy (not a dry run) into an
+  /// empty journal starts it with the network's record.
+  #[must_use]
+  pub fn new(network: &Network, plan: Plan, journal: Journal, dry_run: bool) -> Self {
+    let mut records = Vec::new();
+    if journal.records.is_empty() && !dry_run {
+      records.push(Record::Network {
+        network_id: plan.network_id.clone(),
+        genesis: genesis(network),
+      });
+    }
+    Self {
+      engine: Engine::new(plan, journal, dry_run, now(network)),
+      records,
+    }
+  }
+
+  /// Runs until a signature is needed or the run ends.
+  pub fn resume(&mut self, network: &mut Network, on_record: &mut dyn FnMut(&Record)) -> Halt {
+    loop {
+      let wanted = self.engine.next(now(network));
+      let written = self.engine.take_records();
+      for record in &written {
+        on_record(record);
+      }
+      self.records.extend(written);
+      let request = match wanted {
+        Next::Done(report) => return Halt::Done(report),
+        Next::Request(r) => r,
+      };
+      let response = match request {
+        Request::Local {
+          chain,
+          command,
+          preflight,
+        } => Response::Local(
+          match network.local(
+            chain,
+            &command,
+            LocalOptions {
+              preflight,
+              skip_signatures: true,
+              rewind_depth: 0,
+            },
+          ) {
+            Ok(LocalResult::Legacy(r) | LocalResult::Preflight(r)) => Ok(Box::new(r)),
+            Ok(LocalResult::MetadataFailure(errors)) => {
+              Err(format!("Metadata validation failed: {}", errors.join(", ")))
+            },
+            Err(e) => Err(e.to_string()),
+          },
+        ),
+        Request::Send { chain, command } => Response::Sent(
+          network
+            .submit_batch(chain, &[command])
+            .and_then(|keys| network.mine().map(|()| keys))
+            .map_err(|e| e.to_string()),
+        ),
+        Request::Poll { chain, keys, .. } => Response::Polled(Ok(
+          keys
+            .iter()
+            .filter_map(|k| network.poll_confirmed(chain, k, 0))
+            .collect(),
+        )),
+        Request::Sign {
+          step,
+          chain,
+          hash,
+          payload,
+          keys,
+        } => {
+          return Halt::Sign {
+            step,
+            chain,
+            hash,
+            payload,
+            keys,
+          };
+        },
+        Request::Collect { .. } => Response::Collected(Err("offline signing is not available in process".to_owned())),
+      };
+      self.engine.answer(response);
+    }
+  }
+
+  /// The signatures the last [`Halt::Sign`] asked for, in its order, or
+  /// why there are none.
+  pub fn answer(&mut self, signatures: Result<Vec<UserSig>, String>) {
+    self.engine.answer(Response::Signed(signatures));
   }
 }
 

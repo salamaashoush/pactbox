@@ -32,6 +32,17 @@ pub enum EcCurve {
   P521,
 }
 
+impl EcCurve {
+  #[must_use]
+  pub const fn name(self) -> &'static str {
+    match self {
+      Self::P256 => "P-256",
+      Self::P384 => "P-384",
+      Self::P521 => "P-521",
+    }
+  }
+}
+
 const ALG_EDDSA: i128 = -8;
 const ALG_ES256: i128 = -7;
 const KTY_OKP: i128 = 1;
@@ -84,8 +95,14 @@ pub fn parse_webauthn_public_key(bytes: &[u8]) -> Option<WebAuthnPublicKey> {
       };
       let on_curve = match curve {
         EcCurve::P256 => p256::ecdsa::VerifyingKey::from_sec1_bytes(&key.sec1).is_ok(),
+        #[cfg(feature = "webauthn-p384-p521")]
         EcCurve::P384 => p384::ecdsa::VerifyingKey::from_sec1_bytes(&key.sec1).is_ok(),
+        #[cfg(feature = "webauthn-p384-p521")]
         EcCurve::P521 => p521::ecdsa::VerifyingKey::from_sec1_bytes(&key.sec1).is_ok(),
+        // Kept, so that verifying reports the curve rather than a key it
+        // cannot read.
+        #[cfg(not(feature = "webauthn-p384-p521"))]
+        EcCurve::P384 | EcCurve::P521 => true,
       };
       if !on_curve {
         return None;

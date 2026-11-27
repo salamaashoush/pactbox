@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 
+use kda_pact_api::UserSig;
 use kda_pact_network::{ChainGraph, ChainwebVersion, Mining, Network, NetworkConfig};
 use kda_pact_project::{
-  Journal, KeyRing, Plan, PlanInput, PlanOptions, ProjectFiles, Status, TargetModules, deploy_in_process, dev_accounts,
-  scaffold,
+  Halt, Journal, KeyRing, Plan, PlanInput, PlanOptions, ProjectFiles, Run, Status, TargetModules, deploy_in_process,
+  dev_accounts, scaffold,
 };
 
 #[test]
@@ -86,4 +87,68 @@ fn a_project_in_memory_deploys_to_an_in_process_network() {
   let outcome = refused.outcomes.iter().find(|o| o.step == "pact/todos.pact").unwrap();
   assert_eq!(outcome.status, Status::Refused, "{outcome:#?}");
   assert!(outcome.detail.contains("undefined-thing"), "{}", outcome.detail);
+}
+
+#[test]
+fn a_run_hands_each_signature_to_its_caller() {
+  let files: BTreeMap<String, String> = scaffold("todos")
+    .unwrap()
+    .into_iter()
+    .map(|f| (f.path, f.contents.replace("chains = \"petersen\"", "chains = 2")))
+    .collect();
+  let project = ProjectFiles::from_memory(&files).unwrap();
+  let mut network = Network::new(NetworkConfig {
+    version: ChainwebVersion {
+      name: "development".to_owned(),
+      ..ChainwebVersion::development_with(ChainGraph::parse("2").unwrap())
+    },
+    mining: Mining::Manual,
+    ..NetworkConfig::development()
+  })
+  .unwrap();
+  let net = &project.manifest.networks["local"];
+  let mut keys = KeyRing::load("todos", net, false, false, &|_| None, &|_, _| {
+    Err("no keystore".to_owned())
+  })
+  .unwrap();
+  for a in dev_accounts("todos", net) {
+    keys.insert(a.name.clone(), a.key());
+  }
+  let input = PlanInput {
+    target: TargetModules::development(&kda_pact_network::prelude()).unwrap(),
+    dependencies: Vec::new(),
+  };
+  let plan = Plan::build(&project, "local", &keys, PlanOptions::default(), input).unwrap();
+
+  let mut run = Run::new(&network, plan, Journal::default(), false);
+  let mut asked = 0;
+  let mut refused_once = false;
+  let report = loop {
+    match run.resume(&mut network, &mut |_| {}) {
+      Halt::Done(report) => break report,
+      Halt::Sign { hash, keys: wanted, .. } => {
+        asked += 1;
+        if refused_once {
+          let sigs = wanted
+            .iter()
+            .map(|public| UserSig::Ed25519(keys.secret(public).unwrap().sign(&hash)))
+            .collect();
+          run.answer(Ok(sigs));
+        } else {
+          refused_once = true;
+          run.answer(Err("declined in the wallet".to_owned()));
+        }
+      },
+    }
+  };
+  assert!(asked > 1, "{asked}");
+  // The declined step fails with the signer's reason; the rest are signed and land.
+  let failed: Vec<_> = report.outcomes.iter().filter(|o| o.status == Status::Failed).collect();
+  assert_eq!(failed.len(), 1, "{:#?}", report.outcomes);
+  assert!(
+    failed[0].detail.contains("declined in the wallet"),
+    "{}",
+    failed[0].detail
+  );
+  assert!(report.outcomes.iter().any(|o| o.status == Status::Done));
 }

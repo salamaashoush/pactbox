@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-kda-pact-api.workspace = true
+kda-pact-api = { workspace = true, features = ["vm"] }
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
 kda-pact-ir.workspace = true

@@ -1,0 +1,26 @@
+[package]
+name = "kda-pact-bindings"
+description = "The JavaScript packages' API, defined once in plain Rust: the runtime surface apps use, which the wasm and napi adapters expose unchanged"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kda-pact-accounts.workspace = true
+kda-chainweb-sync.workspace = true
+kda-chainweb-version.workspace = true
+kda-pact-api.workspace = true
+kda-pact-crypto.workspace = true
+kda-pact-db.workspace = true
+kda-pact-num.workspace = true
+kda-pact-value.workspace = true
+
+[dev-dependencies]
+kda-pact-crypto = { workspace = true, features = ["webauthn-p384-p521"] }
+kda-pact-num.workspace = true

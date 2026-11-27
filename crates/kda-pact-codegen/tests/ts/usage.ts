@@ -1,7 +1,7 @@
 // An application's use of generated modules: what must type-check, and,
 // under `@ts-expect-error`, what must not.
 
-import { decimal, time, type ModRef, type PactDecimal } from "@pact-toolbox/client";
+import { decimal, time, type ManagedCapability, type ModRef, type PactDecimal } from "@pact-toolbox/wasm";
 import { coin, escrow, fungibleV2, guards } from "./index";
 import type { Deal } from "./escrow";
 
@@ -20,8 +20,7 @@ escrow.echoUnits(9007199254740993n);
 // @ts-expect-error an integer is a bigint, never a number
 escrow.echoUnits(10);
 
-const transfer = coin.cap.TRANSFER("k:alice", "k:bob", amount);
-const managed: "amount" = transfer.managed;
+const transfer: ManagedCapability<"amount"> = coin.cap.TRANSFER("k:alice", "k:bob", amount);
 coin.cap.GAS();
 coin.event.TRANSFER.match([]).map(([sender, receiver, moved]) => [sender, receiver, moved satisfies PactDecimal]);
 
@@ -53,4 +52,4 @@ escrow.openDeal(
 );
 escrow.pact.settle("id", fee);
 
-export const used = [precision, balance, managed, crosschain, fungible, minimum];
+export const used = [precision, balance, transfer, crosschain, fungible, minimum];
