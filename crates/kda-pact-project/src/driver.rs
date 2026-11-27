@@ -9,14 +9,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use kda_chainweb_sync::{NodeApi, RestError};
-use kda_pact_api::{LocalOptions, UserSig};
+use kda_pact_api::{Command, LocalOptions, SigData, UserSig, add_sigs};
 use kda_pact_crypto::PactHash;
 use kda_pact_value::Time;
 
 use crate::engine::{Engine, Next, Report, Request, Response};
+use crate::external::{self, SignRequest};
 use crate::files::ProjectFiles;
 use crate::journal::{Journal, Record};
-use crate::keys::{KeyError, KeyRing, dev_accounts};
+use crate::keys::{Key, KeyError, KeyRing, dev_accounts};
 use crate::manifest::NetworkKind;
 use crate::plan::{Plan, PlanError, PlanOptions};
 
@@ -82,7 +83,7 @@ pub fn deploy(
   project: &ProjectFiles,
   network: &str,
   options: &DeployOptions,
-  env: &dyn Fn(&str) -> Option<String>,
+  secrets: &Secrets<'_>,
 ) -> Result<Report, DeployError> {
   let manifest = &project.manifest;
   let net = manifest
@@ -90,7 +91,15 @@ pub fn deploy(
     .get(network)
     .ok_or_else(|| DeployError::Plan(PlanError::NoNetwork(network.to_owned())))?;
   let name = manifest.project.as_ref().map_or("", |p| p.name.as_str());
-  let mut keys = KeyRing::load(name, net, options.dry_run, env).map_err(DeployError::Keys)?;
+  let mut keys = KeyRing::load(
+    name,
+    net,
+    options.dry_run,
+    options.plan.offline_sign,
+    secrets.env,
+    secrets.keystore,
+  )
+  .map_err(DeployError::Keys)?;
   // A local network's genesis accounts pay for gas and administer `ns`
   // there, whether or not the manifest names them.
   for account in dev_accounts(name, net) {
@@ -117,6 +126,8 @@ pub fn deploy(
     let (file, journal) = JournalFile::open(&dir, &plan.network_id, &genesis, plan.local)?;
     (Some(file), journal)
   };
+  let pending = dir.join("pending");
+  let offline = options.plan.offline_sign;
   let mut engine = Engine::new(plan, journal, options.dry_run, now());
   loop {
     let wanted = engine.next(now());
@@ -126,14 +137,40 @@ pub fn deploy(
     match wanted {
       Next::Done(report) => return Ok(report),
       Next::Request(request) => {
-        let response = perform(&mut api, &keys, request, options.poll_interval);
+        let response = match request {
+          Request::Sign {
+            step,
+            chain,
+            hash,
+            payload,
+            keys: wanted,
+          } => sign(
+            &keys,
+            &hash,
+            &payload,
+            &wanted,
+            offline.then(|| pending_file(&pending, &step, chain)),
+          ),
+          Request::Collect { step, chain, hash, .. } => {
+            Response::Collected(collect(&pending_file(&pending, &step, chain), &hash))
+          },
+          request => perform(&mut api, request, options.poll_interval),
+        };
         engine.answer(response);
       },
     }
   }
 }
 
-fn perform(api: &mut NodeApi, keys: &KeyRing, request: Request, poll_interval: Duration) -> Response {
+/// Where a step's sources of key material come from: environment
+/// variables, and the keystore (a key by name, only its public key when
+/// asked for that).
+pub struct Secrets<'a> {
+  pub env: &'a dyn Fn(&str) -> Option<String>,
+  pub keystore: &'a dyn Fn(&str, bool) -> Result<Key, String>,
+}
+
+fn perform(api: &mut NodeApi, request: Request, poll_interval: Duration) -> Response {
   match request {
     Request::Local {
       chain,
@@ -160,29 +197,97 @@ fn perform(api: &mut NodeApi, keys: &KeyRing, request: Request, poll_interval: D
       }
       Response::Polled(api.poll(chain, &keys).map_err(|e| e.to_string()))
     },
-    Request::Sign {
-      hash,
-      payload,
-      keys: wanted,
-    } => Response::Signed(sign(keys, &hash, &payload, &wanted)),
+    Request::Sign { .. } | Request::Collect { .. } => Response::Signed(Err("not a node request".to_owned())),
   }
 }
 
 /// Signs what the engine asks for, after checking that the hash is the
-/// payload's: a signer never signs a hash it did not compute.
-fn sign(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String]) -> Result<Vec<UserSig>, String> {
-  if PactHash::of(payload.as_bytes()) != *hash {
-    return Err("the hash to sign is not the payload's".to_owned());
+/// payload's: a signer never signs a hash it did not compute. Each key
+/// signs in process, through its signer program, or, with `offline`, its
+/// signature is left to gather in that file, which is written with the
+/// signatures this process could make.
+fn sign(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String], offline: Option<PathBuf>) -> Response {
+  let mut sigs = match keys.sign_held(hash, payload, wanted) {
+    Ok(s) => s,
+    Err(e) => return Response::Signed(Err(e)),
+  };
+  for (public, sig) in &mut sigs {
+    if sig.is_some() {
+      continue;
+    }
+    if let Some(program) = keys.external(public) {
+      let request = SignRequest {
+        public: public.clone(),
+        hash: *hash,
+        payload: payload.to_owned(),
+      };
+      match external::sign(program, &request) {
+        Ok(s) => *sig = Some(s),
+        Err(e) => return Response::Signed(Err(e)),
+      }
+    } else if offline.is_none() {
+      return Response::Signed(Err(format!(
+        "no secret key for {public}; pass --offline-sign to gather its signature offline"
+      )));
+    }
   }
-  wanted
-    .iter()
-    .map(|public| {
-      keys
-        .secret(public)
-        .map(|k| UserSig::Ed25519(k.sign(hash)))
-        .ok_or_else(|| format!("no secret key for {public}"))
-    })
-    .collect()
+  match offline {
+    Some(path) if sigs.iter().any(|(_, s)| s.is_none()) => {
+      let data = SigData {
+        hash: *hash,
+        sigs,
+        cmd: Some(payload.to_owned()),
+      };
+      let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, data.to_yaml()));
+      match written {
+        Ok(()) => Response::Pending(path.display().to_string()),
+        Err(e) => Response::Signed(Err(format!("{}: {e}", path.display()))),
+      }
+    },
+    _ => Response::Signed(Ok(
+      sigs.into_iter().filter_map(|(_, s)| s.map(UserSig::Ed25519)).collect(),
+    )),
+  }
+}
+
+/// Where a step's signatures are gathered offline.
+fn pending_file(dir: &Path, step: &str, chain: kda_chainweb_version::ChainId) -> PathBuf {
+  let step: String = step
+    .chars()
+    .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+    .collect();
+  dir.join(format!("{step}-{chain}.yaml"))
+}
+
+/// The command in a pending file once every signature is in: the file as
+/// written, signed by `pact sign` and merged by `pact combine-sigs`, or the
+/// command those print once complete.
+fn collect(path: &Path, hash: &PactHash) -> Result<Command, String> {
+  let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+  let command = match SigData::from_yaml(&text) {
+    Ok(data) => {
+      let missing = data.sigs.iter().filter(|(_, s)| s.is_none()).count();
+      if missing > 0 {
+        return Err(format!(
+          "{missing} of {} signatures still missing in {}",
+          data.sigs.len(),
+          path.display()
+        ));
+      }
+      let json = add_sigs(data, &[], true).map_err(|e| format!("{}: {e}", path.display()))?;
+      Command::from_json(&json).map_err(|e| format!("{}: {e}", path.display()))?
+    },
+    Err(_) => Command::from_json(text.trim())
+      .map_err(|e| format!("{}: not signature data or a command: {e}", path.display()))?,
+  };
+  if command.hash == *hash {
+    Ok(command)
+  } else {
+    Err(format!("{} holds another command than the one waiting", path.display()))
+  }
 }
 
 /// Where a network's journal lives.

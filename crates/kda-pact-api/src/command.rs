@@ -522,6 +522,39 @@ pub(crate) fn decode_scheme(at: At<'_>) -> Decoded<Scheme> {
 }
 
 impl SigCapability {
+  /// A capability written as Pact source, `(coin.TRANSFER "a" "b" 1.0)`:
+  /// a qualified name applied to literal arguments (strings, numbers,
+  /// booleans, lists and objects of them), as a manifest or a wallet
+  /// writes a signer's capability list.
+  ///
+  /// # Errors
+  ///
+  /// Text that does not parse, is not an application of a qualified name,
+  /// or has an argument that is not a literal.
+  pub fn parse(text: &str) -> Result<Self, String> {
+    use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile};
+    let parsed = kda_pact_syntax::parse(text, kda_pact_syntax::Entry::Expr);
+    if !parsed.errors.is_empty() {
+      return Err(format!("{text}: not a Pact expression"));
+    }
+    let Some(Item::Expr(Expr::App(app))) = SourceFile::new(text, &parsed).items().next() else {
+      return Err(format!("{text}: expected (module.CAPABILITY args...)"));
+    };
+    let name = match app.head() {
+      Some(Expr::Var(v)) => match v.parts() {
+        Some(NameParts::Qualified { .. }) => QualifiedName::parse(v.syntax().text()),
+        _ => None,
+      },
+      _ => None,
+    }
+    .ok_or_else(|| format!("{text}: a capability is named module.CAPABILITY or ns.module.CAPABILITY"))?;
+    let args = app
+      .args()
+      .map(|a| literal(a).ok_or_else(|| format!("{text}: `{}` is not a literal", a.syntax().text())))
+      .collect::<Result<Vec<_>, _>>()?;
+    Ok(Self { name, args })
+  }
+
   pub(crate) fn write_json(&self, out: &mut String) {
     let mut o = ObjectWriter::new(out);
     string(o.key("name"), &self.name.to_string());
@@ -568,5 +601,33 @@ impl Verifier {
     let proof = json::pact_value(o.required("proof")?.at())?;
     let clist = o.required("clist")?.at().list(SigCapability::decode)?;
     Ok(Self { name, proof, clist })
+  }
+}
+
+/// A literal's value: what a capability's arguments may be.
+fn literal(e: kda_pact_syntax::ast::Expr<'_>) -> Option<PactValue> {
+  use kda_pact_syntax::ast::Expr;
+  match e {
+    Expr::String(s) => s.token()?.string_value().map(|v| PactValue::String(v.into())),
+    Expr::Integer(_) | Expr::Decimal(_) => match parse_num_literal(e.syntax().text())? {
+      NumLiteral::Integer(i) => Some(PactValue::Integer(i)),
+      NumLiteral::Decimal(d) => Some(PactValue::Decimal(d)),
+    },
+    Expr::Bool(b) => Some(PactValue::Bool(b.value())),
+    Expr::List(l) => l
+      .items()
+      .map(literal)
+      .collect::<Option<Vec<_>>>()
+      .map(|items| PactValue::List(items.into())),
+    Expr::Object(o) => o
+      .fields()
+      .map(|f| {
+        let key = f.key()?;
+        let key = key.string_value().unwrap_or_else(|| key.text().to_owned());
+        Some((kda_pact_value::names::Field(key.into()), literal(f.value()?)?))
+      })
+      .collect::<Option<Vec<_>>>()
+      .map(|fields| PactValue::Object(std::sync::Arc::new(kda_pact_value::Object::from_fields(fields)))),
+    _ => None,
   }
 }

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
-use kda_pact_repl::check::{Diagnostic, Severity, check};
+use kda_pact_packages::PackageHost;
+use kda_pact_repl::check::{Diagnostic, Disk, Host, Severity, analyze};
 use kda_pact_repl::test_runner;
 use serde_json::json;
 
@@ -38,13 +39,21 @@ pub(crate) fn run(args: &CheckArgs, style: Style) -> ExitCode {
       return ExitCode::from(2);
     },
   };
+  let packages = match crate::package::locked_here().map(|r| PackageHost::new(&r)).transpose() {
+    Ok(p) => p,
+    Err(e) => {
+      eprintln!("pact: packages: {e}");
+      None
+    },
+  };
+  let host: &dyn Host = packages.as_ref().map_or(&Disk, |p| p);
   let mut reports = Vec::with_capacity(files.len());
   let mut unreadable = false;
   for file in &files {
     let name = file.to_string_lossy().into_owned();
     match std::fs::read_to_string(file) {
       Ok(text) => {
-        let diagnostics = check(&name, &text);
+        let diagnostics = analyze(&name, &text, host).diagnostics;
         reports.push((name, diagnostics));
       },
       Err(e) => {

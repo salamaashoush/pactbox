@@ -10,19 +10,27 @@ mod decode;
 mod driver;
 mod engine;
 mod error;
+pub mod external;
 mod files;
+mod inprocess;
 mod journal;
+#[cfg(feature = "node")]
+pub mod keychain;
 mod keys;
+mod keystore;
 mod manifest;
 mod plan;
 mod scaffold;
+mod surface;
 
 #[cfg(feature = "node")]
-pub use driver::{DeployError, DeployOptions, deploy, journal_dir};
+pub use driver::{DeployError, DeployOptions, Secrets, deploy, journal_dir};
 pub use engine::{Engine, Next, Outcome, Report, Request, Response, Status};
 pub use files::{LoadError, ProjectFiles, SourceFile, find_root, glob_matches, stamps};
+pub use inprocess::{deploy_in_process, genesis};
 pub use journal::{Journal, JournalError, Pending, Record};
 pub use keys::{DevAccount, Key, KeyError, KeyRing, dev_accounts};
+pub use keystore::{Keystore, KeystoreError, StoredKey};
 pub use plan::{
   BLOCK_GAS_LIMIT, DEV_FUNDING, FileStep, Form, GasPayment, Plan, PlanError, PlanOptions, Step, StepKind, TxStep,
 };

@@ -6,11 +6,16 @@
 //! Structured results cross to JavaScript as JSON text, which keeps the
 //! boundary to strings and lets native tests call the same functions.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kda_pact_fmt::FormatOptions;
 use kda_pact_ir::{ModuleData, Span};
 use kda_pact_lsp::{Message, Session};
+use kda_pact_network::{ChainwebVersion, Mining, Network, NetworkConfig, prelude};
+use kda_pact_project::{
+  Journal, KeyRing, NetworkKind, Plan, PlanOptions, ProjectFiles, deploy_in_process, dev_accounts,
+};
 use kda_pact_repl::check::{self, DiagnosticKind, Severity};
 use kda_pact_repl::files::{Files, Memory};
 use kda_pact_repl::select::{TestSelector, select};
@@ -38,6 +43,8 @@ pub struct Playground {
   capture: Capture,
   /// Lines of `capture` already returned.
   seen: usize,
+  /// The in-browser network deploys go to, with its journal.
+  devnet: Option<Devnet>,
 }
 
 impl Default for Playground {
@@ -59,6 +66,7 @@ impl Playground {
       repl,
       capture,
       seen: 0,
+      devnet: None,
     }
   }
 
@@ -77,6 +85,23 @@ impl Playground {
   #[must_use]
   pub fn files(&self) -> String {
     Value::from(self.files.paths()).to_string()
+  }
+
+  /// Deploys the files' project (their `pact.toml`) to an in-browser
+  /// network of its local network's chains, kept between calls as `pact
+  /// dev` keeps its network, with the engine `pact deploy` runs: the report
+  /// as JSON (`namespace`, `ok`, `outcomes`), or `{"error": ...}`.
+  pub fn deploy(&mut self) -> String {
+    let files: BTreeMap<String, String> = self
+      .files
+      .paths()
+      .into_iter()
+      .filter_map(|p| self.files.read(&p).ok().map(|t| (p, t)))
+      .collect();
+    match deploy(&mut self.devnet, &files) {
+      Ok(report) => report,
+      Err(e) => json!({ "error": e }).to_string(),
+    }
   }
 
   /// Starts a fresh session; the files stay.
@@ -390,4 +415,56 @@ impl LanguageServer {
       .collect();
     Value::from(messages).to_string()
   }
+}
+
+/// An in-browser network and the journal of what was deployed to it.
+struct Devnet {
+  graph: String,
+  network: Network,
+  journal: Journal,
+}
+
+fn deploy(devnet: &mut Option<Devnet>, files: &BTreeMap<String, String>) -> Result<String, String> {
+  let project = ProjectFiles::from_memory(files).map_err(|e| e.to_string())?;
+  let manifest = &project.manifest;
+  let (name, net) = manifest
+    .networks
+    .iter()
+    .find(|(_, n)| matches!(n.kind, NetworkKind::Local(_)))
+    .ok_or("pact.toml has no local network")?;
+  let NetworkKind::Local(local) = &net.kind else {
+    return Err("pact.toml has no local network".to_owned());
+  };
+  if devnet.as_ref().is_none_or(|d| d.graph != local.chains.name()) {
+    let network = Network::new(NetworkConfig {
+      version: ChainwebVersion {
+        name: "development".to_owned(),
+        ..ChainwebVersion::development_with(local.chains.clone())
+      },
+      mining: Mining::Manual,
+      packages: prelude(),
+      ..NetworkConfig::development()
+    })
+    .map_err(|e| e.to_string())?;
+    *devnet = Some(Devnet {
+      graph: local.chains.name().to_owned(),
+      network,
+      journal: Journal::default(),
+    });
+  }
+  let Some(devnet) = devnet.as_mut() else {
+    return Err("no network".to_owned());
+  };
+  let project_name = manifest.project.as_ref().map_or("", |p| p.name.as_str());
+  let mut keys = KeyRing::load(project_name, net, false, false, &|_| None, &|key, _| {
+    Err(format!("keystore key `{key}`: the browser has no keystore"))
+  })
+  .map_err(|e| e.to_string())?;
+  for account in dev_accounts(project_name, net) {
+    keys.insert(format!("development account {}", account.name), account.key());
+  }
+  let plan = Plan::build(&project, name, &keys, PlanOptions::default()).map_err(|e| e.to_string())?;
+  let (report, records) = deploy_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys);
+  devnet.journal.records.extend(records);
+  Ok(report.to_json())
 }

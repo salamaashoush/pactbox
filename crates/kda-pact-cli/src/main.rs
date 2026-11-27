@@ -8,9 +8,12 @@ mod deploy;
 mod dev;
 mod fmt;
 mod interactive;
+mod key;
 mod keygen;
 mod new;
 mod node;
+mod offline;
+mod package;
 mod request;
 mod style;
 mod test;
@@ -96,6 +99,16 @@ enum Command {
   /// Deploy the project to one of its networks: install what is absent,
   /// upgrade what changed, skip what is in place.
   Deploy(deploy::DeployArgs),
+  /// Add a dependency to pact.toml (a path, a git repository at a commit
+  /// or tag, or modules on a network) and pin it in pact.lock.
+  Add(package::AddArgs),
+  /// Remove a dependency from pact.toml and pact.lock.
+  Remove(package::RemoveArgs),
+  /// Resolve dependencies again from pact.toml and rewrite pact.lock.
+  Update(package::UpdateArgs),
+  /// Copy every fetched dependency into vendor/, which pact then reads
+  /// them from.
+  Vendor,
   /// Send a command built from a request YAML file to a network of the
   /// project; prints its request key.
   Send(node::SendArgs),
@@ -104,6 +117,16 @@ enum Command {
   Local(node::LocalArgs),
   /// The results of sent commands, by request key.
   Poll(node::PollArgs),
+  /// Manage the keystore: keys sealed under a passphrase, outside any
+  /// project.
+  #[command(subcommand)]
+  Key(key::KeyCommand),
+  /// Add signatures to signature data, as `pact request --unsigned` and
+  /// `pact deploy --offline-sign` write it.
+  Sign(offline::SignArgs),
+  /// Merge copies of one command's signature data signed by different
+  /// signers.
+  CombineSigs(offline::CombineArgs),
   /// Build a signed command from a request YAML file, as JSON for `/send`
   /// or `/local`, or the YAML for offline signing.
   Request(request::RequestArgs),
@@ -218,6 +241,14 @@ impl SessionArgs {
         }
         chains
       }),
+      packages: package::locked_here()
+        .map(|r| {
+          kda_pact_packages::roots(&r)
+            .into_iter()
+            .map(|(name, dir)| (name, dir.to_string_lossy().into_owned()))
+            .collect()
+        })
+        .unwrap_or_default(),
       ..ReplConfig::default()
     }
   }
@@ -310,9 +341,16 @@ fn main() -> ExitCode {
     Command::New(args) => new::run(&args),
     Command::Dev(args) => dev::run(&args, style),
     Command::Deploy(args) => deploy::run(&args, style),
+    Command::Add(args) => package::add(&args),
+    Command::Remove(args) => package::remove(&args),
+    Command::Update(args) => package::update(&args),
+    Command::Vendor => package::vendor(),
     Command::Send(args) => node::send(&args),
     Command::Local(args) => node::local(&args),
     Command::Poll(args) => node::poll(&args),
+    Command::Key(command) => key::run(&command),
+    Command::Sign(args) => offline::sign(&args),
+    Command::CombineSigs(args) => offline::combine(&args),
     Command::Request(args) => request::run(&args),
     Command::Server(args) => match (&args.config, args.chains.clone()) {
       (Some(config), _) => server(config),
@@ -325,10 +363,15 @@ fn main() -> ExitCode {
         miner: args
           .miner_account
           .map_or_else(Miner::none, |account| Miner::new(account, args.miner_key)),
+        packages: if args.genesis {
+          kda_pact_network::prelude()
+        } else {
+          Vec::new()
+        },
       }),
       (None, None) => ExitCode::FAILURE,
     },
-    Command::Lsp => match kda_pact_lsp::run_stdio() {
+    Command::Lsp => match kda_pact_lsp::run_stdio(Some(std::sync::Arc::new(package::EditorPackages))) {
       Ok(()) => ExitCode::SUCCESS,
       Err(e) => {
         eprintln!("pact lsp: {e}");

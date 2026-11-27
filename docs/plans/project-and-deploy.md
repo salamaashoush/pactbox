@@ -314,7 +314,9 @@ signers = [{ name = "deployer" }]
   `upgrade`, `once`, the default, or `always`), `chains`, `check` and
   `signers`. Inline `data` is TOML turned into message data; a TOML float
   is refused, since it cannot carry a Pact decimal, and a decimal is
-  written as Pact's JSON writes it, `{ decimal = "1.5" }`.
+  written as Pact's JSON writes it, `{ decimal = "1.5" }`. A signer's
+  `caps` are capabilities written as Pact source, `(coin.TRANSFER "a" "b"
+  1.0)`, literal arguments only, checked when the manifest is read.
 
 Every key has one spelling, kebab-case as in Cargo. An unknown key, a
 wrong type, or a value out of range is an error with the file, line,
@@ -488,14 +490,19 @@ governance on chain: a keyset-governed module needs its keyset's keys, a
 capability-governed module whatever its `GOV` capability enforces. Nothing
 in the deployer bypasses governance, locally included.
 
-Before any transaction is sent, each upgrade is compared with the code on
-chain: both are lowered and type checked (`kda_pact_repl::check::analyze`,
-whose signatures are the type checker's), and the upgrade is refused if it
-removes or changes the type of a public `defun`, `defcap`, `defpact`,
-`defconst` or `defschema` field, drops an `implements`, changes a table's
-schema, or changes governance. Interfaces are refused on any change, since
-Pact cannot upgrade them. `--accept-breaking MODULE` names a module whose
-break is intended. The comparison is about callers; whether existing table
+Before any transaction is sent, every file is checked on every chain
+against the code on chain: both are lowered in their namespace by
+`kda-pact-ir` (through `kda_pact_repl::check::analyze`) and compared by
+their declared signatures (`kda-pact-project`'s `surface`). The upgrade is
+refused if it removes a definition or changes its kind, gives a `defun`,
+`defcap` or `defpact` another arity, types an argument differently, makes
+a callable return another declared type, types a `defconst` differently,
+changes a schema's fields or a table's schema, drops an `implements`, or
+changes governance. Adding definitions and dropping a type annotation
+break no caller. Interfaces are refused on any change, since Pact cannot
+upgrade them. `--accept-breaking MODULE` (full or bare name) names a module
+whose break is intended. Declared types, not inferred ones, are what
+callers can rely on, so the comparison uses them; whether existing table
 rows still read is Pact's own business at run time.
 
 ### 2.7 Gas
@@ -760,6 +767,14 @@ Service on Linux), which stores the passphrase, not the key. The
 primitives go in `kda-pact-crypto`, which owns every hash, signature and
 cipher; the keystore format and the keychain in `kda-pact-project`.
 
+The keystore directory is `$PACT_HOME/keys` when `PACT_HOME` is set (the
+packages cache uses the same root), else `pact/keys` in the platform's
+config directory. A passphrase is read from the terminal without echo, or
+from standard input's first line when that is not a terminal, for scripts.
+The keychain is opt-in: `pact key unlock NAME` checks the passphrase and has
+the keychain remember it, `pact key lock NAME` forgets it; a deploy asks
+the keychain first, then for the passphrase.
+
 Commands: `pact key new NAME`, `pact key import NAME` (a `pact keygen` key
 file or a kadena-cli plain key; HD wallets are deferred, 7), `pact key list`, `pact key export NAME`
 (public key, or with `--secret` after the passphrase), `pact key remove
@@ -810,32 +825,44 @@ A signer is anything that turns a payload hash into a `UserSig`:
 
 - Plain keys (environment, development accounts) and the keystore, in
   process.
-- External signers: an executable named in the manifest, spoken to over
-  standard input and output in JSON lines, versioned and opened with a
-  hello, as Cargo's credential providers are. A request carries the
-  public key and the whole payload, not only its hash, so the signer
-  recomputes the hash, shows the code, the network, the chain and the
-  capabilities, and can refuse; the answer is a signature or a refusal. Hardware
+- External signers: an executable named in the manifest, started with
+  the argument `--pact-signer` and spoken to over standard input and
+  output in JSON lines, as Cargo speaks to credential providers. It writes
+  a hello, `{"v":[1]}`; reads one request, `{"v":1,"op":"sign",
+  "public":..,"hash":..,"payload":..}`, which carries the whole payload so
+  the signer recomputes the hash, shows what it signs and can refuse; and
+  answers `{"ok":{"sig":..}}` or `{"err":{"message":..}}`. The deployer
+  verifies the signature before using it. `kda-pact-project::external`
+  holds both sides; `pact-keyfile-signer` is a reference signer over a key
+  file, used by the tests. Hardware
   wallets (Ledger's Kadena app), cloud KMS and remote signing services are
   separate programs, so their dependencies stay out of `pact`.
 - WebAuthn: browser only, through the wallet adapters; `kda-pact-api`
   already verifies WebAuthn signatures and builds them for tests.
-- Offline: `pact deploy --offline-sign` stops at each step that has
-  unsigned signers, writes the signature data `pact request --unsigned`
-  already writes (`kda-pact-api` `unsigned_sig_data`) to
-  `deployments/<network>/pending/<step>-<chain>.yaml`, and records the step
-  as waiting. Signers add signatures with `pact sign` (`add_sigs`) and
-  merge copies with `pact combine-sigs` (`combine_sigs`); `pact deploy`
-  then finds the completed files and sends them. The TTL of a command
-  waiting for signatures is the network's maximum, and an expired one is
+- Offline: `pact deploy --offline-sign` accepts signers known only by
+  their public key, signs what it holds, writes the signature data (the
+  format `pact request --unsigned` writes) to
+  `<journal dir>/pending/<step>-<chain>.yaml`, records the command as
+  `awaiting` in the journal and reports the step as waiting, which stops
+  the steps after it and exits non-zero. Signers sign their copy with
+  `pact sign FILE --key-file KEY` or `--keystore NAME` (`add_sigs`) and
+  the copies are merged with `pact combine-sigs` (`combine_sigs`); once the
+  pending file holds every signature, or the command they print, the next
+  `pact deploy` sends exactly that command. Commands built for offline
+  signing carry Chainweb's longest TTL, two days; an expired one is
   planned again.
 
 ## 5. Playground and the JS toolbox
 
 - The playground already runs the REPL in wasm over `kda-pact-repl`, which
   depends on `kda-pact-network`, so the in-process network runs in the
-  browser. A "Deploy" action runs the engine against it, with the dev
-  accounts as signers, and shows the same plan and journal as the CLI.
+  browser. `Playground.deploy()` (in `kda-pact-wasm`) runs the engine
+  against an in-browser network of the manifest's local chains with the
+  prelude, through `kda-pact-project`'s in-process driver
+  (`deploy_in_process`), the development accounts signing; commands are
+  created at the network's own clock, since a browser has no wall clock
+  the network can use. It returns the same report JSON as `pact deploy
+  --json`.
 - `@pact-toolbox/unplugin` spawns `pact dev` and reads `.pact/dev.json`;
   the dev wallet takes its accounts from there instead of the bundle.
 - `@pact-toolbox/client` exposes the engine (plan, run, journal) through
@@ -865,32 +892,34 @@ Reused as is:
 - `pact test --watch`'s polling watcher for `pact dev`'s redeploy.
 - `pact keygen` and `pact request`, unchanged.
 
-Built (phases 1 to 4 of section 7):
+Built (phases 1 to 6 and the Rust side of 8 of section 7):
 
 - `kda-pact-project`: the manifest (2.0), `pact new`'s scaffold, project
-  loading and globs, key material (`env` and development signers), the
-  plan (2.1 to 2.3, 2.10), the I/O-free engine (2.4 to 2.8: probes,
-  interface check before anything is sent, preflight gas, scoped signing,
-  polling, dry runs, resume from the journal), the journal (2.5) and, behind
-  the default `node` feature, the native driver over `NodeApi`.
-- `NodeApi` gained `send`, `local` and `poll` over `kda-pact-api`'s types
-  and `kda-chainweb-pact`'s `LocalOptions`; `kda-pact-api` gained
-  `CommandResult::from_preflight_json`, `PollResponse::from_json` and a
-  public `KeyFile::sign`; `kda-pact-server` gained `spawn_node` and
-  `bind_node_logging`, so `pact dev` logs requests to
-  `.pact/pact-server.log`.
+  loading from disk or memory, key material (development, `env`,
+  keystore, external signers), the plan (2.1 to 2.3, 2.10), the I/O-free
+  engine (2.4 to 2.8: probes, the interface and breaking-change check
+  before anything is sent, preflight gas, scoped signing including
+  `[[deploy]]` signers' `caps`, polling, dry runs, resume, offline
+  signatures), the journal (2.5), the keystore (4.3) and the external
+  signer protocol (4.6); behind the default `node` feature the native
+  driver over `NodeApi` and the OS keychain; without it, the in-process
+  driver the playground uses.
+- `kda-pact-crypto`: `argon2id`, `seal`/`open` (XChaCha20-Poly1305) and
+  `random_bytes`, pinned to OpenSSL's Argon2id and the XChaCha draft's
+  vector. `kda-pact-api`: `SigCapability::parse` for capabilities written
+  as Pact source.
 - CLI: `pact new`, `pact dev`, `pact deploy [--network] [--dry-run]
-  [--json] [--accept-namespace-change] [--rerun STEP]`, `pact send`,
-  `pact local [--preflight]`, `pact poll KEY... --chain N`.
+  [--json] [--accept-namespace-change] [--rerun STEP] [--accept-breaking
+  MODULE] [--offline-sign]`, `pact send`, `pact local [--preflight]`,
+  `pact poll`, `pact key new|import|list|export|remove|unlock|lock`, `pact
+  sign`, `pact combine-sigs`.
+- `kda-pact-wasm`: `Playground.deploy()`.
 
-Not yet: capability-scoped `caps` on `[[deploy]]` signers (refused at plan
-time), keystore and external signers (phase 6), the module signature diff
-of 2.6 (phase 5; interfaces are already refused), a deploy outside the
-home namespace (it waits for the packages binding, and the plan says so),
-and handing `[networks.local] packages` to the local network. `pact dev`
-starts its network through `NodeConfig`, so the prelude the packages work
-installs after genesis (`kda-pact-network`'s `install`) is there with
-nothing of its own.
+Not yet: a deploy outside the home namespace (it waits for the packages
+binding's units, and the plan says so), the packages in the plan (phase
+7, with the packages work's units), the playground's user interface for
+deploying and the native addon of phase 8, and handing `[networks.local]
+packages` to the local network.
 
 Changes to the earlier plans:
 

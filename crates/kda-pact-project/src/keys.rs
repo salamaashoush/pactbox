@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use kda_pact_api::KeyFile;
-use kda_pact_crypto::{blake2b_256, decode_base16, ed25519_public_key, encode_base16};
+use kda_pact_crypto::{PactHash, blake2b_256, decode_base16, ed25519_public_key, encode_base16};
 use kda_pact_network::genesis::ACCOUNTS;
 
 use crate::manifest::{Network, NetworkKind, SignerSource};
@@ -56,6 +56,7 @@ impl DevAccount {
     Key {
       public: self.public.clone(),
       secret: key_file(&self.secret),
+      external: None,
     }
   }
 }
@@ -79,6 +80,8 @@ pub struct Key {
   /// Absent where only the public key is known: enough to plan and to dry
   /// run, not to sign.
   pub secret: Option<KeyFile>,
+  /// The signer program that holds the secret instead.
+  pub external: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,10 +102,10 @@ pub enum KeyError {
     expected: String,
     found: String,
   },
-  /// A source this build cannot read keys from yet.
-  Unsupported {
+  /// The keystore could not give the key.
+  Keystore {
     signer: String,
-    source: &'static str,
+    message: String,
   },
   UnknownDevAccount {
     signer: String,
@@ -123,10 +126,7 @@ impl fmt::Display for KeyError {
         f,
         "signer `{signer}`: the secret key's public key is {found}, not {expected}"
       ),
-      Self::Unsupported { signer, source } => write!(
-        f,
-        "signer `{signer}`: {source} signers are not supported by this build; use `env`"
-      ),
+      Self::Keystore { signer, message } => write!(f, "signer `{signer}`: {message}"),
       Self::UnknownDevAccount { signer, account } => {
         write!(f, "signer `{signer}`: no development account `{account}`")
       },
@@ -145,7 +145,10 @@ pub struct KeyRing {
 impl KeyRing {
   /// Reads every signer of `network`. A signer's secret is required unless
   /// `publics_only`, as for a dry run, where a public key from the manifest
-  /// suffices. `env` reads an environment variable.
+  /// suffices, and with `offline`, as for signing offline, where an unset
+  /// environment variable leaves that public key to sign offline. `env`
+  /// reads an environment variable; `keystore` gives a keystore key by
+  /// name, only its public key when `publics_only`.
   ///
   /// # Errors
   ///
@@ -154,7 +157,9 @@ impl KeyRing {
     project: &str,
     network: &Network,
     publics_only: bool,
+    offline: bool,
     env: &dyn Fn(&str) -> Option<String>,
+    keystore: &dyn Fn(&str, bool) -> Result<Key, String>,
   ) -> Result<Self, KeyError> {
     let local_accounts: &[String] = match &network.kind {
       NetworkKind::Local(l) => &l.accounts,
@@ -194,12 +199,14 @@ impl KeyRing {
             Key {
               public: found,
               secret: Some(secret),
+              external: None,
             }
           },
           None => match public {
-            Some(public) if publics_only => Key {
+            Some(public) if publics_only || offline => Key {
               public: public.clone(),
               secret: None,
+              external: None,
             },
             _ => {
               return Err(KeyError::Unset {
@@ -209,22 +216,15 @@ impl KeyRing {
             },
           },
         },
-        SignerSource::External { public, .. } if publics_only => Key {
+        SignerSource::External { program, public } => Key {
           public: public.clone(),
           secret: None,
+          external: Some(program.clone()),
         },
-        SignerSource::External { .. } => {
-          return Err(KeyError::Unsupported {
-            signer: signer(),
-            source: "external",
-          });
-        },
-        SignerSource::Keystore(_) => {
-          return Err(KeyError::Unsupported {
-            signer: signer(),
-            source: "keystore",
-          });
-        },
+        SignerSource::Keystore(key) => keystore(key, publics_only).map_err(|message| KeyError::Keystore {
+          signer: signer(),
+          message,
+        })?,
       };
       signers.insert(name.clone(), key);
     }
@@ -234,6 +234,40 @@ impl KeyRing {
   #[must_use]
   pub fn public(&self, signer: &str) -> Option<&str> {
     self.signers.get(signer).map(|k| k.public.as_str())
+  }
+
+  /// Each wanted key with its signature of `hash` where this process holds
+  /// the secret, `None` where it does not. A key never signs a hash it did
+  /// not compute, so the hash is checked against the payload first.
+  ///
+  /// # Errors
+  ///
+  /// The hash is not the payload's.
+  pub fn sign_held(
+    &self,
+    hash: &PactHash,
+    payload: &str,
+    wanted: &[String],
+  ) -> Result<Vec<(String, Option<String>)>, String> {
+    if PactHash::of(payload.as_bytes()) != *hash {
+      return Err("the hash to sign is not the payload's".to_owned());
+    }
+    Ok(
+      wanted
+        .iter()
+        .map(|public| (public.clone(), self.secret(public).map(|k| k.sign(hash))))
+        .collect(),
+    )
+  }
+
+  /// The signer program holding a public key's secret.
+  #[must_use]
+  pub fn external(&self, public: &str) -> Option<&str> {
+    self
+      .signers
+      .values()
+      .find(|k| k.public == public)
+      .and_then(|k| k.external.as_deref())
   }
 
   /// The secret for a public key, from any signer holding it.

@@ -822,7 +822,18 @@ fn when(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<When> {
 fn step_signer(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<StepSigner> {
   let mut f = n.table(cx)?;
   let signer = f.require(cx, "name").and_then(|n| name(cx, &n, "a signer name"));
-  let caps = absent_or(cx, f.get("caps"), Vec::new(), |cx, n| n.each(cx, |cx, n| n.string(cx)));
+  let caps = absent_or(cx, f.get("caps"), Vec::new(), |cx, n| {
+    n.each(cx, |cx, n| {
+      let text = n.string(cx)?;
+      match kda_pact_api::SigCapability::parse(&text) {
+        Ok(_) => Some(text),
+        Err(e) => {
+          n.invalid(cx, e);
+          None
+        },
+      }
+    })
+  });
   f.finish(cx);
   Some(StepSigner {
     name: signer?,
@@ -889,6 +900,7 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
   let mining = f.get("mining");
   let accounts = f.get("accounts");
   let packages = f.get("packages");
+  let prelude = f.get("prelude");
   let namespace = f.require(cx, "namespace").and_then(|n| namespace_target(cx, &n, refs));
   let gas_payer_node = f.get("gas-payer");
   let gas_price = absent_or(cx, f.get("gas-price"), None, |cx, n| gas_price(cx, n).map(Some));
@@ -907,6 +919,7 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
       (mining, "mining"),
       (accounts, "accounts"),
       (packages, "packages"),
+      (prelude, "prelude"),
     ] {
       only_local &= refuse(cx, node, &format!("only a local network has `{key}`")).is_some();
     }
@@ -925,6 +938,7 @@ fn network(cx: &mut Cx<'_>, n: &Node<'_>, refs: &References<'_>) -> Option<Netwo
       mining,
       accounts,
       packages,
+      prelude,
     };
     local_network(cx, n, keys, refs)
       .filter(|_| id.is_some())
@@ -1004,6 +1018,7 @@ struct LocalNodes<'a> {
   mining: Option<Node<'a>>,
   accounts: Option<Node<'a>>,
   packages: Option<Node<'a>>,
+  prelude: Option<Node<'a>>,
 }
 
 fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &References<'_>) -> Option<LocalNetwork> {
@@ -1014,6 +1029,7 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     mining,
     accounts,
     packages,
+    prelude,
   } = keys;
   let graph = if let Some(c) = chains {
     graph(cx, &c)
@@ -1073,6 +1089,13 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     }
     ok.then_some(out)
   });
+  let prelude = absent_or(cx, prelude, true, |cx, n| {
+    let b = n.value().and_then(Value::as_bool);
+    if b.is_none() {
+      n.expected(cx, "true or false");
+    }
+    b
+  });
   Some(LocalNetwork {
     chains: graph?,
     genesis: genesis?,
@@ -1080,6 +1103,7 @@ fn local_network(cx: &mut Cx<'_>, n: &Node<'_>, keys: LocalNodes<'_>, refs: &Ref
     mining: mining?,
     accounts: accounts?,
     packages: packages?,
+    prelude: prelude?,
   })
 }
 

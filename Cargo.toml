@@ -69,6 +69,7 @@ kda-pact-db-sqlite = { path = "crates/kda-pact-db-sqlite" }
 kda-pact-network = { path = "crates/kda-pact-network", default-features = false }
 kda-pact-fmt = { path = "crates/kda-pact-fmt" }
 kda-pact-num = { path = "crates/kda-pact-num" }
+kda-pact-packages = { path = "crates/kda-pact-packages" }
 kda-pact-project = { path = "crates/kda-pact-project" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
 kda-pact-server = { path = "crates/kda-pact-server" }

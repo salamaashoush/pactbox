@@ -48,16 +48,33 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   let NetworkKind::Local(local) = &net.kind else {
     return Err(format!("network `{name}` is not a local network"));
   };
+  let genesis = local.genesis == Genesis::Development;
+  let prelude = if genesis && local.prelude {
+    kda_pact_network::prelude()
+  } else {
+    Vec::new()
+  };
+  let mut packages = prelude.clone();
+  if !local.packages.is_empty() {
+    let resolution =
+      kda_pact_packages::locked(&root)?.ok_or("[networks.local] packages need pact.lock; run `pact update`")?;
+    packages.extend(kda_pact_packages::local_packages(
+      &resolution,
+      &local.packages,
+      &prelude,
+    )?);
+  }
   let config = NodeConfig {
     port: local.port,
     graph: local.chains.clone(),
     network_id: "development".to_owned(),
-    genesis: local.genesis == Genesis::Development,
+    genesis,
     mining: match local.mining {
       Mining::OnDemand => MiningMode::OnDemand(MiningPolicy::devnet()),
       Mining::Manual => MiningMode::Manual,
     },
     miner: Miner::none(),
+    packages,
   };
   let logs = root.join(".pact");
   std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
@@ -108,7 +125,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
 
 /// Deploys and prints what happened; the namespace deployed into.
 fn redeploy(files: &ProjectFiles, network: &str, options: &DeployOptions, style: Style) -> Option<String> {
-  match kda_pact_project::deploy(files, network, options, &|var| std::env::var(var).ok()) {
+  match kda_pact_project::deploy(files, network, options, &crate::deploy::secrets()) {
     Ok(report) => {
       print_changes(&report, style);
       report.namespace

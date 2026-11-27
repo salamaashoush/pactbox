@@ -913,3 +913,109 @@ fn dev_deploys_a_new_project_and_upgrades_it_on_save() {
   );
   assert_eq!(upgraded.last().map(String::as_str), Some("3 sent; namespace todos"));
 }
+
+/// `pact` with `PACT_HOME` at `home`, `CI` unset, and `input` on stdin.
+fn run_with_input(args: &[&str], dir: &Path, home: &Path, input: &str) -> std::io::Result<Output> {
+  let mut child = Command::new(env!("CARGO_BIN_EXE_pact"))
+    .args(args)
+    .current_dir(dir)
+    .env("NO_COLOR", "1")
+    .env("PACT_HOME", home)
+    .env_remove("CI")
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()?;
+  if let Some(mut stdin) = child.stdin.take() {
+    std::io::Write::write_all(&mut stdin, input.as_bytes())?;
+  }
+  child.wait_with_output()
+}
+
+#[test]
+fn the_keystore_seals_imports_and_exports_keys() {
+  let dir = scratch("keystore", &[]).unwrap();
+  let home = dir.join("home");
+  let _ = std::fs::remove_dir_all(&home);
+  let created = run_with_input(&["key", "new", "deployer"], &dir, &home, "pass\n").unwrap();
+  assert!(created.status.success(), "{}", text(&created.stderr));
+  let line = text(&created.stdout);
+  let public = line.trim().strip_prefix("deployer  ").unwrap().to_owned();
+  assert_eq!(public.len(), 64);
+  assert_eq!(
+    text(&run_with_input(&["key", "list"], &dir, &home, "").unwrap().stdout),
+    format!("deployer  {public}\n")
+  );
+  assert_eq!(
+    text(
+      &run_with_input(&["key", "export", "deployer"], &dir, &home, "")
+        .unwrap()
+        .stdout
+    ),
+    format!("{public}\n")
+  );
+  let secret = text(
+    &run_with_input(&["key", "export", "deployer", "--secret"], &dir, &home, "pass\n")
+      .unwrap()
+      .stdout,
+  );
+  assert_eq!(secret.trim().len(), 64);
+  let wrong = run_with_input(&["key", "export", "deployer", "--secret"], &dir, &home, "nope\n").unwrap();
+  assert_eq!(wrong.status.code(), Some(1));
+  assert_eq!(text(&wrong.stderr), "pact: wrong passphrase, or the file was changed\n");
+  let again = run_with_input(&["key", "new", "deployer"], &dir, &home, "pass\n").unwrap();
+  assert_eq!(text(&again.stderr), "pact: the keystore already has a key `deployer`\n");
+
+  let plain = format!("publicKey: \"{public}\"\nsecretKey: \"{}\"\n", secret.trim());
+  std::fs::write(dir.join("plain.yaml"), plain).unwrap();
+  let imported = run_with_input(&["key", "import", "copy", "plain.yaml"], &dir, &home, "other\n").unwrap();
+  assert_eq!(
+    text(&imported.stdout),
+    format!("copy  {public}\n"),
+    "{}",
+    text(&imported.stderr)
+  );
+}
+
+#[test]
+fn signers_sign_offline_and_their_copies_combine() {
+  let keys = [
+    (
+      "a",
+      "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1",
+      "0505050505050505050505050505050505050505050505050505050505050505",
+    ),
+    (
+      "b",
+      "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "0606060606060606060606060606060606060606060606060606060606060606",
+    ),
+  ];
+  let mut files: Vec<(String, String)> = keys
+    .iter()
+    .map(|(n, p, s)| (format!("{n}.yaml"), format!("public: \"{p}\"\nsecret: \"{s}\"\n")))
+    .collect();
+  files.push((
+    "request.yaml".to_owned(),
+    format!(
+      "code: (+ 1 2)\nnonce: offline-test\nnetworkId: development\npublicMeta:\n  chainId: \"0\"\n  sender: s\n  gasLimit: 100\n  gasPrice: 0.00000001\n  ttl: 600\n  creationTime: 0\nsigners:\n  - public: {}\n  - public: {}\n",
+      keys[0].1, keys[1].1
+    ),
+  ));
+  let borrowed: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+  let dir = scratch("offline", &borrowed).unwrap();
+  let unsigned = run(&["request", "request.yaml", "--unsigned"], &dir).unwrap();
+  assert!(unsigned.status.success(), "{}", text(&unsigned.stderr));
+  std::fs::write(dir.join("data.yaml"), &unsigned.stdout).unwrap();
+  for (name, _, _) in &keys {
+    let out = run(&["sign", "data.yaml", "--key-file", &format!("{name}.yaml")], &dir).unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains(": null"), "{}", text(&out.stdout));
+    std::fs::write(dir.join(format!("signed-{name}.yaml")), &out.stdout).unwrap();
+  }
+  let combined = run(&["combine-sigs", "signed-a.yaml", "signed-b.yaml"], &dir).unwrap();
+  assert!(combined.status.success(), "{}", text(&combined.stderr));
+  let command = kda_pact_api::Command::from_json(text(&combined.stdout).trim()).unwrap();
+  assert_eq!(command.sigs.len(), 2);
+  assert!(command.verify().is_ok());
+}

@@ -190,3 +190,35 @@ fn serves_the_language_server_over_messages() {
     "{out}"
   );
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn deploy_sends_a_project_to_an_in_browser_network_once() {
+  let p = Playground::new();
+  for file in kda_pact_project::scaffold("todos").unwrap() {
+    p.set_file(
+      &file.path,
+      &file.contents.replace("chains = \"petersen\"", "chains = 2"),
+    );
+  }
+  let mut p = p;
+  let first: Value = serde_json::from_str(&p.deploy()).unwrap();
+  assert_eq!(first["ok"], json!(true), "{first}");
+  let install = first["outcomes"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter(|o| o["step"] == "pact/todos.pact")
+    .map(|o| (o["status"].clone(), o["action"].clone()))
+    .collect::<Vec<_>>();
+  assert_eq!(install, vec![(json!("done"), json!("install")); 2]);
+  let again: Value = serde_json::from_str(&p.deploy()).unwrap();
+  assert!(
+    again["outcomes"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .all(|o| o["status"] == "skipped"),
+    "{again}"
+  );
+}

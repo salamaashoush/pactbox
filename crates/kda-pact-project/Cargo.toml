@@ -16,7 +16,14 @@ default = ["node"]
 # Deploys through a node's REST API (`kda-chainweb-sync`'s `NodeApi`), with
 # keys from the process; without it, the engine alone, for drivers of
 # their own such as the browser's.
-node = ["dep:kda-chainweb-sync"]
+node = [
+  "dep:apple-native-keyring-store",
+  "dep:dirs",
+  "dep:keyring-core",
+  "dep:kda-chainweb-sync",
+  "dep:linux-keyutils-keyring-store",
+  "dep:windows-native-keyring-store",
+]
 
 [dependencies]
 kda-chainweb-sync = { workspace = true, optional = true }
@@ -29,7 +36,19 @@ kda-pact-num.workspace = true
 kda-pact-repl.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-value.workspace = true
+dirs = { version = "6", optional = true }
+keyring-core = { version = "1", optional = true }
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+unicode-normalization = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-keyutils-keyring-store = { version = "1", optional = true }
 
 [dev-dependencies]
 kda-pact-server.workspace = true

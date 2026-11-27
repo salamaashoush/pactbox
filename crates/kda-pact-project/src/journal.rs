@@ -35,6 +35,15 @@ pub enum Record {
     chain: ChainId,
     key: PactHash,
   },
+  /// An unsigned command waiting for signatures gathered offline.
+  Awaiting {
+    step: String,
+    chain: ChainId,
+    digest: String,
+    key: PactHash,
+    command: String,
+    expires: i64,
+  },
   Result {
     step: String,
     chain: ChainId,
@@ -102,6 +111,22 @@ impl Record {
         expires,
       } => Json::object([
         ("type", string("prepared")),
+        ("step", string(step)),
+        ("chain", number(chain.0)),
+        ("digest", string(digest)),
+        ("request-key", string(&key.to_text())),
+        ("command", string(command)),
+        ("expires", number(expires)),
+      ]),
+      Self::Awaiting {
+        step,
+        chain,
+        digest,
+        key,
+        command,
+        expires,
+      } => Json::object([
+        ("type", string("awaiting")),
         ("step", string(step)),
         ("chain", number(chain.0)),
         ("digest", string(digest)),
@@ -182,6 +207,14 @@ impl Record {
           .collect::<Result<_, _>>()?,
       }),
       "prepared" => Ok(Self::Prepared {
+        step: text("step")?,
+        chain: chain()?,
+        digest: text("digest")?,
+        key: key()?,
+        command: text("command")?,
+        expires: integer("expires")?,
+      }),
+      "awaiting" => Ok(Self::Awaiting {
         step: text("step")?,
         chain: chain()?,
         digest: text("digest")?,
@@ -286,6 +319,41 @@ impl Journal {
     pending
   }
 
+  /// The step's last command on `chain` waiting for signatures, unless it
+  /// was prepared, refused or landed since.
+  #[must_use]
+  pub fn awaiting(&self, step: &str, chain: ChainId) -> Option<Pending> {
+    let mut awaiting = None;
+    for r in &self.records {
+      match r {
+        Record::Awaiting {
+          step: s,
+          chain: c,
+          digest,
+          key,
+          command,
+          expires,
+        } if s == step && *c == chain => {
+          awaiting = Some(Pending {
+            key: *key,
+            command: command.clone(),
+            digest: digest.clone(),
+            expires: *expires,
+          });
+        },
+        Record::Prepared { step: s, chain: c, .. }
+        | Record::Result { step: s, chain: c, .. }
+        | Record::Refused { step: s, chain: c, .. }
+          if s == step && *c == chain =>
+        {
+          awaiting = None;
+        },
+        _ => {},
+      }
+    }
+    awaiting
+  }
+
   /// The digest the step last succeeded with on `chain`.
   #[must_use]
   pub fn succeeded(&self, step: &str, chain: ChainId) -> Option<&str> {
@@ -329,6 +397,14 @@ mod tests {
         step: "s".to_owned(),
         chain: ChainId(0),
         key,
+      },
+      Record::Awaiting {
+        step: "s".to_owned(),
+        chain: ChainId(2),
+        digest: "d".to_owned(),
+        key,
+        command: "{}".to_owned(),
+        expires: 5,
       },
       Record::Result {
         step: "s".to_owned(),

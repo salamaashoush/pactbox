@@ -28,9 +28,12 @@ use kda_pact_value::{Guard, KeySet, KeySetPredicate, Object, PactValue, Qualifie
 use crate::journal::{Journal, Pending, Record};
 use crate::manifest::{NamespaceTarget, When};
 use crate::plan::{BLOCK_GAS_LIMIT, DEV_FUNDING, FileStep, Plan, Step, StepKind};
+use crate::surface::{breaking, surface};
 
 /// The time-to-live of every command a deploy sends, in seconds.
 const TTL: i64 = 3600;
+/// Chainweb's longest time-to-live (`defaultMaxTTL`), two days.
+const OFFLINE_TTL: i64 = 172_800;
 /// How long a run waits for a sent command's result before leaving it to a
 /// later run, in seconds.
 const RESULT_WAIT: i64 = 300;
@@ -59,9 +62,19 @@ pub enum Request {
   /// Signatures of `hash` by each of `keys`, in order. `payload` is the
   /// command text, for a signer to show and check against the hash.
   Sign {
+    step: String,
+    chain: ChainId,
     hash: PactHash,
     payload: String,
     keys: Vec<String>,
+  },
+  /// The signatures gathered offline for the command waiting with this
+  /// hash.
+  Collect {
+    step: String,
+    chain: ChainId,
+    hash: PactHash,
+    payload: String,
   },
 }
 
@@ -71,6 +84,10 @@ pub enum Response {
   Sent(Result<Vec<PactHash>, String>),
   Polled(Result<Vec<CommandResult>, String>),
   Signed(Result<Vec<UserSig>, String>),
+  /// The signatures are to be gathered offline; where to put them.
+  Pending(String),
+  /// The command signed offline, or why it is not complete yet.
+  Collected(Result<Command, String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +104,8 @@ pub enum Status {
   Refused,
   /// Sent and failed, or could not be sent.
   Failed,
+  /// Signed offline, and not every signature is in yet.
+  Waiting,
 }
 
 impl Status {
@@ -99,6 +118,7 @@ impl Status {
       Self::Deferred => "deferred",
       Self::Refused => "refused",
       Self::Failed => "failed",
+      Self::Waiting => "waiting",
     }
   }
 }
@@ -161,6 +181,12 @@ impl Report {
       ("outcomes", Json::Array(outcomes)),
     ])
     .encode()
+  }
+
+  /// Every step done: nothing refused, failed, or waiting for signatures.
+  #[must_use]
+  pub fn complete(&self) -> bool {
+    self.ok() && !self.outcomes.iter().any(|o| o.status == Status::Waiting)
   }
 
   /// How many commands this run sent and saw land.
@@ -236,6 +262,8 @@ impl Outcome {
 enum Phase {
   /// A command an earlier run prepared and never saw the result of.
   Resume(Pending),
+  /// A command waiting for signatures gathered offline.
+  Collect(Pending),
   Resend(Pending),
   Probe(Vec<CommandResult>),
   Preflight(Run),
@@ -296,6 +324,8 @@ pub struct Engine {
   records: Vec<Record>,
   stopped: bool,
   now: Time,
+  /// What an upgrade from one module text to another breaks, as found.
+  breaks: BTreeMap<(String, String), Result<Vec<String>, String>>,
 }
 
 fn object(fields: Vec<(&str, PactValue)>) -> PactValue {
@@ -409,7 +439,7 @@ impl Engine {
       .steps
       .iter()
       .enumerate()
-      .filter(|(_, s)| matches!(&s.kind, StepKind::File(f) if f.forms.iter().any(|m| m.interface)))
+      .filter(|(_, s)| matches!(&s.kind, StepKind::File(_)))
       .flat_map(|(i, s)| s.chains.iter().map(move |c| (i, *c)))
       .collect();
     let mut records = Vec::new();
@@ -436,6 +466,7 @@ impl Engine {
       records,
       stopped: false,
       now,
+      breaks: BTreeMap::new(),
     }
   }
 
@@ -520,20 +551,27 @@ impl Engine {
     let Some(&(index, chain)) = check.queue.first() else {
       return;
     };
-    let step = &self.plan.steps[index];
-    let StepKind::File(file) = &step.kind else { return };
+    let StepKind::File(file) = self.plan.steps[index].kind.clone() else {
+      return;
+    };
     let refused = match response {
       Response::Local(Ok(r)) => {
         check.answers.push(*r);
         if check.answers.len() < file.forms.len() {
           return;
         }
-        interfaces(file, &check.answers).err()
+        let answers = std::mem::take(&mut check.answers);
+        match interfaces(&file, &answers) {
+          Ok(Some(_)) => None,
+          Ok(None) => self.breaking(&file, &answers).err(),
+          Err(e) => Some(e),
+        }
       },
       Response::Local(Err(e)) => Some(e),
       _ => Some("unexpected answer".to_owned()),
     };
-    let name = step.name.clone();
+    let Some(check) = self.check.as_mut() else { return };
+    let name = self.plan.steps[index].name.clone();
     check.answers.clear();
     check.queue.remove(0);
     if let Some(message) = refused {
@@ -543,6 +581,53 @@ impl Engine {
     }
   }
 
+  /// Refuses an upgrade that breaks a deployed module's callers, unless
+  /// the plan accepts that module's break.
+  fn breaking(&mut self, file: &FileStep, answers: &[CommandResult]) -> Result<(), String> {
+    for (form, answer) in file.forms.iter().zip(answers) {
+      let Ok(Described::Present { code, .. }) = described(answer) else {
+        continue;
+      };
+      if form.interface || code == form.code || self.accepts_break(&form.name) {
+        continue;
+      }
+      let key = (code.clone(), form.code.clone());
+      let namespace = form.name.rsplit_once('.').map(|(ns, _)| ns.to_owned());
+      let found = self
+        .breaks
+        .entry(key)
+        .or_insert_with(|| {
+          let old = surface(namespace.as_deref(), &code)?;
+          let new = surface(namespace.as_deref(), &form.code)?;
+          Ok(breaking(&old, &new))
+        })
+        .clone();
+      match found {
+        Ok(changes) if changes.is_empty() => {},
+        Ok(changes) => {
+          return Err(format!(
+            "upgrading {} would break its callers: it {}; pass --accept-breaking {} if that is intended",
+            form.name,
+            changes.join(", "),
+            form.name
+          ));
+        },
+        Err(e) => return Err(format!("{} on chain does not lower: {e}", form.name)),
+      }
+    }
+    Ok(())
+  }
+
+  fn accepts_break(&self, module: &str) -> bool {
+    let bare = module.rsplit_once('.').map_or(module, |(_, m)| m);
+    self
+      .plan
+      .options
+      .accept_breaking
+      .iter()
+      .any(|m| m == module || m == bare)
+  }
+
   fn start_step(&mut self) {
     let step = &self.plan.steps[self.step];
     self.units = step
@@ -550,9 +635,14 @@ impl Engine {
       .iter()
       .map(|&chain| Unit {
         chain,
-        phase: match self.journal.pending(&step.name, chain) {
-          Some(p) if !self.dry_run => Phase::Resume(p),
-          _ => Phase::Probe(Vec::new()),
+        phase: match (
+          self.journal.awaiting(&step.name, chain),
+          self.journal.pending(&step.name, chain),
+        ) {
+          _ if self.dry_run => Phase::Probe(Vec::new()),
+          (Some(a), _) => Phase::Collect(a),
+          (None, Some(p)) => Phase::Resume(p),
+          (None, None) => Phase::Probe(Vec::new()),
         },
       })
       .collect();
@@ -566,7 +656,7 @@ impl Engine {
       let reading = self.units.iter().position(|u| {
         matches!(
           u.phase,
-          Phase::Resume(_) | Phase::Resend(_) | Phase::Probe(_) | Phase::Preflight(_)
+          Phase::Resume(_) | Phase::Collect(_) | Phase::Resend(_) | Phase::Probe(_) | Phase::Preflight(_)
         )
       });
       let index = if let Some(i) = reading {
@@ -632,6 +722,25 @@ impl Engine {
           attempt: 0,
         })
       },
+      Phase::Collect(p) => {
+        if p.expires < self.now_seconds() {
+          self.records.push(Record::Refused {
+            step: self.plan.steps[self.step].name.clone(),
+            chain,
+            message: "its time-to-live ran out before its signatures were in".to_owned(),
+          });
+          self.units[i].phase = Phase::Probe(Vec::new());
+          return None;
+        }
+        let request = Request::Collect {
+          step: self.plan.steps[self.step].name.clone(),
+          chain,
+          hash: p.key,
+          payload: p.command.clone(),
+        };
+        self.units[i].phase = Phase::Collect(p);
+        Some(request)
+      },
       Phase::Resend(p) => {
         let Ok(command) = Command::from_json(&p.command) else {
           self.units[i].phase = Phase::Probe(Vec::new());
@@ -656,6 +765,8 @@ impl Engine {
         let keys = run.signers.iter().map(|(k, _)| k.clone()).collect();
         self.units[i].phase = Phase::Sign(run, payload, gas);
         Some(Request::Sign {
+          step: self.plan.steps[self.step].name.clone(),
+          chain,
           hash,
           payload: cmd,
           keys,
@@ -669,7 +780,7 @@ impl Engine {
           digest: step.digest.clone(),
           key: command.hash,
           command: command.to_json(),
-          expires: self.now_seconds() + TTL,
+          expires: self.now_seconds() + self.ttl(),
         });
         let request = Request::Send {
           chain,
@@ -720,6 +831,53 @@ impl Engine {
     }
   }
 
+  /// The signatures gathered offline for a waiting command, or why they
+  /// are not all in.
+  fn collected(&mut self, i: usize, name: &str, waiting: Pending, collected: Result<Command, String>) {
+    let chain = self.units[i].chain;
+    match collected {
+      Ok(command) if command.hash == waiting.key => {
+        self.units[i].phase = Phase::Send(
+          command,
+          Sent {
+            action: "run",
+            detail: "signed offline".to_owned(),
+            gas: None,
+            digest: waiting.digest,
+          },
+        );
+      },
+      Ok(_) => self.push(Outcome::new(
+        name,
+        chain,
+        Status::Failed,
+        "run",
+        "the signed command is not the one waiting for signatures".to_owned(),
+      )),
+      Err(why) => self.push(Outcome::new(name, chain, Status::Waiting, "run", why)),
+    }
+  }
+
+  /// A command whose signatures are to be gathered offline at `path`.
+  fn awaiting(&mut self, name: &str, chain: ChainId, digest: String, run: &Run, payload: &Payload, path: &str) {
+    let cmd = payload.to_json();
+    self.records.push(Record::Awaiting {
+      step: name.to_owned(),
+      chain,
+      digest,
+      key: PactHash::of(cmd.as_bytes()),
+      command: cmd,
+      expires: self.now_seconds() + self.ttl(),
+    });
+    self.push(Outcome::new(
+      name,
+      chain,
+      Status::Waiting,
+      run.action,
+      format!("signatures needed in {path}"),
+    ));
+  }
+
   fn answer_unit(&mut self, i: usize, response: Response) {
     let chain = self.units[i].chain;
     let name = self.plan.steps[self.step].name.clone();
@@ -747,6 +905,10 @@ impl Engine {
         };
       },
       (Phase::Resend(_), Response::Sent(Err(_))) => self.units[i].phase = Phase::Probe(Vec::new()),
+      (Phase::Collect(p), Response::Collected(collected)) => self.collected(i, &name, p, collected),
+      (Phase::Sign(run, payload, _), Response::Pending(path)) => {
+        self.awaiting(&name, chain, digest, &run, &payload, &path);
+      },
       (Phase::Probe(mut answers), Response::Local(Ok(r))) => {
         answers.push(*r);
         self.units[i].phase = Phase::Probe(answers);
@@ -909,7 +1071,7 @@ impl Engine {
     if self
       .outcomes
       .iter()
-      .any(|o| &o.step == name && matches!(o.status, Status::Refused | Status::Failed))
+      .any(|o| &o.step == name && matches!(o.status, Status::Refused | Status::Failed | Status::Waiting))
     {
       self.stopped = true;
     }
@@ -932,6 +1094,16 @@ impl Engine {
     self.outcomes.push(outcome);
   }
 
+  /// A command's time-to-live: Chainweb's longest for commands signed
+  /// offline, which may wait days for their signatures.
+  fn ttl(&self) -> i64 {
+    if self.plan.options.offline_sign {
+      OFFLINE_TTL
+    } else {
+      TTL
+    }
+  }
+
   fn now_seconds(&self) -> i64 {
     self.now.posix_micros() / 1_000_000
   }
@@ -948,7 +1120,7 @@ impl Engine {
         sender: run.sender.as_deref().unwrap_or(&self.plan.gas.account).to_owned(),
         gas_limit,
         gas_price: self.plan.gas.price.clone(),
-        ttl: Integer::from(TTL),
+        ttl: Integer::from(self.ttl()),
         creation_time: Integer::from(self.now_seconds()),
       },
       signers: run
@@ -1351,9 +1523,11 @@ impl Engine {
       data: tx.data.clone(),
       signers: {
         let mut s = self.signers(Vec::new());
-        for key in &tx.signers {
-          if !s.iter().any(|(k, _)| k == key) {
-            s.push((key.clone(), Vec::new()));
+        for (key, caps) in &tx.signers {
+          match s.iter_mut().find(|(k, _)| k == key) {
+            Some((_, have)) if !caps.is_empty() => have.extend(caps.iter().cloned()),
+            Some(_) => {},
+            None => s.push((key.clone(), caps.clone())),
           }
         }
         s

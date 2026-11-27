@@ -26,6 +26,9 @@ pub struct LocalPackage {
   /// no transaction can create one, so the network writes each into the
   /// genesis state, held by the operator's key.
   pub root_keysets: Vec<KeySetName>,
+  /// Keysets in the namespace the package's code names, defined right
+  /// after it, held by the operator's key.
+  pub keysets: Vec<KeySetName>,
   /// Sent in order, each as one transaction signed by the operator.
   pub files: Vec<LocalFile>,
 }
@@ -62,11 +65,13 @@ pub fn prelude() -> Vec<LocalPackage> {
     LocalPackage {
       namespace: NamespaceName(Text::from("kip")),
       root_keysets: Vec::new(),
+      keysets: Vec::new(),
       files: vec![prelude_file!("kip", "kip/account-protocols-v1.pact")],
     },
     LocalPackage {
       namespace: NamespaceName(Text::from("util")),
       root_keysets: vec![KeySetName::parse("util-ns-admin").unwrap_or_else(|| unreachable!("a root keyset name"))],
+      keysets: Vec::new(),
       files: vec![
         prelude_file!("util", "util/fungible-util.pact"),
         prelude_file!("util", "util/guards.pact"),
@@ -113,6 +118,19 @@ impl Network {
           signed(
             Tx::exec(format!(
               "(ns.write-registry {ns} (read-keyset 'operator) true)\n(define-namespace {ns} (read-keyset 'operator) (read-keyset 'operator))"
+            ))
+            .data(operator_data.clone()),
+          ),
+        ));
+      }
+      for keyset in &package.keysets {
+        transactions.push((
+          format!("keyset {keyset}"),
+          signed(
+            Tx::exec(format!(
+              "(namespace {:?})\n(define-keyset {:?} (read-keyset 'operator))",
+              &*package.namespace.0,
+              keyset.to_string()
             ))
             .data(operator_data.clone()),
           ),

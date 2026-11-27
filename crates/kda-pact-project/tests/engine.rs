@@ -27,7 +27,9 @@ type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 fn plan() -> Fallible<Plan> {
   let manifest = Manifest::parse("pact.toml", MANIFEST)?;
   let net = manifest.networks.get("local").ok_or("no local network")?;
-  let mut keys = KeyRing::load("todos", net, false, &|_| None)?;
+  let mut keys = KeyRing::load("todos", net, false, false, &|_| None, &|_, _| {
+    Err("no keystore".to_owned())
+  })?;
   for a in dev_accounts("todos", net) {
     keys.insert(a.name.clone(), a.key());
   }

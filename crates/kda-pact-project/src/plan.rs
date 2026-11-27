@@ -9,6 +9,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use kda_chainweb_version::{ChainId, ChainwebVersion};
+use kda_pact_api::SigCapability;
 use kda_pact_crypto::{blake2b_256, encode_base64url};
 use kda_pact_ir::{Governance, ModuleData};
 use kda_pact_num::Decimal;
@@ -38,6 +39,11 @@ pub struct PlanOptions {
   pub accept_namespace_change: bool,
   /// `once` steps to run again although they ran with other code or data.
   pub rerun: Vec<String>,
+  /// Modules whose upgrade may break their callers.
+  pub accept_breaking: Vec<String>,
+  /// Gather the signatures of keys this process does not hold offline,
+  /// rather than fail.
+  pub offline_sign: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -119,7 +125,9 @@ pub struct TxStep {
   pub data: PactValue,
   pub when: When,
   pub check: Option<String>,
-  pub signers: Vec<String>,
+  /// Each signer's public key and the capabilities it is scoped to; none
+  /// is an unscoped signature.
+  pub signers: Vec<(String, Vec<SigCapability>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +151,10 @@ pub enum PlanError {
     step: String,
     module: String,
   },
-  ScopedStepSigner(String),
+  Capability {
+    step: String,
+    message: String,
+  },
   Data {
     step: String,
   },
@@ -176,10 +187,7 @@ impl fmt::Display for PlanError {
       Self::NoModule { step, module } => {
         write!(f, "deploy step `{step}` follows `{module}`, which no contract defines")
       },
-      Self::ScopedStepSigner(step) => write!(
-        f,
-        "deploy step `{step}`: capability-scoped `caps` are not supported by this build"
-      ),
+      Self::Capability { step, message } => write!(f, "deploy step `{step}`: {message}"),
       Self::Data { step } => write!(f, "deploy step `{step}`: its data is not Pact message data"),
       Self::NotOnNetwork { step, chain } => write!(f, "deploy step `{step}`: chain {chain} is not deployed to"),
     }
@@ -363,9 +371,6 @@ fn deploy_steps(
 ) -> Result<Vec<Step>, PlanError> {
   let mut out = Vec::new();
   for step in &project.manifest.deploy {
-    if step.signers.iter().any(|s| !s.caps.is_empty()) {
-      return Err(PlanError::ScopedStepSigner(step.name.clone()));
-    }
     let (code, data) = project.steps.get(&step.name).cloned().unwrap_or_default();
     if matches!(step.when, When::Install | When::Upgrade) {
       let module = step.after.first().cloned().unwrap_or_default();
@@ -404,11 +409,25 @@ fn deploy_steps(
         only.clone()
       },
     };
-    let signers = step
+    let mut signers = Vec::new();
+    for s in &step.signers {
+      let caps = s
+        .caps
+        .iter()
+        .map(|c| {
+          SigCapability::parse(c).map_err(|message| PlanError::Capability {
+            step: step.name.clone(),
+            message,
+          })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+      signers.push((public(keys, &s.name)?, caps));
+    }
+    let signer_text: Vec<String> = step
       .signers
       .iter()
-      .map(|s| public(keys, &s.name))
-      .collect::<Result<Vec<_>, _>>()?;
+      .map(|s| format!("{} {}", s.name, s.caps.join(" ")))
+      .collect();
     let data_text = data
       .as_ref()
       .map(kda_pact_value::json::Json::encode)
@@ -416,7 +435,7 @@ fn deploy_steps(
     out.push(Step {
       name: step.name.clone(),
       chains: step_chains,
-      digest: digest(&[&code, &data_text, &signers.join(","), &format!("{:?}", step.when)]),
+      digest: digest(&[&code, &data_text, &signer_text.join(","), &format!("{:?}", step.when)]),
       kind: StepKind::Transaction(TxStep {
         code,
         data: data_value,

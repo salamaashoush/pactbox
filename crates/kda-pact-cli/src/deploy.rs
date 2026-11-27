@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 use kda_pact_project::{
-  DeployOptions, Manifest, NetworkKind, PlanOptions, ProjectFiles, Report, Status, deploy, find_root,
+  DeployOptions, Manifest, NetworkKind, PlanOptions, ProjectFiles, Report, Secrets, Status, deploy, find_root,
 };
 
 use crate::style::Style;
@@ -27,6 +27,13 @@ pub(crate) struct DeployArgs {
   #[arg(long)]
   json: bool,
 
+  #[command(flatten)]
+  plan: PlanArgs,
+}
+
+/// What the plan may do that it otherwise refuses.
+#[derive(Args)]
+struct PlanArgs {
   /// Redefine an existing principal namespace whose user guard is not the
   /// project's keyset.
   #[arg(long)]
@@ -36,6 +43,26 @@ pub(crate) struct DeployArgs {
   /// data (repeatable).
   #[arg(long, value_name = "STEP")]
   rerun: Vec<String>,
+
+  /// Upgrade this module although the upgrade breaks its callers
+  /// (repeatable).
+  #[arg(long, value_name = "MODULE")]
+  accept_breaking: Vec<String>,
+
+  /// Write signature data for the keys this process does not hold to
+  /// `deployments/<network>/pending/`, to be signed with `pact sign`, and
+  /// send them on a later run once every signature is in.
+  #[arg(long)]
+  offline_sign: bool,
+}
+
+/// Key material from this process: environment variables, and the
+/// keystore, unlocked through the OS keychain or a prompt.
+pub(crate) fn secrets() -> Secrets<'static> {
+  Secrets {
+    env: &|var| std::env::var(var).ok(),
+    keystore: &crate::key::deploy_key,
+  }
 }
 
 /// The project around the working directory.
@@ -75,12 +102,14 @@ pub(crate) fn run(args: &DeployArgs, style: Style) -> ExitCode {
     let options = DeployOptions {
       dry_run: args.dry_run,
       plan: PlanOptions {
-        accept_namespace_change: args.accept_namespace_change,
-        rerun: args.rerun.clone(),
+        accept_namespace_change: args.plan.accept_namespace_change,
+        rerun: args.plan.rerun.clone(),
+        accept_breaking: args.plan.accept_breaking.clone(),
+        offline_sign: args.plan.offline_sign,
       },
       ..DeployOptions::default()
     };
-    deploy(&files, &network, &options, &|var| std::env::var(var).ok()).map_err(|e| e.to_string())
+    deploy(&files, &network, &options, &secrets()).map_err(|e| e.to_string())
   });
   match outcome {
     Ok(report) => {
@@ -89,7 +118,7 @@ pub(crate) fn run(args: &DeployArgs, style: Style) -> ExitCode {
       } else {
         print(&report, style);
       }
-      if report.ok() {
+      if report.complete() {
         ExitCode::SUCCESS
       } else {
         ExitCode::FAILURE
@@ -122,6 +151,7 @@ pub(crate) fn print(report: &Report, style: Style) {
         Status::Deferred => format!("checked after earlier steps land: {}", o.detail),
         Status::Refused => style.error(&format!("refused: {}", o.detail)),
         Status::Failed => style.error(&format!("failed: {}", o.detail)),
+        Status::Waiting => format!("waiting: {}", o.detail),
       };
       let what = match o.gas {
         Some(gas) => format!("{what} (gas {gas})"),

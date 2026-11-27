@@ -150,6 +150,9 @@ pub struct LocalNetwork {
   pub accounts: Vec<String>,
   /// Dependencies installed after genesis.
   pub packages: Vec<String>,
+  /// Install mainnet's well-known modules (`util`, `kip`) after genesis,
+  /// as `kda_pact_network::prelude` lists them; on unless turned off.
+  pub prelude: bool,
 }
 
 /// `pact server --chains`'s port, Chainweb's service port.

@@ -74,17 +74,47 @@ impl ProjectFiles {
   pub fn load(root: &Path) -> Result<Self, LoadError> {
     let manifest_path = root.join(MANIFEST);
     let text = read(&manifest_path)?;
-    let manifest = Manifest::parse(&manifest_path.display().to_string(), &text).map_err(LoadError::Manifest)?;
+    let mut paths = Vec::new();
+    walk(root, root, &mut paths)?;
+    Self::assemble(root, &text, paths, &|path| read(&root.join(path)))
+  }
+
+  /// A project whose files are in memory, by path relative to the root,
+  /// `pact.toml` among them: as the browser holds a project.
+  ///
+  /// # Errors
+  ///
+  /// As for [`ProjectFiles::load`], a missing file included.
+  pub fn from_memory(files: &BTreeMap<String, String>) -> Result<Self, LoadError> {
+    let root = PathBuf::new();
+    let get = |path: &str| {
+      files.get(path).cloned().ok_or_else(|| LoadError::Io {
+        path: PathBuf::from(path),
+        error: std::io::ErrorKind::NotFound.into(),
+      })
+    };
+    let manifest = get(MANIFEST)?;
+    Self::assemble(&root, &manifest, files.keys().cloned().collect(), &get)
+  }
+
+  /// The project from its manifest's text and the paths of its files,
+  /// reading only the ones the manifest names.
+  fn assemble(
+    root: &Path,
+    text: &str,
+    mut paths: Vec<String>,
+    read: &dyn Fn(&str) -> Result<String, LoadError>,
+  ) -> Result<Self, LoadError> {
+    let manifest_path = root.join(MANIFEST);
+    let manifest = Manifest::parse(&manifest_path.display().to_string(), text).map_err(LoadError::Manifest)?;
     let Some(project) = &manifest.project else {
       return Err(LoadError::NoProject(manifest_path));
     };
-    let mut paths = Vec::new();
-    walk(root, root, &mut paths)?;
     paths.sort();
     let mut contracts = Vec::new();
     for path in paths {
       if project.contracts.iter().any(|g| glob_matches(g, &path)) {
-        let text = read(&root.join(&path))?;
+        let text = read(&path)?;
         contracts.push(SourceFile { path, text });
       }
     }
@@ -92,16 +122,15 @@ impl ProjectFiles {
     for step in &manifest.deploy {
       let code = match &step.code {
         Code::Inline(c) => c.clone(),
-        Code::File(f) => read(&root.join(f))?,
+        Code::File(f) => read(f)?,
       };
       let data = match &step.data {
         None => None,
         Some(Data::Inline(j)) => Some(j.clone()),
         Some(Data::File(f)) => {
-          let path = root.join(f);
-          let text = read(&path)?;
+          let text = read(f)?;
           Some(parse_yaml(&text).map_err(|e| LoadError::Data {
-            path,
+            path: root.join(f),
             message: e.to_string(),
           })?)
         },

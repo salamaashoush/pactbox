@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
-use kda_pact_project::{DeployOptions, PlanOptions, ProjectFiles, Report, Status, deploy, scaffold};
+use kda_pact_project::{DeployOptions, PlanOptions, ProjectFiles, Report, Secrets, Status, deploy, scaffold};
 use kda_pact_server::{AccessLog, MiningMode, NodeConfig, spawn_node};
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -21,6 +21,7 @@ fn serve() -> Fallible<String> {
     genesis: true,
     mining: MiningMode::OnDemand(MiningPolicy::devnet()),
     miner: Miner::none(),
+    packages: kda_pact_network::prelude(),
   };
   Ok(format!("http://{}", spawn_node(&config, AccessLog::Stdout)?))
 }
@@ -45,7 +46,11 @@ fn run(root: &Path, url: &str, dry_run: bool, plan: PlanOptions) -> Fallible<Rep
     url: Some(url.to_owned()),
     ..DeployOptions::default()
   };
-  Ok(deploy(&files, "local", &options, &|_| None)?)
+  let secrets = Secrets {
+    env: &|_| None,
+    keystore: &|name, _| Err(format!("no keystore key {name} in tests")),
+  };
+  Ok(deploy(&files, "local", &options, &secrets)?)
 }
 
 /// Each step's status on each chain, as `step chain status action`.
@@ -184,4 +189,62 @@ fn a_principal_namespace_is_derived_and_defined_once() {
   let again = run(&root, &url, false, PlanOptions::default()).unwrap();
   assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
   assert_eq!(again.namespace, Some(namespace));
+}
+
+#[test]
+fn a_once_step_runs_once_with_its_scoped_signature() {
+  let url = serve().unwrap();
+  let root = project("transfer").unwrap();
+  std::fs::remove_file(root.join("pact/todos.pact")).unwrap();
+  let alice = kda_pact_project::DevAccount::project("todos", "alice").account;
+  let transfer = format!("(coin.TRANSFER \\\"{alice}\\\" \\\"sender01\\\" 1.0)");
+  let step = format!(
+    "\n[[deploy]]\nname = \"pay\"\ncode = \"(coin.transfer \\\"{alice}\\\" \\\"sender01\\\" 1.0)\"\nsigners = [{{ name = \"deployer\", caps = [\"{transfer}\"] }}]\n"
+  );
+  let manifest = root.join("pact.toml");
+  let text = std::fs::read_to_string(&manifest).unwrap() + &step;
+  std::fs::write(&manifest, text).unwrap();
+
+  let first = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert!(first.ok(), "{:#?}", first.outcomes);
+  let paid: Vec<&_> = first.outcomes.iter().filter(|o| o.step == "pay").collect();
+  assert_eq!(paid.len(), 2);
+  assert!(paid.iter().all(|o| o.status == Status::Done && o.action == "run"));
+
+  let again = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
+  let skipped = again.outcomes.iter().find(|o| o.step == "pay").unwrap();
+  assert_eq!(skipped.detail, "ran in an earlier deploy");
+}
+
+#[test]
+fn an_upgrade_that_breaks_callers_needs_accepting() {
+  let url = serve().unwrap();
+  let root = project("breaking").unwrap();
+  assert!(run(&root, &url, false, PlanOptions::default()).unwrap().ok());
+  edit(
+    &root,
+    "pact/todos.pact",
+    "(defun get-message:string (id:string)",
+    "(defun get-message:string (id:string fallback:string)",
+  )
+  .unwrap();
+  let broken = run(&root, &url, false, PlanOptions::default()).unwrap();
+  assert_eq!(broken.sent(), 0);
+  let refusal = &broken.outcomes[0];
+  assert_eq!(
+    (refusal.step.as_str(), refusal.status),
+    ("pact/todos.pact", Status::Refused)
+  );
+  assert_eq!(
+    refusal.detail,
+    "upgrading todos.todos would break its callers: it gives defun get-message 2 arguments rather than 1; pass --accept-breaking todos.todos if that is intended"
+  );
+  let accepted = PlanOptions {
+    accept_breaking: vec!["todos".to_owned()],
+    ..PlanOptions::default()
+  };
+  let forced = run(&root, &url, false, accepted).unwrap();
+  assert!(forced.ok(), "{:#?}", forced.outcomes);
+  assert_eq!(forced.sent(), 2);
 }

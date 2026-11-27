@@ -1,0 +1,50 @@
+//! The engine on an in-process network, as the playground runs it: the
+//! project held in memory, the network's own `/local`, mempool and results.
+
+use std::collections::BTreeMap;
+
+use kda_pact_network::{ChainGraph, ChainwebVersion, Mining, Network, NetworkConfig};
+use kda_pact_project::{
+  Journal, KeyRing, Plan, PlanOptions, ProjectFiles, Status, deploy_in_process, dev_accounts, scaffold,
+};
+
+#[test]
+fn a_project_in_memory_deploys_to_an_in_process_network() {
+  let files: BTreeMap<String, String> = scaffold("todos")
+    .unwrap()
+    .into_iter()
+    .map(|f| (f.path, f.contents.replace("chains = \"petersen\"", "chains = 2")))
+    .collect();
+  let project = ProjectFiles::from_memory(&files).unwrap();
+  let graph = ChainGraph::parse("2").unwrap();
+  let mut network = Network::new(NetworkConfig {
+    version: ChainwebVersion {
+      name: "development".to_owned(),
+      ..ChainwebVersion::development_with(graph)
+    },
+    mining: Mining::Manual,
+    ..NetworkConfig::development()
+  })
+  .unwrap();
+  let net = &project.manifest.networks["local"];
+  let mut keys = KeyRing::load("todos", net, false, false, &|_| None, &|_, _| {
+    Err("no keystore".to_owned())
+  })
+  .unwrap();
+  for a in dev_accounts("todos", net) {
+    keys.insert(a.name.clone(), a.key());
+  }
+  let plan = || Plan::build(&project, "local", &keys, PlanOptions::default()).unwrap();
+
+  let (report, records) = deploy_in_process(&mut network, plan(), Journal::default(), &keys);
+  assert!(report.complete(), "{:#?}", report.outcomes);
+  assert!(
+    report
+      .outcomes
+      .iter()
+      .any(|o| o.step == "pact/todos.pact" && o.status == Status::Done && o.action == "install")
+  );
+  let (again, more) = deploy_in_process(&mut network, plan(), Journal { records }, &keys);
+  assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
+  assert!(more.iter().all(|r| matches!(r, kda_pact_project::Record::Plan { .. })));
+}
