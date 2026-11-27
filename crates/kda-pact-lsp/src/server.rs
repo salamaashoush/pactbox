@@ -46,7 +46,7 @@ use crate::config::Config;
 use crate::diagnostics::{self, Job, RunResults};
 use crate::lines::Lines;
 use crate::model::FileModel;
-use crate::workspace::{FileId, Workspace, discover, is_pact_file, key, read_all, uri_to_path};
+use crate::workspace::{FileId, PackageRoot, Packages, Workspace, discover, is_pact_file, key, read_all, uri_to_path};
 use crate::{
   LspError, actions, completion, format, hierarchy, hover, inlay, lens, navigation, ranges, rename, signature, symbols,
   tokens,
@@ -263,7 +263,7 @@ fn initialize_result(params: &InitializeParams) -> Result<serde_json::Value, ser
   Ok(result)
 }
 
-pub(crate) fn serve(connection: &Connection) -> Result<(), LspError> {
+pub(crate) fn serve(connection: &Connection, packages: Option<Arc<dyn Packages>>) -> Result<(), LspError> {
   let (id, raw) = connection.initialize_start()?;
   let params: InitializeParams = serde_json::from_value(raw.clone())?;
   connection.initialize_finish(id, initialize_result(&params)?)?;
@@ -278,6 +278,7 @@ pub(crate) fn serve(connection: &Connection) -> Result<(), LspError> {
     worker.jobs.clone(),
     events_tx,
     executor,
+    packages,
   );
   let result = server.main_loop(connection, &events);
   drop(server);
@@ -396,6 +397,7 @@ impl Session {
       self.jobs_tx.clone(),
       self.events_tx.clone(),
       Executor::Inline,
+      None,
     ));
   }
 }
@@ -473,6 +475,9 @@ struct Server {
   indexing: Vec<IndexRun>,
   next_index: u32,
   deferred: Vec<Request>,
+  /// What finds the packages beside a workspace folder; the browser has
+  /// none.
+  packages: Option<Arc<dyn Packages>>,
 }
 
 type Handler<R> = fn(
@@ -530,6 +535,7 @@ impl Server {
     jobs: Sender<Job>,
     events_tx: Sender<Event>,
     executor: Executor,
+    packages: Option<Arc<dyn Packages>>,
   ) -> Self {
     let mut config = Config::default();
     if let Some(options) = &params.initialization_options {
@@ -551,9 +557,11 @@ impl Server {
       indexing: Vec::new(),
       next_index: 0,
       deferred: Vec::new(),
+      packages,
     };
     let roots = roots(params, raw);
     Arc::make_mut(&mut server.ws).roots.clone_from(&roots);
+    let roots = server.with_packages(roots);
     server.index(roots);
     server.register();
     server.pull_configuration();
@@ -708,6 +716,24 @@ impl Server {
     self.send(Notification::new(Progress::METHOD.to_owned(), params));
   }
 
+  /// `folders` and the directories of their projects' packages, which join
+  /// the workspace's roots and its packages.
+  fn with_packages(&mut self, mut folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    let Some(packages) = self.packages.clone() else {
+      return folders;
+    };
+    let found: Vec<PackageRoot> = folders.iter().flat_map(|f| packages.of(f)).collect();
+    let ws = Arc::make_mut(&mut self.ws);
+    for p in found {
+      if !ws.packages.contains(&p) {
+        ws.roots.push(p.dir.clone());
+        folders.push(p.dir.clone());
+        ws.packages.push(p);
+      }
+    }
+    folders
+  }
+
   /// Reads and models every file under `roots` on a thread of its own.
   /// Progress shows once the client accepts the run's token, which
   /// indexing itself never waits for.
@@ -743,10 +769,13 @@ impl Server {
         let _ = client.send(Notification::new(Progress::METHOD.to_owned(), params).into());
       }
     };
+    let packages = self.ws.packages.clone();
     let spawned = self.executor.long("pact-index", move || {
       let paths = discover(&roots);
-      let models =
-        catch_unwind(AssertUnwindSafe(|| read_all(&paths, &|done| report(done, paths.len())))).unwrap_or_default();
+      let models = catch_unwind(AssertUnwindSafe(|| {
+        read_all(&paths, &packages, &|done| report(done, paths.len()))
+      }))
+      .unwrap_or_default();
       let _ = events.send(Event::Indexed(id, roots, models));
     });
     if spawned.is_err() {
@@ -1046,6 +1075,7 @@ impl Server {
     }
     ws.roots.extend(added.iter().cloned());
     self.analyses.retain(&self.ws);
+    let added = self.with_packages(added);
     self.index(added);
     self.changed();
   }

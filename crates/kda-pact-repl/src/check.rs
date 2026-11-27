@@ -14,8 +14,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use kda_pact_ir::bind::{Binding, Mismatch, Overlap, Rebound};
 use kda_pact_ir::{
-  DefKind, Flags, HostApply, HostNativeId, LowerEnv, LowerError, LowerErrorKind, ModuleData, Span, TopLevel, lower,
+  Body, Builtin, DefKind, Flags, HostApply, HostNativeId, Literal, LowerEnv, LowerError, LowerErrorKind, ModuleData,
+  Span, TopLevel, lower,
 };
 use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile, SyntaxToken};
 use kda_pact_syntax::parse;
@@ -77,6 +79,12 @@ pub trait Host {
 
   /// The text of a file a `load` names, by its resolved path.
   fn read(&self, path: &str) -> Option<Arc<str>>;
+
+  /// Each package's directory by name, for `(load "@name/...")`.
+  fn packages(&self) -> &BTreeMap<String, String> {
+    static NONE: BTreeMap<String, String> = BTreeMap::new();
+    &NONE
+  }
 }
 
 /// Files from disk and no other modules: what `pact check` sees.
@@ -227,7 +235,15 @@ pub fn check(name: &str, text: &str) -> Vec<Diagnostic> {
 /// `host`.
 #[must_use]
 pub fn analyze(name: &str, text: &str, host: &dyn Host) -> Analysis {
+  analyze_in(name, text, host, None)
+}
+
+/// [`analyze`] of a file written in `namespace` when no literal
+/// `(namespace ...)` says otherwise, as a package's sources are.
+#[must_use]
+pub fn analyze_in(name: &str, text: &str, host: &dyn Host, namespace: Option<&NamespaceName>) -> Analysis {
   let mut env = Env::new(host);
+  env.namespace = namespace.cloned();
   let mut found = Found::default();
   run(&Source::new(name, text), &mut env, Some(&mut found), &mut Vec::new());
   found.diagnostics.sort_by_key(|d| (d.span.start.line, d.span.start.col));
@@ -310,12 +326,30 @@ fn run(src: &Rc<Source>, env: &mut Env<'_>, mut out: Option<&mut Found>, loading
   }
 }
 
+/// A module or interface installed: known by name, and its members at top
+/// level, as the VM leaves them after installing it.
 fn define(top_level: TopLevel, env: &mut Env<'_>) {
   let data = match top_level {
     TopLevel::Module(m) => ModuleData::Module(Arc::new(m)),
     TopLevel::Interface(i) => ModuleData::Interface(Arc::new(i)),
     _ => return,
   };
+  let members: Vec<(Text, DefKind)> = match &data {
+    ModuleData::Module(m) => m.defs.iter().map(|d| (Text::from(d.name()), d.kind())).collect(),
+    ModuleData::Interface(i) => i
+      .defs
+      .iter()
+      .filter_map(|d| Some((Text::from(d.name()), d.kind()?)))
+      .collect(),
+  };
+  for (name, kind) in members {
+    let fqn = FullyQualifiedName {
+      module: data.name().clone(),
+      name: name.clone(),
+      hash: data.hash().clone(),
+    };
+    env.top_level.insert(name, (fqn, kind));
+  }
   env.modules.insert(data.name().clone(), data);
 }
 
@@ -402,7 +436,7 @@ fn directive(e: Expr<'_>, src: &Rc<Source>, env: &mut Env<'_>, loading: &mut Vec
         return;
       };
       let reset = matches!(after, [Expr::Bool(b)] if b.value());
-      let resolved = resolve(src.name.as_str(), &path);
+      let resolved = resolve(src.name.as_str(), &path, env.host.packages());
       if loading.contains(&resolved) {
         return;
       }
@@ -422,5 +456,135 @@ fn directive(e: Expr<'_>, src: &Rc<Source>, env: &mut Env<'_>, loading: &mut Vec
       env.namespace = namespace;
     },
     _ => {},
+  }
+}
+
+/// A file to deploy, lowered under a namespace binding: the text a chain
+/// is sent, with exactly the binding's sites rewritten, and the modules
+/// and interfaces it installs as the binding lowered them.
+#[derive(Clone, Debug)]
+pub struct BoundFile {
+  pub text: String,
+  pub rebound: Vec<Rebound>,
+  pub modules: Vec<ModuleData>,
+}
+
+#[derive(Clone, Debug)]
+pub enum BindError {
+  Syntax(Box<Diagnostic>),
+  Lower(Box<LowerError>),
+  Overlap(Box<Overlap>),
+  /// The rewritten text lowers to a different module than the binding did.
+  Mismatch(Box<Mismatch>),
+}
+
+impl std::fmt::Display for BindError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Syntax(d) => write!(f, "{}", d.message),
+      Self::Lower(e) => write!(f, "{}: {e}", e.span),
+      Self::Overlap(e) => write!(f, "{e}"),
+      Self::Mismatch(e) => write!(f, "{e}"),
+    }
+  }
+}
+
+impl std::error::Error for BindError {}
+
+/// Lowers the program `text` in `namespace` under `binding`, rewrites the
+/// sites the binding changed, lowers the rewritten text again with no
+/// binding against the same host, and refuses unless every module and
+/// interface hashes as the binding lowered it. A literal `(namespace ...)`
+/// in the file moves the namespace, as it does on chain.
+///
+/// # Errors
+///
+/// A syntax error, a form that does not lower (every form must, including
+/// top-level expressions, or a site in it could be missed), overlapping
+/// sites, or a mismatch.
+pub fn bind_file(
+  name: &str,
+  text: &str,
+  host: &dyn Host,
+  namespace: Option<&NamespaceName>,
+  binding: &Binding,
+) -> Result<BoundFile, BindError> {
+  let (bound, rebound) = bind_pass(name, text, host, namespace, Some(binding))?;
+  let emitted = kda_pact_ir::bind::rewrite(text, &rebound).map_err(|e| BindError::Overlap(Box::new(e)))?;
+  let (unbound, _) = bind_pass(name, &emitted, host, namespace, None)?;
+  for (b, u) in bound.iter().zip(&unbound) {
+    kda_pact_ir::bind::check(b, u).map_err(|e| BindError::Mismatch(Box::new(e)))?;
+  }
+  let modules = bound
+    .into_iter()
+    .filter_map(|t| match t {
+      TopLevel::Module(m) => Some(ModuleData::Module(Arc::new(m))),
+      TopLevel::Interface(i) => Some(ModuleData::Interface(Arc::new(i))),
+      _ => None,
+    })
+    .collect();
+  Ok(BoundFile {
+    text: emitted,
+    rebound,
+    modules,
+  })
+}
+
+fn bind_pass(
+  name: &str,
+  text: &str,
+  host: &dyn Host,
+  namespace: Option<&NamespaceName>,
+  binding: Option<&Binding>,
+) -> Result<(Vec<TopLevel>, Vec<Rebound>), BindError> {
+  let src = Source::new(name, text);
+  let parsed = parse(&src.text, kda_pact_syntax::Entry::Program);
+  if let Some(e) = parsed.errors.first() {
+    let error = render::syntax_error(&src, &parsed, e, 0);
+    return Err(BindError::Syntax(Box::new(Diagnostic {
+      span: error.span.clone(),
+      severity: Severity::Error,
+      message: error.to_string(),
+      kind: DiagnosticKind::Syntax,
+      related: Vec::new(),
+    })));
+  }
+  let mut env = Env::new(host);
+  env.namespace = namespace.cloned();
+  let mut forms = Vec::new();
+  let mut sites = Vec::new();
+  for item in SourceFile::new(&src.text, &parsed).items() {
+    let lowered = match binding {
+      Some(binding) => lower(
+        item,
+        src.source_text(),
+        &mut kda_pact_ir::bind::Bound { env: &mut env, binding },
+      ),
+      None => lower(item, src.source_text(), &mut env),
+    }
+    .map_err(|e| BindError::Lower(Box::new(e)))?;
+    sites.extend(lowered.rebound);
+    if let TopLevel::Term(body) = &lowered.top_level
+      && let Some(ns) = literal_namespace(body)
+    {
+      env.namespace = Some(ns);
+    }
+    define(lowered.top_level.clone(), &mut env);
+    forms.push(lowered.top_level);
+  }
+  Ok((forms, sites))
+}
+
+/// `(namespace "ns")` with a literal argument.
+fn literal_namespace(body: &Body) -> Option<NamespaceName> {
+  let kda_pact_ir::Expr::App { func, args } = body.expr(body.root()) else {
+    return None;
+  };
+  let (kda_pact_ir::Expr::Builtin(Builtin::Namespace), [arg]) = (body.expr(*func), args.as_slice()) else {
+    return None;
+  };
+  match body.expr(*arg) {
+    kda_pact_ir::Expr::Const(Literal::String(ns)) if !ns.is_empty() => Some(NamespaceName(ns.clone())),
+    _ => None,
   }
 }

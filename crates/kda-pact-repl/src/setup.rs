@@ -4,6 +4,7 @@
 //! verify`, the editor's Verify) run that script rather than the file
 //! alone.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile};
@@ -32,7 +33,7 @@ pub fn normalize(path: &Path) -> PathBuf {
 /// The file `(load path)` in the script `script` reads.
 #[must_use]
 pub fn load_target(script: &str, path: &str) -> PathBuf {
-  normalize(Path::new(&resolve(script, path)))
+  normalize(Path::new(&resolve(script, path, &BTreeMap::new())))
 }
 
 /// The paths a script loads with a top-level `(load "path")`.

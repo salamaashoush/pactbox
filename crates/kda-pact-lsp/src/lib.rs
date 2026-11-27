@@ -31,6 +31,7 @@ use std::fmt;
 pub use lsp_server::Message;
 use lsp_server::{Connection, ProtocolError};
 pub use server::Session;
+pub use workspace::{PackageRoot, Packages};
 
 #[derive(Debug)]
 pub enum LspError {
@@ -89,9 +90,9 @@ pub fn builtin_pages() -> impl Iterator<Item = (&'static str, &'static str)> {
 /// # Errors
 ///
 /// A protocol violation, a malformed message, or a failed read or write.
-pub fn run_stdio() -> Result<(), LspError> {
+pub fn run_stdio(packages: Option<std::sync::Arc<dyn Packages>>) -> Result<(), LspError> {
   let (connection, io) = Connection::stdio();
-  run(&connection)?;
+  run(&connection, packages)?;
   drop(connection);
   io.join()?;
   Ok(())
@@ -102,6 +103,6 @@ pub fn run_stdio() -> Result<(), LspError> {
 /// # Errors
 ///
 /// A protocol violation or a malformed message.
-pub fn run(connection: &Connection) -> Result<(), LspError> {
-  server::serve(connection)
+pub fn run(connection: &Connection, packages: Option<std::sync::Arc<dyn Packages>>) -> Result<(), LspError> {
+  server::serve(connection, packages)
 }

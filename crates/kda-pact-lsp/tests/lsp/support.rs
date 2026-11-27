@@ -59,8 +59,27 @@ impl Client {
   }
 
   pub(crate) fn start_with(root: PathBuf, capabilities: ClientCapabilities, settings: serde_json::Value) -> Self {
+    Self::launch(root, capabilities, settings, None)
+  }
+
+  /// A client whose server finds `packages` beside the workspace folder.
+  pub(crate) fn start_with_packages(root: PathBuf, packages: std::sync::Arc<dyn kda_pact_lsp::Packages>) -> Self {
+    Self::launch(
+      root,
+      ClientCapabilities::default(),
+      serde_json::Value::Null,
+      Some(packages),
+    )
+  }
+
+  fn launch(
+    root: PathBuf,
+    capabilities: ClientCapabilities,
+    settings: serde_json::Value,
+    packages: Option<std::sync::Arc<dyn kda_pact_lsp::Packages>>,
+  ) -> Self {
     let (server, conn) = Connection::memory();
-    let handle = std::thread::spawn(move || run(&server));
+    let handle = std::thread::spawn(move || run(&server, packages));
     let mut client = Self {
       conn,
       server: Some(handle),
@@ -174,6 +193,20 @@ impl Client {
 
   pub(crate) fn open(&mut self, name: &str, text: &str) -> Uri {
     let uri = self.uri(name);
+    self.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+      text_document: TextDocumentItem {
+        uri: uri.clone(),
+        language_id: "pact".to_owned(),
+        version: 1,
+        text: text.to_owned(),
+      },
+    });
+    uri
+  }
+
+  /// Opens a file outside the workspace folder by its path.
+  pub(crate) fn open_existing(&mut self, path: &Path, text: &str) -> Uri {
+    let uri = uri(path);
     self.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
       text_document: TextDocumentItem {
         uri: uri.clone(),

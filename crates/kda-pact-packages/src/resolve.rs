@@ -13,6 +13,7 @@ use kda_pact_project::{Chains, Dependency, GitPin, MANIFEST, Manifest, ManifestE
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::{Entry, parse};
 
+use crate::cache::Cache;
 use crate::checksum::{Checksum, Tree, TreeError};
 use crate::lock::{Lock, LockedModule, LockedPackage, Source};
 
@@ -458,50 +459,18 @@ impl Resolver<'_> {
     member: Option<String>,
     dir: &Path,
   ) -> Result<Resolved, ResolveError> {
-    let path = dir.join(MANIFEST);
-    let not_a_package = || ResolveError::NotAPackage {
-      name: name.to_owned(),
-      dir: dir.to_path_buf(),
-    };
-    let text = std::fs::read_to_string(&path).map_err(|_| not_a_package())?;
-    let manifest =
-      Manifest::parse(&path.display().to_string(), &text).map_err(|e| ResolveError::Manifest(name.to_owned(), e))?;
-    let package = manifest.package.ok_or_else(not_a_package)?;
-    if package.name != name {
-      return Err(ResolveError::Named {
-        key: name.to_owned(),
-        package: package.name,
-      });
-    }
-    let tree = Tree::of(dir).map_err(|e| ResolveError::Tree(name.to_owned(), e))?;
+    let resolved = read_package(name, source, tag, member, dir)?;
     if *self.mode == Mode::Locked
       && let Some(l) = self.locked(name)
-      && l.source == source
-      && l.checksum != Some(tree.checksum)
+      && l.source == resolved.locked.source
+      && l.checksum != resolved.locked.checksum
     {
       return Err(ResolveError::Locked {
         name: Some(name.to_owned()),
         reason: "its files changed since pact.lock".to_owned(),
       });
     }
-    let mut dependencies: Vec<String> = package.dependencies.keys().cloned().collect();
-    dependencies.sort();
-    Ok(Resolved {
-      locked: LockedPackage {
-        name: name.to_owned(),
-        version: Some(package.version.clone()),
-        source,
-        tag,
-        member,
-        checksum: Some(tree.checksum),
-        modules: Vec::new(),
-        dependencies,
-      },
-      root: Some(dir.to_path_buf()),
-      package: Some(package),
-      tree: Some(tree),
-      modules: Vec::new(),
-    })
+    Ok(resolved)
   }
 
   fn chain(&mut self, name: &str, network: &str, modules: &[String]) -> Result<Resolved, ResolveError> {
@@ -579,6 +548,124 @@ fn identity(name: &str, dependency: &Dependency, base: &Base) -> Result<Identity
       network: network.clone(),
       modules: modules.iter().cloned().collect(),
     },
+  })
+}
+
+/// A package read from `dir`: its manifest and the checksum of its files.
+fn read_package(
+  name: &str,
+  source: Source,
+  tag: Option<String>,
+  member: Option<String>,
+  dir: &Path,
+) -> Result<Resolved, ResolveError> {
+  let path = dir.join(MANIFEST);
+  let not_a_package = || ResolveError::NotAPackage {
+    name: name.to_owned(),
+    dir: dir.to_path_buf(),
+  };
+  let text = std::fs::read_to_string(&path).map_err(|_| not_a_package())?;
+  let manifest =
+    Manifest::parse(&path.display().to_string(), &text).map_err(|e| ResolveError::Manifest(name.to_owned(), e))?;
+  let package = manifest.package.ok_or_else(not_a_package)?;
+  if package.name != name {
+    return Err(ResolveError::Named {
+      key: name.to_owned(),
+      package: package.name,
+    });
+  }
+  let tree = Tree::of(dir).map_err(|e| ResolveError::Tree(name.to_owned(), e))?;
+  let mut dependencies: Vec<String> = package.dependencies.keys().cloned().collect();
+  dependencies.sort();
+  Ok(Resolved {
+    locked: LockedPackage {
+      name: name.to_owned(),
+      version: Some(package.version.clone()),
+      source,
+      tag,
+      member,
+      checksum: Some(tree.checksum),
+      modules: Vec::new(),
+      dependencies,
+    },
+    root: Some(dir.to_path_buf()),
+    package: Some(package),
+    tree: Some(tree),
+    modules: Vec::new(),
+  })
+}
+
+/// The packages `lock` pins, read without any network: path packages from
+/// disk as they are now, git commits and on-chain modules from `cache`,
+/// whose files must still be the ones the lock pinned. What the REPL, the
+/// checker and the editor read.
+///
+/// # Errors
+///
+/// A pinned commit or module missing from the cache (`pact update` fetches
+/// it), files that differ from the lock, or a package that no longer reads.
+pub fn from_lock(root: &Path, lock: &Lock, cache: &Cache) -> Result<Resolution, ResolveError> {
+  let mut resolved = BTreeMap::new();
+  for l in &lock.packages {
+    let r = match &l.source {
+      Source::Path(p) => {
+        let dir = root.join(p);
+        let dir = std::fs::canonicalize(&dir).map_err(|e| ResolveError::Io(dir, e))?;
+        read_package(&l.name, l.source.clone(), None, None, &dir)?
+      },
+      Source::Git { url, commit } => {
+        let checkout = cache.checkout(url, commit).ok_or_else(|| ResolveError::Fetch {
+          name: l.name.clone(),
+          message: format!("{url} {commit} is not in the cache; run `pact update {}`", l.name),
+        })?;
+        let dir = l.member.as_ref().map_or_else(|| checkout.clone(), |m| checkout.join(m));
+        let r = read_package(&l.name, l.source.clone(), l.tag.clone(), l.member.clone(), &dir)?;
+        if r.locked.checksum != l.checksum {
+          return Err(ResolveError::Tampered { name: l.name.clone() });
+        }
+        r
+      },
+      Source::Chain { network } => {
+        let mut modules = Vec::with_capacity(l.modules.len());
+        for m in &l.modules {
+          let path = cache.module_path(network, &m.name, &m.hash);
+          let code = std::fs::read_to_string(&path).map_err(|_| ResolveError::Fetch {
+            name: l.name.clone(),
+            message: format!(
+              "{} at {} is not in the cache; run `pact update {}`",
+              m.name, m.hash, l.name
+            ),
+          })?;
+          if Checksum::of(code.as_bytes()) != m.code {
+            return Err(ResolveError::Tampered { name: l.name.clone() });
+          }
+          modules.push(FetchedModule {
+            name: m.name.clone(),
+            hash: m.hash.clone(),
+            code,
+            chains: m.chains.clone(),
+          });
+        }
+        Resolved {
+          locked: l.clone(),
+          root: None,
+          package: None,
+          tree: None,
+          modules,
+        }
+      },
+    };
+    resolved.insert(l.name.clone(), r);
+  }
+  let mut packages = Vec::with_capacity(resolved.len());
+  for name in order(&resolved)? {
+    if let Some(p) = resolved.remove(&name) {
+      packages.push(p);
+    }
+  }
+  Ok(Resolution {
+    packages,
+    lock: lock.clone(),
   })
 }
 
@@ -680,7 +767,7 @@ fn collisions(resolved: &BTreeMap<String, Resolved>) -> Result<(), ResolveError>
   Ok(())
 }
 
-fn declared(r: &Resolved) -> Result<BTreeSet<String>, ResolveError> {
+pub(crate) fn declared(r: &Resolved) -> Result<BTreeSet<String>, ResolveError> {
   let (Some(package), Some(tree), Some(root)) = (&r.package, &r.tree, &r.root) else {
     return Ok(r.modules.iter().map(|m| m.name.clone()).collect());
   };

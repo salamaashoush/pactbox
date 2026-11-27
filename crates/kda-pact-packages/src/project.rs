@@ -1,0 +1,87 @@
+//! A project's packages as the tools find them: its lock beside
+//! `pact.toml`, the cache it reads (its own `vendor/` once vendored, else
+//! the user's), and the nodes its on-chain dependencies are read from.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kda_pact_project::{Manifest, NetworkKind};
+
+use crate::cache::Cache;
+use crate::lock::{LOCK, Lock};
+use crate::resolve::{Resolution, ResolveError, from_lock};
+
+/// The directory `pact vendor` writes, a cache in the project.
+pub const VENDOR: &str = "vendor";
+
+/// The service API of every remote network the manifest names, by network
+/// id: where an on-chain dependency on that network is read from.
+#[must_use]
+pub fn nodes(manifest: &Manifest) -> BTreeMap<String, String> {
+  manifest
+    .networks
+    .values()
+    .filter_map(|n| match &n.kind {
+      NetworkKind::Remote(r) => Some((r.network_id.clone(), r.url.clone())),
+      NetworkKind::Local(_) => None,
+    })
+    .collect()
+}
+
+/// `vendor/` when the project has one, else the user's cache.
+#[must_use]
+pub fn cache_for(root: &Path) -> Option<Cache> {
+  let vendor = root.join(VENDOR);
+  if vendor.is_dir() {
+    Some(Cache::new(vendor))
+  } else {
+    Cache::user()
+  }
+}
+
+/// # Errors
+///
+/// A lock that cannot be read or parsed.
+pub fn read_lock(root: &Path) -> Result<Option<Lock>, String> {
+  let path = root.join(LOCK);
+  match std::fs::read_to_string(&path) {
+    Ok(text) => Lock::parse(&text).map(Some).map_err(|e| e.to_string()),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => Err(format!("{}: {e}", path.display())),
+  }
+}
+
+/// # Errors
+///
+/// The lock cannot be written.
+pub fn write_lock(root: &Path, lock: &Lock) -> Result<(), String> {
+  let path = root.join(LOCK);
+  std::fs::write(&path, lock.to_string()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The packages the project's lock pins, read without the network, or
+/// nothing when it has no lock.
+///
+/// # Errors
+///
+/// As [`from_lock`], or a lock that cannot be read.
+pub fn locked(root: &Path) -> Result<Option<Resolution>, String> {
+  let Some(lock) = read_lock(root)? else {
+    return Ok(None);
+  };
+  let cache = cache_for(root).ok_or("no cache directory; set PACT_HOME")?;
+  from_lock(root, &lock, &cache)
+    .map(Some)
+    .map_err(|e: ResolveError| e.to_string())
+}
+
+/// Each package with files, by name, and the directory they are in: where
+/// `(load "@name/...")` reads from.
+#[must_use]
+pub fn roots(resolution: &Resolution) -> BTreeMap<String, PathBuf> {
+  resolution
+    .packages
+    .iter()
+    .filter_map(|r| r.root.clone().map(|root| (r.name().to_owned(), root)))
+    .collect()
+}

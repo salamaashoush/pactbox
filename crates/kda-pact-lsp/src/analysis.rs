@@ -14,11 +14,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kda_pact_ir::ModuleData;
-use kda_pact_repl::check::{Analysis, AnalyzedModule, Host, analyze};
+use kda_pact_repl::check::{Analysis, AnalyzedModule, Host, analyze_in};
 use kda_pact_repl::setup::normalize;
-use kda_pact_value::ModuleName;
+use kda_pact_value::{ModuleName, NamespaceName};
 
 use crate::model::{FileModel, ModName};
+use crate::workspace::package_namespace;
 use crate::workspace::{FileId, Workspace};
 
 enum Dep {
@@ -118,7 +119,12 @@ impl Analyses {
       deps: RefCell::new(Vec::new()),
       stack,
     };
-    let analysis = analyze(&f.name(), &f.model.text, &host);
+    let namespace = f
+      .path
+      .as_ref()
+      .and_then(|p| package_namespace(&ws.packages, p))
+      .map(|n| NamespaceName(n.into()));
+    let analysis = analyze_in(&f.name(), &f.model.text, &host, namespace.as_ref());
     stack.borrow_mut().pop();
     let entry = Arc::new(Entry {
       model: f.model.clone(),

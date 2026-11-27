@@ -46,6 +46,8 @@ pub struct ReplConfig {
   pub files: Arc<dyn Files>,
   /// The database a session starts on, and each reset after.
   pub database: Arc<dyn Database>,
+  /// Each package's directory by name, for `(load "@name/...")`.
+  pub packages: BTreeMap<String, String>,
 }
 
 /// Opens the empty database a session starts on.
@@ -74,6 +76,7 @@ impl Default for ReplConfig {
       chains: None,
       files: Arc::new(Disk),
       database: Arc::new(InMemory),
+      packages: BTreeMap::new(),
     }
   }
 }
@@ -368,7 +371,7 @@ impl Host {
       c.loading(path);
     }
     let current = self.current();
-    let resolved = resolve(current.name.as_str(), path);
+    let resolved = resolve(current.name.as_str(), path, &self.config.packages);
     let text = match self.config.files.read(&resolved) {
       Ok(t) => t,
       Err(error) => {
@@ -629,9 +632,15 @@ impl HostNatives for Host {
 }
 
 /// `mangleFilePath`: a path is relative to the directory of the file that
-/// loads it, unless that file is the prompt or names no directory.
+/// loads it, unless that file is the prompt or names no directory. A path
+/// `@name/rest` is `rest` in the directory of the package `name`.
 #[must_use]
-pub fn resolve(current: &str, path: &str) -> String {
+pub(crate) fn resolve(current: &str, path: &str, packages: &BTreeMap<String, String>) -> String {
+  if let Some((name, rest)) = path.strip_prefix('@').and_then(|p| p.split_once('/'))
+    && let Some(root) = packages.get(name)
+  {
+    return Path::new(root).join(rest).to_string_lossy().into_owned();
+  }
   let p = Path::new(path);
   let cur = Path::new(current);
   if current == INTERACTIVE || p.is_absolute() {
@@ -657,13 +666,27 @@ fn display_text(v: &CompileValue) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+  use std::collections::BTreeMap;
+
   use super::resolve;
 
   #[test]
   fn loads_resolve_against_the_loading_file() {
-    assert_eq!(resolve("(interactive)", "a/b.repl"), "a/b.repl");
-    assert_eq!(resolve("c.repl", "sub/inner.repl"), "sub/inner.repl");
-    assert_eq!(resolve("sub/inner.repl", "deeper/d.repl"), "sub/deeper/d.repl");
-    assert_eq!(resolve("sub/inner.repl", "/abs/x.pact"), "/abs/x.pact");
+    assert_eq!(resolve("(interactive)", "a/b.repl", &BTreeMap::new()), "a/b.repl");
+    assert_eq!(resolve("c.repl", "sub/inner.repl", &BTreeMap::new()), "sub/inner.repl");
+    assert_eq!(
+      resolve("sub/inner.repl", "deeper/d.repl", &BTreeMap::new()),
+      "sub/deeper/d.repl"
+    );
+    assert_eq!(
+      resolve("sub/inner.repl", "/abs/x.pact", &BTreeMap::new()),
+      "/abs/x.pact"
+    );
+    let packages = BTreeMap::from([("util".to_owned(), "/cache/util".to_owned())]);
+    assert_eq!(
+      resolve("sub/a.repl", "@util/guards.pact", &packages),
+      "/cache/util/guards.pact"
+    );
+    assert_eq!(resolve("sub/a.repl", "@other/x.pact", &packages), "sub/@other/x.pact");
   }
 }

@@ -21,7 +21,7 @@ pub mod test_runner;
 
 pub use chains::ChainsConfig;
 pub use coverage::LcovReport;
-pub use host::{Database, InMemory, ReplConfig, resolve as resolve_load};
+pub use host::{Database, InMemory, ReplConfig};
 pub use natives::ReplNative;
 pub use output::{Capture, Channel, Console, Discard, Output};
 pub use render::message;

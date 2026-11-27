@@ -208,6 +208,9 @@ fn lowering_code(kind: &LowerErrorKind) -> &'static str {
 /// run's failures.
 pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
   let ws = &s.ws;
+  if ws.in_package(file) {
+    return Vec::new();
+  }
   let f = ws.file(file);
   let model = &f.model;
   let entry = s.analyses.get(ws, file);

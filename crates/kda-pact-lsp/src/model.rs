@@ -225,7 +225,9 @@ pub(crate) struct FileModel {
 }
 
 impl FileModel {
-  pub(crate) fn new(text: Arc<str>, script: bool) -> Self {
+  /// The model of `text`; `namespace` is the one it is written in when no
+  /// literal `(namespace ...)` says, as for a package's sources.
+  pub(crate) fn new(text: Arc<str>, script: bool, namespace: Option<String>) -> Self {
     let parsed = parse(&text, if script { Entry::Repl } else { Entry::Program });
     let lines = Lines::new(&text);
     let mut b = Builder {
@@ -244,7 +246,7 @@ impl FileModel {
       own: BTreeMap::new(),
       top: BTreeMap::new(),
       module: None,
-      namespace: None,
+      namespace,
     };
     b.source_file(SourceFile::new(&text, &parsed));
     let Builder {

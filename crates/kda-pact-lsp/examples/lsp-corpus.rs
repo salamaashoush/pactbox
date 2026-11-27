@@ -239,7 +239,7 @@ fn main() {
   let limit: usize = args.get(1).and_then(|l| l.parse().ok()).unwrap_or(usize::MAX);
 
   let (server, conn) = Connection::memory();
-  let handle = std::thread::spawn(move || kda_pact_lsp::run(&server));
+  let handle = std::thread::spawn(move || kda_pact_lsp::run(&server, None));
   let mut c = Client {
     conn,
     next: 0,

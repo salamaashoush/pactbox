@@ -60,6 +60,30 @@ pub(crate) struct Workspace {
   /// Module and interface declarations by bare name.
   modules: Arc<BTreeMap<String, Vec<(FileId, u32)>>>,
   pub(crate) roots: Vec<PathBuf>,
+  /// Packages of the projects the roots are in, shown read-only.
+  pub(crate) packages: Vec<PackageRoot>,
+}
+
+/// A package's sources beside a workspace folder: read, indexed and
+/// analysed in the package's namespace, never diagnosed or edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageRoot {
+  pub dir: PathBuf,
+  /// The namespace its sources are written in.
+  pub namespace: String,
+}
+
+/// Finds the packages of the project a workspace folder belongs to.
+pub trait Packages: Send + Sync {
+  fn of(&self, folder: &Path) -> Vec<PackageRoot>;
+}
+
+/// The namespace a file under one of `packages` is written in.
+pub(crate) fn package_namespace(packages: &[PackageRoot], path: &Path) -> Option<String> {
+  packages
+    .iter()
+    .find(|p| path.starts_with(&p.dir))
+    .map(|p| p.namespace.clone())
 }
 
 pub(crate) fn is_pact_file(path: &Path) -> bool {
@@ -147,7 +171,11 @@ pub(crate) fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Reads and models `paths`, split across threads since each file is
 /// independent; `progress` sees the count done so far, now and then.
-pub(crate) fn read_all(paths: &[PathBuf], progress: &(dyn Fn(usize) + Sync)) -> Vec<(Uri, Arc<FileModel>)> {
+pub(crate) fn read_all(
+  paths: &[PathBuf],
+  packages: &[PackageRoot],
+  progress: &(dyn Fn(usize) + Sync),
+) -> Vec<(Uri, Arc<FileModel>)> {
   let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
   let chunk = paths.len().div_ceil(threads).max(1);
   let done = std::sync::atomic::AtomicUsize::new(0);
@@ -167,7 +195,8 @@ pub(crate) fn read_all(paths: &[PathBuf], progress: &(dyn Fn(usize) + Sync)) -> 
               let uri = path_to_uri(path)?;
               let text = std::fs::read_to_string(path).ok()?;
               let script = is_script(&path.to_string_lossy());
-              Some((uri, Arc::new(FileModel::new(Arc::from(text), script))))
+              let namespace = package_namespace(packages, path);
+              Some((uri, Arc::new(FileModel::new(Arc::from(text), script, namespace))))
             })
             .collect::<Vec<_>>()
         })
@@ -204,13 +233,23 @@ impl Workspace {
     self.by_key.get(&key(uri)).copied()
   }
 
+  /// Whether the file is a package's, which is never edited.
+  pub(crate) fn in_package(&self, id: FileId) -> bool {
+    self
+      .file(id)
+      .path
+      .as_ref()
+      .is_some_and(|p| package_namespace(&self.packages, p).is_some())
+  }
+
   pub(crate) fn lookup_path(&self, path: &Path) -> Option<FileId> {
     self.by_key.get(path.to_string_lossy().as_ref()).copied()
   }
 
   /// Adds or replaces the text of the file at `uri`.
   pub(crate) fn set(&mut self, uri: Uri, text: Arc<str>, version: Option<i32>) -> FileId {
-    let model = FileModel::new(text, is_script(&key(&uri)));
+    let namespace = uri_to_path(&uri).and_then(|p| package_namespace(&self.packages, &p));
+    let model = FileModel::new(text, is_script(&key(&uri)), namespace);
     self.insert(uri, Arc::new(model), version)
   }
 

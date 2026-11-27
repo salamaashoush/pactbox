@@ -7,12 +7,15 @@
 //! checked, and only the rewritten text is run, under Chainweb's namespace
 //! policy (`ns.validate`) and `RequireKeysetNs`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use kda_pact_db::{ExecutionMode, MemoryDb, WriteSemantics};
 use kda_pact_ir::bind::{Binding, Bound, Mismatch, Rebound, check, rewrite};
-use kda_pact_ir::{Locations, LowerErrorKind, SourceName, SourceText, lower};
+use kda_pact_ir::{Locations, LowerErrorKind, ModuleData, SourceName, SourceText, lower};
+use kda_pact_repl::check::{Host, analyze, bind_file};
 use kda_pact_syntax::ast::SourceFile;
 use kda_pact_syntax::{Entry, LineIndex, parse};
 use kda_pact_value::{Hash, ModuleHash, ModuleName, NamespaceName, PactValue, QualifiedName, Text};
@@ -522,4 +525,71 @@ fn a_site_left_out_of_the_rewrite_is_refused_before_sending() {
   }
   let stored = in_tx(&mut m, |m| m.run_program(&format!("(describe-module \"{ledger}\")"))).err();
   assert!(stored.is_some(), "the ledger must not be installed");
+}
+
+/// Modules for the checker's binding: the genesis root modules, lowered
+/// once, then whatever each bound file installs.
+#[derive(Default)]
+struct Modules(BTreeMap<ModuleName, ModuleData>);
+
+impl Host for Modules {
+  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
+    self.0.get(name).cloned()
+  }
+
+  fn read(&self, _: &str) -> Option<Arc<str>> {
+    None
+  }
+}
+
+#[test]
+fn the_checkers_binding_emits_what_the_vms_did() {
+  let Some(refs) = kda_pact_conformance::refs("the_checkers_binding_emits_what_the_vms_did") else {
+    return;
+  };
+  let (mut m, n, mut vm) = with_dependencies(&refs);
+  let binding = binding_for(&n, true);
+  vm.extend(deploy(
+    &mut m,
+    &binding,
+    MARMALADE_KEY,
+    &marmalade_data(&n),
+    &marmalade_files(&refs),
+  ));
+  let mut host = Modules::default();
+  for file in [
+    "coin-contract/v2/fungible-v2.pact",
+    "coin-contract/v4/fungible-xchain-v1.pact",
+    "coin-contract/coin-install.pact",
+  ] {
+    for module in analyze(file, &genesis(file), &host).modules {
+      host.0.insert(module.data.name().clone(), module.data);
+    }
+  }
+  let kip = [
+    "kip/account-protocols-v1.pact",
+    "kip/manifest.pact",
+    "kip/token-policy-v2.pact",
+    "kip/updatable-uri-policy-v1.pact",
+    "kip/poly-fungible-v3.pact",
+  ]
+  .map(|f| (n.kip.clone(), marmalade(&refs, f)));
+  let util = ["util.fungible-util-10650267.pact", "util.guards-526026.pact"].map(|f| {
+    (
+      n.util.clone(),
+      format!("(namespace (read-msg 'ns))\n{}", corpus(&refs, f)),
+    )
+  });
+  let files = kip
+    .into_iter()
+    .chain(util)
+    .chain(marmalade_files(&refs).into_iter().map(|f| (n.marmalade.clone(), f)));
+  for ((namespace, text), vm) in files.zip(&vm) {
+    let bound = bind_file("deploy.pact", &text, &host, Some(&namespace), &binding).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(bound.text, vm.emitted);
+    assert_eq!(bound.rebound, vm.sites);
+    for module in bound.modules {
+      host.0.insert(module.name().clone(), module);
+    }
+  }
 }
