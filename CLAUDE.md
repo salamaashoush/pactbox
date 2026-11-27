@@ -60,11 +60,16 @@ owner rather than adding a copy.
   binding use, resolver, `pact.lock`, sources, local installs):
   `kda-pact-packages`. Account operations (balance, transfers, cross-chain
   completion, funding) as resumable flows: `kda-pact-accounts`.
-- The JS runtime API, defined once (`Js` values, functions, generated
-  `.d.ts`): `kda-pact-bindings`; its napi and wasm adapters with no logic
-  of their own: `kda-pact-runtime-node`, `kda-pact-runtime-wasm`; the
-  TypeScript glue: `packages/runtime`. The playground's wasm (toolchain
-  surface, moving to the toolchain pair): `kda-pact-wasm`.
+- The JS runtime and toolchain APIs, defined once (`Js` values,
+  functions, generated `.d.ts`): `kda-pact-bindings` (`toolchain` feature
+  for the toolchain surface, off by default so the runtime never depends
+  on it). Runtime adapters with no logic of their own:
+  `kda-pact-runtime-node`, `kda-pact-runtime-wasm`, TypeScript glue in
+  `packages/runtime` (`@pact-toolbox/node`, `@pact-toolbox/wasm`).
+  Toolchain adapters with no logic of their own:
+  `kda-pact-toolchain-node`, `kda-pact-toolchain-wasm`, TypeScript glue in
+  `packages/toolchain` (`@pact-toolbox/toolchain`,
+  `@pact-toolbox/toolchain-wasm`).
 - Formal verification (`@model` properties, SMT encoding, solver
   processes, counterexample replay): `kda-pact-verify`.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:

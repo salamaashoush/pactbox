@@ -71,6 +71,14 @@ Tooling, plans in `project-and-deploy.md`, `packages-design.md`:
   (`kda-pact-bindings`, `kda-pact-runtime-wasm`, `kda-pact-runtime-node`,
   `packages/runtime`): one API, 277.6 KB gzip wasm, contract suite 15/15
   on both packages, `just runtime-check`.
+- JS toolchain pair `@pact-toolbox/toolchain` and
+  `@pact-toolbox/toolchain-wasm` (`ce6acce`, `kda-pact-bindings`'s
+  `toolchain` feature, `kda-pact-toolchain-node`,
+  `kda-pact-toolchain-wasm`, `packages/toolchain`): replaces
+  `kda-pact-wasm` with one API (REPL, checker, LSP, formatter, codegen,
+  in-process network, deploy engine, dev wallet), generated `.d.ts`,
+  contract suite 5/5 on both packages (`just toolchain-check`), and the
+  playground wired through `playground/src/pact/wasm.ts`.
 - Accounts toolkit `kda-pact-accounts` and `pact account
   balance|create|transfer|fund`: cross-chain transfers with automatic SPV
   continuation through `kadena-xchain-gas`, resumable; fund from the
@@ -96,12 +104,11 @@ Known leftovers from that round:
 
 ## Next, in order
 
-1. JS layer (`js-layer.md`), remaining phases: move the playground's
-   wasm exports into the toolchain pair (`@pact-toolbox/toolchain`,
-   `@pact-toolbox/toolchain-wasm`); typed refs for modules in bound
-   namespaces; wallet packages (`@pact-toolbox/wallet`, adapters,
+1. JS layer (`js-layer.md`), remaining phases: typed refs for modules in
+   bound namespaces; wallet packages (`@pact-toolbox/wallet`, adapters,
    `wallet-ui`, standalone `@pact-toolbox/dev-wallet`, extracted from the
-   playground); batched signing per step in the deploy engine.
+   playground with keystore primitives moved onto the runtime pair);
+   batched signing per step in the deploy engine.
 2. Testing and bundlers: answer the 11 open decisions at the end of
    `js-testing-and-bundlers.md`. Then build its seven phases, about 23
    days; phases 1 to 4 give tested contracts and apps from the command
