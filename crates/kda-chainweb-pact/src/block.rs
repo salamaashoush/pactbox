@@ -429,7 +429,10 @@ fn execute(
   })
 }
 
-fn first_difference(actual: &BlockOutputs, expected: &BlockOutputs) -> Option<Difference> {
+/// Where `actual` first differs from `expected`, the coinbase before the
+/// transactions.
+#[must_use]
+pub fn first_difference(actual: &BlockOutputs, expected: &BlockOutputs) -> Option<Difference> {
   if actual.coinbase != expected.coinbase {
     return Some(Difference::Coinbase);
   }

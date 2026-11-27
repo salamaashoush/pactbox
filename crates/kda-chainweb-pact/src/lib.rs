@@ -25,8 +25,8 @@ mod verifier;
 
 pub use apply::{CommandSizes, GasPurchaseFailure};
 pub use block::{
-  BlockError, Difference, Executed, Executor, executes, no_coinbase, set_legacy_natives, validate_block,
-  with_block_metadata,
+  BlockError, Difference, Executed, Executor, executes, first_difference, no_coinbase, set_legacy_natives,
+  validate_block, with_block_metadata,
 };
 pub use create::{BlockFill, BlockLimits, NewBlock};
 pub use engine::{CommandOutput, Engine, GenesisEnv, Pact5};

@@ -3,7 +3,7 @@
 //! reorganising when the cut moves to another branch, keeping each
 //! chain's mempool, serving Chainweb's service API over all of it, and
 //! taking part in the P2P network: its P2P API, cut gossip and mempool
-//! sync with peers.
+//! sync with peers; and shadowing a reference node, comparing the two.
 
 mod backup;
 pub mod config;
@@ -14,6 +14,7 @@ mod node;
 mod p2p;
 mod rest;
 mod serve;
+mod shadow;
 
 pub use follow::{FollowError, Follower, Round, Start};
 pub use metrics::Metrics;
@@ -22,3 +23,4 @@ pub use node::{Advanced, Clock, Local, Node, NodeConfig, NodeError, Proof, Submi
 pub use p2p::{Network, P2p, P2pConfig, Server};
 pub use rest::Served;
 pub use serve::{Failure, Progress, Running, Services};
+pub use shadow::{Compared, Divergence, PayloadSummary, Query, Shadow, local_api, read_queries};

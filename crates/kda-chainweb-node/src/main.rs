@@ -26,8 +26,8 @@ use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
 use kda_chainweb_mempool::Limits;
 use kda_chainweb_node::config::{Config, Loaded, Overrides};
 use kda_chainweb_node::{
-  FollowError, Follower, InNode, Metrics, MiningConfig, Node, NodeConfig, P2p, P2pConfig, Progress, Running, Services,
-  Start,
+  Divergence, FollowError, Follower, InNode, Metrics, MiningConfig, Node, NodeConfig, P2p, P2pConfig, Progress,
+  Running, Services, Shadow, Start, local_api, read_queries,
 };
 use kda_chainweb_pact::executes;
 use kda_chainweb_rest::AccessLog;
@@ -71,26 +71,19 @@ enum Command {
   Run {
     #[command(flatten)]
     config: Overrides,
-    /// A directory of a chainweb-node's Pact databases,
-    /// `pact-v1-chain-<id>.sqlite`, to start the chains from.
-    #[arg(long, requires = "at")]
-    snapshot: Option<PathBuf>,
-    /// The height of the cut to start from: the block every chain is
-    /// imported at, which the databases must have reached.
-    #[arg(long)]
-    at: Option<u64>,
-    /// Headers below the imported block that join each chain's branch, for
-    /// SPV proofs that lead to them.
-    #[arg(long, default_value_t = 1000)]
-    history: u64,
-    /// Stop following once every chain is at this height, and keep
-    /// serving.
-    #[arg(long)]
-    max_height: Option<u64>,
-    /// Reach peers' service APIs over plain HTTP rather than their P2P APIs
-    /// over TLS, as for a node one runs oneself.
-    #[arg(long)]
-    http_peers: bool,
+    #[command(flatten)]
+    launch: Launch,
+  },
+  /// Run as `run` does beside a reference chainweb-node, comparing every
+  /// block both have, sampled `/poll` and `/local` answers, and every
+  /// block Pact refuses; exit non-zero on the first round that diverges.
+  Shadow {
+    #[command(flatten)]
+    config: Overrides,
+    #[command(flatten)]
+    launch: Launch,
+    #[command(flatten)]
+    shadow: ShadowArgs,
   },
   /// Compact a stopped node's store: Pact state before a target height a
   /// safe depth below the heads, as chainweb-node's `compact` does.
@@ -123,25 +116,8 @@ fn main() -> ExitCode {
       max_height,
       http_peers,
     } => configured(&config, |l| follow(&l.config, from, max_height, http_peers)),
-    Command::Run {
-      config,
-      snapshot,
-      at,
-      history,
-      max_height,
-      http_peers,
-    } => configured(&config, |l| {
-      run(
-        l,
-        &Launch {
-          snapshot,
-          at,
-          history,
-          max_height,
-          http_peers,
-        },
-      )
-    }),
+    Command::Run { config, launch } => configured(&config, |l| run(l, &launch, None)),
+    Command::Shadow { config, launch, shadow } => configured(&config, |l| run(l, &launch, Some(&shadow))),
     Command::Compact {
       config,
       no_compact_pact,
@@ -270,12 +246,47 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
 }
 
 /// How `run` starts beyond the configuration.
+#[derive(clap::Args)]
 struct Launch {
+  /// A directory of a chainweb-node's Pact databases,
+  /// `pact-v1-chain-<id>.sqlite`, to start the chains from.
+  #[arg(long, requires = "at")]
   snapshot: Option<PathBuf>,
+  /// The height of the cut to start from: the block every chain is
+  /// imported at, which the databases must have reached.
+  #[arg(long)]
   at: Option<u64>,
+  /// Headers below the imported block that join each chain's branch, for
+  /// SPV proofs that lead to them.
+  #[arg(long, default_value_t = 1000)]
   history: u64,
+  /// Stop following once every chain is at this height, and keep
+  /// serving; a shadow exits once it has compared up to it.
+  #[arg(long)]
   max_height: Option<u64>,
+  /// Reach peers' service APIs over plain HTTP rather than their P2P APIs
+  /// over TLS, as for a node one runs oneself.
+  #[arg(long)]
   http_peers: bool,
+}
+
+/// What a shadow compares against.
+#[derive(clap::Args)]
+struct ShadowArgs {
+  /// The reference node's service API, `http://host:port`.
+  #[arg(long)]
+  reference: String,
+  /// Request keys polled on each chain per round, sampled from its blocks
+  /// compared in that round.
+  #[arg(long, default_value_t = 4)]
+  polls: usize,
+  /// A `/local` query run on both nodes at the same block every round: a
+  /// command's JSON (`.json`) or a request YAML file; may be repeated.
+  #[arg(long = "local")]
+  locals: Vec<PathBuf>,
+  /// Seconds between rounds.
+  #[arg(long, default_value_t = 10)]
+  every: u64,
 }
 
 fn p2p_config(config: &Config, data: &Path, http_peers: bool) -> P2pConfig {
@@ -386,7 +397,7 @@ fn services(loaded: &Loaded, data: &Path) -> Result<Services, String> {
   })
 }
 
-fn run(loaded: &Loaded, start: &Launch) -> Outcome {
+fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome {
   let config = &loaded.config;
   let version = version_of(config)?;
   let data = data_of(config)?;
@@ -440,6 +451,10 @@ fn run(loaded: &Loaded, start: &Launch) -> Outcome {
   network.start(&Https::new(&version_name))?;
   tracing::info!(target: "node", "serving the service API at http://{}", running.address());
   running.advance(follower.cut().clone())?;
+  let mut watch = match shadow {
+    Some(args) => Some(Watch::new(args, &version_name, &running, follower.cut())?),
+    None => None,
+  };
   follow_cuts(
     &mut follower,
     start.max_height,
@@ -449,19 +464,89 @@ fn run(loaded: &Loaded, start: &Launch) -> Outcome {
       if let Some(cut) = joined {
         running.advance(cut.clone())?;
       }
-      let mut refused = Vec::new();
-      for progress in running.progressed() {
-        refused.extend(report(&progress));
+      let progressed: Vec<Progress> = running.progressed().collect();
+      let refused = progressed.iter().flat_map(report).collect();
+      if let Some(w) = &mut watch {
+        w.round(&progressed)?;
       }
       Ok(refused)
     },
-  )
-  .and_then(|()| {
-    tracing::info!(target: "node", "following stopped; serving until stopped");
-    loop {
-      report(&running.progress()?);
+  )?;
+  if let (Some(w), Some(max)) = (&mut watch, start.max_height) {
+    while !w.shadow.reached(max) {
+      let progressed: Vec<Progress> = running.progressed().collect();
+      for p in &progressed {
+        report(p);
+      }
+      w.round(&progressed)?;
+      std::thread::sleep(POLL);
     }
-  })
+    tracing::info!(target: "shadow", "compared up to height {max}: {}", w.totals());
+    return Ok(());
+  }
+  tracing::info!(target: "node", "following stopped; serving until stopped");
+  loop {
+    report(&running.progress()?);
+  }
+}
+
+/// The shadow's rounds while the node runs.
+struct Watch {
+  shadow: Shadow,
+  every: Duration,
+  last: Option<Instant>,
+}
+
+impl Watch {
+  fn new(args: &ShadowArgs, version: &str, running: &Running, cut: &Cut) -> Result<Self, Box<dyn std::error::Error>> {
+    let from = cut.headers().iter().map(|(c, h)| (*c, h.height())).collect();
+    let version = ChainwebVersion::by_name(version).ok_or_else(|| format!("unknown network {version}"))?;
+    let shadow = Shadow::new(
+      local_api(running.address(), &version.name),
+      NodeApi::new(&args.reference, &version.name),
+      version,
+      from,
+      args.polls,
+      read_queries(&args.locals)?,
+    );
+    tracing::info!(target: "shadow", "shadowing {}", args.reference);
+    Ok(Self {
+      shadow,
+      every: Duration::from_secs(args.every),
+      last: None,
+    })
+  }
+
+  fn totals(&self) -> String {
+    let c = self.shadow.compared();
+    format!(
+      "{} blocks, {} polled request keys, {} local queries",
+      c.blocks, c.polls, c.locals
+    )
+  }
+
+  /// Reports the blocks Pact refused and, when due, compares the nodes;
+  /// an error once anything diverged.
+  fn round(&mut self, progressed: &[Progress]) -> Outcome {
+    let mut found: Vec<Divergence> = progressed.iter().flat_map(|p| self.shadow.refused(p)).collect();
+    if found.is_empty() && self.last.is_some_and(|t| t.elapsed() < self.every) {
+      return Ok(());
+    }
+    self.last = Some(Instant::now());
+    match self.shadow.compare() {
+      Ok(d) => found.extend(d),
+      Err(e) => tracing::warn!(target: "shadow", "round skipped: {e}"),
+    }
+    if found.is_empty() {
+      tracing::info!(target: "shadow", "no divergence: {}", self.totals());
+      return Ok(());
+    }
+    for d in &found {
+      tracing::error!(target: "shadow", "divergence: {d}");
+      eprintln!("divergence: {d}");
+    }
+    Err(format!("{} divergences from the reference after {}", found.len(), self.totals()).into())
+  }
 }
 
 /// Builds the node on its thread: each chain from the snapshot's Pact

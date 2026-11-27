@@ -308,7 +308,9 @@ undone alone. New P2P sessions pick peers as `findNextPeer` does
 (`PeerDb::next_peer`), each chain's mempool syncs on a thread of its
 own, a node without a hostname takes the one its peers see
 (`X-Peer-Addr`), and a pushed cut's attached headers and payloads are
-used. `compact` compacts a stopped node's store.
+used. `compact` compacts a stopped node's store. `shadow` runs the node
+as `run` does beside a reference chainweb-node (`--reference URL`) and
+compares the two over their service APIs (`shadow`, see Mainnet below).
 
 ### Replay
 
@@ -581,6 +583,111 @@ any node's REST API (`RestSource`), the block and its SPV window (525,600
 headers on mainnet since `Chainweb32`, fewer if proofs are known to be
 recent). The `import_snapshot` example of `kda-chainweb-store` does both
 steps and replays from the node.
+
+## Mainnet
+
+### The reference node
+
+A Haskell chainweb-node 3.2.1 (`cw-node:3.2.1`, the kda-community release
+binary on Ubuntu 22.04, amd64 under Rosetta in colima), syncing mainnet01
+from chainweb-node's default bootstrap peers, private (it talks only to
+them and serves no inbound P2P), with the backup API on:
+
+```
+docker volume create cw-mainnet-db
+docker run -d --name cw-mainnet --restart unless-stopped --platform linux/amd64 \
+  --ulimit nofile=65536:65536 --stop-signal SIGINT --stop-timeout 120 \
+  -v cw-mainnet-db:/db -p 127.0.0.1:1948:1848 \
+  cw-node:3.2.1 /cw/chainweb-node \
+  --chainweb-version=mainnet01 --database-directory=/db \
+  --service-port=1848 --service-interface=0.0.0.0 \
+  --p2p-port=1789 --enable-private --bootstrap-reachability=0 \
+  --enable-backup-api --backup-directory=/db/backups \
+  --log-level=info --disable-telemetry-logger
+```
+
+The service API is `http://127.0.0.1:1948/chainweb/0.0/mainnet01`.
+chainweb-node wants `SIGINT`, which closes its SQLite write-ahead logs;
+the backup directory sits on the database's volume so that the RocksDB
+checkpoint is hard links.
+
+A node that peers cannot reach does not sync from the bootstrap peers.
+Without `--enable-private` it puts its own peer info to each peer, which
+tries to reach it back, and every peer sync ends in `ResponseTimeout`; no
+cut session starts. With it, each cut session puts the node's cuts to the
+peer (`syncSession` races sending against pulling), the peer answers 401
+`Unknown peer` (`cutPutHandler` accepts cuts only from peers in its
+database), and the session ends and restarts at once: about 270 sessions a
+second against the six bootstrap nodes, which slowed and then refused
+them; the cut reached height 150 on every chain and stayed there.
+Syncing therefore needs a P2P port the bootstrap peers can reach
+(`--p2p-hostname` and a forwarded `--p2p-port`), or a peer that already
+knows the node.
+
+Sizes: the kda-community full Pact database snapshot of 2026-08-09
+(`kda-community/pact-db-snapshot`, release `dbdump-2026-08-09`) is 71.2 GB
+compressed and 595 GB of SQLite (read from each file's xz index): chain 0
+469 GB, chain 19 30 GB, chains 1, 2 and 8 10 to 16 GB, the others 3.4 to
+4.8 GB. A full node adds its RocksDB (headers and payloads) on top, and
+`fullHistoricPactState` is on by default. A backup with `backupPact`
+copies the Pact databases again (`VACUUM INTO`), and importing them into
+this node's store copies them once more, so taking a mainnet node from
+backup to shadow needs about three times the Pact databases' size on the
+same machine unless the import reads the node's own files.
+
+### From a running reference node to a shadow
+
+1. Back up its Pact state while it runs:
+
+   ```
+   NAME=$(curl -s -X POST 'http://127.0.0.1:1948/chainweb/0.0/mainnet01/make-backup?backupPact')
+   curl -s http://127.0.0.1:1948/chainweb/0.0/mainnet01/check-backup/$NAME   # until backup-done
+   docker cp cw-mainnet:/db/backups/$NAME/0/sqlite/. ./backup/
+   ```
+
+   Each chain's `pact-v1-chain-<id>.sqlite` is one consistent copy; the
+   chains are copied concurrently, so their heads differ.
+
+2. Pick the block to import at: a height every chain's copy has reached,
+   at or after the `pact5` fork.
+
+   ```
+   for f in backup/pact-v1-chain-*.sqlite; do
+     sqlite3 "$f" 'select max(blockheight) from BlockHistory'; done | sort -n | head -1
+   ```
+
+3. Import at that height and shadow the reference, which is also the
+   node's only peer:
+
+   ```
+   kda-chainweb-node shadow --chainweb-version mainnet01 \
+     --database-directory ./ours --snapshot ./backup --at H \
+     --known-peer-info 127.0.0.1:1948 --http-peers --enable-ignore-bootstrap-nodes \
+     --reference http://127.0.0.1:1948 [--local query.yaml ...] [--max-height M]
+   ```
+
+   The headers below the block (`--history`, 1000 by default; SPV proofs
+   on mainnet reach back 525,600) and the blocks after it come from the
+   reference's service API. A restart with the same database directory
+   resumes from the store; `--snapshot` and `--at` are then ignored.
+   `run` takes the same flags without the shadow's.
+
+What the shadow compares, every `--every` seconds (10): both cuts; on
+each chain every block both have since the import, up to six below the
+reference's head, by header hash and by payload with outputs (the first
+differing output named with `first_difference`); up to `--polls` (4)
+request keys sampled from those blocks, `/poll`ed on both; and at the
+highest of those blocks, through `/local` with each node's own
+`rewindDepth`, every `--local` query on that chain (a command's JSON, or a
+request YAML file signed with its key pairs) and `coin.details` of an
+account seen sending there. Every block the node's Pact service refuses is
+a divergence too, reported with the reference's block, the request key at
+the first differing output and the reference's output. Bodies must be
+equal byte for byte, failures included; a difference is asked again once
+before it counts, as either node may move between the two answers. The
+first round with a divergence prints each in full (both bodies and the
+JSON path where they first differ) and exits with status 1; with
+`--max-height` the shadow exits 0 once every chain is compared up to it.
 
 ## Phases
 

@@ -15,6 +15,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use kda_chainweb_header::{BlockHash, Cut};
+use kda_chainweb_pact::{BlockError, Difference};
 use kda_chainweb_rest::{AccessLog, Service};
 use kda_chainweb_version::ChainId;
 use tokio::sync::{Notify, mpsc as channel};
@@ -33,6 +34,8 @@ pub type Progress = BTreeMap<ChainId, Result<Advanced, Failure>>;
 pub struct Failure {
   /// The block Pact refused, which the cut must give up.
   pub refused: Option<BlockHash>,
+  /// Where the refused block's outputs first differ from its payload's.
+  pub difference: Option<Difference>,
   pub message: String,
 }
 
@@ -42,6 +45,13 @@ impl Failure {
       refused: match e {
         NodeError::Refused { header, .. } => Some(header.hash()),
         NodeError::RefusedBefore(hash) => Some(*hash),
+        _ => None,
+      },
+      difference: match e {
+        NodeError::Refused {
+          error: BlockError::OutputsMismatch { first, .. },
+          ..
+        } => *first,
         _ => None,
       },
       message: e.to_string(),
