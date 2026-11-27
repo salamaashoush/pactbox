@@ -1,5 +1,15 @@
 # Roadmap
 
+Vision: a complete, faster, better-designed Rust replacement for the
+Kadena stack, all in this repository. That means Pact 5 (compiler, VM,
+REPL, type checker, formal verifier, LSP, formatter), a Chainweb node and
+miner that can replace Haskell chainweb-node in production, and an
+indexer. Around them sits the developer tooling: projects, packages,
+deploys, accounts, codegen, the JS runtime and toolchain packages,
+wallets, test and bundler integration, editors, a browser playground and
+pactup. Observable parity with the Haskell reference is the bar; its
+structure is not.
+
 The single place to see what is done, what is in flight and what comes
 next. Each area's design lives in its own plan in this directory; this
 file points at them and records order and status.
@@ -18,6 +28,11 @@ Pact 5, complete and proven against the reference:
 - REPL and test runner with per-test reporting (`b0482aa`), formatter,
   sound type checker with module references (`04c288e`), formal verifier
   with z3 and cvc5 (`67031e9`), LSP, HTTP server, `pact request`.
+- 2.5 to 24 times faster than the reference (`docs/performance.md`);
+  per-test selection (pact-5#137); multi-chain REPL and server
+  (pact#1179) with one development mining schedule.
+- Editors: VS Code and Zed extensions and a tree-sitter grammar driven by
+  the LSP (`editors/`); the whole toolchain builds for WebAssembly.
 - Pact 4 execution was deliberately dropped: nodes bootstrap from a
   post-fork snapshot, as Haskell Pact 5 nodes can.
 
@@ -81,34 +96,41 @@ Known leftovers from that round:
 
 ## Next, in order
 
-1. Answer the 11 open decisions in `js-testing-and-bundlers.md`.
-2. JS layer (`js-layer.md`), remaining phases: move the playground's
+1. JS layer (`js-layer.md`), remaining phases: move the playground's
    wasm exports into the toolchain pair (`@pact-toolbox/toolchain`,
    `@pact-toolbox/toolchain-wasm`); typed refs for modules in bound
    namespaces; wallet packages (`@pact-toolbox/wallet`, adapters,
    `wallet-ui`, standalone `@pact-toolbox/dev-wallet`, extracted from the
    playground); batched signing per step in the deploy engine.
-3. Testing and bundlers: `js-testing-and-bundlers.md` is written; answer
-   its 11 open decisions (its last section), then build it in its seven
-   phases (about 23 days; phases 1 to 4 give tested contracts and apps
-   from the command line): runner plugins with per-worker networks and
+2. Testing and bundlers: answer the 11 open decisions at the end of
+   `js-testing-and-bundlers.md`. Then build its seven phases, about 23
+   days; phases 1 to 4 give tested contracts and apps from the command
+   line. It covers runner plugins with per-worker networks and
    snapshot isolation, `pact test` launching the JS runner, `pact dev` as
    the dev session for every bundler, `pact new` scaffolding,
    `create-pact-toolbox-app`.
-4. Playground: real networks once the runtime's fetch transport is in
+3. Playground: real networks once the runtime's fetch transport is in
    (read testnet06/mainnet01, deploy to testnet with wallet signing,
    journal in IndexedDB); the remaining `DESIGN.md` phase.
-5. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
+4. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
    `chainweb-node` and `kda-chainweb-miner`; needs a public repo and a
    release workflow (your decision).
-6. Leftover gaps: node (remember refused blocks across restarts,
+5. Leftover gaps: node (remember refused blocks across restarts,
    compaction while running, backups without pausing requests),
    indexer (history from genesis, metrics, faster backfill), verifier
    (24 unsupported folds with effects).
+6. Chainweb in production, the end goal for the node: mainnet shadow
+   mode against a Haskell node from a real snapshot (needs about 600 GB
+   or a published snapshot; your decision), a long soak on testnet06 as a
+   real peer, a security review of the P2P and REST surfaces, and an
+   operator guide. Until then the node is proven on the development
+   network and follows mainnet without executing it.
 7. Release preparation: `python3 ~/.claude/mylint.py --private --history`,
    remove the throwaway ed25519 keys hard-coded in
    `crates/kda-pact-conformance/oracle/oracle.py`, decide when to
-   publish this repo and barq.
+   publish this repo and barq; then the release workflow builds `pact`,
+   the node, the miner, the napi prebuilds and the npm packages at one
+   version, and the VS Code and Zed extensions are published.
 8. Last: gas-transparent functional optimizations (in-place updates of
    uniquely owned values, map/filter fusion, partial-application loops,
    inlining with replayed charges, constant folding, persistent

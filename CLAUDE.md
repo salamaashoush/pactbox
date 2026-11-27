@@ -55,6 +55,16 @@ owner rather than adding a copy.
 - TypeScript code generation from `ModuleInterface` and `pact codegen`'s
   output: `kda-pact-codegen`. Building a call's code and message data from
   a generated descriptor: `kda-pact-api` (`descriptor`).
+- Projects (`pact.toml`, `pact new`, `pact dev`, the deploy plan, engine,
+  journal, keystore and signers): `kda-pact-project`. Packages (namespace
+  binding use, resolver, `pact.lock`, sources, local installs):
+  `kda-pact-packages`. Account operations (balance, transfers, cross-chain
+  completion, funding) as resumable flows: `kda-pact-accounts`.
+- The JS runtime API, defined once (`Js` values, functions, generated
+  `.d.ts`): `kda-pact-bindings`; its napi and wasm adapters with no logic
+  of their own: `kda-pact-runtime-node`, `kda-pact-runtime-wasm`; the
+  TypeScript glue: `packages/runtime`. The playground's wasm (toolchain
+  surface, moving to the toolchain pair): `kda-pact-wasm`.
 - Formal verification (`@model` properties, SMT encoding, solver
   processes, counterexample replay): `kda-pact-verify`.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
