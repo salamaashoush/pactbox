@@ -1,0 +1,130 @@
+# Roadmap
+
+The single place to see what is done, what is in flight and what comes
+next. Each area's design lives in its own plan in this directory; this
+file points at them and records order and status.
+
+Ground rules that apply to all of it are in `CLAUDE.md` (one
+implementation per concern, no aliases or compatibility shims, design
+before build, fix the cause, commit only on a green tree).
+
+## Done
+
+Pact 5, complete and proven against the reference:
+
+- Lexer, parser, IR, VM, gas, storage (memory and SQLite), Pact 4
+  stored-data reading; the reference's own suites, the 62 official
+  pact-tests and gas goldens pass.
+- REPL and test runner with per-test reporting (`b0482aa`), formatter,
+  sound type checker with module references (`04c288e`), formal verifier
+  with z3 and cvc5 (`67031e9`), LSP, HTTP server, `pact request`.
+- Pact 4 execution was deliberately dropped: nodes bootstrap from a
+  post-fork snapshot, as Haskell Pact 5 nodes can.
+
+Chainweb node (Pact 5 only), plan in `chainweb.md`:
+
+- Versions and forks (mainnet01, testnet04, testnet06, development),
+  headers with consensus validation, payloads, SPV including `/spv2` and
+  `/spv/eth`, the block executor, mempool, stores, snapshot import.
+- P2P follow and serve with gossip, interop with Haskell 3.2.1 both ways
+  (`818c5d6`, `98d46b5`).
+- Validating node with one REST service shared with `pact server
+  --chains` (`e130cc7`, `8becbc8`), config files, backups, compaction,
+  metrics, bad-block rollback (`3b48782`), shadow mode (`9754f09`).
+- Mining API and the `kda-chainweb-miner` CPU, GPU and Stratum miner
+  (`d1ea487`); one development mining schedule (`fca447d`).
+- Native indexer with Kadena GraphQL and chainweb-data REST (`e1e36ae`),
+  plan in `indexer.md`.
+
+Tooling, plans in `project-and-deploy.md`, `packages-design.md`:
+
+- `pact.toml`, `pact new`, `pact dev`, `pact deploy` with plans, journal,
+  scoped signatures, keystore, external and offline signers,
+  breaking-change refusal, principal namespaces (`20a90c7`, `eced889`,
+  `aff57fe`).
+- Packages: namespace binding in the compiler, resolver, `pact.lock`,
+  path, git and on-chain sources, `pact add/remove/update/vendor`, local
+  util/kip prelude (`edd2db9`, `81bc42a`, `c4458a3`).
+- `ModuleInterface`, the `Call` client state machine, `pact codegen`
+  (`0081e60`).
+- Playground phases 1 to 5 (`6e6dfa1`, `c8269cf`, `8db9d7a`), design in
+  `../../playground/DESIGN.md`.
+
+## In flight when this was written (2026-11-27)
+
+Three agents were finishing; their work is uncommitted until each passes
+one gate on the live tree:
+
+- JS runtime pair (`@pact-toolbox/node`, `@pact-toolbox/wasm`, crates
+  `kda-pact-bindings`, `kda-pact-runtime-wasm`, `kda-pact-runtime-node`,
+  TypeScript in `packages/runtime`): built, contract suite 13/13. Open:
+  meet the 300 KB gzip budget by dropping WebAuthn P-384/P-521 from the
+  runtime builds only; then the accounts toolkit (balance, create,
+  transfer, cross-chain with automatic SPV continuation, network-aware
+  `fund`, `pact account ...`).
+- Playground phase 6 (network selector, dev wallet, wallet signing,
+  done for the local network) plus a redesign of the call form and
+  wallet view, and the faucet (testnet06's
+  `n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet` in the local
+  prelude and a Fund action).
+- Design only: `js-testing-and-bundlers.md` (runner plugins for Vitest
+  and Rstest with snapshot fixtures, `pact test` launching the JS runner,
+  unplugin bundler adapters, `pact new` scaffolding prompts).
+
+If any of these stopped midway, check `git status`: their files are the
+uncommitted ones under `crates/kda-pact-bindings`, `crates/kda-pact-
+runtime-*`, `packages/runtime`, `playground/`, `crates/kda-pact-wasm`,
+`crates/kda-pact-network` (prelude), `docs/plans/js-*.md`. Run the gate
+(`just ready` or fmt, clippy `-D warnings`, `cargo test --workspace`, the
+62 pact-tests, `just wasm-check`, `cd playground && bun run build && bun
+run check`) before committing.
+
+## Next, in order
+
+1. Finish and commit the three items above.
+2. JS layer (`js-layer.md`), remaining phases: move the playground's
+   wasm exports into the toolchain pair (`@pact-toolbox/toolchain`,
+   `@pact-toolbox/toolchain-wasm`); typed refs for modules in bound
+   namespaces; wallet packages (`@pact-toolbox/wallet`, adapters,
+   `wallet-ui`, standalone `@pact-toolbox/dev-wallet`, extracted from the
+   playground); batched signing per step in the deploy engine.
+3. Testing and bundlers: review `js-testing-and-bundlers.md`, then build
+   it (runner plugins, `pact test` orchestration, bundler adapters,
+   scaffolding, `create-pact-toolbox-app`).
+4. Playground: real networks once the runtime's fetch transport is in
+   (read testnet06/mainnet01, deploy to testnet with wallet signing,
+   journal in IndexedDB); the remaining `DESIGN.md` phase.
+5. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
+   `chainweb-node` and `kda-chainweb-miner`; needs a public repo and a
+   release workflow (your decision).
+6. Leftover gaps: node (remember refused blocks across restarts,
+   compaction while running, backups without pausing requests),
+   indexer (history from genesis, metrics, faster backfill), verifier
+   (24 unsupported folds with effects).
+7. Release preparation: `python3 ~/.claude/mylint.py --private --history`,
+   remove the throwaway ed25519 keys hard-coded in
+   `crates/kda-pact-conformance/oracle/oracle.py`, decide when to
+   publish this repo and barq.
+8. Last: gas-transparent functional optimizations (in-place updates of
+   uniquely owned values, map/filter fusion, partial-application loops,
+   inlining with replayed charges, constant folding, persistent
+   structures, superinstructions).
+
+## Waiting on you
+
+- Review and commit the uncommitted changes in `../barq` (arc and ui:
+  EditorTabs, StatusIcon, ValueInspector, SchemaValueField, tree row
+  reuse, StatusBar taskDelay, palette cursor fix, nested tabs fix,
+  resizable panel clipping, `mirrorDocumentStyles`, and smaller ones);
+  `playground/UX-FINDINGS.md` lists the rest.
+- Mainnet execution testing is stopped by your decision (595 GB state);
+  the node follows and validates mainnet headers and payloads live.
+- A public repository and release workflow, before pactup and npm
+  publishing.
+
+## Where decisions are recorded
+
+Each plan ends with a "Decisions" section in your words: `chainweb.md`,
+`indexer.md`, `project-and-deploy.md`, `packages-design.md`,
+`packages-and-genesis.md`, `js-layer.md`, `ecosystem-tools.md`, and
+`../../playground/DESIGN.md`.
