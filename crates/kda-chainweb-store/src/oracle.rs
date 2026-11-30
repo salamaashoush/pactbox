@@ -10,9 +10,8 @@ use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_db::DefPactExec;
 use kda_pact_value::{Object, Text};
 use kda_pact_vm::SpvSupport;
-use rusqlite::OptionalExtension;
 
-use crate::db::BlocksDb;
+use crate::db::{BlocksDb, CF_BRANCH_HASH, decode_branch_key};
 
 pub struct StoreOracle {
   db: BlocksDb,
@@ -81,23 +80,15 @@ impl HeaderOracle for StoreOracle {
     if let Some(&height) = self.overlay.get(hash) {
       return (self.lower..=self.upper).contains(&height);
     }
-    let found: Option<(u32, i64)> = self
+    let found = self
       .db
-      .read(|conn| {
-        Ok(
-          conn
-            .query_row("SELECT chain, height FROM branch WHERE hash = ?", [&hash.0[..]], |r| {
-              Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?,
-        )
-      })
+      .get_cf(CF_BRANCH_HASH, &hash.0)
       .ok()
-      .flatten();
+      .flatten()
+      .and_then(|bytes| decode_branch_key(&bytes).ok());
     found.is_some_and(|(chain, height)| {
-      let height = height.cast_unsigned();
       let max_stored = self.fork_height.map_or(self.upper, |f| self.upper.min(f));
-      chain == self.chain.0 && (self.lower..=max_stored).contains(&height)
+      chain == self.chain && (self.lower..=max_stored).contains(&height)
     })
   }
 

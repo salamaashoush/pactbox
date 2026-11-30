@@ -1,10 +1,6 @@
-//! A node's storage: the header store, the payload store, the cut the
-//! node follows, and each chain's branch (the headers it executed, with
-//! the transaction id each block's Pact state ended at), in one SQLite
-//! file; and each chain's Pact state in its own SQLite database
-//! (`kda-pact-db-sqlite`), which keeps every row under the transaction
-//! that wrote it, so the state as of any block on the branch is a scope
-//! away.
+//! A node's storage: the header store, payload store, cut, branches,
+//! transaction index, and refused-block table in a `RocksDB` database
+//! (`blocks/`), and each chain's Pact state in its own database.
 //!
 //! A branch starts at the chain's genesis block ([`Store::init_genesis`])
 //! or at a block whose state came from elsewhere
@@ -21,6 +17,7 @@ mod backup;
 mod compact;
 mod db;
 mod oracle;
+mod pact;
 mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +25,7 @@ use std::fmt;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, Cut, Versions, genesis_header};
 use kda_chainweb_pact::{BlockError, Executor, PactState};
@@ -36,20 +34,25 @@ use kda_chainweb_sync::{BlockSource, BlockStream, StreamError};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 use kda_pact_api::Command;
 use kda_pact_crypto::PactHash;
-use kda_pact_db::{DbError, TxId};
-use kda_pact_db_sqlite::{Pragmas, SqliteDb};
+use kda_pact_db::{DbError, PactDb, TxId};
 use kda_pact_ir::Locations;
-use rusqlite::{Connection, OptionalExtension, params};
+use rocksdb::{Direction, IteratorMode, WriteBatch};
 
-use db::BlocksDb;
+use db::{
+  BlocksDb, CF_BRANCH, CF_BRANCH_HASH, CF_CUT, CF_HEADERS, CF_HEADERS_HEIGHT, CF_HEADERS_PAYLOAD, CF_META,
+  CF_PAYLOAD_DATA, CF_PAYLOADS, CF_REFUSED, CF_TXS, CF_TXS_HEIGHT, RocksBudget, branch_key, branch_val,
+  decode_branch_key, decode_branch_val, decode_header_height_key, decode_tx_height_key, decode_tx_val,
+  header_height_key, header_payload_key, tx_height_key, tx_key, tx_val,
+};
 
 pub use compact::{Compacted, ForkPruning, Retention};
-pub use kda_pact_db_sqlite::{SnapshotPool, SqliteSnapshot};
 pub use oracle::StoreOracle;
+pub use pact::RocksPactDb;
 pub use snapshot::{ImportError, Imported, Rows, Snapshot};
 
 #[derive(Debug)]
 pub enum StoreError {
+  Rocks(rocksdb::Error),
   Sqlite(rusqlite::Error),
   Db(DbError),
   /// The store was created for another version.
@@ -82,6 +85,7 @@ pub enum StoreError {
 impl fmt::Display for StoreError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
+      Self::Rocks(e) => write!(f, "{e}"),
       Self::Sqlite(e) => write!(f, "{e}"),
       Self::Db(e) => write!(f, "{e:?}"),
       Self::Version { stored, opened } => {
@@ -105,6 +109,12 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+impl From<rocksdb::Error> for StoreError {
+  fn from(e: rocksdb::Error) -> Self {
+    Self::Rocks(e)
+  }
+}
 
 impl From<rusqlite::Error> for StoreError {
   fn from(e: rusqlite::Error) -> Self {
@@ -144,12 +154,13 @@ impl<E> From<StoreError> for ReplayError<E> {
   }
 }
 
-/// Heights and transaction ids in SQLite's signed integers.
-fn int(n: u64) -> i64 {
+/// Heights and transaction ids in SQLite's signed integers (used when reading
+/// Haskell SQLite snapshots).
+pub(crate) fn int(n: u64) -> i64 {
   n.cast_signed()
 }
 
-fn uint(n: i64) -> u64 {
+pub(crate) fn uint(n: i64) -> u64 {
   n.cast_unsigned()
 }
 
@@ -167,59 +178,53 @@ pub struct ChainState {
 }
 
 impl Store {
-  /// Opens or creates the store in `dir`: `blocks.sqlite` and a
-  /// `chain-<id>.sqlite` per chain.
+  /// Opens or creates the store in `dir`: `RocksDB` block store in `blocks/`
+  /// and per-chain Pact databases alongside it.
   ///
   /// # Errors
   ///
-  /// SQLite failing, or a store created for another version.
+  /// `RocksDB` failing, or a store created for another version.
   pub fn open(dir: &Path, version: ChainwebVersion) -> Result<Self, StoreError> {
     std::fs::create_dir_all(dir).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    Self::init(Connection::open(dir.join(BLOCKS))?, Some(dir.to_owned()), version)
+    let budget = Arc::new(RocksBudget::new(true));
+    let db = BlocksDb::open(dir.to_owned(), &dir.join(BLOCKS), &version, budget, None)?;
+    Self::init(db, Some(dir.to_owned()), version)
   }
 
-  /// A store held in memory, chains' Pact state included.
+  /// A temporary store (automatically deleted on drop), chains' Pact state
+  /// included.
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` or temp-dir creation failing.
   pub fn in_memory(version: ChainwebVersion) -> Result<Self, StoreError> {
-    Self::init(Connection::open_in_memory()?, None, version)
+    let temp = tempfile::tempdir().map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    let budget = Arc::new(RocksBudget::new(false));
+    let root = temp.path().to_owned();
+    let blocks_path = root.join(BLOCKS);
+    let db = BlocksDb::open(root, &blocks_path, &version, budget, Some(temp))?;
+    Self::init(db, None, version)
   }
 
-  fn init(conn: Connection, dir: Option<PathBuf>, version: ChainwebVersion) -> Result<Self, StoreError> {
-    conn.execute_batch(
-      "PRAGMA journal_mode = WAL;
-       PRAGMA synchronous = NORMAL;
-       PRAGMA busy_timeout = 10000;
-       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-       CREATE TABLE IF NOT EXISTS headers (hash BLOB PRIMARY KEY, chain INTEGER NOT NULL, height INTEGER NOT NULL, header BLOB NOT NULL, payload BLOB);
-       CREATE TABLE IF NOT EXISTS payloads (hash BLOB PRIMARY KEY, payload TEXT NOT NULL);
-       CREATE TABLE IF NOT EXISTS payload_data (hash BLOB PRIMARY KEY, data TEXT NOT NULL);
-       CREATE TABLE IF NOT EXISTS branch (chain INTEGER NOT NULL, height INTEGER NOT NULL, hash BLOB NOT NULL, end_tx_id INTEGER, PRIMARY KEY (chain, height));
-       CREATE INDEX IF NOT EXISTS branch_by_hash ON branch (hash);
-       CREATE TABLE IF NOT EXISTS cut (chain INTEGER PRIMARY KEY, hash BLOB NOT NULL);
-       CREATE TABLE IF NOT EXISTS transactions (chain INTEGER NOT NULL, request_key BLOB NOT NULL, height INTEGER NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (chain, request_key));
-       CREATE INDEX IF NOT EXISTS transactions_by_height ON transactions (chain, height);
-       CREATE TABLE IF NOT EXISTS refused (hash BLOB PRIMARY KEY);",
-    )?;
-    conn.execute(
-      "INSERT OR IGNORE INTO meta (key, value) VALUES ('version', ?)",
-      [i64::from(version.code)],
-    )?;
-    let stored: i64 = conn.query_row("SELECT value FROM meta WHERE key = 'version'", [], |r| r.get(0))?;
-    let stored = u32::try_from(stored).unwrap_or(u32::MAX);
-    if stored != version.code {
-      return Err(StoreError::Version {
-        stored,
-        opened: version.code,
-      });
+  fn init(db: BlocksDb, dir: Option<PathBuf>, version: ChainwebVersion) -> Result<Self, StoreError> {
+    let version_key = b"version";
+    match db.get_cf(CF_META, version_key)? {
+      Some(bytes) => {
+        let arr: [u8; 4] = bytes
+          .try_into()
+          .map_err(|_| StoreError::Corrupt("stored version code is not 4 bytes".to_owned()))?;
+        let stored = u32::from_be_bytes(arr);
+        if stored != version.code {
+          return Err(StoreError::Version {
+            stored,
+            opened: version.code,
+          });
+        }
+      },
+      None => {
+        db.put_cf(CF_META, version_key, &version.code.to_be_bytes())?;
+      },
     }
-    index_header_payloads(&conn)?;
-    let db = match &dir {
-      Some(d) => BlocksDb::file(d.join(BLOCKS), conn),
-      None => BlocksDb::memory(conn),
-    };
     Ok(Self { db, dir, version })
   }
 
@@ -228,8 +233,7 @@ impl Store {
     &self.version
   }
 
-  /// Whether this store is backed by files on disk (supporting concurrent
-  /// read-only WAL snapshots for `/local` and non-blocking backups).
+  /// Whether this store is backed by a persistent directory on disk.
   #[must_use]
   pub fn is_file_backed(&self) -> bool {
     self.dir.is_some()
@@ -237,28 +241,31 @@ impl Store {
 
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn insert_header(&self, header: &BlockHeader) -> Result<(), StoreError> {
-    self.db.write(|conn| insert_header_on(conn, header))
+    let mut batch = WriteBatch::default();
+    stage_header(&self.db, &mut batch, header)?;
+    self.db.write_batch(batch)
   }
 
   /// # Errors
   ///
-  /// SQLite failing, or a stored header that no longer decodes.
+  /// `RocksDB` failing, or a stored header that no longer decodes.
   pub fn header(&self, hash: &BlockHash) -> Result<Option<BlockHeader>, StoreError> {
-    self.db.read(|conn| {
-      let bytes: Option<Vec<u8>> = conn
-        .query_row("SELECT header FROM headers WHERE hash = ?", [&hash.0[..]], |r| r.get(0))
-        .optional()?;
-      bytes.map(|b| decode_header(&b)).transpose()
-    })
+    self
+      .db
+      .get_cf(CF_HEADERS, &hash.0)?
+      .map(|b| decode_header(&b))
+      .transpose()
   }
 
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn insert_payload(&self, payload: &PayloadWithOutputs) -> Result<(), StoreError> {
-    self.db.write(|conn| insert_payload_on(conn, payload))
+    let mut batch = WriteBatch::default();
+    stage_payload(&self.db, &mut batch, payload)?;
+    self.db.write_batch(batch)
   }
 
   /// Stores a payload without its outputs, as a pushed cut carries one,
@@ -266,64 +273,57 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn insert_payload_data(&self, data: &PayloadData) -> Result<(), StoreError> {
-    if self.payload(&data.payload.hash)?.is_some() {
+    if self.db.get_cf(CF_PAYLOADS, &data.payload.hash.0)?.is_some() {
       return Ok(());
     }
-    self.db.write(|conn| {
-      conn.execute(
-        "INSERT OR IGNORE INTO payload_data (hash, data) VALUES (?, ?)",
-        params![&data.payload.hash.0[..], data.to_json()],
-      )?;
-      Ok(())
-    })
+    self
+      .db
+      .put_cf(CF_PAYLOAD_DATA, &data.payload.hash.0, data.to_json().as_bytes())
   }
 
   /// A payload stored without its outputs.
   ///
   /// # Errors
   ///
-  /// SQLite failing, or stored data that no longer decodes.
+  /// `RocksDB` failing, or stored data that no longer decodes.
   pub fn payload_data(&self, hash: &PayloadHash) -> Result<Option<PayloadData>, StoreError> {
-    self.db.read(|conn| {
-      let text: Option<String> = conn
-        .query_row("SELECT data FROM payload_data WHERE hash = ?", [&hash.0[..]], |r| {
-          r.get(0)
-        })
-        .optional()?;
-      text
-        .map(|t| PayloadData::parse(&t).map_err(|e| StoreError::Corrupt(e.to_string())))
-        .transpose()
-    })
+    let Some(bytes) = self.db.get_cf(CF_PAYLOAD_DATA, &hash.0)? else {
+      return Ok(None);
+    };
+    let text = String::from_utf8(bytes).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    PayloadData::parse(&text)
+      .map(Some)
+      .map_err(|e| StoreError::Corrupt(e.to_string()))
   }
 
   /// Stores a header with its payload, both or neither.
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn insert_block(&self, header: &BlockHeader, payload: &PayloadWithOutputs) -> Result<(), StoreError> {
-    self.db.atomically(|conn| {
-      insert_payload_on(conn, payload)?;
-      insert_header_on(conn, header)
-    })
+    let mut batch = WriteBatch::default();
+    stage_payload(&self.db, &mut batch, payload)?;
+    stage_header(&self.db, &mut batch, header)?;
+    self.db.write_batch(batch)
   }
 
   /// # Errors
   ///
-  /// SQLite failing, or a stored payload that no longer decodes.
+  /// `RocksDB` failing, or a stored payload that no longer decodes.
   pub fn payload(&self, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, StoreError> {
-    self.db.read(|conn| payload_on(conn, hash))
+    payload_on(&self.db, hash)
   }
 
   /// The chain's head and the transaction id its Pact state ended at.
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn head(&self, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
-    self.db.read(|conn| head_on(conn, chain))
+    head_on(&self.db, chain)
   }
 
   /// The height of the chain's lowest block whose Pact state the store
@@ -331,16 +331,27 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn first_executed(&self, chain: ChainId) -> Result<Option<u64>, StoreError> {
-    self.db.read(|conn| {
-      let height: Option<i64> = conn.query_row(
-        "SELECT min(height) FROM branch WHERE chain = ? AND end_tx_id IS NOT NULL",
-        [chain.0],
-        |r| r.get(0),
-      )?;
-      Ok(height.map(uint))
-    })
+    let cf = self.db.cf(CF_BRANCH)?;
+    let start = branch_key(chain, 0);
+    let prefix = chain.0.to_be_bytes();
+    for item in self
+      .db
+      .db()
+      .iterator_cf(cf, IteratorMode::From(&start, Direction::Forward))
+    {
+      let (k, v) = item?;
+      if k.len() != 12 || k[0..4] != prefix {
+        break;
+      }
+      let (_, end) = decode_branch_val(&v)?;
+      if end.is_some() {
+        let (_, height) = decode_branch_key(&k)?;
+        return Ok(Some(height));
+      }
+    }
+    Ok(None)
   }
 
   /// The block at `height` on the chain's branch and the transaction id
@@ -348,39 +359,31 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn executed(&self, chain: ChainId, height: u64) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
-    self.db.read(|conn| {
-      let row: Option<(Vec<u8>, i64)> = conn
-        .query_row(
-          "SELECT h.header, b.end_tx_id FROM branch b JOIN headers h ON h.hash = b.hash \
-           WHERE b.chain = ? AND b.height = ? AND b.end_tx_id IS NOT NULL",
-          params![chain.0, int(height)],
-          |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-      row
-        .map(|(bytes, end)| Ok((decode_header(&bytes)?, TxId(uint(end)))))
-        .transpose()
-    })
+    let Some(bytes) = self.db.get_cf(CF_BRANCH, &branch_key(chain, height))? else {
+      return Ok(None);
+    };
+    let (hash, Some(end)) = decode_branch_val(&bytes)? else {
+      return Ok(None);
+    };
+    let Some(header) = self.header(&hash)? else {
+      return Err(StoreError::Corrupt(format!("branch header {hash} is missing")));
+    };
+    Ok(Some((header, end)))
   }
 
   /// The header at `height` on the chain's branch.
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn on_branch(&self, chain: ChainId, height: u64) -> Result<Option<BlockHeader>, StoreError> {
-    self.db.read(|conn| {
-      let bytes: Option<Vec<u8>> = conn
-        .query_row(
-          "SELECT h.header FROM branch b JOIN headers h ON h.hash = b.hash WHERE b.chain = ? AND b.height = ?",
-          params![chain.0, int(height)],
-          |r| r.get(0),
-        )
-        .optional()?;
-      bytes.map(|b| decode_header(&b)).transpose()
-    })
+    let Some(bytes) = self.db.get_cf(CF_BRANCH, &branch_key(chain, height))? else {
+      return Ok(None);
+    };
+    let (hash, _) = decode_branch_val(&bytes)?;
+    self.header(&hash)
   }
 
   /// The cut of the branches: every chain's head, the last block Pact ran
@@ -388,17 +391,15 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn cut(&self) -> Result<BTreeMap<ChainId, BlockHeader>, StoreError> {
-    self.db.read(|conn| {
-      let mut cut = BTreeMap::new();
-      for chain in self.version.graph.chains() {
-        if let Some((h, _)) = head_on(conn, chain)? {
-          cut.insert(chain, h);
-        }
+    let mut cut = BTreeMap::new();
+    for chain in self.version.graph.chains() {
+      if let Some((h, _)) = head_on(&self.db, chain)? {
+        cut.insert(chain, h);
       }
-      Ok(cut)
-    })
+    }
+    Ok(cut)
   }
 
   /// Adds `header`, already stored, to its chain's branch, its Pact state
@@ -406,23 +407,24 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// A header that does not extend the branch, or SQLite failing.
+  /// A header that does not extend the branch, or `RocksDB` failing.
   pub fn extend(&self, header: &BlockHeader, end_tx_id: TxId) -> Result<(), StoreError> {
     let chain = header.chain();
-    self.db.atomically(|conn| {
-      let extends = head_on(conn, chain)?
-        .is_some_and(|(head, _)| header.parent() == head.hash() && header.height() == head.height() + 1);
-      if !extends {
-        return Err(StoreError::NotTheHead {
-          chain,
-          height: header.height(),
-        });
-      }
-      let payload = payload_on(conn, &header.payload_hash())?
-        .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
-      add_to_branch_on(conn, header, Some(end_tx_id))?;
-      index_transactions_on(conn, header, &payload)
-    })
+    let _guard = self.db.lock_chain(chain)?;
+    let extends = head_on(&self.db, chain)?
+      .is_some_and(|(head, _)| header.parent() == head.hash() && header.height() == head.height() + 1);
+    if !extends {
+      return Err(StoreError::NotTheHead {
+        chain,
+        height: header.height(),
+      });
+    }
+    let payload = payload_on(&self.db, &header.payload_hash())?
+      .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
+    let mut batch = WriteBatch::default();
+    stage_branch_entry(&self.db, &mut batch, header, Some(end_tx_id))?;
+    stage_transactions(&self.db, &mut batch, header, &payload)?;
+    self.db.write_batch(batch)
   }
 
   /// Takes the chain's branch back to the block at `height`, which must
@@ -433,10 +435,13 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// No block with Pact state at `height` on the branch, or SQLite
-  /// failing.
+  /// No block with Pact state at `height` on the branch, or `RocksDB` failing.
   pub fn rewind(&self, chain: ChainId, height: u64) -> Result<Vec<BlockHeader>, StoreError> {
-    self.db.atomically(|conn| rewind_on(conn, chain, height))
+    let _guard = self.db.lock_chain(chain)?;
+    let mut batch = WriteBatch::default();
+    let left = stage_rewind(&self.db, &mut batch, chain, height)?;
+    self.db.write_batch(batch)?;
+    Ok(left)
   }
 
   /// Replaces `chain`'s canonical branch above `fork_height` with
@@ -447,61 +452,57 @@ impl Store {
   /// # Errors
   ///
   /// No block with Pact state at `fork_height`, a missing payload, or
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn replace_branch(
     &self,
     chain: ChainId,
     fork_height: u64,
     blocks: &[(BlockHeader, TxId, Option<PayloadWithOutputs>)],
   ) -> Result<Vec<BlockHeader>, StoreError> {
-    self.db.atomically(|conn| {
-      let left = rewind_on(conn, chain, fork_height)?;
-      for (header, end_tx_id, new_payload) in blocks {
-        let payload = if let Some(p) = new_payload {
-          insert_payload_on(conn, p)?;
-          p.clone()
-        } else {
-          payload_on(conn, &header.payload_hash())?
-            .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?
-        };
-        add_to_branch_on(conn, header, Some(*end_tx_id))?;
-        index_transactions_on(conn, header, &payload)?;
-      }
-      Ok(left)
-    })
+    let _guard = self.db.lock_chain(chain)?;
+    let mut batch = WriteBatch::default();
+    let left = stage_rewind(&self.db, &mut batch, chain, fork_height)?;
+    for (header, end_tx_id, new_payload) in blocks {
+      let payload = if let Some(p) = new_payload {
+        stage_payload(&self.db, &mut batch, p)?;
+        p.clone()
+      } else {
+        payload_on(&self.db, &header.payload_hash())?
+          .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?
+      };
+      stage_branch_entry(&self.db, &mut batch, header, Some(*end_tx_id))?;
+      stage_transactions(&self.db, &mut batch, header, &payload)?;
+    }
+    self.db.write_batch(batch)?;
+    Ok(left)
   }
 
   /// Records a block hash Pact refused so it stays refused across restarts.
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn mark_refused(&self, hash: &BlockHash) -> Result<(), StoreError> {
-    self.db.write(|conn| {
-      conn.execute("INSERT OR IGNORE INTO refused (hash) VALUES (?)", [&hash.0[..]])?;
-      Ok(())
-    })
+    self.db.put_cf(CF_REFUSED, &hash.0, &[])
   }
 
   /// Every block hash persisted as refused.
   ///
   /// # Errors
   ///
-  /// SQLite failing or a stored hash with the wrong length.
+  /// `RocksDB` failing or a stored hash with the wrong length.
   pub fn refused(&self) -> Result<BTreeSet<BlockHash>, StoreError> {
-    self.db.read(|conn| {
-      let mut stmt = conn.prepare("SELECT hash FROM refused")?;
-      stmt
-        .query_map([], |r| r.get::<_, Vec<u8>>(0))?
-        .map(|b| {
-          let bytes = b?;
-          let arr: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| StoreError::Corrupt("a refused block hash".to_owned()))?;
-          Ok(BlockHash(arr))
-        })
-        .collect()
-    })
+    let cf = self.db.cf(CF_REFUSED)?;
+    let mut out = BTreeSet::new();
+    for item in self.db.db().iterator_cf(cf, IteratorMode::Start) {
+      let (k, _) = item?;
+      let arr: [u8; 32] = k
+        .as_ref()
+        .try_into()
+        .map_err(|_| StoreError::Corrupt("a refused block hash".to_owned()))?;
+      out.insert(BlockHash(arr));
+    }
+    Ok(out)
   }
 
   /// Where the command `request_key` is on the chain's branch: its
@@ -509,7 +510,7 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn locate(&self, chain: ChainId, request_key: &PactHash) -> Result<Option<(BlockHeader, usize)>, StoreError> {
     self.locate_up_to(chain, request_key, u64::MAX)
   }
@@ -519,33 +520,25 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn locate_up_to(
     &self,
     chain: ChainId,
     request_key: &PactHash,
     max_height: u64,
   ) -> Result<Option<(BlockHeader, usize)>, StoreError> {
-    let cap = max_height.min(i64::MAX.cast_unsigned());
-    self.db.read(|conn| {
-      let row: Option<(Vec<u8>, i64)> = conn
-        .query_row(
-          "SELECT h.header, t.position FROM transactions t \
-           JOIN branch b ON b.chain = t.chain AND b.height = t.height \
-           JOIN headers h ON h.hash = b.hash \
-           WHERE t.chain = ? AND t.request_key = ? AND t.height <= ?",
-          params![chain.0, &request_key.as_bytes()[..], int(cap)],
-          |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-      row
-        .map(|(bytes, position)| {
-          let position =
-            usize::try_from(position).map_err(|_| StoreError::Corrupt("a transaction position".to_owned()))?;
-          Ok((decode_header(&bytes)?, position))
-        })
-        .transpose()
-    })
+    let Some(bytes) = self.db.get_cf(CF_TXS, &tx_key(chain, request_key.as_bytes()))? else {
+      return Ok(None);
+    };
+    let (height, position) = decode_tx_val(&bytes)?;
+    if height > max_height {
+      return Ok(None);
+    }
+    let Some(header) = self.on_branch(chain, height)? else {
+      return Ok(None);
+    };
+    let position = usize::try_from(position).map_err(|_| StoreError::Corrupt("a transaction position".to_owned()))?;
+    Ok(Some((header, position)))
   }
 
   /// Up to `limit` of the chain's stored headers, on its branch or not,
@@ -553,7 +546,7 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn headers_from(
     &self,
     chain: ChainId,
@@ -561,30 +554,41 @@ impl Store {
     max: Option<u64>,
     limit: usize,
   ) -> Result<Vec<BlockHeader>, StoreError> {
-    let (height, hash, op) = match from {
-      Bound::Unbounded => (0, BlockHash([0; 32]), ">="),
-      Bound::Included((h, hash)) => (h, hash, ">="),
-      Bound::Excluded((h, hash)) => (h, hash, ">"),
+    if limit == 0 {
+      return Ok(Vec::new());
+    }
+    let (start_key, exclude_exact) = match from {
+      Bound::Unbounded => (header_height_key(chain, 0, &BlockHash([0; 32])), false),
+      Bound::Included((h, hash)) => (header_height_key(chain, h, &hash), false),
+      Bound::Excluded((h, hash)) => (header_height_key(chain, h, &hash), true),
     };
-    self.db.read(|conn| {
-      let mut stmt = conn.prepare(&format!(
-        "SELECT header FROM headers WHERE chain = ? AND (height, hash) {op} (?, ?) AND height <= ? \
-         ORDER BY height, hash LIMIT ?"
-      ))?;
-      stmt
-        .query_map(
-          params![
-            chain.0,
-            int(height),
-            &hash.0[..],
-            int(max.unwrap_or(i64::MAX.cast_unsigned())),
-            i64::try_from(limit).unwrap_or(i64::MAX)
-          ],
-          |r| r.get::<_, Vec<u8>>(0),
-        )?
-        .map(|b| decode_header(&b?))
-        .collect()
-    })
+    let cf = self.db.cf(CF_HEADERS_HEIGHT)?;
+    let prefix = chain.0.to_be_bytes();
+    let mut out = Vec::with_capacity(limit.min(1024));
+    for item in self
+      .db
+      .db()
+      .iterator_cf(cf, IteratorMode::From(&start_key, Direction::Forward))
+    {
+      let (k, _) = item?;
+      if k.len() != 44 || k[0..4] != prefix {
+        break;
+      }
+      if exclude_exact && k.as_ref() == start_key.as_slice() {
+        continue;
+      }
+      let (_, height, hash) = decode_header_height_key(&k)?;
+      if max.is_some_and(|m| height > m) {
+        break;
+      }
+      if let Some(header) = self.header(&hash)? {
+        out.push(header);
+        if out.len() >= limit {
+          break;
+        }
+      }
+    }
+    Ok(out)
   }
 
   /// Starts a chain's branch at `first`, its Pact state ending at
@@ -597,16 +601,18 @@ impl Store {
   /// # Errors
   ///
   /// A chain whose branch has started, a history that does not lead to
-  /// `first`, or SQLite failing.
+  /// `first`, or `RocksDB` failing.
   pub fn start_branch(&self, history: &[BlockHeader], first: &BlockHeader, end_tx_id: TxId) -> Result<(), StoreError> {
-    self
-      .db
-      .atomically(|conn| self.start_branch_on(conn, history, first, end_tx_id))
+    let chain = first.chain();
+    let _guard = self.db.lock_chain(chain)?;
+    let mut batch = WriteBatch::default();
+    self.stage_start_branch(&mut batch, history, first, end_tx_id)?;
+    self.db.write_batch(batch)
   }
 
-  pub(crate) fn start_branch_on(
+  pub(crate) fn stage_start_branch(
     &self,
-    conn: &Connection,
+    batch: &mut WriteBatch,
     history: &[BlockHeader],
     first: &BlockHeader,
     end_tx_id: TxId,
@@ -615,10 +621,7 @@ impl Store {
     if !self.version.graph.contains(chain) {
       return Err(StoreError::UnknownChain(chain));
     }
-    let started: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM branch WHERE chain = ?)", [chain.0], |r| {
-      r.get(0)
-    })?;
-    if started {
+    if branch_exists(&self.db, chain)? {
       return Err(StoreError::Initialised(chain));
     }
     for (h, next) in history.iter().zip(history.iter().skip(1).chain([first])) {
@@ -630,11 +633,11 @@ impl Store {
       }
     }
     for h in history {
-      insert_header_on(conn, h)?;
-      add_to_branch_on(conn, h, None)?;
+      stage_header(&self.db, batch, h)?;
+      stage_branch_entry(&self.db, batch, h, None)?;
     }
-    insert_header_on(conn, first)?;
-    add_to_branch_on(conn, first, Some(end_tx_id))
+    stage_header(&self.db, batch, first)?;
+    stage_branch_entry(&self.db, batch, first, Some(end_tx_id))
   }
 
   /// Records `cut` as the cut the node follows, its headers already
@@ -643,88 +646,93 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn set_cut(&self, cut: &Cut) -> Result<(), StoreError> {
-    self.db.atomically(|conn| {
-      conn.execute("DELETE FROM cut", [])?;
-      for (chain, h) in cut.headers() {
-        conn.execute(
-          "INSERT INTO cut (chain, hash) VALUES (?, ?)",
-          params![chain.0, &h.hash().0[..]],
-        )?;
-      }
-      Ok(())
-    })
+    let _guard = self.db.lock_cut();
+    let cf = self.db.cf(CF_CUT)?;
+    let mut batch = WriteBatch::default();
+    for item in self.db.db().iterator_cf(cf, IteratorMode::Start) {
+      let (k, _) = item?;
+      batch.delete_cf(cf, k);
+    }
+    for (chain, h) in cut.headers() {
+      batch.put_cf(cf, chain.0.to_be_bytes(), h.hash().0);
+    }
+    self.db.write_batch(batch)
   }
 
   /// The cut last recorded by [`Store::set_cut`], if any.
   ///
   /// # Errors
   ///
-  /// SQLite failing, or a recorded cut whose headers are missing or no
+  /// `RocksDB` failing, or a recorded cut whose headers are missing or no
   /// longer form a cut.
   pub fn stored_cut(&self) -> Result<Option<Cut>, StoreError> {
-    self.db.read(|conn| {
-      let mut stmt = conn.prepare("SELECT c.chain, h.header FROM cut c LEFT JOIN headers h ON h.hash = c.hash")?;
-      let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
-      if rows.is_empty() {
-        return Ok(None);
-      }
-      let mut headers = BTreeMap::new();
-      for (chain, bytes) in rows {
-        let bytes =
-          bytes.ok_or_else(|| StoreError::Corrupt(format!("the cut's header on chain {chain} is missing")))?;
-        headers.insert(ChainId(chain), decode_header(&bytes)?);
-      }
-      Cut::new(&Versions::new(vec![self.version.clone()]), headers)
-        .map(Some)
-        .map_err(|e| StoreError::Corrupt(format!("the stored cut: {e}")))
-    })
+    let cf = self.db.cf(CF_CUT)?;
+    let mut headers = BTreeMap::new();
+    for item in self.db.db().iterator_cf(cf, IteratorMode::Start) {
+      let (k, v) = item?;
+      let c_arr: [u8; 4] = k
+        .as_ref()
+        .try_into()
+        .map_err(|_| StoreError::Corrupt("cut chain key is not 4 bytes".to_owned()))?;
+      let h_arr: [u8; 32] = v
+        .as_ref()
+        .try_into()
+        .map_err(|_| StoreError::Corrupt("cut header hash is not 32 bytes".to_owned()))?;
+      let chain = ChainId(u32::from_be_bytes(c_arr));
+      let hash = BlockHash(h_arr);
+      let header = self
+        .header(&hash)?
+        .ok_or_else(|| StoreError::Corrupt(format!("the cut's header on chain {chain} is missing")))?;
+      headers.insert(chain, header);
+    }
+    if headers.is_empty() {
+      return Ok(None);
+    }
+    Cut::new(&Versions::new(vec![self.version.clone()]), headers)
+      .map(Some)
+      .map_err(|e| StoreError::Corrupt(format!("the stored cut: {e}")))
   }
 
   /// The chain's Pact state as its head left it. A block interrupted
-  /// before it joined the branch is undone. File-backed chains open in WAL
-  /// mode so concurrent read-only snapshots (`/local`, backups) run without
-  /// blocking the chain writer.
+  /// before it joined the branch is undone.
   ///
   /// # Errors
   ///
-  /// A chain the version does not have, or the database failing.
+  /// A chain the version does not have, or `RocksDB` failing.
   pub fn open_chain(&self, chain: ChainId) -> Result<ChainState, StoreError> {
     if !self.version.graph.contains(chain) {
       return Err(StoreError::UnknownChain(chain));
     }
-    let mut db = match &self.dir {
-      Some(dir) => SqliteDb::open(dir.join(chain_file(chain)), Pragmas::Wal, Locations::Line)?,
-      None => SqliteDb::open_in_memory(Locations::Line)?,
-    };
+    let chain_db = self.db.chain_db(chain)?;
     let end = self.head(chain)?.map_or(TxId(0), |(_, end)| end);
-    db.reset_to(end)?;
+    let db = RocksPactDb::open_writer(chain_db, Locations::Line, end)?;
     Ok(ChainState {
       chain,
       state: PactState::new(Box::new(db)),
     })
   }
 
-  /// Creates a pool of read-only WAL snapshots for `chain`'s Pact database
-  /// for lock-free concurrent `/local` evaluations; `None` for an in-memory
-  /// store.
+  /// Opens a lock-free read-only `RocksDB` snapshot over `chain`'s Pact state
+  /// for concurrent `/local` evaluations without blocking the chain writer.
+  /// Set `at_tip` to `true` only when reading at the chain's latest executed
+  /// head so historical `rewindDepth` queries never read the tip module cache.
   ///
   /// # Errors
   ///
-  /// A chain the version does not have.
-  pub fn snapshot_pool(&self, chain: ChainId, max_idle: usize) -> Result<Option<SnapshotPool>, StoreError> {
+  /// A chain the version does not have, or `RocksDB` failing.
+  pub fn local_snapshot(&self, chain: ChainId, at: TxId, at_tip: bool) -> Result<Box<dyn PactDb>, StoreError> {
     if !self.version.graph.contains(chain) {
       return Err(StoreError::UnknownChain(chain));
     }
-    Ok(
-      self
-        .dir
-        .as_ref()
-        .map(|dir| SnapshotPool::new(dir.join(chain_file(chain)), Locations::Line, max_idle)),
-    )
+    let chain_db = self.db.chain_db(chain)?;
+    Ok(Box::new(RocksPactDb::open_snapshot(
+      chain_db,
+      Locations::Line,
+      at,
+      at_tip,
+    )))
   }
 
   /// Starts `chain` from its genesis payload: runs it on the chain's empty
@@ -834,167 +842,181 @@ impl Store {
   }
 }
 
-/// Gives the headers of a store made before headers recorded their
-/// payload hash that column, filled from the headers themselves, and the
-/// indexes pruning reads by.
-fn index_header_payloads(conn: &Connection) -> Result<(), StoreError> {
-  let has_column: bool = conn.query_row(
-    "SELECT EXISTS (SELECT 1 FROM pragma_table_info('headers') WHERE name = 'payload')",
-    [],
-    |r| r.get(0),
-  )?;
-  if !has_column {
-    conn.execute_batch("ALTER TABLE headers ADD COLUMN payload BLOB")?;
-  }
-  let unfilled = {
-    let mut stmt = conn.prepare("SELECT header FROM headers WHERE payload IS NULL")?;
-    stmt
-      .query_map([], |r| r.get::<_, Vec<u8>>(0))?
-      .map(|b| decode_header(&b?))
-      .collect::<Result<Vec<_>, _>>()?
-  };
-  if !unfilled.is_empty() {
-    conn.execute_batch("SAVEPOINT payloads")?;
-    for h in &unfilled {
-      conn.execute(
-        "UPDATE headers SET payload = ? WHERE hash = ?",
-        params![&h.payload_hash().0[..], &h.hash().0[..]],
-      )?;
-    }
-    conn.execute_batch("RELEASE payloads")?;
-  }
-  conn.execute_batch(
-    "CREATE INDEX IF NOT EXISTS headers_by_payload ON headers (payload);
-     CREATE INDEX IF NOT EXISTS headers_by_height ON headers (chain, height);",
-  )?;
-  Ok(())
+/// The `RocksDB` block store directory inside a store's root directory.
+const BLOCKS: &str = "blocks";
+
+/// A chain's `RocksDB` Pact database directory inside a store's root directory.
+pub(crate) fn chain_dir(chain: ChainId) -> String {
+  format!("chain-{chain}")
 }
 
-/// The block store's file in a store's directory.
-const BLOCKS: &str = "blocks.sqlite";
-
-/// A chain's Pact database's file in a store's directory.
-fn chain_file(chain: ChainId) -> String {
-  format!("chain-{chain}.sqlite")
-}
-
-fn decode_header(bytes: &[u8]) -> Result<BlockHeader, StoreError> {
+pub(crate) fn decode_header(bytes: &[u8]) -> Result<BlockHeader, StoreError> {
   match BlockHeader::decode(bytes) {
     Some((header, carried)) if header.hash() == carried => Ok(header),
     _ => Err(StoreError::Corrupt("a stored header does not decode".to_owned())),
   }
 }
 
-fn insert_header_on(conn: &Connection, header: &BlockHeader) -> Result<(), StoreError> {
-  conn.execute(
-    "INSERT OR IGNORE INTO headers (hash, chain, height, header, payload) VALUES (?, ?, ?, ?, ?)",
-    params![
-      &header.hash().0[..],
-      header.chain().0,
-      int(header.height()),
-      header.encode(),
-      &header.payload_hash().0[..]
-    ],
-  )?;
+pub(crate) fn stage_header(db: &BlocksDb, batch: &mut WriteBatch, header: &BlockHeader) -> Result<(), StoreError> {
+  let cf_headers = db.cf(CF_HEADERS)?;
+  let cf_heights = db.cf(CF_HEADERS_HEIGHT)?;
+  let cf_payload_idx = db.cf(CF_HEADERS_PAYLOAD)?;
+  let hash = header.hash();
+  batch.put_cf(cf_headers, hash.0, header.encode());
+  batch.put_cf(
+    cf_heights,
+    header_height_key(header.chain(), header.height(), &hash),
+    [],
+  );
+  batch.put_cf(cf_payload_idx, header_payload_key(&header.payload_hash(), &hash), []);
   Ok(())
 }
 
-pub(crate) fn insert_payload_on(conn: &Connection, payload: &PayloadWithOutputs) -> Result<(), StoreError> {
-  conn.execute(
-    "INSERT OR IGNORE INTO payloads (hash, payload) VALUES (?, ?)",
-    params![&payload.payload.hash.0[..], payload.to_json()],
-  )?;
-  conn.execute("DELETE FROM payload_data WHERE hash = ?", [&payload.payload.hash.0[..]])?;
+pub(crate) fn stage_payload(
+  db: &BlocksDb,
+  batch: &mut WriteBatch,
+  payload: &PayloadWithOutputs,
+) -> Result<(), StoreError> {
+  let cf_payloads = db.cf(CF_PAYLOADS)?;
+  let cf_pd = db.cf(CF_PAYLOAD_DATA)?;
+  batch.put_cf(cf_payloads, payload.payload.hash.0, payload.to_json().as_bytes());
+  batch.delete_cf(cf_pd, payload.payload.hash.0);
   Ok(())
 }
 
-fn payload_on(conn: &Connection, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, StoreError> {
-  let text: Option<String> = conn
-    .query_row("SELECT payload FROM payloads WHERE hash = ?", [&hash.0[..]], |r| {
-      r.get(0)
-    })
-    .optional()?;
-  text
-    .map(|t| PayloadWithOutputs::parse(&t).map_err(|e| StoreError::Corrupt(e.to_string())))
-    .transpose()
+pub(crate) fn payload_on(db: &BlocksDb, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, StoreError> {
+  let Some(bytes) = db.get_cf(CF_PAYLOADS, &hash.0)? else {
+    return Ok(None);
+  };
+  let text = String::from_utf8(bytes).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+  PayloadWithOutputs::parse(&text)
+    .map(Some)
+    .map_err(|e| StoreError::Corrupt(e.to_string()))
 }
 
-fn head_on(conn: &Connection, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
-  let row: Option<(Vec<u8>, Option<i64>)> = conn
-    .query_row(
-      "SELECT h.header, b.end_tx_id FROM branch b JOIN headers h ON h.hash = b.hash \
-       WHERE b.chain = ? ORDER BY b.height DESC LIMIT 1",
-      [chain.0],
-      |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()?;
-  row
-    .map(|(bytes, end)| {
-      let end = end.ok_or_else(|| StoreError::Corrupt(format!("chain {chain}'s head has no Pact state")))?;
-      Ok((decode_header(&bytes)?, TxId(uint(end))))
-    })
-    .transpose()
+fn branch_exists(db: &BlocksDb, chain: ChainId) -> Result<bool, StoreError> {
+  let cf = db.cf(CF_BRANCH)?;
+  let start = branch_key(chain, 0);
+  let prefix = chain.0.to_be_bytes();
+  if let Some(item) = db
+    .db()
+    .iterator_cf(cf, IteratorMode::From(&start, Direction::Forward))
+    .next()
+  {
+    let (k, _) = item?;
+    return Ok(k.len() == 12 && k[0..4] == prefix);
+  }
+  Ok(false)
 }
 
-fn add_to_branch_on(conn: &Connection, header: &BlockHeader, end_tx_id: Option<TxId>) -> Result<(), StoreError> {
-  conn.execute(
-    "INSERT INTO branch (chain, height, hash, end_tx_id) VALUES (?, ?, ?, ?)",
-    params![
-      header.chain().0,
-      int(header.height()),
-      &header.hash().0[..],
-      end_tx_id.map(|t| int(t.0))
-    ],
-  )?;
+fn head_on(db: &BlocksDb, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
+  let cf = db.cf(CF_BRANCH)?;
+  let hi = branch_key(chain, u64::MAX);
+  let prefix = chain.0.to_be_bytes();
+  let Some(item) = db
+    .db()
+    .iterator_cf(cf, IteratorMode::From(&hi, Direction::Reverse))
+    .next()
+  else {
+    return Ok(None);
+  };
+  let (k, v) = item?;
+  if k.len() != 12 || k[0..4] != prefix {
+    return Ok(None);
+  }
+  let (hash, end) = decode_branch_val(&v)?;
+  let end = end.ok_or_else(|| StoreError::Corrupt(format!("chain {chain}'s head has no Pact state")))?;
+  let bytes = db
+    .get_cf(CF_HEADERS, &hash.0)?
+    .ok_or_else(|| StoreError::Corrupt(format!("chain {chain}'s head header {hash} is missing")))?;
+  Ok(Some((decode_header(&bytes)?, end)))
+}
+
+pub(crate) fn stage_branch_entry(
+  db: &BlocksDb,
+  batch: &mut WriteBatch,
+  header: &BlockHeader,
+  end_tx_id: Option<TxId>,
+) -> Result<(), StoreError> {
+  let cf_branch = db.cf(CF_BRANCH)?;
+  let cf_bh = db.cf(CF_BRANCH_HASH)?;
+  let bk = branch_key(header.chain(), header.height());
+  let hash = header.hash();
+  batch.put_cf(cf_branch, bk, branch_val(&hash, end_tx_id));
+  batch.put_cf(cf_bh, hash.0, bk);
   Ok(())
 }
 
-pub(crate) fn index_transactions_on(
-  conn: &Connection,
+pub(crate) fn stage_transactions(
+  db: &BlocksDb,
+  batch: &mut WriteBatch,
   header: &BlockHeader,
   payload: &PayloadWithOutputs,
 ) -> Result<(), StoreError> {
+  let cf_txs = db.cf(CF_TXS)?;
+  let cf_th = db.cf(CF_TXS_HEIGHT)?;
+  let chain = header.chain();
+  let height = header.height();
   for (position, tx) in payload.transactions.transactions.iter().enumerate() {
     let key = Command::from_json(tx)
       .map_err(|e| StoreError::Corrupt(format!("a transaction of {}: {e}", header.hash())))?
       .hash;
-    conn.execute(
-      "INSERT OR REPLACE INTO transactions (chain, request_key, height, position) VALUES (?, ?, ?, ?)",
-      params![
-        header.chain().0,
-        &key.as_bytes()[..],
-        int(header.height()),
-        i64::try_from(position).unwrap_or(i64::MAX)
-      ],
-    )?;
+    let pos = u64::try_from(position).unwrap_or(u64::MAX);
+    batch.put_cf(cf_txs, tx_key(chain, key.as_bytes()), tx_val(height, pos));
+    batch.put_cf(cf_th, tx_height_key(chain, height, key.as_bytes()), []);
   }
   Ok(())
 }
 
-fn rewind_on(conn: &Connection, chain: ChainId, height: u64) -> Result<Vec<BlockHeader>, StoreError> {
-  let executed: bool = conn.query_row(
-    "SELECT EXISTS (SELECT 1 FROM branch WHERE chain = ? AND height = ? AND end_tx_id IS NOT NULL)",
-    params![chain.0, int(height)],
-    |r| r.get(0),
-  )?;
-  if !executed {
+fn stage_rewind(
+  db: &BlocksDb,
+  batch: &mut WriteBatch,
+  chain: ChainId,
+  height: u64,
+) -> Result<Vec<BlockHeader>, StoreError> {
+  let Some(at_bytes) = db.get_cf(CF_BRANCH, &branch_key(chain, height))? else {
+    return Err(StoreError::NotExecuted { chain, height });
+  };
+  let (_, end) = decode_branch_val(&at_bytes)?;
+  if end.is_none() {
     return Err(StoreError::NotExecuted { chain, height });
   }
-  let mut stmt = conn.prepare(
-    "SELECT h.header FROM branch b JOIN headers h ON h.hash = b.hash \
-     WHERE b.chain = ? AND b.height > ? ORDER BY b.height",
-  )?;
-  let left = stmt
-    .query_map(params![chain.0, int(height)], |r| r.get::<_, Vec<u8>>(0))?
-    .map(|b| decode_header(&b?))
-    .collect::<Result<Vec<_>, _>>()?;
-  conn.execute(
-    "DELETE FROM branch WHERE chain = ? AND height > ?",
-    params![chain.0, int(height)],
-  )?;
-  conn.execute(
-    "DELETE FROM transactions WHERE chain = ? AND height > ?",
-    params![chain.0, int(height)],
-  )?;
+  let cf_branch = db.cf(CF_BRANCH)?;
+  let cf_branch_hash = db.cf(CF_BRANCH_HASH)?;
+  let cf_txs = db.cf(CF_TXS)?;
+  let cf_tx_heights = db.cf(CF_TXS_HEIGHT)?;
+  let prefix = chain.0.to_be_bytes();
+  let mut left = Vec::new();
+  if let Some(above) = height.checked_add(1) {
+    let start = branch_key(chain, above);
+    for item in db
+      .db()
+      .iterator_cf(cf_branch, IteratorMode::From(&start, Direction::Forward))
+    {
+      let (k, v) = item?;
+      if k.len() != 12 || k[0..4] != prefix {
+        break;
+      }
+      let (hash, _) = decode_branch_val(&v)?;
+      if let Some(raw) = db.get_cf(CF_HEADERS, &hash.0)? {
+        left.push(decode_header(&raw)?);
+      }
+      batch.delete_cf(cf_branch, k);
+      batch.delete_cf(cf_branch_hash, hash.0);
+    }
+    let tx_start = tx_height_key(chain, above, &[0; 32]);
+    for item in db
+      .db()
+      .iterator_cf(cf_tx_heights, IteratorMode::From(&tx_start, Direction::Forward))
+    {
+      let (k, _) = item?;
+      if k.len() != 44 || k[0..4] != prefix {
+        break;
+      }
+      let (_, _, rk) = decode_tx_height_key(&k)?;
+      batch.delete_cf(cf_tx_heights, k);
+      batch.delete_cf(cf_txs, tx_key(chain, &rk));
+    }
+  }
   Ok(left)
 }

@@ -2,9 +2,8 @@
 //! worker thread ([`crate::worker::ChainWorker`]) owning its Pact state and
 //! mempool, so block validation, atomic fork reorganisations, mining block
 //! priming, mempool checks, and online compaction execute in parallel across
-//! all chains. File-backed `/local` queries run lock-free in parallel across
-//! CPU cores over pooled read-only WAL snapshots without blocking any chain
-//! worker.
+//! all chains. `/local` queries run lock-free in parallel across CPU cores
+//! over shared `RocksDB` snapshots without blocking any chain worker.
 //!
 //! A chain starts from its genesis block where the version runs it, or
 //! from a chainweb-node's Pact database at a block after the `pact5` fork
@@ -27,7 +26,7 @@ use kda_chainweb_pact::{
 };
 use kda_chainweb_payload::{BlockOutputs, BlockPayload};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
-use kda_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, SnapshotPool, Store, StoreError};
+use kda_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, Store, StoreError};
 use kda_chainweb_sync::BlockSource;
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
@@ -38,9 +37,6 @@ use crate::worker::{ChainWorker, WorkerConfig};
 
 /// The node's clock, in microseconds since the POSIX epoch.
 pub type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
-
-/// Maximum pooled read-only WAL snapshots kept per chain for parallel `/local`.
-const MAX_LOCAL_SNAPSHOTS: usize = 16;
 
 #[derive(Debug)]
 pub enum NodeError {
@@ -159,11 +155,8 @@ pub struct Node {
   store: Store,
   version: ChainwebVersion,
   chains: RwLock<BTreeMap<ChainId, ChainWorker>>,
-  /// Pooled read-only WAL snapshots per chain for lock-free concurrent
-  /// `/local` execution on file-backed stores.
-  local_pools: RwLock<BTreeMap<ChainId, SnapshotPool>>,
   worker_config: WorkerConfig,
-  /// Blocks the Pact service refused, persisted in `blocks.sqlite`.
+  /// Blocks the Pact service refused, persisted in the store.
   refused: Mutex<BTreeSet<BlockHash>>,
 }
 
@@ -201,7 +194,6 @@ impl Node {
       store,
       version,
       chains: RwLock::new(BTreeMap::new()),
-      local_pools: RwLock::new(BTreeMap::new()),
       worker_config,
       refused: Mutex::new(refused),
     };
@@ -228,13 +220,6 @@ impl Node {
       .write()
       .unwrap_or_else(PoisonError::into_inner)
       .insert(chain, worker);
-    if let Some(pool) = self.store.snapshot_pool(chain, MAX_LOCAL_SNAPSHOTS)? {
-      self
-        .local_pools
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(chain, pool);
-    }
     Ok(())
   }
 
@@ -388,13 +373,9 @@ impl Node {
     });
     let mut started = Vec::with_capacity(spawned.len());
     let mut chains = self.chains.write().unwrap_or_else(PoisonError::into_inner);
-    let mut pools = self.local_pools.write().unwrap_or_else(PoisonError::into_inner);
     for (chain, res) in spawned {
       let worker = res?;
       chains.insert(chain, worker);
-      if let Some(pool) = self.store.snapshot_pool(chain, MAX_LOCAL_SNAPSHOTS)? {
-        pools.insert(chain, pool);
-      }
       started.push(chain);
     }
     Ok(started)
@@ -601,15 +582,14 @@ impl Node {
       Err(LocalRefusal::Invalid(e)) => return Err(Local::Invalid(e)),
       Err(LocalRefusal::Metadata(failures)) => return Ok(LocalResult::MetadataFailure(failures)),
     };
-    if !self.store.is_file_backed() {
-      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
-      let worker = chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
-      return worker.local(command.clone(), options);
+    if !self
+      .chains
+      .read()
+      .unwrap_or_else(PoisonError::into_inner)
+      .contains_key(&chain)
+    {
+      return Err(NodeError::NotRunning(chain).into());
     }
-    let pool = {
-      let pools = self.local_pools.read().unwrap_or_else(PoisonError::into_inner);
-      pools.get(&chain).cloned().ok_or(NodeError::NotRunning(chain))?
-    };
     let head = self.head(chain)?;
     let first = self.store.first_executed(chain)?.ok_or(NodeError::NotRunning(chain))?;
     let height = head.height().saturating_sub(options.rewind_depth).max(first);
@@ -618,7 +598,8 @@ impl Node {
       .executed(chain, height)?
       .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s block at {height}")))?;
 
-    let db = pool.checkout().map_err(|e| NodeError::Store(StoreError::Db(e)))?;
+    let at_tip = height == head.height();
+    let db = self.store.local_snapshot(chain, end, at_tip)?;
     let oracle = Rc::new(self.store.oracle(&parent));
     let block = BlockEnv {
       version: &self.version,

@@ -85,12 +85,16 @@ mod tests {
   /// A node over the store in `dir`: chains 0 and 1 imported from the
   /// recorded databases with their history from `source`, the others from
   /// genesis; serving both APIs.
-  fn node<S: BlockSource + Send + 'static>(dir: &Path, databases: &Path, source: S, p2p: P2p) -> (Running, SocketAddr) {
+  fn node<S: BlockSource + Send + 'static>(
+    store: Store,
+    databases: &Path,
+    source: S,
+    p2p: P2p,
+  ) -> (Running, SocketAddr) {
     let init = {
-      let (dir, databases) = (dir.to_owned(), databases.to_owned());
+      let databases = databases.to_owned();
       move || -> Result<Node, String> {
         let mut source = source;
-        let store = Store::open(&dir, ChainwebVersion::development()).map_err(|e| e.to_string())?;
         let node = Node::open(store, Box::new(|| CLOCK)).map_err(|e| e.to_string())?;
         let at: Vec<BlockHeader> = [0, 1]
           .map(|c| recorded().header(ChainId(c), AT).cloned().expect("a recorded block"))
@@ -196,20 +200,18 @@ mod tests {
     let dir_a = temp_dir("a");
     let databases_a = temp_dir("a-databases");
     databases(&databases_a);
-    {
-      let store = Store::open(&dir_a, version.clone()).expect("a store");
-      for chain in version.graph.chains() {
-        let payload = genesis_payload(&version, chain).expect("recorded").expect("valid");
-        let header = genesis_header(&version, chain, payload.payload.hash).expect("a genesis header");
-        store.insert_block(&header, &payload).expect("stored");
-      }
-      for (header, payload) in source.all() {
-        store.insert_block(header, payload).expect("stored");
-      }
+    let store_a = Store::open(&dir_a, version.clone()).expect("a store");
+    for chain in version.graph.chains() {
+      let payload = genesis_payload(&version, chain).expect("recorded").expect("valid");
+      let header = genesis_header(&version, chain, payload.payload.hash).expect("a genesis header");
+      store_a.insert_block(&header, &payload).expect("stored");
+    }
+    for (header, payload) in source.all() {
+      store_a.insert_block(header, payload).expect("stored");
     }
     let p2p_a = P2p::open(config(&dir_a), &version, PeerDb::of(&version, []), CLOCK).expect("P2P");
     let a = p2p_a.me().cloned().expect("an address");
-    let (running_a, service_a) = node(&dir_a, &databases_a, recorded(), p2p_a);
+    let (running_a, service_a) = node(store_a, &databases_a, recorded(), p2p_a);
     advance(&running_a, Cut::new(&versions, level(BELOW)).expect("a cut"));
 
     // The second knows only the first, by its peer id, and fetches
@@ -222,8 +224,8 @@ mod tests {
     let offered = p2p_b.offered().expect("the offered cuts");
     let peers_b = p2p_b.peers();
     let history = RestSource::over(Https::new("development").dial(&a).expect("the first node"));
-    let (running_b, _) = node(&dir_b, &databases_b, history, p2p_b);
     let store_b = Store::open(&dir_b, version.clone()).expect("a store");
+    let (running_b, _) = node(store_b.clone(), &databases_b, history, p2p_b);
     let mut follower =
       Follower::start(&store_b, Https::new("development"), peers_b, Start::At(0)).expect("the genesis cut, over P2P");
     while follower.round(None).expect("the first node answers").from.is_some() {

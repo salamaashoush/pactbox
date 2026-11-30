@@ -1,29 +1,20 @@
-//! Starting a chain from a chainweb-node's Pact database at a block after
-//! the `pact5` fork, rather than from its genesis.
+//! Starting a chain from a Haskell chainweb-node's SQLite Pact database at
+//! a block after the `pact5` fork, rather than from its genesis.
 //!
 //! chainweb-node keeps each chain's Pact state in
-//! `<database>/0/sqlite/pact-v1-chain-<id>.sqlite`, in the layout this
-//! store's chain databases share: a table per domain and per user table,
-//! each row kept under the transaction id that wrote it, whether Pact 4 or
-//! Pact 5 wrote it. Next to them are its checkpointer's tables:
-//! `BlockHistory` (each block's height, hash and ending transaction id),
-//! `VersionedTableCreation` (each user table's creating height),
+//! `<database>/0/sqlite/pact-v1-chain-<id>.sqlite`: a table per domain and
+//! per user table, each row kept under the transaction id that wrote it,
+//! whether Pact 4 or Pact 5 wrote it. Next to them are its checkpointer's
+//! tables: `BlockHistory`, `VersionedTableCreation`,
 //! `VersionedTableMutation` and `TransactionIndex`.
 //!
-//! The import copies the database as a whole (`VACUUM INTO`, one read
-//! transaction, so the node may be running), so every row keeps its bytes
-//! and Pact 5 reads what Pact 4 stored through the legacy decoding it
-//! always uses. In the copy it drops the checkpointer's tables and the
-//! user tables created after the block, then deletes every row written
-//! after the block's ending transaction id ([`SqliteDb::reset_to`], the
-//! rewind a store uses itself). The block's header and the headers below
-//! it come from a [`BlockSource`] and start the chain's branch, checked
-//! against the hash the node recorded for the height.
-//!
-//! The copy is checked against the node's database: every table's rows
-//! and distinct keys as of the block, and every module, decoded as Pact 5
-//! reads it; a module Pact 5 stored is hashed again and must give its own
-//! hash.
+//! The import opens the SQLite snapshot read-only in a single read
+//! transaction (so the source node may still be running) and streams every
+//! kept table's rows with `txid < endingtxid` directly into the chain's
+//! `RocksDB` database in batches, preserving exact raw row bytes so Pact 5
+//! decodes Pact 4 legacy rows identically. The resulting `RocksDB` database is
+//! then verified against the source's row and distinct-key counts per table,
+//! and every latest module is decoded and (for Pact 5 modules) rehashed.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -34,14 +25,15 @@ use kda_chainweb_pact::executes;
 use kda_chainweb_sync::{BlockSource, BlockStream, SourcedBlock, StreamError};
 use kda_chainweb_version::ChainId;
 use kda_pact_db::{StoredModule, TxId};
-use kda_pact_db_sqlite::{Pragmas, SqliteDb};
 use kda_pact_ir::Locations;
 use kda_pact_ir::cbor::decode_module_data;
 use kda_pact_ir::hash::rehash;
 use kda_pact_value::ModuleHash;
+use rocksdb::WriteBatch;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::{Store, StoreError, int, uint};
+use crate::pact::ChainDb;
+use crate::{Store, StoreError, chain_dir, int, uint};
 
 /// The checkpointer's own tables, which hold no Pact state.
 const CHECKPOINTER: [&str; 4] = [
@@ -50,9 +42,6 @@ const CHECKPOINTER: [&str; 4] = [
   "VersionedTableMutation",
   "TransactionIndex",
 ];
-
-/// The table this store's chain databases record user table creation in.
-const TABLE_CREATION: &str = "UserTableCreation";
 
 /// A chain's Pact state in a chainweb-node's database, at a block.
 #[derive(Clone, Copy, Debug)]
@@ -195,9 +184,6 @@ fn io<E>(e: &std::io::Error) -> ImportError<E> {
   ImportError::Store(StoreError::Corrupt(e.to_string()))
 }
 
-/// The node's database, as copied, at the block: its ending transaction
-/// id, the user tables created after it, and the rows of every other
-/// table up to it.
 struct Source {
   end: TxId,
   dropped: Vec<String>,
@@ -266,8 +252,6 @@ fn read_source<E>(db: &Connection, s: &Snapshot<'_>) -> Result<Source, ImportErr
   })
 }
 
-/// The block at the snapshot's height and the `history` below it, from
-/// the source, each the parent of the next and with its own payload.
 fn fetch<S: BlockSource>(
   source: &mut S,
   s: &Snapshot<'_>,
@@ -305,24 +289,43 @@ fn fetch<S: BlockSource>(
   Ok(blocks)
 }
 
-/// Every table's rows and keys in the copy, which must be the node's as
-/// of the block; a table only the copy has must be empty.
-fn check_rows<E>(copy: &Connection, expected: &BTreeMap<String, Rows>) -> Result<(), ImportError<E>> {
-  let names: Vec<String> = copy
-    .prepare(r"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'")?
-    .query_map([], |r| r.get(0))?
-    .collect::<Result<_, _>>()?;
-  for name in names.iter().filter(|n| *n != TABLE_CREATION) {
-    let found = copy.query_row(
-      &format!("SELECT count(*), count(DISTINCT rowkey) FROM {}", quoted(name)),
-      [],
-      |r| {
-        Ok(Rows {
-          rows: uint(r.get(0)?),
-          keys: uint(r.get(1)?),
-        })
-      },
-    )?;
+fn stream_into_rocks<E>(
+  sqlite: &Connection,
+  dest: &ChainDb,
+  tables: &BTreeMap<String, Rows>,
+  end: TxId,
+) -> Result<(), ImportError<E>> {
+  let cutoff = int(end.0);
+  let mut batch = WriteBatch::default();
+  let mut batch_len = 0usize;
+  for name in tables.keys() {
+    dest.stage_import_table(&mut batch, name)?;
+    let mut stmt = sqlite.prepare(&format!(
+      "SELECT rowkey, txid, rowdata FROM {} WHERE txid < ?",
+      quoted(name)
+    ))?;
+    let mut rows = stmt.query([cutoff])?;
+    while let Some(row) = rows.next()? {
+      let rowkey: String = row.get(0)?;
+      let txid = TxId(uint(row.get(1)?));
+      let rowdata: Vec<u8> = row.get(2)?;
+      dest.stage_import_row(&mut batch, name, &rowkey, txid, &rowdata)?;
+      batch_len += 1;
+      if batch_len >= 10_000 {
+        dest.commit_import_batch(std::mem::take(&mut batch))?;
+        batch_len = 0;
+      }
+    }
+  }
+  if !batch.is_empty() {
+    dest.commit_import_batch(batch)?;
+  }
+  Ok(())
+}
+
+fn check_rows<E>(dest: &ChainDb, expected: &BTreeMap<String, Rows>) -> Result<(), ImportError<E>> {
+  let actual = dest.table_stats()?;
+  for (name, &found) in &actual {
     let wanted = expected.get(name).copied().unwrap_or_default();
     if found != wanted {
       return Err(ImportError::Rows {
@@ -332,11 +335,11 @@ fn check_rows<E>(copy: &Connection, expected: &BTreeMap<String, Rows>) -> Result
       });
     }
   }
-  for name in expected.keys() {
-    if !names.contains(name) {
+  for (name, &wanted) in expected {
+    if !actual.contains_key(name) {
       return Err(ImportError::Rows {
         table: name.clone(),
-        expected: expected[name],
+        expected: wanted,
         found: Rows::default(),
       });
     }
@@ -344,17 +347,9 @@ fn check_rows<E>(copy: &Connection, expected: &BTreeMap<String, Rows>) -> Result
   Ok(())
 }
 
-/// Decodes the latest row of every module; the modules rehashed and the
-/// legacy ones.
-fn check_modules<E>(copy: &Connection) -> Result<(usize, usize), ImportError<E>> {
-  let mut stmt = copy.prepare(
-    "SELECT m.rowkey, m.rowdata FROM \"SYS:Modules\" m \
-     WHERE m.txid = (SELECT max(txid) FROM \"SYS:Modules\" WHERE rowkey = m.rowkey) ORDER BY m.rowkey",
-  )?;
-  let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+fn check_modules<E>(dest: &ChainDb) -> Result<(usize, usize), ImportError<E>> {
   let (mut rehashed, mut legacy) = (0, 0);
-  for row in rows {
-    let (name, bytes) = row?;
+  for (name, bytes) in dest.latest_modules()? {
     if let Some((data, _)) = decode_module_data(&bytes, Locations::Line) {
       let computed = rehash(&data);
       if &computed != data.hash() {
@@ -375,12 +370,10 @@ fn check_modules<E>(copy: &Connection) -> Result<(usize, usize), ImportError<E>>
 }
 
 impl Store {
-  /// Starts `snapshot.chain` from a chainweb-node's Pact database at
-  /// `snapshot`'s block: the chain's database becomes a checked copy of
-  /// the node's as of the block, and the block, with `snapshot.history`
-  /// headers below it, starts the chain's branch, taken with their
-  /// payloads from `source` (paged by `page`). The block must be one Pact
-  /// 5 ran, after the chain's genesis; replay then continues from it.
+  /// Starts `snapshot.chain` from a chainweb-node's SQLite Pact database at
+  /// `snapshot`'s block: streams every kept table into the chain's `RocksDB`
+  /// database, checks row/key counts and module hashes, and starts the
+  /// chain's branch with `snapshot.history` headers below it from `source`.
   ///
   /// # Errors
   ///
@@ -409,53 +402,49 @@ impl Store {
         height: snapshot.height,
       });
     }
-    let staged = dir.join(format!("chain-{chain}.sqlite.import"));
-    match std::fs::remove_file(&staged) {
-      Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&e)),
-      _ => {},
-    }
-    let staged_name = staged
-      .to_str()
-      .ok_or_else(|| StoreError::Corrupt(format!("{} is not UTF-8", staged.display())))?;
-    Connection::open_with_flags(
+
+    let sqlite = Connection::open_with_flags(
       snapshot.database,
       OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?
-    .execute("VACUUM INTO ?", [staged_name])?;
-    let copy = Connection::open(&staged)?;
-    let from = read_source(&copy, snapshot)?;
+    )?;
+    sqlite.execute_batch("PRAGMA busy_timeout = 10000; BEGIN;")?;
+    let from = read_source(&sqlite, snapshot)?;
     let lowest = snapshot.height.saturating_sub(snapshot.history).max(genesis + 1);
     let blocks = fetch(source, snapshot, lowest, page)?;
-    let drop_tables = CHECKPOINTER
-      .iter()
-      .map(|t| (*t).to_owned())
-      .chain(from.dropped.iter().cloned())
-      .map(|t| format!("DROP TABLE IF EXISTS {};", quoted(&t)))
-      .collect::<Vec<_>>()
-      .join(" ");
-    copy.execute_batch(&format!("BEGIN; {drop_tables} COMMIT;"))?;
-    drop(copy);
-    SqliteDb::open(&staged, Pragmas::Fast, Locations::Line)?.reset_to(from.end)?;
-    let copy = Connection::open(&staged)?;
-    check_rows(&copy, &from.tables)?;
-    let (rehashed, legacy) = check_modules(&copy)?;
-    drop(copy);
-    std::fs::rename(&staged, dir.join(format!("chain-{chain}.sqlite"))).map_err(|e| io(&e))?;
+
+    let staged = dir.join(format!("{}.import", chain_dir(chain)));
+    if staged.exists() {
+      std::fs::remove_dir_all(&staged).map_err(|e| io(&e))?;
+    }
+    let dest = ChainDb::open(&staged, self.db.budget())?;
+    stream_into_rocks(&sqlite, &dest, &from.tables, from.end)?;
+    let _ = sqlite.execute_batch("ROLLBACK;");
+    drop(sqlite);
+
+    check_rows(&dest, &from.tables)?;
+    let (rehashed, legacy) = check_modules(&dest)?;
+    drop(dest);
+
+    let final_dir = dir.join(chain_dir(chain));
+    if final_dir.exists() {
+      std::fs::remove_dir_all(&final_dir).map_err(|e| io(&e))?;
+    }
+    std::fs::rename(&staged, &final_dir).map_err(|e| io(&e))?;
 
     let (first, history) = blocks.split_last().ok_or(ImportError::Unserved {
       height: snapshot.height,
     })?;
     let headers: Vec<BlockHeader> = history.iter().map(|(h, _)| h.clone()).collect();
-    self.db.atomically(|conn| {
-      for (_, payload) in &blocks {
-        crate::insert_payload_on(conn, payload)?;
-      }
-      self.start_branch_on(conn, &headers, &first.0, from.end)?;
-      for (header, payload) in &blocks {
-        crate::index_transactions_on(conn, header, payload)?;
-      }
-      Ok(())
-    })?;
+    let _guard = self.db.lock_chain(chain)?;
+    let mut batch = WriteBatch::default();
+    for (_, payload) in &blocks {
+      crate::stage_payload(&self.db, &mut batch, payload)?;
+    }
+    self.stage_start_branch(&mut batch, &headers, &first.0, from.end)?;
+    for (header, payload) in &blocks {
+      crate::stage_transactions(&self.db, &mut batch, header, payload)?;
+    }
+    self.db.write_batch(batch)?;
     Ok(Imported {
       header: first.0.clone(),
       end_tx_id: from.end,

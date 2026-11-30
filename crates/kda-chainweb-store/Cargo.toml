@@ -21,11 +21,12 @@ kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
-kda-pact-db-sqlite.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-value.workspace = true
 kda-pact-vm.workspace = true
+rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3"
 
 [dev-dependencies]
 kda-chainweb-fixtures.workspace = true

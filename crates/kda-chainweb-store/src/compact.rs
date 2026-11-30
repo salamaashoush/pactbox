@@ -26,12 +26,16 @@ use std::fmt;
 use std::str::FromStr;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, Versions, validate_intrinsic};
-use kda_chainweb_payload::PayloadWithOutputs;
+use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_db_sqlite::compact_connection;
-use rusqlite::{Connection, params};
+use rocksdb::{Direction, IteratorMode, WriteBatch};
 
-use crate::{Store, StoreError, chain_file, decode_header, int, uint};
+use crate::db::{
+  CF_BRANCH, CF_BRANCH_HASH, CF_CUT, CF_HEADERS, CF_HEADERS_HEIGHT, CF_HEADERS_PAYLOAD, CF_PAYLOADS, CF_TXS,
+  CF_TXS_HEIGHT, branch_key, branch_val, decode_branch_key, decode_branch_val, decode_header_height_key,
+  decode_tx_height_key, header_height_key, header_payload_key, tx_height_key, tx_key,
+};
+use crate::{Store, StoreError, decode_header};
 
 /// What compaction keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +129,7 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn compaction_target(&self, depth: u64) -> Result<Option<u64>, StoreError> {
     let mut latest: Option<u64> = None;
     let mut earliest: Option<u64> = None;
@@ -147,41 +151,54 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// No executed block at `target`, or SQLite failing.
+  /// No executed block at `target`, or `RocksDB` failing.
   pub fn clear_executed_below(&self, chain: ChainId, target: u64) -> Result<kda_pact_db::TxId, StoreError> {
+    let _guard = self.db.lock_chain(chain)?;
     let (_, end) = self
       .executed(chain, target)?
       .ok_or(StoreError::NotExecuted { chain, height: target })?;
-    self.db.write(|conn| {
-      conn.execute(
-        "UPDATE branch SET end_tx_id = NULL WHERE chain = ? AND height < ?",
-        params![chain.0, int(target)],
-      )?;
-      Ok(())
-    })?;
+    let cf = self.db.cf(CF_BRANCH)?;
+    let start = branch_key(chain, 0);
+    let prefix = chain.0.to_be_bytes();
+    let mut batch = WriteBatch::default();
+    for item in self
+      .db
+      .db()
+      .iterator_cf(cf, IteratorMode::From(&start, Direction::Forward))
+    {
+      let (k, v) = item?;
+      if k.len() != 12 || k[0..4] != prefix {
+        break;
+      }
+      let (_, height) = decode_branch_key(&k)?;
+      if height >= target {
+        break;
+      }
+      let (hash, end_tx) = decode_branch_val(&v)?;
+      if end_tx.is_some() {
+        batch.put_cf(cf, k, branch_val(&hash, None));
+      }
+    }
+    self.db.write_batch(batch)?;
     Ok(end)
   }
 
-  /// Compacts `chain`'s Pact state to `target` offline (with `VACUUM`): of
-  /// the rows written before the target block's ending transaction id, only
-  /// each key's latest stays, and the blocks below the target lose their
-  /// state. For live compaction on an open chain, call
-  /// [`Store::clear_executed_below`] and compact through the chain's open
-  /// database connection. The rows dropped.
+  /// Compacts `chain`'s Pact state to `target` offline: of the rows written
+  /// before the target block's ending transaction id, only each key's latest
+  /// stays, and the blocks below the target lose their state.
   ///
   /// # Errors
   ///
-  /// A store held in memory, no state at `target`, or SQLite failing.
+  /// A store held in memory, no state at `target`, or storage failing.
   pub fn compact_chain(&self, chain: ChainId, target: u64) -> Result<u64, StoreError> {
-    let Some(dir) = &self.dir else {
+    if self.dir.is_none() {
       return Err(StoreError::Corrupt(
         "a store held in memory keeps its Pact state open".to_owned(),
       ));
-    };
+    }
     let end = self.clear_executed_below(chain, target)?;
-    let db = Connection::open(dir.join(chain_file(chain)))?;
-    db.execute_batch("PRAGMA busy_timeout = 10000;")?;
-    Ok(compact_connection(&db, end, true)?)
+    let chain_db = self.db.chain_db(chain)?;
+    Ok(chain_db.compact_before(end)?)
   }
 
   /// Drops the block history compaction at `target` lets go, as
@@ -193,48 +210,234 @@ impl Store {
   ///
   /// # Errors
   ///
-  /// SQLite failing.
+  /// `RocksDB` failing.
   pub fn compact_blocks(&self, target: u64, retention: &Retention) -> Result<(u64, u64, u64), StoreError> {
     let keep = target.saturating_sub(retention.keep);
     let top = self.cut()?.into_values().max_by_key(BlockHeader::height);
     let window = top.and_then(|h| *self.version.spv_proof_root_valid_window.at(h.height(), h.fork_number()));
-    self.db.atomically(|conn| {
-      if !retention.blocks {
-        let transactions = if retention.transaction_index {
-          conn.execute("DELETE FROM transactions WHERE height < ?", [int(keep)])? as u64
-        } else {
-          0
-        };
-        return Ok((0, 0, transactions));
+    let mut batch = WriteBatch::default();
+
+    if !retention.blocks {
+      let transactions = if retention.transaction_index {
+        self.stage_drop_transactions_below(&mut batch, keep)?
+      } else {
+        0
+      };
+      self.db.write_batch(batch)?;
+      if transactions > 0 {
+        self.db.compact_cf(CF_TXS)?;
+        self.db.compact_cf(CF_TXS_HEIGHT)?;
       }
-      let payloads = conn.execute(
-        "DELETE FROM payloads WHERE hash IN (SELECT payload FROM headers WHERE height < ?1) \
-         AND hash NOT IN (SELECT payload FROM headers WHERE height >= ?1 AND payload IS NOT NULL)",
-        [int(keep)],
-      )? as u64;
-      let mut headers = 0;
-      let mut transactions = 0;
-      if let Some(window) = window {
-        let below = int(keep.saturating_sub(window));
-        transactions += conn.execute("DELETE FROM transactions WHERE height < ?", [below])? as u64;
-        conn.execute("DELETE FROM branch WHERE height < ?", [below])?;
-        headers = conn.execute(
-          "DELETE FROM headers WHERE height < ? AND hash NOT IN (SELECT hash FROM cut)",
-          [below],
-        )? as u64;
+      return Ok((0, 0, transactions));
+    }
+
+    let payloads = self.stage_drop_payloads_below(&mut batch, keep)?;
+    let mut headers = 0;
+    let mut transactions = 0;
+    if let Some(window) = window {
+      let below = keep.saturating_sub(window);
+      transactions += self.stage_drop_transactions_below(&mut batch, below)?;
+      self.stage_drop_branch_below(&mut batch, below)?;
+      headers = self.stage_drop_headers_below(&mut batch, below)?;
+    }
+    if retention.transaction_index {
+      // Only count rows not already dropped below `keep - window`.
+      let start_from = window.map_or(0, |w| keep.saturating_sub(w));
+      transactions += self.stage_drop_transactions_in_range(&mut batch, start_from, keep)?;
+    }
+    self.db.write_batch(batch)?;
+    if payloads > 0 {
+      self.db.compact_cf(CF_PAYLOADS)?;
+    }
+    if headers > 0 {
+      self.db.compact_cf(CF_HEADERS)?;
+      self.db.compact_cf(CF_HEADERS_HEIGHT)?;
+      self.db.compact_cf(CF_HEADERS_PAYLOAD)?;
+      self.db.compact_cf(CF_BRANCH)?;
+      self.db.compact_cf(CF_BRANCH_HASH)?;
+    }
+    if transactions > 0 {
+      self.db.compact_cf(CF_TXS)?;
+      self.db.compact_cf(CF_TXS_HEIGHT)?;
+    }
+    Ok((payloads, headers, transactions))
+  }
+
+  fn stage_drop_transactions_below(&self, batch: &mut WriteBatch, below: u64) -> Result<u64, StoreError> {
+    self.stage_drop_transactions_in_range(batch, 0, below)
+  }
+
+  fn stage_drop_transactions_in_range(&self, batch: &mut WriteBatch, from: u64, below: u64) -> Result<u64, StoreError> {
+    if from >= below {
+      return Ok(0);
+    }
+    let cf_txs = self.db.cf(CF_TXS)?;
+    let cf_th = self.db.cf(CF_TXS_HEIGHT)?;
+    let mut dropped = 0u64;
+    for chain in self.version.graph.chains() {
+      let start = tx_height_key(chain, from, &[0; 32]);
+      let prefix = chain.0.to_be_bytes();
+      for item in self
+        .db
+        .db()
+        .iterator_cf(cf_th, IteratorMode::From(&start, Direction::Forward))
+      {
+        let (k, _) = item?;
+        if k.len() != 44 || k[0..4] != prefix {
+          break;
+        }
+        let (_, height, rk) = decode_tx_height_key(&k)?;
+        if height >= below {
+          break;
+        }
+        batch.delete_cf(cf_th, k);
+        batch.delete_cf(cf_txs, tx_key(chain, &rk));
+        dropped += 1;
       }
-      if retention.transaction_index {
-        transactions += conn.execute("DELETE FROM transactions WHERE height < ?", [int(keep)])? as u64;
+    }
+    Ok(dropped)
+  }
+
+  fn stage_drop_payloads_below(&self, batch: &mut WriteBatch, keep: u64) -> Result<u64, StoreError> {
+    let cf_heights = self.db.cf(CF_HEADERS_HEIGHT)?;
+    let cf_payload_idx = self.db.cf(CF_HEADERS_PAYLOAD)?;
+    let cf_payloads = self.db.cf(CF_PAYLOADS)?;
+    let mut candidates = BTreeSet::new();
+    for chain in self.version.graph.chains() {
+      let start = header_height_key(chain, 0, &BlockHash([0; 32]));
+      let prefix = chain.0.to_be_bytes();
+      for item in self
+        .db
+        .db()
+        .iterator_cf(cf_heights, IteratorMode::From(&start, Direction::Forward))
+      {
+        let (k, _) = item?;
+        if k.len() != 44 || k[0..4] != prefix {
+          break;
+        }
+        let (_, height, hash) = decode_header_height_key(&k)?;
+        if height >= keep {
+          break;
+        }
+        if let Some(header) = self.header(&hash)? {
+          candidates.insert(header.payload_hash());
+        }
       }
-      Ok((payloads, headers, transactions))
-    })
+    }
+    let mut dropped = 0u64;
+    for ph in candidates {
+      if self.db.get_cf(CF_PAYLOADS, &ph.0)?.is_none() {
+        continue;
+      }
+      // Keep the payload if any header at height >= keep still references it.
+      let mut referenced_above = false;
+      let start = header_payload_key(&ph, &BlockHash([0; 32]));
+      for item in self
+        .db
+        .db()
+        .iterator_cf(cf_payload_idx, IteratorMode::From(&start, Direction::Forward))
+      {
+        let (k, _) = item?;
+        if k.len() != 64 || k[0..32] != ph.0 {
+          break;
+        }
+        let mut h_arr = [0u8; 32];
+        h_arr.copy_from_slice(&k[32..64]);
+        if let Some(hdr) = self.header(&BlockHash(h_arr))?
+          && hdr.height() >= keep
+        {
+          referenced_above = true;
+          break;
+        }
+      }
+      if !referenced_above {
+        batch.delete_cf(cf_payloads, ph.0);
+        dropped += 1;
+      }
+    }
+    Ok(dropped)
+  }
+
+  fn stage_drop_branch_below(&self, batch: &mut WriteBatch, below: u64) -> Result<(), StoreError> {
+    let cf_branch = self.db.cf(CF_BRANCH)?;
+    let cf_bh = self.db.cf(CF_BRANCH_HASH)?;
+    for chain in self.version.graph.chains() {
+      let start = branch_key(chain, 0);
+      let prefix = chain.0.to_be_bytes();
+      for item in self
+        .db
+        .db()
+        .iterator_cf(cf_branch, IteratorMode::From(&start, Direction::Forward))
+      {
+        let (k, v) = item?;
+        if k.len() != 12 || k[0..4] != prefix {
+          break;
+        }
+        let (_, height) = decode_branch_key(&k)?;
+        if height >= below {
+          break;
+        }
+        let (hash, _) = decode_branch_val(&v)?;
+        batch.delete_cf(cf_branch, k);
+        batch.delete_cf(cf_bh, hash.0);
+      }
+    }
+    Ok(())
+  }
+
+  fn stage_drop_headers_below(&self, batch: &mut WriteBatch, below: u64) -> Result<u64, StoreError> {
+    let cut_hashes = self.cut_hashes()?;
+    let cf_headers = self.db.cf(CF_HEADERS)?;
+    let cf_heights = self.db.cf(CF_HEADERS_HEIGHT)?;
+    let cf_payload_idx = self.db.cf(CF_HEADERS_PAYLOAD)?;
+    let mut dropped = 0u64;
+    for chain in self.version.graph.chains() {
+      let start = header_height_key(chain, 0, &BlockHash([0; 32]));
+      let prefix = chain.0.to_be_bytes();
+      for item in self
+        .db
+        .db()
+        .iterator_cf(cf_heights, IteratorMode::From(&start, Direction::Forward))
+      {
+        let (k, _) = item?;
+        if k.len() != 44 || k[0..4] != prefix {
+          break;
+        }
+        let (_, height, hash) = decode_header_height_key(&k)?;
+        if height >= below {
+          break;
+        }
+        if cut_hashes.contains(&hash) {
+          continue;
+        }
+        if let Some(hdr) = self.header(&hash)? {
+          batch.delete_cf(cf_payload_idx, header_payload_key(&hdr.payload_hash(), &hash));
+        }
+        batch.delete_cf(cf_headers, hash.0);
+        batch.delete_cf(cf_heights, k);
+        dropped += 1;
+      }
+    }
+    Ok(dropped)
+  }
+
+  fn cut_hashes(&self) -> Result<BTreeSet<BlockHash>, StoreError> {
+    let cf = self.db.cf(CF_CUT)?;
+    let mut hashes = BTreeSet::new();
+    for item in self.db.db().iterator_cf(cf, IteratorMode::Start) {
+      let (_, v) = item?;
+      if let Ok(arr) = <[u8; 32]>::try_from(v.as_ref()) {
+        hashes.insert(BlockHash(arr));
+      }
+    }
+    Ok(hashes)
   }
 
   /// Prunes stale forks as `mode` says; the headers dropped.
   ///
   /// # Errors
   ///
-  /// A kept header or payload that fails its check, or SQLite failing.
+  /// A kept header or payload that fails its check, or `RocksDB` failing.
   pub fn prune_forks(&self, mode: ForkPruning, now: i64) -> Result<u64, StoreError> {
     let depth = 3 * self.version.graph.diameter() as u64;
     let depth = match mode {
@@ -250,26 +453,47 @@ impl Store {
       self.check_headers(now)?;
     }
     if mode == ForkPruning::Full {
-      self.db.write(|conn| {
-        conn.execute(
-          "DELETE FROM payloads WHERE hash NOT IN (SELECT payload FROM headers WHERE payload IS NOT NULL)",
-          [],
-        )?;
-        Ok(())
-      })?;
+      let cf_payloads = self.db.cf(CF_PAYLOADS)?;
+      let cf_hp = self.db.cf(CF_HEADERS_PAYLOAD)?;
+      let mut batch = WriteBatch::default();
+      for item in self.db.db().iterator_cf(cf_payloads, IteratorMode::Start) {
+        let (k, _) = item?;
+        let Ok(ph) = <[u8; 32]>::try_from(k.as_ref()) else {
+          continue;
+        };
+        let start = header_payload_key(&PayloadHash(ph), &BlockHash([0; 32]));
+        let has_ref = self
+          .db
+          .db()
+          .iterator_cf(cf_hp, IteratorMode::From(&start, Direction::Forward))
+          .next()
+          .transpose()?
+          .is_some_and(|(rk, _)| rk.len() == 64 && rk[0..32] == ph);
+        if !has_ref {
+          batch.delete_cf(cf_payloads, k);
+        }
+      }
+      self.db.write_batch(batch)?;
+      self.db.compact_cf(CF_PAYLOADS)?;
     }
     Ok(dropped)
   }
 
   fn prune_chain_forks(&self, chain: ChainId, depth: u64) -> Result<u64, StoreError> {
-    let max: Option<i64> = self.db.read(|conn| {
-      Ok(
-        conn.query_row("SELECT max(height) FROM headers WHERE chain = ?", [chain.0], |r| {
-          r.get(0)
-        })?,
-      )
-    })?;
-    let Some(pivot) = max.map(uint).and_then(|m| m.checked_sub(depth)) else {
+    let cf_hh = self.db.cf(CF_HEADERS_HEIGHT)?;
+    let hi = header_height_key(chain, u64::MAX, &BlockHash([0xFF; 32]));
+    let prefix = chain.0.to_be_bytes();
+    let max = match self
+      .db
+      .db()
+      .iterator_cf(cf_hh, IteratorMode::From(&hi, Direction::Reverse))
+      .next()
+      .transpose()?
+    {
+      Some((k, _)) if k.len() == 44 && k[0..4] == prefix => Some(decode_header_height_key(&k)?.1),
+      _ => None,
+    };
+    let Some(pivot) = max.and_then(|m| m.checked_sub(depth)) else {
       return Ok(0);
     };
     let pivots = self.headers_at(chain, pivot)?;
@@ -282,40 +506,66 @@ impl Store {
         }
       }
     }
-    self.db.atomically(|conn| {
-      conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS kept (hash BLOB PRIMARY KEY); DELETE FROM temp.kept;")?;
-      for hash in &kept {
-        conn.execute("INSERT INTO temp.kept (hash) VALUES (?)", [&hash.0[..]])?;
+    let cut_hashes = self.cut_hashes()?;
+    let cf_headers = self.db.cf(CF_HEADERS)?;
+    let cf_payload_idx = self.db.cf(CF_HEADERS_PAYLOAD)?;
+    let start = header_height_key(chain, 0, &BlockHash([0; 32]));
+    let mut batch = WriteBatch::default();
+    let mut dropped = 0u64;
+    for item in self
+      .db
+      .db()
+      .iterator_cf(cf_hh, IteratorMode::From(&start, Direction::Forward))
+    {
+      let (k, _) = item?;
+      if k.len() != 44 || k[0..4] != prefix {
+        break;
       }
-      let n = conn.execute(
-        "DELETE FROM headers WHERE chain = ?1 AND height < ?2 \
-         AND hash NOT IN (SELECT hash FROM branch WHERE chain = ?1) \
-         AND hash NOT IN (SELECT hash FROM temp.kept) AND hash NOT IN (SELECT hash FROM cut)",
-        params![chain.0, int(pivot)],
-      )?;
-      conn.execute_batch("DELETE FROM temp.kept")?;
-      Ok(n as u64)
-    })
+      let (_, height, hash) = decode_header_height_key(&k)?;
+      if height >= pivot {
+        break;
+      }
+      if self.on_branch_hash(&hash)? || kept.contains(&hash) || cut_hashes.contains(&hash) {
+        continue;
+      }
+      if let Some(hdr) = self.header(&hash)? {
+        batch.delete_cf(cf_payload_idx, header_payload_key(&hdr.payload_hash(), &hash));
+      }
+      batch.delete_cf(cf_headers, hash.0);
+      batch.delete_cf(cf_hh, k);
+      dropped += 1;
+    }
+    self.db.write_batch(batch)?;
+    Ok(dropped)
   }
 
   fn headers_at(&self, chain: ChainId, height: u64) -> Result<Vec<BlockHeader>, StoreError> {
-    self.db.read(|conn| {
-      let mut stmt = conn.prepare("SELECT header FROM headers WHERE chain = ? AND height = ?")?;
-      stmt
-        .query_map(params![chain.0, int(height)], |r| r.get::<_, Vec<u8>>(0))?
-        .map(|b| decode_header(&b?))
-        .collect()
-    })
+    let cf_hh = self.db.cf(CF_HEADERS_HEIGHT)?;
+    let start = header_height_key(chain, height, &BlockHash([0; 32]));
+    let prefix = chain.0.to_be_bytes();
+    let mut out = Vec::new();
+    for item in self
+      .db
+      .db()
+      .iterator_cf(cf_hh, IteratorMode::From(&start, Direction::Forward))
+    {
+      let (k, _) = item?;
+      if k.len() != 44 || k[0..4] != prefix {
+        break;
+      }
+      let (_, h, hash) = decode_header_height_key(&k)?;
+      if h != height {
+        break;
+      }
+      if let Some(hdr) = self.header(&hash)? {
+        out.push(hdr);
+      }
+    }
+    Ok(out)
   }
 
   fn on_branch_hash(&self, hash: &BlockHash) -> Result<bool, StoreError> {
-    self.db.read(|conn| {
-      Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM branch WHERE hash = ?)",
-        [&hash.0[..]],
-        |r| r.get(0),
-      )?)
-    })
+    Ok(self.db.get_cf(CF_BRANCH_HASH, &hash.0)?.is_some())
   }
 
   /// `headers-checked`: every header is valid on its own and its payload
@@ -324,39 +574,37 @@ impl Store {
   /// compacted), which may have no payload.
   fn check_headers(&self, now: i64) -> Result<(), StoreError> {
     let versions = Versions::new(vec![self.version.clone()]);
-    self.db.read(|conn| {
-      let mut stmt = conn.prepare(
-        "SELECT h.header, p.payload, b.hash IS NOT NULL AND b.end_tx_id IS NULL FROM headers h \
-           LEFT JOIN payloads p ON p.hash = h.payload LEFT JOIN branch b ON b.hash = h.hash",
-      )?;
-      let rows = stmt.query_map([], |r| {
-        Ok((
-          r.get::<_, Vec<u8>>(0)?,
-          r.get::<_, Option<String>>(1)?,
-          r.get::<_, bool>(2)?,
-        ))
-      })?;
-      for row in rows {
-        let (bytes, payload, history) = row?;
-        let header = decode_header(&bytes)?;
-        validate_intrinsic(&versions, now, &header, header.hash())
-          .map_err(|e| StoreError::Corrupt(format!("header {}: {e}", header.hash())))?;
-        if history && payload.is_none() {
-          continue;
-        }
-        let payload =
-          payload.ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
-        let payload = PayloadWithOutputs::parse(&payload)
-          .map_err(|e| StoreError::Corrupt(format!("the payload of {}: {e}", header.hash())))?;
-        if payload.payload.hash != header.payload_hash() {
-          return Err(StoreError::Corrupt(format!(
-            "the payload of {} hashes to {}",
-            header.hash(),
-            payload.payload.hash
-          )));
-        }
+    let cf_headers = self.db.cf(CF_HEADERS)?;
+    for item in self.db.db().iterator_cf(cf_headers, IteratorMode::Start) {
+      let (_, raw) = item?;
+      let header = decode_header(&raw)?;
+      validate_intrinsic(&versions, now, &header, header.hash())
+        .map_err(|e| StoreError::Corrupt(format!("header {}: {e}", header.hash())))?;
+      let history = match self.db.get_cf(CF_BRANCH_HASH, &header.hash().0)? {
+        Some(bk) => match self.db.get_cf(CF_BRANCH, &bk)? {
+          Some(bv) => decode_branch_val(&bv)?.1.is_none(),
+          None => false,
+        },
+        None => false,
+      };
+      let payload = self.db.get_cf(CF_PAYLOADS, &header.payload_hash().0)?;
+      if history && payload.is_none() {
+        continue;
       }
-      Ok(())
-    })
+      let payload_bytes =
+        payload.ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
+      let payload_text = String::from_utf8(payload_bytes)
+        .map_err(|e| StoreError::Corrupt(format!("the payload of {}: {e}", header.hash())))?;
+      let payload = PayloadWithOutputs::parse(&payload_text)
+        .map_err(|e| StoreError::Corrupt(format!("the payload of {}: {e}", header.hash())))?;
+      if payload.payload.hash != header.payload_hash() {
+        return Err(StoreError::Corrupt(format!(
+          "the payload of {} hashes to {}",
+          header.hash(),
+          payload.payload.hash
+        )));
+      }
+    }
+    Ok(())
   }
 }

@@ -105,10 +105,10 @@ mod tests {
     let (peer, _, _) = net.add("node.example.com", recorded_peer(&version, &source));
     let blocks = source.all().len() as u64;
 
+    let store = Store::open(&dir, version.clone()).expect("the store");
     let init = {
-      let (dir, version) = (dir.clone(), version.clone());
+      let store = store.clone();
       move || -> Result<Node, String> {
-        let store = Store::open(&dir, version).map_err(|e| e.to_string())?;
         let node = Node::open(store, Box::new(|| CLOCK)).map_err(|e| e.to_string())?;
         node.start_from_genesis().map_err(|e| e.to_string())?;
         Ok(node)
@@ -116,7 +116,6 @@ mod tests {
     };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let running = Running::start(init, listener, AccessLog::Stdout).expect("the node starts");
-    let store = Store::open(&dir, version.clone()).expect("the store");
     let mut follower =
       Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0)).expect("the genesis cut");
     let mut executed = 0;

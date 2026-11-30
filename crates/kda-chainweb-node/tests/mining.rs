@@ -305,8 +305,10 @@ mod tests {
     let (running, _dir) = mining_node_with("in-node", Some(InNode { miner, policy }));
     // Two blocks on every chain to start with, and then none until a
     // transaction comes.
+    let chain0 = |running: &Running| heights(running).iter().find(|(c, _)| *c == 0).map(|(_, h)| *h);
     eventually("the first blocks", || heights(&running).iter().all(|(_, h)| *h >= 2));
     let started = total(&running);
+    let started_c0 = chain0(&running).expect("chain 0 height");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(total(&running), started, "no blocks without transactions");
 
@@ -339,10 +341,12 @@ mod tests {
       .read_to_string()
       .expect("a body");
     assert!(sent.contains(&hash), "{sent}");
-    // A block flushes the work primed before the transfer came, the next
-    // takes it in, and one more confirms it.
-    eventually("the transfer's confirmation", || polled(&running, &hash, 1));
-    let chain0 = |running: &Running| heights(running).iter().find(|(c, _)| *c == 0).map(|(_, h)| *h);
+    // `confirmations: 2` owes three blocks (two in the flush round plus one
+    // confirmation round); wait until the transfer is confirmed and all three
+    // scheduled blocks have landed before asserting the miner goes quiet.
+    eventually("the transfer's confirmation", || {
+      polled(&running, &hash, 1) && chain0(&running) == Some(started_c0 + 3)
+    });
     let settled = chain0(&running);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(chain0(&running), settled, "nothing more once the schedule is done");

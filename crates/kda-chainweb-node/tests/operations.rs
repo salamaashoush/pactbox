@@ -58,10 +58,10 @@ mod tests {
   fn backups_restore_and_metrics_report() {
     let data = temp_dir("operated");
     let backups = data.join("backups");
+    let live = Store::open(&data, version()).expect("the store");
     let init = {
-      let data = data.clone();
+      let store = live.clone();
       move || -> Result<Node, String> {
-        let store = Store::open(&data, version()).map_err(|e| e.to_string())?;
         let node = Node::open(store, Box::new(|| 1_700_000_000_000_000)).map_err(|e| e.to_string())?;
         node.start_from_genesis().map_err(|e| e.to_string())?;
         Ok(node)
@@ -121,7 +121,6 @@ mod tests {
     }
 
     let restored = Store::open(&backups.join(&name), version()).expect("the backup opens");
-    let live = Store::open(&data, version()).expect("the store");
     for chain in [ChainId(0), ChainId(1)] {
       assert_eq!(
         restored.head(chain).expect("the backup"),

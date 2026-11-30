@@ -449,8 +449,7 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
     _ => None,
   };
   let init = importing_init(
-    &data,
-    version,
+    store.clone(),
     start,
     node_config(config, &metrics),
     follower.cut().headers().values().cloned().collect(),
@@ -570,18 +569,15 @@ impl Watch {
 /// databases at `at` (their history from `source`), from its genesis
 /// block, or from the store.
 fn importing_init(
-  data: &Path,
-  version: ChainwebVersion,
+  store: Store,
   start: &Launch,
   node_config: NodeConfig,
   at: Vec<BlockHeader>,
   source: Option<NodeApi>,
 ) -> impl FnOnce() -> Result<Node, String> + Send + 'static {
-  let data = data.to_owned();
   let snapshot = start.snapshot.clone();
   let history = start.history;
   move || -> Result<Node, String> {
-    let store = Store::open(&data, version).map_err(|e| e.to_string())?;
     let node = Node::open_with(store, Box::new(now), node_config).map_err(|e| e.to_string())?;
     if let (Some(dir), Some(api)) = (snapshot, source) {
       let mut source = RestSource::over(api);

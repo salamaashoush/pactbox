@@ -286,7 +286,7 @@ mod tests {
     let (peer, _, counts) = fake.add("pusher.example.com", web);
     let mut f = Follower::start(&store, fake, PeerDb::of(&v, [peer.clone()]), Start::At(height)).expect("a root cut");
     let now = net.now();
-    let node = Node::open(Store::open(&dir, v.clone()).expect("the store"), Box::new(move || now)).expect("the node");
+    let node = Node::open(store.clone(), Box::new(move || now)).expect("the node");
     node.start_from_genesis().expect("genesis runs");
     let asked = |c: &std::sync::Mutex<crate::common::Counts>| {
       let c = c.lock().expect("a lock");

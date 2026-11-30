@@ -142,11 +142,11 @@ mod tests {
     let mut net = FakeNet::default();
     let (peer, _, _) = net.add("node.example.com", recorded_peer(&version, &source));
 
+    let store = Store::open(&dir, version.clone()).expect("the store");
     let init = {
-      let (dir, node_databases, version) = (dir.clone(), node_databases.clone(), version.clone());
+      let (store, node_databases) = (store.clone(), node_databases.clone());
       move || -> Result<Node, String> {
         let mut source = source;
-        let store = Store::open(&dir, version).map_err(|e| e.to_string())?;
         let node = Node::open(store, Box::new(|| CLOCK)).map_err(|e| e.to_string())?;
         let imported = node
           .import_snapshot(&node_databases, &imported_at, AT - 1, &mut source)
@@ -160,7 +160,6 @@ mod tests {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let running = Running::start(init, listener, AccessLog::Stdout).expect("the node starts");
 
-    let store = Store::open(&dir, version.clone()).expect("the store");
     let mut follower =
       Follower::start(&store, net, PeerDb::of(&version, [peer]), Start::At(0)).expect("the genesis cut");
     let executed = follow_to_the_end(&mut follower, &running);

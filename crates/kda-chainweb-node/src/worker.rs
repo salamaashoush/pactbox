@@ -1,8 +1,8 @@
 //! One dedicated worker thread per running chain, owning that chain's
-//! `!Send` Pact state (`SqliteDb` in WAL mode), `Executor`, and `Mempool`
-//! thread-locally with zero locks. Every chain executes blocks, builds
-//! primed mining payloads, validates mempool submissions, and compacts
-//! online in parallel across CPU cores.
+//! `!Send` Pact state (`RocksPactDb` over `RocksDB`), `Executor`, and
+//! `Mempool` thread-locally with zero locks. Every chain executes blocks,
+//! builds primed mining payloads, validates mempool submissions, and
+//! compacts online in parallel across CPU cores.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -16,17 +16,16 @@ use kda_chainweb_mempool::{
   Config, HighwaterMark, Limits, LookupResult, Mempool, PendingTransactions, Rejected, Transaction,
 };
 use kda_chainweb_pact::{
-  BlockEnv, BlockLimits, ExecSettings, Executor, LocalCommand, LocalRefusal, LocalResult, Miner, NewBlock,
-  pre_insert_check, set_legacy_natives, validate_raw,
+  BlockEnv, BlockLimits, ExecSettings, Executor, Miner, NewBlock, pre_insert_check, validate_raw,
 };
 use kda_chainweb_payload::PayloadWithOutputs;
 use kda_chainweb_store::{ChainState, ReplayError, Store, StoreError, StoreOracle};
-use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
-use kda_pact_api::{Command, LocalOptions};
+use kda_chainweb_version::{ChainId, ChainwebVersion};
+use kda_pact_api::Command;
 use kda_pact_crypto::PactHash;
 
 use crate::metrics::Metrics;
-use crate::node::{Advanced, Local, NodeError, Submission};
+use crate::node::{Advanced, NodeError, Submission};
 
 /// Asynchronous reply handle returned by [`ChainWorker`] operations.
 pub(crate) type Reply<T> = mpsc::Receiver<Result<T, NodeError>>;
@@ -58,11 +57,6 @@ enum ChainJob {
   Submit {
     commands: Vec<Command>,
     reply: mpsc::SyncSender<Result<Vec<PactHash>, Submission>>,
-  },
-  Local {
-    command: Command,
-    options: LocalOptions,
-    reply: mpsc::SyncSender<Result<LocalResult, Local>>,
   },
   NewBlock {
     miner: Miner,
@@ -216,16 +210,6 @@ impl ChainWorker {
     rx.recv().map_err(|_| Submission::Node(self.stopped()))?
   }
 
-  pub(crate) fn local(&self, command: Command, options: LocalOptions) -> Result<LocalResult, Local> {
-    let (reply, rx) = mpsc::sync_channel(1);
-    self.send(ChainJob::Local {
-      command,
-      options,
-      reply,
-    })?;
-    rx.recv().map_err(|_| Local::Node(self.stopped()))?
-  }
-
   pub(crate) fn pending_hashes(&self) -> Result<Vec<PactHash>, NodeError> {
     let (reply, rx) = mpsc::sync_channel(1);
     self.send(ChainJob::PendingHashes { reply })?;
@@ -300,13 +284,6 @@ impl Runner {
       },
       ChainJob::Submit { commands, reply } => {
         let _ = reply.send(self.submit(&commands));
-      },
-      ChainJob::Local {
-        command,
-        options,
-        reply,
-      } => {
-        let _ = reply.send(self.local(&command, options));
       },
       ChainJob::NewBlock { miner, start, reply } => {
         let _ = reply.send(self.new_block(&miner, &start));
@@ -646,66 +623,6 @@ impl Runner {
       },
     };
     Ok(f(&mut local))
-  }
-
-  /// Fallback `/local` execution on the chain worker (used for in-memory
-  /// stores where file-backed WAL snapshots are unavailable).
-  fn local(&mut self, command: &Command, options: LocalOptions) -> Result<LocalResult, Local> {
-    let local = match LocalCommand::check(command, options) {
-      Ok(local) => local,
-      Err(LocalRefusal::Invalid(e)) => return Err(Local::Invalid(e)),
-      Err(LocalRefusal::Metadata(failures)) => return Ok(LocalResult::MetadataFailure(failures)),
-    };
-    let head = self.head()?;
-    let first = self
-      .config
-      .store
-      .first_executed(self.chain)?
-      .ok_or(NodeError::NotRunning(self.chain))?;
-    let height = head.height().saturating_sub(options.rewind_depth).max(first);
-    let (parent, end) = self
-      .config
-      .store
-      .executed(self.chain, height)?
-      .ok_or_else(|| NodeError::Missing(format!("chain {}'s block at {height}", self.chain)))?;
-    let oracle = Rc::new(self.config.store.oracle(&parent));
-    let block = BlockEnv {
-      version: &self.config.version,
-      chain: self.chain,
-      parent: &parent,
-    };
-    let state = &mut self.state.state;
-    set_legacy_natives(
-      state,
-      &self.config.version,
-      self.chain,
-      block.height(),
-      block.fork_number(),
-    )
-    .map_err(|e| NodeError::Block {
-      chain: self.chain,
-      height: block.height(),
-      error: e,
-    })?;
-    state
-      .db()
-      .begin_scope_at(end)
-      .map_err(|e| NodeError::Store(StoreError::Db(e)))?;
-    state.set_spv(oracle);
-    state.begin_block(!block.active(Fork::Chainweb230Pact));
-    let result = local.run(
-      state,
-      &block,
-      &self.config.settings,
-      &self.config.miner,
-      self.config.limits.block_gas_limit,
-    );
-    state.end_block();
-    state
-      .db()
-      .discard_scope()
-      .map_err(|e| NodeError::Store(StoreError::Db(e)))?;
-    Ok(result)
   }
 
   fn new_block(&mut self, miner: &Miner, start: &[Command]) -> Result<(BlockHeader, NewBlock), NodeError> {
