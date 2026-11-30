@@ -121,51 +121,53 @@ with the fork-guarded execution flags, the miner and the reward table. It
 holds the chain's `PactState` (its database as Chainweb's block handle
 presents it), the `Engine` trait with the `Pact5` engine, and the
 `Executor`, which validates genesis and blocks from the `pact5` fork on:
-a block runs on its parent's state under the block gas limit and its
-outputs hash is compared. It also builds blocks to mine
-(`Executor::new_block`, Chainweb's `newBlock` and `continueBlock`): the
-upgrades and the miner's coinbase on the parent's state, then the
-mempool's transactions in rounds under the node's block gas limit, each
-command's limit lowered to what the block has left, a command that cannot
-buy its gas left out for the badlist; a refill runs the block's commands
-again first and adds to them. To come:
-
-- Transaction validation before execution in a block: `validate`
-  (`validate_raw`, `validate_parsed`: parse, duplicates, hash, chain,
-  signatures, time and TTL against the parent, by the block's forks)
-  exists and the mempool's pre-insert check runs it; the `Executor` does
-  not call it yet. A node needs it for blocks it has not seen validated;
-  replay of a chain already agreed on does not.
+every transaction in an incoming block runs through `validate_parsed`
+(parse, prior-block and intra-block duplicates, hash, chain, signatures,
+time and TTL against the parent, by the block's forks) before upgrades,
+coinbase and execution run on the parent's state under the block gas
+limit, and its outputs hash is compared. Local execution sets
+`AllowReadInLocal` and leaves `metaData` unset when preflight gas
+purchase fails. It also builds blocks to mine (`Executor::new_block`,
+Chainweb's `newBlock` and `continueBlock`): the upgrades and the miner's
+coinbase on the parent's state, then the mempool's transactions in
+rounds under the node's block gas limit, each command's limit lowered to
+what the block has left, a command that cannot buy its gas left out for
+the badlist; a refill runs the block's commands again first and adds to
+them.
 
 `kda-chainweb-store` (exists). Persistence for the node, in a directory.
-`blocks.sqlite` holds the header store (by hash) and the payload store
-(payloads with outputs by payload hash). It also holds each chain's
-branch, its header at each height from where the chain started to the
-head with the transaction id the block's Pact state ended at, and so the
-cut of what Pact ran; and, apart from it, the cut the node follows
-(`set_cut`, `stored_cut`), which runs ahead of Pact. A branch starts at
-genesis or at an imported snapshot (`start_branch`); headers below a
-snapshot join it for SPV with no state of their own. Each
-chain's Pact state is `chain-<id>.sqlite` (`kda-pact-db-sqlite`), every
-row kept under the transaction that wrote it, so a block's state is a
-scope away. Opening a
-chain resets its state to the head's ending transaction id, which also
-undoes a block interrupted part way. `Store::init_genesis` starts a chain
-from its genesis payload, run and checked; `Store::replay` fills it from a
-`BlockSource`, with SPV against the chain's own branch and the version's
-proof window (`StoreOracle`). `Store::import_snapshot` starts a chain
-from a chainweb-node's Pact database at a block (below). Each block on a
-branch has its commands indexed by request key (`locate`, for `/poll`,
-`/spv` and duplicate checks), imported blocks included; `rewind` takes a
-branch back to a block whose state it holds, and the chain reopens there
-for a reorganisation. Maintenance as chainweb-node defines it: backups
-(`backup_blocks`, then `backup_chain` per chain, each chain's copied
-state and branch kept in agreement), compaction (`compact_chain`: of
-the rows before the target block's ending transaction id only each
-key's latest; `compact_blocks`: old payloads, headers outside the SPV
-window, the transaction index), and fork pruning (`prune_forks`,
-`--prune-chain-database`). Payloads a pushed cut attaches come without
-outputs (`insert_payload_data`) until their block runs.
+`blocks.sqlite` opens in SQLite WAL mode with a serialized writer and a
+pool of up to 32 concurrent read-only WAL readers (`BlocksDb`), making
+`Store` `Clone + Send + Sync`. It holds the header store (by hash), the
+payload store (payloads with outputs by payload hash), persisted refused
+block hashes (`refused`), each chain's branch (header per height with
+its ending Pact transaction id), and the followed cut (`set_cut`,
+`stored_cut`). A branch starts at genesis or at an imported snapshot
+(`start_branch`); headers below a snapshot join it for SPV with no state
+of their own. Each chain's Pact state is `chain-<id>.sqlite`
+(`kda-pact-db-sqlite` in WAL mode), every row kept under the transaction
+that wrote it, so a block's state is a scope away and concurrent
+read-only WAL snapshots (`SnapshotPool`) serve `/local` queries without
+blocking the chain writer. Opening a chain resets its state to the
+head's ending transaction id, which also undoes a block interrupted part
+way. `Store::init_genesis` starts a chain from its genesis payload, run
+and checked; `Store::replay` fills it from a `BlockSource`, with SPV
+against the chain's own branch and the version's proof window
+(`StoreOracle`). `Store::import_snapshot` starts a chain from a
+chainweb-node's Pact database at a block (below). Each block on a branch
+has its commands indexed by request key (`locate`, `locate_up_to`, for
+`/poll`, `/spv` and duplicate checks), imported blocks included;
+`replace_branch` swaps a fork into the branch atomically after a
+scope-validated reorg commits. Maintenance as chainweb-node defines it:
+non-blocking WAL backups (`backup_blocks`, then `backup_chain` per chain
+using read-only `VACUUM INTO` and reorg retry so live writes and queries
+never pause), offline and online compaction (`compact_chain`,
+`PactDb::compact_before`: of the rows before the target block's ending
+transaction id only each key's latest; `compact_blocks`: old payloads,
+headers outside the SPV window, the transaction index), and fork pruning
+(`prune_forks`, `--prune-chain-database`). Payloads a pushed cut
+attaches come without outputs (`insert_payload_data`) until their block
+runs.
 
 `kda-chainweb-mempool` (exists). The pending transactions of each chain,
 as Chainweb's in-memory mempool keeps them: its own insert checks (gas
@@ -248,15 +250,17 @@ with `preflight`, `signatureVerification` and `rewindDepth`, `spv`), the
 cut, headers (`/header`, `/header/<hash>`, `/header/branch`), payload
 outputs (one and batched), `/info`, `/health-check`, and `/make-blocks`
 for a backend that mines, with Chainweb's bodies, status codes and error
-texts. The backend is not `Send`: it is installed on the thread that
-serves the routes, on a single-threaded runtime, and the routes reach it
-synchronously, never across an `.await`. It answers for its chains'
+texts. `Backend` is `Send + Sync`, shared through `Arc<dyn Backend>` on
+a multi-threaded Tokio runtime with heavy endpoints (`/send`, `/local`,
+`/spv`, mining block construction, P2P mempool insert) offloaded via
+`spawn_blocking` and no thread-local globals. It answers for its chains'
 headers (by hash, on its branch by height, and in (height, hash) order
 for paging, which the crate does itself, with branch queries walking
 parents), payloads, Pact service and mempool. The servant semantics the
 single-chain `pact -s` server shares (content negotiation, the CORS
 policy, the access log, response helpers) live here too. Two backends:
-`kda-pact-network` (feature `rest`) and the node. The P2P API (`p2p`) is
+`kda-pact-network::NetworkBackend` (feature `rest`, running the
+in-process `Network` on one dedicated thread) and the node. The P2P API (`p2p`) is
 served over TLS from the same backend through the same cut, header and
 payload handlers within its limits (pages of 20 headers, 4 branch bounds,
 no payload batches), with the peer endpoints of the cut and mempool
@@ -274,12 +278,17 @@ chainweb-node renders it (`config::Loaded::published`), hiding what
 chainweb-node hides.
 
 `kda-chainweb-node` (exists). Following the cut from peers (`Follower`),
-the validating `Node` (each chain's Pact state brought to the followed
-cut block by block with every outputs hash checked, rewound to the fork
-point and re-run when the cut moves to another branch, each chain's
+the validating `Node` (each running chain owned by a dedicated
+`ChainWorker` OS thread with its own `!Send` WAL `PactState`, `Executor`
+and `Mempool`, executing genesis, `advance`, mining block construction
+and live online compaction in parallel across all chains; concurrent
+`/local` reads served lock-free through pooled read-only WAL snapshots;
+reorganisations validated end-to-end inside a rewound Pact scope before
+committing atomically with `commit_scope` and `replace_branch`, leaving
+the original branch untouched if any candidate block fails; each chain's
 mempool fed from `/send` against the executed head and given back what a
-reorganisation orphans), its service API (`Served`, a `kda-chainweb-rest`
-backend) on the node's own thread (`Running`), and the binary:
+reorganisation orphans), its service API (`Served`, an `Arc<dyn Backend>`)
+on a multi-threaded Tokio runtime (`Running`), and the binary:
 `kda-chainweb-node run --chainweb-version <name> --database-directory
 <dir> [--snapshot <dir> --at <height>]` (plus `--known-peer-info
 [<id>@]host:port`, `--http-peers` to reach peers' service APIs over plain
@@ -303,15 +312,18 @@ chainweb-node's configuration (`config`: its YAML files and flags,
 unless at their defaults, unknown ones reported), logs through `tracing`
 with Chainweb's components as targets, and serves `/metrics` in
 Prometheus's text format and the backup API (`--enable-backup-api`). A
-block Pact refuses takes the followed cut back to its parent and the
-branch out (`Follower::refuse`), and is not run again; blocks being
+block Pact refuses is persisted in `blocks.sqlite`'s `refused` table,
+takes the followed cut back to its parent and the branch out
+(`Follower::refuse`), and stays refused across restarts; blocks being
 built get Chainweb's transaction time limit (the VM's interrupt) and a
 command that cannot pay for or redeem its gas, or runs out of time, is
 undone alone. New P2P sessions pick peers as `findNextPeer` does
 (`PeerDb::next_peer`), each chain's mempool syncs on a thread of its
-own, a node without a hostname takes the one its peers see
-(`X-Peer-Addr`), and a pushed cut's attached headers and payloads are
-used. `compact` compacts a stopped node's store. `shadow` runs the node
+own talking directly to `Arc<Node>`, a node without a hostname takes the
+one its peers see (`X-Peer-Addr`), and a pushed cut's attached headers
+and payloads are used. `Node::compact` compacts a live node online in
+parallel across all chains, and `compact` also compacts a stopped node's
+store. `shadow` runs the node
 as `run` does beside a reference chainweb-node (`--reference URL`) and
 compares the two over their service APIs (`shadow`, see Mainnet below).
 

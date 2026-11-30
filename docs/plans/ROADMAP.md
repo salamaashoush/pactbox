@@ -46,6 +46,13 @@ Chainweb node (Pact 5 only), plan in `chainweb.md`:
 - Validating node with one REST service shared with `pact server
   --chains` (`e130cc7`, `8becbc8`), config files, backups, compaction,
   metrics, bad-block rollback (`3b48782`), shadow mode (`9754f09`).
+- Parallel per-chain `ChainWorker` architecture and Pact 5 parity
+  (`3ec3455`): incoming block transaction validation, `/local`
+  `AllowReadInLocal` and preflight metadata parity, throttle zero-rate
+  guard, persisted refused blocks and atomic scope-based reorgs, WAL
+  `BlocksDb` (1 writer + 32 pooled readers), lock-free pooled `/local`
+  WAL snapshots, multi-threaded `Arc<dyn Backend>` serving, non-blocking
+  WAL backups and live online compaction.
 - Mining API and the `kda-chainweb-miner` CPU, GPU and Stratum miner
   (`d1ea487`); one development mining schedule (`fca447d`).
 - Native indexer with Kadena GraphQL and chainweb-data REST (`e1e36ae`),
@@ -143,10 +150,8 @@ Known leftovers from that round:
 3. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
    `chainweb-node` and `kda-chainweb-miner`; needs a public repo and a
    release workflow (your decision).
-4. Leftover gaps: node (remember refused blocks across restarts,
-   compaction while running, backups without pausing requests),
-   indexer (history from genesis, metrics, faster backfill), verifier
-   (24 unsupported folds with effects).
+4. Leftover gaps: indexer (history from genesis, metrics, faster
+   backfill), verifier (24 unsupported folds with effects).
 5. Chainweb in production, the end goal for the node: mainnet shadow
    mode against a Haskell node from a real snapshot (needs about 600 GB
    or a published snapshot; your decision), a long soak on testnet06 as a
