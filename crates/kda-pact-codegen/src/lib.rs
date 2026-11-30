@@ -122,34 +122,22 @@ pub fn module(
   };
   let descriptor = cx.descriptor(interface, namespace)?;
 
-  let mut out = String::new();
-  let _ = writeln!(out, "{HEADER}\n");
-  let _ = writeln!(
-    out,
-    "import {{ {} }} from {};",
-    define(interface),
-    names::quoted(runtime_package(options.runtime))
-  );
-  let _ = writeln!(
-    out,
-    "import type * as {TYPES} from {};",
-    names::quoted(runtime_package(options.runtime))
-  );
+  let mut body = String::new();
   for m in &interface.members {
     if let MemberKind::Schema(schema) = &m.kind {
-      out.push('\n');
-      doc(&mut out, "", m.docs.as_deref(), &m.name, false);
-      let _ = writeln!(out, "export interface {} {}", schemas[&m.name], cx.fields(schema));
+      body.push('\n');
+      doc(&mut body, "", m.docs.as_deref(), &m.name, false);
+      let _ = writeln!(body, "export interface {} {}", schemas[&m.name], cx.fields(schema));
     }
   }
-  out.push('\n');
-  doc(&mut out, "", interface.docs.as_deref(), &module, false);
-  let _ = writeln!(out, "export const {export} = {}<{{", define(interface));
+  body.push('\n');
+  doc(&mut body, "", interface.docs.as_deref(), &module, false);
+  let _ = writeln!(body, "export const {export} = {}<{{", define(interface));
   if interface.is_interface() {
-    let _ = writeln!(out, "  name: {};", names::quoted(&module));
+    let _ = writeln!(body, "  name: {};", names::quoted(&module));
   } else {
     if matches!(descriptor.namespace, DescribedNamespace::Bound(_)) {
-      let _ = writeln!(out, "  bound: true;");
+      let _ = writeln!(body, "  bound: true;");
     }
     let implements: Vec<String> = interface
       .implements
@@ -161,10 +149,27 @@ pub fn module(
     } else {
       implements.join(" | ")
     };
-    let _ = writeln!(out, "  implements: {implements};");
+    let _ = writeln!(body, "  implements: {implements};");
   }
-  cx.spec(&mut out, interface, &descriptor);
-  let _ = writeln!(out, "}}>({});", names::quoted(&descriptor.to_text()));
+  cx.spec(&mut body, interface, &descriptor);
+  let _ = writeln!(body, "}}>({});", names::quoted(&descriptor.to_text()));
+
+  let mut out = String::new();
+  let _ = writeln!(out, "{HEADER}\n");
+  let _ = writeln!(
+    out,
+    "import {{ {} }} from {};",
+    define(interface),
+    names::quoted(runtime_package(options.runtime))
+  );
+  if body.contains(&format!("{TYPES}.")) {
+    let _ = writeln!(
+      out,
+      "import type * as {TYPES} from {};",
+      names::quoted(runtime_package(options.runtime))
+    );
+  }
+  out.push_str(&body);
   Ok(Generated {
     export,
     text: out,
@@ -186,7 +191,7 @@ pub fn index(files: &[(String, String)]) -> Result<String, CodegenError> {
     let _ = writeln!(
       out,
       "export {{ {export} }} from {};",
-      names::quoted(&format!("./{path}"))
+      names::quoted(&format!("./{path}.js"))
     );
   }
   Ok(out)

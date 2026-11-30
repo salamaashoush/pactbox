@@ -49,9 +49,9 @@ export interface DecodedPayloadSummary {
 export interface WalletRuntime {
   quicksignRequest(commands: readonly UnsignedCommand[], dialect?: QuicksignDialect): QuicksignRequest;
   quicksignResponse(commands: readonly UnsignedCommand[], response: string | object): readonly QuicksignOutcome[];
-  addSignatures<C extends UnsignedCommand>(command: C, sigs: readonly SignatureEntry[]): C;
+  addSignatures(command: UnsignedCommand, sigs: readonly SignatureEntry[]): UnsignedCommand;
   decodePayload(cmd: string): DecodedPayloadSummary;
-  signWithKey<C extends UnsignedCommand>(command: C, secret: string): C;
+  signWithKey(command: UnsignedCommand, secret: string): UnsignedCommand;
   publicKey(secret: string): string;
   readonly WalletError?: new (message: string) => Error;
   readonly SignatureError?: new (message: string) => Error;

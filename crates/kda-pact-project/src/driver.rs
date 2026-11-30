@@ -82,13 +82,16 @@ pub fn deploy(
     .get(network)
     .ok_or_else(|| DeployError::Plan(PlanError::NoNetwork(network.to_owned())))?;
   let name = manifest.project.as_ref().map_or("", |p| p.name.as_str());
+  // Keystore keys start public-only and unlock lazily on the first `Sign`
+  // request that needs them, so no-op deploys and preflight refusals never
+  // prompt for a passphrase.
   let mut keys = KeyRing::load(
     name,
     net,
     options.dry_run,
     options.plan.offline_sign,
     secrets.env,
-    secrets.keystore,
+    &|key_name, _| (secrets.keystore)(key_name, true),
   )
   .map_err(DeployError::Keys)?;
   // A local network's genesis accounts pay for gas and administer `ns`
@@ -133,20 +136,23 @@ pub fn deploy(
       Next::Done(report) => return Ok(report),
       Next::Request(request) => {
         let response = match request {
-          Request::Sign { step, items } => Response::Signed(
-            items
-              .into_iter()
-              .map(|item| {
-                sign(
-                  &keys,
-                  &item.hash,
-                  &item.payload,
-                  &item.keys,
-                  offline.then(|| pending_file(&pending, &step, item.chain)),
-                )
-              })
-              .collect(),
-          ),
+          Request::Sign { step, items } => {
+            unlock_needed(net, &mut keys, &items, secrets.keystore).map_err(DeployError::Keys)?;
+            Response::Signed(
+              items
+                .into_iter()
+                .map(|item| {
+                  sign(
+                    &keys,
+                    &item.hash,
+                    &item.payload,
+                    &item.keys,
+                    offline.then(|| pending_file(&pending, &step, item.chain)),
+                  )
+                })
+                .collect(),
+            )
+          },
           Request::Collect { step, chain, hash, .. } => {
             Response::Collected(collect(&pending_file(&pending, &step, chain), &hash))
           },
@@ -247,6 +253,35 @@ fn sign(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String], offli
     },
     _ => SignOutcome::Signed(sigs.into_iter().filter_map(|(_, s)| s.map(UserSig::Ed25519)).collect()),
   }
+}
+
+fn unlock_needed(
+  network: &crate::manifest::Network,
+  keys: &mut KeyRing,
+  items: &[crate::engine::SignItem],
+  keystore: &dyn Fn(&str, bool) -> Result<Key, String>,
+) -> Result<(), KeyError> {
+  for (signer, source) in &network.signers {
+    let crate::manifest::SignerSource::Keystore(key_name) = source else {
+      continue;
+    };
+    let Some(entry) = keys.signers.get(signer) else {
+      continue;
+    };
+    if entry.secret.is_some() {
+      continue;
+    }
+    let needed = items.iter().any(|item| item.keys.contains(&entry.public));
+    if !needed {
+      continue;
+    }
+    let unlocked = keystore(key_name, false).map_err(|message| KeyError::Keystore {
+      signer: signer.clone(),
+      message,
+    })?;
+    keys.signers.insert(signer.clone(), unlocked);
+  }
+  Ok(())
 }
 
 /// Where a step's signatures are gathered offline.
