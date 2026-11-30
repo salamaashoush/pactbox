@@ -3,47 +3,36 @@
 //!
 //! The node has an identity of its own ([`Identity`], kept beside its
 //! data), its peer id the certificate's fingerprint, and serves the P2P API
-//! over TLS with it, on its own thread where the backend lives
-//! ([`Server`]). It keeps a peer database shared by everything that talks
-//! to peers, read from disk at start and written back as it changes.
+//! over TLS with it ([`Server`]). It keeps a peer database shared by
+//! everything that talks to peers, read from disk at start and written back
+//! as it changes.
 //!
-//! Beside the server run two threads of sessions with peers ([`Network`]):
-//! cut gossip ([`gossip`]), which keeps sessions with peers on the cut
-//! network, exchanges peers when one starts and announces the node when it
-//! has an address peers can reach, and puts each cut the node moves to to
-//! every session's peer; and mempool sync ([`mempool`]), a thread per
-//! chain, which keeps sessions on the chain's mempool network and runs the
-//! mempool's sync protocol over them. Each network picks the peer of a new
-//! session as `P2P.Node` does ([`PeerDb::next_peer`]), preferring peers it
-//! already has sessions with on other networks. A cut a peer puts reaches
-//! the follower through [`P2p::offered`].
+//! Beside the server run cut gossip ([`gossip`]) and one mempool sync thread
+//! per chain ([`mempool`]), each talking directly to its own chain's
+//! [`crate::worker::ChainWorker`] in parallel through `Arc<Node>`.
 
 mod gossip;
 mod mempool;
 
-use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-use kda_chainweb_rest::Throttles;
 use kda_chainweb_rest::p2p::{P2p as Routes, p2p_router, serve_tls};
+use kda_chainweb_rest::{Backend, Throttles};
 use kda_chainweb_sync::tls::server_config;
 use kda_chainweb_sync::{CutHashes, Dial, HostAddress, Https, Identity, PeerDb, PeerId, PeerInfo, Peers, detect_host};
 use kda_chainweb_version::ChainwebVersion;
-use tokio::sync::{Notify, mpsc as channel};
+use tokio::sync::Notify;
 
+use crate::mining::Mining;
 use crate::node::Node;
 
 const PEERS_FILE: &str = "peers.json";
-
-/// Work for the node's thread, from a thread that does not hold the node.
-type Job = Box<dyn FnOnce(&mut Node) + Send>;
 
 /// How the node takes part in the P2P network, with Chainweb's defaults.
 #[derive(Clone, Debug)]
@@ -103,7 +92,38 @@ impl P2pConfig {
   }
 }
 
-/// The node's P2P side, set up before its thread starts.
+/// Shared handle populated once `Server::spawn` attaches the live `Arc<Node>`
+/// so each chain's mempool sync thread talks straight to its `ChainWorker`
+/// in parallel, and stops cleanly when the node drops.
+#[derive(Clone, Default)]
+pub(super) struct NodeSlot(Arc<OnceLock<(Weak<Node>, Option<Mining>)>>);
+
+pub(super) enum SlotState {
+  /// The node has not attached yet.
+  Starting,
+  /// Attached and running.
+  Live(Arc<Node>, Option<Mining>),
+  /// The node has shut down.
+  Stopped,
+}
+
+impl NodeSlot {
+  fn attach(&self, node: &Arc<Node>, mining: Option<Mining>) {
+    let _ = self.0.set((Arc::downgrade(node), mining));
+  }
+
+  pub(super) fn state(&self) -> SlotState {
+    match self.0.get() {
+      None => SlotState::Starting,
+      Some((weak, mining)) => match weak.upgrade() {
+        Some(node) => SlotState::Live(node, mining.clone()),
+        None => SlotState::Stopped,
+      },
+    }
+  }
+}
+
+/// The node's P2P side, set up before the server starts.
 pub struct P2p {
   config: P2pConfig,
   version: ChainwebVersion,
@@ -194,18 +214,19 @@ impl P2p {
     self.offered.1.take()
   }
 
-  /// Parts the P2P side into what runs on the node's thread and what runs
-  /// beside it.
+  /// Parts the P2P side into the TLS server and the peer session threads.
   ///
   /// # Errors
   ///
   /// The identity's key being one TLS cannot serve with.
   pub fn split(self) -> io::Result<(Server, Network)> {
     let tls = server_config(&self.identity).map_err(io::Error::other)?;
-    let (jobs, job_queue) = channel::unbounded_channel();
     let (cuts, published) = mpsc::channel();
     let probe_dial = Https::new(&self.version.name);
-    let routes = Routes {
+    let slot = NodeSlot::default();
+    let server = Server {
+      listener: self.listener,
+      tls,
       peers: self.peers.clone(),
       offered: self.offered.0,
       probe: Arc::new(move |peer, network| probe_dial.probe(peer, network)),
@@ -214,12 +235,7 @@ impl P2p {
         self.config.throttle_mempool,
         self.config.throttle_all,
       ),
-    };
-    let server = Server {
-      listener: self.listener,
-      tls,
-      routes,
-      jobs: job_queue,
+      slot: slot.clone(),
       cuts,
       instance: self.version.name.clone(),
       me: self.me.clone(),
@@ -229,55 +245,64 @@ impl P2p {
       version: self.version,
       me: self.me,
       peers: self.peers,
-      jobs,
+      slot,
       published,
     };
     Ok((server, network))
   }
 }
 
-/// The P2P API and the node's side of the sessions, for the node's thread.
+/// The P2P API and cut-publisher side, attached to the live node when
+/// serving starts.
 pub struct Server {
   listener: std::net::TcpListener,
   tls: Arc<rustls::ServerConfig>,
-  routes: Routes,
-  jobs: channel::UnboundedReceiver<Job>,
+  peers: Peers,
+  offered: Sender<CutHashes>,
+  probe: kda_chainweb_rest::p2p::Probe,
+  throttles: Throttles,
+  slot: NodeSlot,
   cuts: Sender<CutHashes>,
   instance: String,
   me: Option<PeerInfo>,
 }
 
 impl Server {
-  /// Serves the P2P API, runs the sessions' work on the node, and hands
-  /// cut gossip the node's cut whenever `blocks` says blocks were added;
-  /// from the node's thread, inside its task set.
-  pub fn spawn(self, node: Rc<RefCell<Node>>, blocks: Arc<Notify>) {
+  /// Serves the P2P API over TLS on the multi-threaded runtime, attaches
+  /// `node` for direct per-chain mempool sync, and publishes each new cut to
+  /// cut gossip whenever `blocks` notifies.
+  pub(crate) fn spawn(self, node: Arc<Node>, backend: Arc<dyn Backend>, mining: Option<Mining>, blocks: Arc<Notify>) {
     let Self {
       listener,
       tls,
-      routes,
-      mut jobs,
+      peers,
+      offered,
+      probe,
+      throttles,
+      slot,
       cuts,
       instance,
       me,
     } = self;
-    let router = crate::metrics::counted(p2p_router(routes), "p2p", Arc::clone(node.borrow().metrics()));
-    tokio::task::spawn_local(async move {
-      if let Err(e) = serve_tls(listener, tls, router).await {
+    slot.attach(&node, mining);
+    let routes = Routes {
+      backend,
+      peers,
+      offered,
+      probe,
+      throttles,
+    };
+    let app = crate::metrics::counted(p2p_router(routes), "p2p", Arc::clone(node.metrics()));
+    tokio::spawn(async move {
+      if let Err(e) = serve_tls(listener, tls, app).await {
         tracing::error!(target: "p2p", "the P2P API stopped: {e}");
       }
     });
-    let worker = Rc::clone(&node);
-    tokio::task::spawn_local(async move {
-      while let Some(job) = jobs.recv().await {
-        job(&mut worker.borrow_mut());
-      }
-    });
-    tokio::task::spawn_local(async move {
+    tokio::spawn(async move {
       let mut last = None;
       loop {
         let added = blocks.notified();
-        let Ok(heads) = node.borrow().store().cut() else {
+        let Ok(heads) = node.store().cut() else {
           added.await;
           continue;
         };
@@ -294,13 +319,13 @@ impl Server {
   }
 }
 
-/// The sessions with peers, for threads beside the node's.
+/// The sessions with peers, running on dedicated OS threads.
 pub struct Network {
   config: P2pConfig,
   version: ChainwebVersion,
   me: Option<PeerInfo>,
   peers: Peers,
-  jobs: channel::UnboundedSender<Job>,
+  slot: NodeSlot,
   published: Receiver<CutHashes>,
 }
 
@@ -320,7 +345,7 @@ impl Network {
       version,
       me,
       peers,
-      jobs,
+      slot,
       published,
     } = self;
     let file = config.dir.join(PEERS_FILE);
@@ -329,35 +354,12 @@ impl Network {
       .name("cut-gossip".to_owned())
       .spawn(move || gossip.run(&published))?;
     for chain in version.graph.chains() {
-      let sync = mempool::ChainSync::new(
-        &config,
-        chain,
-        me.clone(),
-        peers.clone(),
-        NodeJobs(jobs.clone()),
-        dial.clone(),
-      );
+      let sync = mempool::ChainSync::new(&config, chain, me.clone(), peers.clone(), slot.clone(), dial.clone());
       std::thread::Builder::new()
         .name(format!("mempool-sync-{chain}"))
         .spawn(move || sync.run())?;
     }
     Ok(())
-  }
-}
-
-/// Runs work on the node's thread and waits for it.
-#[derive(Clone)]
-struct NodeJobs(channel::UnboundedSender<Job>);
-
-impl NodeJobs {
-  /// `f`'s answer, or `None` once the node's thread has stopped.
-  fn run<T: Send + 'static>(&self, f: impl FnOnce(&mut Node) -> T + Send + 'static) -> Option<T> {
-    let (reply, answer) = mpsc::sync_channel(1);
-    let job: Job = Box::new(move |node| {
-      let _ = reply.send(f(node));
-    });
-    self.0.send(job).ok()?;
-    answer.recv().ok()
   }
 }
 

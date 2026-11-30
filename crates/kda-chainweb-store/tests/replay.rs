@@ -85,8 +85,9 @@ mod tests {
         ChainId(0),
         &Tx::exec(format!("(coin.transfer \"{}\" \"{}\" 1.5)", from.name, to.name))
           .sender(from.name)
-          .signer(
+          .signed_by(
             from.public_key,
+            from.secret_bytes(),
             vec![
               cap("coin.TRANSFER", vec![string(from.name), string(to.name), amount("1.5")]).expect("cap"),
               cap("coin.GAS", Vec::new()).expect("cap"),
@@ -107,8 +108,9 @@ mod tests {
           PactValue::List(Arc::new([string(to.public_key)])),
         )]))))
         .sender(from.name)
-        .signer(
+        .signed_by(
           from.public_key,
+          from.secret_bytes(),
           vec![
             cap(
               "coin.TRANSFER_XCHAIN",
@@ -127,10 +129,11 @@ mod tests {
     let step1 = net
       .send(
         ChainId(1),
-        &Tx::cont(id, 1)
-          .proof(proof.to_base64())
-          .sender(to.name)
-          .signer(to.public_key, Vec::new()),
+        &Tx::cont(id, 1).proof(proof.to_base64()).sender(to.name).signed_by(
+          to.public_key,
+          to.secret_bytes(),
+          Vec::new(),
+        ),
       )
       .expect("chain 1");
     succeeded(&step1);
@@ -182,9 +185,10 @@ mod tests {
     // More blocks after a restart: the store resumes from its heads.
     let payer = ACCOUNTS[9];
     for i in 0..3 {
-      let tx = Tx::exec(format!("(+ {i} 1)"))
-        .sender(payer.name)
-        .signer(payer.public_key, Vec::new());
+      let tx =
+        Tx::exec(format!("(+ {i} 1)"))
+          .sender(payer.name)
+          .signed_by(payer.public_key, payer.secret_bytes(), Vec::new());
       net.send(ChainId(1), &tx).expect("chain 1");
     }
     let store = Store::open(&dir, version()).expect("reopened");

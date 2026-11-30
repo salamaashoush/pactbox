@@ -35,7 +35,7 @@ use kda_pact_value::json::{Json, array, string};
 use kda_pact_value::show;
 use tokio::sync::Notify;
 
-use crate::backend::{Backend, Internal, Refused, SpvFailure, with_backend};
+use crate::backend::{Backend, Internal, Refused, SpvFailure};
 use crate::headers::{
   HeaderEncoding, HeaderLimits, Heights, Next, Page, PageError, PageQuery, SERVICE_BLOCKS, SERVICE_HASHES,
   SERVICE_HEADERS, cut_json,
@@ -44,15 +44,16 @@ use crate::http::{INVALID_UTF8, logged, natural, percent_decode, plain, poll_res
 use crate::log::AccessLog;
 use crate::media::{JSON, JSON_HEADER_OBJECT, JSON_UTF8, OCTET_STREAM, Offer, TEXT_UTF8, negotiate, readable};
 
-/// What the routes need besides the backend.
+/// What the service routes serve over.
 #[derive(Clone)]
 pub struct Service {
+  pub backend: Arc<dyn Backend>,
   pub log: Arc<AccessLog>,
   /// Woken whenever blocks are added.
   pub blocks: Arc<Notify>,
 }
 
-/// The service API over the backend installed on the serving thread.
+/// The service API over `service.backend`.
 pub fn router(service: Service) -> Router {
   Router::new().fallback(handle).with_state(service)
 }
@@ -122,7 +123,7 @@ pub(crate) fn segments(path: &str) -> Vec<String> {
   segments
 }
 
-fn endpoint(path: &str, backend: &mut dyn Backend) -> Option<Endpoint> {
+fn endpoint(path: &str, backend: &dyn Backend) -> Option<Endpoint> {
   let segments = segments(path);
   let s: Vec<&str> = segments.iter().map(String::as_str).collect();
   let version = backend.version();
@@ -209,16 +210,14 @@ fn boolean(v: &str) -> Result<bool, String> {
   }
 }
 
-/// Runs `f` on the installed backend; without one, or when it fails, a
-/// 500.
-pub(crate) fn backend<T>(f: impl FnOnce(&mut dyn Backend) -> Result<T, Internal>) -> Result<T, Failure> {
-  with_backend(f)
-    .and_then(Result::ok)
-    .ok_or_else(|| Failure::from(status(StatusCode::INTERNAL_SERVER_ERROR)))
+/// Turns a backend error into a 500 response.
+pub(crate) fn backend<T>(result: Result<T, Internal>) -> Result<T, Failure> {
+  result.map_err(|_| Failure::from(status(StatusCode::INTERNAL_SERVER_ERROR)))
 }
 
 async fn route(node: &Service, req: Request) -> Response {
-  let Some(ep) = with_backend(|b| endpoint(req.uri().path(), b)).flatten() else {
+  let b = &*node.backend;
+  let Some(ep) = endpoint(req.uri().path(), b) else {
     return status(StatusCode::NOT_FOUND);
   };
   let method = req.method().clone();
@@ -227,41 +226,41 @@ async fn route(node: &Service, req: Request) -> Response {
   let accept = accept.as_deref();
   let q = query(&req);
   let answer = match ep {
-    Endpoint::Info if get => backend(info_json).map(|info| json_get(accept, info)),
+    Endpoint::Info if get => backend(info_json(b)).map(|info| json_get(accept, info)),
     Endpoint::Health if get => Ok(match negotiate(accept, &[TEXT_UTF8]) {
       Some(o) => typed(StatusCode::OK, o.header, "Health check OK.\n"),
       None => status(StatusCode::NOT_ACCEPTABLE),
     }),
     Endpoint::Cut if get => parsed(&q, "maxheight", natural)
-      .and_then(|max| backend(|b| cut_json(b, max)))
+      .and_then(|max| backend(cut_json(b, max)))
       .map(|cut| json_get(accept, cut)),
     Endpoint::Updates(items) if get => Ok(crate::updates::stream(node, items)),
-    Endpoint::Hashes(cid) if get => headers(accept, &q, cid, SERVICE_HASHES, Items::Hashes),
-    Endpoint::Blocks(cid) if get => headers(accept, &q, cid, SERVICE_BLOCKS, Items::Blocks),
+    Endpoint::Hashes(cid) if get => headers(b, accept, &q, cid, SERVICE_HASHES, Items::Hashes),
+    Endpoint::Blocks(cid) if get => headers(b, accept, &q, cid, SERVICE_BLOCKS, Items::Blocks),
     Endpoint::HashBranch(cid) if method == Method::POST => {
-      branch_request(req, accept, &q, cid, SERVICE_HASHES, Items::Hashes).await
+      branch_request(b, req, accept, &q, cid, SERVICE_HASHES, Items::Hashes).await
     },
     Endpoint::BlockBranch(cid) if method == Method::POST => {
-      branch_request(req, accept, &q, cid, SERVICE_BLOCKS, Items::Blocks).await
+      branch_request(b, req, accept, &q, cid, SERVICE_BLOCKS, Items::Blocks).await
     },
-    Endpoint::Headers(cid) if get => headers(accept, &q, cid, SERVICE_HEADERS, Items::Headers),
-    Endpoint::Header(cid, hash) if get => header(accept, cid, hash, SERVICE_HEADERS),
+    Endpoint::Headers(cid) if get => headers(b, accept, &q, cid, SERVICE_HEADERS, Items::Headers),
+    Endpoint::Header(cid, hash) if get => header(b, accept, cid, hash, SERVICE_HEADERS),
     Endpoint::BadHeader(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockHash")),
-    Endpoint::Payload(cid, hash) if get => payload(accept, &q, cid, hash, false),
-    Endpoint::Outputs(cid, hash) if get => payload(accept, &q, cid, hash, true),
+    Endpoint::Payload(cid, hash) if get => payload(b, accept, &q, cid, hash, false),
+    Endpoint::Outputs(cid, hash) if get => payload(b, accept, &q, cid, hash, true),
     Endpoint::BadPayload(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockPayloadHash")),
     Endpoint::PayloadBatch(cid) if method == Method::POST => {
-      payload_batch(req, accept, cid, false, PAYLOAD_BATCH_LIMIT).await
+      payload_batch(b, req, accept, cid, false, PAYLOAD_BATCH_LIMIT).await
     },
     Endpoint::OutputsBatch(cid) if method == Method::POST => {
-      payload_batch(req, accept, cid, true, PAYLOAD_BATCH_LIMIT).await
+      payload_batch(b, req, accept, cid, true, PAYLOAD_BATCH_LIMIT).await
     },
     Endpoint::Branch(cid) if method == Method::POST => {
-      branch_request(req, accept, &q, cid, SERVICE_HEADERS, Items::Headers).await
+      branch_request(b, req, accept, &q, cid, SERVICE_HEADERS, Items::Headers).await
     },
     Endpoint::MakeBlocks if method == Method::POST => match body(req, &API).await {
       Err(r) => Err(r),
-      Ok(text) => Ok(make_blocks(node, &text)),
+      Ok(text) => Ok(make_blocks(node, &text).await),
     },
     Endpoint::Pact(cid, api) if method == Method::POST => {
       let Some(offer) = negotiate(accept, &API) else {
@@ -272,9 +271,9 @@ async fn route(node: &Service, req: Request) -> Response {
         Ok(t) => t,
       };
       let answer = match api {
-        PactApi::Send => send(node, cid, &text),
-        PactApi::Local => local(cid, &text, &q),
-        PactApi::Poll => poll(cid, &text, &q),
+        PactApi::Send => send(node, cid, &text).await,
+        PactApi::Local => local(node, cid, &text, &q).await,
+        PactApi::Poll => poll(b, cid, &text, &q),
         PactApi::Listen => listen(node, cid, &text).await,
       };
       answer.map(|json| typed(StatusCode::OK, offer.header, json))
@@ -285,7 +284,9 @@ async fn route(node: &Service, req: Request) -> Response {
       };
       match body(req, &API).await {
         Err(r) => Err(r),
-        Ok(text) => spv(node, cid, &text).map(|json| typed(StatusCode::OK, offer.header, json)),
+        Ok(text) => spv(node, cid, &text)
+          .await
+          .map(|json| typed(StatusCode::OK, offer.header, json)),
       }
     },
     Endpoint::Spv2(cid) if method == Method::POST => {
@@ -294,7 +295,7 @@ async fn route(node: &Service, req: Request) -> Response {
       };
       match body(req, &API).await {
         Err(r) => Err(r),
-        Ok(text) => crate::proofs::spv2(cid, &text).map(|json| typed(StatusCode::OK, offer.header, json)),
+        Ok(text) => crate::proofs::spv2(b, cid, &text).map(|json| typed(StatusCode::OK, offer.header, json)),
       }
     },
     Endpoint::EthSpv(_) if method == Method::POST => {
@@ -356,7 +357,7 @@ pub(crate) fn key_not_found(key: &impl ToString) -> Response {
 /// height, the height of its latest change in behaviour, and its block
 /// delay. Chainweb writes it through aeson's `Value`, so keys are sorted,
 /// and lists chains in `HashMap` order.
-fn info_json(backend: &mut dyn Backend) -> Result<String, Internal> {
+fn info_json(backend: &dyn Backend) -> Result<String, Internal> {
   let height = backend.heads()?.iter().map(BlockHeader::height).max().unwrap_or(0);
   let version = backend.version();
   let in_order = |chains: &mut Vec<ChainId>| chains.sort_by_key(|c| chain_order(*c));
@@ -488,6 +489,7 @@ fn page_offers(limits: HeaderLimits, items: Items) -> &'static [Offer] {
 }
 
 pub(crate) fn headers(
+  b: &dyn Backend,
   accept: Option<&[u8]>,
   q: &[(String, String)],
   cid: ChainId,
@@ -498,10 +500,8 @@ pub(crate) fn headers(
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
   let query = page_query(q, limits)?;
-  backend(|b| {
-    let page = crate::headers::headers(b, cid, query);
-    Ok(page_response(b, page, offer, items))
-  })?
+  let page = crate::headers::headers(b, cid, query);
+  page_response(b, page, offer, items)
 }
 
 fn encoding_of(offer: Offer) -> HeaderEncoding {
@@ -525,6 +525,7 @@ fn page_query(q: &[(String, String)], limits: HeaderLimits) -> Result<PageQuery,
 }
 
 pub(crate) fn header(
+  b: &dyn Backend,
   accept: Option<&[u8]>,
   cid: ChainId,
   hash: BlockHash,
@@ -538,17 +539,15 @@ pub(crate) fn header(
   let Some(offer) = negotiate(accept, offers) else {
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
-  backend(|b| {
-    let Some(h) = b.header(cid, &hash)? else {
-      return Ok(key_not_found(&hash));
-    };
-    Ok(if offer.header == OCTET_STREAM.header {
-      typed(StatusCode::OK, offer.header, h.encode())
-    } else if offer.header == JSON_HEADER_OBJECT.header {
-      typed(StatusCode::OK, offer.header, h.to_object_json(&b.version().name))
-    } else {
-      typed(StatusCode::OK, offer.header, h.to_json())
-    })
+  let Some(h) = backend(b.header(cid, &hash))? else {
+    return Ok(key_not_found(&hash));
+  };
+  Ok(if offer.header == OCTET_STREAM.header {
+    typed(StatusCode::OK, offer.header, h.encode())
+  } else if offer.header == JSON_HEADER_OBJECT.header {
+    typed(StatusCode::OK, offer.header, h.to_object_json(&b.version().name))
+  } else {
+    typed(StatusCode::OK, offer.header, h.to_json())
   })
 }
 
@@ -579,6 +578,7 @@ fn hashes(j: Option<&Json>, key: &str) -> Result<Vec<BlockHash>, Failure> {
 
 /// `POST header/branch`, read and answered within the API's limits.
 pub(crate) async fn branch_request(
+  b: &dyn Backend,
   req: Request,
   accept: Option<&[u8]>,
   q: &[(String, String)],
@@ -590,30 +590,31 @@ pub(crate) async fn branch_request(
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
   let text = body(req, &API).await?;
-  branch(&text, q, cid, offer, limits, items)
+  branch(b, &text, q, cid, offer, limits, items)
 }
 
 fn branch(
+  backend: &dyn Backend,
   text: &str,
-  q: &[(String, String)],
+  params: &[(String, String)],
   cid: ChainId,
   offer: Offer,
   limits: HeaderLimits,
   items: Items,
 ) -> Result<Response, Failure> {
-  let query = page_query(q, limits)?;
-  let j = match Json::read(text.as_bytes()) {
+  let query = page_query(params, limits)?;
+  let json = match Json::read(text.as_bytes()) {
     Ok(leading) => leading.json,
     Err(e) => return Ok(decode_failure(e.0)),
   };
-  if !matches!(j, Json::Object(_)) {
+  if !matches!(json, Json::Object(_)) {
     return Ok(decode_failure(format!(
       "Error in $: parsing BranchBounds failed, expected Object, but encountered {}",
-      kda_pact_api::aeson::type_name(&j)
+      kda_pact_api::aeson::type_name(&json)
     )));
   }
-  let (lower, upper) = match (hashes(j.get("lower"), "lower"), hashes(j.get("upper"), "upper")) {
-    (Ok(l), Ok(u)) => (l, u),
+  let (lower, upper) = match (hashes(json.get("lower"), "lower"), hashes(json.get("upper"), "upper")) {
+    (Ok(lower), Ok(upper)) => (lower, upper),
     (Err(r), _) | (_, Err(r)) => return Err(r),
   };
   for (bound, side) in [(&upper, "upper"), (&lower, "lower")] {
@@ -629,10 +630,8 @@ fn branch(
       return Ok(plain(StatusCode::BAD_REQUEST, out));
     }
   }
-  backend(|b| {
-    let page = crate::headers::branch(b, cid, query, &lower, &upper);
-    Ok(page_response(b, page, offer, items))
-  })?
+  let page = crate::headers::branch(backend, cid, query, &lower, &upper);
+  page_response(backend, page, offer, items)
 }
 
 /// Most payloads a batch answers with, the service API's
@@ -643,6 +642,7 @@ const PAYLOAD_BATCH_LIMIT: usize = 1000;
 /// `GET payload/<hash>/outputs`. With `height`, Chainweb finds a payload
 /// only under the height of a block it belongs to.
 pub(crate) fn payload(
+  b: &dyn Backend,
   accept: Option<&[u8]>,
   q: &[(String, String)],
   cid: ChainId,
@@ -654,7 +654,7 @@ pub(crate) fn payload(
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
   let binary = offer.header == OCTET_STREAM.header;
-  backend(|b| payload_at(b, cid, &hash, height)).map(|p| match p {
+  backend(payload_at(b, cid, &hash, height)).map(|p| match p {
     Some(p) if binary && outputs => typed(StatusCode::OK, offer.header, p.encode()),
     Some(p) if binary => typed(StatusCode::OK, offer.header, p.encode_data()),
     Some(p) if outputs => typed(StatusCode::OK, offer.header, p.to_json()),
@@ -686,6 +686,7 @@ fn payload_at(
 /// at most `limit` payloads; an API whose limit is 0 serves no batches
 /// (`p2pPayloadBatchLimit`).
 pub(crate) async fn payload_batch(
+  b: &dyn Backend,
   req: Request,
   accept: Option<&[u8]>,
   cid: ChainId,
@@ -703,7 +704,7 @@ pub(crate) async fn payload_batch(
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
   let text = body(req, &API).await?;
-  let found = payloads_batch(&text, cid, limit)?;
+  let found = payloads_batch(b, &text, cid, limit)?;
   Ok(if offer.header == OCTET_STREAM.header {
     let mut out = (found.len() as u64).to_be_bytes().to_vec();
     for p in &found {
@@ -722,7 +723,7 @@ pub(crate) async fn payload_batch(
 /// A batch body, `[<hash>, ...]` or `{"heights": [...], "hashes": [...]}`
 /// (paired up to the shorter), answered with the payloads the backend has,
 /// in the order asked, up to `limit`.
-fn payloads_batch(text: &str, cid: ChainId, limit: usize) -> Result<Vec<PayloadWithOutputs>, Failure> {
+fn payloads_batch(b: &dyn Backend, text: &str, cid: ChainId, limit: usize) -> Result<Vec<PayloadWithOutputs>, Failure> {
   let invalid = || Failure::from(decode_failure("Error in $: Invalid payload batch body"));
   let json = Json::parse(text).ok_or_else(invalid)?;
   let hash = |h: &Json| h.as_str().and_then(PayloadHash::parse).ok_or_else(invalid);
@@ -756,22 +757,19 @@ fn payloads_batch(text: &str, cid: ChainId, limit: usize) -> Result<Vec<PayloadW
     },
     _ => return Err(invalid()),
   };
-  let found = backend(|b| {
-    let mut found = Vec::new();
-    for (height, hash) in wanted.iter().take(limit) {
-      if let Some(p) = payload_at(b, cid, hash, *height)? {
-        found.push(p);
-      }
+  let mut found = Vec::new();
+  for (height, hash) in wanted.iter().take(limit) {
+    if let Some(p) = backend(payload_at(b, cid, hash, *height))? {
+      found.push(p);
     }
-    Ok(found)
-  })?;
+  }
   Ok(found)
 }
 
 /// The on-demand mining client's `/make-blocks`: `{"<chain>": n, ...}`
 /// asks for `n` more blocks on a chain. Chains advance together here, so
 /// the largest count is the number of rounds mined.
-fn make_blocks(node: &Service, text: &str) -> Response {
+async fn make_blocks(node: &Service, text: &str) -> Response {
   let parsed = Json::parse(text);
   let Some(Json::Object(counts)) = &parsed else {
     return decode_failure("Error in $: expected Object");
@@ -786,7 +784,11 @@ fn make_blocks(node: &Service, text: &str) -> Response {
       _ => return decode_failure("Error in $: expected Number"),
     }
   }
-  let mined = with_backend(|b| b.make_blocks(rounds)).flatten();
+  let backend = Arc::clone(&node.backend);
+  let mined = tokio::task::spawn_blocking(move || backend.make_blocks(rounds))
+    .await
+    .ok()
+    .flatten();
   node.blocks.notify_waiters();
   match mined {
     Some(Ok(())) => status(StatusCode::OK),
@@ -820,15 +822,18 @@ impl From<Refused> for Failure {
 
 type Answer = Result<String, Failure>;
 
-fn send(node: &Service, cid: ChainId, text: &str) -> Answer {
+async fn send(node: &Service, cid: ChainId, text: &str) -> Answer {
   let batch = SubmitBatch::from_json(text).map_err(|e| decode_failure(e.to_string()))?;
-  let result = with_backend(|b| b.send(cid, &batch.cmds)).ok_or_else(|| status(StatusCode::INTERNAL_SERVER_ERROR))?;
+  let b = Arc::clone(&node.backend);
+  let result = tokio::task::spawn_blocking(move || b.send(cid, &batch.cmds))
+    .await
+    .map_err(|_| status(StatusCode::INTERNAL_SERVER_ERROR))?;
   node.blocks.notify_waiters();
   let request_keys = result?;
   Ok(RequestKeys { request_keys }.to_json())
 }
 
-fn local(cid: ChainId, text: &str, q: &[(String, String)]) -> Answer {
+async fn local(node: &Service, cid: ChainId, text: &str, q: &[(String, String)]) -> Answer {
   let preflight = parsed(q, "preflight", boolean)?.unwrap_or(false);
   let verify = parsed(q, "signatureVerification", boolean)?.unwrap_or(true);
   let rewind = parsed(q, "rewindDepth", natural)?.unwrap_or(0);
@@ -838,8 +843,10 @@ fn local(cid: ChainId, text: &str, q: &[(String, String)]) -> Answer {
     skip_signatures: !verify,
     rewind_depth: rewind,
   };
-  let result =
-    with_backend(|b| b.local(cid, &cmd, options)).ok_or_else(|| status(StatusCode::INTERNAL_SERVER_ERROR))?;
+  let b = Arc::clone(&node.backend);
+  let result = tokio::task::spawn_blocking(move || b.local(cid, &cmd, options))
+    .await
+    .map_err(|_| status(StatusCode::INTERNAL_SERVER_ERROR))?;
   match result? {
     LocalResult::Legacy(r) => Ok(r.to_json()),
     LocalResult::Preflight(r) => Ok(format!(
@@ -860,18 +867,15 @@ fn local(cid: ChainId, text: &str, q: &[(String, String)]) -> Answer {
   }
 }
 
-fn poll(cid: ChainId, text: &str, q: &[(String, String)]) -> Answer {
+fn poll(b: &dyn Backend, cid: ChainId, text: &str, q: &[(String, String)]) -> Answer {
   let depth = parsed(q, "confirmationDepth", natural)?.unwrap_or(0);
   let req = PollRequest::from_json(text).map_err(|e| decode_failure(e.to_string()))?;
-  let found = backend(|b| {
-    let mut found = BTreeMap::new();
-    for k in &req.request_keys {
-      if let Some(r) = b.poll(cid, k, depth)? {
-        found.insert(*k, r.to_json());
-      }
+  let mut found = BTreeMap::new();
+  for k in &req.request_keys {
+    if let Some(r) = backend(b.poll(cid, k, depth))? {
+      found.insert(*k, r.to_json());
     }
-    Ok(found)
-  })?;
+  }
   Ok(poll_response(found))
 }
 
@@ -884,7 +888,7 @@ async fn listen(node: &Service, cid: ChainId, text: &str) -> Answer {
       let mined = node.blocks.notified();
       let mut mined = std::pin::pin!(mined);
       mined.as_mut().enable();
-      match backend(|b| b.poll(cid, &req.listen, 0)) {
+      match backend(node.backend.poll(cid, &req.listen, 0)) {
         Ok(Some(r)) => return Ok(r),
         Ok(None) => {},
         Err(e) => return Err(e),
@@ -900,7 +904,7 @@ async fn listen(node: &Service, cid: ChainId, text: &str) -> Answer {
 
 /// `/spv`: `{"requestKey": <key>, "targetChainId": "<chain>"}`, answered
 /// with the proof's base64url text as a JSON string.
-fn spv(node: &Service, cid: ChainId, text: &str) -> Answer {
+async fn spv(node: &Service, cid: ChainId, text: &str) -> Answer {
   let SpvRequest {
     request_key: key,
     target_chain_id: target,
@@ -918,8 +922,10 @@ fn spv(node: &Service, cid: ChainId, text: &str) -> Answer {
       "Internal error: SPV verification failed: Unknown chain id: {target}"
     ))
   })?;
-  let proof =
-    with_backend(|b| b.spv(cid, &req_key, target)).ok_or_else(|| status(StatusCode::INTERNAL_SERVER_ERROR))?;
+  let b = Arc::clone(&node.backend);
+  let proof = tokio::task::spawn_blocking(move || b.spv(cid, &req_key, target))
+    .await
+    .map_err(|_| status(StatusCode::INTERNAL_SERVER_ERROR))?;
   node.blocks.notify_waiters();
   match proof {
     Ok(p) => {

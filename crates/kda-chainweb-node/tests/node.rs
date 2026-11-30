@@ -147,7 +147,7 @@ mod tests {
       move || -> Result<Node, String> {
         let mut source = source;
         let store = Store::open(&dir, version).map_err(|e| e.to_string())?;
-        let mut node = Node::open(store, Box::new(|| CLOCK)).map_err(|e| e.to_string())?;
+        let node = Node::open(store, Box::new(|| CLOCK)).map_err(|e| e.to_string())?;
         let imported = node
           .import_snapshot(&node_databases, &imported_at, AT - 1, &mut source)
           .map_err(|e| e.to_string())?;
@@ -228,8 +228,9 @@ mod tests {
         ChainId(0),
         &Tx::exec(format!("(coin.transfer \"{}\" \"{}\" {amount})", from.name, to.name))
           .sender(from.name)
-          .signer(
+          .signed_by(
             from.public_key,
+            from.secret_bytes(),
             vec![
               cap("coin.TRANSFER", vec![string(from.name), string(to.name), decimal]).expect("cap"),
               cap("coin.GAS", Vec::new()).expect("cap"),

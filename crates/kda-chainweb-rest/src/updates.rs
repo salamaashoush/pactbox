@@ -28,16 +28,17 @@ use kda_pact_value::json::Json;
 use tokio::sync::Notify;
 use tokio::sync::futures::OwnedNotified;
 
-use crate::backend::{Backend, Internal, with_backend};
+use crate::backend::{Backend, Internal};
 use crate::http::{plain, status};
 use crate::routes::{Items, Service};
 
 /// The stream, from the backend's cut now.
 pub(crate) fn stream(service: &Service, items: Items) -> Response {
-  let Some(Ok(heads)) = with_backend(|b| b.heads()) else {
+  let Ok(heads) = service.backend.heads() else {
     return status(StatusCode::INTERNAL_SERVER_ERROR);
   };
   let updates = Updates {
+    backend: Arc::clone(&service.backend),
     payloads: items == Items::Blocks,
     cut: heads.into_iter().map(|h| (h.chain(), h)).collect(),
     pending: VecDeque::new(),
@@ -51,6 +52,7 @@ pub(crate) fn stream(service: &Service, items: Items) -> Response {
 }
 
 struct Updates {
+  backend: Arc<dyn Backend>,
   payloads: bool,
   cut: BTreeMap<ChainId, BlockHeader>,
   pending: VecDeque<Bytes>,
@@ -61,18 +63,18 @@ struct Updates {
 impl Updates {
   /// The events of the backend's cut since the last one seen.
   fn catch_up(&mut self) -> Result<(), Internal> {
-    let Some(events) = with_backend(|b| {
-      let heads = b.heads()?;
-      if heads.iter().all(|h| self.cut.get(&h.chain()) == Some(h)) {
-        return Ok(Vec::new());
-      }
-      let added = added(b, &self.cut, &heads)?;
-      self.cut = heads.into_iter().map(|h| (h.chain(), h)).collect();
-      added.iter().map(|h| event(b, h, self.payloads)).collect()
-    }) else {
-      return Err(Internal("no backend".to_owned()));
-    };
-    self.pending.extend(events?);
+    let b = &*self.backend;
+    let heads = b.heads()?;
+    if heads.iter().all(|h| self.cut.get(&h.chain()) == Some(h)) {
+      return Ok(());
+    }
+    let added = added(b, &self.cut, &heads)?;
+    self.cut = heads.into_iter().map(|h| (h.chain(), h)).collect();
+    let events: Vec<Bytes> = added
+      .iter()
+      .map(|h| event(b, h, self.payloads))
+      .collect::<Result<_, _>>()?;
+    self.pending.extend(events);
     Ok(())
   }
 }

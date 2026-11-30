@@ -247,11 +247,12 @@ impl<'s, D: Dial> Follower<'s, D> {
       Start::Tip => net.root(None)?,
     };
     net.store.set_cut(&cut)?;
+    let refused = net.store.refused()?;
     Ok(Self {
       net,
       cut,
       mined: None,
-      refused: BTreeSet::new(),
+      refused,
     })
   }
 
@@ -268,17 +269,21 @@ impl<'s, D: Dial> Follower<'s, D> {
     if !self.refused.insert(hash) {
       return Ok(());
     }
+    self.net.store.mark_refused(&hash)?;
     let Some(bad) = self.lookup(&hash)? else {
       return Ok(());
     };
     if let Some(peer) = self.net.index.sources.get(&hash) {
       self.net.peers.lock().failed(peer);
     }
-    let mut descendants: Vec<&BlockHeader> = self.net.index.headers.values().collect();
-    descendants.sort_by_key(|h| h.height());
+    let mut descendants: Vec<BlockHeader> = self.net.index.headers.values().cloned().collect();
+    descendants.sort_by_key(BlockHeader::height);
     for h in descendants {
       if self.refused.contains(&h.parent()) {
-        self.refused.insert(h.hash());
+        let dh = h.hash();
+        if self.refused.insert(dh) {
+          self.net.store.mark_refused(&dh)?;
+        }
       }
     }
     let refused = &self.refused;

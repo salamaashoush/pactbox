@@ -24,12 +24,12 @@ use std::time::{Duration, Instant};
 
 use kda_chainweb_payload::{BlockOutputs, BlockTransactions, PayloadWithOutputs};
 use kda_chainweb_version::Fork;
-use kda_pact_api::Command;
+use kda_pact_api::{Command, Payload};
 use kda_pact_crypto::PactHash;
 
 use crate::block::{BlockError, Executor, executes, set_legacy_natives};
 use crate::engine::Engine;
-use crate::exec::BlockEnv;
+use crate::exec::{BlockEnv, Submitted};
 use crate::miner::{Miner, block_reward};
 use crate::state::PactState;
 
@@ -253,9 +253,14 @@ impl Built<'_> {
   ) -> Result<(), BlockError> {
     for command in commands {
       let index = self.commands.len();
+      let payload = Payload::from_json(&command.cmd).map_err(|e| BlockError::Transaction {
+        index,
+        error: e.to_string(),
+      })?;
+      let sub = Submitted::new(&command, payload);
       let mark = state.mark();
       let started = self.timer.start();
-      let ran = engine.command(state, block, miner, &command, index, Some(self.remaining));
+      let ran = engine.command(state, block, miner, sub, index, Some(self.remaining));
       let late = self.timer.stop(started);
       match ran {
         Ok(_) | Err(_) if late => {

@@ -330,7 +330,9 @@ pub fn apply_local_command(
   settings: &ExecSettings,
   sub: &Submitted<'_>,
 ) -> CommandResult {
-  let env = block.payload_env(settings, sub.req_key, &sub.payload, ExecutionMode::Local);
+  let mut env = block.payload_env(settings, sub.req_key, &sub.payload, ExecutionMode::Local);
+  // Chainweb's Pact 5 `applyLocal` unconditionally enables `FlagAllowReadInLocal`.
+  env.flags = env.flags.with(Flag::AllowReadInLocal);
   let data = public_data(&env.chain, &sub.payload);
   let verifiers = sub.payload.verifiers.as_deref().unwrap_or_default();
   let mut result = apply::apply_local(

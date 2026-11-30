@@ -88,7 +88,7 @@ mod tests {
       tx_time_limit,
       ..NodeConfig::default()
     };
-    let mut node = Node::open_with(store, Box::new(move || now), config).expect("the node");
+    let node = Node::open_with(store, Box::new(move || now), config).expect("the node");
     node.start_from_genesis().expect("genesis runs");
     node
   }
@@ -100,7 +100,7 @@ mod tests {
     let key = command.hash;
     let miner = net.miner().clone();
 
-    let mut patient = node(&net, None);
+    let patient = node(&net, None);
     patient
       .submit(ChainId(0), std::slice::from_ref(&command))
       .expect("taken");
@@ -129,7 +129,7 @@ mod tests {
     net.mine().expect("mined");
     let version = pair();
     let versions = Versions::new(vec![version.clone()]);
-    let mut node = node(&net, None);
+    let node = node(&net, None);
     let mut heads = BTreeMap::new();
     for chain in net.chains() {
       for block in chain.blocks().iter().skip(1) {
@@ -286,8 +286,7 @@ mod tests {
     let (peer, _, counts) = fake.add("pusher.example.com", web);
     let mut f = Follower::start(&store, fake, PeerDb::of(&v, [peer.clone()]), Start::At(height)).expect("a root cut");
     let now = net.now();
-    let mut node =
-      Node::open(Store::open(&dir, v.clone()).expect("the store"), Box::new(move || now)).expect("the node");
+    let node = Node::open(Store::open(&dir, v.clone()).expect("the store"), Box::new(move || now)).expect("the node");
     node.start_from_genesis().expect("genesis runs");
     let asked = |c: &std::sync::Mutex<crate::common::Counts>| {
       let c = c.lock().expect("a lock");
@@ -331,5 +330,172 @@ mod tests {
     drop(f);
     drop(store);
     let _ = std::fs::remove_dir_all(dir);
+  }
+
+  #[test]
+  fn a_refused_block_stays_refused_after_restart() {
+    let mut net = network();
+    net.mine().expect("mined");
+    let v = pair();
+    let versions = Versions::new(vec![v.clone()]);
+    let dir = std::env::temp_dir().join(format!("kda-chainweb-node-refused-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let bad_header = {
+      let store = Store::open(&dir, v.clone()).expect("store");
+      let now = net.now();
+      let node = Node::open(store, Box::new(move || now)).expect("node");
+      node.start_from_genesis().expect("genesis");
+
+      let block0 = net.chain(ChainId(0)).expect("c0").block(1).expect("b1").clone();
+      let block1 = net.chain(ChainId(1)).expect("c1").block(1).expect("b1").clone();
+      let mut bad_outputs = block0.outputs.clone();
+      bad_outputs.coinbase = br#"{"tampered":true}"#.to_vec();
+      let bad_payload = PayloadWithOutputs::new(block0.transactions.clone(), bad_outputs);
+      let mut fields = block0.header.fields().clone();
+      fields.payload_hash = bad_payload.payload.hash;
+      let bad_header = BlockHeader::new(fields);
+
+      let good_payload1 = PayloadWithOutputs::new(block1.transactions.clone(), block1.outputs.clone());
+      node.store().insert_block(&bad_header, &bad_payload).expect("stored");
+      node
+        .store()
+        .insert_block(&block1.header, &good_payload1)
+        .expect("stored");
+
+      let cut = Cut::new(
+        &versions,
+        BTreeMap::from([(ChainId(0), bad_header.clone()), (ChainId(1), block1.header.clone())]),
+      )
+      .expect("cut");
+      let results = node.advance(&cut);
+      assert!(
+        matches!(results.get(&ChainId(0)), Some(Err(NodeError::Refused { .. }))),
+        "{results:?}"
+      );
+      bad_header
+    };
+
+    // Reopen from disk: the refused block is remembered immediately.
+    let store = Store::open(&dir, v.clone()).expect("reopened");
+    let now = net.now();
+    let node = Node::open(store, Box::new(move || now)).expect("reopened node");
+    let head1 = node.store().head(ChainId(1)).expect("store").expect("head1").0;
+    let cut = Cut::new(
+      &versions,
+      BTreeMap::from([(ChainId(0), bad_header.clone()), (ChainId(1), head1)]),
+    )
+    .expect("cut");
+    let results = node.advance(&cut);
+    assert!(
+      matches!(
+        results.get(&ChainId(0)),
+        Some(Err(NodeError::RefusedBefore(h))) if *h == bad_header.hash()
+      ),
+      "{results:?}"
+    );
+    drop(node);
+    let _ = std::fs::remove_dir_all(dir);
+  }
+
+  #[test]
+  fn a_failed_reorg_keeps_the_original_branch_intact() {
+    let mut net_a = network();
+    let tx_a = transfer_command(&net_a, "5.0");
+    net_a.submit(ChainId(0), &tx_a).expect("submitted");
+    net_a.mine().expect("block 1 on branch A");
+    net_a.mine().expect("block 2 on branch A");
+
+    let mut net_b = network();
+    let tx_b = transfer_command(&net_b, "25.0");
+    net_b.submit(ChainId(0), &tx_b).expect("submitted");
+    net_b.mine().expect("block 1 on branch B");
+    net_b.mine().expect("block 2 on branch B");
+
+    let v = pair();
+    let versions = Versions::new(vec![v.clone()]);
+    let mut node = node(&net_a, None);
+
+    // Advance node to branch A (height 2 on both chains).
+    for chain in net_a.chains() {
+      for b in chain.blocks().iter().skip(1) {
+        let p = PayloadWithOutputs::new(b.transactions.clone(), b.outputs.clone());
+        node.store().insert_block(&b.header, &p).expect("stored");
+      }
+    }
+    let cut_a = Cut::new(
+      &versions,
+      net_a
+        .chains()
+        .iter()
+        .map(|c| (c.id(), c.head().header.clone()))
+        .collect(),
+    )
+    .expect("cut A");
+    for (chain, r) in node.advance(&cut_a) {
+      r.unwrap_or_else(|e| panic!("chain {chain}: {e}"));
+    }
+    let head_a = node.store().head(ChainId(0)).expect("store").expect("head A").0;
+    let balance_a = balance(&mut node, &mut net_a);
+
+    // Build a competing branch B from genesis whose block 1 is valid and block 2 is tampered.
+    let b1 = net_b.chain(ChainId(0)).expect("c0").block(1).expect("b1").clone();
+    let b2 = net_b.chain(ChainId(0)).expect("c0").block(2).expect("b2").clone();
+    let p1 = PayloadWithOutputs::new(b1.transactions.clone(), b1.outputs.clone());
+    let mut bad_outputs = b2.outputs.clone();
+    bad_outputs.coinbase = br#"{"tampered":true}"#.to_vec();
+    let tampered_payload = PayloadWithOutputs::new(b2.transactions.clone(), bad_outputs);
+    let mut fields = b2.header.fields().clone();
+    fields.payload_hash = tampered_payload.payload.hash;
+    let tampered_header = BlockHeader::new(fields);
+
+    node.store().insert_block(&b1.header, &p1).expect("stored b1");
+    node
+      .store()
+      .insert_block(&tampered_header, &tampered_payload)
+      .expect("stored bad b2");
+    for b in net_b.chain(ChainId(1)).expect("c1").blocks().iter().skip(1) {
+      let p = PayloadWithOutputs::new(b.transactions.clone(), b.outputs.clone());
+      node.store().insert_block(&b.header, &p).expect("stored c1");
+    }
+
+    let cut_b = Cut::new(
+      &versions,
+      BTreeMap::from([
+        (ChainId(0), tampered_header.clone()),
+        (
+          ChainId(1),
+          net_b
+            .chain(ChainId(1))
+            .expect("c1")
+            .block(1)
+            .expect("c1 b1")
+            .header
+            .clone(),
+        ),
+      ]),
+    )
+    .expect("cut B");
+    let results = node.advance(&cut_b);
+    assert!(
+      matches!(
+        results.get(&ChainId(0)),
+        Some(Err(NodeError::Refused { header, .. })) if header.hash() == tampered_header.hash()
+      ),
+      "{results:?}"
+    );
+
+    // Chain 0 must still be on branch A with identical head, branch, and Pact state.
+    let (head_after, _) = node.store().head(ChainId(0)).expect("store").expect("head");
+    assert_eq!(head_after, head_a);
+    assert_eq!(balance(&mut node, &mut net_a), balance_a);
+    assert!(
+      node.poll(ChainId(0), &tx_a.hash, 0).expect("poll").is_some(),
+      "branch A's transaction is still indexed"
+    );
+    assert!(
+      node.poll(ChainId(0), &tx_b.hash, 0).expect("poll").is_none(),
+      "branch B's transaction must not be indexed"
+    );
   }
 }

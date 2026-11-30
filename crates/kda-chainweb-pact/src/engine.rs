@@ -64,7 +64,7 @@ pub trait Engine {
     state: &mut PactState,
     block: &BlockEnv<'_>,
     miner: &Miner,
-    command: &Command,
+    sub: Submitted<'_>,
     index: usize,
     gas_cap: Option<u64>,
   ) -> Result<CommandOutput, BlockError>;
@@ -136,11 +136,10 @@ impl Engine for Pact5 {
     state: &mut PactState,
     block: &BlockEnv<'_>,
     miner: &Miner,
-    command: &Command,
+    mut sub: Submitted<'_>,
     index: usize,
     gas_cap: Option<u64>,
   ) -> Result<CommandOutput, BlockError> {
-    let mut sub = Submitted::new(command, read(index, command)?);
     let gas_limit = sub.payload.meta.gas_limit;
     if let Some(cap) = gas_cap {
       sub.payload.meta.gas_limit = sub.payload.meta.gas_limit.min(cap);

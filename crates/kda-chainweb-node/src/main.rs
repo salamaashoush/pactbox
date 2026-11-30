@@ -582,7 +582,7 @@ fn importing_init(
   let history = start.history;
   move || -> Result<Node, String> {
     let store = Store::open(&data, version).map_err(|e| e.to_string())?;
-    let mut node = Node::open_with(store, Box::new(now), node_config).map_err(|e| e.to_string())?;
+    let node = Node::open_with(store, Box::new(now), node_config).map_err(|e| e.to_string())?;
     if let (Some(dir), Some(api)) = (snapshot, source) {
       let mut source = RestSource::over(api);
       for imported in node
@@ -603,7 +603,7 @@ fn importing_init(
     for chain in node.start_from_genesis().map_err(|e| e.to_string())? {
       tracing::info!(target: "pact", "chain {chain} started from its genesis block");
     }
-    if node.running().next().is_none() {
+    if node.running().is_empty() {
       return Err("no chain has Pact state: give --snapshot and --at".to_owned());
     }
     Ok(node)
@@ -628,7 +628,7 @@ fn mine_alone(
     let node_config = node_config(config, metrics);
     move || -> Result<Node, String> {
       let store = Store::open(&data, version).map_err(|e| e.to_string())?;
-      let mut node = Node::open_with(store, Box::new(now), node_config).map_err(|e| e.to_string())?;
+      let node = Node::open_with(store, Box::new(now), node_config).map_err(|e| e.to_string())?;
       for chain in node.start_from_genesis().map_err(|e| e.to_string())? {
         tracing::info!(target: "pact", "chain {chain} started from its genesis block");
       }
@@ -664,7 +664,7 @@ fn compact(
     retention.depth = d;
   }
   let store = Store::open(&data, version)?;
-  let mut node = Node::open(store, Box::new(now))?;
+  let node = Node::open(store, Box::new(now))?;
   match node.compact(retention)? {
     None => {
       tracing::info!(target: "node", "not enough history to compact {} blocks deep", retention.depth);

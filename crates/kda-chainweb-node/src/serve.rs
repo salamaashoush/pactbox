@@ -1,26 +1,23 @@
-//! The node's own thread: it builds the node, serves Chainweb's service
-//! API over it, and between requests brings it to each cut the follower
-//! hands over. Everything that reads or writes a chain's Pact state runs
-//! there, one thing at a time, as the in-process network does on the
-//! server's thread; the follower fetches on its own.
+//! The node's multi-threaded server runtime: serves Chainweb's service API,
+//! P2P TLS API, mining coordinator, non-blocking WAL backups, metrics, and
+//! optional embedded indexer concurrently across CPU cores while each chain
+//! executes blocks and mempool checks in parallel on its own worker thread.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use kda_chainweb_header::{BlockHash, Cut};
 use kda_chainweb_pact::{BlockError, Difference};
-use kda_chainweb_rest::{AccessLog, Service};
+use kda_chainweb_rest::{AccessLog, Backend, Service};
 use kda_chainweb_version::ChainId;
 use tokio::sync::{Notify, mpsc as channel};
 
-use crate::mining::{self, MiningConfig};
+use crate::mining::{self, Mining, MiningConfig};
 use crate::node::{Advanced, Node, NodeError};
 use crate::p2p;
 use crate::rest::Served;
@@ -65,7 +62,7 @@ impl fmt::Display for Failure {
   }
 }
 
-/// What the node's thread serves beside the service API.
+/// What the node serves beside the service API.
 #[derive(Default)]
 pub struct Services {
   /// Mining coordination, which adds the mining API.
@@ -91,26 +88,12 @@ pub struct IndexerService {
   pub rest: bool,
 }
 
-thread_local! {
-  /// The node `/metrics` reads, on its thread.
-  static SCRAPED: RefCell<Option<Rc<RefCell<Node>>>> = const { RefCell::new(None) };
-}
-
-fn scrape() -> Option<String> {
-  SCRAPED.with_borrow(|n| {
-    n.as_ref().map(|n| {
-      let node = n.borrow();
-      node.metrics().render(&node.scrape())
-    })
-  })
-}
-
 /// Starts the index of the node's chain: the writer on a thread of its
-/// own reading the node through the task this thread will run, and the
-/// routes over the index, merged into `router`.
+/// own reading the thread-safe backend directly, and the routes over the
+/// index merged into `router`.
 fn index(
   ix: IndexerService,
-  node: &Rc<RefCell<Node>>,
+  backend: Arc<dyn Backend>,
   blocks: &Arc<Notify>,
   log: &Arc<AccessLog>,
   address: SocketAddr,
@@ -118,8 +101,8 @@ fn index(
 ) -> Result<(kda_chainweb_indexer::Indexer, kda_chainweb_indexer::BackendTask), String> {
   use kda_chainweb_indexer::graphql::{self, Api};
   use kda_chainweb_indexer::{BackendSource, Indexer, Reader, backend_link, rest};
-  let version = node.borrow().version().clone();
-  let (link, task, woken) = backend_link(&version.name, Arc::clone(blocks));
+  let version = backend.version().clone();
+  let (link, task, woken) = backend_link(backend, Arc::clone(blocks));
   let database = ix.config.database.clone();
   let writer = Indexer::start(ix.config, BackendSource::new(link.clone(), woken)).map_err(|e| e.to_string())?;
   let reader = Arc::new(Reader::open(&database).map_err(|e| e.to_string())?);
@@ -137,7 +120,7 @@ fn index(
   Ok((writer, task))
 }
 
-/// The node's thread, serving.
+/// The running node server.
 pub struct Running {
   cuts: channel::UnboundedSender<Cut>,
   progress: mpsc::Receiver<Progress>,
@@ -146,8 +129,8 @@ pub struct Running {
 }
 
 impl Running {
-  /// Starts the node's thread: `init` builds the node there, then the
-  /// service API is served on `listener`, logging to `log`.
+  /// Starts the node: `init` builds the node, then the service API is served
+  /// on `listener`, logging to `log`.
   ///
   /// # Errors
   ///
@@ -200,8 +183,8 @@ impl Running {
     )
   }
 
-  /// Starts the node's thread with `services` beside the service API,
-  /// which also serves `/metrics`.
+  /// Starts the multi-threaded node server with `services` beside the
+  /// service API, which also serves `/metrics`.
   ///
   /// # Errors
   ///
@@ -222,79 +205,74 @@ impl Running {
     } = services;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let (cuts, mut incoming) = channel::unbounded_channel::<Cut>();
+    let (cuts, incoming) = channel::unbounded_channel::<Cut>();
     let (report, progress) = mpsc::channel::<Progress>();
     let (ready, started) = mpsc::channel::<Result<(), String>>();
     let thread = std::thread::Builder::new()
       .name("chainweb-node".to_owned())
       .spawn(move || {
         let node = match init() {
-          Ok(node) => Rc::new(RefCell::new(node)),
+          Ok(node) => Arc::new(node),
           Err(e) => {
             let _ = ready.send(Err(e));
             return Ok(());
           },
         };
-        kda_chainweb_rest::install(Box::new(
-          Served::new(Rc::clone(&node))
-            .with_header_stream(header_stream)
-            .with_config(config),
-        ));
         let blocks = Arc::new(Notify::new());
         let log = Arc::new(log);
+        let version = node.version().name.clone();
+        let metrics = Arc::clone(node.metrics());
+        let coordinator = mining.map(|cfg| Mining::start(Arc::clone(&node), cfg, Arc::clone(&blocks)));
+        let backend: Arc<dyn Backend> = Arc::new(
+          Served::new(Arc::clone(&node))
+            .with_header_stream(header_stream)
+            .with_config(config)
+            .with_mining(coordinator.clone()),
+        );
         let service = Service {
+          backend: Arc::clone(&backend),
           log: Arc::clone(&log),
           blocks: Arc::clone(&blocks),
         };
         let mut router = kda_chainweb_rest::router(service);
-        let mines = mining.is_some();
-        let version = node.borrow().version().name.clone();
-        let metrics = Arc::clone(node.borrow().metrics());
-        if let Some(config) = mining {
-          mining::install(Rc::clone(&node), config, Arc::clone(&blocks));
-          router = router.merge(mining::router(&version, Arc::clone(&log)));
+        if let Some(m) = &coordinator {
+          router = router.merge(mining::router(&version, Arc::clone(&log), m.clone()));
         }
-        let backups = backup.map(|dir| {
-          router = std::mem::take(&mut router).merge(backup::router(&version, Arc::clone(&log)));
-          backup::install(Rc::clone(&node), dir)
+        let backup_task = backup.map(|dir| {
+          let (backups, task) = backup::start(Arc::clone(&node), dir);
+          router = std::mem::take(&mut router).merge(backup::router(&version, Arc::clone(&log), backups));
+          task
         });
-        let started = indexer.map(|ix| index(ix, &node, &blocks, &log, address, &mut router));
-        let Ok(indexing) = started.transpose().map_err(|e| ready.send(Err(e))) else {
+        let started_ix = indexer.map(|ix| index(ix, Arc::clone(&backend), &blocks, &log, address, &mut router));
+        let Ok(indexing) = started_ix.transpose().map_err(|e| ready.send(Err(e))) else {
           return Ok(());
         };
-        SCRAPED.set(Some(Rc::clone(&node)));
-        router = router.merge(metrics::router(scrape));
+        let scraped_node = Arc::clone(&node);
+        router = router.merge(metrics::router(Arc::new(move || {
+          scraped_node.metrics().render(&scraped_node.scrape())
+        })));
         let router = metrics::counted(router, "service", Arc::clone(&metrics));
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let local = tokio::task::LocalSet::new();
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let _ = ready.send(Ok(()));
-        local.block_on(&runtime, async move {
+        runtime.block_on(async move {
           if let Some(server) = p2p {
-            server.spawn(Rc::clone(&node), Arc::clone(&blocks));
+            server.spawn(Arc::clone(&node), backend, coordinator.clone(), Arc::clone(&blocks));
           }
           let _indexer = indexing.map(|(writer, task)| (writer, tokio::spawn(task.run())));
-          tokio::task::spawn_local(async move {
-            while let Some(cut) = incoming.recv().await {
-              let cut = mining::joined(cut);
-              metrics.followed(cut.headers().iter().map(|(c, h)| (*c, h.height())));
-              let advanced = node.borrow_mut().advance(&cut);
-              blocks.notify_waiters();
-              mining::refresh();
-              let progress = advanced
-                .into_iter()
-                .map(|(chain, r)| (chain, r.map_err(|e| Failure::of(&e))))
-                .collect();
-              if report.send(progress).is_err() {
-                break;
-              }
-            }
-          });
-          if mines {
-            tokio::task::spawn_local(mining::run());
-            tokio::task::spawn_local(mining::produce());
+          spawn_cut_loop(
+            incoming,
+            report,
+            Arc::clone(&node),
+            coordinator.clone(),
+            metrics,
+            blocks,
+          );
+          if let Some(m) = coordinator {
+            tokio::spawn(m.clone().run());
+            tokio::spawn(m.produce());
           }
-          if let Some(backups) = backups {
-            tokio::task::spawn_local(backups);
+          if let Some(task) = backup_task {
+            tokio::spawn(task);
           }
           axum::serve(
             tokio::net::TcpListener::from_std(listener)?,
@@ -349,4 +327,46 @@ impl Running {
       "the node's thread no longer listens".to_owned()
     }
   }
+}
+
+fn spawn_cut_loop(
+  mut incoming: channel::UnboundedReceiver<Cut>,
+  report: mpsc::Sender<Progress>,
+  node: Arc<Node>,
+  mining: Option<Mining>,
+  metrics: Arc<crate::metrics::Metrics>,
+  blocks: Arc<Notify>,
+) {
+  tokio::spawn(async move {
+    while let Some(cut) = incoming.recv().await {
+      let node = Arc::clone(&node);
+      let mining = mining.clone();
+      let metrics = Arc::clone(&metrics);
+      let blocks = Arc::clone(&blocks);
+      let advanced = tokio::task::spawn_blocking(move || {
+        let cut = match &mining {
+          Some(m) => m.joined(cut),
+          None => cut,
+        };
+        metrics.followed(cut.headers().iter().map(|(c, h)| (*c, h.height())));
+        let advanced = node.advance(&cut);
+        blocks.notify_waiters();
+        if let Some(m) = &mining {
+          m.refresh();
+        }
+        advanced
+      })
+      .await;
+      let Ok(advanced) = advanced else {
+        break;
+      };
+      let progress = advanced
+        .into_iter()
+        .map(|(chain, r)| (chain, r.map_err(|e| Failure::of(&e))))
+        .collect();
+      if report.send(progress).is_err() {
+        break;
+      }
+    }
+  });
 }

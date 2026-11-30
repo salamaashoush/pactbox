@@ -118,8 +118,16 @@ impl PactDb for BlockDb {
     self.inner.borrow_mut().discard_scope()
   }
 
+  fn commit_scope(&mut self) -> Result<(), DbError> {
+    self.inner.borrow_mut().commit_scope()
+  }
+
   fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError> {
     self.inner.borrow_mut().rewind_scope(at)
+  }
+
+  fn compact_before(&mut self, at: TxId) -> Result<u64, DbError> {
+    self.inner.borrow_mut().compact_before(at)
   }
 
   fn create_user_table(&mut self, table: &TableName) -> Result<(), DbError> {

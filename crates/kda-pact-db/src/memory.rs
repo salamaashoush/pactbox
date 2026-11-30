@@ -304,6 +304,22 @@ impl PactDb for MemoryDb {
     Ok(())
   }
 
+  fn commit_scope(&mut self) -> Result<(), DbError> {
+    if self.tx.is_some() {
+      return Err(DbError::Backend("a scope closes outside any transaction".into()));
+    }
+    let Some(scope) = self.scope.take() else {
+      return Err(DbError::NotInTx("commit"));
+    };
+    if let Some(history) = &mut self.history {
+      let keep = history.partition_point(|(id, _)| *id < scope.start);
+      history.truncate(keep);
+      history.extend(scope.undo);
+    }
+    self.logs.clear();
+    Ok(())
+  }
+
   fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError> {
     if self.tx.is_some() {
       return Err(DbError::Backend("a scope rewinds outside any transaction".into()));

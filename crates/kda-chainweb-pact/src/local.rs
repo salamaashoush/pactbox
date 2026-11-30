@@ -151,21 +151,26 @@ impl<'a> LocalCommand<'a> {
     );
     // Chainweb runs the purchase, payload and redemption as transactions of
     // a block it then discards, so the payload sees the purchase.
-    let mut result = apply_command(state.machine(), block, settings, miner, &sub).unwrap_or_else(|e| CommandResult {
-      req_key: sub.req_key.into(),
-      tx_id: None,
-      result: PactResult::Failure(OnChainError {
-        error_type: "EvalError".to_owned(),
-        message: e.to_string().chars().take(256).collect(),
-        info: ErrorInfo { origin: None, line: 0 },
-      }),
-      gas: sub.payload.meta.gas_limit,
-      logs: None,
-      continuation: None,
-      meta_data: None,
-      events: Vec::new(),
-    });
-    result.meta_data = Some(data);
+    let result = match apply_command(state.machine(), block, settings, miner, &sub) {
+      Ok(mut result) => {
+        result.meta_data = Some(data);
+        result
+      },
+      Err(e) => CommandResult {
+        req_key: sub.req_key.into(),
+        tx_id: None,
+        result: PactResult::Failure(OnChainError {
+          error_type: "EvalError".to_owned(),
+          message: e.to_string().chars().take(256).collect(),
+          info: ErrorInfo { origin: None, line: 0 },
+        }),
+        gas: sub.payload.meta.gas_limit,
+        logs: None,
+        continuation: None,
+        meta_data: None,
+        events: Vec::new(),
+      },
+    };
     LocalResult::Preflight(result)
   }
 }

@@ -41,7 +41,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-use crate::backend::{Backend, Internal, with_backend};
+use crate::backend::{Backend, Internal};
 use crate::headers::{P2P_HEADERS, cut_json};
 use crate::http::{natural, query};
 use crate::http::{plain, stamp, status, typed};
@@ -68,6 +68,7 @@ pub type Probe = Arc<dyn Fn(&PeerInfo, NetworkId) -> Result<(), String> + Send +
 
 /// What the P2P routes need besides the backend.
 pub struct P2p {
+  pub backend: Arc<dyn Backend>,
   pub peers: Peers,
   /// Where cuts peers put go.
   pub offered: Sender<CutHashes>,
@@ -75,7 +76,7 @@ pub struct P2p {
   pub throttles: Throttles,
 }
 
-/// The P2P API over the backend installed on the serving thread.
+/// The P2P API over `p2p.backend`.
 pub fn p2p_router(p2p: P2p) -> Router {
   Router::new().fallback(handle).with_state(Arc::new(p2p))
 }
@@ -195,8 +196,9 @@ enum Endpoint {
   Pending(ChainId),
 }
 
-fn endpoint(s: &[&str]) -> Option<Endpoint> {
-  let (name, graph) = with_backend(|b| (b.version().name.clone(), b.version().graph.clone()))?;
+fn endpoint(b: &dyn Backend, s: &[&str]) -> Option<Endpoint> {
+  let version = b.version();
+  let (name, graph) = (&version.name, &version.graph);
   if s == ["config"] {
     return Some(Endpoint::Config);
   }
@@ -235,8 +237,9 @@ fn endpoint(s: &[&str]) -> Option<Endpoint> {
 }
 
 async fn route(p2p: &P2p, segments: Vec<String>, req: Request) -> Result<Response, Failure> {
+  let b = &*p2p.backend;
   let s: Vec<&str> = segments.iter().map(String::as_str).collect();
-  let Some(ep) = endpoint(&s) else {
+  let Some(ep) = endpoint(b, &s) else {
     return Ok(status(StatusCode::NOT_FOUND));
   };
   let method = req.method().clone();
@@ -245,12 +248,12 @@ async fn route(p2p: &P2p, segments: Vec<String>, req: Request) -> Result<Respons
   let accept = accept.as_deref();
   let q = query(&req);
   match ep {
-    Endpoint::Config if get => match with_backend(|b| b.config()).flatten() {
+    Endpoint::Config if get => match b.config() {
       Some(config) => Ok(json_get(accept, config)),
       None => Ok(status(StatusCode::NOT_FOUND)),
     },
     Endpoint::Cut if get => parsed(&q, "maxheight", natural)
-      .and_then(|max| backend(|b| cut_json(b, max)))
+      .and_then(|max| backend(cut_json(b, max)))
       .map(|cut| json_get(accept, cut)),
     Endpoint::Cut if method == Method::PUT => {
       let text = body_within(req, &API, REQUEST_SIZE_LIMIT).await?;
@@ -266,34 +269,34 @@ async fn route(p2p: &P2p, segments: Vec<String>, req: Request) -> Result<Respons
       let text = body_within(req, &API, REQUEST_SIZE_LIMIT).await?;
       Ok(put_peer(p2p, network, &text).await)
     },
-    Endpoint::Headers(cid) if get => headers(accept, &q, cid, P2P_HEADERS, Items::Headers),
-    Endpoint::Header(cid, hash) if get => header(accept, cid, hash, P2P_HEADERS),
+    Endpoint::Headers(cid) if get => headers(b, accept, &q, cid, P2P_HEADERS, Items::Headers),
+    Endpoint::Header(cid, hash) if get => header(b, accept, cid, hash, P2P_HEADERS),
     Endpoint::BadHeader(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockHash")),
     Endpoint::Branch(cid) if method == Method::POST => {
-      branch_request(req, accept, &q, cid, P2P_HEADERS, Items::Headers).await
+      branch_request(b, req, accept, &q, cid, P2P_HEADERS, Items::Headers).await
     },
-    Endpoint::Payload(cid, hash) if get => payload(accept, &q, cid, hash, false),
-    Endpoint::Outputs(cid, hash) if get => payload(accept, &q, cid, hash, true),
+    Endpoint::Payload(cid, hash) if get => payload(b, accept, &q, cid, hash, false),
+    Endpoint::Outputs(cid, hash) if get => payload(b, accept, &q, cid, hash, true),
     Endpoint::BadPayload(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockPayloadHash")),
-    Endpoint::PayloadBatch(cid) if method == Method::POST => payload_batch(req, accept, cid, false, 0).await,
-    Endpoint::OutputsBatch(cid) if method == Method::POST => payload_batch(req, accept, cid, true, 0).await,
+    Endpoint::PayloadBatch(cid) if method == Method::POST => payload_batch(b, req, accept, cid, false, 0).await,
+    Endpoint::OutputsBatch(cid) if method == Method::POST => payload_batch(b, req, accept, cid, true, 0).await,
     Endpoint::Insert(cid) if method == Method::PUT => {
       let text = body_within(req, &API, REQUEST_SIZE_LIMIT).await?;
-      insert(cid, &text)
+      insert(p2p, cid, &text).await
     },
     Endpoint::Member(cid) if method == Method::POST => {
       let hashes = hashes_body(req).await?;
-      Ok(mempool(|b| b.mempool_member(cid, &hashes).map(|m| members_json(&m))))
+      Ok(mempool(b.mempool_member(cid, &hashes).map(|m| members_json(&m))))
     },
     Endpoint::Lookup(cid) if method == Method::POST => {
       let hashes = hashes_body(req).await?;
-      Ok(mempool(|b| b.mempool_lookup(cid, &hashes).map(|r| lookups_json(&r))))
+      Ok(mempool(b.mempool_lookup(cid, &hashes).map(|r| lookups_json(&r))))
     },
     Endpoint::Pending(cid) if method == Method::POST => {
       let nonce = parsed(&q, "nonce", integer)?;
       let since = parsed(&q, "since", integer)?;
       let mark = nonce.zip(since).map(|(nonce, tx_id)| HighwaterMark { nonce, tx_id });
-      Ok(mempool(|b| b.mempool_pending(cid, mark).map(|p| p.to_json())))
+      Ok(mempool(b.mempool_pending(cid, mark).map(|p| p.to_json())))
     },
     _ => Ok(status(StatusCode::METHOD_NOT_ALLOWED)),
   }
@@ -340,7 +343,7 @@ async fn put_peer(p2p: &P2p, network: NetworkId, text: &str) -> Response {
     return invalid("IsLocalPeerAddress".to_owned());
   }
   if !known {
-    let validates = with_backend(|b| b.version().peer_validation).unwrap_or(true);
+    let validates = p2p.backend.version().peer_validation;
     if validates && info.address.is_reserved() {
       return invalid("IsReservedHostAddress".to_owned());
     }
@@ -370,7 +373,7 @@ async fn hashes_body(req: Request) -> Result<Vec<PactHash>, Failure> {
 
 /// `insert`: each transaction decoded as the mempool's codec does, then
 /// handed to the chain's mempool and its checks.
-fn insert(cid: ChainId, text: &str) -> Result<Response, Failure> {
+async fn insert(p2p: &P2p, cid: ChainId, text: &str) -> Result<Response, Failure> {
   let encoded =
     parse_transactions(text).ok_or_else(|| Failure::from(decode_failure("Error in $: parsing [Text] failed")))?;
   let txs = encoded
@@ -378,15 +381,18 @@ fn insert(cid: ChainId, text: &str) -> Result<Response, Failure> {
     .map(|t| Transaction::decode(t.as_bytes()))
     .collect::<Result<Vec<_>, _>>()
     .map_err(|e| Failure::from(refused(format!("DecodeException {e:?}"))))?;
-  Ok(mempool(|b| b.mempool_insert(cid, txs).map(|()| String::new())))
+  let b = Arc::clone(&p2p.backend);
+  let res = tokio::task::spawn_blocking(move || b.mempool_insert(cid, txs).map(|()| String::new()))
+    .await
+    .map_err(|_| Failure::from(status(StatusCode::INTERNAL_SERVER_ERROR)))?;
+  Ok(mempool(res))
 }
 
 /// A mempool answer, or Chainweb's `handleErrs`: a 400 with the failure's
 /// text.
-fn mempool(f: impl FnOnce(&mut dyn Backend) -> Result<String, Internal>) -> Response {
-  match with_backend(f) {
-    Some(Ok(json)) => typed(StatusCode::OK, JSON_UTF8.header, json),
-    Some(Err(e)) => refused(e.0),
-    None => status(StatusCode::INTERNAL_SERVER_ERROR),
+fn mempool(result: Result<String, Internal>) -> Response {
+  match result {
+    Ok(json) => typed(StatusCode::OK, JSON_UTF8.header, json),
+    Err(e) => refused(e.0),
   }
 }

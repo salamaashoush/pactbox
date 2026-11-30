@@ -6,7 +6,7 @@ mod tests {
   use std::sync::Arc;
 
   use kda_pact_db::{DbError, ExecutionMode, MemoryDb, PactDb, StoredModule, TxId, WriteSemantics, WriteType};
-  use kda_pact_db_sqlite::SqliteDb;
+  use kda_pact_db_sqlite::{Pragmas, SqliteDb, SqliteSnapshot};
   use kda_pact_ir::Locations;
   use kda_pact_num::Integer;
   use kda_pact_value::{Field, ModuleName, NamespaceName, Object, PactValue, TableName, Text};
@@ -219,5 +219,130 @@ mod tests {
     db.begin_scope_at(TxId(1)).unwrap();
     assert_eq!(a(&mut db, "t", "k"), Some(1));
     db.discard_scope().unwrap();
+  }
+
+  fn commits_rewound_scope(db: &mut dyn PactDb) {
+    commit(db, |db| {
+      db.create_user_table(&table("t")).unwrap();
+      db.write_row(WriteType::Insert, &table("t"), "k", row(1)).unwrap();
+    });
+    commit(db, |db| {
+      db.write_row(WriteType::Write, &table("t"), "k", row(2)).unwrap();
+      db.write_row(WriteType::Insert, &table("t"), "old", row(99)).unwrap();
+    });
+    assert_eq!(db.tx_id(), TxId(2));
+
+    // Rewind to TxId(1) inside a scope, write an alternative branch, and commit it.
+    db.begin_scope_at(TxId(1)).unwrap();
+    commit(db, |db| {
+      db.write_row(WriteType::Write, &table("t"), "k", row(10)).unwrap();
+      db.write_row(WriteType::Insert, &table("t"), "new", row(42)).unwrap();
+    });
+    commit(db, |db| {
+      db.write_row(WriteType::Write, &table("t"), "k", row(20)).unwrap();
+    });
+    db.commit_scope().unwrap();
+
+    assert_eq!(db.tx_id(), TxId(3));
+    assert_eq!(a(db, "t", "k"), Some(20));
+    assert_eq!(a(db, "t", "old"), None);
+    assert_eq!(a(db, "t", "new"), Some(42));
+
+    // Historical reads see the committed fork, not the discarded branch.
+    db.begin_scope_at(TxId(2)).unwrap();
+    assert_eq!(a(db, "t", "k"), Some(10));
+    assert_eq!(a(db, "t", "old"), None);
+    assert_eq!(a(db, "t", "new"), Some(42));
+    db.discard_scope().unwrap();
+
+    db.begin_scope_at(TxId(1)).unwrap();
+    assert_eq!(a(db, "t", "k"), Some(1));
+    assert_eq!(a(db, "t", "new"), None);
+    db.discard_scope().unwrap();
+  }
+
+  #[test]
+  fn memory_commits_a_rewound_scope() {
+    let mut db = MemoryDb::new(WriteSemantics::Merge, Locations::Line).with_history();
+    commits_rewound_scope(&mut db);
+  }
+
+  #[test]
+  fn sqlite_commits_a_rewound_scope() {
+    let mut db = SqliteDb::open_in_memory(Locations::Line).unwrap();
+    commits_rewound_scope(&mut db);
+  }
+
+  #[test]
+  fn sqlite_snapshot_reads_wal_concurrently_without_blocking_writer() {
+    let path = std::env::temp_dir().join(format!("kda-pact-db-snapshot-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut writer = SqliteDb::open(&path, Pragmas::Wal, Locations::Line).unwrap();
+    let (v1, v2) = (module_version(2), module_version(12));
+    let (h1, h2) = (Some(v1.hash().to_string()), Some(v2.hash().to_string()));
+    commit(&mut writer, |db| {
+      db.create_user_table(&table("t")).unwrap();
+      db.write_row(WriteType::Insert, &table("t"), "k", row(1)).unwrap();
+      db.write_module(&module_name(), v1).unwrap();
+    });
+    commit(&mut writer, |db| {
+      db.write_row(WriteType::Write, &table("t"), "k", row(2)).unwrap();
+      db.create_user_table(&table("u")).unwrap();
+      db.write_row(WriteType::Insert, &table("u"), "x", row(7)).unwrap();
+      db.write_module(&module_name(), v2).unwrap();
+    });
+
+    // Spawn 4 concurrent read-only snapshot threads reading different historical
+    // points and performing isolated preflight-style overlay writes at the same time.
+    let mut handles = Vec::new();
+    for worker in 0..4 {
+      let path = path.clone();
+      let h1 = h1.clone();
+      let h2 = h2.clone();
+      handles.push(std::thread::spawn(move || {
+        let mut snap = SqliteSnapshot::open(&path, Locations::Line).unwrap();
+        // Historical read as of TxId(1): table `u` did not exist yet, `k` = 1, module = v1.
+        snap.begin_scope_at(TxId(1)).unwrap();
+        assert_eq!(a(&mut snap, "t", "k"), Some(1));
+        assert!(snap.read_row(&table("u"), "x").is_err());
+        assert_eq!(module_hash(&mut snap), h1);
+        // Overlay write inside a transactional tx stays isolated to this snapshot.
+        snap.begin_tx(ExecutionMode::Transactional).unwrap();
+        snap
+          .write_row(WriteType::Write, &table("t"), "k", row(100 + worker))
+          .unwrap();
+        snap.commit_tx().unwrap();
+        assert_eq!(a(&mut snap, "t", "k"), Some(100 + worker));
+        snap.discard_scope().unwrap();
+
+        // Latest read as of TxId(2): sees table `u`, `k` = 2, module = v2.
+        snap.begin_scope_at(TxId(2)).unwrap();
+        assert_eq!(a(&mut snap, "t", "k"), Some(2));
+        assert_eq!(a(&mut snap, "u", "x"), Some(7));
+        assert_eq!(module_hash(&mut snap), h2);
+        snap.discard_scope().unwrap();
+      }));
+    }
+    // Meanwhile the writer commits another transaction concurrently.
+    commit(&mut writer, |db| {
+      db.write_row(WriteType::Write, &table("t"), "k", row(3)).unwrap();
+    });
+    for h in handles {
+      h.join().unwrap();
+    }
+
+    // Online compaction on the live WAL connection drops superseded row (k=1) before TxId(2).
+    let dropped = writer.compact_before(TxId(2)).unwrap();
+    assert!(dropped >= 1);
+    assert_eq!(a(&mut writer, "t", "k"), Some(3));
+    let mut snap = SqliteSnapshot::open(&path, Locations::Line).unwrap();
+    snap.begin_scope_at(TxId(3)).unwrap();
+    assert_eq!(a(&mut snap, "t", "k"), Some(3));
+    snap.discard_scope().unwrap();
+    drop(snap);
+    drop(writer);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+    let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
   }
 }

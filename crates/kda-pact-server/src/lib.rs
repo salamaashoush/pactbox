@@ -137,37 +137,38 @@ impl Server {
     let network = config.network();
     let version = network.version.clone();
     let blocks = Arc::new(tokio::sync::Notify::new());
+    let backend: Arc<dyn kda_chainweb_rest::Backend> = Arc::new(
+      kda_pact_network::NetworkBackend::spawn(move || {
+        let mut network = kda_pact_network::Network::new(network).map_err(|e| e.to_string())?;
+        network.start_producing();
+        Ok(network)
+      })
+      .map_err(ServerError::Network)?,
+    );
     let index = config.indexer.as_ref();
-    let linked = index.map(|_| kda_chainweb_indexer::backend_link(&config.network_id, Arc::clone(&blocks)));
+    let linked = index.map(|_| kda_chainweb_indexer::backend_link(Arc::clone(&backend), Arc::clone(&blocks)));
     let (link, task) = match linked {
       Some((link, task, woken)) => (Some((link, woken)), Some(task)),
       None => (None, None),
     };
     let on_demand = matches!(config.mining, MiningMode::OnDemand(_));
     let producing = Arc::clone(&blocks);
+    let producing_backend = Arc::clone(&backend);
     let startup: exec::Startup = Box::new(move || {
       if on_demand {
-        node::produce(producing);
+        node::produce(producing_backend, producing);
       }
       if let Some(task) = task {
         tokio::spawn(task.run());
       }
     });
-    let thread = exec::spawn_server(
-      move || {
-        let mut network = kda_pact_network::Network::new(network).map_err(|e| e.to_string())?;
-        network.start_producing();
-        kda_chainweb_rest::install(Box::new(network));
-        Ok(())
-      },
-      startup,
-    )
-    .map_err(ServerError::Network)?;
+    let thread = exec::spawn_server(move || Ok(()), startup).map_err(ServerError::Network)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))
       .await
       .map_err(ServerError::Bind)?;
     let log = Arc::new(log);
     let mut router = kda_chainweb_rest::router(Service {
+      backend,
       log: Arc::clone(&log),
       blocks,
     });

@@ -1,10 +1,9 @@
-//! The node as a backend of Chainweb's service and P2P APIs
+//! The node as a thread-safe backend of Chainweb's service and P2P APIs
 //! (`kda-chainweb-rest`): headers and payloads from its store, the cut of
 //! what Pact has run, and each chain's Pact service and mempool.
 
-use std::cell::RefCell;
 use std::ops::Bound;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
@@ -16,26 +15,28 @@ use kda_chainweb_version::{ChainId, ChainwebVersion};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
+use crate::mining::Mining;
 use crate::node::{Local, Node, NodeError, Proof, Submission};
 
-/// A node served on the thread that owns it, alongside whatever else runs
-/// there (bringing it to the cut it follows).
+/// A thread-safe node served over Chainweb's service and P2P APIs.
 pub struct Served {
-  node: Rc<RefCell<Node>>,
+  node: Arc<Node>,
   version: ChainwebVersion,
   header_stream: bool,
   config: Option<String>,
+  mining: Option<Mining>,
 }
 
 impl Served {
   #[must_use]
-  pub fn new(node: Rc<RefCell<Node>>) -> Self {
-    let version = node.borrow().version().clone();
+  pub fn new(node: Arc<Node>) -> Self {
+    let version = node.version().clone();
     Self {
       node,
       version,
       header_stream: false,
       config: None,
+      mining: None,
     }
   }
 
@@ -54,6 +55,14 @@ impl Served {
     self.config = config;
     self
   }
+
+  /// Notifies `mining`'s in-node schedule whenever transactions are inserted
+  /// via `/send` or P2P mempool sync.
+  #[must_use]
+  pub(crate) fn with_mining(mut self, mining: Option<Mining>) -> Self {
+    self.mining = mining;
+    self
+  }
 }
 
 fn internal(e: impl std::fmt::Display) -> Internal {
@@ -66,27 +75,17 @@ impl Backend for Served {
   }
 
   fn heads(&self) -> Result<Vec<BlockHeader>, Internal> {
-    Ok(
-      self
-        .node
-        .borrow()
-        .store()
-        .cut()
-        .map_err(internal)?
-        .into_values()
-        .collect(),
-    )
+    Ok(self.node.store().cut().map_err(internal)?.into_values().collect())
   }
 
   fn on_branch(&self, chain: ChainId, height: u64) -> Result<Option<BlockHeader>, Internal> {
-    self.node.borrow().store().on_branch(chain, height).map_err(internal)
+    self.node.store().on_branch(chain, height).map_err(internal)
   }
 
   fn header(&self, chain: ChainId, hash: &BlockHash) -> Result<Option<BlockHeader>, Internal> {
     Ok(
       self
         .node
-        .borrow()
         .store()
         .header(hash)
         .map_err(internal)?
@@ -103,39 +102,36 @@ impl Backend for Served {
   ) -> Result<Vec<BlockHeader>, Internal> {
     self
       .node
-      .borrow()
       .store()
       .headers_from(chain, from, max, limit)
       .map_err(internal)
   }
 
   fn payload(&self, _chain: ChainId, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, Internal> {
-    self.node.borrow().store().payload(hash).map_err(internal)
+    self.node.store().payload(hash).map_err(internal)
   }
 
-  fn send(&mut self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused> {
-    let keys = self.node.borrow_mut().submit(chain, commands).map_err(|e| match e {
+  fn send(&self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused> {
+    let keys = self.node.submit(chain, commands).map_err(|e| match e {
       Submission::Unreadable(e) => Refused::Bad(e.to_string()),
       Submission::Rejected(e) => Refused::Bad(e.to_string()),
       Submission::Node(e) => Refused::Internal(internal(e)),
     })?;
-    crate::mining::inserted(chain);
+    if let Some(mining) = &self.mining {
+      mining.inserted(chain);
+    }
     Ok(keys)
   }
 
-  fn local(&mut self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Refused> {
-    self
-      .node
-      .borrow_mut()
-      .local(chain, command, options)
-      .map_err(|e| match e {
-        Local::Invalid(e) => Refused::Bad(e.to_string()),
-        Local::Node(e) => Refused::Internal(internal(e)),
-      })
+  fn local(&self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Refused> {
+    self.node.local(chain, command, options).map_err(|e| match e {
+      Local::Invalid(e) => Refused::Bad(e.to_string()),
+      Local::Node(e) => Refused::Internal(internal(e)),
+    })
   }
 
   fn poll(&self, chain: ChainId, key: &PactHash, depth: u64) -> Result<Option<CommandResult>, Internal> {
-    match self.node.borrow().poll(chain, key, depth) {
+    match self.node.poll(chain, key, depth) {
       Err(NodeError::NotRunning(_)) => Ok(None),
       r => r.map_err(internal),
     }
@@ -145,7 +141,6 @@ impl Backend for Served {
     Ok(
       self
         .node
-        .borrow()
         .store()
         .locate(chain, key)
         .map_err(internal)?
@@ -153,8 +148,8 @@ impl Backend for Served {
     )
   }
 
-  fn spv(&mut self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure> {
-    self.node.borrow().spv_proof(chain, key, target).map_err(|e| match e {
+  fn spv(&self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure> {
+    self.node.spv_proof(chain, key, target).map_err(|e| match e {
       Proof::Proof(e) => SpvFailure::Proof(e),
       Proof::Node(e) => SpvFailure::Internal(internal(e)),
     })
@@ -169,32 +164,22 @@ impl Backend for Served {
   }
 
   fn mempool_pending(&self, chain: ChainId, since: Option<HighwaterMark>) -> Result<PendingTransactions, Internal> {
-    Ok(self.node.borrow().mempool(chain).map_err(internal)?.get_pending(since))
+    self.node.mempool_pending(chain, since).map_err(internal)
   }
 
   fn mempool_member(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<bool>, Internal> {
-    Ok(self.node.borrow().mempool(chain).map_err(internal)?.member(hashes))
+    self.node.mempool_member(chain, hashes).map_err(internal)
   }
 
   fn mempool_lookup(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<LookupResult<String>>, Internal> {
-    let node = self.node.borrow();
-    let pool = node.mempool(chain).map_err(internal)?;
-    Ok(
-      pool
-        .lookup(hashes)
-        .into_iter()
-        .map(|r| r.map(Transaction::encode))
-        .collect(),
-    )
+    self.node.mempool_lookup(chain, hashes).map_err(internal)
   }
 
-  fn mempool_insert(&mut self, chain: ChainId, txs: Vec<Transaction>) -> Result<(), Internal> {
-    self
-      .node
-      .borrow_mut()
-      .with_pool(chain, |pool| pool.insert(txs))
-      .map_err(internal)?;
-    crate::mining::inserted(chain);
+  fn mempool_insert(&self, chain: ChainId, txs: Vec<Transaction>) -> Result<(), Internal> {
+    self.node.mempool_insert(chain, txs).map_err(internal)?;
+    if let Some(mining) = &self.mining {
+      mining.inserted(chain);
+    }
     Ok(())
   }
 }

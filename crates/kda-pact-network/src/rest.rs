@@ -1,9 +1,13 @@
-//! The network as a backend of Chainweb's service API. On demand
-//! ([`crate::Mining::OnDemand`]), each `/send` batch is a transaction for
-//! the mining schedule, which seals what is due at once and is asked again
-//! when it said ([`Backend::produce`]).
+//! The network as a thread-safe backend of Chainweb's service API
+//! (`NetworkBackend`). `Network` itself is `!Send`, so `NetworkBackend` owns
+//! it on a dedicated thread and answers [`Backend`] requests over a channel.
+//! On demand ([`crate::Mining::OnDemand`]), each `/send` batch is a
+//! transaction for the mining schedule, which seals what is due at once and
+//! is asked again when it said ([`Backend::produce`]).
 
 use std::ops::{Bound, RangeBounds};
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
@@ -17,31 +21,107 @@ use kda_pact_crypto::PactHash;
 
 use crate::network::Network;
 
-impl Backend for Network {
+type Job = Box<dyn FnOnce(&mut Network) + Send>;
+
+/// A `Send + Sync` Chainweb REST [`Backend`] backed by a [`Network`] running
+/// on a dedicated thread.
+pub struct NetworkBackend {
+  version: ChainwebVersion,
+  jobs: Mutex<Option<mpsc::Sender<Job>>>,
+  thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl NetworkBackend {
+  /// Builds the [`Network`] on a dedicated thread using `init`.
+  ///
+  /// # Errors
+  ///
+  /// `init`'s error or failing to spawn the thread.
+  pub fn spawn(init: impl FnOnce() -> Result<Network, String> + Send + 'static) -> Result<Self, String> {
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<ChainwebVersion, String>>();
+    let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
+    let thread = std::thread::Builder::new()
+      .name("pact-network".to_owned())
+      .spawn(move || {
+        let mut net = match init() {
+          Ok(net) => {
+            let version = net.version().clone();
+            if ready_tx.send(Ok(version)).is_err() {
+              return;
+            }
+            net
+          },
+          Err(e) => {
+            let _ = ready_tx.send(Err(e));
+            return;
+          },
+        };
+        while let Ok(job) = jobs_rx.recv() {
+          job(&mut net);
+        }
+      })
+      .map_err(|e| e.to_string())?;
+    let version = ready_rx
+      .recv()
+      .map_err(|_| "the network thread stopped before starting".to_owned())??;
+    Ok(Self {
+      version,
+      jobs: Mutex::new(Some(jobs_tx)),
+      thread: Mutex::new(Some(thread)),
+    })
+  }
+
+  fn call<T: Send + 'static>(&self, f: impl FnOnce(&mut Network) -> T + Send + 'static) -> Result<T, Internal> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let sent = {
+      let guard = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+      guard
+        .as_ref()
+        .ok_or_else(|| Internal("the network thread has stopped".to_owned()))?
+        .send(Box::new(move |net| {
+          let _ = tx.send(f(net));
+        }))
+    };
+    sent.map_err(|_| Internal("the network thread has stopped".to_owned()))?;
+    rx.recv()
+      .map_err(|_| Internal("the network thread has stopped".to_owned()))
+  }
+}
+
+impl Drop for NetworkBackend {
+  fn drop(&mut self) {
+    if let Ok(mut guard) = self.jobs.lock() {
+      guard.take();
+    }
+    if let Ok(mut guard) = self.thread.lock()
+      && let Some(handle) = guard.take()
+    {
+      let _ = handle.join();
+    }
+  }
+}
+
+impl Backend for NetworkBackend {
   fn version(&self) -> &ChainwebVersion {
-    Network::version(self)
+    &self.version
   }
 
   fn heads(&self) -> Result<Vec<BlockHeader>, Internal> {
-    Ok(self.chains().iter().map(|c| c.head().header.clone()).collect())
+    self.call(|net| net.chains().iter().map(|c| c.head().header.clone()).collect())
   }
 
   fn on_branch(&self, chain: ChainId, height: u64) -> Result<Option<BlockHeader>, Internal> {
-    Ok(
-      self
-        .chain(chain)
-        .and_then(|c| c.block(height))
-        .map(|b| b.header.clone()),
-    )
+    self.call(move |net| net.chain(chain).and_then(|c| c.block(height)).map(|b| b.header.clone()))
   }
 
   fn header(&self, chain: ChainId, hash: &BlockHash) -> Result<Option<BlockHeader>, Internal> {
-    Ok(
-      self
+    let hash = *hash;
+    self.call(move |net| {
+      net
         .chain(chain)
-        .and_then(|c| c.block_by_hash(hash))
-        .map(|b| b.header.clone()),
-    )
+        .and_then(|c| c.block_by_hash(&hash))
+        .map(|b| b.header.clone())
+    })
   }
 
   fn headers_from(
@@ -51,10 +131,10 @@ impl Backend for Network {
     max: Option<u64>,
     limit: usize,
   ) -> Result<Vec<BlockHeader>, Internal> {
-    let Some(chain) = self.chain(chain) else {
-      return Ok(Vec::new());
-    };
-    Ok(
+    self.call(move |net| {
+      let Some(chain) = net.chain(chain) else {
+        return Vec::new();
+      };
       chain
         .blocks()
         .iter()
@@ -63,54 +143,79 @@ impl Backend for Network {
         .take_while(|h| max.is_none_or(|m| h.height() <= m))
         .take(limit)
         .cloned()
-        .collect(),
-    )
+        .collect()
+    })
   }
 
   fn payload(&self, chain: ChainId, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, Internal> {
-    Ok(
-      self
+    let hash = *hash;
+    self.call(move |net| {
+      net
         .chain(chain)
-        .and_then(|c| c.blocks().iter().find(|b| b.payload.hash == *hash))
+        .and_then(|c| c.blocks().iter().find(|b| b.payload.hash == hash))
         .map(|b| PayloadWithOutputs {
           transactions: b.transactions.clone(),
           outputs: b.outputs.clone(),
           payload: b.payload,
-        }),
-    )
+        })
+    })
   }
 
-  fn send(&mut self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused> {
+  fn send(&self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused> {
+    let commands = commands.to_vec();
     self
-      .submit_batch(chain, commands)
-      .map_err(|e| Refused::Bad(e.to_string()))
+      .call(move |net| {
+        net
+          .submit_batch(chain, &commands)
+          .map_err(|e| Refused::Bad(e.to_string()))
+      })
+      .map_err(Refused::Internal)?
   }
 
-  fn local(&mut self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Refused> {
-    Network::local(self, chain, command, options).map_err(|e| Refused::Bad(e.to_string()))
+  fn local(&self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Refused> {
+    let command = command.clone();
+    self
+      .call(move |net| Network::local(net, chain, &command, options).map_err(|e| Refused::Bad(e.to_string())))
+      .map_err(Refused::Internal)?
   }
 
   fn poll(&self, chain: ChainId, key: &PactHash, depth: u64) -> Result<Option<CommandResult>, Internal> {
-    Ok(self.poll_confirmed(chain, key, depth))
+    let key = *key;
+    self.call(move |net| net.poll_confirmed(chain, &key, depth))
   }
 
   fn locate(&self, chain: ChainId, key: &PactHash) -> Result<Option<BlockHeader>, Internal> {
-    Ok(self.chain(chain).and_then(|c| {
-      let (height, _) = c.locate(key)?;
-      Some(c.block(height)?.header.clone())
-    }))
+    let key = *key;
+    self.call(move |net| {
+      net.chain(chain).and_then(|c| {
+        let (height, _) = c.locate(&key)?;
+        Some(c.block(height)?.header.clone())
+      })
+    })
   }
 
-  fn spv(&mut self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure> {
-    self.spv_proof(chain, key, target).map_err(SpvFailure::Proof)
+  fn spv(&self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure> {
+    let key = *key;
+    self
+      .call(move |net| net.spv_proof(chain, &key, target).map_err(SpvFailure::Proof))
+      .map_err(SpvFailure::Internal)?
   }
 
-  fn make_blocks(&mut self, rounds: u64) -> Option<Result<(), Internal>> {
-    let mined = (0..rounds).try_for_each(|_| self.mine());
-    Some(mined.map_err(|e| Internal(e.to_string())))
+  fn make_blocks(&self, rounds: u64) -> Option<Result<(), Internal>> {
+    let r = self
+      .call(move |net| {
+        (0..rounds)
+          .try_for_each(|_| net.mine())
+          .map_err(|e| Internal(e.to_string()))
+      })
+      .and_then(|inner| inner);
+    Some(r)
   }
 
-  fn produce(&mut self) -> Option<Result<Option<Duration>, Internal>> {
-    Some(Network::produce(self).map_err(|e| Internal(e.to_string())))
+  fn produce(&self) -> Option<Result<Option<Duration>, Internal>> {
+    let r = self
+      .call(|net| Network::produce(net).map_err(|e| Internal(e.to_string())))
+      .and_then(|inner| inner);
+    Some(r)
   }
 }

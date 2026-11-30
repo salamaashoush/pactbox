@@ -15,6 +15,7 @@ mod p2p;
 mod rest;
 mod serve;
 mod shadow;
+mod worker;
 
 pub use follow::{FollowError, Follower, Round, Start};
 pub use metrics::Metrics;

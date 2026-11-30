@@ -10,24 +10,26 @@
 //! What the block writes stays written; a caller that only checks wraps
 //! the call in a scope it discards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, genesis_parent_hash};
 use kda_chainweb_payload::{BlockOutputs, BlockTransactions, PayloadData, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
-use kda_pact_api::{Command, CommandResult, PactResult};
+use kda_pact_api::{Command, CommandResult, PactResult, PactRpc, Payload};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{DbError, LegacyNatives};
+use kda_pact_syntax::{Entry, Parse, parse};
 use kda_pact_value::PactValue;
 use kda_pact_value::json::Json;
 use kda_pact_vm::{ChainData, PactError};
 
 use crate::apply::GasPurchaseFailure;
 use crate::engine::{Engine, GenesisEnv, Pact5};
-use crate::exec::BlockEnv;
+use crate::exec::{BlockEnv, Submitted};
 use crate::miner::{Miner, block_reward};
 use crate::state::PactState;
+use crate::validate::{InsertError, validate_parsed};
 
 /// Whether the block at `height` on `chain` is executed: from the
 /// `pact5` fork's height on, on Pact 5.
@@ -81,6 +83,12 @@ pub enum BlockError {
     index: usize,
     error: String,
   },
+  /// A transaction that failed Chainweb's consensus validation
+  /// (`validateRawChainwebTx`: parse, duplicate, hash, chain, signatures, time).
+  InvalidTransaction {
+    index: usize,
+    error: InsertError,
+  },
   /// A transaction that could not pay for its gas, which no valid block
   /// holds.
   GasPurchase {
@@ -122,6 +130,7 @@ impl fmt::Display for BlockError {
       Self::Genesis(e) => write!(f, "a genesis transaction failed: {e}"),
       Self::Storage(e) => write!(f, "storage: {e:?}"),
       Self::Transaction { index, error } => write!(f, "transaction {index}: {error}"),
+      Self::InvalidTransaction { index, error } => write!(f, "transaction {index}: {error}"),
       Self::GasPurchase { index, failure } => write!(f, "transaction {index}: {failure}"),
       Self::BlockGasLimitExceeded { index, gas_limit } => write!(
         f,
@@ -167,7 +176,8 @@ impl Executor {
   }
 
   /// Runs `header`'s block on `state`, whose state is `parent`'s, and
-  /// checks its outputs against `payload`.
+  /// checks its outputs against `payload`. `in_block` reports whether a
+  /// request key already exists in an earlier block on the chain.
   ///
   /// # Errors
   ///
@@ -180,14 +190,15 @@ impl Executor {
     parent: &BlockHeader,
     header: &BlockHeader,
     payload: &PayloadWithOutputs,
+    in_block: impl Fn(&PactHash) -> bool,
   ) -> Result<Executed, BlockError> {
     let executed = self.run(
       state,
       version,
       parent,
       header,
-      payload.payload.hash,
-      &payload.transactions,
+      (payload.payload.hash, &payload.transactions),
+      in_block,
     )?;
     check(&executed, payload)?;
     Ok(executed)
@@ -208,8 +219,16 @@ impl Executor {
     parent: &BlockHeader,
     header: &BlockHeader,
     data: PayloadData,
+    in_block: impl Fn(&PactHash) -> bool,
   ) -> Result<PayloadWithOutputs, BlockError> {
-    let executed = self.run(state, version, parent, header, data.payload.hash, &data.transactions)?;
+    let executed = self.run(
+      state,
+      version,
+      parent,
+      header,
+      (data.payload.hash, &data.transactions),
+      in_block,
+    )?;
     let expected = data.payload.outputs_hash;
     data
       .with_outputs(executed.outputs)
@@ -226,8 +245,8 @@ impl Executor {
     version: &ChainwebVersion,
     parent: &BlockHeader,
     header: &BlockHeader,
-    payload: PayloadHash,
-    transactions: &BlockTransactions,
+    (payload, transactions): (PayloadHash, &BlockTransactions),
+    in_block: impl Fn(&PactHash) -> bool,
   ) -> Result<Executed, BlockError> {
     if header.parent() != parent.hash() || header.chain() != parent.chain() || header.height() != parent.height() + 1 {
       return Err(BlockError::NotAChild {
@@ -252,7 +271,7 @@ impl Executor {
     }
     set_legacy_natives(state, version, block.chain, height, block.fork_number())?;
     state.begin_block(!block.active(Fork::Chainweb230Pact));
-    let r = execute(&mut self.pact5, state, &block, transactions);
+    let r = execute(&mut self.pact5, state, &block, transactions, in_block);
     state.end_block();
     r
   }
@@ -386,8 +405,9 @@ pub fn validate_block(
   parent: &BlockHeader,
   header: &BlockHeader,
   payload: &PayloadWithOutputs,
+  in_block: impl Fn(&PactHash) -> bool,
 ) -> Result<Executed, BlockError> {
-  Executor::new().validate(state, version, parent, header, payload)
+  Executor::new().validate(state, version, parent, header, payload, in_block)
 }
 
 fn execute(
@@ -395,22 +415,52 @@ fn execute(
   state: &mut PactState,
   block: &BlockEnv<'_>,
   transactions: &BlockTransactions,
+  in_block: impl Fn(&PactHash) -> bool,
 ) -> Result<Executed, BlockError> {
   let height = block.height();
   let miner = Miner::from_json(&transactions.miner_data).ok_or(BlockError::MinerData)?;
-  engine.upgrade(state, block)?;
-  let reward = block_reward(height, block.version.graph_at(height).order());
-  let coinbase = engine.coinbase(state, block, &miner, &reward)?;
-  // Chainweb lowers each command's gas limit to what the block has left.
-  let mut remaining = *block.version.max_block_gas_limit.at(height, block.fork_number());
-  let mut outputs = Vec::with_capacity(transactions.transactions.len());
-  let mut gas = 0u64;
+  let mut seen = BTreeSet::new();
+  let mut prepared: Vec<(Command, Payload, Option<Parse>)> = Vec::with_capacity(transactions.transactions.len());
   for (index, tx) in transactions.transactions.iter().enumerate() {
     let command = Command::from_json(tx).map_err(|e| BlockError::Transaction {
       index,
       error: e.to_string(),
     })?;
-    let out = engine.command(state, block, &miner, &command, index, remaining)?;
+    let payload = Payload::from_json(&command.cmd).map_err(|e| BlockError::Transaction {
+      index,
+      error: e.to_string(),
+    })?;
+    let code = match &payload.rpc {
+      PactRpc::Exec(e) => {
+        let parsed = parse(&e.code, Entry::Program);
+        if let Some(err) = parsed.consensus_error() {
+          return Err(BlockError::InvalidTransaction {
+            index,
+            error: InsertError::PactParseError(err.repl_message(&e.code, &parsed.tokens)),
+          });
+        }
+        Some(parsed)
+      },
+      PactRpc::Continuation(_) => None,
+    };
+    validate_parsed(block, &command, &payload, |k| in_block(k) || seen.contains(k))
+      .map_err(|error| BlockError::InvalidTransaction { index, error })?;
+    seen.insert(command.hash);
+    prepared.push((command, payload, code));
+  }
+  engine.upgrade(state, block)?;
+  let reward = block_reward(height, block.version.graph_at(height).order());
+  let coinbase = engine.coinbase(state, block, &miner, &reward)?;
+  // Chainweb lowers each command's gas limit to what the block has left.
+  let mut remaining = *block.version.max_block_gas_limit.at(height, block.fork_number());
+  let mut outputs = Vec::with_capacity(prepared.len());
+  let mut gas = 0u64;
+  for (index, (command, payload, code)) in prepared.into_iter().enumerate() {
+    let sub = Submitted {
+      code: code.as_ref(),
+      ..Submitted::new(&command, payload)
+    };
+    let out = engine.command(state, block, &miner, sub, index, remaining)?;
     if let Some(left) = remaining {
       if out.failed && out.gas_limit > left {
         return Err(BlockError::BlockGasLimitExceeded {

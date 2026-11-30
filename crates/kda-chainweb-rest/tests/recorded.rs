@@ -142,11 +142,11 @@ mod tests {
       Ok(None)
     }
 
-    fn send(&mut self, _: ChainId, _: &[Command]) -> Result<Vec<PactHash>, Refused> {
+    fn send(&self, _: ChainId, _: &[Command]) -> Result<Vec<PactHash>, Refused> {
       Err(Refused::Internal(unrecorded()))
     }
 
-    fn local(&mut self, _: ChainId, _: &Command, _: LocalOptions) -> Result<LocalResult, Refused> {
+    fn local(&self, _: ChainId, _: &Command, _: LocalOptions) -> Result<LocalResult, Refused> {
       Err(Refused::Internal(unrecorded()))
     }
 
@@ -154,7 +154,7 @@ mod tests {
       Err(unrecorded())
     }
 
-    fn spv(&mut self, _: ChainId, _: &PactHash, _: ChainId) -> Result<OutputProof, SpvFailure> {
+    fn spv(&self, _: ChainId, _: &PactHash, _: ChainId) -> Result<OutputProof, SpvFailure> {
       Err(SpvFailure::Internal(unrecorded()))
     }
 
@@ -170,10 +170,10 @@ mod tests {
     std::thread::spawn(move || {
       let blocks = Blocks::recorded();
       let cut = Arc::clone(&blocks.cut);
-      kda_chainweb_rest::install(Box::new(blocks));
       let notify = Arc::new(Notify::new());
       let log = std::env::temp_dir().join(format!("kda-chainweb-rest-recorded-{}.log", std::process::id()));
       let service = Service {
+        backend: Arc::new(blocks),
         log: Arc::new(AccessLog::File(Mutex::new(std::io::LineWriter::new(
           std::fs::File::create(log).expect("a log"),
         )))),

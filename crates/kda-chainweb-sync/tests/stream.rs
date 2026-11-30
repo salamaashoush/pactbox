@@ -40,9 +40,10 @@ mod tests {
     .expect("genesis runs");
     let payer = ACCOUNTS[9];
     for i in 0..5 {
-      let tx = Tx::exec(format!("(+ {i} 1)"))
-        .sender(payer.name)
-        .signer(payer.public_key, Vec::new());
+      let tx =
+        Tx::exec(format!("(+ {i} 1)"))
+          .sender(payer.name)
+          .signed_by(payer.public_key, payer.secret_bytes(), Vec::new());
       net.send(ChainId(0), &tx).expect("chain 0");
     }
     net
@@ -85,7 +86,7 @@ mod tests {
         .as_of(parent.height(), |c| {
           let spv = c.spv();
           c.state_mut().set_spv(spv);
-          validate_block(c.state_mut(), &version, &parent, &header, &payload)
+          validate_block(c.state_mut(), &version, &parent, &header, &payload, |_| false)
         })
         .expect("the parent's state opens")
         .unwrap_or_else(|e| panic!("block {}: {e}", header.height()));

@@ -23,7 +23,7 @@ mod routes;
 mod throttle;
 mod updates;
 
-pub use backend::{Backend, Internal, Refused, SpvFailure, install, with_backend};
+pub use backend::{Backend, Internal, Refused, SpvFailure};
 pub use log::AccessLog;
 pub use routes::{Service, router};
 pub use throttle::Throttles;

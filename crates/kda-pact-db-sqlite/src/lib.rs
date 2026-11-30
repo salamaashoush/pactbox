@@ -19,6 +19,8 @@
 //! and deletes the rows written since inside a savepoint that discarding
 //! the scope rolls back, so every read in it is the usual one.
 
+mod snapshot;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -39,13 +41,15 @@ use kda_pact_value::{DefPactId, KeySet, KeySetName, ModuleHash, ModuleName, Name
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, params};
 
-const KEYSETS: &str = "SYS:KeySets";
-const MODULES: &str = "SYS:Modules";
-const DEFPACTS: &str = "SYS:Pacts";
-const NAMESPACES: &str = "SYS:Namespaces";
-const MODULE_SOURCES: &str = "SYS:ModuleSources";
-const USER_TABLES: &str = "SYS:usertables";
-const TABLE_CREATION: &str = "UserTableCreation";
+pub use snapshot::{SnapshotPool, SqliteSnapshot};
+
+pub(crate) const KEYSETS: &str = "SYS:KeySets";
+pub(crate) const MODULES: &str = "SYS:Modules";
+pub(crate) const DEFPACTS: &str = "SYS:Pacts";
+pub(crate) const NAMESPACES: &str = "SYS:Namespaces";
+pub(crate) const MODULE_SOURCES: &str = "SYS:ModuleSources";
+pub(crate) const USER_TABLES: &str = "SYS:usertables";
+pub(crate) const TABLE_CREATION: &str = "UserTableCreation";
 
 /// Connection settings applied at open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +57,10 @@ pub enum Pragmas {
   /// `withSqlitePactDb`'s: no sync, an in-memory journal, an exclusive
   /// lock, in-memory temporary storage, and 1 KiB pages for a new file.
   Fast,
+  /// Write-ahead logging for a running Chainweb node: one chain writer
+  /// with concurrent read-only snapshots (`/local`, `VACUUM INTO` backups)
+  /// and crash-safe commits (`synchronous = NORMAL`).
+  Wal,
   /// SQLite's defaults, as the reference's server opens its database:
   /// the server reads and writes its request history through a second
   /// connection, which an exclusive lock would shut out.
@@ -64,6 +72,14 @@ const FAST_PRAGMAS: [&str; 5] = [
   "journal_mode = MEMORY",
   "locking_mode = EXCLUSIVE",
   "temp_store = MEMORY",
+  "page_size = 1024",
+];
+
+const WAL_PRAGMAS: [&str; 5] = [
+  "journal_mode = WAL",
+  "synchronous = NORMAL",
+  "temp_store = MEMORY",
+  "busy_timeout = 10000",
   "page_size = 1024",
 ];
 
@@ -106,8 +122,60 @@ struct ModuleCache {
   data_version: Option<i64>,
 }
 
-fn backend(e: &rusqlite::Error) -> DbError {
+pub(crate) fn backend(e: &rusqlite::Error) -> DbError {
   DbError::Backend(e.to_string().into())
+}
+
+/// Drops superseded historical rows with `txid < at` from every Pact table on
+/// `conn`, keeping only the latest row per key before `at`. With `vacuum`
+/// true, compacts the file with `VACUUM`; otherwise checkpoints WAL in place
+/// so concurrent readers stay undisturbed. Returns the rows dropped.
+///
+/// # Errors
+///
+/// SQLite failing.
+pub fn compact_connection(conn: &Connection, at: TxId, vacuum: bool) -> Result<u64, DbError> {
+  let tables: Vec<String> = {
+    let mut stmt = conn
+      .prepare(
+        r"SELECT name FROM sqlite_master m WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
+          AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'rowkey')",
+      )
+      .map_err(|e| backend(&e))?;
+    stmt
+      .query_map([], |r| r.get(0))
+      .map_err(|e| backend(&e))?
+      .collect::<Result<_, _>>()
+      .map_err(|e| backend(&e))?
+  };
+  let cutoff = at.0.cast_signed();
+  let mut dropped = 0u64;
+  for t in tables {
+    conn.execute_batch("BEGIN").map_err(|e| backend(&e))?;
+    let res = conn.execute(
+      &format!(
+        "DELETE FROM \"{t}\" WHERE txid < ?1 AND rowid NOT IN \
+         (SELECT r FROM (SELECT rowid AS r, max(txid) FROM \"{t}\" WHERE txid < ?1 GROUP BY rowkey))"
+      ),
+      [cutoff],
+    );
+    match res {
+      Ok(n) => {
+        conn.execute_batch("COMMIT").map_err(|e| backend(&e))?;
+        dropped += n as u64;
+      },
+      Err(e) => {
+        let _ = conn.execute_batch("ROLLBACK");
+        return Err(backend(&e));
+      },
+    }
+  }
+  if vacuum {
+    conn.execute_batch("VACUUM").map_err(|e| backend(&e))?;
+  } else {
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE)");
+  }
+  Ok(dropped)
 }
 
 impl SqliteDb {
@@ -160,6 +228,21 @@ impl SqliteDb {
     Ok(())
   }
 
+  /// Compacts superseded rows written before `at` on this open connection
+  /// without closing the database, keeping the latest row per key before `at`.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope open, or SQLite failing.
+  pub fn compact_before(&mut self, at: TxId) -> Result<u64, DbError> {
+    if self.mode.is_some() || self.scope.is_some() {
+      return Err(DbError::Backend(
+        "compaction runs outside any transaction or scope".into(),
+      ));
+    }
+    compact_connection(&self.conn, at, false)
+  }
+
   fn init(conn: Connection, pragmas: Pragmas, locations: Locations) -> Result<Self, DbError> {
     // Each read binds its key to `rowkey = ?`, and without the query
     // planner stability guarantee SQLite re-prepares a statement whenever
@@ -168,12 +251,15 @@ impl SqliteDb {
     conn
       .set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)
       .map_err(|e| backend(&e))?;
-    if pragmas == Pragmas::Fast {
-      for p in FAST_PRAGMAS {
-        let mut stmt = conn.prepare(&format!("PRAGMA {p}")).map_err(|e| backend(&e))?;
-        let mut rows = stmt.query([]).map_err(|e| backend(&e))?;
-        while rows.next().map_err(|e| backend(&e))?.is_some() {}
-      }
+    let list: &[&str] = match pragmas {
+      Pragmas::Fast => &FAST_PRAGMAS,
+      Pragmas::Wal => &WAL_PRAGMAS,
+      Pragmas::Unchanged => &[],
+    };
+    for p in list {
+      let mut stmt = conn.prepare(&format!("PRAGMA {p}")).map_err(|e| backend(&e))?;
+      let mut rows = stmt.query([]).map_err(|e| backend(&e))?;
+      while rows.next().map_err(|e| backend(&e))?.is_some() {}
     }
     for t in [KEYSETS, MODULES, DEFPACTS, NAMESPACES, MODULE_SOURCES] {
       conn
@@ -203,10 +289,11 @@ impl SqliteDb {
   }
 
   /// Empties the module cache if another connection has committed since
-  /// it was filled. With [`Pragmas::Fast`]'s exclusive lock, taken at the
-  /// first read, no other connection can write once anything is cached.
+  /// it was filled. With [`Pragmas::Fast`]'s exclusive lock or
+  /// [`Pragmas::Wal`]'s single-writer discipline, no other connection
+  /// writes to the file while this database is open.
   fn check_module_cache(&mut self) -> Result<(), DbError> {
-    if self.pragmas == Pragmas::Fast {
+    if matches!(self.pragmas, Pragmas::Fast | Pragmas::Wal) {
       return Ok(());
     }
     let version = self
@@ -329,7 +416,7 @@ impl SqliteDb {
   }
 }
 
-fn module_source_key(name: &ModuleName, hash: &ModuleHash) -> String {
+pub(crate) fn module_source_key(name: &ModuleName, hash: &ModuleHash) -> String {
   format!("{name}{{{}}}", encode_base64url(&hash.0.0))
 }
 
@@ -441,6 +528,19 @@ impl PactDb for SqliteDb {
     Ok(())
   }
 
+  fn commit_scope(&mut self) -> Result<(), DbError> {
+    if self.mode.is_some() {
+      return Err(DbError::Backend("a scope closes outside any transaction".into()));
+    }
+    if self.scope.take().is_none() {
+      return Err(DbError::NotInTx("commit"));
+    }
+    self.exec("RELEASE scope")?;
+    self.modules.committed.clear();
+    self.logs.clear();
+    Ok(())
+  }
+
   fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError> {
     if self.mode.is_some() {
       return Err(DbError::Backend("a scope rewinds outside any transaction".into()));
@@ -459,6 +559,10 @@ impl PactDb for SqliteDb {
     self.modules.committed.clear();
     self.logs.clear();
     Ok(())
+  }
+
+  fn compact_before(&mut self, at: TxId) -> Result<u64, DbError> {
+    SqliteDb::compact_before(self, at)
   }
 
   /// Creating a table that exists succeeds and logs again: there is no

@@ -16,15 +16,15 @@ use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
-use kda_chainweb_header::{BlockHash, BlockHeader};
+use kda_chainweb_header::BlockHash;
 use kda_chainweb_mempool::LookupResult;
 use kda_chainweb_payload::PayloadWithOutputs;
-use kda_chainweb_rest::{Internal, Refused, with_backend};
+use kda_chainweb_rest::{Backend, Internal, Refused};
 use kda_chainweb_sync::{BlockSource, NodeApi, RestError, RestSource, SourcedBlock};
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::Notify;
 
 /// Each chain's head: its height and hash.
 pub type Heads = BTreeMap<ChainId, (u64, BlockHash)>;
@@ -107,156 +107,53 @@ impl From<RestError> for SourceError {
   }
 }
 
-/// The most blocks one request to a host's thread reads, so that a
-/// backfill never holds the thread for long.
+/// The most blocks one page reads from the backend at a time.
 const BACKEND_PAGE: usize = 50;
 
-enum Request {
-  Heads(oneshot::Sender<Result<Vec<BlockHeader>, SourceError>>),
-  Blocks {
-    chain: ChainId,
-    after: u64,
-    limit: usize,
-    reply: oneshot::Sender<Result<Vec<SourcedBlock>, SourceError>>,
-  },
-  Block {
-    chain: ChainId,
-    height: u64,
-    reply: oneshot::Sender<Result<Option<SourcedBlock>, SourceError>>,
-  },
-  Local {
-    chain: ChainId,
-    command: Box<Command>,
-    options: LocalOptions,
-    reply: oneshot::Sender<Result<CommandResult, SourceError>>,
-  },
-  Pending {
-    chain: ChainId,
-    key: PactHash,
-    reply: oneshot::Sender<Option<Command>>,
-  },
-}
-
-/// The requests a host's thread answers for the index, from any thread.
+/// Direct handle to a thread-safe host [`Backend`] for the indexer and
+/// GraphQL API.
 #[derive(Clone)]
 pub struct BackendLink {
-  requests: mpsc::UnboundedSender<Request>,
+  backend: Arc<dyn Backend>,
   network_id: Arc<str>,
 }
 
-/// The task a host spawns on the thread its backend is installed on.
+/// Forwards the host's `blocks` notifications to the indexer writer thread.
 pub struct BackendTask {
-  requests: mpsc::UnboundedReceiver<Request>,
   blocks: Arc<Notify>,
   wake: std_mpsc::SyncSender<()>,
 }
 
-/// The link to a host's backend for a network named `network_id`, the
-/// task that serves it (to spawn on the host's thread, whose `blocks`
-/// notifier it forwards), and the wakes it forwards.
+/// The link to a host's `backend`, the wake-forwarding task for its `blocks`
+/// notifier, and the wake receiver for [`BackendSource`].
 #[must_use]
-pub fn backend_link(network_id: &str, blocks: Arc<Notify>) -> (BackendLink, BackendTask, std_mpsc::Receiver<()>) {
-  let (requests, received) = mpsc::unbounded_channel();
+pub fn backend_link(
+  backend: Arc<dyn Backend>,
+  blocks: Arc<Notify>,
+) -> (BackendLink, BackendTask, std_mpsc::Receiver<()>) {
+  let network_id: Arc<str> = Arc::from(backend.version().name.as_str());
   let (wake, woken) = std_mpsc::sync_channel(1);
-  (
-    BackendLink {
-      requests,
-      network_id: Arc::from(network_id),
-    },
-    BackendTask {
-      requests: received,
-      blocks,
-      wake,
-    },
-    woken,
-  )
+  (BackendLink { backend, network_id }, BackendTask { blocks, wake }, woken)
 }
 
 impl BackendTask {
-  /// Answers requests until every link is dropped.
-  pub async fn run(mut self) {
+  /// Forwards wakes until the receiver is dropped.
+  pub async fn run(self) {
     let blocks = Arc::clone(&self.blocks);
     let mut notified = std::pin::pin!(blocks.notified());
     notified.as_mut().enable();
     loop {
-      tokio::select! {
-        request = self.requests.recv() => match request {
-          Some(r) => answer(r),
-          None => return,
-        },
-        () = notified.as_mut() => {
-          let _ = self.wake.try_send(());
-          notified.set(blocks.notified());
-          notified.as_mut().enable();
-        },
+      notified.as_mut().await;
+      if let Err(std_mpsc::TrySendError::Disconnected(())) = self.wake.try_send(()) {
+        return;
       }
+      notified.set(blocks.notified());
+      notified.as_mut().enable();
     }
   }
 }
 
-fn no_backend() -> SourceError {
-  SourceError("no backend on this thread".to_owned())
-}
-
-fn answer(request: Request) {
-  match request {
-    Request::Heads(reply) => {
-      let heads = with_backend(|b| b.heads().map_err(SourceError::from)).unwrap_or_else(|| Err(no_backend()));
-      let _ = reply.send(heads);
-    },
-    Request::Blocks {
-      chain,
-      after,
-      limit,
-      reply,
-    } => {
-      let blocks = with_backend(|b| {
-        let mut out = Vec::new();
-        for height in after.saturating_add(1)..=after.saturating_add(limit.clamp(1, BACKEND_PAGE) as u64) {
-          match backend_block(&*b, chain, height)? {
-            Some(block) => out.push(block),
-            None => break,
-          }
-        }
-        Ok(out)
-      })
-      .unwrap_or_else(|| Err(no_backend()));
-      let _ = reply.send(blocks);
-    },
-    Request::Block { chain, height, reply } => {
-      let block = with_backend(|b| backend_block(&*b, chain, height)).unwrap_or_else(|| Err(no_backend()));
-      let _ = reply.send(block);
-    },
-    Request::Local {
-      chain,
-      command,
-      options,
-      reply,
-    } => {
-      let result = with_backend(|b| match b.local(chain, &command, options) {
-        Ok(kda_chainweb_pact::LocalResult::Legacy(r) | kda_chainweb_pact::LocalResult::Preflight(r)) => Ok(r),
-        Ok(kda_chainweb_pact::LocalResult::MetadataFailure(why)) => Err(SourceError(why.join("; "))),
-        Err(e) => Err(e.into()),
-      })
-      .unwrap_or_else(|| Err(no_backend()));
-      let _ = reply.send(result);
-    },
-    Request::Pending { chain, key, reply } => {
-      let pending = with_backend(|b| match b.mempool_lookup(chain, &[key]).ok()?.into_iter().next()? {
-        LookupResult::Pending(json) => Command::from_json(json).ok(),
-        LookupResult::Missing => None,
-      })
-      .flatten();
-      let _ = reply.send(pending);
-    },
-  }
-}
-
-fn backend_block(
-  b: &dyn kda_chainweb_rest::Backend,
-  chain: ChainId,
-  height: u64,
-) -> Result<Option<SourcedBlock>, SourceError> {
+fn backend_block(b: &dyn Backend, chain: ChainId, height: u64) -> Result<Option<SourcedBlock>, SourceError> {
   let Some(header) = b.on_branch(chain, height)? else {
     return Ok(None);
   };
@@ -264,38 +161,20 @@ fn backend_block(
   Ok(payload.map(|p| (header, p)))
 }
 
-impl BackendLink {
-  fn ask<T>(&self, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Option<T> {
-    let (reply, answer) = oneshot::channel();
-    self.requests.send(request(reply)).ok()?;
-    answer.blocking_recv().ok()
-  }
-
-  fn gone() -> SourceError {
-    SourceError("the host's thread has stopped".to_owned())
-  }
-}
-
 impl ChainState for BackendLink {
   fn local(&self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<CommandResult, SourceError> {
-    self
-      .ask(|reply| Request::Local {
-        chain,
-        command: Box::new(command.clone()),
-        options,
-        reply,
-      })
-      .unwrap_or_else(|| Err(Self::gone()))
+    match self.backend.local(chain, command, options) {
+      Ok(kda_chainweb_pact::LocalResult::Legacy(r) | kda_chainweb_pact::LocalResult::Preflight(r)) => Ok(r),
+      Ok(kda_chainweb_pact::LocalResult::MetadataFailure(why)) => Err(SourceError(why.join("; "))),
+      Err(e) => Err(e.into()),
+    }
   }
 
   fn pending(&self, chain: ChainId, key: &PactHash) -> Option<Command> {
-    self
-      .ask(|reply| Request::Pending {
-        chain,
-        key: *key,
-        reply,
-      })
-      .flatten()
+    match self.backend.mempool_lookup(chain, &[*key]).ok()?.into_iter().next()? {
+      LookupResult::Pending(json) => Command::from_json(json).ok(),
+      LookupResult::Missing => None,
+    }
   }
 
   fn network_id(&self) -> &str {
@@ -320,32 +199,25 @@ impl BlockSource for BackendSource {
   type Error = SourceError;
 
   fn blocks(&mut self, chain: ChainId, after: u64, limit: usize) -> Result<Vec<SourcedBlock>, SourceError> {
-    self
-      .link
-      .ask(|reply| Request::Blocks {
-        chain,
-        after,
-        limit,
-        reply,
-      })
-      .unwrap_or_else(|| Err(BackendLink::gone()))
+    let mut out = Vec::new();
+    for height in after.saturating_add(1)..=after.saturating_add(limit.clamp(1, BACKEND_PAGE) as u64) {
+      match backend_block(&*self.link.backend, chain, height)? {
+        Some(block) => out.push(block),
+        None => break,
+      }
+    }
+    Ok(out)
   }
 }
 
 impl Source for BackendSource {
   fn heads(&mut self) -> Result<Heads, SourceError> {
-    let heads = self
-      .link
-      .ask(Request::Heads)
-      .unwrap_or_else(|| Err(BackendLink::gone()))?;
+    let heads = self.link.backend.heads()?;
     Ok(heads.iter().map(|h| (h.chain(), (h.height(), h.hash()))).collect())
   }
 
   fn block(&mut self, chain: ChainId, height: u64) -> Result<Option<SourcedBlock>, SourceError> {
-    self
-      .link
-      .ask(|reply| Request::Block { chain, height, reply })
-      .unwrap_or_else(|| Err(BackendLink::gone()))
+    backend_block(&*self.link.backend, chain, height)
   }
 
   fn local(&mut self, chain: ChainId, command: &Command) -> Result<CommandResult, SourceError> {

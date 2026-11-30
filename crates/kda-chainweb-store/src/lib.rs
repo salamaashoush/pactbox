@@ -19,10 +19,11 @@
 
 mod backup;
 mod compact;
+mod db;
 mod oracle;
 mod snapshot;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
@@ -40,7 +41,10 @@ use kda_pact_db_sqlite::{Pragmas, SqliteDb};
 use kda_pact_ir::Locations;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use db::BlocksDb;
+
 pub use compact::{Compacted, ForkPruning, Retention};
+pub use kda_pact_db_sqlite::{SnapshotPool, SqliteSnapshot};
 pub use oracle::StoreOracle;
 pub use snapshot::{ImportError, Imported, Rows, Snapshot};
 
@@ -149,8 +153,9 @@ fn uint(n: i64) -> u64 {
   n.cast_unsigned()
 }
 
+#[derive(Clone)]
 pub struct Store {
-  conn: Rc<Connection>,
+  db: BlocksDb,
   dir: Option<PathBuf>,
   version: ChainwebVersion,
 }
@@ -186,6 +191,7 @@ impl Store {
     conn.execute_batch(
       "PRAGMA journal_mode = WAL;
        PRAGMA synchronous = NORMAL;
+       PRAGMA busy_timeout = 10000;
        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
        CREATE TABLE IF NOT EXISTS headers (hash BLOB PRIMARY KEY, chain INTEGER NOT NULL, height INTEGER NOT NULL, header BLOB NOT NULL, payload BLOB);
        CREATE TABLE IF NOT EXISTS payloads (hash BLOB PRIMARY KEY, payload TEXT NOT NULL);
@@ -194,7 +200,8 @@ impl Store {
        CREATE INDEX IF NOT EXISTS branch_by_hash ON branch (hash);
        CREATE TABLE IF NOT EXISTS cut (chain INTEGER PRIMARY KEY, hash BLOB NOT NULL);
        CREATE TABLE IF NOT EXISTS transactions (chain INTEGER NOT NULL, request_key BLOB NOT NULL, height INTEGER NOT NULL, position INTEGER NOT NULL, PRIMARY KEY (chain, request_key));
-       CREATE INDEX IF NOT EXISTS transactions_by_height ON transactions (chain, height);",
+       CREATE INDEX IF NOT EXISTS transactions_by_height ON transactions (chain, height);
+       CREATE TABLE IF NOT EXISTS refused (hash BLOB PRIMARY KEY);",
     )?;
     conn.execute(
       "INSERT OR IGNORE INTO meta (key, value) VALUES ('version', ?)",
@@ -209,11 +216,11 @@ impl Store {
       });
     }
     index_header_payloads(&conn)?;
-    Ok(Self {
-      conn: Rc::new(conn),
-      dir,
-      version,
-    })
+    let db = match &dir {
+      Some(d) => BlocksDb::file(d.join(BLOCKS), conn),
+      None => BlocksDb::memory(conn),
+    };
+    Ok(Self { db, dir, version })
   }
 
   #[must_use]
@@ -221,46 +228,37 @@ impl Store {
     &self.version
   }
 
+  /// Whether this store is backed by files on disk (supporting concurrent
+  /// read-only WAL snapshots for `/local` and non-blocking backups).
+  #[must_use]
+  pub fn is_file_backed(&self) -> bool {
+    self.dir.is_some()
+  }
+
   /// # Errors
   ///
   /// SQLite failing.
   pub fn insert_header(&self, header: &BlockHeader) -> Result<(), StoreError> {
-    self.conn.execute(
-      "INSERT OR IGNORE INTO headers (hash, chain, height, header, payload) VALUES (?, ?, ?, ?, ?)",
-      params![
-        &header.hash().0[..],
-        header.chain().0,
-        int(header.height()),
-        header.encode(),
-        &header.payload_hash().0[..]
-      ],
-    )?;
-    Ok(())
+    self.db.write(|conn| insert_header_on(conn, header))
   }
 
   /// # Errors
   ///
   /// SQLite failing, or a stored header that no longer decodes.
   pub fn header(&self, hash: &BlockHash) -> Result<Option<BlockHeader>, StoreError> {
-    let bytes: Option<Vec<u8>> = self
-      .conn
-      .query_row("SELECT header FROM headers WHERE hash = ?", [&hash.0[..]], |r| r.get(0))
-      .optional()?;
-    bytes.map(|b| decode_header(&b)).transpose()
+    self.db.read(|conn| {
+      let bytes: Option<Vec<u8>> = conn
+        .query_row("SELECT header FROM headers WHERE hash = ?", [&hash.0[..]], |r| r.get(0))
+        .optional()?;
+      bytes.map(|b| decode_header(&b)).transpose()
+    })
   }
 
   /// # Errors
   ///
   /// SQLite failing.
   pub fn insert_payload(&self, payload: &PayloadWithOutputs) -> Result<(), StoreError> {
-    self.conn.execute(
-      "INSERT OR IGNORE INTO payloads (hash, payload) VALUES (?, ?)",
-      params![&payload.payload.hash.0[..], payload.to_json()],
-    )?;
-    self
-      .conn
-      .execute("DELETE FROM payload_data WHERE hash = ?", [&payload.payload.hash.0[..]])?;
-    Ok(())
+    self.db.write(|conn| insert_payload_on(conn, payload))
   }
 
   /// Stores a payload without its outputs, as a pushed cut carries one,
@@ -273,11 +271,13 @@ impl Store {
     if self.payload(&data.payload.hash)?.is_some() {
       return Ok(());
     }
-    self.conn.execute(
-      "INSERT OR IGNORE INTO payload_data (hash, data) VALUES (?, ?)",
-      params![&data.payload.hash.0[..], data.to_json()],
-    )?;
-    Ok(())
+    self.db.write(|conn| {
+      conn.execute(
+        "INSERT OR IGNORE INTO payload_data (hash, data) VALUES (?, ?)",
+        params![&data.payload.hash.0[..], data.to_json()],
+      )?;
+      Ok(())
+    })
   }
 
   /// A payload stored without its outputs.
@@ -286,15 +286,16 @@ impl Store {
   ///
   /// SQLite failing, or stored data that no longer decodes.
   pub fn payload_data(&self, hash: &PayloadHash) -> Result<Option<PayloadData>, StoreError> {
-    let text: Option<String> = self
-      .conn
-      .query_row("SELECT data FROM payload_data WHERE hash = ?", [&hash.0[..]], |r| {
-        r.get(0)
-      })
-      .optional()?;
-    text
-      .map(|t| PayloadData::parse(&t).map_err(|e| StoreError::Corrupt(e.to_string())))
-      .transpose()
+    self.db.read(|conn| {
+      let text: Option<String> = conn
+        .query_row("SELECT data FROM payload_data WHERE hash = ?", [&hash.0[..]], |r| {
+          r.get(0)
+        })
+        .optional()?;
+      text
+        .map(|t| PayloadData::parse(&t).map_err(|e| StoreError::Corrupt(e.to_string())))
+        .transpose()
+    })
   }
 
   /// Stores a header with its payload, both or neither.
@@ -303,9 +304,9 @@ impl Store {
   ///
   /// SQLite failing.
   pub fn insert_block(&self, header: &BlockHeader, payload: &PayloadWithOutputs) -> Result<(), StoreError> {
-    self.atomically(|| {
-      self.insert_payload(payload)?;
-      self.insert_header(header)
+    self.db.atomically(|conn| {
+      insert_payload_on(conn, payload)?;
+      insert_header_on(conn, header)
     })
   }
 
@@ -313,15 +314,7 @@ impl Store {
   ///
   /// SQLite failing, or a stored payload that no longer decodes.
   pub fn payload(&self, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, StoreError> {
-    let text: Option<String> = self
-      .conn
-      .query_row("SELECT payload FROM payloads WHERE hash = ?", [&hash.0[..]], |r| {
-        r.get(0)
-      })
-      .optional()?;
-    text
-      .map(|t| PayloadWithOutputs::parse(&t).map_err(|e| StoreError::Corrupt(e.to_string())))
-      .transpose()
+    self.db.read(|conn| payload_on(conn, hash))
   }
 
   /// The chain's head and the transaction id its Pact state ended at.
@@ -330,21 +323,7 @@ impl Store {
   ///
   /// SQLite failing.
   pub fn head(&self, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
-    let row: Option<(Vec<u8>, Option<i64>)> = self
-      .conn
-      .query_row(
-        "SELECT h.header, b.end_tx_id FROM branch b JOIN headers h ON h.hash = b.hash \
-         WHERE b.chain = ? ORDER BY b.height DESC LIMIT 1",
-        [chain.0],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-      )
-      .optional()?;
-    row
-      .map(|(bytes, end)| {
-        let end = end.ok_or_else(|| StoreError::Corrupt(format!("chain {chain}'s head has no Pact state")))?;
-        Ok((decode_header(&bytes)?, TxId(uint(end))))
-      })
-      .transpose()
+    self.db.read(|conn| head_on(conn, chain))
   }
 
   /// The height of the chain's lowest block whose Pact state the store
@@ -354,12 +333,14 @@ impl Store {
   ///
   /// SQLite failing.
   pub fn first_executed(&self, chain: ChainId) -> Result<Option<u64>, StoreError> {
-    let height: Option<i64> = self.conn.query_row(
-      "SELECT min(height) FROM branch WHERE chain = ? AND end_tx_id IS NOT NULL",
-      [chain.0],
-      |r| r.get(0),
-    )?;
-    Ok(height.map(uint))
+    self.db.read(|conn| {
+      let height: Option<i64> = conn.query_row(
+        "SELECT min(height) FROM branch WHERE chain = ? AND end_tx_id IS NOT NULL",
+        [chain.0],
+        |r| r.get(0),
+      )?;
+      Ok(height.map(uint))
+    })
   }
 
   /// The block at `height` on the chain's branch and the transaction id
@@ -369,18 +350,19 @@ impl Store {
   ///
   /// SQLite failing.
   pub fn executed(&self, chain: ChainId, height: u64) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
-    let row: Option<(Vec<u8>, i64)> = self
-      .conn
-      .query_row(
-        "SELECT h.header, b.end_tx_id FROM branch b JOIN headers h ON h.hash = b.hash \
-         WHERE b.chain = ? AND b.height = ? AND b.end_tx_id IS NOT NULL",
-        params![chain.0, int(height)],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-      )
-      .optional()?;
-    row
-      .map(|(bytes, end)| Ok((decode_header(&bytes)?, TxId(uint(end)))))
-      .transpose()
+    self.db.read(|conn| {
+      let row: Option<(Vec<u8>, i64)> = conn
+        .query_row(
+          "SELECT h.header, b.end_tx_id FROM branch b JOIN headers h ON h.hash = b.hash \
+           WHERE b.chain = ? AND b.height = ? AND b.end_tx_id IS NOT NULL",
+          params![chain.0, int(height)],
+          |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+      row
+        .map(|(bytes, end)| Ok((decode_header(&bytes)?, TxId(uint(end)))))
+        .transpose()
+    })
   }
 
   /// The header at `height` on the chain's branch.
@@ -389,15 +371,16 @@ impl Store {
   ///
   /// SQLite failing.
   pub fn on_branch(&self, chain: ChainId, height: u64) -> Result<Option<BlockHeader>, StoreError> {
-    let bytes: Option<Vec<u8>> = self
-      .conn
-      .query_row(
-        "SELECT h.header FROM branch b JOIN headers h ON h.hash = b.hash WHERE b.chain = ? AND b.height = ?",
-        params![chain.0, int(height)],
-        |r| r.get(0),
-      )
-      .optional()?;
-    bytes.map(|b| decode_header(&b)).transpose()
+    self.db.read(|conn| {
+      let bytes: Option<Vec<u8>> = conn
+        .query_row(
+          "SELECT h.header FROM branch b JOIN headers h ON h.hash = b.hash WHERE b.chain = ? AND b.height = ?",
+          params![chain.0, int(height)],
+          |r| r.get(0),
+        )
+        .optional()?;
+      bytes.map(|b| decode_header(&b)).transpose()
+    })
   }
 
   /// The cut of the branches: every chain's head, the last block Pact ran
@@ -407,13 +390,15 @@ impl Store {
   ///
   /// SQLite failing.
   pub fn cut(&self) -> Result<BTreeMap<ChainId, BlockHeader>, StoreError> {
-    let mut cut = BTreeMap::new();
-    for chain in self.version.graph.chains() {
-      if let Some((h, _)) = self.head(chain)? {
-        cut.insert(chain, h);
+    self.db.read(|conn| {
+      let mut cut = BTreeMap::new();
+      for chain in self.version.graph.chains() {
+        if let Some((h, _)) = head_on(conn, chain)? {
+          cut.insert(chain, h);
+        }
       }
-    }
-    Ok(cut)
+      Ok(cut)
+    })
   }
 
   /// Adds `header`, already stored, to its chain's branch, its Pact state
@@ -424,42 +409,20 @@ impl Store {
   /// A header that does not extend the branch, or SQLite failing.
   pub fn extend(&self, header: &BlockHeader, end_tx_id: TxId) -> Result<(), StoreError> {
     let chain = header.chain();
-    let extends = self
-      .head(chain)?
-      .is_some_and(|(head, _)| header.parent() == head.hash() && header.height() == head.height() + 1);
-    if !extends {
-      return Err(StoreError::NotTheHead {
-        chain,
-        height: header.height(),
-      });
-    }
-    let payload = self
-      .payload(&header.payload_hash())?
-      .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
-    self.atomically(|| {
-      self.add_to_branch(header, Some(end_tx_id))?;
-      self.index_transactions(header, &payload)
+    self.db.atomically(|conn| {
+      let extends = head_on(conn, chain)?
+        .is_some_and(|(head, _)| header.parent() == head.hash() && header.height() == head.height() + 1);
+      if !extends {
+        return Err(StoreError::NotTheHead {
+          chain,
+          height: header.height(),
+        });
+      }
+      let payload = payload_on(conn, &header.payload_hash())?
+        .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
+      add_to_branch_on(conn, header, Some(end_tx_id))?;
+      index_transactions_on(conn, header, &payload)
     })
-  }
-
-  /// Records where each of a block on the branch's transactions is, by
-  /// request key, for `/poll` and duplicate checks.
-  fn index_transactions(&self, header: &BlockHeader, payload: &PayloadWithOutputs) -> Result<(), StoreError> {
-    for (position, tx) in payload.transactions.transactions.iter().enumerate() {
-      let key = Command::from_json(tx)
-        .map_err(|e| StoreError::Corrupt(format!("a transaction of {}: {e}", header.hash())))?
-        .hash;
-      self.conn.execute(
-        "INSERT OR REPLACE INTO transactions (chain, request_key, height, position) VALUES (?, ?, ?, ?)",
-        params![
-          header.chain().0,
-          &key.as_bytes()[..],
-          int(header.height()),
-          i64::try_from(position).unwrap_or(i64::MAX)
-        ],
-      )?;
-    }
-    Ok(())
   }
 
   /// Takes the chain's branch back to the block at `height`, which must
@@ -473,34 +436,72 @@ impl Store {
   /// No block with Pact state at `height` on the branch, or SQLite
   /// failing.
   pub fn rewind(&self, chain: ChainId, height: u64) -> Result<Vec<BlockHeader>, StoreError> {
-    let executed: bool = self.conn.query_row(
-      "SELECT EXISTS (SELECT 1 FROM branch WHERE chain = ? AND height = ? AND end_tx_id IS NOT NULL)",
-      params![chain.0, int(height)],
-      |r| r.get(0),
-    )?;
-    if !executed {
-      return Err(StoreError::NotExecuted { chain, height });
-    }
-    let mut stmt = self.conn.prepare(
-      "SELECT h.header FROM branch b JOIN headers h ON h.hash = b.hash \
-       WHERE b.chain = ? AND b.height > ? ORDER BY b.height",
-    )?;
-    let left = stmt
-      .query_map(params![chain.0, int(height)], |r| r.get::<_, Vec<u8>>(0))?
-      .map(|b| decode_header(&b?))
-      .collect::<Result<Vec<_>, _>>()?;
-    self.atomically(|| {
-      self.conn.execute(
-        "DELETE FROM branch WHERE chain = ? AND height > ?",
-        params![chain.0, int(height)],
-      )?;
-      self.conn.execute(
-        "DELETE FROM transactions WHERE chain = ? AND height > ?",
-        params![chain.0, int(height)],
-      )?;
+    self.db.atomically(|conn| rewind_on(conn, chain, height))
+  }
+
+  /// Replaces `chain`'s canonical branch above `fork_height` with
+  /// `blocks` atomically, returning the orphaned headers lowest first.
+  /// Any `Some(payload)` is inserted into the payload store before the
+  /// block's transactions are indexed.
+  ///
+  /// # Errors
+  ///
+  /// No block with Pact state at `fork_height`, a missing payload, or
+  /// SQLite failing.
+  pub fn replace_branch(
+    &self,
+    chain: ChainId,
+    fork_height: u64,
+    blocks: &[(BlockHeader, TxId, Option<PayloadWithOutputs>)],
+  ) -> Result<Vec<BlockHeader>, StoreError> {
+    self.db.atomically(|conn| {
+      let left = rewind_on(conn, chain, fork_height)?;
+      for (header, end_tx_id, new_payload) in blocks {
+        let payload = if let Some(p) = new_payload {
+          insert_payload_on(conn, p)?;
+          p.clone()
+        } else {
+          payload_on(conn, &header.payload_hash())?
+            .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?
+        };
+        add_to_branch_on(conn, header, Some(*end_tx_id))?;
+        index_transactions_on(conn, header, &payload)?;
+      }
+      Ok(left)
+    })
+  }
+
+  /// Records a block hash Pact refused so it stays refused across restarts.
+  ///
+  /// # Errors
+  ///
+  /// SQLite failing.
+  pub fn mark_refused(&self, hash: &BlockHash) -> Result<(), StoreError> {
+    self.db.write(|conn| {
+      conn.execute("INSERT OR IGNORE INTO refused (hash) VALUES (?)", [&hash.0[..]])?;
       Ok(())
-    })?;
-    Ok(left)
+    })
+  }
+
+  /// Every block hash persisted as refused.
+  ///
+  /// # Errors
+  ///
+  /// SQLite failing or a stored hash with the wrong length.
+  pub fn refused(&self) -> Result<BTreeSet<BlockHash>, StoreError> {
+    self.db.read(|conn| {
+      let mut stmt = conn.prepare("SELECT hash FROM refused")?;
+      stmt
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+        .map(|b| {
+          let bytes = b?;
+          let arr: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| StoreError::Corrupt("a refused block hash".to_owned()))?;
+          Ok(BlockHash(arr))
+        })
+        .collect()
+    })
   }
 
   /// Where the command `request_key` is on the chain's branch: its
@@ -510,24 +511,41 @@ impl Store {
   ///
   /// SQLite failing.
   pub fn locate(&self, chain: ChainId, request_key: &PactHash) -> Result<Option<(BlockHeader, usize)>, StoreError> {
-    let row: Option<(Vec<u8>, i64)> = self
-      .conn
-      .query_row(
-        "SELECT h.header, t.position FROM transactions t \
-         JOIN branch b ON b.chain = t.chain AND b.height = t.height \
-         JOIN headers h ON h.hash = b.hash \
-         WHERE t.chain = ? AND t.request_key = ?",
-        params![chain.0, &request_key.as_bytes()[..]],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-      )
-      .optional()?;
-    row
-      .map(|(bytes, position)| {
-        let position =
-          usize::try_from(position).map_err(|_| StoreError::Corrupt("a transaction position".to_owned()))?;
-        Ok((decode_header(&bytes)?, position))
-      })
-      .transpose()
+    self.locate_up_to(chain, request_key, u64::MAX)
+  }
+
+  /// As [`Store::locate`], ignoring blocks above `max_height` (used when
+  /// validating a candidate fork before replacing the branch above it).
+  ///
+  /// # Errors
+  ///
+  /// SQLite failing.
+  pub fn locate_up_to(
+    &self,
+    chain: ChainId,
+    request_key: &PactHash,
+    max_height: u64,
+  ) -> Result<Option<(BlockHeader, usize)>, StoreError> {
+    let cap = max_height.min(i64::MAX.cast_unsigned());
+    self.db.read(|conn| {
+      let row: Option<(Vec<u8>, i64)> = conn
+        .query_row(
+          "SELECT h.header, t.position FROM transactions t \
+           JOIN branch b ON b.chain = t.chain AND b.height = t.height \
+           JOIN headers h ON h.hash = b.hash \
+           WHERE t.chain = ? AND t.request_key = ? AND t.height <= ?",
+          params![chain.0, &request_key.as_bytes()[..], int(cap)],
+          |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+      row
+        .map(|(bytes, position)| {
+          let position =
+            usize::try_from(position).map_err(|_| StoreError::Corrupt("a transaction position".to_owned()))?;
+          Ok((decode_header(&bytes)?, position))
+        })
+        .transpose()
+    })
   }
 
   /// Up to `limit` of the chain's stored headers, on its branch or not,
@@ -548,23 +566,25 @@ impl Store {
       Bound::Included((h, hash)) => (h, hash, ">="),
       Bound::Excluded((h, hash)) => (h, hash, ">"),
     };
-    let mut stmt = self.conn.prepare(&format!(
-      "SELECT header FROM headers WHERE chain = ? AND (height, hash) {op} (?, ?) AND height <= ? \
-       ORDER BY height, hash LIMIT ?"
-    ))?;
-    stmt
-      .query_map(
-        params![
-          chain.0,
-          int(height),
-          &hash.0[..],
-          int(max.unwrap_or(i64::MAX.cast_unsigned())),
-          i64::try_from(limit).unwrap_or(i64::MAX)
-        ],
-        |r| r.get::<_, Vec<u8>>(0),
-      )?
-      .map(|b| decode_header(&b?))
-      .collect()
+    self.db.read(|conn| {
+      let mut stmt = conn.prepare(&format!(
+        "SELECT header FROM headers WHERE chain = ? AND (height, hash) {op} (?, ?) AND height <= ? \
+         ORDER BY height, hash LIMIT ?"
+      ))?;
+      stmt
+        .query_map(
+          params![
+            chain.0,
+            int(height),
+            &hash.0[..],
+            int(max.unwrap_or(i64::MAX.cast_unsigned())),
+            i64::try_from(limit).unwrap_or(i64::MAX)
+          ],
+          |r| r.get::<_, Vec<u8>>(0),
+        )?
+        .map(|b| decode_header(&b?))
+        .collect()
+    })
   }
 
   /// Starts a chain's branch at `first`, its Pact state ending at
@@ -579,16 +599,25 @@ impl Store {
   /// A chain whose branch has started, a history that does not lead to
   /// `first`, or SQLite failing.
   pub fn start_branch(&self, history: &[BlockHeader], first: &BlockHeader, end_tx_id: TxId) -> Result<(), StoreError> {
+    self
+      .db
+      .atomically(|conn| self.start_branch_on(conn, history, first, end_tx_id))
+  }
+
+  pub(crate) fn start_branch_on(
+    &self,
+    conn: &Connection,
+    history: &[BlockHeader],
+    first: &BlockHeader,
+    end_tx_id: TxId,
+  ) -> Result<(), StoreError> {
     let chain = first.chain();
     if !self.version.graph.contains(chain) {
       return Err(StoreError::UnknownChain(chain));
     }
-    let started: bool =
-      self
-        .conn
-        .query_row("SELECT EXISTS (SELECT 1 FROM branch WHERE chain = ?)", [chain.0], |r| {
-          r.get(0)
-        })?;
+    let started: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM branch WHERE chain = ?)", [chain.0], |r| {
+      r.get(0)
+    })?;
     if started {
       return Err(StoreError::Initialised(chain));
     }
@@ -600,43 +629,12 @@ impl Store {
         });
       }
     }
-    self.atomically(|| {
-      for h in history {
-        self.insert_header(h)?;
-        self.add_to_branch(h, None)?;
-      }
-      self.insert_header(first)?;
-      self.add_to_branch(first, Some(end_tx_id))
-    })
-  }
-
-  /// Runs `f` in a savepoint: all its writes or none. Savepoints nest,
-  /// so an atomic step can be part of a larger one.
-  fn atomically<T>(&self, f: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
-    self.conn.execute_batch("SAVEPOINT store")?;
-    match f() {
-      Ok(t) => {
-        self.conn.execute_batch("RELEASE store")?;
-        Ok(t)
-      },
-      Err(e) => {
-        self.conn.execute_batch("ROLLBACK TO store; RELEASE store")?;
-        Err(e)
-      },
+    for h in history {
+      insert_header_on(conn, h)?;
+      add_to_branch_on(conn, h, None)?;
     }
-  }
-
-  fn add_to_branch(&self, header: &BlockHeader, end_tx_id: Option<TxId>) -> Result<(), StoreError> {
-    self.conn.execute(
-      "INSERT INTO branch (chain, height, hash, end_tx_id) VALUES (?, ?, ?, ?)",
-      params![
-        header.chain().0,
-        int(header.height()),
-        &header.hash().0[..],
-        end_tx_id.map(|t| int(t.0))
-      ],
-    )?;
-    Ok(())
+    insert_header_on(conn, first)?;
+    add_to_branch_on(conn, first, Some(end_tx_id))
   }
 
   /// Records `cut` as the cut the node follows, its headers already
@@ -647,10 +645,10 @@ impl Store {
   ///
   /// SQLite failing.
   pub fn set_cut(&self, cut: &Cut) -> Result<(), StoreError> {
-    self.atomically(|| {
-      self.conn.execute("DELETE FROM cut", [])?;
+    self.db.atomically(|conn| {
+      conn.execute("DELETE FROM cut", [])?;
       for (chain, h) in cut.headers() {
-        self.conn.execute(
+        conn.execute(
           "INSERT INTO cut (chain, hash) VALUES (?, ?)",
           params![chain.0, &h.hash().0[..]],
         )?;
@@ -666,27 +664,30 @@ impl Store {
   /// SQLite failing, or a recorded cut whose headers are missing or no
   /// longer form a cut.
   pub fn stored_cut(&self) -> Result<Option<Cut>, StoreError> {
-    let mut stmt = self
-      .conn
-      .prepare("SELECT c.chain, h.header FROM cut c LEFT JOIN headers h ON h.hash = c.hash")?;
-    let rows = stmt
-      .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)))?
-      .collect::<Result<Vec<_>, _>>()?;
-    if rows.is_empty() {
-      return Ok(None);
-    }
-    let mut headers = BTreeMap::new();
-    for (chain, bytes) in rows {
-      let bytes = bytes.ok_or_else(|| StoreError::Corrupt(format!("the cut's header on chain {chain} is missing")))?;
-      headers.insert(ChainId(chain), decode_header(&bytes)?);
-    }
-    Cut::new(&Versions::new(vec![self.version.clone()]), headers)
-      .map(Some)
-      .map_err(|e| StoreError::Corrupt(format!("the stored cut: {e}")))
+    self.db.read(|conn| {
+      let mut stmt = conn.prepare("SELECT c.chain, h.header FROM cut c LEFT JOIN headers h ON h.hash = c.hash")?;
+      let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+      if rows.is_empty() {
+        return Ok(None);
+      }
+      let mut headers = BTreeMap::new();
+      for (chain, bytes) in rows {
+        let bytes =
+          bytes.ok_or_else(|| StoreError::Corrupt(format!("the cut's header on chain {chain} is missing")))?;
+        headers.insert(ChainId(chain), decode_header(&bytes)?);
+      }
+      Cut::new(&Versions::new(vec![self.version.clone()]), headers)
+        .map(Some)
+        .map_err(|e| StoreError::Corrupt(format!("the stored cut: {e}")))
+    })
   }
 
   /// The chain's Pact state as its head left it. A block interrupted
-  /// before it joined the branch is undone.
+  /// before it joined the branch is undone. File-backed chains open in WAL
+  /// mode so concurrent read-only snapshots (`/local`, backups) run without
+  /// blocking the chain writer.
   ///
   /// # Errors
   ///
@@ -696,7 +697,7 @@ impl Store {
       return Err(StoreError::UnknownChain(chain));
     }
     let mut db = match &self.dir {
-      Some(dir) => SqliteDb::open(dir.join(chain_file(chain)), Pragmas::Fast, Locations::Line)?,
+      Some(dir) => SqliteDb::open(dir.join(chain_file(chain)), Pragmas::Wal, Locations::Line)?,
       None => SqliteDb::open_in_memory(Locations::Line)?,
     };
     let end = self.head(chain)?.map_or(TxId(0), |(_, end)| end);
@@ -705,6 +706,25 @@ impl Store {
       chain,
       state: PactState::new(Box::new(db)),
     })
+  }
+
+  /// Creates a pool of read-only WAL snapshots for `chain`'s Pact database
+  /// for lock-free concurrent `/local` evaluations; `None` for an in-memory
+  /// store.
+  ///
+  /// # Errors
+  ///
+  /// A chain the version does not have.
+  pub fn snapshot_pool(&self, chain: ChainId, max_idle: usize) -> Result<Option<SnapshotPool>, StoreError> {
+    if !self.version.graph.contains(chain) {
+      return Err(StoreError::UnknownChain(chain));
+    }
+    Ok(
+      self
+        .dir
+        .as_ref()
+        .map(|dir| SnapshotPool::new(dir.join(chain_file(chain)), Locations::Line, max_idle)),
+    )
   }
 
   /// Starts `chain` from its genesis payload: runs it on the chain's empty
@@ -741,7 +761,20 @@ impl Store {
   /// the parent.
   #[must_use]
   pub fn oracle(&self, parent: &BlockHeader) -> StoreOracle {
-    StoreOracle::new(Rc::clone(&self.conn), &self.version, parent)
+    StoreOracle::new(self.db.clone(), &self.version, parent)
+  }
+
+  /// SPV verification for a block on a candidate fork whose parent is
+  /// `parent`: headers on `branch` above `fork_height` are ignored and
+  /// `overlay` supplies the candidate fork's headers up to `parent`.
+  #[must_use]
+  pub fn oracle_on_fork(
+    &self,
+    parent: &BlockHeader,
+    fork_height: u64,
+    overlay: BTreeMap<BlockHash, u64>,
+  ) -> StoreOracle {
+    StoreOracle::on_fork(self.db.clone(), &self.version, parent, fork_height, overlay)
   }
 
   /// Replays `chain` from its head: each block `source` delivers is
@@ -771,12 +804,28 @@ impl Store {
       let (header, payload) = block.map_err(ReplayError::Stream)?;
       self.insert_block(&header, &payload)?;
       chain.state.set_spv(Rc::new(self.oracle(&parent)));
-      executor
-        .validate(&mut chain.state, &self.version, &parent, &header, &payload)
-        .map_err(|error| ReplayError::Block {
-          height: header.height(),
-          error,
-        })?;
+      let db_error = std::cell::RefCell::new(None);
+      let validated = executor.validate(
+        &mut chain.state,
+        &self.version,
+        &parent,
+        &header,
+        &payload,
+        |key| match self.locate(chain.chain, key) {
+          Ok(found) => found.is_some(),
+          Err(e) => {
+            *db_error.borrow_mut() = Some(e);
+            true
+          },
+        },
+      );
+      if let Some(e) = db_error.into_inner() {
+        return Err(ReplayError::Store(e));
+      }
+      validated.map_err(|error| ReplayError::Block {
+        height: header.height(),
+        error,
+      })?;
       self.extend(&header, chain.state.db().tx_id())?;
       parent = header;
       replayed += 1;
@@ -834,4 +883,118 @@ fn decode_header(bytes: &[u8]) -> Result<BlockHeader, StoreError> {
     Some((header, carried)) if header.hash() == carried => Ok(header),
     _ => Err(StoreError::Corrupt("a stored header does not decode".to_owned())),
   }
+}
+
+fn insert_header_on(conn: &Connection, header: &BlockHeader) -> Result<(), StoreError> {
+  conn.execute(
+    "INSERT OR IGNORE INTO headers (hash, chain, height, header, payload) VALUES (?, ?, ?, ?, ?)",
+    params![
+      &header.hash().0[..],
+      header.chain().0,
+      int(header.height()),
+      header.encode(),
+      &header.payload_hash().0[..]
+    ],
+  )?;
+  Ok(())
+}
+
+pub(crate) fn insert_payload_on(conn: &Connection, payload: &PayloadWithOutputs) -> Result<(), StoreError> {
+  conn.execute(
+    "INSERT OR IGNORE INTO payloads (hash, payload) VALUES (?, ?)",
+    params![&payload.payload.hash.0[..], payload.to_json()],
+  )?;
+  conn.execute("DELETE FROM payload_data WHERE hash = ?", [&payload.payload.hash.0[..]])?;
+  Ok(())
+}
+
+fn payload_on(conn: &Connection, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, StoreError> {
+  let text: Option<String> = conn
+    .query_row("SELECT payload FROM payloads WHERE hash = ?", [&hash.0[..]], |r| {
+      r.get(0)
+    })
+    .optional()?;
+  text
+    .map(|t| PayloadWithOutputs::parse(&t).map_err(|e| StoreError::Corrupt(e.to_string())))
+    .transpose()
+}
+
+fn head_on(conn: &Connection, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
+  let row: Option<(Vec<u8>, Option<i64>)> = conn
+    .query_row(
+      "SELECT h.header, b.end_tx_id FROM branch b JOIN headers h ON h.hash = b.hash \
+       WHERE b.chain = ? ORDER BY b.height DESC LIMIT 1",
+      [chain.0],
+      |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?;
+  row
+    .map(|(bytes, end)| {
+      let end = end.ok_or_else(|| StoreError::Corrupt(format!("chain {chain}'s head has no Pact state")))?;
+      Ok((decode_header(&bytes)?, TxId(uint(end))))
+    })
+    .transpose()
+}
+
+fn add_to_branch_on(conn: &Connection, header: &BlockHeader, end_tx_id: Option<TxId>) -> Result<(), StoreError> {
+  conn.execute(
+    "INSERT INTO branch (chain, height, hash, end_tx_id) VALUES (?, ?, ?, ?)",
+    params![
+      header.chain().0,
+      int(header.height()),
+      &header.hash().0[..],
+      end_tx_id.map(|t| int(t.0))
+    ],
+  )?;
+  Ok(())
+}
+
+pub(crate) fn index_transactions_on(
+  conn: &Connection,
+  header: &BlockHeader,
+  payload: &PayloadWithOutputs,
+) -> Result<(), StoreError> {
+  for (position, tx) in payload.transactions.transactions.iter().enumerate() {
+    let key = Command::from_json(tx)
+      .map_err(|e| StoreError::Corrupt(format!("a transaction of {}: {e}", header.hash())))?
+      .hash;
+    conn.execute(
+      "INSERT OR REPLACE INTO transactions (chain, request_key, height, position) VALUES (?, ?, ?, ?)",
+      params![
+        header.chain().0,
+        &key.as_bytes()[..],
+        int(header.height()),
+        i64::try_from(position).unwrap_or(i64::MAX)
+      ],
+    )?;
+  }
+  Ok(())
+}
+
+fn rewind_on(conn: &Connection, chain: ChainId, height: u64) -> Result<Vec<BlockHeader>, StoreError> {
+  let executed: bool = conn.query_row(
+    "SELECT EXISTS (SELECT 1 FROM branch WHERE chain = ? AND height = ? AND end_tx_id IS NOT NULL)",
+    params![chain.0, int(height)],
+    |r| r.get(0),
+  )?;
+  if !executed {
+    return Err(StoreError::NotExecuted { chain, height });
+  }
+  let mut stmt = conn.prepare(
+    "SELECT h.header FROM branch b JOIN headers h ON h.hash = b.hash \
+     WHERE b.chain = ? AND b.height > ? ORDER BY b.height",
+  )?;
+  let left = stmt
+    .query_map(params![chain.0, int(height)], |r| r.get::<_, Vec<u8>>(0))?
+    .map(|b| decode_header(&b?))
+    .collect::<Result<Vec<_>, _>>()?;
+  conn.execute(
+    "DELETE FROM branch WHERE chain = ? AND height > ?",
+    params![chain.0, int(height)],
+  )?;
+  conn.execute(
+    "DELETE FROM transactions WHERE chain = ? AND height > ?",
+    params![chain.0, int(height)],
+  )?;
+  Ok(left)
 }

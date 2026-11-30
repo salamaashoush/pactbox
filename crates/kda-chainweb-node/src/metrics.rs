@@ -212,18 +212,22 @@ pub(crate) fn counted(router: Router, api: &'static str, metrics: Arc<Metrics>) 
   }))
 }
 
-/// `GET /metrics`, from `scrape` on the node's thread.
-pub(crate) fn router(scrape: fn() -> Option<String>) -> Router {
+/// `GET /metrics`, scraping `node` directly.
+pub(crate) fn router(scrape: Arc<dyn Fn() -> String + Send + Sync>) -> Router {
   Router::new().route(
     "/metrics",
-    get(move || async move {
-      match scrape() {
-        Some(text) => typed(StatusCode::OK, "text/plain; version=0.0.4; charset=utf-8", text),
-        None => typed(
-          StatusCode::SERVICE_UNAVAILABLE,
-          "text/plain;charset=utf-8",
-          Body::empty(),
-        ),
+    get(move || {
+      let scrape = Arc::clone(&scrape);
+      async move {
+        let text = tokio::task::spawn_blocking(move || scrape()).await;
+        match text {
+          Ok(text) => typed(StatusCode::OK, "text/plain; version=0.0.4; charset=utf-8", text),
+          Err(_) => typed(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "text/plain;charset=utf-8",
+            Body::empty(),
+          ),
+        }
       }
     }),
   )

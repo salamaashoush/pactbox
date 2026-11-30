@@ -76,9 +76,11 @@ mod tests {
     let payer = ACCOUNTS[9];
     for i in first..first + n {
       for chain in [ChainId(0), ChainId(1)] {
-        let tx = Tx::exec(format!("(+ {i} 1)"))
-          .sender(payer.name)
-          .signer(payer.public_key, Vec::new());
+        let tx = Tx::exec(format!("(+ {i} 1)")).sender(payer.name).signed_by(
+          payer.public_key,
+          payer.secret_bytes(),
+          Vec::new(),
+        );
         net.send(chain, &tx).expect("sent");
       }
     }

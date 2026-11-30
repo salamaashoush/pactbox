@@ -446,13 +446,13 @@ impl Store {
       height: snapshot.height,
     })?;
     let headers: Vec<BlockHeader> = history.iter().map(|(h, _)| h.clone()).collect();
-    self.atomically(|| {
+    self.db.atomically(|conn| {
       for (_, payload) in &blocks {
-        self.insert_payload(payload)?;
+        crate::insert_payload_on(conn, payload)?;
       }
-      self.start_branch(&headers, &first.0, from.end)?;
+      self.start_branch_on(conn, &headers, &first.0, from.end)?;
       for (header, payload) in &blocks {
-        self.index_transactions(header, payload)?;
+        crate::index_transactions_on(conn, header, payload)?;
       }
       Ok(())
     })?;

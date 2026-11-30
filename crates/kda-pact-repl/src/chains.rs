@@ -543,6 +543,10 @@ impl PactDb for CurrentChainDb {
     self.with(|db| db.discard_scope())
   }
 
+  fn commit_scope(&mut self) -> Result<(), DbError> {
+    self.with(|db| db.commit_scope())
+  }
+
   fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError> {
     self.with(|db| db.rewind_scope(at))
   }

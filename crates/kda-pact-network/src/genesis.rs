@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 
 use kda_pact_api::{ApiPublicMeta, ApiRequest, Command, Payload, RequestError, RequestFiles};
+use kda_pact_crypto::decode_base16;
 use kda_pact_num::Integer;
 use kda_pact_value::Time;
 
@@ -191,6 +192,24 @@ pub struct Account {
   pub public_key: &'static str,
   pub secret_key: &'static str,
   pub balance: &'static str,
+}
+
+impl Account {
+  /// The 32-byte ed25519 secret key of this development account.
+  ///
+  /// # Panics
+  ///
+  /// Only if `secret_key` is not 64 hex digits (never for [`ACCOUNTS`]).
+  #[must_use]
+  pub fn secret_bytes(&self) -> [u8; 32] {
+    let Ok(raw) = decode_base16(self.secret_key.as_bytes()) else {
+      panic!("development account secret key is not valid hex");
+    };
+    let Ok(bytes) = raw.try_into() else {
+      panic!("development account secret key is not 32 bytes");
+    };
+    bytes
+  }
 }
 
 const fn account(

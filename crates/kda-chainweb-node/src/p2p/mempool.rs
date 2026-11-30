@@ -22,7 +22,7 @@ use kda_chainweb_sync::{Dial, HostAddress, Method, NetworkId, NodeApi, PeerInfo,
 use kda_chainweb_version::ChainId;
 use kda_pact_crypto::PactHash;
 
-use super::{Draw, NodeJobs, P2pConfig, now};
+use super::{Draw, NodeSlot, P2pConfig, SlotState, now};
 
 /// How often the loop tends its sessions.
 const TICK: Duration = Duration::from_secs(1);
@@ -82,41 +82,39 @@ impl MempoolPeer for Remote<'_> {
   }
 }
 
-/// A chain's mempool on the node's thread.
+/// A chain's mempool, accessed directly through its chain worker.
 struct NodePool {
   chain: ChainId,
-  jobs: NodeJobs,
+  slot: NodeSlot,
 }
 
 impl Pool for NodePool {
   fn member(&mut self, hashes: &[PactHash]) -> Vec<bool> {
-    let (chain, asked) = (self.chain, hashes.to_vec());
-    let n = asked.len();
+    let n = hashes.len();
     // A pool that cannot be reached is taken to have everything, so
     // nothing is fetched for it.
-    self
-      .jobs
-      .run(move |node| node.mempool(chain).map(|p| p.member(&asked)))
-      .and_then(Result::ok)
-      .unwrap_or_else(|| vec![true; n])
+    match self.slot.state() {
+      SlotState::Live(node, _) => node
+        .mempool_member(self.chain, hashes)
+        .unwrap_or_else(|_| vec![true; n]),
+      SlotState::Starting | SlotState::Stopped => vec![true; n],
+    }
   }
 
   fn insert(&mut self, txs: Vec<Transaction>) {
-    let chain = self.chain;
-    self.jobs.run(move |node| {
-      if node.with_pool(chain, |pool| pool.insert(txs)).is_ok() {
-        crate::mining::inserted(chain);
-      }
-    });
+    if let SlotState::Live(node, mining) = self.slot.state()
+      && node.mempool_insert(self.chain, txs).is_ok()
+      && let Some(mining) = mining
+    {
+      mining.inserted(self.chain);
+    }
   }
 
   fn batches_for(&mut self, remote: &BTreeSet<PactHash>) -> Vec<Vec<Transaction>> {
-    let (chain, remote) = (self.chain, remote.clone());
-    self
-      .jobs
-      .run(move |node| node.with_pool(chain, |pool| pool.batches_for(&remote)))
-      .and_then(Result::ok)
-      .unwrap_or_default()
+    match self.slot.state() {
+      SlotState::Live(node, _) => node.mempool_batches_for(self.chain, remote.clone()).unwrap_or_default(),
+      SlotState::Starting | SlotState::Stopped => Vec::new(),
+    }
   }
 }
 
@@ -135,7 +133,7 @@ pub(super) struct ChainSync<D> {
   poll: Duration,
   me: Option<PeerInfo>,
   peers: Peers,
-  jobs: NodeJobs,
+  slot: NodeSlot,
   dial: D,
 }
 
@@ -148,7 +146,7 @@ where
     chain: ChainId,
     me: Option<PeerInfo>,
     peers: Peers,
-    jobs: NodeJobs,
+    slot: NodeSlot,
     dial: D,
   ) -> Self {
     Self {
@@ -158,7 +156,7 @@ where
       poll: config.mempool_poll,
       me,
       peers,
-      jobs,
+      slot,
       dial,
     }
   }
@@ -170,8 +168,10 @@ where
     let mut sessions: Vec<ChainSession> = Vec::new();
     let mut draw = Draw::new();
     loop {
-      let Some(running) = self.jobs.run(move |node| node.running().any(|c| c == chain)) else {
-        return;
+      let running = match self.slot.state() {
+        SlotState::Stopped => return,
+        SlotState::Starting => false,
+        SlotState::Live(node, _) => node.running().contains(&chain),
       };
       if running {
         self.start_sessions(&mut open, &mut sessions, &mut draw);
@@ -195,7 +195,7 @@ where
         };
         let mut pool = NodePool {
           chain,
-          jobs: self.jobs.clone(),
+          slot: self.slot.clone(),
         };
         let mut remote = Remote { api, chain };
         if s.session.poll(&mut pool, &mut remote).is_ok() {
@@ -234,7 +234,7 @@ where
       let started = sync_peers(&self.dial, &self.peers, &mut api, network, self.me.as_ref(), now()).and_then(|_| {
         let mut pool = NodePool {
           chain,
-          jobs: self.jobs.clone(),
+          slot: self.slot.clone(),
         };
         Session::start(&mut pool, &mut Remote { api: &mut api, chain }).map(|(session, _)| session)
       });

@@ -181,6 +181,15 @@ pub trait PactDb {
   ///
   /// No scope open, a transaction still open, or the backend failing.
   fn discard_scope(&mut self) -> Result<(), DbError>;
+  /// Keeps everything committed since [`PactDb::begin_scope`] or
+  /// [`PactDb::begin_scope_at`], closing the scope: a scope opened at an
+  /// earlier transaction makes that rewind and the transactions run on top
+  /// of it permanent.
+  ///
+  /// # Errors
+  ///
+  /// No scope open, a transaction still open, or the backend failing.
+  fn commit_scope(&mut self) -> Result<(), DbError>;
   /// Inside an open scope, undoes the transactions committed in it from
   /// `at` on, so that the next commit takes `at` again. Chainweb drops a
   /// command from a block it builds so when the command cannot pay for
@@ -191,6 +200,16 @@ pub trait PactDb {
   /// No scope open, a transaction open, an `at` the scope did not commit,
   /// or the backend failing.
   fn rewind_scope(&mut self, at: TxId) -> Result<(), DbError>;
+  /// Compacts superseded rows written before `at` in place, keeping only
+  /// the latest row per key before `at`. Returns the number of rows
+  /// dropped; backends that do not compact on disk return `0`.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope open, or the backend failing.
+  fn compact_before(&mut self, _at: TxId) -> Result<u64, DbError> {
+    Ok(0)
+  }
 
   /// # Errors
   ///

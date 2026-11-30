@@ -1,8 +1,10 @@
-//! The validating side of a node: each chain's Pact state, brought to the
-//! cut the node follows by running every new block on the Pact service
-//! and checking its outputs, rewound to the fork point first when the cut
-//! moved to another branch; and each chain's mempool, fed from `/send` and
-//! checked against the executed head.
+//! The validating side of a node: each chain runs on its own dedicated
+//! worker thread ([`crate::worker::ChainWorker`]) owning its Pact state and
+//! mempool, so block validation, atomic fork reorganisations, mining block
+//! priming, mempool checks, and online compaction execute in parallel across
+//! all chains. File-backed `/local` queries run lock-free in parallel across
+//! CPU cores over pooled read-only WAL snapshots without blocking any chain
+//! worker.
 //!
 //! A chain starts from its genesis block where the version runs it, or
 //! from a chainweb-node's Pact database at a block after the `pact5` fork
@@ -12,30 +14,33 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use kda_chainweb_genesis::genesis_payload;
 use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
-use kda_chainweb_mempool::sync::{self, Pool};
-use kda_chainweb_mempool::{Config, Limits, Mempool, Rejected, Transaction, Unreadable, badlisted_result};
+use kda_chainweb_mempool::{
+  HighwaterMark, Limits, LookupResult, PendingTransactions, Rejected, Transaction, Unreadable, badlisted_result,
+};
 use kda_chainweb_pact::{
-  BlockEnv, BlockError, BlockLimits, ExecSettings, Executor, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner,
-  NewBlock, executes, pre_insert_check, set_legacy_natives, validate_raw, with_block_metadata,
+  BlockEnv, BlockError, ExecSettings, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner, NewBlock, PactState,
+  executes, set_legacy_natives, with_block_metadata,
 };
-use kda_chainweb_payload::{BlockOutputs, BlockPayload, PayloadWithOutputs};
+use kda_chainweb_payload::{BlockOutputs, BlockPayload};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
-use kda_chainweb_store::{
-  ChainState, Compacted, ImportError, Imported, ReplayError, Retention, Snapshot, Store, StoreError,
-};
+use kda_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, SnapshotPool, Store, StoreError};
 use kda_chainweb_sync::BlockSource;
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
 use crate::metrics::{Metrics, Scrape};
+use crate::worker::{ChainWorker, WorkerConfig};
 
 /// The node's clock, in microseconds since the POSIX epoch.
-pub type Clock = Box<dyn Fn() -> i64>;
+pub type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
+
+/// Maximum pooled read-only WAL snapshots kept per chain for parallel `/local`.
+const MAX_LOCAL_SNAPSHOTS: usize = 16;
 
 #[derive(Debug)]
 pub enum NodeError {
@@ -119,12 +124,6 @@ pub struct Advanced {
   pub rewound: u64,
 }
 
-/// One chain the node runs: its Pact state and its mempool.
-struct Running {
-  state: ChainState,
-  mempool: Mempool,
-}
-
 /// What the node is configured with beyond its store.
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
@@ -154,23 +153,18 @@ impl Default for NodeConfig {
   }
 }
 
+/// Thread-safe validating Chainweb node backed by one parallel
+/// [`ChainWorker`] thread per running chain.
 pub struct Node {
   store: Store,
   version: ChainwebVersion,
-  executor: Executor,
-  chains: BTreeMap<ChainId, Running>,
-  settings: ExecSettings,
-  /// The miner `/local`'s preflight and the mempool's gas purchase name,
-  /// as a node that mines nothing does.
-  miner: Miner,
-  limits: Limits,
-  reintroduce: bool,
-  reorg_limit: u64,
-  tx_time_limit: Option<std::time::Duration>,
-  metrics: Arc<Metrics>,
-  /// Blocks the Pact service refused, which are not run again.
-  refused: BTreeSet<BlockHash>,
-  clock: Clock,
+  chains: RwLock<BTreeMap<ChainId, ChainWorker>>,
+  /// Pooled read-only WAL snapshots per chain for lock-free concurrent
+  /// `/local` execution on file-backed stores.
+  local_pools: RwLock<BTreeMap<ChainId, SnapshotPool>>,
+  worker_config: WorkerConfig,
+  /// Blocks the Pact service refused, persisted in `blocks.sqlite`.
+  refused: Mutex<BTreeSet<BlockHash>>,
 }
 
 impl Node {
@@ -190,11 +184,10 @@ impl Node {
   /// Storage failing.
   pub fn open_with(store: Store, clock: Clock, config: NodeConfig) -> Result<Self, NodeError> {
     let version = store.version().clone();
-    let mut node = Self {
-      store,
-      version,
-      executor: Executor::new(),
-      chains: BTreeMap::new(),
+    let refused = store.refused()?;
+    let worker_config = WorkerConfig {
+      store: store.clone(),
+      version: version.clone(),
       settings: ExecSettings::chainweb(),
       miner: Miner::none(),
       limits: config.limits,
@@ -202,75 +195,78 @@ impl Node {
       reorg_limit: config.reorg_limit,
       tx_time_limit: config.tx_time_limit,
       metrics: config.metrics,
-      refused: BTreeSet::new(),
-      clock,
+      clock: Arc::from(clock),
     };
-    for chain in node.version.graph.chains().collect::<Vec<_>>() {
-      if node.store.head(chain)?.is_some() {
-        node.run(chain)?;
-      }
+    let node = Self {
+      store,
+      version,
+      chains: RwLock::new(BTreeMap::new()),
+      local_pools: RwLock::new(BTreeMap::new()),
+      worker_config,
+      refused: Mutex::new(refused),
+    };
+    let to_start: Vec<ChainId> = node
+      .version
+      .graph
+      .chains()
+      .filter_map(|c| match node.store.head(c) {
+        Ok(Some(_)) => Some(Ok(c)),
+        Ok(None) => None,
+        Err(e) => Some(Err(NodeError::Store(e))),
+      })
+      .collect::<Result<_, _>>()?;
+    for chain in to_start {
+      node.run(chain)?;
     }
     Ok(node)
   }
 
-  fn run(&mut self, chain: ChainId) -> Result<(), NodeError> {
-    let state = self.store.open_chain(chain)?;
-    self.run_on(state);
+  fn run(&self, chain: ChainId) -> Result<(), NodeError> {
+    let worker = ChainWorker::spawn(chain, self.worker_config.clone(), None)?;
+    self
+      .chains
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(chain, worker);
+    if let Some(pool) = self.store.snapshot_pool(chain, MAX_LOCAL_SNAPSHOTS)? {
+      self
+        .local_pools
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(chain, pool);
+    }
     Ok(())
-  }
-
-  fn run_on(&mut self, state: ChainState) {
-    let chain = state.chain;
-    let config = Config::new(chain, self.version.name.clone(), self.limits.clone());
-    self.chains.insert(
-      chain,
-      Running {
-        state,
-        mempool: Mempool::new(config, (self.clock)()),
-      },
-    );
-  }
-
-  /// Opens the chain's state again, as its head left it. A chain's
-  /// database is held with an exclusive lock, so the old state goes
-  /// first.
-  fn reopen(&mut self, chain: ChainId) -> Result<(), NodeError> {
-    let Running { state, mempool } = self.chains.remove(&chain).ok_or(NodeError::NotRunning(chain))?;
-    drop(state);
-    let state = self.store.open_chain(chain)?;
-    self.chains.insert(chain, Running { state, mempool });
-    Ok(())
-  }
-
-  /// Runs `f` on the store while `chain`'s state is closed, as copying or
-  /// compacting its database needs, and opens it again after.
-  fn closed<T>(&mut self, chain: ChainId, f: impl FnOnce(&Store) -> Result<T, StoreError>) -> Result<T, NodeError> {
-    let Running { state, mempool } = self.chains.remove(&chain).ok_or(NodeError::NotRunning(chain))?;
-    drop(state);
-    let done = f(&self.store);
-    let state = self.store.open_chain(chain)?;
-    self.chains.insert(chain, Running { state, mempool });
-    Ok(done?)
   }
 
   /// Copies `chain`'s Pact database into the backup at `to`
-  /// ([`Store::backup_chain`]).
+  /// ([`Store::backup_chain`]) without closing the chain or pausing
+  /// execution.
   ///
   /// # Errors
   ///
   /// A chain the node does not run, or storage failing.
-  pub fn backup_chain(&mut self, chain: ChainId, to: &Path) -> Result<(), NodeError> {
-    self.closed(chain, |store| store.backup_chain(chain, to))
+  pub fn backup_chain(&self, chain: ChainId, to: &Path) -> Result<(), NodeError> {
+    if !self
+      .chains
+      .read()
+      .unwrap_or_else(PoisonError::into_inner)
+      .contains_key(&chain)
+    {
+      return Err(NodeError::NotRunning(chain));
+    }
+    self.store.backup_chain(chain, to)?;
+    Ok(())
   }
 
-  /// Compacts the store as `retention` says, chain by chain; nothing when
-  /// the heads are not yet `retention.depth` above every chain's first
+  /// Compacts the store online as `retention` says, fanning out across all
+  /// running chains in parallel without closing any chain database; nothing
+  /// when the heads are not yet `retention.depth` above every chain's first
   /// block with state.
   ///
   /// # Errors
   ///
   /// Storage failing.
-  pub fn compact(&mut self, retention: Retention) -> Result<Option<Compacted>, NodeError> {
+  pub fn compact(&self, retention: Retention) -> Result<Option<Compacted>, NodeError> {
     let Some(target) = self.store.compaction_target(retention.depth)? else {
       return Ok(None);
     };
@@ -279,8 +275,16 @@ impl Node {
       ..Compacted::default()
     };
     if retention.pact {
-      for chain in self.running().collect::<Vec<_>>() {
-        compacted.rows += self.closed(chain, |store| store.compact_chain(chain, target))?;
+      let pending: Vec<(ChainId, std::sync::mpsc::Receiver<Result<u64, NodeError>>)> = {
+        let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+        chains
+          .iter()
+          .map(|(&chain, worker)| Ok((chain, worker.start_compact(target)?)))
+          .collect::<Result<_, NodeError>>()?
+      };
+      for (chain, rx) in pending {
+        let dropped = rx.recv().map_err(|_| NodeError::NotRunning(chain))??;
+        compacted.rows += dropped;
       }
     }
     if retention.blocks || retention.transaction_index {
@@ -299,17 +303,20 @@ impl Node {
 
   #[must_use]
   pub fn metrics(&self) -> &Arc<Metrics> {
-    &self.metrics
+    &self.worker_config.metrics
   }
 
   /// Each chain's executed height and pending transactions, for a scrape.
   pub(crate) fn scrape(&self) -> Scrape {
     let mut now = Scrape::default();
-    for (chain, running) in &self.chains {
-      if let Ok(Some((head, _))) = self.store.head(*chain) {
-        now.executed.insert(*chain, head.height());
+    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+    for (&chain, worker) in chains.iter() {
+      if let Ok(Some((head, _))) = self.store.head(chain) {
+        now.executed.insert(chain, head.height());
       }
-      now.pending.insert(*chain, running.mempool.len());
+      if let Ok(len) = worker.mempool_len() {
+        now.pending.insert(chain, len);
+      }
     }
     now
   }
@@ -320,37 +327,74 @@ impl Node {
   }
 
   /// The chains whose Pact state the node runs.
-  pub fn running(&self) -> impl Iterator<Item = ChainId> + '_ {
-    self.chains.keys().copied()
+  #[must_use]
+  pub fn running(&self) -> Vec<ChainId> {
+    self
+      .chains
+      .read()
+      .unwrap_or_else(PoisonError::into_inner)
+      .keys()
+      .copied()
+      .collect()
   }
 
   /// Starts every chain of the version with no branch whose genesis block
-  /// Pact 5 runs, from that block.
+  /// Pact 5 runs, running genesis in parallel across all chains.
   ///
   /// # Errors
   ///
   /// A genesis block that fails, or storage failing.
-  pub fn start_from_genesis(&mut self) -> Result<Vec<ChainId>, NodeError> {
-    let mut started = Vec::new();
-    for chain in self.version.graph.chains().collect::<Vec<_>>() {
-      let Some(height) = self.version.genesis_height(chain) else {
-        continue;
-      };
-      if self.chains.contains_key(&chain) || !executes(&self.version, chain, height) {
-        continue;
+  pub fn start_from_genesis(&self) -> Result<Vec<ChainId>, NodeError> {
+    let todo: Vec<(ChainId, kda_chainweb_payload::PayloadWithOutputs)> = {
+      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+      let mut list = Vec::new();
+      for chain in self.version.graph.chains() {
+        let Some(height) = self.version.genesis_height(chain) else {
+          continue;
+        };
+        if chains.contains_key(&chain) || !executes(&self.version, chain, height) {
+          continue;
+        }
+        let payload = genesis_payload(&self.version, chain)
+          .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s genesis payload")))?
+          .map_err(|e| NodeError::Genesis(chain, e.to_string()))?;
+        list.push((chain, payload));
       }
-      let payload = genesis_payload(&self.version, chain)
-        .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s genesis payload")))?
-        .map_err(|e| NodeError::Genesis(chain, e.to_string()))?;
-      let mut state = self.store.open_chain(chain)?;
-      self
-        .store
-        .init_genesis(&mut state, &mut self.executor, &payload)
-        .map_err(|e| match e {
-          ReplayError::Store(e) => NodeError::Store(e),
-          e => NodeError::Genesis(chain, e.to_string()),
-        })?;
-      self.run_on(state);
+      list
+    };
+    if todo.is_empty() {
+      return Ok(Vec::new());
+    }
+    let config = &self.worker_config;
+    let spawned: Vec<(ChainId, Result<ChainWorker, NodeError>)> = std::thread::scope(|s| {
+      let handles: Vec<_> = todo
+        .into_iter()
+        .map(|(chain, payload)| {
+          let cfg = config.clone();
+          s.spawn(move || (chain, ChainWorker::spawn(chain, cfg, Some(payload))))
+        })
+        .collect();
+      handles
+        .into_iter()
+        .map(|h| {
+          h.join().unwrap_or_else(|_| {
+            (
+              ChainId(0),
+              Err(NodeError::Missing("genesis worker panicked".to_owned())),
+            )
+          })
+        })
+        .collect()
+    });
+    let mut started = Vec::with_capacity(spawned.len());
+    let mut chains = self.chains.write().unwrap_or_else(PoisonError::into_inner);
+    let mut pools = self.local_pools.write().unwrap_or_else(PoisonError::into_inner);
+    for (chain, res) in spawned {
+      let worker = res?;
+      chains.insert(chain, worker);
+      if let Some(pool) = self.store.snapshot_pool(chain, MAX_LOCAL_SNAPSHOTS)? {
+        pools.insert(chain, pool);
+      }
       started.push(chain);
     }
     Ok(started)
@@ -365,7 +409,7 @@ impl Node {
   ///
   /// An import that fails its checks, or storage failing.
   pub fn import_snapshot<'h, S: BlockSource>(
-    &mut self,
+    &self,
     databases: &Path,
     blocks: impl IntoIterator<Item = &'h BlockHeader>,
     history: u64,
@@ -375,7 +419,12 @@ impl Node {
     for header in blocks {
       let chain = header.chain();
       let database = databases.join(format!("pact-v1-chain-{chain}.sqlite"));
-      if self.chains.contains_key(&chain) || !database.exists() {
+      let already = self
+        .chains
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(&chain);
+      if already || !database.exists() {
         continue;
       }
       let snapshot = Snapshot {
@@ -394,166 +443,41 @@ impl Node {
     Ok(imported)
   }
 
-  /// Brings every chain the node runs to its header in `cut`: the blocks
-  /// between the chain's head and it are run and added to the branch,
-  /// after rewinding to where the two branches meet if they part. Each
-  /// chain's result is its own; a block that fails leaves its chain at the
-  /// block before it, and a block Pact refuses is
-  /// [`NodeError::Refused`], for the follower to take the cut back
-  /// ([`crate::Follower::refuse`]).
-  pub fn advance(&mut self, cut: &Cut) -> BTreeMap<ChainId, Result<Advanced, NodeError>> {
-    let chains: Vec<ChainId> = self.chains.keys().copied().collect();
-    chains
-      .into_iter()
-      .filter_map(|chain| Some((chain, self.advance_chain(cut.get(chain)?))))
-      .collect()
-  }
-
-  fn advance_chain(&mut self, target: &BlockHeader) -> Result<Advanced, NodeError> {
-    let chain = target.chain();
-    let (head, _) = self.store.head(chain)?.ok_or(NodeError::NotRunning(chain))?;
-    if head.hash() == target.hash() {
-      return Ok(Advanced::default());
-    }
-    let mut new = Vec::new();
-    let mut at = target.clone();
-    let fork = loop {
-      if self.store.on_branch(chain, at.height())?.map(|h| h.hash()) == Some(at.hash()) {
-        break at;
-      }
-      let parent = self
-        .store
-        .header(&at.parent())?
-        .ok_or_else(|| NodeError::Missing(format!("header {}", at.parent())))?;
-      new.push(at);
-      at = parent;
+  /// Brings every chain the node runs to its header in `cut` **in parallel
+  /// across all chains**: each chain validates its new blocks (or runs an
+  /// atomic scope reorg) on its dedicated worker thread. Each chain's result
+  /// is its own; a block Pact refuses is [`NodeError::Refused`] and is
+  /// persisted so it stays refused across restarts.
+  #[must_use]
+  pub fn advance(&self, cut: &Cut) -> BTreeMap<ChainId, Result<Advanced, NodeError>> {
+    let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let pending: Vec<(ChainId, Result<crate::worker::Reply<Advanced>, NodeError>)> = {
+      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+      chains
+        .iter()
+        .filter_map(|(&chain, worker)| {
+          let target = cut.get(chain)?.clone();
+          Some((chain, worker.start_advance(target, refused.clone())))
+        })
+        .collect()
     };
-    if let Some(bad) = new.iter().find(|h| self.refused.contains(&h.hash())) {
-      return Err(NodeError::RefusedBefore(bad.hash()));
-    }
-    let mut advanced = Advanced::default();
-    let mut orphaned = Vec::new();
-    let depth = head.height().saturating_sub(fork.height());
-    if depth > self.reorg_limit {
-      return Err(NodeError::ReorgTooDeep {
-        chain,
-        depth,
-        limit: self.reorg_limit,
-      });
-    }
-    if fork.hash() != head.hash() {
-      let left = self.store.rewind(chain, fork.height()).map_err(|e| match e {
-        StoreError::NotExecuted { chain, height } => NodeError::ForkBelowState { chain, height },
-        e => NodeError::Store(e),
-      })?;
-      advanced.rewound = left.len() as u64;
-      for h in &left {
-        orphaned.extend(self.transactions(h)?);
+    let mut results = BTreeMap::new();
+    let mut newly_refused = Vec::new();
+    for (chain, dispatched) in pending {
+      let res = match dispatched {
+        Ok(rx) => rx.recv().unwrap_or(Err(NodeError::NotRunning(chain))),
+        Err(e) => Err(e),
+      };
+      if let Err(NodeError::Refused { header, .. }) = &res {
+        newly_refused.push(header.hash());
       }
-      self.reopen(chain)?;
+      results.insert(chain, res);
     }
-    new.reverse();
-    let mut mined = Vec::new();
-    let mut parent = fork;
-    let mut failed = None;
-    for header in new {
-      match self.execute(&parent, &header) {
-        Ok(()) => {
-          mined.extend(self.transactions(&header)?);
-          advanced.executed += 1;
-          parent = header;
-        },
-        Err(e) => {
-          failed = Some(e);
-          break;
-        },
-      }
+    if !newly_refused.is_empty() {
+      let mut guard = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+      guard.extend(newly_refused);
     }
-    let now = (self.clock)();
-    if !self.reintroduce {
-      orphaned.clear();
-    }
-    let running = self.chains.get_mut(&chain).ok_or(NodeError::NotRunning(chain))?;
-    if orphaned.is_empty() {
-      running.mempool.mark_validated(&mined, now);
-    } else {
-      running.mempool.process_fork(orphaned, mined, now);
-    }
-    match failed {
-      None => Ok(advanced),
-      Some(e) => {
-        if let NodeError::Refused { header, .. } = &e {
-          self.metrics.refused(chain);
-          self.refused.insert(header.hash());
-        }
-        self.reopen(chain)?;
-        Err(e)
-      },
-    }
-  }
-
-  /// Runs `header`'s block on its parent's state and adds it to the
-  /// branch. A payload stored without outputs gets them from the run.
-  fn execute(&mut self, parent: &BlockHeader, header: &BlockHeader) -> Result<(), NodeError> {
-    let chain = header.chain();
-    let payload = self.store.payload(&header.payload_hash())?;
-    let data = match payload {
-      Some(_) => None,
-      None => Some(
-        self
-          .store
-          .payload_data(&header.payload_hash())?
-          .ok_or_else(|| NodeError::Missing(format!("the payload of {}", header.hash())))?,
-      ),
-    };
-    let oracle = Rc::new(self.store.oracle(parent));
-    let running = self.chains.get_mut(&chain).ok_or(NodeError::NotRunning(chain))?;
-    running.state.state.set_spv(oracle);
-    let state = &mut running.state.state;
-    let refused = |error| NodeError::Refused {
-      header: Box::new(header.clone()),
-      error,
-    };
-    let started = std::time::Instant::now();
-    match (payload, data) {
-      (Some(payload), _) => {
-        self
-          .executor
-          .validate(state, &self.version, parent, header, &payload)
-          .map_err(refused)?;
-      },
-      (None, Some(data)) => {
-        let full = self
-          .executor
-          .validate_data(state, &self.version, parent, header, data)
-          .map_err(refused)?;
-        self.store.insert_payload(&full)?;
-      },
-      (None, None) => return Err(NodeError::Missing(format!("the payload of {}", header.hash()))),
-    }
-    self.metrics.executed(chain, started.elapsed());
-    let end = running.state.state.db().tx_id();
-    self.store.extend(header, end)?;
-    Ok(())
-  }
-
-  fn payload(&self, header: &BlockHeader) -> Result<PayloadWithOutputs, NodeError> {
-    self
-      .store
-      .payload(&header.payload_hash())?
-      .ok_or_else(|| NodeError::Missing(format!("the payload of {}", header.hash())))
-  }
-
-  fn transactions(&self, header: &BlockHeader) -> Result<Vec<Transaction>, NodeError> {
-    let payload = self.payload(header)?;
-    payload
-      .transactions
-      .transactions
-      .iter()
-      .map(|tx| {
-        Transaction::decode(tx).map_err(|e| NodeError::Missing(format!("a transaction of {}: {e}", header.hash())))
-      })
-      .collect()
+    results
   }
 
   /// The chain's head, whose state its Pact service reads.
@@ -567,54 +491,82 @@ impl Node {
   ///
   /// A chain the node does not run.
   pub fn pending(&self, chain: ChainId) -> Result<Vec<PactHash>, NodeError> {
-    Ok(
-      self
-        .chains
-        .get(&chain)
-        .ok_or(NodeError::NotRunning(chain))?
-        .mempool
-        .pending_hashes(),
-    )
+    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+    chains.get(&chain).ok_or(NodeError::NotRunning(chain))?.pending_hashes()
   }
 
-  /// `chain`'s mempool, for what peers ask of it.
+  /// `chain`'s mempool `getPending` for P2P mempool API.
   ///
   /// # Errors
   ///
   /// A chain the node does not run.
-  pub fn mempool(&self, chain: ChainId) -> Result<&Mempool, NodeError> {
-    Ok(&self.chains.get(&chain).ok_or(NodeError::NotRunning(chain))?.mempool)
+  pub fn mempool_pending(
+    &self,
+    chain: ChainId,
+    since: Option<HighwaterMark>,
+  ) -> Result<PendingTransactions, NodeError> {
+    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+    chains
+      .get(&chain)
+      .ok_or(NodeError::NotRunning(chain))?
+      .mempool_pending(since)
   }
 
-  /// Runs `f` on `chain`'s mempool as peers fill it: what they hand over
-  /// passes the mempool's checks at the node's clock, then the Pact
-  /// service's pre-insert check on the executed head's state.
+  /// `chain`'s mempool `member` check.
+  ///
+  /// # Errors
+  ///
+  /// A chain the node does not run.
+  pub fn mempool_member(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<bool>, NodeError> {
+    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+    chains
+      .get(&chain)
+      .ok_or(NodeError::NotRunning(chain))?
+      .mempool_member(hashes.to_vec())
+  }
+
+  /// `chain`'s mempool `lookup`.
+  ///
+  /// # Errors
+  ///
+  /// A chain the node does not run.
+  pub fn mempool_lookup(&self, chain: ChainId, hashes: &[PactHash]) -> Result<Vec<LookupResult<String>>, NodeError> {
+    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+    chains
+      .get(&chain)
+      .ok_or(NodeError::NotRunning(chain))?
+      .mempool_lookup(hashes.to_vec())
+  }
+
+  /// `chain`'s mempool `insert` from a peer, validated against the executed head.
   ///
   /// # Errors
   ///
   /// A chain the node does not run, or storage failing.
-  pub fn with_pool<T>(&mut self, chain: ChainId, f: impl FnOnce(&mut dyn Pool) -> T) -> Result<T, NodeError> {
-    let head = self.head(chain)?;
-    let block = BlockEnv {
-      version: &self.version,
-      chain,
-      parent: &head,
-    };
-    let store = &self.store;
-    let running = self.chains.get_mut(&chain).ok_or(NodeError::NotRunning(chain))?;
-    let (state, settings, miner) = (&mut running.state.state, &self.settings, &self.miner);
-    let mut local = sync::Local {
-      pool: &mut running.mempool,
-      now: (self.clock)(),
-      check: |tx: &Transaction| {
-        // A store that cannot say counts the command as run, so it is not
-        // taken twice.
-        pre_insert_check(state, &block, settings, miner, tx.command(), tx.payload(), |k| {
-          store.locate(chain, k).map_or(true, |found| found.is_some())
-        })
-      },
-    };
-    Ok(f(&mut local))
+  pub fn mempool_insert(&self, chain: ChainId, txs: Vec<Transaction>) -> Result<(), NodeError> {
+    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+    chains
+      .get(&chain)
+      .ok_or(NodeError::NotRunning(chain))?
+      .mempool_insert(txs)
+  }
+
+  /// Batches of pending transactions on `chain` that a peer holding `remote`
+  /// lacks.
+  ///
+  /// # Errors
+  ///
+  /// A chain the node does not run, or storage failing.
+  pub fn mempool_batches_for(
+    &self,
+    chain: ChainId,
+    remote: BTreeSet<PactHash>,
+  ) -> Result<Vec<Vec<Transaction>>, NodeError> {
+    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+    chains
+      .get(&chain)
+      .ok_or(NodeError::NotRunning(chain))?
+      .mempool_batches_for(remote)
   }
 
   /// `/send`: the commands, all or none, into `chain`'s mempool after its
@@ -625,38 +577,10 @@ impl Node {
   ///
   /// A payload that does not decode, the commands the mempool refuses and
   /// why, or the node failing.
-  pub fn submit(&mut self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Submission> {
-    let txs = commands
-      .iter()
-      .map(Transaction::of_command)
-      .collect::<Result<Vec<_>, _>>()
-      .map_err(Submission::Unreadable)?;
-    let head = self.head(chain)?;
-    let mut in_blocks = BTreeSet::new();
-    for tx in &txs {
-      if self.store.locate(chain, &tx.hash())?.is_some() {
-        in_blocks.insert(tx.hash());
-      }
-    }
-    let now = (self.clock)();
-    let block = BlockEnv {
-      version: &self.version,
-      chain,
-      parent: &head,
-    };
-    let running = self.chains.get_mut(&chain).ok_or(NodeError::NotRunning(chain))?;
-    let (state, settings, miner) = (&mut running.state.state, &self.settings, &self.miner);
-    let checked = running.mempool.insert_check(&txs, now, |tx| {
-      pre_insert_check(state, &block, settings, miner, tx.command(), tx.payload(), |k| {
-        in_blocks.contains(k)
-      })
-    });
-    if let Some(rejected) = Rejected::of(checked) {
-      return Err(Submission::Rejected(rejected));
-    }
-    let keys = txs.iter().map(Transaction::hash).collect();
-    running.mempool.insert_unchecked(txs);
-    Ok(keys)
+  pub fn submit(&self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Submission> {
+    let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+    let worker = chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
+    worker.submit(commands.to_vec())
   }
 
   /// `/local`: the command as the first of a new block on the executed
@@ -664,14 +588,27 @@ impl Node {
   /// `readFromNthParent` does (never below the first block whose state
   /// the node holds), keeping nothing.
   ///
+  /// On file-backed stores this runs lock-free on the calling thread over a
+  /// pooled read-only WAL snapshot so many `/local` calls execute in parallel
+  /// across CPU cores without blocking the chain worker.
+  ///
   /// # Errors
   ///
   /// A command that cannot be validated, or the node failing.
-  pub fn local(&mut self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Local> {
+  pub fn local(&self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Local> {
     let local = match LocalCommand::check(command, options) {
       Ok(local) => local,
       Err(LocalRefusal::Invalid(e)) => return Err(Local::Invalid(e)),
       Err(LocalRefusal::Metadata(failures)) => return Ok(LocalResult::MetadataFailure(failures)),
+    };
+    if !self.store.is_file_backed() {
+      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+      let worker = chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
+      return worker.local(command.clone(), options);
+    }
+    let pool = {
+      let pools = self.local_pools.read().unwrap_or_else(PoisonError::into_inner);
+      pools.get(&chain).cloned().ok_or(NodeError::NotRunning(chain))?
     };
     let head = self.head(chain)?;
     let first = self.store.first_executed(chain)?.ok_or(NodeError::NotRunning(chain))?;
@@ -680,15 +617,16 @@ impl Node {
       .store
       .executed(chain, height)?
       .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s block at {height}")))?;
+
+    let db = pool.checkout().map_err(|e| NodeError::Store(StoreError::Db(e)))?;
     let oracle = Rc::new(self.store.oracle(&parent));
     let block = BlockEnv {
       version: &self.version,
       chain,
       parent: &parent,
     };
-    let running = self.chains.get_mut(&chain).ok_or(NodeError::NotRunning(chain))?;
-    let state = &mut running.state.state;
-    set_legacy_natives(state, &self.version, chain, block.height(), block.fork_number()).map_err(|e| {
+    let mut state = PactState::new(db);
+    set_legacy_natives(&mut state, &self.version, chain, block.height(), block.fork_number()).map_err(|e| {
       NodeError::Block {
         chain,
         height: block.height(),
@@ -701,7 +639,13 @@ impl Node {
       .map_err(|e| NodeError::Store(StoreError::Db(e)))?;
     state.set_spv(oracle);
     state.begin_block(!block.active(Fork::Chainweb230Pact));
-    let result = local.run(state, &block, &self.settings, &self.miner, self.limits.block_gas_limit);
+    let result = local.run(
+      &mut state,
+      &block,
+      &self.worker_config.settings,
+      &self.worker_config.miner,
+      self.worker_config.limits.block_gas_limit,
+    );
     state.end_block();
     state
       .db()
@@ -718,9 +662,10 @@ impl Node {
   ///
   /// A chain the node does not run, or storage failing.
   pub fn poll(&self, chain: ChainId, key: &PactHash, depth: u64) -> Result<Option<CommandResult>, NodeError> {
-    let running = self.chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
     let Some((header, position)) = self.store.locate(chain, key)? else {
-      return Ok(running.mempool.is_badlisted(key).then(|| badlisted_result(*key)));
+      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+      let worker = chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
+      return Ok(worker.is_badlisted(*key)?.then(|| badlisted_result(*key)));
     };
     if header.height().saturating_add(depth) > self.head(chain)?.height() {
       return Ok(None);
@@ -738,65 +683,61 @@ impl Node {
       .map_err(|e| NodeError::Missing(format!("a readable output {position} of {}: {e}", header.hash())))?;
     Ok(Some(with_block_metadata(result, &header)))
   }
-}
 
-impl Node {
   /// A block to mine on `chain`'s executed head paying `miner`: the
   /// commands of `start` again, then what the mempool offers under the
   /// node's block gas limit and transaction time limit, each checked
-  /// against the head first. The state is left as the head left it;
-  /// commands that could not pay for their gas or ran out of time are
-  /// badlisted.
+  /// against the head first.
   ///
   /// # Errors
   ///
   /// A chain the node does not run, a block the Pact service cannot
   /// build, or storage failing.
   pub fn new_block(
-    &mut self,
+    &self,
     chain: ChainId,
     miner: &Miner,
     start: &[Command],
   ) -> Result<(BlockHeader, NewBlock), NodeError> {
-    let parent = self.head(chain)?;
-    let oracle = Rc::new(self.store.oracle(&parent));
-    let now = (self.clock)();
-    let block = BlockEnv {
-      version: &self.version,
-      chain,
-      parent: &parent,
+    let rx = {
+      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+      let worker = chains.get(&chain).ok_or(NodeError::NotRunning(chain))?;
+      worker.start_new_block(miner.clone(), start.to_vec())?
     };
-    let store = &self.store;
-    let in_blocks = |key: &PactHash| store.locate(chain, key).ok().flatten().is_some();
-    let mut limits = BlockLimits::chainweb(self.limits.block_gas_limit);
-    if let Some(t) = self.tx_time_limit {
-      limits.tx_time = t;
-    }
-    let Running { state, mempool } = self.chains.get_mut(&chain).ok_or(NodeError::NotRunning(chain))?;
-    let state = &mut state.state;
-    state.set_spv(oracle);
-    let storage = |e| NodeError::Store(StoreError::Db(e));
-    state.db().begin_scope().map_err(storage)?;
-    let built = self.executor.new_block(state, &block, miner, limits, start, |fill| {
-      mempool.get_block(fill, now, |tx| {
-        validate_raw(&block, tx.command(), tx.payload(), in_blocks).map(|()| tx.command().clone())
-      })
-    });
-    state.db().discard_scope().map_err(storage)?;
-    let built = built.map_err(|error| NodeError::Block {
-      chain,
-      height: parent.height() + 1,
-      error,
-    })?;
-    if let Some(hash) = built.timed_out {
-      tracing::warn!(target: "pact", "chain {chain}: newblock timeout: {hash}");
-    }
-    mempool.add_to_badlist(&built.invalid, now);
-    Ok((parent, built))
+    rx.recv().map_err(|_| NodeError::NotRunning(chain))?
   }
-}
 
-impl Node {
+  /// Builds primed mining blocks across multiple chains **in parallel**,
+  /// returning one result per input request in the same order.
+  pub(crate) fn new_blocks_parallel(
+    &self,
+    requests: Vec<(usize, ChainId, Miner, Vec<Command>)>,
+  ) -> Vec<(usize, ChainId, Result<crate::worker::BuiltBlock, NodeError>)> {
+    let pending: Vec<_> = {
+      let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
+      requests
+        .into_iter()
+        .map(|(miner_idx, chain, miner, start)| {
+          let rx = chains
+            .get(&chain)
+            .ok_or(NodeError::NotRunning(chain))
+            .and_then(|w| w.start_new_block(miner, start));
+          (miner_idx, chain, rx)
+        })
+        .collect()
+    };
+    pending
+      .into_iter()
+      .map(|(miner_idx, chain, rx)| {
+        let res = match rx {
+          Ok(rx) => rx.recv().unwrap_or(Err(NodeError::NotRunning(chain))),
+          Err(e) => Err(e),
+        };
+        (miner_idx, chain, res)
+      })
+      .collect()
+  }
+
   /// `/spv`: the proof of the output of the command `key` on `chain`'s
   /// branch, for redemption on `target`, rooted on `target`'s branch.
   ///
@@ -865,7 +806,9 @@ impl From<StoreError> for Local {
 /// Why `/send` took nothing.
 #[derive(Debug)]
 pub enum Submission {
+  /// A command whose payload does not decode.
   Unreadable(Unreadable),
+  /// One or more commands failed validation.
   Rejected(Rejected),
   Node(NodeError),
 }
@@ -882,5 +825,5 @@ impl From<StoreError> for Submission {
   }
 }
 
-/// Blocks a snapshot import asks its source for at once.
-const PAGE: usize = 50;
+/// Headers per page when importing a chain's history for SPV.
+const PAGE: usize = 500;

@@ -28,6 +28,7 @@ use std::str::FromStr;
 use kda_chainweb_header::{BlockHash, BlockHeader, Versions, validate_intrinsic};
 use kda_chainweb_payload::PayloadWithOutputs;
 use kda_chainweb_version::{ChainId, ChainwebVersion};
+use kda_pact_db_sqlite::compact_connection;
 use rusqlite::{Connection, params};
 
 use crate::{Store, StoreError, chain_file, decode_header, int, uint};
@@ -141,11 +142,32 @@ impl Store {
     Ok(latest.checked_sub(depth).filter(|t| *t > earliest))
   }
 
-  /// Compacts `chain`'s Pact state to `target`: of the rows written before
-  /// the target block's ending transaction id, only each key's latest
-  /// stays, and the blocks below the target lose their state. The chain's
-  /// state must be closed, as its database is held with an exclusive lock
-  /// while open. The rows dropped.
+  /// Marks blocks below `target` on `chain` as no longer holding Pact state,
+  /// returning the target block's `end_tx_id` for compaction.
+  ///
+  /// # Errors
+  ///
+  /// No executed block at `target`, or SQLite failing.
+  pub fn clear_executed_below(&self, chain: ChainId, target: u64) -> Result<kda_pact_db::TxId, StoreError> {
+    let (_, end) = self
+      .executed(chain, target)?
+      .ok_or(StoreError::NotExecuted { chain, height: target })?;
+    self.db.write(|conn| {
+      conn.execute(
+        "UPDATE branch SET end_tx_id = NULL WHERE chain = ? AND height < ?",
+        params![chain.0, int(target)],
+      )?;
+      Ok(())
+    })?;
+    Ok(end)
+  }
+
+  /// Compacts `chain`'s Pact state to `target` offline (with `VACUUM`): of
+  /// the rows written before the target block's ending transaction id, only
+  /// each key's latest stays, and the blocks below the target lose their
+  /// state. For live compaction on an open chain, call
+  /// [`Store::clear_executed_below`] and compact through the chain's open
+  /// database connection. The rows dropped.
   ///
   /// # Errors
   ///
@@ -156,35 +178,10 @@ impl Store {
         "a store held in memory keeps its Pact state open".to_owned(),
       ));
     };
-    let (_, end) = self
-      .executed(chain, target)?
-      .ok_or(StoreError::NotExecuted { chain, height: target })?;
-    self.conn.execute(
-      "UPDATE branch SET end_tx_id = NULL WHERE chain = ? AND height < ?",
-      params![chain.0, int(target)],
-    )?;
+    let end = self.clear_executed_below(chain, target)?;
     let db = Connection::open(dir.join(chain_file(chain)))?;
-    let tables: Vec<String> = {
-      let mut stmt = db.prepare(
-        r"SELECT name FROM sqlite_master m WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
-          AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = 'rowkey')",
-      )?;
-      stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
-    };
-    db.execute_batch("BEGIN")?;
-    let mut dropped = 0;
-    for t in tables {
-      let n = db.execute(
-        &format!(
-          "DELETE FROM \"{t}\" WHERE txid < ?1 AND rowid NOT IN \
-           (SELECT r FROM (SELECT rowid AS r, max(txid) FROM \"{t}\" WHERE txid < ?1 GROUP BY rowkey))"
-        ),
-        [int(end.0)],
-      )?;
-      dropped += n as u64;
-    }
-    db.execute_batch("COMMIT; VACUUM;")?;
-    Ok(dropped)
+    db.execute_batch("PRAGMA busy_timeout = 10000;")?;
+    Ok(compact_connection(&db, end, true)?)
   }
 
   /// Drops the block history compaction at `target` lets go, as
@@ -201,18 +198,16 @@ impl Store {
     let keep = target.saturating_sub(retention.keep);
     let top = self.cut()?.into_values().max_by_key(BlockHeader::height);
     let window = top.and_then(|h| *self.version.spv_proof_root_valid_window.at(h.height(), h.fork_number()));
-    self.atomically(|| {
+    self.db.atomically(|conn| {
       if !retention.blocks {
         let transactions = if retention.transaction_index {
-          self
-            .conn
-            .execute("DELETE FROM transactions WHERE height < ?", [int(keep)])? as u64
+          conn.execute("DELETE FROM transactions WHERE height < ?", [int(keep)])? as u64
         } else {
           0
         };
         return Ok((0, 0, transactions));
       }
-      let payloads = self.conn.execute(
+      let payloads = conn.execute(
         "DELETE FROM payloads WHERE hash IN (SELECT payload FROM headers WHERE height < ?1) \
          AND hash NOT IN (SELECT payload FROM headers WHERE height >= ?1 AND payload IS NOT NULL)",
         [int(keep)],
@@ -221,19 +216,15 @@ impl Store {
       let mut transactions = 0;
       if let Some(window) = window {
         let below = int(keep.saturating_sub(window));
-        transactions += self
-          .conn
-          .execute("DELETE FROM transactions WHERE height < ?", [below])? as u64;
-        self.conn.execute("DELETE FROM branch WHERE height < ?", [below])?;
-        headers = self.conn.execute(
+        transactions += conn.execute("DELETE FROM transactions WHERE height < ?", [below])? as u64;
+        conn.execute("DELETE FROM branch WHERE height < ?", [below])?;
+        headers = conn.execute(
           "DELETE FROM headers WHERE height < ? AND hash NOT IN (SELECT hash FROM cut)",
           [below],
         )? as u64;
       }
       if retention.transaction_index {
-        transactions += self
-          .conn
-          .execute("DELETE FROM transactions WHERE height < ?", [int(keep)])? as u64;
+        transactions += conn.execute("DELETE FROM transactions WHERE height < ?", [int(keep)])? as u64;
       }
       Ok((payloads, headers, transactions))
     })
@@ -259,20 +250,25 @@ impl Store {
       self.check_headers(now)?;
     }
     if mode == ForkPruning::Full {
-      self.conn.execute(
-        "DELETE FROM payloads WHERE hash NOT IN (SELECT payload FROM headers WHERE payload IS NOT NULL)",
-        [],
-      )?;
+      self.db.write(|conn| {
+        conn.execute(
+          "DELETE FROM payloads WHERE hash NOT IN (SELECT payload FROM headers WHERE payload IS NOT NULL)",
+          [],
+        )?;
+        Ok(())
+      })?;
     }
     Ok(dropped)
   }
 
   fn prune_chain_forks(&self, chain: ChainId, depth: u64) -> Result<u64, StoreError> {
-    let max: Option<i64> = self
-      .conn
-      .query_row("SELECT max(height) FROM headers WHERE chain = ?", [chain.0], |r| {
-        r.get(0)
-      })?;
+    let max: Option<i64> = self.db.read(|conn| {
+      Ok(
+        conn.query_row("SELECT max(height) FROM headers WHERE chain = ?", [chain.0], |r| {
+          r.get(0)
+        })?,
+      )
+    })?;
     let Some(pivot) = max.map(uint).and_then(|m| m.checked_sub(depth)) else {
       return Ok(0);
     };
@@ -286,42 +282,40 @@ impl Store {
         }
       }
     }
-    self.atomically(|| {
-      self
-        .conn
-        .execute_batch("CREATE TEMP TABLE IF NOT EXISTS kept (hash BLOB PRIMARY KEY); DELETE FROM temp.kept;")?;
+    self.db.atomically(|conn| {
+      conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS kept (hash BLOB PRIMARY KEY); DELETE FROM temp.kept;")?;
       for hash in &kept {
-        self
-          .conn
-          .execute("INSERT INTO temp.kept (hash) VALUES (?)", [&hash.0[..]])?;
+        conn.execute("INSERT INTO temp.kept (hash) VALUES (?)", [&hash.0[..]])?;
       }
-      let n = self.conn.execute(
+      let n = conn.execute(
         "DELETE FROM headers WHERE chain = ?1 AND height < ?2 \
          AND hash NOT IN (SELECT hash FROM branch WHERE chain = ?1) \
          AND hash NOT IN (SELECT hash FROM temp.kept) AND hash NOT IN (SELECT hash FROM cut)",
         params![chain.0, int(pivot)],
       )?;
-      self.conn.execute_batch("DELETE FROM temp.kept")?;
+      conn.execute_batch("DELETE FROM temp.kept")?;
       Ok(n as u64)
     })
   }
 
   fn headers_at(&self, chain: ChainId, height: u64) -> Result<Vec<BlockHeader>, StoreError> {
-    let mut stmt = self
-      .conn
-      .prepare("SELECT header FROM headers WHERE chain = ? AND height = ?")?;
-    stmt
-      .query_map(params![chain.0, int(height)], |r| r.get::<_, Vec<u8>>(0))?
-      .map(|b| decode_header(&b?))
-      .collect()
+    self.db.read(|conn| {
+      let mut stmt = conn.prepare("SELECT header FROM headers WHERE chain = ? AND height = ?")?;
+      stmt
+        .query_map(params![chain.0, int(height)], |r| r.get::<_, Vec<u8>>(0))?
+        .map(|b| decode_header(&b?))
+        .collect()
+    })
   }
 
   fn on_branch_hash(&self, hash: &BlockHash) -> Result<bool, StoreError> {
-    Ok(self.conn.query_row(
-      "SELECT EXISTS (SELECT 1 FROM branch WHERE hash = ?)",
-      [&hash.0[..]],
-      |r| r.get(0),
-    )?)
+    self.db.read(|conn| {
+      Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM branch WHERE hash = ?)",
+        [&hash.0[..]],
+        |r| r.get(0),
+      )?)
+    })
   }
 
   /// `headers-checked`: every header is valid on its own and its payload
@@ -330,37 +324,39 @@ impl Store {
   /// compacted), which may have no payload.
   fn check_headers(&self, now: i64) -> Result<(), StoreError> {
     let versions = Versions::new(vec![self.version.clone()]);
-    let mut stmt = self.conn.prepare(
-      "SELECT h.header, p.payload, b.hash IS NOT NULL AND b.end_tx_id IS NULL FROM headers h \
-         LEFT JOIN payloads p ON p.hash = h.payload LEFT JOIN branch b ON b.hash = h.hash",
-    )?;
-    let rows = stmt.query_map([], |r| {
-      Ok((
-        r.get::<_, Vec<u8>>(0)?,
-        r.get::<_, Option<String>>(1)?,
-        r.get::<_, bool>(2)?,
-      ))
-    })?;
-    for row in rows {
-      let (bytes, payload, history) = row?;
-      let header = decode_header(&bytes)?;
-      validate_intrinsic(&versions, now, &header, header.hash())
-        .map_err(|e| StoreError::Corrupt(format!("header {}: {e}", header.hash())))?;
-      if history && payload.is_none() {
-        continue;
+    self.db.read(|conn| {
+      let mut stmt = conn.prepare(
+        "SELECT h.header, p.payload, b.hash IS NOT NULL AND b.end_tx_id IS NULL FROM headers h \
+           LEFT JOIN payloads p ON p.hash = h.payload LEFT JOIN branch b ON b.hash = h.hash",
+      )?;
+      let rows = stmt.query_map([], |r| {
+        Ok((
+          r.get::<_, Vec<u8>>(0)?,
+          r.get::<_, Option<String>>(1)?,
+          r.get::<_, bool>(2)?,
+        ))
+      })?;
+      for row in rows {
+        let (bytes, payload, history) = row?;
+        let header = decode_header(&bytes)?;
+        validate_intrinsic(&versions, now, &header, header.hash())
+          .map_err(|e| StoreError::Corrupt(format!("header {}: {e}", header.hash())))?;
+        if history && payload.is_none() {
+          continue;
+        }
+        let payload =
+          payload.ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
+        let payload = PayloadWithOutputs::parse(&payload)
+          .map_err(|e| StoreError::Corrupt(format!("the payload of {}: {e}", header.hash())))?;
+        if payload.payload.hash != header.payload_hash() {
+          return Err(StoreError::Corrupt(format!(
+            "the payload of {} hashes to {}",
+            header.hash(),
+            payload.payload.hash
+          )));
+        }
       }
-      let payload =
-        payload.ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
-      let payload = PayloadWithOutputs::parse(&payload)
-        .map_err(|e| StoreError::Corrupt(format!("the payload of {}: {e}", header.hash())))?;
-      if payload.payload.hash != header.payload_hash() {
-        return Err(StoreError::Corrupt(format!(
-          "the payload of {} hashes to {}",
-          header.hash(),
-          payload.payload.hash
-        )));
-      }
-    }
-    Ok(())
+      Ok(())
+    })
   }
 }

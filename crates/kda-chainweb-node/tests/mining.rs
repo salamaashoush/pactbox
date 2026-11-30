@@ -59,7 +59,7 @@ mod tests {
     let data = dir.clone();
     let init = move || -> Result<Node, String> {
       let store = Store::open(&data, version).map_err(|e| e.to_string())?;
-      let mut node = Node::open(store, Box::new(now_micros)).map_err(|e| e.to_string())?;
+      let node = Node::open(store, Box::new(now_micros)).map_err(|e| e.to_string())?;
       node.start_from_genesis().map_err(|e| e.to_string())?;
       Ok(node)
     };

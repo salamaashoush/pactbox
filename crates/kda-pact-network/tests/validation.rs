@@ -9,9 +9,13 @@ mod tests {
   use std::sync::Arc;
 
   use kda_chainweb_header::{BlockHash, BlockHeader, Headers, Versions};
-  use kda_chainweb_pact::{BlockError, Difference, executes, validate_block};
-  use kda_chainweb_payload::PayloadWithOutputs;
-  use kda_pact_api::{CommandResult, PactResult};
+  use kda_chainweb_pact::{
+    BlockEnv, BlockError, Difference, ExecSettings, InsertError, LocalCommand, LocalResult, Miner, executes,
+    validate_block,
+  };
+  use kda_chainweb_payload::{BlockOutputs, BlockTransactions, PayloadWithOutputs};
+  use kda_pact_api::{Command, CommandResult, LocalOptions, PactResult};
+  use kda_pact_crypto::PactHash;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{Block, Chain, ChainGraph, ChainId, ChainwebVersion, Network, NetworkConfig, Tx, cap};
   use kda_pact_num::Decimal;
@@ -51,7 +55,7 @@ mod tests {
       .as_of(height - 1, |c| {
         let spv = c.spv();
         c.state_mut().set_spv(spv);
-        validate_block(c.state_mut(), version, &parent, header, payload).map(|e| e.outputs.outputs.len())
+        validate_block(c.state_mut(), version, &parent, header, payload, |_| false).map(|e| e.outputs.outputs.len())
       })
       .expect("the parent's state opens")
   }
@@ -62,14 +66,19 @@ mod tests {
     let mut net = network();
     let [from, to, ..] = ACCOUNTS;
     let payer = ACCOUNTS[9];
-    let paid = |code: &str| Tx::exec(code).sender(payer.name).signer(payer.public_key, Vec::new());
+    let paid = |code: &str| {
+      Tx::exec(code)
+        .sender(payer.name)
+        .signed_by(payer.public_key, payer.secret_bytes(), Vec::new())
+    };
     let r = net
       .send(
         ChainId(0),
         &Tx::exec(format!("(coin.transfer \"{}\" \"{}\" 1.5)", from.name, to.name))
           .sender(from.name)
-          .signer(
+          .signed_by(
             from.public_key,
+            from.secret_bytes(),
             vec![
               cap(
                 "coin.TRANSFER",
@@ -107,8 +116,9 @@ mod tests {
           PactValue::List(Arc::new([string(to.public_key)])),
         )]))))
         .sender(from.name)
-        .signer(
+        .signed_by(
           from.public_key,
+          from.secret_bytes(),
           vec![
             cap(
               "coin.TRANSFER_XCHAIN",
@@ -132,10 +142,11 @@ mod tests {
     let step1 = net
       .send(
         ChainId(1),
-        &Tx::cont(id, 1)
-          .proof(proof.to_base64())
-          .sender(to.name)
-          .signer(to.public_key, Vec::new()),
+        &Tx::cont(id, 1).proof(proof.to_base64()).sender(to.name).signed_by(
+          to.public_key,
+          to.secret_bytes(),
+          Vec::new(),
+        ),
       )
       .expect("chain 1");
     succeeded(&step1);
@@ -217,7 +228,14 @@ mod tests {
     let chain = net.chain_mut(ChainId(0)).expect("chain 0");
     let refused = chain
       .as_of(0, |c| {
-        validate_block(c.state_mut(), &mainnet, &block.header, &child.header, &payload(&child))
+        validate_block(
+          c.state_mut(),
+          &mainnet,
+          &block.header,
+          &child.header,
+          &payload(&child),
+          |_| false,
+        )
       })
       .expect("the genesis state opens");
     assert!(matches!(refused, Err(BlockError::PreFork { height: 1 })), "{refused:?}");
@@ -306,6 +324,323 @@ mod tests {
   #[test]
   fn every_header_of_twenty_chains_validates() {
     every_header_validates(ChainGraph::twenty());
+  }
+
+  fn validate_synthetic_block(
+    chain: &mut Chain,
+    version: &ChainwebVersion,
+    parent: &BlockHeader,
+    template: &Block,
+    txs: Vec<Vec<u8>>,
+    in_block: &dyn Fn(&PactHash) -> bool,
+  ) -> Result<kda_chainweb_pact::Executed, BlockError> {
+    let block_txs = BlockTransactions {
+      transactions: txs,
+      miner_data: template.transactions.miner_data.clone(),
+    };
+    let outputs = BlockOutputs {
+      coinbase: template.outputs.coinbase.clone(),
+      outputs: vec![template.outputs.outputs[0].clone(); block_txs.transactions.len()],
+    };
+    let pl = PayloadWithOutputs::new(block_txs, outputs);
+    let mut fields = template.header.fields().clone();
+    fields.payload_hash = pl.payload.hash;
+    let header = BlockHeader::new(fields);
+    chain
+      .as_of(0, |c| {
+        let spv = c.spv();
+        c.state_mut().set_spv(spv);
+        validate_block(c.state_mut(), version, parent, &header, &pl, in_block)
+      })
+      .expect("genesis opens")
+  }
+
+  #[test]
+  fn duplicate_and_malformed_transactions_in_blocks_are_refused() {
+    let mut net = network();
+    let version = net.version().clone();
+    let payer = ACCOUNTS[9];
+    let tx = Tx::exec("(+ 1 2)")
+      .sender(payer.name)
+      .signed_by(payer.public_key, payer.secret_bytes(), Vec::new());
+    let result = net.send(ChainId(0), &tx).expect("chain 0");
+    succeeded(&result);
+    let req_key = result.req_key.hash().expect("a hash");
+
+    let chain = net.chain_mut(ChainId(0)).expect("chain 0");
+    let block = chain.block(1).expect("block 1").clone();
+    let parent = chain.block(0).expect("genesis").header.clone();
+
+    let dup_prior = validate_synthetic_block(
+      chain,
+      &version,
+      &parent,
+      &block,
+      block.transactions.transactions.clone(),
+      &|k| *k == req_key,
+    );
+    assert!(
+      matches!(
+        dup_prior,
+        Err(BlockError::InvalidTransaction {
+          index: 0,
+          error: InsertError::Duplicate,
+        })
+      ),
+      "{dup_prior:?}"
+    );
+
+    let raw = block.transactions.transactions[0].clone();
+    let dup_same = validate_synthetic_block(chain, &version, &parent, &block, vec![raw.clone(), raw], &|_| false);
+    assert!(
+      matches!(
+        dup_same,
+        Err(BlockError::InvalidTransaction {
+          index: 1,
+          error: InsertError::Duplicate,
+        })
+      ),
+      "{dup_same:?}"
+    );
+
+    let unsigned_cmd: Command = {
+      let mut c = Command::from_json(String::from_utf8(block.transactions.transactions[0].clone()).expect("utf8"))
+        .expect("command");
+      c.sigs.clear();
+      c
+    };
+    let unsigned = validate_synthetic_block(
+      chain,
+      &version,
+      &parent,
+      &block,
+      vec![unsigned_cmd.to_json().into_bytes()],
+      &|_| false,
+    );
+    assert!(
+      matches!(
+        unsigned,
+        Err(BlockError::InvalidTransaction {
+          index: 0,
+          error: InsertError::InvalidSigs(_),
+        })
+      ),
+      "{unsigned:?}"
+    );
+
+    let bad_hash_cmd: Command = {
+      let mut c = Command::from_json(String::from_utf8(block.transactions.transactions[0].clone()).expect("utf8"))
+        .expect("command");
+      c.hash = PactHash::of(b"forged");
+      c
+    };
+    let bad_hash = validate_synthetic_block(
+      chain,
+      &version,
+      &parent,
+      &block,
+      vec![bad_hash_cmd.to_json().into_bytes()],
+      &|_| false,
+    );
+    assert!(
+      matches!(
+        bad_hash,
+        Err(BlockError::InvalidTransaction {
+          index: 0,
+          error: InsertError::InvalidHash,
+        })
+      ),
+      "{bad_hash:?}"
+    );
+  }
+
+  #[test]
+  fn wrong_chain_ttl_and_parse_errors_in_blocks_are_refused() {
+    let mut net = network();
+    let version = net.version().clone();
+    let payer = ACCOUNTS[9];
+    let tx = Tx::exec("(+ 1 2)")
+      .sender(payer.name)
+      .signed_by(payer.public_key, payer.secret_bytes(), Vec::new());
+    succeeded(&net.send(ChainId(0), &tx).expect("chain 0"));
+
+    let chain = net.chain_mut(ChainId(0)).expect("chain 0");
+    let block = chain.block(1).expect("block 1").clone();
+    let parent = chain.block(0).expect("genesis").header.clone();
+    let parent_sec = parent.creation_time() / 1_000_000;
+
+    let build = |chain_id, creation, ttl: Option<i64>, code: &str, nonce: &str| {
+      let mut t = Tx::exec(code)
+        .sender(payer.name)
+        .signed_by(payer.public_key, payer.secret_bytes(), Vec::new());
+      if let Some(secs) = ttl {
+        t = t.ttl(secs);
+      }
+      let pl = t.payload(&version.name, chain_id, creation, nonce);
+      t.command(&pl).to_json().into_bytes()
+    };
+
+    let wrong_chain = validate_synthetic_block(
+      chain,
+      &version,
+      &parent,
+      &block,
+      vec![build(ChainId(1), parent_sec, None, "(+ 1 2)", "wrong-chain")],
+      &|_| false,
+    );
+    assert!(
+      matches!(
+        wrong_chain,
+        Err(BlockError::InvalidTransaction {
+          index: 0,
+          error: InsertError::WrongChain(..),
+        })
+      ),
+      "{wrong_chain:?}"
+    );
+
+    let expired = validate_synthetic_block(
+      chain,
+      &version,
+      &parent,
+      &block,
+      vec![build(ChainId(0), parent_sec - 100, Some(1), "(+ 1 2)", "expired")],
+      &|_| false,
+    );
+    assert!(
+      matches!(
+        expired,
+        Err(BlockError::InvalidTransaction {
+          index: 0,
+          error: InsertError::TtlExpired,
+        })
+      ),
+      "{expired:?}"
+    );
+
+    let future = validate_synthetic_block(
+      chain,
+      &version,
+      &parent,
+      &block,
+      vec![build(
+        ChainId(0),
+        block.header.creation_time() / 1_000_000 + 3_600,
+        None,
+        "(+ 1 2)",
+        "future",
+      )],
+      &|_| false,
+    );
+    assert!(
+      matches!(
+        future,
+        Err(BlockError::InvalidTransaction {
+          index: 0,
+          error: InsertError::TimeInFuture,
+        })
+      ),
+      "{future:?}"
+    );
+
+    let unparseable = validate_synthetic_block(
+      chain,
+      &version,
+      &parent,
+      &block,
+      vec![build(ChainId(0), parent_sec, None, "(+ 1", "unparseable")],
+      &|_| false,
+    );
+    assert!(
+      matches!(
+        unparseable,
+        Err(BlockError::InvalidTransaction {
+          index: 0,
+          error: InsertError::PactParseError(_),
+        })
+      ),
+      "{unparseable:?}"
+    );
+  }
+
+  #[test]
+  fn local_allows_direct_table_reads_and_omits_metadata_on_gas_purchase_failure() {
+    let mut net = network();
+    net.mine().expect("mined");
+    let version = net.version().clone();
+    let from = ACCOUNTS[0];
+
+    let read_tx = Tx::exec(format!("(read coin.coin-table \"{}\")", from.name)).sender(from.name);
+    let read_cmd = net.command(ChainId(0), &read_tx).expect("command");
+
+    let broke_tx = Tx::exec("(+ 1 2)").sender("no-such-sender");
+    let broke_cmd = net.command(ChainId(0), &broke_tx).expect("command");
+
+    let chain = net.chain_mut(ChainId(0)).expect("chain 0");
+    let head = chain.head().header.clone();
+    let block = BlockEnv {
+      version: &version,
+      chain: ChainId(0),
+      parent: &head,
+    };
+    let settings = ExecSettings::chainweb();
+    let miner = Miner::none();
+    let gas_limit = 150_000;
+
+    // Non-preflight /local sets AllowReadInLocal, so direct table reads succeed.
+    let legacy_opts = LocalOptions {
+      preflight: false,
+      skip_signatures: true,
+      rewind_depth: 0,
+    };
+    let parsed_read = LocalCommand::check(&read_cmd, legacy_opts).expect("valid");
+    let legacy = chain
+      .as_of(head.height(), |c| {
+        let spv = c.spv();
+        c.state_mut().set_spv(spv);
+        parsed_read.run(c.state_mut(), &block, &settings, &miner, gas_limit)
+      })
+      .expect("state opens");
+    match legacy {
+      LocalResult::Legacy(r) => assert!(matches!(r.result, PactResult::Success(_)), "{:?}", r.result),
+      other => panic!("expected legacy result, got {other:?}"),
+    }
+
+    // Preflight /local runs through apply_command (no AllowReadInLocal), so direct table read fails.
+    let preflight_opts = LocalOptions {
+      preflight: true,
+      skip_signatures: true,
+      rewind_depth: 0,
+    };
+    let parsed_read_pre = LocalCommand::check(&read_cmd, preflight_opts).expect("valid");
+    let preflight_read = chain
+      .as_of(head.height(), |c| {
+        let spv = c.spv();
+        c.state_mut().set_spv(spv);
+        parsed_read_pre.run(c.state_mut(), &block, &settings, &miner, gas_limit)
+      })
+      .expect("state opens");
+    match preflight_read {
+      LocalResult::Preflight(r) => assert!(matches!(r.result, PactResult::Failure(_)), "{:?}", r.result),
+      other => panic!("expected preflight result, got {other:?}"),
+    }
+
+    // Preflight gas purchase failure leaves meta_data = None (matching Haskell PactService.hs).
+    let parsed_broke = LocalCommand::check(&broke_cmd, preflight_opts).expect("valid");
+    let preflight_broke = chain
+      .as_of(head.height(), |c| {
+        let spv = c.spv();
+        c.state_mut().set_spv(spv);
+        parsed_broke.run(c.state_mut(), &block, &settings, &miner, gas_limit)
+      })
+      .expect("state opens");
+    match preflight_broke {
+      LocalResult::Preflight(r) => {
+        assert!(matches!(r.result, PactResult::Failure(_)), "{:?}", r.result);
+        assert!(r.meta_data.is_none(), "expected meta_data None, got {:?}", r.meta_data);
+      },
+      other => panic!("expected preflight result, got {other:?}"),
+    }
   }
 
   /// `bytes` with its last digit changed, still JSON.

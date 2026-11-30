@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use kda_chainweb_rest::with_backend;
+use kda_chainweb_rest::Backend;
 use kda_pact_network::{
   BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, LocalPackage, Miner, Mining, MiningPolicy, NetworkConfig,
 };
@@ -90,10 +90,11 @@ impl NodeConfig {
 /// to and whenever blocks or transactions arrive (`blocks` is woken for
 /// both), and wakes `/listen` after each time. A round that cannot be
 /// mined ends it: the next would fail on the same heads.
-pub(crate) fn produce(blocks: Arc<Notify>) {
+pub(crate) fn produce(backend: Arc<dyn Backend>, blocks: Arc<Notify>) {
   tokio::spawn(async move {
     loop {
-      let next = match with_backend(|b| b.produce()).flatten() {
+      let b = Arc::clone(&backend);
+      let next = match tokio::task::spawn_blocking(move || b.produce()).await.ok().flatten() {
         Some(Ok(next)) => next,
         Some(Err(e)) => {
           eprintln!("pact server: mining stopped: {e}");

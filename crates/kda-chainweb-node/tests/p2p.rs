@@ -91,7 +91,7 @@ mod tests {
       move || -> Result<Node, String> {
         let mut source = source;
         let store = Store::open(&dir, ChainwebVersion::development()).map_err(|e| e.to_string())?;
-        let mut node = Node::open(store, Box::new(|| CLOCK)).map_err(|e| e.to_string())?;
+        let node = Node::open(store, Box::new(|| CLOCK)).map_err(|e| e.to_string())?;
         let at: Vec<BlockHeader> = [0, 1]
           .map(|c| recorded().header(ChainId(c), AT).cloned().expect("a recorded block"))
           .to_vec();

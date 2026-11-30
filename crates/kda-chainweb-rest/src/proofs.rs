@@ -13,7 +13,7 @@ use kda_pact_crypto::{PactHash, encode_base64url};
 
 use crate::backend::Backend;
 use crate::http::plain;
-use crate::routes::{Failure, backend, decode_failure, refused};
+use crate::routes::{Failure, decode_failure, refused};
 
 fn bad(text: impl Into<String>) -> Failure {
   Failure::from(plain(StatusCode::BAD_REQUEST, text.into()))
@@ -23,7 +23,7 @@ fn bad(text: impl Into<String>) -> Failure {
 /// A result proof is refused whatever the command: chainweb-node 3.2.1
 /// checks that the stored payload's hash differs from the block's, so its
 /// own consistent payload always fails the check.
-pub(crate) fn spv2(chain: ChainId, text: &str) -> Result<String, Failure> {
+pub(crate) fn spv2(b: &dyn Backend, chain: ChainId, text: &str) -> Result<String, Failure> {
   let request = Spv2Request::from_json(text).map_err(|e| decode_failure(e.to_string()))?;
   let algorithm = match (request.subject.kind, request.algorithm) {
     (SpvSubjectType::Result, SpvAlgorithm::Keccak256) => {
@@ -47,7 +47,7 @@ pub(crate) fn spv2(chain: ChainId, text: &str) -> Result<String, Failure> {
     ))));
   };
   let key = PactHash::from_bytes(bytes);
-  backend(|b| Ok(prove(b, chain, &key, &request, algorithm)))?
+  prove(b, chain, &key, &request, algorithm)
 }
 
 fn prove(

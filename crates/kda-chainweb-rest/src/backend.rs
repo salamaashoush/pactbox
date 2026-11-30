@@ -1,12 +1,9 @@
-//! What the routes ask of what they serve, and where they find it.
+//! What the routes ask of what they serve.
 //!
-//! A backend is not `Send`: a node's store and every chain's Pact state
-//! live on one thread, as the in-process network does. It is installed on
-//! the thread that serves the routes ([`install`]), which runs them on a
-//! single-threaded runtime, and the routes reach it there
-//! ([`with_backend`]) without holding it across an `.await`.
+//! Backends are `Send + Sync` so routes run on a multi-threaded Tokio runtime
+//! and blocking Pact or storage work can run concurrently across chains and
+//! CPU cores.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::ops::Bound;
 use std::time::Duration;
@@ -59,7 +56,7 @@ impl From<Internal> for SpvFailure {
 
 /// A Chainweb node as its service and P2P APIs see it: chains with their
 /// headers, each chain's Pact service and mempool.
-pub trait Backend {
+pub trait Backend: Send + Sync {
   fn version(&self) -> &ChainwebVersion;
 
   /// The cut: each chain's head, in chain order.
@@ -109,14 +106,14 @@ pub trait Backend {
   /// # Errors
   ///
   /// The refusal, with Chainweb's text.
-  fn send(&mut self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused>;
+  fn send(&self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused>;
 
   /// `/local`.
   ///
   /// # Errors
   ///
   /// A command that cannot be validated, with Chainweb's text.
-  fn local(&mut self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Refused>;
+  fn local(&self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Refused>;
 
   /// The result of the command `key` in a block on `chain`'s branch at
   /// least `depth` blocks below the head, with the block's metadata, or
@@ -140,7 +137,7 @@ pub trait Backend {
   /// # Errors
   ///
   /// No proof, or the backend failing.
-  fn spv(&mut self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure>;
+  fn spv(&self, chain: ChainId, key: &PactHash, target: ChainId) -> Result<OutputProof, SpvFailure>;
 
   /// The on-demand mining client's `/make-blocks`: mines `rounds` rounds;
   /// `None` for a backend that mines no blocks of its own, which serves no
@@ -149,7 +146,7 @@ pub trait Backend {
   /// # Errors
   ///
   /// A round that cannot be mined.
-  fn make_blocks(&mut self, rounds: u64) -> Option<Result<(), Internal>> {
+  fn make_blocks(&self, rounds: u64) -> Option<Result<(), Internal>> {
     let _ = rounds;
     None
   }
@@ -162,7 +159,7 @@ pub trait Backend {
   /// # Errors
   ///
   /// A block that cannot be mined.
-  fn produce(&mut self) -> Option<Result<Option<Duration>, Internal>> {
+  fn produce(&self) -> Option<Result<Option<Duration>, Internal>> {
     None
   }
 
@@ -215,7 +212,7 @@ pub trait Backend {
   /// # Errors
   ///
   /// A chain without a mempool, or the backend failing.
-  fn mempool_insert(&mut self, chain: ChainId, txs: Vec<Transaction>) -> Result<(), Internal> {
+  fn mempool_insert(&self, chain: ChainId, txs: Vec<Transaction>) -> Result<(), Internal> {
     let _ = txs;
     Err(no_mempool(chain))
   }
@@ -223,18 +220,4 @@ pub trait Backend {
 
 fn no_mempool(chain: ChainId) -> Internal {
   Internal(format!("no mempool for chain {chain}"))
-}
-
-thread_local! {
-  static BACKEND: RefCell<Option<Box<dyn Backend>>> = const { RefCell::new(None) };
-}
-
-/// Puts `backend` on this thread, where the routes served on it find it.
-pub fn install(backend: Box<dyn Backend>) {
-  BACKEND.set(Some(backend));
-}
-
-/// Runs `f` on the backend installed on this thread; `None` without one.
-pub fn with_backend<T>(f: impl FnOnce(&mut dyn Backend) -> T) -> Option<T> {
-  BACKEND.with_borrow_mut(|b| b.as_mut().map(|b| f(&mut **b)))
 }

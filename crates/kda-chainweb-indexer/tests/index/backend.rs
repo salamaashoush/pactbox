@@ -1,12 +1,13 @@
-//! The in-process source: an in-process network installed as the backend
-//! on a host thread of its own, the task answering the indexer there, and
-//! the host's `blocks` notifier waking the writer as rounds are mined.
+//! The in-process source: an in-process network wrapped in `NetworkBackend`,
+//! the wake task forwarding `blocks` notifications, and the indexer indexing
+//! rounds as they are mined.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use kda_chainweb_indexer::{BackendSource, Config, Indexer, backend_link};
-use kda_pact_network::{ChainGraph, ChainwebVersion, Mining, Network, NetworkConfig};
+use kda_chainweb_rest::Backend;
+use kda_pact_network::{ChainGraph, ChainwebVersion, Mining, Network, NetworkBackend, NetworkConfig};
 use rusqlite::Connection;
 use tokio::sync::{Notify, mpsc};
 
@@ -16,18 +17,23 @@ use crate::support::database;
 fn a_hosted_network_is_indexed_as_it_mines() {
   let version = ChainwebVersion::development_with(ChainGraph::pair());
   let blocks = Arc::new(Notify::new());
-  let (link, task, woken) = backend_link(&version.name, Arc::clone(&blocks));
-  let (rounds, mut mine) = mpsc::unbounded_channel::<u64>();
   let host_version = version.clone();
-  let host_blocks = Arc::clone(&blocks);
-  let host = std::thread::spawn(move || {
-    let network = Network::new(NetworkConfig {
-      version: host_version,
-      mining: Mining::Manual,
-      ..NetworkConfig::development()
+  let backend: Arc<dyn Backend> = Arc::new(
+    NetworkBackend::spawn(move || {
+      Network::new(NetworkConfig {
+        version: host_version,
+        mining: Mining::Manual,
+        ..NetworkConfig::development()
+      })
+      .map_err(|e| e.to_string())
     })
-    .expect("the network");
-    kda_chainweb_rest::install(Box::new(network));
+    .expect("the network"),
+  );
+  let (link, task, woken) = backend_link(Arc::clone(&backend), Arc::clone(&blocks));
+  let (rounds, mut mine) = mpsc::unbounded_channel::<u64>();
+  let host_blocks = Arc::clone(&blocks);
+  let host_backend = Arc::clone(&backend);
+  let host = std::thread::spawn(move || {
     let runtime = tokio::runtime::Builder::new_current_thread()
       .enable_all()
       .build()
@@ -35,8 +41,8 @@ fn a_hosted_network_is_indexed_as_it_mines() {
     runtime.block_on(async move {
       tokio::spawn(task.run());
       while let Some(n) = mine.recv().await {
-        kda_chainweb_rest::with_backend(|b| b.make_blocks(n))
-          .flatten()
+        host_backend
+          .make_blocks(n)
           .expect("a backend that mines")
           .expect("mined");
         host_blocks.notify_waiters();

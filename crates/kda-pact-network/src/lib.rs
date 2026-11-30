@@ -44,4 +44,6 @@ pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalResult,
 pub use kda_chainweb_spv::{OutputProof, ProofError};
 pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
 pub use network::{Backend, BlockTime, Mining, Network, NetworkConfig, NetworkError};
+#[cfg(feature = "rest")]
+pub use rest::NetworkBackend;
 pub use tx::{Tx, cap};

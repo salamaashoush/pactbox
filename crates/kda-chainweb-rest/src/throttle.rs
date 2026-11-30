@@ -63,17 +63,21 @@ struct Throttle {
 }
 
 impl Throttle {
-  /// `rate` requests a second, a bucket of four times as many.
+  /// `rate` requests a second, a bucket of four times as many. A zero
+  /// rate refuses every request it selects.
   fn new(selects: Selects, rate: u32) -> Self {
     Self {
       selects,
-      interval: Duration::from_secs(1) / rate,
-      burst: 4 * rate,
+      interval: Duration::from_secs(1).checked_div(rate).unwrap_or(Duration::ZERO),
+      burst: rate.saturating_mul(4),
       buckets: Mutex::new(BTreeMap::new()),
     }
   }
 
   fn allow(&self, client: IpAddr, now: Instant) -> bool {
+    if self.burst == 0 {
+      return false;
+    }
     let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
     if buckets
       .get(&client)
@@ -194,5 +198,17 @@ mod tests {
       assert!(throttles.allow(a, &Method::POST, &pending, t0));
     }
     assert!(!throttles.allow(a, &Method::POST, &pending, t0));
+  }
+
+  #[test]
+  fn a_zero_rate_refuses_without_panicking() {
+    let throttles = Throttles::new(0, 20, 50);
+    let a = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
+    let t0 = Instant::now();
+    let peer = path("chainweb/0.0/development/cut/peer");
+    assert!(!throttles.allow(a, &Method::PUT, &peer, t0));
+    assert!(throttles.allow(a, &Method::GET, &peer, t0));
+    let closed = Throttles::new(0, 0, 0);
+    assert!(!closed.allow(a, &Method::GET, &peer, t0));
   }
 }

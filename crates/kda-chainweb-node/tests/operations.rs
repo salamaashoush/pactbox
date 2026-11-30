@@ -5,16 +5,23 @@
 
 #[cfg(test)]
 mod tests {
+  use std::collections::BTreeMap;
   use std::io::{Read, Write};
   use std::net::{SocketAddr, TcpStream};
   use std::path::PathBuf;
+  use std::sync::Arc;
 
+  use kda_chainweb_header::{Cut, Versions};
   use kda_chainweb_node::config::Loaded;
   use kda_chainweb_node::{Node, P2p, P2pConfig, Running, Services};
+  use kda_chainweb_payload::PayloadWithOutputs;
   use kda_chainweb_rest::AccessLog;
-  use kda_chainweb_store::Store;
+  use kda_chainweb_store::{Retention, Store};
   use kda_chainweb_sync::{PeerDb, tls};
   use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
+  use kda_pact_api::{LocalOptions, PactResult};
+  use kda_pact_network::genesis::ACCOUNTS;
+  use kda_pact_network::{LocalResult, Network, NetworkConfig, Tx};
 
   fn version() -> ChainwebVersion {
     ChainwebVersion::development_with(ChainGraph::pair())
@@ -55,7 +62,7 @@ mod tests {
       let data = data.clone();
       move || -> Result<Node, String> {
         let store = Store::open(&data, version()).map_err(|e| e.to_string())?;
-        let mut node = Node::open(store, Box::new(|| 1_700_000_000_000_000)).map_err(|e| e.to_string())?;
+        let node = Node::open(store, Box::new(|| 1_700_000_000_000_000)).map_err(|e| e.to_string())?;
         node.start_from_genesis().map_err(|e| e.to_string())?;
         Ok(node)
       }
@@ -148,7 +155,7 @@ mod tests {
         let data = data.clone();
         move || -> Result<Node, String> {
           let store = Store::open(&data, version()).map_err(|e| e.to_string())?;
-          let mut node = Node::open(store, Box::new(clock)).map_err(|e| e.to_string())?;
+          let node = Node::open(store, Box::new(clock)).map_err(|e| e.to_string())?;
           node.start_from_genesis().map_err(|e| e.to_string())?;
           Ok(node)
         }
@@ -185,5 +192,142 @@ mod tests {
       };
       assert_eq!(&status, expected);
     }
+  }
+
+  fn run_local_burst(node: &Node, chain: ChainId, cmd: &kda_pact_api::Command, iterations: u64) {
+    for i in 0..iterations {
+      let opts = LocalOptions {
+        preflight: i % 2 == 1,
+        skip_signatures: true,
+        rewind_depth: i % 2,
+      };
+      match node.local(chain, cmd, opts).expect("local succeeds") {
+        LocalResult::Legacy(r) | LocalResult::Preflight(r) => {
+          assert!(matches!(r.result, PactResult::Success(_)), "{:?}", r.result);
+        },
+        LocalResult::MetadataFailure(e) => panic!("unexpected metadata failure: {e:?}"),
+      }
+    }
+  }
+
+  fn triangle_network(rounds: u64) -> (ChainwebVersion, Network, Vec<(ChainId, kda_pact_api::Command)>) {
+    let v = ChainwebVersion::development_with(ChainGraph::triangle());
+    let mut net = Network::new(NetworkConfig {
+      version: v.clone(),
+      ..NetworkConfig::development()
+    })
+    .expect("genesis runs");
+    let payer = ACCOUNTS[9];
+    for round in 1..=rounds {
+      for c in 0..3 {
+        let tx = Tx::exec(format!("(+ {round} {c})")).sender(payer.name).signed_by(
+          payer.public_key,
+          payer.secret_bytes(),
+          Vec::new(),
+        );
+        net.send(ChainId(c), &tx).expect("sent");
+      }
+    }
+    let query_tx = Tx::exec(format!("(coin.get-balance \"{}\")", payer.name))
+      .sender(payer.name)
+      .signed_by(payer.public_key, payer.secret_bytes(), Vec::new());
+    let query_cmds = (0..3)
+      .map(|c| (ChainId(c), net.command(ChainId(c), &query_tx).expect("command")))
+      .collect();
+    (v, net, query_cmds)
+  }
+
+  #[test]
+  fn parallel_chains_local_online_compaction_and_nonblocking_backup() {
+    let (v, net, query_cmds) = triangle_network(6);
+    let versions = Versions::new(vec![v.clone()]);
+
+    let data = temp_dir("parallel-ops");
+    let backup_dir = temp_dir("parallel-backup");
+    let store = Store::open(&data, v.clone()).expect("store");
+    let now = net.now();
+    let node = Arc::new(Node::open(store, Box::new(move || now)).expect("node"));
+    node.start_from_genesis().expect("parallel genesis");
+
+    for chain in net.chains() {
+      for block in chain.blocks().iter().skip(1) {
+        let payload = PayloadWithOutputs::new(block.transactions.clone(), block.outputs.clone());
+        node.store().insert_block(&block.header, &payload).expect("stored");
+      }
+    }
+
+    let cut4 = Cut::new(
+      &versions,
+      (0..3)
+        .map(|c| {
+          let h = net.chain(ChainId(c)).expect("c").block(4).expect("b4").header.clone();
+          (ChainId(c), h)
+        })
+        .collect::<BTreeMap<_, _>>(),
+    )
+    .expect("cut 4");
+    for (chain, res) in node.advance(&cut4) {
+      res.unwrap_or_else(|e| panic!("chain {chain}: {e}"));
+    }
+
+    let cut_head = Cut::new(
+      &versions,
+      net.chains().iter().map(|c| (c.id(), c.head().header.clone())).collect(),
+    )
+    .expect("head cut");
+
+    std::thread::scope(|s| {
+      for worker in 0..8 {
+        let node = Arc::clone(&node);
+        let (chain, cmd) = query_cmds[worker % query_cmds.len()].clone();
+        s.spawn(move || run_local_burst(&node, chain, &cmd, 10));
+      }
+      let adv_node = Arc::clone(&node);
+      let adv = s.spawn(move || {
+        for (chain, res) in adv_node.advance(&cut_head) {
+          res.unwrap_or_else(|e| panic!("chain {chain}: {e}"));
+        }
+      });
+      let bak_node = Arc::clone(&node);
+      let bak_dir = backup_dir.clone();
+      let bak = s.spawn(move || {
+        bak_node.store().backup_blocks(&bak_dir, true).expect("backup blocks");
+        for chain in bak_node.running() {
+          bak_node.backup_chain(chain, &bak_dir).expect("backup chain");
+        }
+      });
+      adv.join().expect("advance thread");
+      bak.join().expect("backup thread");
+    });
+
+    let restored = Store::open(&backup_dir, v).expect("restored store opens");
+    for c in 0..3 {
+      let (head, _) = restored.head(ChainId(c)).expect("head").expect("some head");
+      assert!(head.height() >= 4, "backup height {} >= 4", head.height());
+      let _state = restored.open_chain(ChainId(c)).expect("chain state matches head");
+    }
+
+    let retention = Retention {
+      depth: 2,
+      pact: true,
+      blocks: false,
+      keep: 2_000,
+      transaction_index: false,
+    };
+    let compacted = node
+      .compact(retention)
+      .expect("online compaction")
+      .expect("compaction target exists");
+    assert_eq!(compacted.target, net.chain(ChainId(0)).expect("c0").height() - 2);
+    assert!(compacted.rows > 0, "expected rows compacted, got {}", compacted.rows);
+
+    for (chain, cmd) in &query_cmds {
+      run_local_burst(&node, *chain, cmd, 1);
+    }
+
+    drop(restored);
+    drop(node);
+    let _ = std::fs::remove_dir_all(data);
+    let _ = std::fs::remove_dir_all(backup_dir);
   }
 }
