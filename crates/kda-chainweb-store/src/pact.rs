@@ -478,6 +478,11 @@ impl ChainDb {
     }
     Ok(out)
   }
+
+  /// Latest raw bytes of a module's source stored in `SYS:ModuleSources`.
+  pub(crate) fn latest_module_source(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+    Ok(self.read_raw_before(MODULE_SOURCES, key, None)?)
+  }
 }
 
 struct ScopeCommit {

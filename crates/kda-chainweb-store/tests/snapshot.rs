@@ -178,4 +178,78 @@ mod tests {
       Err(ImportError::InMemory)
     ));
   }
+
+  /// A Pact 4 module re-encoded into Pact 5 CBOR (as mainnet's `coin` v6 is)
+  /// carries an empty `tx_hash` and preserves its Pact 4 Blake2b-256 source
+  /// hash; the import accepts it only when `SYS:ModuleSources` hashes to that
+  /// exact stored hash.
+  #[test]
+  fn verifies_migrated_pact4_cbor_module_against_source_hash() {
+    use std::sync::Arc;
+
+    use kda_pact_crypto::blake2b_256;
+    use kda_pact_db::codec::encode_module_source;
+    use kda_pact_ir::Locations;
+    use kda_pact_ir::cbor::{decode_module_data, encode_module_data};
+    use kda_pact_ir::env::ModuleData;
+    use kda_pact_value::{Hash, ModuleHash};
+    use rusqlite::Connection;
+
+    let node = temp_dir("migrated-node");
+    let mut source = recorded();
+    let database = node_database(&node, 1);
+
+    let con = Connection::open(&database).expect("sqlite");
+    let (txid, raw): (i64, Vec<u8>) = con
+      .query_row(
+        "SELECT txid, rowdata FROM \"SYS:Modules\" WHERE rowkey = 'coin' ORDER BY txid DESC LIMIT 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+      )
+      .expect("coin row");
+    let (mut data, deps) = decode_module_data(&raw, Locations::Line).expect("cbor coin");
+    let fake_source = "(module coin GOVERNANCE (defun ok () true))";
+    let source_hash = ModuleHash(Hash(Arc::from(&blake2b_256(fake_source.as_bytes())[..])));
+    match &mut data {
+      ModuleData::Module(m) => {
+        let owned = Arc::make_mut(m);
+        owned.hash = source_hash.clone();
+        owned.tx_hash = Hash(Arc::from(&b""[..]));
+      },
+      ModuleData::Interface(_) => panic!("expected coin module"),
+    }
+    let migrated_bytes = encode_module_data(&data, deps.iter(), Locations::Line);
+    con
+      .execute(
+        "UPDATE \"SYS:Modules\" SET rowdata = ? WHERE rowkey = 'coin' AND txid = ?",
+        rusqlite::params![migrated_bytes, txid],
+      )
+      .expect("updated coin");
+
+    // Without a matching `SYS:ModuleSources` entry, the import must refuse it.
+    let dir_bad = temp_dir("migrated-bad");
+    let store_bad = Store::open(&dir_bad, ChainwebVersion::development()).expect("a store");
+    assert!(matches!(
+      store_bad.import_snapshot(&snapshot(&database, &source, 1, AT, 0), &mut source, 4),
+      Err(ImportError::ModuleHash { ref module, .. }) if module == "coin"
+    ));
+
+    // With the matching source in `SYS:ModuleSources`, the import accepts it as legacy.
+    let source_key = format!("coin{{{source_hash}}}");
+    con
+      .execute(
+        "INSERT INTO \"SYS:ModuleSources\" (txid, rowkey, rowdata) VALUES (?, ?, ?)",
+        rusqlite::params![txid, source_key, encode_module_source(fake_source)],
+      )
+      .expect("inserted source");
+    drop(con);
+
+    let dir_ok = temp_dir("migrated-ok");
+    let store_ok = Store::open(&dir_ok, ChainwebVersion::development()).expect("a store");
+    let imported = store_ok
+      .import_snapshot(&snapshot(&database, &source, 1, AT, 0), &mut source, 4)
+      .expect("migrated module accepted");
+    assert_eq!(imported.legacy, 1);
+    assert_eq!(imported.rehashed, 5);
+  }
 }

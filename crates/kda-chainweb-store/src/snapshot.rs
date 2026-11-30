@@ -24,9 +24,12 @@ use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_pact::executes;
 use kda_chainweb_sync::{BlockSource, BlockStream, SourcedBlock, StreamError};
 use kda_chainweb_version::ChainId;
+use kda_pact_crypto::blake2b_256;
+use kda_pact_db::codec::decode_module_source;
 use kda_pact_db::{StoredModule, TxId};
 use kda_pact_ir::Locations;
 use kda_pact_ir::cbor::decode_module_data;
+use kda_pact_ir::env::ModuleData;
 use kda_pact_ir::hash::rehash;
 use kda_pact_value::ModuleHash;
 use rocksdb::WriteBatch;
@@ -352,14 +355,20 @@ fn check_modules<E>(dest: &ChainDb) -> Result<(usize, usize), ImportError<E>> {
   for (name, bytes) in dest.latest_modules()? {
     if let Some((data, _)) = decode_module_data(&bytes, Locations::Line) {
       let computed = rehash(&data);
-      if &computed != data.hash() {
+      if &computed == data.hash() {
+        rehashed += 1;
+      } else if is_migrated_pact4_cbor(dest, &name, &data)? {
+        // Pact 4 modules re-encoded into Pact 5 CBOR on mainnet (such as
+        // `coin` v6) carry an empty `tx_hash` and preserve their Pact 4
+        // Blake2b-256 source hash so existing references remain valid.
+        legacy += 1;
+      } else {
         return Err(ImportError::ModuleHash {
           module: name,
           stored: data.hash().clone(),
           computed,
         });
       }
-      rehashed += 1;
     } else if StoredModule::decode(&bytes, Locations::Line).is_some() {
       legacy += 1;
     } else {
@@ -367,6 +376,24 @@ fn check_modules<E>(dest: &ChainDb) -> Result<(usize, usize), ImportError<E>> {
     }
   }
   Ok((rehashed, legacy))
+}
+
+fn is_migrated_pact4_cbor<E>(dest: &ChainDb, name: &str, data: &ModuleData) -> Result<bool, ImportError<E>> {
+  let tx_hash_empty = match data {
+    ModuleData::Module(m) => m.tx_hash.0.is_empty(),
+    ModuleData::Interface(i) => i.tx_hash.0.is_empty(),
+  };
+  if !tx_hash_empty {
+    return Ok(false);
+  }
+  let key = format!("{name}{{{}}}", data.hash());
+  let Some(raw) = dest.latest_module_source(&key)? else {
+    return Ok(false);
+  };
+  let Some(source) = decode_module_source(&raw) else {
+    return Ok(false);
+  };
+  Ok(blake2b_256(source.as_bytes()).as_slice() == data.hash().0.0.as_ref())
 }
 
 impl Store {
