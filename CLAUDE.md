@@ -101,8 +101,9 @@ owner rather than adding a copy.
   `kda-chainweb-pact` (`validate`). A chain's pending transactions, the
   mempool's own checks, badlist, block filling, reorganisations and the
   peer sync protocol: `kda-chainweb-mempool`.
-  Header, payload and branch stores, per-chain Pact state on SQLite, and
-  replay into them, snapshot import, compaction and backups:
+  Header, payload and branch stores, per-chain Pact state on RocksDB
+  (`blocks/` and `chain-<id>/`, with Haskell SQLite snapshot import),
+  replay into them, compaction and hardlink `Checkpoint` backups:
   `kda-chainweb-store`. Chainweb's
   service and P2P APIs (P2P over TLS with throttling) over a `Backend`
   trait, and the HTTP pieces both servers share (content negotiation,

@@ -47,12 +47,13 @@ Chainweb node (Pact 5 only), plan in `chainweb.md`:
   --chains` (`e130cc7`, `8becbc8`), config files, backups, compaction,
   metrics, bad-block rollback (`3b48782`), shadow mode (`9754f09`).
 - Parallel per-chain `ChainWorker` architecture and Pact 5 parity
-  (`3ec3455`): incoming block transaction validation, `/local`
-  `AllowReadInLocal` and preflight metadata parity, throttle zero-rate
-  guard, persisted refused blocks and atomic scope-based reorgs, WAL
-  `BlocksDb` (1 writer + 32 pooled readers), lock-free pooled `/local`
-  WAL snapshots, multi-threaded `Arc<dyn Backend>` serving, non-blocking
-  WAL backups and live online compaction.
+  (`3ec3455`), followed by moving both the block store (`blocks/`) and
+  per-chain Pact state (`chain-<id>/`) to RocksDB 11.8 (`0af1a8a`):
+  shared bounded LRU cache and `WriteBufferManager`, LZ4 + Zstd
+  bottommost compression, prefix-bloom versioned Pact rows, lock-free
+  `/local` reads over shared `Arc<ChainDb>` with a shared module cache,
+  direct Haskell SQLite snapshot import into RocksDB, and 2 ms hardlink
+  `Checkpoint` backups.
 - Mining API and the `kda-chainweb-miner` CPU, GPU and Stratum miner
   (`d1ea487`); one development mining schedule (`fca447d`).
 - Native indexer with Kadena GraphQL and chainweb-data REST (`e1e36ae`),
