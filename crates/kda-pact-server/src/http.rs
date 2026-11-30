@@ -18,11 +18,12 @@ use kda_chainweb_rest::media::{JSON, JSON_UTF8, Offer, TEXT_UTF8, negotiate, rea
 use kda_pact_api::{Command, DecodeError, ListenRequest, PollRequest, RequestKeys, SubmitBatch};
 use kda_pact_crypto::PactHash;
 
-use crate::exec::{self, Refusal};
+use crate::exec::{ExecutorHandle, Refusal};
 use crate::history::{History, ResultJson};
 
 #[derive(Clone)]
 pub(crate) struct App {
+  pub(crate) exec: ExecutorHandle,
   pub(crate) history: Arc<History>,
   pub(crate) log: Arc<AccessLog>,
 }
@@ -110,8 +111,8 @@ async fn route(app: &App, req: Request) -> Response {
     return status(StatusCode::BAD_REQUEST);
   };
   let result = match api {
-    Api::Send => send(&body),
-    Api::Local => local(&body),
+    Api::Send => send(app, &body).await,
+    Api::Local => local(app, &body).await,
     Api::Listen => listen(app, &body),
     Api::Poll => poll(app, &body),
   };
@@ -148,15 +149,15 @@ impl From<Refusal> for Failure {
   }
 }
 
-fn send(body: &[u8]) -> Answer {
+async fn send(app: &App, body: &[u8]) -> Answer {
   let batch = SubmitBatch::from_json(body).map_err(|e| bad_request(&e))?;
-  let request_keys = exec::send(&batch.cmds)?;
+  let request_keys = app.exec.send(batch.cmds).await?;
   Ok(RequestKeys { request_keys }.to_json())
 }
 
-fn local(body: &[u8]) -> Answer {
+async fn local(app: &App, body: &[u8]) -> Answer {
   let cmd = Command::from_json(body).map_err(|e| bad_request(&e))?;
-  Ok(exec::local(&cmd)?.to_string())
+  Ok(app.exec.local(cmd).await?.to_string())
 }
 
 fn listen(app: &App, body: &[u8]) -> Answer {

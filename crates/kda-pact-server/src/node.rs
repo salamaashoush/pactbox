@@ -7,11 +7,13 @@
 //! The network lives on the server's one thread, as the single-chain
 //! server's evaluator does.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use kda_chainweb_rest::Backend;
 use kda_pact_network::{
-  BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, LocalPackage, Miner, Mining, MiningPolicy, NetworkConfig,
+  Backend as StorageBackend, BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, LocalPackage, Miner, Mining,
+  MiningPolicy, NetworkConfig,
 };
 use kda_pact_vm::NamespacePolicy;
 use tokio::sync::Notify;
@@ -41,6 +43,11 @@ pub struct NodeConfig {
   pub packages: Vec<LocalPackage>,
   /// Index the network and serve the index beside the service API.
   pub indexer: Option<NodeIndex>,
+  /// Serve the SSE `/header/updates` and `/block/updates` streams.
+  pub header_stream: bool,
+  /// Persist each chain's Pact state as SQLite in this directory; `None`
+  /// keeps chains in memory (with lock-free parallel `/local`).
+  pub persist_dir: Option<PathBuf>,
 }
 
 /// An index of the network the server runs, served beside its service
@@ -72,6 +79,10 @@ impl NodeConfig {
         name: self.network_id.clone(),
         ..ChainwebVersion::development_with(self.graph.clone())
       },
+      backend: self
+        .persist_dir
+        .clone()
+        .map_or(StorageBackend::Memory, StorageBackend::Sqlite),
       settings,
       genesis: self.genesis,
       mining: match self.mining {
@@ -90,30 +101,28 @@ impl NodeConfig {
 /// to and whenever blocks or transactions arrive (`blocks` is woken for
 /// both), and wakes `/listen` after each time. A round that cannot be
 /// mined ends it: the next would fail on the same heads.
-pub(crate) fn produce(backend: Arc<dyn Backend>, blocks: Arc<Notify>) {
-  tokio::spawn(async move {
-    loop {
-      let b = Arc::clone(&backend);
-      let next = match tokio::task::spawn_blocking(move || b.produce()).await.ok().flatten() {
-        Some(Ok(next)) => next,
-        Some(Err(e)) => {
-          eprintln!("pact server: mining stopped: {e}");
-          return;
-        },
-        None => return,
-      };
-      blocks.notify_waiters();
-      let woken = blocks.notified();
-      tokio::pin!(woken);
-      woken.as_mut().enable();
-      match next {
-        Some(wait) => {
-          let _ = tokio::time::timeout(wait, woken).await;
-        },
-        None => woken.await,
-      }
+pub(crate) async fn produce_loop(backend: Arc<dyn Backend>, blocks: Arc<Notify>) {
+  loop {
+    let b = Arc::clone(&backend);
+    let next = match tokio::task::spawn_blocking(move || b.produce()).await.ok().flatten() {
+      Some(Ok(next)) => next,
+      Some(Err(e)) => {
+        eprintln!("pact server: mining stopped: {e}");
+        return;
+      },
+      None => return,
+    };
+    blocks.notify_waiters();
+    let woken = blocks.notified();
+    tokio::pin!(woken);
+    woken.as_mut().enable();
+    match next {
+      Some(wait) => {
+        let _ = tokio::time::timeout(wait, woken).await;
+      },
+      None => woken.await,
     }
-  });
+  }
 }
 
 /// Opens the index `index` names and starts its writer over the link to

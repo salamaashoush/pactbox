@@ -61,6 +61,8 @@ mod tests {
         database: dir.join("index.sqlite"),
         rest: true,
       }),
+      header_stream: true,
+      persist_dir: None,
     };
     let server = Server::bind_node(&config).await.unwrap();
     let port = server.local_addr().unwrap().port();

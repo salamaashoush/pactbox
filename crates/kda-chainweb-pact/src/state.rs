@@ -17,7 +17,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use kda_pact_db::{
-  DbError, DefPactState, ExecutionMode, LegacyNatives, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType,
+  DbError, DefPactState, ExecutionMode, LegacyNatives, MemoryDb, Namespace, PactDb, RowData, StoredModule, TxId, TxLog,
+  WriteType,
 };
 use kda_pact_value::{DefPactId, Hash, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, TableName, Text};
 use kda_pact_vm::{Machine, SpvSupport, TxEnv};
@@ -232,6 +233,10 @@ impl PactDb for BlockDb {
   fn set_legacy_natives(&mut self, natives: LegacyNatives) -> Result<(), DbError> {
     self.inner.borrow_mut().set_legacy_natives(natives)
   }
+
+  fn clone_memory(&self) -> Option<MemoryDb> {
+    self.inner.borrow().clone_memory()
+  }
 }
 
 /// A chain's Pact state: its database and the Pact 5 evaluator over it.
@@ -261,6 +266,13 @@ impl PactState {
 
   pub fn db(&mut self) -> &mut dyn PactDb {
     self.machine.db_mut()
+  }
+
+  /// An independent clone of the underlying in-memory database, if this state
+  /// is backed by [`MemoryDb`].
+  #[must_use]
+  pub fn clone_memory(&self) -> Option<MemoryDb> {
+    self.db.inner.borrow().clone_memory()
   }
 
   /// SPV verification for the block being run: proofs must lead to a

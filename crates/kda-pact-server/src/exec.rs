@@ -1,21 +1,14 @@
-//! The one writer: the server's thread owns the evaluator and its
-//! database, and runs each command inline in the request that submits it,
-//! recording the result before the request is answered.
-//!
-//! HTTP is served on that same thread, a single-threaded runtime, so a
-//! request costs no hand-off between threads: handing each command to a
-//! dedicated executor thread and its result back cost two thread wake-ups,
-//! about 40 us, ten times the work of a trivial command. Commands run one
-//! at a time either way; while one runs, other requests wait for it.
+//! The Pact writer for `pact -s`: a dedicated thread owns the evaluator and
+//! its database, running `/send` and `/local` commands one at a time in order
+//! while HTTP serving, `/poll`, `/listen` and `/version` run concurrently on
+//! the multi-threaded Tokio runtime.
 
-use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
-use axum::Router;
 use kda_pact_api::{Command, CommandResult, FailureReport, PactRpc, Signer, Verifier};
 use kda_pact_crypto::PactHash;
-use kda_pact_db::{DbError, ExecutionMode, PactDb};
+use kda_pact_db::{DbError, ExecutionMode, MemoryDb, PactDb, WriteSemantics};
 use kda_pact_db_sqlite::{Pragmas, SqliteDb};
 use kda_pact_ir::{Locations, Span};
 use kda_pact_value::{Hash, Text};
@@ -43,124 +36,103 @@ pub(crate) enum Store {
   File(PathBuf),
 }
 
-struct Executor {
-  machine: Machine,
-  writer: HistoryWriter,
+enum Work {
+  Send(Vec<Command>, oneshot::Sender<Result<Vec<PactHash>, Refusal>>),
+  Local(Command, oneshot::Sender<Result<ResultJson, Refusal>>),
 }
 
-thread_local! {
-  static EXECUTOR: RefCell<Option<Executor>> = const { RefCell::new(None) };
+/// Cloneable handle to the dedicated `pact -s` evaluator thread.
+#[derive(Clone)]
+pub(crate) struct ExecutorHandle {
+  tx: mpsc::Sender<Work>,
 }
 
-/// What the server thread serves once it is given its socket: the routes,
-/// and where to report how serving ended.
-pub(crate) type Serve = (std::net::TcpListener, Router, oneshot::Sender<std::io::Result<()>>);
+impl ExecutorHandle {
+  pub(crate) async fn send(&self, cmds: Vec<Command>) -> Result<Vec<PactHash>, Refusal> {
+    let (reply_tx, reply_rx) = oneshot::channel();
+    self
+      .tx
+      .send(Work::Send(cmds, reply_tx))
+      .map_err(|_| Refusal::Internal)?;
+    reply_rx.await.map_err(|_| Refusal::Internal)?
+  }
 
-/// Starts the server thread over `store` and returns, once the database is
-/// open, where to hand it the socket to serve.
+  pub(crate) async fn local(&self, cmd: Command) -> Result<ResultJson, Refusal> {
+    let (reply_tx, reply_rx) = oneshot::channel();
+    self
+      .tx
+      .send(Work::Local(cmd, reply_tx))
+      .map_err(|_| Refusal::Internal)?;
+    reply_rx.await.map_err(|_| Refusal::Internal)?
+  }
+}
+
+/// Starts the dedicated evaluator thread over `store`.
 ///
 /// # Errors
 ///
 /// The database or its history table failing to open.
-pub(crate) fn spawn(store: Store, history: Arc<History>) -> Result<mpsc::Sender<Serve>, String> {
-  spawn_server(
-    move || {
-      let (machine, writer) = open(&store, history)?;
-      EXECUTOR.set(Some(Executor { machine, writer }));
-      Ok(())
-    },
-    Box::new(|| {}),
-  )
-}
-
-/// What a server starts on its runtime before it serves, such as a timer.
-pub(crate) type Startup = Box<dyn FnOnce() + Send>;
-
-/// Starts a server thread, runs `init` on it (which puts whatever the
-/// requests use in its thread-local state) and returns, once that has
-/// succeeded, where to hand it the socket to serve.
-///
-/// # Errors
-///
-/// `init`'s error, or the thread failing to start.
-pub(crate) fn spawn_server(
-  init: impl FnOnce() -> Result<(), String> + Send + 'static,
-  startup: Startup,
-) -> Result<mpsc::Sender<Serve>, String> {
-  let (serve, socket) = mpsc::channel::<Serve>();
+pub(crate) fn spawn(store: Store, history: Arc<History>) -> Result<ExecutorHandle, String> {
+  let (tx, rx) = mpsc::channel::<Work>();
   let (ready, opened) = mpsc::channel::<Result<(), String>>();
   std::thread::Builder::new()
-    .name("pact-server".to_owned())
+    .name("pact-server-exec".to_owned())
     .spawn(move || {
-      if let Err(e) = init() {
-        let _ = ready.send(Err(e));
-        return;
-      }
-      let _ = ready.send(Ok(()));
-      let Ok((listener, router, done)) = socket.recv() else {
-        return;
+      let (mut machine, writer) = match open(&store, history) {
+        Ok(opened) => {
+          let _ = ready.send(Ok(()));
+          opened
+        },
+        Err(e) => {
+          let _ = ready.send(Err(e));
+          return;
+        },
       };
-      let _ = done.send(serve_here(listener, router, startup));
+      while let Ok(work) = rx.recv() {
+        match work {
+          Work::Send(cmds, reply) => {
+            let mut keys = Vec::with_capacity(cmds.len());
+            let mut res = Ok(());
+            for cmd in &cmds {
+              match record(
+                &writer,
+                cmd.hash,
+                &execute(&mut machine, cmd, ExecutionMode::Transactional),
+              ) {
+                Ok(_) => keys.push(cmd.hash),
+                Err(e) => {
+                  res = Err(e);
+                  break;
+                },
+              }
+            }
+            let _ = reply.send(res.map(|()| keys));
+          },
+          Work::Local(cmd, reply) => {
+            let res = record(&writer, cmd.hash, &execute(&mut machine, &cmd, ExecutionMode::Local));
+            let _ = reply.send(res);
+          },
+        }
+      }
     })
     .map_err(|e| e.to_string())?;
   opened.recv().map_err(|e| e.to_string())??;
-  Ok(serve)
-}
-
-fn serve_here(listener: std::net::TcpListener, router: Router, startup: Startup) -> std::io::Result<()> {
-  tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .build()?
-    .block_on(async {
-      startup();
-      axum::serve(
-        tokio::net::TcpListener::from_std(listener)?,
-        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-      )
-      .await
-    })
+  Ok(ExecutorHandle { tx })
 }
 
 fn open(store: &Store, history: Arc<History>) -> Result<(Machine, HistoryWriter), String> {
   let db_error = |e: DbError| format!("{e:?}");
-  let (db, writer) = match store {
+  let (db, writer): (Box<dyn PactDb>, HistoryWriter) = match store {
     Store::Memory => (
-      SqliteDb::open_in_memory(Locations::Line).map_err(db_error)?,
+      Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)),
       HistoryWriter::in_memory(history),
     ),
     Store::File(path) => (
-      SqliteDb::open(path, Pragmas::Unchanged, Locations::Line).map_err(db_error)?,
+      Box::new(SqliteDb::open(path, Pragmas::Wal, Locations::Line).map_err(db_error)?),
       HistoryWriter::open(history, path).map_err(|e| e.to_string())?,
     ),
   };
-  let db: Box<dyn PactDb> = Box::new(db);
   Ok((Machine::new(db, TxEnv::new(Hash(Vec::new().into()))), writer))
-}
-
-fn with_executor<T>(f: impl FnOnce(&mut Executor) -> Result<T, Refusal>) -> Result<T, Refusal> {
-  EXECUTOR.with_borrow_mut(|e| e.as_mut().map_or(Err(Refusal::Internal), f))
-}
-
-/// Runs each command transactionally, stopping at the first whose key
-/// already has a result; the commands before it stay recorded.
-pub(crate) fn send(cmds: &[Command]) -> Result<Vec<PactHash>, Refusal> {
-  with_executor(|e| {
-    let mut keys = Vec::with_capacity(cmds.len());
-    for cmd in cmds {
-      record(
-        &e.writer,
-        cmd.hash,
-        &execute(&mut e.machine, cmd, ExecutionMode::Transactional),
-      )?;
-      keys.push(cmd.hash);
-    }
-    Ok(keys)
-  })
-}
-
-/// Runs a command in local mode; its result is recorded all the same.
-pub(crate) fn local(cmd: &Command) -> Result<ResultJson, Refusal> {
-  with_executor(|e| record(&e.writer, cmd.hash, &execute(&mut e.machine, cmd, ExecutionMode::Local)))
 }
 
 /// Records a result under the hash its command claims.

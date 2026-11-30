@@ -33,6 +33,8 @@ fn serve() -> Fallible<String> {
     miner: Miner::none(),
     packages: kda_pact_network::prelude(),
     indexer: None,
+    header_stream: false,
+    persist_dir: None,
   };
   Ok(format!("http://{}", spawn_node(&config, AccessLog::Stdout)?))
 }

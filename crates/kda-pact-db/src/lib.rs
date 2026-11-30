@@ -299,4 +299,9 @@ pub trait PactDb {
     let _ = natives;
     Ok(())
   }
+
+  /// An independent clone of this database when it is backed by [`MemoryDb`].
+  fn clone_memory(&self) -> Option<MemoryDb> {
+    None
+  }
 }

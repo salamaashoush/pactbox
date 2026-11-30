@@ -155,7 +155,8 @@ struct ServerArgs {
 
   /// Serve a Chainweb node's API over this many chains (1, 2, 3, 10 or
   /// 20) or this graph (singleton, pair, triangle, petersen, twenty).
-  #[arg(long, value_name = "N|GRAPH", value_parser = parse_graph)]
+  /// Defaults to 20 chains when given with no value.
+  #[arg(long, value_name = "N|GRAPH", num_args = 0..=1, default_missing_value = "20", value_parser = parse_graph)]
   chains: Option<ChainGraph>,
 
   /// The network's name, which its paths and commands carry.
@@ -193,6 +194,14 @@ struct ServerArgs {
   /// existing index must be of the same network.
   #[arg(long, value_name = "FILE", requires = "chains")]
   indexer: Option<PathBuf>,
+
+  /// Persist each chain's Pact state in this directory (`chain-<id>.sqlite`).
+  #[arg(long, value_name = "DIR", requires = "chains")]
+  persist_dir: Option<PathBuf>,
+
+  /// Disable the SSE `/header/updates` and `/block/updates` streams.
+  #[arg(long, requires = "chains")]
+  no_header_stream: bool,
 }
 
 fn parse_mining(spec: &str) -> Result<MiningMode, String> {
@@ -388,6 +397,8 @@ fn main() -> ExitCode {
         indexer: args
           .indexer
           .map(|database| kda_pact_server::NodeIndex { database, rest: true }),
+        header_stream: !args.no_header_stream,
+        persist_dir: args.persist_dir,
       }),
       (None, None) => ExitCode::FAILURE,
     },

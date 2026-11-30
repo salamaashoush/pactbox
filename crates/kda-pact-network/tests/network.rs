@@ -852,4 +852,99 @@ mod tests {
     }
     let _ = std::fs::remove_dir_all(&dir);
   }
+
+  #[test]
+  fn snapshot_and_restore_rolls_back_state_and_blocks() {
+    let mut net = Network::new(NetworkConfig {
+      version: ChainwebVersion::development(),
+      genesis: true,
+      packages: kda_pact_network::prelude(),
+      ..NetworkConfig::development()
+    })
+    .expect("20-chain genesis");
+    let local_balance = |net: &mut Network, cid: ChainId, account: &str| -> String {
+      let cmd = net
+        .command(cid, &Tx::exec(format!("(coin.get-balance \"{account}\")")))
+        .expect("chain exists");
+      match net.local(cid, &cmd, LocalOptions::default()).expect("local") {
+        LocalResult::Legacy(r) => ok(&r).to_stable_json(),
+        other => panic!("{other:?}"),
+      }
+    };
+    let before_height = net.chain(C0).unwrap().height();
+    let before_hash = net.chain(C0).unwrap().head().header.hash();
+    let snap = net.snapshot().expect("memory network supports snapshots");
+
+    // Mutate chain 0 and mine several rounds across all 20 chains.
+    let c19 = ChainId(19);
+    let sender = ACCOUNTS[0];
+    let key: [u8; 32] = decode_base16(sender.secret_key.as_bytes()).unwrap().try_into().unwrap();
+    let tx = Tx::exec("(coin.transfer \"sender00\" \"sender01\" 25.0)")
+      .sender(sender.name)
+      .signed_by(
+        sender.public_key,
+        key,
+        vec![
+          cap("coin.GAS", vec![]).unwrap(),
+          cap(
+            "coin.TRANSFER",
+            vec![string("sender00"), string("sender01"), dec("25.0")],
+          )
+          .unwrap(),
+        ],
+      );
+    ok(&net.send(C0, &tx).expect("send on chain 0"));
+    net.mine().expect("mine");
+    assert!(net.chain(C0).unwrap().height() > before_height);
+    assert!(net.chain(c19).unwrap().height() > before_height);
+    assert_eq!(local_balance(&mut net, C0, "sender01"), "110000025");
+
+    // Restore snapshot: heights, tip hashes, and balances revert cleanly.
+    assert!(net.restore(&snap));
+    assert_eq!(net.chain(C0).unwrap().height(), before_height);
+    assert_eq!(net.chain(C0).unwrap().head().header.hash(), before_hash);
+    assert_eq!(net.chain(c19).unwrap().height(), before_height);
+    assert_eq!(local_balance(&mut net, C0, "sender01"), "110000000");
+
+    // Network remains fully usable after restore.
+    ok(&net.send(C0, &tx).expect("send after restore"));
+    assert_eq!(local_balance(&mut net, C0, "sender01"), "110000025");
+  }
+
+  #[test]
+  fn twenty_chain_template_cache_produces_identical_networks() {
+    let config = || NetworkConfig {
+      version: ChainwebVersion::development(),
+      genesis: true,
+      packages: kda_pact_network::prelude(),
+      ..NetworkConfig::development()
+    };
+    let mut first = Network::new(config()).expect("first 20-chain network");
+    let mut second = Network::new(config()).expect("cached 20-chain network");
+    assert_eq!(first.chain(C0).unwrap().height(), second.chain(C0).unwrap().height());
+    for cid in 0..20 {
+      let c = ChainId(cid);
+      assert_eq!(
+        first.chain(c).unwrap().head().header.hash(),
+        second.chain(c).unwrap().head().header.hash(),
+        "tip hash mismatch on chain {cid}"
+      );
+      assert_eq!(
+        first.chain(c).unwrap().head().header.payload_hash(),
+        second.chain(c).unwrap().head().header.payload_hash(),
+        "payload hash mismatch on chain {cid}"
+      );
+    }
+    let query = |net: &mut Network, cid: ChainId| -> String {
+      let cmd = net
+        .command(cid, &Tx::exec("(coin.get-balance \"sender00\")"))
+        .expect("chain exists");
+      match net.local(cid, &cmd, LocalOptions::default()).expect("local") {
+        LocalResult::Legacy(r) => ok(&r).to_stable_json(),
+        other => panic!("{other:?}"),
+      }
+    };
+    assert_eq!(query(&mut first, C0), query(&mut second, C0));
+    assert_eq!(query(&mut first, ChainId(19)), query(&mut second, ChainId(19)));
+  }
 }

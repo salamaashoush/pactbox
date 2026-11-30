@@ -91,6 +91,22 @@ pub(super) fn env_auto_mine(call: &Call<'_>, m: &mut Machine, args: &[Value]) ->
   Ok(string(if *on { "Auto-mining on" } else { "Auto-mining off" }))
 }
 
+/// `(env-chainweb-mode on)`: switches between Chainweb execution settings
+/// (table gas model, Chainweb flags, managed `ns.validate` namespace policy)
+/// and permissive REPL defaults.
+pub(super) fn env_chainweb_mode(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<Value> {
+  let [Value::Pact(PactValue::Bool(on))] = args else {
+    return call.args_error(m, args);
+  };
+  let mut s = call.host.session();
+  let Some(chains) = s.chains.as_mut() else {
+    drop(s);
+    return call.unsupported(m);
+  };
+  chains.set_chainweb_mode(m, *on);
+  Ok(string(if *on { "Chainweb mode on" } else { "Chainweb mode off" }))
+}
+
 /// `(spv-proof id target)`: Chainweb's `/spv` for the command that last
 /// yielded the defpact `id` across chains, or the command whose request
 /// key is `id`, to redeem on the chain `target`; as the object

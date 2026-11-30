@@ -8,6 +8,7 @@
 //! own payload text.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use kda_pact_api::{ApiPublicMeta, ApiRequest, Command, Payload, RequestError, RequestFiles};
 use kda_pact_crypto::decode_base16;
@@ -104,16 +105,22 @@ const DEVELOPMENT_REQUESTS: &[GenesisRequest] = &[
 ];
 
 /// Every development genesis transaction, with the chains that hold it,
-/// in block order.
+/// in block order. Built once per process and reused.
 ///
 /// # Errors
 ///
 /// A request file that is missing or does not build.
-pub fn development() -> Result<Vec<(GenesisRequest, GenesisTx)>, RequestError> {
-  DEVELOPMENT_REQUESTS
+pub fn development() -> Result<&'static [(GenesisRequest, GenesisTx)], RequestError> {
+  static BUILT: OnceLock<Vec<(GenesisRequest, GenesisTx)>> = OnceLock::new();
+  if let Some(txs) = BUILT.get() {
+    return Ok(txs.as_slice());
+  }
+  let built: Vec<(GenesisRequest, GenesisTx)> = DEVELOPMENT_REQUESTS
     .iter()
     .map(|request| Ok((*request, build(DEVELOPMENT_FILES, request.file)?)))
-    .collect()
+    .collect::<Result<_, RequestError>>()?;
+  let _ = BUILT.set(built);
+  Ok(BUILT.get().map_or(&[], Vec::as_slice))
 }
 
 /// The genesis transactions `chain` holds.

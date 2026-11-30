@@ -30,6 +30,8 @@ mod tests {
       miner: Miner::none(),
       packages: kda_pact_network::prelude(),
       indexer: None,
+      header_stream: true,
+      persist_dir: None,
     };
     let server = Server::bind_node(&config).await.unwrap();
     let port = server.local_addr().unwrap().port();
@@ -736,5 +738,72 @@ mod tests {
     );
     let again = json(&post(port, &pact(0, "local"), &c.to_json()).await);
     assert_eq!(balance_of(&again), balance_of(&legacy));
+  }
+
+  /// `/header/updates` streams mined block headers over SSE when enabled.
+  #[tokio::test]
+  async fn header_updates_streams_mined_blocks() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let port = start(ChainGraph::pair(), MiningMode::Manual).await;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let req = format!(
+      "GET /chainweb/0.0/development/header/updates HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+
+    // Give the handler a moment to register on the broadcast channel, then mine a round.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mined = post(port, "/make-blocks", "{\"0\":1}").await;
+    assert_eq!(mined.status, 200, "{}", mined.body);
+
+    let mut received = String::new();
+    let mut buf = [0u8; 4096];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !received.contains("event:BlockHeader") && !received.contains("event: BlockHeader") {
+      let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+      assert!(!remaining.is_zero(), "timed out waiting for SSE header: {received}");
+      let n = tokio::time::timeout(remaining, stream.read(&mut buf))
+        .await
+        .expect("read timeout")
+        .unwrap();
+      assert!(n > 0, "SSE stream closed before BlockHeader: {received}");
+      received.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    assert!(received.contains("text/event-stream"), "{received}");
+    assert!(received.contains("\"header\""), "{received}");
+  }
+
+  /// `persist_dir` stores each chain's Pact state in SQLite files on disk.
+  #[tokio::test]
+  async fn sqlite_persist_dir_creates_per_chain_databases() {
+    let dir = std::env::temp_dir().join(format!("pact-node-sqlite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = NodeConfig {
+      port: 0,
+      graph: ChainGraph::pair(),
+      network_id: "development".to_owned(),
+      genesis: true,
+      mining: AT_ONCE,
+      miner: Miner::none(),
+      packages: kda_pact_network::prelude(),
+      indexer: None,
+      header_stream: true,
+      persist_dir: Some(dir.clone()),
+    };
+    let server = Server::bind_node(&config).await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    let handle = tokio::spawn(server.run());
+
+    let c = command(&paid("(+ 19 23)", ACCOUNTS[0]), 0, "sqlite-node");
+    assert_eq!(send(port, 0, &c).await.status, 200);
+    let result = listen(port, 0, &c).await;
+    assert_eq!(data(&result).to_text(), "{\"int\":42}");
+    assert!(dir.join("chain-0.sqlite").exists());
+    assert!(dir.join("chain-1.sqlite").exists());
+
+    handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }

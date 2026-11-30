@@ -62,7 +62,10 @@ impl HistoryWriter {
   pub(crate) fn open(history: Arc<History>, path: &Path) -> rusqlite::Result<Self> {
     let conn = Connection::open(path)?;
     conn.execute_batch(
-      "CREATE TABLE IF NOT EXISTS \"SYS:PactServiceHistory\"  (reqkey TEXT PRIMARY KEY,   cmddata BLOB)",
+      "PRAGMA journal_mode = WAL;\n\
+       PRAGMA synchronous = NORMAL;\n\
+       PRAGMA busy_timeout = 5000;\n\
+       CREATE TABLE IF NOT EXISTS \"SYS:PactServiceHistory\"  (reqkey TEXT PRIMARY KEY,   cmddata BLOB)",
     )?;
     {
       let mut stmt = conn.prepare("SELECT reqkey, cmddata FROM \"SYS:PactServiceHistory\"")?;

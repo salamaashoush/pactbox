@@ -2,11 +2,12 @@
 //! each round, each header committing to its neighbours' previous headers,
 //! as a Chainweb cut does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 #[cfg(feature = "sqlite")]
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, ValidationError, child_fields, genesis_fields};
@@ -19,7 +20,7 @@ use kda_chainweb_payload::{BlockOutputs, BlockPayload, PayloadHash};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 use kda_pact_api::{Command, CommandResult, LocalOptions, PactRpc, Payload};
-use kda_pact_crypto::PactHash;
+use kda_pact_crypto::{PactHash, blake2b_256};
 use kda_pact_db::{MemoryDb, PactDb, WriteSemantics};
 #[cfg(feature = "sqlite")]
 use kda_pact_db_sqlite::{Pragmas, SqliteDb};
@@ -28,7 +29,7 @@ use kda_pact_syntax::{Entry, parse};
 
 use kda_pact_vm::{ChainData, PactError};
 
-use crate::chain::Chain;
+use crate::chain::{Chain, ChainSnapshot};
 use crate::genesis;
 use crate::install::{LocalPackage, operator_keyset};
 use crate::tx::Tx;
@@ -168,6 +169,219 @@ impl From<ProofError> for NetworkError {
   }
 }
 
+/// An independent, thread-safe snapshot of an entire in-memory [`Network`].
+#[derive(Clone, Debug)]
+pub struct NetworkSnapshot {
+  pub(crate) chains: Vec<ChainSnapshot>,
+  pub(crate) simulated: Duration,
+  pub(crate) nonces: u64,
+}
+
+/// Pre-executed development genesis state for chain 0 and chains 1..19.
+struct GenesisTemplates {
+  chain0: (MemoryDb, Vec<(Vec<u8>, CommandResult)>),
+  chain_n: (MemoryDb, Vec<(Vec<u8>, CommandResult)>),
+}
+
+fn genesis_templates(version: &ChainwebVersion) -> Result<&'static GenesisTemplates, NetworkError> {
+  static TEMPLATES: OnceLock<GenesisTemplates> = OnceLock::new();
+  if let Some(t) = TEMPLATES.get() {
+    return Ok(t);
+  }
+  let transactions = genesis::development().map_err(|e| NetworkError::GenesisRequest(e.to_string()))?;
+  // Execute the shared prefix (all requests that apply to both chain 0 and chain 1) once.
+  let base_db = MemoryDb::new(WriteSemantics::Merge, Locations::Line).with_history();
+  let mut base = Chain::new(
+    ChainId(0),
+    PactState::new(Box::new(base_db)),
+    version.clone(),
+    None,
+    Config::new(ChainId(0), version.name.clone(), Limits::default()),
+  );
+  let fields0 =
+    genesis_fields(version, ChainId(0), PayloadHash([0; 32])).ok_or(NetworkError::UnknownChain(ChainId(0)))?;
+  let mut shared_count = 0usize;
+  for (i, (req, tx)) in transactions.iter().enumerate() {
+    if req.first == ChainId(0) && req.last == ChainId(19) {
+      let chain_data = ChainData {
+        chain_id: "0".into(),
+        block_height: 0,
+        block_time: fields0.creation_time,
+        prev_block_hash: fields0.parent.to_string().into(),
+        ..ChainData::default()
+      };
+      base
+        .execute_genesis(tx, chain_data)
+        .map_err(|e| NetworkError::Genesis(ChainId(0), i, e))?;
+      shared_count += 1;
+    }
+  }
+  let shared_db = base
+    .state_mut()
+    .clone_memory()
+    .ok_or_else(|| NetworkError::Database(ChainId(0), "cannot clone genesis template".to_owned()))?;
+  let shared_pending = base.pending_entries().to_vec();
+
+  // Finish chain 0 (`grants0.yaml`).
+  let mut c0 = base;
+  for (i, (req, tx)) in transactions.iter().enumerate() {
+    if req.holds(ChainId(0)) && !(req.first == ChainId(0) && req.last == ChainId(19)) {
+      let chain_data = ChainData {
+        chain_id: "0".into(),
+        block_height: 0,
+        block_time: fields0.creation_time,
+        prev_block_hash: fields0.parent.to_string().into(),
+        ..ChainData::default()
+      };
+      c0.execute_genesis(tx, chain_data)
+        .map_err(|e| NetworkError::Genesis(ChainId(0), shared_count + i, e))?;
+    }
+  }
+  let chain0_db = c0
+    .state_mut()
+    .clone_memory()
+    .ok_or_else(|| NetworkError::Database(ChainId(0), "cannot clone chain 0 genesis".to_owned()))?;
+  let chain0_pending = c0.pending_entries().to_vec();
+
+  // Finish chain N (`grantsN.yaml`) from the shared prefix.
+  let c1_id = ChainId(1);
+  let fields1 = genesis_fields(version, c1_id, PayloadHash([0; 32])).unwrap_or(fields0);
+  let mut cn = Chain::new(
+    c1_id,
+    PactState::new(Box::new(shared_db)),
+    version.clone(),
+    None,
+    Config::new(c1_id, version.name.clone(), Limits::default()),
+  );
+  cn.set_pending_genesis(shared_pending);
+  for (i, (req, tx)) in transactions.iter().enumerate() {
+    if req.holds(c1_id) && !(req.first == ChainId(0) && req.last == ChainId(19)) {
+      let chain_data = ChainData {
+        chain_id: "1".into(),
+        block_height: 0,
+        block_time: fields1.creation_time,
+        prev_block_hash: fields1.parent.to_string().into(),
+        ..ChainData::default()
+      };
+      cn.execute_genesis(tx, chain_data)
+        .map_err(|e| NetworkError::Genesis(c1_id, shared_count + i, e))?;
+    }
+  }
+  let other_db = cn
+    .state_mut()
+    .clone_memory()
+    .ok_or_else(|| NetworkError::Database(c1_id, "cannot clone chain N genesis".to_owned()))?;
+  let other_pending = cn.pending_entries().to_vec();
+
+  let _ = TEMPLATES.set(GenesisTemplates {
+    chain0: (chain0_db, chain0_pending),
+    chain_n: (other_db, other_pending),
+  });
+  TEMPLATES
+    .get()
+    .ok_or_else(|| NetworkError::Database(ChainId(0), "genesis template cache missing".to_owned()))
+}
+
+fn template_key(config: &NetworkConfig) -> Option<[u8; 32]> {
+  let (Backend::Memory, BlockTime::Interval(interval_micros)) = (&config.backend, config.block_time) else {
+    return None;
+  };
+  let desc = format!(
+    "{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
+    config.version.name,
+    config.version.code,
+    config.version.graph.name(),
+    config.genesis,
+    interval_micros,
+    config.spv_proof_window,
+    config.miner,
+    config.settings,
+    config.limits,
+    config.packages,
+  );
+  Some(blake2b_256(desc.as_bytes()))
+}
+
+fn network_cache() -> &'static Mutex<BTreeMap<[u8; 32], NetworkSnapshot>> {
+  static CACHE: OnceLock<Mutex<BTreeMap<[u8; 32], NetworkSnapshot>>> = OnceLock::new();
+  CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn build_chains(
+  version: &ChainwebVersion,
+  backend: &Backend,
+  genesis: bool,
+  spv_proof_window: Option<u64>,
+  limits: &Limits,
+  packages: &[LocalPackage],
+) -> Result<Vec<Chain>, NetworkError> {
+  let graph = version.graph.clone();
+  let use_mem_templates = genesis && matches!(backend, Backend::Memory);
+  let mem_templates = if use_mem_templates {
+    Some(genesis_templates(version)?)
+  } else {
+    None
+  };
+  let transactions = if genesis && !use_mem_templates {
+    genesis::development().map_err(|e| NetworkError::GenesisRequest(e.to_string()))?
+  } else {
+    &[]
+  };
+  let mut chains = Vec::with_capacity(graph.order());
+  for cid in graph.chains() {
+    let mempool = Config::new(cid, version.name.clone(), limits.clone());
+    let fields = genesis_fields(version, cid, PayloadHash([0; 32])).ok_or(NetworkError::UnknownChain(cid))?;
+    let mut chain = if let Some(templates) = mem_templates {
+      let (db, pending) = if cid == ChainId(0) {
+        &templates.chain0
+      } else {
+        &templates.chain_n
+      };
+      let mut c = Chain::new(
+        cid,
+        PactState::new(Box::new(db.clone())),
+        version.clone(),
+        spv_proof_window,
+        mempool,
+      );
+      c.set_pending_genesis(pending.clone());
+      c
+    } else {
+      let db: Box<dyn PactDb> = match backend {
+        Backend::Memory => Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line).with_history()),
+        #[cfg(feature = "sqlite")]
+        Backend::Sqlite(dir) => open_sqlite(dir, cid)?,
+      };
+      let mut c = Chain::new(cid, PactState::new(db), version.clone(), spv_proof_window, mempool);
+      for (i, tx) in genesis::on_chain(transactions, cid).enumerate() {
+        let chain_data = ChainData {
+          chain_id: cid.to_string().into(),
+          block_height: 0,
+          block_time: fields.creation_time,
+          prev_block_hash: fields.parent.to_string().into(),
+          ..ChainData::default()
+        };
+        c.execute_genesis(tx, chain_data)
+          .map_err(|e| NetworkError::Genesis(cid, i, e))?;
+      }
+      c
+    };
+    for name in packages.iter().flat_map(|p| &p.root_keysets) {
+      chain
+        .seed_keyset(name, operator_keyset())
+        .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
+    }
+    for account in packages.iter().flat_map(|p| &p.accounts) {
+      chain
+        .seed_account(account)
+        .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
+    }
+    chain.seal_genesis(fields);
+    chains.push(chain);
+  }
+  Ok(chains)
+}
+
 pub struct Network {
   version: ChainwebVersion,
   settings: ExecSettings,
@@ -178,6 +392,7 @@ pub struct Network {
   block_time: BlockTime,
   miner: Miner,
   limits: Limits,
+  spv_proof_window: Option<u64>,
   chains: Vec<Chain>,
   nonces: u64,
 }
@@ -192,6 +407,12 @@ impl Network {
   /// coinbase that fails, or with wall-clock blocks, a first round that
   /// cannot be mined.
   pub fn new(config: NetworkConfig) -> Result<Self, NetworkError> {
+    if !config.genesis && !config.packages.is_empty() {
+      return Err(NetworkError::PackagesWithoutGenesis);
+    }
+
+    // Fast path: clone a cached post-genesis (+ post-prelude) in-memory snapshot.
+    let cache_key = template_key(&config);
     let NetworkConfig {
       version,
       backend,
@@ -204,50 +425,36 @@ impl Network {
       limits,
       packages,
     } = config;
-    if !genesis && !packages.is_empty() {
-      return Err(NetworkError::PackagesWithoutGenesis);
-    }
-    let graph = version.graph.clone();
-    let transactions = if genesis {
-      genesis::development().map_err(|e| NetworkError::GenesisRequest(e.to_string()))?
-    } else {
-      Vec::new()
-    };
-    let mut chains = Vec::with_capacity(graph.order());
-    for cid in graph.chains() {
-      let db: Box<dyn PactDb> = match &backend {
-        Backend::Memory => Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line).with_history()),
-        #[cfg(feature = "sqlite")]
-        Backend::Sqlite(dir) => open_sqlite(dir, cid)?,
+    if let Some(key) = cache_key
+      && let Some(snap) = network_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+        .cloned()
+    {
+      let chains = version
+        .graph
+        .chains()
+        .zip(&snap.chains)
+        .map(|(cid, cs)| Chain::from_snapshot(cid, version.clone(), spv_proof_window, cs))
+        .collect();
+      let mut network = Self {
+        version,
+        settings,
+        schedule: None,
+        simulated: snap.simulated,
+        block_time,
+        miner,
+        limits,
+        spv_proof_window,
+        chains,
+        nonces: snap.nonces,
       };
-      let mempool = Config::new(cid, version.name.clone(), limits.clone());
-      let mut chain = Chain::new(cid, PactState::new(db), version.clone(), spv_proof_window, mempool);
-      let fields = genesis_fields(&version, cid, PayloadHash([0; 32])).ok_or(NetworkError::UnknownChain(cid))?;
-      for (i, tx) in genesis::on_chain(&transactions, cid).enumerate() {
-        let chain_data = ChainData {
-          chain_id: cid.to_string().into(),
-          block_height: 0,
-          block_time: fields.creation_time,
-          prev_block_hash: fields.parent.to_string().into(),
-          ..ChainData::default()
-        };
-        chain
-          .execute_genesis(tx, chain_data)
-          .map_err(|e| NetworkError::Genesis(cid, i, e))?;
-      }
-      for name in packages.iter().flat_map(|p| &p.root_keysets) {
-        chain
-          .seed_keyset(name, operator_keyset())
-          .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
-      }
-      for account in packages.iter().flat_map(|p| &p.accounts) {
-        chain
-          .seed_account(account)
-          .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
-      }
-      chain.seal_genesis(fields);
-      chains.push(chain);
+      network.set_mining(mining);
+      return Ok(network);
     }
+
+    let chains = build_chains(&version, &backend, genesis, spv_proof_window, &limits, &packages)?;
     let mut network = Self {
       version,
       settings,
@@ -256,6 +463,7 @@ impl Network {
       block_time,
       miner,
       limits,
+      spv_proof_window,
       chains,
       nonces: 0,
     };
@@ -271,8 +479,57 @@ impl Network {
     if !packages.is_empty() {
       network.install(&packages)?;
     }
+    if let Some(key) = cache_key
+      && let Some(snap) = network.snapshot()
+    {
+      network_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key, snap);
+    }
     network.set_mining(mining);
     Ok(network)
+  }
+
+  /// Captures an independent snapshot of all chains when backed by memory.
+  #[must_use]
+  pub fn snapshot(&self) -> Option<NetworkSnapshot> {
+    let chains = self.chains.iter().map(Chain::snapshot).collect::<Option<Vec<_>>>()?;
+    Some(NetworkSnapshot {
+      chains,
+      simulated: self.simulated,
+      nonces: self.nonces,
+    })
+  }
+
+  /// Restores every chain in place from `snapshot`; returns `false` if the
+  /// snapshot has a different number of chains.
+  pub fn restore(&mut self, snapshot: &NetworkSnapshot) -> bool {
+    if snapshot.chains.len() != self.chains.len() {
+      return false;
+    }
+    for (chain, snap) in self.chains.iter_mut().zip(&snapshot.chains) {
+      chain.restore(snap);
+    }
+    self.simulated = snapshot.simulated;
+    self.nonces = snapshot.nonces;
+    true
+  }
+
+  /// Replaces the network's execution settings (e.g., switching between
+  /// permissive REPL defaults and full Chainweb fee/namespace semantics).
+  pub fn set_settings(&mut self, settings: ExecSettings) {
+    self.settings = settings;
+  }
+
+  #[must_use]
+  pub fn block_gas_limit(&self) -> u64 {
+    self.limits.block_gas_limit
+  }
+
+  #[must_use]
+  pub fn spv_proof_window(&self) -> Option<u64> {
+    self.spv_proof_window
   }
 
   #[must_use]
@@ -747,6 +1004,7 @@ fn wall_clock() -> i64 {
 
 #[cfg(feature = "sqlite")]
 fn open_sqlite(dir: &std::path::Path, cid: ChainId) -> Result<Box<dyn PactDb>, NetworkError> {
+  std::fs::create_dir_all(dir).map_err(|e| NetworkError::Database(cid, format!("{e}")))?;
   Ok(Box::new(
     SqliteDb::open(dir.join(format!("chain-{cid}.sqlite")), Pragmas::Fast, Locations::Line)
       .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?,

@@ -82,6 +82,8 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
       database: root.join(".pact").join("index.sqlite"),
       rest: true,
     }),
+    header_stream: true,
+    persist_dir: None,
   };
   let logs = root.join(".pact");
   std::fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;

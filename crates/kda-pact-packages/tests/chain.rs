@@ -32,6 +32,8 @@ fn node(dir: &std::path::Path) -> String {
     miner: Miner::none(),
     packages: kda_pact_network::prelude(),
     indexer: None,
+    header_stream: false,
+    persist_dir: None,
   };
   let log = AccessLog::file(dir).unwrap_or_else(|e| panic!("{e}"));
   let addr = spawn_node(&config, log).unwrap_or_else(|e| panic!("{e}"));

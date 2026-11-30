@@ -5,17 +5,12 @@
 //! node's service API (`kda-chainweb-rest`) with the network as its
 //! backend.
 //!
-//! Requests are served on one thread, which owns the evaluator and runs
-//! each command inline, one at a time, in the order requests submit them.
-//! A `/send` or `/local` is answered once its commands have run and their
-//! results are recorded, so `/listen` and `/poll` only read: like the
-//! reference, they answer 404 for a key without a result instead of
-//! waiting for one.
-//!
-//! Every command runs as the reference's server runs it: free gas, default
-//! public data, the simple namespace policy, no execution flags. Results
-//! are recorded by the hash the command claims, `/local` results too, and
-//! a command whose key already has a result is run before it is refused.
+//! For `pact -s`, a dedicated thread owns the evaluator and runs `/send`
+//! and `/local` in order while HTTP serving, `/poll`, `/listen` and
+//! `/version` run concurrently on the multi-threaded Tokio runtime. For
+//! `pact server --chains`, [`NetworkBackend`](kda_pact_network::NetworkBackend)
+//! serves lock-free concurrent `/local` and read queries across all CPU
+//! cores while mutations run on the network thread.
 
 mod config;
 mod exec;
@@ -26,11 +21,12 @@ mod node;
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 
 use axum::Router;
 use kda_chainweb_rest::Service;
 use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 pub use config::{ConfigError, ServerConfig};
 pub use exec::execute;
@@ -67,11 +63,22 @@ impl fmt::Display for ServerError {
 
 impl std::error::Error for ServerError {}
 
+struct Tasks(Vec<JoinHandle<()>>);
+
+impl Drop for Tasks {
+  fn drop(&mut self) {
+    for task in &self.0 {
+      task.abort();
+    }
+  }
+}
+
 /// A server bound to its port, not yet serving.
 pub struct Server {
   listener: TcpListener,
   router: Router,
-  thread: mpsc::Sender<exec::Serve>,
+  /// Background tasks (mining schedule, indexer link) aborted on drop.
+  tasks: Tasks,
   /// The writer of the network's index, while the server serves.
   indexer: Option<kda_chainweb_indexer::Indexer>,
 }
@@ -93,7 +100,7 @@ impl Server {
       .as_ref()
       .map_or(Store::Memory, |d| Store::File(d.join("pactdb.sqlite")));
     let history = Arc::new(History::default());
-    let thread = exec::spawn(store, Arc::clone(&history)).map_err(ServerError::Database)?;
+    let exec = exec::spawn(store, Arc::clone(&history)).map_err(ServerError::Database)?;
     let log = match &config.log_dir {
       Some(dir) => AccessLog::file(dir).map_err(ServerError::Io)?,
       None => AccessLog::Stdout,
@@ -103,13 +110,14 @@ impl Server {
       .await
       .map_err(ServerError::Bind)?;
     let app = http::App {
+      exec,
       history,
       log: Arc::new(log),
     };
     Ok(Self {
       listener,
       router: Router::new().fallback(http::handle).with_state(app),
-      thread,
+      tasks: Tasks(Vec::new()),
       indexer: None,
     })
   }
@@ -127,15 +135,19 @@ impl Server {
 
   /// [`Server::bind_node`], logging requests to `log`. With
   /// `config.indexer`, the network is indexed: the writer on a thread of
-  /// its own, reading the network through a task on the server's thread,
+  /// its own, reading the network through a task on the runtime,
   /// and the index's routes beside the service API's.
   ///
   /// # Errors
   ///
   /// As for [`Server::bind_node`], or the index failing to open.
   pub async fn bind_node_logging(config: &NodeConfig, log: AccessLog) -> Result<Self, ServerError> {
+    if let Some(dir) = &config.persist_dir {
+      std::fs::create_dir_all(dir).map_err(ServerError::Io)?;
+    }
     let network = config.network();
     let version = network.version.clone();
+    let header_stream = config.header_stream;
     let blocks = Arc::new(tokio::sync::Notify::new());
     let backend: Arc<dyn kda_chainweb_rest::Backend> = Arc::new(
       kda_pact_network::NetworkBackend::spawn(move || {
@@ -143,6 +155,7 @@ impl Server {
         network.start_producing();
         Ok(network)
       })
+      .map(|b| b.with_header_stream(header_stream))
       .map_err(ServerError::Network)?,
     );
     let index = config.indexer.as_ref();
@@ -151,18 +164,17 @@ impl Server {
       Some((link, task, woken)) => (Some((link, woken)), Some(task)),
       None => (None, None),
     };
-    let on_demand = matches!(config.mining, MiningMode::OnDemand(_));
-    let producing = Arc::clone(&blocks);
-    let producing_backend = Arc::clone(&backend);
-    let startup: exec::Startup = Box::new(move || {
-      if on_demand {
-        node::produce(producing_backend, producing);
-      }
-      if let Some(task) = task {
-        tokio::spawn(task.run());
-      }
-    });
-    let thread = exec::spawn_server(move || Ok(()), startup).map_err(ServerError::Network)?;
+    let mut tasks = Vec::new();
+    if matches!(config.mining, MiningMode::OnDemand(_)) {
+      let b = Arc::clone(&backend);
+      let n = Arc::clone(&blocks);
+      tasks.push(tokio::spawn(async move {
+        node::produce_loop(b, n).await;
+      }));
+    }
+    if let Some(task) = task {
+      tasks.push(tokio::spawn(task.run()));
+    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port))
       .await
       .map_err(ServerError::Bind)?;
@@ -182,7 +194,7 @@ impl Server {
     Ok(Self {
       listener,
       router,
-      thread,
+      tasks: Tasks(tasks),
       indexer,
     })
   }
@@ -194,18 +206,20 @@ impl Server {
     self.listener.local_addr()
   }
 
-  /// Serves until the process ends, on the server's own thread.
+  /// Serves until the process ends, on the calling Tokio runtime.
   ///
   /// # Errors
   ///
-  /// Accepting connections failing, or the server thread being gone.
+  /// Accepting connections failing.
   pub async fn run(self) -> Result<(), ServerError> {
-    let gone = || ServerError::Io(io::Error::other("the server thread has stopped"));
+    let _tasks = self.tasks;
     let _indexer = self.indexer;
-    let listener = self.listener.into_std().map_err(ServerError::Io)?;
-    let (done, finished) = tokio::sync::oneshot::channel();
-    self.thread.send((listener, self.router, done)).map_err(|_| gone())?;
-    finished.await.map_err(|_| gone())?.map_err(ServerError::Io)
+    axum::serve(
+      self.listener,
+      self.router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .map_err(ServerError::Io)
   }
 }
 

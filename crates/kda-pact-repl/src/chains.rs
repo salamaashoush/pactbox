@@ -189,6 +189,30 @@ impl Chains {
       .set_mining(if on { AUTO_MINE } else { Mining::Manual });
   }
 
+  /// Switches the multi-chain session between real Chainweb execution
+  /// settings (table gas model, Chainweb flags, managed `ns.validate`
+  /// namespace policy) and permissive REPL defaults.
+  pub(crate) fn set_chainweb_mode(&mut self, m: &mut Machine, on: bool) {
+    let settings = if on {
+      ExecSettings {
+        // Keep `Fees::None` on the underlying REPL network so `spv-proof`
+        // mining braiding blocks mid-transaction never opens a coinbase tx
+        // inside the session's open `begin-tx`.
+        fees: kda_pact_network::Fees::None,
+        ..ExecSettings::chainweb()
+      }
+    } else {
+      ExecSettings::permissive()
+    };
+    let mut env = m.tx_env().clone();
+    env.flags = settings.flags;
+    env.namespace_policy = settings.namespace_policy.clone();
+    env.gas_model = settings.gas_model;
+    env.gas_limit = on.then_some(self.network.borrow().block_gas_limit().saturating_mul(1000));
+    m.set_tx_env(env);
+    self.network.borrow_mut().set_settings(settings);
+  }
+
   /// Starts running a form on every chain, at load depth `depth`, unless a
   /// chain is selected or such a form is already running.
   pub(crate) fn begin_broadcast(&mut self, depth: usize) -> Option<Vec<ChainId>> {

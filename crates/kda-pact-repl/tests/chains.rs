@@ -56,6 +56,11 @@ mod tests {
   }
 
   #[test]
+  fn twenty_chain_chainweb_mode_cross_chain_and_spv() {
+    passes("twenty-chains-crosschain.repl", ReplConfig::default());
+  }
+
+  #[test]
   fn verify_spv_redeems_a_network_proof() {
     passes("spv.repl", chains("petersen", false));
   }

@@ -36,14 +36,14 @@ mod network;
 mod rest;
 mod tx;
 
-pub use chain::{Block, Chain, ChainSpv};
+pub use chain::{Block, Chain, ChainSnapshot, ChainSpv};
 pub use genesis::{Account, GenesisTx};
 pub use install::{FAUCET_ACCOUNT, FAUCET_NAMESPACE, LocalFile, LocalPackage, SeededAccount, prelude};
 pub use kda_chainweb_mempool::{InsertError, Limits, Rejected};
 pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalResult, Miner, MiningPolicy};
 pub use kda_chainweb_spv::{OutputProof, ProofError};
 pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
-pub use network::{Backend, BlockTime, Mining, Network, NetworkConfig, NetworkError};
+pub use network::{Backend, BlockTime, Mining, Network, NetworkConfig, NetworkError, NetworkSnapshot};
 #[cfg(feature = "rest")]
 pub use rest::NetworkBackend;
 pub use tx::{Tx, cap};

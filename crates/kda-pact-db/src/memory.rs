@@ -38,7 +38,7 @@ pub enum WriteSemantics {
 /// replaced, under its transaction id, and
 /// [`PactDb::begin_scope_at`] restores those values in place for the
 /// scope, so reads in it take the same path as at the tip.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct MemoryDb {
   tables: BTreeMap<Text, Table>,
   keysets: BTreeMap<Text, KeySet>,
@@ -74,7 +74,7 @@ struct Table {
   rows: BTreeMap<Text, RowData>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct OpenTx {
   mode: ExecutionMode,
   undo: Vec<Undo>,
@@ -83,7 +83,7 @@ struct OpenTx {
 
 /// What a scope undoes: the transactions committed in it, and the id it
 /// began at.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Scope {
   /// What [`PactDb::begin_scope_at`] undid, to redo on discarding.
   redo: Vec<Undo>,
@@ -457,6 +457,10 @@ impl PactDb for MemoryDb {
     self.log("SYS:Pacts", key.clone(), encode_defpact(&state));
     self.defpacts.insert(key, state);
     Ok(())
+  }
+
+  fn clone_memory(&self) -> Option<MemoryDb> {
+    Some(self.clone())
   }
 }
 

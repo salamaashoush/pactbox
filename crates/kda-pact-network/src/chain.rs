@@ -12,12 +12,12 @@ use kda_chainweb_pact::{
   BlockEnv, ExecSettings, GasPurchaseFailure, LocalCommand, LocalResult, Miner, PactState, Submitted, apply_coinbase,
   apply_command, apply_genesis, no_coinbase, pre_insert_check, with_block_metadata,
 };
-use kda_chainweb_payload::{BlockOutputs, BlockPayload, BlockTransactions};
+use kda_chainweb_payload::{BlockOutputs, BlockPayload, BlockTransactions, PayloadHash};
 use kda_chainweb_spv::{self as spv, HeaderOracle};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult};
 use kda_pact_crypto::PactHash;
-use kda_pact_db::{DbError, DefPactExec, ExecutionMode, TxId, WriteType};
+use kda_pact_db::{DbError, DefPactExec, ExecutionMode, MemoryDb, TxId, WriteType};
 use kda_pact_num::Decimal;
 use kda_pact_value::{Field, KeySet, KeySetName, ModuleName, Object, PactValue, TableName, Text};
 use kda_pact_vm::{ChainData, Machine, PactError, SpvSupport};
@@ -44,12 +44,72 @@ pub struct Block {
 /// Every header a chain has built, by hash.
 type HeaderIndex = Rc<RefCell<BTreeMap<BlockHash, u64>>>;
 
+/// An independent, thread-safe snapshot of a single chain's in-memory state.
+#[derive(Clone, Debug)]
+pub struct ChainSnapshot {
+  pub(crate) db: MemoryDb,
+  pub(crate) blocks: Vec<Block>,
+  pub(crate) headers: BTreeMap<BlockHash, u64>,
+  pub(crate) payloads: BTreeMap<PayloadHash, u64>,
+  pub(crate) pending: Vec<(Vec<u8>, CommandResult)>,
+  pub(crate) coinbase: Option<Vec<u8>>,
+  pub(crate) located: BTreeMap<PactHash, (u64, usize)>,
+  pub(crate) mempool: Mempool,
+}
+
+#[cfg(feature = "rest")]
+impl ChainSnapshot {
+  #[must_use]
+  pub(crate) fn head(&self) -> &Block {
+    &self.blocks[self.blocks.len() - 1]
+  }
+
+  #[must_use]
+  pub(crate) fn block(&self, height: u64) -> Option<&Block> {
+    self.blocks.get(usize::try_from(height).ok()?)
+  }
+
+  #[must_use]
+  pub(crate) fn block_by_hash(&self, hash: &BlockHash) -> Option<&Block> {
+    let height = *self.headers.get(hash)?;
+    self.block(height)
+  }
+
+  #[must_use]
+  pub(crate) fn block_by_payload(&self, hash: &PayloadHash) -> Option<&Block> {
+    let height = *self.payloads.get(hash)?;
+    self.block(height)
+  }
+
+  #[must_use]
+  pub(crate) fn locate(&self, key: &PactHash) -> Option<(u64, usize)> {
+    self.located.get(key).copied()
+  }
+
+  #[must_use]
+  pub(crate) fn poll_confirmed(&self, key: &PactHash, depth: u64) -> Option<CommandResult> {
+    if let Some(&(height, index)) = self.located.get(key) {
+      let block = self.block(height)?;
+      if self.head().header.height().saturating_sub(height) < depth {
+        return None;
+      }
+      return Some(with_block_metadata(block.results.get(index)?.clone(), &block.header));
+    }
+    self
+      .mempool
+      .is_badlisted(key)
+      .then(|| kda_chainweb_mempool::badlisted_result(*key))
+  }
+}
+
 pub struct Chain {
   id: ChainId,
   state: PactState,
   version: ChainwebVersion,
   blocks: Vec<Block>,
   headers: HeaderIndex,
+  /// Every sealed block's payload hash, by height, for O(1) lookup.
+  payloads: BTreeMap<PayloadHash, u64>,
   /// The block being built: each command's JSON and result.
   pending: Vec<(Vec<u8>, CommandResult)>,
   /// The coinbase output of the block being built, if it paid one.
@@ -80,6 +140,7 @@ impl Chain {
       version,
       blocks: Vec::new(),
       headers: Rc::default(),
+      payloads: BTreeMap::new(),
       pending: Vec::new(),
       coinbase: None,
       located: BTreeMap::new(),
@@ -87,6 +148,59 @@ impl Chain {
       spv_window,
       reading: None,
     }
+  }
+
+  /// Captures a cloneable snapshot of this chain when backed by [`MemoryDb`].
+  #[must_use]
+  pub fn snapshot(&self) -> Option<ChainSnapshot> {
+    let db = self.state.clone_memory()?;
+    Some(ChainSnapshot {
+      db,
+      blocks: self.blocks.clone(),
+      headers: self.headers.borrow().clone(),
+      payloads: self.payloads.clone(),
+      pending: self.pending.clone(),
+      coinbase: self.coinbase.clone(),
+      located: self.located.clone(),
+      mempool: self.mempool.clone(),
+    })
+  }
+
+  /// Rebuilds a chain from a [`ChainSnapshot`].
+  #[must_use]
+  pub(crate) fn from_snapshot(
+    id: ChainId,
+    version: ChainwebVersion,
+    spv_window: Option<u64>,
+    snap: &ChainSnapshot,
+  ) -> Self {
+    Self {
+      id,
+      state: PactState::new(Box::new(snap.db.clone())),
+      version,
+      blocks: snap.blocks.clone(),
+      headers: Rc::new(RefCell::new(snap.headers.clone())),
+      payloads: snap.payloads.clone(),
+      pending: snap.pending.clone(),
+      coinbase: snap.coinbase.clone(),
+      located: snap.located.clone(),
+      mempool: snap.mempool.clone(),
+      spv_window,
+      reading: None,
+    }
+  }
+
+  /// Restores this chain's state in place from `snap`.
+  pub(crate) fn restore(&mut self, snap: &ChainSnapshot) {
+    self.state = PactState::new(Box::new(snap.db.clone()));
+    self.blocks.clone_from(&snap.blocks);
+    *self.headers.borrow_mut() = snap.headers.clone();
+    self.payloads.clone_from(&snap.payloads);
+    self.pending.clone_from(&snap.pending);
+    self.coinbase.clone_from(&snap.coinbase);
+    self.located.clone_from(&snap.located);
+    self.mempool = snap.mempool.clone();
+    self.reading = None;
   }
 
   #[must_use]
@@ -142,6 +256,13 @@ impl Chain {
   #[must_use]
   pub fn block_by_hash(&self, hash: &BlockHash) -> Option<&Block> {
     let height = *self.headers.borrow().get(hash)?;
+    self.block(height)
+  }
+
+  /// O(1) lookup of a sealed block by its payload hash.
+  #[must_use]
+  pub fn block_by_payload(&self, hash: &PayloadHash) -> Option<&Block> {
+    let height = *self.payloads.get(hash)?;
     self.block(height)
   }
 
@@ -303,6 +424,18 @@ impl Chain {
     Ok(())
   }
 
+  /// Copies the pending genesis transaction list from a template chain so
+  /// identical chains avoid re-executing genesis transactions.
+  pub(crate) fn set_pending_genesis(&mut self, pending: Vec<(Vec<u8>, CommandResult)>) {
+    self.pending = pending;
+  }
+
+  /// The pending genesis transaction list, before [`Chain::seal_genesis`]
+  /// consumes it.
+  pub(crate) fn pending_entries(&self) -> &[(Vec<u8>, CommandResult)] {
+    &self.pending
+  }
+
   /// Writes a keyset into the state outside any transaction, as Chainweb
   /// only does at genesis.
   pub(crate) fn seed_keyset(&mut self, name: &KeySetName, keyset: KeySet) -> Result<(), DbError> {
@@ -418,6 +551,7 @@ impl Chain {
     }
     let header = BlockHeader::new(fields);
     self.headers.borrow_mut().insert(header.hash(), height);
+    self.payloads.insert(payload.hash, height);
     self.blocks.push(Block {
       header,
       payload,

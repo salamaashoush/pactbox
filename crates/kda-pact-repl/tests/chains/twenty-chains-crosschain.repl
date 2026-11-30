@@ -1,0 +1,128 @@
+;; Full 20-chain Chainweb integration test in the REPL:
+;; - 20-chain Petersen graph with development genesis & prelude
+;; - Real Chainweb mode (table gas model + managed ns.validate namespace policy)
+;; - Multi-hop cross-chain coin transfer (chain 0 -> chain 19, distance 3)
+;; - Custom cross-chain defpact + direct verify-spv "TXOUT" (chain 0 -> chain 17)
+;; - Manual mining & braiding with env-auto-mine / env-mine (chain 2 -> chain 19)
+
+(env-chains 20 true)
+(env-chainweb-mode true)
+
+;; 1. Deploy a custom cross-chain bridge module in `free` across all 20 chains.
+(begin-tx "Deploy xbridge on all 20 chains")
+(env-data { "admin": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"] })
+(env-sigs [{ "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca", "caps": [] }])
+(namespace "free")
+(module xbridge GOV
+  (defcap GOV () true)
+  (defschema ledger-row
+    balance:decimal)
+  (deftable ledger:{ledger-row})
+
+  (defun init (acct:string amount:decimal)
+    (insert ledger acct { "balance": amount }))
+
+  (defun balance-of (acct:string)
+    (with-default-read ledger acct { "balance": 0.0 } { "balance" := b } b))
+
+  (defpact bridge-send (from:string to:string amount:decimal target-chain:string)
+    (step
+      (with-read ledger from { "balance" := b }
+        (enforce (>= b amount) "insufficient bridge balance")
+        (update ledger from { "balance": (- b amount) })
+        (yield { "to": to, "amount": amount } target-chain)))
+    (step
+      (resume { "to" := receiver, "amount" := amt }
+        (with-default-read ledger receiver { "balance": 0.0 } { "balance" := cur }
+          (write ledger receiver { "balance": (+ cur amt) })
+          (+ cur amt)))))
+
+  (defun verify-receipt (proof:object)
+    (verify-spv "TXOUT" proof))
+)
+(create-table ledger)
+(commit-tx)
+
+;; 2. Verify Chainweb mode enforces managed namespace policy and charges table gas.
+(env-chain-data { "chain-id": "0" })
+(begin-tx "Chainweb mode checks")
+(env-gas 0)
+(+ 1 2)
+(expect-that "table gas model charges gas" (< 0) (env-gas))
+(env-data { "ks": ["368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"] })
+(expect-failure "un-namespaced root keysets are refused under Chainweb mode"
+  "Cannot define keyset outside of a namespace"
+  (define-keyset "forbidden-root-ks" (read-keyset "ks")))
+(rollback-tx)
+
+;; 3. Multi-hop 20-chain coin.transfer-crosschain: chain 0 -> chain 19 (3-hop Petersen path).
+(env-chain-data { "chain-id": "0" })
+(begin-tx "Cross-chain coin transfer 0 -> 19")
+(defconst COIN_XFER (tx-hash))
+(env-data { "ks": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"] })
+(env-sigs
+  [{ "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+   , "caps": [(coin.TRANSFER_XCHAIN "sender00" "sender01" 25.0 "19")] }])
+(coin.transfer-crosschain "sender00" "sender01" (read-keyset "ks") "19" 25.0)
+(commit-tx)
+(expect "sender00 debited on chain 0" 99999975.0 (coin.get-balance "sender00"))
+
+(env-chain-data { "chain-id": "19" })
+(begin-tx "Redeem coin transfer on chain 19")
+(env-sigs [])
+(continue-pact 1)
+(commit-tx)
+(expect "sender01 credited on chain 19" 110000025.0 (coin.get-balance "sender01"))
+
+(env-chain-data { "chain-id": "10" })
+(expect "chain 10 untouched by 0 -> 19 transfer" 100000000.0 (coin.get-balance "sender00"))
+(expect "chain 10 sender01 untouched" 110000000.0 (coin.get-balance "sender01"))
+
+;; 4. Custom cross-chain defpact + explicit spv-proof + verify-spv "TXOUT" (chain 0 -> chain 17).
+(env-chain-data { "chain-id": "0" })
+(begin-tx "Seed bridge balance on chain 0")
+(free.xbridge.init "alice" 100.0)
+(commit-tx)
+
+(begin-tx "Bridge send 40.0 from chain 0 -> chain 17")
+(defconst BRIDGE_TX (tx-hash))
+(free.xbridge.bridge-send "alice" "bob" 40.0 "17")
+(commit-tx)
+(expect "alice debited on chain 0" 60.0 (free.xbridge.balance-of "alice"))
+
+(env-chain-data { "chain-id": "17" })
+(begin-tx "Verify TXOUT proof and redeem bridge-send on chain 17")
+(defconst BRIDGE_PROOF (spv-proof BRIDGE_TX "17"))
+(expect "verify-spv TXOUT proves the yielded recipient"
+  "bob"
+  (at 'to (free.xbridge.verify-receipt BRIDGE_PROOF)))
+(expect "verify-spv TXOUT proves the yielded amount"
+  40.0
+  (at 'amount (free.xbridge.verify-receipt BRIDGE_PROOF)))
+(expect "continue-pact-with-proof credits bob on chain 17"
+  40.0
+  (continue-pact-with-proof 1 BRIDGE_PROOF))
+(commit-tx)
+(expect "bob credited on chain 17" 40.0 (free.xbridge.balance-of "bob"))
+(expect "alice untouched on chain 17" 0.0 (free.xbridge.balance-of "alice"))
+
+;; 5. Manual mining + multi-hop braiding on chain 2 -> chain 19.
+(env-auto-mine false)
+(env-chain-data { "chain-id": "2" })
+(begin-tx "Manual-mine transfer 2 -> 19")
+(defconst MANUAL_XFER (tx-hash))
+(env-data { "ks": ["6be2f485a7af75fedb4b7f153a903f7e6000ca4aa501179c91a2450b777bd2a7"] })
+(env-sigs
+  [{ "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+   , "caps": [(coin.TRANSFER_XCHAIN "sender00" "sender01" 5.0 "19")] }])
+(coin.transfer-crosschain "sender00" "sender01" (read-keyset "ks") "19" 5.0)
+(commit-tx)
+(env-mine 4)
+
+(env-chain-data { "chain-id": "19" })
+(begin-tx "Redeem manual-mined transfer on chain 19")
+(env-sigs [])
+(continue-pact-with-proof 1 (spv-proof MANUAL_XFER "19"))
+(commit-tx)
+(env-mine 1)
+(expect "sender01 has both transfers on chain 19" 110000030.0 (coin.get-balance "sender01"))
