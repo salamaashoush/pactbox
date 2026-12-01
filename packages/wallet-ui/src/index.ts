@@ -2,6 +2,7 @@ export { AccountPicker, type AccountPickerProps } from "./account-picker.tsx";
 export { CommandReview, approveSigning, requestUnlock } from "./approval.tsx";
 export { ConnectDialog, type ConnectDialogProps } from "./connect-dialog.tsx";
 export {
+  type MountHandle,
   mountAccountPicker,
   mountConnectDialog,
   mountDevWallet,
@@ -9,6 +10,7 @@ export {
 } from "./mount.tsx";
 export { WALLET_THEME, walletHeader, walletStyles } from "./styles.ts";
 export { inspectedOf } from "./values.ts";
+export { AccountAvatar, WalletBrandIcon } from "./wallet-icons.tsx";
 export {
   FUND_AMOUNT,
   WalletView,

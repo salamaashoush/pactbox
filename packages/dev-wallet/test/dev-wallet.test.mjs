@@ -4,7 +4,15 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { DevWallet, TESTNET, inlineBackend, memoryStore, workerBackend } from "@pact-toolbox/dev-wallet";
-import { attachDevWalletBridge, devWalletAdapter, playgroundWallet } from "@pact-toolbox/wallet-dev";
+import { WalletRegistry } from "@pact-toolbox/wallet";
+import {
+  attachDevWalletBridge,
+  devWalletAdapter,
+  injectDevWalletProvider,
+  injectPlaygroundProvider,
+  playgroundWallet,
+} from "@pact-toolbox/wallet-dev";
+import { eckoWallet } from "@pact-toolbox/wallet-ecko";
 
 const runtimePath = process.env.PACT_RUNTIME;
 if (!runtimePath) throw new Error("PACT_RUNTIME must point at dist/wasm or dist/node");
@@ -323,5 +331,114 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     await clientWallet.disconnect();
     detach();
     hostWallet.destroy();
+  });
+
+  it("announces standard KadenaProvider via kadena:announceProvider + window.kadena without colliding with eckoWallet", async () => {
+    const devKey = runtime.keygen();
+    const wallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    await wallet.holdDevAccounts([
+      {
+        name: "alice",
+        account: `k:${devKey.publicKey}`,
+        public: devKey.publicKey,
+        secret: devKey.secretKey,
+      },
+    ]);
+
+    // Minimal EventTarget acting as a browser Window for EIP-6963 discovery.
+    const fakeWin = new EventTarget();
+    const detach = injectDevWalletProvider(wallet, {
+      targetWindow: fakeWin,
+      urls: [localNet.url],
+      id: "dev",
+      name: "Development wallet",
+    });
+
+    // 1. Standard window.kadena is installed and marked as Pact Dev Wallet.
+    assert.equal(fakeWin.kadena?.isKadena, true);
+    assert.equal(fakeWin.kadena?.isPactDevWallet, true);
+
+    // 2. eckoWallet() MUST NOT falsely detect our injected Dev Wallet as eckoWALLET.
+    const ecko = eckoWallet({ provider: () => fakeWin.kadena, detectTimeoutMs: 0, runtime });
+    assert.equal(await ecko.detect(), false);
+
+    // 3. WalletRegistry automatically discovers the announced provider via kadena:requestProvider.
+    const registry = new WalletRegistry([ecko], {
+      storage: null,
+      runtime,
+      targetWindow: fakeWin,
+    });
+    const detected = await registry.detect();
+    const devEntry = detected.find((d) => d.wallet.id === "dev");
+    const eckoEntry = detected.find((d) => d.wallet.id === "ecko");
+    assert.equal(devEntry?.available, true);
+    assert.equal(eckoEntry?.available, false);
+
+    // 4. Connect and sign through the standard KadenaProvider + Rust KIP-15 verification.
+    const accounts = await registry.connect("dev", "development");
+    assert.equal(accounts.length, 1);
+    assert.equal(accounts[0].accountName, `k:${devKey.publicKey}`);
+    assert.equal(accounts[0].label, "alice");
+
+    const cmd = cmdFor(devKey.publicKey, localNet);
+    const [signed] = await registry.sign([cmd]);
+    assert.equal(runtime.isSigned(signed), true);
+
+    // 5. Raw window.kadena callers work directly too.
+    const status = await fakeWin.kadena.request({ method: "kda_checkStatus", networkId: "development" });
+    assert.equal(status.status, "success");
+    const net = await fakeWin.kadena.request({ method: "kda_getNetwork" });
+    assert.equal(net.networkId, "development");
+
+    // 6. Bridged Playground provider works over transport + kadena:announceProvider.
+    const hostListeners = new Set();
+    const clientListeners = new Set();
+    const detachBridge = attachDevWalletBridge(wallet, {
+      transport: {
+        postMessage(msg) {
+          for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
+        },
+        onMessage(fn) {
+          hostListeners.add(fn);
+          return () => hostListeners.delete(fn);
+        },
+      },
+      urls: [localNet.url],
+    });
+    const iframeWin = new EventTarget();
+    const detachPg = injectPlaygroundProvider({
+      targetWindow: iframeWin,
+      transport: {
+        postMessage(msg) {
+          for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
+        },
+        onMessage(fn) {
+          clientListeners.add(fn);
+          return () => clientListeners.delete(fn);
+        },
+      },
+    });
+    const iframeRegistry = new WalletRegistry([], {
+      storage: null,
+      runtime,
+      targetWindow: iframeWin,
+    });
+    const pgAccounts = await iframeRegistry.connect("playground", "development");
+    assert.equal(pgAccounts.length, 1);
+    const [pgSigned] = await iframeRegistry.sign([cmd]);
+    assert.equal(runtime.isSigned(pgSigned), true);
+
+    iframeRegistry.dispose();
+    detachPg();
+    detachBridge();
+    registry.dispose();
+    detach();
+    assert.equal(fakeWin.kadena, undefined);
+    wallet.destroy();
   });
 });

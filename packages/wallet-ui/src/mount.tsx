@@ -1,6 +1,7 @@
 import { ArcProvider } from "@barqjs/arc";
+import { arcThemeCss } from "@barqjs/arc/theme";
 import { withPortalTarget } from "@barqjs/aria/overlays";
-import type { Child } from "@barqjs/core";
+import { type Child, createSignal } from "@barqjs/core";
 import { mirrorDocumentStyles } from "@barqjs/css";
 import { render } from "@barqjs/web";
 
@@ -9,63 +10,199 @@ import { ConnectDialog, type ConnectDialogProps } from "./connect-dialog.tsx";
 import { WALLET_THEME } from "./styles.ts";
 import { WalletView, type WalletViewProps } from "./wallet-view.tsx";
 
-function mountInShadow(container: HTMLElement | undefined, content: () => Child): () => void {
+/**
+ * Handle returned by `mountAccountPicker`, `mountConnectDialog`, and
+ * `mountDevWallet`. Call it directly to unmount, or call `.update(partial)`
+ * to update props reactively without tearing down the shadow root or closing
+ * open modals/popovers.
+ */
+export type MountHandle<P> = (() => void) & {
+  update(next: Partial<P>): void;
+};
+
+const ROOT_BASE_CSS = `.pact-wallet-root {
+  display: contents;
+  font-family: var(--font-sans);
+  color: var(--foreground);
+  -webkit-font-smoothing: antialiased;
+}`;
+
+let cachedThemeCss: string | undefined;
+
+function walletThemeCss(): string {
+  cachedThemeCss ??= `${arcThemeCss({
+    ...WALLET_THEME,
+    density: "compact",
+    scope: ".pact-wallet-root",
+    dark: ".dark",
+  })}\n${ROOT_BASE_CSS}`;
+  return cachedThemeCss;
+}
+
+function detectDark(doc: Document, win: Window | null): boolean {
+  const el = doc.documentElement;
+  if (el.classList.contains("dark") || el.dataset.theme === "dark") return true;
+  if (el.classList.contains("light") || el.dataset.theme === "light") return false;
+  return win?.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+}
+
+function syncDarkMode(shell: HTMLElement, doc: Document): () => void {
+  const win = doc.defaultView;
+  const apply = (): void => {
+    shell.classList.toggle("dark", detectDark(doc, win));
+  };
+  apply();
+
+  const cleanups: (() => void)[] = [];
+  if (typeof MutationObserver !== "undefined") {
+    const observer = new MutationObserver(apply);
+    observer.observe(doc.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+    cleanups.push(() => observer.disconnect());
+  }
+  const mq = win?.matchMedia?.("(prefers-color-scheme: dark)");
+  if (mq !== undefined) {
+    mq.addEventListener("change", apply);
+    cleanups.push(() => mq.removeEventListener("change", apply));
+  }
+  return () => {
+    for (const stop of cleanups) stop();
+  };
+}
+
+function mountInShadow<P extends object>(
+  container: HTMLElement | undefined,
+  initialProps: P,
+  content: (props: () => P) => Child,
+): MountHandle<P> {
   const created = container === undefined;
   const host = container ?? document.createElement("div");
-  if (created) document.body.append(host);
+  const doc = host.ownerDocument;
+  if (created) doc.body.append(host);
+
   const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
-  const stopStyles = mirrorDocumentStyles(root);
-  const view = document.createElement("div");
-  const overlays = document.createElement("div");
-  root.append(view, overlays);
-  // The provider sits inside the portal target so confirm dialogs and toasts open inside the shadow root.
+
+  // Inject self-contained compiled CSS when present (prebuilt dist/elements.js),
+  // otherwise mirror document styles (Vite dev / Barq host).
+  const bundledCss = (globalThis as { __PACT_WALLET_UI_CSS__?: string }).__PACT_WALLET_UI_CSS__;
+  let bundledStyleEl: HTMLStyleElement | undefined;
+  let stopMirror: (() => void) | undefined;
+
+  if (typeof bundledCss === "string" && bundledCss.length > 0) {
+    bundledStyleEl = doc.createElement("style");
+    bundledStyleEl.dataset.pactWalletUi = "styles";
+    bundledStyleEl.textContent = bundledCss;
+    root.append(bundledStyleEl);
+  } else {
+    stopMirror = mirrorDocumentStyles(root);
+  }
+
+  const themeStyleEl = doc.createElement("style");
+  themeStyleEl.dataset.pactWalletUi = "theme";
+  themeStyleEl.textContent = walletThemeCss();
+  root.append(themeStyleEl);
+
+  const shell = doc.createElement("div");
+  shell.className = "pact-wallet-root";
+  shell.dataset.density = "compact";
+
+  const view = doc.createElement("div");
+  view.style.display = "contents";
+  const overlays = doc.createElement("div");
+  shell.append(view, overlays);
+  root.append(shell);
+
+  const stopThemeSync = syncDarkMode(shell, doc);
+  const [props, setProps] = createSignal<P>(initialProps);
+
+  // The provider sits inside the portal target so confirm dialogs and toasts open inside the shadow root,
+  // with `colorScheme={false}` so we never mutate the host app's `<html>` class or `<head>` theme.
   const dispose = render(
     () =>
       withPortalTarget(
         () => overlays,
-        () => (
-          <ArcProvider theme={WALLET_THEME} density="compact">
-            {content()}
-          </ArcProvider>
-        ),
+        () => <ArcProvider colorScheme={false}>{content(props)}</ArcProvider>,
       ) as never,
     view,
   );
-  return () => {
+
+  const unmount = (() => {
     dispose();
-    stopStyles();
-    view.remove();
-    overlays.remove();
+    stopThemeSync();
+    stopMirror?.();
+    bundledStyleEl?.remove();
+    themeStyleEl.remove();
+    shell.remove();
     if (created) host.remove();
+  }) as MountHandle<P>;
+
+  unmount.update = (next: Partial<P>): void => {
+    setProps((prev) => ({ ...prev, ...next }));
   };
+
+  return unmount;
 }
 
 /**
  * Mounts the development wallet panel into `container`'s shadow root (or a
- * newly appended host element on `document.body` when omitted). Returns the
- * unmount callback.
+ * newly appended host element on `document.body` when omitted).
  */
 export function mountDevWallet(
   container: HTMLElement | undefined,
   props: WalletViewProps,
-): () => void {
-  return mountInShadow(container, () => <WalletView {...props} />);
+): MountHandle<WalletViewProps> {
+  return mountInShadow(container, props, (p) => (
+    <WalletView
+      wallet={p().wallet}
+      accounts={p().accounts}
+      chains={p().chains}
+      chain={p().chain}
+      activeAccount={p().activeAccount}
+      onSelectAccount={p().onSelectAccount}
+      networkLabel={p().networkLabel}
+      balances={p().balances}
+      total={p().total}
+      fund={p().fund}
+      transfer={p().transfer}
+      version={p().version}
+    />
+  ));
 }
 
 /** Mounts the wallet connect dialog in an isolated shadow root. */
 export function mountConnectDialog(
   container: HTMLElement | undefined,
   props: ConnectDialogProps,
-): () => void {
-  return mountInShadow(container, () => <ConnectDialog {...props} />);
+): MountHandle<ConnectDialogProps> {
+  return mountInShadow(container, props, (p) => (
+    <ConnectDialog
+      registry={p().registry}
+      networkId={p().networkId}
+      open={p().open}
+      onOpenChange={p().onOpenChange}
+      onConnected={p().onConnected}
+      pairingUri={p().pairingUri}
+    />
+  ));
 }
 
 /** Mounts the account picker button and popover in an isolated shadow root. */
 export function mountAccountPicker(
   container: HTMLElement | undefined,
   props: AccountPickerProps,
-): () => void {
-  return mountInShadow(container, () => <AccountPicker {...props} />);
+): MountHandle<AccountPickerProps> {
+  return mountInShadow(container, props, (p) => (
+    <AccountPicker
+      registry={p().registry}
+      networkId={p().networkId}
+      balance={p().balance}
+      pairingUri={p().pairingUri}
+      connectOpen={p().connectOpen}
+      onConnectOpenChange={p().onConnectOpenChange}
+    />
+  ));
 }
 
 /**
@@ -76,11 +213,14 @@ export function mountAccountPicker(
 export function registerWalletElements(): void {
   if (typeof customElements === "undefined" || typeof HTMLElement === "undefined") return;
 
-  function define<P>(tag: string, mounter: (host: HTMLElement, props: P) => () => void): void {
+  function define<P extends object>(
+    tag: string,
+    mounter: (host: HTMLElement, props: P) => MountHandle<P>,
+  ): void {
     if (customElements.get(tag) !== undefined) return;
     class WalletElement extends HTMLElement {
       #props: P | undefined;
-      #unmount: (() => void) | undefined;
+      #handle: MountHandle<P> | undefined;
 
       get props(): P | undefined {
         return this.#props;
@@ -88,24 +228,25 @@ export function registerWalletElements(): void {
 
       set props(value: P | undefined) {
         this.#props = value;
-        this.#remount();
+        if (value === undefined) {
+          this.#handle?.();
+          this.#handle = undefined;
+        } else if (this.#handle !== undefined) {
+          this.#handle.update(value);
+        } else if (this.isConnected) {
+          this.#handle = mounter(this, value);
+        }
       }
 
       connectedCallback(): void {
-        this.#remount();
+        if (this.#handle === undefined && this.#props !== undefined) {
+          this.#handle = mounter(this, this.#props);
+        }
       }
 
       disconnectedCallback(): void {
-        this.#unmount?.();
-        this.#unmount = undefined;
-      }
-
-      #remount(): void {
-        this.#unmount?.();
-        this.#unmount = undefined;
-        if (this.isConnected && this.#props !== undefined) {
-          this.#unmount = mounter(this, this.#props);
-        }
+        this.#handle?.();
+        this.#handle = undefined;
       }
     }
     customElements.define(tag, WalletElement);

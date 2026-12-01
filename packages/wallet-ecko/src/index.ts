@@ -14,6 +14,7 @@ import {
 /** Shape of the injected `window.kadena` provider exposed by eckoWALLET. */
 export interface EckoProvider {
   readonly isKadena?: boolean;
+  readonly isPactDevWallet?: boolean;
   request(args: Readonly<Record<string, unknown>>): Promise<unknown>;
   on?(event: string, listener: (...args: unknown[]) => void): void;
   off?(event: string, listener: (...args: unknown[]) => void): void;
@@ -46,6 +47,10 @@ interface EckoStatusResponse {
   readonly status?: string;
   readonly message?: string;
   readonly error?: string;
+}
+
+function isEckoProvider(provider: EckoProvider | undefined): provider is EckoProvider {
+  return provider?.isKadena === true && provider.isPactDevWallet !== true;
 }
 
 function windowKadena(): EckoProvider | undefined {
@@ -138,7 +143,7 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
 
   function requireProvider(runtime?: WalletRuntime): EckoProvider {
     const provider = getProvider();
-    if (provider?.isKadena !== true) {
+    if (!isEckoProvider(provider)) {
       throw makeWalletError("eckoWALLET is not installed", runtime);
     }
     return provider;
@@ -150,16 +155,16 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
     kind: "injected",
     detect(): Promise<boolean> {
       const current = getProvider();
-      if (current?.isKadena === true) return Promise.resolve(true);
+      if (isEckoProvider(current)) return Promise.resolve(true);
       if (detectTimeoutMs <= 0 || typeof window === "undefined") return Promise.resolve(false);
       return new Promise((resolve) => {
         const timer = setTimeout(() => {
           window.removeEventListener("kadena#initialized", onInit);
-          resolve(getProvider()?.isKadena === true);
+          resolve(isEckoProvider(getProvider()));
         }, detectTimeoutMs);
         const onInit = () => {
           clearTimeout(timer);
-          resolve(getProvider()?.isKadena === true);
+          resolve(isEckoProvider(getProvider()));
         };
         window.addEventListener("kadena#initialized", onInit, { once: true });
       });
@@ -186,7 +191,7 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
       connectedNetwork = undefined;
       unbindEvents();
       try {
-        if (provider?.isKadena === true) {
+        if (isEckoProvider(provider)) {
           await provider.request({
             method: "kda_disconnect",
             ...(networkId !== undefined ? { networkId } : {}),

@@ -1,26 +1,24 @@
 import {
-  Button,
+  Badge,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
   IconButton,
-  Inline,
   InlineAlert,
-  List,
-  ListItem,
   Stack,
-  StatusIcon,
   Text,
 } from "@barqjs/arc";
-import { Show, createEffect, createSignal } from "@barqjs/core";
+import { For, Show, createEffect, createSignal } from "@barqjs/core";
+import { ArrowUpRight } from "@barqjs/lucide/icons/arrow-up-right";
 import { Check } from "@barqjs/lucide/icons/check";
 import { Copy } from "@barqjs/lucide/icons/copy";
-import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
+import { ShieldCheck } from "@barqjs/lucide/icons/shield-check";
 import type { DetectedWallet, WalletKind, WalletRegistry } from "@pact-toolbox/wallet";
 
 import { walletStyles } from "./styles.ts";
+import { WalletBrandIcon } from "./wallet-icons.tsx";
 
 export interface ConnectDialogProps {
   readonly registry: WalletRegistry;
@@ -32,11 +30,20 @@ export interface ConnectDialogProps {
   readonly pairingUri?: string | null;
 }
 
-const KIND_LABELS: Record<WalletKind, string> = {
+const WALLET_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  playground: "Built-in Playground signer",
+  dev: "Local development signer",
+  ecko: "Browser extension wallet",
+  chainweaver: "Kadena desktop wallet",
+  walletconnect: "Scan QR with mobile wallet",
+  magic: "Email & SpireKey login",
+};
+
+const KIND_FALLBACK: Record<WalletKind, string> = {
   injected: "Browser extension",
-  local: "Local app",
+  local: "Local desktop app",
   remote: "Remote wallet",
-  embedded: "Development wallet",
+  embedded: "Built-in local signer",
 };
 
 const INSTALL_URLS: Readonly<Record<string, string>> = {
@@ -44,9 +51,14 @@ const INSTALL_URLS: Readonly<Record<string, string>> = {
   chainweaver: "https://github.com/kadena-io/chainweaver/releases",
 };
 
+function descriptionOf(item: DetectedWallet): string {
+  return WALLET_DESCRIPTIONS[item.wallet.id] ?? KIND_FALLBACK[item.wallet.kind];
+}
+
 /**
- * Wallet connect dialog over a `WalletRegistry`: detects available adapters,
- * shows their availability and icons, connects on `networkId`, and reports wallet errors.
+ * Ecosystem-grade wallet connect modal over a `WalletRegistry`: groups
+ * installed/ready wallets ahead of installable ones, renders crisp brand
+ * squircles, connects on whole-row click, and supports WalletConnect URIs.
  */
 export function ConnectDialog(props: ConnectDialogProps) {
   const [detected, setDetected] = createSignal<readonly DetectedWallet[]>([]);
@@ -79,6 +91,9 @@ export function ConnectDialog(props: ConnectDialogProps) {
     },
   );
 
+  const available = () => detected().filter((item) => item.available);
+  const unavailable = () => detected().filter((item) => !item.available);
+
   async function choose(item: DetectedWallet): Promise<void> {
     if (!item.available || connecting() !== null) return;
     setError(null);
@@ -100,25 +115,48 @@ export function ConnectDialog(props: ConnectDialogProps) {
     setTimeout(() => setCopiedUri(false), 1500);
   }
 
+  function renderIcon(item: DetectedWallet) {
+    return (
+      <span class={walletStyles.walletTileIcon}>
+        <Show
+          when={item.wallet.icon}
+          fallback={<WalletBrandIcon id={item.wallet.id} size={36} />}
+        >
+          {(src) => (
+            <img
+              src={src()}
+              alt=""
+              aria-hidden="true"
+              style={{ width: "100%", height: "100%", "object-fit": "cover" }}
+            />
+          )}
+        </Show>
+      </span>
+    );
+  }
+
   return (
     <Dialog isOpen={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent aria-label="Connect wallet">
+      <DialogContent aria-label="Connect a wallet" class={walletStyles.connectDialog}>
         <DialogHeader>
-          <DialogTitle>Connect wallet</DialogTitle>
+          <div class={walletStyles.connectHeaderRow}>
+            <DialogTitle>Connect a wallet</DialogTitle>
+            <Badge variant="secondary">{props.networkId}</Badge>
+          </div>
           <DialogDescription>
-            {`Choose a wallet for ${props.networkId}.`}
+            Choose a wallet to sign Kadena transactions on this network.
           </DialogDescription>
         </DialogHeader>
-        <Stack gap={2}>
+
+        <Stack gap={3}>
           <Show when={error()}>
             {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
           </Show>
+
           <Show when={props.pairingUri}>
             {(uri) => (
-              <Stack gap={1}>
-                <Text as="span" size="xs" color="muted">
-                  Copy this pairing URI into your WalletConnect wallet:
-                </Text>
+              <Stack gap={1.5}>
+                <span class={walletStyles.connectSectionLabel}>WalletConnect pairing</span>
                 <div class={walletStyles.uriBox}>
                   <span>{uri()}</span>
                   <IconButton
@@ -133,11 +171,12 @@ export function ConnectDialog(props: ConnectDialogProps) {
               </Stack>
             )}
           </Show>
+
           <Show
             when={!detecting()}
             fallback={
               <Text as="p" size="sm" color="muted">
-                Detecting wallets…
+                Detecting installed wallets…
               </Text>
             }
           >
@@ -149,83 +188,89 @@ export function ConnectDialog(props: ConnectDialogProps) {
                 </Text>
               }
             >
-              <List
-                aria-label="Available wallets"
-                items={detected()}
-                getKey={(item: DetectedWallet) => item.wallet.id}
-                getTextValue={(item: DetectedWallet) => item.wallet.name}
-                selectionMode="none"
-                divided
-              >
-                {(item: DetectedWallet) => {
-                  const installUrl = INSTALL_URLS[item.wallet.id];
-                  return (
-                    <ListItem
-                      size="sm"
-                      media={
-                        <StatusIcon
-                          kind={item.available ? "success" : "skipped"}
-                          label={item.available ? "available" : "not detected"}
-                        />
-                      }
-                      title={
-                        <Inline gap={1.5} wrap={false}>
-                          <Show
-                            when={item.wallet.icon}
-                            fallback={<WalletIcon aria-hidden="true" />}
-                          >
-                            {(src) => (
-                              <img
-                                src={src()}
-                                alt=""
-                                aria-hidden="true"
-                                class={walletStyles.walletIconImg}
-                              />
-                            )}
-                          </Show>
-                          <Text as="span" size="sm" lines={1}>
-                            {item.wallet.name}
-                          </Text>
-                        </Inline>
-                      }
-                      description={
-                        <Text as="span" size="xs" color="muted">
-                          {item.available
-                            ? KIND_LABELS[item.wallet.kind]
-                            : `${KIND_LABELS[item.wallet.kind]} · not detected`}
-                        </Text>
-                      }
-                      actions={
-                        item.available ? (
-                          <Button
-                            size="xs"
-                            variant="primary"
-                            isDisabled={connecting() !== null}
-                            onPress={() => void choose(item)}
-                          >
-                            {connecting() === item.wallet.id ? "Connecting…" : "Connect"}
-                          </Button>
-                        ) : installUrl ? (
-                          <a
-                            href={installUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            class={walletStyles.installLink}
-                          >
-                            Install
-                          </a>
-                        ) : (
-                          <Button size="xs" variant="ghost" isDisabled>
-                            Unavailable
-                          </Button>
-                        )
-                      }
-                    />
-                  );
-                }}
-              </List>
+              <Show when={available().length > 0}>
+                <Stack gap={1.5}>
+                  <span class={walletStyles.connectSectionLabel}>Installed &amp; ready</span>
+                  <div class={walletStyles.walletTileList} role="list" aria-label="Available wallets">
+                    <For each={available()}>
+                      {(item) => (
+                        <button
+                          type="button"
+                          role="listitem"
+                          class={walletStyles.walletTile}
+                          disabled={connecting() !== null}
+                          onClick={() => void choose(item)}
+                        >
+                          <span class={walletStyles.walletTileLeft}>
+                            {renderIcon(item)}
+                            <span class={walletStyles.walletTileText}>
+                              <span class={walletStyles.walletTileName}>{item.wallet.name}</span>
+                              <span class={walletStyles.walletTileSub}>{descriptionOf(item)}</span>
+                            </span>
+                          </span>
+                          <span class={walletStyles.readyPill}>
+                            <span class={walletStyles.readyDot} aria-hidden="true" />
+                            {connecting() === item.wallet.id
+                              ? "Connecting…"
+                              : item.wallet.kind === "injected"
+                                ? "Installed"
+                                : "Ready"}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Stack>
+              </Show>
+
+              <Show when={unavailable().length > 0}>
+                <Stack gap={1.5}>
+                  <span class={walletStyles.connectSectionLabel}>More wallets</span>
+                  <div class={walletStyles.walletTileList} role="list" aria-label="Other wallets">
+                    <For each={unavailable()}>
+                      {(item) => {
+                        const installUrl = INSTALL_URLS[item.wallet.id];
+                        return (
+                          <div role="listitem" class={walletStyles.walletTileStatic}>
+                            <span class={walletStyles.walletTileLeft}>
+                              {renderIcon(item)}
+                              <span class={walletStyles.walletTileText}>
+                                <span class={walletStyles.walletTileName}>{item.wallet.name}</span>
+                                <span class={walletStyles.walletTileSub}>{descriptionOf(item)}</span>
+                              </span>
+                            </span>
+                            <Show
+                              when={installUrl}
+                              fallback={<Badge variant="outline">Not detected</Badge>}
+                            >
+                              {(href) => (
+                                <a
+                                  href={href()}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  class={walletStyles.getPill}
+                                >
+                                  <span>Get</span>
+                                  <ArrowUpRight size={12} aria-hidden="true" />
+                                </a>
+                              )}
+                            </Show>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Stack>
+              </Show>
             </Show>
           </Show>
+
+          <div class={walletStyles.connectFooter}>
+            <span style={{ display: "inline-flex", "align-items": "center", gap: "6px" }}>
+              <ShieldCheck size={14} aria-hidden="true" />
+              <span>Signatures are verified locally in Rust</span>
+            </span>
+          </div>
         </Stack>
       </DialogContent>
     </Dialog>

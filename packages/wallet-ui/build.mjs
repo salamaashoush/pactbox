@@ -62,10 +62,24 @@ await build({
   },
 });
 
+// Embed the compiled CSS inside elements.js so Shadow DOM mounts are 100%
+// self-contained in React, Next.js, Rsbuild, and Vanilla apps with zero CSS setup.
+const compiledCss = readFileSync(join(dist, "styles.css"), "utf8");
+const elementsPath = join(dist, "elements.js");
+const elementsJs = readFileSync(elementsPath, "utf8");
+writeFileSync(
+  elementsPath,
+  `globalThis.__PACT_WALLET_UI_CSS__ = ${JSON.stringify(compiledCss)};\n${elementsJs}`,
+);
+
 const dts = `import type { DevAccount, DevWallet, Review } from "@pact-toolbox/dev-wallet";
 import type { WalletRegistry } from "@pact-toolbox/wallet";
 
 export declare const FUND_AMOUNT: "20.0";
+
+export type MountHandle<P> = (() => void) & {
+  update(next: Partial<P>): void;
+};
 
 export interface WalletTransferRequest {
   readonly from: string;
@@ -104,13 +118,15 @@ export interface AccountPickerProps {
   readonly networkId: string;
   readonly balance?: string;
   readonly pairingUri?: string | null;
+  readonly connectOpen?: boolean;
+  readonly onConnectOpenChange?: (open: boolean) => void;
 }
 
 export declare function approveSigning(reviews: readonly Review[]): Promise<boolean[]>;
 export declare function requestUnlock(wallet: DevWallet, names: readonly string[]): Promise<boolean>;
-export declare function mountDevWallet(container: HTMLElement | undefined, props: WalletViewProps): () => void;
-export declare function mountConnectDialog(container: HTMLElement | undefined, props: ConnectDialogProps): () => void;
-export declare function mountAccountPicker(container: HTMLElement | undefined, props: AccountPickerProps): () => void;
+export declare function mountDevWallet(container: HTMLElement | undefined, props: WalletViewProps): MountHandle<WalletViewProps>;
+export declare function mountConnectDialog(container: HTMLElement | undefined, props: ConnectDialogProps): MountHandle<ConnectDialogProps>;
+export declare function mountAccountPicker(container: HTMLElement | undefined, props: AccountPickerProps): MountHandle<AccountPickerProps>;
 export declare function registerWalletElements(): void;
 `;
 

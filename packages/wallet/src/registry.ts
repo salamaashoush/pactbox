@@ -1,3 +1,4 @@
+import { discoverKadenaProviders, providerToWallet } from "./discovery.js";
 import {
   type Account,
   type DetectedWallet,
@@ -5,6 +6,7 @@ import {
   type StorageLike,
   type UnsignedCommand,
   type Wallet,
+  type WalletRuntime,
   WalletError,
 } from "./types.js";
 
@@ -12,6 +14,12 @@ export interface WalletRegistryOptions {
   /** Storage for persisting the last connected wallet id per origin; defaults to `globalThis.localStorage`. */
   readonly storage?: StorageLike | null;
   readonly storageKey?: string;
+  /** Optional runtime passed to discovered injected/announced Kadena providers. */
+  readonly runtime?: WalletRuntime;
+  /** Automatically discover EIP-6963-style `kadena:announceProvider` wallets; defaults to `true`. */
+  readonly discover?: boolean;
+  /** Window to listen on for `kadena:announceProvider`; defaults to `globalThis.window`. */
+  readonly targetWindow?: Window;
 }
 
 const DEFAULT_STORAGE_KEY = "pact-toolbox:wallet";
@@ -43,11 +51,26 @@ export class WalletRegistry {
   #unsubscribes: (() => void)[] = [];
   #accountsEpoch = 0;
   #networkEpoch = 0;
+  #stopDiscovery: (() => void) | undefined;
 
   constructor(wallets: readonly Wallet[] = [], options: WalletRegistryOptions = {}) {
     this.#storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.#storageKey = options.storageKey ?? DEFAULT_STORAGE_KEY;
     for (const wallet of wallets) this.register(wallet);
+    if (options.discover ?? true) {
+      this.#stopDiscovery = discoverKadenaProviders((detail) => {
+        if (this.#wallets.has(detail.info.id)) return;
+        this.register(
+          providerToWallet(detail, options.runtime !== undefined ? { runtime: options.runtime } : {}),
+        );
+      }, options.targetWindow);
+    }
+  }
+
+  /** Stops listening for newly announced providers. */
+  dispose(): void {
+    this.#stopDiscovery?.();
+    this.#stopDiscovery = undefined;
   }
 
   register(wallet: Wallet): void {

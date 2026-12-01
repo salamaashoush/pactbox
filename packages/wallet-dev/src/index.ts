@@ -122,3 +122,14 @@ export {
   type DevWalletBridgeOptions,
   type PlaygroundWalletOptions,
 } from "./bridge.js";
+
+export {
+  createDevWalletProvider,
+  createPlaygroundProvider,
+  injectDevWalletProvider,
+  injectPlaygroundProvider,
+  type DevWalletProviderOptions,
+  type InjectDevWalletProviderOptions,
+  type InjectPlaygroundProviderOptions,
+  type PlaygroundProviderOptions,
+} from "./provider.js";

@@ -1,3 +1,13 @@
+export {
+  KADENA_ANNOUNCE_PROVIDER_EVENT,
+  KADENA_REQUEST_PROVIDER_EVENT,
+  type KadenaProvider,
+  type KadenaProviderDetail,
+  type KadenaProviderInfo,
+  announceKadenaProvider,
+  discoverKadenaProviders,
+  providerToWallet,
+} from "./discovery.js";
 export { WalletEvents } from "./events.js";
 export { type KeypairEntry, type KeypairWalletOptions, keypairWallet } from "./keypair.js";
 export { WalletRegistry, type WalletRegistryOptions } from "./registry.js";
