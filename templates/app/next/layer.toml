@@ -6,9 +6,11 @@ test = "pact test"
 codegen = "pact codegen"
 
 [dependencies]
-"@pact-toolbox/wasm" = "{{version}}"
+"@pact-toolbox/dev-wallet" = "{{version}}"
 "@pact-toolbox/wallet" = "{{version}}"
+"@pact-toolbox/wallet-dev" = "{{version}}"
 "@pact-toolbox/wallet-ecko" = "{{version}}"
+"@pact-toolbox/wasm" = "{{version}}"
 next = "^15.2.0"
 react = "^19.0.0"
 "react-dom" = "^19.0.0"

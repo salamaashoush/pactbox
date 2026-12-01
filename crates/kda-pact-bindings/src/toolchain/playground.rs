@@ -8,7 +8,7 @@ use std::sync::Arc;
 use kda_pact_accounts::{Answer, Context, Flow, FundSource, Need, Outcome, Step, fund};
 use kda_pact_api::{
   ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, QuicksignDialect,
-  QuicksignOutcome, SigData, UserSig, quicksign_request, quicksign_response,
+  QuicksignOutcome, SigData, SubmitBatch, UserSig, quicksign_request, quicksign_response,
 };
 use kda_pact_codegen::project::{ProjectError, generate};
 use kda_pact_crypto::PactHash;
@@ -554,6 +554,78 @@ impl Playground {
     };
     let result = self.run_local(request, preflight).map_err(BindingError::toolchain)?;
     parse_json_result(&result.to_json())
+  }
+
+  /// Executes a raw Chainweb `/pact/api/v1/local` command JSON body on `chain`.
+  ///
+  /// # Errors
+  ///
+  /// Invalid JSON command or metadata validation failure.
+  pub fn local_raw(&mut self, chain: &Js, body: &Js, preflight: &Js, skip_signatures: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let body = body.text("body")?;
+    let preflight = !preflight.is_nullish() && preflight.boolean("preflight")?;
+    let skip_signatures = skip_signatures.is_nullish() || skip_signatures.boolean("skipSignatures")?;
+    let command = Command::from_json(body).map_err(|e| BindingError::toolchain(e.to_string()))?;
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    let result = devnet
+      .network
+      .local(
+        ChainId(chain),
+        &command,
+        LocalOptions {
+          preflight,
+          skip_signatures,
+          rewind_depth: 0,
+        },
+      )
+      .map_err(|e| BindingError::toolchain(e.to_string()))?;
+    match result {
+      LocalResult::Legacy(r) | LocalResult::Preflight(r) => parse_json_result(&r.to_json()),
+      LocalResult::MetadataFailure(errors) => Err(BindingError::toolchain(format!(
+        "Metadata validation failed: {}",
+        errors.join(", ")
+      ))),
+    }
+  }
+
+  /// Submits a raw Chainweb `/pact/api/v1/send` `{ "cmds": [...] }` JSON body on
+  /// `chain`, mines a block immediately, and returns `{ "requestKeys": [...] }`.
+  ///
+  /// # Errors
+  ///
+  /// Invalid batch JSON, signature failure, or network error.
+  pub fn send_raw(&mut self, chain: &Js, body: &Js) -> Result<Js> {
+    let chain = chain_id(chain, "chain")?;
+    let body = body.text("body")?;
+    let batch = SubmitBatch::from_json(body).map_err(|e| BindingError::toolchain(e.to_string()))?;
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    let max_creation_micros = batch
+      .cmds
+      .iter()
+      .filter_map(|c| Payload::from_json(&c.cmd).ok())
+      .filter_map(|p| p.meta.creation_time.to_i64())
+      .map(|secs| secs.saturating_mul(1_000_000))
+      .max();
+    if let (Some(target_micros), Some(ch)) = (max_creation_micros, devnet.network.chain(ChainId(chain))) {
+      let head_micros = ch.head().header.creation_time();
+      if target_micros > head_micros {
+        devnet
+          .network
+          .set_time(target_micros.saturating_add(1_000_000))
+          .map_err(|e| BindingError::toolchain(e.to_string()))?;
+      }
+    }
+    let keys = devnet
+      .network
+      .submit_batch(ChainId(chain), &batch.cmds)
+      .map_err(|e| BindingError::toolchain(e.to_string()))?;
+    devnet
+      .network
+      .mine()
+      .map_err(|e| BindingError::toolchain(e.to_string()))?;
+    let encoded: Vec<Value> = keys.into_iter().map(|k| Value::String(k.to_string())).collect();
+    Ok(js_json::from_value(&json!({ "requestKeys": encoded })))
   }
 
   /// Sends a command a wallet signed: `request` is the quicksign request

@@ -1,3 +1,4 @@
+/// <reference types="@pact-toolbox/rstest/client" />
 import { capability } from "@pact-toolbox/node";
 import { expect, test } from "@pact-toolbox/rstest";
 

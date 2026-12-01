@@ -157,6 +157,76 @@ pub fn scaffold(name: &Js) -> Result<Js> {
   ))
 }
 
+/// The files `pact new NAME` writes for an explicit project kind, framework,
+/// bundler, and test runner (matching `create-pact-toolbox-app`).
+///
+/// # Errors
+///
+/// An invalid project name, unknown option value, or incompatible framework/bundler combination.
+pub fn scaffold_with(name: &Js, options: &Js) -> Result<Js> {
+  let name = name.text("name")?;
+  let mut opts = kda_pact_project::ScaffoldOptions::default();
+  if !options.is_nullish() {
+    let kind = options.get("kind");
+    if !kind.is_nullish() {
+      opts.kind = match kind.text("options.kind")? {
+        "contracts" => kda_pact_project::ProjectKind::Contracts,
+        "app" => kda_pact_project::ProjectKind::App,
+        other => {
+          return Err(BindingError::value(format!(
+            "options.kind: unknown project kind `{other}`"
+          )));
+        },
+      };
+    }
+    let framework = options.get("framework");
+    if !framework.is_nullish() {
+      opts.framework = match framework.text("options.framework")? {
+        "react" => kda_pact_project::Framework::React,
+        "vanilla" => kda_pact_project::Framework::Vanilla,
+        "next" => kda_pact_project::Framework::Next,
+        other => {
+          return Err(BindingError::value(format!(
+            "options.framework: unknown framework `{other}`"
+          )));
+        },
+      };
+    }
+    let bundler = options.get("bundler");
+    if !bundler.is_nullish() {
+      opts.bundler = Some(match bundler.text("options.bundler")? {
+        "vite" => kda_pact_project::Bundler::Vite,
+        "rsbuild" => kda_pact_project::Bundler::Rsbuild,
+        other => {
+          return Err(BindingError::value(format!(
+            "options.bundler: unknown bundler `{other}`"
+          )));
+        },
+      });
+    }
+    let test_runner = options.get("testRunner");
+    if !test_runner.is_nullish() {
+      opts.test_runner = match test_runner.text("options.testRunner")? {
+        "vitest" => kda_pact_project::TestRunner::Vitest,
+        "rstest" => kda_pact_project::TestRunner::Rstest,
+        "none" => kda_pact_project::TestRunner::None,
+        other => {
+          return Err(BindingError::value(format!(
+            "options.testRunner: unknown test runner `{other}`"
+          )));
+        },
+      };
+    }
+  }
+  let files = kda_pact_project::scaffold_with(name, &opts).map_err(|e| BindingError::toolchain(e.to_string()))?;
+  Ok(Js::Array(
+    files
+      .into_iter()
+      .map(|f| Js::object([("path", Js::String(f.path)), ("contents", Js::String(f.contents))]))
+      .collect(),
+  ))
+}
+
 /// The sum of `values`, a list of decimals as Pact writes them; `null` when
 /// one does not read as a decimal.
 ///
@@ -235,6 +305,8 @@ macro_rules! for_each_toolchain {
         outline "outline" (text "string") -> "readonly OutlineModule[]";
         /// The files `pact new NAME` writes.
         scaffold "scaffold" (name "string") -> "readonly ScaffoldFile[]";
+        /// The files `pact new NAME` writes with explicit project kind, framework, bundler, and test runner.
+        scaffold_with "scaffoldWith" (name "string", options "ScaffoldOptions | null") -> "readonly ScaffoldFile[]";
         /// The public networks a tool can browse and sign for.
         networks "networks" () -> "readonly PublicNetwork[]";
         /// Exact decimal sum of Pact decimal strings, or `null` if any is invalid.
@@ -275,6 +347,8 @@ macro_rules! for_each_toolchain {
             plan "plan" (network "string") -> "DeployReport";
             reset_network "resetNetwork" () -> "void";
             local "local" (request "string", preflight "boolean") -> "Record<string, unknown>";
+            local_raw "localRaw" (chain "number", body "string", preflight "boolean", skip_signatures "boolean") -> "Record<string, unknown>";
+            send_raw "sendRaw" (chain "number", body "string") -> "Record<string, unknown>";
             submit "submit" (request "string", response "string") -> "SubmitAnswer";
             call "call" (request "CallRequest") -> "CallResult";
             fund "fund" (chain "number", account "string", public_key "string", amount "string") -> "SubmitAnswer";
@@ -389,6 +463,16 @@ pub const SHAPES: &[Shape] = &[
     name: "ScaffoldFile",
     doc: "",
     fields: &[("path", "string", false), ("contents", "string", false)],
+  },
+  Interface {
+    name: "ScaffoldOptions",
+    doc: "Template options matching `pact new` / `create-pact-toolbox-app`.",
+    fields: &[
+      ("kind", "\"contracts\" | \"app\"", true),
+      ("framework", "\"react\" | \"vanilla\" | \"next\"", true),
+      ("bundler", "\"vite\" | \"rsbuild\"", true),
+      ("testRunner", "\"vitest\" | \"rstest\" | \"none\"", true),
+    ],
   },
   Interface {
     name: "PublicNetwork",

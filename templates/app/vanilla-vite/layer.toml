@@ -5,9 +5,11 @@ test = "pact test"
 codegen = "pact codegen"
 
 [dependencies]
-"@pact-toolbox/wasm" = "{{version}}"
+"@pact-toolbox/dev-wallet" = "{{version}}"
 "@pact-toolbox/wallet" = "{{version}}"
+"@pact-toolbox/wallet-dev" = "{{version}}"
 "@pact-toolbox/wallet-ecko" = "{{version}}"
+"@pact-toolbox/wasm" = "{{version}}"
 
 [devDependencies]
 "@pact-toolbox/toolchain" = "{{version}}"

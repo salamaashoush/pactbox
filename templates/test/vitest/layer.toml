@@ -1,3 +1,4 @@
 [devDependencies]
+"@pact-toolbox/node" = "{{version}}"
 "@pact-toolbox/vitest" = "{{version}}"
-vitest = "^3.0.0"
+vitest = "^3.1.0"

@@ -59,6 +59,14 @@ export interface ScaffoldFile {
   readonly contents: string;
 }
 
+/** Template options matching `pact new` / `create-pact-toolbox-app`. */
+export interface ScaffoldOptions {
+  readonly kind?: "contracts" | "app";
+  readonly framework?: "react" | "vanilla" | "next";
+  readonly bundler?: "vite" | "rsbuild";
+  readonly testRunner?: "vitest" | "rstest" | "none";
+}
+
 /** A public network, as `kda-chainweb-version` defines it. */
 export interface PublicNetwork {
   readonly id: string;
@@ -246,6 +254,9 @@ export declare function outline(text: string): readonly OutlineModule[];
 /** The files `pact new NAME` writes. */
 export declare function scaffold(name: string): readonly ScaffoldFile[];
 
+/** The files `pact new NAME` writes with explicit project kind, framework, bundler, and test runner. */
+export declare function scaffoldWith(name: string, options: ScaffoldOptions | null): readonly ScaffoldFile[];
+
 /** The public networks a tool can browse and sign for. */
 export declare function networks(): readonly PublicNetwork[];
 
@@ -294,6 +305,8 @@ export declare class Playground {
   plan(network: string): DeployReport;
   resetNetwork(): void;
   local(request: string, preflight: boolean): Record<string, unknown>;
+  localRaw(chain: number, body: string, preflight: boolean, skipSignatures: boolean): Record<string, unknown>;
+  sendRaw(chain: number, body: string): Record<string, unknown>;
   submit(request: string, response: string): SubmitAnswer;
   call(request: CallRequest): CallResult;
   fund(chain: number, account: string, publicKey: string, amount: string): SubmitAnswer;

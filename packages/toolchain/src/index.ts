@@ -23,6 +23,7 @@ import type {
   RemoteDeployHalt,
   RunResult,
   ScaffoldFile,
+  ScaffoldOptions,
   Shown,
   SubmitAnswer,
   Surface,
@@ -67,6 +68,7 @@ export type {
   RemoteDeployNeed,
   RunResult,
   ScaffoldFile,
+  ScaffoldOptions,
   Shown,
   SourceSpan,
   StepProgress,
@@ -187,6 +189,14 @@ export class Playground {
     return guarded(() => this.#inner.local(request, preflight));
   }
 
+  localRaw(chain: number, body: string, preflight = false, skipSignatures = true): Record<string, unknown> {
+    return guarded(() => this.#inner.localRaw(chain, body, preflight, skipSignatures));
+  }
+
+  sendRaw(chain: number, body: string): Record<string, unknown> {
+    return guarded(() => this.#inner.sendRaw(chain, body));
+  }
+
   submit(request: string, response: string): SubmitAnswer {
     return guarded(() => this.#inner.submit(request, response));
   }
@@ -286,6 +296,10 @@ export function outline(text: string): readonly OutlineModule[] {
 
 export function scaffold(name: string): readonly ScaffoldFile[] {
   return guarded(() => native.scaffold(name));
+}
+
+export function scaffoldWith(name: string, options: ScaffoldOptions = {}): readonly ScaffoldFile[] {
+  return guarded(() => native.scaffoldWith(name, options));
 }
 
 export function networks(): readonly PublicNetwork[] {
