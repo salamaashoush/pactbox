@@ -3734,8 +3734,16 @@ dependencies = [
 name = "kda-pact-toolchain-node"
 version = "0.1.0"
 dependencies = [
+ "kda-chainweb-version",
  "kda-pact-bindings",
+ "kda-pact-codegen",
+ "kda-pact-network",
  "kda-pact-num",
+ "kda-pact-packages",
+ "kda-pact-project",
+ "kda-pact-repl",
+ "kda-pact-server",
+ "kda-pact-value",
  "napi",
  "napi-build",
  "napi-derive",

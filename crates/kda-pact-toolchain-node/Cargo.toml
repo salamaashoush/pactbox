@@ -15,8 +15,16 @@ workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+kda-chainweb-version.workspace = true
 kda-pact-bindings = { workspace = true, features = ["toolchain"] }
+kda-pact-codegen.workspace = true
+kda-pact-network = { workspace = true, features = ["rest"] }
 kda-pact-num.workspace = true
+kda-pact-packages.workspace = true
+kda-pact-project.workspace = true
+kda-pact-repl.workspace = true
+kda-pact-server.workspace = true
+kda-pact-value.workspace = true
 napi = { version = "3", default-features = false, features = ["napi6"] }
 napi-derive = "3"
 num-bigint = "0.4"

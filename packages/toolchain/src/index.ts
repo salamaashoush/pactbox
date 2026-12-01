@@ -1,6 +1,6 @@
 import { native } from "#native";
 
-import { guarded } from "./errors.js";
+import { ToolchainError, guarded } from "./errors.js";
 import type {
   CallRequest,
   CallResult,
@@ -15,6 +15,7 @@ import type {
   KeyPair,
   ModuleDescription,
   ModuleList,
+  NativeTestHost,
   OutlineModule,
   PublicNetwork,
   RunResult,
@@ -240,4 +241,73 @@ export function takePanic(): string | null {
 
 export function version(): string {
   return guarded(() => native.version());
+}
+
+/** A development account exposed by a test host to workers. */
+export interface HostAccount {
+  readonly name: string;
+  readonly account: string;
+  readonly public: string;
+  readonly secret: string;
+}
+
+/** Serializable handle passed from test global setup to workers. */
+export interface HostHandle {
+  readonly control: string;
+  readonly networkId: string;
+  readonly chains: readonly number[];
+  readonly namespace: string | null;
+  readonly accounts: readonly HostAccount[];
+}
+
+export interface StartHostOptions {
+  /** Directory inside (or at) the Pact project containing `pact.toml`. */
+  readonly root: string;
+  /** Local network name in `pact.toml`; defaults to the first local network. */
+  readonly network?: string;
+  /** Optional chain graph override (`"1"`, `"2"`, `"3"`, `"10"`, `"20"`, `"pair"`, etc.). */
+  readonly chains?: string;
+}
+
+export interface RedeployResult {
+  readonly revision: number;
+  readonly namespace: string | null;
+  readonly changedFiles: readonly string[];
+  readonly chains: number;
+}
+
+/** Running multi-worker test network host (Node only). */
+export interface NetworkHost {
+  readonly handle: HostHandle;
+  redeploy(): Promise<RedeployResult>;
+  close(): Promise<void>;
+}
+
+/**
+ * Loads `pact.toml` at or above `options.root`, deploys the project once
+ * in-process, writes changed codegen files, and starts a loopback host that
+ * forks an isolated network per test worker on `POST /lease`.
+ */
+export async function startHost(options: StartHostOptions): Promise<NetworkHost> {
+  const ctor = native.TestHost;
+  if (ctor === undefined) {
+    throw new ToolchainError("startHost requires @pact-toolbox/toolchain on Node (not available in wasm)");
+  }
+  const inner: NativeTestHost = guarded(() =>
+    ctor.start(options.root, options.network ?? null, options.chains ?? null),
+  );
+  let currentHandle = JSON.parse(guarded(() => inner.handle())) as HostHandle;
+  return {
+    get handle() {
+      return currentHandle;
+    },
+    async redeploy() {
+      const result = JSON.parse(guarded(() => inner.redeploy())) as RedeployResult;
+      currentHandle = JSON.parse(guarded(() => inner.handle())) as HostHandle;
+      return result;
+    },
+    async close() {
+      guarded(() => inner.close());
+    },
+  };
 }

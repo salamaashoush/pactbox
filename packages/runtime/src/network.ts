@@ -2,6 +2,9 @@ import { native } from "#native";
 
 import { ValueError, guarded } from "./errors.js";
 
+/** Returns the current time in milliseconds since the POSIX epoch. */
+export type Clock = () => number;
+
 /** A network a command is built for and a client talks to. */
 export interface Network {
   readonly id: string;
@@ -11,12 +14,15 @@ export interface Network {
   readonly bindings: Readonly<Record<string, string>>;
   /** A local network, which seals a block as soon as a command arrives and is polled quickly. */
   readonly local: boolean;
+  /** Optional clock override (ms since the POSIX epoch) for time-travelling test networks. */
+  readonly clock?: Clock;
 }
 
 export interface NetworkOptions {
   readonly url?: string;
   readonly bindings?: Readonly<Record<string, string>>;
   readonly local?: boolean;
+  readonly clock?: Clock;
 }
 
 /**
@@ -31,5 +37,6 @@ export function network(id: string, options: NetworkOptions = {}): Network {
     url,
     bindings: options.bindings ?? {},
     local: options.local ?? id === "development",
+    ...(options.clock !== undefined && { clock: options.clock }),
   };
 }

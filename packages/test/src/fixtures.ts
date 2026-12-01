@@ -1,0 +1,344 @@
+/** Worker session, test fixtures (`network`, `client`, `accounts`, `time`, `snapshot`), and `defineFixture`. */
+
+import { setActiveWorkerSession } from "./context.js";
+import type { CommandResultLike } from "./matchers.js";
+import {
+  type FetchLike,
+  type HostAccount,
+  type HostHandle,
+  type Lease,
+  advanceTime,
+  leaseWorker,
+  mineBlocks,
+  releaseSnapshot,
+  revertSnapshot,
+  setTime,
+  takeSnapshot,
+} from "./protocol.js";
+
+/** Minimal structural surface required from `@pact-toolbox/node` or `@pact-toolbox/wasm`. */
+export interface NetworkLike {
+  readonly id: string;
+  readonly url: string;
+  readonly bindings: Readonly<Record<string, string>>;
+  readonly local: boolean;
+  readonly clock?: () => number;
+}
+
+export interface UnsignedCommandLike {
+  readonly hash: string;
+  readonly sigs: readonly (unknown | null)[];
+  readonly cmd: string;
+}
+
+export interface ClientLike {
+  local<R = unknown>(command: UnsignedCommandLike, options?: Record<string, unknown>): Promise<CommandResultLike & { readonly result: { readonly status: "success"; readonly data: R } | { readonly status: "failure"; readonly error: { readonly message: string } } }>;
+  send(commands: UnsignedCommandLike | readonly UnsignedCommandLike[], options?: Record<string, unknown>): Promise<readonly { readonly requestKey: string; readonly chainId?: string }[]>;
+  status(descriptors: readonly { readonly requestKey: string; readonly chainId?: string }[], options?: Record<string, unknown>): Promise<Readonly<Record<string, CommandResultLike>>>;
+  poll(descriptors: readonly { readonly requestKey: string; readonly chainId?: string }[], options?: Record<string, unknown>): Promise<Readonly<Record<string, CommandResultLike>>>;
+  listen(descriptor: { readonly requestKey: string; readonly chainId?: string }, options?: Record<string, unknown>): Promise<CommandResultLike>;
+  spv(descriptor: { readonly requestKey: string; readonly chainId?: string }, targetChain: string, options?: Record<string, unknown>): Promise<string>;
+  cut(options?: Record<string, unknown>): Promise<unknown>;
+}
+
+export interface AccountsToolkitLike {
+  fund(
+    account: string,
+    options: { readonly chain: string; readonly amount?: string; readonly guard?: unknown },
+  ): Promise<CommandResultLike>;
+}
+
+export interface TestRuntime {
+  network(
+    id: string,
+    options?: {
+      readonly url?: string;
+      readonly bindings?: Readonly<Record<string, string>>;
+      readonly local?: boolean;
+      readonly clock?: () => number;
+    },
+  ): NetworkLike;
+  createClient(
+    network: NetworkLike,
+    options?: { readonly fetch?: FetchLike; readonly clock?: () => number },
+  ): ClientLike;
+  accounts(
+    network: NetworkLike,
+    options?: { readonly fetch?: FetchLike; readonly clock?: () => number },
+  ): AccountsToolkitLike;
+  signWithKey<C extends UnsignedCommandLike>(command: C, secretKey: string): C;
+  keygen(): { readonly publicKey: string; readonly secretKey: string };
+}
+
+let cachedRuntime: Promise<TestRuntime> | undefined;
+
+/** Resolves `@pact-toolbox/node` (preferred in Node) or `@pact-toolbox/wasm` unless explicitly passed. */
+export function resolveTestRuntime(runtime?: TestRuntime): Promise<TestRuntime> {
+  if (runtime !== undefined) return Promise.resolve(runtime);
+  cachedRuntime ??= (import("@pact-toolbox/node" as string) as Promise<TestRuntime>)
+    .catch(() => import("@pact-toolbox/wasm" as string) as Promise<TestRuntime>)
+    .catch((error: unknown) => {
+      cachedRuntime = undefined;
+      throw new Error(
+        `No Pact runtime available for @pact-toolbox/test: install @pact-toolbox/node or @pact-toolbox/wasm (${String(error)})`,
+      );
+    });
+  return cachedRuntime;
+}
+
+/** A funded test account with its keys and a `sign` helper. */
+export interface TestAccount {
+  readonly name: string;
+  readonly account: string;
+  readonly publicKey: string;
+  readonly secretKey: string;
+  sign<C extends UnsignedCommandLike>(command: C): C;
+}
+
+export interface CreateAccountOptions {
+  readonly chain?: string;
+  readonly fund?: string;
+}
+
+export type TestAccounts = Readonly<Record<string, TestAccount>> & {
+  /** Generates a fresh keypair account, funds it on `chain` (default `"0"`), and returns its signer. */
+  create(name: string, options?: CreateAccountOptions): Promise<TestAccount>;
+};
+
+export interface TimeControl {
+  /** Current network clock time in milliseconds since the POSIX epoch. */
+  now(): number;
+  /** Advances network time by `seconds` and seals a round; returns new time in ms. */
+  advance(seconds: number): Promise<number>;
+  /** Sets network time (`Date` or ms since epoch) and seals a round; returns new time in ms. */
+  set(time: number | Date): Promise<number>;
+  /** Seals `rounds` blocks on every chain via `/make-blocks`. */
+  mine(rounds?: number): Promise<void>;
+}
+
+export interface FixtureDef<T> {
+  readonly name: string;
+  readonly fn: (ctx: TestFixtures) => Promise<T> | T;
+}
+
+/**
+ * Declares a named, cacheable fixture for `snapshot.loadFixture(fixture)`.
+ * Keyed by `name` so inline or recreated functions never silently miss cache.
+ */
+export function defineFixture<T>(name: string, fn: (ctx: TestFixtures) => Promise<T> | T): FixtureDef<T> {
+  if (name.trim().length === 0) {
+    throw new TypeError("defineFixture requires a non-empty fixture name");
+  }
+  return Object.freeze({ name, fn });
+}
+
+export interface SnapshotControl {
+  take(): Promise<number>;
+  revert(id: number): Promise<void>;
+  release(id: number): Promise<boolean>;
+  loadFixture<T>(fixture: FixtureDef<T>): Promise<T>;
+}
+
+export interface TestFixtures {
+  readonly network: NetworkLike;
+  readonly client: ClientLike;
+  readonly accounts: TestAccounts;
+  readonly time: TimeControl;
+  readonly snapshot: SnapshotControl;
+}
+
+interface CachedFixture {
+  readonly afterId: number;
+  readonly value: unknown;
+}
+
+export interface WorkerSession {
+  readonly workerId: string;
+  readonly lease: Lease;
+  readonly network: NetworkLike;
+  readonly accounts: TestAccounts;
+  readonly runtime: TestRuntime;
+  readonly fetchFn: FetchLike;
+  clockOffsetMs: number;
+  readonly snapshotOffsets: Map<number, number>;
+  readonly fixtures: Map<string, CachedFixture>;
+  /** Takes a snapshot on the worker network and records the current clock offset. */
+  takeSnapshot(): Promise<number>;
+  /** Reverts the worker network to `id` and restores its recorded clock offset. */
+  revertSnapshot(id: number): Promise<void>;
+  /** Releases snapshot `id` and drops any cached fixture referencing it. */
+  releaseSnapshot(id: number): Promise<boolean>;
+}
+
+export interface WorkerSessionOptions {
+  readonly runtime?: TestRuntime;
+  readonly fetch?: FetchLike;
+  /** Home namespace key used in `network.bindings` when `lease.namespace` is set (default `"home"`). */
+  readonly homeNamespace?: string;
+}
+
+function makeAccount(entry: HostAccount, runtime: TestRuntime): TestAccount {
+  return {
+    name: entry.name,
+    account: entry.account,
+    publicKey: entry.public,
+    secretKey: entry.secret,
+    sign<C extends UnsignedCommandLike>(command: C): C {
+      return runtime.signWithKey(command, entry.secret);
+    },
+  };
+}
+
+/**
+ * Leases the isolated worker network from `handle` and constructs the
+ * worker-scoped session (network with synced clock, accounts, snapshot state).
+ */
+export async function createWorkerSession(
+  handle: HostHandle,
+  workerId: string,
+  options: WorkerSessionOptions = {},
+): Promise<WorkerSession> {
+  const fetchFn = options.fetch ?? fetch;
+  const runtime = await resolveTestRuntime(options.runtime);
+  const lease = await leaseWorker(handle, workerId, fetchFn);
+
+  const snapshotOffsets = new Map<number, number>([[lease.baseSnapshot, 0]]);
+  const fixtures = new Map<string, CachedFixture>();
+
+  let sessionRef: WorkerSession | undefined;
+  const clock = (): number => Date.now() + (sessionRef?.clockOffsetMs ?? 0);
+
+  const bindings: Record<string, string> = {};
+  if (lease.namespace !== null) {
+    bindings[options.homeNamespace ?? "home"] = lease.namespace;
+  }
+
+  const net = runtime.network(lease.networkId, {
+    url: lease.url,
+    bindings,
+    local: true,
+    clock,
+  });
+
+  const acctMap: Record<string, TestAccount> = {};
+  for (const entry of lease.accounts) {
+    acctMap[entry.name] = makeAccount(entry, runtime);
+  }
+
+  const accountsToolkit = runtime.accounts(net, { fetch: fetchFn, clock });
+  const accountsObj = Object.assign(acctMap, {
+    async create(name: string, opts: CreateAccountOptions = {}): Promise<TestAccount> {
+      const pair = runtime.keygen();
+      const account = `k:${pair.publicKey}`;
+      const chain = opts.chain ?? String(lease.chains[0] ?? 0);
+      const amount = opts.fund ?? "100.0";
+      const res = await accountsToolkit.fund(account, {
+        chain,
+        amount,
+        guard: { keys: [pair.publicKey], pred: "keys-all" },
+      });
+      if (res.result?.status !== "success") {
+        const msg = res.result?.status === "failure" ? res.result.error.message : "unknown failure";
+        throw new Error(`accounts.create(${name}) failed to fund ${account} on chain ${chain}: ${msg}`);
+      }
+      return {
+        name,
+        account,
+        publicKey: pair.publicKey,
+        secretKey: pair.secretKey,
+        sign<C extends UnsignedCommandLike>(command: C): C {
+          return runtime.signWithKey(command, pair.secretKey);
+        },
+      };
+    },
+  }) as TestAccounts;
+
+  const session: WorkerSession = {
+    workerId,
+    lease,
+    network: net,
+    accounts: accountsObj,
+    runtime,
+    fetchFn,
+    clockOffsetMs: 0,
+    snapshotOffsets,
+    fixtures,
+    async takeSnapshot() {
+      const id = await takeSnapshot(lease.url, fetchFn);
+      snapshotOffsets.set(id, session.clockOffsetMs);
+      return id;
+    },
+    async revertSnapshot(id: number) {
+      await revertSnapshot(lease.url, id, fetchFn);
+      session.clockOffsetMs = snapshotOffsets.get(id) ?? 0;
+    },
+    async releaseSnapshot(id: number) {
+      const released = await releaseSnapshot(lease.url, id, fetchFn);
+      snapshotOffsets.delete(id);
+      for (const [name, cached] of fixtures) {
+        if (cached.afterId === id) fixtures.delete(name);
+      }
+      return released;
+    },
+  };
+  sessionRef = session;
+  setActiveWorkerSession(session);
+  return session;
+}
+
+/** Creates the per-test fixture object over an active worker session. */
+export function createTestFixtures(session: WorkerSession): TestFixtures {
+  const clock = (): number => Date.now() + session.clockOffsetMs;
+  const client = session.runtime.createClient(session.network, {
+    fetch: session.fetchFn,
+    clock,
+  });
+
+  const time: TimeControl = {
+    now: clock,
+    async advance(seconds: number): Promise<number> {
+      const micros = await advanceTime(session.lease.url, seconds, session.fetchFn);
+      const ms = Math.floor(micros / 1000);
+      session.clockOffsetMs = ms - Date.now();
+      return ms;
+    },
+    async set(target: number | Date): Promise<number> {
+      const targetMs = target instanceof Date ? target.getTime() : target;
+      const micros = await setTime(session.lease.url, Math.trunc(targetMs * 1000), session.fetchFn);
+      const ms = Math.floor(micros / 1000);
+      session.clockOffsetMs = ms - Date.now();
+      return ms;
+    },
+    async mine(rounds = 1): Promise<void> {
+      const chainId = String(session.lease.chains[0] ?? 0);
+      await mineBlocks(session.lease.url, rounds, chainId, session.fetchFn);
+    },
+  };
+
+  let fixturesRef: TestFixtures | undefined;
+  const snapshot: SnapshotControl = {
+    take: () => session.takeSnapshot(),
+    revert: (id) => session.revertSnapshot(id),
+    release: (id) => session.releaseSnapshot(id),
+    async loadFixture<T>(fixture: FixtureDef<T>): Promise<T> {
+      const cached = session.fixtures.get(fixture.name);
+      if (cached !== undefined) {
+        await session.revertSnapshot(cached.afterId);
+        return cached.value as T;
+      }
+      const value = await fixture.fn(fixturesRef as TestFixtures);
+      const afterId = await session.takeSnapshot();
+      session.fixtures.set(fixture.name, { afterId, value });
+      return value;
+    },
+  };
+
+  fixturesRef = {
+    network: session.network,
+    client,
+    accounts: session.accounts,
+    time,
+    snapshot,
+  };
+  return fixturesRef;
+}

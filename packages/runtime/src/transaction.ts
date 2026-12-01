@@ -119,11 +119,12 @@ export class Transaction<R = unknown> {
     return this.with({ nonce });
   }
 
-  /** The command for `network`, unsigned, at the host's time. */
+  /** The command for `network`, unsigned, at the network's clock (or host time). */
   build(network: Network): Command<R> {
     const { meta, ...rest } = this.spec;
     const spec = { ...rest, networkId: network.id, bindings: network.bindings, meta } as TransactionSpec;
-    const command = guarded(() => native.buildCommand(spec, Date.now())) as Command<R>;
+    const now = network.clock ? network.clock() : Date.now();
+    const command = guarded(() => native.buildCommand(spec, now)) as Command<R>;
     if (this.source !== undefined) sources.set(command, this.source);
     return command;
   }

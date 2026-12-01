@@ -3,7 +3,7 @@ import { native } from "#native";
 import { type Fetch, type Result, type Signer, drive } from "./client.js";
 import { guarded } from "./errors.js";
 import type { AccountRef, AccountSpec, ChainAccount, CrossChainState, Guard } from "./native.js";
-import type { Network } from "./network.js";
+import type { Clock, Network } from "./network.js";
 import type { PactDecimal } from "./values.js";
 
 export interface AccountOptions {
@@ -11,6 +11,8 @@ export interface AccountOptions {
   /** Signs the commands whose keys the host holds: a wallet, or `signWithKey` in scripts. */
   readonly sign?: Signer;
   readonly signal?: AbortSignal;
+  /** Optional clock override (ms since the POSIX epoch). */
+  readonly clock?: Clock;
 }
 
 export interface TransferSpec {
@@ -64,8 +66,9 @@ export interface Accounts {
 /** Coin accounts on `network`, each operation a flow the Rust side decides. */
 export function accounts(network: Network, options: AccountOptions = {}): Accounts {
   const send: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
+  const clock: Clock = options.clock ?? network.clock ?? Date.now;
   const run = async (spec: AccountSpec, onState?: (state: CrossChainState) => void): Promise<unknown> => {
-    const flow = guarded(() => new native.AccountFlow(network.url, network.id, { ...spec, nowMs: Date.now() }));
+    const flow = guarded(() => new native.AccountFlow(network.url, network.id, { ...spec, nowMs: clock() }));
     let last = "";
     const report = (): void => {
       const state = onState && guarded(() => flow.state());

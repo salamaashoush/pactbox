@@ -103,6 +103,14 @@ toolchain-check: toolchain dev-wallet
     PACT_TOOLCHAIN=packages/toolchain/dist/$package node --test packages/toolchain/test/contract.test.mjs
   done
 
+# The test runner core (`@pact-toolbox/test`) and Vitest adapter (`@pact-toolbox/vitest`).
+test-packages-check: runtime toolchain
+  #!/usr/bin/env bash
+  set -euo pipefail
+  node packages/test/build.mjs --tsc {{tsc}}
+  node packages/vitest/build.mjs --tsc {{tsc}}
+  node --test packages/test/test/core.test.mjs
+
 # The runtime pair, `@pact-toolbox/wasm` and `@pact-toolbox/node`, built
 # into packages/runtime/dist from one TypeScript source. Needs `wasm-pack`.
 runtime:

@@ -11,7 +11,7 @@ import type {
   RequestDescriptor,
   UnsignedCommand,
 } from "./native.js";
-import type { Network } from "./network.js";
+import type { Clock, Network } from "./network.js";
 import { type Command, callSource } from "./transaction.js";
 
 /** A result, its data typed by the generated call that made the command. */
@@ -82,9 +82,15 @@ export type Signer = (command: UnsignedCommand) => UnsignedCommand | Promise<Uns
  * Drives a call or flow to its end: the decisions are the machine's, this
  * only waits, fetches and asks `sign`.
  */
-export async function drive(machine: Machine, send: Fetch, signal?: AbortSignal, sign?: Signer): Promise<unknown> {
+export async function drive(
+  machine: Machine,
+  send: Fetch,
+  signal?: AbortSignal,
+  sign?: Signer,
+  clock: Clock = Date.now,
+): Promise<unknown> {
   for (;;) {
-    const step = guarded(() => machine.next(Date.now()));
+    const step = guarded(() => machine.next(clock()));
     if (step.kind === "done") return step.value;
     if (step.kind === "wait") {
       await sleep(step.ms, signal);
@@ -113,7 +119,7 @@ export async function drive(machine: Machine, send: Fetch, signal?: AbortSignal,
     response.headers.forEach((value, name) => {
       headers[name] = value;
     });
-    const now = Date.now();
+    const now = clock();
     machine.answer(now, Math.floor(now / 1000), response.status, headers, await response.text());
   }
 }
@@ -140,9 +146,11 @@ function chainOf(command: UnsignedCommand): string {
  */
 export function createClient(
   network: Network | ((chainId: string, networkId: string) => string),
-  options: { readonly networkId?: string; readonly fetch?: Fetch } = {},
+  options: { readonly networkId?: string; readonly fetch?: Fetch; readonly clock?: Clock } = {},
 ): Client {
   const send: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
+  // HTTP pacing and retry waits always track real wall time (`Date.now`), not
+  // a time-travelled blockchain clock that may jump forward and revert back.
   const networkId = typeof network === "function" ? options.networkId : network.id;
   if (networkId === undefined) throw new TypeError("a host function needs options.networkId");
   const local = typeof network !== "function" && network.local;

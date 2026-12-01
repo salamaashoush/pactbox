@@ -8,6 +8,8 @@
   reason = "a napi addon is FFI: napi-derive registers each export through extern functions, and napi's value traits are unsafe to implement"
 )]
 
+mod host;
+
 use kda_pact_bindings::{BindingError, IntoBindingResult, Js};
 use kda_pact_num::Integer;
 use napi::bindgen_prelude::{Array, BigInt, FromNapiValue, Null, Object, ToNapiValue, Undefined};

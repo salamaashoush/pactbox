@@ -284,3 +284,16 @@ export declare class LanguageServer {
   handle(message: string | Record<string, unknown>): readonly unknown[];
   idle(): readonly unknown[];
 }
+
+/** Node-only multi-worker test network host (present on `@pact-toolbox/toolchain`, absent on wasm). */
+export interface NativeTestHost {
+  handle(): string;
+  redeploy(): string;
+  close(): void;
+}
+
+export declare const TestHost:
+  | {
+      start(root: string, network?: string | null, chains?: string | null): NativeTestHost;
+    }
+  | undefined;

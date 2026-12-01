@@ -1,0 +1,110 @@
+/** Wire protocol between test workers and `kda-pact-server::Host` + `/dev/*` routes. */
+
+export interface HostAccount {
+  readonly name: string;
+  readonly account: string;
+  readonly public: string;
+  readonly secret: string;
+}
+
+export interface HostHandle {
+  readonly control: string;
+  readonly networkId: string;
+  readonly chains: readonly number[];
+  readonly namespace: string | null;
+  readonly accounts: readonly HostAccount[];
+}
+
+export interface Lease {
+  readonly url: string;
+  readonly networkId: string;
+  readonly chains: readonly number[];
+  readonly namespace: string | null;
+  readonly accounts: readonly HostAccount[];
+  readonly baseSnapshot: number;
+  readonly generation: number;
+}
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+async function postJson<T>(url: string, body: unknown, fetchFn: FetchLike = fetch): Promise<T> {
+  const response = await fetchFn(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    let detail = text;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (typeof parsed.error === "string") detail = parsed.error;
+    } catch {
+      // keep raw text
+    }
+    throw new Error(`POST ${url} failed (${response.status}): ${detail}`);
+  }
+  return (text.length === 0 ? {} : JSON.parse(text)) as T;
+}
+
+/** Leases (or reverts to base) the isolated network belonging to `workerId`. */
+export function leaseWorker(handle: HostHandle, workerId: string, fetchFn: FetchLike = fetch): Promise<Lease> {
+  return postJson<Lease>(`${handle.control}/lease`, { worker: workerId }, fetchFn);
+}
+
+/** Takes a non-consuming snapshot on a worker's network. */
+export async function takeSnapshot(networkUrl: string, fetchFn: FetchLike = fetch): Promise<number> {
+  const reply = await postJson<{ readonly id: number }>(`${networkUrl}/dev/snapshot`, {}, fetchFn);
+  return reply.id;
+}
+
+/** Reverts (or fast-forwards along a kept branch) to snapshot `id`. */
+export async function revertSnapshot(networkUrl: string, id: number, fetchFn: FetchLike = fetch): Promise<void> {
+  await postJson<Record<string, never>>(`${networkUrl}/dev/revert`, { id }, fetchFn);
+}
+
+/** Releases snapshot `id` and any detached branches rooted at it. */
+export async function releaseSnapshot(networkUrl: string, id: number, fetchFn: FetchLike = fetch): Promise<boolean> {
+  const reply = await postJson<{ readonly released: boolean }>(`${networkUrl}/dev/release`, { id }, fetchFn);
+  return reply.released;
+}
+
+/** Advances the worker network's clock by `seconds` and seals a round; returns new time in microseconds. */
+export async function advanceTime(networkUrl: string, seconds: number, fetchFn: FetchLike = fetch): Promise<number> {
+  const reply = await postJson<{ readonly time: number }>(
+    `${networkUrl}/dev/time`,
+    { advance: Math.max(0, Math.trunc(seconds)) },
+    fetchFn,
+  );
+  return reply.time;
+}
+
+/** Sets the worker network's clock to `timeMicros` and seals a round; returns new time in microseconds. */
+export async function setTime(networkUrl: string, timeMicros: number, fetchFn: FetchLike = fetch): Promise<number> {
+  const reply = await postJson<{ readonly time: number }>(
+    `${networkUrl}/dev/time`,
+    { set: Math.trunc(timeMicros) },
+    fetchFn,
+  );
+  return reply.time;
+}
+
+/** Seals `rounds` blocks on every chain via `/make-blocks`. */
+export async function mineBlocks(
+  networkUrl: string,
+  rounds = 1,
+  chainId = "0",
+  fetchFn: FetchLike = fetch,
+): Promise<void> {
+  const count = Math.max(1, Math.trunc(rounds));
+  for (let i = 0; i < count; i++) {
+    const response = await fetchFn(`${networkUrl}/make-blocks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ [chainId]: 1 }),
+    });
+    if (!response.ok) {
+      throw new Error(`POST ${networkUrl}/make-blocks failed (${response.status}): ${await response.text()}`);
+    }
+  }
+}
