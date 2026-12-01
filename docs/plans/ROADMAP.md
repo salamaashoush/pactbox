@@ -143,13 +143,12 @@ Known leftovers from that round:
   mocks and real Rust signature verification (`just wallets-check`); manual
   testnet06 smoke-tests with real wallets wait on live testnet06 access.
 
-- Testing, bundlers, scaffolding, and migration (`js-testing-and-bundlers.md`, all 7 phases):
+- Testing, bundlers, and scaffolding (`js-testing-and-bundlers.md`):
   - Snapshots, replayable fixture branches, clock offset, `Host`, and `/dev/*` routes (`kda-pact-db`, `kda-pact-network`, `kda-pact-server`, `pact dev`; 21.75 us 20-chain revert in release).
   - `@pact-toolbox/test`, `@pact-toolbox/vitest`, `@pact-toolbox/rstest`, and `startHost` in `@pact-toolbox/toolchain` (`just test-packages-check`).
   - `[test] js` in `pact.toml` and `pact test` JS runner orchestration (`--repl`, `--js`, trailing `-- <args>`, combined summary and JSON).
   - `pact dev` codegen-after-deploy, `.pact/dev.lock`, and `--parent-pid`; `kda-pact-cli` library entry + `@pact-toolbox/toolchain` `pact` bin; runtime `onDeployed`; `@pact-toolbox/unplugin` with Vite, Rsbuild, Rspack, webpack, and Next.js adapters, virtual modules, and production secret-key output scanning (`just unplugin-check`).
   - Embedded `templates/` (`base`, `react-vite`, `react-rsbuild`, `next`, `vanilla-vite`, `vitest`, `rstest`), interactive/flag-driven `pact new`, and `create-pact-toolbox-app`.
-  - `pact migrate` and `@pact-toolbox/unplugin` migration codemod for legacy `pact-toolbox` projects.
 
 ## Next, in order
 

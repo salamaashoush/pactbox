@@ -118,7 +118,7 @@ unplugin-check: runtime toolchain
   set -euo pipefail
   node packages/unplugin/build.mjs --tsc {{tsc}}
   node packages/create-pact-toolbox-app/build.mjs
-  node --test packages/unplugin/test/unplugin.test.mjs packages/unplugin/test/migrate.test.mjs
+  node --test packages/unplugin/test/unplugin.test.mjs packages/create-pact-toolbox-app/test/cli.test.mjs
 
 # The runtime pair, `@pact-toolbox/wasm` and `@pact-toolbox/node`, built
 # into packages/runtime/dist from one TypeScript source. Needs `wasm-pack`.

@@ -79,7 +79,7 @@ Design plan for bringing `kda-pact-lsp`, the VS Code and Zed extensions,
   - Add **Continuous (Watch)** run profile and **Gas Profile** run profile (inline gas decorations + report), plus JS test suite (`pact test`) integration.
 - **IDE Capabilities (`editors/vscode/`)**:
   - Wire `pact/openModule` read-only `pact-chain:` virtual document provider, `pact/serverStatus` (status bar tooltip + command), `pact/reloadWorkspace`, `pact/syntaxTree`, `pact/gasReport` (inline gas decorations + CodeLens).
-  - Add commands & tasks for `pact dev`, `pact deploy`, `pact codegen`, `pact new`, `pact migrate`; fix `resolveTask` bug; add problem matchers for `test`/`run`/`verify`.
+  - Add commands & tasks for `pact dev`, `pact deploy`, `pact codegen`, `pact new`; fix `resolveTask` bug; add problem matchers for `test`/`run`/`verify`.
   - Polish TextMate grammar (`defproperty`, special forms, docstrings, schema fields, Pact 4 types), semantic token scopes (`event`, `managed`, `interface`), `snippets/pact.json`, `onEnterRules`, and unit/integration test suite.
 
 ## 5. Track 4 — `@barqjs/arc/monaco` & Web Playground
