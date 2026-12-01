@@ -19,6 +19,7 @@ import type { Account, WalletRegistry } from "@pact-toolbox/wallet";
 
 import { ConnectDialog } from "./connect-dialog.tsx";
 import { walletStyles } from "./styles.ts";
+import type { WalletThemePresetName, WalletUiBranding, WalletUiTheme } from "./theme.ts";
 import { AccountAvatar } from "./wallet-icons.tsx";
 
 export interface AccountPickerProps {
@@ -32,6 +33,10 @@ export interface AccountPickerProps {
   readonly connectOpen?: boolean;
   /** Called whenever the embedded `ConnectDialog` opens or closes. */
   readonly onConnectOpenChange?: (open: boolean) => void;
+  /** Optional branding, copy, trigger style, and per-wallet overrides. */
+  readonly branding?: WalletUiBranding;
+  /** Optional theme preset or custom token overrides (applied by `mountAccountPicker`). */
+  readonly theme?: WalletUiTheme | WalletThemePresetName;
 }
 
 const short = (account: string): string =>
@@ -102,14 +107,21 @@ export function AccountPicker(props: AccountPickerProps) {
     return current.label ?? short(current.accountName);
   }
 
+  function triggerClass(): string {
+    const variant = props.branding?.triggerVariant ?? "pill";
+    if (variant === "rounded") return `${walletStyles.pickerTrigger} ${walletStyles.pickerTriggerRounded}`;
+    if (variant === "minimal") return `${walletStyles.pickerTrigger} ${walletStyles.pickerTriggerMinimal}`;
+    return walletStyles.pickerTrigger;
+  }
+
   return (
     <>
       <Show
         when={activeWallet() !== null}
         fallback={
-          <Button size="sm" variant="primary" onPress={() => setConnectOpen(true)}>
+          <Button size="sm" variant="primary" part="trigger" onPress={() => setConnectOpen(true)}>
             <WalletIcon aria-hidden="true" />
-            Connect wallet
+            {props.branding?.connectLabel ?? "Connect wallet"}
           </Button>
         }
       >
@@ -117,19 +129,23 @@ export function AccountPicker(props: AccountPickerProps) {
           <PopoverAnchor>
             <button
               type="button"
-              class={walletStyles.pickerTrigger}
+              part="trigger"
+              class={triggerClass()}
               onClick={() => setMenuOpen(!menuOpen())}
             >
-              <Show when={props.balance}>
+              <Show when={props.branding?.showBalance !== false && props.balance}>
                 {(bal) => <span class={walletStyles.pickerBalChip}>{bal()}</span>}
               </Show>
-              <AccountAvatar seed={selected()?.accountName ?? label()} label={label()} size={20} />
+              <Show when={props.branding?.showAvatar !== false}>
+                <AccountAvatar seed={selected()?.accountName ?? label()} label={label()} size={20} />
+              </Show>
               <span>{label()}</span>
               <ChevronDown size={14} aria-hidden="true" />
             </button>
           </PopoverAnchor>
           <PopoverContent
             placement="bottom end"
+            part="popover"
             class={walletStyles.pickerPopover}
             aria-label="Connected wallet accounts"
           >
@@ -239,6 +255,8 @@ export function AccountPicker(props: AccountPickerProps) {
         open={connectOpen()}
         onOpenChange={setConnectOpen}
         pairingUri={props.pairingUri}
+        branding={props.branding}
+        theme={props.theme}
       />
     </>
   );

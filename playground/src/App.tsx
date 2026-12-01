@@ -135,6 +135,11 @@ import {
   uriOf,
 } from "./pact/workspace.ts";
 import {
+  clearChainState,
+  loadChainState,
+  saveChainState,
+} from "./pact/chain-store.ts";
+import {
   type SavedProject,
   exportProjectZip,
   filesToTree,
@@ -402,9 +407,18 @@ function Playground() {
   wallet.onApproval(approveSigning);
   wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
   const [connectedApps, setConnectedApps] = createSignal<readonly BridgeConnection[]>([]);
-  const [autoApproveDevTxs, setAutoApproveDevTxs] = createSignal(false);
+  const [autoApproveDevTxs, setAutoApproveDevTxs] = createSignal(
+    (() => {
+      try {
+        return sessionStorage.getItem("pact-playground:auto-approve") === "1";
+      } catch {
+        return false;
+      }
+    })(),
+  );
   const detachWalletBridge = attachDevWalletBridge(wallet, {
     walletName: "Playground Dev Wallet",
+    persistKey: "pact-playground:wallet-sessions",
     onConnectRequest: async (req) => {
       const chosen = await requestConnection({
         ...req,
@@ -420,13 +434,66 @@ function Playground() {
       if (autoApproveDevTxs() && req.reviews.every((r) => r.verdict === "silent")) {
         return true;
       }
+      const first = req.reviews[0];
+      let senderLabel: string | undefined;
+      let senderBalance: string | null | undefined;
+      let onFundSender: (() => Promise<string | null>) | undefined;
+      if (first !== undefined) {
+        const matched = signers().find(
+          (s) => s.account === first.sender || s.name === first.sender,
+        );
+        senderLabel = matched?.name ?? first.signers.find((s) => s.held !== null)?.held ?? undefined;
+        const chainNum = Number.parseInt(first.chain, 10);
+        if (Number.isFinite(chainNum)) {
+          try {
+            const read = await readOn(
+              chainNum,
+              `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
+            );
+            const raw =
+              "result" in read &&
+              (read.result as { status?: string }).status === "success"
+                ? (read.result as { data?: unknown }).data
+                : "";
+            senderBalance = typeof raw === "string" && raw.length > 0 ? raw : null;
+          } catch {
+            senderBalance = undefined;
+          }
+          const fundPubKey =
+            matched?.public ??
+            (first.sender.startsWith("k:") ? first.sender.slice(2) : undefined);
+          if (fundPubKey && target().kind === "local") {
+            onFundSender = async () => {
+              await fundFromFaucet(first.sender, fundPubKey, chainNum);
+              const after = await readOn(
+                chainNum,
+                `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
+              );
+              const val =
+                "result" in after &&
+                (after.result as { status?: string }).status === "success"
+                  ? (after.result as { data?: unknown }).data
+                  : "20.0";
+              return typeof val === "string" && val.length > 0 ? val : "20.0";
+            };
+          }
+        }
+      }
       const res = await approveExternalSigning({
         origin: req.origin,
         appName: req.appName ?? projectName(),
         reviews: req.reviews,
+        senderLabel,
+        senderBalance,
+        onFundSender,
       });
       if (res.autoApprove) {
         setAutoApproveDevTxs(true);
+        try {
+          sessionStorage.setItem("pact-playground:auto-approve", "1");
+        } catch {
+          // ignore
+        }
       }
       return res.approved;
     },
@@ -519,8 +586,43 @@ function Playground() {
   const [setup, setSetup] = createSignal<DeploySetup | undefined>();
   /** The project's modules the last deploy holds, by name. */
   const [deployed, setDeployed] = createSignal<readonly string[]>([]);
-  const [chain, setChain] = createSignal(0);
-  const [account, setAccount] = createSignal<string | undefined>();
+  const [chain, setChainRaw] = createSignal(
+    (() => {
+      try {
+        const raw = localStorage.getItem("pact-playground:active-chain");
+        const parsed = raw !== null ? Number.parseInt(raw, 10) : 0;
+        return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+      } catch {
+        return 0;
+      }
+    })(),
+  );
+  const setChain = (next: number): void => {
+    setChainRaw(next);
+    try {
+      localStorage.setItem("pact-playground:active-chain", String(next));
+    } catch {
+      // ignore
+    }
+  };
+  const [account, setAccountRaw] = createSignal<string | undefined>(
+    (() => {
+      try {
+        return localStorage.getItem("pact-playground:active-account") ?? undefined;
+      } catch {
+        return undefined;
+      }
+    })(),
+  );
+  const setAccount = (next: string | undefined): void => {
+    setAccountRaw(next);
+    try {
+      if (next === undefined) localStorage.removeItem("pact-playground:active-account");
+      else localStorage.setItem("pact-playground:active-account", next);
+    } catch {
+      // ignore
+    }
+  };
   const [pick, setPick] = createSignal<Pick | undefined>();
   const [target, setTarget] = createSignal<Target>({ kind: "local" });
   const [publicNetworks, setPublicNetworks] = createSignal<
@@ -675,6 +777,8 @@ function Playground() {
   let manifestTimer: ReturnType<typeof setTimeout> | undefined;
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
   let codegenTimer: ReturnType<typeof setTimeout> | undefined;
+  let chainSaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let chainLoadEpoch = 0;
   const stopWatching = fs.onChange((change) => {
     setRevision((count) => count + 1);
     if (change.path === "pact.toml") {
@@ -713,15 +817,12 @@ function Playground() {
       .call("networks", [])
       .then(setPublicNetworks)
       .catch(() => {});
-    void refreshNetwork().catch((error: unknown) => {
-      log("network", "error", error instanceof Error ? error.message : String(error));
-    });
     void readUrlState<unknown>({ key: SHARE_KEY }).then(async (shared) => {
       if (isShared(shared)) {
         setProjectId(null);
         setProjectName("Shared workspace");
         setProjectTemplate("shared");
-        load(shared.tree, shared.active);
+        load(shared.tree, shared.active, { chainKey: "shared" });
         return;
       }
       const lastId = getLastProjectId();
@@ -729,14 +830,17 @@ function Playground() {
         const saved = await loadSavedProject(lastId);
         if (saved && Object.keys(saved.files).length > 0) {
           openSavedProject(saved);
+          return;
         }
       }
+      await restoreChainStateFor(`example:${example()}`);
     });
     return () => {
       stopWatching();
       clearTimeout(manifestTimer);
       clearTimeout(autosaveTimer);
       clearTimeout(codegenTimer);
+      clearTimeout(chainSaveTimer);
     };
   });
   // Always tear down workers, WASM instances, Linux VM, and Monaco models even
@@ -746,6 +850,7 @@ function Playground() {
     clearTimeout(manifestTimer);
     clearTimeout(autosaveTimer);
     clearTimeout(codegenTimer);
+    clearTimeout(chainSaveTimer);
     views.clear();
     surfaces.clear();
     void linuxHandle?.stop().catch(() => {});
@@ -799,7 +904,86 @@ function Playground() {
     }
   }
 
-  function load(tree: Parameters<typeof fs.load>[0], entry: string): void {
+  function currentChainKey(): string {
+    return projectId() ?? `example:${example()}`;
+  }
+
+  /** Persists the local Chainweb devnet's mined blocks + deploy journal to IndexedDB. */
+  function scheduleSaveChainState(immediate = false): void {
+    const key = currentChainKey();
+    clearTimeout(chainSaveTimer);
+    const run = () => {
+      void (async () => {
+        try {
+          const exported = await session.call("exportChainState", []);
+          if (typeof exported === "string" && exported.length > 0) {
+            await saveChainState(key, exported);
+          }
+        } catch {
+          // Ignore export failures if worker is restarting or disposed.
+        }
+      })();
+    };
+    if (immediate) run();
+    else chainSaveTimer = setTimeout(run, 150);
+  }
+
+  /**
+   * Restores a workspace's persisted local chain state from IndexedDB, or
+   * auto-deploys once for app workspaces that have no persisted state yet.
+   */
+  async function restoreChainStateFor(
+    chainKey: string,
+    opts?: { autoDeployIfApp?: boolean; skipReset?: boolean },
+  ): Promise<void> {
+    const myEpoch = ++chainLoadEpoch;
+    try {
+      await session.call("setFiles", [filesOf(fs)]);
+      if (myEpoch !== chainLoadEpoch) return;
+      if (!opts?.skipReset) {
+        await session.call("resetNetwork", []);
+        if (myEpoch !== chainLoadEpoch) return;
+      }
+      const saved = await loadChainState(chainKey);
+      if (myEpoch !== chainLoadEpoch) return;
+
+      let restored = false;
+      if (saved !== null) {
+        const res = await session.call("importChainState", [saved]);
+        if (myEpoch !== chainLoadEpoch) return;
+        if ("error" in res) {
+          log("network", "warn", `Cleared stale saved chain state: ${res.error}`);
+          await clearChainState(chainKey);
+        } else {
+          restored = true;
+          log(
+            "network",
+            "info",
+            `Restored ${String(res.restoredTransactions)} transaction${res.restoredTransactions === 1 ? "" : "s"} across ${String(res.restoredBlocks)} block${res.restoredBlocks === 1 ? "" : "s"} from IndexedDB.`,
+          );
+          surfaces.clear();
+          setNetworkVersion((n) => n + 1);
+          setLedger((n) => n + 1);
+          setDeployVersion((n) => n + 1);
+        }
+      }
+
+      await refreshNetwork();
+      if (myEpoch !== chainLoadEpoch) return;
+
+      if (!restored && opts?.autoDeployIfApp && fs.exists("pact.toml")) {
+        deploy();
+      }
+    } catch (error) {
+      log("network", "error", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function load(
+    tree: Parameters<typeof fs.load>[0],
+    entry: string,
+    opts?: { chainKey?: string; autoDeployIfApp?: boolean; skipChainRestore?: boolean },
+  ): void {
     const previousFiles = fs.files();
     for (const path of previousFiles.filter(isPact)) client.close(uriOf(path));
     // Release chain inspector tabs, cached module surfaces, and stale Monaco
@@ -811,7 +995,7 @@ function Playground() {
       client.notify("textDocument/didClose", { textDocument: { uri } });
     }
     served.clear();
-    void session.call("resetNetwork", []).catch(() => {});
+    clearTimeout(chainSaveTimer);
     fs.load(tree);
     if (linuxHandle) {
       for (const path of previousFiles) linuxHandle.removeWorkspaceFile(path);
@@ -827,7 +1011,14 @@ function Playground() {
     setTests([]);
     setReport(undefined);
     setDeployed([]);
-    void refreshNetwork();
+    if (opts?.skipChainRestore) {
+      chainLoadEpoch += 1;
+      void session.call("resetNetwork", []).then(() => refreshNetwork()).catch(() => {});
+    } else {
+      void restoreChainStateFor(opts?.chainKey ?? currentChainKey(), {
+        autoDeployIfApp: opts?.autoDeployIfApp,
+      });
+    }
   }
 
   function openExample(id: string): void {
@@ -838,7 +1029,7 @@ function Playground() {
     setProjectTemplate("example");
     setLastProjectId(null);
     setPreviewOpen(false);
-    load(exampleTree(chosen.id), chosen.entry);
+    load(exampleTree(chosen.id), chosen.entry, { chainKey: `example:${chosen.id}` });
   }
 
   function openSavedProject(saved: SavedProject): void {
@@ -846,8 +1037,12 @@ function Playground() {
     setProjectName(saved.name);
     setProjectTemplate(saved.template);
     setLastProjectId(saved.id);
-    load(filesToTree(saved.files), saved.activeFile);
-    if (appEntryOf(Object.keys(saved.files)) !== undefined) {
+    const isApp = appEntryOf(Object.keys(saved.files)) !== undefined;
+    load(filesToTree(saved.files), saved.activeFile, {
+      chainKey: saved.id,
+      autoDeployIfApp: isApp,
+    });
+    if (isApp) {
       setPreviewOpen(true);
       void syncCodegen();
     } else {
@@ -873,7 +1068,7 @@ function Playground() {
     setProjectName(name);
     setProjectTemplate(tpl.id);
     setLastProjectId(id);
-    load(filesToTree(files), preferredEntry);
+    load(filesToTree(files), preferredEntry, { chainKey: id, skipChainRestore: true });
     await syncCodegen();
     await saveCurrentProject(name);
     if (tpl.options.kind === "app") {
@@ -897,9 +1092,10 @@ function Playground() {
     setProjectName(name);
     setProjectTemplate("imported");
     setLastProjectId(id);
-    load(filesToTree(files), preferredEntry);
+    const isApp = appEntryOf(Object.keys(files)) !== undefined;
+    load(filesToTree(files), preferredEntry, { chainKey: id, autoDeployIfApp: isApp });
     void syncCodegen().then(() => saveCurrentProject(name));
-    setPreviewOpen(appEntryOf(Object.keys(files)) !== undefined);
+    setPreviewOpen(isApp);
   }
 
   async function transferKda(req: WalletTransferRequest): Promise<void> {
@@ -1208,15 +1404,18 @@ function Playground() {
     await session.call("setFiles", [filesOf(fs)]);
     const next = await session.call("devAccounts", []);
     setNetwork(next);
-    if ("accounts" in next) void wallet.holdDevAccounts(next.accounts);
+    if ("accounts" in next) await wallet.holdDevAccounts(next.accounts);
     setSetup(await session.call("deploySetup", []));
     if ("accounts" in next) {
-      const names = next.accounts.map((a) => a.name);
+      const names = new Set([
+        ...next.accounts.map((a) => a.name),
+        ...wallet.held.map((k) => k.name),
+      ]);
       const current = account();
-      if (current === undefined || !names.includes(current)) {
+      if (current === undefined || !names.has(current)) {
         setAccount(
           next.accounts.find((a) => !a.name.startsWith("sender"))?.name ??
-            names[0],
+            next.accounts[0]?.name,
         );
       }
       if (!next.chains.includes(chain())) setChain(next.chains[0] ?? 0);
@@ -1309,6 +1508,9 @@ function Playground() {
         surfaces.clear();
         setNetworkVersion(networkVersion() + 1);
         setLedger(ledger() + 1);
+        if (chosenNet === undefined || chosenNet.kind === "local") {
+          scheduleSaveChainState(true);
+        }
         await syncCodegen();
         setDeployVersion((n) => n + 1);
         await refreshNetwork();
@@ -2113,7 +2315,10 @@ function Playground() {
           : await session.call("call", [request]);
     const recorded = fromCall(request, answer);
     record(recorded);
-    if (request.mode === "send") setLedger(untrack(ledger) + 1);
+    if (request.mode === "send") {
+      setLedger(untrack(ledger) + 1);
+      if (rt === undefined) scheduleSaveChainState();
+    }
     return { answer, recorded };
   }
 
@@ -2133,6 +2338,7 @@ function Playground() {
     setLedger(untrack(ledger) + 1);
     if ("error" in answer) throw new Error(answer.error);
     if (answer.shown.error !== null) throw new Error(answer.shown.error);
+    scheduleSaveChainState();
   }
 
   function showTransaction(id: string): void {
@@ -2281,6 +2487,8 @@ function Playground() {
       tone: "danger",
     });
     if (!sure) return;
+    clearTimeout(chainSaveTimer);
+    await clearChainState(currentChainKey());
     await session.call("resetNetwork", []);
     setReport(undefined);
     setDeployed([]);
@@ -2996,6 +3204,7 @@ function Playground() {
                               for (const tx of fromRawSend(ch, body, res, polled)) {
                                 record(tx);
                               }
+                              scheduleSaveChainState();
                               return res;
                             },
                             poll: (ch, keys) => session.call("poll", [ch, keys]),

@@ -535,7 +535,171 @@ impl Playground {
   /// Starts the in-process network over: a fresh genesis, nothing deployed.
   pub fn reset_network(&mut self) -> Js {
     self.devnet = None;
+    self.deploying = None;
+    self.remote_deploying = None;
     Js::Undefined
+  }
+
+  /// Exports the in-process network's post-prelude mined blocks and deploy
+  /// journal as a compact JSON string so browser hosts can persist local chain
+  /// state across reloads (e.g. in `IndexedDB`), or `null` when nothing has
+  /// been mined beyond genesis + prelude yet.
+  #[must_use]
+  pub fn export_chain_state(&mut self) -> Js {
+    let Some(devnet) = self.devnet.as_ref() else {
+      return Js::Null;
+    };
+    let tip = devnet
+      .network
+      .chains()
+      .iter()
+      .map(|c| c.head().header.height())
+      .max()
+      .unwrap_or(devnet.base_height);
+    let mut blocks = Vec::new();
+    for height in devnet.base_height.saturating_add(1)..=tip {
+      let mut chains = Vec::new();
+      let mut round_time: Option<i64> = None;
+      for chain in devnet.network.chains() {
+        let Some(block) = chain.block(height) else {
+          continue;
+        };
+        if block.transactions.transactions.is_empty() {
+          continue;
+        }
+        let cmds: Vec<String> = block
+          .transactions
+          .transactions
+          .iter()
+          .filter_map(|raw| String::from_utf8(raw.clone()).ok())
+          .collect();
+        if cmds.is_empty() {
+          continue;
+        }
+        let created = block.header.creation_time();
+        round_time = Some(round_time.map_or(created, |prev| prev.max(created)));
+        chains.push(json!({
+          "chain": chain.id().0,
+          "cmds": cmds,
+        }));
+      }
+      if !chains.is_empty() {
+        blocks.push(json!({
+          "timeMicros": round_time.unwrap_or(0),
+          "chains": chains,
+        }));
+      }
+    }
+    let journal: Vec<String> = devnet.journal.records.iter().map(Record::to_line).collect();
+    if blocks.is_empty() && journal.is_empty() {
+      return Js::Null;
+    }
+    let payload = json!({
+      "version": 1,
+      "graph": devnet.graph,
+      "journal": journal.join("\n"),
+      "blocks": blocks,
+    });
+    Js::String(payload.to_string())
+  }
+
+  /// Restores the in-process network from a JSON string produced by
+  /// [`export_chain_state`](Self::export_chain_state), replaying every mined
+  /// round deterministically on top of a fresh genesis + prelude.
+  ///
+  /// # Errors
+  ///
+  /// Malformed JSON, unknown chain graph, or a replayed command that fails
+  /// mempool validation.
+  pub fn import_chain_state(&mut self, state_json: &Js) -> Result<Js> {
+    let text = state_json.text("stateJson")?;
+    let parsed: Value = serde_json::from_str(text).map_err(|e| BindingError::toolchain(e.to_string()))?;
+    let graph_name = parsed["graph"]
+      .as_str()
+      .ok_or_else(|| BindingError::toolchain("chain state is missing graph"))?;
+    let graph = ChainGraph::parse(graph_name)
+      .or_else(|| ChainGraph::by_name(graph_name))
+      .ok_or_else(|| BindingError::toolchain(format!("unknown chain graph {graph_name:?}")))?;
+
+    self.devnet = None;
+    self.deploying = None;
+    self.remote_deploying = None;
+    let devnet = ensure(&mut self.devnet, &graph).map_err(BindingError::toolchain)?;
+
+    let mut restored_blocks: u64 = 0;
+    let mut restored_transactions: u64 = 0;
+
+    if let Some(rounds) = parsed["blocks"].as_array() {
+      for round in rounds {
+        let Some(chain_entries) = round["chains"].as_array() else {
+          continue;
+        };
+        let mut decoded_chains: Vec<(ChainId, Vec<Command>)> = Vec::with_capacity(chain_entries.len());
+        let mut max_creation_micros: Option<i64> = None;
+
+        for entry in chain_entries {
+          let Some(cid) = entry["chain"].as_u64().and_then(|c| u32::try_from(c).ok()) else {
+            continue;
+          };
+          let Some(raw_cmds) = entry["cmds"].as_array() else {
+            continue;
+          };
+          let mut cmds = Vec::with_capacity(raw_cmds.len());
+          for raw in raw_cmds {
+            let Some(cmd_text) = raw.as_str() else {
+              continue;
+            };
+            let cmd = Command::from_json(cmd_text).map_err(|e| BindingError::toolchain(e.to_string()))?;
+            if let Ok(payload) = Payload::from_json(&cmd.cmd)
+              && let Some(secs) = payload.meta.creation_time.to_i64()
+            {
+              let micros = secs.saturating_mul(1_000_000);
+              max_creation_micros = Some(max_creation_micros.map_or(micros, |prev| prev.max(micros)));
+            }
+            cmds.push(cmd);
+          }
+          if !cmds.is_empty() {
+            decoded_chains.push((ChainId(cid), cmds));
+          }
+        }
+
+        if decoded_chains.is_empty() {
+          continue;
+        }
+        if let Some(target_micros) = max_creation_micros
+          && target_micros > devnet.network.now()
+        {
+          devnet
+            .network
+            .set_time(target_micros.saturating_add(1_000_000))
+            .map_err(|e| BindingError::toolchain(e.to_string()))?;
+        }
+        for (cid, cmds) in &decoded_chains {
+          devnet
+            .network
+            .submit_batch(*cid, cmds)
+            .map_err(|e| BindingError::toolchain(e.to_string()))?;
+          restored_transactions = restored_transactions.saturating_add(u64::try_from(cmds.len()).unwrap_or(0));
+        }
+        devnet
+          .network
+          .mine()
+          .map_err(|e| BindingError::toolchain(e.to_string()))?;
+        restored_blocks = restored_blocks.saturating_add(1);
+      }
+    }
+
+    if let Some(journal_text) = parsed["journal"].as_str()
+      && !journal_text.trim().is_empty()
+    {
+      devnet.journal = Journal::parse(journal_text).map_err(|e| BindingError::toolchain(e.to_string()))?;
+    }
+
+    Ok(js_json::from_value(&json!({
+      "graph": devnet.graph,
+      "restoredBlocks": restored_blocks,
+      "restoredTransactions": restored_transactions,
+    })))
   }
 
   /// `/local` on the in-process network: `request` is a request as `pact
@@ -1752,6 +1916,9 @@ struct Devnet {
   graph: String,
   network: Network,
   journal: Journal,
+  /// Highest block height created by genesis + prelude installation (blocks
+  /// strictly above this height belong to user deploys, funds, and calls).
+  base_height: u64,
 }
 
 /// A deploy a wallet signs, waiting for its next signatures.
@@ -1799,10 +1966,12 @@ fn ensure<'d>(devnet: &'d mut Option<Devnet>, graph: &ChainGraph) -> std::result
       ..NetworkConfig::development()
     })
     .map_err(|e| e.to_string())?;
+    let base_height = network.chains().first().map_or(0, |c| c.head().header.height());
     *devnet = Some(Devnet {
       graph: graph.name().to_owned(),
       network,
       journal: Journal::default(),
+      base_height,
     });
   }
   devnet.as_mut().ok_or_else(|| "no network".to_owned())

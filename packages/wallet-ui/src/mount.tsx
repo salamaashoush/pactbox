@@ -1,43 +1,35 @@
 import { ArcProvider } from "@barqjs/arc";
-import { arcThemeCss } from "@barqjs/arc/theme";
 import { withPortalTarget } from "@barqjs/aria/overlays";
-import { type Child, createSignal } from "@barqjs/core";
+import { type Child, createEffect, createSignal } from "@barqjs/core";
 import { mirrorDocumentStyles } from "@barqjs/css";
 import { render } from "@barqjs/web";
 
 import { AccountPicker, type AccountPickerProps } from "./account-picker.tsx";
 import { ConnectDialog, type ConnectDialogProps } from "./connect-dialog.tsx";
-import { WALLET_THEME } from "./styles.ts";
+import {
+  type WalletThemeMode,
+  type WalletThemePresetName,
+  type WalletUiTheme,
+  buildWalletThemeCss,
+  createWalletTheme,
+} from "./theme.ts";
 import { WalletView, type WalletViewProps } from "./wallet-view.tsx";
 
 /**
  * Handle returned by `mountAccountPicker`, `mountConnectDialog`, and
  * `mountDevWallet`. Call it directly to unmount, or call `.update(partial)`
- * to update props reactively without tearing down the shadow root or closing
- * open modals/popovers.
+ * to update props (including `theme`, `branding`, `balance`, and modal state)
+ * reactively without tearing down the shadow root or closing open overlays.
  */
 export type MountHandle<P> = (() => void) & {
   update(next: Partial<P>): void;
 };
 
-const ROOT_BASE_CSS = `.pact-wallet-root {
-  display: contents;
-  font-family: var(--font-sans);
-  color: var(--foreground);
-  -webkit-font-smoothing: antialiased;
-}`;
+type ThemeInput = WalletUiTheme | WalletThemePresetName | undefined;
 
-let cachedThemeCss: string | undefined;
-
-function walletThemeCss(): string {
-  cachedThemeCss ??= `${arcThemeCss({
-    ...WALLET_THEME,
-    density: "compact",
-    scope: ".pact-wallet-root",
-    dark: ".dark",
-  })}\n${ROOT_BASE_CSS}`;
-  return cachedThemeCss;
-}
+export type ThemedWalletViewProps = WalletViewProps & {
+  readonly theme?: WalletUiTheme | WalletThemePresetName;
+};
 
 function detectDark(doc: Document, win: Window | null): boolean {
   const el = doc.documentElement;
@@ -46,10 +38,16 @@ function detectDark(doc: Document, win: Window | null): boolean {
   return win?.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
 }
 
-function syncDarkMode(shell: HTMLElement, doc: Document): () => void {
+function syncDarkMode(
+  shell: HTMLElement,
+  doc: Document,
+  getMode: () => WalletThemeMode,
+): { apply: () => void; stop: () => void } {
   const win = doc.defaultView;
   const apply = (): void => {
-    shell.classList.toggle("dark", detectDark(doc, win));
+    const mode = getMode();
+    const isDark = mode === "dark" ? true : mode === "light" ? false : detectDark(doc, win);
+    shell.classList.toggle("dark", isDark);
   };
   apply();
 
@@ -67,12 +65,15 @@ function syncDarkMode(shell: HTMLElement, doc: Document): () => void {
     mq.addEventListener("change", apply);
     cleanups.push(() => mq.removeEventListener("change", apply));
   }
-  return () => {
-    for (const stop of cleanups) stop();
+  return {
+    apply,
+    stop: () => {
+      for (const stop of cleanups) stop();
+    },
   };
 }
 
-function mountInShadow<P extends object>(
+function mountInShadow<P extends { readonly theme?: ThemeInput }>(
   container: HTMLElement | undefined,
   initialProps: P,
   content: (props: () => P) => Child,
@@ -101,12 +102,10 @@ function mountInShadow<P extends object>(
 
   const themeStyleEl = doc.createElement("style");
   themeStyleEl.dataset.pactWalletUi = "theme";
-  themeStyleEl.textContent = walletThemeCss();
   root.append(themeStyleEl);
 
   const shell = doc.createElement("div");
   shell.className = "pact-wallet-root";
-  shell.dataset.density = "compact";
 
   const view = doc.createElement("div");
   view.style.display = "contents";
@@ -114,23 +113,41 @@ function mountInShadow<P extends object>(
   shell.append(view, overlays);
   root.append(shell);
 
-  const stopThemeSync = syncDarkMode(shell, doc);
   const [props, setProps] = createSignal<P>(initialProps);
+
+  let currentMode: WalletThemeMode = "auto";
+  const darkSync = syncDarkMode(shell, doc, () => currentMode);
+
+  function applyTheme(input: ThemeInput): void {
+    const resolved = createWalletTheme(input);
+    currentMode = resolved.mode;
+    shell.dataset.density = resolved.density;
+    shell.dataset.surface = resolved.surface;
+    themeStyleEl.textContent = buildWalletThemeCss(resolved, ".pact-wallet-root");
+    darkSync.apply();
+  }
+
+  applyTheme(initialProps.theme);
 
   // The provider sits inside the portal target so confirm dialogs and toasts open inside the shadow root,
   // with `colorScheme={false}` so we never mutate the host app's `<html>` class or `<head>` theme.
   const dispose = render(
-    () =>
-      withPortalTarget(
+    () => {
+      createEffect(
+        () => props().theme,
+        (nextTheme) => applyTheme(nextTheme),
+      );
+      return withPortalTarget(
         () => overlays,
         () => <ArcProvider colorScheme={false}>{content(props)}</ArcProvider>,
-      ) as never,
+      ) as never;
+    },
     view,
   );
 
   const unmount = (() => {
     dispose();
-    stopThemeSync();
+    darkSync.stop();
     stopMirror?.();
     bundledStyleEl?.remove();
     themeStyleEl.remove();
@@ -151,8 +168,8 @@ function mountInShadow<P extends object>(
  */
 export function mountDevWallet(
   container: HTMLElement | undefined,
-  props: WalletViewProps,
-): MountHandle<WalletViewProps> {
+  props: ThemedWalletViewProps,
+): MountHandle<ThemedWalletViewProps> {
   return mountInShadow(container, props, (p) => (
     <WalletView
       wallet={p().wallet}
@@ -184,6 +201,8 @@ export function mountConnectDialog(
       onOpenChange={p().onOpenChange}
       onConnected={p().onConnected}
       pairingUri={p().pairingUri}
+      branding={p().branding}
+      theme={p().theme}
     />
   ));
 }
@@ -201,6 +220,8 @@ export function mountAccountPicker(
       pairingUri={p().pairingUri}
       connectOpen={p().connectOpen}
       onConnectOpenChange={p().onConnectOpenChange}
+      branding={p().branding}
+      theme={p().theme}
     />
   ));
 }
@@ -213,7 +234,7 @@ export function mountAccountPicker(
 export function registerWalletElements(): void {
   if (typeof customElements === "undefined" || typeof HTMLElement === "undefined") return;
 
-  function define<P extends object>(
+  function define<P extends { readonly theme?: ThemeInput }>(
     tag: string,
     mounter: (host: HTMLElement, props: P) => MountHandle<P>,
   ): void {
@@ -252,7 +273,7 @@ export function registerWalletElements(): void {
     customElements.define(tag, WalletElement);
   }
 
-  define<WalletViewProps>("pact-dev-wallet", mountDevWallet);
+  define<ThemedWalletViewProps>("pact-dev-wallet", mountDevWallet);
   define<ConnectDialogProps>("pact-wallet-connect", mountConnectDialog);
   define<AccountPickerProps>("pact-account-picker", mountAccountPicker);
 }

@@ -1,4 +1,5 @@
 import type { VirtualFsTree } from "@barqjs/arc-workbench";
+import { clearChainState } from "./chain-store.ts";
 import type { Files } from "./protocol.ts";
 
 /** One persisted playground workspace stored in IndexedDB. */
@@ -341,6 +342,7 @@ export async function saveProject(project: SavedProject): Promise<void> {
 }
 
 export async function deleteSavedProject(id: string): Promise<void> {
+  void clearChainState(id);
   const db = await openDb();
   if (!db) return;
   return new Promise((resolve) => {

@@ -4,6 +4,7 @@ import { ToolchainError, guarded } from "./errors.js";
 import type {
   CallRequest,
   CallResult,
+  ChainStateRestore,
   CodegenOptions,
   CodegenResult,
   DeployHalt,
@@ -43,6 +44,7 @@ export {
 export type {
   CallRequest,
   CallResult,
+  ChainStateRestore,
   CodegenIssue,
   CodegenOptions,
   CodegenResult,
@@ -183,6 +185,14 @@ export class Playground {
 
   resetNetwork(): void {
     guarded(() => this.#inner.resetNetwork());
+  }
+
+  exportChainState(): string | null {
+    return guarded(() => this.#inner.exportChainState());
+  }
+
+  importChainState(stateJson: string): ChainStateRestore {
+    return guarded(() => this.#inner.importChainState(stateJson));
   }
 
   local(request: string, preflight = false): Record<string, unknown> {

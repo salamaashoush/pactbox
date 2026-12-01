@@ -277,6 +277,55 @@ mod tests {
   }
 
   #[test]
+  fn chain_state_export_and_import_round_trip() {
+    let mut p = project();
+    // Before anything is mined beyond genesis + prelude, export returns null.
+    assert_eq!(p.export_chain_state(), Js::Null);
+
+    let report = js_to_json(&p.deploy(&s("")).unwrap());
+    assert_eq!(report["ok"], true, "{report}");
+
+    // Fund a custom account on chain 0 (simulating a user funding their wallet or bob).
+    let custom_key = "1111111111111111111111111111111111111111111111111111111111111111";
+    let custom_acct = format!("k:{custom_key}");
+    let funded = js_to_json(&p.fund(&n(0), &s(&custom_acct), &s(custom_key), &s("42.0")).unwrap());
+    assert_eq!(funded["result"]["result"]["status"], "success", "{funded}");
+
+    // Export chain state JSON.
+    let exported = match p.export_chain_state() {
+      Js::String(text) => text,
+      other => panic!("expected exported chain state string, got {other:?}"),
+    };
+    assert!(exported.contains("\"version\":1"), "{exported}");
+
+    // Create a brand new Playground (simulating a full browser page reload!).
+    let mut reloaded = project();
+    assert_eq!(reloaded.describe(&n(0), &s("todos.todos")).unwrap(), Js::Null);
+
+    let restore = js_to_json(&reloaded.import_chain_state(&s(&exported)).unwrap());
+    assert!(restore["restoredBlocks"].as_u64().unwrap() >= 1, "{restore}");
+    assert!(restore["restoredTransactions"].as_u64().unwrap() >= 2, "{restore}");
+
+    // Deployed module AND custom funded account balance survive reload!
+    let described = js_to_json(&reloaded.describe(&n(0), &s("todos.todos")).unwrap());
+    assert_eq!(described["name"], "todos.todos", "{described}");
+
+    let bal = js_to_json(
+      &reloaded
+        .call(&json_to_js(&json!({
+          "chain": 0, "module": "coin", "function": "get-balance", "mode": "read",
+          "args": [custom_acct],
+        })))
+        .unwrap(),
+    );
+    assert_eq!(bal["shown"]["value"], "42.0", "{bal}");
+
+    // Re-deploying after reload is idempotent because the deploy journal was also restored.
+    let redeploy = js_to_json(&reloaded.deploy(&s("")).unwrap());
+    assert_eq!(redeploy["ok"], true, "{redeploy}");
+  }
+
+  #[test]
   fn wallet_signed_deploy_calls_faucet_and_gate() {
     let mut p = project();
     let mut wallet = dev_wallet(&mut p);

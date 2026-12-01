@@ -88,6 +88,10 @@ export interface DevWalletBridgeOptions {
   readonly onSignRequest?: (req: BridgeSignRequest) => Promise<boolean>;
   /** Called whenever a dApp connects or disconnects via the bridge. */
   readonly onConnectionsChange?: (connections: readonly BridgeConnection[]) => void;
+  /** Optional storage key to persist approved dApp sessions across page reloads. */
+  readonly persistKey?: string;
+  /** Storage backing `persistKey`; defaults to `localStorage` when `persistKey` is set. */
+  readonly storage?: Storage | null;
 }
 
 export interface PlaygroundWalletOptions {
@@ -164,15 +168,69 @@ export function attachDevWalletBridge(
   const walletName = options.walletName ?? "Playground Dev Wallet";
   const peers = new Set<{ post(msg: unknown): void }>();
   const cleanups: (() => void)[] = [];
-  const approvedSessions = new Map<
-    string,
-    {
-      readonly origin: string;
-      readonly appName?: string;
-      readonly networkId: string;
-      readonly accountOrder: readonly string[];
+  interface StoredSession {
+    readonly origin: string;
+    readonly appName?: string;
+    readonly networkId: string;
+    readonly accountOrder: readonly string[];
+  }
+
+  const persistKey = options.persistKey;
+  const sessionStorage: Storage | null =
+    persistKey === undefined
+      ? null
+      : options.storage !== undefined
+        ? options.storage
+        : typeof globalThis.localStorage !== "undefined"
+          ? globalThis.localStorage
+          : null;
+
+  const approvedSessions = new Map<string, StoredSession>();
+
+  function loadPersistedSessions(): void {
+    if (sessionStorage === null || persistKey === undefined) return;
+    try {
+      const raw = sessionStorage.getItem(persistKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+      for (const entry of parsed) {
+        if (
+          Array.isArray(entry) &&
+          typeof entry[0] === "string" &&
+          typeof entry[1] === "object" &&
+          entry[1] !== null
+        ) {
+          const rec = entry[1] as Partial<StoredSession>;
+          if (
+            typeof rec.origin === "string" &&
+            typeof rec.networkId === "string" &&
+            Array.isArray(rec.accountOrder)
+          ) {
+            approvedSessions.set(entry[0], {
+              origin: rec.origin,
+              ...(typeof rec.appName === "string" ? { appName: rec.appName } : {}),
+              networkId: rec.networkId,
+              accountOrder: rec.accountOrder.filter((a): a is string => typeof a === "string"),
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt persisted sessions.
     }
-  >();
+  }
+
+  function savePersistedSessions(): void {
+    if (sessionStorage === null || persistKey === undefined) return;
+    try {
+      sessionStorage.setItem(persistKey, JSON.stringify([...approvedSessions.entries()]));
+    } catch {
+      // Ignore storage quota or private-mode errors.
+    }
+  }
+
+  loadPersistedSessions();
 
   function emitConnections(): void {
     if (options.onConnectionsChange === undefined) return;
@@ -227,7 +285,25 @@ export function attachDevWalletBridge(
         case "connect": {
           const { networkId, appName } = parseNetworkAndApp(req.params);
           const all = accountsFor(devWallet, networkId);
+          const sessionKey = `${peerOrigin}|${appName ?? ""}|${networkId}`;
+          const existing = approvedSessions.get(sessionKey);
           let approved: readonly Account[] = all;
+          if (existing !== undefined) {
+            const byName = new Map(all.map((a) => [a.accountName, a]));
+            const restored = existing.accountOrder
+              .map((name) => byName.get(name))
+              .filter((a): a is Account => a !== undefined);
+            if (restored.length > 0) {
+              emitConnections();
+              reply({
+                channel,
+                kind: "reply",
+                id: req.id,
+                result: restored,
+              });
+              return;
+            }
+          }
           if (options.onConnectRequest !== undefined) {
             const picked = await options.onConnectRequest({
               origin: peerOrigin,
@@ -246,13 +322,13 @@ export function attachDevWalletBridge(
             }
             approved = picked;
           }
-          const sessionKey = `${peerOrigin}|${appName ?? ""}|${networkId}`;
           approvedSessions.set(sessionKey, {
             origin: peerOrigin,
             ...(appName !== undefined ? { appName } : {}),
             networkId,
             accountOrder: approved.map((a) => a.accountName),
           });
+          savePersistedSessions();
           emitConnections();
           reply({
             channel,
@@ -266,6 +342,7 @@ export function attachDevWalletBridge(
           const { networkId, appName } = parseNetworkAndApp(req.params);
           const sessionKey = `${peerOrigin}|${appName ?? ""}|${networkId}`;
           if (approvedSessions.delete(sessionKey)) {
+            savePersistedSessions();
             emitConnections();
           } else {
             // Clear any matching origin sessions if appName/networkId omitted.
@@ -276,7 +353,10 @@ export function attachDevWalletBridge(
                 removed = true;
               }
             }
-            if (removed) emitConnections();
+            if (removed) {
+              savePersistedSessions();
+              emitConnections();
+            }
           }
           reply({ channel, kind: "reply", id: req.id, result: { ok: true } });
           return;
@@ -426,8 +506,14 @@ export function attachDevWalletBridge(
     }
   }
 
+  if (approvedSessions.size > 0) {
+    // Defer initial emit out of synchronous component-setup scopes (e.g. Barq/Solid).
+    queueMicrotask(() => emitConnections());
+  }
+
   cleanups.push(
     devWallet.onChange(() => {
+      emitConnections();
       const note: BridgeNotification = { channel, kind: "event", event: "accounts" };
       for (const peer of peers) peer.post(note);
     }),

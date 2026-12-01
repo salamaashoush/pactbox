@@ -18,6 +18,7 @@ import { ShieldCheck } from "@barqjs/lucide/icons/shield-check";
 import type { DetectedWallet, WalletKind, WalletRegistry } from "@pact-toolbox/wallet";
 
 import { walletStyles } from "./styles.ts";
+import type { WalletThemePresetName, WalletUiBranding, WalletUiTheme } from "./theme.ts";
 import { WalletBrandIcon } from "./wallet-icons.tsx";
 
 export interface ConnectDialogProps {
@@ -28,6 +29,10 @@ export interface ConnectDialogProps {
   readonly onConnected?: (walletId: string) => void;
   /** Optional pairing URI (e.g. from WalletConnect `onDisplayUri`) shown for scanning/copying. */
   readonly pairingUri?: string | null;
+  /** Optional branding, copy, and per-wallet icon/description overrides. */
+  readonly branding?: WalletUiBranding;
+  /** Optional theme preset or custom token overrides (applied by `mountConnectDialog`). */
+  readonly theme?: WalletUiTheme | WalletThemePresetName;
 }
 
 const WALLET_DESCRIPTIONS: Readonly<Record<string, string>> = {
@@ -50,10 +55,6 @@ const INSTALL_URLS: Readonly<Record<string, string>> = {
   ecko: "https://wallet.ecko.finance/",
   chainweaver: "https://github.com/kadena-io/chainweaver/releases",
 };
-
-function descriptionOf(item: DetectedWallet): string {
-  return WALLET_DESCRIPTIONS[item.wallet.id] ?? KIND_FALLBACK[item.wallet.kind];
-}
 
 /**
  * Ecosystem-grade wallet connect modal over a `WalletRegistry`: groups
@@ -115,11 +116,20 @@ export function ConnectDialog(props: ConnectDialogProps) {
     setTimeout(() => setCopiedUri(false), 1500);
   }
 
+  function descriptionOf(item: DetectedWallet): string {
+    return (
+      props.branding?.walletDescriptions?.[item.wallet.id] ??
+      WALLET_DESCRIPTIONS[item.wallet.id] ??
+      KIND_FALLBACK[item.wallet.kind]
+    );
+  }
+
   function renderIcon(item: DetectedWallet) {
+    const customIcon = () => props.branding?.walletIcons?.[item.wallet.id] ?? item.wallet.icon;
     return (
       <span class={walletStyles.walletTileIcon}>
         <Show
-          when={item.wallet.icon}
+          when={customIcon()}
           fallback={<WalletBrandIcon id={item.wallet.id} size={36} />}
         >
           {(src) => (
@@ -137,14 +147,36 @@ export function ConnectDialog(props: ConnectDialogProps) {
 
   return (
     <Dialog isOpen={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent aria-label="Connect a wallet" class={walletStyles.connectDialog}>
+      <DialogContent
+        aria-label={props.branding?.title ?? "Connect a wallet"}
+        class={walletStyles.connectDialog}
+        part="dialog"
+      >
         <DialogHeader>
           <div class={walletStyles.connectHeaderRow}>
-            <DialogTitle>Connect a wallet</DialogTitle>
-            <Badge variant="secondary">{props.networkId}</Badge>
+            <span class={walletStyles.connectBrandChip}>
+              <Show when={props.branding?.appIcon}>
+                {(icon) => (
+                  <img
+                    src={icon()}
+                    alt=""
+                    aria-hidden="true"
+                    class={walletStyles.connectAppLogo}
+                  />
+                )}
+              </Show>
+              <DialogTitle>
+                {props.branding?.title ??
+                  (props.branding?.appName ? `Connect to ${props.branding.appName}` : "Connect a wallet")}
+              </DialogTitle>
+            </span>
+            <Show when={props.branding?.showNetwork !== false}>
+              <Badge variant="secondary">{props.networkId}</Badge>
+            </Show>
           </div>
           <DialogDescription>
-            Choose a wallet to sign Kadena transactions on this network.
+            {props.branding?.description ??
+              "Choose a wallet to sign Kadena transactions on this network."}
           </DialogDescription>
         </DialogHeader>
 
@@ -265,11 +297,23 @@ export function ConnectDialog(props: ConnectDialogProps) {
             </Show>
           </Show>
 
-          <div class={walletStyles.connectFooter}>
+          <div class={walletStyles.connectFooter} part="footer">
             <span style={{ display: "inline-flex", "align-items": "center", gap: "6px" }}>
               <ShieldCheck size={14} aria-hidden="true" />
-              <span>Signatures are verified locally in Rust</span>
+              <span>{props.branding?.disclaimer ?? "Signatures are verified locally in Rust"}</span>
             </span>
+            <Show when={props.branding?.learnMoreUrl}>
+              {(url) => (
+                <a
+                  href={url()}
+                  target="_blank"
+                  rel="noreferrer"
+                  class={walletStyles.installLink}
+                >
+                  Learn more
+                </a>
+              )}
+            </Show>
           </div>
         </Stack>
       </DialogContent>

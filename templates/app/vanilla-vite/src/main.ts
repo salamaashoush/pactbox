@@ -21,7 +21,9 @@ if (network.local && devGlobal?.accounts && devGlobal.accounts.length > 0) {
   injectDevWalletProvider(localWallet, { urls: [network.url] });
 }
 
-const registry = new WalletRegistry([eckoWallet(), chainweaverWallet()], { storage: null });
+const registry = new WalletRegistry([eckoWallet(), chainweaverWallet()], {
+  storageKey: "pact-app:{{name}}:wallet",
+});
 
 const app = document.getElementById("app");
 let currentMessage = "(no message stored yet)";
@@ -73,8 +75,10 @@ if (app) {
     picker = mountAccountPicker(walletSlot, {
       registry,
       networkId: network.id,
+      branding: { appName: "{{name}}" },
       onConnectOpenChange: (open) => picker?.update({ connectOpen: open }),
     });
+    void registry.reconnect(network.id).catch(() => {});
   }
 
   function renderText() {

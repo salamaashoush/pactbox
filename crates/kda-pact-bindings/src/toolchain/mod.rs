@@ -346,6 +346,8 @@ macro_rules! for_each_toolchain {
             dev_accounts "devAccounts" () -> "DevNetwork";
             plan "plan" (network "string") -> "DeployReport";
             reset_network "resetNetwork" () -> "void";
+            export_chain_state "exportChainState" () -> "string | null";
+            import_chain_state "importChainState" (state_json "string") -> "ChainStateRestore";
             local "local" (request "string", preflight "boolean") -> "Record<string, unknown>";
             local_raw "localRaw" (chain "number", body "string", preflight "boolean", skip_signatures "boolean") -> "Record<string, unknown>";
             send_raw "sendRaw" (chain "number", body "string") -> "Record<string, unknown>";
@@ -751,6 +753,15 @@ pub const SHAPES: &[Shape] = &[
       ("file", "string", true),
       ("line", "number", true),
       ("col", "number", true),
+    ],
+  },
+  Interface {
+    name: "ChainStateRestore",
+    doc: "Summary returned by Playground.importChainState after replaying persisted rounds.",
+    fields: &[
+      ("graph", "string", false),
+      ("restoredBlocks", "number", false),
+      ("restoredTransactions", "number", false),
     ],
   },
   Interface {

@@ -29,8 +29,11 @@ function createWalletRegistry(): WalletRegistry {
 
   // WalletRegistry automatically discovers announced Kadena providers
   // (Playground Dev Wallet, local DevWallet, or browser extensions) alongside
-  // explicit adapters for eckoWALLET and Chainweaver.
-  return new WalletRegistry([eckoWallet(), chainweaverWallet()], { storage: null });
+  // explicit adapters for eckoWALLET and Chainweaver, persisting the last
+  // connected wallet in localStorage so reloads reconnect cleanly.
+  return new WalletRegistry([eckoWallet(), chainweaverWallet()], {
+    storageKey: "pact-app:{{name}}:wallet",
+  });
 }
 
 const client = createClient(network);
@@ -123,9 +126,11 @@ export function App() {
     const handle = mountAccountPicker(el, {
       registry,
       networkId: network.id,
+      branding: { appName: "{{name}}" },
       onConnectOpenChange: setConnectOpen,
     });
     pickerHandle.current = handle;
+    void registry.reconnect(network.id).catch(() => {});
     return () => {
       handle();
       pickerHandle.current = null;

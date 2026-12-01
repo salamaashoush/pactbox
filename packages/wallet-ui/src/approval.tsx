@@ -1,9 +1,11 @@
 import {
   Badge,
+  Button,
   Checkbox,
   Code,
   type DescriptionItem,
   DescriptionList,
+  IconButton,
   Inline,
   InlineAlert,
   Stack,
@@ -12,7 +14,14 @@ import {
   confirm,
 } from "@barqjs/arc";
 import { For, Show, createSignal } from "@barqjs/core";
+import { Check } from "@barqjs/lucide/icons/check";
+import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
+import { ChevronRight } from "@barqjs/lucide/icons/chevron-right";
+import { Copy } from "@barqjs/lucide/icons/copy";
+import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
+import { Send } from "@barqjs/lucide/icons/send";
 import { ShieldCheck } from "@barqjs/lucide/icons/shield-check";
+import { Terminal } from "@barqjs/lucide/icons/terminal";
 import type { DevWallet, Review } from "@pact-toolbox/dev-wallet";
 import type { Account } from "@pact-toolbox/wallet";
 
@@ -231,6 +240,8 @@ const shortAddr = (account: string): string =>
 export interface ConnectionApprovalRequest {
   readonly origin: string;
   readonly appName?: string;
+  readonly appIcon?: string;
+  readonly walletName?: string;
   readonly networkId: string;
   readonly accounts: readonly Account[];
   /** Optional currently active account name/label to place first and pre-select. */
@@ -277,35 +288,51 @@ export async function requestConnection(
   }
 
   const label = req.appName ?? req.origin;
+  const walletLabel = req.walletName ?? "Playground Dev Wallet";
+  const appInitial = (label.replace(/^https?:\/\//, "")[0] ?? "D").toUpperCase();
 
   const yes = await confirm({
-    title: "Connect with Playground Dev Wallet",
-    description: `${label} wants to connect to your accounts on ${req.networkId}.`,
+    title: "Connection request",
+    description: `${label} would like to connect to ${walletLabel}.`,
     confirmLabel: "Connect",
     cancelLabel: "Reject",
     details: () => (
-      <Stack gap={2.5}>
-        <div class={walletStyles.approvalOriginBar}>
-          <span class={walletStyles.approvalOriginLeft}>
-            <WalletBrandIcon id="playground" size={28} />
-            <span class={walletStyles.walletTileText}>
-              <span class={walletStyles.walletTileName}>{label}</span>
-              <span class={walletStyles.walletTileSub}>{req.origin}</span>
+      <Stack gap={3}>
+        <div class={walletStyles.approvalHero}>
+          <div class={walletStyles.approvalBridgeRow}>
+            <span class={walletStyles.approvalAppBadge} aria-hidden="true">
+              <Show when={req.appIcon !== undefined} fallback={appInitial}>
+                <img
+                  src={req.appIcon ?? ""}
+                  alt=""
+                  style={{ width: "100%", height: "100%", "object-fit": "cover" }}
+                />
+              </Show>
             </span>
+            <span class={walletStyles.approvalBridgeDots} aria-hidden="true">
+              <span class={walletStyles.approvalBridgeDot} />
+              <span class={walletStyles.approvalBridgeDot} />
+              <span class={walletStyles.approvalBridgeDot} />
+            </span>
+            <WalletBrandIcon id="playground" size={40} />
+          </div>
+          <span class={walletStyles.approvalOriginPill}>
+            <span>{req.origin}</span>
+            <span>·</span>
+            <span>{req.networkId}</span>
           </span>
-          <Badge variant="secondary">{req.networkId}</Badge>
         </div>
 
-        <Stack gap={1}>
-          <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between" }}>
+        <Stack gap={1.5}>
+          <div class={walletStyles.approvalListHeader}>
             <span class={walletStyles.connectSectionLabel}>
-              {`Accounts to share (${String(selected().size)}/${String(ordered.length)})`}
+              {`Accounts (${String(selected().size)} of ${String(ordered.length)})`}
             </span>
             <Show when={ordered.length > 1}>
               <button
                 type="button"
-                class={walletStyles.selectTrigger}
-                style={{ "font-size": "0.75rem", color: "var(--primary)" }}
+                tabIndex={-1}
+                class={walletStyles.approvalGhostToggle}
                 onClick={toggleAll}
               >
                 {selected().size === ordered.length ? "Primary only" : "Select all"}
@@ -328,7 +355,7 @@ export async function requestConnection(
                     onClick={() => toggleAccount(acct().accountName)}
                   >
                     <span class={walletStyles.walletTileLeft}>
-                      <AccountAvatar seed={acct().accountName} label={displayName()} size={24} />
+                      <AccountAvatar seed={acct().accountName} label={displayName()} size={26} />
                       <span class={walletStyles.walletTileText}>
                         <span class={walletStyles.walletTileName}>{displayName()}</span>
                         <span class={walletStyles.walletTileSub} title={acct().accountName}>
@@ -348,14 +375,14 @@ export async function requestConnection(
           </div>
         </Stack>
 
-        <div class={walletStyles.approvalPermBox}>
+        <div class={walletStyles.approvalPermList}>
           <span class={walletStyles.approvalPermRow}>
-            <ShieldCheck size={13} aria-hidden="true" />
+            <ShieldCheck size={14} aria-hidden="true" />
             <span>View selected account addresses and balances</span>
           </span>
           <span class={walletStyles.approvalPermRow}>
-            <ShieldCheck size={13} aria-hidden="true" />
-            <span>Request KIP-15 QuickSign signatures (each tx verified in Rust)</span>
+            <ShieldCheck size={14} aria-hidden="true" />
+            <span>Request KIP-15 QuickSign signatures (verified in Rust)</span>
           </span>
         </div>
       </Stack>
@@ -370,12 +397,180 @@ export async function requestConnection(
 export interface ExternalSigningRequest {
   readonly origin: string;
   readonly appName?: string;
+  readonly appIcon?: string;
+  readonly walletName?: string;
   readonly reviews: readonly Review[];
+  /** Optional friendly name of the gas-paying sender account (e.g. "alice" or "bob"). */
+  readonly senderLabel?: string;
+  /** Optional live balance on the target chain (`null` means the account does not exist on-chain yet). */
+  readonly senderBalance?: string | null;
+  /** Optional 1-click faucet handler to fund an unfunded sender before signing on local devnet. */
+  readonly onFundSender?: () => Promise<string | null>;
 }
 
 export interface ExternalSigningResult {
   readonly approved: boolean;
   readonly autoApprove: boolean;
+}
+
+interface ParsedIntent {
+  readonly kind: "transfer" | "call" | "raw";
+  readonly title: string;
+  readonly moduleName: string | null;
+  readonly args: readonly { key: string; value: string }[];
+}
+
+function formatInspectedValue(value: unknown): string {
+  if (typeof value === "object" && value !== null && "kind" in value) {
+    const rec = value as {
+      kind?: string;
+      value?: unknown;
+      text?: string;
+      items?: unknown[];
+      entries?: { key: string; value: unknown }[];
+    };
+    switch (rec.kind) {
+      case "string":
+        return typeof rec.value === "string" ? `"${rec.value}"` : String(rec.value ?? "");
+      case "integer":
+      case "decimal":
+      case "time":
+        return String(rec.value ?? "");
+      case "boolean":
+        return rec.value === true ? "true" : "false";
+      case "null":
+        return "null";
+      case "list": {
+        const parts = (rec.items ?? []).map(formatInspectedValue);
+        const text = `[${parts.join(", ")}]`;
+        return text.length > 72 ? `${text.slice(0, 69)}…` : text;
+      }
+      case "object": {
+        const parts = (rec.entries ?? []).map((e) => `${e.key}: ${formatInspectedValue(e.value)}`);
+        const text = `{ ${parts.join(", ")} }`;
+        return text.length > 72 ? `${text.slice(0, 69)}…` : text;
+      }
+      case "other":
+        return rec.text ?? "";
+    }
+  }
+  if (typeof value === "string") return `"${value}"`;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value === null || value === undefined) return "null";
+  try {
+    const text = JSON.stringify(value);
+    return text.length > 72 ? `${text.slice(0, 69)}…` : text;
+  } catch {
+    return String(value);
+  }
+}
+
+function extractDataEntries(data: unknown): { key: string; value: string }[] {
+  if (typeof data !== "object" || data === null) return [];
+  const rec = data as { kind?: string; entries?: { key: string; value: unknown }[] };
+  if (rec.kind === "object" && Array.isArray(rec.entries)) {
+    return rec.entries.map((entry) => ({
+      key: entry.key,
+      value: formatInspectedValue(entry.value),
+    }));
+  }
+  if (Array.isArray(data)) return [];
+  return Object.entries(data as Record<string, unknown>).map(([key, value]) => ({
+    key,
+    value: formatInspectedValue(value),
+  }));
+}
+
+function humanizeFunctionName(fnName: string): string {
+  const words = fnName
+    .split(/[-_]+/)
+    .filter((w) => w.length > 0)
+    .map((w, i) => (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w));
+  return words.join(" ") || fnName;
+}
+
+/** Extracts a concise, human-readable summary of common single-call Pact transactions. */
+function summarizeReview(review: Review): ParsedIntent {
+  const trimmed = review.code.trim();
+  const dataEntries = extractDataEntries(review.data);
+
+  const callMatch = /^\(\s*([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)\b/.exec(trimmed);
+  if (callMatch && callMatch[1]) {
+    const fullTarget = callMatch[1];
+    const lastDot = fullTarget.lastIndexOf(".");
+    const moduleName = lastDot > 0 ? fullTarget.slice(0, lastDot) : null;
+    const fnName = lastDot > 0 ? fullTarget.slice(lastDot + 1) : fullTarget;
+    if (
+      moduleName === "coin" &&
+      (fnName === "transfer" || fnName === "transfer-create" || fnName === "transfer-crosschain")
+    ) {
+      return {
+        kind: "transfer",
+        title: fnName === "transfer-crosschain" ? "Cross-chain KDA transfer" : "Transfer KDA",
+        moduleName: fullTarget,
+        args: dataEntries,
+      };
+    }
+    return {
+      kind: "call",
+      title: humanizeFunctionName(fnName),
+      moduleName: fullTarget,
+      args: dataEntries,
+    };
+  }
+  return {
+    kind: "raw",
+    title: "Execute Pact transaction",
+    moduleName: null,
+    args: dataEntries,
+  };
+}
+
+function describeCapability(
+  name: string,
+  args: readonly string[],
+  maxFee: string,
+): { title: string; detail: string; raw: string } {
+  const raw = `(${name}${args.map((a) => ` ${a}`).join("")})`;
+  const leaf = name.split(".").at(-1);
+  if (name === "coin.GAS" || leaf === "GAS") {
+    return {
+      title: "Pay network gas fee",
+      detail: `Up to ${maxFee} KDA`,
+      raw,
+    };
+  }
+  if ((leaf === "TRANSFER" || leaf === "TRANSFER_XCHAIN") && args.length >= 3) {
+    const to = args[1] ? shortAddr(args[1].replace(/^"|"$/g, "")) : "";
+    const amount = args[2] ?? "";
+    return {
+      title: leaf === "TRANSFER_XCHAIN" ? "Cross-chain transfer" : "Transfer funds",
+      detail: `Up to ${amount} KDA${to ? ` → ${to}` : ""}`,
+      raw,
+    };
+  }
+  return {
+    title: name,
+    detail: args.length > 0 ? args.join(", ") : "Scoped capability",
+    raw,
+  };
+}
+
+function formatCompactKda(balance: string | null): string {
+  if (balance === null) return "0 KDA";
+  const num = Number.parseFloat(balance);
+  if (!Number.isFinite(num)) return `${balance} KDA`;
+  if (Math.abs(num) >= 1) {
+    return `${num.toLocaleString(undefined, { maximumFractionDigits: 4 })} KDA`;
+  }
+  return `${num.toLocaleString(undefined, { maximumFractionDigits: 6 })} KDA`;
+}
+
+function isBalanceUnfunded(balance: string | null | undefined): boolean {
+  if (balance === undefined) return false;
+  if (balance === null) return true;
+  const num = Number.parseFloat(balance);
+  return Number.isNaN(num) || num <= 0;
 }
 
 /**
@@ -387,14 +582,49 @@ export async function approveExternalSigning(
   req: ExternalSigningRequest,
 ): Promise<ExternalSigningResult> {
   const [autoApprove, setAutoApprove] = createSignal(false);
+  const [copiedHash, setCopiedHash] = createSignal<string | null>(null);
+  const [rawOpen, setRawOpen] = createSignal<ReadonlySet<string>>(new Set());
+  const [balance, setBalance] = createSignal<string | null | undefined>(req.senderBalance);
+  const [funding, setFunding] = createSignal(false);
+  const [fundError, setFundError] = createSignal<string | null>(null);
+
   const label = req.appName ?? req.origin;
   const count = req.reviews.length;
   const first = req.reviews[0];
   const anyRefused = req.reviews.some((r) => typeof r.verdict === "object");
 
+  function copyCode(hash: string, code: string): void {
+    void navigator.clipboard?.writeText(code).catch(() => {});
+    setCopiedHash(hash);
+    setTimeout(() => {
+      if (copiedHash() === hash) setCopiedHash(null);
+    }, 1400);
+  }
+
+  function toggleRaw(hash: string): void {
+    const next = new Set(rawOpen());
+    if (next.has(hash)) next.delete(hash);
+    else next.add(hash);
+    setRawOpen(next);
+  }
+
+  async function fundNow(): Promise<void> {
+    if (!req.onFundSender || funding()) return;
+    setFunding(true);
+    setFundError(null);
+    try {
+      const updated = await req.onFundSender();
+      setBalance(updated ?? "20.0");
+    } catch (err) {
+      setFundError(String(err).replace(/^Error: /, ""));
+    } finally {
+      setFunding(false);
+    }
+  }
+
   const yes = await confirm({
-    title: count === 1 ? "Sign transaction request" : `Sign ${String(count)} transaction requests`,
-    description: `${label} is requesting a KIP-15 QuickSign signature from Playground Dev Wallet.`,
+    title: count === 1 ? "Confirm transaction" : `Confirm ${String(count)} transactions`,
+    description: `${label} is requesting your signature on ${first?.network ?? "development"}.`,
     confirmLabel: "Approve & Sign",
     cancelLabel: "Reject",
     details: () => (
@@ -412,19 +642,225 @@ export async function approveExternalSigning(
           <Badge variant="secondary">KIP-15</Badge>
         </div>
 
-        <For each={req.reviews.map((review, index) => ({ review, index }))} keyed={(item) => `${item.review.hash}-${String(item.index)}`}>
+        <For
+          each={req.reviews.map((review, index) => ({ review, index }))}
+          keyed={(item) => `${item.review.hash}-${String(item.index)}`}
+        >
           {(item) => {
             const review = () => item().review;
-            const verdict = review().verdict;
+            const verdict = () => review().verdict;
+            const heldSigners = () => review().signers.filter((s) => s.held !== null);
+            const intent = () => summarizeReview(review());
+            const senderName = () =>
+              req.senderLabel ?? heldSigners()[0]?.held ?? shortAddr(review().sender);
+            const showRaw = () => intent().kind === "raw" || rawOpen().has(review().hash);
+            const unfunded = () => item().index === 0 && isBalanceUnfunded(balance());
+
             return (
-              <Stack gap={1.5}>
-                <Show when={typeof verdict === "object"}>
+              <Stack gap={2}>
+                <Show when={typeof verdict() === "object"}>
                   <InlineAlert tone="danger" title="Refused by wallet policy">
-                    {typeof verdict === "object" ? verdict.refused : ""}
+                    {(() => {
+                      const v = verdict();
+                      return typeof v === "object" ? v.refused : "";
+                    })()}
                   </InlineAlert>
                 </Show>
-                <div class={walletStyles.approvalCodeBox}>{review().code}</div>
-                <CommandReview review={review()} hideCode />
+
+                {/* Human-readable action summary card */}
+                <div class={walletStyles.approvalIntentCard}>
+                  <div class={walletStyles.approvalIntentHead}>
+                    <span class={walletStyles.approvalIntentTitleWrap}>
+                      <span class={walletStyles.approvalIntentIcon} aria-hidden="true">
+                        {intent().kind === "transfer" ? (
+                          <Send size={15} />
+                        ) : (
+                          <Terminal size={15} />
+                        )}
+                      </span>
+                      <span class={walletStyles.walletTileText}>
+                        <span class={walletStyles.approvalIntentTitle}>{intent().title}</span>
+                        <Show when={intent().moduleName !== null}>
+                          <span class={walletStyles.approvalIntentModule}>
+                            {intent().moduleName ?? ""}
+                          </span>
+                        </Show>
+                      </span>
+                    </span>
+                  </div>
+
+                  <Show when={intent().args.length > 0}>
+                    <div class={walletStyles.approvalArgList}>
+                      <For each={intent().args}>
+                        {(arg) => (
+                          <div class={walletStyles.approvalArgRow}>
+                            <span class={walletStyles.approvalArgKey}>{arg.key}</span>
+                            <span class={walletStyles.approvalArgVal}>{arg.value}</span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+
+                {/* Signing account + live balance */}
+                <div class={walletStyles.approvalSenderCard}>
+                  <span class={walletStyles.walletTileLeft}>
+                    <AccountAvatar
+                      seed={review().sender}
+                      label={senderName()}
+                      size={28}
+                    />
+                    <span class={walletStyles.walletTileText}>
+                      <span class={walletStyles.walletTileName}>{senderName()}</span>
+                      <span class={walletStyles.walletTileSub} title={review().sender}>
+                        {shortAddr(review().sender)}
+                      </span>
+                    </span>
+                  </span>
+                  <Show when={balance() !== undefined}>
+                    <span
+                      title={balance() === null ? "Not funded on this chain" : `${balance() ?? "0"} KDA`}
+                      class={
+                        unfunded()
+                          ? `${walletStyles.approvalBalanceBadge} ${walletStyles.approvalBalanceWarn}`
+                          : walletStyles.approvalBalanceBadge
+                      }
+                    >
+                      {formatCompactKda(balance() ?? null)}
+                    </span>
+                  </Show>
+                </div>
+
+                {/* Pre-sign gas guard when sender has no balance on this chain */}
+                <Show when={unfunded()}>
+                  <InlineAlert
+                    tone="warning"
+                    title={`Insufficient gas on Chain ${review().chain}`}
+                  >
+                    <Stack gap={1.5}>
+                      <Text as="p" size="xs">
+                        {`${senderName()} has no KDA on Chain ${review().chain} to pay the gas fee (up to ${review().maxFee} KDA).`}
+                      </Text>
+                      <Show when={fundError() !== null}>
+                        <Text as="p" size="xs" color="danger">
+                          {fundError() ?? ""}
+                        </Text>
+                      </Show>
+                      <Show when={req.onFundSender !== undefined}>
+                        <div>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            isDisabled={funding()}
+                            onPress={() => void fundNow()}
+                          >
+                            <HandCoins size={13} aria-hidden="true" />
+                            {funding() ? "Funding…" : `Fund ${senderName()} +20 KDA`}
+                          </Button>
+                        </div>
+                      </Show>
+                    </Stack>
+                  </InlineAlert>
+                </Show>
+
+                {/* Structured permissions / capabilities */}
+                <For each={heldSigners()}>
+                  {(signer) => (
+                    <Stack gap={1}>
+                      <span class={walletStyles.connectSectionLabel}>
+                        {`Permissions (${signer.held ?? ""})`}
+                      </span>
+                      <Show
+                        when={!signer.unrestricted}
+                        fallback={
+                          <InlineAlert tone="warning" title="Unrestricted signature">
+                            This signature has no scoped capabilities and can authorize any guard check for its key.
+                          </InlineAlert>
+                        }
+                      >
+                        <div class={walletStyles.approvalCapList}>
+                          <For each={signer.caps}>
+                            {(cap) => {
+                              const desc = describeCapability(
+                                cap.name,
+                                cap.args,
+                                review().maxFee,
+                              );
+                              return (
+                                <div class={walletStyles.approvalCapItem}>
+                                  <span class={walletStyles.walletTileText}>
+                                    <span class={walletStyles.approvalCapTitle}>{desc.title}</span>
+                                    <span class={walletStyles.approvalCapDesc}>{desc.detail}</span>
+                                  </span>
+                                  <span class={walletStyles.approvalCapChip} title={desc.raw}>
+                                    {cap.name}
+                                  </span>
+                                </div>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </Show>
+                    </Stack>
+                  )}
+                </For>
+
+                {/* Collapsible raw Pact expression & technical details */}
+                <Show when={intent().kind !== "raw"}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    class={walletStyles.approvalDisclosureBtn}
+                    onClick={() => toggleRaw(review().hash)}
+                  >
+                    <span>
+                      {showRaw() ? "Hide raw Pact payload" : "View raw Pact payload & gas details"}
+                    </span>
+                    {showRaw() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </button>
+                </Show>
+
+                <Show when={showRaw()}>
+                  <Stack gap={2}>
+                    <div class={walletStyles.approvalCodeCard}>
+                      <div class={walletStyles.approvalCodeHead}>
+                        <span>Pact expression</span>
+                        <IconButton
+                          label="Copy Pact code"
+                          size="xs"
+                          variant="ghost"
+                          onPress={() => copyCode(review().hash, review().code)}
+                        >
+                          {copiedHash() === review().hash ? <Check /> : <Copy />}
+                        </IconButton>
+                      </div>
+                      <div class={walletStyles.approvalCodeBox}>{review().code}</div>
+                    </div>
+
+                    <div class={walletStyles.approvalMetaGrid}>
+                      <div class={walletStyles.approvalMetaCell}>
+                        <span class={walletStyles.approvalMetaLabel}>Gas limit</span>
+                        <span class={walletStyles.approvalMetaValue}>
+                          {`${review().gasLimit.toLocaleString()} @ ${review().gasPrice}`}
+                        </span>
+                      </div>
+                      <div class={walletStyles.approvalMetaCell}>
+                        <span class={walletStyles.approvalMetaLabel}>Max fee</span>
+                        <span class={walletStyles.approvalMetaValue}>
+                          {`${review().maxFee} KDA`}
+                        </span>
+                      </div>
+                    </div>
+
+                    <ValueInspector
+                      aria-label="Message data"
+                      name="data"
+                      openLevels={0}
+                      value={inspectedOf(review().data)}
+                    />
+                  </Stack>
+                </Show>
               </Stack>
             );
           }}

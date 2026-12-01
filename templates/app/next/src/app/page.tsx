@@ -26,7 +26,9 @@ function createWalletRegistry(): WalletRegistry {
     void localWallet.holdDevAccounts(devGlobal.accounts);
     injectDevWalletProvider(localWallet, { urls: [network.url] });
   }
-  return new WalletRegistry([eckoWallet(), chainweaverWallet()], { storage: null });
+  return new WalletRegistry([eckoWallet(), chainweaverWallet()], {
+    storageKey: "pact-app:{{name}}:wallet",
+  });
 }
 
 const client = createClient(network);
@@ -100,9 +102,11 @@ export default function Page() {
     const handle = mountAccountPicker(el, {
       registry,
       networkId: network.id,
+      branding: { appName: "{{name}}" },
       onConnectOpenChange: setConnectOpen,
     });
     pickerHandle.current = handle;
+    void registry.reconnect(network.id).catch(() => {});
     return () => {
       handle();
       pickerHandle.current = null;

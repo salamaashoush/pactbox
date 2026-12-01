@@ -237,6 +237,13 @@ export interface CodegenIssue {
   readonly col?: number;
 }
 
+/** Summary returned by Playground.importChainState after replaying persisted rounds. */
+export interface ChainStateRestore {
+  readonly graph: string;
+  readonly restoredBlocks: number;
+  readonly restoredTransactions: number;
+}
+
 export interface CodegenResult {
   readonly files: Readonly<Record<string, string>>;
   readonly errors: readonly CodegenIssue[];
@@ -304,6 +311,8 @@ export declare class Playground {
   devAccounts(): DevNetwork;
   plan(network: string): DeployReport;
   resetNetwork(): void;
+  exportChainState(): string | null;
+  importChainState(stateJson: string): ChainStateRestore;
   local(request: string, preflight: boolean): Record<string, unknown>;
   localRaw(chain: number, body: string, preflight: boolean, skipSignatures: boolean): Record<string, unknown>;
   sendRaw(chain: number, body: string): Record<string, unknown>;

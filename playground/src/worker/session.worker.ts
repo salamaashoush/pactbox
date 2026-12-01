@@ -183,6 +183,10 @@ void import("../pact/wasm.ts")
         case "resetNetwork":
           p.resetNetwork();
           return null;
+        case "exportChainState":
+          return orError(() => p.exportChainState());
+        case "importChainState":
+          return orError(() => p.importChainState(request.params[0]));
         case "local":
           return orError(() => p.local(request.params[0], request.params[1]));
         case "localRaw":

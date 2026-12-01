@@ -299,6 +299,12 @@ interface Methods {
   codegen: [[options?: { declaredOnly?: boolean; runtime?: "wasm" | "node" }], CodegenAnswer];
   plan: [[network: string], DeployReport];
   resetNetwork: [[], null];
+  exportChainState: [[], string | null | { error: string }];
+  importChainState: [
+    [stateJson: string],
+    | { graph: string; restoredBlocks: number; restoredTransactions: number }
+    | { error: string },
+  ];
   local: [[request: string, preflight: boolean], ChainResult];
   localRaw: [
     [chain: number, body: string, preflight: boolean, skipSignatures: boolean],

@@ -89,6 +89,48 @@ export interface WalletTransferRequest {
   readonly chain: number;
 }
 
+export type WalletThemePresetName = "default" | "midnight" | "kadena" | "emerald" | "violet" | "minimal";
+export type WalletThemeMode = "auto" | "light" | "dark";
+export type WalletRadiusPreset = "none" | "sm" | "md" | "lg" | "full" | (string & {});
+
+export interface WalletUiTheme {
+  readonly preset?: WalletThemePresetName;
+  readonly mode?: WalletThemeMode;
+  readonly base?: string;
+  readonly accent?: string;
+  readonly accentColor?: string;
+  readonly accentForeground?: string;
+  readonly surface?: "solid" | "glass";
+  readonly radius?: WalletRadiusPreset;
+  readonly density?: "compact" | "comfortable";
+  readonly fontFamily?: string;
+  readonly monoFontFamily?: string;
+  readonly tokens?: {
+    readonly light?: Readonly<Record<string, string>>;
+    readonly dark?: Readonly<Record<string, string>>;
+  };
+}
+
+export interface WalletUiBranding {
+  readonly appName?: string;
+  readonly appIcon?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly connectLabel?: string;
+  readonly disclaimer?: string;
+  readonly learnMoreUrl?: string;
+  readonly triggerVariant?: "pill" | "rounded" | "minimal";
+  readonly showBalance?: boolean;
+  readonly showAvatar?: boolean;
+  readonly showNetwork?: boolean;
+  readonly walletDescriptions?: Readonly<Record<string, string>>;
+  readonly walletIcons?: Readonly<Record<string, string>>;
+}
+
+export declare const WALLET_THEME_PRESETS: Readonly<Record<WalletThemePresetName, WalletUiTheme>>;
+export declare function createWalletTheme(input?: WalletUiTheme | WalletThemePresetName): WalletUiTheme;
+export declare function buildWalletThemeCss(input?: WalletUiTheme | WalletThemePresetName, scope?: string): string;
+
 export interface WalletViewProps {
   wallet: DevWallet;
   accounts: readonly DevAccount[];
@@ -104,6 +146,10 @@ export interface WalletViewProps {
   version: number;
 }
 
+export type ThemedWalletViewProps = WalletViewProps & {
+  readonly theme?: WalletUiTheme | WalletThemePresetName;
+};
+
 export interface ConnectDialogProps {
   readonly registry: WalletRegistry;
   readonly networkId: string;
@@ -111,6 +157,8 @@ export interface ConnectDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly onConnected?: (walletId: string) => void;
   readonly pairingUri?: string | null;
+  readonly branding?: WalletUiBranding;
+  readonly theme?: WalletUiTheme | WalletThemePresetName;
 }
 
 export interface AccountPickerProps {
@@ -120,6 +168,8 @@ export interface AccountPickerProps {
   readonly pairingUri?: string | null;
   readonly connectOpen?: boolean;
   readonly onConnectOpenChange?: (open: boolean) => void;
+  readonly branding?: WalletUiBranding;
+  readonly theme?: WalletUiTheme | WalletThemePresetName;
 }
 
 export interface ConnectionApprovalRequest {
@@ -145,7 +195,7 @@ export declare function approveSigning(reviews: readonly Review[]): Promise<bool
 export declare function approveExternalSigning(req: ExternalSigningRequest): Promise<ExternalSigningResult>;
 export declare function requestConnection(req: ConnectionApprovalRequest): Promise<readonly import("@pact-toolbox/wallet").Account[] | null>;
 export declare function requestUnlock(wallet: DevWallet, names: readonly string[]): Promise<boolean>;
-export declare function mountDevWallet(container: HTMLElement | undefined, props: WalletViewProps): MountHandle<WalletViewProps>;
+export declare function mountDevWallet(container: HTMLElement | undefined, props: ThemedWalletViewProps): MountHandle<ThemedWalletViewProps>;
 export declare function mountConnectDialog(container: HTMLElement | undefined, props: ConnectDialogProps): MountHandle<ConnectDialogProps>;
 export declare function mountAccountPicker(container: HTMLElement | undefined, props: AccountPickerProps): MountHandle<AccountPickerProps>;
 export declare function registerWalletElements(): void;
