@@ -293,6 +293,45 @@ describe("eckoWallet", () => {
     // Signing while disconnected throws WalletError.
     await assert.rejects(() => wallet.sign([cmd]), (err) => err.name === "WalletError");
   });
+
+  it("explains the active network mismatch when eckoWALLET rejects kda_connect with Network invalid", async () => {
+    const provider = {
+      isKadena: true,
+      async request(args) {
+        if (args.method === "kda_connect") {
+          return { status: "fail", message: "Network invalid" };
+        }
+        if (args.method === "kda_getNetwork") {
+          return { name: "Mainnet", networkId: "mainnet01", url: "https://api.chainweb.com" };
+        }
+        throw new Error(`unexpected method ${args.method}`);
+      },
+    };
+    const wallet = eckoWallet({ provider: () => provider, detectTimeoutMs: 0, runtime });
+    await assert.rejects(
+      () => wallet.connect("development"),
+      (err) =>
+        err.name === "WalletError" &&
+        err.message.includes("Mainnet (mainnet01)") &&
+        err.message.includes('"development"'),
+    );
+
+    // Falls back gracefully when kda_getNetwork is unavailable (e.g. locked wallet).
+    const lockedProvider = {
+      isKadena: true,
+      async request(args) {
+        if (args.method === "kda_connect") {
+          return { status: "fail", message: "Network invalid" };
+        }
+        throw new Error("Wallet locked");
+      },
+    };
+    const lockedWallet = eckoWallet({ provider: () => lockedProvider, detectTimeoutMs: 0, runtime });
+    await assert.rejects(
+      () => lockedWallet.connect("development"),
+      (err) => err.name === "WalletError" && err.message.includes('"development"'),
+    );
+  });
 });
 
 describe("chainweaverWallet", () => {

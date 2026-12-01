@@ -190,9 +190,42 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
     async connect(networkId: string): Promise<readonly Account[]> {
       const rt = await resolveRuntime(options.runtime);
       const provider = requireProvider(rt);
+      const makeNetworkMismatchError = async () => {
+        let activeLabel: string | undefined;
+        try {
+          const netRes = await provider.request({ method: "kda_getNetwork" });
+          const info = toNetworkInfo(netRes, "");
+          if (info.networkId) {
+            activeLabel =
+              info.networkName && info.networkName !== info.networkId
+                ? `${info.networkName} (${info.networkId})`
+                : info.networkId;
+          }
+        } catch {
+          // Ignore if eckoWALLET is locked or refuses kda_getNetwork.
+        }
+        const detail =
+          activeLabel !== undefined
+            ? `eckoWALLET is on ${activeLabel}, but this app uses "${networkId}". Switch networks in the eckoWALLET extension and try again.`
+            : `eckoWALLET does not match network "${networkId}". Open eckoWALLET, switch to (or add) "${networkId}", and try again.`;
+        return makeWalletError(detail, rt);
+      };
       try {
         const res = await provider.request({ method: "kda_connect", networkId });
-        checkStatus(res, "eckoWALLET connection was rejected", rt);
+        if (
+          res !== null &&
+          typeof res === "object" &&
+          (res as EckoStatusResponse).status === "fail"
+        ) {
+          const rawMsg =
+            (res as EckoStatusResponse).message ??
+            (res as EckoStatusResponse).error ??
+            "eckoWALLET connection was rejected";
+          if (/network/i.test(rawMsg)) {
+            throw await makeNetworkMismatchError();
+          }
+          throw makeWalletError(rawMsg, rt);
+        }
         const accountRes = await provider.request({ method: "kda_requestAccount", networkId });
         const account = toAccount(accountRes, networkId, rt);
         connectedNetwork = networkId;
@@ -200,7 +233,11 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
         return [account];
       } catch (error) {
         if (error instanceof Error && error.name === "WalletError") throw error;
-        throw makeWalletError(error instanceof Error ? error.message : String(error), rt);
+        const raw = error instanceof Error ? error.message : String(error);
+        if (/network/i.test(raw)) {
+          throw await makeNetworkMismatchError();
+        }
+        throw makeWalletError(raw, rt);
       }
     },
     async disconnect(): Promise<void> {
