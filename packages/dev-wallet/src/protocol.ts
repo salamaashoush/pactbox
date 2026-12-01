@@ -10,10 +10,17 @@ export interface WalletLogEntry {
   readonly reason: string | null;
   /** Signed with no prompt: a development account on the local network. */
   readonly silent: boolean;
+  /** Optional sender account from the reviewed command. */
+  readonly sender?: string | null;
+  /** Optional Pact code snippet from the reviewed command. */
+  readonly code?: string | null;
 }
 
 /** Decides, per command, whether to sign what the wallet was asked. */
 export type Approver = (reviews: readonly Review[]) => Promise<readonly boolean[]>;
+
+/** Called when a sign request needs one or more sealed stored keys to be unlocked first. */
+export type UnlockRequester = (names: readonly string[]) => Promise<boolean>;
 
 /** The wallet worker's RPC methods: parameters and answer. */
 export interface WalletMethods {

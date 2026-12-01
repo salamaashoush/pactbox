@@ -9,8 +9,13 @@
       "types": "./src/index.ts",
       "barq": "./src/index.ts",
       "bun": "./src/index.ts",
-      "default": "./src/index.ts"
-    }
+      "default": "./dist/elements.js"
+    },
+    "./elements": {
+      "types": "./dist/elements.d.ts",
+      "default": "./dist/elements.js"
+    },
+    "./styles.css": "./dist/styles.css"
   },
   "peerDependencies": {
     "@barqjs/arc": ">=0.2.0-next.3",

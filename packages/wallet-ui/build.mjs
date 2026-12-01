@@ -1,0 +1,142 @@
+// Builds `@pact-toolbox/wallet-ui` framework-agnostic Shadow DOM / Custom Elements
+// bundle into `packages/wallet-ui/dist` so React, Next.js, Rsbuild, and Vanilla apps
+// can import `@pact-toolbox/wallet-ui` or `@pact-toolbox/wallet-ui/elements` without
+// needing a Barq compiler.
+
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, "../..");
+const playgroundNodeModules = join(repoRoot, "playground", "node_modules");
+
+const cargo = readFileSync(join(repoRoot, "Cargo.toml"), "utf8");
+const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo)[1];
+
+const { build } = await import(pathToFileURL(join(playgroundNodeModules, "vite", "dist", "node", "index.js")).href);
+const barqMod = await import(pathToFileURL(join(playgroundNodeModules, "@barqjs", "vite", "dist", "index.js")).href);
+const barq = barqMod.default ?? barqMod.barq;
+
+const dist = join(here, "dist");
+rmSync(dist, { recursive: true, force: true });
+
+const playgroundImporter = join(repoRoot, "playground", "src", "main.tsx");
+
+function resolveFromPlayground() {
+  return {
+    name: "wallet-ui:resolve-from-playground",
+    async resolveId(source, importer, opts) {
+      if (!importer || source.startsWith(".") || source.startsWith("/") || source.startsWith("\0")) {
+        return null;
+      }
+      if (source === "@pact-toolbox/dev-wallet" || source === "@pact-toolbox/wallet") {
+        return null;
+      }
+      const direct = await this.resolve(source, importer, { ...opts, skipSelf: true });
+      if (direct) return direct;
+      return this.resolve(source, playgroundImporter, { ...opts, skipSelf: true });
+    },
+  };
+}
+
+await build({
+  configFile: false,
+  root: join(repoRoot, "playground"),
+  plugins: [barq(), resolveFromPlayground()],
+  build: {
+    outDir: dist,
+    emptyOutDir: true,
+    target: "es2022",
+    minify: true,
+    cssCodeSplit: false,
+    lib: {
+      entry: join(here, "src", "elements.ts"),
+      formats: ["es"],
+      fileName: () => "elements.js",
+      cssFileName: "styles",
+    },
+    rollupOptions: {
+      external: ["@pact-toolbox/dev-wallet", "@pact-toolbox/wallet"],
+    },
+  },
+});
+
+const dts = `import type { DevAccount, DevWallet, Review } from "@pact-toolbox/dev-wallet";
+import type { WalletRegistry } from "@pact-toolbox/wallet";
+
+export declare const FUND_AMOUNT: "20.0";
+
+export interface WalletTransferRequest {
+  readonly from: string;
+  readonly fromKey: string;
+  readonly to: string;
+  readonly amount: string;
+  readonly chain: number;
+}
+
+export interface WalletViewProps {
+  wallet: DevWallet;
+  accounts: readonly DevAccount[];
+  chains: readonly number[];
+  chain: number;
+  activeAccount?: string;
+  onSelectAccount?: (name: string) => void;
+  networkLabel?: string;
+  balances: (accounts: readonly string[]) => Promise<ReadonlyMap<string, (string | null)[]>>;
+  total: (values: readonly string[]) => Promise<string | null>;
+  fund?: (account: string, key: string, chain: number) => Promise<void>;
+  transfer?: (request: WalletTransferRequest) => Promise<void>;
+  version: number;
+}
+
+export interface ConnectDialogProps {
+  readonly registry: WalletRegistry;
+  readonly networkId: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onConnected?: (walletId: string) => void;
+  readonly pairingUri?: string | null;
+}
+
+export interface AccountPickerProps {
+  readonly registry: WalletRegistry;
+  readonly networkId: string;
+  readonly balance?: string;
+  readonly pairingUri?: string | null;
+}
+
+export declare function approveSigning(reviews: readonly Review[]): Promise<boolean[]>;
+export declare function requestUnlock(wallet: DevWallet, names: readonly string[]): Promise<boolean>;
+export declare function mountDevWallet(container: HTMLElement | undefined, props: WalletViewProps): () => void;
+export declare function mountConnectDialog(container: HTMLElement | undefined, props: ConnectDialogProps): () => void;
+export declare function mountAccountPicker(container: HTMLElement | undefined, props: AccountPickerProps): () => void;
+export declare function registerWalletElements(): void;
+`;
+
+writeFileSync(join(dist, "elements.d.ts"), dts);
+
+writeFileSync(
+  join(dist, "package.json"),
+  `${JSON.stringify(
+    {
+      name: "@pact-toolbox/wallet-ui",
+      description:
+        "Framework-agnostic Kadena wallet UI (connect dialog, account picker, signing approval, and dev wallet panel) in an isolated shadow root",
+      version,
+      type: "module",
+      license: "BSD-3-Clause",
+      exports: {
+        ".": { types: "./elements.d.ts", default: "./elements.js" },
+        "./elements": { types: "./elements.d.ts", default: "./elements.js" },
+        "./styles.css": "./styles.css",
+      },
+      dependencies: {
+        "@pact-toolbox/dev-wallet": `^${version}`,
+        "@pact-toolbox/wallet": `^${version}`,
+      },
+    },
+    null,
+    2,
+  )}\n`,
+);

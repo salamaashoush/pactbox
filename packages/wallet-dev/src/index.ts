@@ -36,10 +36,11 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
     if (!isLocal && !(isTestnet && devWallet.testnet)) {
       return [];
     }
+    const devByPub = new Map(devWallet.devAccounts.map((a) => [a.public, a]));
     return devWallet.held
-      .filter((k) => isLocal || !k.dev)
+      .filter((k) => !k.dev || (isLocal && (devByPub.size === 0 || devByPub.has(k.public))))
       .map((k) => ({
-        accountName: `k:${k.public}`,
+        accountName: (k.dev ? devByPub.get(k.public)?.account : undefined) ?? `k:${k.public}`,
         label: k.name,
         networkId,
         contract: "coin",
@@ -112,3 +113,12 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
     },
   };
 }
+
+export {
+  PLAYGROUND_WALLET_CHANNEL,
+  attachDevWalletBridge,
+  playgroundWallet,
+  type BridgeTransport,
+  type DevWalletBridgeOptions,
+  type PlaygroundWalletOptions,
+} from "./bridge.js";

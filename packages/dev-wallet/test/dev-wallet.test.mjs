@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { DevWallet, TESTNET, inlineBackend, memoryStore, workerBackend } from "@pact-toolbox/dev-wallet";
-import { devWalletAdapter } from "@pact-toolbox/wallet-dev";
+import { attachDevWalletBridge, devWalletAdapter, playgroundWallet } from "@pact-toolbox/wallet-dev";
 
 const runtimePath = process.env.PACT_RUNTIME;
 if (!runtimePath) throw new Error("PACT_RUNTIME must point at dist/wasm or dist/node");
@@ -172,5 +172,156 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     // Subsequent calls reject immediately without spawning a zombie worker.
     await assert.rejects(() => backend.call("held"), /destroyed/);
     assert.equal(spawnedCount, 2);
+  });
+
+  it("supports exportRecord round-trip, inline onUnlockRequest, persisted log, and partial approval", async () => {
+    const storageMap = new Map();
+    const settingsStorage = {
+      getItem: (k) => storageMap.get(k) ?? null,
+      setItem: (k, v) => {
+        storageMap.set(k, v);
+      },
+    };
+    const localNet = runtime.network("development", { url: "http://127.0.0.1:1848", local: true });
+    const wallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage,
+      backend: inlineBackend(),
+    });
+
+    const created = await wallet.create("backup-key", "secret-pass");
+    const exportedJson = await wallet.exportRecord("backup-key");
+    assert.equal(exportedJson, created.record);
+
+    // Import into a brand-new DevWallet instance and test inline unlock during sign().
+    const wallet2 = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage,
+      backend: inlineBackend(),
+    });
+    const imported = await wallet2.import(exportedJson);
+    assert.equal(imported.public, created.public);
+    assert.equal(wallet2.held.some((k) => k.name === "backup-key"), false);
+
+    let promptedNames = null;
+    wallet2.onUnlockRequest(async (names) => {
+      promptedNames = [...names];
+      await wallet2.unlock("backup-key", "secret-pass");
+      return true;
+    });
+    // Approve first command, decline second in a 2-command batch.
+    wallet2.onApproval(async (reviews) => reviews.map((_, idx) => idx === 0));
+
+    const adapter2 = devWalletAdapter(wallet2, { runtime });
+    await adapter2.connect("development");
+
+    const cmd1 = cmdFor(created.public, localNet);
+    const cmd2 = cmdFor(created.public, localNet);
+    await assert.rejects(
+      () => adapter2.sign([cmd1, cmd2]),
+      (err) => err.name === "WalletError",
+    );
+    assert.deepEqual(promptedNames, ["backup-key"]);
+    assert.equal(wallet2.held.some((k) => k.name === "backup-key"), true);
+
+    // Log persisted to settingsStorage & restored on a fresh instance, and clearLog clears it.
+    assert.ok(wallet2.log.length >= 2);
+    const wallet3 = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage,
+      backend: inlineBackend(),
+    });
+    assert.equal(wallet3.log.length, wallet2.log.length);
+    wallet3.clearLog();
+    assert.equal(wallet3.log.length, 0);
+
+    wallet.destroy();
+    wallet2.destroy();
+    wallet3.destroy();
+  });
+
+  it("bridges DevWallet across contexts via attachDevWalletBridge and playgroundWallet()", async () => {
+    const devKey = runtime.keygen();
+    const localNet = runtime.network("development", { url: "http://127.0.0.1:1848", local: true });
+    const hostWallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    await hostWallet.holdDevAccounts([
+      {
+        name: "alice",
+        account: `k:${devKey.publicKey}`,
+        public: devKey.publicKey,
+        secret: devKey.secretKey,
+      },
+    ]);
+
+    // Paired in-memory BridgeTransport simulating iframe <-> host window postMessage.
+    const hostListeners = new Set();
+    const clientListeners = new Set();
+    const hostTransport = {
+      postMessage(msg) {
+        for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
+      },
+      onMessage(fn) {
+        hostListeners.add(fn);
+        return () => hostListeners.delete(fn);
+      },
+    };
+    const clientTransport = {
+      postMessage(msg) {
+        for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
+      },
+      onMessage(fn) {
+        clientListeners.add(fn);
+        return () => clientListeners.delete(fn);
+      },
+    };
+
+    const detach = attachDevWalletBridge(hostWallet, {
+      transport: hostTransport,
+      urls: [localNet.url],
+      walletName: "Test Playground Wallet",
+    });
+    const clientWallet = playgroundWallet({
+      transport: clientTransport,
+      runtime,
+    });
+
+    assert.equal(await clientWallet.detect(), true);
+    const accounts = await clientWallet.connect("development");
+    assert.equal(accounts.length, 1);
+    assert.equal(accounts[0].accountName, `k:${devKey.publicKey}`);
+    assert.equal(accounts[0].label, "alice");
+
+    const net = await clientWallet.network();
+    assert.equal(net.networkId, "development");
+    assert.deepEqual(net.urls, [localNet.url]);
+
+    // Sign a command through the bridge and verify signature in Rust.
+    const cmd = cmdFor(devKey.publicKey, localNet);
+    const [signed] = await clientWallet.sign([cmd]);
+    assert.equal(runtime.isSigned(signed), true);
+
+    // Account change events propagate across the bridge.
+    let changeEvents = 0;
+    const off = clientWallet.on("accounts", () => {
+      changeEvents++;
+    });
+    await hostWallet.create("extra", "pw");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(changeEvents >= 1);
+    const updated = await clientWallet.accounts();
+    assert.equal(updated.length, 2);
+
+    off();
+    await clientWallet.disconnect();
+    detach();
+    hostWallet.destroy();
   });
 });

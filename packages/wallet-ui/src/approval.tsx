@@ -11,7 +11,7 @@ import {
   confirm,
 } from "@barqjs/arc";
 import { For, Show, createSignal } from "@barqjs/core";
-import type { Review } from "@pact-toolbox/dev-wallet";
+import type { DevWallet, Review } from "@pact-toolbox/dev-wallet";
 
 import { walletStyles } from "./styles.ts";
 import { inspectedOf } from "./values.ts";
@@ -163,4 +163,53 @@ export async function approveSigning(reviews: readonly Review[]): Promise<boolea
     if (r.verdict === "silent") return true;
     return multi ? chosen.has(r.hash) : true;
   });
+}
+
+/**
+ * Prompts the user inline to unlock one or more sealed stored keys when a
+ * signing request references them. Returns `true` if every requested key was
+ * unlocked, `false` if the user cancelled.
+ */
+export async function requestUnlock(
+  wallet: DevWallet,
+  names: readonly string[],
+): Promise<boolean> {
+  for (const name of names) {
+    let lastError: string | null = null;
+    let unlocked = false;
+    while (!unlocked) {
+      const [passphrase, setPassphrase] = createSignal("");
+      const errorText = lastError;
+      const yes = await confirm({
+        title: `Unlock key "${name}"`,
+        description: "This transaction needs a signature from a sealed wallet key.",
+        confirmLabel: "Unlock",
+        cancelLabel: "Cancel",
+        details: () => (
+          <Stack gap={2}>
+            <Show when={errorText !== null}>
+              <InlineAlert tone="danger">{errorText ?? ""}</InlineAlert>
+            </Show>
+            <input
+              type="password"
+              aria-label={`Passphrase for ${name}`}
+              placeholder="Enter key passphrase…"
+              autoComplete="current-password"
+              class={walletStyles.unlockInput}
+              value={passphrase()}
+              onInput={(e) => setPassphrase(e.currentTarget.value)}
+            />
+          </Stack>
+        ),
+      });
+      if (!yes) return false;
+      try {
+        await wallet.unlock(name, passphrase());
+        unlocked = true;
+      } catch (err) {
+        lastError = String(err).replace(/^Error: /, "");
+      }
+    }
+  }
+  return true;
 }

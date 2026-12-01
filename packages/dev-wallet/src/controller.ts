@@ -1,6 +1,6 @@
 import { type WalletBackend, inlineBackend, workerBackend } from "./backend.js";
 import type { DevAccount, HeldKey, Review } from "./native.js";
-import type { Approver, WalletLogEntry } from "./protocol.js";
+import type { Approver, UnlockRequester, WalletLogEntry } from "./protocol.js";
 import { type RecordStore, type StoredRecord, indexedDbStore, memoryStore } from "./store.js";
 
 /** The one public network besides the local one this wallet can be turned on for. */
@@ -16,10 +16,12 @@ export interface DevWalletOptions {
   readonly local?: string;
   /** Persistent store for sealed keystore records; defaults to IndexedDB in browsers, in-memory otherwise. */
   readonly store?: RecordStore;
-  /** Key-value store for settings (testnet opt-in); defaults to `localStorage` when available. */
+  /** Key-value store for settings (testnet opt-in) and persisted log; defaults to `localStorage` when available. */
   readonly settingsStorage?: SettingsStorage | null;
   /** Storage key for settings; defaults to `"pact-toolbox-dev-wallet-settings"`. */
   readonly settingsKey?: string;
+  /** Storage key for persisted signing log; defaults to `"pact-toolbox-dev-wallet-log"`. */
+  readonly logKey?: string;
   /** Rust wallet transport; defaults to a dedicated Web Worker when `Worker` exists, inline otherwise. */
   readonly backend?: WalletBackend;
   /** Custom worker factory when using the default worker transport. */
@@ -31,6 +33,8 @@ interface Settings {
 }
 
 const DEFAULT_SETTINGS_KEY = "pact-toolbox-dev-wallet-settings";
+const DEFAULT_LOG_KEY = "pact-toolbox-dev-wallet-log";
+const MAX_PERSISTED_LOG = 100;
 
 function defaultSettingsStorage(): SettingsStorage | null {
   try {
@@ -61,6 +65,38 @@ function readSettings(storage: SettingsStorage | null, key: string): Settings {
   }
 }
 
+function readLog(storage: SettingsStorage | null, key: string): WalletLogEntry[] {
+  try {
+    const raw = storage?.getItem(key);
+    if (raw === null || raw === undefined) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as WalletLogEntry[]).slice(-MAX_PERSISTED_LOG) : [];
+  } catch {
+    return [];
+  }
+}
+
+function requestedPubKeys(request: string): Set<string> {
+  const keys = new Set<string>();
+  try {
+    const parsed = JSON.parse(request) as {
+      cmdSigDatas?: { sigs?: { pubKey?: string }[] }[];
+      commandSigDatas?: { sigs?: { pubKey?: string }[] }[];
+    };
+    const items = parsed.cmdSigDatas ?? parsed.commandSigDatas ?? [];
+    for (const item of items) {
+      for (const sig of item.sigs ?? []) {
+        if (typeof sig.pubKey === "string" && sig.pubKey.length > 0) {
+          keys.add(sig.pubKey);
+        }
+      }
+    }
+  } catch {
+    // Let Rust report malformed JSON via review().
+  }
+  return keys;
+}
+
 /**
  * The standalone development wallet: holds the local network's published
  * development accounts plus sealed keystore records (`pact` keystore v1 format)
@@ -75,12 +111,14 @@ export class DevWallet {
   readonly #store: RecordStore;
   readonly #settingsStorage: SettingsStorage | null;
   readonly #settingsKey: string;
+  readonly #logKey: string;
   readonly #backend: WalletBackend;
   #dev: readonly DevAccount[] = [];
   #approver: Approver | undefined;
+  #unlockRequester: UnlockRequester | undefined;
   readonly #listeners = new Set<() => void>();
   #held: readonly HeldKey[] = [];
-  readonly #log: WalletLogEntry[] = [];
+  readonly #log: WalletLogEntry[];
   #testnet: boolean;
   #ready: Promise<void>;
 
@@ -90,8 +128,10 @@ export class DevWallet {
     this.#store = opts.store ?? defaultRecordStore();
     this.#settingsStorage = opts.settingsStorage === undefined ? defaultSettingsStorage() : opts.settingsStorage;
     this.#settingsKey = opts.settingsKey ?? DEFAULT_SETTINGS_KEY;
+    this.#logKey = opts.logKey ?? DEFAULT_LOG_KEY;
     this.#backend = opts.backend ?? defaultBackend(opts.spawnWorker);
     this.#testnet = readSettings(this.#settingsStorage, this.#settingsKey).testnet;
+    this.#log = readLog(this.#settingsStorage, this.#logKey);
     this.#ready = this.#init();
     this.#ready.catch(() => {
       // Observed by every awaited wallet operation; avoid unhandled rejection on construction.
@@ -131,8 +171,26 @@ export class DevWallet {
     this.#approver = approver;
   }
 
+  /** Sets the callback invoked when a signing request references sealed keys that need unlocking. */
+  onUnlockRequest(requester: UnlockRequester): void {
+    this.#unlockRequester = requester;
+  }
+
+  /** Clears the signing history log. */
+  clearLog(): void {
+    if (this.#log.length === 0) return;
+    this.#log.length = 0;
+    this.#persistLog();
+    this.#changed();
+  }
+
   get held(): readonly HeldKey[] {
     return this.#held;
+  }
+
+  /** The local network's development accounts currently held by this wallet. */
+  get devAccounts(): readonly DevAccount[] {
+    return this.#dev;
   }
 
   get log(): readonly WalletLogEntry[] {
@@ -206,6 +264,13 @@ export class DevWallet {
     return stored;
   }
 
+  /** Returns the sealed keystore v1 JSON string for `name` for backup/export. */
+  async exportRecord(name: string): Promise<string> {
+    const stored = (await this.#store.list()).find((r) => r.name === name);
+    if (stored === undefined) throw new Error(`no key named ${name}`);
+    return stored.record;
+  }
+
   /** Removes a stored key record and locks the wallet so the opened key is forgotten. */
   async forget(name: string): Promise<void> {
     await this.#store.delete(name);
@@ -243,6 +308,19 @@ export class DevWallet {
    */
   async sign(request: string): Promise<string> {
     await this.#ready;
+    if (this.#unlockRequester !== undefined) {
+      const requested = requestedPubKeys(request);
+      if (requested.size > 0) {
+        const openKeys = new Set(this.#held.map((k) => k.public));
+        const stored = await this.#store.list();
+        const sealedNeeded = stored
+          .filter((r) => requested.has(r.public) && !openKeys.has(r.public))
+          .map((r) => r.name);
+        if (sealedNeeded.length > 0) {
+          await this.#unlockRequester(sealedNeeded);
+        }
+      }
+    }
     const reviews = await this.#backend.call("review", request);
     if ("error" in reviews) throw new Error(reviews.error);
     const asks = reviews.some((r) => r.verdict === "ask");
@@ -252,6 +330,17 @@ export class DevWallet {
     const response = await this.#backend.call("sign", request, approved);
     this.#record(reviews, approved, response);
     return response;
+  }
+
+  #persistLog(): void {
+    try {
+      this.#settingsStorage?.setItem(
+        this.#logKey,
+        JSON.stringify(this.#log.slice(-MAX_PERSISTED_LOG)),
+      );
+    } catch {
+      // Ignore storage write errors in restricted contexts.
+    }
   }
 
   #record(reviews: readonly Review[], approved: readonly boolean[], response: string): void {
@@ -276,12 +365,15 @@ export class DevWallet {
                 : "declined",
         reason: refused ?? (outcome?.result === "success" ? null : (outcome?.msg ?? null)),
         silent: review.verdict === "silent",
+        sender: review.sender,
+        code: review.code ? review.code.slice(0, 240) : null,
       });
     });
     const MAX_LOG = 500;
     if (this.#log.length > MAX_LOG) {
       this.#log.splice(0, this.#log.length - MAX_LOG);
     }
+    this.#persistLog();
     this.#changed();
   }
 }

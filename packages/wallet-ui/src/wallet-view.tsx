@@ -30,10 +30,12 @@ import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { ChevronRight } from "@barqjs/lucide/icons/chevron-right";
 import { Copy } from "@barqjs/lucide/icons/copy";
+import { Download } from "@barqjs/lucide/icons/download";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { KeyRound } from "@barqjs/lucide/icons/key-round";
 import { Lock } from "@barqjs/lucide/icons/lock";
 import { LockOpen } from "@barqjs/lucide/icons/lock-open";
+import { Send } from "@barqjs/lucide/icons/send";
 import { Trash2 } from "@barqjs/lucide/icons/trash-2";
 import { toast } from "@barqjs/ui/sonner";
 import {
@@ -49,6 +51,14 @@ import { walletStyles } from "./styles.ts";
 
 /** What the faucet gives a request, as Kadena's own wallet asks for. */
 export const FUND_AMOUNT = "20.0";
+
+export interface WalletTransferRequest {
+  readonly from: string;
+  readonly fromKey: string;
+  readonly to: string;
+  readonly amount: string;
+  readonly chain: number;
+}
 
 export interface WalletViewProps {
   wallet: DevWallet;
@@ -74,6 +84,10 @@ export interface WalletViewProps {
    * `key`; absent where the network has no faucet the host reaches.
    */
   fund?: (account: string, key: string, chain: number) => Promise<void>;
+  /**
+   * Optional KDA transfer handler; when provided, enables the Send KDA dialog.
+   */
+  transfer?: (request: WalletTransferRequest) => Promise<void>;
   /** Moves whenever the chains' state may have changed. */
   version: number;
 }
@@ -94,18 +108,43 @@ const LOOKS: Record<WalletLogEntry["outcome"], StatusIconKind> = {
   "no key": "warning",
 };
 
-function Section(props: { title: string; count?: number; children: Child }) {
+function Section(props: { title: string; count?: number; action?: Child; children: Child }) {
   return (
     <div>
       <div class={walletStyles.sectionBar}>
         <span class={walletStyles.sectionTitle}>{props.title}</span>
-        <Show when={props.count !== undefined && props.count > 0}>
-          <span class={walletStyles.sectionCount}>{props.count}</span>
-        </Show>
+        <div class={walletStyles.sectionActions}>
+          <Show when={props.count !== undefined && props.count > 0}>
+            <span class={walletStyles.sectionCount}>{props.count}</span>
+          </Show>
+          <Show when={props.action !== undefined}>{props.action}</Show>
+        </div>
       </div>
       {props.children}
     </div>
   );
+}
+
+function downloadJson(filename: string, contents: string): void {
+  const blob = new Blob([contents], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function shortTime(ms: number): string {
+  try {
+    return new Date(ms).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return "";
+  }
 }
 
 const short = (account: string): string =>
@@ -146,6 +185,8 @@ export function WalletView(props: WalletViewProps) {
   const [unlocking, setUnlocking] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
   const [importing, setImporting] = createSignal(false);
+  const [importingSecret, setImportingSecret] = createSignal(false);
+  const [sendingFrom, setSendingFrom] = createSignal<Row | undefined>();
   const [problem, setProblem] = createSignal<string | undefined>();
 
   async function reread(): Promise<void> {
@@ -245,8 +286,9 @@ export function WalletView(props: WalletViewProps) {
     },
   }));
 
-  function openUnlock(): void {
-    unlockForm.setFieldValue("key", sealed()[0] ?? "");
+  function openUnlock(keyName?: string): void {
+    unlockForm.setFieldValue("key", keyName ?? sealed()[0] ?? "");
+    unlockForm.setFieldValue("passphrase", "");
     setUnlocking(true);
   }
 
@@ -263,6 +305,7 @@ export function WalletView(props: WalletViewProps) {
     onSubmit: async ({ value, formApi }) => {
       try {
         await props.wallet.create(value.name, value.passphrase);
+        toast.success(`Created key ${value.name}`);
         setCreating(false);
         formApi.reset();
       } catch (error) {
@@ -273,15 +316,148 @@ export function WalletView(props: WalletViewProps) {
     },
   }));
 
+  const secretForm = useArcForm(() => ({
+    defaultValues: { name: "", secret: "", passphrase: "" },
+    onSubmit: async ({ value, formApi }) => {
+      const secret = value.secret.trim();
+      if (!/^[0-9a-fA-F]{64}$/.test(secret)) {
+        setServerErrors(formApi, {
+          fields: { secret: "Enter a 64-character hex Ed25519 secret key." },
+        });
+        return;
+      }
+      try {
+        await props.wallet.create(value.name, value.passphrase, secret);
+        toast.success(`Imported key ${value.name}`);
+        setImportingSecret(false);
+        formApi.reset();
+      } catch (error) {
+        setServerErrors(formApi, {
+          form: String(error).replace(/^Error: /, ""),
+        });
+      }
+    },
+  }));
+
+  const sendForm = useArcForm(() => ({
+    defaultValues: { to: "", amount: "1.0", chain: String(props.chain) },
+    onSubmit: async ({ value, formApi }) => {
+      const from = sendingFrom();
+      if (!from || props.transfer === undefined) return;
+      const recipient = value.to.trim();
+      const amount = value.amount.trim();
+      const chainNum = Number(value.chain);
+      if (!recipient) {
+        setServerErrors(formApi, {
+          fields: { to: "Enter a recipient account (e.g. k:... or bob)." },
+        });
+        return;
+      }
+      if (!/^\d+(\.\d+)?$/.test(amount) || Number(amount) <= 0) {
+        setServerErrors(formApi, {
+          fields: { amount: "Enter a positive KDA amount (e.g. 1.0)." },
+        });
+        return;
+      }
+      try {
+        await props.transfer({
+          from: from.account,
+          fromKey: from.public,
+          to: recipient,
+          amount,
+          chain: Number.isFinite(chainNum) ? chainNum : props.chain,
+        });
+        toast.success(`Sent ${amount} KDA to ${short(recipient)} on chain ${String(chainNum)}`);
+        setSendingFrom(undefined);
+        formApi.reset();
+      } catch (error) {
+        setServerErrors(formApi, {
+          form: String(error).replace(/^Error: /, ""),
+        });
+      }
+    },
+  }));
+
+  function openSend(row: Row): void {
+    const fallbackRecipient =
+      rows().find((r) => r.account !== row.account)?.account ?? "";
+    sendForm.setFieldValue("to", fallbackRecipient);
+    sendForm.setFieldValue("amount", "1.0");
+    sendForm.setFieldValue("chain", String(props.chain));
+    setSendingFrom(row);
+  }
+
+  async function exportSingleKey(name: string): Promise<void> {
+    try {
+      const json = await props.wallet.exportRecord(name);
+      downloadJson(`${name}.pact-key.json`, json);
+      toast.success(`Exported ${name}.pact-key.json`);
+    } catch (error) {
+      toast.error(`Exporting ${name} failed`, {
+        description: String(error).replace(/^Error: /, ""),
+      });
+    }
+  }
+
+  async function exportAllKeys(): Promise<void> {
+    try {
+      const all = await props.wallet.records();
+      if (all.length === 0) {
+        toast("No wallet keys to export yet");
+        return;
+      }
+      const bundle = JSON.stringify(
+        {
+          format: "pact-toolbox-wallet-bundle",
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          keys: all.map((r) => JSON.parse(r.record) as unknown),
+        },
+        null,
+        2,
+      );
+      downloadJson("pact-wallet-keys.json", bundle);
+      toast.success(`Exported ${String(all.length)} sealed key${all.length === 1 ? "" : "s"}`);
+    } catch (error) {
+      toast.error("Export failed", {
+        description: String(error).replace(/^Error: /, ""),
+      });
+    }
+  }
+
   async function importFiles(files: File[]): Promise<void> {
     setProblem(undefined);
+    let importedCount = 0;
     for (const file of files) {
       try {
-        await props.wallet.import(await file.text());
+        const text = await file.text();
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = null;
+        }
+        if (
+          parsed !== null &&
+          typeof parsed === "object" &&
+          "keys" in parsed &&
+          Array.isArray((parsed as { keys?: unknown }).keys)
+        ) {
+          for (const entry of (parsed as { keys: unknown[] }).keys) {
+            await props.wallet.import(JSON.stringify(entry));
+            importedCount++;
+          }
+        } else {
+          await props.wallet.import(text);
+          importedCount++;
+        }
       } catch (error) {
         setProblem(`${file.name}: ${String(error).replace(/^Error: /, "")}`);
         return;
       }
+    }
+    if (importedCount > 0) {
+      toast.success(`Imported ${String(importedCount)} key${importedCount === 1 ? "" : "s"}`);
     }
     setImporting(false);
   }
@@ -383,20 +559,17 @@ export function WalletView(props: WalletViewProps) {
       <div class={walletStyles.header}>
         <span class={walletStyles.headerTitle}>Wallet</span>
         <div class={walletStyles.headerActions}>
-          <Show
-            when={anyOpen()}
-            fallback={
-              <IconButton
-                label="Unlock key"
-                size="sm"
-                variant="ghost"
-                isDisabled={sealed().length === 0}
-                onPress={openUnlock}
-              >
-                <LockOpen />
-              </IconButton>
-            }
-          >
+          <Show when={sealed().length > 0}>
+            <IconButton
+              label="Unlock key"
+              size="sm"
+              variant="ghost"
+              onPress={() => openUnlock()}
+            >
+              <LockOpen />
+            </IconButton>
+          </Show>
+          <Show when={anyOpen()}>
             <IconButton
               label="Lock wallet"
               size="sm"
@@ -411,13 +584,27 @@ export function WalletView(props: WalletViewProps) {
             variant="ghost"
             icon={<KeyRound />}
             onPress={() => setCreating(true)}
-            menuLabel="Other ways to add a key"
+            menuLabel="Other ways to manage keys"
             actions={[
               {
                 id: "import",
-                label: "Import a key file",
+                label: "Import key file (.json)",
                 onAction: () => setImporting(true),
               },
+              {
+                id: "import-secret",
+                label: "Import secret key (hex)",
+                onAction: () => setImportingSecret(true),
+              },
+              ...(records().length > 0
+                ? [
+                    {
+                      id: "export-all",
+                      label: "Export all keys (.json)",
+                      onAction: () => void exportAllKeys(),
+                    },
+                  ]
+                : []),
             ]}
           >
             Key
@@ -470,17 +657,29 @@ export function WalletView(props: WalletViewProps) {
                         {`Chain ${String(props.chain)}: ${onChain() ? compact(onChain() ?? undefined) : "0"} KDA`}
                       </span>
                     </div>
-                    <Show when={props.fund !== undefined}>
-                      <Button
-                        size="xs"
-                        variant="secondary"
-                        isDisabled={funding() !== undefined}
-                        onPress={() => void fund(current(), props.chain)}
-                      >
-                        <HandCoins aria-hidden="true" />
-                        +20 KDA
-                      </Button>
-                    </Show>
+                    <div class={walletStyles.summaryActions}>
+                      <Show when={props.transfer !== undefined}>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onPress={() => openSend(current())}
+                        >
+                          <Send aria-hidden="true" />
+                          Send
+                        </Button>
+                      </Show>
+                      <Show when={props.fund !== undefined}>
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          isDisabled={funding() !== undefined}
+                          onPress={() => void fund(current(), props.chain)}
+                        >
+                          <HandCoins aria-hidden="true" />
+                          +20 KDA
+                        </Button>
+                      </Show>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -594,15 +793,50 @@ export function WalletView(props: WalletViewProps) {
                               },
                             ]
                           : []),
+                        ...(!r.dev && !r.open
+                          ? [
+                              {
+                                id: "unlock",
+                                label: "Unlock key",
+                                icon: <LockOpen />,
+                                onAction: () => openUnlock(r.name),
+                              },
+                            ]
+                          : []),
+                        ...(props.transfer !== undefined
+                          ? [
+                              {
+                                id: "send",
+                                label: "Send KDA",
+                                icon: <Send />,
+                                onAction: () => openSend(r),
+                              },
+                            ]
+                          : []),
                         {
                           id: "copy",
                           label: "Copy account",
                           icon: <Copy />,
                           onAction: () => copyAddress(r.account),
                         },
+                        {
+                          id: "copy-pub",
+                          label: "Copy public key",
+                          icon: <KeyRound />,
+                          onAction: () => {
+                            void navigator.clipboard?.writeText(r.public).catch(() => {});
+                            toast("Copied public key");
+                          },
+                        },
                         ...(r.dev
                           ? []
                           : [
+                              {
+                                id: "export",
+                                label: "Export key file",
+                                icon: <Download />,
+                                onAction: () => void exportSingleKey(r.name),
+                              },
                               {
                                 id: "forget",
                                 label: "Forget",
@@ -611,7 +845,7 @@ export function WalletView(props: WalletViewProps) {
                                 confirm: {
                                   title: `Forget ${r.name}?`,
                                   description:
-                                    "Its sealed record leaves this browser. Keep a copy of the key file if you need the key again.",
+                                    "Its sealed record leaves this browser. Export a copy of the key file first if you need it again.",
                                 },
                                 onAction: () => props.wallet.forget(r.name),
                               } as const,
@@ -625,7 +859,21 @@ export function WalletView(props: WalletViewProps) {
           }}
         </List>
 
-        <Section title="Signing history" count={log().length}>
+        <Section
+          title="Signing history"
+          count={log().length}
+          action={
+            <Show when={log().length > 0}>
+              <Button
+                size="xs"
+                variant="ghost"
+                onPress={() => props.wallet.clearLog()}
+              >
+                Clear
+              </Button>
+            </Show>
+          }
+        >
           <Show
             when={log().length > 0}
             fallback={
@@ -644,30 +892,44 @@ export function WalletView(props: WalletViewProps) {
               selectionMode="none"
               divided
             >
-              {({ entry: e }: { entry: WalletLogEntry; idx: number }) => (
-                <ListItem
-                  size="sm"
-                  media={
-                    <StatusIcon kind={LOOKS[e.outcome]} label={e.outcome} />
-                  }
-                  title={
-                    <Text as="span" size="xs" mono title={e.hash}>
-                      {short(e.hash)}
-                    </Text>
-                  }
-                  description={
-                    <Text
-                      as="span"
-                      size="xs"
-                      color="muted"
-                      lines={1}
-                      title={e.reason ?? undefined}
-                    >
-                      {`${e.outcome}${e.silent ? " without a prompt" : ""}, ${e.network ?? ""} chain ${e.chain}`}
-                    </Text>
-                  }
-                />
-              )}
+              {({ entry: e }: { entry: WalletLogEntry; idx: number }) => {
+                const detailTooltip = [
+                  e.sender ? `Sender: ${e.sender}` : null,
+                  e.code ? `Code: ${e.code}` : null,
+                  e.reason ? `Reason: ${e.reason}` : null,
+                ]
+                  .filter(Boolean)
+                  .join("\n");
+                return (
+                  <ListItem
+                    size="sm"
+                    media={
+                      <StatusIcon kind={LOOKS[e.outcome]} label={e.outcome} />
+                    }
+                    title={
+                      <Text as="span" size="xs" mono title={detailTooltip || e.hash}>
+                        {e.code ? e.code.split("\n")[0]!.slice(0, 34) : short(e.hash)}
+                      </Text>
+                    }
+                    description={
+                      <Text
+                        as="span"
+                        size="xs"
+                        color="muted"
+                        lines={1}
+                        title={detailTooltip || undefined}
+                      >
+                        {`${e.outcome}${e.silent ? " · silent" : ""} · ${e.network ?? "local"} ch ${e.chain}`}
+                      </Text>
+                    }
+                    meta={
+                      <span class={walletStyles.logMeta} title={new Date(e.time).toLocaleString()}>
+                        {shortTime(e.time)}
+                      </span>
+                    }
+                  />
+                );
+              }}
             </List>
           </Show>
         </Section>
@@ -736,7 +998,7 @@ export function WalletView(props: WalletViewProps) {
       <FormDialog
         form={importForm}
         heading="Import a key file"
-        description="A pact keystore file; it stays sealed with its passphrase."
+        description="A pact keystore (.json) or exported wallet bundle; keys stay sealed with their passphrases."
         submitLabel="Done"
         open={importing()}
         onOpenChange={setImporting}
@@ -749,6 +1011,69 @@ export function WalletView(props: WalletViewProps) {
         />
         <Show when={problem()}>
           {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
+        </Show>
+      </FormDialog>
+      <FormDialog
+        form={secretForm}
+        heading="Import secret key"
+        description="Seals an existing 64-character hex Ed25519 secret key under a passphrase in this browser."
+        submitLabel="Import"
+        open={importingSecret()}
+        onOpenChange={setImportingSecret}
+      >
+        <secretForm.AppField name="name">
+          {(field) => <field.IdentifierField label="Name" convention="kebab" />}
+        </secretForm.AppField>
+        <secretForm.AppField name="secret">
+          {(field) => (
+            <field.PasswordField
+              label="Secret key (64 hex chars)"
+              autoComplete="off"
+            />
+          )}
+        </secretForm.AppField>
+        <secretForm.AppField name="passphrase">
+          {(field) => (
+            <field.PasswordField
+              label="Passphrase"
+              autoComplete="new-password"
+            />
+          )}
+        </secretForm.AppField>
+      </FormDialog>
+      <FormDialog
+        form={sendForm}
+        heading={sendingFrom() ? `Send KDA from ${sendingFrom()!.name}` : "Send KDA"}
+        description="Calls coin.transfer on the active network and signs with the selected account."
+        submitLabel="Send"
+        open={sendingFrom() !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setSendingFrom(undefined);
+        }}
+      >
+        <sendForm.AppField name="to">
+          {(field) => (
+            <field.TextField
+              label="Recipient account"
+              placeholder="k:... or account name"
+            />
+          )}
+        </sendForm.AppField>
+        <sendForm.AppField name="amount">
+          {(field) => <field.TextField label="Amount (KDA)" placeholder="1.0" />}
+        </sendForm.AppField>
+        <Show when={props.chains.length > 1}>
+          <sendForm.AppField name="chain">
+            {(field) => (
+              <field.SelectField
+                label="Chain"
+                options={props.chains.map((c) => ({
+                  value: String(c),
+                  label: `Chain ${String(c)}`,
+                }))}
+              />
+            )}
+          </sendForm.AppField>
         </Show>
       </FormDialog>
     </>

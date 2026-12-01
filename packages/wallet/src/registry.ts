@@ -3,6 +3,7 @@ import {
   type DetectedWallet,
   type NetworkInfo,
   type StorageLike,
+  type UnsignedCommand,
   type Wallet,
   WalletError,
 } from "./types.js";
@@ -182,6 +183,14 @@ export class WalletRegistry {
       this.#account = null;
     }
     this.#notify();
+  }
+
+  async sign(commands: readonly UnsignedCommand[]): Promise<readonly UnsignedCommand[]> {
+    const current = this.#active;
+    if (current === null) {
+      throw new WalletError("No wallet connected");
+    }
+    return current.sign(commands);
   }
 
   async disconnect(): Promise<void> {

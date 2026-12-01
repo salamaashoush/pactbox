@@ -223,6 +223,64 @@ export const walletStyles = {
     borderRadius: "var(--radius)",
     border: "1px solid var(--border)",
   }),
+  summaryActions: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 1)",
+    flexShrink: 0,
+  }),
+  unlockInput: ui({
+    inlineSize: "100%",
+    padding: "calc(var(--spacing) * 1.5) calc(var(--spacing) * 2)",
+    fontSize: "var(--text-sm)",
+    color: "var(--foreground)",
+    backgroundColor: "var(--background)",
+    border: "1px solid var(--border)",
+    borderRadius: "var(--radius-sm)",
+    outline: "none",
+    "&:focus": {
+      borderColor: "var(--primary)",
+    },
+  }),
+  walletIconImg: ui({
+    inlineSize: "1rem",
+    blockSize: "1rem",
+    borderRadius: "var(--radius-sm)",
+    objectFit: "contain",
+    flexShrink: 0,
+  }),
+  uriBox: ui({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 2)",
+    padding: "calc(var(--spacing) * 2)",
+    borderRadius: "var(--radius)",
+    backgroundColor: "var(--sunken)",
+    border: "1px solid var(--border)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.75rem",
+    wordBreak: "break-all",
+  }),
+  installLink: ui({
+    fontSize: "0.75rem",
+    color: "var(--primary)",
+    textDecoration: "none",
+    "&:hover": {
+      textDecoration: "underline",
+    },
+  }),
+  logMeta: ui({
+    fontSize: "0.6875rem",
+    fontVariantNumeric: "tabular-nums",
+    color: "var(--muted-foreground)",
+    whiteSpace: "nowrap",
+  }),
+  sectionActions: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 1)",
+  }),
 };
 
 export const walletHeader = {

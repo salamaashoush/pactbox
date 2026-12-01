@@ -1,5 +1,6 @@
 import {
   Button,
+  IconButton,
   Inline,
   List,
   ListItem,
@@ -11,7 +12,10 @@ import {
   Text,
 } from "@barqjs/arc";
 import { Show, createSignal, onSettled } from "@barqjs/core";
+import { ArrowLeftRight } from "@barqjs/lucide/icons/arrow-left-right";
+import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
+import { Copy } from "@barqjs/lucide/icons/copy";
 import { LogOut } from "@barqjs/lucide/icons/log-out";
 import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
 import type { Account, WalletRegistry } from "@pact-toolbox/wallet";
@@ -22,6 +26,10 @@ import { walletStyles } from "./styles.ts";
 export interface AccountPickerProps {
   readonly registry: WalletRegistry;
   readonly networkId: string;
+  /** Optional formatted balance string for the active account (e.g. `"100 KDA"`). */
+  readonly balance?: string;
+  /** Optional WalletConnect pairing URI passed through to `ConnectDialog`. */
+  readonly pairingUri?: string | null;
 }
 
 const short = (account: string): string =>
@@ -30,7 +38,7 @@ const short = (account: string): string =>
 /**
  * Compact account switcher and wallet connect trigger over a `WalletRegistry`.
  * When disconnected, opens `ConnectDialog`; when connected, lists accounts for
- * switching and offers Disconnect.
+ * switching, lets users copy addresses, switch wallets, or disconnect.
  */
 export function AccountPicker(props: AccountPickerProps) {
   const [activeWallet, setActiveWallet] = createSignal(props.registry.active);
@@ -39,6 +47,7 @@ export function AccountPicker(props: AccountPickerProps) {
   const [network, setNetwork] = createSignal(props.registry.network);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [connectOpen, setConnectOpen] = createSignal(false);
+  const [copiedAddr, setCopiedAddr] = createSignal<string | null>(null);
 
   function sync(): void {
     setActiveWallet(props.registry.active);
@@ -55,6 +64,19 @@ export function AccountPicker(props: AccountPickerProps) {
   function choose(account: Account): void {
     props.registry.selectAccount(account);
     setMenuOpen(false);
+  }
+
+  function copyAddress(accountName: string): void {
+    void navigator.clipboard?.writeText(accountName).catch(() => {});
+    setCopiedAddr(accountName);
+    setTimeout(() => {
+      if (copiedAddr() === accountName) setCopiedAddr(null);
+    }, 1500);
+  }
+
+  function switchWallet(): void {
+    setMenuOpen(false);
+    setConnectOpen(true);
   }
 
   async function disconnect(): Promise<void> {
@@ -87,7 +109,7 @@ export function AccountPicker(props: AccountPickerProps) {
               onPress={() => setMenuOpen(!menuOpen())}
             >
               <WalletIcon aria-hidden="true" />
-              {label()}
+              {props.balance ? `${label()} · ${props.balance}` : label()}
               <ChevronDown aria-hidden="true" />
             </Button>
           </PopoverAnchor>
@@ -145,21 +167,37 @@ export function AccountPicker(props: AccountPickerProps) {
                           ) : undefined
                         }
                         actions={
-                          <Show when={!isCurrent}>
-                            <Button size="xs" variant="ghost" onPress={() => choose(a)}>
-                              Use
-                            </Button>
-                          </Show>
+                          <Inline gap={0.5}>
+                            <IconButton
+                              label={`Copy ${a.accountName}`}
+                              size="xs"
+                              variant="ghost"
+                              onPress={() => copyAddress(a.accountName)}
+                            >
+                              {copiedAddr() === a.accountName ? <Check /> : <Copy />}
+                            </IconButton>
+                            <Show when={!isCurrent}>
+                              <Button size="xs" variant="ghost" onPress={() => choose(a)}>
+                                Use
+                              </Button>
+                            </Show>
+                          </Inline>
                         }
                       />
                     );
                   }}
                 </List>
               </Show>
-              <Button size="xs" variant="ghost" onPress={() => void disconnect()}>
-                <LogOut aria-hidden="true" />
-                Disconnect
-              </Button>
+              <Inline gap={1}>
+                <Button size="xs" variant="ghost" onPress={switchWallet}>
+                  <ArrowLeftRight aria-hidden="true" />
+                  Switch wallet
+                </Button>
+                <Button size="xs" variant="ghost" onPress={() => void disconnect()}>
+                  <LogOut aria-hidden="true" />
+                  Disconnect
+                </Button>
+              </Inline>
             </Stack>
           </PopoverContent>
         </Popover>
@@ -169,6 +207,7 @@ export function AccountPicker(props: AccountPickerProps) {
         networkId={props.networkId}
         open={connectOpen()}
         onOpenChange={setConnectOpen}
+        pairingUri={props.pairingUri}
       />
     </>
   );

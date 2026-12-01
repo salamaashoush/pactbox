@@ -3,6 +3,7 @@ export { DevWallet, type DevWalletOptions, type SettingsStorage, TESTNET } from 
 export type { DevAccount, HeldKey, KeyRecordInfo, RawInspected, Review } from "./native.js";
 export type {
   Approver,
+  UnlockRequester,
   WalletLogEntry,
   WalletMethod,
   WalletMethods,
