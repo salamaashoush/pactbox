@@ -1,0 +1,55 @@
+/** Common options accepted by every `@pact-toolbox/unplugin` bundler adapter. */
+export interface PactToolboxPluginOptions {
+  /** Directory inside (or at) the Pact project containing `pact.toml`. Defaults to bundler root or `process.cwd()`. */
+  readonly root?: string;
+  /** Local network name in `pact.toml` to run in development; or target network name for production builds. */
+  readonly network?: string;
+  /** Allow building a production bundle against a local network (for preview / E2E builds only). */
+  readonly allowLocal?: boolean;
+  /** Path to the `pact` CLI script or binary (optional; defaults to `@pact-toolbox/toolchain`'s bundled `pact` bin). */
+  readonly pactBin?: string;
+  /** Disable automatic dev-wallet injection in development mode. */
+  readonly devWallet?: boolean;
+  /** Logger callback for `pact dev` output lines. Defaults to `console.log`. */
+  readonly log?: (line: string) => void;
+}
+
+export interface DevAccountEntry {
+  readonly name: string;
+  readonly account: string;
+  readonly public: string;
+  readonly secret: string;
+}
+
+export interface DevJson {
+  readonly endpoint: string;
+  readonly "network-id": string;
+  readonly chains: readonly number[];
+  readonly namespace: string | null;
+  readonly graphql?: string;
+  readonly accounts: readonly DevAccountEntry[];
+}
+
+export interface DevDeployedEvent {
+  readonly revision: number;
+  readonly modules: readonly string[];
+}
+
+export interface DevFailedEvent {
+  readonly file: string | null;
+  readonly line: number | null;
+  readonly column: number | null;
+  readonly message: string;
+}
+
+export interface DevLock {
+  readonly pid: number;
+  readonly port: number;
+  readonly endpoint: string;
+  readonly root?: string;
+}
+
+export const VIRTUAL_NETWORK_ID = "virtual:pact-toolbox/network";
+export const VIRTUAL_DEV_WALLET_ID = "virtual:pact-toolbox/dev-wallet";
+export const RESOLVED_NETWORK_ID = `\0${VIRTUAL_NETWORK_ID}`;
+export const RESOLVED_DEV_WALLET_ID = `\0${VIRTUAL_DEV_WALLET_ID}`;

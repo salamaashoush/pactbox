@@ -73,6 +73,7 @@ kda-chainweb-rest = { path = "crates/kda-chainweb-rest" }
 kda-pact-accounts = { path = "crates/kda-pact-accounts" }
 kda-pact-api = { path = "crates/kda-pact-api", default-features = false }
 kda-pact-bindings = { path = "crates/kda-pact-bindings" }
+kda-pact-cli = { path = "crates/kda-pact-cli" }
 kda-pact-codegen = { path = "crates/kda-pact-codegen" }
 kda-pact-conformance = { path = "crates/kda-pact-conformance" }
 kda-pact-ir = { path = "crates/kda-pact-ir" }

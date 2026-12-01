@@ -53,8 +53,41 @@ pub(crate) fn run(args: &CodegenArgs) -> ExitCode {
   }
 }
 
+pub(crate) struct SyncOptions<'a> {
+  pub(crate) out_override: Option<&'a Path>,
+  pub(crate) declared_only: bool,
+  pub(crate) runtime: Option<CodegenRuntime>,
+  pub(crate) check: bool,
+  pub(crate) verbose: bool,
+}
+
 fn codegen(args: &CodegenArgs) -> Result<bool, String> {
   let project = crate::deploy::project()?;
+  let runtime = match args.runtime {
+    Some(Runtime::Wasm) => Some(CodegenRuntime::Wasm),
+    Some(Runtime::Node) => Some(CodegenRuntime::Node),
+    None => None,
+  };
+  let (ok, _) = sync_project(
+    &project,
+    &SyncOptions {
+      out_override: args.out.as_deref(),
+      declared_only: args.declared_only,
+      runtime,
+      check: args.check,
+      verbose: true,
+    },
+  )?;
+  Ok(ok)
+}
+
+/// Generates TypeScript for `project` and writes only files whose content
+/// changed (and prunes stale generated files). When `opts.check` is true,
+/// nothing is written and `Ok((false, ...))` is returned if any file is out of date.
+pub(crate) fn sync_project(
+  project: &kda_pact_project::ProjectFiles,
+  opts: &SyncOptions<'_>,
+) -> Result<(bool, Vec<String>), String> {
   let resolution = kda_pact_packages::locked(&project.root)?;
   let packages = resolution
     .as_ref()
@@ -68,42 +101,41 @@ fn codegen(args: &CodegenArgs) -> Result<bool, String> {
     .collect();
   let host: &dyn Host = packages.as_ref().map_or(&Disk, |p| p);
   let options = Options {
-    declared_only: args.declared_only,
-    runtime: match args.runtime {
-      Some(Runtime::Wasm) => CodegenRuntime::Wasm,
-      Some(Runtime::Node) => CodegenRuntime::Node,
-      None => project.manifest.codegen.runtime,
-    },
+    declared_only: opts.declared_only,
+    runtime: opts.runtime.unwrap_or(project.manifest.codegen.runtime),
   };
-  let (files, errors) = generate(&project, host, &bound, options);
+  let (files, errors) = generate(project, host, &bound, options);
   for e in &errors {
     eprintln!("pact: {e}");
   }
-  let out = args
-    .out
-    .clone()
-    .unwrap_or_else(|| project.root.join(&project.manifest.codegen.out));
+  let out = opts
+    .out_override
+    .map_or_else(|| project.root.join(&project.manifest.codegen.out), Path::to_path_buf);
   let stale = stale(&out, &files);
-  if args.check {
+  if opts.check {
     for path in &stale {
       eprintln!("pact: {} is out of date", out.join(path).display());
     }
-    return Ok(errors.is_empty() && stale.is_empty());
+    return Ok((errors.is_empty() && stale.is_empty(), stale));
   }
   for path in &stale {
     let file = out.join(path);
     let Some(text) = files.get(path) else {
       std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-      crate::outln!("removed {}", file.display());
+      if opts.verbose {
+        crate::outln!("removed {}", file.display());
+      }
       continue;
     };
     if let Some(dir) = file.parent() {
       std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
-    crate::outln!("wrote {}", file.display());
+    if opts.verbose {
+      crate::outln!("wrote {}", file.display());
+    }
   }
-  Ok(errors.is_empty())
+  Ok((errors.is_empty(), stale))
 }
 
 /// The paths under `out` that differ from `files`: missing or other text,

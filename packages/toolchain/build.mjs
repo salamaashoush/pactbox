@@ -6,7 +6,7 @@
 //   node build.mjs --tsc <tsc> [--addon <compiled addon>]
 
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,7 +36,7 @@ const common = {
   exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
 };
 
-function assemble(dir, pkgName, description, imports, keep, extra) {
+function assemble(dir, pkgName, description, imports, keep, extra, extraPkg = {}) {
   const out = join(dist, dir);
   mkdirSync(out, { recursive: true });
   for (const file of readdirSync(js)) {
@@ -47,7 +47,7 @@ function assemble(dir, pkgName, description, imports, keep, extra) {
   extra(out);
   writeFileSync(
     join(out, "package.json"),
-    `${JSON.stringify({ name: pkgName, description, ...common, imports: { "#native": imports } }, null, 2)}\n`,
+    `${JSON.stringify({ name: pkgName, description, ...common, ...extraPkg, imports: { "#native": imports } }, null, 2)}\n`,
   );
 }
 
@@ -69,9 +69,16 @@ if (addon !== undefined) {
   assemble(
     "node",
     "@pact-toolbox/toolchain",
-    "The Pact compiler, type checker, REPL, LSP, formatter, codegen and in-process network as a native addon",
+    "The Pact compiler, type checker, REPL, LSP, formatter, codegen, CLI and in-process network as a native addon",
     "./load-node.js",
     ["load-node"],
-    (out) => cpSync(addon, join(out, "toolchain.node")),
+    (out) => {
+      cpSync(addon, join(out, "toolchain.node"));
+      mkdirSync(join(out, "bin"), { recursive: true });
+      const binOut = join(out, "bin/pact.mjs");
+      cpSync(join(here, "bin/pact.mjs"), binOut);
+      chmodSync(binOut, 0o755);
+    },
+    { bin: { pact: "./bin/pact.mjs" } },
   );
 }

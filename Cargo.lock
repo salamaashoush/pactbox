@@ -3736,6 +3736,7 @@ version = "0.1.0"
 dependencies = [
  "kda-chainweb-version",
  "kda-pact-bindings",
+ "kda-pact-cli",
  "kda-pact-codegen",
  "kda-pact-network",
  "kda-pact-num",

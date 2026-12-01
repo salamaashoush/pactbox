@@ -297,3 +297,9 @@ export declare const TestHost:
       start(root: string, network?: string | null, chains?: string | null): NativeTestHost;
     }
   | undefined;
+
+/** Node-only `pact` CLI entry point (present on `@pact-toolbox/toolchain`, absent on wasm). */
+export declare const runCli: ((args: readonly string[]) => number) | undefined;
+
+/** Node-only project metadata reader for bundler plugins. */
+export declare const projectInfo: ((root: string) => string) | undefined;

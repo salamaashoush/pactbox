@@ -17,6 +17,7 @@ crate-type = ["cdylib"]
 [dependencies]
 kda-chainweb-version.workspace = true
 kda-pact-bindings = { workspace = true, features = ["toolchain"] }
+kda-pact-cli.workspace = true
 kda-pact-codegen.workspace = true
 kda-pact-network = { workspace = true, features = ["rest"] }
 kda-pact-num.workspace = true

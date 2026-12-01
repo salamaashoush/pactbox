@@ -40,3 +40,37 @@ export function network(id: string, options: NetworkOptions = {}): Network {
     ...(options.clock !== undefined && { clock: options.clock }),
   };
 }
+
+/** Payload emitted by `pact dev` on `GET /dev/events` after each deploy. */
+export interface DeployedEvent {
+  readonly revision: number;
+  readonly modules: readonly string[];
+}
+
+interface EventSourceLike {
+  addEventListener(type: string, listener: (event: { readonly data: string }) => void): void;
+  close(): void;
+}
+
+/**
+ * Subscribes to `pact dev`'s `deployed` SSE stream so an app can refetch
+ * on-chain state after a contract edit. No-op in production builds (non-local
+ * networks) or environments without `EventSource`.
+ */
+export function onDeployed(net: Pick<Network, "url" | "local">, callback: (event: DeployedEvent) => void): () => void {
+  if (!net.local) return () => {};
+  const Ctor = (globalThis as { EventSource?: new (url: string) => EventSourceLike }).EventSource;
+  if (Ctor === undefined) return () => {};
+  const base = net.url.replace(/\/+$/, "");
+  const source = new Ctor(`${base}/dev/events`);
+  source.addEventListener("deployed", (ev) => {
+    try {
+      callback(JSON.parse(ev.data) as DeployedEvent);
+    } catch {
+      // ignore malformed keepalive payloads
+    }
+  });
+  return () => {
+    source.close();
+  };
+}

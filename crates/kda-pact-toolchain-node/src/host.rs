@@ -11,8 +11,8 @@ use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_network::{BlockTime, Miner, Mining, MiningPolicy, Network, NetworkConfig, NetworkSnapshot, prelude};
 use kda_pact_packages::PackageHost;
 use kda_pact_project::{
-  Genesis, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanOptions, ProjectFiles, Status, deploy_in_process,
-  dev_accounts, find_root,
+  Chains, CodegenRuntime, Genesis, Journal, KeyRing, LocalNetwork, NamespaceTarget, NetworkKind, Plan, PlanOptions,
+  ProjectFiles, Record, Status, deploy_in_process, dev_accounts, find_root,
 };
 use kda_pact_repl::check::{Disk, Host as CheckHost};
 use kda_pact_server::{BlockingHost, HostAccount, HostInfo};
@@ -323,4 +323,141 @@ fn build_host_info(
     namespace,
     accounts,
   }
+}
+
+/// Reads `pact.toml` at or above `root` and returns JSON metadata used by
+/// `@pact-toolbox/unplugin`: networks (with URLs, chain ids, and resolved
+/// namespace bindings including principal namespaces from committed deploy
+/// journals), codegen settings, contract globs, and every development secret
+/// key (both the 10 genesis keys and every project-derived dev key) for
+/// production bundle secret scanning.
+///
+/// # Errors
+///
+/// Missing or invalid `pact.toml`.
+#[napi(js_name = "projectInfo")]
+pub fn project_info(root: String) -> napi::Result<String> {
+  let start_dir = PathBuf::from(root);
+  let project_root = find_root(&start_dir)
+    .ok_or_else(|| Error::from_reason(format!("no pact.toml in {} or above it", start_dir.display())))?;
+  let files = ProjectFiles::load(&project_root).map_err(|e| Error::from_reason(e.to_string()))?;
+  let project_name = files.manifest.project.as_ref().map_or("", |p| p.name.as_str());
+  let home_namespace = files.manifest.project.as_ref().map(|p| p.namespace.clone());
+  let contracts: Vec<Json> = files
+    .manifest
+    .project
+    .as_ref()
+    .map_or_else(Vec::new, |p| p.contracts.iter().cloned().map(Json::String).collect());
+
+  let mut secrets: BTreeSet<String> = ACCOUNTS.iter().map(|a| a.secret_key.to_owned()).collect();
+  let mut networks_map = BTreeMap::new();
+
+  for (net_name, net_cfg) in &files.manifest.networks {
+    for dev in dev_accounts(project_name, net_cfg) {
+      secrets.insert(dev.secret);
+    }
+    let (local, network_id, url, chains) = match &net_cfg.kind {
+      NetworkKind::Local(l) => (
+        true,
+        "development".to_owned(),
+        format!("http://127.0.0.1:{}", l.port),
+        l.chains.chains().map(|c| c.0).collect::<Vec<_>>(),
+      ),
+      NetworkKind::Remote(r) => {
+        let chains = match &r.chains {
+          Chains::Only(ids) => ids.iter().map(|c| c.0).collect(),
+          Chains::All => {
+            ChainwebVersion::by_name(&r.network_id).map_or_else(|| vec![0], |v| v.graph.chains().map(|c| c.0).collect())
+          },
+        };
+        (false, r.network_id.clone(), r.url.clone(), chains)
+      },
+    };
+    let resolved_ns = resolve_namespace(&project_root, net_name, local, &net_cfg.namespace);
+    let mut bindings = BTreeMap::new();
+    if let (Some(home), Some(ns)) = (&home_namespace, &resolved_ns) {
+      bindings.insert(home.clone(), Json::String(ns.clone()));
+    }
+    for (alias, target) in &net_cfg.bind {
+      if let NamespaceTarget::Name(n) = target {
+        bindings.insert(alias.clone(), Json::String(n.clone()));
+      }
+    }
+    let mut entry = BTreeMap::new();
+    entry.insert("name".to_owned(), Json::String(net_name.clone()));
+    entry.insert("local".to_owned(), Json::Bool(local));
+    entry.insert("networkId".to_owned(), Json::String(network_id));
+    entry.insert("url".to_owned(), Json::String(url));
+    entry.insert(
+      "chains".to_owned(),
+      Json::Array(chains.into_iter().map(|c| Json::Number(c.to_string())).collect()),
+    );
+    entry.insert("namespace".to_owned(), resolved_ns.map_or(Json::Null, Json::String));
+    entry.insert("bindings".to_owned(), Json::Object(bindings));
+    networks_map.insert(net_name.clone(), Json::Object(entry));
+  }
+
+  let mut out = BTreeMap::new();
+  out.insert("root".to_owned(), Json::String(project_root.display().to_string()));
+  out.insert("name".to_owned(), Json::String(project_name.to_owned()));
+  out.insert(
+    "homeNamespace".to_owned(),
+    home_namespace.map_or(Json::Null, Json::String),
+  );
+  out.insert(
+    "codegenOut".to_owned(),
+    Json::String(files.manifest.codegen.out.clone()),
+  );
+  out.insert(
+    "codegenRuntime".to_owned(),
+    Json::String(
+      match files.manifest.codegen.runtime {
+        CodegenRuntime::Wasm => "wasm",
+        CodegenRuntime::Node => "node",
+      }
+      .to_owned(),
+    ),
+  );
+  out.insert("contracts".to_owned(), Json::Array(contracts));
+  out.insert("networks".to_owned(), Json::Object(networks_map));
+  out.insert(
+    "devSecrets".to_owned(),
+    Json::Array(secrets.into_iter().map(Json::String).collect()),
+  );
+  Ok(Json::Object(out).to_text())
+}
+
+fn resolve_namespace(root: &Path, network: &str, local: bool, target: &NamespaceTarget) -> Option<String> {
+  match target {
+    NamespaceTarget::Name(n) => Some(n.clone()),
+    NamespaceTarget::Principal { .. } => {
+      let dir = if local {
+        root.join(".pact").join("deployments").join(network)
+      } else {
+        root.join("deployments").join(network)
+      };
+      let raw = std::fs::read_to_string(dir.join("journal.jsonl")).ok()?;
+      let journal = Journal::parse(&raw).ok()?;
+      for record in journal.records.iter().rev() {
+        if let Record::Result {
+          step, ok: true, result, ..
+        } = record
+          && step == "namespace"
+          && let Some(ns) = extract_principal_namespace(result)
+        {
+          return Some(ns);
+        }
+      }
+      None
+    },
+  }
+}
+
+fn extract_principal_namespace(result: &str) -> Option<String> {
+  for token in result.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
+    if token.starts_with("n_") && token.len() > 4 {
+      return Some(token.to_owned());
+    }
+  }
+  None
 }

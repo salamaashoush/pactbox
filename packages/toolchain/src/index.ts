@@ -311,3 +311,48 @@ export async function startHost(options: StartHostOptions): Promise<NetworkHost>
     },
   };
 }
+
+/**
+ * Runs the `pact` CLI with `args` (e.g. `["pact", "test"]`) and returns its
+ * exit code. Node only (absent on `@pact-toolbox/toolchain-wasm`).
+ */
+export function runCli(args: readonly string[]): number {
+  const fn = native.runCli;
+  if (fn === undefined) {
+    throw new ToolchainError("runCli requires @pact-toolbox/toolchain on Node (not available in wasm)");
+  }
+  return guarded(() => fn(args));
+}
+
+export interface ProjectNetworkInfo {
+  readonly name: string;
+  readonly local: boolean;
+  readonly networkId: string;
+  readonly url: string;
+  readonly chains: readonly number[];
+  readonly namespace: string | null;
+  readonly bindings: Readonly<Record<string, string>>;
+}
+
+export interface ProjectInfo {
+  readonly root: string;
+  readonly name: string;
+  readonly homeNamespace: string | null;
+  readonly codegenOut: string;
+  readonly codegenRuntime: "wasm" | "node";
+  readonly contracts: readonly string[];
+  readonly networks: Readonly<Record<string, ProjectNetworkInfo>>;
+  readonly devSecrets: readonly string[];
+}
+
+/**
+ * Loads `pact.toml` at or above `root` and returns resolved network metadata,
+ * codegen config, contract globs, and development secret keys. Node only.
+ */
+export function projectInfo(root: string): ProjectInfo {
+  const fn = native.projectInfo;
+  if (fn === undefined) {
+    throw new ToolchainError("projectInfo requires @pact-toolbox/toolchain on Node (not available in wasm)");
+  }
+  return JSON.parse(guarded(() => fn(root))) as ProjectInfo;
+}

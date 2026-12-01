@@ -9,6 +9,7 @@
 )]
 
 mod host;
+pub use host::{TestHost, project_info};
 
 use kda_pact_bindings::{BindingError, IntoBindingResult, Js};
 use kda_pact_num::Integer;
@@ -183,3 +184,12 @@ macro_rules! node_adapter {
 }
 
 kda_pact_bindings::for_each_toolchain!(node_adapter);
+
+/// Runs the `pact` CLI with `args` (with `"pact"` as `args[0]`) and returns
+/// its exit code without terminating Node. Powers `@pact-toolbox/toolchain`'s
+/// `pact` bin and `create-pact-toolbox-app`.
+#[napi(js_name = "runCli")]
+#[must_use]
+pub fn run_cli(args: Vec<String>) -> i32 {
+  kda_pact_cli::run_cli(args)
+}

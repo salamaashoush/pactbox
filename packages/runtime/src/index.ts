@@ -58,7 +58,14 @@ export type {
   UnsignedCommand,
   VerifierSpec,
 } from "./native.js";
-export { type Clock, type Network, type NetworkOptions, network } from "./network.js";
+export {
+  type Clock,
+  type DeployedEvent,
+  type Network,
+  type NetworkOptions,
+  network,
+  onDeployed,
+} from "./network.js";
 export {
   addSignatures,
   combineSigs,
