@@ -3,7 +3,7 @@
 
 use lsp_types::{
   DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams, DocumentLink, DocumentLinkParams,
-  GotoDefinitionParams, GotoDefinitionResponse, Location, ReferenceParams,
+  GotoDefinitionParams, GotoDefinitionResponse, Location, LocationLink, ReferenceParams,
 };
 
 use crate::model::{DefKind, ModName, Span};
@@ -38,25 +38,61 @@ pub(crate) fn load_target(ws: &Workspace, file: FileId, path: &str) -> std::path
   kda_pact_repl::setup::load_target_with(&ws.file(file).name(), path, ws.package_dirs())
 }
 
-pub(crate) fn definition(ws: &Workspace, p: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
+fn inner_string_span(span: &Span) -> Span {
+  let start = span.start.saturating_add(1);
+  let end = span.end.saturating_sub(1).max(start);
+  start..end
+}
+
+pub(crate) fn definition(
+  ws: &Workspace,
+  p: &GotoDefinitionParams,
+  link_support: bool,
+) -> Option<GotoDefinitionResponse> {
   let (file, offset) = locate(ws, &p.text_document_position_params)?;
   let model = ws.model(file);
-  if let Some((_, path)) = model.loads.iter().find(|(s, _)| s.start <= offset && offset < s.end) {
+  if let Some((span, path)) = model.loads.iter().find(|(s, _)| s.start <= offset && offset < s.end) {
     let target = load_target(ws, file, path);
     // A file the client has open counts though nothing is on disk: a browser
     // workspace has no disk at all.
     let exists = ws.lookup_path(&target).is_some() || target.is_file();
     return path_to_uri(&target).filter(|_| exists).map(|uri| {
-      GotoDefinitionResponse::Scalar(Location {
-        uri,
-        range: lsp_types::Range::default(),
-      })
+      if link_support {
+        let origin = model.range(&inner_string_span(span));
+        GotoDefinitionResponse::Link(vec![LocationLink {
+          origin_selection_range: Some(origin),
+          target_uri: uri,
+          target_range: lsp_types::Range::default(),
+          target_selection_range: lsp_types::Range::default(),
+        }])
+      } else {
+        GotoDefinitionResponse::Scalar(Location {
+          uri,
+          range: lsp_types::Range::default(),
+        })
+      }
     });
   }
 
-  ws.symbol_at(file, offset)
-    .and_then(|s| declaration(ws, s))
-    .map(|(f, span)| GotoDefinitionResponse::Scalar(location(ws, f, &span)))
+  let symbol = ws.symbol_at(file, offset)?;
+  let (f, span) = declaration(ws, symbol)?;
+  if link_support
+    && let Resolved::Keyset(_, _) = symbol
+    && let Some(ks) = model
+      .keysets
+      .iter()
+      .find(|k| k.span.start <= offset && offset < k.span.end)
+  {
+    let origin = model.range(&inner_string_span(&ks.span));
+    let target_loc = location(ws, f, &span);
+    return Some(GotoDefinitionResponse::Link(vec![LocationLink {
+      origin_selection_range: Some(origin),
+      target_uri: target_loc.uri,
+      target_range: target_loc.range,
+      target_selection_range: target_loc.range,
+    }]));
+  }
+  Some(GotoDefinitionResponse::Scalar(location(ws, f, &span)))
 }
 
 pub(crate) fn references(s: &Snapshot, p: &ReferenceParams) -> Option<Vec<Location>> {

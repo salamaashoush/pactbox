@@ -326,3 +326,54 @@ fn valid_pact_and_repl_patterns_have_zero_false_positives() {
   let _ = Range::default();
   c.shutdown();
 }
+
+#[test]
+fn load_path_definition_returns_full_origin_selection_range() {
+  use lsp_types::request::GotoDefinition;
+  use lsp_types::{
+    ClientCapabilities, GotoCapability, GotoDefinitionParams, GotoDefinitionResponse, Position,
+    TextDocumentClientCapabilities, TextDocumentPositionParams,
+  };
+
+  let repl = "(load \"../src/token.pact\")\n";
+  let root = workspace("load-link", &[("src/token.pact", FREE_TOKEN), ("tests/t.repl", repl)]);
+  let caps = ClientCapabilities {
+    text_document: Some(TextDocumentClientCapabilities {
+      definition: Some(GotoCapability {
+        link_support: Some(true),
+        ..GotoCapability::default()
+      }),
+      ..TextDocumentClientCapabilities::default()
+    }),
+    ..ClientCapabilities::default()
+  };
+  let mut c = Client::start_with(root, caps, serde_json::Value::Null);
+  let uri = c.open("tests/t.repl", repl);
+  let token_uri = c.uri("src/token.pact");
+
+  // Hovering/clicking on EITHER `token` (col 15) OR `pact` (col 21) highlights
+  // the entire `../src/token.pact` path (cols 7..24), never splitting on `.` or `/`.
+  for col in [8, 15, 21] {
+    let resp = c
+      .request::<GotoDefinition>(GotoDefinitionParams {
+        text_document_position_params: TextDocumentPositionParams {
+          text_document: document(&uri),
+          position: Position::new(0, col),
+        },
+        work_done_progress_params: WorkDoneProgressParams::default(),
+        partial_result_params: PartialResultParams::default(),
+      })
+      .expect("definition response");
+    let GotoDefinitionResponse::Link(links) = resp else {
+      panic!("expected LocationLink, got {resp:?}");
+    };
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].target_uri, token_uri);
+    assert_eq!(
+      links[0].origin_selection_range,
+      Some(Range::new(Position::new(0, 7), Position::new(0, 24))),
+      "col {col} should highlight entire path"
+    );
+  }
+  c.shutdown();
+}

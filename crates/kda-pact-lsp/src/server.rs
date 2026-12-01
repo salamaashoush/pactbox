@@ -84,6 +84,26 @@ impl Snapshot {
       .and_then(|i| i.snippet_support)
       .unwrap_or(false)
   }
+
+  pub(crate) fn definition_links(&self) -> bool {
+    self
+      .client
+      .text_document
+      .as_ref()
+      .and_then(|t| t.definition.as_ref())
+      .and_then(|d| d.link_support)
+      .unwrap_or(false)
+  }
+
+  pub(crate) fn declaration_links(&self) -> bool {
+    self
+      .client
+      .text_document
+      .as_ref()
+      .and_then(|t| t.declaration.as_ref())
+      .and_then(|d| d.link_support)
+      .unwrap_or(false)
+  }
 }
 
 pub(crate) const RUN_COMMAND: &str = "pact.run";
@@ -926,8 +946,8 @@ impl Server {
     }
     dispatch! {
       HoverRequest => |s, p| Ok(hover::hover(s, p)),
-      GotoDefinition => |s, p| Ok(navigation::definition(&s.ws, p)),
-      GotoDeclaration => |s, p| Ok(navigation::definition(&s.ws, p)),
+      GotoDefinition => |s, p| Ok(navigation::definition(&s.ws, p, s.definition_links())),
+      GotoDeclaration => |s, p| Ok(navigation::definition(&s.ws, p, s.declaration_links())),
       GotoTypeDefinition => |s, p| Ok(navigation::type_definition(&s.ws, p)),
       GotoImplementation => |s, p| Ok(navigation::implementation(&s.ws, p)),
       References => |s, p| Ok(navigation::references(s, p)),
