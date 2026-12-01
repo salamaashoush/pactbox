@@ -548,8 +548,13 @@ function Playground() {
 
   onSettled(() => {
     syncServer();
-    void session.call("networks", []).then(setPublicNetworks);
-    void refreshNetwork();
+    void session
+      .call("networks", [])
+      .then(setPublicNetworks)
+      .catch(() => {});
+    void refreshNetwork().catch((error: unknown) => {
+      log("network", "error", error instanceof Error ? error.message : String(error));
+    });
     void readUrlState<unknown>({ key: SHARE_KEY }).then((shared) => {
       if (!isShared(shared)) return;
       load(shared.tree, shared.active);

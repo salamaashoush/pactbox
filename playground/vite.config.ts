@@ -8,7 +8,10 @@ export default defineConfig({
   server: {
     fs: {
       // Allow serving linked local packages (`../packages/*` wasm assets and `../../barq`).
-      allow: ["..", "../../barq"],
+      allow: [
+        fileURLToPath(new URL("..", import.meta.url)),
+        fileURLToPath(new URL("../../barq", import.meta.url)),
+      ],
     },
   },
   optimizeDeps: {
