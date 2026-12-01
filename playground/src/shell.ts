@@ -421,6 +421,73 @@ export const shell = {
     color: "var(--foreground)",
     boxShadow: "0 1px 2px rgb(0 0 0 / 8%)",
   }),
+  // Pact Console empty state with clickable quick-start expression chips.
+  consoleEmpty: app(layout.column, {
+    gap: "calc(var(--spacing) * 2.5)",
+    padding: "calc(var(--spacing) * 4) calc(var(--spacing) * 3.5)",
+    maxInlineSize: "42rem",
+  }),
+  consoleHero: app(layout.row, {
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 2)",
+  }),
+  consoleBadge: app(layout.noShrink, {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    inlineSize: "1.625rem",
+    blockSize: "1.625rem",
+    borderRadius: "var(--radius)",
+    backgroundColor: "color-mix(in oklab, var(--primary) 12%, transparent)",
+    color: "var(--primary)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.75rem",
+    fontWeight: 700,
+  }),
+  consoleHeading: app({
+    fontSize: "0.8125rem",
+    fontWeight: 600,
+    color: "var(--foreground)",
+    lineHeight: 1.25,
+  }),
+  consoleSub: app({
+    fontSize: "0.75rem",
+    color: "var(--muted-foreground)",
+    lineHeight: 1.35,
+  }),
+  consoleChips: app(layout.row, {
+    flexWrap: "wrap",
+    gap: "calc(var(--spacing) * 1.5)",
+  }),
+  consoleChip: app({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 1)",
+    blockSize: "1.625rem",
+    paddingInline: "calc(var(--spacing) * 2)",
+    borderRadius: "var(--radius)",
+    border: "1px solid var(--border)",
+    backgroundColor: "var(--background)",
+    color: "var(--foreground)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.75rem",
+    cursor: "pointer",
+    transition: "background-color 100ms ease, border-color 100ms ease, color 100ms ease",
+    "&:hover": {
+      backgroundColor: "var(--accent)",
+      borderColor: "color-mix(in oklab, var(--primary) 40%, var(--border))",
+      color: "var(--primary)",
+    },
+    "&:focus-visible": {
+      outline: "2px solid var(--ring)",
+      outlineOffset: "1px",
+    },
+  }),
+  consoleChipPrompt: app({
+    color: "var(--primary)",
+    opacity: 0.7,
+    userSelect: "none",
+  }),
   // A status column as wide as its longest word, so a row does not move as
   // its step goes from planned to sending to installed.
   status: app(layout.noShrink, {

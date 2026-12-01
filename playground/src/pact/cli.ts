@@ -606,7 +606,7 @@ export function createKadenaLinuxBackend(
   const distro = options.distro ?? "alpine";
   return createUnkernelBackend({
     distro,
-    memoryMiB: options.memoryMiB ?? 1024,
+    memoryMiB: options.memoryMiB ?? 512,
     persist: true,
     dataDiskName: "kadena-playground",
     runtime: () => import("unkernel/web"),

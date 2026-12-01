@@ -22,7 +22,6 @@ import {
   type LogEntry,
   type Problem,
   ProblemsPanel,
-  Repl,
   type ReplHandle,
   type ReplOutput,
   StatusBar,
@@ -40,9 +39,9 @@ import { EditorTabs, portTransport } from "@barqjs/arc-code";
 import {
   MonacoEditor,
   type MonacoInlineAnnotation,
-  monaco,
   monacoLanguageClient,
 } from "@barqjs/arc-monaco";
+import * as monaco from "monaco-editor";
 import {
   Terminal,
   type TerminalBackend,
@@ -65,6 +64,7 @@ import {
 import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { CircleUser } from "@barqjs/lucide/icons/circle-user";
+import { Copy } from "@barqjs/lucide/icons/copy";
 import { Eraser } from "@barqjs/lucide/icons/eraser";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { FileCog } from "@barqjs/lucide/icons/file-cog";
@@ -135,6 +135,7 @@ import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
 import { NetworkSwitcher } from "./views/NetworkSwitcher.tsx";
+import { formatDocForConsole, PactConsole } from "./views/PactConsole.tsx";
 import { WalletSwitcher } from "./views/WalletSwitcher.tsx";
 import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
 import { FUND_AMOUNT, WalletView, approveSigning } from "@pact-toolbox/wallet-ui";
@@ -837,9 +838,93 @@ function Playground() {
   }
 
   function evaluate(code: string, signal: AbortSignal): Promise<ReplOutput[]> {
+    const trimmed = code.trim();
+    if (trimmed === ":clear" || trimmed === ":cls") {
+      queueMicrotask(() => repl?.clear());
+      return Promise.resolve([]);
+    }
+    if (trimmed === ":help" || trimmed === ":h") {
+      return Promise.resolve([
+        {
+          kind: "info",
+          text: [
+            "Pact 5 Console commands:",
+            "  :load [file]   Load and run a .repl or .pact workspace file",
+            "  :doc <name>    Show documentation for a Pact 5 builtin (e.g. :doc format)",
+            "  :modules       List modules on the active chain",
+            "  :env           Show active network, chain, signer, and files",
+            "  :reset         Reset the in-browser REPL session state",
+            "  :clear         Clear console history (or Ctrl+L)",
+          ].join("\n"),
+        },
+      ]);
+    }
+    if (trimmed === ":env") {
+      return Promise.resolve([
+        {
+          kind: "info",
+          text: [
+            `network: ${targetText()}`,
+            `chain:   ${String(chain())}`,
+            `signer:  ${account() ?? "none"}`,
+            `files:   ${fs.files().join(", ") || "(empty)"}`,
+          ].join("\n"),
+        },
+      ]);
+    }
     const stop = (): void => session.stop();
     signal.addEventListener("abort", stop, { once: true });
-    return guarded(async () => {
+    return guarded(async (): Promise<ReplOutput[]> => {
+      if (trimmed === ":reset") {
+        await session.call("reset", []);
+        return [{ kind: "info", text: "REPL session reset." }];
+      }
+      if (trimmed === ":modules") {
+        const res = await listModulesOn(chain());
+        if ("error" in res) return [{ kind: "error", text: res.error }];
+        if (res.modules.length === 0) {
+          return [{ kind: "info", text: `No modules deployed on chain ${String(chain())}.` }];
+        }
+        return [{ kind: "result", text: res.modules.join("\n") }];
+      }
+      if (trimmed.startsWith(":doc")) {
+        const name = trimmed.slice(4).trim();
+        if (!name) return [{ kind: "error", text: "Usage: :doc <builtin-name>" }];
+        const doc = await session.call("builtinDoc", [name]);
+        if (!doc) return [{ kind: "error", text: `No documentation found for '${name}'.` }];
+        return [{ kind: "info", text: formatDocForConsole(doc) }];
+      }
+      if (trimmed === ":load" || trimmed.startsWith(":load ")) {
+        const requested = trimmed.slice(5).trim() || entry();
+        if (!requested) return [{ kind: "error", text: "Usage: :load <file>" }];
+        if (!fs.exists(requested)) {
+          return [{ kind: "error", text: `File not found in workspace: ${requested}` }];
+        }
+        await session.call("setFiles", [filesOf(fs)]);
+        const res = await session.call("runScript", [requested]);
+        const failed = res.tests.filter((t) => !t.passed);
+        const passed = res.tests.filter((t) => t.passed);
+        const lines: ReplOutput[] = [
+          ...outputsOf(res).map((o): ReplOutput =>
+            o.kind === "info" ? { ...o, kind: "result" } : o,
+          ),
+          ...failed.map((t): ReplOutput => ({
+            kind: "error",
+            text: `FAIL ${t.name}: ${t.message ?? ""}`,
+          })),
+        ];
+        if (!res.error) {
+          lines.push({
+            kind: "info",
+            text:
+              res.tests.length > 0
+                ? `Loaded ${requested} (${String(passed.length)}/${String(res.tests.length)} tests passed)`
+                : `Loaded ${requested}`,
+          });
+        }
+        return lines;
+      }
+
       await session.call("setFiles", [filesOf(fs)]);
       const result = await session.call("eval", [code]);
       const failed = result.tests.filter((t) => !t.passed);
@@ -2646,18 +2731,56 @@ function Playground() {
                             </IconButton>
                           </Show>
                         </Show>
+                        <Show when={bottom() === "console"}>
+                          <IconButton
+                            label={entry() ? `Load ${entry()}` : "Load workspace script"}
+                            size="sm"
+                            tooltipSide="bottom"
+                            isDisabled={entry() === undefined}
+                            onPress={() => {
+                              const file = entry();
+                              if (file) repl?.run(`:load ${file}`);
+                            }}
+                          >
+                            <Play />
+                          </IconButton>
+                          <IconButton
+                            label="Reset REPL session"
+                            size="sm"
+                            tooltipSide="bottom"
+                            onPress={() => repl?.run(":reset")}
+                          >
+                            <RotateCw />
+                          </IconButton>
+                          <IconButton
+                            label="Copy console transcript"
+                            size="sm"
+                            tooltipSide="bottom"
+                            onPress={() => {
+                              const text = repl?.plainText() ?? "";
+                              if (!text) return;
+                              void navigator.clipboard?.writeText(text).then(() => {
+                                toast("Copied console transcript");
+                              }).catch(() => {});
+                            }}
+                          >
+                            <Copy />
+                          </IconButton>
+                        </Show>
                         <IconButton
                           label={
                             bottom() === "terminal"
                               ? "Clear terminal"
-                              : bottom() === "transactions"
-                                ? "Clear transactions"
-                                : "Clear output"
+                              : bottom() === "console"
+                                ? "Clear console"
+                                : bottom() === "transactions"
+                                  ? "Clear transactions"
+                                  : "Clear output"
                           }
                           size="sm"
                           tooltipSide="bottom"
                           isDisabled={
-                            bottom() === "terminal"
+                            bottom() === "terminal" || bottom() === "console"
                               ? false
                               : bottom() === "transactions"
                                 ? transactions().length === 0
@@ -2666,6 +2789,8 @@ function Playground() {
                           onPress={() => {
                             if (bottom() === "terminal") {
                               terminalCtrl?.clear();
+                            } else if (bottom() === "console") {
+                              repl?.clear();
                             } else if (bottom() === "transactions") {
                               setTransactions([]);
                               saveTransactions([]);
@@ -2711,13 +2836,8 @@ function Playground() {
                           }}
                         />
                       ) : tab.id === "console" ? (
-                        <Repl
-                          aria-label="Pact REPL"
-                          title={false}
-                          fill
-                          flush
-                          storageKey="pact-playground-repl"
-                          placeholder="Forms run against what the last script left. Mod+Enter in the editor runs the script."
+                        <PactConsole
+                          entryFile={entry()}
                           handle={(given) => {
                             repl = given;
                           }}
