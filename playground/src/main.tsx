@@ -10,7 +10,7 @@ declare global {
 }
 
 // Always tear down any previous mount before mounting again (HMR or re-entry)
-// so Web Workers and WASM linear memories (toolchain, LSP, DevWallet, WTerm,
+// so Web Workers and WASM linear memories (toolchain, LSP, DevWallet,
 // esbuild-wasm) never accumulate across reloads.
 window.__PACT_PLAYGROUND_DISPOSE__?.();
 window.__PACT_PLAYGROUND_DISPOSE__ = undefined;

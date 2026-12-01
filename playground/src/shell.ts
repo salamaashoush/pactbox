@@ -610,6 +610,108 @@ export const shell = {
     color: "var(--muted-foreground)",
     userSelect: "none",
   }),
+  // Compact REPL shell wrapper with context strip + live signature bar.
+  replShell: app(layout.column, layout.minZero, {
+    blockSize: "100%",
+  }),
+  replContextBar: app(layout.row, layout.noShrink, {
+    alignItems: "center",
+    gap: "6px",
+    paddingInline: "12px",
+    blockSize: "1.75rem",
+    borderBlockEnd: "1px solid color-mix(in oklab, var(--border) 65%, transparent)",
+    backgroundColor: "color-mix(in oklab, var(--muted) 35%, transparent)",
+    fontSize: "0.6875rem",
+    color: "var(--muted-foreground)",
+    overflowX: "auto",
+  }),
+  replContextMeta: app(layout.row, layout.noShrink, {
+    alignItems: "center",
+    gap: "6px",
+    fontFamily: "var(--font-mono)",
+    color: "var(--muted-foreground)",
+    whiteSpace: "nowrap",
+  }),
+  replContextValue: app({
+    color: "var(--foreground)",
+    fontWeight: 500,
+  }),
+  replContextSep: app({
+    opacity: 0.45,
+    userSelect: "none",
+  }),
+  replQuickActions: app(layout.row, layout.noShrink, {
+    alignItems: "center",
+    gap: "4px",
+    marginInlineStart: "auto",
+  }),
+  replQuickBtn: app({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "4px",
+    blockSize: "1.25rem",
+    paddingInline: "7px",
+    borderRadius: "var(--radius-sm)",
+    border: "1px solid transparent",
+    backgroundColor: "transparent",
+    color: "var(--muted-foreground)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.6875rem",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+    transition: "background-color 100ms ease, color 100ms ease, border-color 100ms ease",
+    "&:hover": {
+      backgroundColor: "var(--background)",
+      borderColor: "var(--border)",
+      color: "var(--foreground)",
+    },
+  }),
+  replBody: app(layout.column, layout.minZero, {
+    flex: "1 1 0",
+  }),
+  // Floating inline signature bar when caret is inside a function call `(fn ...`.
+  replSigHint: app({
+    position: "fixed",
+    zIndex: 115,
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "8px",
+    maxInlineSize: "min(44rem, calc(100vw - 2rem))",
+    padding: "4px 10px",
+    borderRadius: "var(--radius)",
+    border: "1px solid var(--border)",
+    backgroundColor: "var(--popover, var(--background))",
+    color: "var(--popover-foreground, var(--foreground))",
+    boxShadow: "0 6px 18px rgb(0 0 0 / 18%)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.71875rem",
+    lineHeight: 1.35,
+    pointerEvents: "none",
+  }),
+  replSigGlyph: app(layout.noShrink, {
+    color: "var(--primary)",
+    fontWeight: 700,
+  }),
+  replSigText: app({
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  }),
+  replSigMeta: app(layout.noShrink, {
+    fontFamily: "var(--font-sans)",
+    fontSize: "0.6875rem",
+    color: "var(--muted-foreground)",
+  }),
+  consoleGroup: app(layout.column, {
+    gap: "6px",
+  }),
+  consoleGroupLabel: app({
+    fontSize: "0.6875rem",
+    fontWeight: 600,
+    letterSpacing: "0.04em",
+    textTransform: "uppercase",
+    color: "var(--muted-foreground)",
+  }),
   // A status column as wide as its longest word, so a row does not move as
   // its step goes from planned to sending to installed.
   status: app(layout.noShrink, {

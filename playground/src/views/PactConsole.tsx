@@ -1,8 +1,17 @@
 import { For, Show, createEffect, createMemo, createSignal } from "@barqjs/core";
-import { ansi } from "@barqjs/arc-terminal";
 import { Repl, type ReplCaret, type ReplHandle, type ReplInputField, type ReplOutput } from "@barqjs/arc-workbench";
 
 import { shell } from "../shell.ts";
+
+/** Zero-dependency ANSI SGR styling helpers rendered by `<Repl />`'s `<AnsiText />`. */
+export const ansi = {
+  bold: (s: string) => `\x1b[1m${s}\x1b[22m`,
+  dim: (s: string) => `\x1b[2m${s}\x1b[22m`,
+  red: (s: string) => `\x1b[31m${s}\x1b[39m`,
+  green: (s: string) => `\x1b[32m${s}\x1b[39m`,
+  yellow: (s: string) => `\x1b[33m${s}\x1b[39m`,
+  cyan: (s: string) => `\x1b[36m${s}\x1b[39m`,
+};
 
 export interface PactCompletionItem {
   readonly label: string;
@@ -15,7 +24,13 @@ export interface PactCompletionItem {
 export interface PactConsoleProps {
   /** Active workspace entry `.repl` file (e.g. `token.repl`), used for quick starter chips. */
   entryFile?: string;
-  /** Workspace file paths for `:load` completion. */
+  /** Active network summary label (e.g. `Local`, `testnet06`). */
+  networkLabel?: string;
+  /** Active chain ID on the selected network. */
+  chainId?: number;
+  /** Active signer name (e.g. `alice`). */
+  signer?: string;
+  /** Workspace file paths for `:load` and `:test` completion. */
   files?: readonly string[];
   /** All Pact 5 `[name, category]` pairs from `session.call("builtinPages", [])`. */
   builtins?: readonly (readonly [string, string])[];
@@ -36,6 +51,7 @@ export interface ReplCommandSpec {
   readonly usage: string;
   readonly summary: string;
   readonly doc: string;
+  readonly takesArg?: boolean;
 }
 
 export const REPL_COMMANDS: readonly ReplCommandSpec[] = [
@@ -49,19 +65,29 @@ export const REPL_COMMANDS: readonly ReplCommandSpec[] = [
     name: ":doc",
     usage: ":doc <builtin>",
     summary: "Show documentation for a Pact 5 builtin",
-    doc: "Display the signature, description, and examples for any Pact 5 builtin or REPL function.\nExample:\n  :doc with-read\n  :doc env-sigs",
+    doc: "Display the signature, description, and examples for any Pact 5 builtin or REPL function.\nExamples:\n  :doc with-read\n  :doc env-sigs",
+    takesArg: true,
   },
   {
     name: ":builtins",
     usage: ":builtins [filter]",
     summary: "Search or list Pact 5 builtins",
     doc: "List Pact 5 builtins, optionally filtered by substring.\nExamples:\n  :builtins env-\n  :builtins with-\n  :builtins keyset",
+    takesArg: true,
   },
   {
     name: ":load",
     usage: ":load [file]",
     summary: "Load and run a .repl or .pact workspace file",
     doc: "Run a workspace .repl or .pact file inside the live REPL session.\nWithout an argument, loads the active entry file.",
+    takesArg: true,
+  },
+  {
+    name: ":test",
+    usage: ":test [file]",
+    summary: "Run .repl test script(s) and print pass/fail summary",
+    doc: "Execute a workspace .repl test file (or all .repl files when omitted) and show detailed test results.",
+    takesArg: true,
   },
   {
     name: ":modules",
@@ -74,6 +100,7 @@ export const REPL_COMMANDS: readonly ReplCommandSpec[] = [
     usage: ":describe <module>",
     summary: "Inspect a deployed module's functions and tables",
     doc: "Show the exported functions, capabilities, schemas, and tables of a deployed module.\nExample:\n  :describe coin",
+    takesArg: true,
   },
   {
     name: ":accounts",
@@ -82,10 +109,29 @@ export const REPL_COMMANDS: readonly ReplCommandSpec[] = [
     doc: "List development accounts on the active network along with their account names and public keys.",
   },
   {
+    name: ":keygen",
+    usage: ":keygen",
+    summary: "Generate a fresh Ed25519 keypair",
+    doc: "Generate a new Ed25519 public/secret keypair and its k: account name locally in Rust.",
+  },
+  {
+    name: ":fmt",
+    usage: ":fmt <expr>",
+    summary: "Format a Pact expression with the Pact 5 formatter",
+    doc: "Pretty-print any Pact 5 expression using the Rust formatter.\nExample:\n  :fmt (let ((x 1)(y 2)) (+ x y))",
+    takesArg: true,
+  },
+  {
+    name: ":plan",
+    usage: ":plan",
+    summary: "Preview the workspace deploy plan",
+    doc: "Show the planned namespace, keyset, funding, and module deployment steps for the active network.",
+  },
+  {
     name: ":env",
     usage: ":env",
     summary: "Show active network, chain, signer, and files",
-    doc: "Display the current Playground network, chain ID, active signer, and workspace files.",
+    doc: "Display the current Playground network, chain ID, active signer, deployed modules count, and workspace files.",
   },
   {
     name: ":reset",
@@ -102,9 +148,9 @@ export const REPL_COMMANDS: readonly ReplCommandSpec[] = [
 ];
 
 const HELP_TOPICS: readonly PactCompletionItem[] = [
-  { label: "commands", kind: "command", detail: "All :commands", doc: "List every REPL meta-command (:load, :doc, :builtins, :modules, :describe, :accounts, :env, :reset, :clear)." },
+  { label: "commands", kind: "command", detail: "All :commands", doc: "List every REPL meta-command (:load, :test, :doc, :builtins, :modules, :describe, :accounts, :keygen, :fmt, :plan, :env, :reset, :clear)." },
   { label: "repl", kind: "command", detail: "REPL builtins", doc: "Essential Pact REPL functions: begin-tx, commit-tx, rollback-tx, env-data, env-keys, env-sigs, expect." },
-  { label: "shortcuts", kind: "command", detail: "Keyboard keys", doc: "Autocomplete, multiline editing, history recall, and clear shortcuts." },
+  { label: "shortcuts", kind: "command", detail: "Keyboard keys", doc: "Autocomplete, signature hints, multiline editing, history recall, and clear shortcuts." },
   { label: "examples", kind: "command", detail: "Runnable snippets", doc: "Quick Pact 5 expressions to copy or try immediately." },
 ];
 
@@ -179,17 +225,6 @@ export function isPactComplete(text: string): boolean {
     }
   }
   return !inString && stack.length === 0;
-}
-
-/** Extracts a concise one-line summary from a builtin's Markdown doc page. */
-export function summarizeBuiltinDoc(markdown: string): string {
-  for (const raw of markdown.split("\n")) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#") || line.startsWith("```") || line.startsWith("|")) continue;
-    const clean = line.replaceAll("`", "").replaceAll("**", "").trim();
-    if (clean) return clean.length > 72 ? `${clean.slice(0, 69)}…` : clean;
-  }
-  return "Pact 5 builtin";
 }
 
 /**
@@ -270,26 +305,50 @@ function formatDocForPopup(markdown: string): string {
     .slice(0, 650);
 }
 
+/** Extracts the first syntax/signature line from a builtin's Markdown doc (for the inline signature bar). */
+function extractSignatureLine(markdown: string): string | undefined {
+  const lines = markdown.split("\n");
+  let inCode = false;
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("```")) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode && trimmed.startsWith("(")) {
+      return trimmed;
+    }
+  }
+  // Fallback to first non-heading prose sentence.
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("```") || trimmed.startsWith("|")) continue;
+    const clean = trimmed.replaceAll("`", "").replaceAll("**", "");
+    return clean.length > 96 ? `${clean.slice(0, 93)}…` : clean;
+  }
+  return undefined;
+}
+
 /** Rich ANSI-formatted `:help` output with topic drill-down. */
 export function formatHelpForConsole(rawTopic?: string): string {
   const topic = (rawTopic ?? "").trim().toLowerCase();
 
   const commandsBlock = [
     ansi.bold(ansi.cyan("COMMANDS")),
-    ...REPL_COMMANDS.map((c) => `  ${ansi.green(c.usage.padEnd(28))} ${c.summary}`),
+    ...REPL_COMMANDS.map((c) => `  ${ansi.green(c.usage.padEnd(32))} ${c.summary}`),
   ].join("\n");
 
   const replBuiltinsBlock = [
     ansi.bold(ansi.cyan("ESSENTIAL REPL BUILTINS")),
-    `  ${ansi.yellow("(begin-tx \"name\")".padEnd(28))} Start a new REPL transaction`,
-    `  ${ansi.yellow("(commit-tx)".padEnd(28))} Commit the current transaction`,
-    `  ${ansi.yellow("(rollback-tx)".padEnd(28))} Roll back the current transaction`,
-    `  ${ansi.yellow("(env-data { \"k\": v })".padEnd(28))} Set transaction JSON data`,
-    `  ${ansi.yellow("(env-keys [\"pubkey\"])".padEnd(28))} Set signing keys for the tx`,
-    `  ${ansi.yellow("(env-sigs [{ \"key\": k, \"caps\": [...] }])".padEnd(28))} Attach scoped capabilities`,
-    `  ${ansi.yellow("(env-chain-data { \"chain-id\": \"0\" })".padEnd(28))} Inspect or set chain metadata`,
-    `  ${ansi.yellow("(expect \"msg\" expected expr)".padEnd(28))} Assert expression equals value`,
-    `  ${ansi.yellow("(expect-failure \"msg\" expr)".padEnd(28))} Assert expression fails`,
+    `  ${ansi.yellow('(begin-tx "name")'.padEnd(32))} Start a new REPL transaction`,
+    `  ${ansi.yellow("(commit-tx)".padEnd(32))} Commit the current transaction`,
+    `  ${ansi.yellow("(rollback-tx)".padEnd(32))} Roll back the current transaction`,
+    `  ${ansi.yellow('(env-data { "k": v })'.padEnd(32))} Set transaction JSON data`,
+    `  ${ansi.yellow('(env-keys ["pubkey"])'.padEnd(32))} Set signing keys for the tx`,
+    `  ${ansi.yellow('(env-sigs [{ "key": k, "caps": [...] }])'.padEnd(32))} Attach scoped capabilities`,
+    `  ${ansi.yellow('(env-chain-data { "chain-id": "0" })'.padEnd(32))} Inspect or set chain metadata`,
+    `  ${ansi.yellow('(expect "msg" expected expr)'.padEnd(32))} Assert expression equals value`,
+    `  ${ansi.yellow('(expect-failure "msg" expr)'.padEnd(32))} Assert expression fails`,
   ].join("\n");
 
   const shortcutsBlock = [
@@ -307,11 +366,12 @@ export function formatHelpForConsole(rawTopic?: string): string {
     ansi.bold(ansi.cyan("EXAMPLES")),
     `  ${ansi.cyan("(map (+ 1) [1 2 3])")}`,
     `  ${ansi.cyan('(format "Hello, {}!" ["Pact 5"])')}`,
-    `  ${ansi.cyan('(let ((a 10) (b 32)) (+ a b))')}`,
+    `  ${ansi.cyan("(let ((a 10) (b 32)) (+ a b))")}`,
     `  ${ansi.cyan("(env-chain-data)")}`,
     `  ${ansi.cyan(":doc with-read")}`,
     `  ${ansi.cyan(":builtins env-")}`,
     `  ${ansi.cyan(":describe coin")}`,
+    `  ${ansi.cyan(":keygen")}`,
   ].join("\n");
 
   if (topic === "commands" || topic === "cmd") return commandsBlock;
@@ -333,7 +393,14 @@ export function formatHelpForConsole(rawTopic?: string): string {
 }
 
 interface TokenContext {
-  readonly mode: "command" | "load-file" | "doc-builtin" | "describe-module" | "help-topic" | "member" | "expr";
+  readonly mode:
+    | "command"
+    | "load-file"
+    | "doc-builtin"
+    | "describe-module"
+    | "help-topic"
+    | "member"
+    | "expr";
   readonly start: number;
   readonly end: number;
   readonly query: string;
@@ -367,14 +434,13 @@ function extractTokenContext(text: string, caret: number): TokenContext | null {
   if (isInStringOrComment(text, caret)) return null;
   const before = text.slice(0, caret);
 
-  // Meta commands at start of input (single-line only).
   if (!before.includes("\n")) {
     const leading = /^\s*(:[a-zA-Z-]*)$/.exec(before);
     if (leading) {
       const tok = leading[1]!;
       return { mode: "command", start: caret - tok.length, end: caret, query: tok };
     }
-    const loadMatch = /^\s*:load\s+([^\s]*)$/.exec(before);
+    const loadMatch = /^\s*:(?:load|test)\s+([^\s]*)$/.exec(before);
     if (loadMatch) {
       const arg = loadMatch[1]!;
       return { mode: "load-file", start: caret - arg.length, end: caret, query: arg };
@@ -402,7 +468,6 @@ function extractTokenContext(text: string, caret: number): TokenContext | null {
   }
   const token = before.slice(start, caret);
 
-  // Qualified module member access: e.g. `coin.get-` or `free.token.transfer`
   const lastDot = token.lastIndexOf(".");
   if (lastDot > 0) {
     const modName = token.slice(0, lastDot);
@@ -419,6 +484,40 @@ function extractTokenContext(text: string, caret: number): TokenContext | null {
   return { mode: "expr", start, end: caret, query: token };
 }
 
+/**
+ * Finds the innermost enclosing S-expression head (e.g. `with-read` or `coin.transfer`)
+ * when the caret is past the function name and typing arguments.
+ */
+function findEnclosingCall(text: string, caret: number): string | null {
+  const openStack: number[] = [];
+  let inString = false;
+  let inComment = false;
+
+  for (let i = 0; i < caret && i < text.length; i++) {
+    const ch = text[i]!;
+    if (inComment) {
+      if (ch === "\n") inComment = false;
+      continue;
+    }
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === ";") inComment = true;
+    else if (ch === '"') inString = true;
+    else if (ch === "(") openStack.push(i);
+    else if (ch === ")") openStack.pop();
+  }
+
+  const openAt = openStack.at(-1);
+  if (openAt === undefined) return null;
+  const inside = text.slice(openAt + 1, caret);
+  // Require at least one space/newline after the head token so we're in argument position.
+  const match = /^\s*([A-Za-z%#+\-_&$@<>=^?*!|/~][A-Za-z0-9%#+\-_&$@<>=^?*!|/~.]*)\s+/.exec(inside);
+  return match ? match[1]! : null;
+}
+
 function rankMatch(label: string, query: string): number {
   if (!query) return 50;
   const low = label.toLowerCase();
@@ -429,7 +528,6 @@ function rankMatch(label: string, query: string): number {
   if (segIdx !== -1) return 300 - segIdx;
   const subIdx = low.indexOf(q);
   if (subIdx !== -1) return 200 - subIdx;
-  // Subsequence fuzzy match
   let qi = 0;
   for (let i = 0; i < low.length && qi < q.length; i++) {
     if (low[i] === q[qi]) qi++;
@@ -472,18 +570,20 @@ function caretOf(el: HTMLTextAreaElement): ReplCaret {
 }
 
 /**
- * Interactive Pact 5 REPL console built on `@barqjs/arc-workbench`'s `<Repl />`
- * with live Pact 5 autocomplete (builtins, `:commands`, workspace files, and
- * deployed module members), inline documentation preview, auto-closing
- * delimiters, and clickable starter expressions.
+ * Interactive Pact 5 REPL built on `@barqjs/arc-workbench`'s `<Repl />`
+ * with live autocomplete, inline builtin docs, live call signature hints,
+ * auto-closing delimiters, and a compact session context strip.
  */
 export function PactConsole(props: PactConsoleProps) {
   let inner: ReplHandle | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
+  let listEl: HTMLDivElement | undefined;
   const memberCache = new Map<string, readonly PactCompletionItem[]>();
   const docCache = new Map<string, string>();
+  const sigCache = new Map<string, string>();
 
   const [caretPos, setCaretPos] = createSignal(0);
+  const [focused, setFocused] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [explicitTrigger, setExplicitTrigger] = createSignal(false);
   const [selectedIdx, setSelectedIdx] = createSignal(0);
@@ -505,7 +605,6 @@ export function PactConsole(props: PactConsoleProps) {
     setPopupPos({ left, bottom, maxHeight });
   }
 
-  // Clear cached module member completions whenever the deployed module list changes.
   createEffect(
     () => props.modules,
     () => {
@@ -515,6 +614,7 @@ export function PactConsole(props: PactConsoleProps) {
   );
 
   const builtinNameSet = createMemo(() => new Set((props.builtins ?? []).map(([name]) => name)));
+  const keywordMap = new Map(PACT_KEYWORDS.map((kw) => [kw.name, kw]));
 
   const builtinItems = createMemo<readonly PactCompletionItem[]>(() =>
     (props.builtins ?? []).map(([name, category]) => ({
@@ -535,25 +635,27 @@ export function PactConsole(props: PactConsoleProps) {
 
   const commandItems: readonly PactCompletionItem[] = REPL_COMMANDS.map((cmd) => ({
     label: cmd.name,
-    insertText:
-      cmd.name === ":load" || cmd.name === ":doc" || cmd.name === ":describe" || cmd.name === ":builtins"
-        ? `${cmd.name} `
-        : cmd.name,
+    insertText: cmd.takesArg ? `${cmd.name} ` : cmd.name,
     kind: "command",
     detail: cmd.summary,
     doc: cmd.doc,
   }));
 
-  const starters = () => [
-    "(map (+ 1) [1 2 3])",
-    '(format "Hello, {}!" ["Pact 5"])',
-    "(env-chain-data)",
-    ...(props.entryFile ? [`:load ${props.entryFile}`] : []),
-    ":modules",
-    ":builtins env-",
-    ":doc with-read",
-    ":help",
-  ];
+  function ensureBuiltinDoc(name: string): void {
+    if (docCache.has(name) || !props.resolveBuiltinDoc) return;
+    docCache.set(name, "");
+    void props
+      .resolveBuiltinDoc(name)
+      .then((md) => {
+        docCache.set(name, md ? formatDocForPopup(md) : "");
+        const sig = md ? extractSignatureLine(md) : undefined;
+        if (sig) sigCache.set(name, sig);
+        setDocTick((t) => t + 1);
+      })
+      .catch(() => {
+        docCache.delete(name);
+      });
+  }
 
   function ensureModuleMembers(modName: string): void {
     if (memberCache.has(modName) || !props.resolveModuleMembers) return;
@@ -569,8 +671,26 @@ export function PactConsole(props: PactConsoleProps) {
       });
   }
 
+  const evalStarters = () => [
+    "(map (+ 1) [1 2 3])",
+    '(format "Hello, {}!" ["Pact 5"])',
+    "(env-chain-data)",
+    ...(props.entryFile ? [`:load ${props.entryFile}`] : []),
+  ];
+
+  const inspectStarters = () => [
+    ":modules",
+    ":describe coin",
+    ":builtins env-",
+    ":doc with-read",
+    ":accounts",
+    ":keygen",
+    ":help",
+  ];
+
   function renderInput(field: ReplInputField) {
     const context = createMemo(() => extractTokenContext(field.value(), caretPos()));
+    const enclosingCall = createMemo(() => findEnclosingCall(field.value(), caretPos()));
 
     const items = createMemo<readonly PactCompletionItem[]>(() => {
       void memberTick();
@@ -592,7 +712,7 @@ export function PactConsole(props: PactConsoleProps) {
           label: f,
           kind: "file" as const,
           detail: f.endsWith(".repl") ? "REPL script" : "Pact module",
-          doc: `Load and evaluate ${f} in the current REPL session.`,
+          doc: `Run ${f} inside the active REPL session.`,
         }));
       } else if (ctx.mode === "doc-builtin") {
         pool = builtinItems();
@@ -609,7 +729,6 @@ export function PactConsole(props: PactConsoleProps) {
         ensureModuleMembers(ctx.moduleName);
         pool = memberCache.get(ctx.moduleName) ?? [];
       } else {
-        // Expression completion: require at least 1 char unless triggered explicitly via Tab/Ctrl+Space.
         if (!ctx.query && !explicitTrigger()) return [];
         const mods: PactCompletionItem[] = (props.modules ?? []).map((m) => ({
           label: m,
@@ -628,7 +747,6 @@ export function PactConsole(props: PactConsoleProps) {
         .slice(0, 30)
         .map((entry) => entry.item);
 
-      // Don't keep popup open on an exact finished command when not explicitly opened.
       if (
         !explicitTrigger() &&
         ctx.mode === "command" &&
@@ -653,22 +771,14 @@ export function PactConsole(props: PactConsoleProps) {
     const activeItem = createMemo(() => items()[selectedIdx()] ?? items()[0]);
 
     createEffect(
-      () => [visible(), activeItem()?.label, activeItem()?.kind] as const,
-      ([isVis, name, kind]) => {
+      () => [visible(), selectedIdx(), activeItem()?.label, activeItem()?.kind] as const,
+      ([isVis, _idx, name, kind]) => {
         if (!isVis) return;
         updatePopupPos();
-        if (kind === "builtin" && name && !docCache.has(name) && props.resolveBuiltinDoc) {
-          docCache.set(name, "");
-          void props
-            .resolveBuiltinDoc(name)
-            .then((md) => {
-              docCache.set(name, md ? formatDocForPopup(md) : "");
-              setDocTick((t) => t + 1);
-            })
-            .catch(() => {
-              docCache.delete(name);
-            });
-        }
+        if (kind === "builtin" && name) ensureBuiltinDoc(name);
+        queueMicrotask(() => {
+          listEl?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+        });
       },
     );
 
@@ -683,6 +793,49 @@ export function PactConsole(props: PactConsoleProps) {
       }
       return undefined;
     });
+
+    // Live inline signature hint when caret is inside `(fn arg1 ...` and menu is closed.
+    const activeSignature = createMemo<{ name: string; sig: string; meta: string } | null>(() => {
+      void docTick();
+      void memberTick();
+      if (!focused() || visible() || field.running()) return null;
+      const head = enclosingCall();
+      if (!head) return null;
+
+      // Qualified module call, e.g. `coin.transfer`
+      const dot = head.lastIndexOf(".");
+      if (dot > 0) {
+        const mod = head.slice(0, dot);
+        const fn = head.slice(dot + 1);
+        ensureModuleMembers(mod);
+        const member = memberCache.get(mod)?.find((m) => m.label === fn);
+        if (member?.doc) {
+          return {
+            name: head,
+            sig: member.doc.split("\n")[0] ?? head,
+            meta: member.detail ?? mod,
+          };
+        }
+        return null;
+      }
+
+      if (builtinNameSet().has(head)) {
+        ensureBuiltinDoc(head);
+        const sig = sigCache.get(head);
+        if (sig) return { name: head, sig, meta: "builtin" };
+      }
+
+      const kw = keywordMap.get(head);
+      if (kw) return { name: head, sig: kw.doc, meta: kw.detail };
+      return null;
+    });
+
+    createEffect(
+      () => activeSignature(),
+      (sig) => {
+        if (sig) updatePopupPos();
+      },
+    );
 
     function syncTextareaHeight(): void {
       if (!textareaEl) return;
@@ -713,7 +866,6 @@ export function PactConsole(props: PactConsoleProps) {
       textareaEl.setSelectionRange(nextCaret, nextCaret);
       setCaretPos(nextCaret);
       setSelectedIdx(0);
-      // Keep menu open seamlessly when accepting `:load `, `:doc `, `:describe `, or `module.`.
       const keepOpen = inserted.endsWith(" ") || inserted.endsWith(".");
       setExplicitTrigger(keepOpen);
       setMenuOpen(keepOpen);
@@ -726,7 +878,6 @@ export function PactConsole(props: PactConsoleProps) {
       const endPos = el.selectionEnd ?? pos;
       setCaretPos(pos);
 
-      // Ctrl+Space opens autocomplete anywhere.
       if (event.ctrlKey && event.code === "Space") {
         event.preventDefault();
         setExplicitTrigger(true);
@@ -762,7 +913,6 @@ export function PactConsole(props: PactConsoleProps) {
         if (event.key === "Enter" && !event.shiftKey) {
           const ctx = context();
           const chosen = activeItem();
-          // Accept completion on Enter only if the user hasn't already typed it in full.
           if (chosen && ctx && (chosen.insertText ?? chosen.label) !== ctx.query) {
             event.preventDefault();
             applyCompletion(chosen);
@@ -776,7 +926,6 @@ export function PactConsole(props: PactConsoleProps) {
         setExplicitTrigger(true);
         setMenuOpen(true);
         setSelectedIdx(0);
-        // If there is exactly one match right away, complete it on the single Tab press.
         const list = items();
         if (list.length === 1) {
           applyCompletion(list[0]!);
@@ -784,7 +933,6 @@ export function PactConsole(props: PactConsoleProps) {
         return;
       }
 
-      // Auto-close matching delimiters `(`, `[`, `{`, `"` and skip over closing chars.
       if (!event.ctrlKey && !event.metaKey && !event.altKey && pos === endPos) {
         const val = el.value;
         const nextChar = val[pos] ?? "";
@@ -832,6 +980,26 @@ export function PactConsole(props: PactConsoleProps) {
 
     return (
       <div class={shell.replInputWrap}>
+        <Show when={activeSignature()}>
+          {(sig) => (
+            <div
+              class={shell.replSigHint}
+              role="status"
+              aria-live="polite"
+              style={{
+                left: `${String(popupPos().left)}px`,
+                bottom: `${String(popupPos().bottom)}px`,
+              }}
+            >
+              <span class={shell.replSigGlyph} aria-hidden="true">
+                λ
+              </span>
+              <span class={shell.replSigText}>{sig().sig}</span>
+              <span class={shell.replSigMeta}>{sig().meta}</span>
+            </div>
+          )}
+        </Show>
+
         <Show when={visible()}>
           <div
             class={shell.replPopup}
@@ -844,7 +1012,12 @@ export function PactConsole(props: PactConsoleProps) {
             }}
           >
             <div class={activeDoc() ? shell.replPopupBody : shell.replPopupBodySingle}>
-              <div class={shell.replPopupList}>
+              <div
+                ref={(el: HTMLDivElement) => {
+                  listEl = el;
+                }}
+                class={shell.replPopupList}
+              >
                 <For each={items()}>
                   {(item, idx) => (
                     <button
@@ -906,6 +1079,10 @@ export function PactConsole(props: PactConsoleProps) {
           placeholder="Evaluate Pact 5 code, press Tab to autocomplete, or type :help…"
           disabled={field.running()}
           value={field.value()}
+          onFocus={() => {
+            setFocused(true);
+            updatePopupPos();
+          }}
           onInput={(event: InputEvent) => {
             const el = event.currentTarget as HTMLTextAreaElement;
             const pos = el.selectionStart ?? el.value.length;
@@ -913,9 +1090,7 @@ export function PactConsole(props: PactConsoleProps) {
             setCaretPos(pos);
             setSelectedIdx(0);
             const ctx = extractTokenContext(el.value, pos);
-            const shouldOpen =
-              ctx !== null &&
-              (ctx.mode !== "expr" || ctx.query.length >= 1);
+            const shouldOpen = ctx !== null && (ctx.mode !== "expr" || ctx.query.length >= 1);
             setExplicitTrigger(false);
             setMenuOpen(shouldOpen);
             queueMicrotask(syncTextareaHeight);
@@ -923,8 +1098,16 @@ export function PactConsole(props: PactConsoleProps) {
           onClick={(event: MouseEvent) => {
             const el = event.currentTarget as HTMLTextAreaElement;
             setCaretPos(el.selectionStart ?? el.value.length);
+            updatePopupPos();
+          }}
+          onKeyUp={(event: KeyboardEvent) => {
+            if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "Home" || event.key === "End") {
+              const el = event.currentTarget as HTMLTextAreaElement;
+              setCaretPos(el.selectionStart ?? el.value.length);
+            }
           }}
           onBlur={() => {
+            setFocused(false);
             setMenuOpen(false);
             setExplicitTrigger(false);
           }}
@@ -935,54 +1118,123 @@ export function PactConsole(props: PactConsoleProps) {
   }
 
   return (
-    <Repl
-      aria-label="Pact REPL"
-      toolbar={false}
-      fill
-      flush
-      prompt="pact>"
-      continuationPrompt="...  "
-      isComplete={isPactComplete}
-      storageKey="pact-playground-repl"
-      inputHint="Tab Complete · ↵ Run · ⇧↵ Line · ↑↓ History"
-      input={renderInput}
-      empty={
-        <div class={shell.consoleEmpty}>
-          <div class={shell.consoleHero}>
-            <span class={shell.consoleBadge} aria-hidden="true">
-              λ
+    <div class={shell.replShell}>
+      <div class={shell.replContextBar} aria-label="REPL session status">
+        <div class={shell.replContextMeta}>
+          <span class={shell.replContextValue}>{props.networkLabel ?? "Local"}</span>
+          <span class={shell.replContextSep} aria-hidden="true">
+            ·
+          </span>
+          <span>{`Ch ${String(props.chainId ?? 0)}`}</span>
+          <Show when={props.signer}>
+            {(s) => (
+              <>
+                <span class={shell.replContextSep} aria-hidden="true">
+                  ·
+                </span>
+                <span>{s()}</span>
+              </>
+            )}
+          </Show>
+          <Show when={(props.modules?.length ?? 0) > 0}>
+            <span class={shell.replContextSep} aria-hidden="true">
+              ·
             </span>
-            <div>
-              <div class={shell.consoleHeading}>Pact 5 Interactive REPL</div>
-              <div class={shell.consoleSub}>
-                Live in-browser Pact 5 session with autocomplete (<code>Tab</code> /{" "}
-                <code>Ctrl+Space</code>), builtin docs (<code>:doc</code>), and module inspection.
+            <span>{`${String(props.modules?.length ?? 0)} modules`}</span>
+          </Show>
+        </div>
+        <div class={shell.replQuickActions} role="group" aria-label="Quick REPL commands">
+          <button type="button" class={shell.replQuickBtn} onClick={() => inner?.run(":modules")}>
+            :modules
+          </button>
+          <button type="button" class={shell.replQuickBtn} onClick={() => inner?.run(":builtins")}>
+            :builtins
+          </button>
+          <button type="button" class={shell.replQuickBtn} onClick={() => inner?.run(":accounts")}>
+            :accounts
+          </button>
+          <button type="button" class={shell.replQuickBtn} onClick={() => inner?.run(":keygen")}>
+            :keygen
+          </button>
+          <button type="button" class={shell.replQuickBtn} onClick={() => inner?.run(":help")}>
+            :help
+          </button>
+        </div>
+      </div>
+
+      <div class={shell.replBody}>
+        <Repl
+          aria-label="Pact REPL"
+          toolbar={false}
+          fill
+          flush
+          prompt="pact>"
+          continuationPrompt="...  "
+          isComplete={isPactComplete}
+          storageKey="pact-playground-repl"
+          inputHint="Tab Complete · ↵ Run · ⇧↵ Line · ↑↓ History"
+          input={renderInput}
+          empty={
+            <div class={shell.consoleEmpty}>
+              <div class={shell.consoleHero}>
+                <span class={shell.consoleBadge} aria-hidden="true">
+                  λ
+                </span>
+                <div>
+                  <div class={shell.consoleHeading}>Pact 5 Interactive REPL</div>
+                  <div class={shell.consoleSub}>
+                    Autocomplete with <code>Tab</code> / <code>Ctrl+Space</code>, inline call
+                    signatures, builtin docs (<code>:doc</code>), and live module inspection.
+                  </div>
+                </div>
+              </div>
+              <div class={shell.consoleGroup}>
+                <span class={shell.consoleGroupLabel}>Evaluate</span>
+                <div class={shell.consoleChips} role="group" aria-label="Starter expressions">
+                  <For each={evalStarters()}>
+                    {(expr) => (
+                      <button
+                        type="button"
+                        class={shell.consoleChip}
+                        onClick={() => inner?.run(expr)}
+                      >
+                        <span class={shell.consoleChipPrompt} aria-hidden="true">
+                          ›
+                        </span>
+                        <span>{expr}</span>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
+              <div class={shell.consoleGroup}>
+                <span class={shell.consoleGroupLabel}>Inspect &amp; Tools</span>
+                <div class={shell.consoleChips} role="group" aria-label="REPL inspection commands">
+                  <For each={inspectStarters()}>
+                    {(expr) => (
+                      <button
+                        type="button"
+                        class={shell.consoleChip}
+                        onClick={() => inner?.run(expr)}
+                      >
+                        <span class={shell.consoleChipPrompt} aria-hidden="true">
+                          ›
+                        </span>
+                        <span>{expr}</span>
+                      </button>
+                    )}
+                  </For>
+                </div>
               </div>
             </div>
-          </div>
-          <div class={shell.consoleChips} role="group" aria-label="Starter expressions">
-            <For each={starters()}>
-              {(expr) => (
-                <button
-                  type="button"
-                  class={shell.consoleChip}
-                  onClick={() => inner?.run(expr)}
-                >
-                  <span class={shell.consoleChipPrompt} aria-hidden="true">
-                    ›
-                  </span>
-                  <span>{expr}</span>
-                </button>
-              )}
-            </For>
-          </div>
-        </div>
-      }
-      handle={(given) => {
-        inner = given;
-        props.handle?.(given);
-      }}
-      onSubmit={props.onSubmit}
-    />
+          }
+          handle={(given) => {
+            inner = given;
+            props.handle?.(given);
+          }}
+          onSubmit={props.onSubmit}
+        />
+      </div>
+    </div>
   );
 }

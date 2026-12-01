@@ -42,12 +42,6 @@ import {
   monacoLanguageClient,
 } from "@barqjs/arc-monaco";
 import * as monaco from "monaco-editor";
-import {
-  Terminal,
-  type TerminalBackend,
-  type TerminalController,
-  ansi,
-} from "@barqjs/arc-terminal";
 import { place } from "@barqjs/arc/style";
 import {
   type Child,
@@ -98,7 +92,6 @@ import {
 } from "@barqjs/ui/resizable";
 
 import { EXAMPLES } from "./examples/index.ts";
-import { createPactTerminalBackend } from "./pact/cli.ts";
 import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
 import type {
@@ -159,6 +152,7 @@ import { NetworkSwitcher } from "./views/NetworkSwitcher.tsx";
 import {
   type PactCompletionItem,
   PactConsole,
+  ansi,
   formatDocForConsole,
   formatHelpForConsole,
 } from "./views/PactConsole.tsx";
@@ -251,7 +245,7 @@ function serverSettings(settings: Settings): unknown {
 }
 
 type View = "explorer" | "modules" | "search" | "tests" | "deploy" | "wallet";
-type Bottom = "terminal" | "console" | "problems" | "output" | "transactions";
+type Bottom = "console" | "problems" | "output" | "transactions";
 type Pick = "example" | "chain" | "account" | "module" | "network";
 
 /** Where the playground reads and calls: the in-browser network, or a real one. */
@@ -536,8 +530,6 @@ function Playground() {
 
   const first = EXAMPLES[0]!;
   const fs = virtualFs(exampleTree(first.id));
-  let terminalCtrl: TerminalController | undefined;
-  const terminalBackend: TerminalBackend = createPactTerminalBackend(fs, session);
   const [example, setExample] = createSignal(first.id);
   const [projectId, setProjectId] = createSignal<string | null>(null);
   const [projectName, setProjectName] = createSignal<string>(first.title);
@@ -1515,6 +1507,83 @@ function Playground() {
         }
         return [{ kind: "info", text: formatDocForConsole(doc) }];
       }
+      if (trimmed === ":keygen") {
+        const pair = await session.call("keygen", []);
+        if ("error" in pair) return [{ kind: "error", text: pair.error }];
+        return [
+          {
+            kind: "info",
+            text: [
+              ansi.bold(ansi.cyan("ED25519 KEYPAIR")),
+              `  ${ansi.dim("account:")} ${ansi.green(`k:${pair.public}`)}`,
+              `  ${ansi.dim("public:")}  ${pair.public}`,
+              `  ${ansi.dim("secret:")}  ${ansi.yellow(pair.secret)}`,
+            ].join("\n"),
+          },
+        ];
+      }
+      if (trimmed === ":fmt" || trimmed.startsWith(":fmt ") || trimmed === ":format" || trimmed.startsWith(":format ")) {
+        const expr = trimmed.replace(/^:f(?:mt|ormat)\s*/, "").trim();
+        if (!expr) return [{ kind: "error", text: "Usage: :fmt <pact-expression>" }];
+        const formatted = await session.call("format", [expr, "<repl>", true]);
+        if ("error" in formatted) return [{ kind: "error", text: formatted.error }];
+        return [{ kind: "result", text: formatted.text.trim() }];
+      }
+      if (trimmed === ":plan" || trimmed.startsWith(":plan ")) {
+        const netName = trimmed.slice(5).trim() || deployNetwork() || "devnet";
+        await session.call("setFiles", [filesOf(fs)]);
+        const rep = await session.call("plan", [netName]);
+        if ("error" in rep) return [{ kind: "error", text: rep.error }];
+        if (rep.outcomes.length === 0) {
+          return [{ kind: "info", text: `Deploy plan for "${netName}" has no pending steps.` }];
+        }
+        const rows = [
+          `${ansi.bold(ansi.cyan(`DEPLOY PLAN (${netName})`))} ${ansi.dim(`(${String(rep.outcomes.length)} steps)`)}`,
+          ...rep.outcomes.map((o) => {
+            const color = o.status === "failed" || o.status === "refused" ? ansi.red : ansi.green;
+            return `  [ch ${String(o.chain)}] ${color(o.status.padEnd(9))} ${o.step}${o.detail ? ` ${ansi.dim(o.detail)}` : ""}`;
+          }),
+        ];
+        return [{ kind: "info", text: rows.join("\n") }];
+      }
+      if (trimmed === ":test" || trimmed.startsWith(":test ")) {
+        const arg = trimmed.slice(5).trim();
+        const targets = arg
+          ? [arg]
+          : fs.files().filter((f) => f.endsWith(".repl"));
+        if (targets.length === 0) {
+          return [{ kind: "info", text: "No .repl test scripts found in workspace." }];
+        }
+        await session.call("setFiles", [filesOf(fs)]);
+        const out: ReplOutput[] = [];
+        let totalPassed = 0;
+        let totalFailed = 0;
+        for (const file of targets) {
+          if (!fs.exists(file)) {
+            out.push({ kind: "error", text: `File not found in workspace: ${file}` });
+            continue;
+          }
+          const res = await session.call("runScript", [file]);
+          const passed = res.tests.filter((t) => t.passed);
+          const failed = res.tests.filter((t) => !t.passed);
+          totalPassed += passed.length;
+          totalFailed += failed.length;
+          const lines: string[] = [
+            `${failed.length === 0 && !res.error ? ansi.green("PASS") : ansi.red("FAIL")} ${ansi.bold(file)} ${ansi.dim(`(${String(passed.length)}/${String(res.tests.length)} tests)`)}`,
+          ];
+          for (const t of passed) lines.push(`  ${ansi.green("✓")} ${t.name}`);
+          for (const t of failed) lines.push(`  ${ansi.red("✗")} ${t.name}${t.message ? `: ${t.message}` : ""}`);
+          if (res.error) lines.push(`  ${ansi.red(res.error)}`);
+          out.push({ kind: failed.length > 0 || res.error ? "error" : "info", text: lines.join("\n") });
+        }
+        if (targets.length > 1) {
+          out.push({
+            kind: totalFailed > 0 ? "error" : "info",
+            text: `Summary: ${String(totalPassed)} passed, ${String(totalFailed)} failed across ${String(targets.length)} files.`,
+          });
+        }
+        return out;
+      }
       if (trimmed === ":load" || trimmed.startsWith(":load ")) {
         const requested = trimmed.slice(5).trim() || entry();
         if (!requested) return [{ kind: "error", text: "Usage: :load <file>" }];
@@ -2133,17 +2202,12 @@ function Playground() {
         { label: "Toggle side bar", keys: "mod+b", onSelect: toggleSide },
         { label: "Toggle panel", keys: "mod+j", onSelect: togglePanel },
         {
-          label: "Show Terminal",
-          keys: "g x",
-          onSelect: () => {
-            showPanel("terminal");
-            terminalCtrl?.focus();
-          },
-        },
-        {
-          label: "Show Console",
+          label: "Show REPL",
           keys: "g c",
-          onSelect: () => showPanel("console"),
+          onSelect: () => {
+            showPanel("console");
+            repl?.focus();
+          },
         },
         {
           label: "Show Problems",
@@ -3458,7 +3522,6 @@ function Playground() {
                     onSelectionChange={(id) => setBottom(id as Bottom)}
                     items={[
                       { id: "console", label: "REPL" },
-                      { id: "terminal", label: "Terminal" },
                       {
                         id: "problems",
                         label: "Problems",
@@ -3495,14 +3558,14 @@ function Playground() {
                             <RotateCw />
                           </IconButton>
                           <IconButton
-                            label="Copy console transcript"
+                            label="Copy REPL transcript"
                             size="sm"
                             tooltipSide="bottom"
                             onPress={() => {
                               const text = repl?.plainText() ?? "";
                               if (!text) return;
                               void navigator.clipboard?.writeText(text).then(() => {
-                                toast("Copied console transcript");
+                                toast("Copied REPL transcript");
                               }).catch(() => {});
                             }}
                           >
@@ -3511,27 +3574,23 @@ function Playground() {
                         </Show>
                         <IconButton
                           label={
-                            bottom() === "terminal"
-                              ? "Clear terminal"
-                              : bottom() === "console"
-                                ? "Clear console"
-                                : bottom() === "transactions"
-                                  ? "Clear transactions"
-                                  : "Clear output"
+                            bottom() === "console"
+                              ? "Clear REPL"
+                              : bottom() === "transactions"
+                                ? "Clear transactions"
+                                : "Clear output"
                           }
                           size="sm"
                           tooltipSide="bottom"
                           isDisabled={
-                            bottom() === "terminal" || bottom() === "console"
+                            bottom() === "console"
                               ? false
                               : bottom() === "transactions"
                                 ? transactions().length === 0
                                 : bottom() !== "output" || output().length === 0
                           }
                           onPress={() => {
-                            if (bottom() === "terminal") {
-                              terminalCtrl?.clear();
-                            } else if (bottom() === "console") {
+                            if (bottom() === "console") {
                               repl?.clear();
                             } else if (bottom() === "transactions") {
                               setTransactions([]);
@@ -3567,19 +3626,12 @@ function Playground() {
                     }
                   >
                     {(tab) =>
-                      tab.id === "terminal" ? (
-                        <Terminal
-                          label="Pact Shell Terminal"
-                          flush
-                          minHeight="100%"
-                          backend={terminalBackend}
-                          onReady={(ctrl) => {
-                            terminalCtrl = ctrl;
-                          }}
-                        />
-                      ) : tab.id === "console" ? (
+                      tab.id === "console" ? (
                         <PactConsole
                           entryFile={entry()}
+                          networkLabel={targetText()}
+                          chainId={chain()}
+                          signer={account()}
                           files={fs.files()}
                           builtins={builtinPages()}
                           modules={replModules()}
