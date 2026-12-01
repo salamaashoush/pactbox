@@ -24,12 +24,6 @@ export interface PactCompletionItem {
 export interface PactConsoleProps {
   /** Active workspace entry `.repl` file (e.g. `token.repl`), used for quick starter chips. */
   entryFile?: string;
-  /** Active network summary label (e.g. `Local`, `testnet06`). */
-  networkLabel?: string;
-  /** Active chain ID on the selected network. */
-  chainId?: number;
-  /** Active signer name (e.g. `alice`). */
-  signer?: string;
   /** Workspace file paths for `:load` and `:test` completion. */
   files?: readonly string[];
   /** All Pact 5 `[name, category]` pairs from `session.call("builtinPages", [])`. */
@@ -1111,29 +1105,9 @@ export function PactConsole(props: PactConsoleProps) {
 
   return (
     <div class={shell.replShell}>
-      <div class={shell.replContextBar} aria-label="REPL session status">
+      <div class={shell.replContextBar} aria-label="REPL tools">
         <div class={shell.replContextMeta}>
-          <span class={shell.replContextValue}>{props.networkLabel ?? "Local"}</span>
-          <span class={shell.replContextSep} aria-hidden="true">
-            ·
-          </span>
-          <span>{`Ch ${String(props.chainId ?? 0)}`}</span>
-          <Show when={props.signer}>
-            {(s) => (
-              <>
-                <span class={shell.replContextSep} aria-hidden="true">
-                  ·
-                </span>
-                <span>{s()}</span>
-              </>
-            )}
-          </Show>
-          <Show when={(props.modules?.length ?? 0) > 0}>
-            <span class={shell.replContextSep} aria-hidden="true">
-              ·
-            </span>
-            <span>{`${String(props.modules?.length ?? 0)} modules`}</span>
-          </Show>
+          <span>{`${String(props.modules?.length ?? 0)} modules loaded`}</span>
         </div>
         <div class={shell.replQuickActions} role="group" aria-label="Quick REPL commands">
           <button type="button" class={shell.replQuickBtn} onClick={() => inner?.run(":modules")}>

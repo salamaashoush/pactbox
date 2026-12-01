@@ -31,6 +31,8 @@ export interface PreviewPaneProps {
   readonly version: number;
   readonly deployVersion: number;
   readonly networkId: string;
+  readonly networkUrl?: string;
+  readonly isLocal?: boolean;
   readonly chains: readonly number[];
   readonly namespace: string | null;
   readonly accounts: readonly DevAccount[];
@@ -48,6 +50,11 @@ function makeBridgedFetch(
 ): WasmMod.Fetch {
   return async (url: string, init: RequestInit): Promise<Response> => {
     const parsed = new URL(url, PREVIEW_ORIGIN);
+    // Only intercept requests targeting the virtual in-browser devnet origin;
+    // real testnet/mainnet/custom node URLs go straight over standard fetch().
+    if (parsed.origin !== PREVIEW_ORIGIN) {
+      return fetch(url, init);
+    }
     const match = /\/chainweb\/0\.0\/[^/]+\/chain\/(\d+)\/pact\/api\/v1\/(local|send|poll|listen)$/.exec(
       parsed.pathname,
     );
@@ -353,14 +360,14 @@ export function PreviewPane(props: PreviewPaneProps) {
         if (props.namespace) {
           bindings[props.projectName] = props.namespace;
         }
+        const isLocal = props.isLocal !== false;
         const net = WasmMod.network(props.networkId, {
-          url: PREVIEW_ORIGIN,
+          ...(isLocal ? { url: PREVIEW_ORIGIN, local: true } : props.networkUrl ? { url: props.networkUrl } : {}),
           bindings,
-          local: true,
         });
         return {
           network: net,
-          networks: { local: net },
+          networks: { [props.networkId]: net, ...(isLocal ? { local: net } : {}) },
           chains: props.chains.length > 0 ? props.chains : [0],
           namespace: props.namespace,
           accounts: props.accounts.map((a) => ({
@@ -408,6 +415,14 @@ export function PreviewPane(props: PreviewPaneProps) {
       debounceTimer = setTimeout(() => {
         void rebuildNow();
       }, 120);
+    },
+  );
+
+  // Keep host SDK synchronized whenever the active network or chain list changes.
+  createEffect(
+    () => [props.networkId, props.networkUrl, props.isLocal] as const,
+    () => {
+      installHostSdk();
     },
   );
 

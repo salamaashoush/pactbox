@@ -8,6 +8,7 @@ import {
   announceKadenaProvider,
 } from "@pact-toolbox/wallet";
 import {
+  type BridgeNetworkState,
   type BridgeTransport,
   PLAYGROUND_WALLET_CHANNEL,
   type PlaygroundWalletOptions,
@@ -55,7 +56,12 @@ interface ProviderBackend {
   accounts(networkId: string): Promise<readonly Account[]>;
   network(networkId: string): Promise<NetworkInfo>;
   signQuicksign(quicksignJson: string): Promise<string>;
-  onChange(listener: (event: "accounts" | "network" | "disconnect") => void): () => void;
+  onChange(
+    listener: (
+      event: "accounts" | "network" | "disconnect",
+      payload?: { readonly network?: BridgeNetworkState },
+    ) => void,
+  ): () => void;
   dispose?(): void;
 }
 
@@ -115,10 +121,25 @@ function buildKadenaProvider(backend: ProviderBackend): KadenaProvider {
 
   function ensureSubscribed(): void {
     if (unsubBackend !== undefined) return;
-    unsubBackend = backend.onChange((ev) => {
+    unsubBackend = backend.onChange((ev, payload) => {
+      if (ev === "network") {
+        const nextNet = payload?.network;
+        const netId = nextNet?.networkId ?? connectedNetwork ?? backend.localNetwork;
+        if (connectedNetwork !== undefined && nextNet?.networkId) {
+          connectedNetwork = nextNet.networkId;
+        }
+        emit("res_networkChange", {
+          id: netId,
+          networkId: netId,
+          name: nextNet?.networkName ?? netId,
+          url: nextNet?.urls?.[0] ?? "",
+          urls: nextNet?.urls ?? [],
+          ...(nextNet?.chainId !== undefined ? { chainId: String(nextNet.chainId) } : {}),
+        });
+        return;
+      }
       if (connectedNetwork === undefined) return;
       if (ev === "accounts") emit("res_accountChange");
-      else if (ev === "network") emit("res_networkChange", { networkId: connectedNetwork });
       else if (ev === "disconnect") {
         connectedNetwork = undefined;
         emit("res_disconnect");
@@ -232,6 +253,7 @@ function buildKadenaProvider(backend: ProviderBackend): KadenaProvider {
       }
     },
     on(event: string, listener: (...args: unknown[]) => void): void {
+      ensureSubscribed();
       let set = listeners.get(event);
       if (set === undefined) {
         set = new Set();
@@ -281,7 +303,12 @@ export function createPlaygroundProvider(options: PlaygroundProviderOptions = {}
     string,
     { resolve: (value: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
   >();
-  const eventSubscribers = new Set<(event: "accounts" | "network" | "disconnect") => void>();
+  const eventSubscribers = new Set<
+    (
+      event: "accounts" | "network" | "disconnect",
+      payload?: { readonly network?: BridgeNetworkState },
+    ) => void
+  >();
   let transport: BridgeTransport | undefined;
 
   function ensureTransport(): BridgeTransport {
@@ -345,7 +372,11 @@ export function createPlaygroundProvider(options: PlaygroundProviderOptions = {}
         rec.kind === "event" &&
         (rec.event === "accounts" || rec.event === "network" || rec.event === "disconnect")
       ) {
-        for (const fn of eventSubscribers) fn(rec.event);
+        const net =
+          typeof rec.network === "object" && rec.network !== null
+            ? (rec.network as BridgeNetworkState)
+            : undefined;
+        for (const fn of eventSubscribers) fn(rec.event, net !== undefined ? { network: net } : undefined);
       }
     });
     return transport;
@@ -405,6 +436,7 @@ export function createPlaygroundProvider(options: PlaygroundProviderOptions = {}
       return call<string>("sign", appName !== undefined ? { quicksignJson, appName } : quicksignJson);
     },
     onChange(listener) {
+      ensureTransport();
       eventSubscribers.add(listener);
       return () => {
         eventSubscribers.delete(listener);

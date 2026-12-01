@@ -541,4 +541,92 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     detachBridge();
     wallet.destroy();
   });
+
+  it("propagates host network and active account switches via Kadena wallet protocol events", async () => {
+    const alice = runtime.keygen();
+    const bob = runtime.keygen();
+    const wallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    await wallet.holdDevAccounts([
+      { name: "alice", public: alice.publicKey, secret: alice.secretKey, account: `k:${alice.publicKey}` },
+      { name: "bob", public: bob.publicKey, secret: bob.secretKey, account: `k:${bob.publicKey}` },
+    ]);
+
+    const hostListeners = new Set();
+    const clientListeners = new Set();
+    const bridge = attachDevWalletBridge(wallet, {
+      broadcast: false,
+      transport: {
+        postMessage(msg) {
+          for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
+        },
+        onMessage(fn) {
+          hostListeners.add(fn);
+          return () => hostListeners.delete(fn);
+        },
+      },
+      onConnectRequest: async (req) => req.accounts,
+    });
+
+    const iframeWin = new EventTarget();
+    const detachPg = injectPlaygroundProvider({
+      targetWindow: iframeWin,
+      appName: "sync-dapp",
+      transport: {
+        postMessage(msg) {
+          for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
+        },
+        onMessage(fn) {
+          clientListeners.add(fn);
+          return () => clientListeners.delete(fn);
+        },
+      },
+    });
+
+    const reg = new WalletRegistry([], { storage: null, runtime, targetWindow: iframeWin });
+    const initial = await reg.connect("playground", "development");
+    assert.equal(initial[0].label, "alice");
+
+    const networkPayloads = [];
+    let accountEvents = 0;
+    let regNetworkEvents = 0;
+    let regAccountEvents = 0;
+    iframeWin.kadena.on("res_networkChange", (payload) => networkPayloads.push(payload));
+    iframeWin.kadena.on("res_accountChange", () => accountEvents++);
+    reg.active.on("network", () => regNetworkEvents++);
+    reg.active.on("accounts", () => regAccountEvents++);
+
+    // Switching active account on host promotes bob to index 0 and fires res_accountChange.
+    bridge.notifyAccountChange("bob");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(accountEvents, 1);
+    assert.ok(regAccountEvents >= 1);
+    const updatedAccounts = await reg.active.accounts();
+    assert.equal(updatedAccounts[0].label, "bob");
+    assert.equal(reg.accounts[0].label, "bob");
+
+    // Switching network on host fires res_networkChange with the new networkId and chainId.
+    bridge.notifyNetworkChange({
+      networkId: "testnet06",
+      networkName: "Testnet (testnet06)",
+      urls: ["https://api.testnet.chainweb.com"],
+      chainId: 3,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(networkPayloads.length, 1);
+    assert.equal(networkPayloads[0].networkId, "testnet06");
+    assert.equal(networkPayloads[0].chainId, "3");
+    assert.ok(regNetworkEvents >= 1);
+    const netInfo = await iframeWin.kadena.request({ method: "kda_getNetwork" });
+    assert.equal(netInfo.networkId, "testnet06");
+
+    reg.dispose();
+    detachPg();
+    bridge();
+    wallet.destroy();
+  });
 });

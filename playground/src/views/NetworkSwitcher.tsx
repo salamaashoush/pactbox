@@ -1,10 +1,5 @@
-import {
-  Button,
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@barqjs/arc";
-import { For, Show, createSignal } from "@barqjs/core";
+import { Button } from "@barqjs/arc";
+import { For, Show, createEffect, createSignal } from "@barqjs/core";
 import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { Globe } from "@barqjs/lucide/icons/globe";
@@ -63,6 +58,50 @@ function networkSummary(target: NetworkTarget, chains: readonly number[]): strin
  */
 export function NetworkSwitcher(props: NetworkSwitcherProps) {
   const [open, setOpen] = createSignal(false);
+  const [pos, setPos] = createSignal<{ top: number; right: number }>({ top: 44, right: 12 });
+  let triggerEl: HTMLButtonElement | undefined;
+  let panelEl: HTMLDivElement | undefined;
+
+  function updatePos(): void {
+    if (!triggerEl || typeof window === "undefined") return;
+    const rect = triggerEl.getBoundingClientRect();
+    setPos({
+      top: Math.round(rect.bottom + 6),
+      right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+    });
+  }
+
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (!isOpen || typeof window === "undefined") return;
+      updatePos();
+      const onPointerDown = (event: PointerEvent): void => {
+        const target = event.target as Node | null;
+        if (target && (triggerEl?.contains(target) || panelEl?.contains(target))) return;
+        setOpen(false);
+      };
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setOpen(false);
+          triggerEl?.focus();
+        }
+      };
+      const onBlur = (): void => setOpen(false);
+      const onResize = (): void => updatePos();
+      document.addEventListener("pointerdown", onPointerDown, true);
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("blur", onBlur);
+      window.addEventListener("resize", onResize);
+      return () => {
+        document.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("blur", onBlur);
+        window.removeEventListener("resize", onResize);
+      };
+    },
+  );
 
   const isStarting = () => props.chains.length === 0;
 
@@ -76,36 +115,46 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
   }
 
   return (
-    <Popover isOpen={open()} onOpenChange={setOpen}>
-      <PopoverAnchor>
-        <button
-          type="button"
-          class={shell.pillButton}
-          aria-label="Switch network or chain"
-          aria-expanded={open()}
-          onClick={() => setOpen(!open())}
-        >
-          <span
-            class={
-              isStarting()
-                ? `${shell.dot} ${shell.dotBooting}`
-                : dotClassFor(props.target, props.publicNetworks)
-            }
-            aria-hidden="true"
-          />
-          <span>{isStarting() ? "Starting…" : shortTargetName(props.target)}</span>
-          <Show when={!isStarting()}>
-            <span class={shell.pillMeta}>{`Ch ${String(props.chain)}`}</span>
-          </Show>
-          <ChevronDown class={shell.pillChevron} aria-hidden="true" />
-        </button>
-      </PopoverAnchor>
-      <PopoverContent
-        placement="bottom end"
-        sideOffset={6}
-        class={shell.switcherPopover}
-        aria-label="Network and chain switcher"
+    <>
+      <button
+        ref={(el: HTMLButtonElement) => {
+          triggerEl = el;
+        }}
+        type="button"
+        class={shell.pillButton}
+        aria-label="Switch network or chain"
+        aria-expanded={open()}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((v) => !v)}
       >
+        <span
+          class={
+            isStarting()
+              ? `${shell.dot} ${shell.dotBooting}`
+              : dotClassFor(props.target, props.publicNetworks)
+          }
+          aria-hidden="true"
+        />
+        <span>{isStarting() ? "Starting…" : shortTargetName(props.target)}</span>
+        <Show when={!isStarting()}>
+          <span class={shell.pillMeta}>{`Ch ${String(props.chain)}`}</span>
+        </Show>
+        <ChevronDown class={shell.pillChevron} aria-hidden="true" />
+      </button>
+
+      <Show when={open()}>
+        <div
+          ref={(el: HTMLDivElement) => {
+            panelEl = el;
+          }}
+          role="dialog"
+          aria-label="Network and chain switcher"
+          class={shell.switcherPopover}
+          style={{
+            top: `${String(pos().top)}px`,
+            right: `${String(pos().right)}px`,
+          }}
+        >
         <div class={shell.popoverHeader}>
           <span class={shell.popoverHeading}>Network & Chain</span>
           <span class={shell.popoverSubbadge}>
@@ -256,7 +305,8 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
             Connect custom node…
           </Button>
         </div>
-      </PopoverContent>
-    </Popover>
+      </div>
+      </Show>
+    </>
   );
 }

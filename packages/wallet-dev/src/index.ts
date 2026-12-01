@@ -120,8 +120,10 @@ export {
   playgroundWallet,
   type BridgeConnectRequest,
   type BridgeConnection,
+  type BridgeNetworkState,
   type BridgeSignRequest,
   type BridgeTransport,
+  type DevWalletBridgeHandle,
   type DevWalletBridgeOptions,
   type PlaygroundWalletOptions,
 } from "./bridge.js";

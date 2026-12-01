@@ -56,7 +56,6 @@ import {
 } from "@barqjs/core";
 import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
-import { CircleUser } from "@barqjs/lucide/icons/circle-user";
 import { Copy } from "@barqjs/lucide/icons/copy";
 import { Download } from "@barqjs/lucide/icons/download";
 import { Eraser } from "@barqjs/lucide/icons/eraser";
@@ -70,7 +69,6 @@ import { FlaskConical } from "@barqjs/lucide/icons/flask-conical";
 import { Folder } from "@barqjs/lucide/icons/folder";
 import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
 import { Globe } from "@barqjs/lucide/icons/globe";
-import { Layers } from "@barqjs/lucide/icons/layers";
 import { Library } from "@barqjs/lucide/icons/library";
 import { Maximize2 } from "@barqjs/lucide/icons/maximize-2";
 import { Minimize2 } from "@barqjs/lucide/icons/minimize-2";
@@ -419,7 +417,7 @@ function Playground() {
       }
     })(),
   );
-  const detachWalletBridge = attachDevWalletBridge(wallet, {
+  const walletBridge = attachDevWalletBridge(wallet, {
     walletName: "Playground Dev Wallet",
     persistKey: "pact-playground:wallet-sessions",
     onConnectRequest: async (req) => {
@@ -503,7 +501,7 @@ function Playground() {
     onConnectionsChange: (list) => setConnectedApps(list),
   });
   onCleanup(() => {
-    detachWalletBridge();
+    walletBridge();
   });
   /** The wallet's own keys it holds open, which sign beside the development accounts. */
   const [walletKeys, setWalletKeys] = createSignal<readonly HeldKey[]>([]);
@@ -2090,7 +2088,43 @@ function Playground() {
     return current !== undefined && "chains" in current ? current.chains : [];
   };
 
-  function selectTarget(next: Target): void {
+  function bridgeNetworkOf(t: Target, ch: number) {
+    if (t.kind === "local") {
+      return {
+        networkId: "development",
+        networkName: "Local network",
+        urls: ["https://playground.local"],
+        chainId: ch,
+      };
+    }
+    if (t.kind === "public") {
+      const pub = publicNetworks().find((n) => n.id === t.id);
+      return {
+        networkId: t.id,
+        networkName: pub?.signable || t.id.includes("test") ? `Testnet (${t.id})` : `Mainnet (${t.id})`,
+        urls: [],
+        chainId: ch,
+      };
+    }
+    return {
+      networkId: t.id || "development",
+      networkName: t.id || t.url.replace(/^https?:\/\//, ""),
+      urls: [t.url],
+      chainId: ch,
+    };
+  }
+
+  function selectChain(nextChain: number): void {
+    setChain(nextChain);
+    walletBridge.notifyNetworkChange(bridgeNetworkOf(target(), nextChain));
+  }
+
+  function selectAccount(nextAccount: string): void {
+    setAccount(nextAccount);
+    walletBridge.notifyAccountChange(nextAccount);
+  }
+
+  function selectTarget(next: Target, opts?: { syncDeploy?: boolean }): void {
     setTarget(next);
     clearRemoteCache();
     surfaces.clear();
@@ -2109,9 +2143,54 @@ function Playground() {
               const current = network();
               return current !== undefined && "chains" in current ? current.chains : [0];
             })();
-    if (!nextChains.includes(chain())) setChain(nextChains[0] ?? 0);
+    const nextChain = nextChains.includes(chain()) ? chain() : (nextChains[0] ?? 0);
+    if (nextChain !== chain()) setChain(nextChain);
+    if (opts?.syncDeploy !== false) {
+      const s = setup();
+      if (s !== undefined && "networks" in s) {
+        if (next.kind === "local") {
+          const localNet = s.networks.find((n) => n.kind === "local");
+          if (localNet) setDeployNetwork(localNet.name);
+        } else {
+          const matched = s.networks.find(
+            (n) =>
+              n.kind === "remote" &&
+              (n.networkId === next.id || n.name === next.id),
+          );
+          if (matched) setDeployNetwork(matched.name);
+        }
+      }
+    }
     setNetworkVersion(networkVersion() + 1);
     setLedger(ledger() + 1);
+    walletBridge.notifyNetworkChange(bridgeNetworkOf(next, nextChain));
+  }
+
+  function selectDeployNetwork(name: string): void {
+    setDeployNetwork(name);
+    const s = setup();
+    if (s === undefined || !("networks" in s)) return;
+    const entryNet = s.networks.find((n) => n.name === name);
+    if (!entryNet) return;
+    if (entryNet.kind === "local") {
+      if (target().kind !== "local") selectTarget({ kind: "local" }, { syncDeploy: false });
+      return;
+    }
+    const pub = publicNetworks().find((p) => p.id === entryNet.networkId);
+    if (pub) {
+      const cur = target();
+      if (cur.kind !== "public" || cur.id !== pub.id) {
+        selectTarget({ kind: "public", id: pub.id, count: pub.count }, { syncDeploy: false });
+      }
+    } else if (entryNet.url) {
+      const cur = target();
+      if (cur.kind !== "custom" || cur.url !== entryNet.url) {
+        selectTarget(
+          { kind: "custom", url: entryNet.url, id: entryNet.networkId, chains: entryNet.chains },
+          { syncDeploy: false },
+        );
+      }
+    }
   }
 
   function toggle(key: keyof Settings, on: string, off: string) {
@@ -2294,7 +2373,7 @@ function Playground() {
             actions: chains().map((c) => ({
               label: `Chain ${String(c)}`,
               icon: mark(c === chain()),
-              onSelect: () => setChain(c),
+              onSelect: () => selectChain(c),
             })),
           },
         ];
@@ -2356,7 +2435,7 @@ function Playground() {
               label: a.name,
               icon: mark(a.name === account()),
               keywords: [a.account],
-              onSelect: () => setAccount(a.name),
+              onSelect: () => selectAccount(a.name),
             })),
           },
         ];
@@ -2944,7 +3023,7 @@ function Playground() {
                 localSource={networkSource()}
                 publicNetworks={publicNetworks()}
                 onSelectTarget={selectTarget}
-                onSelectChain={setChain}
+                onSelectChain={selectChain}
                 onCustomNode={() => void chooseCustom()}
               />
               <WalletSwitcher
@@ -2958,7 +3037,7 @@ function Playground() {
                 balances={balancesOf}
                 total={(values) => session.call("sumDecimals", [[...values]])}
                 fund={faucetFn()}
-                onSelectAccount={setAccount}
+                onSelectAccount={selectAccount}
                 onOpenWalletPanel={() => showView("wallet")}
                 connectedApps={connectedApps()}
               />
@@ -2992,36 +3071,13 @@ function Playground() {
         status={
           <StatusBar
             start={
-              <Show
-                when={chains().length > 0}
-                fallback={
+              <>
+                <Show when={chains().length === 0}>
                   <StatusBarItem label="Starting the local network">
                     <Network aria-hidden="true" />
-                    Starting network
+                    Starting network…
                   </StatusBarItem>
-                }
-              >
-                <StatusBarItem
-                  label={`${targetText()}${target().kind === "local" ? `, ${networkSource()}` : ""}. Choose network`}
-                  onPress={() => setPick("network")}
-                >
-                  <Network aria-hidden="true" />
-                  {targetText()}
-                </StatusBarItem>
-                <StatusBarItem
-                  label={`Chain ${String(chain())}. Choose chain`}
-                  onPress={() => setPick("chain")}
-                >
-                  <Layers aria-hidden="true" />
-                  {`Chain ${String(chain())}`}
-                </StatusBarItem>
-                <StatusBarItem
-                  label={`Account ${account() ?? "none"}. Choose account`}
-                  onPress={() => setPick("account")}
-                >
-                  <CircleUser aria-hidden="true" />
-                  {account() ?? "No account"}
-                </StatusBarItem>
+                </Show>
                 <Show when={client.status() !== "ready"}>
                   <StatusBarItem
                     label={`Pact language server: ${client.status()}`}
@@ -3030,7 +3086,7 @@ function Playground() {
                     {client.status() === "failed" ? "LSP offline" : "LSP starting…"}
                   </StatusBarItem>
                 </Show>
-              </Show>
+              </>
             }
             language={
               chainDocs().has(active() ?? "") || pages().has(active() ?? "")
@@ -3198,7 +3254,7 @@ function Playground() {
                   onPlan={previewPlan}
                   setup={setup()}
                   chosenNetwork={deployNetwork()}
-                  onNetwork={setDeployNetwork}
+                  onNetwork={selectDeployNetwork}
                   deployed={deployed()}
                   onOpenModule={(name) => openPage(chain(), name)}
                   onSelect={goTo}
@@ -3217,7 +3273,7 @@ function Playground() {
                   chains={chains()}
                   chain={chain()}
                   activeAccount={account()}
-                  onSelectAccount={setAccount}
+                  onSelectAccount={selectAccount}
                   networkLabel={shortNetworkLabel()}
                   balances={balancesOf}
                   total={(values) => session.call("sumDecimals", [[...values]])}
@@ -3430,7 +3486,9 @@ function Playground() {
                           files={() => filesOf(fs)}
                           version={revision()}
                           deployVersion={deployVersion()}
-                          networkId="development"
+                          networkId={target().kind === "local" ? "development" : target().kind === "public" ? (target() as { kind: "public"; id: string }).id : (target() as { kind: "custom"; id: string }).id}
+                          networkUrl={target().kind === "custom" ? (target() as { kind: "custom"; url: string }).url : undefined}
+                          isLocal={target().kind === "local"}
                           chains={chains()}
                           namespace={(() => {
                             const rep = report();
@@ -3629,9 +3687,6 @@ function Playground() {
                       tab.id === "console" ? (
                         <PactConsole
                           entryFile={entry()}
-                          networkLabel={targetText()}
-                          chainId={chain()}
-                          signer={account()}
                           files={fs.files()}
                           builtins={builtinPages()}
                           modules={replModules()}

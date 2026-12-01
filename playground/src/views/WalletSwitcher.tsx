@@ -1,10 +1,4 @@
-import {
-  Button,
-  IconButton,
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
-} from "@barqjs/arc";
+import { Button, IconButton } from "@barqjs/arc";
 import { For, Show, createEffect, createSignal, onSettled } from "@barqjs/core";
 import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
@@ -73,6 +67,50 @@ const compact = (balance: string | undefined): string => {
  */
 export function WalletSwitcher(props: WalletSwitcherProps) {
   const [open, setOpen] = createSignal(false);
+  const [pos, setPos] = createSignal<{ top: number; right: number }>({ top: 44, right: 12 });
+  let triggerEl: HTMLButtonElement | undefined;
+  let panelEl: HTMLDivElement | undefined;
+
+  function updatePos(): void {
+    if (!triggerEl || typeof window === "undefined") return;
+    const rect = triggerEl.getBoundingClientRect();
+    setPos({
+      top: Math.round(rect.bottom + 6),
+      right: Math.max(12, Math.round(window.innerWidth - rect.right)),
+    });
+  }
+
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (!isOpen || typeof window === "undefined") return;
+      updatePos();
+      const onPointerDown = (event: PointerEvent): void => {
+        const target = event.target as Node | null;
+        if (target && (triggerEl?.contains(target) || panelEl?.contains(target))) return;
+        setOpen(false);
+      };
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setOpen(false);
+          triggerEl?.focus();
+        }
+      };
+      const onBlur = (): void => setOpen(false);
+      const onResize = (): void => updatePos();
+      document.addEventListener("pointerdown", onPointerDown, true);
+      window.addEventListener("keydown", onKeyDown);
+      window.addEventListener("blur", onBlur);
+      window.addEventListener("resize", onResize);
+      return () => {
+        document.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("blur", onBlur);
+        window.removeEventListener("resize", onResize);
+      };
+    },
+  );
   const [held, setHeld] = createSignal<readonly HeldKey[]>(props.wallet.held);
   const [records, setRecords] = createSignal<readonly StoredRecord[]>([]);
   const [balances, setBalances] = createSignal<
@@ -193,32 +231,42 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
   const anyUnlockedKey = () => rows().some((r) => !r.dev && r.open);
 
   return (
-    <Popover isOpen={open()} onOpenChange={setOpen}>
-      <PopoverAnchor>
-        <button
-          type="button"
-          class={shell.pillButton}
-          aria-label="Wallet and active signer"
-          aria-expanded={open()}
-          onClick={() => setOpen(!open())}
-        >
-          <WalletIcon class={shell.glyph} aria-hidden="true" />
-          <Show when={(props.connectedApps?.length ?? 0) > 0}>
-            <span class={`${shell.dot} ${shell.dotLocal}`} title="dApp connected" aria-hidden="true" />
-          </Show>
-          <span>{current()?.name ?? "Wallet"}</span>
-          <Show when={triggerBalance() !== ""}>
-            <span class={shell.pillMeta}>{triggerBalance()}</span>
-          </Show>
-          <ChevronDown class={shell.pillChevron} aria-hidden="true" />
-        </button>
-      </PopoverAnchor>
-      <PopoverContent
-        placement="bottom end"
-        sideOffset={6}
-        class={shell.switcherPopover}
-        aria-label="Wallet and active account"
+    <>
+      <button
+        ref={(el: HTMLButtonElement) => {
+          triggerEl = el;
+        }}
+        type="button"
+        class={shell.pillButton}
+        aria-label="Wallet and active signer"
+        aria-expanded={open()}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((v) => !v)}
       >
+        <WalletIcon class={shell.glyph} aria-hidden="true" />
+        <Show when={(props.connectedApps?.length ?? 0) > 0}>
+          <span class={`${shell.dot} ${shell.dotLocal}`} title="dApp connected" aria-hidden="true" />
+        </Show>
+        <span>{current()?.name ?? "Wallet"}</span>
+        <Show when={triggerBalance() !== ""}>
+          <span class={shell.pillMeta}>{triggerBalance()}</span>
+        </Show>
+        <ChevronDown class={shell.pillChevron} aria-hidden="true" />
+      </button>
+
+      <Show when={open()}>
+        <div
+          ref={(el: HTMLDivElement) => {
+            panelEl = el;
+          }}
+          role="dialog"
+          aria-label="Wallet and active account"
+          class={shell.switcherPopover}
+          style={{
+            top: `${String(pos().top)}px`,
+            right: `${String(pos().right)}px`,
+          }}
+        >
         <div class={shell.popoverHeader}>
           <span class={shell.popoverHeading}>Wallet</span>
           <span class={shell.popoverSubbadge}>
@@ -397,7 +445,8 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
             </Button>
           </Show>
         </div>
-      </PopoverContent>
-    </Popover>
+      </div>
+      </Show>
+    </>
   );
 }

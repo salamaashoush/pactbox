@@ -180,12 +180,20 @@ export const shell = {
   dotBooting: app({ backgroundColor: "var(--warning-foreground)" }),
   // Rich top-bar popover surface (Network & Wallet switchers).
   switcherPopover: app({
+    position: "fixed",
+    zIndex: 130,
     inlineSize: "21.5rem",
+    maxInlineSize: "calc(100vw - 1.5rem)",
     maxBlockSize: "min(34rem, 78vh)",
     padding: 0,
     overflow: "hidden",
     display: "flex",
     flexDirection: "column",
+    borderRadius: "var(--radius-lg)",
+    border: "1px solid var(--border)",
+    backgroundColor: "var(--popover, var(--background))",
+    color: "var(--popover-foreground, var(--foreground))",
+    boxShadow: "0 14px 36px rgb(0 0 0 / 32%), 0 2px 8px rgb(0 0 0 / 14%)",
   }),
   popoverHeader: app({
     display: "flex",
@@ -248,8 +256,8 @@ export const shell = {
     },
   }),
   optionRowActive: app({
-    backgroundColor: "color-mix(in oklab, var(--primary) 8%, var(--sunken))",
-    borderColor: "color-mix(in oklab, var(--primary) 30%, var(--border))",
+    backgroundColor: "color-mix(in oklab, var(--foreground) 7%, var(--sunken))",
+    borderColor: "color-mix(in oklab, var(--foreground) 18%, var(--border))",
   }),
   optionMain: app({
     display: "flex",
@@ -306,7 +314,7 @@ export const shell = {
   optionCheck: app({
     inlineSize: "0.875rem",
     blockSize: "0.875rem",
-    color: "var(--primary)",
+    color: "var(--success-foreground)",
     flexShrink: 0,
   }),
   chainGrid: app({
