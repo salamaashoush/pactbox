@@ -224,7 +224,7 @@ impl Sym<'_> {
     self.table_access(table);
     let s = self.table_state(span, table)?;
     let types = Self::column_types(span, table)?;
-    if self.t.is_open(key) {
+    if self.t.is_open(key) || self.in_lambda > 0 {
       return self.read_listed(span, &s, &types, key, fields, default);
     }
     self.touch(span, table, key)?;
@@ -415,7 +415,10 @@ impl Sym<'_> {
       return Ok(done);
     }
     let s = self.table_state(span, table)?;
-    self.touch(span, table, key)?;
+    let in_lambda = self.in_lambda > 0 || self.t.is_open(key);
+    if !in_lambda {
+      self.touch(span, table, key)?;
+    }
     let existed = self.t.select(s.exists, key);
     match kind {
       WriteKind::Insert => self.fail_if(existed, true),
@@ -461,29 +464,50 @@ impl Sym<'_> {
     let now = self.t.or(g, existed);
     let exists = self.t.store(s.exists, key, now);
     self.st.db.insert(table.key.clone(), TableState { cols, exists });
-    self.writes.push(WriteRecord {
-      table: table.key.clone(),
-      key,
-      guard: g,
-      cells,
-    });
-    self.event(EventKind::Write {
-      table: table.key.clone(),
-      kind: kind.name(),
-      key,
-      ok: g,
-      row: obj,
-    });
-    if let Some(invs) = self.invariants.get(&table.key) {
+    if in_lambda {
+      self.writes_unrecorded = true;
+      self.lambda_writes.insert(table.key.clone());
+    } else {
+      self.writes.push(WriteRecord {
+        table: table.key.clone(),
+        key,
+        guard: g,
+        cells,
+      });
+      self.event(EventKind::Write {
+        table: table.key.clone(),
+        kind: kind.name(),
+        key,
+        ok: g,
+        row: obj,
+      });
+    }
+    self.record_write_invariants(span, &table.key, g, &new_row, in_lambda)?;
+    Ok(done)
+  }
+
+  fn record_write_invariants(
+    &mut self,
+    span: &Span,
+    table_key: &Text,
+    g: TermId,
+    new_row: &BTreeMap<Text, Val>,
+    in_lambda: bool,
+  ) -> R<()> {
+    if let Some(invs) = self.invariants.get(table_key) {
       for (i, inv) in invs.clone().iter().enumerate() {
-        let holds = encode::invariant(&mut self.t, inv, &Columns(&new_row)).map_err(|m| super::Stop {
+        let holds = encode::invariant(&mut self.t, inv, &Columns(new_row)).map_err(|m| super::Stop {
           span: span.clone(),
           message: m,
         })?;
         let goal = self.t.implies(g, holds);
-        self.inv_goals.entry((table.key.clone(), i)).or_default().push(goal);
+        if in_lambda {
+          self.lambda_inv_goals.push((table_key.clone(), i, goal));
+        } else {
+          self.inv_goals.entry((table_key.clone(), i)).or_default().push(goal);
+        }
       }
     }
-    Ok(done)
+    Ok(())
   }
 }

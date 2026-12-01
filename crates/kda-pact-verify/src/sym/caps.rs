@@ -123,7 +123,7 @@ impl Sym<'_> {
     let name = crate::smt::term::sanitize(&format!("granted__{}.{}__{tag}", token.module, token.name));
     let f = self.t.declare(&self.tx_name(&name), sorts, Sort::Bool);
     let app = self.t.app(f, terms);
-    if !self.inputs.granted.iter().any(|g| g.4 == app) {
+    if self.in_lambda == 0 && !self.t.is_open(app) && !self.inputs.granted.iter().any(|g| g.4 == app) {
       self.inputs.granted.push((
         self.tx,
         token.module.clone(),
@@ -500,7 +500,7 @@ impl Sym<'_> {
   pub(crate) fn passes(&mut self, g: TermId) -> TermId {
     let f = self.t.declare(&self.tx_name("passes"), vec![Sort::Guard], Sort::Bool);
     let app = self.t.app(f, vec![g]);
-    if !self.inputs.passes.iter().any(|p| p.2 == app) {
+    if self.in_lambda == 0 && !self.t.is_open(g) && !self.inputs.passes.iter().any(|p| p.2 == app) {
       self.inputs.passes.push((self.tx, g, app));
     }
     app
@@ -514,7 +514,10 @@ impl Sym<'_> {
       .declare(&self.tx_name("keyset_defined"), vec![Sort::Str], Sort::Bool);
     let g = self.t.app(f, vec![name]);
     let defined = self.t.app(d, vec![name]);
-    if !self.inputs.keysets.iter().any(|k| k.0 == self.tx && k.1 == name) {
+    if self.in_lambda == 0
+      && !self.t.is_open(name)
+      && !self.inputs.keysets.iter().any(|k| k.0 == self.tx && k.1 == name)
+    {
       self.inputs.keysets.push((self.tx, name, defined, g));
     }
     (g, defined)
@@ -549,7 +552,6 @@ impl Sym<'_> {
     if trivial && keyset {
       return base;
     }
-    let p = self.t.fresh(&self.tx_name("passes_at"), Sort::Bool);
     let unscoped = self.t.not(autonomous);
     let mut parts = vec![self.t.and(unscoped, base)];
     for (cond, token) in &scope {
@@ -570,6 +572,16 @@ impl Sym<'_> {
       parts.push(self.t.app(f, vec![g]));
     }
     let single_key = self.t.or_all(&parts);
+    if self.in_lambda > 0 || self.t.is_open(g) {
+      if keyset {
+        return single_key;
+      }
+      self.lambda_sites += 1;
+      let name = format!("passes_lambda_{}", self.lambda_sites);
+      let f = self.t.declare(&self.tx_name(&name), vec![Sort::Guard], Sort::Bool);
+      return self.t.app(f, vec![g]);
+    }
+    let p = self.t.fresh(&self.tx_name("passes_at"), Sort::Bool);
     if keyset {
       let floor = self.t.and(unscoped, base);
       let monotone = self.t.implies(floor, p);
@@ -593,11 +605,15 @@ impl Sym<'_> {
     let nd = self.t.not(defined);
     self.fail_if(nd, true);
     let passes = self.site_passes(span, g, true);
-    let what = match self.t.as_str(name) {
-      Some(n) => format!("guard named '{n}"),
-      None => "guard named by a string".to_owned(),
-    };
-    self.event(EventKind::Guard { what, passes });
+    if self.in_lambda > 0 {
+      self.enforced_unrecorded = true;
+    } else {
+      let what = match self.t.as_str(name) {
+        Some(n) => format!("guard named '{n}"),
+        None => "guard named by a string".to_owned(),
+      };
+      self.event(EventKind::Guard { what, passes });
+    }
     let np = self.t.not(passes);
     self.fail_if(np, false);
     Val::Bool(self.t.tru())
@@ -605,10 +621,14 @@ impl Sym<'_> {
 
   pub(crate) fn enforce_guard(&mut self, span: &Span, g: &GuardVal) -> R<Val> {
     let guard = self.guard();
-    self.enforced.push(EnforceRecord {
-      guard,
-      prov: g.prov.clone(),
-    });
+    if self.in_lambda > 0 {
+      self.enforced_unrecorded = true;
+    } else {
+      self.enforced.push(EnforceRecord {
+        guard,
+        prov: g.prov.clone(),
+      });
+    }
     match &g.kind {
       GuardKind::User { module, name, args } => {
         let saved = self.st.purity;

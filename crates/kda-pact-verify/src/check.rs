@@ -777,10 +777,10 @@ impl Verifier<'_> {
             keysets: Vec::new(),
           })
         },
-        (None, Ok(prop)) if sym.reads_unrecorded && reads_rows(prop) => {
-          Err("a property of the rows read, where rows are read at keys `keys` lists".to_owned())
+        (None, Ok(prop)) => match unrecorded_property_error(&sym, prop) {
+          Some(why) => Err(why.to_owned()),
+          None => encode::property(&mut sym.t, prop, &facts),
         },
-        (None, Ok(prop)) => encode::property(&mut sym.t, prop, &facts),
         (None, Err(why)) => Err(why.clone()),
       })
       .collect();
@@ -1576,6 +1576,19 @@ fn def_span(d: &Def) -> &Span {
   }
 }
 
+fn unrecorded_property_error(sym: &Sym<'_>, prop: &Prop) -> Option<&'static str> {
+  if sym.reads_unrecorded && reads_rows(prop) {
+    return Some("a property of the rows read, where rows are read at keys `keys` lists");
+  }
+  if sym.writes_unrecorded && writes_rows(prop) {
+    return Some("a property of the rows written, where rows are written over a list of unknown length");
+  }
+  if sym.enforced_unrecorded && checks_auth(prop) {
+    return Some("an authorization property, where guards are enforced over a list of unknown length");
+  }
+  None
+}
+
 fn reads_rows(p: &Prop) -> bool {
   use crate::prop::Op;
   let mut found = false;
@@ -1584,6 +1597,27 @@ fn reads_rows(p: &Prop) -> bool {
       n.op,
       Op::TableRead(_) | Op::ColumnRead(..) | Op::RowRead(_) | Op::RowReadCount(_)
     );
+  });
+  found
+}
+
+fn writes_rows(p: &Prop) -> bool {
+  use crate::prop::Op;
+  let mut found = false;
+  p.visit(&mut |n| {
+    found |= matches!(
+      n.op,
+      Op::TableWritten(_) | Op::ColumnWritten(..) | Op::RowWritten(_) | Op::RowWriteCount(_) | Op::ColumnDelta(..)
+    );
+  });
+  found
+}
+
+fn checks_auth(p: &Prop) -> bool {
+  use crate::prop::Op;
+  let mut found = false;
+  p.visit(&mut |n| {
+    found |= matches!(n.op, Op::AuthorizedBy | Op::RowEnforced(..));
   });
   found
 }

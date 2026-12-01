@@ -430,3 +430,61 @@ fn time_formats_and_lists_of_unknown_length_are_rendered_by_the_vm() {
   assert_eq!(verdict(&r, "shown", 6), confirmed(), "{}", r.render());
   assert_eq!(verdict(&r, "digests", 9), with_lambdas(confirmed()), "{}", r.render());
 }
+
+#[test]
+fn folds_with_accumulator_dependent_failures_and_effects_verify_soundly() {
+  let r = report(
+    r#"(module test 'ks
+  (defschema acct
+    @model [(invariant (>= balance 0))]
+    balance:integer)
+  (deftable accts:{acct})
+
+  (defun bounded-sum:integer (xs:[integer])
+    @model [(property (< result 50))]
+    (fold (lambda (acc:integer x:integer)
+            (enforce (<= (+ acc x) 100) "overflow")
+            (+ acc x))
+          0 xs))
+
+  (defun check-guards:bool (gs:[guard])
+    @model [(property (= result true))]
+    (map (lambda (g:guard) (enforce-guard g)) gs)
+    true)
+
+  (defun batch-write-bad:[string] (ks:[string] amt:integer)
+    (map (lambda (k:string) (write accts k { "balance": amt })) ks))
+
+  (defun batch-write-good:[string] (ks:[string] amt:integer)
+    (enforce (>= amt 0) "non-negative")
+    (map (lambda (k:string) (write accts k { "balance": amt })) ks)))"#,
+  );
+  // Accumulator-dependent failure: falsified when xs sums to >= 50 and <= 100.
+  assert_eq!(
+    verdict(&r, "bounded-sum", 8),
+    with_lambdas(confirmed()),
+    "{}",
+    r.render()
+  );
+  // Guard enforcement inside map over unknown-length list succeeds cleanly.
+  assert_eq!(
+    verdict(&r, "check-guards", 15),
+    with_lambdas(Verdict::Verified),
+    "{}",
+    r.render()
+  );
+  // Batch write without non-negative guard violates schema invariant (amt < 0).
+  let bad_inv = r
+    .checks
+    .iter()
+    .find(|c| &*c.function == "batch-write-bad")
+    .map(|c| c.verdict.clone());
+  assert_eq!(bad_inv, Some(with_lambdas(confirmed())), "{}", r.render());
+  // Batch write with (enforce (>= amt 0)) preserves schema invariant across any list!
+  let good_inv = r
+    .checks
+    .iter()
+    .find(|c| &*c.function == "batch-write-good")
+    .map(|c| c.verdict.clone());
+  assert_eq!(good_inv, Some(with_lambdas(Verdict::Verified)), "{}", r.render());
+}

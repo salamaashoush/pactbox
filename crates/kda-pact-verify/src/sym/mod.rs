@@ -329,6 +329,18 @@ pub(crate) struct Sym<'w> {
   pub(crate) step_start: Option<StepStart>,
   /// Rows were read at keys no model names (under a quantifier).
   pub(crate) reads_unrecorded: bool,
+  /// Rows were written inside a loop over a list of unknown length.
+  pub(crate) writes_unrecorded: bool,
+  /// Guards or keysets were enforced inside a loop over a list of unknown length.
+  pub(crate) enforced_unrecorded: bool,
+  /// Nesting depth inside `map`/`filter`/`fold`/`select`/`fold-db` lambda evaluation.
+  pub(crate) in_lambda: usize,
+  /// Tables written during the current lambda evaluation.
+  pub(crate) lambda_writes: BTreeSet<Text>,
+  /// Invariant obligations `(table, index, goal)` emitted by writes inside a lambda.
+  pub(crate) lambda_inv_goals: Vec<(Text, usize, TermId)>,
+  /// Counter for per-site opaque guard functions inside lambdas.
+  pub(crate) lambda_sites: usize,
   /// Capabilities a caller may already have granted: those the code
   /// requires without acquiring them first.
   pub(crate) assumed: BTreeSet<(ModuleName, Text)>,
@@ -392,6 +404,12 @@ impl<'w> Sym<'w> {
       abstractions: Vec::new(),
       step_start: None,
       reads_unrecorded: false,
+      writes_unrecorded: false,
+      enforced_unrecorded: false,
+      in_lambda: 0,
+      lambda_writes: BTreeSet::new(),
+      lambda_inv_goals: Vec::new(),
+      lambda_sites: 0,
       assumed,
       unenclosed: BTreeSet::new(),
       tx: 0,
