@@ -23,6 +23,11 @@
     "args": ["test", "$ZED_FILE"]
   },
   {
+    "label": "pact test --gas-report $ZED_FILENAME",
+    "command": "pact",
+    "args": ["test", "--gas-report", "$ZED_FILE"]
+  },
+  {
     "label": "pact test --coverage $ZED_FILENAME",
     "command": "pact",
     "args": ["test", "--coverage", "$ZED_FILE"]
@@ -31,6 +36,12 @@
     "label": "pact test (worktree)",
     "command": "pact",
     "args": ["test", "$ZED_WORKTREE_ROOT"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "pact test --gas-report (worktree)",
+    "command": "pact",
+    "args": ["test", "--gas-report", "$ZED_WORKTREE_ROOT"],
     "cwd": "$ZED_WORKTREE_ROOT"
   },
   {
@@ -66,10 +77,37 @@
     "cwd": "$ZED_WORKTREE_ROOT"
   },
   {
+    "label": "pact fmt $ZED_FILENAME",
+    "command": "pact",
+    "args": ["fmt", "$ZED_FILE"]
+  },
+  {
     "label": "pact fmt --check (worktree)",
     "command": "pact",
     "args": ["fmt", "--check", "$ZED_WORKTREE_ROOT"],
     "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "pact codegen (worktree)",
+    "command": "pact",
+    "args": ["codegen"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "pact dev (worktree)",
+    "command": "pact",
+    "args": ["dev"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": true,
+    "reveal": "always"
+  },
+  {
+    "label": "pact deploy (worktree)",
+    "command": "pact",
+    "args": ["deploy"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": true,
+    "reveal": "always"
   },
   {
     "label": "pact repl",

@@ -23,6 +23,12 @@
   "defpact" @context
   name: (identifier) @name) @item
 
+(step
+  [
+    "step"
+    "step-with-rollback"
+  ] @name) @item
+
 (defconst
   "defconst" @context
   name: (identifier) @name) @item
@@ -50,3 +56,10 @@
     (string) @name
     (#any-of? @context
       "begin-tx" "begin-named-tx" "expect" "expect-failure" "expect-that" "typecheck" "verify")) @item)
+
+(source_file
+  (list
+    .
+    (identifier) @name
+    .
+    (#eq? @name "begin-tx")) @item)

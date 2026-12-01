@@ -8,7 +8,8 @@
   "scripts": {
     "generate": "tree-sitter generate --abi 14",
     "test": "tree-sitter test",
-    "check-corpus": "scripts/check-corpus.sh"
+    "check-corpus": "scripts/check-corpus.sh",
+    "check-sync": "scripts/check-sync.sh"
   },
   "devDependencies": {
     "tree-sitter-cli": "0.27.2"

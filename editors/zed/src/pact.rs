@@ -1,6 +1,11 @@
 use std::fs;
 
-use zed_extension_api::{self as zed, LanguageServerId, Result, serde_json, settings::LspSettings};
+use zed_extension_api::{
+  self as zed, CodeLabel, CodeLabelSpan, LanguageServerId, Result,
+  lsp::{Completion, CompletionKind, Symbol, SymbolKind},
+  serde_json,
+  settings::LspSettings,
+};
 
 const SERVER: &str = "pact";
 const RELEASES: &str = "salamaashoush/kadena-rs";
@@ -32,15 +37,48 @@ fn binary_name(os: zed::Os) -> &'static str {
   }
 }
 
+/// Candidate paths for a `cargo install`ed `pact` binary derived from the
+/// user's shell environment (`$CARGO_HOME/bin`, `$HOME/.cargo/bin`,
+/// `%USERPROFILE%\.cargo\bin`).
+fn cargo_bin_candidates(env: &[(String, String)], os: zed::Os) -> Vec<String> {
+  let bin = binary_name(os);
+  let sep = if matches!(os, zed::Os::Windows) { "\\" } else { "/" };
+  let find = |key: &str| {
+    env
+      .iter()
+      .find(|(k, _)| k.eq_ignore_ascii_case(key))
+      .map(|(_, v)| v.trim_end_matches(['/', '\\']).to_owned())
+      .filter(|v| !v.is_empty())
+  };
+  let mut out = Vec::new();
+  if let Some(cargo_home) = find("CARGO_HOME") {
+    out.push(format!("{cargo_home}{sep}bin{sep}{bin}"));
+  }
+  if let Some(home) = find("HOME").or_else(|| find("USERPROFILE")) {
+    let candidate = format!("{home}{sep}.cargo{sep}bin{sep}{bin}");
+    if !out.contains(&candidate) {
+      out.push(candidate);
+    }
+  }
+  out
+}
+
 impl PactExtension {
-  /// The configured binary, else `pact` on the worktree's `PATH`, else the
-  /// latest release, downloaded once into the extension's directory.
+  /// The configured binary, else `pact` on the worktree's `PATH`, else a
+  /// `cargo install`ed binary in `$CARGO_HOME/bin` or `~/.cargo/bin`, else
+  /// the latest release, downloaded once into the extension's directory.
   fn binary(&mut self, id: &LanguageServerId, worktree: &zed::Worktree, configured: Option<String>) -> Result<String> {
     if let Some(path) = configured {
       return Ok(path);
     }
     if let Some(path) = worktree.which("pact") {
       return Ok(path);
+    }
+    let (os, _) = zed::current_platform();
+    for candidate in cargo_bin_candidates(&worktree.shell_env(), os) {
+      if fs::metadata(&candidate).is_ok_and(|m| m.is_file()) {
+        return Ok(candidate);
+      }
     }
     if let Some(path) = &self.downloaded
       && fs::metadata(path).is_ok_and(|m| m.is_file())
@@ -94,6 +132,65 @@ fn download(id: &LanguageServerId) -> Result<String> {
   Ok(binary)
 }
 
+fn completion_label(completion: Completion) -> Option<CodeLabel> {
+  let name = &completion.label;
+  let (prefix, code) = match completion.kind? {
+    CompletionKind::Function | CompletionKind::Method => ("(defun ", format!("(defun {name} ())")),
+    CompletionKind::Event => ("(defcap ", format!("(defcap {name} ())")),
+    CompletionKind::Module => ("(module ", format!("(module {name} G)")),
+    CompletionKind::Interface => ("(interface ", format!("(interface {name})")),
+    CompletionKind::Struct | CompletionKind::TypeParameter => ("(defschema ", format!("(defschema {name})")),
+    CompletionKind::Constant => ("(defconst ", format!("(defconst {name} 0)")),
+    CompletionKind::Keyword => ("(", format!("({name})")),
+    CompletionKind::Field => ("{ ", format!("{{ \"{name}\": 0 }}")),
+    CompletionKind::Variable => ("(let ((", format!("(let (({name} 0)) {name})")),
+    _ => return None,
+  };
+  let start = if matches!(completion.kind, Some(CompletionKind::Field)) {
+    prefix.len() + 1
+  } else {
+    prefix.len()
+  };
+  let end = start + name.len();
+  let mut spans = vec![CodeLabelSpan::code_range(start..end)];
+  if let Some(detail) = completion.detail.as_deref().filter(|d| !d.is_empty()) {
+    spans.push(CodeLabelSpan::literal("  ", None));
+    spans.push(CodeLabelSpan::literal(detail, Some("comment".to_owned())));
+  }
+  Some(CodeLabel {
+    code,
+    spans,
+    filter_range: (0..name.len()).into(),
+  })
+}
+
+fn symbol_label(symbol: Symbol) -> Option<CodeLabel> {
+  let name = &symbol.name;
+  let (keyword, code) = match symbol.kind {
+    SymbolKind::Module => ("module", format!("(module {name} G)")),
+    SymbolKind::Interface => ("interface", format!("(interface {name})")),
+    SymbolKind::Function | SymbolKind::Method => ("defun", format!("(defun {name} ())")),
+    SymbolKind::Event => ("defcap", format!("(defcap {name} ())")),
+    SymbolKind::Struct => ("defschema", format!("(defschema {name})")),
+    SymbolKind::Constant => ("defconst", format!("(defconst {name} 0)")),
+    SymbolKind::Variable => ("deftable", format!("(deftable {name})")),
+    _ => return None,
+  };
+  let kw_start = 1;
+  let kw_end = kw_start + keyword.len();
+  let name_start = kw_end + 1;
+  let name_end = name_start + name.len();
+  Some(CodeLabel {
+    code,
+    spans: vec![
+      CodeLabelSpan::code_range(kw_start..kw_end),
+      CodeLabelSpan::literal(" ", None),
+      CodeLabelSpan::code_range(name_start..name_end),
+    ],
+    filter_range: (keyword.len() + 1..keyword.len() + 1 + name.len()).into(),
+  })
+}
+
 impl zed::Extension for PactExtension {
   fn new() -> Self {
     Self::default()
@@ -125,6 +222,14 @@ impl zed::Extension for PactExtension {
       .and_then(|s| s.settings)
       .unwrap_or_else(|| serde_json::json!({}));
     Ok(Some(serde_json::json!({ "pact": settings })))
+  }
+
+  fn label_for_completion(&self, _id: &LanguageServerId, completion: Completion) -> Option<CodeLabel> {
+    completion_label(completion)
+  }
+
+  fn label_for_symbol(&self, _id: &LanguageServerId, symbol: Symbol) -> Option<CodeLabel> {
+    symbol_label(symbol)
   }
 }
 
@@ -158,5 +263,44 @@ mod tests {
       "pact-x86_64-pc-windows-msvc.zip"
     );
     assert_eq!(asset_name(Os::Linux, A::X86), None);
+  }
+
+  #[test]
+  fn cargo_bin_candidates_checks_cargo_home_and_home() {
+    let env = vec![
+      ("CARGO_HOME".to_owned(), "/opt/cargo/".to_owned()),
+      ("HOME".to_owned(), "/Users/dev".to_owned()),
+    ];
+    assert_eq!(
+      cargo_bin_candidates(&env, zed::Os::Mac),
+      vec!["/opt/cargo/bin/pact", "/Users/dev/.cargo/bin/pact"]
+    );
+    let win_env = vec![("USERPROFILE".to_owned(), r"C:\Users\dev".to_owned())];
+    assert_eq!(
+      cargo_bin_candidates(&win_env, zed::Os::Windows),
+      vec![r"C:\Users\dev\.cargo\bin\pact.exe"]
+    );
+  }
+
+  #[test]
+  fn completion_and_symbol_labels_slice_valid_code_ranges() {
+    let comp = completion_label(Completion {
+      label: "transfer".to_owned(),
+      label_details: None,
+      detail: Some("(string, string, decimal) -> string".to_owned()),
+      kind: Some(CompletionKind::Function),
+      insert_text_format: None,
+    })
+    .unwrap();
+    assert!(comp.code.contains("(defun transfer ())"));
+    assert_eq!(comp.spans.len(), 3);
+
+    let sym = symbol_label(Symbol {
+      kind: SymbolKind::Module,
+      name: "coin".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(sym.code, "(module coin G)");
+    assert_eq!(sym.spans.len(), 3);
   }
 }

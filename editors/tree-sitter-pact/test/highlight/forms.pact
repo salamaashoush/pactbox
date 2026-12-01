@@ -30,7 +30,12 @@
       ;    ^^^ keyword.operator
         (enforce false "low")
         ;^^^^^^^ keyword.exception
-        (with-capability (TRANSFER sender) (util.guards.check bal))))))
+        (with-capability (TRANSFER sender) (util.guards.check bal)))))
         ;^^^^^^^^^^^^^^^ keyword
         ;                                   ^^^^ type
         ;                                               ^^^^^ function.call
+  (defun noop:unit ()
+  ;      ^^^^ function
+  ;           ^^^^ type.builtin
+    (transfer "alice" 1.0)))
+    ;^^^^^^^^ function.call

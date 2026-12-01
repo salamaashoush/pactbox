@@ -132,12 +132,12 @@
 (type
   (identifier) @type.builtin
   (#any-of? @type.builtin
-    "integer" "decimal" "string" "bool" "time" "keyset" "guard" "list" "object" "table" "value"))
+    "integer" "decimal" "string" "bool" "time" "keyset" "guard" "list" "object" "table" "value" "unit"))
 
 (type
   (identifier) @type
   (#not-any-of? @type
-    "integer" "decimal" "string" "bool" "time" "keyset" "guard" "list" "object" "table" "value"))
+    "integer" "decimal" "string" "bool" "time" "keyset" "guard" "list" "object" "table" "value" "unit"))
 
 ; The special forms the compiler recognises by name.
 (list
