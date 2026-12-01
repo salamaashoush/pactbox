@@ -2092,7 +2092,7 @@ function Playground() {
     if (t.kind === "local") {
       return {
         networkId: "development",
-        networkName: "Local network",
+        networkName: "development",
         urls: ["https://playground.local"],
         chainId: ch,
       };
@@ -2393,7 +2393,7 @@ function Playground() {
             heading: "In the browser",
             actions: [
               {
-                label: `Local network, ${String(
+                label: `development, ${String(
                   (() => {
                     const current = network();
                     return current !== undefined && "chains" in current ? current.chains.length : 2;
@@ -2477,7 +2477,7 @@ function Playground() {
   function targetText(): string {
     const t = target();
     if (t.kind === "local")
-      return `Local network · ${String(chains().length)} chains`;
+      return `development · ${String(chains().length)} chains`;
     if (t.kind === "public") return `${t.id} · ${String(t.count)} chains`;
     return `${t.id} · ${t.url.replace(/^https?:\/\//, "")}`;
   }
@@ -2910,7 +2910,7 @@ function Playground() {
 
   const shortNetworkLabel = () => {
     const t = target();
-    if (t.kind === "local") return "Local";
+    if (t.kind === "local") return "development";
     if (t.kind === "public") return t.id;
     return t.id || t.url.replace(/^https?:\/\//, "");
   };

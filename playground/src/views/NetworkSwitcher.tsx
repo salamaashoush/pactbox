@@ -38,7 +38,7 @@ function dotClassFor(target: NetworkTarget, publicNetworks: readonly PublicNetwo
 }
 
 function shortTargetName(target: NetworkTarget): string {
-  if (target.kind === "local") return "Local";
+  if (target.kind === "local") return "development";
   if (target.kind === "public") return target.id;
   return target.id || target.url.replace(/^https?:\/\//, "");
 }
@@ -46,7 +46,7 @@ function shortTargetName(target: NetworkTarget): string {
 function networkSummary(target: NetworkTarget, chains: readonly number[]): string {
   const count = chains.length;
   const suffix = count === 1 ? "1 chain" : `${String(count)} chains`;
-  if (target.kind === "local") return `In-browser · ${suffix}`;
+  if (target.kind === "local") return `development · ${suffix}`;
   if (target.kind === "public") return `${target.id} · ${suffix}`;
   return `${target.url.replace(/^https?:\/\//, "")} · ${suffix}`;
 }
@@ -177,14 +177,14 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
               <span class={shell.optionMain}>
                 <span class={`${shell.dot} ${shell.dotLocal}`} aria-hidden="true" />
                 <span class={shell.optionText}>
-                  <span class={shell.optionTitle}>Local network</span>
+                  <span class={shell.optionTitle}>development</span>
                   <span class={shell.optionDesc}>
                     {`${String(props.localChainCount)} chains · ${props.localSource}`}
                   </span>
                 </span>
               </span>
               <span class={shell.optionRight}>
-                <span class={shell.optionTag}>Dev</span>
+                <span class={shell.optionTag}>Local</span>
                 <Show when={props.target.kind === "local"}>
                   <Check class={shell.optionCheck} aria-hidden="true" />
                 </Show>

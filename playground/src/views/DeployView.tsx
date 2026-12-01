@@ -284,9 +284,9 @@ export function DeployView(props: DeployViewProps) {
 
   function networkLine(): string {
     const network = props.network;
-    if (network === undefined) return "Local network";
+    if (network === undefined) return "development";
     if ("error" in network) return network.error;
-    return `Local network · chains ${network.chains.join(", ")}`;
+    return `development · chains ${network.chains.join(", ")}`;
   }
 
   function Outcome() {
