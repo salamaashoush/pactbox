@@ -5,6 +5,16 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [barq()],
+  server: {
+    fs: {
+      // Allow serving linked local packages (`../packages/*` wasm assets and `../../barq`).
+      allow: ["..", "../../barq"],
+    },
+  },
+  optimizeDeps: {
+    // Keep wasm loaders unbundled so `new URL("./wasm/*.wasm", import.meta.url)` resolves cleanly.
+    exclude: ["@pact-toolbox/toolchain-wasm", "@pact-toolbox/dev-wallet"],
+  },
   resolve: {
     // The linked barq packages resolve their imports from the barq checkout;
     // these must be the one copy the page uses, or signals and editor state
