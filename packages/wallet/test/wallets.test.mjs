@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { WalletError, WalletRegistry, keypairWallet } from "@pact-toolbox/wallet";
+import { WalletError, WalletRegistry, applyQuicksignResponse, keypairWallet } from "@pact-toolbox/wallet";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
 import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
 import { walletConnectWallet } from "@pact-toolbox/wallet-walletconnect";
@@ -107,10 +107,94 @@ describe("WalletRegistry & keypairWallet", () => {
     assert.equal(runtime.isSigned(s1), true);
     assert.equal(runtime.isSigned(s2), false);
 
+    // Skips already-signed slots and rejects mismatched networkId.
+    const [resigned] = await kp.sign([s1]);
+    assert.deepEqual(resigned.sigs, s1.sigs);
+    const localCmd = runtime
+      .exec("(+ 1 1)")
+      .signer(k1.publicKey)
+      .meta({ chainId: "0", sender: `k:${k1.publicKey}` })
+      .build(runtime.network("development", { url: "http://127.0.0.1:8080" }));
+    await assert.rejects(() => kp.sign([localCmd]), (err) => err.name === "WalletError");
+
+    // selectAccount rejects accounts not belonging to the active wallet.
+    assert.throws(
+      () =>
+        registry.selectAccount({
+          accountName: "k:unknown",
+          networkId: "testnet06",
+          contract: "coin",
+          keyset: { keys: [], pred: "keys-all" },
+          existsOnChains: [],
+          publicKeys: [],
+        }),
+      WalletError,
+    );
+
     off();
     await registry.disconnect();
     assert.equal(registry.active, null);
     assert.equal(storage.getItem("pact-toolbox:wallet"), null);
+    assert.throws(() => registry.selectAccount(accounts[0]), WalletError);
+
+    // unregister() disconnects active wallet and clears persisted storage.
+    await registry.connect("keypair", "testnet06");
+    assert.equal(storage.getItem("pact-toolbox:wallet"), "keypair");
+    registry.unregister("keypair");
+    assert.equal(registry.active, null);
+    assert.equal(storage.getItem("pact-toolbox:wallet"), null);
+  });
+
+  it("applyQuicksignResponse throws on per-command failure or length mismatch and preserves noSig", () => {
+    const k1 = runtime.keygen();
+    const k2 = runtime.keygen();
+    const c1 = makeCommand(k1.publicKey, "(+ 1 1)");
+    const c2 = makeCommand(k2.publicKey, "(+ 2 2)");
+
+    // Per-command failure surfaces WalletError with the wallet's message.
+    assert.throws(
+      () =>
+        applyQuicksignResponse(runtime, [c1], {
+          responses: [
+            {
+              commandSigData: { cmd: c1.cmd, sigs: c1.sigs },
+              outcome: { result: "failure", msg: "User declined tx" },
+            },
+          ],
+        }),
+      (err) => err.name === "WalletError" && err.message.includes("User declined tx"),
+    );
+
+    // Fewer outcomes than commands throws WalletError.
+    assert.throws(
+      () =>
+        applyQuicksignResponse(runtime, [c1, c2], {
+          responses: [
+            {
+              commandSigData: { cmd: c1.cmd, sigs: c1.sigs },
+              outcome: { result: "noSig" },
+            },
+          ],
+        }),
+      (err) => err.name === "WalletError",
+    );
+
+    // noSig preserves original command unchanged alongside a signed command.
+    const sig1 = realSig(c1, k1.secretKey);
+    const out = applyQuicksignResponse(runtime, [c1, c2], {
+      responses: [
+        {
+          commandSigData: { cmd: c1.cmd, sigs: [{ pubKey: k1.publicKey, sig: sig1 }] },
+          outcome: { result: "success", hash: "ignored" },
+        },
+        {
+          commandSigData: { cmd: c2.cmd, sigs: c2.sigs },
+          outcome: { result: "noSig" },
+        },
+      ],
+    });
+    assert.equal(runtime.isSigned(out[0]), true);
+    assert.equal(runtime.isSigned(out[1]), false);
   });
 });
 
@@ -183,15 +267,31 @@ describe("eckoWallet", () => {
     await assert.rejects(() => wallet.sign([cmd]), (err) => err.name === "SignatureError");
     forge = false;
 
-    // Events forwarded.
+    // Events forwarded & network change updates connectedNetwork.
     let acctEvents = 0;
+    let netEvents = 0;
     let disconnectEvents = 0;
     wallet.on("accounts", () => acctEvents++);
+    wallet.on("network", () => netEvents++);
     wallet.on("disconnect", () => disconnectEvents++);
     listeners.get("res_accountChange")?.();
-    listeners.get("res_disconnect")?.();
+    listeners.get("res_networkChange")?.({ networkId: "mainnet01" });
     assert.equal(acctEvents, 1);
+    assert.equal(netEvents, 1);
+
+    // Mixed-network batch refused.
+    const otherNetCmd = runtime
+      .exec("(+ 1 1)")
+      .signer(kp.publicKey)
+      .meta({ chainId: "0", sender: `k:${kp.publicKey}` })
+      .build(runtime.network("development", { url: "http://127.0.0.1:8080" }));
+    await assert.rejects(() => wallet.sign([cmd, otherNetCmd]), (err) => err.name === "WalletError");
+
+    listeners.get("res_disconnect")?.();
     assert.equal(disconnectEvents, 1);
+
+    // Signing while disconnected throws WalletError.
+    await assert.rejects(() => wallet.sign([cmd]), (err) => err.name === "WalletError");
   });
 });
 
@@ -249,6 +349,10 @@ describe("chainweaverWallet", () => {
     // Forged signature refused by Rust.
     mode = "forge";
     await assert.rejects(() => wallet.sign([c1]), (err) => err.name === "SignatureError");
+
+    // Signing while disconnected throws WalletError.
+    await wallet.disconnect();
+    await assert.rejects(() => wallet.sign([c1]), (err) => err.name === "WalletError");
   });
 });
 
@@ -406,5 +510,27 @@ describe("magicWallet", () => {
 
     await wallet.disconnect();
     await assert.rejects(() => wallet.sign([cmd]), (err) => err instanceof WalletError || err.name === "WalletError");
+
+    // Non-public networks without rpcUrl must fail with WalletError instead of defaulting to mainnet.
+    const noRpcMagic = magicWallet({ apiKey: "pk_test", runtime });
+    await assert.rejects(
+      () => noRpcMagic.connect("development"),
+      (err) => err.name === "WalletError" && err.message.includes("rpcUrl"),
+    );
+
+    // Malformed SpireKey response throws WalletError instead of raw TypeError.
+    const badMagic = magicWallet({
+      apiKey: "pk_test",
+      magic: {
+        ...mockMagic,
+        kadena: {
+          ...mockMagic.kadena,
+          signTransactionWithSpireKey: async () => ({ transactions: undefined }),
+        },
+      },
+      runtime,
+    });
+    await badMagic.connect("testnet06");
+    await assert.rejects(() => badMagic.sign([cmd]), (err) => err.name === "WalletError");
   });
 });

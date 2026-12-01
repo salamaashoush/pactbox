@@ -38,15 +38,31 @@ const KIND_LABELS: Record<WalletKind, string> = {
  */
 export function ConnectDialog(props: ConnectDialogProps) {
   const [detected, setDetected] = createSignal<readonly DetectedWallet[]>([]);
+  const [detecting, setDetecting] = createSignal(false);
   const [connecting, setConnecting] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  let detectReqId = 0;
 
   createEffect(
     () => props.open,
     (isOpen) => {
       if (!isOpen) return;
+      const reqId = ++detectReqId;
       setError(null);
-      void props.registry.detect().then((list) => setDetected(list));
+      setDetecting(true);
+      void props.registry
+        .detect()
+        .then((list) => {
+          if (reqId !== detectReqId) return;
+          setDetected(list);
+        })
+        .catch((err: unknown) => {
+          if (reqId !== detectReqId) return;
+          setError(String(err).replace(/^Error: /, ""));
+        })
+        .finally(() => {
+          if (reqId === detectReqId) setDetecting(false);
+        });
     },
   );
 
@@ -79,13 +95,21 @@ export function ConnectDialog(props: ConnectDialogProps) {
             {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
           </Show>
           <Show
-            when={detected().length > 0}
+            when={!detecting()}
             fallback={
               <Text as="p" size="sm" color="muted">
-                No wallets registered.
+                Detecting wallets…
               </Text>
             }
           >
+            <Show
+              when={detected().length > 0}
+              fallback={
+                <Text as="p" size="sm" color="muted">
+                  No wallets registered.
+                </Text>
+              }
+            >
             <List
               aria-label="Available wallets"
               items={detected()}
@@ -131,6 +155,7 @@ export function ConnectDialog(props: ConnectDialogProps) {
                 />
               )}
             </List>
+            </Show>
           </Show>
         </Stack>
       </DialogContent>

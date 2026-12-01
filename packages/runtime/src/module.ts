@@ -70,10 +70,29 @@ export interface PactInterface<S extends InterfaceSpec> {
   at(ref: ModRef<S["name"]> | BoundModRef<S["name"]>): Members<S>;
 }
 
+const JS_META_KEYS = new Set([
+  "then",
+  "catch",
+  "finally",
+  "toJSON",
+  "valueOf",
+  "toString",
+  "constructor",
+  "prototype",
+  "__proto__",
+  "inspect",
+]);
+
 /** Property access on a generated module, turned into calls the client builds in Rust. */
 function members(descriptor: string, at?: ModRef | BoundModRef): object {
   const named = (make: (member: string) => unknown) =>
-    new Proxy({}, { get: (_, member) => (typeof member === "string" ? make(member) : undefined) });
+    new Proxy(
+      {},
+      {
+        get: (_, member) =>
+          typeof member === "string" && !JS_META_KEYS.has(member) ? make(member) : undefined,
+      },
+    );
   const own: Record<string, unknown> = {
     pact: named(
       (member) =>
@@ -95,7 +114,7 @@ function members(descriptor: string, at?: ModRef | BoundModRef): object {
   });
   return new Proxy(own, {
     get: (target, member) => {
-      if (typeof member !== "string") return undefined;
+      if (typeof member !== "string" || JS_META_KEYS.has(member)) return undefined;
       if (member in target) return target[member];
       return (...args: unknown[]) =>
         Transaction.call({ descriptor, member, kind: "function", args, ...(at && { at }) });
@@ -108,7 +127,10 @@ export function defineModule<S extends ModuleSpec>(descriptor: string): PactModu
   const module = members(descriptor) as Record<string, unknown>;
   let ref: unknown;
   return new Proxy(module, {
-    get: (target, member) => (member === "ref" ? (ref ??= guarded(() => native.moduleRef(descriptor))) : target[member as string]),
+    get: (target, member) => {
+      if (typeof member !== "string" || JS_META_KEYS.has(member)) return undefined;
+      return member === "ref" ? (ref ??= guarded(() => native.moduleRef(descriptor))) : target[member];
+    },
   }) as unknown as PactModule<S>;
 }
 

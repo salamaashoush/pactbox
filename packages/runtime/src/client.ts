@@ -73,6 +73,7 @@ interface Machine {
   answer(nowMs: number, unixS: number, status: number, headers: Readonly<Record<string, string>>, body: string): void;
   fail(message: string): void;
   signed?(command: UnsignedCommand): void;
+  free?(): void;
 }
 
 /** Gives a command its missing signatures, from keys the host holds. */
@@ -89,38 +90,44 @@ export async function drive(
   sign?: Signer,
   clock: Clock = Date.now,
 ): Promise<unknown> {
-  for (;;) {
-    const step = guarded(() => machine.next(clock()));
-    if (step.kind === "done") return step.value;
-    if (step.kind === "wait") {
-      await sleep(step.ms, signal);
-      continue;
-    }
-    if (step.kind === "sign") {
-      if (sign === undefined) throw new SignatureError("this needs a signer for its command");
-      const signed = await sign(step.command);
-      guarded(() => machine.signed?.(signed));
-      continue;
-    }
-    let response: Response;
-    try {
-      response = await send(step.url, {
-        method: step.method,
-        headers: step.headers,
-        body: step.body,
-        ...(signal && { signal }),
+  try {
+    for (;;) {
+      const step = guarded(() => machine.next(clock()));
+      if (step.kind === "done") return step.value;
+      if (step.kind === "wait") {
+        await sleep(step.ms, signal);
+        continue;
+      }
+      if (step.kind === "sign") {
+        if (sign === undefined) throw new SignatureError("this needs a signer for its command");
+        const signed = await sign(step.command);
+        guarded(() => machine.signed?.(signed));
+        continue;
+      }
+      let response: Response;
+      let body: string;
+      try {
+        response = await send(step.url, {
+          method: step.method,
+          headers: step.headers,
+          body: step.body,
+          ...(signal && { signal }),
+        });
+        body = await response.text();
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        guarded(() => machine.fail(String(e)));
+        continue;
+      }
+      const headers: Record<string, string> = {};
+      response.headers.forEach((value, name) => {
+        headers[name] = value;
       });
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      machine.fail(String(e));
-      continue;
+      const now = clock();
+      guarded(() => machine.answer(now, Math.floor(now / 1000), response.status, headers, body));
     }
-    const headers: Record<string, string> = {};
-    response.headers.forEach((value, name) => {
-      headers[name] = value;
-    });
-    const now = clock();
-    machine.answer(now, Math.floor(now / 1000), response.status, headers, await response.text());
+  } finally {
+    machine.free?.();
   }
 }
 
@@ -149,8 +156,10 @@ export function createClient(
   options: { readonly networkId?: string; readonly fetch?: Fetch; readonly clock?: Clock } = {},
 ): Client {
   const send: Fetch = options.fetch ?? ((url, init) => fetch(url, init));
-  // HTTP pacing and retry waits always track real wall time (`Date.now`), not
-  // a time-travelled blockchain clock that may jump forward and revert back.
+  // HTTP pacing and retry waits track wall time (`Date.now`) by default, not
+  // `network.clock` (a time-travelled blockchain clock may jump backward).
+  // An explicit `options.clock` is honoured for deterministic pacing tests.
+  const clock: Clock = options.clock ?? Date.now;
   const networkId = typeof network === "function" ? options.networkId : network.id;
   if (networkId === undefined) throw new TypeError("a host function needs options.networkId");
   const local = typeof network !== "function" && network.local;
@@ -165,13 +174,18 @@ export function createClient(
     return n;
   };
   const run = (chain: string, make: (n: NodeClient) => ClientCall, signal?: AbortSignal) =>
-    drive(guarded(() => make(node(chain))), send, signal);
+    drive(guarded(() => make(node(chain))), send, signal, undefined, clock);
 
   const status: Client["status"] = async (descriptors, opts = {}) => {
     const byChain = new Map<string, string[]>();
     for (const d of descriptors) {
       const chain = d.chainId ?? "0";
-      byChain.set(chain, [...(byChain.get(chain) ?? []), d.requestKey]);
+      let list = byChain.get(chain);
+      if (list === undefined) {
+        list = [];
+        byChain.set(chain, list);
+      }
+      list.push(d.requestKey);
     }
     const found: Record<string, Result> = {};
     for (const [chain, keys] of byChain) {
@@ -189,11 +203,24 @@ export function createClient(
     },
     async send(commands, opts = {}) {
       const list = Array.isArray(commands) ? commands : [commands as UnsignedCommand];
-      const byChain = new Map<string, UnsignedCommand[]>();
-      for (const c of list) byChain.set(chainOf(c), [...(byChain.get(chainOf(c)) ?? []), c]);
-      const sent: RequestDescriptor[] = [];
-      for (const [chain, cmds] of byChain) {
-        sent.push(...((await run(chain, (n) => n.send(chain, cmds), opts.signal)) as RequestDescriptor[]));
+      const byChain = new Map<string, { indices: number[]; cmds: UnsignedCommand[] }>();
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i]!;
+        const chain = chainOf(c);
+        let group = byChain.get(chain);
+        if (group === undefined) {
+          group = { indices: [], cmds: [] };
+          byChain.set(chain, group);
+        }
+        group.indices.push(i);
+        group.cmds.push(c);
+      }
+      const sent = new Array<RequestDescriptor>(list.length);
+      for (const [chain, group] of byChain) {
+        const descs = (await run(chain, (n) => n.send(chain, group.cmds), opts.signal)) as RequestDescriptor[];
+        for (let j = 0; j < group.indices.length; j++) {
+          sent[group.indices[j]!] = descs[j]!;
+        }
       }
       return sent;
     },
@@ -201,7 +228,7 @@ export function createClient(
     async poll(descriptors, opts = {}) {
       const found: Record<string, Result> = {};
       for (let attempt = 0; ; attempt++) {
-        const wait = guarded(() => native.pollWait(attempt, Date.now(), opts.deadline ?? null, local));
+        const wait = guarded(() => native.pollWait(attempt, clock(), opts.deadline ?? null, local));
         if (wait === null) throw new Timeout("no result before the deadline");
         if (wait > 0) await sleep(wait, opts.signal);
         const pending = descriptors.filter((d) => !(d.requestKey in found));

@@ -72,9 +72,20 @@ export type {
 /** A workspace of in-memory files with a REPL, checker, in-process network, deploy engine and codegen. */
 export class Playground {
   readonly #inner: InstanceType<typeof native.Playground>;
+  #freed = false;
 
   constructor() {
     this.#inner = guarded(() => new native.Playground());
+  }
+
+  free(): void {
+    if (this.#freed) return;
+    this.#freed = true;
+    (this.#inner as { free?: () => void }).free?.();
+  }
+
+  [Symbol.dispose](): void {
+    this.free();
   }
 
   setFile(path: string, text: string): void {
@@ -181,9 +192,20 @@ export class Playground {
 /** The Pact language server, driven one JSON-RPC message at a time. */
 export class LanguageServer {
   readonly #inner: InstanceType<typeof native.LanguageServer>;
+  #freed = false;
 
   constructor() {
     this.#inner = guarded(() => new native.LanguageServer());
+  }
+
+  free(): void {
+    if (this.#freed) return;
+    this.#freed = true;
+    (this.#inner as { free?: () => void }).free?.();
+  }
+
+  [Symbol.dispose](): void {
+    this.free();
   }
 
   handle(message: string | Record<string, unknown>): readonly unknown[] {

@@ -71,10 +71,12 @@ export function accounts(network: Network, options: AccountOptions = {}): Accoun
     const flow = guarded(() => new native.AccountFlow(network.url, network.id, { ...spec, nowMs: clock() }));
     let last = "";
     const report = (): void => {
-      const state = onState && guarded(() => flow.state());
-      if (state && JSON.stringify(state) !== last) {
-        last = JSON.stringify(state);
-        onState?.(state);
+      if (!onState) return;
+      const state = guarded(() => flow.state());
+      const encoded = JSON.stringify(state);
+      if (encoded !== last) {
+        last = encoded;
+        onState(state);
       }
     };
     const observed = {
@@ -86,10 +88,20 @@ export function accounts(network: Network, options: AccountOptions = {}): Accoun
       fail: flow.fail.bind(flow),
       signed: flow.signed.bind(flow),
     };
+    let failed = false;
     try {
       return await drive(observed, send, options.signal, options.sign);
+    } catch (e) {
+      failed = true;
+      throw e;
     } finally {
-      report();
+      try {
+        report();
+      } catch (e) {
+        if (!failed) throw e;
+      } finally {
+        (flow as { free?: () => void }).free?.();
+      }
     }
   };
   return {

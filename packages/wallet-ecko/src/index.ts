@@ -102,7 +102,18 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
   let subscribedProvider: EckoProvider | undefined;
 
   const onAccountChange = () => events.emit("accounts");
-  const onNetworkChange = () => events.emit("network");
+  const onNetworkChange = (payload?: unknown) => {
+    if (
+      payload !== null &&
+      typeof payload === "object" &&
+      "networkId" in payload &&
+      typeof (payload as { networkId?: unknown }).networkId === "string" &&
+      (payload as { networkId: string }).networkId !== ""
+    ) {
+      connectedNetwork = (payload as { networkId: string }).networkId;
+    }
+    events.emit("network");
+  };
   const onDisconnect = () => {
     connectedNetwork = undefined;
     events.emit("disconnect");
@@ -174,34 +185,64 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
       const networkId = connectedNetwork;
       connectedNetwork = undefined;
       unbindEvents();
-      if (provider?.isKadena === true) {
-        await provider.request({
-          method: "kda_disconnect",
-          ...(networkId !== undefined ? { networkId } : {}),
-        });
+      try {
+        if (provider?.isKadena === true) {
+          await provider.request({
+            method: "kda_disconnect",
+            ...(networkId !== undefined ? { networkId } : {}),
+          });
+        }
+      } catch {
+        // Ignore disconnect errors if the extension session is already gone.
+      } finally {
+        events.emit("disconnect");
       }
-      events.emit("disconnect");
     },
     async accounts(): Promise<readonly Account[]> {
       if (connectedNetwork === undefined) return [];
       const rt = await resolveRuntime(options.runtime);
       const provider = requireProvider(rt);
-      const res = await provider.request({ method: "kda_requestAccount", networkId: connectedNetwork });
-      return [toAccount(res, connectedNetwork, rt)];
+      try {
+        const res = await provider.request({ method: "kda_requestAccount", networkId: connectedNetwork });
+        return [toAccount(res, connectedNetwork, rt)];
+      } catch (error) {
+        if (error instanceof Error && error.name === "WalletError") throw error;
+        throw makeWalletError(error instanceof Error ? error.message : String(error), rt);
+      }
     },
     async network(): Promise<NetworkInfo> {
       const rt = await resolveRuntime(options.runtime);
       const provider = requireProvider(rt);
-      const res = await provider.request({ method: "kda_getNetwork" });
-      return toNetworkInfo(res, connectedNetwork ?? "");
+      try {
+        const res = await provider.request({ method: "kda_getNetwork" });
+        const info = toNetworkInfo(res, connectedNetwork ?? "");
+        if (connectedNetwork !== undefined && info.networkId !== "") {
+          connectedNetwork = info.networkId;
+        }
+        return info;
+      } catch (error) {
+        if (error instanceof Error && error.name === "WalletError") throw error;
+        throw makeWalletError(error instanceof Error ? error.message : String(error), rt);
+      }
     },
     async sign(commands: readonly UnsignedCommand[]): Promise<readonly UnsignedCommand[]> {
       if (commands.length === 0) return [];
       const rt = await resolveRuntime(options.runtime);
+      if (connectedNetwork === undefined) {
+        throw makeWalletError("eckoWALLET is not connected", rt);
+      }
       const provider = requireProvider(rt);
-      const first = commands[0];
-      if (first === undefined) return [];
-      const networkId = rt.decodePayload(first.cmd).networkId ?? connectedNetwork;
+      let networkId: string | undefined;
+      for (const cmd of commands) {
+        const cmdNet = rt.decodePayload(cmd.cmd).networkId ?? connectedNetwork;
+        if (networkId === undefined) networkId = cmdNet;
+        else if (cmdNet !== networkId) {
+          throw makeWalletError(
+            `eckoWALLET cannot sign commands for different networks in one batch (${networkId} vs ${cmdNet})`,
+            rt,
+          );
+        }
+      }
       const req = rt.quicksignRequest(commands, "kip15");
       let response: unknown;
       try {

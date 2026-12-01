@@ -97,12 +97,20 @@ export function keypairWallet(options: KeypairWalletOptions): Wallet {
       });
     },
     async sign(commands: readonly UnsignedCommand[]): Promise<readonly UnsignedCommand[]> {
+      if (commands.length === 0) return [];
       const rt = await resolveRuntime(options.runtime);
       if (!connected) throw makeWalletError(`${name} is not connected`, rt);
       const keys = await ensureKeys(connectedNetwork);
       return commands.map((command) => {
+        const decoded = rt.decodePayload(command.cmd);
+        if (decoded.networkId !== null && decoded.networkId !== connectedNetwork) {
+          throw makeWalletError(
+            `${name} is connected to ${connectedNetwork}, not ${decoded.networkId}`,
+            rt,
+          );
+        }
         let current = command;
-        const needed = new Set(current.sigs.map((s) => s.pubKey));
+        const needed = new Set(current.sigs.filter((s) => s.sig === null).map((s) => s.pubKey));
         for (const key of keys) {
           if (needed.has(key.publicKey)) {
             current = rt.signWithKey(current, key.secret);

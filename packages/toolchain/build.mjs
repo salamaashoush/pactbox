@@ -19,7 +19,11 @@ const tsc = argument("--tsc") ?? "tsc";
 const addon = argument("--addon");
 
 const cargo = readFileSync(join(here, "../../Cargo.toml"), "utf8");
-const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo)[1];
+const versionMatch = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo);
+if (!versionMatch) {
+  throw new Error("Could not find workspace version in Cargo.toml");
+}
+const version = versionMatch[1];
 
 const dist = join(here, "dist");
 rmSync(dist, { recursive: true, force: true });
@@ -31,9 +35,11 @@ const loaders = ["load-wasm", "load-wasm-file", "load-node"];
 const common = {
   version,
   type: "module",
-  sideEffects: false,
   license: "BSD-3-Clause",
-  exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+  exports: {
+    ".": { types: "./index.d.ts", default: "./index.js" },
+    "./package.json": "./package.json",
+  },
 };
 
 function assemble(dir, pkgName, description, imports, keep, extra, extraPkg = {}) {
@@ -63,6 +69,7 @@ assemble(
       cpSync(join(here, "src/wasm", file), join(out, "wasm", file));
     }
   },
+  { sideEffects: ["./load-wasm.js", "./load-wasm-file.js"] },
 );
 
 if (addon !== undefined) {
@@ -79,6 +86,8 @@ if (addon !== undefined) {
       cpSync(join(here, "bin/pact.mjs"), binOut);
       chmodSync(binOut, 0o755);
     },
-    { bin: { pact: "./bin/pact.mjs" } },
+    { sideEffects: ["./load-node.js"], bin: { pact: "./bin/pact.mjs" } },
   );
 }
+
+rmSync(js, { recursive: true, force: true });

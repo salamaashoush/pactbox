@@ -2,7 +2,9 @@
 // a built package directory (dist/wasm or dist/node).
 
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
@@ -242,5 +244,79 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     assert.throws(() => wallet.unlock(record, "wrong"));
     const opened = wallet.unlock(record, "correct horse");
     assert.equal(opened.public, SENDER00);
+
+    // Playground.local() runs a Pact request locally without mutating chain state.
+    const localYaml = [
+      'code: "(coin.get-balance \\"sender00\\")"',
+      "publicMeta:",
+      '  chainId: "0"',
+      "  sender: sender00",
+      "  gasLimit: 2000",
+      "  gasPrice: 0.00000001",
+      "  ttl: 600",
+      "signers:",
+      `  - public: ${SENDER00}`,
+      "    caps:",
+      "      - name: coin.GAS",
+      "        args: []",
+      "networkId: development",
+    ].join("\n");
+    const localRes = p.local(localYaml, false);
+    assert.equal(localRes.result.status, "success");
+    const preflightRes = p.local(localYaml, true);
+    assert.equal(preflightRes.result.status, "success");
+
+    // Explicit free() is safe and idempotent on both wasm and node.
+    p.free();
+    p.free();
+    const lsp = new tc.LanguageServer();
+    lsp.free();
+    lsp.free();
+  });
+});
+
+const isNodeAddon = basename(dir) === "node";
+
+describe("Node-only toolchain exports and WASM guards", () => {
+  test("runCli, projectInfo, and startHost behave properly for target", async () => {
+    if (!isNodeAddon) {
+      assert.throws(() => tc.runCli(["pact", "--version"]), tc.ToolchainError);
+      assert.throws(() => tc.projectInfo("."), tc.ToolchainError);
+      await assert.rejects(() => tc.startHost({ root: "." }), tc.ToolchainError);
+      return;
+    }
+
+    assert.equal(tc.runCli(["pact", "--version"]), 0);
+
+    const root = mkdtempSync(join(tmpdir(), "pact-tc-contract-"));
+    try {
+      for (const file of tc.scaffold("demo")) {
+        const target = join(root, file.path);
+        const contents = file.contents.replace('chains = "petersen"', "chains = 2");
+        if (file.path.includes("/")) {
+          const { mkdirSync } = await import("node:fs");
+          const { dirname } = await import("node:path");
+          mkdirSync(dirname(target), { recursive: true });
+        }
+        writeFileSync(target, contents);
+      }
+
+      const info = tc.projectInfo(root);
+      assert.equal(info.name, "demo");
+      assert.ok(Array.isArray(info.devSecrets) && info.devSecrets.length > 0);
+      assert.ok(Object.values(info.networks).some((n) => n.local));
+
+      const host = await tc.startHost({ root, chains: "2" });
+      try {
+        assert.ok(host.handle.control.startsWith("http://127.0.0.1:"));
+        assert.equal(host.handle.chains.length, 2);
+        const redep = await host.redeploy();
+        assert.ok(redep.revision >= 1);
+      } finally {
+        await host.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

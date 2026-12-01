@@ -16,6 +16,8 @@ export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 export interface ChainweaverWalletOptions {
   /** Desktop Chainweaver quicksign endpoint; defaults to `http://127.0.0.1:9467/v1/quicksign`. */
   readonly url?: string;
+  /** Timeout in milliseconds for `detect()` probes; defaults to 1500. */
+  readonly detectTimeoutMs?: number;
   /** Known accounts, since Chainweaver desktop has no account-query HTTP route. */
   readonly accounts?: readonly Account[];
   readonly networkName?: string;
@@ -51,19 +53,27 @@ export function chainweaverWallet(options: ChainweaverWalletOptions = {}): Walle
     return next;
   }
 
-  async function probe(): Promise<boolean> {
-    try {
-      const response = await send(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cmdSigDatas: [] }),
-      });
-      const text = await response.text();
-      const parsed = JSON.parse(text) as { error?: { type?: string } };
-      return parsed.error?.type === "emptyList";
-    } catch {
-      return false;
-    }
+  function probe(): Promise<boolean> {
+    const timeoutMs = options.detectTimeoutMs ?? 1500;
+    return enqueue(async () => {
+      try {
+        const signal =
+          typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+            ? AbortSignal.timeout(timeoutMs)
+            : undefined;
+        const response = await send(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cmdSigDatas: [] }),
+          ...(signal !== undefined ? { signal } : {}),
+        });
+        const text = await response.text();
+        const parsed = JSON.parse(text) as { error?: { type?: string } };
+        return parsed.error?.type === "emptyList";
+      } catch {
+        return false;
+      }
+    });
   }
 
   return {
@@ -101,21 +111,25 @@ export function chainweaverWallet(options: ChainweaverWalletOptions = {}): Walle
       if (commands.length === 0) return Promise.resolve([]);
       return enqueue(async () => {
         const rt = await resolveRuntime(options.runtime);
+        if (connectedNetwork === undefined) {
+          throw makeWalletError("Chainweaver is not connected", rt);
+        }
         const body = JSON.stringify(rt.quicksignRequest(commands, "chainweaver"));
         let response: Response;
+        let text: string;
         try {
           response = await send(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body,
           });
+          text = await response.text();
         } catch (error) {
           throw makeWalletError(
             `Chainweaver request failed: ${error instanceof Error ? error.message : String(error)}`,
             rt,
           );
         }
-        const text = await response.text();
         if (!response.ok) {
           throw makeWalletError(text.trim() !== "" ? text.trim() : `Chainweaver returned HTTP ${response.status}`, rt);
         }

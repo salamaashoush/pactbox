@@ -75,6 +75,21 @@ function normalizeSigs(asked: UnsignedCommand, returned: MagicSignedTx): readonl
   }));
 }
 
+const DEFAULT_RPC_URLS: Readonly<Record<string, string>> = {
+  mainnet01: "https://api.chainweb.com",
+  testnet06: "https://api.testnet.chainweb.com",
+};
+
+function resolveRpcUrl(networkId: string, explicit: string | undefined, runtime: WalletRuntime): string {
+  if (explicit !== undefined && explicit !== "") return explicit;
+  const known = DEFAULT_RPC_URLS[networkId];
+  if (known !== undefined) return known;
+  throw makeWalletError(
+    `Magic requires options.rpcUrl for network ${JSON.stringify(networkId)} (no default public RPC endpoint)`,
+    runtime,
+  );
+}
+
 /**
  * Magic adapter over `magic-sdk` and `@magic-ext/kadena`, signing each command
  * with `signTransactionWithSpireKey` and verifying every returned signature and
@@ -84,14 +99,17 @@ export function magicWallet(options: MagicWalletOptions): Wallet {
   const events = new WalletEvents();
   let instance: MagicInstanceLike | undefined;
   let connectedNetwork: string | undefined;
+  let connectedRpcUrl: string | undefined;
   let activeAccount: Account | undefined;
 
   async function ensureMagic(networkId: string, runtime: WalletRuntime): Promise<MagicInstanceLike> {
     if (instance !== undefined && connectedNetwork === networkId) return instance;
     try {
       if (options.magic !== undefined) {
+        connectedRpcUrl = options.rpcUrl ?? DEFAULT_RPC_URLS[networkId];
         instance = typeof options.magic === "function" ? await options.magic(networkId) : options.magic;
       } else {
+        const rpcUrl = resolveRpcUrl(networkId, options.rpcUrl, runtime);
         const [{ Magic }, { KadenaExtension }] = (await Promise.all([
           import("magic-sdk" as string),
           import("@magic-ext/kadena" as string),
@@ -107,14 +125,16 @@ export function magicWallet(options: MagicWalletOptions): Wallet {
           },
         ];
         const extension = new KadenaExtension({
-          rpcUrl: options.rpcUrl ?? "https://api.chainweb.com",
+          rpcUrl,
           chainId: options.chainId ?? "0",
           networkId,
           createAccountsOnChain: options.createAccountsOnChain ?? true,
         });
+        connectedRpcUrl = rpcUrl;
         instance = new Magic(options.apiKey, { extensions: [extension] });
       }
     } catch (error) {
+      if (error instanceof Error && error.name === "WalletError") throw error;
       throw makeWalletError(
         `Failed to initialise Magic: ${error instanceof Error ? error.message : String(error)}`,
         runtime,
@@ -139,13 +159,16 @@ export function magicWallet(options: MagicWalletOptions): Wallet {
         connectedNetwork = networkId;
         return [activeAccount];
       } catch (error) {
+        if (error instanceof Error && error.name === "WalletError") throw error;
         throw makeWalletError(error instanceof Error ? error.message : String(error), rt);
       }
     },
     async disconnect(): Promise<void> {
       const current = instance;
+      instance = undefined;
       activeAccount = undefined;
       connectedNetwork = undefined;
+      connectedRpcUrl = undefined;
       if (current !== undefined) {
         try {
           await current.user.logout();
@@ -160,10 +183,11 @@ export function magicWallet(options: MagicWalletOptions): Wallet {
     },
     network(): Promise<NetworkInfo> {
       const networkId = connectedNetwork ?? "";
+      const url = connectedRpcUrl ?? options.rpcUrl;
       return Promise.resolve({
         networkName: networkId,
         networkId,
-        urls: options.rpcUrl !== undefined ? [options.rpcUrl] : [],
+        urls: url !== undefined && url !== "" ? [url] : [],
       });
     },
     async sign(commands: readonly UnsignedCommand[]): Promise<readonly UnsignedCommand[]> {
@@ -174,7 +198,7 @@ export function magicWallet(options: MagicWalletOptions): Wallet {
       }
       const returned: { cmd: string; sigs: readonly SignatureEntry[] }[] = [];
       for (const cmd of commands) {
-        let result: { readonly transactions: readonly MagicSignedTx[] };
+        let result: { readonly transactions?: readonly MagicSignedTx[] } | undefined;
         try {
           result = await instance.kadena.signTransactionWithSpireKey({
             cmd: cmd.cmd,
@@ -187,9 +211,9 @@ export function magicWallet(options: MagicWalletOptions): Wallet {
         } catch (error) {
           throw makeWalletError(error instanceof Error ? error.message : String(error), rt);
         }
-        const signed = result.transactions[0];
-        if (signed === undefined) {
-          throw makeWalletError("Magic returned no signed transaction", rt);
+        const signed = Array.isArray(result?.transactions) ? result.transactions[0] : undefined;
+        if (signed === undefined || typeof signed.cmd !== "string" || !Array.isArray(signed.sigs)) {
+          throw makeWalletError("Magic returned an invalid signed transaction response", rt);
         }
         returned.push({ cmd: signed.cmd, sigs: normalizeSigs(cmd, signed) });
       }

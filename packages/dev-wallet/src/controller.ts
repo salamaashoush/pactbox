@@ -93,12 +93,18 @@ export class DevWallet {
     this.#backend = opts.backend ?? defaultBackend(opts.spawnWorker);
     this.#testnet = readSettings(this.#settingsStorage, this.#settingsKey).testnet;
     this.#ready = this.#init();
+    this.#ready.catch(() => {
+      // Observed by every awaited wallet operation; avoid unhandled rejection on construction.
+    });
   }
 
   async #init(): Promise<void> {
     await this.#backend.call("start", this.localNetwork);
     if (this.#testnet) {
-      await this.#backend.call("allowNetwork", TESTNET, true);
+      const refused = await this.#backend.call("allowNetwork", TESTNET, true);
+      if (refused !== null && "error" in refused) {
+        throw new Error(refused.error);
+      }
     }
   }
 
@@ -130,7 +136,7 @@ export class DevWallet {
   }
 
   get log(): readonly WalletLogEntry[] {
-    return this.#log;
+    return [...this.#log];
   }
 
   get testnet(): boolean {
@@ -150,6 +156,7 @@ export class DevWallet {
   async lock(): Promise<void> {
     this.#backend.reset();
     this.#ready = this.#init();
+    this.#ready.catch(() => {});
     await this.#ready;
     await this.holdDevAccounts(this.#dev);
   }
@@ -190,6 +197,9 @@ export class DevWallet {
     await this.#ready;
     const info = await this.#backend.call("keyRecord", record);
     if ("error" in info) throw new Error(info.error);
+    if ((await this.#store.list()).some((r) => r.name === info.name)) {
+      throw new Error(`a key named ${info.name} exists`);
+    }
     const stored: StoredRecord = { name: info.name, public: info.public, record };
     await this.#store.put(stored);
     this.#changed();
@@ -206,7 +216,7 @@ export class DevWallet {
   async allowNetwork(network: string, on: boolean): Promise<void> {
     await this.#ready;
     const refused = await this.#backend.call("allowNetwork", network, on);
-    if (refused !== null) throw new Error(refused.error);
+    if (refused !== null && "error" in refused) throw new Error(refused.error);
     if (network === TESTNET) {
       this.#testnet = on;
       try {
@@ -217,8 +227,8 @@ export class DevWallet {
       } catch {
         // Ignore storage write errors in restricted contexts.
       }
-      this.#changed();
     }
+    this.#changed();
   }
 
   /** Signing for testnet: off until turned on here. Mainnet has no switch. */
@@ -264,10 +274,14 @@ export class DevWallet {
               : refused !== null
                 ? "refused"
                 : "declined",
-        reason: refused ?? (approved[i] === true ? null : (outcome?.msg ?? null)),
+        reason: refused ?? (outcome?.result === "success" ? null : (outcome?.msg ?? null)),
         silent: review.verdict === "silent",
       });
     });
+    const MAX_LOG = 500;
+    if (this.#log.length > MAX_LOG) {
+      this.#log.splice(0, this.#log.length - MAX_LOG);
+    }
     this.#changed();
   }
 }

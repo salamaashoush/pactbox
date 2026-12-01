@@ -27,6 +27,7 @@ export interface WalletConnectNamespace {
 
 export interface WalletConnectSession {
   readonly topic: string;
+  readonly expiry?: number;
   readonly namespaces: Readonly<Record<string, WalletConnectNamespace>>;
 }
 
@@ -114,6 +115,9 @@ const OPTIONAL_METHODS = [
   "kadena_getNetwork_v1",
 ] as const;
 
+const HEX_PUBKEY_RE = /^[0-9a-fA-F]{64}$/;
+const PRINCIPAL_PREFIX_RE = /^(?:k|w|r|u|c|t):/;
+
 function parseNamespaceAccounts(session: WalletConnectSession, networkId: string): readonly Account[] {
   const ns = session.namespaces["kadena"];
   if (ns === undefined) return [];
@@ -125,16 +129,35 @@ function parseNamespaceAccounts(session: WalletConnectSession, networkId: string
     const net = parts[1] ?? networkId;
     if (net !== networkId) continue;
     const tail = parts.slice(2).join(":");
-    const pubKey = tail.startsWith("k:") ? tail.slice(2) : tail;
-    const accountName = tail.startsWith("k:") || tail.includes(":") ? tail : `k:${tail}`;
-    out.push({
-      accountName,
-      networkId: net,
-      contract: "coin",
-      keyset: { keys: [pubKey], pred: "keys-all" },
-      existsOnChains: [],
-      publicKeys: [pubKey],
-    });
+    if (tail.startsWith("k:") && HEX_PUBKEY_RE.test(tail.slice(2))) {
+      const pubKey = tail.slice(2);
+      out.push({
+        accountName: tail,
+        networkId: net,
+        contract: "coin",
+        keyset: { keys: [pubKey], pred: "keys-all" },
+        existsOnChains: [],
+        publicKeys: [pubKey],
+      });
+    } else if (HEX_PUBKEY_RE.test(tail)) {
+      out.push({
+        accountName: `k:${tail}`,
+        networkId: net,
+        contract: "coin",
+        keyset: { keys: [tail], pred: "keys-all" },
+        existsOnChains: [],
+        publicKeys: [tail],
+      });
+    } else {
+      out.push({
+        accountName: tail,
+        networkId: net,
+        contract: "coin",
+        keyset: { keys: [], pred: "keys-all" },
+        existsOnChains: [],
+        publicKeys: [],
+      });
+    }
   }
   return out;
 }
@@ -168,8 +191,9 @@ function mapV1(res: V1AccountResponse, networkId: string): readonly Account[] {
         });
       }
     } else {
+      const accountName = PRINCIPAL_PREFIX_RE.test(entry.account) ? entry.account : `k:${entry.publicKey}`;
       out.push({
-        accountName: entry.account.startsWith("k:") ? entry.account : `k:${entry.publicKey}`,
+        accountName,
         networkId,
         contract: "coin",
         keyset: { keys: [entry.publicKey], pred: "keys-all" },
@@ -199,7 +223,11 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
     if (event !== null && typeof event === "object" && "topic" in event) {
       const topic = (event as { topic: string }).topic;
       if (topic === session.topic) {
-        session = client.session.get(topic);
+        try {
+          session = client.session.get(topic);
+        } catch {
+          return;
+        }
         events.emit("accounts");
       }
     }
@@ -215,8 +243,25 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
     }
   };
 
+  function bindListeners(activeClient: SignClientLike): void {
+    if (listenersBound) return;
+    activeClient.on("session_update", onSessionUpdate);
+    activeClient.on("session_delete", onSessionDelete);
+    listenersBound = true;
+  }
+
+  function unbindListeners(activeClient: SignClientLike | undefined): void {
+    if (!listenersBound || activeClient === undefined) return;
+    activeClient.off?.("session_update", onSessionUpdate);
+    activeClient.off?.("session_delete", onSessionDelete);
+    listenersBound = false;
+  }
+
   async function ensureClient(runtime: WalletRuntime): Promise<SignClientLike> {
-    if (client !== undefined) return client;
+    if (client !== undefined) {
+      bindListeners(client);
+      return client;
+    }
     try {
       if (options.client !== undefined) {
         client = typeof options.client === "function" ? await options.client() : options.client;
@@ -236,11 +281,7 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
         runtime,
       );
     }
-    if (!listenersBound) {
-      client.on("session_update", onSessionUpdate);
-      client.on("session_delete", onSessionDelete);
-      listenersBound = true;
-    }
+    bindListeners(client);
     return client;
   }
 
@@ -297,9 +338,14 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
       const rt = await resolveRuntime(options.runtime);
       const activeClient = await ensureClient(rt);
       const chainId = `kadena:${networkId}`;
+      const nowSec = Math.floor(Date.now() / 1000);
       const existing = activeClient.session
         .getAll()
-        .find((s) => s.namespaces["kadena"]?.accounts.some((a) => a.startsWith(`${chainId}:`)));
+        .find(
+          (s) =>
+            (s.expiry === undefined || s.expiry > nowSec) &&
+            s.namespaces["kadena"]?.accounts.some((a) => a.startsWith(`${chainId}:`)),
+        );
       if (existing !== undefined) {
         session = existing;
         connectedNetwork = networkId;
@@ -336,6 +382,7 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
       const activeClient = client;
       session = undefined;
       connectedNetwork = undefined;
+      unbindListeners(activeClient);
       if (current !== undefined && activeClient !== undefined) {
         try {
           await activeClient.disconnect({
@@ -380,9 +427,17 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
       if (client === undefined || session === undefined || connectedNetwork === undefined) {
         throw makeWalletError("WalletConnect is not connected", rt);
       }
-      const first = commands[0];
-      if (first === undefined) return [];
-      const networkId = rt.decodePayload(first.cmd).networkId ?? connectedNetwork;
+      let networkId: string | undefined;
+      for (const cmd of commands) {
+        const cmdNet = rt.decodePayload(cmd.cmd).networkId ?? connectedNetwork;
+        if (networkId === undefined) networkId = cmdNet;
+        else if (cmdNet !== networkId) {
+          throw makeWalletError(
+            `WalletConnect cannot sign commands for different networks in one batch (${networkId} vs ${cmdNet})`,
+            rt,
+          );
+        }
+      }
       const params = rt.quicksignRequest(commands, "kip15");
       let response: unknown;
       try {

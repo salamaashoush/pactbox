@@ -9,7 +9,11 @@ export function loadNative(): Promise<typeof import("./native.js")> {
   if (ready === undefined) {
     ready = readFile(new URL("./wasm/kda_pact_dev_wallet_wasm_bg.wasm", import.meta.url))
       .then((bytes: Uint8Array) => init({ module_or_path: bytes }))
-      .then(() => wasm as unknown as typeof import("./native.js"));
+      .then(() => wasm as unknown as typeof import("./native.js"))
+      .catch((error: unknown) => {
+        ready = undefined;
+        throw error;
+      });
   }
   return ready;
 }

@@ -30,6 +30,7 @@ async function answer(request: WalletRequest): Promise<unknown> {
   const native = await loadNative();
   switch (request.method) {
     case "start":
+      (wallet as (NativeDevWallet & { free?: () => void }) | undefined)?.free?.();
       wallet = new native.DevWallet(request.params[0]);
       return null;
     case "seal":
@@ -58,7 +59,13 @@ async function answer(request: WalletRequest): Promise<unknown> {
   }
 }
 
-if (typeof workerSelf.postMessage === "function") {
+const isWorkerScope =
+  typeof (globalThis as { WorkerGlobalScope?: unknown }).WorkerGlobalScope !== "undefined"
+    ? globalThis instanceof ((globalThis as unknown as { WorkerGlobalScope: new () => unknown }).WorkerGlobalScope)
+    : typeof (globalThis as { window?: unknown }).window === "undefined" &&
+      typeof workerSelf.postMessage === "function";
+
+if (isWorkerScope) {
   workerSelf.onmessage = (event: MessageEvent<WalletRequest>) => {
     const request = event.data;
     void answer(request).then(

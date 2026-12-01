@@ -99,6 +99,27 @@ describe("values", () => {
     assert.equal(rt.time(new Date(Date.UTC(2024, 0, 1))), "2024-01-01T00:00:00Z");
   });
 
+  test("decimal and time reject invalid inputs with ValueError", () => {
+    assert.equal(rt.decimal(42n), "42");
+    assert.equal(rt.decimal(" -1.25 "), "-1.25");
+    assert.throws(() => rt.decimal(""), rt.ValueError);
+    assert.throws(() => rt.decimal("not-a-number"), rt.ValueError);
+    assert.throws(() => rt.decimal("1.2.3"), rt.ValueError);
+    assert.throws(() => rt.time(new Date("invalid")), rt.ValueError);
+    assert.throws(() => rt.time("2024-01-01"), rt.ValueError);
+    assert.throws(() => rt.time(""), rt.ValueError);
+  });
+
+  test("module proxies are not accidental thenables", async () => {
+    assert.equal(coin.then, undefined);
+    assert.equal(coin.pact.then, undefined);
+    assert.equal(coin.cap.then, undefined);
+    assert.equal(coin.event.then, undefined);
+    assert.equal(coin.toJSON, undefined);
+    assert.equal(await Promise.resolve(coin), coin);
+    assert.equal(await Promise.resolve(coin.cap), coin.cap);
+  });
+
   test("bound module refs resolve lazily at build time and explicitly via resolveRef", () => {
     const readDescriptor = (file) =>
       JSON.parse(
@@ -254,6 +275,104 @@ describe("the client's transport", () => {
       },
     });
     await assert.rejects(client.cut(), rt.NetworkError);
+  });
+
+  test("a response body read failure translates to NetworkError", async () => {
+    const client = rt.createClient(rt.network("development", { url: "http://node.example" }), {
+      fetch: async () => ({
+        status: 200,
+        headers: new Headers(),
+        text: async () => {
+          throw new TypeError("body stream aborted");
+        },
+      }),
+    });
+    await assert.rejects(client.cut(), rt.NetworkError);
+  });
+
+  test("send preserves input order across multiple chains", async () => {
+    const localNet = rt.network("development", { url: "http://node.example" });
+    const makeSigned = (chainId, code) =>
+      rt.signWithKey(
+        rt.exec(code).signer(SENDER00.public).meta({ chainId }).build(localNet),
+        SENDER00.secret,
+      );
+    const c1a = makeSigned("1", "(+ 1 1)");
+    const c0 = makeSigned("0", "(+ 2 2)");
+    const c1b = makeSigned("1", "(+ 3 3)");
+    const client = rt.createClient(localNet, {
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        return new Response(JSON.stringify({ requestKeys: body.cmds.map((c) => c.hash) }), { status: 200 });
+      },
+    });
+    const sent = await client.send([c1a, c0, c1b]);
+    assert.deepEqual(
+      sent.map((d) => [d.chainId, d.requestKey]),
+      [
+        ["1", c1a.hash],
+        ["0", c0.hash],
+        ["1", c1b.hash],
+      ],
+    );
+  });
+
+  test("createClient honors explicit options.clock for poll deadline", async () => {
+    let now = 1_000_000;
+    const client = rt.createClient(rt.network("development", { url: "http://node.example" }), {
+      clock: () => now,
+      fetch: async () => new Response("{}", { status: 200 }),
+    });
+    await assert.rejects(
+      client.poll([{ requestKey: "k1", chainId: "0", networkId: "development" }], {
+        deadline: now - 1,
+      }),
+      rt.Timeout,
+    );
+  });
+
+  test("onDeployed ignores malformed JSON, unsubscribes cleanly, and propagates callback errors", () => {
+    const original = globalThis.EventSource;
+    const listeners = new Map();
+    let closed = false;
+    let openedUrl = null;
+    class FakeEventSource {
+      constructor(url) {
+        openedUrl = url;
+      }
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      }
+      close() {
+        closed = true;
+      }
+    }
+    globalThis.EventSource = FakeEventSource;
+    try {
+      // Non-local network is a no-op.
+      const unsubRemote = rt.onDeployed(rt.network("testnet06"), () => {
+        throw new Error("should not fire");
+      });
+      assert.equal(openedUrl, null);
+      unsubRemote();
+
+      const seen = [];
+      const unsub = rt.onDeployed(rt.network("development", { url: "http://127.0.0.1:8080/" }), (ev) => {
+        seen.push(ev);
+        if (ev.revision === 99) throw new Error("callback boom");
+      });
+      assert.equal(openedUrl, "http://127.0.0.1:8080/dev/events");
+      const handler = listeners.get("deployed");
+      handler({ data: "not-json" });
+      assert.equal(seen.length, 0);
+      handler({ data: JSON.stringify({ revision: 1, modules: ["m"] }) });
+      assert.deepEqual(seen, [{ revision: 1, modules: ["m"] }]);
+      assert.throws(() => handler({ data: JSON.stringify({ revision: 99, modules: [] }) }), /callback boom/);
+      unsub();
+      assert.equal(closed, true);
+    } finally {
+      globalThis.EventSource = original;
+    }
   });
 });
 

@@ -36,6 +36,7 @@ export function AccountPicker(props: AccountPickerProps) {
   const [activeWallet, setActiveWallet] = createSignal(props.registry.active);
   const [accounts, setAccounts] = createSignal<readonly Account[]>(props.registry.accounts);
   const [selected, setSelected] = createSignal<Account | null>(props.registry.account);
+  const [network, setNetwork] = createSignal(props.registry.network);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [connectOpen, setConnectOpen] = createSignal(false);
 
@@ -43,6 +44,7 @@ export function AccountPicker(props: AccountPickerProps) {
     setActiveWallet(props.registry.active);
     setAccounts(props.registry.accounts);
     setSelected(props.registry.account);
+    setNetwork(props.registry.network);
   }
 
   onSettled(() => {
@@ -97,7 +99,7 @@ export function AccountPicker(props: AccountPickerProps) {
             <Stack gap={2}>
               <Inline gap={1}>
                 <Text as="span" size="xs" color="muted">
-                  {`${activeWallet()?.name ?? "Wallet"} · ${props.networkId}`}
+                  {`${activeWallet()?.name ?? "Wallet"} · ${network()?.networkId || props.networkId}`}
                 </Text>
               </Inline>
               <Show
@@ -119,6 +121,7 @@ export function AccountPicker(props: AccountPickerProps) {
                   {(a: Account) => {
                     const isCurrent =
                       selected()?.accountName === a.accountName &&
+                      selected()?.networkId === a.networkId &&
                       selected()?.contract === a.contract;
                     return (
                       <ListItem

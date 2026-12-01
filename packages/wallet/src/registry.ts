@@ -40,6 +40,8 @@ export class WalletRegistry {
   #account: Account | null = null;
   #network: NetworkInfo | null = null;
   #unsubscribes: (() => void)[] = [];
+  #accountsEpoch = 0;
+  #networkEpoch = 0;
 
   constructor(wallets: readonly Wallet[] = [], options: WalletRegistryOptions = {}) {
     this.#storage = options.storage === undefined ? defaultStorage() : options.storage;
@@ -53,8 +55,10 @@ export class WalletRegistry {
   }
 
   unregister(walletId: string): void {
-    if (this.#active?.id === walletId) {
-      this.#clearActive(false);
+    const wasActive = this.#active?.id === walletId ? this.#active : null;
+    if (wasActive !== null) {
+      this.#clearActive(true);
+      void wasActive.disconnect().catch(() => {});
     }
     this.#wallets.delete(walletId);
     this.#notify();
@@ -160,7 +164,23 @@ export class WalletRegistry {
 
   /** Selects the active account from the currently connected wallet's accounts. */
   selectAccount(account: Account | null): void {
-    this.#account = account;
+    if (account !== null) {
+      if (this.#active === null) {
+        throw new WalletError("cannot select an account when no wallet is connected");
+      }
+      const match = this.#accounts.find(
+        (a) =>
+          a.accountName === account.accountName &&
+          a.networkId === account.networkId &&
+          a.contract === account.contract,
+      );
+      if (match === undefined) {
+        throw new WalletError(`account ${account.accountName} does not belong to the active wallet`);
+      }
+      this.#account = match;
+    } else {
+      this.#account = null;
+    }
     this.#notify();
   }
 
@@ -180,28 +200,40 @@ export class WalletRegistry {
   #subscribe(wallet: Wallet): void {
     this.#unsubscribes.push(
       wallet.on("accounts", () => {
-        void wallet.accounts().then((next) => {
-          if (this.#active !== wallet) return;
-          this.#accounts = next;
-          const kept =
-            this.#account !== null
-              ? next.find(
-                  (a) =>
-                    a.accountName === this.#account?.accountName &&
-                    a.networkId === this.#account.networkId &&
-                    a.contract === this.#account.contract,
-                )
-              : undefined;
-          this.#account = kept ?? next[0] ?? null;
-          this.#notify();
-        });
+        const epoch = ++this.#accountsEpoch;
+        void wallet
+          .accounts()
+          .then((next) => {
+            if (this.#active !== wallet || epoch !== this.#accountsEpoch) return;
+            this.#accounts = next;
+            const kept =
+              this.#account !== null
+                ? next.find(
+                    (a) =>
+                      a.accountName === this.#account?.accountName &&
+                      a.networkId === this.#account.networkId &&
+                      a.contract === this.#account.contract,
+                  )
+                : undefined;
+            this.#account = kept ?? next[0] ?? null;
+            this.#notify();
+          })
+          .catch(() => {
+            // Keep last known accounts if the provider transiently fails.
+          });
       }),
       wallet.on("network", () => {
-        void wallet.network().then((next) => {
-          if (this.#active !== wallet) return;
-          this.#network = next;
-          this.#notify();
-        });
+        const epoch = ++this.#networkEpoch;
+        void wallet
+          .network()
+          .then((next) => {
+            if (this.#active !== wallet || epoch !== this.#networkEpoch) return;
+            this.#network = next;
+            this.#notify();
+          })
+          .catch(() => {
+            // Keep last known network if the provider transiently fails.
+          });
       }),
       wallet.on("disconnect", () => {
         if (this.#active !== wallet) return;
@@ -212,6 +244,8 @@ export class WalletRegistry {
   }
 
   #clearSubscriptions(): void {
+    this.#accountsEpoch++;
+    this.#networkEpoch++;
     for (const off of this.#unsubscribes) off();
     this.#unsubscribes = [];
   }

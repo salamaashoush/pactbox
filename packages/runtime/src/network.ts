@@ -64,11 +64,14 @@ export function onDeployed(net: Pick<Network, "url" | "local">, callback: (event
   const base = net.url.replace(/\/+$/, "");
   const source = new Ctor(`${base}/dev/events`);
   source.addEventListener("deployed", (ev) => {
+    let parsed: DeployedEvent;
     try {
-      callback(JSON.parse(ev.data) as DeployedEvent);
+      parsed = JSON.parse(ev.data) as DeployedEvent;
     } catch {
       // ignore malformed keepalive payloads
+      return;
     }
+    callback(parsed);
   });
   return () => {
     source.close();

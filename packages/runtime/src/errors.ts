@@ -10,8 +10,8 @@ export class PactToolboxError extends Error {
   /** The key of a signature that does not verify. */
   declare readonly publicKey?: string;
 
-  constructor(message: string, fields: Readonly<Record<string, unknown>> = {}) {
-    super(message);
+  constructor(message: string, fields: Readonly<Record<string, unknown>> = {}, options?: ErrorOptions) {
+    super(message, options);
     this.name = new.target.name;
     Object.assign(this, fields);
   }
@@ -55,7 +55,7 @@ export function translate(e: unknown): unknown {
   if (!(e instanceof Error) || !("tag" in e)) return e;
   const { tag, message, stack: _stack, ...fields } = e as Error & { tag: keyof typeof classes };
   const Class = classes[tag] ?? PactToolboxError;
-  return new Class(message, fields);
+  return new Class(message, fields, { cause: e });
 }
 
 /** Calls into the native module, its errors as their classes. */

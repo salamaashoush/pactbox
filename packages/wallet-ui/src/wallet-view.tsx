@@ -110,8 +110,11 @@ const COMPACT = new Intl.NumberFormat("en", {
 });
 
 /** A balance in a few characters; the exact one is in the breakdown and the title. */
-const compact = (balance: string | undefined): string =>
-  balance === undefined ? "" : COMPACT.format(balance as `${number}`);
+const compact = (balance: string | undefined): string => {
+  if (balance === undefined || balance === "") return "";
+  const numeric = Number(balance);
+  return Number.isFinite(numeric) ? COMPACT.format(numeric) : balance;
+};
 
 /**
  * The development wallet panel: sealed keystore keys and local development
@@ -165,24 +168,33 @@ export function WalletView(props: WalletViewProps) {
     return [...own, ...dev];
   }
 
+  let balanceReqId = 0;
   createEffect(
     () => [props.version, rows().map((r) => r.account)] as const,
     ([, accounts]) => {
-      void props.balances(accounts).then(async (found) => {
-        setBalances(found);
-        const sums = await Promise.all(
-          accounts.map(async (a) => {
-            const each = (found.get(a) ?? []).filter(
-              (b): b is string => b !== null,
-            );
-            return [
-              a,
-              each.length === 0 ? "" : ((await props.total(each)) ?? ""),
-            ] as const;
-          }),
-        );
-        setTotals(new Map(sums));
-      });
+      const reqId = ++balanceReqId;
+      void props
+        .balances(accounts)
+        .then(async (found) => {
+          if (reqId !== balanceReqId) return;
+          setBalances(found);
+          const sums = await Promise.all(
+            accounts.map(async (a) => {
+              const each = (found.get(a) ?? []).filter(
+                (b): b is string => b !== null,
+              );
+              return [
+                a,
+                each.length === 0 ? "" : ((await props.total(each)) ?? ""),
+              ] as const;
+            }),
+          );
+          if (reqId !== balanceReqId) return;
+          setTotals(new Map(sums));
+        })
+        .catch(() => {
+          // Ignore transient balance fetch errors; next version tick retries.
+        });
     },
   );
 
@@ -210,7 +222,13 @@ export function WalletView(props: WalletViewProps) {
     setUnlocking(true);
   }
 
-  const importForm = useArcForm(() => ({ defaultValues: {} }));
+  const importForm = useArcForm(() => ({
+    defaultValues: {},
+    onSubmit: async () => {
+      setProblem(undefined);
+      setImporting(false);
+    },
+  }));
 
   const createForm = useArcForm(() => ({
     defaultValues: { name: "", passphrase: "" },
@@ -248,7 +266,10 @@ export function WalletView(props: WalletViewProps) {
         confirmLabel: `Turn on ${TESTNET}`,
         tone: "danger",
       });
-      if (!sure) throw new Error("Left off");
+      if (!sure) {
+        setTestnet(props.wallet.testnet);
+        return;
+      }
     }
     await props.wallet.setTestnet(on);
   }
@@ -364,7 +385,7 @@ export function WalletView(props: WalletViewProps) {
         <List
           aria-label="Wallet accounts"
           items={rows()}
-          getKey={(r: Row) => r.public}
+          getKey={(r: Row) => `${r.dev ? "dev" : "own"}:${r.name}:${r.public}`}
           getTextValue={(r: Row) => r.name}
           selectionMode="none"
           section={(r: Row) =>
@@ -437,8 +458,9 @@ export function WalletView(props: WalletViewProps) {
                         id: "copy",
                         label: "Copy account",
                         icon: <Copy />,
-                        onAction: () =>
-                          navigator.clipboard.writeText(r.account),
+                        onAction: () => {
+                          void navigator.clipboard?.writeText(r.account).catch(() => {});
+                        },
                       },
                       ...(r.dev
                         ? []
@@ -474,13 +496,15 @@ export function WalletView(props: WalletViewProps) {
           >
             <List
               aria-label="Signing log"
-              items={log()}
-              getKey={(e: WalletLogEntry) => `${String(e.time)}-${e.hash}`}
-              getTextValue={(e: WalletLogEntry) => e.hash}
+              items={log().map((entry, idx) => ({ entry, idx }))}
+              getKey={(item: { entry: WalletLogEntry; idx: number }) =>
+                `${String(item.entry.time)}-${item.entry.hash}-${String(item.idx)}`
+              }
+              getTextValue={(item: { entry: WalletLogEntry; idx: number }) => item.entry.hash}
               selectionMode="none"
               divided
             >
-              {(e: WalletLogEntry) => (
+              {({ entry: e }: { entry: WalletLogEntry; idx: number }) => (
                 <ListItem
                   size="sm"
                   media={

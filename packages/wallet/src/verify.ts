@@ -39,10 +39,10 @@ export function makeSignatureError(message: string, runtime?: WalletRuntime): Er
  * Verifies a quicksign wallet's raw response in Rust via `runtime.quicksignResponse`
  * and applies every verified signature to `commands`.
  *
- * - Top-level wallet rejection or protocol mismatch throws `WalletError`.
+ * - Top-level wallet rejection, per-command failure, or protocol/length mismatch throws `WalletError`.
  * - Any forged signature or altered command text throws `SignatureError` / `WalletError`.
- * - Per-command `noSig` or `failure` returns the original command unchanged,
- *   matching quicksign's partial-signing semantics.
+ * - Per-command `noSig` returns the original command unchanged, matching
+ *   quicksign's partial-signing semantics when a wallet holds no key for a command.
  */
 export function applyQuicksignResponse(
   runtime: WalletRuntime,
@@ -51,10 +51,19 @@ export function applyQuicksignResponse(
 ): readonly UnsignedCommand[] {
   if (commands.length === 0) return [];
   const outcomes = runtime.quicksignResponse(commands, response);
+  if (outcomes.length !== commands.length) {
+    throw makeWalletError(
+      `quicksign returned ${outcomes.length} outcomes for ${commands.length} commands`,
+      runtime,
+    );
+  }
   return outcomes.map((outcome, index) => {
-    const asked = commands[index];
-    if (asked === undefined) {
-      throw makeWalletError(`quicksign returned more outcomes than commands (${outcomes.length} > ${commands.length})`, runtime);
+    const asked = commands[index]!;
+    if (outcome.status === "failure") {
+      throw makeWalletError(
+        outcome.message !== "" ? outcome.message : `wallet refused to sign command ${index}`,
+        runtime,
+      );
     }
     return outcome.status === "signed" ? outcome.command : asked;
   });

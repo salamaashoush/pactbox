@@ -1,4 +1,4 @@
-import type { DevWallet } from "@pact-toolbox/dev-wallet";
+import { type DevWallet, TESTNET } from "@pact-toolbox/dev-wallet";
 import {
   type Account,
   type NetworkInfo,
@@ -8,6 +8,7 @@ import {
   WalletEvents,
   type WalletRuntime,
   applyQuicksignResponse,
+  makeWalletError,
   resolveRuntime,
 } from "@pact-toolbox/wallet";
 
@@ -27,9 +28,14 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
   const events = new WalletEvents();
   let connectedNetwork: string | undefined;
   let unsubChange: (() => void) | undefined;
+  let lastAccountKey = "";
 
   function currentAccounts(networkId: string): readonly Account[] {
     const isLocal = networkId === devWallet.localNetwork;
+    const isTestnet = networkId === TESTNET;
+    if (!isLocal && !(isTestnet && devWallet.testnet)) {
+      return [];
+    }
     return devWallet.held
       .filter((k) => isLocal || !k.dev)
       .map((k) => ({
@@ -43,6 +49,10 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
       }));
   }
 
+  function snapshotKey(accounts: readonly Account[]): string {
+    return accounts.map((a) => `${a.networkId}:${a.accountName}:${a.label ?? ""}`).join("|");
+  }
+
   return {
     id: "dev",
     name: "Development wallet",
@@ -52,11 +62,21 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
     },
     connect(networkId: string): Promise<readonly Account[]> {
       connectedNetwork = networkId;
-      unsubChange ??= devWallet.onChange(() => events.emit("accounts"));
-      return Promise.resolve(currentAccounts(networkId));
+      const accounts = currentAccounts(networkId);
+      lastAccountKey = snapshotKey(accounts);
+      unsubChange ??= devWallet.onChange(() => {
+        if (connectedNetwork === undefined) return;
+        const nextKey = snapshotKey(currentAccounts(connectedNetwork));
+        if (nextKey !== lastAccountKey) {
+          lastAccountKey = nextKey;
+          events.emit("accounts");
+        }
+      });
+      return Promise.resolve(accounts);
     },
     disconnect(): Promise<void> {
       connectedNetwork = undefined;
+      lastAccountKey = "";
       unsubChange?.();
       unsubChange = undefined;
       events.emit("disconnect");
@@ -78,7 +98,13 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
       if (commands.length === 0) return [];
       const rt = await resolveRuntime(options.runtime);
       const req = rt.quicksignRequest(commands, "kip15");
-      const response = await devWallet.sign(JSON.stringify(req));
+      let response: string;
+      try {
+        response = await devWallet.sign(JSON.stringify(req));
+      } catch (error) {
+        if (error instanceof Error && error.name === "WalletError") throw error;
+        throw makeWalletError(error instanceof Error ? error.message : String(error), rt);
+      }
       return applyQuicksignResponse(rt, commands, response);
     },
     on(event: WalletEvent, listener: () => void): () => void {

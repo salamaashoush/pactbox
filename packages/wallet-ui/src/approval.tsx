@@ -97,6 +97,9 @@ export function CommandReview(props: { review: Review }) {
  */
 export async function approveSigning(reviews: readonly Review[]): Promise<boolean[]> {
   const askable = reviews.filter((r) => r.verdict === "ask");
+  if (askable.length === 0) {
+    return reviews.map((r) => r.verdict === "silent");
+  }
   const multi = askable.length > 1;
   const [selected, setSelected] = createSignal<ReadonlySet<string>>(
     new Set(askable.map((r) => r.hash)),
@@ -117,8 +120,9 @@ export async function approveSigning(reviews: readonly Review[]): Promise<boolea
     cancelLabel: "Decline",
     details: () => (
       <Stack gap={3}>
-        <For each={reviews} keyed={(review) => review.hash}>
-          {(review) => {
+        <For each={reviews.map((review, index) => ({ review, index }))} keyed={(item) => `${item.review.hash}-${String(item.index)}`}>
+          {(item) => {
+            const review = () => item().review;
             const verdict = review().verdict;
             if (typeof verdict === "object") {
               return (
@@ -151,7 +155,7 @@ export async function approveSigning(reviews: readonly Review[]): Promise<boolea
   });
 
   if (!yes) {
-    return reviews.map((r) => r.verdict === "silent");
+    return reviews.map(() => false);
   }
   const chosen = selected();
   return reviews.map((r) => {

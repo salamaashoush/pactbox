@@ -19,7 +19,11 @@ const tsc = argument("--tsc") ?? "tsc";
 const addon = argument("--addon");
 
 const cargo = readFileSync(join(here, "../../Cargo.toml"), "utf8");
-const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo)[1];
+const versionMatch = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo);
+if (!versionMatch) {
+  throw new Error("Could not find workspace version in Cargo.toml");
+}
+const version = versionMatch[1];
 
 const dist = join(here, "dist");
 rmSync(dist, { recursive: true, force: true });
@@ -31,12 +35,14 @@ const loaders = ["load-wasm", "load-wasm-file", "load-node"];
 const common = {
   version,
   type: "module",
-  sideEffects: false,
   license: "BSD-3-Clause",
-  exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+  exports: {
+    ".": { types: "./index.d.ts", default: "./index.js" },
+    "./package.json": "./package.json",
+  },
 };
 
-function assemble(name, description, imports, keep, extra) {
+function assemble(name, description, imports, keep, extra, sideEffects) {
   const out = join(dist, name);
   mkdirSync(out, { recursive: true });
   for (const file of readdirSync(js)) {
@@ -47,7 +53,7 @@ function assemble(name, description, imports, keep, extra) {
   extra(out);
   writeFileSync(
     join(out, "package.json"),
-    `${JSON.stringify({ name: `@pact-toolbox/${name}`, description, ...common, imports: { "#native": imports } }, null, 2)}\n`,
+    `${JSON.stringify({ name: `@pact-toolbox/${name}`, description, ...common, sideEffects, imports: { "#native": imports } }, null, 2)}\n`,
   );
 }
 
@@ -62,6 +68,7 @@ assemble(
       cpSync(join(here, "src/wasm", file), join(out, "wasm", file));
     }
   },
+  ["./load-wasm.js", "./load-wasm-file.js"],
 );
 
 if (addon !== undefined) {
@@ -71,5 +78,8 @@ if (addon !== undefined) {
     "./load-node.js",
     ["load-node"],
     (out) => cpSync(addon, join(out, "runtime.node")),
+    ["./load-node.js"],
   );
 }
+
+rmSync(js, { recursive: true, force: true });

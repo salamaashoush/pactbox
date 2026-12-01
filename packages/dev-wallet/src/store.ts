@@ -35,9 +35,21 @@ async function runTx<T>(
   const db = await openDb(dbName);
   try {
     return await new Promise<T>((resolve, reject) => {
-      const request = act(db.transaction(STORE, mode).objectStore(STORE));
-      request.onsuccess = () => resolve(request.result);
+      const tx = db.transaction(STORE, mode);
+      const request = act(tx.objectStore(STORE));
+      let hasResult = false;
+      let result!: T;
+      request.onsuccess = () => {
+        hasResult = true;
+        result = request.result;
+      };
       request.onerror = () => reject(request.error ?? new Error("IndexedDB refused the request"));
+      tx.oncomplete = () => {
+        if (hasResult) resolve(result);
+        else resolve(request.result);
+      };
+      tx.onerror = () => reject(tx.error ?? request.error ?? new Error("IndexedDB transaction failed"));
+      tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
     });
   } finally {
     db.close();

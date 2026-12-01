@@ -22,6 +22,19 @@ export function workerBackend(
   let nextId = 0;
   const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
   let worker: Worker | undefined;
+  let destroyed = false;
+
+  function failAll(reason: string): void {
+    const err = new Error(reason);
+    for (const entry of waiting.values()) entry.reject(err);
+    waiting.clear();
+  }
+
+  function stop(reason = "the wallet locked"): void {
+    worker?.terminate();
+    worker = undefined;
+    failAll(reason);
+  }
 
   function ensure(): Worker {
     if (worker !== undefined) return worker;
@@ -34,31 +47,54 @@ export function workerBackend(
       if (reply.failed !== undefined) entry.reject(new Error(reply.failed));
       else entry.resolve(reply.result);
     };
+    spawned.onerror = (event: ErrorEvent) => {
+      const message = event?.message ? `wallet worker failed: ${event.message}` : "wallet worker failed";
+      if (worker === spawned) {
+        worker = undefined;
+      }
+      spawned.terminate();
+      failAll(message);
+    };
+    spawned.onmessageerror = () => {
+      if (worker === spawned) {
+        worker = undefined;
+      }
+      spawned.terminate();
+      failAll("wallet worker returned an unreadable message");
+    };
     worker = spawned;
     return spawned;
   }
 
-  function stop(): void {
-    worker?.terminate();
-    worker = undefined;
-    for (const entry of waiting.values()) entry.reject(new Error("the wallet locked"));
-    waiting.clear();
-  }
-
   return {
     call<M extends WalletMethod>(method: M, ...params: WalletMethods[M][0]): Promise<WalletMethods[M][1]> {
+      if (destroyed) {
+        return Promise.reject(new Error("the wallet was destroyed"));
+      }
       const id = nextId++;
-      const w = ensure();
+      let w: Worker;
+      try {
+        w = ensure();
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
       return new Promise((resolve, reject) => {
         waiting.set(id, { resolve: resolve as (value: unknown) => void, reject });
-        w.postMessage({ id, method, params });
+        try {
+          w.postMessage({ id, method, params });
+        } catch (error) {
+          waiting.delete(id);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
       });
     },
     reset(): void {
-      stop();
+      if (destroyed) return;
+      stop("the wallet locked");
     },
     destroy(): void {
-      stop();
+      destroyed = true;
+      stop("the wallet was destroyed");
     },
   };
 }

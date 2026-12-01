@@ -14,7 +14,11 @@ const arg = (name) => {
 };
 const tsc = arg("--tsc") ?? "tsc";
 const cargo = readFileSync(join(here, "../../Cargo.toml"), "utf8");
-const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo)[1];
+const versionMatch = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo);
+if (!versionMatch) {
+  throw new Error("Could not find workspace version in Cargo.toml");
+}
+const version = versionMatch[1];
 
 const dist = join(here, "dist");
 rmSync(dist, { recursive: true, force: true });
@@ -30,12 +34,17 @@ writeFileSync(
       type: "module",
       sideEffects: false,
       license: "BSD-3-Clause",
-      exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+      exports: {
+        ".": { types: "./index.d.ts", default: "./index.js" },
+        "./package.json": "./package.json",
+      },
       peerDependencies: {
         "@pact-toolbox/wasm": `^${version}`,
+        "@pact-toolbox/node": `^${version}`,
       },
       peerDependenciesMeta: {
         "@pact-toolbox/wasm": { optional: true },
+        "@pact-toolbox/node": { optional: true },
       },
     },
     null,

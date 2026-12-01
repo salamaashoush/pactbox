@@ -14,7 +14,11 @@ const arg = (name) => {
 };
 const tsc = arg("--tsc") ?? "tsc";
 const cargo = readFileSync(join(here, "../../Cargo.toml"), "utf8");
-const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo)[1];
+const versionMatch = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo);
+if (!versionMatch) {
+  throw new Error("Could not find workspace version in Cargo.toml");
+}
+const version = versionMatch[1];
 
 const dist = join(here, "dist");
 rmSync(dist, { recursive: true, force: true });
@@ -35,11 +39,12 @@ writeFileSync(
         "Standalone Kadena development wallet: Rust keystore records in IndexedDB, worker-isolated Argon2id unlock, and Rust-enforced network gate (no compiler)",
       version,
       type: "module",
-      sideEffects: false,
+      sideEffects: ["./worker.js"],
       license: "BSD-3-Clause",
       exports: {
         ".": { types: "./index.d.ts", default: "./index.js" },
         "./worker": { types: "./worker.d.ts", default: "./worker.js" },
+        "./package.json": "./package.json",
       },
       imports: {
         "#native": {
