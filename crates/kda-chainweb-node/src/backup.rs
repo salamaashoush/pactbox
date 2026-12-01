@@ -108,6 +108,19 @@ fn flag(query: &str, name: &str) -> bool {
   })
 }
 
+/// Maximum length of a backup directory name accepted on `GET check-backup/<name>`.
+const MAX_BACKUP_NAME_LEN: usize = 128;
+
+/// Strict backup directory name validation: only ASCII alphanumerics, `-`, and `_`.
+/// Prevents path traversal (`.`, `..`, `/`, `\`, null bytes, percent sequences).
+fn is_valid_backup_name(name: &str) -> bool {
+  !name.is_empty()
+    && name.len() <= MAX_BACKUP_NAME_LEN
+    && name
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 impl Backups {
   fn make_backup(&self, req: &Request) -> Response {
     if req.method() != Method::POST {
@@ -155,10 +168,10 @@ impl Backups {
     }
     let name = req.uri().path().rsplit('/').next().unwrap_or("").to_owned();
     tracing::info!(target: "backup", "checking backup {name}");
-    let status = if name.is_empty() || name == "." || name == ".." {
-      None
-    } else {
+    let status = if is_valid_backup_name(&name) {
       fs::read_to_string(self.0.dir.join(&name).join("status")).ok()
+    } else {
+      None
     };
     match status.as_deref() {
       Some(s @ (IN_PROGRESS | DONE | FAILED)) => typed(StatusCode::OK, PLAIN, s.to_owned()),
@@ -185,4 +198,28 @@ fn make_blocking(node: &Node, dir: &Path, pact: bool) -> Result<(), NodeError> {
     tracing::info!(target: "backup", "pact databases backed up");
   }
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn backup_name_rejects_traversal_and_special_chars() {
+    assert!(is_valid_backup_name("1700000000000000"));
+    assert!(is_valid_backup_name("nightly_2026-01"));
+    for bad in [
+      "",
+      ".",
+      "..",
+      "../etc",
+      "a/b",
+      "a\\b",
+      "%2e%2e",
+      "backup\0name",
+      &"a".repeat(MAX_BACKUP_NAME_LEN + 1),
+    ] {
+      assert!(!is_valid_backup_name(bad), "expected rejection for {bad:?}");
+    }
+  }
 }

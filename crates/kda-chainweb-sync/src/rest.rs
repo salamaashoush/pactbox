@@ -24,6 +24,10 @@ use crate::stream::{BlockSource, SourcedBlock};
 
 /// The most entries a node returns in a page (`defaultEntryLimit`).
 pub const PAGE_LIMIT: usize = 360;
+/// Maximum HTTP response body read from a peer (16 MiB).
+const MAX_RESPONSE_BODY: u64 = 16 * 1024 * 1024;
+/// Maximum pages fetched in a single `pages()` loop before rejecting a peer.
+const MAX_HEADER_PAGES: usize = 10_000;
 /// A node's REST API, `<url>/chainweb/0.0/<version>`: the endpoints the
 /// P2P and service APIs share, each request paced by [`Pacer`].
 pub struct NodeApi {
@@ -112,7 +116,12 @@ impl NodeApi {
     };
     let (now, unix) = (monotonic_ms(), unix_seconds());
     let status = response.status().as_u16();
-    let text = response.body_mut().read_to_string().map_err(|e| e.to_string());
+    let text = response
+      .body_mut()
+      .with_config()
+      .limit(MAX_RESPONSE_BODY)
+      .read_to_string()
+      .map_err(|e| e.to_string());
     let headers = response.headers();
     call.answer(
       &mut self.pacer,
@@ -218,7 +227,8 @@ impl NodeApi {
   fn pages(&mut self, path: &str, body: Option<&str>) -> Result<Vec<BlockHeader>, RestError> {
     let mut out = Vec::new();
     let mut next: Option<String> = None;
-    loop {
+    let mut seen_cursors = std::collections::BTreeSet::new();
+    for _ in 0..MAX_HEADER_PAGES {
       let mut page = path.to_owned();
       page.push(if path.contains('?') { '&' } else { '?' });
       write!(page, "limit={PAGE_LIMIT}").ok();
@@ -237,10 +247,22 @@ impl NodeApi {
         .get("next")
         .and_then(Json::as_str)
         .map(str::to_owned);
-      if next.is_none() {
-        return Ok(out);
+      match &next {
+        None => return Ok(out),
+        Some(cursor) => {
+          if !seen_cursors.insert(cursor.clone()) {
+            return Err(RestError::Malformed {
+              url: page,
+              what: format!("repeating pagination cursor {cursor:?}"),
+            });
+          }
+        },
       }
     }
+    Err(RestError::Malformed {
+      url: path.to_owned(),
+      what: format!("header pagination exceeded {MAX_HEADER_PAGES} pages"),
+    })
   }
 
   /// The payloads with outputs of blocks on `chain`, by payload hash:

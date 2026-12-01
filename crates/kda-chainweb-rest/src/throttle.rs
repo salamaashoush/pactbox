@@ -22,6 +22,11 @@ use crate::http::typed;
 
 /// How long a bucket lives in the cache.
 const EXPIRY: Duration = Duration::from_secs(30);
+/// Maximum distinct client IP buckets retained per throttle to bound memory
+/// under distributed/spoofed floods.
+const MAX_TRACKED_CLIENTS: usize = 16_384;
+/// Minimum interval between opportunistic full-table sweeps of expired buckets.
+const PRUNE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Which requests a throttle draws on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,13 +58,19 @@ struct Bucket {
 }
 
 #[derive(Debug)]
+struct BucketTable {
+  entries: BTreeMap<IpAddr, Bucket>,
+  last_prune: Option<Instant>,
+}
+
+#[derive(Debug)]
 struct Throttle {
   selects: Selects,
   /// The time a request's token takes to come back.
   interval: Duration,
   /// Requests a full bucket holds.
   burst: u32,
-  buckets: Mutex<BTreeMap<IpAddr, Bucket>>,
+  buckets: Mutex<BucketTable>,
 }
 
 impl Throttle {
@@ -70,7 +81,10 @@ impl Throttle {
       selects,
       interval: Duration::from_secs(1).checked_div(rate).unwrap_or(Duration::ZERO),
       burst: rate.saturating_mul(4),
-      buckets: Mutex::new(BTreeMap::new()),
+      buckets: Mutex::new(BucketTable {
+        entries: BTreeMap::new(),
+        last_prune: None,
+      }),
     }
   }
 
@@ -78,13 +92,27 @@ impl Throttle {
     if self.burst == 0 {
       return false;
     }
-    let mut buckets = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-    if buckets
+    let mut table = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+    if table
+      .entries
       .get(&client)
       .is_none_or(|b| now.duration_since(b.made) >= EXPIRY)
     {
-      buckets.retain(|_, b| now.duration_since(b.made) < EXPIRY);
-      buckets.insert(
+      let should_prune = table.entries.len() >= MAX_TRACKED_CLIENTS
+        || table
+          .last_prune
+          .is_none_or(|t| now.saturating_duration_since(t) >= PRUNE_INTERVAL);
+      if should_prune {
+        table.entries.retain(|_, b| now.duration_since(b.made) < EXPIRY);
+        table.last_prune = Some(now);
+      }
+      if table.entries.len() >= MAX_TRACKED_CLIENTS
+        && !table.entries.contains_key(&client)
+        && let Some(oldest) = table.entries.iter().min_by_key(|(_, b)| b.made).map(|(ip, _)| *ip)
+      {
+        table.entries.remove(&oldest);
+      }
+      table.entries.insert(
         client,
         Bucket {
           made: now,
@@ -92,7 +120,7 @@ impl Throttle {
         },
       );
     }
-    let Some(bucket) = buckets.get_mut(&client) else {
+    let Some(bucket) = table.entries.get_mut(&client) else {
       return true;
     };
     let full_at = bucket.full_at.max(now);
@@ -210,5 +238,20 @@ mod tests {
     assert!(throttles.allow(a, &Method::GET, &peer, t0));
     let closed = Throttles::new(0, 0, 0);
     assert!(!closed.allow(a, &Method::GET, &peer, t0));
+  }
+
+  #[test]
+  fn tracked_client_table_stays_bounded_under_ip_flood() {
+    let throttle = Throttle::new(Selects::All, 50);
+    let t0 = Instant::now();
+    let total = u32::try_from(MAX_TRACKED_CLIENTS)
+      .unwrap_or(u32::MAX)
+      .saturating_add(250);
+    for i in 0..total {
+      let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + i));
+      assert!(throttle.allow(ip, t0));
+    }
+    let table = throttle.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(table.entries.len() <= MAX_TRACKED_CLIENTS);
   }
 }

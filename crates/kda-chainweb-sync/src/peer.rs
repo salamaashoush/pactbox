@@ -71,14 +71,36 @@ pub struct HostAddress {
   pub port: u16,
 }
 
+/// Maximum hostname length per RFC 1035.
+const MAX_HOSTNAME_LEN: usize = 253;
+
 impl HostAddress {
+  /// Whether `host` is a syntactically safe IP literal or DNS hostname
+  /// without URL delimiters, whitespace, or control characters.
+  #[must_use]
+  pub fn is_valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > MAX_HOSTNAME_LEN {
+      return false;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+      return true;
+    }
+    !host.starts_with('.')
+      && !host.ends_with('.')
+      && !host.starts_with('-')
+      && !host.ends_with('-')
+      && host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+  }
+
   /// `host:port`.
   #[must_use]
   pub fn parse(text: &str) -> Option<Self> {
     let (hostname, port) = text.rsplit_once(':')?;
     let hostname = hostname.trim_start_matches('[').trim_end_matches(']');
-    let port = port.parse().ok()?;
-    (!hostname.is_empty()).then(|| Self {
+    let port: u16 = port.parse().ok()?;
+    (port > 0 && Self::is_valid_hostname(hostname)).then(|| Self {
       hostname: hostname.to_owned(),
       port,
     })
@@ -94,43 +116,23 @@ impl HostAddress {
     }
   }
 
-  /// Chainweb's `isReservedHostAddress`: `localhost`, and IPv4 addresses
-  /// in the loopback, private, shared, link-local, documentation,
-  /// multicast and reserved ranges.
+  /// Chainweb's `isReservedHostAddress`: `localhost`, IPv4 addresses in the
+  /// loopback, private, shared, link-local, documentation, multicast and
+  /// reserved ranges, and non-global IPv6 addresses (including IPv4-mapped
+  /// addresses).
   #[must_use]
   pub fn is_reserved(&self) -> bool {
     let name = self.hostname.to_ascii_lowercase();
-    if name == "localhost" || name == "::1" {
+    if name == "localhost" || name.ends_with(".localhost") {
       return true;
     }
-    let Ok(ip) = name.parse::<std::net::Ipv4Addr>() else {
-      return false;
-    };
-    let bits = u32::from(ip);
-    let within = |base: [u8; 4], prefix: u32| {
-      let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
-      bits & mask == u32::from(std::net::Ipv4Addr::from(base)) & mask
-    };
-    [
-      ([127, 0, 0, 0], 8),
-      ([10, 0, 0, 0], 8),
-      ([172, 16, 0, 0], 12),
-      ([192, 168, 0, 0], 16),
-      ([0, 0, 0, 0], 8),
-      ([100, 64, 0, 0], 10),
-      ([169, 254, 0, 0], 16),
-      ([192, 0, 0, 0], 24),
-      ([192, 0, 2, 0], 24),
-      ([192, 88, 99, 0], 24),
-      ([192, 168, 0, 0], 15),
-      ([198, 51, 100, 0], 24),
-      ([203, 0, 113, 0], 24),
-      ([224, 0, 0, 0], 4),
-      ([240, 0, 0, 0], 4),
-      ([255, 255, 255, 255], 32),
-    ]
-    .into_iter()
-    .any(|(base, prefix)| within(base, prefix))
+    if let Ok(ip) = name.parse::<std::net::Ipv4Addr>() {
+      return is_reserved_ipv4(ip);
+    }
+    if let Ok(ip) = name.parse::<std::net::Ipv6Addr>() {
+      return is_reserved_ipv6(ip);
+    }
+    false
   }
 
   fn write_json(&self, out: &mut String) {
@@ -140,6 +142,46 @@ impl HostAddress {
     out.push_str(&self.port.to_string());
     out.push('}');
   }
+}
+
+fn is_reserved_ipv4(ip: std::net::Ipv4Addr) -> bool {
+  let bits = u32::from(ip);
+  let within = |base: [u8; 4], prefix: u32| {
+    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
+    bits & mask == u32::from(std::net::Ipv4Addr::from(base)) & mask
+  };
+  [
+    ([127, 0, 0, 0], 8),
+    ([10, 0, 0, 0], 8),
+    ([172, 16, 0, 0], 12),
+    ([192, 168, 0, 0], 16),
+    ([0, 0, 0, 0], 8),
+    ([100, 64, 0, 0], 10),
+    ([169, 254, 0, 0], 16),
+    ([192, 0, 0, 0], 24),
+    ([192, 0, 2, 0], 24),
+    ([192, 88, 99, 0], 24),
+    ([192, 168, 0, 0], 15),
+    ([198, 51, 100, 0], 24),
+    ([203, 0, 113, 0], 24),
+    ([224, 0, 0, 0], 4),
+    ([240, 0, 0, 0], 4),
+    ([255, 255, 255, 255], 32),
+  ]
+  .into_iter()
+  .any(|(base, prefix)| within(base, prefix))
+}
+
+fn is_reserved_ipv6(ip: std::net::Ipv6Addr) -> bool {
+  if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+    return true;
+  }
+  if let Some(v4) = ip.to_ipv4_mapped() {
+    return is_reserved_ipv4(v4);
+  }
+  let seg = ip.segments();
+  // Unique-local (fc00::/7), link-local (fe80::/10), documentation (2001:db8::/32).
+  (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80 || (seg[0] == 0x2001 && seg[1] == 0x0db8)
 }
 
 impl fmt::Display for HostAddress {
@@ -180,11 +222,16 @@ impl PeerInfo {
     let Json::Number(port) = address.get("port")? else {
       return None;
     };
+    let hostname = address.get("hostname")?.as_str()?;
+    let port: u16 = port.parse().ok()?;
+    if port == 0 || !HostAddress::is_valid_hostname(hostname) {
+      return None;
+    }
     Some(Self {
       id,
       address: HostAddress {
-        hostname: address.get("hostname")?.as_str()?.to_owned(),
-        port: port.parse().ok()?,
+        hostname: hostname.to_owned(),
+        port,
       },
     })
   }
@@ -826,12 +873,22 @@ mod tests {
   fn reserved_addresses_are_chainwebs() {
     for (host, reserved) in [
       ("localhost", true),
+      ("sub.localhost", true),
       ("127.0.0.1", true),
       ("10.1.2.3", true),
       ("172.31.0.1", true),
       ("172.32.0.1", false),
       ("192.169.1.1", true),
       ("8.8.8.8", false),
+      ("::", true),
+      ("::1", true),
+      ("fc00::1", true),
+      ("fe80::1", true),
+      ("ff02::1", true),
+      ("2001:db8::1", true),
+      ("::ffff:127.0.0.1", true),
+      ("::ffff:169.254.169.254", true),
+      ("2606:4700:4700::1111", false),
       ("node.example.com", false),
     ] {
       let address = HostAddress {
@@ -840,6 +897,28 @@ mod tests {
       };
       assert_eq!(address.is_reserved(), reserved, "{host}");
     }
+  }
+
+  #[test]
+  fn host_validation_rejects_url_injection_and_port_zero() {
+    for bad in [
+      "evil.com/path:1789",
+      "user@evil.com:1789",
+      "evil.com?q=1:1789",
+      "evil.com#frag:1789",
+      "evil.com:0",
+      ".leading.dot:1789",
+      "-leading.dash:1789",
+      ":1789",
+    ] {
+      assert!(HostAddress::parse(bad).is_none(), "expected rejection for {bad}");
+    }
+    let bad_json = r#"{"id":null,"address":{"hostname":"evil.com/ssrf#","port":1789}}"#;
+    assert!(PeerInfo::parse_json(bad_json).is_none());
+    let port_zero_json = r#"{"id":null,"address":{"hostname":"node.example.com","port":0}}"#;
+    assert!(PeerInfo::parse_json(port_zero_json).is_none());
+    let long_host = format!("{}:1789", "a".repeat(254));
+    assert!(HostAddress::parse(&long_host).is_none());
   }
 
   /// A draw that answers `values` in turn, then zeros.

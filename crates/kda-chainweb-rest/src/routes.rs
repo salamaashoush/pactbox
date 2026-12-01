@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::ops::Bound;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use axum::Router;
@@ -53,21 +54,41 @@ pub struct Service {
   pub blocks: Arc<Notify>,
 }
 
+#[derive(Clone)]
+struct RouterState {
+  service: Service,
+  update_streams: Arc<AtomicUsize>,
+}
+
 /// The service API over `service.backend`.
 pub fn router(service: Service) -> Router {
-  Router::new().fallback(handle).with_state(service)
+  let state = RouterState {
+    service,
+    update_streams: Arc::new(AtomicUsize::new(0)),
+  };
+  Router::new().fallback(handle).with_state(state)
 }
 
 /// How long `/listen` waits, as Chainweb's handler does.
 const LISTEN_TIMEOUT: Duration = Duration::from_secs(180);
+/// Maximum service API request body size (4 MiB).
+const SERVICE_BODY_LIMIT: usize = 4 * 1024 * 1024;
+/// Maximum request keys accepted in a single `/poll` request.
+const MAX_POLL_KEYS: usize = 1000;
+/// Maximum rounds accepted in a single `/make-blocks` request.
+const MAX_MAKE_BLOCKS: u64 = 1000;
 
 pub(crate) const API: [Offer; 2] = [JSON_UTF8, JSON];
 pub(crate) const TEXT: &str = "text/plain;charset=utf-8";
 
-async fn handle(State(node): State<Service>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
-  let log = Arc::clone(&node.log);
+async fn handle(
+  State(state): State<RouterState>,
+  ConnectInfo(peer): ConnectInfo<SocketAddr>,
+  req: Request,
+) -> Response {
+  let log = Arc::clone(&state.service.log);
   logged(&log, peer, req, |req| async move {
-    let mut r = route(&node, req).await;
+    let mut r = route(&state, req).await;
     stamp(&mut r, env!("CARGO_PKG_VERSION"));
     r
   })
@@ -215,7 +236,8 @@ pub(crate) fn backend<T>(result: Result<T, Internal>) -> Result<T, Failure> {
   result.map_err(|_| Failure::from(status(StatusCode::INTERNAL_SERVER_ERROR)))
 }
 
-async fn route(node: &Service, req: Request) -> Response {
+async fn route(state: &RouterState, req: Request) -> Response {
+  let node = &state.service;
   let b = &*node.backend;
   let Some(ep) = endpoint(req.uri().path(), b) else {
     return status(StatusCode::NOT_FOUND);
@@ -234,14 +256,34 @@ async fn route(node: &Service, req: Request) -> Response {
     Endpoint::Cut if get => parsed(&q, "maxheight", natural)
       .and_then(|max| backend(cut_json(b, max)))
       .map(|cut| json_get(accept, cut)),
-    Endpoint::Updates(items) if get => Ok(crate::updates::stream(node, items)),
+    Endpoint::Updates(items) if get => Ok(crate::updates::stream(node, items, &state.update_streams)),
     Endpoint::Hashes(cid) if get => headers(b, accept, &q, cid, SERVICE_HASHES, Items::Hashes),
     Endpoint::Blocks(cid) if get => headers(b, accept, &q, cid, SERVICE_BLOCKS, Items::Blocks),
     Endpoint::HashBranch(cid) if method == Method::POST => {
-      branch_request(b, req, accept, &q, cid, SERVICE_HASHES, Items::Hashes).await
+      branch_request(
+        b,
+        req,
+        accept,
+        &q,
+        cid,
+        SERVICE_BODY_LIMIT,
+        SERVICE_HASHES,
+        Items::Hashes,
+      )
+      .await
     },
     Endpoint::BlockBranch(cid) if method == Method::POST => {
-      branch_request(b, req, accept, &q, cid, SERVICE_BLOCKS, Items::Blocks).await
+      branch_request(
+        b,
+        req,
+        accept,
+        &q,
+        cid,
+        SERVICE_BODY_LIMIT,
+        SERVICE_BLOCKS,
+        Items::Blocks,
+      )
+      .await
     },
     Endpoint::Headers(cid) if get => headers(b, accept, &q, cid, SERVICE_HEADERS, Items::Headers),
     Endpoint::Header(cid, hash) if get => header(b, accept, cid, hash, SERVICE_HEADERS),
@@ -256,7 +298,17 @@ async fn route(node: &Service, req: Request) -> Response {
       payload_batch(b, req, accept, cid, true, PAYLOAD_BATCH_LIMIT).await
     },
     Endpoint::Branch(cid) if method == Method::POST => {
-      branch_request(b, req, accept, &q, cid, SERVICE_HEADERS, Items::Headers).await
+      branch_request(
+        b,
+        req,
+        accept,
+        &q,
+        cid,
+        SERVICE_BODY_LIMIT,
+        SERVICE_HEADERS,
+        Items::Headers,
+      )
+      .await
     },
     Endpoint::MakeBlocks if method == Method::POST => match body(req, &API).await {
       Err(r) => Err(r),
@@ -319,9 +371,10 @@ pub(crate) fn json_get(accept: Option<&[u8]>, json: String) -> Response {
   }
 }
 
-/// A request body servant would read: a readable `Content-Type` and UTF-8.
+/// A request body servant would read: a readable `Content-Type`, UTF-8, and
+/// within [`SERVICE_BODY_LIMIT`].
 pub(crate) async fn body(req: Request, offers: &[Offer]) -> Result<String, Failure> {
-  body_within(req, offers, usize::MAX).await
+  body_within(req, offers, SERVICE_BODY_LIMIT).await
 }
 
 /// [`body`], refused with a 413 past `limit` bytes as wai-extra's
@@ -577,19 +630,24 @@ fn hashes(j: Option<&Json>, key: &str) -> Result<Vec<BlockHash>, Failure> {
 }
 
 /// `POST header/branch`, read and answered within the API's limits.
+#[expect(
+  clippy::too_many_arguments,
+  reason = "internal shared handler for service and P2P branch endpoints"
+)]
 pub(crate) async fn branch_request(
   b: &dyn Backend,
   req: Request,
   accept: Option<&[u8]>,
   q: &[(String, String)],
   cid: ChainId,
+  body_limit: usize,
   limits: HeaderLimits,
   items: Items,
 ) -> Result<Response, Failure> {
   let Some(offer) = negotiate(accept, page_offers(limits, items)) else {
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
-  let text = body(req, &API).await?;
+  let text = body_within(req, &API, body_limit).await?;
   branch(b, &text, q, cid, offer, limits, items)
 }
 
@@ -784,6 +842,11 @@ async fn make_blocks(node: &Service, text: &str) -> Response {
       _ => return decode_failure("Error in $: expected Number"),
     }
   }
+  if rounds > MAX_MAKE_BLOCKS {
+    return refused(format!(
+      "make-blocks rounds {rounds} exceeds maximum of {MAX_MAKE_BLOCKS}"
+    ));
+  }
   let backend = Arc::clone(&node.backend);
   let mined = tokio::task::spawn_blocking(move || backend.make_blocks(rounds))
     .await
@@ -870,6 +933,12 @@ async fn local(node: &Service, cid: ChainId, text: &str, q: &[(String, String)])
 fn poll(b: &dyn Backend, cid: ChainId, text: &str, q: &[(String, String)]) -> Answer {
   let depth = parsed(q, "confirmationDepth", natural)?.unwrap_or(0);
   let req = PollRequest::from_json(text).map_err(|e| decode_failure(e.to_string()))?;
+  if req.request_keys.len() > MAX_POLL_KEYS {
+    return Err(Failure::from(refused(format!(
+      "Too many request keys in poll request: {} (maximum {MAX_POLL_KEYS})",
+      req.request_keys.len()
+    ))));
+  }
   let mut found = BTreeMap::new();
   for k in &req.request_keys {
     if let Some(r) = backend(b.poll(cid, k, depth))? {

@@ -37,7 +37,7 @@ use kda_chainweb_sync::{CutHashes, NetworkId, PeerCursor, PeerInfo, Peers, peer_
 use kda_chainweb_version::ChainId;
 use kda_pact_crypto::PactHash;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
@@ -62,6 +62,14 @@ const REQUEST_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 
 /// How long a client has to finish its TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum concurrent in-flight TLS handshakes to bound tasks and sockets
+/// under connection floods.
+const MAX_CONCURRENT_HANDSHAKES: usize = 256;
+/// Maximum concurrent outbound peer probes triggered by `PUT <network>/peer`.
+const MAX_CONCURRENT_PROBES: usize = 32;
+/// How long a `PUT <network>/peer` request waits for a probe slot before
+/// shedding load with 503.
+const PROBE_QUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Checks that a peer not known yet answers as a Chainweb node.
 pub type Probe = Arc<dyn Fn(&PeerInfo, NetworkId) -> Result<(), String> + Send + Sync>;
@@ -76,9 +84,18 @@ pub struct P2p {
   pub throttles: Throttles,
 }
 
+struct P2pState {
+  p2p: P2p,
+  probe_limit: Arc<Semaphore>,
+}
+
 /// The P2P API over `p2p.backend`.
 pub fn p2p_router(p2p: P2p) -> Router {
-  Router::new().fallback(handle).with_state(Arc::new(p2p))
+  let state = Arc::new(P2pState {
+    p2p,
+    probe_limit: Arc::new(Semaphore::new(MAX_CONCURRENT_PROBES)),
+  });
+  Router::new().fallback(handle).with_state(state)
 }
 
 /// Serves `router` over TLS on `listener`. Handshakes run beside the
@@ -108,13 +125,19 @@ pub async fn serve_tls(
 }
 
 async fn accept(listener: TcpListener, acceptor: TlsAcceptor, ready: mpsc::Sender<(TlsStream<TcpStream>, SocketAddr)>) {
+  let handshakes = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
   loop {
     let Ok((tcp, client)) = listener.accept().await else {
       tokio::time::sleep(Duration::from_millis(50)).await;
       continue;
     };
+    let Ok(permit) = Arc::clone(&handshakes).try_acquire_owned() else {
+      drop(tcp);
+      continue;
+    };
     let (acceptor, ready) = (acceptor.clone(), ready.clone());
     tokio::spawn(async move {
+      let _permit = permit;
       if let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
         let _ = ready.send((tls, client)).await;
       }
@@ -143,7 +166,12 @@ impl Listener for TlsListener {
   }
 }
 
-async fn handle(State(p2p): State<Arc<P2p>>, ConnectInfo(client): ConnectInfo<SocketAddr>, req: Request) -> Response {
+async fn handle(
+  State(state): State<Arc<P2pState>>,
+  ConnectInfo(client): ConnectInfo<SocketAddr>,
+  req: Request,
+) -> Response {
+  let p2p = &state.p2p;
   let segments = segments(req.uri().path());
   if !p2p
     .throttles
@@ -159,7 +187,7 @@ async fn handle(State(p2p): State<Arc<P2p>>, ConnectInfo(client): ConnectInfo<So
   if declared.is_some_and(|n| n > REQUEST_SIZE_LIMIT) {
     return too_large();
   }
-  let mut r = route(&p2p, segments, req).await.unwrap_or_else(Failure::response);
+  let mut r = route(&state, segments, req).await.unwrap_or_else(Failure::response);
   stamp(&mut r, PROTOCOL_VERSION);
   if let Ok(v) = HeaderValue::from_str(&client.to_string()) {
     r.headers_mut().insert("x-peer-addr", v);
@@ -236,7 +264,8 @@ fn endpoint(b: &dyn Backend, s: &[&str]) -> Option<Endpoint> {
   }
 }
 
-async fn route(p2p: &P2p, segments: Vec<String>, req: Request) -> Result<Response, Failure> {
+async fn route(state: &P2pState, segments: Vec<String>, req: Request) -> Result<Response, Failure> {
+  let p2p = &state.p2p;
   let b = &*p2p.backend;
   let s: Vec<&str> = segments.iter().map(String::as_str).collect();
   let Some(ep) = endpoint(b, &s) else {
@@ -267,13 +296,13 @@ async fn route(p2p: &P2p, segments: Vec<String>, req: Request) -> Result<Respons
     },
     Endpoint::Peer(network) if method == Method::PUT => {
       let text = body_within(req, &API, REQUEST_SIZE_LIMIT).await?;
-      Ok(put_peer(p2p, network, &text).await)
+      Ok(put_peer(state, network, &text).await)
     },
     Endpoint::Headers(cid) if get => headers(b, accept, &q, cid, P2P_HEADERS, Items::Headers),
     Endpoint::Header(cid, hash) if get => header(b, accept, cid, hash, P2P_HEADERS),
     Endpoint::BadHeader(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockHash")),
     Endpoint::Branch(cid) if method == Method::POST => {
-      branch_request(b, req, accept, &q, cid, P2P_HEADERS, Items::Headers).await
+      branch_request(b, req, accept, &q, cid, REQUEST_SIZE_LIMIT, P2P_HEADERS, Items::Headers).await
     },
     Endpoint::Payload(cid, hash) if get => payload(b, accept, &q, cid, hash, false),
     Endpoint::Outputs(cid, hash) if get => payload(b, accept, &q, cid, hash, true),
@@ -327,7 +356,8 @@ fn put_cut(p2p: &P2p, text: &str) -> Response {
 /// `PUT <network>/peer`: a peer joins the database on `network` once it is
 /// known, or answers as a node from an address peers may use
 /// (`guardPeerDb`).
-async fn put_peer(p2p: &P2p, network: NetworkId, text: &str) -> Response {
+async fn put_peer(state: &P2pState, network: NetworkId, text: &str) -> Response {
+  let p2p = &state.p2p;
   let Some(info) = PeerInfo::parse_json(text) else {
     return decode_failure("Error in $: parsing PeerInfo failed");
   };
@@ -347,6 +377,11 @@ async fn put_peer(p2p: &P2p, network: NetworkId, text: &str) -> Response {
     if validates && info.address.is_reserved() {
       return invalid("IsReservedHostAddress".to_owned());
     }
+    let Ok(Ok(_permit)) =
+      tokio::time::timeout(PROBE_QUEUE_TIMEOUT, Arc::clone(&state.probe_limit).acquire_owned()).await
+    else {
+      return plain(StatusCode::SERVICE_UNAVAILABLE, "too many concurrent peer probes");
+    };
     let probe = Arc::clone(&p2p.probe);
     let candidate = info.clone();
     let checked = tokio::task::spawn_blocking(move || probe(&candidate, network)).await;

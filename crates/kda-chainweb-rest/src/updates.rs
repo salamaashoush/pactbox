@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes};
@@ -32,9 +33,18 @@ use crate::backend::{Backend, Internal};
 use crate::http::{plain, status};
 use crate::routes::{Items, Service};
 
+/// Maximum concurrent SSE header/block update streams per service router.
+const MAX_UPDATE_STREAMS: usize = 2000;
+
 /// The stream, from the backend's cut now.
-pub(crate) fn stream(service: &Service, items: Items) -> Response {
+pub(crate) fn stream(service: &Service, items: Items, open_streams: &Arc<AtomicUsize>) -> Response {
+  let prev = open_streams.fetch_add(1, Ordering::AcqRel);
+  if prev >= MAX_UPDATE_STREAMS {
+    open_streams.fetch_sub(1, Ordering::AcqRel);
+    return plain(StatusCode::SERVICE_UNAVAILABLE, "too many update streams");
+  }
   let Ok(heads) = service.backend.heads() else {
+    open_streams.fetch_sub(1, Ordering::AcqRel);
     return status(StatusCode::INTERNAL_SERVER_ERROR);
   };
   let updates = Updates {
@@ -44,6 +54,7 @@ pub(crate) fn stream(service: &Service, items: Items) -> Response {
     pending: VecDeque::new(),
     wake: Box::pin(Arc::clone(&service.blocks).notified_owned()),
     blocks: Arc::clone(&service.blocks),
+    open_streams: Arc::clone(open_streams),
   };
   let mut r = plain(StatusCode::OK, Body::new(updates));
   r.headers_mut()
@@ -58,6 +69,13 @@ struct Updates {
   pending: VecDeque<Bytes>,
   blocks: Arc<Notify>,
   wake: Pin<Box<OwnedNotified>>,
+  open_streams: Arc<AtomicUsize>,
+}
+
+impl Drop for Updates {
+  fn drop(&mut self) {
+    self.open_streams.fetch_sub(1, Ordering::AcqRel);
+  }
 }
 
 impl Updates {
