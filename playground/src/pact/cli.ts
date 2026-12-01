@@ -598,15 +598,42 @@ export interface KadenaLinuxBackendOptions {
  * and wiring lazy-installed native `aarch64` binaries for `pact`, `pactup`, and
  * `chainweb-node` alongside `unkernel`'s built-in `node`/`bun`/`uv` shims.
  */
+interface GlobalUnkernelLifecycle {
+  __PACT_UNKERNEL_STOP__?: Promise<void>;
+  __PACT_UNKERNEL_ACTIVE__?: UnkernelSessionHandle;
+}
+
+/**
+ * Serializes Linux VM shutdown before booting a replacement so two 256 MiB
+ * `WebAssembly.Memory` arenas never overlap on HMR, restart, or distro switch.
+ */
+async function waitForPreviousLinuxVm(): Promise<void> {
+  const g = globalThis as GlobalUnkernelLifecycle;
+  const active = g.__PACT_UNKERNEL_ACTIVE__;
+  if (active !== undefined) {
+    g.__PACT_UNKERNEL_ACTIVE__ = undefined;
+    const stopP = active.stop().catch(() => {});
+    g.__PACT_UNKERNEL_STOP__ = stopP;
+    await stopP;
+  } else if (g.__PACT_UNKERNEL_STOP__ !== undefined) {
+    await g.__PACT_UNKERNEL_STOP__.catch(() => {});
+  }
+}
+
 export function createKadenaLinuxBackend(
   vfs: VirtualFs,
   session: Session,
   options: KadenaLinuxBackendOptions = {},
 ): TerminalBackend {
   const distro = options.distro ?? "alpine";
-  return createUnkernelBackend({
+  const g = globalThis as GlobalUnkernelLifecycle;
+  let ownHandle: UnkernelSessionHandle | undefined;
+
+  const inner = createUnkernelBackend({
     distro,
-    memoryMiB: options.memoryMiB ?? 512,
+    // 256 MiB keeps contiguous main-thread WASM memory well below browser OOM
+    // thresholds while leaving plenty of RAM for Alpine/Debian + pact + bun/node.
+    memoryMiB: options.memoryMiB ?? 256,
     persist: true,
     dataDiskName: "kadena-playground",
     runtime: () => import("unkernel/web"),
@@ -645,6 +672,8 @@ export function createKadenaLinuxBackend(
     initShellCommands: ["cd /workspace"],
     onStatus: options.onStatus,
     async onReady(handle) {
+      ownHandle = handle;
+      g.__PACT_UNKERNEL_ACTIVE__ = handle;
       // Expose `pact`, `pactup`, and `chainweb-node` on the default system PATH silently.
       await handle
         .exec(
@@ -659,6 +688,28 @@ export function createKadenaLinuxBackend(
       options.onReady?.(handle);
     },
   });
+
+  return {
+    name: inner.name,
+    async start(io) {
+      await waitForPreviousLinuxVm();
+      await inner.start(io);
+    },
+    resize(cols, rows) {
+      inner.resize?.(cols, rows);
+    },
+    dispose() {
+      const handle = ownHandle;
+      ownHandle = undefined;
+      if (handle !== undefined) {
+        if (g.__PACT_UNKERNEL_ACTIVE__ === handle) {
+          g.__PACT_UNKERNEL_ACTIVE__ = undefined;
+        }
+        g.__PACT_UNKERNEL_STOP__ = handle.stop().catch(() => {});
+      }
+      inner.dispose?.();
+    },
+  };
 }
 
 function createLinuxCommand(vfs: VirtualFs, session: Session): ShellCommand {
@@ -681,7 +732,11 @@ function createLinuxCommand(vfs: VirtualFs, session: Session): ShellCommand {
         return 1;
       }
       const vm = createKadenaLinuxBackend(vfs, session, { distro });
-      await vm.start(io);
+      try {
+        await vm.start(io);
+      } finally {
+        vm.dispose?.();
+      }
       return 0;
     },
   };

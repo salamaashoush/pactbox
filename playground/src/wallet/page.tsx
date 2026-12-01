@@ -24,8 +24,16 @@ const unmount = mountDevWallet(host, {
   version: 0,
 });
 
-window.addEventListener("beforeunload", () => {
+let tornDown = false;
+function cleanup(): void {
+  if (tornDown) return;
+  tornDown = true;
   detachBridge();
   unmount();
   wallet.destroy();
-});
+}
+
+window.addEventListener("pagehide", cleanup, { once: true });
+if (import.meta.hot) {
+  import.meta.hot.dispose(cleanup);
+}

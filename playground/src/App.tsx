@@ -737,12 +737,26 @@ function Playground() {
       clearTimeout(manifestTimer);
       clearTimeout(autosaveTimer);
       clearTimeout(codegenTimer);
-      client.dispose();
-      session.dispose();
-      wallet.destroy();
     };
   });
-  onCleanup(() => views.clear());
+  // Always tear down workers, WASM instances, Linux VM, and Monaco models even
+  // if disposal happens before `onSettled` runs (e.g. rapid Vite HMR reloads).
+  onCleanup(() => {
+    stopWatching();
+    clearTimeout(manifestTimer);
+    clearTimeout(autosaveTimer);
+    clearTimeout(codegenTimer);
+    views.clear();
+    surfaces.clear();
+    void linuxHandle?.stop().catch(() => {});
+    linuxHandle = undefined;
+    client.dispose();
+    session.dispose();
+    wallet.destroy();
+    for (const model of monaco.editor.getModels()) {
+      model.dispose();
+    }
+  });
 
   function appEntry(): string | undefined {
     void revision();
@@ -788,6 +802,16 @@ function Playground() {
   function load(tree: Parameters<typeof fs.load>[0], entry: string): void {
     const previousFiles = fs.files();
     for (const path of previousFiles.filter(isPact)) client.close(uriOf(path));
+    // Release chain inspector tabs, cached module surfaces, and stale Monaco
+    // models from the previous workspace so memory stays flat across switches.
+    surfaces.clear();
+    const chainTabs = [...chainDocs().keys(), ...pages().keys()];
+    if (chainTabs.length > 0) closeTabs(chainTabs);
+    for (const uri of served) {
+      client.notify("textDocument/didClose", { textDocument: { uri } });
+    }
+    served.clear();
+    void session.call("resetNetwork", []).catch(() => {});
     fs.load(tree);
     if (linuxHandle) {
       for (const path of previousFiles) linuxHandle.removeWorkspaceFile(path);
@@ -2977,7 +3001,6 @@ function Playground() {
                             poll: (ch, keys) => session.call("poll", [ch, keys]),
                           }}
                           onChainMutated={() => {
-                            setNetworkVersion((n) => n + 1);
                             setLedger((n) => n + 1);
                           }}
                           onDeploy={deploy}
@@ -2985,19 +3008,28 @@ function Playground() {
                             void (async () => {
                               const name = projectName();
                               const current = filesOf(fs);
-                              const template =
+                              const opts =
                                 "src/app/page.tsx" in current
-                                  ? "next"
+                                  ? ({ kind: "app", framework: "next", testing: "vitest" } as const)
                                   : "rsbuild.config.ts" in current
-                                    ? "react-rsbuild"
+                                    ? ({ kind: "app", framework: "react", bundler: "rsbuild", testing: "vitest" } as const)
                                     : "src/App.tsx" in current
-                                      ? "react-vite"
-                                      : "vanilla-vite";
-                              const fresh = await session.call("scaffoldWith", [name, template, "vitest"]);
-                              const uiPaths = ["src/App.tsx", "src/app/page.tsx", "src/main.ts", "package.json"];
-                              for (const p of uiPaths) {
-                                if (p in fresh) {
-                                  fs.write(p, fresh[p]!);
+                                      ? ({ kind: "app", framework: "react", bundler: "vite", testing: "vitest" } as const)
+                                      : ({ kind: "app", framework: "vanilla", bundler: "vite", testing: "vitest" } as const);
+                              const created = await session.call("scaffoldWith", [name, opts]);
+                              if ("error" in created) {
+                                toast.error(`Upgrade failed: ${created.error}`);
+                                return;
+                              }
+                              const uiPaths = new Set([
+                                "src/App.tsx",
+                                "src/app/page.tsx",
+                                "src/main.ts",
+                                "package.json",
+                              ]);
+                              for (const file of created) {
+                                if (uiPaths.has(file.path)) {
+                                  fs.write(file.path, file.contents);
                                 }
                               }
                               setRevision((n) => n + 1);

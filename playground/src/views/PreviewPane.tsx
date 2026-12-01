@@ -394,6 +394,9 @@ export function PreviewPane(props: PreviewPaneProps) {
       return;
     }
     setError(null);
+    // Drop subscribers from the previous iframe instance before replacing srcDoc
+    // so detached iframe Window/React trees are never retained in memory.
+    deploySubscribers.clear();
     const isDark = document.documentElement.classList.contains("dark");
     setSrcDoc(buildSrcDoc(outcome.js, outcome.css, props.projectName, isDark));
   }
@@ -427,6 +430,8 @@ export function PreviewPane(props: PreviewPaneProps) {
   onCleanup(() => {
     clearTimeout(debounceTimer);
     deploySubscribers.clear();
+    setSrcDoc("");
+    delete window.__PACT_PREVIEW_SDK__;
   });
 
   const hasLegacyWalletUi = (): boolean => {

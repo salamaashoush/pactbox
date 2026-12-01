@@ -221,7 +221,14 @@ void import("../pact/wasm.ts")
         self.postMessage({ id: request.id, result: answer(request) });
       } catch (error) {
         closed = true;
-        self.postMessage({ id: request.id, stopped: takePanic() ?? String(error) });
+        queued.length = 0;
+        const msg = takePanic() ?? String(error);
+        try {
+          playground.free();
+        } catch {
+          // Instance may already be poisoned after a WASM trap.
+        }
+        self.postMessage({ id: request.id, stopped: msg });
         self.close();
       }
     };

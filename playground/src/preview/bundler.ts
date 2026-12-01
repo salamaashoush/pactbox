@@ -5,15 +5,76 @@ import type { Files } from "../pact/protocol.ts";
 
 let initPromise: Promise<void> | undefined;
 let walletUiBlobUrlPromise: Promise<string> | undefined;
+let walletUiBlobUrl: string | undefined;
+
+interface GlobalEsbuildState {
+  __PACT_ESBUILD_STOP__?: () => Promise<void> | void;
+  __PACT_WALLET_UI_BLOB_URL__?: string;
+}
+
+function stopPreviousEsbuild(): void {
+  const g = globalThis as GlobalEsbuildState;
+  const prevStop = g.__PACT_ESBUILD_STOP__;
+  g.__PACT_ESBUILD_STOP__ = undefined;
+  if (prevStop !== undefined) {
+    try {
+      void prevStop();
+    } catch {
+      // Ignore stop errors from an already-stopped esbuild worker.
+    }
+  }
+  if (g.__PACT_WALLET_UI_BLOB_URL__ !== undefined) {
+    try {
+      URL.revokeObjectURL(g.__PACT_WALLET_UI_BLOB_URL__);
+    } catch {
+      // Ignore revoke errors.
+    }
+    g.__PACT_WALLET_UI_BLOB_URL__ = undefined;
+  }
+}
+
+/**
+ * Stops the `esbuild-wasm` worker and revokes the cached `@pact-toolbox/wallet-ui`
+ * module Blob URL so HMR reloads and page unload never leak WASM workers.
+ */
+export function disposePreviewBundler(): void {
+  initPromise = undefined;
+  walletUiBlobUrlPromise = undefined;
+  if (walletUiBlobUrl !== undefined) {
+    try {
+      URL.revokeObjectURL(walletUiBlobUrl);
+    } catch {
+      // Ignore revoke errors.
+    }
+    walletUiBlobUrl = undefined;
+  }
+  stopPreviousEsbuild();
+}
 
 function ensureEsbuild(): Promise<void> {
   if (initPromise === undefined) {
-    initPromise = esbuild.initialize({
-      wasmURL: esbuildWasmUrl,
-      worker: true,
-    });
+    stopPreviousEsbuild();
+    const g = globalThis as GlobalEsbuildState;
+    initPromise = esbuild
+      .initialize({
+        wasmURL: esbuildWasmUrl,
+        worker: true,
+      })
+      .then(() => {
+        g.__PACT_ESBUILD_STOP__ = () => esbuild.stop();
+      })
+      .catch((err) => {
+        initPromise = undefined;
+        throw err;
+      });
   }
   return initPromise;
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    disposePreviewBundler();
+  });
 }
 
 const SDK_BRIDGES: Readonly<Record<string, string>> = {
@@ -177,7 +238,10 @@ async function ensureWalletUiBlobUrl(): Promise<string> {
         ],
       });
       const text = result.outputFiles[0]?.text ?? "";
-      return URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+      const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+      walletUiBlobUrl = url;
+      (globalThis as GlobalEsbuildState).__PACT_WALLET_UI_BLOB_URL__ = url;
+      return url;
     })().catch((err) => {
       walletUiBlobUrlPromise = undefined;
       throw err;

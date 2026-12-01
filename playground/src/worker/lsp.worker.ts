@@ -59,7 +59,14 @@ void import("../pact/wasm.ts")
         step();
       } catch (error) {
         if (idleTimer !== undefined) clearTimeout(idleTimer);
-        stopWorker(takePanic() ?? String(error));
+        queued.length = 0;
+        const msg = takePanic() ?? String(error);
+        try {
+          server.free();
+        } catch {
+          // Instance may already be poisoned after a WASM trap.
+        }
+        stopWorker(msg);
       }
     }
 
