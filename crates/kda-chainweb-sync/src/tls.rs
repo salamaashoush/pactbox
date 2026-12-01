@@ -240,7 +240,7 @@ mod tests {
   fn a_pinned_peer_must_present_its_certificate() {
     let cert = CertificateDer::from(b"a certificate, as far as the pin is concerned".to_vec());
     let other = CertificateDer::from(b"another certificate".to_vec());
-    let name = ServerName::try_from("8.209.243.29").expect("an address");
+    let name = ServerName::try_from("198.51.100.29").expect("an address");
     let verifier = PeerVerifier::new(Some(fingerprint(&cert))).expect("a verifier");
     assert!(
       verifier

@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust fmt, clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Z3 for formal verifier tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends z3 clang libclang-dev
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Run clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --locked --workspace
+
+  wasm-and-js:
+    name: Wasm & JS packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: jetli/wasm-pack-action@v0.4.0
+      - uses: extractions/setup-just@v2
+      - name: Install JS dev dependencies for TypeScript checks
+        run: npm install --no-save typescript
+      - name: Check wasm32 builds and wasm-pack tests
+        run: just wasm-check
+      - name: Check runtime pair (wasm + node)
+        run: TSC=./node_modules/.bin/tsc just runtime-check
+      - name: Check toolchain pair (wasm + node)
+        run: TSC=./node_modules/.bin/tsc just toolchain-check
+      - name: Check wallets and dev-wallet
+        run: TSC=./node_modules/.bin/tsc just wallets-check
+      - name: Check test runner and adapters
+        run: TSC=./node_modules/.bin/tsc just test-packages-check
+      - name: Check bundler plugins and scaffolder
+        run: TSC=./node_modules/.bin/tsc just unplugin-check
+
+  editors:
+    name: VS Code & Zed editors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Compile and test VS Code extension
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm run compile
+          npm test
+      - name: Verify Zed extension compiles for wasm32-wasip2
+        working-directory: editors/zed
+        run: cargo check --locked --target wasm32-wasip2

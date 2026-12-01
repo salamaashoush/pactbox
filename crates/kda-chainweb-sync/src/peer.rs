@@ -738,7 +738,7 @@ impl From<PeerDb> for Peers {
 mod tests {
   use super::*;
 
-  const PAGE: &str = r#"{"limit":3,"items":[{"id":"8eal2DlRznrCx3OBtDavkdUBxnnZ_NkrG0DrwVq6Fyg","address":{"hostname":"8.209.243.29","port":8443}},{"id":null,"address":{"hostname":"pl-1.chainweb-community.org","port":443}},{"id":"SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0","address":{"hostname":"45.84.138.87","port":1789}}],"next":null}"#;
+  const PAGE: &str = r#"{"limit":3,"items":[{"id":"8eal2DlRznrCx3OBtDavkdUBxnnZ_NkrG0DrwVq6Fyg","address":{"hostname":"198.51.100.29","port":8443}},{"id":null,"address":{"hostname":"pl-1.chainweb-community.org","port":443}},{"id":"SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0","address":{"hostname":"203.0.113.10","port":1789}}],"next":null}"#;
 
   #[test]
   fn reads_a_page_of_peers() {
@@ -746,7 +746,7 @@ mod tests {
     assert_eq!(peers.len(), 3);
     assert_eq!(
       peers[0].to_string(),
-      "8eal2DlRznrCx3OBtDavkdUBxnnZ_NkrG0DrwVq6Fyg@8.209.243.29:8443"
+      "8eal2DlRznrCx3OBtDavkdUBxnnZ_NkrG0DrwVq6Fyg@198.51.100.29:8443"
     );
     assert_eq!(peers[1].id, None);
     assert_eq!(peers[1].address.url(), "https://pl-1.chainweb-community.org:443");
@@ -772,7 +772,7 @@ mod tests {
       assert!(db.insert(NetworkId::Cut, c, 0));
     }
     let bootstrap = db.entries()[0].info.address.clone();
-    let discovered = HostAddress::parse("8.209.243.29:8443").expect("an address");
+    let discovered = HostAddress::parse("198.51.100.29:8443").expect("an address");
     for _ in 0..=PRUNE_FAILURES {
       db.failed(&bootstrap);
       db.failed(&discovered);
@@ -854,7 +854,7 @@ mod tests {
   fn the_database_is_written_and_read_back() {
     let v = ChainwebVersion::development();
     let mut db = PeerDb::of(&v, [PeerInfo::parse("a.example.com:1789").expect("a peer")]);
-    let found = PeerInfo::parse("SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0@45.84.138.87:1789").expect("a peer");
+    let found = PeerInfo::parse("SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0@203.0.113.10:1789").expect("a peer");
     db.insert(NetworkId::Mempool(ChainId(4)), found.clone(), 42);
     db.failed(&found.address);
     let text = db.to_json();
@@ -903,7 +903,7 @@ mod tests {
   fn host_validation_rejects_url_injection_and_port_zero() {
     for bad in [
       "evil.com/path:1789",
-      "user@evil.com:1789",
+      "user@example.com:1789",
       "evil.com?q=1:1789",
       "evil.com#frag:1789",
       "evil.com:0",

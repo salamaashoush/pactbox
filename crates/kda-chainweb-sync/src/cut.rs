@@ -264,10 +264,10 @@ mod tests {
   #[test]
   fn a_pushed_cut_names_its_origin() {
     let mut cut = CutHashes::parse(CUT).expect("a cut");
-    cut.origin = PeerInfo::parse("SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0@45.84.138.87:1789");
+    cut.origin = PeerInfo::parse("SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0@203.0.113.10:1789");
     let text = cut.to_json();
     assert!(text.contains(
-      r#""origin":{"id":"SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0","address":{"hostname":"45.84.138.87","port":1789}}"#
+      r#""origin":{"id":"SCtJvfEZERlpWJCGF8H8t4gLtMbhaUvAoDATCei82x0","address":{"hostname":"203.0.113.10","port":1789}}"#
     ));
     assert_eq!(CutHashes::parse(&text), Some(cut.clone()));
     cut.origin = None;

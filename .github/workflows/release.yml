@@ -1,0 +1,240 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  binaries:
+    name: Build binaries (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-14
+            archive: tar.gz
+            exe: ""
+            napi_ext: dylib
+            napi_prefix: lib
+          - target: x86_64-apple-darwin
+            os: macos-13
+            archive: tar.gz
+            exe: ""
+            napi_ext: dylib
+            napi_prefix: lib
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: tar.gz
+            exe: ""
+            napi_ext: so
+            napi_prefix: lib
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive: tar.gz
+            exe: ""
+            napi_ext: so
+            napi_prefix: lib
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            exe: ".exe"
+            napi_ext: dll
+            napi_prefix: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang libclang-dev
+      - name: Build CLI, node, miner, indexer, and pactup binaries
+        run: |
+          cargo build --locked --profile production --target ${{ matrix.target }} \
+            -p kda-pact-cli \
+            -p kda-chainweb-node \
+            -p kda-chainweb-miner \
+            -p kda-chainweb-indexer \
+            -p kda-pactup
+      - name: Build N-API runtime addon separately
+        run: cargo build --locked --release --target ${{ matrix.target }} -p kda-pact-runtime-node
+      - name: Build N-API toolchain addon separately
+        run: cargo build --locked --release --target ${{ matrix.target }} -p kda-pact-toolchain-node
+      - name: Package release archives (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/bin dist/napi
+          BIN_DIR="target/${{ matrix.target }}/production"
+          NAPI_DIR="target/${{ matrix.target }}/release"
+
+          pack_bin() {
+            local src="$1"
+            local name="$2"
+            local stage="dist/stage-$name"
+            rm -rf "$stage"
+            mkdir -p "$stage"
+            cp "$BIN_DIR/$src" "$stage/$name"
+            chmod +x "$stage/$name"
+            tar -C "$stage" -czf "dist/bin/${name}-${{ matrix.target }}.tar.gz" "$name"
+          }
+
+          pack_bin "pact" "pact"
+          pack_bin "kda-chainweb-node" "chainweb-node"
+          pack_bin "kda-chainweb-miner" "kda-chainweb-miner"
+          pack_bin "kda-chainweb-indexer" "kda-chainweb-indexer"
+          pack_bin "pactup" "pactup"
+
+          cp "$NAPI_DIR/${{ matrix.napi_prefix }}kda_pact_runtime_node.${{ matrix.napi_ext }}" \
+            "dist/napi/kda-pact-runtime-${{ matrix.target }}.node"
+          cp "$NAPI_DIR/${{ matrix.napi_prefix }}kda_pact_toolchain_node.${{ matrix.napi_ext }}" \
+            "dist/napi/kda-pact-toolchain-${{ matrix.target }}.node"
+      - name: Package release archives (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist/bin, dist/napi | Out-Null
+          $binDir = "target/${{ matrix.target }}/production"
+          $napiDir = "target/${{ matrix.target }}/release"
+
+          function Pack-Bin($src, $name) {
+            $stage = "dist/stage-$name"
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-Item "$binDir/$src.exe" "$stage/$name.exe"
+            Compress-Archive -Path "$stage/$name.exe" -DestinationPath "dist/bin/$name-${{ matrix.target }}.zip" -Force
+          }
+
+          Pack-Bin "pact" "pact"
+          Pack-Bin "kda-chainweb-node" "chainweb-node"
+          Pack-Bin "kda-chainweb-miner" "kda-chainweb-miner"
+          Pack-Bin "kda-chainweb-indexer" "kda-chainweb-indexer"
+          Pack-Bin "pactup" "pactup"
+
+          Copy-Item "$napiDir/kda_pact_runtime_node.dll" "dist/napi/kda-pact-runtime-${{ matrix.target }}.node"
+          Copy-Item "$napiDir/kda_pact_toolchain_node.dll" "dist/napi/kda-pact-toolchain-${{ matrix.target }}.node"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/bin/*
+            dist/napi/*
+
+  editors:
+    name: Package VS Code extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and package .vsix
+        working-directory: editors/vscode
+        run: |
+          npm ci
+          npm run compile
+          npx --yes @vscode/vsce package --allow-missing-repository --skip-license
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-vsix
+          path: editors/vscode/*.vsix
+
+  npm-packages:
+    name: Build and publish npm packages
+    needs: binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: jetli/wasm-pack-action@v0.4.0
+      - uses: extractions/setup-just@v2
+      - name: Install TypeScript compiler
+        run: npm install --no-save typescript
+      - name: Build JS packages and run contract checks
+        run: |
+          TSC=./node_modules/.bin/tsc just runtime-check
+          TSC=./node_modules/.bin/tsc just toolchain-check
+          TSC=./node_modules/.bin/tsc just wallets-check
+          TSC=./node_modules/.bin/tsc just test-packages-check
+          TSC=./node_modules/.bin/tsc just unplugin-check
+      - name: Publish packages to npm when NPM_TOKEN is configured
+        if: ${{ env.NODE_AUTH_TOKEN != '' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          for dir in \
+            packages/runtime/dist/wasm \
+            packages/runtime/dist/node \
+            packages/toolchain/dist/wasm \
+            packages/toolchain/dist/node \
+            packages/dev-wallet/dist \
+            packages/wallet/dist \
+            packages/wallet-ecko/dist \
+            packages/wallet-chainweaver/dist \
+            packages/wallet-walletconnect/dist \
+            packages/wallet-magic/dist \
+            packages/wallet-dev/dist \
+            packages/test/dist \
+            packages/vitest/dist \
+            packages/rstest/dist \
+            packages/unplugin/dist \
+            packages/create-pact-toolbox-app/dist; do
+            if [ -f "$dir/package.json" ]; then
+              npm publish "$dir" --access public --provenance
+            fi
+          done
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [binaries, editors]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          find . -maxdepth 3 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.node' -o -name '*.vsix' \) \
+            -exec mv {} release-files/ \;
+          cd release-files
+          sha256sum * | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: artifacts/release-files/*

@@ -15,18 +15,42 @@ import os
 import tempfile
 
 PACT = os.environ.get("PACT_ORACLE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../../kadena-refs/bin/pact-5.4.1/pact"))
-KEYS = {
-    "K1": ("9d6547f0b490ffd6e8d32414d7e2f54a7c1ea11e3090d01b1a6b827630589a1f",
-           "d8e81699459d2b0fd857633398e566476577c6a6b3c8a60f52ac9260eb2191ae"),
-    "K2": ("d8f72ff13c8b53346ad750ff95c71380ce81461d07ad1b35de17a32e5ffcffdb",
-           "f22d2b3cfc058ce2da215fe1832b60fc1e3d5d772272f9ec922b02d890fdccf6"),
-}
+KEYS = {}
+
+
+def load_preset_keys():
+    raw = os.environ.get("PACT_ORACLE_KEYS")
+    if not raw:
+        return {}
+    parsed = json.loads(raw)
+    return {name: (pair[0], pair[1]) for name, pair in parsed.items()}
+
+
+def generate_keypair():
+    out = subprocess.run([PACT, "-g"], capture_output=True, text=True, check=True).stdout
+    pub = sec = None
+    for line in out.splitlines():
+        if line.startswith("public:"):
+            pub = line.split(":", 1)[1].strip()
+        elif line.startswith("secret:"):
+            sec = line.split(":", 1)[1].strip()
+    if not pub or not sec:
+        raise RuntimeError(f"failed to parse keypair from `{PACT} -g` output")
+    return pub, sec
+
+
+def get_key(name):
+    if not KEYS:
+        KEYS.update(load_preset_keys())
+    if name not in KEYS:
+        KEYS[name] = generate_keypair()
+    return KEYS[name]
 
 
 def signed(code, data, keys):
     counter[0] += 1
     req = {"code": code, "data": data, "nonce": str(counter[0]),
-           "keyPairs": [{"public": KEYS[k["key"]][0], "secret": KEYS[k["key"]][1], "caps": k.get("caps", [])} for k in keys]}
+           "keyPairs": [{"public": get_key(k["key"])[0], "secret": get_key(k["key"])[1], "caps": k.get("caps", [])} for k in keys]}
     with tempfile.NamedTemporaryFile("w", suffix=".yaml") as f:
         json.dump(req, f)
         f.flush()
@@ -99,7 +123,7 @@ def main():
                 keys = json.loads(l[6:])
         code = "\n".join(lines)
         h, r = run(code, data, send, signers, None, keys)
-        sig = [{"pubKey": KEYS[k["key"]][0], "caps": k.get("caps", [])} for k in (keys or [])]
+        sig = [{"pubKey": get_key(k["key"])[0], "caps": k.get("caps", [])} for k in (keys or [])]
         out = {"code": code, "hash": h, "data": data, "signers": sig, "result": r.get("result"), "events": r.get("events"), "continuation": r.get("continuation")}
         print(json.dumps(out))
 
