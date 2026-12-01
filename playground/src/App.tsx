@@ -152,13 +152,8 @@ import { PreviewPane } from "./views/PreviewPane.tsx";
 import { ProjectDialog, type ProjectTemplate } from "./views/ProjectDialog.tsx";
 import { WalletSwitcher } from "./views/WalletSwitcher.tsx";
 import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
-import * as PactWasmRuntime from "@pact-toolbox/wasm";
-import { WalletRegistry } from "@pact-toolbox/wallet";
-import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { attachDevWalletBridge, devWalletAdapter } from "@pact-toolbox/wallet-dev";
-import { eckoWallet } from "@pact-toolbox/wallet-ecko";
+import { attachDevWalletBridge } from "@pact-toolbox/wallet-dev";
 import {
-  ConnectDialog,
   FUND_AMOUNT,
   WalletView,
   type WalletTransferRequest,
@@ -406,25 +401,9 @@ function Playground() {
   const detachWalletBridge = attachDevWalletBridge(wallet, {
     walletName: "Playground Dev Wallet",
   });
-  const walletRegistry = new WalletRegistry(
-    [
-      devWalletAdapter(wallet, { runtime: PactWasmRuntime }),
-      eckoWallet({ runtime: PactWasmRuntime }),
-      chainweaverWallet({ runtime: PactWasmRuntime }),
-    ],
-    { storage: null },
-  );
-  const [connectWalletOpen, setConnectWalletOpen] = createSignal(false);
-  const [externalWalletLabel, setExternalWalletLabel] = createSignal<string | null>(null);
   onCleanup(() => {
     detachWalletBridge();
   });
-  onCleanup(
-    walletRegistry.onChange(() => {
-      const act = walletRegistry.active;
-      setExternalWalletLabel(act && act.id !== "dev" ? act.name : null);
-    }),
-  );
   /** The wallet's own keys it holds open, which sign beside the development accounts. */
   const [walletKeys, setWalletKeys] = createSignal<readonly HeldKey[]>([]);
   onCleanup(
@@ -2373,16 +2352,6 @@ function Playground() {
         onSaveCurrent={saveCurrentProject}
         onImportFiles={importProjectWorkspace}
       />
-      <ConnectDialog
-        registry={walletRegistry}
-        networkId={(() => {
-          const tgt = target();
-          return tgt.kind === "local" ? "development" : tgt.id;
-        })()}
-        open={connectWalletOpen()}
-        onOpenChange={setConnectWalletOpen}
-        onConnected={(id) => toast.success(`Connected ${id} wallet`)}
-      />
       <Workbench
         fill="viewport"
         aria-label="Pact playground"
@@ -2475,8 +2444,6 @@ function Playground() {
                 fund={faucetFn()}
                 onSelectAccount={setAccount}
                 onOpenWalletPanel={() => showView("wallet")}
-                onConnectExternal={() => setConnectWalletOpen(true)}
-                externalWalletLabel={externalWalletLabel()}
               />
               <span class={shell.divider} aria-hidden="true" />
               <IconButton

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DevWallet, type DevAccount } from "@pact-toolbox/dev-wallet";
-import { type Account, type DetectedWallet, WalletRegistry } from "@pact-toolbox/wallet";
-import { devWalletAdapter, playgroundWallet } from "@pact-toolbox/wallet-dev";
+import { type Account, WalletRegistry } from "@pact-toolbox/wallet";
+import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
+import { injectDevWalletProvider } from "@pact-toolbox/wallet-dev";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
+import { type AccountPickerProps, type MountHandle, mountAccountPicker } from "@pact-toolbox/wallet-ui";
 import { capability, createClient, exec } from "@pact-toolbox/wasm";
 import { accounts as devPublicAccounts, chains, network, onDeployed } from "virtual:pact-toolbox/network";
 
@@ -16,26 +18,23 @@ interface DevGlobal {
 }
 
 function createWalletRegistry(): WalletRegistry {
-  const registry = new WalletRegistry([], { storage: null });
-  registry.register(playgroundWallet());
-
+  // Under `pact dev`, announce the local DevWallet via the standard
+  // `kadena:announceProvider` / `window.kadena` protocol.
   const devGlobal = (globalThis as { __PACT_TOOLBOX_DEV__?: DevGlobal }).__PACT_TOOLBOX_DEV__;
   if (network.local && devGlobal?.accounts && devGlobal.accounts.length > 0) {
     const localWallet = new DevWallet({ local: network.id, settingsStorage: null });
     void localWallet.holdDevAccounts(devGlobal.accounts);
-    registry.register(devWalletAdapter(localWallet, { urls: [network.url] }));
+    injectDevWalletProvider(localWallet, { urls: [network.url] });
   }
 
-  registry.register(eckoWallet());
-  return registry;
+  // WalletRegistry automatically discovers announced Kadena providers
+  // (Playground Dev Wallet, local DevWallet, or browser extensions) alongside
+  // explicit adapters for eckoWALLET and Chainweaver.
+  return new WalletRegistry([eckoWallet(), chainweaverWallet()], { storage: null });
 }
 
 const client = createClient(network);
 const registry = createWalletRegistry();
-
-function shortAddr(addr: string): string {
-  return addr.length > 20 ? `${addr.slice(0, 10)}…${addr.slice(-6)}` : addr;
-}
 
 function formatKda(raw: unknown): string {
   const val =
@@ -65,22 +64,16 @@ export function App() {
   const [loadingRead, setLoadingRead] = useState<boolean>(false);
   const [draft, setDraft] = useState<string>("Hello from Pact 5!");
 
-  const [detected, setDetected] = useState<readonly DetectedWallet[]>([]);
-  const [pickerOpen, setPickerOpen] = useState<boolean>(false);
-  const [walletName, setWalletName] = useState<string | null>(null);
-  const [walletAccounts, setWalletAccounts] = useState<readonly Account[]>([]);
-  const [account, setAccount] = useState<Account | null>(null);
+  const [account, setAccount] = useState<Account | null>(registry.account);
   const [balance, setBalance] = useState<string | null>(null);
+  const [connectOpen, setConnectOpen] = useState<boolean>(false);
 
   const [busy, setBusy] = useState<boolean>(false);
   const [status, setStatus] = useState<{ tone: "info" | "ok" | "err"; text: string } | null>(null);
   const [activity, setActivity] = useState<readonly ActivityEntry[]>([]);
 
-  const syncWallet = useCallback(() => {
-    setWalletName(registry.active?.name ?? null);
-    setWalletAccounts(registry.accounts);
-    setAccount(registry.account);
-  }, []);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerHandle = useRef<MountHandle<AccountPickerProps> | null>(null);
 
   const refreshBalance = useCallback(async (acct: Account | null) => {
     if (!acct) {
@@ -123,17 +116,35 @@ export function App() {
     }
   }, []);
 
+  // Mount the Shadow-DOM `@pact-toolbox/wallet-ui` AccountPicker & ConnectDialog.
   useEffect(() => {
-    const offWallet = registry.onChange(syncWallet);
-    void registry.detect().then((list) => {
-      setDetected(list);
-      const embedded = list.find((w) => w.available && w.wallet.kind === "embedded");
-      if (embedded && !registry.active) {
-        void registry.connect(embedded.wallet.id, network.id).catch(() => {});
-      }
+    const el = pickerRef.current;
+    if (!el) return;
+    const handle = mountAccountPicker(el, {
+      registry,
+      networkId: network.id,
+      onConnectOpenChange: setConnectOpen,
     });
-    return offWallet;
-  }, [syncWallet]);
+    pickerHandle.current = handle;
+    return () => {
+      handle();
+      pickerHandle.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    pickerHandle.current?.update({
+      balance: balance !== null ? `${balance} KDA` : undefined,
+      connectOpen,
+    });
+  }, [balance, connectOpen]);
+
+  useEffect(() => {
+    setAccount(registry.account);
+    return registry.onChange(() => {
+      setAccount(registry.account);
+    });
+  }, []);
 
   useEffect(() => {
     void refreshBalance(account);
@@ -147,23 +158,10 @@ export function App() {
     });
   }, [keyId, refreshMessage, refreshBalance]);
 
-  async function connectWallet(walletId: string) {
-    setStatus(null);
-    try {
-      await registry.connect(walletId, network.id);
-      setPickerOpen(false);
-    } catch (err) {
-      setStatus({
-        tone: "err",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
   async function saveMessage(e: React.FormEvent) {
     e.preventDefault();
     if (!account) {
-      setPickerOpen(true);
+      setConnectOpen(true);
       return;
     }
     const pubKey = account.publicKeys[0];
@@ -236,78 +234,8 @@ export function App() {
           </div>
         </div>
 
-        <div style={styles.walletArea}>
-          {account ? (
-            <div style={styles.walletPill}>
-              {balance !== null && <span style={styles.balance}>{balance} KDA</span>}
-              {walletAccounts.length > 1 ? (
-                <select
-                  aria-label="Active account"
-                  style={styles.select}
-                  value={account.accountName}
-                  onChange={(e) => {
-                    const next = walletAccounts.find((a) => a.accountName === e.target.value);
-                    if (next) registry.selectAccount(next);
-                  }}
-                >
-                  {walletAccounts.map((a) => (
-                    <option key={a.accountName} value={a.accountName}>
-                      {a.label ? `${a.label} (${shortAddr(a.accountName)})` : shortAddr(a.accountName)}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span style={styles.accountText} title={account.accountName}>
-                  {account.label ?? shortAddr(account.accountName)}
-                </span>
-              )}
-              <button
-                type="button"
-                style={styles.ghostBtn}
-                onClick={() => void registry.disconnect()}
-                title={`Disconnect ${walletName ?? "wallet"}`}
-              >
-                Disconnect
-              </button>
-            </div>
-          ) : (
-            <button type="button" style={styles.primaryBtn} onClick={() => setPickerOpen((v) => !v)}>
-              Connect wallet
-            </button>
-          )}
-        </div>
+        <div ref={pickerRef} style={styles.walletSlot} />
       </header>
-
-      {pickerOpen && !account && (
-        <section style={styles.card} aria-label="Connect wallet">
-          <div style={styles.cardHead}>
-            <strong style={styles.cardTitle}>Choose a wallet</strong>
-            <button type="button" style={styles.ghostBtn} onClick={() => setPickerOpen(false)}>
-              Close
-            </button>
-          </div>
-          <div style={styles.walletList}>
-            {detected.map((item) => (
-              <div key={item.wallet.id} style={styles.walletRow}>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{item.wallet.name}</div>
-                  <div style={{ fontSize: 12, color: "#94a3b8" }}>
-                    {item.available ? item.wallet.kind : "Not detected in this browser"}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={!item.available}
-                  style={item.available ? styles.primaryBtn : styles.disabledBtn}
-                  onClick={() => void connectWallet(item.wallet.id)}
-                >
-                  Connect
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       <main style={styles.stack}>
         <section style={styles.card}>
@@ -346,7 +274,7 @@ export function App() {
           <div style={styles.valueBox}>
             <span style={styles.valueLabel}>messages[{JSON.stringify(keyId)}]</span>
             <div style={styles.valueText}>
-              {message !== null ? message : <span style={{ color: "#94a3b8" }}>(no message stored yet)</span>}
+              {message !== null ? message : <span style={{ color: "var(--dapp-muted, #a1a1aa)" }}>(no message stored yet)</span>}
             </div>
           </div>
         </section>
@@ -392,7 +320,7 @@ export function App() {
                     <code style={styles.code}>{item.key}</code>
                     <span style={{ marginLeft: 8 }}>{item.text}</span>
                   </div>
-                  <div style={{ fontSize: 12, color: "#94a3b8", whiteSpace: "nowrap" }}>
+                  <div style={{ fontSize: 12, color: "var(--dapp-muted, #a1a1aa)", whiteSpace: "nowrap" }}>
                     {item.gas} gas · {item.time}
                   </div>
                 </div>
@@ -411,8 +339,8 @@ const styles: Record<string, React.CSSProperties> = {
     maxWidth: 640,
     margin: "0 auto",
     padding: "24px 16px 40px",
-    color: "#e2e8f0",
-    background: "#0b0f17",
+    color: "var(--dapp-fg, #fafafa)",
+    background: "var(--dapp-bg, #09090b)",
     minHeight: "100vh",
     boxSizing: "border-box",
   },
@@ -424,86 +352,67 @@ const styles: Record<string, React.CSSProperties> = {
     flexWrap: "wrap",
     marginBottom: 20,
     paddingBottom: 16,
-    borderBottom: "1px solid #1e293b",
+    borderBottom: "1px solid var(--dapp-border, #27272a)",
   },
   brand: { display: "flex", alignItems: "center", gap: 10 },
   logo: {
     width: 32,
     height: 32,
     borderRadius: 8,
-    background: "#2563eb",
-    color: "#fff",
+    background: "var(--dapp-accent, #2563eb)",
+    color: "var(--dapp-accent-fg, #ffffff)",
     fontWeight: 700,
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
   },
   title: { fontSize: 16, fontWeight: 700 },
-  meta: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#94a3b8" },
+  meta: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--dapp-muted, #a1a1aa)" },
   dot: { width: 7, height: 7, borderRadius: 99, background: "#22c55e", display: "inline-block" },
-  walletArea: { display: "flex", alignItems: "center", gap: 8 },
-  walletPill: {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: 8,
-    padding: "4px 8px",
-    borderRadius: 8,
-    background: "#111827",
-    border: "1px solid #1e293b",
-  },
-  balance: { fontSize: 12, fontWeight: 600, color: "#93c5fd", fontVariantNumeric: "tabular-nums" },
-  accountText: { fontSize: 12, fontFamily: "ui-monospace, monospace" },
-  select: {
-    background: "#0b0f17",
-    color: "#e2e8f0",
-    border: "1px solid #334155",
-    borderRadius: 6,
-    padding: "3px 6px",
-    fontSize: 12,
-  },
+  walletSlot: { display: "inline-flex", alignItems: "center" },
   stack: { display: "flex", flexDirection: "column", gap: 14 },
   card: {
-    background: "#111827",
-    border: "1px solid #1e293b",
-    borderRadius: 10,
+    background: "var(--dapp-surface, #121215)",
+    border: "1px solid var(--dapp-border, #27272a)",
+    borderRadius: 12,
     padding: 16,
     display: "flex",
     flexDirection: "column",
     gap: 12,
   },
   cardHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  cardTitle: { fontSize: 13, letterSpacing: "0.02em", color: "#cbd5e1" },
+  cardTitle: { fontSize: 13, fontWeight: 600, color: "var(--dapp-fg, #fafafa)" },
   chips: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" },
   chip: {
-    background: "#0b0f17",
-    color: "#cbd5e1",
-    border: "1px solid #334155",
+    background: "var(--dapp-surface-2, #18181b)",
+    color: "var(--dapp-fg, #fafafa)",
+    border: "1px solid var(--dapp-border, #27272a)",
     borderRadius: 99,
     padding: "4px 10px",
     fontSize: 12,
     cursor: "pointer",
   },
   chipActive: {
-    background: "#1d4ed8",
-    color: "#fff",
-    border: "1px solid #2563eb",
+    background: "var(--dapp-accent, #2563eb)",
+    color: "var(--dapp-accent-fg, #ffffff)",
+    border: "1px solid var(--dapp-accent, #2563eb)",
     borderRadius: 99,
     padding: "4px 10px",
     fontSize: 12,
     cursor: "pointer",
   },
   keyInput: {
-    background: "#0b0f17",
-    color: "#e2e8f0",
-    border: "1px solid #334155",
+    background: "var(--dapp-bg, #09090b)",
+    color: "var(--dapp-fg, #fafafa)",
+    border: "1px solid var(--dapp-border, #27272a)",
     borderRadius: 6,
     padding: "4px 8px",
     fontSize: 12,
     width: 120,
   },
   valueBox: {
-    background: "#0b0f17",
-    border: "1px solid #1e293b",
+    background: "var(--dapp-bg, #09090b)",
+    border: "1px solid var(--dapp-border, #27272a)",
     borderRadius: 8,
     padding: "12px 14px",
   },
@@ -511,23 +420,23 @@ const styles: Record<string, React.CSSProperties> = {
     display: "block",
     fontSize: 11,
     fontFamily: "ui-monospace, monospace",
-    color: "#64748b",
+    color: "var(--dapp-muted, #a1a1aa)",
     marginBottom: 4,
   },
   valueText: { fontSize: 16, fontWeight: 600, wordBreak: "break-word" },
   form: { display: "flex", gap: 8 },
   input: {
     flex: 1,
-    background: "#0b0f17",
-    color: "#e2e8f0",
-    border: "1px solid #334155",
+    background: "var(--dapp-bg, #09090b)",
+    color: "var(--dapp-fg, #fafafa)",
+    border: "1px solid var(--dapp-border, #27272a)",
     borderRadius: 8,
     padding: "8px 12px",
     fontSize: 14,
   },
   primaryBtn: {
-    background: "#2563eb",
-    color: "#fff",
+    background: "var(--dapp-accent, #2563eb)",
+    color: "var(--dapp-accent-fg, #ffffff)",
     border: "none",
     borderRadius: 8,
     padding: "8px 14px",
@@ -535,38 +444,19 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     cursor: "pointer",
   },
-  disabledBtn: {
-    background: "#1e293b",
-    color: "#64748b",
-    border: "none",
-    borderRadius: 8,
-    padding: "6px 12px",
-    fontSize: 12,
-    cursor: "not-allowed",
-  },
   ghostBtn: {
     background: "transparent",
-    color: "#94a3b8",
-    border: "1px solid #334155",
+    color: "var(--dapp-muted, #a1a1aa)",
+    border: "1px solid var(--dapp-border, #27272a)",
     borderRadius: 6,
     padding: "4px 8px",
     fontSize: 12,
     cursor: "pointer",
   },
-  walletList: { display: "flex", flexDirection: "column", gap: 8 },
-  walletRow: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "8px 10px",
-    borderRadius: 8,
-    background: "#0b0f17",
-    border: "1px solid #1e293b",
-  },
   status: { fontSize: 12, padding: "8px 10px", borderRadius: 8 },
-  statusInfo: { background: "#172554", color: "#bfdbfe", border: "1px solid #1e40af" },
-  statusOk: { background: "#052e16", color: "#bbf7d0", border: "1px solid #166534" },
-  statusErr: { background: "#450a0a", color: "#fecaca", border: "1px solid #991b1b" },
+  statusInfo: { background: "rgba(37, 99, 235, 0.14)", color: "#60a5fa", border: "1px solid rgba(37, 99, 235, 0.35)" },
+  statusOk: { background: "rgba(34, 197, 94, 0.14)", color: "#4ade80", border: "1px solid rgba(34, 197, 94, 0.35)" },
+  statusErr: { background: "rgba(239, 68, 68, 0.14)", color: "#f87171", border: "1px solid rgba(239, 68, 68, 0.35)" },
   activityList: { display: "flex", flexDirection: "column", gap: 6 },
   activityRow: {
     display: "flex",
@@ -575,14 +465,15 @@ const styles: Record<string, React.CSSProperties> = {
     gap: 12,
     padding: "6px 8px",
     borderRadius: 6,
-    background: "#0b0f17",
+    background: "var(--dapp-bg, #09090b)",
+    border: "1px solid var(--dapp-border, #27272a)",
     fontSize: 13,
   },
   code: {
     fontFamily: "ui-monospace, monospace",
     fontSize: 12,
-    color: "#93c5fd",
-    background: "#1e293b",
+    color: "var(--dapp-accent, #3b82f6)",
+    background: "var(--dapp-surface-2, #18181b)",
     padding: "1px 6px",
     borderRadius: 4,
   },

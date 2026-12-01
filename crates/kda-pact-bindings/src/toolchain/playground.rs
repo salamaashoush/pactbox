@@ -1794,6 +1794,7 @@ fn ensure<'d>(devnet: &'d mut Option<Devnet>, graph: &ChainGraph) -> std::result
         ..ChainwebVersion::development_with(graph.clone())
       },
       mining: Mining::Manual,
+      block_time: kda_pact_network::BlockTime::Interval(100_000),
       packages: prelude(),
       ..NetworkConfig::development()
     })

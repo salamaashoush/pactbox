@@ -7,8 +7,10 @@ codegen = "pact codegen"
 [dependencies]
 "@pact-toolbox/dev-wallet" = "{{version}}"
 "@pact-toolbox/wallet" = "{{version}}"
+"@pact-toolbox/wallet-chainweaver" = "{{version}}"
 "@pact-toolbox/wallet-dev" = "{{version}}"
 "@pact-toolbox/wallet-ecko" = "{{version}}"
+"@pact-toolbox/wallet-ui" = "{{version}}"
 "@pact-toolbox/wasm" = "{{version}}"
 
 [devDependencies]

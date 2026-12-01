@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DevWallet, type DevAccount } from "@pact-toolbox/dev-wallet";
-import { type Account, type DetectedWallet, WalletRegistry } from "@pact-toolbox/wallet";
-import { devWalletAdapter, playgroundWallet } from "@pact-toolbox/wallet-dev";
+import { type Account, WalletRegistry } from "@pact-toolbox/wallet";
+import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
+import { injectDevWalletProvider } from "@pact-toolbox/wallet-dev";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
+import { type AccountPickerProps, type MountHandle, mountAccountPicker } from "@pact-toolbox/wallet-ui";
 import { capability, createClient, exec } from "@pact-toolbox/wasm";
 import { accounts as devPublicAccounts, chains, network, onDeployed } from "virtual:pact-toolbox/network";
 
@@ -18,24 +20,17 @@ interface DevGlobal {
 }
 
 function createWalletRegistry(): WalletRegistry {
-  const registry = new WalletRegistry([], { storage: null });
-  registry.register(playgroundWallet());
   const devGlobal = (globalThis as { __PACT_TOOLBOX_DEV__?: DevGlobal }).__PACT_TOOLBOX_DEV__;
-  if (network.local && devGlobal?.accounts && devGlobal.accounts.length > 0) {
+  if (typeof window !== "undefined" && network.local && devGlobal?.accounts && devGlobal.accounts.length > 0) {
     const localWallet = new DevWallet({ local: network.id, settingsStorage: null });
     void localWallet.holdDevAccounts(devGlobal.accounts);
-    registry.register(devWalletAdapter(localWallet, { urls: [network.url] }));
+    injectDevWalletProvider(localWallet, { urls: [network.url] });
   }
-  registry.register(eckoWallet());
-  return registry;
+  return new WalletRegistry([eckoWallet(), chainweaverWallet()], { storage: null });
 }
 
 const client = createClient(network);
 const registry = createWalletRegistry();
-
-function shortAddr(addr: string): string {
-  return addr.length > 20 ? `${addr.slice(0, 10)}…${addr.slice(-6)}` : addr;
-}
 
 function formatKda(raw: unknown): string {
   const val =
@@ -53,13 +48,18 @@ function formatKda(raw: unknown): string {
 export default function Page() {
   const [keyId, setKeyId] = useState<string>("greeting");
   const [message, setMessage] = useState<string | null>(null);
-  const [draft, setDraft] = useState<string>("Hello from Next.js + Pact 5!");
-  const [detected, setDetected] = useState<readonly DetectedWallet[]>([]);
-  const [pickerOpen, setPickerOpen] = useState<boolean>(false);
-  const [account, setAccount] = useState<Account | null>(null);
+  const [loadingRead, setLoadingRead] = useState<boolean>(false);
+  const [draft, setDraft] = useState<string>("Hello from Pact 5!");
+
+  const [account, setAccount] = useState<Account | null>(registry.account);
   const [balance, setBalance] = useState<string | null>(null);
+  const [connectOpen, setConnectOpen] = useState<boolean>(false);
+
   const [busy, setBusy] = useState<boolean>(false);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<string>("");
+
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerHandle = useRef<MountHandle<AccountPickerProps> | null>(null);
 
   const refreshBalance = useCallback(async (acct: Account | null) => {
     if (!acct) {
@@ -78,6 +78,7 @@ export default function Page() {
   }, []);
 
   const refreshMessage = useCallback(async (targetKey: string) => {
+    setLoadingRead(true);
     try {
       const sender = registry.account?.accountName ?? devPublicAccounts[0]?.account ?? "sender00";
       const cmd = {{camel_name}}
@@ -88,19 +89,38 @@ export default function Page() {
       setMessage(res.result.status === "success" ? String(res.result.data) : null);
     } catch {
       setMessage(null);
+    } finally {
+      setLoadingRead(false);
     }
   }, []);
 
   useEffect(() => {
-    const off = registry.onChange(() => setAccount(registry.account));
-    void registry.detect().then((list) => {
-      setDetected(list);
-      const embedded = list.find((w) => w.available && w.wallet.kind === "embedded");
-      if (embedded && !registry.active) {
-        void registry.connect(embedded.wallet.id, network.id).catch(() => {});
-      }
+    const el = pickerRef.current;
+    if (!el) return;
+    const handle = mountAccountPicker(el, {
+      registry,
+      networkId: network.id,
+      onConnectOpenChange: setConnectOpen,
     });
-    return off;
+    pickerHandle.current = handle;
+    return () => {
+      handle();
+      pickerHandle.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    pickerHandle.current?.update({
+      balance: balance !== null ? `${balance} KDA` : undefined,
+      connectOpen,
+    });
+  }, [balance, connectOpen]);
+
+  useEffect(() => {
+    setAccount(registry.account);
+    return registry.onChange(() => {
+      setAccount(registry.account);
+    });
   }, []);
 
   useEffect(() => {
@@ -115,16 +135,19 @@ export default function Page() {
     });
   }, [keyId, refreshMessage, refreshBalance]);
 
-  async function save(e: React.FormEvent) {
+  async function saveMessage(e: React.FormEvent) {
     e.preventDefault();
     if (!account) {
-      setPickerOpen(true);
+      setConnectOpen(true);
       return;
     }
     const pubKey = account.publicKeys[0];
-    if (!pubKey) return;
+    if (!pubKey) {
+      setStatus("Connected account does not expose a signing public key.");
+      return;
+    }
     setBusy(true);
-    setStatus("Signing and submitting…");
+    setStatus("Waiting for wallet signature…");
     try {
       const tx = {{camel_name}}
         .setMessage(keyId, draft)
@@ -132,17 +155,17 @@ export default function Page() {
         .meta({ chainId: CHAIN_ID, sender: account.accountName })
         .build(network);
       const [signed] = await registry.sign([tx]);
-      if (!signed) throw new Error("Not signed");
+      if (!signed) throw new Error("Transaction was not signed.");
       const [desc] = await client.send(signed);
-      if (!desc) throw new Error("No request descriptor");
+      if (!desc) throw new Error("Node did not return a request descriptor.");
       const polled = await client.poll([desc]);
       const outcome = polled[desc.requestKey];
       if (!outcome || outcome.result.status !== "success") {
         throw new Error(
-          outcome?.result.status === "failure" ? outcome.result.error.message : "Transaction failed",
+          outcome?.result.status === "failure" ? outcome.result.error.message : "Transaction failed.",
         );
       }
-      setStatus(`Saved "${keyId}" (${outcome.gas} gas)`);
+      setStatus(`Saved "${keyId}" · ${outcome.gas} gas`);
       await refreshMessage(keyId);
       await refreshBalance(account);
     } catch (err) {
@@ -153,54 +176,101 @@ export default function Page() {
   }
 
   return (
-    <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 600, margin: "0 auto", padding: 24, color: "#e2e8f0" }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+    <main
+      style={{
+        fontFamily: "system-ui, -apple-system, sans-serif",
+        maxWidth: 640,
+        margin: "0 auto",
+        padding: "24px 16px 40px",
+        color: "var(--dapp-fg, #fafafa)",
+        background: "var(--dapp-bg, #09090b)",
+        minHeight: "100vh",
+      }}
+    >
+      <header
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 12,
+          marginBottom: 20,
+          paddingBottom: 16,
+          borderBottom: "1px solid var(--dapp-border, #27272a)",
+        }}
+      >
         <div>
           <h1 style={{ margin: 0, fontSize: 18 }}>{{name}}</h1>
-          <small style={{ color: "#94a3b8" }}>{network.id} · Chain {CHAIN_ID}</small>
-        </div>
-        {account ? (
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            {balance && <span style={{ fontSize: 12, color: "#93c5fd" }}>{balance} KDA</span>}
-            <span style={{ fontSize: 12 }}>{account.label ?? shortAddr(account.accountName)}</span>
-            <button type="button" onClick={() => void registry.disconnect()}>Disconnect</button>
+          <div style={{ fontSize: 12, color: "var(--dapp-muted, #a1a1aa)" }}>
+            {network.id} · Chain {CHAIN_ID}
           </div>
-        ) : (
-          <button type="button" onClick={() => setPickerOpen((v) => !v)}>Connect wallet</button>
-        )}
+        </div>
+        <div ref={pickerRef} />
       </header>
-      {pickerOpen && !account && (
-        <section style={{ marginBottom: 16, padding: 12, border: "1px solid #1e293b", borderRadius: 8 }}>
-          {detected.map((w) => (
-            <div key={w.wallet.id} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
-              <span>{w.wallet.name}</span>
-              <button
-                type="button"
-                disabled={!w.available}
-                onClick={() => void registry.connect(w.wallet.id, network.id).then(() => setPickerOpen(false))}
-              >
-                {w.available ? "Connect" : "Unavailable"}
-              </button>
-            </div>
-          ))}
-        </section>
-      )}
-      <section style={{ padding: 16, background: "#111827", border: "1px solid #1e293b", borderRadius: 10, marginBottom: 14 }}>
-        <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
-          {PRESET_KEYS.map((k) => (
-            <button key={k} type="button" onClick={() => setKeyId(k)}>{k}</button>
+
+      <section
+        style={{
+          background: "var(--dapp-surface, #121215)",
+          border: "1px solid var(--dapp-border, #27272a)",
+          borderRadius: 12,
+          padding: 16,
+          marginBottom: 14,
+        }}
+      >
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+          {PRESET_KEYS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => setKeyId(preset)}
+              style={{
+                background: keyId === preset ? "var(--dapp-accent, #2563eb)" : "var(--dapp-surface-2, #18181b)",
+                color: keyId === preset ? "#ffffff" : "var(--dapp-fg, #fafafa)",
+                border: "1px solid var(--dapp-border, #27272a)",
+                borderRadius: 99,
+                padding: "4px 10px",
+                fontSize: 12,
+                cursor: "pointer",
+              }}
+            >
+              {preset}
+            </button>
           ))}
         </div>
-        <div>
-          <small style={{ color: "#94a3b8" }}>messages[{JSON.stringify(keyId)}]</small>
-          <p style={{ fontWeight: 600, margin: "6px 0 0" }}>{message ?? "(no message stored yet)"}</p>
-        </div>
+        <p style={{ margin: "6px 0 0", fontSize: 15 }}>
+          {loadingRead ? "Reading…" : (message ?? "(no message stored yet)")}
+        </p>
       </section>
-      <form onSubmit={(e) => void save(e)} style={{ display: "flex", gap: 8 }}>
-        <input style={{ flex: 1, padding: 8 }} value={draft} onChange={(e) => setDraft(e.target.value)} />
-        <button type="submit" disabled={busy}>{busy ? "Sending…" : "Set message"}</button>
+
+      <form onSubmit={(e) => void saveMessage(e)} style={{ display: "flex", gap: 8 }}>
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          style={{
+            flex: 1,
+            padding: "8px 12px",
+            borderRadius: 8,
+            background: "var(--dapp-surface, #121215)",
+            color: "var(--dapp-fg, #fafafa)",
+            border: "1px solid var(--dapp-border, #27272a)",
+          }}
+        />
+        <button
+          type="submit"
+          disabled={busy}
+          style={{
+            padding: "8px 14px",
+            borderRadius: 8,
+            border: "none",
+            background: "var(--dapp-accent, #2563eb)",
+            color: "#ffffff",
+            fontWeight: 600,
+            cursor: "pointer",
+          }}
+        >
+          {busy ? "Sending…" : account ? "Set message" : "Connect & save"}
+        </button>
       </form>
-      {status && <p style={{ fontSize: 12, color: "#93c5fd" }}>{status}</p>}
+      {status && <p style={{ fontSize: 12, color: "var(--dapp-muted, #a1a1aa)", marginTop: 10 }}>{status}</p>}
     </main>
   );
 }

@@ -4,6 +4,7 @@ import esbuildWasmUrl from "esbuild-wasm/esbuild.wasm?url";
 import type { Files } from "../pact/protocol.ts";
 
 let initPromise: Promise<void> | undefined;
+let walletUiBlobUrlPromise: Promise<string> | undefined;
 
 function ensureEsbuild(): Promise<void> {
   if (initPromise === undefined) {
@@ -62,20 +63,58 @@ const SDK_BRIDGES: Readonly<Record<string, string>> = {
   `,
   "@pact-toolbox/wallet": `
     const m = window.parent.__PACT_PREVIEW_SDK__.wallet;
+    const wasm = window.parent.__PACT_PREVIEW_SDK__.wasm;
     export const {
-      WalletEvents, WalletRegistry, applyQuicksignResponse, keypairWallet,
-      makeWalletError, resolveRuntime, verifySignedCommands
+      KADENA_ANNOUNCE_PROVIDER_EVENT,
+      KADENA_REQUEST_PROVIDER_EVENT,
+      SignatureError,
+      WalletError,
+      WalletEvents,
+      applyQuicksignResponse,
+      keypairWallet,
+      makeSignatureError,
+      makeWalletError,
+      resolveRuntime,
+      verifySignedCommands,
     } = m;
+    export class WalletRegistry extends m.WalletRegistry {
+      constructor(wallets = [], options = {}) {
+        super(wallets, { runtime: wasm, targetWindow: window, ...options });
+      }
+    }
+    export const announceKadenaProvider = (detail, opts = {}) =>
+      m.announceKadenaProvider(detail, { targetWindow: window, ...opts });
+    export const discoverKadenaProviders = (cb, win = window) =>
+      m.discoverKadenaProviders(cb, win);
+    export const providerToWallet = (detail, opts = {}) =>
+      m.providerToWallet(detail, { runtime: wasm, ...opts });
   `,
   "@pact-toolbox/wallet-dev": `
     const m = window.parent.__PACT_PREVIEW_SDK__.walletDev;
     export const {
-      PLAYGROUND_WALLET_CHANNEL, attachDevWalletBridge, devWalletAdapter, playgroundWallet
+      PLAYGROUND_WALLET_CHANNEL,
+      attachDevWalletBridge,
+      createDevWalletProvider,
+      createPlaygroundProvider,
+      devWalletAdapter,
+      playgroundWallet,
     } = m;
+    export const injectDevWalletProvider = (source, opts = {}) =>
+      m.injectDevWalletProvider(source, { targetWindow: window, ...opts });
+    export const injectPlaygroundProvider = (opts = {}) =>
+      m.injectPlaygroundProvider({ targetWindow: window, ...opts });
   `,
   "@pact-toolbox/wallet-ecko": `
     const m = window.parent.__PACT_PREVIEW_SDK__.walletEcko;
-    export const { eckoWallet } = m;
+    const wasm = window.parent.__PACT_PREVIEW_SDK__.wasm;
+    export const eckoWallet = (opts = {}) =>
+      m.eckoWallet({ runtime: wasm, provider: () => window.kadena, ...opts });
+  `,
+  "@pact-toolbox/wallet-chainweaver": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.walletChainweaver;
+    const wasm = window.parent.__PACT_PREVIEW_SDK__.wasm;
+    export const chainweaverWallet = (opts = {}) =>
+      m.chainweaverWallet({ runtime: wasm, ...opts });
   `,
   "@pact-toolbox/dev-wallet": `
     const m = window.parent.__PACT_PREVIEW_SDK__.devWallet;
@@ -102,6 +141,50 @@ const SDK_BRIDGES: Readonly<Record<string, string>> = {
     export default PactDevWallet;
   `,
 };
+
+async function ensureWalletUiBlobUrl(): Promise<string> {
+  if (walletUiBlobUrlPromise === undefined) {
+    walletUiBlobUrlPromise = (async () => {
+      await ensureEsbuild();
+      const mod = await import("../../../packages/wallet-ui/dist/elements.js?raw");
+      const source = mod.default;
+      const result = await esbuild.build({
+        stdin: {
+          contents: source,
+          loader: "js",
+          resolveDir: "/",
+        },
+        bundle: true,
+        write: false,
+        format: "esm",
+        target: "es2022",
+        plugins: [
+          {
+            name: "wallet-ui-externals",
+            setup(build) {
+              build.onResolve({ filter: /.*/ }, (args) => {
+                if (args.path in SDK_BRIDGES) {
+                  return { path: args.path, namespace: "sdk-bridge" };
+                }
+                return null;
+              });
+              build.onLoad({ filter: /.*/, namespace: "sdk-bridge" }, (args) => ({
+                contents: SDK_BRIDGES[args.path] ?? "",
+                loader: "js",
+              }));
+            },
+          },
+        ],
+      });
+      const text = result.outputFiles[0]?.text ?? "";
+      return URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+    })().catch((err) => {
+      walletUiBlobUrlPromise = undefined;
+      throw err;
+    });
+  }
+  return walletUiBlobUrlPromise;
+}
 
 function normalizePath(path: string): string {
   const parts = path.split("/");
@@ -198,7 +281,11 @@ export async function bundleWorkspaceApp(files: Files, entry: string): Promise<B
           resolveDir: "/",
         }));
 
-        build.onResolve({ filter: /.*/ }, (args) => {
+        build.onResolve({ filter: /.*/ }, async (args) => {
+          if (args.path === "@pact-toolbox/wallet-ui" || args.path === "@pact-toolbox/wallet-ui/elements") {
+            const url = await ensureWalletUiBlobUrl();
+            return { path: url, external: true };
+          }
           if (args.path in SDK_BRIDGES) {
             return { path: args.path, namespace: "sdk-bridge" };
           }

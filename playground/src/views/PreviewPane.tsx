@@ -6,6 +6,7 @@ import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
 import { Rocket } from "@barqjs/lucide/icons/rocket";
 import * as DevWalletMod from "@pact-toolbox/dev-wallet";
 import * as WalletMod from "@pact-toolbox/wallet";
+import * as WalletChainweaverMod from "@pact-toolbox/wallet-chainweaver";
 import * as WalletDevMod from "@pact-toolbox/wallet-dev";
 import * as WalletEckoMod from "@pact-toolbox/wallet-ecko";
 import * as WasmMod from "@pact-toolbox/wasm";
@@ -105,7 +106,9 @@ interface PreviewSdkHost {
   wallet: typeof WalletMod;
   walletDev: typeof WalletDevMod;
   walletEcko: typeof WalletEckoMod;
+  walletChainweaver: typeof WalletChainweaverMod;
   devWallet: typeof DevWalletMod;
+  injectProviderInto: (targetWindow: Window, postToHost: (msg: unknown) => void) => () => void;
   getVirtualNetwork: () => {
     network: WasmMod.Network;
     networks: Readonly<Record<string, WasmMod.Network>>;
@@ -179,7 +182,7 @@ const s = {
     flex: "1 1 0",
     inlineSize: "100%",
     blockSize: "100%",
-    backgroundColor: "#0b0f17",
+    backgroundColor: "var(--background)",
   }),
   overlay: ui({
     padding: "calc(var(--spacing) * 4)",
@@ -194,17 +197,47 @@ const s = {
   }),
 };
 
-function buildSrcDoc(js: string, css: string, title: string): string {
+function buildSrcDoc(js: string, css: string, title: string, isDark: boolean): string {
   const safeJs = js.replace(/<\/script>/gi, "<\\/script>");
   const safeCss = css.replace(/<\/style>/gi, "<\\/style>");
   return `<!doctype html>
-<html lang="en">
+<html lang="en" class="${isDark ? "dark" : "light"}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${title.replace(/</g, "&lt;")}</title>
   <style>
-    html, body { margin: 0; padding: 0; min-height: 100%; background: #0b0f17; color: #e2e8f0; }
+    :root {
+      color-scheme: light;
+      --dapp-bg: #ffffff;
+      --dapp-surface: #f8fafc;
+      --dapp-surface-2: #f1f5f9;
+      --dapp-border: #e4e4e7;
+      --dapp-fg: #09090b;
+      --dapp-muted: #71717a;
+      --dapp-accent: #2563eb;
+      --dapp-accent-fg: #ffffff;
+    }
+    html.dark {
+      color-scheme: dark;
+      --dapp-bg: #09090b;
+      --dapp-surface: #121215;
+      --dapp-surface-2: #18181b;
+      --dapp-border: #27272a;
+      --dapp-fg: #fafafa;
+      --dapp-muted: #a1a1aa;
+      --dapp-accent: #3b82f6;
+      --dapp-accent-fg: #ffffff;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--dapp-bg);
+      color: var(--dapp-fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
     ${safeCss}
   </style>
 </head>
@@ -212,6 +245,26 @@ function buildSrcDoc(js: string, css: string, title: string): string {
   <div id="root"></div>
   <div id="app"></div>
   <script type="module">
+    const syncParentTheme = () => {
+      try {
+        const dark = window.parent.document.documentElement.classList.contains("dark");
+        document.documentElement.classList.toggle("dark", dark);
+        document.documentElement.classList.toggle("light", !dark);
+      } catch {}
+    };
+    syncParentTheme();
+    try {
+      const obs = new MutationObserver(syncParentTheme);
+      obs.observe(window.parent.document.documentElement, { attributes: true, attributeFilter: ["class"] });
+      window.addEventListener("unload", () => obs.disconnect());
+    } catch {}
+    // Inject the Playground Dev Wallet via the standard Kadena provider protocol
+    // (window.kadena + EIP-6963-style kadena:announceProvider / kadena:requestProvider)
+    // BEFORE the dApp initializes its WalletRegistry.
+    const detachProvider = window.parent.__PACT_PREVIEW_SDK__.injectProviderInto(window, (msg) => {
+      window.parent.postMessage(msg, "*");
+    });
+    window.addEventListener("unload", () => { try { detachProvider(); } catch {} });
     window.addEventListener("error", (ev) => {
       const box = document.createElement("pre");
       box.style.cssText = "margin:16px;padding:12px;border-radius:8px;background:#450a0a;color:#fecaca;border:1px solid #991b1b;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap";
@@ -275,7 +328,24 @@ export function PreviewPane(props: PreviewPaneProps) {
       wallet: WalletMod,
       walletDev: patchedWalletDev,
       walletEcko: patchedWalletEcko,
+      walletChainweaver: WalletChainweaverMod,
       devWallet: DevWalletMod,
+      injectProviderInto: (targetWindow: Window, postToHost: (msg: unknown) => void) =>
+        WalletDevMod.injectPlaygroundProvider({
+          targetWindow,
+          transport: {
+            postMessage: postToHost,
+            onMessage(listener) {
+              const handler = (event: MessageEvent): void => listener(event.data);
+              targetWindow.addEventListener("message", handler);
+              return () => targetWindow.removeEventListener("message", handler);
+            },
+          },
+          id: "playground",
+          name: "Playground Dev Wallet",
+          rdns: "io.kadena.playground",
+          installGlobal: true,
+        }),
       getVirtualNetwork: () => {
         const bindings: Record<string, string> = {};
         if (props.namespace) {
@@ -322,7 +392,8 @@ export function PreviewPane(props: PreviewPaneProps) {
       return;
     }
     setError(null);
-    setSrcDoc(buildSrcDoc(outcome.js, outcome.css, props.projectName));
+    const isDark = document.documentElement.classList.contains("dark");
+    setSrcDoc(buildSrcDoc(outcome.js, outcome.css, props.projectName, isDark));
   }
 
   createEffect(
