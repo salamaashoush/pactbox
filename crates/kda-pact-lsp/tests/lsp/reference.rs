@@ -97,10 +97,9 @@ fn run_file(c: &mut Client, uri: &Uri) -> serde_json::Value {
   .unwrap()
 }
 
-/// The reference server evaluates a file it opens and reports where it
-/// failed. Here the check does not lower a script's top-level expressions,
-/// whose names depend on what the script ran before them, so `(moooo)`
-/// shows nothing until the file runs, and running it reports the failure.
+/// Both the reference server and this server report undefined top-level
+/// symbols like `(moooo)` in `.repl` scripts immediately on open, and running
+/// the file continues to report runtime errors.
 #[test]
 fn diagnostics() {
   let Some(r) = Reference::find("lsp diagnostics") else {
@@ -108,12 +107,12 @@ fn diagnostics() {
   };
   let mut c = r.client("reference-diagnostics");
   let failure = open(&mut c, &r, "syntax-failure.repl");
-  assert_eq!(c.diagnostics(&failure), []);
+  let opened = c.diagnostics(&failure);
+  assert_eq!(opened.len(), 1, "{opened:?}");
+  assert_eq!(opened[0].severity, Some(DiagnosticSeverity::ERROR));
+  assert!(opened[0].message.contains("moooo"), "{opened:?}");
   let result = run_file(&mut c, &failure);
   assert!(result["error"].is_string(), "{result}");
-  let failed = c.diagnostics(&failure);
-  assert_eq!(failed.len(), 1, "{failed:?}");
-  assert_eq!(failed[0].severity, Some(DiagnosticSeverity::ERROR));
   let ok = open(&mut c, &r, "syntax-ok.repl");
   assert_eq!(c.diagnostics(&ok), []);
   let result = run_file(&mut c, &ok);

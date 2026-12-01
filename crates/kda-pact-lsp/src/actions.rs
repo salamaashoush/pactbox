@@ -70,7 +70,7 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
 /// The candidates closest to `name`, nearest first, within a third of
 /// its length.
-fn closest<'c>(name: &str, candidates: impl Iterator<Item = &'c str>) -> Vec<String> {
+pub(crate) fn closest<'c>(name: &str, candidates: impl Iterator<Item = &'c str>) -> Vec<String> {
   let limit = (name.chars().count() / 3).max(1);
   let mut found: Vec<(usize, String)> = candidates
     .filter(|c| *c != name)
@@ -106,7 +106,7 @@ fn with_leading_space(model: &FileModel, span: &Span) -> Span {
 }
 
 /// The names a bare name can mean at `offset`.
-fn names_in_scope(ws: &Workspace, file: FileId, offset: u32) -> Vec<String> {
+pub(crate) fn names_in_scope(ws: &Workspace, file: FileId, offset: u32) -> Vec<String> {
   let model = ws.model(file);
   let mut out: Vec<String> = model
     .locals_at(offset)
@@ -141,7 +141,7 @@ fn names_in_scope(ws: &Workspace, file: FileId, offset: u32) -> Vec<String> {
 }
 
 /// The workspace modules with a member `name`.
-fn modules_with(ws: &Workspace, name: &str) -> Vec<(FileId, u32)> {
+pub(crate) fn modules_with(ws: &Workspace, name: &str) -> Vec<(FileId, u32)> {
   ws.all_modules()
     .filter(|&(f, m)| !ws.module_decl(f, m).interface && ws.model(f).def_in(Some(m), name).is_some())
     .collect()
@@ -694,6 +694,53 @@ fn inline_let(a: &mut Actions<'_>, offset: u32) {
   );
 }
 
+fn fix_unclosed_delimiter(a: &mut Actions<'_>, span: &Span, d: &Diagnostic) {
+  let model = a.model();
+  if let Some((insert_at, closers)) = crate::syntax_diag::missing_delimiter_fix(model, span.start) {
+    let e = a.edit(&(insert_at..insert_at), closers.clone());
+    a.push(
+      format!("Insert missing `{closers}`"),
+      CodeActionKind::QUICKFIX,
+      vec![e],
+      Some(d),
+    );
+  }
+}
+
+fn fix_mismatched_delimiter(a: &mut Actions<'_>, span: &Span, d: &Diagnostic) {
+  let model = a.model();
+  if let Some(expected) = crate::syntax_diag::expected_closer_at(model, span.start) {
+    let found = model.slice(span).to_owned();
+    let replace = a.edit(span, expected.to_string());
+    a.push(
+      format!("Replace `{found}` with `{expected}`"),
+      CodeActionKind::QUICKFIX,
+      vec![replace],
+      Some(d),
+    );
+    let insert = a.edit(&(span.start..span.start), expected.to_string());
+    a.push(
+      format!("Insert missing `{expected}`"),
+      CodeActionKind::QUICKFIX,
+      vec![insert],
+      Some(d),
+    );
+  }
+}
+
+fn fix_extra_delimiter(a: &mut Actions<'_>, span: &Span, d: &Diagnostic) {
+  let tok = a.model().slice(span).to_owned();
+  if matches!(tok.as_str(), ")" | "]" | "}") && d.message.starts_with("Unexpected `") {
+    let e = a.edit(span, "");
+    a.push(
+      format!("Remove extra `{tok}`"),
+      CodeActionKind::QUICKFIX,
+      vec![e],
+      Some(d),
+    );
+  }
+}
+
 fn diagnostic_code(d: &Diagnostic) -> Option<&str> {
   match &d.code {
     Some(NumberOrString::String(c)) => Some(c.as_str()),
@@ -736,6 +783,9 @@ pub(crate) fn code_actions(s: &Snapshot, p: &CodeActionParams) -> Option<CodeAct
           implement_members(&mut a, m, Some(d));
         }
       },
+      Some(code::UNCLOSED_DELIMITER) => fix_unclosed_delimiter(&mut a, &span, d),
+      Some(code::MISMATCHED_DELIMITER) => fix_mismatched_delimiter(&mut a, &span, d),
+      Some(code::SYNTAX) => fix_extra_delimiter(&mut a, &span, d),
       Some(code::UNUSED_LOCAL) => remove_unused(&mut a, &span, d),
       Some(code::UNUSED_IMPORT) => remove_import(&mut a, &span, d),
       Some(code::MISSING_DOCS) => add_doc(&mut a, span.start, Some(d)),

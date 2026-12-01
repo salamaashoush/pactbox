@@ -599,7 +599,8 @@ impl Workspace {
   }
 
   /// A bare name that is neither local nor the module's own: an import of
-  /// the enclosing module, a top-level import before it, or a module.
+  /// the enclosing module, a top-level import before it, a module declared or
+  /// loaded earlier in the file (for top-level code), or a module.
   pub(crate) fn global(&self, file: FileId, owner: Option<u32>, name: &str, at: u32) -> Option<Resolved> {
     let model = self.model(file);
     let imported = |u: &&crate::model::UseDecl| u.imports.as_ref().is_none_or(|i| i.iter().any(|n| n.name == name));
@@ -612,11 +613,144 @@ impl Workspace {
         return Some(Resolved::Def(f, d));
       }
     }
+    if owner.is_none() {
+      // Top-level code sees members of modules defined earlier in this file
+      // (as the VM binds them after installing the module).
+      for (i, m) in model.modules.iter().enumerate().rev() {
+        if m.span.start < at
+          && let Some(d) = model.def_in(Some(to_u32(i)), name)
+        {
+          return Some(Resolved::Def(file, d));
+        }
+      }
+      // Top-level code in a script also sees definitions from earlier `(load ...)`.
+      if model.script {
+        let mut visited = vec![file];
+        if let Some(res) = self.lookup_loaded(file, name, Some(at), &mut visited) {
+          return Some(res);
+        }
+      }
+    }
     let module = ModName {
       namespace: None,
       name: name.to_owned(),
     };
     self.find_module(file, &module).map(|(f, m)| Resolved::Module(f, m))
+  }
+
+  /// Resolves a bare top-level name `name` through files loaded by `file`
+  /// before `before` (or anywhere in `file` when `before` is `None`).
+  fn lookup_loaded(
+    &self,
+    file: FileId,
+    name: &str,
+    before: Option<u32>,
+    visited: &mut Vec<FileId>,
+  ) -> Option<Resolved> {
+    let model = self.model(file);
+    for (span, raw_path) in model.loads.iter().rev() {
+      if let Some(at) = before
+        && span.start >= at
+      {
+        continue;
+      }
+      let target = crate::navigation::load_target(self, file, raw_path);
+      let Some(loaded) = self.lookup_path(&target) else {
+        continue;
+      };
+      if visited.contains(&loaded) {
+        continue;
+      }
+      visited.push(loaded);
+      let lm = self.model(loaded);
+      if let Some(d) = lm.def_in(None, name) {
+        return Some(Resolved::Def(loaded, d));
+      }
+      for (i, _) in lm.modules.iter().enumerate().rev() {
+        if let Some(d) = lm.def_in(Some(to_u32(i)), name) {
+          return Some(Resolved::Def(loaded, d));
+        }
+      }
+      for u in lm.uses.iter().rev().filter(|u| u.owner.is_none()) {
+        let ok = u.imports.as_ref().is_none_or(|i| i.iter().any(|n| n.name == name));
+        if ok
+          && let Some((f, m)) = self.find_module(loaded, &u.module)
+          && let Some(d) = self.model(f).def_in(Some(m), name)
+        {
+          return Some(Resolved::Def(f, d));
+        }
+      }
+      if let Some(res) = self.lookup_loaded(loaded, name, None, visited) {
+        return Some(res);
+      }
+    }
+    None
+  }
+
+  /// Whether an earlier `use`, `load`, or broken `use` form in scope could
+  /// supply bare `name` at `at`, so flagging `name` as undefined would risk a
+  /// false positive.
+  pub(crate) fn has_unresolved_import_for(&self, file: FileId, owner: Option<u32>, name: &str, at: u32) -> bool {
+    let model = self.model(file);
+    let in_module = model.uses.iter().filter(|u| owner.is_some() && u.owner == owner);
+    let top = model.uses.iter().filter(|u| u.owner.is_none() && u.at < at);
+    for u in in_module.chain(top) {
+      let covers = u.imports.as_ref().is_none_or(|i| i.iter().any(|n| n.name == name));
+      if covers && self.find_module(file, &u.module).is_none() {
+        return true;
+      }
+    }
+    // Check for an unparsed `use` keyword (inside a syntax error) before `at`.
+    let tokens = &model.parse.tokens;
+    for i in 0..tokens.len() {
+      let start = tokens.starts[i];
+      if start >= at {
+        break;
+      }
+      if tokens.kinds[i] == kda_pact_syntax::SyntaxKind::UseKw
+        && !model.uses.iter().any(|u| u.span.start <= start && start < u.span.end)
+      {
+        return true;
+      }
+    }
+    if owner.is_none() && model.script {
+      let mut visited = vec![file];
+      if self.has_unresolved_load(file, Some(at), &mut visited) {
+        return true;
+      }
+    }
+    false
+  }
+
+  fn has_unresolved_load(&self, file: FileId, before: Option<u32>, visited: &mut Vec<FileId>) -> bool {
+    let model = self.model(file);
+    for (span, raw_path) in &model.loads {
+      if let Some(at) = before
+        && span.start >= at
+      {
+        continue;
+      }
+      let target = crate::navigation::load_target(self, file, raw_path);
+      let Some(loaded) = self.lookup_path(&target) else {
+        return true;
+      };
+      if visited.contains(&loaded) {
+        continue;
+      }
+      visited.push(loaded);
+      let lm = self.model(loaded);
+      if lm
+        .uses
+        .iter()
+        .any(|u| u.owner.is_none() && u.imports.is_none() && self.find_module(loaded, &u.module).is_none())
+      {
+        return true;
+      }
+      if self.has_unresolved_load(loaded, None, visited) {
+        return true;
+      }
+    }
+    false
   }
 
   pub(crate) fn resolve(&self, file: FileId, r: &Ref) -> Option<Resolved> {

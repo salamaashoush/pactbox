@@ -508,7 +508,26 @@ fn hash_non_trivia_tokens(text: &str, parsed: &Parse, range: &Span, h: &mut impl
 }
 
 pub(crate) fn is_native(name: &str, script: bool) -> bool {
-  Builtin::from_name(name).is_some() || (script && ReplNative::by_name(name).is_some()) || docs::is_core(name)
+  Builtin::from_name(name).is_some()
+    || (script && ReplNative::by_name(name).is_some())
+    || docs::is_core(name)
+    || matches!(
+      name,
+      "and"
+        | "or"
+        | "if"
+        | "enforce"
+        | "with-capability"
+        | "suspend"
+        | "enforce-one"
+        | "try"
+        | "map"
+        | "do"
+        | "cond"
+        | "create-user-guard"
+        | "error"
+        | "pure"
+    )
 }
 
 fn is_model_keyword(name: &str) -> bool {

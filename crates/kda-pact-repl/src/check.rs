@@ -10,7 +10,7 @@
 //! module deployed by code the check cannot follow, is reported as not
 //! checked rather than as wrong.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,8 +19,8 @@ use kda_pact_ir::{
   Body, Builtin, DefKind, Flags, HostApply, HostNativeId, Literal, LowerEnv, LowerError, LowerErrorKind, ModuleData,
   Span, TopLevel, lower,
 };
-use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile, SyntaxToken};
-use kda_pact_syntax::{Parse, parse};
+use kda_pact_syntax::ast::{Expr, Item, ModuleItem, NameParts, SourceFile, SyntaxNode, SyntaxToken};
+use kda_pact_syntax::{Parse, SyntaxKind, parse};
 use kda_pact_typecheck::{Checker, ModuleSource};
 pub use kda_pact_typecheck::{LocalType, ModuleInterface, Related, Signature};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
@@ -136,6 +136,12 @@ struct Env<'h> {
   /// `(env-enable-repl-natives true)` came before.
   repl_natives: bool,
   natives_in_modules: bool,
+  /// A wildcard `use` or a `load` could not be resolved, so bare top-level
+  /// names after it might come from that missing source.
+  unresolved_wildcard: bool,
+  /// Specific bare names from an unresolved import list or a failed module in
+  /// this file.
+  unresolved_names: BTreeSet<Text>,
   loaded: Vec<String>,
   external: Vec<(ModuleName, bool)>,
 }
@@ -149,6 +155,8 @@ impl<'h> Env<'h> {
       namespace: None,
       repl_natives: false,
       natives_in_modules: false,
+      unresolved_wildcard: false,
+      unresolved_names: BTreeSet::new(),
       loaded: Vec::new(),
       external: Vec::new(),
     }
@@ -304,30 +312,33 @@ fn run_parsed(
   mut out: Option<&mut Found>,
   loading: &mut Vec<String>,
 ) {
-  if !parsed.errors.is_empty() {
-    if let Some(Found { diagnostics: out, .. }) = out {
-      let end = u32::try_from(src.text.trim_end().len()).unwrap_or(u32::MAX);
-      let mut seen: Vec<Span> = Vec::new();
-      for e in &parsed.errors {
-        let error = render::syntax_error(src, parsed, e, end);
-        if seen.contains(&error.span) {
-          continue;
-        }
-        seen.push(error.span.clone());
-        out.push(Diagnostic {
-          span: error.span.clone(),
-          severity: Severity::Error,
-          message: error.to_string(),
-          kind: DiagnosticKind::Syntax,
-          related: Vec::new(),
-        });
+  if !parsed.errors.is_empty()
+    && let Some(Found { diagnostics: out, .. }) = out.as_deref_mut()
+  {
+    let end = u32::try_from(src.text.trim_end().len()).unwrap_or(u32::MAX);
+    let mut seen: Vec<Span> = Vec::new();
+    for e in &parsed.errors {
+      let error = render::syntax_error(src, parsed, e, end);
+      if seen.contains(&error.span) {
+        continue;
       }
+      seen.push(error.span.clone());
+      out.push(Diagnostic {
+        span: error.span.clone(),
+        severity: Severity::Error,
+        message: error.to_string(),
+        kind: DiagnosticKind::Syntax,
+        related: Vec::new(),
+      });
     }
-    return;
   }
   let script = !src.is_pact();
   let items: Vec<Item<'_>> = SourceFile::new(&src.text, parsed).items().collect();
   for &item in &items {
+    if has_syntax_error(item.syntax()) {
+      record_broken_item(item, env);
+      continue;
+    }
     if let Some(out) = out.as_deref_mut() {
       for s in shadow::shadows(item, src.source_text(), script) {
         out.diagnostics.push(Diagnostic {
@@ -346,19 +357,96 @@ fn run_parsed(
         if let Some(out) = out.as_deref_mut() {
           match &lowered {
             Ok(l) => typecheck(&l.top_level, item, env, out),
-            Err(e) => out.diagnostics.push(lowering_failure(e, env)),
+            Err(e) => out.diagnostics.push(lowering_failure(e, env, false)),
           }
         }
-        if let Ok(l) = lowered {
-          define(l.top_level, env);
+        match lowered {
+          Ok(l) => define(l.top_level, env),
+          Err(_) => record_module_def_names(item, env),
         }
       },
-      Item::Use(_) => {
+      Item::Use(u) => {
         env.repl_natives = script;
-        let _ = lower(item, src.source_text(), env);
+        if let Err(e) = lower(item, src.source_text(), env) {
+          record_unresolved_use(u, env);
+          if let Some(out) = out.as_deref_mut() {
+            out.diagnostics.push(lowering_failure(&e, env, true));
+          }
+        }
       },
-      Item::Expr(e) => directive(e, src, env, loading),
-      Item::Defun(_) | Item::Defconst(_) => {},
+      Item::Defun(_) | Item::Defconst(_) => {
+        env.repl_natives = script;
+        if let Err(e) = lower(item, src.source_text(), env)
+          && let Some(out) = out.as_deref_mut()
+        {
+          out.diagnostics.push(lowering_failure(&e, env, true));
+        }
+      },
+      Item::Expr(e) => {
+        directive(e, src, env, loading);
+        if let Some(out) = out.as_deref_mut() {
+          env.repl_natives = script;
+          if let Err(err) = lower(item, src.source_text(), env) {
+            out.diagnostics.push(lowering_failure(&err, env, true));
+          }
+        }
+      },
+    }
+  }
+}
+
+fn has_syntax_error(node: SyntaxNode<'_>) -> bool {
+  node.kind() == SyntaxKind::Error || node.child_nodes().any(has_syntax_error)
+}
+
+fn record_broken_item(item: Item<'_>, env: &mut Env<'_>) {
+  match item {
+    Item::Module(_) | Item::Interface(_) => record_module_def_names(item, env),
+    Item::Use(u) => record_unresolved_use(u, env),
+    _ => {
+      if contains_use_or_load(item.syntax()) {
+        env.unresolved_wildcard = true;
+      }
+    },
+  }
+}
+
+fn contains_use_or_load(node: SyntaxNode<'_>) -> bool {
+  node
+    .tokens()
+    .any(|t| t.kind() == SyntaxKind::UseKw || (t.kind() == SyntaxKind::Ident && t.text() == "load"))
+    || node.child_nodes().any(contains_use_or_load)
+}
+
+fn record_unresolved_use(u: kda_pact_syntax::ast::Use<'_>, env: &mut Env<'_>) {
+  match u.imports() {
+    Some(imports) => {
+      for tok in imports {
+        env.unresolved_names.insert(Text::from(tok.text()));
+      }
+    },
+    None => env.unresolved_wildcard = true,
+  }
+}
+
+fn record_module_def_names(item: Item<'_>, env: &mut Env<'_>) {
+  let items: Vec<ModuleItem<'_>> = match item {
+    Item::Module(m) => m.items().collect(),
+    Item::Interface(i) => i.items().collect(),
+    _ => return,
+  };
+  for member in items {
+    let name = match member {
+      ModuleItem::Defun(d) => d.name(),
+      ModuleItem::Defcap(d) => d.name(),
+      ModuleItem::Defconst(d) => d.name(),
+      ModuleItem::Defschema(d) => d.name(),
+      ModuleItem::Deftable(d) => d.name(),
+      ModuleItem::Defpact(d) => d.name(),
+      ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => None,
+    };
+    if let Some(tok) = name {
+      env.unresolved_names.insert(Text::from(tok.text()));
     }
   }
 }
@@ -422,7 +510,7 @@ fn typecheck(lowered: &TopLevel, item: Item<'_>, env: &Env<'_>, out: &mut Found)
 /// A module or interface the check has not seen may exist when the script
 /// runs, and a module's hash is only known once its constants are
 /// evaluated, so neither is an error here.
-fn lowering_failure(e: &LowerError, env: &Env<'_>) -> Diagnostic {
+fn lowering_failure(e: &LowerError, env: &Env<'_>, top_level: bool) -> Diagnostic {
   use LowerErrorKind as K;
   let reason = match &e.kind {
     K::NoSuchModule(_) | K::NoSuchInterface(_) | K::ModuleDoesNotExist(_) => {
@@ -432,6 +520,11 @@ fn lowering_failure(e: &LowerError, env: &Env<'_>) -> Diagnostic {
       Some("the module is not defined by this file or a file it loads")
     },
     K::InvalidImportModuleHash(..) => Some("module hashes are only known when the code runs"),
+    K::UnboundTermVariable(name) | K::UnboundTypeVariable(name)
+      if top_level && (env.unresolved_wildcard || env.unresolved_names.contains(name)) =>
+    {
+      Some("an earlier `use` or `load` could not be resolved")
+    },
     _ => None,
   };
   if let Some(reason) = reason {
@@ -483,6 +576,7 @@ fn directive(e: Expr<'_>, src: &Rc<Source>, env: &mut Env<'_>, loading: &mut Vec
         env.loaded.push(resolved.clone());
       }
       let Some(text) = env.host.read(&resolved) else {
+        env.unresolved_wildcard = true;
         return;
       };
       if reset {

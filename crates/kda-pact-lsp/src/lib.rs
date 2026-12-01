@@ -24,6 +24,7 @@ mod rename;
 mod server;
 mod signature;
 mod symbols;
+mod syntax_diag;
 mod tokens;
 mod workspace;
 
