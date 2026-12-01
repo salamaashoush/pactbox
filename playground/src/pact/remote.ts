@@ -29,16 +29,60 @@ export interface RemoteTarget {
   readonly chains: readonly number[];
 }
 
+export interface IndexerInfo {
+  readonly graphqlUrl: string;
+  readonly blockHeight?: number;
+  readonly transactionCount?: number;
+}
+
 export interface DiscoveredNode {
   readonly id: string;
   readonly url: string;
   readonly chains: readonly number[];
+  readonly indexer?: IndexerInfo;
 }
 
-/** Discovers a custom Chainweb node's network ID and chain list via `GET <url>/info`. */
+/** Probes `<url>/graphql` and `<url>/stats` to detect a running Chainweb indexer. */
+export async function probeIndexer(rawUrl: string): Promise<IndexerInfo | undefined> {
+  const url = rawUrl.trim().replace(/\/+$/, "");
+  const graphqlUrl = `${url}/graphql`;
+  try {
+    const gqlRes = await fetch(graphqlUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ query: "{ lastBlockHeight }" }),
+    });
+    if (!gqlRes.ok) return undefined;
+    const gql = (await gqlRes.json()) as { data?: { lastBlockHeight?: unknown } };
+    const height =
+      typeof gql.data?.lastBlockHeight === "number" ? gql.data.lastBlockHeight : undefined;
+    let transactionCount: number | undefined;
+    try {
+      const statsRes = await fetch(`${url}/stats`, { headers: { accept: "application/json" } });
+      if (statsRes.ok) {
+        const stats = (await statsRes.json()) as { transactionCount?: unknown };
+        if (typeof stats.transactionCount === "number") transactionCount = stats.transactionCount;
+      }
+    } catch {
+      // REST stats endpoint is optional.
+    }
+    return {
+      graphqlUrl,
+      ...(height !== undefined ? { blockHeight: height } : {}),
+      ...(transactionCount !== undefined ? { transactionCount } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Discovers a custom Chainweb node's network ID, chain list, and optional indexer. */
 export async function discoverNode(rawUrl: string): Promise<DiscoveredNode> {
   const url = rawUrl.trim().replace(/\/+$/, "");
-  const res = await fetch(`${url}/info`, { headers: { accept: "application/json" } });
+  const [res, indexer] = await Promise.all([
+    fetch(`${url}/info`, { headers: { accept: "application/json" } }),
+    probeIndexer(url),
+  ]);
   if (!res.ok) {
     throw new Error(`GET ${url}/info failed with HTTP ${String(res.status)}`);
   }
@@ -52,7 +96,12 @@ export async function discoverNode(rawUrl: string): Promise<DiscoveredNode> {
     .map((c) => Number.parseInt(c, 10))
     .filter((n) => Number.isFinite(n))
     .sort((a, b) => a - b);
-  return { id, url, chains: chains.length > 0 ? chains : [0] };
+  return {
+    id,
+    url,
+    chains: chains.length > 0 ? chains : [0],
+    ...(indexer !== undefined ? { indexer } : {}),
+  };
 }
 
 /** Resolves a `RemoteTarget` into a `@pact-toolbox/wasm` `Network`. */
@@ -80,6 +129,16 @@ async function postLocalRaw(
   const body = await res.text();
   if (!res.ok) {
     throw new Error(body || `HTTP ${String(res.status)} on /local`);
+  }
+  if (preflight) {
+    try {
+      const parsed = JSON.parse(body) as { preflightResult?: unknown };
+      if (parsed !== null && typeof parsed === "object" && parsed.preflightResult !== undefined) {
+        return JSON.stringify(parsed.preflightResult);
+      }
+    } catch {
+      // Fall through to raw body when response is already a bare CommandResult.
+    }
   }
   return body;
 }

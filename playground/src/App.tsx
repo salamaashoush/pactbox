@@ -146,7 +146,7 @@ import {
 import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
-import { NetworkSwitcher } from "./views/NetworkSwitcher.tsx";
+import { NetworkSwitcher, type NetworkTarget } from "./views/NetworkSwitcher.tsx";
 import {
   type PactCompletionItem,
   PactConsole,
@@ -247,10 +247,7 @@ type Bottom = "console" | "problems" | "output" | "transactions";
 type Pick = "example" | "chain" | "account" | "module" | "network";
 
 /** Where the playground reads and calls: the in-browser network, or a real one. */
-type Target =
-  | { kind: "local" }
-  | { kind: "public"; id: string; count: number }
-  | { kind: "custom"; url: string; id: string; chains: readonly number[] };
+type Target = NetworkTarget;
 
 const PICKS: Record<Pick, { title: string; placeholder: string }> = {
   example: { title: "Open example", placeholder: "Open an example" },
@@ -1702,9 +1699,40 @@ function Playground() {
     void (async () => {
       try {
         await session.call("setFiles", [filesOf(fs)]);
+        const activeTarget = target();
         const chosenNet = selectedDeployNetwork();
         let next: DeployReport;
-        if (chosenNet !== undefined && chosenNet.kind === "remote") {
+        if (activeTarget.kind === "custom") {
+          const remoteTarget: RemoteTarget = {
+            id: activeTarget.id,
+            url: activeTarget.url,
+            chains: activeTarget.chains,
+          };
+          const projectName = (() => {
+            const dev = network();
+            return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
+          })();
+          const netName = chosenNet?.name ?? (deployNetwork() || "local");
+          const planned = await remoteDeploy(
+            session,
+            wallet,
+            netName,
+            remoteTarget,
+            projectName,
+            true,
+            () => {},
+          );
+          if ("outcomes" in planned) setReport(planned);
+          next = await remoteDeploy(
+            session,
+            wallet,
+            netName,
+            remoteTarget,
+            projectName,
+            false,
+            land,
+          );
+        } else if (chosenNet !== undefined && chosenNet.kind === "remote") {
           const remoteTarget: RemoteTarget = {
             id: chosenNet.networkId,
             url: chosenNet.url ?? undefined,
@@ -2462,9 +2490,18 @@ function Playground() {
     if (given === "") return;
     try {
       const info = await discoverNode(given);
-      selectTarget({ kind: "custom", url: info.url, id: info.id, chains: info.chains });
+      selectTarget({
+        kind: "custom",
+        url: info.url,
+        id: info.id,
+        chains: info.chains,
+        ...(info.indexer !== undefined ? { indexer: info.indexer } : {}),
+      });
+      const indexerNote = info.indexer
+        ? ` · GraphQL indexer${info.indexer.blockHeight !== undefined ? ` (block #${String(info.indexer.blockHeight)})` : ""}`
+        : "";
       toast(`Connected to ${info.id}`, {
-        description: `${String(info.chains.length)} chains at ${info.url}`,
+        description: `${String(info.chains.length)} chains at ${info.url}${indexerNote}`,
       });
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
@@ -2852,9 +2889,30 @@ function Playground() {
     void (async () => {
       try {
         await session.call("setFiles", [filesOf(fs)]);
+        const activeTarget = target();
         const chosenNet = selectedDeployNetwork();
         let next: DeployReport;
-        if (chosenNet !== undefined && chosenNet.kind === "remote") {
+        if (activeTarget.kind === "custom") {
+          const remoteTarget: RemoteTarget = {
+            id: activeTarget.id,
+            url: activeTarget.url,
+            chains: activeTarget.chains,
+          };
+          const projectName = (() => {
+            const dev = network();
+            return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
+          })();
+          const netName = chosenNet?.name ?? (deployNetwork() || "local");
+          next = await remoteDeploy(
+            session,
+            wallet,
+            netName,
+            remoteTarget,
+            projectName,
+            true,
+            () => {},
+          );
+        } else if (chosenNet !== undefined && chosenNet.kind === "remote") {
           const remoteTarget: RemoteTarget = {
             id: chosenNet.networkId,
             url: chosenNet.url ?? undefined,
@@ -2915,8 +2973,13 @@ function Playground() {
     return t.id || t.url.replace(/^https?:\/\//, "");
   };
 
+  const isDevTarget = () => {
+    const t = target();
+    return t.kind === "local" || (t.kind === "custom" && t.id === "development");
+  };
+
   const faucetFn = () =>
-    target().kind === "local" ||
+    isDevTarget() ||
     (target().kind === "public" && (target() as { id: string }).id === "testnet06")
       ? fundFromFaucet
       : undefined;
@@ -3028,7 +3091,7 @@ function Playground() {
               />
               <WalletSwitcher
                 wallet={wallet}
-                accounts={target().kind === "local" ? accounts() : []}
+                accounts={isDevTarget() ? accounts() : []}
                 activeAccount={account()}
                 chains={chains()}
                 chain={chain()}
@@ -3269,7 +3332,7 @@ function Playground() {
               >
                 <WalletView
                   wallet={wallet}
-                  accounts={target().kind === "local" ? accounts() : []}
+                  accounts={isDevTarget() ? accounts() : []}
                   chains={chains()}
                   chain={chain()}
                   activeAccount={account()}

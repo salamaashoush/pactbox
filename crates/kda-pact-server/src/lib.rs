@@ -297,6 +297,13 @@ pub fn serve_node_blocking(config: &NodeConfig) -> Result<(), ServerError> {
           "pact server: API at http://{addr}/chainweb/0.0/{}/chain/0/pact/api/v1",
           config.network_id
         );
+        if let Some(idx) = &config.indexer {
+          let _ = writeln!(
+            out,
+            "pact server: indexer GraphQL at http://{addr}/graphql{}",
+            if idx.rest { " (REST /stats, /txs enabled)" } else { "" }
+          );
+        }
         let _ = out.flush();
       }
       server.run().await

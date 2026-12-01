@@ -283,9 +283,6 @@ impl Playground {
       .iter()
       .find(|(n, _)| n.as_str() == network)
       .ok_or_else(|| BindingError::toolchain(format!("pact.toml has no network {network}")))?;
-    if !matches!(net.kind, NetworkKind::Remote(_)) {
-      return Err(BindingError::toolchain(format!("{network} is not a remote network")));
-    }
     let project_name = project.manifest.project.as_ref().map_or("", |p| p.name.as_str());
     let keys = remote_key_ring(project_name, net, &self.signer_keys).map_err(BindingError::toolchain)?;
     let plan = build_plan(&project, name, &keys).map_err(BindingError::toolchain)?;

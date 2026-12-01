@@ -5,13 +5,14 @@ import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { Globe } from "@barqjs/lucide/icons/globe";
 import { Plus } from "@barqjs/lucide/icons/plus";
 
+import type { IndexerInfo } from "../pact/remote.ts";
 import type { PublicNetwork } from "../pact/protocol.ts";
 import { shell } from "../shell.ts";
 
 export type NetworkTarget =
   | { kind: "local" }
   | { kind: "public"; id: string; count: number }
-  | { kind: "custom"; url: string; id: string; chains: readonly number[] };
+  | { kind: "custom"; url: string; id: string; chains: readonly number[]; indexer?: IndexerInfo };
 
 export interface NetworkSwitcherProps {
   target: NetworkTarget;
@@ -258,11 +259,20 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
                       {props.target.kind === "custom" ? props.target.id : ""}
                     </span>
                     <span class={shell.optionDesc}>
-                      {props.target.kind === "custom" ? props.target.url : ""}
+                      {props.target.kind === "custom"
+                        ? props.target.indexer?.blockHeight !== undefined
+                          ? `${props.target.url} · block #${String(props.target.indexer.blockHeight)}`
+                          : props.target.url
+                        : ""}
                     </span>
                   </span>
                 </span>
-                <Check class={shell.optionCheck} aria-hidden="true" />
+                <span class={shell.optionRight}>
+                  <Show when={props.target.kind === "custom" && props.target.indexer !== undefined}>
+                    <span class={shell.optionTag}>Indexer</span>
+                  </Show>
+                  <Check class={shell.optionCheck} aria-hidden="true" />
+                </span>
               </div>
             </div>
           </Show>
