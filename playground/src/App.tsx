@@ -42,6 +42,7 @@ import {
   monaco,
   monacoLanguageClient,
 } from "@barqjs/arc/monaco";
+import { Terminal, type TerminalController } from "@barqjs/arc/terminal";
 import { place } from "@barqjs/arc/style";
 import {
   type Child,
@@ -87,6 +88,7 @@ import {
 } from "@barqjs/ui/resizable";
 
 import { EXAMPLES } from "./examples/index.ts";
+import { createPactTerminalBackend } from "./pact/cli.ts";
 import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
 import type {
@@ -199,7 +201,7 @@ function serverSettings(settings: Settings): unknown {
 }
 
 type View = "explorer" | "modules" | "search" | "tests" | "deploy" | "wallet";
-type Bottom = "console" | "problems" | "output" | "transactions";
+type Bottom = "terminal" | "console" | "problems" | "output" | "transactions";
 type Pick = "example" | "chain" | "account" | "module" | "network";
 
 /** Where the playground reads and calls: the in-browser network, or a real one. */
@@ -377,11 +379,13 @@ function Playground() {
 
   const first = EXAMPLES[0]!;
   const fs = virtualFs(exampleTree(first.id));
+  const terminalBackend = createPactTerminalBackend(fs, session);
+  let terminalCtrl: TerminalController | undefined;
   const [example, setExample] = createSignal(first.id);
   const [open, setOpen] = createSignal<string[]>([first.entry]);
   const [active, setActive] = createSignal<string | undefined>(first.entry);
   const [view, setView] = createSignal<View>("explorer");
-  const [bottom, setBottom] = createSignal<Bottom>("console");
+  const [bottom, setBottom] = createSignal<Bottom>("terminal");
   const [tests, setTests] = createSignal<TestNode[]>([]);
   const [running, setRunning] = createSignal(false);
   const [cursor, setCursor] = createSignal<StatusCursor>({
@@ -1295,6 +1299,14 @@ function Playground() {
         })),
         { label: "Toggle side bar", keys: "mod+b", onSelect: toggleSide },
         { label: "Toggle panel", keys: "mod+j", onSelect: togglePanel },
+        {
+          label: "Show Terminal",
+          keys: "g x",
+          onSelect: () => {
+            showPanel("terminal");
+            terminalCtrl?.focus();
+          },
+        },
         {
           label: "Show Console",
           keys: "g c",
@@ -2403,6 +2415,7 @@ function Playground() {
                     selectedKey={bottom()}
                     onSelectionChange={(id) => setBottom(id as Bottom)}
                     items={[
+                      { id: "terminal", label: "Terminal" },
                       { id: "console", label: "Console" },
                       {
                         id: "problems",
@@ -2420,19 +2433,25 @@ function Playground() {
                       <>
                         <IconButton
                           label={
-                            bottom() === "transactions"
-                              ? "Clear transactions"
-                              : "Clear output"
+                            bottom() === "terminal"
+                              ? "Clear terminal"
+                              : bottom() === "transactions"
+                                ? "Clear transactions"
+                                : "Clear output"
                           }
                           size="sm"
                           tooltipSide="bottom"
                           isDisabled={
-                            bottom() === "transactions"
-                              ? transactions().length === 0
-                              : bottom() !== "output" || output().length === 0
+                            bottom() === "terminal"
+                              ? false
+                              : bottom() === "transactions"
+                                ? transactions().length === 0
+                                : bottom() !== "output" || output().length === 0
                           }
                           onPress={() => {
-                            if (bottom() === "transactions") {
+                            if (bottom() === "terminal") {
+                              terminalCtrl?.clear();
+                            } else if (bottom() === "transactions") {
                               setTransactions([]);
                               saveTransactions([]);
                               setTransaction(undefined);
@@ -2466,7 +2485,17 @@ function Playground() {
                     }
                   >
                     {(tab) =>
-                      tab.id === "console" ? (
+                      tab.id === "terminal" ? (
+                        <Terminal
+                          label="Pact Terminal"
+                          flush
+                          minHeight="100%"
+                          backend={terminalBackend}
+                          onReady={(ctrl) => {
+                            terminalCtrl = ctrl;
+                          }}
+                        />
+                      ) : tab.id === "console" ? (
                         <Repl
                           aria-label="Pact REPL"
                           title={false}

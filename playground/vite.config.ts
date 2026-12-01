@@ -33,6 +33,7 @@ export default defineConfig({
       "@barqjs/server",
       "@barqjs/ui",
       "@barqjs/web",
+      "ghostty-web",
       "monaco-editor",
       "@pact-toolbox/dev-wallet",
       "@pact-toolbox/wallet",
