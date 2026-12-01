@@ -13,7 +13,7 @@ use kda_pact_network::{Miner, MiningPolicy};
 use kda_pact_project::{
   DeployOptions, Genesis, Mining, NetworkKind, ProjectFiles, Report, dev_accounts, find_root, stamps,
 };
-use kda_pact_server::{AccessLog, MiningMode, NodeConfig, NodeIndex, spawn_node};
+use kda_pact_server::{AccessLog, DevEvents, MiningMode, NodeConfig, NodeIndex, spawn_dev_node};
 use serde_json::json;
 
 use crate::deploy::{network, print};
@@ -44,7 +44,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   let root = find_root(&cwd).ok_or_else(|| format!("no pact.toml in {} or above it", cwd.display()))?;
   // Taken before the files are read, so that an edit made while the
   // network starts and the first deploy runs is deployed after it.
-  let mut seen = stamps(&root);
+  let seen = stamps(&root);
   let files = ProjectFiles::load(&root).map_err(|e| e.to_string())?;
   let name = network(&files.manifest, args.network.as_deref(), true)?;
   let net = files.manifest.networks[&name].clone();
@@ -91,7 +91,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   if let Some(index) = &config.indexer {
     fresh(&index.database)?;
   }
-  let addr = spawn_node(&config, log).map_err(|e| e.to_string())?;
+  let (addr, events) = spawn_dev_node(&config, log).map_err(|e| e.to_string())?;
   let url = format!("http://{addr}");
   crate::outln!(
     "Serving {} chains of `development` at {url}/chainweb/0.0/development",
@@ -115,7 +115,8 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
     url: Some(url.clone()),
     ..DeployOptions::default()
   };
-  let mut namespace = redeploy(&files, &name, &options, style);
+  let mut revision: u64 = 0;
+  let namespace = redeploy(&files, &name, &options, style, &events, &mut revision);
   let dev = Dev {
     url: &url,
     graphql: graphql.as_deref(),
@@ -124,42 +125,98 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   };
   write_dev_json(&root, &dev, namespace.as_deref())?;
   crate::outln!("Watching for changes; Ctrl-C stops the network.");
-  loop {
-    std::thread::sleep(WATCH);
-    let now = stamps(&root);
-    if now == seen {
-      continue;
-    }
-    seen = now;
-    match ProjectFiles::load(&root) {
-      Ok(files) => {
-        let deployed = redeploy(&files, &name, &options, style);
-        if deployed.is_some() && deployed != namespace {
-          namespace = deployed;
-          write_dev_json(&root, &dev, namespace.as_deref())?;
-        }
-      },
-      Err(e) => eprintln!("pact: {e}"),
+  let mut watcher = Watcher {
+    root: &root,
+    network: &name,
+    options: &options,
+    style,
+    dev: &dev,
+    events: &events,
+    seen,
+    namespace,
+    revision,
+  };
+  watcher.run()
+}
+
+struct Watcher<'a> {
+  root: &'a std::path::Path,
+  network: &'a str,
+  options: &'a DeployOptions,
+  style: Style,
+  dev: &'a Dev<'a>,
+  events: &'a DevEvents,
+  seen: std::collections::BTreeMap<String, std::time::SystemTime>,
+  namespace: Option<String>,
+  revision: u64,
+}
+
+impl Watcher<'_> {
+  fn run(&mut self) -> Result<(), String> {
+    loop {
+      std::thread::sleep(WATCH);
+      let now = stamps(self.root);
+      if now == self.seen {
+        continue;
+      }
+      self.seen = now;
+      match ProjectFiles::load(self.root) {
+        Ok(files) => {
+          let deployed = redeploy(
+            &files,
+            self.network,
+            self.options,
+            self.style,
+            self.events,
+            &mut self.revision,
+          );
+          if deployed.is_some() && deployed != self.namespace {
+            self.namespace = deployed;
+            write_dev_json(self.root, self.dev, self.namespace.as_deref())?;
+          }
+        },
+        Err(e) => {
+          eprintln!("pact: {e}");
+          self.events.failed(None, None, None, e.to_string());
+        },
+      }
     }
   }
 }
 
 /// Deploys and prints what happened; the namespace deployed into.
-fn redeploy(files: &ProjectFiles, network: &str, options: &DeployOptions, style: Style) -> Option<String> {
+fn redeploy(
+  files: &ProjectFiles,
+  network: &str,
+  options: &DeployOptions,
+  style: Style,
+  events: &DevEvents,
+  revision: &mut u64,
+) -> Option<String> {
   let input = match kda_pact_packages::plan_input(&files.root, &files.manifest, network) {
     Ok(i) => i,
     Err(e) => {
       eprintln!("pact: {e}");
+      events.failed(None, None, None, e);
       return None;
     },
   };
   match kda_pact_project::deploy(files, network, options, &crate::deploy::secrets(), input) {
     Ok(report) => {
       print_changes(&report, style);
+      *revision += 1;
+      let modules: Vec<String> = report
+        .outcomes
+        .iter()
+        .filter(|o| o.status != kda_pact_project::Status::Skipped)
+        .map(|o| o.step.clone())
+        .collect();
+      events.deployed(*revision, modules);
       report.namespace
     },
     Err(e) => {
       eprintln!("pact: {e}");
+      events.failed(None, None, None, e.to_string());
       None
     },
   }

@@ -34,6 +34,7 @@ mod install;
 mod network;
 #[cfg(feature = "rest")]
 mod rest;
+mod snapshot;
 mod tx;
 
 pub use chain::{Block, Chain, ChainSnapshot, ChainSpv};
@@ -46,4 +47,5 @@ pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
 pub use network::{Backend, BlockTime, Mining, Network, NetworkConfig, NetworkError, NetworkSnapshot};
 #[cfg(feature = "rest")]
 pub use rest::NetworkBackend;
+pub use snapshot::SnapshotId;
 pub use tx::{Tx, cap};

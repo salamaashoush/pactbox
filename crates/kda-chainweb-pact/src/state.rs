@@ -17,8 +17,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use kda_pact_db::{
-  DbError, DefPactState, ExecutionMode, LegacyNatives, MemoryDb, Namespace, PactDb, RowData, StoredModule, TxId, TxLog,
-  WriteType,
+  DbError, DefPactState, ExecutionMode, LegacyNatives, MemoryDb, MemorySegment, Namespace, PactDb, RowData,
+  StoredModule, TxId, TxLog, WriteType,
 };
 use kda_pact_value::{DefPactId, Hash, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, TableName, Text};
 use kda_pact_vm::{Machine, SpvSupport, TxEnv};
@@ -237,6 +237,22 @@ impl PactDb for BlockDb {
   fn clone_memory(&self) -> Option<MemoryDb> {
     self.inner.borrow().clone_memory()
   }
+
+  fn rewind_memory(&mut self, at: TxId) -> Result<Option<MemorySegment>, DbError> {
+    let seg = self.inner.borrow_mut().rewind_memory(at)?;
+    if seg.is_some() {
+      *self.cache.borrow_mut() = BlockCache::default();
+    }
+    Ok(seg)
+  }
+
+  fn replay_memory(&mut self, segment: &MemorySegment) -> Result<bool, DbError> {
+    let ok = self.inner.borrow_mut().replay_memory(segment)?;
+    if ok {
+      *self.cache.borrow_mut() = BlockCache::default();
+    }
+    Ok(ok)
+  }
 }
 
 /// A chain's Pact state: its database and the Pact 5 evaluator over it.
@@ -273,6 +289,28 @@ impl PactState {
   #[must_use]
   pub fn clone_memory(&self) -> Option<MemoryDb> {
     self.db.inner.borrow().clone_memory()
+  }
+
+  /// Permanently rewinds an in-memory database to `at`, returning the undone
+  /// writes for [`PactState::replay_memory`], or `Ok(None)` for non-memory
+  /// backends.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope is open, `at` is in the future, or history is off.
+  pub fn rewind_memory(&mut self, at: TxId) -> Result<Option<MemorySegment>, DbError> {
+    self.db.rewind_memory(at)
+  }
+
+  /// Fast-forwards an in-memory database using a segment returned by
+  /// [`PactState::rewind_memory`].
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope is open, or the database is not at the segment's
+  /// starting transaction id.
+  pub fn replay_memory(&mut self, segment: &MemorySegment) -> Result<bool, DbError> {
+    self.db.replay_memory(segment)
   }
 
   /// SPV verification for the block being run: proofs must lead to a

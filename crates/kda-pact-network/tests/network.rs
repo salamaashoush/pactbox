@@ -947,4 +947,257 @@ mod tests {
     assert_eq!(query(&mut first, C0), query(&mut second, C0));
     assert_eq!(query(&mut first, ChainId(19)), query(&mut second, ChainId(19)));
   }
+
+  #[test]
+  fn revert_matches_clean_network_row_for_row_across_twenty_chains() {
+    let config = || NetworkConfig {
+      version: ChainwebVersion::development(),
+      genesis: true,
+      packages: kda_pact_network::prelude(),
+      ..NetworkConfig::development()
+    };
+    let clean = Network::new(config()).expect("clean 20-chain network");
+    let mut net = Network::new(config()).expect("working 20-chain network");
+
+    let base = net.take_snapshot().expect("snapshot on memory backend");
+    let sender = ACCOUNTS[0];
+    let key: [u8; 32] = decode_base16(sender.secret_key.as_bytes()).unwrap().try_into().unwrap();
+    let tx = Tx::exec("(coin.transfer \"sender00\" \"sender01\" 12.5)")
+      .sender(sender.name)
+      .signed_by(
+        sender.public_key,
+        key,
+        vec![
+          cap("coin.GAS", vec![]).unwrap(),
+          cap(
+            "coin.TRANSFER",
+            vec![string("sender00"), string("sender01"), dec("12.5")],
+          )
+          .unwrap(),
+        ],
+      );
+    let results = net.send_all(&tx).expect("transfer on all 20 chains");
+    assert_eq!(results.len(), 20);
+    let sent_key = results[0].req_key.hash().unwrap();
+    assert!(net.poll(C0, &sent_key).is_some());
+
+    // Revert back to `base`: every table on every chain matches `clean` row for row.
+    net.revert_snapshot(base).expect("revert");
+    assert!(net.poll(C0, &sent_key).is_none());
+    for cid in 0..20 {
+      let c = ChainId(cid);
+      assert_eq!(
+        net.chain(c).unwrap().height(),
+        clean.chain(c).unwrap().height(),
+        "height mismatch on chain {cid}"
+      );
+      assert_eq!(
+        net.chain(c).unwrap().dump_tables(),
+        clean.chain(c).unwrap().dump_tables(),
+        "table state mismatch on chain {cid}"
+      );
+    }
+
+    // Re-sending the exact same command after revert succeeds (mempool forgot it).
+    ok(&net.send(C0, &tx).expect("re-send after revert"));
+    // Non-consuming: reverting to `base` a second time still works.
+    net.revert_snapshot(base).expect("second revert");
+    assert_eq!(
+      net.chain(C0).unwrap().dump_tables(),
+      clean.chain(C0).unwrap().dump_tables()
+    );
+  }
+
+  #[test]
+  fn snapshot_replay_branches_support_load_fixture_and_release() {
+    let mut net = development_network();
+    let base = net.take_snapshot().unwrap();
+    let sender = ACCOUNTS[0];
+    let key: [u8; 32] = decode_base16(sender.secret_key.as_bytes()).unwrap().try_into().unwrap();
+    let transfer = |amount: &str| {
+      Tx::exec(format!("(coin.transfer \"sender00\" \"sender01\" {amount})"))
+        .sender(sender.name)
+        .signed_by(
+          sender.public_key,
+          key,
+          vec![
+            cap("coin.GAS", vec![]).unwrap(),
+            cap(
+              "coin.TRANSFER",
+              vec![string("sender00"), string("sender01"), dec(amount)],
+            )
+            .unwrap(),
+          ],
+        )
+    };
+    let local_bal = |net: &mut Network| -> String {
+      let cmd = net.command(C0, &Tx::exec("(coin.get-balance \"sender01\")")).unwrap();
+      match net.local(C0, &cmd, LocalOptions::default()).unwrap() {
+        LocalResult::Legacy(r) => ok(&r).to_stable_json(),
+        other => panic!("{other:?}"),
+      }
+    };
+
+    // Fixture A: +10.0
+    ok(&net.send(C0, &transfer("10.0")).unwrap());
+    let snap_a = net.take_snapshot().unwrap();
+    let tables_a = net.chain(C0).unwrap().dump_tables();
+    assert_eq!(local_bal(&mut net), "110000010");
+
+    // Test 1 mutates past fixture A (+5.0) and reverts to base (detaching snap_a).
+    ok(&net.send(C0, &transfer("5.0")).unwrap());
+    assert_eq!(local_bal(&mut net), "110000015");
+    net.revert_snapshot(base).unwrap();
+    assert_eq!(local_bal(&mut net), "110000000");
+
+    // Fixture B on another branch: +25.0
+    ok(&net.send(C0, &transfer("25.0")).unwrap());
+    let snap_b = net.take_snapshot().unwrap();
+    let tables_b = net.chain(C0).unwrap().dump_tables();
+    assert_eq!(local_bal(&mut net), "110000025");
+
+    // Fast-forward back to Fixture A (rewinds B, replays A).
+    net.revert_snapshot(snap_a).unwrap();
+    assert_eq!(local_bal(&mut net), "110000010");
+    assert_eq!(net.chain(C0).unwrap().dump_tables(), tables_a);
+
+    // Mutate past Fixture A, then jump to Fixture B!
+    ok(&net.send(C0, &transfer("3.0")).unwrap());
+    net.revert_snapshot(snap_b).unwrap();
+    assert_eq!(local_bal(&mut net), "110000025");
+    assert_eq!(net.chain(C0).unwrap().dump_tables(), tables_b);
+
+    // Release snap_a -> reverting to it now fails with UnknownSnapshot.
+    assert!(net.release_snapshot(snap_a));
+    assert!(!net.release_snapshot(snap_a));
+    assert!(matches!(
+      net.revert_snapshot(snap_a),
+      Err(kda_pact_network::NetworkError::UnknownSnapshot(_))
+    ));
+  }
+
+  #[test]
+  fn forks_diverge_independently_and_sqlite_refuses_snapshots() {
+    let base = development_network();
+    let mut fork_a = base.fork().expect("fork A");
+    let mut fork_b = base.fork().expect("fork B");
+    let sender = ACCOUNTS[0];
+    let key: [u8; 32] = decode_base16(sender.secret_key.as_bytes()).unwrap().try_into().unwrap();
+    let xfer = |to: &str, amt: &str| {
+      Tx::exec(format!("(coin.transfer \"sender00\" \"{to}\" {amt})"))
+        .sender(sender.name)
+        .signed_by(
+          sender.public_key,
+          key,
+          vec![
+            cap("coin.GAS", vec![]).unwrap(),
+            cap("coin.TRANSFER", vec![string("sender00"), string(to), dec(amt)]).unwrap(),
+          ],
+        )
+    };
+    ok(&fork_a.send(C0, &xfer("sender01", "7.0")).unwrap());
+    ok(&fork_b.send(C0, &xfer("sender02", "9.0")).unwrap());
+    assert_eq!(balance(&mut fork_a, C0, "sender01"), "110000007");
+    assert_eq!(balance(&mut fork_a, C0, "sender02"), "120000000");
+    assert_eq!(balance(&mut fork_b, C0, "sender01"), "110000000");
+    assert_eq!(balance(&mut fork_b, C0, "sender02"), "120000009");
+
+    // SQLite backend refuses snapshots and forks clearly.
+    let dir = std::env::temp_dir().join(format!("pact-net-snap-sqlite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut sq = Network::new(NetworkConfig {
+      version: ChainwebVersion::development_with(ChainGraph::pair()),
+      backend: Backend::Sqlite(dir.clone()),
+      genesis: false,
+      settings: ExecSettings::permissive(),
+      ..NetworkConfig::development()
+    })
+    .unwrap();
+    assert!(matches!(
+      sq.take_snapshot(),
+      Err(kda_pact_network::NetworkError::SnapshotsRequireMemory)
+    ));
+    assert!(matches!(
+      sq.fork(),
+      Err(kda_pact_network::NetworkError::SnapshotsRequireMemory)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn clock_advance_and_set_move_block_time_and_revert_with_snapshot() {
+    let mut net = Network::new(NetworkConfig {
+      version: ChainwebVersion::development_with(ChainGraph::pair()),
+      block_time: BlockTime::WallClock,
+      ..NetworkConfig::development()
+    })
+    .unwrap();
+    let snap = net.take_snapshot().unwrap();
+    let t0 = net.chain(C0).unwrap().head().header.creation_time();
+
+    // Advance by 1 day (86_400 seconds).
+    let t1 = net.advance_time(86_400).unwrap();
+    assert!(t1 >= t0 + 86_400 * 1_000_000);
+    assert_eq!(net.chain(C0).unwrap().head().header.creation_time(), t1);
+
+    // Setting time before head is refused.
+    assert!(matches!(
+      net.set_time(t0),
+      Err(kda_pact_network::NetworkError::TimeBeforeHead { .. })
+    ));
+
+    // Setting a future time succeeds.
+    let target = t1 + 3_600 * 1_000_000;
+    let t2 = net.set_time(target).unwrap();
+    assert_eq!(t2, target);
+
+    // Reverting restores the original head time and clock offset.
+    net.revert_snapshot(snap).unwrap();
+    assert_eq!(net.chain(C0).unwrap().head().header.creation_time(), t0);
+    assert!(net.now() < t0 + 60 * 1_000_000);
+  }
+
+  #[test]
+  fn twenty_chain_revert_after_transfers_on_all_chains_is_fast() {
+    let mut net = Network::new(NetworkConfig {
+      version: ChainwebVersion::development(),
+      genesis: true,
+      packages: kda_pact_network::prelude(),
+      ..NetworkConfig::development()
+    })
+    .expect("20-chain network");
+    let base = net.take_snapshot().unwrap();
+    let sender = ACCOUNTS[0];
+    let key: [u8; 32] = decode_base16(sender.secret_key.as_bytes()).unwrap().try_into().unwrap();
+    let tx = Tx::exec("(coin.transfer \"sender00\" \"sender01\" 1.0)")
+      .sender(sender.name)
+      .signed_by(
+        sender.public_key,
+        key,
+        vec![
+          cap("coin.GAS", vec![]).unwrap(),
+          cap(
+            "coin.TRANSFER",
+            vec![string("sender00"), string("sender01"), dec("1.0")],
+          )
+          .unwrap(),
+        ],
+      );
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..5 {
+      net.send_all(&tx).expect("transfer on all 20 chains");
+      let t0 = std::time::Instant::now();
+      net.revert_snapshot(base).expect("revert");
+      let dt = t0.elapsed();
+      if dt < best {
+        best = dt;
+      }
+    }
+    eprintln!("20-chain revert (after transfer on all 20 chains): best = {best:?}");
+    #[cfg(not(debug_assertions))]
+    assert!(
+      best < std::time::Duration::from_millis(1),
+      "expected < 1ms revert in release, got {best:?}"
+    );
+  }
 }

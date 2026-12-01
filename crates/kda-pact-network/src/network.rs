@@ -32,6 +32,7 @@ use kda_pact_vm::{ChainData, PactError};
 use crate::chain::{Chain, ChainSnapshot};
 use crate::genesis;
 use crate::install::{LocalPackage, operator_keyset};
+use crate::snapshot::{NetworkDelta, SnapshotId, SnapshotNode, SnapshotStore};
 use crate::tx::Tx;
 
 /// Where each chain keeps its Pact state.
@@ -139,6 +140,15 @@ pub enum NetworkError {
     file: String,
     error: String,
   },
+  /// Snapshots and forks are supported only on the in-memory backend.
+  SnapshotsRequireMemory,
+  /// A snapshot id that was never created or was released.
+  UnknownSnapshot(SnapshotId),
+  /// Setting the clock before the latest block's creation time.
+  TimeBeforeHead {
+    requested: i64,
+    head: i64,
+  },
 }
 
 impl fmt::Display for NetworkError {
@@ -157,6 +167,11 @@ impl fmt::Display for NetworkError {
       Self::Invalid(e) => write!(f, "{e}"),
       Self::PackagesWithoutGenesis => f.write_str("packages are installed after genesis, and there is none"),
       Self::Install { chain, file, error } => write!(f, "chain {chain}: installing {file} failed: {error}"),
+      Self::SnapshotsRequireMemory => f.write_str("snapshots and forks require the in-memory backend (not SQLite)"),
+      Self::UnknownSnapshot(id) => write!(f, "unknown snapshot id: {id}"),
+      Self::TimeBeforeHead { requested, head } => {
+        write!(f, "cannot set time ({requested}) before the latest block ({head})")
+      },
     }
   }
 }
@@ -172,9 +187,48 @@ impl From<ProofError> for NetworkError {
 /// An independent, thread-safe snapshot of an entire in-memory [`Network`].
 #[derive(Clone, Debug)]
 pub struct NetworkSnapshot {
+  pub(crate) version: ChainwebVersion,
+  pub(crate) settings: ExecSettings,
+  pub(crate) block_time: BlockTime,
+  pub(crate) mining: Mining,
+  pub(crate) miner: Miner,
+  pub(crate) limits: Limits,
+  pub(crate) spv_proof_window: Option<u64>,
   pub(crate) chains: Vec<ChainSnapshot>,
   pub(crate) simulated: Duration,
   pub(crate) nonces: u64,
+  pub(crate) clock_offset_micros: i64,
+}
+
+impl NetworkSnapshot {
+  /// Materializes an independent [`Network`] from this snapshot on the current
+  /// thread.
+  #[must_use]
+  pub fn to_network(&self) -> Network {
+    let chains = self
+      .version
+      .graph
+      .chains()
+      .zip(&self.chains)
+      .map(|(cid, cs)| Chain::from_snapshot(cid, self.version.clone(), self.spv_proof_window, cs))
+      .collect();
+    let mut network = Network {
+      version: self.version.clone(),
+      settings: self.settings.clone(),
+      schedule: None,
+      simulated: self.simulated,
+      block_time: self.block_time,
+      miner: self.miner.clone(),
+      limits: self.limits.clone(),
+      spv_proof_window: self.spv_proof_window,
+      chains,
+      nonces: self.nonces,
+      clock_offset_micros: self.clock_offset_micros,
+      snapshots: SnapshotStore::default(),
+    };
+    network.set_mining(self.mining);
+    network
+  }
 }
 
 /// Pre-executed development genesis state for chain 0 and chains 1..19.
@@ -395,6 +449,10 @@ pub struct Network {
   spv_proof_window: Option<u64>,
   chains: Vec<Chain>,
   nonces: u64,
+  /// Offset added to the wall clock for time-traveling tests (`advance_time` / `set_time`).
+  clock_offset_micros: i64,
+  /// Non-consuming snapshot tree with replayable branches.
+  snapshots: SnapshotStore,
 }
 
 impl Network {
@@ -432,24 +490,7 @@ impl Network {
         .get(&key)
         .cloned()
     {
-      let chains = version
-        .graph
-        .chains()
-        .zip(&snap.chains)
-        .map(|(cid, cs)| Chain::from_snapshot(cid, version.clone(), spv_proof_window, cs))
-        .collect();
-      let mut network = Self {
-        version,
-        settings,
-        schedule: None,
-        simulated: snap.simulated,
-        block_time,
-        miner,
-        limits,
-        spv_proof_window,
-        chains,
-        nonces: snap.nonces,
-      };
+      let mut network = snap.to_network();
       network.set_mining(mining);
       return Ok(network);
     }
@@ -466,6 +507,8 @@ impl Network {
       spv_proof_window,
       chains,
       nonces: 0,
+      clock_offset_micros: 0,
+      snapshots: SnapshotStore::default(),
     };
     let reward = network.reward();
     for chain in &mut network.chains {
@@ -496,10 +539,31 @@ impl Network {
   pub fn snapshot(&self) -> Option<NetworkSnapshot> {
     let chains = self.chains.iter().map(Chain::snapshot).collect::<Option<Vec<_>>>()?;
     Some(NetworkSnapshot {
+      version: self.version.clone(),
+      settings: self.settings.clone(),
+      block_time: self.block_time,
+      mining: self.mining(),
+      miner: self.miner.clone(),
+      limits: self.limits.clone(),
+      spv_proof_window: self.spv_proof_window,
       chains,
       simulated: self.simulated,
       nonces: self.nonces,
+      clock_offset_micros: self.clock_offset_micros,
     })
+  }
+
+  /// Forks this in-memory network into an independent copy sharing no mutable
+  /// state with the original.
+  ///
+  /// # Errors
+  ///
+  /// [`NetworkError::SnapshotsRequireMemory`] when backed by SQLite.
+  pub fn fork(&self) -> Result<Self, NetworkError> {
+    self
+      .snapshot()
+      .map(|s| s.to_network())
+      .ok_or(NetworkError::SnapshotsRequireMemory)
   }
 
   /// Restores every chain in place from `snapshot`; returns `false` if the
@@ -513,7 +577,187 @@ impl Network {
     }
     self.simulated = snapshot.simulated;
     self.nonces = snapshot.nonces;
+    self.clock_offset_micros = snapshot.clock_offset_micros;
+    self.snapshots.clear();
+    self.set_mining(self.mining());
     true
+  }
+
+  /// Records a non-consuming restore point on an in-memory network. Any
+  /// pending unsealed commands are sealed first so the snapshot stands at a
+  /// clean block boundary.
+  ///
+  /// # Errors
+  ///
+  /// [`NetworkError::SnapshotsRequireMemory`] on SQLite, or mining fails.
+  pub fn take_snapshot(&mut self) -> Result<SnapshotId, NetworkError> {
+    if !self.chains.iter_mut().all(Chain::is_memory) {
+      return Err(NetworkError::SnapshotsRequireMemory);
+    }
+    if self.chains.iter().any(Chain::has_pending) {
+      self.mine()?;
+    }
+    let height = self.chains.first().map_or(0, Chain::height);
+    let open_tx_ids = self.chains.iter_mut().map(Chain::open_tx_id).collect();
+    let coinbases = self.chains.iter().map(Chain::coinbase_bytes).collect();
+    let mempools = self.chains.iter().map(Chain::mempool_clone).collect();
+    let node = SnapshotNode {
+      height,
+      open_tx_ids,
+      coinbases,
+      mempools,
+      clock_offset_micros: self.clock_offset_micros,
+      simulated: self.simulated,
+      nonces: self.nonces,
+      parent: None,
+      delta: None,
+    };
+    Ok(self.snapshots.record(node))
+  }
+
+  /// Reverts every chain to `id` in O(rewound writes), keeping intermediate
+  /// snapshots as replayable branches so a later revert can fast-forward back
+  /// into them (`loadFixture`). The snapshot `id` itself is not consumed.
+  ///
+  /// # Errors
+  ///
+  /// Unknown snapshot id, non-memory backend, or a database rewind error.
+  pub fn revert_snapshot(&mut self, id: SnapshotId) -> Result<(), NetworkError> {
+    let plan = self
+      .snapshots
+      .plan_revert(id)
+      .ok_or(NetworkError::UnknownSnapshot(id))?;
+    // First rewind from the live tip down to the highest active snapshot above
+    // `lca` (or directly to `lca` if none), discarding un-snapshotted work.
+    let top_target = plan.to_detach.last().copied().unwrap_or(plan.lca);
+    let _ = self.rewind_to_node(top_target)?;
+
+    // Detach every intermediate active snapshot above `lca` from top to bottom,
+    // saving the minimal forward delta between adjacent snapshots for replay.
+    for i in (0..plan.to_detach.len()).rev() {
+      let curr = plan.to_detach[i];
+      let prev = if i == 0 { plan.lca } else { plan.to_detach[i - 1] };
+      let delta = self.rewind_to_node(prev)?;
+      self.snapshots.attach_branch(curr, prev, delta);
+    }
+    self.snapshots.truncate_active_to(plan.lca);
+
+    // Fast-forward along the kept branch to `id` (if `id` was detached).
+    for step_id in plan.to_replay {
+      let delta = self
+        .snapshots
+        .take_replay(step_id)
+        .ok_or(NetworkError::UnknownSnapshot(step_id))?;
+      self.replay_network_delta(&delta)?;
+    }
+
+    self.set_mining(self.mining());
+    Ok(())
+  }
+
+  /// Forgets `id` (and any detached branches rooted at it). Returns `false` if
+  /// `id` was not known.
+  pub fn release_snapshot(&mut self, id: SnapshotId) -> bool {
+    self.snapshots.release(id)
+  }
+
+  fn rewind_to_node(&mut self, id: SnapshotId) -> Result<NetworkDelta, NetworkError> {
+    let node = self
+      .snapshots
+      .get(id)
+      .cloned()
+      .ok_or(NetworkError::UnknownSnapshot(id))?;
+    let mut chain_deltas = Vec::with_capacity(self.chains.len());
+    for (i, chain) in self.chains.iter_mut().enumerate() {
+      let Some(delta) = chain
+        .rewind_to(
+          node.height,
+          node.open_tx_ids[i],
+          node.coinbases[i].clone(),
+          node.mempools[i].clone(),
+        )
+        .map_err(|e| NetworkError::Database(chain.id(), format!("{e:?}")))?
+      else {
+        return Err(NetworkError::SnapshotsRequireMemory);
+      };
+      chain_deltas.push(delta);
+    }
+    let end_clock_offset_micros = std::mem::replace(&mut self.clock_offset_micros, node.clock_offset_micros);
+    let end_simulated = std::mem::replace(&mut self.simulated, node.simulated);
+    let end_nonces = std::mem::replace(&mut self.nonces, node.nonces);
+    Ok(NetworkDelta {
+      chains: chain_deltas,
+      end_clock_offset_micros,
+      end_simulated,
+      end_nonces,
+    })
+  }
+
+  fn replay_network_delta(&mut self, delta: &NetworkDelta) -> Result<(), NetworkError> {
+    for (chain, cdelta) in self.chains.iter_mut().zip(&delta.chains) {
+      let ok = chain
+        .replay_delta(cdelta)
+        .map_err(|e| NetworkError::Database(chain.id(), format!("{e:?}")))?;
+      if !ok {
+        return Err(NetworkError::SnapshotsRequireMemory);
+      }
+    }
+    self.clock_offset_micros = delta.end_clock_offset_micros;
+    self.simulated = delta.end_simulated;
+    self.nonces = delta.end_nonces;
+    Ok(())
+  }
+
+  fn max_head_time(&self) -> i64 {
+    self
+      .chains
+      .iter()
+      .map(|c| c.head().header.creation_time())
+      .max()
+      .unwrap_or(0)
+  }
+
+  /// Advances the network clock by `seconds` and seals a round so the next
+  /// block and `/local` reads observe the new time. Returns the new time in
+  /// microseconds since the POSIX epoch.
+  ///
+  /// # Errors
+  ///
+  /// Mining the round fails.
+  pub fn advance_time(&mut self, seconds: u64) -> Result<i64, NetworkError> {
+    let delta = i64::try_from(seconds).unwrap_or(i64::MAX).saturating_mul(1_000_000);
+    let target = match self.block_time {
+      BlockTime::WallClock => {
+        self.clock_offset_micros = self.clock_offset_micros.saturating_add(delta);
+        self.now().max(self.max_head_time().saturating_add(delta.max(1)))
+      },
+      BlockTime::Interval(_) => self.max_head_time().saturating_add(delta.max(1)),
+    };
+    self.mine_at(Some(target))?;
+    Ok(self.max_head_time())
+  }
+
+  /// Sets the network clock to `time_micros` (microseconds since the POSIX
+  /// epoch) and seals a round. Refuses a time earlier than any chain's latest
+  /// block (block times never go backwards).
+  ///
+  /// # Errors
+  ///
+  /// [`NetworkError::TimeBeforeHead`] or mining fails.
+  pub fn set_time(&mut self, time_micros: i64) -> Result<i64, NetworkError> {
+    let head = self.max_head_time();
+    if time_micros < head {
+      return Err(NetworkError::TimeBeforeHead {
+        requested: time_micros,
+        head,
+      });
+    }
+    if self.block_time == BlockTime::WallClock {
+      self.clock_offset_micros = time_micros.saturating_sub(wall_clock());
+    }
+    let sealed_time = time_micros.max(head.saturating_add(1));
+    self.mine_at(Some(sealed_time))?;
+    Ok(self.max_head_time())
   }
 
   /// Replaces the network's execution settings (e.g., switching between
@@ -644,11 +888,12 @@ impl Network {
   }
 
   /// The node's clock, in microseconds since the POSIX epoch: the system
-  /// clock, or with blocks at fixed intervals the next block's time.
+  /// clock (plus any test offset), or with blocks at fixed intervals the next
+  /// block's time.
   #[must_use]
   pub fn now(&self) -> i64 {
     match self.block_time {
-      BlockTime::WallClock => wall_clock(),
+      BlockTime::WallClock => wall_clock().saturating_add(self.clock_offset_micros),
       BlockTime::Interval(i) => self
         .chains
         .first()
@@ -840,11 +1085,15 @@ impl Network {
   /// A header whose fields Chainweb's arithmetic cannot compute; no chain
   /// is sealed then.
   pub fn mine(&mut self) -> Result<(), NetworkError> {
+    self.mine_at(None)
+  }
+
+  fn mine_at(&mut self, explicit_time: Option<i64>) -> Result<(), NetworkError> {
     let heads: Vec<BlockHeader> = self.chains.iter().map(|c| c.head().header.clone()).collect();
-    let now = match self.block_time {
-      BlockTime::WallClock => Some(wall_clock()),
+    let now = explicit_time.or_else(|| match self.block_time {
+      BlockTime::WallClock => Some(wall_clock().saturating_add(self.clock_offset_micros)),
       BlockTime::Interval(_) => None,
-    };
+    });
     let miner_data = self.miner.to_json().into_bytes();
     let mut sealed = Vec::with_capacity(self.chains.len());
     for chain in &self.chains {
@@ -857,10 +1106,9 @@ impl Network {
         .collect();
       let parent = &chain.head().header;
       let time = match (self.block_time, now) {
-        (BlockTime::Interval(i), _) => parent.creation_time().saturating_add(i),
-        (BlockTime::WallClock, now) => now
-          .unwrap_or(parent.creation_time())
-          .max(parent.creation_time().saturating_add(1)),
+        (_, Some(t)) => t.max(parent.creation_time().saturating_add(1)),
+        (BlockTime::Interval(i), None) => parent.creation_time().saturating_add(i),
+        (BlockTime::WallClock, None) => parent.creation_time().saturating_add(1),
       };
       let block = chain.build(miner_data.clone());
       let fields = child_fields(

@@ -17,7 +17,7 @@ use kda_chainweb_spv::{self as spv, HeaderOracle};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork};
 use kda_pact_api::{Command, CommandResult};
 use kda_pact_crypto::PactHash;
-use kda_pact_db::{DbError, DefPactExec, ExecutionMode, MemoryDb, TxId, WriteType};
+use kda_pact_db::{DbError, DefPactExec, ExecutionMode, MemoryDb, MemorySegment, TxId, WriteType};
 use kda_pact_num::Decimal;
 use kda_pact_value::{Field, KeySet, KeySetName, ModuleName, Object, PactValue, TableName, Text};
 use kda_pact_vm::{ChainData, Machine, PactError, SpvSupport};
@@ -55,6 +55,17 @@ pub struct ChainSnapshot {
   pub(crate) coinbase: Option<Vec<u8>>,
   pub(crate) located: BTreeMap<PactHash, (u64, usize)>,
   pub(crate) mempool: Mempool,
+}
+
+/// The blocks and database writes undone by rewinding one chain, kept in
+/// forward order so [`Chain::replay_delta`] can fast-forward back to the
+/// rewound tip.
+#[derive(Clone, Debug)]
+pub(crate) struct ChainDelta {
+  pub(crate) blocks: Vec<Block>,
+  pub(crate) db_segment: MemorySegment,
+  pub(crate) end_coinbase: Option<Vec<u8>>,
+  pub(crate) end_mempool: Mempool,
 }
 
 #[cfg(feature = "rest")]
@@ -201,6 +212,106 @@ impl Chain {
     self.located.clone_from(&snap.located);
     self.mempool = snap.mempool.clone();
     self.reading = None;
+  }
+
+  pub(crate) fn has_pending(&self) -> bool {
+    !self.pending.is_empty()
+  }
+
+  pub(crate) fn open_tx_id(&mut self) -> TxId {
+    self.state.db().tx_id()
+  }
+
+  pub(crate) fn coinbase_bytes(&self) -> Option<Vec<u8>> {
+    self.coinbase.clone()
+  }
+
+  pub(crate) fn mempool_clone(&self) -> Mempool {
+    self.mempool.clone()
+  }
+
+  /// Checks whether this chain is backed by an in-memory database without
+  /// cloning its state.
+  pub(crate) fn is_memory(&mut self) -> bool {
+    let cur = self.state.db().tx_id();
+    matches!(self.state.rewind_memory(cur), Ok(Some(_)))
+  }
+
+  /// Permanently rewinds this chain to sealed block `height` (whose open block
+  /// starts at `open_tx_id`), returning the undone blocks and database writes
+  /// for replay, or `Ok(None)` if not backed by [`MemoryDb`].
+  pub(crate) fn rewind_to(
+    &mut self,
+    height: u64,
+    open_tx_id: TxId,
+    coinbase: Option<Vec<u8>>,
+    mempool: Mempool,
+  ) -> Result<Option<ChainDelta>, DbError> {
+    let Some(db_segment) = self.state.rewind_memory(open_tx_id)? else {
+      return Ok(None);
+    };
+    let keep = usize::try_from(height.saturating_add(1)).unwrap_or(self.blocks.len());
+    let dropped = if keep < self.blocks.len() {
+      self.blocks.split_off(keep)
+    } else {
+      Vec::new()
+    };
+    {
+      let mut headers = self.headers.borrow_mut();
+      for block in &dropped {
+        headers.remove(&block.header.hash());
+        self.payloads.remove(&block.payload.hash);
+        for result in &block.results {
+          if let Some(key) = result.req_key.hash() {
+            self.located.remove(&key);
+          }
+        }
+      }
+    }
+    let end_coinbase = std::mem::replace(&mut self.coinbase, coinbase);
+    let end_mempool = std::mem::replace(&mut self.mempool, mempool);
+    self.pending.clear();
+    self.reading = None;
+    Ok(Some(ChainDelta {
+      blocks: dropped,
+      db_segment,
+      end_coinbase,
+      end_mempool,
+    }))
+  }
+
+  /// Fast-forwards this chain by replaying a [`ChainDelta`] previously
+  /// returned by [`Chain::rewind_to`].
+  pub(crate) fn replay_delta(&mut self, delta: &ChainDelta) -> Result<bool, DbError> {
+    if !self.state.replay_memory(&delta.db_segment)? {
+      return Ok(false);
+    }
+    {
+      let mut headers = self.headers.borrow_mut();
+      for block in &delta.blocks {
+        let height = block.header.height();
+        headers.insert(block.header.hash(), height);
+        self.payloads.insert(block.payload.hash, height);
+        for (i, result) in block.results.iter().enumerate() {
+          if let Some(key) = result.req_key.hash() {
+            self.located.insert(key, (height, i));
+          }
+        }
+        self.blocks.push(block.clone());
+      }
+    }
+    self.coinbase.clone_from(&delta.end_coinbase);
+    self.mempool = delta.end_mempool.clone();
+    self.pending.clear();
+    self.reading = None;
+    Ok(true)
+  }
+
+  /// Every user table and its rows, rendered as stable JSON, when backed by
+  /// [`MemoryDb`].
+  #[must_use]
+  pub fn dump_tables(&self) -> Option<BTreeMap<Text, BTreeMap<Text, String>>> {
+    self.state.clone_memory().map(|db| db.dump_tables())
   }
 
   #[must_use]

@@ -14,7 +14,7 @@ pub use kda_pact_ir::cbor::LegacyNatives;
 pub use data::{
   DefPactContinuation, DefPactExec, DefRef, DefView, Namespace, NestedDefPactExec, Provenance, StoredModule, Yield,
 };
-pub use memory::{MemoryDb, WriteSemantics};
+pub use memory::{MemoryDb, MemorySegment, WriteSemantics};
 
 /// [`PactDb::begin_scope_at`]'s refusal of an id the database has not
 /// reached.
@@ -303,5 +303,28 @@ pub trait PactDb {
   /// An independent clone of this database when it is backed by [`MemoryDb`].
   fn clone_memory(&self) -> Option<MemoryDb> {
     None
+  }
+
+  /// Permanently rewinds an in-memory database to `at`, returning the undone
+  /// writes for [`PactDb::replay_memory`]. Returns `Ok(None)` for backends
+  /// that do not support in-memory rewind.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope is open, `at` is in the future, or history is off.
+  fn rewind_memory(&mut self, _at: TxId) -> Result<Option<MemorySegment>, DbError> {
+    Ok(None)
+  }
+
+  /// Replays a [`MemorySegment`] returned by [`PactDb::rewind_memory`],
+  /// fast-forwarding the database to the segment's end transaction id. Returns
+  /// `Ok(false)` for non-memory backends.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope is open, or the database is not at
+  /// `segment.start_tx_id()`.
+  fn replay_memory(&mut self, _segment: &MemorySegment) -> Result<bool, DbError> {
+    Ok(false)
   }
 }

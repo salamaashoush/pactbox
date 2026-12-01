@@ -21,7 +21,8 @@ use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
 use crate::chain::{Chain, ChainSnapshot};
-use crate::network::Network;
+use crate::network::{Network, NetworkError, NetworkSnapshot};
+use crate::snapshot::SnapshotId;
 
 type Job = Box<dyn FnOnce(&mut Network) + Send>;
 
@@ -167,6 +168,83 @@ impl NetworkBackend {
       *view.write().unwrap_or_else(PoisonError::into_inner) = None;
       out
     })
+  }
+
+  /// Takes a non-consuming snapshot on the underlying network.
+  ///
+  /// # Errors
+  ///
+  /// The network thread stopped, or snapshots are unsupported on the backend.
+  pub fn take_snapshot(&self) -> Result<SnapshotId, NetworkError> {
+    self
+      .mutate(Network::take_snapshot)
+      .map_err(|e| NetworkError::Database(ChainId(0), e.0))?
+  }
+
+  /// Reverts the underlying network to `id` (supporting replay of kept branches).
+  ///
+  /// # Errors
+  ///
+  /// Unknown snapshot id, non-memory backend, or the network thread stopped.
+  pub fn revert_snapshot(&self, id: SnapshotId) -> Result<(), NetworkError> {
+    self
+      .mutate(move |net| net.revert_snapshot(id))
+      .map_err(|e| NetworkError::Database(ChainId(0), e.0))?
+  }
+
+  /// Releases `id` (and any kept branches rooted at it).
+  ///
+  /// # Errors
+  ///
+  /// The network thread stopped.
+  pub fn release_snapshot(&self, id: SnapshotId) -> Result<bool, NetworkError> {
+    self
+      .call(move |net| net.release_snapshot(id))
+      .map_err(|e| NetworkError::Database(ChainId(0), e.0))
+  }
+
+  /// Advances the network clock by `seconds` and seals a round.
+  ///
+  /// # Errors
+  ///
+  /// Mining or network thread failure.
+  pub fn advance_time(&self, seconds: u64) -> Result<i64, NetworkError> {
+    self
+      .mutate(move |net| net.advance_time(seconds))
+      .map_err(|e| NetworkError::Database(ChainId(0), e.0))?
+  }
+
+  /// Sets the network clock to `time_micros` and seals a round.
+  ///
+  /// # Errors
+  ///
+  /// Time earlier than the latest block, or mining/thread failure.
+  pub fn set_time(&self, time_micros: i64) -> Result<i64, NetworkError> {
+    self
+      .mutate(move |net| net.set_time(time_micros))
+      .map_err(|e| NetworkError::Database(ChainId(0), e.0))?
+  }
+
+  /// Current network clock time in microseconds since the POSIX epoch.
+  ///
+  /// # Errors
+  ///
+  /// The network thread stopped.
+  pub fn now_micros(&self) -> Result<i64, NetworkError> {
+    self
+      .call(|net| net.now())
+      .map_err(|e| NetworkError::Database(ChainId(0), e.0))
+  }
+
+  /// Captures a full thread-safe [`NetworkSnapshot`] for forking into a worker.
+  ///
+  /// # Errors
+  ///
+  /// The network thread stopped.
+  pub fn capture_snapshot(&self) -> Result<Option<NetworkSnapshot>, NetworkError> {
+    self
+      .call(|net| net.snapshot())
+      .map_err(|e| NetworkError::Database(ChainId(0), e.0))
   }
 }
 

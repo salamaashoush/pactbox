@@ -1164,50 +1164,32 @@ contracts and apps from the command line without any bundler work.
   `pact-toolbox` (the CLI package) prints `pact`; `@pact-toolbox/init`
   prints `pact new`.
 
-## 10. Decisions for the user
+## 10. Decisions (approved)
 
-1. Where test networks live: in a host process with one network per
-   worker over loopback (this design), or inside each worker through the
-   native addon. The host deploys once, keeps workers free of native
-   code and gives tests the app's own transport; in-worker saves a
-   quarter of a millisecond per request and needs a state image or a
-   deploy per worker.
-2. Default isolation: a revert after every test (this design), or one
-   per file. Per test is what users of every runner expect; per file is
-   for suites that build state across tests on purpose.
-3. Snapshot replay (4.3), which makes `loadFixture` work after a
-   revert: build it in phase 1, or ship linear snapshots only and leave
-   fixtures to `beforeAll`.
-4. The `pact` command inside `@pact-toolbox/toolchain` (a bin over the
-   addon, 8.3), so JS projects need no pactup and `create-pact-toolbox-app`
-   is a wrapper; or require `pact` installed separately, which keeps the
-   CLI out of the addon and makes the wrapper download a binary.
-5. The development network as a `pact dev` process for every bundler,
-   attached to when one runs and spawned otherwise (7.1, this design).
-   It keeps `js-layer.md` section 8's choice and adds the lock, the
-   events and codegen to `pact dev`. The alternative runs the network in
-   the bundler's own process through the toolchain for Vite, Rsbuild and
-   webpack, which saves a process but needs a second path for Next, whose
-   config process is re-forked. Either way the plugin needs a `pact` to run: the
-   toolchain's bin under decision 4, or one on the path otherwise.
-6. `.repl` tests inside the JS runner: a plugin option that turns each
-   `.repl` file into the runner's suites and tests from the static
-   discovery `pact test --list` uses, so editors' test explorers, the
-   Vitest UI and watch mode show them, at about 500 lines and 2 days; or
-   `.repl` tests stay `pact test`'s alone.
-7. Generated code committed, checked in CI by `pact codegen --check`
-   (this design, as wagmi-cli and scaffold-eth-2 commit theirs), or
-   ignored and generated on install.
-8. `pact test` runs the JS runner only when the project depends on a
-   `@pact-toolbox` runner package (this design), or whenever Vitest or
-   Rstest is present.
-9. Templates in the first release: this design proposes React with Vite
-   and with Rsbuild, Next.js, and vanilla TypeScript with Vite, each with
-   its default runner, adding Vue, Svelte and Solid once the matrix is
-   green.
-10. Rstest's adapter in the first release, while Rstest is at 1.0 beta
-    with an experimental programmatic API and no rerun hook, or after its
-    1.0.
-11. Keep the plain webpack adapter (used by few apps outside Next, which
-    has its own) only if its example test passes, as `js-layer.md` keeps
-    every adapter, or drop it now.
+All eleven decisions are locked in as follows:
+
+1. **Test network topology:** Host process with one forked network per
+   worker over loopback (deploy once, zero native code in workers, same
+   HTTP transport as the app).
+2. **Default isolation:** Per-test revert (`isolation: "test"`), with
+   `"file"` and `"none"` opt-ins.
+3. **Snapshot replay for `loadFixture`:** Built in Phase 1 (reverted
+   segments kept as replayable branches rooted at the revert target).
+4. **`pact` CLI binary:** Bundled inside `@pact-toolbox/toolchain` as a
+   bin over the native addon so JS projects and `create-pact-toolbox-app`
+   need no separate `pactup` install.
+5. **Development network for bundlers:** Always attach to or spawn a
+   `pact dev` child process (one uniform path across Vite, Rsbuild,
+   Rspack, webpack and Next).
+6. **`.repl` tests in JS runners:** Keep `.repl` tests in `pact test`
+   only for the first release.
+7. **Generated code (`src/pact/`):** Committed and verified in CI by
+   `pact codegen --check`.
+8. **`pact test` JS runner auto-discovery:** Auto-run only when
+   `@pact-toolbox/vitest` or `@pact-toolbox/rstest` is present in
+   `package.json` (unless overridden by `[test] js`).
+9. **First-release templates:** React+Vite, React+Rsbuild, Next.js, and
+   Vanilla TypeScript+Vite (Vue, Svelte, Solid follow once the matrix is
+   green).
+10. **Rstest adapter:** Included in the first release alongside Vitest.
+11. **Plain webpack adapter:** Kept only if its example test passes.

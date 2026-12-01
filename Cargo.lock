@@ -3704,6 +3704,7 @@ name = "kda-pact-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "http-body",
  "jiff 0.2.46",
  "kda-chainweb-indexer",
  "kda-chainweb-rest",

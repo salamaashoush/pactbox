@@ -106,6 +106,29 @@ enum Undo {
   DefPact(Text, Option<DefPactState>),
 }
 
+/// The writes undone by [`MemoryDb::rewind`], stored in forward commit order
+/// so [`MemoryDb::replay`] can fast-forward back to `end_tx_id`.
+#[derive(Clone, Debug)]
+pub struct MemorySegment {
+  start_tx_id: TxId,
+  end_tx_id: TxId,
+  writes: Vec<(TxId, Undo)>,
+}
+
+impl MemorySegment {
+  /// The transaction id the database stood at after the rewind.
+  #[must_use]
+  pub fn start_tx_id(&self) -> TxId {
+    self.start_tx_id
+  }
+
+  /// The transaction id the database will stand at after replaying this segment.
+  #[must_use]
+  pub fn end_tx_id(&self) -> TxId {
+    self.end_tx_id
+  }
+}
+
 impl MemoryDb {
   /// A database whose modules are sized as encoded with `locations`: the
   /// chain's for transactions, the REPL's for scripts.
@@ -124,6 +147,110 @@ impl MemoryDb {
   pub fn with_history(mut self) -> Self {
     self.history = Some(Vec::new());
     self
+  }
+
+  /// Permanently rewinds the database to `at`, undoing every write committed
+  /// from `at` onward and returning the undone segment in forward order so
+  /// [`MemoryDb::replay`] can fast-forward back to the previous tip.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope is open, `at` is ahead of the current id, or the
+  /// database was not created with [`MemoryDb::with_history`].
+  pub fn rewind(&mut self, at: TxId) -> Result<MemorySegment, DbError> {
+    if self.tx.is_some() || self.scope.is_some() {
+      return Err(DbError::Backend(
+        "cannot rewind while a transaction or scope is open".into(),
+      ));
+    }
+    if at > self.tx_id {
+      return Err(future_tx_id(at, self.tx_id));
+    }
+    if at == self.tx_id {
+      return Ok(MemorySegment {
+        start_tx_id: at,
+        end_tx_id: at,
+        writes: Vec::new(),
+      });
+    }
+    let Some(mut history) = self.history.take() else {
+      return Err(DbError::Backend("the database keeps no history".into()));
+    };
+    let keep = history.partition_point(|(id, _)| *id < at);
+    let undone = history.split_off(keep);
+    let mut writes: Vec<(TxId, Undo)> = undone
+      .into_iter()
+      .rev()
+      .map(|(id, undo)| (id, self.apply(undo)))
+      .collect();
+    writes.reverse();
+    self.history = Some(history);
+    let end_tx_id = self.tx_id;
+    self.tx_id = at;
+    self.logs.clear();
+    Ok(MemorySegment {
+      start_tx_id: at,
+      end_tx_id,
+      writes,
+    })
+  }
+
+  /// Fast-forwards the database by replaying a [`MemorySegment`] returned by
+  /// [`MemoryDb::rewind`]. The database must stand at `segment.start_tx_id()`.
+  ///
+  /// # Errors
+  ///
+  /// A transaction or scope is open, or the database is not at
+  /// `segment.start_tx_id()`.
+  pub fn replay(&mut self, segment: &MemorySegment) -> Result<(), DbError> {
+    if self.tx.is_some() || self.scope.is_some() {
+      return Err(DbError::Backend(
+        "cannot replay while a transaction or scope is open".into(),
+      ));
+    }
+    if self.tx_id != segment.start_tx_id {
+      return Err(DbError::Backend(
+        format!(
+          "cannot replay segment starting at tx {}: database is at tx {}",
+          segment.start_tx_id.0, self.tx_id.0
+        )
+        .into(),
+      ));
+    }
+    let mut history = self.history.take();
+    for (id, write) in &segment.writes {
+      let undo = self.apply(write.clone());
+      if let Some(h) = &mut history {
+        h.push((*id, undo));
+      }
+    }
+    self.history = history;
+    self.tx_id = segment.end_tx_id;
+    self.logs.clear();
+    Ok(())
+  }
+
+  /// Every user table and its rows, rendered as stable JSON strings, for
+  /// state-equality checks.
+  #[must_use]
+  pub fn dump_tables(&self) -> BTreeMap<Text, BTreeMap<Text, String>> {
+    self
+      .tables
+      .iter()
+      .map(|(tname, table)| {
+        let rows = table
+          .rows
+          .iter()
+          .map(|(k, v)| {
+            (
+              k.clone(),
+              kda_pact_value::PactValue::Object(Arc::clone(v)).to_stable_json(),
+            )
+          })
+          .collect();
+        (tname.clone(), rows)
+      })
+      .collect()
   }
 
   fn record(&mut self, undo: impl FnOnce() -> Undo) {
@@ -462,6 +589,14 @@ impl PactDb for MemoryDb {
   fn clone_memory(&self) -> Option<MemoryDb> {
     Some(self.clone())
   }
+
+  fn rewind_memory(&mut self, at: TxId) -> Result<Option<MemorySegment>, DbError> {
+    self.rewind(at).map(Some)
+  }
+
+  fn replay_memory(&mut self, segment: &MemorySegment) -> Result<bool, DbError> {
+    self.replay(segment).map(|()| true)
+  }
 }
 
 #[cfg(test)]
@@ -631,5 +766,53 @@ mod tests {
     assert_eq!(db.tx_id(), TxId(1));
     assert!(db.read_row(&table(), "j").unwrap().is_none());
     assert!(matches!(db.commit_tx(), Err(DbError::NotInTx("commit"))));
+  }
+
+  #[test]
+  fn rewind_and_replay_roundtrip_tables_and_rows() {
+    let mut db = MemoryDb::new(WriteSemantics::Merge, Locations::Line).with_history();
+    let t2 = TableName {
+      name: "u".into(),
+      module: ModuleName::new("m", None),
+    };
+
+    // Base tx 0: create table `t`, insert `k = 1`.
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.create_user_table(&table()).unwrap();
+    db.write_row(WriteType::Insert, &table(), "k", row(&[("a", 1)]))
+      .unwrap();
+    db.commit_tx().unwrap();
+    let base_tx = db.tx_id();
+    let base_dump = db.dump_tables();
+
+    // Fixture tx 1 & 2: update `k = 2`, insert `j = 10`, create table `u` with `x = 99`.
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.write_row(WriteType::Write, &table(), "k", row(&[("a", 2)])).unwrap();
+    db.write_row(WriteType::Insert, &table(), "j", row(&[("a", 10)]))
+      .unwrap();
+    db.commit_tx().unwrap();
+    db.begin_tx(ExecutionMode::Transactional).unwrap();
+    db.create_user_table(&t2).unwrap();
+    db.write_row(WriteType::Insert, &t2, "x", row(&[("v", 99)])).unwrap();
+    db.commit_tx().unwrap();
+    let fixture_tx = db.tx_id();
+    let fixture_dump = db.dump_tables();
+
+    // Rewind to base -> matches base dump row for row, table `u` gone.
+    let seg = db.rewind(base_tx).unwrap();
+    assert_eq!(db.tx_id(), base_tx);
+    assert_eq!(db.dump_tables(), base_dump);
+    assert!(matches!(db.read_row(&t2, "x"), Err(DbError::NoSuchTable(_))));
+
+    // Replay fixture segment -> matches fixture dump row for row.
+    db.replay(&seg).unwrap();
+    assert_eq!(db.tx_id(), fixture_tx);
+    assert_eq!(db.dump_tables(), fixture_dump);
+
+    // Rewind a second time and replay again -> history was faithfully restored too!
+    let seg2 = db.rewind(base_tx).unwrap();
+    assert_eq!(db.dump_tables(), base_dump);
+    db.replay(&seg2).unwrap();
+    assert_eq!(db.dump_tables(), fixture_dump);
   }
 }

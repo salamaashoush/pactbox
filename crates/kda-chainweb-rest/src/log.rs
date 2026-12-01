@@ -10,6 +10,7 @@ use std::sync::{Mutex, PoisonError};
 
 #[derive(Debug)]
 pub enum AccessLog {
+  Off,
   Stdout,
   File(Mutex<LineWriter<File>>),
 }
@@ -41,6 +42,9 @@ impl AccessLog {
   }
 
   pub fn write(&self, e: &Entry<'_>) {
+    if matches!(self, Self::Off) {
+      return;
+    }
     let time = jiff::Zoned::now().strftime("%d/%b/%Y:%H:%M:%S %z");
     let line = format!(
       "{} - - [{time}] \"{} {} {}\" {} {} \"{}\" \"{}\"\n",
@@ -55,6 +59,7 @@ impl AccessLog {
     );
     // A failed log write never fails the request it records.
     let _ = match self {
+      Self::Off => Ok(()),
       Self::Stdout => io::stdout().lock().write_all(line.as_bytes()),
       Self::File(f) => f
         .lock()

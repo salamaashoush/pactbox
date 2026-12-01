@@ -13,8 +13,10 @@
 //! cores while mutations run on the network thread.
 
 mod config;
+mod dev_routes;
 mod exec;
 mod history;
+mod host;
 mod http;
 mod node;
 
@@ -29,7 +31,9 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 pub use config::{ConfigError, ServerConfig};
+pub use dev_routes::{DevEvent, DevEvents};
 pub use exec::execute;
+pub use host::{BlockingHost, Host, HostAccount, HostInfo};
 pub use kda_chainweb_rest::AccessLog;
 pub use node::{MiningMode, NodeConfig, NodeIndex};
 
@@ -142,6 +146,27 @@ impl Server {
   ///
   /// As for [`Server::bind_node`], or the index failing to open.
   pub async fn bind_node_logging(config: &NodeConfig, log: AccessLog) -> Result<Self, ServerError> {
+    Self::bind_node_inner(config, log, None).await
+  }
+
+  /// Like [`Server::bind_node_logging`], also mounting the `/dev/*` control
+  /// routes (`/dev/snapshot`, `/dev/revert`, `/dev/release`, `/dev/time`,
+  /// `/dev/events`) for `pact dev`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Server::bind_node_logging`].
+  pub async fn bind_dev_node(config: &NodeConfig, log: AccessLog) -> Result<(Self, DevEvents), ServerError> {
+    let events = DevEvents::default();
+    let server = Self::bind_node_inner(config, log, Some(events.clone())).await?;
+    Ok((server, events))
+  }
+
+  async fn bind_node_inner(
+    config: &NodeConfig,
+    log: AccessLog,
+    dev_events: Option<DevEvents>,
+  ) -> Result<Self, ServerError> {
     if let Some(dir) = &config.persist_dir {
       std::fs::create_dir_all(dir).map_err(ServerError::Io)?;
     }
@@ -149,7 +174,7 @@ impl Server {
     let version = network.version.clone();
     let header_stream = config.header_stream;
     let blocks = Arc::new(tokio::sync::Notify::new());
-    let backend: Arc<dyn kda_chainweb_rest::Backend> = Arc::new(
+    let net_backend = Arc::new(
       kda_pact_network::NetworkBackend::spawn(move || {
         let mut network = kda_pact_network::Network::new(network).map_err(|e| e.to_string())?;
         network.start_producing();
@@ -158,6 +183,7 @@ impl Server {
       .map(|b| b.with_header_stream(header_stream))
       .map_err(ServerError::Network)?,
     );
+    let backend: Arc<dyn kda_chainweb_rest::Backend> = net_backend.clone();
     let index = config.indexer.as_ref();
     let linked = index.map(|_| kda_chainweb_indexer::backend_link(Arc::clone(&backend), Arc::clone(&blocks)));
     let (link, task) = match linked {
@@ -182,8 +208,11 @@ impl Server {
     let mut router = kda_chainweb_rest::router(Service {
       backend,
       log: Arc::clone(&log),
-      blocks,
+      blocks: Arc::clone(&blocks),
     });
+    if let Some(events) = dev_events {
+      router = router.merge(dev_routes::router(net_backend, blocks, events));
+    }
     let mut indexer = None;
     if let (Some(index), Some((link, woken))) = (index, link) {
       let host = format!("http://{}", listener.local_addr().map_err(ServerError::Io)?);
@@ -266,6 +295,28 @@ pub fn spawn_node(config: &NodeConfig, log: AccessLog) -> Result<SocketAddr, Ser
     }
   });
   Ok(addr)
+}
+
+/// Like [`spawn_node`], also mounting the `/dev/*` control routes and
+/// returning the [`DevEvents`] channel so `pact dev` can publish deploy and
+/// failure events.
+///
+/// # Errors
+///
+/// As for [`spawn_node`].
+pub fn spawn_dev_node(config: &NodeConfig, log: AccessLog) -> Result<(SocketAddr, DevEvents), ServerError> {
+  let runtime = tokio::runtime::Builder::new_multi_thread()
+    .enable_all()
+    .build()
+    .map_err(ServerError::Io)?;
+  let (server, events) = runtime.block_on(Server::bind_dev_node(config, log))?;
+  let addr = server.local_addr().map_err(ServerError::Io)?;
+  std::thread::spawn(move || {
+    if let Err(e) = runtime.block_on(server.run()) {
+      eprintln!("pact server: {e}");
+    }
+  });
+  Ok((addr, events))
 }
 
 /// [`serve`] on a runtime of its own, for a caller without one.
