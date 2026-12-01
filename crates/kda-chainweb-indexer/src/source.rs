@@ -108,7 +108,7 @@ impl From<RestError> for SourceError {
 }
 
 /// The most blocks one page reads from the backend at a time.
-const BACKEND_PAGE: usize = 50;
+const BACKEND_PAGE: usize = 250;
 
 /// Direct handle to a thread-safe host [`Backend`] for the indexer and
 /// GraphQL API.

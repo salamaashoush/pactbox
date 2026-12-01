@@ -235,9 +235,9 @@ const fn account(
 
 pub const ACCOUNTS: [Account; 10] = [
   account(
-    "sender00",
-    "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca",
-    "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898",
+    kda_chainweb_version::DEV_OPERATOR.account,
+    kda_chainweb_version::DEV_OPERATOR.public,
+    kda_chainweb_version::DEV_OPERATOR.secret,
     "100000000.0",
   ),
   account(

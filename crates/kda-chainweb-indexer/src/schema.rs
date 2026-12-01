@@ -119,7 +119,10 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), String> {
   conn
     .execute_batch(
       "PRAGMA journal_mode = WAL;
-       PRAGMA synchronous = NORMAL;",
+       PRAGMA synchronous = NORMAL;
+       PRAGMA temp_store = MEMORY;
+       PRAGMA cache_size = -64000;
+       PRAGMA mmap_size = 268435456;",
     )
     .map_err(|e| e.to_string())?;
   let applied = applied(conn).map_err(|e| e.to_string())?;

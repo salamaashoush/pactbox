@@ -21,4 +21,6 @@ pub use version::{
   ChainwebVersion, Cheats, GasFeeQuirk, Genesis, HashTarget, InitialGasModel, MAX_TARGET, Rule, ScheduledUpgrade,
   Upgrade, UpgradeAt, VOTE_COUNTING_LENGTH, VOTE_STEP, max_target_div, target_from_hex,
 };
-pub use versions::{DEVELOPMENT_TARGET, Funding, XCHAIN_GAS_LIMIT, funding, service_api, xchain_gas_station};
+pub use versions::{
+  DEV_OPERATOR, DEVELOPMENT_TARGET, DevOperator, Funding, XCHAIN_GAS_LIMIT, funding, service_api, xchain_gas_station,
+};

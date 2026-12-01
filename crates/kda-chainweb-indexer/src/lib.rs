@@ -13,6 +13,7 @@ mod filter;
 pub mod graphql;
 mod index;
 mod ingest;
+pub mod metrics;
 pub mod query;
 mod read;
 pub mod rest;
@@ -24,6 +25,7 @@ pub use decode::DecodeError;
 pub use filter::{FilterError, ParamsFilter};
 pub use index::{ChainRow, IndexError};
 pub use ingest::{Config, Indexed, Indexer, Writer};
+pub use metrics::Metrics;
 pub use read::{DEFAULT_PAGE, Key, MAX_PAGE, Page, Reader, Window};
 pub use schema::SCHEMA;
 pub use source::{

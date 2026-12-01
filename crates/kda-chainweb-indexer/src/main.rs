@@ -36,6 +36,9 @@ struct Args {
   /// The lowest height indexed; by default the `pact5` fork's.
   #[arg(long)]
   indexer_floor: Option<u64>,
+  /// Index full history starting from each chain's genesis height.
+  #[arg(long)]
+  from_genesis: bool,
   /// Serve chainweb-data's endpoints (`/txs/...`, `/stats`) too.
   #[arg(long)]
   enable_indexer_rest: bool,
@@ -60,8 +63,10 @@ fn run(args: &Args) -> Result<(), String> {
   let poll = Duration::from_micros(version.block_delay) / chains;
   let mut config = Config::new(args.indexer_database.clone(), version.clone());
   config.floor = args.indexer_floor;
+  config.from_genesis = args.from_genesis;
   let source = RemoteSource::new(&args.node, &version.name, poll);
   let indexer = Indexer::start(config, source).map_err(|e| e.to_string())?;
+  let metrics = indexer.metrics();
   let reader = Arc::new(Reader::open(&args.indexer_database).map_err(|e| e.to_string())?);
   let state = Arc::new(RemoteState::new(&args.node, &version.name));
   let log = Arc::new(AccessLog::Stdout);
@@ -72,7 +77,8 @@ fn run(args: &Args) -> Result<(), String> {
     indexer.events(),
     args.node.clone(),
   );
-  let mut router = graphql::router(api.schema(), Arc::clone(&log));
+  let mut router =
+    graphql::router(api.schema(), Arc::clone(&log)).merge(kda_chainweb_indexer::metrics::router(metrics));
   if args.enable_indexer_rest {
     router = router.merge(rest::router(reader, version, log));
   }

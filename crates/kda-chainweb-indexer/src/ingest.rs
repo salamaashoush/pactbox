@@ -21,6 +21,7 @@ use tokio::sync::broadcast;
 use crate::account;
 use crate::decode;
 use crate::index::{Account, Index, IndexError, Read};
+use crate::metrics::Metrics;
 use crate::source::{Heads, Source};
 
 /// Blocks indexed in one commit.
@@ -37,9 +38,10 @@ pub struct Config {
   pub database: PathBuf,
   pub version: ChainwebVersion,
   /// The lowest height indexed on every chain; by default the `pact5`
-  /// fork's, the first whose outputs the decoder reads. A chain added
-  /// later starts at its genesis at the earliest.
+  /// fork's, or each chain's genesis height when `from_genesis` is true.
   pub floor: Option<u64>,
+  /// Index full history from each chain's genesis height (including pre-Pact 5 blocks).
+  pub from_genesis: bool,
   /// Blocks read and committed at a time.
   pub page: usize,
   /// Pages one chain gets in a round before the next chain's turn.
@@ -55,8 +57,9 @@ impl Config {
       database,
       version,
       floor: None,
-      page: 50,
-      pages_per_round: 4,
+      from_genesis: false,
+      page: 200,
+      pages_per_round: 8,
       refresh: 100,
     }
   }
@@ -66,6 +69,9 @@ impl Config {
   #[must_use]
   pub fn floor(&self, chain: ChainId) -> Option<u64> {
     let genesis = self.version.genesis_height(chain)?;
+    if self.from_genesis && self.floor.is_none() {
+      return Some(genesis);
+    }
     let floor = match self.floor {
       Some(f) => f,
       None => match self.version.forks.height(Fork::Pact5, chain) {
@@ -84,6 +90,7 @@ pub struct Writer<S> {
   source: S,
   config: Config,
   events: broadcast::Sender<Indexed>,
+  metrics: Arc<Metrics>,
 }
 
 impl<S: Source> Writer<S> {
@@ -93,13 +100,33 @@ impl<S: Source> Writer<S> {
   ///
   /// The index failing to open.
   pub fn open(config: Config, source: S, events: broadcast::Sender<Indexed>) -> Result<Self, IndexError> {
+    Self::open_with_metrics(config, source, events, Arc::new(Metrics::new()))
+  }
+
+  /// Opens or creates the index with a shared [`Metrics`] collector.
+  ///
+  /// # Errors
+  ///
+  /// The index failing to open.
+  pub fn open_with_metrics(
+    config: Config,
+    source: S,
+    events: broadcast::Sender<Indexed>,
+    metrics: Arc<Metrics>,
+  ) -> Result<Self, IndexError> {
     let conn = crate::index::open(&config.database, &config.version)?;
     Ok(Self {
       index: Index::new(conn),
       source,
       config,
       events,
+      metrics,
     })
+  }
+
+  #[must_use]
+  pub fn metrics(&self) -> Arc<Metrics> {
+    Arc::clone(&self.metrics)
   }
 
   /// One round over every chain of the source: whether anything changed.
@@ -111,6 +138,7 @@ impl<S: Source> Writer<S> {
     let heads: Heads = self.source.heads().map_err(source_error)?;
     let mut progressed = false;
     for (&chain, &head) in &heads {
+      self.metrics.record_source_head(chain, head.0);
       progressed |= self.chain(chain, head)?;
     }
     Ok(progressed)
@@ -201,6 +229,7 @@ impl<S: Source> Writer<S> {
           .map_or(top, |(h, _)| h.min(top));
         let fork = self.fork_point(chain, below)?;
         self.index.rewind(chain, fork)?;
+        self.metrics.record_reorg(chain, fork.unwrap_or(0));
         progressed = true;
         if fork.is_none() {
           return Ok(progressed);
@@ -274,7 +303,27 @@ impl<S: Source> Writer<S> {
         decode::block(header, &payload).map_err(|error| IndexError::Decode { chain, height, error })
       })
       .collect::<Result<Vec<_>, _>>()?;
+    let block_count = u64::try_from(decoded.len()).unwrap_or(u64::MAX);
+    let tx_count: u64 = decoded
+      .iter()
+      .map(|b| u64::try_from(b.transactions.len()).unwrap_or(u64::MAX))
+      .sum();
+    let event_count: u64 = decoded
+      .iter()
+      .map(|b| {
+        let cb = u64::try_from(b.coinbase_events.len()).unwrap_or(u64::MAX);
+        let txs: u64 = b
+          .transactions
+          .iter()
+          .map(|t| u64::try_from(t.events.len()).unwrap_or(u64::MAX))
+          .sum();
+        cb.saturating_add(txs)
+      })
+      .sum();
     self.index.append(chain, &decoded)?;
+    self
+      .metrics
+      .record_commit(chain, block_count, tx_count, event_count, to);
     let _ = self.events.send(Indexed { chain, from, to });
     Ok(())
   }
@@ -328,12 +377,17 @@ impl<S: Source> Writer<S> {
         Ok(true) => last_error.clear(),
         Ok(false) => {
           last_error.clear();
-          if let Err(e) = self.refresh(self.config.refresh) {
-            eprintln!("indexer: refreshing balances: {e}");
+          match self.refresh(self.config.refresh) {
+            Ok(n) => self.metrics.record_refresh(u64::try_from(n).unwrap_or(u64::MAX)),
+            Err(e) => {
+              self.metrics.record_error();
+              eprintln!("indexer: refreshing balances: {e}");
+            },
           }
           self.source.changed(idle);
         },
         Err(e) => {
+          self.metrics.record_error();
           let text = e.to_string();
           if text != last_error {
             eprintln!("indexer: {text}");
@@ -355,6 +409,7 @@ pub struct Indexer {
   stop: Arc<AtomicBool>,
   thread: Option<JoinHandle<()>>,
   events: broadcast::Sender<Indexed>,
+  metrics: Arc<Metrics>,
 }
 
 impl Indexer {
@@ -366,7 +421,8 @@ impl Indexer {
   /// The index failing to open, or the thread failing to start.
   pub fn start<S: Source + Send + 'static>(config: Config, source: S) -> Result<Self, IndexError> {
     let (events, _) = broadcast::channel(1024);
-    let writer = Writer::open(config, source, events.clone())?;
+    let metrics = Arc::new(Metrics::new());
+    let writer = Writer::open_with_metrics(config, source, events.clone(), Arc::clone(&metrics))?;
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = Arc::clone(&stop);
     let thread = std::thread::Builder::new()
@@ -377,6 +433,7 @@ impl Indexer {
       stop,
       thread: Some(thread),
       events,
+      metrics,
     })
   }
 
@@ -389,6 +446,12 @@ impl Indexer {
   #[must_use]
   pub fn events(&self) -> broadcast::Sender<Indexed> {
     self.events.clone()
+  }
+
+  /// Live Prometheus metrics collector for this indexer.
+  #[must_use]
+  pub fn metrics(&self) -> Arc<Metrics> {
+    Arc::clone(&self.metrics)
   }
 }
 
