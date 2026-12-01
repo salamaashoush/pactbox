@@ -5,6 +5,7 @@ declare const process: {
   readonly execPath: string;
   readonly env: Record<string, string | undefined>;
   cwd(): string;
+  once(event: string, listener: () => void): void;
 };
 
 declare class Buffer extends Uint8Array {
@@ -53,6 +54,7 @@ declare module "node:child_process" {
     readonly killed: boolean;
     readonly exitCode: number | null;
     on(event: "exit", listener: (code: number | null) => void): void;
+    on(event: "error", listener: (error: Error) => void): void;
     once(event: "exit", listener: (code: number | null) => void): void;
     kill(signal?: string): boolean;
   }

@@ -13,6 +13,7 @@ import { type CompilationLike, type CompilerLike, writeGeneratedVirtuals } from 
 
 export const PHASE_DEVELOPMENT_SERVER = "phase-development-server";
 export const PHASE_PRODUCTION_BUILD = "phase-production-build";
+export const PHASE_PRODUCTION_SERVER = "phase-production-server";
 
 export type NextConfigLike = Record<string, unknown> & {
   distDir?: string;
@@ -49,6 +50,12 @@ export function withPactToolbox(
     const resolved: NextConfigLike =
       typeof nextConfig === "function" ? await nextConfig(phase, context) : { ...nextConfig };
 
+    // `next start` (PHASE_PRODUCTION_SERVER) only serves the already-built `.next`
+    // output; do not require `PACT_NETWORK` or rewrite virtual modules at runtime.
+    if (phase === PHASE_PRODUCTION_SERVER) {
+      return resolved;
+    }
+
     const root = options.root ?? process.cwd();
     const project = projectInfo(root);
     const isDev = phase === PHASE_DEVELOPMENT_SERVER;
@@ -58,11 +65,18 @@ export function withPactToolbox(
     if (isDev) {
       const session = await ensureDevSession({ ...options, root: project.root });
       devJson = session.devJson();
+      if (session.owned) {
+        process.once("exit", () => session.killSync());
+      }
     }
 
     const { networkPath, devWalletPath } = writeGeneratedVirtuals(project, "next", mode, options, devJson);
-    const relNetwork = `./${relative(project.root, networkPath).replace(/\\/g, "/")}`;
-    const relDevWallet = `./${relative(project.root, devWalletPath).replace(/\\/g, "/")}`;
+    const toRel = (target: string) => {
+      const rel = relative(project.root, target).replace(/\\/g, "/");
+      return rel.startsWith(".") ? rel : `./${rel}`;
+    };
+    const relNetwork = toRel(networkPath);
+    const relDevWallet = toRel(devWalletPath);
 
     const existingTurbopack = resolved.turbopack ?? {};
     const existingTurbopackAlias = existingTurbopack.resolveAlias ?? {};
@@ -77,7 +91,11 @@ export function withPactToolbox(
     const wrappedWebpack: NonNullable<NextConfigLike["webpack"]> = (config, ctx) => {
       const nextCfg = userWebpack ? userWebpack(config, ctx) : config;
       const resolve = (nextCfg.resolve as Record<string, unknown> | undefined) ?? {};
-      const alias = { ...((resolve.alias as Record<string, string> | undefined) ?? {}) };
+      const existingAlias = resolve.alias;
+      const alias =
+        existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
+          ? { ...(existingAlias as Record<string, string>) }
+          : {};
       alias[VIRTUAL_NETWORK_ID] = networkPath;
       alias[VIRTUAL_DEV_WALLET_ID] = devWalletPath;
       alias["@pact-toolbox/unplugin/next/dev-wallet"] = devWalletPath;
@@ -93,7 +111,7 @@ export function withPactToolbox(
           apply(compiler: CompilerLike) {
             compiler.hooks.thisCompilation?.tap("pact-toolbox:next:scan", (compilation: CompilationLike) => {
               compilation.hooks?.processAssets?.tap(
-                { name: "pact-toolbox:next:scan" },
+                { name: "pact-toolbox:next:scan", stage: 5000 },
                 (assets) => {
                   const outputs: OutputFile[] = [];
                   for (const [file, asset] of Object.entries(assets)) {
@@ -118,6 +136,7 @@ export function withPactToolbox(
 
     const existingCompiler = resolved.compiler ?? {};
     const prevAfterCompile = existingCompiler.runAfterProductionCompile;
+    const includeWebpack = userWebpack !== undefined || process.env.TURBOPACK !== "1";
 
     return {
       ...resolved,
@@ -125,7 +144,7 @@ export function withPactToolbox(
         ...existingTurbopack,
         resolveAlias: turbopackAlias,
       },
-      webpack: wrappedWebpack,
+      ...(includeWebpack && { webpack: wrappedWebpack }),
       ...(!isDev && {
         compiler: {
           ...existingCompiler,

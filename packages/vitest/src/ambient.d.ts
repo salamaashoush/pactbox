@@ -21,7 +21,8 @@ declare module "vitest" {
     readonly message: () => string;
   }
 
-  export interface Assertion<T = unknown> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  export interface Assertion<T = any> {
     readonly _phantom?: T;
   }
 

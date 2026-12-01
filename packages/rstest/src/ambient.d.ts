@@ -11,13 +11,23 @@ declare module "node:url" {
   export function fileURLToPath(url: string | URL): string;
 }
 
+declare module "node:fs" {
+  export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
+  export function writeFileSync(path: string, data: string): void;
+}
+
+declare module "node:path" {
+  export function join(...paths: string[]): string;
+}
+
 declare module "@rstest/core" {
   export interface MatcherResult {
     readonly pass: boolean;
     readonly message: () => string;
   }
 
-  export interface Assertion<T = unknown> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  export interface Assertion<T = any> {
     readonly _phantom?: T;
   }
 

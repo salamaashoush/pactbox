@@ -37,7 +37,7 @@ export interface CompilationLike {
     processAssets?: {
       tap(
         options: { name: string; stage?: number } | string,
-        fn: (assets: Record<string, { source(): string | Buffer }>) => void,
+        fn: (assets: Record<string, { source(): string | Uint8Array }>) => void,
       ): void;
     };
   };
@@ -79,6 +79,47 @@ function isNodeTarget(target: string | readonly string[] | undefined): boolean {
   return false;
 }
 
+function injectEntry(entry: unknown, devWalletPath: string): unknown {
+  if (typeof entry === "string") {
+    return entry === devWalletPath ? entry : [devWalletPath, entry];
+  }
+  if (Array.isArray(entry)) {
+    return entry.includes(devWalletPath) ? entry : [devWalletPath, ...entry];
+  }
+  if (typeof entry === "function") {
+    const fn = entry as () => unknown | Promise<unknown>;
+    return async () => injectEntry(await fn(), devWalletPath);
+  }
+  if (entry !== null && typeof entry === "object") {
+    const updated: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(entry as Record<string, unknown>)) {
+      if (typeof value === "string") {
+        updated[key] = value === devWalletPath ? value : [devWalletPath, value];
+      } else if (Array.isArray(value)) {
+        updated[key] = value.includes(devWalletPath) ? value : [devWalletPath, ...value];
+      } else if (value !== null && typeof value === "object" && "import" in value) {
+        const desc = value as { import?: string | string[] };
+        const prev = desc.import;
+        const nextImport =
+          typeof prev === "string"
+            ? prev === devWalletPath
+              ? [prev]
+              : [devWalletPath, prev]
+            : Array.isArray(prev)
+              ? prev.includes(devWalletPath)
+                ? prev
+                : [devWalletPath, ...prev]
+              : [devWalletPath];
+        updated[key] = { ...desc, import: nextImport };
+      } else {
+        updated[key] = value;
+      }
+    }
+    return updated;
+  }
+  return entry;
+}
+
 /**
  * Shared compiler plugin used by `@pact-toolbox/unplugin/rspack` and
  * `@pact-toolbox/unplugin/webpack`.
@@ -92,6 +133,7 @@ export function createCompilerPlugin(
 ): CompilerPlugin {
   let session: DevSession | null = null;
   let startedWatch = false;
+  let unsubDeployed: (() => void) | null = null;
 
   return {
     name: `pact-toolbox:${bundler}`,
@@ -106,31 +148,38 @@ export function createCompilerPlugin(
       const { networkPath, devWalletPath } = writeGeneratedVirtuals(project, bundler, mode, options);
 
       compiler.options.resolve ??= {};
-      compiler.options.resolve.alias ??= {};
+      if (
+        compiler.options.resolve.alias === undefined ||
+        typeof compiler.options.resolve.alias !== "object" ||
+        Array.isArray(compiler.options.resolve.alias)
+      ) {
+        compiler.options.resolve.alias = {};
+      }
       compiler.options.resolve.alias[VIRTUAL_NETWORK_ID] = networkPath;
       compiler.options.resolve.alias[VIRTUAL_DEV_WALLET_ID] = devWalletPath;
       if (isNodeTarget(compiler.options.target) && project.codegenRuntime === "wasm") {
         compiler.options.resolve.alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
       }
 
-      // Prepend dev wallet to static browser entry arrays in development mode.
+      // Prepend dev wallet to browser entries (string, array, descriptor map, or dynamic function).
       if (isDev && options.devWallet !== false && !isNodeTarget(compiler.options.target)) {
-        const entry = compiler.options.entry;
-        if (typeof entry === "string") {
-          compiler.options.entry = [devWalletPath, entry];
-        } else if (Array.isArray(entry)) {
-          if (!entry.includes(devWalletPath)) {
-            compiler.options.entry = [devWalletPath, ...entry];
-          }
-        }
+        compiler.options.entry = injectEntry(compiler.options.entry, devWalletPath);
       }
 
       compiler.hooks.watchRun?.tapPromise(`pact-toolbox:${bundler}`, async () => {
         if (!isDev) return;
         if (!startedWatch) {
           startedWatch = true;
-          session = await ensureDevSession({ ...options, root: project.root });
-          writeGeneratedVirtuals(project, bundler, "dev", options, session.devJson());
+          try {
+            session = await ensureDevSession({ ...options, root: project.root });
+            writeGeneratedVirtuals(project, bundler, "dev", options, session.devJson());
+            unsubDeployed = session.onDeployed(() => {
+              writeGeneratedVirtuals(project, bundler, "dev", options, session?.devJson() ?? null);
+            });
+          } catch (err) {
+            startedWatch = false;
+            throw err;
+          }
         }
       });
 
@@ -139,6 +188,9 @@ export function createCompilerPlugin(
       });
 
       compiler.hooks.watchClose?.tap(`pact-toolbox:${bundler}`, () => {
+        unsubDeployed?.();
+        unsubDeployed = null;
+        startedWatch = false;
         if (session?.owned) {
           session.killSync();
           session = null;
@@ -146,17 +198,20 @@ export function createCompilerPlugin(
       });
 
       compiler.hooks.shutdown?.tapPromise(`pact-toolbox:${bundler}`, async () => {
+        unsubDeployed?.();
+        unsubDeployed = null;
+        startedWatch = false;
         if (session?.owned) {
           await session.close();
           session = null;
         }
       });
 
-      // Production secret scan over every emitted asset.
+      // Production secret scan over every emitted asset (PROCESS_ASSETS_STAGE_REPORT = 5000).
       if (!isDev) {
         compiler.hooks.thisCompilation?.tap(`pact-toolbox:${bundler}:scan`, (compilation) => {
           compilation.hooks?.processAssets?.tap(
-            { name: `pact-toolbox:${bundler}:scan` },
+            { name: `pact-toolbox:${bundler}:scan`, stage: 5000 },
             (assets) => {
               const outputs: OutputFile[] = [];
               for (const [file, asset] of Object.entries(assets)) {

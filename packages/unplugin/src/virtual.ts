@@ -62,13 +62,17 @@ export function resolveProductionNetwork(
  *   exports an empty `accounts` list.
  */
 export function renderNetworkModule(opts: RenderNetworkOptions): string {
-  const runtimePkg = opts.runtimePkg ?? (opts.project.codegenRuntime === "node" ? "@pact-toolbox/node" : "@pact-toolbox/wasm");
+  // Default to the browser-safe WASM runtime; server/SSR environments explicitly
+  // pass `runtimePkg: "@pact-toolbox/node"` or alias `@pact-toolbox/wasm`.
+  const runtimePkg = opts.runtimePkg ?? "@pact-toolbox/wasm";
 
   if (opts.mode === "dev") {
     const dev = opts.devJson ?? readDevJson(opts.project.root);
-    const localEntry =
-      (opts.network ? opts.project.networks[opts.network] : undefined) ??
-      Object.values(opts.project.networks).find((n) => n.local);
+    const localKey =
+      opts.network && opts.project.networks[opts.network]
+        ? opts.network
+        : Object.keys(opts.project.networks).find((k) => opts.project.networks[k]?.local);
+    const localEntry = localKey !== undefined ? opts.project.networks[localKey] : undefined;
 
     const endpoint = dev?.endpoint ?? localEntry?.url ?? "http://127.0.0.1:1848";
     const networkId = dev?.["network-id"] ?? localEntry?.networkId ?? "development";
@@ -88,7 +92,7 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
 
     const networksObj: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(opts.project.networks)) {
-      if (entry.local && (!opts.network || key === opts.network || entry.name === localEntry?.name)) {
+      if (key === localKey) {
         networksObj[key] = {
           id: networkId,
           url: endpoint,
@@ -154,7 +158,10 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
 export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | null): string {
   if (mode === "prod" || !devJson) {
     return [
+      `"use client";`,
       `export const devAccounts = [];`,
+      `export const devEndpoint = "";`,
+      `export const devNetworkId = "";`,
       `export function mountDevWallet() {}`,
       `export function PactDevWallet() { return null; }`,
       `export default PactDevWallet;`,
@@ -168,6 +175,7 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
   const networkIdJson = JSON.stringify(devJson["network-id"]);
 
   return [
+    `"use client";`,
     `export const devAccounts = ${accountsPayload};`,
     `export const devEndpoint = ${endpointJson};`,
     `export const devNetworkId = ${networkIdJson};`,
@@ -177,18 +185,29 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `  mounted = true;`,
     `  window.__PACT_TOOLBOX_DEV__ = { endpoint: devEndpoint, networkId: devNetworkId, accounts: devAccounts };`,
     `  if (typeof EventSource === "undefined") return;`,
+    `  if (window.__PACT_TOOLBOX_DEV_ES__) {`,
+    `    try { window.__PACT_TOOLBOX_DEV_ES__.close(); } catch {}`,
+    `  }`,
     `  let banner = null;`,
+    `  const appendBanner = (el) => {`,
+    `    if (document.body) {`,
+    `      document.body.appendChild(el);`,
+    `    } else {`,
+    `      document.addEventListener("DOMContentLoaded", () => { if (banner === el) document.body?.appendChild(el); }, { once: true });`,
+    `    }`,
+    `  };`,
     `  const showBanner = (text) => {`,
     `    if (!banner) {`,
-    `      banner = document.createElement("div");`,
+    `      banner = document.getElementById("pact-toolbox-dev-banner") || document.createElement("div");`,
     `      banner.id = "pact-toolbox-dev-banner";`,
     `      banner.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;background:#7f1d1d;color:#fef2f2;padding:12px 16px;border-radius:8px;font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;box-shadow:0 8px 24px rgba(0,0,0,0.35)";`,
-    `      document.body?.appendChild(banner);`,
+    `      if (!banner.parentNode) appendBanner(banner);`,
     `    }`,
     `    banner.textContent = "Pact deploy failed:\\n" + text;`,
     `  };`,
     `  const clearBanner = () => { if (banner) { banner.remove(); banner = null; } };`,
     `  const es = new EventSource(devEndpoint + "/dev/events");`,
+    `  window.__PACT_TOOLBOX_DEV_ES__ = es;`,
     `  es.addEventListener("deployed", () => clearBanner());`,
     `  es.addEventListener("failed", (ev) => {`,
     `    try {`,
@@ -199,6 +218,9 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `      showBanner(String(ev.data || "deploy failed"));`,
     `    }`,
     `  });`,
+    `  if (import.meta.hot) {`,
+    `    import.meta.hot.dispose(() => { es.close(); clearBanner(); mounted = false; });`,
+    `  }`,
     `}`,
     `if (typeof window !== "undefined") { mountDevWallet(); }`,
     `export function PactDevWallet() {`,

@@ -71,9 +71,12 @@ export async function releaseSnapshot(networkUrl: string, id: number, fetchFn: F
 
 /** Advances the worker network's clock by `seconds` and seals a round; returns new time in microseconds. */
 export async function advanceTime(networkUrl: string, seconds: number, fetchFn: FetchLike = fetch): Promise<number> {
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    throw new RangeError(`advanceTime expects a finite non-negative number of seconds, got ${String(seconds)}`);
+  }
   const reply = await postJson<{ readonly time: number }>(
     `${networkUrl}/dev/time`,
-    { advance: Math.max(0, Math.trunc(seconds)) },
+    { advance: Math.trunc(seconds) },
     fetchFn,
   );
   return reply.time;
@@ -81,6 +84,9 @@ export async function advanceTime(networkUrl: string, seconds: number, fetchFn: 
 
 /** Sets the worker network's clock to `timeMicros` and seals a round; returns new time in microseconds. */
 export async function setTime(networkUrl: string, timeMicros: number, fetchFn: FetchLike = fetch): Promise<number> {
+  if (!Number.isFinite(timeMicros) || timeMicros < 0) {
+    throw new RangeError(`setTime expects a finite non-negative microsecond timestamp, got ${String(timeMicros)}`);
+  }
   const reply = await postJson<{ readonly time: number }>(
     `${networkUrl}/dev/time`,
     { set: Math.trunc(timeMicros) },
@@ -96,15 +102,16 @@ export async function mineBlocks(
   chainId = "0",
   fetchFn: FetchLike = fetch,
 ): Promise<void> {
-  const count = Math.max(1, Math.trunc(rounds));
-  for (let i = 0; i < count; i++) {
-    const response = await fetchFn(`${networkUrl}/make-blocks`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ [chainId]: 1 }),
-    });
-    if (!response.ok) {
-      throw new Error(`POST ${networkUrl}/make-blocks failed (${response.status}): ${await response.text()}`);
-    }
+  if (!Number.isFinite(rounds) || Math.trunc(rounds) < 1) {
+    throw new RangeError(`mineBlocks expects a positive integer number of rounds, got ${String(rounds)}`);
+  }
+  const count = Math.trunc(rounds);
+  const response = await fetchFn(`${networkUrl}/make-blocks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ [chainId]: count }),
+  });
+  if (!response.ok) {
+    throw new Error(`POST ${networkUrl}/make-blocks failed (${response.status}): ${await response.text()}`);
   }
 }

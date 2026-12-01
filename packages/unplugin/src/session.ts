@@ -99,65 +99,75 @@ function startEventStream(
   const url = `${endpoint.replace(/\/+$/, "")}/dev/events`;
 
   void (async () => {
-    try {
-      const res = await fetch(url, {
-        headers: { accept: "text/event-stream" },
-        signal: abort.signal,
-      });
-      if (!res.ok || !res.body) return;
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let eventType = "message";
-      let dataLines: string[] = [];
-
-      const flush = () => {
-        if (dataLines.length === 0) return;
-        const payload = dataLines.join("\n");
-        dataLines = [];
-        try {
-          const parsed = JSON.parse(payload) as Record<string, unknown>;
-          if (eventType === "deployed") {
-            const ev: DevDeployedEvent = {
-              revision: Number(parsed.revision ?? 0),
-              modules: Array.isArray(parsed.modules) ? (parsed.modules as string[]) : [],
-            };
-            for (const fn of deployedListeners) fn(ev);
-          } else if (eventType === "failed") {
-            const ev: DevFailedEvent = {
-              file: typeof parsed.file === "string" ? parsed.file : null,
-              line: typeof parsed.line === "number" ? parsed.line : null,
-              column: typeof parsed.column === "number" ? parsed.column : null,
-              message: typeof parsed.message === "string" ? parsed.message : String(payload),
-            };
-            for (const fn of failedListeners) fn(ev);
-          }
-        } catch {
-          // ignore malformed event lines
+    let backoffMs = 200;
+    while (!abort.signal.aborted) {
+      try {
+        const res = await fetch(url, {
+          headers: { accept: "text/event-stream" },
+          signal: abort.signal,
+        });
+        if (!res.ok || !res.body) {
+          await new Promise((r) => setTimeout(r, backoffMs));
+          backoffMs = Math.min(backoffMs * 2, 3000);
+          continue;
         }
-        eventType = "message";
-      };
+        backoffMs = 200;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let eventType = "message";
+        let dataLines: string[] = [];
 
-      while (!abort.signal.aborted) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf("\n");
-        while (idx >= 0) {
-          const rawLine = buffer.slice(0, idx).replace(/\r$/, "");
-          buffer = buffer.slice(idx + 1);
-          if (rawLine === "") {
-            flush();
-          } else if (rawLine.startsWith("event:")) {
-            eventType = rawLine.slice(6).trim();
-          } else if (rawLine.startsWith("data:")) {
-            dataLines.push(rawLine.slice(5).trim());
+        const flush = () => {
+          if (dataLines.length === 0) return;
+          const payload = dataLines.join("\n");
+          dataLines = [];
+          try {
+            const parsed = JSON.parse(payload) as Record<string, unknown>;
+            if (eventType === "deployed") {
+              const ev: DevDeployedEvent = {
+                revision: Number(parsed.revision ?? 0),
+                modules: Array.isArray(parsed.modules) ? (parsed.modules as string[]) : [],
+              };
+              for (const fn of [...deployedListeners]) fn(ev);
+            } else if (eventType === "failed") {
+              const ev: DevFailedEvent = {
+                file: typeof parsed.file === "string" ? parsed.file : null,
+                line: typeof parsed.line === "number" ? parsed.line : null,
+                column: typeof parsed.column === "number" ? parsed.column : null,
+                message: typeof parsed.message === "string" ? parsed.message : String(payload),
+              };
+              for (const fn of [...failedListeners]) fn(ev);
+            }
+          } catch {
+            // ignore malformed event lines
           }
-          idx = buffer.indexOf("\n");
+          eventType = "message";
+        };
+
+        while (!abort.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx = buffer.indexOf("\n");
+          while (idx >= 0) {
+            const rawLine = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
+            if (rawLine === "") {
+              flush();
+            } else if (rawLine.startsWith("event:")) {
+              eventType = rawLine.slice(6).trim();
+            } else if (rawLine.startsWith("data:")) {
+              dataLines.push(rawLine.slice(5).trim());
+            }
+            idx = buffer.indexOf("\n");
+          }
         }
+      } catch {
+        if (abort.signal.aborted) break;
+        await new Promise((r) => setTimeout(r, backoffMs));
+        backoffMs = Math.min(backoffMs * 2, 3000);
       }
-    } catch {
-      // stream closed or aborted
     }
   })();
 
@@ -174,17 +184,32 @@ export async function ensureDevSession(options: PactToolboxPluginOptions = {}): 
   const project = projectInfo(startDir);
   const key = canonicalRoot(project.root);
   const registry = sessionRegistry();
+
   const existing = registry.get(key);
   if (existing) {
-    const session = await existing;
-    if (await healthCheck(session.endpoint)) {
-      return session;
+    try {
+      const session = await existing;
+      if (await healthCheck(session.endpoint)) {
+        return session;
+      }
+      if (registry.get(key) === existing) {
+        registry.delete(key);
+      }
+    } catch {
+      if (registry.get(key) === existing) {
+        registry.delete(key);
+      }
     }
-    registry.delete(key);
   }
 
+  // Re-check after awaiting healthCheck in case another concurrent caller won the race.
+  const raced = registry.get(key);
+  if (raced) return raced;
+
   const pending = startOrAttach(project, key, options).catch((err) => {
-    registry.delete(key);
+    if (registry.get(key) === pending) {
+      registry.delete(key);
+    }
     throw err;
   });
   registry.set(key, pending);
@@ -224,22 +249,46 @@ async function startOrAttach(
     env: { ...process.env, NO_COLOR: "1" },
   });
 
-  const stderrChunks: string[] = [];
+  const MAX_STDERR_CHARS = 65_536;
+  let stderrTail = "";
+  let stdoutBuf = "";
+  let stderrBuf = "";
   let watching = false;
   let exitedCode: number | null = null;
+  let spawnError: Error | null = null;
+  const getSpawnError = (): Error | null => spawnError;
 
   const forwardStream = (chunk: Buffer, isStderr: boolean) => {
     const text = chunk.toString("utf8");
-    if (isStderr) stderrChunks.push(text);
-    for (const line of text.split(/\r?\n/)) {
-      if (line.length === 0) continue;
-      if (line.includes("Watching for changes")) watching = true;
-      log(line);
+    if (isStderr) {
+      stderrTail += text;
+      if (stderrTail.length > MAX_STDERR_CHARS) {
+        stderrTail = stderrTail.slice(-MAX_STDERR_CHARS);
+      }
+      stderrBuf += text;
+    } else {
+      stdoutBuf += text;
     }
+    let buf = isStderr ? stderrBuf : stdoutBuf;
+    let idx = buf.indexOf("\n");
+    while (idx >= 0) {
+      const line = buf.slice(0, idx).replace(/\r$/, "");
+      buf = buf.slice(idx + 1);
+      if (line.length > 0) {
+        if (line.includes("Watching for changes")) watching = true;
+        log(line);
+      }
+      idx = buf.indexOf("\n");
+    }
+    if (isStderr) stderrBuf = buf;
+    else stdoutBuf = buf;
   };
 
   child.stdout?.on("data", (d: Buffer) => forwardStream(d, false));
   child.stderr?.on("data", (d: Buffer) => forwardStream(d, true));
+  child.on("error", (err: Error) => {
+    spawnError = err;
+  });
   child.on("exit", (code) => {
     exitedCode = code ?? 1;
   });
@@ -247,9 +296,15 @@ async function startOrAttach(
   const deadline = Date.now() + 30_000;
   let endpoint: string | null = null;
   while (Date.now() < deadline) {
+    const currentSpawnError = getSpawnError();
+    if (currentSpawnError !== null) {
+      throw new Error(
+        `[pact-toolbox] Failed to spawn \`${command}\`: ${currentSpawnError.message}`,
+      );
+    }
     if (exitedCode !== null) {
       throw new Error(
-        `[pact-toolbox] \`pact dev\` exited early with code ${exitedCode}:\n${stderrChunks.join("")}`,
+        `[pact-toolbox] \`pact dev\` exited early with code ${exitedCode}:\n${stderrTail}`,
       );
     }
     const dev = readDevJson(project.root);
@@ -268,7 +323,7 @@ async function startOrAttach(
     } catch {
       // ignore
     }
-    throw new Error(`[pact-toolbox] Timed out waiting for \`pact dev\` to deploy:\n${stderrChunks.join("")}`);
+    throw new Error(`[pact-toolbox] Timed out waiting for \`pact dev\` to deploy:\n${stderrTail}`);
   }
 
   return createSessionHandle(project, endpoint, child, canonRoot);

@@ -1,3 +1,5 @@
+"use client";
+
 /**
  * Default no-op `<PactDevWallet />` component imported in Next.js root layouts
  * from `@pact-toolbox/unplugin/next/dev-wallet`.

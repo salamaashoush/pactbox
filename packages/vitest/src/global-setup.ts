@@ -10,6 +10,8 @@ interface GlobalSetupProject {
 interface HostBox {
   [HOST_REGISTRY_KEY]?: {
     readonly host: NetworkHost;
+    readonly isolation: string;
+    readonly homeNamespace: string;
     pendingRedeploy?: Promise<unknown>;
   };
 }
@@ -36,7 +38,11 @@ export async function setup(project: GlobalSetupProject): Promise<() => Promise<
     homeNamespace: options.homeNamespace ?? "home",
   };
   project.provide("pactToolbox", provided);
-  (globalThis as HostBox)[HOST_REGISTRY_KEY] = { host };
+  (globalThis as HostBox)[HOST_REGISTRY_KEY] = {
+    host,
+    isolation: provided.isolation,
+    homeNamespace: provided.homeNamespace,
+  };
 
   return async () => {
     delete (globalThis as HostBox)[HOST_REGISTRY_KEY];

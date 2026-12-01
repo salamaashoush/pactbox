@@ -42,6 +42,10 @@ export interface ClientLike {
 }
 
 export interface AccountsToolkitLike {
+  create?(
+    account: string,
+    options: { readonly chain: string; readonly guard?: unknown },
+  ): Promise<CommandResultLike>;
   fund(
     account: string,
     options: { readonly chain: string; readonly amount?: string; readonly guard?: unknown },
@@ -232,11 +236,12 @@ export async function createWorkerSession(
       const account = `k:${pair.publicKey}`;
       const chain = opts.chain ?? String(lease.chains[0] ?? 0);
       const amount = opts.fund ?? "100.0";
-      const res = await accountsToolkit.fund(account, {
-        chain,
-        amount,
-        guard: { keys: [pair.publicKey], pred: "keys-all" },
-      });
+      const guard = { keys: [pair.publicKey], pred: "keys-all" };
+      const isZero = Number(amount) === 0;
+      const res =
+        isZero && typeof accountsToolkit.create === "function"
+          ? await accountsToolkit.create(account, { chain, guard })
+          : await accountsToolkit.fund(account, { chain, amount, guard });
       if (res.result?.status !== "success") {
         const msg = res.result?.status === "failure" ? res.result.error.message : "unknown failure";
         throw new Error(`accounts.create(${name}) failed to fund ${account} on chain ${chain}: ${msg}`);
@@ -291,7 +296,6 @@ export function createTestFixtures(session: WorkerSession): TestFixtures {
   const clock = (): number => Date.now() + session.clockOffsetMs;
   const client = session.runtime.createClient(session.network, {
     fetch: session.fetchFn,
-    clock,
   });
 
   const time: TimeControl = {

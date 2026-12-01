@@ -19,12 +19,18 @@ export interface EventMatcherLike {
   readonly name?: string;
   readonly qualifiedName?: string;
   readonly module?: string;
-  readonly match?: (event: PactEventLike) => boolean;
+  readonly match?:
+    | ((event: PactEventLike) => boolean)
+    | ((events: readonly PactEventLike[]) => readonly (readonly unknown[])[]);
 }
 
 export interface MatcherOutcome {
   readonly pass: boolean;
   readonly message: () => string;
+}
+
+export interface MatcherContext {
+  readonly equals?: (a: unknown, b: unknown) => boolean;
 }
 
 function isResultLike(value: unknown): value is CommandResultLike {
@@ -46,22 +52,61 @@ function qualifiedEventName(ev: PactEventLike): string {
 }
 
 function formatJson(value: unknown): string {
-  return JSON.stringify(value, (_k, v: unknown) => (typeof v === "bigint" ? `${v}n` : v));
+  const seen = new WeakSet<object>();
+  try {
+    return JSON.stringify(value, (_k, v: unknown) => {
+      if (typeof v === "bigint") return `${v}n`;
+      if (typeof v === "object" && v !== null) {
+        if (seen.has(v)) return "[Circular]";
+        seen.add(v);
+      }
+      return v;
+    });
+  } catch {
+    return String(value);
+  }
+}
+
+function isAsymmetricMatcher(value: unknown): value is { asymmetricMatch(other: unknown): boolean } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "asymmetricMatch" in value &&
+    typeof (value as { asymmetricMatch?: unknown }).asymmetricMatch === "function"
+  );
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
+  if (isAsymmetricMatcher(b)) return b.asymmetricMatch(a);
+  if (isAsymmetricMatcher(a)) return a.asymmetricMatch(b);
   if (typeof a !== typeof b || a === null || b === null) return false;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((item, i) => deepEqual(item, b[i]));
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
+  }
+  if (a instanceof RegExp || b instanceof RegExp) {
+    return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags;
+  }
+  if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+    if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b) || a.constructor !== b.constructor) return false;
+    const va = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    const vb = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    if (va.length !== vb.length) return false;
+    for (let i = 0; i < va.length; i++) {
+      if (va[i] !== vb[i]) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => deepEqual(item, b[i]));
   }
   if (typeof a === "object" && typeof b === "object") {
-    const ka = Object.keys(a as Record<string, unknown>);
-    const kb = Object.keys(b as Record<string, unknown>);
+    const recA = a as Record<string, unknown>;
+    const recB = b as Record<string, unknown>;
+    const ka = Object.keys(recA);
+    const kb = Object.keys(recB);
     if (ka.length !== kb.length) return false;
-    return ka.every((k) =>
-      deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
-    );
+    return ka.every((k) => Object.prototype.hasOwnProperty.call(recB, k) && deepEqual(recA[k], recB[k]));
   }
   return false;
 }
@@ -108,7 +153,10 @@ export function matchToFail(received: unknown, expected?: string | RegExp): Matc
       message: () => `expected Pact command not to fail, but it failed with: ${msg}`,
     };
   }
-  const matches = typeof expected === "string" ? msg.includes(expected) : expected.test(msg);
+  const matches =
+    typeof expected === "string"
+      ? msg.includes(expected)
+      : new RegExp(expected.source, expected.flags.replace(/[gy]/g, "")).test(msg);
   return {
     pass: matches,
     message: () =>
@@ -120,12 +168,14 @@ export function matchToFail(received: unknown, expected?: string | RegExp): Matc
 
 /**
  * Asserts that a Pact command emitted `event` (a qualified name such as
- * `"coin.TRANSFER"` or a generated event descriptor) with optional `params`.
+ * `"coin.TRANSFER"`, an unqualified name `"TRANSFER"`, or a generated
+ * `EventMatcher` such as `coin.event.TRANSFER`) with optional `params`.
  */
 export function matchToEmit(
   received: unknown,
   event: string | EventMatcherLike,
   params?: readonly unknown[],
+  equals: (a: unknown, b: unknown) => boolean = deepEqual,
 ): MatcherOutcome {
   if (!isResultLike(received)) {
     return {
@@ -139,19 +189,39 @@ export function matchToEmit(
       ? event
       : (event.qualifiedName ?? (event.module && event.name ? `${event.module}.${event.name}` : (event.name ?? "<event>")));
 
-  const matchesEvent = (ev: PactEventLike): boolean => {
-    const nameMatches =
-      typeof event === "string"
-        ? qualifiedEventName(ev) === event || ev.name === event
-        : event.match !== undefined
-          ? event.match(ev)
-          : qualifiedEventName(ev) === label || ev.name === event.name;
-    if (!nameMatches) return false;
-    if (params === undefined) return true;
-    return deepEqual(ev.params, params);
-  };
+  let pass = false;
+  if (typeof event !== "string" && typeof event.match === "function") {
+    // Generated runtime EventMatchers take `events: readonly PactEvent[]` and return matched param tuples.
+    // Custom predicates take a single `PactEventLike` and return a boolean.
+    const batchResult = (event.match as (input: unknown) => unknown)(events);
+    if (Array.isArray(batchResult)) {
+      pass =
+        params === undefined
+          ? batchResult.length > 0
+          : batchResult.some((matchedParams) => equals(matchedParams, params));
+    } else {
+      const pred = event.match as (ev: PactEventLike) => boolean;
+      pass = events.some((ev) => Boolean(pred(ev)) && (params === undefined || equals(ev.params, params)));
+    }
+  } else {
+    const matchesName = (ev: PactEventLike): boolean => {
+      if (typeof event === "string") {
+        return event.includes(".") ? qualifiedEventName(ev) === event : ev.name === event;
+      }
+      if (event.qualifiedName !== undefined) {
+        return qualifiedEventName(ev) === event.qualifiedName;
+      }
+      if (event.module !== undefined && event.name !== undefined) {
+        return qualifiedEventName(ev) === `${event.module}.${event.name}`;
+      }
+      if (event.name !== undefined) {
+        return ev.name === event.name;
+      }
+      return false;
+    };
+    pass = events.some((ev) => matchesName(ev) && (params === undefined || equals(ev.params, params)));
+  }
 
-  const pass = events.some(matchesEvent);
   const emittedList =
     events.length === 0
       ? "  (no events emitted)"
@@ -174,7 +244,13 @@ export const pactMatchers = {
   toFail(received: unknown, expected?: string | RegExp): MatcherOutcome {
     return matchToFail(received, expected);
   },
-  toEmit(received: unknown, event: string | EventMatcherLike, params?: readonly unknown[]): MatcherOutcome {
-    return matchToEmit(received, event, params);
+  toEmit(
+    this: MatcherContext | void,
+    received: unknown,
+    event: string | EventMatcherLike,
+    params?: readonly unknown[],
+  ): MatcherOutcome {
+    const eq = typeof this?.equals === "function" ? this.equals.bind(this) : deepEqual;
+    return matchToEmit(received, event, params, eq);
   },
 };

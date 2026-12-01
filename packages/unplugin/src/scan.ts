@@ -37,6 +37,8 @@ export function scanOutputsForDevSecrets(
 
   for (const { file, content } of outputs) {
     if (content.length === 0) continue;
+    const ext = extname(file).toLowerCase();
+    if (ext !== "" && !SCANNABLE_EXTENSIONS.has(ext)) continue;
     const lower = content.toLowerCase();
     for (const secret of needles) {
       if (lower.includes(secret)) {

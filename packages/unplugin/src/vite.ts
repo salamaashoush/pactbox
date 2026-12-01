@@ -17,11 +17,11 @@ export interface VitePluginLike {
   config?: (config: Record<string, unknown>, env: { command: string; mode: string }) => Record<string, unknown> | void;
   configResolved?: (config: { root?: string; command?: string }) => void;
   configureServer?: (server: ViteDevServerLike) => Promise<void> | void;
-  closeServer?: (reason?: string) => Promise<void> | void;
   resolveId?: (id: string) => string | undefined;
   load?: (
     this: { environment?: { mode?: string; config?: { consumer?: string } } },
     id: string,
+    options?: { readonly ssr?: boolean },
   ) => string | undefined;
   transformIndexHtml?: (html: string) => { html: string; tags: readonly HtmlTagDescriptor[] } | readonly HtmlTagDescriptor[];
   writeBundle?: (
@@ -32,13 +32,17 @@ export interface VitePluginLike {
 
 interface ViteDevServerLike {
   readonly config?: { root?: string };
+  readonly moduleGraph?: {
+    getModuleById?(id: string): unknown;
+    invalidateModule?(mod: unknown): void;
+  };
   readonly hot?: {
     send(payload: {
       type: "error";
       err: { message: string; stack: string; plugin?: string; loc?: { file?: string; line?: number; column?: number } };
     }): void;
   };
-  readonly httpServer?: { once?(event: string, listener: () => void): void };
+  readonly httpServer?: { once?(event: string, listener: () => void): void } | null;
 }
 
 interface HtmlTagDescriptor {
@@ -91,11 +95,6 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
             },
           },
         },
-        ssr: {
-          resolve: {
-            alias: { "@pact-toolbox/wasm": "@pact-toolbox/node" },
-          },
-        },
       };
     },
 
@@ -118,6 +117,17 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
       session = await ensureDevSession({ ...options, root });
       cachedProject = session.project;
 
+      const invalidateVirtuals = () => {
+        for (const id of [RESOLVED_NETWORK_ID, RESOLVED_DEV_WALLET_ID]) {
+          const mod = server.moduleGraph?.getModuleById?.(id);
+          if (mod) server.moduleGraph?.invalidateModule?.(mod);
+        }
+      };
+
+      const unsubDeployed = session.onDeployed(() => {
+        invalidateVirtuals();
+      });
+
       const unsubFail = session.onFailed((ev) => {
         server.hot?.send({
           type: "error",
@@ -136,18 +146,26 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
         });
       });
 
-      server.httpServer?.once?.("close", () => {
+      const cleanup = () => {
+        unsubDeployed();
         unsubFail();
         if (session?.owned) {
           void session.close();
+          session = null;
         }
-      });
-    },
+      };
 
-    async closeServer(reason) {
-      if (reason === "close" && session?.owned) {
-        await session.close();
-        session = null;
+      if (server.httpServer?.once) {
+        server.httpServer.once("close", cleanup);
+      } else {
+        process.once("exit", () => {
+          unsubDeployed();
+          unsubFail();
+          if (session?.owned) {
+            session.killSync();
+            session = null;
+          }
+        });
       }
     },
 
@@ -157,7 +175,7 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
       return undefined;
     },
 
-    load(id) {
+    load(id, loadOptions) {
       const mode: "dev" | "prod" =
         this?.environment?.mode !== undefined
           ? this.environment.mode === "dev"
@@ -169,7 +187,7 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
 
       if (id === RESOLVED_NETWORK_ID) {
         const project = getProject();
-        const isServerEnv = this?.environment?.config?.consumer === "server";
+        const isServerEnv = this?.environment?.config?.consumer === "server" || loadOptions?.ssr === true;
         return renderNetworkModule({
           mode,
           project,
@@ -198,7 +216,7 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
         tags: [
           {
             tag: "script",
-            attrs: { type: "module", src: `/@id/${VIRTUAL_DEV_WALLET_ID}` },
+            attrs: { type: "module", src: `/@id/__x00__${VIRTUAL_DEV_WALLET_ID}` },
             injectTo: "body",
           },
         ],

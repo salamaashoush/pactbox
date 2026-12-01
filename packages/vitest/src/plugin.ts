@@ -7,7 +7,12 @@ const RESOLVED_VIRTUAL_NETWORK_ID = `\0${VIRTUAL_NETWORK_ID}`;
 
 interface HostBox {
   [HOST_REGISTRY_KEY]?: {
-    readonly host: { redeploy(): Promise<{ readonly changedFiles: readonly string[] }> };
+    readonly host: {
+      readonly handle: unknown;
+      redeploy(): Promise<{ readonly changedFiles: readonly string[] }>;
+    };
+    readonly isolation?: string;
+    readonly homeNamespace?: string;
     pendingRedeploy?: Promise<unknown>;
   };
 }
@@ -78,13 +83,33 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
     load(id: string) {
       if (id !== RESOLVED_VIRTUAL_NETWORK_ID) return undefined;
       return [
-        `import { getActiveNetwork } from "@pact-toolbox/test";`,
+        `import { getActiveNetwork, getActiveWorkerSession } from "@pact-toolbox/test";`,
         `export const network = new Proxy({}, {`,
         `  get(_t, prop) { return Reflect.get(getActiveNetwork(), prop); },`,
+        `  has(_t, prop) { return Reflect.has(getActiveNetwork(), prop); },`,
+        `  getPrototypeOf() { return Object.getPrototypeOf(getActiveNetwork()); },`,
         `  ownKeys() { return Reflect.ownKeys(getActiveNetwork()); },`,
         `  getOwnPropertyDescriptor(_t, prop) { return Reflect.getOwnPropertyDescriptor(getActiveNetwork(), prop); },`,
         `});`,
         `export const networks = { local: network };`,
+        `export const chains = new Proxy([], {`,
+        `  get(_t, prop) { return Reflect.get(getActiveWorkerSession()?.lease.chains ?? [], prop); },`,
+        `  ownKeys() { return Reflect.ownKeys(getActiveWorkerSession()?.lease.chains ?? []); },`,
+        `  getOwnPropertyDescriptor(_t, prop) { return Reflect.getOwnPropertyDescriptor(getActiveWorkerSession()?.lease.chains ?? [], prop); },`,
+        `});`,
+        `export const namespace = null;`,
+        `export const accounts = new Proxy([], {`,
+        `  get(_t, prop) {`,
+        `    const list = (getActiveWorkerSession()?.lease.accounts ?? []).map((a) => ({ name: a.name, account: a.account, publicKey: a.public }));`,
+        `    return Reflect.get(list, prop);`,
+        `  },`,
+        `  ownKeys() { return Reflect.ownKeys(getActiveWorkerSession()?.lease.accounts ?? []); },`,
+        `  getOwnPropertyDescriptor(_t, prop) {`,
+        `    const list = (getActiveWorkerSession()?.lease.accounts ?? []).map((a) => ({ name: a.name, account: a.account, publicKey: a.public }));`,
+        `    return Reflect.getOwnPropertyDescriptor(list, prop);`,
+        `  },`,
+        `});`,
+        `export const onDeployed = () => () => {};`,
         `export function getNetwork() { return getActiveNetwork(); }`,
         `export default network;`,
       ].join("\n");
@@ -99,14 +124,31 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
       });
       const watcher = ctx.vitest?.server?.watcher;
       if (watcher !== undefined) {
-        watcher.add("**/*.pact");
+        watcher.add(["**/*.pact", "**/pact.toml"]);
         watcher.on("change", (file: string) => {
           if (!file.endsWith(".pact") && !file.endsWith("pact.toml")) return;
           const current = box();
           if (current === undefined) return;
-          current.pendingRedeploy = current.host.redeploy().finally(() => {
-            delete current.pendingRedeploy;
-          });
+          const prev = current.pendingRedeploy ?? Promise.resolve();
+          const next = prev
+            .catch(() => {})
+            .then(async () => {
+              await current.host.redeploy();
+              ctx.project.provide?.("pactToolbox", {
+                handle: current.host.handle,
+                isolation: current.isolation ?? options.isolation ?? "test",
+                homeNamespace: current.homeNamespace ?? options.homeNamespace ?? "home",
+              });
+            })
+            .catch((err: unknown) => {
+              console.error(`[pact-toolbox] redeploy failed: ${err instanceof Error ? err.message : String(err)}`);
+            })
+            .finally(() => {
+              if (current.pendingRedeploy === next) {
+                delete current.pendingRedeploy;
+              }
+            });
+          current.pendingRedeploy = next;
         });
       }
     },

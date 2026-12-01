@@ -7,6 +7,7 @@ export {
   defineFixture,
   describe,
   expect,
+  it,
   pactMatchers,
   test,
 } from "./test.js";

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import * as runtime from "../../runtime/dist/node/index.js";
 import {
+  advanceTime,
   createTestFixtures,
   createWorkerSession,
   defineFixture,
@@ -13,6 +14,9 @@ import {
   matchToEmit,
   matchToFail,
   matchToSucceed,
+  mineBlocks,
+  pactMatchers,
+  setTime,
 } from "../dist/index.js";
 import { startHost } from "../../toolchain/dist/node/index.js";
 import { withPactToolbox } from "../../rstest/dist/preset.js";
@@ -206,7 +210,7 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
       await ctx.snapshot.revert(tSnap);
       assert.ok(Math.abs(ctx.time.now() - Date.now()) < 10_000, "clock offset reverted with snapshot");
 
-      // accounts.create funds a fresh keypair account.
+      // accounts.create funds a fresh keypair account, and fund: "0" creates with 0 balance.
       const charlie = await ctx.accounts.create("charlie", { chain: "0", fund: "50.0" });
       assert.ok(charlie.account.startsWith("k:"));
       const bal = await readLocal(ctx, `(coin.get-balance "${charlie.account}")`);
@@ -216,6 +220,18 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
           ? bal.result.data.decimal
           : String(bal.result.data);
       assert.equal(balText, "50.0");
+
+      const zeroAcct = await ctx.accounts.create("zero-user", { chain: "0", fund: "0" });
+      const zeroBal = await readLocal(ctx, `(coin.get-balance "${zeroAcct.account}")`);
+      assert.equal(matchToSucceed(zeroBal).pass, true);
+
+      // time.set(Date) and snapshot.release() work cleanly.
+      const setSnap = await ctx.snapshot.take();
+      const targetDate = new Date(Date.now() + 3_600_000);
+      const settledMs = await ctx.time.set(targetDate);
+      assert.ok(Math.abs(settledMs - targetDate.getTime()) < 5_000);
+      await ctx.snapshot.revert(setSnap);
+      assert.equal(await ctx.snapshot.release(setSnap), true);
 
       // Redeploy after contract edit upgrades the base and updates newly leased workers.
       writeFileSync(join(dir, "pact/counter.pact"), COUNTER_V2);
@@ -232,7 +248,79 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
     }
   });
 
-  it("vitest plugin wires globalSetup, setupFiles, Node alias and virtual:pact-toolbox/network", () => {
+  it("matchers handle generated EventMatchers, qualified names, deepEqual edge cases, circular refs and stateful regexes", () => {
+    const coinDesc = JSON.parse(
+      /}>\((".*")\);\n$/s.exec(
+        readFileSync(new URL("../../../crates/kda-pact-codegen/tests/golden/coin.ts", import.meta.url), "utf8"),
+      )[1],
+    );
+    const coin = runtime.defineModule(coinDesc);
+
+    const resultWithEvents = {
+      result: { status: "success", data: "Write succeeded" },
+      events: [
+        { name: "TRANSFER", module: "coin", moduleHash: "h1", params: ["k:a", "k:b", { decimal: "2.5" }] },
+        { name: "TRANSFER", module: "other", moduleHash: "h2", params: ["x", "y", { decimal: "1.0" }] },
+      ],
+    };
+
+    // Real generated EventMatcher (`coin.event.TRANSFER`) works directly with matchToEmit!
+    assert.equal(matchToEmit(resultWithEvents, coin.event.TRANSFER).pass, true);
+    assert.equal(matchToEmit(resultWithEvents, coin.event.TRANSFER, ["k:a", "k:b", "2.5"]).pass, true);
+    assert.equal(matchToEmit(resultWithEvents, coin.event.TRANSFER, ["k:a", "k:b", "9.9"]).pass, false);
+
+    // Module-qualified descriptor does NOT falsely match another module's same-named event.
+    const onlyOther = {
+      result: { status: "success", data: true },
+      events: [{ name: "TRANSFER", module: "other", params: ["x", "y"] }],
+    };
+    assert.equal(matchToEmit(onlyOther, "coin.TRANSFER").pass, false);
+    assert.equal(matchToEmit(onlyOther, { module: "coin", name: "TRANSFER" }).pass, false);
+    assert.equal(matchToEmit(onlyOther, "TRANSFER").pass, true);
+
+    // deepEqual edge cases & asymmetric matchers.
+    const edgeRes = {
+      result: { status: "success", data: true },
+      events: [
+        { name: "E", module: "m", params: [[1], { a: undefined }, new Date(1000)] },
+      ],
+    };
+    assert.equal(matchToEmit(edgeRes, "m.E", [{ 0: 1 }, { a: undefined }, new Date(1000)]).pass, false);
+    assert.equal(matchToEmit(edgeRes, "m.E", [[1], { b: undefined }, new Date(1000)]).pass, false);
+    assert.equal(matchToEmit(edgeRes, "m.E", [[1], { a: undefined }, new Date(2000)]).pass, false);
+    assert.equal(matchToEmit(edgeRes, "m.E", [[1], { a: undefined }, new Date(1000)]).pass, true);
+    const anyDate = { asymmetricMatch: (v) => v instanceof Date };
+    assert.equal(matchToEmit(edgeRes, "m.E", [[1], { a: undefined }, anyDate]).pass, true);
+
+    // Stateful /g RegExp in matchToFail succeeds reliably on repeated calls.
+    const failedRes = { result: { status: "failure", error: { message: "division by zero" } } };
+    const globalRe = /division/g;
+    assert.equal(matchToFail(failedRes, globalRe).pass, true);
+    assert.equal(matchToFail(failedRes, globalRe).pass, true);
+
+    // Circular object does not crash formatter.
+    const circ = {};
+    circ.self = circ;
+    const out = pactMatchers.toSucceed(circ);
+    assert.equal(out.pass, false);
+    assert.ok(out.message().includes("[Circular]"));
+  });
+
+  it("protocol helpers validate arguments and mineBlocks uses one POST", async () => {
+    await assert.rejects(() => advanceTime("http://x", -5), RangeError);
+    await assert.rejects(() => advanceTime("http://x", Number.NaN), RangeError);
+    await assert.rejects(() => setTime("http://x", -1), RangeError);
+    await assert.rejects(() => mineBlocks("http://x", 0), RangeError);
+
+    const calls = [];
+    await mineBlocks("http://x", 5, "2", async (url, init) => {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return new Response("{}", { status: 200 });
+    });
+    assert.deepEqual(calls, [{ url: "http://x/make-blocks", body: { 2: 5 } }]);
+  });
+
+  it("vitest plugin wires globalSetup, setupFiles, Node alias and full virtual:pact-toolbox/network", () => {
     const plugin = pactToolbox({ isolation: "test", chains: "pair" });
     assert.equal(plugin.name, "pact-toolbox-vitest");
     const cfg = plugin.config({});
@@ -243,13 +331,28 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
     assert.equal(resolved, "\0virtual:pact-toolbox/network");
     const code = plugin.load(resolved);
     assert.ok(code && code.includes("getActiveNetwork"));
+    assert.ok(code.includes("export const chains"));
+    assert.ok(code.includes("export const accounts"));
+    assert.ok(code.includes("export const onDeployed"));
+    assert.ok(code.includes("getPrototypeOf"));
   });
 
-  it("rstest preset wires globalSetup, setupFiles, Node alias and virtual:pact-toolbox/network", () => {
-    const preset = withPactToolbox({ isolation: "test", chains: "pair" });
-    assert.equal(preset.globalSetup.length, 1);
-    assert.equal(preset.setupFiles.length, 1);
-    assert.equal(preset.plugins.length, 1);
-    assert.ok(preset.tools.rspack.resolve.alias["virtual:pact-toolbox/network"].includes("getActiveNetwork"));
+  it("rstest preset writes real .pact/rstest/network.mjs file and wires Node alias", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pact-rstest-preset-"));
+    try {
+      const preset = withPactToolbox({ root: dir, isolation: "test", chains: "pair" });
+      assert.equal(preset.globalSetup.length, 1);
+      assert.equal(preset.setupFiles.length, 1);
+      assert.equal(preset.plugins.length, 1);
+      const aliasTarget = preset.tools.rspack.resolve.alias["virtual:pact-toolbox/network"];
+      assert.ok(!aliasTarget.startsWith("data:"), "rstest must write a real file, not a data: URI");
+      assert.ok(existsSync(aliasTarget));
+      const contents = readFileSync(aliasTarget, "utf8");
+      assert.ok(contents.includes("getActiveNetwork"));
+      assert.ok(contents.includes("export const chains"));
+      assert.ok(contents.includes("export const onDeployed"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

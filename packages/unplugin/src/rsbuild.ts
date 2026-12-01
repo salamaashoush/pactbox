@@ -51,17 +51,21 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
     setup(api) {
       const root = options.root ?? api.context.rootPath ?? process.cwd();
       const project: ProjectInfo = projectInfo(root);
-      const isDev = api.context.action === "dev";
-      const mode: "dev" | "prod" = isDev ? "dev" : "prod";
+      const isDevMode = () => api.context.action === "dev";
+      const currentMode = (): "dev" | "prod" => (isDevMode() ? "dev" : "prod");
       let session: DevSession | null = null;
+      let unsubDeployed: (() => void) | null = null;
 
       // Ensure virtual module files exist before Rsbuild resolves imports.
-      let virtuals = writeGeneratedVirtuals(project, "rsbuild", mode, options);
+      let virtuals = writeGeneratedVirtuals(project, "rsbuild", currentMode(), options);
 
       api.onBeforeStartDevServer?.(async () => {
-        if (!isDev) return;
+        if (!isDevMode()) return;
         session = await ensureDevSession({ ...options, root: project.root });
         virtuals = writeGeneratedVirtuals(project, "rsbuild", "dev", options, session.devJson());
+        unsubDeployed = session.onDeployed(() => {
+          virtuals = writeGeneratedVirtuals(project, "rsbuild", "dev", options, session?.devJson() ?? null);
+        });
         session.onFailed((ev) => {
           const loc = ev.file ? `${ev.file}:${ev.line ?? 1}:${ev.column ?? 1}: ` : "";
           console.error(`[pact] deploy failed: ${loc}${ev.message}`);
@@ -69,6 +73,8 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
       });
 
       api.onCloseDevServer?.(async () => {
+        unsubDeployed?.();
+        unsubDeployed = null;
         if (session?.owned) {
           await session.close();
           session = null;
@@ -76,6 +82,8 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
       });
 
       api.onExit?.(() => {
+        unsubDeployed?.();
+        unsubDeployed = null;
         if (session?.owned) {
           session.killSync();
           session = null;
@@ -84,20 +92,39 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
 
       api.modifyEnvironmentConfig?.((config) => {
         const output = (config.output as { target?: string } | undefined) ?? {};
-        const resolve = ((config.resolve as Record<string, unknown> | undefined) ?? {});
-        const alias = { ...((resolve.alias as Record<string, string> | undefined) ?? {}) };
+        const isNode = output.target === "node";
+        const resolve = (config.resolve as Record<string, unknown> | undefined) ?? {};
+        const existingAlias = resolve.alias;
+        const alias =
+          existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
+            ? { ...(existingAlias as Record<string, string>) }
+            : {};
         alias[VIRTUAL_NETWORK_ID] = virtuals.networkPath;
         alias[VIRTUAL_DEV_WALLET_ID] = virtuals.devWalletPath;
-        if (output.target === "node" && project.codegenRuntime === "wasm") {
+        if (isNode && project.codegenRuntime === "wasm") {
           alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
         }
         config.resolve = { ...resolve, alias };
+
+        // Inject dev-wallet via source.preEntry in dev browser builds (real bundled entry, never bare import in inline <script>).
+        if (isDevMode() && options.devWallet !== false && !isNode) {
+          const source = (config.source as Record<string, unknown> | undefined) ?? {};
+          const prev = source.preEntry;
+          const prevList = Array.isArray(prev) ? prev : typeof prev === "string" ? [prev] : [];
+          if (!prevList.includes(virtuals.devWalletPath)) {
+            config.source = { ...source, preEntry: [virtuals.devWalletPath, ...prevList] };
+          }
+        }
         return config;
       });
 
       api.modifyRspackConfig?.((config, ctx) => {
-        const resolve = ((config.resolve as Record<string, unknown> | undefined) ?? {});
-        const alias = { ...((resolve.alias as Record<string, string> | undefined) ?? {}) };
+        const resolve = (config.resolve as Record<string, unknown> | undefined) ?? {};
+        const existingAlias = resolve.alias;
+        const alias =
+          existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
+            ? { ...(existingAlias as Record<string, string>) }
+            : {};
         alias[VIRTUAL_NETWORK_ID] = virtuals.networkPath;
         alias[VIRTUAL_DEV_WALLET_ID] = virtuals.devWalletPath;
         if (ctx?.target === "node" && project.codegenRuntime === "wasm") {
@@ -105,14 +132,14 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
         }
         config.resolve = { ...resolve, alias };
 
-        if (!isDev) {
+        if (!isDevMode()) {
           const plugins = Array.isArray(config.plugins) ? [...config.plugins] : [];
           plugins.push({
             name: "pact-toolbox:rsbuild:scan",
             apply(compiler: CompilerLike) {
               compiler.hooks.thisCompilation?.tap("pact-toolbox:rsbuild:scan", (compilation: CompilationLike) => {
                 compilation.hooks?.processAssets?.tap(
-                  { name: "pact-toolbox:rsbuild:scan" },
+                  { name: "pact-toolbox:rsbuild:scan", stage: 5000 },
                   (assets) => {
                     const outputs: OutputFile[] = [];
                     for (const [file, asset] of Object.entries(assets)) {
@@ -134,20 +161,6 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
         }
         return config;
       });
-
-      if (isDev && options.devWallet !== false) {
-        api.modifyHTMLTags?.(({ headTags, bodyTags }) => ({
-          headTags,
-          bodyTags: [
-            ...bodyTags,
-            {
-              tag: "script",
-              attrs: { type: "module" },
-              children: `import ${JSON.stringify(VIRTUAL_DEV_WALLET_ID)};`,
-            },
-          ],
-        }));
-      }
     },
   };
 }

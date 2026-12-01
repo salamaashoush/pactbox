@@ -8,7 +8,11 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cargo = readFileSync(join(here, "../../Cargo.toml"), "utf8");
-const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo)[1];
+const versionMatch = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo);
+if (!versionMatch) {
+  throw new Error("Could not find workspace version in Cargo.toml");
+}
+const version = versionMatch[1];
 
 const dist = join(here, "dist");
 rmSync(dist, { recursive: true, force: true });
@@ -31,7 +35,7 @@ writeFileSync(
         "create-pact-toolbox-app": "./bin/create-pact-toolbox-app.mjs",
       },
       dependencies: {
-        "@pact-toolbox/toolchain": version,
+        "@pact-toolbox/toolchain": `^${version}`,
       },
     },
     null,
