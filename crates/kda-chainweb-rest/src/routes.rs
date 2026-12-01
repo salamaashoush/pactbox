@@ -236,6 +236,18 @@ pub(crate) fn backend<T>(result: Result<T, Internal>) -> Result<T, Failure> {
   result.map_err(|_| Failure::from(status(StatusCode::INTERNAL_SERVER_ERROR)))
 }
 
+async fn service_branch(
+  b: &dyn Backend,
+  req: Request,
+  accept: Option<&[u8]>,
+  q: &[(String, String)],
+  cid: ChainId,
+  limits: HeaderLimits,
+  items: Items,
+) -> Result<Response, Failure> {
+  branch_request(b, req, accept, q, cid, SERVICE_BODY_LIMIT, limits, items).await
+}
+
 async fn route(state: &RouterState, req: Request) -> Response {
   let node = &state.service;
   let b = &*node.backend;
@@ -260,30 +272,10 @@ async fn route(state: &RouterState, req: Request) -> Response {
     Endpoint::Hashes(cid) if get => headers(b, accept, &q, cid, SERVICE_HASHES, Items::Hashes),
     Endpoint::Blocks(cid) if get => headers(b, accept, &q, cid, SERVICE_BLOCKS, Items::Blocks),
     Endpoint::HashBranch(cid) if method == Method::POST => {
-      branch_request(
-        b,
-        req,
-        accept,
-        &q,
-        cid,
-        SERVICE_BODY_LIMIT,
-        SERVICE_HASHES,
-        Items::Hashes,
-      )
-      .await
+      service_branch(b, req, accept, &q, cid, SERVICE_HASHES, Items::Hashes).await
     },
     Endpoint::BlockBranch(cid) if method == Method::POST => {
-      branch_request(
-        b,
-        req,
-        accept,
-        &q,
-        cid,
-        SERVICE_BODY_LIMIT,
-        SERVICE_BLOCKS,
-        Items::Blocks,
-      )
-      .await
+      service_branch(b, req, accept, &q, cid, SERVICE_BLOCKS, Items::Blocks).await
     },
     Endpoint::Headers(cid) if get => headers(b, accept, &q, cid, SERVICE_HEADERS, Items::Headers),
     Endpoint::Header(cid, hash) if get => header(b, accept, cid, hash, SERVICE_HEADERS),
@@ -298,17 +290,7 @@ async fn route(state: &RouterState, req: Request) -> Response {
       payload_batch(b, req, accept, cid, true, PAYLOAD_BATCH_LIMIT).await
     },
     Endpoint::Branch(cid) if method == Method::POST => {
-      branch_request(
-        b,
-        req,
-        accept,
-        &q,
-        cid,
-        SERVICE_BODY_LIMIT,
-        SERVICE_HEADERS,
-        Items::Headers,
-      )
-      .await
+      service_branch(b, req, accept, &q, cid, SERVICE_HEADERS, Items::Headers).await
     },
     Endpoint::MakeBlocks if method == Method::POST => match body(req, &API).await {
       Err(r) => Err(r),

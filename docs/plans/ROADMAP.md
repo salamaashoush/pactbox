@@ -131,13 +131,9 @@ Known leftovers from that round:
   own one-off key. The amount is shown on the button and in the toast.
 - The faucet's code and chain list are from kadena.js `ca2b5fb`
   (deploy-faucet); check them against testnet06 once its API answers.
-- `sender00`'s public keys live in both `kda-chainweb-version` and
-  `kda-pact-network` (a test pins them equal); fold into one table.
 - barq compiler bug: JSX in a ternary passed as a prop is built once and
   never updates; the playground wraps it in a fragment until barq fixes
   the compiler. `barq/packages/aria/src/tree.tsx:320` fails `tsc`.
-- Playground Fund and calls on real networks wait for wiring the runtime
-  package's `accounts(...)` and client (step 2 below).
 - Wallet adapters (`wallet-ecko`, `wallet-chainweaver`,
   `wallet-walletconnect`, `wallet-magic`) are verified against protocol
   mocks and real Rust signature verification (`just wallets-check`); manual
@@ -150,32 +146,35 @@ Known leftovers from that round:
   - `pact dev` codegen-after-deploy, `.pact/dev.lock`, and `--parent-pid`; `kda-pact-cli` library entry + `@pact-toolbox/toolchain` `pact` bin; runtime `onDeployed`; `@pact-toolbox/unplugin` with Vite, Rsbuild, Rspack, webpack, and Next.js adapters, virtual modules, and production secret-key output scanning (`just unplugin-check`).
   - Embedded `templates/` (`base`, `react-vite`, `react-rsbuild`, `next`, `vanilla-vite`, `vitest`, `rstest`), interactive/flag-driven `pact new`, and `create-pact-toolbox-app`.
 
-## Next, in order
+## Current round (2026-12-01), committed
 
-1. Playground: real networks once the runtime's fetch transport is in
-   (read testnet06/mainnet01, deploy to testnet with wallet signing,
-   journal in IndexedDB); the remaining `DESIGN.md` phase.
-2. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
-   `chainweb-node` and `kda-chainweb-miner`; needs a public repo and a
-   release workflow (your decision).
-3. Leftover gaps: indexer (history from genesis, metrics, faster
-   backfill), verifier (24 unsupported folds with effects).
-4. Chainweb in production, the end goal for the node: mainnet shadow
-   mode against a Haskell node from a real snapshot (needs about 600 GB
-   or a published snapshot; your decision), a long soak on testnet06 as a
-   real peer, a security review of the P2P and REST surfaces, and an
-   operator guide. Until then the node is proven on the development
-   network and follows mainnet without executing it.
-5. Release preparation: `python3 ~/.claude/mylint.py --private --history`,
-   remove the throwaway ed25519 keys hard-coded in
-   `crates/kda-pact-conformance/oracle/oracle.py`, decide when to
-   publish this repo and barq; then the release workflow builds `pact`,
-   the node, the miner, the napi prebuilds and the npm packages at one
-   version, and the VS Code and Zed extensions are published.
-6. Last: gas-transparent functional optimizations (in-place updates of
-   uniquely owned values, map/filter fusion, partial-application loops,
-   inlining with replayed charges, constant folding, persistent
-   structures, superinstructions).
+- **Playground real networks & IndexedDB deploy journal** (`db99a30`, `bf79e35`):
+  - Workbench skeleton shimmer during Wasm/Monaco boot.
+  - Sans-I/O remote deploy stepping (`remoteDeployBegin`/`remoteDeployAnswer`), `setSignerKeys`, `surfaceFromSource`, `buildRemoteCall`, `shownResult`, and `verifyQuicksign` across `kda-pact-bindings`, `@pact-toolbox/toolchain`, and `@pact-toolbox/toolchain-wasm`.
+  - Wired `testnet06`, `mainnet01`, and custom `/info`-discovered nodes via `@pact-toolbox/wasm`'s client/accounts layer (`playground/src/pact/remote.ts`), with append-only JSONL deploy journal persistence in IndexedDB (`playground/src/pact/journal.ts`).
+- **`kda-pactup` version manager binary** (`5544fc4`):
+  - `crates/kda-pactup` (`pactup` CLI) managing `pact`, `chainweb-node`, and `kda-chainweb-miner` across all five release targets, resolving `pact.toml` > `.pact-version` > `.pactrc` > `package.json`, verifying `SHA256SUMS`, ETag/304 GitHub Releases caching, atomic installs/aliases, and shell hooks/completions (`bash`, `zsh`, `fish`, `pwsh`).
+- **Indexer gaps & `sender00` deduplication** (`4ff2f8f`):
+  - Unified `DEV_OPERATOR` (`sender00`) table in `kda-chainweb-version`, reused by `kda-pact-network`.
+  - Genesis/Pact 4 resilient decoding (`NO_COINBASE`, `NO_MINER`, legacy Pact 4 JSON fallback) with `--from-genesis` / `Config::from_genesis`.
+  - Prometheus `/metrics` endpoint (counters and per-chain head/lag gauges) and tuned SQLite/page backfill (`BACKEND_PAGE = 250`, `pages_per_round = 8`, 64 MB cache, 256 MB mmap).
+- **Formal verifier effectful folds over unknown-length lists** (`6737907`):
+  - `kda-pact-verify` threads `(val, err)` and `(val, err, inv, table_arrays...)` through Z3 `Sort::Rec` + `seq.foldl` for `map`/`filter`/`fold` bodies containing failures, table reads/writes, `enforce-guard`, `enforce-keyset`, and `require-capability`, with direct sequence invariant checks for stateless loop goals (172/172 `analyze_spec`, `coin_v5`, 17/17 `semantics` in 0.42 s).
+- **Chainweb P2P/REST security hardening & production operator guide** (`6507b6a`):
+  - Enforced 4 MiB service POST body limit and 2 MiB P2P branch body limit (including chunked encoding), bounded TLS handshakes (256), concurrent `PUT <network>/peer` probes (32 with 5 s queue timeout), concurrent SSE update streams (2000), tracked throttle IPs (16,384), `/poll` keys (1000), `/make-blocks` rounds (1000), outbound response bodies (16 MiB), and pagination cursors.
+  - Added strict hostname/IPv6-reserved peer validation and alphanumeric `check-backup` name validation with regression tests, plus `docs/operator-guide.md`.
+- **Release workflows & privacy cleanup** (`c5d9ff2`):
+  - Removed hardcoded Ed25519 keys from `crates/kda-pact-conformance/oracle/oracle.py` (ephemeral `pact -g` or `PACT_ORACLE_KEYS`) and replaced live public IPs in `kda-chainweb-sync` test fixtures with RFC 5737 documentation addresses.
+  - Added `.github/workflows/ci.yml` and tag-driven `.github/workflows/release.yml` building all five target archives, `SHA256SUMS`, separate N-API prebuilds, npm packages, and the VS Code `.vsix`.
+- **Gas-transparent VM & numeric optimizations** (`698b9b8`):
+  - Single-pass `BigUint / u32` division and zero-clone decimal alignment (`kda-pact-num`), pre-sorted `Object` literals and linear left-biased merge (`kda-pact-value`), call-site cached `Defun` `Code`, leaf-builtin zero-`Span::clone` dispatch, inline unary/binary native superinstructions, specialized `map`/`filter`/`fold`/`zip` loops, and in-place `sort`/`reverse` on uniquely owned lists (`kda-pact-vm`).
+  - Zero gas/semantic drift across all conformance and gas golden suites; 1.46x to 1.94x faster under Table gas (1.52x to 2.32x under Free gas) across loop workloads (`loop-list`: 1568 -> 809 us, `loop-decimal`: 3949 -> 2443 us, `loop-object`: 910 -> 561 us, `loop-string`: 618 -> 424 us, `loop-defun`: 1030 -> 705 us).
+
+## Remaining (external / operator-gated)
+
+1. Mainnet shadow mode against a Haskell node from a real snapshot (~600 GB state; your decision) and a live soak on `testnet06` as a real peer.
+2. Publishing this repository, `../barq`, the first tagged GitHub Release (to enable `pactup`, Zed downloads, and npm publishing), and the VS Code / Zed extensions.
+3. Manual live-wallet smoke tests on `testnet06` (`wallet-ecko`, `wallet-chainweaver`, `wallet-walletconnect`, `wallet-magic`) and verifying the `testnet06` faucet code/chain list against the live endpoint.
 
 ## Waiting on you
 
@@ -185,10 +184,9 @@ Known leftovers from that round:
   reuse, StatusBar taskDelay, palette cursor fix, nested tabs fix,
   resizable panel clipping, `mirrorDocumentStyles`, and smaller ones);
   `playground/UX-FINDINGS.md` lists the rest.
-- Mainnet execution testing is stopped by your decision (595 GB state);
+- Mainnet execution testing is stopped by your decision (~600 GB state);
   the node follows and validates mainnet headers and payloads live.
-- A public repository and release workflow, before pactup and npm
-  publishing.
+- Publishing the public repositories and cutting the first `v*` release tag.
 
 ## Where decisions are recorded
 
