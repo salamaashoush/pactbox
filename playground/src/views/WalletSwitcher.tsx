@@ -20,6 +20,7 @@ import type {
   HeldKey,
   StoredRecord,
 } from "@pact-toolbox/dev-wallet";
+import type { BridgeConnection } from "@pact-toolbox/wallet-dev";
 import { FUND_AMOUNT } from "@pact-toolbox/wallet-ui";
 
 import { shell } from "../shell.ts";
@@ -39,6 +40,8 @@ export interface WalletSwitcherProps {
   fund?: (account: string, key: string, chain: number) => Promise<void>;
   onSelectAccount: (name: string) => void;
   onOpenWalletPanel: () => void;
+  /** External / preview dApps currently connected via the Kadena wallet protocol. */
+  connectedApps?: readonly BridgeConnection[];
 }
 
 interface SwitcherAccount {
@@ -200,6 +203,9 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
           onClick={() => setOpen(!open())}
         >
           <WalletIcon class={shell.glyph} aria-hidden="true" />
+          <Show when={(props.connectedApps?.length ?? 0) > 0}>
+            <span class={`${shell.dot} ${shell.dotLocal}`} title="dApp connected" aria-hidden="true" />
+          </Show>
           <span>{current()?.name ?? "Wallet"}</span>
           <Show when={triggerBalance() !== ""}>
             <span class={shell.pillMeta}>{triggerBalance()}</span>
@@ -338,6 +344,28 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
                     </button>
                   );
                 }}
+              </For>
+            </div>
+          </Show>
+
+          <Show when={(props.connectedApps?.length ?? 0) > 0}>
+            <div class={shell.popoverSection}>
+              <span class={shell.popoverLabel}>Connected dApps</span>
+              <For each={props.connectedApps ?? []}>
+                {(conn) => (
+                  <div class={shell.optionRow} style={{ cursor: "default" }}>
+                    <span class={shell.optionMain}>
+                      <span class={`${shell.dot} ${shell.dotLocal}`} aria-hidden="true" />
+                      <span class={shell.optionText}>
+                        <span class={shell.optionTitle}>{conn.appName ?? conn.origin}</span>
+                        <span class={shell.optionDesc}>
+                          {`${conn.networkId} · ${String(conn.accounts.length)} ${conn.accounts.length === 1 ? "account" : "accounts"}`}
+                        </span>
+                      </span>
+                    </span>
+                    <span class={shell.optionTag}>Connected</span>
+                  </div>
+                )}
               </For>
             </div>
           </Show>

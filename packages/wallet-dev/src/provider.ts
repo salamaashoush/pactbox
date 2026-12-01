@@ -22,6 +22,8 @@ export interface DevWalletProviderOptions {
 export interface PlaygroundProviderOptions extends Omit<PlaygroundWalletOptions, "id" | "name" | "runtime"> {
   /** Window listening for bridge replies (defaults to `globalThis.window`). */
   readonly sourceWindow?: Window;
+  /** Human-readable dApp name forwarded to the host wallet's connect & signing modals. */
+  readonly appName?: string;
 }
 
 export interface InjectDevWalletProviderOptions extends DevWalletProviderOptions {
@@ -49,6 +51,7 @@ export interface InjectPlaygroundProviderOptions extends PlaygroundProviderOptio
 interface ProviderBackend {
   readonly localNetwork: string;
   connect(networkId: string): Promise<readonly Account[]>;
+  disconnect?(networkId?: string): Promise<void>;
   accounts(networkId: string): Promise<readonly Account[]>;
   network(networkId: string): Promise<NetworkInfo>;
   signQuicksign(quicksignJson: string): Promise<string>;
@@ -161,9 +164,11 @@ function buildKadenaProvider(backend: ProviderBackend): KadenaProvider {
           } as T;
         }
         case "kda_disconnect": {
+          const prevNet = connectedNetwork;
           connectedNetwork = undefined;
           unsubBackend?.();
           unsubBackend = undefined;
+          await backend.disconnect?.(prevNet);
           emit("res_disconnect");
           return { status: "success" } as T;
         }
@@ -346,7 +351,20 @@ export function createPlaygroundProvider(options: PlaygroundProviderOptions = {}
     return transport;
   }
 
-  function call<T>(method: "connect" | "accounts" | "network" | "sign", params: unknown): Promise<T> {
+  function resolvedAppName(): string | undefined {
+    if (options.appName) return options.appName;
+    try {
+      const title = options.sourceWindow?.document?.title?.trim();
+      return title && title.length > 0 ? title : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function call<T>(
+    method: "connect" | "disconnect" | "accounts" | "network" | "sign",
+    params: unknown,
+  ): Promise<T> {
     const active = ensureTransport();
     const id = `kp-${String(++seq)}-${Math.random().toString(36).slice(2, 8)}`;
     return new Promise<T>((resolve, reject) => {
@@ -365,10 +383,27 @@ export function createPlaygroundProvider(options: PlaygroundProviderOptions = {}
 
   return buildKadenaProvider({
     localNetwork: "development",
-    connect: (networkId) => call<readonly Account[]>("connect", networkId),
-    accounts: (networkId) => call<readonly Account[]>("accounts", networkId),
+    connect: (networkId) => {
+      const appName = resolvedAppName();
+      return call<readonly Account[]>("connect", appName !== undefined ? { networkId, appName } : networkId);
+    },
+    disconnect: async (networkId) => {
+      const appName = resolvedAppName();
+      try {
+        await call("disconnect", { ...(networkId !== undefined ? { networkId } : {}), ...(appName !== undefined ? { appName } : {}) });
+      } catch {
+        // Ignore disconnect errors if host bridge is gone.
+      }
+    },
+    accounts: (networkId) => {
+      const appName = resolvedAppName();
+      return call<readonly Account[]>("accounts", appName !== undefined ? { networkId, appName } : networkId);
+    },
     network: (networkId) => call<NetworkInfo>("network", networkId),
-    signQuicksign: (json) => call<string>("sign", json),
+    signQuicksign: (quicksignJson) => {
+      const appName = resolvedAppName();
+      return call<string>("sign", appName !== undefined ? { quicksignJson, appName } : quicksignJson);
+    },
     onChange(listener) {
       eventSubscribers.add(listener);
       return () => {

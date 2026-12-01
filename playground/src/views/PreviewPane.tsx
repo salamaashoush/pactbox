@@ -37,6 +37,7 @@ export interface PreviewPaneProps {
   readonly bridge: PreviewSessionBridge;
   readonly onChainMutated?: () => void;
   readonly onDeploy?: () => void;
+  readonly onUpgradeTemplate?: () => void;
 }
 
 const PREVIEW_ORIGIN = "https://playground.local";
@@ -333,6 +334,7 @@ export function PreviewPane(props: PreviewPaneProps) {
       injectProviderInto: (targetWindow: Window, postToHost: (msg: unknown) => void) =>
         WalletDevMod.injectPlaygroundProvider({
           targetWindow,
+          appName: props.projectName,
           transport: {
             postMessage: postToHost,
             onMessage(listener) {
@@ -427,6 +429,17 @@ export function PreviewPane(props: PreviewPaneProps) {
     deploySubscribers.clear();
   });
 
+  const hasLegacyWalletUi = (): boolean => {
+    const files = props.files();
+    const candidates = [files["src/App.tsx"], files["src/app/page.tsx"], files["src/main.ts"]];
+    return candidates.some(
+      (code) =>
+        typeof code === "string" &&
+        !code.includes("@pact-toolbox/wallet-ui") &&
+        (code.includes("Choose a wallet") || code.includes("playgroundWallet()")),
+    );
+  };
+
   return (
     <div class={s.root}>
       <div class={s.bar}>
@@ -435,6 +448,11 @@ export function PreviewPane(props: PreviewPaneProps) {
           <span>{`preview://${props.projectName} · ${props.entry}`}</span>
         </span>
         <div class={s.actions}>
+          <Show when={props.onUpgradeTemplate !== undefined && hasLegacyWalletUi()}>
+            <Button size="xs" variant="primary" onPress={() => props.onUpgradeTemplate?.()}>
+              Upgrade wallet UI
+            </Button>
+          </Show>
           <Show when={props.onDeploy !== undefined}>
             <Button size="xs" variant="secondary" onPress={() => props.onDeploy?.()}>
               <Rocket size={12} aria-hidden="true" />

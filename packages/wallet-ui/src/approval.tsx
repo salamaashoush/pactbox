@@ -1,4 +1,5 @@
 import {
+  Badge,
   Checkbox,
   Code,
   type DescriptionItem,
@@ -11,13 +12,16 @@ import {
   confirm,
 } from "@barqjs/arc";
 import { For, Show, createSignal } from "@barqjs/core";
+import { ShieldCheck } from "@barqjs/lucide/icons/shield-check";
 import type { DevWallet, Review } from "@pact-toolbox/dev-wallet";
+import type { Account } from "@pact-toolbox/wallet";
 
 import { walletStyles } from "./styles.ts";
 import { inspectedOf } from "./values.ts";
+import { AccountAvatar, WalletBrandIcon } from "./wallet-icons.tsx";
 
-function facts(review: Review): DescriptionItem[] {
-  return [
+function facts(review: Review, hideCode = false): DescriptionItem[] {
+  const list: DescriptionItem[] = [
     { id: "network", term: "Network", details: review.network ?? "none named" },
     { id: "chain", term: "Chain", details: review.chain },
     { id: "sender", term: "Sender, who pays gas", details: <Code>{review.sender}</Code> },
@@ -26,8 +30,11 @@ function facts(review: Review): DescriptionItem[] {
       term: "Most it can cost",
       details: `${review.maxFee} KDA (${review.gasLimit.toLocaleString()} gas at ${review.gasPrice})`,
     },
-    { id: "code", term: "Code", details: <Code>{review.code}</Code> },
   ];
+  if (!hideCode) {
+    list.push({ id: "code", term: "Code", details: <Code>{review.code}</Code> });
+  }
+  return list;
 }
 
 /** Identifies the managed amount on well-known fungible capabilities so reviewers see the limit at a glance. */
@@ -41,10 +48,14 @@ function managedHint(name: string, args: readonly string[]): string | null {
 }
 
 /** One command as the person approving it reads it: payload, message data, and each signer's capabilities. */
-export function CommandReview(props: { review: Review }) {
+export function CommandReview(props: { review: Review; hideCode?: boolean }) {
   return (
     <Stack gap={1.5}>
-      <DescriptionList aria-label="Command" density="compact" items={facts(props.review)} />
+      <DescriptionList
+        aria-label="Command"
+        density="compact"
+        items={facts(props.review, props.hideCode === true)}
+      />
       <ValueInspector
         aria-label="Message data"
         name="data"
@@ -212,4 +223,235 @@ export async function requestUnlock(
     }
   }
   return true;
+}
+
+const shortAddr = (account: string): string =>
+  account.length > 22 ? `${account.slice(0, 10)}…${account.slice(-6)}` : account;
+
+export interface ConnectionApprovalRequest {
+  readonly origin: string;
+  readonly appName?: string;
+  readonly networkId: string;
+  readonly accounts: readonly Account[];
+  /** Optional currently active account name/label to place first and pre-select. */
+  readonly preferredAccount?: string;
+}
+
+/**
+ * Wallet-side connection approval popup shown by the host Dev Wallet when a
+ * dApp invokes `kda_connect` through the Kadena wallet protocol. Lets the user
+ * choose which accounts to expose to the requesting dApp, or reject.
+ */
+export async function requestConnection(
+  req: ConnectionApprovalRequest,
+): Promise<readonly Account[] | null> {
+  const ordered = [...req.accounts].sort((a, b) => {
+    const aPref =
+      req.preferredAccount !== undefined &&
+      (a.label === req.preferredAccount || a.accountName === req.preferredAccount);
+    const bPref =
+      req.preferredAccount !== undefined &&
+      (b.label === req.preferredAccount || b.accountName === req.preferredAccount);
+    if (aPref && !bPref) return -1;
+    if (!aPref && bPref) return 1;
+    return 0;
+  });
+
+  const [selected, setSelected] = createSignal<ReadonlySet<string>>(
+    new Set(ordered.map((a) => a.accountName)),
+  );
+
+  function toggleAccount(accountName: string): void {
+    const next = new Set(selected());
+    if (next.has(accountName)) next.delete(accountName);
+    else next.add(accountName);
+    setSelected(next);
+  }
+
+  function toggleAll(): void {
+    if (selected().size === ordered.length) {
+      setSelected(new Set(ordered[0] ? [ordered[0].accountName] : []));
+    } else {
+      setSelected(new Set(ordered.map((a) => a.accountName)));
+    }
+  }
+
+  const label = req.appName ?? req.origin;
+
+  const yes = await confirm({
+    title: "Connect with Playground Dev Wallet",
+    description: `${label} wants to connect to your accounts on ${req.networkId}.`,
+    confirmLabel: "Connect",
+    cancelLabel: "Reject",
+    details: () => (
+      <Stack gap={2.5}>
+        <div class={walletStyles.approvalOriginBar}>
+          <span class={walletStyles.approvalOriginLeft}>
+            <WalletBrandIcon id="playground" size={28} />
+            <span class={walletStyles.walletTileText}>
+              <span class={walletStyles.walletTileName}>{label}</span>
+              <span class={walletStyles.walletTileSub}>{req.origin}</span>
+            </span>
+          </span>
+          <Badge variant="secondary">{req.networkId}</Badge>
+        </div>
+
+        <Stack gap={1}>
+          <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between" }}>
+            <span class={walletStyles.connectSectionLabel}>
+              {`Accounts to share (${String(selected().size)}/${String(ordered.length)})`}
+            </span>
+            <Show when={ordered.length > 1}>
+              <button
+                type="button"
+                class={walletStyles.selectTrigger}
+                style={{ "font-size": "0.75rem", color: "var(--primary)" }}
+                onClick={toggleAll}
+              >
+                {selected().size === ordered.length ? "Primary only" : "Select all"}
+              </button>
+            </Show>
+          </div>
+          <div class={walletStyles.approvalAcctList} role="list" aria-label="Accounts to share">
+            <For each={ordered} keyed={(a) => a.accountName}>
+              {(acct) => {
+                const checked = () => selected().has(acct().accountName);
+                const displayName = () => acct().label ?? shortAddr(acct().accountName);
+                return (
+                  <div
+                    role="listitem"
+                    class={
+                      checked()
+                        ? `${walletStyles.approvalAcctRow} ${walletStyles.approvalAcctRowChecked}`
+                        : walletStyles.approvalAcctRow
+                    }
+                    onClick={() => toggleAccount(acct().accountName)}
+                  >
+                    <span class={walletStyles.walletTileLeft}>
+                      <AccountAvatar seed={acct().accountName} label={displayName()} size={24} />
+                      <span class={walletStyles.walletTileText}>
+                        <span class={walletStyles.walletTileName}>{displayName()}</span>
+                        <span class={walletStyles.walletTileSub} title={acct().accountName}>
+                          {shortAddr(acct().accountName)}
+                        </span>
+                      </span>
+                    </span>
+                    <Checkbox
+                      aria-label={`Share ${displayName()}`}
+                      isSelected={checked()}
+                      onChange={() => toggleAccount(acct().accountName)}
+                    />
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </Stack>
+
+        <div class={walletStyles.approvalPermBox}>
+          <span class={walletStyles.approvalPermRow}>
+            <ShieldCheck size={13} aria-hidden="true" />
+            <span>View selected account addresses and balances</span>
+          </span>
+          <span class={walletStyles.approvalPermRow}>
+            <ShieldCheck size={13} aria-hidden="true" />
+            <span>Request KIP-15 QuickSign signatures (each tx verified in Rust)</span>
+          </span>
+        </div>
+      </Stack>
+    ),
+  });
+
+  if (!yes) return null;
+  const chosen = ordered.filter((a) => selected().has(a.accountName));
+  return chosen.length > 0 ? chosen : ordered.slice(0, 1);
+}
+
+export interface ExternalSigningRequest {
+  readonly origin: string;
+  readonly appName?: string;
+  readonly reviews: readonly Review[];
+}
+
+export interface ExternalSigningResult {
+  readonly approved: boolean;
+  readonly autoApprove: boolean;
+}
+
+/**
+ * Wallet-side transaction signing approval popup shown by the host Dev Wallet
+ * when a dApp submits a `kda_requestQuickSign` request through the Kadena
+ * wallet protocol.
+ */
+export async function approveExternalSigning(
+  req: ExternalSigningRequest,
+): Promise<ExternalSigningResult> {
+  const [autoApprove, setAutoApprove] = createSignal(false);
+  const label = req.appName ?? req.origin;
+  const count = req.reviews.length;
+  const first = req.reviews[0];
+  const anyRefused = req.reviews.some((r) => typeof r.verdict === "object");
+
+  const yes = await confirm({
+    title: count === 1 ? "Sign transaction request" : `Sign ${String(count)} transaction requests`,
+    description: `${label} is requesting a KIP-15 QuickSign signature from Playground Dev Wallet.`,
+    confirmLabel: "Approve & Sign",
+    cancelLabel: "Reject",
+    details: () => (
+      <Stack gap={2.5}>
+        <div class={walletStyles.approvalOriginBar}>
+          <span class={walletStyles.approvalOriginLeft}>
+            <WalletBrandIcon id="playground" size={28} />
+            <span class={walletStyles.walletTileText}>
+              <span class={walletStyles.walletTileName}>{label}</span>
+              <span class={walletStyles.walletTileSub}>
+                {first ? `${first.network ?? "development"} · Chain ${first.chain}` : req.origin}
+              </span>
+            </span>
+          </span>
+          <Badge variant="secondary">KIP-15</Badge>
+        </div>
+
+        <For each={req.reviews.map((review, index) => ({ review, index }))} keyed={(item) => `${item.review.hash}-${String(item.index)}`}>
+          {(item) => {
+            const review = () => item().review;
+            const verdict = review().verdict;
+            return (
+              <Stack gap={1.5}>
+                <Show when={typeof verdict === "object"}>
+                  <InlineAlert tone="danger" title="Refused by wallet policy">
+                    {typeof verdict === "object" ? verdict.refused : ""}
+                  </InlineAlert>
+                </Show>
+                <div class={walletStyles.approvalCodeBox}>{review().code}</div>
+                <CommandReview review={review()} hideCode />
+              </Stack>
+            );
+          }}
+        </For>
+
+        <Show when={!anyRefused}>
+          <label
+            style={{
+              display: "inline-flex",
+              "align-items": "center",
+              gap: "calc(var(--spacing) * 2)",
+              "font-size": "0.75rem",
+              color: "var(--muted-foreground)",
+              cursor: "pointer",
+            }}
+          >
+            <Checkbox
+              aria-label="Auto-approve local dev transactions for this session"
+              isSelected={autoApprove()}
+              onChange={(checked) => setAutoApprove(checked)}
+            />
+            <span>Auto-approve local dev transactions for this session</span>
+          </label>
+        </Show>
+      </Stack>
+    ),
+  });
+
+  return { approved: yes && !anyRefused, autoApprove: yes && autoApprove() };
 }

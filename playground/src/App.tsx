@@ -152,12 +152,14 @@ import { PreviewPane } from "./views/PreviewPane.tsx";
 import { ProjectDialog, type ProjectTemplate } from "./views/ProjectDialog.tsx";
 import { WalletSwitcher } from "./views/WalletSwitcher.tsx";
 import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
-import { attachDevWalletBridge } from "@pact-toolbox/wallet-dev";
+import { type BridgeConnection, attachDevWalletBridge } from "@pact-toolbox/wallet-dev";
 import {
   FUND_AMOUNT,
   WalletView,
   type WalletTransferRequest,
+  approveExternalSigning,
   approveSigning,
+  requestConnection,
   requestUnlock,
 } from "@pact-toolbox/wallet-ui";
 import {
@@ -179,6 +181,7 @@ import {
   type Transaction,
   fromCall,
   fromDeploy,
+  fromRawSend,
   loadTransactions,
   saveTransactions,
 } from "./pact/transactions.ts";
@@ -398,8 +401,36 @@ function Playground() {
   const wallet = new DevWallet();
   wallet.onApproval(approveSigning);
   wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
+  const [connectedApps, setConnectedApps] = createSignal<readonly BridgeConnection[]>([]);
+  const [autoApproveDevTxs, setAutoApproveDevTxs] = createSignal(false);
   const detachWalletBridge = attachDevWalletBridge(wallet, {
     walletName: "Playground Dev Wallet",
+    onConnectRequest: async (req) => {
+      const chosen = await requestConnection({
+        ...req,
+        appName: req.appName ?? projectName(),
+        preferredAccount: account(),
+      });
+      if (chosen !== null && chosen.length > 0) {
+        toast.success(`Connected ${req.appName ?? projectName()} to Playground Dev Wallet`);
+      }
+      return chosen;
+    },
+    onSignRequest: async (req) => {
+      if (autoApproveDevTxs() && req.reviews.every((r) => r.verdict === "silent")) {
+        return true;
+      }
+      const res = await approveExternalSigning({
+        origin: req.origin,
+        appName: req.appName ?? projectName(),
+        reviews: req.reviews,
+      });
+      if (res.autoApprove) {
+        setAutoApproveDevTxs(true);
+      }
+      return res.approved;
+    },
+    onConnectionsChange: (list) => setConnectedApps(list),
   });
   onCleanup(() => {
     detachWalletBridge();
@@ -2444,6 +2475,7 @@ function Playground() {
                 fund={faucetFn()}
                 onSelectAccount={setAccount}
                 onOpenWalletPanel={() => showView("wallet")}
+                connectedApps={connectedApps()}
               />
               <span class={shell.divider} aria-hidden="true" />
               <IconButton
@@ -2843,6 +2875,10 @@ function Playground() {
                               name,
                             )
                           }
+                          onOpenChain={(nextChain) => {
+                            const page = pages().get(tab.id);
+                            if (page !== undefined) openPage(nextChain, page.name);
+                          }}
                           version={ledger()}
                           accounts={signers()}
                           account={account()}
@@ -2920,7 +2956,24 @@ function Playground() {
                           bridge={{
                             localRaw: (ch, body, preflight, skipSigs) =>
                               session.call("localRaw", [ch, body, preflight, skipSigs]),
-                            sendRaw: (ch, body) => session.call("sendRaw", [ch, body]),
+                            sendRaw: async (ch, body) => {
+                              const res = await session.call("sendRaw", [ch, body]);
+                              const keys = Array.isArray(res.requestKeys)
+                                ? (res.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
+                                : [];
+                              let polled: Record<string, unknown> | undefined;
+                              if (keys.length > 0) {
+                                try {
+                                  polled = await session.call("poll", [ch, keys]);
+                                } catch {
+                                  // Record send even if poll fails.
+                                }
+                              }
+                              for (const tx of fromRawSend(ch, body, res, polled)) {
+                                record(tx);
+                              }
+                              return res;
+                            },
                             poll: (ch, keys) => session.call("poll", [ch, keys]),
                           }}
                           onChainMutated={() => {
@@ -2928,6 +2981,30 @@ function Playground() {
                             setLedger((n) => n + 1);
                           }}
                           onDeploy={deploy}
+                          onUpgradeTemplate={() => {
+                            void (async () => {
+                              const name = projectName();
+                              const current = filesOf(fs);
+                              const template =
+                                "src/app/page.tsx" in current
+                                  ? "next"
+                                  : "rsbuild.config.ts" in current
+                                    ? "react-rsbuild"
+                                    : "src/App.tsx" in current
+                                      ? "react-vite"
+                                      : "vanilla-vite";
+                              const fresh = await session.call("scaffoldWith", [name, template, "vitest"]);
+                              const uiPaths = ["src/App.tsx", "src/app/page.tsx", "src/main.ts", "package.json"];
+                              for (const p of uiPaths) {
+                                if (p in fresh) {
+                                  fs.write(p, fresh[p]!);
+                                }
+                              }
+                              setRevision((n) => n + 1);
+                              void saveCurrentProject();
+                              toast.success("Upgraded workspace UI to @pact-toolbox/wallet-ui");
+                            })();
+                          }}
                         />
                       </ResizablePanel>
                     </Show>

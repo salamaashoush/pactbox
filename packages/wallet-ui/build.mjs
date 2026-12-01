@@ -122,7 +122,28 @@ export interface AccountPickerProps {
   readonly onConnectOpenChange?: (open: boolean) => void;
 }
 
+export interface ConnectionApprovalRequest {
+  readonly origin: string;
+  readonly appName?: string;
+  readonly networkId: string;
+  readonly accounts: readonly import("@pact-toolbox/wallet").Account[];
+  readonly preferredAccount?: string;
+}
+
+export interface ExternalSigningRequest {
+  readonly origin: string;
+  readonly appName?: string;
+  readonly reviews: readonly Review[];
+}
+
+export interface ExternalSigningResult {
+  readonly approved: boolean;
+  readonly autoApprove: boolean;
+}
+
 export declare function approveSigning(reviews: readonly Review[]): Promise<boolean[]>;
+export declare function approveExternalSigning(req: ExternalSigningRequest): Promise<ExternalSigningResult>;
+export declare function requestConnection(req: ConnectionApprovalRequest): Promise<readonly import("@pact-toolbox/wallet").Account[] | null>;
 export declare function requestUnlock(wallet: DevWallet, names: readonly string[]): Promise<boolean>;
 export declare function mountDevWallet(container: HTMLElement | undefined, props: WalletViewProps): MountHandle<WalletViewProps>;
 export declare function mountConnectDialog(container: HTMLElement | undefined, props: ConnectDialogProps): MountHandle<ConnectDialogProps>;

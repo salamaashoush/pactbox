@@ -1,5 +1,14 @@
 export { AccountPicker, type AccountPickerProps } from "./account-picker.tsx";
-export { CommandReview, approveSigning, requestUnlock } from "./approval.tsx";
+export {
+  CommandReview,
+  approveExternalSigning,
+  approveSigning,
+  requestConnection,
+  requestUnlock,
+  type ConnectionApprovalRequest,
+  type ExternalSigningRequest,
+  type ExternalSigningResult,
+} from "./approval.tsx";
 export { ConnectDialog, type ConnectDialogProps } from "./connect-dialog.tsx";
 export {
   type MountHandle,

@@ -441,4 +441,104 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     assert.equal(fakeWin.kadena, undefined);
     wallet.destroy();
   });
+
+  it("enforces wallet-side onConnectRequest and onSignRequest approval callbacks over the Kadena protocol", async () => {
+    const alice = runtime.keygen();
+    const bob = runtime.keygen();
+    const wallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    await wallet.holdDevAccounts([
+      { name: "alice", account: `k:${alice.publicKey}`, public: alice.publicKey, secret: alice.secretKey },
+      { name: "bob", account: `k:${bob.publicKey}`, public: bob.publicKey, secret: bob.secretKey },
+    ]);
+
+    const hostListeners = new Set();
+    const clientListeners = new Set();
+    let allowConnect = false;
+    let allowSign = false;
+    let lastConnections = [];
+    let connectRequests = 0;
+    let signRequests = 0;
+
+    const detachBridge = attachDevWalletBridge(wallet, {
+      transport: {
+        postMessage(msg) {
+          for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
+        },
+        onMessage(fn) {
+          hostListeners.add(fn);
+          return () => hostListeners.delete(fn);
+        },
+      },
+      onConnectRequest: async (req) => {
+        connectRequests++;
+        assert.equal(req.appName, "demo-dapp");
+        if (!allowConnect) return null;
+        return req.accounts.filter((a) => a.label === "bob");
+      },
+      onSignRequest: async (req) => {
+        signRequests++;
+        assert.equal(req.appName, "demo-dapp");
+        assert.equal(req.reviews.length, 1);
+        return allowSign;
+      },
+      onConnectionsChange: (conns) => {
+        lastConnections = conns;
+      },
+    });
+
+    const iframeWin = new EventTarget();
+    const detachPg = injectPlaygroundProvider({
+      targetWindow: iframeWin,
+      appName: "demo-dapp",
+      transport: {
+        postMessage(msg) {
+          for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
+        },
+        onMessage(fn) {
+          clientListeners.add(fn);
+          return () => clientListeners.delete(fn);
+        },
+      },
+    });
+
+    const reg = new WalletRegistry([], { storage: null, runtime, targetWindow: iframeWin });
+
+    // 1. Rejected connection throws cleanly and leaves no session.
+    await assert.rejects(() => reg.connect("playground", "development"), /rejected/i);
+    assert.equal(connectRequests, 1);
+    assert.equal(lastConnections.length, 0);
+
+    // 2. Approved connection exposes only the chosen account (bob).
+    allowConnect = true;
+    const accounts = await reg.connect("playground", "development");
+    assert.equal(connectRequests, 2);
+    assert.equal(accounts.length, 1);
+    assert.equal(accounts[0].label, "bob");
+    assert.equal(lastConnections.length, 1);
+
+    // 3. Rejected signing refuses without signing.
+    const cmd = cmdFor(bob.publicKey, localNet);
+    await assert.rejects(() => reg.sign([cmd]), /rejected/i);
+    assert.equal(signRequests, 1);
+
+    // 4. Approved signing returns Rust-verified signed command.
+    allowSign = true;
+    const [signed] = await reg.sign([cmd]);
+    assert.equal(signRequests, 2);
+    assert.equal(runtime.isSigned(signed), true);
+
+    // 5. Disconnect notifies host bridge.
+    await reg.disconnect();
+    assert.equal(lastConnections.length, 0);
+
+    reg.dispose();
+    detachPg();
+    detachBridge();
+    wallet.destroy();
+  });
 });

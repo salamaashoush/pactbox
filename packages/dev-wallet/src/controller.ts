@@ -302,11 +302,23 @@ export class DevWallet {
   }
 
   /**
-   * Answers a KIP-15 quicksign JSON request string. Local development accounts
-   * sign without a prompt; every other allowed signature goes through the
-   * approval callback; refused commands are declined by Rust regardless of approval.
+   * Decodes and reviews a KIP-15 quicksign JSON request string in Rust without
+   * signing it, returning each command's parsed payload, capabilities, and verdict.
    */
-  async sign(request: string): Promise<string> {
+  async review(request: string): Promise<readonly Review[]> {
+    await this.#ready;
+    const reviews = await this.#backend.call("review", request);
+    if ("error" in reviews) throw new Error(reviews.error);
+    return reviews;
+  }
+
+  /**
+   * Answers a KIP-15 quicksign JSON request string. Local development accounts
+   * sign without a prompt unless `requireApproval` is set; every other allowed
+   * signature goes through the approval callback; refused commands are declined
+   * by Rust regardless of approval.
+   */
+  async sign(request: string, options?: { readonly requireApproval?: boolean }): Promise<string> {
     await this.#ready;
     if (this.#unlockRequester !== undefined) {
       const requested = requestedPubKeys(request);
@@ -323,10 +335,16 @@ export class DevWallet {
     }
     const reviews = await this.#backend.call("review", request);
     if ("error" in reviews) throw new Error(reviews.error);
-    const asks = reviews.some((r) => r.verdict === "ask");
+    const forceAsk = options?.requireApproval === true;
+    const effectiveReviews = forceAsk
+      ? reviews.map((r) => (r.verdict === "silent" ? { ...r, verdict: "ask" as const } : r))
+      : reviews;
+    const asks = effectiveReviews.some((r) => r.verdict === "ask");
     const approver = this.#approver;
     const approved =
-      asks && approver !== undefined ? await approver(reviews) : reviews.map((r) => r.verdict === "silent");
+      asks && approver !== undefined
+        ? await approver(effectiveReviews)
+        : reviews.map((r) => r.verdict === "silent");
     const response = await this.#backend.call("sign", request, approved);
     this.#record(reviews, approved, response);
     return response;

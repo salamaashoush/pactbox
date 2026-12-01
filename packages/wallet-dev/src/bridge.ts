@@ -1,4 +1,4 @@
-import { type DevWallet, TESTNET } from "@pact-toolbox/dev-wallet";
+import { type DevWallet, type Review, TESTNET } from "@pact-toolbox/dev-wallet";
 import {
   type Account,
   type NetworkInfo,
@@ -14,7 +14,28 @@ import {
 
 export const PLAYGROUND_WALLET_CHANNEL = "pact-toolbox:dev-wallet-bridge:v1";
 
-type BridgeMethod = "ping" | "connect" | "accounts" | "network" | "sign";
+type BridgeMethod = "ping" | "connect" | "disconnect" | "accounts" | "network" | "sign";
+
+export interface BridgeConnectRequest {
+  readonly origin: string;
+  readonly appName?: string;
+  readonly networkId: string;
+  readonly accounts: readonly Account[];
+}
+
+export interface BridgeSignRequest {
+  readonly origin: string;
+  readonly appName?: string;
+  readonly quicksignJson: string;
+  readonly reviews: readonly Review[];
+}
+
+export interface BridgeConnection {
+  readonly origin: string;
+  readonly appName?: string;
+  readonly networkId: string;
+  readonly accounts: readonly Account[];
+}
 
 interface BridgeRequest {
   readonly channel: string;
@@ -61,6 +82,12 @@ export interface DevWalletBridgeOptions {
   readonly networkName?: string;
   /** Display name returned to connected dApps. */
   readonly walletName?: string;
+  /** Optional approval prompt shown when an external dApp requests `kda_connect`. */
+  readonly onConnectRequest?: (req: BridgeConnectRequest) => Promise<readonly Account[] | null>;
+  /** Optional approval prompt shown when an external dApp requests `kda_requestQuickSign`. */
+  readonly onSignRequest?: (req: BridgeSignRequest) => Promise<boolean>;
+  /** Called whenever a dApp connects or disconnects via the bridge. */
+  readonly onConnectionsChange?: (connections: readonly BridgeConnection[]) => void;
 }
 
 export interface PlaygroundWalletOptions {
@@ -137,8 +164,56 @@ export function attachDevWalletBridge(
   const walletName = options.walletName ?? "Playground Dev Wallet";
   const peers = new Set<{ post(msg: unknown): void }>();
   const cleanups: (() => void)[] = [];
+  const approvedSessions = new Map<
+    string,
+    {
+      readonly origin: string;
+      readonly appName?: string;
+      readonly networkId: string;
+      readonly accountOrder: readonly string[];
+    }
+  >();
 
-  async function handle(req: BridgeRequest, reply: (msg: BridgeReply) => void): Promise<void> {
+  function emitConnections(): void {
+    if (options.onConnectionsChange === undefined) return;
+    const list: BridgeConnection[] = [];
+    for (const session of approvedSessions.values()) {
+      const live = accountsFor(devWallet, session.networkId);
+      const byName = new Map(live.map((a) => [a.accountName, a]));
+      const accounts = session.accountOrder
+        .map((name) => byName.get(name))
+        .filter((a): a is Account => a !== undefined);
+      list.push({
+        origin: session.origin,
+        ...(session.appName !== undefined ? { appName: session.appName } : {}),
+        networkId: session.networkId,
+        accounts,
+      });
+    }
+    options.onConnectionsChange(list);
+  }
+
+  function parseNetworkAndApp(params: unknown): { networkId: string; appName?: string } {
+    if (typeof params === "string" && params.length > 0) {
+      return { networkId: params };
+    }
+    if (typeof params === "object" && params !== null) {
+      const rec = params as { networkId?: unknown; appName?: unknown };
+      const networkId =
+        typeof rec.networkId === "string" && rec.networkId.length > 0
+          ? rec.networkId
+          : devWallet.localNetwork;
+      const appName = typeof rec.appName === "string" && rec.appName.length > 0 ? rec.appName : undefined;
+      return appName !== undefined ? { networkId, appName } : { networkId };
+    }
+    return { networkId: devWallet.localNetwork };
+  }
+
+  async function handle(
+    req: BridgeRequest,
+    reply: (msg: BridgeReply) => void,
+    peerOrigin: string,
+  ): Promise<void> {
     try {
       switch (req.method) {
         case "ping":
@@ -149,25 +224,86 @@ export function attachDevWalletBridge(
             result: { ok: true, name: walletName, localNetwork: devWallet.localNetwork },
           });
           return;
-        case "connect":
-        case "accounts": {
-          const networkId =
-            typeof req.params === "string" && req.params.length > 0
-              ? req.params
-              : devWallet.localNetwork;
+        case "connect": {
+          const { networkId, appName } = parseNetworkAndApp(req.params);
+          const all = accountsFor(devWallet, networkId);
+          let approved: readonly Account[] = all;
+          if (options.onConnectRequest !== undefined) {
+            const picked = await options.onConnectRequest({
+              origin: peerOrigin,
+              ...(appName !== undefined ? { appName } : {}),
+              networkId,
+              accounts: all,
+            });
+            if (picked === null || picked.length === 0) {
+              reply({
+                channel,
+                kind: "reply",
+                id: req.id,
+                error: "Connection rejected by user",
+              });
+              return;
+            }
+            approved = picked;
+          }
+          const sessionKey = `${peerOrigin}|${appName ?? ""}|${networkId}`;
+          approvedSessions.set(sessionKey, {
+            origin: peerOrigin,
+            ...(appName !== undefined ? { appName } : {}),
+            networkId,
+            accountOrder: approved.map((a) => a.accountName),
+          });
+          emitConnections();
           reply({
             channel,
             kind: "reply",
             id: req.id,
-            result: accountsFor(devWallet, networkId),
+            result: approved,
+          });
+          return;
+        }
+        case "disconnect": {
+          const { networkId, appName } = parseNetworkAndApp(req.params);
+          const sessionKey = `${peerOrigin}|${appName ?? ""}|${networkId}`;
+          if (approvedSessions.delete(sessionKey)) {
+            emitConnections();
+          } else {
+            // Clear any matching origin sessions if appName/networkId omitted.
+            let removed = false;
+            for (const [k, v] of approvedSessions) {
+              if (v.origin === peerOrigin && (appName === undefined || v.appName === appName)) {
+                approvedSessions.delete(k);
+                removed = true;
+              }
+            }
+            if (removed) emitConnections();
+          }
+          reply({ channel, kind: "reply", id: req.id, result: { ok: true } });
+          return;
+        }
+        case "accounts": {
+          const { networkId, appName } = parseNetworkAndApp(req.params);
+          const live = accountsFor(devWallet, networkId);
+          const sessionKey = `${peerOrigin}|${appName ?? ""}|${networkId}`;
+          const session = approvedSessions.get(sessionKey);
+          if (session !== undefined && options.onConnectRequest !== undefined) {
+            const byName = new Map(live.map((a) => [a.accountName, a]));
+            const filtered = session.accountOrder
+              .map((name) => byName.get(name))
+              .filter((a): a is Account => a !== undefined);
+            reply({ channel, kind: "reply", id: req.id, result: filtered });
+            return;
+          }
+          reply({
+            channel,
+            kind: "reply",
+            id: req.id,
+            result: live,
           });
           return;
         }
         case "network": {
-          const networkId =
-            typeof req.params === "string" && req.params.length > 0
-              ? req.params
-              : devWallet.localNetwork;
+          const { networkId } = parseNetworkAndApp(req.params);
           const info: NetworkInfo = {
             networkName: options.networkName ?? networkId,
             networkId,
@@ -177,10 +313,37 @@ export function attachDevWalletBridge(
           return;
         }
         case "sign": {
-          if (typeof req.params !== "string") {
+          let quicksignJson: string | undefined;
+          let appName: string | undefined;
+          if (typeof req.params === "string") {
+            quicksignJson = req.params;
+          } else if (typeof req.params === "object" && req.params !== null) {
+            const rec = req.params as { quicksignJson?: unknown; appName?: unknown };
+            if (typeof rec.quicksignJson === "string") quicksignJson = rec.quicksignJson;
+            if (typeof rec.appName === "string" && rec.appName.length > 0) appName = rec.appName;
+          }
+          if (quicksignJson === undefined) {
             throw new Error("sign requires a KIP-15 quicksign JSON string");
           }
-          const response = await devWallet.sign(req.params);
+          if (options.onSignRequest !== undefined) {
+            const reviews = await devWallet.review(quicksignJson);
+            const allowed = await options.onSignRequest({
+              origin: peerOrigin,
+              ...(appName !== undefined ? { appName } : {}),
+              quicksignJson,
+              reviews,
+            });
+            if (!allowed) {
+              reply({
+                channel,
+                kind: "reply",
+                id: req.id,
+                error: "Signing request rejected by user",
+              });
+              return;
+            }
+          }
+          const response = await devWallet.sign(quicksignJson);
           reply({ channel, kind: "reply", id: req.id, result: response });
           return;
         }
@@ -209,7 +372,7 @@ export function attachDevWalletBridge(
     cleanups.push(
       transport.onMessage((msg) => {
         if (!isBridgeRequest(msg, channel)) return;
-        void handle(msg, (reply) => transport.postMessage(reply));
+        void handle(msg, (reply) => transport.postMessage(reply), "local");
       }),
     );
   } else {
@@ -236,7 +399,7 @@ export function attachDevWalletBridge(
           }
         };
         peers.add({ post });
-        void handle(event.data, post);
+        void handle(event.data, post, event.origin === "null" ? "preview" : event.origin);
       };
       hostWin.addEventListener("message", onMessage);
       cleanups.push(() => hostWin.removeEventListener("message", onMessage));
@@ -249,7 +412,8 @@ export function attachDevWalletBridge(
         peers.add(peer);
         const onBc = (event: MessageEvent): void => {
           if (!isBridgeRequest(event.data, channel)) return;
-          void handle(event.data, (reply) => bc.postMessage(reply));
+          const origin = hostWin?.location?.origin ?? "same-origin";
+          void handle(event.data, (reply) => bc.postMessage(reply), origin);
         };
         bc.addEventListener("message", onBc);
         cleanups.push(() => {

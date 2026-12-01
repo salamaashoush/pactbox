@@ -6,7 +6,15 @@
  * without configuring a Barq compiler.
  */
 export type { AccountPickerProps } from "./account-picker.tsx";
-export { approveSigning, requestUnlock } from "./approval.tsx";
+export {
+  approveExternalSigning,
+  approveSigning,
+  requestConnection,
+  requestUnlock,
+  type ConnectionApprovalRequest,
+  type ExternalSigningRequest,
+  type ExternalSigningResult,
+} from "./approval.tsx";
 export type { ConnectDialogProps } from "./connect-dialog.tsx";
 export {
   type MountHandle,

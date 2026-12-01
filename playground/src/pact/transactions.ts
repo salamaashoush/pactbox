@@ -115,3 +115,98 @@ export function fromDeploy(outcome: DeployOutcome): Transaction | undefined {
     events: [],
   };
 }
+
+/**
+ * Decodes a raw Chainweb `/send` batch (such as a dApp transaction submitted
+ * through the live preview bridge) plus its polled outcomes into `Transaction`
+ * rows for the Transactions panel.
+ */
+export function fromRawSend(
+  chain: number,
+  body: string,
+  sendResult: Record<string, unknown>,
+  pollResult?: Record<string, unknown>,
+): Transaction[] {
+  const keys = Array.isArray(sendResult.requestKeys)
+    ? (sendResult.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
+    : [];
+  let cmds: { cmd?: string; hash?: string }[] = [];
+  try {
+    const parsed = JSON.parse(body) as { cmds?: { cmd?: string; hash?: string }[] };
+    if (Array.isArray(parsed.cmds)) cmds = parsed.cmds;
+  } catch {
+    // Keep empty cmds if body wasn't valid JSON.
+  }
+
+  const count = Math.max(keys.length, cmds.length);
+  const out: Transaction[] = [];
+  for (let i = 0; i < count; i++) {
+    const reqKey = keys[i] ?? cmds[i]?.hash ?? null;
+    let code = "(dApp transaction)";
+    let data: Record<string, unknown> | null = null;
+    try {
+      const payload = JSON.parse(cmds[i]?.cmd ?? "{}") as {
+        payload?: { exec?: { code?: string; data?: Record<string, unknown> } };
+      };
+      if (typeof payload.payload?.exec?.code === "string") {
+        code = payload.payload.exec.code;
+      }
+      if (payload.payload?.exec?.data && typeof payload.payload.exec.data === "object") {
+        data = payload.payload.exec.data;
+      }
+    } catch {
+      // Fall back to generic label.
+    }
+
+    const entry = reqKey && pollResult ? (pollResult[reqKey] as Record<string, unknown> | undefined) : undefined;
+    const resObj = entry?.result as
+      | { status?: string; data?: unknown; error?: { message?: string } }
+      | undefined;
+    const ok = resObj ? resObj.status === "success" : !("error" in sendResult);
+    const gas = typeof entry?.gas === "number" ? entry.gas : null;
+    const meta = entry?.metaData as { blockHeight?: number } | null | undefined;
+    const blockHeight = typeof meta?.blockHeight === "number" ? meta.blockHeight : null;
+    const value =
+      ok && resObj?.data !== undefined
+        ? typeof resObj.data === "string"
+          ? resObj.data
+          : JSON.stringify(resObj.data)
+        : null;
+    const error = !ok
+      ? (resObj?.error?.message ??
+        (typeof sendResult.error === "string" ? sendResult.error : "Transaction failed"))
+      : null;
+    const rawEvents = Array.isArray(entry?.events)
+      ? (entry.events as { name?: string; module?: { name?: string; namespace?: string | null }; params?: unknown[] }[])
+      : [];
+    const events = rawEvents.map((ev) => {
+      const modPrefix = ev.module?.name
+        ? `${ev.module.namespace ? `${ev.module.namespace}.` : ""}${ev.module.name}.`
+        : "";
+      return {
+        name: `${modPrefix}${ev.name ?? "event"}`,
+        params: (ev.params ?? []).map((p) => (typeof p === "string" ? p : JSON.stringify(p))),
+      };
+    });
+
+    out.push({
+      id: nextId(),
+      time: Date.now(),
+      chain,
+      kind: "send",
+      request: null,
+      code,
+      sent: null,
+      data,
+      requestKey: reqKey,
+      ok,
+      gas,
+      blockHeight,
+      value,
+      inspected: null,
+      error,
+      events,
+    });
+  }
+  return out;
+}
