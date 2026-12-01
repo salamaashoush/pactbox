@@ -1,0 +1,3 @@
+[devDependencies]
+"@pact-toolbox/vitest" = "{{version}}"
+vitest = "^3.0.0"

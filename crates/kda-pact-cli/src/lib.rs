@@ -12,6 +12,7 @@ mod fmt;
 mod interactive;
 mod key;
 mod keygen;
+mod migrate;
 mod new;
 mod node;
 mod offline;
@@ -91,6 +92,8 @@ enum Command {
   Keygen(keygen::KeygenArgs),
   /// Create a project: `pact.toml`, a module, a test and a `.gitignore`.
   New(new::NewArgs),
+  /// Migrate a legacy `pact-toolbox.config.*` project to `pact.toml`.
+  Migrate(migrate::MigrateArgs),
   /// Start the project's local network, deploy the project to it, and
   /// redeploy whenever a project file changes.
   Dev(dev::DevArgs),
@@ -383,6 +386,7 @@ fn dispatch(cli: Cli) -> ExitCode {
     Command::Doc { native } => builtins::doc(&native),
     Command::Keygen(args) => keygen::run(&args),
     Command::New(args) => new::run(&args),
+    Command::Migrate(args) => migrate::run(&args),
     Command::Dev(args) => dev::run(&args, style),
     Command::Deploy(args) => deploy::run(&args, style),
     Command::Codegen(args) => codegen::run(&args),

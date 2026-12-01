@@ -136,36 +136,37 @@ Known leftovers from that round:
   mocks and real Rust signature verification (`just wallets-check`); manual
   testnet06 smoke-tests with real wallets wait on live testnet06 access.
 
+- Testing, bundlers, scaffolding, and migration (`js-testing-and-bundlers.md`, all 7 phases):
+  - Snapshots, replayable fixture branches, clock offset, `Host`, and `/dev/*` routes (`kda-pact-db`, `kda-pact-network`, `kda-pact-server`, `pact dev`; 21.75 us 20-chain revert in release).
+  - `@pact-toolbox/test`, `@pact-toolbox/vitest`, `@pact-toolbox/rstest`, and `startHost` in `@pact-toolbox/toolchain` (`just test-packages-check`).
+  - `[test] js` in `pact.toml` and `pact test` JS runner orchestration (`--repl`, `--js`, trailing `-- <args>`, combined summary and JSON).
+  - `pact dev` codegen-after-deploy, `.pact/dev.lock`, and `--parent-pid`; `kda-pact-cli` library entry + `@pact-toolbox/toolchain` `pact` bin; runtime `onDeployed`; `@pact-toolbox/unplugin` with Vite, Rsbuild, Rspack, webpack, and Next.js adapters, virtual modules, and production secret-key output scanning (`just unplugin-check`).
+  - Embedded `templates/` (`base`, `react-vite`, `react-rsbuild`, `next`, `vanilla-vite`, `vitest`, `rstest`), interactive/flag-driven `pact new`, and `create-pact-toolbox-app`.
+  - `pact migrate` and `@pact-toolbox/unplugin` migration codemod for legacy `pact-toolbox` projects.
+
 ## Next, in order
 
-1. Testing and bundlers: answer the 11 open decisions at the end of
-   `js-testing-and-bundlers.md`. Then build its seven phases, about 23
-   days; phases 1 to 4 give tested contracts and apps from the command
-   line. It covers runner plugins with per-worker networks and
-   snapshot isolation, `pact test` launching the JS runner, `pact dev` as
-   the dev session for every bundler, `pact new` scaffolding,
-   `create-pact-toolbox-app`.
-2. Playground: real networks once the runtime's fetch transport is in
+1. Playground: real networks once the runtime's fetch transport is in
    (read testnet06/mainnet01, deploy to testnet with wallet signing,
    journal in IndexedDB); the remaining `DESIGN.md` phase.
-3. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
+2. pactup (`ecosystem-tools.md`): a Rust binary managing `pact`,
    `chainweb-node` and `kda-chainweb-miner`; needs a public repo and a
    release workflow (your decision).
-4. Leftover gaps: indexer (history from genesis, metrics, faster
+3. Leftover gaps: indexer (history from genesis, metrics, faster
    backfill), verifier (24 unsupported folds with effects).
-5. Chainweb in production, the end goal for the node: mainnet shadow
+4. Chainweb in production, the end goal for the node: mainnet shadow
    mode against a Haskell node from a real snapshot (needs about 600 GB
    or a published snapshot; your decision), a long soak on testnet06 as a
    real peer, a security review of the P2P and REST surfaces, and an
    operator guide. Until then the node is proven on the development
    network and follows mainnet without executing it.
-6. Release preparation: `python3 ~/.claude/mylint.py --private --history`,
+5. Release preparation: `python3 ~/.claude/mylint.py --private --history`,
    remove the throwaway ed25519 keys hard-coded in
    `crates/kda-pact-conformance/oracle/oracle.py`, decide when to
    publish this repo and barq; then the release workflow builds `pact`,
    the node, the miner, the napi prebuilds and the npm packages at one
    version, and the VS Code and Zed extensions are published.
-7. Last: gas-transparent functional optimizations (in-place updates of
+6. Last: gas-transparent functional optimizations (in-place updates of
    uniquely owned values, map/filter fusion, partial-application loops,
    inlining with replayed charges, constant folding, persistent
    structures, superinstructions).

@@ -1,3 +1,9 @@
+export {
+  type MigrateFileResult,
+  type MigrateProjectOptions,
+  migrateProject,
+  migrateSource,
+} from "./migrate.js";
 export { onDeployed, type DeployedEvent } from "@pact-toolbox/runtime";
 export {
   type OutputFile,

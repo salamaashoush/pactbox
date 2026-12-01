@@ -112,12 +112,13 @@ test-packages-check: runtime toolchain
   node packages/rstest/build.mjs --tsc {{tsc}}
   node --test packages/test/test/core.test.mjs
 
-# Bundler plugins (`@pact-toolbox/unplugin` for Vite, Rsbuild, Rspack, webpack, Next).
+# Bundler plugins (`@pact-toolbox/unplugin` for Vite, Rsbuild, Rspack, webpack, Next) and `create-pact-toolbox-app`.
 unplugin-check: runtime toolchain
   #!/usr/bin/env bash
   set -euo pipefail
   node packages/unplugin/build.mjs --tsc {{tsc}}
-  node --test packages/unplugin/test/unplugin.test.mjs
+  node packages/create-pact-toolbox-app/build.mjs
+  node --test packages/unplugin/test/unplugin.test.mjs packages/unplugin/test/migrate.test.mjs
 
 # The runtime pair, `@pact-toolbox/wasm` and `@pact-toolbox/node`, built
 # into packages/runtime/dist from one TypeScript source. Needs `wasm-pack`.

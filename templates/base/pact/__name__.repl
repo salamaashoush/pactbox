@@ -1,0 +1,16 @@
+(env-data
+  { "admin": { "keys": ["admin-key"], "pred": "keys-all" }
+  , "upgrade": false })
+(env-keys ["admin-key"])
+
+(begin-tx "Deploy {{name}}")
+(define-namespace "{{namespace}}" (read-keyset "admin") (read-keyset "admin"))
+(namespace "{{namespace}}")
+(define-keyset "{{namespace}}.admin" (read-keyset "admin"))
+(load "{{name}}.pact")
+(commit-tx)
+
+(begin-tx "Messages")
+({{namespace}}.{{name}}.set-message "greeting" "hello")
+(expect "a message reads back" "hello" ({{namespace}}.{{name}}.get-message "greeting"))
+(commit-tx)

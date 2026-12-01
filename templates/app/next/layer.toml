@@ -1,0 +1,24 @@
+[scripts]
+dev = "next dev"
+build = "next build"
+start = "next start"
+test = "pact test"
+codegen = "pact codegen"
+
+[dependencies]
+"@pact-toolbox/wasm" = "{{version}}"
+"@pact-toolbox/wallet" = "{{version}}"
+"@pact-toolbox/wallet-ecko" = "{{version}}"
+next = "^15.2.0"
+react = "^19.0.0"
+"react-dom" = "^19.0.0"
+
+[devDependencies]
+"@pact-toolbox/toolchain" = "{{version}}"
+"@pact-toolbox/unplugin" = "{{version}}"
+"@types/react" = "^19.0.0"
+"@types/react-dom" = "^19.0.0"
+typescript = "^5.7.0"
+
+[gitignore]
+entries = ["node_modules/", ".next/", "out/"]

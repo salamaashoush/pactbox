@@ -44,7 +44,9 @@ pub use manifest::{
   NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, TestConfig, TestJs, Toolchain,
   UPGRADE_KEY, When,
 };
-pub use scaffold::{ScaffoldError, ScaffoldFile, scaffold};
+pub use scaffold::{
+  Bundler, Framework, ProjectKind, ScaffoldError, ScaffoldFile, ScaffoldOptions, TestRunner, scaffold, scaffold_with,
+};
 pub use target::TargetModules;
 
 /// The manifest's file name.
