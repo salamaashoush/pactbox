@@ -441,12 +441,14 @@ function Playground() {
 
   const client = monacoLanguageClient({
     monaco,
-    transport: () =>
-      portTransport(
-        new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), {
-          type: "module",
-        }),
-      ),
+    transport: () => {
+      const worker = new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), {
+        type: "module",
+      });
+      return Object.assign(portTransport(worker), {
+        close: () => worker.terminate(),
+      });
+    },
     rootUri: ROOT_URI,
     languageId: "pact",
     onNavigate: (uri) => {
@@ -557,6 +559,7 @@ function Playground() {
       clearTimeout(manifestTimer);
       client.dispose();
       session.dispose();
+      wallet.destroy();
     };
   });
   onCleanup(() => views.clear());
@@ -659,11 +662,13 @@ function Playground() {
   }
 
   function runTests(paths: readonly string[]): void {
+    if (running() || paths.length === 0) return;
     showView("tests");
     setRunning(true);
     void guarded(async () => {
       // Each script's expectations, as the REPL selects them, wait in place
-      // so the results fill rows that are already there.
+      // so the results fill rows that are already there without discarding
+      // unrelated scripts already shown in the Test Explorer.
       const queued = await Promise.all(
         paths.map(async (path): Promise<TestNode> => {
           const units = await session.call("listTests", [
@@ -686,14 +691,20 @@ function Playground() {
           };
         }),
       );
-      setTests(queued);
+      const mergeNodes = (updates: readonly TestNode[]) => {
+        const byId = new Map(updates.map((n) => [n.id, n]));
+        const existing = tests();
+        const kept = existing.map((n) => byId.get(n.id) ?? n);
+        const existingIds = new Set(existing.map((n) => n.id));
+        const added = updates.filter((n) => !existingIds.has(n.id));
+        setTests([...kept, ...added]);
+      };
+      mergeNodes(queued);
       await session.call("setFiles", [filesOf(fs)]);
-      const nodes: TestNode[] = [];
       for (const path of paths) {
         const result = await session.call("runScript", [path]);
         const node = testNode(path, result);
-        nodes.push(node);
-        setTests([...nodes, ...tests().slice(nodes.length)]);
+        mergeNodes([node]);
         const failed = (node.children ?? []).filter(
           (t) => t.status === "failed",
         ).length;
@@ -707,6 +718,22 @@ function Playground() {
     }).finally(() => {
       setRunning(false);
     });
+  }
+
+  function runTestById(id: string): void {
+    const file = fileOfTest(id);
+    if (!id.includes("#")) {
+      runTests([file]);
+      return;
+    }
+    const parent = tests().find((n) => n.id === file);
+    const child = parent?.children?.find((c) => c.id === id);
+    const zeroLine = child?.location?.line !== undefined ? child.location.line - 1 : undefined;
+    if (zeroLine !== undefined) {
+      runScript(file, zeroLine);
+    } else {
+      runTests([file]);
+    }
   }
 
   function scripts(): string[] {
@@ -927,11 +954,19 @@ function Playground() {
           const prev = byLine.get(line) ?? { gas: 0, milligas: 0 };
           byLine.set(line, { gas: prev.gas + f.gas, milligas: prev.milligas + f.milligas });
         }
-        const annotations: MonacoInlineAnnotation[] = [...byLine.entries()].map(([line, v]) => ({
-          line,
-          text: v.gas > 0 ? `${v.gas.toLocaleString("en-US")} gas` : `${(v.milligas / 1000).toFixed(2)} gas`,
-          hover: `Gas: **${String(v.gas)}** (${String(v.milligas)} milligas)`,
-        }));
+        const annotations: MonacoInlineAnnotation[] = [...byLine.entries()]
+          .filter(([, v]) => v.gas > 0 || v.milligas > 0)
+          .map(([line, v]) => {
+            const label =
+              v.gas > 0
+                ? `${v.gas.toLocaleString("en-US")} gas`
+                : `${(v.milligas / 1000).toFixed(2)} gas`;
+            return {
+              line,
+              text: label,
+              hover: `Gas: **${label}** (${v.milligas.toLocaleString("en-US")} milligas)`,
+            };
+          });
         setGasAnnotations((prev) => {
           const next = new Map(prev);
           next.set(path, annotations);
@@ -1406,8 +1441,7 @@ function Playground() {
         new Map([...chainDocs(), [id, { chain: at, name, code: found.code }]]),
       );
       serveModule(at, name, found.code);
-      client.open(chainUri(at, name), found.code);
-      setOpen([...open(), id]);
+      if (!open().includes(id)) setOpen([...open(), id]);
       setActive(id);
       if (line !== undefined) {
         awaiting.set(id, (ed) => revealLine(ed, line));
@@ -1650,16 +1684,18 @@ function Playground() {
     await session.call("resetNetwork", []);
     setReport(undefined);
     setDeployed([]);
-    // What the chains held is gone: their documents with them.
-    closeTabs([...chainDocs().keys()]);
+    surfaces.clear();
+    setTransactions([]);
+    saveTransactions([]);
+    setTransaction(undefined);
+    // Close all chain docs and module pages BEFORE clearing their maps.
+    const tabsToClose = [...chainDocs().keys(), ...pages().keys()];
+    closeTabs(tabsToClose);
     for (const uri of served) {
-      client.close(uri);
       client.notify("textDocument/didClose", { textDocument: { uri } });
     }
     served.clear();
     log("network", "info", "The network started again from genesis.");
-    setPages(new Map());
-    closeTabs([...pages().keys()]);
     setNetworkVersion(networkVersion() + 1);
     setLedger(ledger() + 1);
     await refreshNetwork();
@@ -1786,6 +1822,14 @@ function Playground() {
                   <CircleUser aria-hidden="true" />
                   {account() ?? "No account"}
                 </StatusBarItem>
+                <Show when={client.status() !== "ready"}>
+                  <StatusBarItem
+                    label={`Pact language server: ${client.status()}`}
+                    onPress={showServerStatus}
+                  >
+                    {client.status() === "failed" ? "LSP offline" : "LSP starting…"}
+                  </StatusBarItem>
+                </Show>
               </Show>
             }
             language={
@@ -1930,7 +1974,7 @@ function Playground() {
                   class={shell.scroll}
                   tests={tests()}
                   running={running()}
-                  onRun={(id) => runTests([fileOfTest(id)])}
+                  onRun={runTestById}
                   onRunAll={() => runTests(scripts())}
                   onRerunFailed={(ids) =>
                     runTests([...new Set(ids.map(fileOfTest))])
@@ -1938,6 +1982,16 @@ function Playground() {
                   onStop={() => {
                     session.stop();
                     setRunning(false);
+                    setTests((prev) =>
+                      prev.map((node) => ({
+                        ...node,
+                        status: node.status === "running" || node.status === "queued" ? "skipped" : node.status,
+                        children: node.children?.map((c) => ({
+                          ...c,
+                          status: c.status === "running" || c.status === "queued" ? "skipped" : c.status,
+                        })),
+                      })),
+                    );
                   }}
                   onSelect={goTo}
                   empty={

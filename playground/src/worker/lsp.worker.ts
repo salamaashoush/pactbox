@@ -13,8 +13,10 @@ const QUIET_MS = 150;
 
 const queued: unknown[] = [];
 let dispatch: ((data: unknown) => void) | undefined;
+let closed = false;
 
 self.onmessage = (event: MessageEvent<unknown>) => {
+  if (closed) return;
   if (dispatch === undefined) {
     queued.push(event.data);
   } else {
@@ -22,43 +24,61 @@ self.onmessage = (event: MessageEvent<unknown>) => {
   }
 };
 
-void import("../pact/wasm.ts").then(({ LanguageServer, takePanic }) => {
-  const server = new LanguageServer();
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+function stopWorker(message: string): void {
+  if (closed) return;
+  closed = true;
+  self.postMessage(
+    JSON.stringify({ jsonrpc: "2.0", method: "window/showMessage", params: { type: 1, message } }),
+  );
+  self.postMessage(JSON.stringify({ jsonrpc: "2.0", method: "$/pact/stopped", params: { message } }));
+  self.close();
+}
 
-  function emit(messages: readonly unknown[]): void {
-    for (const message of messages) {
-      self.postMessage(JSON.stringify(message));
+void import("../pact/wasm.ts")
+  .then(({ LanguageServer, takePanic }) => {
+    if (closed) return;
+    const server = new LanguageServer();
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function emit(messages: readonly unknown[]): void {
+      for (const message of messages) {
+        self.postMessage(JSON.stringify(message));
+      }
     }
-  }
 
-  function idle(): void {
-    idleTimer = undefined;
-    run(() => emit(server.idle()));
-  }
-
-  /** A trap leaves the instance unusable: say why, then stop, and the page starts a new worker. */
-  function run(step: () => void): void {
-    try {
-      step();
-    } catch (error) {
-      const message = takePanic() ?? String(error);
-      self.postMessage(
-        JSON.stringify({ jsonrpc: "2.0", method: "window/showMessage", params: { type: 1, message } }),
-      );
-      self.postMessage(JSON.stringify({ jsonrpc: "2.0", method: "$/pact/stopped", params: { message } }));
-      self.close();
+    function idle(): void {
+      idleTimer = undefined;
+      if (closed) return;
+      run(() => emit(server.idle()));
     }
-  }
 
-  dispatch = (data: unknown) => {
-    const text = typeof data === "string" ? data : JSON.stringify(data);
-    run(() => emit(server.handle(text)));
-    if (idleTimer !== undefined) clearTimeout(idleTimer);
-    idleTimer = setTimeout(idle, QUIET_MS);
-  };
+    /** A trap leaves the instance unusable: say why, then stop, and the page starts a new worker. */
+    function run(step: () => void): void {
+      if (closed) return;
+      try {
+        step();
+      } catch (error) {
+        if (idleTimer !== undefined) clearTimeout(idleTimer);
+        stopWorker(takePanic() ?? String(error));
+      }
+    }
 
-  for (const data of queued.splice(0)) {
-    dispatch(data);
-  }
-});
+    dispatch = (data: unknown) => {
+      if (closed) return;
+      const text = typeof data === "string" ? data : JSON.stringify(data);
+      run(() => emit(server.handle(text)));
+      if (closed) return;
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = setTimeout(idle, QUIET_MS);
+    };
+
+    for (const data of queued.splice(0)) {
+      if (closed) break;
+      dispatch(data);
+    }
+  })
+  .catch((error: unknown) => {
+    stopWorker(`Failed to start Pact language server: ${error instanceof Error ? error.message : String(error)}`);
+  });
+
+export {};

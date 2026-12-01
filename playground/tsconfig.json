@@ -15,18 +15,7 @@
     ],
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
-    "jsxImportSource": "@barqjs/web",
-    "paths": {
-      "@codemirror/language": [
-        "./node_modules/@codemirror/language"
-      ],
-      "@codemirror/state": [
-        "./node_modules/@codemirror/state"
-      ],
-      "@codemirror/view": [
-        "./node_modules/@codemirror/view"
-      ]
-    }
+    "jsxImportSource": "@barqjs/web"
   },
   "include": [
     "src/**/*",

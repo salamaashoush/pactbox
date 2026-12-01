@@ -15,6 +15,7 @@ function start(): Worker {
 export class Session {
   #worker = start();
   #next = 0;
+  #disposed = false;
   #waiting = new Map<
     number,
     {
@@ -30,7 +31,9 @@ export class Session {
   }
 
   #listen(): void {
-    this.#worker.onmessage = (event: MessageEvent<SessionReply>) => {
+    const active = this.#worker;
+    active.onmessage = (event: MessageEvent<SessionReply>) => {
+      if (this.#disposed || this.#worker !== active) return;
       const reply = event.data;
       const waiting = this.#waiting.get(reply.id);
       if (waiting === undefined) return;
@@ -40,21 +43,31 @@ export class Session {
       }
       this.#waiting.delete(reply.id);
       if ("stopped" in reply) {
-        this.#restart();
+        this.#restart(reply.stopped);
         waiting.reject(new SessionStopped(reply.stopped));
       } else {
         waiting.resolve(reply.result);
       }
     };
+    active.onerror = (event: ErrorEvent) => {
+      if (this.#disposed || this.#worker !== active) return;
+      const msg = event.message ? `session worker error: ${event.message}` : "session worker error";
+      this.#restart(msg);
+    };
+    active.onmessageerror = () => {
+      if (this.#disposed || this.#worker !== active) return;
+      this.#restart("session worker sent an unreadable message");
+    };
   }
 
-  #restart(): void {
+  #restart(reason = "the session restarted"): void {
     this.#worker.terminate();
-    for (const waiting of this.#waiting.values()) waiting.reject(new SessionStopped("the session restarted"));
+    for (const waiting of this.#waiting.values()) waiting.reject(new SessionStopped(reason));
     this.#waiting.clear();
+    if (this.#disposed) return;
     this.#worker = start();
     this.#listen();
-    void this.call("setFiles", [this.#files]);
+    void this.call("setFiles", [this.#files]).catch(() => {});
   }
 
   /** `progress` hears what the call reports before it answers: a deploy's steps as they land. */
@@ -63,6 +76,9 @@ export class Session {
     params: Params<M>,
     progress?: (value: unknown) => void,
   ): Promise<Result<M>> {
+    if (this.#disposed) {
+      return Promise.reject(new SessionStopped("the session was disposed"));
+    }
     if (method === "setFiles") this.#files = { ...(params as Params<"setFiles">)[0] };
     const id = this.#next++;
     return new Promise<Result<M>>((resolve, reject) => {
@@ -73,10 +89,17 @@ export class Session {
 
   /** Stops whatever is running: the worker is replaced, the files kept. */
   stop(): void {
-    this.#restart();
+    if (this.#disposed) return;
+    this.#restart("the session stopped");
   }
 
   dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
     this.#worker.terminate();
+    for (const waiting of this.#waiting.values()) {
+      waiting.reject(new SessionStopped("the session was disposed"));
+    }
+    this.#waiting.clear();
   }
 }

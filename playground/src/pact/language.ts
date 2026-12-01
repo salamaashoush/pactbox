@@ -45,12 +45,13 @@ const TYPES = [
   "list",
   "object",
   "table",
-  "module",
   "value",
   "unit",
 ];
 
 let registered = false;
+let builtinsLoaded = false;
+let pactTokensDisposable: monaco.IDisposable | undefined;
 
 /**
  * Registers the Pact 5 language (and a lightweight TOML highlighter for
@@ -59,39 +60,9 @@ let registered = false;
  * WASM Pact LSP layer on top automatically.
  */
 export function registerPact(builtins: () => Promise<readonly string[]>): void {
-  if (registered) return;
-  registered = true;
-
-  monaco.languages.register({
-    id: "pact",
-    extensions: [".pact", ".repl"],
-    aliases: ["Pact", "pact"],
-  });
-
-  monaco.languages.setLanguageConfiguration("pact", {
-    comments: { lineComment: ";" },
-    brackets: [
-      ["(", ")"],
-      ["[", "]"],
-      ["{", "}"],
-    ],
-    autoClosingPairs: [
-      { open: "(", close: ")" },
-      { open: "[", close: "]" },
-      { open: "{", close: "}" },
-      { open: '"', close: '"', notIn: ["string", "comment"] },
-    ],
-    surroundingPairs: [
-      { open: "(", close: ")" },
-      { open: "[", close: "]" },
-      { open: "{", close: "}" },
-      { open: '"', close: '"' },
-    ],
-    wordPattern: /-?\d+(?:\.\d+)?|[A-Za-z%#+\-_&$@<>=^?*!|/~][A-Za-z0-9%#+\-_&$@<>=^?*!|/~]*/,
-  });
-
   const setTokens = (builtinList: readonly string[]) => {
-    monaco.languages.setMonarchTokensProvider("pact", {
+    pactTokensDisposable?.dispose();
+    pactTokensDisposable = monaco.languages.setMonarchTokensProvider("pact", {
       keywords: KEYWORDS,
       typeKeywords: TYPES,
       builtins: [...builtinList],
@@ -125,47 +96,93 @@ export function registerPact(builtins: () => Promise<readonly string[]>): void {
           [/[^\\"]+/, "string"],
           [/\\[nt\\"']/, "string.escape"],
           [/\\\s*$/, "string.escape"],
+          [/\\./, "string.escape.invalid"],
           [/"/, { token: "string", bracket: "@close", next: "@pop" }],
         ],
       },
     });
   };
 
-  setTokens([]);
-  void builtins()
-    .then((list) => setTokens(list))
-    .catch(() => {});
+  if (!registered) {
+    registered = true;
 
-  // Register lightweight TOML syntax highlighting for `pact.toml`.
-  if (!monaco.languages.getLanguages().some((l) => l.id === "toml")) {
-    monaco.languages.register({ id: "toml", extensions: [".toml"], aliases: ["TOML", "toml"] });
-    monaco.languages.setLanguageConfiguration("toml", {
-      comments: { lineComment: "#" },
+    monaco.languages.register({
+      id: "pact",
+      extensions: [".pact", ".repl"],
+      aliases: ["Pact", "pact"],
+    });
+
+    monaco.languages.setLanguageConfiguration("pact", {
+      comments: { lineComment: ";" },
       brackets: [
+        ["(", ")"],
         ["[", "]"],
         ["{", "}"],
       ],
       autoClosingPairs: [
+        { open: "(", close: ")" },
+        { open: "[", close: "]" },
+        { open: "{", close: "}" },
+        { open: '"', close: '"', notIn: ["string", "comment"] },
+      ],
+      surroundingPairs: [
+        { open: "(", close: ")" },
         { open: "[", close: "]" },
         { open: "{", close: "}" },
         { open: '"', close: '"' },
-        { open: "'", close: "'" },
       ],
+      wordPattern: /-?\d+(?:\.\d+)?|[A-Za-z%#+\-_&$@<>=^?*!|/~][A-Za-z0-9%#+\-_&$@<>=^?*!|/~]*/,
     });
-    monaco.languages.setMonarchTokensProvider("toml", {
-      tokenizer: {
-        root: [
-          [/#.*$/, "comment"],
-          [/^\s*\[\[[^\]]+\]\]/, "type"],
-          [/^\s*\[[^\]]+\]/, "type"],
-          [/"([^"\\]|\\.)*"/, "string"],
-          [/'[^']*'/, "string"],
-          [/\b(?:true|false)\b/, "constant"],
-          [/-?\d+(?:\.\d+)?/, "number"],
-          [/[A-Za-z0-9_-]+(?=\s*=)/, "property"],
-          [/[=,.[\]{}]/, "delimiter"],
+
+    setTokens([]);
+
+    // Register lightweight TOML syntax highlighting for `pact.toml`.
+    if (!monaco.languages.getLanguages().some((l) => l.id === "toml")) {
+      monaco.languages.register({ id: "toml", extensions: [".toml"], aliases: ["TOML", "toml"] });
+      monaco.languages.setLanguageConfiguration("toml", {
+        comments: { lineComment: "#" },
+        brackets: [
+          ["[", "]"],
+          ["{", "}"],
         ],
-      },
-    });
+        autoClosingPairs: [
+          { open: "[", close: "]" },
+          { open: "{", close: "}" },
+          { open: '"', close: '"' },
+          { open: "'", close: "'" },
+        ],
+      });
+      monaco.languages.setMonarchTokensProvider("toml", {
+        tokenizer: {
+          root: [
+            [/#.*$/, "comment"],
+            [/^\s*\[\[[^\]]+\]\]/, "type"],
+            [/^\s*\[[^\]]+\]/, "type"],
+            [/"/, { token: "string", bracket: "@open", next: "@tomlString" }],
+            [/'[^']*'/, "string"],
+            [/\b(?:true|false)\b/, "constant"],
+            [/-?\d+(?:\.\d+)?/, "number"],
+            [/[A-Za-z0-9_-]+(?=\s*=)/, "property"],
+            [/[=,.[\]{}]/, "delimiter"],
+          ],
+          tomlString: [
+            [/[^\\"]+/, "string"],
+            [/\\./, "string.escape"],
+            [/"/, { token: "string", bracket: "@close", next: "@pop" }],
+          ],
+        },
+      });
+    }
+  }
+
+  if (!builtinsLoaded) {
+    void builtins()
+      .then((list) => {
+        if (list.length > 0) {
+          builtinsLoaded = true;
+          setTokens(list);
+        }
+      })
+      .catch(() => {});
   }
 }

@@ -31,7 +31,8 @@ export function languageOf(path: string): string | undefined {
   return path.endsWith(".toml") ? "toml" : undefined;
 }
 
-const CHAIN_URI = "pact-chain:///";
+const CHAIN_URI = "pact-chain:/";
+const LEGACY_CHAIN_URI = "pact-chain:///";
 
 /** A module's code as a chain holds it, open read-only beside the workspace. */
 export interface ChainDoc {
@@ -52,9 +53,20 @@ export function chainUri(chain: number, name: string): string {
 
 /** The chain and module a deployed module's document is, if `uri` names one. */
 export function chainDocOf(uri: string): { chain: number; name: string } | undefined {
-  if (!uri.startsWith(CHAIN_URI)) return undefined;
-  const [chain = "0", file = ""] = uri.slice(CHAIN_URI.length).split("/");
-  return { chain: Number(chain), name: file.replace(/\.pact$/, "") };
+  let rest: string;
+  if (uri.startsWith(LEGACY_CHAIN_URI)) {
+    rest = uri.slice(LEGACY_CHAIN_URI.length);
+  } else if (uri.startsWith(CHAIN_URI)) {
+    rest = uri.slice(CHAIN_URI.length);
+  } else {
+    return undefined;
+  }
+  const slash = rest.indexOf("/");
+  if (slash === -1) return undefined;
+  const chain = Number(rest.slice(0, slash));
+  const file = rest.slice(slash + 1);
+  if (!Number.isInteger(chain) || file.length === 0) return undefined;
+  return { chain, name: file.replace(/\.pact$/, "") };
 }
 
 /** The tab a document the language server names is shown in. */

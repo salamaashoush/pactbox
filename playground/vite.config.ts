@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import barq from "@barqjs/vite";
 import { defineConfig } from "vite";
 
@@ -18,9 +20,6 @@ export default defineConfig({
       "@barqjs/server",
       "@barqjs/ui",
       "@barqjs/web",
-      "@codemirror/language",
-      "@codemirror/state",
-      "@codemirror/view",
       "monaco-editor",
       "@pact-toolbox/dev-wallet",
       "@pact-toolbox/wallet",
@@ -31,9 +30,9 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       input: {
-        main: new URL("./index.html", import.meta.url).pathname,
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
         // The development wallet alone, mounted in a shadow root.
-        wallet: new URL("./wallet.html", import.meta.url).pathname,
+        wallet: fileURLToPath(new URL("./wallet.html", import.meta.url)),
       },
     },
   },

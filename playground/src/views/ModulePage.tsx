@@ -167,8 +167,10 @@ export function ModulePage(props: ModulePageProps) {
     },
   );
 
-  async function reread(name: string, request: CallRequest): Promise<void> {
+  let watchEpoch = 0;
+  async function reread(name: string, request: CallRequest, epoch: number): Promise<void> {
     const answer = await props.peek(request);
+    if (epoch !== watchEpoch || !untrack(watches).has(name)) return;
     const shown =
       "error" in answer
         ? { code: `(${request.module}.${name} …)`, value: null, error: answer.error }
@@ -179,7 +181,8 @@ export function ModulePage(props: ModulePageProps) {
   createEffect(
     () => [props.version, watches()] as const,
     ([, all]) => {
-      for (const [name, request] of all) void reread(name, request);
+      const epoch = ++watchEpoch;
+      for (const [name, request] of all) void reread(name, request, epoch);
     },
   );
 
@@ -242,14 +245,20 @@ export function ModulePage(props: ModulePageProps) {
     },
   );
 
+  let loadEpoch = 0;
   createEffect(
-    () => [props.chain, props.name] as const,
+    () => [props.chain, props.name, props.version] as const,
     ([chain, name]) => {
+      const epoch = ++loadEpoch;
+      setFailure(undefined);
       void (async () => {
         const found = await props.surface(chain, name);
+        if (epoch !== loadEpoch) return;
         if (found === undefined) setFailure(`Chain ${String(chain)} has no module ${name}.`);
         setSurface(found);
-        setCode(await props.code(chain, name));
+        const latestCode = await props.code(chain, name);
+        if (epoch !== loadEpoch) return;
+        setCode(latestCode);
         const wanted = untrack(() => props.focus);
         const focus = found?.defs.find((d) => d.name === wanted);
         const rerun = untrack(() => props.rerun);
@@ -257,12 +266,14 @@ export function ModulePage(props: ModulePageProps) {
         else if (rerun !== undefined) refill(rerun, found);
         const next = new Map<number, string | undefined>();
         for (const at of untrack(() => props.chains)) next.set(at, await props.hash(at, name));
+        if (epoch !== loadEpoch) return;
         setHashes(next);
         const governance = found?.governance;
         if (governance !== null && governance !== undefined && "keyset" in governance) {
           const keys = success(
             await props.read(chain, `(describe-keyset ${literal(governance.keyset)})`),
           );
+          if (epoch !== loadEpoch) return;
           const set = keys as { pred?: string; keys?: string[] } | undefined;
           setKeyset(
             set?.keys === undefined ? undefined : `${set.pred ?? ""} of ${set.keys.join(", ")}`,
@@ -598,6 +609,7 @@ export function ModulePage(props: ModulePageProps) {
                   <Tables
                     chain={props.chain}
                     module={props.name}
+                    version={props.version}
                     tables={defs("tables")}
                     schemas={defs("schemas")}
                     rows={props.rows}
@@ -745,6 +757,7 @@ function CodeView(props: CodeViewProps) {
 interface TablesProps {
   chain: number;
   module: string;
+  version: number;
   tables: SurfaceDef[];
   schemas: SurfaceDef[];
   rows: ModulePageProps["rows"];
@@ -766,12 +779,15 @@ function Tables(props: TablesProps) {
     return props.schemas.find((s) => s.name === schema)?.params.map((p) => p.name) ?? [];
   });
 
+  let rowsEpoch = 0;
   createEffect(
-    () => [table(), page(), props.chain, props.module] as const,
+    () => [table(), page(), props.chain, props.module, props.version] as const,
     ([name, at, chain, module]) => {
       if (name === undefined) return;
+      const epoch = ++rowsEpoch;
       void (async () => {
         const result = await props.rows(chain, module, name, at * PAGE, PAGE);
+        if (epoch !== rowsEpoch) return;
         if ("error" in result) {
           setFailure(result.error);
           setFound({ total: 0, rows: [] });
@@ -856,18 +872,32 @@ function Compare(props: CompareProps) {
   const [outcome, setOutcome] = createSignal<DeployOutcome | undefined>();
   const [ready, setReady] = createSignal(false);
 
+  let compareEpoch = 0;
+  let compareTimer: ReturnType<typeof setTimeout> | undefined;
   createEffect(
-    () => [props.chain, props.name, props.shown, props.revision] as const,
+    () => [props.chain, props.name, props.shown, props.revision, props.version] as const,
     ([chain, name, shown]) => {
-      // Read again each time it is shown, and as the workspace changes while it is.
+      if (compareTimer !== undefined) {
+        clearTimeout(compareTimer);
+        compareTimer = undefined;
+      }
       if (!shown) return;
-      void (async () => {
-        setChainCode(await props.code(chain, name));
-        const found = await props.workspace();
-        setCopy(found);
-        setOutcome(found === undefined ? undefined : await props.planned(found.path, chain));
-        setReady(true);
-      })();
+      const epoch = ++compareEpoch;
+      compareTimer = setTimeout(() => {
+        compareTimer = undefined;
+        void (async () => {
+          const code = await props.code(chain, name);
+          if (epoch !== compareEpoch) return;
+          setChainCode(code);
+          const found = await props.workspace();
+          if (epoch !== compareEpoch) return;
+          setCopy(found);
+          const planned = found === undefined ? undefined : await props.planned(found.path, chain);
+          if (epoch !== compareEpoch) return;
+          setOutcome(planned);
+          setReady(true);
+        })();
+      }, 200);
     },
   );
 
