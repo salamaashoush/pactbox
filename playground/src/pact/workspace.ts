@@ -28,7 +28,27 @@ export function isPact(path: string): boolean {
 
 export function languageOf(path: string): string | undefined {
   if (isPact(path)) return "pact";
-  return path.endsWith(".toml") ? "toml" : undefined;
+  if (path.endsWith(".toml")) return "toml";
+  if (path.endsWith(".tsx") || path.endsWith(".ts") || path.endsWith(".mts")) return "typescript";
+  if (path.endsWith(".jsx") || path.endsWith(".js") || path.endsWith(".mjs")) return "javascript";
+  if (path.endsWith(".json")) return "json";
+  if (path.endsWith(".html")) return "html";
+  if (path.endsWith(".css")) return "css";
+  if (path.endsWith(".md")) return "markdown";
+  return undefined;
+}
+
+/** Whether a workspace contains a web dApp entrypoint that can be previewed live in the browser. */
+export function appEntryOf(files: readonly string[]): string | undefined {
+  const candidates = [
+    "src/main.tsx",
+    "src/index.tsx",
+    "src/App.tsx",
+    "src/app/page.tsx",
+    "src/main.ts",
+    "src/index.ts",
+  ];
+  return candidates.find((c) => files.includes(c));
 }
 
 const CHAIN_URI = "pact-chain:/";

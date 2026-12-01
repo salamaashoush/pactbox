@@ -92,6 +92,20 @@ export type DevNetwork =
 
 export type Scaffold = { path: string; contents: string }[] | { error: string };
 
+export interface ScaffoldOptions {
+  kind?: "contracts" | "app";
+  framework?: "react" | "vanilla" | "next";
+  bundler?: "vite" | "rsbuild";
+  testRunner?: "vitest" | "rstest" | "none";
+}
+
+export type CodegenAnswer =
+  | {
+      files: Record<string, string>;
+      errors: { message: string; file?: string; line?: number; col?: number }[];
+    }
+  | { error: string };
+
 /** A command result as `/local` and `/poll` answer, or why there is none. */
 export type ChainResult = Record<string, unknown> | { error: string };
 
@@ -281,9 +295,16 @@ interface Methods {
   deploySetup: [[], DeploySetup];
   devAccounts: [[], DevNetwork];
   scaffold: [[name: string], Scaffold];
+  scaffoldWith: [[name: string, options: ScaffoldOptions], Scaffold];
+  codegen: [[options?: { declaredOnly?: boolean; runtime?: "wasm" | "node" }], CodegenAnswer];
   plan: [[network: string], DeployReport];
   resetNetwork: [[], null];
   local: [[request: string, preflight: boolean], ChainResult];
+  localRaw: [
+    [chain: number, body: string, preflight: boolean, skipSignatures: boolean],
+    ChainResult,
+  ];
+  sendRaw: [[chain: number, body: string], ChainResult];
   poll: [[chain: number, keys: string[]], Record<string, unknown>];
   modules: [[chain: number], ModuleList];
   describe: [[chain: number, name: string], ModuleSource];

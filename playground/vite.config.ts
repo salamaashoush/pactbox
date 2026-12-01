@@ -113,6 +113,7 @@ export default defineConfig({
       "@pact-toolbox/toolchain-wasm",
       "@pact-toolbox/dev-wallet",
       "@pact-toolbox/wasm",
+      "esbuild-wasm",
       "unkernel",
     ],
   },

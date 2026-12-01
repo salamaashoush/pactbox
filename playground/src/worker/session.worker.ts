@@ -43,6 +43,7 @@ void import("../pact/wasm.ts")
       networks,
       outline,
       scaffold,
+      scaffoldWith,
       sumDecimals,
       takePanic,
       version,
@@ -173,6 +174,10 @@ void import("../pact/wasm.ts")
           return orError(() => p.devAccounts());
         case "scaffold":
           return orError(() => scaffold(request.params[0]));
+        case "scaffoldWith":
+          return orError(() => scaffoldWith(request.params[0], request.params[1]));
+        case "codegen":
+          return orError(() => p.codegen(request.params[0] ?? {}));
         case "plan":
           return orError(() => p.plan(request.params[0]));
         case "resetNetwork":
@@ -180,6 +185,12 @@ void import("../pact/wasm.ts")
           return null;
         case "local":
           return orError(() => p.local(request.params[0], request.params[1]));
+        case "localRaw":
+          return orError(() =>
+            p.localRaw(request.params[0], request.params[1], request.params[2], request.params[3]),
+          );
+        case "sendRaw":
+          return orError(() => p.sendRaw(request.params[0], request.params[1]));
         case "poll":
           return orError(() => p.poll(request.params[0], request.params[1]));
         case "modules":

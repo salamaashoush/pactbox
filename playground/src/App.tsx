@@ -65,6 +65,7 @@ import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { CircleUser } from "@barqjs/lucide/icons/circle-user";
 import { Copy } from "@barqjs/lucide/icons/copy";
+import { Download } from "@barqjs/lucide/icons/download";
 import { Eraser } from "@barqjs/lucide/icons/eraser";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { FileCog } from "@barqjs/lucide/icons/file-cog";
@@ -75,6 +76,7 @@ import { Flame } from "@barqjs/lucide/icons/flame";
 import { FlaskConical } from "@barqjs/lucide/icons/flask-conical";
 import { Folder } from "@barqjs/lucide/icons/folder";
 import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
+import { Globe } from "@barqjs/lucide/icons/globe";
 import { Layers } from "@barqjs/lucide/icons/layers";
 import { Library } from "@barqjs/lucide/icons/library";
 import { Maximize2 } from "@barqjs/lucide/icons/maximize-2";
@@ -118,6 +120,7 @@ import { Session, SessionStopped } from "./pact/session.ts";
 import {
   ROOT_URI,
   SHARE_KEY,
+  appEntryOf,
   exampleTree,
   filesOf,
   isPact,
@@ -131,14 +134,37 @@ import {
   tabOf,
   uriOf,
 } from "./pact/workspace.ts";
+import {
+  type SavedProject,
+  exportProjectZip,
+  filesToTree,
+  getLastProjectId,
+  loadSavedProject,
+  saveProject,
+  setLastProjectId,
+} from "./pact/projects.ts";
 import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
 import { NetworkSwitcher } from "./views/NetworkSwitcher.tsx";
 import { formatDocForConsole, PactConsole } from "./views/PactConsole.tsx";
+import { PreviewPane } from "./views/PreviewPane.tsx";
+import { ProjectDialog, type ProjectTemplate } from "./views/ProjectDialog.tsx";
 import { WalletSwitcher } from "./views/WalletSwitcher.tsx";
 import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
-import { FUND_AMOUNT, WalletView, approveSigning } from "@pact-toolbox/wallet-ui";
+import * as PactWasmRuntime from "@pact-toolbox/wasm";
+import { WalletRegistry } from "@pact-toolbox/wallet";
+import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
+import { attachDevWalletBridge, devWalletAdapter } from "@pact-toolbox/wallet-dev";
+import { eckoWallet } from "@pact-toolbox/wallet-ecko";
+import {
+  ConnectDialog,
+  FUND_AMOUNT,
+  WalletView,
+  type WalletTransferRequest,
+  approveSigning,
+  requestUnlock,
+} from "@pact-toolbox/wallet-ui";
 import {
   type RemoteTarget,
   clearRemoteCache,
@@ -302,6 +328,12 @@ function languageName(path: string | undefined): string {
   const language = path === undefined ? undefined : languageOf(path);
   if (language === "pact") return "Pact";
   if (language === "toml") return "TOML";
+  if (language === "typescript") return "TypeScript";
+  if (language === "javascript") return "JavaScript";
+  if (language === "json") return "JSON";
+  if (language === "html") return "HTML";
+  if (language === "css") return "CSS";
+  if (language === "markdown") return "Markdown";
   return "Plain text";
 }
 
@@ -370,6 +402,29 @@ function Playground() {
   const session = new Session();
   const wallet = new DevWallet();
   wallet.onApproval(approveSigning);
+  wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
+  const detachWalletBridge = attachDevWalletBridge(wallet, {
+    walletName: "Playground Dev Wallet",
+  });
+  const walletRegistry = new WalletRegistry(
+    [
+      devWalletAdapter(wallet, { runtime: PactWasmRuntime }),
+      eckoWallet({ runtime: PactWasmRuntime }),
+      chainweaverWallet({ runtime: PactWasmRuntime }),
+    ],
+    { storage: null },
+  );
+  const [connectWalletOpen, setConnectWalletOpen] = createSignal(false);
+  const [externalWalletLabel, setExternalWalletLabel] = createSignal<string | null>(null);
+  onCleanup(() => {
+    detachWalletBridge();
+  });
+  onCleanup(
+    walletRegistry.onChange(() => {
+      const act = walletRegistry.active;
+      setExternalWalletLabel(act && act.id !== "dev" ? act.name : null);
+    }),
+  );
   /** The wallet's own keys it holds open, which sign beside the development accounts. */
   const [walletKeys, setWalletKeys] = createSignal<readonly HeldKey[]>([]);
   onCleanup(
@@ -427,6 +482,13 @@ function Playground() {
     });
   });
   const [example, setExample] = createSignal(first.id);
+  const [projectId, setProjectId] = createSignal<string | null>(null);
+  const [projectName, setProjectName] = createSignal<string>(first.title);
+  const [projectTemplate, setProjectTemplate] = createSignal<string>("example");
+  const [projectsOpen, setProjectsOpen] = createSignal(false);
+  const [projectsTab, setProjectsTab] = createSignal<"new" | "saved" | "transfer">("new");
+  const [previewOpen, setPreviewOpen] = createSignal(false);
+  const [deployVersion, setDeployVersion] = createSignal(0);
   const [open, setOpen] = createSignal<string[]>([first.entry]);
   const [active, setActive] = createSignal<string | undefined>(first.entry);
   const [view, setView] = createSignal<View>("explorer");
@@ -601,11 +663,21 @@ function Playground() {
 
   /** A manifest edit changes the networks and signers: read them again once typing pauses. */
   let manifestTimer: ReturnType<typeof setTimeout> | undefined;
+  let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let codegenTimer: ReturnType<typeof setTimeout> | undefined;
   const stopWatching = fs.onChange((change) => {
     setRevision((count) => count + 1);
     if (change.path === "pact.toml") {
       clearTimeout(manifestTimer);
       manifestTimer = setTimeout(() => void refreshNetwork(), 400);
+    }
+    if (change.path.endsWith(".pact") && appEntryOf(fs.files()) !== undefined) {
+      clearTimeout(codegenTimer);
+      codegenTimer = setTimeout(() => void syncCodegen(), 600);
+    }
+    if (projectId() !== null) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = setTimeout(() => void saveCurrentProject(), 1000);
     }
     if (change.kind === "write" || change.kind === "create") {
       const text = fs.read(change.path);
@@ -634,19 +706,74 @@ function Playground() {
     void refreshNetwork().catch((error: unknown) => {
       log("network", "error", error instanceof Error ? error.message : String(error));
     });
-    void readUrlState<unknown>({ key: SHARE_KEY }).then((shared) => {
-      if (!isShared(shared)) return;
-      load(shared.tree, shared.active);
+    void readUrlState<unknown>({ key: SHARE_KEY }).then(async (shared) => {
+      if (isShared(shared)) {
+        setProjectId(null);
+        setProjectName("Shared workspace");
+        setProjectTemplate("shared");
+        load(shared.tree, shared.active);
+        return;
+      }
+      const lastId = getLastProjectId();
+      if (lastId) {
+        const saved = await loadSavedProject(lastId);
+        if (saved && Object.keys(saved.files).length > 0) {
+          openSavedProject(saved);
+        }
+      }
     });
     return () => {
       stopWatching();
       clearTimeout(manifestTimer);
+      clearTimeout(autosaveTimer);
+      clearTimeout(codegenTimer);
       client.dispose();
       session.dispose();
       wallet.destroy();
     };
   });
   onCleanup(() => views.clear());
+
+  function appEntry(): string | undefined {
+    void revision();
+    return appEntryOf(fs.files());
+  }
+
+  async function saveCurrentProject(overrideName?: string): Promise<void> {
+    const id = projectId() ?? `proj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const name = overrideName?.trim() || projectName();
+    setProjectId(id);
+    setProjectName(name);
+    setLastProjectId(id);
+    await saveProject({
+      id,
+      name,
+      template: projectTemplate(),
+      activeFile: active() ?? fs.files()[0] ?? "",
+      files: filesOf(fs),
+      updatedAt: Date.now(),
+    });
+  }
+
+  async function syncCodegen(): Promise<void> {
+    if (!fs.exists("pact.toml")) return;
+    await session.call("setFiles", [filesOf(fs)]);
+    const generated = await session.call("codegen", [{ runtime: "wasm" }]);
+    if ("error" in generated) return;
+    const manifest = fs.read("pact.toml") ?? "";
+    const outMatch = /^\s*out\s*=\s*"([^"]+)"/m.exec(manifest);
+    const outPrefix = (outMatch?.[1] ?? "src/pact").replace(/^\/+|\/+$/g, "");
+    for (const [rawPath, contents] of Object.entries(generated.files)) {
+      const clean = rawPath.replace(/^\.\//, "").replace(/^\/+/, "");
+      const target =
+        clean.startsWith(`${outPrefix}/`) || clean.includes("/")
+          ? clean
+          : `${outPrefix}/${clean}`;
+      if (fs.read(target) !== contents) {
+        fs.write(target, contents);
+      }
+    }
+  }
 
   function load(tree: Parameters<typeof fs.load>[0], entry: string): void {
     const previousFiles = fs.files();
@@ -672,7 +799,107 @@ function Playground() {
   function openExample(id: string): void {
     const chosen = EXAMPLES.find((e) => e.id === id) ?? first;
     setExample(chosen.id);
+    setProjectId(null);
+    setProjectName(chosen.title);
+    setProjectTemplate("example");
+    setLastProjectId(null);
+    setPreviewOpen(false);
     load(exampleTree(chosen.id), chosen.entry);
+  }
+
+  function openSavedProject(saved: SavedProject): void {
+    setProjectId(saved.id);
+    setProjectName(saved.name);
+    setProjectTemplate(saved.template);
+    setLastProjectId(saved.id);
+    load(filesToTree(saved.files), saved.activeFile);
+    if (appEntryOf(Object.keys(saved.files)) !== undefined) {
+      setPreviewOpen(true);
+      void syncCodegen();
+    } else {
+      setPreviewOpen(false);
+    }
+  }
+
+  async function createProjectFromTemplate(name: string, tpl: ProjectTemplate): Promise<void> {
+    const created = await session.call("scaffoldWith", [name, tpl.options]);
+    if ("error" in created) throw new Error(created.error);
+    const files: Record<string, string> = {};
+    for (const f of created) files[f.path] = f.contents;
+    const id = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const preferredEntry =
+      files["src/App.tsx"] !== undefined
+        ? "src/App.tsx"
+        : files["src/app/page.tsx"] !== undefined
+          ? "src/app/page.tsx"
+          : files["src/main.ts"] !== undefined
+            ? "src/main.ts"
+            : Object.keys(files).find((p) => p.endsWith(".repl")) ?? Object.keys(files)[0] ?? "";
+    setProjectId(id);
+    setProjectName(name);
+    setProjectTemplate(tpl.id);
+    setLastProjectId(id);
+    load(filesToTree(files), preferredEntry);
+    await syncCodegen();
+    await saveCurrentProject(name);
+    if (tpl.options.kind === "app") {
+      setPreviewOpen(true);
+      deploy();
+    } else {
+      setPreviewOpen(false);
+    }
+    toast.success(`Created ${tpl.label} "${name}"`);
+  }
+
+  function importProjectWorkspace(name: string, files: Record<string, string>): void {
+    const id = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const preferredEntry =
+      appEntryOf(Object.keys(files)) ??
+      Object.keys(files).find((p) => p.endsWith(".repl")) ??
+      Object.keys(files).find((p) => p.endsWith(".pact")) ??
+      Object.keys(files)[0] ??
+      "";
+    setProjectId(id);
+    setProjectName(name);
+    setProjectTemplate("imported");
+    setLastProjectId(id);
+    load(filesToTree(files), preferredEntry);
+    void syncCodegen().then(() => saveCurrentProject(name));
+    setPreviewOpen(appEntryOf(Object.keys(files)) !== undefined);
+  }
+
+  async function transferKda(req: WalletTransferRequest): Promise<void> {
+    const callReq: CallRequest = {
+      chain: req.chain,
+      module: "coin",
+      function: "transfer",
+      args: [req.from, req.to, req.amount],
+      mode: "send",
+      sender: req.from,
+      signers: [
+        {
+          public: req.fromKey,
+          caps: [
+            { name: "coin.GAS", args: [] },
+            { name: "coin.TRANSFER", args: [req.from, req.to, req.amount] },
+          ],
+        },
+      ],
+    };
+    const tgt = target();
+    let answer: CallAnswer;
+    if (tgt.kind === "local") {
+      answer = await sendCall(session, wallet, callReq);
+    } else {
+      const described = await remoteDescribe(tgt, req.chain, "coin");
+      if ("error" in described) throw new Error(described.error);
+      if ("absent" in described) throw new Error("coin module not found on target chain");
+      answer = await remoteCall(session, wallet, tgt, callReq, described.code);
+    }
+    if ("error" in answer) throw new Error(answer.error);
+    if (answer.shown.error) throw new Error(answer.shown.error);
+    record(fromCall(callReq, answer));
+    setLedger((n) => n + 1);
   }
 
   function show(path: string): void {
@@ -1048,6 +1275,8 @@ function Playground() {
         surfaces.clear();
         setNetworkVersion(networkVersion() + 1);
         setLedger(ledger() + 1);
+        await syncCodegen();
+        setDeployVersion((n) => n + 1);
         await refreshNetwork();
       } catch (error) {
         const why =
@@ -1402,6 +1631,40 @@ function Playground() {
     {
       heading: "File",
       actions: [
+        {
+          label: "New project / template",
+          onSelect: () => {
+            setProjectsTab("new");
+            setProjectsOpen(true);
+          },
+        },
+        {
+          label: "Saved projects",
+          onSelect: () => {
+            setProjectsTab("saved");
+            setProjectsOpen(true);
+          },
+        },
+        {
+          label: "Import project (.zip / folder)",
+          onSelect: () => {
+            setProjectsTab("transfer");
+            setProjectsOpen(true);
+          },
+        },
+        {
+          label: "Export project (.zip)",
+          onSelect: () => {
+            exportProjectZip(projectName(), filesOf(fs));
+            toast.success(`Exported ${projectName()}.zip`);
+          },
+        },
+        {
+          label: "Save project in browser",
+          onSelect: () => {
+            void saveCurrentProject().then(() => toast.success(`Saved "${projectName()}"`));
+          },
+        },
         { label: "New file", keys: "mod+alt+n", onSelect: newFile },
         { label: "Format document", keys: "mod+s", onSelect: format },
         { label: "Open example", onSelect: () => setPick("example") },
@@ -2098,6 +2361,28 @@ function Playground() {
         placeholder={PICKS[pick() ?? "example"].placeholder}
         groups={pickGroups()}
       />
+      <ProjectDialog
+        open={projectsOpen()}
+        onOpenChange={setProjectsOpen}
+        initialTab={projectsTab()}
+        currentName={projectName()}
+        currentFiles={() => filesOf(fs)}
+        onCreateTemplate={createProjectFromTemplate}
+        onOpenExample={openExample}
+        onOpenSaved={openSavedProject}
+        onSaveCurrent={saveCurrentProject}
+        onImportFiles={importProjectWorkspace}
+      />
+      <ConnectDialog
+        registry={walletRegistry}
+        networkId={(() => {
+          const tgt = target();
+          return tgt.kind === "local" ? "development" : tgt.id;
+        })()}
+        open={connectWalletOpen()}
+        onOpenChange={setConnectWalletOpen}
+        onConnected={(id) => toast.success(`Connected ${id} wallet`)}
+      />
       <Workbench
         fill="viewport"
         aria-label="Pact playground"
@@ -2125,10 +2410,13 @@ function Playground() {
               <button
                 type="button"
                 class={shell.pillButton}
-                aria-label="Switch example project"
-                onClick={() => setPick("example")}
+                aria-label="Projects and templates"
+                onClick={() => {
+                  setProjectsTab("new");
+                  setProjectsOpen(true);
+                }}
               >
-                <span>{exampleTitle()}</span>
+                <span>{projectName()}</span>
                 <ChevronDown class={shell.pillChevron} aria-hidden="true" />
               </button>
               <button
@@ -2143,6 +2431,16 @@ function Playground() {
               </button>
             </div>
             <div class={shell.topGroup}>
+              <Show when={appEntry() !== undefined}>
+                <Button
+                  size="sm"
+                  variant={previewOpen() ? "secondary" : "outline"}
+                  onPress={() => setPreviewOpen((v) => !v)}
+                >
+                  <Globe aria-hidden="true" />
+                  Preview
+                </Button>
+              </Show>
               <Button
                 size="sm"
                 variant="primary"
@@ -2177,8 +2475,21 @@ function Playground() {
                 fund={faucetFn()}
                 onSelectAccount={setAccount}
                 onOpenWalletPanel={() => showView("wallet")}
+                onConnectExternal={() => setConnectWalletOpen(true)}
+                externalWalletLabel={externalWalletLabel()}
               />
               <span class={shell.divider} aria-hidden="true" />
+              <IconButton
+                label="Export project as ZIP"
+                size="sm"
+                tooltipSide="bottom"
+                onPress={() => {
+                  exportProjectZip(projectName(), filesOf(fs));
+                  toast.success(`Exported ${projectName()}.zip`);
+                }}
+              >
+                <Download />
+              </IconButton>
               <ShareDialog
                 state={{ tree: fs.toJSON(), active: active() ?? "" }}
                 stateKey={SHARE_KEY}
@@ -2427,6 +2738,7 @@ function Playground() {
                   balances={balancesOf}
                   total={(values) => session.call("sumDecimals", [[...values]])}
                   fund={faucetFn()}
+                  transfer={transferKda}
                   version={ledger()}
                 />
               </div>
@@ -2448,6 +2760,8 @@ function Playground() {
                   onCollapse={() => setMaximised(true)}
                   onExpand={() => setMaximised(false)}
                 >
+                  <ResizablePanelGroup orientation="horizontal">
+                    <ResizablePanel id="code-pane" defaultSize={previewOpen() && appEntry() !== undefined ? 52 : 100} minSize={25}>
                   <EditorTabs
                     aria-label="Open files"
                     items={tabs()}
@@ -2618,6 +2932,39 @@ function Playground() {
                       )
                     }
                   </EditorTabs>
+                    </ResizablePanel>
+                    <Show when={previewOpen() && appEntry() !== undefined}>
+                      <ResizableHandle />
+                      <ResizablePanel id="preview-pane" defaultSize={48} minSize={25}>
+                        <PreviewPane
+                          projectName={projectName()}
+                          entry={appEntry() ?? "src/main.tsx"}
+                          files={() => filesOf(fs)}
+                          version={revision()}
+                          deployVersion={deployVersion()}
+                          networkId="development"
+                          chains={chains()}
+                          namespace={(() => {
+                            const rep = report();
+                            if (rep && "namespace" in rep && rep.namespace) return rep.namespace;
+                            return projectName();
+                          })()}
+                          accounts={accounts()}
+                          bridge={{
+                            localRaw: (ch, body, preflight, skipSigs) =>
+                              session.call("localRaw", [ch, body, preflight, skipSigs]),
+                            sendRaw: (ch, body) => session.call("sendRaw", [ch, body]),
+                            poll: (ch, keys) => session.call("poll", [ch, keys]),
+                          }}
+                          onChainMutated={() => {
+                            setNetworkVersion((n) => n + 1);
+                            setLedger((n) => n + 1);
+                          }}
+                          onDeploy={deploy}
+                        />
+                      </ResizablePanel>
+                    </Show>
+                  </ResizablePanelGroup>
                 </ResizablePanel>
                 <ResizableHandle />
                 <ResizablePanel

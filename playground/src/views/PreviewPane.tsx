@@ -1,0 +1,411 @@
+import { Button, IconButton, InlineAlert, Stack, Text } from "@barqjs/arc";
+import { Show, createEffect, createSignal, onCleanup } from "@barqjs/core";
+import { layer } from "@barqjs/css";
+import { Globe } from "@barqjs/lucide/icons/globe";
+import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
+import { Rocket } from "@barqjs/lucide/icons/rocket";
+import * as DevWalletMod from "@pact-toolbox/dev-wallet";
+import * as WalletMod from "@pact-toolbox/wallet";
+import * as WalletDevMod from "@pact-toolbox/wallet-dev";
+import * as WalletEckoMod from "@pact-toolbox/wallet-ecko";
+import * as WasmMod from "@pact-toolbox/wasm";
+import * as ReactMod from "react";
+import * as ReactDomMod from "react-dom";
+import * as ReactDomClientMod from "react-dom/client";
+import * as JsxRuntimeMod from "react/jsx-runtime";
+
+import type { DevAccount, Files } from "../pact/protocol.ts";
+import { bundleWorkspaceApp } from "../preview/bundler.ts";
+
+export interface PreviewSessionBridge {
+  localRaw(chain: number, body: string, preflight: boolean, skipSignatures: boolean): Promise<Record<string, unknown>>;
+  sendRaw(chain: number, body: string): Promise<Record<string, unknown>>;
+  poll(chain: number, keys: string[]): Promise<Record<string, unknown>>;
+}
+
+export interface PreviewPaneProps {
+  readonly projectName: string;
+  readonly entry: string;
+  readonly files: () => Files;
+  readonly version: number;
+  readonly deployVersion: number;
+  readonly networkId: string;
+  readonly chains: readonly number[];
+  readonly namespace: string | null;
+  readonly accounts: readonly DevAccount[];
+  readonly bridge: PreviewSessionBridge;
+  readonly onChainMutated?: () => void;
+  readonly onDeploy?: () => void;
+}
+
+const PREVIEW_ORIGIN = "https://playground.local";
+
+function makeBridgedFetch(
+  bridge: PreviewSessionBridge,
+  onMutated?: () => void,
+): WasmMod.Fetch {
+  return async (url: string, init: RequestInit): Promise<Response> => {
+    const parsed = new URL(url, PREVIEW_ORIGIN);
+    const match = /\/chainweb\/0\.0\/[^/]+\/chain\/(\d+)\/pact\/api\/v1\/(local|send|poll|listen)$/.exec(
+      parsed.pathname,
+    );
+    if (!match) {
+      return fetch(url, init);
+    }
+    const chain = Number(match[1]);
+    const endpoint = match[2]!;
+    const bodyText = typeof init.body === "string" ? init.body : "";
+
+    try {
+      let data: Record<string, unknown>;
+      if (endpoint === "local") {
+        const preflight = parsed.searchParams.get("preflight") !== "false";
+        const skipSigs = parsed.searchParams.get("signatureVerification") === "false";
+        data = await bridge.localRaw(chain, bodyText, preflight, skipSigs);
+      } else if (endpoint === "send") {
+        data = await bridge.sendRaw(chain, bodyText);
+        onMutated?.();
+      } else if (endpoint === "poll") {
+        const req = JSON.parse(bodyText || "{}") as { requestKeys?: string[] };
+        data = await bridge.poll(chain, req.requestKeys ?? []);
+      } else {
+        // /listen
+        const req = JSON.parse(bodyText || "{}") as { listen?: string };
+        const key = req.listen ?? "";
+        const polled = await bridge.poll(chain, key ? [key] : []);
+        const found = key ? (polled[key] as Record<string, unknown> | undefined) : undefined;
+        data = found ?? { error: "request key not found" };
+      }
+
+      if ("error" in data && typeof data.error === "string") {
+        return new Response(data.error, {
+          status: 400,
+          headers: { "content-type": "text/plain" },
+        });
+      }
+      return new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    } catch (err) {
+      return new Response(err instanceof Error ? err.message : String(err), {
+        status: 500,
+        headers: { "content-type": "text/plain" },
+      });
+    }
+  };
+}
+
+interface PreviewSdkHost {
+  react: typeof ReactMod;
+  reactDom: typeof ReactDomMod;
+  reactDomClient: typeof ReactDomClientMod;
+  jsxRuntime: typeof JsxRuntimeMod;
+  wasm: typeof WasmMod;
+  wallet: typeof WalletMod;
+  walletDev: typeof WalletDevMod;
+  walletEcko: typeof WalletEckoMod;
+  devWallet: typeof DevWalletMod;
+  getVirtualNetwork: () => {
+    network: WasmMod.Network;
+    networks: Readonly<Record<string, WasmMod.Network>>;
+    chains: readonly number[];
+    namespace: string | null;
+    accounts: readonly { name: string; account: string; publicKey: string }[];
+    onDeployed: (cb: (event: { revision: number; modules: readonly string[] }) => void) => () => void;
+  };
+}
+
+declare global {
+  interface Window {
+    __PACT_PREVIEW_SDK__?: PreviewSdkHost;
+  }
+}
+
+const ui = layer("playground-preview");
+const s = {
+  root: ui({
+    display: "flex",
+    flexDirection: "column",
+    flex: "1 1 0",
+    blockSize: "100%",
+    inlineSize: "100%",
+    minBlockSize: 0,
+    minInlineSize: 0,
+    backgroundColor: "var(--background)",
+  }),
+  bar: ui({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 2)",
+    minBlockSize: "2.25rem",
+    paddingInline: "calc(var(--spacing) * 2.5)",
+    borderBlockEnd: "1px solid var(--border)",
+    backgroundColor: "var(--sunken)",
+    flexShrink: 0,
+  }),
+  urlPill: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 1.5)",
+    padding: "0.1875rem 0.625rem",
+    borderRadius: "9999px",
+    border: "1px solid var(--border)",
+    backgroundColor: "var(--background)",
+    fontSize: "0.75rem",
+    fontFamily: "var(--font-mono)",
+    color: "var(--muted-foreground)",
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  }),
+  actions: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 1)",
+    flexShrink: 0,
+  }),
+  stage: ui({
+    position: "relative",
+    flex: "1 1 0",
+    minBlockSize: 0,
+    display: "flex",
+    flexDirection: "column",
+  }),
+  frame: ui({
+    border: "none",
+    flex: "1 1 0",
+    inlineSize: "100%",
+    blockSize: "100%",
+    backgroundColor: "#0b0f17",
+  }),
+  overlay: ui({
+    padding: "calc(var(--spacing) * 4)",
+    overflow: "auto",
+    flex: "1 1 0",
+  }),
+  errPre: ui({
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.75rem",
+    whiteSpace: "pre-wrap",
+    margin: 0,
+  }),
+};
+
+function buildSrcDoc(js: string, css: string, title: string): string {
+  const safeJs = js.replace(/<\/script>/gi, "<\\/script>");
+  const safeCss = css.replace(/<\/style>/gi, "<\\/style>");
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title.replace(/</g, "&lt;")}</title>
+  <style>
+    html, body { margin: 0; padding: 0; min-height: 100%; background: #0b0f17; color: #e2e8f0; }
+    ${safeCss}
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <div id="app"></div>
+  <script type="module">
+    window.addEventListener("error", (ev) => {
+      const box = document.createElement("pre");
+      box.style.cssText = "margin:16px;padding:12px;border-radius:8px;background:#450a0a;color:#fecaca;border:1px solid #991b1b;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap";
+      box.textContent = "Runtime error: " + (ev.error?.stack || ev.message || String(ev));
+      document.body.prepend(box);
+    });
+    window.addEventListener("unhandledrejection", (ev) => {
+      const box = document.createElement("pre");
+      box.style.cssText = "margin:16px;padding:12px;border-radius:8px;background:#450a0a;color:#fecaca;border:1px solid #991b1b;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap";
+      box.textContent = "Unhandled rejection: " + (ev.reason?.stack || ev.reason?.message || String(ev.reason));
+      document.body.prepend(box);
+    });
+    ${safeJs}
+  </script>
+</body>
+</html>`;
+}
+
+export function PreviewPane(props: PreviewPaneProps) {
+  const [srcDoc, setSrcDoc] = createSignal<string>("");
+  const [error, setError] = createSignal<string | null>(null);
+  const [building, setBuilding] = createSignal<boolean>(false);
+  const [reloadTick, setReloadTick] = createSignal<number>(0);
+
+  const deploySubscribers = new Set<(ev: { revision: number; modules: readonly string[] }) => void>();
+
+  // Install the shared SDK bridge on the host window so the same-origin preview
+  // iframe reuses the Playground's live WASM runtime, Chainweb session, and wallets.
+  function installHostSdk(): void {
+    const bridgedFetch = makeBridgedFetch(props.bridge, props.onChainMutated);
+    const patchedWasm: typeof WasmMod = {
+      ...WasmMod,
+      createClient(net, opts) {
+        return WasmMod.createClient(net, { ...opts, fetch: opts?.fetch ?? bridgedFetch });
+      },
+      accounts(net, opts) {
+        return WasmMod.accounts(net, { ...opts, fetch: opts?.fetch ?? bridgedFetch });
+      },
+    };
+    const patchedWalletDev: typeof WalletDevMod = {
+      ...WalletDevMod,
+      playgroundWallet(opts) {
+        return WalletDevMod.playgroundWallet({ runtime: patchedWasm, ...opts });
+      },
+      devWalletAdapter(dw, opts) {
+        return WalletDevMod.devWalletAdapter(dw, { runtime: patchedWasm, ...opts });
+      },
+    };
+    const patchedWalletEcko: typeof WalletEckoMod = {
+      ...WalletEckoMod,
+      eckoWallet(opts) {
+        return WalletEckoMod.eckoWallet({ runtime: patchedWasm, ...opts });
+      },
+    };
+    window.__PACT_PREVIEW_SDK__ = {
+      react: ReactMod,
+      reactDom: ReactDomMod,
+      reactDomClient: ReactDomClientMod,
+      jsxRuntime: JsxRuntimeMod,
+      wasm: patchedWasm,
+      wallet: WalletMod,
+      walletDev: patchedWalletDev,
+      walletEcko: patchedWalletEcko,
+      devWallet: DevWalletMod,
+      getVirtualNetwork: () => {
+        const bindings: Record<string, string> = {};
+        if (props.namespace) {
+          bindings[props.projectName] = props.namespace;
+        }
+        const net = WasmMod.network(props.networkId, {
+          url: PREVIEW_ORIGIN,
+          bindings,
+          local: true,
+        });
+        return {
+          network: net,
+          networks: { local: net },
+          chains: props.chains.length > 0 ? props.chains : [0],
+          namespace: props.namespace,
+          accounts: props.accounts.map((a) => ({
+            name: a.name,
+            account: a.account,
+            publicKey: a.public,
+          })),
+          onDeployed(cb) {
+            deploySubscribers.add(cb);
+            return () => {
+              deploySubscribers.delete(cb);
+            };
+          },
+        };
+      },
+    };
+  }
+
+  let buildReqId = 0;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function rebuildNow(): Promise<void> {
+    const reqId = ++buildReqId;
+    installHostSdk();
+    setBuilding(true);
+    const outcome = await bundleWorkspaceApp(props.files(), props.entry);
+    if (reqId !== buildReqId) return;
+    setBuilding(false);
+    if (!outcome.ok) {
+      setError(outcome.error);
+      return;
+    }
+    setError(null);
+    setSrcDoc(buildSrcDoc(outcome.js, outcome.css, props.projectName));
+  }
+
+  createEffect(
+    () => [props.entry, props.version, reloadTick()] as const,
+    () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        void rebuildNow();
+      }, 120);
+    },
+  );
+
+  // Notify running dApp whenever Playground deploys contracts
+  createEffect(
+    () => props.deployVersion,
+    (rev) => {
+      if (rev <= 0) return;
+      installHostSdk();
+      for (const cb of [...deploySubscribers]) {
+        try {
+          cb({ revision: rev, modules: [] });
+        } catch {
+          // ignore subscriber errors
+        }
+      }
+    },
+  );
+
+  onCleanup(() => {
+    clearTimeout(debounceTimer);
+    deploySubscribers.clear();
+  });
+
+  return (
+    <div class={s.root}>
+      <div class={s.bar}>
+        <span class={s.urlPill} title={`Bundled from ${props.entry}`}>
+          <Globe size={12} aria-hidden="true" />
+          <span>{`preview://${props.projectName} · ${props.entry}`}</span>
+        </span>
+        <div class={s.actions}>
+          <Show when={props.onDeploy !== undefined}>
+            <Button size="xs" variant="secondary" onPress={() => props.onDeploy?.()}>
+              <Rocket size={12} aria-hidden="true" />
+              Deploy
+            </Button>
+          </Show>
+          <IconButton
+            label="Rebuild preview"
+            size="xs"
+            variant="ghost"
+            isDisabled={building()}
+            onPress={() => setReloadTick((n) => n + 1)}
+          >
+            <RefreshCw />
+          </IconButton>
+        </div>
+      </div>
+
+      <div class={s.stage}>
+        <Show
+          when={error() === null}
+          fallback={
+            <div class={s.overlay}>
+              <Stack gap={2}>
+                <InlineAlert tone="danger" title="Preview build failed">
+                  <pre class={s.errPre}>{error() ?? ""}</pre>
+                </InlineAlert>
+                <Text as="p" size="xs" color="muted">
+                  Fix the TypeScript/JSX error or run Deploy to regenerate src/pact/index.ts.
+                </Text>
+              </Stack>
+            </div>
+          }
+        >
+          <iframe
+            title={`${props.projectName} live dApp preview`}
+            class={s.frame}
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+            srcdoc={srcDoc()}
+          />
+        </Show>
+      </div>
+    </div>
+  );
+}

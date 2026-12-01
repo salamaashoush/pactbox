@@ -1,20 +1,31 @@
-import { DevWallet } from "@pact-toolbox/dev-wallet";
-import { mountDevWallet } from "@pact-toolbox/wallet-ui";
-
 /**
- * The development wallet on a page of its own, mounted in a shadow root as
- * an application of any framework would mount it: its sealed keys, the
- * networks it may sign for, and what it signed.
+ * Standalone entry for `wallet.html`: mounts the development wallet in a
+ * shadow root with signing approval, inline unlock prompts, and the
+ * `BroadcastChannel` / `postMessage` bridge so local dApps can connect to it.
  */
-const host = document.getElementById("wallet");
-if (host === null) throw new Error("no #wallet in wallet.html");
+import { DevWallet } from "@pact-toolbox/dev-wallet";
+import { attachDevWalletBridge } from "@pact-toolbox/wallet-dev";
+import { approveSigning, mountDevWallet, requestUnlock } from "@pact-toolbox/wallet-ui";
+
+const host = document.getElementById("root") ?? undefined;
 const wallet = new DevWallet();
-mountDevWallet(host, {
+wallet.onApproval(approveSigning);
+wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
+const detachBridge = attachDevWalletBridge(wallet, { walletName: "Standalone Dev Wallet" });
+
+const unmount = mountDevWallet(host, {
   wallet,
   accounts: [],
-  chains: [],
+  chains: [0],
   chain: 0,
+  networkLabel: "Standalone",
   balances: () => Promise.resolve(new Map()),
   total: () => Promise.resolve(null),
   version: 0,
+});
+
+window.addEventListener("beforeunload", () => {
+  detachBridge();
+  unmount();
+  wallet.destroy();
 });

@@ -11,6 +11,7 @@ import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { Copy } from "@barqjs/lucide/icons/copy";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { Lock } from "@barqjs/lucide/icons/lock";
+import { Plug } from "@barqjs/lucide/icons/plug";
 import { Settings2 } from "@barqjs/lucide/icons/settings-2";
 import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
 import { toast } from "@barqjs/ui/sonner";
@@ -39,6 +40,10 @@ export interface WalletSwitcherProps {
   fund?: (account: string, key: string, chain: number) => Promise<void>;
   onSelectAccount: (name: string) => void;
   onOpenWalletPanel: () => void;
+  /** Optional external wallet picker trigger (`ConnectDialog` over `WalletRegistry`). */
+  onConnectExternal?: () => void;
+  /** Active connected external wallet label when using Ecko/Chainweaver/etc. */
+  externalWalletLabel?: string | null;
 }
 
 interface SwitcherAccount {
@@ -353,8 +358,21 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
             }}
           >
             <Settings2 aria-hidden="true" />
-            Manage wallet
+            Manage
           </Button>
+          <Show when={props.onConnectExternal !== undefined}>
+            <Button
+              size="xs"
+              variant="ghost"
+              onPress={() => {
+                setOpen(false);
+                props.onConnectExternal?.();
+              }}
+            >
+              <Plug aria-hidden="true" />
+              {props.externalWalletLabel ?? "Connect"}
+            </Button>
+          </Show>
           <Show when={anyUnlockedKey()}>
             <Button
               size="xs"

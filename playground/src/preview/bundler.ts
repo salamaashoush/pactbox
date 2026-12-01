@@ -1,0 +1,261 @@
+import * as esbuild from "esbuild-wasm/esm/browser.js";
+import esbuildWasmUrl from "esbuild-wasm/esbuild.wasm?url";
+
+import type { Files } from "../pact/protocol.ts";
+
+let initPromise: Promise<void> | undefined;
+
+function ensureEsbuild(): Promise<void> {
+  if (initPromise === undefined) {
+    initPromise = esbuild.initialize({
+      wasmURL: esbuildWasmUrl,
+      worker: true,
+    });
+  }
+  return initPromise;
+}
+
+const SDK_BRIDGES: Readonly<Record<string, string>> = {
+  react: `
+    const m = window.parent.__PACT_PREVIEW_SDK__.react;
+    export default m;
+    export const {
+      Children, Component, Fragment, Profiler, PureComponent, StrictMode, Suspense,
+      act, cache, cloneElement, createContext, createElement, createRef, forwardRef,
+      isValidElement, lazy, memo, startTransition, use, useActionState, useCallback,
+      useContext, useDebugValue, useDeferredValue, useEffect, useId, useImperativeHandle,
+      useInsertionEffect, useLayoutEffect, useMemo, useOptimistic, useReducer, useRef,
+      useState, useSyncExternalStore, useTransition, version
+    } = m;
+  `,
+  "react-dom": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.reactDom;
+    export default m;
+    export const { createPortal, flushSync, preconnect, prefetchDNS, preinit, preinitModule, preload, preloadModule, version } = m;
+  `,
+  "react-dom/client": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.reactDomClient;
+    export default m;
+    export const { createRoot, hydrateRoot } = m;
+  `,
+  "react/jsx-runtime": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.jsxRuntime;
+    export default m;
+    export const { Fragment, jsx, jsxs } = m;
+  `,
+  "react/jsx-dev-runtime": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.jsxRuntime;
+    export default m;
+    export const { Fragment, jsx, jsxs } = m;
+    export const jsxDEV = m.jsx;
+  `,
+  "@pact-toolbox/wasm": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.wasm;
+    export const {
+      accounts, createClient, CommandRefused, HttpError, NetworkError, PactFailure,
+      PactToolboxError, SignatureError, Throttled, Timeout, ValueError, WalletError,
+      defineInterface, defineModule, network, onDeployed, addSignatures, combineSigs,
+      decodePayload, hash, isSigned, keygen, publicKey, quicksignRequest,
+      quicksignResponse, readSigData, sigData, signWithKey, Transaction, capability,
+      cont, exec, decimal, resolveRef, time
+    } = m;
+  `,
+  "@pact-toolbox/wallet": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.wallet;
+    export const {
+      WalletEvents, WalletRegistry, applyQuicksignResponse, keypairWallet,
+      makeWalletError, resolveRuntime, verifySignedCommands
+    } = m;
+  `,
+  "@pact-toolbox/wallet-dev": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.walletDev;
+    export const {
+      PLAYGROUND_WALLET_CHANNEL, attachDevWalletBridge, devWalletAdapter, playgroundWallet
+    } = m;
+  `,
+  "@pact-toolbox/wallet-ecko": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.walletEcko;
+    export const { eckoWallet } = m;
+  `,
+  "@pact-toolbox/dev-wallet": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.devWallet;
+    export const {
+      DevWallet, TESTNET, indexedDbStore, inlineBackend, memoryStore, workerBackend
+    } = m;
+  `,
+  "virtual:pact-toolbox/network": `
+    const m = window.parent.__PACT_PREVIEW_SDK__.getVirtualNetwork();
+    export const network = m.network;
+    export const networks = m.networks;
+    export const chains = m.chains;
+    export const namespace = m.namespace;
+    export const accounts = m.accounts;
+    export const onDeployed = m.onDeployed;
+    export default m.network;
+  `,
+  "virtual:pact-toolbox/dev-wallet": `
+    export const devAccounts = [];
+    export const devEndpoint = "";
+    export const devNetworkId = "";
+    export function mountDevWallet() {}
+    export function PactDevWallet() { return null; }
+    export default PactDevWallet;
+  `,
+};
+
+function normalizePath(path: string): string {
+  const parts = path.split("/");
+  const out: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return out.join("/");
+}
+
+function resolveWorkspaceFile(files: Files, fromPath: string, specifier: string): string | null {
+  const baseDir = fromPath.includes("/") ? fromPath.slice(0, fromPath.lastIndexOf("/")) : "";
+  const raw = specifier.startsWith("/") ? specifier.slice(1) : `${baseDir}/${specifier}`;
+  const clean = normalizePath(raw);
+
+  const candidates = [clean];
+  if (clean.endsWith(".js")) {
+    const stem = clean.slice(0, -3);
+    candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.jsx`);
+  } else if (clean.endsWith(".jsx")) {
+    candidates.push(`${clean.slice(0, -4)}.tsx`);
+  } else {
+    candidates.push(
+      `${clean}.ts`,
+      `${clean}.tsx`,
+      `${clean}.js`,
+      `${clean}.jsx`,
+      `${clean}.json`,
+      `${clean}.css`,
+      `${clean}/index.ts`,
+      `${clean}/index.tsx`,
+      `${clean}/index.js`,
+    );
+  }
+
+  for (const candidate of candidates) {
+    if (candidate in files) return candidate;
+  }
+  return null;
+}
+
+function loaderFor(path: string): esbuild.Loader {
+  if (path.endsWith(".tsx")) return "tsx";
+  if (path.endsWith(".ts") || path.endsWith(".mts")) return "ts";
+  if (path.endsWith(".jsx")) return "jsx";
+  if (path.endsWith(".json")) return "json";
+  if (path.endsWith(".css")) return "css";
+  return "js";
+}
+
+export type BundleOutcome =
+  | { readonly ok: true; readonly js: string; readonly css: string }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Compiles a workspace web dApp (React + Vite/Rsbuild, Next.js client page, or
+ * Vanilla TS) entirely in the browser using `esbuild-wasm`.
+ */
+export async function bundleWorkspaceApp(files: Files, entry: string): Promise<BundleOutcome> {
+  try {
+    await ensureEsbuild();
+
+    const syntheticEntry =
+      entry === "src/app/page.tsx" || entry === "src/App.tsx"
+        ? `
+          import { StrictMode } from "react";
+          import { createRoot } from "react-dom/client";
+          import PageOrApp, { App as NamedApp } from "./${entry}";
+          const Root = NamedApp || PageOrApp;
+          const el = document.getElementById("root") || document.getElementById("app") || document.body.firstElementChild;
+          if (el && Root) {
+            createRoot(el).render(
+              <StrictMode>
+                <Root />
+              </StrictMode>,
+            );
+          }
+        `
+        : `import "./${entry}";`;
+
+    const plugin: esbuild.Plugin = {
+      name: "pact-playground-vfs",
+      setup(build) {
+        build.onResolve({ filter: /^__entry__$/ }, () => ({
+          path: "__entry__.tsx",
+          namespace: "vfs-entry",
+        }));
+
+        build.onLoad({ filter: /.*/, namespace: "vfs-entry" }, () => ({
+          contents: syntheticEntry,
+          loader: "tsx",
+          resolveDir: "/",
+        }));
+
+        build.onResolve({ filter: /.*/ }, (args) => {
+          if (args.path in SDK_BRIDGES) {
+            return { path: args.path, namespace: "sdk-bridge" };
+          }
+          if (args.path.startsWith(".") || args.path.startsWith("/")) {
+            const importer = args.importer === "__entry__.tsx" ? "" : args.importer;
+            const resolved = resolveWorkspaceFile(files, importer, args.path);
+            if (resolved !== null) {
+              return { path: resolved, namespace: "vfs" };
+            }
+            return {
+              errors: [{ text: `Cannot resolve "${args.path}" from "${importer || entry}"` }],
+            };
+          }
+          // Any other bare npm package resolves via esm.sh in the iframe
+          return { path: `https://esm.sh/${args.path}`, external: true };
+        });
+
+        build.onLoad({ filter: /.*/, namespace: "sdk-bridge" }, (args) => ({
+          contents: SDK_BRIDGES[args.path] ?? "",
+          loader: "js",
+        }));
+
+        build.onLoad({ filter: /.*/, namespace: "vfs" }, (args) => {
+          const text = files[args.path];
+          if (text === undefined) {
+            return { errors: [{ text: `Missing file in workspace: ${args.path}` }] };
+          }
+          return {
+            contents: text,
+            loader: loaderFor(args.path),
+          };
+        });
+      },
+    };
+
+    const result = await esbuild.build({
+      entryPoints: ["__entry__"],
+      bundle: true,
+      write: false,
+      format: "esm",
+      target: "es2022",
+      jsx: "automatic",
+      outdir: "out",
+      plugins: [plugin],
+    });
+
+    const jsFile = result.outputFiles.find((f) => f.path.endsWith(".js"));
+    const cssFile = result.outputFiles.find((f) => f.path.endsWith(".css"));
+    return {
+      ok: true,
+      js: jsFile?.text ?? "",
+      css: cssFile?.text ?? "",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

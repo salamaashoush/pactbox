@@ -19,8 +19,14 @@ export {
   networks,
   outline,
   scaffold,
+  scaffoldWith,
   sumDecimals,
   takePanic,
   version,
 } from "@pact-toolbox/toolchain-wasm";
-export type { CallRequest as ToolchainCallRequest } from "@pact-toolbox/toolchain-wasm";
+export type {
+  CallRequest as ToolchainCallRequest,
+  CodegenOptions as ToolchainCodegenOptions,
+  CodegenResult as ToolchainCodegenResult,
+  ScaffoldOptions as ToolchainScaffoldOptions,
+} from "@pact-toolbox/toolchain-wasm";

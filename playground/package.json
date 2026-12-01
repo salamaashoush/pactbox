@@ -28,11 +28,16 @@
     "@pact-toolbox/dev-wallet": "link:../packages/dev-wallet/dist",
     "@pact-toolbox/toolchain-wasm": "link:../packages/toolchain/dist/wasm",
     "@pact-toolbox/wallet": "link:../packages/wallet/dist",
+    "@pact-toolbox/wallet-chainweaver": "link:../packages/wallet-chainweaver/dist",
     "@pact-toolbox/wallet-dev": "link:../packages/wallet-dev/dist",
+    "@pact-toolbox/wallet-ecko": "link:../packages/wallet-ecko/dist",
     "@pact-toolbox/wallet-ui": "link:../packages/wallet-ui",
     "@pact-toolbox/wasm": "link:../packages/runtime/dist/wasm",
     "@wterm/dom": "^0.6.1",
+    "esbuild-wasm": "^0.28.2",
     "monaco-editor": "^0.58.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "unkernel": "^0.3.0-261130-3ef745b"
   },
   "devDependencies": {
