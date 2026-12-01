@@ -12,6 +12,10 @@
   },
   "dependencies": {
     "@barqjs/arc": "link:../../barq/packages/arc",
+    "@barqjs/arc-code": "link:../../barq/packages/arc-code",
+    "@barqjs/arc-monaco": "link:../../barq/packages/arc-monaco",
+    "@barqjs/arc-terminal": "link:../../barq/packages/arc-terminal",
+    "@barqjs/arc-workbench": "link:../../barq/packages/arc-workbench",
     "@barqjs/aria": "link:../../barq/packages/aria",
     "@barqjs/core": "link:../../barq/packages/core",
     "@barqjs/css": "link:../../barq/packages/css",

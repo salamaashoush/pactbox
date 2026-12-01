@@ -1,4 +1,4 @@
-import type { VirtualFs, VirtualFsTree } from "@barqjs/arc";
+import type { VirtualFs, VirtualFsTree } from "@barqjs/arc-workbench";
 
 import { EXAMPLES } from "../examples/index.ts";
 import type { Files } from "./protocol.ts";

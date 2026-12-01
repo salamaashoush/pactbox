@@ -7,6 +7,7 @@ import barq from "@barqjs/vite";
 import { defineConfig, type PluginOption } from "vite";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const BARQ_ROOT = fileURLToPath(new URL("../../barq", import.meta.url));
 const LINUX_BIN_DIR = path.join(REPO_ROOT, "target", "aarch64-unknown-linux-musl", "release");
 
 const KADENA_LINUX_BINS: Readonly<Record<string, string>> = {
@@ -77,12 +78,33 @@ function serveKadenaLinuxBins(): PluginOption {
   };
 }
 
+/**
+ * Fallback resolver while `../../barq/packages/arc-code` shares dependencies
+ * installed under `../../barq/packages/arc/node_modules`.
+ */
+function resolveBarqArcCodeDeps(): PluginOption {
+  const arcNodeModules = path.join(BARQ_ROOT, "packages", "arc", "node_modules");
+  return {
+    name: "kadena:barq-arc-code-fallback",
+    resolveId(source, importer) {
+      if (!importer?.includes("/packages/arc-code/src/")) return null;
+      if (!source.startsWith("@codemirror/") && !source.startsWith("@lezer/")) return null;
+      const pkgName = source.split("/").slice(0, 2).join("/");
+      const candidate = path.join(arcNodeModules, pkgName);
+      if (!existsSync(candidate)) return null;
+      return this.resolve(source, path.join(BARQ_ROOT, "packages", "arc", "src", "index.ts"), {
+        skipSelf: true,
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [barq(), serveKadenaLinuxBins()],
+  plugins: [barq(), serveKadenaLinuxBins(), resolveBarqArcCodeDeps()],
   server: {
     fs: {
       // Allow serving linked local packages (`../packages/*` wasm assets and `../../barq`).
-      allow: [REPO_ROOT, fileURLToPath(new URL("../../barq", import.meta.url))],
+      allow: [REPO_ROOT, BARQ_ROOT],
     },
   },
   optimizeDeps: {
@@ -100,6 +122,10 @@ export default defineConfig({
     // split in two.
     dedupe: [
       "@barqjs/arc",
+      "@barqjs/arc-code",
+      "@barqjs/arc-monaco",
+      "@barqjs/arc-terminal",
+      "@barqjs/arc-workbench",
       "@barqjs/aria",
       "@barqjs/core",
       "@barqjs/css",

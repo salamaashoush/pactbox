@@ -27,7 +27,7 @@ import { SquareFunction } from "@barqjs/lucide/icons/square-function";
 import { Table } from "@barqjs/lucide/icons/table";
 import { Workflow } from "@barqjs/lucide/icons/workflow";
 import { Zap } from "@barqjs/lucide/icons/zap";
-import { MonacoDiff, MonacoEditor, type MonacoLanguageClient, type monaco } from "@barqjs/arc/monaco";
+import { MonacoDiff, MonacoEditor, type MonacoLanguageClient, type monaco } from "@barqjs/arc-monaco";
 import { place } from "@barqjs/arc/style";
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "@barqjs/core";
 import { EyeOff } from "@barqjs/lucide/icons/eye-off";

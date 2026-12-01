@@ -1,4 +1,3 @@
-import { fileExplorerStyles } from "@barqjs/arc";
 import { layout } from "@barqjs/arc/style";
 import { layer } from "@barqjs/css";
 
@@ -13,19 +12,207 @@ export const WALLET_THEME = {
 } as const;
 
 export const walletStyles = {
+  header: ui({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 1)",
+    minBlockSize: "2.25rem",
+    paddingInline: "calc(var(--spacing) * 3) calc(var(--spacing) * 2)",
+    borderBlockEnd: "1px solid var(--border)",
+    flexShrink: 0,
+  }),
+  headerTitle: ui({
+    fontSize: "0.6875rem",
+    fontWeight: 600,
+    letterSpacing: "0.06em",
+    textTransform: "uppercase",
+    color: "var(--muted-foreground)",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  }),
+  headerActions: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 0.5)",
+    flexShrink: 0,
+    whiteSpace: "nowrap",
+  }),
   scroll: ui(layout.grow, layout.minZeroBlock, layout.scrollBlock),
+  summaryWrap: ui({
+    padding: "calc(var(--spacing) * 2.5)",
+    borderBlockEnd: "1px solid var(--border)",
+  }),
+  summaryCard: ui({
+    display: "flex",
+    flexDirection: "column",
+    gap: "calc(var(--spacing) * 2)",
+    padding: "calc(var(--spacing) * 2.5)",
+    borderRadius: "var(--radius)",
+    backgroundColor: "var(--sunken)",
+    border: "1px solid var(--border)",
+  }),
+  summaryTop: ui({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 1.5)",
+    minWidth: 0,
+  }),
+  summaryIdentity: ui({
+    display: "flex",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 1.5)",
+    minWidth: 0,
+  }),
+  statusDot: ui({
+    inlineSize: "0.4375rem",
+    blockSize: "0.4375rem",
+    borderRadius: "9999px",
+    flexShrink: 0,
+    backgroundColor: "var(--success-foreground)",
+  }),
+  statusDotSealed: ui({
+    backgroundColor: "var(--warning-foreground)",
+  }),
+  summaryName: ui({
+    fontSize: "var(--text-sm)",
+    fontWeight: 600,
+    color: "var(--foreground)",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  }),
+  summaryTag: ui({
+    fontSize: "0.6875rem",
+    fontWeight: 500,
+    color: "var(--muted-foreground)",
+    backgroundColor: "var(--background)",
+    border: "1px solid var(--border)",
+    borderRadius: "9999px",
+    padding: "0.0625rem 0.4375rem",
+    whiteSpace: "nowrap",
+    flexShrink: 0,
+  }),
+  summaryAddrRow: ui({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 1)",
+    minWidth: 0,
+  }),
+  summaryAddr: ui({
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.6875rem",
+    color: "var(--muted-foreground)",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  }),
+  summaryFoot: ui({
+    display: "flex",
+    alignItems: "flex-end",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 2)",
+    paddingBlockStart: "calc(var(--spacing) * 1.5)",
+    borderBlockStart: "1px solid color-mix(in oklab, var(--border) 70%, transparent)",
+  }),
+  summaryBalance: ui({
+    display: "flex",
+    flexDirection: "column",
+    gap: "0.125rem",
+    minWidth: 0,
+  }),
+  summaryBalanceValue: ui({
+    fontSize: "0.9375rem",
+    fontWeight: 600,
+    fontVariantNumeric: "tabular-nums",
+    color: "var(--foreground)",
+    lineHeight: 1.2,
+  }),
+  summaryBalanceSub: ui({
+    fontSize: "0.6875rem",
+    color: "var(--muted-foreground)",
+    fontVariantNumeric: "tabular-nums",
+  }),
+  sectionBar: ui({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 1)",
+    padding: "calc(var(--spacing) * 2) calc(var(--spacing) * 3) calc(var(--spacing) * 1)",
+    borderBlockStart: "1px solid var(--border)",
+  }),
+  sectionTitle: ui({
+    fontSize: "0.6875rem",
+    fontWeight: 600,
+    letterSpacing: "0.05em",
+    textTransform: "uppercase",
+    color: "var(--muted-foreground)",
+  }),
+  sectionCount: ui({
+    fontSize: "0.6875rem",
+    fontVariantNumeric: "tabular-nums",
+    color: "var(--muted-foreground)",
+    backgroundColor: "var(--sunken)",
+    borderRadius: "9999px",
+    padding: "0 0.375rem",
+  }),
+  activeRow: ui({
+    boxShadow: "inset 2px 0 0 var(--primary)",
+    backgroundColor: "color-mix(in oklab, var(--primary) 6%, transparent)",
+  }),
+  selectTrigger: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 1)",
+    background: "none",
+    border: "none",
+    padding: 0,
+    margin: 0,
+    cursor: "pointer",
+    color: "inherit",
+    font: "inherit",
+    textAlign: "start",
+    minWidth: 0,
+    maxWidth: "100%",
+    "&:hover": {
+      color: "var(--primary)",
+    },
+  }),
+  metaBalance: ui({
+    fontSize: "0.75rem",
+    fontWeight: 500,
+    fontVariantNumeric: "tabular-nums",
+    color: "var(--foreground)",
+    whiteSpace: "nowrap",
+  }),
+  metaEmpty: ui({
+    fontSize: "0.6875rem",
+    color: "var(--muted-foreground)",
+    whiteSpace: "nowrap",
+  }),
   breakdown: ui({
     display: "grid",
     flex: "1",
     gridTemplateColumns: "1fr auto auto",
     columnGap: "calc(var(--spacing) * 2)",
     alignItems: "center",
-    paddingInlineStart: "calc(var(--spacing) * 9)",
+    paddingInlineStart: "calc(var(--spacing) * 7)",
+    paddingBlock: "calc(var(--spacing) * 0.5)",
   }),
   glyph: ui({
     inlineSize: "0.75rem",
     blockSize: "0.75rem",
     color: "var(--muted-foreground)",
+    flexShrink: 0,
+  }),
+  activeGlyph: ui({
+    inlineSize: "0.75rem",
+    blockSize: "0.75rem",
+    color: "var(--primary)",
+    flexShrink: 0,
   }),
   popover: ui(layout.scrollBlock, {
     inlineSize: "20rem",
@@ -38,4 +225,7 @@ export const walletStyles = {
   }),
 };
 
-export const walletHeader = fileExplorerStyles();
+export const walletHeader = {
+  header: walletStyles.header,
+  title: walletStyles.headerTitle,
+};

@@ -4,9 +4,8 @@ import {
   Text,
   type TreeNode,
   TreeView,
-  nameOf,
-  parentOf,
 } from "@barqjs/arc";
+import { nameOf, parentOf } from "@barqjs/arc-workbench";
 import { place } from "@barqjs/arc/style";
 import { Show, createMemo, createSignal } from "@barqjs/core";
 import { CaseSensitive } from "@barqjs/lucide/icons/case-sensitive";

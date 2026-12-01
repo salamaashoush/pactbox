@@ -4,44 +4,45 @@ import {
   CommandMenu,
   type CommandMenuGroup,
   EmptyState,
-  FileExplorer,
   Heading,
   IconButton,
-  Inline,
-  type LogEntry,
+  ResponsiveTabs,
+  ShareDialog,
+  type SourceLocation,
+  type TabItem,
+  ThemeToggle,
+  Toolbar,
+  confirm,
+  toast,
+  useCommands,
+} from "@barqjs/arc";
+import {
   ConsoleLogView,
+  FileExplorer,
+  type LogEntry,
   type Problem,
   ProblemsPanel,
   Repl,
   type ReplHandle,
   type ReplOutput,
-  ResponsiveTabs,
-  ShareDialog,
-  type SourceLocation,
   StatusBar,
   StatusBarItem,
   type StatusCursor,
-  type TabItem,
   type TestNode,
   TestResults,
-  ThemeToggle,
-  Toolbar,
   type VirtualFsEntry,
   Workbench,
-  confirm,
   nameOf,
   problemCounts,
-  toast,
-  useCommands,
   virtualFs,
-} from "@barqjs/arc";
-import { EditorTabs, portTransport } from "@barqjs/arc/code";
+} from "@barqjs/arc-workbench";
+import { EditorTabs, portTransport } from "@barqjs/arc-code";
 import {
   MonacoEditor,
   type MonacoInlineAnnotation,
   monaco,
   monacoLanguageClient,
-} from "@barqjs/arc/monaco";
+} from "@barqjs/arc-monaco";
 import {
   Terminal,
   type TerminalBackend,
@@ -49,7 +50,7 @@ import {
   type UnkernelSessionHandle,
   type UnkernelStatus,
   isUnkernelSupported,
-} from "@barqjs/arc/terminal";
+} from "@barqjs/arc-terminal";
 import { place } from "@barqjs/arc/style";
 import {
   type Child,
@@ -133,6 +134,8 @@ import {
 import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
+import { NetworkSwitcher } from "./views/NetworkSwitcher.tsx";
+import { WalletSwitcher } from "./views/WalletSwitcher.tsx";
 import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
 import { FUND_AMOUNT, WalletView, approveSigning } from "@pact-toolbox/wallet-ui";
 import {
@@ -434,6 +437,7 @@ function Playground() {
     column: 1,
   });
   const [sharing, setSharing] = createSignal(false);
+  const [cmdOpen, setCmdOpen] = createSignal(false);
   const [report, setReport] = createSignal<DeployReport | undefined>();
   const [network, setNetwork] = createSignal<DevNetwork | undefined>();
   const [deploying, setDeploying] = createSignal(false);
@@ -1977,9 +1981,27 @@ function Playground() {
   const exampleTitle = () =>
     EXAMPLES.find((e) => e.id === example())?.title ?? "Examples";
 
+  const localChainCount = () => {
+    const current = network();
+    return current !== undefined && "chains" in current ? current.chains.length : 2;
+  };
+
+  const shortNetworkLabel = () => {
+    const t = target();
+    if (t.kind === "local") return "Local";
+    if (t.kind === "public") return t.id;
+    return t.id || t.url.replace(/^https?:\/\//, "");
+  };
+
+  const faucetFn = () =>
+    target().kind === "local" ||
+    (target().kind === "public" && (target() as { id: string }).id === "testnet06")
+      ? fundFromFaucet
+      : undefined;
+
   return (
     <>
-      <CommandMenu bindKeys />
+      <CommandMenu bindKeys open={cmdOpen()} onOpenChange={setCmdOpen} />
       <CommandMenu
         registered={false}
         shortcut={false}
@@ -1994,37 +2016,98 @@ function Playground() {
       <Workbench
         fill="viewport"
         aria-label="Pact playground"
+        classes={{ bar: shell.topBar }}
         bar={
-          <Inline gap={3} justify="between">
-            <Inline gap={2}>
-              <Heading level={1} size="sm">
-                Pact playground
-              </Heading>
+          <>
+            <div class={shell.topGroup}>
+              <div class={shell.brand}>
+                <span class={shell.brandMark} aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M3.5 2.5v11M3.5 8l5.5-5.5M6.2 5.3L12.5 13.5"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                </span>
+                <Heading level={1} size="sm" class={shell.brandTitle}>
+                  Pact
+                </Heading>
+              </div>
+              <span class={shell.slash} aria-hidden="true">/</span>
+              <button
+                type="button"
+                class={shell.pillButton}
+                aria-label="Switch example project"
+                onClick={() => setPick("example")}
+              >
+                <span>{exampleTitle()}</span>
+                <ChevronDown class={shell.pillChevron} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class={shell.cmdTrigger}
+                aria-label="Open command palette"
+                onClick={() => setCmdOpen(true)}
+              >
+                <Search class={shell.glyph} aria-hidden="true" />
+                <span>Commands</span>
+                <span class={shell.kbdHint}>⌘K</span>
+              </button>
+            </div>
+            <div class={shell.topGroup}>
               <Button
                 size="sm"
-                variant="ghost"
-                onPress={() => setPick("example")}
+                variant="primary"
+                isDisabled={entry() === undefined || running()}
+                onPress={run}
               >
-                {exampleTitle()}
-                <ChevronDown aria-hidden="true" />
+                <Play aria-hidden="true" />
+                Run
               </Button>
-            </Inline>
-            <Inline gap={1}>
+              <span class={shell.divider} aria-hidden="true" />
+              <NetworkSwitcher
+                target={target()}
+                chains={chains()}
+                chain={chain()}
+                localChainCount={localChainCount()}
+                localSource={networkSource()}
+                publicNetworks={publicNetworks()}
+                onSelectTarget={selectTarget}
+                onSelectChain={setChain}
+                onCustomNode={() => void chooseCustom()}
+              />
+              <WalletSwitcher
+                wallet={wallet}
+                accounts={target().kind === "local" ? accounts() : []}
+                activeAccount={account()}
+                chains={chains()}
+                chain={chain()}
+                networkLabel={shortNetworkLabel()}
+                version={ledger()}
+                balances={balancesOf}
+                total={(values) => session.call("sumDecimals", [[...values]])}
+                fund={faucetFn()}
+                onSelectAccount={setAccount}
+                onOpenWalletPanel={() => showView("wallet")}
+              />
+              <span class={shell.divider} aria-hidden="true" />
               <ShareDialog
                 state={{ tree: fs.toJSON(), active: active() ?? "" }}
                 stateKey={SHARE_KEY}
                 open={sharing()}
                 onOpenChange={setSharing}
                 trigger={
-                  <Button size="sm" variant="ghost">
-                    <Share2 aria-hidden="true" />
-                    Share
-                  </Button>
+                  <IconButton label="Share workspace" size="sm" tooltipSide="bottom">
+                    <Share2 />
+                  </IconButton>
                 }
               />
               <ThemeToggle size="icon-sm" />
-            </Inline>
-          </Inline>
+            </div>
+          </>
         }
         status={
           <StatusBar
@@ -2253,15 +2336,12 @@ function Playground() {
                   accounts={target().kind === "local" ? accounts() : []}
                   chains={chains()}
                   chain={chain()}
+                  activeAccount={account()}
+                  onSelectAccount={setAccount}
+                  networkLabel={shortNetworkLabel()}
                   balances={balancesOf}
                   total={(values) => session.call("sumDecimals", [[...values]])}
-                  fund={
-                    target().kind === "local" ||
-                    (target().kind === "public" &&
-                      (target() as { id: string }).id === "testnet06")
-                      ? fundFromFaucet
-                      : undefined
-                  }
+                  fund={faucetFn()}
                   version={ledger()}
                 />
               </div>
@@ -2488,48 +2568,83 @@ function Playground() {
                     actions={
                       <>
                         <Show when={bottom() === "terminal"}>
-                          <Inline gap={1} align="center">
-                            <Button
-                              size="sm"
-                              variant={terminalMode() === "alpine" ? "secondary" : "ghost"}
-                              isDisabled={!jspiSupported}
-                              onPress={() => setTerminalMode("alpine")}
+                          <div class={shell.termControl} role="group" aria-label="Terminal runtime">
+                            <button
+                              type="button"
+                              class={
+                                terminalMode() === "alpine"
+                                  ? `${shell.termTab} ${shell.termTabActive}`
+                                  : shell.termTab
+                              }
+                              disabled={!jspiSupported}
+                              aria-pressed={terminalMode() === "alpine"}
+                              onClick={() => setTerminalMode("alpine")}
                             >
+                              <Show when={terminalMode() === "alpine"}>
+                                <span
+                                  class={
+                                    linuxStatus() === "ready"
+                                      ? `${shell.dot} ${shell.dotLocal}`
+                                      : `${shell.dot} ${shell.dotBooting}`
+                                  }
+                                  aria-hidden="true"
+                                />
+                              </Show>
                               Alpine
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant={terminalMode() === "debian" ? "secondary" : "ghost"}
-                              isDisabled={!jspiSupported}
-                              onPress={() => setTerminalMode("debian")}
+                            </button>
+                            <button
+                              type="button"
+                              class={
+                                terminalMode() === "debian"
+                                  ? `${shell.termTab} ${shell.termTabActive}`
+                                  : shell.termTab
+                              }
+                              disabled={!jspiSupported}
+                              aria-pressed={terminalMode() === "debian"}
+                              onClick={() => setTerminalMode("debian")}
                             >
+                              <Show when={terminalMode() === "debian"}>
+                                <span
+                                  class={
+                                    linuxStatus() === "ready"
+                                      ? `${shell.dot} ${shell.dotLocal}`
+                                      : `${shell.dot} ${shell.dotBooting}`
+                                  }
+                                  aria-hidden="true"
+                                />
+                              </Show>
                               Debian
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant={terminalMode() === "shell" ? "secondary" : "ghost"}
-                              onPress={() => setTerminalMode("shell")}
+                            </button>
+                            <button
+                              type="button"
+                              class={
+                                terminalMode() === "shell"
+                                  ? `${shell.termTab} ${shell.termTabActive}`
+                                  : shell.termTab
+                              }
+                              aria-pressed={terminalMode() === "shell"}
+                              onClick={() => setTerminalMode("shell")}
                             >
                               Shell
-                            </Button>
-                            <Show when={terminalMode() !== "shell"}>
-                              <IconButton
-                                label={
-                                  linuxStatus() === "booting"
-                                    ? "Booting Linux…"
-                                    : "Restart Linux VM"
-                                }
-                                size="sm"
-                                tooltipSide="bottom"
-                                onPress={() => {
-                                  terminalCtrl?.clear();
-                                  setTerminalNonce((n) => n + 1);
-                                }}
-                              >
-                                <RotateCw />
-                              </IconButton>
-                            </Show>
-                          </Inline>
+                            </button>
+                          </div>
+                          <Show when={terminalMode() !== "shell"}>
+                            <IconButton
+                              label={
+                                linuxStatus() === "booting"
+                                  ? "Booting Linux…"
+                                  : "Restart Linux VM"
+                              }
+                              size="sm"
+                              tooltipSide="bottom"
+                              onPress={() => {
+                                terminalCtrl?.clear();
+                                setTerminalNonce((n) => n + 1);
+                              }}
+                            >
+                              <RotateCw />
+                            </IconButton>
+                          </Show>
                         </Show>
                         <IconButton
                           label={

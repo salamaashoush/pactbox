@@ -14,8 +14,8 @@ import {
   resolveShellPath,
   toCrlf,
   virtualFsToShellFS,
-} from "@barqjs/arc/terminal";
-import type { VirtualFs } from "@barqjs/arc";
+} from "@barqjs/arc-terminal";
+import type { VirtualFs } from "@barqjs/arc-workbench";
 
 import type { Session } from "./session.ts";
 

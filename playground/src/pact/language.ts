@@ -1,4 +1,4 @@
-import { monaco } from "@barqjs/arc/monaco";
+import { monaco } from "@barqjs/arc-monaco";
 
 const KEYWORDS = [
   "module",
