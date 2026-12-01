@@ -3811,6 +3811,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kda-pactup"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dirs",
+ "serde_json",
+ "sha2",
+ "toml_edit",
+ "ureq",
+]
+
+[[package]]
 name = "keccak"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

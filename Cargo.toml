@@ -46,6 +46,7 @@ members = [
   "crates/kda-pact-value",
   "crates/kda-pact-verify",
   "crates/kda-pact-vm",
+  "crates/kda-pactup",
 ]
 
 [workspace.package]
