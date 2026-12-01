@@ -32,7 +32,14 @@ Pact 5, complete and proven against the reference:
   per-test selection (pact-5#137); multi-chain REPL and server
   (pact#1179) with one development mining schedule.
 - Editors: VS Code and Zed extensions and a tree-sitter grammar driven by
-  the LSP (`editors/`); the whole toolchain builds for WebAssembly.
+  the LSP (`editors/`, plan in `lsp-editors-and-playground.md`); incremental
+  LSP engine with early-cutoff caching, O(1) inverted indexes, semantic token
+  deltas, Pact 5 semantics (`let` local type inference, `@model` navigation,
+  transitive capabilities, `pact/gasReport`, `pact/runnables`,
+  `pact/serverStatus`, `pact/syntaxTree`), overhauled VS Code Test Explorer
+  with parallel runs/diffs/watch/gas profiling, Zed completion/symbol labels
+  and query sync checks, and the browser playground switched to Monaco via
+  `@barqjs/arc/monaco`. The whole toolchain builds for WebAssembly.
 - Pact 4 execution was deliberately dropped: nodes bootstrap from a
   post-fork snapshot, as Haskell Pact 5 nodes can.
 
@@ -173,7 +180,8 @@ Known leftovers from that round:
 
 ## Waiting on you
 
-- Review and commit the uncommitted changes in `../barq` (arc and ui:
+- Review and commit the uncommitted changes in `../barq` (including the new
+  `@barqjs/arc/monaco` subpath alongside `@barqjs/arc/code`, plus arc and ui:
   EditorTabs, StatusIcon, ValueInspector, SchemaValueField, tree row
   reuse, StatusBar taskDelay, palette cursor fix, nested tabs fix,
   resizable panel clipping, `mirrorDocumentStyles`, and smaller ones);

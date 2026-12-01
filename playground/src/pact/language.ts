@@ -1,4 +1,4 @@
-import { defineLanguage, registerLanguage } from "@barqjs/arc/code";
+import { monaco } from "@barqjs/arc/monaco";
 
 const KEYWORDS = [
   "module",
@@ -17,6 +17,17 @@ const KEYWORDS = [
   "lambda",
   "if",
   "cond",
+  "and",
+  "or",
+  "enforce",
+  "enforce-one",
+  "try",
+  "error",
+  "with-capability",
+  "do",
+  "suspend",
+  "resume",
+  "yield",
   "use",
   "implements",
   "bless",
@@ -35,28 +46,126 @@ const TYPES = [
   "object",
   "table",
   "module",
+  "value",
   "unit",
 ];
 
+let registered = false;
+
 /**
- * Registers `pact` (and `.repl` scripts) with the editor; `builtins` names
- * the natives, which the session worker reads from the builtin docs.
+ * Registers the Pact 5 language (and a lightweight TOML highlighter for
+ * `pact.toml`) with Monaco: Monarch fallback highlighting for instant paint
+ * plus full bracket/comment/word configuration. Live semantic tokens from the
+ * WASM Pact LSP layer on top automatically.
  */
 export function registerPact(builtins: () => Promise<readonly string[]>): void {
-  registerLanguage(
-    "pact",
-    async () =>
-      defineLanguage({
-        name: "pact",
-        keywords: KEYWORDS,
-        types: TYPES,
-        constants: ["true", "false"],
-        builtins: await builtins(),
-        strings: [{ open: '"', multiline: true }],
-        comments: { line: ";" },
-        identifiers: /^[A-Za-z%#+\-_&$@<>=^?*!|/~][\w%#+\-&$@<>=^?*!|/~.]*/,
-        numbers: /^-?\d+(?:\.\d+)?/,
-      }),
-    ["repl"],
-  );
+  if (registered) return;
+  registered = true;
+
+  monaco.languages.register({
+    id: "pact",
+    extensions: [".pact", ".repl"],
+    aliases: ["Pact", "pact"],
+  });
+
+  monaco.languages.setLanguageConfiguration("pact", {
+    comments: { lineComment: ";" },
+    brackets: [
+      ["(", ")"],
+      ["[", "]"],
+      ["{", "}"],
+    ],
+    autoClosingPairs: [
+      { open: "(", close: ")" },
+      { open: "[", close: "]" },
+      { open: "{", close: "}" },
+      { open: '"', close: '"', notIn: ["string", "comment"] },
+    ],
+    surroundingPairs: [
+      { open: "(", close: ")" },
+      { open: "[", close: "]" },
+      { open: "{", close: "}" },
+      { open: '"', close: '"' },
+    ],
+    wordPattern: /-?\d+(?:\.\d+)?|[A-Za-z%#+\-_&$@<>=^?*!|/~][A-Za-z0-9%#+\-_&$@<>=^?*!|/~]*/,
+  });
+
+  const setTokens = (builtinList: readonly string[]) => {
+    monaco.languages.setMonarchTokensProvider("pact", {
+      keywords: KEYWORDS,
+      typeKeywords: TYPES,
+      builtins: [...builtinList],
+      constants: ["true", "false"],
+      tokenizer: {
+        root: [
+          [/;.*$/, "comment"],
+          [/@(?:doc|model|event|managed)(?![A-Za-z0-9%#+\-_&$@<>=^?*!|/~])/, "decorator"],
+          [/"/, { token: "string", bracket: "@open", next: "@string" }],
+          [/'[A-Za-z][A-Za-z0-9\-_]*/, "string.keyset"],
+          [/-?\d+\.\d+/, "number"],
+          [/-?\d+/, "number"],
+          [/:=/, "operator"],
+          [/::|\./, "delimiter"],
+          [/[()[\]{},:]/, "delimiter"],
+          [
+            /[A-Za-z%#+\-_&$@<>=^?*!|/~][A-Za-z0-9%#+\-_&$@<>=^?*!|/~]*/,
+            {
+              cases: {
+                "@keywords": "keyword",
+                "@typeKeywords": "type",
+                "@constants": "constant",
+                "@builtins": "function.defaultLibrary",
+                "@default": "identifier",
+              },
+            },
+          ],
+          [/\s+/, "white"],
+        ],
+        string: [
+          [/[^\\"]+/, "string"],
+          [/\\[nt\\"']/, "string.escape"],
+          [/\\\s*$/, "string.escape"],
+          [/"/, { token: "string", bracket: "@close", next: "@pop" }],
+        ],
+      },
+    });
+  };
+
+  setTokens([]);
+  void builtins()
+    .then((list) => setTokens(list))
+    .catch(() => {});
+
+  // Register lightweight TOML syntax highlighting for `pact.toml`.
+  if (!monaco.languages.getLanguages().some((l) => l.id === "toml")) {
+    monaco.languages.register({ id: "toml", extensions: [".toml"], aliases: ["TOML", "toml"] });
+    monaco.languages.setLanguageConfiguration("toml", {
+      comments: { lineComment: "#" },
+      brackets: [
+        ["[", "]"],
+        ["{", "}"],
+      ],
+      autoClosingPairs: [
+        { open: "[", close: "]" },
+        { open: "{", close: "}" },
+        { open: '"', close: '"' },
+        { open: "'", close: "'" },
+      ],
+    });
+    monaco.languages.setMonarchTokensProvider("toml", {
+      tokenizer: {
+        root: [
+          [/#.*$/, "comment"],
+          [/^\s*\[\[[^\]]+\]\]/, "type"],
+          [/^\s*\[[^\]]+\]/, "type"],
+          [/"([^"\\]|\\.)*"/, "string"],
+          [/'[^']*'/, "string"],
+          [/\b(?:true|false)\b/, "constant"],
+          [/-?\d+(?:\.\d+)?/, "number"],
+          [/[A-Za-z0-9_-]+(?=\s*=)/, "property"],
+          [/[=,.[\]{}]/, "delimiter"],
+        ],
+      },
+    });
+  }
 }

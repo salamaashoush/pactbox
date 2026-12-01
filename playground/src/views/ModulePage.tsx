@@ -27,9 +27,7 @@ import { SquareFunction } from "@barqjs/lucide/icons/square-function";
 import { Table } from "@barqjs/lucide/icons/table";
 import { Workflow } from "@barqjs/lucide/icons/workflow";
 import { Zap } from "@barqjs/lucide/icons/zap";
-import { CodeDiff, CodeEditor, type LanguageClient } from "@barqjs/arc/code";
-import type { Extension } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import { MonacoDiff, MonacoEditor, type MonacoLanguageClient, type monaco } from "@barqjs/arc/monaco";
 import { place } from "@barqjs/arc/style";
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "@barqjs/core";
 import { EyeOff } from "@barqjs/lucide/icons/eye-off";
@@ -84,8 +82,10 @@ export interface ModulePageProps {
   onOpenSource: (line: number | undefined) => void;
   /** Moves each time the page is asked to show `focus` again. */
   focusAt: number;
-  /** The language server's view of the module's code: the document it registered. */
-  extensions: () => Extension;
+  /** The URI registered for this module's code in the language server. */
+  uri: string;
+  /** The playground's Monaco language client. */
+  lsp: MonacoLanguageClient;
   /** The code's outline, as the language server's document symbols. */
   symbols: () => readonly DocumentSymbol[] | undefined;
   /** Moves whenever a workspace file changes. */
@@ -104,7 +104,7 @@ export interface ModulePageProps {
 }
 
 /** A symbol of the language server's outline of a document. */
-type DocumentSymbol = NonNullable<ReturnType<LanguageClient["symbols"]>>[number];
+type DocumentSymbol = NonNullable<ReturnType<MonacoLanguageClient["symbols"]>>[number];
 
 type Section = "code" | "overview" | DefGroup | "compare";
 
@@ -207,7 +207,7 @@ export function ModulePage(props: ModulePageProps) {
       ? own
       : [{ name: "coin.GAS", params: [], docs: "Pays for the transaction's gas" }, ...own];
   }
-  let view: EditorView | undefined;
+  let view: monaco.editor.IStandaloneCodeEditor | undefined;
   /** A line to show once the code's editor is up. */
   let pending: { line: number; name?: string } | undefined;
 
@@ -219,12 +219,17 @@ export function ModulePage(props: ModulePageProps) {
   }
 
   /** Selects `name` on the zero-based `line` of `editor` and scrolls to it. */
-  function reveal(editor: EditorView, line: number, name?: string): void {
-    const at = editor.state.doc.line(Math.min(line + 1, editor.state.doc.lines));
-    const column = name === undefined ? -1 : at.text.indexOf(name);
-    const from = column === -1 ? at.from : at.from + column;
-    const to = column === -1 ? at.from : from + (name?.length ?? 0);
-    editor.dispatch({ selection: { anchor: from, head: to }, scrollIntoView: true });
+  function reveal(editor: monaco.editor.IStandaloneCodeEditor, line: number, name?: string): void {
+    const model = editor.getModel();
+    if (!model) return;
+    const lineNum = Math.max(1, Math.min(line + 1, model.getLineCount()));
+    const text = model.getLineContent(lineNum);
+    const column = name === undefined ? -1 : text.indexOf(name);
+    const startCol = column === -1 ? 1 : column + 1;
+    const endCol = column === -1 ? 1 : startCol + (name?.length ?? 0);
+    const range = { startLineNumber: lineNum, startColumn: startCol, endLineNumber: lineNum, endColumn: endCol };
+    editor.setSelection(range);
+    editor.revealRangeInCenterIfOutsideViewport(range);
     editor.focus();
   }
 
@@ -562,9 +567,10 @@ export function ModulePage(props: ModulePageProps) {
                   <CodeView
                     code={code()}
                     name={props.name}
-                    extensions={props.extensions}
+                    uri={props.uri}
+                    lsp={props.lsp}
                     symbols={props.symbols}
-                    onView={(given) => {
+                    onEditor={(given) => {
                       view = given;
                       if (pending === undefined) {
                         // Opening a module lands in its code.
@@ -615,9 +621,10 @@ export function ModulePage(props: ModulePageProps) {
 interface CodeViewProps {
   code: string | undefined;
   name: string;
-  extensions: () => Extension;
+  uri: string;
+  lsp: MonacoLanguageClient;
   symbols: () => readonly DocumentSymbol[] | undefined;
-  onView: (view: EditorView) => () => void;
+  onEditor: (editor: monaco.editor.IStandaloneCodeEditor) => () => void;
   onJump: (line: number, name: string) => void;
 }
 
@@ -682,13 +689,14 @@ function CodeView(props: CodeViewProps) {
             </div>
           }
         >
-          <CodeEditor
+          <MonacoEditor
             label={`${props.name}, read-only`}
             language="pact"
+            uri={props.uri}
+            lsp={props.lsp}
             value={props.code ?? ""}
             readOnly
-            extensions={props.extensions}
-            onView={props.onView}
+            onEditor={props.onEditor}
             class={place.fill}
             flush
             lineNumbers
@@ -891,16 +899,14 @@ function Compare(props: CompareProps) {
               </Inline>
             )}
           </Show>
-          <CodeDiff
+          <MonacoDiff
             original={chainCode() ?? ""}
             modified={file().text}
             language="pact"
-            layout="split"
+            sideBySide
             readOnly
-            collapseUnchanged
-            lineNumbers
-            originalLabel={`On chain ${String(props.chain)}`}
-            modifiedLabel={file().path}
+            label={`Compare ${props.name} on chain ${String(props.chain)} with ${file().path}`}
+            minHeight="24rem"
           />
         </div>
       )}

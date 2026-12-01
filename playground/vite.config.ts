@@ -21,6 +21,7 @@ export default defineConfig({
       "@codemirror/language",
       "@codemirror/state",
       "@codemirror/view",
+      "monaco-editor",
       "@pact-toolbox/dev-wallet",
       "@pact-toolbox/wallet",
     ],

@@ -35,14 +35,13 @@ import {
   useCommands,
   virtualFs,
 } from "@barqjs/arc";
+import { EditorTabs, portTransport } from "@barqjs/arc/code";
 import {
-  CodeEditor,
-  EditorTabs,
-  findReferences,
-  formatCode,
-  languageClient,
-  portTransport,
-} from "@barqjs/arc/code";
+  MonacoEditor,
+  type MonacoInlineAnnotation,
+  monaco,
+  monacoLanguageClient,
+} from "@barqjs/arc/monaco";
 import { place } from "@barqjs/arc/style";
 import {
   type Child,
@@ -63,6 +62,7 @@ import { FileCog } from "@barqjs/lucide/icons/file-cog";
 import { FileTerminal } from "@barqjs/lucide/icons/file-terminal";
 import { FileText } from "@barqjs/lucide/icons/file-text";
 import { Files } from "@barqjs/lucide/icons/files";
+import { Flame } from "@barqjs/lucide/icons/flame";
 import { FlaskConical } from "@barqjs/lucide/icons/flask-conical";
 import { Folder } from "@barqjs/lucide/icons/folder";
 import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
@@ -85,7 +85,6 @@ import {
   ResizablePanelGroup,
   type ResizablePanelHandle,
 } from "@barqjs/ui/resizable";
-import { EditorView } from "@codemirror/view";
 
 import { EXAMPLES } from "./examples/index.ts";
 import { located, outcomeLook } from "./pact/deploy.ts";
@@ -155,10 +154,10 @@ interface Settings {
 
 const SETTINGS_KEY = "pact-playground-settings";
 const DEFAULT_SETTINGS: Settings = {
-  references: false,
+  references: true,
   run: true,
-  parameterNames: false,
-  types: false,
+  parameterNames: true,
+  types: true,
 };
 
 function storedSettings(): Settings {
@@ -261,7 +260,7 @@ const PARTS = [
     focus:
       "[role=region]:not([hidden]) [role=treegrid], [role=region]:not([hidden]) input",
   },
-  { id: "editor-area", focus: "[role=tabpanel]:not([hidden]) .cm-content" },
+  { id: "editor-area", focus: "[role=tabpanel]:not([hidden]) .monaco-editor textarea" },
   { id: "bottom-panel", focus: "[role=tab][aria-selected=true]" },
 ] as const;
 
@@ -414,11 +413,14 @@ function Playground() {
   const [settings, setSettings] = createSignal<Settings>(storedSettings());
   const [sideOpen, setSideOpen] = createSignal(true);
   const [maximised, setMaximised] = createSignal(false);
-  const views = new Map<string, EditorView>();
+  const [gasAnnotations, setGasAnnotations] = createSignal<
+    ReadonlyMap<string, readonly MonacoInlineAnnotation[]>
+  >(new Map());
+  const views = new Map<string, monaco.editor.IStandaloneCodeEditor>();
   /** The chain documents the language server holds, shown or not. */
   const served = new Set<string>();
   /** What to do with a file's editor once it is up, for a lens that opens another file. */
-  const awaiting = new Map<string, (view: EditorView) => void>();
+  const awaiting = new Map<string, (editor: monaco.editor.IStandaloneCodeEditor) => void>();
   let repl: ReplHandle | undefined;
   let side: ResizablePanelHandle | null = null;
   let editor: ResizablePanelHandle | null = null;
@@ -437,7 +439,8 @@ function Playground() {
     setOutput((before) => [...before, entry]);
   }
 
-  const client = languageClient({
+  const client = monacoLanguageClient({
+    monaco,
     transport: () =>
       portTransport(
         new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), {
@@ -485,7 +488,7 @@ function Playground() {
   /**
    * The server's lenses name commands its editor runs: Run goes to this
    * page's session, so its output reaches the console and the tests, and a
-   * reference count opens the references panel.
+   * reference count opens Monaco's Peek References widget.
    */
   function lensCommand(command: {
     command: string;
@@ -498,23 +501,18 @@ function Playground() {
       return true;
     }
     if (command.command === "pact.showReferences" && isPosition(at)) {
-      withEditor(tabOf(uri), (view) => {
-        const line = view.state.doc.line(
-          Math.min(at.line + 1, view.state.doc.lines),
-        );
-        view.dispatch({
-          selection: { anchor: Math.min(line.from + at.character, line.to) },
-          scrollIntoView: true,
-        });
-        view.focus();
-        findReferences(view);
+      withEditor(tabOf(uri), () => {
+        client.findReferences(uri, at);
       });
       return true;
     }
     return false;
   }
 
-  function withEditor(path: string, act: (view: EditorView) => void): void {
+  function withEditor(
+    path: string,
+    act: (editor: monaco.editor.IStandaloneCodeEditor) => void,
+  ): void {
     show(path);
     const view = views.get(path);
     if (view === undefined) awaiting.set(path, act);
@@ -891,8 +889,82 @@ function Playground() {
 
   function format(): void {
     const path = active();
-    const view = path === undefined ? undefined : views.get(path);
-    if (view !== undefined) formatCode(view);
+    if (path === undefined || !isPact(path)) return;
+    void client.format(uriOf(path));
+  }
+
+  function runEditorAction(actionId: string): void {
+    const path = active();
+    const ed = path === undefined ? undefined : views.get(path);
+    if (!ed) return;
+    ed.focus();
+    void ed.getAction(actionId)?.run();
+  }
+
+  /** Profiles gas on the active `.repl` script via `pact/gasReport` and annotates lines inline. */
+  function profileGas(): void {
+    const path = entry();
+    if (path === undefined) {
+      toast("Nothing to profile", { description: "Open or add a .repl script first." });
+      return;
+    }
+    show(path);
+    const uri = uriOf(path);
+    void client
+      .request<{
+        ok: boolean;
+        passed: number;
+        failed: number;
+        error: string | null;
+        totalGas: number;
+        totalMilligas: number;
+        forms: { line: number; endLine: number; gas: number; milligas: number }[];
+      }>("pact/gasReport", { textDocument: { uri } })
+      .then((res) => {
+        const byLine = new Map<number, { gas: number; milligas: number }>();
+        for (const f of res.forms) {
+          const line = f.line + 1;
+          const prev = byLine.get(line) ?? { gas: 0, milligas: 0 };
+          byLine.set(line, { gas: prev.gas + f.gas, milligas: prev.milligas + f.milligas });
+        }
+        const annotations: MonacoInlineAnnotation[] = [...byLine.entries()].map(([line, v]) => ({
+          line,
+          text: v.gas > 0 ? `${v.gas.toLocaleString("en-US")} gas` : `${(v.milligas / 1000).toFixed(2)} gas`,
+          hover: `Gas: **${String(v.gas)}** (${String(v.milligas)} milligas)`,
+        }));
+        setGasAnnotations((prev) => {
+          const next = new Map(prev);
+          next.set(path, annotations);
+          return next;
+        });
+        const summary = res.error
+          ? `Gas report (${path}): ${res.error}`
+          : `Gas report (${path}): ${res.totalGas.toLocaleString("en-US")} gas across ${String(res.forms.length)} forms (${String(res.passed)} passed, ${String(res.failed)} failed)`;
+        log("gas", res.ok ? "info" : "warn", summary);
+        toast(summary);
+      })
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        log("gas", "error", msg);
+        toast("Gas report failed", { description: msg });
+      });
+  }
+
+  function showServerStatus(): void {
+    void client
+      .request<{
+        version: string;
+        files: number;
+        openFiles: number;
+        cachedAnalyses: number;
+        analysisRuns: number;
+      }>("pact/serverStatus", {})
+      .then((info) => {
+        const summary = `Pact LSP ${info.version}: ${String(info.files)} files (${String(info.openFiles)} open), ${String(info.cachedAnalyses)} cached analyses (${String(info.analysisRuns)} runs)`;
+        log("language server", "info", summary);
+        toast(summary);
+      })
+      .catch(() => {});
   }
 
   function showView(next: View): void {
@@ -1055,6 +1127,11 @@ function Playground() {
       heading: "Run",
       actions: [
         { label: "Run script", keys: "mod+enter", onSelect: run },
+        { label: "Profile gas (inline)", keys: "mod+shift+g", onSelect: profileGas },
+        {
+          label: "Clear gas annotations",
+          onSelect: () => setGasAnnotations(new Map()),
+        },
         {
           label: "Run all tests",
           keys: "mod+shift+t",
@@ -1116,6 +1193,23 @@ function Playground() {
     {
       heading: "Editor",
       actions: [
+        {
+          label: "Rename symbol",
+          onSelect: () => runEditorAction("editor.action.rename"),
+        },
+        {
+          label: "Peek references",
+          onSelect: () => runEditorAction("editor.action.referenceSearch.trigger"),
+        },
+        {
+          label: "Go to symbol in file",
+          onSelect: () => runEditorAction("editor.action.quickOutline"),
+        },
+        {
+          label: "Organize imports",
+          onSelect: () => runEditorAction("editor.action.organizeImports"),
+        },
+        { label: "Language server status", onSelect: showServerStatus },
         toggle("references", "Show reference counts", "Hide reference counts"),
         toggle("run", "Show run lenses", "Hide run lenses"),
         toggle(
@@ -1282,18 +1376,15 @@ function Playground() {
   /** Opens `name`'s code on `at` as the chain holds it, at `line` (zero-based) when given. */
   function openSource(at: number, name: string, line?: number): void {
     const id = chainTab(at, name);
+    const revealLine = (ed: monaco.editor.IStandaloneCodeEditor, zeroLine: number): void => {
+      const lineNumber = Math.max(1, zeroLine + 1);
+      ed.setPosition({ lineNumber, column: 1 });
+      ed.revealLineInCenterIfOutsideViewport(lineNumber);
+      ed.focus();
+    };
     const reveal = (): void => {
       if (line === undefined) return;
-      withEditor(id, (view) => {
-        const target = view.state.doc.line(
-          Math.min(line + 1, view.state.doc.lines),
-        );
-        view.dispatch({
-          selection: { anchor: target.from },
-          scrollIntoView: true,
-        });
-        view.focus();
-      });
+      withEditor(id, (ed) => revealLine(ed, line));
     };
     if (chainDocs().has(id)) {
       show(id);
@@ -1319,15 +1410,7 @@ function Playground() {
       setOpen([...open(), id]);
       setActive(id);
       if (line !== undefined) {
-        awaiting.set(id, (view) => {
-          const target = view.state.doc.line(
-            Math.min(line + 1, view.state.doc.lines),
-          );
-          view.dispatch({
-            selection: { anchor: target.from },
-            scrollIntoView: true,
-          });
-        });
+        awaiting.set(id, (ed) => revealLine(ed, line));
       }
       await serveDependencies(at, name);
     })();
@@ -1611,25 +1694,11 @@ function Playground() {
     })();
   }
 
-  const trackCursor = EditorView.updateListener.of((update) => {
-    if (!update.selectionSet && !update.focusChanged) return;
-    const head = update.state.selection.main;
-    const line = update.state.doc.lineAt(head.head);
-    setCursor({
-      line: line.number,
-      column: head.head - line.from + 1,
-      selected: head.to - head.from,
-    });
-  });
-
-  /** The language server's view of a tab's document, where it has one. */
-  function documentOf(id: string) {
+  /** The language server URI for a tab's document, where it has one. */
+  function tabUri(id: string): string | undefined {
     const doc = chainDocs().get(id);
-    if (doc !== undefined)
-      return [client.document(chainUri(doc.chain, doc.name)), trackCursor];
-    return isPact(id)
-      ? [client.document(uriOf(id)), trackCursor]
-      : [trackCursor];
+    if (doc !== undefined) return chainUri(doc.chain, doc.name);
+    return isPact(id) ? uriOf(id) : undefined;
   }
 
   const exampleTitle = () =>
@@ -1958,6 +2027,16 @@ function Playground() {
                           <Play />
                         </IconButton>
                         <IconButton
+                          label="Profile gas"
+                          shortcut="⇧⌘G"
+                          size="sm"
+                          tooltipSide="bottom"
+                          isDisabled={entry() === undefined}
+                          onPress={profileGas}
+                        >
+                          <Flame />
+                        </IconButton>
+                        <IconButton
                           label="Format document"
                           shortcut="⌘S"
                           size="sm"
@@ -1987,17 +2066,13 @@ function Playground() {
                           name={pages().get(tab.id)?.name ?? ""}
                           focus={pages().get(tab.id)?.focus}
                           focusAt={pages().get(tab.id)?.focusAt ?? 0}
-                          extensions={() => {
+                          uri={(() => {
                             const page = pages().get(tab.id);
                             return page === undefined
-                              ? []
-                              : [
-                                  client.document(
-                                    chainUri(page.chain, page.name),
-                                  ),
-                                  trackCursor,
-                                ];
-                          }}
+                              ? ""
+                              : chainUri(page.chain, page.name);
+                          })()}
+                          lsp={client}
                           symbols={() => {
                             const page = pages().get(tab.id);
                             return page === undefined
@@ -2049,32 +2124,43 @@ function Playground() {
                           rerun={pages().get(tab.id)?.rerun}
                         />
                       ) : (
-                        <CodeEditor
+                        <MonacoEditor
                           label={tab.title ?? tab.label}
                           language={
                             chainDocs().has(tab.id)
                               ? "pact"
                               : languageOf(tab.id)
                           }
+                          uri={tabUri(tab.id)}
+                          lsp={isPact(tab.id) || chainDocs().has(tab.id) ? client : undefined}
                           value={
                             chainDocs().get(tab.id)?.code ??
                             fs.read(tab.id) ??
                             ""
                           }
                           readOnly={chainDocs().has(tab.id)}
+                          inlineAnnotations={gasAnnotations().get(tab.id)}
                           onChange={(text) => {
-                            if (!chainDocs().has(tab.id))
+                            if (!chainDocs().has(tab.id)) {
                               fs.write(tab.id, text);
+                              if (gasAnnotations().has(tab.id)) {
+                                setGasAnnotations((prev) => {
+                                  const next = new Map(prev);
+                                  next.delete(tab.id);
+                                  return next;
+                                });
+                              }
+                            }
                           }}
+                          onCursorChange={setCursor}
                           onSubmit={run}
-                          onView={(view) => {
-                            views.set(tab.id, view);
+                          onEditor={(ed) => {
+                            views.set(tab.id, ed);
                             const act = awaiting.get(tab.id);
                             awaiting.delete(tab.id);
-                            act?.(view);
+                            act?.(ed);
                             return () => views.delete(tab.id);
                           }}
-                          extensions={documentOf(tab.id)}
                           class={place.fill}
                           flush
                           lineNumbers
