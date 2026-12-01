@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -133,26 +134,26 @@ impl Decimal {
     }
   }
 
-  /// The mantissa at `places`, which must be at least the current places.
-  fn scaled(&self, places: u8) -> Integer {
+  /// The mantissa at `places`, borrowed when already at `places`.
+  fn scaled_cow(&self, places: u8) -> Cow<'_, Integer> {
     debug_assert!(places >= self.places);
     if places == self.places {
-      self.mantissa.clone()
+      Cow::Borrowed(&self.mantissa)
     } else {
-      &self.mantissa * &Integer::ten_pow_cached(u32::from(places - self.places))
+      Cow::Owned(&self.mantissa * &Integer::ten_pow_cached(u32::from(places - self.places)))
     }
   }
 
-  /// `roundMax`: both mantissas at the larger scale. A zero takes the
-  /// other side's scale without rescaling it.
-  fn align(&self, other: &Self) -> (u8, Integer, Integer) {
+  /// `roundMax`: both mantissas at the larger scale, borrowing whichever
+  /// side is already at that scale.
+  fn align_cow<'a>(&'a self, other: &'a Self) -> (u8, Cow<'a, Integer>, Cow<'a, Integer>) {
     match (self.is_zero(), other.is_zero()) {
-      (true, true) => (0, Integer::ZERO, Integer::ZERO),
-      (false, true) => (self.places, self.mantissa.clone(), Integer::ZERO),
-      (true, false) => (other.places, Integer::ZERO, other.mantissa.clone()),
+      (true, true) => (0, Cow::Owned(Integer::ZERO), Cow::Owned(Integer::ZERO)),
+      (false, true) => (self.places, Cow::Borrowed(&self.mantissa), Cow::Owned(Integer::ZERO)),
+      (true, false) => (other.places, Cow::Owned(Integer::ZERO), Cow::Borrowed(&other.mantissa)),
       (false, false) => {
         let places = self.places.max(other.places);
-        (places, self.scaled(places), other.scaled(places))
+        (places, self.scaled_cow(places), other.scaled_cow(places))
       },
     }
   }
@@ -165,10 +166,10 @@ impl Decimal {
     if other.is_zero() {
       return self.clone();
     }
-    let (places, a, b) = self.align(other);
+    let (places, a, b) = self.align_cow(other);
     Self {
       places,
-      mantissa: &a + &b,
+      mantissa: a.as_ref() + b.as_ref(),
     }
   }
 
@@ -180,10 +181,10 @@ impl Decimal {
     if other.is_zero() {
       return self.clone();
     }
-    let (places, a, b) = self.align(other);
+    let (places, a, b) = self.align_cow(other);
     Self {
       places,
-      mantissa: &a - &b,
+      mantissa: a.as_ref() - b.as_ref(),
     }
   }
 
@@ -234,19 +235,33 @@ impl Decimal {
     if self.is_zero() {
       return Some(Self::default());
     }
-    // self / other = (n1 * 10^e2) / (n2 * 10^e1).
-    let mut num = self.scaled_by(other.places);
-    let mut den = other.scaled_by(self.places);
+    // self / other = (n1 * 10^(e2 - e1)) / n2, cancelling common powers of 10.
+    let (mut num, mut den) = if other.places >= self.places {
+      (
+        self.scaled_by(other.places - self.places),
+        Cow::Borrowed(&other.mantissa),
+      )
+    } else {
+      (
+        Cow::Borrowed(&self.mantissa),
+        other.scaled_by(self.places - other.places),
+      )
+    };
     if den.signum() < 0 {
-      num = -&num;
-      den = -&den;
+      num = Cow::Owned(-num.as_ref());
+      den = Cow::Owned(-den.as_ref());
     }
-    Some(Self::from_ratio(&num, &den))
+    Some(Self::from_ratio(num.as_ref(), den.as_ref()))
   }
 
   /// `fromRational (num % den)` for positive `den`: rounded half to even
   /// to 255 places, then normalised.
   pub(crate) fn from_ratio(num: &Integer, den: &Integer) -> Self {
+    if let Some((q, r)) = num.quot_rem(den)
+      && r.is_zero()
+    {
+      return Self { places: 0, mantissa: q };
+    }
     let num = num * &Integer::ten_pow_cached(u32::from(MAX_PLACES));
     Self {
       places: MAX_PLACES,
@@ -255,11 +270,11 @@ impl Decimal {
     .normalize()
   }
 
-  fn scaled_by(&self, exp: u8) -> Integer {
+  fn scaled_by(&self, exp: u8) -> Cow<'_, Integer> {
     if exp == 0 {
-      self.mantissa.clone()
+      Cow::Borrowed(&self.mantissa)
     } else {
-      &self.mantissa * &Integer::ten_pow_cached(u32::from(exp))
+      Cow::Owned(&self.mantissa * &Integer::ten_pow_cached(u32::from(exp)))
     }
   }
 
@@ -294,7 +309,7 @@ impl Decimal {
     }
     let mantissa = match places.cmp(&self.places) {
       Ordering::Equal => self.mantissa.clone(),
-      Ordering::Greater => self.scaled(places),
+      Ordering::Greater => self.scaled_cow(places).into_owned(),
       Ordering::Less => round_div(
         &self.mantissa,
         &Integer::ten_pow_cached(u32::from(self.places - places)),
@@ -341,7 +356,7 @@ fn round_div(num: &Integer, den: &Integer, mode: Rounding) -> Integer {
         q
       }
     },
-    Rounding::HalfEven => match (&r.abs() * &Integer::from(2)).cmp(den) {
+    Rounding::HalfEven => match r.cmp_double_abs(den) {
       Ordering::Less => q,
       Ordering::Greater => away(),
       Ordering::Equal => {
@@ -365,8 +380,8 @@ impl Eq for Decimal {}
 
 impl Ord for Decimal {
   fn cmp(&self, other: &Self) -> Ordering {
-    let (_, a, b) = self.align(other);
-    a.cmp(&b)
+    let (_, a, b) = self.align_cow(other);
+    a.as_ref().cmp(b.as_ref())
   }
 }
 

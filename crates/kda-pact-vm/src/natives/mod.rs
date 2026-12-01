@@ -177,13 +177,17 @@ const NATIVES: [NativeImpl; 138] = [
   crypto::poseidon,                // HashPoseidon
 ];
 
-pub(crate) fn call(m: &mut Machine, b: Builtin, args: &[Value], ctx: &Rc<Ctx>, span: &Span) -> Result<Value> {
+pub(crate) fn call(m: &mut Machine, b: Builtin, args: &mut [Value], ctx: &Rc<Ctx>, span: &Span) -> Result<Value> {
   let cx = Cx {
     b,
     span,
     ctx: ctx.clone(),
   };
-  NATIVES[usize::from(b.ordinal())](m, &cx, args)
+  match b {
+    Builtin::Reverse => list::reverse_mut(m, &cx, args),
+    Builtin::Sort => list::sort_mut(m, &cx, args),
+    _ => NATIVES[usize::from(b.ordinal())](m, &cx, args),
+  }
 }
 
 pub(crate) fn kind(v: &Value) -> ArgKind {

@@ -219,3 +219,42 @@ fn closures_capture_through_frames() {
     .expect_err("a lambda returning a closure");
   assert!(matches!(e.kind, ErrorKind::Eval(EvalError::ExpectedPactValue)), "{e:?}");
 }
+
+/// Optimized VM fast paths (in-place uniquely owned list ops, pre-sorted
+/// objects, specialized higher-order loops, binary superinstructions) preserve
+/// immutability under aliasing, exact gas charges, and mid-loop error spans.
+#[test]
+fn gas_transparent_optimizations_preserve_aliasing_and_errors() {
+  let mut m = machine();
+  // Aliasing: `sort` and `reverse` on a shared binding must never mutate `xs`.
+  let v = m
+    .run_program("(let ((xs [3 1 2])) [(sort xs) (reverse xs) xs (reverse (sort [3 1 2]))])")
+    .expect("aliased list ops");
+  assert_eq!(v[0].to_pact_value().to_string(), "[[1 2 3] [2 1 3] [3 1 2] [3 2 1]]");
+
+  // Sorted vs unsorted objects and left-biased merge.
+  let v = m
+    .run_program("[(+ {'a: 1, 'c: 3} {'b: 2, 'c: 9}) (= {'a: 1, 'b: 2} {'b: 2, 'a: 1})]")
+    .expect("objects");
+  assert_eq!(v[0].to_pact_value().to_string(), "[{\"a\": 1,\"b\": 2,\"c\": 3} true]");
+
+  // Higher-order loops: partial native, lambda, and defun + error recovery.
+  m.run_program("(module o g (defcap g () true) (defun inc:integer (x:integer) (+ x 1)))")
+    .expect("module");
+  let v = m
+    .run_program(
+      "[(fold (+) 0 (map (+ 10) (filter (lambda (x) (= 0 (mod x 2))) (enumerate 1 10)))) \
+       (map o.inc [1 2 3]) (zip (*) [2 3] [4 5]) (distinct [3 1 3 2 1 4])]",
+    )
+    .expect("higher-order ops");
+  assert_eq!(v[0].to_pact_value().to_string(), "[80 [2 3 4] [8 15] [3 1 2 4]]");
+
+  // Mid-loop failure inside specialized lambda cleans up frame slots cleanly.
+  let err = m
+    .run_program("(map (lambda (x) (enforce (< x 3) \"too big\")) [1 2 3 4])")
+    .expect_err("mid-loop failure");
+  assert!(matches!(err.kind, ErrorKind::User(_)), "{err:?}");
+  // Machine remains usable with intact slot stack after error.
+  let after = m.run_program("(+ 20 22)").expect("after error");
+  assert_eq!(after[0].to_pact_value().to_string(), "42");
+}

@@ -10,18 +10,32 @@ use kda_pact_value::{Field, Object, PactValue as P};
 
 use super::{Cx, boolean, int, string, wrap_i64};
 use crate::error::{ArgKind, EvalError, Result};
-use crate::gas::{Comparison, Concat, GasArgs, ObjOp, Search, StrOp};
-use crate::machine::Machine;
-use crate::machine::len_int;
+use crate::gas::{Comparison, Concat, GasArgs, IntOp, ObjOp, Search, StrOp};
+use crate::machine::{Env, Machine, called_from, len_int};
 use crate::value::{
-  Args, Closure,
+  Args, BodySel, Closure, NativeFn,
   Value::{self, Closure as C, Pact as V},
 };
+
+#[inline]
+fn char_len(s: &str) -> usize {
+  if s.is_ascii() { s.len() } else { s.chars().count() }
+}
+
+/// Byte offset of the `n`-th Unicode scalar in `s` (`s.len()` if `n >= char_len(s)`).
+#[inline]
+fn char_byte_offset(s: &str, n: usize) -> usize {
+  if s.is_ascii() {
+    n.min(s.len())
+  } else {
+    s.char_indices().nth(n).map_or(s.len(), |(b, _)| b)
+  }
+}
 
 pub(super) fn length(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::String(s))] => {
-      let n = s.chars().count();
+      let n = char_len(s);
       m.charge(cx.span, GasArgs::StrOp(StrOp::Length(n)))?;
       Ok(int(i64::try_from(n).unwrap_or(i64::MAX)))
     },
@@ -65,34 +79,49 @@ fn object_keys(m: &Machine, cx: &Cx<'_>, keys: &[P]) -> Result<Vec<Field>> {
 pub(super) fn take(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(n)), V(P::String(s))] => {
-      let chars: Vec<char> = s.chars().collect();
-      let (front, at) = split_point(n, chars.len());
+      let len = char_len(s);
+      let (front, at) = split_point(n, len);
       if front {
         m.charge(cx.span, GasArgs::Concat(Concat::Text(len_int(at))))?;
-        Ok(string(chars[..at].iter().collect::<String>()))
+        if at == len {
+          return Ok(V(P::String(s.clone())));
+        }
+        let end = char_byte_offset(s, at);
+        Ok(string(&s[..end]))
       } else {
         m.charge(cx.span, GasArgs::Concat(Concat::Text(wrap_i64(&-n))))?;
-        Ok(string(chars[at..].iter().collect::<String>()))
+        if at == 0 {
+          return Ok(V(P::String(s.clone())));
+        }
+        let start = char_byte_offset(s, at);
+        Ok(string(&s[start..]))
       }
     },
     [V(P::Integer(n)), V(P::List(l))] => {
       let (front, at) = split_point(n, l.len());
       if front {
         m.charge(cx.span, GasArgs::Concat(Concat::List(len_int(at))))?;
-        Ok(V(P::List(l[..at].iter().cloned().collect())))
+        if at == l.len() {
+          return Ok(V(P::List(l.clone())));
+        }
+        Ok(V(P::List(l[..at].into())))
       } else {
         m.charge(cx.span, GasArgs::Concat(Concat::List(wrap_i64(&-n))))?;
-        Ok(V(P::List(l[at..].iter().cloned().collect())))
+        if at == 0 {
+          return Ok(V(P::List(l.clone())));
+        }
+        Ok(V(P::List(l[at..].into())))
       }
     },
     [V(P::List(keys)), V(P::Object(o))] => {
       let keys = object_keys(m, cx, keys)?;
       m.charge(cx.span, GasArgs::Concat(Concat::Object(len_int(keys.len()))))?;
-      let kept = o
+      let kept: Vec<_> = o
         .iter()
         .filter(|(k, _)| keys.contains(k))
-        .map(|(k, v)| (k.clone(), v.clone()));
-      Ok(V(P::Object(Arc::new(Object::from_fields(kept)))))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+      Ok(V(P::Object(Arc::new(Object::from_sorted_unique(kept)))))
     },
     _ => m.args_error(cx, args),
   }
@@ -101,27 +130,38 @@ pub(super) fn take(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value
 pub(super) fn drop(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::Integer(n)), V(P::String(s))] => {
-      let chars: Vec<char> = s.chars().collect();
-      let (front, at) = split_point(n, chars.len());
-      let kept: String = if front {
-        chars[at..].iter().collect()
+      let len = char_len(s);
+      let (front, at) = split_point(n, len);
+      if front {
+        if at == 0 {
+          return Ok(V(P::String(s.clone())));
+        }
+        let start = char_byte_offset(s, at);
+        Ok(string(&s[start..]))
       } else {
-        chars[..at].iter().collect()
-      };
-      Ok(string(kept))
+        if at == len {
+          return Ok(V(P::String(s.clone())));
+        }
+        let end = char_byte_offset(s, at);
+        Ok(string(&s[..end]))
+      }
     },
     [V(P::Integer(n)), V(P::List(l))] => {
       let (front, at) = split_point(n, l.len());
       let kept = if front { &l[at..] } else { &l[..at] };
-      Ok(V(P::List(kept.iter().cloned().collect())))
+      if kept.len() == l.len() {
+        return Ok(V(P::List(l.clone())));
+      }
+      Ok(V(P::List(kept.into())))
     },
     [V(P::List(keys)), V(P::Object(o))] => {
       let keys = object_keys(m, cx, keys)?;
-      let kept = o
+      let kept: Vec<_> = o
         .iter()
         .filter(|(k, _)| !keys.contains(k))
-        .map(|(k, v)| (k.clone(), v.clone()));
-      Ok(V(P::Object(Arc::new(Object::from_fields(kept)))))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+      Ok(V(P::Object(Arc::new(Object::from_sorted_unique(kept)))))
     },
     _ => m.args_error(cx, args),
   }
@@ -134,12 +174,31 @@ pub(super) fn reverse(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Va
       Ok(V(P::List(l.iter().rev().cloned().collect())))
     },
     [V(P::String(s))] => {
-      let n = s.chars().count();
+      let n = char_len(s);
       m.charge(cx.span, GasArgs::Concat(Concat::Text(len_int(n))))?;
+      if s.is_ascii() {
+        let mut bytes = s.as_bytes().to_vec();
+        bytes.reverse();
+        let rev = String::from_utf8(bytes).unwrap_or_default();
+        return Ok(string(rev));
+      }
       Ok(string(s.chars().rev().collect::<String>()))
     },
     _ => m.args_error(cx, args),
   }
+}
+
+/// In-place `reverse` when the list `Arc` is uniquely owned.
+pub(super) fn reverse_mut(m: &mut Machine, cx: &Cx<'_>, args: &mut [Value]) -> Result<Value> {
+  if let [V(P::List(l))] = args {
+    m.charge(cx.span, GasArgs::Concat(Concat::List(len_int(l.len()))))?;
+    if let Some(slice) = Arc::get_mut(l) {
+      slice.reverse();
+      return Ok(std::mem::replace(&mut args[0], V(P::Unit)));
+    }
+    return Ok(V(P::List(l.iter().rev().cloned().collect())));
+  }
+  reverse(m, cx, args)
 }
 
 pub(super) fn contains(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
@@ -183,6 +242,28 @@ pub(super) fn sort(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value
   }
 }
 
+/// In-place `sort` when the list `Arc` is uniquely owned.
+pub(super) fn sort_mut(m: &mut Machine, cx: &Cx<'_>, args: &mut [Value]) -> Result<Value> {
+  if let [V(P::List(l))] = args {
+    if l.is_empty() {
+      return Ok(std::mem::replace(&mut args[0], V(P::Unit)));
+    }
+    let mut max = 0;
+    for v in l.iter() {
+      max = max.max(m.size_of_value(cx.span, v)?);
+    }
+    m.charge(cx.span, GasArgs::Comparison(Comparison::Sort(max, l.len())))?;
+    if let Some(slice) = Arc::get_mut(l) {
+      kda_pact_value::sort::sort_values(slice);
+      return Ok(std::mem::replace(&mut args[0], V(P::Unit)));
+    }
+    let mut sorted = l.to_vec();
+    kda_pact_value::sort::sort_values(&mut sorted);
+    return Ok(V(P::List(sorted.into())));
+  }
+  sort(m, cx, args)
+}
+
 pub(super) fn sort_object(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
     [V(P::List(fields)), V(P::List(objs))] => {
@@ -190,9 +271,13 @@ pub(super) fn sort_object(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Resul
         return Ok(V(P::List(objs.clone())));
       }
       let mut os: Vec<&Object> = Vec::with_capacity(objs.len());
+      let mut ptrs: Vec<(*const Object, &Arc<Object>)> = Vec::with_capacity(objs.len());
       for o in objs.iter() {
         match o {
-          P::Object(o) => os.push(o),
+          P::Object(arc) => {
+            os.push(arc);
+            ptrs.push((Arc::as_ptr(arc), arc));
+          },
           other => {
             return m.fail(
               cx.span,
@@ -206,9 +291,16 @@ pub(super) fn sort_object(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Resul
       }
       let fields = object_keys(m, cx, fields)?;
       kda_pact_value::sort::sort_objects(&mut os, &fields);
-      Ok(V(P::List(
-        os.into_iter().map(|o| P::Object(Arc::new(o.clone()))).collect(),
-      )))
+      let mut out = Vec::with_capacity(os.len());
+      for sorted_ref in os {
+        let p: *const Object = sorted_ref;
+        if let Some((_, arc)) = ptrs.iter().find(|(orig, _)| *orig == p) {
+          out.push(P::Object(Arc::clone(arc)));
+        } else {
+          out.push(P::Object(Arc::new(sorted_ref.clone())));
+        }
+      }
+      Ok(V(P::List(out.into())))
     },
     _ => m.args_error(cx, args),
   }
@@ -218,19 +310,25 @@ pub(super) fn distinct(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<V
   let [V(P::List(l))] = args else {
     return m.args_error(cx, args);
   };
-  // `nubBy`: each kept element filters the rest before the next is kept.
-  let mut rest: Vec<P> = l.to_vec();
-  let mut out = Vec::new();
+  if l.len() <= 1 {
+    return Ok(V(P::List(l.clone())));
+  }
+  // `nubBy`: each kept element filters the rest before the next is kept,
+  // preserving exact `eq_gassed` call order without `remove(0)` shifts.
+  let mut rest: Vec<usize> = (0..l.len()).collect();
+  let mut next = Vec::with_capacity(l.len());
+  let mut out = Vec::with_capacity(l.len());
   while !rest.is_empty() {
-    let x = rest.remove(0);
-    let mut kept = Vec::with_capacity(rest.len());
-    for y in rest {
-      if !m.eq_gassed(cx.span, &x, &y)? {
-        kept.push(y);
+    let head = rest[0];
+    let x = &l[head];
+    next.clear();
+    for &idx in &rest[1..] {
+      if !m.eq_gassed(cx.span, x, &l[idx])? {
+        next.push(idx);
       }
     }
-    out.push(x);
-    rest = kept;
+    out.push(x.clone());
+    std::mem::swap(&mut rest, &mut next);
   }
   Ok(V(P::List(out.into())))
 }
@@ -285,6 +383,20 @@ pub(super) fn enumerate(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<
   m.charge(cx.span, GasArgs::MakeList(&len, size))?;
   let n = usize::try_from(wrap_i64(&len)).unwrap_or(0);
   let mut out = Vec::with_capacity(n);
+  if let (Some(f), Some(s)) = (from.to_i64(), step.to_i64())
+    && let Some(end) = i64::try_from(n.saturating_sub(1))
+      .ok()
+      .and_then(|k| k.checked_mul(s))
+      .and_then(|d| f.checked_add(d))
+  {
+    let _ = end;
+    let mut cur = f;
+    for _ in 0..n {
+      out.push(P::Integer(Integer::from(cur)));
+      cur = cur.wrapping_add(s);
+    }
+    return Ok(V(P::List(out.into())));
+  }
   let mut cur = from;
   for _ in 0..n {
     let next = &cur + &step;
@@ -335,51 +447,346 @@ impl Machine {
 }
 
 pub(super) fn map(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
-  let [C(f), V(P::List(l))] = args else {
+  let [C(func), V(P::List(list))] = args else {
     return m.args_error(cx, args);
   };
-  let mut out = Vec::with_capacity(l.len());
-  for x in l.iter() {
-    m.charge(cx.span, GasArgs::Constant(m.gas.config().uncons_work))?;
-    out.push(m.apply_for_value(cx.span, f, smallvec![V(x.clone())])?);
+  if list.is_empty() {
+    return Ok(V(P::List(list.clone())));
+  }
+  let uncons_work = m.gas.config().uncons_work;
+  let mapped = m.mapped_site(cx.span);
+  let site = mapped.as_ref().unwrap_or(cx.span);
+  let mut out = Vec::with_capacity(list.len());
+  match &**func {
+    Closure::Lambda(lambda) if lambda.code.lambda(lambda.function).params.len() == 1 => {
+      let function = lambda.code.lambda(lambda.function);
+      let lam_span = lambda.code.span(function.node);
+      let base = m.slots.len();
+      m.slots.resize(base + function.frame_size as usize, V(P::Unit));
+      for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
+        m.slots[base + *inner as usize] = cap_val.clone();
+      }
+      let env = Env {
+        base,
+        ctx: lambda.ctx.clone(),
+      };
+      let res = (|| -> Result<()> {
+        for item in list.iter() {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          m.charge_logged(lam_span, site, GasArgs::ApplyLam(None, 1))?;
+          m.slots[base] = V(item.clone());
+          let val = m.eval(&lambda.code, function.body, &env)?;
+          out.push(called_from(site, m.pact_value(lam_span, val))?);
+        }
+        Ok(())
+      })();
+      m.slots.truncate(base);
+      res?;
+    },
+    Closure::Native(native) if native.arity == 1 => {
+      if let NativeFn::Core(builtin) = native.native {
+        let prefix = native.args.len();
+        let mut buf = native.args.clone();
+        buf.push(V(P::Unit));
+        for item in list.iter() {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          buf[prefix] = V(item.clone());
+          let val = m.call_core(builtin, &mut buf, &native.ctx, &native.span, site)?;
+          out.push(m.pact_value(cx.span, val)?);
+        }
+      } else {
+        for item in list.iter() {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          out.push(m.apply_for_value(cx.span, func, smallvec![V(item.clone())])?);
+        }
+      }
+    },
+    Closure::Defun(defun) => {
+      let cached = m.code.get(&defun.def, BodySel::Main);
+      for item in list.iter() {
+        m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+        let val = m.apply_defun_with_code(
+          site,
+          Some(func),
+          &defun.fqn,
+          &defun.def,
+          cached.clone(),
+          &defun.ctx,
+          smallvec![V(item.clone())],
+        )?;
+        out.push(m.pact_value(cx.span, val)?);
+      }
+    },
+    _ => {
+      for item in list.iter() {
+        m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+        out.push(m.apply_for_value(cx.span, func, smallvec![V(item.clone())])?);
+      }
+    },
   }
   Ok(V(P::List(out.into())))
 }
 
 pub(super) fn filter(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
-  let [C(f), V(P::List(l))] = args else {
+  let [C(func), V(P::List(list))] = args else {
     return m.args_error(cx, args);
   };
+  if list.is_empty() {
+    return Ok(V(P::List(list.clone())));
+  }
+  let uncons_work = m.gas.config().uncons_work;
+  let mapped = m.mapped_site(cx.span);
+  let site = mapped.as_ref().unwrap_or(cx.span);
   let mut out = Vec::new();
-  for x in l.iter() {
-    m.charge(cx.span, GasArgs::Constant(m.gas.config().uncons_work))?;
-    if m.apply_for_bool(cx.span, f, smallvec![V(x.clone())])? {
-      out.push(x.clone());
-    }
+  match &**func {
+    Closure::Lambda(lambda) if lambda.code.lambda(lambda.function).params.len() == 1 => {
+      let function = lambda.code.lambda(lambda.function);
+      let lam_span = lambda.code.span(function.node);
+      let base = m.slots.len();
+      m.slots.resize(base + function.frame_size as usize, V(P::Unit));
+      for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
+        m.slots[base + *inner as usize] = cap_val.clone();
+      }
+      let env = Env {
+        base,
+        ctx: lambda.ctx.clone(),
+      };
+      let res = (|| -> Result<()> {
+        for item in list.iter() {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          m.charge_logged(lam_span, site, GasArgs::ApplyLam(None, 1))?;
+          m.slots[base] = V(item.clone());
+          let val = m.eval(&lambda.code, function.body, &env)?;
+          let pv = called_from(site, m.pact_value(lam_span, val))?;
+          if m.expect_bool(cx.span, &V(pv))? {
+            out.push(item.clone());
+          }
+        }
+        Ok(())
+      })();
+      m.slots.truncate(base);
+      res?;
+    },
+    Closure::Native(native) if native.arity == 1 => {
+      if let NativeFn::Core(builtin) = native.native {
+        let prefix = native.args.len();
+        let mut buf = native.args.clone();
+        buf.push(V(P::Unit));
+        for item in list.iter() {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          buf[prefix] = V(item.clone());
+          let val = m.call_core(builtin, &mut buf, &native.ctx, &native.span, site)?;
+          if m.expect_bool(cx.span, &val)? {
+            out.push(item.clone());
+          }
+        }
+      } else {
+        for item in list.iter() {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          if m.apply_for_bool(cx.span, func, smallvec![V(item.clone())])? {
+            out.push(item.clone());
+          }
+        }
+      }
+    },
+    Closure::Defun(defun) => {
+      let cached = m.code.get(&defun.def, BodySel::Main);
+      for item in list.iter() {
+        m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+        let val = m.apply_defun_with_code(
+          site,
+          Some(func),
+          &defun.fqn,
+          &defun.def,
+          cached.clone(),
+          &defun.ctx,
+          smallvec![V(item.clone())],
+        )?;
+        if m.expect_bool(cx.span, &val)? {
+          out.push(item.clone());
+        }
+      }
+    },
+    _ => {
+      for item in list.iter() {
+        m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+        if m.apply_for_bool(cx.span, func, smallvec![V(item.clone())])? {
+          out.push(item.clone());
+        }
+      }
+    },
   }
   Ok(V(P::List(out.into())))
 }
 
 pub(super) fn fold(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
-  let [C(f), V(init), V(P::List(l))] = args else {
+  let [C(func), V(init), V(P::List(list))] = args else {
     return m.args_error(cx, args);
   };
   let mut acc = init.clone();
-  for x in l.iter() {
-    m.charge(cx.span, GasArgs::Constant(m.gas.config().uncons_work))?;
-    acc = m.apply_for_value(cx.span, f, smallvec![V(acc), V(x.clone())])?;
+  if list.is_empty() {
+    return Ok(V(acc));
+  }
+  let uncons_work = m.gas.config().uncons_work;
+  let mapped = m.mapped_site(cx.span);
+  let site = mapped.as_ref().unwrap_or(cx.span);
+  match &**func {
+    Closure::Lambda(lambda) if lambda.code.lambda(lambda.function).params.len() == 2 => {
+      let function = lambda.code.lambda(lambda.function);
+      let lam_span = lambda.code.span(function.node);
+      let base = m.slots.len();
+      m.slots.resize(base + function.frame_size as usize, V(P::Unit));
+      for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
+        m.slots[base + *inner as usize] = cap_val.clone();
+      }
+      let env = Env {
+        base,
+        ctx: lambda.ctx.clone(),
+      };
+      let res = (|| -> Result<P> {
+        let mut cur = acc;
+        for item in list.iter() {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          m.charge_logged(lam_span, site, GasArgs::ApplyLam(None, 2))?;
+          m.slots[base] = V(cur);
+          m.slots[base + 1] = V(item.clone());
+          let val = m.eval(&lambda.code, function.body, &env)?;
+          cur = called_from(site, m.pact_value(lam_span, val))?;
+        }
+        Ok(cur)
+      })();
+      m.slots.truncate(base);
+      acc = res?;
+    },
+    Closure::Native(native) if native.arity == 2 => {
+      if let NativeFn::Core(builtin) = native.native {
+        let prefix = native.args.len();
+        if prefix == 0 && builtin == Builtin::Add {
+          let mut buf: Option<Args> = None;
+          for item in list.iter() {
+            m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+            if let (P::Integer(lhs), P::Integer(rhs)) = (&acc, item) {
+              m.charge_logged(&native.span, site, GasArgs::Native(Builtin::Add))?;
+              m.charge_logged(&native.span, site, GasArgs::integer_op(IntOp::Add, lhs, rhs))?;
+              acc = P::Integer(lhs + rhs);
+              continue;
+            }
+            let args_buf = buf.get_or_insert_with(|| smallvec![V(P::Unit), V(P::Unit)]);
+            args_buf[0] = V(acc);
+            args_buf[1] = V(item.clone());
+            let val = m.call_core(builtin, args_buf, &native.ctx, &native.span, site)?;
+            acc = m.pact_value(cx.span, val)?;
+          }
+        } else {
+          let mut buf = native.args.clone();
+          buf.push(V(P::Unit));
+          buf.push(V(P::Unit));
+          for item in list.iter() {
+            m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+            buf[prefix] = V(acc);
+            buf[prefix + 1] = V(item.clone());
+            let val = m.call_core(builtin, &mut buf, &native.ctx, &native.span, site)?;
+            acc = m.pact_value(cx.span, val)?;
+          }
+        }
+      } else {
+        for item in list.iter() {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          acc = m.apply_for_value(cx.span, func, smallvec![V(acc), V(item.clone())])?;
+        }
+      }
+    },
+    Closure::Defun(defun) => {
+      let cached = m.code.get(&defun.def, BodySel::Main);
+      for item in list.iter() {
+        m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+        let val = m.apply_defun_with_code(
+          site,
+          Some(func),
+          &defun.fqn,
+          &defun.def,
+          cached.clone(),
+          &defun.ctx,
+          smallvec![V(acc), V(item.clone())],
+        )?;
+        acc = m.pact_value(cx.span, val)?;
+      }
+    },
+    _ => {
+      for item in list.iter() {
+        m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+        acc = m.apply_for_value(cx.span, func, smallvec![V(acc), V(item.clone())])?;
+      }
+    },
   }
   Ok(V(acc))
 }
 
 pub(super) fn zip(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
-  let [C(f), V(P::List(l)), V(P::List(r))] = args else {
+  let [C(func), V(P::List(left)), V(P::List(right))] = args else {
     return m.args_error(cx, args);
   };
-  let mut out = Vec::with_capacity(l.len().min(r.len()));
-  for (x, y) in l.iter().zip(r.iter()) {
-    m.charge(cx.span, GasArgs::Constant(m.gas.config().uncons_work))?;
-    out.push(m.apply_for_value(cx.span, f, smallvec![V(x.clone()), V(y.clone())])?);
+  let count = left.len().min(right.len());
+  if count == 0 {
+    return Ok(V(P::List(Vec::new().into())));
+  }
+  let uncons_work = m.gas.config().uncons_work;
+  let mapped = m.mapped_site(cx.span);
+  let site = mapped.as_ref().unwrap_or(cx.span);
+  let mut out = Vec::with_capacity(count);
+  match &**func {
+    Closure::Lambda(lambda) if lambda.code.lambda(lambda.function).params.len() == 2 => {
+      let function = lambda.code.lambda(lambda.function);
+      let lam_span = lambda.code.span(function.node);
+      let base = m.slots.len();
+      m.slots.resize(base + function.frame_size as usize, V(P::Unit));
+      for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
+        m.slots[base + *inner as usize] = cap_val.clone();
+      }
+      let env = Env {
+        base,
+        ctx: lambda.ctx.clone(),
+      };
+      let res = (|| -> Result<()> {
+        for (lhs, rhs) in left.iter().zip(right.iter()) {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          m.charge_logged(lam_span, site, GasArgs::ApplyLam(None, 2))?;
+          m.slots[base] = V(lhs.clone());
+          m.slots[base + 1] = V(rhs.clone());
+          let val = m.eval(&lambda.code, function.body, &env)?;
+          out.push(called_from(site, m.pact_value(lam_span, val))?);
+        }
+        Ok(())
+      })();
+      m.slots.truncate(base);
+      res?;
+    },
+    Closure::Native(native) if native.arity == 2 => {
+      if let NativeFn::Core(builtin) = native.native {
+        let prefix = native.args.len();
+        let mut buf = native.args.clone();
+        buf.push(V(P::Unit));
+        buf.push(V(P::Unit));
+        for (lhs, rhs) in left.iter().zip(right.iter()) {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          buf[prefix] = V(lhs.clone());
+          buf[prefix + 1] = V(rhs.clone());
+          let val = m.call_core(builtin, &mut buf, &native.ctx, &native.span, site)?;
+          out.push(m.pact_value(cx.span, val)?);
+        }
+      } else {
+        for (lhs, rhs) in left.iter().zip(right.iter()) {
+          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+          out.push(m.apply_for_value(cx.span, func, smallvec![V(lhs.clone()), V(rhs.clone())])?);
+        }
+      }
+    },
+    _ => {
+      for (lhs, rhs) in left.iter().zip(right.iter()) {
+        m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+        out.push(m.apply_for_value(cx.span, func, smallvec![V(lhs.clone()), V(rhs.clone())])?);
+      }
+    },
   }
   Ok(V(P::List(out.into())))
 }
@@ -389,11 +796,12 @@ pub(super) fn remove(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
     return m.args_error(cx, args);
   };
   m.charge(cx.span, GasArgs::ObjOp(ObjOp::Remove(k, o.len())))?;
-  let kept = o
+  let kept: Vec<_> = o
     .iter()
     .filter(|(f, _)| *f.0 != **k)
-    .map(|(f, v)| (f.clone(), v.clone()));
-  Ok(V(P::Object(Arc::new(Object::from_fields(kept)))))
+    .map(|(f, v)| (f.clone(), v.clone()))
+    .collect();
+  Ok(V(P::Object(Arc::new(Object::from_sorted_unique(kept)))))
 }
 
 pub(super) fn bind(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {

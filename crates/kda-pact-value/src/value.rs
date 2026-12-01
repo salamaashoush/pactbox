@@ -53,6 +53,41 @@ impl Object {
     Self { fields: out }
   }
 
+  /// Builds an object from fields already sorted strictly ascending by key
+  /// with no duplicate keys.
+  #[must_use]
+  pub fn from_sorted_unique(fields: Vec<(Field, PactValue)>) -> Self {
+    debug_assert!(fields.windows(2).all(|w| w[0].0 < w[1].0));
+    Self { fields }
+  }
+
+  /// Left-biased union of two sorted objects in linear time without sorting.
+  #[must_use]
+  pub fn merge_left_biased(&self, right: &Self) -> Self {
+    let mut out = Vec::with_capacity(self.fields.len() + right.fields.len());
+    let (mut i, mut j) = (0, 0);
+    while i < self.fields.len() && j < right.fields.len() {
+      match self.fields[i].0.cmp(&right.fields[j].0) {
+        std::cmp::Ordering::Less => {
+          out.push(self.fields[i].clone());
+          i += 1;
+        },
+        std::cmp::Ordering::Greater => {
+          out.push(right.fields[j].clone());
+          j += 1;
+        },
+        std::cmp::Ordering::Equal => {
+          out.push(self.fields[i].clone());
+          i += 1;
+          j += 1;
+        },
+      }
+    }
+    out.extend_from_slice(&self.fields[i..]);
+    out.extend_from_slice(&right.fields[j..]);
+    Self { fields: out }
+  }
+
   #[must_use]
   pub fn get(&self, field: &str) -> Option<&PactValue> {
     self

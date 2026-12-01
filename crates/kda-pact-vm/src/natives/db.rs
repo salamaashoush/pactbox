@@ -91,11 +91,12 @@ impl Machine {
 }
 
 fn restrict(o: &Object, fields: &[Field]) -> P {
-  P::Object(Arc::new(Object::from_fields(
-    o.iter()
-      .filter(|(k, _)| fields.contains(k))
-      .map(|(k, v)| (k.clone(), v.clone())),
-  )))
+  let kept: Vec<_> = o
+    .iter()
+    .filter(|(k, _)| fields.contains(k))
+    .map(|(k, v)| (k.clone(), v.clone()))
+    .collect();
+  P::Object(Arc::new(Object::from_sorted_unique(kept)))
 }
 
 pub(super) fn create_table(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {

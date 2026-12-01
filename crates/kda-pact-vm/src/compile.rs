@@ -96,11 +96,26 @@ pub(crate) enum Node {
     func: NodeId,
     args: Box<[NodeId]>,
   },
+  /// Unary saturated native call with argument inline (no boxed slice).
+  CallNative1 {
+    native: Builtin,
+    func: NodeId,
+    arg: NodeId,
+  },
+  /// Binary saturated native call with arguments inline (no boxed slice).
+  CallNative2 {
+    native: Builtin,
+    func: NodeId,
+    a: NodeId,
+    b: NodeId,
+  },
   Sequence(NodeId, NodeId),
   Native(Builtin),
   HostNative(HostNativeId),
   List(Box<[NodeId]>),
   Object(Box<[(Field, NodeId)]>),
+  /// Object literal whose compile-time keys are already strictly sorted and unique.
+  ObjectSorted(Box<[(Field, NodeId)]>),
   Form(FormNode),
 }
 
@@ -189,19 +204,55 @@ impl Code {
       r.defs.resize(self.top_level as usize, None);
     }
     let slot = &mut r.defs[index as usize];
-    if let Some(d) = slot {
+    if let Some((d, _)) = slot {
       return Some(d.clone());
     }
     let d = defs.get(fqn)?.clone();
-    *slot = Some(d.clone());
+    *slot = Some((d.clone(), None));
     Some(d)
+  }
+
+  /// Resolves top-level `index` as a `Defun` and caches its compiled [`Code`]
+  /// directly in the call site slot, avoiding per-call [`CodeCache`] lookups.
+  pub(crate) fn resolve_defun(
+    &self,
+    defs: &Defs,
+    index: u32,
+    fqn: &FullyQualifiedName,
+    cache: &mut CodeCache,
+  ) -> Option<(DefRef, Option<Rc<Code>>)> {
+    let mut r = self.resolved.borrow_mut();
+    if !r.map.as_ref().is_some_and(|m| Arc::ptr_eq(m, defs.shared())) {
+      r.map = Some(defs.shared().clone());
+      r.defs.clear();
+      r.defs.resize(self.top_level as usize, None);
+    }
+    let slot = &mut r.defs[index as usize];
+    if let Some((d, compiled)) = slot {
+      if !matches!(d.view(), DefView::Defun(_)) {
+        return None;
+      }
+      if compiled.is_none() {
+        *compiled = cache.get(d, BodySel::Main);
+      }
+      return Some((d.clone(), compiled.clone()));
+    }
+    let d = defs.get(fqn)?.clone();
+    let compiled = if matches!(d.view(), DefView::Defun(_)) {
+      cache.get(&d, BodySel::Main)
+    } else {
+      None
+    };
+    let is_defun = matches!(d.view(), DefView::Defun(_));
+    *slot = Some((d.clone(), compiled.clone()));
+    is_defun.then_some((d, compiled))
   }
 }
 
 #[derive(Debug, Default)]
 struct Resolved {
   map: Option<Arc<BTreeMap<FullyQualifiedName, DefRef>>>,
-  defs: Vec<Option<DefRef>>,
+  defs: Vec<Option<(DefRef, Option<Rc<Code>>)>>,
 }
 
 /// The binders of one function being compiled.
@@ -326,14 +377,29 @@ impl Compiler<'_> {
       },
       Expr::App { func, args } => {
         let f = self.expr(*func, d);
-        let args = self.exprs(args, d);
         match ir.expr(*func) {
-          Expr::Builtin(b) if args.len() == b.arity() => Node::CallNative {
-            native: *b,
-            func: f,
-            args,
+          Expr::Builtin(b) if args.len() == b.arity() => match args.as_slice() {
+            [a] => Node::CallNative1 {
+              native: *b,
+              func: f,
+              arg: self.expr(*a, d),
+            },
+            [a, rhs] => Node::CallNative2 {
+              native: *b,
+              func: f,
+              a: self.expr(*a, d),
+              b: self.expr(*rhs, d),
+            },
+            _ => Node::CallNative {
+              native: *b,
+              func: f,
+              args: self.exprs(args, d),
+            },
           },
-          _ => Node::App { func: f, args },
+          _ => Node::App {
+            func: f,
+            args: self.exprs(args, d),
+          },
         }
       },
       Expr::Sequence(a, b) => Node::Sequence(self.expr(*a, d), self.expr(*b, d)),
@@ -341,7 +407,14 @@ impl Compiler<'_> {
       Expr::Builtin(b) => Node::Native(*b),
       Expr::HostNative(h) => Node::HostNative(*h),
       Expr::List(items) => Node::List(self.exprs(items, d)),
-      Expr::Object(fields) => Node::Object(fields.iter().map(|(f, e)| (f.clone(), self.expr(*e, d))).collect()),
+      Expr::Object(fields) => {
+        let compiled: Box<[(Field, NodeId)]> = fields.iter().map(|(f, e)| (f.clone(), self.expr(*e, d))).collect();
+        if compiled.windows(2).all(|w| w[0].0 < w[1].0) {
+          Node::ObjectSorted(compiled)
+        } else {
+          Node::Object(compiled)
+        }
+      },
     };
     self.push(node, id, depth)
   }

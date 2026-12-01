@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use kda_pact_syntax::chars::is_space;
 use num_bigint::{BigInt, Sign};
 use num_integer::Integer as _;
-use num_traits::{Signed, ToPrimitive};
+use num_traits::{Signed, ToPrimitive, Zero};
 
 /// An arbitrary-precision integer that stays inline while it fits in an
 /// `i64`. The representation is canonical: `Big` never holds a value that
@@ -193,13 +193,84 @@ impl Integer {
     if other.is_zero() {
       return None;
     }
-    if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &other.0)
-      && let (Some(q), Some(r)) = (a.checked_div(*b), a.checked_rem(*b))
-    {
-      return Some((Self(Repr::Small(q)), Self(Repr::Small(r))));
+    match (&self.0, &other.0) {
+      (Repr::Small(a), Repr::Small(b)) => {
+        if let (Some(q), Some(r)) = (a.checked_div(*b), a.checked_rem(*b)) {
+          return Some((Self(Repr::Small(q)), Self(Repr::Small(r))));
+        }
+      },
+      (Repr::Big(a), Repr::Small(b)) => {
+        // Fast single-word division without heap-allocating `b` as a `BigInt`.
+        let abs_b = b.unsigned_abs();
+        let (q_mag, r_u64) = if let Ok(d) = u32::try_from(abs_b) {
+          div_rem_u32(a.magnitude(), d)
+        } else {
+          let (qm, rm) = num_integer::Integer::div_rem(a.magnitude(), &num_bigint::BigUint::from(abs_b));
+          let rem = rm.iter_u64_digits().next().unwrap_or(0);
+          (qm, rem)
+        };
+        let q_sign = if q_mag.is_zero() {
+          Sign::NoSign
+        } else if a.is_negative() == (*b < 0) {
+          Sign::Plus
+        } else {
+          Sign::Minus
+        };
+        let q = Self::from_big(BigInt::from_biguint(q_sign, q_mag));
+        let r = if r_u64 == 0 {
+          Self::ZERO
+        } else if a.is_negative() {
+          if let Some(neg) = i64::try_from(r_u64).ok().and_then(i64::checked_neg) {
+            Self(Repr::Small(neg))
+          } else {
+            Self::from_big(BigInt::from_biguint(Sign::Minus, num_bigint::BigUint::from(r_u64)))
+          }
+        } else if let Ok(pos) = i64::try_from(r_u64) {
+          Self(Repr::Small(pos))
+        } else {
+          Self::from_big(BigInt::from_biguint(Sign::Plus, num_bigint::BigUint::from(r_u64)))
+        };
+        return Some((q, r));
+      },
+      _ => {},
     }
     let (q, r) = self.big().div_rem(&other.big());
     Some((Self::from_big(q), Self::from_big(r)))
+  }
+
+  /// Compares `2 * |self|` against positive `other` without cloning `self`.
+  pub(crate) fn cmp_double_abs(&self, other: &Self) -> Ordering {
+    match (&self.0, &other.0) {
+      (Repr::Small(r), Repr::Small(d)) => {
+        let two_r = u128::from(r.unsigned_abs()) * 2;
+        let d_u = u128::from(d.unsigned_abs());
+        two_r.cmp(&d_u)
+      },
+      (Repr::Small(_), Repr::Big(_)) => {
+        // `2 * |i64| <= 2^64`; `Big` positive is `>= 2^63`.
+        let two_r = u128::from(self.wrapping_to_i64().unsigned_abs()) * 2;
+        match &other.0 {
+          Repr::Big(d) => match d.to_u128() {
+            Some(d_u) => two_r.cmp(&d_u),
+            None => Ordering::Less,
+          },
+          Repr::Small(_) => unreachable!(),
+        }
+      },
+      (Repr::Big(r), Repr::Small(_)) => {
+        // `|Big| >= 2^63`, so `2 * |Big| >= 2^64 > i64::MAX`.
+        let _ = r;
+        Ordering::Greater
+      },
+      (Repr::Big(r), Repr::Big(d)) => {
+        let r_bits = r.bits();
+        let d_bits = d.bits();
+        if r_bits + 1 != d_bits {
+          return (r_bits + 1).cmp(&d_bits);
+        }
+        (r.magnitude() << 1usize).cmp(d.magnitude())
+      },
+    }
   }
 
   /// `self / 10^k` and `k`, for the largest `k <= max` with `10^k`
@@ -363,6 +434,24 @@ impl Integer {
   }
 }
 
+/// Single-pass `BigUint / u32` returning `(quotient, remainder)` without
+/// heap-allocating a divisor `BigUint`.
+fn div_rem_u32(mag: &num_bigint::BigUint, d: u32) -> (num_bigint::BigUint, u64) {
+  let d64 = u64::from(d);
+  let mut limbs = mag.to_u32_digits();
+  let mut rem = 0u64;
+  for limb in limbs.iter_mut().rev() {
+    let cur = (rem << 32) | u64::from(*limb);
+    let q = cur / d64;
+    rem = cur % d64;
+    *limb = u32::try_from(q).unwrap_or(u32::MAX);
+  }
+  while limbs.last() == Some(&0) {
+    limbs.pop();
+  }
+  (num_bigint::BigUint::new(limbs), rem)
+}
+
 impl From<i64> for Integer {
   fn from(i: i64) -> Self {
     Self(Repr::Small(i))
@@ -415,21 +504,45 @@ impl PartialOrd for Integer {
 impl std::ops::Add for &Integer {
   type Output = Integer;
   fn add(self, other: Self) -> Integer {
-    self.binop(other, i64::checked_add, |a, b| a + b)
+    match (&self.0, &other.0) {
+      (Repr::Small(a), Repr::Small(b)) => match a.checked_add(*b) {
+        Some(r) => Integer(Repr::Small(r)),
+        None => Integer::from_big(BigInt::from(i128::from(*a) + i128::from(*b))),
+      },
+      (Repr::Big(a), Repr::Small(b)) => Integer::from_big(&**a + *b),
+      (Repr::Small(a), Repr::Big(b)) => Integer::from_big(*a + &**b),
+      (Repr::Big(a), Repr::Big(b)) => Integer::from_big(&**a + &**b),
+    }
   }
 }
 
 impl std::ops::Sub for &Integer {
   type Output = Integer;
   fn sub(self, other: Self) -> Integer {
-    self.binop(other, i64::checked_sub, |a, b| a - b)
+    match (&self.0, &other.0) {
+      (Repr::Small(a), Repr::Small(b)) => match a.checked_sub(*b) {
+        Some(r) => Integer(Repr::Small(r)),
+        None => Integer::from_big(BigInt::from(i128::from(*a) - i128::from(*b))),
+      },
+      (Repr::Big(a), Repr::Small(b)) => Integer::from_big(&**a - *b),
+      (Repr::Small(a), Repr::Big(b)) => Integer::from_big(*a - &**b),
+      (Repr::Big(a), Repr::Big(b)) => Integer::from_big(&**a - &**b),
+    }
   }
 }
 
 impl std::ops::Mul for &Integer {
   type Output = Integer;
   fn mul(self, other: Self) -> Integer {
-    self.binop(other, i64::checked_mul, |a, b| a * b)
+    match (&self.0, &other.0) {
+      (Repr::Small(a), Repr::Small(b)) => match a.checked_mul(*b) {
+        Some(r) => Integer(Repr::Small(r)),
+        None => Integer::from_big(BigInt::from(i128::from(*a) * i128::from(*b))),
+      },
+      (Repr::Big(a), Repr::Small(b)) => Integer::from_big(&**a * *b),
+      (Repr::Small(a), Repr::Big(b)) => Integer::from_big(*a * &**b),
+      (Repr::Big(a), Repr::Big(b)) => Integer::from_big(&**a * &**b),
+    }
   }
 }
 

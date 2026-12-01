@@ -11,6 +11,11 @@ use crate::gas::{Concat, GasArgs, HashOp, StrOp};
 use crate::machine::{Machine, len_int, word_int};
 use crate::value::Value::{self, Pact as V};
 
+#[inline]
+fn char_len(s: &str) -> usize {
+  if s.is_ascii() { s.len() } else { s.chars().count() }
+}
+
 pub(super) fn concat(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::List(l))] = args else {
     return m.args_error(cx, args);
@@ -18,41 +23,63 @@ pub(super) fn concat(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
   if l.is_empty() {
     return Ok(string(""));
   }
-  let mut parts = Vec::with_capacity(l.len());
+  let mut total_bytes = 0usize;
+  let mut total_chars = 0usize;
   for v in l.iter() {
-    parts.push(m.as_string(cx, v)?);
+    match v {
+      P::String(s) => {
+        total_bytes += s.len();
+        total_chars += char_len(s);
+      },
+      other => {
+        let _ = m.as_string(cx, other)?;
+      },
+    }
   }
-  let chars: usize = parts.iter().map(|p| p.chars().count()).sum();
   m.charge(
     cx.span,
-    GasArgs::Concat(Concat::TextList(len_int(chars), len_int(parts.len()))),
+    GasArgs::Concat(Concat::TextList(len_int(total_chars), len_int(l.len()))),
   )?;
-  Ok(string(parts.concat()))
+  let mut out = String::with_capacity(total_bytes);
+  for v in l.iter() {
+    if let P::String(s) = v {
+      out.push_str(s);
+    }
+  }
+  Ok(string(out))
 }
 
 pub(super) fn format(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [V(P::String(template)), V(P::List(items))] = args else {
     return m.args_error(cx, args);
   };
-  let parts: Vec<&str> = template.split("{}").collect();
+  let parts: smallvec::SmallVec<[&str; 8]> = template.split("{}").collect();
   if parts.len() == 1 {
-    m.charge_with(cx.span, || GasArgs::StrOp(StrOp::Parse(template.chars().count())))?;
+    m.charge_with(cx.span, || GasArgs::StrOp(StrOp::Parse(char_len(template))))?;
     return Ok(V(P::String(template.clone())));
   }
   if parts.len() > items.len() + 1 {
     return m.native_error(cx, "not enough arguments for template");
   }
-  let mut rendered = Vec::with_capacity(parts.len() - 1);
-  for v in items.iter().take(parts.len() - 1) {
-    rendered.push(match v {
-      P::String(s) => s.to_string(),
-      other => m.render_value(cx, other)?,
-    });
+  let needed = parts.len() - 1;
+  let mut rendered: smallvec::SmallVec<[std::borrow::Cow<'_, str>; 8]> = smallvec::SmallVec::with_capacity(needed);
+  let mut total_chars = 0usize;
+  let mut total_bytes = 0usize;
+  for p in &parts {
+    total_chars += char_len(p);
+    total_bytes += p.len();
   }
-  let total: usize =
-    parts.iter().map(|p| p.chars().count()).sum::<usize>() + rendered.iter().map(|p| p.chars().count()).sum::<usize>();
-  m.charge(cx.span, GasArgs::Concat(Concat::Text(len_int(total))))?;
-  let mut out = String::new();
+  for v in items.iter().take(needed) {
+    let s = match v {
+      P::String(s) => std::borrow::Cow::Borrowed(&**s),
+      other => std::borrow::Cow::Owned(m.render_value(cx, other)?),
+    };
+    total_chars += char_len(&s);
+    total_bytes += s.len();
+    rendered.push(s);
+  }
+  m.charge(cx.span, GasArgs::Concat(Concat::Text(len_int(total_chars))))?;
+  let mut out = String::with_capacity(total_bytes);
   for (i, p) in parts.iter().enumerate() {
     out.push_str(p);
     if let Some(r) = rendered.get(i) {
@@ -116,6 +143,7 @@ fn integer_bytes(v: &Integer) -> Vec<u8> {
 }
 
 pub(super) fn int_to_str(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
+  const HEX: &[u8; 16] = b"0123456789abcdef";
   let [V(P::Integer(base)), V(P::Integer(n))] = args else {
     return m.args_error(cx, args);
   };
@@ -124,6 +152,25 @@ pub(super) fn int_to_str(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result
   }
   let radix = base.to_i64().unwrap_or(0);
   if (2..=16).contains(&radix) {
+    if let Some(small) = n.to_i64() {
+      // Single-pass stack-buffer conversion for non-negative `i64`.
+      let rad = u64::try_from(radix).unwrap_or(10);
+      let mut cur = u64::try_from(small).unwrap_or(0);
+      let mut buf = [0u8; 64];
+      let mut pos = buf.len();
+      loop {
+        pos -= 1;
+        buf[pos] = HEX[usize::try_from(cur % rad).unwrap_or(0)];
+        cur /= rad;
+        if cur == 0 {
+          break;
+        }
+      }
+      let len = (buf.len() - pos) as u64;
+      m.charge(cx.span, GasArgs::Concat(Concat::Text(word_int(len))))?;
+      let text = std::str::from_utf8(&buf[pos..]).unwrap_or_default();
+      return Ok(string(text));
+    }
     let len = 1 + log_base(base, n);
     m.charge(cx.span, GasArgs::Concat(Concat::Text(word_int(len))))?;
     let mut digits = Vec::new();

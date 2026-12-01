@@ -1,11 +1,12 @@
 //! Arithmetic, comparison and rounding.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 use kda_pact_ir::Builtin;
 use kda_pact_num::{Decimal, Integer, Rounding};
-use kda_pact_value::{Object, PactValue as P};
+use kda_pact_value::PactValue as P;
 
 use super::{Cx, boolean};
 use crate::error::{EvalError, Result};
@@ -15,19 +16,19 @@ use crate::machine::len_int;
 use crate::value::Value::{self, Pact as V};
 
 /// Two numbers, the integer case kept apart and any mix promoted to
-/// decimals.
-enum Nums {
-  Ints(Integer, Integer),
-  Decs(Decimal, Decimal),
+/// decimals, borrowing operands without cloning whenever types match.
+enum Nums<'a> {
+  Ints(&'a Integer, &'a Integer),
+  Decs(Cow<'a, Decimal>, Cow<'a, Decimal>),
 }
 
-fn nums(args: &[Value]) -> Option<Nums> {
-  let dec = |i: &Integer| Decimal::from_integer(i.clone());
+fn nums(args: &[Value]) -> Option<Nums<'_>> {
+  let dec = |i: &Integer| Cow::Owned(Decimal::from_integer(i.clone()));
   Some(match args {
-    [V(P::Integer(a)), V(P::Integer(b))] => Nums::Ints(a.clone(), b.clone()),
-    [V(P::Decimal(a)), V(P::Decimal(b))] => Nums::Decs(a.clone(), b.clone()),
-    [V(P::Integer(a)), V(P::Decimal(b))] => Nums::Decs(dec(a), b.clone()),
-    [V(P::Decimal(a)), V(P::Integer(b))] => Nums::Decs(a.clone(), dec(b)),
+    [V(P::Integer(a)), V(P::Integer(b))] => Nums::Ints(a, b),
+    [V(P::Decimal(a)), V(P::Decimal(b))] => Nums::Decs(Cow::Borrowed(a), Cow::Borrowed(b)),
+    [V(P::Integer(a)), V(P::Decimal(b))] => Nums::Decs(dec(a), Cow::Borrowed(b)),
+    [V(P::Decimal(a)), V(P::Integer(b))] => Nums::Decs(Cow::Borrowed(a), dec(b)),
     _ => return None,
   })
 }
@@ -40,12 +41,17 @@ fn decimal(d: Decimal) -> Value {
   V(P::Decimal(d))
 }
 
+#[inline]
+fn char_len(s: &str) -> usize {
+  if s.is_ascii() { s.len() } else { s.chars().count() }
+}
+
 pub(super) fn add(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   if let Some(n) = nums(args) {
     return match n {
       Nums::Ints(a, b) => {
-        m.charge(cx.span, GasArgs::integer_op(IntOp::Add, &a, &b))?;
-        Ok(int(&a + &b))
+        m.charge(cx.span, GasArgs::integer_op(IntOp::Add, a, b))?;
+        Ok(int(a + b))
       },
       Nums::Decs(a, b) => {
         m.charge(cx.span, GasArgs::integer_op(IntOp::Add, a.mantissa(), b.mantissa()))?;
@@ -56,20 +62,24 @@ pub(super) fn add(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
   match args {
     [V(P::String(a)), V(P::String(b))] => {
       m.charge_with(cx.span, || {
-        GasArgs::Concat(Concat::Text(len_int(a.chars().count() + b.chars().count())))
+        GasArgs::Concat(Concat::Text(len_int(char_len(a) + char_len(b))))
       })?;
-      Ok(V(P::String(format!("{a}{b}").into())))
+      let mut out = String::with_capacity(a.len() + b.len());
+      out.push_str(a);
+      out.push_str(b);
+      Ok(V(P::String(out.into())))
     },
     [V(P::Object(a)), V(P::Object(b))] => {
       m.charge(cx.span, GasArgs::Concat(Concat::Object(len_int(a.len() + b.len()))))?;
-      // Left-biased union: a later duplicate replaces an earlier one, so
-      // the right object goes first.
-      let fields = b.iter().chain(a.iter()).map(|(k, v)| (k.clone(), v.clone()));
-      Ok(V(P::Object(Arc::new(Object::from_fields(fields)))))
+      // Left-biased union in linear time over two sorted objects.
+      Ok(V(P::Object(Arc::new(a.merge_left_biased(b)))))
     },
     [V(P::List(a)), V(P::List(b))] => {
       m.charge(cx.span, GasArgs::Concat(Concat::List(len_int(a.len() + b.len()))))?;
-      Ok(V(P::List(a.iter().chain(b.iter()).cloned().collect())))
+      let mut out = Vec::with_capacity(a.len() + b.len());
+      out.extend_from_slice(a);
+      out.extend_from_slice(b);
+      Ok(V(P::List(out.into())))
     },
     _ => m.args_error(cx, args),
   }
@@ -78,8 +88,8 @@ pub(super) fn add(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
 pub(super) fn sub(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match nums(args) {
     Some(Nums::Ints(a, b)) => {
-      m.charge(cx.span, GasArgs::integer_op(IntOp::Sub, &a, &b))?;
-      Ok(int(&a - &b))
+      m.charge(cx.span, GasArgs::integer_op(IntOp::Sub, a, b))?;
+      Ok(int(a - b))
     },
     Some(Nums::Decs(a, b)) => {
       m.charge(cx.span, GasArgs::integer_op(IntOp::Sub, a.mantissa(), b.mantissa()))?;
@@ -92,8 +102,8 @@ pub(super) fn sub(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
 pub(super) fn mul(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match nums(args) {
     Some(Nums::Ints(a, b)) => {
-      m.charge(cx.span, GasArgs::integer_op(IntOp::Mul, &a, &b))?;
-      Ok(int(&a * &b))
+      m.charge(cx.span, GasArgs::integer_op(IntOp::Mul, a, b))?;
+      Ok(int(a * b))
     },
     Some(Nums::Decs(a, b)) => {
       m.charge(cx.span, GasArgs::integer_op(IntOp::Mul, a.mantissa(), b.mantissa()))?;
@@ -109,8 +119,8 @@ pub(super) fn div(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
       if b.is_zero() {
         return m.fail(cx.span, EvalError::Arithmetic("div by zero".into()));
       }
-      m.charge(cx.span, GasArgs::integer_op(IntOp::Div, &a, &b))?;
-      match a.div_floor(&b) {
+      m.charge(cx.span, GasArgs::integer_op(IntOp::Div, a, b))?;
+      match a.div_floor(b) {
         Some(q) => Ok(int(q)),
         None => m.fail(cx.span, EvalError::Arithmetic("div by zero".into())),
       }
@@ -148,14 +158,14 @@ pub(super) fn abs(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
 pub(super) fn pow(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match nums(args) {
     Some(Nums::Ints(a, b)) => {
-      m.charge(cx.span, GasArgs::integer_op(IntOp::Pow, &a, &b))?;
+      m.charge(cx.span, GasArgs::integer_op(IntOp::Pow, a, b))?;
       if b.signum() < 0 {
         return m.fail(
           cx.span,
           EvalError::Arithmetic("negative exponent in integer power".into()),
         );
       }
-      match int_pow(&a, &b) {
+      match int_pow(a, b) {
         Some(r) => Ok(int(r)),
         // A power this large exhausts the reference's memory.
         None => m.fail(cx.span, EvalError::UnknownException("arithmetic overflow".into())),
@@ -344,10 +354,13 @@ pub(super) fn log(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
     return m.args_error(cx, args);
   };
   let (base, x) = match &n {
-    Nums::Ints(b, x) => (Decimal::from_integer(b.clone()), Decimal::from_integer(x.clone())),
-    Nums::Decs(b, x) => (b.clone(), x.clone()),
+    Nums::Ints(b, x) => (
+      Cow::Owned(Decimal::from_integer((*b).clone())),
+      Cow::Owned(Decimal::from_integer((*x).clone())),
+    ),
+    Nums::Decs(b, x) => (Cow::Borrowed(b.as_ref()), Cow::Borrowed(x.as_ref())),
   };
-  if base == Decimal::from_integer(Integer::ONE) {
+  if *base == Decimal::from_integer(Integer::ONE) {
     return arithmetic(m, cx, "Base 1 not supported");
   }
   if base.mantissa().signum() < 0 {
@@ -356,9 +369,9 @@ pub(super) fn log(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
   if x.mantissa().signum() <= 0 {
     return arithmetic(m, cx, "Non-positive log argument");
   }
-  let (priced_base, priced_x) = match n {
-    Nums::Ints(b, x) => (b, x),
-    Nums::Decs(b, x) => (ceiling(&b), ceiling(&x)),
+  let (priced_base, priced_x) = match &n {
+    Nums::Ints(b, x) => (Cow::Borrowed(*b), Cow::Borrowed(*x)),
+    Nums::Decs(b, x) => (Cow::Owned(ceiling(b)), Cow::Owned(ceiling(x))),
   };
   m.charge(
     cx.span,

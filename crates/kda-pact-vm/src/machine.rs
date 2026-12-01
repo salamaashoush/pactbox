@@ -22,7 +22,7 @@ use crate::compile::{Code, CodeCache, FormNode, Function, Node, NodeId};
 use crate::coverage::Coverage;
 use crate::env::{Flag, TxEnv};
 use crate::error::{Callee, ErrorKind, EvalError, Invariant, PactError, Result, UserError};
-use crate::gas::{self, Concat, GasArgs, GasLogEntry, GasMeter, ModuleOp};
+use crate::gas::{self, Comparison, Concat, GasArgs, GasLogEntry, GasMeter, IntOp, ModuleOp, ObjOp};
 use crate::host::HostNatives;
 use crate::sizeof::Sizer;
 use crate::state::{FrameKind, MergeMemo, StackFrame, State};
@@ -319,7 +319,7 @@ impl Machine {
   /// The call site `span` is reported as when it is not its own: inside a
   /// native applied away from where it was written, the native's span
   /// stands for its call site.
-  fn mapped_site(&self, span: &Span) -> Option<Span> {
+  pub(crate) fn mapped_site(&self, span: &Span) -> Option<Span> {
     match &self.log_site {
       Some((native, site)) if span == native => Some(site.clone()),
       _ => None,
@@ -449,6 +449,8 @@ impl Machine {
       },
       Node::App { func, args } => self.eval_app(code, span, *func, args, env),
       Node::CallNative { native, func, args } => self.eval_call_native(code, span, *native, *func, args, env),
+      Node::CallNative1 { native, func, arg } => self.eval_call_native1(code, span, *native, *func, *arg, env),
+      Node::CallNative2 { native, func, a, b } => self.eval_call_native2(code, span, *native, *func, *a, *b, env),
       Node::Sequence(a, b) => {
         let v = self.eval(code, *a, env)?;
         self.enforce_saturated(span, &v)?;
@@ -473,6 +475,17 @@ impl Machine {
           out.push((f.clone(), self.pact_value(span, v)?));
         }
         Ok(Value::Pact(PactValue::Object(Arc::new(Object::from_fields(out)))))
+      },
+      Node::ObjectSorted(fields) => {
+        self.charge_with(span, || GasArgs::Concat(Concat::Object(len_int(fields.len()))))?;
+        let mut out = Vec::with_capacity(fields.len());
+        for (f, e) in fields {
+          let v = self.eval(code, *e, env)?;
+          out.push((f.clone(), self.pact_value(span, v)?));
+        }
+        Ok(Value::Pact(PactValue::Object(Arc::new(Object::from_sorted_unique(
+          out,
+        )))))
       },
       Node::Form(form) => self.eval_form(code, span, form, env),
     }
@@ -614,11 +627,10 @@ impl Machine {
 
   fn eval_app(&mut self, code: &Rc<Code>, span: &Span, func: NodeId, args: &[NodeId], env: &Env) -> Result<Value> {
     if let Node::TopLevel(fqn, index) = code.node(func)
-      && let Some(def) = code.resolve(&self.state.loaded.defs, *index, fqn)
-      && matches!(def.view(), DefView::Defun(_))
+      && let Some((def, compiled)) = code.resolve_defun(&self.state.loaded.defs, *index, fqn, &mut self.code)
     {
       // What evaluating the name and applying its closure does, without
-      // the closure.
+      // the closure or repeated CodeCache lookups.
       if let Some(c) = &self.coverage {
         c.expr(code.span(func));
       }
@@ -628,7 +640,7 @@ impl Machine {
       }
       let mapped = self.mapped_site(span);
       let site = mapped.as_ref().unwrap_or(span);
-      return self.apply_defun(site, None, fqn, &def, &env.ctx, vals);
+      return self.apply_defun_with_code(site, None, fqn, &def, compiled, &env.ctx, vals);
     }
     let f = self.eval(code, func, env)?;
     let clo = match f {
@@ -664,7 +676,110 @@ impl Machine {
     }
     let mapped = self.mapped_site(span);
     let site = mapped.as_ref().unwrap_or(span);
-    self.call_core(native, &vals, &env.ctx, native_span, site)
+    self.call_core(native, &mut vals, &env.ctx, native_span, site)
+  }
+
+  /// Unary saturated native call without `SmallVec` or boxed node slice.
+  fn eval_call_native1(
+    &mut self,
+    code: &Rc<Code>,
+    span: &Span,
+    native: Builtin,
+    func: NodeId,
+    arg: NodeId,
+    env: &Env,
+  ) -> Result<Value> {
+    let native_span = code.span(func);
+    if let Some(c) = &self.coverage {
+      c.expr(native_span);
+    }
+    let mut val = [self.eval(code, arg, env)?];
+    let mapped = self.mapped_site(span);
+    let site = mapped.as_ref().unwrap_or(span);
+    self.call_core(native, &mut val, &env.ctx, native_span, site)
+  }
+
+  /// Binary saturated native call with inline superinstruction fast paths for
+  /// integer arithmetic, comparisons, and object field lookup (`at`), charging
+  /// identical gas and logging at the exact same call site.
+  #[expect(clippy::too_many_arguments, reason = "hot-path binary superinstruction evaluator")]
+  fn eval_call_native2(
+    &mut self,
+    code: &Rc<Code>,
+    span: &Span,
+    native: Builtin,
+    func: NodeId,
+    a: NodeId,
+    b: NodeId,
+    env: &Env,
+  ) -> Result<Value> {
+    let native_span = code.span(func);
+    if let Some(c) = &self.coverage {
+      c.expr(native_span);
+    }
+    let lhs = self.eval(code, a, env)?;
+    let rhs = self.eval(code, b, env)?;
+    let mapped = self.mapped_site(span);
+    let site = mapped.as_ref().unwrap_or(span);
+    match (native, &lhs, &rhs) {
+      (Builtin::Add, Value::Pact(PactValue::Integer(x)), Value::Pact(PactValue::Integer(y))) => {
+        self.charge_logged(native_span, site, GasArgs::Native(Builtin::Add))?;
+        self.charge_logged(native_span, site, GasArgs::integer_op(IntOp::Add, x, y))?;
+        return Ok(Value::Pact(PactValue::Integer(x + y)));
+      },
+      (Builtin::Sub, Value::Pact(PactValue::Integer(x)), Value::Pact(PactValue::Integer(y))) => {
+        self.charge_logged(native_span, site, GasArgs::Native(Builtin::Sub))?;
+        self.charge_logged(native_span, site, GasArgs::integer_op(IntOp::Sub, x, y))?;
+        return Ok(Value::Pact(PactValue::Integer(x - y)));
+      },
+      (Builtin::Multiply, Value::Pact(PactValue::Integer(x)), Value::Pact(PactValue::Integer(y))) => {
+        self.charge_logged(native_span, site, GasArgs::Native(Builtin::Multiply))?;
+        self.charge_logged(native_span, site, GasArgs::integer_op(IntOp::Mul, x, y))?;
+        return Ok(Value::Pact(PactValue::Integer(x * y)));
+      },
+      (Builtin::Mod, Value::Pact(PactValue::Integer(x)), Value::Pact(PactValue::Integer(y))) if !y.is_zero() => {
+        self.charge_logged(native_span, site, GasArgs::Native(Builtin::Mod))?;
+        if let Some(rem) = x.mod_floor(y) {
+          return Ok(Value::Pact(PactValue::Integer(rem)));
+        }
+      },
+      (Builtin::Eq | Builtin::Neq, Value::Pact(PactValue::Integer(x)), Value::Pact(PactValue::Integer(y))) => {
+        self.charge_logged(native_span, site, GasArgs::Native(native))?;
+        self.charge_logged(native_span, site, GasArgs::Comparison(Comparison::Int(x, y)))?;
+        let eq = x == y;
+        return Ok(Value::Pact(PactValue::Bool(if native == Builtin::Eq {
+          eq
+        } else {
+          !eq
+        })));
+      },
+      (
+        Builtin::Lt | Builtin::Leq | Builtin::Gt | Builtin::Geq,
+        Value::Pact(PactValue::Integer(x)),
+        Value::Pact(PactValue::Integer(y)),
+      ) => {
+        self.charge_logged(native_span, site, GasArgs::Native(native))?;
+        self.charge_logged(native_span, site, GasArgs::Comparison(Comparison::Int(x, y)))?;
+        let res = match native {
+          Builtin::Lt => x < y,
+          Builtin::Leq => x <= y,
+          Builtin::Gt => x > y,
+          _ => x >= y,
+        };
+        return Ok(Value::Pact(PactValue::Bool(res)));
+      },
+      (Builtin::At, Value::Pact(PactValue::String(field)), Value::Pact(PactValue::Object(obj))) => {
+        self.charge_logged(native_span, site, GasArgs::Native(Builtin::At))?;
+        self.charge_logged(native_span, site, GasArgs::ObjOp(ObjOp::Lookup(field, obj.len())))?;
+        return match obj.get(field) {
+          Some(v) => Ok(Value::Pact(v.clone())),
+          None => self.fail(native_span, EvalError::ObjectIsMissingField(field.clone(), obj.clone())),
+        };
+      },
+      _ => {},
+    }
+    let mut vals = [lhs, rhs];
+    self.call_core(native, &mut vals, &env.ctx, native_span, site)
   }
 
   // Application.
@@ -741,6 +856,23 @@ impl Machine {
     ctx: &Rc<Ctx>,
     args: Args,
   ) -> Result<Value> {
+    self.apply_defun_with_code(site, clo, fqn, def, None, ctx, args)
+  }
+
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "internal defun application helper with optional cached code"
+  )]
+  pub(crate) fn apply_defun_with_code(
+    &mut self,
+    site: &Span,
+    clo: Option<&Rc<Closure>>,
+    fqn: &FullyQualifiedName,
+    def: &DefRef,
+    cached_code: Option<Rc<Code>>,
+    ctx: &Rc<Ctx>,
+    args: Args,
+  ) -> Result<Value> {
     let DefView::Defun(defun) = def.view() else {
       return self.invariant(&Span::default(), Invariant::ExpectedDefun(fqn.clone()));
     };
@@ -757,7 +889,10 @@ impl Machine {
         self.charge_logged(span, site, GasArgs::ApplyLam(Some(fqn), n))?;
       }
       let pvs = self.check_args(span, site, params, args)?;
-      let code = self.def_code(span, def, BodySel::Main)?;
+      let code = match cached_code {
+        Some(c) => c,
+        None => self.def_code(span, def, BodySel::Main)?,
+      };
       let base = self.push_frame_slots(&code.entry, pvs.iter().cloned().map(Value::Pact), &[]);
       let frame = StackFrame {
         name: fqn.clone(),
@@ -785,7 +920,10 @@ impl Machine {
     }
     self.charge_logged(span, site, GasArgs::ApplyLam(Some(fqn), n))?;
     let pvs = self.check_args(span, site, params, args)?;
-    let code = self.def_code(span, def, BodySel::Main)?;
+    let code = match cached_code {
+      Some(c) => c,
+      None => self.def_code(span, def, BodySel::Main)?,
+    };
     Ok(Value::Closure(Rc::new(Closure::Partial(PartialClosure {
       frame: Some(fqn.clone()),
       code,
@@ -923,13 +1061,13 @@ impl Machine {
   fn call_native_at(
     &mut self,
     native: &NativeFn,
-    args: Args,
+    mut args: Args,
     ctx: &Rc<Ctx>,
     span: &Span,
     site: &Span,
   ) -> Result<Value> {
     match native {
-      NativeFn::Core(b) => self.call_core(*b, &args, ctx, span, site),
+      NativeFn::Core(b) => self.call_core(*b, &mut args, ctx, span, site),
       NativeFn::Host(h) => match self.host.clone() {
         Some(host) => host.call(self, *h, args.into_vec(), ctx, span),
         None => self.invariant(span, Invariant::InvalidBoundVariable("host native".into())),
@@ -937,12 +1075,33 @@ impl Machine {
     }
   }
 
-  fn call_core(&mut self, b: Builtin, args: &[Value], ctx: &Rc<Ctx>, span: &Span, site: &Span) -> Result<Value> {
+  pub(crate) fn call_core(
+    &mut self,
+    b: Builtin,
+    args: &mut [Value],
+    ctx: &Rc<Ctx>,
+    span: &Span,
+    site: &Span,
+  ) -> Result<Value> {
     self.charge_logged(span, site, GasArgs::Native(b))?;
-    let outer = std::mem::replace(&mut self.log_site, (site != span).then(|| (span.clone(), site.clone())));
-    let r = crate::natives::call(self, b, args, ctx, span);
-    self.log_site = outer;
-    r
+    let needs_log_site = site != span && (self.gas.log.is_some() || may_reenter(b));
+    if needs_log_site {
+      let outer = self.log_site.replace((span.clone(), site.clone()));
+      let r = crate::natives::call(self, b, args, ctx, span);
+      self.log_site = outer;
+      r
+    } else {
+      let mut r = crate::natives::call(self, b, args, ctx, span);
+      if let Err(ref mut err) = r
+        && site != span
+        && err.call_site.is_none()
+        && err.span == *span
+        && matches!(err.kind, ErrorKind::Eval(EvalError::GasExceeded { .. }))
+      {
+        err.call_site = Some(site.clone());
+      }
+      r
+    }
   }
 
   fn apply_defpact(&mut self, site: &Span, d: &DefPactClosure, args: Args) -> Result<Value> {
@@ -988,14 +1147,43 @@ impl Machine {
     mut env: Env,
     span: &Span,
   ) -> Result<PactValue> {
-    let module = frame.name.module.clone();
-    let site = frame.span.clone();
-    called_from(&site, self.push_frame(span, frame))?;
-    if env.ctx.reentrant.contains(&module) && !self.flag(Flag::DisableReentrancyCheck) {
+    let reentrant = !env.ctx.reentrant.is_empty()
+      && env.ctx.reentrant.contains(&frame.name.module)
+      && !self.flag(Flag::DisableReentrancyCheck);
+    let recursing = self
+      .state
+      .stack
+      .iter()
+      .any(|f| f.name.name == frame.name.name && f.name.module == frame.name.module);
+    if recursing {
+      let site = frame.span;
+      return called_from(
+        &site,
+        self.fail(span, EvalError::RuntimeRecursionDetected(qualified(&frame.name))),
+      );
+    }
+    if let Some(c) = &self.coverage
+      && let Some(def) = self.state.loaded.defs.get(&frame.name)
+      && let Some(def_span) = def_span(def.view())
+    {
+      c.function(&frame.name, def_span);
+    }
+    self.state.stack.push(frame);
+    if reentrant {
       env.ctx = env.ctx.narrowed(Purity::ReadOnly);
     }
     let v = self.eval(code, body, &env)?;
-    called_from(&site, self.pop_frame(span, ret, v))
+    match self.pop_frame(span, ret, v) {
+      Ok(pv) => Ok(pv),
+      Err(mut e) => {
+        if e.call_site.is_none()
+          && let Some(top) = self.state.stack.last()
+        {
+          e.call_site = Some(top.span.clone());
+        }
+        Err(e)
+      },
+    }
   }
 
   pub(crate) fn push_frame(&mut self, span: &Span, frame: StackFrame) -> Result<()> {
@@ -1395,6 +1583,37 @@ pub(crate) fn native_name(m: &Machine, n: &NativeFn) -> &'static str {
     NativeFn::Core(b) => b.name(),
     NativeFn::Host(h) => m.host.as_ref().map_or("", |host| host.name(*h)),
   }
+}
+
+/// Whether builtin `b` can re-enter the evaluator (call a closure, user
+/// function, guard predicate, capability manager, or dynamic code). Leaf
+/// builtins never need `Machine::log_site` populated when the gas log is off.
+const fn may_reenter(b: Builtin) -> bool {
+  matches!(
+    b,
+    Builtin::Map
+      | Builtin::Filter
+      | Builtin::Zip
+      | Builtin::Fold
+      | Builtin::Bind
+      | Builtin::Compose
+      | Builtin::Cond
+      | Builtin::FoldDb
+      | Builtin::Select
+      | Builtin::SelectWithFields
+      | Builtin::WithDefaultRead
+      | Builtin::WithRead
+      | Builtin::AndQ
+      | Builtin::OrQ
+      | Builtin::Where
+      | Builtin::NotQ
+      | Builtin::EnforceGuard
+      | Builtin::EnforceKeyset
+      | Builtin::InstallCapability
+      | Builtin::RequireCapability
+      | Builtin::ComposeCapability
+      | Builtin::StaticRedeploy
+  )
 }
 
 /// A builtin by its source name, as keyset predicates name them; overloads
