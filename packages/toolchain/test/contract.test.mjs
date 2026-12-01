@@ -273,6 +273,103 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     lsp.free();
     lsp.free();
   });
+
+  test("remote surface, call builder, quicksign verifier, and sans-I/O remote deploy", () => {
+    const p = new tc.Playground();
+    const remoteManifest = [
+      "[project]",
+      'name = "demo"',
+      'namespace = "demo"',
+      'contracts = ["demo.pact"]',
+      "",
+      "[keysets.admin]",
+      'keys = ["admin"]',
+      'pred = "keys-all"',
+      "",
+      "[networks.testnet]",
+      'network-id = "testnet06"',
+      'url = "https://api.testnet06.chainweb.com"',
+      "chains = [0]",
+      'namespace = { principal = "admin" }',
+      `gas-payer = { account = "k:${SENDER00}", signer = "admin" }`,
+      'signers.admin = { keystore = "admin" }',
+    ].join("\n");
+    const remoteContract = [
+      "(module demo GOVERNANCE",
+      '  (defcap GOVERNANCE () (enforce-keyset "demo.admin"))',
+      "  (defun add:integer (a:integer b:integer) (+ a b))",
+      ")",
+    ].join("\n");
+    p.setFile("pact.toml", remoteManifest);
+    p.setFile("demo.pact", remoteContract);
+
+    // Without wallet key, remote network is usable but signer reports missing key.
+    let setup = p.deploySetup();
+    const remoteNet = setup.networks.find((n) => n.name === "testnet");
+    assert.ok(remoteNet && remoteNet.kind === "remote" && remoteNet.usable);
+    assert.equal(remoteNet.networkId, "testnet06");
+    assert.deepEqual(remoteNet.chains, [0]);
+    assert.ok(setup.signers.testnet[0].error !== null);
+
+    // After registering wallet key, signer resolves cleanly.
+    p.setSignerKeys({ admin: SENDER00 });
+    setup = p.deploySetup();
+    assert.equal(setup.signers.testnet[0].public, SENDER00);
+    assert.equal(setup.signers.testnet[0].error, null);
+
+    // surfaceFromSource + buildRemoteCall + verifyQuicksign + shownResult work without devnet.
+    const surface = p.surfaceFromSource("free.demo", "hash123", remoteContract, null);
+    assert.equal(surface.name, "free.demo");
+    assert.ok(surface.defs.some((d) => d.name === "add" && d.kind === "defun"));
+
+    const built = p.buildRemoteCall(
+      {
+        chain: 0,
+        module: "free.demo",
+        function: "add",
+        args: ["2", "3"],
+        mode: "build",
+        sender: `k:${SENDER00}`,
+        signers: [{ public: SENDER00, caps: [{ name: "coin.GAS", args: [] }] }],
+      },
+      remoteContract,
+      "testnet06",
+      1_700_000_000_000,
+      null,
+    );
+    assert.equal(built.call, "(free.demo.add 2 3)");
+    assert.equal(JSON.parse(JSON.parse(built.command).cmd).networkId, "testnet06");
+
+    const wallet = new dwNative.DevWallet("testnet06");
+    wallet.allowNetwork("testnet06", true);
+    const sealed = dwNative.sealKey("admin", SENDER00_SECRET, "pass");
+    wallet.unlock(sealed, "pass");
+    const verified = p.verifyQuicksign(built.request, wallet.sign(built.request, [true]));
+    assert.equal(verified.chain, 0);
+    assert.ok(verified.hash.length > 0);
+    assert.ok(verified.command.includes('"sigs"'));
+
+    const shown = p.shownResult(
+      JSON.stringify({
+        gas: 42,
+        result: { status: "success", data: { int: 5 } },
+        reqKey: verified.hash,
+        logs: "wsATyGqckuIvlm89hhd2j4t6RMkCrcwJe_oeCYr7Th8",
+        metaData: null,
+        continuation: null,
+        txId: null,
+      }),
+    );
+    assert.equal(shown.value, "5");
+    assert.equal(shown.gas, 42);
+
+    // Sans-I/O remote deploy dry-run yields a local probe request first.
+    const halt = p.remoteDeployBegin("testnet", "", "genesis0", true, 1_700_000_000_000);
+    assert.ok("need" in halt);
+    assert.equal(halt.need.kind, "local");
+    assert.equal(halt.need.chain, 0);
+    p.free();
+  });
 });
 
 const isNodeAddon = basename(dir) === "node";

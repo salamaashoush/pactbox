@@ -16,7 +16,7 @@ export default defineConfig({
   },
   optimizeDeps: {
     // Keep wasm loaders unbundled so `new URL("./wasm/*.wasm", import.meta.url)` resolves cleanly.
-    exclude: ["@pact-toolbox/toolchain-wasm", "@pact-toolbox/dev-wallet"],
+    exclude: ["@pact-toolbox/toolchain-wasm", "@pact-toolbox/dev-wallet", "@pact-toolbox/wasm"],
   },
   resolve: {
     // The linked barq packages resolve their imports from the barq checkout;

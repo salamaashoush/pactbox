@@ -18,12 +18,17 @@ import type {
   NativeTestHost,
   OutlineModule,
   PublicNetwork,
+  RemoteCallBuilt,
+  RemoteDeployAnswer,
+  RemoteDeployHalt,
   RunResult,
   ScaffoldFile,
+  Shown,
   SubmitAnswer,
   Surface,
   TableRows,
   TestUnit,
+  VerifiedCommand,
 } from "./native.js";
 
 export {
@@ -56,6 +61,10 @@ export type {
   Position,
   PublicNetwork,
   RawInspected,
+  RemoteCallBuilt,
+  RemoteDeployAnswer,
+  RemoteDeployHalt,
+  RemoteDeployNeed,
   RunResult,
   ScaffoldFile,
   Shown,
@@ -67,6 +76,7 @@ export type {
   TableRows,
   TestResult,
   TestUnit,
+  VerifiedCommand,
 } from "./native.js";
 
 /** A workspace of in-memory files with a REPL, checker, in-process network, deploy engine and codegen. */
@@ -114,6 +124,51 @@ export class Playground {
 
   deploySetup(): DeploySetup {
     return guarded(() => this.#inner.deploySetup());
+  }
+
+  setSignerKeys(keys: Readonly<Record<string, string>>): void {
+    guarded(() => this.#inner.setSignerKeys(keys));
+  }
+
+  remoteDeployBegin(
+    network: string,
+    journal = "",
+    genesis = "",
+    dryRun = false,
+    nowMs = Date.now(),
+  ): RemoteDeployHalt {
+    return guarded(() => this.#inner.remoteDeployBegin(network, journal, genesis, dryRun, nowMs));
+  }
+
+  remoteDeployAnswer(answer: RemoteDeployAnswer, nowMs = Date.now()): RemoteDeployHalt {
+    return guarded(() => this.#inner.remoteDeployAnswer(answer, nowMs));
+  }
+
+  surfaceFromSource(
+    name: string,
+    hash: string,
+    code: string,
+    deps: Readonly<Record<string, string>> | null = null,
+  ): Surface {
+    return guarded(() => this.#inner.surfaceFromSource(name, hash, code, deps));
+  }
+
+  buildRemoteCall(
+    request: CallRequest,
+    code: string,
+    networkId: string,
+    nowMs = Date.now(),
+    deps: Readonly<Record<string, string>> | null = null,
+  ): RemoteCallBuilt {
+    return guarded(() => this.#inner.buildRemoteCall(request, code, networkId, nowMs, deps));
+  }
+
+  shownResult(resultJson: string): Shown {
+    return guarded(() => this.#inner.shownResult(resultJson));
+  }
+
+  verifyQuicksign(request: string, response: string): VerifiedCommand {
+    return guarded(() => this.#inner.verifyQuicksign(request, response));
   }
 
   devAccounts(): DevNetwork {

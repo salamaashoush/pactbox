@@ -94,8 +94,33 @@ export interface StepProgress {
 export type DeployHalt = { readonly progress: readonly StepProgress[]; readonly sign: { readonly step: string; readonly chains: readonly number[]; readonly keys: readonly string[]; readonly request: string } } | { readonly progress: readonly StepProgress[]; readonly done: DeployReport };
 
 export interface DeploySetup {
-  readonly networks: readonly { readonly name: string; readonly kind: "local" | "remote"; readonly detail: string; readonly usable: boolean; readonly reason: string | null }[];
+  readonly networks: readonly { readonly name: string; readonly kind: "local" | "remote"; readonly detail: string; readonly networkId: string; readonly url: string | null; readonly chains: readonly number[]; readonly usable: boolean; readonly reason: string | null }[];
   readonly signers: Readonly<Record<string, readonly { readonly name: string; readonly source: string; readonly public: string | null; readonly error: string | null }[]>>;
+}
+
+/** What the sans-I/O remote deploy engine asks the browser driver to perform. */
+export type RemoteDeployNeed = { readonly kind: "local"; readonly chain: number; readonly command: string; readonly preflight: boolean } | { readonly kind: "send"; readonly chain: number; readonly command: string } | { readonly kind: "poll"; readonly chain: number; readonly keys: readonly string[]; readonly attempt: number } | { readonly kind: "sign"; readonly step: string; readonly chains: readonly number[]; readonly keys: readonly string[]; readonly request: string };
+
+/** Journal lines to persist, step progress, and either the next request or the final report. */
+export type RemoteDeployHalt = { readonly records: readonly string[]; readonly progress: readonly StepProgress[]; readonly need: RemoteDeployNeed } | { readonly records: readonly string[]; readonly progress: readonly StepProgress[]; readonly done: DeployReport };
+
+/** The browser driver's answer to a `RemoteDeployNeed`. */
+export type RemoteDeployAnswer = { readonly kind: "local"; readonly ok: true; readonly result: string } | { readonly kind: "local"; readonly ok: false; readonly error: string } | { readonly kind: "send"; readonly ok: true; readonly keys: readonly string[] } | { readonly kind: "send"; readonly ok: false; readonly error: string } | { readonly kind: "poll"; readonly ok: true; readonly results: readonly string[] } | { readonly kind: "poll"; readonly ok: false; readonly error: string } | { readonly kind: "sign"; readonly response: string };
+
+/** A typed call built against remote module source for any Chainweb network. */
+export interface RemoteCallBuilt {
+  readonly code: string;
+  readonly call: string;
+  readonly data: Record<string, unknown>;
+  readonly command: string;
+  readonly request: string;
+}
+
+/** A signed command whose KIP-15 quicksign signatures were verified in Rust. */
+export interface VerifiedCommand {
+  readonly command: string;
+  readonly hash: string;
+  readonly chain: number;
 }
 
 export interface DevAccount {
@@ -258,6 +283,13 @@ export declare class Playground {
   deployBegin(network: string): DeployHalt;
   deployAnswer(response: string): DeployHalt;
   deploySetup(): DeploySetup;
+  setSignerKeys(keys: Readonly<Record<string, string>>): void;
+  remoteDeployBegin(network: string, journal: string, genesis: string, dryRun: boolean, nowMs: number): RemoteDeployHalt;
+  remoteDeployAnswer(answer: RemoteDeployAnswer, nowMs: number): RemoteDeployHalt;
+  surfaceFromSource(name: string, hash: string, code: string, deps: Readonly<Record<string, string>> | null): Surface;
+  buildRemoteCall(request: CallRequest, code: string, networkId: string, nowMs: number, deps: Readonly<Record<string, string>> | null): RemoteCallBuilt;
+  shownResult(resultJson: string): Shown;
+  verifyQuicksign(request: string, response: string): VerifiedCommand;
   devAccounts(): DevNetwork;
   plan(network: string): DeployReport;
   resetNetwork(): void;

@@ -125,6 +125,18 @@ import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
 import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
 import { FUND_AMOUNT, WalletView, approveSigning } from "@pact-toolbox/wallet-ui";
+import {
+  type RemoteTarget,
+  clearRemoteCache,
+  discoverNode,
+  remoteCall,
+  remoteDeploy,
+  remoteDescribe,
+  remoteFund,
+  remoteModules,
+  remoteRead,
+  remoteSurface,
+} from "./pact/remote.ts";
 import { deployWith, sendCall } from "./pact/signing.ts";
 import { literal } from "./pact/modules.ts";
 import { TransactionsPanel } from "./views/TransactionsPanel.tsx";
@@ -194,7 +206,7 @@ type Pick = "example" | "chain" | "account" | "module" | "network";
 type Target =
   | { kind: "local" }
   | { kind: "public"; id: string; count: number }
-  | { kind: "custom"; url: string };
+  | { kind: "custom"; url: string; id: string; chains: readonly number[] };
 
 const PICKS: Record<Pick, { title: string; placeholder: string }> = {
   example: { title: "Open example", placeholder: "Open an example" },
@@ -347,7 +359,17 @@ function Playground() {
   /** The wallet's own keys it holds open, which sign beside the development accounts. */
   const [walletKeys, setWalletKeys] = createSignal<readonly HeldKey[]>([]);
   onCleanup(
-    wallet.onChange(() => setWalletKeys(wallet.held.filter((k) => !k.dev))),
+    wallet.onChange(() => {
+      const held = wallet.held.filter((k) => !k.dev);
+      setWalletKeys(held);
+      const map: Record<string, string> = {};
+      for (const k of held) map[k.name] = k.public;
+      void session
+        .call("setSignerKeys", [map])
+        .then(() => session.call("deploySetup", []))
+        .then((nextSetup) => setSetup(nextSetup))
+        .catch(() => {});
+    }),
   );
   registerPact(async () =>
     (await session.call("builtinPages", [])).map(([name]) => name),
@@ -791,10 +813,19 @@ function Playground() {
     }
   }
 
+  /** Resolves the currently selected deploy network entry from `setup()`. */
+  function selectedDeployNetwork() {
+    const s = setup();
+    if (s === undefined || !("networks" in s)) return undefined;
+    const chosen = deployNetwork();
+    if (chosen === "") return s.networks.find((n) => n.kind === "local") ?? s.networks[0];
+    return s.networks.find((n) => n.name === chosen);
+  }
+
   /**
-   * Deploys the workspace's project to the session's in-browser network,
-   * which keeps what earlier deploys sent, so a second deploy upgrades or
-   * skips. A trap starts the session over, and its network with it.
+   * Deploys the workspace's project to the chosen local or remote network.
+   * Local deploys run in the session worker; remote deploys run the sans-I/O
+   * Rust engine with IndexedDB journal persistence and browser wallet signing.
    */
   function deploy(): void {
     if (!fs.exists("pact.toml")) {
@@ -806,10 +837,43 @@ function Playground() {
     void (async () => {
       try {
         await session.call("setFiles", [filesOf(fs)]);
-        // The plan first, so every step has its row before any lands.
-        const planned = await session.call("plan", [deployNetwork()]);
-        if ("outcomes" in planned) setReport(planned);
-        const next = await deployWith(session, wallet, deployNetwork(), land);
+        const chosenNet = selectedDeployNetwork();
+        let next: DeployReport;
+        if (chosenNet !== undefined && chosenNet.kind === "remote") {
+          const remoteTarget: RemoteTarget = {
+            id: chosenNet.networkId,
+            url: chosenNet.url ?? undefined,
+            chains: chosenNet.chains,
+          };
+          const projectName = (() => {
+            const dev = network();
+            return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
+          })();
+          const planned = await remoteDeploy(
+            session,
+            wallet,
+            chosenNet.name,
+            remoteTarget,
+            projectName,
+            true,
+            () => {},
+          );
+          if ("outcomes" in planned) setReport(planned);
+          next = await remoteDeploy(
+            session,
+            wallet,
+            chosenNet.name,
+            remoteTarget,
+            projectName,
+            false,
+            land,
+          );
+        } else {
+          // The plan first, so every step has its row before any lands.
+          const planned = await session.call("plan", [deployNetwork()]);
+          if ("outcomes" in planned) setReport(planned);
+          next = await deployWith(session, wallet, deployNetwork(), land);
+        }
         setReport(next);
         void collectDeployed(next);
         if ("outcomes" in next) {
@@ -831,13 +895,15 @@ function Playground() {
         } else {
           log("deploy", "error", next.error);
         }
+        clearRemoteCache();
+        surfaces.clear();
         setNetworkVersion(networkVersion() + 1);
         setLedger(ledger() + 1);
         await refreshNetwork();
       } catch (error) {
         const why =
           error instanceof SessionStopped ? error.message : String(error);
-        const text = `Stopped: ${why}. The session and its network started over.`;
+        const text = `Stopped: ${why}.`;
         setReport({ error: text });
         log("deploy", "error", text);
       } finally {
@@ -1136,10 +1202,45 @@ function Playground() {
       ? `the local network of ${current.project}`
       : "the playground's own network";
   };
+  const remoteTargetOf = (t: Target): RemoteTarget | undefined => {
+    if (t.kind === "local") return undefined;
+    if (t.kind === "public") {
+      return { id: t.id, chains: Array.from({ length: t.count }, (_, i) => i) };
+    }
+    return { id: t.id, url: t.url, chains: t.chains };
+  };
+
   const chains = () => {
+    const t = target();
+    if (t.kind === "public") return Array.from({ length: t.count }, (_, i) => i);
+    if (t.kind === "custom") return [...t.chains];
     const current = network();
     return current !== undefined && "chains" in current ? current.chains : [];
   };
+
+  function selectTarget(next: Target): void {
+    setTarget(next);
+    clearRemoteCache();
+    surfaces.clear();
+    const tabsToClose = [...chainDocs().keys(), ...pages().keys()];
+    if (tabsToClose.length > 0) closeTabs(tabsToClose);
+    for (const uri of served) {
+      client.notify("textDocument/didClose", { textDocument: { uri } });
+    }
+    served.clear();
+    const nextChains =
+      next.kind === "public"
+        ? Array.from({ length: next.count }, (_, i) => i)
+        : next.kind === "custom"
+          ? [...next.chains]
+          : (() => {
+              const current = network();
+              return current !== undefined && "chains" in current ? current.chains : [0];
+            })();
+    if (!nextChains.includes(chain())) setChain(nextChains[0] ?? 0);
+    setNetworkVersion(networkVersion() + 1);
+    setLedger(ledger() + 1);
+  }
 
   function toggle(key: keyof Settings, on: string, off: string) {
     return {
@@ -1304,9 +1405,14 @@ function Playground() {
             heading: "In the browser",
             actions: [
               {
-                label: `Local network, ${String(chains().length)} chains`,
+                label: `Local network, ${String(
+                  (() => {
+                    const current = network();
+                    return current !== undefined && "chains" in current ? current.chains.length : 2;
+                  })(),
+                )} chains`,
                 icon: mark(target().kind === "local"),
-                onSelect: () => setTarget({ kind: "local" }),
+                onSelect: () => selectTarget({ kind: "local" }),
               },
             ],
           },
@@ -1320,7 +1426,7 @@ function Playground() {
               ),
               keywords: [n.signable ? "testnet" : "mainnet"],
               onSelect: () =>
-                setTarget({ kind: "public", id: n.id, count: n.count }),
+                selectTarget({ kind: "public", id: n.id, count: n.count }),
             })),
           },
           {
@@ -1365,7 +1471,18 @@ function Playground() {
       },
     });
     const given = url?.value.trim() ?? "";
-    if (given !== "") setTarget({ kind: "custom", url: given });
+    if (given === "") return;
+    try {
+      const info = await discoverNode(given);
+      selectTarget({ kind: "custom", url: info.url, id: info.id, chains: info.chains });
+      toast(`Connected to ${info.id}`, {
+        description: `${String(info.chains.length)} chains at ${info.url}`,
+      });
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      log("network", "error", why);
+      toast("Could not reach node", { description: why });
+    }
   }
 
   /** The target in words, for the status bar. */
@@ -1374,7 +1491,7 @@ function Playground() {
     if (t.kind === "local")
       return `Local network · ${String(chains().length)} chains`;
     if (t.kind === "public") return `${t.id} · ${String(t.count)} chains`;
-    return t.url.replace(/^https?:\/\//, "");
+    return `${t.id} · ${t.url.replace(/^https?:\/\//, "")}`;
   }
 
   function tabs(): TabItem[] {
@@ -1398,10 +1515,20 @@ function Playground() {
     });
   }
 
+  function listModulesOn(at: number) {
+    const rt = remoteTargetOf(untrack(target));
+    return rt === undefined ? session.call("modules", [at]) : remoteModules(rt, at);
+  }
+
+  function describeModuleOn(at: number, name: string) {
+    const rt = remoteTargetOf(untrack(target));
+    return rt === undefined ? session.call("describe", [at, name]) : remoteDescribe(rt, at, name);
+  }
+
   /** Lists the chain's modules in a picker. */
   function chooseModule(): void {
     void (async () => {
-      const found = await session.call("modules", [chain()]);
+      const found = await listModulesOn(chain());
       if ("error" in found) {
         log("network", "error", found.error);
         toast("No modules", { description: found.error });
@@ -1412,7 +1539,6 @@ function Playground() {
     })();
   }
 
-  /** Opens `name`'s code as the chain holds it, read-only, in the language server. */
   /** Opens `name`'s code on `at` as the chain holds it, at `line` (zero-based) when given. */
   function openSource(at: number, name: string, line?: number): void {
     const id = chainTab(at, name);
@@ -1432,7 +1558,7 @@ function Playground() {
       return;
     }
     void (async () => {
-      const found = await session.call("describe", [at, name]);
+      const found = await describeModuleOn(at, name);
       if (!("code" in found)) {
         const why =
           "error" in found
@@ -1524,22 +1650,31 @@ function Playground() {
   async function callOn(
     request: CallRequest,
   ): Promise<{ answer: CallAnswer; recorded: Transaction }> {
+    const rt = remoteTargetOf(untrack(target));
     const answer =
-      request.mode === "send"
-        ? await sendCall(session, wallet, request)
-        : await session.call("call", [request]);
+      rt !== undefined
+        ? await remoteCall(session, wallet, rt, request)
+        : request.mode === "send"
+          ? await sendCall(session, wallet, request)
+          : await session.call("call", [request]);
     const recorded = fromCall(request, answer);
     record(recorded);
     if (request.mode === "send") setLedger(untrack(ledger) + 1);
     return { answer, recorded };
   }
 
-  /** Funds an account from the faucet the local network shares with testnet06. */
+  /** Funds an account from the local or testnet06 coin faucet. */
   async function fundFromFaucet(
     account: string,
     key: string,
     at: number,
   ): Promise<void> {
+    const rt = remoteTargetOf(untrack(target));
+    if (rt !== undefined) {
+      await remoteFund(rt, account, key, at, FUND_AMOUNT);
+      setLedger(untrack(ledger) + 1);
+      return;
+    }
     const answer = await session.call("fund", [at, account, key, FUND_AMOUNT]);
     setLedger(untrack(ledger) + 1);
     if ("error" in answer) throw new Error(answer.error);
@@ -1580,7 +1715,7 @@ function Playground() {
   /** Registers `name`'s code on `at` with the language server once, with what it depends on. */
   async function serve(at: number, name: string): Promise<void> {
     if (served.has(chainUri(at, name))) return;
-    const found = await session.call("describe", [at, name]);
+    const found = await describeModuleOn(at, name);
     if (!("code" in found)) return;
     serveModule(at, name, found.code);
     await serveDependencies(at, name);
@@ -1594,7 +1729,11 @@ function Playground() {
     const key = `${String(untrack(networkVersion))}/${String(at)}/${name}`;
     const held = surfaces.get(key);
     if (held !== undefined) return held;
-    const found = await session.call("surface", [at, name]);
+    const rt = remoteTargetOf(untrack(target));
+    const found =
+      rt === undefined
+        ? await session.call("surface", [at, name])
+        : await remoteSurface(session, rt, at, name);
     if ("error" in found) return undefined;
     surfaces.set(key, found);
     return found;
@@ -1604,12 +1743,14 @@ function Playground() {
     at: number,
     name: string,
   ): Promise<{ hash: string; code: string } | undefined> {
-    const found = await session.call("describe", [at, name]);
+    const found = await describeModuleOn(at, name);
     return "code" in found ? found : undefined;
   }
 
   /** A read through `/local` on `at`, as the page composes it. */
   function readOn(at: number, code: string): Promise<ChainResult> {
+    const rt = remoteTargetOf(untrack(target));
+    if (rt !== undefined) return remoteRead(rt, at, code);
     const request = JSON.stringify({
       code,
       publicMeta: { chainId: String(at), gasLimit: 150_000 },
@@ -1656,11 +1797,11 @@ function Playground() {
 
   /** Hands the language server the modules `name` implements and uses, as the chain holds them. */
   async function serveDependencies(at: number, name: string): Promise<void> {
-    const surface = await session.call("surface", [at, name]);
-    if ("error" in surface) return;
+    const surface = await surfaceOf(at, name);
+    if (surface === undefined) return;
     for (const dep of [...surface.implements, ...surface.uses]) {
       if (served.has(chainUri(at, dep))) continue;
-      const found = await session.call("describe", [at, dep]);
+      const found = await describeModuleOn(at, dep);
       if (!("code" in found)) continue;
       serveModule(at, dep, found.code);
       await serveDependencies(at, dep);
@@ -1717,7 +1858,30 @@ function Playground() {
     void (async () => {
       try {
         await session.call("setFiles", [filesOf(fs)]);
-        const next = await session.call("plan", [deployNetwork()]);
+        const chosenNet = selectedDeployNetwork();
+        let next: DeployReport;
+        if (chosenNet !== undefined && chosenNet.kind === "remote") {
+          const remoteTarget: RemoteTarget = {
+            id: chosenNet.networkId,
+            url: chosenNet.url ?? undefined,
+            chains: chosenNet.chains,
+          };
+          const projectName = (() => {
+            const dev = network();
+            return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
+          })();
+          next = await remoteDeploy(
+            session,
+            wallet,
+            chosenNet.name,
+            remoteTarget,
+            projectName,
+            true,
+            () => {},
+          );
+        } else {
+          next = await session.call("plan", [deployNetwork()]);
+        }
         setReport(next);
         if ("error" in next) log("plan", "error", next.error);
         else {
@@ -1919,39 +2083,18 @@ function Playground() {
                 role="region"
                 aria-label="Modules"
               >
-                <Show when={target().kind !== "local"}>
-                  <div class={place.padded}>
-                    <EmptyState
-                      placement="section"
-                      icon={<Network />}
-                      heading={`Reading ${targetText()}`}
-                      description="A real network is read through the toolchain's one Rust client with a fetch transport, which the playground is not built with yet. The local network stays a pick away in the status bar."
-                      actions={
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => setTarget({ kind: "local" })}
-                        >
-                          Back to the local network
-                        </Button>
-                      }
-                    />
-                  </div>
-                </Show>
-                <Show when={target().kind === "local"}>
-                  <ModulesView
-                    chains={chains()}
-                    chain={chain()}
-                    version={networkVersion()}
-                    modules={async (at) => {
-                      const found = await session.call("modules", [at]);
-                      if ("error" in found) throw new Error(found.error);
-                      return found.modules;
-                    }}
-                    surface={surfaceOf}
-                    onOpen={openPage}
-                  />
-                </Show>
+                <ModulesView
+                  chains={chains()}
+                  chain={chain()}
+                  version={networkVersion()}
+                  modules={async (at) => {
+                    const found = await listModulesOn(at);
+                    if ("error" in found) throw new Error(found.error);
+                    return found.modules;
+                  }}
+                  surface={surfaceOf}
+                  onOpen={openPage}
+                />
               </div>
               <div
                 class={shell.view}
@@ -2039,12 +2182,18 @@ function Playground() {
               >
                 <WalletView
                   wallet={wallet}
-                  accounts={accounts()}
+                  accounts={target().kind === "local" ? accounts() : []}
                   chains={chains()}
                   chain={chain()}
                   balances={balancesOf}
                   total={(values) => session.call("sumDecimals", [[...values]])}
-                  fund={target().kind === "local" ? fundFromFaucet : undefined}
+                  fund={
+                    target().kind === "local" ||
+                    (target().kind === "public" &&
+                      (target() as { id: string }).id === "testnet06")
+                      ? fundFromFaucet
+                      : undefined
+                  }
                   version={ledger()}
                 />
               </div>
@@ -2148,15 +2297,21 @@ function Playground() {
                           }
                           read={readOn}
                           revision={revision()}
-                          rows={(at, module, table, offset, limit) =>
-                            session.call("rows", [
+                          rows={async (at, module, table, offset, limit) => {
+                            if (untrack(target).kind !== "local") {
+                              return {
+                                error:
+                                  "Direct table scans are only available on the local in-browser network; use the module's read functions on remote networks.",
+                              };
+                            }
+                            return session.call("rows", [
                               at,
                               module,
                               table,
                               offset,
                               limit,
-                            ])
-                          }
+                            ]);
+                          }}
                           workspace={() =>
                             workspaceCopy(
                               untrack(pages).get(tab.id)?.name ?? "",

@@ -17,9 +17,9 @@ use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_network::{ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining, Network, NetworkConfig, prelude};
 use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
-  CodegenRuntime, DevAccount, Halt, Journal, KeyRing, LocalNetwork, NetworkKind, Plan, PlanInput, PlanOptions,
-  ProjectFiles, Record, Run, SignerSource, TargetModules, chain_modules, deploy_in_process, dev_accounts,
-  plan_in_process,
+  Chains, CodegenRuntime, DevAccount, Engine, Halt, Journal, Key, KeyRing, LocalNetwork, NetworkKind, Next, Plan,
+  PlanInput, PlanOptions, ProjectFiles, Record, Request, Response, Run, SignOutcome, SignerSource, TargetModules,
+  chain_modules, deploy_in_process, dev_accounts, plan_in_process,
 };
 use kda_pact_repl::check::{self, DiagnosticKind, Severity};
 use kda_pact_repl::files::{Files, Memory};
@@ -80,8 +80,12 @@ pub struct Playground {
   seen: usize,
   /// The in-process network deploys go to, with its journal.
   devnet: Option<Devnet>,
-  /// A deploy waiting for a wallet's signatures.
+  /// A local deploy waiting for a wallet's signatures.
   deploying: Option<Deploying>,
+  /// A remote deploy driven sans-I/O by browser fetch and wallets.
+  remote_deploying: Option<RemoteDeploying>,
+  /// Signer-name -> Ed25519 public key mappings supplied by connected browser wallets.
+  signer_keys: BTreeMap<String, String>,
 }
 
 impl Default for Playground {
@@ -96,6 +100,8 @@ impl Default for Playground {
       seen: 0,
       devnet: None,
       deploying: None,
+      remote_deploying: None,
+      signer_keys: BTreeMap::new(),
     }
   }
 }
@@ -224,7 +230,267 @@ impl Playground {
   ///
   /// Missing or invalid `pact.toml`.
   pub fn deploy_setup(&mut self) -> Result<Js> {
-    deploy_setup(&self.contents()).map_err(BindingError::toolchain)
+    deploy_setup(&self.contents(), &self.signer_keys).map_err(BindingError::toolchain)
+  }
+
+  /// Registers browser wallet public keys (`signerName -> publicKey`) used to
+  /// plan and sign remote deploys whose `pact.toml` signers come from a
+  /// keystore, env var, or external signer.
+  ///
+  /// # Errors
+  ///
+  /// Non-object `keys` or non-string entries.
+  pub fn set_signer_keys(&mut self, keys: &Js) -> Result<Js> {
+    let entries = keys.strings("keys")?;
+    self.signer_keys = entries.into_iter().collect();
+    Ok(Js::Undefined)
+  }
+
+  /// Starts a remote deploy (or dry-run plan) over the files' project using
+  /// the sans-I/O `Engine`. The browser drives the yielded `local`, `send`,
+  /// `poll`, and `sign` requests and persists every emitted journal line to
+  /// `IndexedDB` before sending.
+  ///
+  /// # Errors
+  ///
+  /// Invalid manifest, unknown/local network, malformed journal, or plan error.
+  pub fn remote_deploy_begin(
+    &mut self,
+    network: &Js,
+    journal_text: &Js,
+    genesis: &Js,
+    dry_run: &Js,
+    now_ms: &Js,
+  ) -> Result<Js> {
+    let network = network.text("network")?;
+    let journal_text = if journal_text.is_nullish() {
+      ""
+    } else {
+      journal_text.text("journal")?
+    };
+    let genesis = optional_str(genesis, "genesis")?;
+    let dry_run = if dry_run.is_nullish() {
+      false
+    } else {
+      dry_run.boolean("dryRun")?
+    };
+    let now = time_from_ms(now_ms, "nowMs")?;
+    let files = self.contents();
+    let project = ProjectFiles::from_memory(&files).map_err(|e| BindingError::toolchain(e.to_string()))?;
+    let (name, net) = project
+      .manifest
+      .networks
+      .iter()
+      .find(|(n, _)| n.as_str() == network)
+      .ok_or_else(|| BindingError::toolchain(format!("pact.toml has no network {network}")))?;
+    if !matches!(net.kind, NetworkKind::Remote(_)) {
+      return Err(BindingError::toolchain(format!("{network} is not a remote network")));
+    }
+    let project_name = project.manifest.project.as_ref().map_or("", |p| p.name.as_str());
+    let keys = remote_key_ring(project_name, net, &self.signer_keys).map_err(BindingError::toolchain)?;
+    let plan = build_plan(&project, name, &keys).map_err(BindingError::toolchain)?;
+    let journal = if journal_text.trim().is_empty() {
+      Journal::default()
+    } else {
+      Journal::parse(journal_text).map_err(|e| BindingError::toolchain(e.to_string()))?
+    };
+    let mut initial_records = Vec::new();
+    if journal.records.is_empty() && !dry_run {
+      initial_records.push(
+        Record::Network {
+          network_id: plan.network_id.clone(),
+          genesis: genesis.to_owned(),
+        }
+        .to_line(),
+      );
+    }
+    self.remote_deploying = Some(RemoteDeploying {
+      engine: Engine::new(plan, journal, dry_run, now),
+      asked: None,
+    });
+    self
+      .remote_deploy_step(now, initial_records)
+      .map_err(BindingError::toolchain)
+  }
+
+  /// Feeds the browser driver's answer for the last remote deploy request back
+  /// into the sans-I/O `Engine` and advances to the next request or report.
+  ///
+  /// # Errors
+  ///
+  /// No remote deploy in progress or malformed answer object.
+  pub fn remote_deploy_answer(&mut self, answer: &Js, now_ms: &Js) -> Result<Js> {
+    let now = time_from_ms(now_ms, "nowMs")?;
+    let val = js_json::to_value(answer);
+    let kind = val["kind"]
+      .as_str()
+      .ok_or_else(|| BindingError::value("answer.kind: expected a string"))?;
+    let deploying = self
+      .remote_deploying
+      .as_mut()
+      .ok_or_else(|| BindingError::toolchain("no remote deploy is in progress"))?;
+    let response = match kind {
+      "local" => {
+        if val["ok"].as_bool().unwrap_or(false) {
+          let text = val["result"]
+            .as_str()
+            .ok_or_else(|| BindingError::value("answer.result: expected JSON string"))?;
+          let parsed = CommandResult::from_json(text).map_err(|e| BindingError::toolchain(e.to_string()))?;
+          Response::Local(Ok(Box::new(parsed)))
+        } else {
+          let err = val["error"].as_str().unwrap_or("local request failed").to_owned();
+          Response::Local(Err(err))
+        }
+      },
+      "send" => {
+        if val["ok"].as_bool().unwrap_or(false) {
+          let keys: Vec<PactHash> = val["keys"]
+            .as_array()
+            .ok_or_else(|| BindingError::value("answer.keys: expected array"))?
+            .iter()
+            .map(|k| {
+              let text = k.as_str().unwrap_or_default();
+              PactHash::parse(text).ok_or_else(|| BindingError::value(format!("invalid request key {text:?}")))
+            })
+            .collect::<Result<_>>()?;
+          Response::Sent(Ok(keys))
+        } else {
+          let err = val["error"].as_str().unwrap_or("send failed").to_owned();
+          Response::Sent(Err(err))
+        }
+      },
+      "poll" => {
+        if val["ok"].as_bool().unwrap_or(false) {
+          let results: Vec<CommandResult> = val["results"]
+            .as_array()
+            .ok_or_else(|| BindingError::value("answer.results: expected array"))?
+            .iter()
+            .map(|r| {
+              let text = r
+                .as_str()
+                .ok_or_else(|| BindingError::value("answer.results: expected JSON string"))?;
+              CommandResult::from_json(text).map_err(|e| BindingError::toolchain(e.to_string()))
+            })
+            .collect::<Result<_>>()?;
+          Response::Polled(Ok(results))
+        } else {
+          let err = val["error"].as_str().unwrap_or("poll failed").to_owned();
+          Response::Polled(Err(err))
+        }
+      },
+      "sign" => {
+        let asked = deploying
+          .asked
+          .take()
+          .ok_or_else(|| BindingError::toolchain("the remote deploy asked for no signatures"))?;
+        let text = val["response"]
+          .as_str()
+          .ok_or_else(|| BindingError::value("answer.response: expected quicksign response string"))?;
+        Response::Signed(decode_remote_sign(&asked, text))
+      },
+      other => return Err(BindingError::value(format!("answer.kind: unknown kind {other:?}"))),
+    };
+    deploying.engine.answer(response);
+    self
+      .remote_deploy_step(now, Vec::new())
+      .map_err(BindingError::toolchain)
+  }
+
+  /// Analyzes a remote module's source code (and optional fetched dependency
+  /// sources `{ [moduleName]: code }`) without needing the local devnet.
+  ///
+  /// # Errors
+  ///
+  /// Invalid arguments or unparseable module source.
+  #[expect(
+    clippy::unused_self,
+    reason = "for_each_toolchain! invokes Playground methods with &mut self"
+  )]
+  pub fn surface_from_source(&mut self, name: &Js, hash: &Js, code: &Js, deps: &Js) -> Result<Js> {
+    let name = name.text("name")?;
+    let hash = hash.text("hash")?;
+    let code = code.text("code")?;
+    let host = target_modules_with_deps(deps).map_err(BindingError::toolchain)?;
+    surface(name, hash, code, &host).map_err(BindingError::toolchain)
+  }
+
+  /// Builds a typed call against a remote module's source code for `network_id`,
+  /// returning `{ code, call, data, command, request }` without touching the
+  /// local devnet.
+  ///
+  /// # Errors
+  ///
+  /// Invalid request, missing function, or argument type mismatch.
+  #[expect(
+    clippy::unused_self,
+    reason = "for_each_toolchain! invokes Playground methods with &mut self"
+  )]
+  pub fn build_remote_call(&mut self, request: &Js, code: &Js, network_id: &Js, now_ms: &Js, deps: &Js) -> Result<Js> {
+    let req: Value = match request {
+      Js::String(text) => serde_json::from_str(text).map_err(|e| BindingError::value(e.to_string()))?,
+      Js::Object(_) => js_json::to_value(request),
+      _ => return Err(BindingError::value("request: expected an object")),
+    };
+    let module_code = code.text("code")?;
+    let network_id = network_id.text("networkId")?;
+    let now = time_from_ms(now_ms, "nowMs")?;
+    let host = target_modules_with_deps(deps).map_err(BindingError::toolchain)?;
+    build_remote_call_with(&req, module_code, network_id, now, &host).map_err(BindingError::toolchain)
+  }
+
+  /// Formats a Chainweb `/local` or `/poll` `CommandResult` JSON string into
+  /// the inspector's `Shown` representation.
+  ///
+  /// # Errors
+  ///
+  /// Malformed `CommandResult` JSON.
+  #[expect(
+    clippy::unused_self,
+    reason = "for_each_toolchain! invokes Playground methods with &mut self"
+  )]
+  pub fn shown_result(&mut self, result_json: &Js) -> Result<Js> {
+    let text = result_json.text("resultJson")?;
+    let result = CommandResult::from_json(text).map_err(|e| BindingError::toolchain(e.to_string()))?;
+    Ok(js_json::from_value(&shown(&result)))
+  }
+
+  /// Verifies a wallet's KIP-15 quicksign `response` against `request` and
+  /// returns `{ command, hash, chain }` ready to POST to `/send`.
+  ///
+  /// # Errors
+  ///
+  /// Invalid signature, wallet refusal, or malformed command.
+  #[expect(
+    clippy::unused_self,
+    reason = "for_each_toolchain! invokes Playground methods with &mut self"
+  )]
+  pub fn verify_quicksign(&mut self, request: &Js, response: &Js) -> Result<Js> {
+    let request = request.text("request")?;
+    let response = response.text("response")?;
+    let asked = asked_from_request(request).map_err(BindingError::toolchain)?;
+    let [outcome] = quicksign_response(&asked, response)
+      .map_err(|e| BindingError::toolchain(e.to_string()))?
+      .try_into()
+      .map_err(|_| BindingError::toolchain("verifyQuicksign expects one command"))?;
+    let signed = match outcome {
+      QuicksignOutcome::Signed(signed) => signed,
+      QuicksignOutcome::Failure(reason) => {
+        return Err(BindingError::toolchain(format!("the wallet did not sign: {reason}")));
+      },
+      QuicksignOutcome::NoSig => return Err(BindingError::toolchain("the wallet holds none of the command's keys")),
+    };
+    let command = signed.command().map_err(BindingError::toolchain)?;
+    let payload = Payload::from_json(&command.cmd).map_err(|e| BindingError::toolchain(e.to_string()))?;
+    let chain = payload
+      .meta
+      .chain_id
+      .parse::<u32>()
+      .map_err(|e| BindingError::toolchain(e.to_string()))?;
+    Ok(js_json::from_value(&json!({
+      "command": command.to_json(),
+      "hash": command.hash.to_text(),
+      "chain": chain,
+    })))
   }
 
   /// The in-process network's development accounts, as `pact dev` prints
@@ -1070,6 +1336,318 @@ impl Playground {
       },
     }
   }
+
+  /// Advances the remote deploy engine to its next I/O or signing request,
+  /// returning journal lines to persist before the browser sends anything.
+  fn remote_deploy_step(&mut self, now: Time, mut records_out: Vec<String>) -> std::result::Result<Js, String> {
+    let deploying = self
+      .remote_deploying
+      .as_mut()
+      .ok_or("no remote deploy is in progress")?;
+    let wanted = deploying.engine.next(now);
+    let written = deploying.engine.take_records();
+    let mut steps = Vec::new();
+    for record in &written {
+      records_out.push(record.to_line());
+      if let Some(step) = progress(record) {
+        steps.push(step);
+      }
+    }
+    match wanted {
+      Next::Done(report) => {
+        self.remote_deploying = None;
+        let report: Value = serde_json::from_str(&report.to_json()).map_err(|e| e.to_string())?;
+        Ok(js_json::from_value(&json!({
+          "records": records_out,
+          "progress": steps,
+          "done": report,
+        })))
+      },
+      Next::Request(request) => {
+        let need = match request {
+          Request::Local {
+            chain,
+            command,
+            preflight,
+          } => json!({
+            "kind": "local",
+            "chain": chain.0,
+            "command": command.to_json(),
+            "preflight": preflight,
+          }),
+          Request::Send { chain, command } => json!({
+            "kind": "send",
+            "chain": chain.0,
+            "command": command.to_json(),
+          }),
+          Request::Poll { chain, keys, attempt } => json!({
+            "kind": "poll",
+            "chain": chain.0,
+            "keys": keys.into_iter().map(PactHash::to_text).collect::<Vec<_>>(),
+            "attempt": attempt,
+          }),
+          Request::Sign { step, items } => {
+            let mut asked = Vec::with_capacity(items.len());
+            let mut datas = Vec::with_capacity(items.len());
+            let mut chains = Vec::with_capacity(items.len());
+            let mut keys = Vec::new();
+            for item in items {
+              let data = SigData::unsigned(item.payload)?;
+              for key in &item.keys {
+                if !keys.contains(key) {
+                  keys.push(key.clone());
+                }
+              }
+              chains.push(item.chain.0);
+              datas.push(data.clone());
+              asked.push((data, item.keys));
+            }
+            let request = quicksign_request(&datas, QuicksignDialect::Kip15)?;
+            deploying.asked = Some(asked);
+            json!({
+              "kind": "sign",
+              "step": step,
+              "chains": chains,
+              "keys": keys,
+              "request": request,
+            })
+          },
+          Request::Collect { step, .. } => {
+            self.remote_deploying = None;
+            return Err(format!(
+              "step {step}: offline signature collection is not used in the browser"
+            ));
+          },
+        };
+        Ok(js_json::from_value(&json!({
+          "records": records_out,
+          "progress": steps,
+          "need": need,
+        })))
+      },
+    }
+  }
+}
+
+fn decode_remote_sign(asked: &[(SigData, Vec<String>)], text: &str) -> Vec<SignOutcome> {
+  let datas: Vec<SigData> = asked.iter().map(|(d, _)| d.clone()).collect();
+  match quicksign_response(&datas, text) {
+    Err(e) => {
+      let reason = e.to_string();
+      asked.iter().map(|_| SignOutcome::Failed(reason.clone())).collect()
+    },
+    Ok(qs) => {
+      let mut qs = qs.into_iter();
+      asked
+        .iter()
+        .map(|(_, wanted)| match qs.next() {
+          Some(QuicksignOutcome::Signed(signed)) => {
+            let collected: std::result::Result<Vec<UserSig>, String> = wanted
+              .iter()
+              .map(|key| {
+                signed
+                  .sigs
+                  .iter()
+                  .find(|(k, _)| k == key)
+                  .and_then(|(_, s)| s.as_deref())
+                  .map(UserSig::parse)
+                  .ok_or_else(|| format!("the wallet did not sign for {key}"))
+              })
+              .collect();
+            match collected {
+              Ok(sigs) => SignOutcome::Signed(sigs),
+              Err(e) => SignOutcome::Failed(e),
+            }
+          },
+          Some(QuicksignOutcome::Failure(reason)) => SignOutcome::Failed(reason),
+          Some(QuicksignOutcome::NoSig) | None => SignOutcome::Failed(format!("no wallet holds {}", wanted.join(", "))),
+        })
+        .collect()
+    },
+  }
+}
+
+fn time_from_ms(value: &Js, path: &str) -> Result<Time> {
+  let ms = value
+    .whole(path)?
+    .ok_or_else(|| BindingError::value(format!("{path}: expected a millisecond timestamp")))?;
+  let micros = i64::try_from(ms)
+    .ok()
+    .and_then(|m| m.checked_mul(1_000))
+    .ok_or_else(|| BindingError::value(format!("{path}: timestamp out of range")))?;
+  Ok(Time::from_posix_micros(micros))
+}
+
+fn target_modules_with_deps(deps: &Js) -> std::result::Result<TargetModules, String> {
+  let mut host = TargetModules::development(&prelude())?;
+  if deps.is_nullish() {
+    return Ok(host);
+  }
+  let pairs = deps.strings("deps").map_err(|e| e.message)?;
+  // Analyze dependencies in up to 3 passes so modules that depend on other
+  // fetched dependencies resolve cleanly regardless of map iteration order.
+  let mut remaining: Vec<(String, String)> = pairs.into_iter().collect();
+  for _ in 0..3 {
+    if remaining.is_empty() {
+      break;
+    }
+    let mut next_remaining = Vec::new();
+    let mut progressed = false;
+    for (mod_name, code) in remaining {
+      let namespace = mod_name.rsplit_once('.').map(|(ns, _)| NamespaceName(ns.into()));
+      let analysis = check::analyze_in("dep.pact", &code, &host, namespace.as_ref());
+      if let Some(found) = analysis
+        .modules
+        .into_iter()
+        .find(|m| m.data.name().to_string() == mod_name)
+      {
+        host.insert(found.data);
+        progressed = true;
+      } else {
+        next_remaining.push((mod_name, code));
+      }
+    }
+    remaining = next_remaining;
+    if !progressed {
+      break;
+    }
+  }
+  Ok(host)
+}
+
+fn build_remote_call_with(
+  req: &Value,
+  module_code: &str,
+  network_id: &str,
+  now: Time,
+  host: &TargetModules,
+) -> std::result::Result<Js, String> {
+  let chain = req["chain"]
+    .as_u64()
+    .and_then(|c| u32::try_from(c).ok())
+    .ok_or("the call names no chain")?;
+  let module = req["module"].as_str().ok_or("the call names no module")?;
+  let function = req["function"].as_str().ok_or("the call names no function")?;
+  let mode = req["mode"].as_str().unwrap_or("read");
+  let raw = req["args"].as_array().cloned().unwrap_or_default();
+  let types = param_types(module, module_code, function, host)?;
+  if raw.len() != types.len() {
+    return Err(format!(
+      "{module}.{function} takes {} arguments, given {}",
+      types.len(),
+      raw.len()
+    ));
+  }
+  let mut code = format!("({module}.{function}");
+  let mut call = code.clone();
+  let mut data = serde_json::Map::new();
+  for (i, (arg, ty)) in raw.iter().zip(&types).enumerate() {
+    if let Some(expression) = arg["pact"].as_str() {
+      let _ = write!(code, " {expression}");
+      let _ = write!(call, " {expression}");
+      continue;
+    }
+    let key = format!("arg{i}");
+    let value = arg_value(ty.as_ref(), arg, &format!("args.{i}"))?;
+    let _ = write!(call, " {}", value.render_show());
+    let reader = if matches!(ty, Some(Type::Prim(PrimType::Guard))) {
+      "read-keyset"
+    } else {
+      "read-msg"
+    };
+    let _ = write!(
+      code,
+      " ({reader} {})",
+      PactValue::String(key.as_str().into()).render_show()
+    );
+    data.insert(key, json_of(&value)?);
+  }
+  code.push(')');
+  call.push(')');
+  let signers = typed_signers(&req["signers"], host)?;
+  let mut request = json!({
+    "networkId": network_id,
+    "code": code,
+    "data": data,
+    "publicMeta": {
+      "chainId": chain.to_string(),
+      "sender": req["sender"].as_str().unwrap_or_default(),
+      "gasLimit": req["gasLimit"].as_u64().unwrap_or(150_000),
+      "gasPrice": req["gasPrice"].as_f64().unwrap_or(0.000_000_01),
+      "ttl": req["ttl"].as_u64().unwrap_or(600),
+    },
+  });
+  if mode != "read" && !signers.is_empty() {
+    request["signers"] = Value::from(signers);
+  }
+  let text = request.to_string();
+  let api_req = ApiRequest::from_yaml(&text).map_err(|e| e.to_string())?;
+  let nowhere = std::path::Path::new("");
+  let unsigned = if api_req.signers.is_none() {
+    SigData::unsigned(api_req.signed_command(nowhere, now).map_err(|e| e.to_string())?.cmd)?
+  } else {
+    let data = SigData::from_yaml(&api_req.unsigned_sig_data(nowhere, now).map_err(|e| e.to_string())?)?;
+    SigData::unsigned(data.cmd.ok_or("the request built no command")?)?
+  };
+  let cmd_text = unsigned.cmd.clone().ok_or("the request built no command")?;
+  let sigs = if mode == "simulate" {
+    unsigned
+      .sigs
+      .iter()
+      .map(|_| UserSig::Ed25519("0".repeat(128)))
+      .collect()
+  } else {
+    Vec::new()
+  };
+  let command = Command::new(cmd_text, sigs);
+  let qs_request = quicksign_request(std::slice::from_ref(&unsigned), QuicksignDialect::Kip15)?;
+  Ok(js_json::from_value(&json!({
+    "code": code,
+    "call": call,
+    "data": data,
+    "command": command.to_json(),
+    "request": qs_request,
+  })))
+}
+
+fn remote_key_ring(
+  project_name: &str,
+  net: &kda_pact_project::Network,
+  wallet_keys: &BTreeMap<String, String>,
+) -> std::result::Result<KeyRing, String> {
+  let mut ring = KeyRing::default();
+  for (signer, source) in &net.signers {
+    if let Some(public) = wallet_keys.get(signer).filter(|k| !k.trim().is_empty()) {
+      ring.insert(
+        signer.clone(),
+        Key {
+          public: public.trim().to_owned(),
+          secret: None,
+          external: None,
+        },
+      );
+      continue;
+    }
+    let mut alone = net.clone();
+    alone.signers = BTreeMap::from([(signer.clone(), source.clone())]);
+    let loaded = KeyRing::load(project_name, &alone, true, false, &|_| None, &|key, _| {
+      Err(format!(
+        "signer `{signer}` (keystore key `{key}`): assign a wallet key in Wallet"
+      ))
+    })
+    .map_err(|e| e.to_string())?;
+    if let Some(public) = loaded.public(signer) {
+      ring.insert(
+        signer.clone(),
+        Key {
+          public: public.to_owned(),
+          secret: None,
+          external: None,
+        },
+      );
+    }
+  }
+  Ok(ring)
 }
 
 fn parse_json_result(text: &str) -> Result<Js> {
@@ -1109,6 +1687,12 @@ struct Deploying {
   run: Run,
   /// Each chain's signature data of the last `sign` batch, and the keys it
   /// wants, in the order the step wants them.
+  asked: Option<Vec<(SigData, Vec<String>)>>,
+}
+
+/// A remote deploy driven sans-I/O by browser fetch and wallets.
+struct RemoteDeploying {
+  engine: Engine,
   asked: Option<Vec<(SigData, Vec<String>)>>,
 }
 
@@ -1194,44 +1778,73 @@ fn progress(record: &Record) -> Option<Value> {
   })
 }
 
-fn deploy_setup(files: &BTreeMap<String, String>) -> std::result::Result<Js, String> {
+fn deploy_setup(
+  files: &BTreeMap<String, String>,
+  wallet_keys: &BTreeMap<String, String>,
+) -> std::result::Result<Js, String> {
   let project = ProjectFiles::from_memory(files).map_err(|e| e.to_string())?;
   let manifest = &project.manifest;
   let project_name = manifest.project.as_ref().map_or("", |p| p.name.as_str());
   let mut networks = Vec::new();
   let mut signers = serde_json::Map::new();
   for (name, net) in &manifest.networks {
-    let (kind, detail, reason) = match &net.kind {
+    let (kind, detail, network_id, url, chains): (&str, String, String, Option<String>, Vec<u32>) = match &net.kind {
       NetworkKind::Local(local) => {
         let order = local.chains.order();
-        let chains = if order == 1 {
+        let label = if order == 1 {
           "1 chain".to_owned()
         } else {
           format!("{order} chains")
         };
-        ("local", format!("{chains} in the browser"), None)
+        let chains = local.chains.chains().map(|c| c.0).collect();
+        (
+          "local",
+          format!("{label} in the browser"),
+          "development".to_owned(),
+          None,
+          chains,
+        )
       },
-      NetworkKind::Remote(remote) => (
-        "remote",
-        format!("{} at {}", remote.network_id, remote.url),
-        Some("A remote network needs the engine's remote driver, which does not run in the browser yet."),
-      ),
+      NetworkKind::Remote(remote) => {
+        let chains = match &remote.chains {
+          Chains::Only(ids) => ids.iter().map(|c| c.0).collect(),
+          Chains::All => (0..20).collect(),
+        };
+        (
+          "remote",
+          format!("{} at {}", remote.network_id, remote.url),
+          remote.network_id.clone(),
+          Some(remote.url.clone()),
+          chains,
+        )
+      },
     };
     networks.push(json!({
       "name": name,
       "kind": kind,
       "detail": detail,
-      "usable": reason.is_none(),
-      "reason": reason,
+      "networkId": network_id,
+      "url": url,
+      "chains": chains,
+      "usable": true,
+      "reason": Value::Null,
     }));
     let list: Vec<Value> = net
       .signers
       .iter()
       .map(|(signer, source)| {
+        if let Some(public) = wallet_keys.get(signer).filter(|k| !k.trim().is_empty()) {
+          return json!({
+            "name": signer,
+            "source": "connected wallet",
+            "public": public.trim(),
+            "error": Value::Null,
+          });
+        }
         let mut alone = net.clone();
         alone.signers = BTreeMap::from([(signer.clone(), source.clone())]);
         let found = KeyRing::load(project_name, &alone, true, false, &|_| None, &|key, _| {
-          Err(format!("keystore key `{key}`: the browser has no keystore"))
+          Err(format!("keystore key `{key}`: assign a wallet key in Wallet"))
         });
         let (public, error) = match &found {
           Ok(ring) => (ring.public(signer).map(str::to_owned), None),

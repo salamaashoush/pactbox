@@ -136,6 +136,29 @@ void import("../pact/wasm.ts")
           return orError(() => p.deployBegin(request.params[0]));
         case "deployAnswer":
           return orError(() => p.deployAnswer(request.params[0]));
+        case "setSignerKeys":
+          p.setSignerKeys(request.params[0]);
+          return null;
+        case "remoteDeployBegin":
+          return orError(() => p.remoteDeployBegin(...request.params));
+        case "remoteDeployAnswer":
+          return orError(() => p.remoteDeployAnswer(...request.params));
+        case "surfaceFromSource":
+          return orError(() => p.surfaceFromSource(...request.params));
+        case "buildRemoteCall":
+          return orError(() =>
+            p.buildRemoteCall(
+              request.params[0] as ToolchainCallRequest,
+              request.params[1],
+              request.params[2],
+              request.params[3],
+              request.params[4],
+            ),
+          );
+        case "shownResult":
+          return orError(() => p.shownResult(request.params[0]));
+        case "verifyQuicksign":
+          return orError(() => p.verifyQuicksign(request.params[0], request.params[1]));
         case "networks":
           return networks();
         case "fund":

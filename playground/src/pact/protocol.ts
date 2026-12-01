@@ -249,6 +249,28 @@ interface Methods {
   version: [[], string];
   deployBegin: [[network: string], DeployHalt];
   deployAnswer: [[response: string], DeployHalt];
+  setSignerKeys: [[keys: Record<string, string>], null];
+  remoteDeployBegin: [
+    [network: string, journal: string, genesis: string, dryRun: boolean, nowMs: number],
+    RemoteDeployHalt,
+  ];
+  remoteDeployAnswer: [[answer: RemoteDeployAnswer, nowMs: number], RemoteDeployHalt];
+  surfaceFromSource: [
+    [name: string, hash: string, code: string, deps: Record<string, string> | null],
+    Surface,
+  ];
+  buildRemoteCall: [
+    [
+      request: CallRequest,
+      code: string,
+      networkId: string,
+      nowMs: number,
+      deps: Record<string, string> | null,
+    ],
+    RemoteCallBuilt,
+  ];
+  shownResult: [[resultJson: string], Shown | { error: string }];
+  verifyQuicksign: [[request: string, response: string], VerifiedCommand];
   submit: [[request: string, response: string], SubmitAnswer];
   networks: [[], PublicNetwork[]];
   fund: [
@@ -336,6 +358,9 @@ export type DeploySetup =
         name: string;
         kind: "local" | "remote";
         detail: string;
+        networkId: string;
+        url: string | null;
+        chains: number[];
         usable: boolean;
         reason: string | null;
       }[];
@@ -349,4 +374,38 @@ export type DeploySetup =
         }[]
       >;
     }
+  | { error: string };
+
+export type RemoteDeployNeed =
+  | { kind: "local"; chain: number; command: string; preflight: boolean }
+  | { kind: "send"; chain: number; command: string }
+  | { kind: "poll"; chain: number; keys: string[]; attempt: number }
+  | { kind: "sign"; step: string; chains: number[]; keys: string[]; request: string };
+
+export type RemoteDeployHalt =
+  | { records: string[]; progress: StepProgress[]; need: RemoteDeployNeed }
+  | { records: string[]; progress: StepProgress[]; done: DeployReport }
+  | { error: string };
+
+export type RemoteDeployAnswer =
+  | { kind: "local"; ok: true; result: string }
+  | { kind: "local"; ok: false; error: string }
+  | { kind: "send"; ok: true; keys: string[] }
+  | { kind: "send"; ok: false; error: string }
+  | { kind: "poll"; ok: true; results: string[] }
+  | { kind: "poll"; ok: false; error: string }
+  | { kind: "sign"; response: string };
+
+export type RemoteCallBuilt =
+  | {
+      code: string;
+      call: string;
+      data: Record<string, unknown>;
+      command: string;
+      request: string;
+    }
+  | { error: string };
+
+export type VerifiedCommand =
+  | { command: string; hash: string; chain: number }
   | { error: string };

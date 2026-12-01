@@ -26,6 +26,7 @@
     "@pact-toolbox/wallet": "link:../packages/wallet/dist",
     "@pact-toolbox/wallet-dev": "link:../packages/wallet-dev/dist",
     "@pact-toolbox/wallet-ui": "link:../packages/wallet-ui",
+    "@pact-toolbox/wasm": "link:../packages/runtime/dist/wasm",
     "monaco-editor": "^0.58.0"
   },
   "devDependencies": {

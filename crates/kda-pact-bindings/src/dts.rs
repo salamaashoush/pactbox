@@ -203,9 +203,32 @@ pub fn wallet() -> String {
 #[must_use]
 pub fn toolchain() -> String {
   let items: Vec<Item> = crate::for_each_toolchain!(dts_items);
-  render(
+  let mut out = render(
     "The native module of @pact-toolbox/toolchain and @pact-toolbox/toolchain-wasm.",
     crate::toolchain::SHAPES,
     &items,
-  )
+  );
+  out.push_str(
+    r"
+/** Node-only multi-worker test network host (present on `@pact-toolbox/toolchain`, absent on wasm). */
+export interface NativeTestHost {
+  handle(): string;
+  redeploy(): string;
+  close(): void;
+}
+
+export declare const TestHost:
+  | {
+      start(root: string, network?: string | null, chains?: string | null): NativeTestHost;
+    }
+  | undefined;
+
+/** Node-only `pact` CLI entry point (present on `@pact-toolbox/toolchain`, absent on wasm). */
+export declare const runCli: ((args: readonly string[]) => number) | undefined;
+
+/** Node-only project metadata reader for bundler plugins. */
+export declare const projectInfo: ((root: string) => string) | undefined;
+",
+  );
+  out
 }
