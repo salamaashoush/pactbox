@@ -671,21 +671,13 @@ export function PactConsole(props: PactConsoleProps) {
       });
   }
 
-  const evalStarters = () => [
+  const starters = () => [
     "(map (+ 1) [1 2 3])",
     '(format "Hello, {}!" ["Pact 5"])',
     "(env-chain-data)",
     ...(props.entryFile ? [`:load ${props.entryFile}`] : []),
-  ];
-
-  const inspectStarters = () => [
-    ":modules",
     ":describe coin",
-    ":builtins env-",
     ":doc with-read",
-    ":accounts",
-    ":keygen",
-    ":help",
   ];
 
   function renderInput(field: ReplInputField) {
@@ -1168,6 +1160,7 @@ export function PactConsole(props: PactConsoleProps) {
           toolbar={false}
           fill
           flush
+          classes={{ prompt: shell.replPrompt, form: shell.replForm }}
           prompt="pact>"
           continuationPrompt="...  "
           isComplete={isPactComplete}
@@ -1183,48 +1176,26 @@ export function PactConsole(props: PactConsoleProps) {
                 <div>
                   <div class={shell.consoleHeading}>Pact 5 Interactive REPL</div>
                   <div class={shell.consoleSub}>
-                    Autocomplete with <code>Tab</code> / <code>Ctrl+Space</code>, inline call
-                    signatures, builtin docs (<code>:doc</code>), and live module inspection.
+                    Press <code>Tab</code> to autocomplete builtins, modules, and commands, or click
+                    a starter below.
                   </div>
                 </div>
               </div>
-              <div class={shell.consoleGroup}>
-                <span class={shell.consoleGroupLabel}>Evaluate</span>
-                <div class={shell.consoleChips} role="group" aria-label="Starter expressions">
-                  <For each={evalStarters()}>
-                    {(expr) => (
-                      <button
-                        type="button"
-                        class={shell.consoleChip}
-                        onClick={() => inner?.run(expr)}
-                      >
-                        <span class={shell.consoleChipPrompt} aria-hidden="true">
-                          ›
-                        </span>
-                        <span>{expr}</span>
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </div>
-              <div class={shell.consoleGroup}>
-                <span class={shell.consoleGroupLabel}>Inspect &amp; Tools</span>
-                <div class={shell.consoleChips} role="group" aria-label="REPL inspection commands">
-                  <For each={inspectStarters()}>
-                    {(expr) => (
-                      <button
-                        type="button"
-                        class={shell.consoleChip}
-                        onClick={() => inner?.run(expr)}
-                      >
-                        <span class={shell.consoleChipPrompt} aria-hidden="true">
-                          ›
-                        </span>
-                        <span>{expr}</span>
-                      </button>
-                    )}
-                  </For>
-                </div>
+              <div class={shell.consoleChips} role="group" aria-label="Starter expressions">
+                <For each={starters()}>
+                  {(expr) => (
+                    <button
+                      type="button"
+                      class={shell.consoleChip}
+                      onClick={() => inner?.run(expr)}
+                    >
+                      <span class={shell.consoleChipPrompt} aria-hidden="true">
+                        ›
+                      </span>
+                      <span>{expr}</span>
+                    </button>
+                  )}
+                </For>
               </div>
             </div>
           }

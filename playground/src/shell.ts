@@ -382,11 +382,11 @@ export const shell = {
     color: "var(--muted-foreground)",
     fontVariantNumeric: "tabular-nums",
   }),
-  // Pact Console empty state with clickable quick-start expression chips.
+  // Pact REPL empty state — compact, neutral, high-contrast in dark & light.
   consoleEmpty: app(layout.column, {
     gap: "calc(var(--spacing) * 2.5)",
-    padding: "calc(var(--spacing) * 4) calc(var(--spacing) * 3.5)",
-    maxInlineSize: "44rem",
+    padding: "calc(var(--spacing) * 3) calc(var(--spacing) * 3.5)",
+    maxInlineSize: "48rem",
   }),
   consoleHero: app(layout.row, {
     alignItems: "center",
@@ -396,14 +396,15 @@ export const shell = {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    inlineSize: "1.625rem",
-    blockSize: "1.625rem",
+    inlineSize: "1.5rem",
+    blockSize: "1.5rem",
     borderRadius: "var(--radius)",
-    backgroundColor: "color-mix(in oklab, var(--primary) 12%, transparent)",
-    color: "var(--primary)",
+    border: "1px solid color-mix(in oklab, var(--foreground) 12%, transparent)",
+    backgroundColor: "color-mix(in oklab, var(--foreground) 6%, transparent)",
+    color: "var(--foreground)",
     fontFamily: "var(--font-mono)",
     fontSize: "0.75rem",
-    fontWeight: 700,
+    fontWeight: 600,
   }),
   consoleHeading: app({
     fontSize: "0.8125rem",
@@ -418,36 +419,46 @@ export const shell = {
   }),
   consoleChips: app(layout.row, {
     flexWrap: "wrap",
-    gap: "calc(var(--spacing) * 1.5)",
+    gap: "6px",
   }),
   consoleChip: app({
     display: "inline-flex",
     alignItems: "center",
-    gap: "calc(var(--spacing) * 1)",
+    gap: "6px",
     blockSize: "1.625rem",
-    paddingInline: "calc(var(--spacing) * 2)",
-    borderRadius: "var(--radius)",
-    border: "1px solid var(--border)",
-    backgroundColor: "var(--background)",
-    color: "var(--foreground)",
+    paddingInline: "9px",
+    borderRadius: "var(--radius-sm)",
+    border: "1px solid color-mix(in oklab, var(--foreground) 10%, transparent)",
+    backgroundColor: "color-mix(in oklab, var(--foreground) 4%, transparent)",
+    color: "color-mix(in oklab, var(--foreground) 88%, transparent)",
     fontFamily: "var(--font-mono)",
-    fontSize: "0.75rem",
+    fontSize: "0.71875rem",
     cursor: "pointer",
     transition: "background-color 100ms ease, border-color 100ms ease, color 100ms ease",
     "&:hover": {
-      backgroundColor: "var(--accent)",
-      borderColor: "color-mix(in oklab, var(--primary) 40%, var(--border))",
-      color: "var(--primary)",
+      backgroundColor: "color-mix(in oklab, var(--foreground) 9%, transparent)",
+      borderColor: "color-mix(in oklab, var(--foreground) 22%, transparent)",
+      color: "var(--foreground)",
     },
     "&:focus-visible": {
-      outline: "2px solid var(--ring)",
+      outline: "1.5px solid var(--ring)",
       outlineOffset: "1px",
     },
   }),
   consoleChipPrompt: app({
-    color: "var(--primary)",
-    opacity: 0.7,
+    color: "var(--muted-foreground)",
+    opacity: 0.65,
     userSelect: "none",
+  }),
+  // Neutral, readable REPL prompt & focus ring (overrides dark-blue `--primary`).
+  replPrompt: app({
+    color: "var(--muted-foreground)",
+    fontWeight: 600,
+  }),
+  replForm: app({
+    "&:focus-within": {
+      borderBlockStartColor: "color-mix(in oklab, var(--foreground) 24%, var(--border))",
+    },
   }),
   // Pact REPL autocomplete input wrapper & floating suggestion menu.
   replInputWrap: app({
@@ -527,10 +538,10 @@ export const shell = {
     },
   }),
   replPopupItemActive: app({
-    backgroundColor: "color-mix(in oklab, var(--primary) 16%, transparent)",
+    backgroundColor: "color-mix(in oklab, var(--foreground) 10%, transparent)",
     color: "var(--foreground)",
     "&:hover": {
-      backgroundColor: "color-mix(in oklab, var(--primary) 18%, transparent)",
+      backgroundColor: "color-mix(in oklab, var(--foreground) 12%, transparent)",
     },
   }),
   replPopupBadge: app(layout.noShrink, {
@@ -544,8 +555,8 @@ export const shell = {
     fontSize: "0.625rem",
     fontWeight: 700,
     letterSpacing: "0.02em",
-    backgroundColor: "color-mix(in oklab, var(--primary) 14%, transparent)",
-    color: "var(--primary)",
+    backgroundColor: "color-mix(in oklab, var(--code-function, var(--foreground)) 15%, transparent)",
+    color: "var(--code-function, var(--foreground))",
     "&[data-kind=command]": {
       backgroundColor: "color-mix(in oklab, var(--warning-foreground) 16%, transparent)",
       color: "var(--warning-foreground)",
@@ -555,8 +566,8 @@ export const shell = {
       color: "var(--success-foreground)",
     },
     "&[data-kind=keyword]": {
-      backgroundColor: "color-mix(in oklab, var(--code-keyword, var(--primary)) 16%, transparent)",
-      color: "var(--code-keyword, var(--primary))",
+      backgroundColor: "color-mix(in oklab, var(--code-keyword, var(--foreground)) 16%, transparent)",
+      color: "var(--code-keyword, var(--foreground))",
     },
     "&[data-kind=file]": {
       backgroundColor: "color-mix(in oklab, var(--muted-foreground) 16%, transparent)",
@@ -689,7 +700,7 @@ export const shell = {
     pointerEvents: "none",
   }),
   replSigGlyph: app(layout.noShrink, {
-    color: "var(--primary)",
+    color: "var(--code-function, var(--foreground))",
     fontWeight: 700,
   }),
   replSigText: app({
