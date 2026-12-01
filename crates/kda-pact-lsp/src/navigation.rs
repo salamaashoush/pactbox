@@ -7,7 +7,7 @@ use lsp_types::{
 };
 
 use crate::model::{DefKind, ModName, Span};
-use crate::server::locate;
+use crate::server::{Snapshot, locate};
 use crate::workspace::{FileId, Resolved, Workspace, path_to_uri};
 
 pub(crate) fn location(ws: &Workspace, file: FileId, span: &Span) -> Location {
@@ -33,9 +33,9 @@ pub(crate) fn declaration(ws: &Workspace, symbol: Resolved) -> Option<(FileId, S
   }
 }
 
-/// The path a `load` in `file` reads.
+/// The path a `load` in `file` reads, resolving `@pkg/...` against workspace packages.
 pub(crate) fn load_target(ws: &Workspace, file: FileId, path: &str) -> std::path::PathBuf {
-  kda_pact_repl::setup::load_target(&ws.file(file).name(), path)
+  kda_pact_repl::setup::load_target_with(&ws.file(file).name(), path, ws.package_dirs())
 }
 
 pub(crate) fn definition(ws: &Workspace, p: &GotoDefinitionParams) -> Option<GotoDefinitionResponse> {
@@ -59,10 +59,14 @@ pub(crate) fn definition(ws: &Workspace, p: &GotoDefinitionParams) -> Option<Got
     .map(|(f, span)| GotoDefinitionResponse::Scalar(location(ws, f, &span)))
 }
 
-pub(crate) fn references(ws: &Workspace, p: &ReferenceParams) -> Option<Vec<Location>> {
+pub(crate) fn references(s: &Snapshot, p: &ReferenceParams) -> Option<Vec<Location>> {
+  let ws = &s.ws;
   let (file, offset) = locate(ws, &p.text_document_position)?;
   let symbol = ws.symbol_at(file, offset)?;
-  let refs = ws.references(symbol, p.context.include_declaration);
+  let refs = ws.references_cancellable(symbol, p.context.include_declaration, &|| s.cancelled());
+  if s.cancelled() {
+    return None;
+  }
   Some(refs.iter().map(|(f, s)| location(ws, *f, s)).collect())
 }
 
@@ -72,12 +76,11 @@ pub(crate) fn highlight(ws: &Workspace, p: &DocumentHighlightParams) -> Option<V
   let declared = declaration(ws, symbol);
   let model = ws.model(file);
   let highlights = ws
-    .references(symbol, true)
+    .references_in_file(file, symbol, true)
     .into_iter()
-    .filter(|(f, _)| *f == file)
-    .map(|(f, span)| DocumentHighlight {
+    .map(|span| DocumentHighlight {
       range: model.range(&span),
-      kind: Some(if declared.as_ref() == Some(&(f, span)) {
+      kind: Some(if declared.as_ref() == Some(&(file, span)) {
         DocumentHighlightKind::WRITE
       } else {
         DocumentHighlightKind::READ
@@ -138,22 +141,19 @@ pub(crate) fn type_definition(ws: &Workspace, p: &GotoDefinitionParams) -> Optio
   Some(GotoDefinitionResponse::Scalar(location(ws, f, &ws.def(f, d).name_span)))
 }
 
-/// The modules implementing the interface `(file, module)`.
+/// The modules implementing the interface `(file, module)` (via inverted index).
 pub(crate) fn implementations(ws: &Workspace, file: FileId, module: u32) -> Vec<(FileId, u32)> {
   let name = &ws.module_decl(file, module).name.name;
-  let mut out = Vec::new();
-  for (f, model) in ws.mentioning(name).map(|f| (f, ws.model(f))) {
-    for (i, m) in model.modules.iter().enumerate() {
-      if m
+  ws.implementors(name)
+    .iter()
+    .copied()
+    .filter(|&(f, m)| {
+      ws.module_decl(f, m)
         .implements
         .iter()
         .any(|(iface, _)| ws.find_module(f, iface) == Some((file, module)))
-      {
-        out.push((f, crate::lines::to_u32(i)));
-      }
-    }
-  }
-  out
+    })
+    .collect()
 }
 
 /// The interfaces `(file, module)` implements.
@@ -182,16 +182,24 @@ pub(crate) fn implementation(ws: &Workspace, p: &GotoDefinitionParams) -> Option
     Resolved::Def(f, d) => {
       let def = ws.def(f, d);
       let m = def.module?;
-      if !ws.module_decl(f, m).interface {
-        return None;
+      if ws.module_decl(f, m).interface {
+        implementations(ws, f, m)
+          .into_iter()
+          .filter_map(|(mf, mi)| {
+            let d = ws.model(mf).def_in(Some(mi), &def.name)?;
+            Some(location(ws, mf, &ws.def(mf, d).name_span))
+          })
+          .collect()
+      } else {
+        // From a module member, jump to the interface member(s) it implements.
+        interfaces(ws, f, m)
+          .into_iter()
+          .filter_map(|(if_file, if_mod)| {
+            let d = ws.model(if_file).def_in(Some(if_mod), &def.name)?;
+            Some(location(ws, if_file, &ws.def(if_file, d).name_span))
+          })
+          .collect()
       }
-      implementations(ws, f, m)
-        .into_iter()
-        .filter_map(|(mf, mi)| {
-          let d = ws.model(mf).def_in(Some(mi), &def.name)?;
-          Some(location(ws, mf, &ws.def(mf, d).name_span))
-        })
-        .collect()
     },
     _ => return None,
   };
@@ -218,4 +226,84 @@ pub(crate) fn links(ws: &Workspace, p: &DocumentLinkParams) -> Option<Vec<Docume
       })
       .collect(),
   )
+}
+
+/// `workspace/willRenameFiles`: rewrites literal `(load "...")` paths in
+/// workspace files that point to a renamed `.pact`/`.repl` file.
+pub(crate) fn will_rename_files(ws: &Workspace, p: &lsp_types::RenameFilesParams) -> Option<lsp_types::WorkspaceEdit> {
+  use std::path::{Component, Path, PathBuf};
+
+  let mut renames: Vec<(PathBuf, PathBuf)> = Vec::new();
+  for f in &p.files {
+    let Ok(old_uri) = f.old_uri.parse::<lsp_types::Uri>() else {
+      continue;
+    };
+    let Ok(new_uri) = f.new_uri.parse::<lsp_types::Uri>() else {
+      continue;
+    };
+    let (Some(old_path), Some(new_path)) = (
+      crate::workspace::uri_to_path(&old_uri),
+      crate::workspace::uri_to_path(&new_uri),
+    ) else {
+      continue;
+    };
+    renames.push((
+      kda_pact_repl::setup::normalize(&old_path),
+      kda_pact_repl::setup::normalize(&new_path),
+    ));
+  }
+  if renames.is_empty() {
+    return None;
+  }
+
+  let relative_from = |base_dir: &Path, target: &Path| -> String {
+    let base: Vec<Component<'_>> = base_dir.components().collect();
+    let dest: Vec<Component<'_>> = target.components().collect();
+    let common = base.iter().zip(&dest).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in common..base.len() {
+      out.push("..");
+    }
+    for comp in &dest[common..] {
+      out.push(comp);
+    }
+    out.to_string_lossy().replace('\\', "/")
+  };
+
+  let mut documents: Vec<lsp_types::TextDocumentEdit> = Vec::new();
+  for (id, file) in ws.files() {
+    if file.origin.read_only {
+      continue;
+    }
+    let Some(file_path) = &file.path else { continue };
+    let base_dir = file_path.parent().unwrap_or(Path::new("."));
+    let model = &file.model;
+    let mut edits = Vec::new();
+    for (span, raw_path) in &model.loads {
+      if raw_path.starts_with('@') {
+        continue;
+      }
+      let resolved = load_target(ws, id, raw_path);
+      if let Some((_, new_target)) = renames.iter().find(|(old, _)| *old == resolved) {
+        let updated = relative_from(base_dir, new_target);
+        edits.push(lsp_types::OneOf::Left(lsp_types::TextEdit {
+          range: model.range(&(span.start + 1..span.end.saturating_sub(1).max(span.start + 1))),
+          new_text: updated,
+        }));
+      }
+    }
+    if !edits.is_empty() {
+      documents.push(lsp_types::TextDocumentEdit {
+        text_document: lsp_types::OptionalVersionedTextDocumentIdentifier {
+          uri: file.uri.clone(),
+          version: file.version,
+        },
+        edits,
+      });
+    }
+  }
+  (!documents.is_empty()).then_some(lsp_types::WorkspaceEdit {
+    document_changes: Some(lsp_types::DocumentChanges::Edits(documents)),
+    ..lsp_types::WorkspaceEdit::default()
+  })
 }

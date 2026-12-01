@@ -1,6 +1,8 @@
 //! The server driven over an in-memory connection, request by request.
 
 #[cfg(test)]
+mod advanced;
+#[cfg(test)]
 mod basics;
 #[cfg(test)]
 mod features;

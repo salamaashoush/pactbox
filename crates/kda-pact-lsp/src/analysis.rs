@@ -1,20 +1,21 @@
 //! The check pipeline's analysis of each file (`kda_pact_repl::check`),
 //! computed on demand and cached until something it read changes.
 //!
-//! A file's analysis reads more than its own text: the files it `load`s
-//! and the modules of other workspace files it uses. Each analysis records
-//! what it read, and stays valid while every one of those is still the
-//! same model, so an edit re-analyses the edited file and exactly the
-//! files that depend on it, and nothing else.
+//! - Reuses `FileModel::parse` via `analyze_parsed` (no double-parsing).
+//! - Module dependencies validate against `FileModel::interface_hash`
+//!   (early-cutoff: editing whitespace, comments, or typed function bodies
+//!   does not invalidate downstream files).
+//! - Single-flight deduplication prevents concurrent worker threads from
+//!   redundantly analyzing the same edited file.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use kda_pact_ir::ModuleData;
-use kda_pact_repl::check::{Analysis, AnalyzedModule, Host, analyze_in};
+use kda_pact_repl::check::{Analysis, AnalyzedModule, Host, analyze_parsed};
 use kda_pact_repl::setup::normalize;
 use kda_pact_value::{ModuleName, NamespaceName};
 
@@ -22,10 +23,10 @@ use crate::model::{FileModel, ModName};
 use crate::workspace::{FileId, Workspace};
 
 enum Dep {
-  /// A file read through `load`, and its model if the workspace had it.
-  File(PathBuf, Option<Arc<FileModel>>),
-  /// A module the host was asked for, and the file that declared it.
-  Module(ModuleName, Option<(FileId, Arc<FileModel>)>),
+  /// A file read through `load`, and its interface fingerprint if the workspace had it.
+  File(PathBuf, Option<(FileId, u64)>),
+  /// A module the host was asked for, and the declaring file + interface fingerprint.
+  Module(ModuleName, Option<(FileId, u64)>),
 }
 
 pub(crate) struct Entry {
@@ -49,18 +50,15 @@ impl Entry {
 /// are, and the rest are dependencies, reused while they stay recent.
 const CLOSED_LIMIT: usize = 1024;
 
+type Waiter = Arc<(Mutex<Option<Arc<Entry>>>, Condvar)>;
+
 #[derive(Default)]
 pub(crate) struct Analyses {
   cache: Mutex<BTreeMap<FileId, Arc<Entry>>>,
+  /// Single-flight slots for top-level analysis requests, keyed by `(FileId, model_ptr)`.
+  in_flight: Mutex<BTreeMap<(FileId, usize), Waiter>>,
   clock: AtomicU64,
-}
-
-fn same(a: Option<&Arc<FileModel>>, b: Option<&Arc<FileModel>>) -> bool {
-  match (a, b) {
-    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-    (None, None) => true,
-    _ => false,
-  }
+  computations: AtomicU64,
 }
 
 /// The workspace file declaring the module `name`, other than `from`:
@@ -75,17 +73,24 @@ fn declaring(ws: &Workspace, name: &ModuleName, from: FileId) -> Option<FileId> 
 }
 
 impl Analyses {
+  /// Number of cached entries and total analysis computations performed.
+  pub(crate) fn stats(&self) -> (usize, u64) {
+    let cached = self.cache.lock().unwrap_or_else(PoisonError::into_inner).len();
+    (cached, self.computations.load(Ordering::Relaxed))
+  }
+
   fn valid(ws: &Workspace, file: FileId, entry: &Entry) -> bool {
     Arc::ptr_eq(&entry.model, &ws.file(file).model)
       && entry.deps.iter().all(|d| match d {
-        Dep::File(path, model) => same(ws.lookup_path(path).map(|f| &ws.file(f).model), model.as_ref()),
-        Dep::Module(name, found) => {
-          let now = declaring(ws, name, file);
-          match (now, found) {
-            (Some(f), Some((g, model))) => f == *g && Arc::ptr_eq(&ws.file(f).model, model),
-            (None, None) => true,
-            _ => false,
-          }
+        Dep::File(path, prev) => match (ws.lookup_path(path), prev) {
+          (Some(f), Some((g, hash))) => f == *g && ws.file(f).model.interface_hash == *hash,
+          (None, None) => true,
+          _ => false,
+        },
+        Dep::Module(name, found) => match (declaring(ws, name, file), found) {
+          (Some(f), Some((g, hash))) => f == *g && ws.file(f).model.interface_hash == *hash,
+          (None, None) => true,
+          _ => false,
         },
       })
   }
@@ -109,6 +114,53 @@ impl Analyses {
     if let Some(e) = self.cached(ws, file) {
       return e;
     }
+
+    // Top-level requests coordinate via single-flight so concurrent workers
+    // (diagnostics + hover + inlay) never stampede on the same edited file.
+    // Nested dependency calls bypass waiting to guarantee cycle/deadlock freedom.
+    let top_level = stack.borrow().is_empty();
+    let model_ptr = Arc::as_ptr(&ws.file(file).model) as usize;
+    let slot_key = (file, model_ptr);
+    let own_waiter = if top_level {
+      let mut flight = self.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(existing) = flight.get(&slot_key).cloned() {
+        drop(flight);
+        let (lock, cvar) = &*existing;
+        let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while guard.is_none() {
+          guard = cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
+        }
+        if let Some(entry) = guard.as_ref().filter(|e| Self::valid(ws, file, e)) {
+          return entry.clone();
+        }
+        // Snapshot dependency changed while waiting; fall through and compute fresh.
+        None
+      } else {
+        let waiter: Waiter = Arc::new((Mutex::new(None), Condvar::new()));
+        flight.insert(slot_key, waiter.clone());
+        Some(waiter)
+      }
+    } else {
+      None
+    };
+
+    let entry = self.compute(ws, file, stack);
+
+    if let Some(waiter) = own_waiter {
+      let (lock, cvar) = &*waiter;
+      *lock.lock().unwrap_or_else(PoisonError::into_inner) = Some(entry.clone());
+      cvar.notify_all();
+      self
+        .in_flight
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&slot_key);
+    }
+
+    entry
+  }
+
+  fn compute(&self, ws: &Workspace, file: FileId, stack: &RefCell<Vec<FileId>>) -> Arc<Entry> {
     stack.borrow_mut().push(file);
     let f = ws.file(file);
     let host = WorkspaceHost {
@@ -119,7 +171,8 @@ impl Analyses {
       stack,
     };
     let namespace = f.origin.namespace.as_deref().map(|n| NamespaceName(n.into()));
-    let analysis = analyze_in(&f.name(), &f.model.text, &host, namespace.as_ref());
+    let analysis = analyze_parsed(&f.name(), &f.model.text, &f.model.parse, &host, namespace.as_ref());
+    self.computations.fetch_add(1, Ordering::Relaxed);
     stack.borrow_mut().pop();
     let entry = Arc::new(Entry {
       model: f.model.clone(),
@@ -175,7 +228,7 @@ impl Host for WorkspaceHost<'_> {
     let found = declaring(self.ws, name, self.file);
     self.deps.borrow_mut().push(Dep::Module(
       name.clone(),
-      found.map(|f| (f, self.ws.file(f).model.clone())),
+      found.map(|f| (f, self.ws.file(f).model.interface_hash)),
     ));
     let f = found?;
     if self.stack.borrow().contains(&f) {
@@ -193,13 +246,17 @@ impl Host for WorkspaceHost<'_> {
   fn read(&self, path: &str) -> Option<Arc<str>> {
     let path = normalize(Path::new(path));
     let open = self.ws.lookup_path(&path);
-    self
-      .deps
-      .borrow_mut()
-      .push(Dep::File(path.clone(), open.map(|f| self.ws.file(f).model.clone())));
+    self.deps.borrow_mut().push(Dep::File(
+      path.clone(),
+      open.map(|f| (f, self.ws.file(f).model.interface_hash)),
+    ));
     match open {
       Some(f) => Some(self.ws.file(f).model.text.clone()),
       None => std::fs::read_to_string(&path).ok().map(Arc::from),
     }
+  }
+
+  fn packages(&self) -> &BTreeMap<String, String> {
+    self.ws.package_dirs()
   }
 }

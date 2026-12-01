@@ -774,6 +774,8 @@ pub(crate) fn code_actions(s: &Snapshot, p: &CodeActionParams) -> Option<CodeAct
   if !range.is_empty() {
     extract(&mut a, &range);
   }
+  organize_imports(&mut a);
+  fix_all(&mut a);
   if let Some(only) = &p.context.only {
     a.out.retain(|action| match action {
       CodeActionOrCommand::CodeAction(c) => c
@@ -784,4 +786,135 @@ pub(crate) fn code_actions(s: &Snapshot, p: &CodeActionParams) -> Option<CodeAct
     });
   }
   Some(a.out)
+}
+
+/// `source.organizeImports`: drops unused `(use ...)` forms and sorts the
+/// remaining ones alphabetically within each owner scope.
+fn organize_imports(a: &mut Actions<'_>) {
+  let ws = &*a.s.ws;
+  let model = ws.model(a.file);
+  if model.uses.is_empty() {
+    return;
+  }
+  let unused_starts: std::collections::BTreeSet<u32> = crate::lints::lints(ws, a.file, a.s.config.lints)
+    .into_iter()
+    .filter(|d| diagnostic_code(d) == Some(code::UNUSED_IMPORT))
+    .map(|d| model.offset(d.range.start))
+    .collect();
+
+  // Group `(use ...)` declarations by owner (`None` for top-level, `Some(m)` for module).
+  let mut by_owner: std::collections::BTreeMap<Option<u32>, Vec<&crate::model::UseDecl>> =
+    std::collections::BTreeMap::new();
+  for u in &model.uses {
+    by_owner.entry(u.owner).or_default().push(u);
+  }
+
+  let mut edits: Vec<TextEdit> = Vec::new();
+  for uses in by_owner.values() {
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut removed_any = false;
+    for u in uses {
+      if unused_starts.contains(&u.span.start) {
+        removed_any = true;
+        continue;
+      }
+      let text = model.slice(&u.span).to_owned();
+      let key = u.module.to_string();
+      if kept.iter().any(|(_, t)| *t == text) {
+        removed_any = true;
+      } else {
+        kept.push((key, text));
+      }
+    }
+    let already_sorted = kept.windows(2).all(|w| w[0].0 <= w[1].0);
+    if !removed_any && already_sorted {
+      continue;
+    }
+    kept.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    // Only rewrite contiguous runs of `use` forms safely (no non-trivia between them).
+    let first = uses[0].span.start;
+    let last = uses[uses.len() - 1].span.end;
+    let contiguous = uses.windows(2).all(|w| {
+      model
+        .text
+        .get(w[0].span.end as usize..w[1].span.start as usize)
+        .is_some_and(|gap| gap.trim().is_empty())
+    });
+    if !contiguous {
+      continue;
+    }
+    let indent = indent_before(&model.text, first);
+    let replacement = kept
+      .into_iter()
+      .enumerate()
+      .map(|(i, (_, text))| if i == 0 { text } else { format!("{indent}{text}") })
+      .collect::<Vec<_>>()
+      .join("\n");
+    let span = if replacement.is_empty() {
+      with_leading_space(model, &(first..last))
+    } else {
+      first..last
+    };
+    edits.push(TextEdit {
+      range: model.range(&span),
+      new_text: replacement,
+    });
+  }
+  if !edits.is_empty() {
+    a.push(
+      "Organize imports".to_owned(),
+      CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+      edits,
+      None,
+    );
+  }
+}
+
+/// `source.fixAll`: combines safe non-overlapping unused-import removals.
+fn fix_all(a: &mut Actions<'_>) {
+  let ws = &*a.s.ws;
+  let model = ws.model(a.file);
+  let mut edits: Vec<(u32, TextEdit)> = Vec::new();
+  for d in crate::lints::lints(ws, a.file, a.s.config.lints) {
+    if diagnostic_code(&d) != Some(code::UNUSED_IMPORT) {
+      continue;
+    }
+    let start = model.offset(d.range.start);
+    if let Some(u) = model.uses.iter().find(|u| u.span.start == start) {
+      let span = with_leading_space(model, &u.span);
+      edits.push((
+        span.start,
+        TextEdit {
+          range: model.range(&span),
+          new_text: String::new(),
+        },
+      ));
+    }
+  }
+  if edits.is_empty() {
+    return;
+  }
+  edits.sort_by_key(|(s, _)| *s);
+  edits.dedup_by_key(|(s, _)| *s);
+  let text_edits = edits.into_iter().map(|(_, e)| e).collect();
+  a.push(
+    "Fix all safe Pact issues".to_owned(),
+    CodeActionKind::SOURCE_FIX_ALL,
+    text_edits,
+    None,
+  );
+}
+
+fn indent_before(text: &str, offset: u32) -> &str {
+  let bytes = text.as_bytes();
+  let mut line_start = offset as usize;
+  while line_start > 0 && bytes[line_start - 1] != b'\n' {
+    line_start -= 1;
+  }
+  let prefix = &text[line_start..offset as usize];
+  if prefix.chars().all(|c| c == ' ' || c == '\t') {
+    prefix
+  } else {
+    ""
+  }
 }

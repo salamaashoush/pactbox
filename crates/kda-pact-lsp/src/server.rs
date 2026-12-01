@@ -21,24 +21,27 @@ use lsp_types::request::{
   CodeLensRequest, CodeLensResolve, Completion, DocumentDiagnosticRequest, DocumentHighlightRequest,
   DocumentLinkRequest, DocumentSymbolRequest, ExecuteCommand, FoldingRangeRequest, Formatting, GotoDeclaration,
   GotoDefinition, GotoImplementation, GotoTypeDefinition, HoverRequest, InlayHintRefreshRequest, InlayHintRequest,
-  OnTypeFormatting, PrepareRenameRequest, RangeFormatting, References, RegisterCapability, Rename, Request as _,
-  ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullRequest, SemanticTokensRangeRequest,
-  SemanticTokensRefresh, SignatureHelpRequest, TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes,
-  WorkDoneProgressCreate, WorkspaceConfiguration, WorkspaceDiagnosticRefresh, WorkspaceSymbolRequest,
+  LinkedEditingRange, OnTypeFormatting, PrepareRenameRequest, RangeFormatting, References, RegisterCapability, Rename,
+  Request as _, ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullDeltaRequest,
+  SemanticTokensFullRequest, SemanticTokensRangeRequest, SemanticTokensRefresh, SignatureHelpRequest,
+  TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes, WillRenameFiles, WorkDoneProgressCreate,
+  WorkspaceConfiguration, WorkspaceDiagnosticRefresh, WorkspaceDiagnosticRequest, WorkspaceSymbolRequest,
 };
 use lsp_types::{
   ClientCapabilities, CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CodeLensOptions,
   CompletionOptions, CompletionOptionsCompletionItem, ConfigurationItem, ConfigurationParams, DeclarationCapability,
   DiagnosticOptions, DiagnosticServerCapabilities, DidChangeWatchedFilesRegistrationOptions,
-  DocumentOnTypeFormattingOptions, ExecuteCommandOptions, FileChangeType, FileSystemWatcher,
-  FoldingRangeProviderCapability, GlobPattern, HoverProviderCapability, ImplementationProviderCapability,
-  InitializeParams, InitializeResult, OneOf, PositionEncodingKind, ProgressParams, ProgressParamsValue, ProgressToken,
-  Registration, RegistrationParams, RenameOptions, SaveOptions, SelectionRangeProviderCapability,
+  DocumentOnTypeFormattingOptions, ExecuteCommandOptions, FileChangeType, FileOperationFilter, FileOperationPattern,
+  FileOperationPatternKind, FileOperationRegistrationOptions, FileSystemWatcher, FoldingRangeProviderCapability,
+  GlobPattern, HoverProviderCapability, ImplementationProviderCapability, InitializeParams, InitializeResult,
+  LinkedEditingRangeServerCapabilities, OneOf, PositionEncodingKind, ProgressParams, ProgressParamsValue,
+  ProgressToken, Registration, RegistrationParams, RenameOptions, SaveOptions, SelectionRangeProviderCapability,
   SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo,
   SignatureHelpOptions, TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
   TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability, Uri, WorkDoneProgress,
   WorkDoneProgressBegin, WorkDoneProgressCreateParams, WorkDoneProgressEnd, WorkDoneProgressOptions,
-  WorkDoneProgressReport, WorkspaceFoldersServerCapabilities, WorkspaceServerCapabilities,
+  WorkDoneProgressReport, WorkspaceFileOperationsServerCapabilities, WorkspaceFoldersServerCapabilities,
+  WorkspaceServerCapabilities,
 };
 
 use crate::analysis::Analyses;
@@ -60,6 +63,7 @@ pub(crate) struct Snapshot {
   pub(crate) config: Config,
   pub(crate) analyses: Arc<Analyses>,
   pub(crate) runs: Arc<RunResults>,
+  pub(crate) tokens: Arc<tokens::TokenCache>,
   pub(crate) client: Arc<ClientCapabilities>,
   cancelled: Arc<AtomicBool>,
 }
@@ -89,6 +93,11 @@ pub(crate) const RUN_COMMAND: &str = "pact.run";
 /// parameters are `textDocument` (a `TextDocumentItem`) and `namespace`,
 /// absent for the root namespace. Closed with `textDocument/didClose`.
 pub const OPEN_MODULE: &str = "pact/openModule";
+pub const SERVER_STATUS: &str = "pact/serverStatus";
+pub const SYNTAX_TREE: &str = "pact/syntaxTree";
+pub const RELOAD_WORKSPACE: &str = "pact/reloadWorkspace";
+pub const RUNNABLES: &str = "pact/runnables";
+pub const GAS_REPORT: &str = "pact/gasReport";
 pub(crate) const VERIFY_COMMAND: &str = "pact.verify";
 pub(crate) const SHOW_REFERENCES_COMMAND: &str = "pact.showReferences";
 
@@ -146,7 +155,7 @@ fn capabilities(client: &ClientCapabilities) -> Result<serde_json::Value, serde_
     semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
       SemanticTokensOptions {
         legend: tokens::legend(),
-        full: Some(SemanticTokensFullOptions::Bool(true)),
+        full: Some(SemanticTokensFullOptions::Delta { delta: Some(true) }),
         range: Some(true),
         work_done_progress_options: WorkDoneProgressOptions::default(),
       },
@@ -157,6 +166,8 @@ fn capabilities(client: &ClientCapabilities) -> Result<serde_json::Value, serde_
         CodeActionKind::REFACTOR_EXTRACT,
         CodeActionKind::REFACTOR_INLINE,
         CodeActionKind::REFACTOR_REWRITE,
+        CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
+        CodeActionKind::SOURCE_FIX_ALL,
       ]),
       work_done_progress_options: WorkDoneProgressOptions::default(),
       resolve_provider: Some(false),
@@ -171,6 +182,7 @@ fn capabilities(client: &ClientCapabilities) -> Result<serde_json::Value, serde_
     inlay_hint_provider: Some(OneOf::Left(true)),
     folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
     selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
+    linked_editing_range_provider: Some(LinkedEditingRangeServerCapabilities::Simple(true)),
     document_link_provider: Some(lsp_types::DocumentLinkOptions {
       resolve_provider: Some(false),
       work_done_progress_options: WorkDoneProgressOptions::default(),
@@ -180,7 +192,7 @@ fn capabilities(client: &ClientCapabilities) -> Result<serde_json::Value, serde_
       DiagnosticServerCapabilities::Options(DiagnosticOptions {
         identifier: Some("pact".to_owned()),
         inter_file_dependencies: true,
-        workspace_diagnostics: false,
+        workspace_diagnostics: true,
         work_done_progress_options: WorkDoneProgressOptions::default(),
       })
     }),
@@ -189,7 +201,19 @@ fn capabilities(client: &ClientCapabilities) -> Result<serde_json::Value, serde_
         supported: Some(true),
         change_notifications: Some(OneOf::Left(true)),
       }),
-      file_operations: None,
+      file_operations: Some(WorkspaceFileOperationsServerCapabilities {
+        will_rename: Some(FileOperationRegistrationOptions {
+          filters: vec![FileOperationFilter {
+            scheme: Some("file".to_owned()),
+            pattern: FileOperationPattern {
+              glob: "**/*.{pact,repl}".to_owned(),
+              matches: Some(FileOperationPatternKind::File),
+              options: None,
+            },
+          }],
+        }),
+        ..WorkspaceFileOperationsServerCapabilities::default()
+      }),
     }),
     ..ServerCapabilities::default()
   };
@@ -470,6 +494,7 @@ struct Server {
   config: Config,
   analyses: Arc<Analyses>,
   runs: Arc<RunResults>,
+  tokens: Arc<tokens::TokenCache>,
   client: Arc<ClientCapabilities>,
   jobs: Sender<Job>,
   executor: Executor,
@@ -521,6 +546,20 @@ fn answer<R: lsp_types::request::Request>(
   }
 }
 
+fn can_serve_while_indexing(method: &str) -> bool {
+  matches!(
+    method,
+    Formatting::METHOD
+      | RangeFormatting::METHOD
+      | OnTypeFormatting::METHOD
+      | FoldingRangeRequest::METHOD
+      | SelectionRangeRequest::METHOD
+      | LinkedEditingRange::METHOD
+      | DocumentSymbolRequest::METHOD
+      | DocumentHighlightRequest::METHOD
+  )
+}
+
 fn document_key(params: &serde_json::Value) -> Option<String> {
   let uri = params
     .get("textDocument")
@@ -553,6 +592,7 @@ impl Server {
       config,
       analyses: Arc::new(Analyses::default()),
       runs: Arc::new(RunResults::default()),
+      tokens: Arc::new(tokens::TokenCache::default()),
       client: Arc::new(params.capabilities.clone()),
       jobs,
       executor,
@@ -585,6 +625,7 @@ impl Server {
       config: self.config.clone(),
       analyses: self.analyses.clone(),
       runs: self.runs.clone(),
+      tokens: self.tokens.clone(),
       client: self.client.clone(),
       cancelled,
     }
@@ -613,7 +654,7 @@ impl Server {
   fn on_message(&mut self, message: Message) {
     match message {
       Message::Request(req) => {
-        if self.indexing.is_empty() {
+        if self.indexing.is_empty() || can_serve_while_indexing(&req.method) {
           self.on_request(req);
         } else {
           self.deferred.push(req);
@@ -738,6 +779,7 @@ impl Server {
         ws.packages.push(p);
       }
     }
+    ws.sync_package_dirs();
     folders
   }
 
@@ -804,10 +846,16 @@ impl Server {
       return;
     }
     let options = DidChangeWatchedFilesRegistrationOptions {
-      watchers: vec![FileSystemWatcher {
-        glob_pattern: GlobPattern::String("**/*.{pact,repl}".to_owned()),
-        kind: None,
-      }],
+      watchers: vec![
+        FileSystemWatcher {
+          glob_pattern: GlobPattern::String("**/*.{pact,repl}".to_owned()),
+          kind: None,
+        },
+        FileSystemWatcher {
+          glob_pattern: GlobPattern::String("**/pact.{toml,lock}".to_owned()),
+          kind: None,
+        },
+      ],
     };
     let params = RegistrationParams {
       registrations: vec![Registration {
@@ -863,6 +911,11 @@ impl Server {
         match req.method.as_str() {
           $(<$request>::METHOD => self.spawn::<$request>(req, $handler),)*
           ExecuteCommand::METHOD => self.execute(req),
+          SERVER_STATUS => self.server_status(req),
+          SYNTAX_TREE => self.syntax_tree(req),
+          RELOAD_WORKSPACE => self.reload_workspace(req),
+          RUNNABLES => self.spawn_custom(req, lens::runnables),
+          GAS_REPORT => self.spawn_custom(req, lens::gas_report),
           _ => self.send(Response::new_err(
             req.id,
             ErrorCode::MethodNotFound as i32,
@@ -877,11 +930,11 @@ impl Server {
       GotoDeclaration => |s, p| Ok(navigation::definition(&s.ws, p)),
       GotoTypeDefinition => |s, p| Ok(navigation::type_definition(&s.ws, p)),
       GotoImplementation => |s, p| Ok(navigation::implementation(&s.ws, p)),
-      References => |s, p| Ok(navigation::references(&s.ws, p)),
+      References => |s, p| Ok(navigation::references(s, p)),
       DocumentHighlightRequest => |s, p| Ok(navigation::highlight(&s.ws, p)),
       DocumentLinkRequest => |s, p| Ok(navigation::links(&s.ws, p)),
       PrepareRenameRequest => |s, p| rename::prepare(&s.ws, p),
-      Rename => |s, p| rename::rename(&s.ws, p),
+      Rename => rename::rename,
       DocumentSymbolRequest => |s, p| Ok(symbols::document(&s.ws, p)),
       WorkspaceSymbolRequest => |s, p| Ok(Some(symbols::workspace(s, p))),
       Completion => |s, p| Ok(completion::completion(s, p)),
@@ -890,7 +943,8 @@ impl Server {
       Formatting => |s, p| Ok(format::document(&s.ws, p)),
       RangeFormatting => |s, p| Ok(format::range(&s.ws, p)),
       OnTypeFormatting => |s, p| Ok(format::on_type(&s.ws, p)),
-      SemanticTokensFullRequest => |s, p| Ok(tokens::full(&s.ws, p)),
+      SemanticTokensFullRequest => |s, p| Ok(tokens::full(s, p)),
+      SemanticTokensFullDeltaRequest => |s, p| Ok(tokens::full_delta(s, p)),
       SemanticTokensRangeRequest => |s, p| Ok(tokens::range(&s.ws, p)),
       CodeActionRequest => |s, p| Ok(actions::code_actions(s, p)),
       InlayHintRequest => |s, p| Ok(inlay::hints(s, p)),
@@ -898,6 +952,8 @@ impl Server {
       CodeLensResolve => |s, p| Ok(lens::resolve(s, p)),
       FoldingRangeRequest => |s, p| Ok(ranges::folding(&s.ws, p)),
       SelectionRangeRequest => |s, p| Ok(ranges::selection(&s.ws, p)),
+      LinkedEditingRange => |s, p| Ok(ranges::linked_editing(&s.ws, p)),
+      WillRenameFiles => |s, p| Ok(navigation::will_rename_files(&s.ws, p)),
       CallHierarchyPrepare => |s, p| Ok(hierarchy::prepare_calls(&s.ws, p)),
       CallHierarchyIncomingCalls => |s, p| Ok(hierarchy::incoming(s, p)),
       CallHierarchyOutgoingCalls => |s, p| Ok(hierarchy::outgoing(&s.ws, p)),
@@ -905,7 +961,66 @@ impl Server {
       TypeHierarchySupertypes => |s, p| Ok(hierarchy::supertypes(&s.ws, p)),
       TypeHierarchySubtypes => |s, p| Ok(hierarchy::subtypes(&s.ws, p)),
       DocumentDiagnosticRequest => |s, p| Ok(diagnostics::pull(s, p)),
+      WorkspaceDiagnosticRequest => |s, p| Ok(diagnostics::workspace_pull(s, p)),
     }
+  }
+
+  fn server_status(&self, req: Request) {
+    let (cached_analyses, analysis_runs) = self.analyses.stats();
+    let payload = serde_json::json!({
+      "version": env!("CARGO_PKG_VERSION"),
+      "files": self.ws.file_count(),
+      "openFiles": self.ws.files().filter(|(_, f)| f.version.is_some()).count(),
+      "packages": self.ws.packages.len(),
+      "indexing": !self.indexing.is_empty(),
+      "cachedAnalyses": cached_analyses,
+      "analysisRuns": analysis_runs,
+    });
+    self.send(Response::new_ok(req.id, payload));
+  }
+
+  fn syntax_tree(&self, req: Request) {
+    let uri = req
+      .params
+      .get("textDocument")
+      .and_then(|d| d.get("uri"))
+      .and_then(serde_json::Value::as_str)
+      .and_then(|s| s.parse::<Uri>().ok());
+    let Some(uri) = uri else {
+      self.send(Response::new_err(
+        req.id,
+        ErrorCode::InvalidParams as i32,
+        "missing textDocument.uri".to_owned(),
+      ));
+      return;
+    };
+    let Some(file) = self.ws.lookup(&uri) else {
+      self.send(Response::new_ok(req.id, serde_json::Value::Null));
+      return;
+    };
+    let model = self.ws.model(file);
+    let mut tree = String::new();
+    dump_syntax_tree(model.root(), 0, &mut tree);
+    self.send(Response::new_ok(req.id, serde_json::Value::String(tree)));
+  }
+
+  fn reload_workspace(&mut self, req: Request) {
+    let roots: Vec<PathBuf> = self
+      .ws
+      .roots
+      .iter()
+      .filter(|r| !self.ws.packages.iter().any(|p| &p.dir == *r))
+      .cloned()
+      .collect();
+    let ws = Arc::make_mut(&mut self.ws);
+    ws.packages.clear();
+    ws.roots.clone_from(&roots);
+    ws.sync_package_dirs();
+    let all_roots = self.with_packages(roots);
+    self.index(all_roots);
+    self.changed();
+    self.refresh();
+    self.send(Response::new_ok(req.id, serde_json::json!({ "ok": true })));
   }
 
   fn track(&mut self, req: &Request) -> Arc<AtomicBool> {
@@ -924,6 +1039,29 @@ impl Server {
     let events = self.events_tx.clone();
     self.executor.request(move || {
       let response = answer::<R>(req.id, &snapshot, req.params, handler);
+      let _ = events.send(Event::Response(response));
+    });
+  }
+
+  fn spawn_custom(
+    &mut self,
+    req: Request,
+    handler: fn(&Snapshot, &serde_json::Value) -> Result<serde_json::Value, String>,
+  ) {
+    let cancelled = self.track(&req);
+    let snapshot = self.snapshot(cancelled);
+    let events = self.events_tx.clone();
+    self.executor.request(move || {
+      let method = req.method;
+      let response = match catch_unwind(AssertUnwindSafe(|| handler(&snapshot, &req.params))) {
+        Ok(Ok(result)) => Response::new_ok(req.id, result),
+        Ok(Err(message)) => Response::new_err(req.id, ErrorCode::RequestFailed as i32, message),
+        Err(panic) => Response::new_err(
+          req.id,
+          ErrorCode::InternalError as i32,
+          format!("{method} failed: {}", panic_message(panic.as_ref())),
+        ),
+      };
       let _ = events.send(Event::Response(response));
     });
   }
@@ -1032,24 +1170,7 @@ impl Server {
       DidSaveTextDocument::METHOD => self.changed(),
       DidChangeWatchedFiles::METHOD => {
         if let Ok(p) = n.extract::<lsp_types::DidChangeWatchedFilesParams>(DidChangeWatchedFiles::METHOD) {
-          let ws = Arc::make_mut(&mut self.ws);
-          for change in p.changes {
-            let Some(path) = uri_to_path(&change.uri) else {
-              continue;
-            };
-            if change.typ == FileChangeType::DELETED {
-              if let Some(id) = ws.lookup_path(&path)
-                && ws.file(id).version.is_none()
-              {
-                ws.remove(id);
-              }
-            } else if is_pact_file(&path) {
-              ws.load_from_disk(&path);
-            }
-          }
-          self.analyses.retain(&self.ws);
-          self.changed();
-          self.refresh();
+          self.watched_files(p);
         }
       },
       DidChangeConfiguration::METHOD => {
@@ -1073,29 +1194,119 @@ impl Server {
     }
   }
 
-  fn folders(&mut self, event: &lsp_types::WorkspaceFoldersChangeEvent) {
-    let removed: Vec<PathBuf> = event.removed.iter().filter_map(|f| uri_to_path(&f.uri)).collect();
-    let added: Vec<PathBuf> = event.added.iter().filter_map(|f| uri_to_path(&f.uri)).collect();
+  fn watched_files(&mut self, p: lsp_types::DidChangeWatchedFilesParams) {
+    let mut manifest_changed = false;
+    {
+      let ws = Arc::make_mut(&mut self.ws);
+      for change in p.changes {
+        let Some(path) = uri_to_path(&change.uri) else {
+          continue;
+        };
+        if path
+          .file_name()
+          .and_then(std::ffi::OsStr::to_str)
+          .is_some_and(|n| matches!(n, "pact.toml" | "pact.lock"))
+        {
+          manifest_changed = true;
+          continue;
+        }
+        if change.typ == FileChangeType::DELETED {
+          if let Some(id) = ws.lookup_path(&path)
+            && ws.file(id).version.is_none()
+          {
+            ws.remove(id);
+          }
+        } else if is_pact_file(&path) {
+          ws.load_from_disk(&path);
+        }
+      }
+    }
+    if manifest_changed {
+      self.refresh_packages();
+    }
+    self.analyses.retain(&self.ws);
+    self.changed();
+    self.refresh();
+  }
+
+  fn refresh_packages(&mut self) {
+    let base_roots: Vec<PathBuf> = self
+      .ws
+      .roots
+      .iter()
+      .filter(|r| !self.ws.packages.iter().any(|p| &p.dir == *r))
+      .cloned()
+      .collect();
+    let old_pkg_dirs: Vec<PathBuf> = self.ws.packages.iter().map(|p| p.dir.clone()).collect();
     let ws = Arc::make_mut(&mut self.ws);
-    ws.roots.retain(|r| !removed.contains(r));
+    ws.packages.clear();
+    ws.roots.clone_from(&base_roots);
+    ws.sync_package_dirs();
+    let all_roots = self.with_packages(base_roots);
+    let new_pkg_dirs: Vec<PathBuf> = self
+      .ws
+      .packages
+      .iter()
+      .map(|p| p.dir.clone())
+      .filter(|d| !old_pkg_dirs.contains(d))
+      .collect();
+    let ws = Arc::make_mut(&mut self.ws);
     let gone: Vec<FileId> = ws
       .files()
       .filter(|(_, f)| {
         f.version.is_none()
-          && f
-            .path
-            .as_ref()
-            .is_some_and(|p| removed.iter().any(|r| p.starts_with(r)) && !ws.roots.iter().any(|r| p.starts_with(r)))
+          && f.path.as_ref().is_some_and(|p| {
+            old_pkg_dirs.iter().any(|d| p.starts_with(d)) && !all_roots.iter().any(|r| p.starts_with(r))
+          })
       })
       .map(|(id, _)| id)
       .collect();
     for id in gone {
       ws.remove(id);
     }
+    if !new_pkg_dirs.is_empty() {
+      self.index(new_pkg_dirs);
+    }
+  }
+
+  fn folders(&mut self, event: &lsp_types::WorkspaceFoldersChangeEvent) {
+    let removed: Vec<PathBuf> = event.removed.iter().filter_map(|f| uri_to_path(&f.uri)).collect();
+    let added: Vec<PathBuf> = event.added.iter().filter_map(|f| uri_to_path(&f.uri)).collect();
+    let old_pkg_dirs: Vec<PathBuf> = self.ws.packages.iter().map(|p| p.dir.clone()).collect();
+    let ws = Arc::make_mut(&mut self.ws);
+    ws.roots.retain(|r| !removed.contains(r) && !old_pkg_dirs.contains(r));
+    ws.packages.clear();
     ws.roots.extend(added.iter().cloned());
+    ws.sync_package_dirs();
+    let current_roots = self.ws.roots.clone();
+    let _ = self.with_packages(current_roots);
+    let ws = Arc::make_mut(&mut self.ws);
+    let active_roots = ws.roots.clone();
+    let gone: Vec<FileId> = ws
+      .files()
+      .filter(|(_, f)| {
+        f.version.is_none()
+          && f.path.as_ref().is_some_and(|p| {
+            (removed.iter().any(|r| p.starts_with(r)) || old_pkg_dirs.iter().any(|r| p.starts_with(r)))
+              && !active_roots.iter().any(|r| p.starts_with(r))
+          })
+      })
+      .map(|(id, _)| id)
+      .collect();
+    for id in gone {
+      ws.remove(id);
+    }
     self.analyses.retain(&self.ws);
-    let added = self.with_packages(added);
-    self.index(added);
+    let new_pkg_dirs: Vec<PathBuf> = self
+      .ws
+      .packages
+      .iter()
+      .map(|p| p.dir.clone())
+      .filter(|d| !old_pkg_dirs.contains(d))
+      .collect();
+    let mut to_index = added;
+    to_index.extend(new_pkg_dirs);
+    self.index(to_index);
     self.changed();
   }
 
@@ -1106,13 +1317,21 @@ impl Server {
     if self.ws.read_only(id) && self.ws.file(id).path.is_none() {
       return;
     }
-    let mut text = self.ws.model(id).text.to_string();
-    for change in p.content_changes {
+    let old_model = self.ws.model(id);
+    let mut text = old_model.text.to_string();
+    for (idx, change) in p.content_changes.into_iter().enumerate() {
       match change.range {
         Some(range) => {
-          let lines = Lines::new(&text);
-          let start = lines.offset(&text, range.start) as usize;
-          let end = (lines.offset(&text, range.end) as usize).max(start);
+          let (start, end) = if idx == 0 {
+            let s = old_model.lines.offset(&text, range.start) as usize;
+            let e = (old_model.lines.offset(&text, range.end) as usize).max(s);
+            (s, e)
+          } else {
+            let lines = Lines::new(&text);
+            let s = lines.offset(&text, range.start) as usize;
+            let e = (lines.offset(&text, range.end) as usize).max(s);
+            (s, e)
+          };
           text.replace_range(start..end, &change.text);
         },
         None => text = change.text,
@@ -1141,6 +1360,7 @@ impl Server {
       ws.remove(id);
     }
     self.analyses.retain(&self.ws);
+    self.tokens.remove(uri);
     let _ = self.jobs.send(Job::Clear(uri.clone()));
     self.changed();
   }
@@ -1157,4 +1377,21 @@ impl Server {
 pub(crate) fn locate(ws: &Workspace, at: &TextDocumentPositionParams) -> Option<(FileId, u32)> {
   let id = ws.lookup(&at.text_document.uri)?;
   Some((id, ws.model(id).offset(at.position)))
+}
+
+fn dump_syntax_tree(node: kda_pact_syntax::ast::SyntaxNode<'_>, depth: usize, out: &mut String) {
+  use std::fmt::Write as _;
+  let range = node.byte_range();
+  let _ = writeln!(
+    out,
+    "{:indent$}{:?}@{}..{}",
+    "",
+    node.kind(),
+    range.start,
+    range.end,
+    indent = depth * 2
+  );
+  for child in node.child_nodes() {
+    dump_syntax_tree(child, depth + 1, out);
+  }
 }

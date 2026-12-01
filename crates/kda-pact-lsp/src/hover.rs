@@ -59,6 +59,60 @@ fn code(text: &str) -> String {
   format!("```pact\n{text}\n```")
 }
 
+/// Looks up the Hindley-Milner inferred type of an unannotated `let`/`let*`
+/// binding by matching its name and initializer start position.
+pub(crate) fn inferred_local<'a>(
+  entry: &'a crate::analysis::Entry,
+  model: &crate::model::FileModel,
+  local: &crate::model::Local,
+) -> Option<&'a kda_pact_repl::check::LocalType> {
+  let val_span = local.value.as_ref()?;
+  let pos = model.lines.position(&model.text, val_span.start);
+  entry.analysis.modules.iter().find_map(|m| {
+    m.locals.iter().find(|lt| {
+      *lt.name == local.name && model.lines.line_col_position(&model.text, lt.value_span.start) == pos && lt.ty != "*"
+    })
+  })
+}
+
+fn inferred_local_type(s: &Snapshot, file: FileId, local: &crate::model::Local) -> Option<String> {
+  let model = s.ws.model(file);
+  local.value.as_ref()?;
+  let entry = s.analyses.get(&s.ws, file);
+  inferred_local(&entry, model, local).map(|lt| lt.ty.clone())
+}
+
+/// Computes capabilities transitively composed or required by `def`'s direct
+/// capabilities inside its own module.
+fn transitive_caps(ws: &Workspace, file: FileId, def: &Def) -> Vec<String> {
+  let Some(m) = def.module else {
+    return Vec::new();
+  };
+  let model = ws.model(file);
+  let mut direct = std::collections::BTreeSet::new();
+  let mut queue: Vec<String> = Vec::new();
+  for cap in def.requires.iter().chain(&def.composes).chain(&def.acquires) {
+    if direct.insert(cap.clone()) {
+      queue.push(cap.clone());
+    }
+  }
+  let mut seen = direct.clone();
+  let mut extra = Vec::new();
+  while let Some(name) = queue.pop() {
+    let Some(d_idx) = model.def_in(Some(m), &name) else {
+      continue;
+    };
+    let cap_def = &model.defs[d_idx as usize];
+    for nested in cap_def.composes.iter().chain(&cap_def.requires) {
+      if seen.insert(nested.clone()) {
+        extra.push(nested.clone());
+        queue.push(nested.clone());
+      }
+    }
+  }
+  extra
+}
+
 /// What the checker knows of a definition, if its module checked.
 pub(crate) fn inferred(s: &Snapshot, file: FileId, def: u32) -> Option<Member> {
   let ws = &s.ws;
@@ -159,6 +213,16 @@ fn describe_def(s: &Snapshot, f: FileId, d: u32) -> String {
   if !def.requires.is_empty() {
     let _ = write!(out, "\n\nrequires `{}`", def.requires.join("`, `"));
   }
+  if !def.composes.is_empty() {
+    let _ = write!(out, "\n\ncomposes `{}`", def.composes.join("`, `"));
+  }
+  if !def.acquires.is_empty() {
+    let _ = write!(out, "\n\nacquires `{}`", def.acquires.join("`, `"));
+  }
+  let transitive = transitive_caps(ws, f, def);
+  if !transitive.is_empty() {
+    let _ = write!(out, "\n\ntransitive capabilities: `{}`", transitive.join("`, `"));
+  }
   if let Some(m) = def.module {
     let _ = write!(out, "\n\nin `{}`", ws.module_decl(f, m).name);
   }
@@ -176,7 +240,13 @@ pub(crate) fn describe(s: &Snapshot, symbol: Resolved, name: &str) -> Option<Str
     Resolved::Def(f, d) => describe_def(s, f, d),
     Resolved::Local(f, l) => {
       let local = ws.local(f, l);
-      let mut out = code(&match &local.ty {
+      let inferred_ty = if local.ty.is_none() {
+        inferred_local_type(s, f, local)
+      } else {
+        None
+      };
+      let ty_label = local.ty.as_deref().or(inferred_ty.as_deref());
+      let mut out = code(&match ty_label {
         Some(ty) => format!("{}:{ty}", local.name),
         None => local.name.clone(),
       });
@@ -185,7 +255,13 @@ pub(crate) fn describe(s: &Snapshot, symbol: Resolved, name: &str) -> Option<Str
           Some(d) => format!("parameter of `{}`", ws.def(f, d).name),
           None => "parameter".to_owned(),
         },
-        LocalKind::Let => "let binding".to_owned(),
+        LocalKind::Let => {
+          if local.ty.is_none() && inferred_ty.is_some() {
+            "let binding (inferred)".to_owned()
+          } else {
+            "let binding".to_owned()
+          }
+        },
         LocalKind::Lambda => "lambda parameter".to_owned(),
         LocalKind::Bind => "bound from an object field".to_owned(),
       };

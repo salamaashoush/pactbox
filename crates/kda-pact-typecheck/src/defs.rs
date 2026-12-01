@@ -14,7 +14,7 @@ use kda_pact_value::{ModuleHash, ModuleName, PactValue, Text, Type};
 use crate::expr::{Cx, PactCx};
 use crate::natives::interface_names;
 use crate::ty::{Kind, ModRef, Printer, Row, Scheme, Ty};
-use crate::{Checker, Entry, Related, Report, Signature};
+use crate::{Checker, Entry, LocalType, Related, Report, Signature};
 
 /// The expression a function's body evaluates: the body inside the
 /// lambda lowering wraps it in.
@@ -30,6 +30,8 @@ impl Checker<'_> {
   pub fn check_module(&mut self, module: &Arc<Module>) -> Report {
     self.target = Some(module.clone());
     self.diagnostics.clear();
+    self.pending_locals.clear();
+    self.locals.clear();
     // Types cached while the module was a dependency were inferred without
     // reporting; checking it infers them again.
     self.schemes.retain(|(name, _, _), _| name != &module.name);
@@ -44,12 +46,15 @@ impl Checker<'_> {
       module: module.name.clone(),
       diagnostics: self.take_diagnostics(),
       signatures,
+      locals: std::mem::take(&mut self.locals),
     }
   }
 
   /// Checks the constants of `interface` against their annotations.
   pub fn check_interface(&mut self, interface: &Interface) -> Report {
     self.diagnostics.clear();
+    self.pending_locals.clear();
+    self.locals.clear();
     self.reporting = true;
     let mut signatures = Vec::new();
     for def in &interface.defs {
@@ -67,6 +72,7 @@ impl Checker<'_> {
       module: interface.name.clone(),
       diagnostics: self.take_diagnostics(),
       signatures,
+      locals: Vec::new(),
     }
   }
 
@@ -89,10 +95,26 @@ impl Checker<'_> {
     }
     self.schemes.insert(key.clone(), Entry::InProgress);
     let outer_pending = std::mem::take(&mut self.pending);
+    let outer_locals = std::mem::take(&mut self.pending_locals);
     let reporting = self.target.as_ref().is_some_and(|m| &m.name == module);
     let outer_reporting = std::mem::replace(&mut self.reporting, reporting);
     let scheme = self.infer_def(def).map(Arc::new);
+    if reporting {
+      let recorded = std::mem::take(&mut self.pending_locals);
+      for (name, value_span, raw_ty) in recorded {
+        let resolved = self.vars.zonk(&raw_ty);
+        let fixed = resolved.ground();
+        let ty = Printer::default().ty(&resolved);
+        self.locals.push(LocalType {
+          name,
+          value_span,
+          ty,
+          fixed,
+        });
+      }
+    }
     self.reporting = outer_reporting;
+    self.pending_locals = outer_locals;
     self.pending = outer_pending;
     match &scheme {
       Some(s) => self.schemes.insert(key, Entry::Done(s.clone())),

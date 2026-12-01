@@ -69,12 +69,21 @@ pub(crate) enum Resolved {
 #[derive(Clone, Default)]
 pub(crate) struct Workspace {
   files: Vec<Option<Arc<File>>>,
+  free_ids: Vec<FileId>,
   by_key: Arc<BTreeMap<String, FileId>>,
   /// Module and interface declarations by bare name.
   modules: Arc<BTreeMap<String, Vec<(FileId, u32)>>>,
+  /// Inverted index: referenced identifier -> files mentioning it.
+  name_files: Arc<BTreeMap<String, Vec<FileId>>>,
+  /// Inverted index: keyset string -> files naming it.
+  keyset_files: Arc<BTreeMap<String, Vec<FileId>>>,
+  /// Inverted index: bare interface name -> implementing `(FileId, module_idx)`.
+  impls: Arc<BTreeMap<String, Vec<(FileId, u32)>>>,
   pub(crate) roots: Vec<PathBuf>,
   /// Packages of the projects the roots are in, shown read-only.
   pub(crate) packages: Vec<PackageRoot>,
+  /// Package name/namespace -> directory path for `(load "@pkg/...")`.
+  package_dirs: Arc<BTreeMap<String, String>>,
 }
 
 /// A package's sources beside a workspace folder: read, indexed and
@@ -89,6 +98,22 @@ pub struct PackageRoot {
 /// Finds the packages of the project a workspace folder belongs to.
 pub trait Packages: Send + Sync {
   fn of(&self, folder: &Path) -> Vec<PackageRoot>;
+}
+
+fn mod_sig_eq(a: &FileModel, b: &FileModel) -> bool {
+  a.modules.len() == b.modules.len()
+    && a
+      .modules
+      .iter()
+      .zip(&b.modules)
+      .all(|(x, y)| x.name.name == y.name.name && x.implements == y.implements)
+}
+
+fn ks_names(m: &FileModel) -> Vec<&str> {
+  let mut v: Vec<&str> = m.keysets.iter().map(|k| k.name.as_str()).collect();
+  v.sort_unstable();
+  v.dedup();
+  v
 }
 
 /// The namespace a file under one of `packages` is written in.
@@ -297,23 +322,17 @@ impl Workspace {
     let k = key(&uri);
     let id = if let Some(&id) = self.by_key.get(&k) {
       id
+    } else if let Some(reused) = self.free_ids.pop() {
+      Arc::make_mut(&mut self.by_key).insert(k, reused);
+      reused
     } else {
       let id = FileId(to_u32(self.files.len()));
       self.files.push(None);
       Arc::make_mut(&mut self.by_key).insert(k, id);
       id
     };
-    let names = |m: &FileModel| m.modules.iter().map(|d| d.name.name.clone()).collect::<Vec<_>>();
-    let same_modules = self.files[id.0 as usize]
-      .as_ref()
-      .is_some_and(|old| names(&old.model) == names(&model));
-    if !same_modules {
-      self.unindex(id);
-      let index = Arc::make_mut(&mut self.modules);
-      for (i, m) in model.modules.iter().enumerate() {
-        index.entry(m.name.name.clone()).or_default().push((id, to_u32(i)));
-      }
-    }
+    let old = self.files[id.0 as usize].as_ref().map(|f| f.model.clone());
+    self.reindex_file(id, old.as_deref(), &model);
     self.files[id.0 as usize] = Some(Arc::new(File {
       uri,
       path,
@@ -322,6 +341,27 @@ impl Workspace {
       origin,
     }));
     id
+  }
+
+  /// Rebuilds `package_dirs` from `self.packages` for `(load "@pkg/...")`.
+  pub(crate) fn sync_package_dirs(&mut self) {
+    let mut dirs = BTreeMap::new();
+    for p in &self.packages {
+      let dir = p.dir.to_string_lossy().into_owned();
+      dirs.entry(p.namespace.clone()).or_insert_with(|| dir.clone());
+      if let Some(stem) = p.dir.file_name().and_then(|s| s.to_str()) {
+        dirs.entry(stem.to_owned()).or_insert(dir);
+      }
+    }
+    self.package_dirs = Arc::new(dirs);
+  }
+
+  pub(crate) fn package_dirs(&self) -> &BTreeMap<String, String> {
+    &self.package_dirs
+  }
+
+  pub(crate) fn file_count(&self) -> usize {
+    self.files.iter().filter(|f| f.is_some()).count()
   }
 
   /// Marks an open document closed, keeping its text until the disk's
@@ -333,34 +373,135 @@ impl Workspace {
   }
 
   pub(crate) fn remove(&mut self, id: FileId) {
-    self.unindex(id);
+    if let Some(old) = self.files[id.0 as usize].as_ref().map(|f| f.model.clone()) {
+      self.unindex_model(id, &old);
+    }
     if let Some(f) = self.files[id.0 as usize].take() {
       Arc::make_mut(&mut self.by_key).remove(&key(&f.uri));
+      self.free_ids.push(id);
     }
   }
 
-  fn unindex(&mut self, id: FileId) {
-    let Some(f) = &self.files[id.0 as usize] else { return };
-    if f.model.modules.is_empty() {
-      return;
+  fn reindex_file(&mut self, id: FileId, old: Option<&FileModel>, new: &FileModel) {
+    let same_modules = old.is_some_and(|o| mod_sig_eq(o, new));
+    if !same_modules {
+      if let Some(o) = old {
+        self.unindex_modules(id, o);
+      }
+      if !new.modules.is_empty() {
+        let mod_idx = Arc::make_mut(&mut self.modules);
+        let impl_idx = Arc::make_mut(&mut self.impls);
+        for (i, m) in new.modules.iter().enumerate() {
+          let idx = to_u32(i);
+          mod_idx.entry(m.name.name.clone()).or_default().push((id, idx));
+          for (iface, _) in &m.implements {
+            impl_idx.entry(iface.name.clone()).or_default().push((id, idx));
+          }
+        }
+      }
     }
-    let index = Arc::make_mut(&mut self.modules);
-    for m in &f.model.modules {
-      if let Some(entries) = index.get_mut(&m.name.name) {
-        entries.retain(|&(file, _)| file != id);
-        if entries.is_empty() {
-          index.remove(&m.name.name);
+
+    let same_names = old.is_some_and(|o| o.names == new.names);
+    if !same_names {
+      let idx = Arc::make_mut(&mut self.name_files);
+      if let Some(o) = old {
+        for name in &o.names {
+          if let Some(files) = idx.get_mut(&**name) {
+            files.retain(|&f| f != id);
+            if files.is_empty() {
+              idx.remove(&**name);
+            }
+          }
+        }
+      }
+      for name in &new.names {
+        let entry = idx.entry(name.to_string()).or_default();
+        if entry.last().copied() != Some(id) {
+          entry.push(id);
+        }
+      }
+    }
+
+    let same_keysets = old.is_some_and(|o| ks_names(o) == ks_names(new));
+    if !same_keysets {
+      let idx = Arc::make_mut(&mut self.keyset_files);
+      if let Some(o) = old {
+        for name in ks_names(o) {
+          if let Some(files) = idx.get_mut(name) {
+            files.retain(|&f| f != id);
+            if files.is_empty() {
+              idx.remove(name);
+            }
+          }
+        }
+      }
+      for name in ks_names(new) {
+        let entry = idx.entry(name.to_owned()).or_default();
+        if entry.last().copied() != Some(id) {
+          entry.push(id);
         }
       }
     }
   }
 
-  /// The files that refer to anything named `name`.
-  pub(crate) fn mentioning<'w>(&'w self, name: &'w str) -> impl Iterator<Item = FileId> + 'w {
-    self
-      .files()
-      .filter(move |(_, f)| f.model.mentions(name))
-      .map(|(id, _)| id)
+  fn unindex_modules(&mut self, id: FileId, old: &FileModel) {
+    if old.modules.is_empty() {
+      return;
+    }
+    let mod_idx = Arc::make_mut(&mut self.modules);
+    let impl_idx = Arc::make_mut(&mut self.impls);
+    for m in &old.modules {
+      if let Some(entries) = mod_idx.get_mut(&m.name.name) {
+        entries.retain(|&(file, _)| file != id);
+        if entries.is_empty() {
+          mod_idx.remove(&m.name.name);
+        }
+      }
+      for (iface, _) in &m.implements {
+        if let Some(entries) = impl_idx.get_mut(&iface.name) {
+          entries.retain(|&(file, _)| file != id);
+          if entries.is_empty() {
+            impl_idx.remove(&iface.name);
+          }
+        }
+      }
+    }
+  }
+
+  fn unindex_model(&mut self, id: FileId, old: &FileModel) {
+    self.unindex_modules(id, old);
+    if !old.names.is_empty() {
+      let idx = Arc::make_mut(&mut self.name_files);
+      for name in &old.names {
+        if let Some(files) = idx.get_mut(&**name) {
+          files.retain(|&f| f != id);
+          if files.is_empty() {
+            idx.remove(&**name);
+          }
+        }
+      }
+    }
+    if !old.keysets.is_empty() {
+      let idx = Arc::make_mut(&mut self.keyset_files);
+      for k in &old.keysets {
+        if let Some(files) = idx.get_mut(&k.name) {
+          files.retain(|&f| f != id);
+          if files.is_empty() {
+            idx.remove(&k.name);
+          }
+        }
+      }
+    }
+  }
+
+  /// The files that refer to anything named `name` (O(1) inverted index lookup).
+  pub(crate) fn mentioning(&self, name: &str) -> &[FileId] {
+    self.name_files.get(name).map_or(&[], Vec::as_slice)
+  }
+
+  /// Every module implementing an interface with bare name `iface_name`.
+  pub(crate) fn implementors(&self, iface_name: &str) -> &[(FileId, u32)] {
+    self.impls.get(iface_name).map_or(&[], Vec::as_slice)
   }
 
   /// Reads the file at `path` from disk unless it is open.
@@ -519,11 +660,13 @@ impl Workspace {
     model.module_named_at(offset).map(|m| Resolved::Module(file, m))
   }
 
-  /// Every string naming the keyset `name`, definitions first.
+  /// Every string naming the keyset `name`, definitions first (O(1) inverted index).
   pub(crate) fn keyset_refs(&self, name: &str) -> Vec<(FileId, u32)> {
     let mut out: Vec<(bool, FileId, u32)> = Vec::new();
-    for (id, f) in self.files() {
-      for (i, k) in f.model.keysets.iter().enumerate() {
+    let files = self.keyset_files.get(name).map_or(&[][..], Vec::as_slice);
+    for &id in files {
+      let model = self.model(id);
+      for (i, k) in model.keysets.iter().enumerate() {
         if k.name == name {
           out.push((!k.define, id, to_u32(i)));
         }
@@ -533,35 +676,106 @@ impl Workspace {
     out.into_iter().map(|(_, f, k)| (f, k)).collect()
   }
 
+  /// Every reference to `symbol` inside `file` alone (zero workspace scan).
+  pub(crate) fn references_in_file(
+    &self,
+    file: FileId,
+    symbol: Resolved,
+    declaration: bool,
+  ) -> Vec<crate::model::Span> {
+    let mut out = Vec::new();
+    let name = match symbol {
+      Resolved::Local(f, l) => {
+        if f != file {
+          return out;
+        }
+        let local = self.local(f, l);
+        if declaration {
+          out.push(local.span.clone());
+        }
+        local.name.as_str()
+      },
+      Resolved::Def(f, d) => {
+        let def = self.def(f, d);
+        if declaration && f == file {
+          out.push(def.name_span.clone());
+        }
+        def.name.as_str()
+      },
+      Resolved::Module(f, m) => {
+        let decl = self.module_decl(f, m);
+        if declaration && f == file {
+          out.push(decl.name_span.clone());
+        }
+        decl.name.name.as_str()
+      },
+      Resolved::Keyset(f, k) => {
+        let name = &self.model(f).keysets[k as usize].name;
+        for ks in &self.model(file).keysets {
+          if ks.name == *name && (declaration || !ks.define) {
+            out.push(ks.span.clone());
+          }
+        }
+        return out;
+      },
+      Resolved::Native | Resolved::TypeName | Resolved::Namespace => return out,
+    };
+    let model = self.model(file);
+    if !model.mentions(name) {
+      return out;
+    }
+    for r in &model.refs {
+      if model.slice(&r.span) == name && self.resolve(file, r) == Some(symbol) {
+        out.push(r.span.clone());
+      }
+    }
+    out
+  }
+
   /// Every reference to `symbol` in the workspace, by file, the
   /// declaration first when asked for.
   pub(crate) fn references(&self, symbol: Resolved, declaration: bool) -> Vec<(FileId, crate::model::Span)> {
+    self.references_cancellable(symbol, declaration, &|| false)
+  }
+
+  /// Like [`Self::references`], returning early if `cancelled()` becomes true.
+  pub(crate) fn references_cancellable(
+    &self,
+    symbol: Resolved,
+    declaration: bool,
+    cancelled: &dyn Fn() -> bool,
+  ) -> Vec<(FileId, crate::model::Span)> {
     let mut out = Vec::new();
-    let (name, files): (&str, Vec<FileId>) = match symbol {
+    let single_file;
+    let (name, files): (&str, &[FileId]) = match symbol {
       Resolved::Local(f, l) => {
         let local = self.local(f, l);
         if declaration {
           out.push((f, local.span.clone()));
         }
-        (&local.name, vec![f])
+        single_file = [f];
+        (&local.name, &single_file)
       },
       Resolved::Def(f, d) => {
         let def = self.def(f, d);
         if declaration {
           out.push((f, def.name_span.clone()));
         }
-        (&def.name, self.mentioning(&def.name).collect())
+        (&def.name, self.mentioning(&def.name))
       },
       Resolved::Module(f, m) => {
         let decl = self.module_decl(f, m);
         if declaration {
           out.push((f, decl.name_span.clone()));
         }
-        (&decl.name.name, self.mentioning(&decl.name.name).collect())
+        (&decl.name.name, self.mentioning(&decl.name.name))
       },
       Resolved::Keyset(f, k) => {
         let name = &self.model(f).keysets[k as usize].name;
         for (file, i) in self.keyset_refs(name) {
+          if cancelled() {
+            return Vec::new();
+          }
           let k = &self.model(file).keysets[i as usize];
           if declaration || !k.define {
             out.push((file, k.span.clone()));
@@ -571,7 +785,10 @@ impl Workspace {
       },
       Resolved::Native | Resolved::TypeName | Resolved::Namespace => return out,
     };
-    for file in files {
+    for &file in files {
+      if cancelled() {
+        return Vec::new();
+      }
       let model = self.model(file);
       for r in &model.refs {
         if model.slice(&r.span) == name && self.resolve(file, r) == Some(symbol) {

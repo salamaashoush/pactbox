@@ -281,7 +281,48 @@ fn related(ws: &Workspace, file: FileId, related: &[Related]) -> Option<Vec<Diag
 
 fn result_id(diagnostics: &[Diagnostic]) -> String {
   let mut h = std::hash::DefaultHasher::new();
-  serde_json::to_string(diagnostics).unwrap_or_default().hash(&mut h);
+  diagnostics.len().hash(&mut h);
+  for d in diagnostics {
+    d.range.start.line.hash(&mut h);
+    d.range.start.character.hash(&mut h);
+    d.range.end.line.hash(&mut h);
+    d.range.end.character.hash(&mut h);
+    let sev: u8 = match d.severity {
+      Some(DiagnosticSeverity::ERROR) => 1,
+      Some(DiagnosticSeverity::WARNING) => 2,
+      Some(DiagnosticSeverity::INFORMATION) => 3,
+      Some(DiagnosticSeverity::HINT) => 4,
+      _ => 0,
+    };
+    sev.hash(&mut h);
+    d.message.hash(&mut h);
+    d.source.hash(&mut h);
+    if let Some(code) = &d.code {
+      match code {
+        lsp_types::NumberOrString::Number(n) => n.hash(&mut h),
+        lsp_types::NumberOrString::String(s) => s.hash(&mut h),
+      }
+    }
+    if let Some(tags) = &d.tags {
+      for t in tags {
+        let tag_num: u8 = match *t {
+          lsp_types::DiagnosticTag::UNNECESSARY => 1,
+          lsp_types::DiagnosticTag::DEPRECATED => 2,
+          _ => 0,
+        };
+        tag_num.hash(&mut h);
+      }
+    }
+    if let Some(rel) = &d.related_information {
+      rel.len().hash(&mut h);
+      for r in rel {
+        r.location.uri.as_str().hash(&mut h);
+        r.location.range.start.line.hash(&mut h);
+        r.location.range.start.character.hash(&mut h);
+        r.message.hash(&mut h);
+      }
+    }
+  }
   format!("{:016x}", h.finish())
 }
 
@@ -309,4 +350,49 @@ pub(crate) fn pull(s: &Snapshot, p: &DocumentDiagnosticParams) -> DocumentDiagno
     })
   };
   DocumentDiagnosticReportResult::Report(report)
+}
+
+/// `workspace/diagnostic`: returns diagnostics across every editable file in
+/// the workspace, skipping unchanged files when `previous_result_ids` matches.
+pub(crate) fn workspace_pull(
+  s: &Snapshot,
+  p: &lsp_types::WorkspaceDiagnosticParams,
+) -> lsp_types::WorkspaceDiagnosticReportResult {
+  let prev: BTreeMap<&str, &str> = p
+    .previous_result_ids
+    .iter()
+    .map(|r| (r.uri.as_str(), r.value.as_str()))
+    .collect();
+  let mut items = Vec::new();
+  for (id, file) in s.ws.files() {
+    if s.cancelled() {
+      break;
+    }
+    if file.origin.read_only {
+      continue;
+    }
+    let diagnostics = collect(s, id);
+    let rid = result_id(&diagnostics);
+    if prev.get(file.uri.as_str()) == Some(&rid.as_str()) {
+      items.push(lsp_types::WorkspaceDocumentDiagnosticReport::Unchanged(
+        lsp_types::WorkspaceUnchangedDocumentDiagnosticReport {
+          uri: file.uri.clone(),
+          version: file.version.map(i64::from),
+          unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport { result_id: rid },
+        },
+      ));
+    } else {
+      items.push(lsp_types::WorkspaceDocumentDiagnosticReport::Full(
+        lsp_types::WorkspaceFullDocumentDiagnosticReport {
+          uri: file.uri.clone(),
+          version: file.version.map(i64::from),
+          full_document_diagnostic_report: FullDocumentDiagnosticReport {
+            result_id: Some(rid),
+            items: diagnostics,
+          },
+        },
+      ));
+    }
+  }
+  lsp_types::WorkspaceDiagnosticReportResult::Report(lsp_types::WorkspaceDiagnosticReport { items })
 }

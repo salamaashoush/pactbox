@@ -46,16 +46,39 @@ fn symbol(
 }
 
 fn def_symbol(model: &FileModel, def: &Def) -> DocumentSymbol {
-  let children = (def.kind == DefKind::Defschema).then(|| {
-    def
-      .params
-      .iter()
-      .map(|f| {
-        let range = model.range(&f.span);
-        symbol(f.name.clone(), f.ty.clone(), SymbolKind::FIELD, range, range, None)
-      })
-      .collect()
-  });
+  let children = if def.kind == DefKind::Defschema {
+    Some(
+      def
+        .params
+        .iter()
+        .map(|f| {
+          let range = model.range(&f.span);
+          symbol(f.name.clone(), f.ty.clone(), SymbolKind::FIELD, range, range, None)
+        })
+        .collect(),
+    )
+  } else if def.kind == DefKind::Defpact && !def.steps.is_empty() {
+    Some(
+      def
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(idx, (step_span, rollback))| {
+          let range = model.range(step_span);
+          symbol(
+            format!("step {idx}"),
+            rollback.then(|| "with rollback".to_owned()),
+            SymbolKind::ENUM_MEMBER,
+            range,
+            range,
+            None,
+          )
+        })
+        .collect(),
+    )
+  } else {
+    None
+  };
   let detail = signature(def);
   let detail = detail.lines().next().map(str::to_owned);
   symbol(
@@ -103,10 +126,30 @@ pub(crate) fn document(ws: &Workspace, p: &DocumentSymbolParams) -> Option<Docum
       .filter(|d| d.module.is_none())
       .map(|d| (d.span.start, def_symbol(model, d))),
   );
+  if model.script {
+    out.extend(repl_unit_symbols(ws, file));
+  }
   out.sort_by_key(|(start, _)| *start);
   Some(DocumentSymbolResponse::Nested(
     out.into_iter().map(|(_, s)| s).collect(),
   ))
+}
+
+fn repl_unit_symbols(ws: &Workspace, file: crate::workspace::FileId) -> Vec<(u32, DocumentSymbol)> {
+  let f = ws.file(file);
+  let model = &f.model;
+  let units = kda_pact_repl::select::list_tests(&f.name(), &model.text);
+  let mut out = Vec::new();
+  for unit in units {
+    let range = model.range(&unit.bytes);
+    let kind = match unit.kind {
+      kda_pact_repl::select::UnitKind::Transaction => SymbolKind::NAMESPACE,
+      _ => SymbolKind::FUNCTION,
+    };
+    let label = unit.path.clone().unwrap_or_else(|| unit.kind.as_str().to_owned());
+    out.push((unit.bytes.start, symbol(label, None, kind, range, range, None)));
+  }
+  out
 }
 
 /// How well `name` matches `query` as editors filter symbol lists: the

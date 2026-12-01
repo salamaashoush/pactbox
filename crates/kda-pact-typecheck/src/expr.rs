@@ -263,13 +263,17 @@ impl Checker<'_> {
   }
 
   fn let_value(&mut self, cx: &mut Cx<'_>, arg: &Arg, value: ExprId) -> Ty {
-    match &arg.ty {
-      Some(ann) => {
-        let t = self.lift(ann);
-        self.check(cx, value, &t);
-        t
-      },
-      None => self.infer(cx, value),
+    if let Some(ann) = &arg.ty {
+      let t = self.lift(ann);
+      self.check(cx, value, &t);
+      t
+    } else {
+      let t = self.infer(cx, value);
+      self.solve_pending();
+      if self.reporting {
+        self.pending_locals.push((arg.name.clone(), cx.span(value), t.clone()));
+      }
+      t
     }
   }
 

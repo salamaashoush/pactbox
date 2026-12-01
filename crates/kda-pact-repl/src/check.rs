@@ -20,9 +20,9 @@ use kda_pact_ir::{
   Span, TopLevel, lower,
 };
 use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile, SyntaxToken};
-use kda_pact_syntax::parse;
+use kda_pact_syntax::{Parse, parse};
 use kda_pact_typecheck::{Checker, ModuleSource};
-pub use kda_pact_typecheck::{ModuleInterface, Related, Signature};
+pub use kda_pact_typecheck::{LocalType, ModuleInterface, Related, Signature};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
 use crate::host::resolve;
@@ -108,6 +108,8 @@ pub struct AnalyzedModule {
   /// Every definition that has a type, in the module's definition order;
   /// empty when the module did not lower.
   pub signatures: Vec<Signature>,
+  /// Inferred types for unannotated `let`/`let*` bindings in this module.
+  pub locals: Vec<LocalType>,
   pub interface: ModuleInterface,
 }
 
@@ -243,10 +245,34 @@ pub fn analyze(name: &str, text: &str, host: &dyn Host) -> Analysis {
 /// `(namespace ...)` says otherwise, as a package's sources are.
 #[must_use]
 pub fn analyze_in(name: &str, text: &str, host: &dyn Host, namespace: Option<&NamespaceName>) -> Analysis {
+  let src = Source::new(name, text);
+  let parsed = parse(&src.text, src.entry());
+  analyze_parsed_source(&src, &parsed, host, namespace)
+}
+
+/// [`analyze_in`] reusing an already-parsed syntax tree (avoids double-parsing
+/// in the language server).
+#[must_use]
+pub fn analyze_parsed(
+  name: &str,
+  text: &str,
+  parsed: &Parse,
+  host: &dyn Host,
+  namespace: Option<&NamespaceName>,
+) -> Analysis {
+  analyze_parsed_source(&Source::new(name, text), parsed, host, namespace)
+}
+
+fn analyze_parsed_source(
+  src: &Rc<Source>,
+  parsed: &Parse,
+  host: &dyn Host,
+  namespace: Option<&NamespaceName>,
+) -> Analysis {
   let mut env = Env::new(host);
   env.namespace = namespace.cloned();
   let mut found = Found::default();
-  run(&Source::new(name, text), &mut env, Some(&mut found), &mut Vec::new());
+  run_parsed(src, parsed, &mut env, Some(&mut found), &mut Vec::new());
   found.diagnostics.sort_by_key(|d| (d.span.start.line, d.span.start.col));
   Analysis {
     diagnostics: found.diagnostics,
@@ -266,14 +292,24 @@ struct Found {
 /// Checks `src` against `env`, reporting into `out` when it is the file
 /// being checked and only collecting definitions when it is one it loads.
 /// `loading` holds the files being loaded, so a load cycle stops.
-fn run(src: &Rc<Source>, env: &mut Env<'_>, mut out: Option<&mut Found>, loading: &mut Vec<String>) {
+fn run(src: &Rc<Source>, env: &mut Env<'_>, out: Option<&mut Found>, loading: &mut Vec<String>) {
   let parsed = parse(&src.text, src.entry());
+  run_parsed(src, &parsed, env, out, loading);
+}
+
+fn run_parsed(
+  src: &Rc<Source>,
+  parsed: &Parse,
+  env: &mut Env<'_>,
+  mut out: Option<&mut Found>,
+  loading: &mut Vec<String>,
+) {
   if !parsed.errors.is_empty() {
     if let Some(Found { diagnostics: out, .. }) = out {
       let end = u32::try_from(src.text.trim_end().len()).unwrap_or(u32::MAX);
       let mut seen: Vec<Span> = Vec::new();
       for e in &parsed.errors {
-        let error = render::syntax_error(src, &parsed, e, end);
+        let error = render::syntax_error(src, parsed, e, end);
         if seen.contains(&error.span) {
           continue;
         }
@@ -290,7 +326,7 @@ fn run(src: &Rc<Source>, env: &mut Env<'_>, mut out: Option<&mut Found>, loading
     return;
   }
   let script = !src.is_pact();
-  let items: Vec<Item<'_>> = SourceFile::new(&src.text, &parsed).items().collect();
+  let items: Vec<Item<'_>> = SourceFile::new(&src.text, parsed).items().collect();
   for &item in &items {
     if let Some(out) = out.as_deref_mut() {
       for s in shadow::shadows(item, src.source_text(), script) {
@@ -379,6 +415,7 @@ fn typecheck(lowered: &TopLevel, item: Item<'_>, env: &Env<'_>, out: &mut Found)
     interface: ModuleInterface::new(&data, &report.signatures, Some(item)),
     data,
     signatures: report.signatures,
+    locals: report.locals,
   });
 }
 

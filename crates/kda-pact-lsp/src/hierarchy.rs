@@ -78,7 +78,7 @@ pub(crate) fn incoming(s: &Snapshot, p: &CallHierarchyIncomingCallsParams) -> Op
   let ws = &s.ws;
   let (f, d) = item_def(ws, &p.item.uri, p.item.selection_range)?;
   let mut callers: BTreeMap<(FileId, Option<u32>), Vec<Span>> = BTreeMap::new();
-  for (file, span) in ws.references(Resolved::Def(f, d), false) {
+  for (file, span) in ws.references_cancellable(Resolved::Def(f, d), false, &|| s.cancelled()) {
     if s.cancelled() {
       return None;
     }

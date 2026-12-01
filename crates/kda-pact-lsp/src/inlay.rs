@@ -8,8 +8,8 @@ use kda_pact_value::Type;
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, InlayHintParams, TextEdit};
 
 use crate::docs;
-use crate::hover::{inferred, inferred_params, inferred_result};
-use crate::model::{DefKind, FileModel, ModName, Span};
+use crate::hover::{inferred_local, inferred_params, inferred_result};
+use crate::model::{DefKind, FileModel, LocalKind, ModName, Span};
 use crate::server::Snapshot;
 use crate::workspace::{FileId, Resolved, Workspace};
 
@@ -59,7 +59,8 @@ fn type_hint(model: &FileModel, at: u32, text: &str) -> InlayHint {
 fn type_hints(s: &Snapshot, file: FileId, within: &Span, out: &mut Vec<InlayHint>) {
   let ws = &s.ws;
   let model = ws.model(file);
-  for (i, def) in model.defs.iter().enumerate() {
+  let mut cached_entry = None;
+  for def in &model.defs {
     let Some(m) = def.module else { continue };
     if def.span.end < within.start || def.span.start > within.end {
       continue;
@@ -74,20 +75,41 @@ fn type_hints(s: &Snapshot, file: FileId, within: &Span, out: &mut Vec<InlayHint
     if !needs_result && !needs_params {
       continue;
     }
-    let Some(member) = inferred(s, file, crate::lines::to_u32(i)) else {
+    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file));
+    let Some(member) = entry.module(own).and_then(|a| a.interface.member(&def.name)) else {
       continue;
     };
-    if needs_result && let Some(text) = inferred_result(&member).as_ref().and_then(|t| annotation(t, Some(own))) {
+    if needs_result && let Some(text) = inferred_result(member).as_ref().and_then(|t| annotation(t, Some(own))) {
       out.push(type_hint(model, def.name_span.end, &text));
     }
     if needs_params {
-      for (p, ty) in def.params.iter().zip(&inferred_params(&member)) {
+      for (p, ty) in def.params.iter().zip(&inferred_params(member)) {
         if p.ty.is_none()
           && let Some(text) = ty.as_ref().and_then(|t| annotation(t, Some(own)))
         {
           out.push(type_hint(model, p.span.end, &text));
         }
       }
+    }
+  }
+
+  // Inferred type hints for unannotated `let`/`let*` bindings in range.
+  for local in &model.locals {
+    if local.kind != LocalKind::Let || local.ty.is_some() || local.value.is_none() {
+      continue;
+    }
+    if local.span.end < within.start || local.span.start > within.end {
+      continue;
+    }
+    let own = model
+      .module_at(local.span.start)
+      .map(|m| &model.modules[m as usize].name);
+    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file));
+    let Some(lt) = inferred_local(entry, model, local) else {
+      continue;
+    };
+    if let Some(text) = lt.fixed.as_ref().and_then(|t| annotation(t, own)) {
+      out.push(type_hint(model, local.span.end, &text));
     }
   }
 }

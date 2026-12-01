@@ -50,6 +50,17 @@ pub struct ReplConfig {
   pub packages: BTreeMap<String, String>,
 }
 
+impl ReplConfig {
+  /// Enables table gas metering with an effectively unlimited gas limit so
+  /// every form and test reports its gas usage without failing for gas.
+  #[must_use]
+  pub fn with_gas_report(mut self) -> Self {
+    self.gas_model = GasModel::Table;
+    self.gas_limit.get_or_insert(u64::MAX);
+    self
+  }
+}
+
 /// Opens the empty database a session starts on.
 pub trait Database: std::fmt::Debug + Send + Sync {
   fn open(&self) -> Box<dyn PactDb>;

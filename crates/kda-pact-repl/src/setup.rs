@@ -33,7 +33,14 @@ pub fn normalize(path: &Path) -> PathBuf {
 /// The file `(load path)` in the script `script` reads.
 #[must_use]
 pub fn load_target(script: &str, path: &str) -> PathBuf {
-  normalize(Path::new(&resolve(script, path, &BTreeMap::new())))
+  load_target_with(script, path, &BTreeMap::new())
+}
+
+/// The file `(load path)` in `script` reads, resolving `@pkg/...` against
+/// `packages`.
+#[must_use]
+pub fn load_target_with(script: &str, path: &str, packages: &BTreeMap<String, String>) -> PathBuf {
+  normalize(Path::new(&resolve(script, path, packages)))
 }
 
 /// The paths a script loads with a top-level `(load "path")`.

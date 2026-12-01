@@ -106,11 +106,18 @@ pub enum Selection {
 pub type Clock = Rc<dyn Fn() -> Duration>;
 
 /// The clock of the host system. A browser has none `Instant` can read,
-/// so the playground passes its own.
+/// so the playground passes its own; on wasm32 we fall back to zero.
 #[must_use]
 pub fn system_clock() -> Clock {
-  let start = Instant::now();
-  Rc::new(move || start.elapsed())
+  #[cfg(target_arch = "wasm32")]
+  {
+    Rc::new(|| Duration::ZERO)
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  {
+    let start = Instant::now();
+    Rc::new(move || start.elapsed())
+  }
 }
 
 /// Who watches a script run.

@@ -6,17 +6,59 @@
 //! table as a variable and a keyset name as a string.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use kda_pact_syntax::SyntaxKind as K;
 use kda_pact_syntax::ast::SyntaxNode;
 use lsp_types::{
-  SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens, SemanticTokensLegend, SemanticTokensParams,
-  SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult,
+  SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens, SemanticTokensDelta,
+  SemanticTokensDeltaParams, SemanticTokensEdit, SemanticTokensFullDeltaResult, SemanticTokensLegend,
+  SemanticTokensParams, SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult, Uri,
 };
 
 use crate::lines::to_u32;
 use crate::model::{Def, DefKind, LocalKind};
+use crate::server::Snapshot;
 use crate::workspace::{FileId, Resolved, Workspace};
+
+/// Per-URI cache of the last full semantic-token stream served, backing
+/// `textDocument/semanticTokens/full/delta`.
+#[derive(Default)]
+pub(crate) struct TokenCache {
+  entries: Mutex<BTreeMap<String, (String, Vec<SemanticToken>)>>,
+  next_id: AtomicU64,
+}
+
+impl TokenCache {
+  fn next_result_id(&self) -> String {
+    self.next_id.fetch_add(1, Ordering::Relaxed).to_string()
+  }
+
+  fn store(&self, uri: &Uri, data: &[SemanticToken]) -> String {
+    let id = self.next_result_id();
+    self
+      .entries
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(uri.as_str().to_owned(), (id.clone(), data.to_vec()));
+    id
+  }
+
+  fn previous(&self, uri: &Uri, result_id: &str) -> Option<Vec<SemanticToken>> {
+    let guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+    let (id, tokens) = guard.get(uri.as_str())?;
+    (id == result_id).then(|| tokens.clone())
+  }
+
+  pub(crate) fn remove(&self, uri: &Uri) {
+    self
+      .entries
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .remove(uri.as_str());
+  }
+}
 
 const TYPES: [SemanticTokenType; 14] = [
   SemanticTokenType::NAMESPACE,
@@ -216,12 +258,55 @@ fn encode(ws: &Workspace, file: FileId, within: Option<&std::ops::Range<u32>>) -
   out
 }
 
-pub(crate) fn full(ws: &Workspace, p: &SemanticTokensParams) -> Option<SemanticTokensResult> {
-  let file = ws.lookup(&p.text_document.uri)?;
+pub(crate) fn full(s: &Snapshot, p: &SemanticTokensParams) -> Option<SemanticTokensResult> {
+  let file = s.ws.lookup(&p.text_document.uri)?;
+  let data = encode(&s.ws, file, None);
+  let result_id = s.tokens.store(&p.text_document.uri, &data);
   Some(SemanticTokensResult::Tokens(SemanticTokens {
-    result_id: None,
-    data: encode(ws, file, None),
+    result_id: Some(result_id),
+    data,
   }))
+}
+
+pub(crate) fn full_delta(s: &Snapshot, p: &SemanticTokensDeltaParams) -> Option<SemanticTokensFullDeltaResult> {
+  let file = s.ws.lookup(&p.text_document.uri)?;
+  let new = encode(&s.ws, file, None);
+  let prev = s.tokens.previous(&p.text_document.uri, &p.previous_result_id);
+  let result_id = s.tokens.store(&p.text_document.uri, &new);
+  let Some(old) = prev else {
+    return Some(SemanticTokensFullDeltaResult::Tokens(SemanticTokens {
+      result_id: Some(result_id),
+      data: new,
+    }));
+  };
+  let edits = diff_tokens(&old, &new);
+  Some(SemanticTokensFullDeltaResult::TokensDelta(SemanticTokensDelta {
+    result_id: Some(result_id),
+    edits,
+  }))
+}
+
+/// Computes a minimal single-range edit transforming `old` into `new`.
+/// Indices in `SemanticTokensEdit` count individual `u32` fields (5 per token).
+fn diff_tokens(old: &[SemanticToken], new: &[SemanticToken]) -> Vec<SemanticTokensEdit> {
+  let prefix = old.iter().zip(new.iter()).take_while(|(a, b)| a == b).count();
+  if prefix == old.len() && prefix == new.len() {
+    return Vec::new();
+  }
+  let max_suffix = old.len().min(new.len()) - prefix;
+  let suffix = old[old.len() - max_suffix..]
+    .iter()
+    .rev()
+    .zip(new[new.len() - max_suffix..].iter().rev())
+    .take_while(|(a, b)| a == b)
+    .count();
+  let delete_tokens = old.len() - prefix - suffix;
+  let insert_slice = &new[prefix..new.len() - suffix];
+  vec![SemanticTokensEdit {
+    start: to_u32(prefix * 5),
+    delete_count: to_u32(delete_tokens * 5),
+    data: (!insert_slice.is_empty()).then(|| insert_slice.to_vec()),
+  }]
 }
 
 pub(crate) fn range(ws: &Workspace, p: &SemanticTokensRangeParams) -> Option<SemanticTokensRangeResult> {

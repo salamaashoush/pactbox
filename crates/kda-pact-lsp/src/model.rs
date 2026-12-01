@@ -8,6 +8,7 @@
 //! other modules' members) for the workspace to resolve.
 
 use std::collections::BTreeMap;
+use std::hash::{Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -95,6 +96,10 @@ pub(crate) struct Def {
   /// The capabilities the body acquires with `with-capability`, by the name
   /// the capability is applied as: what a signer scopes its signature to.
   pub(crate) acquires: Vec<String>,
+  /// The capabilities a `defcap` composes with `compose-capability`.
+  pub(crate) composes: Vec<String>,
+  /// For a `defpact`: each `(step_span, has_rollback)` in step order.
+  pub(crate) steps: Vec<(Span, bool)>,
   /// Whether the body writes a table itself (`insert`, `update`, `write`).
   pub(crate) writes: bool,
   /// A constant's value.
@@ -227,6 +232,13 @@ pub(crate) struct FileModel {
   /// Every name the file refers to, sorted, each once: which files can
   /// mention a symbol at all.
   pub(crate) names: Box<[Box<str>]>,
+  /// Fingerprint of the file's exported interface (modules, interfaces,
+  /// signatures, schemas, caps, uses, loads — and body tokens only for
+  /// unannotated definitions). Enables early-cutoff dependency validation:
+  /// whitespace, comment, and typed-body edits do not invalidate dependents.
+  pub(crate) interface_hash: u64,
+  /// Fast `(module_idx, def_name) -> def_idx` lookup table.
+  defs_by_name: BTreeMap<(Option<u32>, Box<str>), u32>,
 }
 
 impl FileModel {
@@ -274,11 +286,20 @@ impl FileModel {
       .collect();
     names.sort_unstable();
     names.dedup();
+    let mut defs_by_name = BTreeMap::new();
+    for (i, d) in defs.iter().enumerate() {
+      defs_by_name
+        .entry((d.module, d.name.as_str().into()))
+        .or_insert_with(|| to_u32(i));
+    }
+    let interface_hash = compute_interface_hash(&text, &parsed, script, &modules, &defs, &uses, &loads);
     Self {
       shadows,
       keysets,
       acquired,
       names: names.into_boxed_slice(),
+      interface_hash,
+      defs_by_name,
       parse: parsed,
       lines,
       script,
@@ -401,18 +422,127 @@ impl FileModel {
   /// The member `name` of the file's module `module`, or the script's own
   /// top-level definition when `module` is `None`.
   pub(crate) fn def_in(&self, module: Option<u32>, name: &str) -> Option<u32> {
-    let range = match module {
-      Some(m) => self.modules[m as usize].defs.clone(),
-      None => 0..to_u32(self.defs.len()),
+    self.defs_by_name.get(&(module, name.into())).copied()
+  }
+}
+
+fn compute_interface_hash(
+  text: &str,
+  parsed: &Parse,
+  script: bool,
+  modules: &[ModuleDecl],
+  defs: &[Def],
+  uses: &[UseDecl],
+  loads: &[(Span, String)],
+) -> u64 {
+  let mut h = std::hash::DefaultHasher::new();
+  script.hash(&mut h);
+  (!parsed.errors.is_empty()).hash(&mut h);
+  for m in modules {
+    m.name.namespace.hash(&mut h);
+    m.name.name.hash(&mut h);
+    m.interface.hash(&mut h);
+    m.governance.hash(&mut h);
+    for (imp, _) in &m.implements {
+      imp.namespace.hash(&mut h);
+      imp.name.hash(&mut h);
+    }
+  }
+  for d in defs {
+    d.module.hash(&mut h);
+    (d.kind as u8).hash(&mut h);
+    d.name.hash(&mut h);
+    d.ty.hash(&mut h);
+    d.meta.hash(&mut h);
+    if let Some(val) = &d.value {
+      hash_non_trivia_tokens(text, parsed, val, &mut h);
+    }
+    for p in &d.params {
+      p.name.hash(&mut h);
+      p.ty.hash(&mut h);
+    }
+    // If a definition lacks explicit type annotations, its body affects its
+    // inferred type in downstream modules, so hash its non-trivia tokens.
+    let unannotated = match d.kind {
+      DefKind::Defun | DefKind::Defpact => d.ty.is_none() || d.params.iter().any(|p| p.ty.is_none()),
+      DefKind::Defcap => d.params.iter().any(|p| p.ty.is_none()),
+      DefKind::Defconst => d.ty.is_none(),
+      DefKind::Defschema | DefKind::Deftable => false,
     };
-    range
-      .clone()
-      .find(|&i| self.defs[i as usize].module == module && self.defs[i as usize].name == name)
+    if unannotated {
+      hash_non_trivia_tokens(text, parsed, &d.span, &mut h);
+    }
+  }
+  for u in uses {
+    u.owner.hash(&mut h);
+    u.module.namespace.hash(&mut h);
+    u.module.name.hash(&mut h);
+    if let Some(imports) = &u.imports {
+      imports.len().hash(&mut h);
+      for item in imports {
+        item.name.hash(&mut h);
+      }
+    }
+  }
+  for (_, path) in loads {
+    path.hash(&mut h);
+  }
+  h.finish()
+}
+
+fn hash_non_trivia_tokens(text: &str, parsed: &Parse, range: &Span, h: &mut impl std::hash::Hasher) {
+  let tokens = &parsed.tokens;
+  let mut i = tokens.starts.partition_point(|&s| s < range.start);
+  while i < tokens.len() && tokens.starts[i] < range.end {
+    let kind = tokens.kinds[i];
+    if !kind.is_trivia() {
+      let start = tokens.starts[i] as usize;
+      let end = tokens.starts[i + 1] as usize;
+      (kind as u16).hash(h);
+      if let Some(tok) = text.get(start..end) {
+        tok.hash(h);
+      }
+    }
+    i += 1;
   }
 }
 
 pub(crate) fn is_native(name: &str, script: bool) -> bool {
   Builtin::from_name(name).is_some() || (script && ReplNative::by_name(name).is_some()) || docs::is_core(name)
+}
+
+fn is_model_keyword(name: &str) -> bool {
+  matches!(
+    name,
+    "property"
+      | "invariant"
+      | "defproperty"
+      | "forall"
+      | "exists"
+      | "let"
+      | "result"
+      | "column-delta"
+      | "column-written"
+      | "row-enforced"
+      | "authorized-by"
+      | "row-read"
+      | "row-written"
+      | "row-read-count"
+      | "row-written-count"
+      | "cell-delta"
+      | "table-written"
+      | "table-read"
+      | "when"
+      | "and"
+      | "or"
+      | "not"
+      | "implies"
+      | "if"
+      | "distinct"
+      | "where"
+      | "abort"
+      | "success"
+  )
 }
 
 fn span(node: SyntaxNode<'_>) -> Span {
@@ -577,6 +707,8 @@ impl Builder {
       doc_at,
       requires: Vec::new(),
       acquires: Vec::new(),
+      composes: Vec::new(),
+      steps: Vec::new(),
       writes: false,
       value: None,
     });
@@ -663,6 +795,7 @@ impl Builder {
       }
       self.current = None;
     }
+    self.model_annotations(node);
     self.module = None;
     self.own.clear();
   }
@@ -879,6 +1012,7 @@ impl Builder {
     let depth = self.scope.len();
     self.set_type(def, f.return_type());
     self.params(f.params(), f.0, def);
+    self.model_annotations(f.0);
     for e in f.body() {
       self.expr(e);
     }
@@ -890,6 +1024,7 @@ impl Builder {
     let depth = self.scope.len();
     self.set_type(def, c.return_type());
     self.params(c.params(), c.0, def);
+    self.model_annotations(c.0);
     let meta = c.0.child_nodes().find(|n| matches!(n.kind(), K::Managed | K::Event));
     if let Some(meta) = meta {
       if let Some(d) = def {
@@ -915,11 +1050,15 @@ impl Builder {
     let depth = self.scope.len();
     self.set_type(def, p.return_type());
     self.params(p.params(), p.0, def);
+    self.model_annotations(p.0);
     for step in p.steps() {
-      let exprs: Vec<Expr<'_>> = match step {
-        PactStep::Step(s) => s.exprs().collect(),
-        PactStep::WithRollback(s) => s.exprs().collect(),
+      let (step_span, rollback, exprs): (Span, bool, Vec<Expr<'_>>) = match step {
+        PactStep::Step(s) => (span(s.0), false, s.exprs().collect()),
+        PactStep::WithRollback(s) => (span(s.0), true, s.exprs().collect()),
       };
+      if let Some(d) = def {
+        self.defs[d as usize].steps.push((step_span, rollback));
+      }
       for e in exprs {
         self.expr(e);
       }
@@ -951,6 +1090,36 @@ impl Builder {
     }
     if let Some(d) = def {
       self.defs[d as usize].params = fields;
+    }
+    self.model_annotations(s.0);
+  }
+
+  /// Resolves references to parameters, tables, schemas, and definitions inside
+  /// `@model [...]` annotations so navigation, highlight, and rename keep
+  /// formal verification properties in sync.
+  fn model_annotations(&mut self, node: SyntaxNode<'_>) {
+    for ann in node.child_nodes().filter(|n| n.kind() == K::ModelAnnotation) {
+      self.walk_model_tokens(ann);
+    }
+  }
+
+  fn walk_model_tokens(&mut self, node: SyntaxNode<'_>) {
+    for tok in node.tokens() {
+      if tok.kind() != K::Ident {
+        continue;
+      }
+      let name = tok.text();
+      if is_model_keyword(name) {
+        continue;
+      }
+      if let Some(l) = self.local(name) {
+        self.reference(tok, Target::Local(l));
+      } else if let Some(&d) = self.own.get(name).or_else(|| self.top.get(name)) {
+        self.reference(tok, Target::Def(d));
+      }
+    }
+    for child in node.child_nodes() {
+      self.walk_model_tokens(child);
     }
   }
 
@@ -1047,8 +1216,17 @@ impl Builder {
         }
       },
       "require-capability" => {
-        if let (Some(name), Some(d)) = (cap_name(), self.current) {
+        if let (Some(name), Some(d)) = (cap_name(), self.current)
+          && !self.defs[d as usize].requires.contains(&name)
+        {
           self.defs[d as usize].requires.push(name);
+        }
+      },
+      "compose-capability" => {
+        if let (Some(name), Some(d)) = (cap_name(), self.current)
+          && !self.defs[d as usize].composes.contains(&name)
+        {
+          self.defs[d as usize].composes.push(name);
         }
       },
       "insert" | "update" | "write" => {

@@ -11,7 +11,7 @@ use lsp_types::{
 
 use crate::lines::to_u32;
 use crate::model::{Span, is_native};
-use crate::server::locate;
+use crate::server::{Snapshot, locate};
 use crate::workspace::{FileId, Resolved, Workspace};
 
 /// The symbol a rename at `at` would rename, and the span of the text the
@@ -96,7 +96,8 @@ fn conflict(ws: &Workspace, symbol: Resolved, new: &str) -> Option<String> {
   }
 }
 
-pub(crate) fn rename(ws: &Workspace, p: &RenameParams) -> Result<Option<WorkspaceEdit>, String> {
+pub(crate) fn rename(s: &Snapshot, p: &RenameParams) -> Result<Option<WorkspaceEdit>, String> {
+  let ws = &s.ws;
   let (symbol, file, _) = renamable(ws, &p.text_document_position)?;
   let valid = match symbol {
     Resolved::Keyset(..) => valid_keyset(&p.new_name),
@@ -108,11 +109,15 @@ pub(crate) fn rename(ws: &Workspace, p: &RenameParams) -> Result<Option<Workspac
   if let Some(why) = conflict(ws, symbol, &p.new_name) {
     return Err(why);
   }
-  if ws.references(symbol, true).iter().any(|(f, _)| ws.read_only(*f)) {
+  let refs = ws.references_cancellable(symbol, true, &|| s.cancelled());
+  if s.cancelled() {
+    return Ok(None);
+  }
+  if refs.iter().any(|(f, _)| ws.read_only(*f)) {
     return Err("this name is also used in a package's sources, which are read-only".to_owned());
   }
   let mut edits: BTreeMap<FileId, Vec<OneOf<TextEdit, AnnotatedTextEdit>>> = BTreeMap::new();
-  for (f, span) in ws.references(symbol, true) {
+  for (f, span) in refs {
     let span = match symbol {
       Resolved::Keyset(..) => span.start + 1..span.end - 1,
       _ => span,

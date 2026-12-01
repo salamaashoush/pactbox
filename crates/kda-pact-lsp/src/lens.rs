@@ -12,9 +12,12 @@
 //! `kda-pact-verify` checks it, and each failure becomes a diagnostic with
 //! the counterexample beside it.
 
-use kda_pact_repl::ReplConfig;
+use std::path::Path;
+use std::sync::Arc;
+
 use kda_pact_repl::select::{TestSelector, UnitKind, UnitOutcome, list_tests, run_file_selected};
 use kda_pact_repl::test_runner::{FileReport, FileStatus, run_file};
+use kda_pact_repl::{Files, ReplConfig};
 use lsp_types::{
   CodeLens, CodeLensParams, Command, Diagnostic, DiagnosticSeverity, ExecuteCommandParams, MessageType, NumberOrString,
   Position, ShowMessageParams,
@@ -23,9 +26,42 @@ use serde_json::{Value, json};
 
 use crate::diagnostics::{SOURCE, code};
 use crate::model::FileModel;
-use crate::navigation::declaration;
+use crate::navigation::{declaration, implementations};
 use crate::server::{RUN_COMMAND, SHOW_REFERENCES_COMMAND, Snapshot, VERIFY_COMMAND};
-use crate::workspace::FileId;
+use crate::workspace::{FileId, Workspace};
+
+/// Reads open editor buffers first and falls back to disk, so `pact.run`,
+/// `pact.verify`, and `pact/gasReport` reflect unsaved edits immediately.
+struct WorkspaceFiles(Arc<Workspace>);
+
+impl std::fmt::Debug for WorkspaceFiles {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("WorkspaceFiles")
+  }
+}
+
+impl Files for WorkspaceFiles {
+  fn read(&self, path: &str) -> std::io::Result<String> {
+    let normalized = kda_pact_repl::setup::normalize(Path::new(path));
+    if let Some(id) = self.0.lookup_path(&normalized) {
+      return Ok(self.0.model(id).text.to_string());
+    }
+    if let Ok(uri) = path.parse::<lsp_types::Uri>()
+      && let Some(id) = self.0.lookup(&uri)
+    {
+      return Ok(self.0.model(id).text.to_string());
+    }
+    std::fs::read_to_string(path)
+  }
+}
+
+fn repl_config(ws: &Arc<Workspace>) -> ReplConfig {
+  ReplConfig {
+    files: Arc::new(WorkspaceFiles(ws.clone())),
+    packages: ws.package_dirs().clone(),
+    ..ReplConfig::default()
+  }
+}
 
 fn reference_lens(model: &FileModel, uri: &lsp_types::Uri, span: &crate::model::Span) -> CodeLens {
   CodeLens {
@@ -66,6 +102,13 @@ pub(crate) fn lenses(s: &Snapshot, p: &CodeLensParams) -> Option<Vec<CodeLens>> 
   if s.config.code_lens.references {
     for m in &model.modules {
       out.push(reference_lens(model, &f.uri, &m.name_span));
+      if m.interface {
+        out.push(CodeLens {
+          range: model.range(&m.name_span),
+          command: None,
+          data: Some(json!({"kind": "impls", "uri": f.uri.as_str(), "offset": m.name_span.start})),
+        });
+      }
     }
     for d in &model.defs {
       out.push(reference_lens(model, &f.uri, &d.name_span));
@@ -106,14 +149,37 @@ pub(crate) fn resolve(s: &Snapshot, lens: &CodeLens) -> CodeLens {
   let found = lens.data.as_ref().and_then(|data| {
     let uri: lsp_types::Uri = data.get("uri")?.as_str()?.parse().ok()?;
     let offset = u32::try_from(data.get("offset")?.as_u64()?).ok()?;
+    let kind = data.get("kind").and_then(Value::as_str).unwrap_or("refs");
     let file = ws.lookup(&uri)?;
     let symbol = ws.symbol_at(file, offset)?;
-    Some((uri, symbol))
+    Some((uri, symbol, kind))
   });
-  let Some((uri, symbol)) = found else {
+  let Some((uri, symbol, kind)) = found else {
     return lens;
   };
-  let refs = ws.references(symbol, false);
+  if kind == "impls"
+    && let crate::workspace::Resolved::Module(f, m) = symbol
+  {
+    let impls = implementations(ws, f, m);
+    let locations: Vec<lsp_types::Location> = impls
+      .iter()
+      .map(|&(mf, mi)| lsp_types::Location {
+        uri: ws.file(mf).uri.clone(),
+        range: ws.model(mf).range(&ws.module_decl(mf, mi).name_span),
+      })
+      .collect();
+    let at = ws.model(f).range(&ws.module_decl(f, m).name_span).start;
+    lens.command = Some(Command {
+      title: match impls.len() {
+        1 => "1 implementation".to_owned(),
+        n => format!("{n} implementations"),
+      },
+      command: SHOW_REFERENCES_COMMAND.to_owned(),
+      arguments: Some(vec![json!(uri.as_str()), json!(at), json!(locations)]),
+    });
+    return lens;
+  }
+  let refs = ws.references_cancellable(symbol, false, &|| s.cancelled());
   let locations: Vec<lsp_types::Location> = refs
     .iter()
     .map(|(f, span)| lsp_types::Location {
@@ -226,7 +292,7 @@ fn verify(s: &Snapshot, p: &ExecuteCommandParams) -> Result<Executed, String> {
   let file = ws.lookup(&uri).ok_or("the file is not in the workspace")?;
   let f = ws.file(file);
   let path = f.path.clone().ok_or("only a file on disk can be verified")?;
-  let mut repl = kda_pact_repl::Repl::new(ReplConfig::default(), kda_pact_repl::Discard);
+  let mut repl = kda_pact_repl::Repl::new(repl_config(ws), kda_pact_repl::Discard);
   let loaded = match setup_script(ws, file) {
     Some(script) => repl.run_file(&script.to_string_lossy()).map(|()| script),
     None => repl.load(&path.to_string_lossy()).map(|()| path.clone()),
@@ -324,9 +390,10 @@ fn run(s: &Snapshot, p: &ExecuteCommandParams) -> Result<Executed, String> {
   let short = path
     .file_name()
     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+  let cfg = repl_config(ws);
   match line {
     None => {
-      let report = run_file(&path, ReplConfig::default());
+      let report = run_file(&path, cfg);
       s.runs.set(&uri, run_diagnostics(&f.model, &name, &report));
       let passed = report.passed_count();
       let failed = report.results.len() - passed;
@@ -345,8 +412,7 @@ fn run(s: &Snapshot, p: &ExecuteCommandParams) -> Result<Executed, String> {
       })
     },
     Some(line) => {
-      let report =
-        run_file_selected(&path, &[TestSelector::Line(line + 1)], ReplConfig::default()).map_err(|e| e.to_string())?;
+      let report = run_file_selected(&path, &[TestSelector::Line(line + 1)], cfg).map_err(|e| e.to_string())?;
       s.runs.set(&uri, run_diagnostics(&f.model, &name, &report.file));
       let unit = &report.units[0];
       let label = unit.unit.path.as_deref().unwrap_or(unit.unit.kind.as_str());
@@ -365,4 +431,114 @@ fn run(s: &Snapshot, p: &ExecuteCommandParams) -> Result<Executed, String> {
       })
     },
   }
+}
+
+/// `pact/runnables`: structured discovery of `.repl` tests and verifiable
+/// `@model` modules for a single document or the entire workspace.
+pub(crate) fn runnables(s: &Snapshot, params: &Value) -> Result<Value, String> {
+  let ws = &s.ws;
+  let target_uri = params
+    .get("textDocument")
+    .and_then(|d| d.get("uri"))
+    .and_then(Value::as_str);
+
+  let files: Vec<FileId> = if let Some(uri_str) = target_uri {
+    let uri: lsp_types::Uri = uri_str.parse().map_err(|_| "invalid textDocument.uri".to_owned())?;
+    ws.lookup(&uri).into_iter().collect()
+  } else {
+    ws.files()
+      .filter(|(_, f)| !f.origin.read_only)
+      .map(|(id, _)| id)
+      .collect()
+  };
+
+  let mut out = Vec::new();
+  for id in files {
+    let f = ws.file(id);
+    let model = &f.model;
+    let mut tests = Vec::new();
+    if model.script {
+      for unit in list_tests(&f.name(), &model.text) {
+        let range = model.range(&unit.bytes);
+        tests.push(json!({
+          "name": unit.path.as_deref().unwrap_or(unit.kind.as_str()),
+          "path": unit.path,
+          "kind": unit.kind.as_str(),
+          "line": range.start.line,
+          "range": range,
+        }));
+      }
+    }
+    let verifiable: Vec<Value> = model
+      .modules
+      .iter()
+      .filter(|m| m.has_models && !m.interface)
+      .map(|m| {
+        let range = model.range(&m.name_span);
+        json!({
+          "module": m.name.to_string(),
+          "line": range.start.line,
+          "range": range,
+        })
+      })
+      .collect();
+    if !tests.is_empty() || !verifiable.is_empty() || target_uri.is_some() {
+      out.push(json!({
+        "uri": f.uri.as_str(),
+        "tests": tests,
+        "verifiable": verifiable,
+      }));
+    }
+  }
+  Ok(json!({ "files": out }))
+}
+
+/// `pact/gasReport`: executes a `.repl` script with `GasModel::Table` (using
+/// in-memory editor buffers) and returns per-form and total gas usage.
+pub(crate) fn gas_report(s: &Snapshot, params: &Value) -> Result<Value, String> {
+  let uri_str = params
+    .get("textDocument")
+    .and_then(|d| d.get("uri"))
+    .and_then(Value::as_str)
+    .ok_or("pact/gasReport requires textDocument.uri")?;
+  let uri: lsp_types::Uri = uri_str.parse().map_err(|_| "invalid textDocument.uri".to_owned())?;
+  let file = s.ws.lookup(&uri).ok_or("document not found in workspace")?;
+  let f = s.ws.file(file);
+  let name = f.name();
+  let cfg = repl_config(&s.ws).with_gas_report();
+  let mut repl = kda_pact_repl::Repl::new(cfg, kda_pact_repl::Discard);
+  let run_res = repl.run_file(&name);
+  let mut total_milligas: u64 = 0;
+  let forms: Vec<Value> = repl
+    .gas()
+    .into_iter()
+    .filter(|fg| fg.span.source.as_str() == name)
+    .map(|fg| {
+      total_milligas = total_milligas.saturating_add(fg.milligas);
+      json!({
+        "line": fg.span.start.line,
+        "endLine": fg.span.end.line,
+        "gas": fg.gas(),
+        "milligas": fg.milligas,
+      })
+    })
+    .collect();
+  let total_gas = forms.iter().filter_map(|v| v["gas"].as_u64()).sum::<u64>();
+  let passed = repl
+    .results()
+    .iter()
+    .filter(|r| matches!(r.outcome, kda_pact_repl::TestOutcome::Passed))
+    .count();
+  let failed = repl.results().len() - passed;
+  let error = run_res.err().map(|e| e.to_string());
+  Ok(json!({
+    "uri": f.uri.as_str(),
+    "ok": error.is_none() && failed == 0,
+    "passed": passed,
+    "failed": failed,
+    "error": error,
+    "totalGas": total_gas,
+    "totalMilligas": total_milligas,
+    "forms": forms,
+  }))
 }

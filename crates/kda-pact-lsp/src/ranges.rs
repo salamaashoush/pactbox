@@ -153,3 +153,27 @@ pub(crate) fn selection(ws: &Workspace, p: &SelectionRangeParams) -> Option<Vec<
       .collect(),
   )
 }
+
+/// `textDocument/linkedEditingRange`: returns every occurrence of a local
+/// variable inside the current document so editors can edit them together.
+pub(crate) fn linked_editing(
+  ws: &Workspace,
+  p: &lsp_types::LinkedEditingRangeParams,
+) -> Option<lsp_types::LinkedEditingRanges> {
+  let (file, offset) = crate::server::locate(ws, &p.text_document_position_params)?;
+  let symbol = ws.symbol_at(file, offset)?;
+  let crate::workspace::Resolved::Local(..) = symbol else {
+    return None;
+  };
+  let model = ws.model(file);
+  let mut spans = ws.references_in_file(file, symbol, true);
+  if spans.len() < 2 {
+    return None;
+  }
+  spans.sort_by_key(|s| s.start);
+  spans.dedup();
+  Some(lsp_types::LinkedEditingRanges {
+    ranges: spans.iter().map(|s| model.range(s)).collect(),
+    word_pattern: Some(r"[A-Za-z%#+\-_&$@<>=^?*!|/~][\w%#+\-&$@<>=^?*!|/~]*".to_owned()),
+  })
+}

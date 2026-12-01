@@ -45,7 +45,7 @@ use kda_pact_ir::{Interface, Module, ModuleData, Span};
 use kda_pact_value::{ModuleHash, ModuleName, Text, Type};
 
 pub use crate::interface::{Callable, CapabilityMeta, Member, MemberKind, ModuleInterface, Param, Typed};
-use crate::ty::{Constraint, Scheme};
+use crate::ty::{Constraint, Scheme, Ty};
 use crate::unify::Vars;
 
 /// Where the checker finds the modules and interfaces a module refers to.
@@ -85,6 +85,16 @@ pub struct Signature {
   pub result: Option<Type>,
 }
 
+/// The inferred type of a local binder (`let`/`let*`), keyed by its name
+/// and the span of its initializer expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalType {
+  pub name: Text,
+  pub value_span: Span,
+  pub ty: String,
+  pub fixed: Option<Type>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Report {
   pub module: ModuleName,
@@ -92,6 +102,8 @@ pub struct Report {
   pub diagnostics: Vec<Diagnostic>,
   /// Every definition that has a type, in definition order.
   pub signatures: Vec<Signature>,
+  /// Inferred types for unannotated `let`/`let*` bindings in the module.
+  pub locals: Vec<LocalType>,
 }
 
 impl Report {
@@ -124,6 +136,10 @@ pub struct Checker<'s> {
   vars: Vars,
   pending: Vec<Pending>,
   diagnostics: Vec<Diagnostic>,
+  /// Pending `(name, value_span, ty)` recorded for unannotated `let` binders while reporting.
+  pending_locals: Vec<(Text, Span, Ty)>,
+  /// Finalized inferred local types for the target module.
+  locals: Vec<LocalType>,
   /// Whether diagnostics are kept: only for the module being checked, not
   /// for dependencies inferred on the way.
   reporting: bool,
@@ -139,6 +155,8 @@ impl<'s> Checker<'s> {
       vars: Vars::default(),
       pending: Vec::new(),
       diagnostics: Vec::new(),
+      pending_locals: Vec::new(),
+      locals: Vec::new(),
       reporting: false,
       schemes: BTreeMap::new(),
       target: None,

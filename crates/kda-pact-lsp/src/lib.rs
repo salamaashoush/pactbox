@@ -33,7 +33,7 @@ pub use hover::member_type;
 pub use lsp_server::Message;
 use lsp_server::{Connection, ProtocolError};
 pub use outline::{OutlineDef, OutlineModule, outline};
-pub use server::{OPEN_MODULE, Session};
+pub use server::{GAS_REPORT, OPEN_MODULE, RELOAD_WORKSPACE, RUNNABLES, SERVER_STATUS, SYNTAX_TREE, Session};
 pub use workspace::{PackageRoot, Packages};
 
 #[derive(Debug)]
