@@ -1,0 +1,132 @@
+{
+  "Module": {
+    "prefix": "module",
+    "description": "Define a Pact module with governance capability",
+    "body": [
+      "(module ${1:my-module} GOVERNANCE",
+      "  @doc \"${2:Module description}\"",
+      "",
+      "  (defcap GOVERNANCE ()",
+      "    (enforce-keyset \"${3:admin-keyset}\"))",
+      "",
+      "  $0",
+      ")"
+    ]
+  },
+  "Interface": {
+    "prefix": "interface",
+    "description": "Define a Pact interface",
+    "body": [
+      "(interface ${1:my-interface}",
+      "  @doc \"${2:Interface description}\"",
+      "",
+      "  (defun ${3:fn}:${4:string} (${5:x:string})",
+      "    @doc \"${6:Function description}\")",
+      "  $0",
+      ")"
+    ]
+  },
+  "Defun": {
+    "prefix": "defun",
+    "description": "Define a Pact function",
+    "body": [
+      "(defun ${1:name}:${2:string} (${3:arg:string})",
+      "  @doc \"${4:Description}\"",
+      "  $0)"
+    ]
+  },
+  "Defcap": {
+    "prefix": "defcap",
+    "description": "Define a Pact capability",
+    "body": [
+      "(defcap ${1:CAP_NAME} (${2:account:string})",
+      "  @doc \"${3:Capability description}\"",
+      "  $0)"
+    ]
+  },
+  "Defcap Event": {
+    "prefix": "defcap-event",
+    "description": "Define an @event capability",
+    "body": [
+      "(defcap ${1:EVENT_NAME} (${2:account:string} ${3:amount:decimal})",
+      "  @event",
+      "  true)"
+    ]
+  },
+  "Defcap Managed": {
+    "prefix": "defcap-managed",
+    "description": "Define a @managed capability",
+    "body": [
+      "(defcap ${1:TRANSFER} (sender:string receiver:string amount:decimal)",
+      "  @managed amount ${1:TRANSFER}-mgr",
+      "  (enforce (> amount 0.0) \"Amount must be positive\")",
+      "  $0)",
+      "",
+      "(defun ${1:TRANSFER}-mgr:decimal (managed:decimal requested:decimal)",
+      "  (let ((newbal (- managed requested)))",
+      "    (enforce (>= newbal 0.0) \"TRANSFER exceeded for balance\")",
+      "    newbal))"
+    ]
+  },
+  "Defpact": {
+    "prefix": "defpact",
+    "description": "Define a multi-step defpact",
+    "body": [
+      "(defpact ${1:name}:${2:string} (${3:arg:string})",
+      "  (step-with-rollback",
+      "    ${4:\"step 0\"}",
+      "    ${5:\"rollback 0\"})",
+      "  (step",
+      "    $0))"
+    ]
+  },
+  "Defschema & Deftable": {
+    "prefix": "defschema",
+    "description": "Define a schema and backing table",
+    "body": [
+      "(defschema ${1:account}-schema",
+      "  ${2:balance}:decimal",
+      "  ${3:guard}:guard)",
+      "",
+      "(deftable ${1:account}s:{${1:account}-schema})"
+    ]
+  },
+  "Let Binding": {
+    "prefix": "let",
+    "description": "Bind local variables with let",
+    "body": [
+      "(let ((${1:x} ${2:value}))",
+      "  $0)"
+    ]
+  },
+  "Model Property": {
+    "prefix": "model",
+    "description": "Add a formal verification @model annotation",
+    "body": [
+      "@model [(property ($0))]"
+    ]
+  },
+  "REPL Transaction": {
+    "prefix": "begin-tx",
+    "description": "Start and commit a REPL transaction",
+    "body": [
+      "(begin-tx \"${1:test name}\")",
+      "$0",
+      "(commit-tx)"
+    ]
+  },
+  "REPL Expect": {
+    "prefix": "expect",
+    "description": "Assert an expected value in a REPL test",
+    "body": [
+      "(expect \"${1:description}\" ${2:expected} ${3:actual})"
+    ]
+  },
+  "REPL Expect Failure": {
+    "prefix": "expect-failure",
+    "description": "Assert a failure message in a REPL test",
+    "body": [
+      "(expect-failure \"${1:description}\" \"${2:error substring}\" ${3:expr})"
+    ]
+  }
+}

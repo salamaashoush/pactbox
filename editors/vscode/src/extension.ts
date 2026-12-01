@@ -11,6 +11,13 @@ import {
 
 import { findPact, INSTALL_COMMAND } from './binary';
 import { Repl } from './repl';
+import {
+  formatGas,
+  formatServerStatusMarkdown,
+  LspGasReport,
+  resolveTaskArgs,
+  ServerStatusPayload,
+} from './report';
 import { pact, PactTests } from './tests';
 import { Verification, VerifyResult } from './verification';
 
@@ -18,9 +25,33 @@ let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel;
 let status: vscode.StatusBarItem;
 let verification: Verification;
+let tests: PactTests;
 /** The `pact` found by `findPact` for the configured name. */
 let resolved: string | undefined;
 let version = '';
+let lastStatus: ServerStatusPayload | undefined;
+
+class VirtualDocProvider implements vscode.TextDocumentContentProvider {
+  private readonly contents = new Map<string, string>();
+  private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
+  readonly onDidChange = this.emitter.event;
+
+  set(uri: vscode.Uri, text: string): void {
+    this.contents.set(uri.toString(), text);
+    this.emitter.fire(uri);
+  }
+
+  provideTextDocumentContent(uri: vscode.Uri): string {
+    return this.contents.get(uri.toString()) ?? '';
+  }
+
+  dispose(): void {
+    this.emitter.dispose();
+  }
+}
+
+let syntaxDocs: VirtualDocProvider;
+let chainDocs: VirtualDocProvider;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   output = vscode.window.createOutputChannel('Pact Language Server', { log: true });
@@ -28,15 +59,28 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   status.name = 'Pact';
   status.command = 'pact.showCommands';
   verification = new Verification();
+  tests = new PactTests(server);
+  syntaxDocs = new VirtualDocProvider();
+  chainDocs = new VirtualDocProvider();
   const repl = new Repl(server);
   context.subscriptions.push(
     output,
     status,
     repl,
-    new PactTests(server),
+    tests,
+    syntaxDocs,
+    chainDocs,
+    vscode.workspace.registerTextDocumentContentProvider('pact-syntax', syntaxDocs),
+    vscode.workspace.registerTextDocumentContentProvider('pact-chain', chainDocs),
     vscode.window.registerTreeDataProvider('pact.verification', verification),
     vscode.tasks.registerTaskProvider('pact', { provideTasks, resolveTask }),
     vscode.commands.registerCommand('pact.restartServer', restart),
+    vscode.commands.registerCommand('pact.reloadWorkspace', reloadWorkspace),
+    vscode.commands.registerCommand('pact.serverStatus', showServerStatus),
+    vscode.commands.registerCommand('pact.viewSyntaxTree', viewSyntaxTree),
+    vscode.commands.registerCommand('pact.gasReport', showGasReport),
+    vscode.commands.registerCommand('pact.clearGasReport', () => tests.clearGasReports()),
+    vscode.commands.registerCommand('pact.openDeployedModule', openDeployedModule),
     vscode.commands.registerCommand('pact.showReferences', showReferences),
     vscode.commands.registerCommand('pact.showOutput', () => output.show()),
     vscode.commands.registerCommand('pact.showCommands', showCommands),
@@ -47,6 +91,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('pact.openRepl', () => repl.open()),
     vscode.commands.registerCommand('pact.sendToRepl', () => repl.send()),
     vscode.commands.registerCommand('pact.loadInRepl', () => repl.load()),
+    vscode.commands.registerCommand('pact.dev', () => runTerminalWorkflow('Pact Devnet', ['dev'])),
+    vscode.commands.registerCommand('pact.deploy', () => runTerminalWorkflow('Pact Deploy', ['deploy'])),
+    vscode.commands.registerCommand('pact.codegen', () => runTaskCommand('codegen')),
+    vscode.commands.registerCommand('pact.newProject', newProject),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('pact.server.path')) {
         void restart();
@@ -78,7 +126,9 @@ function showStatus(): void {
     status.tooltip = 'The Pact language server is not running';
     return;
   }
-  if (!latest) {
+  if (lastStatus?.indexing) {
+    status.text = `$(sync~spin) ${base}`;
+  } else if (!latest) {
     status.text = `$(check) ${base}`;
   } else if (latest.result.failed) {
     status.text = `$(error) ${base}: ${latest.result.module} falsified`;
@@ -86,8 +136,23 @@ function showStatus(): void {
     status.text = `$(verified) ${base}: ${latest.result.module} verified`;
   }
   status.tooltip = new vscode.MarkdownString(
-    [`\`${server()} lsp\``, latest ? latest.result.summary : undefined].filter((l) => l !== undefined).join('\n\n'),
+    formatServerStatusMarkdown(server(), lastStatus, latest?.result.summary),
   );
+}
+
+async function refreshServerStatus(): Promise<ServerStatusPayload | undefined> {
+  if (!client) {
+    lastStatus = undefined;
+    showStatus();
+    return undefined;
+  }
+  try {
+    lastStatus = await client.sendRequest<ServerStatusPayload>('pact/serverStatus', {});
+  } catch {
+    lastStatus = undefined;
+  }
+  showStatus();
+  return lastStatus;
 }
 
 async function start(): Promise<void> {
@@ -107,6 +172,7 @@ async function start(): Promise<void> {
     documentSelector: [
       { scheme: 'file', language: 'pact' },
       { scheme: 'untitled', language: 'pact' },
+      { scheme: 'pact-chain', language: 'pact' },
     ],
     // The server also pulls the `pact` section with workspace/configuration;
     // this pushes it again on every change so toggles apply without a restart.
@@ -114,10 +180,6 @@ async function start(): Promise<void> {
     outputChannel: output,
     middleware: {
       executeCommand: async (command, args, next) => {
-        const document = vscode.window.activeTextEditor?.document;
-        if ((command === 'pact.run' || command === 'pact.verify') && document?.isDirty) {
-          await document.save();
-        }
         const result: unknown = await next(command, args);
         if (command === 'pact.verify' && result && typeof args[0] === 'string') {
           verification.record(vscode.Uri.parse(args[0]), result as VerifyResult);
@@ -131,6 +193,7 @@ async function start(): Promise<void> {
   try {
     await next.start();
     client = next;
+    await refreshServerStatus();
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     output.error(`Could not start \`${command} lsp\`: ${reason}`);
@@ -223,20 +286,178 @@ async function verifyModule(): Promise<void> {
   await vscode.commands.executeCommand('pact.verification.focus');
 }
 
+async function reloadWorkspace(): Promise<void> {
+  if (!client) {
+    await restart();
+    return;
+  }
+  await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: 'Reloading Pact workspace' },
+    async () => {
+      await client?.sendRequest('pact/reloadWorkspace', {});
+      await refreshServerStatus();
+    },
+  );
+  void vscode.window.showInformationMessage('Pact workspace reloaded.');
+}
+
+async function showServerStatus(): Promise<void> {
+  const info = await refreshServerStatus();
+  if (!info) {
+    void vscode.window.showWarningMessage('The Pact language server is not running.');
+    return;
+  }
+  void vscode.window.showInformationMessage(
+    `Pact LSP ${info.version}: ${info.files} files (${info.openFiles} open), ${info.packages} packages, ${info.cachedAnalyses} cached analyses (${info.analysisRuns} runs).`,
+  );
+}
+
+async function viewSyntaxTree(): Promise<void> {
+  const editor = activePact();
+  if (!editor || !client) {
+    return;
+  }
+  const tree = await client.sendRequest<string | null>('pact/syntaxTree', {
+    textDocument: { uri: editor.document.uri.toString() },
+  });
+  if (!tree) {
+    void vscode.window.showInformationMessage('No syntax tree available for this document.');
+    return;
+  }
+  const uri = vscode.Uri.parse(`pact-syntax:${editor.document.fileName}.cst`);
+  syntaxDocs.set(uri, tree);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
+}
+
+async function showGasReport(): Promise<void> {
+  const editor = activePact();
+  if (!editor || !client) {
+    return;
+  }
+  const report = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Window, title: 'Profiling Pact gas' },
+    () =>
+      client!.sendRequest<LspGasReport>('pact/gasReport', {
+        textDocument: { uri: editor.document.uri.toString() },
+      }),
+  );
+  tests.setGasReport(
+    editor.document.uri,
+    report.forms.map((f) => ({
+      line: f.line + 1,
+      end_line: f.endLine + 1,
+      gas: f.gas,
+      milligas: f.milligas,
+    })),
+  );
+  const summary = report.error
+    ? `Gas report error: ${report.error}`
+    : `Gas report: ${formatGas(report.totalGas, report.totalMilligas)} across ${report.forms.length} forms (${report.passed} passed, ${report.failed} failed).`;
+  if (report.ok) {
+    void vscode.window.showInformationMessage(summary, 'Clear').then((c) => {
+      if (c === 'Clear') {
+        tests.clearGasReports();
+      }
+    });
+  } else {
+    void vscode.window.showWarningMessage(summary);
+  }
+}
+
+async function openDeployedModule(): Promise<void> {
+  if (!client) {
+    void missing();
+    return;
+  }
+  const moduleName = await vscode.window.showInputBox({
+    prompt: 'Deployed module name (e.g. coin or free.my-token)',
+    placeHolder: 'coin',
+  });
+  if (!moduleName?.trim()) {
+    return;
+  }
+  const trimmed = moduleName.trim();
+  const dot = trimmed.indexOf('.');
+  const namespace = dot >= 0 ? trimmed.slice(0, dot) : undefined;
+  const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  const res = await pact(server(), ['query', 'describe-module', trimmed], cwd);
+  const code = res.stdout.trim();
+  if (!code || res.code !== 0) {
+    void vscode.window.showErrorMessage(res.stderr.trim() || `Could not fetch module ${trimmed}.`);
+    return;
+  }
+  const uri = vscode.Uri.parse(`pact-chain:/${trimmed}.pact`);
+  chainDocs.set(uri, code);
+  await client.sendNotification('pact/openModule', {
+    textDocument: { uri: uri.toString(), languageId: 'pact', version: 1, text: code },
+    ...(namespace ? { namespace } : {}),
+  });
+  const doc = await vscode.workspace.openTextDocument(uri);
+  await vscode.window.showTextDocument(doc, { preview: true });
+}
+
+function runTerminalWorkflow(title: string, args: string[]): void {
+  const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const terminal = vscode.window.createTerminal({ name: title, cwd });
+  terminal.show();
+  terminal.sendText(`${server()} ${args.join(' ')}`);
+}
+
+async function runTaskCommand(command: string): Promise<void> {
+  const tasks = await vscode.tasks.fetchTasks({ type: 'pact' });
+  const matching = tasks.filter((t) => t.definition.command === command);
+  if (matching.length === 0) {
+    void vscode.window.showInformationMessage('Open a Pact workspace folder first.');
+    return;
+  }
+  for (const task of matching) {
+    await vscode.tasks.executeTask(task);
+  }
+}
+
+async function newProject(): Promise<void> {
+  const name = await vscode.window.showInputBox({
+    prompt: 'New Pact project name',
+    placeHolder: 'my-pact-app',
+  });
+  if (!name?.trim()) {
+    return;
+  }
+  runTerminalWorkflow('Pact New Project', ['new', name.trim()]);
+}
+
 interface PactTaskDefinition extends vscode.TaskDefinition {
   command: string;
   args?: string[];
 }
 
-/** `pact check`, `pact test` and `pact fmt --check` for each workspace folder. */
+function problemMatchersFor(command: string): string[] {
+  switch (command) {
+    case 'check':
+      return ['$pact'];
+    case 'test':
+      return ['$pact-test'];
+    case 'verify':
+      return ['$pact-verify'];
+    case 'run':
+      return ['$pact-run'];
+    default:
+      return [];
+  }
+}
+
+/** `pact check`, `pact test`, `pact fmt`, `pact codegen`, etc. for each workspace folder. */
 function provideTasks(): vscode.Task[] {
   const tasks: vscode.Task[] = [];
   for (const folder of vscode.workspace.workspaceFolders ?? []) {
     tasks.push(
       resolveTask(new vscode.Task({ type: 'pact', command: 'check' }, folder, 'check', 'pact')),
       resolveTask(new vscode.Task({ type: 'pact', command: 'test' }, folder, 'test', 'pact')),
+      resolveTask(new vscode.Task({ type: 'pact', command: 'test', args: ['--gas-report'] }, folder, 'test --gas-report', 'pact')),
       resolveTask(new vscode.Task({ type: 'pact', command: 'test', args: ['--coverage'] }, folder, 'test --coverage', 'pact')),
       resolveTask(new vscode.Task({ type: 'pact', command: 'fmt', args: ['--check'] }, folder, 'fmt --check', 'pact')),
+      resolveTask(new vscode.Task({ type: 'pact', command: 'codegen' }, folder, 'codegen', 'pact')),
     );
   }
   return tasks;
@@ -245,40 +466,40 @@ function provideTasks(): vscode.Task[] {
 function resolveTask(task: vscode.Task): vscode.Task {
   const definition = task.definition as PactTaskDefinition;
   const folder = typeof task.scope === 'object' ? task.scope : undefined;
-  const args = [definition.command, ...(definition.args ?? []), '.'];
-  const resolved = new vscode.Task(
+  const args = resolveTaskArgs(definition.command, definition.args);
+  const resolvedTask = new vscode.Task(
     definition,
     task.scope ?? vscode.TaskScope.Workspace,
     task.name,
     'pact',
     new vscode.ProcessExecution(server(), args, { cwd: folder?.uri.fsPath }),
-    definition.command === 'check' ? ['$pact'] : [],
+    problemMatchersFor(definition.command),
   );
   if (definition.command === 'test') {
-    resolved.group = vscode.TaskGroup.Test;
+    resolvedTask.group = vscode.TaskGroup.Test;
   }
-  return resolved;
+  return resolvedTask;
 }
 
 /** `pact check` over every workspace folder, its findings in Problems. */
 async function checkWorkspace(): Promise<void> {
-  const tasks = await vscode.tasks.fetchTasks({ type: 'pact' });
-  const check = tasks.filter((t) => t.definition.command === 'check');
-  if (check.length === 0) {
-    void vscode.window.showInformationMessage('Open a folder to check it.');
-  }
-  for (const task of check) {
-    await vscode.tasks.executeTask(task);
-  }
+  await runTaskCommand('check');
 }
 
 async function showCommands(): Promise<void> {
   const picks: (vscode.QuickPickItem & { command: string })[] = [
     { label: '$(play) Run File', command: 'pact.runFile' },
     { label: '$(debug-alt-small) Run Transaction or Test at Cursor', command: 'pact.runAtCursor' },
+    { label: '$(flame) Show Gas Report', command: 'pact.gasReport' },
     { label: '$(verified) Verify Module', command: 'pact.verifyModule' },
     { label: '$(checklist) Check Workspace', command: 'pact.checkWorkspace' },
     { label: '$(terminal) Open REPL', command: 'pact.openRepl' },
+    { label: '$(server-environment) Start Devnet (pact dev)', command: 'pact.dev' },
+    { label: '$(cloud-upload) Deploy Project (pact deploy)', command: 'pact.deploy' },
+    { label: '$(code) Generate TypeScript Bindings (pact codegen)', command: 'pact.codegen' },
+    { label: '$(list-tree) View Syntax Tree', command: 'pact.viewSyntaxTree' },
+    { label: '$(info) Server Status', command: 'pact.serverStatus' },
+    { label: '$(sync) Reload Workspace', command: 'pact.reloadWorkspace' },
     { label: '$(debug-restart) Restart Language Server', command: 'pact.restartServer' },
     { label: '$(output) Show Language Server Output', command: 'pact.showOutput' },
   ];
@@ -304,6 +525,7 @@ async function showReferences(uri: string, position: Position, locations: Locati
 async function stop(): Promise<void> {
   const running = client;
   client = undefined;
+  lastStatus = undefined;
   if (running) {
     await running.stop();
   }

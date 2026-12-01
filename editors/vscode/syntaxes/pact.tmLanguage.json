@@ -14,6 +14,9 @@
           "include": "#comment"
         },
         {
+          "include": "#doc-annotation"
+        },
+        {
           "include": "#string"
         },
         {
@@ -45,6 +48,34 @@
     "comment": {
       "name": "comment.line.semicolon.pact",
       "match": ";.*$"
+    },
+    "doc-annotation": {
+      "begin": "(@doc)\\s+(\")",
+      "end": "\"",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.annotation.pact"
+        },
+        "2": {
+          "name": "punctuation.definition.string.begin.pact"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.pact"
+        }
+      },
+      "contentName": "comment.block.documentation.pact",
+      "patterns": [
+        {
+          "name": "constant.character.escape.pact",
+          "match": "\\\\[nt\\\\\"']"
+        },
+        {
+          "name": "constant.character.escape.line-continuation.pact",
+          "match": "\\\\\\s*$"
+        }
+      ]
     },
     "string": {
       "name": "string.quoted.double.pact",
@@ -82,7 +113,7 @@
     "definition": {
       "patterns": [
         {
-          "match": "(?<=\\()\\s*(defun|defcap|defpact)\\s+([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)",
+          "match": "(?<=\\()\\s*(defun|defcap|defpact|defproperty)\\s+([a-zA-Z%#+\\-_&$@<>=^?*!|/~][a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]*)",
           "captures": {
             "1": {
               "name": "storage.type.function.pact"
@@ -142,11 +173,23 @@
       "patterns": [
         {
           "name": "storage.type.pact",
-          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?:module|interface|defun|defcap|defpact|defconst|defschema|deftable)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?:module|interface|defun|defcap|defpact|defconst|defschema|deftable|defproperty)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+        },
+        {
+          "name": "keyword.control.conditional.pact",
+          "match": "(?<=\\()\\s*(?:if|cond)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+        },
+        {
+          "name": "keyword.control.exception.pact",
+          "match": "(?<=\\()\\s*(?:enforce|enforce-one|try|error)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+        },
+        {
+          "name": "keyword.operator.logical.pact",
+          "match": "(?<=\\()\\s*(?:and|or)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
         },
         {
           "name": "keyword.other.pact",
-          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?:let\\*|let|lambda|use|implements|bless|step-with-rollback|step)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
+          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(?:let\\*|let|lambda|use|implements|bless|step-with-rollback|step|with-capability|do|suspend|resume|yield)(?![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])"
         }
       ]
     },
@@ -171,7 +214,7 @@
           }
         },
         {
-          "match": "(?:(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(object|table|module)\\s*|(?<=[a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]:)\\s*)(\\{)([^}]*)(\\})",
+          "match": "(?:(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(object|table|module)\\s*:?\\s*|(?<=[a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~]:)\\s*)(\\{)([^}]*)(\\})",
           "captures": {
             "1": {
               "name": "support.type.primitive.pact"
@@ -184,6 +227,20 @@
             },
             "4": {
               "name": "punctuation.section.braces.end.pact"
+            }
+          }
+        },
+        {
+          "match": "(?<![a-zA-Z0-9%#+\\-_&$@<>=^?*!|/~])(object|table)(:)(\\*)",
+          "captures": {
+            "1": {
+              "name": "support.type.primitive.pact"
+            },
+            "2": {
+              "name": "punctuation.separator.type.pact"
+            },
+            "3": {
+              "name": "support.type.primitive.pact"
             }
           }
         }
