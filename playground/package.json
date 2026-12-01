@@ -27,7 +27,9 @@
     "@pact-toolbox/wallet-dev": "link:../packages/wallet-dev/dist",
     "@pact-toolbox/wallet-ui": "link:../packages/wallet-ui",
     "@pact-toolbox/wasm": "link:../packages/runtime/dist/wasm",
-    "monaco-editor": "^0.58.0"
+    "@wterm/dom": "^0.6.1",
+    "monaco-editor": "^0.58.0",
+    "unkernel": "^0.3.0-261130-3ef745b"
   },
   "devDependencies": {
     "@barqjs/cli": "link:../../barq/packages/cli",

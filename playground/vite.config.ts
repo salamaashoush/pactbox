@@ -1,22 +1,98 @@
+import { createReadStream, existsSync, statSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import barq from "@barqjs/vite";
-import { defineConfig } from "vite";
+import { defineConfig, type PluginOption } from "vite";
+
+const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const LINUX_BIN_DIR = path.join(REPO_ROOT, "target", "aarch64-unknown-linux-musl", "release");
+
+const KADENA_LINUX_BINS: Readonly<Record<string, string>> = {
+  pact: "pact",
+  pactup: "pactup",
+  "chainweb-node": "kda-chainweb-node",
+  "kda-chainweb-node": "kda-chainweb-node",
+};
+
+function handleLinuxBinRequest(req: IncomingMessage, res: ServerResponse, next: () => void): void {
+  const url = (req.url ?? "").split("?")[0] ?? "";
+  if (!url.startsWith("/_kadena-bin/")) {
+    next();
+    return;
+  }
+  const name = url.slice("/_kadena-bin/".length);
+  const targetBin = KADENA_LINUX_BINS[name];
+  if (!targetBin) {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+    res.end(`Unknown Kadena Linux binary: ${name}\n`);
+    return;
+  }
+
+  const filePath = path.join(LINUX_BIN_DIR, targetBin);
+  if (!existsSync(filePath)) {
+    res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+    res.end(`Linux binary '${targetBin}' not built yet. Run \`just linux-bins\` at the repo root.\n`);
+    return;
+  }
+
+  const st = statSync(filePath);
+  const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+  const headers = {
+    "content-type": "application/octet-stream",
+    "content-length": String(st.size),
+    "cache-control": "no-cache",
+    etag,
+  };
+  if (req.headers["if-none-match"] === etag) {
+    res.writeHead(304, headers);
+    res.end();
+    return;
+  }
+  res.writeHead(200, headers);
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  const stream = createReadStream(filePath);
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
+}
+
+/**
+ * Serves cross-compiled static `aarch64-unknown-linux-musl` Kadena CLI binaries
+ * (`pact`, `pactup`, `chainweb-node`) at `/_kadena-bin/<tool>` so the in-browser
+ * `unkernel` Linux VM can install them lazily via host `fetchRoutes()`.
+ */
+function serveKadenaLinuxBins(): PluginOption {
+  return {
+    name: "kadena:linux-bins",
+    configureServer(server) {
+      server.middlewares.use(handleLinuxBinRequest);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handleLinuxBinRequest);
+    },
+  };
+}
 
 export default defineConfig({
-  plugins: [barq()],
+  plugins: [barq(), serveKadenaLinuxBins()],
   server: {
     fs: {
       // Allow serving linked local packages (`../packages/*` wasm assets and `../../barq`).
-      allow: [
-        fileURLToPath(new URL("..", import.meta.url)),
-        fileURLToPath(new URL("../../barq", import.meta.url)),
-      ],
+      allow: [REPO_ROOT, fileURLToPath(new URL("../../barq", import.meta.url))],
     },
   },
   optimizeDeps: {
-    // Keep wasm loaders unbundled so `new URL("./wasm/*.wasm", import.meta.url)` resolves cleanly.
-    exclude: ["@pact-toolbox/toolchain-wasm", "@pact-toolbox/dev-wallet", "@pact-toolbox/wasm"],
+    // Keep wasm loaders unbundled so `new URL("./*.wasm", import.meta.url)` resolves cleanly.
+    exclude: [
+      "@pact-toolbox/toolchain-wasm",
+      "@pact-toolbox/dev-wallet",
+      "@pact-toolbox/wasm",
+      "unkernel",
+    ],
   },
   resolve: {
     // The linked barq packages resolve their imports from the barq checkout;
@@ -33,7 +109,8 @@ export default defineConfig({
       "@barqjs/server",
       "@barqjs/ui",
       "@barqjs/web",
-      "ghostty-web",
+      "@wterm/core",
+      "@wterm/dom",
       "monaco-editor",
       "@pact-toolbox/dev-wallet",
       "@pact-toolbox/wallet",

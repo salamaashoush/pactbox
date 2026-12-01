@@ -42,7 +42,14 @@ import {
   monaco,
   monacoLanguageClient,
 } from "@barqjs/arc/monaco";
-import { Terminal, type TerminalController } from "@barqjs/arc/terminal";
+import {
+  Terminal,
+  type TerminalBackend,
+  type TerminalController,
+  type UnkernelSessionHandle,
+  type UnkernelStatus,
+  isUnkernelSupported,
+} from "@barqjs/arc/terminal";
 import { place } from "@barqjs/arc/style";
 import {
   type Child,
@@ -74,6 +81,7 @@ import { Minimize2 } from "@barqjs/lucide/icons/minimize-2";
 import { Network } from "@barqjs/lucide/icons/network";
 import { Play } from "@barqjs/lucide/icons/play";
 import { Rocket } from "@barqjs/lucide/icons/rocket";
+import { RotateCw } from "@barqjs/lucide/icons/rotate-cw";
 import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
 import { Search } from "@barqjs/lucide/icons/search";
 import { Share2 } from "@barqjs/lucide/icons/share-2";
@@ -88,7 +96,7 @@ import {
 } from "@barqjs/ui/resizable";
 
 import { EXAMPLES } from "./examples/index.ts";
-import { createPactTerminalBackend } from "./pact/cli.ts";
+import { createKadenaLinuxBackend, createPactTerminalBackend } from "./pact/cli.ts";
 import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
 import type {
@@ -379,8 +387,41 @@ function Playground() {
 
   const first = EXAMPLES[0]!;
   const fs = virtualFs(exampleTree(first.id));
-  const terminalBackend = createPactTerminalBackend(fs, session);
+  const jspiSupported = isUnkernelSupported().supported;
+  type TerminalMode = "alpine" | "debian" | "shell";
+  const [terminalMode, setTerminalMode] = createSignal<TerminalMode>(
+    jspiSupported ? "alpine" : "shell",
+  );
+  const [terminalNonce, setTerminalNonce] = createSignal(0);
+  const [linuxStatus, setLinuxStatus] = createSignal<UnkernelStatus>(
+    jspiSupported ? "checking" : "ready",
+  );
   let terminalCtrl: TerminalController | undefined;
+  let linuxHandle: UnkernelSessionHandle | undefined;
+  let guestSyncPath: string | undefined;
+  const terminalBackend = createMemo<TerminalBackend>(() => {
+    const mode = terminalMode();
+    void terminalNonce();
+    linuxHandle = undefined;
+    if (mode === "shell") {
+      return createPactTerminalBackend(fs, session);
+    }
+    return createKadenaLinuxBackend(fs, session, {
+      distro: mode,
+      onStatus(status) {
+        setLinuxStatus(status);
+      },
+      onReady(handle) {
+        linuxHandle = handle;
+      },
+      onWorkspaceChange(path) {
+        guestSyncPath = path;
+        queueMicrotask(() => {
+          if (guestSyncPath === path) guestSyncPath = undefined;
+        });
+      },
+    });
+  });
   const [example, setExample] = createSignal(first.id);
   const [open, setOpen] = createSignal<string[]>([first.entry]);
   const [active, setActive] = createSignal<string | undefined>(first.entry);
@@ -562,10 +603,17 @@ function Playground() {
       manifestTimer = setTimeout(() => void refreshNetwork(), 400);
     }
     if (change.kind === "write" || change.kind === "create") {
-      if (!isPact(change.path)) return;
       const text = fs.read(change.path);
-      if (text !== undefined) client.update(uriOf(change.path), text);
+      if (text !== undefined) {
+        if (guestSyncPath !== change.path) {
+          linuxHandle?.syncWorkspaceFile(change.path, text);
+        }
+        if (isPact(change.path)) client.update(uriOf(change.path), text);
+      }
     } else if (change.kind === "remove") {
+      if (guestSyncPath !== change.path) {
+        linuxHandle?.removeWorkspaceFile(change.path);
+      }
       client.close(uriOf(change.path));
     } else {
       syncServer();
@@ -596,8 +644,16 @@ function Playground() {
   onCleanup(() => views.clear());
 
   function load(tree: Parameters<typeof fs.load>[0], entry: string): void {
-    for (const path of fs.files().filter(isPact)) client.close(uriOf(path));
+    const previousFiles = fs.files();
+    for (const path of previousFiles.filter(isPact)) client.close(uriOf(path));
     fs.load(tree);
+    if (linuxHandle) {
+      for (const path of previousFiles) linuxHandle.removeWorkspaceFile(path);
+      for (const path of fs.files()) {
+        const text = fs.read(path);
+        if (text !== undefined) linuxHandle.syncWorkspaceFile(path, text);
+      }
+    }
     syncServer();
     const shown = fs.exists(entry) ? [entry] : fs.files().slice(0, 1);
     setOpen(shown);
@@ -2431,6 +2487,50 @@ function Playground() {
                     ]}
                     actions={
                       <>
+                        <Show when={bottom() === "terminal"}>
+                          <Inline gap={1} align="center">
+                            <Button
+                              size="sm"
+                              variant={terminalMode() === "alpine" ? "secondary" : "ghost"}
+                              isDisabled={!jspiSupported}
+                              onPress={() => setTerminalMode("alpine")}
+                            >
+                              Alpine
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant={terminalMode() === "debian" ? "secondary" : "ghost"}
+                              isDisabled={!jspiSupported}
+                              onPress={() => setTerminalMode("debian")}
+                            >
+                              Debian
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant={terminalMode() === "shell" ? "secondary" : "ghost"}
+                              onPress={() => setTerminalMode("shell")}
+                            >
+                              Shell
+                            </Button>
+                            <Show when={terminalMode() !== "shell"}>
+                              <IconButton
+                                label={
+                                  linuxStatus() === "booting"
+                                    ? "Booting Linux…"
+                                    : "Restart Linux VM"
+                                }
+                                size="sm"
+                                tooltipSide="bottom"
+                                onPress={() => {
+                                  terminalCtrl?.clear();
+                                  setTerminalNonce((n) => n + 1);
+                                }}
+                              >
+                                <RotateCw />
+                              </IconButton>
+                            </Show>
+                          </Inline>
+                        </Show>
                         <IconButton
                           label={
                             bottom() === "terminal"
@@ -2487,10 +2587,10 @@ function Playground() {
                     {(tab) =>
                       tab.id === "terminal" ? (
                         <Terminal
-                          label="Pact Terminal"
+                          label="Kadena Linux Terminal"
                           flush
                           minHeight="100%"
-                          backend={terminalBackend}
+                          backend={terminalBackend()}
                           onReady={(ctrl) => {
                             terminalCtrl = ctrl;
                           }}

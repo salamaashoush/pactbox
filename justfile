@@ -55,6 +55,11 @@ wasm:
   node packages/toolchain/build.mjs --tsc {{tsc}}
   @ls -l packages/toolchain/dist/wasm/wasm/kda_pact_toolchain_wasm_bg.wasm | awk '{print "kda_pact_toolchain_wasm_bg.wasm: " $5 " bytes"}'
 
+# Cross-compile static Linux aarch64 binaries for the playground's unkernel VM.
+# Needs `rustup target add aarch64-unknown-linux-musl` and `cargo-zigbuild`.
+linux-bins:
+  cargo zigbuild --release --target aarch64-unknown-linux-musl -p kda-pact-cli -p kda-pactup -p kda-chainweb-node
+
 # The toolchain and dev-wallet build for wasm32 and their wasm tests pass in Node.
 wasm-check:
   cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm
