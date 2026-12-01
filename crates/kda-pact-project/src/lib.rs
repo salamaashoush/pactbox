@@ -40,8 +40,9 @@ pub use plan::{
 pub use error::{ManifestError, ManifestErrors};
 pub use manifest::{
   CODEGEN_OUT, Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer,
-  Genesis, GitPin, KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind,
-  Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
+  Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network,
+  NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, TestConfig, TestJs, Toolchain,
+  UPGRADE_KEY, When,
 };
 pub use scaffold::{ScaffoldError, ScaffoldFile, scaffold};
 pub use target::TargetModules;

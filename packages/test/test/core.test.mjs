@@ -15,6 +15,7 @@ import {
   matchToSucceed,
 } from "../dist/index.js";
 import { startHost } from "../../toolchain/dist/node/index.js";
+import { withPactToolbox } from "../../rstest/dist/preset.js";
 import { pactToolbox } from "../../vitest/dist/plugin.js";
 
 const COUNTER_V1 = `(namespace "home")
@@ -242,5 +243,13 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
     assert.equal(resolved, "\0virtual:pact-toolbox/network");
     const code = plugin.load(resolved);
     assert.ok(code && code.includes("getActiveNetwork"));
+  });
+
+  it("rstest preset wires globalSetup, setupFiles, Node alias and virtual:pact-toolbox/network", () => {
+    const preset = withPactToolbox({ isolation: "test", chains: "pair" });
+    assert.equal(preset.globalSetup.length, 1);
+    assert.equal(preset.setupFiles.length, 1);
+    assert.equal(preset.plugins.length, 1);
+    assert.ok(preset.tools.rspack.resolve.alias["virtual:pact-toolbox/network"].includes("getActiveNetwork"));
   });
 });

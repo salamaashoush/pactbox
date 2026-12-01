@@ -4,6 +4,7 @@
 //! lists the tests instead of running them.
 
 mod human;
+mod js;
 mod junit;
 mod tap;
 mod watch;
@@ -80,7 +81,26 @@ pub(crate) struct TestArgs {
   gas_report: bool,
 
   #[command(flatten)]
+  suites: SuiteFilter,
+
+  /// Extra arguments passed unchanged to the JS test runner after `--`.
+  #[arg(last = true, value_name = "RUNNER_ARGS")]
+  runner_args: Vec<String>,
+
+  #[command(flatten)]
   session: SessionArgs,
+}
+
+/// Which test suites to run when a project has both `.repl` and JS tests.
+#[derive(Args)]
+struct SuiteFilter {
+  /// Run only `.repl` tests, skipping any configured JS test runner.
+  #[arg(long, conflicts_with = "js_only")]
+  repl: bool,
+
+  /// Run only the project's JS test runner, skipping `.repl` files.
+  #[arg(long = "js", conflicts_with = "repl")]
+  js_only: bool,
 }
 
 /// When a run stops, and whether it runs again.
@@ -231,6 +251,33 @@ pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
   if args.list {
     return list(args);
   }
+  let cwd = match std::env::current_dir() {
+    Ok(d) => d,
+    Err(e) => {
+      eprintln!("pact: {e}");
+      return ExitCode::from(2);
+    },
+  };
+  let selecting_single = !args.names.is_empty() || args.paths.iter().any(|p| file_and_line(p).is_some());
+  let discovered_js = if args.suites.repl || (selecting_single && !args.suites.js_only) {
+    None
+  } else {
+    match js::discover(&cwd, args.suites.js_only) {
+      Ok(d) => d,
+      Err(e) => {
+        eprintln!("pact: {e}");
+        return ExitCode::from(2);
+      },
+    }
+  };
+
+  if args.suites.js_only {
+    let Some(d) = discovered_js else {
+      return ExitCode::from(2);
+    };
+    return run_js_only(&d, args);
+  }
+
   let plan = match plan(args) {
     Ok(p) => p,
     Err(e) => {
@@ -239,13 +286,128 @@ pub(crate) fn run(args: &TestArgs, style: Style) -> ExitCode {
     },
   };
   if args.control.watch {
+    if let Some(d) = discovered_js {
+      return run_js_watch(&d, args);
+    }
     return watch::run(args, plan, style);
   }
-  execute(args, &plan, style).0
+
+  let defer_json = discovered_js.is_some() && args.format == Format::Json;
+  let (repl_code, repl_run) = execute_inner(args, &plan, style, defer_json);
+  let Some(d) = discovered_js else {
+    return repl_code;
+  };
+  if args.control.fail_fast && !repl_run.passed() {
+    if defer_json {
+      crate::outln!("{}", to_json(&repl_run, &plan, args.gas_report));
+    }
+    return repl_code;
+  }
+  finish_with_js(&d, args, &plan, repl_code, &repl_run, defer_json)
+}
+
+fn run_js_watch(d: &js::Discovered, args: &TestArgs) -> ExitCode {
+  match js::run_watch(d, args) {
+    Ok(st) if st.success() => ExitCode::SUCCESS,
+    Ok(st) if st.code().is_none() => ExitCode::from(2),
+    Ok(_) => ExitCode::FAILURE,
+    Err(e) => {
+      eprintln!("pact: {e}");
+      ExitCode::from(2)
+    },
+  }
+}
+
+fn run_js_only(d: &js::Discovered, args: &TestArgs) -> ExitCode {
+  if args.control.watch {
+    return run_js_watch(d, args);
+  }
+  match js::run(d, args) {
+    Ok(outcome) => {
+      if args.format == Format::Json {
+        crate::outln!("{}", json!({ "js": outcome.to_json() }));
+      }
+      if outcome.signal_or_error {
+        ExitCode::from(2)
+      } else if outcome.ok {
+        ExitCode::SUCCESS
+      } else {
+        ExitCode::FAILURE
+      }
+    },
+    Err(e) => {
+      eprintln!("pact: {e}");
+      ExitCode::from(2)
+    },
+  }
+}
+
+fn finish_with_js(
+  d: &js::Discovered,
+  args: &TestArgs,
+  plan: &Plan,
+  repl_code: ExitCode,
+  repl_run: &RunResult,
+  defer_json: bool,
+) -> ExitCode {
+  let js_outcome = match js::run(d, args) {
+    Ok(o) => o,
+    Err(e) => {
+      eprintln!("pact: {e}");
+      return ExitCode::from(2);
+    },
+  };
+  if defer_json {
+    let mut report = to_json(repl_run, plan, args.gas_report);
+    report["js"] = js_outcome.to_json();
+    crate::outln!("{report}");
+  } else if args.format == Format::Human {
+    print_combined_summary(repl_run, &js_outcome);
+  }
+  if repl_code == ExitCode::from(2) || js_outcome.signal_or_error {
+    ExitCode::from(2)
+  } else if !repl_run.passed() || !js_outcome.ok {
+    ExitCode::FAILURE
+  } else {
+    ExitCode::SUCCESS
+  }
+}
+
+fn print_combined_summary(repl: &RunResult, js: &js::JsOutcome) {
+  let c = repl.counts();
+  let repl_passed = u64::try_from(c.passed).unwrap_or(0);
+  let repl_failed = u64::try_from(c.failed + c.errors).unwrap_or(0);
+  if js.counts_known {
+    let total_passed = repl_passed + js.passed;
+    let total_failed = repl_failed + js.failed;
+    crate::outln!(
+      "\nSummary: repl {} passed, {} failed | {} {} passed, {} failed | total {} passed, {} failed",
+      repl_passed,
+      repl_failed,
+      js.runner.as_str(),
+      js.passed,
+      js.failed,
+      total_passed,
+      total_failed,
+    );
+  } else {
+    let js_status = if js.ok { "passed" } else { "failed" };
+    crate::outln!(
+      "\nSummary: repl {} passed, {} failed | {} {}",
+      repl_passed,
+      repl_failed,
+      js.runner.as_str(),
+      js_status,
+    );
+  }
 }
 
 /// Runs `plan` and reports it; the exit code and the run.
 fn execute(args: &TestArgs, plan: &Plan, style: Style) -> (ExitCode, RunResult) {
+  execute_inner(args, plan, style, false)
+}
+
+fn execute_inner(args: &TestArgs, plan: &Plan, style: Style, defer_json: bool) -> (ExitCode, RunResult) {
   let jobs = args
     .jobs
     .or_else(|| std::thread::available_parallelism().ok())
@@ -309,7 +471,8 @@ fn execute(args: &TestArgs, plan: &Plan, style: Style) -> (ExitCode, RunResult) 
       human::finish(&run, plan.selected.as_deref(), style, &|p| std::fs::read_to_string(p)
         .ok())
     ),
-    Format::Json => crate::outln!("{}", to_json(&run, plan, args.gas_report)),
+    Format::Json if !defer_json => crate::outln!("{}", to_json(&run, plan, args.gas_report)),
+    Format::Json => {},
     Format::Jsonl => crate::outln!(
       "{}",
       json!({

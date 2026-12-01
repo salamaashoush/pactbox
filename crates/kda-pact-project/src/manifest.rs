@@ -15,10 +15,43 @@ pub struct Manifest {
   pub package: Option<Package>,
   pub toolchain: Option<Toolchain>,
   pub codegen: Codegen,
+  pub test: TestConfig,
   pub dependencies: BTreeMap<String, Dependency>,
   pub keysets: BTreeMap<String, KeysetDecl>,
   pub networks: BTreeMap<String, Network>,
   pub deploy: Vec<DeployStep>,
+}
+
+/// Which JS test runner `pact test` orchestrates beside `.repl` suites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsRunner {
+  Vitest,
+  Rstest,
+}
+
+impl JsRunner {
+  #[must_use]
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::Vitest => "vitest",
+      Self::Rstest => "rstest",
+    }
+  }
+}
+
+/// `[test] js`: automatic from `package.json`, an explicit runner, or off (`false`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TestJs {
+  #[default]
+  Auto,
+  Runner(JsRunner),
+  Disabled,
+}
+
+/// `[test]`: test runner configuration in `pact.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestConfig {
+  pub js: TestJs,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

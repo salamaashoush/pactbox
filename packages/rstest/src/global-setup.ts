@@ -1,0 +1,38 @@
+import { startHost } from "@pact-toolbox/toolchain";
+
+import { HOST_ENV, OPTIONS_ENV, type PactToolboxHostEnv, type PactToolboxRstestOptions } from "./types.js";
+
+function readOptions(): PactToolboxRstestOptions {
+  const raw = process.env[OPTIONS_ENV];
+  if (!raw) return {};
+  return JSON.parse(raw) as PactToolboxRstestOptions;
+}
+
+/**
+ * Rstest `globalSetup`: runs in Rstest's long-lived global setup child process,
+ * deploys the project once in-process, and publishes the host handle through
+ * `process.env.PACT_TOOLBOX_HOST` (which Rstest forwards to workers).
+ */
+export async function setup(): Promise<() => Promise<void>> {
+  const options = readOptions();
+  const root = options.root ?? process.cwd();
+  const host = await startHost({
+    root,
+    ...(options.network !== undefined && { network: options.network }),
+    ...(options.chains !== undefined && { chains: options.chains }),
+  });
+
+  const payload: PactToolboxHostEnv = {
+    handle: host.handle,
+    isolation: options.isolation ?? "test",
+    homeNamespace: options.homeNamespace ?? "home",
+  };
+  (process.env as Record<string, string | undefined>)[HOST_ENV] = JSON.stringify(payload);
+
+  return async () => {
+    delete (process.env as Record<string, string | undefined>)[HOST_ENV];
+    await host.close();
+  };
+}
+
+export default setup;

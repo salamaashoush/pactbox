@@ -3,8 +3,8 @@
 
 use kda_chainweb_version::ChainId;
 use kda_pact_project::{
-  Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, GitPin, Manifest, Mining, NamespaceTarget,
-  NetworkKind, Predicate, SignerSource, When, scaffold,
+  Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, GitPin, JsRunner, Manifest, Mining,
+  NamespaceTarget, NetworkKind, Predicate, SignerSource, TestJs, When, scaffold,
 };
 use kda_pact_value::json::Json;
 
@@ -266,7 +266,7 @@ fn unknown_keys_name_the_expected_ones() {
   assert_eq!(
     errors(&format!("{PROJECT}\n[workspace]\n")),
     [
-      "pact.toml:7:2: workspace: unknown key; expected `project`, `package`, `toolchain`, `codegen`, `dependencies`, `keysets`, `deploy`, `networks`"
+      "pact.toml:7:2: workspace: unknown key; expected `project`, `package`, `toolchain`, `codegen`, `test`, `dependencies`, `keysets`, `deploy`, `networks`"
     ]
   );
 }
@@ -437,5 +437,32 @@ fn deploy_steps_are_checked() {
       "pact.toml:12:8: deploy[0].when: expected install, upgrade, once or always",
       "pact.toml:14:1: deploy[1]: another deploy step is named `seed`",
     ]
+  );
+}
+
+#[test]
+fn test_section_parses_and_checks_errors() {
+  let default_manifest = parse(PROJECT);
+  assert_eq!(default_manifest.test.js, TestJs::Auto);
+
+  let vitest = parse(&format!("{PROJECT}\n[test]\njs = \"vitest\"\n"));
+  assert_eq!(vitest.test.js, TestJs::Runner(JsRunner::Vitest));
+
+  let rstest = parse(&format!("{PROJECT}\n[test]\njs = \"rstest\"\n"));
+  assert_eq!(rstest.test.js, TestJs::Runner(JsRunner::Rstest));
+
+  let disabled = parse(&format!("{PROJECT}\n[test]\njs = false\n"));
+  assert_eq!(disabled.test.js, TestJs::Disabled);
+
+  let bad_true = errors(&format!("{PROJECT}\n[test]\njs = true\n"));
+  assert_eq!(
+    bad_true,
+    ["pact.toml:8:6: test.js: expected \"vitest\", \"rstest\" or false"]
+  );
+
+  let bad_runner = errors(&format!("{PROJECT}\n[test]\njs = \"jest\"\n"));
+  assert_eq!(
+    bad_runner,
+    ["pact.toml:8:6: test.js: expected \"vitest\", \"rstest\" or false"]
   );
 }

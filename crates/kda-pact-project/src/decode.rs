@@ -13,8 +13,9 @@ use toml_edit::{Item, Table, TableLike, Value};
 use crate::error::{ManifestError, ManifestErrors};
 use crate::manifest::{
   CODEGEN_OUT, Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer,
-  Genesis, GitPin, KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network, NetworkKind,
-  Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, Toolchain, UPGRADE_KEY, When,
+  Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network,
+  NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, TestConfig, TestJs, Toolchain,
+  UPGRADE_KEY, When,
 };
 
 pub(crate) fn parse(file: &str, text: &str) -> Result<Manifest, ManifestErrors> {
@@ -404,6 +405,7 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
   let package = absent_or(cx, package_node, None, |cx, n| package(cx, n).map(Some));
   let toolchain = absent_or(cx, f.get("toolchain"), None, |cx, n| toolchain(cx, n).map(Some));
   let codegen = absent_or(cx, f.get("codegen"), Codegen::default(), codegen);
+  let test = absent_or(cx, f.get("test"), TestConfig::default(), test_config);
   let dependencies = absent_or(cx, f.get("dependencies"), BTreeMap::new(), dependencies);
   let keysets = absent_or(cx, f.get("keysets"), BTreeMap::new(), |cx, n| n.entries(cx, keyset));
   let deploy = absent_or(cx, f.get("deploy"), Vec::new(), deploy_steps);
@@ -429,6 +431,7 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
     package: package?,
     toolchain: toolchain?,
     codegen: codegen?,
+    test: test?,
     dependencies: dependencies?,
     keysets: keysets?,
     networks: networks?,
@@ -478,6 +481,27 @@ fn codegen(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Codegen> {
     modules: modules?,
     runtime: runtime?,
   })
+}
+
+fn test_config(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<TestConfig> {
+  let mut f = n.table(cx)?;
+  let js = absent_or(cx, f.get("js"), TestJs::Auto, |cx, n| match n.value() {
+    Some(Value::Boolean(b)) if !*b.value() => Some(TestJs::Disabled),
+    Some(Value::String(s)) => match s.value().as_str() {
+      "vitest" => Some(TestJs::Runner(JsRunner::Vitest)),
+      "rstest" => Some(TestJs::Runner(JsRunner::Rstest)),
+      _ => {
+        n.invalid(cx, "expected \"vitest\", \"rstest\" or false");
+        None
+      },
+    },
+    _ => {
+      n.invalid(cx, "expected \"vitest\", \"rstest\" or false");
+      None
+    },
+  });
+  f.finish(cx);
+  Some(TestConfig { js: js? })
 }
 
 fn package(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Package> {
