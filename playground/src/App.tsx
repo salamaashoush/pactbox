@@ -46,15 +46,14 @@ import {
   Terminal,
   type TerminalBackend,
   type TerminalController,
-  type UnkernelSessionHandle,
-  type UnkernelStatus,
-  isUnkernelSupported,
+  ansi,
 } from "@barqjs/arc-terminal";
 import { place } from "@barqjs/arc/style";
 import {
   type Child,
   For,
   Show,
+  createEffect,
   createMemo,
   createSignal,
   onCleanup,
@@ -99,7 +98,7 @@ import {
 } from "@barqjs/ui/resizable";
 
 import { EXAMPLES } from "./examples/index.ts";
-import { createKadenaLinuxBackend, createPactTerminalBackend } from "./pact/cli.ts";
+import { createPactTerminalBackend } from "./pact/cli.ts";
 import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
 import type {
@@ -157,7 +156,12 @@ import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
 import { NetworkSwitcher } from "./views/NetworkSwitcher.tsx";
-import { formatDocForConsole, PactConsole } from "./views/PactConsole.tsx";
+import {
+  type PactCompletionItem,
+  PactConsole,
+  formatDocForConsole,
+  formatHelpForConsole,
+} from "./views/PactConsole.tsx";
 import { PreviewPane } from "./views/PreviewPane.tsx";
 import { ProjectDialog, type ProjectTemplate } from "./views/ProjectDialog.tsx";
 import { WalletSwitcher } from "./views/WalletSwitcher.tsx";
@@ -522,47 +526,18 @@ function Playground() {
         .catch(() => {});
     }),
   );
-  registerPact(async () =>
-    (await session.call("builtinPages", [])).map(([name]) => name),
-  );
+  const [builtinPages, setBuiltinPages] = createSignal<readonly (readonly [string, string])[]>([]);
+  const [replModules, setReplModules] = createSignal<readonly string[]>([]);
+  registerPact(async () => {
+    const pages = await session.call("builtinPages", []);
+    setBuiltinPages(pages);
+    return pages.map(([name]) => name);
+  });
 
   const first = EXAMPLES[0]!;
   const fs = virtualFs(exampleTree(first.id));
-  const jspiSupported = isUnkernelSupported().supported;
-  type TerminalMode = "alpine" | "debian" | "shell";
-  const [terminalMode, setTerminalMode] = createSignal<TerminalMode>(
-    jspiSupported ? "alpine" : "shell",
-  );
-  const [terminalNonce, setTerminalNonce] = createSignal(0);
-  const [linuxStatus, setLinuxStatus] = createSignal<UnkernelStatus>(
-    jspiSupported ? "checking" : "ready",
-  );
   let terminalCtrl: TerminalController | undefined;
-  let linuxHandle: UnkernelSessionHandle | undefined;
-  let guestSyncPath: string | undefined;
-  const terminalBackend = createMemo<TerminalBackend>(() => {
-    const mode = terminalMode();
-    void terminalNonce();
-    linuxHandle = undefined;
-    if (mode === "shell") {
-      return createPactTerminalBackend(fs, session);
-    }
-    return createKadenaLinuxBackend(fs, session, {
-      distro: mode,
-      onStatus(status) {
-        setLinuxStatus(status);
-      },
-      onReady(handle) {
-        linuxHandle = handle;
-      },
-      onWorkspaceChange(path) {
-        guestSyncPath = path;
-        queueMicrotask(() => {
-          if (guestSyncPath === path) guestSyncPath = undefined;
-        });
-      },
-    });
-  });
+  const terminalBackend: TerminalBackend = createPactTerminalBackend(fs, session);
   const [example, setExample] = createSignal(first.id);
   const [projectId, setProjectId] = createSignal<string | null>(null);
   const [projectName, setProjectName] = createSignal<string>(first.title);
@@ -574,7 +549,7 @@ function Playground() {
   const [open, setOpen] = createSignal<string[]>([first.entry]);
   const [active, setActive] = createSignal<string | undefined>(first.entry);
   const [view, setView] = createSignal<View>("explorer");
-  const [bottom, setBottom] = createSignal<Bottom>("terminal");
+  const [bottom, setBottom] = createSignal<Bottom>("console");
   const [tests, setTests] = createSignal<TestNode[]>([]);
   const [running, setRunning] = createSignal(false);
   const [cursor, setCursor] = createSignal<StatusCursor>({
@@ -803,16 +778,10 @@ function Playground() {
     }
     if (change.kind === "write" || change.kind === "create") {
       const text = fs.read(change.path);
-      if (text !== undefined) {
-        if (guestSyncPath !== change.path) {
-          linuxHandle?.syncWorkspaceFile(change.path, text);
-        }
-        if (isPact(change.path)) client.update(uriOf(change.path), text);
+      if (text !== undefined && isPact(change.path)) {
+        client.update(uriOf(change.path), text);
       }
     } else if (change.kind === "remove") {
-      if (guestSyncPath !== change.path) {
-        linuxHandle?.removeWorkspaceFile(change.path);
-      }
       client.close(uriOf(change.path));
     } else {
       syncServer();
@@ -852,7 +821,7 @@ function Playground() {
       clearTimeout(chainSaveTimer);
     };
   });
-  // Always tear down workers, WASM instances, Linux VM, and Monaco models even
+  // Always tear down workers, WASM instances, and Monaco models even
   // if disposal happens before `onSettled` runs (e.g. rapid Vite HMR reloads).
   onCleanup(() => {
     stopWatching();
@@ -862,8 +831,6 @@ function Playground() {
     clearTimeout(chainSaveTimer);
     views.clear();
     surfaces.clear();
-    void linuxHandle?.stop().catch(() => {});
-    linuxHandle = undefined;
     client.dispose();
     session.dispose();
     wallet.destroy();
@@ -1006,13 +973,6 @@ function Playground() {
     served.clear();
     clearTimeout(chainSaveTimer);
     fs.load(tree);
-    if (linuxHandle) {
-      for (const path of previousFiles) linuxHandle.removeWorkspaceFile(path);
-      for (const path of fs.files()) {
-        const text = fs.read(path);
-        if (text !== undefined) linuxHandle.syncWorkspaceFile(path, text);
-      }
-    }
     syncServer();
     const shown = fs.exists(entry) ? [entry] : fs.files().slice(0, 1);
     setOpen(shown);
@@ -1425,31 +1385,72 @@ function Playground() {
       queueMicrotask(() => repl?.clear());
       return Promise.resolve([]);
     }
-    if (trimmed === ":help" || trimmed === ":h") {
+    if (trimmed === ":help" || trimmed === ":h" || trimmed.startsWith(":help ") || trimmed.startsWith(":h ")) {
+      const topic = trimmed.replace(/^:h(?:elp)?\s*/, "").trim();
       return Promise.resolve([
         {
           kind: "info",
-          text: [
-            "Pact 5 Console commands:",
-            "  :load [file]   Load and run a .repl or .pact workspace file",
-            "  :doc <name>    Show documentation for a Pact 5 builtin (e.g. :doc format)",
-            "  :modules       List modules on the active chain",
-            "  :env           Show active network, chain, signer, and files",
-            "  :reset         Reset the in-browser REPL session state",
-            "  :clear         Clear console history (or Ctrl+L)",
-          ].join("\n"),
+          text: formatHelpForConsole(topic || undefined),
         },
       ]);
+    }
+    if (trimmed === ":builtins" || trimmed.startsWith(":builtins ")) {
+      const filter = trimmed.slice(9).trim().toLowerCase();
+      const pages = builtinPages();
+      const names = pages
+        .map(([name]) => name)
+        .filter((n) => !filter || n.toLowerCase().includes(filter))
+        .sort();
+      if (names.length === 0) {
+        return Promise.resolve([
+          { kind: "info", text: `No Pact 5 builtins match '${filter}'.` },
+        ]);
+      }
+      const cols = 4;
+      const colW = Math.min(26, Math.max(...names.map((n) => n.length)) + 2);
+      const rows: string[] = [
+        `${ansi.bold(ansi.cyan(`Pact 5 builtins`))} ${ansi.dim(`(${String(names.length)}${filter ? ` matching "${filter}"` : ""})`)}`,
+      ];
+      for (let i = 0; i < names.length; i += cols) {
+        rows.push(
+          "  " +
+            names
+              .slice(i, i + cols)
+              .map((n) => n.padEnd(colW))
+              .join("")
+              .trimEnd(),
+        );
+      }
+      rows.push("", ansi.dim("Run :doc <name> for full documentation and examples."));
+      return Promise.resolve([{ kind: "info", text: rows.join("\n") }]);
+    }
+    if (trimmed === ":accounts") {
+      const list = signers();
+      const current = account();
+      if (list.length === 0) {
+        return Promise.resolve([{ kind: "info", text: "No dev accounts available on this network." }]);
+      }
+      const rows = [
+        ansi.bold(ansi.cyan("DEV ACCOUNTS")),
+        ...list.map((a) => {
+          const mark = a.name === current ? ansi.green("●") : ansi.dim("○");
+          const acct = a.account.length > 34 ? `${a.account.slice(0, 18)}…${a.account.slice(-10)}` : a.account;
+          return `  ${mark} ${ansi.bold(a.name.padEnd(12))} ${ansi.dim(acct)}`;
+        }),
+      ];
+      return Promise.resolve([{ kind: "info", text: rows.join("\n") }]);
     }
     if (trimmed === ":env") {
       return Promise.resolve([
         {
           kind: "info",
           text: [
-            `network: ${targetText()}`,
-            `chain:   ${String(chain())}`,
-            `signer:  ${account() ?? "none"}`,
-            `files:   ${fs.files().join(", ") || "(empty)"}`,
+            ansi.bold(ansi.cyan("ENVIRONMENT")),
+            `  ${ansi.dim("network:")} ${targetText()}`,
+            `  ${ansi.dim("chain:")}   ${String(chain())}`,
+            `  ${ansi.dim("signer:")}  ${account() ?? "none"}`,
+            `  ${ansi.dim("modules:")} ${String(replModules().length)} on chain ${String(chain())}`,
+            `  ${ansi.dim("files:")}   ${fs.files().join(", ") || "(empty)"}`,
           ].join("\n"),
         },
       ]);
@@ -1464,16 +1465,54 @@ function Playground() {
       if (trimmed === ":modules") {
         const res = await listModulesOn(chain());
         if ("error" in res) return [{ kind: "error", text: res.error }];
+        setReplModules(res.modules);
         if (res.modules.length === 0) {
           return [{ kind: "info", text: `No modules deployed on chain ${String(chain())}.` }];
         }
-        return [{ kind: "result", text: res.modules.join("\n") }];
+        return [
+          {
+            kind: "info",
+            text: [
+              `${ansi.bold(ansi.cyan(`MODULES ON CHAIN ${String(chain())}`))} ${ansi.dim(`(${String(res.modules.length)})`)}`,
+              ...res.modules.map((m) => `  ${ansi.green(m)}`),
+              "",
+              ansi.dim("Tip: run :describe <module> or type <module>. + Tab to inspect functions."),
+            ].join("\n"),
+          },
+        ];
       }
-      if (trimmed.startsWith(":doc")) {
+      if (trimmed === ":describe" || trimmed.startsWith(":describe ")) {
+        const name = trimmed.slice(9).trim();
+        if (!name) return [{ kind: "error", text: "Usage: :describe <module-name> (e.g. :describe coin)" }];
+        const surf = await surfaceOf(chain(), name);
+        if (!surf) {
+          return [{ kind: "error", text: `Module '${name}' not found on chain ${String(chain())}. Run :modules to list available modules.` }];
+        }
+        const out: string[] = [
+          `${ansi.bold(ansi.cyan(surf.name))} ${ansi.dim(surf.interface ? "interface" : "module")} ${ansi.dim(`(${String(surf.defs.length)} defs)`)}`,
+        ];
+        if (surf.docs) out.push(`  ${surf.docs.split("\n")[0]}`);
+        for (const def of surf.defs) {
+          out.push(`  ${ansi.yellow(def.kind.padEnd(10))} ${def.head}`);
+        }
+        return [{ kind: "info", text: out.join("\n") }];
+      }
+      if (trimmed === ":doc" || trimmed.startsWith(":doc ")) {
         const name = trimmed.slice(4).trim();
-        if (!name) return [{ kind: "error", text: "Usage: :doc <builtin-name>" }];
+        if (!name) return [{ kind: "error", text: "Usage: :doc <builtin-name> (e.g. :doc with-read)" }];
         const doc = await session.call("builtinDoc", [name]);
-        if (!doc) return [{ kind: "error", text: `No documentation found for '${name}'.` }];
+        if (!doc) {
+          const low = name.toLowerCase();
+          const suggestions = builtinPages()
+            .map(([n]) => n)
+            .filter((n) => n.toLowerCase().includes(low))
+            .slice(0, 8);
+          const hint =
+            suggestions.length > 0
+              ? `\nDid you mean: ${suggestions.join(", ")}?`
+              : "\nRun :builtins <filter> to search available builtins.";
+          return [{ kind: "error", text: `No documentation found for '${name}'.${hint}` }];
+        }
         return [{ kind: "info", text: formatDocForConsole(doc) }];
       }
       if (trimmed === ":load" || trimmed.startsWith(":load ")) {
@@ -1523,6 +1562,31 @@ function Playground() {
       signal.removeEventListener("abort", stop);
       return outputs ?? [];
     });
+  }
+
+  let replModReq = 0;
+  createEffect(
+    () => [chain(), networkVersion(), deployVersion()] as const,
+    ([at]) => {
+      const reqId = ++replModReq;
+      void listModulesOn(at)
+        .then((res) => {
+          if (reqId !== replModReq) return;
+          if ("modules" in res) setReplModules(res.modules);
+        })
+        .catch(() => {});
+    },
+  );
+
+  async function resolveReplModuleMembers(moduleName: string): Promise<readonly PactCompletionItem[]> {
+    const surf = await surfaceOf(chain(), moduleName);
+    if (!surf) return [];
+    return surf.defs.map((def): PactCompletionItem => ({
+      label: def.name,
+      kind: "function",
+      detail: def.kind,
+      doc: def.docs ? `${def.head}\n\n${def.docs}` : def.head,
+    }));
   }
 
   async function refreshNetwork(): Promise<void> {
@@ -3393,8 +3457,8 @@ function Playground() {
                     selectedKey={bottom()}
                     onSelectionChange={(id) => setBottom(id as Bottom)}
                     items={[
+                      { id: "console", label: "REPL" },
                       { id: "terminal", label: "Terminal" },
-                      { id: "console", label: "Console" },
                       {
                         id: "problems",
                         label: "Problems",
@@ -3409,85 +3473,6 @@ function Playground() {
                     ]}
                     actions={
                       <>
-                        <Show when={bottom() === "terminal"}>
-                          <div class={shell.termControl} role="group" aria-label="Terminal runtime">
-                            <button
-                              type="button"
-                              class={
-                                terminalMode() === "alpine"
-                                  ? `${shell.termTab} ${shell.termTabActive}`
-                                  : shell.termTab
-                              }
-                              disabled={!jspiSupported}
-                              aria-pressed={terminalMode() === "alpine"}
-                              onClick={() => setTerminalMode("alpine")}
-                            >
-                              <Show when={terminalMode() === "alpine"}>
-                                <span
-                                  class={
-                                    linuxStatus() === "ready"
-                                      ? `${shell.dot} ${shell.dotLocal}`
-                                      : `${shell.dot} ${shell.dotBooting}`
-                                  }
-                                  aria-hidden="true"
-                                />
-                              </Show>
-                              Alpine
-                            </button>
-                            <button
-                              type="button"
-                              class={
-                                terminalMode() === "debian"
-                                  ? `${shell.termTab} ${shell.termTabActive}`
-                                  : shell.termTab
-                              }
-                              disabled={!jspiSupported}
-                              aria-pressed={terminalMode() === "debian"}
-                              onClick={() => setTerminalMode("debian")}
-                            >
-                              <Show when={terminalMode() === "debian"}>
-                                <span
-                                  class={
-                                    linuxStatus() === "ready"
-                                      ? `${shell.dot} ${shell.dotLocal}`
-                                      : `${shell.dot} ${shell.dotBooting}`
-                                  }
-                                  aria-hidden="true"
-                                />
-                              </Show>
-                              Debian
-                            </button>
-                            <button
-                              type="button"
-                              class={
-                                terminalMode() === "shell"
-                                  ? `${shell.termTab} ${shell.termTabActive}`
-                                  : shell.termTab
-                              }
-                              aria-pressed={terminalMode() === "shell"}
-                              onClick={() => setTerminalMode("shell")}
-                            >
-                              Shell
-                            </button>
-                          </div>
-                          <Show when={terminalMode() !== "shell"}>
-                            <IconButton
-                              label={
-                                linuxStatus() === "booting"
-                                  ? "Booting Linux…"
-                                  : "Restart Linux VM"
-                              }
-                              size="sm"
-                              tooltipSide="bottom"
-                              onPress={() => {
-                                terminalCtrl?.clear();
-                                setTerminalNonce((n) => n + 1);
-                              }}
-                            >
-                              <RotateCw />
-                            </IconButton>
-                          </Show>
-                        </Show>
                         <Show when={bottom() === "console"}>
                           <IconButton
                             label={entry() ? `Load ${entry()}` : "Load workspace script"}
@@ -3584,10 +3569,10 @@ function Playground() {
                     {(tab) =>
                       tab.id === "terminal" ? (
                         <Terminal
-                          label="Kadena Linux Terminal"
+                          label="Pact Shell Terminal"
                           flush
                           minHeight="100%"
-                          backend={terminalBackend()}
+                          backend={terminalBackend}
                           onReady={(ctrl) => {
                             terminalCtrl = ctrl;
                           }}
@@ -3595,6 +3580,11 @@ function Playground() {
                       ) : tab.id === "console" ? (
                         <PactConsole
                           entryFile={entry()}
+                          files={fs.files()}
+                          builtins={builtinPages()}
+                          modules={replModules()}
+                          resolveBuiltinDoc={(name) => session.call("builtinDoc", [name])}
+                          resolveModuleMembers={resolveReplModuleMembers}
                           handle={(given) => {
                             repl = given;
                           }}

@@ -37,8 +37,7 @@
     "esbuild-wasm": "^0.28.2",
     "monaco-editor": "^0.58.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "unkernel": "^0.3.0-261130-3ef745b"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@barqjs/cli": "link:../../barq/packages/cli",

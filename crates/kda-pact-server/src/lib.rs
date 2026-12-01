@@ -267,11 +267,40 @@ pub async fn serve(config: ServerConfig) -> Result<(), ServerError> {
 ///
 /// See [`Server::bind_node`] and [`Server::run`].
 pub fn serve_node_blocking(config: &NodeConfig) -> Result<(), ServerError> {
+  use std::io::Write as _;
+
   tokio::runtime::Builder::new_multi_thread()
     .enable_all()
     .build()
     .map_err(ServerError::Io)?
-    .block_on(async { Server::bind_node_logging(config, AccessLog::Stdout).await?.run().await })
+    .block_on(async {
+      let server = Server::bind_node_logging(config, AccessLog::Stdout).await?;
+      if let Ok(addr) = server.local_addr() {
+        let chains = config.graph.order();
+        let mining = match config.mining {
+          MiningMode::OnDemand(_) => "on-demand",
+          MiningMode::Manual => "manual",
+        };
+        let genesis = if config.genesis {
+          "genesis + gas"
+        } else {
+          "no genesis (gas-free)"
+        };
+        let mut out = io::stdout().lock();
+        let _ = writeln!(
+          out,
+          "pact server: listening on http://{addr} ({chains} chains, network \"{}\", {genesis}, mining {mining})",
+          config.network_id
+        );
+        let _ = writeln!(
+          out,
+          "pact server: API at http://{addr}/chainweb/0.0/{}/chain/0/pact/api/v1",
+          config.network_id
+        );
+        let _ = out.flush();
+      }
+      server.run().await
+    })
 }
 
 /// Binds a network of chains as [`Server::bind_node_logging`] does and

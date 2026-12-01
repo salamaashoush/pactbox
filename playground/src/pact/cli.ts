@@ -3,20 +3,19 @@ import {
   type ShellCommandContext,
   type ShellFS,
   type TerminalBackend,
-  type UnkernelDistroPreset,
-  type UnkernelHostCommand,
-  type UnkernelSessionHandle,
-  type UnkernelStatus,
   ansi,
-  createUnkernelBackend,
   createVirtualShell,
-  isUnkernelSupported,
   resolveShellPath,
   toCrlf,
   virtualFsToShellFS,
 } from "@barqjs/arc-terminal";
 import type { VirtualFs } from "@barqjs/arc-workbench";
 
+import {
+  REPL_COMMANDS,
+  formatDocForConsole,
+  formatHelpForConsole,
+} from "../views/PactConsole.tsx";
 import type { Session } from "./session.ts";
 
 const PACT_SUBCOMMANDS = [
@@ -46,25 +45,52 @@ function resolveTargets(fs: ShellFS, cwd: string, args: readonly string[], predi
   return fs.files().filter((f) => (!prefix || f.startsWith(prefix)) && predicate(f));
 }
 
+function longestCommonPrefix(items: readonly string[]): string {
+  if (items.length === 0) return "";
+  let prefix = items[0]!;
+  for (let i = 1; i < items.length; i++) {
+    const item = items[i]!;
+    let j = 0;
+    while (j < prefix.length && j < item.length && prefix[j] === item[j]) j++;
+    prefix = prefix.slice(0, j);
+    if (!prefix) break;
+  }
+  return prefix;
+}
+
+const REPL_TOKEN_CHAR = /[A-Za-z0-9%#+\-_&$@<>=^?*!|/~.:]/;
+
 async function runInteractiveRepl(ctx: ShellCommandContext, session: Session): Promise<number> {
   const { io, fs, cwd, enterRawMode } = ctx;
   let stopFn: ((code?: number) => void) | undefined;
   let line = "";
   let multiline = "";
   let busy = false;
+  const history: string[] = [];
+  let histIdx = -1;
+  let draft = "";
+  let builtinNames: string[] = [];
+  let moduleNames: string[] = [];
 
   return enterRawMode({
     async onStart(exit) {
       stopFn = exit;
       let ver = "5";
       try {
-        ver = await session.call("version", []);
+        const [v, pages, mods] = await Promise.all([
+          session.call("version", []),
+          session.call("builtinPages", []),
+          session.call("modules", [0]).catch(() => ({ modules: [] as string[] })),
+        ]);
+        ver = v;
+        builtinNames = pages.map(([name]) => name).sort();
+        if ("modules" in mods) moduleNames = mods.modules;
       } catch {
-        // ignore version failure
+        // ignore startup metadata failures
       }
       io.writeln(ansi.bold(ansi.cyan(`Pact ${ver} interactive REPL`)));
       io.writeln(
-        ansi.dim("Type Pact expressions, :load <file>, :doc <name>, :reset, or :quit (Ctrl+D) to exit."),
+        ansi.dim("Type Pact expressions, press Tab to autocomplete, ↑/↓ for history, :help for commands, or :quit (Ctrl+D) to exit."),
       );
       io.write(ansi.green("pact> "));
     },
@@ -73,21 +99,142 @@ async function runInteractiveRepl(ctx: ShellCommandContext, session: Session): P
     },
   });
 
+  function promptStr(): string {
+    return multiline ? ansi.dim("...   ") : ansi.green("pact> ");
+  }
+
   function prompt() {
-    io.write(multiline ? ansi.dim("...   ") : ansi.green("pact> "));
+    io.write(promptStr());
+  }
+
+  function redrawLine(next: string) {
+    io.write(`\r\x1b[2K${promptStr()}${next}`);
+    line = next;
+  }
+
+  function completeCurrentLine() {
+    const before = line;
+    let candidates: string[] = [];
+    let replaceStart = before.length;
+
+    if (!multiline && /^\s*:[^\s]*$/.test(before)) {
+      const m = /(:[^\s]*)$/.exec(before)!;
+      replaceStart = before.length - m[1]!.length;
+      const prefix = m[1]!;
+      candidates = [...REPL_COMMANDS.map((c) => c.name), ":quit"].filter((c) => c.startsWith(prefix));
+    } else if (!multiline && /^\s*:load\s+([^\s]*)$/.test(before)) {
+      const m = /^\s*:load\s+([^\s]*)$/.exec(before)!;
+      const prefix = m[1]!;
+      replaceStart = before.length - prefix.length;
+      candidates = fs
+        .files()
+        .filter((f) => isPactOrRepl(f) && f.startsWith(prefix))
+        .sort();
+    } else if (!multiline && /^\s*:(?:doc|builtins)\s+([^\s]*)$/.test(before)) {
+      const m = /^\s*:(?:doc|builtins)\s+([^\s]*)$/.exec(before)!;
+      const prefix = m[1]!;
+      replaceStart = before.length - prefix.length;
+      candidates = builtinNames.filter((n) => n.startsWith(prefix));
+    } else if (!multiline && /^\s*:describe\s+([^\s]*)$/.test(before)) {
+      const m = /^\s*:describe\s+([^\s]*)$/.exec(before)!;
+      const prefix = m[1]!;
+      replaceStart = before.length - prefix.length;
+      candidates = moduleNames.filter((n) => n.startsWith(prefix));
+    } else {
+      let start = before.length;
+      while (start > 0 && REPL_TOKEN_CHAR.test(before[start - 1]!)) start--;
+      const prefix = before.slice(start);
+      replaceStart = start;
+      const pool = [...moduleNames, ...builtinNames];
+      candidates = pool.filter((n) => n.startsWith(prefix));
+    }
+
+    if (candidates.length === 0) return;
+    if (candidates.length === 1) {
+      const only = candidates[0]!;
+      redrawLine(`${before.slice(0, replaceStart)}${only}`);
+      return;
+    }
+    const lcp = longestCommonPrefix(candidates);
+    const currentTok = before.slice(replaceStart);
+    if (lcp.length > currentTok.length) {
+      redrawLine(`${before.slice(0, replaceStart)}${lcp}`);
+      return;
+    }
+    // Show matching candidates cleanly and redraw prompt.
+    io.write("\r\n");
+    const shown = candidates.slice(0, 32);
+    const colW = Math.min(24, Math.max(...shown.map((s) => s.length)) + 2);
+    const cols = 4;
+    for (let i = 0; i < shown.length; i += cols) {
+      io.writeln(
+        "  " +
+          shown
+            .slice(i, i + cols)
+            .map((s) => ansi.cyan(s.padEnd(colW)))
+            .join("")
+            .trimEnd(),
+      );
+    }
+    if (candidates.length > shown.length) {
+      io.writeln(ansi.dim(`  …and ${String(candidates.length - shown.length)} more`));
+    }
+    redrawLine(before);
   }
 
   async function submit(input: string) {
     const trimmed = input.trim();
+    if (trimmed && history[history.length - 1] !== input) {
+      history.push(input);
+    }
+    histIdx = -1;
+    draft = "";
+
     if (!multiline && (trimmed === ":quit" || trimmed === ":q" || trimmed === ".exit")) {
       stopFn?.(0);
       return;
     }
-    if (!multiline && trimmed === ":help") {
-      io.writeln("  :load <file>   Evaluate a .pact or .repl file in the current session");
-      io.writeln("  :doc <name>    Show documentation for a Pact builtin");
-      io.writeln("  :reset         Reset the REPL session state");
-      io.writeln("  :quit / Ctrl+D Return to shell");
+    if (!multiline && (trimmed === ":clear" || trimmed === ":cls")) {
+      io.clear();
+      prompt();
+      return;
+    }
+    if (!multiline && (trimmed === ":help" || trimmed === ":h" || trimmed.startsWith(":help ") || trimmed.startsWith(":h "))) {
+      const topic = trimmed.replace(/^:h(?:elp)?\s*/, "").trim();
+      io.write(toCrlf(`${formatHelpForConsole(topic || undefined)}\n`));
+      prompt();
+      return;
+    }
+    if (!multiline && (trimmed === ":builtins" || trimmed.startsWith(":builtins "))) {
+      const filter = trimmed.slice(9).trim().toLowerCase();
+      const matches = builtinNames.filter((n) => !filter || n.toLowerCase().includes(filter));
+      if (matches.length === 0) {
+        io.writeln(ansi.yellow(`No Pact 5 builtins match '${filter}'.`));
+      } else {
+        const colW = Math.min(24, Math.max(...matches.map((s) => s.length)) + 2);
+        io.writeln(ansi.bold(ansi.cyan(`Pact 5 builtins (${String(matches.length)})`)));
+        for (let i = 0; i < matches.length; i += 4) {
+          io.writeln(
+            "  " +
+              matches
+                .slice(i, i + 4)
+                .map((s) => s.padEnd(colW))
+                .join("")
+                .trimEnd(),
+          );
+        }
+      }
+      prompt();
+      return;
+    }
+    if (!multiline && trimmed === ":modules") {
+      const mods = await session.call("modules", [0]);
+      if ("error" in mods) {
+        io.writeln(ansi.red(mods.error));
+      } else {
+        moduleNames = mods.modules;
+        for (const m of mods.modules) io.writeln(`  ${ansi.green(m)}`);
+      }
       prompt();
       return;
     }
@@ -118,9 +265,14 @@ async function runInteractiveRepl(ctx: ShellCommandContext, session: Session): P
       const name = trimmed.slice(5).trim();
       const doc = await session.call("builtinDoc", [name]);
       if (doc) {
-        io.write(toCrlf(`${doc.trim()}\n`));
+        io.write(toCrlf(`${formatDocForConsole(doc)}\n`));
       } else {
-        io.writeln(ansi.yellow(`No documentation found for '${name}'.`));
+        const suggestions = builtinNames.filter((n) => n.toLowerCase().includes(name.toLowerCase())).slice(0, 6);
+        io.writeln(
+          ansi.yellow(
+            `No documentation found for '${name}'.${suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}?` : ""}`,
+          ),
+        );
       }
       prompt();
       return;
@@ -164,7 +316,40 @@ async function runInteractiveRepl(ctx: ShellCommandContext, session: Session): P
       return;
     }
     const clean = raw.replace(/\x1b\[200~/g, "").replace(/\x1b\[201~/g, "");
-    for (const ch of clean) {
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i]!;
+      // Handle ANSI escape sequences (Up / Down arrow history recall).
+      if (ch === "\x1b" && clean[i + 1] === "[") {
+        const code = clean[i + 2];
+        i += 2;
+        if (code === "A" && history.length > 0) {
+          if (histIdx === -1) {
+            draft = line;
+            histIdx = history.length - 1;
+          } else if (histIdx > 0) {
+            histIdx--;
+          }
+          redrawLine(history[histIdx] ?? "");
+        } else if (code === "B" && histIdx !== -1) {
+          if (histIdx < history.length - 1) {
+            histIdx++;
+            redrawLine(history[histIdx] ?? "");
+          } else {
+            histIdx = -1;
+            redrawLine(draft);
+          }
+        }
+        continue;
+      }
+      if (ch === "\t") {
+        completeCurrentLine();
+        continue;
+      }
+      if (ch === "\x0c") {
+        io.clear();
+        redrawLine(line);
+        continue;
+      }
       if (ch === "\x04" && line === "" && multiline === "") {
         io.write("\r\n");
         stopFn?.(0);
@@ -173,6 +358,7 @@ async function runInteractiveRepl(ctx: ShellCommandContext, session: Session): P
       if (ch === "\x03") {
         line = "";
         multiline = "";
+        histIdx = -1;
         io.write("^C\r\n");
         prompt();
         continue;
@@ -469,281 +655,8 @@ function createPactCommand(session: Session): ShellCommand {
   };
 }
 
-const KADENA_TOOL_SHIM = `#!/bin/sh
-set -eu
-tool=$(basename "$0")
-case "$tool" in
-  kda-chainweb-node) tool="chainweb-node" ;;
-esac
-bin="\${HOME:-/root}/.local/bin"
-dest="$bin/$tool"
-
-if [ -x "$dest" ] && [ "$(head -c 4 "$dest" 2>/dev/null | od -An -tx1 | tr -d ' \\n')" = "7f454c46" ]; then
-  exec "$dest" "$@"
-fi
-
-mkdir -p "$bin"
-url="http://kadena.local/bin/$tool"
-tmp="$dest.part.$$"
-trap 'rm -f "$tmp"' EXIT INT TERM
-
-echo "[kadena] installing $tool (aarch64 Linux ELF) from playground..." >&2
-ok=0
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL "$url" -o "$tmp" && ok=1 || ok=0
-elif command -v wget >/dev/null 2>&1; then
-  wget -q -O "$tmp" "$url" && ok=1 || ok=0
-else
-  echo "[kadena] neither curl nor wget is installed" >&2
-fi
-
-if [ "$ok" = 1 ] && [ "$(head -c 4 "$tmp" 2>/dev/null | od -An -tx1 | tr -d ' \\n')" = "7f454c46" ]; then
-  chmod 755 "$tmp"
-  mv -f "$tmp" "$dest"
-  trap - EXIT INT TERM
-  echo "[kadena] installed $dest" >&2
-  exec "$dest" "$@"
-fi
-
-rm -f "$tmp"
-trap - EXIT INT TERM
-
-if [ "$tool" = "pact" ] && command -v pact-wasm >/dev/null 2>&1; then
-  echo "[kadena] native Linux binary not hosted; running browser Wasm pact CLI" >&2
-  exec pact-wasm "$@"
-fi
-
-echo "[kadena] $tool Linux binary is not hosted on this server." >&2
-echo "[kadena] Build it locally at the repo root with: just linux-bins" >&2
-exit 127
-`;
-
-function createPactWasmHostCommand(vfs: VirtualFs, session: Session): UnkernelHostCommand {
-  const pactCmd = createPactCommand(session);
-  const shellFs = virtualFsToShellFS(vfs);
-  return async (ctx) => {
-    const outWriter = ctx.stdout.getWriter();
-    const errWriter = ctx.stderr.getWriter();
-    const outChunks: string[] = [];
-    const errChunks: string[] = [];
-
-    const cwd = ctx.cwd.startsWith("/workspace")
-      ? ctx.cwd.slice("/workspace".length).replace(/^\/+/, "")
-      : "";
-
-    const noopIo = {
-      write(data: string | Uint8Array) {
-        outChunks.push(typeof data === "string" ? data : new TextDecoder().decode(data));
-      },
-      writeln(line = "") {
-        outChunks.push(`${line}\n`);
-      },
-      clear() {},
-      onData() {
-        return () => {};
-      },
-      onResize() {
-        return () => {};
-      },
-      getDimensions() {
-        return { cols: ctx.cols || 80, rows: ctx.rows || 24 };
-      },
-    };
-
-    try {
-      const code = await pactCmd.run({
-        args: ctx.args,
-        rawArgs: ctx.args.join(" "),
-        stdin: "",
-        cwd,
-        env: { ...ctx.env },
-        fs: shellFs,
-        io: noopIo,
-        signal: ctx.signal,
-        stdout: (text) => outChunks.push(text),
-        stderr: (text) => errChunks.push(text),
-        setCwd: () => {},
-        enterRawMode: async () => {
-          errChunks.push("pact-wasm: interactive REPL requires native Linux `pact` binary (`just linux-bins`) or Quick Shell.\n");
-          return 1;
-        },
-      });
-      if (outChunks.length > 0) await outWriter.write(outChunks.join(""));
-      if (errChunks.length > 0) await errWriter.write(errChunks.join(""));
-      return typeof code === "number" ? code : 0;
-    } finally {
-      outWriter.releaseLock();
-      errWriter.releaseLock();
-    }
-  };
-}
-
-export interface KadenaLinuxBackendOptions {
-  /** Linux distro preset (`"alpine"` or `"debian"`). @default "alpine" */
-  readonly distro?: UnkernelDistroPreset;
-  /** Guest memory size in MiB. @default 1024 */
-  readonly memoryMiB?: number;
-  /** Called as VM boot status changes. */
-  readonly onStatus?: (status: UnkernelStatus, detail?: string) => void;
-  /** Called once Linux user space & Kadena CLI shims are ready. */
-  readonly onReady?: (handle: UnkernelSessionHandle) => void;
-  /** Called when the Linux guest writes/deletes/renames a file inside `/workspace`. */
-  readonly onWorkspaceChange?: (path: string) => void;
-}
-
 /**
- * Boots a real `aarch64` Linux kernel in WebAssembly via `pithings/unkernel`,
- * mounting the Playground `VirtualFs` bidirectionally at `/workspace`,
- * enabling full Linux networking + persistent IndexedDB ext4 storage (`kwdata`),
- * and wiring lazy-installed native `aarch64` binaries for `pact`, `pactup`, and
- * `chainweb-node` alongside `unkernel`'s built-in `node`/`bun`/`uv` shims.
- */
-interface GlobalUnkernelLifecycle {
-  __PACT_UNKERNEL_STOP__?: Promise<void>;
-  __PACT_UNKERNEL_ACTIVE__?: UnkernelSessionHandle;
-}
-
-/**
- * Serializes Linux VM shutdown before booting a replacement so two 256 MiB
- * `WebAssembly.Memory` arenas never overlap on HMR, restart, or distro switch.
- */
-async function waitForPreviousLinuxVm(): Promise<void> {
-  const g = globalThis as GlobalUnkernelLifecycle;
-  const active = g.__PACT_UNKERNEL_ACTIVE__;
-  if (active !== undefined) {
-    g.__PACT_UNKERNEL_ACTIVE__ = undefined;
-    const stopP = active.stop().catch(() => {});
-    g.__PACT_UNKERNEL_STOP__ = stopP;
-    await stopP;
-  } else if (g.__PACT_UNKERNEL_STOP__ !== undefined) {
-    await g.__PACT_UNKERNEL_STOP__.catch(() => {});
-  }
-}
-
-export function createKadenaLinuxBackend(
-  vfs: VirtualFs,
-  session: Session,
-  options: KadenaLinuxBackendOptions = {},
-): TerminalBackend {
-  const distro = options.distro ?? "alpine";
-  const g = globalThis as GlobalUnkernelLifecycle;
-  let ownHandle: UnkernelSessionHandle | undefined;
-
-  const inner = createUnkernelBackend({
-    distro,
-    // 256 MiB keeps contiguous main-thread WASM memory well below browser OOM
-    // thresholds while leaving plenty of RAM for Alpine/Debian + pact + bun/node.
-    memoryMiB: options.memoryMiB ?? 256,
-    persist: true,
-    dataDiskName: "kadena-playground",
-    runtime: () => import("unkernel/web"),
-    net: {
-      routes: {
-        "kadena.local": (req) => {
-          const pathname = new URL(req.url).pathname;
-          const mapped = pathname.startsWith("/bin/")
-            ? `/_kadena-bin/${pathname.slice("/bin/".length)}`
-            : pathname;
-          const target = new URL(mapped, window.location.origin);
-          return fetch(target, { method: req.method });
-        },
-      },
-    },
-    workspace: {
-      mountPath: "/workspace",
-      fs: virtualFsToShellFS(vfs),
-      onGuestChange(change) {
-        options.onWorkspaceChange?.(change.path);
-      },
-    },
-    mounts: {
-      "/opt/kadena/bin": {
-        readOnly: true,
-        files: {
-          pact: { content: KADENA_TOOL_SHIM, mode: 0o755 },
-          pactup: { content: KADENA_TOOL_SHIM, mode: 0o755 },
-          "chainweb-node": { content: KADENA_TOOL_SHIM, mode: 0o755 },
-        },
-      },
-    },
-    commands: {
-      "pact-wasm": createPactWasmHostCommand(vfs, session),
-    },
-    initShellCommands: ["cd /workspace"],
-    onStatus: options.onStatus,
-    async onReady(handle) {
-      ownHandle = handle;
-      g.__PACT_UNKERNEL_ACTIVE__ = handle;
-      // Expose `pact`, `pactup`, and `chainweb-node` on the default system PATH silently.
-      await handle
-        .exec(
-          "/bin/sh",
-          [
-            "-c",
-            "mkdir -p /usr/local/bin && ln -sf /opt/kadena/bin/pact /usr/local/bin/pact && ln -sf /opt/kadena/bin/pactup /usr/local/bin/pactup && ln -sf /opt/kadena/bin/chainweb-node /usr/local/bin/chainweb-node && ln -sf /opt/kadena/bin/chainweb-node /usr/local/bin/kda-chainweb-node",
-          ],
-          { user: "root" },
-        )
-        .catch(() => {});
-      options.onReady?.(handle);
-    },
-  });
-
-  return {
-    name: inner.name,
-    async start(io) {
-      await waitForPreviousLinuxVm();
-      await inner.start(io);
-    },
-    resize(cols, rows) {
-      inner.resize?.(cols, rows);
-    },
-    dispose() {
-      const handle = ownHandle;
-      ownHandle = undefined;
-      if (handle !== undefined) {
-        if (g.__PACT_UNKERNEL_ACTIVE__ === handle) {
-          g.__PACT_UNKERNEL_ACTIVE__ = undefined;
-        }
-        g.__PACT_UNKERNEL_STOP__ = handle.stop().catch(() => {});
-      }
-      inner.dispose?.();
-    },
-  };
-}
-
-function createLinuxCommand(vfs: VirtualFs, session: Session): ShellCommand {
-  return {
-    description: "Check or boot a Linux-in-Wasm VM via pithings/unkernel",
-    usage: "linux [alpine|debian|base|<erofs-url>]",
-    async run({ args, stdout, stderr, io }) {
-      const support = isUnkernelSupported();
-      const distro = args[0];
-      if (!distro) {
-        stdout(`${ansi.bold("unkernel")} — Linux on WebAssembly (pithings/unkernel)\n`);
-        stdout(
-          `  JSPI support: ${support.supported ? ansi.green("available") : ansi.yellow(`unavailable (${support.reason})`)}\n`,
-        );
-        stdout(`  Usage: ${ansi.cyan("linux alpine")} | ${ansi.cyan("linux debian")} | ${ansi.cyan("linux base")}\n`);
-        return 0;
-      }
-      if (!support.supported) {
-        stderr(`${support.reason}\n`);
-        return 1;
-      }
-      const vm = createKadenaLinuxBackend(vfs, session, { distro });
-      try {
-        await vm.start(io);
-      } finally {
-        vm.dispose?.();
-      }
-      return 0;
-    },
-  };
-}
-
-/**
- * Creates the instant zero-download virtual shell fallback synced bidirectionally
+ * Creates the instant zero-download Pact 5 virtual shell synced bidirectionally
  * with the workspace `VirtualFs` and the live Wasm `Session`.
  */
 export function createPactTerminalBackend(vfs: VirtualFs, session: Session): TerminalBackend {
@@ -751,10 +664,9 @@ export function createPactTerminalBackend(vfs: VirtualFs, session: Session): Ter
     fs: virtualFsToShellFS(vfs),
     user: "pact",
     host: "playground",
-    banner: `${ansi.bold(ansi.cyan("Kadena Pact 5 Quick Shell"))} ${ansi.dim("(wterm + browser Wasm)")}\n${ansi.dim("Type `pact help` for Pact CLI commands, `pact repl` for interactive REPL, or switch to Alpine/Debian Linux above.")}`,
+    banner: `${ansi.bold(ansi.cyan("Kadena Pact 5 Shell"))} ${ansi.dim("(browser Wasm)")}\n${ansi.dim("Type `pact help` for CLI commands, or `pact repl` for an interactive Pact 5 REPL with Tab completion.")}`,
     commands: {
       pact: createPactCommand(session),
-      linux: createLinuxCommand(vfs, session),
     },
   });
 }
