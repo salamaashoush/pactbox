@@ -14,6 +14,7 @@ import {
 /** Shape of the injected `window.kadena` provider exposed by eckoWALLET. */
 export interface EckoProvider {
   readonly isKadena?: boolean;
+  readonly isXWallet?: boolean;
   readonly isPactDevWallet?: boolean;
   request(args: Readonly<Record<string, unknown>>): Promise<unknown>;
   on?(event: string, listener: (...args: unknown[]) => void): void;
@@ -50,12 +51,29 @@ interface EckoStatusResponse {
 }
 
 function isEckoProvider(provider: EckoProvider | undefined): provider is EckoProvider {
-  return provider?.isKadena === true && provider.isPactDevWallet !== true;
+  if (provider === undefined || provider === null) return false;
+  if (provider.isPactDevWallet === true) return false;
+  return (
+    (provider.isKadena === true || provider.isXWallet === true) &&
+    typeof provider.request === "function"
+  );
 }
 
 function windowKadena(): EckoProvider | undefined {
   if (typeof window === "undefined") return undefined;
-  return (window as unknown as { kadena?: EckoProvider }).kadena;
+  const own = (window as unknown as { kadena?: EckoProvider }).kadena;
+  if (isEckoProvider(own)) return own;
+  // In same-origin preview iframes (e.g. Playground srcdoc), browser extensions
+  // inject `window.kadena` on the top-level window rather than inside srcdoc.
+  try {
+    if (window.parent && window.parent !== window) {
+      const parent = (window.parent as unknown as { kadena?: EckoProvider }).kadena;
+      if (isEckoProvider(parent)) return parent;
+    }
+  } catch {
+    // Cross-origin parent — ignore cleanly.
+  }
+  return undefined;
 }
 
 function checkStatus(response: unknown, fallback: string, runtime?: WalletRuntime): void {

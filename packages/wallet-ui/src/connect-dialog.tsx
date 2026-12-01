@@ -1,11 +1,5 @@
 import {
   Badge,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  IconButton,
   InlineAlert,
   Stack,
   Text,
@@ -15,6 +9,7 @@ import { ArrowUpRight } from "@barqjs/lucide/icons/arrow-up-right";
 import { Check } from "@barqjs/lucide/icons/check";
 import { Copy } from "@barqjs/lucide/icons/copy";
 import { ShieldCheck } from "@barqjs/lucide/icons/shield-check";
+import { X } from "@barqjs/lucide/icons/x";
 import type { DetectedWallet, WalletKind, WalletRegistry } from "@pact-toolbox/wallet";
 
 import { walletStyles } from "./styles.ts";
@@ -73,6 +68,15 @@ export function ConnectDialog(props: ConnectDialogProps) {
     () => props.open,
     (isOpen) => {
       if (!isOpen) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          props.onOpenChange(false);
+        }
+      };
+      if (typeof window !== "undefined") {
+        window.addEventListener("keydown", onKeyDown);
+      }
       const reqId = ++detectReqId;
       setError(null);
       setDetecting(true);
@@ -89,6 +93,11 @@ export function ConnectDialog(props: ConnectDialogProps) {
         .finally(() => {
           if (reqId === detectReqId) setDetecting(false);
         });
+      return () => {
+        if (typeof window !== "undefined") {
+          window.removeEventListener("keydown", onKeyDown);
+        }
+      };
     },
   );
 
@@ -146,41 +155,59 @@ export function ConnectDialog(props: ConnectDialogProps) {
   }
 
   return (
-    <Dialog isOpen={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent
-        aria-label={props.branding?.title ?? "Connect a wallet"}
-        class={walletStyles.connectDialog}
-        part="dialog"
+    <Show when={props.open}>
+      <div
+        class={walletStyles.connectBackdrop}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) props.onOpenChange(false);
+        }}
       >
-        <DialogHeader>
-          <div class={walletStyles.connectHeaderRow}>
-            <span class={walletStyles.connectBrandChip}>
-              <Show when={props.branding?.appIcon}>
-                {(icon) => (
-                  <img
-                    src={icon()}
-                    alt=""
-                    aria-hidden="true"
-                    class={walletStyles.connectAppLogo}
-                  />
-                )}
-              </Show>
-              <DialogTitle>
-                {props.branding?.title ??
-                  (props.branding?.appName ? `Connect to ${props.branding.appName}` : "Connect a wallet")}
-              </DialogTitle>
-            </span>
-            <Show when={props.branding?.showNetwork !== false}>
-              <Badge variant="secondary">{props.networkId}</Badge>
-            </Show>
-          </div>
-          <DialogDescription>
-            {props.branding?.description ??
-              "Choose a wallet to sign Kadena transactions on this network."}
-          </DialogDescription>
-        </DialogHeader>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={props.branding?.title ?? "Connect a wallet"}
+          class={walletStyles.connectDialog}
+          part="dialog"
+        >
+          <button
+            type="button"
+            aria-label="Close"
+            class={walletStyles.connectCloseBtn}
+            onClick={() => props.onOpenChange(false)}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
 
-        <Stack gap={3}>
+          <Stack gap={3.5}>
+            <div>
+              <div class={walletStyles.connectHeaderRow}>
+                <span class={walletStyles.connectBrandChip}>
+                  <Show when={props.branding?.appIcon}>
+                    {(icon) => (
+                      <img
+                        src={icon()}
+                        alt=""
+                        aria-hidden="true"
+                        class={walletStyles.connectAppLogo}
+                      />
+                    )}
+                  </Show>
+                  <h2 class={walletStyles.connectTitle}>
+                    {props.branding?.title ??
+                      (props.branding?.appName ? `Connect to ${props.branding.appName}` : "Connect a wallet")}
+                  </h2>
+                </span>
+                <Show when={props.branding?.showNetwork !== false}>
+                  <Badge variant="secondary">{props.networkId}</Badge>
+                </Show>
+              </div>
+              <p class={walletStyles.connectDescription}>
+                {props.branding?.description ??
+                  "Choose a wallet to sign Kadena transactions on this network."}
+              </p>
+            </div>
+
+            <Stack gap={3}>
           <Show when={error()}>
             {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
           </Show>
@@ -191,14 +218,15 @@ export function ConnectDialog(props: ConnectDialogProps) {
                 <span class={walletStyles.connectSectionLabel}>WalletConnect pairing</span>
                 <div class={walletStyles.uriBox}>
                   <span>{uri()}</span>
-                  <IconButton
-                    label="Copy pairing URI"
-                    size="xs"
-                    variant="ghost"
-                    onPress={() => copyPairingUri(uri())}
+                  <button
+                    type="button"
+                    aria-label="Copy pairing URI"
+                    title="Copy pairing URI"
+                    class={walletStyles.pickerIconBtn}
+                    onClick={() => copyPairingUri(uri())}
                   >
-                    {copiedUri() ? <Check /> : <Copy />}
-                  </IconButton>
+                    {copiedUri() ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
                 </div>
               </Stack>
             )}
@@ -302,21 +330,23 @@ export function ConnectDialog(props: ConnectDialogProps) {
               <ShieldCheck size={14} aria-hidden="true" />
               <span>{props.branding?.disclaimer ?? "Signatures are verified locally in Rust"}</span>
             </span>
-            <Show when={props.branding?.learnMoreUrl}>
-              {(url) => (
-                <a
-                  href={url()}
-                  target="_blank"
-                  rel="noreferrer"
-                  class={walletStyles.installLink}
-                >
-                  Learn more
-                </a>
-              )}
-            </Show>
-          </div>
-        </Stack>
-      </DialogContent>
-    </Dialog>
+              <Show when={props.branding?.learnMoreUrl}>
+                {(url) => (
+                  <a
+                    href={url()}
+                    target="_blank"
+                    rel="noreferrer"
+                    class={walletStyles.installLink}
+                  >
+                    Learn more
+                  </a>
+                )}
+              </Show>
+            </div>
+          </Stack>
+          </Stack>
+        </div>
+      </div>
+    </Show>
   );
 }

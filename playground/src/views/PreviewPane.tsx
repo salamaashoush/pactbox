@@ -495,7 +495,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           <iframe
             title={`${props.projectName} live dApp preview`}
             class={s.frame}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
             srcdoc={srcDoc()}
           />
         </Show>

@@ -219,7 +219,7 @@ const VALID_ACCENTS = new Set([
  */
 export function buildWalletThemeCss(
   input?: WalletUiTheme | WalletThemePresetName,
-  scope = ".pact-wallet-root",
+  scope = ":host, .pact-wallet-root",
 ): string {
   const theme = createWalletTheme(input);
   const lightTokens: Record<string, string> = {
@@ -261,21 +261,34 @@ export function buildWalletThemeCss(
     dark: ".dark",
   });
 
+  // Ensure derived radius/spacing tokens resolve on `:host` and `.pact-wallet-root`
+  // inside Shadow DOM (where `:root` does not match `.pact-wallet-root`).
+  const shadowVarsCss = `\n${scope} {
+  --radius: ${theme.radius};
+  --radius-xs: 0.125rem;
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --spacing: 0.25rem;
+}`;
+
   const glassCss =
     theme.surface === "glass"
-      ? `\n${scope} [role="dialog"], ${scope} [role="alertdialog"], ${scope} [data-slot="popover-content"] {
+      ? `\n.pact-wallet-root [role="dialog"], .pact-wallet-root [role="alertdialog"], .pact-wallet-root [data-slot="popover-content"] {
   background-color: color-mix(in oklab, var(--popover) 84%, transparent);
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
 }`
       : "";
 
-  const hostVarsCss = `\n${scope} {
+  const hostVarsCss = `\n.pact-wallet-root {
   display: contents;
   font-family: var(--pact-wallet-font, var(--font-sans));
   color: var(--foreground);
   -webkit-font-smoothing: antialiased;
 }`;
 
-  return `${baseCss}${glassCss}${hostVarsCss}`;
+  return `${baseCss}${shadowVarsCss}${glassCss}${hostVarsCss}`;
 }

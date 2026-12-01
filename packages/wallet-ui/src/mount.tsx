@@ -123,7 +123,7 @@ function mountInShadow<P extends { readonly theme?: ThemeInput }>(
     currentMode = resolved.mode;
     shell.dataset.density = resolved.density;
     shell.dataset.surface = resolved.surface;
-    themeStyleEl.textContent = buildWalletThemeCss(resolved, ".pact-wallet-root");
+    themeStyleEl.textContent = buildWalletThemeCss(resolved, ":host, .pact-wallet-root");
     darkSync.apply();
   }
 

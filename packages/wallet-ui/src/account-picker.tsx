@@ -1,7 +1,5 @@
 import {
   Badge,
-  Button,
-  IconButton,
   Popover,
   PopoverAnchor,
   PopoverContent,
@@ -107,6 +105,13 @@ export function AccountPicker(props: AccountPickerProps) {
     return current.label ?? short(current.accountName);
   }
 
+  function connectTriggerClass(): string {
+    const variant = props.branding?.triggerVariant ?? "pill";
+    if (variant === "rounded") return `${walletStyles.connectTrigger} ${walletStyles.connectTriggerRounded}`;
+    if (variant === "minimal") return `${walletStyles.connectTrigger} ${walletStyles.connectTriggerMinimal}`;
+    return walletStyles.connectTrigger;
+  }
+
   function triggerClass(): string {
     const variant = props.branding?.triggerVariant ?? "pill";
     if (variant === "rounded") return `${walletStyles.pickerTrigger} ${walletStyles.pickerTriggerRounded}`;
@@ -119,10 +124,15 @@ export function AccountPicker(props: AccountPickerProps) {
       <Show
         when={activeWallet() !== null}
         fallback={
-          <Button size="sm" variant="primary" part="trigger" onPress={() => setConnectOpen(true)}>
-            <WalletIcon aria-hidden="true" />
-            {props.branding?.connectLabel ?? "Connect wallet"}
-          </Button>
+          <button
+            type="button"
+            part="trigger"
+            class={connectTriggerClass()}
+            onClick={() => setConnectOpen(true)}
+          >
+            <WalletIcon size={15} aria-hidden="true" />
+            <span>{props.branding?.connectLabel ?? "Connect wallet"}</span>
+          </button>
         }
       >
         <Popover isOpen={menuOpen()} onOpenChange={setMenuOpen}>
@@ -164,14 +174,15 @@ export function AccountPicker(props: AccountPickerProps) {
                   <Badge variant="secondary">{network()?.networkId || props.networkId}</Badge>
                   <Show when={selected()}>
                     {(acct) => (
-                      <IconButton
-                        label={`Copy ${acct().accountName}`}
-                        size="xs"
-                        variant="ghost"
-                        onPress={() => copyAddress(acct().accountName)}
+                      <button
+                        type="button"
+                        aria-label={`Copy ${acct().accountName}`}
+                        title="Copy address"
+                        class={walletStyles.pickerIconBtn}
+                        onClick={() => copyAddress(acct().accountName)}
                       >
-                        {copiedAddr() === acct().accountName ? <Check /> : <Copy />}
-                      </IconButton>
+                        {copiedAddr() === acct().accountName ? <Check size={14} /> : <Copy size={14} />}
+                      </button>
                     )}
                   </Show>
                 </Stack>
@@ -236,14 +247,22 @@ export function AccountPicker(props: AccountPickerProps) {
               </Show>
 
               <div class={walletStyles.pickerFooter}>
-                <Button size="xs" variant="outline" onPress={switchWallet}>
-                  <ArrowLeftRight aria-hidden="true" />
-                  Switch wallet
-                </Button>
-                <Button size="xs" variant="ghost" onPress={() => void disconnect()}>
-                  <LogOut aria-hidden="true" />
-                  Disconnect
-                </Button>
+                <button
+                  type="button"
+                  class={walletStyles.pickerActionBtn}
+                  onClick={switchWallet}
+                >
+                  <ArrowLeftRight size={13} aria-hidden="true" />
+                  <span>Switch wallet</span>
+                </button>
+                <button
+                  type="button"
+                  class={`${walletStyles.pickerActionBtn} ${walletStyles.pickerActionGhost}`}
+                  onClick={() => void disconnect()}
+                >
+                  <LogOut size={13} aria-hidden="true" />
+                  <span>Disconnect</span>
+                </button>
               </div>
             </Stack>
           </PopoverContent>

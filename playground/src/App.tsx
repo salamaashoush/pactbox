@@ -140,6 +140,11 @@ import {
   saveChainState,
 } from "./pact/chain-store.ts";
 import {
+  discoveredTsTestNode,
+  isTsTest,
+  runTsTestFile,
+} from "./pact/ts-tests.ts";
+import {
   type SavedProject,
   exportProjectZip,
   filesToTree,
@@ -793,6 +798,9 @@ function Playground() {
       clearTimeout(autosaveTimer);
       autosaveTimer = setTimeout(() => void saveCurrentProject(), 1000);
     }
+    if (change.path.endsWith(".repl") || isTsTest(change.path)) {
+      void discoverWorkspaceTests();
+    }
     if (change.kind === "write" || change.kind === "create") {
       const text = fs.read(change.path);
       if (text !== undefined) {
@@ -834,6 +842,7 @@ function Playground() {
         }
       }
       await restoreChainStateFor(`example:${example()}`);
+      void discoverWorkspaceTests();
     });
     return () => {
       stopWatching();
@@ -1011,6 +1020,7 @@ function Playground() {
     setTests([]);
     setReport(undefined);
     setDeployed([]);
+    void discoverWorkspaceTests();
     if (opts?.skipChainRestore) {
       chainLoadEpoch += 1;
       void session.call("resetNetwork", []).then(() => refreshNetwork()).catch(() => {});
@@ -1210,16 +1220,75 @@ function Playground() {
     });
   }
 
-  function runTests(paths: readonly string[]): void {
+  async function discoverWorkspaceTests(): Promise<void> {
+    const replPaths = fs.files().filter((p) => p.endsWith(".repl"));
+    const tsPaths = fs.files().filter(isTsTest);
+    const allPaths = [...replPaths, ...tsPaths];
+    if (allPaths.length === 0) {
+      setTests([]);
+      return;
+    }
+    const existing = new Map(tests().map((n) => [n.id, n]));
+    const nodes: TestNode[] = [];
+    for (const path of replPaths) {
+      const prev = existing.get(path);
+      if (prev !== undefined && (prev.status === "passed" || prev.status === "failed")) {
+        nodes.push(prev);
+        continue;
+      }
+      try {
+        const units = await session.call("listTests", [path, fs.read(path) ?? ""]);
+        nodes.push({
+          id: path,
+          name: path,
+          status: "queued",
+          location: { uri: uriOf(path), line: 1 },
+          children: units
+            .filter((u) => u.kind !== "Transaction")
+            .map((u, idx) => ({
+              id: `${path}#${String(idx)}`,
+              name: u.path ?? u.kind,
+              status: "queued",
+              location: locationOf(u.span),
+            })),
+        });
+      } catch {
+        nodes.push({
+          id: path,
+          name: path,
+          status: "queued",
+          location: { uri: uriOf(path), line: 1 },
+        });
+      }
+    }
+    for (const path of tsPaths) {
+      const prev = existing.get(path);
+      if (prev !== undefined && (prev.status === "passed" || prev.status === "failed")) {
+        nodes.push(prev);
+        continue;
+      }
+      nodes.push(discoveredTsTestNode(path, fs.read(path) ?? ""));
+    }
+    setTests(nodes);
+  }
+
+  function runTests(paths: readonly string[], onlyTestName?: string): void {
     if (running() || paths.length === 0) return;
     showView("tests");
     setRunning(true);
     void guarded(async () => {
-      // Each script's expectations, as the REPL selects them, wait in place
-      // so the results fill rows that are already there without discarding
-      // unrelated scripts already shown in the Test Explorer.
+      // Queue both .repl scripts and TypeScript (.test.ts / .spec.ts) suites
+      // so rows fill in place without discarding unrelated suites.
       const queued = await Promise.all(
         paths.map(async (path): Promise<TestNode> => {
+          if (isTsTest(path)) {
+            const base = discoveredTsTestNode(path, fs.read(path) ?? "");
+            return {
+              ...base,
+              status: "running",
+              children: base.children?.map((c) => ({ ...c, status: "queued" })),
+            };
+          }
           const units = await session.call("listTests", [
             path,
             fs.read(path) ?? "",
@@ -1251,13 +1320,62 @@ function Playground() {
       mergeNodes(queued);
       await session.call("setFiles", [filesOf(fs)]);
       for (const path of paths) {
-        const result = await session.call("runScript", [path]);
-        const node = testNode(path, result);
+        let node: TestNode;
+        if (isTsTest(path)) {
+          await syncCodegen();
+          const currentFiles = filesOf(fs);
+          const rep = report();
+          const ns =
+            rep && "namespace" in rep && rep.namespace
+              ? rep.namespace
+              : projectName();
+          node = await runTsTestFile(
+            path,
+            currentFiles,
+            {
+              projectName: projectName(),
+              networkId: "development",
+              namespace: ns,
+              accounts: accounts(),
+              bridge: {
+                localRaw: (ch, body, preflight, skipSigs) =>
+                  session.call("localRaw", [ch, body, preflight, skipSigs]),
+                sendRaw: async (ch, body) => {
+                  const res = await session.call("sendRaw", [ch, body]);
+                  const keys = Array.isArray(res.requestKeys)
+                    ? (res.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
+                    : [];
+                  let polled: Record<string, unknown> | undefined;
+                  if (keys.length > 0) {
+                    try {
+                      polled = await session.call("poll", [ch, keys]);
+                    } catch {
+                      // ignore poll errors
+                    }
+                  }
+                  for (const tx of fromRawSend(ch, body, res, polled)) {
+                    record(tx);
+                  }
+                  scheduleSaveChainState();
+                  return res;
+                },
+                poll: (ch, keys) => session.call("poll", [ch, keys]),
+              },
+              onChainMutated: () => setLedger((n) => n + 1),
+            },
+            onlyTestName,
+          );
+        } else {
+          const result = await session.call("runScript", [path]);
+          node = testNode(path, result);
+        }
         mergeNodes([node]);
         const failed = (node.children ?? []).filter(
           (t) => t.status === "failed",
         ).length;
-        const passed = (node.children ?? []).length - failed;
+        const passed = (node.children ?? []).filter(
+          (t) => t.status === "passed",
+        ).length;
         log(
           "tests",
           failed > 0 ? "error" : "info",
@@ -1277,6 +1395,10 @@ function Playground() {
     }
     const parent = tests().find((n) => n.id === file);
     const child = parent?.children?.find((c) => c.id === id);
+    if (isTsTest(file)) {
+      runTests([file], child?.name);
+      return;
+    }
     const zeroLine = child?.location?.line !== undefined ? child.location.line - 1 : undefined;
     if (zeroLine !== undefined) {
       runScript(file, zeroLine);
@@ -1286,7 +1408,10 @@ function Playground() {
   }
 
   function scripts(): string[] {
-    return fs.files().filter((path) => path.endsWith(".repl"));
+    return [
+      ...fs.files().filter((path) => path.endsWith(".repl")),
+      ...fs.files().filter(isTsTest),
+    ];
   }
 
   function fileOfTest(id: string): string {
@@ -2924,8 +3049,8 @@ function Playground() {
                     <EmptyState
                       placement="section"
                       icon={<FlaskConical />}
-                      heading="No test runs yet"
-                      description="Run all finds every .repl script's expectations."
+                      heading="No test suites found"
+                      description="Add a .repl script or .test.ts file and click Run all to run them in the browser."
                     />
                   }
                 />

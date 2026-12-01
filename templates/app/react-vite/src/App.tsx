@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { DevWallet, type DevAccount } from "@pact-toolbox/dev-wallet";
-import { type Account, WalletRegistry } from "@pact-toolbox/wallet";
+import {
+  ConnectButton,
+  PactProvider,
+  useAccount,
+  useLocalRead,
+  useSendTransaction,
+} from "@pact-toolbox/react";
 import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
 import { injectDevWalletProvider } from "@pact-toolbox/wallet-dev";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { type AccountPickerProps, type MountHandle, mountAccountPicker } from "@pact-toolbox/wallet-ui";
-import { capability, createClient, exec } from "@pact-toolbox/wasm";
-import { accounts as devPublicAccounts, chains, network, onDeployed } from "virtual:pact-toolbox/network";
+import { capability } from "@pact-toolbox/wasm";
+import { chains, network, onDeployed } from "virtual:pact-toolbox/network";
 
 import { {{camel_name}} } from "./pact/index.js";
 
@@ -17,40 +22,16 @@ interface DevGlobal {
   readonly accounts?: readonly DevAccount[];
 }
 
-function createWalletRegistry(): WalletRegistry {
-  // Under `pact dev`, announce the local DevWallet via the standard
-  // `kadena:announceProvider` / `window.kadena` protocol.
-  const devGlobal = (globalThis as { __PACT_TOOLBOX_DEV__?: DevGlobal }).__PACT_TOOLBOX_DEV__;
-  if (network.local && devGlobal?.accounts && devGlobal.accounts.length > 0) {
-    const localWallet = new DevWallet({ local: network.id, settingsStorage: null });
-    void localWallet.holdDevAccounts(devGlobal.accounts);
-    injectDevWalletProvider(localWallet, { urls: [network.url] });
-  }
-
-  // WalletRegistry automatically discovers announced Kadena providers
-  // (Playground Dev Wallet, local DevWallet, or browser extensions) alongside
-  // explicit adapters for eckoWALLET and Chainweaver, persisting the last
-  // connected wallet in localStorage so reloads reconnect cleanly.
-  return new WalletRegistry([eckoWallet(), chainweaverWallet()], {
-    storageKey: "pact-app:{{name}}:wallet",
-  });
+// Under `pact dev`, announce the local DevWallet via `kadena:announceProvider`
+// and `window.kadena` so `<PactProvider>` discovers it automatically.
+const devGlobal = (globalThis as { __PACT_TOOLBOX_DEV__?: DevGlobal }).__PACT_TOOLBOX_DEV__;
+if (network.local && devGlobal?.accounts && devGlobal.accounts.length > 0) {
+  const localWallet = new DevWallet({ local: network.id, settingsStorage: null });
+  void localWallet.holdDevAccounts(devGlobal.accounts);
+  injectDevWalletProvider(localWallet, { urls: [network.url] });
 }
 
-const client = createClient(network);
-const registry = createWalletRegistry();
-
-function formatKda(raw: unknown): string {
-  const val =
-    typeof raw === "object" && raw !== null
-      ? "decimal" in raw
-        ? (raw as { decimal: unknown }).decimal
-        : "value" in raw
-          ? (raw as { value: unknown }).value
-          : raw
-      : raw;
-  const num = Number(val);
-  return Number.isFinite(num) ? num.toFixed(2) : String(val);
-}
+const wallets = [eckoWallet(), chainweaverWallet()];
 
 interface ActivityEntry {
   readonly id: string;
@@ -62,106 +43,41 @@ interface ActivityEntry {
 }
 
 export function App() {
+  return (
+    <PactProvider
+      network={network}
+      wallets={wallets}
+      chainId={CHAIN_ID}
+      registryOptions={{ storageKey: "pact-app:{{name}}:wallet" }}
+      branding={{ appName: "{{name}}" }}
+      onDeployed={onDeployed}
+    >
+      <MessageBoard />
+    </PactProvider>
+  );
+}
+
+function MessageBoard() {
   const [keyId, setKeyId] = useState<string>("greeting");
-  const [message, setMessage] = useState<string | null>(null);
-  const [loadingRead, setLoadingRead] = useState<boolean>(false);
   const [draft, setDraft] = useState<string>("Hello from Pact 5!");
-
-  const [account, setAccount] = useState<Account | null>(registry.account);
-  const [balance, setBalance] = useState<string | null>(null);
   const [connectOpen, setConnectOpen] = useState<boolean>(false);
-
-  const [busy, setBusy] = useState<boolean>(false);
   const [status, setStatus] = useState<{ tone: "info" | "ok" | "err"; text: string } | null>(null);
   const [activity, setActivity] = useState<readonly ActivityEntry[]>([]);
 
-  const pickerRef = useRef<HTMLDivElement>(null);
-  const pickerHandle = useRef<MountHandle<AccountPickerProps> | null>(null);
-
-  const refreshBalance = useCallback(async (acct: Account | null) => {
-    if (!acct) {
-      setBalance(null);
-      return;
-    }
-    try {
-      const cmd = exec(`(coin.get-balance ${JSON.stringify(acct.accountName)})`)
-        .meta({ chainId: CHAIN_ID, sender: acct.accountName })
-        .build(network);
-      const res = await client.local(cmd, { preflight: false, signatureVerification: false });
-      if (res.result.status === "success") {
-        setBalance(formatKda(res.result.data));
-      } else {
-        setBalance("0.00");
-      }
-    } catch {
-      setBalance(null);
-    }
-  }, []);
-
-  const refreshMessage = useCallback(async (targetKey: string) => {
-    setLoadingRead(true);
-    try {
-      const sender = registry.account?.accountName ?? devPublicAccounts[0]?.account ?? "sender00";
-      const cmd = {{camel_name}}
-        .getMessage(targetKey)
-        .meta({ chainId: CHAIN_ID, sender })
-        .build(network);
-      const res = await client.local(cmd, { preflight: false, signatureVerification: false });
-      if (res.result.status === "success") {
-        setMessage(String(res.result.data));
-      } else {
-        setMessage(null);
-      }
-    } catch {
-      setMessage(null);
-    } finally {
-      setLoadingRead(false);
-    }
-  }, []);
-
-  // Mount the Shadow-DOM `@pact-toolbox/wallet-ui` AccountPicker & ConnectDialog.
-  useEffect(() => {
-    const el = pickerRef.current;
-    if (!el) return;
-    const handle = mountAccountPicker(el, {
-      registry,
-      networkId: network.id,
-      branding: { appName: "{{name}}" },
-      onConnectOpenChange: setConnectOpen,
-    });
-    pickerHandle.current = handle;
-    void registry.reconnect(network.id).catch(() => {});
-    return () => {
-      handle();
-      pickerHandle.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    pickerHandle.current?.update({
-      balance: balance !== null ? `${balance} KDA` : undefined,
-      connectOpen,
-    });
-  }, [balance, connectOpen]);
-
-  useEffect(() => {
-    setAccount(registry.account);
-    return registry.onChange(() => {
-      setAccount(registry.account);
-    });
-  }, []);
-
-  useEffect(() => {
-    void refreshBalance(account);
-  }, [account, refreshBalance]);
-
-  useEffect(() => {
-    void refreshMessage(keyId);
-    return onDeployed(() => {
-      void refreshMessage(keyId);
-      void refreshBalance(registry.account);
-    });
-  }, [keyId, refreshMessage, refreshBalance]);
+  const { account, publicKey } = useAccount();
+  const {
+    data: message,
+    isLoading: loadingRead,
+    refetch: refreshMessage,
+  } = useLocalRead<string>(
+    () =>
+      {{camel_name}}
+        .getMessage(keyId)
+        .meta({ chainId: CHAIN_ID })
+        .build(network),
+    [keyId],
+  );
+  const { send, isPending } = useSendTransaction();
 
   async function saveMessage(e: React.FormEvent) {
     e.preventDefault();
@@ -169,57 +85,38 @@ export function App() {
       setConnectOpen(true);
       return;
     }
-    const pubKey = account.publicKeys[0];
-    if (!pubKey) {
+    if (!publicKey) {
       setStatus({ tone: "err", text: "Connected account does not expose a signing public key." });
       return;
     }
-    setBusy(true);
     setStatus({ tone: "info", text: "Waiting for wallet signature…" });
     try {
       const tx = {{camel_name}}
         .setMessage(keyId, draft)
-        .signer(pubKey, [capability("coin.GAS")])
+        .signer(publicKey, [capability("coin.GAS")])
         .meta({ chainId: CHAIN_ID, sender: account.accountName })
         .build(network);
-      const [signed] = await registry.sign([tx]);
-      if (!signed) throw new Error("Transaction was not signed.");
-      setStatus({ tone: "info", text: "Submitting transaction…" });
-      const [desc] = await client.send(signed);
-      if (!desc) throw new Error("Node did not return a request descriptor.");
-      const results = await client.poll([desc]);
-      const outcome = results[desc.requestKey];
-      if (!outcome || outcome.result.status !== "success") {
-        const msg =
-          outcome?.result.status === "failure"
-            ? outcome.result.error.message
-            : "Transaction did not succeed.";
-        throw new Error(msg);
-      }
+      const outcome = await send(tx);
       setStatus({
         tone: "ok",
-        text: `Saved "${keyId}" · ${outcome.gas} gas · ${desc.requestKey.slice(0, 12)}…`,
+        text: `Saved "${keyId}" · ${outcome.gas} gas · ${outcome.requestKey.slice(0, 12)}…`,
       });
       setActivity((prev) => [
         {
-          id: `${desc.requestKey}-${Date.now()}`,
+          id: `${outcome.requestKey}-${Date.now()}`,
           key: keyId,
           text: draft,
           gas: outcome.gas,
-          requestKey: desc.requestKey,
+          requestKey: outcome.requestKey,
           time: new Date().toLocaleTimeString(),
         },
         ...prev.slice(0, 7),
       ]);
-      await refreshMessage(keyId);
-      await refreshBalance(account);
     } catch (err) {
       setStatus({
         tone: "err",
         text: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -239,7 +136,10 @@ export function App() {
           </div>
         </div>
 
-        <div ref={pickerRef} style={styles.walletSlot} />
+        <ConnectButton
+          connectOpen={connectOpen}
+          onConnectOpenChange={setConnectOpen}
+        />
       </header>
 
       <main style={styles.stack}>
@@ -250,7 +150,7 @@ export function App() {
               type="button"
               style={styles.ghostBtn}
               disabled={loadingRead}
-              onClick={() => void refreshMessage(keyId)}
+              onClick={() => void refreshMessage()}
             >
               {loadingRead ? "Reading…" : "Refresh"}
             </button>
@@ -294,8 +194,8 @@ export function App() {
               onChange={(e) => setDraft(e.target.value)}
               placeholder="Enter text to store on-chain…"
             />
-            <button type="submit" disabled={busy} style={styles.primaryBtn}>
-              {busy ? "Sending…" : account ? "Set message" : "Connect & save"}
+            <button type="submit" disabled={isPending} style={styles.primaryBtn}>
+              {isPending ? "Sending…" : account ? "Set message" : "Connect & save"}
             </button>
           </form>
           {status && (
@@ -374,7 +274,6 @@ const styles: Record<string, React.CSSProperties> = {
   title: { fontSize: 16, fontWeight: 700 },
   meta: { display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--dapp-muted, #a1a1aa)" },
   dot: { width: 7, height: 7, borderRadius: 99, background: "#22c55e", display: "inline-block" },
-  walletSlot: { display: "inline-flex", alignItems: "center" },
   stack: { display: "flex", flexDirection: "column", gap: 14 },
   card: {
     background: "var(--dapp-surface, #121215)",

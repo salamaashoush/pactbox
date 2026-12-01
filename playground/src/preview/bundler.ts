@@ -6,6 +6,24 @@ import type { Files } from "../pact/protocol.ts";
 let initPromise: Promise<void> | undefined;
 let walletUiBlobUrlPromise: Promise<string> | undefined;
 let walletUiBlobUrl: string | undefined;
+let reactPkgFilesPromise: Promise<Readonly<Record<string, string>>> | undefined;
+
+function loadReactPkgFiles(): Promise<Readonly<Record<string, string>>> {
+  if (reactPkgFilesPromise === undefined) {
+    reactPkgFilesPromise = Promise.all([
+      import("../../../packages/react/dist/index.js?raw"),
+      import("../../../packages/react/dist/context.js?raw"),
+      import("../../../packages/react/dist/hooks.js?raw"),
+      import("../../../packages/react/dist/components.js?raw"),
+    ]).then(([index, context, hooks, components]) => ({
+      "index.js": index.default,
+      "context.js": context.default,
+      "hooks.js": hooks.default,
+      "components.js": components.default,
+    }));
+  }
+  return reactPkgFilesPromise;
+}
 
 interface GlobalEsbuildState {
   __PACT_ESBUILD_STOP__?: () => Promise<void> | void;
@@ -168,8 +186,21 @@ const SDK_BRIDGES: Readonly<Record<string, string>> = {
   "@pact-toolbox/wallet-ecko": `
     const m = window.parent.__PACT_PREVIEW_SDK__.walletEcko;
     const wasm = window.parent.__PACT_PREVIEW_SDK__.wasm;
+    const resolveEcko = () => {
+      const own = window.kadena;
+      if (own && (own.isKadena || own.isXWallet) && !own.isPactDevWallet && typeof own.request === "function") {
+        return own;
+      }
+      try {
+        const parent = window.parent && window.parent.kadena;
+        if (parent && (parent.isKadena || parent.isXWallet) && !parent.isPactDevWallet && typeof parent.request === "function") {
+          return parent;
+        }
+      } catch {}
+      return undefined;
+    };
     export const eckoWallet = (opts = {}) =>
-      m.eckoWallet({ runtime: wasm, provider: () => window.kadena, ...opts });
+      m.eckoWallet({ runtime: wasm, provider: resolveEcko, ...opts });
   `,
   "@pact-toolbox/wallet-chainweaver": `
     const m = window.parent.__PACT_PREVIEW_SDK__.walletChainweaver;
@@ -350,6 +381,12 @@ export async function bundleWorkspaceApp(files: Files, entry: string): Promise<B
             const url = await ensureWalletUiBlobUrl();
             return { path: url, external: true };
           }
+          if (args.path === "@pact-toolbox/react") {
+            return { path: "index.js", namespace: "pact-react" };
+          }
+          if (args.namespace === "pact-react" && args.path.startsWith("./")) {
+            return { path: args.path.slice(2), namespace: "pact-react" };
+          }
           if (args.path in SDK_BRIDGES) {
             return { path: args.path, namespace: "sdk-bridge" };
           }
@@ -365,6 +402,15 @@ export async function bundleWorkspaceApp(files: Files, entry: string): Promise<B
           }
           // Any other bare npm package resolves via esm.sh in the iframe
           return { path: `https://esm.sh/${args.path}`, external: true };
+        });
+
+        build.onLoad({ filter: /.*/, namespace: "pact-react" }, async (args) => {
+          const pkgFiles = await loadReactPkgFiles();
+          const text = pkgFiles[args.path];
+          if (text === undefined) {
+            return { errors: [{ text: `Missing @pact-toolbox/react module: ${args.path}` }] };
+          }
+          return { contents: text, loader: "js", resolveDir: "/" };
         });
 
         build.onLoad({ filter: /.*/, namespace: "sdk-bridge" }, (args) => ({
@@ -403,6 +449,104 @@ export async function bundleWorkspaceApp(files: Files, entry: string): Promise<B
       js: jsFile?.text ?? "",
       css: cssFile?.text ?? "",
     };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+const TS_TEST_HARNESS_BRIDGE = `
+  const h = globalThis.__PACT_TS_TEST_HARNESS__;
+  export const { describe, it, test, expect, beforeAll, afterAll, beforeEach, afterEach } = h;
+`;
+
+const TS_TEST_RUNTIME_BRIDGE = `
+  const m = globalThis.__PACT_TS_TEST_RUNTIME__;
+  export const {
+    accounts, createClient, CommandRefused, HttpError, NetworkError, PactFailure,
+    PactToolboxError, SignatureError, Throttled, Timeout, ValueError, WalletError,
+    defineInterface, defineModule, network, onDeployed, addSignatures, combineSigs,
+    decodePayload, hash, isSigned, keygen, publicKey, quicksignRequest,
+    quicksignResponse, readSigData, sigData, signWithKey, Transaction, capability,
+    cont, exec, decimal, resolveRef, time
+  } = m;
+`;
+
+/**
+ * Bundles a workspace TypeScript/JavaScript test file (`*.test.ts`, `*.spec.ts`)
+ * into executable ESM so the Playground Test Explorer can run Vitest / Rstest
+ * contract tests directly against the in-browser Chainweb devnet.
+ */
+export async function bundleTsTest(files: Files, testPath: string): Promise<BundleOutcome> {
+  try {
+    await ensureEsbuild();
+    const plugin: esbuild.Plugin = {
+      name: "pact-playground-ts-test",
+      setup(build) {
+        build.onResolve({ filter: /.*/ }, (args) => {
+          if (args.path === testPath || args.path in files) {
+            return { path: args.path, namespace: "vfs" };
+          }
+          if (
+            args.path === "@pact-toolbox/vitest" ||
+            args.path === "@pact-toolbox/rstest" ||
+            args.path === "vitest" ||
+            args.path === "@rstest/core"
+          ) {
+            return { path: args.path, namespace: "ts-test-harness" };
+          }
+          if (args.path === "@pact-toolbox/node" || args.path === "@pact-toolbox/wasm") {
+            return { path: args.path, namespace: "ts-test-runtime" };
+          }
+          if (args.path.startsWith(".") || args.path.startsWith("/")) {
+            const importer = args.importer || testPath;
+            const resolved = resolveWorkspaceFile(files, importer, args.path);
+            if (resolved !== null) {
+              return { path: resolved, namespace: "vfs" };
+            }
+            return {
+              errors: [{ text: `Cannot resolve "${args.path}" from "${importer}"` }],
+            };
+          }
+          return { path: `https://esm.sh/${args.path}`, external: true };
+        });
+
+        build.onLoad({ filter: /.*/, namespace: "ts-test-harness" }, () => ({
+          contents: TS_TEST_HARNESS_BRIDGE,
+          loader: "js",
+        }));
+
+        build.onLoad({ filter: /.*/, namespace: "ts-test-runtime" }, () => ({
+          contents: TS_TEST_RUNTIME_BRIDGE,
+          loader: "js",
+        }));
+
+        build.onLoad({ filter: /.*/, namespace: "vfs" }, (args) => {
+          const text = files[args.path];
+          if (text === undefined) {
+            return { errors: [{ text: `Missing file in workspace: ${args.path}` }] };
+          }
+          return {
+            contents: text,
+            loader: loaderFor(args.path),
+            resolveDir: "/",
+          };
+        });
+      },
+    };
+
+    const result = await esbuild.build({
+      entryPoints: [testPath],
+      bundle: true,
+      write: false,
+      format: "esm",
+      target: "es2022",
+      plugins: [plugin],
+    });
+    const js = result.outputFiles.find((f) => f.path.endsWith(".js"))?.text ?? result.outputFiles[0]?.text ?? "";
+    return { ok: true, js, css: "" };
   } catch (err) {
     return {
       ok: false,

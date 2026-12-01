@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["esnext", "dom"],
+    "types": [],
+    "declaration": true,
+    "outDir": "dist",
+    "rootDir": "src",
+    "exactOptionalPropertyTypes": true,
+    "noUnusedLocals": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "paths": {
+      "react": ["./types/react.d.ts"],
+      "@pact-toolbox/wasm": ["../runtime/dist/wasm/index.d.ts"],
+      "@pact-toolbox/wallet": ["../wallet/dist/index.d.ts"],
+      "@pact-toolbox/wallet-ui": ["../wallet-ui/dist/elements.d.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

@@ -4,7 +4,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const packagesDir = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
+const repoDir = resolve(packagesDir, "..");
+
 const map = new Map([
+  ["react", resolve(repoDir, "playground/node_modules/react/index.js")],
   ["@pact-toolbox/wasm", resolve(packagesDir, "runtime/dist/wasm/index.js")],
   ["@pact-toolbox/node", resolve(packagesDir, "runtime/dist/node/index.js")],
   ["@pact-toolbox/wallet", resolve(packagesDir, "wallet/dist/index.js")],
@@ -14,6 +17,8 @@ const map = new Map([
   ["@pact-toolbox/wallet-magic", resolve(packagesDir, "wallet-magic/dist/index.js")],
   ["@pact-toolbox/wallet-dev", resolve(packagesDir, "wallet-dev/dist/index.js")],
   ["@pact-toolbox/dev-wallet", resolve(packagesDir, "dev-wallet/dist/index.js")],
+  ["@pact-toolbox/wallet-ui", resolve(packagesDir, "wallet-ui/dist/elements.js")],
+  ["@pact-toolbox/react", resolve(packagesDir, "react/dist/index.js")],
 ]);
 
 registerHooks({
