@@ -135,12 +135,16 @@ export interface PlaygroundWalletOptions {
 
 function accountsFor(devWallet: DevWallet, networkId: string): readonly Account[] {
   const isLocal = networkId === devWallet.localNetwork;
-  const isTestnet = networkId === TESTNET;
-  if (!isLocal && !(isTestnet && devWallet.testnet)) {
+  const isAllowedRemote =
+    !isLocal &&
+    (typeof devWallet.isNetworkAllowed === "function"
+      ? devWallet.isNetworkAllowed(networkId)
+      : networkId === TESTNET && devWallet.testnet);
+  if (!isLocal && !isAllowedRemote) {
     return [];
   }
   const devByPub = new Map(devWallet.devAccounts.map((a) => [a.public, a]));
-  const keys = devWallet.held.filter((k) => (!k.dev && (isLocal || isTestnet)) || (k.dev && isLocal && devByPub.has(k.public)));
+  const keys = devWallet.held.filter((k) => (!k.dev && (isLocal || isAllowedRemote)) || (k.dev && isLocal && devByPub.has(k.public)));
   // Put user keys & named dev accounts (alice, bob) ahead of generic sender00..09
   const sorted = [...keys].sort((a, b) => {
     const rank = (k: typeof a) => (!k.dev ? 0 : !k.name.startsWith("sender") ? 1 : 2);
@@ -321,6 +325,22 @@ export function attachDevWalletBridge(
           return;
         case "connect": {
           const { networkId, appName } = parseNetworkAndApp(req.params);
+          const isLocal = networkId === devWallet.localNetwork;
+          const isAllowed =
+            isLocal ||
+            (typeof devWallet.isNetworkAllowed === "function"
+              ? devWallet.isNetworkAllowed(networkId)
+              : networkId === TESTNET && devWallet.testnet);
+          if (!isAllowed) {
+            const msg =
+              networkId === "mainnet01"
+                ? `${walletName} does not sign for mainnet01 — connect eckoWALLET or Chainweaver instead.`
+                : networkId === TESTNET
+                  ? `Signing for ${TESTNET} is disabled in ${walletName}. Enable testnet signing in the Wallet switcher first.`
+                  : `Network ${networkId} is not enabled in ${walletName}.`;
+            reply({ channel, kind: "reply", id: req.id, error: msg });
+            return;
+          }
           const all = prioritizeAccount(accountsFor(devWallet, networkId), activeAccountHint);
           const sessionKey = `${peerOrigin}|${appName ?? ""}|${networkId}`;
           const existing = approvedSessions.get(sessionKey);

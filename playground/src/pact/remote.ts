@@ -22,6 +22,7 @@ import type {
 } from "./protocol.ts";
 import type { Session } from "./session.ts";
 import type { QuicksignWallet } from "./signing.ts";
+import type { Transaction } from "./transactions.ts";
 
 export interface RemoteTarget {
   readonly id: string;
@@ -74,6 +75,138 @@ export async function probeIndexer(rawUrl: string): Promise<IndexerInfo | undefi
   } catch {
     return undefined;
   }
+}
+
+interface IndexedTxNode {
+  hash?: string;
+  cmd?: {
+    meta?: { chainId?: number | string; sender?: string; creationTime?: string };
+    payload?: { code?: string; data?: string };
+  };
+  result?: {
+    goodResult?: string | null;
+    badResult?: string | null;
+    gas?: number | string;
+    block?: { height?: number; creationTime?: string };
+    events?: { edges?: { node?: { qualifiedName?: string; parameters?: string } }[] };
+  };
+}
+
+function unquoteJsonString(raw: string | null | undefined): string {
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return typeof parsed === "string" ? parsed : raw;
+  } catch {
+    return raw;
+  }
+}
+
+/** Fetches recent transactions from a Chainweb GraphQL indexer (`<url>/graphql`). */
+export async function fetchIndexedTransactions(
+  graphqlUrl: string,
+  limit = 50,
+): Promise<Transaction[]> {
+  const query = `{
+    transactions(first: ${String(limit)}) {
+      edges {
+        node {
+          hash
+          cmd {
+            meta { chainId sender creationTime }
+            payload { ... on ExecutionPayload { code data } }
+          }
+          result {
+            ... on TransactionResult {
+              goodResult
+              badResult
+              gas
+              block { height creationTime }
+              events { edges { node { qualifiedName parameters } } }
+            }
+          }
+        }
+      }
+    }
+  }`;
+  const res = await fetch(graphqlUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ query }),
+  });
+  if (!res.ok) return [];
+  const body = (await res.json()) as {
+    data?: { transactions?: { edges?: { node?: IndexedTxNode }[] } };
+  };
+  const edges = body.data?.transactions?.edges ?? [];
+  const out: Transaction[] = [];
+  for (const edge of edges) {
+    const node = edge.node;
+    if (!node?.hash) continue;
+    const chain = Number(node.cmd?.meta?.chainId ?? 0);
+    const code = unquoteJsonString(node.cmd?.payload?.code) || "(indexed transaction)";
+    let data: Record<string, unknown> | null = null;
+    if (node.cmd?.payload?.data) {
+      try {
+        const parsed = JSON.parse(node.cmd.payload.data) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          data = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Ignore unparseable data.
+      }
+    }
+    const ok = node.result?.badResult == null;
+    const rawGas = node.result?.gas;
+    const gas =
+      typeof rawGas === "number"
+        ? rawGas
+        : typeof rawGas === "string" && rawGas.length > 0 && Number.isFinite(Number(rawGas))
+          ? Number(rawGas)
+          : null;
+    const blockHeight =
+      typeof node.result?.block?.height === "number" ? node.result.block.height : null;
+    const timeStr = node.result?.block?.creationTime ?? node.cmd?.meta?.creationTime;
+    const parsedTime = timeStr ? Date.parse(timeStr) : Number.NaN;
+    const time = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+    const events = (node.result?.events?.edges ?? [])
+      .map((e) => e.node)
+      .filter((n): n is { qualifiedName?: string; parameters?: string } => n !== undefined)
+      .map((ev) => {
+        let params: string[] = [];
+        if (ev.parameters) {
+          try {
+            const arr = JSON.parse(ev.parameters) as unknown;
+            if (Array.isArray(arr)) {
+              params = arr.map((p) => (typeof p === "string" ? p : JSON.stringify(p)));
+            }
+          } catch {
+            params = [ev.parameters];
+          }
+        }
+        return { name: ev.qualifiedName ?? "event", params };
+      });
+    out.push({
+      id: `idx:${node.hash}`,
+      time,
+      chain: Number.isFinite(chain) ? chain : 0,
+      kind: "send",
+      request: null,
+      code,
+      sent: null,
+      data,
+      requestKey: node.hash,
+      ok,
+      gas,
+      blockHeight,
+      value: ok ? (node.result?.goodResult ? unquoteJsonString(node.result.goodResult) : null) : null,
+      inspected: null,
+      error: ok ? null : unquoteJsonString(node.result?.badResult),
+      events,
+    });
+  }
+  // Return oldest-first so TransactionsPanel's `.toReversed()` displays newest-first.
+  return out.reverse();
 }
 
 /** Discovers a custom Chainweb node's network ID, chain list, and optional indexer. */

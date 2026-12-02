@@ -67,13 +67,17 @@ interface ProviderBackend {
 
 function accountsForDevWallet(devWallet: DevWallet, networkId: string): readonly Account[] {
   const isLocal = networkId === devWallet.localNetwork;
-  const isTestnet = networkId === TESTNET;
-  if (!isLocal && !(isTestnet && devWallet.testnet)) {
+  const isAllowedRemote =
+    !isLocal &&
+    (typeof devWallet.isNetworkAllowed === "function"
+      ? devWallet.isNetworkAllowed(networkId)
+      : networkId === TESTNET && devWallet.testnet);
+  if (!isLocal && !isAllowedRemote) {
     return [];
   }
   const devByPub = new Map(devWallet.devAccounts.map((a) => [a.public, a]));
   const keys = devWallet.held.filter(
-    (k) => (!k.dev && (isLocal || isTestnet)) || (k.dev && isLocal && (devByPub.size === 0 || devByPub.has(k.public))),
+    (k) => (!k.dev && (isLocal || isAllowedRemote)) || (k.dev && isLocal && (devByPub.size === 0 || devByPub.has(k.public))),
   );
   const sorted = [...keys].sort((a, b) => {
     const rank = (k: typeof a) => (!k.dev ? 0 : !k.name.startsWith("sender") ? 1 : 2);

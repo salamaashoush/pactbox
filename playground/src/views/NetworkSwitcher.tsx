@@ -89,7 +89,9 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
           triggerEl?.focus();
         }
       };
-      const onBlur = (): void => setOpen(false);
+      const onBlur = (): void => {
+        setOpen(false);
+      };
       const onResize = (): void => updatePos();
       document.addEventListener("pointerdown", onPointerDown, true);
       window.addEventListener("keydown", onKeyDown);

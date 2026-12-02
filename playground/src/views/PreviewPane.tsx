@@ -38,6 +38,7 @@ export interface PreviewPaneProps {
   readonly accounts: readonly DevAccount[];
   readonly bridge: PreviewSessionBridge;
   readonly onChainMutated?: () => void;
+  readonly onRemoteSend?: (chain: number, body: string, sendResult: Record<string, unknown>) => void;
   readonly onDeploy?: () => void;
   readonly onUpgradeTemplate?: () => void;
 }
@@ -47,17 +48,35 @@ const PREVIEW_ORIGIN = "https://playground.local";
 function makeBridgedFetch(
   bridge: PreviewSessionBridge,
   onMutated?: () => void,
+  onRemoteSend?: (chain: number, body: string, sendResult: Record<string, unknown>) => void,
 ): WasmMod.Fetch {
   return async (url: string, init: RequestInit): Promise<Response> => {
     const parsed = new URL(url, PREVIEW_ORIGIN);
-    // Only intercept requests targeting the virtual in-browser devnet origin;
-    // real testnet/mainnet/custom node URLs go straight over standard fetch().
-    if (parsed.origin !== PREVIEW_ORIGIN) {
-      return fetch(url, init);
-    }
     const match = /\/chainweb\/0\.0\/[^/]+\/chain\/(\d+)\/pact\/api\/v1\/(local|send|poll|listen)$/.exec(
       parsed.pathname,
     );
+    // Real testnet/mainnet/custom node URLs go straight over standard fetch(),
+    // while recording `/send` submissions so Playground tracks them in Transactions & refreshes balances.
+    if (parsed.origin !== PREVIEW_ORIGIN) {
+      const response = await fetch(url, init);
+      if (match && match[2] === "send" && response.ok) {
+        const chain = Number(match[1]);
+        const bodyText = typeof init.body === "string" ? init.body : "";
+        void response
+          .clone()
+          .json()
+          .then((data: unknown) => {
+            if (data && typeof data === "object") {
+              onRemoteSend?.(chain, bodyText, data as Record<string, unknown>);
+            }
+            onMutated?.();
+          })
+          .catch(() => {
+            onMutated?.();
+          });
+      }
+      return response;
+    }
     if (!match) {
       return fetch(url, init);
     }
@@ -302,7 +321,7 @@ export function PreviewPane(props: PreviewPaneProps) {
   // Install the shared SDK bridge on the host window so the same-origin preview
   // iframe reuses the Playground's live WASM runtime, Chainweb session, and wallets.
   function installHostSdk(): void {
-    const bridgedFetch = makeBridgedFetch(props.bridge, props.onChainMutated);
+    const bridgedFetch = makeBridgedFetch(props.bridge, props.onChainMutated, props.onRemoteSend);
     const patchedWasm: typeof WasmMod = {
       ...WasmMod,
       createClient(net, opts) {
@@ -418,11 +437,19 @@ export function PreviewPane(props: PreviewPaneProps) {
     },
   );
 
-  // Keep host SDK synchronized whenever the active network or chain list changes.
+  // Keep host SDK synchronized whenever the active network or chain list changes,
+  // and reload the preview iframe when switching between networks so the dApp
+  // re-binds its virtual network client to the new target.
+  let prevNetKey: string | undefined;
   createEffect(
-    () => [props.networkId, props.networkUrl, props.isLocal] as const,
-    () => {
+    () => [props.networkId, props.networkUrl ?? "", props.isLocal !== false] as const,
+    ([id, url, local]) => {
+      const nextKey = `${id}|${url}|${String(local)}`;
       installHostSdk();
+      if (prevNetKey !== undefined && prevNetKey !== nextKey) {
+        setReloadTick((n) => n + 1);
+      }
+      prevNetKey = nextKey;
     },
   );
 
@@ -465,7 +492,7 @@ export function PreviewPane(props: PreviewPaneProps) {
       <div class={s.bar}>
         <span class={s.urlPill} title={`Bundled from ${props.entry}`}>
           <Globe size={12} aria-hidden="true" />
-          <span>{`preview://${props.projectName} · ${props.entry}`}</span>
+          <span>{`preview://${props.projectName} · ${props.isLocal !== false ? "development" : props.networkUrl ? props.networkUrl.replace(/^https?:\/\//, "") : props.networkId}`}</span>
         </span>
         <div class={s.actions}>
           <Show when={props.onUpgradeTemplate !== undefined && hasLegacyWalletUi()}>

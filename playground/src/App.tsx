@@ -169,9 +169,17 @@ import {
   requestUnlock,
 } from "@pact-toolbox/wallet-ui";
 import {
+  type ExternalWalletId,
+  type ExternalWalletSession,
+  connectExternalWallet,
+} from "./pact/external-wallet.ts";
+import {
+  type IndexerInfo,
   type RemoteTarget,
   clearRemoteCache,
   discoverNode,
+  fetchIndexedTransactions,
+  probeIndexer,
   remoteCall,
   remoteDeploy,
   remoteDescribe,
@@ -179,8 +187,9 @@ import {
   remoteModules,
   remoteRead,
   remoteSurface,
+  toRuntimeNetwork,
 } from "./pact/remote.ts";
-import { deployWith, sendCall } from "./pact/signing.ts";
+import { type QuicksignWallet, deployWith, sendCall } from "./pact/signing.ts";
 import { literal } from "./pact/modules.ts";
 import { TransactionsPanel } from "./views/TransactionsPanel.tsx";
 import {
@@ -460,7 +469,7 @@ function Playground() {
           const fundPubKey =
             matched?.public ??
             (first.sender.startsWith("k:") ? first.sender.slice(2) : undefined);
-          if (fundPubKey && target().kind === "local") {
+          if (fundPubKey && faucetFn() !== undefined) {
             onFundSender = async () => {
               await fundFromFaucet(first.sender, fundPubKey, chainNum);
               const after = await readOn(
@@ -502,17 +511,37 @@ function Playground() {
   });
   /** The wallet's own keys it holds open, which sign beside the development accounts. */
   const [walletKeys, setWalletKeys] = createSignal<readonly HeldKey[]>([]);
+  /** Optional connected external wallet (eckoWALLET / Chainweaver) for real-network signing. */
+  const [externalWallet, setExternalWallet] = createSignal<ExternalWalletSession | null>(null);
+  /** Recent transactions fetched from the active node's GraphQL indexer, when available. */
+  const [indexedTxs, setIndexedTxs] = createSignal<readonly Transaction[]>([]);
+  const [indexerLoading, setIndexerLoading] = createSignal(false);
+
+  function syncSignerKeys(held: readonly HeldKey[], ext: ExternalWalletSession | null): void {
+    const map: Record<string, string> = {};
+    for (const k of held) map[k.name] = k.public;
+    if (ext !== null) {
+      for (const acc of ext.accounts) {
+        const pub = acc.publicKeys[0];
+        if (pub) {
+          const label = acc.label ?? acc.accountName;
+          map[label] = pub;
+          map[acc.accountName] = pub;
+        }
+      }
+    }
+    void session
+      .call("setSignerKeys", [map])
+      .then(() => session.call("deploySetup", []))
+      .then((nextSetup) => setSetup(nextSetup))
+      .catch(() => {});
+  }
+
   onCleanup(
     wallet.onChange(() => {
       const held = wallet.held.filter((k) => !k.dev);
       setWalletKeys(held);
-      const map: Record<string, string> = {};
-      for (const k of held) map[k.name] = k.public;
-      void session
-        .call("setSignerKeys", [map])
-        .then(() => session.call("deploySetup", []))
-        .then((nextSetup) => setSetup(nextSetup))
-        .catch(() => {});
+      syncSignerKeys(held, untrack(externalWallet));
     }),
   );
   const [builtinPages, setBuiltinPages] = createSignal<readonly (readonly [string, string])[]>([]);
@@ -1073,16 +1102,11 @@ function Playground() {
         },
       ],
     };
-    const tgt = target();
-    let answer: CallAnswer;
-    if (tgt.kind === "local") {
-      answer = await sendCall(session, wallet, callReq);
-    } else {
-      const described = await remoteDescribe(tgt, req.chain, "coin");
-      if ("error" in described) throw new Error(described.error);
-      if ("absent" in described) throw new Error("coin module not found on target chain");
-      answer = await remoteCall(session, wallet, tgt, callReq, described.code);
-    }
+    const rt = remoteTargetOf(untrack(target));
+    const answer: CallAnswer =
+      rt !== undefined
+        ? await remoteCall(session, activeQuicksignWallet(), rt, callReq)
+        : await sendCall(session, wallet, callReq);
     if ("error" in answer) throw new Error(answer.error);
     if (answer.shown.error) throw new Error(answer.shown.error);
     record(fromCall(callReq, answer));
@@ -1428,19 +1452,22 @@ function Playground() {
       return Promise.resolve([{ kind: "info", text: rows.join("\n") }]);
     }
     if (trimmed === ":env") {
-      return Promise.resolve([
-        {
-          kind: "info",
-          text: [
-            ansi.bold(ansi.cyan("ENVIRONMENT")),
-            `  ${ansi.dim("network:")} ${targetText()}`,
-            `  ${ansi.dim("chain:")}   ${String(chain())}`,
-            `  ${ansi.dim("signer:")}  ${account() ?? "none"}`,
-            `  ${ansi.dim("modules:")} ${String(replModules().length)} on chain ${String(chain())}`,
-            `  ${ansi.dim("files:")}   ${fs.files().join(", ") || "(empty)"}`,
-          ].join("\n"),
-        },
-      ]);
+      const curTarget = target();
+      const netUrl = curTarget.kind === "custom" ? curTarget.url : undefined;
+      const idxUrl = curTarget.kind === "custom" ? curTarget.indexer?.graphqlUrl : undefined;
+      const ext = activeExternalSession();
+      const rows = [
+        ansi.bold(ansi.cyan("ENVIRONMENT")),
+        `  ${ansi.dim("network:")} ${targetText()}`,
+        ...(netUrl ? [`  ${ansi.dim("rpc:")}     ${netUrl}`] : []),
+        ...(idxUrl ? [`  ${ansi.dim("indexer:")} ${idxUrl}`] : []),
+        `  ${ansi.dim("chain:")}   ${String(chain())}`,
+        `  ${ansi.dim("wallet:")}  ${ext ? `${ext.name} (${ext.networkId})` : "Dev Wallet"}`,
+        `  ${ansi.dim("signer:")}  ${account() ?? "none"}`,
+        `  ${ansi.dim("modules:")} ${String(replModules().length)} on chain ${String(chain())}`,
+        `  ${ansi.dim("files:")}   ${fs.files().join(", ") || "(empty)"}`,
+      ];
+      return Promise.resolve([{ kind: "info", text: rows.join("\n") }]);
     }
     const stop = (): void => session.stop();
     signal.addEventListener("abort", stop, { once: true });
@@ -1525,9 +1552,21 @@ function Playground() {
         return [{ kind: "result", text: formatted.text.trim() }];
       }
       if (trimmed === ":plan" || trimmed.startsWith(":plan ")) {
-        const netName = trimmed.slice(5).trim() || deployNetwork() || "devnet";
+        const netName = trimmed.slice(5).trim() || deployNetwork() || "local";
         await session.call("setFiles", [filesOf(fs)]);
-        const rep = await session.call("plan", [netName]);
+        const rt = remoteTargetOf(untrack(target));
+        const rep =
+          rt !== undefined
+            ? await remoteDeploy(
+                session,
+                activeQuicksignWallet(),
+                netName,
+                rt,
+                projectName(),
+                true,
+                () => {},
+              )
+            : await session.call("plan", [netName]);
         if ("error" in rep) return [{ kind: "error", text: rep.error }];
         if (rep.outcomes.length === 0) {
           return [{ kind: "info", text: `Deploy plan for "${netName}" has no pending steps.` }];
@@ -1608,6 +1647,50 @@ function Playground() {
           });
         }
         return lines;
+      }
+
+      const rt = remoteTargetOf(untrack(target));
+      const isReplOnlyForm = /^\(\s*(?:begin-tx|commit-tx|rollback-tx|env-[a-z-]+|expect(?:-[a-z-]+)?|load|typecheck|verify|test-capability|continue-pact|bench|print)\b/.test(
+        trimmed,
+      );
+      if (rt !== undefined && !isReplOnlyForm) {
+        const at = untrack(chain);
+        const res = await remoteRead(rt, at, code);
+        if (typeof res.error === "string") {
+          return [{ kind: "error", text: res.error }];
+        }
+        const inner = (res as Record<string, unknown>).result as
+          | { status?: string; data?: unknown; error?: { message?: string } }
+          | undefined;
+        const gas = typeof (res as Record<string, unknown>).gas === "number"
+          ? ((res as Record<string, unknown>).gas as number)
+          : null;
+        if (inner?.status === "success") {
+          const formatPactVal = (v: unknown): string => {
+            if (typeof v === "bigint") return v.toString();
+            if (typeof v === "string") return JSON.stringify(v);
+            if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+              const rec = v as Record<string, unknown>;
+              const keys = Object.keys(rec);
+              if (keys.length === 1 && keys[0] === "decimal" && typeof rec.decimal === "string") {
+                return rec.decimal;
+              }
+              if (keys.length === 1 && keys[0] === "int" && (typeof rec.int === "string" || typeof rec.int === "number" || typeof rec.int === "bigint")) {
+                return String(rec.int);
+              }
+            }
+            return JSON.stringify(
+              v,
+              (_k, val: unknown) => (typeof val === "bigint" ? val.toString() : val),
+              2,
+            );
+          };
+          const rendered = formatPactVal(inner.data);
+          const meta = gas !== null ? ansi.dim(`  [${rt.id} ch ${String(at)} · ${String(gas)} gas]`) : "";
+          return [{ kind: "result", text: `${rendered}${meta}` }];
+        }
+        const errMsg = inner?.error?.message ?? JSON.stringify(res);
+        return [{ kind: "error", text: errMsg }];
       }
 
       await session.call("setFiles", [filesOf(fs)]);
@@ -1715,7 +1798,7 @@ function Playground() {
           const netName = chosenNet?.name ?? (deployNetwork() || "local");
           const planned = await remoteDeploy(
             session,
-            wallet,
+            activeQuicksignWallet(),
             netName,
             remoteTarget,
             projectName,
@@ -1725,7 +1808,7 @@ function Playground() {
           if ("outcomes" in planned) setReport(planned);
           next = await remoteDeploy(
             session,
-            wallet,
+            activeQuicksignWallet(),
             netName,
             remoteTarget,
             projectName,
@@ -1744,7 +1827,7 @@ function Playground() {
           })();
           const planned = await remoteDeploy(
             session,
-            wallet,
+            activeQuicksignWallet(),
             chosenNet.name,
             remoteTarget,
             projectName,
@@ -1754,7 +1837,7 @@ function Playground() {
           if ("outcomes" in planned) setReport(planned);
           next = await remoteDeploy(
             session,
-            wallet,
+            activeQuicksignWallet(),
             chosenNet.name,
             remoteTarget,
             projectName,
@@ -2152,10 +2235,69 @@ function Playground() {
     walletBridge.notifyAccountChange(nextAccount);
   }
 
+  const activeNetworkId = (): string => {
+    const t = target();
+    return t.kind === "local" ? "development" : t.id;
+  };
+
+  const activeExternalSession = (): ExternalWalletSession | null => {
+    const ext = externalWallet();
+    if (ext === null) return null;
+    return ext.networkId === activeNetworkId() ? ext : null;
+  };
+
+  const activeQuicksignWallet = (): QuicksignWallet => {
+    const ext = activeExternalSession();
+    return ext !== null ? ext.quicksign : wallet;
+  };
+
+  async function connectExternal(id: ExternalWalletId): Promise<void> {
+    const netId = activeNetworkId();
+    const prev = untrack(externalWallet);
+    if (prev !== null) {
+      await prev.wallet.disconnect().catch(() => {});
+    }
+    const ext = await connectExternalWallet(id, netId);
+    setExternalWallet(ext);
+    syncSignerKeys(untrack(walletKeys), ext);
+    const firstAcc = ext.accounts[0];
+    if (firstAcc !== undefined) {
+      selectAccount(firstAcc.label ?? firstAcc.accountName);
+    }
+    setLedger((n) => n + 1);
+    toast.success(`Connected ${ext.name} on ${netId}`);
+  }
+
+  async function disconnectExternal(): Promise<void> {
+    const prev = untrack(externalWallet);
+    if (prev !== null) {
+      await prev.wallet.disconnect().catch(() => {});
+    }
+    setExternalWallet(null);
+    syncSignerKeys(untrack(walletKeys), null);
+    setLedger((n) => n + 1);
+    toast("Disconnected external wallet");
+  }
+
   function selectTarget(next: Target, opts?: { syncDeploy?: boolean }): void {
     setTarget(next);
     clearRemoteCache();
     surfaces.clear();
+    const nextNetId = next.kind === "local" ? "development" : next.id;
+    // Enable DevWallet signing automatically for custom non-mainnet devnet IDs.
+    if (next.kind === "custom" && nextNetId && nextNetId !== "development" && nextNetId !== "mainnet01") {
+      void wallet.allowNetwork(nextNetId, true).catch(() => {});
+    }
+    // Clear external wallet session if it belonged to a different network.
+    const prevExt = untrack(externalWallet);
+    if (prevExt !== null && prevExt.networkId !== nextNetId) {
+      void prevExt.wallet.disconnect().catch(() => {});
+      setExternalWallet(null);
+      syncSignerKeys(untrack(walletKeys), null);
+    }
+    if (next.kind !== "custom" || next.indexer === undefined) {
+      setIndexedTxs([]);
+    }
     const tabsToClose = [...chainDocs().keys(), ...pages().keys()];
     if (tabsToClose.length > 0) closeTabs(tabsToClose);
     for (const uri of served) {
@@ -2631,15 +2773,34 @@ function Playground() {
    * wallet).
    */
   function signers(): DevAccount[] {
-    return [
-      ...walletKeys().map((k) => ({
-        name: k.name,
-        account: `k:${k.public}`,
-        public: k.public,
-        secret: "",
-      })),
-      ...accounts(),
-    ];
+    const ext = activeExternalSession();
+    const extAccounts: DevAccount[] =
+      ext !== null
+        ? ext.accounts.map((a) => ({
+            name: a.label ?? a.accountName,
+            account: a.accountName,
+            public: a.publicKeys[0] ?? "",
+            secret: "",
+          }))
+        : [];
+    const ownAccounts: DevAccount[] =
+      activeNetworkId() === "mainnet01"
+        ? []
+        : walletKeys().map((k) => ({
+            name: k.name,
+            account: `k:${k.public}`,
+            public: k.public,
+            secret: "",
+          }));
+    const devList = isDevTarget() ? accounts() : [];
+    const seen = new Set<string>();
+    const combined: DevAccount[] = [];
+    for (const a of [...extAccounts, ...ownAccounts, ...devList]) {
+      if (seen.has(a.account)) continue;
+      seen.add(a.account);
+      combined.push(a);
+    }
+    return combined;
   }
 
   /** Each account's coin balance on each chain of the local network, in one read per chain. */
@@ -2678,7 +2839,7 @@ function Playground() {
     const rt = remoteTargetOf(untrack(target));
     const answer =
       rt !== undefined
-        ? await remoteCall(session, wallet, rt, request)
+        ? await remoteCall(session, activeQuicksignWallet(), rt, request)
         : request.mode === "send"
           ? await sendCall(session, wallet, request)
           : await session.call("call", [request]);
@@ -2905,7 +3066,7 @@ function Playground() {
           const netName = chosenNet?.name ?? (deployNetwork() || "local");
           next = await remoteDeploy(
             session,
-            wallet,
+            activeQuicksignWallet(),
             netName,
             remoteTarget,
             projectName,
@@ -2924,7 +3085,7 @@ function Playground() {
           })();
           next = await remoteDeploy(
             session,
-            wallet,
+            activeQuicksignWallet(),
             chosenNet.name,
             remoteTarget,
             projectName,
@@ -2977,6 +3138,126 @@ function Playground() {
     const t = target();
     return t.kind === "local" || (t.kind === "custom" && t.id === "development");
   };
+
+  const activeIndexer = (): IndexerInfo | undefined => {
+    const t = target();
+    return t.kind === "custom" ? t.indexer : undefined;
+  };
+
+  let idxReqSeq = 0;
+  async function refreshIndexedTransactions(): Promise<void> {
+    const t = untrack(target);
+    if (t.kind !== "custom" || t.indexer === undefined) {
+      setIndexedTxs([]);
+      return;
+    }
+    const seq = ++idxReqSeq;
+    setIndexerLoading(true);
+    try {
+      const [txs, info] = await Promise.all([
+        fetchIndexedTransactions(t.indexer.graphqlUrl, 60),
+        probeIndexer(t.url),
+      ]);
+      if (seq !== idxReqSeq) return;
+      setIndexedTxs(txs);
+      if (info !== undefined && untrack(target).kind === "custom") {
+        const cur = untrack(target) as Extract<Target, { kind: "custom" }>;
+        if (
+          cur.url === t.url &&
+          (cur.indexer?.blockHeight !== info.blockHeight ||
+            cur.indexer?.transactionCount !== info.transactionCount)
+        ) {
+          setTarget({ ...cur, indexer: info });
+        }
+      }
+    } catch {
+      // Ignore transient indexer errors while node is mining.
+    } finally {
+      if (seq === idxReqSeq) setIndexerLoading(false);
+    }
+  }
+
+  createEffect(
+    () => {
+      const t = target();
+      const idxUrl = t.kind === "custom" ? t.indexer?.graphqlUrl : undefined;
+      return [idxUrl, ledger(), networkVersion()] as const;
+    },
+    ([idxUrl]) => {
+      if (!idxUrl) {
+        setIndexedTxs([]);
+        return;
+      }
+      void refreshIndexedTransactions();
+    },
+  );
+
+  const visibleTransactions = (): readonly Transaction[] => {
+    const local = transactions();
+    const indexed = indexedTxs();
+    if (indexed.length === 0) return local;
+    const byKey = new Map<string, Transaction>();
+    for (const t of indexed) {
+      if (t.requestKey) byKey.set(t.requestKey, t);
+    }
+    const merged: Transaction[] = [...indexed];
+    for (const t of local) {
+      if (t.requestKey && byKey.has(t.requestKey)) continue;
+      merged.push(t);
+    }
+    merged.sort((a, b) => a.time - b.time);
+    return merged;
+  };
+
+  function handleRemotePreviewSend(
+    ch: number,
+    body: string,
+    sendResult: Record<string, unknown>,
+  ): void {
+    const initial = fromRawSend(ch, body, sendResult);
+    for (const tx of initial) record(tx);
+    const rt = remoteTargetOf(untrack(target));
+    const keys = Array.isArray(sendResult.requestKeys)
+      ? (sendResult.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
+      : [];
+    if (rt === undefined || keys.length === 0) return;
+    const net = toRuntimeNetwork(rt);
+    const pollUrl = `${net.url.replace(/\/+$/, "")}/chainweb/0.0/${net.id}/chain/${String(ch)}/pact/api/v1/poll`;
+    void (async () => {
+      const deadline = Date.now() + 60_000;
+      let delay = 600;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, delay));
+        try {
+          const res = await fetch(pollUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ requestKeys: keys }),
+          });
+          if (!res.ok) continue;
+          const polled = (await res.json()) as Record<string, unknown>;
+          if (keys.some((k) => polled[k] !== undefined)) {
+            const settled = fromRawSend(ch, body, sendResult, polled);
+            setTransactions((before) => {
+              const byRk = new Map(
+                settled.filter((s) => s.requestKey).map((s) => [s.requestKey!, s]),
+              );
+              const updated = before.map((row) =>
+                row.requestKey && byRk.has(row.requestKey) ? byRk.get(row.requestKey)! : row,
+              );
+              saveTransactions(updated);
+              return updated;
+            });
+            setLedger((n) => n + 1);
+            return;
+          }
+        } catch {
+          // Retry poll until deadline.
+        }
+        delay = Math.min(delay + 600, 3000);
+      }
+    })();
+  }
 
   const faucetFn = () =>
     isDevTarget() ||
@@ -3095,6 +3376,7 @@ function Playground() {
                 activeAccount={account()}
                 chains={chains()}
                 chain={chain()}
+                networkId={activeNetworkId()}
                 networkLabel={shortNetworkLabel()}
                 version={ledger()}
                 balances={balancesOf}
@@ -3103,6 +3385,9 @@ function Playground() {
                 onSelectAccount={selectAccount}
                 onOpenWalletPanel={() => showView("wallet")}
                 connectedApps={connectedApps()}
+                externalSession={activeExternalSession()}
+                onConnectExternal={connectExternal}
+                onDisconnectExternal={disconnectExternal}
               />
               <span class={shell.divider} aria-hidden="true" />
               <IconButton
@@ -3586,6 +3871,7 @@ function Playground() {
                           onChainMutated={() => {
                             setLedger((n) => n + 1);
                           }}
+                          onRemoteSend={handleRemotePreviewSend}
                           onDeploy={deploy}
                           onUpgradeTemplate={() => {
                             void (async () => {
@@ -3652,7 +3938,7 @@ function Playground() {
                       {
                         id: "transactions",
                         label: "Transactions",
-                        count: transactions().length,
+                        count: visibleTransactions().length,
                       },
                     ]}
                     actions={
@@ -3775,9 +4061,12 @@ function Playground() {
                         />
                       ) : tab.id === "transactions" ? (
                         <TransactionsPanel
-                          transactions={transactions()}
+                          transactions={visibleTransactions()}
                           selected={transaction()}
                           accounts={signers()}
+                          indexer={activeIndexer()}
+                          indexerLoading={indexerLoading()}
+                          onRefreshIndexer={() => void refreshIndexedTransactions()}
                           onSelect={setTransaction}
                           onRerun={rerun}
                         />

@@ -120,6 +120,7 @@ export class DevWallet {
   #held: readonly HeldKey[] = [];
   readonly #log: WalletLogEntry[];
   #testnet: boolean;
+  readonly #allowedNetworks = new Set<string>();
   #ready: Promise<void>;
 
   constructor(options: DevWalletOptions | string = {}) {
@@ -131,6 +132,7 @@ export class DevWallet {
     this.#logKey = opts.logKey ?? DEFAULT_LOG_KEY;
     this.#backend = opts.backend ?? defaultBackend(opts.spawnWorker);
     this.#testnet = readSettings(this.#settingsStorage, this.#settingsKey).testnet;
+    if (this.#testnet) this.#allowedNetworks.add(TESTNET);
     this.#log = readLog(this.#settingsStorage, this.#logKey);
     this.#ready = this.#init();
     this.#ready.catch(() => {
@@ -140,8 +142,8 @@ export class DevWallet {
 
   async #init(): Promise<void> {
     await this.#backend.call("start", this.localNetwork);
-    if (this.#testnet) {
-      const refused = await this.#backend.call("allowNetwork", TESTNET, true);
+    for (const net of this.#allowedNetworks) {
+      const refused = await this.#backend.call("allowNetwork", net, true);
       if (refused !== null && "error" in refused) {
         throw new Error(refused.error);
       }
@@ -199,6 +201,16 @@ export class DevWallet {
 
   get testnet(): boolean {
     return this.#testnet;
+  }
+
+  /** Non-local networks currently enabled for signing (never includes `mainnet01`). */
+  get allowedNetworks(): ReadonlySet<string> {
+    return this.#allowedNetworks;
+  }
+
+  /** Whether this wallet is allowed to sign commands for `networkId`. */
+  isNetworkAllowed(networkId: string): boolean {
+    return networkId === this.localNetwork || this.#allowedNetworks.has(networkId);
   }
 
   /** Holds the local network's published development accounts (no passphrase). */
@@ -282,6 +294,11 @@ export class DevWallet {
     await this.#ready;
     const refused = await this.#backend.call("allowNetwork", network, on);
     if (refused !== null && "error" in refused) throw new Error(refused.error);
+    if (on) {
+      this.#allowedNetworks.add(network);
+    } else {
+      this.#allowedNetworks.delete(network);
+    }
     if (network === TESTNET) {
       this.#testnet = on;
       try {

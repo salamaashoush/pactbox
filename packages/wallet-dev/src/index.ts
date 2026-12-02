@@ -32,8 +32,12 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
 
   function currentAccounts(networkId: string): readonly Account[] {
     const isLocal = networkId === devWallet.localNetwork;
-    const isTestnet = networkId === TESTNET;
-    if (!isLocal && !(isTestnet && devWallet.testnet)) {
+    const isAllowedRemote =
+      !isLocal &&
+      (typeof devWallet.isNetworkAllowed === "function"
+        ? devWallet.isNetworkAllowed(networkId)
+        : networkId === TESTNET && devWallet.testnet);
+    if (!isLocal && !isAllowedRemote) {
       return [];
     }
     const devByPub = new Map(devWallet.devAccounts.map((a) => [a.public, a]));

@@ -4,19 +4,23 @@ import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { Copy } from "@barqjs/lucide/icons/copy";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
+import { Link2 } from "@barqjs/lucide/icons/link-2";
 import { Lock } from "@barqjs/lucide/icons/lock";
 import { Settings2 } from "@barqjs/lucide/icons/settings-2";
+import { Unlink } from "@barqjs/lucide/icons/unlink";
 import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
 import { toast } from "@barqjs/ui/sonner";
-import type {
-  DevAccount,
-  DevWallet,
-  HeldKey,
-  StoredRecord,
+import {
+  type DevAccount,
+  type DevWallet,
+  type HeldKey,
+  type StoredRecord,
+  TESTNET,
 } from "@pact-toolbox/dev-wallet";
 import type { BridgeConnection } from "@pact-toolbox/wallet-dev";
 import { FUND_AMOUNT } from "@pact-toolbox/wallet-ui";
 
+import type { ExternalWalletId, ExternalWalletSession } from "../pact/external-wallet.ts";
 import { shell } from "../shell.ts";
 
 export interface WalletSwitcherProps {
@@ -25,6 +29,7 @@ export interface WalletSwitcherProps {
   activeAccount: string | undefined;
   chains: readonly number[];
   chain: number;
+  networkId: string;
   networkLabel: string;
   version: number;
   balances: (
@@ -36,6 +41,10 @@ export interface WalletSwitcherProps {
   onOpenWalletPanel: () => void;
   /** External / preview dApps currently connected via the Kadena wallet protocol. */
   connectedApps?: readonly BridgeConnection[];
+  /** Connected external wallet (eckoWALLET / Chainweaver) for real-network signing. */
+  externalSession?: ExternalWalletSession | null;
+  onConnectExternal?: (id: ExternalWalletId) => Promise<void>;
+  onDisconnectExternal?: () => Promise<void>;
 }
 
 interface SwitcherAccount {
@@ -43,6 +52,7 @@ interface SwitcherAccount {
   public: string;
   account: string;
   dev: boolean;
+  external?: string;
   open: boolean;
 }
 
@@ -97,7 +107,9 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
           triggerEl?.focus();
         }
       };
-      const onBlur = (): void => setOpen(false);
+      const onBlur = (): void => {
+        setOpen(false);
+      };
       const onResize = (): void => updatePos();
       document.addEventListener("pointerdown", onPointerDown, true);
       window.addEventListener("keydown", onKeyDown);
@@ -113,6 +125,8 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
   );
   const [held, setHeld] = createSignal<readonly HeldKey[]>(props.wallet.held);
   const [records, setRecords] = createSignal<readonly StoredRecord[]>([]);
+  const [testnetOn, setTestnetOn] = createSignal<boolean>(props.wallet.testnet);
+  const [connectingExt, setConnectingExt] = createSignal<ExternalWalletId | null>(null);
   const [balances, setBalances] = createSignal<
     ReadonlyMap<string, (string | null)[]>
   >(new Map());
@@ -124,6 +138,7 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
 
   async function reread(): Promise<void> {
     setHeld(props.wallet.held);
+    setTestnetOn(props.wallet.testnet);
     setRecords(await props.wallet.records());
   }
 
@@ -133,14 +148,29 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
   });
 
   function rows(): SwitcherAccount[] {
+    const ext = props.externalSession;
+    const extRows: SwitcherAccount[] =
+      ext !== null && ext !== undefined
+        ? ext.accounts.map((a) => ({
+            name: a.label ?? short(a.accountName),
+            public: a.publicKeys[0] ?? "",
+            account: a.accountName,
+            dev: false,
+            external: ext.name,
+            open: true,
+          }))
+        : [];
     const unlocked = new Map(held().map((k) => [k.public, k]));
-    const own = records().map((r) => ({
-      name: r.name,
-      public: r.public,
-      account: `k:${r.public}`,
-      dev: false,
-      open: unlocked.has(r.public),
-    }));
+    const isMainnet = props.networkId === "mainnet01";
+    const own = isMainnet
+      ? []
+      : records().map((r) => ({
+          name: r.name,
+          public: r.public,
+          account: `k:${r.public}`,
+          dev: false,
+          open: unlocked.has(r.public),
+        }));
     const dev = props.accounts.map((a) => ({
       name: a.name,
       public: a.public,
@@ -148,7 +178,14 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
       dev: true,
       open: true,
     }));
-    return [...own, ...dev];
+    const seen = new Set<string>();
+    const combined: SwitcherAccount[] = [];
+    for (const r of [...extRows, ...own, ...dev]) {
+      if (seen.has(r.account)) continue;
+      seen.add(r.account);
+      combined.push(r);
+    }
+    return combined;
   }
 
   function current(): SwitcherAccount | undefined {
@@ -228,7 +265,37 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
     }
   }
 
-  const anyUnlockedKey = () => rows().some((r) => !r.dev && r.open);
+  const anyUnlockedKey = () => rows().some((r) => !r.dev && !r.external && r.open);
+  const isMainnet = () => props.networkId === "mainnet01";
+  const isTestnet = () => props.networkId === TESTNET;
+
+  async function handleConnectExternal(id: ExternalWalletId): Promise<void> {
+    if (!props.onConnectExternal || connectingExt() !== null) return;
+    setConnectingExt(id);
+    try {
+      await props.onConnectExternal(id);
+    } catch (error) {
+      toast.error(`Could not connect ${id === "ecko" ? "eckoWALLET" : "Chainweaver"}`, {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setConnectingExt(null);
+    }
+  }
+
+  async function toggleTestnetSigning(): Promise<void> {
+    const next = !testnetOn();
+    try {
+      await props.wallet.setTestnet(next);
+      toast.success(
+        next ? `Dev Wallet signing enabled for ${TESTNET}` : `Dev Wallet signing disabled for ${TESTNET}`,
+      );
+    } catch (error) {
+      toast.error("Could not update testnet signing", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   return (
     <>
@@ -293,7 +360,13 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
                       <span class={shell.optionTitle}>{active().name}</span>
                     </span>
                     <span class={shell.optionTag}>
-                      {active().dev ? "Local dev" : active().open ? "Unlocked" : "Sealed"}
+                      {active().external
+                        ? active().external
+                        : active().dev
+                          ? "Dev"
+                          : active().open
+                            ? "Unlocked"
+                            : "Sealed"}
                     </span>
                   </div>
                   <div class={shell.walletCardTop}>
@@ -340,7 +413,9 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
             fallback={
               <div class={shell.popoverSection}>
                 <span class={shell.optionDesc}>
-                  No accounts on this network yet. Create or import a key in the Wallet panel.
+                  {isMainnet()
+                    ? "Dev Wallet refuses mainnet signing for safety. Connect eckoWALLET or Chainweaver below."
+                    : "No accounts on this network yet. Create or import a key in the Wallet panel, or connect an external wallet below."}
                 </span>
               </div>
             }
@@ -393,6 +468,100 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
                   );
                 }}
               </For>
+            </div>
+          </Show>
+
+          <Show when={isTestnet()}>
+            <div class={shell.popoverSection}>
+              <span class={shell.popoverLabel}>Testnet signing</span>
+              <button
+                type="button"
+                class={testnetOn() ? `${shell.optionRow} ${shell.optionRowActive}` : shell.optionRow}
+                onClick={() => void toggleTestnetSigning()}
+              >
+                <span class={shell.optionMain}>
+                  <span
+                    class={testnetOn() ? `${shell.dot} ${shell.dotLocal}` : `${shell.dot} ${shell.dotTestnet}`}
+                    aria-hidden="true"
+                  />
+                  <span class={shell.optionText}>
+                    <span class={shell.optionTitle}>Dev Wallet on {TESTNET}</span>
+                    <span class={shell.optionDesc}>
+                      {testnetOn() ? "Enabled for your sealed keys" : "Off — click to enable signing"}
+                    </span>
+                  </span>
+                </span>
+                <span class={shell.optionTag}>{testnetOn() ? "On" : "Off"}</span>
+              </button>
+            </div>
+          </Show>
+
+          <Show when={props.onConnectExternal !== undefined && props.networkId !== "development"}>
+            <div class={shell.popoverSection}>
+              <span class={shell.popoverLabel}>External wallet</span>
+              <Show
+                when={props.externalSession}
+                fallback={
+                  <>
+                    <button
+                      type="button"
+                      class={shell.optionRow}
+                      disabled={connectingExt() !== null}
+                      onClick={() => void handleConnectExternal("ecko")}
+                    >
+                      <span class={shell.optionMain}>
+                        <Link2 class={shell.glyph} aria-hidden="true" />
+                        <span class={shell.optionText}>
+                          <span class={shell.optionTitle}>
+                            {connectingExt() === "ecko" ? "Connecting eckoWALLET…" : "Connect eckoWALLET"}
+                          </span>
+                          <span class={shell.optionDesc}>Browser extension for {props.networkId}</span>
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class={shell.optionRow}
+                      disabled={connectingExt() !== null}
+                      onClick={() => void handleConnectExternal("chainweaver")}
+                    >
+                      <span class={shell.optionMain}>
+                        <Link2 class={shell.glyph} aria-hidden="true" />
+                        <span class={shell.optionText}>
+                          <span class={shell.optionTitle}>
+                            {connectingExt() === "chainweaver" ? "Connecting Chainweaver…" : "Connect Chainweaver"}
+                          </span>
+                          <span class={shell.optionDesc}>Desktop signer at 127.0.0.1:9467</span>
+                        </span>
+                      </span>
+                    </button>
+                  </>
+                }
+              >
+                {(ext) => (
+                  <div class={shell.optionRow} style={{ cursor: "default" }}>
+                    <span class={shell.optionMain}>
+                      <span class={`${shell.dot} ${shell.dotLocal}`} aria-hidden="true" />
+                      <span class={shell.optionText}>
+                        <span class={shell.optionTitle}>{ext().name}</span>
+                        <span class={shell.optionDesc}>
+                          {`${ext().networkId} · ${String(ext().accounts.length)} ${ext().accounts.length === 1 ? "account" : "accounts"}`}
+                        </span>
+                      </span>
+                    </span>
+                    <Show when={props.onDisconnectExternal !== undefined}>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onPress={() => void props.onDisconnectExternal?.()}
+                      >
+                        <Unlink aria-hidden="true" />
+                        Disconnect
+                      </Button>
+                    </Show>
+                  </div>
+                )}
+              </Show>
             </div>
           </Show>
 

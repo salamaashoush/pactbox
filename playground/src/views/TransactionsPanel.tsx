@@ -14,10 +14,12 @@ import {
 } from "@barqjs/arc";
 import { place } from "@barqjs/arc/style";
 import { History } from "@barqjs/lucide/icons/history";
+import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
 import { RotateCcw } from "@barqjs/lucide/icons/rotate-ccw";
 import { For, Show } from "@barqjs/core";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
 import type { DevAccount } from "../pact/protocol.ts";
+import type { IndexerInfo } from "../pact/remote.ts";
 import type { Transaction } from "../pact/transactions.ts";
 import { shell } from "../shell.ts";
 import { ResultFacts } from "./CallForm.tsx";
@@ -26,6 +28,9 @@ export interface TransactionsPanelProps {
   transactions: readonly Transaction[];
   selected: string | undefined;
   accounts: readonly DevAccount[];
+  indexer?: IndexerInfo;
+  indexerLoading?: boolean;
+  onRefreshIndexer?: () => void;
   onSelect: (id: string | undefined) => void;
   onRerun: (transaction: Transaction) => void;
 }
@@ -177,6 +182,38 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
     >
       <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground-transactions">
         <ResizablePanel id="transactions-list" defaultSize={chosen() === undefined ? 100 : 60}>
+          <Show when={props.indexer}>
+            {(idx) => (
+              <div
+                style={{
+                  display: "flex",
+                  "align-items": "center",
+                  "justify-content": "space-between",
+                  padding: "0.25rem 0.75rem",
+                  "border-bottom": "1px solid var(--border)",
+                  "font-size": "0.75rem",
+                  color: "var(--muted-foreground)",
+                }}
+              >
+                <span>
+                  {`Indexed via ${idx().graphqlUrl}`}
+                  {idx().blockHeight !== undefined ? ` · height ${String(idx().blockHeight)}` : ""}
+                  {idx().transactionCount !== undefined ? ` · ${String(idx().transactionCount)} txs` : ""}
+                </span>
+                <Show when={props.onRefreshIndexer !== undefined}>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    isDisabled={props.indexerLoading === true}
+                    onPress={() => props.onRefreshIndexer?.()}
+                  >
+                    <RefreshCw aria-hidden="true" />
+                    {props.indexerLoading ? "Syncing…" : "Refresh"}
+                  </Button>
+                </Show>
+              </div>
+            )}
+          </Show>
           <div class={shell.scroll}>
             <DataTable
               label="Transactions"

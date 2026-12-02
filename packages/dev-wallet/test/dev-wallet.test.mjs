@@ -629,4 +629,63 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     bridge();
     wallet.destroy();
   });
+
+  it("allows custom non-mainnet network IDs via allowNetwork and rejects disallowed networks cleanly", async () => {
+    const wallet = new DevWallet({
+      backend: inlineBackend(),
+      store: memoryStore(),
+      settingsStorage: null,
+    });
+    const rec = await wallet.create("ops", "pass");
+    await wallet.allowNetwork("fast-devnet", true);
+    assert.equal(wallet.isNetworkAllowed("fast-devnet"), true);
+    assert.equal(wallet.isNetworkAllowed("mainnet01"), false);
+
+    // Bridge exposes unlocked user keys on allowed custom network IDs and rejects disallowed networks.
+    const hostListeners = new Set();
+    const clientListeners = new Set();
+    const bridge = attachDevWalletBridge(wallet, {
+      broadcast: false,
+      transport: {
+        postMessage: (msg) => {
+          for (const fn of [...clientListeners]) fn(msg);
+        },
+        onMessage: (fn) => {
+          hostListeners.add(fn);
+          return () => hostListeners.delete(fn);
+        },
+      },
+    });
+    const pg = playgroundWallet({
+      runtime,
+      broadcast: false,
+      transport: {
+        postMessage: (msg) => {
+          for (const fn of [...hostListeners]) fn(msg);
+        },
+        onMessage: (fn) => {
+          clientListeners.add(fn);
+          return () => clientListeners.delete(fn);
+        },
+      },
+    });
+
+    const customAccounts = await pg.connect("fast-devnet");
+    assert.equal(customAccounts.length, 1);
+    assert.equal(customAccounts[0].accountName, `k:${rec.public}`);
+    assert.equal(customAccounts[0].networkId, "fast-devnet");
+
+    await assert.rejects(() => pg.connect("mainnet01"), /does not sign for mainnet01/);
+    await assert.rejects(() => pg.connect(TESTNET), /Signing for testnet06 is disabled/);
+
+    // Lock preserves allowed custom networks when re-initializing worker.
+    await wallet.lock();
+    assert.equal(wallet.isNetworkAllowed("fast-devnet"), true);
+    await wallet.unlock("ops", "pass");
+    const afterLock = await pg.connect("fast-devnet");
+    assert.equal(afterLock.length, 1);
+
+    bridge();
+    wallet.destroy();
+  });
 });
