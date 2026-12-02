@@ -32,6 +32,9 @@ function resolveBarqArcCodeDeps(): PluginOption {
 export default defineConfig({
   plugins: [barq() as unknown as PluginOption, resolveBarqArcCodeDeps()],
   server: {
+    // Bind explicitly to IPv4 loopback so Vite detects collisions on 127.0.0.1:5173
+    // and bumps cleanly to 5174 instead of dual-stack colliding on [::1]:5173.
+    host: "127.0.0.1",
     fs: {
       // Allow serving linked local packages (`../packages/*` wasm assets and `../../barq`).
       allow: [REPO_ROOT, BARQ_ROOT],
