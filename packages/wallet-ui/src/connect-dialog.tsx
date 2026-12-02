@@ -163,9 +163,20 @@ export function ConnectDialog(props: ConnectDialogProps) {
     available().find(
       (item) =>
         item.wallet.id === "playground" ||
+        item.wallet.id === "dev" ||
         item.wallet.id === "dev-wallet" ||
         item.wallet.kind === "embedded",
     );
+
+  function safeHttpUrl(raw: string | undefined): string | undefined {
+    if (!raw) return undefined;
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : undefined;
+    } catch {
+      return undefined;
+    }
+  }
 
   async function choose(item: DetectedWallet): Promise<void> {
     if (!item.available || connecting() !== null) return;
@@ -241,7 +252,7 @@ export function ConnectDialog(props: ConnectDialogProps) {
             <X size={16} aria-hidden="true" />
           </button>
 
-          <Stack gap={3.5}>
+          <Stack gap={3}>
             <div>
               <div class={walletStyles.connectHeaderRow}>
                 <span class={walletStyles.connectBrandChip}>
@@ -449,7 +460,7 @@ export function ConnectDialog(props: ConnectDialogProps) {
               <ShieldCheck size={14} aria-hidden="true" />
               <span>{props.branding?.disclaimer ?? "Signatures are verified locally in Rust"}</span>
             </span>
-              <Show when={props.branding?.learnMoreUrl}>
+              <Show when={safeHttpUrl(props.branding?.learnMoreUrl)}>
                 {(url) => (
                   <a
                     href={url()}

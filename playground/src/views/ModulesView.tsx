@@ -78,21 +78,42 @@ export function ModulesView(props: ModulesViewProps) {
     },
   );
 
-  /** A search looks into members too, once each module's surface is read. */
+  /**
+   * A search looks into members too once the query settles. Debounced and
+   * epoch-guarded with a cap so searching on 20-chain public networks never
+   * fires an unbounded RPC storm.
+   */
+  let searchEpoch = 0;
   createEffect(
     () => [query(), found(), props.chain] as const,
     ([text, modules, chain]) => {
-      if (text.trim() === "") return;
-      void (async () => {
-        const next = new Map(untrack(surfaces));
-        for (const [name, chains] of modules) {
-          const at = chains.includes(chain) ? chain : chains[0];
-          if (at === undefined || next.has(`${String(at)}/${name}`)) continue;
-          const surface = await props.surface(at, name);
-          if (surface !== undefined) next.set(`${String(at)}/${name}`, surface);
-        }
-        setSurfaces(next);
-      })();
+      const needle = text.trim();
+      if (needle.length < 2) return;
+      // Avoid fetching hundreds of remote module surfaces automatically on mainnet/testnet.
+      if (modules.size > 40) return;
+      const epoch = ++searchEpoch;
+      const timer = setTimeout(() => {
+        void (async () => {
+          const next = new Map(untrack(surfaces));
+          let changed = false;
+          for (const [name, chains] of modules) {
+            if (epoch !== searchEpoch) return;
+            const at = chains.includes(chain) ? chain : chains[0];
+            if (at === undefined || next.has(`${String(at)}/${name}`)) continue;
+            const surface = await props.surface(at, name);
+            if (epoch !== searchEpoch) return;
+            if (surface !== undefined) {
+              next.set(`${String(at)}/${name}`, surface);
+              changed = true;
+            }
+          }
+          if (changed && epoch === searchEpoch) setSurfaces(next);
+        })();
+      }, 300);
+      return () => {
+        clearTimeout(timer);
+        searchEpoch += 1;
+      };
     },
   );
 

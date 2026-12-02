@@ -78,6 +78,8 @@ export interface DeployViewProps {
   onOpenModule: (name: string) => void;
   /** Human-readable label of the currently active top-bar network target. */
   activeTargetLabel?: string;
+  /** Clears the saved IndexedDB remote deploy journal for the active target. */
+  onClearJournal?: () => void;
 }
 
 /** A run shows it is busy only once it outlasts this, so a quick one does not flash. */
@@ -445,6 +447,16 @@ export function DeployView(props: DeployViewProps) {
           >
             Preview plan
           </Button>
+          <Show when={props.onClearJournal !== undefined}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => props.onClearJournal?.()}
+              isDisabled={props.running}
+            >
+              Clear journal
+            </Button>
+          </Show>
         </Inline>
         <Text as="span" size="xs" color="muted" numeric>
           {summary()}

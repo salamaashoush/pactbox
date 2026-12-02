@@ -3,14 +3,6 @@ import { layer } from "@barqjs/css";
 
 const ui = layer("wallet-ui");
 
-/** Compact editor-grade theme tokens for standalone shadow-root mounts. */
-export const WALLET_THEME = {
-  base: "neutral",
-  accent: "blue",
-  radius: "0.375rem",
-  tokens: { light: { "text-sm": "0.8125rem", "text-sm--line-height": "calc(1.125 / 0.8125)" } },
-} as const;
-
 export const walletStyles = {
   header: ui({
     display: "flex",
@@ -1143,9 +1135,4 @@ export const walletStyles = {
       color: "var(--foreground)",
     },
   }),
-};
-
-export const walletHeader = {
-  header: walletStyles.header,
-  title: walletStyles.headerTitle,
 };

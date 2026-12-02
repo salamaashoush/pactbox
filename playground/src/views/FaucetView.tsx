@@ -59,6 +59,7 @@ export interface FaucetViewProps {
 
 interface FaucetHistoryRow {
   readonly id: string;
+  readonly networkId: string;
   readonly time: number;
   readonly account: string;
   readonly chain: number;
@@ -102,10 +103,8 @@ const s = {
     fontSize: "0.7rem",
     fontFamily: "var(--font-mono)",
     cursor: "pointer",
-    selectors: {
-      "&:hover": {
-        backgroundColor: "var(--accent)",
-      },
+    "&:hover": {
+      backgroundColor: "var(--accent)",
     },
   }),
   chipActive: ui({
@@ -177,7 +176,8 @@ export function FaucetView(props: FaucetViewProps) {
   const [history, setHistory] = createSignal<readonly FaucetHistoryRow[]>([]);
 
   const isTestnet = () => props.networkId === "testnet06";
-  const presets = () => (isTestnet() ? ["20"] : ["20", "100", "1000"]);
+  const presets = () => (isTestnet() ? ["20", "100"] : ["20", "100", "1000"]);
+  const visibleHistory = () => history().filter((row) => row.networkId === props.networkId);
 
   // Keep selected chain synced when switching networks or changing active chain.
   createEffect(
@@ -192,12 +192,12 @@ export function FaucetView(props: FaucetViewProps) {
     },
   );
 
-  // Cap amount at 20 KDA when switching to testnet06.
+  // Cap amount at 100 KDA when switching to testnet06 (matching testnet06 coin-faucet max).
   createEffect(
     () => props.networkId,
     (id) => {
-      if (id === "testnet06" && Number(untrack(amount)) > 20) {
-        setAmount("20");
+      if (id === "testnet06" && Number(untrack(amount)) > 100) {
+        setAmount("100");
       }
     },
   );
@@ -296,8 +296,8 @@ export function FaucetView(props: FaucetViewProps) {
       toast.error("Amount must be a positive number");
       return;
     }
-    if (isTestnet() && numAmt > 20) {
-      toast.error("Testnet faucet allows at most 20 KDA per request");
+    if (isTestnet() && numAmt > 100) {
+      toast.error("Testnet faucet allows at most 100 KDA per request");
       return;
     }
     const keys = effectiveKeys();
@@ -330,6 +330,7 @@ export function FaucetView(props: FaucetViewProps) {
           setHistory((prev) => [
             {
               id: `${String(Date.now())}-${String(ch)}-${String(i)}`,
+              networkId: props.networkId,
               time: Date.now(),
               account: acct,
               chain: ch,
@@ -345,6 +346,7 @@ export function FaucetView(props: FaucetViewProps) {
           setHistory((prev) => [
             {
               id: `${String(Date.now())}-${String(ch)}-${String(i)}`,
+              networkId: props.networkId,
               time: Date.now(),
               account: acct,
               chain: ch,
@@ -656,7 +658,7 @@ export function FaucetView(props: FaucetViewProps) {
             </form>
 
             <Show
-              when={history().length > 0}
+              when={visibleHistory().length > 0}
               fallback={
                 <EmptyState
                   placement="section"
@@ -670,7 +672,7 @@ export function FaucetView(props: FaucetViewProps) {
                 <Text as="span" size="xs" weight="medium" color="muted">
                   Recent faucet transfers
                 </Text>
-                <For each={history()}>
+                <For each={visibleHistory()}>
                   {(row) => (
                     <div class={s.historyRow}>
                       <div class={s.rowBetween}>

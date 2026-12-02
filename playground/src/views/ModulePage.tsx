@@ -296,8 +296,11 @@ export function ModulePage(props: ModulePageProps) {
         } else {
           setTotalTableRows(null);
         }
-        const next = new Map<number, string | undefined>();
-        for (const at of untrack(() => props.chains)) next.set(at, await props.hash(at, name));
+        const chainList = untrack(() => props.chains);
+        const hashPairs = await Promise.all(
+          chainList.map(async (at) => [at, await props.hash(at, name)] as const),
+        );
+        const next = new Map<number, string | undefined>(hashPairs);
         if (epoch !== loadEpoch) return;
         setHashes(next);
         const governance = found?.governance;
@@ -1068,9 +1071,12 @@ function Tables(props: TablesProps) {
           data={visibleRows()}
           getRowId={(row) => row.key}
           columns={columns()}
-          onRowPress={(row) =>
-            setSelectedRowKey((prev) => (prev === row.key ? null : row.key))
-          }
+          selectionMode="single"
+          selectedKeys={new Set(selectedRowKey() === null ? [] : [selectedRowKey()!])}
+          onSelectionChange={(keys) => {
+            const next = [...keys][0] ?? null;
+            setSelectedRowKey((prev) => (prev === next ? null : next));
+          }}
           empty={filter().trim() !== "" ? "No rows match that filter" : "No rows yet"}
           pagination={{
             pageSize: PAGE,
@@ -1093,7 +1099,7 @@ function Tables(props: TablesProps) {
           >
             <Inline gap={2} justify="between">
               <Inline gap={1.5}>
-                <Text as="span" size="xs" weight="semibold">
+                <Text as="span" size="xs" weight="strong">
                   Row details
                 </Text>
                 <Code>{row().key}</Code>

@@ -8,7 +8,7 @@
 
 import { type Network, accounts, createClient, decimal, exec, network } from "@pact-toolbox/wasm";
 
-import { appendJournal, journalKey, loadJournal } from "./journal.ts";
+import { appendJournal, clearJournal, journalKey, loadJournal } from "./journal.ts";
 import type {
   CallAnswer,
   CallRequest,
@@ -574,9 +574,17 @@ export async function remoteFund(
     throw new Error(res.result.error.message);
   }
   return {
-    reqKey: typeof res.reqKey === "string" ? res.reqKey : null,
+    reqKey: typeof res.requestKey === "string" ? res.requestKey : null,
     gas: typeof res.gas === "number" ? res.gas : null,
   };
+}
+
+/** Clears the saved IndexedDB remote deploy journal for `target` and `projectName`. */
+export async function clearRemoteJournal(target: RemoteTarget, projectName: string): Promise<void> {
+  const net = toRuntimeNetwork(target);
+  const firstChain = target.chains[0] ?? 0;
+  const genesis = await fetchGenesisHash(net, firstChain);
+  await clearJournal(journalKey(target.id, genesis, projectName));
 }
 
 /**

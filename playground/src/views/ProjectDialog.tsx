@@ -389,7 +389,7 @@ export function ProjectDialog(props: ProjectDialogProps) {
                     id="playground-project-name"
                     size="sm"
                     value={projectName()}
-                    onInput={(e) => setProjectName(e.currentTarget.value)}
+                    onInput={(e) => setProjectName((e.currentTarget as HTMLInputElement | null)?.value ?? "")}
                     placeholder="hello-dapp"
                   />
                 </div>
@@ -497,7 +497,7 @@ export function ProjectDialog(props: ProjectDialogProps) {
                           <Inline gap={1}>
                             <Button
                               size="xs"
-                              variant="primary"
+                              variant="default"
                               onPress={() => {
                                 props.onOpenSaved(item);
                                 props.onOpenChange(false);
@@ -548,7 +548,7 @@ export function ProjectDialog(props: ProjectDialogProps) {
                   <Inline gap={1.5}>
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant="default"
                       onPress={() => {
                         const files = props.currentFiles();
                         exportProjectZip(props.currentName, files);

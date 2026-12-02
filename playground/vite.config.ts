@@ -30,7 +30,7 @@ function resolveBarqArcCodeDeps(): PluginOption {
 }
 
 export default defineConfig({
-  plugins: [barq(), resolveBarqArcCodeDeps()],
+  plugins: [barq() as unknown as PluginOption, resolveBarqArcCodeDeps()],
   server: {
     fs: {
       // Allow serving linked local packages (`../packages/*` wasm assets and `../../barq`).

@@ -113,7 +113,8 @@ function mountInShadow<P extends { readonly theme?: ThemeInput }>(
   shell.append(view, overlays);
   root.append(shell);
 
-  const [props, setProps] = createSignal<P>(initialProps);
+  const [propsBox, setPropsBox] = createSignal<{ readonly current: P }>({ current: initialProps });
+  const props = () => propsBox().current;
 
   let currentMode: WalletThemeMode = "auto";
   const darkSync = syncDarkMode(shell, doc, () => currentMode);
@@ -156,7 +157,7 @@ function mountInShadow<P extends { readonly theme?: ThemeInput }>(
   }) as MountHandle<P>;
 
   unmount.update = (next: Partial<P>): void => {
-    setProps((prev) => ({ ...prev, ...next }));
+    setPropsBox((prev) => ({ current: { ...prev.current, ...next } }));
   };
 
   return unmount;

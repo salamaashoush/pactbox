@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "allowImportingTsExtensions": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "@barqjs/web",
+    "paths": {
+      "@barqjs/arc": ["../../playground/node_modules/@barqjs/arc/src/index.ts"],
+      "@barqjs/arc/style": ["../../playground/node_modules/@barqjs/arc/src/style/index.ts"],
+      "@barqjs/arc/theme": ["../../playground/node_modules/@barqjs/arc/src/theme/index.ts"],
+      "@barqjs/aria/overlays": ["../../playground/node_modules/@barqjs/aria/src/overlays.ts"],
+      "@barqjs/ui/sonner": ["../../playground/node_modules/@barqjs/ui/src/ui/sonner.tsx"],
+      "@barqjs/core": ["../../playground/node_modules/@barqjs/core/dist/index.d.ts"],
+      "@barqjs/css": ["../../playground/node_modules/@barqjs/css/dist/index.d.ts"],
+      "@barqjs/web": ["../../playground/node_modules/@barqjs/web/dist/index.d.ts"],
+      "@barqjs/web/jsx-runtime": ["../../playground/node_modules/@barqjs/web/dist/jsx-runtime.d.ts"],
+      "@barqjs/lucide/icons/*": ["../../playground/node_modules/@barqjs/lucide/src/icons/*.tsx"],
+      "@pact-toolbox/dev-wallet": ["../dev-wallet/dist/index.d.ts"],
+      "@pact-toolbox/wallet": ["../wallet/dist/index.d.ts"],
+      "@pact-toolbox/wallet-dev": ["../wallet-dev/dist/index.d.ts"]
+    }
+  },
+  "include": ["src/**/*"]
+}

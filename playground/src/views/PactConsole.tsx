@@ -24,6 +24,8 @@ export interface PactCompletionItem {
 export interface PactConsoleProps {
   /** Active workspace entry `.repl` file (e.g. `token.repl`), used for quick starter chips. */
   entryFile?: string;
+  /** Active network label displayed in the REPL context bar. */
+  networkLabel?: string;
   /** Workspace file paths for `:load` and `:test` completion. */
   files?: readonly string[];
   /** All Pact 5 `[name, category]` pairs from `session.call("builtinPages", [])`. */
@@ -1107,6 +1109,9 @@ export function PactConsole(props: PactConsoleProps) {
     <div class={shell.replShell}>
       <div class={shell.replContextBar} aria-label="REPL tools">
         <div class={shell.replContextMeta}>
+          <Show when={props.networkLabel}>
+            {(label) => <span>{`${label()} · `}</span>}
+          </Show>
           <span>{`${String(props.modules?.length ?? 0)} modules loaded`}</span>
         </div>
         <div class={shell.replQuickActions} role="group" aria-label="Quick REPL commands">

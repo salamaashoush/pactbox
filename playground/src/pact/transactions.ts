@@ -6,6 +6,8 @@ export interface Transaction {
   id: string;
   time: number;
   chain: number;
+  /** Network scope (`development`, `testnet06`, `mainnet01`, or custom node URL/id). */
+  networkId?: string;
   kind: "local" | "send";
   /** The call it was, to fill the call form again; a deploy step has none. */
   request: CallRequest | null;
@@ -39,7 +41,11 @@ export function loadTransactions(): Transaction[] {
 }
 
 export function saveTransactions(log: readonly Transaction[]): void {
-  localStorage.setItem(KEY, JSON.stringify(log.slice(-KEPT)));
+  try {
+    localStorage.setItem(KEY, JSON.stringify(log.slice(-KEPT)));
+  } catch {
+    // Ignore storage quota or private-browsing failures.
+  }
 }
 
 let counter = 0;

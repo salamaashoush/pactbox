@@ -18,7 +18,7 @@ export {
   mountDevWallet,
   registerWalletElements,
 } from "./mount.tsx";
-export { WALLET_THEME, walletHeader, walletStyles } from "./styles.ts";
+export { walletStyles } from "./styles.ts";
 export {
   WALLET_THEME_PRESETS,
   buildWalletThemeCss,

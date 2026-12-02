@@ -155,7 +155,6 @@ export function AccountPicker(props: AccountPickerProps) {
           </PopoverAnchor>
           <PopoverContent
             placement="bottom end"
-            part="popover"
             class={walletStyles.pickerPopover}
             aria-label="Connected wallet accounts"
           >
@@ -194,7 +193,7 @@ export function AccountPicker(props: AccountPickerProps) {
                     <Text as="span" size="xs" color="muted">
                       Balance
                     </Text>
-                    <Text as="span" size="sm" weight="semibold" numeric>
+                    <Text as="span" size="sm" weight="strong" numeric>
                       {bal()}
                     </Text>
                   </div>

@@ -91,8 +91,10 @@ import {
 } from "@barqjs/ui/resizable";
 
 import { EXAMPLES } from "./examples/index.ts";
+import { createLocalPactBridge } from "./pact/bridge.ts";
 import { located, outcomeLook } from "./pact/deploy.ts";
 import { registerPact } from "./pact/language.ts";
+import { activeNetworkScope, resolveDeployTarget } from "./state/deploy.ts";
 import type {
   DeploySetup,
   PublicNetwork,
@@ -184,6 +186,7 @@ import {
   type IndexerInfo,
   type RemoteTarget,
   clearRemoteCache,
+  clearRemoteJournal,
   discoverNode,
   fetchIndexedTransactions,
   probeIndexer,
@@ -461,7 +464,10 @@ function Playground() {
         const matched = signers().find(
           (s) => s.account === first.sender || s.name === first.sender,
         );
-        senderLabel = matched?.name ?? first.signers.find((s) => s.held !== null)?.held ?? undefined;
+        senderLabel =
+          matched?.name ??
+          first.signers.find((s: { readonly held: string | null }) => s.held !== null)?.held ??
+          undefined;
         const chainNum = Number.parseInt(first.chain, 10);
         if (Number.isFinite(chainNum)) {
           try {
@@ -758,7 +764,11 @@ function Playground() {
   function change(next: Partial<Settings>): void {
     const merged = { ...settings(), ...next };
     setSettings(merged);
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+    } catch {
+      // Ignore storage quota or private-browsing errors.
+    }
     client.notify("workspace/didChangeConfiguration", {
       settings: { pact: serverSettings(merged) },
     });
@@ -1034,7 +1044,19 @@ function Playground() {
     void discoverWorkspaceTests();
     if (opts?.skipChainRestore) {
       chainLoadEpoch += 1;
-      void session.call("resetNetwork", []).then(() => refreshNetwork()).catch(() => {});
+      const myEpoch = chainLoadEpoch;
+      void (async () => {
+        try {
+          await session.call("resetNetwork", []);
+          if (myEpoch !== chainLoadEpoch) return;
+          await refreshNetwork();
+          if (opts.autoDeployIfApp && appEntryOf(fs.files()) !== undefined && fs.exists("pact.toml")) {
+            deploy();
+          }
+        } catch {
+          // ignore reset errors when switching workspace
+        }
+      })();
     } else {
       void restoreChainStateFor(opts?.chainKey ?? currentChainKey(), {
         autoDeployIfApp: opts?.autoDeployIfApp,
@@ -1226,17 +1248,20 @@ function Playground() {
     });
   }
 
+  let testDiscoverEpoch = 0;
   async function discoverWorkspaceTests(): Promise<void> {
+    const epoch = ++testDiscoverEpoch;
     const replPaths = fs.files().filter((p) => p.endsWith(".repl"));
     const tsPaths = fs.files().filter(isTsTest);
     const allPaths = [...replPaths, ...tsPaths];
     if (allPaths.length === 0) {
-      setTests([]);
+      if (epoch === testDiscoverEpoch) setTests([]);
       return;
     }
-    const existing = new Map(tests().map((n) => [n.id, n]));
+    const existing = new Map(untrack(tests).map((n) => [n.id, n]));
     const nodes: TestNode[] = [];
     for (const path of replPaths) {
+      if (epoch !== testDiscoverEpoch) return;
       const prev = existing.get(path);
       if (prev !== undefined && (prev.status === "passed" || prev.status === "failed")) {
         nodes.push(prev);
@@ -1244,6 +1269,7 @@ function Playground() {
       }
       try {
         const units = await session.call("listTests", [path, fs.read(path) ?? ""]);
+        if (epoch !== testDiscoverEpoch) return;
         nodes.push({
           id: path,
           name: path,
@@ -1275,7 +1301,7 @@ function Playground() {
       }
       nodes.push(discoveredTsTestNode(path, fs.read(path) ?? ""));
     }
-    setTests(nodes);
+    if (epoch === testDiscoverEpoch) setTests(nodes);
   }
 
   function runTests(paths: readonly string[], onlyTestName?: string): void {
@@ -1343,30 +1369,11 @@ function Playground() {
               networkId: "development",
               namespace: ns,
               accounts: accounts(),
-              bridge: {
-                localRaw: (ch, body, preflight, skipSigs) =>
-                  session.call("localRaw", [ch, body, preflight, skipSigs]),
-                sendRaw: async (ch, body) => {
-                  const res = await session.call("sendRaw", [ch, body]);
-                  const keys = Array.isArray(res.requestKeys)
-                    ? (res.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
-                    : [];
-                  let polled: Record<string, unknown> | undefined;
-                  if (keys.length > 0) {
-                    try {
-                      polled = await session.call("poll", [ch, keys]);
-                    } catch {
-                      // ignore poll errors
-                    }
-                  }
-                  for (const tx of fromRawSend(ch, body, res, polled)) {
-                    record(tx);
-                  }
-                  scheduleSaveChainState();
-                  return res;
-                },
-                poll: (ch, keys) => session.call("poll", [ch, keys]),
-              },
+              bridge: createLocalPactBridge(session, {
+                networkId: activeNetworkScope(untrack(target)),
+                onRecord: record,
+                onSent: () => scheduleSaveChainState(),
+              }),
               onChainMutated: () => setLedger((n) => n + 1),
             },
             onlyTestName,
@@ -1582,7 +1589,7 @@ function Playground() {
       if (trimmed === ":fmt" || trimmed.startsWith(":fmt ") || trimmed === ":format" || trimmed.startsWith(":format ")) {
         const expr = trimmed.replace(/^:f(?:mt|ormat)\s*/, "").trim();
         if (!expr) return [{ kind: "error", text: "Usage: :fmt <pact-expression>" }];
-        const formatted = await session.call("format", [expr, "<repl>", true]);
+        const formatted = await session.call("format", [expr, true, 80]);
         if ("error" in formatted) return [{ kind: "error", text: formatted.error }];
         return [{ kind: "result", text: formatted.text.trim() }];
       }
@@ -1802,6 +1809,37 @@ function Playground() {
     return s.networks.find((n) => n.name === chosen);
   }
 
+  function activeProjectName(): string {
+    const dev = network();
+    return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
+  }
+
+  function currentDeployTarget() {
+    return resolveDeployTarget(target(), selectedDeployNetwork(), deployNetwork(), publicNetworks());
+  }
+
+  async function clearActiveJournal(): Promise<void> {
+    const resolved = currentDeployTarget();
+    if (resolved.kind !== "remote") return;
+    const yes = await confirm({
+      title: "Clear deploy journal?",
+      description: `Removes the saved remote deploy journal for ${resolved.target.id}. Future deploys will re-probe the chain from scratch.`,
+      confirmLabel: "Clear journal",
+      cancelLabel: "Cancel",
+      tone: "danger",
+    });
+    if (!yes) return;
+    try {
+      await clearRemoteJournal(resolved.target, activeProjectName());
+      setReport(undefined);
+      toast.success(`Cleared deploy journal for ${resolved.target.id}`);
+    } catch (error) {
+      toast.error("Could not clear deploy journal", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   /**
    * Deploys the workspace's project to the chosen local or remote network.
    * Local deploys run in the session worker; remote deploys run the sans-I/O
@@ -1817,73 +1855,42 @@ function Playground() {
     void (async () => {
       try {
         await session.call("setFiles", [filesOf(fs)]);
-        const activeTarget = target();
-        const chosenNet = selectedDeployNetwork();
+        const resolved = currentDeployTarget();
         let next: DeployReport;
-        if (activeTarget.kind === "custom") {
-          const remoteTarget: RemoteTarget = {
-            id: activeTarget.id,
-            url: activeTarget.url,
-            chains: activeTarget.chains,
-          };
-          const projectName = (() => {
-            const dev = network();
-            return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
-          })();
-          const netName = chosenNet?.name ?? (deployNetwork() || "local");
+        if (resolved.kind === "remote") {
+          const pName = activeProjectName();
           const planned = await remoteDeploy(
             session,
             activeQuicksignWallet(),
-            netName,
-            remoteTarget,
-            projectName,
+            resolved.networkName,
+            resolved.target,
+            pName,
             true,
             () => {},
           );
-          if ("outcomes" in planned) setReport(planned);
+          setReport(planned);
+          if ("error" in planned) {
+            log("deploy", "error", planned.error);
+            return;
+          }
           next = await remoteDeploy(
             session,
             activeQuicksignWallet(),
-            netName,
-            remoteTarget,
-            projectName,
-            false,
-            land,
-          );
-        } else if (chosenNet !== undefined && chosenNet.kind === "remote") {
-          const remoteTarget: RemoteTarget = {
-            id: chosenNet.networkId,
-            url: chosenNet.url ?? undefined,
-            chains: chosenNet.chains,
-          };
-          const projectName = (() => {
-            const dev = network();
-            return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
-          })();
-          const planned = await remoteDeploy(
-            session,
-            activeQuicksignWallet(),
-            chosenNet.name,
-            remoteTarget,
-            projectName,
-            true,
-            () => {},
-          );
-          if ("outcomes" in planned) setReport(planned);
-          next = await remoteDeploy(
-            session,
-            activeQuicksignWallet(),
-            chosenNet.name,
-            remoteTarget,
-            projectName,
+            resolved.networkName,
+            resolved.target,
+            pName,
             false,
             land,
           );
         } else {
           // The plan first, so every step has its row before any lands.
-          const planned = await session.call("plan", [deployNetwork()]);
-          if ("outcomes" in planned) setReport(planned);
-          next = await deployWith(session, wallet, deployNetwork(), land);
+          const planned = await session.call("plan", [resolved.networkName]);
+          setReport(planned);
+          if ("error" in planned) {
+            log("deploy", "error", planned.error);
+            return;
+          }
+          next = await deployWith(session, wallet, resolved.networkName, land);
         }
         setReport(next);
         void collectDeployed(next);
@@ -1910,7 +1917,7 @@ function Playground() {
         surfaces.clear();
         setNetworkVersion(networkVersion() + 1);
         setLedger(ledger() + 1);
-        if (chosenNet === undefined || chosenNet.kind === "local") {
+        if (resolved.kind === "local") {
           scheduleSaveChainState(true);
         }
         await syncCodegen();
@@ -2090,7 +2097,7 @@ function Playground() {
   }
 
   function isSideExpanded(): boolean {
-    return side !== undefined ? !side.isCollapsed() : sideOpen();
+    return side !== undefined && side !== null ? !side.isCollapsed() : sideOpen();
   }
 
   function showView(next: View): void {
@@ -2805,9 +2812,11 @@ function Playground() {
   }
 
   function record(t: Transaction): void {
+    const scoped: Transaction =
+      t.networkId !== undefined ? t : { ...t, networkId: activeNetworkScope(untrack(target)) };
     // An updater: a deploy records its steps in one batch, before a read would see the last.
     setTransactions((before) => {
-      const next = [...before, t];
+      const next = [...before, scoped];
       saveTransactions(next);
       return next;
     });
@@ -3169,51 +3178,19 @@ function Playground() {
     void (async () => {
       try {
         await session.call("setFiles", [filesOf(fs)]);
-        const activeTarget = target();
-        const chosenNet = selectedDeployNetwork();
-        let next: DeployReport;
-        if (activeTarget.kind === "custom") {
-          const remoteTarget: RemoteTarget = {
-            id: activeTarget.id,
-            url: activeTarget.url,
-            chains: activeTarget.chains,
-          };
-          const projectName = (() => {
-            const dev = network();
-            return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
-          })();
-          const netName = chosenNet?.name ?? (deployNetwork() || "local");
-          next = await remoteDeploy(
-            session,
-            activeQuicksignWallet(),
-            netName,
-            remoteTarget,
-            projectName,
-            true,
-            () => {},
-          );
-        } else if (chosenNet !== undefined && chosenNet.kind === "remote") {
-          const remoteTarget: RemoteTarget = {
-            id: chosenNet.networkId,
-            url: chosenNet.url ?? undefined,
-            chains: chosenNet.chains,
-          };
-          const projectName = (() => {
-            const dev = network();
-            return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
-          })();
-          next = await remoteDeploy(
-            session,
-            activeQuicksignWallet(),
-            chosenNet.name,
-            remoteTarget,
-            projectName,
-            true,
-            () => {},
-          );
-        } else {
-          next = await session.call("plan", [deployNetwork()]);
-        }
+        const resolved = currentDeployTarget();
+        const next: DeployReport =
+          resolved.kind === "remote"
+            ? await remoteDeploy(
+                session,
+                activeQuicksignWallet(),
+                resolved.networkName,
+                resolved.target,
+                activeProjectName(),
+                true,
+                () => {},
+              )
+            : await session.call("plan", [resolved.networkName]);
         setReport(next);
         if ("error" in next) log("plan", "error", next.error);
         else {
@@ -3311,8 +3288,20 @@ function Playground() {
     },
   );
 
+  let remotePollAbort = new AbortController();
+  createEffect(
+    () => target(),
+    () => {
+      remotePollAbort.abort();
+      remotePollAbort = new AbortController();
+    },
+  );
+
   const visibleTransactions = (): readonly Transaction[] => {
-    const local = transactions();
+    const scope = activeNetworkScope(target());
+    const local = transactions().filter((t) =>
+      t.networkId !== undefined ? t.networkId === scope : scope === "local",
+    );
     const indexed = indexedTxs();
     if (indexed.length === 0) return local;
     const byKey = new Map<string, Transaction>();
@@ -3333,8 +3322,9 @@ function Playground() {
     body: string,
     sendResult: Record<string, unknown>,
   ): void {
+    const scope = activeNetworkScope(untrack(target));
     const initial = fromRawSend(ch, body, sendResult);
-    for (const tx of initial) record(tx);
+    for (const tx of initial) record({ ...tx, networkId: scope });
     const rt = remoteTargetOf(untrack(target));
     const keys = Array.isArray(sendResult.requestKeys)
       ? (sendResult.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
@@ -3342,21 +3332,27 @@ function Playground() {
     if (rt === undefined || keys.length === 0) return;
     const net = toRuntimeNetwork(rt);
     const pollUrl = `${net.url.replace(/\/+$/, "")}/chainweb/0.0/${net.id}/chain/${String(ch)}/pact/api/v1/poll`;
+    const signal = remotePollAbort.signal;
     void (async () => {
       const deadline = Date.now() + 60_000;
       let delay = 600;
-      while (Date.now() < deadline) {
+      while (!signal.aborted && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, delay));
+        if (signal.aborted) return;
         try {
           const res = await fetch(pollUrl, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ requestKeys: keys }),
+            signal,
           });
           if (!res.ok) continue;
           const polled = (await res.json()) as Record<string, unknown>;
           if (keys.some((k) => polled[k] !== undefined)) {
-            const settled = fromRawSend(ch, body, sendResult, polled);
+            const settled = fromRawSend(ch, body, sendResult, polled).map((tx) => ({
+              ...tx,
+              networkId: scope,
+            }));
             setTransactions((before) => {
               const byRk = new Map(
                 settled.filter((s) => s.requestKey).map((s) => [s.requestKey!, s]),
@@ -3371,6 +3367,7 @@ function Playground() {
             return;
           }
         } catch {
+          if (signal.aborted) return;
           // Retry poll until deadline.
         }
         delay = Math.min(delay + 600, 3000);
@@ -3470,7 +3467,7 @@ function Playground() {
               </Show>
               <Button
                 size="sm"
-                variant="primary"
+                variant="default"
                 isDisabled={entry() === undefined || running()}
                 onPress={run}
               >
@@ -3729,6 +3726,11 @@ function Playground() {
                   onSelect={goTo}
                   onShowProblems={() => showPanel("problems")}
                   activeTargetLabel={targetText()}
+                  onClearJournal={
+                    currentDeployTarget().kind === "remote"
+                      ? () => void clearActiveJournal()
+                      : undefined
+                  }
                 />
               </div>
               <div
@@ -4003,30 +4005,11 @@ function Playground() {
                           })()}
                           accounts={target().kind === "local" ? accounts() : []}
                           walletBridge={walletBridge}
-                          bridge={{
-                            localRaw: (ch, body, preflight, skipSigs) =>
-                              session.call("localRaw", [ch, body, preflight, skipSigs]),
-                            sendRaw: async (ch, body) => {
-                              const res = await session.call("sendRaw", [ch, body]);
-                              const keys = Array.isArray(res.requestKeys)
-                                ? (res.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
-                                : [];
-                              let polled: Record<string, unknown> | undefined;
-                              if (keys.length > 0) {
-                                try {
-                                  polled = await session.call("poll", [ch, keys]);
-                                } catch {
-                                  // Record send even if poll fails.
-                                }
-                              }
-                              for (const tx of fromRawSend(ch, body, res, polled)) {
-                                record(tx);
-                              }
-                              scheduleSaveChainState();
-                              return res;
-                            },
-                            poll: (ch, keys) => session.call("poll", [ch, keys]),
-                          }}
+                          bridge={createLocalPactBridge(session, {
+                            networkId: activeNetworkScope(untrack(target)),
+                            onRecord: record,
+                            onSent: () => scheduleSaveChainState(),
+                          })}
                           onChainMutated={() => {
                             setLedger((n) => n + 1);
                           }}
@@ -4038,12 +4021,12 @@ function Playground() {
                               const current = filesOf(fs);
                               const opts =
                                 "src/app/page.tsx" in current
-                                  ? ({ kind: "app", framework: "next", testing: "vitest" } as const)
+                                  ? ({ kind: "app", framework: "next", testRunner: "vitest" } as const)
                                   : "rsbuild.config.ts" in current
-                                    ? ({ kind: "app", framework: "react", bundler: "rsbuild", testing: "vitest" } as const)
+                                    ? ({ kind: "app", framework: "react", bundler: "rsbuild", testRunner: "vitest" } as const)
                                     : "src/App.tsx" in current
-                                      ? ({ kind: "app", framework: "react", bundler: "vite", testing: "vitest" } as const)
-                                      : ({ kind: "app", framework: "vanilla", bundler: "vite", testing: "vitest" } as const);
+                                      ? ({ kind: "app", framework: "react", bundler: "vite", testRunner: "vitest" } as const)
+                                      : ({ kind: "app", framework: "vanilla", bundler: "vite", testRunner: "vitest" } as const);
                               const created = await session.call("scaffoldWith", [name, opts]);
                               if ("error" in created) {
                                 toast.error(`Upgrade failed: ${created.error}`);
@@ -4195,6 +4178,7 @@ function Playground() {
                       tab.id === "console" ? (
                         <PactConsole
                           entryFile={entry()}
+                          networkLabel={shortNetworkLabel()}
                           files={fs.files()}
                           builtins={builtinPages()}
                           modules={replModules()}

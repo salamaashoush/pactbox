@@ -501,7 +501,7 @@ export function PreviewPane(props: PreviewPaneProps) {
         </span>
         <div class={s.actions}>
           <Show when={props.onUpgradeTemplate !== undefined && hasLegacyWalletUi()}>
-            <Button size="xs" variant="primary" onPress={() => props.onUpgradeTemplate?.()}>
+            <Button size="xs" variant="default" onPress={() => props.onUpgradeTemplate?.()}>
               Upgrade wallet UI
             </Button>
           </Show>

@@ -168,52 +168,59 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
     return out;
   }
 
+  const indexerBar = () => (
+    <Show when={props.indexer}>
+      {(idx) => (
+        <div
+          style={{
+            display: "flex",
+            "align-items": "center",
+            "justify-content": "space-between",
+            padding: "0.25rem 0.75rem",
+            "border-bottom": "1px solid var(--border)",
+            "font-size": "0.75rem",
+            color: "var(--muted-foreground)",
+          }}
+        >
+          <span>
+            {`Indexed via ${idx().graphqlUrl}`}
+            {idx().blockHeight !== undefined ? ` · height ${String(idx().blockHeight)}` : ""}
+            {idx().transactionCount !== undefined ? ` · ${String(idx().transactionCount)} txs` : ""}
+          </span>
+          <Show when={props.onRefreshIndexer !== undefined}>
+            <Button
+              size="xs"
+              variant="ghost"
+              isDisabled={props.indexerLoading === true}
+              onPress={() => props.onRefreshIndexer?.()}
+            >
+              <RefreshCw aria-hidden="true" />
+              {props.indexerLoading ? "Syncing…" : "Refresh"}
+            </Button>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+
   return (
     <Show
       when={props.transactions.length > 0}
       fallback={
-        <EmptyState
-          placement="section"
-          icon={<History />}
-          heading="No transactions yet"
-          description="Calls from a module page and the steps a deploy sends are kept here."
-        />
+        <div style={{ display: "flex", "flex-direction": "column", height: "100%" }}>
+          {indexerBar()}
+          <EmptyState
+            placement="section"
+            icon={<History />}
+            heading="No transactions yet"
+            description="Calls from a module page and the steps a deploy sends are kept here."
+          />
+        </div>
       }
     >
       <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground-transactions">
         <ResizablePanel id="transactions-list" defaultSize={chosen() === undefined ? 100 : 60}>
-          <Show when={props.indexer}>
-            {(idx) => (
-              <div
-                style={{
-                  display: "flex",
-                  "align-items": "center",
-                  "justify-content": "space-between",
-                  padding: "0.25rem 0.75rem",
-                  "border-bottom": "1px solid var(--border)",
-                  "font-size": "0.75rem",
-                  color: "var(--muted-foreground)",
-                }}
-              >
-                <span>
-                  {`Indexed via ${idx().graphqlUrl}`}
-                  {idx().blockHeight !== undefined ? ` · height ${String(idx().blockHeight)}` : ""}
-                  {idx().transactionCount !== undefined ? ` · ${String(idx().transactionCount)} txs` : ""}
-                </span>
-                <Show when={props.onRefreshIndexer !== undefined}>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    isDisabled={props.indexerLoading === true}
-                    onPress={() => props.onRefreshIndexer?.()}
-                  >
-                    <RefreshCw aria-hidden="true" />
-                    {props.indexerLoading ? "Syncing…" : "Refresh"}
-                  </Button>
-                </Show>
-              </div>
-            )}
-          </Show>
+          {indexerBar()}
           <div class={shell.scroll}>
             <DataTable
               label="Transactions"

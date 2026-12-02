@@ -212,6 +212,36 @@ const VALID_ACCENTS = new Set([
   "yellow",
 ]);
 
+const CSS_UNSAFE = /[{};\\<>]|\/\*|\*\/|@import|expression\s*\(|url\s*\(|[\r\n\0]/i;
+const SAFE_TOKEN_NAME = /^[a-zA-Z0-9_-]+$/;
+const SAFE_SCOPE = /^[a-zA-Z0-9_.,:#\-\s()[\]="']+$/;
+
+function sanitizeCssValue(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 256 || CSS_UNSAFE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function sanitizeTokenMap(map: Readonly<Record<string, string>> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!map) return out;
+  for (const [key, raw] of Object.entries(map)) {
+    if (!SAFE_TOKEN_NAME.test(key)) continue;
+    const clean = sanitizeCssValue(raw);
+    if (clean !== undefined) out[key] = clean;
+  }
+  return out;
+}
+
+function sanitizeScope(scope: string): string {
+  const trimmed = scope.trim();
+  if (trimmed.length === 0 || CSS_UNSAFE.test(trimmed) || !SAFE_SCOPE.test(trimmed)) {
+    return ":host, .pact-wallet-root";
+  }
+  return trimmed;
+}
+
 /**
  * Generates scoped Shadow DOM CSS for a resolved `WalletUiTheme`, including
  * Arc color tokens, custom accent/font overrides, glass surface rules, and
@@ -222,30 +252,36 @@ export function buildWalletThemeCss(
   scope = ":host, .pact-wallet-root",
 ): string {
   const theme = createWalletTheme(input);
+  const safeScope = sanitizeScope(scope);
+  const safeRadius = sanitizeCssValue(theme.radius) ?? "0.5rem";
   const lightTokens: Record<string, string> = {
     "text-sm": "0.8125rem",
     "text-sm--line-height": "calc(1.125 / 0.8125)",
-    ...theme.tokens?.light,
+    ...sanitizeTokenMap(theme.tokens?.light),
   };
   const darkTokens: Record<string, string> = {
-    ...theme.tokens?.dark,
+    ...sanitizeTokenMap(theme.tokens?.dark),
   };
 
-  if (theme.accentColor) {
-    lightTokens.primary = theme.accentColor;
-    darkTokens.primary = theme.accentColor;
-    lightTokens.ring = theme.accentColor;
-    darkTokens.ring = theme.accentColor;
+  const accentColor = sanitizeCssValue(theme.accentColor);
+  if (accentColor) {
+    lightTokens.primary = accentColor;
+    darkTokens.primary = accentColor;
+    lightTokens.ring = accentColor;
+    darkTokens.ring = accentColor;
   }
-  if (theme.accentForeground) {
-    lightTokens["primary-foreground"] = theme.accentForeground;
-    darkTokens["primary-foreground"] = theme.accentForeground;
+  const accentForeground = sanitizeCssValue(theme.accentForeground);
+  if (accentForeground) {
+    lightTokens["primary-foreground"] = accentForeground;
+    darkTokens["primary-foreground"] = accentForeground;
   }
-  if (theme.fontFamily) {
-    lightTokens["font-sans"] = theme.fontFamily;
+  const fontFamily = sanitizeCssValue(theme.fontFamily);
+  if (fontFamily) {
+    lightTokens["font-sans"] = fontFamily;
   }
-  if (theme.monoFontFamily) {
-    lightTokens["font-mono"] = theme.monoFontFamily;
+  const monoFontFamily = sanitizeCssValue(theme.monoFontFamily);
+  if (monoFontFamily) {
+    lightTokens["font-mono"] = monoFontFamily;
   }
 
   const resolvedBase = VALID_BASES.has(theme.base) ? theme.base : "neutral";
@@ -254,17 +290,17 @@ export function buildWalletThemeCss(
   const baseCss = arcThemeCss({
     base: resolvedBase,
     ...(resolvedAccent !== undefined ? { accent: resolvedAccent } : {}),
-    radius: theme.radius,
+    radius: safeRadius,
     density: theme.density,
     tokens: { light: lightTokens, dark: darkTokens },
-    scope,
+    scope: safeScope,
     dark: ".dark",
   });
 
   // Ensure derived radius/spacing tokens resolve on `:host` and `.pact-wallet-root`
   // inside Shadow DOM (where `:root` does not match `.pact-wallet-root`).
-  const shadowVarsCss = `\n${scope} {
-  --radius: ${theme.radius};
+  const shadowVarsCss = `\n${safeScope} {
+  --radius: ${safeRadius};
   --radius-xs: 0.125rem;
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);

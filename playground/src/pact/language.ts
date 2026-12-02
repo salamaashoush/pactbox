@@ -50,7 +50,8 @@ const TYPES = [
 ];
 
 let registered = false;
-let builtinsLoaded = false;
+let cachedBuiltins: readonly string[] | null = null;
+let builtinsPromise: Promise<readonly string[]> | null = null;
 let pactTokensDisposable: monaco.IDisposable | undefined;
 
 /**
@@ -175,14 +176,21 @@ export function registerPact(builtins: () => Promise<readonly string[]>): void {
     }
   }
 
-  if (!builtinsLoaded) {
-    void builtins()
+  if (cachedBuiltins !== null) {
+    setTokens(cachedBuiltins);
+  } else {
+    builtinsPromise ??= builtins()
       .then((list) => {
-        if (list.length > 0) {
-          builtinsLoaded = true;
-          setTokens(list);
-        }
+        if (list.length > 0) cachedBuiltins = list;
+        else builtinsPromise = null;
+        return list;
       })
-      .catch(() => {});
+      .catch(() => {
+        builtinsPromise = null;
+        return [] as readonly string[];
+      });
+    void builtinsPromise.then((list) => {
+      if (list.length > 0) setTokens(list);
+    });
   }
 }

@@ -293,7 +293,7 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
         description: `Only sealed keys you create or import can sign on ${TESTNET}. Local development accounts never sign on public networks, and mainnet01 is always blocked.`,
         confirmLabel: "Enable testnet signing",
         cancelLabel: "Cancel",
-        destructive: true,
+        tone: "danger",
       });
       if (!ok) return;
     }

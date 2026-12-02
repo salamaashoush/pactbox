@@ -1,5 +1,6 @@
 import type { VirtualFsTree } from "@barqjs/arc-workbench";
 import { clearChainState } from "./chain-store.ts";
+import { idbRequest, idbTransactionDone, withStore } from "./idb.ts";
 import type { Files } from "./protocol.ts";
 
 /** One persisted playground workspace stored in IndexedDB. */
@@ -286,70 +287,31 @@ export function filesToTree(files: Files): VirtualFsTree {
 
 // ---- IndexedDB Multi-Project Store ----
 
-function openDb(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === "undefined") return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME, { keyPath: "id" });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
+export function listSavedProjects(): Promise<SavedProject[]> {
+  return withStore<SavedProject[]>(DB_NAME, STORE_NAME, "id", "readonly", [], async (store) => {
+    const items = (await idbRequest(store.getAll())) as SavedProject[];
+    return items.slice().sort((a, b) => b.updatedAt - a.updatedAt);
   });
 }
 
-export async function listSavedProjects(): Promise<SavedProject[]> {
-  const db = await openDb();
-  if (!db) return [];
-  return new Promise((resolve) => {
-    const tx = db.transaction(STORE_NAME, "readonly");
-    const req = tx.objectStore(STORE_NAME).getAll();
-    req.onsuccess = () => {
-      const items = (req.result as SavedProject[]).slice().sort((a, b) => b.updatedAt - a.updatedAt);
-      resolve(items);
-    };
-    req.onerror = () => resolve([]);
-  });
-}
-
-export async function loadSavedProject(id: string): Promise<SavedProject | undefined> {
-  const db = await openDb();
-  if (!db) return undefined;
-  return new Promise((resolve) => {
-    const tx = db.transaction(STORE_NAME, "readonly");
-    const req = tx.objectStore(STORE_NAME).get(id);
-    req.onsuccess = () => resolve(req.result as SavedProject | undefined);
-    req.onerror = () => resolve(undefined);
+export function loadSavedProject(id: string): Promise<SavedProject | undefined> {
+  return withStore<SavedProject | undefined>(DB_NAME, STORE_NAME, "id", "readonly", undefined, async (store) => {
+    return (await idbRequest(store.get(id))) as SavedProject | undefined;
   });
 }
 
 export async function saveProject(project: SavedProject): Promise<void> {
-  const db = await openDb();
-  if (!db) return;
-  return new Promise((resolve) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(project);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
+  await withStore<void>(DB_NAME, STORE_NAME, "id", "readwrite", undefined, async (store, tx) => {
+    store.put(project);
+    await idbTransactionDone(tx);
   });
 }
 
 export async function deleteSavedProject(id: string): Promise<void> {
   void clearChainState(id);
-  const db = await openDb();
-  if (!db) return;
-  return new Promise((resolve) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
+  await withStore<void>(DB_NAME, STORE_NAME, "id", "readwrite", undefined, async (store, tx) => {
+    store.delete(id);
+    await idbTransactionDone(tx);
   });
 }
 

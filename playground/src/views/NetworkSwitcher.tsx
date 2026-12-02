@@ -259,8 +259,9 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
               <For
                 each={(() => {
                   const saved = props.customNodes ?? [];
-                  if (props.target.kind === "custom" && !saved.some((n) => n.url === props.target.url)) {
-                    return [props.target, ...saved];
+                  const current = props.target;
+                  if (current.kind === "custom" && !saved.some((n) => n.url === current.url)) {
+                    return [current, ...saved];
                   }
                   return saved;
                 })()}

@@ -91,7 +91,27 @@ function deepEqual(a: unknown, b: unknown): boolean {
   );
 }
 
-function createExpect(actual: unknown, negated = false) {
+interface ExpectMatchers {
+  toBe(expected: unknown): void;
+  toEqual(expected: unknown): void;
+  toStrictEqual(expected: unknown): void;
+  toBeTruthy(): void;
+  toBeFalsy(): void;
+  toBeNull(): void;
+  toBeUndefined(): void;
+  toBeDefined(): void;
+  toContain(item: unknown): void;
+  toMatch(pattern: string | RegExp): void;
+  toBeGreaterThan(n: number): void;
+  toBeLessThan(n: number): void;
+  toThrow(expected?: string | RegExp): void;
+  toSucceed(expectedData?: unknown): void;
+  toFail(expectedMessage?: string | RegExp): void;
+  toEmit(eventName: string, expectedParams?: readonly unknown[]): void;
+  readonly not: ExpectMatchers;
+}
+
+function createExpect(actual: unknown, negated = false): ExpectMatchers {
   const check = (pass: boolean, message: string): void => {
     const ok = negated ? !pass : pass;
     if (!ok) throw new Error(message);
@@ -298,6 +318,7 @@ export async function runTsTestFile(
     readonly name: string;
     readonly fn: (fixtures: Record<string, unknown>) => unknown | Promise<unknown>;
     readonly skip?: boolean;
+    readonly only?: boolean;
   }
 
   const cases: RegisteredCase[] = [];
@@ -311,19 +332,20 @@ export async function runTsTestFile(
     name: string,
     fn: (fixtures: Record<string, unknown>) => unknown | Promise<unknown>,
     skip = false,
+    only = false,
   ) => {
     const fullName = suiteStack.length > 0 ? `${suiteStack.join(" › ")} › ${name}` : name;
-    cases.push({ name: fullName, fn, skip });
+    cases.push({ name: fullName, fn, skip, only });
   };
 
   const testFn = Object.assign(
     (name: string, fn: (fixtures: Record<string, unknown>) => unknown | Promise<unknown>) =>
-      registerTest(name, fn, false),
+      registerTest(name, fn, false, false),
     {
       skip: (name: string, fn: (fixtures: Record<string, unknown>) => unknown | Promise<unknown>) =>
-        registerTest(name, fn, true),
+        registerTest(name, fn, true, false),
       only: (name: string, fn: (fixtures: Record<string, unknown>) => unknown | Promise<unknown>) =>
-        registerTest(name, fn, false),
+        registerTest(name, fn, false, true),
     },
   );
 
@@ -396,12 +418,13 @@ export async function runTsTestFile(
 
     for (const hook of beforeAlls) await hook();
 
+    const hasOnly = onlyTestName === undefined && cases.some((c) => c.only);
     const children: TestNode[] = [];
     for (let i = 0; i < cases.length; i++) {
       const c = cases[i]!;
       const line = lineByName.get(c.name) ?? discovered[i]?.line ?? 1;
       const location = { uri, line };
-      if (onlyTestName !== undefined && c.name !== onlyTestName) {
+      if ((onlyTestName !== undefined && c.name !== onlyTestName) || (hasOnly && !c.only)) {
         children.push({
           id: `${path}#${String(i)}`,
           name: c.name,
@@ -428,7 +451,7 @@ export async function runTsTestFile(
           id: `${path}#${String(i)}`,
           name: c.name,
           status: "passed",
-          durationMs: Math.round(performance.now() - start),
+          duration: Math.round(performance.now() - start),
           location,
         });
       } catch (err) {
@@ -437,7 +460,7 @@ export async function runTsTestFile(
           id: `${path}#${String(i)}`,
           name: c.name,
           status: "failed",
-          durationMs: Math.round(performance.now() - start),
+          duration: Math.round(performance.now() - start),
           failure: { message, location },
           location,
         });

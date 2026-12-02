@@ -156,12 +156,22 @@ export async function approveSigning(reviews: readonly Review[]): Promise<boolea
               return (
                 <div class={walletStyles.batchItem}>
                   <Stack gap={1.5}>
-                    <Checkbox
-                      isSelected={selected().has(hash)}
-                      onChange={(checked) => toggle(hash, checked)}
+                    <label
+                      style={{
+                        display: "inline-flex",
+                        "align-items": "center",
+                        gap: "calc(var(--spacing) * 2)",
+                        "font-size": "0.8125rem",
+                        cursor: "pointer",
+                      }}
                     >
-                      {`Chain ${review().chain}`}
-                    </Checkbox>
+                      <Checkbox
+                        aria-label={`Include Chain ${review().chain}`}
+                        isSelected={selected().has(hash)}
+                        onChange={(checked) => toggle(hash, checked)}
+                      />
+                      <span>{`Chain ${review().chain}`}</span>
+                    </label>
                     <CommandReview review={review()} />
                   </Stack>
                 </div>
@@ -214,7 +224,7 @@ export async function requestUnlock(
               type="password"
               aria-label={`Passphrase for ${name}`}
               placeholder="Enter key passphrase…"
-              autoComplete="current-password"
+              autocomplete="current-password"
               class={walletStyles.unlockInput}
               value={passphrase()}
               onInput={(e) => setPassphrase(e.currentTarget.value)}

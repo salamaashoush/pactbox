@@ -1028,7 +1028,7 @@ export function WalletView(props: WalletViewProps) {
           {(field) => (
             <field.PasswordField
               label="Secret key (64 hex chars)"
-              autoComplete="off"
+              autoComplete="new-password"
             />
           )}
         </secretForm.AppField>
