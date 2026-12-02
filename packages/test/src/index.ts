@@ -1,4 +1,15 @@
-export { getActiveNetwork, getActiveWorkerSession, setActiveWorkerSession } from "./context.js";
+export {
+  getActiveNetwork,
+  getActiveWorkerSession,
+  setActiveWorkerSession,
+  subscribeWorkerSession,
+} from "./context.js";
+export {
+  VIRTUAL_DEV_WALLET_ID,
+  VIRTUAL_NETWORK_ID,
+  renderTestVirtualDevWallet,
+  renderTestVirtualNetwork,
+} from "./virtual.js";
 export {
   type AccountsToolkitLike,
   type ClientLike,

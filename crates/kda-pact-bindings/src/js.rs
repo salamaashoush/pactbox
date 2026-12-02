@@ -240,7 +240,7 @@ impl Js {
     match json {
       Json::Null => Self::Null,
       Json::Bool(b) => Self::Bool(*b),
-      Json::Number(n) => n.parse().map_or_else(|_| Self::String(n.clone()), Self::count),
+      Json::Number(n) => parse_plain_number(n).map_or_else(|| Self::String(n.clone()), Self::Number),
       Json::String(s) => Self::String(s.clone()),
       Json::Array(items) => Self::Array(items.iter().map(Self::from_plain_json).collect()),
       Json::Object(members) => Self::Object(
@@ -251,6 +251,117 @@ impl Js {
       ),
     }
   }
+}
+
+/// Parses a JSON number (signed integer or decimal float with optional
+/// exponent) into an `f64` without pulling `core::num::dec2flt` into the
+/// WASM bundle.
+#[expect(
+  clippy::float_arithmetic,
+  reason = "converting plain non-Pact JSON metadata numbers to JS IEEE 754 doubles"
+)]
+fn parse_plain_number(text: &str) -> Option<f64> {
+  if let Ok(u) = text.parse::<u64>() {
+    #[expect(clippy::cast_precision_loss, reason = "JSON numbers in JS are IEEE 754 doubles")]
+    return Some(u as f64);
+  }
+  if let Ok(i) = text.parse::<i64>() {
+    #[expect(clippy::cast_precision_loss, reason = "JSON numbers in JS are IEEE 754 doubles")]
+    return Some(i as f64);
+  }
+  let bytes = text.as_bytes();
+  let mut idx = 0usize;
+  let neg = if bytes.first() == Some(&b'-') {
+    idx += 1;
+    true
+  } else {
+    false
+  };
+  let mut significand = 0.0_f64;
+  let mut digits = 0usize;
+  while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+    significand = significand * 10.0 + f64::from(bytes[idx] - b'0');
+    digits += 1;
+    idx += 1;
+  }
+  let mut frac_exp = 0_i32;
+  if bytes.get(idx) == Some(&b'.') {
+    idx += 1;
+    let frac_start = idx;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+      significand = significand * 10.0 + f64::from(bytes[idx] - b'0');
+      digits += 1;
+      frac_exp -= 1;
+      idx += 1;
+    }
+    if idx == frac_start {
+      return None;
+    }
+  }
+  if digits == 0 {
+    return None;
+  }
+  let mut exp = frac_exp;
+  if matches!(bytes.get(idx), Some(b'e' | b'E')) {
+    idx += 1;
+    let exp_neg = match bytes.get(idx) {
+      Some(b'-') => {
+        idx += 1;
+        true
+      },
+      Some(b'+') => {
+        idx += 1;
+        false
+      },
+      _ => false,
+    };
+    let exp_start = idx;
+    let mut exp_val = 0_i32;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+      exp_val = exp_val.saturating_mul(10).saturating_add(i32::from(bytes[idx] - b'0'));
+      idx += 1;
+    }
+    if idx == exp_start {
+      return None;
+    }
+    exp = exp.saturating_add(if exp_neg { -exp_val } else { exp_val });
+  }
+  if idx != bytes.len() {
+    return None;
+  }
+  let scaled = apply_pow10(significand, exp);
+  if !scaled.is_finite() {
+    return None;
+  }
+  Some(if neg { -scaled } else { scaled })
+}
+
+#[expect(
+  clippy::float_arithmetic,
+  reason = "converting plain non-Pact JSON metadata numbers to JS IEEE 754 doubles"
+)]
+fn apply_pow10(mut value: f64, exp: i32) -> f64 {
+  if value == 0.0 || exp == 0 {
+    return value;
+  }
+  let mut power = exp.unsigned_abs();
+  let mut factor = 10.0_f64;
+  let mut acc = 1.0_f64;
+  while power > 0 {
+    if power & 1 == 1 {
+      acc *= factor;
+    }
+    power >>= 1;
+    if power > 0 {
+      factor *= factor;
+    }
+  }
+  if exp > 0 {
+    value *= acc;
+  } else {
+    value /= acc;
+  }
+  value
 }
 
 /// The value of `n` when it is a whole, non-negative number, read from its
@@ -286,7 +397,23 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 
 #[cfg(test)]
 mod tests {
+  use kda_pact_value::json::Json;
+
   use super::{Js, whole_number};
+
+  #[test]
+  fn plain_json_parses_signed_and_decimal_numbers() {
+    assert_eq!(Js::from_plain_json(&Json::Number("-42".to_owned())), Js::Number(-42.0));
+    assert_eq!(Js::from_plain_json(&Json::Number("3.5".to_owned())), Js::Number(3.5));
+    assert_eq!(
+      Js::from_plain_json(&Json::Number("-0.25".to_owned())),
+      Js::Number(-0.25)
+    );
+    assert_eq!(
+      Js::from_plain_json(&Json::Number("1.5e2".to_owned())),
+      Js::Number(150.0)
+    );
+  }
 
   #[test]
   fn whole_numbers_are_read_from_their_bits() {

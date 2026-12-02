@@ -454,18 +454,37 @@ fn push_json_map(lines: &mut Vec<String>, key: &str, map: &BTreeMap<String, Stri
   lines.push(format!("  }}{comma}"));
 }
 
+/// Matches `kda-pact-codegen`'s `camel()`: splits on characters outside
+/// `[A-Za-z0-9_$]` (preserving `_` intact) and capitalises subsequent words.
 fn to_camel_case(name: &str) -> String {
   let mut out = String::with_capacity(name.len());
-  let mut upper_next = false;
-  for ch in name.chars() {
-    if ch == '-' || ch == '_' {
-      upper_next = true;
-    } else if upper_next {
-      out.push(ch.to_ascii_uppercase());
-      upper_next = false;
+  let mut first = true;
+  for word in name
+    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+    .filter(|w| !w.is_empty())
+  {
+    if first {
+      out.push_str(word);
+      first = false;
     } else {
-      out.push(ch);
+      let mut chars = word.chars();
+      if let Some(c) = chars.next() {
+        out.extend(c.to_uppercase());
+        out.push_str(chars.as_str());
+      }
     }
   }
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::to_camel_case;
+
+  #[test]
+  fn camel_case_matches_codegen_rules() {
+    assert_eq!(to_camel_case("hello-dapp"), "helloDapp");
+    assert_eq!(to_camel_case("hello_world"), "hello_world");
+    assert_eq!(to_camel_case("my_app-v2"), "my_appV2");
+  }
 }

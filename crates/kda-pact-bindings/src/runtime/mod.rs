@@ -51,7 +51,7 @@ macro_rules! for_each_runtime {
         /// generated call.
         retype "retype" (value "PactValue", descriptor "string", member "MemberRef") -> "unknown";
         /// The parameters of each event a capability emitted.
-        match_events "matchEvents" (events "readonly PactEvent[]", descriptor "string", capability "string") -> "readonly (readonly unknown[])[]";
+        match_events "matchEvents" (events "readonly PactEvent[]", descriptor "string", capability "string", options "MatchEventsOptions | undefined") -> "readonly (readonly unknown[])[]";
         /// A generated module's literal constants, each as its type is
         /// written in generated code.
         constants "constants" (descriptor "string") -> "Readonly<Record<string, unknown>>";
@@ -487,6 +487,14 @@ pub const SHAPES: &[Shape] = &[
       ("continuation", "Continuation | null", false),
       ("metaData", "unknown", false),
       ("events", "readonly PactEvent[]", false),
+    ],
+  },
+  Interface {
+    name: "MatchEventsOptions",
+    doc: "Optional module reference and namespace bindings to disambiguate events by qualified module name.",
+    fields: &[
+      ("at", "ModRef | BoundModRef", true),
+      ("bindings", "Readonly<Record<string, string>>", true),
     ],
   },
 ];

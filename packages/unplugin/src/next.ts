@@ -2,14 +2,14 @@ import { join, relative } from "node:path";
 
 import { projectInfo } from "@pact-toolbox/toolchain";
 
-import { type OutputFile, scanDirectoryForDevSecrets, scanOutputsForDevSecrets } from "./scan.js";
+import { scanDirectoryForDevSecrets } from "./scan.js";
 import { ensureDevSession } from "./session.js";
 import {
   type PactToolboxPluginOptions,
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
 } from "./types.js";
-import { type CompilationLike, type CompilerLike, writeGeneratedVirtuals } from "./webpack-core.js";
+import { canResolveNodeRuntime, createSecretScanPlugin, writeGeneratedVirtuals } from "./webpack-core.js";
 
 export const PHASE_DEVELOPMENT_SERVER = "phase-development-server";
 export const PHASE_PRODUCTION_BUILD = "phase-production-build";
@@ -62,11 +62,24 @@ export function withPactToolbox(
     const mode: "dev" | "prod" = isDev ? "dev" : "prod";
 
     let devJson = null;
+    let unsubDeployed: (() => void) | null = null;
     if (isDev) {
       const session = await ensureDevSession({ ...options, root: project.root });
       devJson = session.devJson();
+      unsubDeployed = session.onDeployed(() => {
+        writeGeneratedVirtuals(project, "next", "dev", options, session.devJson());
+      });
       if (session.owned) {
-        process.once("exit", () => session.killSync());
+        process.once("exit", () => {
+          unsubDeployed?.();
+          unsubDeployed = null;
+          session.killSync();
+        });
+      } else {
+        process.once("exit", () => {
+          unsubDeployed?.();
+          unsubDeployed = null;
+        });
       }
     }
 
@@ -77,6 +90,7 @@ export function withPactToolbox(
     };
     const relNetwork = toRel(networkPath);
     const relDevWallet = toRel(devWalletPath);
+    const hasNode = canResolveNodeRuntime(project.root);
 
     const existingTurbopack = resolved.turbopack ?? {};
     const existingTurbopackAlias = existingTurbopack.resolveAlias ?? {};
@@ -85,6 +99,14 @@ export function withPactToolbox(
       [VIRTUAL_NETWORK_ID]: relNetwork,
       [VIRTUAL_DEV_WALLET_ID]: relDevWallet,
       "@pact-toolbox/unplugin/next/dev-wallet": relDevWallet,
+      ...(project.codegenRuntime === "wasm" && hasNode
+        ? {
+            "@pact-toolbox/wasm": {
+              node: "@pact-toolbox/node",
+              default: "@pact-toolbox/wasm",
+            },
+          }
+        : {}),
     };
 
     const userWebpack = resolved.webpack;
@@ -99,36 +121,14 @@ export function withPactToolbox(
       alias[VIRTUAL_NETWORK_ID] = networkPath;
       alias[VIRTUAL_DEV_WALLET_ID] = devWalletPath;
       alias["@pact-toolbox/unplugin/next/dev-wallet"] = devWalletPath;
-      if (ctx.isServer && project.codegenRuntime === "wasm") {
+      if (ctx.isServer && project.codegenRuntime === "wasm" && hasNode) {
         alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
       }
       nextCfg.resolve = { ...resolve, alias };
 
       if (!isDev) {
         const plugins = Array.isArray(nextCfg.plugins) ? [...nextCfg.plugins] : [];
-        plugins.push({
-          name: "pact-toolbox:next:scan",
-          apply(compiler: CompilerLike) {
-            compiler.hooks.thisCompilation?.tap("pact-toolbox:next:scan", (compilation: CompilationLike) => {
-              compilation.hooks?.processAssets?.tap(
-                { name: "pact-toolbox:next:scan", stage: 5000 },
-                (assets) => {
-                  const outputs: OutputFile[] = [];
-                  for (const [file, asset] of Object.entries(assets)) {
-                    const raw = asset.source();
-                    const content = typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8");
-                    outputs.push({ file, content });
-                  }
-                  try {
-                    scanOutputsForDevSecrets(outputs, project.devSecrets);
-                  } catch (err) {
-                    compilation.errors.push(err instanceof Error ? err : new Error(String(err)));
-                  }
-                },
-              );
-            });
-          },
-        });
+        plugins.push(createSecretScanPlugin("pact-toolbox:next:scan", project.devSecrets));
         nextCfg.plugins = plugins;
       }
       return nextCfg;

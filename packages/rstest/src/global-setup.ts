@@ -22,10 +22,11 @@ export async function setup(): Promise<() => Promise<void>> {
     ...(options.chains !== undefined && { chains: options.chains }),
   });
 
+  const homeNamespace = options.homeNamespace ?? host.handle.homeNamespace ?? undefined;
   const payload: PactToolboxHostEnv = {
     handle: host.handle,
     isolation: options.isolation ?? "test",
-    homeNamespace: options.homeNamespace ?? "home",
+    ...(homeNamespace !== undefined && { homeNamespace }),
   };
   (process.env as Record<string, string | undefined>)[HOST_ENV] = JSON.stringify(payload);
 

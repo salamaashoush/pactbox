@@ -11,7 +11,7 @@ interface HostBox {
   [HOST_REGISTRY_KEY]?: {
     readonly host: NetworkHost;
     readonly isolation: string;
-    readonly homeNamespace: string;
+    readonly homeNamespace?: string;
     pendingRedeploy?: Promise<unknown>;
   };
 }
@@ -32,16 +32,17 @@ export async function setup(project: GlobalSetupProject): Promise<() => Promise<
     ...(options.chains !== undefined && { chains: options.chains }),
   });
 
+  const homeNamespace = options.homeNamespace ?? host.handle.homeNamespace ?? undefined;
   const provided: PactToolboxProvided = {
     handle: host.handle,
     isolation: options.isolation ?? "test",
-    homeNamespace: options.homeNamespace ?? "home",
+    ...(homeNamespace !== undefined && { homeNamespace }),
   };
   project.provide("pactToolbox", provided);
   (globalThis as HostBox)[HOST_REGISTRY_KEY] = {
     host,
     isolation: provided.isolation,
-    homeNamespace: provided.homeNamespace,
+    ...(homeNamespace !== undefined && { homeNamespace }),
   };
 
   return async () => {

@@ -1,9 +1,35 @@
+import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import {
+  VIRTUAL_DEV_WALLET_ID,
+  VIRTUAL_NETWORK_ID,
+  renderTestVirtualDevWallet,
+  renderTestVirtualNetwork,
+} from "@pact-toolbox/test";
 
 import { HOST_REGISTRY_KEY, OPTIONS_ENV, type PactToolboxOptions } from "./types.js";
 
-const VIRTUAL_NETWORK_ID = "virtual:pact-toolbox/network";
 const RESOLVED_VIRTUAL_NETWORK_ID = `\0${VIRTUAL_NETWORK_ID}`;
+const RESOLVED_VIRTUAL_DEV_WALLET_ID = `\0${VIRTUAL_DEV_WALLET_ID}`;
+
+function hasNodeRuntime(root?: string): boolean {
+  if (root !== undefined) {
+    try {
+      createRequire(join(root, "package.json")).resolve("@pact-toolbox/node");
+      return true;
+    } catch {
+      // fall through to loader resolution
+    }
+  }
+  try {
+    import.meta.resolve("@pact-toolbox/node");
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 interface HostBox {
   [HOST_REGISTRY_KEY]?: {
@@ -60,16 +86,17 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
       };
       process.env[OPTIONS_ENV] = JSON.stringify(merged);
       const isBrowser = userConfig.test?.browser?.enabled === true;
+      const shouldAliasNode = !isBrowser && hasNodeRuntime(merged.root ?? process.cwd());
       return {
-        ...(isBrowser
-          ? {}
-          : {
+        ...(shouldAliasNode
+          ? {
               resolve: {
                 alias: {
                   "@pact-toolbox/wasm": "@pact-toolbox/node",
                 },
               },
-            }),
+            }
+          : {}),
         test: {
           globalSetup: [globalSetupPath],
           setupFiles: [setupPath],
@@ -78,41 +105,13 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
     },
     resolveId(id: string) {
       if (id === VIRTUAL_NETWORK_ID) return RESOLVED_VIRTUAL_NETWORK_ID;
+      if (id === VIRTUAL_DEV_WALLET_ID) return RESOLVED_VIRTUAL_DEV_WALLET_ID;
       return undefined;
     },
     load(id: string) {
-      if (id !== RESOLVED_VIRTUAL_NETWORK_ID) return undefined;
-      return [
-        `import { getActiveNetwork, getActiveWorkerSession } from "@pact-toolbox/test";`,
-        `export const network = new Proxy({}, {`,
-        `  get(_t, prop) { return Reflect.get(getActiveNetwork(), prop); },`,
-        `  has(_t, prop) { return Reflect.has(getActiveNetwork(), prop); },`,
-        `  getPrototypeOf() { return Object.getPrototypeOf(getActiveNetwork()); },`,
-        `  ownKeys() { return Reflect.ownKeys(getActiveNetwork()); },`,
-        `  getOwnPropertyDescriptor(_t, prop) { return Reflect.getOwnPropertyDescriptor(getActiveNetwork(), prop); },`,
-        `});`,
-        `export const networks = { local: network };`,
-        `export const chains = new Proxy([], {`,
-        `  get(_t, prop) { return Reflect.get(getActiveWorkerSession()?.lease.chains ?? [], prop); },`,
-        `  ownKeys() { return Reflect.ownKeys(getActiveWorkerSession()?.lease.chains ?? []); },`,
-        `  getOwnPropertyDescriptor(_t, prop) { return Reflect.getOwnPropertyDescriptor(getActiveWorkerSession()?.lease.chains ?? [], prop); },`,
-        `});`,
-        `export const namespace = null;`,
-        `export const accounts = new Proxy([], {`,
-        `  get(_t, prop) {`,
-        `    const list = (getActiveWorkerSession()?.lease.accounts ?? []).map((a) => ({ name: a.name, account: a.account, publicKey: a.public }));`,
-        `    return Reflect.get(list, prop);`,
-        `  },`,
-        `  ownKeys() { return Reflect.ownKeys(getActiveWorkerSession()?.lease.accounts ?? []); },`,
-        `  getOwnPropertyDescriptor(_t, prop) {`,
-        `    const list = (getActiveWorkerSession()?.lease.accounts ?? []).map((a) => ({ name: a.name, account: a.account, publicKey: a.public }));`,
-        `    return Reflect.getOwnPropertyDescriptor(list, prop);`,
-        `  },`,
-        `});`,
-        `export const onDeployed = () => () => {};`,
-        `export function getNetwork() { return getActiveNetwork(); }`,
-        `export default network;`,
-      ].join("\n");
+      if (id === RESOLVED_VIRTUAL_NETWORK_ID) return renderTestVirtualNetwork();
+      if (id === RESOLVED_VIRTUAL_DEV_WALLET_ID) return renderTestVirtualDevWallet();
+      return undefined;
     },
     configureVitest(ctx: ConfigureVitestContext) {
       const box = () => (globalThis as HostBox)[HOST_REGISTRY_KEY];
@@ -134,10 +133,11 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
             .catch(() => {})
             .then(async () => {
               await current.host.redeploy();
+              const homeNamespace = current.homeNamespace ?? options.homeNamespace;
               ctx.project.provide?.("pactToolbox", {
                 handle: current.host.handle,
                 isolation: current.isolation ?? options.isolation ?? "test",
-                homeNamespace: current.homeNamespace ?? options.homeNamespace ?? "home",
+                ...(homeNamespace !== undefined && { homeNamespace }),
               });
             })
             .catch((err: unknown) => {

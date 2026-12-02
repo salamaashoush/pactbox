@@ -3,6 +3,7 @@
 //! planned, prepared, sent and got back. Signed commands and results are
 //! public on chain; the journal holds no secret.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use kda_chainweb_version::ChainId;
@@ -16,6 +17,11 @@ pub enum Record {
   Network {
     network_id: String,
     genesis: String,
+  },
+  /// Resolved namespace bindings (home namespace -> deployed target
+  /// namespace, including derived principal namespaces).
+  Namespaces {
+    namespaces: BTreeMap<String, String>,
   },
   Plan {
     steps: Vec<(String, String)>,
@@ -89,6 +95,13 @@ impl Record {
         ("type", string("network")),
         ("network-id", string(network_id)),
         ("genesis", string(genesis)),
+      ]),
+      Self::Namespaces { namespaces } => Json::object([
+        ("type", string("namespaces")),
+        (
+          "namespaces",
+          Json::Object(namespaces.iter().map(|(k, v)| (k.clone(), string(v))).collect()),
+        ),
       ]),
       Self::Plan { steps } => Json::object([
         ("type", string("plan")),
@@ -192,6 +205,19 @@ impl Record {
         network_id: text("network-id")?,
         genesis: text("genesis")?,
       }),
+      "namespaces" => {
+        let Some(Json::Object(map)) = v.get("namespaces") else {
+          return Err("no `namespaces`".to_owned());
+        };
+        let mut namespaces = BTreeMap::new();
+        for (k, val) in map {
+          let Some(s) = val.as_str() else {
+            return Err(format!("a malformed namespace target for `{k}`"));
+          };
+          namespaces.insert(k.clone(), s.to_owned());
+        }
+        Ok(Self::Namespaces { namespaces })
+      },
       "plan" => Ok(Self::Plan {
         steps: v
           .get("steps")
@@ -284,6 +310,20 @@ impl Journal {
       Record::Network { network_id, genesis } => Some((network_id.as_str(), genesis.as_str())),
       _ => None,
     })
+  }
+
+  /// The most recent resolved namespace bindings recorded in the journal.
+  #[must_use]
+  pub fn namespaces(&self) -> BTreeMap<String, String> {
+    self
+      .records
+      .iter()
+      .rev()
+      .find_map(|r| match r {
+        Record::Namespaces { namespaces } => Some(namespaces.clone()),
+        _ => None,
+      })
+      .unwrap_or_default()
   }
 
   /// The step's last prepared command on `chain` if no result or refusal

@@ -170,7 +170,13 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
   }
 
   const endpoint = devJson.endpoint.replace(/\/+$/, "");
-  const accountsPayload = JSON.stringify(devJson.accounts);
+  // Expose only the public half of development accounts; never embed plaintext secrets in browser bundles.
+  const publicDevAccounts = devJson.accounts.map((a) => ({
+    name: a.name,
+    account: a.account,
+    public: a.public,
+  }));
+  const accountsPayload = JSON.stringify(publicDevAccounts);
   const endpointJson = JSON.stringify(endpoint);
   const networkIdJson = JSON.stringify(devJson["network-id"]);
 

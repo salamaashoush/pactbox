@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 
 import { type ProjectInfo, projectInfo } from "@pact-toolbox/toolchain";
@@ -46,6 +47,48 @@ export interface CompilationLike {
 export interface CompilerPlugin {
   readonly name: string;
   apply(compiler: CompilerLike): void;
+}
+
+/** Returns true when `@pact-toolbox/node` is resolvable from `root` or the current process. */
+export function canResolveNodeRuntime(root?: string): boolean {
+  if (root !== undefined) {
+    try {
+      createRequire(join(root, "package.json")).resolve("@pact-toolbox/node");
+      return true;
+    } catch {
+      // fall through to loader resolution
+    }
+  }
+  try {
+    import.meta.resolve("@pact-toolbox/node");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Shared webpack/rspack plugin that scans emitted production assets for leaked dev secrets. */
+export function createSecretScanPlugin(name: string, devSecrets: readonly string[]): CompilerPlugin {
+  return {
+    name,
+    apply(compiler: CompilerLike) {
+      compiler.hooks.thisCompilation?.tap(name, (compilation: CompilationLike) => {
+        compilation.hooks?.processAssets?.tap({ name, stage: 5000 }, (assets) => {
+          const outputs: OutputFile[] = [];
+          for (const [file, asset] of Object.entries(assets)) {
+            const raw = asset.source();
+            const content = typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8");
+            outputs.push({ file, content });
+          }
+          try {
+            scanOutputsForDevSecrets(outputs, devSecrets);
+          } catch (err) {
+            compilation.errors.push(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+      });
+    },
+  };
 }
 
 export function writeGeneratedVirtuals(
@@ -157,7 +200,7 @@ export function createCompilerPlugin(
       }
       compiler.options.resolve.alias[VIRTUAL_NETWORK_ID] = networkPath;
       compiler.options.resolve.alias[VIRTUAL_DEV_WALLET_ID] = devWalletPath;
-      if (isNodeTarget(compiler.options.target) && project.codegenRuntime === "wasm") {
+      if (isNodeTarget(compiler.options.target) && project.codegenRuntime === "wasm" && canResolveNodeRuntime(project.root)) {
         compiler.options.resolve.alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
       }
 
@@ -209,24 +252,7 @@ export function createCompilerPlugin(
 
       // Production secret scan over every emitted asset (PROCESS_ASSETS_STAGE_REPORT = 5000).
       if (!isDev) {
-        compiler.hooks.thisCompilation?.tap(`pact-toolbox:${bundler}:scan`, (compilation) => {
-          compilation.hooks?.processAssets?.tap(
-            { name: `pact-toolbox:${bundler}:scan`, stage: 5000 },
-            (assets) => {
-              const outputs: OutputFile[] = [];
-              for (const [file, asset] of Object.entries(assets)) {
-                const raw = asset.source();
-                const content = typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8");
-                outputs.push({ file, content });
-              }
-              try {
-                scanOutputsForDevSecrets(outputs, project.devSecrets);
-              } catch (err) {
-                compilation.errors.push(err instanceof Error ? err : new Error(String(err)));
-              }
-            },
-          );
-        });
+        createSecretScanPlugin(`pact-toolbox:${bundler}:scan`, project.devSecrets).apply(compiler);
       }
     },
   };

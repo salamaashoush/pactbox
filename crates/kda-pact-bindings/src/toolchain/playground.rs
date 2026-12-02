@@ -332,7 +332,12 @@ impl Playground {
           let text = val["result"]
             .as_str()
             .ok_or_else(|| BindingError::value("answer.result: expected JSON string"))?;
-          let parsed = CommandResult::from_json(text).map_err(|e| BindingError::toolchain(e.to_string()))?;
+          let parsed = if Json::parse(text).is_some_and(|j| j.get("preflightResult").is_some()) {
+            CommandResult::from_preflight_json(text)
+          } else {
+            CommandResult::from_json(text)
+          }
+          .map_err(|e| BindingError::toolchain(e.to_string()))?;
           Response::Local(Ok(Box::new(parsed)))
         } else {
           let err = val["error"].as_str().unwrap_or("local request failed").to_owned();
@@ -1062,7 +1067,12 @@ impl Playground {
   pub fn check(&mut self, path: &Js, text: &Js) -> Result<Js> {
     let path = path.text("path")?;
     let text = text.text("text")?;
-    let analysis = check::analyze(path, text, &FileHost(&self.files));
+    let target = TargetModules::development(&prelude()).ok();
+    let host = FileHost {
+      files: &self.files,
+      target: target.as_ref(),
+    };
+    let analysis = check::analyze(path, text, &host);
     let diagnostics: Vec<Value> = analysis
       .diagnostics
       .iter()
@@ -1113,7 +1123,10 @@ impl Playground {
     };
     let (generated, errors) = generate(
       &project,
-      &FileHost(&self.files),
+      &FileHost {
+        files: &self.files,
+        target: None,
+      },
       &BTreeSet::new(),
       kda_pact_codegen::Options { declared_only, runtime },
     );
@@ -1717,13 +1730,10 @@ fn target_modules_with_deps(deps: &Js) -> std::result::Result<TargetModules, Str
     return Ok(host);
   }
   let pairs = deps.strings("deps").map_err(|e| e.message)?;
-  // Analyze dependencies in up to 3 passes so modules that depend on other
-  // fetched dependencies resolve cleanly regardless of map iteration order.
+  // Iterate to a fixed point so arbitrarily deep dependency chains resolve
+  // regardless of map iteration order.
   let mut remaining: Vec<(String, String)> = pairs.into_iter().collect();
-  for _ in 0..3 {
-    if remaining.is_empty() {
-      break;
-    }
+  while !remaining.is_empty() {
     let mut next_remaining = Vec::new();
     let mut progressed = false;
     for (mod_name, code) in remaining {
@@ -1895,16 +1905,19 @@ fn config(files: &Memory) -> ReplConfig {
   }
 }
 
-/// The check's view of the workspace: its files, and no deployed modules.
-struct FileHost<'a>(&'a Memory);
+/// The check's view of the workspace: its files, plus optional prelude modules.
+struct FileHost<'a> {
+  files: &'a Memory,
+  target: Option<&'a TargetModules>,
+}
 
 impl check::Host for FileHost<'_> {
-  fn module(&self, _: &ModuleName) -> Option<ModuleData> {
-    None
+  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
+    self.target.and_then(|t| t.module(name))
   }
 
   fn read(&self, path: &str) -> Option<Arc<str>> {
-    self.0.read(path).ok().map(Arc::from)
+    self.files.read(path).ok().map(Arc::from)
   }
 }
 
@@ -2013,7 +2026,7 @@ fn progress(record: &Record) -> Option<Value> {
       v["detail"] = Value::from(message.as_str());
       v
     },
-    Record::Network { .. } | Record::Plan { .. } => return None,
+    Record::Network { .. } | Record::Namespaces { .. } | Record::Plan { .. } => return None,
   })
 }
 
@@ -2047,7 +2060,8 @@ fn deploy_setup(
       NetworkKind::Remote(remote) => {
         let chains = match &remote.chains {
           Chains::Only(ids) => ids.iter().map(|c| c.0).collect(),
-          Chains::All => (0..20).collect(),
+          Chains::All => ChainwebVersion::by_name(&remote.network_id)
+            .map_or_else(|| (0..20).collect(), |v| v.graph.chains().map(|c| c.0).collect()),
         };
         (
           "remote",
@@ -2412,10 +2426,13 @@ fn typed(ty: Option<&Type>, text: &str) -> std::result::Result<PactValue, String
       "false" => PactValue::Bool(false),
       _ => return Err(format!("{text:?} is neither true nor false")),
     },
-    Some(Type::Prim(PrimType::Time)) => PactValue::Time(
-      Time::parse("%Y-%m-%dT%H:%M:%SZ", text.trim())
-        .ok_or_else(|| format!("{text:?} is not a time such as 2024-01-01T00:00:00Z"))?,
-    ),
+    Some(Type::Prim(PrimType::Time)) => {
+      let trimmed = text.trim();
+      let parsed = Time::parse("%Y-%m-%dT%H:%M:%S%QZ", trimmed)
+        .or_else(|| Time::parse("%Y-%m-%dT%H:%M:%S%Q%z", trimmed))
+        .ok_or_else(|| format!("{text:?} is not a time such as 2024-01-01T00:00:00Z"))?;
+      PactValue::Time(parsed)
+    },
     _ => {
       let json = Json::parse(text).ok_or_else(|| format!("{text:?} is not JSON"))?;
       PactValue::from_json(&json).ok_or_else(|| format!("{text:?} is not a Pact value"))?

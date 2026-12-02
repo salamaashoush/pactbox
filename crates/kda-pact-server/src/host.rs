@@ -58,7 +58,9 @@ impl HostAccount {
 pub struct HostInfo {
   pub network_id: String,
   pub chains: Vec<u32>,
+  pub home_namespace: Option<String>,
   pub namespace: Option<String>,
+  pub bindings: BTreeMap<String, String>,
   pub accounts: Vec<HostAccount>,
 }
 
@@ -145,7 +147,7 @@ impl Host {
   }
 
   /// The JSON handle handed from global setup to test workers:
-  /// `{ control, networkId, chains, namespace, accounts }`.
+  /// `{ control, networkId, chains, homeNamespace, namespace, bindings, accounts }`.
   #[must_use]
   pub fn handle_json(&self) -> String {
     let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -158,11 +160,28 @@ impl Host {
         Json::Array(info.chains.iter().map(|c| Json::Number(c.to_string())).collect()),
       ),
       (
+        "homeNamespace",
+        info
+          .home_namespace
+          .as_ref()
+          .map_or(Json::Null, |ns| Json::String(ns.clone())),
+      ),
+      (
         "namespace",
         info
           .namespace
           .as_ref()
           .map_or(Json::Null, |ns| Json::String(ns.clone())),
+      ),
+      (
+        "bindings",
+        Json::Object(
+          info
+            .bindings
+            .iter()
+            .map(|(k, v)| (k.clone(), Json::String(v.clone())))
+            .collect(),
+        ),
       ),
       (
         "accounts",
@@ -178,8 +197,11 @@ impl Host {
   pub fn redeploy(&self, new_base: NetworkSnapshot, namespace: Option<String>) {
     let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
     guard.base = new_base;
-    if namespace.is_some() {
-      guard.info.namespace = namespace;
+    if let Some(ns) = namespace {
+      if let Some(home) = guard.info.home_namespace.clone() {
+        guard.info.bindings.insert(home, ns.clone());
+      }
+      guard.info.namespace = Some(ns);
     }
     guard.generation += 1;
     guard.workers.clear();
@@ -413,11 +435,28 @@ fn lease_ok(url: &str, info: &HostInfo, base_snapshot: SnapshotId, generation: u
       Json::Array(info.chains.iter().map(|c| Json::Number(c.to_string())).collect()),
     ),
     (
+      "homeNamespace",
+      info
+        .home_namespace
+        .as_ref()
+        .map_or(Json::Null, |ns| Json::String(ns.clone())),
+    ),
+    (
       "namespace",
       info
         .namespace
         .as_ref()
         .map_or(Json::Null, |ns| Json::String(ns.clone())),
+    ),
+    (
+      "bindings",
+      Json::Object(
+        info
+          .bindings
+          .iter()
+          .map(|(k, v)| (k.clone(), Json::String(v.clone())))
+          .collect(),
+      ),
     ),
     (
       "accounts",

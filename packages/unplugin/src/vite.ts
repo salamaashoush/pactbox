@@ -10,6 +10,7 @@ import {
   VIRTUAL_NETWORK_ID,
 } from "./types.js";
 import { readDevJson, renderDevWalletModule, renderNetworkModule } from "./virtual.js";
+import { canResolveNodeRuntime } from "./webpack-core.js";
 
 export interface VitePluginLike {
   readonly name: string;
@@ -86,7 +87,7 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
         root = userConfig.root;
       }
       const project = getProject();
-      if (project.codegenRuntime !== "wasm") return;
+      if (project.codegenRuntime !== "wasm" || !canResolveNodeRuntime(project.root)) return;
       return {
         environments: {
           ssr: {
@@ -194,7 +195,9 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
           devJson: mode === "dev" ? (session?.devJson() ?? readDevJson(project.root)) : null,
           ...(options.network !== undefined && { network: options.network }),
           ...(options.allowLocal !== undefined && { allowLocal: options.allowLocal }),
-          ...(isServerEnv && project.codegenRuntime === "wasm" && { runtimePkg: "@pact-toolbox/node" }),
+          ...(isServerEnv &&
+            project.codegenRuntime === "wasm" &&
+            canResolveNodeRuntime(project.root) && { runtimePkg: "@pact-toolbox/node" }),
         });
       }
       if (id === RESOLVED_DEV_WALLET_ID) {

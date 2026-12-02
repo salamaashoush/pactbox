@@ -610,7 +610,7 @@ pub fn retype(value: &Js, descriptor: &Js, member_ref: &Js) -> Result<Js> {
 /// # Errors
 ///
 /// A descriptor without the capability, or events that are not Pact's.
-pub fn match_events(events: &Js, descriptor: &Js, capability: &Js) -> Result<Js> {
+pub fn match_events(events: &Js, descriptor: &Js, capability: &Js, options: &Js) -> Result<Js> {
   let reference = Js::object([
     ("descriptor", descriptor.clone()),
     ("kind", Js::string("capability")),
@@ -618,12 +618,34 @@ pub fn match_events(events: &Js, descriptor: &Js, capability: &Js) -> Result<Js>
   ]);
   let (descriptor, name, _) = member(&reference, "capability")?;
   let params = &described(&descriptor, Kind::Capability, &name)?.params;
+  let bindings = if options.is_nullish() {
+    BTreeMap::new()
+  } else {
+    options.get("bindings").strings("options.bindings")?
+  };
+  let target_at = if options.is_nullish() {
+    None
+  } else {
+    at(options.get("at"), &bindings)?
+  };
+  let expected_qualified: Option<String> = if let Some(m) = target_at {
+    Some(m.to_string())
+  } else {
+    match &descriptor.namespace {
+      DescribedNamespace::Root => Some(descriptor.name.to_string()),
+      DescribedNamespace::Fixed(ns) => Some(format!("{ns}.{}", descriptor.name)),
+      DescribedNamespace::Bound(home) => bindings.get(&**home).map(|ns| format!("{ns}.{}", descriptor.name)),
+    }
+  };
   let none = BTreeMap::new();
   let mut out = Vec::new();
   for (i, e) in events.items("events")?.iter().enumerate() {
     let module = e.get("module").text(&format!("events.{i}.module"))?;
-    let base = module.rsplit_once('.').map_or(module, |(_, m)| m);
-    if e.get("name").as_str() != Some(&*name) || base != &*descriptor.name {
+    let module_matches = match &expected_qualified {
+      Some(expected) => module == expected,
+      None => module.rsplit_once('.').map_or(module, |(_, m)| m) == &*descriptor.name,
+    };
+    if e.get("name").as_str() != Some(&*name) || !module_matches {
       continue;
     }
     let values = e
@@ -893,24 +915,64 @@ mod tests {
     )
     .unwrap();
     assert_eq!(typed, Js::BigInt(12.into()));
-    let events = Js::Array(vec![Js::object([
-      ("name", Js::string("TRANSFER")),
-      ("module", Js::string("coin")),
-      (
-        "params",
-        Js::Array(vec![
-          Js::string("a"),
-          Js::string("b"),
-          Js::object([("decimal", Js::string("1.5"))]),
-        ]),
-      ),
-    ])]);
+    let events = Js::Array(vec![
+      Js::object([
+        ("name", Js::string("TRANSFER")),
+        ("module", Js::string("coin")),
+        (
+          "params",
+          Js::Array(vec![
+            Js::string("a"),
+            Js::string("b"),
+            Js::object([("decimal", Js::string("1.5"))]),
+          ]),
+        ),
+      ]),
+      Js::object([
+        ("name", Js::string("TRANSFER")),
+        ("module", Js::string("fake.coin")),
+        (
+          "params",
+          Js::Array(vec![
+            Js::string("x"),
+            Js::string("y"),
+            Js::object([("decimal", Js::string("9.9"))]),
+          ]),
+        ),
+      ]),
+    ]);
+    // Root `coin` descriptor matches only `coin`, not `fake.coin`.
     assert_eq!(
-      match_events(&events, &Js::string(descriptor), &Js::string("TRANSFER")).unwrap(),
+      match_events(
+        &events,
+        &Js::string(descriptor),
+        &Js::string("TRANSFER"),
+        &Js::Undefined
+      )
+      .unwrap(),
       Js::Array(vec![Js::Array(vec![
         Js::string("a"),
         Js::string("b"),
         Js::string("1.5")
+      ])])
+    );
+    // Explicit `at` matches the target module (`fake.coin`).
+    let at_fake = Js::object([(
+      "at",
+      Js::object([
+        (
+          "refName",
+          Js::object([("namespace", Js::string("fake")), ("name", Js::string("coin"))]),
+        ),
+        ("refSpec", Js::Array(Vec::new())),
+      ]),
+    )]);
+    assert_eq!(
+      match_events(&events, &Js::string(descriptor), &Js::string("TRANSFER"), &at_fake).unwrap(),
+      Js::Array(vec![Js::Array(vec![
+        Js::string("x"),
+        Js::string("y"),
+        Js::string("9.9")
       ])])
     );
   }

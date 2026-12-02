@@ -110,7 +110,9 @@ mod tests {
     HostInfo {
       network_id: "development".to_owned(),
       chains,
+      home_namespace: Some("app".to_owned()),
       namespace: Some(ns.to_owned()),
+      bindings: std::collections::BTreeMap::from([("app".to_owned(), ns.to_owned())]),
       accounts: vec![HostAccount {
         name: "sender00".to_owned(),
         account: ACCOUNTS[0].name.to_owned(),
@@ -178,8 +180,18 @@ mod tests {
     sse.write_all(req.as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
 
-    // Take base snapshot, run fixture (+15.0), take fixture snapshot, run test (+5.0).
-    let snap_reply = post(port, "/dev/snapshot", "{}").await;
+    // Take base snapshot (with browser Origin to verify CORS), run fixture (+15.0), take fixture snapshot, run test (+5.0).
+    let snap_reply = request(
+      port,
+      "POST",
+      "/dev/snapshot",
+      &[
+        ("content-type", "application/json"),
+        ("origin", "http://localhost:5173"),
+      ],
+      "{}",
+    )
+    .await;
     assert_eq!(snap_reply.header("access-control-allow-origin"), Some("*"));
     let s0 = Json::parse(&snap_reply.body).unwrap().get("id").unwrap().to_text();
     send_ok(port, &transfer_cmd(ACCOUNTS[0], "sender01", "15.0", "fix-tx")).await;

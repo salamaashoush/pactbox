@@ -11,11 +11,11 @@ use std::sync::Arc;
 use kda_pact_api::DescribedNamespace;
 use kda_pact_ir::ModuleData;
 use kda_pact_project::{ProjectFiles, TargetModules};
-use kda_pact_repl::check::{Host, analyze_in};
+use kda_pact_repl::check::{Host, Severity, analyze_in};
 use kda_pact_typecheck::ModuleInterface;
 use kda_pact_value::{ModuleName, NamespaceName, Text};
 
-use crate::{CodegenError, Options, index, module};
+use crate::{CodegenError, Options, index_with_types, module};
 
 /// What generation found wrong, each located where it can be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,37 +86,14 @@ pub fn generate(
   };
   let home = NamespaceName(Text::from(config.namespace.as_str()));
   let mut interfaces: Vec<(String, ModuleInterface)> = Vec::new();
-  for file in &project.contracts {
-    let analysis = analyze_in(&file.path, &file.text, &host, Some(&home));
-    // A warning is a module the check could not lower, so it is not
-    // generated either.
-    let mut failed = Vec::new();
-    for d in &analysis.diagnostics {
-      failed.push(d.span.clone());
-      errors.push(ProjectError::Source {
-        file: file.path.clone(),
-        line: d.span.start.line + 1,
-        col: d.span.start.col + 1,
-        message: d.message.clone(),
-      });
-    }
-    for m in analysis.modules {
-      let span = match &m.data {
-        ModuleData::Module(x) => x.span.clone(),
-        ModuleData::Interface(x) => x.span.clone(),
-      };
-      let clean = !failed.iter().any(|s| s.start >= span.start && s.end <= span.end);
-      host.own.insert(m.data.name().clone(), m.data.clone());
-      if clean {
-        let path = match &m.interface.name.namespace {
-          Some(ns) if *ns.0 == *config.namespace => m.interface.name.name.to_string(),
-          Some(ns) => format!("{}/{}", ns.0, m.interface.name.name),
-          None => m.interface.name.name.to_string(),
-        };
-        interfaces.push((path, m.interface));
-      }
-    }
-  }
+  analyze_contracts(
+    project,
+    &config.namespace,
+    &home,
+    &mut host,
+    &mut interfaces,
+    &mut errors,
+  );
   for name in &project.manifest.codegen.modules {
     let parsed = module_name(name);
     let found = target.interface(&parsed).or_else(|| {
@@ -141,19 +118,89 @@ pub fn generate(
     match module(interface, namespace, options) {
       Ok(g) => {
         files.insert(format!("{path}.ts"), g.text);
-        exports.push((g.export, path.clone()));
+        exports.push((g.export, path.clone(), g.schemas));
       },
       Err(e) => errors.push(ProjectError::Codegen(e)),
     }
   }
   exports.sort_by(|a, b| a.1.cmp(&b.1));
-  match index(&exports) {
+  match index_with_types(&exports) {
     Ok(text) => {
       files.insert("index.ts".to_owned(), text);
     },
     Err(e) => errors.push(ProjectError::Codegen(e)),
   }
   (files, errors)
+}
+
+fn contract_output_path(namespace: &str, name: &ModuleName) -> String {
+  match &name.namespace {
+    Some(ns) if *ns.0 == *namespace => name.name.to_string(),
+    Some(ns) => format!("{}/{}", ns.0, name.name),
+    None => name.name.to_string(),
+  }
+}
+
+/// Iterative fixed-point pass so contracts referencing sibling contracts
+/// resolve cleanly regardless of alphabetical file order.
+fn analyze_contracts(
+  project: &ProjectFiles,
+  namespace: &str,
+  home: &NamespaceName,
+  host: &mut Hosts<'_>,
+  interfaces: &mut Vec<(String, ModuleInterface)>,
+  errors: &mut Vec<ProjectError>,
+) {
+  let mut pending: Vec<usize> = (0..project.contracts.len()).collect();
+  while !pending.is_empty() {
+    let mut deferred = Vec::new();
+    let mut progressed = false;
+    for &idx in &pending {
+      let file = &project.contracts[idx];
+      let analysis = analyze_in(&file.path, &file.text, host, Some(home));
+      let has_error = analysis.diagnostics.iter().any(|d| d.severity == Severity::Error);
+      if has_error && pending.len() > 1 {
+        deferred.push(idx);
+        continue;
+      }
+      progressed = true;
+      for m in analysis.modules {
+        host.own.insert(m.data.name().clone(), m.data.clone());
+        interfaces.push((contract_output_path(namespace, &m.interface.name), m.interface));
+      }
+    }
+    if !progressed {
+      for idx in deferred {
+        let file = &project.contracts[idx];
+        let analysis = analyze_in(&file.path, &file.text, host, Some(home));
+        let mut failed = Vec::new();
+        for d in &analysis.diagnostics {
+          if d.severity == Severity::Error {
+            failed.push(d.span.clone());
+            errors.push(ProjectError::Source {
+              file: file.path.clone(),
+              line: d.span.start.line + 1,
+              col: d.span.start.col + 1,
+              message: d.message.clone(),
+            });
+          }
+        }
+        for m in analysis.modules {
+          let span = match &m.data {
+            ModuleData::Module(x) => x.span.clone(),
+            ModuleData::Interface(x) => x.span.clone(),
+          };
+          let clean = !failed.iter().any(|s| s.start >= span.start && s.end <= span.end);
+          host.own.insert(m.data.name().clone(), m.data.clone());
+          if clean {
+            interfaces.push((contract_output_path(namespace, &m.interface.name), m.interface));
+          }
+        }
+      }
+      break;
+    }
+    pending = deferred;
+  }
 }
 
 fn module_name(name: &str) -> ModuleName {

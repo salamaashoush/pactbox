@@ -271,6 +271,12 @@ export interface CommandResult {
   readonly events: readonly PactEvent[];
 }
 
+/** Optional module reference and namespace bindings to disambiguate events by qualified module name. */
+export interface MatchEventsOptions {
+  readonly at?: ModRef | BoundModRef;
+  readonly bindings?: Readonly<Record<string, string>>;
+}
+
 /**
  * The unsigned command a spec describes: `{cmd, hash, sigs}` with a
  * `null` signature per signer. `nowMs` is the host's clock, the
@@ -312,7 +318,7 @@ export declare function decodePayload(cmd: string): DecodedPayload;
 export declare function retype(value: PactValue, descriptor: string, member: MemberRef): unknown;
 
 /** The parameters of each event a capability emitted. */
-export declare function matchEvents(events: readonly PactEvent[], descriptor: string, capability: string): readonly (readonly unknown[])[];
+export declare function matchEvents(events: readonly PactEvent[], descriptor: string, capability: string, options: MatchEventsOptions | undefined): readonly (readonly unknown[])[];
 
 /**
  * A generated module's literal constants, each as its type is

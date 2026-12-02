@@ -45,7 +45,7 @@ export async function ensureWorkerSession(resetIfIsolated = false): Promise<Work
   }
 
   const pending = createWorkerSession(provided.handle, workerId, {
-    homeNamespace: provided.homeNamespace,
+    ...(provided.homeNamespace !== undefined && { homeNamespace: provided.homeNamespace }),
   }).finally(() => {
     if (state[SESSION_PROMISE_KEY] === pending) {
       state[SESSION_PROMISE_KEY] = undefined;

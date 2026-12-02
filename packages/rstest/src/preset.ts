@@ -1,43 +1,33 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  VIRTUAL_DEV_WALLET_ID,
+  VIRTUAL_NETWORK_ID,
+  renderTestVirtualDevWallet,
+  renderTestVirtualNetwork,
+} from "@pact-toolbox/test";
+
 import { OPTIONS_ENV, type PactToolboxRstestOptions } from "./types.js";
 
-const VIRTUAL_NETWORK_ID = "virtual:pact-toolbox/network";
-
-const VIRTUAL_NETWORK_SOURCE = [
-  `import { getActiveNetwork, getActiveWorkerSession } from "@pact-toolbox/test";`,
-  `export const network = new Proxy({}, {`,
-  `  get(_t, prop) { return Reflect.get(getActiveNetwork(), prop); },`,
-  `  has(_t, prop) { return Reflect.has(getActiveNetwork(), prop); },`,
-  `  getPrototypeOf() { return Object.getPrototypeOf(getActiveNetwork()); },`,
-  `  ownKeys() { return Reflect.ownKeys(getActiveNetwork()); },`,
-  `  getOwnPropertyDescriptor(_t, prop) { return Reflect.getOwnPropertyDescriptor(getActiveNetwork(), prop); },`,
-  `});`,
-  `export const networks = { local: network };`,
-  `export const chains = new Proxy([], {`,
-  `  get(_t, prop) { return Reflect.get(getActiveWorkerSession()?.lease.chains ?? [], prop); },`,
-  `  ownKeys() { return Reflect.ownKeys(getActiveWorkerSession()?.lease.chains ?? []); },`,
-  `  getOwnPropertyDescriptor(_t, prop) { return Reflect.getOwnPropertyDescriptor(getActiveWorkerSession()?.lease.chains ?? [], prop); },`,
-  `});`,
-  `export const namespace = null;`,
-  `export const accounts = new Proxy([], {`,
-  `  get(_t, prop) {`,
-  `    const list = (getActiveWorkerSession()?.lease.accounts ?? []).map((a) => ({ name: a.name, account: a.account, publicKey: a.public }));`,
-  `    return Reflect.get(list, prop);`,
-  `  },`,
-  `  ownKeys() { return Reflect.ownKeys(getActiveWorkerSession()?.lease.accounts ?? []); },`,
-  `  getOwnPropertyDescriptor(_t, prop) {`,
-  `    const list = (getActiveWorkerSession()?.lease.accounts ?? []).map((a) => ({ name: a.name, account: a.account, publicKey: a.public }));`,
-  `    return Reflect.getOwnPropertyDescriptor(list, prop);`,
-  `  },`,
-  `});`,
-  `export const onDeployed = () => () => {};`,
-  `export function getNetwork() { return getActiveNetwork(); }`,
-  `export default network;`,
-  "",
-].join("\n");
+function hasNodeRuntime(root?: string): boolean {
+  if (root !== undefined) {
+    try {
+      createRequire(join(root, "package.json")).resolve("@pact-toolbox/node");
+      return true;
+    } catch {
+      // fall through to loader resolution
+    }
+  }
+  try {
+    import.meta.resolve("@pact-toolbox/node");
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 interface RsbuildApiLike {
   modifyEnvironmentConfig?(
@@ -71,13 +61,16 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
   const virtualDir = join(root, ".pact", "rstest");
   mkdirSync(virtualDir, { recursive: true });
   const virtualNetworkPath = join(virtualDir, "network.mjs");
-  writeFileSync(virtualNetworkPath, VIRTUAL_NETWORK_SOURCE);
+  const virtualDevWalletPath = join(virtualDir, "dev-wallet.mjs");
+  writeFileSync(virtualNetworkPath, renderTestVirtualNetwork());
+  writeFileSync(virtualDevWalletPath, renderTestVirtualDevWallet());
 
+  const shouldAliasNode = hasNodeRuntime(root);
   const rsbuildPlugin = {
     name: "pact-toolbox-rstest",
     setup(api: RsbuildApiLike) {
       api.modifyEnvironmentConfig?.((config, ctx) => {
-        if (ctx.config?.output?.target === "web") return config;
+        if (!shouldAliasNode || ctx.config?.output?.target === "web") return config;
         config.resolve ??= {};
         config.resolve.alias = {
           ...config.resolve.alias,
@@ -97,6 +90,7 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
         resolve: {
           alias: {
             [VIRTUAL_NETWORK_ID]: virtualNetworkPath,
+            [VIRTUAL_DEV_WALLET_ID]: virtualDevWalletPath,
           },
         },
       },

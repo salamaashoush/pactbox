@@ -353,6 +353,10 @@ pub struct Engine {
   records: Vec<Record>,
   stopped: bool,
   now: Time,
+  /// Consecutive `/poll` transport failures for the active waiting step.
+  poll_errors: usize,
+  /// Most recent `/poll` transport error message, surfaced if polling fails repeatedly or times out.
+  last_poll_error: Option<String>,
   /// What an upgrade from one module text to another breaks, as found.
   breaks: BTreeMap<(String, String), Result<Vec<String>, String>>,
 }
@@ -477,6 +481,8 @@ impl Engine {
       records,
       stopped: false,
       now,
+      poll_errors: 0,
+      last_poll_error: None,
       breaks: BTreeMap::new(),
     }
   }
@@ -594,6 +600,11 @@ impl Engine {
     self.prepared = true;
     if self.stopped {
       return;
+    }
+    if !self.dry_run && !self.targets.is_empty() && self.journal.namespaces() != self.targets {
+      self.records.push(Record::Namespaces {
+        namespaces: self.targets.clone(),
+      });
     }
     let mut binding = Binding::new();
     for (home, names) in &self.plan.names {
@@ -1288,12 +1299,23 @@ impl Engine {
   }
 
   fn answer_poll(&mut self, chain: ChainId, response: Response) {
+    const MAX_CONSECUTIVE_POLL_ERRORS: usize = 10;
     let name = self.plan.steps[self.step].name.clone();
     let results = match response {
-      Response::Polled(Ok(r)) => r,
+      Response::Polled(Ok(r)) => {
+        self.poll_errors = 0;
+        self.last_poll_error = None;
+        r
+      },
+      Response::Polled(Err(e)) => {
+        self.poll_errors += 1;
+        self.last_poll_error = Some(e);
+        Vec::new()
+      },
       _ => Vec::new(),
     };
     let now = self.now_seconds();
+    let poll_failed = self.poll_errors >= MAX_CONSECUTIVE_POLL_ERRORS;
     for i in 0..self.units.len() {
       if self.units[i].chain != chain {
         continue;
@@ -1317,18 +1339,29 @@ impl Engine {
         let detail = failure(r).map_or(sent.detail, str::to_owned);
         self.units[i].phase = Phase::Done;
         self.push(Outcome::new(&name, chain, status, sent.action, detail).with(sent.gas.or(Some(r.gas)), Some(key)));
-      } else if now - since > RESULT_WAIT {
+      } else if poll_failed {
         self.units[i].phase = Phase::Done;
+        let reason = self.last_poll_error.as_deref().unwrap_or("unknown error");
         self.push(
           Outcome::new(
             &name,
             chain,
             Status::Failed,
             sent.action,
-            "no result yet; it stays in the journal for the next run".to_owned(),
+            format!(
+              "poll failed after {} attempts ({reason}); it stays in the journal for the next run",
+              self.poll_errors
+            ),
           )
           .with(sent.gas, Some(key)),
         );
+      } else if now - since > RESULT_WAIT {
+        self.units[i].phase = Phase::Done;
+        let detail = match &self.last_poll_error {
+          Some(err) => format!("no result yet (last poll error: {err}); it stays in the journal for the next run"),
+          None => "no result yet; it stays in the journal for the next run".to_owned(),
+        };
+        self.push(Outcome::new(&name, chain, Status::Failed, sent.action, detail).with(sent.gas, Some(key)));
       } else {
         self.units[i].phase = Phase::Wait {
           key,
@@ -1337,6 +1370,9 @@ impl Engine {
           attempt: attempt + 1,
         };
       }
+    }
+    if poll_failed {
+      self.poll_errors = 0;
     }
   }
 
@@ -1816,7 +1852,8 @@ impl Engine {
         let mut s = self.signers(Vec::new());
         for (key, caps) in &tx.signers {
           match s.iter_mut().find(|(k, _)| k == key) {
-            Some((_, have)) if !caps.is_empty() => have.extend(caps.iter().cloned()),
+            Some((_, have)) if caps.is_empty() => have.clear(),
+            Some((_, have)) if !have.is_empty() => have.extend(caps.iter().cloned()),
             Some(_) => {},
             None => s.push((key.clone(), caps.clone())),
           }

@@ -7,8 +7,20 @@ declare const process: {
   cwd(): string;
 };
 
+declare interface ImportMeta {
+  resolve(specifier: string): string;
+}
+
 declare module "node:url" {
   export function fileURLToPath(url: string | URL): string;
+}
+
+declare module "node:path" {
+  export function join(...paths: string[]): string;
+}
+
+declare module "node:module" {
+  export function createRequire(filename: string | URL): { resolve(id: string): string };
 }
 
 declare module "vitest" {

@@ -52,6 +52,21 @@ async function healthCheck(endpoint: string): Promise<boolean> {
   }
 }
 
+async function readyCheck(endpoint: string): Promise<"ready" | "not-ready" | "unsupported"> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 400);
+  try {
+    const res = await fetch(`${endpoint.replace(/\/+$/, "")}/dev/ready`, { signal: controller.signal });
+    if (res.ok) return "ready";
+    if (res.status === 404) return "unsupported";
+    return "not-ready";
+  } catch {
+    return "not-ready";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function readLock(root: string): DevLock | null {
   const lockPath = join(root, ".pact", "dev.lock");
   if (!existsSync(lockPath)) return null;
@@ -310,9 +325,12 @@ async function startOrAttach(
     const dev = readDevJson(project.root);
     const currentLock = readLock(project.root);
     const candidate = currentLock?.endpoint ?? dev?.endpoint ?? null;
-    if (watching && candidate && dev && (await healthCheck(candidate))) {
-      endpoint = candidate;
-      break;
+    if (candidate && dev) {
+      const readiness = await readyCheck(candidate);
+      if (readiness === "ready" || (readiness === "unsupported" && watching && (await healthCheck(candidate)))) {
+        endpoint = candidate;
+        break;
+      }
     }
     await new Promise((r) => setTimeout(r, 100));
   }

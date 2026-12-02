@@ -47,6 +47,8 @@ export interface Client {
   spv(descriptor: RequestDescriptor, targetChain: string, options?: CallOptions): Promise<string>;
   /** The node's current cut. */
   cut(options?: CallOptions & { readonly maxHeight?: number }): Promise<unknown>;
+  /** Releases cached native/WASM node client handles held by this client. */
+  close?(): void;
 }
 
 /** How a request goes out; `fetch` unless a test or a host gives another. */
@@ -188,10 +190,20 @@ export function createClient(
       list.push(d.requestKey);
     }
     const found: Record<string, Result> = {};
-    for (const [chain, keys] of byChain) {
-      Object.assign(found, await run(chain, (n) => n.poll(chain, keys), opts.signal));
+    const batches = await Promise.all(
+      [...byChain.entries()].map(([chain, keys]) => run(chain, (n) => n.poll(chain, keys), opts.signal)),
+    );
+    for (const batch of batches) {
+      Object.assign(found, batch);
     }
     return found;
+  };
+
+  const close = (): void => {
+    for (const n of nodes.values()) {
+      (n as { free?: () => void }).free?.();
+    }
+    nodes.clear();
   };
 
   return {
@@ -216,12 +228,14 @@ export function createClient(
         group.cmds.push(c);
       }
       const sent = new Array<RequestDescriptor>(list.length);
-      for (const [chain, group] of byChain) {
-        const descs = (await run(chain, (n) => n.send(chain, group.cmds), opts.signal)) as RequestDescriptor[];
-        for (let j = 0; j < group.indices.length; j++) {
-          sent[group.indices[j]!] = descs[j]!;
-        }
-      }
+      await Promise.all(
+        [...byChain.entries()].map(async ([chain, group]) => {
+          const descs = (await run(chain, (n) => n.send(chain, group.cmds), opts.signal)) as RequestDescriptor[];
+          for (let j = 0; j < group.indices.length; j++) {
+            sent[group.indices[j]!] = descs[j]!;
+          }
+        }),
+      );
       return sent;
     },
     status,
@@ -249,6 +263,7 @@ export function createClient(
     async cut(opts = {}) {
       return run("0", (n) => n.cut(opts.maxHeight ?? null), opts.signal);
     },
+    close,
   };
 }
 

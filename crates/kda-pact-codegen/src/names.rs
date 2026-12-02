@@ -4,31 +4,44 @@
 use std::fmt::Write as _;
 
 /// `get-balance` as `getBalance`: the words after the first start upper
-/// case, the rest of each word kept as written.
+/// case, the rest of each word kept as written. Leading digits and
+/// TypeScript reserved words are made valid identifiers.
 pub(crate) fn camel(name: &str) -> String {
-  join(name, |i, word| if i == 0 { word.to_owned() } else { upper_first(word) })
+  let raw = join(name, |i, word| if i == 0 { word.to_owned() } else { upper_first(word) });
+  sanitize_ident(raw)
 }
 
-/// `coin-schema` as `CoinSchema`.
+/// `coin-schema` as `CoinSchema`. Leading digits and TypeScript reserved
+/// words are made valid identifiers.
 pub(crate) fn pascal(name: &str) -> String {
-  join(name, |_, word| upper_first(word))
+  let raw = join(name, |_, word| upper_first(word));
+  sanitize_ident(raw)
 }
 
 /// A capability's name in its own case, each break an underscore:
 /// `TRANSFER-XCHAIN` as `TRANSFER_XCHAIN`.
 pub(crate) fn capability(name: &str) -> String {
-  words(name).collect::<Vec<_>>().join("_")
+  let raw = words(name).collect::<Vec<_>>().join("_");
+  sanitize_ident(raw)
 }
 
 /// A parameter's name: camel case, with `_` after a word TypeScript
 /// reserves.
 pub(crate) fn parameter(name: &str) -> String {
-  let camel = camel(name);
-  if RESERVED.contains(&camel.as_str()) {
-    format!("{camel}_")
-  } else {
-    camel
+  camel(name)
+}
+
+fn sanitize_ident(mut ident: String) -> String {
+  if ident.is_empty() {
+    return ident;
   }
+  if ident.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+    ident.insert(0, '_');
+  }
+  if RESERVED.contains(&ident.as_str()) {
+    ident.push('_');
+  }
+  ident
 }
 
 /// A property key: the name itself when it is an identifier, else quoted.

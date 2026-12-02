@@ -1,13 +1,12 @@
 import { type ProjectInfo, projectInfo } from "@pact-toolbox/toolchain";
 
-import { type OutputFile, scanOutputsForDevSecrets } from "./scan.js";
 import { type DevSession, ensureDevSession } from "./session.js";
 import {
   type PactToolboxPluginOptions,
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
 } from "./types.js";
-import { type CompilationLike, type CompilerLike, writeGeneratedVirtuals } from "./webpack-core.js";
+import { canResolveNodeRuntime, createSecretScanPlugin, writeGeneratedVirtuals } from "./webpack-core.js";
 
 export interface RsbuildPluginLike {
   readonly name: string;
@@ -49,12 +48,18 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
     name: "pact-toolbox:rsbuild",
 
     setup(api) {
+      // `rsbuild preview` only serves an already-built `dist/` folder: do not
+      // demand `PACT_NETWORK` or rewrite virtual modules.
+      if (api.context.action === "preview") return;
+
       const root = options.root ?? api.context.rootPath ?? process.cwd();
       const project: ProjectInfo = projectInfo(root);
       const isDevMode = () => api.context.action === "dev";
       const currentMode = (): "dev" | "prod" => (isDevMode() ? "dev" : "prod");
+      const hasNode = canResolveNodeRuntime(project.root);
       let session: DevSession | null = null;
       let unsubDeployed: (() => void) | null = null;
+      let unsubFailed: (() => void) | null = null;
 
       // Ensure virtual module files exist before Rsbuild resolves imports.
       let virtuals = writeGeneratedVirtuals(project, "rsbuild", currentMode(), options);
@@ -66,7 +71,7 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
         unsubDeployed = session.onDeployed(() => {
           virtuals = writeGeneratedVirtuals(project, "rsbuild", "dev", options, session?.devJson() ?? null);
         });
-        session.onFailed((ev) => {
+        unsubFailed = session.onFailed((ev) => {
           const loc = ev.file ? `${ev.file}:${ev.line ?? 1}:${ev.column ?? 1}: ` : "";
           console.error(`[pact] deploy failed: ${loc}${ev.message}`);
         });
@@ -75,6 +80,8 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
       api.onCloseDevServer?.(async () => {
         unsubDeployed?.();
         unsubDeployed = null;
+        unsubFailed?.();
+        unsubFailed = null;
         if (session?.owned) {
           await session.close();
           session = null;
@@ -84,6 +91,8 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
       api.onExit?.(() => {
         unsubDeployed?.();
         unsubDeployed = null;
+        unsubFailed?.();
+        unsubFailed = null;
         if (session?.owned) {
           session.killSync();
           session = null;
@@ -101,7 +110,7 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
             : {};
         alias[VIRTUAL_NETWORK_ID] = virtuals.networkPath;
         alias[VIRTUAL_DEV_WALLET_ID] = virtuals.devWalletPath;
-        if (isNode && project.codegenRuntime === "wasm") {
+        if (isNode && project.codegenRuntime === "wasm" && hasNode) {
           alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
         }
         config.resolve = { ...resolve, alias };
@@ -127,36 +136,14 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
             : {};
         alias[VIRTUAL_NETWORK_ID] = virtuals.networkPath;
         alias[VIRTUAL_DEV_WALLET_ID] = virtuals.devWalletPath;
-        if (ctx?.target === "node" && project.codegenRuntime === "wasm") {
+        if (ctx?.target === "node" && project.codegenRuntime === "wasm" && hasNode) {
           alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
         }
         config.resolve = { ...resolve, alias };
 
         if (!isDevMode()) {
           const plugins = Array.isArray(config.plugins) ? [...config.plugins] : [];
-          plugins.push({
-            name: "pact-toolbox:rsbuild:scan",
-            apply(compiler: CompilerLike) {
-              compiler.hooks.thisCompilation?.tap("pact-toolbox:rsbuild:scan", (compilation: CompilationLike) => {
-                compilation.hooks?.processAssets?.tap(
-                  { name: "pact-toolbox:rsbuild:scan", stage: 5000 },
-                  (assets) => {
-                    const outputs: OutputFile[] = [];
-                    for (const [file, asset] of Object.entries(assets)) {
-                      const raw = asset.source();
-                      const content = typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8");
-                      outputs.push({ file, content });
-                    }
-                    try {
-                      scanOutputsForDevSecrets(outputs, project.devSecrets);
-                    } catch (err) {
-                      compilation.errors.push(err instanceof Error ? err : new Error(String(err)));
-                    }
-                  },
-                );
-              });
-            },
-          });
+          plugins.push(createSecretScanPlugin("pact-toolbox:rsbuild:scan", project.devSecrets));
           config.plugins = plugins;
         }
         return config;

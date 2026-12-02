@@ -44,6 +44,10 @@ declare module "node:url" {
   export function fileURLToPath(url: string | URL): string;
 }
 
+declare module "node:module" {
+  export function createRequire(filename: string | URL): { resolve(id: string): string };
+}
+
 declare module "node:child_process" {
   export interface ReadableLike {
     on(event: "data", listener: (chunk: Buffer) => void): void;

@@ -62,7 +62,7 @@ impl TestHost {
     let base_snapshot = net
       .snapshot()
       .ok_or_else(|| Error::from_reason("base test network must be in memory"))?;
-    let info = build_host_info(&files, net_cfg, &graph, namespace);
+    let info = build_host_info(&files, net_cfg, &graph, namespace, &journal);
     let host = BlockingHost::start(base_snapshot.clone(), info).map_err(|e| Error::from_reason(e.to_string()))?;
 
     Ok(Self {
@@ -296,8 +296,19 @@ fn build_host_info(
   net_cfg: &kda_pact_project::Network,
   graph: &ChainGraph,
   namespace: Option<String>,
+  journal: &Journal,
 ) -> HostInfo {
   let project_name = files.manifest.project.as_ref().map_or("", |p| p.name.as_str());
+  let home_namespace = files.manifest.project.as_ref().map(|p| p.namespace.clone());
+  let mut bindings = journal.namespaces();
+  if let (Some(home), Some(ns)) = (&home_namespace, &namespace) {
+    bindings.entry(home.clone()).or_insert_with(|| ns.clone());
+  }
+  for (alias, target) in &net_cfg.bind {
+    if let NamespaceTarget::Name(n) = target {
+      bindings.entry(alias.clone()).or_insert_with(|| n.clone());
+    }
+  }
   let mut accounts: Vec<HostAccount> = ACCOUNTS
     .iter()
     .map(|a| HostAccount {
@@ -320,7 +331,9 @@ fn build_host_info(
   HostInfo {
     network_id: "development".to_owned(),
     chains: graph.chains().map(|c| c.0).collect(),
+    home_namespace,
     namespace,
+    bindings,
     accounts,
   }
 }
@@ -356,45 +369,10 @@ pub fn project_info(root: String) -> napi::Result<String> {
     for dev in dev_accounts(project_name, net_cfg) {
       secrets.insert(dev.secret);
     }
-    let (local, network_id, url, chains) = match &net_cfg.kind {
-      NetworkKind::Local(l) => (
-        true,
-        "development".to_owned(),
-        format!("http://127.0.0.1:{}", l.port),
-        l.chains.chains().map(|c| c.0).collect::<Vec<_>>(),
-      ),
-      NetworkKind::Remote(r) => {
-        let chains = match &r.chains {
-          Chains::Only(ids) => ids.iter().map(|c| c.0).collect(),
-          Chains::All => {
-            ChainwebVersion::by_name(&r.network_id).map_or_else(|| vec![0], |v| v.graph.chains().map(|c| c.0).collect())
-          },
-        };
-        (false, r.network_id.clone(), r.url.clone(), chains)
-      },
-    };
-    let resolved_ns = resolve_namespace(&project_root, net_name, local, &net_cfg.namespace);
-    let mut bindings = BTreeMap::new();
-    if let (Some(home), Some(ns)) = (&home_namespace, &resolved_ns) {
-      bindings.insert(home.clone(), Json::String(ns.clone()));
-    }
-    for (alias, target) in &net_cfg.bind {
-      if let NamespaceTarget::Name(n) = target {
-        bindings.insert(alias.clone(), Json::String(n.clone()));
-      }
-    }
-    let mut entry = BTreeMap::new();
-    entry.insert("name".to_owned(), Json::String(net_name.clone()));
-    entry.insert("local".to_owned(), Json::Bool(local));
-    entry.insert("networkId".to_owned(), Json::String(network_id));
-    entry.insert("url".to_owned(), Json::String(url));
-    entry.insert(
-      "chains".to_owned(),
-      Json::Array(chains.into_iter().map(|c| Json::Number(c.to_string())).collect()),
+    networks_map.insert(
+      net_name.clone(),
+      build_network_entry(&project_root, net_name, net_cfg, home_namespace.as_deref()),
     );
-    entry.insert("namespace".to_owned(), resolved_ns.map_or(Json::Null, Json::String));
-    entry.insert("bindings".to_owned(), Json::Object(bindings));
-    networks_map.insert(net_name.clone(), Json::Object(entry));
   }
 
   let mut out = BTreeMap::new();
@@ -427,17 +405,91 @@ pub fn project_info(root: String) -> napi::Result<String> {
   Ok(Json::Object(out).to_text())
 }
 
-fn resolve_namespace(root: &Path, network: &str, local: bool, target: &NamespaceTarget) -> Option<String> {
+fn build_network_entry(
+  project_root: &Path,
+  net_name: &str,
+  net_cfg: &kda_pact_project::Network,
+  home_namespace: Option<&str>,
+) -> Json {
+  let (local, network_id, url, chains) = match &net_cfg.kind {
+    NetworkKind::Local(l) => (
+      true,
+      "development".to_owned(),
+      format!("http://127.0.0.1:{}", l.port),
+      l.chains.chains().map(|c| c.0).collect::<Vec<_>>(),
+    ),
+    NetworkKind::Remote(r) => {
+      let chains = match &r.chains {
+        Chains::Only(ids) => ids.iter().map(|c| c.0).collect(),
+        Chains::All => {
+          ChainwebVersion::by_name(&r.network_id).map_or_else(|| vec![0], |v| v.graph.chains().map(|c| c.0).collect())
+        },
+      };
+      (false, r.network_id.clone(), r.url.clone(), chains)
+    },
+  };
+  let journal = load_journal(project_root, net_name, local);
+  let journal_ns = journal.as_ref().map(Journal::namespaces).unwrap_or_default();
+  let resolved_ns = resolve_namespace(home_namespace, &net_cfg.namespace, journal.as_ref(), &journal_ns);
+  let mut bindings = BTreeMap::new();
+  for (alias, target) in &journal_ns {
+    bindings.insert(alias.clone(), Json::String(target.clone()));
+  }
+  if let (Some(home), Some(ns)) = (home_namespace, &resolved_ns) {
+    bindings.insert(home.to_owned(), Json::String(ns.clone()));
+  }
+  for (alias, target) in &net_cfg.bind {
+    match target {
+      NamespaceTarget::Name(n) => {
+        bindings.insert(alias.clone(), Json::String(n.clone()));
+      },
+      NamespaceTarget::Principal { .. } => {
+        if let Some(resolved) = journal_ns.get(alias) {
+          bindings.insert(alias.clone(), Json::String(resolved.clone()));
+        }
+      },
+    }
+  }
+  let mut entry = BTreeMap::new();
+  entry.insert("name".to_owned(), Json::String(net_name.to_owned()));
+  entry.insert("local".to_owned(), Json::Bool(local));
+  entry.insert("networkId".to_owned(), Json::String(network_id));
+  entry.insert("url".to_owned(), Json::String(url));
+  entry.insert(
+    "chains".to_owned(),
+    Json::Array(chains.into_iter().map(|c| Json::Number(c.to_string())).collect()),
+  );
+  entry.insert("namespace".to_owned(), resolved_ns.map_or(Json::Null, Json::String));
+  entry.insert("bindings".to_owned(), Json::Object(bindings));
+  Json::Object(entry)
+}
+
+fn load_journal(root: &Path, network: &str, local: bool) -> Option<Journal> {
+  let dir = if local {
+    root.join(".pact").join("deployments").join(network)
+  } else {
+    root.join("deployments").join(network)
+  };
+  let raw = std::fs::read_to_string(dir.join("journal.jsonl")).ok()?;
+  Journal::parse(&raw).ok()
+}
+
+fn resolve_namespace(
+  home: Option<&str>,
+  target: &NamespaceTarget,
+  journal: Option<&Journal>,
+  journal_ns: &BTreeMap<String, String>,
+) -> Option<String> {
   match target {
     NamespaceTarget::Name(n) => Some(n.clone()),
     NamespaceTarget::Principal { .. } => {
-      let dir = if local {
-        root.join(".pact").join("deployments").join(network)
-      } else {
-        root.join("deployments").join(network)
-      };
-      let raw = std::fs::read_to_string(dir.join("journal.jsonl")).ok()?;
-      let journal = Journal::parse(&raw).ok()?;
+      if let Some(h) = home
+        && let Some(resolved) = journal_ns.get(h)
+      {
+        return Some(resolved.clone());
+      }
+      // Fallback for journals recorded before `Record::Namespaces` existed.
+      let journal = journal?;
       for record in journal.records.iter().rev() {
         if let Record::Result {
           step, ok: true, result, ..

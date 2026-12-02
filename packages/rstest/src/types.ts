@@ -18,7 +18,7 @@ export interface PactToolboxRstestOptions {
 export interface PactToolboxHostEnv {
   readonly handle: HostHandle;
   readonly isolation: IsolationMode;
-  readonly homeNamespace: string;
+  readonly homeNamespace?: string;
 }
 
 export const OPTIONS_ENV = "PACT_TOOLBOX_RSTEST_OPTIONS";

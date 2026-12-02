@@ -86,6 +86,8 @@ impl std::error::Error for CodegenError {}
 pub struct Generated {
   /// The name the file exports the module as.
   pub export: String,
+  /// Exported TypeScript schema interface names declared in this file.
+  pub schemas: Vec<String>,
   pub text: String,
   pub descriptor: ModuleDescriptor,
 }
@@ -170,8 +172,15 @@ pub fn module(
     );
   }
   out.push_str(&body);
+  let schema_names: Vec<String> = interface
+    .members
+    .iter()
+    .filter(|m| matches!(m.kind, MemberKind::Schema(_)))
+    .map(|m| schemas[&m.name].clone())
+    .collect();
   Ok(Generated {
     export,
+    schemas: schema_names,
     text: out,
     descriptor,
   })
@@ -184,15 +193,48 @@ pub fn module(
 ///
 /// Two modules exported under one name.
 pub fn index(files: &[(String, String)]) -> Result<String, CodegenError> {
+  let with_types: Vec<(String, String, Vec<String>)> = files
+    .iter()
+    .map(|(export, path)| (export.clone(), path.clone(), Vec::new()))
+    .collect();
+  index_with_types(&with_types)
+}
+
+/// Like [`index`], also re-exporting each module's non-colliding schema
+/// interface types from `index.ts`.
+///
+/// # Errors
+///
+/// Two modules exported under one name.
+pub fn index_with_types(files: &[(String, String, Vec<String>)]) -> Result<String, CodegenError> {
   let mut out = format!("{HEADER}\n\n");
   let mut seen = Names::new("index.ts");
-  for (export, path) in files {
+  let mut type_counts: BTreeMap<&str, usize> = BTreeMap::new();
+  for (_, _, schemas) in files {
+    for schema in schemas {
+      *type_counts.entry(schema.as_str()).or_insert(0) += 1;
+    }
+  }
+  for (export, path, schemas) in files {
     seen.claim(export, path)?;
     let _ = writeln!(
       out,
       "export {{ {export} }} from {};",
       names::quoted(&format!("./{path}.js"))
     );
+    let unique_types: Vec<&str> = schemas
+      .iter()
+      .map(String::as_str)
+      .filter(|s| type_counts.get(s).copied().unwrap_or(0) == 1 && *s != export.as_str())
+      .collect();
+    if !unique_types.is_empty() {
+      let _ = writeln!(
+        out,
+        "export type {{ {} }} from {};",
+        unique_types.join(", "),
+        names::quoted(&format!("./{path}.js"))
+      );
+    }
   }
   Ok(out)
 }

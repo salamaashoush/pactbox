@@ -90,7 +90,7 @@ export function accounts(network: Network, options: AccountOptions = {}): Accoun
     };
     let failed = false;
     try {
-      return await drive(observed, send, options.signal, options.sign);
+      return await drive(observed, send, options.signal, options.sign, clock);
     } catch (e) {
       failed = true;
       throw e;

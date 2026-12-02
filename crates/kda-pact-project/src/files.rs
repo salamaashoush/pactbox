@@ -171,8 +171,9 @@ fn read(path: &Path) -> Result<String, LoadError> {
 }
 
 /// Every file under `dir`, relative to `root`, skipping hidden entries
-/// (`.git`, `.pact`) and the deploy journals.
+/// (`.git`, `.pact`), build/dependency trees, and deploy journals.
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), LoadError> {
+  const IGNORED_DIRS: &[&str] = &["node_modules", "target", "dist", "deployments", "build", "coverage"];
   let io = |error| LoadError::Io {
     path: dir.to_path_buf(),
     error,
@@ -187,6 +188,9 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), LoadError>
     let path = entry.path();
     let kind = entry.file_type().map_err(io)?;
     if kind.is_dir() {
+      if IGNORED_DIRS.contains(&name.as_ref()) {
+        continue;
+      }
       walk(root, &path, out)?;
     } else if kind.is_file()
       && let Ok(rel) = path.strip_prefix(root)

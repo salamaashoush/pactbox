@@ -13,7 +13,7 @@ export interface Pact<Start extends (...args: never[]) => unknown, Steps extends
 
 /** The events of one capability, each event's parameters typed. */
 export interface EventMatcher<Params extends readonly unknown[]> {
-  match(events: readonly PactEvent[]): readonly Params[];
+  match(events: readonly PactEvent[], bindings?: Readonly<Record<string, string>>): readonly Params[];
 }
 
 type Callable = (...args: never[]) => unknown;
@@ -105,7 +105,13 @@ function members(descriptor: string, at?: ModRef | BoundModRef): object {
           ({ name: member, descriptor, member, args, ...(at && { at }) }) as Capability,
     ),
     event: named((member) => ({
-      match: (events: readonly PactEvent[]) => guarded(() => native.matchEvents(events, descriptor, member)),
+      match: (events: readonly PactEvent[], bindings?: Readonly<Record<string, string>>) => {
+        const opts =
+          at !== undefined || bindings !== undefined
+            ? { ...(at !== undefined && { at }), ...(bindings !== undefined && { bindings }) }
+            : undefined;
+        return guarded(() => native.matchEvents(events, descriptor, member, opts));
+      },
     })),
   };
   let constants: unknown;

@@ -1,11 +1,27 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import * as runtime from "../../runtime/dist/node/index.js";
-import {
+const testEntry = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../dist/index.js")).href;
+const nodeRuntimeEntry = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../../runtime/dist/node/index.js")).href;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@pact-toolbox/test") {
+      return { url: testEntry, shortCircuit: true };
+    }
+    if (specifier === "@pact-toolbox/node") {
+      return { url: nodeRuntimeEntry, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const runtime = await import("../../runtime/dist/node/index.js");
+const {
   advanceTime,
   createTestFixtures,
   createWorkerSession,
@@ -17,10 +33,10 @@ import {
   mineBlocks,
   pactMatchers,
   setTime,
-} from "../dist/index.js";
-import { startHost } from "../../toolchain/dist/node/index.js";
-import { withPactToolbox } from "../../rstest/dist/preset.js";
-import { pactToolbox } from "../../vitest/dist/plugin.js";
+} = await import("../dist/index.js");
+const { startHost } = await import("../../toolchain/dist/node/index.js");
+const { withPactToolbox } = await import("../../rstest/dist/preset.js");
+const { pactToolbox } = await import("../../vitest/dist/plugin.js");
 
 const COUNTER_V1 = `(namespace "home")
 

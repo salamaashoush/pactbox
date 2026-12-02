@@ -11,7 +11,9 @@ export interface HostHandle {
   readonly control: string;
   readonly networkId: string;
   readonly chains: readonly number[];
+  readonly homeNamespace?: string | null;
   readonly namespace: string | null;
+  readonly bindings?: Readonly<Record<string, string>>;
   readonly accounts: readonly HostAccount[];
 }
 
@@ -19,7 +21,9 @@ export interface Lease {
   readonly url: string;
   readonly networkId: string;
   readonly chains: readonly number[];
+  readonly homeNamespace?: string | null;
   readonly namespace: string | null;
+  readonly bindings?: Readonly<Record<string, string>>;
   readonly accounts: readonly HostAccount[];
   readonly baseSnapshot: number;
   readonly generation: number;

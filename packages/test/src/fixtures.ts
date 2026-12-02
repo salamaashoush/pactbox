@@ -212,9 +212,12 @@ export async function createWorkerSession(
   let sessionRef: WorkerSession | undefined;
   const clock = (): number => Date.now() + (sessionRef?.clockOffsetMs ?? 0);
 
-  const bindings: Record<string, string> = {};
+  const bindings: Record<string, string> = { ...(lease.bindings ?? {}) };
   if (lease.namespace !== null) {
-    bindings[options.homeNamespace ?? "home"] = lease.namespace;
+    const homeKey = options.homeNamespace ?? lease.homeNamespace ?? (Object.keys(bindings).length === 0 ? "home" : undefined);
+    if (homeKey !== undefined) {
+      bindings[homeKey] = lease.namespace;
+    }
   }
 
   const net = runtime.network(lease.networkId, {
