@@ -32,8 +32,28 @@ export interface RemoteTarget {
 
 export interface IndexerInfo {
   readonly graphqlUrl: string;
+  readonly explorerUrl: string;
   readonly blockHeight?: number;
   readonly transactionCount?: number;
+}
+
+export function explorerUrlFor(target: {
+  readonly kind: string;
+  readonly url?: string;
+  readonly indexer?: IndexerInfo;
+}): string | undefined {
+  if (target.indexer?.explorerUrl) return target.indexer.explorerUrl;
+  if (target.kind === "custom" && target.url) {
+    return `${target.url.trim().replace(/\/+$/, "")}/explorer`;
+  }
+  if (target.kind === "mainnet") return "https://explorer.chainweb.com/mainnet";
+  if (target.kind === "testnet") return "https://explorer.chainweb.com/testnet";
+  return undefined;
+}
+
+export function explorerTxUrl(baseUrl: string | undefined, requestKey: string): string | undefined {
+  if (!baseUrl || !requestKey) return undefined;
+  return `${baseUrl.replace(/\/+$/, "")}/txdetail/${encodeURIComponent(requestKey)}`;
 }
 
 export interface DiscoveredNode {
@@ -69,6 +89,7 @@ export async function probeIndexer(rawUrl: string): Promise<IndexerInfo | undefi
     }
     return {
       graphqlUrl,
+      explorerUrl: `${url}/explorer`,
       ...(height !== undefined ? { blockHeight: height } : {}),
       ...(transactionCount !== undefined ? { transactionCount } : {}),
     };

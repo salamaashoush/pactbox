@@ -796,6 +796,7 @@ fn format_banner(
     cfg.mining,
   );
   let _ = writeln!(out, "  Endpoint  {}", runtime.endpoint);
+  let _ = writeln!(out, "  Explorer  {}/explorer", runtime.endpoint);
   let _ = writeln!(
     out,
     "  Pact API  {}/chainweb/0.0/{}/chain/0/pact/api/v1",
@@ -1035,6 +1036,7 @@ fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
           obj["pid"] = json!(r.pid);
           obj["port"] = json!(r.port);
           obj["endpoint"] = json!(r.endpoint);
+          obj["explorer"] = json!(format!("{}/explorer", r.endpoint));
           obj["started_at"] = json!(r.started_at);
           if let Some(g) = &r.graphql {
             obj["graphql"] = json!(g);
@@ -1089,6 +1091,9 @@ fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
         .as_ref()
         .map_or_else(|| format!("http://127.0.0.1:{}", c.port), |r| r.endpoint.clone());
       crate::outln!("  Endpoint  {endpoint} ({} chains, `{}`)", c.chains, c.network_id);
+      if *running {
+        crate::outln!("  Explorer  {endpoint}/explorer");
+      }
       if let Some(info) = live {
         use std::fmt::Write as _;
         let mut chain_line = format!("  Mining    {}", c.mining);

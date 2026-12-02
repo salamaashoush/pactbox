@@ -184,6 +184,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   if let Some(g) = &graphql {
     crate::outln!("Indexing it; GraphQL at {g}");
   }
+  crate::outln!("Explorer at {url}/explorer");
   let project = files
     .manifest
     .project
@@ -398,6 +399,7 @@ fn write_dev_json(root: &Path, dev: &Dev<'_>, namespace: Option<&str>) -> Result
   std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
   let mut value = json!({
     "endpoint": dev.url,
+    "explorer": format!("{}/explorer", dev.url),
     "network-id": dev.config.network_id,
     "chains": dev.config.graph.chains().map(|c| c.0).collect::<Vec<_>>(),
     "namespace": namespace,

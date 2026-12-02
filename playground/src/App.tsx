@@ -188,6 +188,7 @@ import {
   clearRemoteCache,
   clearRemoteJournal,
   discoverNode,
+  explorerUrlFor,
   fetchIndexedTransactions,
   probeIndexer,
   remoteCall,
@@ -3240,6 +3241,15 @@ function Playground() {
     return t.kind === "custom" ? t.indexer : undefined;
   };
 
+  const activeExplorerUrl = (): string | undefined => {
+    const t = target();
+    return explorerUrlFor({
+      kind: t.kind,
+      url: t.kind === "custom" ? t.url : undefined,
+      indexer: t.kind === "custom" ? t.indexer : undefined,
+    });
+  };
+
   let idxReqSeq = 0;
   async function refreshIndexedTransactions(): Promise<void> {
     const t = untrack(target);
@@ -3778,6 +3788,7 @@ function Playground() {
                   version={ledger()}
                   readBalance={readSingleBalance}
                   onFund={fundAny}
+                  explorerUrl={activeExplorerUrl()}
                   onKeygen={async () => {
                     const pair = await session.call("keygen", []);
                     if ("error" in pair) throw new Error(pair.error);
@@ -4208,6 +4219,7 @@ function Playground() {
                           selected={transaction()}
                           accounts={signers()}
                           indexer={activeIndexer()}
+                          explorerUrl={activeExplorerUrl()}
                           indexerLoading={indexerLoading()}
                           onRefreshIndexer={() => void refreshIndexedTransactions()}
                           onSelect={setTransaction}

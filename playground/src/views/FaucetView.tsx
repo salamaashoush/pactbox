@@ -12,6 +12,7 @@ import {
 } from "@barqjs/arc";
 import { For, Show, createEffect, createSignal, untrack } from "@barqjs/core";
 import { layer } from "@barqjs/css";
+import { ExternalLink } from "@barqjs/lucide/icons/external-link";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { KeyRound } from "@barqjs/lucide/icons/key-round";
 import { Plus } from "@barqjs/lucide/icons/plus";
@@ -23,7 +24,7 @@ import { NativeSelect, NativeSelectOption } from "@barqjs/ui/native-select";
 import { toast } from "@barqjs/ui/sonner";
 
 import type { DevAccount } from "../pact/protocol.ts";
-import type { FundOutcome } from "../pact/remote.ts";
+import { explorerTxUrl, type FundOutcome } from "../pact/remote.ts";
 import { shell, viewHeader } from "../shell.ts";
 
 export interface FaucetRequest {
@@ -53,6 +54,8 @@ export interface FaucetViewProps {
   readBalance: (account: string, chain: number) => Promise<string | null>;
   /** Executes the faucet funding transaction on the active network. */
   onFund: (req: FaucetRequest) => Promise<FundOutcome>;
+  /** Optional block explorer base URL for transaction links. */
+  explorerUrl?: string;
   /** Generates a fresh Ed25519 keypair in Rust WASM. */
   onKeygen: () => Promise<{ public: string; secret: string }>;
 }
@@ -698,7 +701,26 @@ export function FaucetView(props: FaucetViewProps) {
                             <Text as="span" size="xs" color="muted" mono lines={1} title={rk()}>
                               {shortAccount(rk())}
                             </Text>
-                            <CopyButton value={rk()} label="Copy request key" size="xs" />
+                            <Inline gap={1}>
+                              <Show when={explorerTxUrl(props.explorerUrl, rk())}>
+                                {(href) => (
+                                  <a
+                                    href={href()}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="View in Explorer"
+                                    style={{
+                                      display: "inline-flex",
+                                      "align-items": "center",
+                                      color: "var(--primary)",
+                                    }}
+                                  >
+                                    <ExternalLink size={12} />
+                                  </a>
+                                )}
+                              </Show>
+                              <CopyButton value={rk()} label="Copy request key" size="xs" />
+                            </Inline>
                           </div>
                         )}
                       </Show>

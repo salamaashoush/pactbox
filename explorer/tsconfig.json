@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "@barqjs/web",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "paths": {
+      "@barqjs/arc/theme": ["./node_modules/@barqjs/arc/src/theme/index.ts"],
+      "@barqjs/core": ["./node_modules/@barqjs/core/dist/index.d.ts"],
+      "@barqjs/css": ["./node_modules/@barqjs/css/dist/index.d.ts"],
+      "@barqjs/web": ["./node_modules/@barqjs/web/dist/index.d.ts"],
+      "@barqjs/web/jsx-runtime": ["./node_modules/@barqjs/web/dist/jsx-runtime.d.ts"],
+      "@barqjs/lucide/icons/*": ["./node_modules/@barqjs/lucide/src/icons/*.tsx"]
+    }
+  },
+  "include": ["src/**/*", "vite.config.ts"],
+  "exclude": ["node_modules", "dist"]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "pact-explorer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@barqjs/arc": "link:../../barq/packages/arc",
+    "@barqjs/core": "link:../../barq/packages/core",
+    "@barqjs/css": "link:../../barq/packages/css",
+    "@barqjs/lucide": "link:../../barq/packages/lucide",
+    "@barqjs/web": "link:../../barq/packages/web"
+  },
+  "devDependencies": {
+    "@barqjs/vite": "link:../../barq/packages/vite",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  }
+}

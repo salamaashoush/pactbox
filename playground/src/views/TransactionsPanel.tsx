@@ -13,13 +13,14 @@ import {
   Text,
 } from "@barqjs/arc";
 import { place } from "@barqjs/arc/style";
+import { ExternalLink } from "@barqjs/lucide/icons/external-link";
 import { History } from "@barqjs/lucide/icons/history";
 import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
 import { RotateCcw } from "@barqjs/lucide/icons/rotate-ccw";
 import { For, Show } from "@barqjs/core";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
 import type { DevAccount } from "../pact/protocol.ts";
-import type { IndexerInfo } from "../pact/remote.ts";
+import { explorerTxUrl, type IndexerInfo } from "../pact/remote.ts";
 import type { Transaction } from "../pact/transactions.ts";
 import { shell } from "../shell.ts";
 import { ResultFacts } from "./CallForm.tsx";
@@ -29,6 +30,7 @@ export interface TransactionsPanelProps {
   selected: string | undefined;
   accounts: readonly DevAccount[];
   indexer?: IndexerInfo;
+  explorerUrl?: string;
   indexerLoading?: boolean;
   onRefreshIndexer?: () => void;
   onSelect: (id: string | undefined) => void;
@@ -187,17 +189,35 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
             {idx().blockHeight !== undefined ? ` · height ${String(idx().blockHeight)}` : ""}
             {idx().transactionCount !== undefined ? ` · ${String(idx().transactionCount)} txs` : ""}
           </span>
-          <Show when={props.onRefreshIndexer !== undefined}>
-            <Button
-              size="xs"
-              variant="ghost"
-              isDisabled={props.indexerLoading === true}
-              onPress={() => props.onRefreshIndexer?.()}
+          <Inline gap={1.5}>
+            <a
+              href={props.explorerUrl ?? idx().explorerUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                display: "inline-flex",
+                "align-items": "center",
+                gap: "4px",
+                color: "var(--primary)",
+                "text-decoration": "none",
+                "font-weight": "500",
+              }}
             >
-              <RefreshCw aria-hidden="true" />
-              {props.indexerLoading ? "Syncing…" : "Refresh"}
-            </Button>
-          </Show>
+              <span>Open Explorer</span>
+              <ExternalLink size={12} />
+            </a>
+            <Show when={props.onRefreshIndexer !== undefined}>
+              <Button
+                size="xs"
+                variant="ghost"
+                isDisabled={props.indexerLoading === true}
+                onPress={() => props.onRefreshIndexer?.()}
+              >
+                <RefreshCw aria-hidden="true" />
+                {props.indexerLoading ? "Syncing…" : "Refresh"}
+              </Button>
+            </Show>
+          </Inline>
         </div>
       )}
     </Show>
@@ -251,12 +271,41 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
                           {`${t().kind === "send" ? "Sent" : "Local"} on chain ${String(t().chain)}`}
                         </Text>
                       </Inline>
-                      <Show when={t().request !== null}>
-                        <Button size="sm" variant="secondary" onPress={() => props.onRerun(t())}>
-                          <RotateCcw aria-hidden="true" />
-                          Re-run
-                        </Button>
-                      </Show>
+                      <Inline gap={1}>
+                        <Show
+                          when={
+                            t().requestKey
+                              ? explorerTxUrl(props.explorerUrl ?? props.indexer?.explorerUrl, t().requestKey!)
+                              : undefined
+                          }
+                        >
+                          {(href) => (
+                            <a
+                              href={href()}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: "inline-flex",
+                                "align-items": "center",
+                                gap: "4px",
+                                "font-size": "0.75rem",
+                                color: "var(--primary)",
+                                "text-decoration": "none",
+                                "font-weight": "500",
+                              }}
+                            >
+                              <span>Explorer</span>
+                              <ExternalLink size={12} />
+                            </a>
+                          )}
+                        </Show>
+                        <Show when={t().request !== null}>
+                          <Button size="sm" variant="secondary" onPress={() => props.onRerun(t())}>
+                            <RotateCcw aria-hidden="true" />
+                            Re-run
+                          </Button>
+                        </Show>
+                      </Inline>
                     </Inline>
                     <Show when={t().error}>
                       {(error) => <InlineAlert tone="danger">{error()}</InlineAlert>}
