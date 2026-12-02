@@ -217,6 +217,55 @@ fn seq_items(t: &Tree) -> Option<Vec<Item<'_>>> {
   }
 }
 
+/// Whether `head` is a recognized target-compilation directive allowed inside
+/// `@model [...]` blocks and skipped by SMT verification.
+#[must_use]
+pub fn is_target_directive(head: &str) -> bool {
+  matches!(
+    head,
+    "target"
+      | "targets"
+      | "zk-system"
+      | "ledger-table"
+      | "private-table"
+      | "nullifier-table"
+      | "private"
+      | "public"
+      | "field-bits"
+      | "zk"
+      | "witness"
+      | "circuit-bound"
+  )
+}
+
+/// Whether a raw `@model` tree is a recognized target directive form `(directive ...)`.
+pub(crate) fn is_target_directive_tree(t: &Tree) -> bool {
+  matches!(
+    &t.kind,
+    PropKind::Seq(items)
+      if matches!(
+        items.first(),
+        Some(Tree {
+          kind: PropKind::Atom(PropAtom::Name(head)),
+          ..
+        }) if is_target_directive(head)
+      )
+  )
+}
+
+fn is_target_directive_item(item: &Item<'_>) -> bool {
+  matches!(item, Item::Tree(t) if is_target_directive_tree(t))
+}
+
+/// Whether a `@model` block contains any non-target-directive items (including
+/// malformed entries so verification still reports parse errors).
+pub(crate) fn has_verification_items(model: &Model) -> bool {
+  match model_items(model) {
+    Ok(items) => items.iter().any(|item| !is_target_directive_item(item)),
+    Err(_) => true,
+  }
+}
+
 /// A module-level declaration.
 pub(crate) enum Decl {
   DefProperty(Text, DefProperty),
@@ -235,6 +284,7 @@ pub(crate) fn module_decls(model: &Model) -> Result<Vec<Decl>, ParseError> {
     };
     let head = parts.first().and_then(Item::name).map(|n| &**n);
     match head {
+      Some(h) if is_target_directive(h) => {},
       Some("defproperty") => {
         let decl = match &parts[1..] {
           [name, Item::Tree(args), body] if name.name().is_some() && seq_items(args).is_some() => {
@@ -315,6 +365,9 @@ fn scope(fields: &[Item<'_>]) -> Option<Result<Scope, ParseError>> {
 pub(crate) fn function_checks(model: &Model) -> Result<Vec<(CheckKind, Pre)>, ParseError> {
   let mut out = Vec::new();
   for item in model_items(model)? {
+    if is_target_directive_item(&item) {
+      continue;
+    }
     let parsed = match &item {
       Item::Tree(t) => seq_items(t).and_then(|parts| match parts.as_slice() {
         [head, body] => head
@@ -342,6 +395,9 @@ pub(crate) fn function_checks(model: &Model) -> Result<Vec<(CheckKind, Pre)>, Pa
 pub(crate) fn invariants(model: &Model) -> Result<Vec<Pre>, ParseError> {
   let mut out = Vec::new();
   for item in model_items(model)? {
+    if is_target_directive_item(&item) {
+      continue;
+    }
     let parsed = match &item {
       Item::Tree(t) => seq_items(t).and_then(|parts| match parts.as_slice() {
         [head, body] if head.name().map(|n| &**n) == Some("invariant") => Some(pre_item(body)),
@@ -502,5 +558,44 @@ fn qtype(item: &Item<'_>) -> Option<QTy> {
       _ => None,
     },
     Item::Brace(..) => None,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::is_target_directive;
+
+  #[test]
+  fn target_directive_allowlist_is_exact() {
+    for directive in [
+      "target",
+      "targets",
+      "zk-system",
+      "ledger-table",
+      "private-table",
+      "nullifier-table",
+      "private",
+      "public",
+      "field-bits",
+      "zk",
+      "witness",
+      "circuit-bound",
+    ] {
+      assert!(is_target_directive(directive), "expected {directive} to be allowed");
+    }
+    for non_directive in [
+      "",
+      "property",
+      "defproperty",
+      "invariant",
+      "succeeds-when",
+      "fails-when",
+      "bogus-prop",
+    ] {
+      assert!(
+        !is_target_directive(non_directive),
+        "expected {non_directive} to be rejected"
+      );
+    }
   }
 }

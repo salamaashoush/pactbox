@@ -3575,6 +3575,7 @@ dependencies = [
  "kda-pact-ir",
  "kda-pact-repl",
  "kda-pact-syntax",
+ "kda-pact-target",
  "kda-pact-typecheck",
  "kda-pact-value",
  "kda-pact-verify",
@@ -3656,10 +3657,12 @@ dependencies = [
  "kda-pact-repl",
  "kda-pact-server",
  "kda-pact-syntax",
+ "kda-pact-target",
  "kda-pact-typecheck",
  "kda-pact-value",
  "keyring-core",
  "linux-keyutils-keyring-store",
+ "serde_json",
  "toml_edit",
  "windows-native-keyring-store",
 ]
@@ -3675,6 +3678,7 @@ dependencies = [
  "kda-pact-network",
  "kda-pact-num",
  "kda-pact-syntax",
+ "kda-pact-target",
  "kda-pact-typecheck",
  "kda-pact-value",
  "kda-pact-verify",
@@ -3733,6 +3737,19 @@ dependencies = [
  "fastrand",
  "stacker",
  "unicode-general-category",
+]
+
+[[package]]
+name = "kda-pact-target"
+version = "0.1.0"
+dependencies = [
+ "kda-pact-ir",
+ "kda-pact-num",
+ "kda-pact-syntax",
+ "kda-pact-typecheck",
+ "kda-pact-value",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -104,9 +104,18 @@ pub fn verify_module(name: &ModuleName, source: &dyn ModuleSource, options: &Ver
 /// source carries.
 #[must_use]
 pub fn has_models(source: &dyn ModuleSource, name: &ModuleName) -> bool {
-  source
-    .stored(name)
-    .is_some_and(|s| matches!(&with_models(source, name, s).module, ModuleData::Module(m) if !m.models.is_empty()))
+  source.stored(name).is_some_and(|s| {
+    matches!(
+      &with_models(source, name, s).module,
+      ModuleData::Module(m) if module_has_verification_models(m)
+    )
+  })
+}
+
+fn module_has_verification_models(m: &Module) -> bool {
+  m.models.module.as_ref().is_some_and(parse::has_verification_items)
+    || m.models.defs.values().any(parse::has_verification_items)
+    || m.models.steps.values().any(parse::has_verification_items)
 }
 
 /// A stored module with its models read again from its source when it
@@ -425,7 +434,10 @@ impl Verifier<'_> {
     for d in &m.defs {
       if let Def::Pact(p) = d
         && let Some(model) = m.models.defs.get(&p.spec.name)
-        && model.props.iter().any(mentions_result)
+        && model
+          .props
+          .iter()
+          .any(|prop| !parse::is_target_directive_tree(prop) && mentions_result(prop))
       {
         self.lines.push(Line {
           kind: LineKind::Failure,

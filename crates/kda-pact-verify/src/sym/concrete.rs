@@ -21,7 +21,15 @@ pub(crate) enum Ran {
 
 /// Runs a native on values, as the VM would.
 pub(crate) fn run(b: Builtin, args: &[PactValue]) -> Ran {
-  let data: Vec<(Field, PactValue)> = args
+  let call_args: &[PactValue] = if b.takes_arguments_as_list() {
+    match args {
+      [PactValue::List(items)] => items,
+      _ => args,
+    }
+  } else {
+    args
+  };
+  let data: Vec<(Field, PactValue)> = call_args
     .iter()
     .enumerate()
     .map(|(i, a)| (Field(Text::from(format!("a{i}"))), a.clone()))
@@ -30,8 +38,12 @@ pub(crate) fn run(b: Builtin, args: &[PactValue]) -> Ran {
   env.data = PactValue::Object(Arc::new(Object::from_fields(data)));
   let mut m = Machine::new(Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line)), env);
   let name = b.overload_of().unwrap_or(b).name();
-  let refs: Vec<String> = (0..args.len()).map(|i| format!("(read-msg \"a{i}\")")).collect();
-  let code = format!("({name} {})", refs.join(" "));
+  let refs: Vec<String> = (0..call_args.len()).map(|i| format!("(read-msg \"a{i}\")")).collect();
+  let code = if refs.is_empty() {
+    format!("({name})")
+  } else {
+    format!("({name} {})", refs.join(" "))
+  };
   match m.run_source(&SourceName::default(), &code, kda_pact_syntax::Entry::Expr) {
     Ok(mut vals) => match vals.pop() {
       Some(v) => Ran::Value(v.to_pact_value()),

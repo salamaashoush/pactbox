@@ -15,5 +15,6 @@ pub mod smt;
 mod sym;
 
 pub use check::{ModuleSource, VerifyOptions, has_models, verify_module};
+pub use prop::parse::is_target_directive;
 pub use report::{CheckKind, CheckOutcome, CheckSummary, Line, LineKind, Replay, Verdict, VerifyReport};
 pub use smt::{SolverConfig, SolverKind};

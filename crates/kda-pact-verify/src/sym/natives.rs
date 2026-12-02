@@ -2133,6 +2133,15 @@ fn facts_of(
       let none = terms.eq(after, zero);
       holds.push(terms.eq(empty, none));
     },
+    (Builtin::HashPoseidon | Builtin::PoseidonHashHackachain, [list], Val::Int(r)) => {
+      let len = terms.seq_len(*list);
+      let empty = terms.eq(len, zero);
+      let eight = terms.small(8);
+      let too_many = terms.gt(len, eight);
+      let bad = terms.or(empty, too_many);
+      always.push(terms.eq(bad, failed));
+      holds.push(terms.ge(*r, zero));
+    },
     _ => {},
   }
   always.extend(holds.into_iter().map(|h| terms.implies(ok, h)));
@@ -2145,9 +2154,8 @@ fn abstract_result(native: Builtin, args: &[Ty]) -> Option<(Ty, bool)> {
   let ints = args.iter().all(|t| *t == Ty::Int);
   let numbers = args.iter().all(|t| matches!(t, Ty::Int | Ty::Dec));
   Some(match (native, args) {
-    (Builtin::Hash | Builtin::HashKeccak256 | Builtin::HashPoseidon, [_]) | (Builtin::TypeOfPrincipal, [Ty::Str]) => {
-      (Ty::Str, false)
-    },
+    (Builtin::Hash | Builtin::HashKeccak256, [_]) | (Builtin::TypeOfPrincipal, [Ty::Str]) => (Ty::Str, false),
+    (Builtin::HashPoseidon | Builtin::PoseidonHashHackachain, [Ty::List(e)]) if **e == Ty::Int => (Ty::Int, true),
     (Builtin::IsPrincipal, [Ty::Str]) => (Ty::Bool, false),
     (Builtin::Pow | Builtin::LogBase, [_, _]) if numbers => (if ints { Ty::Int } else { Ty::Dec }, true),
     (Builtin::Exp | Builtin::Ln | Builtin::Sqrt, [Ty::Int | Ty::Dec])

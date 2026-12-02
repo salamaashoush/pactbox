@@ -488,3 +488,133 @@ fn folds_with_accumulator_dependent_failures_and_effects_verify_soundly() {
     .map(|c| c.verdict.clone());
   assert_eq!(good_inv, Some(with_lambdas(Verdict::Verified)), "{}", r.render());
 }
+
+#[test]
+fn target_directives_alone_do_not_trigger_verification() {
+  let code = r"(module test 'ks
+  @model [
+    (targets ['kadena 'midnight])
+    (private-table notes {'adt: 'historic-merkle-tree, 'depth: 20})
+  ]
+  (defschema note
+    @model [(field-bits 254)]
+    amount:integer)
+  (deftable notes:{note})
+  (defun transfer:bool (x:integer y:integer)
+    @model [(private x) (public y) (zk) (witness w) (circuit-bound 64)]
+    (> (+ x y) 0))
+  (defpact settle (result:integer)
+    @model [(private result)]
+    (step
+      result
+      @model [(target 'midnight)])))";
+  let loaded = common::load(&[("test.pact", code)]).unwrap_or_else(|e| panic!("{e}"));
+  assert!(!kda_pact_verify::has_models(&loaded, &common::module("test")));
+  let r = common::verify(&loaded, "test");
+  assert!(r.lines.is_empty(), "{}", r.render());
+  assert!(r.checks.is_empty(), "{}", r.render());
+
+  let comma_code = r"(module test 'ks
+  @model [(targets ['kadena 'midnight]), (zk-system 'plonk)]
+  (defun id:integer (x:integer) x))";
+  let comma_loaded = common::load(&[("test.pact", comma_code)]).unwrap_or_else(|e| panic!("{e}"));
+  assert!(!kda_pact_verify::has_models(&comma_loaded, &common::module("test")));
+  let comma_r = common::verify(&comma_loaded, "test");
+  assert!(comma_r.lines.is_empty(), "{}", comma_r.render());
+  assert!(comma_r.checks.is_empty(), "{}", comma_r.render());
+}
+
+#[test]
+fn target_directives_combine_with_smt_properties_and_reject_unknown_forms() {
+  let combined = r#"(module test 'ks
+  @model [
+    (targets ['kadena 'midnight])
+    (private-table notes {'adt: 'historic-merkle-tree, 'depth: 20})
+  ]
+  (defschema note
+    @model [(field-bits 254) (invariant (>= amount 0))]
+    amount:integer)
+  (deftable notes:{note})
+  (defun ok:bool (x:integer)
+    @model [(private x) (property (= result true))]
+    true)
+  (defpact settle (x:integer)
+    @model [(witness result) (property (> x 0))]
+    (step
+      (let ((ok (enforce (> x 0) "positive")))
+        x))))"#;
+  let loaded = common::load(&[("test.pact", combined)]).unwrap_or_else(|e| panic!("{e}"));
+  assert!(kda_pact_verify::has_models(&loaded, &common::module("test")));
+  let r = common::verify(&loaded, "test");
+  assert!(r.lines.is_empty(), "{}", r.render());
+  assert_eq!(verdict(&r, "ok", 11), Verdict::Verified, "{}", r.render());
+  assert_eq!(verdict(&r, "settle", 14), Verdict::Verified, "{}", r.render());
+
+  for bogus in [
+    r"(module test 'ks
+  @model [(targets ['kadena]) (bogus-prop x)]
+  (defun ok:bool () true))",
+    r"(module test 'ks
+  (defun ok:bool (x:integer)
+    @model [(private x) (bogus-prop x)]
+    true))",
+    r"(module test 'ks
+  (defschema note
+    @model [(field-bits 254) (bogus-prop amount)]
+    amount:integer)
+  (deftable notes:{note})
+  (defun ok:bool () true))",
+  ] {
+    let loaded = common::load(&[("test.pact", bogus)]).unwrap_or_else(|e| panic!("{e}"));
+    assert!(kda_pact_verify::has_models(&loaded, &common::module("test")));
+    let r = common::verify(&loaded, "test");
+    assert!(
+      r.lines.iter().any(|l| l.text.contains("could not parse")),
+      "expected parse error for:\n{bogus}\ngot:\n{}",
+      r.render()
+    );
+  }
+
+  let bad_pact = r"(module test 'ks
+  (defpact bad (x:integer)
+    @model [(witness result) (property (= result 1))]
+    (step x)))";
+  let bad_pact_loaded = common::load(&[("test.pact", bad_pact)]).unwrap_or_else(|e| panic!("{e}"));
+  let bad_pact_r = common::verify(&bad_pact_loaded, "test");
+  assert!(
+    bad_pact_r
+      .lines
+      .iter()
+      .any(|l| l.text.contains("Invalid usage of `result` within a defpact model")),
+    "{}",
+    bad_pact_r.render()
+  );
+}
+
+#[test]
+fn hash_poseidon_and_hackachain_return_integer_symbolically() {
+  let r = report(
+    r"(module test 'ks
+  (defun commit:integer (x:integer y:integer)
+    @model [(property (>= result 0))]
+    (hash-poseidon x y))
+  (defun commit-nonzero:integer (x:integer y:integer)
+    @model [(property (= result 0))]
+    (hash-poseidon x y))
+  (defun commit-legacy:integer (x:integer y:integer)
+    @model [(property (>= result 0))]
+    (poseidon-hash-hack-a-chain x y))
+  (defun commit-list:integer (x:integer y:integer)
+    @model [(property (>= result 0))]
+    (let ((f hash-poseidon))
+      (f [x y])))
+  (defun commit-const:integer ()
+    @model [(property (> result 0))]
+    (hash-poseidon 1 2)))",
+  );
+  assert_eq!(verdict(&r, "commit", 3), Verdict::Verified, "{}", r.render());
+  assert_eq!(verdict(&r, "commit-nonzero", 6), confirmed(), "{}", r.render());
+  assert_eq!(verdict(&r, "commit-legacy", 9), Verdict::Verified, "{}", r.render());
+  assert_eq!(verdict(&r, "commit-list", 12), Verdict::Verified, "{}", r.render());
+  assert_eq!(verdict(&r, "commit-const", 16), Verdict::Verified, "{}", r.render());
+}
