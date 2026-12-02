@@ -41,6 +41,8 @@ export interface WalletSwitcherProps {
   onOpenWalletPanel: () => void;
   /** External / preview dApps currently connected via the Kadena wallet protocol. */
   connectedApps?: readonly BridgeConnection[];
+  /** Whether external wallets (eckoWALLET / Chainweaver) can be connected on this target. */
+  allowExternalWallet?: boolean;
   /** Connected external wallet (eckoWALLET / Chainweaver) for real-network signing. */
   externalSession?: ExternalWalletSession | null;
   onConnectExternal?: (id: ExternalWalletId) => Promise<void>;
@@ -496,7 +498,7 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
             </div>
           </Show>
 
-          <Show when={props.onConnectExternal !== undefined && props.networkId !== "development"}>
+          <Show when={props.onConnectExternal !== undefined && props.allowExternalWallet !== false}>
             <div class={shell.popoverSection}>
               <span class={shell.popoverLabel}>External wallet</span>
               <Show

@@ -539,24 +539,44 @@ export async function remoteCall(
   }
 }
 
-/** Funds an account on `testnet06` through `@pact-toolbox/wasm`'s Rust `accounts(...)` faucet flow. */
+export interface FundOutcome {
+  readonly reqKey: string | null;
+  readonly gas: number | null;
+}
+
+/**
+ * Funds any account on a custom `development` devnet or `testnet06` through
+ * `@pact-toolbox/wasm`'s Rust `accounts(...)` faucet flow. Creates the account
+ * if absent using `keys`/`pred` (or the `k:` account's own key).
+ */
 export async function remoteFund(
   target: RemoteTarget,
   account: string,
-  publicKey: string,
+  keys: readonly string[],
   chain: number,
   amount: string,
-): Promise<void> {
+  pred: "keys-all" | "keys-any" | "keys-2" = "keys-all",
+): Promise<FundOutcome> {
   const net = toRuntimeNetwork(target);
   const acc = accounts(net);
+  const effectiveKeys =
+    keys.length > 0
+      ? [...keys]
+      : account.startsWith("k:") && account.length === 66
+        ? [account.slice(2)]
+        : [];
   const res = await acc.fund(account, {
     chain: String(chain),
     amount: decimal(amount),
-    guard: { keys: [publicKey], pred: "keys-all" },
+    ...(effectiveKeys.length > 0 ? { guard: { keys: effectiveKeys, pred } } : {}),
   });
   if (res.result.status !== "success") {
     throw new Error(res.result.error.message);
   }
+  return {
+    reqKey: typeof res.reqKey === "string" ? res.reqKey : null,
+    gas: typeof res.gas === "number" ? res.gas : null,
+  };
 }
 
 /**

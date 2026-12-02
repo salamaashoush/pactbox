@@ -69,6 +69,7 @@ import { FlaskConical } from "@barqjs/lucide/icons/flask-conical";
 import { Folder } from "@barqjs/lucide/icons/folder";
 import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
 import { Globe } from "@barqjs/lucide/icons/globe";
+import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { Library } from "@barqjs/lucide/icons/library";
 import { Maximize2 } from "@barqjs/lucide/icons/maximize-2";
 import { Minimize2 } from "@barqjs/lucide/icons/minimize-2";
@@ -145,8 +146,13 @@ import {
 } from "./pact/projects.ts";
 import { shell, viewHeader } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
+import { type FaucetRequest, FaucetView } from "./views/FaucetView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
-import { NetworkSwitcher, type NetworkTarget } from "./views/NetworkSwitcher.tsx";
+import {
+  type CustomNodeEntry,
+  NetworkSwitcher,
+  type NetworkTarget,
+} from "./views/NetworkSwitcher.tsx";
 import {
   type PactCompletionItem,
   PactConsole,
@@ -174,6 +180,7 @@ import {
   connectExternalWallet,
 } from "./pact/external-wallet.ts";
 import {
+  type FundOutcome,
   type IndexerInfo,
   type RemoteTarget,
   clearRemoteCache,
@@ -251,7 +258,7 @@ function serverSettings(settings: Settings): unknown {
   };
 }
 
-type View = "explorer" | "modules" | "search" | "tests" | "deploy" | "wallet";
+type View = "explorer" | "modules" | "search" | "tests" | "deploy" | "wallet" | "faucet";
 type Bottom = "console" | "problems" | "output" | "transactions";
 type Pick = "example" | "chain" | "account" | "module" | "network";
 
@@ -312,6 +319,11 @@ const VIEWS: readonly {
     icon: <WalletIcon />,
     keys: "mod+shift+k",
     shortcut: "⇧⌘K",
+  },
+  {
+    id: "faucet",
+    label: "Faucet",
+    icon: <HandCoins />,
   },
 ];
 
@@ -516,6 +528,29 @@ function Playground() {
   /** Recent transactions fetched from the active node's GraphQL indexer, when available. */
   const [indexedTxs, setIndexedTxs] = createSignal<readonly Transaction[]>([]);
   const [indexerLoading, setIndexerLoading] = createSignal(false);
+  /** Custom nodes remembered across network switches & reloads. */
+  const CUSTOM_NODES_KEY = "pact-playground-custom-nodes";
+  const [customNodes, setCustomNodes] = createSignal<readonly CustomNodeEntry[]>(
+    (() => {
+      try {
+        const raw = localStorage.getItem(CUSTOM_NODES_KEY);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw) as unknown;
+        return Array.isArray(parsed) ? (parsed as CustomNodeEntry[]) : [];
+      } catch {
+        return [];
+      }
+    })(),
+  );
+  function rememberCustomNode(node: CustomNodeEntry): void {
+    const next = [node, ...untrack(customNodes).filter((n) => n.url !== node.url)].slice(0, 6);
+    setCustomNodes(next);
+    try {
+      localStorage.setItem(CUSTOM_NODES_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 
   function syncSignerKeys(held: readonly HeldKey[], ext: ExternalWalletSession | null): void {
     const map: Record<string, string> = {};
@@ -2054,19 +2089,23 @@ function Playground() {
       .catch(() => {});
   }
 
+  function isSideExpanded(): boolean {
+    return side !== undefined ? !side.isCollapsed() : sideOpen();
+  }
+
   function showView(next: View): void {
     setView(next);
-    if (!sideOpen()) side?.expand();
+    if (!isSideExpanded()) side?.expand();
   }
 
   /** The activity bar: a view's button shows it, and pressed again folds the side bar. */
   function pressView(next: View): void {
-    if (sideOpen() && view() === next) side?.collapse();
+    if (isSideExpanded() && view() === next) side?.collapse();
     else showView(next);
   }
 
   function toggleSide(): void {
-    if (sideOpen()) side?.collapse();
+    if (isSideExpanded()) side?.collapse();
     else side?.expand();
   }
 
@@ -2281,6 +2320,9 @@ function Playground() {
 
   function selectTarget(next: Target, opts?: { syncDeploy?: boolean }): void {
     setTarget(next);
+    if (next.kind === "custom") {
+      rememberCustomNode(next);
+    }
     clearRemoteCache();
     surfaces.clear();
     const nextNetId = next.kind === "local" ? "development" : next.id;
@@ -2298,6 +2340,10 @@ function Playground() {
     if (next.kind !== "custom" || next.indexer === undefined) {
       setIndexedTxs([]);
     }
+    // Clear previous network's deploy report, deployed modules, and REPL module list.
+    setReport(undefined);
+    setDeployed([]);
+    setReplModules([]);
     const tabsToClose = [...chainDocs().keys(), ...pages().keys()];
     if (tabsToClose.length > 0) closeTabs(tabsToClose);
     for (const uri of served) {
@@ -2803,22 +2849,29 @@ function Playground() {
     return combined;
   }
 
-  /** Each account's coin balance on each chain of the local network, in one read per chain. */
+  /** Each account's coin balance on each chain of the active network, fetched in parallel. */
   async function balancesOf(
     names: readonly string[],
   ): Promise<ReadonlyMap<string, (string | null)[]>> {
+    const targetChains = untrack(chains);
     const out = new Map<string, (string | null)[]>(names.map((n) => [n, []]));
-    for (const at of untrack(chains)) {
-      const list = names.map((n) => literal(n)).join(" ");
-      const read = await readOn(
-        at,
-        `(map (lambda (a) (try "" (format "{}" [(coin.get-balance a)]))) [${list}])`,
-      );
-      const values =
-        "result" in read &&
-        (read.result as { status?: string }).status === "success"
-          ? ((read.result as { data?: string[] }).data ?? [])
-          : [];
+    if (names.length === 0 || targetChains.length === 0) return out;
+    const list = names.map((n) => literal(n)).join(" ");
+    const code = `(map (lambda (a) (try "" (format "{}" [(coin.get-balance a)]))) [${list}])`;
+    const perChain = await Promise.all(
+      targetChains.map(async (at) => {
+        try {
+          const read = await readOn(at, code);
+          return "result" in read &&
+            (read.result as { status?: string }).status === "success"
+            ? ((read.result as { data?: string[] }).data ?? [])
+            : [];
+        } catch {
+          return [];
+        }
+      }),
+    );
+    for (const values of perChain) {
       names.forEach((n, i) =>
         out
           .get(n)
@@ -2830,6 +2883,20 @@ function Playground() {
       );
     }
     return out;
+  }
+
+  /** Reads a single account's KDA balance on `at` (`null` if absent on that chain). */
+  async function readSingleBalance(acct: string, at: number): Promise<string | null> {
+    const read = await readOn(
+      at,
+      `(try "" (format "{}" [(coin.get-balance ${literal(acct)})]))`,
+    );
+    const raw =
+      "result" in read &&
+      (read.result as { status?: string }).status === "success"
+        ? (read.result as { data?: unknown }).data
+        : "";
+    return typeof raw === "string" && raw.length > 0 ? raw : null;
   }
 
   /** A call of a module's function, recorded in the Transactions panel. */
@@ -2852,23 +2919,75 @@ function Playground() {
     return { answer, recorded };
   }
 
-  /** Funds an account from the local or testnet06 coin faucet. */
+  /** Funds any account from the active network's faucet (in-browser devnet, custom devnet, or testnet06). */
+  async function fundAny(req: FaucetRequest): Promise<FundOutcome> {
+    const rt = remoteTargetOf(untrack(target));
+    if (rt !== undefined) {
+      const out = await remoteFund(rt, req.account, req.keys, req.chain, req.amount, req.pred);
+      record({
+        id: `faucet-${String(Date.now())}-${String(req.chain)}`,
+        time: Date.now(),
+        chain: req.chain,
+        kind: "send",
+        request: null,
+        code: `(faucet.fund ${literal(req.account)} ${req.amount})`,
+        sent: null,
+        data: null,
+        requestKey: out.reqKey,
+        ok: true,
+        gas: out.gas,
+        blockHeight: null,
+        value: `Funded ${req.amount} KDA`,
+        inspected: null,
+        error: null,
+        events: [],
+      });
+      setLedger(untrack(ledger) + 1);
+      return out;
+    }
+    const pubKey =
+      req.keys[0] ??
+      (req.account.startsWith("k:") && req.account.length === 66 ? req.account.slice(2) : "");
+    const answer = await session.call("fund", [req.chain, req.account, pubKey, req.amount]);
+    setLedger(untrack(ledger) + 1);
+    if ("error" in answer) throw new Error(answer.error);
+    if (answer.shown.error !== null) throw new Error(answer.shown.error);
+    const reqKey = typeof answer.result.reqKey === "string" ? answer.result.reqKey : null;
+    record({
+      id: `faucet-${String(Date.now())}-${String(req.chain)}`,
+      time: Date.now(),
+      chain: req.chain,
+      kind: "send",
+      request: null,
+      code: `(faucet.fund ${literal(req.account)} ${req.amount})`,
+      sent: null,
+      data: null,
+      requestKey: reqKey,
+      ok: true,
+      gas: answer.shown.gas,
+      blockHeight: null,
+      value: answer.shown.value,
+      inspected: answer.shown.inspected,
+      error: null,
+      events: answer.shown.events,
+    });
+    scheduleSaveChainState();
+    return { reqKey, gas: answer.shown.gas };
+  }
+
+  /** Funds an account with the default 20 KDA from the active faucet. */
   async function fundFromFaucet(
     account: string,
     key: string,
     at: number,
   ): Promise<void> {
-    const rt = remoteTargetOf(untrack(target));
-    if (rt !== undefined) {
-      await remoteFund(rt, account, key, at, FUND_AMOUNT);
-      setLedger(untrack(ledger) + 1);
-      return;
-    }
-    const answer = await session.call("fund", [at, account, key, FUND_AMOUNT]);
-    setLedger(untrack(ledger) + 1);
-    if ("error" in answer) throw new Error(answer.error);
-    if (answer.shown.error !== null) throw new Error(answer.shown.error);
-    scheduleSaveChainState();
+    await fundAny({
+      account,
+      keys: key ? [key] : [],
+      pred: "keys-all",
+      chain: at,
+      amount: FUND_AMOUNT,
+    });
   }
 
   function showTransaction(id: string): void {
@@ -3366,6 +3485,7 @@ function Playground() {
                 localChainCount={localChainCount()}
                 localSource={networkSource()}
                 publicNetworks={publicNetworks()}
+                customNodes={customNodes()}
                 onSelectTarget={selectTarget}
                 onSelectChain={selectChain}
                 onCustomNode={() => void chooseCustom()}
@@ -3385,6 +3505,7 @@ function Playground() {
                 onSelectAccount={selectAccount}
                 onOpenWalletPanel={() => showView("wallet")}
                 connectedApps={connectedApps()}
+                allowExternalWallet={target().kind !== "local"}
                 externalSession={activeExternalSession()}
                 onConnectExternal={connectExternal}
                 onDisconnectExternal={disconnectExternal}
@@ -3607,6 +3728,7 @@ function Playground() {
                   onOpenModule={(name) => openPage(chain(), name)}
                   onSelect={goTo}
                   onShowProblems={() => showPanel("problems")}
+                  activeTargetLabel={targetText()}
                 />
               </div>
               <div
@@ -3617,7 +3739,15 @@ function Playground() {
               >
                 <WalletView
                   wallet={wallet}
-                  accounts={isDevTarget() ? accounts() : []}
+                  accounts={[
+                    ...(activeExternalSession()?.accounts.map((a) => ({
+                      name: a.label ?? a.accountName,
+                      account: a.accountName,
+                      public: a.publicKeys[0] ?? "",
+                      secret: "",
+                    })) ?? []),
+                    ...(isDevTarget() ? accounts() : []),
+                  ]}
                   chains={chains()}
                   chain={chain()}
                   activeAccount={account()}
@@ -3628,6 +3758,29 @@ function Playground() {
                   fund={faucetFn()}
                   transfer={transferKda}
                   version={ledger()}
+                />
+              </div>
+              <div
+                class={shell.view}
+                hidden={view() !== "faucet"}
+                role="region"
+                aria-label="Faucet"
+              >
+                <FaucetView
+                  networkLabel={targetText()}
+                  networkId={activeNetworkId()}
+                  available={faucetFn() !== undefined}
+                  chains={chains()}
+                  chain={chain()}
+                  quickAccounts={signers()}
+                  version={ledger()}
+                  readBalance={readSingleBalance}
+                  onFund={fundAny}
+                  onKeygen={async () => {
+                    const pair = await session.call("keygen", []);
+                    if ("error" in pair) throw new Error(pair.error);
+                    return pair;
+                  }}
                 />
               </div>
             </ResizablePanel>

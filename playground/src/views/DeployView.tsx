@@ -76,6 +76,8 @@ export interface DeployViewProps {
   /** The project's modules the last deploy holds. */
   deployed: readonly string[];
   onOpenModule: (name: string) => void;
+  /** Human-readable label of the currently active top-bar network target. */
+  activeTargetLabel?: string;
 }
 
 /** A run shows it is busy only once it outlasts this, so a quick one does not flash. */
@@ -355,6 +357,13 @@ export function DeployView(props: DeployViewProps) {
     <>
       <div class={viewHeader.header}>
         <span class={viewHeader.title}>Deploy and run</span>
+        <Show when={props.activeTargetLabel}>
+          {(label) => (
+            <Text as="span" size="xs" color="muted" mono>
+              {label()}
+            </Text>
+          )}
+        </Show>
       </div>
       <div class={shell.section}>
         <Show when={networks().length > 0}>

@@ -14,6 +14,8 @@ export type NetworkTarget =
   | { kind: "public"; id: string; count: number }
   | { kind: "custom"; url: string; id: string; chains: readonly number[]; indexer?: IndexerInfo };
 
+export type CustomNodeEntry = Extract<NetworkTarget, { kind: "custom" }>;
+
 export interface NetworkSwitcherProps {
   target: NetworkTarget;
   chains: readonly number[];
@@ -21,6 +23,7 @@ export interface NetworkSwitcherProps {
   localChainCount: number;
   localSource: string;
   publicNetworks: readonly PublicNetwork[];
+  customNodes?: readonly CustomNodeEntry[];
   onSelectTarget: (target: NetworkTarget) => void;
   onSelectChain: (chain: number) => void;
   onCustomNode: () => void;
@@ -250,32 +253,57 @@ export function NetworkSwitcher(props: NetworkSwitcherProps) {
             </div>
           </Show>
 
-          <Show when={props.target.kind === "custom"}>
+          <Show when={(props.customNodes?.length ?? 0) > 0 || props.target.kind === "custom"}>
             <div class={shell.popoverSection}>
-              <span class={shell.popoverLabel}>Custom node</span>
-              <div class={`${shell.optionRow} ${shell.optionRowActive}`}>
-                <span class={shell.optionMain}>
-                  <Globe class={shell.glyph} aria-hidden="true" />
-                  <span class={shell.optionText}>
-                    <span class={shell.optionTitle}>
-                      {props.target.kind === "custom" ? props.target.id : ""}
-                    </span>
-                    <span class={shell.optionDesc}>
-                      {props.target.kind === "custom"
-                        ? props.target.indexer?.blockHeight !== undefined
-                          ? `${props.target.url} · block #${String(props.target.indexer.blockHeight)}`
-                          : props.target.url
-                        : ""}
-                    </span>
-                  </span>
-                </span>
-                <span class={shell.optionRight}>
-                  <Show when={props.target.kind === "custom" && props.target.indexer !== undefined}>
-                    <span class={shell.optionTag}>Indexer</span>
-                  </Show>
-                  <Check class={shell.optionCheck} aria-hidden="true" />
-                </span>
-              </div>
+              <span class={shell.popoverLabel}>Custom nodes</span>
+              <For
+                each={(() => {
+                  const saved = props.customNodes ?? [];
+                  if (props.target.kind === "custom" && !saved.some((n) => n.url === props.target.url)) {
+                    return [props.target, ...saved];
+                  }
+                  return saved;
+                })()}
+              >
+                {(node) => {
+                  const active = () =>
+                    props.target.kind === "custom" && props.target.url === node.url;
+                  const liveNode = () => (active() && props.target.kind === "custom" ? props.target : node);
+                  return (
+                    <button
+                      type="button"
+                      class={
+                        active()
+                          ? `${shell.optionRow} ${shell.optionRowActive}`
+                          : shell.optionRow
+                      }
+                      onClick={() => chooseTarget(liveNode())}
+                    >
+                      <span class={shell.optionMain}>
+                        <Globe class={shell.glyph} aria-hidden="true" />
+                        <span class={shell.optionText}>
+                          <span class={shell.optionTitle}>
+                            {liveNode().id || "custom"}
+                          </span>
+                          <span class={shell.optionDesc}>
+                            {liveNode().indexer?.blockHeight !== undefined
+                              ? `${liveNode().url} · block #${String(liveNode().indexer?.blockHeight)}`
+                              : `${liveNode().url} · ${String(liveNode().chains.length)} chains`}
+                          </span>
+                        </span>
+                      </span>
+                      <span class={shell.optionRight}>
+                        <Show when={liveNode().indexer !== undefined}>
+                          <span class={shell.optionTag}>Indexer</span>
+                        </Show>
+                        <Show when={active()}>
+                          <Check class={shell.optionCheck} aria-hidden="true" />
+                        </Show>
+                      </span>
+                    </button>
+                  );
+                }}
+              </For>
             </div>
           </Show>
 
