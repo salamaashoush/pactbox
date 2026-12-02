@@ -1,4 +1,4 @@
-import { type DevWallet, TESTNET } from "@pact-toolbox/dev-wallet";
+import type { DevWallet } from "@pact-toolbox/dev-wallet";
 import {
   type Account,
   type KadenaProvider,
@@ -7,12 +7,9 @@ import {
   type WalletKind,
   announceKadenaProvider,
 } from "@pact-toolbox/wallet";
-import {
-  type BridgeNetworkState,
-  type BridgeTransport,
-  PLAYGROUND_WALLET_CHANNEL,
-  type PlaygroundWalletOptions,
-} from "./bridge.js";
+import { accountsForDevWallet } from "./accounts.js";
+import type { PlaygroundWalletOptions } from "./bridge.js";
+import { BridgeClient, type BridgeNetworkState, randomBridgeId } from "./client.js";
 
 export interface DevWalletProviderOptions {
   /** Network base URLs reported by `kda_getNetwork`. */
@@ -65,33 +62,15 @@ interface ProviderBackend {
   dispose?(): void;
 }
 
-function accountsForDevWallet(devWallet: DevWallet, networkId: string): readonly Account[] {
-  const isLocal = networkId === devWallet.localNetwork;
-  const isAllowedRemote =
-    !isLocal &&
-    (typeof devWallet.isNetworkAllowed === "function"
-      ? devWallet.isNetworkAllowed(networkId)
-      : networkId === TESTNET && devWallet.testnet);
-  if (!isLocal && !isAllowedRemote) {
-    return [];
+interface DisposableKadenaProvider extends KadenaProvider {
+  readonly _dispose?: () => void;
+}
+
+function generateProviderUuid(): string {
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
   }
-  const devByPub = new Map(devWallet.devAccounts.map((a) => [a.public, a]));
-  const keys = devWallet.held.filter(
-    (k) => (!k.dev && (isLocal || isAllowedRemote)) || (k.dev && isLocal && (devByPub.size === 0 || devByPub.has(k.public))),
-  );
-  const sorted = [...keys].sort((a, b) => {
-    const rank = (k: typeof a) => (!k.dev ? 0 : !k.name.startsWith("sender") ? 1 : 2);
-    return rank(a) - rank(b);
-  });
-  return sorted.map((k) => ({
-    accountName: (k.dev ? devByPub.get(k.public)?.account : undefined) ?? `k:${k.public}`,
-    label: k.name,
-    networkId,
-    contract: "coin",
-    keyset: { keys: [k.public], pred: "keys-all" },
-    existsOnChains: [],
-    publicKeys: [k.public],
-  }));
+  return randomBridgeId("uuid");
 }
 
 function extractQuicksignPayload(data: unknown): string {
@@ -106,7 +85,7 @@ function extractQuicksignPayload(data: unknown): string {
   throw new Error("kda_requestQuickSign requires data.commandSigDatas");
 }
 
-function buildKadenaProvider(backend: ProviderBackend): KadenaProvider {
+function buildKadenaProvider(backend: ProviderBackend): DisposableKadenaProvider {
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
   let connectedNetwork: string | undefined;
   let unsubBackend: (() => void) | undefined;
@@ -171,9 +150,9 @@ function buildKadenaProvider(backend: ProviderBackend): KadenaProvider {
 
       switch (args.method) {
         case "kda_connect": {
+          const accounts = await backend.connect(requestedNet);
           connectedNetwork = requestedNet;
           ensureSubscribed();
-          const accounts = await backend.connect(requestedNet);
           const first = accounts[0];
           return {
             status: "success",
@@ -268,6 +247,13 @@ function buildKadenaProvider(backend: ProviderBackend): KadenaProvider {
     off(event: string, listener: (...args: unknown[]) => void): void {
       listeners.get(event)?.delete(listener);
     },
+    _dispose(): void {
+      connectedNetwork = undefined;
+      unsubBackend?.();
+      unsubBackend = undefined;
+      listeners.clear();
+      backend.dispose?.();
+    },
   };
 }
 
@@ -296,95 +282,18 @@ export function createDevWalletProvider(
 
 /**
  * Creates a standard `KadenaProvider` that talks to a host Playground or
- * `pact dev` `DevWallet` through the `attachDevWalletBridge` `postMessage` /
- * `BroadcastChannel` channel.
+ * `pact dev` `DevWallet` through `attachDevWalletBridge`.
  */
 export function createPlaygroundProvider(options: PlaygroundProviderOptions = {}): KadenaProvider {
-  const channel = options.channel ?? PLAYGROUND_WALLET_CHANNEL;
-  const requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
-  let seq = 0;
-  const pending = new Map<
-    string,
-    { resolve: (value: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
-  >();
-  const eventSubscribers = new Set<
-    (
-      event: "accounts" | "network" | "disconnect",
-      payload?: { readonly network?: BridgeNetworkState },
-    ) => void
-  >();
-  let transport: BridgeTransport | undefined;
-
-  function ensureTransport(): BridgeTransport {
-    if (transport !== undefined) return transport;
-    if (options.transport !== undefined) {
-      transport = options.transport;
-    } else {
-      const win = options.sourceWindow ?? (typeof globalThis.window !== "undefined" ? globalThis.window : undefined);
-      if (win === undefined) {
-        throw new Error("Playground dev wallet bridge requires a window context");
-      }
-      const target =
-        options.target ??
-        (win.parent && win.parent !== win
-          ? win.parent
-          : win.opener && win.opener !== win
-            ? (win.opener as Window)
-            : undefined);
-      const targetOrigin = options.targetOrigin ?? "*";
-
-      if (target !== undefined) {
-        transport = {
-          postMessage(message: unknown) {
-            target.postMessage(message, targetOrigin);
-          },
-          onMessage(listener: (message: unknown) => void) {
-            const handler = (event: MessageEvent): void => listener(event.data);
-            win.addEventListener("message", handler);
-            return () => win.removeEventListener("message", handler);
-          },
-        };
-      } else if ((options.broadcast ?? true) && typeof BroadcastChannel !== "undefined") {
-        const bc = new BroadcastChannel(channel);
-        transport = {
-          postMessage(message: unknown) {
-            bc.postMessage(message);
-          },
-          onMessage(listener: (message: unknown) => void) {
-            const handler = (event: MessageEvent): void => listener(event.data);
-            bc.addEventListener("message", handler);
-            return () => bc.removeEventListener("message", handler);
-          },
-        };
-      } else {
-        throw new Error("Playground dev wallet bridge is not available");
-      }
-    }
-
-    transport.onMessage((msg) => {
-      if (typeof msg !== "object" || msg === null) return;
-      const rec = msg as Record<string, unknown>;
-      if (rec.channel !== channel) return;
-      if (rec.kind === "reply" && typeof rec.id === "string") {
-        const entry = pending.get(rec.id);
-        if (entry === undefined) return;
-        pending.delete(rec.id);
-        clearTimeout(entry.timer);
-        if (typeof rec.error === "string") entry.reject(new Error(rec.error));
-        else entry.resolve(rec.result);
-      } else if (
-        rec.kind === "event" &&
-        (rec.event === "accounts" || rec.event === "network" || rec.event === "disconnect")
-      ) {
-        const net =
-          typeof rec.network === "object" && rec.network !== null
-            ? (rec.network as BridgeNetworkState)
-            : undefined;
-        for (const fn of eventSubscribers) fn(rec.event, net !== undefined ? { network: net } : undefined);
-      }
-    });
-    return transport;
-  }
+  const client = new BridgeClient({
+    ...(options.channel !== undefined ? { channel: options.channel } : {}),
+    ...(options.sourceWindow !== undefined ? { sourceWindow: options.sourceWindow } : {}),
+    ...(options.target !== undefined ? { target: options.target } : {}),
+    ...(options.targetOrigin !== undefined ? { targetOrigin: options.targetOrigin } : {}),
+    ...(options.broadcast !== undefined ? { broadcast: options.broadcast } : {}),
+    ...(options.transport !== undefined ? { transport: options.transport } : {}),
+    ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
+  });
 
   function resolvedAppName(): string | undefined {
     if (options.appName) return options.appName;
@@ -396,61 +305,59 @@ export function createPlaygroundProvider(options: PlaygroundProviderOptions = {}
     }
   }
 
-  function call<T>(
-    method: "connect" | "disconnect" | "accounts" | "network" | "sign",
-    params: unknown,
-  ): Promise<T> {
-    const active = ensureTransport();
-    const id = `kp-${String(++seq)}-${Math.random().toString(36).slice(2, 8)}`;
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`Playground wallet request '${method}' timed out`));
-      }, requestTimeoutMs);
-      pending.set(id, {
-        resolve: resolve as (value: unknown) => void,
-        reject,
-        timer,
-      });
-      active.postMessage({ channel, kind: "request", id, method, params });
-    });
-  }
-
   return buildKadenaProvider({
     localNetwork: "development",
     connect: (networkId) => {
       const appName = resolvedAppName();
-      return call<readonly Account[]>("connect", appName !== undefined ? { networkId, appName } : networkId);
+      return client.call<readonly Account[]>(
+        "connect",
+        appName !== undefined ? { networkId, appName } : networkId,
+      );
     },
     disconnect: async (networkId) => {
       const appName = resolvedAppName();
       try {
-        await call("disconnect", { ...(networkId !== undefined ? { networkId } : {}), ...(appName !== undefined ? { appName } : {}) });
+        await client.call(
+          "disconnect",
+          {
+            ...(networkId !== undefined ? { networkId } : {}),
+            ...(appName !== undefined ? { appName } : {}),
+          },
+          1500,
+        );
       } catch {
         // Ignore disconnect errors if host bridge is gone.
       }
     },
     accounts: (networkId) => {
       const appName = resolvedAppName();
-      return call<readonly Account[]>("accounts", appName !== undefined ? { networkId, appName } : networkId);
+      return client.call<readonly Account[]>(
+        "accounts",
+        appName !== undefined ? { networkId, appName } : networkId,
+      );
     },
-    network: (networkId) => call<NetworkInfo>("network", networkId),
+    network: (networkId) => client.call<NetworkInfo>("network", networkId),
     signQuicksign: (quicksignJson) => {
       const appName = resolvedAppName();
-      return call<string>("sign", appName !== undefined ? { quicksignJson, appName } : quicksignJson);
+      return client.call<string>(
+        "sign",
+        appName !== undefined ? { quicksignJson, appName } : quicksignJson,
+      );
     },
     onChange(listener) {
-      ensureTransport();
-      eventSubscribers.add(listener);
-      return () => {
-        eventSubscribers.delete(listener);
-      };
+      return client.subscribe(listener);
+    },
+    dispose() {
+      client.dispose("Provider detached");
     },
   });
 }
 
 function isKadenaProvider(value: DevWallet | KadenaProvider): value is KadenaProvider {
-  return (value as Partial<KadenaProvider>).isKadena === true && typeof (value as Partial<KadenaProvider>).request === "function";
+  return (
+    (value as Partial<KadenaProvider>).isKadena === true &&
+    typeof (value as Partial<KadenaProvider>).request === "function"
+  );
 }
 
 /**
@@ -463,23 +370,29 @@ export function injectDevWalletProvider(
   source: DevWallet | KadenaProvider,
   options: InjectDevWalletProviderOptions = {},
 ): () => void {
-  const provider = isKadenaProvider(source) ? source : createDevWalletProvider(source, options);
+  const provider: DisposableKadenaProvider = isKadenaProvider(source)
+    ? (source as DisposableKadenaProvider)
+    : createDevWalletProvider(source, options);
   const id = options.id ?? "dev";
   const info: KadenaProviderInfo = {
-    uuid: options.uuid ?? `pact-toolbox:${id}`,
+    uuid: options.uuid ?? generateProviderUuid(),
     id,
     name: options.name ?? "Development wallet",
     ...(options.icon !== undefined ? { icon: options.icon } : {}),
     rdns: options.rdns ?? `io.kadena.pact-toolbox.${id}`,
     kind: options.kind ?? "embedded",
   };
-  return announceKadenaProvider(
+  const detachAnnounce = announceKadenaProvider(
     { info, provider },
     {
       ...(options.targetWindow !== undefined ? { targetWindow: options.targetWindow } : {}),
       installGlobal: options.installGlobal ?? true,
     },
   );
+  return () => {
+    detachAnnounce();
+    provider._dispose?.();
+  };
 }
 
 /**
@@ -497,7 +410,7 @@ export function injectPlaygroundProvider(options: InjectPlaygroundProviderOption
     name: options.name ?? "Playground Dev Wallet",
     ...(options.icon !== undefined ? { icon: options.icon } : {}),
     rdns: options.rdns ?? "io.kadena.playground",
-    uuid: options.uuid ?? "pact-toolbox:playground",
+    ...(options.uuid !== undefined ? { uuid: options.uuid } : {}),
     kind: options.kind ?? "embedded",
     ...(options.targetWindow !== undefined ? { targetWindow: options.targetWindow } : {}),
     installGlobal: options.installGlobal ?? true,

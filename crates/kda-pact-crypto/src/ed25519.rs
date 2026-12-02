@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar;
 use sha2::{Digest, Sha512};
+use zeroize::Zeroize;
 
 /// Verifies an ed25519 signature the way Pact's crypton 1.x (ed25519-donna)
 /// does: `S` need only have its top three bits clear rather than be reduced
@@ -78,9 +79,15 @@ impl std::fmt::Debug for Ed25519Keypair {
   }
 }
 
+impl Drop for Ed25519Keypair {
+  fn drop(&mut self) {
+    self.secret.zeroize();
+  }
+}
+
 /// The expanded secret: the clamped scalar and the nonce prefix.
 fn expand(secret: &[u8; 32]) -> (Scalar, [u8; 32]) {
-  let h: [u8; 64] = Sha512::digest(secret).into();
+  let mut h: [u8; 64] = Sha512::digest(secret).into();
   let mut scalar = [0; 32];
   scalar.copy_from_slice(&h[..32]);
   scalar[0] &= 0b1111_1000;
@@ -88,27 +95,33 @@ fn expand(secret: &[u8; 32]) -> (Scalar, [u8; 32]) {
   scalar[31] |= 0b0100_0000;
   let mut prefix = [0; 32];
   prefix.copy_from_slice(&h[32..]);
-  (Scalar::from_bytes_mod_order(scalar), prefix)
+  let clamped = Scalar::from_bytes_mod_order(scalar);
+  h.zeroize();
+  scalar.zeroize();
+  (clamped, prefix)
 }
 
 #[must_use]
 pub fn ed25519_public_key(secret: &[u8; 32]) -> [u8; 32] {
-  let (a, _) = expand(secret);
-  EdwardsPoint::mul_base(&a).compress().to_bytes()
+  let (mut a, mut prefix) = expand(secret);
+  let out = EdwardsPoint::mul_base(&a).compress().to_bytes();
+  a.zeroize();
+  prefix.zeroize();
+  out
 }
 
 /// RFC 8032 signing.
 #[must_use]
 pub fn ed25519_sign(secret: &[u8; 32], message: &[u8]) -> [u8; 64] {
-  let (a, prefix) = expand(secret);
+  let (mut a, mut prefix) = expand(secret);
   let public = EdwardsPoint::mul_base(&a).compress();
-  let r = Scalar::from_bytes_mod_order_wide(
-    &Sha512::new()
-      .chain_update(prefix)
-      .chain_update(message)
-      .finalize()
-      .into(),
-  );
+  let mut r_hash: [u8; 64] = Sha512::new()
+    .chain_update(prefix)
+    .chain_update(message)
+    .finalize()
+    .into();
+  let mut r = Scalar::from_bytes_mod_order_wide(&r_hash);
+  r_hash.zeroize();
   let big_r = EdwardsPoint::mul_base(&r).compress();
   let k = Scalar::from_bytes_mod_order_wide(
     &Sha512::new()
@@ -119,6 +132,9 @@ pub fn ed25519_sign(secret: &[u8; 32], message: &[u8]) -> [u8; 64] {
       .into(),
   );
   let s = r + k * a;
+  a.zeroize();
+  prefix.zeroize();
+  r.zeroize();
   let mut out = [0; 64];
   out[..32].copy_from_slice(big_r.as_bytes());
   out[32..].copy_from_slice(s.as_bytes());

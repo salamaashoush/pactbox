@@ -12,6 +12,7 @@ use kda_pact_crypto::{
 };
 use kda_pact_value::json::Json;
 use unicode_normalization::UnicodeNormalization;
+use zeroize::Zeroizing;
 
 use crate::KeyFile;
 
@@ -51,8 +52,8 @@ pub fn valid_key_name(name: &str) -> bool {
 
 /// The passphrase as the KDF takes it: NFKC-normalised, so that the same
 /// passphrase typed as composed or decomposed Unicode opens the same file.
-fn normalized(passphrase: &str) -> String {
-  passphrase.nfkc().collect()
+fn normalized(passphrase: &str) -> Zeroizing<String> {
+  Zeroizing::new(passphrase.nfkc().collect())
 }
 
 /// What the cipher authenticates besides the secret: the file's clear
@@ -87,8 +88,9 @@ impl KeyRecord {
     let public = encode_base16(&ed25519_public_key(secret));
     let salt: [u8; 16] = random_bytes().map_err(KeyRecordError::Seal)?;
     let nonce: [u8; 24] = random_bytes().map_err(KeyRecordError::Seal)?;
-    let key = argon2id(normalized(passphrase).as_bytes(), &salt, params).map_err(KeyRecordError::Seal)?;
-    let ciphertext = seal(&key, &nonce, &associated(name, &public), secret);
+    let norm = normalized(passphrase);
+    let key = Zeroizing::new(argon2id(norm.as_bytes(), &salt, params).map_err(KeyRecordError::Seal)?);
+    let ciphertext = seal(&key, &nonce, &associated(name, &public), secret).map_err(KeyRecordError::Seal)?;
     Ok(Self {
       name: name.to_owned(),
       public,
@@ -157,15 +159,21 @@ impl KeyRecord {
     if !valid_key_name(&name) {
       return None;
     }
+    let params = KdfParams {
+      memory_kib: number(kdf, "m")?,
+      passes: number(kdf, "t")?,
+      lanes: number(kdf, "p")?,
+    };
+    params.validate().ok()?;
+    let salt = bytes(kdf, "salt")?;
+    if !(KdfParams::MIN_SALT_LEN..=KdfParams::MAX_SALT_LEN).contains(&salt.len()) {
+      return None;
+    }
     Some(Self {
       name,
       public: text(&json, "public")?,
-      params: KdfParams {
-        memory_kib: number(kdf, "m")?,
-        passes: number(kdf, "t")?,
-        lanes: number(kdf, "p")?,
-      },
-      salt: bytes(kdf, "salt")?,
+      params,
+      salt,
       nonce: bytes(cipher, "nonce")?.try_into().ok()?,
       ciphertext: bytes(&json, "ciphertext")?,
     })
@@ -177,15 +185,19 @@ impl KeyRecord {
   ///
   /// A wrong passphrase, or a record that was changed.
   pub fn open(&self, passphrase: &str) -> Result<KeyFile, KeyRecordError> {
-    let key = argon2id(normalized(passphrase).as_bytes(), &self.salt, self.params).map_err(KeyRecordError::Seal)?;
-    let secret = open(
-      &key,
-      &self.nonce,
-      &associated(&self.name, &self.public),
-      &self.ciphertext,
-    )
-    .map_err(KeyRecordError::Seal)?;
+    let norm = normalized(passphrase);
+    let key = Zeroizing::new(argon2id(norm.as_bytes(), &self.salt, self.params).map_err(KeyRecordError::Seal)?);
+    let secret = Zeroizing::new(
+      open(
+        &key,
+        &self.nonce,
+        &associated(&self.name, &self.public),
+        &self.ciphertext,
+      )
+      .map_err(KeyRecordError::Seal)?,
+    );
     let secret: [u8; 32] = secret
+      .as_slice()
       .try_into()
       .map_err(|_| KeyRecordError::Format("the sealed secret is not 32 bytes".to_owned()))?;
     let public = ed25519_public_key(&secret);
@@ -214,7 +226,10 @@ mod tests {
     let record = KeyRecord::seal("deployer", &secret, "caf\u{e9}", CHEAP).unwrap();
     let parsed = KeyRecord::parse(&record.encode()).unwrap();
     assert_eq!(parsed, record);
-    assert_eq!(parsed.open("cafe\u{301}").unwrap().secret, secret);
+    let opened = parsed.open("cafe\u{301}").unwrap();
+    assert_eq!(opened.secret, secret);
+    let dbg = format!("{opened:?}");
+    assert!(!dbg.contains("09090909"), "Debug must redact secret: {dbg}");
     assert!(matches!(
       parsed.open("wrong"),
       Err(KeyRecordError::Seal(SealError::Open))
@@ -223,5 +238,13 @@ mod tests {
       KeyRecord::seal("1bad", &secret, "pass", CHEAP),
       Err(KeyRecordError::Name(_))
     ));
+  }
+
+  #[test]
+  fn parse_rejects_excessive_kdf_parameters() {
+    let secret = [9u8; 32];
+    let record = KeyRecord::seal("deployer", &secret, "pass", CHEAP).unwrap();
+    let malicious = record.encode().replace("\"m\":64", "\"m\":2000000");
+    assert!(KeyRecord::parse(&malicious).is_none());
   }
 }

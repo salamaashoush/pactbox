@@ -28,3 +28,4 @@ kda-pact-value.workspace = true
 kda-pact-vm = { workspace = true, optional = true }
 unicode-normalization = "0.1"
 yaml-rust2 = "0.11"
+zeroize = "1"

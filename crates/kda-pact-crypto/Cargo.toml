@@ -40,6 +40,7 @@ p521 = { version = "0.13", default-features = false, features = ["ecdsa"], optio
 pulp = { version = "0.22", default-features = false, features = ["std", "x86-v3", "x86-v4"] }
 sha2 = "0.10"
 sha3 = "0.10"
+zeroize = "1"
 
 # Randomness is for keys, salts and nonces only, never on a consensus
 # path; in a browser the entropy comes from `crypto.getRandomValues`.

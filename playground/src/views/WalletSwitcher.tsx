@@ -1,4 +1,4 @@
-import { Button, IconButton } from "@barqjs/arc";
+import { Button, IconButton, confirm } from "@barqjs/arc";
 import { For, Show, createEffect, createSignal, onSettled } from "@barqjs/core";
 import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
@@ -287,6 +287,16 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
 
   async function toggleTestnetSigning(): Promise<void> {
     const next = !testnetOn();
+    if (next) {
+      const ok = await confirm({
+        title: `Enable signing for ${TESTNET}?`,
+        description: `Only sealed keys you create or import can sign on ${TESTNET}. Local development accounts never sign on public networks, and mainnet01 is always blocked.`,
+        confirmLabel: "Enable testnet signing",
+        cancelLabel: "Cancel",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
     try {
       await props.wallet.setTestnet(next);
       toast.success(

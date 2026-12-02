@@ -26,12 +26,58 @@ impl KdfParams {
     passes: 3,
     lanes: 4,
   };
+
+  /// Upper and lower bounds guarding against OOM / CPU denial-of-service
+  /// from untrusted keystore files.
+  pub const MIN_MEMORY_KIB: u32 = 8;
+  pub const MAX_MEMORY_KIB: u32 = 262_144;
+  pub const MIN_PASSES: u32 = 1;
+  pub const MAX_PASSES: u32 = 32;
+  pub const MIN_LANES: u32 = 1;
+  pub const MAX_LANES: u32 = 16;
+  pub const MIN_SALT_LEN: usize = 8;
+  pub const MAX_SALT_LEN: usize = 64;
+
+  /// Checks that these parameters stay within safe memory and CPU bounds.
+  ///
+  /// # Errors
+  ///
+  /// Parameters outside the accepted bounds.
+  pub fn validate(self) -> Result<(), SealError> {
+    if !(Self::MIN_MEMORY_KIB..=Self::MAX_MEMORY_KIB).contains(&self.memory_kib) {
+      return Err(SealError::Params(format!(
+        "memory_kib {} must be in {}..={}",
+        self.memory_kib,
+        Self::MIN_MEMORY_KIB,
+        Self::MAX_MEMORY_KIB
+      )));
+    }
+    if !(Self::MIN_PASSES..=Self::MAX_PASSES).contains(&self.passes) {
+      return Err(SealError::Params(format!(
+        "passes {} must be in {}..={}",
+        self.passes,
+        Self::MIN_PASSES,
+        Self::MAX_PASSES
+      )));
+    }
+    if !(Self::MIN_LANES..=Self::MAX_LANES).contains(&self.lanes) {
+      return Err(SealError::Params(format!(
+        "lanes {} must be in {}..={}",
+        self.lanes,
+        Self::MIN_LANES,
+        Self::MAX_LANES
+      )));
+    }
+    Ok(())
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SealError {
   /// Parameters Argon2id refuses.
   Params(String),
+  /// Encryption failed.
+  Seal,
   /// The passphrase is wrong, or the sealed bytes or their associated
   /// data were changed.
   Open,
@@ -42,6 +88,7 @@ impl fmt::Display for SealError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Params(e) => write!(f, "invalid key derivation parameters: {e}"),
+      Self::Seal => f.write_str("failed to seal secret"),
       Self::Open => f.write_str("wrong passphrase, or the file was changed"),
       Self::Random(e) => write!(f, "no randomness: {e}"),
     }
@@ -54,9 +101,18 @@ impl std::error::Error for SealError {}
 ///
 /// # Errors
 ///
-/// Parameters Argon2id refuses (too little memory for the lanes, a salt
-/// under eight bytes).
+/// Parameters Argon2id refuses or that exceed safe memory/CPU bounds, or
+/// a salt outside `8..=64` bytes.
 pub fn argon2id(passphrase: &[u8], salt: &[u8], params: KdfParams) -> Result<[u8; 32], SealError> {
+  params.validate()?;
+  if !(KdfParams::MIN_SALT_LEN..=KdfParams::MAX_SALT_LEN).contains(&salt.len()) {
+    return Err(SealError::Params(format!(
+      "salt length {} must be in {}..={}",
+      salt.len(),
+      KdfParams::MIN_SALT_LEN,
+      KdfParams::MAX_SALT_LEN
+    )));
+  }
   let params = Params::new(params.memory_kib, params.passes, params.lanes, Some(32))
     .map_err(|e| SealError::Params(e.to_string()))?;
   let mut key = [0u8; 32];
@@ -67,12 +123,15 @@ pub fn argon2id(passphrase: &[u8], salt: &[u8], params: KdfParams) -> Result<[u8
 }
 
 /// `plaintext` encrypted under `key`, with `aad` authenticated alongside.
-#[must_use]
-pub fn seal(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+///
+/// # Errors
+///
+/// When encryption fails.
+pub fn seal(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, SealError> {
   let cipher = XChaCha20Poly1305::new(key.into());
   cipher
     .encrypt(&XNonce::from(*nonce), Payload { msg: plaintext, aad })
-    .unwrap_or_default()
+    .map_err(|_| SealError::Seal)
 }
 
 /// The plaintext [`seal`] encrypted.
@@ -112,11 +171,35 @@ mod tests {
   fn sealed_bytes_open_only_with_their_key_and_data() {
     let key = argon2id(b"passphrase", b"saltsalt", CHEAP).unwrap();
     let nonce = [7u8; 24];
-    let sealed = seal(&key, &nonce, b"name", b"secret");
+    let sealed = seal(&key, &nonce, b"name", b"secret").unwrap();
     assert_eq!(open(&key, &nonce, b"name", &sealed), Ok(b"secret".to_vec()));
     assert_eq!(open(&key, &nonce, b"other", &sealed), Err(SealError::Open));
     let wrong = argon2id(b"passphrasf", b"saltsalt", CHEAP).unwrap();
     assert_eq!(open(&wrong, &nonce, b"name", &sealed), Err(SealError::Open));
+  }
+
+  #[test]
+  fn argon2id_rejects_unbounded_params_and_salt() {
+    let huge_mem = KdfParams {
+      memory_kib: 2_000_000,
+      passes: 1,
+      lanes: 1,
+    };
+    assert!(matches!(
+      argon2id(b"pw", b"saltsalt", huge_mem),
+      Err(SealError::Params(_))
+    ));
+    let huge_passes = KdfParams {
+      memory_kib: 64,
+      passes: 1000,
+      lanes: 1,
+    };
+    assert!(matches!(
+      argon2id(b"pw", b"saltsalt", huge_passes),
+      Err(SealError::Params(_))
+    ));
+    let long_salt = [0u8; 65];
+    assert!(matches!(argon2id(b"pw", &long_salt, CHEAP), Err(SealError::Params(_))));
   }
 
   /// OpenSSL 4.1's `openssl kdf ... ARGON2ID` for the same input.
@@ -136,7 +219,7 @@ mod tests {
     let nonce: [u8; 24] = core::array::from_fn(|i| 0x40 + u8::try_from(i).unwrap());
     let aad = crate::decode_base16(b"50515253c0c1c2c3c4c5c6c7").unwrap();
     let text = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
-    let sealed = crate::encode_base16(&seal(&key, &nonce, &aad, text));
+    let sealed = crate::encode_base16(&seal(&key, &nonce, &aad, text).unwrap());
     assert!(
       sealed.starts_with("bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb"),
       "{sealed}"

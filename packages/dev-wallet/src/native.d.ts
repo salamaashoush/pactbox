@@ -60,5 +60,5 @@ export declare class DevWallet {
   unlock(record: string, passphrase: string): KeyRecordInfo;
   held(): readonly HeldKey[];
   review(request: string): readonly Review[];
-  sign(request: string, approved: readonly boolean[]): string;
+  sign(request: string, approved: readonly (boolean | readonly string[])[]): string;
 }

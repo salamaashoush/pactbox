@@ -1,8 +1,15 @@
 export { type WalletBackend, inlineBackend, workerBackend } from "./backend.js";
-export { DevWallet, type DevWalletOptions, type SettingsStorage, TESTNET } from "./controller.js";
+export {
+  DevWallet,
+  type DevWalletOptions,
+  type DevWalletSignOptions,
+  type SettingsStorage,
+  TESTNET,
+} from "./controller.js";
 export type { DevAccount, HeldKey, KeyRecordInfo, RawInspected, Review } from "./native.js";
 export type {
   Approver,
+  SignApproval,
   UnlockRequester,
   WalletLogEntry,
   WalletMethod,

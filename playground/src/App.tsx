@@ -4001,7 +4001,8 @@ function Playground() {
                             if (rep && "namespace" in rep && rep.namespace) return rep.namespace;
                             return projectName();
                           })()}
-                          accounts={accounts()}
+                          accounts={target().kind === "local" ? accounts() : []}
+                          walletBridge={walletBridge}
                           bridge={{
                             localRaw: (ch, body, preflight, skipSigs) =>
                               session.call("localRaw", [ch, body, preflight, skipSigs]),

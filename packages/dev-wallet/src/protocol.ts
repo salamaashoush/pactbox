@@ -17,10 +17,16 @@ export interface WalletLogEntry {
 }
 
 /** Decides, per command, whether to sign what the wallet was asked. */
-export type Approver = (reviews: readonly Review[]) => Promise<readonly boolean[]>;
+export type Approver = (
+  reviews: readonly Review[],
+  rawReviews?: readonly Review[],
+) => Promise<readonly boolean[]>;
 
 /** Called when a sign request needs one or more sealed stored keys to be unlocked first. */
 export type UnlockRequester = (names: readonly string[]) => Promise<boolean>;
+
+/** Per-command approval passed to Rust: `false` to decline, `true` to allow all held keys, or exact approved pubkeys. */
+export type SignApproval = boolean | readonly string[];
 
 /** The wallet worker's RPC methods: parameters and answer. */
 export interface WalletMethods {
@@ -30,8 +36,8 @@ export interface WalletMethods {
   unlock: [[record: string, passphrase: string], KeyRecordInfo | { error: string }];
   held: [[], readonly HeldKey[]];
   review: [[request: string], readonly Review[] | { error: string }];
-  sign: [[request: string, approved: readonly boolean[]], string];
-  seal: [[name: string, secret: string, passphrase: string], string];
+  sign: [[request: string, approved: readonly SignApproval[]], string];
+  seal: [[name: string, secret: string, passphrase: string], string | { error: string }];
   keyRecord: [[record: string], KeyRecordInfo | { error: string }];
 }
 

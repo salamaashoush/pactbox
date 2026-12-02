@@ -49,6 +49,7 @@ kda-pact-syntax = { workspace = true, optional = true }
 kda-pact-typecheck = { workspace = true, optional = true }
 kda-pact-value.workspace = true
 serde_json = { version = "1", optional = true }
+zeroize = "1"
 
 [dev-dependencies]
 kda-pact-crypto = { workspace = true, features = ["webauthn-p384-p521"] }

@@ -1,6 +1,6 @@
 import { loadNative } from "#native";
 
-import type { DevWallet as NativeDevWallet } from "./native.js";
+import { type NativeWalletState, dispatchWalletMethod, dropNativeWallet } from "./dispatch.js";
 import type { WalletMethod, WalletMethods, WalletReply } from "./protocol.js";
 
 /** Transport to the Rust `DevWallet` instance (worker in browsers, inline in Node/tests). */
@@ -99,68 +99,23 @@ export function workerBackend(
   };
 }
 
-function orError<T>(f: () => T): T | { error: string } {
-  try {
-    return f();
-  } catch (error) {
-    if (error instanceof Error && "tag" in error) return { error: error.message };
-    throw error;
-  }
-}
-
 /**
  * In-process transport for Node, tests, and environments without Web Workers.
  * Uses the exact same Rust `DevWallet` wasm module without touching the compiler.
  */
 export function inlineBackend(): WalletBackend {
-  let wallet: NativeDevWallet | undefined;
-
-  function dropWallet(): void {
-    const current = wallet as (NativeDevWallet & { free?: () => void }) | undefined;
-    wallet = undefined;
-    current?.free?.();
-  }
+  const state: NativeWalletState = { wallet: undefined };
 
   return {
     async call<M extends WalletMethod>(method: M, ...params: WalletMethods[M][0]): Promise<WalletMethods[M][1]> {
       const native = await loadNative();
-      switch (method) {
-        case "start":
-          dropWallet();
-          wallet = new native.DevWallet(params[0] as string);
-          return null as WalletMethods[M][1];
-        case "seal":
-          return native.sealKey(...(params as [string, string, string])) as WalletMethods[M][1];
-        case "keyRecord":
-          return orError(() => native.keyRecord(params[0] as string)) as WalletMethods[M][1];
-      }
-      if (wallet === undefined) throw new Error("the wallet was not started");
-      const w = wallet;
-      switch (method) {
-        case "allowNetwork":
-          return orError(() => {
-            w.allowNetwork(...(params as [string, boolean]));
-            return null;
-          }) as WalletMethods[M][1];
-        case "holdDevAccounts":
-          return orError(() => w.holdDevAccounts(params[0] as readonly import("./native.js").DevAccount[])) as WalletMethods[M][1];
-        case "unlock":
-          return orError(() => w.unlock(...(params as [string, string]))) as WalletMethods[M][1];
-        case "held":
-          return w.held() as WalletMethods[M][1];
-        case "review":
-          return orError(() => w.review(params[0] as string)) as WalletMethods[M][1];
-        case "sign":
-          return w.sign(...(params as [string, readonly boolean[]])) as WalletMethods[M][1];
-        default:
-          throw new Error(`unknown wallet method: ${String(method)}`);
-      }
+      return dispatchWalletMethod(native, state, method, params);
     },
     reset(): void {
-      dropWallet();
+      dropNativeWallet(state);
     },
     destroy(): void {
-      dropWallet();
+      dropNativeWallet(state);
     },
   };
 }

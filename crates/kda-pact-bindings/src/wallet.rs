@@ -15,6 +15,7 @@ use kda_pact_crypto::{KdfParams, PactHash, random_bytes};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::json::Json;
 use kda_pact_value::{Guard, PactValue};
+use zeroize::Zeroizing;
 
 use crate::dts::Shape::{self, Alias, Interface};
 use crate::js::{BindingError, ErrorTag, Js, Result};
@@ -56,6 +57,12 @@ impl DevWallet {
     } else {
       local.text("local")?.to_owned()
     };
+    if local.is_empty() {
+      return Err(wallet_err("local network id must not be empty"));
+    }
+    if local == MAINNET {
+      return Err(wallet_err("the development wallet never signs for mainnet01"));
+    }
     Ok(Self {
       local,
       allowed: BTreeSet::new(),
@@ -196,18 +203,22 @@ impl DevWallet {
   /// Non-string `request` or non-array `approved`.
   pub fn sign(&mut self, request: &Js, approved: &Js) -> Result<Js> {
     let request = request.text("request")?;
-    let approved: Vec<bool> = match approved {
+    let approvals: Vec<Approval> = match approved {
       Js::String(text) => match Json::parse(text) {
-        Some(Json::Array(ref items)) => items.iter().map(|v| matches!(v, Json::Bool(true))).collect(),
+        Some(Json::Array(ref items)) => items.iter().map(approval_from_json).collect(),
         _ => Vec::new(),
       },
       Js::Array(items) => items
         .iter()
         .enumerate()
-        .map(|(i, v)| v.boolean(&format!("approved.{i}")))
+        .map(|(i, v)| approval_from_js(v, i))
         .collect::<Result<_>>()?,
       v if v.is_nullish() => Vec::new(),
-      _ => return Err(BindingError::value("approved: expected an array of booleans")),
+      _ => {
+        return Err(BindingError::value(
+          "approved: expected an array of booleans or key lists",
+        ));
+      },
     };
     let text = match asked_from_request(request) {
       Ok(asked) => Json::object([(
@@ -216,7 +227,10 @@ impl DevWallet {
           asked
             .iter()
             .enumerate()
-            .map(|(i, data)| self.sign_one(data, approved.get(i).copied().unwrap_or(false)))
+            .map(|(i, data)| {
+              let choice = approvals.get(i).unwrap_or(&Approval::Deny);
+              self.sign_one(data, choice)
+            })
             .collect(),
         ),
       )])
@@ -270,14 +284,16 @@ pub fn key_record(record: &Js) -> Result<Js> {
 /// A secret that is not 32 bytes of hex, an invalid name, or no
 /// randomness.
 pub fn seal_with(name: &str, secret: &str, passphrase: &str, params: KdfParams) -> std::result::Result<String, String> {
-  let secret: [u8; 32] = if secret.is_empty() {
+  let secret: Zeroizing<[u8; 32]> = Zeroizing::new(if secret.is_empty() {
     random_bytes().map_err(|e| e.to_string())?
   } else {
-    kda_pact_crypto::decode_base16(secret.as_bytes())
-      .ok()
-      .and_then(|b| b.try_into().ok())
-      .ok_or("a secret key is 32 bytes of hex")?
-  };
+    let decoded =
+      Zeroizing::new(kda_pact_crypto::decode_base16(secret.as_bytes()).map_err(|_| "a secret key is 32 bytes of hex")?);
+    decoded
+      .as_slice()
+      .try_into()
+      .map_err(|_| "a secret key is 32 bytes of hex")?
+  });
   KeyRecord::seal(name, &secret, passphrase, params)
     .map(|r| r.encode())
     .map_err(|e| e.to_string())
@@ -328,6 +344,48 @@ pub(crate) fn asked_from_request(request: &str) -> std::result::Result<Vec<SigDa
       })
     })
     .collect()
+}
+
+enum Approval {
+  Deny,
+  All,
+  Keys(BTreeSet<String>),
+}
+
+fn approval_from_json(value: &Json) -> Approval {
+  match value {
+    Json::Bool(true) => Approval::All,
+    Json::Array(items) => {
+      let keys: BTreeSet<String> = items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+      if keys.is_empty() {
+        Approval::Deny
+      } else {
+        Approval::Keys(keys)
+      }
+    },
+    _ => Approval::Deny,
+  }
+}
+
+fn approval_from_js(value: &Js, index: usize) -> Result<Approval> {
+  match value {
+    Js::Bool(true) => Ok(Approval::All),
+    Js::Bool(false) | Js::Null | Js::Undefined => Ok(Approval::Deny),
+    Js::Array(items) => {
+      let mut keys = BTreeSet::new();
+      for (j, item) in items.iter().enumerate() {
+        keys.insert(item.text(&format!("approved.{index}.{j}"))?.to_owned());
+      }
+      if keys.is_empty() {
+        Ok(Approval::Deny)
+      } else {
+        Ok(Approval::Keys(keys))
+      }
+    },
+    _ => Err(BindingError::value(format!(
+      "approved.{index}: expected a boolean or array of public keys"
+    ))),
+  }
 }
 
 impl DevWallet {
@@ -448,7 +506,7 @@ impl DevWallet {
     ])
   }
 
-  fn sign_one(&self, data: &SigData, approved: bool) -> Json {
+  fn sign_one(&self, data: &SigData, approved: &Approval) -> Json {
     let cmd = data.cmd.as_deref().unwrap_or_default();
     let failure = |msg: String| {
       Json::object([(
@@ -463,14 +521,23 @@ impl DevWallet {
       Ok(p) => p,
       Err(e) => return failure(format!("not a command: {e}")),
     };
-    let using: Vec<&Held> = data.sigs.iter().filter_map(|(k, _)| self.holding(k)).collect();
+    let using: Vec<&Held> = match approved {
+      Approval::Deny => data.sigs.iter().filter_map(|(k, _)| self.holding(k)).collect(),
+      Approval::All => data.sigs.iter().filter_map(|(k, _)| self.holding(k)).collect(),
+      Approval::Keys(allowed) => data
+        .sigs
+        .iter()
+        .filter(|(k, _)| allowed.contains(k))
+        .filter_map(|(k, _)| self.holding(k))
+        .collect(),
+    };
     if using.is_empty() {
       return Json::object([("outcome", Json::object([("result", Json::String("noSig".to_owned()))]))]);
     }
     if let Some(reason) = self.refusal(&payload, &using) {
       return failure(reason);
     }
-    if !approved {
+    if matches!(approved, Approval::Deny) {
       return failure("declined in the development wallet".to_owned());
     }
     // Each signature is placed only once it verifies, as any wallet's is.
@@ -626,7 +693,7 @@ macro_rules! for_each_wallet {
             unlock "unlock" (record "string", passphrase "string") -> "KeyRecordInfo";
             held "held" () -> "readonly HeldKey[]";
             review "review" (request "string") -> "readonly Review[]";
-            sign "sign" (request "string", approved "readonly boolean[]") -> "string";
+            sign "sign" (request "string", approved "readonly (boolean | readonly string[])[]") -> "string";
           }
           factories {}
         }

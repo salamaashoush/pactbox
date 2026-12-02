@@ -1,4 +1,4 @@
-import { type DevWallet, TESTNET } from "@pact-toolbox/dev-wallet";
+import type { DevWallet } from "@pact-toolbox/dev-wallet";
 import {
   type Account,
   type NetworkInfo,
@@ -11,6 +11,7 @@ import {
   makeWalletError,
   resolveRuntime,
 } from "@pact-toolbox/wallet";
+import { accountsForDevWallet } from "./accounts.js";
 
 export interface DevWalletAdapterOptions {
   /** Network base URLs reported by `network()`. */
@@ -30,30 +31,6 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
   let unsubChange: (() => void) | undefined;
   let lastAccountKey = "";
 
-  function currentAccounts(networkId: string): readonly Account[] {
-    const isLocal = networkId === devWallet.localNetwork;
-    const isAllowedRemote =
-      !isLocal &&
-      (typeof devWallet.isNetworkAllowed === "function"
-        ? devWallet.isNetworkAllowed(networkId)
-        : networkId === TESTNET && devWallet.testnet);
-    if (!isLocal && !isAllowedRemote) {
-      return [];
-    }
-    const devByPub = new Map(devWallet.devAccounts.map((a) => [a.public, a]));
-    return devWallet.held
-      .filter((k) => !k.dev || (isLocal && (devByPub.size === 0 || devByPub.has(k.public))))
-      .map((k) => ({
-        accountName: (k.dev ? devByPub.get(k.public)?.account : undefined) ?? `k:${k.public}`,
-        label: k.name,
-        networkId,
-        contract: "coin",
-        keyset: { keys: [k.public], pred: "keys-all" },
-        existsOnChains: [],
-        publicKeys: [k.public],
-      }));
-  }
-
   function snapshotKey(accounts: readonly Account[]): string {
     return accounts.map((a) => `${a.networkId}:${a.accountName}:${a.label ?? ""}`).join("|");
   }
@@ -67,11 +44,11 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
     },
     connect(networkId: string): Promise<readonly Account[]> {
       connectedNetwork = networkId;
-      const accounts = currentAccounts(networkId);
+      const accounts = accountsForDevWallet(devWallet, networkId);
       lastAccountKey = snapshotKey(accounts);
       unsubChange ??= devWallet.onChange(() => {
         if (connectedNetwork === undefined) return;
-        const nextKey = snapshotKey(currentAccounts(connectedNetwork));
+        const nextKey = snapshotKey(accountsForDevWallet(devWallet, connectedNetwork));
         if (nextKey !== lastAccountKey) {
           lastAccountKey = nextKey;
           events.emit("accounts");
@@ -89,7 +66,7 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
     },
     accounts(): Promise<readonly Account[]> {
       if (connectedNetwork === undefined) return Promise.resolve([]);
-      return Promise.resolve(currentAccounts(connectedNetwork));
+      return Promise.resolve(accountsForDevWallet(devWallet, connectedNetwork));
     },
     network(): Promise<NetworkInfo> {
       const networkId = connectedNetwork ?? devWallet.localNetwork;
@@ -118,6 +95,7 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
   };
 }
 
+export { accountsForDevWallet, prioritizeAccount } from "./accounts.js";
 export {
   PLAYGROUND_WALLET_CHANNEL,
   attachDevWalletBridge,
@@ -131,7 +109,7 @@ export {
   type DevWalletBridgeOptions,
   type PlaygroundWalletOptions,
 } from "./bridge.js";
-
+export { BridgeClient, createTransportPair, type BridgeClientOptions } from "./client.js";
 export {
   createDevWalletProvider,
   createPlaygroundProvider,

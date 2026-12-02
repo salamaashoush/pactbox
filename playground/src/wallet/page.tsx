@@ -5,13 +5,23 @@
  */
 import { DevWallet } from "@pact-toolbox/dev-wallet";
 import { attachDevWalletBridge } from "@pact-toolbox/wallet-dev";
-import { approveSigning, mountDevWallet, requestUnlock } from "@pact-toolbox/wallet-ui";
+import {
+  approveExternalSigning,
+  approveSigning,
+  mountDevWallet,
+  requestConnection,
+  requestUnlock,
+} from "@pact-toolbox/wallet-ui";
 
 const host = document.getElementById("root") ?? undefined;
 const wallet = new DevWallet();
 wallet.onApproval(approveSigning);
 wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
-const detachBridge = attachDevWalletBridge(wallet, { walletName: "Standalone Dev Wallet" });
+const detachBridge = attachDevWalletBridge(wallet, {
+  walletName: "Standalone Dev Wallet",
+  onConnectRequest: (req) => requestConnection(req),
+  onSignRequest: async (req) => (await approveExternalSigning(req)).approved,
+});
 
 const unmount = mountDevWallet(host, {
   wallet,

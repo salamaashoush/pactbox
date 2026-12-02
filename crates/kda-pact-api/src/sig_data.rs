@@ -2,7 +2,10 @@
 //! (`addSigsReq`), merged from several signers (`combineSigs`), and bare
 //! hash signatures (`signCmd`), as the reference's request client does it.
 
+use std::fmt;
+
 use kda_pact_crypto::{PactHash, decode_base16, decode_base64url, ed25519_public_key, ed25519_sign, encode_base16};
+use zeroize::Zeroize;
 
 use crate::command::{Command, Payload, Scheme, Signer, UserSig};
 use crate::http::SubmitBatch;
@@ -11,10 +14,24 @@ use crate::yaml::{Emitter, Scalar, parse_yaml};
 use kda_pact_value::json::Json;
 
 /// A key file as `pact -g` writes it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct KeyFile {
   pub public: [u8; 32],
   pub secret: [u8; 32],
+}
+
+impl fmt::Debug for KeyFile {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("KeyFile")
+      .field("public", &encode_base16(&self.public))
+      .finish_non_exhaustive()
+  }
+}
+
+impl Drop for KeyFile {
+  fn drop(&mut self) {
+    self.secret.zeroize();
+  }
 }
 
 impl KeyFile {
@@ -37,11 +54,12 @@ impl KeyFile {
       }
     };
     let public = key("public")?;
-    let secret = key("secret")?;
-    let secret: [u8; 32] = secret
+    let mut secret_vec = key("secret")?;
+    let secret: [u8; 32] = secret_vec
       .as_slice()
       .try_into()
       .map_err(|_| "Invalid ED25519 Private Key".to_owned())?;
+    secret_vec.zeroize();
     let derived = ed25519_public_key(&secret);
     if public != derived {
       return Err("Expected PublicKey does not match the PublicKey derived from the PrivateKey".to_owned());

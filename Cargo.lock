@@ -3372,6 +3372,7 @@ dependencies = [
  "kda-pact-vm",
  "unicode-normalization",
  "yaml-rust2",
+ "zeroize",
 ]
 
 [[package]]
@@ -3417,6 +3418,7 @@ dependencies = [
  "kda-pact-typecheck",
  "kda-pact-value",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -3508,6 +3510,7 @@ dependencies = [
  "pulp",
  "sha2",
  "sha3",
+ "zeroize",
 ]
 
 [[package]]

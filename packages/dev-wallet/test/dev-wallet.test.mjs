@@ -688,4 +688,121 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     bridge();
     wallet.destroy();
   });
+
+  it("enforces security lockdown: fail-closed requireApproval, unlock cancel, session scoping, single prompt for sealed keys", async () => {
+    const alice = runtime.keygen();
+    const bob = runtime.keygen();
+
+    // 1. DevWallet rejects mainnet01 as local network.
+    assert.throws(() => new DevWallet({ local: "mainnet01", backend: inlineBackend(), store: memoryStore(), settingsStorage: null }), /mainnet01/);
+
+    const wallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    await wallet.holdDevAccounts([
+      { name: "alice", account: `k:${alice.publicKey}`, public: alice.publicKey, secret: alice.secretKey },
+      { name: "bob", account: `k:${bob.publicKey}`, public: bob.publicKey, secret: bob.secretKey },
+    ]);
+
+    // 2. requireApproval: true with NO approver fails closed (must NOT silently sign local dev command).
+    const aliceCmd = cmdFor(alice.publicKey, localNet);
+    const reqJson = JSON.stringify(runtime.quicksignRequest([aliceCmd], "kip15"));
+    const failClosedResp = JSON.parse(await wallet.sign(reqJson, { requireApproval: true }));
+    assert.equal(failClosedResp.responses[0].outcome.result, "failure");
+
+    // 3. Cancelled onUnlockRequest aborts signing instead of proceeding.
+    const sealedRec = await wallet.create("vault", "vault-pass");
+    await wallet.lock();
+    wallet.onUnlockRequest(async () => false);
+    const vaultCmd = cmdFor(sealedRec.public, localNet);
+    await assert.rejects(
+      () => wallet.sign(JSON.stringify(runtime.quicksignRequest([vaultCmd], "kip15"))),
+      /cancelled|locked/i,
+    );
+
+    // 4. Bridge enforces session auth on accounts & sign, scopes keys to approved accounts,
+    //    never leaks unshared accounts on notifyAccountChange, and unlocks sealed keys with a single prompt.
+    let unlockCalls = 0;
+    let walletApprovalCalls = 0;
+    let bridgeSignCalls = 0;
+    wallet.onUnlockRequest(async (names) => {
+      unlockCalls++;
+      for (const n of names) await wallet.unlock(n, "vault-pass");
+      return true;
+    });
+    wallet.onApproval(async (reviews) => {
+      walletApprovalCalls++;
+      return reviews.map(() => true);
+    });
+
+    const hostListeners = new Set();
+    const clientListeners = new Set();
+    const bridge = attachDevWalletBridge(wallet, {
+      broadcast: false,
+      transport: {
+        postMessage(msg) {
+          for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
+        },
+        onMessage(fn) {
+          hostListeners.add(fn);
+          return () => hostListeners.delete(fn);
+        },
+      },
+      onConnectRequest: async (req) => req.accounts.filter((a) => a.label === "bob" || a.label === "vault"),
+      onSignRequest: async () => {
+        bridgeSignCalls++;
+        return true;
+      },
+    });
+    const pg = playgroundWallet({
+      runtime,
+      broadcast: false,
+      transport: {
+        postMessage(msg) {
+          for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
+        },
+        onMessage(fn) {
+          clientListeners.add(fn);
+          return () => clientListeners.delete(fn);
+        },
+      },
+    });
+
+    // Unconnected peer cannot sign.
+    await assert.rejects(() => pg.sign([aliceCmd]), /not connected/i);
+
+    // Unlock vault briefly so user approves [bob, vault], then lock vault again to test bridge inline unlock.
+    await wallet.unlock("vault", "vault-pass");
+    const approved = await pg.connect("development");
+    assert.deepEqual(approved.map((a) => a.label).sort(), ["bob", "vault"]);
+
+    // Signing for unapproved account `alice` MUST be refused.
+    await assert.rejects(() => pg.sign([aliceCmd]), /not shared/i);
+
+    // Host switching active account to unapproved `alice` MUST NOT add `alice` to session accounts.
+    bridge.notifyAccountChange("alice");
+    await new Promise((r) => setTimeout(r, 20));
+    const afterSwitch = await pg.accounts();
+    assert.equal(afterSwitch.some((a) => a.label === "alice"), false);
+
+    // Lock vault; signing vaultCmd over the bridge unlocks it AND prompts ONLY onSignRequest (never double-prompts wallet.onApproval).
+    await wallet.lock();
+    const [signedVault] = await pg.sign([vaultCmd]);
+    assert.equal(runtime.isSigned(signedVault), true);
+    assert.equal(unlockCalls, 1);
+    assert.equal(bridgeSignCalls, 1);
+    assert.equal(walletApprovalCalls, 0);
+
+    // Switching to mainnet01 empties approved accounts instead of carrying over development accounts.
+    bridge.notifyNetworkChange({ networkId: "mainnet01", networkName: "Mainnet", urls: [] });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(await pg.accounts(), []);
+
+    await pg.disconnect();
+    bridge();
+    wallet.destroy();
+  });
 });

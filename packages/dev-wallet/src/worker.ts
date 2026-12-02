@@ -5,8 +5,8 @@
  */
 import { loadNative } from "#native";
 
-import type { DevWallet as NativeDevWallet } from "./native.js";
-import type { WalletRequest } from "./protocol.js";
+import { type NativeWalletState, dispatchWalletMethod } from "./dispatch.js";
+import type { WalletMethod, WalletMethods, WalletRequest } from "./protocol.js";
 
 interface WorkerScope {
   postMessage(message: unknown): void;
@@ -14,49 +14,16 @@ interface WorkerScope {
 }
 
 const workerSelf = globalThis as unknown as WorkerScope;
-
-let wallet: NativeDevWallet | undefined;
-
-function orError<T>(f: () => T): T | { error: string } {
-  try {
-    return f();
-  } catch (error) {
-    if (error instanceof Error && "tag" in error) return { error: error.message };
-    throw error;
-  }
-}
+const state: NativeWalletState = { wallet: undefined };
 
 async function answer(request: WalletRequest): Promise<unknown> {
   const native = await loadNative();
-  switch (request.method) {
-    case "start":
-      (wallet as (NativeDevWallet & { free?: () => void }) | undefined)?.free?.();
-      wallet = new native.DevWallet(request.params[0]);
-      return null;
-    case "seal":
-      return native.sealKey(...request.params);
-    case "keyRecord":
-      return orError(() => native.keyRecord(request.params[0]));
-  }
-  if (wallet === undefined) throw new Error("the wallet was not started");
-  const w = wallet;
-  switch (request.method) {
-    case "allowNetwork":
-      return orError(() => {
-        w.allowNetwork(...request.params);
-        return null;
-      });
-    case "holdDevAccounts":
-      return orError(() => w.holdDevAccounts(request.params[0]));
-    case "unlock":
-      return orError(() => w.unlock(...request.params));
-    case "held":
-      return w.held();
-    case "review":
-      return orError(() => w.review(request.params[0]));
-    case "sign":
-      return w.sign(request.params[0], request.params[1]);
-  }
+  return dispatchWalletMethod(
+    native,
+    state,
+    request.method as WalletMethod,
+    request.params as WalletMethods[WalletMethod][0],
+  );
 }
 
 const isWorkerScope =

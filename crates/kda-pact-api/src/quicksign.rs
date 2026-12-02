@@ -175,6 +175,7 @@ fn outcome(i: usize, response: &Json, asked: &SigData) -> Result<QuicksignOutcom
     return Err(QuicksignError::Mismatch(format!("answer {i} carries other text")));
   }
   let mut signed = asked.clone();
+  let mut added = 0usize;
   for sig in data
     .get("sigs")
     .and_then(Json::as_array)
@@ -189,9 +190,17 @@ fn outcome(i: usize, response: &Json, asked: &SigData) -> Result<QuicksignOutcom
         "answer {i} signs for {key}, which was not asked"
       )));
     }
-    if let Some(text) = sig.get_opt("sig").and_then(Json::as_str) {
-      signed.add_signature(key, text).map_err(QuicksignError::Signature)?;
+    match sig.get_opt("sig") {
+      None | Some(Json::Null) => {},
+      Some(Json::String(text)) => {
+        signed.add_signature(key, text).map_err(QuicksignError::Signature)?;
+        added += 1;
+      },
+      Some(_) => return Err(malformed("signature is not a string")),
     }
+  }
+  if added == 0 {
+    return Err(malformed("success outcome added no signatures"));
   }
   Ok(QuicksignOutcome::Signed(signed))
 }
@@ -307,5 +316,16 @@ mod tests {
       ),
       Ok(vec![QuicksignOutcome::Failure("declined".to_owned())])
     );
+    let mut empty_sig = String::from(r#"{"responses":[{"commandSigData":{"cmd":"#);
+    kda_pact_value::json::string(&mut empty_sig, c.cmd.as_deref().unwrap());
+    let _ = write!(
+      empty_sig,
+      r#","sigs":[{{"pubKey":"{}","sig":null}}]}},"outcome":{{"result":"success","hash":"h"}}}}]}}"#,
+      c.sigs[0].0
+    );
+    assert!(matches!(
+      quicksign_response(one, &empty_sig),
+      Err(QuicksignError::Malformed(_))
+    ));
   }
 }

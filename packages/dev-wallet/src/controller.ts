@@ -1,10 +1,23 @@
 import { type WalletBackend, inlineBackend, workerBackend } from "./backend.js";
 import type { DevAccount, HeldKey, Review } from "./native.js";
-import type { Approver, UnlockRequester, WalletLogEntry } from "./protocol.js";
+import type { Approver, SignApproval, UnlockRequester, WalletLogEntry } from "./protocol.js";
 import { type RecordStore, type StoredRecord, indexedDbStore, memoryStore } from "./store.js";
 
 /** The one public network besides the local one this wallet can be turned on for. */
 export const TESTNET = "testnet06";
+
+export interface DevWalletSignOptions {
+  /** Force interactive approval even for local development accounts. */
+  readonly requireApproval?: boolean;
+  /** Optional per-call approval callback overriding the wallet-wide `onApproval` handler. */
+  readonly approver?: Approver;
+  /**
+   * Optional allowlist of public keys this signing request may use (e.g. from a
+   * bridge session's user-approved account scope). Held keys outside this set
+   * are never signed with.
+   */
+  readonly allowedPublicKeys?: ReadonlySet<string>;
+}
 
 export interface SettingsStorage {
   getItem(key: string): string | null;
@@ -125,7 +138,11 @@ export class DevWallet {
 
   constructor(options: DevWalletOptions | string = {}) {
     const opts: DevWalletOptions = typeof options === "string" ? { local: options } : options;
-    this.localNetwork = opts.local ?? "development";
+    const local = opts.local ?? "development";
+    if (local === "mainnet01" || local.length === 0) {
+      throw new Error("the development wallet never signs for mainnet01");
+    }
+    this.localNetwork = local;
     this.#store = opts.store ?? defaultRecordStore();
     this.#settingsStorage = opts.settingsStorage === undefined ? defaultSettingsStorage() : opts.settingsStorage;
     this.#settingsKey = opts.settingsKey ?? DEFAULT_SETTINGS_KEY;
@@ -147,6 +164,13 @@ export class DevWallet {
       if (refused !== null && "error" in refused) {
         throw new Error(refused.error);
       }
+    }
+    if (this.#dev.length > 0) {
+      const held = await this.#backend.call("holdDevAccounts", this.#dev);
+      if ("error" in held) throw new Error(held.error);
+      this.#held = held;
+    } else {
+      this.#held = [];
     }
   }
 
@@ -210,6 +234,7 @@ export class DevWallet {
 
   /** Whether this wallet is allowed to sign commands for `networkId`. */
   isNetworkAllowed(networkId: string): boolean {
+    if (networkId === "mainnet01") return false;
     return networkId === this.localNetwork || this.#allowedNetworks.has(networkId);
   }
 
@@ -224,11 +249,13 @@ export class DevWallet {
 
   /** Forgets every opened key: terminates and restarts the worker, freeing Argon2id memory. */
   async lock(): Promise<void> {
+    this.#held = [];
+    this.#changed();
     this.#backend.reset();
     this.#ready = this.#init();
     this.#ready.catch(() => {});
     await this.#ready;
-    await this.holdDevAccounts(this.#dev);
+    await this.#refresh();
   }
 
   /** Permanently shuts down the worker/backend. */
@@ -257,6 +284,7 @@ export class DevWallet {
       throw new Error(`a key named ${name} exists`);
     }
     const record = await this.#backend.call("seal", name, secret, passphrase);
+    if (typeof record !== "string") throw new Error(record.error);
     const stored = await this.import(record);
     await this.unlock(name, passphrase);
     return stored;
@@ -335,35 +363,66 @@ export class DevWallet {
    * signature goes through the approval callback; refused commands are declined
    * by Rust regardless of approval.
    */
-  async sign(request: string, options?: { readonly requireApproval?: boolean }): Promise<string> {
+  async sign(request: string, options?: DevWalletSignOptions): Promise<string> {
     await this.#ready;
+    const allowedKeys = options?.allowedPublicKeys;
     if (this.#unlockRequester !== undefined) {
       const requested = requestedPubKeys(request);
       if (requested.size > 0) {
         const openKeys = new Set(this.#held.map((k) => k.public));
         const stored = await this.#store.list();
         const sealedNeeded = stored
-          .filter((r) => requested.has(r.public) && !openKeys.has(r.public))
+          .filter(
+            (r) =>
+              requested.has(r.public) &&
+              !openKeys.has(r.public) &&
+              (allowedKeys === undefined || allowedKeys.has(r.public)),
+          )
           .map((r) => r.name);
         if (sealedNeeded.length > 0) {
-          await this.#unlockRequester(sealedNeeded);
+          const unlocked = await this.#unlockRequester(sealedNeeded);
+          if (!unlocked) {
+            throw new Error("Signing cancelled: required keys remain locked");
+          }
         }
       }
     }
     const reviews = await this.#backend.call("review", request);
     if ("error" in reviews) throw new Error(reviews.error);
+    if (allowedKeys !== undefined) {
+      for (const review of reviews) {
+        const unauthorized = review.signers.filter(
+          (s) => s.held !== null && !allowedKeys.has(s.public),
+        );
+        if (unauthorized.length > 0) {
+          throw new Error(
+            `Account '${unauthorized[0]!.held}' is not shared with this dApp session`,
+          );
+        }
+      }
+    }
     const forceAsk = options?.requireApproval === true;
     const effectiveReviews = forceAsk
       ? reviews.map((r) => (r.verdict === "silent" ? { ...r, verdict: "ask" as const } : r))
       : reviews;
     const asks = effectiveReviews.some((r) => r.verdict === "ask");
-    const approver = this.#approver;
-    const approved =
+    const approver = options?.approver ?? this.#approver;
+    const approvedFlags: readonly boolean[] =
       asks && approver !== undefined
-        ? await approver(effectiveReviews)
-        : reviews.map((r) => r.verdict === "silent");
-    const response = await this.#backend.call("sign", request, approved);
-    this.#record(reviews, approved, response);
+        ? await approver(effectiveReviews, reviews)
+        : effectiveReviews.map((r) => r.verdict === "silent");
+    // Pin each approved command to the exact held public keys that were reviewed
+    // so keys unlocked concurrently while an approval modal is open cannot be
+    // signed silently (TOCTOU protection).
+    const approvals: readonly SignApproval[] = reviews.map((review, i) => {
+      if (!approvedFlags[i]) return false;
+      const heldPubs = review.signers
+        .filter((s) => s.held !== null && (allowedKeys === undefined || allowedKeys.has(s.public)))
+        .map((s) => s.public);
+      return heldPubs.length > 0 ? heldPubs : true;
+    });
+    const response = await this.#backend.call("sign", request, approvals);
+    this.#record(reviews, approvedFlags, response);
     return response;
   }
 

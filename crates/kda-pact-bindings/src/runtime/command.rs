@@ -346,7 +346,11 @@ pub(crate) fn read_command(value: &Js, path: &str) -> Result<SigData> {
 
 fn add(data: &mut SigData, sigs: &Js, path: &str) -> Result<()> {
   for (i, s) in sigs.items(path)?.iter().enumerate() {
-    let Js::String(sig) = s.get("sig") else { continue };
+    let sig_val = s.get("sig");
+    if sig_val.is_nullish() {
+      continue;
+    }
+    let sig = sig_val.text(&format!("{path}.{i}.sig"))?;
     let key = s.get("pubKey").text(&format!("{path}.{i}.pubKey"))?;
     data
       .add_signature(key, sig)

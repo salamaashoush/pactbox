@@ -391,7 +391,7 @@ export async function requestConnection(
 
   if (!yes) return null;
   const chosen = ordered.filter((a) => selected().has(a.accountName));
-  return chosen.length > 0 ? chosen : ordered.slice(0, 1);
+  return chosen.length > 0 ? chosen : null;
 }
 
 export interface ExternalSigningRequest {
@@ -489,10 +489,67 @@ function humanizeFunctionName(fnName: string): string {
   return words.join(" ") || fnName;
 }
 
-/** Extracts a concise, human-readable summary of common single-call Pact transactions. */
+/** Checks whether `code` contains exactly one balanced top-level S-expression (ignoring strings and `;` comments). */
+function isSingleTopLevelExpr(code: string): boolean {
+  let depth = 0;
+  let exprs = 0;
+  let inString = false;
+  let escaped = false;
+  let inComment = false;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i]!;
+    if (inComment) {
+      if (ch === "\n") inComment = false;
+      continue;
+    }
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === ";") {
+      inComment = true;
+      continue;
+    }
+    if (ch === '"') {
+      if (depth === 0) return false;
+      inString = true;
+      continue;
+    }
+    if (ch === "(") {
+      if (depth === 0) {
+        exprs++;
+        if (exprs > 1) return false;
+      }
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth < 0) return false;
+    } else if (!/\s/.test(ch) && depth === 0) {
+      return false;
+    }
+  }
+  return exprs === 1 && depth === 0 && !inString;
+}
+
+/** Extracts a concise, human-readable summary of single-call Pact transactions (never hiding multi-expr payloads). */
 function summarizeReview(review: Review): ParsedIntent {
   const trimmed = review.code.trim();
   const dataEntries = extractDataEntries(review.data);
+
+  if (!isSingleTopLevelExpr(trimmed)) {
+    return {
+      kind: "raw",
+      title: "Multi-expression Pact transaction",
+      moduleName: null,
+      args: dataEntries,
+    };
+  }
 
   const callMatch = /^\(\s*([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+)\b/.exec(trimmed);
   if (callMatch && callMatch[1]) {
@@ -622,9 +679,18 @@ export async function approveExternalSigning(
     }
   }
 
+  const networksSummary = (() => {
+    const unique = [...new Set(req.reviews.map((r) => r.network ?? "development"))];
+    return unique.length > 0 ? unique.join(", ") : "development";
+  })();
+  const chainsSummary = (() => {
+    const unique = [...new Set(req.reviews.map((r) => r.chain))];
+    return unique.length === 1 ? `Chain ${unique[0]}` : `Chains ${unique.join(", ")}`;
+  })();
+
   const yes = await confirm({
     title: count === 1 ? "Confirm transaction" : `Confirm ${String(count)} transactions`,
-    description: `${label} is requesting your signature on ${first?.network ?? "development"}.`,
+    description: `${label} is requesting your signature on ${networksSummary}.`,
     confirmLabel: "Approve & Sign",
     cancelLabel: "Reject",
     details: () => (
@@ -635,7 +701,7 @@ export async function approveExternalSigning(
             <span class={walletStyles.walletTileText}>
               <span class={walletStyles.walletTileName}>{label}</span>
               <span class={walletStyles.walletTileSub}>
-                {first ? `${first.network ?? "development"} · Chain ${first.chain}` : req.origin}
+                {first ? `${networksSummary} · ${chainsSummary}` : req.origin}
               </span>
             </span>
           </span>
@@ -651,10 +717,16 @@ export async function approveExternalSigning(
             const verdict = () => review().verdict;
             const heldSigners = () => review().signers.filter((s) => s.held !== null);
             const intent = () => summarizeReview(review());
+            const matchesFirstBalance = () =>
+              first !== undefined &&
+              review().sender === first.sender &&
+              review().chain === first.chain;
             const senderName = () =>
-              req.senderLabel ?? heldSigners()[0]?.held ?? shortAddr(review().sender);
-            const showRaw = () => intent().kind === "raw" || rawOpen().has(review().hash);
-            const unfunded = () => item().index === 0 && isBalanceUnfunded(balance());
+              (matchesFirstBalance() ? req.senderLabel : undefined) ??
+              heldSigners()[0]?.held ??
+              shortAddr(review().sender);
+            const showDetails = () => rawOpen().has(review().hash);
+            const unfunded = () => matchesFirstBalance() && isBalanceUnfunded(balance());
 
             return (
               <Stack gap={2}>
@@ -718,7 +790,7 @@ export async function approveExternalSigning(
                       </span>
                     </span>
                   </span>
-                  <Show when={balance() !== undefined}>
+                  <Show when={matchesFirstBalance() && balance() !== undefined}>
                     <span
                       title={balance() === null ? "Not funded on this chain" : `${balance() ?? "0"} KDA`}
                       class={
@@ -729,6 +801,11 @@ export async function approveExternalSigning(
                     >
                       {formatCompactKda(balance() ?? null)}
                     </span>
+                  </Show>
+                  <Show when={count > 1}>
+                    <Badge variant="secondary">
+                      {`${review().network ?? "development"} · Ch ${review().chain}`}
+                    </Badge>
                   </Show>
                 </div>
 
@@ -806,38 +883,37 @@ export async function approveExternalSigning(
                   )}
                 </For>
 
-                {/* Collapsible raw Pact expression & technical details */}
-                <Show when={intent().kind !== "raw"}>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    class={walletStyles.approvalDisclosureBtn}
-                    onClick={() => toggleRaw(review().hash)}
-                  >
-                    <span>
-                      {showRaw() ? "Hide raw Pact payload" : "View raw Pact payload & gas details"}
-                    </span>
-                    {showRaw() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  </button>
-                </Show>
+                {/* Always show exact Pact expression to prevent visual spoofing */}
+                <div class={walletStyles.approvalCodeCard}>
+                  <div class={walletStyles.approvalCodeHead}>
+                    <span>Pact expression</span>
+                    <IconButton
+                      label="Copy Pact code"
+                      size="xs"
+                      variant="ghost"
+                      onPress={() => copyCode(review().hash, review().code)}
+                    >
+                      {copiedHash() === review().hash ? <Check /> : <Copy />}
+                    </IconButton>
+                  </div>
+                  <div class={walletStyles.approvalCodeBox}>{review().code}</div>
+                </div>
 
-                <Show when={showRaw()}>
+                {/* Collapsible gas & message data details */}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  class={walletStyles.approvalDisclosureBtn}
+                  onClick={() => toggleRaw(review().hash)}
+                >
+                  <span>
+                    {showDetails() ? "Hide gas & message data" : "View gas & message data"}
+                  </span>
+                  {showDetails() ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                </button>
+
+                <Show when={showDetails()}>
                   <Stack gap={2}>
-                    <div class={walletStyles.approvalCodeCard}>
-                      <div class={walletStyles.approvalCodeHead}>
-                        <span>Pact expression</span>
-                        <IconButton
-                          label="Copy Pact code"
-                          size="xs"
-                          variant="ghost"
-                          onPress={() => copyCode(review().hash, review().code)}
-                        >
-                          {copiedHash() === review().hash ? <Check /> : <Copy />}
-                        </IconButton>
-                      </div>
-                      <div class={walletStyles.approvalCodeBox}>{review().code}</div>
-                    </div>
-
                     <div class={walletStyles.approvalMetaGrid}>
                       <div class={walletStyles.approvalMetaCell}>
                         <span class={walletStyles.approvalMetaLabel}>Gas limit</span>

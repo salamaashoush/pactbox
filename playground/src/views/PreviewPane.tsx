@@ -37,6 +37,7 @@ export interface PreviewPaneProps {
   readonly namespace: string | null;
   readonly accounts: readonly DevAccount[];
   readonly bridge: PreviewSessionBridge;
+  readonly walletBridge?: WalletDevMod.DevWalletBridgeHandle;
   readonly onChainMutated?: () => void;
   readonly onRemoteSend?: (chain: number, body: string, sendResult: Record<string, unknown>) => void;
   readonly onDeploy?: () => void;
@@ -135,7 +136,7 @@ interface PreviewSdkHost {
   walletEcko: typeof WalletEckoMod;
   walletChainweaver: typeof WalletChainweaverMod;
   devWallet: typeof DevWalletMod;
-  injectProviderInto: (targetWindow: Window, postToHost: (msg: unknown) => void) => () => void;
+  injectProviderInto: (targetWindow: Window) => () => void;
   getVirtualNetwork: () => {
     network: WasmMod.Network;
     networks: Readonly<Record<string, WasmMod.Network>>;
@@ -287,10 +288,8 @@ function buildSrcDoc(js: string, css: string, title: string, isDark: boolean): s
     } catch {}
     // Inject the Playground Dev Wallet via the standard Kadena provider protocol
     // (window.kadena + EIP-6963-style kadena:announceProvider / kadena:requestProvider)
-    // BEFORE the dApp initializes its WalletRegistry.
-    const detachProvider = window.parent.__PACT_PREVIEW_SDK__.injectProviderInto(window, (msg) => {
-      window.parent.postMessage(msg, "*");
-    });
+    // over a dedicated host-paired channel BEFORE the dApp initializes its WalletRegistry.
+    const detachProvider = window.parent.__PACT_PREVIEW_SDK__.injectProviderInto(window);
     window.addEventListener("unload", () => { try { detachProvider(); } catch {} });
     window.addEventListener("error", (ev) => {
       const box = document.createElement("pre");
@@ -357,23 +356,29 @@ export function PreviewPane(props: PreviewPaneProps) {
       walletEcko: patchedWalletEcko,
       walletChainweaver: WalletChainweaverMod,
       devWallet: DevWalletMod,
-      injectProviderInto: (targetWindow: Window, postToHost: (msg: unknown) => void) =>
-        WalletDevMod.injectPlaygroundProvider({
+      injectProviderInto: (targetWindow: Window) => {
+        // Never inject Playground Dev Wallet on mainnet01 (mainnet requires an external wallet).
+        if (props.networkId === "mainnet01" || props.walletBridge === undefined) {
+          return () => {};
+        }
+        const pair = WalletDevMod.createTransportPair();
+        const detachPeer = props.walletBridge.attachPeer(pair.host, "preview");
+        const detachProvider = WalletDevMod.injectPlaygroundProvider({
           targetWindow,
           appName: props.projectName,
-          transport: {
-            postMessage: postToHost,
-            onMessage(listener) {
-              const handler = (event: MessageEvent): void => listener(event.data);
-              targetWindow.addEventListener("message", handler);
-              return () => targetWindow.removeEventListener("message", handler);
-            },
-          },
+          transport: pair.client,
           id: "playground",
           name: "Playground Dev Wallet",
           rdns: "io.kadena.playground",
           installGlobal: true,
-        }),
+        });
+        return () => {
+          detachProvider();
+          detachPeer();
+          pair.host.close?.();
+          pair.client.close?.();
+        };
+      },
       getVirtualNetwork: () => {
         const bindings: Record<string, string> = {};
         if (props.namespace) {
