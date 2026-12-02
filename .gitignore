@@ -2,6 +2,7 @@
 **/target/
 .DS_Store
 .claude/
+.ferridriver/
 # History file the reference pact REPL writes to its working directory
 .pc-history
 __pycache__/
