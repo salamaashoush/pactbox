@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use axum::body::{Body, HttpBody};
 use axum::extract::Request;
@@ -27,6 +28,7 @@ where
   F: FnOnce(Request) -> Fut,
   Fut: Future<Output = Response>,
 {
+  let started = Instant::now();
   let method = req.method().clone();
   let target = req
     .uri()
@@ -52,6 +54,7 @@ where
     },
     Cors::Refused(text) => typed(StatusCode::BAD_REQUEST, cors::REFUSAL_CONTENT_TYPE, text),
   };
+  let duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
   log.write(&Entry {
     peer: Some(peer.ip()),
     method: method.as_str(),
@@ -63,6 +66,7 @@ where
     } else {
       response.body().size_hint().exact()
     },
+    duration_ms,
     referer: &referer,
     user_agent: &user_agent,
   });

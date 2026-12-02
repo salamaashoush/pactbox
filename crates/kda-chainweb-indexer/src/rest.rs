@@ -56,12 +56,12 @@ struct Rest {
 pub fn router(reader: Arc<Reader>, version: ChainwebVersion, log: Arc<AccessLog>) -> Router {
   let rest = Rest { reader, version, log };
   Router::new()
-    .route("/txs/account/{account}", axum::routing::get(account))
-    .route("/txs/events", axum::routing::get(events))
-    .route("/txs/txs", axum::routing::get(txs))
-    .route("/txs/search", axum::routing::get(search))
-    .route("/txs/recent", axum::routing::get(recent))
-    .route("/stats", axum::routing::get(stats))
+    .route("/txs/account/{account}", axum::routing::get(account).options(account))
+    .route("/txs/events", axum::routing::get(events).options(events))
+    .route("/txs/txs", axum::routing::get(txs).options(txs))
+    .route("/txs/search", axum::routing::get(search).options(search))
+    .route("/txs/recent", axum::routing::get(recent).options(recent))
+    .route("/stats", axum::routing::get(stats).options(stats))
     .with_state(rest)
 }
 

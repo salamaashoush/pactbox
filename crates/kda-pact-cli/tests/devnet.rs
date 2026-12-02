@@ -216,3 +216,99 @@ fn dev_supports_port_indexer_and_pretty_logs_overrides() {
     "expected pretty request logs in .pact/devnet.log:\n{log_text}"
   );
 }
+
+#[test]
+fn devnet_persist_survives_stop_and_restart_and_explicit_name_fails_when_stopped() {
+  let dir = scratch("persist").unwrap();
+  let home = dir.join("pact-home");
+  let _guard = CleanupDevnet {
+    name: "keep".to_owned(),
+    dir: dir.clone(),
+    home: home.clone(),
+  };
+
+  // 1. Start persisted 1-chain devnet in manual mining mode on an ephemeral port and mine 3 blocks.
+  let start = pact(
+    &[
+      "devnet",
+      "start",
+      "--detach",
+      "--name",
+      "keep",
+      "--chains",
+      "1",
+      "--port",
+      "0",
+      "--mining",
+      "manual",
+      "--persist",
+    ],
+    &dir,
+    &home,
+  );
+  assert!(
+    start.status.success(),
+    "start failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&start.stdout),
+    String::from_utf8_lossy(&start.stderr)
+  );
+  let mine = pact(&["devnet", "mine", "3", "--name", "keep"], &dir, &home);
+  assert!(mine.status.success(), "{}", String::from_utf8_lossy(&mine.stderr));
+
+  let st1 = pact(&["devnet", "status", "--name", "keep", "--json"], &dir, &home);
+  let parsed1: serde_json::Value = serde_json::from_slice(&st1.stdout).unwrap();
+  let h_before = parsed1["devnets"][0]["height"].as_u64().unwrap_or(0);
+  assert!(h_before >= 3, "expected height >= 3 before stop, got {h_before}");
+
+  // 2. Stop preserves `config.json` and `chains/`; `status` still shows `keep` as stopped.
+  let stop = pact(&["devnet", "stop", "--name", "keep"], &dir, &home);
+  assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+
+  let st_stopped = pact(&["devnet", "status", "--name", "keep", "--json"], &dir, &home);
+  assert!(st_stopped.status.success());
+  let parsed_stopped: serde_json::Value = serde_json::from_slice(&st_stopped.stdout).unwrap();
+  assert_eq!(parsed_stopped["devnets"][0]["name"], "keep");
+  assert_eq!(parsed_stopped["devnets"][0]["running"], false);
+  assert_eq!(parsed_stopped["devnets"][0]["persist"], true);
+
+  // 3. Explicit `--name keep` while stopped MUST fail (never fall back to default/1848).
+  let bad_mine = pact(&["devnet", "mine", "1", "--name", "keep"], &dir, &home);
+  assert!(!bad_mine.status.success());
+  assert!(
+    String::from_utf8_lossy(&bad_mine.stderr).contains("is not running"),
+    "{}",
+    String::from_utf8_lossy(&bad_mine.stderr)
+  );
+
+  // 4. Restart reuses saved config (`persist: true`, `chains: 1`) and resumes exact height!
+  let restart = pact(&["devnet", "restart", "--name", "keep"], &dir, &home);
+  assert!(
+    restart.status.success(),
+    "restart failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&restart.stdout),
+    String::from_utf8_lossy(&restart.stderr)
+  );
+
+  let st2 = pact(&["devnet", "status", "--name", "keep", "--json"], &dir, &home);
+  let parsed2: serde_json::Value = serde_json::from_slice(&st2.stdout).unwrap();
+  assert_eq!(parsed2["devnets"][0]["running"], true);
+  assert_eq!(parsed2["devnets"][0]["chains"], 1);
+  assert_eq!(parsed2["devnets"][0]["persist"], true);
+  let h_after = parsed2["devnets"][0]["height"].as_u64().unwrap_or(0);
+  assert_eq!(
+    h_after, h_before,
+    "expected persisted devnet to resume at exact height {h_before}, got {h_after}"
+  );
+
+  // 5. Mining after restart continues cleanly without SQLite txid collisions.
+  let mine2 = pact(&["devnet", "mine", "2", "--name", "keep"], &dir, &home);
+  assert!(mine2.status.success(), "{}", String::from_utf8_lossy(&mine2.stderr));
+  let st3 = pact(&["devnet", "status", "--name", "keep", "--json"], &dir, &home);
+  let parsed3: serde_json::Value = serde_json::from_slice(&st3.stdout).unwrap();
+  let h_final = parsed3["devnets"][0]["height"].as_u64().unwrap_or(0);
+  assert_eq!(
+    h_final,
+    h_before + 2,
+    "expected height to advance cleanly after restart"
+  );
+}

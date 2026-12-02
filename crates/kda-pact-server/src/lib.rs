@@ -31,7 +31,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 pub use config::{ConfigError, ServerConfig};
-pub use dev_routes::{DevEvent, DevEvents};
+pub use dev_routes::{DevEvent, DevEvents, DevNodeInfo};
 pub use exec::execute;
 pub use host::{BlockingHost, Host, HostAccount, HostInfo};
 pub use kda_chainweb_rest::AccessLog;
@@ -85,6 +85,7 @@ pub struct Server {
   tasks: Tasks,
   /// The writer of the network's index, while the server serves.
   indexer: Option<kda_chainweb_indexer::Indexer>,
+  instance_id: Option<String>,
 }
 
 impl Server {
@@ -123,6 +124,7 @@ impl Server {
       router: Router::new().fallback(http::handle).with_state(app),
       tasks: Tasks(Vec::new()),
       indexer: None,
+      instance_id: None,
     })
   }
 
@@ -210,8 +212,25 @@ impl Server {
       log: Arc::clone(&log),
       blocks: Arc::clone(&blocks),
     });
+    let mut instance_id = None;
     if let Some(events) = dev_events {
-      router = router.merge(dev_routes::router(net_backend, blocks, events));
+      let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+      let id = format!("{}-{nanos}", std::process::id());
+      let mining = match config.mining {
+        MiningMode::OnDemand(_) => "on-demand",
+        MiningMode::Manual => "manual",
+      };
+      let info = DevNodeInfo {
+        instance_id: id.clone(),
+        network_id: config.network_id.clone(),
+        chains: config.graph.chains().map(|c| c.0).collect(),
+        mining: mining.to_owned(),
+        indexer: index.is_some(),
+      };
+      router = router.merge(dev_routes::router(net_backend, blocks, events, Arc::clone(&log), info));
+      instance_id = Some(id);
     }
     let mut indexer = None;
     if let (Some(index), Some((link, woken))) = (index, link) {
@@ -225,6 +244,7 @@ impl Server {
       router,
       tasks: Tasks(tasks),
       indexer,
+      instance_id,
     })
   }
 
@@ -235,20 +255,121 @@ impl Server {
     self.listener.local_addr()
   }
 
+  /// The unique instance token exposed on `GET /dev/info` when mounted with
+  /// `/dev/*` routes.
+  #[must_use]
+  pub fn instance_id(&self) -> Option<&str> {
+    self.instance_id.as_deref()
+  }
+
+  /// Serves until `shutdown` resolves, then gracefully stops HTTP serving,
+  /// aborts background tasks BEFORE dropping the indexer so SQLite WAL flushes
+  /// immediately without hanging.
+  ///
+  /// # Errors
+  ///
+  /// Accepting connections failing.
+  pub async fn run_until<F>(self, shutdown: F) -> Result<(), ServerError>
+  where
+    F: std::future::Future<Output = ()> + Send + 'static,
+  {
+    let Self {
+      listener,
+      router,
+      tasks,
+      indexer,
+      ..
+    } = self;
+    let res = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+      .with_graceful_shutdown(shutdown)
+      .await
+      .map_err(ServerError::Io);
+    // Drop background tasks first (disconnecting `BackendTask.wake`) so
+    // `Indexer::drop` wakes immediately and cleanly checkpoints SQLite WAL.
+    drop(tasks);
+    drop(indexer);
+    res
+  }
+
   /// Serves until the process ends, on the calling Tokio runtime.
   ///
   /// # Errors
   ///
   /// Accepting connections failing.
   pub async fn run(self) -> Result<(), ServerError> {
-    let _tasks = self.tasks;
-    let _indexer = self.indexer;
-    axum::serve(
-      self.listener,
-      self.router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .map_err(ServerError::Io)
+    self.run_until(std::future::pending()).await
+  }
+}
+
+/// Resolves on `SIGINT` (Ctrl-C) or (on Unix) `SIGTERM` for graceful shutdown.
+pub async fn shutdown_signal() {
+  let ctrl_c = async {
+    let _ = tokio::signal::ctrl_c().await;
+  };
+  #[cfg(unix)]
+  {
+    let term = async {
+      if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        sig.recv().await;
+      } else {
+        std::future::pending::<()>().await;
+      }
+    };
+    tokio::select! {
+      () = ctrl_c => {},
+      () = term => {},
+    }
+  }
+  #[cfg(not(unix))]
+  {
+    ctrl_c.await;
+  }
+}
+
+/// Handle to a background development node thread with graceful shutdown on drop.
+pub struct NodeHandle {
+  addr: SocketAddr,
+  instance_id: Option<String>,
+  stopped: Arc<std::sync::atomic::AtomicBool>,
+  shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+  thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl NodeHandle {
+  #[must_use]
+  pub const fn addr(&self) -> SocketAddr {
+    self.addr
+  }
+
+  #[must_use]
+  pub fn instance_id(&self) -> Option<&str> {
+    self.instance_id.as_deref()
+  }
+
+  /// Returns `true` once the server has stopped (e.g. after `SIGINT`/`SIGTERM`).
+  #[must_use]
+  pub fn is_stopped(&self) -> bool {
+    self.stopped.load(std::sync::atomic::Ordering::Acquire)
+  }
+
+  /// Signals graceful shutdown and waits for the server + indexer threads to exit.
+  pub fn shutdown(mut self) {
+    self.stop();
+  }
+
+  fn stop(&mut self) {
+    if let Some(tx) = self.shutdown.take() {
+      let _ = tx.send(());
+    }
+    if let Some(handle) = self.thread.take() {
+      let _ = handle.join();
+    }
+  }
+}
+
+impl Drop for NodeHandle {
+  fn drop(&mut self) {
+    self.stop();
   }
 }
 
@@ -258,7 +379,7 @@ impl Server {
 ///
 /// See [`Server::bind`] and [`Server::run`].
 pub async fn serve(config: ServerConfig) -> Result<(), ServerError> {
-  Server::bind(&config).await?.run().await
+  Server::bind(&config).await?.run_until(shutdown_signal()).await
 }
 
 /// Binds and serves a network of chains as a Chainweb node.
@@ -306,36 +427,38 @@ pub fn serve_node_blocking(config: &NodeConfig) -> Result<(), ServerError> {
         }
         let _ = out.flush();
       }
-      server.run().await
+      server.run_until(shutdown_signal()).await
     })
 }
 
 /// Binds and serves a development network (with `/dev/*` control routes
 /// mounted alongside Chainweb's service API and optional indexer), calling
-/// `on_bound` once the TCP listener is ready and serving until terminated.
+/// `on_bound` once the TCP listener is ready and serving until `SIGINT`/`SIGTERM`.
 ///
 /// # Errors
 ///
 /// See [`Server::bind_dev_node`] and [`Server::run`].
 pub fn serve_dev_node_blocking<F>(config: &NodeConfig, log: AccessLog, on_bound: F) -> Result<(), ServerError>
 where
-  F: FnOnce(SocketAddr),
+  F: FnOnce(SocketAddr, &str),
 {
   tokio::runtime::Builder::new_multi_thread()
     .enable_all()
     .build()
     .map_err(ServerError::Io)?
     .block_on(async {
-      let (server, _events) = Server::bind_dev_node(config, log).await?;
+      let (server, events) = Server::bind_dev_node(config, log).await?;
+      events.mark_ready();
       let addr = server.local_addr().map_err(ServerError::Io)?;
-      on_bound(addr);
-      server.run().await
+      let id = server.instance_id().unwrap_or_default().to_owned();
+      on_bound(addr, &id);
+      server.run_until(shutdown_signal()).await
     })
 }
 
 /// Binds a network of chains as [`Server::bind_node_logging`] does and
 /// serves it on a thread of its own, for a caller that goes on to use it,
-/// as `pact dev` does; the address it listens on.
+/// returning the address it listens on.
 ///
 /// # Errors
 ///
@@ -357,25 +480,45 @@ pub fn spawn_node(config: &NodeConfig, log: AccessLog) -> Result<SocketAddr, Ser
 }
 
 /// Like [`spawn_node`], also mounting the `/dev/*` control routes and
-/// returning the [`DevEvents`] channel so `pact dev` can publish deploy and
-/// failure events.
+/// returning a joinable [`NodeHandle`] and [`DevEvents`] channel so `pact dev`
+/// can publish deploy/failure events and shut down cleanly.
 ///
 /// # Errors
 ///
 /// As for [`spawn_node`].
-pub fn spawn_dev_node(config: &NodeConfig, log: AccessLog) -> Result<(SocketAddr, DevEvents), ServerError> {
+pub fn spawn_dev_node(config: &NodeConfig, log: AccessLog) -> Result<(NodeHandle, DevEvents), ServerError> {
   let runtime = tokio::runtime::Builder::new_multi_thread()
     .enable_all()
     .build()
     .map_err(ServerError::Io)?;
   let (server, events) = runtime.block_on(Server::bind_dev_node(config, log))?;
   let addr = server.local_addr().map_err(ServerError::Io)?;
-  std::thread::spawn(move || {
-    if let Err(e) = runtime.block_on(server.run()) {
+  let instance_id = server.instance_id().map(ToOwned::to_owned);
+  let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+  let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let stopped_bg = Arc::clone(&stopped);
+  let thread = std::thread::spawn(move || {
+    let shutdown = async move {
+      tokio::select! {
+        _ = rx => {},
+        () = shutdown_signal() => {},
+      }
+    };
+    if let Err(e) = runtime.block_on(server.run_until(shutdown)) {
       eprintln!("pact server: {e}");
     }
+    stopped_bg.store(true, std::sync::atomic::Ordering::Release);
   });
-  Ok((addr, events))
+  Ok((
+    NodeHandle {
+      addr,
+      instance_id,
+      stopped,
+      shutdown: Some(tx),
+      thread: Some(thread),
+    },
+    events,
+  ))
 }
 
 /// [`serve`] on a runtime of its own, for a caller without one.

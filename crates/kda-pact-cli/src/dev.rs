@@ -4,8 +4,9 @@
 //! printed and written to `.pact/dev.json`, generated TypeScript synced
 //! after each deploy, and a redeploy whenever a project file changes.
 
-use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpStream};
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -13,9 +14,11 @@ use std::time::Duration;
 use clap::Args;
 use kda_pact_network::{Miner, MiningPolicy};
 use kda_pact_project::{
-  DeployOptions, Genesis, Mining, NetworkKind, ProjectFiles, Report, dev_accounts, find_root, stamps,
+  DeployOptions, Genesis, LocalNetwork, Mining, NetworkKind, ProjectFiles, Report, Status, dev_accounts, find_root,
+  stamps,
 };
-use kda_pact_server::{AccessLog, DevEvents, MiningMode, NodeConfig, NodeIndex, spawn_dev_node};
+use kda_pact_server::{AccessLog, DevEvents, MiningMode, NodeConfig, NodeHandle, NodeIndex, spawn_dev_node};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::codegen::{SyncOptions, sync_project};
@@ -57,6 +60,62 @@ pub(crate) struct DevArgs {
   parent_pid: Option<u32>,
 }
 
+/// Shared overrides when translating a manifest `[networks.<name>]` local block
+/// into a [`NodeConfig`] for `pact dev` or `pact devnet start --network`.
+pub(crate) struct LocalNodeOverrides {
+  pub(crate) port: Option<u16>,
+  pub(crate) indexer: Option<bool>,
+  pub(crate) no_prelude: bool,
+  pub(crate) index_db: PathBuf,
+  pub(crate) persist_dir: Option<PathBuf>,
+}
+
+/// Builds a [`NodeConfig`] from a `pact.toml` `[networks.<name>]` local entry
+/// with optional CLI overrides (shared by `pact dev` and `pact devnet`).
+pub(crate) fn build_local_node_config(
+  root: &Path,
+  local: &LocalNetwork,
+  overrides: &LocalNodeOverrides,
+) -> Result<(NodeConfig, bool), String> {
+  let genesis = local.genesis == Genesis::Development;
+  let prelude_on = genesis && local.prelude && !overrides.no_prelude;
+  let prelude = if prelude_on {
+    kda_pact_network::prelude()
+  } else {
+    Vec::new()
+  };
+  let mut packages = prelude.clone();
+  if !local.packages.is_empty() {
+    let resolution =
+      kda_pact_packages::locked(root)?.ok_or("[networks.local] packages need pact.lock; run `pact update`")?;
+    packages.extend(kda_pact_packages::local_packages(
+      &resolution,
+      &local.packages,
+      &prelude,
+    )?);
+  }
+  let use_indexer = overrides.indexer.unwrap_or(local.indexer);
+  let config = NodeConfig {
+    port: overrides.port.unwrap_or(local.port),
+    graph: local.chains.clone(),
+    network_id: "development".to_owned(),
+    genesis,
+    mining: match local.mining {
+      Mining::OnDemand => MiningMode::OnDemand(MiningPolicy::devnet()),
+      Mining::Manual => MiningMode::Manual,
+    },
+    miner: Miner::none(),
+    packages,
+    indexer: use_indexer.then(|| NodeIndex {
+      database: overrides.index_db.clone(),
+      rest: true,
+    }),
+    header_stream: true,
+    persist_dir: overrides.persist_dir.clone(),
+  };
+  Ok((config, prelude_on))
+}
+
 pub(crate) fn run(args: &DevArgs, style: Style) -> ExitCode {
   match start(args, style) {
     Ok(()) => ExitCode::SUCCESS,
@@ -72,7 +131,8 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   let root = find_root(&cwd).ok_or_else(|| format!("no pact.toml in {} or above it", cwd.display()))?;
   let pact_dir = root.join(".pact");
   std::fs::create_dir_all(&pact_dir).map_err(|e| format!("{}: {e}", pact_dir.display()))?;
-  check_existing_lock(&pact_dir.join("dev.lock"), &root)?;
+  let lock_path = pact_dir.join("dev.lock");
+  let mut lock = DevLock::acquire(lock_path, &root)?;
 
   // Taken before the files are read, so that an edit made while the
   // network starts and the first deploy runs is deployed after it.
@@ -83,7 +143,24 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   let NetworkKind::Local(local) = &net.kind else {
     return Err(format!("network `{name}` is not a local network"));
   };
-  let config = build_node_config(&root, local, args)?;
+  let indexer_override = if args.indexer {
+    Some(true)
+  } else if args.no_indexer {
+    Some(false)
+  } else {
+    None
+  };
+  let (config, _) = build_local_node_config(
+    &root,
+    local,
+    &LocalNodeOverrides {
+      port: args.port,
+      indexer: indexer_override,
+      no_prelude: false,
+      index_db: pact_dir.join("index.sqlite"),
+      persist_dir: None,
+    },
+  )?;
   let log_path = pact_dir.join("devnet.log");
   let _ = std::fs::remove_file(&log_path);
   let log = if args.logs {
@@ -94,9 +171,10 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   if let Some(index) = &config.indexer {
     remove_sqlite(&index.database)?;
   }
-  let (addr, events) = spawn_dev_node(&config, log).map_err(|e| e.to_string())?;
+  let (node, events) = spawn_dev_node(&config, log).map_err(|e| e.to_string())?;
+  let addr = node.addr();
   let url = format!("http://{addr}");
-  let _lock = DevLock::create(pact_dir.join("dev.lock"), addr, &url, &root)?;
+  lock.update(addr, &url, &root, node.instance_id())?;
 
   crate::outln!(
     "Serving {} chains of `development` at {url}/chainweb/0.0/development",
@@ -128,6 +206,7 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
   };
   let mut revision: u64 = 0;
   let namespace = deploy_and_sync(&files, &name, &options, &dev, style, &events, &mut revision)?;
+  events.mark_ready();
   crate::outln!("Watching for changes; Ctrl-C stops the network.");
   let mut watcher = Watcher {
     root: &root,
@@ -136,60 +215,16 @@ fn start(args: &DevArgs, style: Style) -> Result<(), String> {
     style,
     dev: &dev,
     events: &events,
+    node: &node,
     seen,
     namespace,
     revision,
     parent_pid: args.parent_pid,
   };
-  watcher.run()
-}
-
-fn build_node_config(
-  root: &Path,
-  local: &kda_pact_project::LocalNetwork,
-  args: &DevArgs,
-) -> Result<NodeConfig, String> {
-  let genesis = local.genesis == Genesis::Development;
-  let prelude = if genesis && local.prelude {
-    kda_pact_network::prelude()
-  } else {
-    Vec::new()
-  };
-  let mut packages = prelude.clone();
-  if !local.packages.is_empty() {
-    let resolution =
-      kda_pact_packages::locked(root)?.ok_or("[networks.local] packages need pact.lock; run `pact update`")?;
-    packages.extend(kda_pact_packages::local_packages(
-      &resolution,
-      &local.packages,
-      &prelude,
-    )?);
-  }
-  let use_indexer = if args.indexer {
-    true
-  } else if args.no_indexer {
-    false
-  } else {
-    local.indexer
-  };
-  Ok(NodeConfig {
-    port: args.port.unwrap_or(local.port),
-    graph: local.chains.clone(),
-    network_id: "development".to_owned(),
-    genesis,
-    mining: match local.mining {
-      Mining::OnDemand => MiningMode::OnDemand(MiningPolicy::devnet()),
-      Mining::Manual => MiningMode::Manual,
-    },
-    miner: Miner::none(),
-    packages,
-    indexer: use_indexer.then(|| NodeIndex {
-      database: root.join(".pact").join("index.sqlite"),
-      rest: true,
-    }),
-    header_stream: true,
-    persist_dir: None,
-  })
+  let run_res = watcher.run();
+  drop(lock);
+  node.shutdown();
+  run_res
 }
 
 struct Watcher<'a> {
@@ -199,6 +234,7 @@ struct Watcher<'a> {
   style: Style,
   dev: &'a Dev<'a>,
   events: &'a DevEvents,
+  node: &'a NodeHandle,
   seen: std::collections::BTreeMap<String, std::time::SystemTime>,
   namespace: Option<String>,
   revision: u64,
@@ -210,6 +246,9 @@ impl Watcher<'_> {
     let mut ticks: u32 = 0;
     loop {
       std::thread::sleep(WATCH);
+      if self.node.is_stopped() {
+        return Ok(());
+      }
       if let Some(pid) = self.parent_pid {
         ticks = ticks.wrapping_add(1);
         if ticks.is_multiple_of(PARENT_CHECK_TICKS) && !process_alive(pid) {
@@ -246,7 +285,7 @@ impl Watcher<'_> {
 }
 
 /// Deploys, updates `.pact/dev.json`, syncs generated code when applicable,
-/// and announces `deployed` on the event stream (or `failed` on error).
+/// and announces `deployed` on the event stream (or `failed` on error/refusal).
 fn deploy_and_sync(
   files: &ProjectFiles,
   network: &str,
@@ -268,6 +307,15 @@ fn deploy_and_sync(
     Ok(report) => {
       print_changes(&report, style);
       write_dev_json(&files.root, dev, report.namespace.as_deref())?;
+      if !report.ok() {
+        let first_err = report
+          .outcomes
+          .iter()
+          .find(|o| matches!(o.status, Status::Refused | Status::Failed));
+        let msg = first_err.map_or_else(|| "deploy failed".to_owned(), |o| format!("{}: {}", o.step, o.detail));
+        events.failed(None, None, None, msg);
+        return Ok(report.namespace);
+      }
       if should_codegen(files)
         && let Err(e) = sync_project(
           files,
@@ -288,7 +336,7 @@ fn deploy_and_sync(
       let modules: Vec<String> = report
         .outcomes
         .iter()
-        .filter(|o| o.status != kda_pact_project::Status::Skipped)
+        .filter(|o| o.status != Status::Skipped)
         .map(|o| o.step.clone())
         .collect();
       events.deployed(*revision, modules);
@@ -319,7 +367,7 @@ fn print_changes(report: &Report, style: Style) {
     outcomes: report
       .outcomes
       .iter()
-      .filter(|o| o.status != kda_pact_project::Status::Skipped)
+      .filter(|o| o.status != Status::Skipped)
       .cloned()
       .collect(),
   };
@@ -332,6 +380,17 @@ struct Dev<'a> {
   graphql: Option<&'a str>,
   config: &'a NodeConfig,
   accounts: &'a [kda_pact_project::DevAccount],
+}
+
+/// Atomically writes `text` to `path` via a PID-scoped temporary file + rename.
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+  let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+  let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+  std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+  std::fs::rename(&tmp, path).map_err(|e| {
+    let _ = std::fs::remove_file(&tmp);
+    format!("{}: {e}", path.display())
+  })
 }
 
 fn write_dev_json(root: &Path, dev: &Dev<'_>, namespace: Option<&str>) -> Result<(), String> {
@@ -352,26 +411,99 @@ fn write_dev_json(root: &Path, dev: &Dev<'_>, namespace: Option<&str>) -> Result
   if let Some(g) = dev.graphql {
     value["graphql"] = json!(g);
   }
-  let path = dir.join("dev.json");
-  std::fs::write(&path, format!("{value:#}\n")).map_err(|e| format!("{}: {e}", path.display()))
+  write_atomic(&dir.join("dev.json"), &format!("{value:#}\n"))
 }
 
-/// Lock file at `.pact/dev.lock` removed automatically when `pact dev` exits.
+/// Typed contents of `.pact/dev.lock`, shared by `pact dev` and `pact devnet`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct DevLockInfo {
+  pub(crate) pid: u32,
+  pub(crate) port: u16,
+  pub(crate) endpoint: String,
+  pub(crate) root: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(crate) instance_id: Option<String>,
+}
+
+impl DevLockInfo {
+  pub(crate) fn load(path: &Path) -> Option<Self> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+  }
+
+  pub(crate) fn is_live(&self) -> bool {
+    if !process_alive(self.pid) {
+      return false;
+    }
+    if self.port == 0 {
+      // Lock acquired before server bound its port — assume starting if PID is alive.
+      return true;
+    }
+    if let Some(id) = &self.instance_id {
+      dev_info_instance_id(self.port).as_deref() == Some(id.as_str())
+    } else {
+      health_check_ok(self.port)
+    }
+  }
+}
+
+/// Lock file at `.pact/dev.lock` acquired atomically and removed on drop.
 struct DevLock {
   path: PathBuf,
 }
 
 impl DevLock {
-  fn create(path: PathBuf, addr: SocketAddr, endpoint: &str, root: &Path) -> Result<Self, String> {
+  fn acquire(path: PathBuf, root: &Path) -> Result<Self, String> {
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let payload = json!({
-      "pid": std::process::id(),
-      "port": addr.port(),
-      "endpoint": endpoint,
-      "root": canonical_root.to_string_lossy(),
-    });
-    std::fs::write(&path, format!("{payload:#}\n")).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Self { path })
+    for attempt in 0..2 {
+      match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut f) => {
+          let initial = DevLockInfo {
+            pid: std::process::id(),
+            port: 0,
+            endpoint: String::new(),
+            root: canonical_root.to_string_lossy().into_owned(),
+            instance_id: None,
+          };
+          let text = serde_json::to_string_pretty(&initial).map_err(|e| e.to_string())?;
+          f.write_all(format!("{text}\n").as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+          return Ok(Self { path });
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
+          if let Some(existing) = DevLockInfo::load(&path) {
+            let same_root = Path::new(&existing.root) == canonical_root;
+            if same_root && existing.is_live() {
+              return Err(format!(
+                "pact dev is already running for this project (pid {}, {}); stop it first",
+                existing.pid,
+                if existing.endpoint.is_empty() {
+                  "starting...".to_owned()
+                } else {
+                  existing.endpoint
+                }
+              ));
+            }
+          }
+          let _ = std::fs::remove_file(&path);
+        },
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+      }
+    }
+    Err(format!("{}: could not acquire dev lock", path.display()))
+  }
+
+  fn update(&mut self, addr: SocketAddr, endpoint: &str, root: &Path, instance_id: Option<&str>) -> Result<(), String> {
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let info = DevLockInfo {
+      pid: std::process::id(),
+      port: addr.port(),
+      endpoint: endpoint.to_owned(),
+      root: canonical_root.to_string_lossy().into_owned(),
+      instance_id: instance_id.map(ToOwned::to_owned),
+    };
+    let text = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
+    write_atomic(&self.path, &format!("{text}\n"))
   }
 }
 
@@ -381,67 +513,54 @@ impl Drop for DevLock {
   }
 }
 
-fn check_existing_lock(lock_path: &Path, root: &Path) -> Result<(), String> {
-  let Ok(raw) = std::fs::read_to_string(lock_path) else {
-    return Ok(());
-  };
-  let parsed: Option<serde_json::Value> = serde_json::from_str(&raw).ok();
-  let pid = parsed
-    .as_ref()
-    .and_then(|v| v.get("pid"))
-    .and_then(serde_json::Value::as_u64)
-    .and_then(|n| u32::try_from(n).ok());
-  let port = parsed
-    .as_ref()
-    .and_then(|v| v.get("port"))
-    .and_then(serde_json::Value::as_u64)
-    .and_then(|n| u16::try_from(n).ok());
-  let lock_root = parsed
-    .as_ref()
-    .and_then(|v| v.get("root"))
-    .and_then(serde_json::Value::as_str);
-  let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-  let same_root = lock_root.is_none_or(|r| Path::new(r) == canonical_root);
-
-  if same_root
-    && let (Some(pid), Some(port)) = (pid, port)
-    && process_alive(pid)
-    && health_check_ok(port)
-  {
-    return Err(format!(
-      "pact dev is already running for this project (pid {pid}, http://127.0.0.1:{port}); stop it or attach to it"
-    ));
-  }
-  let _ = std::fs::remove_file(lock_path);
-  Ok(())
+/// Shared HTTP client with bounded timeouts for local CLI probes and devnet control.
+pub(crate) fn http_agent(timeout: Duration) -> ureq::Agent {
+  ureq::Agent::config_builder()
+    .timeout_global(Some(timeout))
+    .http_status_as_error(false)
+    .build()
+    .into()
 }
 
 pub(crate) fn health_check_ok(port: u16) -> bool {
-  let addr = SocketAddr::from(([127, 0, 0, 1], port));
-  let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
-    return false;
-  };
-  let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-  let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-  let req = format!("GET /health-check HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-  if stream.write_all(req.as_bytes()).is_err() {
-    return false;
+  let agent = http_agent(Duration::from_millis(500));
+  agent
+    .get(&format!("http://127.0.0.1:{port}/health-check"))
+    .call()
+    .is_ok_and(|r| r.status().as_u16() == 200)
+}
+
+/// Queries `GET /dev/info` on `127.0.0.1:<port>` and returns its `instanceId`
+/// token, preventing PID-reuse kill hazards when stopping stale instances.
+pub(crate) fn dev_info_instance_id(port: u16) -> Option<String> {
+  let agent = http_agent(Duration::from_millis(500));
+  let mut resp = agent.get(&format!("http://127.0.0.1:{port}/dev/info")).call().ok()?;
+  if resp.status().as_u16() != 200 {
+    return None;
   }
-  let mut buf = [0u8; 32];
-  let Ok(n) = stream.read(&mut buf) else {
-    return false;
-  };
-  std::str::from_utf8(&buf[..n]).is_ok_and(|s| s.starts_with("HTTP/1.1 200") || s.starts_with("HTTP/1.0 200"))
+  let text = resp.body_mut().read_to_string().ok()?;
+  let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+  v.get("instanceId")
+    .and_then(serde_json::Value::as_str)
+    .map(ToOwned::to_owned)
 }
 
 pub(crate) fn process_alive(pid: u32) -> bool {
   #[cfg(target_os = "linux")]
   {
-    if Path::new(&format!("/proc/{pid}")).exists() {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+      // Field 3 (after the final ')') is the single-character process state;
+      // treat zombie ('Z') and dead ('X') processes as not alive.
+      if let Some(after) = stat.rsplit_once(')').map(|(_, r)| r.trim_start())
+        && let Some(state) = after.chars().next()
+      {
+        return !matches!(state, 'Z' | 'X');
+      }
       return true;
     }
+    false
   }
-  #[cfg(unix)]
+  #[cfg(all(unix, not(target_os = "linux")))]
   {
     Command::new("kill")
       .args(["-0", &pid.to_string()])
@@ -453,13 +572,14 @@ pub(crate) fn process_alive(pid: u32) -> bool {
   }
   #[cfg(windows)]
   {
+    let needle = format!(",\"{pid}\",");
     Command::new("tasklist")
-      .args(["/FI", &format!("PID eq {pid}")])
+      .args(["/FO", "CSV", "/NH", "/FI", &format!("PID eq {pid}")])
       .stdin(Stdio::null())
       .stdout(Stdio::piped())
       .stderr(Stdio::null())
       .output()
-      .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+      .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&needle))
   }
 }
 
@@ -469,10 +589,9 @@ pub(crate) fn remove_sqlite(database: &Path) -> Result<(), String> {
   for suffix in ["", "-wal", "-shm"] {
     let mut name = database.as_os_str().to_owned();
     name.push(suffix);
-    match std::fs::remove_file(&name) {
-      Ok(()) => {},
-      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-      Err(e) => return Err(format!("{}: {e}", Path::new(&name).display())),
+    let path = PathBuf::from(name);
+    if path.exists() {
+      std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
   }
   Ok(())

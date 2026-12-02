@@ -361,6 +361,44 @@ fn network_cache() -> &'static Mutex<BTreeMap<[u8; 32], NetworkSnapshot>> {
   CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+#[cfg(feature = "sqlite")]
+fn try_resume_sqlite_chains(
+  version: &ChainwebVersion,
+  dir: &std::path::Path,
+  spv_proof_window: Option<u64>,
+  limits: &Limits,
+) -> Result<Option<Vec<Chain>>, NetworkError> {
+  let graph = &version.graph;
+  let mut loaded = Vec::with_capacity(graph.order());
+  for cid in graph.chains() {
+    let journal_path = dir.join(format!("chain-{cid}.blocks.jsonl"));
+    let blocks = crate::chain::load_block_journal(&journal_path);
+    if blocks.is_empty() {
+      return Ok(None);
+    }
+    loaded.push((cid, journal_path, blocks));
+  }
+  let mut chains = Vec::with_capacity(graph.order());
+  for (cid, journal_path, blocks) in loaded {
+    let mempool = Config::new(cid, version.name.clone(), limits.clone());
+    let end_tx_id = blocks.last().map_or(kda_pact_db::TxId(0), |b| b.end_tx_id);
+    let mut db = open_sqlite_db(dir, cid)?;
+    db.reset_to(end_tx_id)
+      .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
+    let mut c = Chain::new(
+      cid,
+      PactState::new(Box::new(db)),
+      version.clone(),
+      spv_proof_window,
+      mempool,
+    );
+    c.restore_blocks(blocks);
+    c.set_journal(journal_path);
+    chains.push(c);
+  }
+  Ok(Some(chains))
+}
+
 fn build_chains(
   version: &ChainwebVersion,
   backend: &Backend,
@@ -368,14 +406,21 @@ fn build_chains(
   spv_proof_window: Option<u64>,
   limits: &Limits,
   packages: &[LocalPackage],
-) -> Result<Vec<Chain>, NetworkError> {
+) -> Result<(Vec<Chain>, bool), NetworkError> {
   let graph = version.graph.clone();
+  #[cfg(feature = "sqlite")]
+  if let Backend::Sqlite(dir) = backend
+    && let Some(chains) = try_resume_sqlite_chains(version, dir, spv_proof_window, limits)?
+  {
+    return Ok((chains, true));
+  }
   let use_mem_templates = genesis && matches!(backend, Backend::Memory);
   let mem_templates = if use_mem_templates {
     Some(genesis_templates(version)?)
   } else {
     None
   };
+
   let transactions = if genesis && !use_mem_templates {
     genesis::development().map_err(|e| NetworkError::GenesisRequest(e.to_string()))?
   } else {
@@ -385,6 +430,8 @@ fn build_chains(
   for cid in graph.chains() {
     let mempool = Config::new(cid, version.name.clone(), limits.clone());
     let fields = genesis_fields(version, cid, PayloadHash([0; 32])).ok_or(NetworkError::UnknownChain(cid))?;
+    #[cfg(feature = "sqlite")]
+    let mut sqlite_journal: Option<std::path::PathBuf> = None;
     let mut chain = if let Some(templates) = mem_templates {
       let (db, pending) = if cid == ChainId(0) {
         &templates.chain0
@@ -404,7 +451,12 @@ fn build_chains(
       let db: Box<dyn PactDb> = match backend {
         Backend::Memory => Box::new(MemoryDb::new(WriteSemantics::Merge, Locations::Line).with_history()),
         #[cfg(feature = "sqlite")]
-        Backend::Sqlite(dir) => open_sqlite(dir, cid)?,
+        Backend::Sqlite(dir) => {
+          let journal_path = dir.join(format!("chain-{cid}.blocks.jsonl"));
+          let _ = std::fs::remove_file(&journal_path);
+          sqlite_journal = Some(journal_path);
+          Box::new(open_sqlite_db(dir, cid)?)
+        },
       };
       let mut c = Chain::new(cid, PactState::new(db), version.clone(), spv_proof_window, mempool);
       for (i, tx) in genesis::on_chain(transactions, cid).enumerate() {
@@ -430,10 +482,14 @@ fn build_chains(
         .seed_account(account)
         .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
     }
+    #[cfg(feature = "sqlite")]
+    if let Some(journal_path) = sqlite_journal {
+      chain.set_journal(journal_path);
+    }
     chain.seal_genesis(fields);
     chains.push(chain);
   }
-  Ok(chains)
+  Ok((chains, false))
 }
 
 pub struct Network {
@@ -495,7 +551,7 @@ impl Network {
       return Ok(network);
     }
 
-    let chains = build_chains(&version, &backend, genesis, spv_proof_window, &limits, &packages)?;
+    let (chains, resumed) = build_chains(&version, &backend, genesis, spv_proof_window, &limits, &packages)?;
     let mut network = Self {
       version,
       settings,
@@ -516,11 +572,13 @@ impl Network {
         .open_block(&network.settings, &network.miner, &reward)
         .map_err(|e| NetworkError::Coinbase(chain.id(), e))?;
     }
-    if network.block_time == BlockTime::WallClock {
-      network.mine()?;
-    }
-    if !packages.is_empty() {
-      network.install(&packages)?;
+    if !resumed {
+      if network.block_time == BlockTime::WallClock {
+        network.mine()?;
+      }
+      if !packages.is_empty() {
+        network.install(&packages)?;
+      }
     }
     if let Some(key) = cache_key
       && let Some(snap) = network.snapshot()
@@ -1251,10 +1309,8 @@ fn wall_clock() -> i64 {
 }
 
 #[cfg(feature = "sqlite")]
-fn open_sqlite(dir: &std::path::Path, cid: ChainId) -> Result<Box<dyn PactDb>, NetworkError> {
+fn open_sqlite_db(dir: &std::path::Path, cid: ChainId) -> Result<SqliteDb, NetworkError> {
   std::fs::create_dir_all(dir).map_err(|e| NetworkError::Database(cid, format!("{e}")))?;
-  Ok(Box::new(
-    SqliteDb::open(dir.join(format!("chain-{cid}.sqlite")), Pragmas::Fast, Locations::Line)
-      .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?,
-  ))
+  SqliteDb::open(dir.join(format!("chain-{cid}.sqlite")), Pragmas::Wal, Locations::Line)
+    .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))
 }

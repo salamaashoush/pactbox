@@ -135,6 +135,11 @@ pub struct Chain {
   /// While [`Chain::as_of`] runs: the height of the block read from,
   /// which stands in for the head as the parent of the block being built.
   reading: Option<u64>,
+  /// Optional JSONL block journal persisted alongside SQLite state so a
+  /// reopened `--persist` devnet resumes from its exact block tip without
+  /// re-running genesis or losing block hashes.
+  #[cfg(feature = "sqlite")]
+  journal: Option<std::path::PathBuf>,
 }
 
 impl Chain {
@@ -158,6 +163,8 @@ impl Chain {
       mempool: Mempool::new(mempool, 0),
       spv_window,
       reading: None,
+      #[cfg(feature = "sqlite")]
+      journal: None,
     }
   }
 
@@ -198,6 +205,34 @@ impl Chain {
       mempool: snap.mempool.clone(),
       spv_window,
       reading: None,
+      #[cfg(feature = "sqlite")]
+      journal: None,
+    }
+  }
+
+  /// Enables persisting every sealed block to `path` (JSONL).
+  #[cfg(feature = "sqlite")]
+  pub(crate) fn set_journal(&mut self, path: std::path::PathBuf) {
+    self.journal = Some(path);
+  }
+
+  /// Restores previously sealed blocks from a persisted journal.
+  #[cfg(feature = "sqlite")]
+  pub(crate) fn restore_blocks(&mut self, blocks: Vec<Block>) {
+    self.blocks.clear();
+    self.headers.borrow_mut().clear();
+    self.payloads.clear();
+    self.located.clear();
+    for block in blocks {
+      let height = block.header.height();
+      self.headers.borrow_mut().insert(block.header.hash(), height);
+      self.payloads.insert(block.payload.hash, height);
+      for (i, res) in block.results.iter().enumerate() {
+        if let Some(key) = res.req_key.hash() {
+          self.located.insert(key, (height, i));
+        }
+      }
+      self.blocks.push(block);
     }
   }
 
@@ -672,7 +707,139 @@ impl Chain {
       first_tx_id,
       end_tx_id,
     });
+    #[cfg(feature = "sqlite")]
+    if let Some(path) = &self.journal
+      && let Some(sealed) = self.blocks.last()
+    {
+      let _ = append_block_journal(path, sealed);
+    }
   }
+}
+
+#[cfg(feature = "sqlite")]
+fn append_block_journal(path: &std::path::Path, block: &Block) -> std::io::Result<()> {
+  use kda_pact_crypto::encode_base64url;
+  use kda_pact_value::json::Json;
+  use std::io::Write as _;
+
+  let record = Json::object([
+    ("h", Json::String(encode_base64url(&block.header.encode()))),
+    ("m", Json::String(encode_base64url(&block.transactions.miner_data))),
+    (
+      "txs",
+      Json::Array(
+        block
+          .transactions
+          .transactions
+          .iter()
+          .map(|t| Json::String(encode_base64url(t)))
+          .collect(),
+      ),
+    ),
+    ("cb", Json::String(encode_base64url(&block.outputs.coinbase))),
+    (
+      "outs",
+      Json::Array(
+        block
+          .outputs
+          .outputs
+          .iter()
+          .map(|o| Json::String(encode_base64url(o)))
+          .collect(),
+      ),
+    ),
+    ("first", Json::Number(block.first_tx_id.0.to_string())),
+    ("end", Json::Number(block.end_tx_id.0.to_string())),
+  ]);
+  let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+  writeln!(f, "{}", record.encode())?;
+  f.flush()
+}
+
+/// Loads previously sealed blocks from a JSONL block journal. Any trailing
+/// truncated line from an unclean shutdown is ignored so SQLite `reset_to`
+/// rewinds cleanly to the last complete block's `end_tx_id`.
+#[cfg(feature = "sqlite")]
+pub(crate) fn load_block_journal(path: &std::path::Path) -> Vec<Block> {
+  use kda_pact_crypto::decode_base64url;
+  use kda_pact_value::json::Json;
+
+  let Ok(raw) = std::fs::read_to_string(path) else {
+    return Vec::new();
+  };
+  let mut blocks = Vec::new();
+  for line in raw.lines() {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+      continue;
+    }
+    let Some(json) = Json::parse(trimmed) else {
+      break;
+    };
+    let b64 = |key: &str| -> Option<Vec<u8>> {
+      let s = json.get(key)?.as_str()?;
+      decode_base64url(s.as_bytes()).ok()
+    };
+    let b64_list = |key: &str| -> Option<Vec<Vec<u8>>> {
+      let arr = json.get(key)?.as_array()?;
+      arr
+        .iter()
+        .map(|v| decode_base64url(v.as_str()?.as_bytes()).ok())
+        .collect()
+    };
+    let u64_field = |key: &str| -> Option<u64> {
+      match json.get(key)? {
+        Json::Number(n) => n.parse::<u64>().ok(),
+        _ => None,
+      }
+    };
+    let Some(header_bytes) = b64("h") else { break };
+    let Some((header, _)) = BlockHeader::decode(&header_bytes) else {
+      break;
+    };
+    let Some(miner_data) = b64("m") else { break };
+    let Some(tx_bytes) = b64_list("txs") else { break };
+    let Some(coinbase) = b64("cb") else { break };
+    let Some(out_bytes) = b64_list("outs") else { break };
+    let Some(first) = u64_field("first") else { break };
+    let Some(end) = u64_field("end") else { break };
+
+    let mut results = Vec::with_capacity(out_bytes.len());
+    let mut bad = false;
+    for raw_out in &out_bytes {
+      let Ok(text) = std::str::from_utf8(raw_out) else {
+        bad = true;
+        break;
+      };
+      let Ok(cr) = CommandResult::from_json(text) else {
+        bad = true;
+        break;
+      };
+      results.push(cr);
+    }
+    if bad {
+      break;
+    }
+    let transactions = BlockTransactions {
+      miner_data,
+      transactions: tx_bytes,
+    };
+    let outputs = BlockOutputs {
+      coinbase,
+      outputs: out_bytes,
+    };
+    let payload = BlockPayload::new(&transactions, &outputs);
+    blocks.push(Block {
+      header,
+      payload,
+      transactions,
+      outputs,
+      results,
+      first_tx_id: TxId(first),
+      end_tx_id: TxId(end),
+    });
+  }
+  blocks
 }
 
 /// The payload of a block about to be sealed.

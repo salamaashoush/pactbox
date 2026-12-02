@@ -330,11 +330,22 @@ async fn lease_worker(State(state): State<ControlState>, body: Bytes) -> Respons
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
       }
     },
-    LeaseAction::Spawn { base, generation, info } => match spawn_worker(*base, generation).await {
+    LeaseAction::Spawn { base, generation, info } => match spawn_worker(*base, generation, &info).await {
       Ok(slot) => {
+        let mut guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        // Guard against a concurrent `/lease` race for the same worker id:
+        // keep the already-installed slot instead of aborting its live server.
+        if let Some(existing) = guard.workers.get(&worker)
+          && existing.generation == generation
+        {
+          let url = existing.url.clone();
+          let base_snapshot = existing.base_snapshot;
+          drop(guard);
+          drop(slot);
+          return lease_ok(&url, &info, base_snapshot, generation);
+        }
         let url = slot.url.clone();
         let base_snapshot = slot.base_snapshot;
-        let mut guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.workers.insert(worker, slot);
         lease_ok(&url, &info, base_snapshot, generation)
       },
@@ -343,7 +354,7 @@ async fn lease_worker(State(state): State<ControlState>, body: Bytes) -> Respons
   }
 }
 
-async fn spawn_worker(base: NetworkSnapshot, generation: u64) -> Result<WorkerSlot, ServerError> {
+async fn spawn_worker(base: NetworkSnapshot, generation: u64, info: &HostInfo) -> Result<WorkerSlot, ServerError> {
   let backend = Arc::new(
     NetworkBackend::spawn(move || Ok(base.to_network()))
       .map(|b| b.with_header_stream(true))
@@ -357,13 +368,22 @@ async fn spawn_worker(base: NetworkSnapshot, generation: u64) -> Result<WorkerSl
 
   let blocks = Arc::new(Notify::new());
   let events = DevEvents::default();
+  events.mark_ready();
   let rest_backend: Arc<dyn kda_chainweb_rest::Backend> = backend.clone();
+  let log = Arc::new(AccessLog::Off);
   let rest = kda_chainweb_rest::router(Service {
     backend: rest_backend,
-    log: Arc::new(AccessLog::Off),
+    log: Arc::clone(&log),
     blocks: Arc::clone(&blocks),
   });
-  let dev = dev_routes::router(Arc::clone(&backend), Arc::clone(&blocks), events);
+  let dev_info = dev_routes::DevNodeInfo {
+    instance_id: format!("host-worker-{generation}"),
+    network_id: info.network_id.clone(),
+    chains: info.chains.clone(),
+    mining: "on-demand".to_owned(),
+    indexer: false,
+  };
+  let dev = dev_routes::router(Arc::clone(&backend), Arc::clone(&blocks), events, log, dev_info);
   let router = rest.merge(dev);
 
   let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))

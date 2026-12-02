@@ -106,6 +106,8 @@ impl http_body::Body for Updates {
       if let Some(event) = self.pending.pop_front() {
         return Poll::Ready(Some(Ok(Frame::data(event))));
       }
+      // Register waiter before draining so blocks sealed concurrently cannot be missed.
+      self.wake.as_mut().enable();
       if self.catch_up().is_err() {
         return Poll::Ready(None);
       }
