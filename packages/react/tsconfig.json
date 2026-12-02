@@ -16,8 +16,9 @@
     "paths": {
       "react": ["./types/react.d.ts"],
       "@pact-toolbox/wasm": ["../runtime/dist/wasm/index.d.ts"],
+      "@pact-toolbox/dev-wallet": ["../dev-wallet/dist/index.d.ts"],
       "@pact-toolbox/wallet": ["../wallet/dist/index.d.ts"],
-      "@pact-toolbox/wallet-ui": ["../wallet-ui/dist/elements.d.ts"]
+      "@pact-toolbox/wallet-ui": ["../wallet-ui/types/elements.d.ts"]
     }
   },
   "include": ["src/**/*.ts"]

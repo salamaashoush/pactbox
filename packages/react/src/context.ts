@@ -106,10 +106,24 @@ export function PactProvider(props: PactProviderProps): ReactElement {
     return ownedRegistryRef.current;
   }, [providedRegistry]);
 
+  useEffect(() => {
+    return () => {
+      ownedRegistryRef.current?.dispose();
+      ownedRegistryRef.current = null;
+    };
+  }, []);
+
   const client = useMemo(() => {
     if (providedClient !== undefined) return providedClient;
     return createClient(network, customFetch !== undefined ? { fetch: customFetch } : undefined);
   }, [providedClient, network, customFetch]);
+
+  useEffect(() => {
+    if (providedClient !== undefined) return;
+    return () => {
+      client.close?.();
+    };
+  }, [providedClient, client]);
 
   useEffect(() => {
     if (!autoReconnect) return;

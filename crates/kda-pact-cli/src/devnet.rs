@@ -1269,6 +1269,100 @@ fn reset(args: &ResetArgs, style: Style) -> Result<(), String> {
   Ok(())
 }
 
+/// Running local devnet metadata discovered from `~/.pact/devnet/<name>` or `.pact/dev.lock`.
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveDevnet {
+  pub(crate) endpoint: String,
+  pub(crate) network_id: String,
+  pub(crate) chains: Vec<kda_chainweb_version::ChainId>,
+}
+
+fn probe_active_devnet(
+  endpoint: String,
+  fallback_network_id: Option<String>,
+  fallback_chains: Option<u32>,
+) -> ActiveDevnet {
+  let info = http_json("GET", &endpoint, "/info", None).ok();
+  let network_id = info
+    .as_ref()
+    .and_then(|v| {
+      v.get("nodeApiVersion")
+        .and_then(|_| v.get("nodeVersion"))
+        .and_then(Value::as_str)
+    })
+    .map(ToOwned::to_owned)
+    .or(fallback_network_id)
+    .unwrap_or_else(|| "development".to_owned());
+  let chains = info
+    .as_ref()
+    .and_then(|v| v.get("nodeChains").and_then(Value::as_array))
+    .map(|arr| {
+      arr
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|s| s.parse::<u32>().ok())
+        .map(kda_chainweb_version::ChainId)
+        .collect::<Vec<_>>()
+    })
+    .filter(|c| !c.is_empty())
+    .unwrap_or_else(|| {
+      fallback_chains
+        .and_then(|n| ChainGraph::parse(&n.to_string()))
+        .map(|g| g.chains().collect())
+        .unwrap_or_default()
+    });
+  ActiveDevnet {
+    endpoint,
+    network_id,
+    chains,
+  }
+}
+
+/// Discovers a running local devnet instance (by explicit `--devnet NAME`,
+/// active project `.pact/dev.lock`, or running `default` devnet).
+pub(crate) fn active_devnet(explicit_name: Option<&str>) -> Result<Option<ActiveDevnet>, String> {
+  if let Some(name) = explicit_name {
+    let dir = instance_dir(name)?;
+    if let Some(rt) = DevnetRuntime::load(&dir)
+      && rt.is_running()
+    {
+      let cfg = DevnetConfig::load(&dir);
+      return Ok(Some(probe_active_devnet(
+        rt.endpoint,
+        cfg.as_ref().map(|c| c.network_id.clone()),
+        cfg.as_ref().map(|c| c.chains),
+      )));
+    }
+    return Err(format!(
+      "devnet `{name}` is not running (start it with `pact devnet start --name {name}`)"
+    ));
+  }
+  if let Some(pdev) = detect_project_dev_lock()
+    && !pdev.endpoint.is_empty()
+  {
+    return Ok(Some(probe_active_devnet(pdev.endpoint, None, None)));
+  }
+  let dir = instance_dir(DEFAULT_INSTANCE)?;
+  if let Some(rt) = DevnetRuntime::load(&dir)
+    && rt.is_running()
+  {
+    let cfg = DevnetConfig::load(&dir);
+    return Ok(Some(probe_active_devnet(
+      rt.endpoint,
+      cfg.as_ref().map(|c| c.network_id.clone()),
+      cfg.as_ref().map(|c| c.chains),
+    )));
+  }
+  if health_check_ok(DEFAULT_PORT) {
+    return Ok(Some(probe_active_devnet(
+      format!("http://127.0.0.1:{DEFAULT_PORT}"),
+      None,
+      None,
+    )));
+  }
+  Ok(None)
+}
+
 fn resolve_target_endpoint(target: &TargetArgs) -> Result<String, String> {
   if let Some(url) = &target.url {
     return Ok(url.trim_end_matches('/').to_owned());

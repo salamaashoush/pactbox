@@ -38,6 +38,11 @@ pub(crate) struct NetworkArgs {
   #[arg(long, value_name = "NAME", default_value = "development")]
   network: String,
 
+  /// Target a running `pact devnet` instance by name (defaults to `default`
+  /// when passed without a value).
+  #[arg(long, value_name = "INSTANCE", num_args = 0..=1, default_missing_value = "default")]
+  devnet: Option<String>,
+
   /// The node's root URL, when not the network's own.
   #[arg(long, value_name = "URL")]
   url: Option<String>,
@@ -173,6 +178,21 @@ struct Target {
 }
 
 fn target(args: &NetworkArgs) -> Result<Target, String> {
+  if let Some(devnet_name) = &args.devnet
+    && let Some(active) = crate::devnet::active_devnet(Some(devnet_name))?
+  {
+    let chains = if active.chains.is_empty() {
+      ChainwebVersion::by_name(&active.network_id).map_or_else(|| vec![ChainId(0)], |v| v.graph.chains().collect())
+    } else {
+      active.chains
+    };
+    let url = args.url.clone().unwrap_or(active.endpoint);
+    return Ok(Target {
+      api: NodeApi::new(&url, &active.network_id),
+      id: active.network_id,
+      chains,
+    });
+  }
   let project = std::env::current_dir()
     .ok()
     .and_then(|d| find_root(&d))
@@ -186,12 +206,19 @@ fn target(args: &NetworkArgs) -> Result<Target, String> {
     ),
     Some(NetworkKind::Remote(r)) => (r.network_id.clone(), r.url.clone(), Vec::new()),
     None => {
-      let url = match (args.network.as_str(), service_api(&args.network)) {
-        (_, Some(url)) => url.to_owned(),
-        ("development", None) => format!("http://127.0.0.1:{LOCAL_PORT}"),
-        (id, None) => return Err(format!("network {id} has no public host; give --url")),
-      };
-      (args.network.clone(), url, Vec::new())
+      if args.network == "development"
+        && args.url.is_none()
+        && let Ok(Some(active)) = crate::devnet::active_devnet(None)
+      {
+        (active.network_id, active.endpoint, active.chains)
+      } else {
+        let url = match (args.network.as_str(), service_api(&args.network)) {
+          (_, Some(url)) => url.to_owned(),
+          ("development", None) => format!("http://127.0.0.1:{LOCAL_PORT}"),
+          (id, None) => return Err(format!("network {id} has no public host; give --url")),
+        };
+        (args.network.clone(), url, Vec::new())
+      }
     },
   };
   let chains = if chains.is_empty() {

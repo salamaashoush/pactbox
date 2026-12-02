@@ -69,15 +69,26 @@ function toAccount(info: MagicAccountInfo, networkId: string): Account {
 }
 
 function normalizeSigs(asked: UnsignedCommand, returned: MagicSignedTx): readonly SignatureEntry[] {
-  return returned.sigs.map((entry, index) => ({
-    pubKey: entry.pubKey ?? asked.sigs[index]?.pubKey ?? "",
-    sig: entry.sig ?? null,
-  }));
+  return returned.sigs.map((entry, index) => {
+    const rawSig = entry.sig as unknown;
+    const sig =
+      rawSig === null || rawSig === undefined
+        ? null
+        : typeof rawSig === "string"
+          ? rawSig
+          : typeof rawSig === "object"
+            ? JSON.stringify(rawSig)
+            : null;
+    return {
+      pubKey: entry.pubKey ?? asked.sigs[index]?.pubKey ?? "",
+      sig,
+    };
+  });
 }
 
 const DEFAULT_RPC_URLS: Readonly<Record<string, string>> = {
   mainnet01: "https://api.chainweb.com",
-  testnet06: "https://api.testnet.chainweb.com",
+  testnet06: "https://api.testnet.chainweb-community.org",
 };
 
 function resolveRpcUrl(networkId: string, explicit: string | undefined, runtime: WalletRuntime): string {

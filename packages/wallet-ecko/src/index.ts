@@ -126,14 +126,17 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
 
   const onAccountChange = () => events.emit("accounts");
   const onNetworkChange = (payload?: unknown) => {
-    if (
-      payload !== null &&
-      typeof payload === "object" &&
-      "networkId" in payload &&
-      typeof (payload as { networkId?: unknown }).networkId === "string" &&
-      (payload as { networkId: string }).networkId !== ""
-    ) {
-      connectedNetwork = (payload as { networkId: string }).networkId;
+    if (payload !== null && typeof payload === "object") {
+      const record = payload as { networkId?: unknown; networkInfo?: { networkId?: unknown } };
+      const nextId =
+        typeof record.networkId === "string" && record.networkId !== ""
+          ? record.networkId
+          : typeof record.networkInfo?.networkId === "string" && record.networkInfo.networkId !== ""
+            ? record.networkInfo.networkId
+            : undefined;
+      if (nextId !== undefined) {
+        connectedNetwork = nextId;
+      }
     }
     events.emit("network");
   };
@@ -294,7 +297,14 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
       const provider = requireProvider(rt);
       let networkId: string | undefined;
       for (const cmd of commands) {
-        const cmdNet = rt.decodePayload(cmd.cmd).networkId ?? connectedNetwork;
+        const payload = rt.decodePayload(cmd.cmd) as { networkId?: string };
+        const cmdNet: string = payload.networkId ?? connectedNetwork;
+        if (cmdNet !== connectedNetwork) {
+          throw makeWalletError(
+            `eckoWALLET is connected to "${connectedNetwork}", not "${cmdNet}". Switch networks before signing.`,
+            rt,
+          );
+        }
         if (networkId === undefined) networkId = cmdNet;
         else if (cmdNet !== networkId) {
           throw makeWalletError(

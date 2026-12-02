@@ -232,6 +232,33 @@ pub fn router(schema: KadenaSchema, log: Arc<AccessLog>) -> Router {
     .with_state((schema, log))
 }
 
+const GRAPHIQL_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kadena GraphQL Explorer</title>
+  <link rel="stylesheet" href="https://unpkg.com/graphiql@3/graphiql.min.css" />
+  <style>
+    html, body, #graphiql { height: 100%; margin: 0; overflow: hidden; background: #0b0e14; color: #e6edf3; font-family: system-ui, sans-serif; }
+  </style>
+</head>
+<body>
+  <div id="graphiql">Loading GraphiQL…</div>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/graphiql@3/graphiql.min.js"></script>
+  <script>
+    const fetcher = GraphiQL.createFetcher({ url: "/graphql" });
+    const defaultQuery = "# Kadena Chainweb Indexer GraphQL\n{\n  networkInfo {\n    networkId\n    apiVersion\n    coinsInCirculation\n    transactionCount\n  }\n  lastBlockHeight\n}\n";
+    ReactDOM.createRoot(document.getElementById("graphiql")).render(
+      React.createElement(GraphiQL, { fetcher, defaultQuery })
+    );
+  </script>
+</body>
+</html>
+"##;
+
 async fn serve(
   State((schema, log)): State<(KadenaSchema, Arc<AccessLog>)>,
   ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -239,14 +266,24 @@ async fn serve(
 ) -> Response {
   kda_chainweb_rest::http::logged(&log, peer, req, |req| async move {
     let (mut parts, body) = req.into_parts();
-    if parts.method == Method::GET
-      && let Ok(protocol) = GraphQLProtocol::from_request_parts(&mut parts, &()).await
-      && let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await
-    {
-      return upgrade
-        .protocols(async_graphql::http::ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |stream| GraphQLWebSocket::new(stream, schema, protocol).serve())
-        .into_response();
+    if parts.method == Method::GET {
+      if let Ok(protocol) = GraphQLProtocol::from_request_parts(&mut parts, &()).await
+        && let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await
+      {
+        return upgrade
+          .protocols(async_graphql::http::ALL_WEBSOCKET_PROTOCOLS)
+          .on_upgrade(move |stream| GraphQLWebSocket::new(stream, schema, protocol).serve())
+          .into_response();
+      }
+      let wants_html = parts.uri.query().is_none()
+        && parts
+          .headers
+          .get(axum::http::header::ACCEPT)
+          .and_then(|v| v.to_str().ok())
+          .is_some_and(|a| a.contains("text/html"));
+      if wants_html {
+        return axum::response::Html(GRAPHIQL_HTML).into_response();
+      }
     }
     let req = Request::from_parts(parts, body);
     match GraphQLBatchRequest::<async_graphql_axum::rejection::GraphQLRejection>::from_request(req, &()).await {
@@ -255,4 +292,52 @@ async fn serve(
     }
   })
   .await
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use axum::http::StatusCode;
+  use kda_chainweb_version::ChainwebVersion;
+  use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+  #[tokio::test]
+  async fn get_graphql_with_html_accept_serves_graphiql() {
+    let dir = std::env::temp_dir().join(format!(
+      "kda-indexer-graphiql-{}",
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("index.sqlite");
+    let version = ChainwebVersion::development();
+    drop(Connection::open(&db_path).unwrap());
+    let reader = Arc::new(Reader::open(&db_path).unwrap());
+    let (tx, _) = broadcast::channel(8);
+    let schema = Api::new(reader, None, version, tx, "http://127.0.0.1:0".to_owned()).schema();
+    let app = router(schema, Arc::new(AccessLog::Off));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+      let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+      .write_all(b"GET /graphql HTTP/1.1\r\nHost: localhost\r\nAccept: text/html\r\nConnection: close\r\n\r\n")
+      .await
+      .unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await.unwrap();
+    assert!(
+      raw.starts_with(&format!("HTTP/1.1 {}", StatusCode::OK.as_u16())),
+      "{raw}"
+    );
+    assert!(raw.to_ascii_lowercase().contains("content-type: text/html"), "{raw}");
+    assert!(raw.contains("GraphiQL"), "{raw}");
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+  }
 }

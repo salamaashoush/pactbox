@@ -18,6 +18,7 @@ import {
   type Result,
   type UnsignedCommand,
   exec,
+  isSigned,
 } from "@pact-toolbox/wasm";
 
 import { usePact } from "./context.js";
@@ -96,7 +97,7 @@ export function useAccount(): UseAccountResult {
     network: snap.network,
     address: snap.account?.accountName ?? null,
     publicKey: snap.account?.publicKeys[0] ?? null,
-    isConnected: snap.wallet !== null && snap.account !== null,
+    isConnected: snap.wallet !== null,
     status: snap.wallet !== null ? "connected" : "disconnected",
     selectAccount,
     disconnect,
@@ -121,12 +122,15 @@ export function useWallets(): UseWalletsResult {
   const [wallets, setWallets] = useState<readonly Wallet[]>(() => registry.wallets);
   const [detected, setDetected] = useState<readonly DetectedWallet[]>([]);
   const [isDetecting, setIsDetecting] = useState(true);
+  const walletIdsRef = useRef<string>(registry.wallets.map((w) => w.id).join("\0"));
 
   const refresh = useCallback(async (): Promise<readonly DetectedWallet[]> => {
     setIsDetecting(true);
     try {
       const list = await registry.detect();
-      setWallets(registry.wallets);
+      const current = registry.wallets;
+      walletIdsRef.current = current.map((w) => w.id).join("\0");
+      setWallets(current);
       setDetected(list);
       return list;
     } finally {
@@ -137,11 +141,12 @@ export function useWallets(): UseWalletsResult {
   useEffect(() => {
     void refresh();
     return registry.onChange(() => {
-      if (registry.wallets.length !== wallets.length) {
+      const nextIds = registry.wallets.map((w) => w.id).join("\0");
+      if (nextIds !== walletIdsRef.current) {
+        walletIdsRef.current = nextIds;
         void refresh();
       }
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [registry, refresh]);
 
   return { wallets, detected, isDetecting, refresh };
@@ -262,9 +267,15 @@ function extractDecimalString(raw: unknown): string | null {
 
 function formatKdaBalance(raw: string | null): string | null {
   if (raw === null) return null;
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return `${raw} KDA`;
-  return `${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })} KDA`;
+  const trimmed = raw.trim();
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!match) return `${trimmed} KDA`;
+  const sign = match[1] ?? "";
+  const wholeRaw = (match[2] ?? "0").replace(/^0+(?=\d)/, "");
+  const whole = wholeRaw.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const fracRaw = (match[3] ?? "").replace(/0+$/, "");
+  const frac = fracRaw.length < 2 ? fracRaw.padEnd(2, "0") : fracRaw.slice(0, 4);
+  return `${sign}${whole}.${frac} KDA`;
 }
 
 /**
@@ -283,20 +294,25 @@ export function useBalance(options: UseBalanceOptions = {}): UseBalanceResult {
   const [balance, setBalance] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  const seqRef = useRef(0);
 
   const refetch = useCallback(async () => {
+    const seq = ++seqRef.current;
     if (!enabled || !targetAccount) {
       setBalance(null);
       setError(null);
+      setIsLoading(false);
       return;
     }
     setIsLoading(true);
     setError(null);
     try {
-      const cmd = exec(`(coin.get-balance ${JSON.stringify(targetAccount)})`)
+      const cmd = exec('(coin.get-balance (read-msg "account"))')
+        .data("account", targetAccount)
         .meta({ chainId, sender: targetAccount })
         .build(network);
       const res = await client.local(cmd, { preflight: false, signatureVerification: false });
+      if (seq !== seqRef.current) return;
       if (res.result.status === "success") {
         setBalance(extractDecimalString(res.result.data));
       } else {
@@ -304,10 +320,11 @@ export function useBalance(options: UseBalanceOptions = {}): UseBalanceResult {
         setBalance(null);
       }
     } catch (err) {
+      if (seq !== seqRef.current) return;
       setError(err instanceof Error ? err : new Error(String(err)));
       setBalance(null);
     } finally {
-      setIsLoading(false);
+      if (seq === seqRef.current) setIsLoading(false);
     }
   }, [enabled, targetAccount, chainId, network, client]);
 
@@ -362,14 +379,20 @@ export function useLocalRead<R = unknown>(
 
   const builderRef = useRef(buildCommand);
   builderRef.current = buildCommand;
+  const seqRef = useRef(0);
 
   const refetch = useCallback(async () => {
-    if (!enabled) return;
+    const seq = ++seqRef.current;
+    if (!enabled) {
+      setIsLoading(false);
+      return;
+    }
     const cmd = builderRef.current();
     if (cmd === null || cmd === undefined) {
       setData(null);
       setResult(null);
       setError(null);
+      setIsLoading(false);
       return;
     }
     setIsLoading(true);
@@ -377,6 +400,7 @@ export function useLocalRead<R = unknown>(
     try {
       const localOpts: LocalOptions = { preflight, signatureVerification };
       const res = await client.local<R>(cmd, localOpts);
+      if (seq !== seqRef.current) return;
       setResult(res);
       if (res.result.status === "success") {
         setData(res.result.data);
@@ -385,11 +409,12 @@ export function useLocalRead<R = unknown>(
         setError(new Error(res.result.error.message));
       }
     } catch (err) {
+      if (seq !== seqRef.current) return;
       setData(null);
       setResult(null);
       setError(err instanceof Error ? err : new Error(String(err)));
     } finally {
-      setIsLoading(false);
+      if (seq === seqRef.current) setIsLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, enabled, preflight, signatureVerification, ...deps]);
@@ -411,7 +436,7 @@ export interface SendTransactionOutcome<R = unknown> {
 }
 
 export interface UseSendTransactionResult<R = unknown> {
-  readonly send: (command: UnsignedCommand) => Promise<SendTransactionOutcome<R>>;
+  readonly send: (command: Command<R> | UnsignedCommand) => Promise<SendTransactionOutcome<R>>;
   readonly status: TransactionStatus;
   readonly isPending: boolean;
   readonly data: R | null;
@@ -438,12 +463,15 @@ export function useSendTransaction<R = unknown>(): UseSendTransactionResult<R> {
   const [error, setError] = useState<Error | null>(null);
 
   const send = useCallback(
-    async (command: UnsignedCommand): Promise<SendTransactionOutcome<R>> => {
+    async (command: Command<R> | UnsignedCommand): Promise<SendTransactionOutcome<R>> => {
       setStatus("signing");
       setError(null);
       try {
         const [signed] = await registry.sign([command]);
         if (!signed) throw new Error("Wallet did not return a signed command");
+        if (!isSigned(signed)) {
+          throw new Error("Command is missing one or more required signatures");
+        }
 
         setStatus("sending");
         const [descriptor] = await client.send(signed);

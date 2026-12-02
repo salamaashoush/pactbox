@@ -165,15 +165,20 @@ function parseNamespaceAccounts(session: WalletConnectSession, networkId: string
 function mapKip38(items: readonly Kip38Account[], networkId: string): readonly Account[] {
   return items
     .filter((a) => a.networkId === networkId)
-    .map((a) => ({
-      accountName: a.accountName,
-      ...(a.label !== undefined ? { label: a.label } : {}),
-      networkId: a.networkId,
-      contract: a.contract,
-      keyset: { keys: [...a.keyset.keys], pred: a.keyset.pred },
-      existsOnChains: [...a.existsOnChains],
-      publicKeys: [...a.keyset.keys],
-    }));
+    .map((a) => {
+      const keys = Array.isArray(a.keyset?.keys) ? [...a.keyset.keys] : [];
+      const pred = typeof a.keyset?.pred === "string" ? a.keyset.pred : "keys-all";
+      const chains = Array.isArray(a.existsOnChains) ? [...a.existsOnChains] : [];
+      return {
+        accountName: a.accountName,
+        ...(a.label !== undefined ? { label: a.label } : {}),
+        networkId: a.networkId,
+        contract: a.contract,
+        keyset: { keys, pred },
+        existsOnChains: chains,
+        publicKeys: keys,
+      };
+    });
 }
 
 function mapV1(res: V1AccountResponse, networkId: string): readonly Account[] {
@@ -243,10 +248,27 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
     }
   };
 
+  const onSessionEvent = (event: unknown) => {
+    if (session === undefined || event === null || typeof event !== "object") return;
+    const rec = event as { topic?: string; params?: { event?: { name?: string }; chainId?: string } };
+    if (rec.topic !== undefined && rec.topic !== session.topic) return;
+    const evName = rec.params?.event?.name;
+    if (evName === "chainChanged" || evName === "networkChanged") {
+      if (typeof rec.params?.chainId === "string" && rec.params.chainId.startsWith("kadena:")) {
+        connectedNetwork = rec.params.chainId.slice("kadena:".length);
+      }
+      events.emit("network");
+    } else {
+      events.emit("accounts");
+    }
+  };
+
   function bindListeners(activeClient: SignClientLike): void {
     if (listenersBound) return;
     activeClient.on("session_update", onSessionUpdate);
     activeClient.on("session_delete", onSessionDelete);
+    activeClient.on("session_expire", onSessionDelete);
+    activeClient.on("session_event", onSessionEvent);
     listenersBound = true;
   }
 
@@ -254,6 +276,8 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
     if (!listenersBound || activeClient === undefined) return;
     activeClient.off?.("session_update", onSessionUpdate);
     activeClient.off?.("session_delete", onSessionDelete);
+    activeClient.off?.("session_expire", onSessionDelete);
+    activeClient.off?.("session_event", onSessionEvent);
     listenersBound = false;
   }
 
@@ -309,7 +333,9 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
     }
     if (hasMethod(activeSession, "kadena_getAccounts_v1")) {
       try {
-        const nsAccounts = activeSession.namespaces["kadena"]?.accounts ?? [];
+        const nsAccounts = (activeSession.namespaces["kadena"]?.accounts ?? []).filter((a) =>
+          a.startsWith(`${chainId}:`),
+        );
         const v1 = await activeClient.request<V1AccountResponse>({
           topic: activeSession.topic,
           chainId,
@@ -437,6 +463,18 @@ export function walletConnectWallet(options: WalletConnectWalletOptions): Wallet
             rt,
           );
         }
+      }
+      const targetChain = `kadena:${networkId}`;
+      const ns = session.namespaces["kadena"];
+      const authorized =
+        ns !== undefined &&
+        ((ns.chains?.includes(targetChain) ?? false) ||
+          ns.accounts.some((a) => a.startsWith(`${targetChain}:`)));
+      if (!authorized) {
+        throw makeWalletError(
+          `WalletConnect session is not authorized for network "${networkId}".`,
+          rt,
+        );
       }
       const params = rt.quicksignRequest(commands, "kip15");
       let response: unknown;

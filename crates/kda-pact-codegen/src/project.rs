@@ -159,7 +159,7 @@ fn analyze_contracts(
       let file = &project.contracts[idx];
       let analysis = analyze_in(&file.path, &file.text, host, Some(home));
       let has_error = analysis.diagnostics.iter().any(|d| d.severity == Severity::Error);
-      if has_error && pending.len() > 1 {
+      if has_error {
         deferred.push(idx);
         continue;
       }

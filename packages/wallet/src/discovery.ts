@@ -127,7 +127,19 @@ export function providerToWallet(
   function bindEvents(): void {
     if (unbindEvents !== undefined || typeof provider.on !== "function") return;
     const onAccount = (): void => events.emit("accounts");
-    const onNetwork = (): void => events.emit("network");
+    const onNetwork = (payload?: unknown): void => {
+      if (payload !== null && typeof payload === "object") {
+        const record = payload as { networkId?: unknown; networkInfo?: { networkId?: unknown } };
+        const nextId =
+          typeof record.networkId === "string" && record.networkId !== ""
+            ? record.networkId
+            : typeof record.networkInfo?.networkId === "string" && record.networkInfo.networkId !== ""
+              ? record.networkInfo.networkId
+              : undefined;
+        if (nextId !== undefined) connectedNetwork = nextId;
+      }
+      events.emit("network");
+    };
     const onDisconnect = (): void => {
       connectedNetwork = undefined;
       events.emit("disconnect");
@@ -172,15 +184,22 @@ export function providerToWallet(
       return Promise.resolve(provider.isKadena === true);
     },
     async connect(networkId: string): Promise<readonly Account[]> {
-      connectedNetwork = networkId;
-      bindEvents();
-      const res = await provider.request<ProviderConnectResult>({
-        method: "kda_connect",
-        networkId,
-      });
+      let res: ProviderConnectResult;
+      try {
+        res = await provider.request<ProviderConnectResult>({
+          method: "kda_connect",
+          networkId,
+        });
+      } catch (error) {
+        connectedNetwork = undefined;
+        throw error;
+      }
       if (res?.status === "fail") {
+        connectedNetwork = undefined;
         throw makeWalletError(res.message ?? `${info.name} connection rejected`, await resolveRuntime(options.runtime));
       }
+      connectedNetwork = networkId;
+      bindEvents();
       const list = normalizeAccounts(res, networkId);
       if (list.length > 0) return list;
       return this.accounts();
@@ -270,7 +289,20 @@ export function discoverKadenaProviders(
   const seen = new Set<string>();
   const handler = (event: Event): void => {
     const detail = (event as CustomEvent<KadenaProviderDetail>).detail;
-    if (!detail?.info?.id || !detail.provider?.isKadena) return;
+    if (
+      !detail ||
+      typeof detail.info?.uuid !== "string" ||
+      detail.info.uuid === "" ||
+      typeof detail.info.id !== "string" ||
+      detail.info.id === "" ||
+      typeof detail.info.name !== "string" ||
+      detail.info.name === "" ||
+      typeof detail.info.rdns !== "string" ||
+      detail.provider?.isKadena !== true ||
+      typeof detail.provider.request !== "function"
+    ) {
+      return;
+    }
     if (seen.has(detail.info.uuid)) return;
     seen.add(detail.info.uuid);
     onDiscovered(detail);

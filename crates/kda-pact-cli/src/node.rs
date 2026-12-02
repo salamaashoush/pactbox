@@ -24,6 +24,11 @@ pub(crate) struct SendArgs {
   /// The network in pact.toml to send to; needed when it has more than one.
   #[arg(long, value_name = "NAME")]
   network: Option<String>,
+
+  /// Target a running `pact devnet` instance (defaults to `default` when
+  /// passed without a value); works even outside a `pact.toml` project.
+  #[arg(long, value_name = "INSTANCE", num_args = 0..=1, default_missing_value = "default")]
+  devnet: Option<String>,
 }
 
 #[derive(Args)]
@@ -50,6 +55,30 @@ pub(crate) struct PollArgs {
   /// The network in pact.toml; needed when it has more than one.
   #[arg(long, value_name = "NAME")]
   network: Option<String>,
+
+  /// Target a running `pact devnet` instance (defaults to `default` when
+  /// passed without a value); works even outside a `pact.toml` project.
+  #[arg(long, value_name = "INSTANCE", num_args = 0..=1, default_missing_value = "default")]
+  devnet: Option<String>,
+}
+
+/// The node of the chosen network (or active devnet) and the id its commands carry.
+fn resolve_node(name: Option<&str>, devnet: Option<&str>) -> Result<(NodeApi, String), String> {
+  if let Some(instance) = devnet
+    && let Some(active) = crate::devnet::active_devnet(Some(instance))?
+  {
+    return Ok((NodeApi::new(&active.endpoint, &active.network_id), active.network_id));
+  }
+  match project() {
+    Ok(files) => node(&files, name),
+    Err(err) if name.is_none() => {
+      if let Some(active) = crate::devnet::active_devnet(None)? {
+        return Ok((NodeApi::new(&active.endpoint, &active.network_id), active.network_id));
+      }
+      Err(err)
+    },
+    Err(err) => Err(err),
+  }
 }
 
 /// The node of the chosen network and the id its commands carry.
@@ -58,7 +87,15 @@ fn node(files: &ProjectFiles, name: Option<&str>) -> Result<(NodeApi, String), S
   let net = &files.manifest.networks[&name];
   let (url, id) = match &net.kind {
     NetworkKind::Remote(r) => (r.url.clone(), r.network_id.clone()),
-    NetworkKind::Local(l) => (format!("http://127.0.0.1:{}", l.port), "development".to_owned()),
+    NetworkKind::Local(l) => {
+      if l.port == 0
+        && let Ok(Some(active)) = crate::devnet::active_devnet(None)
+      {
+        (active.endpoint, active.network_id)
+      } else {
+        (format!("http://127.0.0.1:{}", l.port), "development".to_owned())
+      }
+    },
   };
   Ok((NodeApi::new(&url, &id), id))
 }
@@ -100,40 +137,43 @@ fn finish(result: Result<String, String>) -> ExitCode {
 }
 
 pub(crate) fn send(args: &SendArgs) -> ExitCode {
-  finish(project().and_then(|files| {
-    let (mut api, id) = node(&files, args.network.as_deref())?;
-    let (command, chain) = command(&args.request, &id)?;
-    let request_keys = api.send(chain, &[command]).map_err(|e| e.to_string())?;
-    Ok(RequestKeys { request_keys }.to_json())
-  }))
+  finish(
+    resolve_node(args.network.as_deref(), args.devnet.as_deref()).and_then(|(mut api, id)| {
+      let (command, chain) = command(&args.request, &id)?;
+      let request_keys = api.send(chain, &[command]).map_err(|e| e.to_string())?;
+      Ok(RequestKeys { request_keys }.to_json())
+    }),
+  )
 }
 
 pub(crate) fn local(args: &LocalArgs) -> ExitCode {
-  finish(project().and_then(|files| {
-    let (mut api, id) = node(&files, args.send.network.as_deref())?;
-    let (command, chain) = command(&args.send.request, &id)?;
-    let options = LocalOptions {
-      preflight: args.preflight,
-      ..LocalOptions::default()
-    };
-    Ok(
-      api
-        .local(chain, &command, options)
-        .map_err(|e| e.to_string())?
-        .to_json(),
-    )
-  }))
+  finish(
+    resolve_node(args.send.network.as_deref(), args.send.devnet.as_deref()).and_then(|(mut api, id)| {
+      let (command, chain) = command(&args.send.request, &id)?;
+      let options = LocalOptions {
+        preflight: args.preflight,
+        ..LocalOptions::default()
+      };
+      Ok(
+        api
+          .local(chain, &command, options)
+          .map_err(|e| e.to_string())?
+          .to_json(),
+      )
+    }),
+  )
 }
 
 pub(crate) fn poll(args: &PollArgs) -> ExitCode {
-  finish(project().and_then(|files| {
-    let (mut api, _) = node(&files, args.network.as_deref())?;
-    let keys = args
-      .keys
-      .iter()
-      .map(|k| PactHash::parse(k).ok_or_else(|| format!("{k} is not a request key")))
-      .collect::<Result<Vec<_>, _>>()?;
-    let results = api.poll(ChainId(args.chain), &keys).map_err(|e| e.to_string())?;
-    Ok(PollResponse { results }.to_json())
-  }))
+  finish(
+    resolve_node(args.network.as_deref(), args.devnet.as_deref()).and_then(|(mut api, _)| {
+      let keys = args
+        .keys
+        .iter()
+        .map(|k| PactHash::parse(k).ok_or_else(|| format!("{k} is not a request key")))
+        .collect::<Result<Vec<_>, _>>()?;
+      let results = api.poll(ChainId(args.chain), &keys).map_err(|e| e.to_string())?;
+      Ok(PollResponse { results }.to_json())
+    }),
+  )
 }

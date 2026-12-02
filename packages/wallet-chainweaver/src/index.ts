@@ -53,27 +53,25 @@ export function chainweaverWallet(options: ChainweaverWalletOptions = {}): Walle
     return next;
   }
 
-  function probe(): Promise<boolean> {
+  async function probe(): Promise<boolean> {
     const timeoutMs = options.detectTimeoutMs ?? 1500;
-    return enqueue(async () => {
-      try {
-        const signal =
-          typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-            ? AbortSignal.timeout(timeoutMs)
-            : undefined;
-        const response = await send(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cmdSigDatas: [] }),
-          ...(signal !== undefined ? { signal } : {}),
-        });
-        const text = await response.text();
-        const parsed = JSON.parse(text) as { error?: { type?: string } };
-        return parsed.error?.type === "emptyList";
-      } catch {
-        return false;
-      }
-    });
+    try {
+      const signal =
+        typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(timeoutMs)
+          : undefined;
+      const response = await send(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cmdSigDatas: [] }),
+        ...(signal !== undefined ? { signal } : {}),
+      });
+      const text = await response.text();
+      const parsed = JSON.parse(text) as { error?: { type?: string } };
+      return parsed.error?.type === "emptyList";
+    } catch {
+      return false;
+    }
   }
 
   return {
@@ -113,6 +111,15 @@ export function chainweaverWallet(options: ChainweaverWalletOptions = {}): Walle
         const rt = await resolveRuntime(options.runtime);
         if (connectedNetwork === undefined) {
           throw makeWalletError("Chainweaver is not connected", rt);
+        }
+        for (const cmd of commands) {
+          const cmdNet = rt.decodePayload(cmd.cmd).networkId;
+          if (cmdNet !== null && cmdNet !== undefined && cmdNet !== "" && cmdNet !== connectedNetwork) {
+            throw makeWalletError(
+              `Chainweaver is connected to "${connectedNetwork}", not "${cmdNet}".`,
+              rt,
+            );
+          }
         }
         const body = JSON.stringify(rt.quicksignRequest(commands, "chainweaver"));
         let response: Response;

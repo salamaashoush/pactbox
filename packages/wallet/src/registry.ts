@@ -51,6 +51,7 @@ export class WalletRegistry {
   #unsubscribes: (() => void)[] = [];
   #accountsEpoch = 0;
   #networkEpoch = 0;
+  #connectEpoch = 0;
   #stopDiscovery: (() => void) | undefined;
 
   constructor(wallets: readonly Wallet[] = [], options: WalletRegistryOptions = {}) {
@@ -147,15 +148,27 @@ export class WalletRegistry {
     if (wallet === undefined) {
       throw new WalletError(`unknown wallet: ${walletId}`);
     }
+    const epoch = ++this.#connectEpoch;
     if (this.#active !== null && this.#active.id !== wallet.id) {
       await this.disconnect();
+      if (epoch !== this.#connectEpoch) {
+        throw new WalletError("wallet connection was superseded");
+      }
     }
     const accounts = await wallet.connect(networkId);
+    if (epoch !== this.#connectEpoch) {
+      void wallet.disconnect().catch(() => {});
+      throw new WalletError("wallet connection was superseded");
+    }
     const network = await wallet.network().catch(() => ({
       networkName: networkId,
       networkId,
       urls: [],
     }));
+    if (epoch !== this.#connectEpoch) {
+      void wallet.disconnect().catch(() => {});
+      throw new WalletError("wallet connection was superseded");
+    }
     this.#clearSubscriptions();
     this.#active = wallet;
     this.#accounts = accounts;
@@ -173,7 +186,7 @@ export class WalletRegistry {
     if (last === null) return null;
     const wallet = this.#wallets.get(last);
     if (wallet === undefined) {
-      this.#persist(null);
+      // Do not clear persisted storage: EIP-6963 announced providers may register slightly after mount.
       return null;
     }
     const available = await wallet.detect().catch(() => false);
@@ -217,6 +230,7 @@ export class WalletRegistry {
   }
 
   async disconnect(): Promise<void> {
+    this.#connectEpoch++;
     const current = this.#active;
     this.#clearActive(true);
     if (current !== null) {
@@ -229,30 +243,34 @@ export class WalletRegistry {
     this.#notify();
   }
 
+  #refreshAccounts(wallet: Wallet): void {
+    const epoch = ++this.#accountsEpoch;
+    void wallet
+      .accounts()
+      .then((next) => {
+        if (this.#active !== wallet || epoch !== this.#accountsEpoch) return;
+        this.#accounts = next;
+        const kept =
+          this.#account !== null
+            ? next.find(
+                (a) =>
+                  a.accountName === this.#account?.accountName &&
+                  a.networkId === this.#account.networkId &&
+                  a.contract === this.#account.contract,
+              )
+            : undefined;
+        this.#account = kept ?? next[0] ?? null;
+        this.#notify();
+      })
+      .catch(() => {
+        // Keep last known accounts if the provider transiently fails.
+      });
+  }
+
   #subscribe(wallet: Wallet): void {
     this.#unsubscribes.push(
       wallet.on("accounts", () => {
-        const epoch = ++this.#accountsEpoch;
-        void wallet
-          .accounts()
-          .then((next) => {
-            if (this.#active !== wallet || epoch !== this.#accountsEpoch) return;
-            this.#accounts = next;
-            const kept =
-              this.#account !== null
-                ? next.find(
-                    (a) =>
-                      a.accountName === this.#account?.accountName &&
-                      a.networkId === this.#account.networkId &&
-                      a.contract === this.#account.contract,
-                  )
-                : undefined;
-            this.#account = kept ?? next[0] ?? null;
-            this.#notify();
-          })
-          .catch(() => {
-            // Keep last known accounts if the provider transiently fails.
-          });
+        this.#refreshAccounts(wallet);
       }),
       wallet.on("network", () => {
         const epoch = ++this.#networkEpoch;
@@ -262,6 +280,7 @@ export class WalletRegistry {
             if (this.#active !== wallet || epoch !== this.#networkEpoch) return;
             this.#network = next;
             this.#notify();
+            this.#refreshAccounts(wallet);
           })
           .catch(() => {
             // Keep last known network if the provider transiently fails.

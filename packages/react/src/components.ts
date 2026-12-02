@@ -4,24 +4,32 @@ import {
   type ReactElement,
   type ReactNode,
   createElement,
+  useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
 import type { Account, Wallet } from "@pact-toolbox/wallet";
-import {
-  type AccountPickerProps,
-  type ConnectDialogProps,
-  type MountHandle,
-  type WalletThemePresetName,
-  type WalletUiBranding,
-  type WalletUiTheme,
-  mountAccountPicker,
-  mountConnectDialog,
+import type {
+  AccountPickerProps,
+  ConnectDialogProps,
+  MountHandle,
+  WalletThemePresetName,
+  WalletUiBranding,
+  WalletUiTheme,
 } from "@pact-toolbox/wallet-ui";
 
 import { usePact } from "./context.js";
 import { useAccount, useBalance } from "./hooks.js";
+
+let walletUiPromise: Promise<typeof import("@pact-toolbox/wallet-ui")> | null = null;
+
+function loadWalletUi(): Promise<typeof import("@pact-toolbox/wallet-ui")> {
+  if (walletUiPromise === null) {
+    walletUiPromise = import("@pact-toolbox/wallet-ui");
+  }
+  return walletUiPromise;
+}
 
 export interface ConnectModalProps {
   readonly open: boolean;
@@ -47,22 +55,39 @@ export function ConnectModal(props: ConnectModalProps): ReactElement {
   const theme = props.theme ?? ctxTheme;
   const branding = props.branding ?? ctxBranding;
 
+  const latestPropsRef = useRef<ConnectDialogProps>({
+    registry,
+    networkId,
+    open: props.open,
+    onOpenChange: props.onOpenChange,
+    ...(props.onConnected !== undefined ? { onConnected: props.onConnected } : {}),
+    ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
+    ...(branding !== undefined ? { branding } : {}),
+    ...(theme !== undefined ? { theme } : {}),
+  });
+  latestPropsRef.current = {
+    registry,
+    networkId,
+    open: props.open,
+    onOpenChange: props.onOpenChange,
+    ...(props.onConnected !== undefined ? { onConnected: props.onConnected } : {}),
+    ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
+    ...(branding !== undefined ? { branding } : {}),
+    ...(theme !== undefined ? { theme } : {}),
+  };
+
   useEffect(() => {
     const el = hostRef.current;
     if (el === null) return;
-    const handle = mountConnectDialog(el, {
-      registry,
-      networkId,
-      open: props.open,
-      onOpenChange: props.onOpenChange,
-      ...(props.onConnected !== undefined ? { onConnected: props.onConnected } : {}),
-      ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
-      ...(branding !== undefined ? { branding } : {}),
-      ...(theme !== undefined ? { theme } : {}),
+    let cancelled = false;
+    void loadWalletUi().then((mod) => {
+      if (cancelled) return;
+      const handle = mod.mountConnectDialog(el, latestPropsRef.current);
+      handleRef.current = handle;
     });
-    handleRef.current = handle;
     return () => {
-      handle();
+      cancelled = true;
+      handleRef.current?.();
       handleRef.current = null;
     };
   }, [registry]);
@@ -138,10 +163,14 @@ export function ConnectButton(props: ConnectButtonProps): ReactElement {
   const showBalance = props.showBalance ?? branding?.showBalance ?? true;
   const isOpen = props.connectOpen ?? internalOpen;
 
-  const setOpen = (next: boolean): void => {
-    setInternalOpen(next);
-    props.onConnectOpenChange?.(next);
-  };
+  const onOpenChangeProp = props.onConnectOpenChange;
+  const setOpen = useCallback(
+    (next: boolean): void => {
+      setInternalOpen(next);
+      onOpenChangeProp?.(next);
+    },
+    [onOpenChangeProp],
+  );
 
   const { balance, formatted } = useBalance({
     chainId,
@@ -206,22 +235,39 @@ function ShadowAccountPicker(props: {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<MountHandle<AccountPickerProps> | null>(null);
 
+  const latestPropsRef = useRef<AccountPickerProps>({
+    registry: props.registry,
+    networkId: props.networkId,
+    connectOpen: props.connectOpen,
+    onConnectOpenChange: props.onConnectOpenChange,
+    ...(props.balance !== undefined ? { balance: props.balance } : {}),
+    ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
+    ...(props.branding !== undefined ? { branding: props.branding } : {}),
+    ...(props.theme !== undefined ? { theme: props.theme } : {}),
+  });
+  latestPropsRef.current = {
+    registry: props.registry,
+    networkId: props.networkId,
+    connectOpen: props.connectOpen,
+    onConnectOpenChange: props.onConnectOpenChange,
+    ...(props.balance !== undefined ? { balance: props.balance } : {}),
+    ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
+    ...(props.branding !== undefined ? { branding: props.branding } : {}),
+    ...(props.theme !== undefined ? { theme: props.theme } : {}),
+  };
+
   useEffect(() => {
     const el = hostRef.current;
     if (el === null) return;
-    const handle = mountAccountPicker(el, {
-      registry: props.registry,
-      networkId: props.networkId,
-      connectOpen: props.connectOpen,
-      onConnectOpenChange: props.onConnectOpenChange,
-      ...(props.balance !== undefined ? { balance: props.balance } : {}),
-      ...(props.pairingUri !== undefined ? { pairingUri: props.pairingUri } : {}),
-      ...(props.branding !== undefined ? { branding: props.branding } : {}),
-      ...(props.theme !== undefined ? { theme: props.theme } : {}),
+    let cancelled = false;
+    void loadWalletUi().then((mod) => {
+      if (cancelled) return;
+      const handle = mod.mountAccountPicker(el, latestPropsRef.current);
+      handleRef.current = handle;
     });
-    handleRef.current = handle;
     return () => {
-      handle();
+      cancelled = true;
+      handleRef.current?.();
       handleRef.current = null;
     };
   }, [props.registry]);
@@ -255,22 +301,19 @@ function ShadowAccountPicker(props: {
 
 const AVATAR_GRADIENTS: readonly [string, string][] = [
   ["#3b82f6", "#6366f1"],
-  ["#10b981", "#059669"],
-  ["#8b5cf6", "#ec4899"],
-  ["#f59e0b", "#ef4444"],
-  ["#06b6d4", "#2563eb"],
+  ["#10b981", "#06b6d4"],
   ["#ec4899", "#f43f5e"],
-  ["#14b8a6", "#0284c7"],
-  ["#6366f1", "#a855f7"],
+  ["#f59e0b", "#ef4444"],
+  ["#8b5cf6", "#d946ef"],
+  ["#14b8a6", "#3b82f6"],
 ];
 
 function hashSeed(seed: string): number {
-  let h = 2166136261;
+  let hash = 0;
   for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
   }
-  return Math.abs(h);
+  return Math.abs(hash);
 }
 
 export interface AccountAvatarProps {
