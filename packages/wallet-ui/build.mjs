@@ -34,16 +34,46 @@ function resolveFromPlayground() {
         return null;
       }
       const direct = await this.resolve(source, importer, { ...opts, skipSelf: true });
-      if (direct) return direct;
+      if (direct && !direct.id.endsWith(".d.ts")) return direct;
       return this.resolve(source, playgroundImporter, { ...opts, skipSelf: true });
     },
   };
 }
 
+async function barqSafe() {
+  const raw = await barq();
+  const flat = [];
+  const walk = (item) => {
+    if (Array.isArray(item)) {
+      for (const child of item) walk(child);
+    } else if (item && typeof item === "object") {
+      flat.push(item);
+    }
+  };
+  walk(raw);
+  return flat.map((plugin) => {
+    if (!plugin || plugin.name !== "barq-compiler" || !plugin.transform) return plugin;
+    const orig = typeof plugin.transform === "function" ? plugin.transform : plugin.transform.handler;
+    const wrapped = function (code, id, options) {
+      if (id.includes("/barq/packages/core/dist/") || id.includes("/node_modules/@barqjs/core/dist/")) {
+        return null;
+      }
+      return orig.call(this, code, id, options);
+    };
+    return {
+      ...plugin,
+      transform:
+        typeof plugin.transform === "function"
+          ? wrapped
+          : { ...plugin.transform, handler: wrapped },
+    };
+  });
+}
+
 await build({
   configFile: false,
   root: join(repoRoot, "playground"),
-  plugins: [barq(), resolveFromPlayground()],
+  plugins: [...(await barqSafe()), resolveFromPlayground()],
   build: {
     outDir: dist,
     emptyOutDir: true,
