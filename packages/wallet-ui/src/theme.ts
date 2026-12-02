@@ -307,7 +307,6 @@ export function buildWalletThemeCss(
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.4);
   --radius-2xl: calc(var(--radius) * 1.8);
-  --spacing: 0.25rem;
 }`;
 
   const glassCss =

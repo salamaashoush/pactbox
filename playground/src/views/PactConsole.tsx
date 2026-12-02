@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "@barqjs/core";
 import { Repl, type ReplCaret, type ReplHandle, type ReplInputField, type ReplOutput } from "@barqjs/arc-workbench";
+import { Kbd } from "@barqjs/ui/kbd";
 
 import { shell } from "../shell.ts";
 
@@ -1155,7 +1156,7 @@ export function PactConsole(props: PactConsoleProps) {
                 <div>
                   <div class={shell.consoleHeading}>Pact 5 Interactive REPL</div>
                   <div class={shell.consoleSub}>
-                    Press <code>Tab</code> to autocomplete builtins, modules, and commands, or click
+                    Press <Kbd>Tab</Kbd> to autocomplete builtins, modules, and commands, or click
                     a starter below.
                   </div>
                 </div>

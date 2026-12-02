@@ -20,7 +20,7 @@
       "@barqjs/arc/style": ["./node_modules/@barqjs/arc/src/style/index.ts"],
       "@barqjs/arc/theme": ["./node_modules/@barqjs/arc/src/theme/index.ts"],
       "@barqjs/aria/overlays": ["./node_modules/@barqjs/aria/src/overlays.ts"],
-      "@barqjs/ui/sonner": ["./node_modules/@barqjs/ui/src/ui/sonner.tsx"],
+      "@barqjs/ui/*": ["./node_modules/@barqjs/ui/src/ui/*.tsx"],
       "@barqjs/core": ["./node_modules/@barqjs/core/dist/index.d.ts"],
       "@barqjs/css": ["./node_modules/@barqjs/css/dist/index.d.ts"],
       "@barqjs/web": ["./node_modules/@barqjs/web/dist/index.d.ts"],

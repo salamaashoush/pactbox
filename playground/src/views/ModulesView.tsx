@@ -6,6 +6,7 @@ import {
   type TreeNode,
   TreeView,
 } from "@barqjs/arc";
+import { PaneHeader } from "@barqjs/arc-workbench";
 import { place } from "@barqjs/arc/style";
 import { Show, createEffect, createMemo, createSignal, untrack } from "@barqjs/core";
 import { Box } from "@barqjs/lucide/icons/box";
@@ -17,7 +18,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@barqjs/ui/input-g
 
 import { GROUP_LABELS, groupOf, namespaceOf, shortName } from "../pact/modules.ts";
 import type { Surface, SurfaceDef } from "../pact/protocol.ts";
-import { shell, viewHeader } from "../shell.ts";
+import { shell } from "../shell.ts";
 
 /** A surface that answered. */
 export type Described = Exclude<Surface, { error: string }>;
@@ -183,22 +184,27 @@ export function ModulesView(props: ModulesViewProps) {
 
   return (
     <>
-      <div class={viewHeader.header}>
-        <span class={viewHeader.title}>Modules</span>
-        <div class={viewHeader.actions}>
-          <IconButton label="Refresh modules" size="sm" onPress={() => void load(chainsInScope())}>
+      <PaneHeader
+        title="Modules"
+        actions={
+          <IconButton
+            label="Refresh modules"
+            size="xs"
+            variant="ghost"
+            onPress={() => void load(chainsInScope())}
+          >
             <RefreshCw />
           </IconButton>
-        </div>
-      </div>
-      <div class={shell.section}>
-        <InputGroup>
+        }
+      />
+      <div class={shell.filterStrip}>
+        <InputGroup size="sm">
           <InputGroupAddon>
             <Search />
           </InputGroupAddon>
           <InputGroupInput
             aria-label="Find a module or a member"
-            placeholder="Find a module or a member"
+            placeholder="Find a module or member"
             value={query()}
             onInput={(event: Event) => setQuery((event.currentTarget as HTMLInputElement).value)}
           />

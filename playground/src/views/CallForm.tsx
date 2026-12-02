@@ -1011,8 +1011,8 @@ export function CallResult(props: {
         </Text>
         <Show when={shown()}>
           {(s) => (
-            <Text as="span" size="xs" color="muted">
-              {`${String(s().gas)} gas`}
+            <Text as="span" size="xs" color="muted" numeric>
+              {`${s().gas.toLocaleString()} gas`}
             </Text>
           )}
         </Show>

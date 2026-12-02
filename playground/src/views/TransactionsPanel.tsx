@@ -13,6 +13,7 @@ import {
   Text,
 } from "@barqjs/arc";
 import { place } from "@barqjs/arc/style";
+import { layer } from "@barqjs/css";
 import { ExternalLink } from "@barqjs/lucide/icons/external-link";
 import { History } from "@barqjs/lucide/icons/history";
 import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
@@ -43,6 +44,55 @@ const TIME = new Intl.DateTimeFormat(undefined, {
   second: "2-digit",
 });
 
+const ui = layer("playground-tx");
+const s = {
+  panel: ui({
+    display: "flex",
+    flexDirection: "column",
+    blockSize: "100%",
+    minBlockSize: 0,
+  }),
+  indexerBar: ui({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 2)",
+    minBlockSize: "1.625rem",
+    paddingInline: "calc(var(--spacing) * 3)",
+    paddingBlock: "calc(var(--spacing) * 0.5)",
+    borderBlockEnd: "1px solid var(--border)",
+    backgroundColor: "var(--sunken)",
+    fontSize: "0.71875rem",
+    color: "var(--muted-foreground)",
+    flexShrink: 0,
+  }),
+  indexerMeta: ui({
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontVariantNumeric: "tabular-nums",
+  }),
+  explorerLink: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "0.25rem",
+    fontSize: "0.71875rem",
+    fontWeight: 500,
+    color: "var(--primary)",
+    textDecoration: "none",
+    whiteSpace: "nowrap",
+    borderRadius: "var(--radius-xs)",
+    "&:hover": {
+      textDecoration: "underline",
+    },
+    "&:focus-visible": {
+      outline: "2px solid var(--ring)",
+      outlineOffset: "1px",
+    },
+  }),
+};
+
 /** Every command the playground ran, newest first, and the one chosen opened beside them. */
 export function TransactionsPanel(props: TransactionsPanelProps) {
   const rows = (): Transaction[] => props.transactions.toReversed();
@@ -54,7 +104,12 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
       id: "time",
       header: "Time",
       accessorFn: (t: Transaction) => TIME.format(t.time),
-      width: "7.5rem",
+      cell: (info) => (
+        <Text as="span" size="xs" numeric color="muted">
+          {TIME.format(info.row.original.time)}
+        </Text>
+      ),
+      width: "6.75rem",
     },
     {
       id: "status",
@@ -71,7 +126,7 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
           </Text>
         </Inline>
       ),
-      width: "7rem",
+      width: "6.75rem",
     },
     {
       id: "kind",
@@ -83,6 +138,11 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
       id: "chain",
       header: "Chain",
       accessorFn: (t: Transaction) => t.chain,
+      cell: (info) => (
+        <Text as="span" size="xs" numeric>
+          {String(info.row.original.chain)}
+        </Text>
+      ),
       align: "end",
       width: "4rem",
     },
@@ -101,8 +161,13 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
       id: "gas",
       header: "Gas",
       accessorFn: (t: Transaction) => t.gas ?? "",
+      cell: (info) => (
+        <Text as="span" size="xs" numeric color="muted">
+          {info.row.original.gas !== null ? info.row.original.gas.toLocaleString() : "—"}
+        </Text>
+      ),
       align: "end",
-      width: "5rem",
+      width: "5.25rem",
     },
     {
       id: "key",
@@ -164,47 +229,30 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
       });
     }
     if (t.blockHeight !== null) {
-      out.push({ id: "block", term: "Block", details: String(t.blockHeight) });
+      out.push({ id: "block", term: "Block", details: t.blockHeight.toLocaleString() });
     }
-    if (t.gas !== null) out.push({ id: "gas", term: "Gas", details: String(t.gas) });
+    if (t.gas !== null) out.push({ id: "gas", term: "Gas", details: t.gas.toLocaleString() });
     return out;
   }
 
   const indexerBar = () => (
     <Show when={props.indexer}>
       {(idx) => (
-        <div
-          style={{
-            display: "flex",
-            "align-items": "center",
-            "justify-content": "space-between",
-            padding: "0.25rem 0.75rem",
-            "border-bottom": "1px solid var(--border)",
-            "font-size": "0.75rem",
-            color: "var(--muted-foreground)",
-          }}
-        >
-          <span>
+        <div class={s.indexerBar}>
+          <span class={s.indexerMeta} title={idx().graphqlUrl}>
             {`Indexed via ${idx().graphqlUrl}`}
-            {idx().blockHeight !== undefined ? ` · height ${String(idx().blockHeight)}` : ""}
-            {idx().transactionCount !== undefined ? ` · ${String(idx().transactionCount)} txs` : ""}
+            {idx().blockHeight !== undefined ? ` · height ${idx().blockHeight!.toLocaleString()}` : ""}
+            {idx().transactionCount !== undefined ? ` · ${idx().transactionCount!.toLocaleString()} txs` : ""}
           </span>
           <Inline gap={1.5}>
             <a
               href={props.explorerUrl ?? idx().explorerUrl}
               target="_blank"
               rel="noopener noreferrer"
-              style={{
-                display: "inline-flex",
-                "align-items": "center",
-                gap: "4px",
-                color: "var(--primary)",
-                "text-decoration": "none",
-                "font-weight": "500",
-              }}
+              class={s.explorerLink}
             >
               <span>Open Explorer</span>
-              <ExternalLink size={12} />
+              <ExternalLink size={12} aria-hidden="true" />
             </a>
             <Show when={props.onRefreshIndexer !== undefined}>
               <Button
@@ -227,7 +275,7 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
     <Show
       when={props.transactions.length > 0}
       fallback={
-        <div style={{ display: "flex", "flex-direction": "column", height: "100%" }}>
+        <div class={s.panel}>
           {indexerBar()}
           <EmptyState
             placement="section"
@@ -240,18 +288,20 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
     >
       <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground-transactions">
         <ResizablePanel id="transactions-list" defaultSize={chosen() === undefined ? 100 : 60}>
-          {indexerBar()}
-          <div class={shell.scroll}>
-            <DataTable
-              label="Transactions"
-              density="compact"
-              data={rows()}
-              getRowId={(t) => t.id}
-              columns={columns}
-              selectionMode="single"
-              selectedKeys={new Set(props.selected === undefined ? [] : [props.selected])}
-              onSelectionChange={(keys) => props.onSelect([...keys][0])}
-            />
+          <div class={s.panel}>
+            {indexerBar()}
+            <div class={shell.scroll}>
+              <DataTable
+                label="Transactions"
+                density="compact"
+                data={rows()}
+                getRowId={(t) => t.id}
+                columns={columns}
+                selectionMode="single"
+                selectedKeys={new Set(props.selected === undefined ? [] : [props.selected])}
+                onSelectionChange={(keys) => props.onSelect([...keys][0])}
+              />
+            </div>
           </div>
         </ResizablePanel>
         <Show when={chosen()}>
@@ -284,23 +334,15 @@ export function TransactionsPanel(props: TransactionsPanelProps) {
                               href={href()}
                               target="_blank"
                               rel="noopener noreferrer"
-                              style={{
-                                display: "inline-flex",
-                                "align-items": "center",
-                                gap: "4px",
-                                "font-size": "0.75rem",
-                                color: "var(--primary)",
-                                "text-decoration": "none",
-                                "font-weight": "500",
-                              }}
+                              class={s.explorerLink}
                             >
                               <span>Explorer</span>
-                              <ExternalLink size={12} />
+                              <ExternalLink size={12} aria-hidden="true" />
                             </a>
                           )}
                         </Show>
                         <Show when={t().request !== null}>
-                          <Button size="sm" variant="secondary" onPress={() => props.onRerun(t())}>
+                          <Button size="xs" variant="secondary" onPress={() => props.onRerun(t())}>
                             <RotateCcw aria-hidden="true" />
                             Re-run
                           </Button>

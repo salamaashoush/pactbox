@@ -551,7 +551,7 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
                 }
               >
                 {(ext) => (
-                  <div class={shell.optionRow} style={{ cursor: "default" }}>
+                  <div class={shell.optionRowStatic}>
                     <span class={shell.optionMain}>
                       <span class={`${shell.dot} ${shell.dotLocal}`} aria-hidden="true" />
                       <span class={shell.optionText}>
@@ -582,7 +582,7 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
               <span class={shell.popoverLabel}>Connected dApps</span>
               <For each={props.connectedApps ?? []}>
                 {(conn) => (
-                  <div class={shell.optionRow} style={{ cursor: "default" }}>
+                  <div class={shell.optionRowStatic}>
                     <span class={shell.optionMain}>
                       <span class={`${shell.dot} ${shell.dotLocal}`} aria-hidden="true" />
                       <span class={shell.optionText}>

@@ -20,6 +20,7 @@ import {
   ConsoleLogView,
   FileExplorer,
   type LogEntry,
+  PaneHeader,
   type Problem,
   ProblemsPanel,
   type ReplHandle,
@@ -146,7 +147,7 @@ import {
   saveProject,
   setLastProjectId,
 } from "./pact/projects.ts";
-import { shell, viewHeader } from "./shell.ts";
+import { shell } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { type FaucetRequest, FaucetView } from "./views/FaucetView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
@@ -3677,9 +3678,7 @@ function Playground() {
                 role="region"
                 aria-label="Tests"
               >
-                <div class={viewHeader.header}>
-                  <span class={viewHeader.title}>Tests</span>
-                </div>
+                <PaneHeader title="Tests" />
                 <TestResults
                   flush
                   class={shell.scroll}

@@ -16,7 +16,7 @@
       "@barqjs/arc/style": ["../../playground/node_modules/@barqjs/arc/src/style/index.ts"],
       "@barqjs/arc/theme": ["../../playground/node_modules/@barqjs/arc/src/theme/index.ts"],
       "@barqjs/aria/overlays": ["../../playground/node_modules/@barqjs/aria/src/overlays.ts"],
-      "@barqjs/ui/sonner": ["../../playground/node_modules/@barqjs/ui/src/ui/sonner.tsx"],
+      "@barqjs/ui/*": ["../../playground/node_modules/@barqjs/ui/src/ui/*.tsx"],
       "@barqjs/core": ["../../playground/node_modules/@barqjs/core/dist/index.d.ts"],
       "@barqjs/css": ["../../playground/node_modules/@barqjs/css/dist/index.d.ts"],
       "@barqjs/web": ["../../playground/node_modules/@barqjs/web/dist/index.d.ts"],

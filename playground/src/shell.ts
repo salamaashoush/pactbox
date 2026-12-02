@@ -1,4 +1,3 @@
-import { fileExplorerStyles } from "@barqjs/arc-workbench";
 import { bg, edge, gap, layout, place } from "@barqjs/arc/style";
 import { layer } from "@barqjs/css";
 
@@ -24,8 +23,8 @@ export const shell = {
       "&::before": {
         content: '""',
         position: "absolute",
-        insetInlineStart: "-4px",
-        insetBlock: "4px",
+        insetInlineStart: "calc(var(--spacing) * -1)",
+        insetBlock: "calc(var(--spacing) * 1)",
         inlineSize: "2px",
         borderRadius: "9999px",
         backgroundColor: "var(--primary)",
@@ -44,6 +43,15 @@ export const shell = {
   }),
   scroll: app(layout.grow, layout.minZeroBlock, layout.scrollBlock),
   section: app(layout.column, gap[1.5], edge.bottom, place.padded),
+  filterStrip: app(layout.column, layout.noShrink, gap[1.5], bg.sunken, edge.bottom, {
+    paddingInline: "calc(var(--spacing) * 2.5)",
+    paddingBlock: "calc(var(--spacing) * 2)",
+  }),
+  rowInspector: app(layout.column, gap[2], bg.sunken, {
+    padding: "calc(var(--spacing) * 2.5)",
+    borderRadius: "var(--radius)",
+    border: "1px solid var(--border)",
+  }),
   // Top bar IDE chrome: crisp 3-zone header with brand, workspace picker, and network/wallet controls.
   topBar: app(layout.row, layout.minZero, {
     alignItems: "center",
@@ -97,6 +105,7 @@ export const shell = {
     alignItems: "center",
     gap: "calc(var(--spacing) * 1.5)",
     blockSize: "1.75rem",
+    maxInlineSize: "14rem",
     paddingInline: "calc(var(--spacing) * 2)",
     borderRadius: "var(--radius)",
     border: "1px solid var(--border)",
@@ -106,6 +115,7 @@ export const shell = {
     fontWeight: 500,
     lineHeight: 1,
     whiteSpace: "nowrap",
+    overflow: "hidden",
     cursor: "pointer",
     transition: "background-color 120ms ease, border-color 120ms ease",
     "&:hover": {
@@ -200,14 +210,18 @@ export const shell = {
     alignItems: "center",
     justifyContent: "space-between",
     gap: "calc(var(--spacing) * 2)",
-    padding: "calc(var(--spacing) * 2.5) calc(var(--spacing) * 3)",
+    blockSize: "2rem",
+    paddingInline: "calc(var(--spacing) * 3)",
     borderBlockEnd: "1px solid var(--border)",
     backgroundColor: "var(--sunken)",
+    flexShrink: 0,
   }),
   popoverHeading: app({
-    fontSize: "0.75rem",
+    fontSize: "0.6875rem",
     fontWeight: 600,
-    color: "var(--foreground)",
+    letterSpacing: "0.06em",
+    textTransform: "uppercase",
+    color: "var(--muted-foreground)",
   }),
   popoverSubbadge: app({
     fontSize: "0.6875rem",
@@ -256,8 +270,21 @@ export const shell = {
     },
   }),
   optionRowActive: app({
-    backgroundColor: "color-mix(in oklab, var(--foreground) 7%, var(--sunken))",
-    borderColor: "color-mix(in oklab, var(--foreground) 18%, var(--border))",
+    backgroundColor: "var(--muted)",
+    borderColor: "color-mix(in oklab, var(--border) 90%, transparent)",
+  }),
+  optionRowStatic: app({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 2)",
+    inlineSize: "100%",
+    padding: "calc(var(--spacing) * 1.75) calc(var(--spacing) * 2)",
+    borderRadius: "var(--radius)",
+    border: "1px solid transparent",
+    backgroundColor: "transparent",
+    color: "var(--foreground)",
+    textAlign: "start",
   }),
   optionMain: app({
     display: "flex",
@@ -510,9 +537,12 @@ export const shell = {
   }),
   replPopupBody: app({
     display: "grid",
-    gridTemplateColumns: "minmax(12rem, 1.05fr) minmax(14rem, 1.3fr)",
+    gridTemplateColumns: "minmax(10rem, 1.05fr) minmax(12rem, 1.3fr)",
     maxBlockSize: "15rem",
     minBlockSize: "0px",
+    "@media (max-width: 36rem)": {
+      gridTemplateColumns: "1fr",
+    },
   }),
   replPopupBodySingle: app({
     display: "flex",
@@ -543,6 +573,10 @@ export const shell = {
     cursor: "pointer",
     "&:hover": {
       backgroundColor: "color-mix(in oklab, var(--foreground) 6%, transparent)",
+    },
+    "&:focus-visible": {
+      outline: "2px solid var(--ring)",
+      outlineOffset: "-2px",
     },
   }),
   replPopupItemActive: app({
@@ -642,11 +676,14 @@ export const shell = {
     backgroundColor: "color-mix(in oklab, var(--muted) 35%, transparent)",
     fontSize: "0.6875rem",
     color: "var(--muted-foreground)",
-    overflowX: "auto",
+    overflow: "hidden",
   }),
-  replContextMeta: app(layout.row, layout.noShrink, {
+  replContextMeta: app(layout.row, {
     alignItems: "center",
     gap: "6px",
+    minInlineSize: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
     fontFamily: "var(--font-mono)",
     color: "var(--muted-foreground)",
     whiteSpace: "nowrap",
@@ -683,6 +720,10 @@ export const shell = {
       backgroundColor: "var(--background)",
       borderColor: "var(--border)",
       color: "var(--foreground)",
+    },
+    "&:focus-visible": {
+      outline: "2px solid var(--ring)",
+      outlineOffset: "-1px",
     },
   }),
   replBody: app(layout.column, layout.minZero, {
@@ -721,22 +762,6 @@ export const shell = {
     fontSize: "0.6875rem",
     color: "var(--muted-foreground)",
   }),
-  consoleGroup: app(layout.column, {
-    gap: "6px",
-  }),
-  consoleGroupLabel: app({
-    fontSize: "0.6875rem",
-    fontWeight: 600,
-    letterSpacing: "0.04em",
-    textTransform: "uppercase",
-    color: "var(--muted-foreground)",
-  }),
-  // A status column as wide as its longest word, so a row does not move as
-  // its step goes from planned to sending to installed.
-  status: app(layout.noShrink, {
-    display: "inline-flex",
-    inlineSize: "8.5rem",
-  }),
   // A dense form read as a property sheet: labels in one column, 12px.
   callForm: app(layout.column, gap[1], edge.bottom, place.padded, {
     "--arc-field-label-width": "7.5rem",
@@ -750,22 +775,13 @@ export const shell = {
     fontSize: "var(--text-xs)",
     color: "var(--muted-foreground)",
     overflow: "hidden",
+    textOverflow: "ellipsis",
     whiteSpace: "nowrap",
   }),
   chips: app(layout.row, layout.grow, {
     flexWrap: "wrap",
     gap: "calc(var(--spacing) * 1)",
     alignItems: "center",
-  }),
-  // A balance per chain: the chain, its balance, and its Fund button.
-  // Under the row, in line with its title past the expand button.
-  breakdown: app({
-    display: "grid",
-    flex: "1",
-    gridTemplateColumns: "1fr auto auto",
-    columnGap: "calc(var(--spacing) * 2)",
-    alignItems: "center",
-    paddingInlineStart: "calc(var(--spacing) * 9)",
   }),
   glyph: app({
     inlineSize: "0.75rem",
@@ -777,6 +793,3 @@ export const shell = {
     maxBlockSize: "min(28rem, 70vh)",
   }),
 };
-
-/** A side bar view's header, as the file explorer draws its own. */
-export const viewHeader = fileExplorerStyles();

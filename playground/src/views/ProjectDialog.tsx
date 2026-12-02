@@ -128,7 +128,7 @@ const s = {
   }),
   grid: ui({
     display: "grid",
-    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+    gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
     gap: "calc(var(--spacing) * 2)",
   }),
   card: ui({
@@ -221,7 +221,7 @@ const s = {
   }),
   examplesGrid: ui({
     display: "grid",
-    gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+    gridTemplateColumns: "repeat(auto-fit, minmax(9.5rem, 1fr))",
     gap: "calc(var(--spacing) * 2)",
   }),
   exampleBtn: ui({
@@ -264,6 +264,7 @@ const s = {
     alignItems: "center",
     justifyContent: "space-between",
     gap: "calc(var(--spacing) * 2)",
+    minWidth: 0,
     padding: "calc(var(--spacing) * 2.5) calc(var(--spacing) * 3)",
     borderRadius: "var(--radius)",
     border: "1px solid var(--border)",
@@ -594,7 +595,7 @@ export function ProjectDialog(props: ProjectDialogProps) {
                       folderInput = el;
                     }}
                     type="file"
-                    style={{ display: "none" }}
+                    hidden
                     multiple
                     {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
                     onChange={(e) => {
@@ -608,7 +609,7 @@ export function ProjectDialog(props: ProjectDialogProps) {
                       filesInput = el;
                     }}
                     type="file"
-                    style={{ display: "none" }}
+                    hidden
                     multiple
                     onChange={(e) => {
                       const list = e.currentTarget.files;

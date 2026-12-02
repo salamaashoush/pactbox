@@ -4,20 +4,11 @@ import {
   FileDropZone,
   FormDialog,
   IconButton,
-  Inline,
   InlineAlert,
-  List,
-  ListItem,
-  SettingRow,
-  SplitButton,
-  StatusIcon,
-  type StatusIconKind,
-  Text,
   confirm,
   setServerErrors,
   useArcForm,
 } from "@barqjs/arc";
-import { interaction, place } from "@barqjs/arc/style";
 import {
   type Child,
   For,
@@ -27,7 +18,6 @@ import {
   onSettled,
 } from "@barqjs/core";
 import { Check } from "@barqjs/lucide/icons/check";
-import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { ChevronRight } from "@barqjs/lucide/icons/chevron-right";
 import { Copy } from "@barqjs/lucide/icons/copy";
 import { Download } from "@barqjs/lucide/icons/download";
@@ -35,9 +25,11 @@ import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { KeyRound } from "@barqjs/lucide/icons/key-round";
 import { Lock } from "@barqjs/lucide/icons/lock";
 import { LockOpen } from "@barqjs/lucide/icons/lock-open";
+import { Plus } from "@barqjs/lucide/icons/plus";
 import { Send } from "@barqjs/lucide/icons/send";
 import { Trash2 } from "@barqjs/lucide/icons/trash-2";
 import { toast } from "@barqjs/ui/sonner";
+import { Switch } from "@barqjs/ui/switch";
 import {
   type DevAccount,
   type DevWallet,
@@ -101,27 +93,75 @@ interface Row {
   open: boolean;
 }
 
-const LOOKS: Record<WalletLogEntry["outcome"], StatusIconKind> = {
-  signed: "success",
-  declined: "skipped",
-  refused: "failure",
-  "no key": "warning",
-};
+function outcomeDotClass(outcome: WalletLogEntry["outcome"]): string {
+  switch (outcome) {
+    case "signed":
+      return walletStyles.statusDot;
+    case "refused":
+      return `${walletStyles.statusDot} ${walletStyles.statusDotDanger}`;
+    case "no key":
+      return `${walletStyles.statusDot} ${walletStyles.statusDotSealed}`;
+    case "declined":
+    default:
+      return `${walletStyles.statusDot} ${walletStyles.statusDotMuted}`;
+  }
+}
 
-function Section(props: { title: string; count?: number; action?: Child; children: Child }) {
+function CollapsibleSection(props: {
+  title: string;
+  count?: number;
+  defaultOpen?: boolean;
+  first?: boolean;
+  bodyClass?: string;
+  action?: Child;
+  children: Child;
+}) {
+  const [open, setOpen] = createSignal(props.defaultOpen ?? true);
   return (
-    <div>
-      <div class={walletStyles.sectionBar}>
-        <span class={walletStyles.sectionTitle}>{props.title}</span>
-        <div class={walletStyles.sectionActions}>
-          <Show when={props.count !== undefined && props.count > 0}>
+    <section
+      class={
+        props.first === true
+          ? `${walletStyles.section} ${walletStyles.sectionFirst}`
+          : walletStyles.section
+      }
+      aria-label={props.title}
+    >
+      <div class={walletStyles.sectionHeader}>
+        <button
+          type="button"
+          class={walletStyles.sectionTrigger}
+          aria-expanded={open()}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <ChevronRight
+            class={
+              open()
+                ? `${walletStyles.sectionChevron} ${walletStyles.sectionChevronOpen}`
+                : walletStyles.sectionChevron
+            }
+            aria-hidden="true"
+          />
+          <span class={walletStyles.sectionTitle}>{props.title}</span>
+          <Show when={props.count !== undefined}>
             <span class={walletStyles.sectionCount}>{props.count}</span>
           </Show>
-          <Show when={props.action !== undefined}>{props.action}</Show>
-        </div>
+        </button>
+        <Show when={props.action !== undefined}>
+          <div class={walletStyles.sectionActions}>{props.action}</div>
+        </Show>
       </div>
-      {props.children}
-    </div>
+      <Show when={open()}>
+        <div
+          class={
+            props.bodyClass
+              ? `${walletStyles.sectionBody} ${props.bodyClass}`
+              : walletStyles.sectionBody
+          }
+        >
+          {props.children}
+        </div>
+      </Show>
+    </section>
   );
 }
 
@@ -182,6 +222,7 @@ export function WalletView(props: WalletViewProps) {
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set());
   const [funding, setFunding] = createSignal<string | undefined>();
   const [copiedAddr, setCopiedAddr] = createSignal<string | undefined>();
+  const [showAllHistory, setShowAllHistory] = createSignal(false);
   const [unlocking, setUnlocking] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
   const [importing, setImporting] = createSignal(false);
@@ -518,7 +559,7 @@ export function WalletView(props: WalletViewProps) {
     return (
       <IconButton
         label={`Fund ${row.name} with ${FUND_AMOUNT} KDA on chain ${String(chain)}`}
-        size="sm"
+        size="xs"
         variant="ghost"
         isDisabled={props.fund === undefined || funding() !== undefined}
         onPress={() => void fund(row, chain)}
@@ -536,20 +577,192 @@ export function WalletView(props: WalletViewProps) {
         aria-label={`${row.name} by chain`}
       >
         <For each={props.chains}>
-          {(chain, i) => (
-            <>
-              <Text
-                as="span"
-                size="xs"
-                color="muted"
-              >{`Chain ${String(chain)}`}</Text>
-              <Text as="span" size="xs" numeric>
-                {balances().get(row.account)?.[i()] ?? "—"}
-              </Text>
-              {fundButton(row, chain)}
-            </>
-          )}
+          {(chain, i) => {
+            const raw = () => balances().get(row.account)?.[i()];
+            return (
+              <div class={walletStyles.breakdownRow}>
+                <span class={walletStyles.breakdownChain}>{`Ch ${String(chain)}`}</span>
+                <span class={walletStyles.breakdownVal} title={raw() ?? ""}>
+                  {raw() ? `${compact(raw() ?? undefined)} KDA` : "—"}
+                </span>
+                <Show when={props.fund !== undefined}>
+                  <button
+                    type="button"
+                    class={walletStyles.breakdownFund}
+                    aria-label={`Fund ${row.name} with ${FUND_AMOUNT} KDA on chain ${String(chain)}`}
+                    title={`+${FUND_AMOUNT} KDA on chain ${String(chain)}`}
+                    disabled={funding() !== undefined}
+                    onClick={() => void fund(row, chain)}
+                  >
+                    <HandCoins aria-hidden="true" />
+                  </button>
+                </Show>
+              </div>
+            );
+          }}
         </For>
+      </div>
+    );
+  }
+
+  const ownRows = () => rows().filter((r) => !r.dev);
+  const devRows = () => rows().filter((r) => r.dev);
+  const visibleLog = () => (showAllHistory() ? log() : log().slice(0, 25));
+
+  function renderAccountRow(r: Row) {
+    const active = () => isRowActive(r);
+    const bal = () => totals().get(r.account);
+    const isOpen = () => expanded().has(r.account);
+    const showHint = r.account !== r.name;
+
+    const mainContent = () => (
+      <>
+        <span class={walletStyles.rowName} title={r.name}>
+          {r.name}
+        </span>
+        <Show when={active()}>
+          <Check aria-label="active signer" class={walletStyles.activeGlyph} />
+        </Show>
+        <Show when={!r.dev && !r.open}>
+          <Lock aria-label="sealed" class={walletStyles.glyph} />
+        </Show>
+        <Show when={showHint}>
+          <span class={walletStyles.rowAddrHint} title={r.account}>
+            {short(r.account)}
+          </span>
+        </Show>
+      </>
+    );
+
+    return (
+      <div class={walletStyles.accountGroup}>
+        <div
+          class={walletStyles.accountRow}
+          data-slot="wallet-row"
+          data-active={active() ? "" : undefined}
+        >
+          <button
+            type="button"
+            class={walletStyles.chevronBtn}
+            aria-expanded={isOpen()}
+            aria-label={`${r.name} balances by chain`}
+            onClick={(e: MouseEvent) => {
+              e.stopPropagation();
+              toggle(r.account);
+            }}
+          >
+            <ChevronRight
+              class={
+                isOpen()
+                  ? `${walletStyles.sectionChevron} ${walletStyles.sectionChevronOpen}`
+                  : walletStyles.sectionChevron
+              }
+              aria-hidden="true"
+            />
+          </button>
+          <Show
+            when={props.onSelectAccount !== undefined}
+            fallback={
+              <div class={walletStyles.rowMainStatic}>{mainContent()}</div>
+            }
+          >
+            <button
+              type="button"
+              class={walletStyles.rowMainBtn}
+              aria-pressed={active()}
+              onClick={() => props.onSelectAccount?.(r.name)}
+            >
+              {mainContent()}
+            </button>
+          </Show>
+          <span
+            class={
+              active()
+                ? `${walletStyles.rowMeta} ${walletStyles.rowMetaActive}`
+                : walletStyles.rowMeta
+            }
+            title={bal() ?? ""}
+          >
+            {bal() ? `${compact(bal())} KDA` : "—"}
+          </span>
+          <div class={walletStyles.rowActions}>
+            <Show when={props.fund !== undefined}>{fundButton(r, props.chain)}</Show>
+            <ActionMenu
+              label={`${r.name} actions`}
+              size="xs"
+              actions={[
+                ...(props.onSelectAccount && !active()
+                  ? [
+                      {
+                        id: "use",
+                        label: "Set as active signer",
+                        icon: <Check />,
+                        onAction: () => props.onSelectAccount?.(r.name),
+                      },
+                    ]
+                  : []),
+                ...(!r.dev && !r.open
+                  ? [
+                      {
+                        id: "unlock",
+                        label: "Unlock key",
+                        icon: <LockOpen />,
+                        onAction: () => openUnlock(r.name),
+                      },
+                    ]
+                  : []),
+                ...(props.transfer !== undefined
+                  ? [
+                      {
+                        id: "send",
+                        label: "Send KDA",
+                        icon: <Send />,
+                        onAction: () => openSend(r),
+                      },
+                    ]
+                  : []),
+                {
+                  id: "copy",
+                  label: "Copy account",
+                  icon: <Copy />,
+                  onAction: () => copyAddress(r.account),
+                },
+                {
+                  id: "copy-pub",
+                  label: "Copy public key",
+                  icon: <KeyRound />,
+                  onAction: () => {
+                    void navigator.clipboard?.writeText(r.public).catch(() => {});
+                    toast("Copied public key");
+                  },
+                },
+                ...(r.dev
+                  ? []
+                  : [
+                      {
+                        id: "export",
+                        label: "Export key file",
+                        icon: <Download />,
+                        onAction: () => void exportSingleKey(r.name),
+                      },
+                      {
+                        id: "forget",
+                        label: "Forget",
+                        icon: <Trash2 />,
+                        tone: "danger",
+                        confirm: {
+                          title: `Forget ${r.name}?`,
+                          description:
+                            "Its sealed record leaves this browser. Export a copy of the key file first if you need it again.",
+                        },
+                        onAction: () => props.wallet.forget(r.name),
+                      } as const,
+                    ]),
+              ]}
+            />
+          </div>
+        </div>
+        <Show when={isOpen()}>{breakdown(r)}</Show>
       </div>
     );
   }
@@ -562,7 +775,7 @@ export function WalletView(props: WalletViewProps) {
           <Show when={sealed().length > 0}>
             <IconButton
               label="Unlock key"
-              size="sm"
+              size="xs"
               variant="ghost"
               onPress={() => openUnlock()}
             >
@@ -572,20 +785,32 @@ export function WalletView(props: WalletViewProps) {
           <Show when={anyOpen()}>
             <IconButton
               label="Lock wallet"
-              size="sm"
+              size="xs"
               variant="ghost"
               onPress={() => void props.wallet.lock()}
             >
               <Lock />
             </IconButton>
           </Show>
-          <SplitButton
-            size="sm"
-            variant="ghost"
-            icon={<KeyRound />}
-            onPress={() => setCreating(true)}
-            menuLabel="Other ways to manage keys"
+          <button
+            type="button"
+            class={walletStyles.headerBtn}
+            onClick={() => setCreating(true)}
+            title="Create a new sealed wallet key"
+          >
+            <Plus aria-hidden="true" />
+            <span>Key</span>
+          </button>
+          <ActionMenu
+            label="Key management actions"
+            size="xs"
             actions={[
+              {
+                id: "new",
+                label: "New key…",
+                icon: <KeyRound />,
+                onAction: () => setCreating(true),
+              },
               {
                 id: "import",
                 label: "Import key file (.json)",
@@ -601,273 +826,141 @@ export function WalletView(props: WalletViewProps) {
                     {
                       id: "export-all",
                       label: "Export all keys (.json)",
+                      icon: <Download />,
                       onAction: () => void exportAllKeys(),
                     },
                   ]
                 : []),
             ]}
-          >
-            Key
-          </SplitButton>
+          />
         </div>
       </div>
+
       <div class={walletStyles.scroll}>
         <Show when={activeRow()}>
           {(current) => {
             const total = () => totals().get(current().account);
             const onChain = () => chainBalanceOf(current().account);
+            const hasBothActions = () =>
+              props.transfer !== undefined && props.fund !== undefined;
             return (
-              <div class={walletStyles.summaryWrap}>
-                <div class={walletStyles.summaryCard}>
-                  <div class={walletStyles.summaryTop}>
-                    <div class={walletStyles.summaryIdentity}>
-                      <span
-                        class={
-                          current().open
-                            ? walletStyles.statusDot
-                            : `${walletStyles.statusDot} ${walletStyles.statusDotSealed}`
-                        }
-                        aria-hidden="true"
-                      />
-                      <span class={walletStyles.summaryName}>{current().name}</span>
-                    </div>
-                    <span class={walletStyles.summaryTag}>
-                      {props.networkLabel ?? (current().dev ? "Local dev" : current().open ? "Unlocked" : "Sealed")}
-                    </span>
+              <div class={walletStyles.summaryStrip}>
+                <div class={walletStyles.summaryTop}>
+                  <div class={walletStyles.summaryIdentity}>
+                    <span
+                      class={
+                        current().open
+                          ? walletStyles.statusDot
+                          : `${walletStyles.statusDot} ${walletStyles.statusDotSealed}`
+                      }
+                      aria-hidden="true"
+                    />
+                    <span class={walletStyles.summaryName}>{current().name}</span>
                   </div>
-                  <div class={walletStyles.summaryAddrRow}>
-                    <span class={walletStyles.summaryAddr} title={current().account}>
+                  <span class={walletStyles.summaryTag}>
+                    {props.networkLabel ??
+                      (current().dev ? "Local dev" : current().open ? "Unlocked" : "Sealed")}
+                  </span>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    class={walletStyles.summaryAddrBtn}
+                    title={`Copy ${current().account}`}
+                    onClick={() => copyAddress(current().account)}
+                  >
+                    <span class={walletStyles.summaryAddrText}>
                       {short(current().account)}
                     </span>
-                    <IconButton
-                      label="Copy account address"
-                      size="xs"
-                      variant="ghost"
-                      onPress={() => copyAddress(current().account)}
-                    >
-                      {copiedAddr() === current().account ? <Check /> : <Copy />}
-                    </IconButton>
-                  </div>
-                  <div class={walletStyles.summaryFoot}>
-                    <div class={walletStyles.summaryBalance}>
-                      <span class={walletStyles.summaryBalanceValue} title={total() ?? ""}>
-                        {total() ? `${compact(total())} KDA` : "0 KDA"}
-                      </span>
-                      <span class={walletStyles.summaryBalanceSub}>
-                        {`Chain ${String(props.chain)}: ${onChain() ? compact(onChain() ?? undefined) : "0"} KDA`}
-                      </span>
-                    </div>
-                    <div class={walletStyles.summaryActions}>
-                      <Show when={props.transfer !== undefined}>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onPress={() => openSend(current())}
-                        >
-                          <Send aria-hidden="true" />
-                          Send
-                        </Button>
-                      </Show>
-                      <Show when={props.fund !== undefined}>
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          isDisabled={funding() !== undefined}
-                          onPress={() => void fund(current(), props.chain)}
-                        >
-                          <HandCoins aria-hidden="true" />
-                          +20 KDA
-                        </Button>
-                      </Show>
-                    </div>
-                  </div>
+                    {copiedAddr() === current().account ? (
+                      <Check aria-hidden="true" />
+                    ) : (
+                      <Copy aria-hidden="true" />
+                    )}
+                  </button>
                 </div>
+
+                <div class={walletStyles.summaryBalance}>
+                  <span class={walletStyles.summaryBalanceValue} title={total() ?? ""}>
+                    {total() ? `${compact(total())} KDA` : "0 KDA"}
+                  </span>
+                  <span class={walletStyles.summaryBalanceSub}>
+                    {`Chain ${String(props.chain)} · ${onChain() ? compact(onChain() ?? undefined) : "0"} KDA`}
+                  </span>
+                </div>
+
+                <Show when={props.transfer !== undefined || props.fund !== undefined}>
+                  <div
+                    class={
+                      hasBothActions()
+                        ? walletStyles.summaryActionsGrid
+                        : walletStyles.summaryActionsSingle
+                    }
+                  >
+                    <Show when={props.transfer !== undefined}>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onPress={() => openSend(current())}
+                      >
+                        <Send aria-hidden="true" />
+                        Send
+                      </Button>
+                    </Show>
+                    <Show when={props.fund !== undefined}>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        isDisabled={funding() !== undefined}
+                        onPress={() => void fund(current(), props.chain)}
+                      >
+                        <HandCoins aria-hidden="true" />
+                        +20 KDA
+                      </Button>
+                    </Show>
+                  </div>
+                </Show>
               </div>
             );
           }}
         </Show>
 
-        <List
-          aria-label="Wallet accounts"
-          items={rows()}
-          getKey={(r: Row) => `${r.dev ? "dev" : "own"}:${r.name}:${r.public}`}
-          getTextValue={(r: Row) => r.name}
-          selectionMode="none"
-          section={(r: Row) =>
-            r.dev
-              ? { id: "dev", label: "Development accounts" }
-              : { id: "own", label: "Wallet keys" }
-          }
-          divided
-        >
-          {(r: Row) => {
-            const active = isRowActive(r);
-            const bal = totals().get(r.account);
-            return (
-              <ListItem
-                size="sm"
-                class={active ? walletStyles.activeRow : undefined}
-                classes={{ actions: interaction.reveal }}
-                media={
-                  <IconButton
-                    label={`${r.name} by chain`}
-                    size="xs"
-                    variant="ghost"
-                    isPressed={expanded().has(r.account)}
-                    onPress={() => toggle(r.account)}
-                  >
-                    {expanded().has(r.account) ? (
-                      <ChevronDown />
-                    ) : (
-                      <ChevronRight />
-                    )}
-                  </IconButton>
-                }
-                title={
-                  props.onSelectAccount ? (
-                    <button
-                      type="button"
-                      class={walletStyles.selectTrigger}
-                      onClick={() => props.onSelectAccount?.(r.name)}
-                    >
-                      <Text as="span" size="sm" lines={1}>
-                        {r.name}
-                      </Text>
-                      <Show when={active}>
-                        <Check aria-label="active signer" class={walletStyles.activeGlyph} />
-                      </Show>
-                      <Show when={!r.dev && !r.open}>
-                        <Lock aria-label="sealed" class={walletStyles.glyph} />
-                      </Show>
-                    </button>
-                  ) : (
-                    <Inline gap={1} wrap={false}>
-                      <Text as="span" size="sm" lines={1}>
-                        {r.name}
-                      </Text>
-                      <Show when={!r.dev && !r.open}>
-                        <Lock aria-label="sealed" class={walletStyles.glyph} />
-                      </Show>
-                    </Inline>
-                  )
-                }
-                description={
-                  <Show when={r.account !== r.name}>
-                    <Text
-                      as="span"
-                      size="xs"
-                      color="muted"
-                      lines={1}
-                      title={r.account}
-                    >
-                      {short(r.account)}
-                    </Text>
-                  </Show>
-                }
-                footer={
-                  <Show when={expanded().has(r.account)}>{breakdown(r)}</Show>
-                }
-                meta={
-                  bal ? (
-                    <span class={walletStyles.metaBalance} title={bal}>
-                      {`${compact(bal)} KDA`}
-                    </span>
-                  ) : (
-                    <span class={walletStyles.metaEmpty}>—</span>
-                  )
-                }
-                actions={
-                  <Inline gap={0.5}>
-                    {fundButton(r, props.chain)}
-                    <ActionMenu
-                      label={`${r.name} actions`}
-                      size="sm"
-                      actions={[
-                        ...(props.onSelectAccount && !active
-                          ? [
-                              {
-                                id: "use",
-                                label: "Set as active signer",
-                                icon: <Check />,
-                                onAction: () => props.onSelectAccount?.(r.name),
-                              },
-                            ]
-                          : []),
-                        ...(!r.dev && !r.open
-                          ? [
-                              {
-                                id: "unlock",
-                                label: "Unlock key",
-                                icon: <LockOpen />,
-                                onAction: () => openUnlock(r.name),
-                              },
-                            ]
-                          : []),
-                        ...(props.transfer !== undefined
-                          ? [
-                              {
-                                id: "send",
-                                label: "Send KDA",
-                                icon: <Send />,
-                                onAction: () => openSend(r),
-                              },
-                            ]
-                          : []),
-                        {
-                          id: "copy",
-                          label: "Copy account",
-                          icon: <Copy />,
-                          onAction: () => copyAddress(r.account),
-                        },
-                        {
-                          id: "copy-pub",
-                          label: "Copy public key",
-                          icon: <KeyRound />,
-                          onAction: () => {
-                            void navigator.clipboard?.writeText(r.public).catch(() => {});
-                            toast("Copied public key");
-                          },
-                        },
-                        ...(r.dev
-                          ? []
-                          : [
-                              {
-                                id: "export",
-                                label: "Export key file",
-                                icon: <Download />,
-                                onAction: () => void exportSingleKey(r.name),
-                              },
-                              {
-                                id: "forget",
-                                label: "Forget",
-                                icon: <Trash2 />,
-                                tone: "danger",
-                                confirm: {
-                                  title: `Forget ${r.name}?`,
-                                  description:
-                                    "Its sealed record leaves this browser. Export a copy of the key file first if you need it again.",
-                                },
-                                onAction: () => props.wallet.forget(r.name),
-                              } as const,
-                            ]),
-                      ]}
-                    />
-                  </Inline>
-                }
-              />
-            );
-          }}
-        </List>
+        <Show when={ownRows().length > 0}>
+          <CollapsibleSection
+            title="Wallet keys"
+            count={ownRows().length}
+            first
+            bodyClass={walletStyles.sectionBodyScroll}
+          >
+            <For each={ownRows()}>{(r) => renderAccountRow(r)}</For>
+          </CollapsibleSection>
+        </Show>
 
-        <Section
+        <Show when={devRows().length > 0}>
+          <CollapsibleSection
+            title="Dev accounts"
+            count={devRows().length}
+            first={ownRows().length === 0}
+            bodyClass={walletStyles.sectionBodyScroll}
+          >
+            <For each={devRows()}>{(r) => renderAccountRow(r)}</For>
+          </CollapsibleSection>
+        </Show>
+
+        <CollapsibleSection
           title="Signing history"
           count={log().length}
+          bodyClass={walletStyles.sectionBodyHistory}
           action={
             <Show when={log().length > 0}>
               <Button
                 size="xs"
                 variant="ghost"
-                onPress={() => props.wallet.clearLog()}
+                onPress={() => {
+                  setShowAllHistory(false);
+                  props.wallet.clearLog();
+                }}
               >
                 Clear
               </Button>
@@ -876,23 +969,13 @@ export function WalletView(props: WalletViewProps) {
         >
           <Show
             when={log().length > 0}
-            fallback={
-              <Text as="p" size="xs" color="muted" class={place.padded}>
-                Nothing signed yet.
-              </Text>
-            }
+            fallback={<p class={walletStyles.sectionEmpty}>Nothing signed yet.</p>}
           >
-            <List
-              aria-label="Signing log"
-              items={log().map((entry, idx) => ({ entry, idx }))}
-              getKey={(item: { entry: WalletLogEntry; idx: number }) =>
-                `${String(item.entry.time)}-${item.entry.hash}-${String(item.idx)}`
-              }
-              getTextValue={(item: { entry: WalletLogEntry; idx: number }) => item.entry.hash}
-              selectionMode="none"
-              divided
-            >
-              {({ entry: e }: { entry: WalletLogEntry; idx: number }) => {
+            <For each={visibleLog()}>
+              {(e) => {
+                const headline = e.code
+                  ? e.code.replace(/\s+/g, " ").trim()
+                  : short(e.hash);
                 const detailTooltip = [
                   e.sender ? `Sender: ${e.sender}` : null,
                   e.code ? `Code: ${e.code}` : null,
@@ -900,50 +983,83 @@ export function WalletView(props: WalletViewProps) {
                 ]
                   .filter(Boolean)
                   .join("\n");
+                const copyValue = e.code || e.hash;
                 return (
-                  <ListItem
-                    size="sm"
-                    media={
-                      <StatusIcon kind={LOOKS[e.outcome]} label={e.outcome} />
-                    }
-                    title={
-                      <Text as="span" size="xs" mono title={detailTooltip || e.hash}>
-                        {e.code ? e.code.split("\n")[0]!.slice(0, 34) : short(e.hash)}
-                      </Text>
-                    }
-                    description={
-                      <Text
-                        as="span"
-                        size="xs"
-                        color="muted"
-                        lines={1}
+                  <div class={walletStyles.historyRow} data-slot="wallet-row">
+                    <span class={walletStyles.historyDotWrap} title={e.outcome}>
+                      <span
+                        class={outcomeDotClass(e.outcome)}
+                        role="img"
+                        aria-label={e.outcome}
+                      />
+                    </span>
+                    <div class={walletStyles.historyMain}>
+                      <div class={walletStyles.historyTop}>
+                        <span
+                          class={walletStyles.historyCode}
+                          title={detailTooltip || e.hash}
+                        >
+                          {headline}
+                        </span>
+                        <span
+                          class={walletStyles.historyTime}
+                          title={new Date(e.time).toLocaleString()}
+                        >
+                          {shortTime(e.time)}
+                        </span>
+                      </div>
+                      <span
+                        class={walletStyles.historySub}
                         title={detailTooltip || undefined}
                       >
                         {`${e.outcome}${e.silent ? " · silent" : ""} · ${e.network ?? "local"} ch ${e.chain}`}
-                      </Text>
-                    }
-                    meta={
-                      <span class={walletStyles.logMeta} title={new Date(e.time).toLocaleString()}>
-                        {shortTime(e.time)}
                       </span>
-                    }
-                  />
+                    </div>
+                    <div class={walletStyles.rowActions}>
+                      <IconButton
+                        label="Copy signed expression"
+                        size="xs"
+                        variant="ghost"
+                        onPress={() => {
+                          void navigator.clipboard?.writeText(copyValue).catch(() => {});
+                          toast("Copied signed expression");
+                        }}
+                      >
+                        <Copy />
+                      </IconButton>
+                    </div>
+                  </div>
                 );
               }}
-            </List>
+            </For>
+            <Show when={!showAllHistory() && log().length > 25}>
+              <button
+                type="button"
+                class={walletStyles.showMoreBtn}
+                onClick={() => setShowAllHistory(true)}
+              >
+                {`Show all ${String(log().length)} entries`}
+              </button>
+            </Show>
           </Show>
-        </Section>
+        </CollapsibleSection>
 
-        <Section title="Settings">
-          <div class={place.padded}>
-            <SettingRow
-              label={`Sign for ${TESTNET}`}
-              description="The local network is always on; mainnet is never signed for."
+        <CollapsibleSection title="Settings" defaultOpen={false}>
+          <div class={walletStyles.settingRowCompact}>
+            <div class={walletStyles.settingText}>
+              <span class={walletStyles.settingLabel}>{`Sign for ${TESTNET}`}</span>
+              <span class={walletStyles.settingHint}>
+                Local network is always enabled; mainnet is never signed.
+              </span>
+            </div>
+            <Switch
+              size="sm"
+              aria-label={`Sign for ${TESTNET}`}
               checked={testnet()}
               onCheckedChange={toggleTestnet}
             />
           </div>
-        </Section>
+        </CollapsibleSection>
       </div>
       <FormDialog
         form={unlockForm}

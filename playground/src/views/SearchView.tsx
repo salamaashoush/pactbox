@@ -5,7 +5,7 @@ import {
   type TreeNode,
   TreeView,
 } from "@barqjs/arc";
-import { nameOf, parentOf } from "@barqjs/arc-workbench";
+import { PaneHeader, nameOf, parentOf } from "@barqjs/arc-workbench";
 import { place } from "@barqjs/arc/style";
 import { Show, createMemo, createSignal } from "@barqjs/core";
 import { CaseSensitive } from "@barqjs/lucide/icons/case-sensitive";
@@ -13,7 +13,7 @@ import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { Search } from "@barqjs/lucide/icons/search";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@barqjs/ui/input-group";
 
-import { shell, viewHeader } from "../shell.ts";
+import { shell } from "../shell.ts";
 
 /** Where a search matched: a file, and a line of it counted from 1. */
 export interface Match {
@@ -97,24 +97,23 @@ export function SearchView(props: SearchViewProps) {
 
   return (
     <>
-      <div class={viewHeader.header}>
-        <span class={viewHeader.title}>Search</span>
-      </div>
-      <div class={shell.section}>
-        <InputGroup>
+      <PaneHeader title="Search" />
+      <div class={shell.filterStrip}>
+        <InputGroup size="sm">
           <InputGroupAddon>
             <Search />
           </InputGroupAddon>
           <InputGroupInput
             aria-label="Search the workspace"
-            placeholder="Search"
+            placeholder="Search workspace"
             value={query()}
             onInput={(event: Event) => setQuery((event.currentTarget as HTMLInputElement).value)}
           />
           <InputGroupAddon align="inline-end">
             <IconButton
               label="Match case"
-              size="sm"
+              size="xs"
+              variant="ghost"
               isPressed={matchCase()}
               onPress={() => setMatchCase(!matchCase())}
             >
@@ -122,11 +121,13 @@ export function SearchView(props: SearchViewProps) {
             </IconButton>
           </InputGroupAddon>
         </InputGroup>
-        <div role="status">
-          <Text as="span" size="xs" color="muted">
-            {summary()}
-          </Text>
-        </div>
+        <Show when={query() !== ""}>
+          <div role="status">
+            <Text as="span" size="xs" color="muted" numeric>
+              {summary()}
+            </Text>
+          </div>
+        </Show>
       </div>
       <div class={shell.scroll}>
         <Show

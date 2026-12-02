@@ -4,9 +4,9 @@ import {
   CopyButton,
   type DescriptionItem,
   DescriptionList,
-  EmptyState,
-  InlineAlert,
+  IconButton,
   Inline,
+  InlineAlert,
   MaskedValue,
   type SourceLocation,
   StatusIcon,
@@ -14,7 +14,7 @@ import {
   type TreeNode,
   TreeView,
 } from "@barqjs/arc";
-import { place } from "@barqjs/arc/style";
+import { PaneHeader, PaneRow, PaneSection } from "@barqjs/arc-workbench";
 import {
   type Child,
   For,
@@ -24,15 +24,17 @@ import {
   createSignal,
   createUniqueId,
 } from "@barqjs/core";
-import { Label } from "@barqjs/ui/label";
-import { NativeSelect, NativeSelectOption } from "@barqjs/ui/native-select";
+import { layer } from "@barqjs/css";
 import { Box } from "@barqjs/lucide/icons/box";
 import { Coins } from "@barqjs/lucide/icons/coins";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { KeyRound } from "@barqjs/lucide/icons/key-round";
+import { ListChecks } from "@barqjs/lucide/icons/list-checks";
 import { Rocket } from "@barqjs/lucide/icons/rocket";
+import { RotateCcw } from "@barqjs/lucide/icons/rotate-ccw";
 import { ScrollText } from "@barqjs/lucide/icons/scroll-text";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
+import { Label } from "@barqjs/ui/label";
+import { NativeSelect, NativeSelectOption } from "@barqjs/ui/native-select";
 
 import {
   KIND_LABELS,
@@ -47,7 +49,7 @@ import {
 } from "../pact/deploy.ts";
 import type { DeployOutcome, DeployReport, DeploySetup, DevNetwork } from "../pact/protocol.ts";
 import { uriOf } from "../pact/workspace.ts";
-import { shell, viewHeader } from "../shell.ts";
+import { shell } from "../shell.ts";
 
 const ICONS: Record<StepKind, Child> = {
   namespace: <Box />,
@@ -55,6 +57,100 @@ const ICONS: Record<StepKind, Child> = {
   fund: <Coins />,
   file: <FileCode />,
   transaction: <ScrollText />,
+};
+
+const ui = layer("playground-deploy");
+const s = {
+  strip: ui({
+    display: "flex",
+    flexDirection: "column",
+    gap: "calc(var(--spacing) * 2)",
+    paddingInline: "calc(var(--spacing) * 3)",
+    paddingBlock: "calc(var(--spacing) * 2.5)",
+    backgroundColor: "var(--sunken)",
+    borderBlockEnd: "1px solid var(--border)",
+    flexShrink: 0,
+  }),
+  rowBetween: ui({
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "calc(var(--spacing) * 1.5)",
+    minWidth: 0,
+  }),
+  field: ui({
+    display: "flex",
+    flexDirection: "column",
+    gap: "calc(var(--spacing) * 1)",
+    minWidth: 0,
+  }),
+  fullWidth: ui({
+    inlineSize: "100%",
+  }),
+  actionGrid: ui({
+    display: "grid",
+    gridTemplateColumns: "1fr 1fr",
+    gap: "calc(var(--spacing) * 1.5)",
+  }),
+  statusPill: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "0.25rem",
+    fontSize: "0.6875rem",
+    color: "var(--muted-foreground)",
+    whiteSpace: "nowrap",
+    flexShrink: 0,
+  }),
+  dot: ui({
+    inlineSize: "0.4375rem",
+    blockSize: "0.4375rem",
+    borderRadius: "9999px",
+    display: "inline-block",
+    flexShrink: 0,
+  }),
+  dotSuccess: ui({ backgroundColor: "var(--success-foreground)" }),
+  dotDanger: ui({ backgroundColor: "var(--destructive)" }),
+  dotWarning: ui({ backgroundColor: "var(--warning-foreground)" }),
+  dotMuted: ui({ backgroundColor: "var(--muted-foreground)" }),
+  emptyNote: ui({
+    margin: 0,
+    padding: "0.375rem 0.5rem 0.5rem",
+    fontSize: "0.75rem",
+    color: "var(--muted-foreground)",
+  }),
+  outcomeWrap: ui({
+    display: "flex",
+    flexDirection: "column",
+    gap: "calc(var(--spacing) * 2)",
+    padding: "calc(var(--spacing) * 2)",
+  }),
+  deployedLinks: ui({
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "calc(var(--spacing) * 1)",
+  }),
+  moduleChip: ui({
+    display: "inline-flex",
+    alignItems: "center",
+    blockSize: "1.375rem",
+    paddingInline: "0.4375rem",
+    borderRadius: "var(--radius-sm)",
+    border: "1px solid var(--border)",
+    backgroundColor: "var(--background)",
+    color: "var(--foreground)",
+    fontFamily: "var(--font-mono)",
+    fontSize: "0.71875rem",
+    cursor: "pointer",
+    transition: "background-color 110ms ease",
+    "&:hover": {
+      backgroundColor: "var(--muted)",
+    },
+    "&:focus-visible": {
+      outline: "2px solid var(--ring)",
+      outlineOffset: "1px",
+    },
+  }),
 };
 
 export interface DeployViewProps {
@@ -82,14 +178,12 @@ export interface DeployViewProps {
   onClearJournal?: () => void;
 }
 
-/** A run shows it is busy only once it outlasts this, so a quick one does not flash. */
 const BUSY_AFTER_MS = 200;
 
 function outcomeId(o: DeployOutcome): string {
   return `${o.step}#${String(o.chain)}`;
 }
 
-/** What a step's row shows: its outcome on every chain. */
 function signature(group: StepGroup): string {
   const chains = group.outcomes.map(
     (o) => `${String(o.chain)}:${o.status}:${o.action}:${String(o.gas)}`,
@@ -101,32 +195,32 @@ function gasText(gas: number | null): string {
   return gas === null ? "" : `${gas.toLocaleString()} gas`;
 }
 
-/** An outcome as every outcome list shows one: its glyph, then its word. */
-function OutcomeMark(props: { look: Look }) {
-  return (
-    <Inline gap={1}>
-      <StatusIcon kind={props.look.kind} />
-      <Text as="span" size="xs">
-        {props.look.label}
-      </Text>
-    </Inline>
-  );
+function lookDotClass(look: Look): string {
+  switch (look.kind) {
+    case "success":
+      return `${s.dot} ${s.dotSuccess}`;
+    case "failure":
+      return `${s.dot} ${s.dotDanger}`;
+    case "warning":
+    case "running":
+      return `${s.dot} ${s.dotWarning}`;
+    default:
+      return `${s.dot} ${s.dotMuted}`;
+  }
 }
 
-function Pane(props: { title: string; children: Child }) {
+function OutcomeMark(props: { look: Look }) {
   return (
-    <div class={shell.view}>
-      <div class={viewHeader.header}>
-        <span class={viewHeader.title}>{props.title}</span>
-      </div>
-      <div class={shell.scroll}>{props.children}</div>
-    </div>
+    <span class={s.statusPill}>
+      <span class={lookDotClass(props.look)} aria-hidden="true" />
+      <span>{props.look.label}</span>
+    </span>
   );
 }
 
 /**
- * The Deploy and run view: deploy the workspace's project to the network,
- * each step's outcome on each chain as it lands, and the network's accounts.
+ * The Deploy view: deploy the workspace's project to the active network,
+ * inspect each step's outcome across chains, and check signers/dev accounts.
  */
 export function DeployView(props: DeployViewProps) {
   const [selected, setSelected] = createSignal<string | undefined>();
@@ -149,9 +243,7 @@ export function DeployView(props: DeployViewProps) {
     props.setup !== undefined && "signers" in props.setup
       ? (props.setup.signers[chosen()] ?? [])
       : [];
-  /** Signers with no key: named before anything is planned. */
   const missing = () => signers().filter((signer) => signer.error !== null);
-  /** The plan upgrades a module already on the network: the button says so. */
   const upgrading = (): boolean =>
     outcomes().some((o) => o.status === "planned" && o.action === "upgrade");
   const [busy, setBusy] = createSignal(false);
@@ -167,11 +259,6 @@ export function DeployView(props: DeployViewProps) {
     },
   );
 
-  /**
-   * Whether a step is open, as the reader left it across deploys; until
-   * they choose, a step opens where its chains disagree or one was refused
-   * or failed, and its own row says the rest.
-   */
   const [toggled, setToggled] = createSignal<ReadonlyMap<string, boolean>>(new Map());
   const expanded = createMemo(() =>
     groups()
@@ -199,8 +286,6 @@ export function DeployView(props: DeployViewProps) {
     return group.kind === "file" ? { uri: uriOf(group.step), line: 1 } : undefined;
   }
 
-  // The tree keeps a row while its item is the same object, so a step whose
-  // outcome did not change hands it the item it already drew.
   let drawn = new Map<string, TreeNode>();
   const nodes = createMemo<TreeNode[]>(() => {
     const kept = drawn;
@@ -218,22 +303,18 @@ export function DeployView(props: DeployViewProps) {
       id: group.step,
       label: group.step,
       icon: ICONS[group.kind],
-      end: (
-        <span class={shell.status}>
-          <OutcomeMark look={groupLook(group)} />
-        </span>
-      ),
+      end: <OutcomeMark look={groupLook(group)} />,
       children: group.outcomes.map((o) => ({
         id: outcomeId(o),
-        label: `chain ${String(o.chain)}`,
+        label: `ch ${String(o.chain)}`,
         end: (
-          <Inline gap={2}>
-            <Text as="span" size="xs" color="muted" numeric>
-              {gasText(o.gas)}
-            </Text>
-            <span class={shell.status}>
-              <OutcomeMark look={outcomeLook(o)} />
-            </span>
+          <Inline gap={1.5}>
+            <Show when={o.gas !== null}>
+              <Text as="span" size="xs" color="muted" numeric>
+                {gasText(o.gas)}
+              </Text>
+            </Show>
+            <OutcomeMark look={outcomeLook(o)} />
           </Inline>
         ),
       })),
@@ -255,7 +336,14 @@ export function DeployView(props: DeployViewProps) {
       {
         id: "outcome",
         term: "Outcome",
-        details: <OutcomeMark look={outcomeLook(o)} />,
+        details: (
+          <Inline gap={1}>
+            <StatusIcon kind={outcomeLook(o).kind} />
+            <Text as="span" size="xs">
+              {outcomeLook(o).label}
+            </Text>
+          </Inline>
+        ),
       },
       { id: "action", term: "Action", details: o.action },
       { id: "detail", term: "Detail", details: o.detail },
@@ -267,7 +355,7 @@ export function DeployView(props: DeployViewProps) {
         id: "key",
         term: "Request key",
         details: <Code>{key}</Code>,
-        action: <CopyButton value={key} label="Copy request key" size="icon-sm" variant="ghost" />,
+        action: <CopyButton value={key} label="Copy request key" size="xs" variant="ghost" />,
       });
     }
     return items;
@@ -275,14 +363,14 @@ export function DeployView(props: DeployViewProps) {
 
   function summary(): string {
     if (outcomes().length === 0) return failure() === undefined ? "Not deployed yet" : "Stopped";
-    const s = summarise(outcomes());
+    const sum = summarise(outcomes());
     const parts =
-      s.planned + s.deferred > 0 ? [`${String(s.planned)} planned`] : [`${String(s.sent)} sent`];
-    if (s.deferred > 0) parts.push(`${String(s.deferred)} deferred`);
-    if (s.skipped > 0) parts.push(`${String(s.skipped)} skipped`);
-    if (s.refused > 0) parts.push(`${String(s.refused)} refused`);
-    if (s.failed > 0) parts.push(`${String(s.failed)} failed`);
-    if (s.gas > 0) parts.push(`${s.gas.toLocaleString()} gas`);
+      sum.planned + sum.deferred > 0 ? [`${String(sum.planned)} planned`] : [`${String(sum.sent)} sent`];
+    if (sum.deferred > 0) parts.push(`${String(sum.deferred)} deferred`);
+    if (sum.skipped > 0) parts.push(`${String(sum.skipped)} skipped`);
+    if (sum.refused > 0) parts.push(`${String(sum.refused)} refused`);
+    if (sum.failed > 0) parts.push(`${String(sum.failed)} failed`);
+    if (sum.gas > 0) parts.push(`${sum.gas.toLocaleString()} gas`);
     return parts.join(" · ");
   }
 
@@ -293,295 +381,315 @@ export function DeployView(props: DeployViewProps) {
     return `development · chains ${network.chains.join(", ")}`;
   }
 
-  function Outcome() {
-    const found = (): ReturnType<typeof find> => find(selected());
-    return (
-      <Show
-        when={found()}
-        fallback={
-          <div class={place.padded}>
-            <EmptyState
-              placement="section"
-              heading="No step chosen"
-              description="Choose a step to see what it did on each chain."
-            />
-          </div>
-        }
-      >
-        {(current) => (
-          <div class={shell.section}>
-            <Inline gap={2} justify="between">
-              <Text as="span" weight="medium">
-                {current().outcome === undefined
-                  ? `${KIND_LABELS[current().group.kind]}: ${current().group.step}`
-                  : `${current().group.step}, chain ${String(current().outcome?.chain)}`}
-              </Text>
-              <Show when={where(current().group, current().outcome)}>
-                {(location) => (
-                  <Button size="sm" variant="ghost" onPress={() => props.onSelect(location())}>
-                    Go to source
-                  </Button>
-                )}
-              </Show>
-            </Inline>
-            <Show
-              when={current().outcome}
-              fallback={
-                <DescriptionList
-                  aria-label={`${current().group.step} by chain`}
-                  layout="stacked"
-                  density="compact"
-                  items={current().group.outcomes.map((o) => ({
-                    id: String(o.chain),
-                    term: `Chain ${String(o.chain)}`,
-                    details: o.detail,
-                    action: <OutcomeMark look={outcomeLook(o)} />,
-                  }))}
-                />
-              }
-            >
-              {(o) => (
-                <DescriptionList
-                  aria-label="Outcome"
-                  layout="stacked"
-                  density="compact"
-                  items={outcomeItems(o())}
-                />
-              )}
-            </Show>
-          </div>
-        )}
-      </Show>
-    );
-  }
+  const selectedEntry = () => find(selected());
 
   return (
     <>
-      <div class={viewHeader.header}>
-        <span class={viewHeader.title}>Deploy and run</span>
-      </div>
-      <div class={shell.section}>
-        <Show when={props.activeTargetLabel}>
-          {(label) => (
-            <Inline gap={1.5} justify="between">
-              <Text as="span" size="xs" color="muted">
-                Active target
-              </Text>
-              <Text as="span" size="xs" mono lines={1} title={label()}>
-                {label()}
-              </Text>
-            </Inline>
-          )}
-        </Show>
-        <Show when={networks().length > 0}>
-          <Inline gap={2}>
-            <Label for={networkId}>
-              <Text as="span" size="xs" color="muted">
-                Network
-              </Text>
-            </Label>
-            <NativeSelect
-              id={networkId}
-              size="sm"
-              value={chosen()}
-              disabled={props.running}
-              onChange={(event: Event) =>
-                props.onNetwork((event.currentTarget as HTMLSelectElement).value)
-              }
-            >
-              <For each={networks()}>
-                {(n) => (
-                  <NativeSelectOption value={n.name} disabled={!n.usable}>
-                    {`${n.name}, ${n.detail}`}
-                  </NativeSelectOption>
-                )}
-              </For>
-            </NativeSelect>
-          </Inline>
-          <For each={networks().filter((n) => !n.usable)}>
-            {(n) => (
-              <Text as="span" size="xs" color="muted">
-                {`${n.name}: ${n.reason ?? ""}`}
-              </Text>
-            )}
-          </For>
-        </Show>
-        <Show when={signers().length > 0}>
-          <DescriptionList
-            aria-label="Signers"
-            density="compact"
-            items={signers().map((signer) => ({
-              id: signer.name,
-              term: signer.name,
-              details: (
-                <Text as="div" size="xs" mono lines={1} title={signer.public ?? signer.error ?? ""}>
-                  {signer.public ?? signer.source}
-                </Text>
-              ),
-              action: (
-                <StatusIcon
-                  kind={signer.error === null ? "success" : "failure"}
-                  label={signer.error === null ? `Key from ${signer.source}` : signer.error}
-                />
-              ),
-            }))}
-          />
-        </Show>
-        <Show when={missing().length > 0}>
-          <InlineAlert tone="warning" title="Keys missing">
-            {missing()
-              .map((signer) => `${signer.name}: ${signer.error ?? ""}`)
-              .join(" ")}
-          </InlineAlert>
-        </Show>
-        <Inline gap={2}>
-          <Button
-            size="sm"
-            onPress={props.onDeploy}
-            isPending={busy()}
-            isDisabled={props.running || missing().length > 0 || !usable()}
-          >
-            <Rocket aria-hidden="true" />
-            {upgrading() ? "Upgrade" : "Deploy"}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onPress={props.onPlan}
-            isDisabled={props.running || missing().length > 0 || !usable()}
-          >
-            Preview plan
-          </Button>
-          <Show when={props.onClearJournal !== undefined}>
-            <Button
-              size="sm"
+      <PaneHeader
+        title="Deploy"
+        actions={
+          <>
+            <IconButton
+              label="Preview deploy plan"
+              size="xs"
               variant="ghost"
-              onPress={() => props.onClearJournal?.()}
-              isDisabled={props.running}
+              isDisabled={props.running || missing().length > 0 || !usable()}
+              onPress={props.onPlan}
             >
-              Clear journal
-            </Button>
+              <ListChecks />
+            </IconButton>
+            <Show when={props.onClearJournal !== undefined}>
+              <IconButton
+                label="Clear remote deploy journal"
+                size="xs"
+                variant="ghost"
+                isDisabled={props.running}
+                onPress={() => props.onClearJournal?.()}
+              >
+                <RotateCcw />
+              </IconButton>
+            </Show>
+          </>
+        }
+      />
+
+      <div class={shell.scroll}>
+        <div class={s.strip}>
+          <Show when={props.activeTargetLabel}>
+            {(label) => (
+              <div class={s.rowBetween}>
+                <Text as="span" size="xs" color="muted">
+                  Target
+                </Text>
+                <Text as="span" size="xs" mono lines={1} title={label()}>
+                  {label()}
+                </Text>
+              </div>
+            )}
           </Show>
-        </Inline>
-        <Text as="span" size="xs" color="muted" numeric>
-          {summary()}
-        </Text>
-        <Show when={networks().length === 0}>
-          <Text as="span" size="xs" color="muted">
-            {networkLine()}
-          </Text>
-        </Show>
-        <Show when={props.deployed.length > 0}>
-          <Inline gap={1}>
-            <Text as="span" size="xs" color="muted">
-              Deployed
-            </Text>
-            <For each={props.deployed}>
-              {(name) => (
-                <Button size="sm" variant="link" onPress={() => props.onOpenModule(name)}>
-                  {name}
-                </Button>
+
+          <Show when={networks().length > 0}>
+            <div class={s.field}>
+              <Label for={networkId}>
+                <Text as="span" size="xs" color="muted">
+                  Manifest network
+                </Text>
+              </Label>
+              <NativeSelect
+                id={networkId}
+                size="sm"
+                class={s.fullWidth}
+                value={chosen()}
+                disabled={props.running}
+                onChange={(event: Event) =>
+                  props.onNetwork((event.currentTarget as HTMLSelectElement).value)
+                }
+              >
+                <For each={networks()}>
+                  {(n) => (
+                    <NativeSelectOption value={n.name} disabled={!n.usable}>
+                      {`${n.name} · ${n.detail}`}
+                    </NativeSelectOption>
+                  )}
+                </For>
+              </NativeSelect>
+            </div>
+            <For each={networks().filter((n) => !n.usable)}>
+              {(n) => (
+                <Text as="span" size="xs" color="muted">
+                  {`${n.name}: ${n.reason ?? ""}`}
+                </Text>
               )}
             </For>
-          </Inline>
-        </Show>
-        <Show when={failure()}>
-          {(message) => (
-            <InlineAlert
-              tone="danger"
-              title="Deploy stopped"
-              actions={
-                <Button size="sm" variant="outline" onPress={props.onShowProblems}>
-                  Show in Problems
-                </Button>
-              }
-            >
-              {located(message(), props.files)?.message ?? message()}
+          </Show>
+
+          <Show when={missing().length > 0}>
+            <InlineAlert tone="warning" title="Keys missing">
+              {missing()
+                .map((signer) => `${signer.name}: ${signer.error ?? ""}`)
+                .join(" ")}
             </InlineAlert>
-          )}
-        </Show>
-      </div>
-      {/* The panes take what the settings above leave, not the whole view. */}
-      <div class={shell.scroll}>
-        <ResizablePanelGroup orientation="vertical" autoSaveId="pact-playground-deploy-view">
-          <ResizablePanel id="deploy-steps" defaultSize={50} minSize={15}>
-            <Pane title="Steps">
-              <Show
-                when={outcomes().length > 0}
-                fallback={
-                  <div class={place.padded}>
-                    <EmptyState
-                      placement="section"
-                      icon={<Rocket />}
-                      heading="Nothing deployed"
-                      description="Deploy sends the project in pact.toml to the local network, step by step."
-                    />
-                  </div>
+          </Show>
+
+          <div class={s.actionGrid}>
+            <Button
+              size="sm"
+              onPress={props.onDeploy}
+              isPending={busy()}
+              isDisabled={props.running || missing().length > 0 || !usable()}
+            >
+              <Rocket aria-hidden="true" />
+              {upgrading() ? "Upgrade" : "Deploy"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onPress={props.onPlan}
+              isDisabled={props.running || missing().length > 0 || !usable()}
+            >
+              Plan
+            </Button>
+          </div>
+
+          <Text as="span" size="xs" color="muted" numeric>
+            {summary()}
+          </Text>
+
+          <Show when={networks().length === 0}>
+            <Text as="span" size="xs" color="muted">
+              {networkLine()}
+            </Text>
+          </Show>
+
+          <Show when={props.deployed.length > 0}>
+            <div class={s.deployedLinks}>
+              <For each={props.deployed}>
+                {(name) => (
+                  <button
+                    type="button"
+                    class={s.moduleChip}
+                    title={`Inspect module ${name}`}
+                    onClick={() => props.onOpenModule(name)}
+                  >
+                    {name}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <Show when={failure()}>
+            {(message) => (
+              <InlineAlert
+                tone="danger"
+                title="Deploy stopped"
+                actions={
+                  <Button size="xs" variant="outline" onPress={props.onShowProblems}>
+                    Show Problems
+                  </Button>
                 }
               >
-                <TreeView
-                  aria-label="Deploy steps"
-                  items={nodes()}
-                  selectionMode="single"
-                  selectedKeys={selected() === undefined ? [] : [selected() as string]}
-                  onSelectionChange={(keys) => {
-                    if (keys === "all") return;
-                    setSelected([...keys].map(String)[0]);
-                  }}
-                  expandedKeys={expanded()}
-                  onExpandedChange={remember}
+                {located(message(), props.files)?.message ?? message()}
+              </InlineAlert>
+            )}
+          </Show>
+        </div>
+
+        <Show when={signers().length > 0}>
+          <PaneSection
+            title="Signers"
+            count={signers().length}
+            divided={false}
+            bodyPadding="list"
+            defaultOpen={missing().length > 0 || signers().length <= 3}
+          >
+            <For each={signers()}>
+              {(signer) => (
+                <PaneRow
+                  icon={
+                    <span
+                      class={
+                        signer.error === null
+                          ? `${s.dot} ${s.dotSuccess}`
+                          : `${s.dot} ${s.dotDanger}`
+                      }
+                      role="img"
+                      aria-label={signer.error === null ? `Key from ${signer.source}` : signer.error}
+                    />
+                  }
+                  title={signer.name}
+                  secondary={signer.public ? `${signer.public.slice(0, 8)}…` : signer.source}
+                  titleText={signer.public ?? signer.error ?? signer.source}
                 />
-              </Show>
-            </Pane>
-          </ResizablePanel>
-          <ResizableHandle />
-          <ResizablePanel id="deploy-outcome" defaultSize={25} minSize={10}>
-            <Pane title="Outcome">
-              <Outcome />
-            </Pane>
-          </ResizablePanel>
-          <ResizableHandle />
-          <ResizablePanel id="deploy-accounts" defaultSize={25} minSize={10}>
-            <Pane title="Accounts">
-              <Show
-                when={accounts().length > 0}
-                fallback={
-                  <div class={place.padded}>
-                    <EmptyState
-                      placement="section"
-                      heading="No local network"
-                      description="Accounts come from the local network in pact.toml."
+              )}
+            </For>
+          </PaneSection>
+        </Show>
+
+        <PaneSection
+          title="Steps"
+          count={groups().length}
+          divided={signers().length > 0}
+          defaultOpen
+          maxBodyHeight="18rem"
+        >
+          <Show
+            when={outcomes().length > 0}
+            fallback={
+              <p class={s.emptyNote}>
+                Run Deploy or Plan to send the project in pact.toml step by step.
+              </p>
+            }
+          >
+            <TreeView
+              aria-label="Deploy steps"
+              items={nodes()}
+              selectionMode="single"
+              selectedKeys={selected() === undefined ? [] : [selected() as string]}
+              onSelectionChange={(keys) => {
+                if (keys === "all") return;
+                setSelected([...keys].map(String)[0]);
+              }}
+              expandedKeys={expanded()}
+              onExpandedChange={remember}
+            />
+          </Show>
+        </PaneSection>
+
+        <PaneSection
+          title="Outcome"
+          defaultOpen
+          actions={
+            <Show when={selectedEntry()}>
+              {(current) => (
+                <Show when={where(current().group, current().outcome)}>
+                  {(location) => (
+                    <Button size="xs" variant="ghost" onPress={() => props.onSelect(location())}>
+                      Source
+                    </Button>
+                  )}
+                </Show>
+              )}
+            </Show>
+          }
+        >
+          <Show
+            when={selectedEntry()}
+            fallback={
+              <p class={s.emptyNote}>
+                Select a step above to inspect its result per chain.
+              </p>
+            }
+          >
+            {(current) => (
+              <div class={s.outcomeWrap}>
+                <Text as="span" size="xs" weight="medium">
+                  {current().outcome === undefined
+                    ? `${KIND_LABELS[current().group.kind]}: ${current().group.step}`
+                    : `${current().group.step} · chain ${String(current().outcome?.chain)}`}
+                </Text>
+                <Show
+                  when={current().outcome}
+                  fallback={
+                    <DescriptionList
+                      aria-label={`${current().group.step} by chain`}
+                      layout="stacked"
+                      density="compact"
+                      items={current().group.outcomes.map((o) => ({
+                        id: String(o.chain),
+                        term: `Chain ${String(o.chain)}`,
+                        details: o.detail,
+                        action: <OutcomeMark look={outcomeLook(o)} />,
+                      }))}
                     />
-                  </div>
-                }
-              >
-                <div class={shell.section}>
-                  <DescriptionList
-                    aria-label="Development accounts"
-                    layout="stacked"
-                    density="compact"
-                    items={accounts().map((a) => ({
-                      id: a.name,
-                      term: a.name,
-                      details: (
-                        <Text
-                          as="div"
-                          size="xs"
-                          mono
-                          lines={1}
-                          title={a.account === a.name ? a.public : a.account}
-                        >
-                          {a.account === a.name ? a.public : a.account}
-                        </Text>
-                      ),
-                      action: <MaskedValue label={`secret key of ${a.name}`} value={a.secret} />,
-                    }))}
-                  />
-                </div>
-              </Show>
-            </Pane>
-          </ResizablePanel>
-        </ResizablePanelGroup>
+                  }
+                >
+                  {(o) => (
+                    <DescriptionList
+                      aria-label="Outcome"
+                      layout="stacked"
+                      density="compact"
+                      items={outcomeItems(o())}
+                    />
+                  )}
+                </Show>
+              </div>
+            )}
+          </Show>
+        </PaneSection>
+
+        <Show when={accounts().length > 0}>
+          <PaneSection
+            title="Dev accounts"
+            count={accounts().length}
+            defaultOpen={false}
+            maxBodyHeight="14rem"
+          >
+            <div class={s.outcomeWrap}>
+              <DescriptionList
+                aria-label="Development accounts"
+                layout="stacked"
+                density="compact"
+                items={accounts().map((a) => ({
+                  id: a.name,
+                  term: a.name,
+                  details: (
+                    <Text
+                      as="div"
+                      size="xs"
+                      mono
+                      lines={1}
+                      title={a.account === a.name ? a.public : a.account}
+                    >
+                      {a.account === a.name ? a.public : a.account}
+                    </Text>
+                  ),
+                  action: <MaskedValue label={`secret key of ${a.name}`} value={a.secret} />,
+                }))}
+              />
+            </div>
+          </PaneSection>
+        </Show>
       </div>
     </>
   );

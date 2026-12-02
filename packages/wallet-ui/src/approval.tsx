@@ -22,6 +22,7 @@ import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { Send } from "@barqjs/lucide/icons/send";
 import { ShieldCheck } from "@barqjs/lucide/icons/shield-check";
 import { Terminal } from "@barqjs/lucide/icons/terminal";
+import { Input } from "@barqjs/ui/input";
 import type { DevWallet, Review } from "@pact-toolbox/dev-wallet";
 import type { Account } from "@pact-toolbox/wallet";
 
@@ -220,14 +221,14 @@ export async function requestUnlock(
             <Show when={errorText !== null}>
               <InlineAlert tone="danger">{errorText ?? ""}</InlineAlert>
             </Show>
-            <input
+            <Input
               type="password"
+              size="sm"
               aria-label={`Passphrase for ${name}`}
               placeholder="Enter key passphrase…"
-              autocomplete="current-password"
-              class={walletStyles.unlockInput}
+              autoComplete="current-password"
               value={passphrase()}
-              onInput={(e) => setPassphrase(e.currentTarget.value)}
+              onInput={(e) => setPassphrase((e.currentTarget as HTMLInputElement).value)}
             />
           </Stack>
         ),
@@ -341,7 +342,6 @@ export async function requestConnection(
             <Show when={ordered.length > 1}>
               <button
                 type="button"
-                tabIndex={-1}
                 class={walletStyles.approvalGhostToggle}
                 onClick={toggleAll}
               >
@@ -362,13 +362,19 @@ export async function requestConnection(
                         ? `${walletStyles.approvalAcctRow} ${walletStyles.approvalAcctRowChecked}`
                         : walletStyles.approvalAcctRow
                     }
-                    onClick={() => toggleAccount(acct().accountName)}
+                    onClick={(e: MouseEvent) => {
+                      const target = e.target as HTMLElement | null;
+                      if (target?.closest('input, button, [role="checkbox"], label') !== null) {
+                        return;
+                      }
+                      toggleAccount(acct().accountName);
+                    }}
                   >
                     <span class={walletStyles.walletTileLeft}>
                       <AccountAvatar seed={acct().accountName} label={displayName()} size={26} />
                       <span class={walletStyles.walletTileText}>
                         <span class={walletStyles.walletTileName}>{displayName()}</span>
-                        <span class={walletStyles.walletTileSub} title={acct().accountName}>
+                        <span class={walletStyles.walletTileSubMono} title={acct().accountName}>
                           {shortAddr(acct().accountName)}
                         </span>
                       </span>
@@ -912,7 +918,6 @@ export async function approveExternalSigning(
                 {/* Collapsible gas & message data details */}
                 <button
                   type="button"
-                  tabIndex={-1}
                   class={walletStyles.approvalDisclosureBtn}
                   onClick={() => toggleRaw(review().hash)}
                 >

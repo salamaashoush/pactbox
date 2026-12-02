@@ -31,11 +31,13 @@ import { Table } from "@barqjs/lucide/icons/table";
 import { Workflow } from "@barqjs/lucide/icons/workflow";
 import { Zap } from "@barqjs/lucide/icons/zap";
 import { MonacoDiff, MonacoEditor, type MonacoLanguageClient, type monaco } from "@barqjs/arc-monaco";
+import { PaneHeader } from "@barqjs/arc-workbench";
 import { place } from "@barqjs/arc/style";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "@barqjs/core";
 import { EyeOff } from "@barqjs/lucide/icons/eye-off";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { SquareArrowOutUpRight } from "@barqjs/lucide/icons/square-arrow-out-up-right";
+import { NativeSelect, NativeSelectOption } from "@barqjs/ui/native-select";
 
 import { outcomeLook } from "../pact/deploy.ts";
 import { type DefGroup, GROUP_LABELS, capabilityKind, groupOf, literal } from "../pact/modules.ts";
@@ -49,7 +51,7 @@ import type {
   TableRows,
 } from "../pact/protocol.ts";
 import { CallForm, type CallFormProps, type OfferedCap } from "./CallForm.tsx";
-import { shell, viewHeader } from "../shell.ts";
+import { shell } from "../shell.ts";
 import type { Described } from "./ModulesView.tsx";
 
 /** What the workspace holds of a module: the file that defines it and its text. */
@@ -549,33 +551,25 @@ export function ModulePage(props: ModulePageProps) {
               {`${surface()?.interface === true ? "Interface" : "Module"} · Chain ${String(props.chain)}`}
             </Badge>
             <Show when={lastSyncedAt() !== ""}>
-              <Text as="span" size="xs" color="muted" title={`Live-synced at ${lastSyncedAt()}`}>
+              <Text as="span" size="xs" color="muted" numeric title={`Live-synced at ${lastSyncedAt()}`}>
                 {`Live · ${lastSyncedAt()}`}
               </Text>
             </Show>
           </Inline>
           <Inline gap={1}>
             <Show when={props.onOpenChain !== undefined && [...hashes().values()].filter(Boolean).length > 1}>
-              <select
+              <NativeSelect
                 aria-label="Inspect module on chain"
+                size="sm"
                 value={String(props.chain)}
-                onChange={(e) => props.onOpenChain?.(Number(e.currentTarget.value))}
-                style={{
-                  height: "1.75rem",
-                  padding: "0 0.5rem",
-                  "border-radius": "var(--radius)",
-                  border: "1px solid var(--border)",
-                  "background-color": "var(--secondary)",
-                  color: "var(--secondary-foreground)",
-                  "font-size": "0.75rem",
-                  "font-family": "inherit",
-                  cursor: "pointer",
-                }}
+                onChange={(e: Event) => props.onOpenChain?.(Number((e.currentTarget as HTMLSelectElement).value))}
               >
                 <For each={[...hashes()].filter(([, h]) => h !== undefined)}>
-                  {([at]) => <option value={String(at)}>{`Chain ${String(at)}`}</option>}
+                  {([at]) => (
+                    <NativeSelectOption value={String(at)}>{`Chain ${String(at)}`}</NativeSelectOption>
+                  )}
                 </For>
-              </select>
+              </NativeSelect>
             </Show>
             <IconButton
               label="Refresh contract state"
@@ -796,9 +790,7 @@ function CodeView(props: CodeViewProps) {
       <ResizableHandle />
       <ResizablePanel id="module-outline" defaultSize={24} minSize="10rem">
         <div class={shell.view}>
-          <div class={viewHeader.header}>
-            <span class={viewHeader.title}>Outline</span>
-          </div>
+          <PaneHeader title="Outline" />
           <div class={shell.scroll}>
             <TreeView
               aria-label={`Outline of ${props.name}`}
@@ -1089,14 +1081,7 @@ function Tables(props: TablesProps) {
 
       <Show when={inspectedRow()}>
         {(row) => (
-          <div
-            style={{
-              padding: "calc(var(--spacing) * 2.5)",
-              "border-radius": "var(--radius)",
-              border: "1px solid var(--border)",
-              "background-color": "var(--sunken)",
-            }}
-          >
+          <div class={shell.rowInspector}>
             <Inline gap={2} justify="between">
               <Inline gap={1.5}>
                 <Text as="span" size="xs" weight="strong">
@@ -1205,7 +1190,7 @@ function Compare(props: CompareProps) {
             sideBySide
             readOnly
             label={`Compare ${props.name} on chain ${String(props.chain)} with ${file().path}`}
-            minHeight="24rem"
+            minHeight="100%"
           />
         </div>
       )}

@@ -384,29 +384,30 @@ export function ConnectDialog(props: ConnectDialogProps) {
                   <div class={walletStyles.walletTileList} role="list" aria-label="Available wallets">
                     <For each={available()}>
                       {(item) => (
-                        <button
-                          type="button"
-                          role="listitem"
-                          class={walletStyles.walletTile}
-                          disabled={connecting() !== null}
-                          onClick={() => void choose(item)}
-                        >
-                          <span class={walletStyles.walletTileLeft}>
-                            {renderIcon(item)}
-                            <span class={walletStyles.walletTileText}>
-                              <span class={walletStyles.walletTileName}>{item.wallet.name}</span>
-                              <span class={walletStyles.walletTileSub}>{descriptionOf(item)}</span>
+                        <div role="listitem">
+                          <button
+                            type="button"
+                            class={walletStyles.walletTile}
+                            disabled={connecting() !== null}
+                            onClick={() => void choose(item)}
+                          >
+                            <span class={walletStyles.walletTileLeft}>
+                              {renderIcon(item)}
+                              <span class={walletStyles.walletTileText}>
+                                <span class={walletStyles.walletTileName}>{item.wallet.name}</span>
+                                <span class={walletStyles.walletTileSub}>{descriptionOf(item)}</span>
+                              </span>
                             </span>
-                          </span>
-                          <span class={walletStyles.readyPill}>
-                            <span class={walletStyles.readyDot} aria-hidden="true" />
-                            {connecting() === item.wallet.id
-                              ? "Connecting…"
-                              : item.wallet.kind === "injected"
-                                ? "Installed"
-                                : "Ready"}
-                          </span>
-                        </button>
+                            <span class={walletStyles.readyPill}>
+                              <span class={walletStyles.readyDot} aria-hidden="true" />
+                              {connecting() === item.wallet.id
+                                ? "Connecting…"
+                                : item.wallet.kind === "injected"
+                                  ? "Installed"
+                                  : "Ready"}
+                            </span>
+                          </button>
+                        </div>
                       )}
                     </For>
                   </div>

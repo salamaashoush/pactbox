@@ -189,7 +189,7 @@ export function AccountPicker(props: AccountPickerProps) {
 
               <Show when={props.balance}>
                 {(bal) => (
-                  <div style={{ display: "flex", "justify-content": "space-between", "align-items": "baseline", padding: "0 4px" }}>
+                  <div class={walletStyles.pickerBalanceRow}>
                     <Text as="span" size="xs" color="muted">
                       Balance
                     </Text>
@@ -213,31 +213,32 @@ export function AccountPicker(props: AccountPickerProps) {
                           selected()?.networkId === a.networkId &&
                           selected()?.contract === a.contract;
                         return (
-                          <button
-                            type="button"
-                            role="listitem"
-                            class={
-                              isCurrent()
-                                ? `${walletStyles.pickerAcctRow} ${walletStyles.pickerAcctRowActive}`
-                                : walletStyles.pickerAcctRow
-                            }
-                            onClick={() => choose(a)}
-                          >
-                            <span class={walletStyles.walletTileLeft}>
-                              <AccountAvatar seed={a.accountName} label={a.label ?? a.accountName} size={24} />
-                              <span class={walletStyles.walletTileText}>
-                                <span class={walletStyles.walletTileName}>
-                                  {a.label ?? short(a.accountName)}
-                                </span>
-                                <span class={walletStyles.walletTileSub} title={a.accountName}>
-                                  {short(a.accountName)}
+                          <div role="listitem">
+                            <button
+                              type="button"
+                              class={
+                                isCurrent()
+                                  ? `${walletStyles.pickerAcctRow} ${walletStyles.pickerAcctRowActive}`
+                                  : walletStyles.pickerAcctRow
+                              }
+                              onClick={() => choose(a)}
+                            >
+                              <span class={walletStyles.walletTileLeft}>
+                                <AccountAvatar seed={a.accountName} label={a.label ?? a.accountName} size={24} />
+                                <span class={walletStyles.walletTileText}>
+                                  <span class={walletStyles.walletTileName}>
+                                    {a.label ?? short(a.accountName)}
+                                  </span>
+                                  <span class={walletStyles.walletTileSubMono} title={a.accountName}>
+                                    {short(a.accountName)}
+                                  </span>
                                 </span>
                               </span>
-                            </span>
-                            <Show when={isCurrent()}>
-                              <Check size={14} class={walletStyles.activeGlyph} aria-label="active" />
-                            </Show>
-                          </button>
+                              <Show when={isCurrent()}>
+                                <Check size={14} class={walletStyles.activeGlyph} aria-label="active" />
+                              </Show>
+                            </button>
+                          </div>
                         );
                       }}
                     </For>

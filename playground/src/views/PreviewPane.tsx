@@ -170,7 +170,7 @@ const s = {
     alignItems: "center",
     justifyContent: "space-between",
     gap: "calc(var(--spacing) * 2)",
-    minBlockSize: "2.25rem",
+    blockSize: "2rem",
     paddingInline: "calc(var(--spacing) * 2.5)",
     borderBlockEnd: "1px solid var(--border)",
     backgroundColor: "var(--sunken)",
@@ -180,13 +180,21 @@ const s = {
     display: "inline-flex",
     alignItems: "center",
     gap: "calc(var(--spacing) * 1.5)",
-    padding: "0.1875rem 0.625rem",
-    borderRadius: "9999px",
+    blockSize: "1.375rem",
+    paddingInline: "0.5rem",
+    borderRadius: "var(--radius-sm)",
     border: "1px solid var(--border)",
     backgroundColor: "var(--background)",
-    fontSize: "0.75rem",
+    fontSize: "0.71875rem",
     fontFamily: "var(--font-mono)",
     color: "var(--muted-foreground)",
+    minWidth: 0,
+    maxInlineSize: "100%",
+  }),
+  urlIcon: ui({
+    flexShrink: 0,
+  }),
+  urlText: ui({
     minWidth: 0,
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -245,6 +253,9 @@ function buildSrcDoc(js: string, css: string, title: string, isDark: boolean): s
       --dapp-muted: #71717a;
       --dapp-accent: #2563eb;
       --dapp-accent-fg: #ffffff;
+      --dapp-err-bg: #fef2f2;
+      --dapp-err-fg: #991b1b;
+      --dapp-err-border: #fecaca;
     }
     html.dark {
       color-scheme: dark;
@@ -256,6 +267,9 @@ function buildSrcDoc(js: string, css: string, title: string, isDark: boolean): s
       --dapp-muted: #a1a1aa;
       --dapp-accent: #3b82f6;
       --dapp-accent-fg: #ffffff;
+      --dapp-err-bg: #450a0a;
+      --dapp-err-fg: #fecaca;
+      --dapp-err-border: #991b1b;
     }
     html, body {
       margin: 0;
@@ -293,13 +307,13 @@ function buildSrcDoc(js: string, css: string, title: string, isDark: boolean): s
     window.addEventListener("unload", () => { try { detachProvider(); } catch {} });
     window.addEventListener("error", (ev) => {
       const box = document.createElement("pre");
-      box.style.cssText = "margin:16px;padding:12px;border-radius:8px;background:#450a0a;color:#fecaca;border:1px solid #991b1b;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap";
+      box.style.cssText = "margin:16px;padding:12px;border-radius:8px;background:var(--dapp-err-bg);color:var(--dapp-err-fg);border:1px solid var(--dapp-err-border);font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap";
       box.textContent = "Runtime error: " + (ev.error?.stack || ev.message || String(ev));
       document.body.prepend(box);
     });
     window.addEventListener("unhandledrejection", (ev) => {
       const box = document.createElement("pre");
-      box.style.cssText = "margin:16px;padding:12px;border-radius:8px;background:#450a0a;color:#fecaca;border:1px solid #991b1b;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap";
+      box.style.cssText = "margin:16px;padding:12px;border-radius:8px;background:var(--dapp-err-bg);color:var(--dapp-err-fg);border:1px solid var(--dapp-err-border);font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap";
       box.textContent = "Unhandled rejection: " + (ev.reason?.stack || ev.reason?.message || String(ev.reason));
       document.body.prepend(box);
     });
@@ -496,8 +510,8 @@ export function PreviewPane(props: PreviewPaneProps) {
     <div class={s.root}>
       <div class={s.bar}>
         <span class={s.urlPill} title={`Bundled from ${props.entry}`}>
-          <Globe size={12} aria-hidden="true" />
-          <span>{`preview://${props.projectName} · ${props.isLocal !== false ? "development" : props.networkUrl ? props.networkUrl.replace(/^https?:\/\//, "") : props.networkId}`}</span>
+          <Globe size={12} class={s.urlIcon} aria-hidden="true" />
+          <span class={s.urlText}>{`preview://${props.projectName} · ${props.isLocal !== false ? "development" : props.networkUrl ? props.networkUrl.replace(/^https?:\/\//, "") : props.networkId}`}</span>
         </span>
         <div class={s.actions}>
           <Show when={props.onUpgradeTemplate !== undefined && hasLegacyWalletUi()}>
