@@ -14,3 +14,5 @@ mod packages;
 mod reference;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod target;

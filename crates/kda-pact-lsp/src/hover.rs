@@ -78,7 +78,8 @@ pub(crate) fn inferred_local<'a>(
 fn inferred_local_type(s: &Snapshot, file: FileId, local: &crate::model::Local) -> Option<String> {
   let model = s.ws.model(file);
   local.value.as_ref()?;
-  let entry = s.analyses.get(&s.ws, file);
+  let profile = s.config.target_profile();
+  let entry = s.analyses.get(&s.ws, file, &profile);
   inferred_local(&entry, model, local).map(|lt| lt.ty.clone())
 }
 
@@ -118,7 +119,8 @@ pub(crate) fn inferred(s: &Snapshot, file: FileId, def: u32) -> Option<Member> {
   let ws = &s.ws;
   let d = ws.def(file, def);
   let module = ws.module_decl(file, d.module?);
-  let entry = s.analyses.get(ws, file);
+  let profile = s.config.target_profile();
+  let entry = s.analyses.get(ws, file, &profile);
   let analyzed = entry.module(&module.name)?;
   analyzed.interface.member(&d.name).cloned()
 }

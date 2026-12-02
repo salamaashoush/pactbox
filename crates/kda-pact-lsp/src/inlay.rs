@@ -59,6 +59,7 @@ fn type_hint(model: &FileModel, at: u32, text: &str) -> InlayHint {
 fn type_hints(s: &Snapshot, file: FileId, within: &Span, out: &mut Vec<InlayHint>) {
   let ws = &s.ws;
   let model = ws.model(file);
+  let profile = s.config.target_profile();
   let mut cached_entry = None;
   for def in &model.defs {
     let Some(m) = def.module else { continue };
@@ -75,7 +76,7 @@ fn type_hints(s: &Snapshot, file: FileId, within: &Span, out: &mut Vec<InlayHint
     if !needs_result && !needs_params {
       continue;
     }
-    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file));
+    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file, &profile));
     let Some(member) = entry.module(own).and_then(|a| a.interface.member(&def.name)) else {
       continue;
     };
@@ -104,7 +105,7 @@ fn type_hints(s: &Snapshot, file: FileId, within: &Span, out: &mut Vec<InlayHint
     let own = model
       .module_at(local.span.start)
       .map(|m| &model.modules[m as usize].name);
-    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file));
+    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file, &profile));
     let Some(lt) = inferred_local(entry, model, local) else {
       continue;
     };

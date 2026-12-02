@@ -11,8 +11,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use kda_pact_target::{TargetId, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI};
 use lsp_types::Uri;
 
 use crate::lines::to_u32;
@@ -98,6 +99,17 @@ pub struct PackageRoot {
 /// Finds the packages of the project a workspace folder belongs to.
 pub trait Packages: Send + Sync {
   fn of(&self, folder: &Path) -> Vec<PackageRoot>;
+}
+
+fn zk_virtual_uri() -> Option<Uri> {
+  ZK_VIRTUAL_URI.parse().ok()
+}
+
+fn zk_stdlib_model() -> Arc<FileModel> {
+  static MODEL: OnceLock<Arc<FileModel>> = OnceLock::new();
+  MODEL
+    .get_or_init(|| Arc::new(FileModel::new(Arc::from(ZK_MODULE_SOURCE), false, None)))
+    .clone()
 }
 
 fn mod_sig_eq(a: &FileModel, b: &FileModel) -> bool {
@@ -310,6 +322,58 @@ impl Workspace {
       read_only: true,
     };
     self.set_with(uri, text, Some(version), origin)
+  }
+
+  /// Whether the virtual `zk` standard library module should be present in
+  /// this workspace for `target`: true whenever `target` is not `"kadena"` or
+  /// any non-virtual workspace file references `zk.*` or target `@model`
+  /// directives.
+  pub(crate) fn needs_zk_stdlib(&self, target: &TargetId) -> bool {
+    target.as_str() != TargetId::KADENA
+      || self
+        .files()
+        .any(|(_, f)| f.uri.as_str() != ZK_VIRTUAL_URI && (f.model.uses_zk || f.model.has_target_directives))
+  }
+
+  /// Whether [`Self::sync_zk_stdlib`] would mutate the workspace.
+  pub(crate) fn zk_stdlib_out_of_sync(&self, target: &TargetId) -> bool {
+    let Some(uri) = zk_virtual_uri() else {
+      return false;
+    };
+    let present = self.lookup(&uri);
+    if self.needs_zk_stdlib(target) {
+      present.is_none()
+    } else {
+      present.is_some_and(|id| self.file(id).version.is_none())
+    }
+  }
+
+  /// Injects or removes the read-only virtual `zk` module at
+  /// [`ZK_VIRTUAL_URI`] containing [`ZK_MODULE_SOURCE`] so lowering,
+  /// typechecking, hover, completion, and go-to-definition resolve `zk.*`
+  /// uniformly without emitting diagnostics on the virtual file itself.
+  pub(crate) fn sync_zk_stdlib(&mut self, target: &TargetId) -> bool {
+    let Some(uri) = zk_virtual_uri() else {
+      return false;
+    };
+    if self.needs_zk_stdlib(target) {
+      if self.lookup(&uri).is_some() {
+        return false;
+      }
+      let origin = Origin {
+        namespace: None,
+        read_only: true,
+      };
+      self.insert(uri, zk_stdlib_model(), None, origin);
+      true
+    } else if let Some(id) = self.lookup(&uri)
+      && self.file(id).version.is_none()
+    {
+      self.remove(id);
+      true
+    } else {
+      false
+    }
   }
 
   fn set_with(&mut self, uri: Uri, text: Arc<str>, version: Option<i32>, origin: Origin) -> FileId {

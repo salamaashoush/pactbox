@@ -504,6 +504,12 @@ impl Engine {
     assert!(self.outstanding.is_none(), "answer the last request first");
     self.now = now;
     if !self.prepared {
+      if self.refuse_remote_zk() {
+        return Next::Done(Report {
+          namespace: self.targets.get(&self.plan.home).cloned(),
+          outcomes: std::mem::take(&mut self.outcomes),
+        });
+      }
       if let Some(request) = self.next_derive() {
         return Next::Request(request);
       }
@@ -544,6 +550,38 @@ impl Engine {
       Outstanding::Sign(indices) => self.answer_sign(&indices, response),
       Outstanding::Poll(chain) => self.answer_poll(chain, response),
     }
+  }
+
+  /// Refuses raw deployment of contracts referencing virtual `zk.*`
+  /// intrinsics to remote Kadena networks before any RPC is issued.
+  fn refuse_remote_zk(&mut self) -> bool {
+    if self.plan.local {
+      return false;
+    }
+    let mut refused = false;
+    for step in &self.plan.steps {
+      if let StepKind::File(file) = &step.kind
+        && kda_pact_target::module_uses_zk(&file.source)
+      {
+        let chain = step.chains.first().copied().unwrap_or(ChainId(0));
+        self.outcomes.push(Outcome::new(
+          &step.name,
+          chain,
+          Status::Refused,
+          "skip",
+          format!(
+            "cannot deploy `{}` raw to remote Kadena network `{}`: modules referencing virtual `zk.*` intrinsics cannot be deployed raw to remote Kadena networks; run `pact build --target kadena` first",
+            file.path, self.plan.network
+          ),
+        ));
+        refused = true;
+      }
+    }
+    if refused {
+      self.stopped = true;
+      self.prepared = true;
+    }
+    refused
   }
 
   /// A `/local` naming the principal namespace of the first home

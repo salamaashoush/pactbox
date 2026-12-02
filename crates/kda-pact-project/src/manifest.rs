@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use kda_chainweb_version::{ChainGraph, ChainId};
 use kda_pact_num::Decimal;
+use kda_pact_target::TargetId;
 use kda_pact_value::json::Json;
 
 /// The `pact.toml` of a project, a package, or both.
@@ -16,10 +17,20 @@ pub struct Manifest {
   pub toolchain: Option<Toolchain>,
   pub codegen: Codegen,
   pub test: TestConfig,
+  pub zk: Option<ZkConfig>,
+  pub target_config: BTreeMap<TargetId, serde_json::Value>,
   pub dependencies: BTreeMap<String, Dependency>,
   pub keysets: BTreeMap<String, KeysetDecl>,
   pub networks: BTreeMap<String, Network>,
   pub deploy: Vec<DeployStep>,
+}
+
+/// `[zk]`: zero-knowledge proving and verification configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ZkConfig {
+  pub system: Option<String>,
+  pub verifier_mode: Option<String>,
+  pub merkle_depth: Option<u8>,
 }
 
 /// Which JS test runner `pact test` orchestrates beside `.repl` suites.
@@ -58,12 +69,17 @@ pub struct TestConfig {
 pub struct Project {
   pub name: String,
   /// The home namespace the sources and tests are written against; each
-  /// network binds it to its own `namespace`.
+  /// network binds it to its own `namespace`. Optional for non-Kadena
+  /// targets (empty when omitted).
   pub namespace: String,
   pub contracts: Vec<String>,
   pub tests: Vec<String>,
   /// The message data key the deployer sets to whether a step upgrades.
   pub upgrade_key: String,
+  /// Primary compilation target (`"kadena"` by default).
+  pub target: TargetId,
+  /// Additional compilation targets for multi-target builds.
+  pub targets: Vec<TargetId>,
 }
 
 /// The default of [`Project::upgrade_key`].

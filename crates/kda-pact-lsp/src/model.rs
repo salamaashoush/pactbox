@@ -233,10 +233,15 @@ pub(crate) struct FileModel {
   /// mention a symbol at all.
   pub(crate) names: Box<[Box<str>]>,
   /// Fingerprint of the file's exported interface (modules, interfaces,
-  /// signatures, schemas, caps, uses, loads — and body tokens only for
-  /// unannotated definitions). Enables early-cutoff dependency validation:
-  /// whitespace, comment, and typed-body edits do not invalidate dependents.
+  /// signatures, schemas, caps, uses, loads, `@model` annotations — and body
+  /// tokens only for unannotated definitions). Enables early-cutoff dependency
+  /// validation: whitespace, comment, and typed-body edits do not invalidate
+  /// dependents.
   pub(crate) interface_hash: u64,
+  /// Whether the source lexically references `zk.*` or `(use zk ...)`.
+  pub(crate) uses_zk: bool,
+  /// Whether any `@model` block contains a target/ZK directive.
+  pub(crate) has_target_directives: bool,
   /// Fast `(module_idx, def_name) -> def_idx` lookup table.
   defs_by_name: BTreeMap<(Option<u32>, Box<str>), u32>,
 }
@@ -293,12 +298,17 @@ impl FileModel {
         .or_insert_with(|| to_u32(i));
     }
     let interface_hash = compute_interface_hash(&text, &parsed, script, &modules, &defs, &uses, &loads);
+    let uses_zk = kda_pact_target::module_uses_zk(&text);
+    let has_target_directives =
+      subtree_has_model(SyntaxNode::root(&text, &parsed), model_annotation_has_target_directives);
     Self {
       shadows,
       keysets,
       acquired,
       names: names.into_boxed_slice(),
       interface_hash,
+      uses_zk,
+      has_target_directives,
       defs_by_name,
       parse: parsed,
       lines,
@@ -487,7 +497,77 @@ fn compute_interface_hash(
   for (_, path) in loads {
     path.hash(&mut h);
   }
+  hash_model_annotations(SyntaxNode::root(text, parsed), None, text, parsed, &mut h);
   h.finish()
+}
+
+fn hash_model_annotations(
+  node: SyntaxNode<'_>,
+  owner: Option<&str>,
+  text: &str,
+  parsed: &Parse,
+  h: &mut impl std::hash::Hasher,
+) {
+  let current_owner = match node.kind() {
+    K::Module | K::Interface | K::Defun | K::Defcap | K::Defconst | K::Defschema | K::Deftable | K::Defpact => {
+      node.token(K::Ident).map(SyntaxToken::text).or(owner)
+    },
+    _ => owner,
+  };
+  if node.kind() == K::ModelAnnotation {
+    (K::ModelAnnotation as u16).hash(h);
+    current_owner.hash(h);
+    hash_non_trivia_tokens(text, parsed, &node.byte_range(), h);
+    return;
+  }
+  for child in node.child_nodes() {
+    hash_model_annotations(child, current_owner, text, parsed, h);
+  }
+}
+
+fn is_target_directive_prop(node: SyntaxNode<'_>) -> bool {
+  if node.kind() != K::PropSeq {
+    return false;
+  }
+  let Some(head_node) = node.child_nodes().next() else {
+    return false;
+  };
+  if head_node.kind() != K::PropAtom {
+    return false;
+  }
+  let mut tokens = head_node.tokens().filter(|t| !t.kind().is_trivia());
+  let Some(first) = tokens.next() else {
+    return false;
+  };
+  first.kind() == K::Ident && tokens.next().is_none() && kda_pact_verify::is_target_directive(first.text())
+}
+
+fn is_comma_prop(node: SyntaxNode<'_>) -> bool {
+  if node.kind() != K::PropAtom {
+    return false;
+  }
+  let mut tokens = node.tokens().filter(|t| !t.kind().is_trivia());
+  matches!(tokens.next(), Some(t) if t.kind() == K::Comma) && tokens.next().is_none()
+}
+
+/// Whether a `@model` annotation contains any non-target-directive item that
+/// SMT verification should check (including malformed forms).
+fn model_annotation_has_verification_items(ann: SyntaxNode<'_>) -> bool {
+  ann
+    .child_nodes()
+    .any(|child| !is_comma_prop(child) && !is_target_directive_prop(child))
+}
+
+/// Whether a `@model` annotation contains at least one target/ZK directive.
+fn model_annotation_has_target_directives(ann: SyntaxNode<'_>) -> bool {
+  ann.child_nodes().any(is_target_directive_prop)
+}
+
+fn subtree_has_model(node: SyntaxNode<'_>, pred: fn(SyntaxNode<'_>) -> bool) -> bool {
+  if node.kind() == K::ModelAnnotation {
+    return pred(node);
+  }
+  node.child_nodes().any(|c| subtree_has_model(c, pred))
 }
 
 fn hash_non_trivia_tokens(text: &str, parsed: &Parse, range: &Span, h: &mut impl std::hash::Hasher) {
@@ -767,8 +847,7 @@ impl Builder {
       defs: 0..0,
       implements: Vec::new(),
       items_at,
-      has_models: node.child(K::ModelAnnotation).is_some()
-        || node.child_nodes().any(|n| n.child(K::ModelAnnotation).is_some()),
+      has_models: subtree_has_model(node, model_annotation_has_verification_items),
     });
     self.module = Some(index);
     self.own.clear();
@@ -1294,5 +1373,68 @@ impl Builder {
     }
     self.exprs(l.body());
     self.scope.truncate(depth);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn interface_hash_tracks_model_annotations() {
+    let base = "(module m g
+  @model [(private-table a)]
+  (defcap g () true)
+  (defschema s v:integer)
+  (deftable a:{s})
+  (deftable b:{s})
+  (defun f:integer (x:integer)
+    @model [(witness x)]
+    (+ x 1)))";
+    let same_ws = "(module m g
+  @model [(private-table a)]
+  (defcap g () true)
+  (defschema s v:integer)
+  (deftable a:{s})
+  (deftable b:{s})
+  (defun f:integer (x:integer)
+    @model [(witness x)]
+    ;; comment and different typed body
+    (+ x 2)))";
+    let changed_table = base.replace("(private-table a)", "(private-table b)");
+    let changed_witness = base.replace("(witness x)", "(public x)");
+
+    let m_base = FileModel::new(Arc::from(base), false, None);
+    let m_ws = FileModel::new(Arc::from(same_ws), false, None);
+    let m_table = FileModel::new(Arc::from(changed_table), false, None);
+    let m_witness = FileModel::new(Arc::from(changed_witness), false, None);
+
+    assert_eq!(m_base.interface_hash, m_ws.interface_hash);
+    assert_ne!(m_base.interface_hash, m_table.interface_hash);
+    assert_ne!(m_base.interface_hash, m_witness.interface_hash);
+  }
+
+  #[test]
+  fn has_models_filters_target_only_directives() {
+    let target_only = "(module m g
+  @model [(target 'midnight), (private-table notes)]
+  (defcap g () true)
+  (defschema s v:integer)
+  (deftable notes:{s})
+  (defun f:integer (secret:integer)
+    @model [(witness secret)]
+    secret))";
+    let mixed = "(module m g
+  @model [(target 'midnight) (property (>= result 0))]
+  (defcap g () true)
+  (defun f:integer (x:integer) x))";
+
+    let m_target = FileModel::new(Arc::from(target_only), false, None);
+    assert!(m_target.has_target_directives);
+    assert!(!m_target.modules[0].has_models);
+
+    let m_mixed = FileModel::new(Arc::from(mixed), false, None);
+    assert!(m_mixed.has_target_directives);
+    assert!(m_mixed.modules[0].has_models);
   }
 }

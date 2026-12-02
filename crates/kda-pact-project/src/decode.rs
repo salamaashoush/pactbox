@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
 use kda_pact_crypto::decode_base16;
 use kda_pact_num::Decimal;
+use kda_pact_target::TargetId;
 use kda_pact_value::json::Json;
 use toml_edit::{Item, Table, TableLike, Value};
 
@@ -15,7 +16,7 @@ use crate::manifest::{
   CODEGEN_OUT, Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer,
   Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network,
   NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, TestConfig, TestJs, Toolchain,
-  UPGRADE_KEY, When,
+  UPGRADE_KEY, When, ZkConfig,
 };
 
 pub(crate) fn parse(file: &str, text: &str) -> Result<Manifest, ManifestErrors> {
@@ -406,6 +407,8 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
   let toolchain = absent_or(cx, f.get("toolchain"), None, |cx, n| toolchain(cx, n).map(Some));
   let codegen = absent_or(cx, f.get("codegen"), Codegen::default(), codegen);
   let test = absent_or(cx, f.get("test"), TestConfig::default(), test_config);
+  let zk = absent_or(cx, f.get("zk"), None, |cx, n| zk_config(cx, n).map(Some));
+  let target_config = absent_or(cx, f.get("target"), BTreeMap::new(), target_configs);
   let dependencies = absent_or(cx, f.get("dependencies"), BTreeMap::new(), dependencies);
   let keysets = absent_or(cx, f.get("keysets"), BTreeMap::new(), |cx, n| n.entries(cx, keyset));
   let deploy = absent_or(cx, f.get("deploy"), Vec::new(), deploy_steps);
@@ -432,6 +435,8 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
     toolchain: toolchain?,
     codegen: codegen?,
     test: test?,
+    zk: zk?,
+    target_config: target_config?,
     dependencies: dependencies?,
     keysets: keysets?,
     networks: networks?,
@@ -442,10 +447,23 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
 fn project(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Project> {
   let mut f = n.table(cx)?;
   let project_name = f.require(cx, "name").and_then(|n| name(cx, &n, "a project name"));
-  let namespace = f.require(cx, "namespace").and_then(|n| namespace_name(cx, &n));
+  let namespace_node = f.get("namespace");
   let contracts = f.require(cx, "contracts").and_then(|n| paths(cx, &n));
   let tests = absent_or(cx, f.get("tests"), Vec::new(), paths);
   let upgrade_key = absent_or(cx, f.get("upgrade-key"), UPGRADE_KEY.to_owned(), |cx, n| n.string(cx));
+  let target = absent_or(cx, f.get("target"), TargetId::kadena(), target_id);
+  let targets = absent_or(cx, f.get("targets"), Vec::new(), |cx, n| {
+    names(cx, n, "a target name").map(|v| v.into_iter().map(TargetId::new).collect())
+  });
+  let requires_namespace = target.as_ref().is_none_or(|t| t.as_str() == TargetId::KADENA);
+  let namespace = match namespace_node {
+    Some(ns) => namespace_name(cx, &ns),
+    None if requires_namespace => {
+      cx.error(n.at, &n.path, "missing `namespace`");
+      None
+    },
+    None => Some(String::new()),
+  };
   f.finish(cx);
   Some(Project {
     name: project_name?,
@@ -453,7 +471,108 @@ fn project(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Project> {
     contracts: contracts?,
     tests: tests?,
     upgrade_key: upgrade_key?,
+    target: target?,
+    targets: targets?,
   })
+}
+
+fn target_id(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<TargetId> {
+  name(cx, n, "a target name").map(TargetId::new)
+}
+
+fn zk_config(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<ZkConfig> {
+  let mut f = n.table(cx)?;
+  let system = absent_or(cx, f.get("system"), None, |cx, n| n.string(cx).map(Some));
+  let verifier_mode = absent_or(cx, f.get("verifier-mode"), None, |cx, n| n.string(cx).map(Some));
+  let merkle_depth = absent_or(cx, f.get("merkle-depth"), None, |cx, n| {
+    let d = n.integer(cx)?;
+    let depth = u8::try_from(d).ok();
+    if depth.is_none() {
+      n.invalid(cx, "expected a merkle depth, 0 to 255");
+    }
+    depth.map(Some)
+  });
+  f.finish(cx);
+  Some(ZkConfig {
+    system: system?,
+    verifier_mode: verifier_mode?,
+    merkle_depth: merkle_depth?,
+  })
+}
+
+fn target_configs(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<BTreeMap<TargetId, serde_json::Value>> {
+  let fields = n.table(cx)?;
+  let mut out = BTreeMap::new();
+  let mut ok = true;
+  for (key, item) in fields.table.iter() {
+    let node = fields.child(key, item);
+    let named = checked_name(cx, &node, key, "a target name");
+    let value = toml_table_to_json(cx, &node);
+    match (named, value) {
+      (Some(id), Some(v)) => {
+        out.insert(TargetId::new(id), v);
+      },
+      _ => ok = false,
+    }
+  }
+  ok.then_some(out)
+}
+
+fn toml_table_to_json(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<serde_json::Value> {
+  let fields = n.table(cx)?;
+  let mut map = serde_json::Map::new();
+  let mut ok = true;
+  for (key, item) in fields.table.iter() {
+    if names_a_secret(key) {
+      let at = fields
+        .table
+        .key(key)
+        .and_then(toml_edit::Key::span)
+        .map_or(fields.at, |s| s.start);
+      cx.error(
+        at,
+        &join(&fields.path, key),
+        "pact.toml holds no secrets: give a signer `{ env = \"VAR\" }` or `{ keystore = \"NAME\" }`",
+      );
+      ok = false;
+      continue;
+    }
+    let child = fields.child(key, item);
+    match toml_value_to_json(cx, &child) {
+      Some(v) => {
+        map.insert(key.to_owned(), v);
+      },
+      None => ok = false,
+    }
+  }
+  ok.then_some(serde_json::Value::Object(map))
+}
+
+fn toml_value_to_json(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<serde_json::Value> {
+  match n.r {
+    Ref::Item(Item::Table(_)) | Ref::Table(_) => return toml_table_to_json(cx, n),
+    Ref::Item(Item::ArrayOfTables(_)) => return n.each(cx, toml_value_to_json).map(serde_json::Value::Array),
+    _ => {},
+  }
+  let Some(v) = n.value() else {
+    n.expected(cx, "a value");
+    return None;
+  };
+  match v {
+    Value::String(s) => Some(serde_json::Value::String(s.value().clone())),
+    Value::Integer(i) => Some(serde_json::Value::Number(serde_json::Number::from(*i.value()))),
+    Value::Boolean(b) => Some(serde_json::Value::Bool(*b.value())),
+    Value::Float(f) => {
+      let num = serde_json::Number::from_f64(*f.value());
+      if num.is_none() {
+        n.invalid(cx, "expected a finite number");
+      }
+      num.map(serde_json::Value::Number)
+    },
+    Value::Datetime(dt) => Some(serde_json::Value::String(dt.value().to_string())),
+    Value::Array(_) => n.each(cx, toml_value_to_json).map(serde_json::Value::Array),
+    Value::InlineTable(_) => toml_table_to_json(cx, n),
+  }
 }
 
 fn toolchain(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Toolchain> {

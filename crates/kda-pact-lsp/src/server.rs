@@ -628,10 +628,18 @@ impl Server {
     let roots = roots(params, raw);
     Arc::make_mut(&mut server.ws).roots.clone_from(&roots);
     let roots = server.with_packages(roots);
+    server.sync_zk_stdlib();
     server.index(roots);
     server.register();
     server.pull_configuration();
     server
+  }
+
+  fn sync_zk_stdlib(&mut self) {
+    let target = self.config.resolved_target_id();
+    if self.ws.zk_stdlib_out_of_sync(&target) {
+      Arc::make_mut(&mut self.ws).sync_zk_stdlib(&target);
+    }
   }
 
   fn send(&self, message: impl Into<Message>) {
@@ -709,6 +717,7 @@ impl Server {
             self.progress(run, WorkDoneProgress::End(WorkDoneProgressEnd { message: None }));
           }
         }
+        self.sync_zk_stdlib();
         self.analyses.retain(&self.ws);
         self.changed();
         self.refresh();
@@ -741,6 +750,7 @@ impl Server {
           let before = self.config.clone();
           self.config.update(pact);
           if self.config != before {
+            self.sync_zk_stdlib();
             self.changed();
             self.refresh();
           }
@@ -1037,6 +1047,7 @@ impl Server {
     ws.roots.clone_from(&roots);
     ws.sync_package_dirs();
     let all_roots = self.with_packages(roots);
+    self.sync_zk_stdlib();
     self.index(all_roots);
     self.changed();
     self.refresh();
@@ -1167,6 +1178,7 @@ impl Server {
           .and_then(|v| serde_json::from_value::<lsp_types::TextDocumentItem>(v).ok());
         if let Some(doc) = doc {
           Arc::make_mut(&mut self.ws).set_module(doc.uri, Arc::from(doc.text), doc.version, namespace);
+          self.sync_zk_stdlib();
           self.changed();
         }
       },
@@ -1174,6 +1186,7 @@ impl Server {
         if let Ok(p) = n.extract::<lsp_types::DidOpenTextDocumentParams>(DidOpenTextDocument::METHOD) {
           let doc = p.text_document;
           Arc::make_mut(&mut self.ws).set(doc.uri, Arc::from(doc.text), Some(doc.version));
+          self.sync_zk_stdlib();
           self.changed();
         }
       },
@@ -1198,6 +1211,7 @@ impl Server {
           match p.settings.get("pact") {
             Some(pact) => {
               self.config.update(pact);
+              self.sync_zk_stdlib();
               self.changed();
               self.refresh();
             },
@@ -1244,6 +1258,7 @@ impl Server {
     if manifest_changed {
       self.refresh_packages();
     }
+    self.sync_zk_stdlib();
     self.analyses.retain(&self.ws);
     self.changed();
     self.refresh();
@@ -1316,6 +1331,7 @@ impl Server {
     for id in gone {
       ws.remove(id);
     }
+    self.sync_zk_stdlib();
     self.analyses.retain(&self.ws);
     let new_pkg_dirs: Vec<PathBuf> = self
       .ws
@@ -1361,6 +1377,7 @@ impl Server {
     self.outdate(&key(&uri));
     self.runs.clear(&uri);
     Arc::make_mut(&mut self.ws).set(uri, Arc::from(text), Some(p.text_document.version));
+    self.sync_zk_stdlib();
     self.changed();
   }
 
@@ -1379,6 +1396,7 @@ impl Server {
     } else {
       ws.remove(id);
     }
+    self.sync_zk_stdlib();
     self.analyses.retain(&self.ws);
     self.tokens.remove(uri);
     let _ = self.jobs.send(Job::Clear(uri.clone()));

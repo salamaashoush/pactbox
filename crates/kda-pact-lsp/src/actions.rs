@@ -741,6 +741,20 @@ fn fix_extra_delimiter(a: &mut Actions<'_>, span: &Span, d: &Diagnostic) {
   }
 }
 
+fn wrap_zk_disclose(a: &mut Actions<'_>, span: &Span, d: &Diagnostic) {
+  let expr = a.model().slice(span);
+  if expr.is_empty() {
+    return;
+  }
+  let e = a.edit(span, format!("(zk.disclose {expr})"));
+  a.push(
+    "Wrap in (zk.disclose ...)".to_owned(),
+    CodeActionKind::QUICKFIX,
+    vec![e],
+    Some(d),
+  );
+}
+
 fn diagnostic_code(d: &Diagnostic) -> Option<&str> {
   match &d.code {
     Some(NumberOrString::String(c)) => Some(c.as_str()),
@@ -789,6 +803,7 @@ pub(crate) fn code_actions(s: &Snapshot, p: &CodeActionParams) -> Option<CodeAct
       Some(code::UNUSED_LOCAL) => remove_unused(&mut a, &span, d),
       Some(code::UNUSED_IMPORT) => remove_import(&mut a, &span, d),
       Some(code::MISSING_DOCS) => add_doc(&mut a, span.start, Some(d)),
+      Some(code::ZK_TAINT_LEAK) => wrap_zk_disclose(&mut a, &span, d),
       _ => {},
     }
   }

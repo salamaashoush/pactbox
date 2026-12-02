@@ -4,7 +4,7 @@
 use kda_chainweb_version::ChainId;
 use kda_pact_project::{
   Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, GitPin, JsRunner, Manifest, Mining,
-  NamespaceTarget, NetworkKind, Predicate, SignerSource, TestJs, When, scaffold,
+  NamespaceTarget, NetworkKind, Predicate, SignerSource, TargetId, TestJs, When, ZkConfig, scaffold,
 };
 use kda_pact_value::json::Json;
 
@@ -261,12 +261,14 @@ fn codegen_says_where_and_which_dependency_modules() {
 fn unknown_keys_name_the_expected_ones() {
   assert_eq!(
     errors(&format!("{PROJECT}colour = \"blue\"\n")),
-    ["pact.toml:6:1: project.colour: unknown key; expected `name`, `namespace`, `contracts`, `tests`, `upgrade-key`"]
+    [
+      "pact.toml:6:1: project.colour: unknown key; expected `name`, `namespace`, `contracts`, `tests`, `upgrade-key`, `target`, `targets`"
+    ]
   );
   assert_eq!(
     errors(&format!("{PROJECT}\n[workspace]\n")),
     [
-      "pact.toml:7:2: workspace: unknown key; expected `project`, `package`, `toolchain`, `codegen`, `test`, `dependencies`, `keysets`, `deploy`, `networks`"
+      "pact.toml:7:2: workspace: unknown key; expected `project`, `package`, `toolchain`, `codegen`, `test`, `zk`, `target`, `dependencies`, `keysets`, `deploy`, `networks`"
     ]
   );
 }
@@ -464,5 +466,112 @@ fn test_section_parses_and_checks_errors() {
   assert_eq!(
     bad_runner,
     ["pact.toml:8:6: test.js: expected \"vitest\", \"rstest\" or false"]
+  );
+}
+
+#[test]
+fn minimal_manifest_defaults_to_kadena_with_no_zk_or_target_config() {
+  let m = parse(PROJECT);
+  let project = m.project.unwrap();
+  assert_eq!(project.target, TargetId::kadena());
+  assert_eq!(project.targets, [] as [TargetId; 0]);
+  assert_eq!(m.zk, None);
+  assert!(m.target_config.is_empty());
+}
+
+#[test]
+fn multi_target_midnight_manifest_parses_without_namespace() {
+  let m = parse(
+    r#"
+[project]
+name = "private-vault"
+target = "midnight"
+targets = ["midnight", "kadena-zk"]
+contracts = ["pact/**/*.pact"]
+
+[zk]
+system = "midnight-plonk"
+verifier-mode = "on-chain"
+merkle-depth = 32
+
+[target.midnight]
+compact-version = "0.14"
+network = "testnet"
+batch-size = 16
+deterministic = true
+features = ["shielded", "nullifiers"]
+prover = { url = "http://localhost:6300", timeout = 30 }
+"#,
+  );
+  let project = m.project.unwrap();
+  assert_eq!(project.name, "private-vault");
+  assert_eq!(project.namespace, "");
+  assert_eq!(project.target, TargetId::midnight());
+  assert_eq!(project.targets, vec![TargetId::midnight(), TargetId::kadena_zk()]);
+  assert_eq!(
+    m.zk,
+    Some(ZkConfig {
+      system: Some("midnight-plonk".to_owned()),
+      verifier_mode: Some("on-chain".to_owned()),
+      merkle_depth: Some(32),
+    })
+  );
+  let midnight = m
+    .target_config
+    .get(&TargetId::midnight())
+    .expect("midnight target config");
+  assert_eq!(midnight["compact-version"], serde_json::json!("0.14"));
+  assert_eq!(midnight["network"], serde_json::json!("testnet"));
+  assert_eq!(midnight["batch-size"], serde_json::json!(16));
+  assert_eq!(midnight["deterministic"], serde_json::json!(true));
+  assert_eq!(midnight["features"], serde_json::json!(["shielded", "nullifiers"]));
+  assert_eq!(
+    midnight["prover"],
+    serde_json::json!({ "url": "http://localhost:6300", "timeout": 30 })
+  );
+}
+
+#[test]
+fn kadena_target_still_requires_namespace() {
+  assert_eq!(
+    errors(
+      r#"
+[project]
+name = "app"
+target = "kadena"
+contracts = ["pact/**/*.pact"]
+"#
+    ),
+    ["pact.toml:2:1: project: missing `namespace`"]
+  );
+}
+
+#[test]
+fn secrets_in_target_config_are_rejected() {
+  let text = r#"
+[project]
+name = "private-vault"
+target = "midnight"
+contracts = ["pact/**/*.pact"]
+
+[target.midnight]
+secret-key = "deadbeef"
+prover = { api-password = "s3cr3t" }
+"#;
+  assert_eq!(
+    errors(text),
+    [
+      "pact.toml:8:1: target.midnight.secret-key: pact.toml holds no secrets: give a signer `{ env = \"VAR\" }` or `{ keystore = \"NAME\" }`",
+      "pact.toml:9:12: target.midnight.prover.api-password: pact.toml holds no secrets: give a signer `{ env = \"VAR\" }` or `{ keystore = \"NAME\" }`",
+    ]
+  );
+}
+
+#[test]
+fn zk_config_validates_merkle_depth_range() {
+  let text = format!("{PROJECT}\n[zk]\nmerkle-depth = 300\n");
+  assert_eq!(
+    errors(&text),
+    ["pact.toml:8:16: zk.merkle-depth: expected a merkle depth, 0 to 255"]
   );
 }

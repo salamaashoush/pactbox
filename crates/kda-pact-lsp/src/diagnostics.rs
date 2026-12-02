@@ -15,8 +15,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
-use kda_pact_ir::LowerErrorKind;
+use kda_pact_ir::{LowerErrorKind, ModuleData};
 use kda_pact_repl::check::{DiagnosticKind, Related, Severity};
+use kda_pact_target::{TargetDiagnostic, analyze_taint, parse_module_meta, validate_module_for_target};
 use lsp_server::{Message, Notification};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
 use lsp_types::{
@@ -54,6 +55,7 @@ pub(crate) mod code {
   pub(crate) const MISSING_DOCS: &str = "missing-docs";
   pub(crate) const TEST_FAILED: &str = "test-failed";
   pub(crate) const VERIFICATION: &str = "verification";
+  pub(crate) const ZK_TAINT_LEAK: &str = kda_pact_target::DIAG_ZK_TAINT_LEAK;
 }
 
 pub(crate) enum Job {
@@ -221,7 +223,8 @@ pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
   }
   let f = ws.file(file);
   let model = &f.model;
-  let entry = s.analyses.get(ws, file);
+  let profile = s.config.target_profile();
+  let entry = s.analyses.get(ws, file, &profile);
   let name = f.name();
 
   // Pinpoint, human-readable syntax diagnostics replace raw parser output.
@@ -301,6 +304,9 @@ pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
     });
   }
 
+  // Target metadata, compatibility, and ZK privacy taint diagnostics.
+  collect_target_diagnostics(model, &name, &entry.analysis.modules, &profile, &mut out);
+
   // Error-tolerant undefined-symbol pass: reports undefined names even inside
   // syntax-broken forms (e.g. an unclosed `(`) and catches 2nd/3rd undefined
   // symbols after `lower()` stopped at the first error in a module.
@@ -316,6 +322,61 @@ pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
   }
   out.sort_by_key(|d| (d.range.start.line, d.range.start.character));
   out
+}
+
+fn collect_target_diagnostics(
+  model: &crate::model::FileModel,
+  name: &str,
+  modules: &[kda_pact_repl::check::AnalyzedModule],
+  profile: &kda_pact_target::TargetProfile,
+  out: &mut Vec<Diagnostic>,
+) {
+  for analyzed in modules {
+    let ModuleData::Module(module) = &analyzed.data else {
+      continue;
+    };
+    let (meta, mut target_diags) = parse_module_meta(module);
+    target_diags.extend(validate_module_for_target(module, &meta, profile));
+    target_diags.extend(analyze_taint(module, &meta, profile));
+    for td in target_diags {
+      if let Some(span) = &td.span
+        && !span.source.as_str().is_empty()
+        && span.source.as_str() != name
+      {
+        continue;
+      }
+      out.push(target_diagnostic_to_lsp(model, &module.span, &td));
+    }
+  }
+}
+
+fn target_diagnostic_to_lsp(
+  model: &crate::model::FileModel,
+  fallback_span: &kda_pact_ir::Span,
+  td: &TargetDiagnostic,
+) -> Diagnostic {
+  let span = td.span.as_ref().unwrap_or(fallback_span);
+  let range = lsp_types::Range {
+    start: model.lines.line_col_position(&model.text, span.start),
+    end: model.lines.line_col_position(&model.text, span.end),
+  };
+  let severity = match td.severity {
+    kda_pact_target::DiagnosticSeverity::Error => DiagnosticSeverity::ERROR,
+    kda_pact_target::DiagnosticSeverity::Warning => DiagnosticSeverity::WARNING,
+    kda_pact_target::DiagnosticSeverity::Info => DiagnosticSeverity::INFORMATION,
+  };
+  let message = match &td.hint {
+    Some(hint) => format!("{}\nhint: {hint}", td.message),
+    None => td.message.clone(),
+  };
+  Diagnostic {
+    range,
+    severity: Some(severity),
+    code: Some(NumberOrString::String(td.code.to_owned())),
+    source: Some(SOURCE.to_owned()),
+    message,
+    ..Diagnostic::default()
+  }
 }
 
 fn format_lowering_error(ws: &Workspace, file: FileId, offset: u32, kind: &LowerErrorKind, fallback: &str) -> String {

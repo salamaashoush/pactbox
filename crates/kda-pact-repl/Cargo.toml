@@ -19,6 +19,7 @@ kda-pact-ir.workspace = true
 kda-pact-network.workspace = true
 kda-pact-num.workspace = true
 kda-pact-syntax.workspace = true
+kda-pact-target.workspace = true
 kda-pact-typecheck.workspace = true
 kda-pact-value.workspace = true
 kda-pact-verify.workspace = true

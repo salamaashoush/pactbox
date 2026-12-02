@@ -12,15 +12,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use kda_pact_ir::bind::{Binding, Mismatch, Overlap, Rebound};
 use kda_pact_ir::{
-  Body, Builtin, DefKind, Flags, HostApply, HostNativeId, Literal, LowerEnv, LowerError, LowerErrorKind, ModuleData,
-  Span, TopLevel, lower,
+  Body, Builtin, DefKind, Flags, HostApply, HostNativeId, Literal, LowerEnv, LowerError, LowerErrorKind, LowerOptions,
+  Module, ModuleData, Span, TopLevel, lower, lower_with,
 };
 use kda_pact_syntax::ast::{Expr, Item, ModuleItem, NameParts, SourceFile, SyntaxNode, SyntaxToken};
 use kda_pact_syntax::{Parse, SyntaxKind, parse};
+use kda_pact_target::{
+  DIAG_TARGET_INCOMPATIBLE, ModuleMeta, TargetDiagnostic, TargetId, TargetProfile, TargetRegistry, ZK_MODULE_NAME,
+  ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, analyze_taint, kadena_profile, module_needs_zk_stdlib, module_uses_zk,
+  parse_module_meta, validate_module_for_target,
+};
 use kda_pact_typecheck::{Checker, ModuleSource};
 pub use kda_pact_typecheck::{LocalType, ModuleInterface, Related, Signature};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
@@ -87,6 +92,20 @@ pub trait Host {
   }
 }
 
+impl<H: Host + ?Sized> Host for &H {
+  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
+    (**self).module(name)
+  }
+
+  fn read(&self, path: &str) -> Option<Arc<str>> {
+    (**self).read(path)
+  }
+
+  fn packages(&self) -> &BTreeMap<String, String> {
+    (**self).packages()
+  }
+}
+
 /// Files from disk and no other modules: what `pact check` sees.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Disk;
@@ -99,6 +118,174 @@ impl Host for Disk {
   fn read(&self, path: &str) -> Option<Arc<str>> {
     std::fs::read_to_string(path).ok().map(Arc::from)
   }
+}
+
+struct ZkLowerEnv;
+
+impl LowerEnv for ZkLowerEnv {
+  type Error = LowerError;
+
+  fn flags(&self) -> Flags {
+    Flags::default()
+  }
+
+  fn namespace(&self) -> Option<NamespaceName> {
+    None
+  }
+
+  fn tx_hash(&self) -> Hash {
+    Hash(Arc::from(kda_pact_crypto::blake2b_256(b"").as_slice()))
+  }
+
+  fn host_native(&self, _: &str) -> Option<HostNativeId> {
+    None
+  }
+
+  fn host_apply(&self, _: HostNativeId, _: usize) -> Option<HostApply> {
+    None
+  }
+
+  fn lookup_module_data(&mut self, _: &ModuleName, _: &Span) -> Result<Option<ModuleData>, LowerError> {
+    Ok(None)
+  }
+
+  fn lookup_module(&mut self, _: &ModuleName, _: &Span) -> Result<Option<ModuleData>, LowerError> {
+    Ok(None)
+  }
+
+  fn top_level(&self, _: &str) -> Option<(FullyQualifiedName, DefKind)> {
+    None
+  }
+
+  fn bind_top_level(&mut self, _: Text, _: FullyQualifiedName, _: DefKind) {}
+}
+
+fn lower_zk_stdlib_module() -> Option<Arc<Module>> {
+  let src = Source::new(ZK_VIRTUAL_URI, ZK_MODULE_SOURCE);
+  let parsed = parse(&src.text, src.entry());
+  if !parsed.errors.is_empty() {
+    return None;
+  }
+  let item = SourceFile::new(&src.text, &parsed).items().next()?;
+  let mut env = ZkLowerEnv;
+  let lowered = lower(item, src.source_text(), &mut env).ok()?;
+  let TopLevel::Module(mut module) = lowered.top_level else {
+    return None;
+  };
+  kda_pact_ir::hash::hash_module(&mut module);
+  Some(Arc::new(module))
+}
+
+/// Cached lowered and hashed IR for the virtual `zk` standard library module.
+pub(crate) fn zk_stdlib_ir_module() -> Option<Arc<Module>> {
+  static MODULE: OnceLock<Option<Arc<Module>>> = OnceLock::new();
+  MODULE.get_or_init(lower_zk_stdlib_module).clone()
+}
+
+/// Returns the lowered virtual `zk` standard library module as [`ModuleData`].
+#[must_use]
+pub fn zk_stdlib_module() -> Option<ModuleData> {
+  zk_stdlib_ir_module().map(ModuleData::Module)
+}
+
+/// [`Host`] decorator that resolves the virtual `zk` standard library module
+/// (`kda_pact_target::ZK_MODULE_SOURCE`) while delegating all other module,
+/// file, and package lookups to `inner`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ZkStdlibHost<H> {
+  inner: H,
+}
+
+impl<H> ZkStdlibHost<H> {
+  /// Wraps `inner` so lookups for module `"zk"` (in the root namespace) fall
+  /// back to the virtual `zk` standard library.
+  #[must_use]
+  pub const fn new(inner: H) -> Self {
+    Self { inner }
+  }
+
+  /// Borrows the wrapped host.
+  #[must_use]
+  pub const fn inner(&self) -> &H {
+    &self.inner
+  }
+
+  /// Unwraps the decorator, returning the inner host.
+  #[must_use]
+  pub fn into_inner(self) -> H {
+    self.inner
+  }
+}
+
+impl<H: Host> Host for ZkStdlibHost<H> {
+  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
+    if let Some(module) = self.inner.module(name) {
+      return Some(module);
+    }
+    if name.namespace.is_none() && name.name.as_ref() == ZK_MODULE_NAME {
+      return zk_stdlib_module();
+    }
+    None
+  }
+
+  fn read(&self, path: &str) -> Option<Arc<str>> {
+    self.inner.read(path)
+  }
+
+  fn packages(&self) -> &BTreeMap<String, String> {
+    self.inner.packages()
+  }
+}
+
+/// Options for target-aware static checking ([`analyze_with_target`] and
+/// [`analyze_parsed_with_target`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckOptions {
+  /// Compilation/analysis target (`TargetId::kadena()` by default).
+  pub target: TargetId,
+  /// Permit self- and mutually-recursive `defun`s during lowering.
+  pub allow_recursion: bool,
+  /// Expose the virtual `zk` standard library module during checking.
+  pub zk_stdlib: bool,
+}
+
+impl Default for CheckOptions {
+  fn default() -> Self {
+    Self {
+      target: TargetId::kadena(),
+      allow_recursion: false,
+      zk_stdlib: false,
+    }
+  }
+}
+
+impl CheckOptions {
+  /// Constructs options targeting `target`, automatically enabling `zk_stdlib`
+  /// when the built-in target profile supports ZK.
+  #[must_use]
+  pub fn for_target(target: TargetId) -> Self {
+    let registry = TargetRegistry::with_builtins();
+    let zk_stdlib = registry
+      .resolve(target.as_str())
+      .is_some_and(TargetProfile::supports_zk);
+    Self {
+      target,
+      allow_recursion: false,
+      zk_stdlib,
+    }
+  }
+}
+
+/// Result of target-aware static checking: the standard [`Analysis`] alongside
+/// parsed `@model` target metadata and target/taint diagnostics.
+#[derive(Clone, Debug, Default)]
+pub struct TargetAnalysis {
+  pub analysis: Analysis,
+  /// Parsed `@model` target metadata per lowered module, in source order.
+  pub module_meta: Vec<(ModuleName, ModuleMeta)>,
+  /// Diagnostics emitted by target metadata parsing, target validation, and
+  /// privacy taint analysis.
+  pub target_diagnostics: Vec<TargetDiagnostic>,
 }
 
 /// A module or interface of the checked source, lowered and typed.
@@ -142,6 +329,7 @@ struct Env<'h> {
   /// Specific bare names from an unresolved import list or a failed module in
   /// this file.
   unresolved_names: BTreeSet<Text>,
+  lower_options: LowerOptions,
   loaded: Vec<String>,
   external: Vec<(ModuleName, bool)>,
 }
@@ -157,6 +345,7 @@ impl<'h> Env<'h> {
       natives_in_modules: false,
       unresolved_wildcard: false,
       unresolved_names: BTreeSet::new(),
+      lower_options: LowerOptions::default(),
       loaded: Vec::new(),
       external: Vec::new(),
     }
@@ -167,9 +356,11 @@ impl<'h> Env<'h> {
   fn reset(&mut self) {
     let loaded = std::mem::take(&mut self.loaded);
     let external = std::mem::take(&mut self.external);
+    let lower_options = self.lower_options;
     *self = Self::new(self.host);
     self.loaded = loaded;
     self.external = external;
+    self.lower_options = lower_options;
   }
 
   fn find(&mut self, name: &ModuleName) -> Option<ModuleData> {
@@ -255,7 +446,7 @@ pub fn analyze(name: &str, text: &str, host: &dyn Host) -> Analysis {
 pub fn analyze_in(name: &str, text: &str, host: &dyn Host, namespace: Option<&NamespaceName>) -> Analysis {
   let src = Source::new(name, text);
   let parsed = parse(&src.text, src.entry());
-  analyze_parsed_source(&src, &parsed, host, namespace)
+  analyze_parsed_source(&src, &parsed, host, namespace, LowerOptions::default())
 }
 
 /// [`analyze_in`] reusing an already-parsed syntax tree (avoids double-parsing
@@ -268,7 +459,100 @@ pub fn analyze_parsed(
   host: &dyn Host,
   namespace: Option<&NamespaceName>,
 ) -> Analysis {
-  analyze_parsed_source(&Source::new(name, text), parsed, host, namespace)
+  analyze_parsed_source(
+    &Source::new(name, text),
+    parsed,
+    host,
+    namespace,
+    LowerOptions::default(),
+  )
+}
+
+/// Target-aware counterpart to [`analyze_in`]: lowers and typechecks `text`
+/// under `options`, serving the virtual `zk` standard library when needed and
+/// running `kda-pact-target` metadata parsing, target validation, and privacy
+/// taint analysis for non-default targets or ZK modules.
+#[must_use]
+pub fn analyze_with_target(
+  name: &str,
+  text: &str,
+  host: &dyn Host,
+  namespace: Option<&NamespaceName>,
+  options: &CheckOptions,
+) -> TargetAnalysis {
+  let src = Source::new(name, text);
+  let parsed = parse(&src.text, src.entry());
+  analyze_parsed_source_with_target(&src, &parsed, host, namespace, options)
+}
+
+/// Target-aware counterpart to [`analyze_parsed`], reusing an already-parsed
+/// syntax tree.
+#[must_use]
+pub fn analyze_parsed_with_target(
+  name: &str,
+  text: &str,
+  parsed: &Parse,
+  host: &dyn Host,
+  namespace: Option<&NamespaceName>,
+  options: &CheckOptions,
+) -> TargetAnalysis {
+  analyze_parsed_source_with_target(&Source::new(name, text), parsed, host, namespace, options)
+}
+
+fn analyze_parsed_source_with_target(
+  src: &Rc<Source>,
+  parsed: &Parse,
+  host: &dyn Host,
+  namespace: Option<&NamespaceName>,
+  options: &CheckOptions,
+) -> TargetAnalysis {
+  let registry = TargetRegistry::with_builtins();
+  let mut target_diagnostics = Vec::new();
+  let profile = if let Some(p) = registry.resolve(options.target.as_str()) {
+    p.clone()
+  } else {
+    target_diagnostics.push(TargetDiagnostic::error(
+      DIAG_TARGET_INCOMPATIBLE,
+      format!("unknown target `{}`", options.target),
+    ));
+    kadena_profile()
+  };
+
+  let lower_options = LowerOptions {
+    allow_recursion: options.allow_recursion || profile.allow_recursion,
+  };
+  let use_zk_host = options.zk_stdlib || profile.supports_zk() || module_uses_zk(&src.text);
+  let analysis = if use_zk_host {
+    let zk_host = ZkStdlibHost::new(host);
+    analyze_parsed_source(src, parsed, &zk_host, namespace, lower_options)
+  } else {
+    analyze_parsed_source(src, parsed, host, namespace, lower_options)
+  };
+
+  let is_non_default = profile.id.as_str() != TargetId::KADENA;
+  let mut module_meta = Vec::new();
+  for analyzed in &analysis.modules {
+    let ModuleData::Module(module) = &analyzed.data else {
+      continue;
+    };
+    let (meta, meta_diags) = parse_module_meta(module);
+    let is_zk_module =
+      meta.has_zk_annotations() || !meta.targets.is_empty() || module_needs_zk_stdlib(module, &meta, &profile);
+    if !meta_diags.is_empty() || is_non_default || is_zk_module {
+      target_diagnostics.extend(meta_diags);
+    }
+    if is_non_default || is_zk_module {
+      target_diagnostics.extend(validate_module_for_target(module, &meta, &profile));
+      target_diagnostics.extend(analyze_taint(module, &meta, &profile));
+    }
+    module_meta.push((module.name.clone(), meta));
+  }
+
+  TargetAnalysis {
+    analysis,
+    module_meta,
+    target_diagnostics,
+  }
 }
 
 fn analyze_parsed_source(
@@ -276,9 +560,11 @@ fn analyze_parsed_source(
   parsed: &Parse,
   host: &dyn Host,
   namespace: Option<&NamespaceName>,
+  lower_options: LowerOptions,
 ) -> Analysis {
   let mut env = Env::new(host);
   env.namespace = namespace.cloned();
+  env.lower_options = lower_options;
   let mut found = Found::default();
   run_parsed(src, parsed, &mut env, Some(&mut found), &mut Vec::new());
   found.diagnostics.sort_by_key(|d| (d.span.start.line, d.span.start.col));
@@ -353,7 +639,8 @@ fn run_parsed(
     match item {
       Item::Module(_) | Item::Interface(_) => {
         env.repl_natives = script && env.natives_in_modules;
-        let lowered = lower(item, src.source_text(), env);
+        let opts = env.lower_options;
+        let lowered = lower_with(item, src.source_text(), env, opts);
         if let Some(out) = out.as_deref_mut() {
           match &lowered {
             Ok(l) => typecheck(&l.top_level, item, env, out),
@@ -367,7 +654,8 @@ fn run_parsed(
       },
       Item::Use(u) => {
         env.repl_natives = script;
-        if let Err(e) = lower(item, src.source_text(), env) {
+        let opts = env.lower_options;
+        if let Err(e) = lower_with(item, src.source_text(), env, opts) {
           record_unresolved_use(u, env);
           if let Some(out) = out.as_deref_mut() {
             out.diagnostics.push(lowering_failure(&e, env, true));
@@ -376,7 +664,8 @@ fn run_parsed(
       },
       Item::Defun(_) | Item::Defconst(_) => {
         env.repl_natives = script;
-        if let Err(e) = lower(item, src.source_text(), env)
+        let opts = env.lower_options;
+        if let Err(e) = lower_with(item, src.source_text(), env, opts)
           && let Some(out) = out.as_deref_mut()
         {
           out.diagnostics.push(lowering_failure(&e, env, true));
@@ -386,7 +675,8 @@ fn run_parsed(
         directive(e, src, env, loading);
         if let Some(out) = out.as_deref_mut() {
           env.repl_natives = script;
-          if let Err(err) = lower(item, src.source_text(), env) {
+          let opts = env.lower_options;
+          if let Err(err) = lower_with(item, src.source_text(), env, opts) {
             out.diagnostics.push(lowering_failure(&err, env, true));
           }
         }

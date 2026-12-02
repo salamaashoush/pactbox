@@ -3,6 +3,7 @@
 //! `workspace/configuration` reply. A setting the client leaves out keeps
 //! its default.
 
+use kda_pact_target::{TargetId, TargetProfile, TargetRegistry, kadena_profile};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +66,8 @@ pub(crate) struct Config {
   pub(crate) inlay_hints: InlayHints,
   pub(crate) code_lens: CodeLens,
   pub(crate) verify: Verify,
+  /// Active compilation/analysis target (`None` means `"kadena"`).
+  pub(crate) target: Option<String>,
 }
 
 impl Default for Config {
@@ -92,6 +95,7 @@ impl Default for Config {
         solver_path: String::new(),
         timeout_ms: kda_pact_verify::SolverConfig::z3().timeout_ms,
       },
+      target: None,
     }
   }
 }
@@ -135,6 +139,40 @@ impl Config {
     if let Some(ms) = verify.and_then(|v| v.get("timeout")).and_then(Value::as_u64) {
       self.verify.timeout_ms = ms;
     }
+    if let Some(target) = expanded.get("target") {
+      match target {
+        Value::Null => self.target = None,
+        Value::String(s) => {
+          let trimmed = s.trim();
+          self.target = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        },
+        _ => {},
+      }
+    }
+  }
+
+  /// Active target identifier, defaulting to [`TargetId::kadena`].
+  pub(crate) fn resolved_target_id(&self) -> TargetId {
+    match self.target.as_deref().map(str::trim) {
+      Some(s) if !s.is_empty() => {
+        let reg = TargetRegistry::with_builtins();
+        reg.resolve(s).map_or_else(|| TargetId::from(s), |p| p.id.clone())
+      },
+      _ => TargetId::kadena(),
+    }
+  }
+
+  /// Active [`TargetProfile`] resolved via [`TargetRegistry::with_builtins`].
+  pub(crate) fn target_profile(&self) -> TargetProfile {
+    let id = self.resolved_target_id();
+    TargetRegistry::with_builtins()
+      .resolve(id.as_str())
+      .cloned()
+      .unwrap_or_else(|| {
+        let mut profile = kadena_profile();
+        profile.id = id;
+        profile
+      })
   }
 }
 
@@ -189,5 +227,29 @@ mod tests {
     assert_eq!(options.solver.timeout_ms, 500);
     c.update(&serde_json::json!({"verify.solverPath": ""}));
     assert_eq!(c.verify.options().solver.program, std::path::PathBuf::from("cvc5"));
+  }
+
+  #[test]
+  fn target_setting_defaults_to_kadena_and_updates() {
+    let mut c = Config::default();
+    assert_eq!(c.target, None);
+    assert_eq!(c.resolved_target_id(), TargetId::kadena());
+    assert_eq!(c.target_profile().id, TargetId::kadena());
+
+    c.update(&serde_json::json!({"target": "midnight"}));
+    assert_eq!(c.target.as_deref(), Some("midnight"));
+    assert_eq!(c.resolved_target_id(), TargetId::midnight());
+    assert!(c.target_profile().privacy_taint);
+
+    c.update(&serde_json::json!({"target": ""}));
+    assert_eq!(c.target, None);
+    assert_eq!(c.resolved_target_id(), TargetId::kadena());
+
+    c.update(&serde_json::json!({"target": "kadena-zk"}));
+    assert_eq!(c.resolved_target_id(), TargetId::kadena_zk());
+
+    c.update(&serde_json::json!({"target": null}));
+    assert_eq!(c.target, None);
+    assert_eq!(c.resolved_target_id(), TargetId::kadena());
   }
 }

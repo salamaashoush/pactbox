@@ -7,8 +7,8 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use kda_pact_db::{MemoryDb, PactDb, TxId, WriteSemantics};
-use kda_pact_ir::{HostApply, HostNativeId, Locations, LowerError, LowerErrorKind, SourceName, Span};
+use kda_pact_db::{MemoryDb, PactDb, StoredModule, TxId, WriteSemantics};
+use kda_pact_ir::{HostApply, HostNativeId, Locations, LowerError, LowerErrorKind, ModuleData, SourceName, Span};
 use kda_pact_network::ChainId;
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::parse;
@@ -48,6 +48,10 @@ pub struct ReplConfig {
   pub database: Arc<dyn Database>,
   /// Each package's directory by name, for `(load "@name/...")`.
   pub packages: BTreeMap<String, String>,
+  /// Seed the virtual `zk` standard library module into the session's database.
+  pub zk_stdlib: bool,
+  /// Permit direct and mutual recursion in `defun`s (non-consensus opt-in).
+  pub allow_recursion: bool,
 }
 
 impl ReplConfig {
@@ -57,6 +61,20 @@ impl ReplConfig {
   pub fn with_gas_report(mut self) -> Self {
     self.gas_model = GasModel::Table;
     self.gas_limit.get_or_insert(u64::MAX);
+    self
+  }
+
+  /// Seeds the virtual `zk` standard library module into the session's database.
+  #[must_use]
+  pub fn with_zk_stdlib(mut self, enabled: bool) -> Self {
+    self.zk_stdlib = enabled;
+    self
+  }
+
+  /// Permits direct and mutual recursion in `defun`s for this session.
+  #[must_use]
+  pub fn with_allow_recursion(mut self, enabled: bool) -> Self {
+    self.allow_recursion = enabled;
     self
   }
 }
@@ -88,6 +106,8 @@ impl Default for ReplConfig {
       files: Arc::new(Disk),
       database: Arc::new(InMemory),
       packages: BTreeMap::new(),
+      zk_stdlib: false,
+      allow_recursion: false,
     }
   }
 }
@@ -250,6 +270,7 @@ impl Host {
     env.code_sizes = CodeSizes::Repl;
     env.gas_limit = self.config.gas_limit.map(|g| g.saturating_mul(1000));
     env.flags = self.config.flags;
+    env.allow_recursion = self.config.allow_recursion;
     env
   }
 
@@ -259,7 +280,10 @@ impl Host {
     self.machine_over(self.config.database.open())
   }
 
-  fn machine_over(&self, db: Box<dyn PactDb>) -> Machine {
+  fn machine_over(&self, mut db: Box<dyn PactDb>) -> Machine {
+    if self.config.zk_stdlib {
+      seed_zk_stdlib(db.as_mut());
+    }
     let mut m = Machine::new(db, self.default_env());
     if let Some(me) = self.me.upgrade() {
       m.set_host(me);
@@ -661,6 +685,23 @@ pub(crate) fn resolve(current: &str, path: &str, packages: &BTreeMap<String, Str
     Some(dir) if !dir.as_os_str().is_empty() => dir.join(p).to_string_lossy().into_owned(),
     _ => path.to_owned(),
   }
+}
+
+/// Seeds the virtual `zk` standard library module into `db` if it is not
+/// already present.
+fn seed_zk_stdlib(db: &mut dyn PactDb) {
+  let Some(module) = crate::check::zk_stdlib_ir_module() else {
+    return;
+  };
+  if db.read_module(&module.name).ok().flatten().is_some() {
+    return;
+  }
+  let stored = Arc::new(StoredModule {
+    module: ModuleData::Module(module),
+    deps: BTreeMap::new(),
+  });
+  let _ = db.write_module(stored.name(), stored.clone());
+  let _ = db.write_module_source(stored.name(), stored.hash(), kda_pact_target::ZK_MODULE_SOURCE.into());
 }
 
 /// What tracing a form's value shows; nothing for unit.

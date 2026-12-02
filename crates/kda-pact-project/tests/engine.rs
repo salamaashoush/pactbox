@@ -8,7 +8,7 @@ use kda_chainweb_version::ChainId;
 use kda_pact_api::{Command, CommandResult};
 use kda_pact_project::{
   Engine, Journal, KeyRing, Manifest, Next, Plan, PlanInput, PlanOptions, ProjectFiles, Record, Request, Response,
-  dev_accounts,
+  SourceFile, Status, dev_accounts,
 };
 use kda_pact_value::Time;
 
@@ -116,4 +116,106 @@ fn a_prepared_command_the_chain_lacks_is_sent_again_unchanged() {
     panic!("expected a poll for it");
   };
   assert_eq!(keys, vec![command.hash]);
+}
+
+const ZK_CONTRACT: &str = r#"(module vault GOVERNANCE
+  (defcap GOVERNANCE () true)
+  (defun commit-secret:integer (nonce:integer)
+    (zk.commit (zk.witness "secret") nonce))
+)
+"#;
+
+#[test]
+fn remote_deploy_refuses_raw_zk_contract() {
+  let manifest_text = r#"
+[project]
+name = "vault"
+namespace = "free"
+contracts = ["pact/vault.pact"]
+
+[networks.testnet]
+url = "https://api.testnet.chainweb.com"
+network-id = "testnet04"
+chains = [0]
+namespace = "free"
+gas-payer = { account = "k:payer", signer = "payer" }
+
+[networks.testnet.signers]
+payer = { env = "TESTNET_KEY", public = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" }
+"#;
+  let manifest = Manifest::parse("pact.toml", manifest_text).unwrap();
+  let net = manifest.networks.get("testnet").unwrap();
+  let keys = KeyRing::load("vault", net, true, false, &|_| None, &|_, _| {
+    Err("no keystore".to_owned())
+  })
+  .unwrap();
+  let files = ProjectFiles {
+    root: std::env::temp_dir(),
+    manifest,
+    contracts: vec![SourceFile {
+      path: "pact/vault.pact".to_owned(),
+      text: ZK_CONTRACT.to_owned(),
+    }],
+    steps: BTreeMap::new(),
+  };
+  let plan = Plan::build(&files, "testnet", &keys, PlanOptions::default(), PlanInput::default()).unwrap();
+  let mut engine = Engine::new(plan, Journal::default(), false, now());
+  let Next::Done(report) = engine.next(now()) else {
+    panic!("expected immediate refusal before any remote RPC");
+  };
+  assert!(!report.ok());
+  assert_eq!(report.outcomes.len(), 1);
+  let outcome = &report.outcomes[0];
+  assert_eq!(outcome.step, "pact/vault.pact");
+  assert_eq!(outcome.status, Status::Refused);
+  assert!(outcome.detail.contains("zk.*"), "{}", outcome.detail);
+  assert!(
+    outcome.detail.contains("pact build --target kadena"),
+    "{}",
+    outcome.detail
+  );
+}
+
+#[test]
+fn local_deploy_is_not_blocked_by_remote_zk_guard() {
+  let manifest_text = r#"
+[project]
+name = "vault"
+namespace = "free"
+contracts = ["pact/vault.pact"]
+
+[networks.local]
+chains = 1
+namespace = "free"
+"#;
+  let manifest = Manifest::parse("pact.toml", manifest_text).unwrap();
+  let net = manifest.networks.get("local").unwrap();
+  let mut keys = KeyRing::load("vault", net, false, false, &|_| None, &|_, _| {
+    Err("no keystore".to_owned())
+  })
+  .unwrap();
+  for a in dev_accounts("vault", net) {
+    keys.insert(a.name.clone(), a.key());
+  }
+  let files = ProjectFiles {
+    root: std::env::temp_dir(),
+    manifest,
+    contracts: vec![SourceFile {
+      path: "pact/vault.pact".to_owned(),
+      text: ZK_CONTRACT.to_owned(),
+    }],
+    steps: BTreeMap::new(),
+  };
+  let plan = Plan::build(&files, "local", &keys, PlanOptions::default(), PlanInput::default()).unwrap();
+  let mut engine = Engine::new(plan, Journal::default(), false, now());
+  // On a local network, Engine proceeds into normal binding (not the remote ZK refusal).
+  if let Next::Done(report) = engine.next(now()) {
+    for outcome in &report.outcomes {
+      assert!(
+        !outcome.detail.contains("pact build --target kadena"),
+        "local deploy should not trigger remote ZK guard: {}",
+        outcome.detail
+      );
+    }
+  }
 }
