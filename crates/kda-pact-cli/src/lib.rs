@@ -8,6 +8,7 @@ mod check;
 mod codegen;
 mod deploy;
 mod dev;
+mod devnet;
 mod fmt;
 mod interactive;
 mod key;
@@ -94,6 +95,11 @@ enum Command {
   /// Start the project's local network, deploy the project to it, and
   /// redeploy whenever a project file changes.
   Dev(dev::DevArgs),
+  /// Manage local Chainweb devnet instances: start (foreground or detached),
+  /// stop, restart, inspect status, follow logs, reset, mine, and control
+  /// snapshots or block time.
+  #[command(subcommand)]
+  Devnet(devnet::DevnetCommand),
   /// Write TypeScript for the project's modules and the dependency
   /// modules `[codegen]` lists, for the JavaScript client.
   Codegen(codegen::CodegenArgs),
@@ -200,7 +206,7 @@ struct ServerArgs {
   no_header_stream: bool,
 }
 
-fn parse_mining(spec: &str) -> Result<MiningMode, String> {
+pub(crate) fn parse_mining(spec: &str) -> Result<MiningMode, String> {
   match spec {
     "on-demand" => Ok(MiningMode::OnDemand(MiningPolicy::devnet())),
     "manual" => Ok(MiningMode::Manual),
@@ -235,7 +241,7 @@ pub(crate) struct SessionArgs {
   genesis: bool,
 }
 
-fn parse_graph(spec: &str) -> Result<ChainGraph, String> {
+pub(crate) fn parse_graph(spec: &str) -> Result<ChainGraph, String> {
   ChainGraph::parse(spec)
     .ok_or_else(|| "expected 1, 2, 3, 10 or 20, or singleton, pair, triangle, petersen or twenty".to_owned())
 }
@@ -384,6 +390,7 @@ fn dispatch(cli: Cli) -> ExitCode {
     Command::Keygen(args) => keygen::run(&args),
     Command::New(args) => new::run(&args),
     Command::Dev(args) => dev::run(&args, style),
+    Command::Devnet(command) => devnet::run(&command, style),
     Command::Deploy(args) => deploy::run(&args, style),
     Command::Codegen(args) => codegen::run(&args),
     Command::Add(args) => package::add(&args),

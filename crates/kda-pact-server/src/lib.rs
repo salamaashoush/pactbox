@@ -310,6 +310,29 @@ pub fn serve_node_blocking(config: &NodeConfig) -> Result<(), ServerError> {
     })
 }
 
+/// Binds and serves a development network (with `/dev/*` control routes
+/// mounted alongside Chainweb's service API and optional indexer), calling
+/// `on_bound` once the TCP listener is ready and serving until terminated.
+///
+/// # Errors
+///
+/// See [`Server::bind_dev_node`] and [`Server::run`].
+pub fn serve_dev_node_blocking<F>(config: &NodeConfig, log: AccessLog, on_bound: F) -> Result<(), ServerError>
+where
+  F: FnOnce(SocketAddr),
+{
+  tokio::runtime::Builder::new_multi_thread()
+    .enable_all()
+    .build()
+    .map_err(ServerError::Io)?
+    .block_on(async {
+      let (server, _events) = Server::bind_dev_node(config, log).await?;
+      let addr = server.local_addr().map_err(ServerError::Io)?;
+      on_bound(addr);
+      server.run().await
+    })
+}
+
 /// Binds a network of chains as [`Server::bind_node_logging`] does and
 /// serves it on a thread of its own, for a caller that goes on to use it,
 /// as `pact dev` does; the address it listens on.

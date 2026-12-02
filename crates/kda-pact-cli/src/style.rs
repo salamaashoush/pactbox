@@ -32,9 +32,13 @@ impl Style {
     }
   }
 
+  pub(crate) const fn plain_uncolored() -> Self {
+    Self { out: false, err: false }
+  }
+
   #[cfg(test)]
   pub(crate) fn plain() -> Self {
-    Self { out: false, err: false }
+    Self::plain_uncolored()
   }
 
   /// For stderr.
@@ -72,5 +76,9 @@ impl Style {
 
   pub(crate) fn dim(self, text: &str) -> String {
     paint(self.out, DIM, text)
+  }
+
+  pub(crate) const fn colors_stdout(self) -> bool {
+    self.out
   }
 }

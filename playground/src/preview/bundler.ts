@@ -225,9 +225,10 @@ const SDK_BRIDGES: Readonly<Record<string, string>> = {
     export default m.network;
   `,
   "virtual:pact-toolbox/dev-wallet": `
-    export const devAccounts = [];
-    export const devEndpoint = "";
-    export const devNetworkId = "";
+    const m = window.parent.__PACT_PREVIEW_SDK__.getVirtualNetwork();
+    export const devAccounts = m.accounts;
+    export const devEndpoint = m.network.url;
+    export const devNetworkId = m.network.id;
     export function mountDevWallet() {}
     export function PactDevWallet() { return null; }
     export default PactDevWallet;

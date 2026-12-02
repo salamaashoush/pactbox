@@ -3772,7 +3772,12 @@ function Playground() {
                           accounts={signers()}
                           account={account()}
                           call={callOn}
-                          peek={(request) => session.call("call", [request])}
+                          peek={(request) => {
+                            const rt = remoteTargetOf(untrack(target));
+                            return rt !== undefined
+                              ? remoteCall(session, activeQuicksignWallet(), rt, request)
+                              : session.call("call", [request]);
+                          }}
                           onShowTransaction={showTransaction}
                           rerun={pages().get(tab.id)?.rerun}
                         />

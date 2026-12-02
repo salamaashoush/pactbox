@@ -1,0 +1,218 @@
+//! Integration tests for `pact devnet` lifecycle & control commands and
+//! `pact dev --network` CLI overrides (`--port`, `--indexer`, `--logs`).
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn scratch(tag: &str) -> std::io::Result<PathBuf> {
+  let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+  let dir = std::env::temp_dir().join(format!("pact-devnet-test-{tag}-{}-{id}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir)?;
+  Ok(dir)
+}
+
+fn pact(args: &[&str], dir: &Path, home: &Path) -> Output {
+  match Command::new(env!("CARGO_BIN_EXE_pact"))
+    .args(args)
+    .current_dir(dir)
+    .env("NO_COLOR", "1")
+    .env("PACT_HOME", home)
+    .stdin(Stdio::null())
+    .output()
+  {
+    Ok(o) => o,
+    Err(e) => panic!("failed to run pact: {e}"),
+  }
+}
+
+struct Stop(Child);
+
+impl Drop for Stop {
+  fn drop(&mut self) {
+    let _ = self.0.kill();
+    let _ = self.0.wait();
+  }
+}
+
+struct CleanupDevnet {
+  name: String,
+  dir: PathBuf,
+  home: PathBuf,
+}
+
+impl Drop for CleanupDevnet {
+  fn drop(&mut self) {
+    let _ = Command::new(env!("CARGO_BIN_EXE_pact"))
+      .args(["devnet", "stop", "--name", &self.name])
+      .current_dir(&self.dir)
+      .env("NO_COLOR", "1")
+      .env("PACT_HOME", &self.home)
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .status();
+  }
+}
+
+#[test]
+fn devnet_detached_lifecycle_mine_snapshot_time_logs_and_reset() {
+  let dir = scratch("lifecycle").unwrap();
+  let home = dir.join("pact-home");
+  let _guard = CleanupDevnet {
+    name: "ci".to_owned(),
+    dir: dir.clone(),
+    home: home.clone(),
+  };
+
+  // 1. Start detached 2-chain devnet on an ephemeral port with indexer enabled by default.
+  let start = pact(
+    &[
+      "devnet", "start", "--detach", "--name", "ci", "--chains", "2", "--port", "0",
+    ],
+    &dir,
+    &home,
+  );
+  let stdout = String::from_utf8_lossy(&start.stdout);
+  let stderr = String::from_utf8_lossy(&start.stderr);
+  assert!(
+    start.status.success(),
+    "start failed:\nstdout: {stdout}\nstderr: {stderr}"
+  );
+  assert!(
+    stdout.contains("Devnet running: ci (2 chains, `development`"),
+    "{stdout}"
+  );
+  assert!(stdout.contains("Indexer"), "{stdout}");
+
+  // 2. Starting the same name again while running must fail cleanly.
+  let dup = pact(
+    &["devnet", "start", "--detach", "--name", "ci", "--port", "0"],
+    &dir,
+    &home,
+  );
+  assert!(!dup.status.success());
+  assert!(
+    String::from_utf8_lossy(&dup.stderr).contains("already running"),
+    "{}",
+    String::from_utf8_lossy(&dup.stderr)
+  );
+
+  // 3. Status JSON reports running, live cut height, and GraphQL endpoint.
+  let st = pact(&["devnet", "status", "--name", "ci", "--json"], &dir, &home);
+  assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
+  let parsed: serde_json::Value = serde_json::from_slice(&st.stdout).unwrap();
+  let entry = &parsed["devnets"][0];
+  assert_eq!(entry["name"], "ci");
+  assert_eq!(entry["running"], true);
+  assert_eq!(entry["chains"], 2);
+  assert!(entry["graphql"].as_str().unwrap_or("").ends_with("/graphql"));
+  let h0 = entry["height"].as_u64().unwrap_or(0);
+
+  // 4. Mine 2 rounds via `pact devnet mine`.
+  let mine = pact(&["devnet", "mine", "2", "--name", "ci"], &dir, &home);
+  assert!(mine.status.success(), "{}", String::from_utf8_lossy(&mine.stderr));
+  assert!(String::from_utf8_lossy(&mine.stdout).contains("Mined 2 blocks across 2 chains"));
+
+  let st2 = pact(&["devnet", "status", "--name", "ci", "--json"], &dir, &home);
+  let parsed2: serde_json::Value = serde_json::from_slice(&st2.stdout).unwrap();
+  let h1 = parsed2["devnets"][0]["height"].as_u64().unwrap_or(0);
+  assert!(h1 > h0, "expected height to advance after mine ({h0} -> {h1})");
+
+  // 5. Snapshot, advance time, and revert.
+  let snap = pact(&["devnet", "snapshot", "--name", "ci"], &dir, &home);
+  assert!(snap.status.success(), "{}", String::from_utf8_lossy(&snap.stderr));
+  let snap_out = String::from_utf8_lossy(&snap.stdout);
+  let snap_id = snap_out
+    .trim()
+    .strip_prefix("Snapshot ")
+    .expect("expected `Snapshot <id>`");
+
+  let tm = pact(&["devnet", "time", "--advance", "60", "--name", "ci"], &dir, &home);
+  assert!(tm.status.success(), "{}", String::from_utf8_lossy(&tm.stderr));
+  assert!(String::from_utf8_lossy(&tm.stdout).contains("Devnet clock:"));
+
+  let rev = pact(&["devnet", "revert", snap_id, "--name", "ci"], &dir, &home);
+  assert!(rev.status.success(), "{}", String::from_utf8_lossy(&rev.stderr));
+  assert!(String::from_utf8_lossy(&rev.stdout).contains("Reverted to snapshot"));
+
+  // 6. Logs contain the startup banner and pretty condensed request lines.
+  let logs = pact(&["devnet", "logs", "--name", "ci", "-n", "100"], &dir, &home);
+  assert!(logs.status.success(), "{}", String::from_utf8_lossy(&logs.stderr));
+  let log_text = String::from_utf8_lossy(&logs.stdout);
+  assert!(log_text.contains("Devnet running: ci"), "{log_text}");
+  assert!(log_text.contains("/make-blocks"), "{log_text}");
+
+  // 7. Stop and reset cleanly remove the process and instance directory.
+  let stop = pact(&["devnet", "stop", "--name", "ci"], &dir, &home);
+  assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+  assert!(String::from_utf8_lossy(&stop.stdout).contains("Stopped devnet"));
+
+  let reset = pact(&["devnet", "reset", "--name", "ci"], &dir, &home);
+  assert!(reset.status.success(), "{}", String::from_utf8_lossy(&reset.stderr));
+  assert!(!home.join("devnet").join("ci").exists());
+}
+
+#[test]
+fn dev_supports_port_indexer_and_pretty_logs_overrides() {
+  let dir = scratch("dev-flags").unwrap();
+  let home = dir.join("pact-home");
+  let project = dir.join("demo");
+  let init = pact(&["new", "demo", "--contracts", "--no-git"], &dir, &home);
+  assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+
+  // Keep manifest fast (1 chain), and override port + indexer + logs on CLI.
+  let manifest_path = project.join("pact.toml");
+  let text = std::fs::read_to_string(&manifest_path).unwrap();
+  std::fs::write(&manifest_path, text.replace("chains = \"petersen\"", "chains = 1")).unwrap();
+
+  let mut child = Stop(
+    Command::new(env!("CARGO_BIN_EXE_pact"))
+      .args(["dev", "--network", "local", "--port", "0", "--indexer", "--logs"])
+      .current_dir(&project)
+      .env("NO_COLOR", "1")
+      .env("PACT_HOME", &home)
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::inherit())
+      .spawn()
+      .unwrap(),
+  );
+
+  let stdout = child.0.stdout.take().unwrap();
+  let mut reader = BufReader::new(stdout);
+  let mut line = String::new();
+  let deadline = Instant::now() + Duration::from_secs(15);
+  let mut saw_graphql = false;
+  let mut saw_watching = false;
+  while Instant::now() < deadline {
+    line.clear();
+    if reader.read_line(&mut line).unwrap() == 0 {
+      break;
+    }
+    if line.contains("GraphQL at http://127.0.0.1:") {
+      saw_graphql = true;
+    }
+    if line.contains("Watching for changes") {
+      saw_watching = true;
+      break;
+    }
+  }
+  assert!(saw_graphql, "expected --indexer to print GraphQL URL");
+  assert!(saw_watching, "expected pact dev to reach watching state");
+
+  // `.pact/dev.json` must record the GraphQL indexer URL and `.pact/devnet.log` must exist.
+  let dev_json: serde_json::Value =
+    serde_json::from_str(&std::fs::read_to_string(project.join(".pact/dev.json")).unwrap()).unwrap();
+  assert!(dev_json["graphql"].as_str().unwrap_or("").ends_with("/graphql"));
+  let log_text = std::fs::read_to_string(project.join(".pact/devnet.log")).unwrap();
+  assert!(
+    log_text.contains("ch 0"),
+    "expected pretty request logs in .pact/devnet.log:\n{log_text}"
+  );
+}
