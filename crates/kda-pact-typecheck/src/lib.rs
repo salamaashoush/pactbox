@@ -125,6 +125,9 @@ struct Pending {
 #[derive(Clone, Debug)]
 enum Entry {
   InProgress,
+  /// A recursive `defun` currently being inferred in its SCC, bound
+  /// monomorphically until the whole SCC is generalised.
+  Rec(Ty),
   Done(Arc<Scheme>),
 }
 

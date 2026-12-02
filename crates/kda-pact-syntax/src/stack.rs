@@ -32,6 +32,16 @@ thread_local! {
   static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(target_family = "wasm")]
+struct DepthGuard;
+
+#[cfg(target_family = "wasm")]
+impl Drop for DepthGuard {
+  fn drop(&mut self) {
+    DEPTH.set(DEPTH.get().saturating_sub(1));
+  }
+}
+
 /// Runs `f` one level deeper.
 ///
 /// # Panics
@@ -45,7 +55,6 @@ pub fn grow_by<R>(_red_zone: usize, _segment: usize, f: impl FnOnce() -> R) -> R
     "nesting deeper than {DEPTH_LIMIT} levels exceeds the browser's stack"
   );
   DEPTH.set(depth);
-  let result = f();
-  DEPTH.set(depth - 1);
-  result
+  let _guard = DepthGuard;
+  f()
 }

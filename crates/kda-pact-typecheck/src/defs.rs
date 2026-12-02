@@ -3,11 +3,12 @@
 //! module is inferred when first referenced, its diagnostics left to the
 //! check of its own module.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kda_pact_ir::{
   Arg, Body, CapMeta, ConstValue, Def, DefCap, DefConst, DefPact, Defun, Expr, ExprId, IfDef, Interface, ManagedMeta,
-  Module, ModuleData, Span, Step,
+  Module, ModuleData, Name, NameKind, Span, Step,
 };
 use kda_pact_value::{ModuleHash, ModuleName, PactValue, Text, Type};
 
@@ -15,6 +16,13 @@ use crate::expr::{Cx, PactCx};
 use crate::natives::interface_names;
 use crate::ty::{Kind, ModRef, Printer, Row, Scheme, Ty};
 use crate::{Checker, Entry, LocalType, Related, Report, Signature};
+
+struct SccMember {
+  key: (ModuleName, ModuleHash, Text),
+  args: Vec<Ty>,
+  ret: Ty,
+  fun_ty: Ty,
+}
 
 /// The expression a function's body evaluates: the body inside the
 /// lambda lowering wraps it in.
@@ -36,8 +44,8 @@ impl Checker<'_> {
     // reporting; checking it infers them again.
     self.schemes.retain(|(name, _, _), _| name != &module.name);
     let mut signatures = Vec::new();
-    for def in &module.defs {
-      if let Some(scheme) = self.def_scheme(&module.name, &module.hash, def) {
+    for (idx, def) in module.defs.iter().enumerate() {
+      if let Some(scheme) = self.def_scheme_in(module, idx) {
         signatures.push(signature(def.name(), &scheme.ty));
       }
     }
@@ -86,11 +94,96 @@ impl Checker<'_> {
     out
   }
 
+  fn def_scheme_in(&mut self, module: &Module, def_idx: usize) -> Option<Arc<Scheme>> {
+    let def = &module.defs[def_idx];
+    let key = (module.name.clone(), module.hash.clone(), Text::from(def.name()));
+    match self.schemes.get(&key) {
+      Some(Entry::Done(s)) => return Some(s.clone()),
+      Some(Entry::InProgress | Entry::Rec(_)) => return None,
+      None => {},
+    }
+    if let Some(scc) = cyclic_defun_scc(module, def_idx) {
+      self.infer_defun_scc(module, &scc);
+      return match self.schemes.get(&key) {
+        Some(Entry::Done(s)) => Some(s.clone()),
+        _ => None,
+      };
+    }
+    self.def_scheme(&module.name, &module.hash, def)
+  }
+
+  fn infer_defun_scc(&mut self, module: &Module, scc: &[usize]) {
+    let outer_pending = std::mem::take(&mut self.pending);
+    let outer_locals = std::mem::take(&mut self.pending_locals);
+    let reporting = self.target.as_ref().is_some_and(|m| m.name == module.name);
+    let outer_reporting = std::mem::replace(&mut self.reporting, reporting);
+
+    let mut members = Vec::with_capacity(scc.len());
+    for &idx in scc {
+      let Def::Defun(d) = &module.defs[idx] else {
+        continue;
+      };
+      let args: Vec<Ty> = d.args.iter().map(|a| self.arg_type(a)).collect();
+      let ret = match &d.spec.ty {
+        Some(t) => self.lift(t),
+        None => self.vars.fresh(),
+      };
+      let fun_ty = Ty::fun(args.clone(), ret.clone());
+      let key = (module.name.clone(), module.hash.clone(), d.spec.name.clone());
+      self.schemes.insert(key.clone(), Entry::Rec(fun_ty.clone()));
+      members.push(SccMember { key, args, ret, fun_ty });
+    }
+
+    for (&idx, member) in scc.iter().zip(&members) {
+      let Def::Defun(d) = &module.defs[idx] else {
+        continue;
+      };
+      let mut cx = Cx {
+        body: &d.body,
+        locals: member.args.clone(),
+        pact: None,
+      };
+      let body = function_body(&d.body);
+      if d.spec.ty.is_some() {
+        self.check(&mut cx, body, &member.ret);
+      } else {
+        let found = self.infer(&mut cx, body);
+        self.unify_at(&member.ret, &found, &cx.span(body));
+      }
+    }
+
+    let fun_tys: Vec<Ty> = members.iter().map(|m| m.fun_ty.clone()).collect();
+    let schemes = self.generalize_group(&fun_tys);
+
+    if reporting {
+      let recorded = std::mem::take(&mut self.pending_locals);
+      for (name, value_span, raw_ty) in recorded {
+        let resolved = self.vars.zonk(&raw_ty);
+        let fixed = resolved.ground();
+        let ty = Printer::default().ty(&resolved);
+        self.locals.push(LocalType {
+          name,
+          value_span,
+          ty,
+          fixed,
+        });
+      }
+    }
+
+    self.reporting = outer_reporting;
+    self.pending_locals = outer_locals;
+    self.pending = outer_pending;
+
+    for (member, scheme) in members.into_iter().zip(schemes) {
+      self.schemes.insert(member.key, Entry::Done(Arc::new(scheme)));
+    }
+  }
+
   fn def_scheme(&mut self, module: &ModuleName, hash: &ModuleHash, def: &Def) -> Option<Arc<Scheme>> {
     let key = (module.clone(), hash.clone(), Text::from(def.name()));
     match self.schemes.get(&key) {
       Some(Entry::Done(s)) => return Some(s.clone()),
-      Some(Entry::InProgress) => return None,
+      Some(Entry::InProgress | Entry::Rec(_)) => return None,
       None => {},
     }
     self.schemes.insert(key.clone(), Entry::InProgress);
@@ -283,10 +376,14 @@ impl Checker<'_> {
   pub(crate) fn top_level(&mut self, module: &ModuleName, name: &str, span: &Span, step: Option<usize>) -> Ty {
     match self.module_data(module) {
       Some(ModuleData::Module(m)) => {
-        let Some(def) = m.defs.iter().find(|d| d.name() == name) else {
+        let key = (m.name.clone(), m.hash.clone(), Text::from(name));
+        if let Some(Entry::Rec(ty)) = self.schemes.get(&key) {
+          return ty.clone();
+        }
+        let Some(idx) = m.defs.iter().position(|d| d.name() == name) else {
           return Ty::Dyn;
         };
-        let Some(scheme) = self.def_scheme(&m.name, &m.hash, def) else {
+        let Some(scheme) = self.def_scheme_in(&m, idx) else {
           return Ty::Dyn;
         };
         match (self.instantiate_at(&scheme, span, step), step) {
@@ -446,4 +543,87 @@ fn signature(name: &str, ty: &Ty) -> Signature {
     params,
     result,
   }
+}
+
+/// Returns the sorted `module.defs` indices of the strongly connected
+/// component of `Def::Defun`s containing `target_idx` if `target_idx`
+/// lies on at least one intra-module `Defun` cycle, or `None` otherwise.
+fn cyclic_defun_scc(module: &Module, target_idx: usize) -> Option<Vec<usize>> {
+  if !matches!(module.defs.get(target_idx), Some(Def::Defun(_))) {
+    return None;
+  }
+  let mut defun_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+  for (idx, def) in module.defs.iter().enumerate() {
+    if matches!(def, Def::Defun(_)) {
+      defun_by_name.insert(def.name(), idx);
+    }
+  }
+  let calls_of = |idx: usize| -> Vec<usize> {
+    let Def::Defun(d) = &module.defs[idx] else {
+      return Vec::new();
+    };
+    let mut edges = Vec::new();
+    let len = u32::try_from(d.body.len()).unwrap_or(u32::MAX);
+    for i in 0..len {
+      if let Expr::Var(Name {
+        text,
+        kind: NameKind::TopLevel(mod_name, hash),
+      }) = d.body.expr(ExprId(i))
+        && mod_name == &module.name
+        && hash == &module.hash
+        && let Some(&callee) = defun_by_name.get(&**text)
+        && !edges.contains(&callee)
+      {
+        edges.push(callee);
+      }
+    }
+    edges
+  };
+
+  let mut fwd: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+  let mut visited = BTreeSet::new();
+  let mut stack = Vec::new();
+  let start_edges = calls_of(target_idx);
+  for &next in &start_edges {
+    if visited.insert(next) {
+      stack.push(next);
+    }
+  }
+  fwd.insert(target_idx, start_edges);
+  while let Some(u) = stack.pop() {
+    let edges = fwd.entry(u).or_insert_with(|| calls_of(u)).clone();
+    for next in edges {
+      if visited.insert(next) {
+        stack.push(next);
+      }
+    }
+  }
+  if !visited.contains(&target_idx) {
+    return None;
+  }
+
+  let mut rev: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+  for &u in &visited {
+    if let Some(edges) = fwd.get(&u) {
+      for &v in edges {
+        if visited.contains(&v) {
+          rev.entry(v).or_default().push(u);
+        }
+      }
+    }
+  }
+
+  let mut scc_set = BTreeSet::new();
+  let mut bwd_stack = vec![target_idx];
+  scc_set.insert(target_idx);
+  while let Some(u) = bwd_stack.pop() {
+    if let Some(preds) = rev.get(&u) {
+      for &p in preds {
+        if scc_set.insert(p) {
+          bwd_stack.push(p);
+        }
+      }
+    }
+  }
+  Some(scc_set.into_iter().collect())
 }

@@ -1150,17 +1150,32 @@ impl Machine {
     let reentrant = !env.ctx.reentrant.is_empty()
       && env.ctx.reentrant.contains(&frame.name.module)
       && !self.flag(Flag::DisableReentrancyCheck);
-    let recursing = self
-      .state
-      .stack
-      .iter()
-      .any(|f| f.name.name == frame.name.name && f.name.module == frame.name.module);
-    if recursing {
-      let site = frame.span;
-      return called_from(
-        &site,
-        self.fail(span, EvalError::RuntimeRecursionDetected(qualified(&frame.name))),
-      );
+    if self.env.allow_recursion && frame.kind == FrameKind::Defun {
+      if self.state.stack.len() >= self.env.max_call_depth as usize {
+        let site = frame.span;
+        return called_from(
+          &site,
+          self.fail(
+            span,
+            EvalError::MaxCallDepthExceeded {
+              limit: self.env.max_call_depth,
+            },
+          ),
+        );
+      }
+    } else {
+      let recursing = self
+        .state
+        .stack
+        .iter()
+        .any(|f| f.name.name == frame.name.name && f.name.module == frame.name.module);
+      if recursing {
+        let site = frame.span;
+        return called_from(
+          &site,
+          self.fail(span, EvalError::RuntimeRecursionDetected(qualified(&frame.name))),
+        );
+      }
     }
     if let Some(c) = &self.coverage
       && let Some(def) = self.state.loaded.defs.get(&frame.name)
@@ -1638,4 +1653,64 @@ pub(crate) fn builtin_by_name(name: &str, flags: crate::env::Flags) -> Option<Bu
       )
       && !(flags.has(Flag::DisablePact51) && matches!(b, B::HashPoseidon | B::HashKeccak256))
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use kda_pact_db::{MemoryDb, WriteSemantics};
+  use kda_pact_ir::Locations;
+  use kda_pact_value::Hash;
+
+  use super::Machine;
+  use crate::env::TxEnv;
+  use crate::state::{MergeMemo, State};
+
+  #[test]
+  fn recursive_code_cache_prunes_with_zero_rc_leak() {
+    let mut env = TxEnv::new(Hash(Vec::new().into()));
+    env.allow_recursion = true;
+    let mut m = Machine::new(Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Line)), env);
+
+    // Evaluate both self-recursive and mutually recursive modules so
+    // `Code.resolved` caches recursive call sites.
+    let src = r"(module math g
+      (defcap g () true)
+      (defun fact:integer (n:integer)
+        (if (<= n 1) 1 (* n (fact (- n 1))))))
+    (module parity g
+      (defcap g () true)
+      (defun is-even:bool (n:integer)
+        (if (= n 0) true (is-odd (- n 1))))
+      (defun is-odd:bool (n:integer)
+        (if (= n 0) false (is-even (- n 1)))))
+    (math.fact 6)
+    (parity.is-even 6)";
+    if let Err(e) = m.run_program(src) {
+      panic!("recursive program failed: {e}");
+    }
+
+    let weaks = m.code.weak_codes();
+    assert!(!weaks.is_empty(), "expected compiled recursive bodies in CodeCache");
+    for w in &weaks {
+      // Only CodeCache should hold a strong Rc<Code>; Resolved.defs must use Weak<Code>.
+      assert_eq!(
+        w.strong_count(),
+        1,
+        "unexpected strong reference cycle on cached recursive Code"
+      );
+    }
+
+    // Release external references to the modules (DB, loaded state, merge memo)
+    // and prune CodeCache. Clearing `Code.resolved` before `retain` must allow
+    // every cached `Rc<Code>` to drop cleanly.
+    m.db = Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Line));
+    m.state = State::default();
+    m.merges = MergeMemo::default();
+    m.code.prune();
+
+    for w in &weaks {
+      assert_eq!(w.strong_count(), 0, "Rc<Code> leaked after CodeCache::prune()");
+      assert!(w.upgrade().is_none(), "Weak<Code> should not upgrade after prune");
+    }
+  }
 }

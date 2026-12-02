@@ -172,6 +172,7 @@ impl fmt::Display for EvalError {
       E::ExpectedPactValue => f.write_str("Expected Pact Value, got closure or table reference"),
       E::PointNotOnCurve => f.write_str("Point lies outside of elliptic curve"),
       E::RuntimeRecursionDetected(q) => write!(f, "Recursion detected by the runtime. Recursing in function: {q}"),
+      E::MaxCallDepthExceeded { limit } => write!(f, "Maximum call depth ({limit}) exceeded"),
       E::SpvVerification(t) => write!(f, "SPV verification failure: {t}"),
       E::Continuation(t) => write!(f, "Continuation Error: {t}"),
       E::ExpectedBoolValue(v) => write!(f, "expected bool value, got {v}"),

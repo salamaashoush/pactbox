@@ -525,6 +525,106 @@ impl Checker<'_> {
     }
   }
 
+  /// Solves pending constraints jointly for a strongly connected group of
+  /// recursive definitions and quantifies each member over its free variables.
+  ///
+  /// Every member's free `(Tv, Kind)` is collected before generalising any
+  /// variable so that generalising an earlier member does not turn a shared
+  /// variable into `Slot::Generic` before a later member inspects it.
+  pub(crate) fn generalize_group(&mut self, tys: &[Ty]) -> Vec<Scheme> {
+    self.solve_pending();
+    let mut defaulted = false;
+    for p in &self.pending {
+      if let Constraint::Widen(from, to) = &p.constraint {
+        defaulted |= self.vars.trial(|v| v.unify(to, from));
+      }
+    }
+    if defaulted {
+      self.solve_pending();
+    }
+    let zonked: Vec<Ty> = tys.iter().map(|t| self.vars.zonk(t)).collect();
+    let all_pending: Vec<(Pending, Constraint, Vec<Tv>)> = std::mem::take(&mut self.pending)
+      .into_iter()
+      .map(|p| {
+        let zc = self.zonk_constraint(&p.constraint);
+        let mut cv = Vec::new();
+        zc.vars(&mut cv);
+        (p, zc, cv)
+      })
+      .collect();
+    let mut claimed = vec![false; all_pending.len()];
+    let mut member_vars: Vec<Vec<Tv>> = Vec::with_capacity(zonked.len());
+    let mut member_constraints: Vec<Vec<(&'static str, Constraint)>> = Vec::with_capacity(zonked.len());
+
+    for ty in &zonked {
+      let mut vars = Vec::new();
+      ty.vars(&mut vars);
+      let mut used = vec![false; all_pending.len()];
+      let mut constraints = Vec::new();
+      loop {
+        let mut added = false;
+        for (idx, (p, zc, cv)) in all_pending.iter().enumerate() {
+          if used[idx] {
+            continue;
+          }
+          if cv.iter().any(|v| vars.contains(v)) {
+            used[idx] = true;
+            claimed[idx] = true;
+            added = true;
+            for &v in cv {
+              if !vars.contains(&v) {
+                vars.push(v);
+              }
+            }
+            constraints.push((p.native, zc.clone()));
+          }
+        }
+        if !added {
+          break;
+        }
+      }
+      member_vars.push(vars);
+      member_constraints.push(constraints);
+    }
+
+    let ambiguous: Vec<Pending> = all_pending
+      .into_iter()
+      .zip(claimed)
+      .filter_map(|((p, _, _), is_claimed)| (!is_claimed).then_some(p))
+      .collect();
+    self.settle_ambiguous(ambiguous);
+
+    let member_free: Vec<Vec<(Tv, Kind)>> = member_vars
+      .iter()
+      .map(|vars| {
+        vars
+          .iter()
+          .filter_map(|&v| match self.vars.slot(v) {
+            crate::unify::Slot::Free(k) => Some((v, *k)),
+            _ => None,
+          })
+          .collect()
+      })
+      .collect();
+    for vars in &member_free {
+      for &(v, _) in vars {
+        let _ = self.vars.generalize(v);
+      }
+    }
+
+    zonked
+      .into_iter()
+      .zip(member_free)
+      .zip(member_constraints)
+      .map(|((ty, vars), constraints)| Scheme {
+        vars,
+        constraints,
+        ty,
+        steps: Vec::new(),
+      })
+      .collect()
+  }
+
   /// Constraints the definition's type does not mention, on values whose
   /// type is left to the run time (a `read-msg` result, say). Each alone
   /// is met by some type, so only a variable that two classes no type

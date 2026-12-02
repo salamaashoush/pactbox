@@ -341,6 +341,10 @@ pub enum EvalError {
   },
   EnforcePactVersionParseFailure(Text),
   RuntimeRecursionDetected(QualifiedName),
+  /// Call stack depth exceeded `limit` during recursive evaluation.
+  MaxCallDepthExceeded {
+    limit: u32,
+  },
   SpvVerification(Text),
   Continuation(Text),
   UserGuardMustBeADefun(QualifiedName, DefKind),
@@ -721,6 +725,7 @@ impl EvalError {
       E::ExpectedPactValue => vec![s("Expected a Pact value, but got a closure or table reference.")],
       E::PointNotOnCurve => vec![s("Point lies outside of the elliptic curve.")],
       E::RuntimeRecursionDetected(q) => vec![s("Recursion detected by the runtime in function:"), q.to_string()],
+      E::MaxCallDepthExceeded { limit } => vec![format!("Maximum call depth ({limit}) exceeded.")],
       E::SpvVerification(t) => vec![s("SPV verification failure:"), t.to_string()],
       E::Continuation(t) => vec![s("Continuation error:"), t.to_string()],
       E::ExpectedBoolValue(v) => vec![s("Expected Boolean value, but got:"), s(ArgKind::of(v).name())],

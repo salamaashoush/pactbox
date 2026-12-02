@@ -392,7 +392,14 @@ impl Machine {
       },
       _ => "",
     };
-    let lowered = kda_pact_ir::lower(item, source, self)?;
+    let lowered = kda_pact_ir::lower_with(
+      item,
+      source,
+      self,
+      kda_pact_ir::LowerOptions {
+        allow_recursion: self.env.allow_recursion,
+      },
+    )?;
     self.run_top_level(lowered.top_level, &lowered.deps, code)
   }
 

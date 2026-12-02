@@ -71,6 +71,15 @@ impl SourceText<'_> {
   }
 }
 
+/// Options that control lowering behaviour.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LowerOptions {
+  /// Permit self- and mutually-recursive `defun` definitions within a
+  /// module. Non-`defun` cycles (`defconst`, `defschema`, `deftable`,
+  /// `defcap`, `defpact`) remain rejected.
+  pub allow_recursion: bool,
+}
+
 /// Lowers one top-level form of `source`, which must have parsed without
 /// errors. A module's or interface's `code` is left empty.
 ///
@@ -79,6 +88,22 @@ impl SourceText<'_> {
 /// The reference's desugar and resolution errors, or whatever the
 /// environment fails with while loading modules.
 pub fn lower<E: LowerEnv>(item: Item<'_>, source: SourceText<'_>, env: &mut E) -> Result<Lowered, E::Error> {
+  lower_with(item, source, env, LowerOptions::default())
+}
+
+/// Lowers one top-level form of `source` under explicit [`LowerOptions`].
+/// A module's or interface's `code` is left empty.
+///
+/// # Errors
+///
+/// The reference's desugar and resolution errors, or whatever the
+/// environment fails with while loading modules.
+pub fn lower_with<E: LowerEnv>(
+  item: Item<'_>,
+  source: SourceText<'_>,
+  env: &mut E,
+  options: LowerOptions,
+) -> Result<Lowered, E::Error> {
   let flags = env.flags();
   let host = |name: &str| env.host_native(name);
   let host_apply = |native, argc| env.host_apply(native, argc);
@@ -96,7 +121,7 @@ pub fn lower<E: LowerEnv>(item: Item<'_>, source: SourceText<'_>, env: &mut E) -
     Item::Module(m) => {
       let sm = d.module(m)?;
       let sites = d.rebound.take();
-      with_sites(lower_module(sm, env)?, sites)
+      with_sites(lower_module(sm, env, options)?, sites)
     },
     Item::Interface(i) => {
       let si = d.interface(i)?;
@@ -190,9 +215,9 @@ fn lower_repl_def<E: LowerEnv>(sd: &SDef, env: &mut E) -> Result<Lowered, E::Err
   })
 }
 
-/// Definitions in dependency order; the first cycle is an error at its
+/// Definitions in dependency order; any disallowed cycle is an error at its
 /// first definition. Collecting the dependencies forces every term.
-fn ordered(defs: &[SDef], module: &ModuleName) -> Result<Vec<usize>, LowerError> {
+fn ordered(defs: &[SDef], module: &ModuleName, allow_recursion: bool) -> Result<Vec<Component>, LowerError> {
   let names: BTreeSet<Text> = defs.iter().map(|d| d.name.clone()).collect();
   let dependencies = defs
     .iter()
@@ -200,20 +225,24 @@ fn ordered(defs: &[SDef], module: &ModuleName) -> Result<Vec<usize>, LowerError>
     .collect::<Result<Vec<_>, _>>()?;
   let keys: Vec<&str> = defs.iter().map(|d| &*d.name).collect();
   let edges: Vec<Vec<&str>> = dependencies.iter().map(|s| s.iter().map(|t| &**t).collect()).collect();
-  let mut order = Vec::with_capacity(defs.len());
+  let mut comps = Vec::with_capacity(defs.len());
   for c in components(&keys, &edges) {
     match c {
-      Component::Acyclic(i) => order.push(i),
+      Component::Acyclic(i) => comps.push(Component::Acyclic(i)),
       Component::Cyclic(cycle) => {
-        let names = cycle.iter().map(|&i| defs[i].name.clone()).collect();
-        return Err(LowerError::new(
-          K::RecursionDetected(module.clone(), names),
-          defs[cycle[0]].span.clone(),
-        ));
+        if allow_recursion && cycle.iter().all(|&i| matches!(defs[i].kind, SDefKind::Defun(..))) {
+          comps.push(Component::Cyclic(cycle));
+        } else {
+          let names = cycle.iter().map(|&i| defs[i].name.clone()).collect();
+          return Err(LowerError::new(
+            K::RecursionDetected(module.clone(), names),
+            defs[cycle[0]].span.clone(),
+          ));
+        }
       },
     }
   }
-  Ok(order)
+  Ok(comps)
 }
 
 fn governance<E: LowerEnv>(sm: &SModule, name: &ModuleName, hash: &ModuleHash) -> Result<Governance, E::Error> {
@@ -259,12 +288,12 @@ fn find_forcing<'d>(defs: &'d [SDef], name: &Text) -> Result<Option<&'d SDef>, L
   Ok(None)
 }
 
-fn lower_module<E: LowerEnv>(sm: SModule, env: &mut E) -> Result<Lowered, E::Error> {
+fn lower_module<E: LowerEnv>(sm: SModule, env: &mut E, options: LowerOptions) -> Result<Lowered, E::Error> {
   let placeholder = module_placeholder();
   let mut r = Resolver::new(env);
   let name = r.mangle(sm.name.clone());
   let governance = governance::<E>(&sm, &name, &placeholder)?;
-  let order = ordered(&sm.defs, &name)?;
+  let comps = ordered(&sm.defs, &name, options.allow_recursion)?;
   for imp in &sm.imports {
     r.import(&imp.import, &sm.span)?;
   }
@@ -278,15 +307,36 @@ fn lower_module<E: LowerEnv>(sm: SModule, env: &mut E) -> Result<Lowered, E::Err
     interface: false,
   });
   let mut seen = BTreeSet::new();
-  let mut defs = Vec::with_capacity(order.len());
-  for i in order {
-    let sd = &sm.defs[i];
-    if !seen.insert(sd.name.clone()) {
-      return Err(duplicate(&sd.name, &name, &sm.span).into());
+  let mut defs = Vec::with_capacity(sm.defs.len());
+  for comp in comps {
+    match comp {
+      Component::Acyclic(i) => {
+        let sd = &sm.defs[i];
+        if !seen.insert(sd.name.clone()) {
+          return Err(duplicate(&sd.name, &name, &sm.span).into());
+        }
+        let def = r.def(sd)?;
+        r.bind_own(&sd.name, &placeholder, def.kind(), true);
+        defs.push(def);
+      },
+      Component::Cyclic(cycle) => {
+        for &i in &cycle {
+          let sd = &sm.defs[i];
+          if !seen.insert(sd.name.clone()) {
+            return Err(duplicate(&sd.name, &name, &sm.span).into());
+          }
+        }
+        for &i in &cycle {
+          let sd = &sm.defs[i];
+          r.bind_own(&sd.name, &placeholder, DefKind::Defun, true);
+        }
+        for i in cycle {
+          let sd = &sm.defs[i];
+          let def = r.def(sd)?;
+          defs.push(def);
+        }
+      },
     }
-    let def = r.def(sd)?;
-    r.bind_own(&sd.name, &placeholder, def.kind(), true);
-    defs.push(def);
   }
   r.current = None;
   for i in &implements {
@@ -317,7 +367,7 @@ fn lower_interface<E: LowerEnv>(si: SInterface, env: &mut E) -> Result<Lowered, 
   let placeholder = interface_placeholder();
   let mut r = Resolver::new(env);
   let name = r.mangle(si.name.clone());
-  let order = ordered(&si.defs, &name)?;
+  let comps = ordered(&si.defs, &name, false)?;
   for imp in &si.imports {
     r.import(&imp.import, &si.span)?;
   }
@@ -328,8 +378,11 @@ fn lower_interface<E: LowerEnv>(si: SInterface, env: &mut E) -> Result<Lowered, 
   });
   let mut seen = BTreeSet::new();
   let mut functions = BTreeSet::new();
-  let mut defs = Vec::with_capacity(order.len());
-  for i in order {
+  let mut defs = Vec::with_capacity(si.defs.len());
+  for comp in comps {
+    let Component::Acyclic(i) = comp else {
+      unreachable!("interface lowering forbids all cycles");
+    };
     let sd = &si.defs[i];
     if !seen.insert(sd.name.clone()) {
       return Err(duplicate(&sd.name, &name, &si.span).into());

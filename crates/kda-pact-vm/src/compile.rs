@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use kda_pact_db::{DefRef, DefView};
@@ -212,8 +212,18 @@ impl Code {
     Some(d)
   }
 
-  /// Resolves top-level `index` as a `Defun` and caches its compiled [`Code`]
-  /// directly in the call site slot, avoiding per-call [`CodeCache`] lookups.
+  /// Clears cached top-level resolutions so this `Code` no longer holds
+  /// strong references to loaded definition maps or `DefRef`s.
+  pub(crate) fn clear_resolved(&self) {
+    let mut r = self.resolved.borrow_mut();
+    r.map = None;
+    r.defs.clear();
+  }
+
+  /// Resolves top-level `index` as a `Defun` and caches a weak reference to
+  /// its compiled [`Code`] directly in the call site slot, avoiding per-call
+  /// [`CodeCache`] lookups without creating `Rc<Code>` reference cycles for
+  /// recursive definitions.
   pub(crate) fn resolve_defun(
     &self,
     defs: &Defs,
@@ -232,19 +242,17 @@ impl Code {
       if !matches!(d.view(), DefView::Defun(_)) {
         return None;
       }
-      if compiled.is_none() {
-        *compiled = cache.get(d, BodySel::Main);
+      if let Some(code) = compiled.as_ref().and_then(Weak::upgrade) {
+        return Some((d.clone(), Some(code)));
       }
-      return Some((d.clone(), compiled.clone()));
+      let code = cache.get(d, BodySel::Main);
+      *compiled = code.as_ref().map(Rc::downgrade);
+      return Some((d.clone(), code));
     }
     let d = defs.get(fqn)?.clone();
-    let compiled = if matches!(d.view(), DefView::Defun(_)) {
-      cache.get(&d, BodySel::Main)
-    } else {
-      None
-    };
     let is_defun = matches!(d.view(), DefView::Defun(_));
-    *slot = Some((d.clone(), compiled.clone()));
+    let compiled = if is_defun { cache.get(&d, BodySel::Main) } else { None };
+    *slot = Some((d.clone(), compiled.as_ref().map(Rc::downgrade)));
     is_defun.then_some((d, compiled))
   }
 }
@@ -252,7 +260,7 @@ impl Code {
 #[derive(Debug, Default)]
 struct Resolved {
   map: Option<Arc<BTreeMap<FullyQualifiedName, DefRef>>>,
-  defs: Vec<Option<(DefRef, Option<Rc<Code>>)>>,
+  defs: Vec<Option<(DefRef, Option<Weak<Code>>)>>,
 }
 
 /// The binders of one function being compiled.
@@ -564,8 +572,29 @@ impl CodeCache {
     if self.sources.len() <= self.prune_at {
       return;
     }
-    self.sources.retain(|_, s| s.keep.shared());
+    self.prune_now();
     self.prune_at = (self.sources.len() * 2).max(64);
+  }
+
+  /// Clears all cached `Code.resolved` tables (breaking any `DefRef` ->
+  /// `Arc<Module>` retention inside cached bodies) and drops entries whose
+  /// source module or definition is no longer referenced externally.
+  pub(crate) fn prune_now(&mut self) {
+    for source in self.sources.values() {
+      for code in source.bodies.values() {
+        code.clear_resolved();
+      }
+    }
+    self.sources.retain(|_, s| s.keep.shared());
+  }
+
+  #[cfg(test)]
+  pub(crate) fn weak_codes(&self) -> Vec<Weak<Code>> {
+    self
+      .sources
+      .values()
+      .flat_map(|s| s.bodies.values().map(Rc::downgrade))
+      .collect()
   }
 }
 

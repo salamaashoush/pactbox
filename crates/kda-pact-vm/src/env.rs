@@ -170,6 +170,13 @@ pub enum GasModel {
   Table,
 }
 
+/// Default maximum call stack depth enforced when recursion is enabled.
+#[cfg(not(target_family = "wasm"))]
+pub const DEFAULT_MAX_CALL_DEPTH: u32 = 256;
+/// Default maximum call stack depth enforced when recursion is enabled on WASM.
+#[cfg(target_family = "wasm")]
+pub const DEFAULT_MAX_CALL_DEPTH: u32 = 128;
+
 #[derive(Clone, Debug)]
 pub struct TxEnv {
   /// Each signer's public key and the capabilities its signature is scoped
@@ -192,6 +199,12 @@ pub struct TxEnv {
   /// The step a continuation transaction runs.
   pub defpact_step: Option<DefPactStep>,
   pub code_sizes: CodeSizes,
+  /// Opt-in recursion for `defun` calls; `false` by default to preserve
+  /// standard Pact 5.4.1 non-recursive semantics.
+  pub allow_recursion: bool,
+  /// Maximum call stack depth enforced when [`allow_recursion`](Self::allow_recursion)
+  /// is enabled.
+  pub max_call_depth: u32,
 }
 
 impl TxEnv {
@@ -213,6 +226,8 @@ impl TxEnv {
       gas_charged: 0,
       defpact_step: None,
       code_sizes: CodeSizes::Chain,
+      allow_recursion: false,
+      max_call_depth: DEFAULT_MAX_CALL_DEPTH,
     }
   }
 }

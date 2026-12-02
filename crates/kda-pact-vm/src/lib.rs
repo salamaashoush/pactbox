@@ -37,7 +37,7 @@ mod typecheck;
 pub mod value;
 
 pub use coverage::Coverage;
-pub use env::{ChainData, CodeSizes, Flag, Flags, GasModel, NamespacePolicy, TxEnv};
+pub use env::{ChainData, CodeSizes, DEFAULT_MAX_CALL_DEPTH, Flag, Flags, GasModel, NamespacePolicy, TxEnv};
 pub use error::{ErrorKind, EvalError, PACT_VERSION, PactError, UserError, Version};
 pub use gas::GasLogEntry;
 pub use host::{HostNatives, SpvSupport};
