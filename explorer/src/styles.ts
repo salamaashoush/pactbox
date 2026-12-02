@@ -96,11 +96,17 @@ button, input, select {
 .exp-header-inner {
   max-width: 1320px;
   margin: 0 auto;
-  padding: 12px 20px;
+  padding: 10px 18px;
   display: flex;
   align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+
+@media (max-width: 1080px) {
+  .exp-header-inner {
+    flex-wrap: wrap;
+  }
 }
 
 .exp-brand {
@@ -158,9 +164,9 @@ button, input, select {
 }
 
 .exp-search-form {
-  flex: 1 1 320px;
-  min-width: 220px;
-  max-width: 520px;
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 390px;
   position: relative;
   display: flex;
   align-items: center;

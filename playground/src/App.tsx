@@ -3818,6 +3818,7 @@ function Playground() {
                     <ResizablePanel id="code-pane" defaultSize={previewOpen() && appEntry() !== undefined ? 52 : 100} minSize={25}>
                   <EditorTabs
                     aria-label="Open files"
+                    fill
                     items={tabs()}
                     selectedKey={active()}
                     onSelectionChange={setActive}

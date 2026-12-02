@@ -359,15 +359,20 @@ export function DeployView(props: DeployViewProps) {
     <>
       <div class={viewHeader.header}>
         <span class={viewHeader.title}>Deploy and run</span>
-        <Show when={props.activeTargetLabel}>
-          {(label) => (
-            <Text as="span" size="xs" color="muted" mono>
-              {label()}
-            </Text>
-          )}
-        </Show>
       </div>
       <div class={shell.section}>
+        <Show when={props.activeTargetLabel}>
+          {(label) => (
+            <Inline gap={1.5} justify="between">
+              <Text as="span" size="xs" color="muted">
+                Active target
+              </Text>
+              <Text as="span" size="xs" mono lines={1} title={label()}>
+                {label()}
+              </Text>
+            </Inline>
+          )}
+        </Show>
         <Show when={networks().length > 0}>
           <Inline gap={2}>
             <Label for={networkId}>

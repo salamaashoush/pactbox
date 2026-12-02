@@ -30,11 +30,11 @@ async fn index() -> Response {
 }
 
 async fn js() -> Response {
-  asset("text/javascript; charset=utf-8", EXPLORER_JS, "public, max-age=3600")
+  asset("text/javascript; charset=utf-8", EXPLORER_JS, "no-cache")
 }
 
 async fn css() -> Response {
-  asset("text/css; charset=utf-8", EXPLORER_CSS, "public, max-age=3600")
+  asset("text/css; charset=utf-8", EXPLORER_CSS, "no-cache")
 }
 
 async fn missing_asset() -> StatusCode {

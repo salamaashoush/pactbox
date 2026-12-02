@@ -616,25 +616,23 @@ export function FaucetView(props: FaucetViewProps) {
                 </div>
 
                 <div class={s.field}>
-                  <div class={s.rowBetween}>
-                    <Label for="faucet-amount">
-                      <Text as="span" size="xs" weight="medium">
-                        Amount (KDA)
-                      </Text>
-                    </Label>
-                    <div class={s.chips}>
-                      <For each={presets()}>
-                        {(val) => (
-                          <button
-                            type="button"
-                            class={amount() === val ? `${s.chip} ${s.chipActive}` : s.chip}
-                            onClick={() => setAmount(val)}
-                          >
-                            {`${val} KDA`}
-                          </button>
-                        )}
-                      </For>
-                    </div>
+                  <Label for="faucet-amount">
+                    <Text as="span" size="xs" weight="medium">
+                      Amount (KDA)
+                    </Text>
+                  </Label>
+                  <div class={s.chips}>
+                    <For each={presets()}>
+                      {(val) => (
+                        <button
+                          type="button"
+                          class={amount() === val ? `${s.chip} ${s.chipActive}` : s.chip}
+                          onClick={() => setAmount(val)}
+                        >
+                          {`${val} KDA`}
+                        </button>
+                      )}
+                    </For>
                   </div>
                   <Input
                     id="faucet-amount"
