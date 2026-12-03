@@ -11,9 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use kda_pact_fmt::{FormatOptions, format as format_pact};
-use kda_pact_ir::{
-  Body, Def, Defun, Expr as IrExpr, ExprId, ExtType, Form, Governance, LedgerKind, Module, NameKind,
-};
+use kda_pact_ir::{Body, Def, Defun, Expr as IrExpr, ExprId, ExtType, Form, Governance, LedgerKind, Module, NameKind};
 use kda_pact_syntax::ast::{
   self, Expr as AstExpr, Item, ModuleItem, NameParts, ObjectEntry, PactStep, SourceFile, SyntaxNode, SyntaxToken,
   Type as AstType, TypeArg,
@@ -263,11 +261,7 @@ fn form_references_module_table<'a>(
     Form::If(a, b, c) => [a, b, c]
       .into_iter()
       .any(|&e| body_references_module_table(body, e, module, tables, defuns, visited_fns)),
-    Form::And(a, b)
-    | Form::Or(a, b)
-    | Form::Enforce(a, b)
-    | Form::Try(a, b)
-    | Form::WithCapability(a, b) => [a, b]
+    Form::And(a, b) | Form::Or(a, b) | Form::Enforce(a, b) | Form::Try(a, b) | Form::WithCapability(a, b) => [a, b]
       .into_iter()
       .any(|&e| body_references_module_table(body, e, module, tables, defuns, visited_fns)),
     Form::EnforceOne(msg, tests) => {
@@ -946,7 +940,10 @@ impl<'a> Emitter<'a> {
     }
   }
 
-  fn emit_expr_list<'s>(&mut self, exprs: impl Iterator<Item = AstExpr<'s>>) -> Result<Vec<String>, Vec<TargetDiagnostic>> {
+  fn emit_expr_list<'s>(
+    &mut self,
+    exprs: impl Iterator<Item = AstExpr<'s>>,
+  ) -> Result<Vec<String>, Vec<TargetDiagnostic>> {
     exprs.map(|e| self.emit_expr(e)).collect()
   }
 
@@ -1014,10 +1011,7 @@ impl<'a> Emitter<'a> {
           entries.push(format!("{key}: {val}"));
         },
         ObjectEntry::Punned(p) => {
-          let name = p
-            .key()
-            .and_then(SyntaxToken::string_value)
-            .unwrap_or_default();
+          let name = p.key().and_then(SyntaxToken::string_value).unwrap_or_default();
           entries.push(format!("\"{name}\": {name}"));
         },
       }
@@ -1063,7 +1057,11 @@ impl<'a> Emitter<'a> {
         self.pop_locals();
       }
       let body_strs = body_res?;
-      return Ok(format!("({kw} ({}) {})", rendered_binders.join(" "), body_strs.join(" ")));
+      return Ok(format!(
+        "({kw} ({}) {})",
+        rendered_binders.join(" "),
+        body_strs.join(" ")
+      ));
     }
 
     for b in &binders {
@@ -1081,7 +1079,11 @@ impl<'a> Emitter<'a> {
     let body_res = self.emit_expr_list(l.body());
     self.pop_locals();
     let body_strs = body_res?;
-    Ok(format!("({kw} ({}) {})", rendered_binders.join(" "), body_strs.join(" ")))
+    Ok(format!(
+      "({kw} ({}) {})",
+      rendered_binders.join(" "),
+      body_strs.join(" ")
+    ))
   }
 
   fn emit_lambda(&mut self, l: ast::LambdaExpr<'_>) -> Result<String, Vec<TargetDiagnostic>> {
@@ -1091,7 +1093,11 @@ impl<'a> Emitter<'a> {
     let body_res = self.emit_expr_list(l.body());
     self.pop_locals();
     let body_strs = body_res?;
-    Ok(format!("(lambda ({}) {})", rendered_params.join(" "), body_strs.join(" ")))
+    Ok(format!(
+      "(lambda ({}) {})",
+      rendered_params.join(" "),
+      body_strs.join(" ")
+    ))
   }
 
   fn emit_binding(&self, b: ast::Binding<'_>) -> String {
@@ -1722,11 +1728,7 @@ fn env_data_decoder(param_name: &str, ty: Option<&ExtType>) -> String {
     ) => format!("(read-integer \"{key}\")"),
     Some(ExtType::Prim(PrimType::Decimal)) => format!("(read-decimal \"{key}\")"),
     Some(
-      ExtType::Bytes(_)
-      | ExtType::PubKey
-      | ExtType::ContractAddr
-      | ExtType::Enum(_)
-      | ExtType::Prim(PrimType::String),
+      ExtType::Bytes(_) | ExtType::PubKey | ExtType::ContractAddr | ExtType::Enum(_) | ExtType::Prim(PrimType::String),
     ) => format!("(read-string \"{key}\")"),
     Some(ExtType::Prim(PrimType::Guard)) => format!("(read-keyset \"{key}\")"),
     _ => format!("(read-msg \"{key}\")"),
@@ -1746,4 +1748,3 @@ fn escape_pact_string(s: &str) -> String {
   }
   out
 }
-

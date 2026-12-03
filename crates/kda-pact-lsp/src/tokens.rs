@@ -192,14 +192,13 @@ fn names(ws: &Workspace, file: FileId) -> BTreeMap<u32, (Ty, u32)> {
   for r in &model.refs {
     if let Some(symbol) = ws.resolve(file, r) {
       let text = model.slice(&r.span);
-      let entry = if matches!(symbol, Resolved::Native)
-        && model.parse_options.syntax_sugars
-        && matches!(text, "when" | "unless")
-      {
-        (Ty::Keyword, 0)
-      } else {
-        class(ws, symbol, text)
-      };
+      let entry =
+        if matches!(symbol, Resolved::Native) && model.parse_options.syntax_sugars && matches!(text, "when" | "unless")
+        {
+          (Ty::Keyword, 0)
+        } else {
+          class(ws, symbol, text)
+        };
       out.insert(r.span.start, entry);
     }
   }

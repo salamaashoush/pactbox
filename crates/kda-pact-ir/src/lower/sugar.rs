@@ -187,9 +187,10 @@ impl Desugarer<'_> {
         let (st, et) = self.ty_ext(*t)?;
         Ok((SType::List(Box::new(st)), ExtType::List(Box::new(et))))
       },
-      ("cell" | "map" | "set" | "merkle-tree" | "historic-merkle-tree" | "private-tree" | "nullifier", _) => {
-        err(K::InvalidSyntax("ledger type constructors are only valid in defledger"), span)
-      },
+      ("cell" | "map" | "set" | "merkle-tree" | "historic-merkle-tree" | "private-tree" | "nullifier", _) => err(
+        K::InvalidSyntax("ledger type constructors are only valid in defledger"),
+        span,
+      ),
       _ => err(K::InvalidSyntax("invalid parameterized type"), span),
     }
   }
@@ -206,7 +207,10 @@ impl Desugarer<'_> {
         for tok in e.variants() {
           let v = Text::from(tok.text());
           if !seen.insert(v.clone()) {
-            return err(K::InvalidSyntax("duplicate variant in defenum"), self.token_span(Some(tok)));
+            return err(
+              K::InvalidSyntax("duplicate variant in defenum"),
+              self.token_span(Some(tok)),
+            );
           }
           variants.push(v);
         }
@@ -516,6 +520,10 @@ impl Desugarer<'_> {
     }
   }
 
+  #[expect(
+    clippy::too_many_lines,
+    reason = "single dispatch table over syntax-sugar special forms"
+  )]
   pub(super) fn sugar_special(&self, name: &str, args: Vec<ArgSrc<'_>>, span: Span) -> Result<Option<Node>> {
     if !self.options.syntax_sugars || self.is_local(name) {
       return Ok(None);
@@ -523,7 +531,10 @@ impl Desugarer<'_> {
     match name {
       "when" => {
         if args.len() < 2 {
-          return err(K::InvalidSyntax("when requires a condition and at least one body expression"), span);
+          return err(
+            K::InvalidSyntax("when requires a condition and at least one body expression"),
+            span,
+          );
         }
         let mut nodes = self.args(args)?;
         let cond = nodes.remove(0);
@@ -537,7 +548,10 @@ impl Desugarer<'_> {
       },
       "unless" => {
         if args.len() < 2 {
-          return err(K::InvalidSyntax("unless requires a condition and at least one body expression"), span);
+          return err(
+            K::InvalidSyntax("unless requires a condition and at least one body expression"),
+            span,
+          );
         }
         let mut nodes = self.args(args)?;
         let cond = nodes.remove(0);
@@ -555,10 +569,16 @@ impl Desugarer<'_> {
         if args.len() != 1 {
           return err(K::InvalidSyntax("some takes exactly 1 argument"), span);
         }
-        let val = self.args(args)?.pop().unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
+        let val = self
+          .args(args)?
+          .pop()
+          .unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
         Ok(Some(node(
           Term::Object(vec![
-            (Field(Text::from("is-some")), node(Term::Const(Literal::Bool(true)), span.clone())),
+            (
+              Field(Text::from("is-some")),
+              node(Term::Const(Literal::Bool(true)), span.clone()),
+            ),
             (Field(Text::from("value")), val),
           ]),
           span,
@@ -574,10 +594,16 @@ impl Desugarer<'_> {
         if args.len() != 1 {
           return err(K::InvalidSyntax("left takes exactly 1 argument"), span);
         }
-        let val = self.args(args)?.pop().unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
+        let val = self
+          .args(args)?
+          .pop()
+          .unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
         Ok(Some(node(
           Term::Object(vec![
-            (Field(Text::from("is-left")), node(Term::Const(Literal::Bool(true)), span.clone())),
+            (
+              Field(Text::from("is-left")),
+              node(Term::Const(Literal::Bool(true)), span.clone()),
+            ),
             (Field(Text::from("left")), val),
             (
               Field(Text::from("right")),
@@ -591,10 +617,16 @@ impl Desugarer<'_> {
         if args.len() != 1 {
           return err(K::InvalidSyntax("right takes exactly 1 argument"), span);
         }
-        let val = self.args(args)?.pop().unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
+        let val = self
+          .args(args)?
+          .pop()
+          .unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
         Ok(Some(node(
           Term::Object(vec![
-            (Field(Text::from("is-left")), node(Term::Const(Literal::Bool(false)), span.clone())),
+            (
+              Field(Text::from("is-left")),
+              node(Term::Const(Literal::Bool(false)), span.clone()),
+            ),
             (
               Field(Text::from("left")),
               node(Term::Const(Literal::Integer(Integer::ZERO)), span.clone()),
@@ -634,18 +666,34 @@ impl Desugarer<'_> {
 
   pub(super) fn ledger_call(&self, op: &str, args: Vec<ArgSrc<'_>>, span: Span) -> Result<Node> {
     let Some(first) = args.first() else {
-      return err(K::InvalidSyntax("ledger.* requires a defledger table as first argument"), span);
+      return err(
+        K::InvalidSyntax("ledger.* requires a defledger table as first argument"),
+        span,
+      );
     };
     let (tbl_name, tbl_span) = match first {
       ArgSrc::Expr(AstExpr::Var(v)) => match v.parts() {
         Some(NameParts::Bare(t)) => (Text::from(t.text()), self.span(v.0)),
-        _ => return err(K::InvalidSyntax("ledger.* first argument must be a defledger table"), span),
+        _ => {
+          return err(
+            K::InvalidSyntax("ledger.* first argument must be a defledger table"),
+            span,
+          );
+        },
       },
-      _ => return err(K::InvalidSyntax("ledger.* first argument must be a defledger table"), span),
+      _ => {
+        return err(
+          K::InvalidSyntax("ledger.* first argument must be a defledger table"),
+          span,
+        );
+      },
     };
     let kind = self.ctx.borrow().extended.ledger_decls.get(&tbl_name).cloned();
     let Some(kind) = kind else {
-      return err(K::InvalidSyntax("ledger.* first argument must be a declared defledger"), span);
+      return err(
+        K::InvalidSyntax("ledger.* first argument must be a declared defledger"),
+        span,
+      );
     };
     let tbl_node = node(Term::Var(PName::Bare(tbl_name)), tbl_span);
     let rest: Vec<Node> = args.into_iter().skip(1).map(|a| self.arg(a)).collect::<Result<_>>()?;
@@ -674,7 +722,10 @@ impl Desugarer<'_> {
       };
       let pat = parse_match_pattern(pat_expr, &arm_span)?;
       if matches!(pat, MatchPat::Wildcard) && idx + 1 != raw_arms.len() {
-        return err(K::InvalidSyntax("wildcard arm `_` must be the last arm in match"), arm_span);
+        return err(
+          K::InvalidSyntax("wildcard arm `_` must be the last arm in match"),
+          arm_span,
+        );
       }
       parsed_arms.push((pat, *arm, arm_span));
     }
@@ -722,7 +773,10 @@ impl Desugarer<'_> {
             return err(K::InvalidSyntax("unknown enum variant in match"), arm_span.clone());
           }
           if !covered.insert(variant.clone()) {
-            return err(K::InvalidSyntax("duplicate enum variant arm in match"), arm_span.clone());
+            return err(
+              K::InvalidSyntax("duplicate enum variant arm in match"),
+              arm_span.clone(),
+            );
           }
           let body = self.block(arm.body(), arm_span.clone())?;
           lowered.push((Some(variant.clone()), body, arm_span.clone()));
@@ -783,7 +837,12 @@ impl Desugarer<'_> {
           none_arm = Some((*arm, arm_span.clone()));
         },
         MatchPat::Wildcard => wild_arm = Some((*arm, arm_span.clone())),
-        _ => return err(K::InvalidSyntax("incompatible pattern in maybe match"), arm_span.clone()),
+        _ => {
+          return err(
+            K::InvalidSyntax("incompatible pattern in maybe match"),
+            arm_span.clone(),
+          );
+        },
       }
     }
     let then_branch = match (some_arm, wild_arm.as_ref()) {
@@ -811,11 +870,21 @@ impl Desugarer<'_> {
         )
       },
       (None, Some((arm, arm_span))) => self.block(arm.body(), arm_span.clone())?,
-      (None, None) => return err(K::InvalidSyntax("non-exhaustive match on maybe: missing (some ...)"), span.clone()),
+      (None, None) => {
+        return err(
+          K::InvalidSyntax("non-exhaustive match on maybe: missing (some ...)"),
+          span.clone(),
+        );
+      },
     };
     let else_branch = match (none_arm, wild_arm) {
       (Some((arm, arm_span)), _) | (None, Some((arm, arm_span))) => self.block(arm.body(), arm_span)?,
-      (None, None) => return err(K::InvalidSyntax("non-exhaustive match on maybe: missing none"), span.clone()),
+      (None, None) => {
+        return err(
+          K::InvalidSyntax("non-exhaustive match on maybe: missing none"),
+          span.clone(),
+        );
+      },
     };
     let cond = apply_builtin(
       Builtin::At,
@@ -831,6 +900,10 @@ impl Desugarer<'_> {
     ))
   }
 
+  #[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive Either arm validation and two-branch if lowering"
+  )]
   fn lower_either_match(
     &self,
     scrut_var: &Text,
@@ -855,7 +928,12 @@ impl Desugarer<'_> {
           right_arm = Some((bind.clone(), *arm, arm_span.clone()));
         },
         MatchPat::Wildcard => wild_arm = Some((*arm, arm_span.clone())),
-        _ => return err(K::InvalidSyntax("incompatible pattern in either match"), arm_span.clone()),
+        _ => {
+          return err(
+            K::InvalidSyntax("incompatible pattern in either match"),
+            arm_span.clone(),
+          );
+        },
       }
     }
     let then_branch = match (left_arm, wild_arm.as_ref()) {
@@ -883,7 +961,12 @@ impl Desugarer<'_> {
         )
       },
       (None, Some((arm, arm_span))) => self.block(arm.body(), arm_span.clone())?,
-      (None, None) => return err(K::InvalidSyntax("non-exhaustive match on either: missing (left ...)"), span.clone()),
+      (None, None) => {
+        return err(
+          K::InvalidSyntax("non-exhaustive match on either: missing (left ...)"),
+          span.clone(),
+        );
+      },
     };
     let else_branch = match (right_arm, wild_arm) {
       (Some((bind, arm, arm_span)), _) => {
@@ -1029,7 +1112,11 @@ fn lower_ledger_op(op: &str, kind: &LedgerKind, tbl_node: Node, rest: Vec<Node>,
     ("set", 1) if matches!(kind, LedgerKind::Cell(_)) => {
       let val = next_arg(&mut it);
       let row = if user_schema { val } else { wrap_obj("value", val) };
-      Ok(apply_builtin(Builtin::Write, vec![tbl_node, str_lit("value"), row], span))
+      Ok(apply_builtin(
+        Builtin::Write,
+        vec![tbl_node, str_lit("value"), row],
+        span,
+      ))
     },
     ("inc", 1) if matches!(kind, LedgerKind::Counter) => {
       let delta = next_arg(&mut it);
@@ -1052,13 +1139,20 @@ fn lower_ledger_op(op: &str, kind: &LedgerKind, tbl_node: Node, rest: Vec<Node>,
         | LedgerKind::PrivateTree { .. }
         | LedgerKind::List(_) => {
           let row = if user_schema { val } else { wrap_obj("value", val) };
-          Ok(apply_builtin(Builtin::Insert, vec![tbl_node, str_lit("commit"), row], span))
+          Ok(apply_builtin(
+            Builtin::Insert,
+            vec![tbl_node, str_lit("commit"), row],
+            span,
+          ))
         },
         LedgerKind::Set(_) => {
           let row = wrap_obj("present", node(Term::Const(Literal::Bool(true)), span.clone()));
           Ok(apply_builtin(Builtin::Insert, vec![tbl_node, val, row], span))
         },
-        _ => err(K::InvalidSyntax("ledger.commit! requires a tree, list, or set ledger"), span),
+        _ => err(
+          K::InvalidSyntax("ledger.commit! requires a tree, list, or set ledger"),
+          span,
+        ),
       }
     },
     ("get", 1) if matches!(kind, LedgerKind::Map { .. }) => {
@@ -1105,7 +1199,10 @@ fn lower_ledger_has(kind: &LedgerKind, tbl_node: Node, key: Node, span: Span) ->
         span,
       ))
     },
-    _ => err(K::InvalidSyntax("ledger.has? requires a nullifier, set, or map ledger"), span),
+    _ => err(
+      K::InvalidSyntax("ledger.has? requires a nullifier, set, or map ledger"),
+      span,
+    ),
   }
 }
 
@@ -1149,10 +1246,16 @@ fn parse_match_pattern(expr: AstExpr<'_>, span: &Span) -> Result<MatchPat> {
       };
       let args: Vec<_> = a.args().collect();
       let [AstExpr::Var(arg)] = args.as_slice() else {
-        return err(K::InvalidSyntax("constructor pattern must bind a single variable"), span.clone());
+        return err(
+          K::InvalidSyntax("constructor pattern must bind a single variable"),
+          span.clone(),
+        );
       };
       let Some(NameParts::Bare(bind)) = arg.parts() else {
-        return err(K::InvalidSyntax("constructor pattern must bind a bare variable"), span.clone());
+        return err(
+          K::InvalidSyntax("constructor pattern must bind a bare variable"),
+          span.clone(),
+        );
       };
       match ctor.text() {
         "some" => Ok(MatchPat::Some(Text::from(bind.text()))),
@@ -1191,7 +1294,10 @@ fn with_default_bool_read(tbl_node: Node, key: Node, field: &str, span: Span) ->
   let bind_obj = node(Term::Var(PName::Bare(Text::from(BIND_OBJECT))), span.clone());
   let body = apply_builtin(
     Builtin::At,
-    vec![node(Term::Const(Literal::String(Text::from(field))), span.clone()), bind_obj],
+    vec![
+      node(Term::Const(Literal::String(Text::from(field))), span.clone()),
+      bind_obj,
+    ],
     span.clone(),
   );
   let handler = node(
@@ -1205,7 +1311,11 @@ fn with_default_bool_read(tbl_node: Node, key: Node, field: &str, span: Span) ->
     ),
     span.clone(),
   );
-  apply_builtin(Builtin::WithDefaultRead, vec![tbl_node, key, default_row, handler], span)
+  apply_builtin(
+    Builtin::WithDefaultRead,
+    vec![tbl_node, key, default_row, handler],
+    span,
+  )
 }
 
 fn parse_positive_u32(int: ast::Integer<'_>, span: Span) -> Result<u32> {

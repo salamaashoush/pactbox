@@ -440,12 +440,11 @@ fn zk_setup_prove_verify_poseidon_preimage_end_to_end() {
     String::from_utf8_lossy(&prove_out.stderr)
   );
 
-  let proof_doc: Value = match std::fs::read_to_string(&proof_path)
-    .and_then(|s| serde_json::from_str(&s).map_err(std::io::Error::other))
-  {
-    Ok(v) => v,
-    Err(e) => panic!("failed to read proof JSON: {e}"),
-  };
+  let proof_doc: Value =
+    match std::fs::read_to_string(&proof_path).and_then(|s| serde_json::from_str(&s).map_err(std::io::Error::other)) {
+      Ok(v) => v,
+      Err(e) => panic!("failed to read proof JSON: {e}"),
+    };
   assert!(proof_doc["proof_bytes"].as_str().is_some_and(|s| !s.is_empty()));
   assert!(
     proof_doc["pact_literal"]
@@ -493,10 +492,7 @@ fn zk_audit_emits_smtlib_and_proves_deterministic_circuit_unique() {
   let src_file = write_src(&dir, "audit_demo.pact", deterministic_src);
 
   // 1. `--smtlib` prints valid SMT-LIB2 without invoking a solver
-  let smtlib = pact(
-    &["zk", "audit", &src_file.to_string_lossy(), "--smtlib"],
-    &dir,
-  );
+  let smtlib = pact(&["zk", "audit", &src_file.to_string_lossy(), "--smtlib"], &dir);
   let smt_stdout = String::from_utf8_lossy(&smtlib.stdout);
   assert!(
     smtlib.status.success(),
@@ -508,10 +504,7 @@ fn zk_audit_emits_smtlib_and_proves_deterministic_circuit_unique() {
   assert!(smt_stdout.contains("poseidon_2"), "{smt_stdout}");
 
   // 2. Full SMT uniqueness audit proves deterministic circuit `UNIQUE`
-  let audit = pact(
-    &["zk", "audit", &src_file.to_string_lossy(), "--solver", "z3"],
-    &dir,
-  );
+  let audit = pact(&["zk", "audit", &src_file.to_string_lossy(), "--solver", "z3"], &dir);
   let audit_stdout = String::from_utf8_lossy(&audit.stdout);
   let audit_stderr = String::from_utf8_lossy(&audit.stderr);
   assert!(
@@ -532,10 +525,7 @@ fn zk_audit_emits_smtlib_and_proves_deterministic_circuit_unique() {
 )
 "#;
   let bad_file = write_src(&dir, "underconstrained.pact", underconstrained_src);
-  let bad_audit = pact(
-    &["zk", "audit", &bad_file.to_string_lossy(), "--solver", "z3"],
-    &dir,
-  );
+  let bad_audit = pact(&["zk", "audit", &bad_file.to_string_lossy(), "--solver", "z3"], &dir);
   let bad_stdout = String::from_utf8_lossy(&bad_audit.stdout);
   assert!(
     !bad_audit.status.success(),
@@ -567,10 +557,7 @@ fn check_target_midnight_catches_undisclosed_witness_leak() {
 "#;
   let leaky_file = write_src(&dir, "leaky.pact", leaky_src);
 
-  let out = pact(
-    &["check", "--target", "midnight", &leaky_file.to_string_lossy()],
-    &dir,
-  );
+  let out = pact(&["check", "--target", "midnight", &leaky_file.to_string_lossy()], &dir);
   let stdout = String::from_utf8_lossy(&out.stdout);
   let stderr = String::from_utf8_lossy(&out.stderr);
   assert!(
@@ -793,7 +780,11 @@ fn build_target_kadena_desugars_strict_pact_541_and_executes_in_vm() {
   assert_eq!(report["target"], "kadena");
 
   let emitted_path = out_dir.join("dist/kadena/sugared-vault.pact");
-  assert!(emitted_path.is_file(), "missing emitted file {}", emitted_path.display());
+  assert!(
+    emitted_path.is_file(),
+    "missing emitted file {}",
+    emitted_path.display()
+  );
   let emitted = match std::fs::read_to_string(&emitted_path) {
     Ok(s) => s,
     Err(e) => panic!("failed to read emitted .pact: {e}"),
@@ -807,11 +798,17 @@ fn build_target_kadena_desugars_strict_pact_541_and_executes_in_vm() {
     strict_parse.errors
   );
   assert!(emitted.contains("(defschema __pact_init_schema"), "{emitted}");
-  assert!(emitted.contains("(deftable __pact_init:{__pact_init_schema})"), "{emitted}");
+  assert!(
+    emitted.contains("(deftable __pact_init:{__pact_init_schema})"),
+    "{emitted}"
+  );
   assert!(emitted.contains("(insert __pact_init \"init\""), "{emitted}");
   assert!(emitted.contains("(with-capability (GOVERNANCE)"), "{emitted}");
   assert!(emitted.contains("(read-msg \"upgrade\")"), "{emitted}");
-  assert!(emitted.contains("(defconst VaultState_Open:string \"Open\")"), "{emitted}");
+  assert!(
+    emitted.contains("(defconst VaultState_Open:string \"Open\")"),
+    "{emitted}"
+  );
 
   // 4. Execute the emitted strict Pact 5.4.1 contract in `kda-pact-vm` / REPL.
   run_vault_vm_harness(&dir, &emitted_path, &emitted);

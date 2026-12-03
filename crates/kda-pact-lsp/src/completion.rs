@@ -660,9 +660,17 @@ fn extended_form_snippets(items: &mut Items<'_>, place: FormPlace) {
         "a ZK circuit entry point",
         "defcircuit ${1:name}:${2:u64} (${3} (witness ${4:secret:field}))\n  $0",
       ),
-      ("defledger", "a typed ledger declaration", "defledger ${1:name}:${2:(cell u64)}"),
+      (
+        "defledger",
+        "a typed ledger declaration",
+        "defledger ${1:name}:${2:(cell u64)}",
+      ),
       ("definit", "a module constructor", "definit (${1})\n  $0"),
-      ("defenum", "an enumeration type", "defenum ${1:Name}\n  ${2:VariantA}\n  ${0:VariantB}"),
+      (
+        "defenum",
+        "an enumeration type",
+        "defenum ${1:Name}\n  ${2:VariantA}\n  ${0:VariantB}",
+      ),
     ],
     FormPlace::Expression => &[
       ("match", "pattern match", "match ${1:expr}\n  (${2:_} $0)"),

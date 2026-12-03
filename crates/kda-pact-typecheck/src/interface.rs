@@ -324,7 +324,9 @@ impl Docs {
           ModuleItem::Defcircuit(d) => (d.name(), d.docs()),
           ModuleItem::Defledger(d) => (d.name(), d.docs()),
           ModuleItem::Defenum(d) => (d.name(), d.docs()),
-          ModuleItem::Definit(_) | ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => return None,
+          ModuleItem::Definit(_) | ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => {
+            return None;
+          },
         };
         Some((name?.text().to_owned(), text(docs)?))
       })

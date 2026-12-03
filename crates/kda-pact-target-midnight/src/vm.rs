@@ -1013,12 +1013,7 @@ pub(crate) fn list_head_op(field: &str, slot: u32, elem_ty: &TypeDescriptor) -> 
 
 /// Canonical 10-op `MerkleTree.insert` matching Compact's 2-slot tree
 /// (`[BoundedMerkleTree, Cell(u64)]`) and `vm:leaf-hash`.
-pub(crate) fn merkle_insert_op(
-  field: &str,
-  slot: u32,
-  leaf_ty: &TypeDescriptor,
-  leaf_ref: &Expression,
-) -> Expression {
+pub(crate) fn merkle_insert_op(field: &str, slot: u32, leaf_ty: &TypeDescriptor, leaf_ref: &Expression) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
     adt: "MerkleTree".to_owned(),
     operation: "insert".to_owned(),

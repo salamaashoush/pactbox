@@ -3,9 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use kda_pact_ir::{
-  Body, Builtin, CapMeta, ConstValue, Def, Defun, Expr, ExprId, Form, Module, Name, NameKind, Step,
-};
+use kda_pact_ir::{Body, Builtin, CapMeta, ConstValue, Def, Defun, Expr, ExprId, Form, Module, Name, NameKind, Step};
 use kda_pact_value::ModuleName;
 
 use crate::meta::ModuleMeta;
@@ -239,11 +237,7 @@ fn expr_is_own_pk(body: &Body, id: ExprId, locals: &[bool]) -> bool {
       false
     },
     Expr::Form(Form::Pure(inner)) => expr_is_own_pk(body, *inner, locals),
-    Expr::Let {
-      value,
-      body: inner,
-      ..
-    } => {
+    Expr::Let { value, body: inner, .. } => {
       let v = expr_is_own_pk(body, *value, locals);
       let mut next = locals.to_vec();
       next.push(v);
@@ -269,8 +263,7 @@ fn expr_uses_own_pk_in_auth(body: &Body, id: ExprId, locals: &[bool]) -> bool {
       ) {
         return false;
       }
-      expr_uses_own_pk_in_auth(body, *func, locals)
-        || args.iter().any(|&a| expr_uses_own_pk_in_auth(body, a, locals))
+      expr_uses_own_pk_in_auth(body, *func, locals) || args.iter().any(|&a| expr_uses_own_pk_in_auth(body, a, locals))
     },
     Expr::Form(form) => match *form {
       Form::And(a, b) | Form::Or(a, b) | Form::Try(a, b) => {
@@ -290,11 +283,7 @@ fn expr_uses_own_pk_in_auth(body: &Body, id: ExprId, locals: &[bool]) -> bool {
     },
     Expr::Sequence(a, b) => expr_uses_own_pk_in_auth(body, *a, locals) || expr_uses_own_pk_in_auth(body, *b, locals),
     Expr::List(items) => items.iter().any(|&item| expr_uses_own_pk_in_auth(body, item, locals)),
-    Expr::Let {
-      value,
-      body: inner,
-      ..
-    } => {
+    Expr::Let { value, body: inner, .. } => {
       if expr_uses_own_pk_in_auth(body, *value, locals) {
         return true;
       }
@@ -316,11 +305,7 @@ fn check_own_pk_auth_footgun(body: &Body, id: ExprId, locals: &mut Vec<bool>, di
       locals.truncate(saved);
     },
     Expr::Nullary(inner) => check_own_pk_auth_footgun(body, *inner, locals, diags),
-    Expr::Let {
-      value,
-      body: inner,
-      ..
-    } => {
+    Expr::Let { value, body: inner, .. } => {
       check_own_pk_auth_footgun(body, *value, locals, diags);
       let is_own = expr_is_own_pk(body, *value, locals);
       locals.push(is_own);

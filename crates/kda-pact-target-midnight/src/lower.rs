@@ -19,8 +19,8 @@ use moonproof_runtime_ir::ir::{
 };
 use moonproof_runtime_ir::{
   Argument, CapabilitiesMeta, CapabilityDef, CapabilityKind, CircuitBody, CircuitBoundsMeta, CircuitCapUsage,
-  Constructor, DebugInfo, Expression, FieldRole, FrontendLanguage, FrontendMeta, GovernanceSpec, LedgerField, Native,
-  PrivacyClass, PrivacyMeta, MoonIr, RuntimeValue, SemanticTypeRole, SourceSpan, Statement, TypeDescriptor, Witness,
+  Constructor, DebugInfo, Expression, FieldRole, FrontendLanguage, FrontendMeta, GovernanceSpec, LedgerField, MoonIr,
+  Native, PrivacyClass, PrivacyMeta, RuntimeValue, SemanticTypeRole, SourceSpan, Statement, TypeDescriptor, Witness,
   WorkflowMeta, WorkflowStepMeta,
 };
 use sha2::{Digest, Sha256};
@@ -1107,7 +1107,10 @@ impl<'a> MidnightLowerer<'a> {
     stmts: &mut Vec<Statement>,
   ) -> TypedExpr {
     let sig = self.normalize_sig_arg(sig, "Ed25519Signature", stmts);
-    let pk = if matches!(pk.ty, TypeDescriptor::Curve25519Point | TypeDescriptor::Bytes { length: 32 }) {
+    let pk = if matches!(
+      pk.ty,
+      TypeDescriptor::Curve25519Point | TypeDescriptor::Bytes { length: 32 }
+    ) {
       pk
     } else {
       self.coerce_expr(pk, &bytes32_descriptor(), stmts)
@@ -1398,7 +1401,10 @@ impl<'a> MidnightLowerer<'a> {
           value: RuntimeValue::Bytes(bytes),
         } = &val.expr
         {
-          let trimmed = bytes.iter().rposition(|&b| b != 0).map_or(&[][..], |end| &bytes[..=end]);
+          let trimmed = bytes
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(&[][..], |end| &bytes[..=end]);
           if let Ok(s) = std::str::from_utf8(trimmed) {
             let sanitized = sanitize_ident(s);
             if let Some(variant) = elements.iter().find(|v| v.as_str() == s || v.as_str() == sanitized) {
@@ -1635,16 +1641,9 @@ impl<'a> MidnightLowerer<'a> {
     }
     match (a, b) {
       (TypeDescriptor::Bytes { .. }, TypeDescriptor::Enum { .. }) => b.clone(),
-      (
-        TypeDescriptor::Struct {
-          name: n1,
-          elements: e1,
-        },
-        TypeDescriptor::Struct {
-          name: n2,
-          elements: e2,
-        },
-      ) if n1 == n2 && matches!(n1.as_str(), "Maybe" | "Either") && e1.len() == e2.len() => {
+      (TypeDescriptor::Struct { name: n1, elements: e1 }, TypeDescriptor::Struct { name: n2, elements: e2 })
+        if n1 == n2 && matches!(n1.as_str(), "Maybe" | "Either") && e1.len() == e2.len() =>
+      {
         let elements = e1
           .iter()
           .zip(e2)
@@ -1658,10 +1657,14 @@ impl<'a> MidnightLowerer<'a> {
           elements,
         }
       },
-      (TypeDescriptor::Field, TypeDescriptor::Uint { .. } | TypeDescriptor::Bytes { length: 32 } | TypeDescriptor::JubjubPoint)
-      | (TypeDescriptor::Uint { .. } | TypeDescriptor::Bytes { length: 32 } | TypeDescriptor::JubjubPoint, TypeDescriptor::Field) => {
-        TypeDescriptor::Field
-      },
+      (
+        TypeDescriptor::Field,
+        TypeDescriptor::Uint { .. } | TypeDescriptor::Bytes { length: 32 } | TypeDescriptor::JubjubPoint,
+      )
+      | (
+        TypeDescriptor::Uint { .. } | TypeDescriptor::Bytes { length: 32 } | TypeDescriptor::JubjubPoint,
+        TypeDescriptor::Field,
+      ) => TypeDescriptor::Field,
       (TypeDescriptor::Uint { maxval: m1, .. }, TypeDescriptor::Uint { maxval: m2, .. }) => {
         if m1 >= m2 {
           a.clone()
@@ -1691,7 +1694,10 @@ impl<'a> MidnightLowerer<'a> {
         let desc = ext_uint_descriptor(bits);
         if let Some(key) = role_key {
           self.ir.add_descriptor(key, desc.clone());
-          self.ir.type_roles.insert(key.to_owned(), SemanticTypeRole::SignedInt { bits });
+          self
+            .ir
+            .type_roles
+            .insert(key.to_owned(), SemanticTypeRole::SignedInt { bits });
         }
         desc
       },
@@ -1866,7 +1872,10 @@ impl<'a> MidnightLowerer<'a> {
         let single = sanitize_ident(&iface.to_string());
         if let Some(sigs) = self.contract_sigs.get(&single) {
           for sig in sigs {
-            if !merged.iter().any(|existing: &ContractCircuitSig| existing.name == sig.name) {
+            if !merged
+              .iter()
+              .any(|existing: &ContractCircuitSig| existing.name == sig.name)
+            {
               merged.push(sig.clone());
             }
           }
@@ -2376,7 +2385,12 @@ impl<'a> MidnightLowerer<'a> {
     td
   }
 
-  fn resolve_fn_ret_type(&mut self, fn_raw_name: &str, defun: &Defun, fn_meta: Option<&ZkFnMeta>) -> Option<TypeDescriptor> {
+  fn resolve_fn_ret_type(
+    &mut self,
+    fn_raw_name: &str,
+    defun: &Defun,
+    fn_meta: Option<&ZkFnMeta>,
+  ) -> Option<TypeDescriptor> {
     let ext_ret = self
       .module
       .extended
@@ -3784,24 +3798,18 @@ impl<'a> MidnightLowerer<'a> {
       _ => None,
     };
     match (&a.ty, &b.ty) {
-      (
-        TypeDescriptor::Struct { name: n1, .. },
-        TypeDescriptor::Struct { name: n2, .. },
-      ) if n1 == "Maybe" && n2 == "Maybe" => match (tag_bool(&a.expr), tag_bool(&b.expr)) {
-        (Some(false), Some(true)) => return b.ty.clone(),
-        (Some(true), Some(false)) => return a.ty.clone(),
-        _ => {},
+      (TypeDescriptor::Struct { name: n1, .. }, TypeDescriptor::Struct { name: n2, .. })
+        if n1 == "Maybe" && n2 == "Maybe" =>
+      {
+        match (tag_bool(&a.expr), tag_bool(&b.expr)) {
+          (Some(false), Some(true)) => return b.ty.clone(),
+          (Some(true), Some(false)) => return a.ty.clone(),
+          _ => {},
+        }
       },
-      (
-        TypeDescriptor::Struct {
-          name: n1,
-          elements: e1,
-        },
-        TypeDescriptor::Struct {
-          name: n2,
-          elements: e2,
-        },
-      ) if n1 == "Either" && n2 == "Either" && e1.len() == 3 && e2.len() == 3 => {
+      (TypeDescriptor::Struct { name: n1, elements: e1 }, TypeDescriptor::Struct { name: n2, elements: e2 })
+        if n1 == "Either" && n2 == "Either" && e1.len() == 3 && e2.len() == 3 =>
+      {
         match (tag_bool(&a.expr), tag_bool(&b.expr)) {
           (Some(true), Some(false)) => {
             return either_descriptor(e1[1].field_type.clone(), e2[2].field_type.clone());
@@ -4100,7 +4108,17 @@ impl<'a> MidnightLowerer<'a> {
       Expr::Var(Name {
         text,
         kind: NameKind::Dynamic { member, index },
-      }) => self.lower_modref_call(text.as_ref(), member.as_ref(), *index, body, args, expected_ty, env, stmts, span),
+      }) => self.lower_modref_call(
+        text.as_ref(),
+        member.as_ref(),
+        *index,
+        body,
+        args,
+        expected_ty,
+        env,
+        stmts,
+        span,
+      ),
       Expr::Lam {
         args: lam_args,
         body: lam_body,
@@ -4165,7 +4183,10 @@ impl<'a> MidnightLowerer<'a> {
       );
       return TypedExpr::unit();
     };
-    let TypeDescriptor::Contract { name: contract_name, .. } = &binding.ty else {
+    let TypeDescriptor::Contract {
+      name: contract_name, ..
+    } = &binding.ty
+    else {
       self.push_error(
         DIAG_TARGET_INCOMPATIBLE,
         format!(
@@ -5118,10 +5139,7 @@ impl<'a> MidnightLowerer<'a> {
     if let Some(field) = extract_string_const(body, key_id) {
       // Unwrap synthetic single-field reads produced by `defledger` sugar
       // (e.g. `(at "value" (read cell "value"))`, `(at "count" (read counter "count"))`).
-      if let Expr::App {
-        func,
-        args: read_args,
-      } = body.expr(target_id)
+      if let Expr::App { func, args: read_args } = body.expr(target_id)
         && matches!(body.expr(*func), Expr::Builtin(Builtin::Read | Builtin::ReadWithFields))
         && let Some(&tbl_id) = read_args.first()
         && let Some(binding) = self.resolve_table_binding(body, tbl_id)
@@ -5874,6 +5892,10 @@ impl<'a> MidnightLowerer<'a> {
     Some(self.bind_vm_ref(val, "row_val", stmts))
   }
 
+  #[expect(
+    clippy::too_many_lines,
+    reason = "dispatches table write/remove across all seven Midnight ledger ADTs"
+  )]
   fn lower_table_write(
     &mut self,
     mode: WriteMode,
@@ -5932,7 +5954,13 @@ impl<'a> MidnightLowerer<'a> {
           let key_ref = self.lower_table_key(body, args.get(1).copied(), &binding.key_type, env, stmts, span);
           if mode == WriteMode::Update && is_empty_object_expr(body, args.get(2).copied()) {
             stmts.push(Statement::Expr {
-              value: map_or_set_remove_op("Set", &binding.ir_name, binding.ledger_index, &binding.key_type, &key_ref),
+              value: map_or_set_remove_op(
+                "Set",
+                &binding.ir_name,
+                binding.ledger_index,
+                &binding.key_type,
+                &key_ref,
+              ),
             });
             return TypedExpr::unit();
           }
@@ -5942,7 +5970,10 @@ impl<'a> MidnightLowerer<'a> {
           if mode == WriteMode::Update {
             self.push_error(
               DIAG_TARGET_INCOMPATIBLE,
-              format!("`update` is not supported on append-only list table `{}`", binding.raw_name),
+              format!(
+                "`update` is not supported on append-only list table `{}`",
+                binding.raw_name
+              ),
               Some(span),
             );
             return TypedExpr::unit();
@@ -5974,7 +6005,13 @@ impl<'a> MidnightLowerer<'a> {
           if mode == WriteMode::Update && is_empty_object_expr(body, args.get(2).copied()) {
             let key_ref = self.lower_table_key(body, args.get(1).copied(), &binding.key_type, env, stmts, span);
             stmts.push(Statement::Expr {
-              value: map_or_set_remove_op("Map", &binding.ir_name, binding.ledger_index, &binding.key_type, &key_ref),
+              value: map_or_set_remove_op(
+                "Map",
+                &binding.ir_name,
+                binding.ledger_index,
+                &binding.key_type,
+                &key_ref,
+              ),
             });
             return TypedExpr::unit();
           }
@@ -6050,13 +6087,7 @@ impl<'a> MidnightLowerer<'a> {
         },
       };
       return TypedExpr {
-        expr: map_or_set_member_op(
-          adt,
-          &binding.ir_name,
-          binding.ledger_index,
-          &binding.key_type,
-          &key_ref,
-        ),
+        expr: map_or_set_member_op(adt, &binding.ir_name, binding.ledger_index, &binding.key_type, &key_ref),
         ty: TypeDescriptor::Boolean,
       };
     }
@@ -6451,7 +6482,8 @@ fn is_block_time_expr(body: &Body, id: ExprId) -> bool {
     && matches!(body.expr(*func), Expr::Builtin(Builtin::At))
     && let [key_id, target_id] = args.as_slice()
   {
-    return extract_string_const(body, *key_id).as_deref() == Some("block-time") && is_chain_data_call(body, *target_id);
+    return extract_string_const(body, *key_id).as_deref() == Some("block-time")
+      && is_chain_data_call(body, *target_id);
   }
   false
 }

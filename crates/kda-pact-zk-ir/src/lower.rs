@@ -610,7 +610,9 @@ impl<'a> Lowerer<'a> {
     ) {
       self.emit_error(
         DIAG_TARGET_INCOMPATIBLE,
-        format!("nested or composite element type in fixed-length vector parameter `{name}` is not supported in ZK circuits"),
+        format!(
+          "nested or composite element type in fixed-length vector parameter `{name}` is not supported in ZK circuits"
+        ),
         span,
       );
       return LowerVal::Unit;

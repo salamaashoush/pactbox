@@ -1179,15 +1179,15 @@ fn zk_stdlib_extended_intrinsics_typecheck_and_taint_own_public_key() {
   let (leak_meta, _) = parse_module_meta(&leak_mod);
   let diags = analyze_taint(&leak_mod, &leak_meta, &midnight_profile());
   assert!(
-    diags
-      .iter()
-      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("zk.own-public-key") && d.message.contains("leak-return")),
+    diags.iter().any(|d| d.code == DIAG_ZK_TAINT_LEAK
+      && d.message.contains("zk.own-public-key")
+      && d.message.contains("leak-return")),
     "expected zk.own-public-key return leak: {diags:?}"
   );
   assert!(
-    diags
-      .iter()
-      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("zk.own-public-key") && d.message.contains("public field `owner`")),
+    diags.iter().any(|d| d.code == DIAG_ZK_TAINT_LEAK
+      && d.message.contains("zk.own-public-key")
+      && d.message.contains("public field `owner`")),
     "expected zk.own-public-key table insert leak: {diags:?}"
   );
   assert!(
@@ -1284,6 +1284,10 @@ fn constructor_model_directive_validation() {
 }
 
 #[test]
+#[expect(
+  clippy::too_many_lines,
+  reason = "end-to-end test covers full extended contract syntax, typecheck, meta merge, and taint"
+)]
 fn extended_contract_typechecks_merges_meta_and_runs_taint() {
   let mut loader = TestLoader::with_zk();
   let src = r#"
@@ -1335,35 +1339,60 @@ fn extended_contract_typechecks_merges_meta_and_runs_taint() {
 
   // Full Pact typecheck must pass cleanly on the desugared IR!
   let tc = check_module(&module, &loader);
-  assert!(tc.is_ok(), "extended contract failed typechecking: {:?}", tc.diagnostics);
+  assert!(
+    tc.is_ok(),
+    "extended contract failed typechecking: {:?}",
+    tc.diagnostics
+  );
 
   // parse_module_meta merges all ModuleExtended declarations automatically.
   let (meta, meta_diags) = parse_module_meta(&module);
   assert!(meta_diags.is_empty(), "unexpected meta diags: {meta_diags:?}");
   assert_eq!(meta.constructor.as_deref(), Some("init"));
 
-  let cast = meta.functions.get("cast").unwrap_or_else(|| panic!("missing cast meta"));
+  let cast = meta
+    .functions
+    .get("cast")
+    .unwrap_or_else(|| panic!("missing cast meta"));
   assert!(cast.is_zk);
   assert!(cast.public_params.contains("choice"));
   assert!(cast.witness_params.contains("secret"));
   assert!(cast.witness_params.contains("amt"));
   assert_eq!(cast.field_bits.get("amt"), Some(&64));
 
-  let init_meta = meta.functions.get("init").unwrap_or_else(|| panic!("missing init meta"));
+  let init_meta = meta
+    .functions
+    .get("init")
+    .unwrap_or_else(|| panic!("missing init meta"));
   assert_eq!(init_meta.field_bits.get("cap"), Some(&32));
 
-  let note_meta = meta.schemas.get("note").unwrap_or_else(|| panic!("missing note schema meta"));
+  let note_meta = meta
+    .schemas
+    .get("note")
+    .unwrap_or_else(|| panic!("missing note schema meta"));
   assert_eq!(note_meta.field_bits.get("amount"), Some(&64));
   assert_eq!(note_meta.field_bits.get("small"), Some(&8));
 
-  assert_eq!(meta.tables.get("tally").map(|t| (t.role, t.adt)), Some((TableRole::Ledger, Some(TableAdt::Counter))));
-  assert_eq!(meta.tables.get("spent").map(|t| (t.role, t.adt)), Some((TableRole::Nullifier, Some(TableAdt::Set))));
-  assert_eq!(meta.tables.get("balances").map(|t| (t.role, t.adt)), Some((TableRole::Ledger, Some(TableAdt::Map))));
+  assert_eq!(
+    meta.tables.get("tally").map(|t| (t.role, t.adt)),
+    Some((TableRole::Ledger, Some(TableAdt::Counter)))
+  );
+  assert_eq!(
+    meta.tables.get("spent").map(|t| (t.role, t.adt)),
+    Some((TableRole::Nullifier, Some(TableAdt::Set)))
+  );
+  assert_eq!(
+    meta.tables.get("balances").map(|t| (t.role, t.adt)),
+    Some((TableRole::Ledger, Some(TableAdt::Map)))
+  );
   assert_eq!(
     meta.tables.get("notes").map(|t| (t.role, t.adt)),
     Some((TableRole::Private, Some(TableAdt::HistoricMerkleTree { depth: 20 })))
   );
-  assert_eq!(meta.tables.get("phase").map(|t| (t.role, t.adt)), Some((TableRole::Ledger, Some(TableAdt::Cell))));
+  assert_eq!(
+    meta.tables.get("phase").map(|t| (t.role, t.adt)),
+    Some((TableRole::Ledger, Some(TableAdt::Cell)))
+  );
 
   // Witness `amt` flowed into `(when (> amt 0) (ledger.inc tally 1) ...)` or
   // return; taint analysis must run cleanly and catch leaks when undisclosed.
@@ -1379,7 +1408,9 @@ fn extended_contract_typechecks_merges_meta_and_runs_taint() {
   assert!(leak_meta_diags.is_empty(), "{leak_meta_diags:?}");
   let taint_diags = analyze_taint(&leak_mod, &leak_meta, &midnight_profile());
   assert!(
-    taint_diags.iter().any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("priv_y")),
+    taint_diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("priv_y")),
     "expected witness taint leak from defcircuit witness param: {taint_diags:?}"
   );
 }
@@ -1431,9 +1462,9 @@ fn validate_constructor_rules_and_own_public_key_auth_footgun() {
     );
   }
   assert!(
-    mid_diags.iter().any(|d| {
-      d.severity == DiagnosticSeverity::Warning && d.message.contains("`zk.witness` inside constructor")
-    }),
+    mid_diags
+      .iter()
+      .any(|d| { d.severity == DiagnosticSeverity::Warning && d.message.contains("`zk.witness` inside constructor") }),
     "expected warning for zk.witness inside constructor: {mid_diags:?}"
   );
   // `upgrade` parameter is NOT an error on Midnight, ONLY on Kadena / Kadena-ZK.
@@ -1444,16 +1475,16 @@ fn validate_constructor_rules_and_own_public_key_auth_footgun() {
 
   let kda_diags = validate_module_for_target(&bad_ctor, &meta, &kadena_profile());
   assert!(
-    kda_diags.iter().any(|d| {
-      d.severity == DiagnosticSeverity::Error && d.message.contains("parameter `upgrade`")
-    }),
+    kda_diags
+      .iter()
+      .any(|d| { d.severity == DiagnosticSeverity::Error && d.message.contains("parameter `upgrade`") }),
     "expected upgrade param error on kadena: {kda_diags:?}"
   );
   let kda_zk_diags = validate_module_for_target(&bad_ctor, &meta, &kadena_zk_profile());
   assert!(
-    kda_zk_diags.iter().any(|d| {
-      d.severity == DiagnosticSeverity::Error && d.message.contains("parameter `upgrade`")
-    }),
+    kda_zk_diags
+      .iter()
+      .any(|d| { d.severity == DiagnosticSeverity::Error && d.message.contains("parameter `upgrade`") }),
     "expected upgrade param error on kadena-zk: {kda_zk_diags:?}"
   );
 

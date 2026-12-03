@@ -626,7 +626,10 @@ impl Desugarer<'_> {
             },
             ObjectEntry::Punned(p) => {
               if !self.options.syntax_sugars {
-                return err(K::InvalidSyntax("punned object fields require syntax_sugars"), self.span(p.0));
+                return err(
+                  K::InvalidSyntax("punned object fields require syntax_sugars"),
+                  self.span(p.0),
+                );
               }
               let key_text = string_text(p.key());
               let value = self.bare_var(&key_text, self.span(p.0));
@@ -834,7 +837,13 @@ impl Desugarer<'_> {
 
   fn special(&self, name: &str, var_span: Span, args: Vec<ArgSrc<'_>>, span: Span) -> Result<Node> {
     let Some(sf) = special(name, self.flags) else {
-      if self.options.syntax_sugars && matches!(name, "when" | "unless" | "->" | "->>" | "some" | "none" | "left" | "right") && !self.is_local(name) {
+      if self.options.syntax_sugars
+        && matches!(
+          name,
+          "when" | "unless" | "->" | "->>" | "some" | "none" | "left" | "right"
+        )
+        && !self.is_local(name)
+      {
         if let Some(node) = self.sugar_special(name, args, span.clone())? {
           return Ok(node);
         }

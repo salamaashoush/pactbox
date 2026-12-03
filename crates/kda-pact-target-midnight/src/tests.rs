@@ -17,7 +17,7 @@ use kda_pact_typecheck::{ModuleSource, check_module};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 use moonproof_runtime_ir::ir::{IntLit, StateValue, Storage};
 use moonproof_runtime_ir::{
-  AdtOpInvocation, CapabilityKind, Expression, FieldRole, FrontendLanguage, GovernanceSpec, PrivacyClass, MoonIr,
+  AdtOpInvocation, CapabilityKind, Expression, FieldRole, FrontendLanguage, GovernanceSpec, MoonIr, PrivacyClass,
   RuntimeValue, Statement, TypeDescriptor, VmInstr, from_cbor_slice, to_cbor_vec,
 };
 use serde_json::Value as JsonValue;

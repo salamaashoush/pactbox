@@ -105,7 +105,11 @@ fn full_extended_module_lowers_and_records_metadata() {
     m.extended.enums.get("vote-phase"),
     Some(&vec![Text::from("open"), Text::from("closed")])
   );
-  let circuit = m.extended.circuits.get("cast").unwrap_or_else(|| panic!("missing circuit"));
+  let circuit = m
+    .extended
+    .circuits
+    .get("cast")
+    .unwrap_or_else(|| panic!("missing circuit"));
   assert_eq!(circuit.public_params, vec![Text::from("choice")]);
   assert_eq!(circuit.witness_params, vec![Text::from("secret"), Text::from("amt")]);
 
@@ -128,10 +132,26 @@ fn full_extended_module_lowers_and_records_metadata() {
 
   // User schema `note` is reused directly by `notes` table without synthesizing `__ledger_notes`.
   assert!(m.defs.iter().any(|d| matches!(d, Def::Table(t) if &*t.name == "notes")));
-  assert!(!m.defs.iter().any(|d| matches!(d, Def::Schema(s) if &*s.name == "__ledger_notes")));
-  assert!(m.defs.iter().any(|d| matches!(d, Def::Schema(s) if &*s.name == "__ledger_tally")));
-  assert!(m.defs.iter().any(|d| matches!(d, Def::Defun(f) if &*f.spec.name == "init")));
-  assert!(m.defs.iter().any(|d| matches!(d, Def::Defun(f) if &*f.spec.name == "cast")));
+  assert!(
+    !m.defs
+      .iter()
+      .any(|d| matches!(d, Def::Schema(s) if &*s.name == "__ledger_notes"))
+  );
+  assert!(
+    m.defs
+      .iter()
+      .any(|d| matches!(d, Def::Schema(s) if &*s.name == "__ledger_tally"))
+  );
+  assert!(
+    m.defs
+      .iter()
+      .any(|d| matches!(d, Def::Defun(f) if &*f.spec.name == "init"))
+  );
+  assert!(
+    m.defs
+      .iter()
+      .any(|d| matches!(d, Def::Defun(f) if &*f.spec.name == "cast"))
+  );
 
   // ModuleExtended is NOT hashed and NOT CBOR-encoded.
   let h_with = module_hash(&m);
@@ -215,5 +235,9 @@ fn local_shadowing_preserves_locals_over_sugars() {
         (+ none 1)))
   ";
   let m = lower_ext_module(src).unwrap_or_else(|e| panic!("unexpected error: {e:?}"));
-  assert!(m.defs.iter().any(|d| matches!(d, Def::Defun(f) if &*f.spec.name == "f")));
+  assert!(
+    m.defs
+      .iter()
+      .any(|d| matches!(d, Def::Defun(f) if &*f.spec.name == "f"))
+  );
 }

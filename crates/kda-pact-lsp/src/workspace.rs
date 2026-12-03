@@ -409,7 +409,12 @@ impl Workspace {
   }
 
   fn set_with(&mut self, uri: Uri, text: Arc<str>, version: Option<i32>, origin: Origin) -> FileId {
-    let model = FileModel::new_with(text, is_script(&key(&uri)), origin.namespace.clone(), self.parse_options);
+    let model = FileModel::new_with(
+      text,
+      is_script(&key(&uri)),
+      origin.namespace.clone(),
+      self.parse_options,
+    );
     self.insert(uri, Arc::new(model), version, origin)
   }
 

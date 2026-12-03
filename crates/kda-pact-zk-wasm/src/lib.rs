@@ -88,8 +88,7 @@ impl MemoryLowerEnv {
     for item in SourceFile::new(text, &parsed).items() {
       match item {
         Item::Module(_) | Item::Interface(_) | Item::Use(_) => {
-          let lowered =
-            lower_with(item, source, self, lower_opts).map_err(|err| format!("lowering error: {err}"))?;
+          let lowered = lower_with(item, source, self, lower_opts).map_err(|err| format!("lowering error: {err}"))?;
           match lowered.top_level {
             TopLevel::Module(module) => {
               let module = Arc::new(module);

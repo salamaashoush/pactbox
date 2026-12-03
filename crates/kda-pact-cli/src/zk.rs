@@ -170,7 +170,13 @@ fn load_circuits(file: &Path, fn_filter: Option<&str>, style: Style) -> Result<V
     },
   };
   let host: &dyn Host = packages.as_ref().map_or(&Disk, |p| p);
-  let (_, checked) = analyze_extended(&file_display, &source, host, &TargetId::kadena_zk(), ZkStdlibMode::Enabled);
+  let (_, checked) = analyze_extended(
+    &file_display,
+    &source,
+    host,
+    &TargetId::kadena_zk(),
+    ZkStdlibMode::Enabled,
+  );
 
   if checked
     .analysis
@@ -191,11 +197,7 @@ fn load_circuits(file: &Path, fn_filter: Option<&str>, style: Style) -> Result<V
     .iter()
     .filter_map(|analyzed| match &analyzed.data {
       ModuleData::Module(module) => {
-        let meta = meta_by_module
-          .get(&module.name)
-          .copied()
-          .cloned()
-          .unwrap_or_default();
+        let meta = meta_by_module.get(&module.name).copied().cloned().unwrap_or_default();
         Some((Arc::clone(module), meta))
       },
       ModuleData::Interface(_) => None,
@@ -465,15 +467,16 @@ fn parse_input_map(spec: &str, label: &str) -> Result<BTreeMap<String, Integer>,
       trimmed.to_owned()
     }
   };
-  let value: Value = serde_json::from_str(&raw_json)
-    .map_err(|e| format!("invalid {label} JSON (`{spec}`): {e}"))?;
+  let value: Value = serde_json::from_str(&raw_json).map_err(|e| format!("invalid {label} JSON (`{spec}`): {e}"))?;
   let Some(obj) = value.as_object() else {
-    return Err(format!("expected {label} JSON to be an object mapping input names to integers"));
+    return Err(format!(
+      "expected {label} JSON to be an object mapping input names to integers"
+    ));
   };
   let mut out = BTreeMap::new();
   for (key, val) in obj {
-    let int = json_value_to_integer(val)
-      .ok_or_else(|| format!("invalid integer value for {label} input `{key}`: {val}"))?;
+    let int =
+      json_value_to_integer(val).ok_or_else(|| format!("invalid integer value for {label} input `{key}`: {val}"))?;
     out.insert(key.clone(), int);
   }
   Ok(out)

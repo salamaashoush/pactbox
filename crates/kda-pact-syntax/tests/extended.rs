@@ -132,7 +132,11 @@ fn extended_module_forms_and_sugars_parse_cleanly() {
     panic!("expected defcircuit");
   };
   assert_eq!(c.name().map(SyntaxToken::text), Some("cast"));
-  let pub_params: Vec<_> = c.public_params().filter_map(Param::name).map(SyntaxToken::text).collect();
+  let pub_params: Vec<_> = c
+    .public_params()
+    .filter_map(Param::name)
+    .map(SyntaxToken::text)
+    .collect();
   let wit_params: Vec<_> = c
     .witness_params()
     .filter_map(Param::name)

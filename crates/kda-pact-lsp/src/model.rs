@@ -268,12 +268,7 @@ impl FileModel {
   }
 
   /// The model of `text` parsed under explicit [`ParseOptions`].
-  pub(crate) fn new_with(
-    text: Arc<str>,
-    script: bool,
-    namespace: Option<String>,
-    parse_options: ParseOptions,
-  ) -> Self {
+  pub(crate) fn new_with(text: Arc<str>, script: bool, namespace: Option<String>, parse_options: ParseOptions) -> Self {
     let parsed = parse_with(&text, if script { Entry::Repl } else { Entry::Program }, parse_options);
     let lines = Lines::new(&text);
     let mut b = Builder {
@@ -411,10 +406,7 @@ impl FileModel {
     if token.kind() == K::Tick {
       let ident_start = start + 1;
       let j = self.refs.partition_point(|r| r.span.start < ident_start);
-      return self
-        .refs
-        .get(j)
-        .filter(|r| r.punned && r.span.start == ident_start);
+      return self.refs.get(j).filter(|r| r.punned && r.span.start == ident_start);
     }
     None
   }
@@ -422,10 +414,7 @@ impl FileModel {
   /// Whether `span` is a punned object-field reference (`{ 'x }`).
   pub(crate) fn is_punned_ref(&self, span: &Span) -> bool {
     let i = self.refs.partition_point(|r| r.span.start < span.start);
-    self
-      .refs
-      .get(i)
-      .is_some_and(|r| r.punned && r.span == *span)
+    self.refs.get(i).is_some_and(|r| r.punned && r.span == *span)
   }
 
   /// Whether the `K::Tick` token starting at `tick_start` is a punned object field.

@@ -169,7 +169,10 @@ fn compile_owlid_contract(file: &str, src: &str, out_mpir_name: &str) -> (MoonIr
 
   // 3. Parse `@model` metadata, run Midnight target validation & privacy taint analysis with 0 errors.
   let (meta, meta_diags) = parse_module_meta(&module);
-  assert!(meta_diags.is_empty(), "{file}: parse_module_meta diagnostics: {meta_diags:?}");
+  assert!(
+    meta_diags.is_empty(),
+    "{file}: parse_module_meta diagnostics: {meta_diags:?}"
+  );
 
   let profile = midnight_profile();
   let val_diags = validate_module_for_target(&module, &meta, &profile);
@@ -179,7 +182,10 @@ fn compile_owlid_contract(file: &str, src: &str, out_mpir_name: &str) -> (MoonIr
   );
 
   let taint_diags = analyze_taint(&module, &meta, &profile);
-  assert!(taint_diags.is_empty(), "{file}: analyze_taint diagnostics: {taint_diags:?}");
+  assert!(
+    taint_diags.is_empty(),
+    "{file}: analyze_taint diagnostics: {taint_diags:?}"
+  );
 
   // 4. Compile via `MidnightBackend` to canonical MoonIr v3 (`contract.mpir`).
   let backend = MidnightBackend::new();
@@ -447,11 +453,29 @@ fn assert_trust_registry_adts_and_enums(ir: &MoonIr) {
     Some(TypeDescriptor::Enum { name, elements })
       if name == "credential_status" && elements == &["active", "revoked", "suspended"]
   ));
-  assert!(ir.ledger.iter().any(|f| f.name == "issuer_count" && matches!(f.storage, Storage::Counter)));
-  assert!(ir.ledger.iter().any(|f| f.name == "revocation_count" && matches!(f.storage, Storage::Counter)));
-  assert!(ir.ledger.iter().any(|f| f.name == "owner_guard" && matches!(f.storage, Storage::Cell { .. })));
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "issuer_count" && matches!(f.storage, Storage::Counter))
+  );
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "revocation_count" && matches!(f.storage, Storage::Counter))
+  );
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "owner_guard" && matches!(f.storage, Storage::Cell { .. }))
+  );
   assert!(ir.ledger.iter().any(|f| {
-    f.name == "paused" && matches!(f.storage, Storage::Cell { of: TypeDescriptor::Boolean })
+    f.name == "paused"
+      && matches!(
+        f.storage,
+        Storage::Cell {
+          of: TypeDescriptor::Boolean
+        }
+      )
   }));
   assert!(ir.ledger.iter().any(|f| {
     f.name == "issuer_statuses"
@@ -461,11 +485,21 @@ fn assert_trust_registry_adts_and_enums(ir: &MoonIr) {
     f.name == "credential_statuses"
       && matches!(&f.storage, Storage::Map { value: TypeDescriptor::Enum { name, .. }, .. } if name == "credential_status")
   }));
-  assert!(ir.ledger.iter().any(|f| f.name == "registered_issuers" && matches!(f.storage, Storage::Set { .. })));
-  assert!(ir.ledger.iter().any(|f| f.name == "revoked_credentials" && matches!(f.storage, Storage::Set { .. })));
-  assert!(ir.ledger.iter().any(|f| {
-    f.name == "revoked_tree" && matches!(f.storage, Storage::HistoricMerkleTree { .. })
-  }));
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "registered_issuers" && matches!(f.storage, Storage::Set { .. }))
+  );
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "revoked_credentials" && matches!(f.storage, Storage::Set { .. }))
+  );
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| { f.name == "revoked_tree" && matches!(f.storage, Storage::HistoricMerkleTree { .. }) })
+  );
 }
 
 fn assert_trust_registry_removes_and_queries(ir: &MoonIr) {
@@ -506,7 +540,10 @@ fn assert_trust_registry_removes_and_queries(ir: &MoonIr) {
   )));
   assert!(reg_exprs.iter().any(|e| matches!(
     e,
-    Expression::Neq { of_type: Some(TypeDescriptor::Bytes { length: 32 }), .. }
+    Expression::Neq {
+      of_type: Some(TypeDescriptor::Bytes { length: 32 }),
+      ..
+    }
   )));
 
   // Witness-free cross-contract queries: `is_trusted_by_hash` and `is_revoked` invoke zero witnesses.
@@ -538,7 +575,10 @@ fn owlid_trust_registry_compiles_to_valid_moon_ir() {
   assert!(!ir.circuits.iter().any(|c| c.name == "init"));
   assert_eq!(ir.constructor.arguments.len(), 1);
   assert_eq!(ir.constructor.arguments[0].name, "initial_owner");
-  assert_eq!(ir.constructor.arguments[0].arg_type, TypeDescriptor::Bytes { length: 32 });
+  assert_eq!(
+    ir.constructor.arguments[0].arg_type,
+    TypeDescriptor::Bytes { length: 32 }
+  );
 
   let expected_exported: BTreeSet<&str> = [
     "register_issuer",
@@ -823,12 +863,26 @@ fn owlid_predicate_registry_compiles_to_valid_moon_ir() {
   let actual_exported: BTreeSet<&str> = ir.constructor.register_operations.iter().map(String::as_str).collect();
   assert_eq!(actual_exported, expected_exported);
 
-  assert!(ir.ledger.iter().any(|f| f.name == "attestations" && matches!(f.storage, Storage::Set { .. })));
-  assert!(ir.ledger.iter().any(|f| {
-    f.name == "attest_tree" && matches!(f.storage, Storage::HistoricMerkleTree { .. })
-  }));
-  assert!(ir.ledger.iter().any(|f| f.name == "attest_count" && matches!(f.storage, Storage::Counter)));
-  assert!(ir.ledger.iter().any(|f| f.name == "nullifiers" && matches!(f.storage, Storage::Set { .. })));
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "attestations" && matches!(f.storage, Storage::Set { .. }))
+  );
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| { f.name == "attest_tree" && matches!(f.storage, Storage::HistoricMerkleTree { .. }) })
+  );
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "attest_count" && matches!(f.storage, Storage::Counter))
+  );
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "nullifiers" && matches!(f.storage, Storage::Set { .. }))
+  );
   assert_eq!(
     ir.privacy.as_ref().and_then(|p| p.field_roles.get("nullifiers")),
     Some(&FieldRole::Nullifier)

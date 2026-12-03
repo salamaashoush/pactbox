@@ -23,7 +23,5 @@ mod vm;
 mod tests;
 
 pub use backend::MidnightBackend;
-pub use lower::{
-  COMPILER_NAME, COMPILER_VERSION, LANGUAGE_VERSION, RUNTIME_VERSION, lower_to_moon_ir, sanitize_ident,
-};
+pub use lower::{COMPILER_NAME, COMPILER_VERSION, LANGUAGE_VERSION, RUNTIME_VERSION, lower_to_moon_ir, sanitize_ident};
 pub use manifest::{ContractInfo, ContractManifest, emit_contract_info_json, emit_contract_manifest_json};

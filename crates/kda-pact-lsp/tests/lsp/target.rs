@@ -410,6 +410,10 @@ const EXTENDED_MIDNIGHT_CONTRACT: &str = "\
 ";
 
 #[test]
+#[expect(
+  clippy::too_many_lines,
+  reason = "end-to-end LSP test checks diagnostics, symbols, hover, and completions on one fixture"
+)]
 fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_completions() {
   let root = workspace("extended-midnight-lsp", &[]);
   let mut c = Client::start(root);
@@ -442,7 +446,10 @@ fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_comp
     Some(2)
   );
   assert_eq!(find_sym("votes").expect("votes ledger").kind, SymbolKind::OBJECT);
-  assert_eq!(find_sym("init").expect("init constructor").kind, SymbolKind::CONSTRUCTOR);
+  assert_eq!(
+    find_sym("init").expect("init constructor").kind,
+    SymbolKind::CONSTRUCTOR
+  );
   assert_eq!(find_sym("vote").expect("vote circuit").kind, SymbolKind::FUNCTION);
 
   // Hover on extended types, keywords, and sugars.
@@ -463,11 +470,17 @@ fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_comp
   let hover_pubkey = c
     .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "pubkey", 0, 2))
     .expect("hover on pubkey");
-  assert!(hover_pubkey.contains("256 bits"), "unexpected pubkey hover: {hover_pubkey}");
+  assert!(
+    hover_pubkey.contains("256 bits"),
+    "unexpected pubkey hover: {hover_pubkey}"
+  );
   let hover_circuit = c
     .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "defcircuit", 0, 2))
     .expect("hover on defcircuit");
-  assert!(hover_circuit.contains("circuit"), "unexpected defcircuit hover: {hover_circuit}");
+  assert!(
+    hover_circuit.contains("circuit"),
+    "unexpected defcircuit hover: {hover_circuit}"
+  );
   let hover_when = c
     .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "(when ", 0, 2))
     .expect("hover on when");
@@ -475,7 +488,10 @@ fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_comp
   let hover_match = c
     .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "(match ", 0, 2))
     .expect("hover on match");
-  assert!(hover_match.contains("pattern match"), "unexpected match hover: {hover_match}");
+  assert!(
+    hover_match.contains("pattern match"),
+    "unexpected match hover: {hover_match}"
+  );
 
   // Formatting preserves extended syntax cleanly.
   let formatted = c.request::<Formatting>(DocumentFormattingParams {
@@ -490,8 +506,22 @@ fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_comp
   let comp_uri = c.open("comp.pact", comp_src);
   let type_items = c.completion(&comp_uri, find(comp_src, "f:", 0, 2));
   let type_labels: Vec<&str> = type_items.iter().map(|i| i.label.as_str()).collect();
-  for expected in ["u8", "u16", "u32", "u64", "u128", "field", "bytes32", "pubkey", "contract-addr", "jubjub-point"] {
-    assert!(type_labels.contains(&expected), "missing type {expected} in {type_labels:?}");
+  for expected in [
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "field",
+    "bytes32",
+    "pubkey",
+    "contract-addr",
+    "jubjub-point",
+  ] {
+    assert!(
+      type_labels.contains(&expected),
+      "missing type {expected} in {type_labels:?}"
+    );
   }
   let ledger_items = c.completion(&comp_uri, find(comp_src, "ledger.", 0, 7));
   let ledger_labels: Vec<&str> = ledger_items.iter().map(|i| i.label.as_str()).collect();
@@ -503,7 +533,16 @@ fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_comp
   }
   let form_items = c.completion(&comp_uri, find(comp_src, "())", 0, 1));
   let form_labels: Vec<&str> = form_items.iter().map(|i| i.label.as_str()).collect();
-  for expected in ["defcircuit", "defledger", "definit", "defenum", "match", "when", "unless", "ledger.read"] {
+  for expected in [
+    "defcircuit",
+    "defledger",
+    "definit",
+    "defenum",
+    "match",
+    "when",
+    "unless",
+    "ledger.read",
+  ] {
     assert!(
       form_labels.contains(&expected),
       "missing extended form {expected} in {form_labels:?}"

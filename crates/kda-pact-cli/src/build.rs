@@ -117,7 +117,15 @@ pub(crate) fn run(args: &BuildArgs, style: Style) -> ExitCode {
     },
   };
 
-  emit_build_success(args.json, &file_display, &resolved_target, &module_names, &written, &checked, style);
+  emit_build_success(
+    args.json,
+    &file_display,
+    &resolved_target,
+    &module_names,
+    &written,
+    &checked,
+    style,
+  );
   ExitCode::SUCCESS
 }
 
@@ -146,16 +154,18 @@ fn resolve_and_analyze(
   style: Style,
 ) -> Result<(TargetId, Parse, kda_pact_repl::check::TargetAnalysis), ExitCode> {
   let registry = TargetRegistry::with_builtins();
-  let explicit_target = args.target.as_deref().map(TargetId::new).or_else(project_default_target);
+  let explicit_target = args
+    .target
+    .as_deref()
+    .map(TargetId::new)
+    .or_else(project_default_target);
   let initial_target = explicit_target.clone().unwrap_or_else(TargetId::kadena);
   let mut resolved_target = if let Some(profile) = registry.resolve(initial_target.as_str()) {
     profile.id.clone()
   } else {
     let diag = TargetDiagnostic::error(
       DIAG_TARGET_INCOMPATIBLE,
-      format!(
-        "unknown target `{initial_target}` (expected one of: kadena, kadena-zk, midnight, zk-circuit)"
-      ),
+      format!("unknown target `{initial_target}` (expected one of: kadena, kadena-zk, midnight, zk-circuit)"),
     );
     return Err(fail_diagnostics(
       args.json,
@@ -229,11 +239,7 @@ fn collect_lowered_modules(checked: &kda_pact_repl::check::TargetAnalysis) -> Ve
     .iter()
     .filter_map(|analyzed| match &analyzed.data {
       ModuleData::Module(module) => {
-        let meta = meta_by_module
-          .get(&module.name)
-          .copied()
-          .cloned()
-          .unwrap_or_default();
+        let meta = meta_by_module.get(&module.name).copied().cloned().unwrap_or_default();
         Some((Arc::clone(module), meta))
       },
       ModuleData::Interface(_) => None,
@@ -338,11 +344,15 @@ fn compile_zk_circuit(module: &Module, meta: &ModuleMeta) -> Result<Vec<Artifact
     let r1cs = export_r1cs(circuit).map_err(|err| diag(format!("failed to export R1CS for `{fn_name}`: {err}")))?;
     let r1cs_json = serde_json::to_string_pretty(&r1cs)
       .map_err(|err| diag(format!("failed to serialize R1CS JSON for `{fn_name}`: {err}")))?;
-    let acir = export_acir_json(circuit).map_err(|err| diag(format!("failed to export ACIR for `{fn_name}`: {err}")))?;
+    let acir =
+      export_acir_json(circuit).map_err(|err| diag(format!("failed to export ACIR for `{fn_name}`: {err}")))?;
     let acir_json = serde_json::to_string_pretty(&acir)
       .map_err(|err| diag(format!("failed to serialize ACIR JSON for `{fn_name}`: {err}")))?;
 
-    artifacts.push(Artifact::text(format!("artifacts/{fn_name}.circuit.json"), circuit_json));
+    artifacts.push(Artifact::text(
+      format!("artifacts/{fn_name}.circuit.json"),
+      circuit_json,
+    ));
     artifacts.push(Artifact::text(format!("artifacts/{fn_name}.r1cs.json"), r1cs_json));
     artifacts.push(Artifact::text(format!("artifacts/{fn_name}.acir.json"), acir_json));
   }

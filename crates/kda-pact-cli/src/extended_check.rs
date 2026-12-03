@@ -78,10 +78,8 @@ fn node_uses_extended_syntax(node: SyntaxNode<'_>, declared: &BTreeSet<String>) 
             ..
           }) if module.text() == "ledger" => return true,
           Some(NameParts::Bare(tok))
-            if matches!(
-              tok.text(),
-              "when" | "unless" | "->" | "->>" | "some" | "left" | "right"
-            ) && !declared.contains(tok.text()) =>
+            if matches!(tok.text(), "when" | "unless" | "->" | "->>" | "some" | "left" | "right")
+              && !declared.contains(tok.text()) =>
           {
             return true;
           },
@@ -520,13 +518,15 @@ fn typecheck_item(lowered: &TopLevel, item: Item<'_>, env: &ExtEnv<'_>, out: &mu
     ),
     _ => return,
   };
-  out.diagnostics.extend(report.diagnostics.into_iter().map(|d| Diagnostic {
-    span: d.span,
-    severity: Severity::Error,
-    message: d.message,
-    kind: DiagnosticKind::Type,
-    related: d.related,
-  }));
+  out
+    .diagnostics
+    .extend(report.diagnostics.into_iter().map(|d| Diagnostic {
+      span: d.span,
+      severity: Severity::Error,
+      message: d.message,
+      kind: DiagnosticKind::Type,
+      related: d.related,
+    }));
   out.modules.push(AnalyzedModule {
     interface: ModuleInterface::new(&data, &report.signatures, Some(item)),
     data,

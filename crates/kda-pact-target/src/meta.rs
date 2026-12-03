@@ -1379,8 +1379,13 @@ pub fn parse_module_meta(module: &Module) -> (ModuleMeta, Vec<TargetDiagnostic>)
       }
     } else {
       let is_defun = defun_names.contains(def_name.as_ref());
-      let (fn_meta, ctor_span) =
-        parse_fn_model(model, def_name.as_ref(), fn_params.get(def_name.as_ref()), is_defun, &mut diags);
+      let (fn_meta, ctor_span) = parse_fn_model(
+        model,
+        def_name.as_ref(),
+        fn_params.get(def_name.as_ref()),
+        is_defun,
+        &mut diags,
+      );
       if let Some(span) = ctor_span {
         if let Some(existing) = &meta.constructor
           && existing != def_name.as_ref()
@@ -1403,7 +1408,13 @@ pub fn parse_module_meta(module: &Module) -> (ModuleMeta, Vec<TargetDiagnostic>)
   }
 
   for ((pact_name, step_idx), model) in &module.models.steps {
-    let (step_meta, _) = parse_fn_model(model, pact_name.as_ref(), fn_params.get(pact_name.as_ref()), false, &mut diags);
+    let (step_meta, _) = parse_fn_model(
+      model,
+      pact_name.as_ref(),
+      fn_params.get(pact_name.as_ref()),
+      false,
+      &mut diags,
+    );
     if let Some(step_meta) = step_meta {
       meta.steps.insert((pact_name.to_string(), *step_idx), step_meta);
     }

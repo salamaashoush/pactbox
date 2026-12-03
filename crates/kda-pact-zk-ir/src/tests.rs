@@ -1063,14 +1063,21 @@ fn extended_schema_fields_auto_range_check_without_meta_or_model() {
   let mut loader = TestLoader::with_zk();
   let module = loader.load_module_extended("ext_schema.pact", src);
   // Even with empty ModuleMeta (no parse_module_meta), module.extended drives range checks directly.
-  let circuit = match lower_function(&module, &kda_pact_target::ModuleMeta::default(), "sum-packet", FieldKind::Bn254Fr)
-  {
+  let circuit = match lower_function(
+    &module,
+    &kda_pact_target::ModuleMeta::default(),
+    "sum-packet",
+    FieldKind::Bn254Fr,
+  ) {
     Ok(c) => c,
     Err(diags) => panic!("lowering extended schema circuit failed: {diags:?}"),
   };
 
   assert!(
-    circuit.gates.iter().any(|g| matches!(g, Gate::RangeCheck { bits: 16, .. })),
+    circuit
+      .gates
+      .iter()
+      .any(|g| matches!(g, Gate::RangeCheck { bits: 16, .. })),
     "expected automatic 16-bit RangeCheck for u16 schema field"
   );
   let u8_checks = circuit
@@ -1078,7 +1085,10 @@ fn extended_schema_fields_auto_range_check_without_meta_or_model() {
     .iter()
     .filter(|g| matches!(g, Gate::RangeCheck { bits: 8, .. }))
     .count();
-  assert_eq!(u8_checks, 2, "expected 2 automatic 8-bit RangeCheck gates for (vec 2 u8)");
+  assert_eq!(
+    u8_checks, 2,
+    "expected 2 automatic 8-bit RangeCheck gates for (vec 2 u8)"
+  );
 
   let pub_vals = ints(&[("p.tag", 300), ("p.lanes[0]", 10), ("p.lanes[1]", 20)]);
   let Ok(outputs) = circuit.evaluate_witness(&pub_vals, &BTreeMap::new()) else {

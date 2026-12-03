@@ -7,7 +7,9 @@ use std::process::ExitCode;
 use clap::{Args, ValueEnum};
 use kda_pact_packages::PackageHost;
 use kda_pact_project::{MANIFEST, Manifest, find_root};
-use kda_pact_repl::check::{CheckOptions, Diagnostic, Disk, Host, Severity, ZkStdlibMode, analyze, analyze_with_target};
+use kda_pact_repl::check::{
+  CheckOptions, Diagnostic, Disk, Host, Severity, ZkStdlibMode, analyze, analyze_with_target,
+};
 use kda_pact_repl::test_runner;
 use kda_pact_syntax::Entry;
 use kda_pact_target::{DiagnosticSeverity, TargetDiagnostic, TargetId, module_uses_zk};

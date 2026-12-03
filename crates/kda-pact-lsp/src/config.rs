@@ -170,8 +170,16 @@ impl Config {
       }
     }
     if let Some(lang) = expanded.get("language") {
-      set_opt_bool(&mut self.language.extended_types, lang, &["extendedTypes", "extended-types"]);
-      set_opt_bool(&mut self.language.syntax_sugars, lang, &["syntaxSugars", "syntax-sugars"]);
+      set_opt_bool(
+        &mut self.language.extended_types,
+        lang,
+        &["extendedTypes", "extended-types"],
+      );
+      set_opt_bool(
+        &mut self.language.syntax_sugars,
+        lang,
+        &["syntaxSugars", "syntax-sugars"],
+      );
     }
   }
 

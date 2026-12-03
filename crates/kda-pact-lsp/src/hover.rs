@@ -20,32 +20,84 @@ use crate::workspace::{FileId, Resolved, Workspace};
 /// Kadena L1 / Midnight Compact lowered representations.
 pub(crate) fn extended_type_doc(name: &str) -> Option<&'static str> {
   Some(match name {
-    "u8" => "```pact\ntype u8\n```\n\n8-bit unsigned integer (`0..=255`).\n\n- **Bit width**: 8 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<8>`",
-    "u16" => "```pact\ntype u16\n```\n\n16-bit unsigned integer (`0..=65535`).\n\n- **Bit width**: 16 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<16>`",
-    "u32" => "```pact\ntype u32\n```\n\n32-bit unsigned integer (`0..=2^32-1`).\n\n- **Bit width**: 32 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<32>`",
-    "u64" => "```pact\ntype u64\n```\n\n64-bit unsigned integer (`0..=2^64-1`).\n\n- **Bit width**: 64 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<64>`",
-    "u128" => "```pact\ntype u128\n```\n\n128-bit unsigned integer (`0..=2^128-1`).\n\n- **Bit width**: 128 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<128>`",
-    "i64" => "```pact\ntype i64\n```\n\n64-bit signed integer.\n\n- **Bit width**: 64 bits (signed)\n- **Kadena L1**: `integer`\n- **Midnight Compact**: `Field` (signed 64-bit encoding)",
-    "i128" => "```pact\ntype i128\n```\n\n128-bit signed integer.\n\n- **Bit width**: 128 bits (signed)\n- **Kadena L1**: `integer`\n- **Midnight Compact**: `Field` (signed 128-bit encoding)",
-    "field" => "```pact\ntype field\n```\n\nNative ZK prime field element.\n\n- **Bit width**: ~254 bits (BN254) / ~255 bits (BLS12-381)\n- **Kadena L1**: `integer`\n- **Midnight Compact**: `Field`",
-    "bytes16" => "```pact\ntype bytes16\n```\n\nFixed-length 16-byte value.\n\n- **Bit width**: 128 bits (16 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `Bytes<16>`",
-    "bytes32" => "```pact\ntype bytes32\n```\n\nFixed-length 32-byte digest, commitment, or nullifier.\n\n- **Bit width**: 256 bits (32 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `Bytes<32>`",
-    "bytes64" => "```pact\ntype bytes64\n```\n\nFixed-length 64-byte signature or payload.\n\n- **Bit width**: 512 bits (64 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `Bytes<64>`",
-    "pubkey" => "```pact\ntype pubkey\n```\n\n32-byte public key.\n\n- **Bit width**: 256 bits (32 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `ZswapCoinPublicKey` (`Bytes<32>`)",
-    "contract-addr" => "```pact\ntype contract-addr\n```\n\n32-byte contract address.\n\n- **Bit width**: 256 bits (32 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `ContractAddress`",
-    "jubjub-point" => "```pact\ntype jubjub-point\n```\n\nEmbedded Jubjub elliptic-curve point (`{ 'x: field, 'y: field }`).\n\n- **Bit width**: 2 × 255-bit field coordinates\n- **Kadena L1**: `object`\n- **Midnight Compact**: `CurvePoint`",
-    "bytes" => "```pact\ntype (bytes N)\n```\n\nFixed-length `N`-byte value.\n\n- **Bit width**: `N * 8` bits\n- **Kadena L1**: `string`\n- **Midnight Compact**: `Bytes<N>`",
-    "vec" => "```pact\ntype (vec N T)\n```\n\nFixed-length vector of `N` elements of type `T`.\n\n- **Bit width**: `N × width(T)`\n- **Kadena L1**: `[T]` (`list`)\n- **Midnight Compact**: `Vector<N, T>`",
-    "maybe" => "```pact\ntype (maybe T)\n```\n\nOptional value constructed with `(some v)` or `none`.\n\n- **Bit width**: 1-bit tag + `width(T)`\n- **Kadena L1**: `object` (`{ 'is-some: bool, 'value: T }`)\n- **Midnight Compact**: `Maybe<T>`",
-    "either" => "```pact\ntype (either A B)\n```\n\nTagged union constructed with `(left a)` or `(right b)`.\n\n- **Bit width**: 1-bit tag + `width(A)` + `width(B)`\n- **Kadena L1**: `object` (`{ 'is-left: bool, 'left: A, 'right: B }`)\n- **Midnight Compact**: `Either<A, B>`",
-    "counter" => "```pact\nledger type counter\n```\n\nMonotonic 64-bit unsigned ledger counter (`ledger.read`, `ledger.inc`).\n\n- **Bit width**: 64 bits\n- **Kadena L1**: `deftable` (`count: integer`)\n- **Midnight Compact**: `Counter`",
-    "cell" => "```pact\nledger type (cell T)\n```\n\nSingle-value ledger cell (`ledger.read`, `ledger.set`).\n\n- **Kadena L1**: `deftable` (`value: T`)\n- **Midnight Compact**: `Cell<T>`",
-    "map" => "```pact\nledger type (map K V)\n```\n\nKey-value ledger map (`ledger.get`, `ledger.put`, `ledger.has?`).\n\n- **Kadena L1**: `deftable`\n- **Midnight Compact**: `Map<K, V>`",
-    "set" => "```pact\nledger type (set T)\n```\n\nLedger membership set (`ledger.commit!`, `ledger.has?`).\n\n- **Kadena L1**: `deftable`\n- **Midnight Compact**: `Set<T>`",
-    "merkle-tree" => "```pact\nledger type (merkle-tree DEPTH T)\n```\n\nFixed-depth append-only Merkle tree (`ledger.commit!`, `ledger.read`).\n\n- **Kadena L1**: `deftable`\n- **Midnight Compact**: `MerkleTree<DEPTH, T>`",
-    "historic-merkle-tree" => "```pact\nledger type (historic-merkle-tree DEPTH T)\n```\n\nFixed-depth Merkle tree retaining historic roots (`ledger.commit!`, `ledger.read`).\n\n- **Kadena L1**: `deftable`\n- **Midnight Compact**: `HistoricMerkleTree<DEPTH, T>`",
-    "private-tree" => "```pact\nledger type (private-tree DEPTH T)\n```\n\nShielded note-commitment Merkle tree (`ledger.commit!`, `ledger.read`).\n\n- **Kadena L1**: `deftable` with `@model [(private-table ...)]`\n- **Midnight Compact**: `HistoricMerkleTree<DEPTH, T>`",
-    "nullifier" => "```pact\nledger type (nullifier T)\n```\n\nNullifier set preventing double-spends (`ledger.spend!`, `ledger.has?`).\n\n- **Kadena L1**: `deftable` with `@model [(nullifier-table ...)]`\n- **Midnight Compact**: `Set<T>`",
+    "u8" => {
+      "```pact\ntype u8\n```\n\n8-bit unsigned integer (`0..=255`).\n\n- **Bit width**: 8 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<8>`"
+    },
+    "u16" => {
+      "```pact\ntype u16\n```\n\n16-bit unsigned integer (`0..=65535`).\n\n- **Bit width**: 16 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<16>`"
+    },
+    "u32" => {
+      "```pact\ntype u32\n```\n\n32-bit unsigned integer (`0..=2^32-1`).\n\n- **Bit width**: 32 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<32>`"
+    },
+    "u64" => {
+      "```pact\ntype u64\n```\n\n64-bit unsigned integer (`0..=2^64-1`).\n\n- **Bit width**: 64 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<64>`"
+    },
+    "u128" => {
+      "```pact\ntype u128\n```\n\n128-bit unsigned integer (`0..=2^128-1`).\n\n- **Bit width**: 128 bits\n- **Kadena L1**: `integer` (range-checked)\n- **Midnight Compact**: `Uint<128>`"
+    },
+    "i64" => {
+      "```pact\ntype i64\n```\n\n64-bit signed integer.\n\n- **Bit width**: 64 bits (signed)\n- **Kadena L1**: `integer`\n- **Midnight Compact**: `Field` (signed 64-bit encoding)"
+    },
+    "i128" => {
+      "```pact\ntype i128\n```\n\n128-bit signed integer.\n\n- **Bit width**: 128 bits (signed)\n- **Kadena L1**: `integer`\n- **Midnight Compact**: `Field` (signed 128-bit encoding)"
+    },
+    "field" => {
+      "```pact\ntype field\n```\n\nNative ZK prime field element.\n\n- **Bit width**: ~254 bits (BN254) / ~255 bits (BLS12-381)\n- **Kadena L1**: `integer`\n- **Midnight Compact**: `Field`"
+    },
+    "bytes16" => {
+      "```pact\ntype bytes16\n```\n\nFixed-length 16-byte value.\n\n- **Bit width**: 128 bits (16 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `Bytes<16>`"
+    },
+    "bytes32" => {
+      "```pact\ntype bytes32\n```\n\nFixed-length 32-byte digest, commitment, or nullifier.\n\n- **Bit width**: 256 bits (32 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `Bytes<32>`"
+    },
+    "bytes64" => {
+      "```pact\ntype bytes64\n```\n\nFixed-length 64-byte signature or payload.\n\n- **Bit width**: 512 bits (64 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `Bytes<64>`"
+    },
+    "pubkey" => {
+      "```pact\ntype pubkey\n```\n\n32-byte public key.\n\n- **Bit width**: 256 bits (32 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `ZswapCoinPublicKey` (`Bytes<32>`)"
+    },
+    "contract-addr" => {
+      "```pact\ntype contract-addr\n```\n\n32-byte contract address.\n\n- **Bit width**: 256 bits (32 bytes)\n- **Kadena L1**: `string`\n- **Midnight Compact**: `ContractAddress`"
+    },
+    "jubjub-point" => {
+      "```pact\ntype jubjub-point\n```\n\nEmbedded Jubjub elliptic-curve point (`{ 'x: field, 'y: field }`).\n\n- **Bit width**: 2 × 255-bit field coordinates\n- **Kadena L1**: `object`\n- **Midnight Compact**: `CurvePoint`"
+    },
+    "bytes" => {
+      "```pact\ntype (bytes N)\n```\n\nFixed-length `N`-byte value.\n\n- **Bit width**: `N * 8` bits\n- **Kadena L1**: `string`\n- **Midnight Compact**: `Bytes<N>`"
+    },
+    "vec" => {
+      "```pact\ntype (vec N T)\n```\n\nFixed-length vector of `N` elements of type `T`.\n\n- **Bit width**: `N × width(T)`\n- **Kadena L1**: `[T]` (`list`)\n- **Midnight Compact**: `Vector<N, T>`"
+    },
+    "maybe" => {
+      "```pact\ntype (maybe T)\n```\n\nOptional value constructed with `(some v)` or `none`.\n\n- **Bit width**: 1-bit tag + `width(T)`\n- **Kadena L1**: `object` (`{ 'is-some: bool, 'value: T }`)\n- **Midnight Compact**: `Maybe<T>`"
+    },
+    "either" => {
+      "```pact\ntype (either A B)\n```\n\nTagged union constructed with `(left a)` or `(right b)`.\n\n- **Bit width**: 1-bit tag + `width(A)` + `width(B)`\n- **Kadena L1**: `object` (`{ 'is-left: bool, 'left: A, 'right: B }`)\n- **Midnight Compact**: `Either<A, B>`"
+    },
+    "counter" => {
+      "```pact\nledger type counter\n```\n\nMonotonic 64-bit unsigned ledger counter (`ledger.read`, `ledger.inc`).\n\n- **Bit width**: 64 bits\n- **Kadena L1**: `deftable` (`count: integer`)\n- **Midnight Compact**: `Counter`"
+    },
+    "cell" => {
+      "```pact\nledger type (cell T)\n```\n\nSingle-value ledger cell (`ledger.read`, `ledger.set`).\n\n- **Kadena L1**: `deftable` (`value: T`)\n- **Midnight Compact**: `Cell<T>`"
+    },
+    "map" => {
+      "```pact\nledger type (map K V)\n```\n\nKey-value ledger map (`ledger.get`, `ledger.put`, `ledger.has?`).\n\n- **Kadena L1**: `deftable`\n- **Midnight Compact**: `Map<K, V>`"
+    },
+    "set" => {
+      "```pact\nledger type (set T)\n```\n\nLedger membership set (`ledger.commit!`, `ledger.has?`).\n\n- **Kadena L1**: `deftable`\n- **Midnight Compact**: `Set<T>`"
+    },
+    "merkle-tree" => {
+      "```pact\nledger type (merkle-tree DEPTH T)\n```\n\nFixed-depth append-only Merkle tree (`ledger.commit!`, `ledger.read`).\n\n- **Kadena L1**: `deftable`\n- **Midnight Compact**: `MerkleTree<DEPTH, T>`"
+    },
+    "historic-merkle-tree" => {
+      "```pact\nledger type (historic-merkle-tree DEPTH T)\n```\n\nFixed-depth Merkle tree retaining historic roots (`ledger.commit!`, `ledger.read`).\n\n- **Kadena L1**: `deftable`\n- **Midnight Compact**: `HistoricMerkleTree<DEPTH, T>`"
+    },
+    "private-tree" => {
+      "```pact\nledger type (private-tree DEPTH T)\n```\n\nShielded note-commitment Merkle tree (`ledger.commit!`, `ledger.read`).\n\n- **Kadena L1**: `deftable` with `@model [(private-table ...)]`\n- **Midnight Compact**: `HistoricMerkleTree<DEPTH, T>`"
+    },
+    "nullifier" => {
+      "```pact\nledger type (nullifier T)\n```\n\nNullifier set preventing double-spends (`ledger.spend!`, `ledger.has?`).\n\n- **Kadena L1**: `deftable` with `@model [(nullifier-table ...)]`\n- **Midnight Compact**: `Set<T>`"
+    },
     _ => return None,
   })
 }
@@ -53,17 +105,39 @@ pub(crate) fn extended_type_doc(name: &str) -> Option<&'static str> {
 /// Hover documentation for opt-in Pact extended declarations and syntax sugars.
 pub(crate) fn extended_form_doc(name: &str) -> Option<&'static str> {
   Some(match name {
-    "defcircuit" => "```pact\n(defcircuit name:ret (pub:T (witness secret:U)) body...)\n```\n\nDeclares a ZK circuit entry point with public parameters and optional `(witness ...)` private inputs.\n\n- **Kadena L1**: lowered to `defun` with circuit metadata\n- **Midnight Compact**: exported `circuit`",
-    "defledger" => "```pact\n(defledger name:type)\n```\n\nDeclares typed on-chain ledger state (`counter`, `(cell T)`, `(map K V)`, `(set T)`, `(merkle-tree D T)`, `(nullifier T)`).\n\n- **Kadena L1**: lowered to synthesized `defschema` + `deftable`\n- **Midnight Compact**: `export ledger name: Type;`",
-    "definit" => "```pact\n(definit (param:T ...) body...)\n```\n\nDeclares the module's one-time deployment constructor.\n\n- **Kadena L1**: lowered to `defun init` (invoked once at deploy)\n- **Midnight Compact**: `constructor(...)`",
-    "defenum" => "```pact\n(defenum Name VariantA VariantB ...)\n```\n\nDeclares a finite enumeration type whose variants are referenced as `Name.Variant`.\n\n- **Kadena L1**: `string` tag constants\n- **Midnight Compact**: `enum Name { VariantA, VariantB, ... }`",
-    "match" => "```pact\n(match scrutinee\n  (pattern body)...)\n```\n\nExhaustive pattern match over `defenum`, `(maybe T)` (`(some x)` / `none`), or `(either A B)` (`(left x)` / `(right y)`), with `_` wildcard fallback.\n\n- **Kadena L1**: lowered to nested `if` / `let`",
-    "when" => "```pact\n(when condition body...)\n```\n\nConditional execution sugar: evaluates `body...` when `condition` is true, returning `unit` (`()`).\n\n- **Lowers to**: `(if condition (do body... ()) ())`",
-    "unless" => "```pact\n(unless condition body...)\n```\n\nNegated conditional sugar: evaluates `body...` when `condition` is false, returning `unit` (`()`).\n\n- **Lowers to**: `(if condition () (do body... ()))`",
-    "->" => "```pact\n(-> init (f a) (g b))\n```\n\nThread-first pipeline macro: inserts each result as the **first** argument of the next form (`(g (f init a) b)`).",
-    "->>" => "```pact\n(->> init (f a) (g b))\n```\n\nThread-last pipeline macro: inserts each result as the **last** argument of the next form (`(g b (f a init))`).",
-    "witness" => "```pact\n(witness param:T ...)\n```\n\nMarks private prover-supplied witness parameters inside a `defcircuit` parameter list (tainted private until explicitly passed to `zk.disclose`).",
-    "some" => "```pact\n(some value)\n```\n\nConstructs a populated `(maybe T)` value (`{ 'is-some: true, 'value: value }`).",
+    "defcircuit" => {
+      "```pact\n(defcircuit name:ret (pub:T (witness secret:U)) body...)\n```\n\nDeclares a ZK circuit entry point with public parameters and optional `(witness ...)` private inputs.\n\n- **Kadena L1**: lowered to `defun` with circuit metadata\n- **Midnight Compact**: exported `circuit`"
+    },
+    "defledger" => {
+      "```pact\n(defledger name:type)\n```\n\nDeclares typed on-chain ledger state (`counter`, `(cell T)`, `(map K V)`, `(set T)`, `(merkle-tree D T)`, `(nullifier T)`).\n\n- **Kadena L1**: lowered to synthesized `defschema` + `deftable`\n- **Midnight Compact**: `export ledger name: Type;`"
+    },
+    "definit" => {
+      "```pact\n(definit (param:T ...) body...)\n```\n\nDeclares the module's one-time deployment constructor.\n\n- **Kadena L1**: lowered to `defun init` (invoked once at deploy)\n- **Midnight Compact**: `constructor(...)`"
+    },
+    "defenum" => {
+      "```pact\n(defenum Name VariantA VariantB ...)\n```\n\nDeclares a finite enumeration type whose variants are referenced as `Name.Variant`.\n\n- **Kadena L1**: `string` tag constants\n- **Midnight Compact**: `enum Name { VariantA, VariantB, ... }`"
+    },
+    "match" => {
+      "```pact\n(match scrutinee\n  (pattern body)...)\n```\n\nExhaustive pattern match over `defenum`, `(maybe T)` (`(some x)` / `none`), or `(either A B)` (`(left x)` / `(right y)`), with `_` wildcard fallback.\n\n- **Kadena L1**: lowered to nested `if` / `let`"
+    },
+    "when" => {
+      "```pact\n(when condition body...)\n```\n\nConditional execution sugar: evaluates `body...` when `condition` is true, returning `unit` (`()`).\n\n- **Lowers to**: `(if condition (do body... ()) ())`"
+    },
+    "unless" => {
+      "```pact\n(unless condition body...)\n```\n\nNegated conditional sugar: evaluates `body...` when `condition` is false, returning `unit` (`()`).\n\n- **Lowers to**: `(if condition () (do body... ()))`"
+    },
+    "->" => {
+      "```pact\n(-> init (f a) (g b))\n```\n\nThread-first pipeline macro: inserts each result as the **first** argument of the next form (`(g (f init a) b)`)."
+    },
+    "->>" => {
+      "```pact\n(->> init (f a) (g b))\n```\n\nThread-last pipeline macro: inserts each result as the **last** argument of the next form (`(g b (f a init))`)."
+    },
+    "witness" => {
+      "```pact\n(witness param:T ...)\n```\n\nMarks private prover-supplied witness parameters inside a `defcircuit` parameter list (tainted private until explicitly passed to `zk.disclose`)."
+    },
+    "some" => {
+      "```pact\n(some value)\n```\n\nConstructs a populated `(maybe T)` value (`{ 'is-some: true, 'value: value }`)."
+    },
     "none" => "```pact\nnone\n```\n\nConstructs an empty `(maybe T)` value (`{ 'is-some: false, 'value: 0 }`).",
     "left" => "```pact\n(left value)\n```\n\nConstructs the left variant of `(either A B)`.",
     "right" => "```pact\n(right value)\n```\n\nConstructs the right variant of `(either A B)`.",
@@ -74,14 +148,22 @@ pub(crate) fn extended_form_doc(name: &str) -> Option<&'static str> {
 /// Hover documentation for `ledger.*` operations on `defledger` declarations.
 pub(crate) fn ledger_op_doc(op: &str) -> Option<&'static str> {
   Some(match op {
-    "read" => "```pact\n(ledger.read table)\n```\n\nReads the current value of a `counter`, `cell`, `merkle-tree`, or `list` ledger.",
+    "read" => {
+      "```pact\n(ledger.read table)\n```\n\nReads the current value of a `counter`, `cell`, `merkle-tree`, or `list` ledger."
+    },
     "set" => "```pact\n(ledger.set cell value)\n```\n\nWrites a new value into a `(cell T)` ledger.",
     "inc" => "```pact\n(ledger.inc counter delta)\n```\n\nIncrements a `counter` ledger by `delta`.",
-    "spend!" => "```pact\n(ledger.spend! nullifiers nullifier)\n```\n\nMarks `nullifier` as spent in a `(nullifier T)` ledger (fails if already spent).",
-    "commit!" => "```pact\n(ledger.commit! ledger value)\n```\n\nAppends/inserts `value` into a `merkle-tree`, `historic-merkle-tree`, `private-tree`, `list`, or `set` ledger.",
+    "spend!" => {
+      "```pact\n(ledger.spend! nullifiers nullifier)\n```\n\nMarks `nullifier` as spent in a `(nullifier T)` ledger (fails if already spent)."
+    },
+    "commit!" => {
+      "```pact\n(ledger.commit! ledger value)\n```\n\nAppends/inserts `value` into a `merkle-tree`, `historic-merkle-tree`, `private-tree`, `list`, or `set` ledger."
+    },
     "get" => "```pact\n(ledger.get map key)\n```\n\nLooks up `key` in a `(map K V)` ledger.",
     "put" => "```pact\n(ledger.put map key value)\n```\n\nInserts or updates `key -> value` in a `(map K V)` ledger.",
-    "has?" => "```pact\n(ledger.has? ledger key)\n```\n\nReturns `true` if `key` is present in a `nullifier`, `set`, or `map` ledger.",
+    "has?" => {
+      "```pact\n(ledger.has? ledger key)\n```\n\nReturns `true` if `key` is present in a `nullifier`, `set`, or `map` ledger."
+    },
     _ => return None,
   })
 }
@@ -307,7 +389,9 @@ fn describe_def(s: &Snapshot, f: FileId, d: u32) -> String {
     let _ = write!(out, "\n\ntransitive capabilities: `{}`", transitive.join("`, `"));
   }
   if def.kind == DefKind::Definit {
-    out.push_str("\n\nModule constructor run once at deployment (Kadena L1: `defun init`, Midnight Compact: `constructor`).");
+    out.push_str(
+      "\n\nModule constructor run once at deployment (Kadena L1: `defun init`, Midnight Compact: `constructor`).",
+    );
   }
   if let Some(m) = def.module {
     let _ = write!(out, "\n\nin `{}`", ws.module_decl(f, m).name);
@@ -373,9 +457,7 @@ fn describe_module(ws: &Workspace, f: FileId, m: u32) -> String {
 pub(crate) fn describe(s: &Snapshot, symbol: Resolved, name: &str) -> Option<String> {
   let ws = &s.ws;
   Some(match symbol {
-    Resolved::Native => docs::markdown(name)
-      .or_else(|| extended_form_doc(name))?
-      .to_owned(),
+    Resolved::Native => docs::markdown(name).or_else(|| extended_form_doc(name))?.to_owned(),
     Resolved::Def(f, d) => describe_def(s, f, d),
     Resolved::Local(f, l) => {
       let local = ws.local(f, l);
