@@ -1,0 +1,11 @@
+[project]
+name = "shielded-transfer"
+namespace = "free"
+contracts = ["shielded-transfer.pact"]
+target = "kadena-zk"
+
+[networks.local]
+chains = 2
+genesis = "development"
+accounts = ["alice", "bob"]
+namespace = "free"

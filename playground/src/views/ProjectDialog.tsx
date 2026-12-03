@@ -33,6 +33,7 @@ import { Trash2 } from "@barqjs/lucide/icons/trash-2";
 import { toast } from "@barqjs/ui/sonner";
 
 import { EXAMPLES } from "../examples/index.ts";
+import { TARGET_INFO } from "../pact/target.ts";
 import {
   type SavedProject,
   deleteSavedProject,
@@ -454,7 +455,14 @@ export function ProjectDialog(props: ProjectDialogProps) {
                           }}
                         >
                           <span>{ex.title}</span>
-                          <ArrowRight size={12} class={s.exampleArrow} aria-hidden="true" />
+                          <Inline gap={1} wrap={false}>
+                            <Show when={ex.target !== undefined && ex.target !== "kadena"}>
+                              <Badge variant="outline">
+                                {TARGET_INFO[ex.target!].shortLabel}
+                              </Badge>
+                            </Show>
+                            <ArrowRight size={12} class={s.exampleArrow} aria-hidden="true" />
+                          </Inline>
                         </button>
                       )}
                     </For>

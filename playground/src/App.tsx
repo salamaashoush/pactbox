@@ -214,6 +214,17 @@ import {
 } from "./pact/transactions.ts";
 import { type Described, ModulesView } from "./views/ModulesView.tsx";
 import { type Match, SearchView } from "./views/SearchView.tsx";
+import {
+  COMPILE_TARGETS,
+  type CompileTarget,
+  ZK_DIAGNOSTIC_CODES,
+  loadCompileTarget,
+  saveCompileTarget,
+  setLspTarget,
+} from "./pact/target.ts";
+import { LazyZkClient } from "./pact/zk-client.ts";
+import { TargetInspectorPanel } from "./views/TargetInspectorPanel.tsx";
+import { TargetSwitcher } from "./views/TargetSwitcher.tsx";
 import { THEME } from "./theme.ts";
 
 const SEVERITIES = ["error", "warning", "info", "hint"] as const;
@@ -249,8 +260,12 @@ function storedSettings(): Settings {
 }
 
 /** The server's settings: a browser has no SMT solver, so no Verify lens. */
-function serverSettings(settings: Settings): unknown {
+function serverSettings(
+  settings: Settings,
+  compileTarget: CompileTarget,
+): Record<string, unknown> {
   return {
+    target: compileTarget,
     codeLens: {
       verify: false,
       references: settings.references,
@@ -264,7 +279,7 @@ function serverSettings(settings: Settings): unknown {
 }
 
 type View = "explorer" | "modules" | "search" | "tests" | "deploy" | "wallet" | "faucet";
-type Bottom = "console" | "problems" | "output" | "transactions";
+type Bottom = "console" | "problems" | "output" | "transactions" | "target-inspector";
 type Pick = "example" | "chain" | "account" | "module" | "network";
 
 /** Where the playground reads and calls: the in-browser network, or a real one. */
@@ -427,6 +442,7 @@ function testNode(path: string, run: RunResult): TestNode {
 
 function Playground() {
   const session = new Session();
+  const zkClient = new LazyZkClient();
   const wallet = new DevWallet();
   wallet.onApproval(approveSigning);
   wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
@@ -664,6 +680,9 @@ function Playground() {
   };
   const [pick, setPick] = createSignal<Pick | undefined>();
   const [target, setTarget] = createSignal<Target>({ kind: "local" });
+  const [compileTarget, setCompileTargetRaw] = createSignal<CompileTarget>(
+    loadCompileTarget(),
+  );
   const [publicNetworks, setPublicNetworks] = createSignal<
     readonly PublicNetwork[]
   >([]);
@@ -758,9 +777,13 @@ function Playground() {
       if (message.type === "error") toast(message.message);
     },
     onCommand: lensCommand,
-    initializationOptions: { pact: serverSettings(settings()) },
+    initializationOptions: {
+      pact: serverSettings(settings(), untrack(compileTarget)),
+    },
     configuration: (section) =>
-      section === "pact" ? serverSettings(settings()) : null,
+      section === "pact"
+        ? serverSettings(settings(), untrack(compileTarget))
+        : null,
   });
 
   function change(next: Partial<Settings>): void {
@@ -772,8 +795,20 @@ function Playground() {
       // Ignore storage quota or private-browsing errors.
     }
     client.notify("workspace/didChangeConfiguration", {
-      settings: { pact: serverSettings(merged) },
+      settings: { pact: serverSettings(merged, untrack(compileTarget)) },
     });
+  }
+
+  function selectCompileTarget(next: CompileTarget): void {
+    setCompileTargetRaw(next);
+    saveCompileTarget(next);
+    setLspTarget(client, next, serverSettings(untrack(settings), next));
+    if (next === "kadena") {
+      zkClient.dispose();
+      if (untrack(bottom) === "target-inspector") {
+        setBottom("console");
+      }
+    }
   }
 
   /**
@@ -896,6 +931,7 @@ function Playground() {
     surfaces.clear();
     client.dispose();
     session.dispose();
+    zkClient.dispose();
     wallet.destroy();
     for (const model of monaco.editor.getModels()) {
       model.dispose();
@@ -1074,7 +1110,14 @@ function Playground() {
     setProjectTemplate("example");
     setLastProjectId(null);
     setPreviewOpen(false);
+    const nextTarget = chosen.target ?? "kadena";
+    if (untrack(compileTarget) !== nextTarget) {
+      selectCompileTarget(nextTarget);
+    }
     load(exampleTree(chosen.id), chosen.entry, { chainKey: `example:${chosen.id}` });
+    if (nextTarget !== "kadena") {
+      showPanel("target-inspector");
+    }
   }
 
   function openSavedProject(saved: SavedProject): void {
@@ -2195,6 +2238,32 @@ function Playground() {
       ),
   ]);
 
+  const zkDiagnostics = createMemo<readonly Problem[]>(() =>
+    problems().filter(
+      (p) => p.code !== undefined && ZK_DIAGNOSTIC_CODES.has(p.code),
+    ),
+  );
+
+  const activePactFile = createMemo<string | undefined>(() => {
+    void revision();
+    const current = active();
+    if (
+      current !== undefined &&
+      current.endsWith(".pact") &&
+      !chainDocs().has(current) &&
+      !pages().has(current)
+    ) {
+      return current;
+    }
+    return fs.files().find((path) => path.endsWith(".pact"));
+  });
+
+  const activePactSource = createMemo<string>(() => {
+    void revision();
+    const path = activePactFile();
+    return path === undefined ? "" : (fs.read(path) ?? "");
+  });
+
   function goTo(location: SourceLocation): void {
     const line = location.line - 1;
     const character = (location.column ?? 1) - 1;
@@ -2528,6 +2597,18 @@ function Playground() {
           keys: "g t",
           onSelect: () => showPanel("transactions"),
         },
+        ...(compileTarget() !== "kadena"
+          ? [
+              {
+                label: "Show ZK / Midnight Inspector",
+                onSelect: () => showPanel("target-inspector"),
+              },
+            ]
+          : []),
+        ...COMPILE_TARGETS.map((entry) => ({
+          label: `Switch compilation target: ${entry.label}`,
+          onSelect: () => selectCompileTarget(entry.id),
+        })),
         { label: "Focus next part", keys: "f6", onSelect: () => focusPart(1) },
         {
           label: "Focus previous part",
@@ -3454,6 +3535,10 @@ function Playground() {
                 <span>{projectName()}</span>
                 <ChevronDown class={shell.pillChevron} aria-hidden="true" />
               </button>
+              <TargetSwitcher
+                target={compileTarget()}
+                onSelect={selectCompileTarget}
+              />
               <button
                 type="button"
                 class={shell.cmdTrigger}
@@ -4093,6 +4178,15 @@ function Playground() {
                         label: "Transactions",
                         count: visibleTransactions().length,
                       },
+                      ...(compileTarget() !== "kadena"
+                        ? [
+                            {
+                              id: "target-inspector",
+                              label: "ZK / Midnight",
+                              count: zkDiagnostics().length,
+                            },
+                          ]
+                        : []),
                     ]}
                     actions={
                       <>
@@ -4224,6 +4318,17 @@ function Playground() {
                           onRefreshIndexer={() => void refreshIndexedTransactions()}
                           onSelect={setTransaction}
                           onRerun={rerun}
+                        />
+                      ) : tab.id === "target-inspector" ? (
+                        <TargetInspectorPanel
+                          target={compileTarget()}
+                          filePath={activePactFile()}
+                          source={activePactSource()}
+                          diagnostics={zkDiagnostics()}
+                          onCompile={(t, path, source) =>
+                            zkClient.compile(t, path, source)
+                          }
+                          onSelect={goTo}
                         />
                       ) : (
                         <ConsoleLogView

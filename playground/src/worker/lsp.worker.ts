@@ -9,7 +9,28 @@
  */
 declare const self: DedicatedWorkerGlobalScope;
 
+import { isCompileTarget } from "../pact/target.ts";
+
 const QUIET_MS = 150;
+
+function normalizeIncoming(data: unknown): { text: string; flushNow: boolean } {
+  if (typeof data === "object" && data !== null && "type" in data) {
+    const msg = data as { type?: unknown; target?: unknown };
+    if (msg.type === "setTarget" && isCompileTarget(msg.target)) {
+      return {
+        text: JSON.stringify({
+          jsonrpc: "2.0",
+          method: "workspace/didChangeConfiguration",
+          params: { settings: { pact: { target: msg.target } } },
+        }),
+        flushNow: true,
+      };
+    }
+  }
+  const text = typeof data === "string" ? data : JSON.stringify(data);
+  const flushNow = text.includes('"workspace/didChangeConfiguration"');
+  return { text, flushNow };
+}
 
 const queued: unknown[] = [];
 let dispatch: ((data: unknown) => void) | undefined;
@@ -72,11 +93,15 @@ void import("../pact/wasm.ts")
 
     dispatch = (data: unknown) => {
       if (closed) return;
-      const text = typeof data === "string" ? data : JSON.stringify(data);
+      const { text, flushNow } = normalizeIncoming(data);
       run(() => emit(server.handle(text)));
       if (closed) return;
       if (idleTimer !== undefined) clearTimeout(idleTimer);
-      idleTimer = setTimeout(idle, QUIET_MS);
+      if (flushNow) {
+        idle();
+      } else {
+        idleTimer = setTimeout(idle, QUIET_MS);
+      }
     };
 
     for (const data of queued.splice(0)) {

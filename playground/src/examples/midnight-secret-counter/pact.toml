@@ -1,0 +1,5 @@
+[project]
+name = "midnight-secret-counter"
+namespace = "free"
+contracts = ["secret-counter.pact"]
+target = "midnight"
