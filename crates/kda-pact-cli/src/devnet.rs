@@ -65,6 +65,10 @@ pub(crate) enum DevnetCommand {
   Revert(RevertArgs),
   /// Advance or set the devnet's block clock via `POST /dev/time`.
   Time(TimeArgs),
+  /// Manage a local Midnight devnet Docker Compose stack (`midnight-node`,
+  /// `indexer-standalone`, `proof-server`).
+  #[command(subcommand)]
+  Midnight(crate::devnet_midnight::MidnightCommand),
 }
 
 #[derive(Args, Clone)]
@@ -270,6 +274,7 @@ pub(crate) fn run(command: &DevnetCommand, style: Style) -> ExitCode {
     DevnetCommand::Snapshot(args) => snapshot(args, style),
     DevnetCommand::Revert(args) => revert(args, style),
     DevnetCommand::Time(args) => time_control(args, style),
+    DevnetCommand::Midnight(sub) => crate::devnet_midnight::run(sub, style),
   };
   match outcome {
     Ok(()) => ExitCode::SUCCESS,

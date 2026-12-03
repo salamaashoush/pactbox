@@ -3,12 +3,14 @@
 //! the kadena-rs crates.
 
 mod account;
+mod build;
 mod builtins;
 mod check;
 mod codegen;
 mod deploy;
 mod dev;
 mod devnet;
+mod devnet_midnight;
 mod fmt;
 mod interactive;
 mod key;
@@ -21,6 +23,7 @@ mod request;
 mod style;
 mod test;
 mod verify;
+mod zk;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -103,6 +106,13 @@ enum Command {
   /// Write TypeScript for the project's modules and the dependency
   /// modules `[codegen]` lists, for the JavaScript client.
   Codegen(codegen::CodegenArgs),
+  /// Compile a Pact file for a target (`kadena`, `kadena-zk`, `midnight`,
+  /// `zk-circuit`) and emit target artifacts.
+  Build(build::BuildArgs),
+  /// Compile, set up, prove, verify, and audit BN254 Groth16 zero-knowledge
+  /// circuits from `@model [(zk)]` Pact functions.
+  #[command(subcommand)]
+  Zk(zk::ZkCommand),
   /// Deploy the project to one of its networks: install what is absent,
   /// upgrade what changed, skip what is in place.
   Deploy(deploy::DeployArgs),
@@ -393,6 +403,8 @@ fn dispatch(cli: Cli) -> ExitCode {
     Command::Devnet(command) => devnet::run(&command, style),
     Command::Deploy(args) => deploy::run(&args, style),
     Command::Codegen(args) => codegen::run(&args),
+    Command::Build(args) => build::run(&args, style),
+    Command::Zk(command) => zk::run(&command, style),
     Command::Add(args) => package::add(&args),
     Command::Remove(args) => package::remove(&args),
     Command::Update(args) => package::update(&args),

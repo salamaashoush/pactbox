@@ -35,9 +35,13 @@ kda-pact-project.workspace = true
 kda-pact-repl.workspace = true
 kda-pact-server.workspace = true
 kda-pact-syntax.workspace = true
+kda-pact-target.workspace = true
+kda-pact-target-midnight.workspace = true
 kda-pact-value.workspace = true
 kda-pact-verify.workspace = true
 kda-pact-vm.workspace = true
+kda-pact-zk-ir.workspace = true
+kda-pact-zk-kadena.workspace = true
 rpassword = "7"
 rustyline = "19"
 serde = { version = "1", features = ["derive"] }

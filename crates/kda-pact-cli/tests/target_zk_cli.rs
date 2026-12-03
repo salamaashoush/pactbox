@@ -1,0 +1,641 @@
+//! Integration tests for multi-target `pact check --target`, `pact build`,
+//! `pact zk <compile|setup|prove|verify|audit>`, and `pact devnet midnight`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use kda_pact_crypto::poseidon;
+use kda_pact_num::Integer;
+use serde_json::{Value, json};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn scratch(tag: &str) -> PathBuf {
+  let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+  let dir = std::env::temp_dir().join(format!("pact-target-zk-cli-{tag}-{}-{id}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  if let Err(e) = std::fs::create_dir_all(&dir) {
+    panic!("failed to create scratch dir {}: {e}", dir.display());
+  }
+  dir
+}
+
+fn write_src(dir: &Path, name: &str, content: &str) -> PathBuf {
+  let path = dir.join(name);
+  if let Some(parent) = path.parent()
+    && let Err(e) = std::fs::create_dir_all(parent)
+  {
+    panic!("failed to create parent dir {}: {e}", parent.display());
+  }
+  if let Err(e) = std::fs::write(&path, content) {
+    panic!("failed to write {}: {e}", path.display());
+  }
+  path
+}
+
+fn pact(args: &[&str], dir: &Path) -> Output {
+  match Command::new(env!("CARGO_BIN_EXE_pact"))
+    .args(args)
+    .current_dir(dir)
+    .env("NO_COLOR", "1")
+    .env("PACT_HOME", dir.join("pact-home"))
+    .stdin(Stdio::null())
+    .output()
+  {
+    Ok(o) => o,
+    Err(e) => panic!("failed to run pact {args:?}: {e}"),
+  }
+}
+
+fn collect_files(root: &Path, out: &mut Vec<PathBuf>) {
+  let Ok(entries) = std::fs::read_dir(root) else {
+    return;
+  };
+  for entry in entries.flatten() {
+    let path = entry.path();
+    if path.is_dir() {
+      collect_files(&path, out);
+    } else {
+      out.push(path);
+    }
+  }
+}
+
+const POSEIDON_PREIMAGE_PACT: &str = r#"
+(module poseidon-preimage GOVERNANCE
+  @model [(target "kadena-zk") (zk-system "groth16-bn254")]
+
+  (defcap GOVERNANCE () true)
+
+  (defun prove-preimage:bool (commitment:integer)
+    @model [(zk)]
+    (let ((secret:integer (zk.witness "secret"))
+          (amount:integer (zk.witness "amount")))
+      (enforce (= (hash-poseidon secret amount) commitment) "commitment mismatch")
+      true))
+)
+"#;
+
+const MIDNIGHT_PRIVATE_VOTE_PACT: &str = r#"
+(module private-vote GOVERNANCE
+  @model [
+    (target 'midnight)
+    (zk-system 'midnight-plonk)
+    (private-table ballots { 'adt: 'historic-merkle-tree, 'depth: 4 })
+    (nullifier-table spent-nullifiers { 'adt: 'set })
+    (ledger-table tally { 'adt: 'counter })
+  ]
+
+  (defcap GOVERNANCE () true)
+
+  (defcap VOTE_CAST (nullifier:string)
+    @event
+    true)
+
+  (defschema ballot
+    @model [
+      (private secret choice)
+      (field-bits { 'secret: 64, 'choice: 8 })
+    ]
+    secret:integer
+    choice:integer)
+
+  (defschema nullifier-row
+    spent:bool)
+
+  (defschema tally-row
+    count:integer)
+
+  (deftable ballots:{ballot})
+  (deftable spent-nullifiers:{nullifier-row})
+  (deftable tally:{tally-row})
+
+  (defun cast-vote:bool (root:integer choice:integer)
+    @model [
+      (zk)
+      (public root)
+      (witness choice)
+      (field-bits { 'choice: 8 })
+      (circuit-bound { 'max-constraints: 32768 })
+    ]
+    (let ((secret:integer (zk.witness "voter_secret"))
+          (nonce:integer (zk.witness "voter_nonce")))
+      (enforce (or (= choice 0) (= choice 1)) "choice must be binary")
+      (let ((commitment:integer (zk.commit secret nonce))
+            (nullifier:string (hash [secret nonce])))
+        (enforce (zk.merkle-member root commitment) "voter not eligible")
+        (zk.checkpoint)
+        (let ((pub-null:string (zk.disclose nullifier)))
+          (insert spent-nullifiers pub-null { "spent": true })
+          (write tally "count" { "count": 1 })
+          (emit-event (VOTE_CAST pub-null))
+          true))))
+)
+"#;
+
+#[test]
+fn build_midnight_emits_zero_js_bundle_and_rejects_hash_poseidon() {
+  let dir = scratch("build-midnight");
+  let vote_file = write_src(&dir, "private_vote.pact", MIDNIGHT_PRIVATE_VOTE_PACT);
+  let out_dir = dir.join("out");
+
+  let build = pact(
+    &[
+      "build",
+      &vote_file.to_string_lossy(),
+      "--target",
+      "midnight",
+      "--out",
+      &out_dir.to_string_lossy(),
+      "--json",
+    ],
+    &dir,
+  );
+  let stdout = String::from_utf8_lossy(&build.stdout);
+  let stderr = String::from_utf8_lossy(&build.stderr);
+  assert!(
+    build.status.success(),
+    "midnight build failed:\nstdout: {stdout}\nstderr: {stderr}"
+  );
+
+  let report: Value = match serde_json::from_slice(&build.stdout) {
+    Ok(v) => v,
+    Err(e) => panic!("invalid build JSON: {e}\nstdout: {stdout}"),
+  };
+  assert_eq!(report["ok"], true);
+  assert_eq!(report["target"], "midnight");
+
+  let compiler_dir = out_dir.join("managed/private_vote/compiler");
+  let cbor = compiler_dir.join("runtime-ir.cbor");
+  let info = compiler_dir.join("contract-info.json");
+  let manifest = compiler_dir.join("contract-manifest.json");
+  assert!(cbor.is_file(), "missing {}", cbor.display());
+  assert!(info.is_file(), "missing {}", info.display());
+  assert!(manifest.is_file(), "missing {}", manifest.display());
+
+  // Zero `.compact` and zero `.js` files may be emitted.
+  let mut emitted = Vec::new();
+  collect_files(&out_dir, &mut emitted);
+  assert_eq!(emitted.len(), 3, "expected exactly 3 files, got: {emitted:?}");
+  for file in &emitted {
+    let ext = file.extension().and_then(std::ffi::OsStr::to_str).unwrap_or_default();
+    assert!(
+      !ext.eq_ignore_ascii_case("compact") && !ext.eq_ignore_ascii_case("js"),
+      "unexpected emitted artifact: {}",
+      file.display()
+    );
+  }
+
+  // Reject `hash-poseidon` on the `midnight` (BLS12-381) target.
+  let bad_midnight = r"
+(module bad-midnight GOVERNANCE
+  @model [(target 'midnight)]
+  (defcap GOVERNANCE () true)
+  (defun bad-hash:integer (x:integer)
+    @model [(zk)]
+    (hash-poseidon x 1))
+)
+";
+  let bad_file = write_src(&dir, "bad_midnight.pact", bad_midnight);
+  let bad_out = dir.join("bad-out");
+  let rejected = pact(
+    &[
+      "build",
+      &bad_file.to_string_lossy(),
+      "--target",
+      "midnight",
+      "--out",
+      &bad_out.to_string_lossy(),
+    ],
+    &dir,
+  );
+  assert!(
+    !rejected.status.success(),
+    "expected midnight build to reject hash-poseidon"
+  );
+  let bad_stderr = String::from_utf8_lossy(&rejected.stderr);
+  assert!(
+    bad_stderr.contains("hash-poseidon"),
+    "expected hash-poseidon diagnostic, got:\n{bad_stderr}"
+  );
+  assert!(!bad_out.exists(), "failed build must not write output directory");
+}
+
+#[test]
+fn build_kadena_zk_and_zk_circuit_emit_expected_artifacts() {
+  let dir = scratch("build-kadena-zk");
+  let src_file = write_src(&dir, "preimage.pact", POSEIDON_PREIMAGE_PACT);
+
+  // 1. `pact build --target kadena-zk`
+  let zk_out = dir.join("zk-out");
+  let out = pact(
+    &[
+      "build",
+      &src_file.to_string_lossy(),
+      "--target",
+      "kadena-zk",
+      "--out",
+      &zk_out.to_string_lossy(),
+    ],
+    &dir,
+  );
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    out.status.success(),
+    "kadena-zk build failed:\nstdout: {stdout}\nstderr: {stderr}"
+  );
+
+  for rel in [
+    "artifacts/prove-preimage-verifier.pact",
+    "artifacts/prove-preimage.vk.bin",
+    "artifacts/prove-preimage.pk.bin",
+    "artifacts/prove-preimage.circuit.json",
+    "artifacts/prove-preimage.acir.json",
+  ] {
+    let p = zk_out.join(rel);
+    assert!(p.is_file(), "missing kadena-zk artifact: {}", p.display());
+  }
+
+  let verifier_src = match std::fs::read_to_string(zk_out.join("artifacts/prove-preimage-verifier.pact")) {
+    Ok(s) => s,
+    Err(e) => panic!("failed reading verifier: {e}"),
+  };
+  assert!(verifier_src.contains("verify-proof"), "verifier missing verify-proof");
+  assert!(verifier_src.contains("pairing-check"), "verifier missing pairing-check");
+
+  // 2. `pact build --target zk-circuit`
+  let stateless = r#"
+(module square-circuit GOVERNANCE
+  @model [(target "zk-circuit")]
+  (defcap GOVERNANCE () true)
+  (defun square:integer (x:integer)
+    @model [(zk)]
+    (* x x))
+)
+"#;
+  let sq_file = write_src(&dir, "square.pact", stateless);
+  let circ_out = dir.join("circ-out");
+  let circ = pact(
+    &[
+      "build",
+      &sq_file.to_string_lossy(),
+      "--target",
+      "zk-circuit",
+      "--out",
+      &circ_out.to_string_lossy(),
+    ],
+    &dir,
+  );
+  assert!(
+    circ.status.success(),
+    "zk-circuit build failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&circ.stdout),
+    String::from_utf8_lossy(&circ.stderr)
+  );
+  for rel in [
+    "artifacts/square.circuit.json",
+    "artifacts/square.r1cs.json",
+    "artifacts/square.acir.json",
+  ] {
+    assert!(circ_out.join(rel).is_file(), "missing zk-circuit artifact {rel}");
+  }
+
+  // 3. `pact build --target kadena`
+  let plain = write_src(
+    &dir,
+    "plain.pact",
+    "(module plain GOVERNANCE (defcap GOVERNANCE () true) (defun inc:integer (x:integer) (+ x 1)))\n",
+  );
+  let kadena = pact(&["build", &plain.to_string_lossy(), "--target", "kadena"], &dir);
+  assert!(
+    kadena.status.success(),
+    "kadena build failed:\nstderr: {}",
+    String::from_utf8_lossy(&kadena.stderr)
+  );
+}
+
+fn assert_tampered_proof_rejected(dir: &Path, vk_path: &Path, proof_doc: &Value, commitment: &Integer) {
+  let mut tampered = proof_doc.clone();
+  let bad_commitment = (commitment + &Integer::ONE).to_string();
+  tampered["public_inputs"] = json!([bad_commitment, "1"]);
+  let tampered_path = write_src(dir, "tampered_proof.json", &tampered.to_string());
+  let verify_bad = pact(
+    &[
+      "zk",
+      "verify",
+      "--vk",
+      &vk_path.to_string_lossy(),
+      "--proof",
+      &tampered_path.to_string_lossy(),
+    ],
+    dir,
+  );
+  assert!(!verify_bad.status.success(), "tampered proof must fail verification");
+  assert!(
+    String::from_utf8_lossy(&verify_bad.stdout).contains("INVALID"),
+    "{}",
+    String::from_utf8_lossy(&verify_bad.stdout)
+  );
+}
+
+#[test]
+fn zk_compile_poseidon_preimage_emits_stats_and_artifacts() {
+  let dir = scratch("zk-compile");
+  let src_file = write_src(&dir, "preimage.pact", POSEIDON_PREIMAGE_PACT);
+  let compile_dir = dir.join("compiled");
+  let compile = pact(
+    &[
+      "zk",
+      "compile",
+      &src_file.to_string_lossy(),
+      "--fn",
+      "prove-preimage",
+      "--out",
+      &compile_dir.to_string_lossy(),
+    ],
+    &dir,
+  );
+  let compile_stdout = String::from_utf8_lossy(&compile.stdout);
+  assert!(
+    compile.status.success(),
+    "zk compile failed:\nstdout: {compile_stdout}\nstderr: {}",
+    String::from_utf8_lossy(&compile.stderr)
+  );
+  assert!(compile_stdout.contains("r1cs:"), "{compile_stdout}");
+  assert!(compile_stdout.contains("acir:"), "{compile_stdout}");
+  assert!(compile_dir.join("prove-preimage.circuit.json").is_file());
+  assert!(compile_dir.join("prove-preimage.r1cs.json").is_file());
+  assert!(compile_dir.join("prove-preimage.acir.json").is_file());
+}
+
+#[test]
+fn zk_setup_prove_verify_poseidon_preimage_end_to_end() {
+  let dir = scratch("zk-e2e");
+  let src_file = write_src(&dir, "preimage.pact", POSEIDON_PREIMAGE_PACT);
+
+  // 1. `pact zk setup`
+  let keys_dir = dir.join("keys");
+  let setup_out = pact(
+    &[
+      "zk",
+      "setup",
+      &src_file.to_string_lossy(),
+      "--fn",
+      "prove-preimage",
+      "--out",
+      &keys_dir.to_string_lossy(),
+    ],
+    &dir,
+  );
+  let setup_stdout = String::from_utf8_lossy(&setup_out.stdout);
+  assert!(
+    setup_out.status.success(),
+    "zk setup failed:\nstdout: {setup_stdout}\nstderr: {}",
+    String::from_utf8_lossy(&setup_out.stderr)
+  );
+  assert!(setup_stdout.contains("vk-hash:"), "{setup_stdout}");
+  let pk_path = keys_dir.join("prove-preimage.pk.bin");
+  let vk_path = keys_dir.join("prove-preimage.vk.bin");
+  assert!(pk_path.is_file());
+  assert!(vk_path.is_file());
+  assert!(keys_dir.join("prove-preimage.vk-hash").is_file());
+  assert!(keys_dir.join("prove-preimage-verifier.pact").is_file());
+
+  // 2. Compute a real BN254 Poseidon commitment and run `pact zk prove`
+  let secret = Integer::from(123_456_789_i64);
+  let amount = Integer::from(42_000_i64);
+  let commitment_big = match poseidon(&[secret.to_big(), amount.to_big()]) {
+    Ok(h) => h,
+    Err(e) => panic!("poseidon hash failed: {e}"),
+  };
+  let commitment = Integer::from_big(commitment_big);
+  let pub_json = json!({ "commitment": commitment.to_string() }).to_string();
+  let wit_json = json!({ "secret": secret.to_string(), "amount": amount.to_string() }).to_string();
+  let proof_path = dir.join("proof.json");
+
+  let prove_out = pact(
+    &[
+      "zk",
+      "prove",
+      &src_file.to_string_lossy(),
+      "--fn",
+      "prove-preimage",
+      "--pk",
+      &pk_path.to_string_lossy(),
+      "--public",
+      &pub_json,
+      "--witness",
+      &wit_json,
+      "--out",
+      &proof_path.to_string_lossy(),
+    ],
+    &dir,
+  );
+  assert!(
+    prove_out.status.success(),
+    "zk prove failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&prove_out.stdout),
+    String::from_utf8_lossy(&prove_out.stderr)
+  );
+
+  let proof_doc: Value = match std::fs::read_to_string(&proof_path)
+    .and_then(|s| serde_json::from_str(&s).map_err(std::io::Error::other))
+  {
+    Ok(v) => v,
+    Err(e) => panic!("failed to read proof JSON: {e}"),
+  };
+  assert!(proof_doc["proof_bytes"].as_str().is_some_and(|s| !s.is_empty()));
+  assert!(
+    proof_doc["pact_literal"]
+      .as_str()
+      .is_some_and(|s| s.contains("'a:") && s.contains("'b:") && s.contains("'c:"))
+  );
+  assert_eq!(proof_doc["public_inputs"], json!([commitment.to_string(), "1"]));
+
+  // 3. `pact zk verify` succeeds on the valid proof
+  let verify_ok = pact(
+    &[
+      "zk",
+      "verify",
+      "--vk",
+      &vk_path.to_string_lossy(),
+      "--proof",
+      &proof_path.to_string_lossy(),
+    ],
+    &dir,
+  );
+  let verify_stdout = String::from_utf8_lossy(&verify_ok.stdout);
+  assert!(
+    verify_ok.status.success(),
+    "zk verify failed:\nstdout: {verify_stdout}\nstderr: {}",
+    String::from_utf8_lossy(&verify_ok.stderr)
+  );
+  assert!(verify_stdout.contains("VALID"), "{verify_stdout}");
+
+  // 4. Tampering with a public input MUST fail verification
+  assert_tampered_proof_rejected(&dir, &vk_path, &proof_doc, &commitment);
+}
+
+#[test]
+fn zk_audit_emits_smtlib_and_proves_deterministic_circuit_unique() {
+  let dir = scratch("zk-audit");
+  let deterministic_src = r"
+(module audit-demo GOVERNANCE
+  (defcap GOVERNANCE () true)
+
+  (defun deterministic-hash:integer (x:integer)
+    @model [(zk)]
+    (+ (* x x) (hash-poseidon x 7)))
+)
+";
+  let src_file = write_src(&dir, "audit_demo.pact", deterministic_src);
+
+  // 1. `--smtlib` prints valid SMT-LIB2 without invoking a solver
+  let smtlib = pact(
+    &["zk", "audit", &src_file.to_string_lossy(), "--smtlib"],
+    &dir,
+  );
+  let smt_stdout = String::from_utf8_lossy(&smtlib.stdout);
+  assert!(
+    smtlib.status.success(),
+    "zk audit --smtlib failed:\nstderr: {}",
+    String::from_utf8_lossy(&smtlib.stderr)
+  );
+  assert!(smt_stdout.contains("(set-logic "), "{smt_stdout}");
+  assert!(smt_stdout.contains("(check-sat)"), "{smt_stdout}");
+  assert!(smt_stdout.contains("poseidon_2"), "{smt_stdout}");
+
+  // 2. Full SMT uniqueness audit proves deterministic circuit `UNIQUE`
+  let audit = pact(
+    &["zk", "audit", &src_file.to_string_lossy(), "--solver", "z3"],
+    &dir,
+  );
+  let audit_stdout = String::from_utf8_lossy(&audit.stdout);
+  let audit_stderr = String::from_utf8_lossy(&audit.stderr);
+  assert!(
+    audit.status.success(),
+    "zk audit failed:\nstdout: {audit_stdout}\nstderr: {audit_stderr}"
+  );
+  assert!(audit_stdout.contains("UNIQUE"), "{audit_stdout}");
+
+  // 3. Underconstrained witness circuit is flagged `UNDERCONSTRAINED` with counterexample
+  let underconstrained_src = r#"
+(module underconstrained-demo GOVERNANCE
+  (defcap GOVERNANCE () true)
+
+  (defun leaky-sum:integer (x:integer)
+    @model [(zk)]
+    (let ((w:integer (zk.witness "w")))
+      (zk.disclose (+ x w))))
+)
+"#;
+  let bad_file = write_src(&dir, "underconstrained.pact", underconstrained_src);
+  let bad_audit = pact(
+    &["zk", "audit", &bad_file.to_string_lossy(), "--solver", "z3"],
+    &dir,
+  );
+  let bad_stdout = String::from_utf8_lossy(&bad_audit.stdout);
+  assert!(
+    !bad_audit.status.success(),
+    "expected underconstrained circuit audit to fail:\n{bad_stdout}"
+  );
+  assert!(bad_stdout.contains("UNDERCONSTRAINED"), "{bad_stdout}");
+  assert!(bad_stdout.contains("witness_a:"), "{bad_stdout}");
+  assert!(bad_stdout.contains("witness_b:"), "{bad_stdout}");
+}
+
+#[test]
+fn check_target_midnight_catches_undisclosed_witness_leak() {
+  let dir = scratch("check-midnight-leak");
+  let leaky_src = r#"
+(module leaky-vote GOVERNANCE
+  @model [(target 'midnight)]
+  (defcap GOVERNANCE () true)
+
+  (defschema ledger-row
+    value:integer)
+  (deftable public-state:{ledger-row})
+
+  (defun leak:bool ()
+    @model [(zk)]
+    (let ((secret:integer (zk.witness "secret")))
+      (write public-state "k" { "value": secret })
+      true))
+)
+"#;
+  let leaky_file = write_src(&dir, "leaky.pact", leaky_src);
+
+  let out = pact(
+    &["check", "--target", "midnight", &leaky_file.to_string_lossy()],
+    &dir,
+  );
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    !out.status.success(),
+    "expected pact check --target midnight to fail on undisclosed witness leak:\nstdout: {stdout}\nstderr: {stderr}"
+  );
+  assert!(stdout.contains("zk-taint-leak"), "{stdout}");
+  assert!(stdout.contains("hint:"), "{stdout}");
+
+  // JSON format also reports the target diagnostic code and error count.
+  let out_json = pact(
+    &[
+      "check",
+      "--target",
+      "midnight",
+      "--format",
+      "json",
+      &leaky_file.to_string_lossy(),
+    ],
+    &dir,
+  );
+  assert!(!out_json.status.success());
+  let parsed: Value = match serde_json::from_slice(&out_json.stdout) {
+    Ok(v) => v,
+    Err(e) => panic!("invalid check JSON: {e}"),
+  };
+  assert!(parsed["summary"]["errors"].as_u64().unwrap_or(0) >= 1, "{parsed}");
+  let diags = parsed["files"][0]["diagnostics"].as_array();
+  assert!(
+    diags.is_some_and(|arr| arr.iter().any(|d| d["code"] == "zk-taint-leak")),
+    "{parsed}"
+  );
+}
+
+#[test]
+fn devnet_midnight_help_lists_all_five_actions_and_status_is_safe() {
+  let dir = scratch("devnet-midnight-help");
+  let help = pact(&["devnet", "midnight", "--help"], &dir);
+  let stdout = String::from_utf8_lossy(&help.stdout);
+  let stderr = String::from_utf8_lossy(&help.stderr);
+  assert!(
+    help.status.success(),
+    "devnet midnight --help failed:\nstdout: {stdout}\nstderr: {stderr}"
+  );
+  for action in ["start", "stop", "status", "logs", "reset"] {
+    assert!(
+      stdout.contains(action),
+      "devnet midnight --help missing `{action}`:\n{stdout}"
+    );
+  }
+
+  // `status --json` on an uninitialized instance returns cleanly without requiring Docker.
+  let status = pact(&["devnet", "midnight", "status", "--json"], &dir);
+  let status_stdout = String::from_utf8_lossy(&status.stdout);
+  assert!(
+    status.status.success(),
+    "devnet midnight status failed:\nstdout: {status_stdout}\nstderr: {}",
+    String::from_utf8_lossy(&status.stderr)
+  );
+  let v: Value = match serde_json::from_slice(&status.stdout) {
+    Ok(v) => v,
+    Err(e) => panic!("invalid status JSON: {e}\nstdout: {status_stdout}"),
+  };
+  assert_eq!(v["configured"], false);
+  assert_eq!(v["running"], false);
+  assert_eq!(v["endpoints"]["node_ws"], "ws://127.0.0.1:9944");
+  assert_eq!(v["endpoints"]["proof_server"], "http://127.0.0.1:6300");
+}
