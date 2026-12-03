@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use moonproof_runtime_ir::{Argument, LedgerField, RuntimeIr, TypeDescriptor};
+use moonproof_runtime_ir::{Argument, LedgerField, MoonIr, TypeDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use sha2::{Digest, Sha256};
@@ -49,9 +49,9 @@ pub struct ContractInfo {
 }
 
 impl ContractInfo {
-  /// Extracts `compiler/contract-info.json` metadata directly from a [`RuntimeIr`].
+  /// Extracts `compiler/contract-info.json` metadata directly from a [`MoonIr`].
   #[must_use]
-  pub fn from_runtime_ir(ir: &RuntimeIr) -> Self {
+  pub fn from_moon_ir(ir: &MoonIr) -> Self {
     let circuits = ir
       .circuits
       .iter()
@@ -117,7 +117,7 @@ pub struct ContractManifest {
 impl ContractManifest {
   /// Creates an empty v1 manifest inheriting version strings from `ir`.
   #[must_use]
-  pub fn new(ir: &RuntimeIr) -> Self {
+  pub fn new(ir: &MoonIr) -> Self {
     Self {
       compiler_version: ir.compiler_version.clone(),
       language_version: ir.language_version.clone(),
@@ -182,8 +182,8 @@ impl ContractManifest {
 /// # Errors
 ///
 /// Returns a [`serde_json::Error`] if JSON serialization fails.
-pub fn emit_contract_info_json(ir: &RuntimeIr) -> Result<String, serde_json::Error> {
-  let info = ContractInfo::from_runtime_ir(ir);
+pub fn emit_contract_info_json(ir: &MoonIr) -> Result<String, serde_json::Error> {
+  let info = ContractInfo::from_moon_ir(ir);
   serde_json::to_string_pretty(&info)
 }
 

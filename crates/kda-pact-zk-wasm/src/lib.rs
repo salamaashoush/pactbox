@@ -311,7 +311,7 @@ struct MidnightStats {
 #[derive(Serialize)]
 struct MidnightCompileOutput {
   module_name: String,
-  runtime_ir_cbor_b64: String,
+  moon_ir_b64: String,
   contract_info: JsonValue,
   contract_manifest: JsonValue,
   stats: MidnightStats,
@@ -391,7 +391,7 @@ pub fn compile_midnight(source: &str) -> Result<String, String> {
     .compile(&module, &meta, &CompileContext::default())
     .map_err(|diags| format_diagnostics(&diags))?;
 
-  let cbor_bytes = find_artifact_bytes(&artifacts, "/compiler/runtime-ir.cbor")?;
+  let cbor_bytes = find_artifact_bytes(&artifacts, "/compiler/contract.mpir")?;
   let contract_info_str = find_artifact_text(&artifacts, "/compiler/contract-info.json")?;
   let contract_manifest_str = find_artifact_text(&artifacts, "/compiler/contract-manifest.json")?;
 
@@ -418,7 +418,7 @@ pub fn compile_midnight(source: &str) -> Result<String, String> {
   let diagnostics = collect_non_error_diagnostics(&module, &meta, backend.profile(), &meta_diags);
   let output = MidnightCompileOutput {
     module_name: module.name.to_string(),
-    runtime_ir_cbor_b64: BASE64_STANDARD.encode(cbor_bytes),
+    moon_ir_b64: BASE64_STANDARD.encode(cbor_bytes),
     contract_info,
     contract_manifest,
     stats,
@@ -797,18 +797,18 @@ mod tests {
     };
 
     assert_eq!(parsed["module_name"], "private-vote");
-    let Some(cbor_b64) = parsed["runtime_ir_cbor_b64"].as_str() else {
-      panic!("missing runtime_ir_cbor_b64 string");
+    let Some(cbor_b64) = parsed["moon_ir_b64"].as_str() else {
+      panic!("missing moon_ir_b64 string");
     };
     let cbor_bytes = match BASE64_STANDARD.decode(cbor_b64) {
       Ok(bytes) => bytes,
-      Err(err) => panic!("invalid base64 in runtime_ir_cbor_b64: {err}"),
+      Err(err) => panic!("invalid base64 in moon_ir_b64: {err}"),
     };
-    assert!(!cbor_bytes.is_empty(), "decoded runtime-ir.cbor must not be empty");
+    assert!(!cbor_bytes.is_empty(), "decoded contract.mpir must not be empty");
 
     assert_eq!(parsed["contract_manifest"]["manifest-version"], "1");
     assert_eq!(
-      parsed["contract_manifest"]["compiler"]["runtime-ir.cbor"]["size"].as_u64(),
+      parsed["contract_manifest"]["compiler"]["contract.mpir"]["size"].as_u64(),
       u64::try_from(cbor_bytes.len()).ok()
     );
     assert!(parsed["contract_info"]["circuits"].is_array());

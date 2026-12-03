@@ -167,7 +167,7 @@ fn build_midnight_emits_zero_js_bundle_and_rejects_hash_poseidon() {
   assert_eq!(report["target"], "midnight");
 
   let compiler_dir = out_dir.join("managed/private_vote/compiler");
-  let cbor = compiler_dir.join("runtime-ir.cbor");
+  let cbor = compiler_dir.join("contract.mpir");
   let info = compiler_dir.join("contract-info.json");
   let manifest = compiler_dir.join("contract-manifest.json");
   assert!(cbor.is_file(), "missing {}", cbor.display());

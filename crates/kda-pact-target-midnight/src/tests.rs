@@ -17,14 +17,14 @@ use kda_pact_typecheck::{ModuleSource, check_module};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 use moonproof_runtime_ir::ir::{IntLit, StateValue, Storage};
 use moonproof_runtime_ir::{
-  AdtOpInvocation, CapabilityKind, Expression, FieldRole, FrontendLanguage, GovernanceSpec, PrivacyClass, RuntimeIr,
+  AdtOpInvocation, CapabilityKind, Expression, FieldRole, FrontendLanguage, GovernanceSpec, PrivacyClass, MoonIr,
   RuntimeValue, Statement, TypeDescriptor, VmInstr, from_cbor_slice, to_cbor_vec,
 };
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
 use crate::backend::MidnightBackend;
-use crate::lower::lower_to_runtime_ir_with_interfaces;
+use crate::lower::lower_to_moon_ir_with_interfaces;
 
 #[derive(Default)]
 struct TestLoader {
@@ -166,7 +166,7 @@ fn artifact_text(artifact: &Artifact) -> &str {
   }
 }
 
-fn compile_ok(file: &str, src: &str, typecheck: bool) -> (Vec<Artifact>, RuntimeIr) {
+fn compile_ok(file: &str, src: &str, typecheck: bool) -> (Vec<Artifact>, MoonIr) {
   let mut loader = TestLoader::with_zk();
   let module = loader.load_module(file, src);
   if typecheck {
@@ -206,11 +206,11 @@ fn compile_ok(file: &str, src: &str, typecheck: bool) -> (Vec<Artifact>, Runtime
 
   let cbor_art = artifacts
     .iter()
-    .find(|a| a.path.ends_with("/compiler/runtime-ir.cbor"))
-    .unwrap_or_else(|| panic!("missing runtime-ir.cbor in {file}"));
+    .find(|a| a.path.ends_with("/compiler/contract.mpir"))
+    .unwrap_or_else(|| panic!("missing contract.mpir in {file}"));
   let ir = match from_cbor_slice(artifact_bytes(cbor_art)) {
     Ok(ir) => ir,
-    Err(e) => panic!("runtime-ir.cbor failed to decode for {file}: {e}"),
+    Err(e) => panic!("contract.mpir failed to decode for {file}: {e}"),
   };
   (artifacts, ir)
 }
@@ -368,7 +368,7 @@ fn assert_manifest_digests(manifest_art: &Artifact, entries: &[(&str, &str, &[u8
   }
 }
 
-fn assert_private_vote_constructor_and_meta(ir: &RuntimeIr) {
+fn assert_private_vote_constructor_and_meta(ir: &MoonIr) {
   assert_eq!(ir.schema_version, 3);
   let Some(frontend) = &ir.frontend else {
     panic!("missing FrontendMeta");
@@ -409,7 +409,7 @@ fn assert_private_vote_constructor_and_meta(ir: &RuntimeIr) {
   assert_eq!(ir.constructor.register_operations, vec!["cast_vote".to_owned()]);
 }
 
-fn assert_private_vote_witnesses_and_natives(ir: &RuntimeIr) {
+fn assert_private_vote_witnesses_and_natives(ir: &MoonIr) {
   let choice_wit = ir
     .witnesses
     .iter()
@@ -459,7 +459,7 @@ fn assert_private_vote_witnesses_and_natives(ir: &RuntimeIr) {
   );
 }
 
-fn assert_private_vote_circuit_ops(ir: &RuntimeIr) {
+fn assert_private_vote_circuit_ops(ir: &MoonIr) {
   let cast_vote = ir
     .circuits
     .iter()
@@ -559,7 +559,7 @@ fn assert_private_vote_circuit_ops(ir: &RuntimeIr) {
   );
 }
 
-fn assert_private_vote_privacy_and_caps(ir: &RuntimeIr) {
+fn assert_private_vote_privacy_and_caps(ir: &MoonIr) {
   let Some(privacy) = &ir.privacy else {
     panic!("missing PrivacyMeta");
   };
@@ -667,19 +667,19 @@ fn compiles_private_vote_contract_to_canonical_moonproof_ir_v3() {
   assert_private_vote_circuit_ops(&ir);
   assert_private_vote_privacy_and_caps(&ir);
 
-  let cbor_art = find_artifact(&artifacts, "managed/private_vote/compiler/runtime-ir.cbor");
+  let cbor_art = find_artifact(&artifacts, "managed/private_vote/compiler/contract.mpir");
   let info_art = find_artifact(&artifacts, "managed/private_vote/compiler/contract-info.json");
   let manifest_art = find_artifact(&artifacts, "managed/private_vote/compiler/contract-manifest.json");
   assert_manifest_digests(
     manifest_art,
     &[
-      ("compiler", "runtime-ir.cbor", artifact_bytes(cbor_art)),
+      ("compiler", "contract.mpir", artifact_bytes(cbor_art)),
       ("compiler", "contract-info.json", artifact_bytes(info_art)),
     ],
   );
 }
 
-fn circuit_exprs<'a>(ir: &'a RuntimeIr, name: &str) -> Vec<&'a Expression> {
+fn circuit_exprs<'a>(ir: &'a MoonIr, name: &str) -> Vec<&'a Expression> {
   let circuit = ir
     .circuits
     .iter()
@@ -792,7 +792,7 @@ fn compiles_defpact_state_machine_with_pact_id_and_nullifier_guard() {
   );
 }
 
-fn assert_ledger_ops_ir(ir: &RuntimeIr) {
+fn assert_ledger_ops_ir(ir: &MoonIr) {
   // 1. Decimal literal 1.25 scaled accurately to 1_250_000_000_000 in `create_account`,
   //    with real schema name `account` (fields sorted by BTreeMap: balance=0, owner=1)
   //    and `with-capability` assert.
@@ -1393,7 +1393,7 @@ fn compiles_cross_contract_modref_calls_with_contracts_table() {
     "expected Expression::ContractCall for token::transfer, got: {exprs:?}"
   );
 
-  // 2. Explicit `lower_to_runtime_ir_with_interfaces` path + CBOR round-trip.
+  // 2. Explicit `lower_to_moon_ir_with_interfaces` path + CBOR round-trip.
   let mut loader = TestLoader::with_zk();
   let module = loader.load_module("router_iface.pact", src);
   let (meta, _) = parse_module_meta(&module);
@@ -1406,9 +1406,9 @@ fn compiles_cross_contract_modref_calls_with_contracts_table() {
     })
     .collect();
   assert_eq!(ifaces.len(), 1);
-  let ir2 = match lower_to_runtime_ir_with_interfaces(&module, &meta, &ifaces) {
+  let ir2 = match lower_to_moon_ir_with_interfaces(&module, &meta, &ifaces) {
     Ok(ir) => ir,
-    Err(errs) => panic!("lower_to_runtime_ir_with_interfaces failed: {errs:?}"),
+    Err(errs) => panic!("lower_to_moon_ir_with_interfaces failed: {errs:?}"),
   };
   let rt_bytes = to_cbor_vec(&ir2);
   let decoded = match from_cbor_slice(&rt_bytes) {
@@ -1422,7 +1422,7 @@ fn compiles_cross_contract_modref_calls_with_contracts_table() {
   ));
 }
 
-fn compile_extended_ok(file: &str, src: &str) -> RuntimeIr {
+fn compile_extended_ok(file: &str, src: &str) -> MoonIr {
   let mut loader = TestLoader::with_zk();
   let module = loader.load_module_extended(file, src);
   let tc = check_module(&module, &loader);
@@ -1436,10 +1436,10 @@ fn compile_extended_ok(file: &str, src: &str) -> RuntimeIr {
   };
   let cbor = artifacts
     .iter()
-    .find(|a| a.path.ends_with("runtime-ir.cbor"))
-    .unwrap_or_else(|| panic!("{file}: missing runtime-ir.cbor"));
+    .find(|a| a.path.ends_with("contract.mpir"))
+    .unwrap_or_else(|| panic!("{file}: missing contract.mpir"));
   let ArtifactContent::Binary(bytes) = &cbor.content else {
-    panic!("{file}: runtime-ir.cbor must be binary");
+    panic!("{file}: contract.mpir must be binary");
   };
   match from_cbor_slice(bytes) {
     Ok(decoded) => decoded,
@@ -1447,7 +1447,7 @@ fn compile_extended_ok(file: &str, src: &str) -> RuntimeIr {
   }
 }
 
-fn assert_sugared_escrow_ir(ir: &RuntimeIr) {
+fn assert_sugared_escrow_ir(ir: &MoonIr) {
   assert!(!ir.circuits.iter().any(|c| c.name == "init"));
   assert_eq!(ir.constructor.register_operations, vec!["cast".to_owned()]);
   assert_eq!(ir.constructor.arguments.len(), 2);

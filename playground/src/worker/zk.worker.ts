@@ -121,18 +121,18 @@ async function runCompile(
       const jsonText = probe.mod.compile_midnight(source);
       const parsed = JSON.parse(jsonText) as {
         module_name?: string;
-        runtime_ir_cbor_b64?: string;
+        moon_ir_b64?: string;
         contract_info?: unknown;
         contract_manifest?: unknown;
       };
       const modName = parsed.module_name ?? "contract";
-      const cborLen = parsed.runtime_ir_cbor_b64
-        ? Math.floor((parsed.runtime_ir_cbor_b64.length * 3) / 4)
+      const cborLen = parsed.moon_ir_b64
+        ? Math.floor((parsed.moon_ir_b64.length * 3) / 4)
         : 0;
       const infoJson = JSON.stringify(parsed.contract_info ?? {}, null, 2);
       const manifestJson = JSON.stringify(parsed.contract_manifest ?? {}, null, 2);
       const list: ZkCompileArtifact[] = [
-        { path: `midnight/${modName}/compiler/runtime-ir.cbor`, kind: "binary", size: cborLen },
+        { path: `midnight/${modName}/compiler/contract.mpir`, kind: "binary", size: cborLen },
         {
           path: `midnight/${modName}/compiler/contract-info.json`,
           kind: "text",

@@ -2,13 +2,13 @@
 //!
 //! Compiles Pact 5 modules directly into the canonical single-source-of-truth
 //! zero-JS Moonproof/Midnight bundle format:
-//! - `managed/<module>/compiler/runtime-ir.cbor` (Moonproof IR schema v3)
+//! - `managed/<module>/compiler/contract.mpir` (Moonproof IR schema v3)
 //! - `managed/<module>/compiler/contract-info.json`
 //! - `managed/<module>/compiler/contract-manifest.json` (manifest v1, SHA-256)
 //!
 //! Downstream Moonproof tooling (`moonproof-runtime`, `moonproof-zkir-compiler`,
 //! `moonproof-privacy-audit`, `moonproof-simulator`, and `moonproof-codegen`)
-//! consumes `runtime-ir.cbor` directly to execute, prove, audit, and generate
+//! consumes `contract.mpir` directly to execute, prove, audit, and generate
 //! typed SDK bindings.
 //!
 //! Pure Rust with zero filesystem, async runtime, or ledger-prover
@@ -24,6 +24,6 @@ mod tests;
 
 pub use backend::MidnightBackend;
 pub use lower::{
-  COMPILER_NAME, COMPILER_VERSION, LANGUAGE_VERSION, RUNTIME_VERSION, lower_to_runtime_ir, sanitize_ident,
+  COMPILER_NAME, COMPILER_VERSION, LANGUAGE_VERSION, RUNTIME_VERSION, lower_to_moon_ir, sanitize_ident,
 };
 pub use manifest::{ContractInfo, ContractManifest, emit_contract_info_json, emit_contract_manifest_json};

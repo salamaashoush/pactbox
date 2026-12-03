@@ -1,4 +1,4 @@
-//! Pact 5 [`Module`] + [`ModuleMeta`] to Moonproof IR v3 ([`RuntimeIr`]) lowerer.
+//! Pact 5 [`Module`] + [`ModuleMeta`] to Moonproof IR v3 ([`MoonIr`]) lowerer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +20,7 @@ use moonproof_runtime_ir::ir::{
 use moonproof_runtime_ir::{
   Argument, CapabilitiesMeta, CapabilityDef, CapabilityKind, CircuitBody, CircuitBoundsMeta, CircuitCapUsage,
   Constructor, DebugInfo, Expression, FieldRole, FrontendLanguage, FrontendMeta, GovernanceSpec, LedgerField, Native,
-  PrivacyClass, PrivacyMeta, RuntimeIr, RuntimeValue, SemanticTypeRole, SourceSpan, Statement, TypeDescriptor, Witness,
+  PrivacyClass, PrivacyMeta, MoonIr, RuntimeValue, SemanticTypeRole, SourceSpan, Statement, TypeDescriptor, Witness,
   WorkflowMeta, WorkflowStepMeta,
 };
 use sha2::{Digest, Sha256};
@@ -37,13 +37,13 @@ use crate::vm::{
 /// Canonical compiler identifier recorded in [`FrontendMeta`].
 pub const COMPILER_NAME: &str = "kda-pact-target-midnight";
 
-/// Compiler version string recorded in `runtime-ir.cbor` and manifests.
+/// Compiler version string recorded in `contract.mpir` and manifests.
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Pact source language version recorded in `runtime-ir.cbor` and manifests.
+/// Pact source language version recorded in `contract.mpir` and manifests.
 pub const LANGUAGE_VERSION: &str = "pact-5.0";
 
-/// Target Midnight runtime version recorded in `runtime-ir.cbor` and manifests.
+/// Target Midnight runtime version recorded in `contract.mpir` and manifests.
 pub const RUNTIME_VERSION: &str = "0.21.0";
 
 /// Default Merkle tree depth for private tables and `zk.merkle-member`.
@@ -336,7 +336,7 @@ fn expr_has_side_effects(expr: &Expression) -> bool {
 }
 
 /// Lowers a validated Pact 5 [`Module`] and its parsed [`ModuleMeta`] directly
-/// into a Moonproof IR schema v3 [`RuntimeIr`].
+/// into a Moonproof IR schema v3 [`MoonIr`].
 ///
 /// Runs [`validate_module_for_target`] and [`analyze_taint`] against
 /// [`midnight_profile`] before lowering, and rejects unsupported Pact builtins,
@@ -350,13 +350,13 @@ fn expr_has_side_effects(expr: &Expression) -> bool {
 /// target constraints, leaks private witness data without an explicit
 /// `(zk.disclose ...)`, or uses features that cannot be soundly lowered to
 /// Moonproof IR v3.
-pub fn lower_to_runtime_ir(module: &Module, meta: &ModuleMeta) -> Result<RuntimeIr, Vec<TargetDiagnostic>> {
-  lower_to_runtime_ir_with_interfaces(module, meta, &[])
+pub fn lower_to_moon_ir(module: &Module, meta: &ModuleMeta) -> Result<MoonIr, Vec<TargetDiagnostic>> {
+  lower_to_moon_ir_with_interfaces(module, meta, &[])
 }
 
 /// Lowers a validated Pact 5 [`Module`], its parsed [`ModuleMeta`], and any
 /// resolved Pact [`Interface`] definitions referenced via `ModRef` (`module{iface}`)
-/// directly into a Moonproof IR schema v3 [`RuntimeIr`].
+/// directly into a Moonproof IR schema v3 [`MoonIr`].
 ///
 /// # Errors
 ///
@@ -364,11 +364,11 @@ pub fn lower_to_runtime_ir(module: &Module, meta: &ModuleMeta) -> Result<Runtime
 /// target constraints, leaks private witness data without an explicit
 /// `(zk.disclose ...)`, or uses features that cannot be soundly lowered to
 /// Moonproof IR v3.
-pub fn lower_to_runtime_ir_with_interfaces(
+pub fn lower_to_moon_ir_with_interfaces(
   module: &Module,
   meta: &ModuleMeta,
   interfaces: &[&Interface],
-) -> Result<RuntimeIr, Vec<TargetDiagnostic>> {
+) -> Result<MoonIr, Vec<TargetDiagnostic>> {
   let profile = midnight_profile();
   let mut diags = validate_module_for_target(module, meta, &profile);
   diags.extend(analyze_taint(module, meta, &profile));
@@ -470,7 +470,7 @@ struct LedgerInitSpec {
 struct MidnightLowerer<'a> {
   module: &'a Module,
   meta: &'a ModuleMeta,
-  ir: RuntimeIr,
+  ir: MoonIr,
   diagnostics: Vec<TargetDiagnostic>,
   sources: BTreeSet<String>,
   circuit_spans: IndexMap<String, SourceSpan>,
@@ -535,7 +535,7 @@ impl<'a> MidnightLowerer<'a> {
       frontend_meta.insert("zk-system".to_owned(), sys.as_str().to_owned());
     }
 
-    let ir = RuntimeIr::new_v3(COMPILER_VERSION, LANGUAGE_VERSION, RUNTIME_VERSION).with_frontend(FrontendMeta {
+    let ir = MoonIr::new_v3(COMPILER_VERSION, LANGUAGE_VERSION, RUNTIME_VERSION).with_frontend(FrontendMeta {
       language: FrontendLanguage::Pact5,
       frontend_version: COMPILER_VERSION.to_owned(),
       source_module: Some(module.name.to_string()),
@@ -702,7 +702,7 @@ impl<'a> MidnightLowerer<'a> {
     }
   }
 
-  fn finish(mut self) -> RuntimeIr {
+  fn finish(mut self) -> MoonIr {
     let ledger_len = self.ir.ledger.len();
     let initial_state = if ledger_len == 0 {
       StateValue::Null
@@ -6603,7 +6603,7 @@ fn patch_stmt_contracts(stmt: &mut Statement, contracts: &BTreeMap<String, Vec<C
   }
 }
 
-fn patch_ir_contracts(ir: &mut RuntimeIr, contracts: &BTreeMap<String, Vec<ContractCircuitSig>>) {
+fn patch_ir_contracts(ir: &mut MoonIr, contracts: &BTreeMap<String, Vec<ContractCircuitSig>>) {
   for field in &mut ir.ledger {
     match &mut field.storage {
       Storage::Cell { of }
