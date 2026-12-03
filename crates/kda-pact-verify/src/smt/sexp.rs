@@ -113,6 +113,21 @@ fn unescape(raw: &str) -> String {
   out
 }
 
+/// Parses a finite-field literal `#f<val>m<p>` (including negative values such
+/// as `#f-1m17`), returning `(normalized_value, modulus)` with
+/// `0 <= normalized_value < modulus`.
+pub(crate) fn parse_ff_literal(atom: &str) -> Option<(Integer, Integer)> {
+  let rest = atom.strip_prefix("#f")?;
+  let (val_str, mod_str) = rest.split_once('m')?;
+  let val = Integer::parse(val_str)?;
+  let modulus = Integer::parse(mod_str)?;
+  if modulus.signum() <= 0 {
+    return None;
+  }
+  let normalized = val.mod_floor(&modulus)?;
+  Some((normalized, modulus))
+}
+
 impl Sexp {
   pub(crate) fn as_bool(&self) -> Option<bool> {
     match self {
@@ -131,6 +146,47 @@ impl Sexp {
       },
       Self::Str(_) => None,
     }
+  }
+
+  /// Parses a native finite-field literal (`#f<val>m<p>` or legacy
+  /// `(as ff<val> (_ FiniteField <p>))`), returning `(value_mod_p, p)`.
+  pub(crate) fn as_ff(&self) -> Option<(Integer, Integer)> {
+    match self {
+      Self::Atom(a) => parse_ff_literal(a),
+      Self::List(items) => match items.as_slice() {
+        [Self::Atom(as_kw), Self::Atom(ff_val), Self::List(sort_items)] if as_kw == "as" => {
+          let val_str = ff_val.strip_prefix("ff")?;
+          let val = Integer::parse(val_str)?;
+          let [Self::Atom(us), Self::Atom(ff_kw), Self::Atom(p_str)] = sort_items.as_slice() else {
+            return None;
+          };
+          if us != "_" || ff_kw != "FiniteField" {
+            return None;
+          }
+          let modulus = Integer::parse(p_str)?;
+          if modulus.signum() <= 0 {
+            return None;
+          }
+          Some((val.mod_floor(&modulus)?, modulus))
+        },
+        _ => None,
+      },
+      Self::Str(_) => None,
+    }
+  }
+
+  /// Reads a field element normalized modulo `modulus`, accepting either a
+  /// native finite-field literal (`#f<val>m<p>`) or an integer literal from
+  /// a `QF_NIA` fallback model.
+  #[cfg(any(test, not(target_arch = "wasm32")))]
+  pub(crate) fn as_field_elem(&self, modulus: &Integer) -> Option<Integer> {
+    if modulus.signum() <= 0 {
+      return None;
+    }
+    if let Some((val, p)) = self.as_ff() {
+      return (&p == modulus).then_some(val);
+    }
+    self.as_int()?.mod_floor(modulus)
   }
 
   pub(crate) fn as_str(&self) -> Option<&str> {

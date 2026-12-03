@@ -143,6 +143,7 @@ impl Model {
       } else {
         Sexp::Atom(i.to_string())
       }),
+      Node::Ff { value, modulus } => Some(Sexp::Atom(format!("#f{value}m{modulus}"))),
       Node::Str(s) => Some(Sexp::Str(s.to_string())),
       _ => self.values.get(&x).cloned(),
     }
@@ -154,6 +155,12 @@ impl Model {
 
   pub(crate) fn int(&self, t: &Terms, x: TermId) -> Option<kda_pact_num::Integer> {
     self.sexp(t, x)?.as_int()
+  }
+
+  /// Reads a finite-field value `(value_mod_p, p)` from the model.
+  #[cfg(test)]
+  pub(crate) fn ff(&self, t: &Terms, x: TermId) -> Option<(kda_pact_num::Integer, kda_pact_num::Integer)> {
+    self.sexp(t, x)?.as_ff()
   }
 
   pub(crate) fn string(&self, t: &Terms, x: TermId) -> Option<String> {
@@ -368,7 +375,13 @@ impl Model {
 }
 
 fn is_literal(t: &Terms, x: TermId) -> bool {
-  matches!(t.node(x), Node::Bool(_) | Node::Int(_) | Node::Str(_))
+  matches!(t.node(x), Node::Bool(_) | Node::Int(_) | Node::Ff { .. } | Node::Str(_))
+}
+
+/// Parses a finite-field literal (`#f<val>m<p>`, `#f-<val>m<p>`, or legacy
+/// `(as ff<val> (_ FiniteField <p>))`), returning `(value mod p, p)`.
+pub(crate) fn parse_ff_literal(text: &str) -> Option<(kda_pact_num::Integer, kda_pact_num::Integer)> {
+  crate::smt::sexp::parse_sexp(text)?.as_ff()
 }
 
 fn sexp_value(ty: &crate::prop::Ty, s: &Sexp) -> Option<PactValue> {
@@ -409,4 +422,66 @@ fn sexp_value(ty: &crate::prop::Ty, s: &Sexp) -> Option<PactValue> {
     })),
     Ty::Guard => return None,
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use kda_pact_num::Integer;
+
+  use super::*;
+  use crate::smt::sexp::parse_sexp;
+
+  #[test]
+  fn parses_positive_and_overflow_ff_literals() {
+    assert_eq!(parse_ff_literal("#f42m17"), Some((Integer::from(8), Integer::from(17))));
+    assert_eq!(parse_ff_literal("#f0m17"), Some((Integer::ZERO, Integer::from(17))));
+    assert_eq!(parse_ff_literal("#f17m17"), Some((Integer::ZERO, Integer::from(17))));
+  }
+
+  #[test]
+  fn parses_negative_ff_literals_normalized_mod_p() {
+    assert_eq!(
+      parse_ff_literal("#f-1m17"),
+      Some((Integer::from(16), Integer::from(17)))
+    );
+    assert_eq!(
+      parse_ff_literal("#f-18m17"),
+      Some((Integer::from(16), Integer::from(17)))
+    );
+    assert_eq!(parse_ff_literal("#f-17m17"), Some((Integer::ZERO, Integer::from(17))));
+  }
+
+  #[test]
+  fn parses_legacy_and_bn254_ff_literals() {
+    let bn254 = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
+    let Some(p) = Integer::parse(bn254) else {
+      panic!("valid BN254 prime");
+    };
+    let expected = &p - &Integer::ONE;
+    assert_eq!(parse_ff_literal(&format!("#f-1m{bn254}")), Some((expected, p.clone())));
+    assert_eq!(
+      parse_ff_literal("(as ff5 (_ FiniteField 17))"),
+      Some((Integer::from(5), Integer::from(17)))
+    );
+    let Some(sexp) = parse_sexp("#f-1m17") else {
+      panic!("valid sexp");
+    };
+    assert_eq!(sexp.as_field_elem(&Integer::from(17)), Some(Integer::from(16)));
+    assert_eq!(sexp.as_field_elem(&Integer::from(19)), None);
+    let Some(int_sexp) = parse_sexp("(- 1)") else {
+      panic!("valid int sexp");
+    };
+    assert_eq!(int_sexp.as_field_elem(&Integer::from(17)), Some(Integer::from(16)));
+    assert_eq!(parse_ff_literal("#f1m0"), None);
+    assert_eq!(parse_ff_literal("#f1m-5"), None);
+    assert_eq!(parse_ff_literal("not-a-field"), None);
+    let mut terms = Terms::default();
+    let lit = terms.ff(Integer::from(-1), p.clone());
+    let empty_model = Model {
+      values: HashMap::new(),
+      guards: BTreeMap::new(),
+      keys: BTreeMap::new(),
+    };
+    assert_eq!(empty_model.ff(&terms, lit), Some((&p - &Integer::ONE, p)));
+  }
 }

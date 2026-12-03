@@ -1143,6 +1143,7 @@ fn default_of(terms: &mut Terms, sort: &Sort) -> TermId {
   match sort {
     Sort::Bool => terms.fls(),
     Sort::Int => terms.small(0),
+    Sort::Field(p) => terms.ff(kda_pact_num::Integer::ZERO, p.clone()),
     Sort::Str => terms.str(""),
     Sort::Guard => {
       let f = terms.declare("concrete_guard", vec![Sort::Str], Sort::Guard);

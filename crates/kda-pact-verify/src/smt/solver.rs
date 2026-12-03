@@ -19,6 +19,48 @@ pub enum SolverKind {
   Cvc5,
 }
 
+/// SMT-LIB logic configured for a solver session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Logic {
+  /// Default Pact verification session: `(set-logic ALL)` with Pact's opaque
+  /// `Guard` sort and `--strings-exp` on `cvc5`.
+  #[default]
+  Default,
+  /// Quantifier-free finite-field arithmetic (`QF_FF`): omits Pact's `Guard`
+  /// preamble and `--strings-exp`, and passes `--ff-solver=split` on `cvc5`.
+  QfFf,
+  /// Quantifier-free finite-field arithmetic with uninterpreted functions
+  /// (`QF_UFFF`), used for compositional circuit auditing with abstract
+  /// sub-gadgets.
+  QfUfff,
+  /// Quantifier-free nonlinear integer arithmetic (`QF_NIA`), used for modular
+  /// arithmetic fallback on `z3`.
+  QfNia,
+  /// Quantifier-free nonlinear integer arithmetic with uninterpreted functions
+  /// (`QF_UFNIA`), used for compositional modular fallback on `z3`.
+  QfUfnia,
+}
+
+impl Logic {
+  /// SMT-LIB2 logic name emitted in `(set-logic ...)`.
+  #[must_use]
+  pub const fn smtlib_name(self) -> &'static str {
+    match self {
+      Self::Default => "ALL",
+      Self::QfFf => "QF_FF",
+      Self::QfUfff => "QF_UFFF",
+      Self::QfNia => "QF_NIA",
+      Self::QfUfnia => "QF_UFNIA",
+    }
+  }
+
+  /// Whether this logic uses native finite-field theory (`QF_FF` / `QF_UFFF`).
+  #[must_use]
+  pub const fn is_ff(self) -> bool {
+    matches!(self, Self::QfFf | Self::QfUfff)
+  }
+}
+
 /// Which solver to run and how long a check may take.
 #[derive(Clone, Debug)]
 pub struct SolverConfig {
@@ -75,19 +117,27 @@ pub(crate) struct Session {
 
 impl Session {
   pub(crate) fn start(config: &SolverConfig) -> Result<Self, String> {
+    Self::start_with_logic(config, Logic::Default)
+  }
+
+  pub(crate) fn start_with_logic(config: &SolverConfig, logic: Logic) -> Result<Self, String> {
     let mut cmd = Command::new(&config.program);
     match config.kind {
       SolverKind::Z3 => {
         cmd.args(["-in", "-smt2"]);
       },
       SolverKind::Cvc5 => {
-        cmd.args([
-          "--incremental",
-          "--lang=smt2",
-          "--produce-models",
-          "--strings-exp",
-          &format!("--tlimit-per={}", config.timeout_ms),
-        ]);
+        cmd.args(["--incremental", "--lang=smt2", "--produce-models"]);
+        match logic {
+          Logic::Default => {
+            cmd.arg("--strings-exp");
+          },
+          Logic::QfFf | Logic::QfUfff => {
+            cmd.arg("--ff-solver=split");
+          },
+          Logic::QfNia | Logic::QfUfnia => {},
+        }
+        cmd.arg(format!("--tlimit-per={}", config.timeout_ms));
       },
     }
     let mut child = cmd
@@ -121,7 +171,14 @@ impl Session {
     if config.kind == SolverKind::Z3 {
       s.send(&format!("(set-option :timeout {})\n", config.timeout_ms));
     }
-    s.send("(set-logic ALL)\n(declare-sort Guard 0)\n");
+    match logic {
+      Logic::Default => {
+        s.send("(set-logic ALL)\n(declare-sort Guard 0)\n");
+      },
+      other => {
+        s.send(&format!("(set-logic {})\n", other.smtlib_name()));
+      },
+    }
     Ok(s)
   }
 
@@ -266,12 +323,49 @@ impl Session {
   }
 }
 
+/// Probes whether `cvc5` is available and compiled with `CoCoALib` finite-field
+/// solver support (`QF_FF`).
+///
+/// Uses a non-trivial multiplicative finite-field query (`x * y = 1 mod 17`)
+/// because `cvc5` built without `--cocoa` simplifies trivial linear equalities
+/// before invoking the finite-field theory solver and only fails once the
+/// polynomial solver runs.
+#[must_use]
+pub fn probe_cvc5_cocoa(config: &SolverConfig) -> bool {
+  #[cfg(target_arch = "wasm32")]
+  {
+    let _ = config;
+    false
+  }
+  #[cfg(not(target_arch = "wasm32"))]
+  {
+    if config.kind != SolverKind::Cvc5 {
+      return false;
+    }
+    let mut probe_cfg = config.clone();
+    probe_cfg.timeout_ms = probe_cfg.timeout_ms.min(5_000);
+    let Ok(mut session) = Session::start_with_logic(&probe_cfg, Logic::QfFf) else {
+      return false;
+    };
+    let mut terms = Terms::default();
+    let p = kda_pact_num::Integer::from(17);
+    let x = terms.fresh("probe_x", super::term::Sort::Field(p.clone()));
+    let y = terms.fresh("probe_y", super::term::Sort::Field(p.clone()));
+    let one = terms.ff(kda_pact_num::Integer::ONE, p);
+    let prod = terms.ff_mul(x, y);
+    let eq = terms.eq(prod, one);
+    session.assert(&terms, eq);
+    matches!(session.check(), Answer::Sat)
+  }
+}
+
 /// A value of a sort, for a term no assertion constrains.
 fn unconstrained(sort: &super::term::Sort) -> Sexp {
   use super::term::Sort;
   match sort {
     Sort::Bool => Sexp::Atom("false".to_owned()),
     Sort::Int => Sexp::Atom("0".to_owned()),
+    Sort::Field(p) => Sexp::Atom(format!("#f0m{p}")),
     Sort::Str => Sexp::Str(String::new()),
     Sort::Seq(e) => Sexp::List(vec![
       Sexp::Atom("as".to_owned()),

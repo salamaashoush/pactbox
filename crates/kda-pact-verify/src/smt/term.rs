@@ -12,6 +12,8 @@ use kda_pact_value::Text;
 pub(crate) enum Sort {
   Bool,
   Int,
+  /// Prime finite field `(_ FiniteField <p>)`.
+  Field(Integer),
   Str,
   /// Guards are opaque: an uninterpreted sort, so no arithmetic relates
   /// unrelated guards.
@@ -108,12 +110,23 @@ pub(crate) enum Op {
   SeqMap,
   /// `seq.foldl f init s`.
   SeqFoldl,
+  /// Finite-field addition `ff.add`.
+  FfAdd,
+  /// Finite-field multiplication `ff.mul`.
+  FfMul,
+  /// Finite-field negation `ff.neg`.
+  FfNeg,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Node {
   Bool(bool),
   Int(Integer),
+  /// Finite-field literal `#f<value>m<modulus>` normalized to `[0, modulus)`.
+  Ff {
+    value: Integer,
+    modulus: Integer,
+  },
   Str(Text),
   EmptySeq(Sort),
   /// A declared constant, or an uninterpreted function applied.
@@ -178,7 +191,7 @@ impl Terms {
       Node::Bound(..) => true,
       Node::App(_, args) | Node::Op(_, args) => args.iter().any(|a| self.is_open(*a)),
       Node::Quant { body, vars, .. } | Node::Lambda { body, vars } => self.mentions_other(*body, vars),
-      Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::EmptySeq(_) => false,
+      Node::Bool(_) | Node::Int(_) | Node::Ff { .. } | Node::Str(_) | Node::EmptySeq(_) => false,
     };
     let id = TermId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
     self.nodes.push(node.clone());
@@ -350,6 +363,22 @@ impl Terms {
     self.int(Integer::from(i))
   }
 
+  /// A finite-field literal normalized into `[0, modulus)`.
+  pub(crate) fn ff(&mut self, value: Integer, modulus: Integer) -> TermId {
+    let normalized = if modulus.signum() > 0 {
+      value.mod_floor(&modulus).unwrap_or(value)
+    } else {
+      value
+    };
+    self.intern(
+      Node::Ff {
+        value: normalized,
+        modulus: modulus.clone(),
+      },
+      Sort::Field(modulus),
+    )
+  }
+
   pub(crate) fn str(&mut self, s: &str) -> TermId {
     self.intern(Node::Str(Text::from(s)), Sort::Str)
   }
@@ -368,6 +397,13 @@ impl Terms {
   pub(crate) fn as_int(&self, t: TermId) -> Option<&Integer> {
     match self.node(t) {
       Node::Int(i) => Some(i),
+      _ => None,
+    }
+  }
+
+  pub(crate) fn as_ff(&self, t: TermId) -> Option<(&Integer, &Integer)> {
+    match self.node(t) {
+      Node::Ff { value, modulus } => Some((value, modulus)),
       _ => None,
     }
   }
@@ -480,7 +516,12 @@ impl Terms {
     if a == b {
       return self.tru();
     }
-    let literal = |n: &Node| matches!(n, Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::EmptySeq(_));
+    let literal = |n: &Node| {
+      matches!(
+        n,
+        Node::Bool(_) | Node::Int(_) | Node::Ff { .. } | Node::Str(_) | Node::EmptySeq(_)
+      )
+    };
     if literal(self.node(a)) && literal(self.node(b)) {
       return self.fls();
     }
@@ -637,6 +678,63 @@ impl Terms {
     let q = self.floor_div(a, b);
     let p = self.mul(b, q);
     self.sub(a, p)
+  }
+
+  // Finite fields.
+
+  pub(crate) fn ff_add(&mut self, lhs: TermId, rhs: TermId) -> TermId {
+    let sort = self.sort(lhs).clone();
+    match (self.as_ff(lhs), self.as_ff(rhs)) {
+      (Some((x, px)), Some((y, py))) if px == py => {
+        let sum = x + y;
+        let modulus = px.clone();
+        self.ff(sum, modulus)
+      },
+      (Some((x, _)), _) if x.is_zero() => rhs,
+      (_, Some((y, _))) if y.is_zero() => lhs,
+      _ => self.op(Op::FfAdd, vec![lhs, rhs], sort),
+    }
+  }
+
+  pub(crate) fn ff_mul(&mut self, lhs: TermId, rhs: TermId) -> TermId {
+    let sort = self.sort(lhs).clone();
+    match (self.as_ff(lhs), self.as_ff(rhs)) {
+      (Some((x, px)), Some((y, py))) if px == py => {
+        let prod = x * y;
+        let modulus = px.clone();
+        self.ff(prod, modulus)
+      },
+      (Some((x, px)), _) | (_, Some((x, px))) if x.is_zero() => {
+        let modulus = px.clone();
+        self.ff(Integer::ZERO, modulus)
+      },
+      (Some((x, _)), _) if *x == Integer::ONE => rhs,
+      (_, Some((y, _))) if *y == Integer::ONE => lhs,
+      _ => self.op(Op::FfMul, vec![lhs, rhs], sort),
+    }
+  }
+
+  pub(crate) fn ff_neg(&mut self, a: TermId) -> TermId {
+    if let Some((x, p)) = self.as_ff(a) {
+      let neg = -x;
+      let p = p.clone();
+      return self.ff(neg, p);
+    }
+    if let Node::Op(Op::FfNeg, args) = self.node(a) {
+      return args[0];
+    }
+    let sort = self.sort(a).clone();
+    self.op(Op::FfNeg, vec![a], sort)
+  }
+
+  pub(crate) fn ff_sub(&mut self, a: TermId, b: TermId) -> TermId {
+    if a == b
+      && let Sort::Field(p) = self.sort(a).clone()
+    {
+      return self.ff(Integer::ZERO, p);
+    }
+    let nb = self.ff_neg(b);
+    self.ff_add(a, nb)
   }
 
   // Strings.

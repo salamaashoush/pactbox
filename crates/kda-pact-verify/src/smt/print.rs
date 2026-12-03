@@ -27,6 +27,7 @@ pub(crate) fn sort(s: &Sort) -> String {
     Sort::Rec(fields) => record_name(fields),
     Sort::Bool => "Bool".to_owned(),
     Sort::Int => "Int".to_owned(),
+    Sort::Field(p) => format!("(_ FiniteField {p})"),
     Sort::Str => "String".to_owned(),
     Sort::Guard => "Guard".to_owned(),
     Sort::Seq(e) => format!("(Seq {})", sort(e)),
@@ -96,6 +97,9 @@ fn op_name(op: Op) -> &'static str {
     Op::Mk | Op::Field(_) => "",
     Op::SeqMap => "seq.map",
     Op::SeqFoldl => "seq.foldl",
+    Op::FfAdd => "ff.add",
+    Op::FfMul => "ff.mul",
+    Op::FfNeg => "ff.neg",
   }
 }
 
@@ -115,7 +119,7 @@ pub(crate) struct Emitter {
 impl Emitter {
   fn is_leaf(terms: &Terms, t: TermId) -> bool {
     match terms.node(t) {
-      Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::EmptySeq(_) | Node::Bound(..) => true,
+      Node::Bool(_) | Node::Int(_) | Node::Ff { .. } | Node::Str(_) | Node::EmptySeq(_) | Node::Bound(..) => true,
       Node::App(_, args) => args.is_empty(),
       Node::Op(..) | Node::Quant { .. } | Node::Lambda { .. } => false,
     }
@@ -220,7 +224,7 @@ impl Emitter {
         );
         self.records.push((name, self.scopes.len()));
       },
-      Sort::Bool | Sort::Int | Sort::Str | Sort::Guard => {},
+      Sort::Bool | Sort::Int | Sort::Field(_) | Sort::Str | Sort::Guard => {},
     }
   }
 
@@ -288,7 +292,9 @@ impl Emitter {
         defined.then(|| self.body(terms, t))
       },
       Node::Op(op, args) => Some(format!("({} {})", op_name(*op), args_of(args)?.join(" "))),
-      Node::Bool(_) | Node::Int(_) | Node::Str(_) | Node::EmptySeq(_) | Node::Bound(..) => Some(self.body(terms, t)),
+      Node::Bool(_) | Node::Int(_) | Node::Ff { .. } | Node::Str(_) | Node::EmptySeq(_) | Node::Bound(..) => {
+        Some(self.body(terms, t))
+      },
     }
   }
 
@@ -310,6 +316,7 @@ impl Emitter {
           i.to_string()
         }
       },
+      Node::Ff { value, modulus } => format!("#f{value}m{modulus}"),
       Node::Str(s) => string_literal(s),
       Node::EmptySeq(e) => format!("(as seq.empty (Seq {}))", sort(e)),
       Node::Bound(v, _) => format!("b{v}"),
