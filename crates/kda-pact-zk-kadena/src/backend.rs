@@ -138,12 +138,24 @@ fn compile_circuit_artifacts(
   }
   .map_err(|err| diag(format!("Groth16 setup failed for `{fn_name}`: {err}")))?;
 
-  let verifier_pact = emit_pact_groth16_verifier(
+  let verifier_body = emit_pact_groth16_verifier(
     verifier_module_name,
     governance,
     &keys.vk_coords,
     keys.public_input_count,
-  );
+  )
+  .map_err(|err| diag(format!("Pact verifier codegen failed for `{fn_name}`: {err}")))?;
+
+  let setup_warning = if deterministic_seed.is_some() {
+    ";; WARNING: DEVELOPMENT / TESTING ONLY — generated using a deterministic seeded\n\
+     ;; single-party Groth16 trusted setup (toxic waste is reproducible from the seed).\n\
+     ;; NEVER deploy this verifier to production without a multi-party MPC ceremony.\n\n"
+  } else {
+    ";; WARNING: SINGLE-PARTY LOCAL SETUP — generated using local OS entropy rather\n\
+     ;; than a multi-party trusted-setup ceremony. Conduct an MPC ceremony before\n\
+     ;; deploying this verifier to production.\n\n"
+  };
+  let verifier_pact = format!("{setup_warning}{verifier_body}");
 
   Ok(vec![
     Artifact::text(format!("artifacts/{fn_name}.circuit.json"), circuit_json),

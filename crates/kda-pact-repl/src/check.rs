@@ -237,6 +237,19 @@ impl<H: Host> Host for ZkStdlibHost<H> {
   }
 }
 
+/// Controls whether the virtual `zk` standard library module is exposed during
+/// target-aware static checking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZkStdlibMode {
+  /// Expose automatically when the active target supports ZK or the source
+  /// references `zk.*` / `(use zk ...)`.
+  Auto,
+  /// Always expose the virtual `zk` standard library module.
+  Enabled,
+  /// Never inject the virtual `zk` standard library module.
+  Disabled,
+}
+
 /// Options for target-aware static checking ([`analyze_with_target`] and
 /// [`analyze_parsed_with_target`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -246,7 +259,11 @@ pub struct CheckOptions {
   /// Permit self- and mutually-recursive `defun`s during lowering.
   pub allow_recursion: bool,
   /// Expose the virtual `zk` standard library module during checking.
+  /// Honored strictly when [`Self::zk_stdlib_mode`] is `None`.
   pub zk_stdlib: bool,
+  /// Optional tri-state override (`Auto`, `Enabled`, `Disabled`) for virtual
+  /// `zk` stdlib injection.
+  pub zk_stdlib_mode: Option<ZkStdlibMode>,
 }
 
 impl Default for CheckOptions {
@@ -255,6 +272,7 @@ impl Default for CheckOptions {
       target: TargetId::kadena(),
       allow_recursion: false,
       zk_stdlib: false,
+      zk_stdlib_mode: None,
     }
   }
 }
@@ -272,7 +290,15 @@ impl CheckOptions {
       target,
       allow_recursion: false,
       zk_stdlib,
+      zk_stdlib_mode: None,
     }
+  }
+
+  /// Sets an explicit [`ZkStdlibMode`] (`Auto`, `Enabled`, or `Disabled`).
+  #[must_use]
+  pub const fn with_zk_stdlib_mode(mut self, mode: ZkStdlibMode) -> Self {
+    self.zk_stdlib_mode = Some(mode);
+    self
   }
 }
 
@@ -521,7 +547,12 @@ fn analyze_parsed_source_with_target(
   let lower_options = LowerOptions {
     allow_recursion: options.allow_recursion || profile.allow_recursion,
   };
-  let use_zk_host = options.zk_stdlib || profile.supports_zk() || module_uses_zk(&src.text);
+  let use_zk_host = match options.zk_stdlib_mode {
+    Some(ZkStdlibMode::Enabled) => true,
+    Some(ZkStdlibMode::Disabled) => false,
+    Some(ZkStdlibMode::Auto) => profile.supports_zk() || module_uses_zk(&src.text),
+    None => options.zk_stdlib,
+  };
   let analysis = if use_zk_host {
     let zk_host = ZkStdlibHost::new(host);
     analyze_parsed_source(src, parsed, &zk_host, namespace, lower_options)

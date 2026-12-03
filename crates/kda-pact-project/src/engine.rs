@@ -24,6 +24,9 @@ use kda_pact_ir::bind::Binding;
 use kda_pact_ir::{Governance, ModuleData};
 use kda_pact_num::Integer;
 use kda_pact_repl::check::{BindError, bind_file};
+use kda_pact_syntax::ast::{SourceFile as Ast, SyntaxNode};
+use kda_pact_syntax::{Entry, SyntaxKind, parse};
+use kda_pact_target::TargetId;
 use kda_pact_value::NamespaceName;
 use kda_pact_value::json::Json;
 use kda_pact_value::names::Field;
@@ -552,29 +555,86 @@ impl Engine {
     }
   }
 
-  /// Refuses raw deployment of contracts referencing virtual `zk.*`
-  /// intrinsics to remote Kadena networks before any RPC is issued.
+  /// Refuses raw deployment of non-Kadena / ZK projects, contracts, install/upgrade
+  /// hooks, or deploy transactions to remote Kadena networks before any RPC is issued.
   fn refuse_remote_zk(&mut self) -> bool {
     if self.plan.local {
       return false;
     }
     let mut refused = false;
+    let default_chain = self.plan.chains.first().copied().unwrap_or(ChainId(0));
+
+    if self.plan.project_target.as_str() != TargetId::KADENA {
+      self.outcomes.push(Outcome::new(
+        "target",
+        default_chain,
+        Status::Refused,
+        "skip",
+        format!(
+          "cannot deploy project targeting `{}` raw to remote Kadena network `{}`: non-Kadena/ZK targets cannot be deployed raw to remote Kadena networks; run `pact build --target kadena` first",
+          self.plan.project_target, self.plan.network
+        ),
+      ));
+      refused = true;
+    }
+
     for step in &self.plan.steps {
-      if let StepKind::File(file) = &step.kind
-        && kda_pact_target::module_uses_zk(&file.source)
-      {
-        let chain = step.chains.first().copied().unwrap_or(ChainId(0));
-        self.outcomes.push(Outcome::new(
-          &step.name,
-          chain,
-          Status::Refused,
-          "skip",
-          format!(
-            "cannot deploy `{}` raw to remote Kadena network `{}`: modules referencing virtual `zk.*` intrinsics cannot be deployed raw to remote Kadena networks; run `pact build --target kadena` first",
-            file.path, self.plan.network
-          ),
-        ));
-        refused = true;
+      let chain = step.chains.first().copied().unwrap_or(default_chain);
+      match &step.kind {
+        StepKind::File(file) => {
+          let mut reasons = Vec::new();
+          if kda_pact_target::module_uses_zk(&file.source) {
+            reasons.push("references virtual `zk.*` intrinsics".to_owned());
+          }
+          if let Some(reason) = non_kadena_model_reason(&file.source) {
+            reasons.push(reason);
+          }
+          if file.on_install.iter().any(|c| kda_pact_target::module_uses_zk(c)) {
+            reasons.push("`on_install` hook references virtual `zk.*` intrinsics".to_owned());
+          }
+          if file.on_upgrade.iter().any(|c| kda_pact_target::module_uses_zk(c)) {
+            reasons.push("`on_upgrade` hook references virtual `zk.*` intrinsics".to_owned());
+          }
+          if !reasons.is_empty() {
+            self.outcomes.push(Outcome::new(
+              &step.name,
+              chain,
+              Status::Refused,
+              "skip",
+              format!(
+                "cannot deploy `{}` raw to remote Kadena network `{}` ({}): modules referencing virtual `zk.*` intrinsics or non-Kadena/ZK `@model` targets cannot be deployed raw to remote Kadena networks; run `pact build --target kadena` first",
+                file.path,
+                self.plan.network,
+                reasons.join("; ")
+              ),
+            ));
+            refused = true;
+          }
+        },
+        StepKind::Transaction(tx) => {
+          let uses_in_code = kda_pact_target::module_uses_zk(&tx.code);
+          let uses_in_check = tx.check.as_deref().is_some_and(kda_pact_target::module_uses_zk);
+          if uses_in_code || uses_in_check {
+            let where_found = match (uses_in_code, uses_in_check) {
+              (true, true) => "transaction `code` and `check`",
+              (true, false) => "transaction `code`",
+              (false, true) => "transaction `check`",
+              (false, false) => unreachable!(),
+            };
+            self.outcomes.push(Outcome::new(
+              &step.name,
+              chain,
+              Status::Refused,
+              "skip",
+              format!(
+                "cannot run deploy step `{}` raw on remote Kadena network `{}`: {where_found} references virtual `zk.*` intrinsics; run `pact build --target kadena` first",
+                step.name, self.plan.network
+              ),
+            ));
+            refused = true;
+          }
+        },
+        StepKind::Namespace | StepKind::Keyset { .. } | StepKind::Fund { .. } => {},
       }
     }
     if refused {
@@ -1973,5 +2033,81 @@ fn interfaces(file: &FileStep, answers: &[CommandResult]) -> Result<Option<Strin
       "{} changed, but interface {} in the same file is deployed and cannot be sent again: move {} to a file of its own",
       form.name, interface.name, form.name
     )),
+  }
+}
+
+/// Inspects `@model` annotations in `source` and returns a refusal reason if
+/// any module declares non-Kadena/ZK targets (excluding `"kadena"`) or ZK-only
+/// directives such as `(zk)`, `(zk-system ...)`, `(private-table ...)`,
+/// `(nullifier-table ...)`, or `(witness ...)`.
+fn non_kadena_model_reason(source: &str) -> Option<String> {
+  let parsed = parse(source, Entry::Program);
+  let root = Ast::new(source, &parsed).syntax();
+  let mut declared_targets: Vec<String> = Vec::new();
+  let mut zk_directive: Option<String> = None;
+
+  walk_models(root, &mut declared_targets, &mut zk_directive);
+
+  if let Some(dir) = zk_directive {
+    return Some(format!("declares ZK `@model` directive `({dir} ...)`"));
+  }
+  if !declared_targets.is_empty() && !declared_targets.iter().any(|t| t == TargetId::KADENA) {
+    return Some(format!(
+      "declares non-Kadena `@model` target(s) [{}]",
+      declared_targets.join(", ")
+    ));
+  }
+  None
+}
+
+fn walk_models(node: SyntaxNode<'_>, declared_targets: &mut Vec<String>, zk_directive: &mut Option<String>) {
+  if node.kind() == SyntaxKind::ModelAnnotation {
+    for child in node.child_nodes() {
+      if child.kind() != SyntaxKind::PropSeq {
+        continue;
+      }
+      let mut parts = child.child_nodes();
+      let Some(head_node) = parts.next() else {
+        continue;
+      };
+      let head = head_node.text().trim();
+      match head {
+        "zk" | "zk-system" | "private-table" | "nullifier-table" | "witness" => {
+          zk_directive.get_or_insert_with(|| head.to_owned());
+        },
+        "target" | "targets" => {
+          for arg in parts {
+            collect_target_atoms(arg, declared_targets);
+          }
+        },
+        _ => {},
+      }
+    }
+    return;
+  }
+  for child in node.child_nodes() {
+    walk_models(child, declared_targets, zk_directive);
+  }
+}
+
+fn collect_target_atoms(node: SyntaxNode<'_>, out: &mut Vec<String>) {
+  if node.kind() == SyntaxKind::PropList {
+    for child in node.child_nodes() {
+      collect_target_atoms(child, out);
+    }
+    return;
+  }
+  if node.kind() == SyntaxKind::PropAtom {
+    let raw = node.text().trim();
+    if raw == "," || raw.is_empty() {
+      return;
+    }
+    let cleaned = raw
+      .strip_prefix('\'')
+      .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+      .unwrap_or(raw);
+    if !cleaned.is_empty() {
+      out.push(cleaned.to_owned());
+    }
   }
 }

@@ -152,6 +152,7 @@ impl Machine {
   /// The state a transaction starts from; the database is untouched.
   pub fn reset_state(&mut self) {
     self.state = State::default();
+    self.lambda_depth = 0;
     self.code.prune();
   }
 
@@ -218,7 +219,14 @@ impl Machine {
         )));
       }
       for item in SourceFile::new(code, &parsed).items() {
-        let lowered = kda_pact_ir::lower(item, source, m)?;
+        let lowered = kda_pact_ir::lower_with(
+          item,
+          source,
+          m,
+          kda_pact_ir::LowerOptions {
+            allow_recursion: m.env.allow_recursion,
+          },
+        )?;
         let TopLevel::Term(body) = lowered.top_level else {
           return m.fail(&Span::default(), EvalError::Unhandled("expected an expression".into()));
         };

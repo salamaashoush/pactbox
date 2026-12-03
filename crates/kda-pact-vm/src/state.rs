@@ -61,6 +61,9 @@ pub struct CapState {
   pub autonomous: Vec<QualCap>,
   /// Caps whose defcap body is running.
   pub being_evaluated: Vec<QualCap>,
+  /// User-managed capabilities (`(filtered_cap, managed_arg_index)`) whose
+  /// defcap body or manager function is currently executing.
+  pub in_flight_managed: Vec<(QualCap, usize)>,
 }
 
 impl CapState {
@@ -75,6 +78,25 @@ impl CapState {
   #[must_use]
   pub fn is_granted(&self, cap: &QualCap) -> bool {
     self.granted().any(|c| c == cap)
+  }
+
+  /// Whether `cap` refers to a user-managed capability currently in flight
+  /// (whose defcap body or manager is executing).
+  #[must_use]
+  pub fn is_managed_in_flight(&self, cap: &QualCap) -> bool {
+    self.in_flight_managed.iter().any(|(filtered, index)| {
+      if filtered.name != cap.name || cap.args.len() != filtered.args.len() + 1 || *index >= cap.args.len() {
+        return false;
+      }
+      cap
+        .args
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != *index)
+        .map(|(_, v)| v)
+        .zip(&filtered.args)
+        .all(|(x, y)| x.pact_eq(y))
+    })
   }
 }
 

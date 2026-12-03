@@ -426,6 +426,9 @@ pub struct TargetDiagnostic {
   pub message: String,
   pub span: Option<Span>,
   pub hint: Option<String>,
+  /// Whether `span` directly targets a value expression that an IDE quick-fix
+  /// can safely wrap in `(zk.disclose ...)`.
+  pub wrappable_value: bool,
 }
 
 impl TargetDiagnostic {
@@ -438,6 +441,7 @@ impl TargetDiagnostic {
       message: message.into(),
       span: None,
       hint: None,
+      wrappable_value: false,
     }
   }
 
@@ -450,6 +454,7 @@ impl TargetDiagnostic {
       message: message.into(),
       span: None,
       hint: None,
+      wrappable_value: false,
     }
   }
 
@@ -471,6 +476,14 @@ impl TargetDiagnostic {
   #[must_use]
   pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
     self.hint = Some(hint.into());
+    self
+  }
+
+  /// Marks whether `span` directly pinpoints a value expression safe to wrap
+  /// in `(zk.disclose ...)`.
+  #[must_use]
+  pub const fn with_wrappable_value(mut self, wrappable: bool) -> Self {
+    self.wrappable_value = wrappable;
     self
   }
 

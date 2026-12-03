@@ -39,6 +39,9 @@ pub(super) fn compose_capability(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -
     name: qualified(&t.name),
     args: t.args.clone(),
   };
+  if m.state.caps.is_managed_in_flight(&cap) {
+    return m.fail(cx.span, EvalError::RuntimeRecursionDetected(cap.name));
+  }
   if m.state.caps.is_granted(&cap) {
     return Ok(boolean(true));
   }

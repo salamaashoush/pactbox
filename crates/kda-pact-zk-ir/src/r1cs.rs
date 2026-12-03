@@ -232,6 +232,7 @@ struct R1csSynthesizer {
   constraints: Vec<R1csConstraint>,
   witness: Option<Vec<Integer>>,
   range_checked: BTreeSet<(WireId, u16)>,
+  extra_public_wires: Vec<WireId>,
 }
 
 impl R1csSynthesizer {
@@ -244,6 +245,7 @@ impl R1csSynthesizer {
       constraints: Vec::new(),
       witness,
       range_checked: BTreeSet::new(),
+      extra_public_wires: Vec::new(),
     }
   }
 
@@ -252,8 +254,15 @@ impl R1csSynthesizer {
   }
 
   fn finish(self, circuit: &CircuitIr) -> R1csSystem {
-    let public_wires: Vec<WireId> = circuit.public_inputs.iter().map(|p| p.wire).collect();
-    let witness_wires: Vec<WireId> = circuit.witnesses.iter().map(|w| w.wire).collect();
+    let mut public_wires: Vec<WireId> = circuit.public_inputs.iter().map(|p| p.wire).collect();
+    public_wires.extend(self.extra_public_wires);
+    let public_set: BTreeSet<WireId> = public_wires.iter().copied().collect();
+    let witness_wires: Vec<WireId> = circuit
+      .witnesses
+      .iter()
+      .map(|w| w.wire)
+      .filter(|w| !public_set.contains(w))
+      .collect();
     R1csSystem {
       field: self.field,
       num_public: public_wires.len(),
@@ -416,6 +425,28 @@ impl R1csSynthesizer {
     for (gate_index, gate) in circuit.gates.iter().enumerate() {
       self.synthesize_gate(gate, gate_index)?;
     }
+
+    // Expose `circuit.outputs` and `circuit.disclosed` as real R1CS public
+    // instance wires (deduplicated against `circuit.public_inputs`). Because
+    // `WireId::ONE` (`w0`) is the constant wire and cannot be allocated as an
+    // R1CS public input, alias it via a fresh public wire constrained equal to 1.
+    let mut seen: BTreeSet<WireId> = circuit.public_inputs.iter().map(|p| p.wire).collect();
+    let mut one_alias: Option<WireId> = None;
+    let one = lc_wire(WireId::ONE);
+    for &w in circuit.outputs.iter().chain(&circuit.disclosed) {
+      if w == WireId::ONE {
+        if one_alias.is_none() {
+          let alias = self.alloc_aux(Some(Integer::ONE));
+          let diff = lc_sub_wires(alias, WireId::ONE, self.modulus);
+          let zero = lc_zero();
+          self.emit(&diff, &one, &zero);
+          one_alias = Some(alias);
+          self.extra_public_wires.push(alias);
+        }
+      } else if seen.insert(w) {
+        self.extra_public_wires.push(w);
+      }
+    }
     Ok(())
   }
 
@@ -450,6 +481,12 @@ impl R1csSynthesizer {
         let b_inv = self.alloc_aux(b_inv_val);
         self.emit(&lc_wire(*b), &lc_wire(b_inv), &one);
         self.emit(&lc_wire(*out), &lc_wire(*b), &lc_wire(*a));
+      },
+      Gate::IntDiv { out, a, b, bits } => {
+        self.emit_int_div_mod(*out, *a, *b, *bits, false, gate_index)?;
+      },
+      Gate::Mod { out, a, b, bits } => {
+        self.emit_int_div_mod(*out, *a, *b, *bits, true, gate_index)?;
       },
       Gate::AssertEq { a, b } => {
         let diff = lc_sub_wires(*a, *b, self.modulus);
@@ -509,6 +546,58 @@ impl R1csSynthesizer {
         });
       },
     }
+    Ok(())
+  }
+
+  fn emit_int_div_mod(
+    &mut self,
+    out: WireId,
+    a: WireId,
+    b: WireId,
+    bits: u16,
+    is_mod: bool,
+    gate_index: usize,
+  ) -> Result<(), ZkIrError> {
+    let max_div = self.field.max_div_bits();
+    if bits == 0 || bits > max_div {
+      return Err(ZkIrError::InvalidRangeBits {
+        bits,
+        max_bits: max_div,
+      });
+    }
+    self.emit_range_check(a, bits, max_div)?;
+    self.emit_range_check(b, bits, max_div)?;
+
+    let qr = match (self.wire_val(a), self.wire_val(b)) {
+      (Some(va), Some(vb)) => {
+        if vb.is_zero() {
+          return Err(ZkIrError::DivisionByZero { gate_index });
+        }
+        Some(va.quot_rem(&vb).ok_or(ZkIrError::DivisionByZero { gate_index })?)
+      },
+      _ => None,
+    };
+
+    let (q_wire, r_wire) = if is_mod {
+      let q = self.alloc_aux(qr.as_ref().map(|(qv, _)| qv.clone()));
+      (q, out)
+    } else {
+      let r = self.alloc_aux(qr.as_ref().map(|(_, rv)| rv.clone()));
+      (out, r)
+    };
+
+    self.emit_range_check(q_wire, bits, max_div)?;
+    self.emit_range_check(r_wire, bits, max_div)?;
+
+    // Enforce 0 <= r < b (which also enforces b >= 1).
+    let lt_wire = self.alloc_aux(self.witness.as_ref().map(|_| Integer::ONE));
+    self.emit_less_than(lt_wire, r_wire, b, bits)?;
+    let one = lc_wire(WireId::ONE);
+    self.emit(&lc_wire(lt_wire), &one, &one);
+
+    // Enforce q * b = a - r (no wrap-around since 2^(2 * bits) < p).
+    let a_minus_r = lc_sub_wires(a, r_wire, self.modulus);
+    self.emit(&lc_wire(q_wire), &lc_wire(b), &a_minus_r);
     Ok(())
   }
 

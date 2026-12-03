@@ -15,6 +15,7 @@ use kda_pact_ir::{Governance, ModuleData};
 use kda_pact_num::Decimal;
 use kda_pact_syntax::ast::{Expr, Item, SourceFile as Ast, SyntaxToken};
 use kda_pact_syntax::{Entry, parse};
+use kda_pact_target::TargetId;
 use kda_pact_value::{KeySet, KeySetPredicate, PactValue, Text};
 
 use crate::files::ProjectFiles;
@@ -51,6 +52,8 @@ pub struct Plan {
   pub network: String,
   pub network_id: String,
   pub local: bool,
+  /// Primary compilation target declared in `[project]`.
+  pub project_target: TargetId,
   pub chains: Vec<ChainId>,
   /// The home namespace the project's sources are written against.
   pub home: String,
@@ -354,6 +357,7 @@ impl Plan {
       network: network.to_owned(),
       network_id,
       local,
+      project_target: config.target.clone(),
       chains,
       home: config.namespace.clone(),
       target: net.namespace.clone(),

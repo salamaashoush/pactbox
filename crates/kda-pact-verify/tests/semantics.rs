@@ -618,3 +618,99 @@ fn hash_poseidon_and_hackachain_return_integer_symbolically() {
   assert_eq!(verdict(&r, "commit-list", 12), Verdict::Verified, "{}", r.render());
   assert_eq!(verdict(&r, "commit-const", 16), Verdict::Verified, "{}", r.render());
 }
+
+#[test]
+fn recursive_defuns_and_lambdas_terminate_with_unroll_diagnostic() {
+  use std::cell::RefCell;
+
+  use kda_pact_db::{MemoryDb, WriteSemantics};
+  use kda_pact_ir::{Locations, SourceName};
+  use kda_pact_syntax::Entry;
+  use kda_pact_value::{Field, Guard, Hash, KeySet, KeySetPredicate, Object, PactValue};
+  use kda_pact_vm::{Machine, TxEnv};
+
+  struct RecursiveLoaded(RefCell<Machine>);
+
+  impl ModuleSource for RecursiveLoaded {
+    fn stored(&self, name: &ModuleName) -> Option<Arc<StoredModule>> {
+      self
+        .0
+        .borrow_mut()
+        .db_mut()
+        .read_module(name)
+        .ok()
+        .flatten()
+        .map(|(m, _)| m)
+    }
+
+    fn names(&self) -> Vec<ModuleName> {
+      self.0.borrow_mut().db_mut().module_names().unwrap_or_default()
+    }
+
+    fn source(&self, name: &ModuleName, hash: &ModuleHash) -> Option<Text> {
+      self
+        .0
+        .borrow_mut()
+        .db_mut()
+        .read_module_source(name, hash)
+        .ok()
+        .flatten()
+    }
+  }
+
+  let db = MemoryDb::new(WriteSemantics::Merge, Locations::Line);
+  let mut env = TxEnv::new(Hash(Arc::from(&[][..])));
+  env.allow_recursion = true;
+  let admin = PactValue::Guard(Arc::new(Guard::KeySet(KeySet {
+    keys: std::iter::once(Text::from("admin")).collect(),
+    predicate: KeySetPredicate::KeysAll,
+  })));
+  env.data = PactValue::Object(Arc::new(Object::from_fields([(Field(Text::from("keyset")), admin)])));
+  env.signers.insert(Text::from("admin"), Vec::new());
+  let mut machine = Machine::new(Box::new(db), env);
+  machine
+    .run_source(
+      &SourceName::default(),
+      "(define-keyset 'ks (read-keyset \"keyset\"))",
+      Entry::Repl,
+    )
+    .unwrap_or_else(|e| panic!("keyset setup failed: {e}"));
+
+  let code = r"(module test 'ks
+  (defun fact:integer (n:integer)
+    @model [(property (>= result 1))]
+    (if (<= n 1) 1 (* n (fact (- n 1)))))
+  (defun fib:integer (n:integer)
+    @model [(property (>= result 0))]
+    (if (<= n 1) n (+ (fib (- n 1)) (fib (- n 2)))))
+  (defun is-even:bool (n:integer)
+    @model [(property (= result true))]
+    (if (= n 0) true (is-odd (- n 1))))
+  (defun is-odd:bool (n:integer)
+    (if (= n 0) false (is-even (- n 1))))
+  (defun omega:integer ()
+    @model [(property (= result 0))]
+    ((lambda (f) (f f)) (lambda (f) (f f)))))";
+
+  machine
+    .run_source(&SourceName::new("rec.pact"), code, Entry::Repl)
+    .unwrap_or_else(|e| panic!("recursive module load failed: {e}"));
+
+  let loaded = RecursiveLoaded(RefCell::new(machine));
+  let r = kda_pact_verify::verify_module(&common::module("test"), &loaded, &common::options());
+
+  for (func, line) in [("fact", 3), ("fib", 6), ("is-even", 9), ("omega", 14)] {
+    match verdict(&r, func, line) {
+      Verdict::Unsupported(msg) => {
+        assert!(
+          msg.contains("recursive") || msg.contains("unrolling") || msg.contains("depth"),
+          "expected recursion/unroll diagnostic for {func}, got: {msg}"
+        );
+      },
+      other => panic!(
+        "expected Verdict::Unsupported for {func}, got {other:?}\n{}",
+        r.render()
+      ),
+    }
+  }
+}

@@ -219,3 +219,127 @@ namespace = "free"
     }
   }
 }
+
+fn run_remote_plan(manifest_text: &str, contract_source: &str) -> kda_pact_project::Report {
+  let manifest = Manifest::parse("pact.toml", manifest_text).unwrap_or_else(|e| panic!("manifest parse: {e}"));
+  let net = manifest
+    .networks
+    .get("testnet")
+    .unwrap_or_else(|| panic!("missing testnet"));
+  let keys = KeyRing::load("vault", net, true, false, &|_| None, &|_, _| {
+    Err("no keystore".to_owned())
+  })
+  .unwrap_or_else(|e| panic!("keyring: {e}"));
+  let mut steps = BTreeMap::new();
+  for step in &manifest.deploy {
+    if let kda_pact_project::Code::Inline(code) = &step.code {
+      steps.insert(step.name.clone(), (code.clone(), None));
+    }
+  }
+  let files = ProjectFiles {
+    root: std::env::temp_dir(),
+    manifest,
+    contracts: vec![SourceFile {
+      path: "pact/vault.pact".to_owned(),
+      text: contract_source.to_owned(),
+    }],
+    steps,
+  };
+  let plan = Plan::build(&files, "testnet", &keys, PlanOptions::default(), PlanInput::default())
+    .unwrap_or_else(|e| panic!("plan build: {e}"));
+  let mut engine = Engine::new(plan, Journal::default(), false, now());
+  let Next::Done(report) = engine.next(now()) else {
+    panic!("expected immediate refusal before any remote RPC");
+  };
+  report
+}
+
+#[test]
+fn remote_deploy_refuses_comment_obfuscated_use_zk_hooks_tx_steps_and_non_kadena_targets() {
+  let base_net = r#"
+[networks.testnet]
+url = "https://api.testnet.chainweb.com"
+network-id = "testnet04"
+chains = [0]
+namespace = "free"
+gas-payer = { account = "k:payer", signer = "payer" }
+
+[networks.testnet.signers]
+payer = { env = "TESTNET_KEY", public = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" }
+"#;
+  let plain_contract = "(module vault G (defcap G () true) (defun ok:integer () 1))";
+
+  // 1. Comment-obfuscated `(use ; comment\n zk)` in contract source.
+  let manifest_plain =
+    format!("[project]\nname = \"vault\"\nnamespace = \"free\"\ncontracts = [\"pact/vault.pact\"]\n{base_net}");
+  let comment_use_zk = "(module vault G (use ; sneaky\n zk) (defcap G () true) (defun f:integer () 1))";
+  let r1 = run_remote_plan(&manifest_plain, comment_use_zk);
+  assert!(!r1.ok());
+  assert!(r1.outcomes.iter().any(|o| o.status == Status::Refused));
+
+  // 2. `on_install` hook referencing `zk.*`.
+  let manifest_install = format!(
+    "{manifest_plain}\n[[deploy]]\nname = \"init\"\nafter = [\"vault\"]\nwhen = \"install\"\ncode = \"(zk.checkpoint)\"\n"
+  );
+  let r2 = run_remote_plan(&manifest_install, plain_contract);
+  assert!(!r2.ok());
+  assert!(
+    r2.outcomes
+      .iter()
+      .any(|o| o.status == Status::Refused && o.detail.contains("on_install")),
+    "{:?}",
+    r2.outcomes
+  );
+
+  // 3. `StepKind::Transaction` referencing `zk.*` in `code` or `check`.
+  let manifest_tx_code =
+    format!("{manifest_plain}\n[[deploy]]\nname = \"tx-zk\"\nwhen = \"once\"\ncode = \"(zk.commit 1 2)\"\n");
+  let r3 = run_remote_plan(&manifest_tx_code, plain_contract);
+  assert!(!r3.ok());
+  assert!(
+    r3.outcomes
+      .iter()
+      .any(|o| o.status == Status::Refused && o.step == "tx-zk"),
+    "{:?}",
+    r3.outcomes
+  );
+
+  let manifest_tx_check = format!(
+    "{manifest_plain}\n[[deploy]]\nname = \"tx-check\"\nwhen = \"once\"\ncode = \"1\"\ncheck = \"(zk.checkpoint)\"\n"
+  );
+  let r4 = run_remote_plan(&manifest_tx_check, plain_contract);
+  assert!(!r4.ok());
+  assert!(
+    r4.outcomes
+      .iter()
+      .any(|o| o.status == Status::Refused && o.step == "tx-check"),
+    "{:?}",
+    r4.outcomes
+  );
+
+  // 4. Project targeting `kadena-zk` on a remote Kadena deploy.
+  let manifest_kadena_zk = format!(
+    "[project]\nname = \"vault\"\nnamespace = \"free\"\ntarget = \"kadena-zk\"\ncontracts = [\"pact/vault.pact\"]\n{base_net}"
+  );
+  let r5 = run_remote_plan(&manifest_kadena_zk, plain_contract);
+  assert!(!r5.ok());
+  assert!(
+    r5.outcomes
+      .iter()
+      .any(|o| o.status == Status::Refused && o.detail.contains("kadena-zk")),
+    "{:?}",
+    r5.outcomes
+  );
+
+  // 5. Module declaring `@model [(target 'midnight)]` without calling `zk.*`.
+  let midnight_model = "(module vault G @model [(target 'midnight)] (defcap G () true) (defun ok:integer () 1))";
+  let r6 = run_remote_plan(&manifest_plain, midnight_model);
+  assert!(!r6.ok());
+  assert!(
+    r6.outcomes
+      .iter()
+      .any(|o| o.status == Status::Refused && o.detail.contains("midnight")),
+    "{:?}",
+    r6.outcomes
+  );
+}

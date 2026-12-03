@@ -289,8 +289,15 @@ impl Workspace {
     self.file(id).origin.read_only
   }
 
-  /// A file at `uri` is a package's when a package root holds its path.
+  /// A file at `uri` is a package's when a package root holds its path, or the
+  /// read-only virtual `zk` standard library when `uri` is [`ZK_VIRTUAL_URI`].
   pub(crate) fn origin_of(&self, uri: &Uri) -> Origin {
+    if uri.as_str() == ZK_VIRTUAL_URI {
+      return Origin {
+        namespace: None,
+        read_only: true,
+      };
+    }
     let namespace = uri_to_path(uri).and_then(|p| package_namespace(&self.packages, &p));
     Origin {
       read_only: namespace.is_some(),
@@ -619,10 +626,10 @@ impl Workspace {
       .filter(matches)
       .find(|(f, _)| *f == from)
       .or_else(|| {
-        candidates
-          .iter()
-          .filter(matches)
-          .min_by(|a, b| self.file(a.0).uri.as_str().cmp(self.file(b.0).uri.as_str()))
+        candidates.iter().filter(matches).min_by_key(|&&(f, _)| {
+          let uri = self.file(f).uri.as_str();
+          (uri == ZK_VIRTUAL_URI, uri)
+        })
       })
       .copied()
   }

@@ -49,15 +49,44 @@ pub const ZK_MODULE_SOURCE: &str = r#"(module zk GOVERNANCE
     @doc "Compute a domain-separated transient hash over a list of field elements."
     (fold (lambda (acc:integer x:integer) (hash-poseidon acc x)) 1 items))
 
+  (defschema merkle-step
+    @doc "Single sibling step in a binary Poseidon Merkle inclusion path."
+    sibling:integer
+    is-right:bool)
+
   (defun merkle-member:bool (root:integer leaf:integer)
-    @doc "Verify Merkle inclusion of leaf under root. On Kadena L1, folds optional 'merkle-path' from env-data."
-    (let ((path:[integer] (try [] (read-msg "merkle-path"))))
-      (= (fold (lambda (acc:integer sib:integer) (hash-poseidon acc sib)) leaf path) root)))
+    @doc "Verify binary Poseidon Merkle inclusion of leaf under root using 'merkle-path' steps from env-data."
+    (let ((path:[object{merkle-step}] (read-msg "merkle-path")))
+      (= (fold
+           (lambda (acc:integer entry:object{merkle-step})
+             (bind entry { "sibling" := sib, "is-right" := is-right }
+               (if is-right
+                 (hash-poseidon sib acc)
+                 (hash-poseidon acc sib))))
+           leaf
+           path)
+         root)))
 )
 "#;
 
 fn is_delim(b: u8) -> bool {
-  b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':')
+  b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';')
+}
+
+fn skip_ws_and_comments(bytes: &[u8], mut pos: usize) -> usize {
+  let len = bytes.len();
+  while pos < len {
+    if bytes[pos].is_ascii_whitespace() {
+      pos += 1;
+    } else if bytes[pos] == b';' {
+      while pos < len && bytes[pos] != b'\n' {
+        pos += 1;
+      }
+    } else {
+      break;
+    }
+  }
+  pos
 }
 
 /// Fast lexical scan returning `true` when Pact `source` references the `zk`
@@ -101,17 +130,12 @@ pub fn module_uses_zk(source: &str) -> bool {
       return true;
     }
 
-    // Check `(use zk` at a token boundary.
+    // Check `(use ... zk` at a token boundary, skipping intervening whitespace
+    // and `; ... \n` comments.
     if b == b'(' {
-      let mut j = i + 1;
-      while j < len && bytes[j].is_ascii_whitespace() {
-        j += 1;
-      }
-      if bytes[j..].starts_with(b"use") && j + 3 < len && bytes[j + 3].is_ascii_whitespace() {
-        let mut k = j + 3;
-        while k < len && bytes[k].is_ascii_whitespace() {
-          k += 1;
-        }
+      let j = skip_ws_and_comments(bytes, i + 1);
+      if bytes[j..].starts_with(b"use") && j + 3 < len && (bytes[j + 3].is_ascii_whitespace() || bytes[j + 3] == b';') {
+        let k = skip_ws_and_comments(bytes, j + 3);
         if bytes[k..].starts_with(b"zk") && (k + 2 == len || is_delim(bytes[k + 2])) {
           return true;
         }

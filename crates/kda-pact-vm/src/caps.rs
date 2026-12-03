@@ -69,6 +69,9 @@ impl Machine {
       name: qualified(&token.name),
       args: token.args.clone(),
     };
+    if self.state.caps.is_managed_in_flight(&qual) {
+      return self.fail(span, EvalError::RuntimeRecursionDetected(qual.name));
+    }
     if self.state.caps.is_granted(&qual) {
       return self.run_after(span, after);
     }
@@ -104,7 +107,7 @@ impl Machine {
         if !normal {
           return Ok(Value::Pact(v));
         }
-        self.finish_cap(span, pop, None, None, after)
+        self.finish_cap(span, pop, None, after)
       },
       CapMeta::Event => {
         self.state.caps.slots.push(CapSlot {
@@ -114,7 +117,7 @@ impl Machine {
         self.state.caps.being_evaluated.push(qual);
         self.run_cap_body(span, frame, &code, token, cap_ctx, false)?;
         self.state.caps.being_evaluated = saved_evaluating;
-        self.finish_cap(span, pop, Some(event_of(token)), None, after)
+        self.finish_cap(span, pop, Some(event_of(token)), after)
       },
       CapMeta::Managed(ManagedMeta::Auto) => {
         let i = self.auto_managed(span, token, &qual)?;
@@ -135,35 +138,90 @@ impl Machine {
         self.state.caps.being_evaluated.push(qual);
         self.run_cap_body(span, frame, &code, token, cap_ctx, false)?;
         self.state.caps.being_evaluated = saved_evaluating;
-        self.finish_cap(span, pop, event, None, after)
+        self.finish_cap(span, pop, event, after)
       },
-      CapMeta::Managed(ManagedMeta::User { index, .. }) => {
-        let mcap = self.user_managed(span, token, &qual, *index as usize)?;
-        let Managed::Param { index: mi, .. } = &mcap.managed else {
-          return self.invariant(
-            span,
-            Invariant::InvalidManagedCapKind("expected user managed, received automanaged"),
-          );
-        };
-        let Some(requested) = token.args.get(*mi).cloned() else {
-          return self.invariant(span, Invariant::InvalidManagedCapIndex(*mi, token.name.clone()));
-        };
-        // The slot holds the installed token while the defcap runs, so
-        // keysets scoped to it match; the requested token replaces it once
-        // the body is reached.
-        self.state.caps.slots.push(CapSlot {
-          cap: mcap.original.clone(),
-          composed: Vec::new(),
-        });
-        self.state.caps.being_evaluated.push(mcap.original.clone());
-        self.run_cap_body(span, frame, &code, token, cap_ctx, false)?;
-        if normal {
-          self.run_manager(span, ctx, &mcap, requested)?;
-        }
-        self.state.caps.being_evaluated = saved_evaluating;
-        self.finish_cap(span, pop, event, Some(qual), after)
-      },
+      CapMeta::Managed(ManagedMeta::User { index, .. }) => self.eval_user_managed_cap(
+        span,
+        ctx,
+        cap_ctx,
+        token,
+        qual,
+        *index as usize,
+        frame,
+        &code,
+        saved_evaluating,
+        pop,
+        normal,
+        event,
+        after,
+      ),
     }
+  }
+
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper split out of eval_cap for user-managed capabilities"
+  )]
+  fn eval_user_managed_cap(
+    &mut self,
+    span: &Span,
+    ctx: &Rc<Ctx>,
+    cap_ctx: Rc<Ctx>,
+    token: &CapToken,
+    qual: QualCap,
+    index: usize,
+    frame: StackFrame,
+    code: &Rc<Code>,
+    saved_evaluating: Vec<QualCap>,
+    pop: Pop,
+    normal: bool,
+    event: Option<PactEvent>,
+    after: After<'_>,
+  ) -> Result<Value> {
+    let mcap = self.user_managed(span, token, &qual, index)?;
+    let Managed::Param { index: mi, .. } = &mcap.managed else {
+      return self.invariant(
+        span,
+        Invariant::InvalidManagedCapKind("expected user managed, received automanaged"),
+      );
+    };
+    let Some(requested) = token.args.get(*mi).cloned() else {
+      return self.invariant(span, Invariant::InvalidManagedCapIndex(*mi, token.name.clone()));
+    };
+    // The slot holds the installed token while the defcap body runs so
+    // `compose-capability` folds into it; it is popped before the manager
+    // runs (preventing premature grants or re-entrancy) and pushed with the
+    // requested token once the manager approves the deduction.
+    self.state.caps.slots.push(CapSlot {
+      cap: mcap.original.clone(),
+      composed: Vec::new(),
+    });
+    self.state.caps.being_evaluated.push(mcap.original.clone());
+    self.state.caps.in_flight_managed.push((mcap.cap.clone(), *mi));
+    let body_res = self.run_cap_body(span, frame, code, token, cap_ctx, false);
+    let Some(slot) = self.state.caps.slots.pop() else {
+      self.state.caps.in_flight_managed.pop();
+      self.state.caps.being_evaluated = saved_evaluating;
+      return self.invariant(span, Invariant::EmptyCapStack);
+    };
+    if let Err(e) = body_res {
+      self.state.caps.in_flight_managed.pop();
+      self.state.caps.being_evaluated = saved_evaluating;
+      return Err(e);
+    }
+    let mgr_res = if normal {
+      self.run_manager(span, ctx, &mcap, requested)
+    } else {
+      Ok(())
+    };
+    self.state.caps.in_flight_managed.pop();
+    self.state.caps.being_evaluated = saved_evaluating;
+    mgr_res?;
+    self.state.caps.slots.push(CapSlot {
+      cap: qual,
+      composed: slot.composed,
+    });
+    self.finish_cap(span, pop, event, after)
   }
 
   /// The installed one-shot capability, installing it from a signature
@@ -210,7 +268,7 @@ impl Machine {
   /// Applies the manager to the installed and requested values; its result
   /// becomes the installed value.
   fn run_manager(&mut self, span: &Span, ctx: &Rc<Ctx>, mcap: &ManagedCap, requested: PactValue) -> Result<()> {
-    let Managed::Param { manager, value, index } = &mcap.managed else {
+    let Managed::Param { manager, value, .. } = &mcap.managed else {
       return Ok(());
     };
     let manager_def = self.defun(span, manager)?;
@@ -222,15 +280,10 @@ impl Machine {
       Args::from_iter([Value::Pact(value.clone()), Value::Pact(requested)]),
     )?;
     let updated = self.pact_value(span, result)?;
-    if let Some(entry) = self.state.caps.managed.iter_mut().find(|m| m.cap == mcap.cap) {
-      *entry = ManagedCap {
-        managed: Managed::Param {
-          manager: manager.clone(),
-          value: updated,
-          index: *index,
-        },
-        ..mcap.clone()
-      };
+    if let Some(entry) = self.state.caps.managed.iter_mut().find(|m| m.cap == mcap.cap)
+      && let Managed::Param { value: current, .. } = &mut entry.managed
+    {
+      *current = updated;
     }
     Ok(())
   }
@@ -261,22 +314,9 @@ impl Machine {
     r
   }
 
-  fn finish_cap(
-    &mut self,
-    span: &Span,
-    pop: Pop,
-    event: Option<PactEvent>,
-    replace: Option<QualCap>,
-    after: After<'_>,
-  ) -> Result<Value> {
+  fn finish_cap(&mut self, span: &Span, pop: Pop, event: Option<PactEvent>, after: After<'_>) -> Result<Value> {
     if let Some(e) = event {
       self.emit_event_unchecked(span, e)?;
-    }
-    if let Some(cap) = replace {
-      match self.state.caps.slots.last_mut() {
-        Some(slot) => slot.cap = cap,
-        None => return self.invariant(span, Invariant::EmptyCapStack),
-      }
     }
     let v = self.run_after(span, after)?;
     match pop {

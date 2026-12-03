@@ -41,6 +41,8 @@ pub enum ZkKadenaError {
   ProveFailed(String),
   /// Compressed key or proof serialization/deserialization failed.
   Serialization(String),
+  /// Verifier codegen parameters (verifying key, IC length, or identifiers) are invalid.
+  InvalidVerifierConfig(String),
 }
 
 impl fmt::Display for ZkKadenaError {
@@ -56,6 +58,7 @@ impl fmt::Display for ZkKadenaError {
       Self::SetupFailed(msg) => write!(f, "Groth16 setup failed: {msg}"),
       Self::ProveFailed(msg) => write!(f, "Groth16 proving failed: {msg}"),
       Self::Serialization(msg) => write!(f, "Groth16 serialization error: {msg}"),
+      Self::InvalidVerifierConfig(msg) => write!(f, "invalid Pact verifier configuration: {msg}"),
     }
   }
 }

@@ -486,12 +486,12 @@ fn multi_target_midnight_manifest_parses_without_namespace() {
 [project]
 name = "private-vault"
 target = "midnight"
-targets = ["midnight", "kadena-zk"]
+targets = ["midnight", "zk-circuit"]
 contracts = ["pact/**/*.pact"]
 
 [zk]
 system = "midnight-plonk"
-verifier-mode = "on-chain"
+verifier-mode = "pure-pact"
 merkle-depth = 32
 
 [target.midnight]
@@ -507,12 +507,12 @@ prover = { url = "http://localhost:6300", timeout = 30 }
   assert_eq!(project.name, "private-vault");
   assert_eq!(project.namespace, "");
   assert_eq!(project.target, TargetId::midnight());
-  assert_eq!(project.targets, vec![TargetId::midnight(), TargetId::kadena_zk()]);
+  assert_eq!(project.targets, vec![TargetId::midnight(), TargetId::zk_circuit()]);
   assert_eq!(
     m.zk,
     Some(ZkConfig {
       system: Some("midnight-plonk".to_owned()),
-      verifier_mode: Some("on-chain".to_owned()),
+      verifier_mode: Some("pure-pact".to_owned()),
       merkle_depth: Some(32),
     })
   );
@@ -572,6 +572,60 @@ fn zk_config_validates_merkle_depth_range() {
   let text = format!("{PROJECT}\n[zk]\nmerkle-depth = 300\n");
   assert_eq!(
     errors(&text),
-    ["pact.toml:8:16: zk.merkle-depth: expected a merkle depth, 0 to 255"]
+    ["pact.toml:8:16: zk.merkle-depth: expected a merkle depth, 1 to 64"]
+  );
+}
+
+#[test]
+fn kadena_zk_target_requires_namespace_and_zk_config_validates_fields() {
+  // `kadena-zk` deploys to Kadena L1, so `namespace` is required.
+  assert_eq!(
+    errors(
+      r#"
+[project]
+name = "app"
+target = "kadena-zk"
+contracts = ["pact/**/*.pact"]
+"#
+    ),
+    ["pact.toml:2:1: project: missing `namespace`"]
+  );
+
+  // Listing `kadena-zk` in `targets` also requires `namespace`.
+  assert_eq!(
+    errors(
+      r#"
+[project]
+name = "app"
+target = "midnight"
+targets = ["midnight", "kadena-zk"]
+contracts = ["pact/**/*.pact"]
+"#
+    ),
+    ["pact.toml:2:1: project: missing `namespace`"]
+  );
+
+  // Invalid `[zk]` fields are rejected.
+  let bad_zk = format!("{PROJECT}\n[zk]\nsystem = \"fake-prover\"\nverifier-mode = \"on-chain\"\nmerkle-depth = 0\n");
+  assert_eq!(
+    errors(&bad_zk),
+    [
+      "pact.toml:8:10: zk.system: unknown zk system; expected \"groth16-bn254\", \"ultrahonk-bn254\", or \"midnight-plonk\"",
+      "pact.toml:9:17: zk.verifier-mode: expected \"pure-pact\" or \"chainweb-plugin\"",
+      "pact.toml:10:16: zk.merkle-depth: expected a merkle depth, 1 to 64",
+    ]
+  );
+
+  // Valid `[zk]` configuration with `chainweb-plugin` and boundary depth 64 succeeds.
+  let good_zk =
+    format!("{PROJECT}\n[zk]\nsystem = \"groth16-bn254\"\nverifier-mode = \"chainweb-plugin\"\nmerkle-depth = 64\n");
+  let m = parse(&good_zk);
+  assert_eq!(
+    m.zk,
+    Some(ZkConfig {
+      system: Some("groth16-bn254".to_owned()),
+      verifier_mode: Some("chainweb-plugin".to_owned()),
+      merkle_depth: Some(64),
+    })
   );
 }

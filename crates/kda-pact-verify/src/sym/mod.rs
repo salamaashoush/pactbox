@@ -25,6 +25,11 @@ use crate::prop::{Prop, Ty};
 use crate::smt::{TermId, Terms};
 use value::{CapVal, Closure, Code, GuardVal, Locals, Part, TableRef, Val, dec_scaled};
 
+/// Maximum symbolic call/application depth before aborting symbolic
+/// evaluation, preventing unbounded unrolling of recursive definitions or
+/// self-applying lambdas from overflowing the stack.
+const MAX_SYM_CALL_DEPTH: usize = 32;
+
 /// The modules evaluation can see.
 pub(crate) struct World {
   pub(crate) modules: BTreeMap<ModuleName, ModuleData>,
@@ -131,6 +136,10 @@ pub(crate) struct State {
   pub(crate) reentrant: Vec<ModuleName>,
   pub(crate) depth: usize,
   pub(crate) modules: Vec<ModuleName>,
+  /// Currently active `(module, defun)` calls, for cycle detection.
+  pub(crate) active_calls: Vec<(ModuleName, Text)>,
+  /// Currently active lambda bodies `(module, def, body)`, for self-application detection.
+  pub(crate) active_lambdas: Vec<(ModuleName, usize, ExprId)>,
   pub(crate) pact: Option<PactCtx>,
 }
 
@@ -386,6 +395,8 @@ impl<'w> Sym<'w> {
         reentrant: Vec::new(),
         depth: 0,
         modules: vec![target],
+        active_calls: Vec::new(),
+        active_lambdas: Vec::new(),
         pact: None,
       },
       events: Vec::new(),
@@ -666,9 +677,27 @@ impl<'w> Sym<'w> {
         if args.len() > *params {
           return stop(span, "a lambda applied to too many arguments");
         }
+        let lambda_key = (code.module.name.clone(), code.def, *body);
+        if self.st.active_lambdas.contains(&lambda_key) {
+          return stop(
+            span,
+            "recursive lambda application cannot be verified by bounded symbolic unrolling",
+          );
+        }
+        if self.st.depth >= MAX_SYM_CALL_DEPTH {
+          return stop(
+            span,
+            format!("symbolic call depth limit ({MAX_SYM_CALL_DEPTH}) exceeded while unrolling lambda application"),
+          );
+        }
         let inner = env.extend(args);
         let code = code.clone();
-        self.eval(&code, *body, &inner)
+        self.st.depth += 1;
+        self.st.active_lambdas.push(lambda_key);
+        let r = self.eval(&code, *body, &inner);
+        self.st.active_lambdas.pop();
+        self.st.depth -= 1;
+        r
       },
       Closure::Dynamic {
         ifaces,
@@ -719,6 +748,18 @@ impl<'w> Sym<'w> {
         if args.len() > d.args.len() {
           return stop(span, format!("{name} applied to too many arguments"));
         }
+        if self.st.active_calls.iter().any(|(m, n)| m == module && &**n == name) {
+          return stop(
+            span,
+            format!("recursive call to {module}.{name} cannot be verified by bounded symbolic unrolling"),
+          );
+        }
+        if self.st.depth >= MAX_SYM_CALL_DEPTH {
+          return stop(
+            span,
+            format!("symbolic call depth limit ({MAX_SYM_CALL_DEPTH}) exceeded calling {module}.{name}"),
+          );
+        }
         let mut checked = Vec::with_capacity(args.len());
         for (a, v) in d.args.iter().zip(args) {
           checked.push(match &a.ty {
@@ -745,12 +786,14 @@ impl<'w> Sym<'w> {
         let root = function_body(&d.body);
         self.st.depth += 1;
         self.st.modules.push(module.clone());
+        self.st.active_calls.push((module.clone(), Text::from(name)));
         let purity = self.st.purity;
         if self.st.reentrant.contains(module) {
           self.st.purity = Purity::ReadOnly;
         }
         let r = self.eval(&code, root, &Locals::default().extend(checked));
         self.st.purity = purity;
+        self.st.active_calls.pop();
         self.st.modules.pop();
         self.st.depth -= 1;
         let v = self.returned(span, r?, d.spec.ty.as_ref())?;

@@ -526,14 +526,17 @@ fn hyperlane_message(meter: &mut Meter, v: &Verifier) -> Result<(), String> {
   Ok(())
 }
 
+const ZK_GROTH16_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
+const ZK_GROTH16_MAX_INPUT_DIGITS: usize = 78;
+const ZK_GROTH16_MAX_INPUT_BITS: u64 = 260;
 const ZK_GROTH16_MAX_VK_BYTES: usize = 64 * 1024;
 const ZK_GROTH16_MAX_PROOF_BYTES: usize = 4 * 1024;
 const ZK_GROTH16_MAX_VK_B64_LEN: usize = ZK_GROTH16_MAX_VK_BYTES.div_ceil(3) * 4;
 const ZK_GROTH16_MAX_PROOF_B64_LEN: usize = ZK_GROTH16_MAX_PROOF_BYTES.div_ceil(3) * 4;
 const ZK_GROTH16_MAX_PUBLIC_INPUTS: usize = 2048;
-const ZK_GROTH16_BASE_GAS: u64 = 500;
-const ZK_GROTH16_PER_INPUT_GAS: u64 = 25;
-const ZK_GROTH16_PER_KB_GAS: u64 = 20;
+const ZK_GROTH16_BASE_GAS: u64 = 2_500;
+const ZK_GROTH16_PER_INPUT_GAS: u64 = 50;
+const ZK_GROTH16_PER_KB_GAS: u64 = 30;
 
 fn decode_zk_base64(text: &str, max_b64: usize, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
   if text.len() > max_b64 {
@@ -551,12 +554,21 @@ fn decode_zk_base64(text: &str, max_b64: usize, max_bytes: usize, label: &str) -
   Ok(bytes)
 }
 
+fn parse_bounded_decimal_int(raw: &str) -> Option<Integer> {
+  let trimmed = raw.trim();
+  let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+  if digits.is_empty() || digits.len() > ZK_GROTH16_MAX_INPUT_DIGITS {
+    return None;
+  }
+  Integer::parse(trimmed)
+}
+
 fn parse_zk_json_int(j: &Json) -> Option<Integer> {
   match j {
-    Json::Number(n) => Integer::parse(n),
+    Json::Number(n) => parse_bounded_decimal_int(n),
     Json::Object(m) if m.len() == 1 => match m.get("int")? {
-      Json::Number(n) => Integer::parse(n),
-      Json::String(s) => Integer::parse(s),
+      Json::Number(n) => parse_bounded_decimal_int(n),
+      Json::String(s) => parse_bounded_decimal_int(s),
       _ => None,
     },
     _ => None,
@@ -572,6 +584,11 @@ struct ZkProofPayload {
 fn parse_zk_proof_payload(proof: &PactValue) -> Result<ZkProofPayload, String> {
   match proof {
     PactValue::String(text) => {
+      if text.len() > ZK_GROTH16_MAX_PAYLOAD_BYTES {
+        return Err(format!(
+          "Proof payload exceeds maximum size of {ZK_GROTH16_MAX_PAYLOAD_BYTES} bytes"
+        ));
+      }
       let parsed = Json::parse(text).ok_or_else(|| "Proof must be valid JSON".to_owned())?;
       let vk_b64 = parsed
         .get("vk")
@@ -590,7 +607,10 @@ fn parse_zk_proof_payload(proof: &PactValue) -> Result<ZkProofPayload, String> {
       }
       let public_inputs = inputs_json
         .iter()
-        .map(|item| parse_zk_json_int(item).ok_or_else(|| "Proof public-inputs must be integers".to_owned()))
+        .map(|item| {
+          parse_zk_json_int(item)
+            .ok_or_else(|| "Proof public-inputs must be bounded integers (<= 78 digits)".to_owned())
+        })
         .collect::<Result<Vec<_>, _>>()?;
       let vk_bytes = decode_zk_base64(
         vk_b64,
@@ -626,7 +646,12 @@ fn parse_zk_proof_payload(proof: &PactValue) -> Result<ZkProofPayload, String> {
       let public_inputs = inputs_list
         .iter()
         .map(|item| match item {
-          PactValue::Integer(i) => Ok(i.clone()),
+          PactValue::Integer(i) => {
+            if i.bits() > ZK_GROTH16_MAX_INPUT_BITS {
+              return Err("Proof public-inputs must be bounded integers (<= 78 digits)".to_owned());
+            }
+            Ok(i.clone())
+          },
           _ => Err("Proof public-inputs must be integers".to_owned()),
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -655,6 +680,9 @@ fn parse_zk_proof_payload(proof: &PactValue) -> Result<ZkProofPayload, String> {
 /// `zk_groth16_bn254_v1`: verifies a Groth16 BN254 proof bound to a single
 /// capability `(vk-hash:string, public-inputs:[integer])`.
 fn zk_groth16_bn254(meter: &mut Meter, v: &Verifier) -> Result<(), String> {
+  // Charge base gas BEFORE any JSON/base64 decoding or public-input traversal.
+  meter.charge(ZK_GROTH16_BASE_GAS)?;
+
   let [cap] = v.clist.as_slice() else {
     return Err("Expected exactly one capability".to_owned());
   };
@@ -668,7 +696,12 @@ fn zk_groth16_bn254(meter: &mut Meter, v: &Verifier) -> Result<(), String> {
   let cap_public_inputs = cap_input_values
     .iter()
     .map(|val| match val {
-      PactValue::Integer(i) => Ok(i.clone()),
+      PactValue::Integer(i) => {
+        if i.bits() > ZK_GROTH16_MAX_INPUT_BITS {
+          return Err("Capability public inputs must be bounded integers (<= 78 digits)".to_owned());
+        }
+        Ok(i.clone())
+      },
       _ => Err("Capability public inputs must be integers".to_owned()),
     })
     .collect::<Result<Vec<_>, _>>()?;
@@ -681,10 +714,10 @@ fn zk_groth16_bn254(meter: &mut Meter, v: &Verifier) -> Result<(), String> {
 
   let input_count = u64::try_from(public_inputs.len()).unwrap_or(u64::MAX);
   let vk_kb = u64::try_from(vk_bytes.len()).unwrap_or(u64::MAX).div_ceil(1024);
-  let gas = ZK_GROTH16_BASE_GAS
-    .saturating_add(ZK_GROTH16_PER_INPUT_GAS.saturating_mul(input_count))
+  let variable_gas = ZK_GROTH16_PER_INPUT_GAS
+    .saturating_mul(input_count)
     .saturating_add(ZK_GROTH16_PER_KB_GAS.saturating_mul(vk_kb));
-  meter.charge(gas)?;
+  meter.charge(variable_gas)?;
 
   if public_inputs != cap_public_inputs {
     return Err("Capability public inputs do not match proof data".to_owned());
@@ -977,8 +1010,11 @@ mod tests {
   fn zk_groth16_bn254_verifies_valid_proof_and_scales_gas() {
     let small_inputs = [Integer::from(42i64), Integer::from(1337i64)];
     let small = zk_verifier(ZK_SMALL_VK, ZK_SMALL_PROOF, &small_inputs, ZK_SMALL_VK_HASH);
-    // 2 inputs, 324-byte VK (1 KiB): 500 + 25*2 + 20*1 = 570 gas = 570_000 milligas.
-    assert_eq!(run(std::slice::from_ref(&small), ZK_PLUGINS, 100_000_000), Ok(570_000));
+    // 2 inputs, 324-byte VK (1 KiB): 2500 + 50*2 + 30*1 = 2630 gas = 2_630_000 milligas.
+    assert_eq!(
+      run(std::slice::from_ref(&small), ZK_PLUGINS, 100_000_000),
+      Ok(2_630_000)
+    );
 
     // Also works when passed as a PactValue::Object.
     let obj_proof = PactValue::Object(std::sync::Arc::new(kda_pact_value::Object::from_fields(
@@ -1001,20 +1037,27 @@ mod tests {
         list(small_inputs.iter().cloned().map(PactValue::Integer).collect()),
       ],
     );
-    assert_eq!(run(&[obj_verifier], ZK_PLUGINS, 100_000_000), Ok(570_000));
+    assert_eq!(run(&[obj_verifier], ZK_PLUGINS, 100_000_000), Ok(2_630_000));
 
-    // 30 inputs, 1220-byte VK (2 KiB): 500 + 25*30 + 20*2 = 1290 gas = 1_290_000 milligas.
+    // 30 inputs, 1220-byte VK (2 KiB): 2500 + 50*30 + 30*2 = 4060 gas = 4_060_000 milligas.
     let large_inputs: Vec<Integer> = (1i64..=30).map(Integer::from).collect();
     let large = zk_verifier(ZK_LARGE_VK, ZK_LARGE_PROOF, &large_inputs, ZK_LARGE_VK_HASH);
     assert_eq!(
       run(std::slice::from_ref(&large), ZK_PLUGINS, 100_000_000),
-      Ok(1_290_000)
+      Ok(4_060_000)
     );
 
-    // Insufficient gas fails cleanly.
+    // Insufficient variable gas fails cleanly (2500 base charged upfront, 1560 remaining needed).
     assert_eq!(
-      run(&[large], ZK_PLUGINS, 1_289_000),
-      Err("gas exhausted in verifier. attempted to charge 1290 with only 1289 remaining.".to_owned())
+      run(&[large], ZK_PLUGINS, 4_059_000),
+      Err("gas exhausted in verifier. attempted to charge 1560 with only 1559 remaining.".to_owned())
+    );
+
+    // Insufficient base gas fails BEFORE JSON parsing even on malformed payloads.
+    let garbage = plugin("zk_groth16_bn254_v1", s("not valid json {{{"), vec![]);
+    assert_eq!(
+      run(&[garbage], ZK_PLUGINS, 2_499_000),
+      Err("gas exhausted in verifier. attempted to charge 2500 with only 2499 remaining.".to_owned())
     );
 
     // Disabled when plugin is absent (non-dev networks).
@@ -1093,6 +1136,40 @@ mod tests {
     assert_eq!(
       run(&[tampered], ZK_PLUGINS, 100_000_000),
       Err("Groth16 BN254 proof verification failed".to_owned())
+    );
+
+    // 6. Oversized raw JSON payload (> 256 KiB) rejected before JSON parsing.
+    let huge_payload = "x".repeat(ZK_GROTH16_MAX_PAYLOAD_BYTES + 1);
+    let huge_verifier = plugin(
+      "zk_groth16_bn254_v1",
+      s(&huge_payload),
+      vec![
+        s(ZK_SMALL_VK_HASH),
+        list(inputs.iter().cloned().map(PactValue::Integer).collect()),
+      ],
+    );
+    assert_eq!(
+      run(&[huge_verifier], ZK_PLUGINS, 100_000_000),
+      Err(format!(
+        "Proof payload exceeds maximum size of {ZK_GROTH16_MAX_PAYLOAD_BYTES} bytes"
+      ))
+    );
+
+    // 7. Excessive-digit integer (> 78 digits) in proof JSON rejected before BigInt parsing.
+    let huge_digits = "9".repeat(ZK_GROTH16_MAX_INPUT_DIGITS + 1);
+    let huge_int_json =
+      format!(r#"{{"vk":"{ZK_SMALL_VK}","proof":"{ZK_SMALL_PROOF}","public-inputs":[{huge_digits},1337]}}"#);
+    let huge_int_verifier = plugin(
+      "zk_groth16_bn254_v1",
+      s(&huge_int_json),
+      vec![
+        s(ZK_SMALL_VK_HASH),
+        list(inputs.iter().cloned().map(PactValue::Integer).collect()),
+      ],
+    );
+    assert_eq!(
+      run(&[huge_int_verifier], ZK_PLUGINS, 100_000_000),
+      Err("Proof public-inputs must be bounded integers (<= 78 digits)".to_owned())
     );
   }
 }

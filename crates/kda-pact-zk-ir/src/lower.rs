@@ -244,11 +244,12 @@ struct Lowerer<'a> {
   defuns: BTreeMap<String, &'a Defun>,
   consts: BTreeMap<String, &'a DefConst>,
   const_cache: BTreeMap<String, WireId>,
+  public_names: BTreeSet<String>,
   witness_cache: BTreeMap<String, WireInfo>,
+  evaluating_consts: BTreeSet<String>,
   range_checked: BTreeSet<(WireId, u16)>,
   bool_checked: BTreeSet<WireId>,
   merkle_calls: usize,
-  mod_calls: usize,
   inline_depth: usize,
   diags: Vec<TargetDiagnostic>,
 }
@@ -285,11 +286,12 @@ impl<'a> Lowerer<'a> {
       defuns,
       consts,
       const_cache,
+      public_names: BTreeSet::new(),
       witness_cache: BTreeMap::new(),
+      evaluating_consts: BTreeSet::new(),
       range_checked: BTreeSet::new(),
       bool_checked,
       merkle_calls: 0,
-      mod_calls: 0,
       inline_depth: 0,
       diags: Vec::new(),
     }
@@ -305,23 +307,42 @@ impl<'a> Lowerer<'a> {
       })
   }
 
-  fn resolve_merkle_depth(&self) -> u8 {
+  fn resolve_merkle_depth(&mut self, span: &Span) -> Option<u8> {
     if let Some(bounds) = self.fn_meta.and_then(|m| m.circuit_bounds.as_ref()) {
       for key in ["merkle-depth", "merkle_depth", "depth"] {
-        if let Some(&d) = bounds.custom.get(key)
-          && (1..=64).contains(&d)
-          && let Ok(depth) = u8::try_from(d)
-        {
-          return depth;
+        if let Some(&d) = bounds.custom.get(key) {
+          if (1..=64).contains(&d)
+            && let Ok(depth) = u8::try_from(d)
+          {
+            return Some(depth);
+          }
+          self.emit_error(
+            DIAG_TARGET_INCOMPATIBLE,
+            format!("invalid `circuit-bound` Merkle depth `{d}`: expected 1..=64"),
+            span,
+          );
+          return None;
         }
       }
     }
+    let mut tree_depths = BTreeSet::new();
     for table in self.meta.tables.values() {
       if let Some(TableAdt::HistoricMerkleTree { depth }) = table.adt {
-        return depth;
+        tree_depths.insert(depth);
       }
     }
-    DEFAULT_MERKLE_DEPTH
+    match tree_depths.len() {
+      0 => Some(DEFAULT_MERKLE_DEPTH),
+      1 => tree_depths.into_iter().next(),
+      _ => {
+        self.emit_error(
+          DIAG_TARGET_INCOMPATIBLE,
+          "ambiguous Merkle tree depth: module declares multiple HistoricMerkleTree tables with distinct depths; specify `@model [(circuit-bound { 'merkle-depth: D })]` on this function",
+          span,
+        );
+        None
+      },
+    }
   }
 
   fn emit_error(&mut self, code: &'static str, msg: impl Into<String>, span: &Span) {
@@ -467,12 +488,31 @@ impl<'a> Lowerer<'a> {
     let name = arg.name.as_ref();
     let is_witness = self.fn_meta.is_some_and(|m| m.witness_params.contains(name));
 
+    if matches!(&arg.ty, Some(Type::List(_))) {
+      self.emit_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        format!(
+          "list parameter `{name}` is not supported as a ZK circuit entry parameter; pass fixed scalar parameters or an object schema"
+        ),
+        &arg.span,
+      );
+      return LowerVal::Unit;
+    }
+
     if let Some(Type::Object(schema)) = &arg.ty {
       let schema_meta = self.meta.schemas.get(schema.name.name.as_ref());
       let mut fields = BTreeMap::new();
       for (field, field_ty) in &schema.fields {
         let field_name = field.0.as_ref();
         let full_name = format!("{name}.{field_name}");
+        if matches!(field_ty, Type::List(_)) {
+          self.emit_error(
+            DIAG_TARGET_INCOMPATIBLE,
+            format!("list field `{full_name}` is not supported in ZK circuit object parameters"),
+            &arg.span,
+          );
+          continue;
+        }
         let field_priv = is_witness || schema_meta.is_some_and(|sm| sm.is_field_private(field_name));
         let explicit_bits = schema_meta
           .and_then(|sm| sm.field_bits.get(field_name).copied().or(sm.default_field_bits))
@@ -501,13 +541,39 @@ impl<'a> Lowerer<'a> {
     is_bool: bool,
     span: &Span,
   ) -> WireInfo {
+    if is_witness {
+      if self.public_names.contains(name) {
+        self.emit_error(
+          DIAG_TARGET_INCOMPATIBLE,
+          format!("witness `{name}` collides with public input `{name}`"),
+          span,
+        );
+        return WireInfo::unbounded(self.zero_wire());
+      }
+      if let Some(&cached) = self.witness_cache.get(name) {
+        self.emit_error(
+          DIAG_TARGET_INCOMPATIBLE,
+          format!("duplicate witness input `{name}`"),
+          span,
+        );
+        return cached;
+      }
+    } else if self.witness_cache.contains_key(name) || !self.public_names.insert(name.to_owned()) {
+      self.emit_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        format!("public input `{name}` collides with an existing input name"),
+        span,
+      );
+      return WireInfo::unbounded(self.zero_wire());
+    }
+
     let bits = if is_bool { Some(1) } else { explicit_bits };
     let wire = if is_witness {
       self.circuit.add_witness(name, bits)
     } else {
       self.circuit.add_public_input(name, bits)
     };
-    if is_bool {
+    let info = if is_bool {
       self.circuit.push_gate(Gate::AssertBool { x: wire });
       self.bool_checked.insert(wire);
       WireInfo::boolean(wire)
@@ -516,6 +582,32 @@ impl<'a> Lowerer<'a> {
       WireInfo::bounded(wire, b, true)
     } else {
       WireInfo::unbounded(wire)
+    };
+    if is_witness {
+      self.witness_cache.insert(name.to_owned(), info);
+    }
+    info
+  }
+
+  fn collect_disclosed(&mut self, val: &LowerVal<'_>) {
+    match val {
+      LowerVal::Wire(info) => self.circuit.disclosed.push(info.wire),
+      LowerVal::List(lv) => {
+        self.circuit.disclosed.extend_from_slice(&lv.list.elems);
+        if lv.list.valid.iter().any(|&v| v != WireId::ONE) {
+          self.circuit.disclosed.extend_from_slice(&lv.list.valid);
+        }
+      },
+      LowerVal::Object(fields) => {
+        for v in fields.values() {
+          self.collect_disclosed(v);
+        }
+      },
+      LowerVal::StringConst(_)
+      | LowerVal::Unit
+      | LowerVal::Closure { .. }
+      | LowerVal::FnRef(_)
+      | LowerVal::ZkIntrinsic(_) => {},
     }
   }
 
@@ -746,7 +838,22 @@ impl<'a> Lowerer<'a> {
           if let Some(&defconst) = self.consts.get(name.text.as_ref()) {
             return match &defconst.value {
               ConstValue::Value(v) => self.lower_pact_value(v, span),
-              ConstValue::Term(const_body) => self.lower_expr(const_body, const_body.root(), &[], path_cond),
+              ConstValue::Term(const_body) => {
+                let const_name = name.text.to_string();
+                if self.inline_depth >= MAX_INLINE_DEPTH || !self.evaluating_consts.insert(const_name.clone()) {
+                  self.emit_unbounded(
+                    format!("constant `{const_name}` evaluation exceeded recursion depth or formed a cycle"),
+                    span,
+                    "eliminate cyclic or deeply nested defconst definitions",
+                  );
+                  return None;
+                }
+                self.inline_depth += 1;
+                let res = self.lower_expr(const_body, const_body.root(), &[], path_cond);
+                self.inline_depth -= 1;
+                self.evaluating_consts.remove(&const_name);
+                res
+              },
             };
           }
           if self.defuns.contains_key(name.text.as_ref()) {
@@ -882,7 +989,15 @@ impl<'a> Lowerer<'a> {
         });
         Some(LowerVal::one())
       },
-      Form::WithCapability(_, inner) | Form::Pure(inner) => self.lower_expr(body, inner, locals, path_cond),
+      Form::Pure(inner) => self.lower_expr(body, inner, locals, path_cond),
+      Form::WithCapability(_, _) => {
+        self.emit_error(
+          DIAG_ZK_UNSUPPORTED_BUILTIN,
+          "`with-capability` is not supported in ZK circuits; enforce capabilities on-chain in the verifier contract",
+          span,
+        );
+        None
+      },
       Form::EnforceOne(_, _) | Form::Try(_, _) | Form::CreateUserGuard(_) | Form::Error(_) => {
         self.emit_error(
           DIAG_ZK_UNSUPPORTED_BUILTIN,
@@ -1109,7 +1224,9 @@ impl<'a> Lowerer<'a> {
           self.emit_error(DIAG_TARGET_INCOMPATIBLE, "`zk.disclose` expects 1 argument", span);
           return None;
         };
-        self.lower_expr(body, *arg, locals, path_cond)
+        let val = self.lower_expr(body, *arg, locals, path_cond)?;
+        self.collect_disclosed(&val);
+        Some(val)
       },
       "checkpoint" => {
         if !arg_ids.is_empty() {
@@ -1161,6 +1278,14 @@ impl<'a> Lowerer<'a> {
       );
       return None;
     };
+    if self.public_names.contains(&wit_name) {
+      self.emit_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        format!("`zk.witness` name `{wit_name}` collides with public input `{wit_name}`"),
+        body.span(*name_arg),
+      );
+      return None;
+    }
     if let Some(&cached) = self.witness_cache.get(&wit_name) {
       return Some(LowerVal::Wire(cached));
     }
@@ -1168,7 +1293,6 @@ impl<'a> Lowerer<'a> {
       .fn_meta
       .and_then(|m| m.field_bits.get(&wit_name).copied().or(m.default_field_bits));
     let info = self.alloc_input_wire(&wit_name, true, explicit_bits, false, span);
-    self.witness_cache.insert(wit_name, info);
     Some(LowerVal::Wire(info))
   }
 
@@ -1216,7 +1340,7 @@ impl<'a> Lowerer<'a> {
     span: &Span,
   ) -> Option<LowerVal<'a>> {
     let (root_w, leaf_w) = self.lower_binary_wires("zk.merkle-member", body, arg_ids, locals, path_cond, span)?;
-    let depth = self.resolve_merkle_depth();
+    let depth = self.resolve_merkle_depth(span)?;
     let call_idx = self.merkle_calls;
     self.merkle_calls += 1;
 
@@ -1368,10 +1492,19 @@ impl<'a> Lowerer<'a> {
         return None;
       };
       let bits = ba.max(bb);
+      let max_cmp = self.field.max_cmp_bits();
+      if bits == 0 || bits > max_cmp {
+        self.emit_unbounded(
+          format!("checked subtraction bit width {bits} exceeds safe non-underflowing limit {max_cmp}"),
+          span,
+          format!("reduce `field-bits` to at most {max_cmp} bits for checked subtraction"),
+        );
+        return None;
+      }
       let zero = self.zero_wire();
       let guarded_diff = self.emit_select(path_cond, out, zero);
       self.ensure_range(guarded_diff, bits, span);
-      return Some(LowerVal::Wire(WireInfo::bounded(out, bits, true)));
+      return Some(LowerVal::Wire(WireInfo::bounded(guarded_diff, bits, true)));
     }
 
     Some(LowerVal::Wire(WireInfo::unbounded(out)))
@@ -1391,7 +1524,21 @@ impl<'a> Lowerer<'a> {
     let bits = match (a.bits, b.bits) {
       (Some(ba), Some(bb)) => {
         let next = ba.saturating_add(bb);
-        (next <= max_cmp).then_some(next)
+        if next > max_cmp {
+          if a.explicit_bound && b.explicit_bound {
+            self.emit_unbounded(
+              format!(
+                "multiplication of {ba}-bit and {bb}-bit bounded values requires {next} bits, exceeding safe field limit {max_cmp}"
+              ),
+              span,
+              format!("reduce operand `field-bits` so their sum does not exceed {max_cmp}"),
+            );
+            return None;
+          }
+          None
+        } else {
+          Some(next)
+        }
       },
       _ => None,
     };
@@ -1417,16 +1564,59 @@ impl<'a> Lowerer<'a> {
     span: &Span,
   ) -> Option<LowerVal<'a>> {
     let (a, b) = self.lower_binary_wires("/", body, arg_ids, locals, path_cond, span)?;
-    // Path-guarded denominator: b_safe = path_cond ? b : 1 so untaken branches
-    // never fail invertibility when b == 0.
-    let b_safe = self.emit_select(path_cond, b.wire, WireId::ONE);
-    let out = self.circuit.alloc_wire();
-    self.circuit.push_gate(Gate::Div {
-      out,
-      a: a.wire,
-      b: b_safe,
-    });
-    Some(LowerVal::Wire(WireInfo::unbounded(out)))
+    // When both operands have known unsigned bit bounds, lower `/` as exact
+    // Pact Euclidean integer division (`Gate::IntDiv`), avoiding prime-field
+    // modular inverse discrepancies (e.g. 7 / 2 = 3, not 7 * 2^-1 mod p).
+    let max_div = self.field.max_div_bits();
+    match (a.bits, b.bits) {
+      (Some(ba), Some(bb)) => {
+        let bits = ba.max(bb);
+        if bits == 0 || bits > max_div {
+          self.emit_unbounded(
+            format!("integer division `/` bit width {bits} exceeds safe non-wrapping limit {max_div}"),
+            span,
+            format!("bound `/` operands to at most {max_div} bits via `(field-bits ...)`"),
+          );
+          return None;
+        }
+        let zero = self.zero_wire();
+        let a_safe = self.emit_select(path_cond, a.wire, zero);
+        let b_safe = self.emit_select(path_cond, b.wire, WireId::ONE);
+        self.ensure_range(a_safe, bits, span);
+        self.ensure_range(b_safe, bits, span);
+        let out = self.circuit.alloc_wire();
+        self.circuit.push_gate(Gate::IntDiv {
+          out,
+          a: a_safe,
+          b: b_safe,
+          bits,
+        });
+        Some(LowerVal::Wire(WireInfo::bounded(
+          out,
+          bits,
+          a.explicit_bound || b.explicit_bound,
+        )))
+      },
+      _ if a.explicit_bound || b.explicit_bound => {
+        self.emit_unbounded(
+          "integer division `/` with a bounded operand requires both operands to have a known `field-bits` bound",
+          span,
+          "annotate both operands with `@model [(field-bits <param> N)]`",
+        );
+        None
+      },
+      _ => {
+        // Unbounded field elements: path-guarded prime-field division a * b^{-1} mod p.
+        let b_safe = self.emit_select(path_cond, b.wire, WireId::ONE);
+        let out = self.circuit.alloc_wire();
+        self.circuit.push_gate(Gate::Div {
+          out,
+          a: a.wire,
+          b: b_safe,
+        });
+        Some(LowerVal::Wire(WireInfo::unbounded(out)))
+      },
+    }
   }
 
   fn lower_negate(
@@ -1577,8 +1767,8 @@ impl<'a> Lowerer<'a> {
       return None;
     };
     let bits = ba.max(bb);
-    // Ensure q * b + r < 2^(2*bits) + 2^bits < p (no field wrap-around).
-    let max_mod_bits = (self.field.max_cmp_bits() / 2).min(126);
+    // Ensure q * b + r < 2^(2*bits) < p (no field wrap-around).
+    let max_mod_bits = self.field.max_div_bits();
     if bits == 0 || bits > max_mod_bits {
       self.emit_unbounded(
         format!("`mod` bit width {bits} exceeds safe non-wrapping limit {max_mod_bits}"),
@@ -1594,27 +1784,15 @@ impl<'a> Lowerer<'a> {
     self.ensure_range(a_safe, bits, span);
     self.ensure_range(b_safe, bits, span);
 
-    let idx = self.mod_calls;
-    self.mod_calls += 1;
-    let q = self.circuit.add_witness(format!("mod_{idx}_quot"), Some(bits));
-    let r = self.circuit.add_witness(format!("mod_{idx}_rem"), Some(bits));
-    self.ensure_range(q, bits, span);
-    self.ensure_range(r, bits, span);
-
-    // Enforce r < b_safe and q * b_safe + r == a_safe.
-    let lt = self.circuit.alloc_wire();
-    self.circuit.push_gate(Gate::LessThan {
-      out: lt,
-      a: r,
+    let out = self.circuit.alloc_wire();
+    self.circuit.push_gate(Gate::Mod {
+      out,
+      a: a_safe,
       b: b_safe,
       bits,
     });
-    self.circuit.push_gate(Gate::AssertEq { a: lt, b: WireId::ONE });
-    let qb = self.emit_mul(q, b_safe);
-    let recomb = self.emit_add(qb, r);
-    self.circuit.push_gate(Gate::AssertEq { a: recomb, b: a_safe });
 
-    Some(LowerVal::Wire(WireInfo::bounded(r, bits, true)))
+    Some(LowerVal::Wire(WireInfo::bounded(out, bits, true)))
   }
 
   fn lower_poseidon(
@@ -1630,7 +1808,17 @@ impl<'a> Lowerer<'a> {
     let input_wires: Vec<WireId> = if let [single] = arg_ids {
       let lowered = self.lower_expr(body, *single, locals, path_cond)?;
       match lowered {
-        LowerVal::List(lv) => lv.list.elems,
+        LowerVal::List(lv) => {
+          if lv.list.valid.iter().any(|&v| v != WireId::ONE) {
+            self.emit_error(
+              DIAG_TARGET_INCOMPATIBLE,
+              "`hash-poseidon` cannot hash a masked/filtered bounded list; use `zk.persistent-hash` or `zk.transient-hash`",
+              body.span(*single),
+            );
+            return None;
+          }
+          lv.list.elems
+        },
         LowerVal::Wire(w) => vec![w.wire],
         _ => {
           self.emit_error(
@@ -1930,6 +2118,14 @@ impl<'a> Lowerer<'a> {
         }
       },
       LowerVal::List(lv) => {
+        if lv.list.valid.iter().any(|&v| v != WireId::ONE) {
+          self.emit_error(
+            DIAG_TARGET_INCOMPATIBLE,
+            "`at` on a masked/filtered bounded list is not supported because filtered-out slots shift indices",
+            span,
+          );
+          return None;
+        }
         let Expr::Const(Literal::Integer(idx)) = body.expr(*key_e) else {
           self.emit_error(
             DIAG_TARGET_INCOMPATIBLE,

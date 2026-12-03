@@ -369,12 +369,16 @@ fn target_diagnostic_to_lsp(
     Some(hint) => format!("{}\nhint: {hint}", td.message),
     None => td.message.clone(),
   };
+  let data = td
+    .wrappable_value
+    .then(|| serde_json::json!({ "zkDiscloseWrappable": true }));
   Diagnostic {
     range,
     severity: Some(severity),
     code: Some(NumberOrString::String(td.code.to_owned())),
     source: Some(SOURCE.to_owned()),
     message,
+    data,
     ..Diagnostic::default()
   }
 }

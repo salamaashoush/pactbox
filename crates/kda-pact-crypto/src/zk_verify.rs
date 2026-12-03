@@ -135,6 +135,24 @@ impl Groth16VerifyingKey {
   /// curve/subgroup points, or [`ZkVerifyError::PointAtInfinity`] if any of
   /// `alpha1`, `beta2`, `gamma2`, or `delta2` is the identity point.
   pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkVerifyError> {
+    Self::from_bytes_inner(bytes, None)
+  }
+
+  /// Deserializes and validates a verifying key from compressed bytes, checking
+  /// `ic_len == expected_inputs + 1` **before** decompressing any elliptic-curve
+  /// points so mismatched keys never waste CPU on curve/subgroup checks.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ZkVerifyError::InvalidEncoding`] on malformed bytes or invalid
+  /// curve/subgroup points, [`ZkVerifyError::PublicInputCountMismatch`] if
+  /// `ic_len != expected_inputs + 1`, or [`ZkVerifyError::PointAtInfinity`] if
+  /// any of `alpha1`, `beta2`, `gamma2`, or `delta2` is the identity point.
+  pub fn from_bytes_for_inputs(bytes: &[u8], expected_inputs: usize) -> Result<Self, ZkVerifyError> {
+    Self::from_bytes_inner(bytes, Some(expected_inputs))
+  }
+
+  fn from_bytes_inner(bytes: &[u8], expected_inputs: Option<usize>) -> Result<Self, ZkVerifyError> {
     if bytes.len() < VK_HEADER_SIZE {
       return Err(ZkVerifyError::InvalidEncoding);
     }
@@ -151,6 +169,12 @@ impl Groth16VerifyingKey {
       .ok_or(ZkVerifyError::InvalidEncoding)?;
     if bytes.len() != expected_len {
       return Err(ZkVerifyError::InvalidEncoding);
+    }
+    if let Some(actual) = expected_inputs {
+      let expected = ic_len - 1;
+      if actual != expected {
+        return Err(ZkVerifyError::PublicInputCountMismatch { expected, actual });
+      }
     }
 
     let mut reader = &bytes[..VK_HEADER_SIZE - 4];
@@ -289,18 +313,32 @@ pub fn verify_groth16_bn254(
   proof_bytes: &[u8],
   public_inputs: &[BigInt],
 ) -> Result<bool, ZkVerifyError> {
-  let vk = Groth16VerifyingKey::from_bytes(vk_bytes)?;
+  let vk = Groth16VerifyingKey::from_bytes_for_inputs(vk_bytes, public_inputs.len())?;
   let proof = Groth16Proof::from_bytes(proof_bytes)?;
   verify_groth16_bn254_parsed(&vk, &proof, public_inputs)
+}
+
+fn is_valid_g1(point: G1Affine) -> bool {
+  point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve()
+}
+
+fn is_valid_g2(point: G2Affine) -> bool {
+  point.is_on_curve() && point.is_in_correct_subgroup_assuming_on_curve()
 }
 
 /// Verifies a pre-decoded Groth16 BN254 verifying key and proof against
 /// canonical public inputs.
 ///
+/// Enforces non-infinity on required points, curve membership and prime-order
+/// subgroup membership on every G1/G2 point (defending callers that construct
+/// structs without going through compressed deserialization), exact public
+/// input count, and canonical scalar range `0 <= x < BN254_FR`.
+///
 /// # Errors
 ///
-/// Returns [`ZkVerifyError`] if a required point is at infinity, the public
-/// input count mismatches `vk.ic`, or any public input is non-canonical.
+/// Returns [`ZkVerifyError`] if a required point is at infinity, any point is
+/// off-curve or outside the prime-order subgroup, the public input count
+/// mismatches `vk.ic`, or any public input is non-canonical.
 pub fn verify_groth16_bn254_parsed(
   vk: &Groth16VerifyingKey,
   proof: &Groth16Proof,
@@ -323,6 +361,18 @@ pub fn verify_groth16_bn254_parsed(
       expected: expected_inputs,
       actual: public_inputs.len(),
     });
+  }
+
+  if !is_valid_g1(vk.alpha1)
+    || !is_valid_g2(vk.beta2)
+    || !is_valid_g2(vk.gamma2)
+    || !is_valid_g2(vk.delta2)
+    || !is_valid_g1(proof.a)
+    || !is_valid_g2(proof.b)
+    || !is_valid_g1(proof.c)
+    || !vk.ic.iter().copied().all(is_valid_g1)
+  {
+    return Err(ZkVerifyError::InvalidEncoding);
   }
 
   let mut vk_x = G1Projective::from(vk.ic[0]);
@@ -534,6 +584,95 @@ mod tests {
     trailing.push(0);
     assert_eq!(
       verify_groth16_bn254(&vk_bytes, &trailing, &inputs),
+      Err(ZkVerifyError::InvalidEncoding)
+    );
+  }
+
+  #[test]
+  fn rejects_g2_non_subgroup_and_off_curve_points_in_parsed_and_serialized() {
+    use ark_bn254::{Fq, Fq2};
+
+    let (vk, proof, inputs) = generate_trapdoor_proof(&[42, 1337]);
+    let Ok(vk_bytes) = vk.to_bytes() else {
+      panic!("vk serialization failed");
+    };
+
+    // Find a deterministic G2 point on the BN254 twist curve E'(Fq2) that is NOT
+    // in the prime-order subgroup (BN254 G2 has large cofactor h2 > 1).
+    let mut bad_g2: Option<G2Affine> = None;
+    for k in 1u64..1000 {
+      let x = Fq2::new(Fq::from(k), Fq::from(1u64));
+      if let Some(pt) = G2Affine::get_point_from_x_unchecked(x, false)
+        && pt.is_on_curve()
+        && !pt.is_in_correct_subgroup_assuming_on_curve()
+      {
+        bad_g2 = Some(pt);
+        break;
+      }
+    }
+    let Some(non_subgroup_g2) = bad_g2 else {
+      panic!("failed to construct non-subgroup G2 twist point");
+    };
+
+    // 1. Direct parsed verification MUST reject non-subgroup G2 proof point.
+    let bad_proof = Groth16Proof {
+      b: non_subgroup_g2,
+      ..proof
+    };
+    assert_eq!(
+      verify_groth16_bn254_parsed(&vk, &bad_proof, &inputs),
+      Err(ZkVerifyError::InvalidEncoding)
+    );
+
+    // 2. Compressed serialized verification MUST also reject non-subgroup G2 point.
+    let Ok(bad_proof_bytes) = bad_proof.to_bytes() else {
+      panic!("non-subgroup proof compression failed");
+    };
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &bad_proof_bytes, &inputs),
+      Err(ZkVerifyError::InvalidEncoding)
+    );
+
+    // 3. Direct parsed verification MUST reject non-subgroup G2 in VK (`delta2`).
+    let bad_vk = Groth16VerifyingKey {
+      delta2: non_subgroup_g2,
+      ..vk.clone()
+    };
+    assert_eq!(
+      verify_groth16_bn254_parsed(&bad_vk, &proof, &inputs),
+      Err(ZkVerifyError::InvalidEncoding)
+    );
+
+    // 4. Direct parsed verification MUST reject off-curve G1 point (`(1, 1)` is not on y^2 = x^3 + 3).
+    let off_curve_g1 = G1Affine::new_unchecked(Fq::from(1u64), Fq::from(1u64));
+    assert!(!off_curve_g1.is_on_curve());
+    let off_curve_proof = Groth16Proof {
+      a: off_curve_g1,
+      ..proof
+    };
+    assert_eq!(
+      verify_groth16_bn254_parsed(&vk, &off_curve_proof, &inputs),
+      Err(ZkVerifyError::InvalidEncoding)
+    );
+  }
+
+  #[test]
+  fn from_bytes_for_inputs_checks_ic_len_before_decompressing_points() {
+    // Construct a buffer with exact length for ic_len = 5 (4 public inputs),
+    // filled with invalid point bytes (0xFF). Checking against 2 inputs must
+    // short-circuit with PublicInputCountMismatch BEFORE point decompression.
+    let ic_len: u32 = 5;
+    let total_len = VK_HEADER_SIZE + (ic_len as usize) * G1_COMPRESSED_SIZE;
+    let mut bogus_vk = vec![0xFFu8; total_len];
+    bogus_vk[VK_HEADER_SIZE - 4..VK_HEADER_SIZE].copy_from_slice(&ic_len.to_le_bytes());
+
+    assert_eq!(
+      Groth16VerifyingKey::from_bytes_for_inputs(&bogus_vk, 2),
+      Err(ZkVerifyError::PublicInputCountMismatch { expected: 4, actual: 2 })
+    );
+    // When expected_inputs matches ic_len - 1, decompression runs and rejects the bogus points.
+    assert_eq!(
+      Groth16VerifyingKey::from_bytes_for_inputs(&bogus_vk, 4),
       Err(ZkVerifyError::InvalidEncoding)
     );
   }

@@ -1,7 +1,7 @@
 //! Noir / `UltraHonk` ACIR JSON exporter.
 //!
 //! Emits a canonical, strictly deterministic ACIR-compatible JSON document with
-//! `AssertZero`, `BlackBoxFuncCall::Range`, `BlackBoxFuncCall::Poseidon2Permutation`,
+//! `AssertZero`, `BlackBoxFuncCall::Range`, `BlackBoxFuncCall::CircomPoseidonBn254`,
 //! native signature black-box calls, and `Brillig` witness-hint blocks.
 
 use kda_pact_crypto::encode_base16;
@@ -9,14 +9,14 @@ use kda_pact_num::Integer;
 use serde_json::{Value, json};
 
 use crate::field::{POSEIDON_MAX_INPUTS, modulus_ref, neg_mod, parse_field_dec, pow2};
-use crate::ir::{CircuitIr, Gate, SigKind, WireId, ZkIrError};
+use crate::ir::{CircuitIr, FieldKind, Gate, SigKind, WireId, ZkIrError};
 
 /// Exports `circuit` into a deterministic ACIR-compatible [`serde_json::Value`].
 ///
 /// # Errors
 ///
 /// Returns [`ZkIrError`] if any gate contains invalid field literals, invalid
-/// bit widths, invalid Poseidon arity, or mismatched Merkle path lengths.
+/// bit widths, invalid Poseidon arity or field, or mismatched Merkle path lengths.
 pub fn export_acir_json(circuit: &CircuitIr) -> Result<Value, ZkIrError> {
   let mut exporter = AcirExporter::new(circuit);
   exporter.export_gates(circuit)?;
@@ -24,10 +24,12 @@ pub fn export_acir_json(circuit: &CircuitIr) -> Result<Value, ZkIrError> {
 }
 
 struct AcirExporter {
+  field: FieldKind,
   modulus: &'static Integer,
   neg_one: String,
   max_range_bits: u16,
   max_cmp_bits: u16,
+  max_div_bits: u16,
   next_witness: u32,
   opcodes: Vec<Value>,
   brillig_hints: Vec<Value>,
@@ -38,10 +40,12 @@ impl AcirExporter {
     let modulus = modulus_ref(circuit.field);
     let neg_one = neg_mod(&Integer::ONE, modulus).to_string();
     Self {
+      field: circuit.field,
       modulus,
       neg_one,
       max_range_bits: circuit.field.max_range_bits(),
       max_cmp_bits: circuit.field.max_cmp_bits(),
+      max_div_bits: circuit.field.max_div_bits(),
       next_witness: circuit.next_wire.max(1),
       opcodes: Vec::new(),
       brillig_hints: Vec::new(),
@@ -82,34 +86,40 @@ impl AcirExporter {
     }));
   }
 
-  fn push_brillig_hint(&mut self, kind: &str, inputs: &[u32], outputs: &[u32]) {
+  fn push_brillig_hint(&mut self, kind: &str, inputs: &[u32], constants: &[u32], outputs: &[u32]) {
     let id = self.brillig_hints.len();
     self.brillig_hints.push(json!({
       "id": id,
       "kind": kind,
       "inputs": inputs,
+      "constants": constants,
       "outputs": outputs,
     }));
     self.opcodes.push(json!({
       "Brillig": {
         "id": id,
         "inputs": inputs,
+        "constants": constants,
         "outputs": outputs,
       }
     }));
   }
 
-  fn push_poseidon_blackbox(&mut self, inputs: &[WireId], out: WireId) {
+  fn push_poseidon_blackbox(&mut self, inputs: &[WireId], out: WireId) -> Result<(), ZkIrError> {
+    if self.field != FieldKind::Bn254Fr {
+      return Err(ZkIrError::UnsupportedFieldForPoseidon { field: self.field });
+    }
     let input_ids: Vec<u32> = inputs.iter().map(|w| w.0).collect();
     self.opcodes.push(json!({
       "BlackBoxFuncCall": {
-        "Poseidon2Permutation": {
+        "CircomPoseidonBn254": {
           "inputs": input_ids,
           "outputs": [out.0],
           "len": inputs.len(),
         }
       }
     }));
+    Ok(())
   }
 
   fn export_gates(&mut self, circuit: &CircuitIr) -> Result<(), ZkIrError> {
@@ -149,10 +159,12 @@ impl AcirExporter {
       },
       Gate::Div { out, a, b } => {
         let b_inv = self.alloc_witness();
-        self.push_brillig_hint("field_inverse", &[b.0], &[b_inv.0]);
+        self.push_brillig_hint("field_inverse", &[b.0], &[], &[b_inv.0]);
         self.push_assert_zero(&[json!(["1", b.0, b_inv.0])], &[], &neg_one);
         self.push_assert_zero(&[json!(["1", out.0, b.0])], &[json!([neg_one, a.0])], "0");
       },
+      Gate::IntDiv { out, a, b, bits } => self.export_int_div_mod(*out, *a, *b, *bits, false)?,
+      Gate::Mod { out, a, b, bits } => self.export_int_div_mod(*out, *a, *b, *bits, true)?,
       Gate::AssertEq { a, b } => {
         self.push_assert_zero(&[], &[json!(["1", a.0]), json!([neg_one, b.0])], "0");
       },
@@ -190,7 +202,7 @@ impl AcirExporter {
         if inputs.is_empty() || inputs.len() > POSEIDON_MAX_INPUTS {
           return Err(ZkIrError::InvalidPoseidonArity { arity: inputs.len() });
         }
-        self.push_poseidon_blackbox(inputs, *out);
+        self.push_poseidon_blackbox(inputs, *out)?;
       },
       Gate::MerkleVerify {
         out,
@@ -211,10 +223,46 @@ impl AcirExporter {
     Ok(())
   }
 
+  fn export_int_div_mod(
+    &mut self,
+    out: WireId,
+    a: WireId,
+    b: WireId,
+    bits: u16,
+    is_mod: bool,
+  ) -> Result<(), ZkIrError> {
+    if bits == 0 || bits > self.max_div_bits {
+      return Err(ZkIrError::InvalidRangeBits {
+        bits,
+        max_bits: self.max_div_bits,
+      });
+    }
+    let neg_one = self.neg_one.clone();
+    self.push_range(a, bits);
+    self.push_range(b, bits);
+    let (q, r) = if is_mod {
+      (self.alloc_witness(), out)
+    } else {
+      (out, self.alloc_witness())
+    };
+    self.push_brillig_hint("int_div_mod", &[a.0, b.0], &[u32::from(bits)], &[q.0, r.0]);
+    self.push_range(q, bits);
+    self.push_range(r, bits);
+    let lt = self.alloc_witness();
+    self.export_less_than(lt, r, b, bits)?;
+    self.push_assert_zero(&[], &[json!(["1", lt.0])], &neg_one);
+    self.push_assert_zero(
+      &[json!(["1", q.0, b.0])],
+      &[json!(["1", r.0]), json!([neg_one, a.0])],
+      "0",
+    );
+    Ok(())
+  }
+
   fn export_is_zero(&mut self, out: WireId, x: WireId) {
     let neg_one = self.neg_one.clone();
     let inv = self.alloc_witness();
-    self.push_brillig_hint("is_zero_inverse", &[x.0], &[inv.0]);
+    self.push_brillig_hint("is_zero_inverse", &[x.0], &[], &[inv.0]);
     self.push_assert_zero(&[json!(["1", x.0, inv.0])], &[json!(["1", out.0])], &neg_one);
     self.push_assert_zero(&[json!(["1", x.0, out.0])], &[], "0");
   }
@@ -242,7 +290,7 @@ impl AcirExporter {
     self.push_range(b, bits);
     let low = self.alloc_witness();
     let top_bit = self.alloc_witness();
-    self.push_brillig_hint("less_than_split", &[a.0, b.0, u32::from(bits)], &[low.0, top_bit.0]);
+    self.push_brillig_hint("less_than_split", &[a.0, b.0], &[u32::from(bits)], &[low.0, top_bit.0]);
     self.push_range(low, bits);
     self.push_bool(top_bit);
     let two_n = pow2(bits);
@@ -270,6 +318,9 @@ impl AcirExporter {
     path_siblings: &[WireId],
     path_indices: &[WireId],
   ) -> Result<(), ZkIrError> {
+    if self.field != FieldKind::Bn254Fr {
+      return Err(ZkIrError::UnsupportedFieldForPoseidon { field: self.field });
+    }
     let depth_usize = usize::from(depth);
     if path_siblings.len() != depth_usize || path_indices.len() != depth_usize {
       return Err(ZkIrError::InvalidMerklePath {
@@ -302,7 +353,7 @@ impl AcirExporter {
         "0",
       );
       let next_cur = self.alloc_witness();
-      self.push_poseidon_blackbox(&[left, right], next_cur);
+      self.push_poseidon_blackbox(&[left, right], next_cur)?;
       cur = next_cur;
     }
     self.export_eq(out, cur, root);

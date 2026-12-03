@@ -99,11 +99,23 @@ impl FieldKind {
     }
   }
 
-  /// Maximum bit width allowed in a [`Gate::RangeCheck`].
+  /// Maximum bit width allowed in a [`Gate::RangeCheck`] (`2^bits < p`).
   #[must_use]
   pub const fn max_range_bits(self) -> u16 {
-    let _ = self;
-    254
+    match self {
+      Self::Bn254Fr => 253,
+      Self::Bls12_381Fr => 254,
+    }
+  }
+
+  /// Maximum safe bit width `n` for unsigned Euclidean division/modulo
+  /// (`2^(2n) < p` so `q * b + r` never wraps modulo `p`).
+  #[must_use]
+  pub const fn max_div_bits(self) -> u16 {
+    match self {
+      Self::Bn254Fr => 126,
+      Self::Bls12_381Fr => 127,
+    }
   }
 
   /// Corresponding [`CurveKind`] from `kda-pact-target`.
@@ -217,6 +229,22 @@ pub enum Gate {
   /// Field division `out = a * b^{-1} (mod p)` (requires `b != 0`; callers in
   /// conditional paths must pass a path-guarded `b_safe`).
   Div { out: WireId, a: WireId, b: WireId },
+  /// Unsigned `bits`-bit Euclidean integer division: `out = floor(a / b)` with
+  /// `q * b + r == a`, `0 <= r < b`, and `0 <= a, b, q, r < 2^bits`.
+  IntDiv {
+    out: WireId,
+    a: WireId,
+    b: WireId,
+    bits: u16,
+  },
+  /// Unsigned `bits`-bit Euclidean remainder: `out = a mod b` with
+  /// `q * b + r == a`, `0 <= r < b`, and `0 <= a, b, q, r < 2^bits`.
+  Mod {
+    out: WireId,
+    a: WireId,
+    b: WireId,
+    bits: u16,
+  },
   /// Constrains `a == b`.
   AssertEq { a: WireId, b: WireId },
   /// Constrains `x * (x - 1) == 0`.
@@ -396,6 +424,8 @@ pub struct CircuitIr {
   pub public_inputs: Vec<PublicInput>,
   pub witnesses: Vec<WitnessInput>,
   pub outputs: Vec<WireId>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub disclosed: Vec<WireId>,
   pub gates: Vec<Gate>,
   pub next_wire: u32,
 }
@@ -410,6 +440,7 @@ impl CircuitIr {
       public_inputs: Vec::new(),
       witnesses: Vec::new(),
       outputs: Vec::new(),
+      disclosed: Vec::new(),
       gates: Vec::new(),
       next_wire: 1,
     }
@@ -567,6 +598,10 @@ fn check_range(val: &Integer, bits: u16, max_bits: u16, gate_index: usize) -> Re
   Ok(())
 }
 
+#[expect(
+  clippy::too_many_lines,
+  reason = "single flat dispatch table over every CircuitIr Gate variant"
+)]
 fn eval_gate(
   gate: &Gate,
   gate_index: usize,
@@ -597,6 +632,30 @@ fn eval_gate(
       let inv = inv_mod(vb, modulus).ok_or(ZkIrError::DivisionByZero { gate_index })?;
       let val = mul_mod(va, &inv, modulus);
       set_wire(wires, *out, val)
+    },
+    Gate::IntDiv { out, a, b, bits } => {
+      let va = get_wire(wires, *a)?;
+      let vb = get_wire(wires, *b)?;
+      let max_div = field.max_div_bits();
+      check_range(va, *bits, max_div, gate_index)?;
+      check_range(vb, *bits, max_div, gate_index)?;
+      if vb.is_zero() {
+        return Err(ZkIrError::DivisionByZero { gate_index });
+      }
+      let (q, _) = va.quot_rem(vb).ok_or(ZkIrError::DivisionByZero { gate_index })?;
+      set_wire(wires, *out, q)
+    },
+    Gate::Mod { out, a, b, bits } => {
+      let va = get_wire(wires, *a)?;
+      let vb = get_wire(wires, *b)?;
+      let max_div = field.max_div_bits();
+      check_range(va, *bits, max_div, gate_index)?;
+      check_range(vb, *bits, max_div, gate_index)?;
+      if vb.is_zero() {
+        return Err(ZkIrError::DivisionByZero { gate_index });
+      }
+      let (_, r) = va.quot_rem(vb).ok_or(ZkIrError::DivisionByZero { gate_index })?;
+      set_wire(wires, *out, r)
     },
     Gate::AssertEq { a, b } => {
       let va = get_wire(wires, *a)?;

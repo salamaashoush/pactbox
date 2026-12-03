@@ -288,3 +288,93 @@ fn target_only_model_blocks_omit_verify_codelens_while_smt_models_keep_it() {
 
   c.shutdown();
 }
+
+#[test]
+fn multiline_defun_and_field_write_quick_fix_produce_valid_pact_and_skip_implicit_sinks() {
+  let src = "\
+(module multi_fix g
+  (defcap g () true)
+  (defschema row v:integer)
+  (deftable pub:{row})
+
+  (defun multi-return:integer (secret:integer)
+    @model [(witness secret)]
+    (let ((x:integer (+ secret 1)))
+      x))
+
+  (defun field-write:bool (secret:integer)
+    @model [(witness secret)]
+    (insert pub \"k\" {\"v\": secret})
+    true)
+
+  (defun implicit-sink:bool (secret:integer)
+    @model [(witness secret)]
+    (if (> secret 0)
+      (insert pub \"k\" {\"v\": 1})
+      \"ok\")
+    true))
+";
+  let root = workspace("zk-multiline-quickfix", &[]);
+  let mut c = Client::start(root);
+  c.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+    settings: json!({"pact": {"target": "kadena-zk"}}),
+  });
+  let uri = c.open("multi_fix.pact", src);
+  let ds = c.diagnostics(&uri);
+
+  let ret_diag = ds
+    .iter()
+    .find(|d| code_of(d) == "zk-taint-leak" && d.message.contains("multi-return"))
+    .unwrap_or_else(|| panic!("expected multi-return taint leak: {ds:#?}"));
+  let ret_fixes = quick_fixes(&mut c, &uri, ret_diag);
+  let ret_wrap = ret_fixes
+    .iter()
+    .find(|a| a.title == "Wrap in (zk.disclose ...)")
+    .unwrap_or_else(|| panic!("expected quick-fix for tail return expr: {ret_fixes:#?}"));
+  let after_ret = applied(src, &uri, ret_wrap);
+  assert!(
+    after_ret.contains("(zk.disclose x)"),
+    "expected tail expr `x` wrapped, never `(defun ...)`: \n{after_ret}"
+  );
+  assert!(
+    !after_ret.contains("(zk.disclose (defun"),
+    "must NEVER wrap defun in zk.disclose: \n{after_ret}"
+  );
+  let parsed_ret = kda_pact_syntax::parse(&after_ret, kda_pact_syntax::Entry::Program);
+  assert!(
+    parsed_ret.errors.is_empty(),
+    "quick-fix output must parse with zero syntax errors: {:?}",
+    parsed_ret.errors
+  );
+
+  let field_diag = ds
+    .iter()
+    .find(|d| code_of(d) == "zk-taint-leak" && d.message.contains("public field `v`"))
+    .unwrap_or_else(|| panic!("expected object field write taint leak: {ds:#?}"));
+  let field_fixes = quick_fixes(&mut c, &uri, field_diag);
+  let field_wrap = field_fixes
+    .iter()
+    .find(|a| a.title == "Wrap in (zk.disclose ...)")
+    .unwrap_or_else(|| panic!("expected quick-fix for object field value: {field_fixes:#?}"));
+  let after_field = applied(src, &uri, field_wrap);
+  assert!(
+    after_field.contains("{\"v\": (zk.disclose secret)}"),
+    "expected only field value wrapped, never `(insert ...)`: \n{after_field}"
+  );
+  assert!(
+    !after_field.contains("(zk.disclose (insert"),
+    "must NEVER wrap insert statement in zk.disclose: \n{after_field}"
+  );
+
+  let implicit_diag = ds
+    .iter()
+    .find(|d| code_of(d) == "zk-taint-leak" && d.message.contains("implicit control-flow"))
+    .unwrap_or_else(|| panic!("expected implicit-flow taint leak: {ds:#?}"));
+  let implicit_fixes = quick_fixes(&mut c, &uri, implicit_diag);
+  assert!(
+    !implicit_fixes.iter().any(|a| a.title == "Wrap in (zk.disclose ...)"),
+    "implicit control-flow leak must NOT offer Wrap in (zk.disclose ...): {implicit_fixes:#?}"
+  );
+
+  c.shutdown();
+}

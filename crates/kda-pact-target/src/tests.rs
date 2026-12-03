@@ -11,8 +11,8 @@ use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
 use crate::meta::{TableAdt, TableRole, ZkSystem, is_target_directive, parse_module_meta, validate_module_for_target};
 use crate::profile::{
-  CurveKind, DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_META_SYNTAX, DIAG_ZK_TAINT_LEAK, NumericModel, StorageModel, TargetId,
-  TargetRegistry, kadena_profile, kadena_zk_profile, midnight_profile, zk_circuit_profile,
+  CurveKind, DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_META_SYNTAX, DIAG_ZK_TAINT_LEAK, DIAG_ZK_UNBOUNDED, NumericModel,
+  StorageModel, TargetId, TargetRegistry, kadena_profile, kadena_zk_profile, midnight_profile, zk_circuit_profile,
 };
 use crate::stdlib::{ZK_MODULE_NAME, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, module_needs_zk_stdlib, module_uses_zk};
 use crate::taint::analyze_taint;
@@ -580,4 +580,524 @@ fn module_uses_zk_ignores_comments_and_strings() {
   assert!(module_uses_zk(
     "(module m g (use zk) (defcap g () true) (defun f () (witness 'x)))"
   ));
+  assert!(module_uses_zk(
+    "(module m g (use ; comment\n zk) (defcap g () true) (defun f () (witness 'x)))"
+  ));
+  assert!(module_uses_zk(
+    "(module m g ( ; c1\n use;c2\n zk) (defcap g () true) (defun f () (witness 'x)))"
+  ));
+}
+
+#[test]
+fn taint_catches_closure_and_higher_order_combinator_leaks() {
+  let mut loader = TestLoader::with_zk();
+  let src = r#"
+    (module ho_leaks GOV
+      (defcap GOV () true)
+      (defschema row v:integer)
+      (deftable pub:{row})
+
+      (defun closure-sink:bool ()
+        (let ((s:integer (zk.witness 's))
+              (f (lambda (x:integer) (insert pub "k" {"v": x}))))
+          (f s)
+          true))
+
+      (defun compose-sink:bool ()
+        (let ((s:integer (zk.witness 's))
+              (id (lambda (x:integer) x))
+              (sink (lambda (y:integer) (insert pub "k" {"v": y}))))
+          (compose id sink s)
+          true))
+
+      (defun partial-compose-sink:bool ()
+        (let ((s:integer (zk.witness 's))
+              (pipe (compose (lambda (x:integer) (+ x 1))
+                             (lambda (y:integer) (insert pub "k" {"v": y})))))
+          (pipe s)
+          true))
+
+      (defun combinator-pred-leak:bool ()
+        (let ((obj {"pub": 1, "priv": (zk.witness 's)}))
+          (and? (where "pub" (> 0)) (where "priv" (> 0)) obj)))
+
+      (defun notq-pred-leak:bool ()
+        (let ((obj {"priv": (zk.witness 's)}))
+          (not? (where "priv" (> 0)) obj)))
+    )
+  "#;
+  let module = loader.load_module("ho_leaks.pact", src);
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+  let diags = analyze_taint(&module, &meta, &kadena_zk_profile());
+
+  let count = diags.iter().filter(|d| d.code == DIAG_ZK_TAINT_LEAK).count();
+  assert!(
+    count >= 5,
+    "expected at least 5 leaks across closure/compose/and?/not?, got {count}: {diags:?}"
+  );
+  assert!(diags.iter().any(|d| d.message.contains("combinator-pred-leak")));
+  assert!(diags.iter().any(|d| d.message.contains("notq-pred-leak")));
+}
+
+#[test]
+fn taint_catches_select_select_with_fields_and_fold_db_private_schema_leaks() {
+  let mut loader = TestLoader::with_zk();
+  let src = r#"
+    (module db_leaks GOV
+      (defcap GOV () true)
+      (defschema mixed
+        @model [(private secret) (public pub-val)]
+        secret:integer
+        pub-val:integer)
+      (deftable tbl:{mixed})
+      (defschema out v:integer)
+      (deftable sink:{out})
+
+      (defun leak-select:[object{mixed}] ()
+        (select tbl (constantly true)))
+
+      (defun leak-select-pred:[object{mixed}] ()
+        (select tbl ["pub-val"] (where "secret" (> 0))))
+
+      (defun clean-select-pub:[object{mixed}] ()
+        (select tbl ["pub-val"] (where "pub-val" (> 0))))
+
+      (defun leak-fold-db-consumer:[string] ()
+        (fold-db tbl
+          (lambda (k:string r:object{mixed}) (> (at "secret" r) 0))
+          (lambda (k:string r:object{mixed}) (insert sink k {"v": 1}))))
+    )
+  "#;
+  let module = loader.load_module("db_leaks.pact", src);
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+  let diags = analyze_taint(&module, &meta, &kadena_zk_profile());
+
+  assert!(
+    diags.iter().any(|d| d.message.contains("leak-select`")),
+    "expected select return leak: {diags:?}"
+  );
+  assert!(
+    diags.iter().any(|d| d.message.contains("leak-select-pred")),
+    "expected select-with-fields private predicate leak: {diags:?}"
+  );
+  assert!(
+    !diags.iter().any(|d| d.message.contains("clean-select-pub")),
+    "select-with-fields on public field + public predicate must not false-positive: {diags:?}"
+  );
+  assert!(
+    diags.iter().any(|d| d.message.contains("write to public table `sink`")),
+    "expected fold-db consumer implicit-flow sink leak: {diags:?}"
+  );
+}
+
+#[test]
+fn taint_catches_unmanaged_defcap_body_and_external_module_calls() {
+  let mut loader = TestLoader::with_zk();
+  let ext_src = r"
+    (module ext GOV
+      (defcap GOV () true)
+      (defun publish:integer (x:integer) x)
+      (defun ping:integer () 1)
+    )
+  ";
+  let _ = loader.load_module("ext.pact", ext_src);
+
+  let src = r#"
+    (module cap_ext_leaks GOV
+      (defcap GOV () true)
+      (defschema row v:integer)
+      (deftable pub:{row})
+
+      (defcap UNMANAGED_SINK (x:integer)
+        (insert pub "k" {"v": x})
+        true)
+
+      (defun leak-via-unmanaged-cap:bool ()
+        (with-capability (UNMANAGED_SINK (zk.witness 's))
+          true))
+
+      (defun leak-via-ext-arg:integer ()
+        (ext.publish (zk.witness 's))
+        1)
+
+      (defun leak-via-ext-pc:integer ()
+        (if (> (zk.witness 's) 0)
+          (ext.ping)
+          0)
+        1)
+    )
+  "#;
+  let module = loader.load_module("cap_ext_leaks.pact", src);
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+  let diags = analyze_taint(&module, &meta, &kadena_zk_profile());
+
+  assert!(
+    diags.iter().any(|d| d.message.contains("UNMANAGED_SINK")),
+    "expected unmanaged defcap body leak: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.message.contains("argument 1 to external module call `ext.publish`")),
+    "expected external call arg leak: {diags:?}"
+  );
+  assert!(
+    diags.iter().any(|d| d
+      .message
+      .contains("external module call `ext.ping` (implicit control-flow)")),
+    "expected external call implicit-flow leak: {diags:?}"
+  );
+}
+
+#[test]
+fn taint_catches_try_enforce_implicit_flows_tainted_table_list_len_and_sink_builtins() {
+  let mut loader = TestLoader::with_zk();
+  let src = r#"
+    (module implicit_leaks GOV
+      (defcap GOV () true)
+      (defschema row v:integer)
+      (deftable pub1:{row})
+      (deftable pub2:{row})
+
+      (defun helper-enforce:bool (x:integer)
+        (enforce (> x 0) "bad"))
+
+      (defun leak-try-helper-enforce:integer ()
+        (try 0
+          (let ((_ (helper-enforce (zk.witness 's))))
+            1)))
+
+      (defun leak-try-branch-enforce:integer ()
+        (try 0
+          (if (> (zk.witness 's) 0)
+            (let ((_ (enforce false "boom"))) 1)
+            1)))
+
+      (defun leak-pub-read-under-pc:integer ()
+        (if (> (zk.witness 's) 0)
+          (at "v" (read pub1 "k"))
+          0)
+        1)
+
+      (defun leak-tainted-table-ref:bool ()
+        (let ((t (if (> (zk.witness 's) 0) pub1 pub2)))
+          (insert t "k" {"v": 1})
+          true))
+
+      (defun leak-private-list-len-map:bool ()
+        (let ((s:integer (zk.witness 's)))
+          (let ((xs:[integer] (filter (lambda (x:integer) (> x s)) [1 2 3])))
+            (map (lambda (x:integer) (insert pub1 "k" {"v": 1})) xs)
+            true)))
+
+      (defun leak-sink-builtins:bool ()
+        (let ((s:string (zk.witness 's))
+              (g:guard (zk.witness 'g)))
+          (enforce-keyset s)
+          (enforce-guard g)
+          (enforce-verifier s)
+          (define-keyset s g)
+          (define-namespace s g g)
+          (verify-spv s {})
+          (static-redeploy s)
+          true))
+    )
+  "#;
+  let module = loader.load_module("implicit_leaks.pact", src);
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+  let diags = analyze_taint(&module, &meta, &kadena_zk_profile());
+
+  for expected in [
+    "leak-try-helper-enforce",
+    "leak-try-branch-enforce",
+    "read from public table `pub1` (implicit control-flow)",
+    "table reference",
+    "write to public table `pub1` (implicit control-flow)",
+    "argument to `enforce-keyset`",
+    "argument to `enforce-guard`",
+    "argument to `enforce-verifier`",
+    "argument to `define-keyset`",
+    "argument to `define-namespace`",
+    "argument to `verify-spv`",
+    "argument to `static-redeploy`",
+  ] {
+    assert!(
+      diags.iter().any(|d| d.message.contains(expected)),
+      "expected diagnostic containing `{expected}`, got: {diags:?}"
+    );
+  }
+}
+
+#[test]
+fn taint_scc_reverse_topological_order_handles_deep_call_chain() {
+  let mut loader = TestLoader::with_zk();
+  // 20-function chain exceeds MAX_FIXPOINT_ITERS (16); reverse-topological SCC
+  // order converges in 1 pass instead of truncating optimistically.
+  let mut body = String::from(
+    "(module deep_chain GOV\n  (defcap GOV () true)\n  (defschema row v:integer)\n  (deftable pub:{row})\n",
+  );
+  body.push_str("  (defun f0:integer (x:integer) (insert pub \"k\" {\"v\": x}) x)\n");
+  for i in 1..=20 {
+    use std::fmt::Write as _;
+    let _ = writeln!(body, "  (defun f{i}:integer (x:integer) (f{} x))", i - 1);
+  }
+  body.push_str("  (defun entry:integer () (f20 (zk.witness 'deep)) 1)\n)\n");
+
+  let module = loader.load_module("deep_chain.pact", &body);
+  let (meta, _) = parse_module_meta(&module);
+  let diags = analyze_taint(&module, &meta, &kadena_zk_profile());
+  assert!(
+    diags.iter().any(|d| d.message.contains("f20")),
+    "expected 20-deep call chain leak to be caught: {diags:?}"
+  );
+}
+
+#[test]
+fn taint_tracks_defpact_yield_to_resume_with_field_sensitivity() {
+  let mut loader = TestLoader::with_zk();
+  let src = r#"
+    (module pact_flow GOV
+      (defcap GOV () true)
+      (defpact leak-resume ()
+        (step
+          (let ((s:integer (zk.witness 's)))
+            (yield {"secret": s, "pub": 42}))
+          @model [(private)])
+        (step
+          (resume { "secret" := x } x)))
+
+      (defpact clean-resume ()
+        (step
+          (let ((s:integer (zk.witness 's)))
+            (yield {"secret": s, "pub": 42}))
+          @model [(private)])
+        (step
+          (resume { "pub" := p } p)))
+    )
+  "#;
+  let module = loader.load_module("pact_flow.pact", src);
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+  let diags = analyze_taint(&module, &meta, &kadena_zk_profile());
+
+  assert!(
+    diags.iter().any(|d| d.message.contains("leak-resume[1]")),
+    "expected resumed secret in step 1 to leak: {diags:?}"
+  );
+  assert!(
+    !diags.iter().any(|d| d.message.contains("clean-resume[1]")),
+    "resuming public sibling field in step 1 must not false-positive: {diags:?}"
+  );
+}
+
+#[test]
+fn taint_preserves_object_precision_for_take_drop_helpers_and_isolated_param_blame() {
+  let mut loader = TestLoader::with_zk();
+  let src = r#"
+    (module precision GOV
+      (defcap GOV () true)
+      (defschema row v:integer)
+      (deftable pub:{row})
+
+      (defun ok-take:object ()
+        (let ((obj {"pub": 1, "priv": (zk.witness 's)}))
+          (take ["pub"] obj)))
+
+      (defun ok-drop:object ()
+        (let ((obj {"pub": 1, "priv": (zk.witness 's)}))
+          (drop ["priv"] obj)))
+
+      (defun leak-take:object ()
+        (let ((obj {"pub": 1, "priv": (zk.witness 's)}))
+          (take ["priv"] obj)))
+
+      (defun id-obj:object (o:object) o)
+
+      (defun wrap-obj:object (x:integer)
+        {"pub": 7, "priv": x})
+
+      (defun ok-via-id:integer ()
+        (let ((obj {"pub": 1, "priv": (zk.witness 's)}))
+          (at "pub" (id-obj obj))))
+
+      (defun ok-via-wrap:integer ()
+        (at "pub" (wrap-obj (zk.witness 's))))
+
+      (defun internal-leaker:integer (unused:integer)
+        (insert pub "k" {"v": (zk.witness 'internal)})
+        1)
+
+      (defun caller-of-internal-leaker:integer ()
+        (internal-leaker (zk.witness 'caller-secret)))
+    )
+  "#;
+  let module = loader.load_module("precision.pact", src);
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+  let diags = analyze_taint(&module, &meta, &kadena_zk_profile());
+
+  assert!(!diags.iter().any(|d| d.message.contains("ok-take")), "{diags:?}");
+  assert!(!diags.iter().any(|d| d.message.contains("ok-drop")), "{diags:?}");
+  assert!(diags.iter().any(|d| d.message.contains("leak-take")), "{diags:?}");
+  assert!(!diags.iter().any(|d| d.message.contains("ok-via-id")), "{diags:?}");
+  assert!(!diags.iter().any(|d| d.message.contains("ok-via-wrap")), "{diags:?}");
+  // `caller-of-internal-leaker` passes `caller-secret` to `unused` param; it
+  // must NOT be falsely blamed for `internal-leaker`'s own internal witness.
+  assert!(
+    !diags.iter().any(|d| d.message.contains("caller-secret")),
+    "must not falsely blame unrelated parameter for callee's internal witness: {diags:?}"
+  );
+  assert!(
+    diags.iter().any(|d| d.message.contains("zk.witness('internal)")),
+    "callee's own internal witness leak must still be reported: {diags:?}"
+  );
+}
+
+#[test]
+fn taint_pinpoints_tail_expr_and_object_field_spans_and_wrappable_flag() {
+  let mut loader = TestLoader::with_zk();
+  let src = r#"(module spans GOV
+  (defcap GOV () true)
+  (defschema row v:integer)
+  (deftable pub:{row})
+  (defun ret-tail:integer (secret:integer)
+    @model [(witness secret)]
+    (let ((x:integer (+ secret 1)))
+      x))
+  (defun write-field:bool (secret:integer)
+    @model [(witness secret)]
+    (insert pub "k" {"v": secret})
+    true)
+  (defun implicit-write:bool (secret:integer)
+    @model [(witness secret)]
+    (if (> secret 0)
+      (insert pub "k" {"v": 1})
+      "ok")
+    true)
+)"#;
+  let module = loader.load_module("spans.pact", src);
+  let (meta, _) = parse_module_meta(&module);
+  let diags = analyze_taint(&module, &meta, &kadena_zk_profile());
+
+  let ret_diag = diags
+    .iter()
+    .find(|d| d.message.contains("ret-tail"))
+    .unwrap_or_else(|| panic!("missing ret-tail diag: {diags:?}"));
+  assert!(ret_diag.wrappable_value);
+  let ret_span = ret_diag.span.as_ref().unwrap_or_else(|| panic!("missing span"));
+  assert_eq!(ret_span.start.line, 7); // points to `x`, not `(defun ...)` or `(let ...)`
+
+  let field_diag = diags
+    .iter()
+    .find(|d| d.message.contains("public field `v`"))
+    .unwrap_or_else(|| panic!("missing field diag: {diags:?}"));
+  assert!(field_diag.wrappable_value);
+  let field_span = field_diag.span.as_ref().unwrap_or_else(|| panic!("missing span"));
+  assert_eq!(field_span.start.line, 10);
+  // Column points to `secret` inside `{"v": secret}`, not `(insert ...)` (col 4).
+  assert!(
+    field_span.start.col > 20,
+    "expected field value span, got {field_span:?}"
+  );
+
+  let imp_diag = diags
+    .iter()
+    .find(|d| d.message.contains("implicit control-flow"))
+    .unwrap_or_else(|| panic!("missing implicit diag: {diags:?}"));
+  assert!(!imp_diag.wrappable_value);
+}
+
+#[test]
+fn meta_validates_typos_conflicts_braces_and_transitive_unbounded_scans() {
+  let mut loader = TestLoader::with_zk();
+  let typo_src = r"
+    (module meta_checks GOV
+      @model [
+        (private-table missing_tbl)
+      ]
+      (defcap GOV () true)
+      (defschema s
+        @model [(private missing_field)]
+        real_field:integer)
+      (deftable real_tbl:{s})
+      (defun fn-conflict:integer (x:integer)
+        @model [(private x) (public x) (witness nonexistent_param)]
+        x)
+      (defun bad-braces:integer (x:integer)
+        @model [(circuit-bound { 'max-steps: 10 )]
+        x)
+    )
+  ";
+  let typo_mod = loader.load_module("meta_checks.pact", typo_src);
+  let (_, diags) = parse_module_meta(&typo_mod);
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_META_SYNTAX && d.message.contains("missing_tbl")),
+    "expected unknown table diag: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_META_SYNTAX && d.message.contains("missing_field")),
+    "expected unknown schema field diag: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_META_SYNTAX && d.message.contains("nonexistent_param")),
+    "expected unknown param diag: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_META_SYNTAX && d.message.contains("cannot be both `private`/`witness` and `public`")),
+    "expected private/public param conflict diag: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_META_SYNTAX && d.message.contains("unclosed `{`")),
+    "expected unclosed brace diag: {diags:?}"
+  );
+
+  // Transitive unbounded table scan via unannotated helper and defcap.
+  let unbounded_src = r"
+    (module transitive_unbounded GOV
+      (defcap GOV () true)
+      (defschema s v:integer)
+      (deftable t:{s})
+
+      (defcap SCAN_CAP ()
+        (let ((_ (keys t))) true))
+
+      (defun unannotated-helper:[object{s}] ()
+        (with-capability (SCAN_CAP)
+          (select t (constantly true))))
+
+      (defun zk-entry:[object{s}] ()
+        @model [(zk)]
+        (unannotated-helper))
+    )
+  ";
+  let unbounded_mod = loader.load_module("transitive_unbounded.pact", unbounded_src);
+  let (meta, meta_diags) = parse_module_meta(&unbounded_mod);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+  let val_diags = validate_module_for_target(&unbounded_mod, &meta, &kadena_zk_profile());
+  assert!(
+    val_diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_UNBOUNDED && d.message.contains("`select`")),
+    "expected transitive unbounded `select` in unannotated helper: {val_diags:?}"
+  );
+  assert!(
+    val_diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_UNBOUNDED && d.message.contains("`keys`")),
+    "expected transitive unbounded `keys` in defcap: {val_diags:?}"
+  );
 }

@@ -18,8 +18,11 @@
 //! 8. Both `verify-proof:bool` and `enforce-proof:bool` entry points.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
-use crate::prover::{G1Coords, VerifyingKeyCoords};
+use kda_pact_num::Integer;
+
+use crate::prover::{G1Coords, G2Coords, VerifyingKeyCoords, ZkKadenaError};
 
 /// Exact BN254 (`alt_bn128`) base field prime modulus `Fq`.
 pub const BN254_FQ_DEC: &str = "21888242871839275222246405745257275088696311157297823662689037894645226208583";
@@ -27,16 +30,119 @@ pub const BN254_FQ_DEC: &str = "218882428718392752222464057452572750886963111572
 /// Exact BN254 (`alt_bn128`) scalar field prime modulus `Fr`.
 pub const BN254_FR_DEC: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
 
-fn zero_g1() -> G1Coords {
-  G1Coords {
-    x: "0".to_owned(),
-    y: "0".to_owned(),
+static BN254_FQ_INT: LazyLock<Integer> = LazyLock::new(|| Integer::parse(BN254_FQ_DEC).unwrap_or(Integer::ZERO));
+
+fn is_valid_pact_ident_segment(seg: &str) -> bool {
+  let mut chars = seg.chars();
+  let Some(first) = chars.next() else {
+    return false;
+  };
+  let valid_start = first.is_ascii_alphabetic() || first == '_';
+  let valid_rest = chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+  valid_start && valid_rest
+}
+
+fn validate_module_name(module_name: &str) -> Result<(), ZkKadenaError> {
+  if module_name.is_empty() || module_name.len() > 128 {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "invalid Pact module name `{module_name}`"
+    )));
   }
+  let mut parts = module_name.split('.');
+  let valid = match (parts.next(), parts.next(), parts.next()) {
+    (Some(single), None, None) => is_valid_pact_ident_segment(single),
+    (Some(ns), Some(name), None) => is_valid_pact_ident_segment(ns) && is_valid_pact_ident_segment(name),
+    _ => false,
+  };
+  if !valid {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "invalid Pact module name `{module_name}`"
+    )));
+  }
+  Ok(())
 }
 
 fn is_keyset_governance(governance: &str) -> bool {
-  let trimmed = governance.trim();
-  trimmed.starts_with('"') || trimmed.starts_with('\'')
+  governance.starts_with('"') || governance.starts_with('\'')
+}
+
+fn validate_governance(governance: &str) -> Result<(), ZkKadenaError> {
+  if governance.is_empty() || governance.len() > 128 || governance != governance.trim() {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "invalid Pact governance specifier `{governance}`"
+    )));
+  }
+  if let Some(inner) = governance.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+    if inner.is_empty()
+      || !inner
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+      return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+        "invalid quoted keyset governance `{governance}`"
+      )));
+    }
+    return Ok(());
+  }
+  if let Some(inner) = governance.strip_prefix('\'') {
+    if inner.is_empty()
+      || !inner
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+      return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+        "invalid symbol keyset governance `{governance}`"
+      )));
+    }
+    return Ok(());
+  }
+  if !is_valid_pact_ident_segment(governance) {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "invalid governance capability identifier `{governance}`"
+    )));
+  }
+  Ok(())
+}
+
+fn parse_canonical_fq(coord: &str, label: &str) -> Result<Integer, ZkKadenaError> {
+  if coord.is_empty() || !coord.bytes().all(|b| b.is_ascii_digit()) {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "invalid decimal coordinate for {label}: `{coord}`"
+    )));
+  }
+  let val = Integer::parse(coord).ok_or_else(|| {
+    ZkKadenaError::InvalidVerifierConfig(format!("failed to parse coordinate for {label}: `{coord}`"))
+  })?;
+  if val.signum() < 0 || val >= *BN254_FQ_INT {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "coordinate for {label} is outside canonical BN254 Fq"
+    )));
+  }
+  Ok(val)
+}
+
+fn validate_g1(pt: &G1Coords, label: &str, allow_infinity: bool) -> Result<(), ZkKadenaError> {
+  let x = parse_canonical_fq(&pt.x, label)?;
+  let y = parse_canonical_fq(&pt.y, label)?;
+  if !allow_infinity && x.is_zero() && y.is_zero() {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "verifying key point {label} must not be the point at infinity"
+    )));
+  }
+  Ok(())
+}
+
+fn validate_g2(pt: &G2Coords, label: &str) -> Result<(), ZkKadenaError> {
+  let x0 = parse_canonical_fq(&pt.x[0], label)?;
+  let x1 = parse_canonical_fq(&pt.x[1], label)?;
+  let y0 = parse_canonical_fq(&pt.y[0], label)?;
+  let y1 = parse_canonical_fq(&pt.y[1], label)?;
+  if x0.is_zero() && x1.is_zero() && y0.is_zero() && y1.is_zero() {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "verifying key point {label} must not be the point at infinity"
+    )));
+  }
+  Ok(())
 }
 
 const VERIFIER_SCHEMAS: &str = "\
@@ -116,17 +222,45 @@ const VERIFIER_ENTRYPOINTS: &str = "\
 /// Emits a hardened pure-Pact 5.4.1 BN254 Groth16 verifier module for `vk` and
 /// `public_input_count`.
 ///
-/// If `governance` is a capability identifier (e.g., `"GOVERNANCE"`), a
-/// matching `(defcap <governance> () true)` is emitted so the module is
-/// immediately self-contained. If `governance` is a quoted keyset string
-/// (e.g., `"\"admin-keyset\""`), it is placed directly in the module header.
-#[must_use]
+/// If `governance` is a capability identifier (e.g., `"GOVERNANCE"`), an
+/// immutable `(defcap <governance> () (enforce false "Verifier module is immutable"))`
+/// capability is emitted by default so the verifier cannot be upgraded. If
+/// `governance` is a quoted keyset string (e.g., `"\"admin-keyset\""`), it is
+/// placed directly in the module header.
+///
+/// # Errors
+///
+/// Returns [`ZkKadenaError::InvalidVerifierConfig`] if `module_name` or
+/// `governance` is not a valid Pact identifier, if `vk.ic.len() !=
+/// public_input_count + 1`, if any of `alpha1`/`beta2`/`gamma2`/`delta2` is the
+/// point at infinity, or if any coordinate is non-canonical (`>= BN254_FQ`).
 pub fn emit_pact_groth16_verifier(
   module_name: &str,
   governance: &str,
   vk: &VerifyingKeyCoords,
   public_input_count: usize,
-) -> String {
+) -> Result<String, ZkKadenaError> {
+  validate_module_name(module_name)?;
+  validate_governance(governance)?;
+
+  let expected_ic_len = public_input_count
+    .checked_add(1)
+    .ok_or_else(|| ZkKadenaError::InvalidVerifierConfig("public_input_count overflow".to_owned()))?;
+  if vk.ic.len() != expected_ic_len {
+    return Err(ZkKadenaError::InvalidVerifierConfig(format!(
+      "verifying key IC length {} does not match public_input_count + 1 ({expected_ic_len})",
+      vk.ic.len()
+    )));
+  }
+
+  validate_g1(&vk.alpha1, "alpha1", false)?;
+  validate_g2(&vk.beta2, "beta2")?;
+  validate_g2(&vk.gamma2, "gamma2")?;
+  validate_g2(&vk.delta2, "delta2")?;
+  for (i, ic) in vk.ic.iter().enumerate() {
+    validate_g1(ic, &format!("ic[{i}]"), true)?;
+  }
+
   let mut out = String::with_capacity(4096);
 
   let _ = writeln!(out, "(module {module_name} {governance}");
@@ -137,7 +271,12 @@ pub fn emit_pact_groth16_verifier(
   out.push('\n');
 
   if !is_keyset_governance(governance) {
-    let _ = writeln!(out, "  (defcap {governance} () true)");
+    let _ = writeln!(out, "  (defcap {governance} ()");
+    let _ = writeln!(
+      out,
+      "    @doc \"Immutable verifier module: upgrades are permanently disabled.\""
+    );
+    let _ = writeln!(out, "    (enforce false \"Verifier module is immutable\"))");
     out.push('\n');
   }
 
@@ -169,9 +308,7 @@ pub fn emit_pact_groth16_verifier(
     vk.delta2.to_pact_literal()
   );
 
-  let zero = zero_g1();
-  for i in 0..=public_input_count {
-    let ic = vk.ic.get(i).unwrap_or(&zero);
+  for (i, ic) in vk.ic.iter().enumerate() {
     let _ = writeln!(
       out,
       "  (defconst VK_IC_{i}:object{{g1-point}} {})",
@@ -200,5 +337,5 @@ pub fn emit_pact_groth16_verifier(
   }
 
   out.push_str(VERIFIER_ENTRYPOINTS);
-  out
+  Ok(out)
 }

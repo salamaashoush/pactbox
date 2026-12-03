@@ -17,6 +17,11 @@ const DETERMINISTIC_RNG_DOMAIN: &[u8] = b"kda-pact-zk-kadena-rng-v1:";
 /// Works identically on native targets and `wasm32-unknown-unknown` (via
 /// `getrandom`'s `wasm_js` feature enabled in `kda-pact-crypto`) without
 /// requiring `getrandom 0.2`.
+///
+/// **Trusted-setup note**: Using [`Getrandom03Rng`] with [`crate::setup`]
+/// performs a **single-party** Groth16 setup (toxic waste exists in local memory
+/// during key generation). For production deployments, run a multi-party
+/// trusted-setup (MPC) ceremony to generate the verifying and proving keys.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Getrandom03Rng;
 

@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use kda_pact_ir::ModuleData;
 use kda_pact_repl::check::{
-  CheckOptions, DiagnosticKind, Disk, Host, ZkStdlibHost, analyze, analyze_parsed_with_target, analyze_with_target,
-  check,
+  CheckOptions, DiagnosticKind, Disk, Host, ZkStdlibHost, ZkStdlibMode, analyze, analyze_parsed_with_target,
+  analyze_with_target, check,
 };
-use kda_pact_repl::{Capture, Channel, Discard, Repl, ReplConfig, TestOutcome};
+use kda_pact_repl::{Capture, ChainsConfig, Channel, Discard, Repl, ReplConfig, TestOutcome};
 use kda_pact_syntax::{Entry, parse};
 use kda_pact_target::{DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_TAINT_LEAK, TargetId};
 use kda_pact_value::ModuleName;
@@ -54,7 +54,7 @@ fn zk_stdlib_evaluates_commit_disclose_and_survives_transactions() {
 (zk.commit 1 2)
 (rollback-tx)
 (begin-tx "post-rollback")
-(env-data {"secret": 99, "merkle-path": [7]})
+(env-data {"secret": 99, "merkle-path": [{"sibling": 7, "is-right": false}]})
 (expect "witness reads env-data" 99 (zk.witness "secret"))
 (expect "merkle-member verifies path" true (zk.merkle-member (hash-poseidon 10 7) 10))
 (expect "disclose after tx" 42 (zk.disclose 42))
@@ -264,5 +264,97 @@ fn target_aware_check_supports_allow_recursion_option() {
     allowed.target_diagnostics.is_empty(),
     "{:?}",
     allowed.target_diagnostics
+  );
+}
+
+#[test]
+fn zk_merkle_member_supports_right_children_and_rejects_missing_path() {
+  let config = ReplConfig {
+    zk_stdlib: true,
+    ..ReplConfig::default()
+  };
+  let mut repl = Repl::new(config, Discard);
+
+  // Left child, right child, and 2-level mixed (right then left) Merkle proofs.
+  let ok = repl.eval(
+    r#"(begin-tx "merkle-left-right")
+(env-data {"merkle-path": [{"sibling": 7, "is-right": true}]})
+(expect "right-child proof verifies (hash sib leaf)" true (zk.merkle-member (hash-poseidon 7 10) 10))
+(expect "right-child rejects swapped left-order root" false (zk.merkle-member (hash-poseidon 10 7) 10))
+(env-data {"merkle-path": [{"sibling": 3, "is-right": true}, {"sibling": 9, "is-right": false}]})
+(expect "2-level mixed right+left proof verifies" true
+  (zk.merkle-member (hash-poseidon (hash-poseidon 3 10) 9) 10))
+(commit-tx)"#,
+  );
+  assert!(ok.is_ok(), "merkle-member left/right eval failed: {ok:?}");
+  assert!(repl.failures().is_empty(), "failures: {:?}", repl.failures());
+
+  // Missing `merkle-path` MUST error (no silent `try []` fallback even when root == leaf!).
+  let missing = repl.eval(
+    r#"(begin-tx "merkle-missing")
+(env-data {})
+(zk.merkle-member 10 10)
+(commit-tx)"#,
+  );
+  assert!(
+    missing.is_err(),
+    "zk.merkle-member must fail when `merkle-path` is missing from env-data"
+  );
+}
+
+#[test]
+fn multi_chain_repl_seeds_zk_stdlib_on_every_chain() {
+  let config = ReplConfig {
+    zk_stdlib: true,
+    chains: Some(ChainsConfig::new(kda_pact_network::ChainGraph::pair())),
+    ..ReplConfig::default()
+  };
+  let mut repl = Repl::new(config, Discard);
+
+  let res = repl.eval(
+    r#"(env-chain-data {"chain-id": "0"})
+(begin-tx "chain-0-zk")
+(expect "zk works on chain 0" (hash-poseidon 1 2) (zk.commit 1 2))
+(commit-tx)
+(env-chain-data {"chain-id": "1"})
+(begin-tx "chain-1-zk")
+(expect "zk works on chain 1" (hash-poseidon 3 4) (zk.commit 3 4))
+(commit-tx)"#,
+  );
+  assert!(res.is_ok(), "multi-chain zk_stdlib failed: {res:?}");
+  assert!(repl.failures().is_empty(), "failures: {:?}", repl.failures());
+  assert_eq!(repl.results().len(), 2);
+}
+
+#[test]
+fn check_options_honors_explicit_zk_stdlib_false_and_auto_mode() {
+  const USER: &str = r#"(module zk-app G
+  (defcap G () true)
+  (defun reveal:integer ()
+    (zk.disclose (zk.witness "secret"))))"#;
+
+  // Explicit `zk_stdlib: false` must NOT inject `zk` even on a ZK target.
+  let disabled = CheckOptions {
+    zk_stdlib: false,
+    ..CheckOptions::for_target(TargetId::kadena_zk())
+  };
+  let res_disabled = analyze_with_target("zk-app.pact", USER, &Disk, None, &disabled);
+  assert!(
+    res_disabled
+      .analysis
+      .diagnostics
+      .iter()
+      .any(|d| matches!(d.kind, DiagnosticKind::NotChecked(_))),
+    "explicit zk_stdlib: false must not resolve virtual `zk`, got: {:?}",
+    res_disabled.analysis.diagnostics
+  );
+
+  // `ZkStdlibMode::Auto` resolves `zk` automatically when source references `zk.*`.
+  let auto = CheckOptions::default().with_zk_stdlib_mode(ZkStdlibMode::Auto);
+  let res_auto = analyze_with_target("zk-app.pact", USER, &Disk, None, &auto);
+  assert!(
+    res_auto.analysis.diagnostics.is_empty(),
+    "ZkStdlibMode::Auto should resolve virtual `zk`, got: {:?}",
+    res_auto.analysis.diagnostics
   );
 }

@@ -21,11 +21,12 @@ use kda_pact_target::{
 };
 use kda_pact_typecheck::{ModuleSource, check_module};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
-use kda_pact_verify::ff_audit::AuditOutcome;
-use kda_pact_zk_ir::{CircuitIr, FieldKind, Gate, lower_function, synthesize_r1cs_witness};
+use kda_pact_verify::ff_audit::{AuditError, AuditOutcome};
+use kda_pact_zk_ir::{CircuitIr, FieldKind, Gate, WireId, lower_function, synthesize_r1cs_witness};
 use kda_pact_zk_kadena::{
-  BN254_FQ_DEC, BN254_FR_DEC, DeterministicTestRng, Getrandom03Rng, KadenaZkBackend, ZkKadenaError, audit_circuit,
-  emit_circuit_audit_smtlib, emit_pact_groth16_verifier, emit_shielded_pool_module, prove, setup, verify_native,
+  ACTION_TRANSACT, ACTION_UNSHIELD, BN254_FQ_DEC, BN254_FR_DEC, DeterministicTestRng, G1Coords, G2Coords,
+  Getrandom03Rng, KadenaZkBackend, ZkKadenaError, audit_circuit, audit_witness_uniqueness, emit_circuit_audit_smtlib,
+  emit_pact_groth16_verifier, emit_shielded_pool_module, prove, setup, verify_native,
 };
 use num_bigint::{BigInt, BigUint};
 
@@ -174,20 +175,64 @@ fn assert_verifier_adversarial_cases(
 
   let adversarial_script = format!(
     "(begin-tx \"adversarial\")\n\
-     (expect \"enforce-proof succeeds on valid proof\" true (preimage-verifier.enforce-proof {proof_lit} [{commitment}]))\n\
-     (expect \"tampered public input returns false\" false (preimage-verifier.verify-proof {proof_lit} [{tampered_commitment}]))\n\
-     (expect-failure \"enforce-proof rejects tampered input\" \"Groth16 proof verification failed\" (preimage-verifier.enforce-proof {proof_lit} [{tampered_commitment}]))\n\
-     (expect \"input + BN254_FR aliasing attack rejected\" false (preimage-verifier.verify-proof {proof_lit} [{aliased_commitment}]))\n\
-     (expect-failure \"enforce-proof rejects input + BN254_FR aliasing\" \"Groth16 proof verification failed\" (preimage-verifier.enforce-proof {proof_lit} [{aliased_commitment}]))\n\
-     (expect \"negative public input rejected\" false (preimage-verifier.verify-proof {proof_lit} [-1]))\n\
-     (expect \"wrong public input count rejected\" false (preimage-verifier.verify-proof {proof_lit} [{commitment} 0]))\n\
-     (expect \"non-canonical G1 coordinate rejected\" false (preimage-verifier.verify-proof {non_canonical_proof_lit} [{commitment}]))\n\
-     (expect \"G2 unreduced polynomial arity != 2 rejected\" false (preimage-verifier.verify-proof {bad_g2_arity_proof_lit} [{commitment}]))\n\
+     (expect \"enforce-proof succeeds on valid proof\" true (preimage-verifier.enforce-proof {proof_lit} [{commitment} 1]))\n\
+     (expect \"tampered public input returns false\" false (preimage-verifier.verify-proof {proof_lit} [{tampered_commitment} 1]))\n\
+     (expect-failure \"enforce-proof rejects tampered input\" \"Groth16 proof verification failed\" (preimage-verifier.enforce-proof {proof_lit} [{tampered_commitment} 1]))\n\
+     (expect \"tampered output wire returns false\" false (preimage-verifier.verify-proof {proof_lit} [{commitment} 0]))\n\
+     (expect \"input + BN254_FR aliasing attack rejected\" false (preimage-verifier.verify-proof {proof_lit} [{aliased_commitment} 1]))\n\
+     (expect-failure \"enforce-proof rejects input + BN254_FR aliasing\" \"Groth16 proof verification failed\" (preimage-verifier.enforce-proof {proof_lit} [{aliased_commitment} 1]))\n\
+     (expect \"negative public input rejected\" false (preimage-verifier.verify-proof {proof_lit} [-1 1]))\n\
+     (expect \"wrong public input count rejected\" false (preimage-verifier.verify-proof {proof_lit} [{commitment}]))\n\
+     (expect \"non-canonical G1 coordinate rejected\" false (preimage-verifier.verify-proof {non_canonical_proof_lit} [{commitment} 1]))\n\
+     (expect \"G2 unreduced polynomial arity != 2 rejected\" false (preimage-verifier.verify-proof {bad_g2_arity_proof_lit} [{commitment} 1]))\n\
      (commit-tx)\n"
   );
   if let Err(err) = repl.eval(&adversarial_script) {
     panic!("adversarial verifier checks failed in kda-pact-repl:\n{err}");
   }
+}
+
+fn run_verifier_in_repl_with_gas_check(
+  verifier_src: &str,
+  bundle: &kda_pact_zk_kadena::Groth16ProofBundle,
+  commitment: &Integer,
+  tampered_commitment: &Integer,
+  aliased_commitment: &Integer,
+) {
+  let proof_lit = bundle.proof_coords.to_pact_literal();
+  let mut repl = Repl::new(ReplConfig::default().with_gas_report(), Capture::default());
+  let load_script = format!("(begin-tx \"deploy\")\n{verifier_src}\n(commit-tx)\n");
+  if let Err(err) = repl.eval(&load_script) {
+    panic!("loading emitted verifier in kda-pact-repl failed:\n{err}");
+  }
+
+  let gas_before = repl.milligas();
+  let verify_valid_script = format!(
+    "(begin-tx \"verify-valid\")\n\
+     (expect \"valid Groth16 proof verifies in Pact VM\" true (preimage-verifier.verify-proof {proof_lit} [{commitment} 1]))\n\
+     (commit-tx)\n"
+  );
+  if let Err(err) = repl.eval(&verify_valid_script) {
+    panic!("valid proof execution failed in kda-pact-repl:\n{err}");
+  }
+  let gas_after = repl.milligas();
+  let verify_gas = kda_pact_vm::gas::to_gas(gas_after.saturating_sub(gas_before));
+  println!("pure-Pact 5.4.1 Groth16 verify-proof table gas: {verify_gas}");
+  assert!(
+    verify_gas > 0 && verify_gas < 5_000,
+    "expected pure-Pact Groth16 verify-proof gas to be in (0, 5000), got {verify_gas} gas"
+  );
+
+  assert_verifier_adversarial_cases(
+    &mut repl,
+    &bundle.proof_coords,
+    commitment,
+    tampered_commitment,
+    aliased_commitment,
+  );
+
+  let failures = repl.failures();
+  assert!(failures.is_empty(), "REPL expectation failures: {failures:?}");
 }
 
 #[test]
@@ -240,7 +285,8 @@ fn e2e_groth16_poseidon_preimage_verified_in_pact_vm_and_native() {
     Ok(k) => k,
     Err(err) => panic!("Groth16 setup failed: {err}"),
   };
-  assert_eq!(keys.public_input_count, 1);
+  // Public wires: [commitment, aliased output wire (= 1)].
+  assert_eq!(keys.public_input_count, 2);
 
   let mut prove_rng = DeterministicTestRng::from_label(b"e2e-poseidon-preimage-prove");
   let bundle = match prove(&r1cs, &witness, &keys.pk, &mut prove_rng) {
@@ -249,30 +295,40 @@ fn e2e_groth16_poseidon_preimage_verified_in_pact_vm_and_native() {
   };
 
   // 3. Native verification through `kda_pact_crypto::zk_verify` (Chainweb Tier 2).
-  assert_eq!(
-    verify_native(&keys.vk, &bundle.proof, std::slice::from_ref(&commitment)),
-    Ok(true)
-  );
+  let valid_inputs = [commitment.clone(), Integer::ONE];
+  assert_eq!(verify_native(&keys.vk, &bundle.proof, &valid_inputs), Ok(true));
   let tampered_commitment = &commitment + &Integer::ONE;
   assert_eq!(
-    verify_native(&keys.vk, &bundle.proof, std::slice::from_ref(&tampered_commitment)),
+    verify_native(&keys.vk, &bundle.proof, &[tampered_commitment.clone(), Integer::ONE]),
+    Ok(false)
+  );
+  // Forging the return value (0 instead of 1) MUST also fail Groth16 verification!
+  assert_eq!(
+    verify_native(&keys.vk, &bundle.proof, &[commitment.clone(), Integer::ZERO]),
     Ok(false)
   );
   let scalar_field_mod = FieldKind::Bn254Fr.modulus();
   let aliased_commitment = &commitment + &scalar_field_mod;
   assert_eq!(
-    verify_native(&keys.vk, &bundle.proof, std::slice::from_ref(&aliased_commitment)),
+    verify_native(&keys.vk, &bundle.proof, &[aliased_commitment.clone(), Integer::ONE]),
     Err(ZkKadenaError::Verify(ZkVerifyError::NonCanonicalPublicInput {
       index: 0
     }))
   );
 
   // 4. Emit hardened pure-Pact 5.4.1 verifier module and typecheck it.
-  let verifier_src = emit_pact_groth16_verifier(
+  let verifier_src = match emit_pact_groth16_verifier(
     "preimage-verifier",
     "GOVERNANCE",
     &keys.vk_coords,
     keys.public_input_count,
+  ) {
+    Ok(src) => src,
+    Err(err) => panic!("emit_pact_groth16_verifier failed: {err}"),
+  };
+  assert!(
+    verifier_src.contains("Verifier module is immutable"),
+    "emitted verifier must default to immutable governance"
   );
   let mut tc_loader = TestLoader::default();
   let verifier_mod = tc_loader.load_module("preimage-verifier.pact", &verifier_src);
@@ -283,42 +339,14 @@ fn e2e_groth16_poseidon_preimage_verified_in_pact_vm_and_native() {
     tc_report.diagnostics
   );
 
-  // 5. Execute the emitted pure-Pact verifier directly inside `kda-pact-vm` / `kda-pact-repl`
-  //    with table gas metering enabled!
-  let proof_lit = bundle.proof_coords.to_pact_literal();
-  let mut repl = Repl::new(ReplConfig::default().with_gas_report(), Capture::default());
-  let load_script = format!("(begin-tx \"deploy\")\n{verifier_src}\n(commit-tx)\n");
-  if let Err(err) = repl.eval(&load_script) {
-    panic!("loading emitted verifier in kda-pact-repl failed:\n{err}");
-  }
-
-  let gas_before = repl.milligas();
-  let verify_valid_script = format!(
-    "(begin-tx \"verify-valid\")\n\
-     (expect \"valid Groth16 proof verifies in Pact VM\" true (preimage-verifier.verify-proof {proof_lit} [{commitment}]))\n\
-     (commit-tx)\n"
-  );
-  if let Err(err) = repl.eval(&verify_valid_script) {
-    panic!("valid proof execution failed in kda-pact-repl:\n{err}");
-  }
-  let gas_after = repl.milligas();
-  let verify_gas = kda_pact_vm::gas::to_gas(gas_after.saturating_sub(gas_before));
-  println!("pure-Pact 5.4.1 Groth16 verify-proof table gas: {verify_gas}");
-  assert!(
-    verify_gas > 0 && verify_gas < 5_000,
-    "expected pure-Pact Groth16 verify-proof gas to be in (0, 5000), got {verify_gas} gas"
-  );
-
-  assert_verifier_adversarial_cases(
-    &mut repl,
-    &bundle.proof_coords,
+  // 5. Execute the emitted pure-Pact verifier directly inside `kda-pact-vm` / `kda-pact-repl`.
+  run_verifier_in_repl_with_gas_check(
+    &verifier_src,
+    &bundle,
     &commitment,
     &tampered_commitment,
     &aliased_commitment,
   );
-
-  let failures = repl.failures();
-  assert!(failures.is_empty(), "REPL expectation failures: {failures:?}");
 }
 
 #[test]
@@ -350,38 +378,115 @@ fn getrandom03_rng_works_with_groth16_setup_and_prove() {
     Ok(b) => b,
     Err(err) => panic!("prove with Getrandom03Rng failed: {err}"),
   };
-  assert_eq!(verify_native(&keys.vk, &bundle.proof, &[Integer::from(49)]), Ok(true));
+  // Public wires: [y (=49), output sq (=49)].
+  assert_eq!(
+    verify_native(&keys.vk, &bundle.proof, &[Integer::from(49), Integer::from(49)]),
+    Ok(true)
+  );
+  // Forging output sq != 49 MUST fail!
+  assert_eq!(
+    verify_native(&keys.vk, &bundle.proof, &[Integer::from(49), Integer::from(50)]),
+    Ok(false)
+  );
 }
 
-#[test]
-fn shielded_pool_module_parses_lowers_typechecks_and_runs_in_pact_repl() {
-  // Build a real 3-public-input verifier module (`[root nullifier out-commitment]`)
-  // so `zk-shielded-pool` resolves and typechecks `<verifier>.enforce-proof` cleanly.
-  let mut dummy_circuit = CircuitIr::new("pool-tx", FieldKind::Bn254Fr);
-  let r = dummy_circuit.add_public_input("root", None);
-  let nf = dummy_circuit.add_public_input("nullifier", None);
-  let cm = dummy_circuit.add_public_input("out_commitment", None);
-  let sum = dummy_circuit.alloc_wire();
-  dummy_circuit.push_gate(Gate::Add { out: sum, a: r, b: nf });
-  let prod = dummy_circuit.alloc_wire();
-  dummy_circuit.push_gate(Gate::Mul {
-    out: prod,
-    a: sum,
-    b: cm,
-  });
-  dummy_circuit.outputs.push(prod);
+fn pact_hash_to_fr(s: &str) -> Integer {
+  let digest = kda_pact_crypto::blake2b_256(s.as_bytes());
+  let raw = BigUint::from_bytes_be(&digest);
+  let fr = Integer::from_big(BigInt::from(raw));
+  fr.mod_floor(&FieldKind::Bn254Fr.modulus()).unwrap_or(Integer::ZERO)
+}
 
-  let r1cs = match kda_pact_zk_ir::export_r1cs(&dummy_circuit) {
+fn build_pool_test_circuit() -> (CircuitIr, kda_pact_zk_kadena::Groth16Keys) {
+  let mut pool_circuit = CircuitIr::new("pool-tx", FieldKind::Bn254Fr);
+  let act = pool_circuit.add_public_input("action", None);
+  let r = pool_circuit.add_public_input("root", None);
+  let nf = pool_circuit.add_public_input("nullifier", None);
+  let p1 = pool_circuit.add_public_input("payload1", None);
+  let p2 = pool_circuit.add_public_input("payload2", None);
+  let sec = pool_circuit.add_witness("secret", None);
+  let s1 = pool_circuit.alloc_wire();
+  pool_circuit.push_gate(Gate::Add { out: s1, a: act, b: r });
+  let s2 = pool_circuit.alloc_wire();
+  pool_circuit.push_gate(Gate::Add { out: s2, a: nf, b: p1 });
+  let s3 = pool_circuit.alloc_wire();
+  pool_circuit.push_gate(Gate::Add { out: s3, a: p2, b: sec });
+  let prod = pool_circuit.alloc_wire();
+  pool_circuit.push_gate(Gate::Mul {
+    out: prod,
+    a: s1,
+    b: s2,
+  });
+  let prod2 = pool_circuit.alloc_wire();
+  pool_circuit.push_gate(Gate::Mul {
+    out: prod2,
+    a: prod,
+    b: s3,
+  });
+  let _ = prod2;
+  pool_circuit.outputs.push(act);
+
+  let r1cs = match kda_pact_zk_ir::export_r1cs(&pool_circuit) {
     Ok(r) => r,
     Err(err) => panic!("export_r1cs failed: {err}"),
   };
+  assert_eq!(r1cs.public_wires.len(), 5);
   let mut rng = DeterministicTestRng::from_label(b"shielded-pool-test-vk");
   let keys = match setup(&r1cs, &mut rng) {
     Ok(k) => k,
     Err(err) => panic!("setup failed: {err}"),
   };
+  assert_eq!(keys.public_input_count, 5);
+  (pool_circuit, keys)
+}
 
-  let verifier_src = emit_pact_groth16_verifier("pool-verifier", "GOVERNANCE", &keys.vk_coords, 3);
+fn prove_pool_action(
+  pool_circuit: &CircuitIr,
+  pk: &kda_pact_zk_kadena::ProvingKeyBytes,
+  action: u64,
+  root: &Integer,
+  nf: &Integer,
+  p1_v: &Integer,
+  p2_v: &Integer,
+) -> String {
+  let mut pub_m = BTreeMap::new();
+  pub_m.insert("action".to_owned(), Integer::from(i64::try_from(action).unwrap_or(0)));
+  pub_m.insert("root".to_owned(), root.clone());
+  pub_m.insert("nullifier".to_owned(), nf.clone());
+  pub_m.insert("payload1".to_owned(), p1_v.clone());
+  pub_m.insert("payload2".to_owned(), p2_v.clone());
+  let mut priv_m = BTreeMap::new();
+  priv_m.insert("secret".to_owned(), Integer::from(42_i64));
+  let (r, w) = match synthesize_r1cs_witness(pool_circuit, &pub_m, &priv_m) {
+    Ok(pair) => pair,
+    Err(err) => panic!("pool witness synthesis failed: {err}"),
+  };
+  let mut prng = DeterministicTestRng::from_label(b"pool-prove");
+  let b = match prove(&r, &w, pk, &mut prng) {
+    Ok(b) => b,
+    Err(err) => panic!("pool prove failed: {err}"),
+  };
+  b.proof_coords.to_pact_literal()
+}
+
+fn poseidon_root_depth4(leaf0: Integer, leaf1: Integer) -> Integer {
+  let z0 = Integer::ZERO;
+  let z1 = poseidon_int(&[z0.clone(), z0]);
+  let z2 = poseidon_int(&[z1.clone(), z1.clone()]);
+  let z3 = poseidon_int(&[z2.clone(), z2.clone()]);
+  let h0 = poseidon_int(&[leaf0, leaf1]);
+  let h1 = poseidon_int(&[h0, z1]);
+  let h2 = poseidon_int(&[h1, z2]);
+  poseidon_int(&[h2, z3])
+}
+
+#[test]
+fn shielded_pool_module_parses_lowers_typechecks_and_runs_full_adversarial_lifecycle_in_pact_repl() {
+  let (pool_circuit, keys) = build_pool_test_circuit();
+  let verifier_src = match emit_pact_groth16_verifier("pool-verifier", "GOVERNANCE", &keys.vk_coords, 5) {
+    Ok(s) => s,
+    Err(err) => panic!("emit_pact_groth16_verifier failed: {err}"),
+  };
   let pool_src = emit_shielded_pool_module("zk-shielded-pool", "pool-verifier", 4);
 
   // 1. Parse, lower, and typecheck both modules cleanly.
@@ -393,7 +498,6 @@ fn shielded_pool_module_parses_lowers_typechecks_and_runs_in_pact_repl() {
     "verifier typecheck failed: {:?}",
     verifier_tc.diagnostics
   );
-
   let pool_mod = loader.load_module("zk-shielded-pool.pact", &pool_src);
   let pool_tc = check_module(&pool_mod, &loader);
   assert!(
@@ -402,17 +506,37 @@ fn shielded_pool_module_parses_lowers_typechecks_and_runs_in_pact_repl() {
     pool_tc.diagnostics
   );
 
-  // 2. Load into `kda-pact-repl`, create tables, initialize pool, shield a leaf,
-  //    and verify the incremental Poseidon Merkle root matches Rust `kda-pact-crypto`.
-  let leaf = Integer::from(123_456_789_i64);
-  let z0 = Integer::ZERO;
-  let z1 = poseidon_int(&[z0.clone(), z0.clone()]);
-  let z2 = poseidon_int(&[z1.clone(), z1.clone()]);
-  let z3 = poseidon_int(&[z2.clone(), z2.clone()]);
-  let h0 = poseidon_int(&[leaf.clone(), z0]);
-  let h1 = poseidon_int(&[h0, z1]);
-  let h2 = poseidon_int(&[h1, z2]);
-  let expected_root = poseidon_int(&[h2, z3]);
+  // 2. Compute expected Poseidon Merkle roots and real Groth16 proofs.
+  let note_commitment = Integer::from(123_456_789_i64);
+  let shield_amount = Integer::from(100_i64);
+  let bound_leaf = poseidon_int(&[note_commitment.clone(), shield_amount.clone()]);
+  let root1 = poseidon_root_depth4(bound_leaf.clone(), Integer::ZERO);
+
+  let nullifier1 = Integer::from(777_001_i64);
+  let out_cm = Integer::from(999_001_i64);
+  let transact_proof_lit = prove_pool_action(
+    &pool_circuit,
+    &keys.pk,
+    ACTION_TRANSACT,
+    &root1,
+    &nullifier1,
+    &out_cm,
+    &Integer::ZERO,
+  );
+  let root2 = poseidon_root_depth4(bound_leaf, out_cm.clone());
+
+  let nullifier2 = Integer::from(777_002_i64);
+  let unshield_amount = Integer::from(40_i64);
+  let alice_hash = pact_hash_to_fr("alice");
+  let unshield_proof_lit = prove_pool_action(
+    &pool_circuit,
+    &keys.pk,
+    ACTION_UNSHIELD,
+    &root2,
+    &nullifier2,
+    &unshield_amount,
+    &alice_hash,
+  );
 
   let mut repl = Repl::new(ReplConfig::default().with_gas_report(), Capture::default());
   let script = format!(
@@ -424,13 +548,28 @@ fn shielded_pool_module_parses_lowers_typechecks_and_runs_in_pact_repl() {
      (create-table zk-shielded-pool.known-roots)\n\
      (create-table zk-shielded-pool.nullifiers)\n\
      (create-table zk-shielded-pool.commitments)\n\
+     (create-table zk-shielded-pool.unshielded-balances)\n\
      (commit-tx)\n\
      (begin-tx \"run-pool\")\n\
      (expect \"init pool\" \"Shielded pool initialized\" (zk-shielded-pool.init-pool))\n\
      (expect \"initial root is known\" true (zk-shielded-pool.is-known-root (zk-shielded-pool.get-current-root)))\n\
-     (expect \"shield leaf updates Poseidon Merkle root\" {expected_root} (zk-shielded-pool.shield {leaf} 100))\n\
-     (expect \"new root is known\" true (zk-shielded-pool.is-known-root {expected_root}))\n\
+     (expect-failure \"unauthorized direct record-root rejected\" (zk-shielded-pool.record-root 1 12345))\n\
+     (expect-failure \"unauthorized direct insert-leaf rejected\" (zk-shielded-pool.insert-leaf 12345))\n\
+     (expect-failure \"unauthorized direct spend-nullifier rejected\" (zk-shielded-pool.spend-nullifier 12345))\n\
+     (expect \"shield leaf binds amount and updates Poseidon Merkle root\" {root1} (zk-shielded-pool.shield {note_commitment} {shield_amount}))\n\
+     (expect \"total shielded is 100\" 100 (zk-shielded-pool.get-total-shielded))\n\
+     (expect \"new root is known\" true (zk-shielded-pool.is-known-root {root1}))\n\
      (expect \"unknown root rejected\" false (zk-shielded-pool.is-known-root 999999))\n\
+     (expect \"hash-to-fr matches Rust\" {alice_hash} (zk-shielded-pool.hash-to-fr \"alice\"))\n\
+     (expect \"transact with real Groth16 proof updates root\" {root2} (zk-shielded-pool.transact {transact_proof_lit} {root1} {nullifier1} {out_cm}))\n\
+     (expect \"nullifier1 is marked spent\" true (zk-shielded-pool.is-nullifier-spent {nullifier1}))\n\
+     (expect-failure \"double-spend nullifier1 rejected\" (zk-shielded-pool.transact {transact_proof_lit} {root1} {nullifier1} {out_cm}))\n\
+     (expect-failure \"cross-action replay (transact proof in unshield) rejected\" \"Groth16 proof verification failed\" (zk-shielded-pool.unshield {transact_proof_lit} {root1} {nullifier1} 10 \"alice\"))\n\
+     (expect-failure \"unshield front-running to wrong recipient rejected\" \"Groth16 proof verification failed\" (zk-shielded-pool.unshield {unshield_proof_lit} {root2} {nullifier2} {unshield_amount} \"mallory\"))\n\
+     (expect \"unshield with real Groth16 proof succeeds\" true (zk-shielded-pool.unshield {unshield_proof_lit} {root2} {nullifier2} {unshield_amount} \"alice\"))\n\
+     (expect \"total shielded decremented to 60\" 60 (zk-shielded-pool.get-total-shielded))\n\
+     (expect \"alice unshielded balance credited 40\" 40 (zk-shielded-pool.get-unshielded-balance \"alice\"))\n\
+     (expect-failure \"double-spend nullifier2 in unshield rejected\" (zk-shielded-pool.unshield {unshield_proof_lit} {root2} {nullifier2} {unshield_amount} \"alice\"))\n\
      (commit-tx)\n"
   );
   if let Err(err) = repl.eval(&script) {
@@ -438,6 +577,70 @@ fn shielded_pool_module_parses_lowers_typechecks_and_runs_in_pact_repl() {
   }
   let failures = repl.failures();
   assert!(failures.is_empty(), "shielded pool REPL failures: {failures:?}");
+}
+
+#[test]
+fn h2_codegen_rejects_ic_mismatch_infinity_vk_and_identifier_injection() {
+  let mut c = CircuitIr::new("tiny", FieldKind::Bn254Fr);
+  let x = c.add_public_input("x", None);
+  c.outputs.push(x);
+  let r1cs = match kda_pact_zk_ir::export_r1cs(&c) {
+    Ok(r) => r,
+    Err(err) => panic!("export_r1cs failed: {err}"),
+  };
+  let mut rng = DeterministicTestRng::from_label(b"h2-test-vk");
+  let keys = match setup(&r1cs, &mut rng) {
+    Ok(k) => k,
+    Err(err) => panic!("setup failed: {err}"),
+  };
+
+  // 1. IC length mismatch rejected!
+  assert!(matches!(
+    emit_pact_groth16_verifier("ok-mod", "GOVERNANCE", &keys.vk_coords, keys.public_input_count + 1),
+    Err(ZkKadenaError::InvalidVerifierConfig(_))
+  ));
+
+  // 2. Infinity alpha1 rejected!
+  let mut bad_alpha = keys.vk_coords.clone();
+  bad_alpha.alpha1 = G1Coords {
+    x: "0".to_owned(),
+    y: "0".to_owned(),
+  };
+  assert!(matches!(
+    emit_pact_groth16_verifier("ok-mod", "GOVERNANCE", &bad_alpha, keys.public_input_count),
+    Err(ZkKadenaError::InvalidVerifierConfig(_))
+  ));
+
+  // 3. Infinity delta2 rejected!
+  let mut bad_delta = keys.vk_coords.clone();
+  bad_delta.delta2 = G2Coords {
+    x: ["0".to_owned(), "0".to_owned()],
+    y: ["0".to_owned(), "0".to_owned()],
+  };
+  assert!(matches!(
+    emit_pact_groth16_verifier("ok-mod", "GOVERNANCE", &bad_delta, keys.public_input_count),
+    Err(ZkKadenaError::InvalidVerifierConfig(_))
+  ));
+
+  // 4. Pact code injection in module_name or governance rejected!
+  assert!(matches!(
+    emit_pact_groth16_verifier(
+      "evil (defcap X () true)",
+      "GOVERNANCE",
+      &keys.vk_coords,
+      keys.public_input_count
+    ),
+    Err(ZkKadenaError::InvalidVerifierConfig(_))
+  ));
+  assert!(matches!(
+    emit_pact_groth16_verifier(
+      "ok-mod",
+      "GOV) (defun steal () 1",
+      &keys.vk_coords,
+      keys.public_input_count
+    ),
+    Err(ZkKadenaError::InvalidVerifierConfig(_))
+  ));
 }
 
 #[test]
@@ -465,7 +668,9 @@ fn compositional_picus_audit_proves_unique_and_catches_underconstrained() {
   deterministic.outputs.push(digest);
 
   // Pure SMT-LIB2 emission check (verifies compositional UF naming).
-  let smt = emit_circuit_audit_smtlib(&deterministic, true);
+  let Ok(smt) = emit_circuit_audit_smtlib(&deterministic, true) else {
+    panic!("emit_circuit_audit_smtlib failed");
+  };
   assert!(
     smt.contains("poseidon_2"),
     "expected poseidon_2 UF in SMT output:\n{smt}"
@@ -477,9 +682,7 @@ fn compositional_picus_audit_proves_unique_and_catches_underconstrained() {
   }
 
   // 2. Underconstrained circuit:
-  //    `out = poseidon_2(x, secret)` where `secret` is an unconstrained witness
-  //    (no assertion pins `secret` or `out`). Compositional auditing must catch
-  //    this immediately with two distinct witnesses producing distinct outputs.
+  //    `out = poseidon_2(x, secret)` where `secret` is an unconstrained witness.
   let mut underconstrained = CircuitIr::new("underconstrained-poseidon", FieldKind::Bn254Fr);
   let pub_x2 = underconstrained.add_public_input("x", None);
   let wit_secret = underconstrained.add_witness("secret", None);
@@ -532,12 +735,75 @@ fn compositional_picus_audit_proves_unique_and_catches_underconstrained() {
   merkle_circuit.push_gate(Gate::AssertEq { a: m_out, b: m_one });
   merkle_circuit.outputs.push(m_out);
 
-  let merkle_smt = emit_circuit_audit_smtlib(&merkle_circuit, true);
+  let Ok(merkle_smt) = emit_circuit_audit_smtlib(&merkle_circuit, true) else {
+    panic!("emit_circuit_audit_smtlib failed for merkle_circuit");
+  };
   assert!(
     merkle_smt.contains("merkle_verify_2"),
     "expected merkle_verify_2 UF in SMT output:\n{merkle_smt}"
   );
   assert_eq!(audit_circuit(&merkle_circuit, None), Ok(AuditOutcome::Unique));
+}
+
+#[test]
+fn picus_audit_handles_64bit_range_less_than_mod_and_constant_outputs() {
+  // 1. C-6: 64-bit RangeCheck + LessThan + Mod are accurately translated (NEVER dropped!)
+  //    and proven Unique by Z3 QF_NIA!
+  let mut wide_circuit = CircuitIr::new("wide-64-ops", FieldKind::Bn254Fr);
+  let a64 = wide_circuit.add_public_input("a", Some(64));
+  let b64 = wide_circuit.add_public_input("b", Some(64));
+  wide_circuit.push_gate(Gate::RangeCheck { x: a64, bits: 64 });
+  wide_circuit.push_gate(Gate::RangeCheck { x: b64, bits: 64 });
+  let lt_out = wide_circuit.alloc_wire();
+  wide_circuit.push_gate(Gate::LessThan {
+    out: lt_out,
+    a: a64,
+    b: b64,
+    bits: 64,
+  });
+  let mod_out = wide_circuit.alloc_wire();
+  wide_circuit.push_gate(Gate::Mod {
+    out: mod_out,
+    a: a64,
+    b: b64,
+    bits: 64,
+  });
+  let combined = wide_circuit.alloc_wire();
+  wide_circuit.push_gate(Gate::Add {
+    out: combined,
+    a: lt_out,
+    b: mod_out,
+  });
+  wide_circuit.outputs.push(combined);
+
+  let Ok(wide_smt) = emit_circuit_audit_smtlib(&wide_circuit, true) else {
+    panic!("emit_circuit_audit_smtlib failed for 64-bit circuit");
+  };
+  assert!(
+    wide_smt.contains("18446744073709551616"),
+    "64-bit range check must NOT be dropped:\n{wide_smt}"
+  );
+  assert!(
+    wide_smt.contains("ite"),
+    "64-bit LessThan must use exact ite comparison:\n{wide_smt}"
+  );
+  assert_eq!(audit_circuit(&wide_circuit, None), Ok(AuditOutcome::Unique));
+
+  // 5. C-6: Assertion-style circuit returning WireId::ONE MUST be rejected with
+  //    TrivialConstantOutputs (no false-positive Unique!), while
+  //    `audit_witness_uniqueness` catches the unconstrained witness!
+  let mut assertion_circuit = CircuitIr::new("assertion-only", FieldKind::Bn254Fr);
+  let _pub_c = assertion_circuit.add_public_input("c", None);
+  let _wit_u = assertion_circuit.add_witness("u", None);
+  assertion_circuit.outputs.push(WireId::ONE);
+  assert_eq!(
+    audit_circuit(&assertion_circuit, None),
+    Err(AuditError::TrivialConstantOutputs)
+  );
+  assert!(matches!(
+    audit_witness_uniqueness(&assertion_circuit, None),
+    Ok(AuditOutcome::Underconstrained { .. })
+  ));
 }
 
 #[test]
@@ -584,11 +850,20 @@ fn kadena_zk_backend_compiles_zk_functions_into_all_artifacts() {
     ]
   );
 
-  // Confirm emitted verifier Pact artifact parses & typechecks cleanly.
+  // Confirm emitted verifier Pact artifact includes development setup warning
+  // and parses & typechecks cleanly.
   let verifier_text = match &artifacts[2].content {
     ArtifactContent::Text(t) => t,
     ArtifactContent::Binary(_) => panic!("expected text artifact for verifier.pact"),
   };
+  assert!(
+    verifier_text.contains("WARNING: DEVELOPMENT / TESTING ONLY"),
+    "expected development setup warning header in verifier.pact"
+  );
+  assert!(
+    verifier_text.contains("Verifier module is immutable"),
+    "expected immutable governance in verifier.pact"
+  );
   let mut v_loader = TestLoader::default();
   let v_mod = v_loader.load_module("verify-commit-verifier.pact", verifier_text);
   let report = check_module(&v_mod, &v_loader);

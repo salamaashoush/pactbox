@@ -9,7 +9,10 @@ pub mod prover;
 pub mod rng;
 pub mod shielded_pool;
 
-pub use audit::{audit_circuit, circuit_to_ff_system, emit_circuit_audit_smtlib};
+pub use audit::{
+  audit_circuit, audit_witness_uniqueness, circuit_to_ff_system, circuit_to_witness_ff_system,
+  emit_circuit_audit_smtlib,
+};
 pub use backend::KadenaZkBackend;
 pub use codegen::{BN254_FQ_DEC, BN254_FR_DEC, emit_pact_groth16_verifier};
 pub use prover::{
@@ -17,4 +20,7 @@ pub use prover::{
   R1csCircuitAdapter, VerifyingKeyBytes, VerifyingKeyCoords, ZkKadenaError, prove, setup, verify_native,
 };
 pub use rng::{DeterministicTestRng, Getrandom03Rng};
-pub use shielded_pool::{DEFAULT_ROOT_HISTORY_SIZE, emit_shielded_pool_module};
+pub use shielded_pool::{
+  ACTION_TRANSACT, ACTION_UNSHIELD, ACTION_XCHAIN, DEFAULT_ROOT_HISTORY_SIZE, emit_shielded_pool_module,
+  emit_shielded_pool_module_with_governance,
+};

@@ -60,6 +60,9 @@ pub struct Machine {
   pub(crate) log_site: Option<(Span, Span)>,
   /// The frames of the functions running, innermost last.
   pub(crate) slots: Vec<Value>,
+  /// Active lambda invocation nesting depth, combined with `state.stack.len()`
+  /// to enforce `env.max_call_depth` across defun and lambda calls.
+  pub(crate) lambda_depth: u32,
   pub(crate) code: CodeCache,
   pub(crate) merges: MergeMemo,
   pub(crate) interrupt: Option<Arc<AtomicBool>>,
@@ -79,10 +82,33 @@ impl Machine {
       coverage: None,
       log_site: None,
       slots: Vec::new(),
+      lambda_depth: 0,
       code: CodeCache::default(),
       merges: MergeMemo::default(),
       interrupt: None,
     }
+  }
+
+  /// Combined active call depth across named stack frames and lambda calls.
+  pub(crate) fn total_call_depth(&self) -> usize {
+    self.state.stack.len().saturating_add(self.lambda_depth as usize)
+  }
+
+  /// Fails with [`EvalError::MaxCallDepthExceeded`] if the combined call depth
+  /// has reached `self.env.max_call_depth`.
+  pub(crate) fn check_call_depth(&self, span: &Span, site: &Span) -> Result<()> {
+    if self.total_call_depth() >= self.env.max_call_depth as usize {
+      return called_from(
+        site,
+        self.fail(
+          span,
+          EvalError::MaxCallDepthExceeded {
+            limit: self.env.max_call_depth,
+          },
+        ),
+      );
+    }
+    Ok(())
   }
 
   pub fn set_host(&mut self, host: Rc<dyn HostNatives>) {
@@ -405,7 +431,13 @@ impl Machine {
 
   pub(crate) fn eval(&mut self, code: &Rc<Code>, id: NodeId, env: &Env) -> Result<Value> {
     if code.checked(id) {
-      kda_pact_syntax::stack::grow_by(STACK_RED_ZONE, STACK_SEGMENT, || self.eval_node(code, id, env))
+      match kda_pact_syntax::stack::try_grow_by(STACK_RED_ZONE, STACK_SEGMENT, || self.eval_node(code, id, env)) {
+        Ok(res) => res,
+        Err(kda_pact_syntax::stack::DepthLimitExceeded { limit }) => {
+          let limit = self.env.max_call_depth.min(limit);
+          self.fail(code.span(id), EvalError::MaxCallDepthExceeded { limit })
+        },
+      }
     } else {
       self.eval_node(code, id, env)
     }
@@ -949,12 +981,15 @@ impl Machine {
       if k > 0 {
         self.charge_logged(span, site, GasArgs::ApplyLam(None, n))?;
       }
+      self.check_call_depth(span, site)?;
       let base = self.push_frame_slots(function, args, &lambda.captured);
       let env = Env {
         base,
         ctx: lambda.ctx.clone(),
       };
+      self.lambda_depth = self.lambda_depth.saturating_add(1);
       let r = self.eval(&lambda.code, function.body, &env);
+      self.lambda_depth = self.lambda_depth.saturating_sub(1);
       self.slots.truncate(base);
       return Ok(Value::Pact(called_from(site, self.pact_value(span, r?))?));
     }
@@ -1004,20 +1039,24 @@ impl Machine {
       base,
       ctx: p.ctx.clone(),
     };
-    let r = match &p.frame {
-      Some(fqn) => {
-        // The reference records no arguments in this frame.
-        let frame = StackFrame {
-          name: fqn.clone(),
-          args: Vec::new(),
-          kind: FrameKind::Defun,
-          span: p.site.clone(),
-        };
-        self.eval_in_frame(frame, p.ret.as_ref(), &p.code, f.body, env, span)
-      },
-      None => self
-        .eval(&p.code, f.body, &env)
-        .and_then(|v| called_from(site, self.pact_value(span, v))),
+    let r = if let Some(fqn) = &p.frame {
+      // The reference records no arguments in this frame.
+      let frame = StackFrame {
+        name: fqn.clone(),
+        args: Vec::new(),
+        kind: FrameKind::Defun,
+        span: p.site.clone(),
+      };
+      self.eval_in_frame(frame, p.ret.as_ref(), &p.code, f.body, env, span)
+    } else {
+      if let Err(e) = self.check_call_depth(span, site) {
+        self.slots.truncate(base);
+        return Err(e);
+      }
+      self.lambda_depth = self.lambda_depth.saturating_add(1);
+      let r = self.eval(&p.code, f.body, &env);
+      self.lambda_depth = self.lambda_depth.saturating_sub(1);
+      r.and_then(|v| called_from(site, self.pact_value(span, v)))
     };
     self.slots.truncate(base);
     r.map(Value::Pact)
@@ -1151,7 +1190,7 @@ impl Machine {
       && env.ctx.reentrant.contains(&frame.name.module)
       && !self.flag(Flag::DisableReentrancyCheck);
     if self.env.allow_recursion && frame.kind == FrameKind::Defun {
-      if self.state.stack.len() >= self.env.max_call_depth as usize {
+      if self.total_call_depth() >= self.env.max_call_depth as usize {
         let site = frame.span;
         return called_from(
           &site,
@@ -1657,13 +1696,20 @@ pub(crate) fn builtin_by_name(name: &str, flags: crate::env::Flags) -> Option<Bu
 
 #[cfg(test)]
 mod tests {
+  use std::cell::Cell;
+  use std::rc::Rc;
+
   use kda_pact_db::{MemoryDb, WriteSemantics};
-  use kda_pact_ir::Locations;
-  use kda_pact_value::Hash;
+  use kda_pact_ir::{HostNativeId, Locations, Span};
+  use kda_pact_value::{Hash, PactValue};
 
   use super::Machine;
+  use crate::compile::CodeCache;
   use crate::env::TxEnv;
+  use crate::error::Result;
+  use crate::host::HostNatives;
   use crate::state::{MergeMemo, State};
+  use crate::value::{Ctx, Value};
 
   #[test]
   fn recursive_code_cache_prunes_with_zero_rc_leak() {
@@ -1711,6 +1757,87 @@ mod tests {
     for w in &weaks {
       assert_eq!(w.strong_count(), 0, "Rc<Code> leaked after CodeCache::prune()");
       assert!(w.upgrade().is_none(), "Weak<Code> should not upgrade after prune");
+    }
+  }
+
+  #[test]
+  fn mid_execution_eviction_exercises_weak_upgrade_none_fallback_live() {
+    struct EvictHost {
+      evicted: Cell<bool>,
+      observed_expired: Cell<bool>,
+    }
+
+    impl HostNatives for EvictHost {
+      fn lookup(&self, name: &str) -> Option<HostNativeId> {
+        (name == "evict-cache").then_some(HostNativeId(0))
+      }
+
+      fn name(&self, _id: HostNativeId) -> &'static str {
+        "evict-cache"
+      }
+
+      fn arity(&self, _id: HostNativeId) -> usize {
+        0
+      }
+
+      fn call(
+        &self,
+        m: &mut Machine,
+        _id: HostNativeId,
+        _args: Vec<Value>,
+        _ctx: &Rc<Ctx>,
+        _span: &Span,
+      ) -> Result<Value> {
+        let weaks = m.code.weak_codes();
+        // Evict all cached compiled bodies while the top-level lambda's `Code`
+        // (not in CodeCache) still holds a `Weak<Code>` to `m.inc` in its
+        // `resolved` slot.
+        m.code = CodeCache::default();
+        self.evicted.set(true);
+        // `m.inc` is not currently executing on the stack, so its Weak<Code>
+        // must have expired (`upgrade() == None`).
+        if weaks.iter().any(|w| w.upgrade().is_none()) {
+          self.observed_expired.set(true);
+        }
+        Ok(Value::Pact(PactValue::Bool(true)))
+      }
+    }
+
+    let mut env = TxEnv::new(Hash(Vec::new().into()));
+    env.allow_recursion = true;
+    let mut m = Machine::new(Box::new(MemoryDb::new(WriteSemantics::Replace, Locations::Line)), env);
+    let host = Rc::new(EvictHost {
+      evicted: Cell::new(false),
+      observed_expired: Cell::new(false),
+    });
+    m.set_host(host.clone());
+
+    // The top-level lambda calls `m.inc` through the exact same `TopLevel`
+    // call-site slot twice: once before `evict-cache` (populating the cached
+    // `Weak<Code>`) and once after `evict-cache` (hitting `Weak::upgrade() == None`
+    // and recompiling `m.inc` live).
+    let src = r"(module m g
+      (defcap g () true)
+      (defun inc:integer (x:integer) (+ x 1)))
+    (let ((go (lambda (f n acc)
+                (if (= n 0)
+                  acc
+                  (let ((v (m.inc acc)))
+                    (if (= n 2) (evict-cache) true)
+                    (f f (- n 1) v))))))
+      (go go 3 0))";
+    let res = match m.run_program(src) {
+      Ok(v) => v,
+      Err(e) => panic!("mid-execution eviction program failed: {e}"),
+    };
+    assert!(host.evicted.get(), "host eviction hook did not run");
+    assert!(
+      host.observed_expired.get(),
+      "expected callee Weak<Code> to expire before re-invocation"
+    );
+    match res.into_iter().last() {
+      Some(crate::interpret::CompileValue::Value(v)) => assert_eq!(v.to_string(), "3"),
+      other => panic!("expected final value 3, got {other:?}"),
     }
   }
 }

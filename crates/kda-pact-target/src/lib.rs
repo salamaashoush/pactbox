@@ -23,4 +23,4 @@ pub use profile::{
   kadena_zk_profile, midnight_profile, zk_circuit_profile,
 };
 pub use stdlib::{ZK_MODULE_NAME, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, module_needs_zk_stdlib, module_uses_zk};
-pub use taint::{PrivateOrigin, Taint, TaintVal, analyze_taint};
+pub use taint::{ClosureKind, LambdaRef, PrivateOrigin, Taint, TaintVal, analyze_taint};

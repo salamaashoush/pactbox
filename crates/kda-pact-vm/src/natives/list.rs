@@ -461,6 +461,7 @@ pub(super) fn map(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
     Closure::Lambda(lambda) if lambda.code.lambda(lambda.function).params.len() == 1 => {
       let function = lambda.code.lambda(lambda.function);
       let lam_span = lambda.code.span(function.node);
+      m.check_call_depth(lam_span, site)?;
       let base = m.slots.len();
       m.slots.resize(base + function.frame_size as usize, V(P::Unit));
       for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
@@ -470,6 +471,7 @@ pub(super) fn map(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
         base,
         ctx: lambda.ctx.clone(),
       };
+      m.lambda_depth = m.lambda_depth.saturating_add(1);
       let res = (|| -> Result<()> {
         for item in list.iter() {
           m.charge(cx.span, GasArgs::Constant(uncons_work))?;
@@ -480,6 +482,7 @@ pub(super) fn map(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
         }
         Ok(())
       })();
+      m.lambda_depth = m.lambda_depth.saturating_sub(1);
       m.slots.truncate(base);
       res?;
     },
@@ -542,6 +545,7 @@ pub(super) fn filter(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
     Closure::Lambda(lambda) if lambda.code.lambda(lambda.function).params.len() == 1 => {
       let function = lambda.code.lambda(lambda.function);
       let lam_span = lambda.code.span(function.node);
+      m.check_call_depth(lam_span, site)?;
       let base = m.slots.len();
       m.slots.resize(base + function.frame_size as usize, V(P::Unit));
       for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
@@ -551,6 +555,7 @@ pub(super) fn filter(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
         base,
         ctx: lambda.ctx.clone(),
       };
+      m.lambda_depth = m.lambda_depth.saturating_add(1);
       let res = (|| -> Result<()> {
         for item in list.iter() {
           m.charge(cx.span, GasArgs::Constant(uncons_work))?;
@@ -564,6 +569,7 @@ pub(super) fn filter(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
         }
         Ok(())
       })();
+      m.lambda_depth = m.lambda_depth.saturating_sub(1);
       m.slots.truncate(base);
       res?;
     },
@@ -619,6 +625,45 @@ pub(super) fn filter(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
   Ok(V(P::List(out.into())))
 }
 
+fn fold_lambda(
+  m: &mut Machine,
+  cx: &Cx<'_>,
+  site: &Span,
+  uncons_work: u64,
+  lambda: &crate::value::LambdaClosure,
+  init: P,
+  list: &[P],
+) -> Result<P> {
+  let function = lambda.code.lambda(lambda.function);
+  let lam_span = lambda.code.span(function.node);
+  m.check_call_depth(lam_span, site)?;
+  let base = m.slots.len();
+  m.slots.resize(base + function.frame_size as usize, V(P::Unit));
+  for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
+    m.slots[base + *inner as usize] = cap_val.clone();
+  }
+  let env = Env {
+    base,
+    ctx: lambda.ctx.clone(),
+  };
+  m.lambda_depth = m.lambda_depth.saturating_add(1);
+  let res = (|| -> Result<P> {
+    let mut cur = init;
+    for item in list {
+      m.charge(cx.span, GasArgs::Constant(uncons_work))?;
+      m.charge_logged(lam_span, site, GasArgs::ApplyLam(None, 2))?;
+      m.slots[base] = V(cur);
+      m.slots[base + 1] = V(item.clone());
+      let val = m.eval(&lambda.code, function.body, &env)?;
+      cur = called_from(site, m.pact_value(lam_span, val))?;
+    }
+    Ok(cur)
+  })();
+  m.lambda_depth = m.lambda_depth.saturating_sub(1);
+  m.slots.truncate(base);
+  res
+}
+
 pub(super) fn fold(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   let [C(func), V(init), V(P::List(list))] = args else {
     return m.args_error(cx, args);
@@ -632,31 +677,7 @@ pub(super) fn fold(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value
   let site = mapped.as_ref().unwrap_or(cx.span);
   match &**func {
     Closure::Lambda(lambda) if lambda.code.lambda(lambda.function).params.len() == 2 => {
-      let function = lambda.code.lambda(lambda.function);
-      let lam_span = lambda.code.span(function.node);
-      let base = m.slots.len();
-      m.slots.resize(base + function.frame_size as usize, V(P::Unit));
-      for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
-        m.slots[base + *inner as usize] = cap_val.clone();
-      }
-      let env = Env {
-        base,
-        ctx: lambda.ctx.clone(),
-      };
-      let res = (|| -> Result<P> {
-        let mut cur = acc;
-        for item in list.iter() {
-          m.charge(cx.span, GasArgs::Constant(uncons_work))?;
-          m.charge_logged(lam_span, site, GasArgs::ApplyLam(None, 2))?;
-          m.slots[base] = V(cur);
-          m.slots[base + 1] = V(item.clone());
-          let val = m.eval(&lambda.code, function.body, &env)?;
-          cur = called_from(site, m.pact_value(lam_span, val))?;
-        }
-        Ok(cur)
-      })();
-      m.slots.truncate(base);
-      acc = res?;
+      acc = fold_lambda(m, cx, site, uncons_work, lambda, acc, list)?;
     },
     Closure::Native(native) if native.arity == 2 => {
       if let NativeFn::Core(builtin) = native.native {
@@ -738,6 +759,7 @@ pub(super) fn zip(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
     Closure::Lambda(lambda) if lambda.code.lambda(lambda.function).params.len() == 2 => {
       let function = lambda.code.lambda(lambda.function);
       let lam_span = lambda.code.span(function.node);
+      m.check_call_depth(lam_span, site)?;
       let base = m.slots.len();
       m.slots.resize(base + function.frame_size as usize, V(P::Unit));
       for ((_, inner), cap_val) in function.captures.iter().zip(lambda.captured.iter()) {
@@ -747,6 +769,7 @@ pub(super) fn zip(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
         base,
         ctx: lambda.ctx.clone(),
       };
+      m.lambda_depth = m.lambda_depth.saturating_add(1);
       let res = (|| -> Result<()> {
         for (lhs, rhs) in left.iter().zip(right.iter()) {
           m.charge(cx.span, GasArgs::Constant(uncons_work))?;
@@ -758,6 +781,7 @@ pub(super) fn zip(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
         }
         Ok(())
       })();
+      m.lambda_depth = m.lambda_depth.saturating_sub(1);
       m.slots.truncate(base);
       res?;
     },

@@ -152,6 +152,17 @@ impl Chains {
     self.network.borrow().version().graph.chains().collect()
   }
 
+  /// Runs `f` against every chain's database in the network.
+  pub(crate) fn for_each_db(&self, mut f: impl FnMut(&mut dyn PactDb)) {
+    let mut network = self.network.borrow_mut();
+    let ids: Vec<ChainId> = network.version().graph.chains().collect();
+    for cid in ids {
+      if let Some(chain) = network.chain_mut(cid) {
+        f(chain.machine_mut().db_mut());
+      }
+    }
+  }
+
   pub(crate) fn current(&self) -> ChainId {
     self.current.get()
   }

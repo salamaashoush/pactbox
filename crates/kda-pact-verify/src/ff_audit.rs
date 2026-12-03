@@ -180,6 +180,26 @@ pub enum FfConstraint {
   Bool(FfExpr),
   /// Explicit compositional binding `output == call`.
   UfCall { output: String, call: FfUfCall },
+  /// Unsigned `bits`-bit range constraint `0 <= var < 2^bits` (with `2^bits < p`).
+  Range { var: FfExpr, bits: u16 },
+  /// Exact unsigned `bits`-bit strict comparison:
+  /// `0 <= a < 2^bits`, `0 <= b < 2^bits`, and `out == ite(a < b, 1, 0)`.
+  LessThan {
+    out: FfExpr,
+    a: FfExpr,
+    b: FfExpr,
+    bits: u16,
+  },
+  /// Exact unsigned `bits`-bit non-wrapping Euclidean division and remainder
+  /// (`2^(2 * bits) < p`): `0 <= a < 2^bits`, `1 <= b < 2^bits`,
+  /// `quot == div(a, b)`, and `rem == mod(a, b)`.
+  IntDivMod {
+    quot: FfExpr,
+    rem: FfExpr,
+    a: FfExpr,
+    b: FfExpr,
+    bits: u16,
+  },
 }
 
 impl FfConstraint {
@@ -212,6 +232,21 @@ impl FfConstraint {
       output: output.into(),
       call: FfUfCall::new(name, args),
     }
+  }
+
+  #[must_use]
+  pub const fn range(var: FfExpr, bits: u16) -> Self {
+    Self::Range { var, bits }
+  }
+
+  #[must_use]
+  pub const fn less_than(out: FfExpr, a: FfExpr, b: FfExpr, bits: u16) -> Self {
+    Self::LessThan { out, a, b, bits }
+  }
+
+  #[must_use]
+  pub const fn int_div_mod(quot: FfExpr, rem: FfExpr, a: FfExpr, b: FfExpr, bits: u16) -> Self {
+    Self::IntDivMod { quot, rem, a, b, bits }
   }
 }
 
@@ -262,6 +297,19 @@ impl FfConstraintSystem {
   pub fn has_uf(&self) -> bool {
     self.constraints.iter().any(constraint_has_uf)
   }
+
+  /// Whether any constraint requires exact integer order (`Range`, `LessThan`,
+  /// or `IntDivMod`), which must be solved in `QF_NIA` / `QF_UFNIA` rather than
+  /// pure `QF_FF`.
+  #[must_use]
+  pub fn has_order_constraints(&self) -> bool {
+    self.constraints.iter().any(|c| {
+      matches!(
+        c,
+        FfConstraint::Range { .. } | FfConstraint::LessThan { .. } | FfConstraint::IntDivMod { .. }
+      )
+    })
+  }
 }
 
 /// Verdict of a Picus-style uniqueness audit.
@@ -300,6 +348,11 @@ pub enum AuditError {
   },
   /// No output variables were declared.
   NoOutputs,
+  /// All declared circuit outputs are trivial constants (e.g., `WireId::ONE`),
+  /// which would make output uniqueness vacuously `UNSAT`.
+  TrivialConstantOutputs,
+  /// A gate or constraint parameter is malformed or out of field bounds.
+  InvalidConstraint(String),
   /// External solver invocation or model parsing failed.
   Solver(String),
 }
@@ -320,6 +373,11 @@ impl fmt::Display for AuditError {
         f,
         "constraint system declares no output variables to check for uniqueness"
       ),
+      Self::TrivialConstantOutputs => write!(
+        f,
+        "circuit outputs consist solely of trivial constants; use witness uniqueness auditing for assertion-style circuits"
+      ),
+      Self::InvalidConstraint(msg) => write!(f, "invalid finite-field constraint: {msg}"),
       Self::Solver(msg) => write!(f, "SMT solver error: {msg}"),
     }
   }
@@ -327,21 +385,31 @@ impl fmt::Display for AuditError {
 
 impl std::error::Error for AuditError {}
 
-/// Emits a self-contained SMT-LIB2 script encoding the Picus-style uniqueness
-/// check for `sys`.
+/// Validates `sys` and emits a self-contained SMT-LIB2 script encoding the
+/// Picus-style uniqueness check.
 ///
-/// * When `use_native_ff` is `true`, emits native finite-field SMT-LIB2
-///   (`QF_FF` or `QF_UFFF` when uninterpreted sub-gadgets are present) using
-///   `(_ FiniteField <p>)`, `ff.add`, `ff.mul`, `ff.neg`, and `#f<v>m<p>`,
-///   omitting Pact's `Guard` datatype preamble.
-/// * When `use_native_ff` is `false`, emits the modular integer fallback
-///   (`QF_NIA` or `QF_UFNIA`) using `(mod ... p)` and explicit `0 <= x < p`
-///   range bounds.
+/// * When `use_native_ff` is `true` and `sys` has no order constraints
+///   (`Range`/`LessThan`), emits native finite-field SMT-LIB2 (`QF_FF` or
+///   `QF_UFFF`).
+/// * Otherwise emits the modular integer encoding (`QF_NIA` or `QF_UFNIA`)
+///   with exact O(1) `0 <= x < 2^bits` range bounds and `ite(a < b, 1, 0)`
+///   comparisons.
 ///
 /// This function is pure and `wasm32`-safe.
-#[must_use]
-pub fn emit_uniqueness_smtlib(sys: &FfConstraintSystem, use_native_ff: bool) -> String {
-  let encoded = encode_uniqueness(sys, use_native_ff);
+///
+/// # Errors
+///
+/// Returns [`AuditError`] if `sys` fails validation (modulus < 2, empty
+/// outputs, duplicate/unknown vars, inconsistent UF arity, or invalid range
+/// bit widths).
+pub fn try_emit_uniqueness_smtlib(sys: &FfConstraintSystem, use_native_ff: bool) -> Result<String, AuditError> {
+  validate(sys)?;
+  Ok(emit_uniqueness_smtlib_unchecked(sys, use_native_ff))
+}
+
+fn emit_uniqueness_smtlib_unchecked(sys: &FfConstraintSystem, use_native_ff: bool) -> String {
+  let effective_native_ff = use_native_ff && !sys.has_order_constraints();
+  let encoded = encode_uniqueness(sys, effective_native_ff);
   let mut out = String::new();
   out.push_str("(set-option :produce-models true)\n");
   let _ = writeln!(out, "(set-logic {})", encoded.logic.smtlib_name());
@@ -358,6 +426,16 @@ pub fn emit_uniqueness_smtlib(sys: &FfConstraintSystem, use_native_ff: bool) -> 
   out
 }
 
+/// Emits a self-contained SMT-LIB2 script encoding the Picus-style uniqueness
+/// check for `sys`. Prefer [`try_emit_uniqueness_smtlib`] to validate `sys`
+/// before emission.
+///
+/// This function is pure and `wasm32`-safe.
+#[must_use]
+pub fn emit_uniqueness_smtlib(sys: &FfConstraintSystem, use_native_ff: bool) -> String {
+  emit_uniqueness_smtlib_unchecked(sys, use_native_ff)
+}
+
 /// Parses a finite-field SMT-LIB2 literal (`#f<val>m<p>`, `#f-<val>m<p>`, or
 /// `(as ff<val> (_ FiniteField <p>))`), normalizing the value into `[0, p)`.
 #[must_use]
@@ -367,18 +445,18 @@ pub fn parse_ff_literal(text: &str) -> Option<(Integer, Integer)> {
 
 /// Checks Picus-style output uniqueness of `sys`.
 ///
-/// * `solver = None` or `Some(SolverKind::Cvc5)`: probes `cvc5` for `CoCoALib`
-///   `QF_FF` support at runtime; runs native `QF_FF` / `QF_UFFF` on `cvc5` when
-///   supported, and otherwise automatically falls back to `z3` with `QF_NIA` /
-///   `QF_UFNIA` modular arithmetic.
-/// * `solver = Some(SolverKind::Z3)`: runs `z3` directly with `QF_NIA` /
-///   `QF_UFNIA`.
+/// * If `sys` contains order constraints (`Range` / `LessThan`), automatically
+///   uses `z3` with `QF_NIA` / `QF_UFNIA` so range and comparison semantics are
+///   exact in O(1) for arbitrary bit widths.
+/// * Otherwise, `solver = None` or `Some(SolverKind::Cvc5)` probes `cvc5` for
+///   `CoCoALib` `QF_FF` support at runtime and falls back to `z3` if unavailable.
 ///
 /// # Errors
 ///
 /// Returns an [`AuditError`] if `sys` fails validation (invalid modulus,
-/// duplicate/unknown variables, inconsistent UF arities, or no output wires)
-/// or if the external SMT solver cannot be started or returns an error.
+/// duplicate/unknown variables, inconsistent UF arities, invalid range bits, or
+/// no output wires) or if the external SMT solver cannot be started or returns
+/// an error.
 pub fn check_uniqueness(sys: &FfConstraintSystem, solver: Option<SolverKind>) -> Result<AuditOutcome, AuditError> {
   validate(sys)?;
   #[cfg(target_arch = "wasm32")]
@@ -390,6 +468,9 @@ pub fn check_uniqueness(sys: &FfConstraintSystem, solver: Option<SolverKind>) ->
   }
   #[cfg(not(target_arch = "wasm32"))]
   {
+    if sys.has_order_constraints() {
+      return run_uniqueness(sys, &SolverConfig::z3(), false);
+    }
     let (config, use_native_ff) = match solver {
       None | Some(SolverKind::Cvc5) => {
         if has_default_cvc5_cocoa() {
@@ -406,9 +487,9 @@ pub fn check_uniqueness(sys: &FfConstraintSystem, solver: Option<SolverKind>) ->
 
 /// Checks Picus-style output uniqueness using an explicit [`SolverConfig`].
 ///
-/// If `config.kind == SolverKind::Cvc5` and the configured `cvc5` binary does
-/// not have `CoCoALib` support, automatically falls back to `z3` (`QF_NIA` /
-/// `QF_UFNIA`) with the same timeout.
+/// If `sys` has order constraints (`Range` / `LessThan`) or `config.kind ==
+/// SolverKind::Cvc5` without `CoCoALib`, automatically falls back to `z3`
+/// (`QF_NIA` / `QF_UFNIA`) with the same timeout.
 ///
 /// # Errors
 ///
@@ -427,6 +508,19 @@ pub fn check_uniqueness_with_config(
   }
   #[cfg(not(target_arch = "wasm32"))]
   {
+    if sys.has_order_constraints() {
+      let mut fallback = if config.kind == SolverKind::Z3 {
+        config.clone()
+      } else {
+        let mut z3 = SolverConfig::z3();
+        z3.timeout_ms = config.timeout_ms;
+        z3
+      };
+      if fallback.timeout_ms == 0 {
+        fallback.timeout_ms = config.timeout_ms;
+      }
+      return run_uniqueness(sys, &fallback, false);
+    }
     match config.kind {
       SolverKind::Cvc5 => {
         if probe_cvc5_cocoa(config) {
@@ -524,13 +618,18 @@ fn validate(sys: &FfConstraintSystem) -> Result<(), AuditError> {
   }
   let mut uf_arities: BTreeMap<String, usize> = BTreeMap::new();
   for c in &sys.constraints {
-    validate_constraint(c, &declared, &mut uf_arities)?;
+    validate_constraint(c, &sys.modulus, &declared, &mut uf_arities)?;
   }
   Ok(())
 }
 
+fn pow2_int(bits: u16) -> Integer {
+  Integer::ONE.shift(&Integer::from(i64::from(bits)))
+}
+
 fn validate_constraint(
   c: &FfConstraint,
+  modulus: &Integer,
   declared: &BTreeSet<String>,
   uf_arities: &mut BTreeMap<String, usize>,
 ) -> Result<(), AuditError> {
@@ -545,6 +644,36 @@ fn validate_constraint(
         return Err(AuditError::UnknownVar(output.clone()));
       }
       validate_uf_call(call, declared, uf_arities)
+    },
+    FfConstraint::Range { var, bits } => {
+      if *bits == 0 || pow2_int(*bits) >= *modulus {
+        return Err(AuditError::InvalidConstraint(format!(
+          "Range bit width {bits} is invalid for modulus {modulus} (requires 1 <= bits and 2^bits < p)"
+        )));
+      }
+      validate_expr(var, declared, uf_arities)
+    },
+    FfConstraint::LessThan { out, a, b, bits } => {
+      if *bits == 0 || pow2_int(bits.saturating_add(1)) > *modulus {
+        return Err(AuditError::InvalidConstraint(format!(
+          "LessThan bit width {bits} is invalid for modulus {modulus} (requires 1 <= bits and 2^(bits+1) <= p)"
+        )));
+      }
+      validate_expr(out, declared, uf_arities)?;
+      validate_expr(a, declared, uf_arities)?;
+      validate_expr(b, declared, uf_arities)
+    },
+    FfConstraint::IntDivMod { quot, rem, a, b, bits } => {
+      let doubled = bits.saturating_mul(2);
+      if *bits == 0 || doubled > 512 || pow2_int(doubled) >= *modulus {
+        return Err(AuditError::InvalidConstraint(format!(
+          "IntDivMod bit width {bits} is invalid for modulus {modulus} (requires 1 <= bits and 2^(2*bits) < p)"
+        )));
+      }
+      validate_expr(quot, declared, uf_arities)?;
+      validate_expr(rem, declared, uf_arities)?;
+      validate_expr(a, declared, uf_arities)?;
+      validate_expr(b, declared, uf_arities)
     },
   }
 }
@@ -600,6 +729,11 @@ fn constraint_has_uf(c: &FfConstraint) -> bool {
     FfConstraint::Eq { lhs, rhs } | FfConstraint::Neq { lhs, rhs } => expr_has_uf(lhs) || expr_has_uf(rhs),
     FfConstraint::Bool(e) => expr_has_uf(e),
     FfConstraint::UfCall { .. } => true,
+    FfConstraint::Range { var, .. } => expr_has_uf(var),
+    FfConstraint::LessThan { out, a, b, .. } => expr_has_uf(out) || expr_has_uf(a) || expr_has_uf(b),
+    FfConstraint::IntDivMod { quot, rem, a, b, .. } => {
+      expr_has_uf(quot) || expr_has_uf(rem) || expr_has_uf(a) || expr_has_uf(b)
+    },
   }
 }
 
@@ -828,24 +962,67 @@ impl Encoder {
         let call_term = self.encode_uf_call(call, env, copy_prefix);
         self.terms.eq(out_term, call_term)
       },
+      FfConstraint::Range { var, bits } => {
+        let v = self.encode_expr(var, env, copy_prefix);
+        let zero = self.terms.small(0);
+        let bound = self.terms.int(pow2_int(*bits));
+        let lo = self.terms.le(zero, v);
+        let hi = self.terms.lt(v, bound);
+        self.terms.and(lo, hi)
+      },
+      FfConstraint::LessThan { out, a, b, bits } => {
+        let out_t = self.encode_expr(out, env, copy_prefix);
+        let a_t = self.encode_expr(a, env, copy_prefix);
+        let b_t = self.encode_expr(b, env, copy_prefix);
+        let zero = self.terms.small(0);
+        let one = self.terms.small(1);
+        let bound = self.terms.int(pow2_int(*bits));
+        let a_lo = self.terms.le(zero, a_t);
+        let a_hi = self.terms.lt(a_t, bound);
+        let b_lo = self.terms.le(zero, b_t);
+        let b_hi = self.terms.lt(b_t, bound);
+        let cmp = self.terms.lt(a_t, b_t);
+        let expected = self.terms.ite(cmp, one, zero);
+        let out_eq = self.terms.eq(out_t, expected);
+        self.terms.and_all(&[a_lo, a_hi, b_lo, b_hi, out_eq])
+      },
+      FfConstraint::IntDivMod { quot, rem, a, b, bits } => {
+        let q_t = self.encode_expr(quot, env, copy_prefix);
+        let r_t = self.encode_expr(rem, env, copy_prefix);
+        let a_t = self.encode_expr(a, env, copy_prefix);
+        let b_t = self.encode_expr(b, env, copy_prefix);
+        let zero = self.terms.small(0);
+        let one = self.terms.small(1);
+        let bound = self.terms.int(pow2_int(*bits));
+        let a_lo = self.terms.le(zero, a_t);
+        let a_hi = self.terms.lt(a_t, bound);
+        let b_lo = self.terms.le(one, b_t);
+        let b_hi = self.terms.lt(b_t, bound);
+        let expected_q = self.terms.div(a_t, b_t);
+        let expected_r = self.terms.rem(a_t, b_t);
+        let q_eq = self.terms.eq(q_t, expected_q);
+        let r_eq = self.terms.eq(r_t, expected_r);
+        self.terms.and_all(&[a_lo, a_hi, b_lo, b_hi, q_eq, r_eq])
+      },
     }
   }
 }
 
 fn encode_uniqueness(sys: &FfConstraintSystem, use_native_ff: bool) -> EncodedQuery {
+  let effective_native_ff = use_native_ff && !sys.has_order_constraints();
   let effective_modulus = if sys.modulus < Integer::from(2) {
     Integer::from(2)
   } else {
     sys.modulus.clone()
   };
   let has_uf = sys.has_uf();
-  let logic = match (use_native_ff, has_uf) {
+  let logic = match (effective_native_ff, has_uf) {
     (true, false) => Logic::QfFf,
     (true, true) => Logic::QfUfff,
     (false, false) => Logic::QfNia,
     (false, true) => Logic::QfUfnia,
   };
-  let mut enc = Encoder::new(effective_modulus, use_native_ff);
+  let mut enc = Encoder::new(effective_modulus, effective_native_ff);
   let mut env_a = BTreeMap::new();
   let mut env_b = BTreeMap::new();
   #[cfg(not(target_arch = "wasm32"))]
@@ -1265,5 +1442,60 @@ mod tests {
         FfExpr::add(FfExpr::mul(FfExpr::var("x"), FfExpr::var("x")), FfExpr::constant(1)),
       ));
     assert_eq!(check_uniqueness(&bn_sys, None), Ok(AuditOutcome::Unique));
+  }
+
+  #[test]
+  fn try_emit_validates_and_encodes_exact_64bit_range_and_less_than() {
+    let mut no_out = FfConstraintSystem::new(17);
+    no_out.add_public_input("x");
+    assert_eq!(try_emit_uniqueness_smtlib(&no_out, true), Err(AuditError::NoOutputs));
+
+    let mut bad_mod = FfConstraintSystem::new(1);
+    bad_mod.add_output("out");
+    assert_eq!(
+      try_emit_uniqueness_smtlib(&bad_mod, false),
+      Err(AuditError::InvalidModulus(Integer::ONE))
+    );
+
+    let Some(bn254) = Integer::parse("21888242871839275222246405745257275088548364400416034343698204186575808495617")
+    else {
+      panic!("valid BN254 prime");
+    };
+
+    // 254-bit range check exceeds BN254 modulus -> rejected.
+    let mut bad_bits = FfConstraintSystem::new(bn254.clone());
+    bad_bits
+      .add_public_input("x")
+      .add_output("out")
+      .add_constraint(FfConstraint::range(FfExpr::var("x"), 254))
+      .add_constraint(FfConstraint::eq(FfExpr::var("out"), FfExpr::var("x")));
+    assert!(matches!(
+      try_emit_uniqueness_smtlib(&bad_bits, true),
+      Err(AuditError::InvalidConstraint(_))
+    ));
+
+    // Exact 64-bit LessThan + 252-bit RangeCheck emit O(1) QF_NIA constraints!
+    let mut sys = FfConstraintSystem::new(bn254);
+    sys
+      .add_public_input("a")
+      .add_public_input("b")
+      .add_output("out")
+      .add_constraint(FfConstraint::range(FfExpr::var("a"), 252))
+      .add_constraint(FfConstraint::less_than(
+        FfExpr::var("out"),
+        FfExpr::var("a"),
+        FfExpr::var("b"),
+        64,
+      ));
+    let Ok(smt) = try_emit_uniqueness_smtlib(&sys, true) else {
+      panic!("expected valid SMT-LIB2 emission");
+    };
+    assert!(smt.contains("(set-logic QF_NIA)"), "expected QF_NIA:\n{smt}");
+    assert!(smt.contains("18446744073709551616"), "expected 2^64 bound:\n{smt}");
+    assert!(smt.contains("ite"), "expected exact ite comparison:\n{smt}");
+
+    if solver_on_path("z3") {
+      assert_eq!(check_uniqueness(&sys, None), Ok(AuditOutcome::Unique));
+    }
   }
 }

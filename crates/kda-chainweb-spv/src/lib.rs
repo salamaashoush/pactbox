@@ -18,8 +18,9 @@ mod events;
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
-use kda_pact_api::CommandResult;
-use kda_pact_crypto::{PactHash, decode_base64url, encode_base64url};
+use kda_pact_api::{CommandResult, PactResult};
+use kda_pact_crypto::zk_verify::{verify_groth16_bn254, vk_hash as compute_vk_hash};
+use kda_pact_crypto::{PactHash, decode_base64, decode_base64url, encode_base64url};
 use kda_pact_db::DefPactExec;
 use kda_pact_num::Integer;
 use kda_pact_value::json::{Json, decimal_from_number, string};
@@ -243,41 +244,68 @@ fn verify_txout(oracle: &dyn HeaderOracle, payload: &Object) -> Result<Object, T
   verify_output_proof_object(oracle, &proof)
 }
 
-fn require_non_empty_string<'a>(obj: &'a Object, key: &str) -> Result<&'a PactValue, Text> {
+const ZK_SPV_MAX_VK_BYTES: usize = 64 * 1024;
+const ZK_SPV_MAX_PROOF_BYTES: usize = 4 * 1024;
+const ZK_SPV_MAX_VK_B64_LEN: usize = ZK_SPV_MAX_VK_BYTES.div_ceil(3) * 4;
+const ZK_SPV_MAX_PROOF_B64_LEN: usize = ZK_SPV_MAX_PROOF_BYTES.div_ceil(3) * 4;
+const ZK_SPV_MAX_PUBLIC_INPUTS: usize = 256;
+
+fn require_non_empty_string<'a>(obj: &'a Object, key: &str) -> Result<(&'a PactValue, &'a str), Text> {
   match obj.get(key) {
-    Some(val @ PactValue::String(s)) if !s.is_empty() => Ok(val),
+    Some(val @ PactValue::String(s)) if !s.is_empty() => Ok((val, s.as_ref())),
     _ => Err(format!("verifySPV: ZK_COMMITMENT missing or invalid field: {key}").into()),
   }
 }
 
-fn require_canonical_scalar_or_string<'a>(obj: &'a Object, key: &str) -> Result<&'a PactValue, Text> {
+fn require_canonical_fr_int<'a>(obj: &'a Object, key: &str) -> Result<(&'a PactValue, &'a Integer), Text> {
   match obj.get(key) {
-    Some(val @ PactValue::String(s)) if !s.is_empty() => Ok(val),
-    Some(val @ PactValue::Integer(n)) if is_canonical_fr(n) => Ok(val),
+    Some(val @ PactValue::Integer(n)) if is_canonical_fr(n) => Ok((val, n)),
     _ => Err(format!("verifySPV: ZK_COMMITMENT missing or invalid field: {key}").into()),
   }
 }
 
-fn scalar_or_string_eq(a: &PactValue, b: &PactValue) -> bool {
-  match (a, b) {
-    (PactValue::String(x), PactValue::String(y)) => x == y,
-    (PactValue::Integer(x), PactValue::Integer(y)) => x == y,
-    _ => false,
+fn decode_zk_spv_base64(obj: &Object, key: &str, max_b64: usize, max_bytes: usize) -> Result<Vec<u8>, Text> {
+  let (_, text) = require_non_empty_string(obj, key)?;
+  if text.len() > max_b64 {
+    return Err(format!("verifySPV: ZK_COMMITMENT {key} exceeds maximum size of {max_bytes} bytes").into());
   }
+  let bytes = decode_base64url(text.as_bytes())
+    .or_else(|_| decode_base64(text.as_bytes()))
+    .map_err(|_| Text::from(format!("verifySPV: ZK_COMMITMENT invalid base64 for {key}")))?;
+  if bytes.is_empty() || bytes.len() > max_bytes {
+    return Err(format!("verifySPV: ZK_COMMITMENT {key} exceeds maximum size of {max_bytes} bytes").into());
+  }
+  Ok(bytes)
 }
 
-/// Verifies a `ZK_COMMITMENT` SPV payload anchored via an `OutputProof` against
-/// `oracle`, enforcing the unlinkability invariant by projecting ONLY
-/// `{nullifier, source-chain, source-module, source-root, vk-hash, public-inputs}`
-/// and never exposing any source `commitment`.
-fn verify_zk_commitment(oracle: &dyn HeaderOracle, payload: &Object) -> Result<Object, Text> {
-  let output_proof = match payload.get("output-proof") {
+fn anchored_source_chain(cmd: &CommandResult) -> Option<&str> {
+  if let Some(meta) = &cmd.meta_data {
+    if let Some(chain) = meta.get("chainId").and_then(Json::as_str) {
+      return Some(chain);
+    }
+    if let Some(chain) = meta
+      .get("publicMeta")
+      .and_then(|pm| pm.get("chainId"))
+      .and_then(Json::as_str)
+    {
+      return Some(chain);
+    }
+  }
+  cmd
+    .continuation
+    .as_ref()
+    .and_then(|c| c.yield_.as_ref())
+    .and_then(|y| y.source_chain.as_deref())
+}
+
+fn decode_zk_output_proof(payload: &Object) -> Result<OutputProof, Text> {
+  match payload.get("output-proof") {
     Some(PactValue::Object(proof_obj)) => {
       let text = PactValue::Object(Arc::clone(proof_obj)).to_stable_json();
       Json::parse(&text)
         .as_ref()
         .and_then(OutputProof::from_json)
-        .ok_or_else(|| Text::from("verifySPV: ZK_COMMITMENT failed to decode output-proof"))?
+        .ok_or_else(|| Text::from("verifySPV: ZK_COMMITMENT failed to decode output-proof"))
     },
     Some(PactValue::String(b64)) => {
       let bytes = decode_base64url(b64.as_bytes())
@@ -287,56 +315,128 @@ fn verify_zk_commitment(oracle: &dyn HeaderOracle, payload: &Object) -> Result<O
         .and_then(Json::parse)
         .as_ref()
         .and_then(OutputProof::from_json)
-        .ok_or_else(|| Text::from("verifySPV: ZK_COMMITMENT failed to decode output-proof"))?
+        .ok_or_else(|| Text::from("verifySPV: ZK_COMMITMENT failed to decode output-proof"))
     },
-    _ => return Err("verifySPV: ZK_COMMITMENT missing output-proof".into()),
+    _ => Err("verifySPV: ZK_COMMITMENT missing output-proof".into()),
+  }
+}
+
+fn parse_zk_public_inputs(payload: &Object) -> Result<(&PactValue, Vec<Integer>), Text> {
+  let Some(val @ PactValue::List(items)) = payload.get("public-inputs") else {
+    return Err("verifySPV: ZK_COMMITMENT missing or invalid field: public-inputs".into());
   };
+  if items.len() > ZK_SPV_MAX_PUBLIC_INPUTS {
+    return Err("verifySPV: ZK_COMMITMENT missing or invalid field: public-inputs".into());
+  }
+  let mut ints = Vec::with_capacity(items.len());
+  for item in items.iter() {
+    let PactValue::Integer(n) = item else {
+      return Err("verifySPV: ZK_COMMITMENT missing or invalid field: public-inputs".into());
+    };
+    if !is_canonical_fr(n) {
+      return Err("verifySPV: ZK_COMMITMENT missing or invalid field: public-inputs".into());
+    }
+    ints.push(n.clone());
+  }
+  Ok((val, ints))
+}
 
-  let source_chain = require_non_empty_string(payload, "source-chain")?;
-  let source_module = require_non_empty_string(payload, "source-module")?;
-  let source_root = require_canonical_scalar_or_string(payload, "source-root")?;
-  let nullifier = require_canonical_scalar_or_string(payload, "nullifier")?;
-  let vk_hash = require_non_empty_string(payload, "vk-hash")?;
+/// Verifies a `ZK_COMMITMENT` SPV payload anchored via an `OutputProof` against
+/// `oracle`:
+///
+/// 1. Validates canonical BN254 `Fr` `source-root`, `nullifier`, and
+///    `public-inputs` (capped at 256 elements, containing both `source-root`
+///    and `nullifier`).
+/// 2. Verifies `vk_hash(&vk_bytes) == vk-hash` and cryptographically verifies
+///    the Groth16 BN254 proof via `kda_pact_crypto::zk_verify::verify_groth16_bn254`.
+/// 3. Verifies the `OutputProof` against `oracle` and anchors `source-root`
+///    strictly to an authenticated module event in `CommandResult.events`
+///    (matching `event.module == source-module`, non-empty non-zero
+///    `event.module_hash`, `event.params` containing `source-root`, and
+///    authenticated source chain matching `source-chain` — NEVER trusting
+///    unauthenticated `result.data`).
+/// 4. Enforces the unlinkability invariant by projecting ONLY
+///    `{nullifier, source-chain, source-module, source-root, vk-hash, public-inputs}`
+///    and never exposing any source `commitment`.
+fn verify_zk_commitment(oracle: &dyn HeaderOracle, payload: &Object) -> Result<Object, Text> {
+  let output_proof = decode_zk_output_proof(payload)?;
 
-  let public_inputs = match payload.get("public-inputs") {
-    Some(val @ PactValue::List(items))
-      if items
-        .iter()
-        .all(|item| matches!(item, PactValue::Integer(n) if is_canonical_fr(n))) =>
-    {
-      val
-    },
-    _ => return Err("verifySPV: ZK_COMMITMENT missing or invalid field: public-inputs".into()),
-  };
+  let (source_chain_val, source_chain) = require_non_empty_string(payload, "source-chain")?;
+  if source_chain.parse::<u32>().is_err() {
+    return Err("verifySPV: ZK_COMMITMENT missing or invalid field: source-chain".into());
+  }
+  let (source_module_val, source_module) = require_non_empty_string(payload, "source-module")?;
+  let (source_root_val, source_root) = require_canonical_fr_int(payload, "source-root")?;
+  let (nullifier_val, nullifier) = require_canonical_fr_int(payload, "nullifier")?;
+  let (vk_hash_val, expected_vk_hash) = require_non_empty_string(payload, "vk-hash")?;
 
-  let anchored = verify_output_proof_object(oracle, &output_proof)?;
-  if !anchored
-    .get("source-chain")
-    .is_some_and(|v| scalar_or_string_eq(v, source_chain))
+  let vk_bytes = decode_zk_spv_base64(payload, "vk", ZK_SPV_MAX_VK_B64_LEN, ZK_SPV_MAX_VK_BYTES)?;
+  let proof_bytes = decode_zk_spv_base64(payload, "proof", ZK_SPV_MAX_PROOF_B64_LEN, ZK_SPV_MAX_PROOF_BYTES)?;
+  let (public_inputs_val, public_inputs) = parse_zk_public_inputs(payload)?;
+
+  if !public_inputs.iter().any(|x| x == source_root) {
+    return Err("verifySPV: ZK_COMMITMENT public-inputs must include source-root".into());
+  }
+  if !public_inputs.iter().any(|x| x == nullifier) {
+    return Err("verifySPV: ZK_COMMITMENT public-inputs must include nullifier".into());
+  }
+  if compute_vk_hash(&vk_bytes) != expected_vk_hash {
+    return Err("verifySPV: ZK_COMMITMENT vk-hash does not match verifying key".into());
+  }
+
+  if output_proof.chain != oracle.chain() {
+    return Err("verifySPV: cannot redeem spv proof on wrong target chain".into());
+  }
+  let output = verify_output_pact5(oracle, &output_proof)?;
+  let output_str =
+    std::str::from_utf8(output).map_err(|_| Text::from("verifySPV: Unable to decode SPV transaction output"))?;
+  let cmd_result = CommandResult::from_json(output_str)
+    .map_err(|_| Text::from("verifySPV: Unable to decode SPV transaction output"))?;
+
+  if !matches!(cmd_result.result, PactResult::Success(_)) {
+    return Err("verifySPV: Failed command result in tx output proof".into());
+  }
+
+  let meta_source_chain = anchored_source_chain(&cmd_result);
+  if let Some(actual_chain) = meta_source_chain
+    && actual_chain != source_chain
   {
     return Err("verifySPV: ZK_COMMITMENT source-chain does not match anchored output".into());
   }
-  if !anchored
-    .get("source-module")
-    .is_some_and(|v| scalar_or_string_eq(v, source_module))
-  {
-    return Err("verifySPV: ZK_COMMITMENT source-module does not match anchored output".into());
+
+  let event_anchored = cmd_result.events.iter().any(|ev| {
+    ev.module.to_string() == source_module
+      && !ev.module_hash.0.0.is_empty()
+      && ev.module_hash.0.0.iter().any(|&b| b != 0)
+      && ev
+        .params
+        .iter()
+        .any(|p| matches!(p, PactValue::Integer(n) if n == source_root))
+      && (meta_source_chain.is_some()
+        || ev
+          .params
+          .iter()
+          .any(|p| matches!(p, PactValue::String(s) if s.as_ref() == source_chain)))
+  });
+  if !event_anchored {
+    return Err("verifySPV: ZK_COMMITMENT source-root not anchored in authenticated module event".into());
   }
-  if !anchored
-    .get("source-root")
-    .is_some_and(|v| scalar_or_string_eq(v, source_root))
-  {
-    return Err("verifySPV: ZK_COMMITMENT source-root does not match anchored output".into());
+
+  let big_inputs: Vec<_> = public_inputs.iter().map(Integer::to_big).collect();
+  match verify_groth16_bn254(&vk_bytes, &proof_bytes, &big_inputs) {
+    Ok(true) => {},
+    Ok(false) => return Err("verifySPV: ZK_COMMITMENT Groth16 proof verification failed".into()),
+    Err(err) => return Err(format!("verifySPV: ZK_COMMITMENT invalid Groth16 proof: {err}").into()),
   }
 
   // Unlinkability invariant: never copy or expose any source `commitment` field.
   Ok(Object::from_fields([
-    (Field("nullifier".into()), nullifier.clone()),
-    (Field("public-inputs".into()), public_inputs.clone()),
-    (Field("source-chain".into()), source_chain.clone()),
-    (Field("source-module".into()), source_module.clone()),
-    (Field("source-root".into()), source_root.clone()),
-    (Field("vk-hash".into()), vk_hash.clone()),
+    (Field("nullifier".into()), nullifier_val.clone()),
+    (Field("public-inputs".into()), public_inputs_val.clone()),
+    (Field("source-chain".into()), source_chain_val.clone()),
+    (Field("source-module".into()), source_module_val.clone()),
+    (Field("source-root".into()), source_root_val.clone()),
+    (Field("vk-hash".into()), vk_hash_val.clone()),
   ]))
 }
 
@@ -462,15 +562,37 @@ mod tests {
     }
   }
 
-  fn build_zk_payload(output_proof_val: PactValue, source_root: &str, inputs: Vec<PactValue>) -> Object {
+  // Real compressed BN254 Groth16 verifying key + proof over canonical public
+  // inputs `[42, 1337]` (source-root = 42, nullifier = 1337).
+  const TEST_VK_B64: &str = "eOD_q4ZrOph2vQG47MZvy4aTYnf0JVOadY270y4rBxfTnP6R39IgC4PKadyZxvIH_6PYFU5hsvxgs_apVhG7EojOxe39HL_-hDGv6y1YBfzH-Hd0IHMIkomL8hdaUYui9wWpchUVzWQn--UduURiMSTR6_o1lgR13KnMp_NmrSPRl5BSrgqDqy5tuyfUNzzuTAnMilg5EfVWjIpp8NqegJiAH7TBmeIW_0mPjVW1AoC3y9ydcyl7ZxkxHbZno1EMLJxJrk4WpPG_M7lZMnodcLwVsrVLUIvtRzv_pbtxcCIDAAAAaAGFAENtNxu_89SzI6s-2UXErh57FsRSssFp2jkPMqXeS76JTwsM50hnZWZ7KWOMn4Vcdin8Z07ScjVPnjZ8i2W8Ht843-rqAGYQ7_OWmLfEEElcQ5cJ9nXVQfNJw3Ej";
+  const TEST_PROOF_B64: &str = "Hx5K6l9LY7tPtQyR1oni0DoephnebgKnirPN8aRTdwQ79AF5CbUS6VYMbamOGf07ezUnytQYjzmUSAUMjy_3HIyChSGH1ANlA8DaswRMpXsbsd01kd8LejB-LObHTDyBga3BBRMOUkXOVfW6mmMVxk-VwKpEN6B3yfINUa4kry4";
+  const TEST_VK_HASH: &str = "8h4epCVx1KYmNg4AkVLkXyF-SHYdcSy4W01SFxSoZNU";
+  const TEST_MODULE_HASH: &str = "DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g";
+  const ZERO_MODULE_HASH: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+  struct ZkPayloadArgs<'a> {
+    output_proof_val: PactValue,
+    source_chain: &'a str,
+    source_root: PactValue,
+    nullifier: PactValue,
+    inputs: Vec<PactValue>,
+    vk_hash: &'a str,
+  }
+
+  fn build_zk_payload(args: ZkPayloadArgs<'_>) -> Object {
     Object::from_fields([
-      (Field("source-chain".into()), PactValue::String("0".into())),
+      (
+        Field("source-chain".into()),
+        PactValue::String(args.source_chain.into()),
+      ),
       (Field("source-module".into()), PactValue::String("free.zk-pool".into())),
-      (Field("source-root".into()), PactValue::String(source_root.into())),
-      (Field("nullifier".into()), PactValue::String("nullifier-999".into())),
-      (Field("vk-hash".into()), PactValue::String("vk-hash-abc".into())),
-      (Field("public-inputs".into()), PactValue::List(inputs.into())),
-      (Field("output-proof".into()), output_proof_val),
+      (Field("source-root".into()), args.source_root),
+      (Field("nullifier".into()), args.nullifier),
+      (Field("vk".into()), PactValue::String(TEST_VK_B64.into())),
+      (Field("proof".into()), PactValue::String(TEST_PROOF_B64.into())),
+      (Field("vk-hash".into()), PactValue::String(args.vk_hash.into())),
+      (Field("public-inputs".into()), PactValue::List(args.inputs.into())),
+      (Field("output-proof".into()), args.output_proof_val),
       // Even if a caller attaches a source commitment, it must never appear in the output.
       (
         Field("commitment".into()),
@@ -487,8 +609,7 @@ mod tests {
     assert_eq!(err, Some(Text::from("Unsupported SPV type: ZK_COMMITMENT")));
   }
 
-  fn sample_anchored_proof() -> (OutputProof, BlockHash) {
-    let anchored_output = br#"{"reqKey":"rk1","result":{"status":"success","data":{"source-chain":"0","source-module":"free.zk-pool","source-root":"root-hash-42","commitment":"secret-source-leaf"}}}"#;
+  fn proof_for_output_json(anchored_output: &[u8]) -> (OutputProof, BlockHash) {
     let subject = output_node(anchored_output);
     let tree = MerkleTree::new(std::slice::from_ref(&subject));
     let Ok(merkle_proof) = MerkleProof::compose(subject, &[(0, &tree)]) else {
@@ -504,8 +625,15 @@ mod tests {
     (output_proof, expected_root)
   }
 
+  fn sample_anchored_proof() -> (OutputProof, BlockHash) {
+    let json = format!(
+      r#"{{"gas":10,"result":{{"status":"success","data":{{"commitment":"secret-source-leaf"}}}},"reqKey":"hHTBrGycqwDpMRpmJiPicK_cgzoDi26BBz0xwduF0Ek","logs":null,"metaData":{{"chainId":"0","blockHeight":100}},"continuation":null,"txId":1,"events":[{{"name":"SHIELDED_COMMITMENT","module":{{"name":"zk-pool","namespace":"free"}},"moduleHash":"{TEST_MODULE_HASH}","params":[{{"int":9999}},{{"int":0}},{{"int":42}}]}}]}}"#
+    );
+    proof_for_output_json(json.as_bytes())
+  }
+
   #[test]
-  fn zk_commitment_post_fork_verifies_anchored_root_and_omits_commitment() {
+  fn zk_commitment_post_fork_verifies_groth16_and_authenticated_event_and_omits_commitment() {
     let (output_proof, expected_root) = sample_anchored_proof();
     let oracle = AnchoredOracle {
       chain: ChainId(1),
@@ -513,12 +641,17 @@ mod tests {
       zk_enabled: true,
     };
 
-    let inputs = vec![PactValue::Integer(Integer::from(42i64))];
-    let payload = build_zk_payload(
-      PactValue::String(output_proof.to_base64().into()),
-      "root-hash-42",
-      inputs,
-    );
+    let root = PactValue::Integer(Integer::from(42i64));
+    let nullifier = PactValue::Integer(Integer::from(1337i64));
+    let inputs = vec![root.clone(), nullifier.clone()];
+    let payload = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(output_proof.to_base64().into()),
+      source_chain: "0",
+      source_root: root.clone(),
+      nullifier: nullifier.clone(),
+      inputs: inputs.clone(),
+      vk_hash: TEST_VK_HASH,
+    });
     let Ok(verified) = verify_spv(&oracle, "ZK_COMMITMENT", &payload) else {
       panic!("expected ZK_COMMITMENT verification to succeed");
     };
@@ -526,7 +659,7 @@ mod tests {
     assert_eq!(verified.len(), 6);
     assert!(matches!(
       verified.get("nullifier"),
-      Some(PactValue::String(s)) if &**s == "nullifier-999"
+      Some(PactValue::Integer(n)) if *n == Integer::from(1337i64)
     ));
     assert!(matches!(
       verified.get("source-chain"),
@@ -538,16 +671,20 @@ mod tests {
     ));
     assert!(matches!(
       verified.get("source-root"),
-      Some(PactValue::String(s)) if &**s == "root-hash-42"
+      Some(PactValue::Integer(n)) if *n == Integer::from(42i64)
     ));
     assert!(matches!(
       verified.get("vk-hash"),
-      Some(PactValue::String(s)) if &**s == "vk-hash-abc"
+      Some(PactValue::String(s)) if &**s == TEST_VK_HASH
     ));
     assert!(matches!(
       verified.get("public-inputs"),
       Some(PactValue::List(items))
-        if matches!(items.as_ref(), [PactValue::Integer(n)] if *n == Integer::from(42i64))
+        if matches!(
+          items.as_ref(),
+          [PactValue::Integer(a), PactValue::Integer(b)]
+            if *a == Integer::from(42i64) && *b == Integer::from(1337i64)
+        )
     ));
     // Unlinkability invariant: `commitment` must NEVER be present in verified output.
     assert!(verified.get("commitment").is_none());
@@ -556,11 +693,14 @@ mod tests {
     let Some(proof_val) = PactValue::from_stable_json(&output_proof.to_json()) else {
       panic!("output proof json should decode to PactValue");
     };
-    let obj_payload = build_zk_payload(
-      proof_val,
-      "root-hash-42",
-      vec![PactValue::Integer(Integer::from(42i64))],
-    );
+    let obj_payload = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: proof_val,
+      source_chain: "0",
+      source_root: root,
+      nullifier,
+      inputs,
+      vk_hash: TEST_VK_HASH,
+    });
     let Ok(verified_obj) = verify_spv(&oracle, "ZK_COMMITMENT", &obj_payload) else {
       panic!("expected inline object output-proof verification to succeed");
     };
@@ -571,51 +711,172 @@ mod tests {
   }
 
   #[test]
-  fn zk_commitment_post_fork_rejects_invalid_anchor_and_inputs() {
+  fn zk_commitment_post_fork_rejects_forged_proofs_and_spoofed_events() {
     let (output_proof, expected_root) = sample_anchored_proof();
     let oracle = AnchoredOracle {
       chain: ChainId(1),
       allowed_root: expected_root,
       zk_enabled: true,
     };
+    let root = PactValue::Integer(Integer::from(42i64));
+    let nullifier = PactValue::Integer(Integer::from(1337i64));
+    let inputs = vec![root.clone(), nullifier.clone()];
 
-    // Tampered source-root rejected.
-    let tampered = build_zk_payload(
-      PactValue::String(output_proof.to_base64().into()),
-      "wrong-root",
-      vec![PactValue::Integer(Integer::from(42i64))],
-    );
+    // 1. Forged Groth16 proof (valid proof for [42, 1337], tampered nullifier 1338) fails pairing check!
+    let forged_nullifier = PactValue::Integer(Integer::from(1338i64));
+    let forged = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(output_proof.to_base64().into()),
+      source_chain: "0",
+      source_root: root.clone(),
+      nullifier: forged_nullifier.clone(),
+      inputs: vec![root.clone(), forged_nullifier],
+      vk_hash: TEST_VK_HASH,
+    });
     assert_eq!(
-      verify_spv(&oracle, "ZK_COMMITMENT", &tampered).err(),
+      verify_spv(&oracle, "ZK_COMMITMENT", &forged).err(),
+      Some(Text::from("verifySPV: ZK_COMMITMENT Groth16 proof verification failed"))
+    );
+
+    // 2. Spoofed `result.data` with NO authenticated module event MUST fail!
+    let spoofed_json = br#"{"gas":10,"result":{"status":"success","data":{"source-chain":"0","source-module":"free.zk-pool","source-root":{"int":42}}},"reqKey":"hHTBrGycqwDpMRpmJiPicK_cgzoDi26BBz0xwduF0Ek","logs":null,"metaData":{"chainId":"0"},"continuation":null,"txId":1,"events":[]}"#;
+    let (spoofed_proof, spoofed_root) = proof_for_output_json(spoofed_json);
+    let spoofed_oracle = AnchoredOracle {
+      chain: ChainId(1),
+      allowed_root: spoofed_root,
+      zk_enabled: true,
+    };
+    let spoofed_payload = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(spoofed_proof.to_base64().into()),
+      source_chain: "0",
+      source_root: root.clone(),
+      nullifier: nullifier.clone(),
+      inputs: inputs.clone(),
+      vk_hash: TEST_VK_HASH,
+    });
+    assert_eq!(
+      verify_spv(&spoofed_oracle, "ZK_COMMITMENT", &spoofed_payload).err(),
       Some(Text::from(
-        "verifySPV: ZK_COMMITMENT source-root does not match anchored output"
+        "verifySPV: ZK_COMMITMENT source-root not anchored in authenticated module event"
       ))
     );
 
-    // Non-canonical public input (>= BN254_FR) rejected.
+    // 3. Event with all-zero moduleHash MUST fail!
+    let zero_hash_json = format!(
+      r#"{{"gas":10,"result":{{"status":"success","data":true}},"reqKey":"hHTBrGycqwDpMRpmJiPicK_cgzoDi26BBz0xwduF0Ek","logs":null,"metaData":{{"chainId":"0"}},"continuation":null,"txId":1,"events":[{{"name":"SHIELDED_COMMITMENT","module":{{"name":"zk-pool","namespace":"free"}},"moduleHash":"{ZERO_MODULE_HASH}","params":[{{"int":42}}]}}]}}"#
+    );
+    let (zh_proof, zh_root) = proof_for_output_json(zero_hash_json.as_bytes());
+    let zh_oracle = AnchoredOracle {
+      chain: ChainId(1),
+      allowed_root: zh_root,
+      zk_enabled: true,
+    };
+    let zh_payload = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(zh_proof.to_base64().into()),
+      source_chain: "0",
+      source_root: root,
+      nullifier,
+      inputs,
+      vk_hash: TEST_VK_HASH,
+    });
+    assert_eq!(
+      verify_spv(&zh_oracle, "ZK_COMMITMENT", &zh_payload).err(),
+      Some(Text::from(
+        "verifySPV: ZK_COMMITMENT source-root not anchored in authenticated module event"
+      ))
+    );
+  }
+
+  #[test]
+  fn zk_commitment_post_fork_rejects_aliasing_and_chain_mismatches() {
+    let (output_proof, expected_root) = sample_anchored_proof();
+    let oracle = AnchoredOracle {
+      chain: ChainId(1),
+      allowed_root: expected_root,
+      zk_enabled: true,
+    };
+    let root = PactValue::Integer(Integer::from(42i64));
+    let nullifier = PactValue::Integer(Integer::from(1337i64));
+    let inputs = vec![root.clone(), nullifier.clone()];
+
+    // 1. Nullifier + BN254_FR aliasing attack MUST fail!
     let Some(modulus) = Integer::parse("21888242871839275222246405745257275088548364400416034343698204186575808495617")
     else {
       panic!("valid modulus literal");
     };
-    let aliased = build_zk_payload(
-      PactValue::String(output_proof.to_base64().into()),
-      "root-hash-42",
-      vec![PactValue::Integer(modulus)],
-    );
+    let aliased_nf = PactValue::Integer(&Integer::from(1337i64) + &modulus);
+    let aliased = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(output_proof.to_base64().into()),
+      source_chain: "0",
+      source_root: root.clone(),
+      nullifier: aliased_nf.clone(),
+      inputs: vec![root.clone(), aliased_nf],
+      vk_hash: TEST_VK_HASH,
+    });
     assert_eq!(
       verify_spv(&oracle, "ZK_COMMITMENT", &aliased).err(),
       Some(Text::from(
-        "verifySPV: ZK_COMMITMENT missing or invalid field: public-inputs"
+        "verifySPV: ZK_COMMITMENT missing or invalid field: nullifier"
       ))
     );
 
-    let payload = build_zk_payload(
-      PactValue::String(output_proof.to_base64().into()),
-      "root-hash-42",
-      vec![PactValue::Integer(Integer::from(42i64))],
+    // 2. Arbitrary string source-root rejected (must be canonical Fr Integer).
+    let string_root = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(output_proof.to_base64().into()),
+      source_chain: "0",
+      source_root: PactValue::String("root-hash-42".into()),
+      nullifier: nullifier.clone(),
+      inputs: inputs.clone(),
+      vk_hash: TEST_VK_HASH,
+    });
+    assert_eq!(
+      verify_spv(&oracle, "ZK_COMMITMENT", &string_root).err(),
+      Some(Text::from(
+        "verifySPV: ZK_COMMITMENT missing or invalid field: source-root"
+      ))
     );
 
-    // Wrong target chain rejected.
+    // 3. Mismatched source-chain vs authenticated metadata rejected.
+    let wrong_src_chain = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(output_proof.to_base64().into()),
+      source_chain: "5",
+      source_root: root.clone(),
+      nullifier: nullifier.clone(),
+      inputs: inputs.clone(),
+      vk_hash: TEST_VK_HASH,
+    });
+    assert_eq!(
+      verify_spv(&oracle, "ZK_COMMITMENT", &wrong_src_chain).err(),
+      Some(Text::from(
+        "verifySPV: ZK_COMMITMENT source-chain does not match anchored output"
+      ))
+    );
+
+    // 4. Mismatched vk-hash rejected.
+    let wrong_vk_hash = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(output_proof.to_base64().into()),
+      source_chain: "0",
+      source_root: root.clone(),
+      nullifier: nullifier.clone(),
+      inputs: inputs.clone(),
+      vk_hash: "wrong-vk-hash",
+    });
+    assert_eq!(
+      verify_spv(&oracle, "ZK_COMMITMENT", &wrong_vk_hash).err(),
+      Some(Text::from(
+        "verifySPV: ZK_COMMITMENT vk-hash does not match verifying key"
+      ))
+    );
+
+    let payload = build_zk_payload(ZkPayloadArgs {
+      output_proof_val: PactValue::String(output_proof.to_base64().into()),
+      source_chain: "0",
+      source_root: root,
+      nullifier,
+      inputs,
+      vk_hash: TEST_VK_HASH,
+    });
+
+    // 5. Wrong target chain rejected.
     let wrong_chain_oracle = AnchoredOracle {
       chain: ChainId(2),
       allowed_root: expected_root,
@@ -626,7 +887,7 @@ mod tests {
       Some(Text::from("verifySPV: cannot redeem spv proof on wrong target chain"))
     );
 
-    // Out-of-bounds header rejected.
+    // 6. Out-of-bounds header rejected.
     let unanchored_oracle = AnchoredOracle {
       chain: ChainId(1),
       allowed_root: BlockHash([0u8; 32]),

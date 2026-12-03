@@ -16,6 +16,13 @@ pub const SEGMENT: usize = 1024 * 1024;
 #[cfg(target_family = "wasm")]
 pub const DEPTH_LIMIT: u32 = 256;
 
+/// Returned by [`try_grow_by`] when WebAssembly nesting exceeds the stack depth
+/// ceiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepthLimitExceeded {
+  pub limit: u32,
+}
+
 /// Runs `f` with at least [`RED_ZONE`] of stack.
 pub fn grow<R>(f: impl FnOnce() -> R) -> R {
   grow_by(RED_ZONE, SEGMENT, f)
@@ -25,6 +32,22 @@ pub fn grow<R>(f: impl FnOnce() -> R) -> R {
 #[cfg(not(target_family = "wasm"))]
 pub fn grow_by<R>(red_zone: usize, segment: usize, f: impl FnOnce() -> R) -> R {
   stacker::maybe_grow(red_zone, segment, f)
+}
+
+/// Runs `f` with at least `red_zone` bytes of stack, growing by `segment`
+/// natively or enforcing `DEPTH_LIMIT` fallibly on WebAssembly.
+///
+/// # Errors
+///
+/// On WebAssembly, returns [`DepthLimitExceeded`] if nesting exceeds
+/// `DEPTH_LIMIT`. Natively this never fails.
+#[cfg(not(target_family = "wasm"))]
+#[expect(
+  clippy::unnecessary_wraps,
+  reason = "fallible on wasm32 where nesting depth is bounded"
+)]
+pub fn try_grow_by<R>(red_zone: usize, segment: usize, f: impl FnOnce() -> R) -> Result<R, DepthLimitExceeded> {
+  Ok(stacker::maybe_grow(red_zone, segment, f))
 }
 
 #[cfg(target_family = "wasm")]
@@ -42,19 +65,34 @@ impl Drop for DepthGuard {
   }
 }
 
+/// Runs `f` one level deeper on WebAssembly, returning [`DepthLimitExceeded`]
+/// instead of panicking when nesting exceeds [`DEPTH_LIMIT`].
+///
+/// # Errors
+///
+/// Returns [`DepthLimitExceeded`] when nesting exceeds [`DEPTH_LIMIT`].
+#[cfg(target_family = "wasm")]
+pub fn try_grow_by<R>(_red_zone: usize, _segment: usize, f: impl FnOnce() -> R) -> Result<R, DepthLimitExceeded> {
+  let depth = DEPTH.get().saturating_add(1);
+  if depth > DEPTH_LIMIT {
+    return Err(DepthLimitExceeded { limit: DEPTH_LIMIT });
+  }
+  DEPTH.set(depth);
+  let _guard = DepthGuard;
+  Ok(f())
+}
+
 /// Runs `f` one level deeper.
 ///
 /// # Panics
 ///
 /// More than [`DEPTH_LIMIT`] levels deep.
 #[cfg(target_family = "wasm")]
-pub fn grow_by<R>(_red_zone: usize, _segment: usize, f: impl FnOnce() -> R) -> R {
-  let depth = DEPTH.get() + 1;
-  assert!(
-    depth <= DEPTH_LIMIT,
-    "nesting deeper than {DEPTH_LIMIT} levels exceeds the browser's stack"
-  );
-  DEPTH.set(depth);
-  let _guard = DepthGuard;
-  f()
+pub fn grow_by<R>(red_zone: usize, segment: usize, f: impl FnOnce() -> R) -> R {
+  match try_grow_by(red_zone, segment, f) {
+    Ok(r) => r,
+    Err(DepthLimitExceeded { limit }) => {
+      panic!("nesting deeper than {limit} levels exceeds the browser's stack");
+    },
+  }
 }

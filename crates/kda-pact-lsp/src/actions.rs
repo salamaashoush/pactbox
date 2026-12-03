@@ -741,8 +741,68 @@ fn fix_extra_delimiter(a: &mut Actions<'_>, span: &Span, d: &Diagnostic) {
   }
 }
 
+fn is_sink_statement_head(name: &str) -> bool {
+  matches!(
+    name,
+    "insert"
+      | "write"
+      | "update"
+      | "emit-event"
+      | "yield"
+      | "yield-to-chain"
+      | "enforce"
+      | "enforce-one"
+      | "enforce-guard"
+      | "enforce-keyset"
+      | "enforce-verifier"
+      | "create-table"
+      | "define-keyset"
+      | "define-namespace"
+      | "with-capability"
+      | "install-capability"
+      | "require-capability"
+      | "compose-capability"
+  )
+}
+
+fn is_wrappable_value_expr(model: &FileModel, span: &Span) -> bool {
+  if span.is_empty() {
+    return false;
+  }
+  let path = path_to(model.root(), span);
+  let Some(&node) = path.last() else {
+    return false;
+  };
+  if node.byte_range() != *span {
+    return false;
+  }
+  let Some(expr) = Expr::cast(node) else {
+    return false;
+  };
+  if let Expr::App(app) = expr
+    && let Some(Expr::Var(head)) = app.head()
+    && is_sink_statement_head(head.syntax().text())
+  {
+    return false;
+  }
+  true
+}
+
 fn wrap_zk_disclose(a: &mut Actions<'_>, span: &Span, d: &Diagnostic) {
-  let expr = a.model().slice(span);
+  let diag_wrappable = d
+    .data
+    .as_ref()
+    .and_then(|v| v.get("zkDiscloseWrappable"))
+    .and_then(serde_json::Value::as_bool)
+    .unwrap_or(false);
+  if !diag_wrappable {
+    return;
+  }
+  let model = a.model();
+  if !is_wrappable_value_expr(model, span) {
+    return;
+  }
+  let expr = model.slice(span);
   if expr.is_empty() {
     return;
   }

@@ -7,7 +7,10 @@ use kda_pact_ir::{DefKind, LowerEnv, LowerError, Module, ModuleData, SourceName,
 use kda_pact_num::Integer;
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::{Entry, LineIndex, parse};
-use kda_pact_target::{DIAG_ZK_UNBOUNDED, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, parse_module_meta};
+use kda_pact_target::{
+  DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_UNBOUNDED, DIAG_ZK_UNSUPPORTED_BUILTIN, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI,
+  parse_module_meta,
+};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
 use crate::acir::export_acir_json;
@@ -638,8 +641,311 @@ fn acir_json_export_is_valid_and_deterministic() {
   assert!(s1.contains("AssertZero"), "missing AssertZero opcode");
   assert!(s1.contains("Range"), "missing BlackBoxFuncCall::Range opcode");
   assert!(
-    s1.contains("Poseidon2Permutation"),
-    "missing BlackBoxFuncCall::Poseidon2Permutation opcode"
+    s1.contains("CircomPoseidonBn254"),
+    "missing BlackBoxFuncCall::CircomPoseidonBn254 opcode"
+  );
+  assert!(
+    !s1.contains("Poseidon2Permutation"),
+    "stale Poseidon2Permutation opcode must not be emitted"
   );
   assert!(s1.contains("Brillig"), "missing Brillig hint opcode");
+  // Verify Brillig less_than_split places `bits` in `constants`, NOT in witness `inputs`.
+  let hints = json1
+    .get("brillig_hints")
+    .and_then(serde_json::Value::as_array)
+    .expect("brillig_hints array");
+  let lt_hint = hints
+    .iter()
+    .find(|h| h.get("kind").and_then(serde_json::Value::as_str) == Some("less_than_split"))
+    .expect("less_than_split hint");
+  assert_eq!(
+    lt_hint
+      .get("inputs")
+      .and_then(serde_json::Value::as_array)
+      .map(Vec::len),
+    Some(2)
+  );
+  assert_eq!(lt_hint.get("constants"), Some(&serde_json::json!([32])));
+}
+
+fn compile_err(src: &str, fn_name: &str, field: FieldKind) -> Vec<kda_pact_target::TargetDiagnostic> {
+  let mut loader = TestLoader::with_zk();
+  let module = loader.load_module("err.pact", src);
+  let (meta, _) = parse_module_meta(&module);
+  match lower_function(&module, &meta, fn_name, field) {
+    Ok(c) => panic!("expected lowering `{fn_name}` to fail, got circuit: {c:?}"),
+    Err(diags) => diags,
+  }
+}
+
+#[test]
+fn c3_max_range_bits_and_bn254_253bit_subtraction_rejected() {
+  assert_eq!(FieldKind::Bn254Fr.max_range_bits(), 253);
+  assert_eq!(FieldKind::Bls12_381Fr.max_range_bits(), 254);
+
+  // Direct Gate::RangeCheck with 254 bits on BN254 MUST fail (2^254 > p).
+  let mut bad_rc = CircuitIr::new("bad-rc", FieldKind::Bn254Fr);
+  let x = bad_rc.add_public_input("x", Some(254));
+  bad_rc.push_gate(Gate::RangeCheck { x, bits: 254 });
+  bad_rc.outputs.push(x);
+  assert_eq!(
+    export_r1cs(&bad_rc),
+    Err(ZkIrError::InvalidRangeBits {
+      bits: 254,
+      max_bits: 253
+    })
+  );
+
+  // 253-bit checked subtraction on BN254 MUST be rejected with DIAG_ZK_UNBOUNDED
+  // because p - (2^253 - 1) < 2^253 would silently wrap without tripping RangeCheck!
+  let sub_253_src = r"
+    (module sub253 GOV
+      (defcap GOV () true)
+      (defun bad-sub:integer (a:integer b:integer)
+        @model [(zk) (field-bits a 253) (field-bits b 253)]
+        (- a b))
+    )
+  ";
+  let diags = compile_err(sub_253_src, "bad-sub", FieldKind::Bn254Fr);
+  assert!(
+    diags.iter().any(|d| d.code == DIAG_ZK_UNBOUNDED),
+    "expected {DIAG_ZK_UNBOUNDED}, got {diags:?}"
+  );
+}
+
+#[test]
+fn c4_outputs_and_disclosed_wires_exported_as_r1cs_public_wires() {
+  let src = r#"
+    (module pub-out GOV
+      (defcap GOV () true)
+      (defun disclose-and-return:integer (x:integer)
+        @model [(zk)]
+        (let* ((s:integer (zk.witness 's))
+               (mid (zk.disclose (+ x s))))
+          (* mid 2)))
+
+      (defun const-true:bool (x:integer)
+        @model [(zk)]
+        (enforce (= x x) "ok")
+        true)
+    )
+  "#;
+  let c1 = compile_fn(src, "disclose-and-return", FieldKind::Bn254Fr);
+  let pub_vals = ints(&[("x", 10)]);
+  let priv_vals = ints(&[("s", 5)]);
+  let Ok((r1cs1, wit1)) = synthesize_r1cs_witness(&c1, &pub_vals, &priv_vals) else {
+    panic!("synthesis failed");
+  };
+  assert!(check_r1cs_satisfied(&r1cs1, &wit1).is_ok());
+  // Public wires: [x (=10), output (=30), disclosed mid (=15)]
+  assert_eq!(r1cs1.public_wires.len(), 3);
+  let pub_values: Vec<Integer> = r1cs1.public_wires.iter().map(|w| wit1[w.index()].clone()).collect();
+  assert_eq!(
+    pub_values,
+    vec![Integer::from(10), Integer::from(30), Integer::from(15)]
+  );
+
+  // Constant-ONE output is aliased to an allocated public wire constrained == 1.
+  let c2 = compile_fn(src, "const-true", FieldKind::Bn254Fr);
+  let Ok((r1cs2, wit2)) = synthesize_r1cs_witness(&c2, &pub_vals, &BTreeMap::new()) else {
+    panic!("const-true synthesis failed");
+  };
+  assert!(check_r1cs_satisfied(&r1cs2, &wit2).is_ok());
+  assert_eq!(r1cs2.public_wires.len(), 2);
+  assert_ne!(r1cs2.public_wires[1], crate::ir::WireId::ONE);
+  assert_eq!(wit2[r1cs2.public_wires[1].index()], Integer::ONE);
+}
+
+#[test]
+fn c5_with_capability_rejected_in_zk_circuits() {
+  let src = r"
+    (module cap-test GOV
+      (defcap GOV () true)
+      (defcap AUTH () true)
+      (defun bad-cap:integer (x:integer)
+        @model [(zk)]
+        (with-capability (AUTH) x))
+    )
+  ";
+  let diags = compile_err(src, "bad-cap", FieldKind::Bn254Fr);
+  assert!(
+    diags.iter().any(|d| d.code == DIAG_ZK_UNSUPPORTED_BUILTIN),
+    "expected {DIAG_ZK_UNSUPPORTED_BUILTIN}, got {diags:?}"
+  );
+}
+
+#[test]
+fn h1_masked_bounded_lists_rejected_in_poseidon_and_at() {
+  let src = r"
+    (module masked-list GOV
+      (defcap GOV () true)
+      (defun hash-filtered:integer (a:integer b:integer)
+        @model [(zk) (field-bits a 16) (field-bits b 16)]
+        (let ((xs (filter (lambda (v:integer) (> v 5)) [a b])))
+          (hash-poseidon xs)))
+
+      (defun index-filtered:integer (a:integer b:integer)
+        @model [(zk) (field-bits a 16) (field-bits b 16)]
+        (let ((xs (filter (lambda (v:integer) (> v 5)) [a b])))
+          (at 0 xs)))
+    )
+  ";
+  let d1 = compile_err(src, "hash-filtered", FieldKind::Bn254Fr);
+  assert!(d1.iter().any(|d| d.code == DIAG_TARGET_INCOMPATIBLE), "got {d1:?}");
+  let d2 = compile_err(src, "index-filtered", FieldKind::Bn254Fr);
+  assert!(d2.iter().any(|d| d.code == DIAG_TARGET_INCOMPATIBLE), "got {d2:?}");
+}
+
+#[test]
+fn h3_acir_rejects_bls12_381_poseidon() {
+  let mut c = CircuitIr::new("bls-pos", FieldKind::Bls12_381Fr);
+  let a = c.add_public_input("a", None);
+  let out = c.alloc_wire();
+  c.push_gate(Gate::PoseidonHash { out, inputs: vec![a] });
+  c.outputs.push(out);
+  assert_eq!(
+    export_acir_json(&c),
+    Err(ZkIrError::UnsupportedFieldForPoseidon {
+      field: FieldKind::Bls12_381Fr
+    })
+  );
+}
+
+#[test]
+fn h4_witness_cache_dedup_and_public_collision_rejected() {
+  let src = r"
+    (module wit-cache GOV
+      (defcap GOV () true)
+      (defun dedup:integer (x:integer s:integer)
+        @model [(zk) (witness s)]
+        (+ x (+ s (zk.witness 's))))
+
+      (defun collide:integer (x:integer)
+        @model [(zk)]
+        (+ x (zk.witness 'x)))
+    )
+  ";
+  let c = compile_fn(src, "dedup", FieldKind::Bn254Fr);
+  assert_eq!(
+    c.witnesses.len(),
+    1,
+    "witness `s` must be deduplicated, got {:?}",
+    c.witnesses
+  );
+  let out = c
+    .evaluate_witness(&ints(&[("x", 10)]), &ints(&[("s", 7)]))
+    .expect("eval");
+  assert_eq!(out, vec![Integer::from(24)]);
+
+  let diags = compile_err(src, "collide", FieldKind::Bn254Fr);
+  assert!(
+    diags.iter().any(|d| d.code == DIAG_TARGET_INCOMPATIBLE),
+    "got {diags:?}"
+  );
+}
+
+#[test]
+fn h5_checked_sub_in_untaken_branch_returns_guarded_diff() {
+  let src = r"
+    (module h5-sub GOV
+      (defcap GOV () true)
+      (defun cond-sub-cmp:bool (flag:bool a:integer b:integer)
+        @model [(zk) (field-bits a 16) (field-bits b 16)]
+        (if flag
+          (< (- a b) 100)
+          true))
+    )
+  ";
+  let c = compile_fn(src, "cond-sub-cmp", FieldKind::Bn254Fr);
+  // flag = 0 (untaken branch) with a = 5, b = 100 (a - b would underflow!).
+  // Because `lower_sub` returns `guarded_diff` (= 0 on dead path), the downstream
+  // `<` range check sees 0 and succeeds cleanly!
+  let Ok((r1cs, wit)) = synthesize_r1cs_witness(&c, &ints(&[("flag", 0), ("a", 5), ("b", 100)]), &BTreeMap::new())
+  else {
+    panic!("dead-branch checked sub + cmp should succeed");
+  };
+  assert!(check_r1cs_satisfied(&r1cs, &wit).is_ok());
+}
+
+#[test]
+fn h6_and_m4_int_div_mod_without_witness_leak_and_mul_overflow_rejected() {
+  let src = r"
+    (module div-mod GOV
+      (defcap GOV () true)
+      (defun euclid-quot:integer (a:integer b:integer)
+        @model [(zk) (field-bits a 32) (field-bits b 32)]
+        (/ a b))
+
+      (defun euclid-rem:integer (a:integer b:integer)
+        @model [(zk) (field-bits a 32) (field-bits b 32)]
+        (mod a b))
+
+      (defun mul-overflow:integer (a:integer b:integer)
+        @model [(zk) (field-bits a 150) (field-bits b 150)]
+        (* a b))
+    )
+  ";
+  let c_div = compile_fn(src, "euclid-quot", FieldKind::Bn254Fr);
+  assert!(c_div.witnesses.is_empty(), "IntDiv must not leak internal witnesses");
+  let Ok((r_div, w_div)) = synthesize_r1cs_witness(&c_div, &ints(&[("a", 7), ("b", 2)]), &BTreeMap::new()) else {
+    panic!("IntDiv R1CS synthesis failed");
+  };
+  assert!(check_r1cs_satisfied(&r_div, &w_div).is_ok());
+  assert_eq!(w_div[c_div.outputs[0].index()], Integer::from(3));
+
+  let c_mod = compile_fn(src, "euclid-rem", FieldKind::Bn254Fr);
+  assert!(
+    c_mod.witnesses.is_empty(),
+    "Mod must not leak mod_0_quot into circuit.witnesses"
+  );
+  let Ok((r_mod, w_mod)) = synthesize_r1cs_witness(&c_mod, &ints(&[("a", 17), ("b", 5)]), &BTreeMap::new()) else {
+    panic!("Mod R1CS synthesis failed");
+  };
+  assert!(check_r1cs_satisfied(&r_mod, &w_mod).is_ok());
+  assert_eq!(w_mod[c_mod.outputs[0].index()], Integer::from(2));
+
+  // M-4: multiplying two 150-bit explicitly bounded values (300 > 252) emits DIAG_ZK_UNBOUNDED.
+  let diags = compile_err(src, "mul-overflow", FieldKind::Bn254Fr);
+  assert!(
+    diags.iter().any(|d| d.code == DIAG_ZK_UNBOUNDED),
+    "expected {DIAG_ZK_UNBOUNDED}, got {diags:?}"
+  );
+}
+
+#[test]
+fn m2_list_param_and_l3_ambiguous_merkle_depth_rejected() {
+  let list_src = r"
+    (module list-param GOV
+      (defcap GOV () true)
+      (defun bad-list:integer (xs:[integer])
+        @model [(zk)]
+        (length xs))
+    )
+  ";
+  let d_list = compile_err(list_src, "bad-list", FieldKind::Bn254Fr);
+  assert!(
+    d_list.iter().any(|d| d.code == DIAG_TARGET_INCOMPATIBLE),
+    "got {d_list:?}"
+  );
+
+  let multi_tree_src = r"
+    (module multi-tree GOV
+      @model [
+        (ledger-table t1 { 'adt: 'historic-merkle-tree, 'depth: 4 })
+        (ledger-table t2 { 'adt: 'historic-merkle-tree, 'depth: 16 })
+      ]
+      (defcap GOV () true)
+      (defschema s val:integer)
+      (deftable t1:{s})
+      (deftable t2:{s})
+      (defun ambig:bool (root:integer leaf:integer)
+        @model [(zk)]
+        (zk.merkle-member root leaf))
+    )
+  ";
+  let d_tree = compile_err(multi_tree_src, "ambig", FieldKind::Bn254Fr);
+  assert!(
+    d_tree.iter().any(|d| d.code == DIAG_TARGET_INCOMPATIBLE),
+    "got {d_tree:?}"
+  );
 }

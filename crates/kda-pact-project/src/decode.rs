@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
 use kda_pact_crypto::decode_base16;
 use kda_pact_num::Decimal;
-use kda_pact_target::TargetId;
+use kda_pact_target::{TargetId, ZkSystem};
 use kda_pact_value::json::Json;
 use toml_edit::{Item, Table, TableLike, Value};
 
@@ -455,7 +455,9 @@ fn project(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Project> {
   let targets = absent_or(cx, f.get("targets"), Vec::new(), |cx, n| {
     names(cx, n, "a target name").map(|v| v.into_iter().map(TargetId::new).collect())
   });
-  let requires_namespace = target.as_ref().is_none_or(|t| t.as_str() == TargetId::KADENA);
+  let is_kadena = |t: &TargetId| matches!(t.as_str(), TargetId::KADENA | TargetId::KADENA_ZK);
+  let requires_namespace =
+    target.as_ref().is_none_or(is_kadena) || targets.as_ref().is_some_and(|ts| ts.iter().any(is_kadena));
   let namespace = match namespace_node {
     Some(ns) => namespace_name(cx, &ns),
     None if requires_namespace => {
@@ -482,15 +484,32 @@ fn target_id(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<TargetId> {
 
 fn zk_config(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<ZkConfig> {
   let mut f = n.table(cx)?;
-  let system = absent_or(cx, f.get("system"), None, |cx, n| n.string(cx).map(Some));
-  let verifier_mode = absent_or(cx, f.get("verifier-mode"), None, |cx, n| n.string(cx).map(Some));
+  let system = absent_or(cx, f.get("system"), None, |cx, n| {
+    let s = n.str(cx)?;
+    if ZkSystem::parse(s).is_none() {
+      n.invalid(
+        cx,
+        "unknown zk system; expected \"groth16-bn254\", \"ultrahonk-bn254\", or \"midnight-plonk\"",
+      );
+      return None;
+    }
+    Some(Some(s.to_owned()))
+  });
+  let verifier_mode = absent_or(cx, f.get("verifier-mode"), None, |cx, n| {
+    let s = n.str(cx)?;
+    if !matches!(s, "pure-pact" | "chainweb-plugin") {
+      n.invalid(cx, "expected \"pure-pact\" or \"chainweb-plugin\"");
+      return None;
+    }
+    Some(Some(s.to_owned()))
+  });
   let merkle_depth = absent_or(cx, f.get("merkle-depth"), None, |cx, n| {
     let d = n.integer(cx)?;
-    let depth = u8::try_from(d).ok();
-    if depth.is_none() {
-      n.invalid(cx, "expected a merkle depth, 0 to 255");
+    if !(1..=64).contains(&d) {
+      n.invalid(cx, "expected a merkle depth, 1 to 64");
+      return None;
     }
-    depth.map(Some)
+    u8::try_from(d).ok().map(Some)
   });
   f.finish(cx);
   Some(ZkConfig {

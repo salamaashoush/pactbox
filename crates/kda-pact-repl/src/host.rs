@@ -313,6 +313,9 @@ impl Host {
         Span::default(),
       ))
     })?;
+    if self.config.zk_stdlib {
+      chains.for_each_db(seed_zk_stdlib);
+    }
     let mut m = self.machine_over(db);
     chains.refresh(&mut m);
     let mut s = self.session.borrow_mut();

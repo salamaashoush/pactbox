@@ -1,15 +1,23 @@
 //! Standard pure-Pact 5.4.1 shielded pool module generator
 //! (`zk-shielded-pool.pact`).
 //!
-//! Emits a complete, typechecked Pact 5.4.1 shielded pool contract featuring:
+//! Emits a complete, hardened, typechecked Pact 5.4.1 shielded pool contract
+//! featuring:
 //!
+//! - Immutable `GOVERNANCE` capability by default (`(enforce false ...)`), with
+//!   optional custom governance body via [`emit_shielded_pool_module_with_governance`].
+//! - Internal `INTERNAL` capability guarding `record-root`, `insert-leaf`, and
+//!   `spend-nullifier` via `(require-capability (INTERNAL))`.
 //! - Incremental BN254 `hash-poseidon` Merkle tree with precomputed exact zero
 //!   hashes matching `kda-pact-crypto::poseidon`.
+//! - On-chain `shield` commitment-amount binding (`Poseidon(note-commitment, amount)`)
+//!   and escrow accounting (`total-shielded` + `unshielded-balances`).
 //! - O(1) rolling historical root ring buffer (`root-slots` + `known-roots`).
 //! - Atomic double-spend prevention via `nullifiers` `deftable` (`insert`).
-//! - `init-pool`, `shield`, `transact`, and `unshield` entrypoints verified via
-//!   `<verifier_module>.enforce-proof`.
-//! - Cross-chain private transfer `defpact` using `yield` / `resume`.
+//! - Domain-separated 5-input Groth16 public-input bindings:
+//!   - `transact`: `[ACTION_TRANSACT root nullifier out-commitment 0]`
+//!   - `unshield`: `[ACTION_UNSHIELD root nullifier amount recipient-hash]`
+//!   - `cross-chain-shield-transfer`: `[ACTION_XCHAIN root nullifier out-commitment target-chain-id]`
 
 use std::fmt::Write as _;
 
@@ -20,6 +28,15 @@ use crate::codegen::BN254_FR_DEC;
 
 /// Rolling historical root ring buffer capacity.
 pub const DEFAULT_ROOT_HISTORY_SIZE: usize = 32;
+
+/// Domain-separation constant for `transact` proofs.
+pub const ACTION_TRANSACT: u64 = 1;
+
+/// Domain-separation constant for `unshield` proofs.
+pub const ACTION_UNSHIELD: u64 = 2;
+
+/// Domain-separation constant for `cross-chain-shield-transfer` proofs.
+pub const ACTION_XCHAIN: u64 = 3;
 
 /// Minimum supported Merkle tree depth.
 const MIN_TREE_DEPTH: u8 = 1;
@@ -41,9 +58,17 @@ fn precompute_zero_hashes(depth: usize) -> Vec<String> {
   hashes
 }
 
-const POOL_CAPABILITIES: &str = "\
-  (defcap GOVERNANCE () true)\n\n\
+const POOL_INTERNAL_AND_EVENTS: &str = "\
+  (defcap INTERNAL ()\n\
+    @doc \"Internal capability guarding Merkle tree, root history, and nullifier mutations.\"\n\
+    true)\n\n\
   (defcap SHIELDED_COMMITMENT (commitment:integer leaf-index:integer root:integer)\n\
+    @event\n\
+    true)\n\n\
+  (defcap SHIELD_DEPOSIT (leaf:integer amount:integer)\n\
+    @event\n\
+    true)\n\n\
+  (defcap UNSHIELD_WITHDRAW (recipient:string amount:integer)\n\
     @event\n\
     true)\n\n\
   (defcap NULLIFIER_SPENT (nullifier:integer)\n\
@@ -72,6 +97,9 @@ const POOL_SCHEMAS: &str = "\
     commitment:integer\n\
     leaf-index:integer)\n\
   (deftable commitments:{commitment-schema})\n\n\
+  (defschema balance-schema\n\
+    balance:integer)\n\
+  (deftable unshielded-balances:{balance-schema})\n\n\
   (defschema merkle-fold-state\n\
     idx:integer\n\
     cur:integer\n\
@@ -84,6 +112,9 @@ const POOL_SCHEMAS: &str = "\
 const POOL_HELPERS: &str = "\
   (defun is-canonical-fr:bool (v:integer)\n\
     (and (>= v 0) (< v BN254_FR)))\n\n\
+  (defun hash-to-fr:integer (s:string)\n\
+    @doc \"Deterministically map a string into a canonical BN254 scalar field element.\"\n\
+    (mod (str-to-int 64 (hash s)) BN254_FR))\n\n\
   (defun replace-at:[integer] (xs:[integer] idx:integer val:integer)\n\
     (+ (take idx xs) (+ [val] (drop (+ idx 1) xs))))\n\n\
   (defun merkle-step:object{merkle-fold-state} (st:object{merkle-fold-state} level:integer)\n\
@@ -102,6 +133,7 @@ const POOL_HELPERS: &str = "\
 
 const POOL_HISTORY_AND_NULLIFIERS: &str = "\
   (defun record-root:integer (slot:integer new-root:integer)\n\
+    (require-capability (INTERNAL))\n\
     (let ((slot-key:string (int-to-str 10 slot)))\n\
       (with-default-read root-slots slot-key\n\
         { 'root: -1 }\n\
@@ -135,6 +167,7 @@ const POOL_HISTORY_AND_NULLIFIERS: &str = "\
       s))\n\n\
   (defun spend-nullifier:bool (nullifier:integer)\n\
     @doc \"Atomically record nullifier as spent; insert fails on double-spend.\"\n\
+    (require-capability (INTERNAL))\n\
     (enforce (is-canonical-fr nullifier) \"Non-canonical nullifier\")\n\
     (insert nullifiers (int-to-str 10 nullifier)\n\
       { 'spent: true\n\
@@ -153,12 +186,21 @@ const POOL_TREE_OPS: &str = "\
       , 'filled-subtrees: ZERO_HASHES\n\
       , 'total-shielded: 0\n\
       })\n\
-    (record-root 0 EMPTY_ROOT)\n\
+    (with-capability (INTERNAL)\n\
+      (record-root 0 EMPTY_ROOT))\n\
     \"Shielded pool initialized\")\n\n\
   (defun get-current-root:integer ()\n\
     (at 'current-root (read pool-state STATE_KEY)))\n\n\
+  (defun get-total-shielded:integer ()\n\
+    (at 'total-shielded (read pool-state STATE_KEY)))\n\n\
+  (defun get-unshielded-balance:integer (account:string)\n\
+    (with-default-read unshielded-balances account\n\
+      { 'balance: 0 }\n\
+      { 'balance := bal }\n\
+      bal))\n\n\
   (defun insert-leaf:integer (commitment:integer)\n\
     @doc \"Append a commitment leaf to the incremental Poseidon Merkle tree.\"\n\
+    (require-capability (INTERNAL))\n\
     (enforce (is-canonical-fr commitment) \"Non-canonical commitment\")\n\
     (with-read pool-state STATE_KEY\n\
       { 'next-index := next-idx\n\
@@ -193,12 +235,17 @@ const POOL_TREE_OPS: &str = "\
 fn write_pool_entrypoints(out: &mut String, verifier_module: &str) {
   let _ = writeln!(
     out,
-    "  (defun shield:integer (commitment:integer amount:integer)\n\
-     \x20   @doc \"Shield public funds into a note commitment in the Poseidon Merkle tree.\"\n\
+    "  (defun shield:integer (note-commitment:integer amount:integer)\n\
+     \x20   @doc \"Shield public funds into a note commitment cryptographically bound on-chain to amount.\"\n\
      \x20   (enforce (> amount 0) \"Shield amount must be positive\")\n\
-     \x20   (with-read pool-state STATE_KEY {{ 'total-shielded := total }}\n\
-     \x20     (update pool-state STATE_KEY {{ 'total-shielded: (+ total amount) }}))\n\
-     \x20   (insert-leaf commitment))\n\n\
+     \x20   (enforce (is-canonical-fr amount) \"Amount exceeds BN254 scalar field\")\n\
+     \x20   (enforce (is-canonical-fr note-commitment) \"Non-canonical note commitment\")\n\
+     \x20   (let ((bound-leaf:integer (hash-poseidon note-commitment amount)))\n\
+     \x20     (with-capability (INTERNAL)\n\
+     \x20       (with-read pool-state STATE_KEY {{ 'total-shielded := total }}\n\
+     \x20         (update pool-state STATE_KEY {{ 'total-shielded: (+ total amount) }}))\n\
+     \x20       (emit-event (SHIELD_DEPOSIT bound-leaf amount))\n\
+     \x20       (insert-leaf bound-leaf))))\n\n\
      \x20 (defun transact:integer\n\
      \x20   ( proof:object{{{verifier_module}.groth16-proof}}\n\
      \x20     root:integer\n\
@@ -207,25 +254,34 @@ fn write_pool_entrypoints(out: &mut String, verifier_module: &str) {
      \x20   @doc \"Privately spend an existing note and insert a new shielded commitment.\"\n\
      \x20   (enforce (is-known-root root) \"Unknown historical Merkle root\")\n\
      \x20   (enforce (is-canonical-fr out-commitment) \"Non-canonical output commitment\")\n\
-     \x20   ({verifier_module}.enforce-proof proof [root nullifier out-commitment])\n\
-     \x20   (spend-nullifier nullifier)\n\
-     \x20   (insert-leaf out-commitment))\n\n\
+     \x20   ({verifier_module}.enforce-proof proof [ACTION_TRANSACT root nullifier out-commitment 0])\n\
+     \x20   (with-capability (INTERNAL)\n\
+     \x20     (spend-nullifier nullifier)\n\
+     \x20     (insert-leaf out-commitment)))\n\n\
      \x20 (defun unshield:bool\n\
      \x20   ( proof:object{{{verifier_module}.groth16-proof}}\n\
      \x20     root:integer\n\
      \x20     nullifier:integer\n\
      \x20     amount:integer\n\
      \x20     recipient:string )\n\
-     \x20   @doc \"Withdraw shielded value after verifying Groth16 proof and spending nullifier.\"\n\
+     \x20   @doc \"Withdraw shielded value after verifying domain-separated recipient-bound Groth16 proof.\"\n\
      \x20   (enforce (> amount 0) \"Unshield amount must be positive\")\n\
+     \x20   (enforce (is-canonical-fr amount) \"Amount exceeds BN254 scalar field\")\n\
      \x20   (enforce (!= recipient \"\") \"Recipient must be non-empty\")\n\
      \x20   (enforce (is-known-root root) \"Unknown historical Merkle root\")\n\
-     \x20   ({verifier_module}.enforce-proof proof [root nullifier amount])\n\
-     \x20   (spend-nullifier nullifier)\n\
-     \x20   (with-read pool-state STATE_KEY {{ 'total-shielded := total }}\n\
-     \x20     (enforce (>= total amount) \"Insufficient shielded pool balance\")\n\
-     \x20     (update pool-state STATE_KEY {{ 'total-shielded: (- total amount) }}))\n\
-     \x20   true)\n\n\
+     \x20   (let ((recipient-hash:integer (hash-to-fr recipient)))\n\
+     \x20     ({verifier_module}.enforce-proof proof [ACTION_UNSHIELD root nullifier amount recipient-hash])\n\
+     \x20     (with-capability (INTERNAL)\n\
+     \x20       (spend-nullifier nullifier)\n\
+     \x20       (with-read pool-state STATE_KEY {{ 'total-shielded := total }}\n\
+     \x20         (enforce (>= total amount) \"Insufficient shielded pool balance\")\n\
+     \x20         (update pool-state STATE_KEY {{ 'total-shielded: (- total amount) }}))\n\
+     \x20       (with-default-read unshielded-balances recipient\n\
+     \x20         {{ 'balance: 0 }}\n\
+     \x20         {{ 'balance := prev-bal }}\n\
+     \x20         (write unshielded-balances recipient {{ 'balance: (+ prev-bal amount) }}))\n\
+     \x20       (emit-event (UNSHIELD_WITHDRAW recipient amount))\n\
+     \x20       true)))\n\n\
      \x20 (defpact cross-chain-shield-transfer\n\
      \x20   ( proof:object{{{verifier_module}.groth16-proof}}\n\
      \x20     root:integer\n\
@@ -234,14 +290,17 @@ fn write_pool_entrypoints(out: &mut String, verifier_module: &str) {
      \x20     target-chain:string )\n\
      \x20   @doc \"Cross-chain private transfer: burn note on source chain and mint commitment on target-chain.\"\n\
      \x20   (step\n\
-     \x20     (let ((ok-root:bool (enforce (is-known-root root) \"Unknown historical Merkle root\"))\n\
-     \x20           (ok-cm:bool (enforce (is-canonical-fr out-commitment) \"Non-canonical output commitment\"))\n\
-     \x20           (ok-proof:bool ({verifier_module}.enforce-proof proof [root nullifier out-commitment]))\n\
-     \x20           (ok-nf:bool (spend-nullifier nullifier))\n\
-     \x20           (payload:object{{cross-chain-note-schema}}\n\
-     \x20             {{ 'commitment: out-commitment\n\
-     \x20             , 'target-chain: target-chain\n\
-     \x20             , 'nullifier: nullifier }}))\n\
+     \x20     (let* ((ok-root:bool (enforce (is-known-root root) \"Unknown historical Merkle root\"))\n\
+     \x20            (ok-cm:bool (enforce (is-canonical-fr out-commitment) \"Non-canonical output commitment\"))\n\
+     \x20            (ok-tc:bool (enforce (!= target-chain \"\") \"Target chain must be non-empty\"))\n\
+     \x20            (target-chain-id:integer (str-to-int target-chain))\n\
+     \x20            (ok-tc-id:bool (enforce (is-canonical-fr target-chain-id) \"Invalid target chain id\"))\n\
+     \x20            (ok-proof:bool ({verifier_module}.enforce-proof proof [ACTION_XCHAIN root nullifier out-commitment target-chain-id]))\n\
+     \x20            (ok-nf:bool (with-capability (INTERNAL) (spend-nullifier nullifier)))\n\
+     \x20            (payload:object{{cross-chain-note-schema}}\n\
+     \x20              {{ 'commitment: out-commitment\n\
+     \x20              , 'target-chain: target-chain\n\
+     \x20              , 'nullifier: nullifier }}))\n\
      \x20       (yield payload target-chain)))\n\
      \x20   (step\n\
      \x20     (resume\n\
@@ -249,16 +308,30 @@ fn write_pool_entrypoints(out: &mut String, verifier_module: &str) {
      \x20       , 'target-chain := target-chain\n\
      \x20       , 'nullifier := nullifier }}\n\
      \x20       (enforce (= (at 'chain-id (chain-data)) target-chain) \"Wrong target chain\")\n\
-     \x20       (insert-leaf commitment))))\n\
+     \x20       (with-capability (INTERNAL)\n\
+     \x20         (insert-leaf commitment)))))\n\
      )"
   );
 }
 
-/// Emits a valid, self-contained Pact 5.4.1 shielded pool module wired to
-/// `verifier_module` with an incremental BN254 Poseidon Merkle tree of height
-/// `depth` (clamped to `1..=32`).
+/// Emits a valid, self-contained, immutable Pact 5.4.1 shielded pool module
+/// wired to `verifier_module` with an incremental BN254 Poseidon Merkle tree
+/// of height `depth` (clamped to `1..=32`).
 #[must_use]
 pub fn emit_shielded_pool_module(module_name: &str, verifier_module: &str, depth: u8) -> String {
+  emit_shielded_pool_module_with_governance(module_name, verifier_module, depth, None)
+}
+
+/// Emits a hardened Pact 5.4.1 shielded pool module with an optional explicit
+/// `GOVERNANCE` capability body. When `governance_body` is `None`, emits an
+/// immutable `(enforce false "Module is immutable")` governance capability.
+#[must_use]
+pub fn emit_shielded_pool_module_with_governance(
+  module_name: &str,
+  verifier_module: &str,
+  depth: u8,
+  governance_body: Option<&str>,
+) -> String {
   let clamped_depth = depth.clamp(MIN_TREE_DEPTH, MAX_TREE_DEPTH);
   let depth_usize = usize::from(clamped_depth);
   let max_leaves: u64 = 1_u64 << depth_usize;
@@ -278,9 +351,17 @@ pub fn emit_shielded_pool_module(module_name: &str, verifier_module: &str, depth
   );
   out.push('\n');
 
-  out.push_str(POOL_CAPABILITIES);
+  let gov_body = governance_body.unwrap_or("(enforce false \"Module is immutable\")");
+  let _ = writeln!(out, "  (defcap GOVERNANCE ()");
+  let _ = writeln!(out, "    @doc \"Module upgrade governance (immutable by default).\"");
+  let _ = writeln!(out, "    {gov_body})\n");
+
+  out.push_str(POOL_INTERNAL_AND_EVENTS);
 
   let _ = writeln!(out, "  (defconst BN254_FR:integer {BN254_FR_DEC})");
+  let _ = writeln!(out, "  (defconst ACTION_TRANSACT:integer {ACTION_TRANSACT})");
+  let _ = writeln!(out, "  (defconst ACTION_UNSHIELD:integer {ACTION_UNSHIELD})");
+  let _ = writeln!(out, "  (defconst ACTION_XCHAIN:integer {ACTION_XCHAIN})");
   let _ = writeln!(out, "  (defconst TREE_DEPTH:integer {clamped_depth})");
   let _ = writeln!(out, "  (defconst MAX_LEAVES:integer {max_leaves})");
   let _ = writeln!(
