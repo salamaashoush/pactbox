@@ -47,6 +47,8 @@ members = [
   "crates/kda-pact-value",
   "crates/kda-pact-verify",
   "crates/kda-pact-vm",
+  "crates/kda-pact-zk-ir",
+  "crates/kda-pact-zk-kadena",
   "crates/kda-pactup",
 ]
 
@@ -96,6 +98,8 @@ kda-pact-typecheck = { path = "crates/kda-pact-typecheck" }
 kda-pact-value = { path = "crates/kda-pact-value" }
 kda-pact-verify = { path = "crates/kda-pact-verify" }
 kda-pact-vm = { path = "crates/kda-pact-vm" }
+kda-pact-zk-ir = { path = "crates/kda-pact-zk-ir" }
+kda-pact-zk-kadena = { path = "crates/kda-pact-zk-kadena" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
