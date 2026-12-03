@@ -41,6 +41,7 @@ members = [
   "crates/kda-pact-server",
   "crates/kda-pact-syntax",
   "crates/kda-pact-target",
+  "crates/kda-pact-target-midnight",
   "crates/kda-pact-toolchain-node",
   "crates/kda-pact-toolchain-wasm",
   "crates/kda-pact-typecheck",
@@ -94,6 +95,7 @@ kda-pact-repl = { path = "crates/kda-pact-repl" }
 kda-pact-server = { path = "crates/kda-pact-server" }
 kda-pact-syntax = { path = "crates/kda-pact-syntax" }
 kda-pact-target = { path = "crates/kda-pact-target" }
+kda-pact-target-midnight = { path = "crates/kda-pact-target-midnight" }
 kda-pact-typecheck = { path = "crates/kda-pact-typecheck" }
 kda-pact-value = { path = "crates/kda-pact-value" }
 kda-pact-verify = { path = "crates/kda-pact-verify" }

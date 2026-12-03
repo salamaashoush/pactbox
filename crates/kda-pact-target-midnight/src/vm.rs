@@ -1,0 +1,757 @@
+//! Canonical Midnight Impact VM instruction (`VmInstr`) and `AdtOpInvocation`
+//! builders matching `moonproof-runtime` (`vm_decode.rs`) and
+//! `moonproof-zkir-compiler` (`lower.rs`) bit-for-bit.
+
+use std::collections::BTreeMap;
+
+use moonproof_runtime_ir::ir::{IntLit, TypeDescriptor};
+use moonproof_runtime_ir::{AdtOpInvocation, Expression, PathElement, RuntimeValue, VmInstr};
+
+pub(crate) fn unit_descriptor() -> TypeDescriptor {
+  TypeDescriptor::Tuple { types: Vec::new() }
+}
+
+pub(crate) fn u64_descriptor() -> TypeDescriptor {
+  TypeDescriptor::Uint {
+    maxval: IntLit::from_u128(u128::from(u64::MAX)),
+    alignment_bytes: Some(8),
+  }
+}
+
+fn rv_obj(entries: impl IntoIterator<Item = (&'static str, RuntimeValue)>) -> RuntimeValue {
+  let mut map = BTreeMap::new();
+  for (k, v) in entries {
+    map.insert(k.to_owned(), v);
+  }
+  RuntimeValue::Object(map)
+}
+
+fn instr(entries: impl IntoIterator<Item = (&'static str, RuntimeValue)>) -> VmInstr {
+  let mut map = BTreeMap::new();
+  for (k, v) in entries {
+    map.insert(k.to_owned(), v);
+  }
+  VmInstr(map)
+}
+
+fn int_lit_to_rv(lit: &IntLit) -> RuntimeValue {
+  if let Some(v) = lit.as_i128()
+    && i64::try_from(v).is_ok()
+  {
+    RuntimeValue::Int(v)
+  } else {
+    RuntimeValue::String(lit.to_string())
+  }
+}
+
+fn simple_type_name(td: &TypeDescriptor) -> Option<&'static str> {
+  match td {
+    TypeDescriptor::Boolean => Some("Boolean"),
+    TypeDescriptor::Field => Some("Field"),
+    TypeDescriptor::JubjubScalar => Some("JubjubScalar"),
+    TypeDescriptor::Secp256k1Base => Some("Secp256k1Base"),
+    TypeDescriptor::Secp256k1Scalar => Some("Secp256k1Scalar"),
+    TypeDescriptor::Secp256r1Base => Some("Secp256r1Base"),
+    TypeDescriptor::Secp256r1Scalar => Some("Secp256r1Scalar"),
+    TypeDescriptor::Curve25519Base => Some("Curve25519Base"),
+    TypeDescriptor::Curve25519Scalar => Some("Curve25519Scalar"),
+    TypeDescriptor::JubjubPoint => Some("JubjubPoint"),
+    TypeDescriptor::Secp256k1Point => Some("Secp256k1Point"),
+    TypeDescriptor::Secp256r1Point => Some("Secp256r1Point"),
+    TypeDescriptor::Curve25519Point => Some("Curve25519Point"),
+    TypeDescriptor::Counter => Some("Counter"),
+    TypeDescriptor::Unknown => Some("Unknown"),
+    _ => None,
+  }
+}
+
+/// Encodes a [`TypeDescriptor`] into the exact [`RuntimeValue`] wire shape
+/// expected inside `{"vm": "ref", "type": ...}` and `{"vm": "null", "type": ...}`.
+#[expect(
+  clippy::too_many_lines,
+  reason = "exhaustive flat dispatch over every TypeDescriptor variant"
+)]
+pub(crate) fn descriptor_to_rv(td: &TypeDescriptor) -> RuntimeValue {
+  if let Some(name) = simple_type_name(td) {
+    return rv_obj([("type-name", RuntimeValue::String(name.to_owned()))]);
+  }
+  match td {
+    TypeDescriptor::Uint {
+      maxval,
+      alignment_bytes,
+    } => {
+      let mut m = BTreeMap::new();
+      m.insert("type-name".to_owned(), RuntimeValue::String("Uint".to_owned()));
+      m.insert("maxval".to_owned(), int_lit_to_rv(maxval));
+      if let Some(ab) = alignment_bytes {
+        m.insert("alignment-bytes".to_owned(), RuntimeValue::Int(i128::from(*ab)));
+      }
+      RuntimeValue::Object(m)
+    },
+    TypeDescriptor::Bytes { length } => rv_obj([
+      ("type-name", RuntimeValue::String("Bytes".to_owned())),
+      ("length", RuntimeValue::Int(i128::from(*length))),
+    ]),
+    TypeDescriptor::Opaque { ts_type } => rv_obj([
+      ("type-name", RuntimeValue::String("Opaque".to_owned())),
+      ("tsType", RuntimeValue::String(ts_type.clone())),
+    ]),
+    TypeDescriptor::Vector { length, elt_type } => rv_obj([
+      ("type-name", RuntimeValue::String("Vector".to_owned())),
+      ("length", RuntimeValue::Int(i128::from(*length))),
+      ("type", descriptor_to_rv(elt_type)),
+    ]),
+    TypeDescriptor::Tuple { types } => rv_obj([
+      ("type-name", RuntimeValue::String("Tuple".to_owned())),
+      (
+        "types",
+        RuntimeValue::Array(types.iter().map(descriptor_to_rv).collect()),
+      ),
+    ]),
+    TypeDescriptor::Struct { name, elements } => rv_obj([
+      ("type-name", RuntimeValue::String("Struct".to_owned())),
+      ("name", RuntimeValue::String(name.clone())),
+      (
+        "elements",
+        RuntimeValue::Array(
+          elements
+            .iter()
+            .map(|f| {
+              rv_obj([
+                ("name", RuntimeValue::String(f.name.clone())),
+                ("type", descriptor_to_rv(&f.field_type)),
+              ])
+            })
+            .collect(),
+        ),
+      ),
+    ]),
+    TypeDescriptor::Enum { name, elements } => rv_obj([
+      ("type-name", RuntimeValue::String("Enum".to_owned())),
+      ("name", RuntimeValue::String(name.clone())),
+      (
+        "elements",
+        RuntimeValue::Array(elements.iter().cloned().map(RuntimeValue::String).collect()),
+      ),
+    ]),
+    TypeDescriptor::Alias { name, of } => rv_obj([
+      ("type-name", RuntimeValue::String("Alias".to_owned())),
+      ("name", RuntimeValue::String(name.clone())),
+      ("type", descriptor_to_rv(of)),
+    ]),
+    TypeDescriptor::Cell { of } => rv_obj([
+      ("type-name", RuntimeValue::String("Cell".to_owned())),
+      ("type", descriptor_to_rv(of)),
+    ]),
+    TypeDescriptor::Map { key, value } => rv_obj([
+      ("type-name", RuntimeValue::String("Map".to_owned())),
+      ("key", descriptor_to_rv(key)),
+      ("value", descriptor_to_rv(value)),
+    ]),
+    TypeDescriptor::Set { of } => rv_obj([
+      ("type-name", RuntimeValue::String("Set".to_owned())),
+      ("type", descriptor_to_rv(of)),
+    ]),
+    TypeDescriptor::List { of } => rv_obj([
+      ("type-name", RuntimeValue::String("List".to_owned())),
+      ("type", descriptor_to_rv(of)),
+    ]),
+    TypeDescriptor::MerkleTree { depth, of } => rv_obj([
+      ("type-name", RuntimeValue::String("MerkleTree".to_owned())),
+      ("depth", int_lit_to_rv(depth)),
+      ("type", descriptor_to_rv(of)),
+    ]),
+    TypeDescriptor::HistoricMerkleTree { depth, of } => rv_obj([
+      ("type-name", RuntimeValue::String("HistoricMerkleTree".to_owned())),
+      ("depth", int_lit_to_rv(depth)),
+      ("type", descriptor_to_rv(of)),
+    ]),
+    TypeDescriptor::Contract { name, .. } => rv_obj([
+      ("type-name", RuntimeValue::String("Contract".to_owned())),
+      ("name", RuntimeValue::String(name.clone())),
+      ("circuits", RuntimeValue::Array(Vec::new())),
+    ]),
+    _ => rv_obj([("type-name", RuntimeValue::String("Unknown".to_owned()))]),
+  }
+}
+
+/// Encodes a pure [`Expression`] (`Var`, `Literal`, `Default`) into the exact
+/// `{"expr": ...}` wire shape expected inside `{"vm": "ref", "value": ...}`.
+pub(crate) fn ref_expr_to_rv(expr: &Expression) -> RuntimeValue {
+  match expr {
+    Expression::Var { name } => rv_obj([
+      ("expr", RuntimeValue::String("var".to_owned())),
+      ("name", RuntimeValue::String(name.clone())),
+    ]),
+    Expression::Literal { value } => rv_obj([
+      ("expr", RuntimeValue::String("literal".to_owned())),
+      ("value", value.clone()),
+    ]),
+    Expression::Default { of_type } => rv_obj([
+      ("expr", RuntimeValue::String("default".to_owned())),
+      ("type", descriptor_to_rv(of_type)),
+    ]),
+    Expression::EltRef { value, field, index } => rv_obj([
+      ("expr", RuntimeValue::String("elt-ref".to_owned())),
+      ("value", ref_expr_to_rv(value)),
+      ("field", RuntimeValue::String(field.clone())),
+      ("index", int_lit_to_rv(index)),
+    ]),
+    Expression::New { of_type, arguments } => rv_obj([
+      ("expr", RuntimeValue::String("new".to_owned())),
+      ("type", descriptor_to_rv(of_type)),
+      (
+        "arguments",
+        RuntimeValue::Array(arguments.iter().map(ref_expr_to_rv).collect()),
+      ),
+    ]),
+    _ => rv_obj([
+      ("expr", RuntimeValue::String("literal".to_owned())),
+      ("value", RuntimeValue::Null),
+    ]),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Aligned-value & StateValue VM wrappers
+// ---------------------------------------------------------------------------
+
+pub(crate) fn vm_align(value: u128, bytes: u32) -> RuntimeValue {
+  let v = i128::try_from(value).map_or_else(|_| RuntimeValue::String(value.to_string()), RuntimeValue::Int);
+  rv_obj([
+    ("vm", RuntimeValue::String("align".to_owned())),
+    ("value", v),
+    ("bytes", RuntimeValue::Int(i128::from(bytes))),
+  ])
+}
+
+pub(crate) fn vm_ref(ty: &TypeDescriptor, expr: &Expression) -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("ref".to_owned())),
+    ("type", descriptor_to_rv(ty)),
+    ("value", ref_expr_to_rv(expr)),
+  ])
+}
+
+pub(crate) fn vm_null_aligned(ty: &TypeDescriptor) -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("null".to_owned())),
+    ("type", descriptor_to_rv(ty)),
+  ])
+}
+
+pub(crate) fn vm_leaf_hash(inner: RuntimeValue) -> RuntimeValue {
+  rv_obj([("vm", RuntimeValue::String("leaf-hash".to_owned())), ("value", inner)])
+}
+
+pub(crate) fn vm_value_to_int(inner: RuntimeValue) -> RuntimeValue {
+  rv_obj([("vm", RuntimeValue::String("value->int".to_owned())), ("value", inner)])
+}
+
+pub(crate) fn sv_null() -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("state-value".to_owned())),
+    ("kind", RuntimeValue::String("null".to_owned())),
+  ])
+}
+
+pub(crate) fn sv_cell(inner: RuntimeValue) -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("state-value".to_owned())),
+    ("kind", RuntimeValue::String("cell".to_owned())),
+    ("value", inner),
+  ])
+}
+
+pub(crate) fn sv_map_empty() -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("state-value".to_owned())),
+    ("kind", RuntimeValue::String("map".to_owned())),
+    ("entries", RuntimeValue::Array(Vec::new())),
+  ])
+}
+
+pub(crate) fn sv_merkle_tree_empty(depth: u8) -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("state-value".to_owned())),
+    ("kind", RuntimeValue::String("merkle-tree".to_owned())),
+    ("depth", RuntimeValue::Int(i128::from(depth))),
+    ("entries", RuntimeValue::Array(Vec::new())),
+  ])
+}
+
+pub(crate) fn sv_array(values: Vec<RuntimeValue>) -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("state-value".to_owned())),
+    ("kind", RuntimeValue::String("array".to_owned())),
+    ("values", RuntimeValue::Array(values)),
+  ])
+}
+
+// ---------------------------------------------------------------------------
+// Raw VM instructions
+// ---------------------------------------------------------------------------
+
+pub(crate) fn op_simple(name: &str) -> VmInstr {
+  instr([("op", RuntimeValue::String(name.to_owned()))])
+}
+
+pub(crate) fn op_dup(n: u32) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("dup".to_owned())),
+    ("n", RuntimeValue::Int(i128::from(n))),
+  ])
+}
+
+pub(crate) fn op_idx(cached: bool, push_path: bool, path: Vec<RuntimeValue>) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("idx".to_owned())),
+    ("cached", RuntimeValue::Bool(cached)),
+    ("pushPath", RuntimeValue::Bool(push_path)),
+    ("path", RuntimeValue::Array(path)),
+  ])
+}
+
+pub(crate) fn op_push(storage: bool, state_value: RuntimeValue) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("push".to_owned())),
+    ("storage", RuntimeValue::Bool(storage)),
+    ("value", state_value),
+  ])
+}
+
+pub(crate) fn op_popeq(cached: bool) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("popeq".to_owned())),
+    ("cached", RuntimeValue::Bool(cached)),
+    ("result", RuntimeValue::Null),
+  ])
+}
+
+pub(crate) fn op_ins(cached: bool, n: u32) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("ins".to_owned())),
+    ("cached", RuntimeValue::Bool(cached)),
+    ("n", RuntimeValue::Int(i128::from(n))),
+  ])
+}
+
+pub(crate) fn op_addi_lit(immediate: u64) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("addi".to_owned())),
+    ("immediate", RuntimeValue::Int(i128::from(immediate))),
+  ])
+}
+
+pub(crate) fn op_addi_ref(ty: &TypeDescriptor, expr: &Expression) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("addi".to_owned())),
+    ("immediate", vm_value_to_int(vm_ref(ty, expr))),
+  ])
+}
+
+pub(crate) fn op_ckpt() -> VmInstr {
+  op_simple("ckpt")
+}
+
+pub(crate) fn op_log() -> VmInstr {
+  op_simple("log")
+}
+
+// ---------------------------------------------------------------------------
+// Constructor `init_ops` (`resetToDefault`) builders
+// ---------------------------------------------------------------------------
+
+pub(crate) fn init_cell_op(field: &str, slot: u32, of: &TypeDescriptor) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Cell".to_owned(),
+    operation: "resetToDefault".to_owned(),
+    op_class: "remove".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_push(false, sv_cell(vm_align(u128::from(slot), 1))),
+      op_push(true, sv_cell(vm_null_aligned(of))),
+      op_ins(false, 1),
+    ],
+  })
+}
+
+pub(crate) fn init_counter_op(field: &str, slot: u32) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Counter".to_owned(),
+    operation: "resetToDefault".to_owned(),
+    op_class: "remove".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_push(false, sv_cell(vm_align(u128::from(slot), 1))),
+      op_push(true, sv_cell(vm_align(0, 8))),
+      op_ins(false, 1),
+    ],
+  })
+}
+
+pub(crate) fn init_map_or_set_op(adt: &str, field: &str, slot: u32) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: adt.to_owned(),
+    operation: "resetToDefault".to_owned(),
+    op_class: "remove".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_push(false, sv_cell(vm_align(u128::from(slot), 1))),
+      op_push(true, sv_map_empty()),
+      op_ins(false, 1),
+    ],
+  })
+}
+
+/// Initializes a 3-slot `HistoricMerkleTree` (`[BoundedMerkleTree(depth), Cell(0u64), Map({blank_root -> Null})]`),
+/// recording the initial blank tree root into sub-slot 2 (historic root set).
+pub(crate) fn init_historic_merkle_tree_op(field: &str, slot: u32, depth: u8) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "HistoricMerkleTree".to_owned(),
+    operation: "resetToDefault".to_owned(),
+    op_class: "remove".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_push(false, sv_cell(vm_align(u128::from(slot), 1))),
+      op_push(
+        true,
+        sv_array(vec![
+          sv_merkle_tree_empty(depth),
+          sv_cell(vm_align(0, 8)),
+          sv_map_empty(),
+        ]),
+      ),
+      op_idx(false, true, vec![vm_align(2, 1)]),
+      op_dup(2),
+      op_idx(false, false, vec![vm_align(0, 1)]),
+      op_simple("root"),
+      op_push(true, sv_null()),
+      op_ins(true, 2),
+      op_ins(false, 1),
+    ],
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Circuit-body ADT-Op builders
+// ---------------------------------------------------------------------------
+
+pub(crate) fn map_lookup_op(
+  field: &str,
+  slot: u32,
+  key_ty: &TypeDescriptor,
+  key_ref: &Expression,
+  row_ty: TypeDescriptor,
+) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Map".to_owned(),
+    operation: "lookup".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![
+      PathElement::Literal { index: slot },
+      PathElement::Expr {
+        of_type: key_ty.clone(),
+        value: Box::new(key_ref.clone()),
+      },
+    ],
+    arguments: vec![key_ref.clone()],
+    result_type: row_ty,
+    vm_ops: vec![
+      op_dup(0),
+      op_idx(
+        false,
+        false,
+        vec![vm_align(u128::from(slot), 1), vm_ref(key_ty, key_ref)],
+      ),
+      op_popeq(false),
+    ],
+  })
+}
+
+pub(crate) fn map_or_set_member_op(
+  adt: &str,
+  field: &str,
+  slot: u32,
+  key_ty: &TypeDescriptor,
+  key_ref: &Expression,
+) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: adt.to_owned(),
+    operation: "member".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![key_ref.clone()],
+    result_type: TypeDescriptor::Boolean,
+    vm_ops: vec![
+      op_dup(0),
+      op_idx(false, false, vec![vm_align(u128::from(slot), 1)]),
+      op_push(false, sv_cell(vm_ref(key_ty, key_ref))),
+      op_simple("member"),
+      op_popeq(true),
+    ],
+  })
+}
+
+pub(crate) fn map_insert_op(
+  field: &str,
+  slot: u32,
+  key_ty: &TypeDescriptor,
+  key_ref: &Expression,
+  val_ty: &TypeDescriptor,
+  val_ref: &Expression,
+) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Map".to_owned(),
+    operation: "insert".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![key_ref.clone(), val_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
+      op_push(false, sv_cell(vm_ref(key_ty, key_ref))),
+      op_push(true, sv_cell(vm_ref(val_ty, val_ref))),
+      op_ins(false, 1),
+      op_ins(true, 1),
+    ],
+  })
+}
+
+pub(crate) fn set_insert_op(field: &str, slot: u32, elem_ty: &TypeDescriptor, elem_ref: &Expression) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Set".to_owned(),
+    operation: "insert".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![elem_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
+      op_push(false, sv_cell(vm_ref(elem_ty, elem_ref))),
+      op_push(true, sv_null()),
+      op_ins(false, 1),
+      op_ins(true, 1),
+    ],
+  })
+}
+
+pub(crate) fn cell_read_op(field: &str, slot: u32, result_type: TypeDescriptor) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Cell".to_owned(),
+    operation: "read".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type,
+    vm_ops: vec![
+      op_dup(0),
+      op_idx(false, false, vec![vm_align(u128::from(slot), 1)]),
+      op_popeq(false),
+    ],
+  })
+}
+
+pub(crate) fn cell_write_op(field: &str, slot: u32, cell_ty: &TypeDescriptor, val_ref: &Expression) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Cell".to_owned(),
+    operation: "write".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![val_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_push(false, sv_cell(vm_align(u128::from(slot), 1))),
+      op_push(true, sv_cell(vm_ref(cell_ty, val_ref))),
+      op_ins(false, 1),
+    ],
+  })
+}
+
+pub(crate) fn counter_read_op(field: &str, slot: u32) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Counter".to_owned(),
+    operation: "read".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: u64_descriptor(),
+    vm_ops: vec![
+      op_dup(0),
+      op_idx(false, false, vec![vm_align(u128::from(slot), 1)]),
+      op_popeq(true),
+    ],
+  })
+}
+
+pub(crate) fn counter_increment_op(
+  field: &str,
+  slot: u32,
+  delta_ty: &TypeDescriptor,
+  delta_ref: &Expression,
+  const_delta: Option<u64>,
+) -> Expression {
+  let addi = match const_delta {
+    Some(imm) => op_addi_lit(imm),
+    None => op_addi_ref(delta_ty, delta_ref),
+  };
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Counter".to_owned(),
+    operation: "increment".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![delta_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
+      addi,
+      op_ins(true, 1),
+    ],
+  })
+}
+
+/// Canonical 17-op `HistoricMerkleTree.insert` matching Compact's 3-slot tree
+/// (`[BoundedMerkleTree, Cell(u64), Map(historic_roots)]`) and `vm:leaf-hash`.
+pub(crate) fn historic_merkle_insert_op(
+  field: &str,
+  slot: u32,
+  leaf_ty: &TypeDescriptor,
+  leaf_ref: &Expression,
+) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "HistoricMerkleTree".to_owned(),
+    operation: "insert".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![leaf_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
+      op_idx(false, true, vec![vm_align(0, 1)]),
+      op_dup(2),
+      op_idx(false, false, vec![vm_align(1, 1)]),
+      op_push(true, sv_cell(vm_leaf_hash(vm_ref(leaf_ty, leaf_ref)))),
+      op_ins(false, 1),
+      op_ins(true, 1),
+      op_idx(false, true, vec![vm_align(1, 1)]),
+      op_addi_lit(1),
+      op_ins(true, 1),
+      op_idx(false, true, vec![vm_align(2, 1)]),
+      op_dup(2),
+      op_idx(false, false, vec![vm_align(0, 1)]),
+      op_simple("root"),
+      op_push(true, sv_null()),
+      op_ins(false, 1),
+      op_ins(true, 2),
+    ],
+  })
+}
+
+pub(crate) fn historic_merkle_check_root_op(field: &str, slot: u32, root_ref: &Expression) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "HistoricMerkleTree".to_owned(),
+    operation: "checkRoot".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![root_ref.clone()],
+    result_type: TypeDescriptor::Boolean,
+    vm_ops: vec![
+      op_dup(0),
+      op_idx(false, false, vec![vm_align(u128::from(slot), 1)]),
+      op_idx(false, false, vec![vm_align(2, 1)]),
+      op_push(false, sv_cell(vm_ref(&TypeDescriptor::Field, root_ref))),
+      op_simple("member"),
+      op_popeq(true),
+    ],
+  })
+}
+
+pub(crate) fn historic_merkle_root_op(field: &str, slot: u32) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "HistoricMerkleTree".to_owned(),
+    operation: "root".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: TypeDescriptor::Field,
+    vm_ops: vec![
+      op_dup(0),
+      op_idx(false, false, vec![vm_align(u128::from(slot), 1)]),
+      op_idx(false, false, vec![vm_align(0, 1)]),
+      op_simple("root"),
+      op_popeq(true),
+    ],
+  })
+}
+
+pub(crate) fn checkpoint_op() -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Kernel".to_owned(),
+    operation: "checkpoint".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: None,
+    field_path: Vec::new(),
+    arguments: Vec::new(),
+    result_type: unit_descriptor(),
+    vm_ops: vec![op_ckpt()],
+  })
+}
+
+pub(crate) fn emit_log_vm_ops(payload_ty: &TypeDescriptor, payload_ref: &Expression) -> Vec<VmInstr> {
+  vec![op_push(false, sv_cell(vm_ref(payload_ty, payload_ref))), op_log()]
+}

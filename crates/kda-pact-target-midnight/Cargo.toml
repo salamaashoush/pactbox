@@ -1,0 +1,28 @@
+[package]
+name = "kda-pact-target-midnight"
+description = "Direct Pact 5 to Moonproof IR v3 backend for Midnight Network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hex = "0.4"
+indexmap = { version = "2", features = ["serde"] }
+kda-pact-ir.workspace = true
+kda-pact-num.workspace = true
+kda-pact-target.workspace = true
+kda-pact-value.workspace = true
+moonproof-runtime-ir = { path = "../../../moonproof/crates/runtime-ir", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+kda-pact-syntax.workspace = true
+kda-pact-typecheck.workspace = true
