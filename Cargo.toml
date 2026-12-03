@@ -36,6 +36,7 @@ members = [
   "crates/kda-pact-packages",
   "crates/kda-pact-project",
   "crates/kda-pact-repl",
+  "crates/kda-pact-repl-targets",
   "crates/kda-pact-runtime-node",
   "crates/kda-pact-runtime-wasm",
   "crates/kda-pact-server",
@@ -93,6 +94,7 @@ kda-pact-num = { path = "crates/kda-pact-num" }
 kda-pact-packages = { path = "crates/kda-pact-packages" }
 kda-pact-project = { path = "crates/kda-pact-project" }
 kda-pact-repl = { path = "crates/kda-pact-repl" }
+kda-pact-repl-targets = { path = "crates/kda-pact-repl-targets" }
 kda-pact-server = { path = "crates/kda-pact-server" }
 kda-pact-syntax = { path = "crates/kda-pact-syntax" }
 kda-pact-target = { path = "crates/kda-pact-target" }
@@ -103,6 +105,11 @@ kda-pact-verify = { path = "crates/kda-pact-verify" }
 kda-pact-vm = { path = "crates/kda-pact-vm" }
 kda-pact-zk-ir = { path = "crates/kda-pact-zk-ir" }
 kda-pact-zk-kadena = { path = "crates/kda-pact-zk-kadena" }
+moonproof-contracts = { path = "../moonproof/crates/contracts" }
+moonproof-ledger = { path = "../moonproof/crates/ledger" }
+moonproof-runtime = { path = "../moonproof/crates/runtime" }
+moonproof-runtime-ir = { path = "../moonproof/crates/runtime-ir" }
+moonproof-simulator = { path = "../moonproof/crates/simulator" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

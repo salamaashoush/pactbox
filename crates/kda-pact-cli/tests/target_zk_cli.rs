@@ -987,3 +987,142 @@ fn build_target_kadena_desugars_ledger_dec_and_ledger_lookup_and_executes_in_vm(
     String::from_utf8_lossy(&run.stderr)
   );
 }
+
+#[test]
+fn pact_test_multi_target_cli_runs_kadena_midnight_zkir_and_kadena_zk_prove() {
+  let dir = scratch("multi-target-cli");
+
+  let vault_pact = r#"
+(module shielded-vault GOV
+  (defcap GOV () true)
+  (defenum vault-mode open paused)
+  (defledger owner-guard:(cell guard))
+  (defledger mode:(cell vault-mode))
+  (defledger total:counter)
+
+  (definit ()
+    (ledger.set owner-guard (read-keyset 'initial-owner))
+    (ledger.set mode vault-mode.open))
+
+  (defcircuit deposit:u64 (amount:u64)
+    (enforce-guard (ledger.read owner-guard))
+    (enforce (= (ledger.read mode) vault-mode.open) "Vault is paused")
+    (ledger.inc total amount)
+    (ledger.read total))
+
+  (defcircuit get-total:u64 ()
+    (ledger.read total))
+)
+"#;
+
+  let vault_repl = r#"
+(begin-tx "deploy")
+(env-keys ["owner-pk"])
+(env-data {
+  "upgrade": false,
+  "initial-owner": { "keys": ["owner-pk"], "pred": "keys-all" }
+})
+(env-init {
+  "initial-owner": { "secret": "4242424242424242424242424242424242424242424242424242424242424242" }
+})
+(env-witness {
+  "wit_guard_sk": "4242424242424242424242424242424242424242424242424242424242424242"
+})
+(load "shielded-vault.pact")
+(expect "deposit 15" 15 (shielded-vault.deposit 15))
+(expect "total is 15" 15 (shielded-vault.get-total))
+(expect-privacy-clean 'shielded-vault)
+(commit-tx)
+"#;
+
+  let _ = write_src(&dir, "shielded-vault.pact", vault_pact);
+  let vault_repl_path = write_src(&dir, "shielded-vault.repl", vault_repl);
+
+  // 1. `pact test --target kadena`
+  let kadena = pact(
+    &["test", &vault_repl_path.to_string_lossy(), "--target", "kadena"],
+    &dir,
+  );
+  assert!(
+    kadena.status.success(),
+    "pact test --target kadena failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&kadena.stdout),
+    String::from_utf8_lossy(&kadena.stderr)
+  );
+
+  // 2. `pact test --target midnight --verify-zkir --privacy-audit fail`
+  let midnight = pact(
+    &[
+      "test",
+      &vault_repl_path.to_string_lossy(),
+      "--target",
+      "midnight",
+      "--verify-zkir",
+      "--privacy-audit",
+      "fail",
+    ],
+    &dir,
+  );
+  assert!(
+    midnight.status.success(),
+    "pact test --target midnight --verify-zkir failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&midnight.stdout),
+    String::from_utf8_lossy(&midnight.stderr)
+  );
+
+  // 3. `pact.toml` `[project].target = "midnight"` auto-selects midnight without `--target`.
+  let proj_dir = scratch("midnight-toml-default");
+  let _ = write_src(
+    &proj_dir,
+    "pact.toml",
+    "[project]\nname = \"vault-demo\"\ncontracts = [\"shielded-vault.pact\"]\ntarget = \"midnight\"\n",
+  );
+  let _ = write_src(&proj_dir, "shielded-vault.pact", vault_pact);
+  let proj_repl = write_src(&proj_dir, "shielded-vault.repl", vault_repl);
+  let auto_midnight = pact(&["test", &proj_repl.to_string_lossy(), "--verify-zkir"], &proj_dir);
+  assert!(
+    auto_midnight.status.success(),
+    "pact test with pact.toml target=midnight failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&auto_midnight.stdout),
+    String::from_utf8_lossy(&auto_midnight.stderr)
+  );
+}
+
+#[test]
+fn pact_test_kadena_zk_prove_cli_runs_real_groth16() {
+  let dir = scratch("kadena-zk-prove-cli");
+  let secret = Integer::from(98_765_i64);
+  let amount = Integer::from(7_i64);
+  let commitment = match poseidon(&[secret.to_big(), amount.to_big()]) {
+    Ok(h) => Integer::from(h),
+    Err(err) => panic!("poseidon failed: {err}"),
+  };
+  let _ = write_src(&dir, "poseidon.pact", POSEIDON_PREIMAGE_PACT);
+  let poseidon_repl = format!(
+    r#"
+(begin-tx "groth16-cli")
+(load "poseidon.pact")
+(env-witness {{ "secret": 98765, "amount": 7 }})
+(expect "BN254 Groth16 prove+verify via CLI --prove" true (poseidon-preimage.prove-preimage {commitment}))
+(expect-zk-constraints "poseidon R1CS bound" 'poseidon-preimage "prove-preimage" 1000)
+(commit-tx)
+"#
+  );
+  let poseidon_repl_path = write_src(&dir, "poseidon.repl", &poseidon_repl);
+  let zk_out = pact(
+    &[
+      "test",
+      &poseidon_repl_path.to_string_lossy(),
+      "--target",
+      "kadena-zk",
+      "--prove",
+    ],
+    &dir,
+  );
+  assert!(
+    zk_out.status.success(),
+    "pact test --target kadena-zk --prove failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&zk_out.stdout),
+    String::from_utf8_lossy(&zk_out.stderr)
+  );
+}

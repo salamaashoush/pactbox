@@ -87,7 +87,7 @@ pub(super) fn env_target(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Re
     [] => Ok(string(call.host.target_id().as_str())),
     [Value::Pact(PactValue::String(name))] => {
       let id = TargetId::new(&**name);
-      call.host.set_target(id.clone());
+      call.host.set_target(m, id.clone());
       Ok(string(format!("Set target to {id}")))
     },
     _ => call.args_error(m, args),

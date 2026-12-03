@@ -88,7 +88,7 @@ dev-wallet:
 wallets-check: runtime dev-wallet
   #!/usr/bin/env bash
   set -euo pipefail
-  toolchain='^kda-pact-(vm|repl|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm) '
+  toolchain='^kda-pact-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm) '
   if cargo tree --locked -p kda-pact-dev-wallet-wasm -e normal --prefix none --target all | grep -E "$toolchain"; then
     echo "kda-pact-dev-wallet-wasm depends on the toolchain"; exit 1
   fi
@@ -140,7 +140,7 @@ runtime-check: runtime
   set -euo pipefail
   size=$(gzip -9c packages/runtime/dist/wasm/wasm/kda_pact_runtime_wasm_bg.wasm | wc -c | tr -d ' ')
   echo "kda_pact_runtime_wasm_bg.wasm: $size bytes gzipped, budget 307200"
-  toolchain='^kda-pact-(vm|repl|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm) '
+  toolchain='^kda-pact-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm) '
   for crate in kda-pact-runtime-wasm kda-pact-runtime-node; do
     if cargo tree --locked -p "$crate" -e normal --prefix none --target all | grep -E "$toolchain"; then
       echo "$crate depends on the toolchain"; exit 1

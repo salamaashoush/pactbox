@@ -11,6 +11,7 @@ use kda_pact_ir::{Module, ModuleData};
 use kda_pact_packages::PackageHost;
 use kda_pact_repl::check::{CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_with_target};
 use kda_pact_syntax::{Entry, Parse, parse};
+use kda_pact_target::emit_kadena::emit_kadena_module;
 use kda_pact_target::{
   Artifact, ArtifactContent, CompileContext, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, ModuleMeta, TargetBackend,
   TargetDiagnostic, TargetId, TargetRegistry,
@@ -21,7 +22,6 @@ use kda_pact_zk_kadena::KadenaZkBackend;
 use serde_json::json;
 
 use crate::check::{format_target_diagnostic, human, project_default_target, target_diagnostic_to_json};
-use crate::emit_kadena::emit_kadena_module;
 use crate::extended_check::{analyze_extended_parsed, parse_and_detect_extended};
 use crate::style::Style;
 

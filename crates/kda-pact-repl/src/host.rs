@@ -356,7 +356,10 @@ impl Host {
     self.target_options.borrow().target.clone()
   }
 
-  pub(crate) fn set_target(&self, target: TargetId) {
+  pub(crate) fn set_target(&self, m: &mut Machine, target: TargetId) {
+    if target.as_str() != TargetId::KADENA {
+      seed_zk_stdlib(m.db_mut());
+    }
     let opts = {
       let mut o = self.target_options.borrow_mut();
       o.target = target;

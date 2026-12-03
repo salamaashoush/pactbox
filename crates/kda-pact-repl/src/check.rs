@@ -177,7 +177,8 @@ fn lower_zk_stdlib_module() -> Option<Arc<Module>> {
 }
 
 /// Cached lowered and hashed IR for the virtual `zk` standard library module.
-pub(crate) fn zk_stdlib_ir_module() -> Option<Arc<Module>> {
+#[must_use]
+pub fn zk_stdlib_ir_module() -> Option<Arc<Module>> {
   static MODULE: OnceLock<Option<Arc<Module>>> = OnceLock::new();
   MODULE.get_or_init(lower_zk_stdlib_module).clone()
 }

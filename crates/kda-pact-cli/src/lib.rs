@@ -11,7 +11,6 @@ mod deploy;
 mod dev;
 mod devnet;
 mod devnet_midnight;
-mod emit_kadena;
 mod extended_check;
 mod fmt;
 mod interactive;
@@ -33,9 +32,12 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use kda_pact_ir::LowerOptions;
 use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
-use kda_pact_repl::{ChainsConfig, Console, Repl, ReplConfig};
+use kda_pact_repl::{AuditPolicy, ChainsConfig, Console, Repl, ReplConfig, TargetRuntimeOptions};
 use kda_pact_server::{MiningMode, NodeConfig};
+use kda_pact_syntax::ParseOptions;
+use kda_pact_target::TargetId;
 use kda_pact_vm::{GasModel, PACT_VERSION};
 
 use crate::style::Style;
@@ -251,6 +253,23 @@ pub(crate) struct SessionArgs {
   /// sender09.
   #[arg(long, requires = "chains")]
   genesis: bool,
+
+  /// Execution target (`kadena`, `kadena-zk`, `midnight`, `zk-circuit`).
+  /// Defaults to `[project].target` in `pact.toml`, or `kadena`.
+  #[arg(long, value_name = "TARGET")]
+  target: Option<String>,
+
+  /// Generate and verify full BN254 Groth16 proofs during `kadena-zk` execution.
+  #[arg(long)]
+  prove: bool,
+
+  /// Verify live ZKIR v3.2 transcripts during `midnight` simulation.
+  #[arg(long)]
+  verify_zkir: bool,
+
+  /// Automatic privacy/taint audit policy (`off`, `report`, `fail`).
+  #[arg(long, value_enum)]
+  privacy_audit: Option<PrivacyAuditArg>,
 }
 
 pub(crate) fn parse_graph(spec: &str) -> Result<ChainGraph, String> {
@@ -264,7 +283,46 @@ impl SessionArgs {
   }
 
   pub(crate) fn config(&self, coverage: bool) -> ReplConfig {
-    ReplConfig {
+    let manifest = check::project_manifest();
+    let target = self
+      .target
+      .as_deref()
+      .map(TargetId::new)
+      .or_else(|| {
+        manifest
+          .as_ref()
+          .and_then(|m| m.project.as_ref())
+          .map(|p| p.target.clone())
+      })
+      .unwrap_or_else(TargetId::kadena);
+    let non_default_target = target.as_str() != TargetId::KADENA;
+
+    let mut parse_options = manifest
+      .as_ref()
+      .map(kda_pact_project::Manifest::parse_options)
+      .unwrap_or_default();
+    let mut lower_options = manifest
+      .as_ref()
+      .map(kda_pact_project::Manifest::lower_options)
+      .unwrap_or_default();
+    if non_default_target {
+      parse_options = ParseOptions::extended();
+      lower_options = LowerOptions::extended();
+    }
+
+    let target_options = TargetRuntimeOptions {
+      target,
+      zk_prove: self.prove,
+      verify_zkir: self.verify_zkir,
+      privacy_audit: match self.privacy_audit {
+        Some(PrivacyAuditArg::Report) => AuditPolicy::Report,
+        Some(PrivacyAuditArg::Fail) => AuditPolicy::Fail,
+        Some(PrivacyAuditArg::Off) | None => AuditPolicy::Off,
+      },
+      setup_seed: None,
+    };
+
+    let config = ReplConfig {
       gas_model: match self.gas_model {
         Some(GasModelArg::Table) => GasModel::Table,
         Some(GasModelArg::Free) | None => GasModel::Free,
@@ -287,9 +345,28 @@ impl SessionArgs {
             .collect()
         })
         .unwrap_or_default(),
+      zk_stdlib: non_default_target,
+      parse_options,
+      lower_options,
+      target_options,
       ..ReplConfig::default()
-    }
+    };
+
+    #[cfg(feature = "target-runtimes")]
+    let config = config.with_target_factory(std::sync::Arc::new(kda_pact_repl_targets::DefaultTargetFactory::new()));
+
+    config
   }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum PrivacyAuditArg {
+  /// Disable automatic privacy audit on load.
+  Off,
+  /// Report privacy findings without failing load.
+  Report,
+  /// Fail load when privacy/taint violations are detected.
+  Fail,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

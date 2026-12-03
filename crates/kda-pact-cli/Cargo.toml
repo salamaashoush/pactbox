@@ -11,6 +11,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["target-runtimes"]
+target-runtimes = ["dep:kda-pact-repl-targets"]
+
 [[bin]]
 name = "pact"
 path = "src/main.rs"
@@ -33,9 +37,10 @@ kda-pact-network = { workspace = true, features = ["sqlite"] }
 kda-pact-packages.workspace = true
 kda-pact-project.workspace = true
 kda-pact-repl.workspace = true
+kda-pact-repl-targets = { workspace = true, optional = true }
 kda-pact-server.workspace = true
 kda-pact-syntax.workspace = true
-kda-pact-target.workspace = true
+kda-pact-target = { workspace = true, features = ["emit-kadena"] }
 kda-pact-target-midnight.workspace = true
 kda-pact-typecheck.workspace = true
 kda-pact-value.workspace = true

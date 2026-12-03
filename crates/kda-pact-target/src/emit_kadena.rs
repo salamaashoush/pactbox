@@ -16,9 +16,114 @@ use kda_pact_syntax::ast::{
   self, Expr as AstExpr, Item, ModuleItem, NameParts, ObjectEntry, PactStep, SourceFile, SyntaxNode, SyntaxToken,
   Type as AstType, TypeArg,
 };
-use kda_pact_syntax::{Entry, Parse, SyntaxKind as K, parse as parse_strict};
-use kda_pact_target::{Artifact, DIAG_TARGET_INCOMPATIBLE, TargetDiagnostic};
+use kda_pact_syntax::{EXT_PRIM_TYPES, Entry, Parse, ParseOptions, SyntaxKind as K, parse as parse_strict, parse_with};
 use kda_pact_value::{PrimType, Text};
+
+use crate::{Artifact, DIAG_TARGET_INCOMPATIBLE, TargetDiagnostic};
+
+/// Parses `source` once with [`ParseOptions::extended()`] and reports whether
+/// it uses any opt-in extended syntax or fixed-width/compound extended types.
+#[must_use]
+pub fn parse_and_detect_extended(source: &str, entry: Entry) -> (Parse, bool) {
+  let parsed = parse_with(source, entry, ParseOptions::extended());
+  let uses_ext = parsed_uses_extended_syntax(source, &parsed);
+  (parsed, uses_ext)
+}
+
+/// Returns `true` if `parsed` uses any opt-in extended syntax or
+/// fixed-width/compound extended types.
+#[must_use]
+pub fn parsed_uses_extended_syntax(source: &str, parsed: &Parse) -> bool {
+  let root = SyntaxNode::root(source, parsed);
+  let mut declared: BTreeSet<String> = BTreeSet::new();
+  collect_declared_names(root, &mut declared);
+  node_uses_extended_syntax(root, &declared)
+}
+
+fn collect_declared_names(node: SyntaxNode<'_>, out: &mut BTreeSet<String>) {
+  match node.kind() {
+    K::Defun | K::Defcap | K::Defconst | K::Defpact | K::Param => {
+      if let Some(tok) = node.token(K::Ident) {
+        out.insert(tok.text().to_owned());
+      }
+    },
+    _ => {},
+  }
+  for child in node.child_nodes() {
+    collect_declared_names(child, out);
+  }
+}
+
+fn node_uses_extended_syntax(node: SyntaxNode<'_>, declared: &BTreeSet<String>) -> bool {
+  match node.kind() {
+    K::TypeApp
+    | K::WitnessParamGroup
+    | K::Defcircuit
+    | K::Defledger
+    | K::Definit
+    | K::Defenum
+    | K::MatchExpr
+    | K::MatchArm
+    | K::PunnedField => return true,
+    K::TypeName => {
+      if let Some(tok) = node.token(K::Ident)
+        && EXT_PRIM_TYPES.contains(&tok.text())
+      {
+        return true;
+      }
+    },
+    K::App => {
+      if let Some(app) = ast::App::cast(node)
+        && let Some(AstExpr::Var(head)) = app.head()
+      {
+        match head.parts() {
+          Some(NameParts::Qualified {
+            namespace: None,
+            module,
+            ..
+          }) if module.text() == "ledger" => return true,
+          Some(NameParts::Bare(tok))
+            if matches!(tok.text(), "when" | "unless" | "->" | "->>" | "some" | "left" | "right")
+              && !declared.contains(tok.text()) =>
+          {
+            return true;
+          },
+          _ => {},
+        }
+      }
+    },
+    K::Var => {
+      if let Some(v) = ast::Var::cast(node)
+        && let Some(NameParts::Bare(tok)) = v.parts()
+        && tok.text() == "none"
+        && !declared.contains("none")
+      {
+        return true;
+      }
+    },
+    _ => {},
+  }
+  node
+    .child_nodes()
+    .any(|child| node_uses_extended_syntax(child, declared))
+}
+
+/// Controls how the top-level deploy footer (`create-table` + `init`) is
+/// emitted for strict Pact 5.4.1 desugaring.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeployFooterMode {
+  /// Standard `pact build --target kadena` footer using `(read-msg "upgrade")`
+  /// and calling `(mod.init ...)` when `definit` is present.
+  #[default]
+  Standard,
+  /// REPL footer that defaults missing `"upgrade"` in `env-data` to `false`
+  /// via `(try false (read-msg "upgrade"))` and runs `(mod.init ...)`.
+  ReplAutoInit,
+  /// REPL footer that creates module tables (defaulting missing `"upgrade"` to
+  /// `false`) without invoking `(mod.init ...)`, waiting for explicit
+  /// `(deploy-contract ...)` or `(mod.init ...)`.
+  ReplTablesOnly,
+}
 
 /// Maximum unsigned/signed decimal bounds for auto-injected boundary guards.
 const U8_MAX: &str = "255";
@@ -33,10 +138,27 @@ const I128_MAX: &str = "170141183460469231731687303715884105727";
 
 /// Emits a strict Pact 5.4.1 `.pact` artifact for `module` to
 /// `dist/kadena/<module>.pact`.
-pub(crate) fn emit_kadena_module(
+///
+/// # Errors
+///
+/// Returns target diagnostics if `module` cannot be lowered or formatted into
+/// strict Pact 5.4.1 source.
+pub fn emit_kadena_module(source: &str, parsed: &Parse, module: &Module) -> Result<Artifact, Vec<TargetDiagnostic>> {
+  emit_kadena_module_with_footer(source, parsed, module, DeployFooterMode::Standard)
+}
+
+/// Emits a strict Pact 5.4.1 `.pact` artifact for `module` using the specified
+/// [`DeployFooterMode`].
+///
+/// # Errors
+///
+/// Returns target diagnostics if `module` cannot be lowered or formatted into
+/// strict Pact 5.4.1 source.
+pub fn emit_kadena_module_with_footer(
   source: &str,
   parsed: &Parse,
   module: &Module,
+  footer_mode: DeployFooterMode,
 ) -> Result<Artifact, Vec<TargetDiagnostic>> {
   let file = SourceFile::new(source, parsed);
   let target_mod_name = module.name.name.as_ref();
@@ -55,7 +177,7 @@ pub(crate) fn emit_kadena_module(
         if name == target_mod_name {
           found_target = true;
           emitted_items.push(emitter.emit_module(m)?);
-          if let Some(footer) = emitter.emit_deploy_footer() {
+          if let Some(footer) = emitter.emit_deploy_footer(footer_mode) {
             emitted_items.push(footer);
           }
         }
@@ -461,13 +583,13 @@ impl<'a> Emitter<'a> {
     Ok(out)
   }
 
-  fn emit_deploy_footer(&self) -> Option<String> {
-    if !self.has_definit {
+  fn emit_deploy_footer(&self, mode: DeployFooterMode) -> Option<String> {
+    if !self.has_definit && (mode == DeployFooterMode::Standard || self.module_tables.is_empty()) {
       return None;
     }
 
     let mut steps: Vec<String> = Vec::new();
-    if !self.already_created.contains("__pact_init") {
+    if self.has_definit && !self.already_created.contains("__pact_init") {
       steps.push("(create-table __pact_init)".to_owned());
     }
     for tbl in &self.module_tables {
@@ -476,18 +598,26 @@ impl<'a> Emitter<'a> {
       }
     }
 
-    let mut init_call = format!("({}.init", self.module.name);
-    for (param_name, ext_ty) in &self.init_params {
-      let decoder = env_data_decoder(param_name, ext_ty.as_ref());
-      let _ = write!(init_call, " {decoder}");
+    if self.has_definit && mode != DeployFooterMode::ReplTablesOnly {
+      let mut init_call = format!("({}.init", self.module.name);
+      for (param_name, ext_ty) in &self.init_params {
+        let decoder = env_data_decoder(param_name, ext_ty.as_ref());
+        let _ = write!(init_call, " {decoder}");
+      }
+      init_call.push(')');
+      steps.push(init_call);
     }
-    init_call.push(')');
-    steps.push(init_call);
 
-    Some(format!(
-      "(if (read-msg \"upgrade\") \"upgraded\" [{}])",
-      steps.join(" ")
-    ))
+    if steps.is_empty() {
+      return None;
+    }
+
+    let upgrade_check = match mode {
+      DeployFooterMode::Standard => "(read-msg \"upgrade\")",
+      DeployFooterMode::ReplAutoInit | DeployFooterMode::ReplTablesOnly => "(try false (read-msg \"upgrade\"))",
+    };
+
+    Some(format!("(if {upgrade_check} \"upgraded\" [{}])", steps.join(" ")))
   }
 
   fn emit_defschema(&self, s: ast::Defschema<'_>) -> String {
@@ -635,11 +765,16 @@ impl<'a> Emitter<'a> {
       let _ = write!(out, " {g}");
     }
 
+    let returns_unit = matches!(ret, Some(AstType::Named(tok)) if tok.text() == "unit");
     self.push_locals(params.iter().filter_map(|p| p.name().map(|t| t.text().to_owned())));
     let body_res = self.emit_expr_list(body_nodes.iter().copied());
     self.pop_locals();
-    for expr in body_res? {
+    let body_exprs = body_res?;
+    for expr in &body_exprs {
       let _ = write!(out, " {expr}");
+    }
+    if returns_unit && body_exprs.last().map(String::as_str) != Some("()") {
+      out.push_str(" ()");
     }
     out.push(')');
     Ok(out)

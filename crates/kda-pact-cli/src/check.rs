@@ -52,14 +52,18 @@ struct FileReport {
   target_diagnostics: Vec<TargetDiagnostic>,
 }
 
-/// Reads `[project].target` from the nearest `pact.toml`, if any.
-pub(crate) fn project_default_target() -> Option<TargetId> {
+/// Reads the nearest `pact.toml` manifest, if any.
+pub(crate) fn project_manifest() -> Option<Manifest> {
   let cwd = std::env::current_dir().ok()?;
   let root = find_root(&cwd)?;
   let path = root.join(MANIFEST);
   let text = std::fs::read_to_string(&path).ok()?;
-  let manifest = Manifest::parse(&path.display().to_string(), &text).ok()?;
-  Some(manifest.project?.target)
+  Manifest::parse(&path.display().to_string(), &text).ok()
+}
+
+/// Reads `[project].target` from the nearest `pact.toml`, if any.
+pub(crate) fn project_default_target() -> Option<TargetId> {
+  Some(project_manifest()?.project?.target)
 }
 
 fn resolve_target(explicit: Option<&str>) -> TargetId {

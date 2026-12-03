@@ -17,7 +17,7 @@ use kda_pact_repl::check::{
   ZkStdlibMode,
 };
 use kda_pact_syntax::ast::{self, Expr, Item, ModuleItem, NameParts, SourceFile, SyntaxNode};
-use kda_pact_syntax::{EXT_PRIM_TYPES, Entry, LineIndex, Parse, ParseOptions, SyntaxKind as K, parse_with};
+use kda_pact_syntax::{Entry, LineIndex, Parse, ParseOptions, SyntaxKind as K, parse_with};
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, TargetDiagnostic, TargetId, TargetRegistry, analyze_taint, kadena_profile,
   module_needs_zk_stdlib, module_uses_zk, parse_module_meta, validate_module_for_target,
@@ -25,91 +25,7 @@ use kda_pact_target::{
 use kda_pact_typecheck::{Checker, ModuleSource};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
-/// Parses `source` once with [`ParseOptions::extended()`] and reports whether
-/// it uses any opt-in Wave S1 extended syntax or fixed-width/compound extended
-/// types, returning the reusable [`Parse`] tree alongside the flag.
-pub(crate) fn parse_and_detect_extended(source: &str, entry: Entry) -> (Parse, bool) {
-  let parsed = parse_with(source, entry, ParseOptions::extended());
-  let uses_ext = parsed_uses_extended_syntax(source, &parsed);
-  (parsed, uses_ext)
-}
-
-/// Returns `true` if `parsed` uses any opt-in Wave S1 extended syntax or
-/// fixed-width/compound extended types.
-pub(crate) fn parsed_uses_extended_syntax(source: &str, parsed: &Parse) -> bool {
-  let root = SyntaxNode::root(source, parsed);
-  let mut declared: BTreeSet<String> = BTreeSet::new();
-  collect_declared_names(root, &mut declared);
-  node_uses_extended_syntax(root, &declared)
-}
-
-fn collect_declared_names(node: SyntaxNode<'_>, out: &mut BTreeSet<String>) {
-  match node.kind() {
-    K::Defun | K::Defcap | K::Defconst | K::Defpact | K::Param => {
-      if let Some(tok) = node.token(K::Ident) {
-        out.insert(tok.text().to_owned());
-      }
-    },
-    _ => {},
-  }
-  for child in node.child_nodes() {
-    collect_declared_names(child, out);
-  }
-}
-
-fn node_uses_extended_syntax(node: SyntaxNode<'_>, declared: &BTreeSet<String>) -> bool {
-  match node.kind() {
-    K::TypeApp
-    | K::WitnessParamGroup
-    | K::Defcircuit
-    | K::Defledger
-    | K::Definit
-    | K::Defenum
-    | K::MatchExpr
-    | K::MatchArm
-    | K::PunnedField => return true,
-    K::TypeName => {
-      if let Some(tok) = node.token(K::Ident)
-        && EXT_PRIM_TYPES.contains(&tok.text())
-      {
-        return true;
-      }
-    },
-    K::App => {
-      if let Some(app) = ast::App::cast(node)
-        && let Some(Expr::Var(head)) = app.head()
-      {
-        match head.parts() {
-          Some(NameParts::Qualified {
-            namespace: None,
-            module,
-            ..
-          }) if module.text() == "ledger" => return true,
-          Some(NameParts::Bare(tok))
-            if matches!(tok.text(), "when" | "unless" | "->" | "->>" | "some" | "left" | "right")
-              && !declared.contains(tok.text()) =>
-          {
-            return true;
-          },
-          _ => {},
-        }
-      }
-    },
-    K::Var => {
-      if let Some(v) = ast::Var::cast(node)
-        && let Some(NameParts::Bare(tok)) = v.parts()
-        && tok.text() == "none"
-        && !declared.contains("none")
-      {
-        return true;
-      }
-    },
-    _ => {},
-  }
-  node
-    .child_nodes()
-    .any(|child| node_uses_extended_syntax(child, declared))
-}
+pub(crate) use kda_pact_target::emit_kadena::parse_and_detect_extended;
 
 struct ExtEnv<'h> {
   host: &'h dyn Host,

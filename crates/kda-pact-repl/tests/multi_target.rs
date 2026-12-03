@@ -392,6 +392,10 @@ impl Files for MemFiles {
 }
 
 #[test]
+#[expect(
+  clippy::too_many_lines,
+  reason = "end-to-end mock target runtime integration test covering all target hooks"
+)]
 fn mock_target_runtime_intercepts_defuns_handles_tx_rollback_and_assertions() {
   let log = Arc::new(Mutex::new(Vec::new()));
   let factory = Arc::new(MockTargetFactory {

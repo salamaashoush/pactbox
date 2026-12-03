@@ -8,6 +8,7 @@ use std::sync::Arc;
 use kda_pact_db::{DbError, StoredModule};
 use kda_pact_ir::{Locations, Span};
 use kda_pact_syntax::{Entry, ErrorAt, SyntaxErrorKind, SyntaxKind, parse};
+use kda_pact_target::TargetId;
 use kda_pact_value::{ModuleName, Text};
 use kda_pact_verify::{VerifyOptions, VerifyReport};
 use kda_pact_vm::{Machine, PactError};
@@ -179,6 +180,12 @@ impl Repl {
   #[must_use]
   pub fn coverage(&self) -> Option<crate::LcovReport> {
     self.host.coverage()
+  }
+
+  /// The active target identifier for this REPL session.
+  #[must_use]
+  pub fn target_id(&self) -> TargetId {
+    self.host.target_id()
   }
 
   /// The recorded results that did not pass, in execution order.

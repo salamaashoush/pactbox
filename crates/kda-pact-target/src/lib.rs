@@ -4,6 +4,8 @@
 //! This crate is pure Rust with zero filesystem, async runtime, or proving
 //! library dependencies so it compiles cleanly to `wasm32-unknown-unknown`.
 
+#[cfg(feature = "emit-kadena")]
+pub mod emit_kadena;
 pub mod meta;
 pub mod profile;
 pub mod stdlib;
