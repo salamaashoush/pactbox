@@ -10,6 +10,7 @@ mod defpact;
 mod env;
 mod gas;
 mod script;
+mod target;
 mod test;
 mod tx;
 mod typecheck;
@@ -117,6 +118,27 @@ natives! {
   ContinuePactWithProof = "continue-pact-with-proof" / 2,
   ExpectEmitted = "expect-emitted" / 2,
   ExpectEmittedParams = "expect-emitted-params" / 3 overload of "expect-emitted",
+  EnvTarget = "env-target" / 0,
+  EnvSetTarget = "env-set-target" / 1 overload of "env-target",
+  EnvWitness = "env-witness" / 1,
+  EnvCaller = "env-caller" / 1,
+  EnvInit = "env-init" / 1,
+  DeployContract = "deploy-contract" / 2,
+  EnvZkMode = "env-zk-mode" / 1,
+  EnvZkVerify = "env-zk-verify" / 1,
+  EnvPrivacyAudit = "env-privacy-audit" / 1,
+  EnvLedgerState = "env-ledger-state" / 1,
+  EnvLedgerStateField = "env-ledger-state-field" / 2 overload of "env-ledger-state",
+  ZkMerklePath = "zk-merkle-path" / 3,
+  ZkMerklePathIndex = "zk-merkle-path-index" / 4 overload of "zk-merkle-path",
+  ZkAudit = "zk-audit" / 1,
+  ZkAuditFn = "zk-audit-fn" / 2 overload of "zk-audit",
+  ZkStats = "zk-stats" / 2,
+  ExpectPrivacyClean = "expect-privacy-clean" / 1,
+  ExpectPrivacyCleanFn = "expect-privacy-clean-fn" / 2 overload of "expect-privacy-clean",
+  ExpectTaintError = "expect-taint-error" / 2,
+  ExpectTaintErrorMatch = "expect-taint-error-match" / 3 overload of "expect-taint-error",
+  ExpectZkConstraints = "expect-zk-constraints" / 4,
 }
 
 impl ReplNative {
@@ -163,8 +185,8 @@ impl ReplNative {
     let (suspend, unless_nullary) = match native {
       _ if native.arity() != argc => (vec![], None),
       Self::Expect => (vec![1, 2], Some(2)),
-      Self::ExpectFailure => (vec![1], Some(1)),
-      Self::ExpectFailureMatch => (vec![2], Some(1)),
+      Self::ExpectFailure | Self::ExpectTaintError => (vec![1], Some(1)),
+      Self::ExpectFailureMatch | Self::ExpectTaintErrorMatch => (vec![2], Some(1)),
       _ => (vec![], None),
     };
     HostApply {
@@ -304,6 +326,21 @@ pub(crate) fn call(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
     N::SpvProof => chains::spv_proof(call, m, args),
     N::ContinuePactWithProof => chains::continue_pact_with_proof(call, m, args),
     N::ExpectEmitted | N::ExpectEmittedParams => test::expect_emitted(call, m, args),
+    N::EnvTarget | N::EnvSetTarget => target::env_target(call, m, args),
+    N::EnvWitness => target::env_witness(call, m, args),
+    N::EnvCaller => target::env_caller(call, m, args),
+    N::EnvInit => target::env_init(call, m, args),
+    N::DeployContract => target::deploy_contract(call, m, args),
+    N::EnvZkMode => target::env_zk_mode(call, m, args),
+    N::EnvZkVerify => target::env_zk_verify(call, m, args),
+    N::EnvPrivacyAudit => target::env_privacy_audit(call, m, args),
+    N::EnvLedgerState | N::EnvLedgerStateField => target::env_ledger_state(call, m, args),
+    N::ZkMerklePath | N::ZkMerklePathIndex => target::zk_merkle_path(call, m, args),
+    N::ZkAudit | N::ZkAuditFn => target::zk_audit(call, m, args),
+    N::ZkStats => target::zk_stats(call, m, args),
+    N::ExpectPrivacyClean | N::ExpectPrivacyCleanFn => target::expect_privacy_clean(call, m, args),
+    N::ExpectTaintError | N::ExpectTaintErrorMatch => target::expect_taint_error(call, m, args),
+    N::ExpectZkConstraints => target::expect_zk_constraints(call, m, args),
   }
 }
 
@@ -337,6 +374,16 @@ mod tests {
       (N::Print, 1, N::Print),
       (N::ExpectEmitted, 3, N::ExpectEmittedParams),
       (N::ExpectEmitted, 2, N::ExpectEmitted),
+      (N::EnvTarget, 0, N::EnvTarget),
+      (N::EnvTarget, 1, N::EnvSetTarget),
+      (N::EnvLedgerState, 1, N::EnvLedgerState),
+      (N::EnvLedgerState, 2, N::EnvLedgerStateField),
+      (N::ZkMerklePath, 3, N::ZkMerklePath),
+      (N::ZkMerklePath, 4, N::ZkMerklePathIndex),
+      (N::ZkAudit, 1, N::ZkAudit),
+      (N::ZkAudit, 2, N::ZkAuditFn),
+      (N::ExpectPrivacyClean, 1, N::ExpectPrivacyClean),
+      (N::ExpectPrivacyClean, 2, N::ExpectPrivacyCleanFn),
     ];
     for (head, argc, native) in cases {
       assert_eq!(head.application(argc), apply(native, vec![], None), "{head:?}/{argc}");
@@ -353,6 +400,14 @@ mod tests {
     assert_eq!(
       N::ExpectFailure.application(3),
       apply(N::ExpectFailureMatch, vec![2], Some(1))
+    );
+    assert_eq!(
+      N::ExpectTaintError.application(2),
+      apply(N::ExpectTaintError, vec![1], Some(1))
+    );
+    assert_eq!(
+      N::ExpectTaintError.application(3),
+      apply(N::ExpectTaintErrorMatch, vec![2], Some(1))
     );
     assert_eq!(N::Expect.application(2), apply(N::Expect, vec![], None));
     assert_eq!(N::ExpectThat.application(3), apply(N::ExpectThat, vec![], None));

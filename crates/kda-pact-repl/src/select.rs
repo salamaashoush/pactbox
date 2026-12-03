@@ -17,7 +17,7 @@ use std::path::Path;
 
 use kda_pact_ir::{LineCol, Span};
 use kda_pact_syntax::ast::{App, Expr, Item, NameParts, SourceFile, SyntaxToken};
-use kda_pact_syntax::{Entry, parse};
+use kda_pact_syntax::{Entry, ParseOptions, parse_with};
 
 use crate::host::ReplConfig;
 use crate::report::{FileResult, Status, TestCase};
@@ -31,6 +31,9 @@ pub enum UnitKind {
   ExpectFailure,
   ExpectThat,
   ExpectEmitted,
+  ExpectPrivacyClean,
+  ExpectTaintError,
+  ExpectZkConstraints,
   Typecheck,
   Verify,
 }
@@ -44,6 +47,9 @@ impl UnitKind {
       Self::ExpectFailure => "expect-failure",
       Self::ExpectThat => "expect-that",
       Self::ExpectEmitted => "expect-emitted",
+      Self::ExpectPrivacyClean => "expect-privacy-clean",
+      Self::ExpectTaintError => "expect-taint-error",
+      Self::ExpectZkConstraints => "expect-zk-constraints",
       Self::Typecheck => "typecheck",
       Self::Verify => "verify",
     }
@@ -57,6 +63,9 @@ impl UnitKind {
       "expect-failure" => Self::ExpectFailure,
       "expect-that" => Self::ExpectThat,
       "expect-emitted" => Self::ExpectEmitted,
+      "expect-privacy-clean" => Self::ExpectPrivacyClean,
+      "expect-taint-error" => Self::ExpectTaintError,
+      "expect-zk-constraints" => Self::ExpectZkConstraints,
       "typecheck" => Self::Typecheck,
       "verify" => Self::Verify,
       _ => return None,
@@ -124,8 +133,15 @@ fn label(app: App<'_>) -> Option<String> {
 /// transaction before the assertions in it.
 #[must_use]
 pub fn list_tests(name: &str, text: &str) -> Vec<TestUnit> {
+  list_tests_with(name, text, ParseOptions::default())
+}
+
+/// Every unit of the script `name` with text `text` parsed under explicit
+/// [`ParseOptions`], in source order.
+#[must_use]
+pub fn list_tests_with(name: &str, text: &str, options: ParseOptions) -> Vec<TestUnit> {
   let src = Source::new(name, text);
-  let parsed = parse(&src.text, Entry::Repl);
+  let parsed = parse_with(&src.text, Entry::Repl, options);
   let span = |r: &Range<u32>| src.source_text().span(r.start, r.end);
   let mut out: Vec<TestUnit> = Vec::new();
   // The open transaction: its index in `out` and its name.
@@ -375,7 +391,7 @@ pub fn run_file_selected(
     .files
     .read(&name)
     .map_err(|e| SelectError::Io(format!("{name}: {e}")))?;
-  let units = select(&list_tests(&name, &text), selectors)?;
+  let units = select(&list_tests_with(&name, &text, config.parse_options), selectors)?;
   let result = run_script(
     path,
     config,

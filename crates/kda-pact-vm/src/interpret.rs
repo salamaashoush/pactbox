@@ -386,6 +386,27 @@ impl Machine {
   ///
   /// The governance, lowering or evaluation error.
   pub fn run_item(&mut self, item: Item<'_>, source: SourceText<'_>) -> Result<CompileValue> {
+    self.run_item_with(
+      item,
+      source,
+      kda_pact_ir::LowerOptions {
+        allow_recursion: self.env.allow_recursion,
+        ..kda_pact_ir::LowerOptions::default()
+      },
+    )
+  }
+
+  /// Lowers and runs one top-level form under explicit [`kda_pact_ir::LowerOptions`].
+  ///
+  /// # Errors
+  ///
+  /// The governance, lowering or evaluation error.
+  pub fn run_item_with(
+    &mut self,
+    item: Item<'_>,
+    source: SourceText<'_>,
+    lower_options: kda_pact_ir::LowerOptions,
+  ) -> Result<CompileValue> {
     let code = match item {
       Item::Module(m) => {
         let r = m.0.byte_range();
@@ -401,15 +422,11 @@ impl Machine {
       },
       _ => "",
     };
-    let lowered = kda_pact_ir::lower_with(
-      item,
-      source,
-      self,
-      kda_pact_ir::LowerOptions {
-        allow_recursion: self.env.allow_recursion,
-        ..kda_pact_ir::LowerOptions::default()
-      },
-    )?;
+    let effective = kda_pact_ir::LowerOptions {
+      allow_recursion: lower_options.allow_recursion || self.env.allow_recursion,
+      ..lower_options
+    };
+    let lowered = kda_pact_ir::lower_with(item, source, self, effective)?;
     self.run_top_level(lowered.top_level, &lowered.deps, code)
   }
 

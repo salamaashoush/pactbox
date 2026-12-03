@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use kda_pact_ir::{HostApply, HostNativeId, Span};
+use kda_pact_value::{FullyQualifiedName, PactValue};
 
 use crate::error::Result;
 use crate::machine::Machine;
@@ -51,4 +52,18 @@ pub trait HostNatives {
   ///
   /// Whatever the native raises.
   fn call(&self, m: &mut Machine, id: HostNativeId, args: Vec<Value>, ctx: &Rc<Ctx>, span: &Span) -> Result<Value>;
+
+  /// Optional hook invoked after argument evaluation and type-checking in
+  /// `Machine::apply_defun_with_code` when a host is installed. Returning
+  /// `Some(res)` short-circuits Pact VM body execution and returns the
+  /// target backend's real execution result.
+  fn intercept_defun(
+    &self,
+    _m: &mut Machine,
+    _fqn: &FullyQualifiedName,
+    _args: &[PactValue],
+    _span: &Span,
+  ) -> Option<Result<PactValue>> {
+    None
+  }
 }

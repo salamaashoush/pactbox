@@ -8,6 +8,7 @@ use kda_pact_vm::state::State;
 use kda_pact_vm::{EvalError, Machine, Value};
 
 use super::{Call, string};
+use crate::target::ReplTargetRuntime;
 
 /// `(begin-tx)` and `(begin-tx name)`. A begin while a transaction is open
 /// gets no id from the database, so the REPL forgets its record of the
@@ -31,6 +32,9 @@ pub(super) fn begin(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<
       chains.begin(m);
     }
   }
+  if tx.is_some() {
+    call.host.with_target_mut(ReplTargetRuntime::begin_tx);
+  }
   render(call, m, "Begin Tx", tx)
 }
 
@@ -51,6 +55,7 @@ pub(super) fn commit(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
       chains.commit(m, logs, tx_id, &rendered);
     }
   }
+  call.host.with_target_mut(ReplTargetRuntime::commit_tx);
   let result = finish(call, m, "Commit Tx");
   let mined = call
     .host
@@ -74,6 +79,7 @@ pub(super) fn rollback(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Resu
   if let Some(chains) = call.host.session().chains.as_mut() {
     chains.rollback();
   }
+  call.host.with_target_mut(ReplTargetRuntime::rollback_tx);
   let result = finish(call, m, "Rollback Tx");
   if let Some(chains) = call.host.session().chains.as_ref() {
     chains.refresh(m);

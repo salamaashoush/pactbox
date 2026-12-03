@@ -17,6 +17,7 @@ pub mod select;
 pub mod setup;
 pub mod shadow;
 pub mod source;
+pub mod target;
 pub mod test_runner;
 
 pub use chains::ChainsConfig;
@@ -27,3 +28,7 @@ pub use natives::ReplNative;
 pub use output::{Capture, Channel, Console, Discard, Output};
 pub use render::message;
 pub use repl::{FormGas, Repl, ReplError, TestOutcome, TestResult, is_incomplete};
+pub use target::{
+  AuditPolicy, AuditSummary, CircuitStats, LoadAction, ReplTargetFactory, ReplTargetRuntime, TargetErrorKind,
+  TargetRuntimeError, TargetRuntimeOptions, ZkExecMode,
+};

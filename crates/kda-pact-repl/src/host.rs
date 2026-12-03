@@ -8,15 +8,19 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use kda_pact_db::{MemoryDb, PactDb, StoredModule, TxId, WriteSemantics};
-use kda_pact_ir::{HostApply, HostNativeId, Locations, LowerError, LowerErrorKind, ModuleData, SourceName, Span};
+use kda_pact_ir::{
+  HostApply, HostNativeId, Locations, LowerError, LowerErrorKind, LowerOptions, ModuleData, SourceName, Span,
+};
 use kda_pact_network::ChainId;
 use kda_pact_syntax::ast::{Item, SourceFile};
-use kda_pact_syntax::parse;
-use kda_pact_value::{Hash, PactValue, Text};
+use kda_pact_syntax::{ParseOptions, parse_with};
+use kda_pact_target::TargetId;
+use kda_pact_value::{FullyQualifiedName, Hash, PactValue, Text};
 use kda_pact_vm::error::Result;
 use kda_pact_vm::value::Ctx;
 use kda_pact_vm::{
-  CodeSizes, CompileValue, ErrorKind, EvalError, Flags, GasModel, HostNatives, Machine, PactError, TxEnv, Value,
+  CodeSizes, CompileValue, ErrorKind, EvalError, Flags, GasModel, HostNatives, Machine, PactError, TxEnv, UserError,
+  Value,
 };
 
 use crate::chains::{Chains, ChainsConfig};
@@ -28,6 +32,10 @@ use crate::render;
 use crate::report::Detail;
 use crate::shadow;
 use crate::source::{INTERACTIVE, Source};
+use crate::target::{
+  AuditPolicy, LoadAction, ReplTargetFactory, ReplTargetRuntime, TargetErrorKind, TargetRuntimeError,
+  TargetRuntimeOptions, ZkExecMode,
+};
 use crate::{FormGas, TestOutcome, TestResult};
 
 /// What the session starts from, and what `(load f true)` resets to.
@@ -52,6 +60,14 @@ pub struct ReplConfig {
   pub zk_stdlib: bool,
   /// Permit direct and mutual recursion in `defun`s (non-consensus opt-in).
   pub allow_recursion: bool,
+  /// Opt-in syntax extensions (`ParseOptions::default()` is strictly Pact 5.4.1).
+  pub parse_options: ParseOptions,
+  /// Opt-in lowering extensions (`LowerOptions::default()` is strictly Pact 5.4.1).
+  pub lower_options: LowerOptions,
+  /// Multi-target execution options (default: `kadena` target).
+  pub target_options: TargetRuntimeOptions,
+  /// Optional pluggable target runtime factory (e.g., Midnight, Kadena ZK).
+  pub target_factory: Option<Arc<dyn ReplTargetFactory>>,
 }
 
 impl ReplConfig {
@@ -75,6 +91,34 @@ impl ReplConfig {
   #[must_use]
   pub fn with_allow_recursion(mut self, enabled: bool) -> Self {
     self.allow_recursion = enabled;
+    self
+  }
+
+  /// Sets opt-in syntax extensions for parsing files and expressions in this session.
+  #[must_use]
+  pub fn with_parse_options(mut self, options: ParseOptions) -> Self {
+    self.parse_options = options;
+    self
+  }
+
+  /// Sets opt-in lowering extensions for this session.
+  #[must_use]
+  pub fn with_lower_options(mut self, options: LowerOptions) -> Self {
+    self.lower_options = options;
+    self
+  }
+
+  /// Sets the multi-target runtime options for this session.
+  #[must_use]
+  pub fn with_target_options(mut self, options: TargetRuntimeOptions) -> Self {
+    self.target_options = options;
+    self
+  }
+
+  /// Installs a pluggable target runtime factory for this session.
+  #[must_use]
+  pub fn with_target_factory(mut self, factory: Arc<dyn ReplTargetFactory>) -> Self {
+    self.target_factory = Some(factory);
     self
   }
 }
@@ -108,6 +152,10 @@ impl Default for ReplConfig {
       packages: BTreeMap::new(),
       zk_stdlib: false,
       allow_recursion: false,
+      parse_options: ParseOptions::default(),
+      lower_options: LowerOptions::default(),
+      target_options: TargetRuntimeOptions::default(),
+      target_factory: None,
     }
   }
 }
@@ -166,6 +214,9 @@ pub(crate) struct Session {
   pub generation: u64,
   /// The gas each top-level form of the outermost source used.
   gas: Vec<FormGas>,
+  /// Classification of the most recent [`TargetRuntimeError`] converted to a
+  /// [`PactError`], read by `expect-taint-error`.
+  last_target_error: Option<TargetErrorKind>,
 }
 
 /// What a [`Listener`] sees of a session.
@@ -188,6 +239,8 @@ pub(crate) struct Host {
   me: Weak<Host>,
   config: ReplConfig,
   session: RefCell<Session>,
+  target_options: RefCell<TargetRuntimeOptions>,
+  target_runtime: RefCell<Option<Box<dyn ReplTargetRuntime>>>,
   coverage: Option<Rc<Collector>>,
   listener: RefCell<Option<Listener>>,
   /// Top-level definitions of scripts named like a native the reference
@@ -199,6 +252,11 @@ pub(crate) struct Host {
 impl Host {
   pub(crate) fn new(config: ReplConfig, output: Box<dyn Output>) -> Rc<Self> {
     let chains_config = config.chains.clone();
+    let target_options = config.target_options.clone();
+    let target_runtime = config
+      .target_factory
+      .as_ref()
+      .map(|factory| factory.create(&target_options));
     Rc::new_cyclic(|me| Self {
       me: me.clone(),
       coverage: config.coverage.then(Rc::default),
@@ -219,11 +277,124 @@ impl Host {
         depth: 0,
         generation: 0,
         gas: Vec::new(),
+        last_target_error: None,
       }),
+      target_options: RefCell::new(target_options),
+      target_runtime: RefCell::new(target_runtime),
       listener: RefCell::new(None),
       user_names: RefCell::new(BTreeSet::new()),
       stopped: Cell::new(false),
     })
+  }
+
+  pub(crate) fn effective_parse_options(&self) -> ParseOptions {
+    let mut opts = self.config.parse_options;
+    if let Some(rt) = self.target_runtime.borrow().as_deref() {
+      let rt_opts = rt.parse_options();
+      opts.extended_types |= rt_opts.extended_types;
+      opts.syntax_sugars |= rt_opts.syntax_sugars;
+    }
+    opts
+  }
+
+  pub(crate) fn effective_lower_options(&self) -> LowerOptions {
+    let mut opts = self.config.lower_options;
+    opts.allow_recursion |= self.config.allow_recursion;
+    if let Some(rt) = self.target_runtime.borrow().as_deref() {
+      let rt_opts = rt.lower_options();
+      opts.allow_recursion |= rt_opts.allow_recursion;
+      opts.extended_types |= rt_opts.extended_types;
+      opts.syntax_sugars |= rt_opts.syntax_sugars;
+    }
+    opts
+  }
+
+  /// Borrows the active target runtime mutably without holding the `RefCell`
+  /// borrow across re-entrant calls into the Pact VM.
+  pub(crate) fn with_target_mut<R>(&self, f: impl FnOnce(&mut (dyn ReplTargetRuntime + 'static)) -> R) -> Option<R> {
+    struct Restore<'a>(
+      &'a RefCell<Option<Box<dyn ReplTargetRuntime>>>,
+      Option<Box<dyn ReplTargetRuntime>>,
+    );
+    impl Drop for Restore<'_> {
+      fn drop(&mut self) {
+        if let Some(rt) = self.1.take() {
+          let mut slot = self.0.borrow_mut();
+          if slot.is_none() {
+            *slot = Some(rt);
+          }
+        }
+      }
+    }
+    let rt = self.target_runtime.borrow_mut().take()?;
+    let mut guard = Restore(&self.target_runtime, Some(rt));
+    let out = guard.1.as_deref_mut().map(f);
+    drop(guard);
+    out
+  }
+
+  /// Borrows the active target runtime immutably.
+  pub(crate) fn with_target<R>(&self, f: impl FnOnce(&(dyn ReplTargetRuntime + 'static)) -> R) -> Option<R> {
+    let guard = self.target_runtime.borrow();
+    guard.as_deref().map(f)
+  }
+
+  pub(crate) fn target_snapshot(&self) -> Option<u64> {
+    self.with_target(ReplTargetRuntime::snapshot)
+  }
+
+  pub(crate) fn target_revert(&self, snap: Option<u64>) {
+    if let Some(snap) = snap {
+      self.with_target_mut(|rt| rt.revert_to(snap));
+    }
+  }
+
+  pub(crate) fn target_id(&self) -> TargetId {
+    if let Some(id) = self.with_target(|rt| rt.target_id().clone()) {
+      return id;
+    }
+    self.target_options.borrow().target.clone()
+  }
+
+  pub(crate) fn set_target(&self, target: TargetId) {
+    let opts = {
+      let mut o = self.target_options.borrow_mut();
+      o.target = target;
+      o.clone()
+    };
+    if let Some(factory) = &self.config.target_factory {
+      let rt = factory.create(&opts);
+      *self.target_runtime.borrow_mut() = Some(rt);
+    }
+  }
+
+  pub(crate) fn set_zk_mode_option(&self, mode: ZkExecMode) {
+    self.target_options.borrow_mut().zk_prove = mode != ZkExecMode::Check;
+  }
+
+  pub(crate) fn set_verify_zkir_option(&self, enabled: bool) {
+    self.target_options.borrow_mut().verify_zkir = enabled;
+  }
+
+  pub(crate) fn set_privacy_audit_option(&self, policy: AuditPolicy) {
+    self.target_options.borrow_mut().privacy_audit = policy;
+  }
+
+  pub(crate) fn clear_last_target_error(&self) {
+    self.session.borrow_mut().last_target_error = None;
+  }
+
+  pub(crate) fn take_last_target_error(&self) -> Option<TargetErrorKind> {
+    self.session.borrow_mut().last_target_error.take()
+  }
+
+  pub(crate) fn target_error_to_pact(&self, m: &Machine, span: &Span, err: TargetRuntimeError) -> Box<PactError> {
+    self.session.borrow_mut().last_target_error = Some(err.kind);
+    let kind = match err.kind {
+      TargetErrorKind::Unsupported => ErrorKind::Eval(EvalError::Unhandled(err.message.into())),
+      _ => ErrorKind::User(UserError::Enforce(err.message.into())),
+    };
+    Box::new(PactError::new(kind, m.state().stack.clone(), span.clone()))
   }
 
   pub(crate) fn set_listener(&self, listener: Option<Listener>) {
@@ -295,6 +466,7 @@ impl Host {
   /// A machine for a fresh session: over a new network when the session
   /// runs on chains, else over a new empty database.
   pub(crate) fn reset_machine(&self) -> Result<Machine> {
+    self.with_target_mut(ReplTargetRuntime::reset);
     let Some(config) = self.session.borrow().chains_config.clone() else {
       self.session.borrow_mut().chains = None;
       return Ok(self.fresh_machine());
@@ -428,6 +600,32 @@ impl Host {
     let src = Source::new(&resolved, text);
     if src.is_pact() {
       m.state_mut().loaded.top_level.clear();
+      if let Some(action) = self.with_target_mut(|rt| rt.on_load_pact(m, &resolved, &src.text)) {
+        match action {
+          Ok(LoadAction::Standard) => {},
+          Ok(LoadAction::RewriteSource { source, virtual_name }) => {
+            let rewritten = Source::new(&virtual_name, source);
+            let previous = std::mem::replace(&mut self.session.borrow_mut().current, rewritten.clone());
+            let result = self.interpret(m, &rewritten, until);
+            self.session.borrow_mut().current = previous;
+            return result;
+          },
+          Ok(LoadAction::Handled { proxy_source, message }) => {
+            if !message.is_empty() {
+              self.trace(&Span::default(), &message);
+            }
+            if let Some(proxy) = proxy_source {
+              let proxy_src = Source::new(&resolved, proxy);
+              let previous = std::mem::replace(&mut self.session.borrow_mut().current, proxy_src.clone());
+              let result = self.interpret(m, &proxy_src, until);
+              self.session.borrow_mut().current = previous;
+              return result;
+            }
+            return Ok(());
+          },
+          Err(err) => return Err(self.target_error_to_pact(m, &Span::default(), err)),
+        }
+      }
     }
     let previous = std::mem::replace(&mut self.session.borrow_mut().current, src.clone());
     let result = self.interpret(m, &src, until);
@@ -454,7 +652,7 @@ impl Host {
 
   fn interpret_forms(&self, m: &mut Machine, src: &Rc<Source>, until: Option<u32>) -> Result<()> {
     self.session.borrow_mut().loaded.insert(src.name.clone(), src.clone());
-    let parsed = parse(&src.text, src.entry());
+    let parsed = parse_with(&src.text, src.entry(), self.effective_parse_options());
     if let Some(e) = parsed.consensus_error() {
       self.leave_with_error(src);
       return Err(render::syntax_error(src, &parsed, e, 0));
@@ -570,7 +768,8 @@ impl Host {
       }
     }
     self.session.borrow_mut().in_module = matches!(item, Item::Module(_));
-    let result = m.run_item(item, src.source_text());
+    let lower_options = self.effective_lower_options();
+    let result = m.run_item_with(item, src.source_text(), lower_options);
     let mut s = self.session.borrow_mut();
     s.in_module = false;
     if let (Ok(v), Some(chains)) = (&result, s.chains.as_mut()) {
@@ -666,6 +865,17 @@ impl HostNatives for Host {
       span,
     };
     natives::call(&call, m, &args)
+  }
+
+  fn intercept_defun(
+    &self,
+    m: &mut Machine,
+    fqn: &FullyQualifiedName,
+    args: &[PactValue],
+    span: &Span,
+  ) -> Option<Result<PactValue>> {
+    let res = self.with_target_mut(|rt| rt.invoke_module_fn(m, fqn, args))??;
+    Some(res.map_err(|err| self.target_error_to_pact(m, span, err)))
   }
 }
 

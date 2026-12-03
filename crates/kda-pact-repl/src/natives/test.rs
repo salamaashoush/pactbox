@@ -16,20 +16,20 @@ use crate::report::{Detail, differences};
 
 /// The reference snapshots and restores `EvalState` around the guarded
 /// expression; warnings live in its environment, so they survive.
-fn restore(m: &mut Machine, saved: State) {
+pub(super) fn restore(m: &mut Machine, saved: State) {
   let warnings = std::mem::take(&mut m.state_mut().warnings);
   *m.state_mut() = saved;
   m.state_mut().warnings = warnings;
 }
 
-fn pass(call: &Call<'_>, name: &str, text: String) -> Value {
+pub(super) fn pass(call: &Call<'_>, name: &str, text: String) -> Value {
   call
     .host
     .record(call.native, name, call.span.clone(), TestOutcome::Passed, None);
   string(text)
 }
 
-fn fail(call: &Call<'_>, name: &str, text: String, detail: Detail) -> Value {
+pub(super) fn fail(call: &Call<'_>, name: &str, text: String, detail: Detail) -> Value {
   call.host.record(
     call.native,
     name,
@@ -41,7 +41,7 @@ fn fail(call: &Call<'_>, name: &str, text: String, detail: Detail) -> Value {
 }
 
 /// `prettyShowValue`.
-fn show(v: &Value) -> String {
+pub(super) fn show(v: &Value) -> String {
   match v {
     Value::Pact(p) => p.to_string(),
     Value::Closure(_) => "<#closure>".to_owned(),
@@ -55,6 +55,8 @@ pub(super) fn expect(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
     return call.args_error(m, args);
   };
   let saved = m.state().clone();
+  let target_snap = call.host.target_snapshot();
+  call.host.clear_last_target_error();
   match call.force(m, actual) {
     Ok(Value::Pact(received)) => {
       let Value::Pact(expected) = call.force(m, expected)? else {
@@ -78,6 +80,7 @@ pub(super) fn expect(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result
     },
     Err(e) if call.host.catchable(&e) => {
       restore(m, saved);
+      call.host.target_revert(target_snap);
       Ok(fail(
         call,
         name,
@@ -105,9 +108,12 @@ pub(super) fn expect_failure(call: &Call<'_>, m: &mut Machine, args: &[Value]) -
     _ => return call.args_error(m, args),
   };
   let saved = m.state().clone();
+  let target_snap = call.host.target_snapshot();
+  call.host.clear_last_target_error();
   match (call.force(m, expr), needle) {
     (Err(e), needle) if call.host.catchable(&e) => {
       restore(m, saved);
+      call.host.target_revert(target_snap);
       let got = message(&e);
       Ok(match needle {
         Some(msg) if !got.contains(&**msg) => fail(

@@ -28,7 +28,7 @@ use crate::repl::{FormGas, Repl, ReplError, TestResult};
 use crate::report::{
   Detail, Event, Failure, FileResult, RunResult, Status, Suite, SuiteInfo, SuiteKind, TestCase, TestInfo,
 };
-use crate::select::{TestUnit, UnitKind, list_tests};
+use crate::select::{TestUnit, UnitKind, list_tests_with};
 
 #[derive(Clone, Debug)]
 pub enum FileStatus {
@@ -617,7 +617,7 @@ pub fn run_script(path: &Path, config: ReplConfig, selection: &Selection, observ
   let all = config
     .files
     .read(&name)
-    .map(|text| list_tests(&name, &text))
+    .map(|text| list_tests_with(&name, &text, config.parse_options))
     .unwrap_or_default();
   let (chosen, until) = match selection {
     Selection::All => (None, None),

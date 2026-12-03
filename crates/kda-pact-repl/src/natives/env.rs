@@ -89,6 +89,10 @@ pub(super) fn chain_data(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Re
       return call.user_error(m, format!("env-chain-data: {e}"));
     }
   }
+  let chain = m.tx_env().chain.clone();
+  if let Some(Err(err)) = call.host.with_target_mut(|rt| rt.on_env_chain_data(&chain)) {
+    return Err(call.host.target_error_to_pact(m, call.span, err));
+  }
   Ok(string("Updated public metadata"))
 }
 
@@ -110,8 +114,9 @@ pub(super) fn data(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
   };
   let data = PactValue::from_stable_json(&v.to_stable_json()).unwrap_or_else(|| v.clone());
   let mut env = m.tx_env().clone();
-  env.data = data;
+  env.data = data.clone();
   m.set_tx_env(env);
+  call.host.with_target_mut(|rt| rt.on_env_data(&data));
   Ok(string("Setting transaction data"))
 }
 
@@ -179,15 +184,18 @@ pub(super) fn keys(call: &Call<'_>, m: &mut Machine, args: &[Value]) -> Result<V
     return call.args_error(m, args);
   };
   let mut signers = BTreeMap::new();
+  let mut key_list = Vec::with_capacity(ks.len());
   for k in ks.iter() {
     let PactValue::String(k) = k else {
       return call.args_error(m, &[Value::Pact(k.clone())]);
     };
+    key_list.push(k.clone());
     signers.insert(k.clone(), Vec::new());
   }
   let mut env = m.tx_env().clone();
   env.signers = signers;
   m.set_tx_env(env);
+  call.host.with_target_mut(|rt| rt.on_env_keys(&key_list));
   Ok(string("Setting transaction keys"))
 }
 

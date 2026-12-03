@@ -921,6 +921,11 @@ impl Machine {
         self.charge_logged(span, site, GasArgs::ApplyLam(Some(fqn), n))?;
       }
       let pvs = self.check_args(span, site, params, args)?;
+      if let Some(host) = self.host.clone()
+        && let Some(res) = host.intercept_defun(self, fqn, &pvs, site)
+      {
+        return res.map(Value::Pact);
+      }
       let code = match cached_code {
         Some(c) => c,
         None => self.def_code(span, def, BodySel::Main)?,
