@@ -235,6 +235,7 @@ pub fn is_target_directive(head: &str) -> bool {
       | "zk"
       | "witness"
       | "circuit-bound"
+      | "constructor"
   )
 }
 
@@ -580,6 +581,7 @@ mod tests {
       "zk",
       "witness",
       "circuit-bound",
+      "constructor",
     ] {
       assert!(is_target_directive(directive), "expected {directive} to be allowed");
     }

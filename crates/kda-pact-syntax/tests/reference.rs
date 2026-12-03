@@ -763,6 +763,7 @@ fn read_ty(t: Option<ast::Type<'_>>) -> Option<Ty> {
     l @ ast::Type::List(_) => Ty::List(Box::new(read_ty(l.element())?)),
     m @ ast::Type::ModRef(_) => Ty::ModRef(m.interfaces().map(|r| module_ref(Some(r))).collect()),
     ast::Type::Schema { schema, .. } => Ty::Object(name_text(schema.parts())),
+    ast::Type::App(app) => Ty::Named(app.syntax().text().to_owned()),
   })
 }
 
@@ -811,7 +812,9 @@ fn read_expr(e: ast::Expr<'_>) -> Expr {
         .collect(),
       l.body().map(read_expr).collect(),
     ),
-    ast::Expr::Object(_) | ast::Expr::Binding(_) => Expr::Lit(format!("unexpected {:?}", e.syntax().kind())),
+    ast::Expr::Object(_) | ast::Expr::Binding(_) | ast::Expr::Match(_) => {
+      Expr::Lit(format!("unexpected {:?}", e.syntax().kind()))
+    },
   }
 }
 
@@ -883,7 +886,13 @@ fn read_def(item: ModuleItem<'_>) -> Option<Def> {
       value: d.value().map_or(Expr::Lit(String::new()), read_expr),
       doc: read_doc(d.syntax(), d.docs()),
     },
-    ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => return None,
+    ModuleItem::Use(_)
+    | ModuleItem::Implements(_)
+    | ModuleItem::Bless(_)
+    | ModuleItem::Defcircuit(_)
+    | ModuleItem::Defledger(_)
+    | ModuleItem::Definit(_)
+    | ModuleItem::Defenum(_) => return None,
   })
 }
 

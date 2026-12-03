@@ -9,7 +9,7 @@
 mod doc;
 mod layout;
 
-use kda_pact_syntax::{Entry, LineIndex, parse};
+use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse_with};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FormatOptions {
@@ -18,6 +18,8 @@ pub struct FormatOptions {
   /// What the source is: transaction code (`.pact`) or a REPL script
   /// (`.repl`), which may also define functions and constants at top level.
   pub entry: Entry,
+  /// Opt-in syntax extensions passed to the parser.
+  pub parse_options: ParseOptions,
 }
 
 impl Default for FormatOptions {
@@ -25,6 +27,7 @@ impl Default for FormatOptions {
     Self {
       width: 100,
       entry: Entry::Program,
+      parse_options: ParseOptions::default(),
     }
   }
 }
@@ -58,7 +61,7 @@ impl std::error::Error for FormatError {}
 ///
 /// When `src` does not lex or parse as `options.entry`.
 pub fn format(src: &str, options: &FormatOptions) -> Result<String, FormatError> {
-  let parsed = parse(src, options.entry);
+  let parsed = parse_with(src, options.entry, options.parse_options);
   if let Some(e) = parsed.errors.first() {
     let at = e.position(src, &parsed.tokens, &LineIndex::new(src));
     return Err(FormatError {

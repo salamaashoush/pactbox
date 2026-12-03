@@ -40,8 +40,31 @@ impl Parse {
   }
 }
 
+/// Opt-in syntax extensions. All flags default to `false` so standard Pact
+/// 5.4.1 parsing and on-chain error reporting remain bit-for-bit identical.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+  pub extended_types: bool,
+  pub syntax_sugars: bool,
+}
+
+impl ParseOptions {
+  #[must_use]
+  pub const fn extended() -> Self {
+    Self {
+      extended_types: true,
+      syntax_sugars: true,
+    }
+  }
+}
+
 #[must_use]
 pub fn parse(src: &str, entry: Entry) -> Parse {
+  parse_with(src, entry, ParseOptions::default())
+}
+
+#[must_use]
+pub fn parse_with(src: &str, entry: Entry, options: ParseOptions) -> Parse {
   let (tokens, lex_errors) = lex(src);
   let sig: Vec<u32> = (0..tokens.len())
     .filter(|&i| !tokens.kinds[i].is_trivia())
@@ -62,6 +85,7 @@ pub fn parse(src: &str, entry: Entry) -> Parse {
     pos: 0,
     b: Builder::new(tokens.len() / 2 + 1),
     errors: Vec::new(),
+    options,
   };
   p.source_file(entry);
   let Parser {
@@ -145,6 +169,41 @@ pub const PRIM_TYPES: &[&str] = &[
   "integer", "bool", "unit", "guard", "decimal", "time", "string", "list", "object", "keyset",
 ];
 
+/// Opt-in extended primitive type names accepted when `ParseOptions::extended_types` is enabled.
+pub const EXT_PRIM_TYPES: &[&str] = &[
+  "u8",
+  "u16",
+  "u32",
+  "u64",
+  "u128",
+  "i64",
+  "i128",
+  "field",
+  "bytes16",
+  "bytes32",
+  "bytes64",
+  "pubkey",
+  "contract-addr",
+  "jubjub-point",
+  "counter",
+  "nullifier",
+];
+
+const EXT_TYPE_CTORS: &[&str] = &[
+  "bytes",
+  "vec",
+  "maybe",
+  "either",
+  "cell",
+  "map",
+  "set",
+  "list",
+  "merkle-tree",
+  "historic-merkle-tree",
+  "private-tree",
+  "nullifier",
+];
+
 /// An error was recorded and the current form must be abandoned.
 struct Bail;
 
@@ -164,11 +223,16 @@ struct Parser<'a> {
   pos: usize,
   b: Builder,
   errors: Vec<SyntaxError>,
+  options: ParseOptions,
 }
 
 impl Parser<'_> {
   fn nth(&self, n: usize) -> Option<K> {
     self.sig.get(self.pos + n).map(|&i| self.kinds[i as usize])
+  }
+
+  fn nth_text(&self, n: usize) -> Option<&str> {
+    self.sig.get(self.pos + n).map(|&i| self.text(i))
   }
 
   fn at(&self, kind: K) -> bool {
@@ -433,6 +497,25 @@ impl Parser<'_> {
         p.defpact_body()?;
         close(p)
       }),
+      Some(K::Ident) if self.options.syntax_sugars => match self.nth_text(1) {
+        Some("defcircuit") => self.paren(K::Defcircuit, |p| {
+          p.defcircuit_body()?;
+          close(p)
+        }),
+        Some("definit") => self.paren(K::Definit, |p| {
+          p.definit_body()?;
+          close(p)
+        }),
+        Some("defledger") => self.paren(K::Defledger, |p| {
+          p.defledger_body()?;
+          close(p)
+        }),
+        Some("defenum") => self.paren(K::Defenum, |p| {
+          p.defenum_body()?;
+          close(p)
+        }),
+        _ => self.paren(K::Error, |p| p.fail(MODULE_ITEM)),
+      },
       _ => self.paren(K::Error, |p| p.fail(MODULE_ITEM)),
     }
     ModuleItem::Def
@@ -658,6 +741,87 @@ impl Parser<'_> {
     self.doc()
   }
 
+  fn defcircuit_body(&mut self) -> PResult {
+    self.bump();
+    self.expect_one(K::Ident)?;
+    self.type_ann()?;
+    if !self.at(K::LParen) {
+      return self.fail(set(&[K::LParen]));
+    }
+    self.paren(K::ParamList, |p| {
+      loop {
+        match p.nth(0) {
+          Some(K::Ident) => p.param()?,
+          Some(K::LParen) if p.nth(1) == Some(K::Ident) && p.nth_text(1) == Some("witness") => {
+            p.paren(K::WitnessParamGroup, |p| {
+              p.bump();
+              loop {
+                match p.nth(0) {
+                  Some(K::Ident) => p.param()?,
+                  Some(K::RParen) => {
+                    p.bump();
+                    return Ok(());
+                  },
+                  _ => return p.fail(set(&[K::RParen, K::Ident])),
+                }
+              }
+            });
+          },
+          Some(K::RParen) => {
+            p.bump();
+            return Ok(());
+          },
+          _ => return p.fail(set(&[K::RParen, K::Ident])),
+        }
+      }
+    });
+    self.doc_or_model()?;
+    self.block()
+  }
+
+  fn definit_body(&mut self) -> PResult {
+    self.bump();
+    self.type_ann()?;
+    if !self.at(K::LParen) {
+      return self.fail(set(&[K::LParen]));
+    }
+    self.paren(K::ParamList, |p| {
+      loop {
+        match p.nth(0) {
+          Some(K::Ident) => p.param()?,
+          Some(K::RParen) => {
+            p.bump();
+            return Ok(());
+          },
+          _ => return p.fail(set(&[K::RParen, K::Ident])),
+        }
+      }
+    });
+    self.doc_or_model()?;
+    self.block()
+  }
+
+  fn defledger_body(&mut self) -> PResult {
+    self.bump();
+    self.expect_one(K::Ident)?;
+    if !self.at(K::Colon) {
+      return self.fail(set(&[K::Colon]));
+    }
+    self.type_ann()?;
+    self.doc_or_model()
+  }
+
+  fn defenum_body(&mut self) -> PResult {
+    self.bump();
+    self.expect_one(K::Ident)?;
+    self.doc_or_model()?;
+    self.expect_one(K::Ident)?;
+    while self.at(K::Ident) {
+      self.bump();
+    }
+    Ok(())
+  }
+
   fn cap_meta(&mut self) -> PResult {
     match self.nth(0) {
       Some(K::ManagedAnn) => {
@@ -798,6 +962,32 @@ impl Parser<'_> {
 
   fn ty_inner(&mut self) -> PResult {
     match self.nth(0) {
+      Some(K::LParen) if self.options.extended_types => {
+        self.start(K::TypeApp);
+        self.bump();
+        let head = self.token_index();
+        self.expect_one(K::Ident)?;
+        if !EXT_TYPE_CTORS.contains(&self.text(head)) {
+          self.error(SyntaxErrorKind::InvalidBaseType, ErrorAt::Token(head));
+        }
+        loop {
+          match self.nth(0) {
+            Some(K::RParen) => {
+              self.bump();
+              break;
+            },
+            Some(K::Number) => {
+              self.start(K::Integer);
+              self.bump();
+              self.finish();
+            },
+            Some(k) if TYPE_START.contains(k) || k == K::LParen => {
+              self.ty()?;
+            },
+            _ => return self.fail(set(&[K::RParen])),
+          }
+        }
+      },
       Some(K::LBracket) => {
         self.start(K::TypeList);
         self.bump();
@@ -840,7 +1030,7 @@ impl Parser<'_> {
         } else {
           self.start(K::TypeName);
           self.bump();
-          if !PRIM_TYPES.contains(&self.text(name)) {
+          if !self.options.extended_types && !self.options.syntax_sugars && !PRIM_TYPES.contains(&self.text(name)) {
             self.error(SyntaxErrorKind::InvalidBaseType, ErrorAt::Token(name));
           }
         }
@@ -914,9 +1104,30 @@ impl Parser<'_> {
       },
       Some(K::Let | K::LetStar) => self.paren(K::LetExpr, Self::let_body),
       Some(K::Lambda) => self.paren(K::LambdaExpr, Self::lambda_body),
+      Some(K::Ident) if self.options.syntax_sugars && self.nth_text(1) == Some("match") => {
+        self.paren(K::MatchExpr, Self::match_body);
+      },
       Some(k) if EXPR_START.contains(k) => self.paren(K::App, Self::app_body),
       _ => self.paren(K::Error, |p| p.fail(expected)),
     }
+  }
+
+  fn match_body(&mut self) -> PResult {
+    self.bump();
+    self.expr()?;
+    if !self.at(K::LParen) {
+      return self.fail(set(&[K::LParen]));
+    }
+    while self.at(K::LParen) {
+      self.paren(K::MatchArm, Self::match_arm_body);
+    }
+    self.expect_one(K::RParen)
+  }
+
+  fn match_arm_body(&mut self) -> PResult {
+    self.expr()?;
+    self.block()?;
+    self.expect_one(K::RParen)
   }
 
   fn app_body(&mut self) -> PResult {
@@ -1010,25 +1221,37 @@ impl Parser<'_> {
     self.start(K::Object);
     self.bump();
     if keyed {
-      self.start(K::Field);
-      self.bump();
-      if in_app && !self.at(K::Colon) {
-        return self.fail(set(&[K::Colon, K::BindAssign]));
+      if self.options.syntax_sugars && self.at(K::Tick) && matches!(self.nth(1), Some(K::Comma | K::RBrace)) {
+        self.start(K::PunnedField);
+        self.bump();
+        self.finish();
+      } else {
+        self.start(K::Field);
+        self.bump();
+        if in_app && !self.at(K::Colon) {
+          return self.fail(set(&[K::Colon, K::BindAssign]));
+        }
+        self.expect_one(K::Colon)?;
+        self.expr()?;
+        self.finish();
       }
-      self.expect_one(K::Colon)?;
-      self.expr()?;
-      self.finish();
     }
     while self.at(K::Comma) {
       self.bump();
       if !self.at_any(STRING_KEY) {
         return self.fail(STRING_KEY);
       }
-      self.start(K::Field);
-      self.bump();
-      self.expect_one(K::Colon)?;
-      self.expr()?;
-      self.finish();
+      if self.options.syntax_sugars && self.at(K::Tick) && matches!(self.nth(1), Some(K::Comma | K::RBrace)) {
+        self.start(K::PunnedField);
+        self.bump();
+        self.finish();
+      } else {
+        self.start(K::Field);
+        self.bump();
+        self.expect_one(K::Colon)?;
+        self.expr()?;
+        self.finish();
+      }
     }
     self.expect_one(K::RBrace)?;
     self.finish();

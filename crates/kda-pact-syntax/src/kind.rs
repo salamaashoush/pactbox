@@ -98,6 +98,16 @@ pub enum SyntaxKind {
   PropList,
   PropAtom,
   Error,
+  // Opt-in extended syntax nodes (must remain strictly after Error).
+  TypeApp,
+  WitnessParamGroup,
+  Defcircuit,
+  Defledger,
+  Definit,
+  Defenum,
+  MatchExpr,
+  MatchArm,
+  PunnedField,
 }
 
 pub(crate) const TOKEN_COUNT: u8 = SyntaxKind::Tick as u8 + 1;

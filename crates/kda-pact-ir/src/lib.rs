@@ -6,6 +6,7 @@ pub mod cbor;
 pub mod def;
 pub mod env;
 pub mod error;
+pub mod extended;
 pub mod hash;
 pub mod lower;
 pub mod model;
@@ -20,6 +21,7 @@ pub use def::{
 };
 pub use env::{Flags, HostApply, LowerEnv, ModuleData};
 pub use error::{ErrorCategory, LowerError, LowerErrorKind, abbrev, comma_separated, thsep};
+pub use extended::{CircuitDecl, ExtType, FnExtTypes, LedgerKind, ModuleExtended};
 pub use kda_pact_syntax::LineCol;
 pub use lower::{LowerOptions, Lowered, SourceText, lower, lower_with, source_models};
 pub use model::{Model, Models, Prop, PropAtom, PropKind, Punct};

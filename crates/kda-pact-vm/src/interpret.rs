@@ -225,6 +225,7 @@ impl Machine {
           m,
           kda_pact_ir::LowerOptions {
             allow_recursion: m.env.allow_recursion,
+            ..kda_pact_ir::LowerOptions::default()
           },
         )?;
         let TopLevel::Term(body) = lowered.top_level else {
@@ -406,6 +407,7 @@ impl Machine {
       self,
       kda_pact_ir::LowerOptions {
         allow_recursion: self.env.allow_recursion,
+        ..kda_pact_ir::LowerOptions::default()
       },
     )?;
     self.run_top_level(lowered.top_level, &lowered.deps, code)

@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use kda_pact_ir::{
-  Body, Builtin, ConstValue, Def, Expr, ExprId, Model, Module, Name, NameKind, Prop, PropAtom, PropKind, Punct, Span,
-  Step,
+  Body, Builtin, ConstValue, Def, Expr, ExprId, LedgerKind, Model, Module, Name, NameKind, Prop, PropAtom, PropKind,
+  Punct, Span, Step,
 };
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,7 @@ pub const TARGET_DIRECTIVE_HEADS: &[&str] = &[
   "zk",
   "witness",
   "circuit-bound",
+  "constructor",
 ];
 
 /// Returns `true` if `head` is a recognized target metadata directive.
@@ -199,6 +200,7 @@ pub struct ModuleMeta {
   pub schemas: BTreeMap<String, SchemaMeta>,
   pub functions: BTreeMap<String, ZkFnMeta>,
   pub steps: BTreeMap<(String, u32), ZkFnMeta>,
+  pub constructor: Option<String>,
 }
 
 impl ModuleMeta {
@@ -1125,15 +1127,16 @@ fn parse_fn_model(
   model: &Model,
   fn_name: &str,
   valid_params: Option<&BTreeSet<&str>>,
+  allow_constructor: bool,
   diags: &mut Vec<TargetDiagnostic>,
-) -> Option<ZkFnMeta> {
+) -> (Option<ZkFnMeta>, Option<Span>) {
   let mut fn_meta = ZkFnMeta::default();
   let mut touched = false;
+  let mut constructor_span: Option<Span> = None;
   for item in top_level_items(model, diags) {
     let Some((head, span, parts_res)) = extract_target_directive(&item) else {
       continue;
     };
-    touched = true;
     let parts = match parts_res {
       Ok(p) => p,
       Err(err) => {
@@ -1142,82 +1145,191 @@ fn parse_fn_model(
       },
     };
     let args = &parts[1..];
-    match head {
-      "zk" => match args {
-        [] => fn_meta.is_zk = true,
-        [flag] if flag.bool_val().is_some() => fn_meta.is_zk = flag.bool_val().unwrap_or(true),
-        _ => diags.push(
-          TargetDiagnostic::error(DIAG_ZK_META_SYNTAX, "expected `(zk)` or `(zk true|false)`").with_span(span.clone()),
-        ),
-      },
-      "witness" => {
-        apply_fn_param_visibility(args, "witness", span, fn_name, valid_params, &mut fn_meta, diags);
-      },
-      "public" if args.is_empty() => {
-        if fn_meta.is_private {
-          diags.push(
-            TargetDiagnostic::error(
-              DIAG_ZK_META_SYNTAX,
-              format!("`{fn_name}` cannot be both `(private)` and `(public)`"),
-            )
-            .with_span(span.clone()),
-          );
-        }
-        fn_meta.is_public = true;
-      },
-      "public" => {
-        apply_fn_param_visibility(args, "public", span, fn_name, valid_params, &mut fn_meta, diags);
-      },
-      "private" if args.is_empty() => {
-        if fn_meta.is_public {
-          diags.push(
-            TargetDiagnostic::error(
-              DIAG_ZK_META_SYNTAX,
-              format!("`{fn_name}` cannot be both `(private)` and `(public)`"),
-            )
-            .with_span(span.clone()),
-          );
-        }
-        fn_meta.is_private = true;
-      },
-      "private" => {
-        apply_fn_param_visibility(args, "private", span, fn_name, valid_params, &mut fn_meta, diags);
-      },
-      "circuit-bound" => {
-        let bounds = fn_meta.circuit_bounds.get_or_insert_with(CircuitBounds::default);
-        if let Err(err) = parse_circuit_bound(args, span, bounds) {
-          diags.push(err);
-        }
-      },
-      "field-bits" => {
-        let mut parsed_bits = BTreeMap::new();
-        if let Err(err) = parse_field_bits_directive(args, span, &mut parsed_bits, &mut fn_meta.default_field_bits) {
-          diags.push(err);
-        } else {
-          for (p, bits) in parsed_bits {
-            if valid_params.is_some_and(|vp| !vp.contains(p.as_str())) {
-              diags.push(
-                TargetDiagnostic::error(
-                  DIAG_ZK_META_SYNTAX,
-                  format!("unknown parameter `{p}` in `(field-bits ...)` on `{fn_name}`"),
-                )
-                .with_span(span.clone()),
-              );
-            }
-            fn_meta.field_bits.insert(p, bits);
+    if head == "constructor" {
+      if !allow_constructor {
+        diags.push(
+          TargetDiagnostic::error(
+            DIAG_ZK_META_SYNTAX,
+            "`(constructor)` is only valid on a `defun` declaration",
+          )
+          .with_span(span.clone()),
+        );
+      } else if !args.is_empty() {
+        diags.push(
+          TargetDiagnostic::error(DIAG_ZK_META_SYNTAX, "`(constructor)` takes no arguments").with_span(span.clone()),
+        );
+      } else {
+        constructor_span = Some(span.clone());
+      }
+      continue;
+    }
+    touched = true;
+    apply_fn_directive(head, args, span, fn_name, valid_params, &mut fn_meta, diags);
+  }
+  (touched.then_some(fn_meta), constructor_span)
+}
+
+fn apply_fn_directive(
+  head: &str,
+  args: &[Item<'_>],
+  span: &Span,
+  fn_name: &str,
+  valid_params: Option<&BTreeSet<&str>>,
+  fn_meta: &mut ZkFnMeta,
+  diags: &mut Vec<TargetDiagnostic>,
+) {
+  match head {
+    "zk" => match args {
+      [] => fn_meta.is_zk = true,
+      [flag] if flag.bool_val().is_some() => fn_meta.is_zk = flag.bool_val().unwrap_or(true),
+      _ => diags.push(
+        TargetDiagnostic::error(DIAG_ZK_META_SYNTAX, "expected `(zk)` or `(zk true|false)`").with_span(span.clone()),
+      ),
+    },
+    "witness" => {
+      apply_fn_param_visibility(args, "witness", span, fn_name, valid_params, fn_meta, diags);
+    },
+    "public" if args.is_empty() => {
+      if fn_meta.is_private {
+        diags.push(
+          TargetDiagnostic::error(
+            DIAG_ZK_META_SYNTAX,
+            format!("`{fn_name}` cannot be both `(private)` and `(public)`"),
+          )
+          .with_span(span.clone()),
+        );
+      }
+      fn_meta.is_public = true;
+    },
+    "public" => {
+      apply_fn_param_visibility(args, "public", span, fn_name, valid_params, fn_meta, diags);
+    },
+    "private" if args.is_empty() => {
+      if fn_meta.is_public {
+        diags.push(
+          TargetDiagnostic::error(
+            DIAG_ZK_META_SYNTAX,
+            format!("`{fn_name}` cannot be both `(private)` and `(public)`"),
+          )
+          .with_span(span.clone()),
+        );
+      }
+      fn_meta.is_private = true;
+    },
+    "private" => {
+      apply_fn_param_visibility(args, "private", span, fn_name, valid_params, fn_meta, diags);
+    },
+    "circuit-bound" => {
+      let bounds = fn_meta.circuit_bounds.get_or_insert_with(CircuitBounds::default);
+      if let Err(err) = parse_circuit_bound(args, span, bounds) {
+        diags.push(err);
+      }
+    },
+    "field-bits" => {
+      let mut parsed_bits = BTreeMap::new();
+      if let Err(err) = parse_field_bits_directive(args, span, &mut parsed_bits, &mut fn_meta.default_field_bits) {
+        diags.push(err);
+      } else {
+        for (p, bits) in parsed_bits {
+          if valid_params.is_some_and(|vp| !vp.contains(p.as_str())) {
+            diags.push(
+              TargetDiagnostic::error(
+                DIAG_ZK_META_SYNTAX,
+                format!("unknown parameter `{p}` in `(field-bits ...)` on `{fn_name}`"),
+              )
+              .with_span(span.clone()),
+            );
           }
+          fn_meta.field_bits.insert(p, bits);
         }
-      },
-      other => diags.push(
+      }
+    },
+    other => diags.push(
+      TargetDiagnostic::error(
+        DIAG_ZK_META_SYNTAX,
+        format!("`({other} ...)` is not valid in function/step `@model`"),
+      )
+      .with_span(span.clone()),
+    ),
+  }
+}
+
+fn merge_module_extended(module: &Module, meta: &mut ModuleMeta, diags: &mut Vec<TargetDiagnostic>) {
+  let ext = &module.extended;
+  if ext.is_empty() {
+    return;
+  }
+
+  if let Some(ctor) = &ext.constructor {
+    let ctor_name = ctor.to_string();
+    if let Some(existing) = &meta.constructor
+      && existing != &ctor_name
+    {
+      diags.push(
         TargetDiagnostic::error(
           DIAG_ZK_META_SYNTAX,
-          format!("`({other} ...)` is not valid in function/step `@model`"),
+          format!("multiple constructors declared: `{existing}` and `{ctor_name}`"),
         )
-        .with_span(span.clone()),
-      ),
+        .with_span(module.span.clone()),
+      );
+    } else {
+      meta.constructor = Some(ctor_name);
     }
   }
-  touched.then_some(fn_meta)
+
+  for (name, decl) in &ext.circuits {
+    let entry = meta.functions.entry(name.to_string()).or_default();
+    entry.is_zk = true;
+    for p in &decl.public_params {
+      entry.public_params.insert(p.to_string());
+    }
+    for w in &decl.witness_params {
+      entry.witness_params.insert(w.to_string());
+    }
+  }
+
+  for (name, kind) in &ext.ledger_decls {
+    let (role, adt) = match kind {
+      LedgerKind::Counter => (TableRole::Ledger, TableAdt::Counter),
+      LedgerKind::Cell(_) => (TableRole::Ledger, TableAdt::Cell),
+      LedgerKind::Map { .. } => (TableRole::Ledger, TableAdt::Map),
+      LedgerKind::Set(_) => (TableRole::Ledger, TableAdt::Set),
+      LedgerKind::Nullifier(_) => (TableRole::Nullifier, TableAdt::Set),
+      LedgerKind::List(_) => (TableRole::Ledger, TableAdt::List),
+      LedgerKind::MerkleTree { depth, .. } => (TableRole::Ledger, TableAdt::MerkleTree { depth: *depth }),
+      LedgerKind::HistoricMerkleTree { depth, .. } => {
+        (TableRole::Ledger, TableAdt::HistoricMerkleTree { depth: *depth })
+      },
+      LedgerKind::PrivateTree { depth, .. } => (TableRole::Private, TableAdt::HistoricMerkleTree { depth: *depth }),
+    };
+    meta.tables.entry(name.to_string()).or_insert_with(|| TableMeta {
+      name: name.to_string(),
+      role,
+      adt: Some(adt),
+      options: BTreeMap::new(),
+    });
+  }
+
+  for (fn_name, fn_ext) in &ext.fn_types {
+    let bits: Vec<(String, u16)> = fn_ext
+      .params
+      .iter()
+      .filter_map(|(p, t)| Some((p.to_string(), t.as_ref()?.integer_bits()?)))
+      .collect();
+    if !bits.is_empty() {
+      let entry = meta.functions.entry(fn_name.to_string()).or_default();
+      for (p, w) in bits {
+        entry.field_bits.entry(p).or_insert(w);
+      }
+    }
+  }
+
+  for ((schema_name, field_name), ext_ty) in &ext.schema_field_types {
+    if let Some(bits) = ext_ty.integer_bits() {
+      let entry = meta.schemas.entry(schema_name.to_string()).or_default();
+      entry.field_bits.entry(field_name.to_string()).or_insert(bits);
+    }
+  }
 }
 
 /// Parses all target-related `@model` directives attached to `module`.
@@ -1233,6 +1345,7 @@ pub fn parse_module_meta(module: &Module) -> (ModuleMeta, Vec<TargetDiagnostic>)
   let mut defined_tables: BTreeSet<&str> = BTreeSet::new();
   let mut schema_fields: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
   let mut fn_params: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+  let mut defun_names: BTreeSet<&str> = BTreeSet::new();
 
   for def in &module.defs {
     match def {
@@ -1246,6 +1359,7 @@ pub fn parse_module_meta(module: &Module) -> (ModuleMeta, Vec<TargetDiagnostic>)
       Def::Defun(d) => {
         let params = d.args.iter().map(|a| a.name.as_ref()).collect();
         fn_params.insert(d.spec.name.as_ref(), params);
+        defun_names.insert(d.spec.name.as_ref());
       },
       Def::Cap(c) => {
         let params = c.args.iter().map(|a| a.name.as_ref()).collect();
@@ -1268,16 +1382,50 @@ pub fn parse_module_meta(module: &Module) -> (ModuleMeta, Vec<TargetDiagnostic>)
       if let Some(schema_meta) = parse_schema_model(model, def_name.as_ref(), fields, &mut diags) {
         meta.schemas.insert(def_name.to_string(), schema_meta);
       }
-    } else if let Some(fn_meta) = parse_fn_model(model, def_name.as_ref(), fn_params.get(def_name.as_ref()), &mut diags)
-    {
-      meta.functions.insert(def_name.to_string(), fn_meta);
+    } else {
+      let is_defun = defun_names.contains(def_name.as_ref());
+      let (fn_meta, ctor_span) =
+        parse_fn_model(model, def_name.as_ref(), fn_params.get(def_name.as_ref()), is_defun, &mut diags);
+      if let Some(span) = ctor_span {
+        if let Some(existing) = &meta.constructor
+          && existing != def_name.as_ref()
+        {
+          diags.push(
+            TargetDiagnostic::error(
+              DIAG_ZK_META_SYNTAX,
+              format!("multiple constructors declared: `{existing}` and `{def_name}`"),
+            )
+            .with_span(span),
+          );
+        } else {
+          meta.constructor = Some(def_name.to_string());
+        }
+      }
+      if let Some(fn_meta) = fn_meta {
+        meta.functions.insert(def_name.to_string(), fn_meta);
+      }
     }
   }
 
   for ((pact_name, step_idx), model) in &module.models.steps {
-    if let Some(step_meta) = parse_fn_model(model, pact_name.as_ref(), fn_params.get(pact_name.as_ref()), &mut diags) {
+    let (step_meta, _) = parse_fn_model(model, pact_name.as_ref(), fn_params.get(pact_name.as_ref()), false, &mut diags);
+    if let Some(step_meta) = step_meta {
       meta.steps.insert((pact_name.to_string(), *step_idx), step_meta);
     }
+  }
+
+  merge_module_extended(module, &mut meta, &mut diags);
+
+  if let Some(ctor) = &meta.constructor
+    && meta.functions.get(ctor.as_str()).is_some_and(|f| f.is_zk)
+  {
+    diags.push(
+      TargetDiagnostic::error(
+        DIAG_ZK_META_SYNTAX,
+        format!("constructor `{ctor}` executes at deploy time and cannot also be marked `(zk)`"),
+      )
+      .with_span(module.span.clone()),
+    );
   }
 
   (meta, diags)

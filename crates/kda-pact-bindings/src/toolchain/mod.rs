@@ -83,6 +83,7 @@ pub fn format(text: &Js, repl: &Js, width: &Js) -> Result<Js> {
   let options = FormatOptions {
     width,
     entry: if repl { Entry::Repl } else { Entry::Program },
+    ..FormatOptions::default()
   };
   let value = match kda_pact_fmt::format(text, &options) {
     Ok(text) => Js::object([("text", Js::String(text))]),

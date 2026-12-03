@@ -546,6 +546,7 @@ fn analyze_parsed_source_with_target(
 
   let lower_options = LowerOptions {
     allow_recursion: options.allow_recursion || profile.allow_recursion,
+    ..LowerOptions::default()
   };
   let use_zk_host = match options.zk_stdlib_mode {
     Some(ZkStdlibMode::Enabled) => true,
@@ -764,7 +765,10 @@ fn record_module_def_names(item: Item<'_>, env: &mut Env<'_>) {
       ModuleItem::Defschema(d) => d.name(),
       ModuleItem::Deftable(d) => d.name(),
       ModuleItem::Defpact(d) => d.name(),
-      ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => None,
+      ModuleItem::Defcircuit(d) => d.name(),
+      ModuleItem::Defledger(d) => d.name(),
+      ModuleItem::Defenum(d) => d.name(),
+      ModuleItem::Definit(_) | ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => None,
     };
     if let Some(tok) = name {
       env.unresolved_names.insert(Text::from(tok.text()));

@@ -11,6 +11,7 @@ mod desugar;
 mod models;
 mod resolve;
 mod scc;
+mod sugar;
 
 use std::collections::BTreeSet;
 
@@ -78,6 +79,24 @@ pub struct LowerOptions {
   /// module. Non-`defun` cycles (`defconst`, `defschema`, `deftable`,
   /// `defcap`, `defpact`) remain rejected.
   pub allow_recursion: bool,
+  /// Permit opt-in extended types (`u8`..`u128`, `field`, `bytes32`,
+  /// `(vec N T)`, `(maybe T)`, `(either A B)`, etc.).
+  pub extended_types: bool,
+  /// Permit opt-in Pact syntax sugars (`defcircuit`, `definit`, `defledger`,
+  /// `defenum`, `match`, `when`, `unless`, `->`, `->>`, punned objects,
+  /// `maybe`/`either` constructors, `ledger.*` calls).
+  pub syntax_sugars: bool,
+}
+
+impl LowerOptions {
+  #[must_use]
+  pub const fn extended() -> Self {
+    Self {
+      allow_recursion: false,
+      extended_types: true,
+      syntax_sugars: true,
+    }
+  }
 }
 
 /// Lowers one top-level form of `source`, which must have parsed without
@@ -110,10 +129,12 @@ pub fn lower_with<E: LowerEnv>(
   let d = Desugarer {
     source,
     flags,
+    options,
     host: &host,
     host_apply: &host_apply,
     binding: env.binding(),
     rebound: RefCell::default(),
+    ctx: RefCell::default(),
   };
   // The desugar phase only reads the environment; resolution needs it
   // mutably, so each arm desugars fully before resolving.
@@ -353,6 +374,7 @@ fn lower_module<E: LowerEnv>(sm: SModule, env: &mut E, options: LowerOptions) ->
     tx_hash: r.env.tx_hash(),
     code: Text::default(),
     models: sm.models,
+    extended: sm.extended,
     span: sm.span,
   };
   r.env.module_lowered(&module)?;

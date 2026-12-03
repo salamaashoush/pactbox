@@ -189,7 +189,7 @@ fn is_atom(kind: K) -> bool {
 /// when there is more than one.
 fn app_shape(head: &str) -> (usize, bool) {
   match head {
-    "with-capability" | "bind" | "resume" => (1, true),
+    "with-capability" | "bind" | "resume" | "when" | "unless" | "->" | "->>" => (1, true),
     "with-read" | "with-default-read" => (2, true),
     "do" => (0, true),
     "if" | "enforce" | "enforce-one" | "format" | "expect" | "expect-failure" | "expect-that" => (1, false),
@@ -287,7 +287,7 @@ impl<'a> Layout<'a> {
     let items = self.elems(id).items;
     match kind {
       K::Module => form(Bracketed::new(items), 3, Body::Lines),
-      K::Defun | K::Defcap | K::Defpact => {
+      K::Defun | K::Defcap | K::Defpact | K::Defcircuit | K::Definit => {
         let b = glued_form(items, |next| next.kind == K::TypeAnn);
         let head = b
           .inner
@@ -296,8 +296,15 @@ impl<'a> Layout<'a> {
           .map_or(b.inner.len(), |i| i + 1);
         form(b, head, Body::Lines)
       },
+      K::Defledger => form(glued_form(items, |next| next.kind == K::TypeAnn), 2, Body::Lines),
+      K::Defenum => defenum_form(items),
+      K::MatchArm => {
+        let b = Bracketed::new(items);
+        let body = if b.inner.len() > 2 { Body::Lines } else { Body::Group };
+        form(b, 1, body)
+      },
       K::Defconst => form(glued_form(items, |next| next.kind == K::TypeAnn), 3, Body::Lines),
-      K::Interface | K::Defschema => form(Bracketed::new(items), 2, Body::Lines),
+      K::Interface | K::Defschema | K::MatchExpr => form(Bracketed::new(items), 2, Body::Lines),
       K::Deftable => {
         let b = glued_form(items, |next| {
           matches!(next.kind, K::TypeAnn | K::Colon | K::LBrace | K::Name | K::RBrace)
@@ -325,7 +332,7 @@ impl<'a> Layout<'a> {
         let body = if b.inner.len() > 3 { Body::Lines } else { Body::Group };
         form(b, 2, body)
       },
-      K::Binder => form(Bracketed::new(items), 1, Body::Group),
+      K::Binder | K::TypeApp | K::WitnessParamGroup => form(Bracketed::new(items), 1, Body::Group),
       K::App => app(Bracketed::new(items)),
       K::ParamList | K::BinderList => bracketed(Bracketed::new(items), false, false),
       K::ImportList => bracketed(Bracketed::new(items), false, true),
@@ -372,6 +379,15 @@ impl<'a> Layout<'a> {
       _ => tight(items),
     }
   }
+}
+
+fn defenum_form(items: Vec<Elem<'_>>) -> Doc<'_> {
+  let b = Bracketed::new(items);
+  let has_ann = b
+    .inner
+    .iter()
+    .any(|e| matches!(e.kind, K::DocAnnotation | K::DocString | K::ModelAnnotation));
+  form(b, 2, if has_ann { Body::Lines } else { Body::Group })
 }
 
 fn app(b: Bracketed<'_>) -> Doc<'_> {

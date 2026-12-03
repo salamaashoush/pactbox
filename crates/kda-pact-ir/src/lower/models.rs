@@ -35,10 +35,12 @@ pub fn source_models(text: &str, name: &str, source: &SourceName, origin: LineCo
       lines: &lines,
     },
     flags: Flags::default(),
+    options: super::LowerOptions::default(),
     host: &host,
     host_apply: &host_apply,
     binding: None,
     rebound: RefCell::default(),
+    ctx: RefCell::default(),
   };
   let mut models = SourceFile::new(text, &parsed).items().find_map(|item| match item {
     Item::Module(m) if m.name().is_some_and(|t| t.text() == name) => Some(d.module_models(m)),
@@ -101,6 +103,14 @@ impl Desugarer<'_> {
         ModuleItem::Defun(d) => (d.name(), d.0),
         ModuleItem::Defcap(d) => (d.name(), d.0),
         ModuleItem::Defschema(d) => (d.name(), d.0),
+        ModuleItem::Defcircuit(d) => (d.name(), d.0),
+        ModuleItem::Defledger(d) => (d.name(), d.0),
+        ModuleItem::Definit(d) => {
+          if let Some(a) = d.0.child(K::ModelAnnotation) {
+            models.defs.entry(Text::from("init")).or_insert_with(|| self.model(a));
+          }
+          continue;
+        },
         ModuleItem::Defpact(d) => {
           let name = Text::from(d.name().map_or("", |t| t.text()));
           for (i, step) in d.steps().enumerate() {
@@ -117,6 +127,7 @@ impl Desugarer<'_> {
         },
         ModuleItem::Defconst(_)
         | ModuleItem::Deftable(_)
+        | ModuleItem::Defenum(_)
         | ModuleItem::Use(_)
         | ModuleItem::Implements(_)
         | ModuleItem::Bless(_) => continue,

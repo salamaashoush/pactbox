@@ -659,6 +659,7 @@ impl Gen {
       tx_hash: Hash(Vec::new().into()),
       code: Text::from(""),
       models: Models::default(),
+      extended: kda_pact_ir::ModuleExtended::default(),
       span: Span::default(),
     }
   }

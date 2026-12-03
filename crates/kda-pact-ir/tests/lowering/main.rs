@@ -3,6 +3,7 @@
 mod binding;
 mod env;
 mod errors;
+mod extended;
 mod forms;
 mod hashes;
 mod recursion;

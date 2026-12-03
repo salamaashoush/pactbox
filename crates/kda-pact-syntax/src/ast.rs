@@ -186,6 +186,15 @@ views!(
   StringLit,
   Bool,
   Unit,
+  TypeApp,
+  WitnessParamGroup,
+  Defcircuit,
+  Defledger,
+  Definit,
+  Defenum,
+  MatchExpr,
+  MatchArm,
+  PunnedField,
 );
 
 /// A top-level form.
@@ -213,6 +222,10 @@ pub enum ModuleItem<'a> {
   Defschema(Defschema<'a>),
   Deftable(Deftable<'a>),
   Defpact(Defpact<'a>),
+  Defcircuit(Defcircuit<'a>),
+  Defledger(Defledger<'a>),
+  Definit(Definit<'a>),
+  Defenum(Defenum<'a>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -230,6 +243,7 @@ pub enum Expr<'a> {
   Lambda(LambdaExpr<'a>),
   /// Only as an application argument; it scopes over the arguments after it.
   Binding(Binding<'a>),
+  Match(MatchExpr<'a>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -243,6 +257,22 @@ pub enum Type<'a> {
     head: SyntaxToken<'a>,
     schema: Name<'a>,
   },
+  /// Parameterized extended type, e.g. `(bytes 32)`, `(map pubkey u128)`.
+  App(TypeApp<'a>),
+}
+
+/// One argument of a [`TypeApp`]: either a numeric parameter or a nested type.
+#[derive(Clone, Copy, Debug)]
+pub enum TypeArg<'a> {
+  Int(Integer<'a>),
+  Type(Type<'a>),
+}
+
+/// One entry in an object literal: either `'k: expr` or punned `'k`.
+#[derive(Clone, Copy, Debug)]
+pub enum ObjectEntry<'a> {
+  Field(Field<'a>),
+  Punned(PunnedField<'a>),
 }
 
 impl<'a> Expr<'a> {
@@ -261,6 +291,7 @@ impl<'a> Expr<'a> {
       K::LetExpr => Self::Let(LetExpr(node)),
       K::LambdaExpr => Self::Lambda(LambdaExpr(node)),
       K::Binding => Self::Binding(Binding(node)),
+      K::MatchExpr => Self::Match(MatchExpr(node)),
       _ => return None,
     })
   }
@@ -280,6 +311,7 @@ impl<'a> Expr<'a> {
       Self::Let(n) => n.0,
       Self::Lambda(n) => n.0,
       Self::Binding(n) => n.0,
+      Self::Match(n) => n.0,
     }
   }
 }
@@ -330,6 +362,10 @@ fn module_items(node: SyntaxNode<'_>) -> impl Iterator<Item = ModuleItem<'_>> {
       K::Defschema => ModuleItem::Defschema(Defschema(n)),
       K::Deftable => ModuleItem::Deftable(Deftable(n)),
       K::Defpact => ModuleItem::Defpact(Defpact(n)),
+      K::Defcircuit => ModuleItem::Defcircuit(Defcircuit(n)),
+      K::Defledger => ModuleItem::Defledger(Defledger(n)),
+      K::Definit => ModuleItem::Definit(Definit(n)),
+      K::Defenum => ModuleItem::Defenum(Defenum(n)),
       _ => return None,
     })
   })
@@ -620,6 +656,7 @@ impl<'a> Type<'a> {
         head: node.token(K::Ident)?,
         schema: Name(node.child(K::Name)?),
       },
+      K::TypeApp => Self::App(TypeApp(node)),
       _ => return None,
     })
   }
@@ -765,6 +802,15 @@ impl<'a> Object<'a> {
   pub fn fields(self) -> impl Iterator<Item = Field<'a>> {
     self.0.children_of(K::Field).map(Field)
   }
+
+  /// All object entries (both `Field` and `PunnedField`) in source order.
+  pub fn entries(self) -> impl Iterator<Item = ObjectEntry<'a>> {
+    self.0.child_nodes().filter_map(|n| match n.kind() {
+      K::Field => Some(ObjectEntry::Field(Field(n))),
+      K::PunnedField => Some(ObjectEntry::Punned(PunnedField(n))),
+      _ => None,
+    })
+  }
 }
 
 impl<'a> Field<'a> {
@@ -839,5 +885,184 @@ impl<'a> DocAnnotation<'a> {
   #[must_use]
   pub fn token(self) -> Option<SyntaxToken<'a>> {
     self.0.token(K::String)
+  }
+}
+
+impl<'a> TypeApp<'a> {
+  #[must_use]
+  pub fn head(self) -> Option<SyntaxToken<'a>> {
+    self.0.token(K::Ident)
+  }
+
+  pub fn args(self) -> impl Iterator<Item = TypeArg<'a>> {
+    self.0.child_nodes().filter_map(|n| match n.kind() {
+      K::Integer => Some(TypeArg::Int(Integer(n))),
+      _ => Type::cast(n).map(TypeArg::Type),
+    })
+  }
+}
+
+impl<'a> WitnessParamGroup<'a> {
+  pub fn params(self) -> impl Iterator<Item = Param<'a>> {
+    self.0.children_of(K::Param).map(Param)
+  }
+}
+
+impl<'a> Defcircuit<'a> {
+  /// The circuit name (skipping the contextual `defcircuit` head token).
+  #[must_use]
+  pub fn name(self) -> Option<SyntaxToken<'a>> {
+    self.0.tokens().filter(|t| t.kind() == K::Ident).nth(1)
+  }
+
+  #[must_use]
+  pub fn return_type(self) -> Option<Type<'a>> {
+    self.0.child(K::TypeAnn).and_then(|t| TypeAnn(t).ty())
+  }
+
+  /// Public parameters directly in the parameter list.
+  pub fn public_params(self) -> impl Iterator<Item = Param<'a>> {
+    self
+      .0
+      .child(K::ParamList)
+      .into_iter()
+      .flat_map(|l| l.children_of(K::Param).map(Param))
+  }
+
+  /// Witness parameters inside `(witness ...)` groups.
+  pub fn witness_params(self) -> impl Iterator<Item = Param<'a>> {
+    self.0.child(K::ParamList).into_iter().flat_map(|l| {
+      l.children_of(K::WitnessParamGroup)
+        .flat_map(|g| WitnessParamGroup(g).params())
+    })
+  }
+
+  /// All parameters (public and witness) in source order.
+  pub fn params(self) -> impl Iterator<Item = Param<'a>> {
+    self.0.child(K::ParamList).into_iter().flat_map(|l| {
+      l.child_nodes().flat_map(|n| match n.kind() {
+        K::Param => vec![Param(n)],
+        K::WitnessParamGroup => WitnessParamGroup(n).params().collect(),
+        _ => Vec::new(),
+      })
+    })
+  }
+
+  #[must_use]
+  pub fn docs(self) -> Option<SyntaxToken<'a>> {
+    docs(self.0)
+  }
+
+  #[must_use]
+  pub fn model(self) -> Option<ModelAnnotation<'a>> {
+    self.0.child(K::ModelAnnotation).map(ModelAnnotation)
+  }
+
+  pub fn body(self) -> impl Iterator<Item = Expr<'a>> {
+    self.0.exprs()
+  }
+}
+
+impl<'a> Definit<'a> {
+  #[must_use]
+  pub fn return_type(self) -> Option<Type<'a>> {
+    self.0.child(K::TypeAnn).and_then(|t| TypeAnn(t).ty())
+  }
+
+  pub fn params(self) -> impl Iterator<Item = Param<'a>> {
+    self
+      .0
+      .child(K::ParamList)
+      .into_iter()
+      .flat_map(|l| l.children_of(K::Param).map(Param))
+  }
+
+  #[must_use]
+  pub fn docs(self) -> Option<SyntaxToken<'a>> {
+    docs(self.0)
+  }
+
+  #[must_use]
+  pub fn model(self) -> Option<ModelAnnotation<'a>> {
+    self.0.child(K::ModelAnnotation).map(ModelAnnotation)
+  }
+
+  pub fn body(self) -> impl Iterator<Item = Expr<'a>> {
+    self.0.exprs()
+  }
+}
+
+impl<'a> Defledger<'a> {
+  /// The ledger declaration name (skipping the contextual `defledger` head token).
+  #[must_use]
+  pub fn name(self) -> Option<SyntaxToken<'a>> {
+    self.0.tokens().filter(|t| t.kind() == K::Ident).nth(1)
+  }
+
+  #[must_use]
+  pub fn ty(self) -> Option<Type<'a>> {
+    self.0.child(K::TypeAnn).and_then(|t| TypeAnn(t).ty())
+  }
+
+  #[must_use]
+  pub fn docs(self) -> Option<SyntaxToken<'a>> {
+    docs(self.0)
+  }
+
+  #[must_use]
+  pub fn model(self) -> Option<ModelAnnotation<'a>> {
+    self.0.child(K::ModelAnnotation).map(ModelAnnotation)
+  }
+}
+
+impl<'a> Defenum<'a> {
+  /// The enum name (skipping the contextual `defenum` head token).
+  #[must_use]
+  pub fn name(self) -> Option<SyntaxToken<'a>> {
+    self.0.tokens().filter(|t| t.kind() == K::Ident).nth(1)
+  }
+
+  /// Variant identifiers in declaration order.
+  pub fn variants(self) -> impl Iterator<Item = SyntaxToken<'a>> {
+    self.0.tokens().filter(|t| t.kind() == K::Ident).skip(2)
+  }
+
+  #[must_use]
+  pub fn docs(self) -> Option<SyntaxToken<'a>> {
+    docs(self.0)
+  }
+
+  #[must_use]
+  pub fn model(self) -> Option<ModelAnnotation<'a>> {
+    self.0.child(K::ModelAnnotation).map(ModelAnnotation)
+  }
+}
+
+impl<'a> MatchExpr<'a> {
+  #[must_use]
+  pub fn scrutinee(self) -> Option<Expr<'a>> {
+    self.0.exprs().next()
+  }
+
+  pub fn arms(self) -> impl Iterator<Item = MatchArm<'a>> {
+    self.0.children_of(K::MatchArm).map(MatchArm)
+  }
+}
+
+impl<'a> MatchArm<'a> {
+  #[must_use]
+  pub fn pattern(self) -> Option<Expr<'a>> {
+    self.0.exprs().next()
+  }
+
+  pub fn body(self) -> impl Iterator<Item = Expr<'a>> {
+    self.0.exprs().skip(1)
+  }
+}
+
+impl<'a> PunnedField<'a> {
+  #[must_use]
+  pub fn key(self) -> Option<SyntaxToken<'a>> {
+    self.0.token(K::Tick)
   }
 }

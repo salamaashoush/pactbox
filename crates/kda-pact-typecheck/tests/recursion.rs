@@ -63,7 +63,10 @@ fn check_recursive(src: &str) -> Report {
     text: src,
     lines: &lines,
   };
-  let opts = LowerOptions { allow_recursion: true };
+  let opts = LowerOptions {
+    allow_recursion: true,
+    ..LowerOptions::default()
+  };
   let mut last_module: Option<Arc<Module>> = None;
   for item in SourceFile::new(src, &parsed).items() {
     let lowered = lower_with(item, source, &mut env, opts).unwrap_or_else(|e| panic!("failed to lower: {e}"));

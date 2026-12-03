@@ -65,6 +65,7 @@ pub(crate) fn run(args: &FmtArgs, style: Style) -> ExitCode {
     let options = FormatOptions {
       width: args.width,
       entry: entry(file),
+      ..FormatOptions::default()
     };
     let formatted = match format(&src, &options) {
       Ok(f) => f,
@@ -97,6 +98,7 @@ fn stdin(args: &FmtArgs, style: Style) -> ExitCode {
   let options = FormatOptions {
     width: args.width,
     entry: if args.repl { Entry::Repl } else { Entry::Program },
+    ..FormatOptions::default()
   };
   match format(&src, &options) {
     Ok(formatted) if args.check => {

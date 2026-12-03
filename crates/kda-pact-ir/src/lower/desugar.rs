@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kda_pact_crypto::PactHash;
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_syntax::ast::{
-  self, CapMeta as AstCapMeta, Expr as AstExpr, ModuleItem, NameParts, PactStep, SyntaxNode, SyntaxToken,
+  self, CapMeta as AstCapMeta, Expr as AstExpr, ModuleItem, NameParts, ObjectEntry, PactStep, SyntaxNode, SyntaxToken,
   Type as AstType,
 };
 use kda_pact_value::{Field, Hash, ModuleHash, ModuleName, NamespaceName, PrimType, QualifiedName, Text};
@@ -19,10 +19,11 @@ use crate::builtin::Builtin;
 use crate::def::Import;
 use crate::env::{Flags, HostApply};
 use crate::error::{LowerError, LowerErrorKind as K};
+use crate::extended::ModuleExtended;
 use crate::model::Models;
 use crate::term::{HostNativeId, Literal, Span};
 
-use super::SourceText;
+use super::{LowerOptions, SourceText};
 
 pub(super) type Result<T> = std::result::Result<T, LowerError>;
 
@@ -222,6 +223,7 @@ pub(super) struct SModule {
   pub imports: Vec<SImport>,
   pub implements: Vec<ModuleName>,
   pub models: Models,
+  pub extended: ModuleExtended,
   pub span: Span,
 }
 
@@ -284,7 +286,7 @@ const BIND_OBJECT: &str = "#bindObject";
 /// An application argument in the reference's parse-tree shape: a binding
 /// owns every argument after it, and `map`'s eta expansion adds arguments
 /// that have no syntax node.
-enum ArgSrc<'a> {
+pub(super) enum ArgSrc<'a> {
   Expr(AstExpr<'a>),
   Bind {
     binding: ast::Binding<'a>,
@@ -298,19 +300,31 @@ enum ArgSrc<'a> {
     app: ast::App<'a>,
     var_span: Span,
   },
+  /// An already-desugared argument injected by threading sugars (`->`, `->>`).
+  Lowered(Node),
+}
+
+#[derive(Default)]
+pub(super) struct DesugarCtx {
+  pub extended: ModuleExtended,
+  pub locals: Vec<BTreeSet<Text>>,
+  pub fresh_counter: u32,
 }
 
 pub(super) struct Desugarer<'a> {
   pub source: SourceText<'a>,
   pub flags: Flags,
+  pub options: LowerOptions,
   pub host: &'a dyn Fn(&str) -> Option<HostNativeId>,
   pub host_apply: &'a dyn Fn(HostNativeId, usize) -> Option<HostApply>,
   pub binding: Option<&'a Binding>,
   /// The sites the binding changed so far.
   pub rebound: RefCell<Vec<Rebound>>,
+  /// Module-scoped context for opt-in extended types and syntax sugars.
+  pub ctx: RefCell<DesugarCtx>,
 }
 
-fn text(t: Option<SyntaxToken<'_>>) -> Text {
+pub(super) fn text(t: Option<SyntaxToken<'_>>) -> Text {
   Text::from(t.map_or("", |t| t.text()))
 }
 
@@ -318,11 +332,11 @@ fn string_text(t: Option<SyntaxToken<'_>>) -> Text {
   Text::from(t.and_then(SyntaxToken::string_value).unwrap_or_default())
 }
 
-fn err<T>(kind: K, span: Span) -> Result<T> {
+pub(super) fn err<T>(kind: K, span: Span) -> Result<T> {
   Err(LowerError::new(kind, span))
 }
 
-fn seq(mut nodes: Vec<Node>, span: Span) -> Node {
+pub(super) fn seq(mut nodes: Vec<Node>, span: Span) -> Node {
   let Some(mut acc) = nodes.pop() else {
     return node(Term::Const(Literal::Unit), span);
   };
@@ -332,7 +346,7 @@ fn seq(mut nodes: Vec<Node>, span: Span) -> Node {
   acc
 }
 
-fn node(term: Term, span: Span) -> Node {
+pub(super) fn node(term: Term, span: Span) -> Node {
   let aborts = match &term {
     Term::InvalidNumber(c) => Some(*c),
     Term::Lam(_, body) | Term::Nullary(body) => body.aborts,
@@ -375,7 +389,7 @@ impl Desugarer<'_> {
     self.source.span(start, end)
   }
 
-  fn token_span(&self, t: Option<SyntaxToken<'_>>) -> Span {
+  pub(super) fn token_span(&self, t: Option<SyntaxToken<'_>>) -> Span {
     t.map_or_else(Span::default, |t| {
       let start = t.offset();
       let len = u32::try_from(t.text().len()).unwrap_or(0);
@@ -398,7 +412,7 @@ impl Desugarer<'_> {
     target.clone()
   }
 
-  fn module_ref(&self, r: Option<ast::ModuleRef<'_>>) -> ModuleName {
+  pub(super) fn module_ref(&self, r: Option<ast::ModuleRef<'_>>) -> ModuleName {
     let (ns, name) = r.map_or((None, None), ast::ModuleRef::parts);
     ModuleName::new(text(name), ns.map(|n| self.namespace(n)))
   }
@@ -492,18 +506,23 @@ impl Desugarer<'_> {
           SType::Object(name)
         }
       },
+      AstType::App(_) => SType::Any,
     }
   }
 
-  fn param(&self, p: ast::Param<'_>) -> SArg {
-    SArg {
+  fn param(&self, p: ast::Param<'_>) -> Result<SArg> {
+    let ty = match p.ty() {
+      Some(t) => Some(self.ty_checked(t)?.0),
+      None => None,
+    };
+    Ok(SArg {
       name: text(p.name()),
-      ty: p.ty().map(|t| self.ty(t)),
+      ty,
       span: self.token_span(p.name()),
-    }
+    })
   }
 
-  fn name(&self, parts: Option<NameParts<'_>>) -> PName {
+  pub(super) fn name(&self, parts: Option<NameParts<'_>>) -> PName {
     match parts {
       Some(NameParts::Bare(t)) => PName::Bare(text(Some(t))),
       Some(NameParts::Qualified {
@@ -559,7 +578,31 @@ impl Desugarer<'_> {
     let span = self.span(e.syntax());
     Ok(match e {
       AstExpr::Var(v) => match v.parts() {
-        Some(NameParts::Bare(t)) => self.bare_var(t.text(), span),
+        Some(NameParts::Bare(t)) => {
+          if self.options.syntax_sugars && t.text() == "none" && !self.is_local("none") {
+            super::sugar::none_expr(span)
+          } else {
+            self.bare_var(t.text(), span)
+          }
+        },
+        Some(NameParts::Qualified {
+          namespace: None,
+          module,
+          name,
+        }) if self.options.syntax_sugars => {
+          if let Some(lit) = self.enum_variant_expr(module.text(), name.text(), span.clone())? {
+            lit
+          } else {
+            node(
+              Term::Var(self.name(Some(NameParts::Qualified {
+                namespace: None,
+                module,
+                name,
+              }))),
+              span,
+            )
+          }
+        },
         parts => node(Term::Var(self.name(parts)), span),
       },
       AstExpr::Integer(_) | AstExpr::Decimal(_) | AstExpr::String(_) | AstExpr::Bool(_) | AstExpr::Unit(_) => {
@@ -571,21 +614,34 @@ impl Desugarer<'_> {
       ),
       AstExpr::Object(o) => {
         let mut fields = Vec::new();
-        for f in o.fields() {
-          let key = Field(string_text(f.key()));
-          let value = match f.value() {
-            Some(v) => self.expr(v)?,
-            None => node(Term::Const(Literal::Unit), span.clone()),
-          };
-          fields.push((key, value));
+        for entry in o.entries() {
+          match entry {
+            ObjectEntry::Field(f) => {
+              let key = Field(string_text(f.key()));
+              let value = match f.value() {
+                Some(v) => self.expr(v)?,
+                None => node(Term::Const(Literal::Unit), span.clone()),
+              };
+              fields.push((key, value));
+            },
+            ObjectEntry::Punned(p) => {
+              if !self.options.syntax_sugars {
+                return err(K::InvalidSyntax("punned object fields require syntax_sugars"), self.span(p.0));
+              }
+              let key_text = string_text(p.key());
+              let value = self.bare_var(&key_text, self.span(p.0));
+              fields.push((Field(key_text), value));
+            },
+          }
         }
         node(Term::Object(fields), span)
       },
       AstExpr::App(a) => self.app(a.head(), group(a.args(), span.clone()), span)?,
       AstExpr::Let(l) => self.let_expr(l, &span)?,
       AstExpr::Lambda(l) => {
-        let body = self.block(l.body(), span.clone())?;
-        let args: Vec<SArg> = l.params().map(|p| self.param(p)).collect();
+        let args: Vec<SArg> = l.params().map(|p| self.param(p)).collect::<Result<_>>()?;
+        let names: Vec<Text> = args.iter().map(|a| a.name.clone()).collect();
+        let body = self.with_locals(names, || self.block(l.body(), span.clone()))?;
         if args.is_empty() {
           node(Term::Nullary(Box::new(body)), span)
         } else {
@@ -593,10 +649,11 @@ impl Desugarer<'_> {
         }
       },
       AstExpr::Binding(b) => self.binding(b, Vec::new(), span)?,
+      AstExpr::Match(m) => self.match_expr(m, span)?,
     })
   }
 
-  fn block<'s>(&self, exprs: impl Iterator<Item = AstExpr<'s>>, span: Span) -> Result<Node> {
+  pub(super) fn block<'s>(&self, exprs: impl Iterator<Item = AstExpr<'s>>, span: Span) -> Result<Node> {
     let nodes = exprs.map(|x| self.expr(x)).collect::<Result<Vec<_>>>()?;
     Ok(seq(nodes, span))
   }
@@ -604,17 +661,33 @@ impl Desugarer<'_> {
   /// `let` and `let*` alike: the body first, then the binders from the
   /// last, each binder taking the whole form's span.
   fn let_expr(&self, l: ast::LetExpr<'_>, span: &Span) -> Result<Node> {
-    let mut acc = self.block(l.body(), span.clone())?;
     let binders: Vec<ast::Binder<'_>> = l.binders().collect();
-    for b in binders.into_iter().rev() {
-      let value = match b.value() {
-        Some(v) => self.expr(v)?,
-        None => node(Term::Const(Literal::Unit), span.clone()),
+    let names: Vec<Text> = binders
+      .iter()
+      .map(|b| text(b.param().and_then(ast::Param::name)))
+      .collect();
+    let mut acc = self.with_locals(names.iter().cloned(), || self.block(l.body(), span.clone()))?;
+    let seq_let = l.is_sequential();
+    for (idx, b) in binders.into_iter().enumerate().rev() {
+      let value = if seq_let && self.options.syntax_sugars {
+        self.with_locals(names[..idx].iter().cloned(), || match b.value() {
+          Some(v) => self.expr(v),
+          None => Ok(node(Term::Const(Literal::Unit), span.clone())),
+        })?
+      } else {
+        match b.value() {
+          Some(v) => self.expr(v)?,
+          None => node(Term::Const(Literal::Unit), span.clone()),
+        }
       };
       let p = b.param();
+      let ty = match p.and_then(ast::Param::ty) {
+        Some(t) => Some(self.ty_checked(t)?.0),
+        None => None,
+      };
       let arg = SArg {
         name: text(p.and_then(ast::Param::name)),
-        ty: p.and_then(ast::Param::ty).map(|t| self.ty(t)),
+        ty,
         span: span.clone(),
       };
       acc = node(Term::Let(arg, Box::new(value), Box::new(acc)), span.clone());
@@ -625,14 +698,21 @@ impl Desugarer<'_> {
   /// `{ 'a := x, 'b := y } body...`: the pairs bind in reverse source
   /// order, the last one outermost.
   fn binding(&self, b: ast::Binding<'_>, body: Vec<ArgSrc<'_>>, span: Span) -> Result<Node> {
-    let body = body.into_iter().map(|a| self.arg(a)).collect::<Result<Vec<_>>>()?;
+    let bound_names: Vec<Text> = b
+      .pairs()
+      .filter_map(|p| p.param().and_then(ast::Param::name))
+      .map(|t| text(Some(t)))
+      .collect();
+    let body = self.with_locals(bound_names, || {
+      body.into_iter().map(|a| self.arg(a)).collect::<Result<Vec<_>>>()
+    })?;
     if body.is_empty() {
       return err(K::EmptyBindingBody, span);
     }
     let mut acc = seq(body, span.clone());
     for pair in b.pairs() {
       let arg = match pair.param() {
-        Some(p) => self.param(p),
+        Some(p) => self.param(p)?,
         None => SArg {
           name: Text::from(""),
           ty: None,
@@ -661,7 +741,7 @@ impl Desugarer<'_> {
     Ok(node(Term::Lam(vec![object], Box::new(acc)), span))
   }
 
-  fn arg(&self, a: ArgSrc<'_>) -> Result<Node> {
+  pub(super) fn arg(&self, a: ArgSrc<'_>) -> Result<Node> {
     match a {
       ArgSrc::Expr(e) => self.expr(e),
       ArgSrc::Var(name, span) => Ok(self.bare_var(name, span)),
@@ -678,21 +758,32 @@ impl Desugarer<'_> {
         };
         Ok(node(Term::Lam(vec![arg], Box::new(body)), span))
       },
+      ArgSrc::Lowered(n) => Ok(n),
     }
   }
 
-  fn args(&self, args: Vec<ArgSrc<'_>>) -> Result<Vec<Node>> {
+  pub(super) fn args(&self, args: Vec<ArgSrc<'_>>) -> Result<Vec<Node>> {
     args.into_iter().map(|a| self.arg(a)).collect()
   }
 
-  fn app(&self, head: Option<AstExpr<'_>>, args: Vec<ArgSrc<'_>>, span: Span) -> Result<Node> {
+  pub(super) fn app(&self, head: Option<AstExpr<'_>>, args: Vec<ArgSrc<'_>>, span: Span) -> Result<Node> {
     let Some(head) = head else {
       return Ok(node(Term::Const(Literal::Unit), span));
     };
-    if let AstExpr::Var(v) = head
-      && let Some(NameParts::Bare(t)) = v.parts()
-    {
-      return self.special(t.text(), self.span(v.0), args, span);
+    if let AstExpr::Var(v) = head {
+      match v.parts() {
+        Some(NameParts::Bare(t)) => {
+          return self.special(t.text(), self.span(v.0), args, span);
+        },
+        Some(NameParts::Qualified {
+          namespace: None,
+          module,
+          name,
+        }) if self.options.syntax_sugars && module.text() == "ledger" => {
+          return self.ledger_call(name.text(), args, span);
+        },
+        _ => {},
+      }
     }
     let f = self.expr(head)?;
     let args = self.args(args)?;
@@ -703,7 +794,7 @@ impl Desugarer<'_> {
 
   /// Applies a lowered head; a native head picks its overload by the number
   /// of arguments.
-  fn apply(&self, f: Node, args: Vec<Node>, span: Span) -> Node {
+  pub(super) fn apply(&self, f: Node, args: Vec<Node>, span: Span) -> Node {
     match f.term {
       Term::Builtin(b) => apply_builtin(b, args, span),
       Term::Host(h) => self.apply_host(h, args, span),
@@ -743,6 +834,12 @@ impl Desugarer<'_> {
 
   fn special(&self, name: &str, var_span: Span, args: Vec<ArgSrc<'_>>, span: Span) -> Result<Node> {
     let Some(sf) = special(name, self.flags) else {
+      if self.options.syntax_sugars && matches!(name, "when" | "unless" | "->" | "->>" | "some" | "none" | "left" | "right") && !self.is_local(name) {
+        if let Some(node) = self.sugar_special(name, args, span.clone())? {
+          return Ok(node);
+        }
+        unreachable!("sugar_special handles all matched sugar names")
+      }
       let f = self.bare_var(name, var_span);
       let args = self.args(args)?;
       return Ok(self.apply(f, args, span));
@@ -843,19 +940,6 @@ impl Desugarer<'_> {
     Ok(node(Term::App(Box::new(cond), vec![thunk]), span))
   }
 
-  fn signature<'s>(
-    &self,
-    name: Option<SyntaxToken<'s>>,
-    ret: Option<AstType<'s>>,
-    params: impl Iterator<Item = ast::Param<'s>>,
-  ) -> Signature {
-    Signature {
-      spec_span: self.token_span(name),
-      ret: ret.map(|t| self.ty(t)),
-      args: params.map(|p| self.param(p)).collect(),
-    }
-  }
-
   /// `@managed param manager` must name a parameter; the first match's
   /// position is kept.
   fn meta(&self, meta: Option<AstCapMeta<'_>>, args: &[SArg], span: Span) -> Result<SMeta> {
@@ -882,17 +966,20 @@ impl Desugarer<'_> {
 
   pub(super) fn defun(&self, d: ast::Defun<'_>) -> Result<SDef> {
     let span = self.span(d.0);
-    let sig = self.signature(d.name(), d.return_type(), d.params());
-    let body = self.block(d.body(), span.clone())?;
-    let body = if sig.args.is_empty() {
+    let name = text(d.name());
+    let ext_sig = self.signature_ext(d.name(), d.return_type(), d.params())?;
+    let param_names: Vec<Text> = ext_sig.sig.args.iter().map(|a| a.name.clone()).collect();
+    let body = self.with_locals(param_names, || self.block(d.body(), span.clone()))?;
+    let body = if ext_sig.sig.args.is_empty() {
       node(Term::Nullary(Box::new(body)), span.clone())
     } else {
-      node(Term::Lam(sig.args.clone(), Box::new(body)), span.clone())
+      node(Term::Lam(ext_sig.sig.args.clone(), Box::new(body)), span.clone())
     };
+    self.record_fn_ext_types(&name, ext_sig.ext);
     Ok(SDef {
-      name: text(d.name()),
+      name,
       span,
-      kind: SDefKind::Defun(sig, body),
+      kind: SDefKind::Defun(ext_sig.sig, body),
     })
   }
 
@@ -902,12 +989,16 @@ impl Desugarer<'_> {
       Some(v) => self.expr(v)?,
       None => node(Term::Const(Literal::Unit), span.clone()),
     };
+    let ty = match d.ty() {
+      Some(t) => Some(self.ty_checked(t)?.0),
+      None => None,
+    };
     Ok(SDef {
       name: text(d.name()),
       span,
       kind: SDefKind::Const {
         spec_span: self.token_span(d.name()),
-        ty: d.ty().map(|t| self.ty(t)),
+        ty,
         value,
       },
     })
@@ -915,26 +1006,41 @@ impl Desugarer<'_> {
 
   fn defcap(&self, d: ast::Defcap<'_>) -> Result<SDef> {
     let span = self.span(d.0);
-    let sig = self.signature(d.name(), d.return_type(), d.params());
-    let body = self.block(d.body(), span.clone())?;
-    let meta = self.meta(d.meta(), &sig.args, span.clone())?;
+    let name = text(d.name());
+    let ext_sig = self.signature_ext(d.name(), d.return_type(), d.params())?;
+    let param_names: Vec<Text> = ext_sig.sig.args.iter().map(|a| a.name.clone()).collect();
+    let body = self.with_locals(param_names, || self.block(d.body(), span.clone()))?;
+    let meta = self.meta(d.meta(), &ext_sig.sig.args, span.clone())?;
+    self.record_fn_ext_types(&name, ext_sig.ext);
     Ok(SDef {
-      name: text(d.name()),
+      name,
       span,
-      kind: SDefKind::Cap(sig, body, meta),
+      kind: SDefKind::Cap(ext_sig.sig, body, meta),
     })
   }
 
-  fn defschema(&self, d: ast::Defschema<'_>) -> SDef {
+  fn defschema(&self, d: ast::Defschema<'_>) -> Result<SDef> {
+    let schema_name = text(d.name());
     let mut fields = BTreeMap::new();
     for f in d.fields() {
-      fields.insert(Field(text(f.name())), f.ty().map_or(SType::Any, |t| self.ty(t)));
+      let field_name = text(f.name());
+      let st = match f.ty() {
+        Some(t) => {
+          let (st, et) = self.ty_checked(t)?;
+          if let Some(et) = et {
+            self.record_schema_field_ext_type(&schema_name, &field_name, et);
+          }
+          st
+        },
+        None => SType::Any,
+      };
+      fields.insert(Field(field_name), st);
     }
-    SDef {
-      name: text(d.name()),
+    Ok(SDef {
+      name: schema_name,
       span: self.span(d.0),
       kind: SDefKind::Schema(fields),
-    }
+    })
   }
 
   fn deftable(&self, d: ast::Deftable<'_>) -> SDef {
@@ -954,6 +1060,7 @@ impl Desugarer<'_> {
       name: name.clone(),
       module: ModuleName::new(module.clone(), None),
     };
+    let param_names: Vec<Text> = d.params().map(|p| text(p.name())).collect();
     let mut steps = Vec::new();
     for step in d.steps() {
       let exprs: Vec<AstExpr<'_>> = match step {
@@ -964,10 +1071,10 @@ impl Desugarer<'_> {
       if exprs.len() > 1 + usize::from(rollback) {
         return err(K::EntityNotAllowedInDefPact(qn()), span);
       }
-      let mut nodes = exprs
-        .into_iter()
-        .map(|e| self.expr(e))
-        .collect::<Result<Vec<_>>>()?
+      let mut nodes = self
+        .with_locals(param_names.iter().cloned(), || {
+          exprs.into_iter().map(|e| self.expr(e)).collect::<Result<Vec<_>>>()
+        })?
         .into_iter();
       let unit = || node(Term::Const(Literal::Unit), span.clone());
       let first = nodes.next().unwrap_or_else(unit);
@@ -989,10 +1096,12 @@ impl Desugarer<'_> {
     if matches!(steps.last(), Some(SStep::WithRollback(..))) {
       return err(K::LastStepWithRollback(qn()), span);
     }
+    let ext_sig = self.signature_ext(d.name(), d.return_type(), d.params())?;
+    self.record_fn_ext_types(&name, ext_sig.ext);
     Ok(SDef {
       name,
       span,
-      kind: SDefKind::Pact(self.signature(d.name(), d.return_type(), d.params()), steps),
+      kind: SDefKind::Pact(ext_sig.sig, steps),
     })
   }
 
@@ -1032,18 +1141,30 @@ impl Desugarer<'_> {
         _ => {},
       }
     }
+    if self.options.syntax_sugars {
+      self.prepass_module(m)?;
+    }
     let mut defs = Vec::new();
     for item in m.items() {
-      defs.push(match item {
-        ModuleItem::Defun(d) => self.defun(d)?,
-        ModuleItem::Defcap(d) => self.defcap(d)?,
-        ModuleItem::Defconst(d) => self.defconst(d)?,
-        ModuleItem::Defschema(d) => self.defschema(d),
-        ModuleItem::Deftable(d) => self.deftable(d),
-        ModuleItem::Defpact(d) => self.defpact(d, &name)?,
-        ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => continue,
-      });
+      match item {
+        ModuleItem::Defun(d) => defs.push(self.defun(d)?),
+        ModuleItem::Defcap(d) => defs.push(self.defcap(d)?),
+        ModuleItem::Defconst(d) => defs.push(self.defconst(d)?),
+        ModuleItem::Defschema(d) => defs.push(self.defschema(d)?),
+        ModuleItem::Deftable(d) => defs.push(self.deftable(d)),
+        ModuleItem::Defpact(d) => defs.push(self.defpact(d, &name)?),
+        ModuleItem::Defcircuit(d) => defs.push(self.defcircuit(d)?),
+        ModuleItem::Definit(d) => defs.push(self.definit(d)?),
+        ModuleItem::Defledger(d) => defs.extend(self.defledger(d)?),
+        ModuleItem::Defenum(d) => {
+          if !self.options.syntax_sugars {
+            return err(K::InvalidSyntax("defenum requires syntax_sugars"), self.span(d.0));
+          }
+        },
+        ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => {},
+      }
     }
+    let extended = std::mem::take(&mut self.ctx.borrow_mut().extended);
     Ok(SModule {
       name,
       governance,
@@ -1052,6 +1173,7 @@ impl Desugarer<'_> {
       imports,
       implements,
       models: self.module_models(m),
+      extended,
       span,
     })
   }
@@ -1070,11 +1192,11 @@ impl Desugarer<'_> {
         ModuleItem::Defun(d) => SDef {
           name: text(d.name()),
           span: self.span(d.0),
-          kind: SDefKind::IfDefun(self.signature(d.name(), d.return_type(), d.params())),
+          kind: SDefKind::IfDefun(self.signature_ext(d.name(), d.return_type(), d.params())?.sig),
         },
         ModuleItem::Defcap(d) => {
           let span = self.span(d.0);
-          let sig = self.signature(d.name(), d.return_type(), d.params());
+          let sig = self.signature_ext(d.name(), d.return_type(), d.params())?.sig;
           let meta = self.meta(d.meta(), &sig.args, span.clone())?;
           SDef {
             name: text(d.name()),
@@ -1085,11 +1207,18 @@ impl Desugarer<'_> {
         ModuleItem::Defpact(d) => SDef {
           name: text(d.name()),
           span: self.span(d.0),
-          kind: SDefKind::IfPact(self.signature(d.name(), d.return_type(), d.params())),
+          kind: SDefKind::IfPact(self.signature_ext(d.name(), d.return_type(), d.params())?.sig),
         },
         ModuleItem::Defconst(d) => self.defconst(d)?,
-        ModuleItem::Defschema(d) => self.defschema(d),
-        ModuleItem::Deftable(_) | ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => continue,
+        ModuleItem::Defschema(d) => self.defschema(d)?,
+        ModuleItem::Deftable(_)
+        | ModuleItem::Defcircuit(_)
+        | ModuleItem::Defledger(_)
+        | ModuleItem::Definit(_)
+        | ModuleItem::Defenum(_)
+        | ModuleItem::Use(_)
+        | ModuleItem::Implements(_)
+        | ModuleItem::Bless(_) => continue,
       });
     }
     Ok(SInterface {
@@ -1111,7 +1240,7 @@ fn parse_hash(t: Text, span: Span) -> Result<ModuleHash> {
 
 /// Groups syntax arguments into the reference's shape: a binding takes
 /// every argument after it as its body.
-fn group<'a>(args: impl Iterator<Item = AstExpr<'a>>, span: Span) -> Vec<ArgSrc<'a>> {
+pub(super) fn group<'a>(args: impl Iterator<Item = AstExpr<'a>>, span: Span) -> Vec<ArgSrc<'a>> {
   let mut args: Vec<AstExpr<'a>> = args.collect();
   let mut out = Vec::new();
   let mut tail: Option<(ast::Binding<'a>, Vec<AstExpr<'a>>)> = None;
@@ -1150,7 +1279,7 @@ fn conditional_lambda(kind: FormKind, span: Span) -> Node {
 
 /// A core native applied to `args`, as the overload for their number; the
 /// native takes the application's span.
-fn apply_builtin(b: Builtin, args: Vec<Node>, span: Span) -> Node {
+pub(super) fn apply_builtin(b: Builtin, args: Vec<Node>, span: Span) -> Node {
   let b = b.for_arity(args.len());
   let args = if b.takes_arguments_as_list() {
     vec![node(Term::List(args), span.clone())]

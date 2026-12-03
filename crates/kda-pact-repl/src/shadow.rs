@@ -213,7 +213,13 @@ impl Checker<'_> {
         ModuleItem::Defpact(d) => self.defpact(d, name),
         ModuleItem::Defschema(d) => self.defschema(d, name),
         ModuleItem::Deftable(d) => self.deftable(d, name),
-        ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => {},
+        ModuleItem::Defcircuit(_)
+        | ModuleItem::Defledger(_)
+        | ModuleItem::Definit(_)
+        | ModuleItem::Defenum(_)
+        | ModuleItem::Use(_)
+        | ModuleItem::Implements(_)
+        | ModuleItem::Bless(_) => {},
       }
     }
   }
@@ -239,7 +245,13 @@ impl Checker<'_> {
         // The reference names an interface's schema as the REPL's own.
         ModuleItem::Defschema(d) => self.defschema(d, REPL_MODULE),
         ModuleItem::Deftable(d) => self.deftable(d, name),
-        ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => {},
+        ModuleItem::Defcircuit(_)
+        | ModuleItem::Defledger(_)
+        | ModuleItem::Definit(_)
+        | ModuleItem::Defenum(_)
+        | ModuleItem::Use(_)
+        | ModuleItem::Implements(_)
+        | ModuleItem::Bless(_) => {},
       }
     }
   }

@@ -47,6 +47,7 @@ fn main() -> ExitCode {
         Entry::Program
       },
       width,
+      ..FormatOptions::default()
     };
     let start = Instant::now();
     let result = format(&src, &options);

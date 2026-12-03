@@ -321,7 +321,10 @@ impl Docs {
           ModuleItem::Defconst(d) => (d.name(), d.docs()),
           ModuleItem::Defschema(d) => (d.name(), d.docs()),
           ModuleItem::Deftable(d) => (d.name(), d.docs()),
-          ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => return None,
+          ModuleItem::Defcircuit(d) => (d.name(), d.docs()),
+          ModuleItem::Defledger(d) => (d.name(), d.docs()),
+          ModuleItem::Defenum(d) => (d.name(), d.docs()),
+          ModuleItem::Definit(_) | ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => return None,
         };
         Some((name?.text().to_owned(), text(docs)?))
       })

@@ -92,7 +92,10 @@ fn default_lower_rejects_self_and_mutual_defun_recursion() {
 
 #[test]
 fn allow_recursion_lowers_self_recursive_defun() {
-  let opts = LowerOptions { allow_recursion: true };
+  let opts = LowerOptions {
+    allow_recursion: true,
+    ..LowerOptions::default()
+  };
   let TopLevel::Module(m) = lower_module_with(FACT_MODULE, opts).unwrap_or_else(|e| panic!("unexpected error: {e}"))
   else {
     panic!("expected module");
@@ -112,7 +115,10 @@ fn allow_recursion_lowers_self_recursive_defun() {
 
 #[test]
 fn allow_recursion_lowers_mutually_recursive_defuns() {
-  let opts = LowerOptions { allow_recursion: true };
+  let opts = LowerOptions {
+    allow_recursion: true,
+    ..LowerOptions::default()
+  };
   let TopLevel::Module(m) = lower_module_with(MUTUAL_MODULE, opts).unwrap_or_else(|e| panic!("unexpected error: {e}"))
   else {
     panic!("expected module");
@@ -134,7 +140,10 @@ fn allow_recursion_lowers_mutually_recursive_defuns() {
 
 #[test]
 fn allow_recursion_still_rejects_non_defun_cycles() {
-  let opts = LowerOptions { allow_recursion: true };
+  let opts = LowerOptions {
+    allow_recursion: true,
+    ..LowerOptions::default()
+  };
   let cases = [
     (
       "cyclic_defconst",

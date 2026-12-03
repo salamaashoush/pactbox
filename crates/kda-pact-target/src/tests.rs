@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kda_pact_ir::{DefKind, LowerEnv, LowerError, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower};
+use kda_pact_ir::{
+  DefKind, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower_with,
+};
 use kda_pact_syntax::ast::{Item, SourceFile};
-use kda_pact_syntax::{Entry, LineIndex, parse};
+use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse_with};
 use kda_pact_typecheck::{ModuleSource, check_module};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
@@ -25,7 +27,21 @@ struct TestLoader {
 
 impl TestLoader {
   fn load_module(&mut self, file: &str, text: &str) -> Arc<Module> {
-    let parsed = parse(text, Entry::Program);
+    self.load_module_with(file, text, ParseOptions::default(), LowerOptions::default())
+  }
+
+  fn load_module_extended(&mut self, file: &str, text: &str) -> Arc<Module> {
+    self.load_module_with(file, text, ParseOptions::extended(), LowerOptions::extended())
+  }
+
+  fn load_module_with(
+    &mut self,
+    file: &str,
+    text: &str,
+    parse_opts: ParseOptions,
+    lower_opts: LowerOptions,
+  ) -> Arc<Module> {
+    let parsed = parse_with(text, Entry::Program, parse_opts);
     if let Some(err) = parsed.consensus_error() {
       panic!("syntax error in {file}: {}", err.message(text, &parsed.tokens));
     }
@@ -40,7 +56,7 @@ impl TestLoader {
     for item in SourceFile::new(text, &parsed).items() {
       match item {
         Item::Module(_) | Item::Interface(_) | Item::Use(_) => {
-          let lowered = match lower(item, source, self) {
+          let lowered = match lower_with(item, source, self, lower_opts) {
             Ok(l) => l,
             Err(err) => panic!("lowering error in {file}: {err}"),
           };
@@ -1209,5 +1225,153 @@ fn parse_list_and_merkle_tree_table_adts() {
   assert_eq!(
     meta.tables.get("default-tree").and_then(|t| t.adt),
     Some(TableAdt::MerkleTree { depth: 32 })
+  );
+}
+
+#[test]
+fn constructor_model_directive_validation() {
+  assert!(is_target_directive("constructor"));
+  let mut loader = TestLoader::default();
+
+  let ok_src = r"
+    (module ctor_ok GOV
+      (defcap GOV () true)
+      (defun init:unit ()
+        @model [(constructor)]
+        ())
+    )
+  ";
+  let m = loader.load_module("ctor_ok.pact", ok_src);
+  let (meta, diags) = parse_module_meta(&m);
+  assert!(diags.is_empty(), "{diags:?}");
+  assert_eq!(meta.constructor.as_deref(), Some("init"));
+
+  let bad_src = r"
+    (module ctor_bad GOV
+      (defcap GOV ()
+        @model [(constructor)]
+        true)
+      (defun c1:unit ()
+        @model [(constructor) (zk)]
+        ())
+      (defun c2:unit ()
+        @model [(constructor)]
+        ())
+    )
+  ";
+  let bad = loader.load_module("ctor_bad.pact", bad_src);
+  let (_, diags) = parse_module_meta(&bad);
+  assert!(
+    diags.iter().any(|d| d.message.contains("only valid on a `defun`")),
+    "expected non-defun constructor diagnostic: {diags:?}"
+  );
+  assert!(
+    diags.iter().any(|d| d.message.contains("multiple constructors")),
+    "expected duplicate constructor diagnostic: {diags:?}"
+  );
+  assert!(
+    diags.iter().any(|d| d.message.contains("cannot also be marked `(zk)`")),
+    "expected constructor+zk conflict diagnostic: {diags:?}"
+  );
+}
+
+#[test]
+fn extended_contract_typechecks_merges_meta_and_runs_taint() {
+  let mut loader = TestLoader::with_zk();
+  let src = r#"
+    (module shielded_vote GOV
+      (defcap GOV () true)
+      (defenum vote-phase open closed)
+      (defschema note
+        owner:pubkey
+        amount:u64
+        small:u8
+        salt:bytes32)
+      (defledger tally:counter)
+      (defledger spent:nullifier)
+      (defledger balances:(map pubkey u128))
+      (defledger notes:(private-tree 20 object{note}))
+      (defledger phase:vote-phase)
+      (defledger limit:(cell u32))
+
+      (definit (admin:pubkey cap:u32)
+        (ledger.set phase vote-phase.open)
+        (ledger.set limit cap)
+        (ledger.put balances admin 100))
+
+      (defcircuit cast:u64 (choice:vote-phase (witness secret:bytes32 amt:u64))
+        (let* ((owner "alice")
+               (amount amt)
+               (small 1)
+               (salt secret)
+               (n { 'owner, 'amount, 'small, 'salt })
+               (h (zk.persistent-hash [amt]))
+               (opt:(maybe u64) (if (> h 0) (some amt) none))
+               (alt:(either u64 u64) (left 5)))
+          (when (> amt 0)
+            (ledger.inc tally 1)
+            (ledger.spend! spent secret)
+            (ledger.commit! notes n))
+          (unless (ledger.has? spent secret)
+            (ledger.set limit 9))
+          (let ((step1 (-> 10 (+ 1) (* 2)))
+                (step2 (->> [1 2 3] (map (+ 1))))
+                (a (match alt ((left x) x) ((right y) y)))
+                (b (match choice (vote-phase.open 1) (vote-phase.closed 0)))
+                (c (match opt ((some v) (zk.disclose v)) (none 0))))
+            (+ (+ step1 (length step2)) (+ (+ a b) c)))))
+    )
+  "#;
+
+  let module = loader.load_module_extended("shielded_vote.pact", src);
+
+  // Full Pact typecheck must pass cleanly on the desugared IR!
+  let tc = check_module(&module, &loader);
+  assert!(tc.is_ok(), "extended contract failed typechecking: {:?}", tc.diagnostics);
+
+  // parse_module_meta merges all ModuleExtended declarations automatically.
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "unexpected meta diags: {meta_diags:?}");
+  assert_eq!(meta.constructor.as_deref(), Some("init"));
+
+  let cast = meta.functions.get("cast").unwrap_or_else(|| panic!("missing cast meta"));
+  assert!(cast.is_zk);
+  assert!(cast.public_params.contains("choice"));
+  assert!(cast.witness_params.contains("secret"));
+  assert!(cast.witness_params.contains("amt"));
+  assert_eq!(cast.field_bits.get("amt"), Some(&64));
+
+  let init_meta = meta.functions.get("init").unwrap_or_else(|| panic!("missing init meta"));
+  assert_eq!(init_meta.field_bits.get("cap"), Some(&32));
+
+  let note_meta = meta.schemas.get("note").unwrap_or_else(|| panic!("missing note schema meta"));
+  assert_eq!(note_meta.field_bits.get("amount"), Some(&64));
+  assert_eq!(note_meta.field_bits.get("small"), Some(&8));
+
+  assert_eq!(meta.tables.get("tally").map(|t| (t.role, t.adt)), Some((TableRole::Ledger, Some(TableAdt::Counter))));
+  assert_eq!(meta.tables.get("spent").map(|t| (t.role, t.adt)), Some((TableRole::Nullifier, Some(TableAdt::Set))));
+  assert_eq!(meta.tables.get("balances").map(|t| (t.role, t.adt)), Some((TableRole::Ledger, Some(TableAdt::Map))));
+  assert_eq!(
+    meta.tables.get("notes").map(|t| (t.role, t.adt)),
+    Some((TableRole::Private, Some(TableAdt::HistoricMerkleTree { depth: 20 })))
+  );
+  assert_eq!(meta.tables.get("phase").map(|t| (t.role, t.adt)), Some((TableRole::Ledger, Some(TableAdt::Cell))));
+
+  // Witness `amt` flowed into `(when (> amt 0) (ledger.inc tally 1) ...)` or
+  // return; taint analysis must run cleanly and catch leaks when undisclosed.
+  let leak_src = r"
+    (module wit_leak GOV
+      (defcap GOV () true)
+      (defcircuit leak:u64 (pub_x:u64 (witness priv_y:u64))
+        (+ pub_x priv_y))
+    )
+  ";
+  let leak_mod = loader.load_module_extended("wit_leak.pact", leak_src);
+  let (leak_meta, leak_meta_diags) = parse_module_meta(&leak_mod);
+  assert!(leak_meta_diags.is_empty(), "{leak_meta_diags:?}");
+  let taint_diags = analyze_taint(&leak_mod, &leak_meta, &midnight_profile());
+  assert!(
+    taint_diags.iter().any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("priv_y")),
+    "expected witness taint leak from defcircuit witness param: {taint_diags:?}"
   );
 }

@@ -1,10 +1,14 @@
 use std::path::Path;
 
 use kda_pact_fmt::{FormatError, FormatOptions, format};
-use kda_pact_syntax::{Entry, SyntaxKind, lex};
+use kda_pact_syntax::{Entry, ParseOptions, SyntaxKind, lex};
 
 fn fmt_with(src: &str, width: usize, entry: Entry) -> String {
-  let options = FormatOptions { width, entry };
+  let options = FormatOptions {
+    width,
+    entry,
+    ..FormatOptions::default()
+  };
   let out = format(src, &options).unwrap_or_else(|e| panic!("{e}\n{src}"));
   assert_eq!(significant(src), significant(&out), "tokens changed:\n{out}");
   assert_eq!(comments(src), comments(&out), "comments changed:\n{out}");
@@ -255,7 +259,16 @@ fn repository_pact_files_round_trip() {
     } else {
       Entry::Program
     };
-    if format(&src, &FormatOptions { width: 100, entry }).is_ok() {
+    if format(
+      &src,
+      &FormatOptions {
+        width: 100,
+        entry,
+        ..FormatOptions::default()
+      },
+    )
+    .is_ok()
+    {
       for width in [40, 100] {
         fmt_with(&src, width, entry);
       }
@@ -276,4 +289,21 @@ fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
       out.push(path);
     }
   }
+}
+
+#[test]
+fn extended_syntax_formats_cleanly_and_idempotently() {
+  let src = r"(module vote 'k (defenum choice yes no abstain) (defledger tally:counter) (defledger balances:(map pubkey u128)) (definit (owner:pubkey) (ledger.put balances owner 1)) (defcircuit cast:u64 (c:choice (witness amt:u64 salt:(bytes 32))) (when (> amt 0) (ledger.inc tally 1) (let ((rec { 'amt, 'salt })) (match c (choice.yes amt) (choice.no 0) (_ (-> amt (+ 1) (* 2))))))))";
+  let opts = FormatOptions {
+    width: 100,
+    entry: Entry::Program,
+    parse_options: ParseOptions::extended(),
+  };
+  let out = format(src, &opts).unwrap_or_else(|e| panic!("{e}"));
+  assert_eq!(significant(src), significant(&out), "tokens changed:\n{out}");
+  assert_eq!(format(&out, &opts).as_deref(), Ok(out.as_str()), "not idempotent");
+  assert_eq!(
+    out,
+    "(module vote 'k\n  (defenum choice yes no abstain)\n  (defledger tally:counter)\n  (defledger balances:(map pubkey u128))\n  (definit (owner:pubkey)\n    (ledger.put balances owner 1))\n  (defcircuit cast:u64 (c:choice (witness amt:u64 salt:(bytes 32)))\n    (when (> amt 0)\n      (ledger.inc tally 1)\n      (let ((rec { 'amt, 'salt }))\n        (match c\n          (choice.yes amt)\n          (choice.no 0)\n          (_\n            (-> amt\n              (+ 1)\n              (* 2))))))))\n"
+  );
 }

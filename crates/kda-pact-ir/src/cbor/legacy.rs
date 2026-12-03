@@ -1122,6 +1122,7 @@ impl Translator {
       tx_hash: Hash(Arc::from(&[][..])),
       code: m.code.clone(),
       models: Models::default(),
+      extended: crate::extended::ModuleExtended::default(),
       span: Span::default(),
     })
   }

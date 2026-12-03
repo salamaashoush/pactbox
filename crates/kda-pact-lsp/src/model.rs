@@ -658,6 +658,7 @@ fn type_text(ty: Option<Type<'_>>) -> Option<String> {
     Type::Named(t) => t.text().to_owned(),
     Type::List(n) | Type::ModRef(n) => n.text().to_owned(),
     Type::Schema { head, schema } => format!("{}{{{}}}", head.text(), schema.0.text()),
+    Type::App(a) => a.0.text().to_owned(),
   })
 }
 
@@ -864,7 +865,13 @@ impl Builder {
         ModuleItem::Defschema(s) => self.def_header(s.0, DefKind::Defschema, s.name(), s.docs(), m),
         ModuleItem::Deftable(t) => self.def_header(t.0, DefKind::Deftable, t.name(), t.docs(), m),
         ModuleItem::Defpact(p) => self.def_header(p.0, DefKind::Defpact, p.name(), p.docs(), m),
-        ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => {},
+        ModuleItem::Defcircuit(c) => self.def_header(c.0, DefKind::Defun, c.name(), c.docs(), m),
+        ModuleItem::Defledger(l) => self.def_header(l.0, DefKind::Deftable, l.name(), l.docs(), m),
+        ModuleItem::Definit(_)
+        | ModuleItem::Defenum(_)
+        | ModuleItem::Use(_)
+        | ModuleItem::Implements(_)
+        | ModuleItem::Bless(_) => {},
       }
       header.push((self.defs.len() > before).then(|| to_u32(before)));
     }
@@ -890,6 +897,7 @@ impl Builder {
         ModuleItem::Defschema(s) => self.defschema(s, def),
         ModuleItem::Deftable(t) => self.deftable(t, def),
         ModuleItem::Defpact(p) => self.defpact(p, def),
+        ModuleItem::Defcircuit(_) | ModuleItem::Defledger(_) | ModuleItem::Definit(_) | ModuleItem::Defenum(_) => {},
       }
       self.current = None;
     }
@@ -956,6 +964,13 @@ impl Builder {
       Some(Type::Schema { head, schema }) => {
         self.reference(head, Target::TypeName);
         self.name(schema);
+      },
+      Some(Type::App(app)) => {
+        for arg in app.args() {
+          if let kda_pact_syntax::ast::TypeArg::Type(t) = arg {
+            self.ty(Some(t));
+          }
+        }
       },
       None => {},
     }
@@ -1255,6 +1270,14 @@ impl Builder {
       Expr::Let(l) => self.let_expr(l),
       Expr::Lambda(l) => self.lambda(l),
       Expr::Binding(b) => self.binding(b, span(b.0).end..span(b.0).end),
+      Expr::Match(m) => {
+        if let Some(s) = m.scrutinee() {
+          self.expr(s);
+        }
+        for arm in m.arms() {
+          self.exprs(arm.body());
+        }
+      },
       Expr::Integer(_) | Expr::Decimal(_) | Expr::String(_) | Expr::Bool(_) | Expr::Unit(_) => {},
     }
   }
