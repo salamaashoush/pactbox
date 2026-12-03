@@ -3540,9 +3540,13 @@ dependencies = [
  "kda-pact-repl",
  "kda-pact-server",
  "kda-pact-syntax",
+ "kda-pact-target",
+ "kda-pact-target-midnight",
  "kda-pact-value",
  "kda-pact-verify",
  "kda-pact-vm",
+ "kda-pact-zk-ir",
+ "kda-pact-zk-kadena",
  "mimalloc",
  "rpassword",
  "rustyline",
@@ -3991,6 +3995,25 @@ dependencies = [
  "num-bigint",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kda-pact-zk-wasm"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "kda-pact-ir",
+ "kda-pact-num",
+ "kda-pact-syntax",
+ "kda-pact-target",
+ "kda-pact-target-midnight",
+ "kda-pact-value",
+ "kda-pact-zk-ir",
+ "kda-pact-zk-kadena",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

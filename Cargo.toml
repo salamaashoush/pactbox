@@ -50,6 +50,7 @@ members = [
   "crates/kda-pact-vm",
   "crates/kda-pact-zk-ir",
   "crates/kda-pact-zk-kadena",
+  "crates/kda-pact-zk-wasm",
   "crates/kda-pactup",
 ]
 
