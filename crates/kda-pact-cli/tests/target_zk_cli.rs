@@ -639,3 +639,235 @@ fn devnet_midnight_help_lists_all_five_actions_and_status_is_safe() {
   assert_eq!(v["endpoints"]["node_ws"], "ws://127.0.0.1:9944");
   assert_eq!(v["endpoints"]["proof_server"], "http://127.0.0.1:6300");
 }
+
+const SUGARED_VAULT_PACT: &str = r#"
+(module sugared-vault GOVERNANCE
+  (defcap GOVERNANCE () true)
+
+  (defenum VaultState Open Paused Closed)
+
+  (defledger state:VaultState)
+  (defledger deposit-count:counter)
+  (defledger balances:(map bytes32 u64))
+  (defledger used-nullifiers:(nullifier bytes32))
+
+  (definit (initial-count:u64 owner:bytes32)
+    (ledger.set state VaultState.Open)
+    (ledger.inc deposit-count initial-count)
+    (ledger.put balances owner 100))
+
+  (defcircuit deposit:integer (acct:bytes32 amount:u64 (witness bonus:u64))
+    (let ((st (ledger.read state)))
+      (match st
+        (VaultState.Open
+          (when (> amount 0)
+            (ledger.inc deposit-count 1))
+          (let* ((total (->> amount (+ bonus) (* 2)))
+                 (prev (ledger.get balances acct))
+                 (next (+ prev total))
+                 (summary { 'acct, 'next }))
+            (ledger.put balances (at "acct" summary) (at "next" summary))
+            (at "next" summary)))
+        (VaultState.Paused 0)
+        (_ 0))))
+
+  (defun get-count:integer ()
+    (ledger.read deposit-count))
+
+  (defun get-balance:integer (acct:bytes32)
+    (ledger.get balances acct))
+
+  (defun get-state:string ()
+    (ledger.read state))
+
+  (defun spend-nullifier:bool (nul:bytes32)
+    (ledger.spend! used-nullifiers nul)
+    (ledger.has? used-nullifiers nul))
+
+  (defun unwrap-opt:integer (v:integer)
+    (let ((m (if (> v 0) (some v) none)))
+      (match m
+        ((some x) x)
+        (none -1))))
+)
+"#;
+
+fn run_vault_vm_harness(dir: &Path, emitted_path: &Path, emitted: &str) {
+  let owner = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  let nul = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  let emitted_str = emitted_path.to_string_lossy().replace('\\', "/");
+  let repl_script = format!(
+    r#"
+(begin-tx "initial-deploy")
+(env-data {{ "upgrade": false, "initial-count": 5, "owner": "{owner}" }})
+(load "{emitted_str}")
+(expect "init incremented counter to 5" 5 (sugared-vault.get-count))
+(expect "init set enum state to Open" "Open" (sugared-vault.get-state))
+(expect "init set owner balance to 100" 100 (sugared-vault.get-balance "{owner}"))
+(commit-tx)
+
+(begin-tx "reject-second-init")
+(expect-failure "second init must fail with RowFound" "Value already found while in Insert mode"
+  (sugared-vault.init 1 "{owner}"))
+(rollback-tx)
+
+(begin-tx "upgrade-skips-reinit")
+(env-data {{ "upgrade": true }})
+(load "{emitted_str}")
+(expect "counter preserved across upgrade" 5 (sugared-vault.get-count))
+(expect "balance preserved across upgrade" 100 (sugared-vault.get-balance "{owner}"))
+(commit-tx)
+
+(begin-tx "runtime-behavior-and-bounds")
+(expect "deposit updates balance via match/when/->>/punned-object" 130
+  (sugared-vault.deposit "{owner}" 10 5))
+(expect "ledger.inc actually incremented 5 -> 6" 6 (sugared-vault.get-count))
+(expect "nullifier spend! + has?" true (sugared-vault.spend-nullifier "{nul}"))
+(expect-failure "double spend nullifier rejected"
+  (sugared-vault.spend-nullifier "{nul}"))
+(expect "match (some x)" 42 (sugared-vault.unwrap-opt 42))
+(expect "match none" -1 (sugared-vault.unwrap-opt 0))
+(expect-failure "negative u64 rejected at runtime" "out of u64 range"
+  (sugared-vault.deposit "{owner}" -1 0))
+(expect-failure "overflow u64 rejected at runtime" "out of u64 range"
+  (sugared-vault.deposit "{owner}" 18446744073709551616 0))
+(expect-failure "short bytes32 rejected at runtime" "must be 32 bytes"
+  (sugared-vault.deposit "deadbeef" 1 0))
+(commit-tx)
+"#
+  );
+  let repl_file = write_src(dir, "verify_emitted.repl", &repl_script);
+  let run = pact(&["run", &repl_file.to_string_lossy()], dir);
+  let run_stdout = String::from_utf8_lossy(&run.stdout);
+  let run_stderr = String::from_utf8_lossy(&run.stderr);
+  assert!(
+    run.status.success(),
+    "executing emitted Pact 5.4.1 in VM/REPL failed:\nstdout: {run_stdout}\nstderr: {run_stderr}\n--- emitted ---\n{emitted}"
+  );
+}
+
+#[test]
+fn build_target_kadena_desugars_strict_pact_541_and_executes_in_vm() {
+  let dir = scratch("build-kadena-desugar");
+  let src_file = write_src(&dir, "sugared_vault.pact", SUGARED_VAULT_PACT);
+
+  // 1. `pact check` auto-detects extended syntax; `--strict` rejects it.
+  let check = pact(&["check", &src_file.to_string_lossy()], &dir);
+  assert!(
+    check.status.success(),
+    "pact check failed on sugared contract:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&check.stdout),
+    String::from_utf8_lossy(&check.stderr)
+  );
+  let strict_check = pact(&["check", "--strict", &src_file.to_string_lossy()], &dir);
+  assert!(
+    !strict_check.status.success(),
+    "pact check --strict must reject extended syntax"
+  );
+
+  // 2. `pact build --target kadena` emits strict Pact 5.4.1 to `dist/kadena/sugared-vault.pact`.
+  let out_dir = dir.join("out");
+  let build = pact(
+    &[
+      "build",
+      &src_file.to_string_lossy(),
+      "--target",
+      "kadena",
+      "--out",
+      &out_dir.to_string_lossy(),
+      "--json",
+    ],
+    &dir,
+  );
+  let build_stdout = String::from_utf8_lossy(&build.stdout);
+  let build_stderr = String::from_utf8_lossy(&build.stderr);
+  assert!(
+    build.status.success(),
+    "pact build --target kadena failed:\nstdout: {build_stdout}\nstderr: {build_stderr}"
+  );
+  let report: Value = match serde_json::from_slice(&build.stdout) {
+    Ok(v) => v,
+    Err(e) => panic!("invalid build JSON: {e}\nstdout: {build_stdout}"),
+  };
+  assert_eq!(report["ok"], true);
+  assert_eq!(report["target"], "kadena");
+
+  let emitted_path = out_dir.join("dist/kadena/sugared-vault.pact");
+  assert!(emitted_path.is_file(), "missing emitted file {}", emitted_path.display());
+  let emitted = match std::fs::read_to_string(&emitted_path) {
+    Ok(s) => s,
+    Err(e) => panic!("failed to read emitted .pact: {e}"),
+  };
+
+  // 3. Emitted Pact parses with ZERO errors under strict `ParseOptions::default()`.
+  let strict_parse = kda_pact_syntax::parse(&emitted, kda_pact_syntax::Entry::Program);
+  assert!(
+    strict_parse.errors.is_empty(),
+    "emitted Pact failed strict Pact 5.4.1 parsing: {:?}\n--- emitted ---\n{emitted}",
+    strict_parse.errors
+  );
+  assert!(emitted.contains("(defschema __pact_init_schema"), "{emitted}");
+  assert!(emitted.contains("(deftable __pact_init:{__pact_init_schema})"), "{emitted}");
+  assert!(emitted.contains("(insert __pact_init \"init\""), "{emitted}");
+  assert!(emitted.contains("(with-capability (GOVERNANCE)"), "{emitted}");
+  assert!(emitted.contains("(read-msg \"upgrade\")"), "{emitted}");
+  assert!(emitted.contains("(defconst VaultState_Open:string \"Open\")"), "{emitted}");
+
+  // 4. Execute the emitted strict Pact 5.4.1 contract in `kda-pact-vm` / REPL.
+  run_vault_vm_harness(&dir, &emitted_path, &emitted);
+}
+
+#[test]
+fn build_target_kadena_skips_gov_cap_when_table_read_and_dedups_create_table() {
+  let dir = scratch("build-kadena-table-gov");
+  let gov_reads_table_src = r#"
+(module table-gov GOV
+  (defcap GOV ()
+    (let ((row (read cfg "k")))
+      (at "ok" row)))
+  (defschema cfg-row ok:bool)
+  (deftable cfg:{cfg-row})
+  (defledger counter:counter)
+  (definit (n:u64)
+    (write cfg "k" { "ok": true })
+    (ledger.inc counter n))
+)
+(if (read-msg "upgrade") "ok" (create-table cfg))
+"#;
+  let gov_file = write_src(&dir, "table_gov.pact", gov_reads_table_src);
+  let gov_out = dir.join("gov-out");
+  let gov_build = pact(
+    &[
+      "build",
+      &gov_file.to_string_lossy(),
+      "--target",
+      "kadena",
+      "--out",
+      &gov_out.to_string_lossy(),
+    ],
+    &dir,
+  );
+  assert!(
+    gov_build.status.success(),
+    "table-gov build failed:\nstderr: {}",
+    String::from_utf8_lossy(&gov_build.stderr)
+  );
+  let gov_emitted = match std::fs::read_to_string(gov_out.join("dist/kadena/table-gov.pact")) {
+    Ok(s) => s,
+    Err(e) => panic!("failed reading table-gov emitted pact: {e}"),
+  };
+  assert!(
+    !gov_emitted.contains("(with-capability (GOV)"),
+    "governance cap reading module table must not wrap init body:\n{gov_emitted}"
+  );
+  assert_eq!(
+    gov_emitted.matches("(create-table cfg)").count(),
+    1,
+    "existing top-level create-table must not be duplicated:\n{gov_emitted}"
+  );
+  assert_eq!(
+    gov_emitted.matches("(create-table counter)").count(),
+    1,
+    "counter table must be created once in footer:\n{gov_emitted}"
+  );
+}

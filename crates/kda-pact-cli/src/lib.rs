@@ -11,6 +11,8 @@ mod deploy;
 mod dev;
 mod devnet;
 mod devnet_midnight;
+mod emit_kadena;
+mod extended_check;
 mod fmt;
 mod interactive;
 mod key;

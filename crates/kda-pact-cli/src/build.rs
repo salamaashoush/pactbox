@@ -10,6 +10,7 @@ use clap::Args;
 use kda_pact_ir::{Module, ModuleData};
 use kda_pact_packages::PackageHost;
 use kda_pact_repl::check::{CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_with_target};
+use kda_pact_syntax::{Entry, Parse, parse};
 use kda_pact_target::{
   Artifact, ArtifactContent, CompileContext, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, ModuleMeta, TargetBackend,
   TargetDiagnostic, TargetId, TargetRegistry,
@@ -20,6 +21,8 @@ use kda_pact_zk_kadena::KadenaZkBackend;
 use serde_json::json;
 
 use crate::check::{format_target_diagnostic, human, project_default_target, target_diagnostic_to_json};
+use crate::emit_kadena::emit_kadena_module;
+use crate::extended_check::{analyze_extended, source_uses_extended_syntax};
 use crate::style::Style;
 
 #[derive(Args)]
@@ -65,8 +68,8 @@ pub(crate) fn run(args: &BuildArgs, style: Style) -> ExitCode {
     },
   };
   let host: &dyn Host = packages.as_ref().map_or(&Disk, |p| p);
-  let (resolved_target, checked) = match resolve_and_analyze(args, &file_display, &source, host, style) {
-    Ok(pair) => pair,
+  let (resolved_target, parsed, checked) = match resolve_and_analyze(args, &file_display, &source, host, style) {
+    Ok(triple) => triple,
     Err(code) => return code,
   };
 
@@ -91,7 +94,7 @@ pub(crate) fn run(args: &BuildArgs, style: Style) -> ExitCode {
   let mut module_names: Vec<String> = Vec::with_capacity(modules.len());
   for (module, meta) in &modules {
     module_names.push(module.name.to_string());
-    match compile_module_for_target(resolved_target.as_str(), module, meta, &ctx) {
+    match compile_module_for_target(resolved_target.as_str(), &source, &parsed, module, meta, &ctx) {
       Ok(artifacts) => all_artifacts.extend(artifacts),
       Err(errs) => backend_errors.extend(errs),
     }
@@ -118,13 +121,30 @@ pub(crate) fn run(args: &BuildArgs, style: Style) -> ExitCode {
   ExitCode::SUCCESS
 }
 
+fn analyze_for_build(
+  file_display: &str,
+  source: &str,
+  host: &dyn Host,
+  target: &TargetId,
+  uses_extended: bool,
+) -> (Parse, kda_pact_repl::check::TargetAnalysis) {
+  if target.as_str() != TargetId::KADENA || uses_extended {
+    analyze_extended(file_display, source, host, target, ZkStdlibMode::Auto)
+  } else {
+    let check_opts = CheckOptions::for_target(target.clone()).with_zk_stdlib_mode(ZkStdlibMode::Auto);
+    let checked = analyze_with_target(file_display, source, host, None, &check_opts);
+    let parsed = parse(source, Entry::Program);
+    (parsed, checked)
+  }
+}
+
 fn resolve_and_analyze(
   args: &BuildArgs,
   file_display: &str,
   source: &str,
   host: &dyn Host,
   style: Style,
-) -> Result<(TargetId, kda_pact_repl::check::TargetAnalysis), ExitCode> {
+) -> Result<(TargetId, Parse, kda_pact_repl::check::TargetAnalysis), ExitCode> {
   let registry = TargetRegistry::with_builtins();
   let explicit_target = args.target.as_deref().map(TargetId::new).or_else(project_default_target);
   let initial_target = explicit_target.clone().unwrap_or_else(TargetId::kadena);
@@ -147,8 +167,8 @@ fn resolve_and_analyze(
     ));
   };
 
-  let mut check_opts = CheckOptions::for_target(resolved_target.clone()).with_zk_stdlib_mode(ZkStdlibMode::Auto);
-  let mut checked = analyze_with_target(file_display, source, host, None, &check_opts);
+  let uses_extended = source_uses_extended_syntax(source, Entry::Program);
+  let (mut parsed, mut checked) = analyze_for_build(file_display, source, host, &resolved_target, uses_extended);
 
   // If no target was passed on the CLI or in `pact.toml`, honor a module's
   // declared `@model [(target "...")]` when present.
@@ -161,8 +181,7 @@ fn resolve_and_analyze(
   {
     if let Some(profile) = registry.resolve(declared.as_str()) {
       resolved_target = profile.id.clone();
-      check_opts = CheckOptions::for_target(resolved_target.clone()).with_zk_stdlib_mode(ZkStdlibMode::Auto);
-      checked = analyze_with_target(file_display, source, host, None, &check_opts);
+      (parsed, checked) = analyze_for_build(file_display, source, host, &resolved_target, uses_extended);
     } else {
       let diag = TargetDiagnostic::error(
         DIAG_TARGET_INCOMPATIBLE,
@@ -199,7 +218,7 @@ fn resolve_and_analyze(
     ));
   }
 
-  Ok((resolved_target, checked))
+  Ok((resolved_target, parsed, checked))
 }
 
 fn collect_lowered_modules(checked: &kda_pact_repl::check::TargetAnalysis) -> Vec<(Arc<Module>, ModuleMeta)> {
@@ -288,12 +307,14 @@ fn emit_build_success(
 
 fn compile_module_for_target(
   target: &str,
+  source: &str,
+  parsed: &Parse,
   module: &Module,
   meta: &ModuleMeta,
   ctx: &CompileContext,
 ) -> Result<Vec<Artifact>, Vec<TargetDiagnostic>> {
   match target {
-    TargetId::KADENA => Ok(Vec::new()),
+    TargetId::KADENA => emit_kadena_module(source, parsed, module).map(|art| vec![art]),
     TargetId::KADENA_ZK => KadenaZkBackend::new().compile(module, meta, ctx),
     TargetId::MIDNIGHT => MidnightBackend::new().compile(module, meta, ctx),
     TargetId::ZK_CIRCUIT => compile_zk_circuit(module, meta),

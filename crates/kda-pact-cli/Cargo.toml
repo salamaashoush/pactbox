@@ -37,6 +37,7 @@ kda-pact-server.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-target.workspace = true
 kda-pact-target-midnight.workspace = true
+kda-pact-typecheck.workspace = true
 kda-pact-value.workspace = true
 kda-pact-verify.workspace = true
 kda-pact-vm.workspace = true

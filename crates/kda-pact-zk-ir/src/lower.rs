@@ -17,7 +17,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kda_pact_ir::{
-  Arg, Body, Builtin, ConstValue, Def, DefConst, Defun, Expr, ExprId, Form, Literal, Module, Name, NameKind, Span,
+  Arg, Body, Builtin, ConstValue, Def, DefConst, Defun, Expr, ExprId, ExtType, Form, Literal, Module, Name, NameKind,
+  Span,
 };
 use kda_pact_num::Integer;
 use kda_pact_target::{
@@ -105,7 +106,12 @@ pub fn lower_zk_module(
     .defs
     .iter()
     .filter_map(|d| match d {
-      Def::Defun(f) if meta.functions.get(f.spec.name.as_ref()).is_some_and(|m| m.is_zk) => Some(f.spec.name.as_ref()),
+      Def::Defun(f)
+        if meta.functions.get(f.spec.name.as_ref()).is_some_and(|m| m.is_zk)
+          || module.extended.circuits.contains_key(f.spec.name.as_ref()) =>
+      {
+        Some(f.spec.name.as_ref())
+      },
       _ => None,
     })
     .collect();
@@ -220,6 +226,17 @@ fn unwrap_defun_body(body: &Body) -> ExprId {
 
 fn is_zk_module(module: &ModuleName) -> bool {
   module.namespace.is_none() && module.name.as_ref() == ZK_MODULE_NAME
+}
+
+const fn ext_unsigned_bits(ty: &ExtType) -> Option<u16> {
+  match ty {
+    ExtType::U8 => Some(8),
+    ExtType::U16 => Some(16),
+    ExtType::U32 => Some(32),
+    ExtType::U64 => Some(64),
+    ExtType::U128 => Some(128),
+    _ => None,
+  }
 }
 
 fn nonneg_literal_bits(n: &Integer, max_bits: u16) -> Option<u16> {
@@ -486,13 +503,31 @@ impl<'a> Lowerer<'a> {
 
   fn alloc_param(&mut self, arg: &Arg) -> LowerVal<'a> {
     let name = arg.name.as_ref();
-    let is_witness = self.fn_meta.is_some_and(|m| m.witness_params.contains(name));
+    let entry_name = self.entry.spec.name.as_ref();
+    let is_witness = self.fn_meta.is_some_and(|m| m.witness_params.contains(name))
+      || self
+        .module
+        .extended
+        .circuits
+        .get(entry_name)
+        .is_some_and(|c| c.witness_params.iter().any(|w| w.as_ref() == name));
+    let param_ext_ty = self
+      .module
+      .extended
+      .fn_types
+      .get(entry_name)
+      .and_then(|ft| ft.params.iter().find(|(p, _)| p.as_ref() == name))
+      .and_then(|(_, ty)| ty.as_ref());
+
+    if let Some(ExtType::Vec(len, elem_ty)) = param_ext_ty {
+      return self.alloc_vec_param(name, *len, elem_ty, is_witness, &arg.span);
+    }
 
     if matches!(&arg.ty, Some(Type::List(_))) {
       self.emit_error(
         DIAG_TARGET_INCOMPATIBLE,
         format!(
-          "list parameter `{name}` is not supported as a ZK circuit entry parameter; pass fixed scalar parameters or an object schema"
+          "list parameter `{name}` is not supported as a ZK circuit entry parameter; pass fixed scalar parameters, a fixed-length `(vec N T)`, or an object schema"
         ),
         &arg.span,
       );
@@ -505,6 +540,17 @@ impl<'a> Lowerer<'a> {
       for (field, field_ty) in &schema.fields {
         let field_name = field.0.as_ref();
         let full_name = format!("{name}.{field_name}");
+        let field_priv = is_witness || schema_meta.is_some_and(|sm| sm.is_field_private(field_name));
+        let field_ext_ty = self
+          .module
+          .extended
+          .schema_field_types
+          .get(&(schema.name.name.clone(), field.0.clone()));
+        if let Some(ExtType::Vec(len, elem_ty)) = field_ext_ty {
+          let vec_val = self.alloc_vec_param(&full_name, *len, elem_ty, field_priv, &arg.span);
+          fields.insert(field_name.to_owned(), vec_val);
+          continue;
+        }
         if matches!(field_ty, Type::List(_)) {
           self.emit_error(
             DIAG_TARGET_INCOMPATIBLE,
@@ -513,9 +559,9 @@ impl<'a> Lowerer<'a> {
           );
           continue;
         }
-        let field_priv = is_witness || schema_meta.is_some_and(|sm| sm.is_field_private(field_name));
         let explicit_bits = schema_meta
           .and_then(|sm| sm.field_bits.get(field_name).copied().or(sm.default_field_bits))
+          .or_else(|| field_ext_ty.and_then(ext_unsigned_bits))
           .or_else(|| self.fn_meta.and_then(|fm| fm.field_bits.get(&full_name).copied()))
           .or_else(|| self.fn_meta.and_then(|fm| fm.default_field_bits));
         let is_bool = matches!(field_ty, Type::Prim(PrimType::Bool));
@@ -527,10 +573,75 @@ impl<'a> Lowerer<'a> {
 
     let explicit_bits = self
       .fn_meta
-      .and_then(|m| m.field_bits.get(name).copied().or(m.default_field_bits));
+      .and_then(|m| m.field_bits.get(name).copied().or(m.default_field_bits))
+      .or_else(|| param_ext_ty.and_then(ext_unsigned_bits));
     let is_bool = matches!(&arg.ty, Some(Type::Prim(PrimType::Bool)));
     let wire_info = self.alloc_input_wire(name, is_witness, explicit_bits, is_bool, &arg.span);
     LowerVal::Wire(wire_info)
+  }
+
+  fn alloc_vec_param(
+    &mut self,
+    name: &str,
+    len: u32,
+    elem_ty: &ExtType,
+    is_witness: bool,
+    span: &Span,
+  ) -> LowerVal<'a> {
+    let max_len = self.max_list_len();
+    let len_usize = usize::try_from(len).unwrap_or(usize::MAX);
+    if len_usize > max_len {
+      self.emit_unbounded(
+        format!("fixed-length vector parameter `{name}` of length {len} exceeds circuit bound {max_len}"),
+        span,
+        "increase `(circuit-bound { 'max-list-len: N })` in this function's `@model`",
+      );
+      return LowerVal::Unit;
+    }
+    if matches!(
+      elem_ty,
+      ExtType::Vec(..)
+        | ExtType::List(_)
+        | ExtType::Object(_)
+        | ExtType::AnyObject
+        | ExtType::Maybe(_)
+        | ExtType::Either(..)
+        | ExtType::JubjubPoint
+    ) {
+      self.emit_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        format!("nested or composite element type in fixed-length vector parameter `{name}` is not supported in ZK circuits"),
+        span,
+      );
+      return LowerVal::Unit;
+    }
+
+    let elem_is_bool = matches!(elem_ty, ExtType::Prim(PrimType::Bool));
+    let elem_bits = ext_unsigned_bits(elem_ty).or_else(|| {
+      self
+        .fn_meta
+        .and_then(|m| m.field_bits.get(name).copied().or(m.default_field_bits))
+    });
+
+    let mut elems = Vec::with_capacity(len_usize);
+    let mut elem_bits_vec = Vec::with_capacity(len_usize);
+    let mut elem_explicit = Vec::with_capacity(len_usize);
+    let mut elem_bool = Vec::with_capacity(len_usize);
+    for i in 0..len_usize {
+      let elem_name = format!("{name}[{i}]");
+      let info = self.alloc_input_wire(&elem_name, is_witness, elem_bits, elem_is_bool, span);
+      elems.push(info.wire);
+      elem_bits_vec.push(info.bits);
+      elem_explicit.push(info.explicit_bound);
+      elem_bool.push(info.is_bool);
+    }
+
+    LowerVal::List(ListVal {
+      list: BoundedList::all_valid(elems),
+      elem_bits: elem_bits_vec,
+      elem_explicit,
+      elem_bool,
+    })
   }
 
   fn alloc_input_wire(

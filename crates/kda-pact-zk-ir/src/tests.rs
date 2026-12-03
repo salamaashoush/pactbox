@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kda_pact_ir::{DefKind, LowerEnv, LowerError, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower};
+use kda_pact_ir::{
+  DefKind, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower_with,
+};
 use kda_pact_num::Integer;
 use kda_pact_syntax::ast::{Item, SourceFile};
-use kda_pact_syntax::{Entry, LineIndex, parse};
+use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse_with};
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_UNBOUNDED, DIAG_ZK_UNSUPPORTED_BUILTIN, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI,
   parse_module_meta,
@@ -32,7 +34,21 @@ impl TestLoader {
   }
 
   fn load_module(&mut self, file: &str, text: &str) -> Arc<Module> {
-    let parsed = parse(text, Entry::Program);
+    self.load_module_with(file, text, ParseOptions::default(), LowerOptions::default())
+  }
+
+  fn load_module_extended(&mut self, file: &str, text: &str) -> Arc<Module> {
+    self.load_module_with(file, text, ParseOptions::extended(), LowerOptions::extended())
+  }
+
+  fn load_module_with(
+    &mut self,
+    file: &str,
+    text: &str,
+    parse_opts: ParseOptions,
+    lower_opts: LowerOptions,
+  ) -> Arc<Module> {
+    let parsed = parse_with(text, Entry::Program, parse_opts);
     if let Some(err) = parsed.consensus_error() {
       panic!("syntax error in {file}: {}", err.message(text, &parsed.tokens));
     }
@@ -47,7 +63,7 @@ impl TestLoader {
     for item in SourceFile::new(text, &parsed).items() {
       match item {
         Item::Module(_) | Item::Interface(_) | Item::Use(_) => {
-          let lowered = match lower(item, source, self) {
+          let lowered = match lower_with(item, source, self, lower_opts) {
             Ok(l) => l,
             Err(err) => panic!("lowering error in {file}: {err}"),
           };
@@ -948,4 +964,125 @@ fn m2_list_param_and_l3_ambiguous_merkle_depth_rejected() {
     d_tree.iter().any(|d| d.code == DIAG_TARGET_INCOMPATIBLE),
     "got {d_tree:?}"
   );
+}
+
+#[test]
+fn extended_defcircuit_u64_and_vec_auto_range_checks_without_model_field_bits() {
+  let src = r#"
+    (module ext-circuit GOV
+      (defcap GOV () true)
+
+      (defcircuit check-budget:u64 (limit:u64 (witness items:(vec 4 u32)))
+        (let ((total (fold (lambda (acc x) (+ acc x)) 0 items)))
+          (enforce (<= total limit) "budget exceeded")
+          (enforce (= (length items) 4) "fixed length")
+          (- limit total)))
+    )
+  "#;
+  let mut loader = TestLoader::with_zk();
+  let module = loader.load_module_extended("ext_circuit.pact", src);
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "unexpected meta diagnostics: {meta_diags:?}");
+
+  let circuits = match lower_zk_module(&module, &meta, FieldKind::Bn254Fr) {
+    Ok(c) => c,
+    Err(diags) => panic!("extended defcircuit lowering failed: {diags:?}"),
+  };
+  let Some(circuit) = circuits.get("check-budget") else {
+    panic!("missing lowered `check-budget` circuit");
+  };
+
+  // Public input `limit` has automatic 64-bit range check; 4 witness elements have automatic 32-bit range checks.
+  assert_eq!(circuit.public_inputs.len(), 1);
+  assert_eq!(circuit.public_inputs[0].name, "limit");
+  assert_eq!(circuit.public_inputs[0].bits, Some(64));
+
+  assert_eq!(circuit.witnesses.len(), 4);
+  for (idx, wit) in circuit.witnesses.iter().enumerate() {
+    assert_eq!(wit.name, format!("items[{idx}]"));
+    assert_eq!(wit.bits, Some(32));
+  }
+
+  let limit_wire = circuit.public_inputs[0].wire;
+  assert!(
+    circuit
+      .gates
+      .iter()
+      .any(|g| matches!(g, Gate::RangeCheck { x, bits: 64 } if *x == limit_wire)),
+    "missing automatic 64-bit RangeCheck gate for u64 param `limit`"
+  );
+  for wit in &circuit.witnesses {
+    assert!(
+      circuit
+        .gates
+        .iter()
+        .any(|g| matches!(g, Gate::RangeCheck { x, bits: 32 } if *x == wit.wire)),
+      "missing automatic 32-bit RangeCheck gate for witness `{}`",
+      wit.name
+    );
+  }
+
+  // Valid inputs satisfy both witness evaluation and R1CS.
+  let pub_ok = ints(&[("limit", 100)]);
+  let wit_ok = ints(&[("items[0]", 10), ("items[1]", 20), ("items[2]", 30), ("items[3]", 15)]);
+  let Ok((r1cs, witness)) = synthesize_r1cs_witness(circuit, &pub_ok, &wit_ok) else {
+    panic!("R1CS synthesis failed for valid ext-circuit inputs");
+  };
+  assert!(check_r1cs_satisfied(&r1cs, &witness).is_ok());
+  assert_eq!(witness[circuit.outputs[0].index()], Integer::from(25));
+
+  // Out-of-range u32 element (2^32) MUST fail RangeCheck.
+  let wit_overflow = ints(&[
+    ("items[0]", 4_294_967_296),
+    ("items[1]", 0),
+    ("items[2]", 0),
+    ("items[3]", 0),
+  ]);
+  let pub_big = ints(&[("limit", 5_000_000_000)]);
+  let err = circuit.evaluate_witness(&pub_big, &wit_overflow);
+  assert!(
+    matches!(err, Err(ZkIrError::RangeCheckFailed { bits: 32, .. })),
+    "expected 32-bit RangeCheckFailed, got {err:?}"
+  );
+}
+
+#[test]
+fn extended_schema_fields_auto_range_check_without_meta_or_model() {
+  let src = r#"
+    (module ext-schema GOV
+      (defcap GOV () true)
+
+      (defschema packet
+        tag:u16
+        lanes:(vec 2 u8))
+
+      (defcircuit sum-packet:u64 (p:object{packet})
+        (+ (at "tag" p) (+ (at 0 (at "lanes" p)) (at 1 (at "lanes" p)))))
+    )
+  "#;
+  let mut loader = TestLoader::with_zk();
+  let module = loader.load_module_extended("ext_schema.pact", src);
+  // Even with empty ModuleMeta (no parse_module_meta), module.extended drives range checks directly.
+  let circuit = match lower_function(&module, &kda_pact_target::ModuleMeta::default(), "sum-packet", FieldKind::Bn254Fr)
+  {
+    Ok(c) => c,
+    Err(diags) => panic!("lowering extended schema circuit failed: {diags:?}"),
+  };
+
+  assert!(
+    circuit.gates.iter().any(|g| matches!(g, Gate::RangeCheck { bits: 16, .. })),
+    "expected automatic 16-bit RangeCheck for u16 schema field"
+  );
+  let u8_checks = circuit
+    .gates
+    .iter()
+    .filter(|g| matches!(g, Gate::RangeCheck { bits: 8, .. }))
+    .count();
+  assert_eq!(u8_checks, 2, "expected 2 automatic 8-bit RangeCheck gates for (vec 2 u8)");
+
+  let pub_vals = ints(&[("p.tag", 300), ("p.lanes[0]", 10), ("p.lanes[1]", 20)]);
+  let Ok(outputs) = circuit.evaluate_witness(&pub_vals, &BTreeMap::new()) else {
+    panic!("evaluation failed for valid schema inputs");
+  };
+  assert_eq!(outputs, vec![Integer::from(330)]);
 }

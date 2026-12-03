@@ -12,10 +12,12 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use kda_pact_ir::{DefKind, LowerEnv, LowerError, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower};
+use kda_pact_ir::{
+  DefKind, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower_with,
+};
 use kda_pact_num::Integer;
 use kda_pact_syntax::ast::{Item, SourceFile};
-use kda_pact_syntax::{Entry, LineIndex, parse};
+use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse_with};
 use kda_pact_target::{
   Artifact, ArtifactContent, CompileContext, DiagnosticSeverity, ModuleMeta, TargetBackend, TargetDiagnostic,
   TargetProfile, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, ZkSystem, analyze_taint, kadena_zk_profile, parse_module_meta,
@@ -49,12 +51,27 @@ struct MemoryLowerEnv {
 impl MemoryLowerEnv {
   fn with_zk_stdlib() -> Result<Self, String> {
     let mut env = Self::default();
-    let _ = env.load_source(ZK_VIRTUAL_URI, ZK_MODULE_SOURCE)?;
+    let _ = env.load_source_with(
+      ZK_VIRTUAL_URI,
+      ZK_MODULE_SOURCE,
+      ParseOptions::default(),
+      LowerOptions::default(),
+    )?;
     Ok(env)
   }
 
   fn load_source(&mut self, file_name: &str, text: &str) -> Result<Option<Arc<Module>>, String> {
-    let parsed = parse(text, Entry::Program);
+    self.load_source_with(file_name, text, ParseOptions::extended(), LowerOptions::extended())
+  }
+
+  fn load_source_with(
+    &mut self,
+    file_name: &str,
+    text: &str,
+    parse_opts: ParseOptions,
+    lower_opts: LowerOptions,
+  ) -> Result<Option<Arc<Module>>, String> {
+    let parsed = parse_with(text, Entry::Program, parse_opts);
     if let Some(err) = parsed.consensus_error() {
       return Err(format!("syntax error: {}", err.message(text, &parsed.tokens)));
     }
@@ -71,7 +88,8 @@ impl MemoryLowerEnv {
     for item in SourceFile::new(text, &parsed).items() {
       match item {
         Item::Module(_) | Item::Interface(_) | Item::Use(_) => {
-          let lowered = lower(item, source, self).map_err(|err| format!("lowering error: {err}"))?;
+          let lowered =
+            lower_with(item, source, self, lower_opts).map_err(|err| format!("lowering error: {err}"))?;
           match lowered.top_level {
             TopLevel::Module(module) => {
               let module = Arc::new(module);
@@ -914,5 +932,82 @@ mod tests {
 
     let forged_output_json = format!(r#"["{commitment}","0"]"#);
     assert_eq!(prover.verify_proof(&proof_bytes, &forged_output_json), Ok(false));
+  }
+
+  #[test]
+  fn extended_sugared_contracts_compile_for_midnight_and_kadena_zk() {
+    let midnight_sugared = r#"
+      (module sugared-counter GOVERNANCE
+        @model [(target 'midnight) (zk-system 'midnight-plonk)]
+
+        (defcap GOVERNANCE () true)
+
+        (defledger tally:counter)
+        (defledger admin:(cell u64))
+
+        (definit (initial:u64)
+          (ledger.set admin initial)
+          (ledger.inc tally 1))
+
+        (defcircuit bump:bool (limit:u64 (witness delta:u64))
+          (enforce (<= delta limit) "delta exceeds limit")
+          (zk.checkpoint)
+          (let ((pub-delta (zk.disclose delta)))
+            (ledger.inc tally pub-delta)
+            true))
+      )
+    "#;
+
+    let mid_raw = match compile_midnight(midnight_sugared) {
+      Ok(json) => json,
+      Err(err) => panic!("compile_midnight failed on sugared contract: {err}"),
+    };
+    let mid_json: JsonValue = match serde_json::from_str(&mid_raw) {
+      Ok(v) => v,
+      Err(err) => panic!("invalid JSON from compile_midnight: {err}"),
+    };
+    assert_eq!(mid_json["module_name"], "sugared-counter");
+    assert!(mid_json["stats"]["circuits"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(mid_json["stats"]["ledger_fields"], 2);
+
+    let kadena_zk_sugared = r#"
+      (module sugared-zk GOVERNANCE
+        @model [(target "kadena-zk") (zk-system "groth16-bn254")]
+
+        (defcap GOVERNANCE () true)
+
+        (defledger tally:counter)
+
+        (definit (start:u64)
+          (ledger.inc tally start))
+
+        (defcircuit prove-sum:u64 (limit:u64 (witness secret:u64 bonus:u64))
+          (let ((total (+ secret bonus)))
+            (enforce (<= total limit) "exceeds limit")
+            (zk.disclose (- limit total))))
+      )
+    "#;
+
+    let zk_raw = match compile_kadena_zk(kadena_zk_sugared) {
+      Ok(json) => json,
+      Err(err) => panic!("compile_kadena_zk failed on sugared contract: {err}"),
+    };
+    let zk_json: JsonValue = match serde_json::from_str(&zk_raw) {
+      Ok(v) => v,
+      Err(err) => panic!("invalid JSON from compile_kadena_zk: {err}"),
+    };
+    assert_eq!(zk_json["module_name"], "sugared-zk");
+    let Some(circuits) = zk_json["circuits"].as_array() else {
+      panic!("expected circuits array in compile_kadena_zk output");
+    };
+    assert_eq!(circuits.len(), 1);
+    assert_eq!(circuits[0]["name"], "prove-sum");
+    assert_eq!(circuits[0]["public_inputs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(circuits[0]["witnesses"].as_array().map(Vec::len), Some(2));
+    assert!(
+      circuits[0]["verifier_pact"]
+        .as_str()
+        .is_some_and(|s| s.contains("pairing-check"))
+    );
   }
 }

@@ -3542,6 +3542,7 @@ dependencies = [
  "kda-pact-syntax",
  "kda-pact-target",
  "kda-pact-target-midnight",
+ "kda-pact-typecheck",
  "kda-pact-value",
  "kda-pact-verify",
  "kda-pact-vm",

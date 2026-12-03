@@ -11,7 +11,7 @@ use kda_pact_crypto::{decode_base16, decode_base64url, encode_base16};
 use kda_pact_ir::{Def, Module, ModuleData};
 use kda_pact_num::Integer;
 use kda_pact_packages::PackageHost;
-use kda_pact_repl::check::{CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_with_target};
+use kda_pact_repl::check::{Disk, Host, Severity, ZkStdlibMode};
 use kda_pact_target::{ModuleMeta, TargetDiagnostic, TargetId};
 use kda_pact_value::ModuleName;
 use kda_pact_verify::ff_audit::{AuditError, AuditOutcome, try_emit_uniqueness_smtlib};
@@ -26,6 +26,7 @@ use kda_pact_zk_kadena::{
 use serde_json::{Value, json};
 
 use crate::check::{format_target_diagnostic, human};
+use crate::extended_check::analyze_extended;
 use crate::style::Style;
 
 #[derive(Subcommand)]
@@ -169,8 +170,7 @@ fn load_circuits(file: &Path, fn_filter: Option<&str>, style: Style) -> Result<V
     },
   };
   let host: &dyn Host = packages.as_ref().map_or(&Disk, |p| p);
-  let opts = CheckOptions::for_target(TargetId::kadena_zk()).with_zk_stdlib_mode(ZkStdlibMode::Enabled);
-  let checked = analyze_with_target(&file_display, &source, host, None, &opts);
+  let (_, checked) = analyze_extended(&file_display, &source, host, &TargetId::kadena_zk(), ZkStdlibMode::Enabled);
 
   if checked
     .analysis
