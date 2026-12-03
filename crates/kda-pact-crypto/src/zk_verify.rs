@@ -1,0 +1,540 @@
+//! Pure-`ark-bn254` Groth16 BN254 proof verification for Chainweb's ZK
+//! verifier plugins.
+//!
+//! Verification uses `Bn254::multi_pairing` directly on compressed BN254
+//! points deserialized with [`CanonicalDeserialize::deserialize_compressed`],
+//! which enforces both curve membership and prime-order subgroup checks on
+//! every G1 and G2 point.
+
+use std::fmt;
+use std::sync::LazyLock;
+
+use ark_bn254::{Bn254, Fq12, Fr, G1Affine, G1Projective, G2Affine};
+use ark_ec::pairing::Pairing;
+use ark_ec::{AffineRepr, CurveGroup};
+use ark_ff::{One, PrimeField};
+use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+use num_bigint::{BigInt, BigUint, Sign};
+
+use crate::hash::PactHash;
+
+/// Compressed BN254 G1 point size in bytes.
+pub const G1_COMPRESSED_SIZE: usize = 32;
+/// Compressed BN254 G2 point size in bytes.
+pub const G2_COMPRESSED_SIZE: usize = 64;
+/// Serialized Groth16 BN254 proof size in bytes (`A: G1`, `B: G2`, `C: G1`).
+pub const GROTH16_PROOF_SIZE: usize = G1_COMPRESSED_SIZE + G2_COMPRESSED_SIZE + G1_COMPRESSED_SIZE;
+/// Fixed header size of a serialized verifying key (`alpha1`, `beta2`,
+/// `gamma2`, `delta2`, and little-endian `u32` `ic_len`).
+const VK_HEADER_SIZE: usize = G1_COMPRESSED_SIZE + 3 * G2_COMPRESSED_SIZE + 4;
+
+static BN254_FR_MODULUS: LazyLock<BigUint> = LazyLock::new(|| Fr::MODULUS.into());
+
+/// Errors returned when decoding or validating Groth16 BN254 verification inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ZkVerifyError {
+  /// A verifying key or proof byte slice is malformed, truncated, has trailing
+  /// bytes, or contains a point not on the curve or outside the prime-order subgroup.
+  InvalidEncoding,
+  /// A required non-identity point (`alpha1`, `beta2`, `gamma2`, `delta2`,
+  /// `a`, `b`, or `c`) is the point at infinity.
+  PointAtInfinity,
+  /// A public input is negative or `>= BN254_FR` (non-canonical scalar field element).
+  NonCanonicalPublicInput { index: usize },
+  /// `vk.ic.len()` does not equal `public_inputs.len() + 1`.
+  PublicInputCountMismatch { expected: usize, actual: usize },
+}
+
+impl fmt::Display for ZkVerifyError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::InvalidEncoding => f.write_str("invalid Groth16 BN254 encoding"),
+      Self::PointAtInfinity => f.write_str("unexpected point at infinity in Groth16 BN254 inputs"),
+      Self::NonCanonicalPublicInput { index } => {
+        write!(
+          f,
+          "public input at index {index} is outside canonical BN254 scalar field"
+        )
+      },
+      Self::PublicInputCountMismatch { expected, actual } => {
+        write!(f, "public input count mismatch: expected {expected}, got {actual}")
+      },
+    }
+  }
+}
+
+impl std::error::Error for ZkVerifyError {}
+
+/// A Groth16 BN254 verifying key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Groth16VerifyingKey {
+  pub alpha1: G1Affine,
+  pub beta2: G2Affine,
+  pub gamma2: G2Affine,
+  pub delta2: G2Affine,
+  pub ic: Vec<G1Affine>,
+}
+
+impl Groth16VerifyingKey {
+  /// Serializes the verifying key in canonical compressed layout:
+  /// `alpha1 (32) || beta2 (64) || gamma2 (64) || delta2 (64) || ic_len (u32 LE) || ic[0..] (32 each)`.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ZkVerifyError::InvalidEncoding`] if `ic` is empty or exceeds `u32::MAX` entries,
+  /// or if point compression fails.
+  pub fn to_bytes(&self) -> Result<Vec<u8>, ZkVerifyError> {
+    if self.ic.is_empty() {
+      return Err(ZkVerifyError::InvalidEncoding);
+    }
+    let ic_len = u32::try_from(self.ic.len()).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    let total = VK_HEADER_SIZE
+      .checked_add(
+        self
+          .ic
+          .len()
+          .checked_mul(G1_COMPRESSED_SIZE)
+          .ok_or(ZkVerifyError::InvalidEncoding)?,
+      )
+      .ok_or(ZkVerifyError::InvalidEncoding)?;
+    let mut out = Vec::with_capacity(total);
+    self
+      .alpha1
+      .serialize_compressed(&mut out)
+      .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    self
+      .beta2
+      .serialize_compressed(&mut out)
+      .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    self
+      .gamma2
+      .serialize_compressed(&mut out)
+      .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    self
+      .delta2
+      .serialize_compressed(&mut out)
+      .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    out.extend_from_slice(&ic_len.to_le_bytes());
+    for point in &self.ic {
+      point
+        .serialize_compressed(&mut out)
+        .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    }
+    Ok(out)
+  }
+
+  /// Deserializes and validates a verifying key from compressed bytes.
+  ///
+  /// Enforces curve membership and prime-order subgroup checks on every point,
+  /// rejects trailing bytes, and rejects the point at infinity for `alpha1`,
+  /// `beta2`, `gamma2`, and `delta2`.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ZkVerifyError::InvalidEncoding`] on malformed bytes or invalid
+  /// curve/subgroup points, or [`ZkVerifyError::PointAtInfinity`] if any of
+  /// `alpha1`, `beta2`, `gamma2`, or `delta2` is the identity point.
+  pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkVerifyError> {
+    if bytes.len() < VK_HEADER_SIZE {
+      return Err(ZkVerifyError::InvalidEncoding);
+    }
+    let ic_len_bytes: [u8; 4] = bytes[VK_HEADER_SIZE - 4..VK_HEADER_SIZE]
+      .try_into()
+      .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    let ic_len = usize::try_from(u32::from_le_bytes(ic_len_bytes)).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    if ic_len == 0 {
+      return Err(ZkVerifyError::InvalidEncoding);
+    }
+    let expected_len = ic_len
+      .checked_mul(G1_COMPRESSED_SIZE)
+      .and_then(|n| n.checked_add(VK_HEADER_SIZE))
+      .ok_or(ZkVerifyError::InvalidEncoding)?;
+    if bytes.len() != expected_len {
+      return Err(ZkVerifyError::InvalidEncoding);
+    }
+
+    let mut reader = &bytes[..VK_HEADER_SIZE - 4];
+    let alpha1 = G1Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    let beta2 = G2Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    let gamma2 = G2Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    let delta2 = G2Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+
+    if !reader.is_empty() {
+      return Err(ZkVerifyError::InvalidEncoding);
+    }
+    if alpha1.is_zero() || beta2.is_zero() || gamma2.is_zero() || delta2.is_zero() {
+      return Err(ZkVerifyError::PointAtInfinity);
+    }
+
+    let mut ic_reader = &bytes[VK_HEADER_SIZE..];
+    let mut ic = Vec::with_capacity(ic_len);
+    for _ in 0..ic_len {
+      let point = G1Affine::deserialize_compressed(&mut ic_reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+      ic.push(point);
+    }
+
+    if !ic_reader.is_empty() {
+      return Err(ZkVerifyError::InvalidEncoding);
+    }
+
+    Ok(Self {
+      alpha1,
+      beta2,
+      gamma2,
+      delta2,
+      ic,
+    })
+  }
+}
+
+/// A Groth16 BN254 proof `(A, B, C)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Groth16Proof {
+  pub a: G1Affine,
+  pub b: G2Affine,
+  pub c: G1Affine,
+}
+
+impl Groth16Proof {
+  /// Serializes the proof in canonical compressed layout:
+  /// `a (32) || b (64) || c (32)` (128 bytes total).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ZkVerifyError::InvalidEncoding`] if point compression fails.
+  pub fn to_bytes(self) -> Result<Vec<u8>, ZkVerifyError> {
+    let mut out = Vec::with_capacity(GROTH16_PROOF_SIZE);
+    self
+      .a
+      .serialize_compressed(&mut out)
+      .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    self
+      .b
+      .serialize_compressed(&mut out)
+      .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    self
+      .c
+      .serialize_compressed(&mut out)
+      .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    Ok(out)
+  }
+
+  /// Deserializes and validates a proof from 128 compressed bytes.
+  ///
+  /// Enforces curve membership and prime-order subgroup checks on `a`, `b`,
+  /// and `c`, rejects trailing bytes, and rejects the point at infinity.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ZkVerifyError::InvalidEncoding`] on malformed bytes or invalid
+  /// curve/subgroup points, or [`ZkVerifyError::PointAtInfinity`] if any of
+  /// `a`, `b`, or `c` is the identity point.
+  pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkVerifyError> {
+    if bytes.len() != GROTH16_PROOF_SIZE {
+      return Err(ZkVerifyError::InvalidEncoding);
+    }
+    let mut reader = bytes;
+    let a = G1Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    let b = G2Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+    let c = G1Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+
+    if a.is_zero() || b.is_zero() || c.is_zero() {
+      return Err(ZkVerifyError::PointAtInfinity);
+    }
+    if !reader.is_empty() {
+      return Err(ZkVerifyError::InvalidEncoding);
+    }
+
+    Ok(Self { a, b, c })
+  }
+}
+
+/// Returns the canonical Pact hash (unpadded base64url Blake2b-256) of a
+/// serialized verifying key.
+#[must_use]
+pub fn vk_hash(vk_bytes: &[u8]) -> String {
+  PactHash::of(vk_bytes).to_text()
+}
+
+/// Converts a `BigInt` public input to a BN254 scalar field element, enforcing
+/// canonical range `0 <= x < BN254_FR` to prevent `input + r` aliasing.
+fn canonical_public_input(x: &BigInt, index: usize) -> Result<Fr, ZkVerifyError> {
+  if x.sign() == Sign::Minus {
+    return Err(ZkVerifyError::NonCanonicalPublicInput { index });
+  }
+  let mag = x.magnitude();
+  if mag >= &*BN254_FR_MODULUS {
+    return Err(ZkVerifyError::NonCanonicalPublicInput { index });
+  }
+  Ok(Fr::from_le_bytes_mod_order(&mag.to_bytes_le()))
+}
+
+/// Verifies a Groth16 BN254 proof against a verifying key and public inputs.
+///
+/// Checks:
+/// 1. Valid compressed curve and prime-order subgroup points for the verifying
+///    key and proof, rejecting point at infinity on `alpha1`, `beta2`,
+///    `gamma2`, `delta2`, `a`, `b`, and `c`.
+/// 2. `vk.ic.len() == public_inputs.len() + 1`.
+/// 3. Canonical scalar range `0 <= x < BN254_FR` for every public input.
+/// 4. Pairing equation `e(A, B) * e(-alpha1, beta2) * e(-vk_x, gamma2) * e(-C, delta2) == 1`.
+///
+/// # Errors
+///
+/// Returns [`ZkVerifyError`] if decoding fails, a required point is at
+/// infinity, the public input count mismatches `vk.ic`, or any public input
+/// is non-canonical.
+pub fn verify_groth16_bn254(
+  vk_bytes: &[u8],
+  proof_bytes: &[u8],
+  public_inputs: &[BigInt],
+) -> Result<bool, ZkVerifyError> {
+  let vk = Groth16VerifyingKey::from_bytes(vk_bytes)?;
+  let proof = Groth16Proof::from_bytes(proof_bytes)?;
+  verify_groth16_bn254_parsed(&vk, &proof, public_inputs)
+}
+
+/// Verifies a pre-decoded Groth16 BN254 verifying key and proof against
+/// canonical public inputs.
+///
+/// # Errors
+///
+/// Returns [`ZkVerifyError`] if a required point is at infinity, the public
+/// input count mismatches `vk.ic`, or any public input is non-canonical.
+pub fn verify_groth16_bn254_parsed(
+  vk: &Groth16VerifyingKey,
+  proof: &Groth16Proof,
+  public_inputs: &[BigInt],
+) -> Result<bool, ZkVerifyError> {
+  if vk.alpha1.is_zero()
+    || vk.beta2.is_zero()
+    || vk.gamma2.is_zero()
+    || vk.delta2.is_zero()
+    || proof.a.is_zero()
+    || proof.b.is_zero()
+    || proof.c.is_zero()
+  {
+    return Err(ZkVerifyError::PointAtInfinity);
+  }
+
+  let expected_inputs = vk.ic.len().checked_sub(1).ok_or(ZkVerifyError::InvalidEncoding)?;
+  if public_inputs.len() != expected_inputs {
+    return Err(ZkVerifyError::PublicInputCountMismatch {
+      expected: expected_inputs,
+      actual: public_inputs.len(),
+    });
+  }
+
+  let mut vk_x = G1Projective::from(vk.ic[0]);
+  for (index, (input, ic_point)) in public_inputs.iter().zip(&vk.ic[1..]).enumerate() {
+    let scalar = canonical_public_input(input, index)?;
+    vk_x += *ic_point * scalar;
+  }
+  let vk_x = vk_x.into_affine();
+
+  let pairing = Bn254::multi_pairing(
+    [proof.a, -vk.alpha1, -vk_x, -proof.c],
+    [proof.b, vk.beta2, vk.gamma2, vk.delta2],
+  );
+  Ok(pairing.0 == Fq12::one())
+}
+
+#[cfg(test)]
+mod tests {
+  use ark_ec::CurveGroup;
+  use ark_ff::Field;
+
+  use super::*;
+
+  /// Generates an algebraically valid Groth16 BN254 `(vk, proof)` for
+  /// `public_inputs` using deterministic trapdoor scalars `(alpha, beta, gamma, delta)`.
+  fn generate_trapdoor_proof(public_inputs: &[u64]) -> (Groth16VerifyingKey, Groth16Proof, Vec<BigInt>) {
+    let g1 = G1Projective::from(G1Affine::generator());
+    let g2 = G2Affine::generator().into_group();
+
+    let alpha = Fr::from(7u64);
+    let beta = Fr::from(11u64);
+    let gamma = Fr::from(13u64);
+    let delta = Fr::from(17u64);
+
+    let Some(gamma_inv) = gamma.inverse() else {
+      panic!("gamma is non-zero");
+    };
+    let Some(delta_inv) = delta.inverse() else {
+      panic!("delta is non-zero");
+    };
+
+    // Deterministic non-zero IC coefficients u_0, u_1, ..., u_l.
+    let u_coeffs: Vec<Fr> = (0..=public_inputs.len())
+      .map(|i| Fr::from(u64::try_from(i).unwrap_or(0) * 19 + 23))
+      .collect();
+    let ic: Vec<G1Affine> = u_coeffs.iter().map(|u| (g1 * (*u * gamma_inv)).into_affine()).collect();
+
+    let mut ic_eval = u_coeffs[0];
+    for (&x, u) in public_inputs.iter().zip(&u_coeffs[1..]) {
+      ic_eval += *u * Fr::from(x);
+    }
+
+    let a_scalar = alpha + Fr::from(29u64) * delta;
+    let b_scalar = beta + Fr::from(31u64) * delta;
+    let c_scalar = (a_scalar * b_scalar - alpha * beta - ic_eval) * delta_inv;
+
+    let vk = Groth16VerifyingKey {
+      alpha1: (g1 * alpha).into_affine(),
+      beta2: (g2 * beta).into_affine(),
+      gamma2: (g2 * gamma).into_affine(),
+      delta2: (g2 * delta).into_affine(),
+      ic,
+    };
+    let proof = Groth16Proof {
+      a: (g1 * a_scalar).into_affine(),
+      b: (g2 * b_scalar).into_affine(),
+      c: (g1 * c_scalar).into_affine(),
+    };
+    let inputs = public_inputs.iter().map(|&x| BigInt::from(x)).collect();
+    (vk, proof, inputs)
+  }
+
+  #[test]
+  fn verifies_valid_groth16_bn254_proof() {
+    let (vk, proof, inputs) = generate_trapdoor_proof(&[42, 1337]);
+    let Ok(vk_bytes) = vk.to_bytes() else {
+      panic!("vk serialization failed");
+    };
+    let Ok(proof_bytes) = proof.to_bytes() else {
+      panic!("proof serialization failed");
+    };
+
+    assert_eq!(verify_groth16_bn254(&vk_bytes, &proof_bytes, &inputs), Ok(true));
+    assert_eq!(vk_hash(&vk_bytes), PactHash::of(&vk_bytes).to_text());
+
+    let large_inputs: Vec<u64> = (1..=30).collect();
+    let (large_vk, large_proof, large_big) = generate_trapdoor_proof(&large_inputs);
+    let Ok(large_vk_bytes) = large_vk.to_bytes() else {
+      panic!("large vk serialization failed");
+    };
+    let Ok(large_proof_bytes) = large_proof.to_bytes() else {
+      panic!("large proof serialization failed");
+    };
+    assert_eq!(
+      verify_groth16_bn254(&large_vk_bytes, &large_proof_bytes, &large_big),
+      Ok(true)
+    );
+  }
+
+  #[test]
+  fn rejects_tampered_public_input() {
+    let (vk, proof, mut inputs) = generate_trapdoor_proof(&[42, 1337]);
+    let Ok(vk_bytes) = vk.to_bytes() else {
+      panic!("vk serialization failed");
+    };
+    let Ok(proof_bytes) = proof.to_bytes() else {
+      panic!("proof serialization failed");
+    };
+
+    inputs[1] = BigInt::from(1338u64);
+    assert_eq!(verify_groth16_bn254(&vk_bytes, &proof_bytes, &inputs), Ok(false));
+  }
+
+  #[test]
+  fn rejects_public_input_modulus_aliasing_and_negative() {
+    let (vk, proof, inputs) = generate_trapdoor_proof(&[42, 1337]);
+    let Ok(vk_bytes) = vk.to_bytes() else {
+      panic!("vk serialization failed");
+    };
+    let Ok(proof_bytes) = proof.to_bytes() else {
+      panic!("proof serialization failed");
+    };
+
+    // input + BN254_FR would alias modulo r if unvalidated!
+    let modulus = BigInt::from(BN254_FR_MODULUS.clone());
+    let aliased = vec![&inputs[0] + &modulus, inputs[1].clone()];
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &proof_bytes, &aliased),
+      Err(ZkVerifyError::NonCanonicalPublicInput { index: 0 })
+    );
+
+    // Exact modulus itself must also be rejected.
+    let exact_modulus = vec![inputs[0].clone(), modulus];
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &proof_bytes, &exact_modulus),
+      Err(ZkVerifyError::NonCanonicalPublicInput { index: 1 })
+    );
+
+    // Negative input must be rejected.
+    let negative = vec![BigInt::from(-1i64), inputs[1].clone()];
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &proof_bytes, &negative),
+      Err(ZkVerifyError::NonCanonicalPublicInput { index: 0 })
+    );
+  }
+
+  #[test]
+  fn rejects_ic_length_mismatch_and_point_at_infinity() {
+    let (vk, proof, inputs) = generate_trapdoor_proof(&[42, 1337]);
+    let Ok(vk_bytes) = vk.to_bytes() else {
+      panic!("vk serialization failed");
+    };
+    let Ok(proof_bytes) = proof.to_bytes() else {
+      panic!("proof serialization failed");
+    };
+
+    // Too few / too many public inputs.
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &proof_bytes, &inputs[..1]),
+      Err(ZkVerifyError::PublicInputCountMismatch { expected: 2, actual: 1 })
+    );
+    let mut too_many = inputs.clone();
+    too_many.push(BigInt::from(0u64));
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &proof_bytes, &too_many),
+      Err(ZkVerifyError::PublicInputCountMismatch { expected: 2, actual: 3 })
+    );
+
+    // Proof points at infinity rejected on deserialization.
+    let infinity_g1_proof = Groth16Proof {
+      a: G1Affine::zero(),
+      ..proof
+    };
+    let Ok(infinity_g1_bytes) = infinity_g1_proof.to_bytes() else {
+      panic!("zero-a proof serialization failed");
+    };
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &infinity_g1_bytes, &inputs),
+      Err(ZkVerifyError::PointAtInfinity)
+    );
+
+    let infinity_g2_proof = Groth16Proof {
+      b: G2Affine::zero(),
+      ..proof
+    };
+    let Ok(infinity_g2_bytes) = infinity_g2_proof.to_bytes() else {
+      panic!("zero-b proof serialization failed");
+    };
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &infinity_g2_bytes, &inputs),
+      Err(ZkVerifyError::PointAtInfinity)
+    );
+
+    // VK points at infinity rejected on deserialization.
+    let bad_vk = Groth16VerifyingKey {
+      alpha1: G1Affine::zero(),
+      ..vk.clone()
+    };
+    let Ok(bad_vk_bytes) = bad_vk.to_bytes() else {
+      panic!("bad vk serialization failed");
+    };
+    assert_eq!(
+      verify_groth16_bn254(&bad_vk_bytes, &proof_bytes, &inputs),
+      Err(ZkVerifyError::PointAtInfinity)
+    );
+
+    // Trailing bytes rejected.
+    let mut trailing = proof_bytes.clone();
+    trailing.push(0);
+    assert_eq!(
+      verify_groth16_bn254(&vk_bytes, &trailing, &inputs),
+      Err(ZkVerifyError::InvalidEncoding)
+    );
+  }
+}

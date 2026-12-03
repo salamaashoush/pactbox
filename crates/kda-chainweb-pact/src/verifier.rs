@@ -13,9 +13,10 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use kda_pact_api::Verifier;
+use kda_pact_crypto::zk_verify::{verify_groth16_bn254, vk_hash};
 use kda_pact_crypto::{
-  decode_base16, decode_base64url, encode_base16, encode_base64url, keccak256, secp256k1_recover, secp256k1_verify,
-  sha3_256,
+  decode_base16, decode_base64, decode_base64url, encode_base16, encode_base64url, keccak256, secp256k1_recover,
+  secp256k1_verify, sha3_256,
 };
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::json::Json;
@@ -68,6 +69,7 @@ pub(crate) fn run(verifiers: &[Verifier], plugins: &[&str], remaining_milli: u64
         "allow" => allow(&mut meter, v)?,
         "hyperlane_v3_message" => hyperlane_message(&mut meter, v)?,
         "signed_list" => signed_list(&mut meter, v)?,
+        "zk_groth16_bn254_v1" => zk_groth16_bn254(&mut meter, v)?,
         _ => return Err(format!("verifier does not exist: {name}")),
       }
     }
@@ -524,6 +526,184 @@ fn hyperlane_message(meter: &mut Meter, v: &Verifier) -> Result<(), String> {
   Ok(())
 }
 
+const ZK_GROTH16_MAX_VK_BYTES: usize = 64 * 1024;
+const ZK_GROTH16_MAX_PROOF_BYTES: usize = 4 * 1024;
+const ZK_GROTH16_MAX_VK_B64_LEN: usize = ZK_GROTH16_MAX_VK_BYTES.div_ceil(3) * 4;
+const ZK_GROTH16_MAX_PROOF_B64_LEN: usize = ZK_GROTH16_MAX_PROOF_BYTES.div_ceil(3) * 4;
+const ZK_GROTH16_MAX_PUBLIC_INPUTS: usize = 2048;
+const ZK_GROTH16_BASE_GAS: u64 = 500;
+const ZK_GROTH16_PER_INPUT_GAS: u64 = 25;
+const ZK_GROTH16_PER_KB_GAS: u64 = 20;
+
+fn decode_zk_base64(text: &str, max_b64: usize, max_bytes: usize, label: &str) -> Result<Vec<u8>, String> {
+  if text.len() > max_b64 {
+    return Err(format!("{label} exceeds maximum size of {max_bytes} bytes"));
+  }
+  let bytes = decode_base64url(text.as_bytes())
+    .or_else(|_| decode_base64(text.as_bytes()))
+    .map_err(|_| format!("Invalid base64 encoding for {label}"))?;
+  if bytes.len() > max_bytes {
+    return Err(format!("{label} exceeds maximum size of {max_bytes} bytes"));
+  }
+  if bytes.is_empty() {
+    return Err(format!("{label} must not be empty"));
+  }
+  Ok(bytes)
+}
+
+fn parse_zk_json_int(j: &Json) -> Option<Integer> {
+  match j {
+    Json::Number(n) => Integer::parse(n),
+    Json::Object(m) if m.len() == 1 => match m.get("int")? {
+      Json::Number(n) => Integer::parse(n),
+      Json::String(s) => Integer::parse(s),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+struct ZkProofPayload {
+  vk_bytes: Vec<u8>,
+  proof_bytes: Vec<u8>,
+  public_inputs: Vec<Integer>,
+}
+
+fn parse_zk_proof_payload(proof: &PactValue) -> Result<ZkProofPayload, String> {
+  match proof {
+    PactValue::String(text) => {
+      let parsed = Json::parse(text).ok_or_else(|| "Proof must be valid JSON".to_owned())?;
+      let vk_b64 = parsed
+        .get("vk")
+        .and_then(Json::as_str)
+        .ok_or_else(|| "Proof JSON missing string field: vk".to_owned())?;
+      let proof_b64 = parsed
+        .get("proof")
+        .and_then(Json::as_str)
+        .ok_or_else(|| "Proof JSON missing string field: proof".to_owned())?;
+      let inputs_json = parsed
+        .get("public-inputs")
+        .and_then(Json::as_array)
+        .ok_or_else(|| "Proof JSON missing array field: public-inputs".to_owned())?;
+      if inputs_json.len() > ZK_GROTH16_MAX_PUBLIC_INPUTS {
+        return Err("Too many public inputs in proof".to_owned());
+      }
+      let public_inputs = inputs_json
+        .iter()
+        .map(|item| parse_zk_json_int(item).ok_or_else(|| "Proof public-inputs must be integers".to_owned()))
+        .collect::<Result<Vec<_>, _>>()?;
+      let vk_bytes = decode_zk_base64(
+        vk_b64,
+        ZK_GROTH16_MAX_VK_B64_LEN,
+        ZK_GROTH16_MAX_VK_BYTES,
+        "verifying key",
+      )?;
+      let proof_bytes = decode_zk_base64(
+        proof_b64,
+        ZK_GROTH16_MAX_PROOF_B64_LEN,
+        ZK_GROTH16_MAX_PROOF_BYTES,
+        "proof",
+      )?;
+      Ok(ZkProofPayload {
+        vk_bytes,
+        proof_bytes,
+        public_inputs,
+      })
+    },
+    PactValue::Object(obj) => {
+      let Some(PactValue::String(vk_b64)) = obj.get("vk") else {
+        return Err("Proof object missing string field: vk".to_owned());
+      };
+      let Some(PactValue::String(proof_b64)) = obj.get("proof") else {
+        return Err("Proof object missing string field: proof".to_owned());
+      };
+      let Some(PactValue::List(inputs_list)) = obj.get("public-inputs") else {
+        return Err("Proof object missing list field: public-inputs".to_owned());
+      };
+      if inputs_list.len() > ZK_GROTH16_MAX_PUBLIC_INPUTS {
+        return Err("Too many public inputs in proof".to_owned());
+      }
+      let public_inputs = inputs_list
+        .iter()
+        .map(|item| match item {
+          PactValue::Integer(i) => Ok(i.clone()),
+          _ => Err("Proof public-inputs must be integers".to_owned()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+      let vk_bytes = decode_zk_base64(
+        vk_b64,
+        ZK_GROTH16_MAX_VK_B64_LEN,
+        ZK_GROTH16_MAX_VK_BYTES,
+        "verifying key",
+      )?;
+      let proof_bytes = decode_zk_base64(
+        proof_b64,
+        ZK_GROTH16_MAX_PROOF_B64_LEN,
+        ZK_GROTH16_MAX_PROOF_BYTES,
+        "proof",
+      )?;
+      Ok(ZkProofPayload {
+        vk_bytes,
+        proof_bytes,
+        public_inputs,
+      })
+    },
+    _ => Err("Proof must be a JSON string or object".to_owned()),
+  }
+}
+
+/// `zk_groth16_bn254_v1`: verifies a Groth16 BN254 proof bound to a single
+/// capability `(vk-hash:string, public-inputs:[integer])`.
+fn zk_groth16_bn254(meter: &mut Meter, v: &Verifier) -> Result<(), String> {
+  let [cap] = v.clist.as_slice() else {
+    return Err("Expected exactly one capability".to_owned());
+  };
+  let (cap_vk_hash, cap_input_values) = match cap.args.as_slice() {
+    [PactValue::String(hash), PactValue::List(inputs)] => (hash.as_ref(), inputs.as_ref()),
+    _ => return Err("Capability args must be: (vk-hash:string, public-inputs:[integer])".to_owned()),
+  };
+  if cap_input_values.len() > ZK_GROTH16_MAX_PUBLIC_INPUTS {
+    return Err("Too many public inputs in capability".to_owned());
+  }
+  let cap_public_inputs = cap_input_values
+    .iter()
+    .map(|val| match val {
+      PactValue::Integer(i) => Ok(i.clone()),
+      _ => Err("Capability public inputs must be integers".to_owned()),
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+
+  let ZkProofPayload {
+    vk_bytes,
+    proof_bytes,
+    public_inputs,
+  } = parse_zk_proof_payload(&v.proof)?;
+
+  let input_count = u64::try_from(public_inputs.len()).unwrap_or(u64::MAX);
+  let vk_kb = u64::try_from(vk_bytes.len()).unwrap_or(u64::MAX).div_ceil(1024);
+  let gas = ZK_GROTH16_BASE_GAS
+    .saturating_add(ZK_GROTH16_PER_INPUT_GAS.saturating_mul(input_count))
+    .saturating_add(ZK_GROTH16_PER_KB_GAS.saturating_mul(vk_kb));
+  meter.charge(gas)?;
+
+  if public_inputs != cap_public_inputs {
+    return Err("Capability public inputs do not match proof data".to_owned());
+  }
+  let actual_vk_hash = vk_hash(&vk_bytes);
+  if actual_vk_hash != cap_vk_hash {
+    return Err(format!(
+      "Verifying key hash mismatch: expected {cap_vk_hash}, got {actual_vk_hash}"
+    ));
+  }
+
+  let big_inputs: Vec<_> = public_inputs.iter().map(Integer::to_big).collect();
+  match verify_groth16_bn254(&vk_bytes, &proof_bytes, &big_inputs) {
+    Ok(true) => Ok(()),
+    Ok(false) => Err("Groth16 BN254 proof verification failed".to_owned()),
+    Err(err) => Err(format!("Invalid Groth16 BN254 proof inputs: {err}")),
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use kda_pact_api::SigCapability;
@@ -768,6 +948,151 @@ mod tests {
         "Invalid message id. Expected: PLiteral (LString {{_lString = \"{}\"}}) but got PLiteral (LString {{_lString = \"x\"}})",
         encode_base64url(&keccak256(&hyperlane_message_bytes()))
       ))
+    );
+  }
+
+  const ZK_PLUGINS: &[&str] = &["allow", "hyperlane_v3_message", "signed_list", "zk_groth16_bn254_v1"];
+  const ZK_SMALL_VK: &str = "eOD_q4ZrOph2vQG47MZvy4aTYnf0JVOadY270y4rBxfTnP6R39IgC4PKadyZxvIH_6PYFU5hsvxgs_apVhG7EojOxe39HL_-hDGv6y1YBfzH-Hd0IHMIkomL8hdaUYui9wWpchUVzWQn--UduURiMSTR6_o1lgR13KnMp_NmrSPRl5BSrgqDqy5tuyfUNzzuTAnMilg5EfVWjIpp8NqegJiAH7TBmeIW_0mPjVW1AoC3y9ydcyl7ZxkxHbZno1EMLJxJrk4WpPG_M7lZMnodcLwVsrVLUIvtRzv_pbtxcCIDAAAAaAGFAENtNxu_89SzI6s-2UXErh57FsRSssFp2jkPMqXeS76JTwsM50hnZWZ7KWOMn4Vcdin8Z07ScjVPnjZ8i2W8Ht843-rqAGYQ7_OWmLfEEElcQ5cJ9nXVQfNJw3Ej";
+  const ZK_SMALL_PROOF: &str = "Hx5K6l9LY7tPtQyR1oni0DoephnebgKnirPN8aRTdwQ79AF5CbUS6VYMbamOGf07ezUnytQYjzmUSAUMjy_3HIyChSGH1ANlA8DaswRMpXsbsd01kd8LejB-LObHTDyBga3BBRMOUkXOVfW6mmMVxk-VwKpEN6B3yfINUa4kry4";
+  const ZK_SMALL_VK_HASH: &str = "8h4epCVx1KYmNg4AkVLkXyF-SHYdcSy4W01SFxSoZNU";
+
+  const ZK_LARGE_VK: &str = "eOD_q4ZrOph2vQG47MZvy4aTYnf0JVOadY270y4rBxfTnP6R39IgC4PKadyZxvIH_6PYFU5hsvxgs_apVhG7EojOxe39HL_-hDGv6y1YBfzH-Hd0IHMIkomL8hdaUYui9wWpchUVzWQn--UduURiMSTR6_o1lgR13KnMp_NmrSPRl5BSrgqDqy5tuyfUNzzuTAnMilg5EfVWjIpp8NqegJiAH7TBmeIW_0mPjVW1AoC3y9ydcyl7ZxkxHbZno1EMLJxJrk4WpPG_M7lZMnodcLwVsrVLUIvtRzv_pbtxcCIfAAAAaAGFAENtNxu_89SzI6s-2UXErh57FsRSssFp2jkPMqXeS76JTwsM50hnZWZ7KWOMn4Vcdin8Z07ScjVPnjZ8i2W8Ht843-rqAGYQ7_OWmLfEEElcQ5cJ9nXVQfNJw3Ejb9OG9_b97Ae__lsFwn24sIP2JARNUFk0jRO8Dw5cfI0Cra3O3aCtDU6xSaju-ssICDPsmPKK9uHudUXcDWCFDPPAvD8_-2EHKMBaGkrJagUq1xmahGaboJ_PyyIM9m4gibOpU3-JsmNlsslvmR701PXGm0ZyyetrTWF74vU7AxdRyCsA0bfAn7AmZfPk2Vr3ZgEEjRG0yZqr0YwcRyzTpZy1ZBQ63bhI9_kSgS75_LAIH9rUTYKk8GTB5Jla7kQCYCfbIOcWFmWBN1KC5ZtwTIm3iJE-tcDqVrOYpQHESAuLpvrHZJnSnT9Q3nLNrfjQ6y-eJEwIoQb9w4iDdG2OJKA6Qojsg1b_XCdgbF5sCjnE13fwdz6v52G80NmwWB2iX7gPiw1L-P3kox7TSJ8JzvQDXaxsEiExAQoY7YQ-zS8un2GzkYxSP3wdeY47ht_gRqmjSDDbfSYWSiTRnCh0LfT4gYN_I9drM_oO_ZKoWY5ElDvh7Z5b545dizFw3nCAhaS8OiFyFP9niNtd5TNFkqsb29d266-PNqjOdj6HORvbEXmWutdUrllFxqsW-d502ESLLco_Y9k-8hoeOiWUjBtRaSL0_tx265QIUuzoAvRj6s99O3AXBUzClz-6q0-pOLOSG5CQu2tLYZugvk_sHsGOr3fOJbweew-_MWzxz68G1zRGJ_haSEiFE5sCHPq_A4N0ZaSgnlml0nc5pmcAljyFrb2ToH5nO_2_oqRYH2R2qVKheeO_y_SmdxIl-rSUSbXsP9--sUcXUaniOdBY7xPynrqDQkIr0K6z56WGlCJ7JeRrUajsc71MAXSRRk7U4I_wZQXaE8w1zC0XcBvFjZ_uv1un-691dRlL4iTa_yqfRzNLfrkEL9--TIk6BpAcpTMeFGmdXxU1xs1W98Vj6TjJGmD7BHYq_dvGe0kYxxYu4pJ1hZ4_uAbtBHNMUUsc7c0IWNw3s6xSpAWASMbVmhPcvXYEvLq0UGPLmb00k4PzodqXFZP3frT3ZRrFJMAeWr5AEdRI31ScFq1Nhe6gl6unrW60PdZCAy9jbcGMFw1XUa8IBJ7PNSdox6-Ijr23DH7gsEE8Lzoe-Ray4zSHq9y7wRTgPgsBn7jYHknoPhxyik1MnlVTxvmjUvxOayakBq_FjP1FcT7W9T0e9e2-8tsXF3GdHPwMOHDslgB_oac";
+  const ZK_LARGE_PROOF: &str = "Hx5K6l9LY7tPtQyR1oni0DoephnebgKnirPN8aRTdwQ79AF5CbUS6VYMbamOGf07ezUnytQYjzmUSAUMjy_3HIyChSGH1ANlA8DaswRMpXsbsd01kd8LejB-LObHTDyBXyWM7qzEmHL1FpZ5h531OEhMXRXQRNETWRwhOUZJ36g";
+  const ZK_LARGE_VK_HASH: &str = "ckWz0E49Cc6YszNigCveEkDpjhSeImQfUe1TRDonDDw";
+
+  fn zk_verifier(vk_b64: &str, proof_b64: &str, inputs: &[Integer], cap_vk_hash: &str) -> Verifier {
+    let inputs_json = inputs.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+    let payload = format!(r#"{{"vk":"{vk_b64}","proof":"{proof_b64}","public-inputs":[{inputs_json}]}}"#);
+    plugin(
+      "zk_groth16_bn254_v1",
+      s(&payload),
+      vec![
+        s(cap_vk_hash),
+        list(inputs.iter().cloned().map(PactValue::Integer).collect()),
+      ],
+    )
+  }
+
+  #[test]
+  fn zk_groth16_bn254_verifies_valid_proof_and_scales_gas() {
+    let small_inputs = [Integer::from(42i64), Integer::from(1337i64)];
+    let small = zk_verifier(ZK_SMALL_VK, ZK_SMALL_PROOF, &small_inputs, ZK_SMALL_VK_HASH);
+    // 2 inputs, 324-byte VK (1 KiB): 500 + 25*2 + 20*1 = 570 gas = 570_000 milligas.
+    assert_eq!(run(std::slice::from_ref(&small), ZK_PLUGINS, 100_000_000), Ok(570_000));
+
+    // Also works when passed as a PactValue::Object.
+    let obj_proof = PactValue::Object(std::sync::Arc::new(kda_pact_value::Object::from_fields(
+      [
+        ("vk", s(ZK_SMALL_VK)),
+        ("proof", s(ZK_SMALL_PROOF)),
+        (
+          "public-inputs",
+          list(small_inputs.iter().cloned().map(PactValue::Integer).collect()),
+        ),
+      ]
+      .into_iter()
+      .map(|(k, v)| (kda_pact_value::Field(k.into()), v)),
+    )));
+    let obj_verifier = plugin(
+      "zk_groth16_bn254_v1",
+      obj_proof,
+      vec![
+        s(ZK_SMALL_VK_HASH),
+        list(small_inputs.iter().cloned().map(PactValue::Integer).collect()),
+      ],
+    );
+    assert_eq!(run(&[obj_verifier], ZK_PLUGINS, 100_000_000), Ok(570_000));
+
+    // 30 inputs, 1220-byte VK (2 KiB): 500 + 25*30 + 20*2 = 1290 gas = 1_290_000 milligas.
+    let large_inputs: Vec<Integer> = (1i64..=30).map(Integer::from).collect();
+    let large = zk_verifier(ZK_LARGE_VK, ZK_LARGE_PROOF, &large_inputs, ZK_LARGE_VK_HASH);
+    assert_eq!(
+      run(std::slice::from_ref(&large), ZK_PLUGINS, 100_000_000),
+      Ok(1_290_000)
+    );
+
+    // Insufficient gas fails cleanly.
+    assert_eq!(
+      run(&[large], ZK_PLUGINS, 1_289_000),
+      Err("gas exhausted in verifier. attempted to charge 1290 with only 1289 remaining.".to_owned())
+    );
+
+    // Disabled when plugin is absent (non-dev networks).
+    assert_eq!(
+      run(&[small], ALL, 100_000_000),
+      Err("verifier does not exist: zk_groth16_bn254_v1".to_owned())
+    );
+  }
+
+  #[test]
+  fn zk_groth16_bn254_rejects_security_violations() {
+    let inputs = [Integer::from(42i64), Integer::from(1337i64)];
+
+    // 1. Wrong vk-hash rejected.
+    let wrong_hash = zk_verifier(ZK_SMALL_VK, ZK_SMALL_PROOF, &inputs, "wrong-vk-hash");
+    let hash_err = run(&[wrong_hash], ZK_PLUGINS, 100_000_000);
+    assert!(
+      matches!(&hash_err, Err(msg) if msg.starts_with("Verifying key hash mismatch:")),
+      "expected vk hash mismatch, got {hash_err:?}"
+    );
+
+    // 2. Empty clist and multi-cap clist (including duplicate caps) rejected.
+    let mut empty_caps = zk_verifier(ZK_SMALL_VK, ZK_SMALL_PROOF, &inputs, ZK_SMALL_VK_HASH);
+    empty_caps.clist.clear();
+    assert_eq!(
+      run(&[empty_caps], ZK_PLUGINS, 100_000_000),
+      Err("Expected exactly one capability".to_owned())
+    );
+
+    let mut two_caps = zk_verifier(ZK_SMALL_VK, ZK_SMALL_PROOF, &inputs, ZK_SMALL_VK_HASH);
+    let dup = two_caps.clist[0].clone();
+    two_caps.clist.push(dup);
+    assert_eq!(
+      run(&[two_caps], ZK_PLUGINS, 100_000_000),
+      Err("Expected exactly one capability".to_owned())
+    );
+
+    // 3. Oversized VK (> 64 KiB) and oversized proof (> 4 KiB) rejected.
+    let oversized_vk = encode_base64url(&vec![0u8; ZK_GROTH16_MAX_VK_BYTES + 1]);
+    let big_vk = zk_verifier(&oversized_vk, ZK_SMALL_PROOF, &inputs, ZK_SMALL_VK_HASH);
+    assert_eq!(
+      run(&[big_vk], ZK_PLUGINS, 100_000_000),
+      Err(format!(
+        "verifying key exceeds maximum size of {ZK_GROTH16_MAX_VK_BYTES} bytes"
+      ))
+    );
+
+    let oversized_proof = encode_base64url(&vec![0u8; ZK_GROTH16_MAX_PROOF_BYTES + 1]);
+    let big_proof = zk_verifier(ZK_SMALL_VK, &oversized_proof, &inputs, ZK_SMALL_VK_HASH);
+    assert_eq!(
+      run(&[big_proof], ZK_PLUGINS, 100_000_000),
+      Err(format!(
+        "proof exceeds maximum size of {ZK_GROTH16_MAX_PROOF_BYTES} bytes"
+      ))
+    );
+
+    // 4. BN254 Fr aliasing (input + r) rejected even when bound in capability.
+    // BN254_FR = 21888242871839275222246405745257275088548364400416034343698204186575808495617
+    // 42 + BN254_FR = 21888242871839275222246405745257275088548364400416034343698204186575808495659
+    let Some(aliased_first) =
+      Integer::parse("21888242871839275222246405745257275088548364400416034343698204186575808495659")
+    else {
+      panic!("valid integer literal");
+    };
+    let aliased_inputs = [aliased_first, Integer::from(1337i64)];
+    let aliased = zk_verifier(ZK_SMALL_VK, ZK_SMALL_PROOF, &aliased_inputs, ZK_SMALL_VK_HASH);
+    let alias_err = run(&[aliased], ZK_PLUGINS, 100_000_000);
+    assert!(
+      matches!(&alias_err, Err(msg) if msg.contains("outside canonical BN254 scalar field")),
+      "expected non-canonical field rejection, got {alias_err:?}"
+    );
+
+    // 5. Tampered public input fails pairing check.
+    let tampered_inputs = [Integer::from(42i64), Integer::from(1338i64)];
+    let tampered = zk_verifier(ZK_SMALL_VK, ZK_SMALL_PROOF, &tampered_inputs, ZK_SMALL_VK_HASH);
+    assert_eq!(
+      run(&[tampered], ZK_PLUGINS, 100_000_000),
+      Err("Groth16 BN254 proof verification failed".to_owned())
     );
   }
 }

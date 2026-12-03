@@ -46,10 +46,11 @@ pub enum Fork {
   Chainweb31,
   Chainweb32,
   MigratePlatformShare,
+  ChainwebZkVerifiers,
 }
 
 impl Fork {
-  pub const ALL: [Self; 37] = [
+  pub const ALL: [Self; 38] = [
     Self::SlowEpoch,
     Self::Vuln797Fix,
     Self::CoinV2,
@@ -87,6 +88,7 @@ impl Fork {
     Self::Chainweb31,
     Self::Chainweb32,
     Self::MigratePlatformShare,
+    Self::ChainwebZkVerifiers,
   ];
 
   /// Chainweb's name for the fork, as its configuration spells it.
@@ -130,6 +132,7 @@ impl Fork {
       Self::Chainweb31 => "Chainweb31",
       Self::Chainweb32 => "Chainweb32",
       Self::MigratePlatformShare => "migratePlatformShare",
+      Self::ChainwebZkVerifiers => "chainwebZkVerifiers",
     }
   }
 

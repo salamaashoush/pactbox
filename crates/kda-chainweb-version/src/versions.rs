@@ -15,6 +15,8 @@ use crate::version::{
 
 /// Every verifier plugin Chainweb has.
 const ALL_PLUGINS: &[&str] = &["hyperlane_v3_message", "allow", "signed_list"];
+/// Verifier plugins enabled on the `development` network, including native ZK verifiers.
+const DEV_ZK_PLUGINS: &[&str] = &["hyperlane_v3_message", "allow", "signed_list", "zk_groth16_bn254_v1"];
 const HYPERLANE: &[&str] = &["hyperlane_v3_message"];
 
 /// 2019-07-17T18:28:37.613832Z.
@@ -266,6 +268,7 @@ fn mainnet_forks() -> Forks {
     (Fork::MigratePlatformShare, Height(6_335_858)),
     (Fork::Chainweb31, Height(6_510_742)),
     (Fork::Chainweb32, Number(1)),
+    (Fork::ChainwebZkVerifiers, ForkHeight::Never),
   ]));
   Forks::new(forks)
 }
@@ -300,7 +303,7 @@ impl ChainwebVersion {
       max_block_gas_limit: Rule::always(None),
       spv_proof_root_valid_window: Rule::always(None),
       initial_gas_model: Rule::always(InitialGasModel::Post32),
-      verifier_plugins: Rule::always(ALL_PLUGINS),
+      verifier_plugins: Rule::always(DEV_ZK_PLUGINS),
       gas_fee_quirks: Vec::new(),
       cheats: Cheats {
         disable_pow: true,
@@ -439,6 +442,7 @@ impl ChainwebVersion {
       (Fork::Chainweb31, Never),
       (Fork::Chainweb32, Never),
       (Fork::MigratePlatformShare, Never),
+      (Fork::ChainwebZkVerifiers, Never),
     ]));
     let mut upgrades = vec![coin_v2_per_chain()];
     upgrades.extend(coin_upgrades(true));
@@ -538,6 +542,7 @@ impl ChainwebVersion {
       (Fork::Chainweb31, Height(700)),
       (Fork::Chainweb32, Number(1)),
       (Fork::MigratePlatformShare, Never),
+      (Fork::ChainwebZkVerifiers, Never),
     ]));
     let mut upgrades = vec![ScheduledUpgrade {
       at: UpgradeAt::Fork(Fork::CoinV2),
@@ -627,6 +632,7 @@ impl ChainwebVersion {
       (Fork::MigratePlatformShare, Height(700)),
       (Fork::Chainweb31, Height(710)),
       (Fork::Chainweb32, ForkHeight::Genesis),
+      (Fork::ChainwebZkVerifiers, Never),
     ]));
     let mut upgrades = vec![ScheduledUpgrade {
       at: UpgradeAt::Fork(Fork::CoinV2),
@@ -856,5 +862,45 @@ mod tests {
     assert!(v.votes_decide(9_519_500));
     assert!(!v.votes_decide(9_518_500));
     assert!(!v.votes_decide(9_519_499));
+  }
+
+  #[test]
+  fn zk_verifiers_only_enabled_on_development() {
+    let dev = ChainwebVersion::development();
+    assert!(dev.forks.active(Fork::ChainwebZkVerifiers, ChainId(0), 0, 0));
+    assert!(dev.verifier_plugins.at(0, 0).contains(&"zk_groth16_bn254_v1"));
+
+    for net in [
+      ChainwebVersion::mainnet01(),
+      ChainwebVersion::testnet04(),
+      ChainwebVersion::testnet06(),
+      ChainwebVersion::recap_development(),
+    ] {
+      for chain in net.graph.chains() {
+        assert_eq!(
+          net.forks.height(Fork::ChainwebZkVerifiers, chain),
+          ForkHeight::Never,
+          "{} on {chain}",
+          net.name
+        );
+        assert!(
+          !net.forks.active(Fork::ChainwebZkVerifiers, chain, u64::MAX, u32::MAX),
+          "{} on {chain}",
+          net.name
+        );
+      }
+      assert!(
+        !net
+          .verifier_plugins
+          .at(u64::MAX, u32::MAX)
+          .contains(&"zk_groth16_bn254_v1"),
+        "{} should not expose zk_groth16_bn254_v1",
+        net.name
+      );
+    }
+    assert_eq!(
+      *ChainwebVersion::recap_development().verifier_plugins.at(600, 0),
+      ALL_PLUGINS
+    );
   }
 }

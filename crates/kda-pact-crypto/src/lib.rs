@@ -16,6 +16,8 @@ mod seal;
 mod secp256k1;
 mod sha512t;
 mod webauthn;
+#[cfg(feature = "zk-verify")]
+pub mod zk_verify;
 
 pub use base16::{Base16Error, decode_base16, encode_base16};
 pub use base64::{
