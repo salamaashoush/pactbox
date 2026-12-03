@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use moonproof_runtime_ir::ir::{IntLit, TypeDescriptor};
+use moonproof_runtime_ir::ir::{IntLit, StructField, TypeDescriptor};
 use moonproof_runtime_ir::{AdtOpInvocation, Expression, PathElement, RuntimeValue, VmInstr};
 
 pub(crate) fn unit_descriptor() -> TypeDescriptor {
@@ -15,6 +15,22 @@ pub(crate) fn u64_descriptor() -> TypeDescriptor {
   TypeDescriptor::Uint {
     maxval: IntLit::from_u128(u128::from(u64::MAX)),
     alignment_bytes: Some(8),
+  }
+}
+
+pub(crate) fn maybe_descriptor(of: TypeDescriptor) -> TypeDescriptor {
+  TypeDescriptor::Struct {
+    name: "Maybe".to_owned(),
+    elements: vec![
+      StructField {
+        name: "is_some".to_owned(),
+        field_type: TypeDescriptor::Boolean,
+      },
+      StructField {
+        name: "value".to_owned(),
+        field_type: of,
+      },
+    ],
   }
 }
 
@@ -166,10 +182,27 @@ pub(crate) fn descriptor_to_rv(td: &TypeDescriptor) -> RuntimeValue {
       ("depth", int_lit_to_rv(depth)),
       ("type", descriptor_to_rv(of)),
     ]),
-    TypeDescriptor::Contract { name, .. } => rv_obj([
+    TypeDescriptor::Contract { name, circuits } => rv_obj([
       ("type-name", RuntimeValue::String("Contract".to_owned())),
       ("name", RuntimeValue::String(name.clone())),
-      ("circuits", RuntimeValue::Array(Vec::new())),
+      (
+        "circuits",
+        RuntimeValue::Array(
+          circuits
+            .iter()
+            .map(|c| {
+              rv_obj([
+                ("name", RuntimeValue::String(c.name.clone())),
+                (
+                  "argument-types",
+                  RuntimeValue::Array(c.argument_types.iter().map(descriptor_to_rv).collect()),
+                ),
+                ("result-type", descriptor_to_rv(&c.result_type)),
+              ])
+            })
+            .collect(),
+        ),
+      ),
     ]),
     _ => rv_obj([("type-name", RuntimeValue::String("Unknown".to_owned()))]),
   }
@@ -248,6 +281,28 @@ pub(crate) fn vm_value_to_int(inner: RuntimeValue) -> RuntimeValue {
   rv_obj([("vm", RuntimeValue::String("value->int".to_owned())), ("value", inner)])
 }
 
+pub(crate) fn vm_add(left: RuntimeValue, right: RuntimeValue) -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("add".to_owned())),
+    ("left", left),
+    ("right", right),
+  ])
+}
+
+pub(crate) fn vm_max_sizeof(ty: &TypeDescriptor) -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("max-sizeof".to_owned())),
+    ("type", descriptor_to_rv(ty)),
+  ])
+}
+
+pub(crate) fn vm_aligned_concat(values: Vec<RuntimeValue>) -> RuntimeValue {
+  rv_obj([
+    ("vm", RuntimeValue::String("aligned-concat".to_owned())),
+    ("values", RuntimeValue::Array(values)),
+  ])
+}
+
 pub(crate) fn sv_null() -> RuntimeValue {
   rv_obj([
     ("vm", RuntimeValue::String("state-value".to_owned())),
@@ -300,6 +355,35 @@ pub(crate) fn op_dup(n: u32) -> VmInstr {
   instr([
     ("op", RuntimeValue::String("dup".to_owned())),
     ("n", RuntimeValue::Int(i128::from(n))),
+  ])
+}
+
+pub(crate) fn op_swap(n: u32) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("swap".to_owned())),
+    ("n", RuntimeValue::Int(i128::from(n))),
+  ])
+}
+
+pub(crate) fn op_branch(skip: u32) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("branch".to_owned())),
+    ("skip", RuntimeValue::Int(i128::from(skip))),
+  ])
+}
+
+pub(crate) fn op_jmp(skip: u32) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("jmp".to_owned())),
+    ("skip", RuntimeValue::Int(i128::from(skip))),
+  ])
+}
+
+pub(crate) fn op_concat(cached: bool, n: RuntimeValue) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("concat".to_owned())),
+    ("cached", RuntimeValue::Bool(cached)),
+    ("n", n),
   ])
 }
 
@@ -414,6 +498,51 @@ pub(crate) fn init_map_or_set_op(adt: &str, field: &str, slot: u32) -> Expressio
     vm_ops: vec![
       op_push(false, sv_cell(vm_align(u128::from(slot), 1))),
       op_push(true, sv_map_empty()),
+      op_ins(false, 1),
+    ],
+  })
+}
+
+/// Initializes a 3-slot `List` (`[Null, Null, Cell(0u64)]` for head, tail, length),
+/// matching Compact's `List.resetToDefault`.
+pub(crate) fn init_list_op(field: &str, slot: u32) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "List".to_owned(),
+    operation: "resetToDefault".to_owned(),
+    op_class: "remove".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_push(false, sv_cell(vm_align(u128::from(slot), 1))),
+      op_push(true, sv_array(vec![sv_null(), sv_null(), sv_cell(vm_align(0, 8))])),
+      op_ins(false, 1),
+    ],
+  })
+}
+
+/// Initializes a 2-slot `MerkleTree` (`[BoundedMerkleTree(depth), Cell(0u64)]`),
+/// matching Compact's `MerkleTree.resetToDefault`.
+pub(crate) fn init_merkle_tree_op(field: &str, slot: u32, depth: u8) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "MerkleTree".to_owned(),
+    operation: "resetToDefault".to_owned(),
+    op_class: "remove".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_push(false, sv_cell(vm_align(u128::from(slot), 1))),
+      op_push(
+        true,
+        sv_array(vec![sv_merkle_tree_empty(depth), sv_cell(vm_align(0, 8))]),
+      ),
       op_ins(false, 1),
     ],
   })
@@ -734,6 +863,192 @@ pub(crate) fn historic_merkle_root_op(field: &str, slot: u32) -> Expression {
       op_simple("root"),
       op_popeq(true),
     ],
+  })
+}
+
+/// Canonical 13-op `List.pushFront` matching Compact's 3-slot linked list
+/// (`[head, tail, Cell(len: u64)]`).
+pub(crate) fn list_push_front_op(
+  field: &str,
+  slot: u32,
+  elem_ty: &TypeDescriptor,
+  elem_ref: &Expression,
+) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "List".to_owned(),
+    operation: "pushFront".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![elem_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
+      op_dup(0),
+      op_idx(false, false, vec![vm_align(2, 1)]),
+      op_addi_lit(1),
+      op_push(
+        true,
+        sv_array(vec![sv_cell(vm_ref(elem_ty, elem_ref)), sv_null(), sv_null()]),
+      ),
+      op_swap(0),
+      op_push(false, sv_cell(vm_align(2, 1))),
+      op_swap(0),
+      op_ins(true, 1),
+      op_swap(0),
+      op_push(false, sv_cell(vm_align(1, 1))),
+      op_swap(0),
+      op_ins(true, 2),
+    ],
+  })
+}
+
+/// Canonical 15-op `List.head` returning `Maybe<T>` using `vm:max-sizeof` and
+/// `vm:aligned-concat`.
+pub(crate) fn list_head_op(field: &str, slot: u32, elem_ty: &TypeDescriptor) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "List".to_owned(),
+    operation: "head".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: maybe_descriptor(elem_ty.clone()),
+    vm_ops: vec![
+      op_dup(0),
+      op_idx(false, false, vec![vm_align(u128::from(slot), 1)]),
+      op_idx(false, false, vec![vm_align(0, 1)]),
+      op_dup(0),
+      op_simple("type"),
+      op_push(false, sv_cell(vm_align(1, 1))),
+      op_simple("eq"),
+      op_branch(4),
+      op_push(false, sv_cell(vm_align(1, 1))),
+      op_swap(0),
+      op_concat(false, vm_add(RuntimeValue::Int(2), vm_max_sizeof(elem_ty))),
+      op_jmp(2),
+      op_simple("pop"),
+      op_push(
+        false,
+        sv_cell(vm_aligned_concat(vec![vm_align(0, 1), vm_null_aligned(elem_ty)])),
+      ),
+      op_popeq(true),
+    ],
+  })
+}
+
+/// Canonical 10-op `MerkleTree.insert` matching Compact's 2-slot tree
+/// (`[BoundedMerkleTree, Cell(u64)]`) and `vm:leaf-hash`.
+pub(crate) fn merkle_insert_op(
+  field: &str,
+  slot: u32,
+  leaf_ty: &TypeDescriptor,
+  leaf_ref: &Expression,
+) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "MerkleTree".to_owned(),
+    operation: "insert".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![leaf_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
+      op_idx(false, true, vec![vm_align(0, 1)]),
+      op_dup(2),
+      op_idx(false, false, vec![vm_align(1, 1)]),
+      op_push(true, sv_cell(vm_leaf_hash(vm_ref(leaf_ty, leaf_ref)))),
+      op_ins(false, 1),
+      op_ins(true, 1),
+      op_idx(false, true, vec![vm_align(1, 1)]),
+      op_addi_lit(1),
+      op_ins(true, 2),
+    ],
+  })
+}
+
+pub(crate) fn merkle_root_op(field: &str, slot: u32) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "MerkleTree".to_owned(),
+    operation: "root".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: Vec::new(),
+    result_type: TypeDescriptor::Field,
+    vm_ops: vec![
+      op_dup(0),
+      op_idx(false, false, vec![vm_align(u128::from(slot), 1)]),
+      op_idx(false, false, vec![vm_align(0, 1)]),
+      op_simple("root"),
+      op_popeq(true),
+    ],
+  })
+}
+
+/// Canonical Midnight `Kernel.blockTime*` comparison against the VM call context's
+/// `tblock` (slot 2 of context stack entry `dup 2`).
+///
+/// Supported `operation` values:
+/// - `"blockTimeLessThan"` (`block_time < time`)
+/// - `"blockTimeGte"` (`block_time >= time`, i.e. `!(block_time < time)`)
+/// - `"blockTimeGreaterThan"` (`block_time > time`, i.e. `time < block_time`)
+/// - `"blockTimeLte"` (`block_time <= time`, i.e. `!(time < block_time)`)
+pub(crate) fn block_time_op(operation: &str, time_ref: &Expression) -> Expression {
+  let u64_ty = u64_descriptor();
+  let vm_ops = match operation {
+    "blockTimeLessThan" => vec![
+      op_dup(2),
+      op_idx(true, false, vec![vm_align(2, 1)]),
+      op_push(false, sv_cell(vm_ref(&u64_ty, time_ref))),
+      op_simple("lt"),
+      op_popeq(true),
+    ],
+    "blockTimeGte" => vec![
+      op_dup(2),
+      op_idx(true, false, vec![vm_align(2, 1)]),
+      op_push(false, sv_cell(vm_ref(&u64_ty, time_ref))),
+      op_simple("lt"),
+      op_simple("neg"),
+      op_popeq(true),
+    ],
+    "blockTimeGreaterThan" => vec![
+      op_push(false, sv_cell(vm_ref(&u64_ty, time_ref))),
+      op_dup(3),
+      op_idx(true, false, vec![vm_align(2, 1)]),
+      op_simple("lt"),
+      op_popeq(true),
+    ],
+    // "blockTimeLte"
+    _ => vec![
+      op_push(false, sv_cell(vm_ref(&u64_ty, time_ref))),
+      op_dup(3),
+      op_idx(true, false, vec![vm_align(2, 1)]),
+      op_simple("lt"),
+      op_simple("neg"),
+      op_popeq(true),
+    ],
+  };
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Kernel".to_owned(),
+    operation: operation.to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some("kernel".to_owned()),
+    field_path: Vec::new(),
+    arguments: vec![time_ref.clone()],
+    result_type: TypeDescriptor::Boolean,
+    vm_ops,
   })
 }
 

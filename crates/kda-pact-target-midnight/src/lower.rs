@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use indexmap::IndexMap;
 use kda_pact_ir::{
   Arg, Body, Builtin, CapMeta, ConstValue, Def, DefCap, DefConst, DefPact, DefSchema, DefTable, Defun, Expr, ExprId,
-  Form, Governance, Literal, ManagedMeta, Module, Name, NameKind, Span, Step,
+  Form, Governance, IfDef, Interface, Literal, ManagedMeta, Module, Name, NameKind, Span, Step,
 };
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_target::{
@@ -14,7 +14,9 @@ use kda_pact_target::{
   validate_module_for_target,
 };
 use kda_pact_value::{ModuleName, PactValue, PrimType, Schema, Type};
-use moonproof_runtime_ir::ir::{BindingTarget, FieldType, IntLit, StateValue, Storage, StructField, TupleItem};
+use moonproof_runtime_ir::ir::{
+  BindingTarget, ContractCircuitSig, FieldType, IntLit, StateValue, Storage, StructField, TupleItem,
+};
 use moonproof_runtime_ir::{
   Argument, CapabilitiesMeta, CapabilityDef, CapabilityKind, CircuitBody, CircuitBoundsMeta, CircuitCapUsage,
   Constructor, DebugInfo, Expression, FieldRole, FrontendLanguage, FrontendMeta, GovernanceSpec, LedgerField, Native,
@@ -24,10 +26,11 @@ use moonproof_runtime_ir::{
 use sha2::{Digest, Sha256};
 
 use crate::vm::{
-  cell_read_op, cell_write_op, checkpoint_op, counter_increment_op, counter_read_op, emit_log_vm_ops,
+  block_time_op, cell_read_op, cell_write_op, checkpoint_op, counter_increment_op, counter_read_op, emit_log_vm_ops,
   historic_merkle_check_root_op, historic_merkle_insert_op, historic_merkle_root_op, init_cell_op, init_counter_op,
-  init_historic_merkle_tree_op, init_map_or_set_op, map_insert_op, map_lookup_op, map_or_set_member_op, set_insert_op,
-  u64_descriptor, unit_descriptor,
+  init_historic_merkle_tree_op, init_list_op, init_map_or_set_op, init_merkle_tree_op, list_head_op,
+  list_push_front_op, map_insert_op, map_lookup_op, map_or_set_member_op, maybe_descriptor, merkle_insert_op,
+  merkle_root_op, set_insert_op, u64_descriptor, unit_descriptor,
 };
 
 /// Canonical compiler identifier recorded in [`FrontendMeta`].
@@ -133,6 +136,47 @@ fn decimal_descriptor() -> TypeDescriptor {
 
 fn bytes32_descriptor() -> TypeDescriptor {
   TypeDescriptor::Bytes { length: 32 }
+}
+
+fn bytes64_descriptor() -> TypeDescriptor {
+  TypeDescriptor::Bytes { length: 64 }
+}
+
+fn zswap_coin_public_key_descriptor() -> TypeDescriptor {
+  TypeDescriptor::Struct {
+    name: "ZswapCoinPublicKey".to_owned(),
+    elements: vec![StructField {
+      name: "bytes".to_owned(),
+      field_type: bytes32_descriptor(),
+    }],
+  }
+}
+
+fn sig_pair_descriptor(name: &str) -> TypeDescriptor {
+  TypeDescriptor::Struct {
+    name: name.to_owned(),
+    elements: vec![
+      StructField {
+        name: "r".to_owned(),
+        field_type: bytes32_descriptor(),
+      },
+      StructField {
+        name: "s".to_owned(),
+        field_type: bytes32_descriptor(),
+      },
+    ],
+  }
+}
+
+fn modref_contract_name(ifaces: &BTreeSet<ModuleName>) -> String {
+  if ifaces.is_empty() {
+    return "Contract".to_owned();
+  }
+  ifaces
+    .iter()
+    .map(|m| sanitize_ident(&m.to_string()))
+    .collect::<Vec<_>>()
+    .join("__")
 }
 
 fn is_unit_type(ty: &TypeDescriptor) -> bool {
@@ -298,6 +342,24 @@ fn expr_has_side_effects(expr: &Expression) -> bool {
 /// `(zk.disclose ...)`, or uses features that cannot be soundly lowered to
 /// Moonproof IR v3.
 pub fn lower_to_runtime_ir(module: &Module, meta: &ModuleMeta) -> Result<RuntimeIr, Vec<TargetDiagnostic>> {
+  lower_to_runtime_ir_with_interfaces(module, meta, &[])
+}
+
+/// Lowers a validated Pact 5 [`Module`], its parsed [`ModuleMeta`], and any
+/// resolved Pact [`Interface`] definitions referenced via `ModRef` (`module{iface}`)
+/// directly into a Moonproof IR schema v3 [`RuntimeIr`].
+///
+/// # Errors
+///
+/// Returns one or more [`TargetDiagnostic`]s if the module violates Midnight
+/// target constraints, leaks private witness data without an explicit
+/// `(zk.disclose ...)`, or uses features that cannot be soundly lowered to
+/// Moonproof IR v3.
+pub fn lower_to_runtime_ir_with_interfaces(
+  module: &Module,
+  meta: &ModuleMeta,
+  interfaces: &[&Interface],
+) -> Result<RuntimeIr, Vec<TargetDiagnostic>> {
   let profile = midnight_profile();
   let mut diags = validate_module_for_target(module, meta, &profile);
   diags.extend(analyze_taint(module, meta, &profile));
@@ -305,7 +367,7 @@ pub fn lower_to_runtime_ir(module: &Module, meta: &ModuleMeta) -> Result<Runtime
     return Err(diags);
   }
 
-  let mut lowerer = MidnightLowerer::new(module, meta);
+  let mut lowerer = MidnightLowerer::new(module, meta, interfaces);
   lowerer.lower_module();
   if lowerer
     .diagnostics
@@ -321,6 +383,24 @@ pub fn lower_to_runtime_ir(module: &Module, meta: &ModuleMeta) -> Result<Runtime
 struct LocalBinding {
   ir_name: String,
   ty: TypeDescriptor,
+  is_block_time: bool,
+}
+
+impl LocalBinding {
+  const fn new(ir_name: String, ty: TypeDescriptor) -> Self {
+    Self {
+      ir_name,
+      ty,
+      is_block_time: false,
+    }
+  }
+}
+
+#[derive(Clone, Debug)]
+struct ManagedCapInfo {
+  param_index: Option<usize>,
+  manager_raw: Option<String>,
+  event_tag: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -385,9 +465,11 @@ struct MidnightLowerer<'a> {
   privacy: PrivacyMeta,
   capabilities: CapabilitiesMeta,
   event_tags: BTreeMap<String, u32>,
+  managed_caps: BTreeMap<String, ManagedCapInfo>,
   cap_composes: BTreeMap<String, Vec<String>>,
   cap_sigs: BTreeMap<String, CircuitSig>,
   defun_sigs: BTreeMap<String, CircuitSig>,
+  contract_sigs: BTreeMap<String, Vec<ContractCircuitSig>>,
   schemas: BTreeMap<String, TypeDescriptor>,
   tables: BTreeMap<String, TableBinding>,
   consts: BTreeMap<String, &'a DefConst>,
@@ -407,7 +489,7 @@ struct MidnightLowerer<'a> {
 }
 
 impl<'a> MidnightLowerer<'a> {
-  fn new(module: &'a Module, meta: &'a ModuleMeta) -> Self {
+  fn new(module: &'a Module, meta: &'a ModuleMeta, interfaces: &[&Interface]) -> Self {
     let mut consts = BTreeMap::new();
     let mut defuns = BTreeMap::new();
     for def in &module.defs {
@@ -455,7 +537,7 @@ impl<'a> MidnightLowerer<'a> {
       circuit_usage: IndexMap::new(),
     };
 
-    Self {
+    let mut this = Self {
       module,
       meta,
       ir,
@@ -466,9 +548,11 @@ impl<'a> MidnightLowerer<'a> {
       privacy: PrivacyMeta::default(),
       capabilities,
       event_tags: BTreeMap::new(),
+      managed_caps: BTreeMap::new(),
       cap_composes: BTreeMap::new(),
       cap_sigs: BTreeMap::new(),
       defun_sigs: BTreeMap::new(),
+      contract_sigs: BTreeMap::new(),
       schemas: BTreeMap::new(),
       tables: BTreeMap::new(),
       consts,
@@ -485,7 +569,32 @@ impl<'a> MidnightLowerer<'a> {
       current_fn_meta: None,
       current_pact_id: None,
       granted_caps: BTreeSet::new(),
+    };
+    for iface in interfaces {
+      this.preregister_interface(iface);
     }
+    this
+  }
+
+  fn preregister_interface(&mut self, iface: &Interface) {
+    let contract_name = sanitize_ident(&iface.name.to_string());
+    let mut sigs = Vec::new();
+    for def in &iface.defs {
+      if let IfDef::Defun(d) = def {
+        let arg_types = d
+          .args
+          .iter()
+          .map(|a| self.lower_type(a.ty.as_ref(), None, None))
+          .collect();
+        let result_type = self.lower_type(d.spec.ty.as_ref(), None, None);
+        sigs.push(ContractCircuitSig {
+          name: sanitize_ident(&d.spec.name),
+          argument_types: arg_types,
+          result_type,
+        });
+      }
+    }
+    self.contract_sigs.insert(contract_name, sigs);
   }
 
   fn push_error(&mut self, code: &'static str, message: impl Into<String>, span: Option<&Span>) {
@@ -563,12 +672,21 @@ impl<'a> MidnightLowerer<'a> {
         Storage::Counter => init_counter_op(&spec.name, spec.slot),
         Storage::Map { .. } => init_map_or_set_op("Map", &spec.name, spec.slot),
         Storage::Set { .. } => init_map_or_set_op("Set", &spec.name, spec.slot),
-        Storage::HistoricMerkleTree { .. } | Storage::MerkleTree { .. } => {
-          init_historic_merkle_tree_op(&spec.name, spec.slot, spec.merkle_depth)
-        },
-        Storage::List { .. } => init_map_or_set_op("List", &spec.name, spec.slot),
+        Storage::MerkleTree { .. } => init_merkle_tree_op(&spec.name, spec.slot, spec.merkle_depth),
+        Storage::HistoricMerkleTree { .. } => init_historic_merkle_tree_op(&spec.name, spec.slot, spec.merkle_depth),
+        Storage::List { .. } => init_list_op(&spec.name, spec.slot),
       })
       .collect();
+
+    for (name, circuits) in &self.contract_sigs {
+      self.ir.contracts.push(TypeDescriptor::Contract {
+        name: name.clone(),
+        circuits: circuits.clone(),
+      });
+    }
+    if !self.contract_sigs.is_empty() {
+      patch_ir_contracts(&mut self.ir, &self.contract_sigs);
+    }
 
     let register_operations: Vec<String> = self
       .ir
@@ -618,22 +736,233 @@ impl<'a> MidnightLowerer<'a> {
   /// Registers a monomorphized `class: "circuit"` [`Native`] declaration keyed by
   /// `(canonical_intrinsic, arg_types)` and returns its unique `internal_uniq` ID.
   fn register_native_mono(&mut self, canonical: &str, arguments: Vec<Argument>, result_type: TypeDescriptor) -> u64 {
+    self.register_native_mono_with_class(canonical, "circuit", arguments, result_type)
+  }
+
+  fn register_native_mono_with_class(
+    &mut self,
+    canonical: &str,
+    class: &str,
+    arguments: Vec<Argument>,
+    result_type: TypeDescriptor,
+  ) -> u64 {
     let sig_key: String = arguments
       .iter()
       .map(|a| type_signature_key(&a.arg_type))
       .collect::<Vec<_>>()
       .join("|");
-    let key = (canonical.to_owned(), sig_key);
+    let key = (format!("{class}:{canonical}"), sig_key);
     if let Some(&uniq) = self.native_monos.get(&key) {
       return uniq;
     }
     let uniq = self.next_native_uniq;
     self.next_native_uniq = self.next_native_uniq.saturating_add(1);
-    let mut native = Native::new_intrinsic(canonical, canonical, "circuit", arguments, result_type);
+    let mut native = Native::new_intrinsic(canonical, canonical, class, arguments, result_type);
     native.internal_uniq = Some(uniq);
     self.ir.add_native(native);
     self.native_monos.insert(key, uniq);
     uniq
+  }
+
+  fn emit_own_public_key(&mut self) -> TypedExpr {
+    let pk_ty = zswap_coin_public_key_descriptor();
+    self.ir.add_descriptor("ZswapCoinPublicKey", pk_ty.clone());
+    let uniq = self.register_native_mono_with_class("ownPublicKey", "witness", Vec::new(), pk_ty.clone());
+    TypedExpr {
+      expr: Expression::Call {
+        function: "ownPublicKey".to_owned(),
+        function_uniq: Some(uniq),
+        arguments: Vec::new(),
+      },
+      ty: pk_ty,
+    }
+  }
+
+  fn emit_keccak256(&mut self, input: TypedExpr) -> TypedExpr {
+    let uniq = self.register_native_mono(
+      "keccak256",
+      vec![Argument {
+        name: "value".to_owned(),
+        arg_type: input.ty,
+      }],
+      bytes32_descriptor(),
+    );
+    TypedExpr {
+      expr: Expression::Call {
+        function: "keccak256".to_owned(),
+        function_uniq: Some(uniq),
+        arguments: vec![input.expr],
+      },
+      ty: bytes32_descriptor(),
+    }
+  }
+
+  fn emit_hash_to_curve(&mut self, input: TypedExpr) -> TypedExpr {
+    let uniq = self.register_native_mono(
+      "hashToCurve",
+      vec![Argument {
+        name: "value".to_owned(),
+        arg_type: input.ty,
+      }],
+      TypeDescriptor::JubjubPoint,
+    );
+    TypedExpr {
+      expr: Expression::Call {
+        function: "hashToCurve".to_owned(),
+        function_uniq: Some(uniq),
+        arguments: vec![input.expr],
+      },
+      ty: TypeDescriptor::JubjubPoint,
+    }
+  }
+
+  fn emit_jubjub_point_x(&mut self, pt: Expression) -> TypedExpr {
+    let uniq = self.register_native_mono(
+      "jubjubPointX",
+      vec![Argument {
+        name: "pt".to_owned(),
+        arg_type: TypeDescriptor::JubjubPoint,
+      }],
+      TypeDescriptor::Field,
+    );
+    TypedExpr {
+      expr: Expression::Call {
+        function: "jubjubPointX".to_owned(),
+        function_uniq: Some(uniq),
+        arguments: vec![pt],
+      },
+      ty: TypeDescriptor::Field,
+    }
+  }
+
+  fn normalize_sig_arg(&mut self, sig: TypedExpr, struct_name: &str, stmts: &mut Vec<Statement>) -> TypedExpr {
+    match &sig.ty {
+      TypeDescriptor::Bytes { length: 64 } => sig,
+      TypeDescriptor::Struct { elements, .. }
+        if elements.len() == 2
+          && matches!(elements[0].field_type, TypeDescriptor::Bytes { length: 32 })
+          && matches!(elements[1].field_type, TypeDescriptor::Bytes { length: 32 }) =>
+      {
+        sig
+      },
+      _ => {
+        let r = self.coerce_expr(sig, &bytes32_descriptor(), stmts);
+        let sig_ty = sig_pair_descriptor(struct_name);
+        self.ir.add_descriptor(struct_name, sig_ty.clone());
+        TypedExpr {
+          expr: Expression::New {
+            of_type: sig_ty.clone(),
+            arguments: vec![
+              r.expr,
+              Expression::Default {
+                of_type: bytes32_descriptor(),
+              },
+            ],
+          },
+          ty: sig_ty,
+        }
+      },
+    }
+  }
+
+  fn emit_ed25519_verify(
+    &mut self,
+    msg: TypedExpr,
+    sig: TypedExpr,
+    pk: TypedExpr,
+    stmts: &mut Vec<Statement>,
+  ) -> TypedExpr {
+    let sig = self.normalize_sig_arg(sig, "Ed25519Signature", stmts);
+    let pk = if matches!(pk.ty, TypeDescriptor::Curve25519Point | TypeDescriptor::Bytes { length: 32 }) {
+      pk
+    } else {
+      self.coerce_expr(pk, &bytes32_descriptor(), stmts)
+    };
+    let uniq = self.register_native_mono(
+      "ed25519Verify",
+      vec![
+        Argument {
+          name: "msg".to_owned(),
+          arg_type: msg.ty,
+        },
+        Argument {
+          name: "sig".to_owned(),
+          arg_type: sig.ty,
+        },
+        Argument {
+          name: "pk".to_owned(),
+          arg_type: pk.ty,
+        },
+      ],
+      TypeDescriptor::Boolean,
+    );
+    TypedExpr {
+      expr: Expression::Call {
+        function: "ed25519Verify".to_owned(),
+        function_uniq: Some(uniq),
+        arguments: vec![msg.expr, sig.expr, pk.expr],
+      },
+      ty: TypeDescriptor::Boolean,
+    }
+  }
+
+  fn emit_p256_verify(
+    &mut self,
+    msg_hash: TypedExpr,
+    sig: TypedExpr,
+    pk: TypedExpr,
+    stmts: &mut Vec<Statement>,
+  ) -> TypedExpr {
+    let msg_hash = self.coerce_expr(msg_hash, &bytes32_descriptor(), stmts);
+    let sig = self.normalize_sig_arg(sig, "EcdsaSig", stmts);
+    let pk = match pk.ty {
+      TypeDescriptor::Secp256r1Point => pk,
+      TypeDescriptor::Bytes { length } => TypedExpr {
+        expr: Expression::CastFromBytes {
+          to: TypeDescriptor::Secp256r1Point,
+          length,
+          value: Box::new(pk.expr),
+        },
+        ty: TypeDescriptor::Secp256r1Point,
+      },
+      _ => {
+        let pk_b32 = self.coerce_expr(pk, &bytes32_descriptor(), stmts);
+        TypedExpr {
+          expr: Expression::CastFromBytes {
+            to: TypeDescriptor::Secp256r1Point,
+            length: 32,
+            value: Box::new(pk_b32.expr),
+          },
+          ty: TypeDescriptor::Secp256r1Point,
+        }
+      },
+    };
+    let uniq = self.register_native_mono(
+      "secp256r1EcdsaVerify",
+      vec![
+        Argument {
+          name: "msg_hash".to_owned(),
+          arg_type: msg_hash.ty,
+        },
+        Argument {
+          name: "sig".to_owned(),
+          arg_type: sig.ty,
+        },
+        Argument {
+          name: "pk".to_owned(),
+          arg_type: pk.ty,
+        },
+      ],
+      TypeDescriptor::Boolean,
+    );
+    TypedExpr {
+      expr: Expression::Call {
+        function: "secp256r1EcdsaVerify".to_owned(),
+        function_uniq: Some(uniq),
+        arguments: vec![msg_hash.expr, sig.expr, pk.expr],
+      },
+      ty: TypeDescriptor::Boolean,
+    }
   }
 
   fn emit_persistent_hash(&mut self, input: TypedExpr) -> TypedExpr {
@@ -797,6 +1126,56 @@ impl<'a> MidnightLowerer<'a> {
     }
   }
 
+  fn coerce_special(&mut self, val: &TypedExpr, target: &TypeDescriptor) -> Option<TypedExpr> {
+    match (&val.ty, target) {
+      (TypeDescriptor::Struct { name, .. }, TypeDescriptor::Bytes { length: 32 }) if name == "ZswapCoinPublicKey" => {
+        Some(TypedExpr {
+          expr: Expression::EltRef {
+            value: Box::new(val.expr.clone()),
+            field: "bytes".to_owned(),
+            index: IntLit::ZERO,
+          },
+          ty: bytes32_descriptor(),
+        })
+      },
+      (TypeDescriptor::Struct { name, .. }, TypeDescriptor::Field) if name == "ZswapCoinPublicKey" => {
+        let bytes_expr = Expression::EltRef {
+          value: Box::new(val.expr.clone()),
+          field: "bytes".to_owned(),
+          index: IntLit::ZERO,
+        };
+        Some(self.emit_degrade_to_transient(bytes_expr))
+      },
+      (TypeDescriptor::JubjubPoint, TypeDescriptor::Field) => Some(self.emit_jubjub_point_x(val.expr.clone())),
+      (TypeDescriptor::JubjubPoint, TypeDescriptor::Uint { maxval, .. }) => {
+        let x = self.emit_jubjub_point_x(val.expr.clone());
+        Some(TypedExpr {
+          expr: Expression::CastFromField {
+            maxval: *maxval,
+            field_type: FieldType::Field,
+            value: Box::new(x.expr),
+          },
+          ty: target.clone(),
+        })
+      },
+      (TypeDescriptor::Bytes { length: 32 }, TypeDescriptor::Field) => {
+        Some(self.emit_degrade_to_transient(val.expr.clone()))
+      },
+      (TypeDescriptor::Bytes { length: 32 }, TypeDescriptor::Uint { maxval, .. }) => {
+        let field = self.emit_degrade_to_transient(val.expr.clone());
+        Some(TypedExpr {
+          expr: Expression::CastFromField {
+            maxval: *maxval,
+            field_type: FieldType::Field,
+            value: Box::new(field.expr),
+          },
+          ty: target.clone(),
+        })
+      },
+      _ => None,
+    }
+  }
+
   /// Coerces `val` to `target` using explicit, ZKIR-sound conversions
   /// (`degradeToTransient`, `FieldToBytes`, `CastToField`, `CastFromField`, `SafeCast`).
   fn coerce_expr(&mut self, val: TypedExpr, target: &TypeDescriptor, stmts: &mut Vec<Statement>) -> TypedExpr {
@@ -811,19 +1190,11 @@ impl<'a> MidnightLowerer<'a> {
       return TypedExpr::unit();
     }
 
+    if let Some(coerced) = self.coerce_special(&val, target) {
+      return coerced;
+    }
+
     match (&val.ty, target) {
-      (TypeDescriptor::Bytes { length: 32 }, TypeDescriptor::Field) => self.emit_degrade_to_transient(val.expr),
-      (TypeDescriptor::Bytes { length: 32 }, TypeDescriptor::Uint { maxval, .. }) => {
-        let field = self.emit_degrade_to_transient(val.expr);
-        TypedExpr {
-          expr: Expression::CastFromField {
-            maxval: *maxval,
-            field_type: FieldType::Field,
-            value: Box::new(field.expr),
-          },
-          ty: target.clone(),
-        }
-      },
       (TypeDescriptor::Field, TypeDescriptor::Bytes { length: 32 }) => TypedExpr {
         expr: Expression::FieldToBytes {
           length: 32,
@@ -908,7 +1279,8 @@ impl<'a> MidnightLowerer<'a> {
       return a.clone();
     }
     match (a, b) {
-      (TypeDescriptor::Field, TypeDescriptor::Uint { .. }) | (TypeDescriptor::Uint { .. }, TypeDescriptor::Field) => {
+      (TypeDescriptor::Field, TypeDescriptor::Uint { .. } | TypeDescriptor::Bytes { length: 32 } | TypeDescriptor::JubjubPoint)
+      | (TypeDescriptor::Uint { .. } | TypeDescriptor::Bytes { length: 32 } | TypeDescriptor::JubjubPoint, TypeDescriptor::Field) => {
         TypeDescriptor::Field
       },
       (TypeDescriptor::Uint { maxval: m1, .. }, TypeDescriptor::Uint { maxval: m2, .. }) => {
@@ -918,8 +1290,12 @@ impl<'a> MidnightLowerer<'a> {
           b.clone()
         }
       },
-      (TypeDescriptor::Bytes { length: 32 }, TypeDescriptor::Field)
-      | (TypeDescriptor::Field, TypeDescriptor::Bytes { length: 32 }) => TypeDescriptor::Field,
+      (TypeDescriptor::Struct { name, .. }, TypeDescriptor::Bytes { length: 32 })
+      | (TypeDescriptor::Bytes { length: 32 }, TypeDescriptor::Struct { name, .. })
+        if name == "ZswapCoinPublicKey" =>
+      {
+        bytes32_descriptor()
+      },
       _ => a.clone(),
     }
   }
@@ -997,7 +1373,32 @@ impl<'a> MidnightLowerer<'a> {
         length: DEFAULT_MAX_LIST_LEN,
         elt_type: Box::new(TypeDescriptor::Field),
       },
-      Type::AnyObject | Type::Any | Type::CapToken | Type::ModRef(_) | Type::Table(_) => TypeDescriptor::Field,
+      Type::ModRef(ifaces) => self.lower_modref_type(ifaces),
+      Type::AnyObject | Type::Any | Type::CapToken | Type::Table(_) => TypeDescriptor::Field,
+    }
+  }
+
+  fn lower_modref_type(&mut self, ifaces: &BTreeSet<ModuleName>) -> TypeDescriptor {
+    let contract_name = modref_contract_name(ifaces);
+    // Merge any pre-registered individual interface signatures when a ModRef names multiple interfaces.
+    if !self.contract_sigs.contains_key(&contract_name) {
+      let mut merged = Vec::new();
+      for iface in ifaces {
+        let single = sanitize_ident(&iface.to_string());
+        if let Some(sigs) = self.contract_sigs.get(&single) {
+          for sig in sigs {
+            if !merged.iter().any(|existing: &ContractCircuitSig| existing.name == sig.name) {
+              merged.push(sig.clone());
+            }
+          }
+        }
+      }
+      self.contract_sigs.insert(contract_name.clone(), merged);
+    }
+    let circuits = self.contract_sigs.get(&contract_name).cloned().unwrap_or_default();
+    TypeDescriptor::Contract {
+      name: contract_name,
+      circuits,
     }
   }
 
@@ -1044,7 +1445,7 @@ impl<'a> MidnightLowerer<'a> {
 
   fn resolve_table_merkle_depth(&self, table_name: &str) -> u8 {
     if let Some(tm) = self.meta.tables.get(table_name) {
-      if let Some(TableAdt::HistoricMerkleTree { depth }) = tm.adt {
+      if let Some(TableAdt::HistoricMerkleTree { depth } | TableAdt::MerkleTree { depth }) = tm.adt {
         return depth;
       }
       if let Some(kda_pact_target::MetaValue::Integer(d)) = tm.options.get("depth")
@@ -1140,6 +1541,8 @@ impl<'a> MidnightLowerer<'a> {
             },
             DEFAULT_MERKLE_DEPTH,
           ),
+          TableAdt::List => (Storage::List { of: row_type.clone() }, DEFAULT_MERKLE_DEPTH),
+          TableAdt::MerkleTree { depth } => (Storage::MerkleTree { of: row_type.clone() }, depth),
           TableAdt::HistoricMerkleTree { depth } => (Storage::HistoricMerkleTree { of: row_type.clone() }, depth),
           TableAdt::Map => (
             Storage::Map {
@@ -1182,12 +1585,36 @@ impl<'a> MidnightLowerer<'a> {
         self.event_tags.insert(cap_name.clone(), next_tag);
         (CapabilityKind::Event, None, None)
       },
-      CapMeta::Managed(ManagedMeta::Auto) => (CapabilityKind::Managed, None, None),
-      CapMeta::Managed(ManagedMeta::User { param, manager, .. }) => (
-        CapabilityKind::Managed,
-        Some(param.to_string()),
-        Some(sanitize_ident(manager.name.as_ref())),
-      ),
+      CapMeta::Managed(ManagedMeta::Auto) => {
+        let next_tag = u32::try_from(self.event_tags.len()).unwrap_or(0).saturating_add(1);
+        self.event_tags.insert(cap_name.clone(), next_tag);
+        self.managed_caps.insert(
+          cap_name.clone(),
+          ManagedCapInfo {
+            param_index: None,
+            manager_raw: None,
+            event_tag: next_tag,
+          },
+        );
+        (CapabilityKind::Managed, None, None)
+      },
+      CapMeta::Managed(ManagedMeta::User { index, param, manager }) => {
+        let next_tag = u32::try_from(self.event_tags.len()).unwrap_or(0).saturating_add(1);
+        self.event_tags.insert(cap_name.clone(), next_tag);
+        self.managed_caps.insert(
+          cap_name.clone(),
+          ManagedCapInfo {
+            param_index: usize::try_from(*index).ok(),
+            manager_raw: Some(manager.name.to_string()),
+            event_tag: next_tag,
+          },
+        );
+        (
+          CapabilityKind::Managed,
+          Some(param.to_string()),
+          Some(sanitize_ident(manager.name.as_ref())),
+        )
+      },
     };
 
     let mut arguments = Vec::with_capacity(cap.args.len());
@@ -1278,10 +1705,7 @@ impl<'a> MidnightLowerer<'a> {
         name: name.clone(),
         arg_type: arg_type.clone(),
       });
-      env.push(LocalBinding {
-        ir_name: name,
-        ty: arg_type,
-      });
+      env.push(LocalBinding::new(name, arg_type));
     }
 
     let next_caps = self.expand_cap_grants(&cap_name);
@@ -1904,10 +2328,7 @@ impl<'a> MidnightLowerer<'a> {
           arg_type: arg_type.clone(),
         });
       }
-      env.push(LocalBinding {
-        ir_name: param_ir,
-        ty: arg_type,
-      });
+      env.push(LocalBinding::new(param_ir, arg_type));
     }
 
     (public_args, env, stmts, witness_count)
@@ -1960,6 +2381,17 @@ impl<'a> MidnightLowerer<'a> {
         value,
         body: inner,
       } => {
+        if is_block_time_expr(body, *value) {
+          let local_name = self.fresh_local(&arg.name);
+          env.push(LocalBinding {
+            ir_name: local_name,
+            ty: u64_descriptor(),
+            is_block_time: true,
+          });
+          let res = self.lower_expr(body, *inner, expected_ty, env, stmts);
+          env.pop();
+          return res;
+        }
         let bits = self
           .current_fn_meta
           .and_then(|m| m.field_bits.get(arg.name.as_ref()).copied().or(m.default_field_bits));
@@ -1981,10 +2413,7 @@ impl<'a> MidnightLowerer<'a> {
               },
               value: coerced.expr,
             });
-            env.push(LocalBinding {
-              ir_name: local_name,
-              ty: coerced.ty,
-            });
+            env.push(LocalBinding::new(local_name, coerced.ty));
             let res = self.lower_expr(body, *inner, expected_ty, env, stmts);
             env.pop();
             return res;
@@ -1998,10 +2427,7 @@ impl<'a> MidnightLowerer<'a> {
           },
           value: val.expr,
         });
-        env.push(LocalBinding {
-          ir_name: local_name,
-          ty: binding_type,
-        });
+        env.push(LocalBinding::new(local_name, binding_type));
         let res = self.lower_expr(body, *inner, expected_ty, env, stmts);
         env.pop();
         res
@@ -2318,13 +2744,7 @@ impl<'a> MidnightLowerer<'a> {
           );
           return TypedExpr::unit();
         };
-        let cap_check = self.lower_cap_invocation(body, cap_app, env, stmts, span);
-        stmts.push(Statement::Expr {
-          value: Expression::Assert {
-            cond: Box::new(cap_check.expr),
-            message: format!("capability `{cap_name}` denied"),
-          },
-        });
+        self.emit_with_capability_checks(&cap_name, body, cap_app, env, stmts, span);
         let saved_caps = self.granted_caps.clone();
         self.granted_caps.extend(self.expand_cap_grants(&cap_name));
         let res = self.lower_expr(body, inner, expected_ty, env, stmts);
@@ -2540,6 +2960,113 @@ impl<'a> MidnightLowerer<'a> {
     }
   }
 
+  fn emit_with_capability_checks(
+    &mut self,
+    cap_name: &str,
+    body: &Body,
+    cap_app: ExprId,
+    env: &mut Vec<LocalBinding>,
+    stmts: &mut Vec<Statement>,
+    span: &Span,
+  ) {
+    let managed = self.managed_caps.get(cap_name).cloned();
+    let Some(managed_info) = managed else {
+      let cap_check = self.lower_cap_invocation(body, cap_app, env, stmts, span);
+      stmts.push(Statement::Expr {
+        value: Expression::Assert {
+          cond: Box::new(cap_check.expr),
+          message: format!("capability `{cap_name}` denied"),
+        },
+      });
+      return;
+    };
+
+    // Evaluate capability arguments once and bind non-var expressions to locals so
+    // the cap predicate, @managed manager circuit, and MIP-0002 event share them cleanly.
+    let (sig, bound_args) = if let Expr::App { func, args } = body.expr(cap_app)
+      && let Expr::Var(Name { text, .. }) = body.expr(*func)
+      && let Some(sig) = self.cap_sigs.get(text.as_ref()).cloned()
+    {
+      let mut bound = Vec::with_capacity(args.len());
+      for (i, &a) in args.iter().enumerate() {
+        let exp = sig.arg_types.get(i);
+        let val = self.lower_expr(body, a, exp, env, stmts);
+        let coerced = if let Some(t) = exp {
+          self.coerce_expr(val, t, stmts)
+        } else {
+          val
+        };
+        let ty = coerced.ty.clone();
+        let ref_expr = self.bind_vm_ref(coerced, "cap_arg", stmts);
+        bound.push(TypedExpr { expr: ref_expr, ty });
+      }
+      (sig, bound)
+    } else {
+      self.push_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        "capability expression must reference a module `defcap` on the Midnight target",
+        Some(span),
+      );
+      return;
+    };
+
+    // 1. Assert the capability predicate helper circuit returns true.
+    let cap_call = Expression::Call {
+      function: sig.ir_name,
+      function_uniq: None,
+      arguments: bound_args.iter().map(|a| a.expr.clone()).collect(),
+    };
+    stmts.push(Statement::Expr {
+      value: Expression::Assert {
+        cond: Box::new(cap_call),
+        message: format!("capability `{cap_name}` denied"),
+      },
+    });
+
+    // 2. For `@managed param manager`, invoke the manager circuit to enforce its
+    //    allowance invariants on the requested managed parameter.
+    if let (Some(param_idx), Some(manager_raw)) = (managed_info.param_index, managed_info.manager_raw.as_deref())
+      && let Some(req_val) = bound_args.get(param_idx).cloned()
+      && let Some(mgr_sig) = self.defun_sigs.get(manager_raw).cloned()
+    {
+      let managed_arg = match mgr_sig.arg_types.first() {
+        Some(t) => self.coerce_expr(req_val.clone(), t, stmts),
+        None => req_val.clone(),
+      };
+      let requested_arg = match mgr_sig.arg_types.get(1) {
+        Some(t) => self.coerce_expr(req_val, t, stmts),
+        None => req_val,
+      };
+      let rem_var = self.fresh_local("managed_rem");
+      stmts.push(Statement::Const {
+        binding: BindingTarget {
+          name: rem_var,
+          binding_type: mgr_sig.result_type,
+        },
+        value: Expression::Call {
+          function: mgr_sig.ir_name,
+          function_uniq: None,
+          arguments: vec![managed_arg.expr, requested_arg.expr],
+        },
+      });
+    }
+
+    // 3. Emit the MIP-0002 event automatically attached to every `@managed` capability.
+    let (payload_val, payload_length) = self.encode_event_payload(cap_name, bound_args);
+    let payload_ty = payload_val.ty.clone();
+    let payload_ref = self.bind_vm_ref(payload_val, "managed_event_payload", stmts);
+    let vm_ops = emit_log_vm_ops(&payload_ty, &payload_ref);
+    stmts.push(Statement::Expr {
+      value: Expression::Emit {
+        event_version: 1,
+        event_tag: managed_info.event_tag,
+        payload_length,
+        payload: Box::new(payload_ref),
+        vm_ops,
+      },
+    });
+  }
+
   fn lower_cap_invocation(
     &mut self,
     body: &Body,
@@ -2629,6 +3156,10 @@ impl<'a> MidnightLowerer<'a> {
           ty: res_ty,
         }
       },
+      Expr::Var(Name {
+        text,
+        kind: NameKind::Dynamic { member, index },
+      }) => self.lower_modref_call(text.as_ref(), member.as_ref(), *index, body, args, expected_ty, env, stmts, span),
       Expr::Lam {
         args: lam_args,
         body: lam_body,
@@ -2645,10 +3176,7 @@ impl<'a> MidnightLowerer<'a> {
             },
             value: val.expr,
           });
-          bound.push(LocalBinding {
-            ir_name: local_name,
-            ty: val.ty,
-          });
+          bound.push(LocalBinding::new(local_name, val.ty));
         }
         let saved = env.len();
         env.extend(bound);
@@ -2668,6 +3196,94 @@ impl<'a> MidnightLowerer<'a> {
         );
         TypedExpr::unit()
       },
+    }
+  }
+
+  #[expect(
+    clippy::too_many_arguments,
+    reason = "ModRef cross-contract call lowering threads holder name, member, de Bruijn index, args, expected type, env, statements, and span"
+  )]
+  fn lower_modref_call(
+    &mut self,
+    holder: &str,
+    member: &str,
+    index: u32,
+    body: &Body,
+    args: &[ExprId],
+    expected_ty: Option<&TypeDescriptor>,
+    env: &mut Vec<LocalBinding>,
+    stmts: &mut Vec<Statement>,
+    span: &Span,
+  ) -> TypedExpr {
+    let slot = env.len().checked_sub((index as usize) + 1);
+    let Some(binding) = slot.and_then(|i| env.get(i)).cloned() else {
+      self.push_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        format!("unbound module reference `{holder}` in call `{holder}::{member}`"),
+        Some(span),
+      );
+      return TypedExpr::unit();
+    };
+    let TypeDescriptor::Contract { name: contract_name, .. } = &binding.ty else {
+      self.push_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        format!(
+          "dynamic call `{holder}::{member}` requires a `module{{iface}}` binding, got {}",
+          binding.ty
+        ),
+        Some(span),
+      );
+      return TypedExpr::unit();
+    };
+    let contract_name = contract_name.clone();
+    let circuit_name = sanitize_ident(member);
+
+    let known_sig = self
+      .contract_sigs
+      .get(&contract_name)
+      .and_then(|sigs| sigs.iter().find(|s| s.name == circuit_name))
+      .cloned();
+
+    let mut lowered_args = Vec::with_capacity(args.len());
+    let mut arg_types = Vec::with_capacity(args.len());
+    for (i, &arg_id) in args.iter().enumerate() {
+      let exp = known_sig.as_ref().and_then(|s| s.argument_types.get(i));
+      let val = self.lower_expr(body, arg_id, exp, env, stmts);
+      let coerced = if let Some(t) = exp {
+        self.coerce_expr(val, t, stmts)
+      } else {
+        val
+      };
+      arg_types.push(coerced.ty);
+      lowered_args.push(coerced.expr);
+    }
+
+    let result_type = known_sig.as_ref().map_or_else(
+      || expected_ty.cloned().unwrap_or(TypeDescriptor::Field),
+      |s| s.result_type.clone(),
+    );
+
+    let entry = self.contract_sigs.entry(contract_name.clone()).or_default();
+    if !entry.iter().any(|s| s.name == circuit_name) {
+      entry.push(ContractCircuitSig {
+        name: circuit_name.clone(),
+        argument_types: arg_types,
+        result_type: result_type.clone(),
+      });
+    }
+    let address_type = TypeDescriptor::Contract {
+      name: contract_name,
+      circuits: entry.clone(),
+    };
+
+    TypedExpr {
+      expr: Expression::ContractCall {
+        circuit: circuit_name,
+        address: Box::new(Expression::Var { name: binding.ir_name }),
+        address_type,
+        arguments: lowered_args,
+      },
+      ty: result_type,
     }
   }
 
@@ -2779,6 +3395,40 @@ impl<'a> MidnightLowerer<'a> {
         }
       },
       "merkle-member" => self.lower_merkle_member(body, args, env, stmts, span),
+      "own-public-key" => self.emit_own_public_key(),
+      "hash-to-curve" => {
+        let Some(&arg_id) = args.first() else {
+          self.push_error(
+            DIAG_TARGET_INCOMPATIBLE,
+            "`zk.hash-to-curve` expects 1 argument",
+            Some(span),
+          );
+          return TypedExpr::unit();
+        };
+        let input = self.lower_expr(body, arg_id, None, env, stmts);
+        self.emit_hash_to_curve(input)
+      },
+      "verify-ed25519" | "verify-p256" => {
+        let (Some(&msg_id), Some(&sig_id), Some(&pk_id)) = (args.first(), args.get(1), args.get(2)) else {
+          self.push_error(
+            DIAG_TARGET_INCOMPATIBLE,
+            format!("`zk.{intrinsic}` expects 3 arguments (msg, sig, pk)"),
+            Some(span),
+          );
+          return TypedExpr::bool_lit(false);
+        };
+        let b32 = bytes32_descriptor();
+        let b64 = bytes64_descriptor();
+        let msg = self.lower_expr(body, msg_id, Some(&b32), env, stmts);
+        let sig = self.lower_expr(body, sig_id, Some(&b64), env, stmts);
+        if intrinsic == "verify-ed25519" {
+          let pk = self.lower_expr(body, pk_id, Some(&b32), env, stmts);
+          self.emit_ed25519_verify(msg, sig, pk, stmts)
+        } else {
+          let pk = self.lower_expr(body, pk_id, Some(&TypeDescriptor::Secp256r1Point), env, stmts);
+          self.emit_p256_verify(msg, sig, pk, stmts)
+        }
+      },
       other => {
         self.push_error(
           DIAG_ZK_UNSUPPORTED_BUILTIN,
@@ -2954,7 +3604,7 @@ impl<'a> MidnightLowerer<'a> {
       .map(|&(_, _, d)| d)
       .or_else(|| {
         self.tables.values().find_map(|t| match t.adt {
-          TableAdt::HistoricMerkleTree { depth } => Some(depth),
+          TableAdt::HistoricMerkleTree { depth } | TableAdt::MerkleTree { depth } => Some(depth),
           _ => None,
         })
       })
@@ -3003,6 +3653,31 @@ impl<'a> MidnightLowerer<'a> {
         right: Box::new(root_ref),
       },
       ty: TypeDescriptor::Boolean,
+    }
+  }
+
+  fn lower_hash_builtin(
+    &mut self,
+    builtin: Builtin,
+    body: &Body,
+    args: &[ExprId],
+    env: &mut Vec<LocalBinding>,
+    stmts: &mut Vec<Statement>,
+    span: &Span,
+  ) -> TypedExpr {
+    let Some(&arg_id) = args.first() else {
+      self.push_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        format!("`{}` expects 1 argument", builtin.name()),
+        Some(span),
+      );
+      return TypedExpr::unit();
+    };
+    let val = self.lower_expr(body, arg_id, None, env, stmts);
+    if builtin == Builtin::HashKeccak256 {
+      self.emit_keccak256(val)
+    } else {
+      self.emit_persistent_hash(val)
     }
   }
 
@@ -3065,14 +3740,7 @@ impl<'a> MidnightLowerer<'a> {
       Builtin::Gt => self.lower_cmp(">", body, args, env, stmts, span),
       Builtin::Geq => self.lower_cmp(">=", body, args, env, stmts, span),
       Builtin::At => self.lower_at(body, args, env, stmts, span),
-      Builtin::Hash => {
-        let Some(&arg_id) = args.first() else {
-          self.push_error(DIAG_TARGET_INCOMPATIBLE, "`hash` expects 1 argument", Some(span));
-          return TypedExpr::unit();
-        };
-        let val = self.lower_expr(body, arg_id, None, env, stmts);
-        self.emit_persistent_hash(val)
-      },
+      Builtin::Hash | Builtin::HashKeccak256 => self.lower_hash_builtin(builtin, body, args, env, stmts, span),
       Builtin::Read | Builtin::ReadWithFields => self.lower_table_read(body, args, env, stmts, span),
       Builtin::WithRead => self.lower_with_read(body, args, expected_ty, env, stmts, span),
       Builtin::WithDefaultRead => self.lower_with_default_read(body, args, expected_ty, env, stmts, span),
@@ -3285,6 +3953,29 @@ impl<'a> MidnightLowerer<'a> {
       );
       return TypedExpr::bool_lit(false);
     };
+
+    // Lower `(at 'block-time (chain-data))` comparisons into canonical Midnight
+    // `Kernel.blockTime{LessThan,Lte,GreaterThan,Gte}` ADT ops.
+    let lhs_is_bt = is_block_time_ref(body, lhs_id, env);
+    let rhs_is_bt = is_block_time_ref(body, rhs_id, env);
+    if lhs_is_bt ^ rhs_is_bt {
+      let other_id = if lhs_is_bt { rhs_id } else { lhs_id };
+      let kernel_op = match (lhs_is_bt, op) {
+        (true, "<") | (false, ">") => "blockTimeLessThan",
+        (true, "<=") | (false, ">=") => "blockTimeLte",
+        (true, ">") | (false, "<") => "blockTimeGreaterThan",
+        _ => "blockTimeGte",
+      };
+      let u64_ty = u64_descriptor();
+      let bound_raw = self.lower_expr(body, other_id, Some(&u64_ty), env, stmts);
+      let bound_u64 = self.coerce_expr(bound_raw, &u64_ty, stmts);
+      let time_ref = self.bind_vm_ref(bound_u64, "block_time_bound", stmts);
+      return TypedExpr {
+        expr: block_time_op(kernel_op, &time_ref),
+        ty: TypeDescriptor::Boolean,
+      };
+    }
+
     let left_raw = self.lower_expr(body, lhs_id, None, env, stmts);
     let right_raw = self.lower_expr(body, rhs_id, Some(&left_raw.ty), env, stmts);
     let unified = match (&left_raw.ty, &right_raw.ty) {
@@ -3318,6 +4009,14 @@ impl<'a> MidnightLowerer<'a> {
       self.push_error(DIAG_TARGET_INCOMPATIBLE, "`at` expects 2 arguments", Some(span));
       return TypedExpr::unit();
     };
+    if is_chain_data_call(body, target_id) && extract_string_const(body, key_id).as_deref() == Some("block-time") {
+      self.push_error(
+        DIAG_TARGET_INCOMPATIBLE,
+        "`(at 'block-time (chain-data))` can only be used in `<`, `<=`, `>`, or `>=` comparisons on the Midnight target",
+        Some(span),
+      );
+      return TypedExpr::unit();
+    }
     let target = self.lower_expr(body, target_id, None, env, stmts);
     if let Some(field) = extract_string_const(body, key_id) {
       let ir_field = sanitize_ident(&field);
@@ -3377,6 +4076,36 @@ impl<'a> MidnightLowerer<'a> {
       return self.tables.get(text.as_ref()).cloned();
     }
     None
+  }
+
+  fn lower_list_table_read(&mut self, binding: &TableBinding, stmts: &mut Vec<Statement>) -> TypedExpr {
+    let maybe_ty = maybe_descriptor(binding.row_type.clone());
+    let head_var = self.fresh_local("list_head");
+    stmts.push(Statement::Const {
+      binding: BindingTarget {
+        name: head_var.clone(),
+        binding_type: maybe_ty,
+      },
+      value: list_head_op(&binding.ir_name, binding.ledger_index, &binding.row_type),
+    });
+    stmts.push(Statement::Expr {
+      value: Expression::Assert {
+        cond: Box::new(Expression::EltRef {
+          value: Box::new(Expression::Var { name: head_var.clone() }),
+          field: "is_some".to_owned(),
+          index: IntLit::ZERO,
+        }),
+        message: format!("list table `{}` is empty", binding.raw_name),
+      },
+    });
+    TypedExpr {
+      expr: Expression::EltRef {
+        value: Box::new(Expression::Var { name: head_var }),
+        field: "value".to_owned(),
+        index: IntLit::ONE,
+      },
+      ty: binding.row_type.clone(),
+    }
   }
 
   fn lower_table_read(
@@ -3450,6 +4179,11 @@ impl<'a> MidnightLowerer<'a> {
             ),
             ty: TypeDescriptor::Boolean,
           }
+        },
+        TableAdt::List => self.lower_list_table_read(&binding, stmts),
+        TableAdt::MerkleTree { .. } => TypedExpr {
+          expr: merkle_root_op(&binding.ir_name, binding.ledger_index),
+          ty: TypeDescriptor::Field,
         },
         TableAdt::HistoricMerkleTree { .. } => TypedExpr {
           expr: historic_merkle_root_op(&binding.ir_name, binding.ledger_index),
@@ -3698,10 +4432,7 @@ impl<'a> MidnightLowerer<'a> {
       let saved = env.len();
       // Pact 5 desugars `{ "field" := var } body` into `(lambda (#bindObject) (let ((var (at "field" #bindObject))) body))`.
       if lam_args.len() == 1 && lam_args[0].name.starts_with('#') {
-        env.push(LocalBinding {
-          ir_name: row_var.to_owned(),
-          ty: row_ty.clone(),
-        });
+        env.push(LocalBinding::new(row_var.to_owned(), row_ty.clone()));
         let res = self.lower_expr(body, *inner, expected_ty, env, stmts);
         env.truncate(saved);
         return res;
@@ -3724,20 +4455,14 @@ impl<'a> MidnightLowerer<'a> {
                 index: IntLit::from_u128(idx as u128),
               },
             });
-            env.push(LocalBinding {
-              ir_name: field_local,
-              ty: sf.field_type.clone(),
-            });
+            env.push(LocalBinding::new(field_local, sf.field_type.clone()));
           } else {
             self.push_error(
               DIAG_TARGET_INCOMPATIBLE,
               format!("row binding `{}` not found in schema `{name}`", arg.name),
               Some(span),
             );
-            env.push(LocalBinding {
-              ir_name: field_local,
-              ty: TypeDescriptor::Field,
-            });
+            env.push(LocalBinding::new(field_local, TypeDescriptor::Field));
           }
         } else {
           stmts.push(Statement::Const {
@@ -3749,10 +4474,7 @@ impl<'a> MidnightLowerer<'a> {
               name: row_var.to_owned(),
             },
           });
-          env.push(LocalBinding {
-            ir_name: field_local,
-            ty: row_ty.clone(),
-          });
+          env.push(LocalBinding::new(field_local, row_ty.clone()));
         }
       }
       let res = self.lower_expr(body, *inner, expected_ty, env, stmts);
@@ -4006,6 +4728,24 @@ impl<'a> MidnightLowerer<'a> {
     TypedExpr::unit()
   }
 
+  fn lower_row_val_ref(
+    &mut self,
+    row_ty: &TypeDescriptor,
+    val_id: Option<ExprId>,
+    body: &Body,
+    env: &mut Vec<LocalBinding>,
+    stmts: &mut Vec<Statement>,
+    span: &Span,
+  ) -> Option<Expression> {
+    let Some(val_id) = val_id else {
+      self.push_error(DIAG_TARGET_INCOMPATIBLE, "table write requires a row value", Some(span));
+      return None;
+    };
+    let val = self.lower_expr(body, val_id, Some(row_ty), env, stmts);
+    let val = self.coerce_expr(val, row_ty, stmts);
+    Some(self.bind_vm_ref(val, "row_val", stmts))
+  }
+
   fn lower_table_write(
     &mut self,
     mode: WriteMode,
@@ -4040,16 +4780,11 @@ impl<'a> MidnightLowerer<'a> {
       TableRole::Private => self.lower_private_table_write(&binding, body, args, env, stmts, span),
       TableRole::Ledger => match binding.adt {
         TableAdt::Cell => {
-          let Some(&val_id) = args.get(2) else {
-            self.push_error(DIAG_TARGET_INCOMPATIBLE, "table write requires a row value", Some(span));
-            return TypedExpr::unit();
-          };
-          let val = self.lower_expr(body, val_id, Some(&binding.row_type), env, stmts);
-          let val = self.coerce_expr(val, &binding.row_type, stmts);
-          let val_ref = self.bind_vm_ref(val, "cell_val", stmts);
-          stmts.push(Statement::Expr {
-            value: cell_write_op(&binding.ir_name, binding.ledger_index, &binding.row_type, &val_ref),
-          });
+          if let Some(val_ref) = self.lower_row_val_ref(&binding.row_type, args.get(2).copied(), body, env, stmts, span) {
+            stmts.push(Statement::Expr {
+              value: cell_write_op(&binding.ir_name, binding.ledger_index, &binding.row_type, &val_ref),
+            });
+          }
           TypedExpr::unit()
         },
         TableAdt::Counter => {
@@ -4069,17 +4804,36 @@ impl<'a> MidnightLowerer<'a> {
           let key_ref = self.lower_table_key(body, args.get(1).copied(), env, stmts, span);
           self.lower_set_table_write(&binding, mode, &key_ref, stmts, span)
         },
-        TableAdt::HistoricMerkleTree { .. } => {
-          let Some(&val_id) = args.get(2) else {
-            self.push_error(DIAG_TARGET_INCOMPATIBLE, "table write requires a row value", Some(span));
+        TableAdt::List => {
+          if mode == WriteMode::Update {
+            self.push_error(
+              DIAG_TARGET_INCOMPATIBLE,
+              format!("`update` is not supported on append-only list table `{}`", binding.raw_name),
+              Some(span),
+            );
             return TypedExpr::unit();
-          };
-          let val = self.lower_expr(body, val_id, Some(&binding.row_type), env, stmts);
-          let val = self.coerce_expr(val, &binding.row_type, stmts);
-          let val_ref = self.bind_vm_ref(val, "tree_leaf", stmts);
-          stmts.push(Statement::Expr {
-            value: historic_merkle_insert_op(&binding.ir_name, binding.ledger_index, &binding.row_type, &val_ref),
-          });
+          }
+          if let Some(val_ref) = self.lower_row_val_ref(&binding.row_type, args.get(2).copied(), body, env, stmts, span) {
+            stmts.push(Statement::Expr {
+              value: list_push_front_op(&binding.ir_name, binding.ledger_index, &binding.row_type, &val_ref),
+            });
+          }
+          TypedExpr::unit()
+        },
+        TableAdt::MerkleTree { .. } => {
+          if let Some(val_ref) = self.lower_row_val_ref(&binding.row_type, args.get(2).copied(), body, env, stmts, span) {
+            stmts.push(Statement::Expr {
+              value: merkle_insert_op(&binding.ir_name, binding.ledger_index, &binding.row_type, &val_ref),
+            });
+          }
+          TypedExpr::unit()
+        },
+        TableAdt::HistoricMerkleTree { .. } => {
+          if let Some(val_ref) = self.lower_row_val_ref(&binding.row_type, args.get(2).copied(), body, env, stmts, span) {
+            stmts.push(Statement::Expr {
+              value: historic_merkle_insert_op(&binding.ir_name, binding.ledger_index, &binding.row_type, &val_ref),
+            });
+          }
           TypedExpr::unit()
         },
         TableAdt::Map => self.lower_map_table_write(&binding, mode, body, args, env, stmts, span),
@@ -4402,11 +5156,17 @@ impl<'a> MidnightLowerer<'a> {
       Literal::Bool(b) => TypedExpr::bool_lit(*b),
       Literal::Integer(n) => self.lower_integer_value(n, expected_ty, span),
       Literal::Decimal(d) => self.lower_decimal_value(d, span),
-      Literal::String(s) => TypedExpr {
-        expr: Expression::Literal {
-          value: RuntimeValue::Bytes(pad_bytes32(s.as_bytes())),
-        },
-        ty: bytes32_descriptor(),
+      Literal::String(s) => {
+        let len = match expected_ty {
+          Some(TypeDescriptor::Bytes { length }) if *length > 0 => *length,
+          _ => 32,
+        };
+        TypedExpr {
+          expr: Expression::Literal {
+            value: RuntimeValue::Bytes(pad_bytes_n(s.as_bytes(), len as usize)),
+          },
+          ty: TypeDescriptor::Bytes { length: len },
+        }
       },
       Literal::Unit => TypedExpr::unit(),
     }
@@ -4417,11 +5177,17 @@ impl<'a> MidnightLowerer<'a> {
       PactValue::Bool(b) => TypedExpr::bool_lit(*b),
       PactValue::Integer(n) => self.lower_integer_value(n, expected_ty, span),
       PactValue::Decimal(d) => self.lower_decimal_value(d, span),
-      PactValue::String(s) => TypedExpr {
-        expr: Expression::Literal {
-          value: RuntimeValue::Bytes(pad_bytes32(s.as_bytes())),
-        },
-        ty: bytes32_descriptor(),
+      PactValue::String(s) => {
+        let len = match expected_ty {
+          Some(TypeDescriptor::Bytes { length }) if *length > 0 => *length,
+          _ => 32,
+        };
+        TypedExpr {
+          expr: Expression::Literal {
+            value: RuntimeValue::Bytes(pad_bytes_n(s.as_bytes(), len as usize)),
+          },
+          ty: TypeDescriptor::Bytes { length: len },
+        }
       },
       PactValue::Unit => TypedExpr::unit(),
       PactValue::Time(t) => {
@@ -4500,13 +5266,232 @@ impl<T> OptionReplaceExt<T> for Option<T> {
   }
 }
 
-fn pad_bytes32(bytes: &[u8]) -> Vec<u8> {
-  if bytes.len() <= 32 {
-    let mut out = vec![0_u8; 32];
+fn pad_bytes_n(bytes: &[u8], len: usize) -> Vec<u8> {
+  if bytes.len() <= len {
+    let mut out = vec![0_u8; len];
     out[..bytes.len()].copy_from_slice(bytes);
     out
-  } else {
+  } else if len == 32 {
     Sha256::digest(bytes).to_vec()
+  } else {
+    let digest = Sha256::digest(bytes);
+    let mut out = vec![0_u8; len];
+    let copy_len = len.min(digest.len());
+    out[..copy_len].copy_from_slice(&digest[..copy_len]);
+    out
+  }
+}
+
+fn is_chain_data_call(body: &Body, id: ExprId) -> bool {
+  matches!(
+    body.expr(id),
+    Expr::App { func, args } if args.is_empty() && matches!(body.expr(*func), Expr::Builtin(Builtin::ChainData))
+  )
+}
+
+fn is_block_time_expr(body: &Body, id: ExprId) -> bool {
+  if let Expr::App { func, args } = body.expr(id)
+    && matches!(body.expr(*func), Expr::Builtin(Builtin::At))
+    && let [key_id, target_id] = args.as_slice()
+  {
+    return extract_string_const(body, *key_id).as_deref() == Some("block-time") && is_chain_data_call(body, *target_id);
+  }
+  false
+}
+
+fn is_block_time_ref(body: &Body, id: ExprId, env: &[LocalBinding]) -> bool {
+  if is_block_time_expr(body, id) {
+    return true;
+  }
+  if let Expr::Var(Name {
+    kind: NameKind::Bound(idx),
+    ..
+  }) = body.expr(id)
+    && let Some(slot) = env.len().checked_sub((*idx as usize) + 1)
+    && let Some(binding) = env.get(slot)
+  {
+    return binding.is_block_time;
+  }
+  false
+}
+
+fn patch_type_descriptor(ty: &mut TypeDescriptor, contracts: &BTreeMap<String, Vec<ContractCircuitSig>>) {
+  match ty {
+    TypeDescriptor::Contract { name, circuits } => {
+      if let Some(full) = contracts.get(name) {
+        circuits.clone_from(full);
+      }
+    },
+    TypeDescriptor::Vector { elt_type, .. }
+    | TypeDescriptor::Alias { of: elt_type, .. }
+    | TypeDescriptor::Cell { of: elt_type }
+    | TypeDescriptor::Set { of: elt_type }
+    | TypeDescriptor::List { of: elt_type }
+    | TypeDescriptor::MerkleTree { of: elt_type, .. }
+    | TypeDescriptor::HistoricMerkleTree { of: elt_type, .. } => {
+      patch_type_descriptor(elt_type, contracts);
+    },
+    TypeDescriptor::Map { key, value } => {
+      patch_type_descriptor(key, contracts);
+      patch_type_descriptor(value, contracts);
+    },
+    TypeDescriptor::Tuple { types } => {
+      for t in types {
+        patch_type_descriptor(t, contracts);
+      }
+    },
+    TypeDescriptor::Struct { elements, .. } => {
+      for f in elements {
+        patch_type_descriptor(&mut f.field_type, contracts);
+      }
+    },
+    _ => {},
+  }
+}
+
+fn patch_expr_contracts(expr: &mut Expression, contracts: &BTreeMap<String, Vec<ContractCircuitSig>>) {
+  match expr {
+    Expression::ContractCall {
+      address,
+      address_type,
+      arguments,
+      ..
+    } => {
+      patch_expr_contracts(address, contracts);
+      patch_type_descriptor(address_type, contracts);
+      for arg in arguments {
+        patch_expr_contracts(arg, contracts);
+      }
+    },
+    Expression::If { cond, then, r#else } => {
+      patch_expr_contracts(cond, contracts);
+      patch_expr_contracts(then, contracts);
+      patch_expr_contracts(r#else, contracts);
+    },
+    Expression::Default { of_type } => patch_type_descriptor(of_type, contracts),
+    Expression::New { of_type, arguments } => {
+      patch_type_descriptor(of_type, contracts);
+      for a in arguments {
+        patch_expr_contracts(a, contracts);
+      }
+    },
+    Expression::Call { arguments, .. } | Expression::Seq { items: arguments } => {
+      for a in arguments {
+        patch_expr_contracts(a, contracts);
+      }
+    },
+    Expression::Tuple { items } | Expression::Vector { items } => {
+      for it in items {
+        patch_expr_contracts(&mut it.value, contracts);
+      }
+    },
+    Expression::Binop { left, right, .. }
+    | Expression::Eq { left, right, .. }
+    | Expression::Neq { left, right, .. }
+    | Expression::And { left, right }
+    | Expression::Or { left, right } => {
+      patch_expr_contracts(left, contracts);
+      patch_expr_contracts(right, contracts);
+    },
+    Expression::EltRef { value, .. }
+    | Expression::TupleRef { value, .. }
+    | Expression::TupleSlice { value, .. }
+    | Expression::Not { value }
+    | Expression::Assign { value, .. }
+    | Expression::Cast { value, .. }
+    | Expression::SafeCast { value, .. }
+    | Expression::DowncastUnsigned { value, .. }
+    | Expression::FieldToBytes { value, .. }
+    | Expression::CastToField { value, .. }
+    | Expression::CastFromField { value, .. }
+    | Expression::CastFromBytes { value, .. }
+    | Expression::VectorToBytes { value, .. }
+    | Expression::BytesToVector { value, .. }
+    | Expression::CastFromEnum { value, .. }
+    | Expression::CastToEnum { value, .. }
+    | Expression::Assert { cond: value, .. }
+    | Expression::Emit { payload: value, .. } => patch_expr_contracts(value, contracts),
+    Expression::VectorRef { value, index, .. } | Expression::BytesRef { value, index, .. } => {
+      patch_expr_contracts(value, contracts);
+      patch_expr_contracts(index, contracts);
+    },
+    Expression::VectorSlice { value, start, .. } | Expression::BytesSlice { value, start, .. } => {
+      patch_expr_contracts(value, contracts);
+      patch_expr_contracts(start, contracts);
+    },
+    Expression::AdtOp(inv) => {
+      patch_type_descriptor(&mut inv.result_type, contracts);
+      for a in &mut inv.arguments {
+        patch_expr_contracts(a, contracts);
+      }
+    },
+    Expression::Literal { .. }
+    | Expression::Var { .. }
+    | Expression::EnumRef { .. }
+    | Expression::Map { .. }
+    | Expression::Fold { .. }
+    | Expression::Unimplemented => {},
+  }
+}
+
+fn patch_stmt_contracts(stmt: &mut Statement, contracts: &BTreeMap<String, Vec<ContractCircuitSig>>) {
+  match stmt {
+    Statement::Seq { items } => {
+      for s in items {
+        patch_stmt_contracts(s, contracts);
+      }
+    },
+    Statement::If { cond, then, r#else } => {
+      patch_expr_contracts(cond, contracts);
+      patch_stmt_contracts(then, contracts);
+      if let Some(e) = r#else {
+        patch_stmt_contracts(e, contracts);
+      }
+    },
+    Statement::Const { binding, value } => {
+      patch_type_descriptor(&mut binding.binding_type, contracts);
+      patch_expr_contracts(value, contracts);
+    },
+    Statement::ConstDestructure { bindings } => {
+      for b in bindings {
+        patch_type_descriptor(&mut b.binding_type, contracts);
+      }
+    },
+    Statement::Expr { value } => patch_expr_contracts(value, contracts),
+    Statement::Unimplemented | Statement::Noop => {},
+  }
+}
+
+fn patch_ir_contracts(ir: &mut RuntimeIr, contracts: &BTreeMap<String, Vec<ContractCircuitSig>>) {
+  for field in &mut ir.ledger {
+    match &mut field.storage {
+      Storage::Cell { of }
+      | Storage::Set { of }
+      | Storage::List { of }
+      | Storage::MerkleTree { of }
+      | Storage::HistoricMerkleTree { of } => patch_type_descriptor(of, contracts),
+      Storage::Map { key, value } => {
+        patch_type_descriptor(key, contracts);
+        patch_type_descriptor(value, contracts);
+      },
+      Storage::Counter => {},
+    }
+  }
+  for desc in ir.descriptors.values_mut() {
+    patch_type_descriptor(desc, contracts);
+  }
+  for w in &mut ir.witnesses {
+    for a in &mut w.arguments {
+      patch_type_descriptor(&mut a.arg_type, contracts);
+    }
+    patch_type_descriptor(&mut w.result_type, contracts);
+  }
+  for c in &mut ir.circuits {
+    for a in &mut c.arguments {
+      patch_type_descriptor(&mut a.arg_type, contracts);
+    }
+    patch_type_descriptor(&mut c.result_type, contracts);
+    patch_stmt_contracts(&mut c.body, contracts);
   }
 }
 

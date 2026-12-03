@@ -99,6 +99,8 @@ pub enum TableAdt {
   Cell,
   Counter,
   Set,
+  List,
+  MerkleTree { depth: u8 },
   HistoricMerkleTree { depth: u8 },
 }
 
@@ -643,28 +645,33 @@ fn parse_table_adt(options: &BTreeMap<String, MetaValue>, span: &Span) -> Result
     "cell" => TableAdt::Cell,
     "counter" => TableAdt::Counter,
     "set" => TableAdt::Set,
-    "historic-merkle-tree" => {
+    "list" => TableAdt::List,
+    "merkle-tree" | "historic-merkle-tree" => {
       let depth = match options.get("depth") {
         Some(MetaValue::Integer(d)) if (1..=64).contains(d) => u8::try_from(*d).unwrap_or(32),
         Some(_) => {
           return Err(
             TargetDiagnostic::error(
               DIAG_ZK_META_SYNTAX,
-              "`'depth` for `'historic-merkle-tree` must be an integer between 1 and 64",
+              format!("`'depth` for `'{kind}` must be an integer between 1 and 64"),
             )
             .with_span(span.clone()),
           );
         },
         None => 32,
       };
-      TableAdt::HistoricMerkleTree { depth }
+      if kind == "merkle-tree" {
+        TableAdt::MerkleTree { depth }
+      } else {
+        TableAdt::HistoricMerkleTree { depth }
+      }
     },
     other => {
       return Err(
         TargetDiagnostic::error(
           DIAG_ZK_META_SYNTAX,
           format!(
-            "unknown table `'adt` `{other}`; expected one of `map`, `cell`, `counter`, `set`, `historic-merkle-tree`"
+            "unknown table `'adt` `{other}`; expected one of `map`, `cell`, `counter`, `set`, `list`, `merkle-tree`, `historic-merkle-tree`"
           ),
         )
         .with_span(span.clone()),

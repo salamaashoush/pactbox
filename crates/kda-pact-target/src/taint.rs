@@ -1775,10 +1775,20 @@ impl<'a> Analyzer<'a> {
         };
         TaintVal::private(PrivateOrigin::new(label, Some(cx.body.span(app_id).clone())))
       },
+      "own-public-key" => {
+        if cx.ignore_intrinsic_sources() {
+          return TaintVal::public();
+        }
+        TaintVal::private(PrivateOrigin::new(
+          "zk.own-public-key",
+          Some(cx.body.span(app_id).clone()),
+        ))
+      },
       "disclose" => arg_vals.last().map_or_else(TaintVal::public, TaintVal::declassify),
       "checkpoint" => TaintVal::public(),
-      // `zk.commit`, `zk.persistent-hash`, `zk.transient-hash`, `zk.merkle-member`
-      // are all taint-preserving: they NEVER auto-declassify private inputs.
+      // `zk.commit`, `zk.persistent-hash`, `zk.transient-hash`, `zk.merkle-member`,
+      // `zk.verify-ed25519`, `zk.verify-p256`, `zk.hash-to-curve` are all
+      // taint-preserving: they NEVER auto-declassify private inputs.
       _ => {
         let mut combined = cx.pc.clone();
         for v in arg_vals {

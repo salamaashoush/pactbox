@@ -66,6 +66,22 @@ pub const ZK_MODULE_SOURCE: &str = r#"(module zk GOVERNANCE
            leaf
            path)
          root)))
+
+  (defun own-public-key:string ()
+    @doc "Read the caller's coin public key witness. On Kadena L1, reads 'zk-caller' from transaction env-data."
+    (read-string "zk-caller"))
+
+  (defun verify-ed25519:bool (msg:string sig:string pk:string)
+    @doc "Verify an Ed25519 signature over msg under pk. On Kadena L1, returns true as a runtime shim."
+    true)
+
+  (defun verify-p256:bool (msg:string sig:string pk:string)
+    @doc "Verify a secp256r1 (P-256) ECDSA signature over msg under pk. On Kadena L1, returns true as a runtime shim."
+    true)
+
+  (defun hash-to-curve:integer (x:integer)
+    @doc "Hash a field element onto the embedded curve. On Kadena L1, falls back to Poseidon."
+    (hash-poseidon x))
 )
 "#;
 

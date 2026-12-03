@@ -1101,3 +1101,113 @@ fn meta_validates_typos_conflicts_braces_and_transitive_unbounded_scans() {
     "expected transitive unbounded `keys` in defcap: {val_diags:?}"
   );
 }
+
+#[test]
+fn zk_stdlib_extended_intrinsics_typecheck_and_taint_own_public_key() {
+  let mut loader = TestLoader::with_zk();
+
+  // Verify consumer calling own-public-key, verify-ed25519, verify-p256, and hash-to-curve
+  // parses, lowers, and typechecks cleanly.
+  let clean_src = r"
+    (module ext_consumer GOV
+      (defcap GOV () true)
+      (defun check-crypto:bool (msg:string sig:string pk:string x:integer)
+        (let ((caller:string (zk.own-public-key))
+              (pt:integer (zk.hash-to-curve x)))
+          (and (and (zk.verify-ed25519 msg sig pk)
+                    (zk.verify-p256 msg sig (zk.disclose caller)))
+               (>= pt 0))))
+    )
+  ";
+  let clean_mod = loader.load_module("ext_consumer.pact", clean_src);
+  let tc = check_module(&clean_mod, &loader);
+  assert!(
+    tc.is_ok(),
+    "extended zk.* intrinsics failed typechecking: {:?}",
+    tc.diagnostics
+  );
+  let (clean_meta, meta_diags) = parse_module_meta(&clean_mod);
+  assert!(meta_diags.is_empty(), "unexpected meta diags: {meta_diags:?}");
+  let clean_taint = analyze_taint(&clean_mod, &clean_meta, &midnight_profile());
+  assert!(
+    clean_taint.is_empty(),
+    "disclosed own-public-key should have zero taint leaks: {clean_taint:?}"
+  );
+
+  // Leaking zk.own-public-key without zk.disclose must trigger zk-taint-leak.
+  let leak_src = r#"
+    (module pk_leak GOV
+      (defcap GOV () true)
+      (defschema row owner:string)
+      (deftable pub:{row})
+      (defun leak-return:string ()
+        (zk.own-public-key))
+      (defun leak-insert:bool ()
+        (insert pub "k" {"owner": (zk.own-public-key)})
+        true)
+      (defun leak-sig-taint:bool (msg:string)
+        (zk.verify-ed25519 msg (zk.witness "sig") (zk.own-public-key)))
+      (defun leak-h2c-taint:integer ()
+        (zk.hash-to-curve (zk.witness "secret")))
+    )
+  "#;
+  let leak_mod = loader.load_module("pk_leak.pact", leak_src);
+  let (leak_meta, _) = parse_module_meta(&leak_mod);
+  let diags = analyze_taint(&leak_mod, &leak_meta, &midnight_profile());
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("zk.own-public-key") && d.message.contains("leak-return")),
+    "expected zk.own-public-key return leak: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("zk.own-public-key") && d.message.contains("public field `owner`")),
+    "expected zk.own-public-key table insert leak: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("leak-sig-taint")),
+    "expected verify-ed25519 taint preservation leak: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("leak-h2c-taint")),
+    "expected hash-to-curve taint preservation leak: {diags:?}"
+  );
+}
+
+#[test]
+fn parse_list_and_merkle_tree_table_adts() {
+  let mut loader = TestLoader::default();
+  let src = r"
+    (module all_adts GOV
+      @model [
+        (ledger-table queue { 'adt: 'list })
+        (ledger-table tree { 'adt: 'merkle-tree, 'depth: 12 })
+        (ledger-table default-tree { 'adt: 'merkle-tree })
+      ]
+      (defcap GOV () true)
+      (defschema item val:integer)
+      (deftable queue:{item})
+      (deftable tree:{item})
+      (deftable default-tree:{item})
+      (defun noop:bool () true)
+    )
+  ";
+  let module = loader.load_module("all_adts.pact", src);
+  let (meta, diags) = parse_module_meta(&module);
+  assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+  assert_eq!(meta.tables.get("queue").and_then(|t| t.adt), Some(TableAdt::List));
+  assert_eq!(
+    meta.tables.get("tree").and_then(|t| t.adt),
+    Some(TableAdt::MerkleTree { depth: 12 })
+  );
+  assert_eq!(
+    meta.tables.get("default-tree").and_then(|t| t.adt),
+    Some(TableAdt::MerkleTree { depth: 32 })
+  );
+}

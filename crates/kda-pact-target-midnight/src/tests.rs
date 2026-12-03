@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kda_pact_ir::{DefKind, LowerEnv, LowerError, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower};
+use kda_pact_ir::{
+  DefKind, Interface, LowerEnv, LowerError, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower,
+};
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::{Entry, LineIndex, parse};
 use kda_pact_target::{
@@ -12,15 +14,16 @@ use kda_pact_target::{
 };
 use kda_pact_typecheck::{ModuleSource, check_module};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
-use moonproof_runtime_ir::ir::{IntLit, StateValue};
+use moonproof_runtime_ir::ir::{IntLit, StateValue, Storage};
 use moonproof_runtime_ir::{
   AdtOpInvocation, CapabilityKind, Expression, FieldRole, FrontendLanguage, GovernanceSpec, PrivacyClass, RuntimeIr,
-  RuntimeValue, Statement, TypeDescriptor, VmInstr, from_cbor_slice,
+  RuntimeValue, Statement, TypeDescriptor, VmInstr, from_cbor_slice, to_cbor_vec,
 };
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
 use crate::backend::MidnightBackend;
+use crate::lower::lower_to_runtime_ir_with_interfaces;
 
 #[derive(Default)]
 struct TestLoader {
@@ -49,23 +52,30 @@ impl TestLoader {
             Ok(l) => l,
             Err(err) => panic!("lowering error in {file}: {err}"),
           };
-          if let TopLevel::Module(m) = lowered.top_level {
-            let m = Arc::new(m);
-            for def in &m.defs {
-              self.top.insert(
-                Text::from(def.name()),
-                (
-                  FullyQualifiedName {
-                    module: m.name.clone(),
-                    name: Text::from(def.name()),
-                    hash: m.hash.clone(),
-                  },
-                  def.kind(),
-                ),
-              );
-            }
-            self.modules.insert(m.name.clone(), ModuleData::Module(m.clone()));
-            last_module = Some(m);
+          match lowered.top_level {
+            TopLevel::Module(m) => {
+              let m = Arc::new(m);
+              for def in &m.defs {
+                self.top.insert(
+                  Text::from(def.name()),
+                  (
+                    FullyQualifiedName {
+                      module: m.name.clone(),
+                      name: Text::from(def.name()),
+                      hash: m.hash.clone(),
+                    },
+                    def.kind(),
+                  ),
+                );
+              }
+              self.modules.insert(m.name.clone(), ModuleData::Module(m.clone()));
+              last_module = Some(m);
+            },
+            TopLevel::Interface(i) => {
+              let i = Arc::new(i);
+              self.modules.insert(i.name.clone(), ModuleData::Interface(i));
+            },
+            _ => {},
           }
         },
         Item::Expr(_) | Item::Defun(_) | Item::Defconst(_) => {},
@@ -1051,4 +1061,348 @@ fn rejects_unsupported_builtins_try_ungranted_cap_private_read_and_high_prec_dec
       "{file}: expected `{expected_code}`, got {diags:?}"
     );
   }
+}
+
+#[test]
+fn compiles_stdlib_crypto_own_pk_keccak256_and_block_time_timelock() {
+  let src = r#"
+    (module crypto-timelock GOV
+      @model [(target 'midnight)]
+      (defcap GOV () true)
+
+      (defun verify-and-check:bool
+        (msg:string sig:string pk:string x:integer unlock-at:time deadline:time)
+        (let ((caller:string (zk.disclose (zk.own-public-key)))
+              (digest:string (hash-keccak256 [msg caller]))
+              (pt:integer (zk.hash-to-curve x))
+              (now:time (at 'block-time (chain-data))))
+          (enforce (>= now unlock-at) "too early")
+          (enforce (< (at 'block-time (chain-data)) deadline) "expired")
+          (enforce (<= (at 'block-time (chain-data)) deadline) "past deadline")
+          (enforce (> (at 'block-time (chain-data)) unlock-at) "not strictly after unlock")
+          (enforce (zk.verify-ed25519 digest sig pk) "bad ed25519")
+          (enforce (zk.verify-p256 digest sig pk) "bad p256")
+          (>= pt 0)))
+    )
+  "#;
+
+  let (_artifacts, ir) = compile_ok("crypto_timelock.pact", src, true);
+
+  // 1. Verify ownPublicKey native has class == "witness" and returns ZswapCoinPublicKey.
+  let own_pk = ir
+    .natives
+    .iter()
+    .find(|n| n.name == "ownPublicKey")
+    .unwrap_or_else(|| panic!("missing ownPublicKey native: {:?}", ir.natives));
+  assert_eq!(own_pk.class, "witness");
+  assert!(own_pk.internal_uniq.is_some());
+  assert!(
+    matches!(
+      &own_pk.result_type,
+      TypeDescriptor::Struct { name, elements }
+        if name == "ZswapCoinPublicKey"
+          && elements.len() == 1
+          && elements[0].name == "bytes"
+          && elements[0].field_type == TypeDescriptor::Bytes { length: 32 }
+    ),
+    "ownPublicKey result type must be ZswapCoinPublicKey, got: {:?}",
+    own_pk.result_type
+  );
+
+  // 2. Verify keccak256, ed25519Verify, secp256r1EcdsaVerify, hashToCurve, and jubjubPointX natives.
+  for expected in [
+    "keccak256",
+    "ed25519Verify",
+    "secp256r1EcdsaVerify",
+    "hashToCurve",
+    "jubjubPointX",
+  ] {
+    let n = ir
+      .natives
+      .iter()
+      .find(|n| n.name == expected)
+      .unwrap_or_else(|| panic!("missing `{expected}` native: {:?}", ir.natives));
+    assert_eq!(n.class, "circuit", "`{expected}` must have class=\"circuit\"");
+    assert!(n.internal_uniq.is_some(), "`{expected}` must have internal_uniq");
+  }
+
+  // 3. Verify all 4 Kernel.blockTime* ADT ops are emitted with valid Impact VM ops.
+  let exprs = circuit_exprs(&ir, "verify_and_check");
+  for expected_op in [
+    "blockTimeGte",
+    "blockTimeLessThan",
+    "blockTimeLte",
+    "blockTimeGreaterThan",
+  ] {
+    let found = exprs.iter().find_map(|e| match e {
+      Expression::AdtOp(inv) if inv.adt == "Kernel" && inv.operation == expected_op => Some(inv),
+      _ => None,
+    });
+    let inv = found.unwrap_or_else(|| panic!("missing Kernel.{expected_op} AdtOp in verify_and_check"));
+    assert_eq!(inv.op_class, "read");
+    assert_eq!(inv.result_type, TypeDescriptor::Boolean);
+    assert_valid_vm_ops(&inv.vm_ops, expected_op);
+  }
+}
+
+#[test]
+fn compiles_list_and_merkle_tree_ledger_adts() {
+  let src = r#"
+    (module adt-suite GOV
+      @model [
+        (target 'midnight)
+        (ledger-table events-list { 'adt: 'list })
+        (ledger-table leaves-tree { 'adt: 'merkle-tree, 'depth: 10 })
+      ]
+      (defcap GOV () true)
+
+      (defschema entry
+        val:integer)
+
+      (deftable events-list:{entry})
+      (deftable leaves-tree:{entry})
+
+      (defun push-and-peek:integer (v:integer)
+        (insert events-list "k" { "val": v })
+        (insert leaves-tree "k" { "val": v })
+        (let ((head:object{entry} (read events-list "head"))
+              (root:integer (read leaves-tree "root")))
+          (+ (at "val" head) root)))
+    )
+  "#;
+
+  let (_artifacts, ir) = compile_ok("adt_suite.pact", src, false);
+
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "events_list" && matches!(f.storage, Storage::List { .. })),
+    "missing Storage::List field: {:?}",
+    ir.ledger
+  );
+  assert!(
+    ir.ledger
+      .iter()
+      .any(|f| f.name == "leaves_tree" && matches!(f.storage, Storage::MerkleTree { .. })),
+    "missing Storage::MerkleTree field: {:?}",
+    ir.ledger
+  );
+
+  // Constructor init_ops: canonical 3-slot List.resetToDefault & 2-slot MerkleTree.resetToDefault.
+  assert_eq!(ir.constructor.init_ops.len(), 2);
+  let mut saw_list_init = false;
+  let mut saw_tree_init = false;
+  for init_op in &ir.constructor.init_ops {
+    let Expression::AdtOp(inv) = init_op else {
+      panic!("expected AdtOp in init_ops: {init_op:?}");
+    };
+    assert_eq!(inv.operation, "resetToDefault");
+    assert_valid_vm_ops(&inv.vm_ops, &format!("{}.resetToDefault", inv.adt));
+    match inv.adt.as_str() {
+      "List" => {
+        saw_list_init = true;
+        assert_eq!(inv.vm_ops.len(), 3);
+        let arr_len = inv.vm_ops[1]
+          .0
+          .get("value")
+          .and_then(|v| v.get("values"))
+          .and_then(RuntimeValue::as_array)
+          .map(Vec::len);
+        assert_eq!(arr_len, Some(3), "List init must push 3-slot [null, null, 0u64] array");
+      },
+      "MerkleTree" => {
+        saw_tree_init = true;
+        assert_eq!(inv.vm_ops.len(), 3);
+        let arr_len = inv.vm_ops[1]
+          .0
+          .get("value")
+          .and_then(|v| v.get("values"))
+          .and_then(RuntimeValue::as_array)
+          .map(Vec::len);
+        assert_eq!(
+          arr_len,
+          Some(2),
+          "MerkleTree init must push 2-slot [BoundedMerkleTree, 0u64] array"
+        );
+      },
+      other => panic!("unexpected ADT in init_ops: {other}"),
+    }
+  }
+  assert!(saw_list_init && saw_tree_init);
+
+  // Circuit body ops: List.pushFront (13 ops), List.head (15 ops), MerkleTree.insert (10 ops), MerkleTree.root (5 ops).
+  let exprs = circuit_exprs(&ir, "push_and_peek");
+  let check_op = |adt: &str, op: &str, expected_len: usize| {
+    let inv = exprs
+      .iter()
+      .find_map(|e| match e {
+        Expression::AdtOp(inv) if inv.adt == adt && inv.operation == op => Some(inv),
+        _ => None,
+      })
+      .unwrap_or_else(|| panic!("missing {adt}.{op} in push_and_peek"));
+    assert_eq!(
+      inv.vm_ops.len(),
+      expected_len,
+      "{adt}.{op} vm_ops len mismatch: {:?}",
+      inv.vm_ops
+    );
+    assert_valid_vm_ops(&inv.vm_ops, &format!("{adt}.{op}"));
+  };
+  check_op("List", "pushFront", 13);
+  check_op("List", "head", 15);
+  check_op("MerkleTree", "insert", 10);
+  check_op("MerkleTree", "root", 5);
+}
+
+#[test]
+fn compiles_managed_capability_with_user_manager_and_event() {
+  let src = r#"
+    (module managed-token GOV
+      @model [(target 'midnight)]
+      (defcap GOV () true)
+
+      (defun transfer-mgr:integer (managed:integer requested:integer)
+        (enforce (>= managed requested) "insufficient allowance")
+        (- managed requested))
+
+      (defcap TRANSFER (sender:string receiver:string amount:integer)
+        @managed amount transfer-mgr
+        (enforce (> amount 0) "positive transfer required")
+        true)
+
+      (defun transfer:bool (sender:string receiver:string amount:integer)
+        (with-capability (TRANSFER sender receiver amount)
+          (require-capability (TRANSFER sender receiver amount))
+          true))
+    )
+  "#;
+
+  let (_artifacts, ir) = compile_ok("managed_token.pact", src, true);
+
+  let Some(caps) = &ir.capabilities else {
+    panic!("missing CapabilitiesMeta");
+  };
+  let transfer_cap = caps
+    .capabilities
+    .iter()
+    .find(|c| c.name == "TRANSFER")
+    .unwrap_or_else(|| panic!("missing TRANSFER in capabilities: {:?}", caps.capabilities));
+  assert_eq!(transfer_cap.kind, CapabilityKind::Managed);
+  assert_eq!(transfer_cap.managed_param.as_deref(), Some("amount"));
+  assert_eq!(transfer_cap.manager_circuit.as_deref(), Some("transfer_mgr"));
+
+  let exprs = circuit_exprs(&ir, "transfer");
+  assert!(
+    exprs.iter().any(|e| matches!(
+      e,
+      Expression::Assert { cond, .. }
+        if matches!(cond.as_ref(), Expression::Call { function, .. } if function == "__cap_TRANSFER")
+    )),
+    "with-capability must assert __cap_TRANSFER"
+  );
+  assert!(
+    exprs.iter().any(|e| matches!(
+      e,
+      Expression::Call { function, arguments, .. } if function == "transfer_mgr" && arguments.len() == 2
+    )),
+    "with-capability on @managed cap must invoke transfer_mgr(managed, requested)"
+  );
+  assert!(
+    exprs.iter().any(|e| matches!(e, Expression::Emit { .. })),
+    "with-capability on @managed cap must emit MIP-0002 event"
+  );
+}
+
+#[test]
+fn compiles_cross_contract_modref_calls_with_contracts_table() {
+  let src = r"
+    (interface token-v1
+      (defun transfer:bool (to:string amount:integer))
+    )
+
+    (module router GOV
+      @model [(target 'midnight)]
+      (defcap GOV () true)
+
+      (defun forward:bool (token:module{token-v1} to:string amt:integer)
+        (token::transfer to amt))
+    )
+  ";
+
+  // 1. Default MidnightBackend path (inferred contract circuit sigs + back-patching).
+  let (_artifacts, ir) = compile_ok("router.pact", src, true);
+  assert_eq!(ir.contracts.len(), 1, "expected 1 contract type in ir.contracts");
+  assert!(
+    matches!(
+      &ir.contracts[0],
+      TypeDescriptor::Contract { name, circuits }
+        if name == "token_v1"
+          && circuits.len() == 1
+          && circuits[0].name == "transfer"
+          && circuits[0].argument_types == vec![TypeDescriptor::Bytes { length: 32 }, TypeDescriptor::Field]
+          && circuits[0].result_type == TypeDescriptor::Boolean
+    ),
+    "unexpected ir.contracts[0]: {:?}",
+    ir.contracts[0]
+  );
+
+  let forward = ir
+    .circuits
+    .iter()
+    .find(|c| c.name == "forward")
+    .unwrap_or_else(|| panic!("missing forward circuit"));
+  assert!(
+    matches!(
+      &forward.arguments[0].arg_type,
+      TypeDescriptor::Contract { name, circuits } if name == "token_v1" && circuits.len() == 1
+    ),
+    "forward token arg must be patched TypeDescriptor::Contract, got: {:?}",
+    forward.arguments[0].arg_type
+  );
+
+  let exprs = circuit_exprs(&ir, "forward");
+  assert!(
+    exprs.iter().any(|e| matches!(
+      e,
+      Expression::ContractCall {
+        circuit,
+        address,
+        address_type: TypeDescriptor::Contract { name, circuits },
+        arguments,
+      } if circuit == "transfer"
+        && matches!(address.as_ref(), Expression::Var { name: v } if v == "token")
+        && name == "token_v1"
+        && circuits.len() == 1
+        && arguments.len() == 2
+    )),
+    "expected Expression::ContractCall for token::transfer, got: {exprs:?}"
+  );
+
+  // 2. Explicit `lower_to_runtime_ir_with_interfaces` path + CBOR round-trip.
+  let mut loader = TestLoader::with_zk();
+  let module = loader.load_module("router_iface.pact", src);
+  let (meta, _) = parse_module_meta(&module);
+  let ifaces: Vec<&Interface> = loader
+    .modules
+    .values()
+    .filter_map(|d| match d {
+      ModuleData::Interface(i) => Some(i.as_ref()),
+      ModuleData::Module(_) => None,
+    })
+    .collect();
+  assert_eq!(ifaces.len(), 1);
+  let ir2 = match lower_to_runtime_ir_with_interfaces(&module, &meta, &ifaces) {
+    Ok(ir) => ir,
+    Err(errs) => panic!("lower_to_runtime_ir_with_interfaces failed: {errs:?}"),
+  };
+  let rt_bytes = to_cbor_vec(&ir2);
+  let decoded = match from_cbor_slice(&rt_bytes) {
+    Ok(d) => d,
+    Err(e) => panic!("CBOR roundtrip failed: {e}"),
+  };
+  assert_eq!(decoded.contracts.len(), 1);
+  assert!(matches!(
+    &decoded.contracts[0],
+    TypeDescriptor::Contract { name, circuits } if name == "token_v1" && circuits.len() == 1
+  ));
 }
