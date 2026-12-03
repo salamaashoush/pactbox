@@ -25,7 +25,7 @@ use kda_pact_ir::{Governance, ModuleData};
 use kda_pact_num::Integer;
 use kda_pact_repl::check::{BindError, bind_file};
 use kda_pact_syntax::ast::{SourceFile as Ast, SyntaxNode};
-use kda_pact_syntax::{Entry, SyntaxKind, parse};
+use kda_pact_syntax::{Entry, ParseOptions, SyntaxKind, parse_with};
 use kda_pact_target::TargetId;
 use kda_pact_value::NamespaceName;
 use kda_pact_value::json::Json;
@@ -573,6 +573,18 @@ impl Engine {
         format!(
           "cannot deploy project targeting `{}` raw to remote Kadena network `{}`: non-Kadena/ZK targets cannot be deployed raw to remote Kadena networks; run `pact build --target kadena` first",
           self.plan.project_target, self.plan.network
+        ),
+      ));
+      refused = true;
+    } else if self.plan.parse_options.extended_types || self.plan.parse_options.syntax_sugars {
+      self.outcomes.push(Outcome::new(
+        "language",
+        default_chain,
+        Status::Refused,
+        "skip",
+        format!(
+          "cannot deploy project with opt-in `[language]` extensions enabled raw to remote Kadena network `{}`: extended types and syntax sugars must be lowered before remote deployment; run `pact build --target kadena` first",
+          self.plan.network
         ),
       ));
       refused = true;
@@ -2036,18 +2048,24 @@ fn interfaces(file: &FileStep, answers: &[CommandResult]) -> Result<Option<Strin
   }
 }
 
-/// Inspects `@model` annotations in `source` and returns a refusal reason if
-/// any module declares non-Kadena/ZK targets (excluding `"kadena"`) or ZK-only
-/// directives such as `(zk)`, `(zk-system ...)`, `(private-table ...)`,
-/// `(nullifier-table ...)`, or `(witness ...)`.
+/// Inspects `@model` annotations and extended Pact syntax forms in `source`
+/// and returns a refusal reason if any module declares non-Kadena/ZK targets
+/// (excluding `"kadena"`), ZK-only directives such as `(zk)`, `(zk-system ...)`,
+/// `(private-table ...)`, `(nullifier-table ...)`, or `(witness ...)`, or
+/// opt-in extended forms (`defcircuit`, `defledger`, `definit`, `defenum`,
+/// parameterized types, witness parameter groups, or punned object fields).
 fn non_kadena_model_reason(source: &str) -> Option<String> {
-  let parsed = parse(source, Entry::Program);
+  let parsed = parse_with(source, Entry::Program, ParseOptions::extended());
   let root = Ast::new(source, &parsed).syntax();
   let mut declared_targets: Vec<String> = Vec::new();
   let mut zk_directive: Option<String> = None;
+  let mut extended_form: Option<&'static str> = None;
 
-  walk_models(root, &mut declared_targets, &mut zk_directive);
+  walk_models(root, &mut declared_targets, &mut zk_directive, &mut extended_form);
 
+  if let Some(form) = extended_form {
+    return Some(format!("uses opt-in extended Pact form `{form}`"));
+  }
   if let Some(dir) = zk_directive {
     return Some(format!("declares ZK `@model` directive `({dir} ...)`"));
   }
@@ -2060,7 +2078,25 @@ fn non_kadena_model_reason(source: &str) -> Option<String> {
   None
 }
 
-fn walk_models(node: SyntaxNode<'_>, declared_targets: &mut Vec<String>, zk_directive: &mut Option<String>) {
+fn walk_models(
+  node: SyntaxNode<'_>,
+  declared_targets: &mut Vec<String>,
+  zk_directive: &mut Option<String>,
+  extended_form: &mut Option<&'static str>,
+) {
+  let ext = match node.kind() {
+    SyntaxKind::Defcircuit => Some("defcircuit"),
+    SyntaxKind::Defledger => Some("defledger"),
+    SyntaxKind::Definit => Some("definit"),
+    SyntaxKind::Defenum => Some("defenum"),
+    SyntaxKind::WitnessParamGroup => Some("witness"),
+    SyntaxKind::TypeApp => Some("parameterized type"),
+    SyntaxKind::PunnedField => Some("punned object field"),
+    _ => None,
+  };
+  if let Some(form) = ext {
+    extended_form.get_or_insert(form);
+  }
   if node.kind() == SyntaxKind::ModelAnnotation {
     for child in node.child_nodes() {
       if child.kind() != SyntaxKind::PropSeq {
@@ -2086,7 +2122,7 @@ fn walk_models(node: SyntaxNode<'_>, declared_targets: &mut Vec<String>, zk_dire
     return;
   }
   for child in node.child_nodes() {
-    walk_models(child, declared_targets, zk_directive);
+    walk_models(child, declared_targets, zk_directive, extended_form);
   }
 }
 

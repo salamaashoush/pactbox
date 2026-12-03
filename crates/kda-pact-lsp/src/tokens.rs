@@ -127,7 +127,7 @@ pub(crate) fn legend() -> SemanticTokensLegend {
 
 fn def_class(def: &Def) -> (Ty, u32) {
   match def.kind {
-    DefKind::Defun | DefKind::Defpact => (Ty::Function, 0),
+    DefKind::Defun | DefKind::Defpact | DefKind::Defcircuit | DefKind::Definit => (Ty::Function, 0),
     DefKind::Defcap => {
       let meta = match def.meta.as_deref() {
         Some(m) if m.starts_with("@event") => EVENT,
@@ -138,7 +138,8 @@ fn def_class(def: &Def) -> (Ty, u32) {
     },
     DefKind::Defconst => (Ty::Variable, READONLY),
     DefKind::Defschema => (Ty::Struct, 0),
-    DefKind::Deftable => (Ty::Variable, TABLE),
+    DefKind::Deftable | DefKind::Defledger => (Ty::Variable, TABLE),
+    DefKind::Defenum => (Ty::Type, 0),
   }
 }
 
@@ -169,13 +170,37 @@ fn doc_strings(node: SyntaxNode<'_>, out: &mut Vec<u32>) {
   }
 }
 
+/// Offsets of contextual extended keywords (`defcircuit`, `defledger`,
+/// `definit`, `defenum`, `match`, `witness`).
+fn extended_keywords(node: SyntaxNode<'_>, out: &mut BTreeMap<u32, (Ty, u32)>) {
+  if matches!(
+    node.kind(),
+    K::Defcircuit | K::Defledger | K::Definit | K::Defenum | K::MatchExpr | K::WitnessParamGroup
+  ) && let Some(kw) = node.token(K::Ident)
+  {
+    out.insert(kw.offset(), (Ty::Keyword, 0));
+  }
+  for child in node.child_nodes() {
+    extended_keywords(child, out);
+  }
+}
+
 /// Names classified by start offset.
 fn names(ws: &Workspace, file: FileId) -> BTreeMap<u32, (Ty, u32)> {
   let model = ws.model(file);
   let mut out = BTreeMap::new();
   for r in &model.refs {
     if let Some(symbol) = ws.resolve(file, r) {
-      out.insert(r.span.start, class(ws, symbol, model.slice(&r.span)));
+      let text = model.slice(&r.span);
+      let entry = if matches!(symbol, Resolved::Native)
+        && model.parse_options.syntax_sugars
+        && matches!(text, "when" | "unless")
+      {
+        (Ty::Keyword, 0)
+      } else {
+        class(ws, symbol, text)
+      };
+      out.insert(r.span.start, entry);
     }
   }
   for m in &model.modules {
@@ -183,11 +208,17 @@ fn names(ws: &Workspace, file: FileId) -> BTreeMap<u32, (Ty, u32)> {
     out.insert(m.name_span.start, (ty, DECLARATION));
   }
   for d in &model.defs {
-    let (ty, mods) = def_class(d);
-    out.insert(d.name_span.start, (ty, mods | DECLARATION));
+    if d.kind != DefKind::Definit {
+      let (ty, mods) = def_class(d);
+      out.insert(d.name_span.start, (ty, mods | DECLARATION));
+    }
     if d.kind == DefKind::Defschema {
       for f in &d.params {
         out.insert(f.span.start, (Ty::Property, DECLARATION));
+      }
+    } else if d.kind == DefKind::Defenum {
+      for v in &d.params {
+        out.insert(v.span.start, (Ty::Property, DECLARATION | READONLY));
       }
     }
   }
@@ -197,6 +228,9 @@ fn names(ws: &Workspace, file: FileId) -> BTreeMap<u32, (Ty, u32)> {
       LocalKind::Let | LocalKind::Bind => Ty::Variable,
     };
     out.insert(l.span.start, (ty, DECLARATION));
+  }
+  if model.parse_options.syntax_sugars {
+    extended_keywords(model.root(), &mut out);
   }
   out
 }

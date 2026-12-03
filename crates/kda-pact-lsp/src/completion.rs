@@ -24,20 +24,49 @@ use lsp_types::{
 use serde_json::json;
 
 use crate::docs;
-use crate::hover::signature;
+use crate::hover::{extended_form_doc, extended_type_doc, ledger_op_doc, signature};
 use crate::lines::to_u32;
 use crate::model::{DefKind, FileModel, ModName, Span, Target};
 use crate::server::{Snapshot, locate};
 use crate::workspace::{FileId, Resolved, Workspace};
 
+const EXTENDED_TYPES: [&str; 18] = [
+  "u8",
+  "u16",
+  "u32",
+  "u64",
+  "u128",
+  "i64",
+  "i128",
+  "field",
+  "bytes16",
+  "bytes32",
+  "bytes64",
+  "pubkey",
+  "contract-addr",
+  "jubjub-point",
+  "bytes",
+  "vec",
+  "maybe",
+  "either",
+];
+
+const STANDARD_TYPES: [&str; 10] = [
+  "integer", "decimal", "string", "bool", "time", "guard", "keyset", "unit", "list", "object",
+];
+
+const LEDGER_OPS: [&str; 8] = ["read", "set", "inc", "spend!", "commit!", "get", "put", "has?"];
+
 fn def_kind(kind: DefKind) -> CompletionItemKind {
   match kind {
-    DefKind::Defun => CompletionItemKind::FUNCTION,
+    DefKind::Defun | DefKind::Defcircuit => CompletionItemKind::FUNCTION,
     DefKind::Defcap => CompletionItemKind::EVENT,
     DefKind::Defconst => CompletionItemKind::CONSTANT,
     DefKind::Defschema => CompletionItemKind::STRUCT,
-    DefKind::Deftable => CompletionItemKind::VARIABLE,
+    DefKind::Deftable | DefKind::Defledger => CompletionItemKind::VARIABLE,
     DefKind::Defpact => CompletionItemKind::METHOD,
+    DefKind::Definit => CompletionItemKind::CONSTRUCTOR,
+    DefKind::Defenum => CompletionItemKind::ENUM,
   }
 }
 
@@ -101,6 +130,9 @@ impl Items<'_> {
   }
 
   fn snippet(&mut self, label: &str, detail: &str, body: &str) {
+    if !self.seen.insert(label.to_owned()) {
+      return;
+    }
     self.out.push(CompletionItem {
       label: label.to_owned(),
       kind: Some(CompletionItemKind::SNIPPET),
@@ -370,7 +402,7 @@ fn auto_import(items: &mut Items<'_>, offset: u32, prefix: &str) {
     for d in decl.defs.clone() {
       let def = ws.def(f, d);
       if !def.name.starts_with(prefix)
-        || matches!(def.kind, DefKind::Deftable)
+        || matches!(def.kind, DefKind::Deftable | DefKind::Defledger | DefKind::Definit)
         || items.seen.contains(&def.name)
         || added >= AUTO_IMPORT_LIMIT
       {
@@ -412,6 +444,34 @@ fn scope(items: &mut Items<'_>, file: FileId, offset: u32) {
   if model.script {
     for n in ReplNative::ALL.iter().filter(|n| n.overload_of().is_none()) {
       items.native(n.name());
+    }
+  }
+  if model.parse_options.syntax_sugars {
+    for kw in ["when", "unless", "match", "->", "->>", "some", "none", "left", "right"] {
+      items.push(
+        kw.to_owned(),
+        CompletionItemKind::KEYWORD,
+        Some("extended syntax".to_owned()),
+        extended_form_doc(kw).map(str::to_owned),
+      );
+    }
+    for op in LEDGER_OPS {
+      items.push(
+        format!("ledger.{op}"),
+        CompletionItemKind::FUNCTION,
+        Some("ledger operation".to_owned()),
+        ledger_op_doc(op).map(str::to_owned),
+      );
+    }
+  }
+  if model.parse_options.extended_types {
+    for ty in EXTENDED_TYPES {
+      items.push(
+        ty.to_owned(),
+        CompletionItemKind::TYPE_PARAMETER,
+        Some("extended type".to_owned()),
+        extended_type_doc(ty).map(str::to_owned),
+      );
     }
   }
   let modules: Vec<(FileId, u32)> = ws.all_modules().collect();
@@ -478,9 +538,13 @@ const KEYWORDS: [K; 16] = [
 /// The forms that fit after a `(` at `place`, as snippets the client
 /// expands, or as keywords when it cannot.
 fn forms(items: &mut Items<'_>, place: FormPlace, snippets: bool) {
+  let syntax_sugars = items.model.parse_options.syntax_sugars;
   if !snippets {
     for k in KEYWORDS {
       items.push(k.canonical_text().to_owned(), CompletionItemKind::KEYWORD, None, None);
+    }
+    if syntax_sugars {
+      extended_form_keywords(items);
     }
     return;
   }
@@ -562,6 +626,56 @@ fn forms(items: &mut Items<'_>, place: FormPlace, snippets: bool) {
   for (label, detail, body) in templates {
     items.snippet(label, detail, body);
   }
+  if syntax_sugars {
+    extended_form_snippets(items, place);
+  }
+}
+
+fn extended_form_keywords(items: &mut Items<'_>) {
+  for kw in [
+    "defcircuit",
+    "defledger",
+    "definit",
+    "defenum",
+    "match",
+    "when",
+    "unless",
+    "->",
+    "->>",
+  ] {
+    items.push(
+      kw.to_owned(),
+      CompletionItemKind::KEYWORD,
+      Some("extended syntax".to_owned()),
+      extended_form_doc(kw).map(str::to_owned),
+    );
+  }
+}
+
+fn extended_form_snippets(items: &mut Items<'_>, place: FormPlace) {
+  let ext_templates: &[(&str, &str, &str)] = match place {
+    FormPlace::ModuleBody => &[
+      (
+        "defcircuit",
+        "a ZK circuit entry point",
+        "defcircuit ${1:name}:${2:u64} (${3} (witness ${4:secret:field}))\n  $0",
+      ),
+      ("defledger", "a typed ledger declaration", "defledger ${1:name}:${2:(cell u64)}"),
+      ("definit", "a module constructor", "definit (${1})\n  $0"),
+      ("defenum", "an enumeration type", "defenum ${1:Name}\n  ${2:VariantA}\n  ${0:VariantB}"),
+    ],
+    FormPlace::Expression => &[
+      ("match", "pattern match", "match ${1:expr}\n  (${2:_} $0)"),
+      ("when", "conditional execution", "when ${1:condition}\n  $0"),
+      ("unless", "negated conditional", "unless ${1:condition}\n  $0"),
+      ("->", "thread-first pipeline", "-> ${1:value}\n  ($0)"),
+      ("->>", "thread-last pipeline", "->> ${1:value}\n  ($0)"),
+    ],
+    FormPlace::TopLevel => &[],
+  };
+  for (label, detail, body) in ext_templates {
+    items.snippet(label, detail, body);
+  }
 }
 
 /// The fields an object or binding open before the cursor can hold.
@@ -578,6 +692,32 @@ fn object_fields(items: &mut Items<'_>, file: FileId, before: &[usize], typing_t
 /// `ns.m.` the members of `ns.m`.
 fn qualified(items: &mut Items<'_>, file: FileId, path: &[String]) {
   let ws = items.ws;
+  if let [head] = path
+    && items.model.parse_options.syntax_sugars
+  {
+    if head == "ledger" {
+      for op in LEDGER_OPS {
+        items.push(
+          op.to_owned(),
+          CompletionItemKind::FUNCTION,
+          Some(format!("ledger.{op}")),
+          ledger_op_doc(op).map(str::to_owned),
+        );
+      }
+    }
+    for def in &items.model.defs {
+      if def.kind == DefKind::Defenum && def.name == *head {
+        for v in &def.params {
+          items.push(
+            v.name.clone(),
+            CompletionItemKind::ENUM_MEMBER,
+            Some(format!("{head}.{}", v.name)),
+            None,
+          );
+        }
+      }
+    }
+  }
   let module = match path {
     [m] => ModName {
       namespace: None,
@@ -749,7 +889,7 @@ pub(crate) fn completion(s: &Snapshot, p: &CompletionParams) -> Option<Completio
     Some(K::LBrace | K::Comma) if opener(model, &before).is_some_and(|o| tokens.kinds[o] == K::LBrace) => {
       object_fields(&mut items, file, &before, false);
     },
-    Some(K::Colon) if kind_at(1) == Some(K::Ident) => {},
+    Some(K::Colon) if kind_at(1) == Some(K::Ident) => type_completions(&mut items, file, offset),
     Some(K::BindAssign) => {},
     Some(K::LParen)
       if kind_at(1) == Some(K::Ident) && kind_at(2) == Some(K::LParen) && CAPABILITY_NATIVES.contains(&text_at(1)) =>
@@ -762,7 +902,7 @@ pub(crate) fn completion(s: &Snapshot, p: &CompletionParams) -> Option<Completio
     },
     Some(K::Ident) if kind_at(1) == Some(K::LParen) && TABLE_NATIVES.contains(&text_at(0)) => {
       for (f, d) in visible_defs(ws, file, offset) {
-        if ws.def(f, d).kind == DefKind::Deftable {
+        if matches!(ws.def(f, d).kind, DefKind::Deftable | DefKind::Defledger) {
           items.def(f, d);
         }
       }
@@ -781,6 +921,34 @@ pub(crate) fn completion(s: &Snapshot, p: &CompletionParams) -> Option<Completio
     },
   }
   Some(CompletionResponse::Array(items.out))
+}
+
+fn type_completions(items: &mut Items<'_>, file: FileId, offset: u32) {
+  for ty in STANDARD_TYPES {
+    items.push(
+      ty.to_owned(),
+      CompletionItemKind::TYPE_PARAMETER,
+      Some("type".to_owned()),
+      None,
+    );
+  }
+  if items.model.parse_options.extended_types {
+    for ty in EXTENDED_TYPES {
+      items.push(
+        ty.to_owned(),
+        CompletionItemKind::TYPE_PARAMETER,
+        Some("extended type".to_owned()),
+        extended_type_doc(ty).map(str::to_owned),
+      );
+    }
+  }
+  if items.model.parse_options.syntax_sugars {
+    for (f, d) in visible_defs(items.ws, file, offset) {
+      if items.ws.def(f, d).kind == DefKind::Defenum {
+        items.def(f, d);
+      }
+    }
+  }
 }
 
 /// Whether the brace open before the cursor is a `module{...}` type's.

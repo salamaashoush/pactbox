@@ -158,7 +158,7 @@ fn diagnose_one(
       }
     }
 
-    if is_decl_keyword(kind)
+    if is_decl_token(model, tok_idx, kind)
       && matches!(err.kind, SyntaxErrorKind::Expected(_))
       && let Some(diag) = check_unclosed_before_keyword(model, uri, tok_idx, kind, reported_openers)
     {
@@ -255,7 +255,11 @@ fn check_unclosed_before_keyword(
 
   let kw_span = token_span(model, tok_idx);
   let kw_line = model.lines.position(&model.text, kw_span.start).line + 1;
-  let kw_text = kw.canonical_text();
+  let kw_text = if kw.canonical_text().is_empty() {
+    model.parse.tokens.text(&model.text, tok_idx)
+  } else {
+    kw.canonical_text()
+  };
   let closers: String = unclosed.iter().rev().map(|u| u.delim.close_char()).collect();
   let message = format!(
     "Unclosed `{}` — missing `{closers}` before `({kw_text} ...)` on line {kw_line}",
@@ -312,7 +316,7 @@ pub(crate) fn missing_delimiter_fix(model: &FileModel, open_offset: u32) -> Opti
     if depth == 0 && first_on_line {
       let indent = line_indent(&model.text, start);
       let starts_decl =
-        kind == K::LParen && next_non_trivia(model, i + 1).is_some_and(|n| is_decl_keyword(tokens.kinds[n]));
+        kind == K::LParen && next_non_trivia(model, i + 1).is_some_and(|n| is_decl_token(model, n, tokens.kinds[n]));
       if indent <= open_indent || starts_decl {
         if starts_decl {
           let extra = unclosed_count_before_decl(model, i, open_idx);
@@ -414,8 +418,8 @@ fn next_non_trivia(model: &FileModel, from: usize) -> Option<usize> {
   (from..kinds.len()).find(|&i| !kinds[i].is_trivia())
 }
 
-fn is_decl_keyword(kind: K) -> bool {
-  matches!(
+fn is_decl_token(model: &FileModel, tok_idx: usize, kind: K) -> bool {
+  if matches!(
     kind,
     K::ModuleKw
       | K::InterfaceKw
@@ -428,7 +432,15 @@ fn is_decl_keyword(kind: K) -> bool {
       | K::DefpactKw
       | K::ImplementsKw
       | K::BlessKw
-  )
+  ) {
+    return true;
+  }
+  kind == K::Ident
+    && model.parse_options.syntax_sugars
+    && matches!(
+      model.parse.tokens.text(&model.text, tok_idx),
+      "defcircuit" | "defledger" | "definit" | "defenum"
+    )
 }
 
 fn line_indent(text: &str, offset: u32) -> u32 {
@@ -514,8 +526,13 @@ fn format_syntax_error(model: &FileModel, err: SyntaxError) -> String {
       }
     },
     SyntaxErrorKind::NoDefinitions => {
-      "Module must declare at least one definition (`defun`, `defcap`, `defschema`, `deftable`, `defpact`, or `defconst`)"
-        .to_owned()
+      if model.parse_options.syntax_sugars {
+        "Module must declare at least one definition (`defun`, `defcap`, `defschema`, `deftable`, `defpact`, `defconst`, `defcircuit`, `defledger`, `definit`, or `defenum`)"
+          .to_owned()
+      } else {
+        "Module must declare at least one definition (`defun`, `defcap`, `defschema`, `deftable`, `defpact`, or `defconst`)"
+          .to_owned()
+      }
     },
     SyntaxErrorKind::TooManyCloseParens => "Unexpected `)` — no matching `(`".to_owned(),
     SyntaxErrorKind::UnexpectedInput => {
@@ -526,9 +543,15 @@ fn format_syntax_error(model: &FileModel, err: SyntaxError) -> String {
     },
     SyntaxErrorKind::InvalidBaseType => {
       let tok = err.token_text(&model.text, tokens);
-      format!(
-        "Unknown type `{tok}`; built-in types are `integer`, `decimal`, `string`, `bool`, `time`, `guard`, `keyset`, `unit`, `list`, and `object`"
-      )
+      if model.parse_options.extended_types {
+        format!(
+          "Unknown type `{tok}`; built-in types are `integer`, `decimal`, `string`, `bool`, `time`, `guard`, `keyset`, `unit`, `list`, `object`, and extended types (`u8`..`u128`, `i64`, `i128`, `field`, `bytes16`/`32`/`64`, `pubkey`, `contract-addr`, `jubjub-point`)"
+        )
+      } else {
+        format!(
+          "Unknown type `{tok}`; built-in types are `integer`, `decimal`, `string`, `bool`, `time`, `guard`, `keyset`, `unit`, `list`, and `object`"
+        )
+      }
     },
   }
 }

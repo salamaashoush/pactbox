@@ -10,19 +10,27 @@
 //!   redundantly analyzing the same edited file.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use kda_pact_ir::ModuleData;
+use kda_pact_ir::{
+  DefKind as IrDefKind, Flags, HostApply, HostNativeId, LowerEnv, LowerError, LowerErrorKind, LowerOptions, ModuleData,
+  SourceName, SourceText, Span as IrSpan, TopLevel, lower_with,
+};
+use kda_pact_repl::ReplNative;
 use kda_pact_repl::check::{
-  Analysis, AnalyzedModule, CheckOptions, Host, ZkStdlibMode, analyze_parsed, analyze_parsed_with_target,
+  Analysis, AnalyzedModule, CheckOptions, Diagnostic as CheckDiagnostic, DiagnosticKind, Host, ModuleInterface,
+  Severity, ZkStdlibMode, analyze_parsed, analyze_parsed_with_target,
 };
 use kda_pact_repl::setup::normalize;
+use kda_pact_syntax::ast::{Expr, Item, ModuleItem, NameParts, SourceFile, SyntaxNode, SyntaxToken};
+use kda_pact_syntax::{LineIndex, Parse, SyntaxKind};
 use kda_pact_target::{TargetProfile, ZK_VIRTUAL_URI};
-use kda_pact_value::{ModuleName, NamespaceName};
+use kda_pact_typecheck::{Checker, ModuleSource};
+use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
 use crate::model::{FileModel, ModName};
 use crate::workspace::{FileId, Workspace};
@@ -53,8 +61,8 @@ impl Entry {
 }
 
 /// Deterministic cache key hashing all capability fields of an active
-/// [`TargetProfile`].
-pub(crate) fn target_key(profile: &TargetProfile) -> u64 {
+/// [`TargetProfile`] and [`LowerOptions`].
+pub(crate) fn target_key(profile: &TargetProfile, lower_options: LowerOptions) -> u64 {
   let mut h = std::hash::DefaultHasher::new();
   profile.id.hash(&mut h);
   profile.numeric_model.hash(&mut h);
@@ -65,6 +73,9 @@ pub(crate) fn target_key(profile: &TargetProfile) -> u64 {
   profile.verification_mode.hash(&mut h);
   profile.host_intrinsics.hash(&mut h);
   profile.unsupported_builtins.hash(&mut h);
+  lower_options.allow_recursion.hash(&mut h);
+  lower_options.extended_types.hash(&mut h);
+  lower_options.syntax_sugars.hash(&mut h);
   h.finish()
 }
 
@@ -127,9 +138,16 @@ impl Analyses {
       })
   }
 
-  /// The cached analysis of `file` under `profile`, if it is still valid.
-  pub(crate) fn cached(&self, ws: &Workspace, file: FileId, profile: &TargetProfile) -> Option<Arc<Entry>> {
-    let tkey = target_key(profile);
+  /// The cached analysis of `file` under `profile` and `lower_options`, if it
+  /// is still valid.
+  pub(crate) fn cached(
+    &self,
+    ws: &Workspace,
+    file: FileId,
+    profile: &TargetProfile,
+    lower_options: LowerOptions,
+  ) -> Option<Arc<Entry>> {
+    let tkey = target_key(profile, lower_options);
     let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = cache
       .get(&(file, tkey))
@@ -141,10 +159,16 @@ impl Analyses {
     Some(entry)
   }
 
-  /// The analysis of `file` under `profile`, computed now unless the cached
-  /// one is valid.
-  pub(crate) fn get(&self, ws: &Workspace, file: FileId, profile: &TargetProfile) -> Arc<Entry> {
-    self.get_within(ws, file, profile, &RefCell::new(Vec::new()))
+  /// The analysis of `file` under `profile` and `lower_options`, computed now
+  /// unless the cached one is valid.
+  pub(crate) fn get(
+    &self,
+    ws: &Workspace,
+    file: FileId,
+    profile: &TargetProfile,
+    lower_options: LowerOptions,
+  ) -> Arc<Entry> {
+    self.get_within(ws, file, profile, lower_options, &RefCell::new(Vec::new()))
   }
 
   fn get_within(
@@ -152,9 +176,10 @@ impl Analyses {
     ws: &Workspace,
     file: FileId,
     profile: &TargetProfile,
+    lower_options: LowerOptions,
     stack: &RefCell<Vec<FileId>>,
   ) -> Arc<Entry> {
-    if let Some(e) = self.cached(ws, file, profile) {
+    if let Some(e) = self.cached(ws, file, profile, lower_options) {
       return e;
     }
 
@@ -162,7 +187,7 @@ impl Analyses {
     // (diagnostics + hover + inlay) never stampede on the same edited file.
     // Nested dependency calls bypass waiting to guarantee cycle/deadlock freedom.
     let top_level = stack.borrow().is_empty();
-    let tkey = target_key(profile);
+    let tkey = target_key(profile, lower_options);
     let model_ptr = Arc::as_ptr(&ws.file(file).model) as usize;
     let slot_key = (file, model_ptr, tkey);
     let own_waiter = if top_level {
@@ -188,7 +213,7 @@ impl Analyses {
       None
     };
 
-    let entry = self.compute(ws, file, profile, tkey, stack);
+    let entry = self.compute(ws, file, profile, lower_options, tkey, stack);
 
     if let Some(waiter) = own_waiter {
       let (lock, cvar) = &*waiter;
@@ -209,6 +234,7 @@ impl Analyses {
     ws: &Workspace,
     file: FileId,
     profile: &TargetProfile,
+    lower_options: LowerOptions,
     tkey: u64,
     stack: &RefCell<Vec<FileId>>,
   ) -> Arc<Entry> {
@@ -219,11 +245,26 @@ impl Analyses {
       db: self,
       file,
       profile,
+      lower_options,
       deps: RefCell::new(Vec::new()),
       stack,
     };
     let namespace = f.origin.namespace.as_deref().map(|n| NamespaceName(n.into()));
-    let analysis = if profile.allow_recursion {
+    let effective_lower = LowerOptions {
+      allow_recursion: lower_options.allow_recursion || profile.allow_recursion,
+      extended_types: lower_options.extended_types,
+      syntax_sugars: lower_options.syntax_sugars,
+    };
+    let analysis = if effective_lower.extended_types || effective_lower.syntax_sugars {
+      analyze_parsed_extended(
+        &f.name(),
+        &f.model.text,
+        &f.model.parse,
+        &host,
+        namespace.as_ref(),
+        effective_lower,
+      )
+    } else if effective_lower.allow_recursion {
       let options = CheckOptions {
         target: profile.id.clone(),
         allow_recursion: true,
@@ -289,6 +330,7 @@ struct WorkspaceHost<'a> {
   db: &'a Analyses,
   file: FileId,
   profile: &'a TargetProfile,
+  lower_options: LowerOptions,
   deps: RefCell<Vec<Dep>>,
   /// The files being analysed on this thread, so a cycle of modules
   /// across files ends.
@@ -306,7 +348,9 @@ impl Host for WorkspaceHost<'_> {
     if self.stack.borrow().contains(&f) {
       return None;
     }
-    let entry = self.db.get_within(self.ws, f, self.profile, self.stack);
+    let entry = self
+      .db
+      .get_within(self.ws, f, self.profile, self.lower_options, self.stack);
     entry
       .analysis
       .modules
@@ -333,6 +377,326 @@ impl Host for WorkspaceHost<'_> {
   }
 }
 
+struct ExtendedEnv<'h> {
+  host: &'h dyn Host,
+  modules: BTreeMap<ModuleName, ModuleData>,
+  top_level: BTreeMap<Text, (FullyQualifiedName, IrDefKind)>,
+  namespace: Option<NamespaceName>,
+  repl_natives: bool,
+  natives_in_modules: bool,
+  unresolved_wildcard: bool,
+  unresolved_names: BTreeSet<Text>,
+  external: Vec<(ModuleName, bool)>,
+}
+
+impl<'h> ExtendedEnv<'h> {
+  fn new(host: &'h dyn Host, namespace: Option<NamespaceName>) -> Self {
+    Self {
+      host,
+      modules: BTreeMap::new(),
+      top_level: BTreeMap::new(),
+      namespace,
+      repl_natives: false,
+      natives_in_modules: false,
+      unresolved_wildcard: false,
+      unresolved_names: BTreeSet::new(),
+      external: Vec::new(),
+    }
+  }
+
+  fn find(&mut self, name: &ModuleName) -> Option<ModuleData> {
+    if let Some(m) = self.modules.get(name) {
+      return Some(m.clone());
+    }
+    let found = self.host.module(name);
+    if !self.external.iter().any(|(n, _)| n == name) {
+      self.external.push((name.clone(), found.is_some()));
+    }
+    found
+  }
+}
+
+impl LowerEnv for ExtendedEnv<'_> {
+  type Error = LowerError;
+
+  fn flags(&self) -> Flags {
+    Flags::default()
+  }
+
+  fn namespace(&self) -> Option<NamespaceName> {
+    self.namespace.clone()
+  }
+
+  fn tx_hash(&self) -> Hash {
+    Hash(Arc::from(&[][..]))
+  }
+
+  fn host_native(&self, name: &str) -> Option<HostNativeId> {
+    if self.repl_natives {
+      ReplNative::by_name(name).map(ReplNative::id)
+    } else {
+      None
+    }
+  }
+
+  fn host_apply(&self, native: HostNativeId, argc: usize) -> Option<HostApply> {
+    ReplNative::from_id(native).map(|n| n.application(argc))
+  }
+
+  fn lookup_module_data(&mut self, name: &ModuleName, _: &IrSpan) -> Result<Option<ModuleData>, LowerError> {
+    Ok(self.find(name))
+  }
+
+  fn lookup_module(&mut self, name: &ModuleName, _: &IrSpan) -> Result<Option<ModuleData>, LowerError> {
+    Ok(self.find(name))
+  }
+
+  fn top_level(&self, name: &str) -> Option<(FullyQualifiedName, IrDefKind)> {
+    self.top_level.get(name).cloned()
+  }
+
+  fn bind_top_level(&mut self, name: Text, fqn: FullyQualifiedName, kind: IrDefKind) {
+    self.top_level.insert(name, (fqn, kind));
+  }
+}
+
+impl ModuleSource for ExtendedEnv<'_> {
+  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
+    self.modules.get(name).cloned().or_else(|| self.host.module(name))
+  }
+}
+
+fn analyze_parsed_extended(
+  name: &str,
+  text: &str,
+  parsed: &Parse,
+  host: &dyn Host,
+  namespace: Option<&NamespaceName>,
+  lower_options: LowerOptions,
+) -> Analysis {
+  let source_name = SourceName::new(name);
+  let lines = LineIndex::new(text);
+  let source = SourceText {
+    name: &source_name,
+    text,
+    lines: &lines,
+  };
+  let script = Path::new(name).extension().is_none_or(|e| e != "pact");
+  let mut env = ExtendedEnv::new(host, namespace.cloned());
+  let mut diagnostics = Vec::new();
+  let mut modules = Vec::new();
+
+  for item in SourceFile::new(text, parsed).items() {
+    if has_syntax_error(item.syntax()) {
+      record_broken_item(item, &mut env);
+      continue;
+    }
+    match item {
+      Item::Module(_) | Item::Interface(_) => {
+        env.repl_natives = script && env.natives_in_modules;
+        match lower_with(item, source, &mut env, lower_options) {
+          Ok(lowered) => {
+            typecheck_top_level(&lowered.top_level, item, &env, &mut diagnostics, &mut modules);
+            define_top_level(lowered.top_level, &mut env);
+          },
+          Err(e) => {
+            diagnostics.push(lowering_failure(&e, &env, false));
+            record_module_def_names(item, &mut env);
+          },
+        }
+      },
+      Item::Use(u) => {
+        env.repl_natives = script;
+        if let Err(e) = lower_with(item, source, &mut env, lower_options) {
+          record_unresolved_use(u, &mut env);
+          diagnostics.push(lowering_failure(&e, &env, true));
+        }
+      },
+      Item::Defun(_) | Item::Defconst(_) => {
+        env.repl_natives = script;
+        if let Err(e) = lower_with(item, source, &mut env, lower_options) {
+          diagnostics.push(lowering_failure(&e, &env, true));
+        }
+      },
+      Item::Expr(e) => {
+        apply_directive(e, &mut env);
+        env.repl_natives = script;
+        if let Err(err) = lower_with(item, source, &mut env, lower_options) {
+          diagnostics.push(lowering_failure(&err, &env, true));
+        }
+      },
+    }
+  }
+
+  diagnostics.sort_by_key(|d| (d.span.start.line, d.span.start.col));
+  Analysis {
+    diagnostics,
+    modules,
+    loaded: Vec::new(),
+    external: env.external,
+  }
+}
+
+fn has_syntax_error(node: SyntaxNode<'_>) -> bool {
+  node.kind() == SyntaxKind::Error || node.child_nodes().any(has_syntax_error)
+}
+
+fn record_broken_item(item: Item<'_>, env: &mut ExtendedEnv<'_>) {
+  match item {
+    Item::Module(_) | Item::Interface(_) => record_module_def_names(item, env),
+    Item::Use(u) => record_unresolved_use(u, env),
+    _ => {},
+  }
+}
+
+fn record_unresolved_use(u: kda_pact_syntax::ast::Use<'_>, env: &mut ExtendedEnv<'_>) {
+  match u.imports() {
+    Some(imports) => {
+      for tok in imports {
+        env.unresolved_names.insert(Text::from(tok.text()));
+      }
+    },
+    None => env.unresolved_wildcard = true,
+  }
+}
+
+fn record_module_def_names(item: Item<'_>, env: &mut ExtendedEnv<'_>) {
+  let items: Vec<ModuleItem<'_>> = match item {
+    Item::Module(m) => m.items().collect(),
+    Item::Interface(i) => i.items().collect(),
+    _ => return,
+  };
+  for member in items {
+    let name = match member {
+      ModuleItem::Defun(d) => d.name(),
+      ModuleItem::Defcap(d) => d.name(),
+      ModuleItem::Defconst(d) => d.name(),
+      ModuleItem::Defschema(d) => d.name(),
+      ModuleItem::Deftable(d) => d.name(),
+      ModuleItem::Defpact(d) => d.name(),
+      ModuleItem::Defcircuit(d) => d.name(),
+      ModuleItem::Defledger(d) => d.name(),
+      ModuleItem::Defenum(d) => d.name(),
+      ModuleItem::Definit(_) | ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => None,
+    };
+    if let Some(tok) = name {
+      env.unresolved_names.insert(Text::from(tok.text()));
+    }
+  }
+}
+
+fn apply_directive(e: Expr<'_>, env: &mut ExtendedEnv<'_>) {
+  let Expr::App(app) = e else { return };
+  let Some(Expr::Var(head)) = app.head() else { return };
+  let Some(NameParts::Bare(head)) = head.parts() else {
+    return;
+  };
+  let args: Vec<Expr<'_>> = app.args().collect();
+  match (head.text(), args.as_slice()) {
+    ("namespace", [Expr::String(ns)]) => {
+      if let Some(ns) = ns.token().and_then(SyntaxToken::string_value) {
+        env.namespace = (!ns.is_empty()).then(|| NamespaceName(ns.into()));
+      }
+    },
+    ("env-enable-repl-natives", [Expr::Bool(b)]) => env.natives_in_modules = b.value(),
+    _ => {},
+  }
+}
+
+fn define_top_level(top_level: TopLevel, env: &mut ExtendedEnv<'_>) {
+  let data = match top_level {
+    TopLevel::Module(m) => ModuleData::Module(Arc::new(m)),
+    TopLevel::Interface(i) => ModuleData::Interface(Arc::new(i)),
+    _ => return,
+  };
+  let members: Vec<(Text, IrDefKind)> = match &data {
+    ModuleData::Module(m) => m.defs.iter().map(|d| (Text::from(d.name()), d.kind())).collect(),
+    ModuleData::Interface(i) => i
+      .defs
+      .iter()
+      .filter_map(|d| Some((Text::from(d.name()), d.kind()?)))
+      .collect(),
+  };
+  for (name, kind) in members {
+    let fqn = FullyQualifiedName {
+      module: data.name().clone(),
+      name: name.clone(),
+      hash: data.hash().clone(),
+    };
+    env.top_level.insert(name, (fqn, kind));
+  }
+  env.modules.insert(data.name().clone(), data);
+}
+
+fn typecheck_top_level(
+  lowered: &TopLevel,
+  item: Item<'_>,
+  env: &ExtendedEnv<'_>,
+  diagnostics: &mut Vec<CheckDiagnostic>,
+  modules: &mut Vec<AnalyzedModule>,
+) {
+  let (report, data) = match lowered {
+    TopLevel::Module(m) => {
+      let m = Arc::new(m.clone());
+      (Checker::new(env).check_module(&m), ModuleData::Module(m))
+    },
+    TopLevel::Interface(i) => (
+      Checker::new(env).check_interface(i),
+      ModuleData::Interface(Arc::new(i.clone())),
+    ),
+    _ => return,
+  };
+  diagnostics.extend(report.diagnostics.into_iter().map(|d| CheckDiagnostic {
+    span: d.span,
+    severity: Severity::Error,
+    message: d.message,
+    kind: DiagnosticKind::Type,
+    related: d.related,
+  }));
+  modules.push(AnalyzedModule {
+    interface: ModuleInterface::new(&data, &report.signatures, Some(item)),
+    data,
+    signatures: report.signatures,
+    locals: report.locals,
+  });
+}
+
+fn lowering_failure(e: &LowerError, env: &ExtendedEnv<'_>, top_level: bool) -> CheckDiagnostic {
+  use LowerErrorKind as K;
+  let reason = match &e.kind {
+    K::NoSuchModule(_) | K::NoSuchInterface(_) | K::ModuleDoesNotExist(_) => {
+      Some("it is not defined by this file or a file it loads")
+    },
+    K::NoSuchModuleMember(m, _) if !env.modules.contains_key(m) && env.host.module(m).is_none() => {
+      Some("the module is not defined by this file or a file it loads")
+    },
+    K::InvalidImportModuleHash(..) => Some("module hashes are only known when the code runs"),
+    K::UnboundTermVariable(name) | K::UnboundTypeVariable(name)
+      if top_level && (env.unresolved_wildcard || env.unresolved_names.contains(name)) =>
+    {
+      Some("an earlier `use` or `load` could not be resolved")
+    },
+    _ => None,
+  };
+  if let Some(reason) = reason {
+    CheckDiagnostic {
+      span: e.span.clone(),
+      severity: Severity::Warning,
+      message: format!("not checked: {e}; {reason}"),
+      kind: DiagnosticKind::NotChecked(e.kind.clone()),
+      related: Vec::new(),
+    }
+  } else {
+    CheckDiagnostic {
+      span: e.span.clone(),
+      severity: Severity::Error,
+      message: e.to_string(),
+      kind: DiagnosticKind::Lowering(e.kind.clone()),
+      related: Vec::new(),
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use kda_pact_ir::LowerErrorKind;
@@ -355,7 +719,7 @@ mod tests {
 
     // Default Kadena profile forbids recursion.
     let kadena = kadena_profile();
-    let e_kadena = db.get(&ws, file, &kadena);
+    let e_kadena = db.get(&ws, file, &kadena, LowerOptions::default());
     assert!(
       e_kadena
         .analysis
@@ -370,7 +734,7 @@ mod tests {
     let mut recursive_profile = kadena_profile();
     recursive_profile.id = TargetId::new("recursive-custom");
     recursive_profile.allow_recursion = true;
-    let e_rec = db.get(&ws, file, &recursive_profile);
+    let e_rec = db.get(&ws, file, &recursive_profile, LowerOptions::default());
     assert!(
       e_rec.analysis.diagnostics.is_empty(),
       "expected no diagnostics with allow_recursion=true, got: {:?}",
@@ -392,7 +756,7 @@ mod tests {
     let mut recursive_profile = kadena_profile();
     recursive_profile.id = TargetId::new("recursive-custom");
     recursive_profile.allow_recursion = true;
-    let e_rec = db.get(&ws, file, &recursive_profile);
+    let e_rec = db.get(&ws, file, &recursive_profile, LowerOptions::default());
     assert!(
       e_rec
         .analysis
@@ -414,19 +778,22 @@ mod tests {
 
     let kadena = kadena_profile();
     let midnight = midnight_profile();
-    let _ = db.get(&ws, file, &kadena);
+    let _ = db.get(&ws, file, &kadena, LowerOptions::default());
     assert_eq!(db.stats().1, 1);
-    let _ = db.get(&ws, file, &kadena);
+    let _ = db.get(&ws, file, &kadena, LowerOptions::default());
     assert_eq!(db.stats().1, 1);
-    let _ = db.get(&ws, file, &midnight);
+    let _ = db.get(&ws, file, &midnight, LowerOptions::extended());
     assert_eq!(db.stats().1, 2);
 
     // Mutating any capability field (e.g., privacy_taint) with the same id must
     // yield a distinct target_key and invalidate the cache.
     let mut tweaked = kadena.clone();
     tweaked.privacy_taint = true;
-    assert_ne!(target_key(&kadena), target_key(&tweaked));
-    let _ = db.get(&ws, file, &tweaked);
+    assert_ne!(
+      target_key(&kadena, LowerOptions::default()),
+      target_key(&tweaked, LowerOptions::default())
+    );
+    let _ = db.get(&ws, file, &tweaked, LowerOptions::default());
     assert_eq!(db.stats().1, 3);
   }
 

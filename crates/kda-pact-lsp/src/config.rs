@@ -3,6 +3,10 @@
 //! `workspace/configuration` reply. A setting the client leaves out keeps
 //! its default.
 
+use std::path::PathBuf;
+
+use kda_pact_ir::LowerOptions;
+use kda_pact_syntax::ParseOptions;
 use kda_pact_target::{TargetId, TargetProfile, TargetRegistry, kadena_profile};
 use serde_json::Value;
 
@@ -60,14 +64,27 @@ impl Verify {
   }
 }
 
+/// Opt-in Pact language extensions (`[language]` in `pact.toml` or client settings).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Language {
+  pub(crate) extended_types: Option<bool>,
+  pub(crate) syntax_sugars: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Config {
   pub(crate) lints: Lints,
   pub(crate) inlay_hints: InlayHints,
   pub(crate) code_lens: CodeLens,
   pub(crate) verify: Verify,
-  /// Active compilation/analysis target (`None` means `"kadena"`).
+  /// Active compilation/analysis target (`None` means manifest target or `"kadena"`).
   pub(crate) target: Option<String>,
+  /// Client-supplied opt-in language extension overrides.
+  pub(crate) language: Language,
+  /// Target read from workspace `pact.toml` `[project].target`, if any.
+  pub(crate) manifest_target: Option<String>,
+  /// Language extension settings read from workspace `pact.toml` `[language]`, if any.
+  pub(crate) manifest_language: Language,
 }
 
 impl Default for Config {
@@ -96,6 +113,9 @@ impl Default for Config {
         timeout_ms: kda_pact_verify::SolverConfig::z3().timeout_ms,
       },
       target: None,
+      language: Language::default(),
+      manifest_target: None,
+      manifest_language: Language::default(),
     }
   }
 }
@@ -149,11 +169,32 @@ impl Config {
         _ => {},
       }
     }
+    if let Some(lang) = expanded.get("language") {
+      set_opt_bool(&mut self.language.extended_types, lang, &["extendedTypes", "extended-types"]);
+      set_opt_bool(&mut self.language.syntax_sugars, lang, &["syntaxSugars", "syntax-sugars"]);
+    }
+  }
+
+  /// Loads `[project].target` and `[language]` hints from the first
+  /// `pact.toml` found in `roots`.
+  pub(crate) fn load_manifest_from_roots(&mut self, roots: &[PathBuf]) {
+    for root in roots {
+      let manifest = root.join("pact.toml");
+      if let Ok(text) = std::fs::read_to_string(&manifest) {
+        let (target, language) = parse_manifest_hints(&text);
+        self.manifest_target = target;
+        self.manifest_language = language;
+        return;
+      }
+    }
+    self.manifest_target = None;
+    self.manifest_language = Language::default();
   }
 
   /// Active target identifier, defaulting to [`TargetId::kadena`].
   pub(crate) fn resolved_target_id(&self) -> TargetId {
-    match self.target.as_deref().map(str::trim) {
+    let raw = self.target.as_deref().or(self.manifest_target.as_deref());
+    match raw.map(str::trim) {
       Some(s) if !s.is_empty() => {
         let reg = TargetRegistry::with_builtins();
         reg.resolve(s).map_or_else(|| TargetId::from(s), |p| p.id.clone())
@@ -174,6 +215,121 @@ impl Config {
         profile
       })
   }
+
+  /// Active [`ParseOptions`] derived from target and `[language]` settings.
+  pub(crate) fn parse_options(&self) -> ParseOptions {
+    let target = self.resolved_target_id();
+    let default = matches!(target.as_str(), TargetId::MIDNIGHT | TargetId::KADENA_ZK);
+    ParseOptions {
+      extended_types: self
+        .language
+        .extended_types
+        .or(self.manifest_language.extended_types)
+        .unwrap_or(default),
+      syntax_sugars: self
+        .language
+        .syntax_sugars
+        .or(self.manifest_language.syntax_sugars)
+        .unwrap_or(default),
+    }
+  }
+
+  /// Active [`LowerOptions`] derived from target profile and `[language]` settings.
+  pub(crate) fn lower_options(&self) -> LowerOptions {
+    let parse = self.parse_options();
+    let profile = self.target_profile();
+    LowerOptions {
+      allow_recursion: profile.allow_recursion,
+      extended_types: parse.extended_types,
+      syntax_sugars: parse.syntax_sugars,
+    }
+  }
+}
+
+fn set_opt_bool(slot: &mut Option<bool>, section: &Value, keys: &[&str]) {
+  for key in keys {
+    if let Some(val) = section.get(*key) {
+      match val {
+        Value::Null => *slot = None,
+        Value::Bool(b) => *slot = Some(*b),
+        _ => {},
+      }
+      return;
+    }
+  }
+}
+
+/// Lightweight, dependency-free reader for `[project].target` and `[language]`
+/// booleans in `pact.toml`.
+fn parse_manifest_hints(text: &str) -> (Option<String>, Language) {
+  let mut section = "";
+  let mut target = None;
+  let mut language = Language::default();
+  for raw_line in text.lines() {
+    let line = strip_toml_comment(raw_line).trim();
+    if line.is_empty() {
+      continue;
+    }
+    if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+      section = header.trim();
+      continue;
+    }
+    let Some((key, val)) = line.split_once('=') else {
+      continue;
+    };
+    let key = key.trim();
+    let val = val.trim();
+    match (section, key) {
+      ("project", "target") => {
+        if let Some(s) = val.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
+          && !s.is_empty()
+        {
+          target = Some(s.to_owned());
+        }
+      },
+      ("language", "extended-types") => {
+        if let Some(b) = parse_toml_bool(val) {
+          language.extended_types = Some(b);
+        }
+      },
+      ("language", "syntax-sugars") => {
+        if let Some(b) = parse_toml_bool(val) {
+          language.syntax_sugars = Some(b);
+        }
+      },
+      _ => {},
+    }
+  }
+  (target, language)
+}
+
+fn parse_toml_bool(val: &str) -> Option<bool> {
+  match val {
+    "true" => Some(true),
+    "false" => Some(false),
+    _ => None,
+  }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+  let mut in_quotes = false;
+  let mut escaped = false;
+  for (idx, ch) in line.char_indices() {
+    if in_quotes {
+      if escaped {
+        escaped = false;
+      } else if ch == '\\' {
+        escaped = true;
+      } else if ch == '"' {
+        in_quotes = false;
+      }
+    } else if ch == '"' {
+      in_quotes = true;
+    } else if ch == '#' {
+      return &line[..idx];
+    }
+  }
+  line
 }
 
 /// `{"a.b": v}` as `{"a": {"b": v}}`, merged with what is already nested.

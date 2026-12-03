@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use kda_pact_syntax::ParseOptions;
 use kda_pact_target::{TargetId, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI};
 use lsp_types::Uri;
 
@@ -85,6 +86,8 @@ pub(crate) struct Workspace {
   pub(crate) packages: Vec<PackageRoot>,
   /// Package name/namespace -> directory path for `(load "@pkg/...")`.
   package_dirs: Arc<BTreeMap<String, String>>,
+  /// Active parser options used to build [`FileModel`]s in this workspace.
+  pub(crate) parse_options: ParseOptions,
 }
 
 /// A package's sources beside a workspace folder: read, indexed and
@@ -224,6 +227,7 @@ pub(crate) fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
 pub(crate) fn read_all(
   paths: &[PathBuf],
   packages: &[PackageRoot],
+  parse_options: ParseOptions,
   progress: &(dyn Fn(usize) + Sync),
 ) -> Vec<(Uri, Arc<FileModel>)> {
   let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -246,7 +250,10 @@ pub(crate) fn read_all(
               let text = std::fs::read_to_string(path).ok()?;
               let script = is_script(&path.to_string_lossy());
               let namespace = package_namespace(packages, path);
-              Some((uri, Arc::new(FileModel::new(Arc::from(text), script, namespace))))
+              Some((
+                uri,
+                Arc::new(FileModel::new_with(Arc::from(text), script, namespace, parse_options)),
+              ))
             })
             .collect::<Vec<_>>()
         })
@@ -383,8 +390,26 @@ impl Workspace {
     }
   }
 
+  /// Updates the active [`ParseOptions`] and rebuilds all non-virtual file
+  /// models when the options changed.
+  pub(crate) fn set_parse_options(&mut self, options: ParseOptions) -> bool {
+    if self.parse_options == options {
+      return false;
+    }
+    self.parse_options = options;
+    let to_rebuild: Vec<(Uri, Arc<str>, Option<i32>, Origin)> = self
+      .files()
+      .filter(|(_, f)| f.uri.as_str() != ZK_VIRTUAL_URI && f.model.parse_options != options)
+      .map(|(_, f)| (f.uri.clone(), f.model.text.clone(), f.version, f.origin.clone()))
+      .collect();
+    for (uri, text, version, origin) in to_rebuild {
+      self.set_with(uri, text, version, origin);
+    }
+    true
+  }
+
   fn set_with(&mut self, uri: Uri, text: Arc<str>, version: Option<i32>, origin: Origin) -> FileId {
-    let model = FileModel::new(text, is_script(&key(&uri)), origin.namespace.clone());
+    let model = FileModel::new_with(text, is_script(&key(&uri)), origin.namespace.clone(), self.parse_options);
     self.insert(uri, Arc::new(model), version, origin)
   }
 

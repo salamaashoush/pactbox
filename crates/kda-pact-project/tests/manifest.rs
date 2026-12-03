@@ -268,7 +268,7 @@ fn unknown_keys_name_the_expected_ones() {
   assert_eq!(
     errors(&format!("{PROJECT}\n[workspace]\n")),
     [
-      "pact.toml:7:2: workspace: unknown key; expected `project`, `package`, `toolchain`, `codegen`, `test`, `zk`, `target`, `dependencies`, `keysets`, `deploy`, `networks`"
+      "pact.toml:7:2: workspace: unknown key; expected `project`, `package`, `toolchain`, `codegen`, `test`, `language`, `zk`, `target`, `dependencies`, `keysets`, `deploy`, `networks`"
     ]
   );
 }
@@ -627,5 +627,97 @@ contracts = ["pact/**/*.pact"]
       verifier_mode: Some("chainweb-plugin".to_owned()),
       merkle_depth: Some(64),
     })
+  );
+}
+
+#[test]
+fn language_config_defaults_and_overrides_across_targets() {
+  use kda_pact_ir::LowerOptions;
+  use kda_pact_project::LanguageConfig;
+  use kda_pact_syntax::ParseOptions;
+
+  // 1. Standard `kadena` target defaults to strict Pact 5.4.1 (both false).
+  let kadena = parse(PROJECT);
+  assert_eq!(kadena.language, LanguageConfig::default());
+  assert_eq!(kadena.parse_options(), ParseOptions::default());
+  assert_eq!(kadena.lower_options(), LowerOptions::default());
+
+  // 2. Standard `kadena` target can explicitly opt into `[language]` flags.
+  let kadena_opt_in = parse(&format!(
+    "{PROJECT}\n[language]\nextended-types = true\nsyntax-sugars = false\n"
+  ));
+  assert_eq!(
+    kadena_opt_in.language,
+    LanguageConfig {
+      extended_types: Some(true),
+      syntax_sugars: Some(false),
+    }
+  );
+  assert_eq!(
+    kadena_opt_in.parse_options(),
+    ParseOptions {
+      extended_types: true,
+      syntax_sugars: false,
+    }
+  );
+  assert_eq!(
+    kadena_opt_in.lower_options(),
+    LowerOptions {
+      allow_recursion: false,
+      extended_types: true,
+      syntax_sugars: false,
+    }
+  );
+
+  // 3. `midnight` target automatically enables extended types and syntax sugars.
+  let midnight = parse(
+    r#"
+[project]
+name = "vault"
+target = "midnight"
+contracts = ["pact/**/*.pact"]
+"#,
+  );
+  assert_eq!(midnight.parse_options(), ParseOptions::extended());
+  assert_eq!(midnight.lower_options(), LowerOptions::extended());
+
+  // 4. `kadena-zk` target automatically enables extended types and syntax sugars.
+  let kadena_zk = parse(
+    r#"
+[project]
+name = "vault"
+namespace = "free"
+target = "kadena-zk"
+contracts = ["pact/**/*.pact"]
+"#,
+  );
+  assert_eq!(kadena_zk.parse_options(), ParseOptions::extended());
+  assert_eq!(kadena_zk.lower_options(), LowerOptions::extended());
+
+  // 5. `midnight` target honors explicit `false` overrides in `[language]`.
+  let midnight_strict = parse(
+    r#"
+[project]
+name = "vault"
+target = "midnight"
+contracts = ["pact/**/*.pact"]
+
+[language]
+extended-types = false
+syntax-sugars = false
+"#,
+  );
+  assert_eq!(midnight_strict.parse_options(), ParseOptions::default());
+  assert_eq!(midnight_strict.lower_options(), LowerOptions::default());
+
+  // 6. Invalid types and unknown keys in `[language]` are rejected.
+  assert_eq!(
+    errors(&format!(
+      "{PROJECT}\n[language]\nextended-types = \"yes\"\nunknown-flag = true\n"
+    )),
+    [
+      "pact.toml:8:18: language.extended-types: expected true or false, found a string",
+      "pact.toml:9:1: language.unknown-flag: unknown key; expected `extended-types`, `syntax-sugars`",
+    ]
   );
 }

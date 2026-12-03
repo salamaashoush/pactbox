@@ -85,7 +85,7 @@ fn unused_locals(ws: &Workspace, file: FileId, out: &mut Vec<Diagnostic>) {
       LocalKind::Param => {
         let Some(d) = l.def else { continue };
         let def = &model.defs[d as usize];
-        let checked = def.kind == DefKind::Defun
+        let checked = matches!(def.kind, DefKind::Defun | DefKind::Defcircuit | DefKind::Definit)
           && def.module.is_some_and(|m| !model.modules[m as usize].interface)
           && !implements_member(ws, file, d);
         if !checked {
@@ -244,7 +244,9 @@ fn has_body(app: kda_pact_syntax::ast::App<'_>) -> bool {
 
 fn unreachable(model: &FileModel, node: SyntaxNode<'_>, out: &mut Vec<Diagnostic>) {
   let body: Vec<Expr<'_>> = match node.kind() {
-    K::Defun | K::Defcap | K::LambdaExpr | K::LetExpr | K::Step | K::StepWithRollback => node.exprs().collect(),
+    K::Defun | K::Defcap | K::Defcircuit | K::Definit | K::LambdaExpr | K::LetExpr | K::Step | K::StepWithRollback => {
+      node.exprs().collect()
+    },
     K::App => {
       let app = kda_pact_syntax::ast::App(node);
       if has_body(app) {

@@ -18,7 +18,10 @@ use crate::symbols::kind;
 use crate::workspace::{FileId, Resolved, Workspace};
 
 fn callable(ws: &Workspace, f: FileId, d: u32) -> bool {
-  matches!(ws.def(f, d).kind, DefKind::Defun | DefKind::Defcap | DefKind::Defpact)
+  matches!(
+    ws.def(f, d).kind,
+    DefKind::Defun | DefKind::Defcap | DefKind::Defpact | DefKind::Defcircuit | DefKind::Definit
+  )
 }
 
 fn def_item(ws: &Workspace, f: FileId, d: u32) -> CallHierarchyItem {

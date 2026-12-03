@@ -167,7 +167,7 @@ pub(crate) fn type_definition(ws: &Workspace, p: &GotoDefinitionParams) -> Optio
     Resolved::Def(f, d) => {
       let def = ws.def(f, d);
       match def.kind {
-        DefKind::Defschema => (f, d),
+        DefKind::Defschema | DefKind::Defenum => (f, d),
         DefKind::Deftable => schema_of(ws, f, def.span.start, &format!("{{{}}}", def.ty.as_deref()?))?,
         _ => schema_of(ws, f, def.span.start, def.ty.as_deref()?)?,
       }

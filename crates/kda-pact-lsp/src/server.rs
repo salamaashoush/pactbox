@@ -627,12 +627,25 @@ impl Server {
     };
     let roots = roots(params, raw);
     Arc::make_mut(&mut server.ws).roots.clone_from(&roots);
+    server.sync_language_options(true);
     let roots = server.with_packages(roots);
     server.sync_zk_stdlib();
     server.index(roots);
     server.register();
     server.pull_configuration();
     server
+  }
+
+  fn sync_language_options(&mut self, reload_manifest: bool) {
+    if reload_manifest {
+      let roots = self.ws.roots.clone();
+      self.config.load_manifest_from_roots(&roots);
+    }
+    let opts = self.config.parse_options();
+    if self.ws.parse_options != opts {
+      Arc::make_mut(&mut self.ws).set_parse_options(opts);
+      self.analyses.retain(&self.ws);
+    }
   }
 
   fn sync_zk_stdlib(&mut self) {
@@ -702,12 +715,23 @@ impl Server {
         }
       },
       Event::Indexed(run, roots, models) => {
+        let parse_options = self.config.parse_options();
         let ws = Arc::make_mut(&mut self.ws);
         for (uri, model) in models {
           let path = uri_to_path(&uri);
           let inside = path.as_ref().is_some_and(|p| roots.iter().any(|r| p.starts_with(r)));
           if inside && ws.lookup(&uri).is_none_or(|id| ws.file(id).version.is_none()) {
             let origin = ws.origin_of(&uri);
+            let model = if model.parse_options == parse_options {
+              model
+            } else {
+              Arc::new(FileModel::new_with(
+                model.text.clone(),
+                model.script,
+                origin.namespace.clone(),
+                parse_options,
+              ))
+            };
             ws.insert(uri, model, None, origin);
           }
         }
@@ -750,6 +774,7 @@ impl Server {
           let before = self.config.clone();
           self.config.update(pact);
           if self.config != before {
+            self.sync_language_options(false);
             self.sync_zk_stdlib();
             self.changed();
             self.refresh();
@@ -849,10 +874,11 @@ impl Server {
       }
     };
     let packages = self.ws.packages.clone();
+    let parse_options = self.config.parse_options();
     let spawned = self.executor.long("pact-index", move || {
       let paths = discover(&roots);
       let models = catch_unwind(AssertUnwindSafe(|| {
-        read_all(&paths, &packages, &|done| report(done, paths.len()))
+        read_all(&paths, &packages, parse_options, &|done| report(done, paths.len()))
       }))
       .unwrap_or_default();
       let _ = events.send(Event::Indexed(id, roots, models));
@@ -1047,6 +1073,7 @@ impl Server {
     ws.roots.clone_from(&roots);
     ws.sync_package_dirs();
     let all_roots = self.with_packages(roots);
+    self.sync_language_options(true);
     self.sync_zk_stdlib();
     self.index(all_roots);
     self.changed();
@@ -1211,6 +1238,7 @@ impl Server {
           match p.settings.get("pact") {
             Some(pact) => {
               self.config.update(pact);
+              self.sync_language_options(false);
               self.sync_zk_stdlib();
               self.changed();
               self.refresh();
@@ -1256,6 +1284,7 @@ impl Server {
       }
     }
     if manifest_changed {
+      self.sync_language_options(true);
       self.refresh_packages();
     }
     self.sync_zk_stdlib();
@@ -1331,6 +1360,7 @@ impl Server {
     for id in gone {
       ws.remove(id);
     }
+    self.sync_language_options(true);
     self.sync_zk_stdlib();
     self.analyses.retain(&self.ws);
     let new_pkg_dirs: Vec<PathBuf> = self

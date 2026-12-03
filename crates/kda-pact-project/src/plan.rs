@@ -14,7 +14,7 @@ use kda_pact_crypto::{blake2b_256, encode_base64url};
 use kda_pact_ir::{Governance, ModuleData};
 use kda_pact_num::Decimal;
 use kda_pact_syntax::ast::{Expr, Item, SourceFile as Ast, SyntaxToken};
-use kda_pact_syntax::{Entry, parse};
+use kda_pact_syntax::{Entry, ParseOptions, parse, parse_with};
 use kda_pact_target::TargetId;
 use kda_pact_value::{KeySet, KeySetPredicate, PactValue, Text};
 
@@ -54,6 +54,8 @@ pub struct Plan {
   pub local: bool,
   /// Primary compilation target declared in `[project]`.
   pub project_target: TargetId,
+  /// Resolved parser options from `[language]` and the project target.
+  pub parse_options: ParseOptions,
   pub chains: Vec<ChainId>,
   /// The home namespace the project's sources are written against.
   pub home: String,
@@ -302,6 +304,7 @@ impl Plan {
     steps.extend(keyset_steps(&config.namespace, &keysets, &dependencies, &chains));
     steps.extend(fund_steps(&config.name, net, &chains));
     let roles: BTreeMap<String, String> = keysets.keys().map(|r| (r.clone(), r.clone())).collect();
+    let parse_options = manifest.parse_options();
     let mut files = Vec::new();
     for unit in dependencies {
       files.push(file_step(
@@ -311,6 +314,7 @@ impl Plan {
         unit.text,
         unit.data,
         unit.keysets,
+        ParseOptions::default(),
       )?);
     }
     for file in &project.contracts {
@@ -321,6 +325,7 @@ impl Plan {
         file.text.clone(),
         BTreeMap::new(),
         roles.clone(),
+        parse_options,
       )?;
       let own = names.entry(config.namespace.clone()).or_default();
       let prefix = format!("{}.", config.namespace);
@@ -358,6 +363,7 @@ impl Plan {
       network_id,
       local,
       project_target: config.target.clone(),
+      parse_options,
       chains,
       home: config.namespace.clone(),
       target: net.namespace.clone(),
@@ -667,8 +673,9 @@ fn file_step(
   text: String,
   data: BTreeMap<String, DataSource>,
   keysets: BTreeMap<String, String>,
+  parse_options: ParseOptions,
 ) -> Result<FileStep, PlanError> {
-  let parsed = parse(&text, Entry::Program);
+  let parsed = parse_with(&text, Entry::Program, parse_options);
   if let Some(e) = parsed.errors.first() {
     let (line, col) = line_col(&text, e.offset(&parsed.tokens).unwrap_or(0));
     return Err(PlanError::Source(format!(

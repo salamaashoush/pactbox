@@ -343,3 +343,47 @@ payer = { env = "TESTNET_KEY", public = "368820f80c324bbc7c2b0610688a7da43e39f91
     r6.outcomes
   );
 }
+
+#[test]
+fn remote_deploy_refuses_language_extensions_and_extended_forms() {
+  let base_net = r#"
+[networks.testnet]
+url = "https://api.testnet.chainweb.com"
+network-id = "testnet04"
+chains = [0]
+namespace = "free"
+gas-payer = { account = "k:payer", signer = "payer" }
+
+[networks.testnet.signers]
+payer = { env = "TESTNET_KEY", public = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca" }
+"#;
+  let manifest_extended = format!(
+    "[project]\nname = \"vault\"\nnamespace = \"free\"\ncontracts = [\"pact/vault.pact\"]\n\
+     [language]\nextended-types = true\nsyntax-sugars = true\n{base_net}"
+  );
+  let extended_contract = "\
+(module vault G
+  (defcap G () true)
+  (defledger counter:counter)
+  (definit () (ledger.inc counter 1))
+  (defcircuit bump:u64 (delta:u64)
+    (ledger.inc counter delta)
+    (ledger.read counter)))
+";
+  let r = run_remote_plan(&manifest_extended, extended_contract);
+  assert!(!r.ok());
+  assert!(
+    r.outcomes
+      .iter()
+      .any(|o| o.status == Status::Refused && o.detail.contains("pact build --target kadena")),
+    "{:?}",
+    r.outcomes
+  );
+  assert!(
+    r.outcomes
+      .iter()
+      .any(|o| o.status == Status::Refused && o.detail.contains("defledger")),
+    "{:?}",
+    r.outcomes
+  );
+}

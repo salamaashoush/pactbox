@@ -12,6 +12,7 @@ use crate::workspace::Workspace;
 fn options(model: &FileModel) -> FormatOptions {
   FormatOptions {
     entry: if model.script { Entry::Repl } else { Entry::Program },
+    parse_options: model.parse_options,
     ..FormatOptions::default()
   }
 }

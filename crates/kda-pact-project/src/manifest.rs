@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 
 use kda_chainweb_version::{ChainGraph, ChainId};
+use kda_pact_ir::LowerOptions;
 use kda_pact_num::Decimal;
+use kda_pact_syntax::ParseOptions;
 use kda_pact_target::TargetId;
 use kda_pact_value::json::Json;
 
@@ -17,12 +19,55 @@ pub struct Manifest {
   pub toolchain: Option<Toolchain>,
   pub codegen: Codegen,
   pub test: TestConfig,
+  pub language: LanguageConfig,
   pub zk: Option<ZkConfig>,
   pub target_config: BTreeMap<TargetId, serde_json::Value>,
   pub dependencies: BTreeMap<String, Dependency>,
   pub keysets: BTreeMap<String, KeysetDecl>,
   pub networks: BTreeMap<String, Network>,
   pub deploy: Vec<DeployStep>,
+}
+
+/// `[language]`: opt-in Pact language extensions (`extended-types` and
+/// `syntax-sugars`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LanguageConfig {
+  pub extended_types: Option<bool>,
+  pub syntax_sugars: Option<bool>,
+}
+
+impl Manifest {
+  fn target_defaults_extended(&self) -> bool {
+    self.project.as_ref().is_some_and(|p| {
+      let is_ext = |t: &TargetId| matches!(t.as_str(), TargetId::MIDNIGHT | TargetId::KADENA_ZK);
+      is_ext(&p.target) || p.targets.iter().any(is_ext)
+    })
+  }
+
+  /// Resolves parser options from `[language]` and the active project target.
+  ///
+  /// Standard `kadena` projects default to strict Pact 5.4.1 (`false`).
+  /// `midnight` and `kadena-zk` targets enable extended types and syntax
+  /// sugars automatically unless explicitly set to `false` in `[language]`.
+  #[must_use]
+  pub fn parse_options(&self) -> ParseOptions {
+    let default = self.target_defaults_extended();
+    ParseOptions {
+      extended_types: self.language.extended_types.unwrap_or(default),
+      syntax_sugars: self.language.syntax_sugars.unwrap_or(default),
+    }
+  }
+
+  /// Resolves IR lowering options from `[language]` and the active project target.
+  #[must_use]
+  pub fn lower_options(&self) -> LowerOptions {
+    let parse = self.parse_options();
+    LowerOptions {
+      allow_recursion: false,
+      extended_types: parse.extended_types,
+      syntax_sugars: parse.syntax_sugars,
+    }
+  }
 }
 
 /// `[zk]`: zero-knowledge proving and verification configuration.

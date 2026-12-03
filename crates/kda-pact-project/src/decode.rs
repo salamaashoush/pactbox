@@ -14,9 +14,9 @@ use toml_edit::{Item, Table, TableLike, Value};
 use crate::error::{ManifestError, ManifestErrors};
 use crate::manifest::{
   CODEGEN_OUT, Chains, Code, Codegen, CodegenRuntime, Data, DataSource, Dependency, DeployStep, Deployed, GasPayer,
-  Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LocalNetwork, Manifest, Mining, NamespaceTarget, Network,
-  NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, TestConfig, TestJs, Toolchain,
-  UPGRADE_KEY, When, ZkConfig,
+  Genesis, GitPin, JsRunner, KeysetDecl, LOCAL_PORT, LanguageConfig, LocalNetwork, Manifest, Mining, NamespaceTarget,
+  Network, NetworkKind, Package, Predicate, Project, RemoteNetwork, SignerSource, StepSigner, TestConfig, TestJs,
+  Toolchain, UPGRADE_KEY, When, ZkConfig,
 };
 
 pub(crate) fn parse(file: &str, text: &str) -> Result<Manifest, ManifestErrors> {
@@ -407,6 +407,7 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
   let toolchain = absent_or(cx, f.get("toolchain"), None, |cx, n| toolchain(cx, n).map(Some));
   let codegen = absent_or(cx, f.get("codegen"), Codegen::default(), codegen);
   let test = absent_or(cx, f.get("test"), TestConfig::default(), test_config);
+  let language = absent_or(cx, f.get("language"), LanguageConfig::default(), language_config);
   let zk = absent_or(cx, f.get("zk"), None, |cx, n| zk_config(cx, n).map(Some));
   let target_config = absent_or(cx, f.get("target"), BTreeMap::new(), target_configs);
   let dependencies = absent_or(cx, f.get("dependencies"), BTreeMap::new(), dependencies);
@@ -435,6 +436,7 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
     toolchain: toolchain?,
     codegen: codegen?,
     test: test?,
+    language: language?,
     zk: zk?,
     target_config: target_config?,
     dependencies: dependencies?,
@@ -480,6 +482,24 @@ fn project(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Project> {
 
 fn target_id(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<TargetId> {
   name(cx, n, "a target name").map(TargetId::new)
+}
+
+fn language_config(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<LanguageConfig> {
+  let mut f = n.table(cx)?;
+  let bool_opt = |cx: &mut Cx<'_>, node: &Node<'_>| {
+    let b = node.value().and_then(Value::as_bool);
+    if b.is_none() {
+      node.expected(cx, "true or false");
+    }
+    b.map(Some)
+  };
+  let extended_types = absent_or(cx, f.get("extended-types"), None, bool_opt);
+  let syntax_sugars = absent_or(cx, f.get("syntax-sugars"), None, bool_opt);
+  f.finish(cx);
+  Some(LanguageConfig {
+    extended_types: extended_types?,
+    syntax_sugars: syntax_sugars?,
+  })
 }
 
 fn zk_config(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<ZkConfig> {

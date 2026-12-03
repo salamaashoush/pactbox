@@ -246,9 +246,14 @@ fn implement_members(a: &mut Actions<'_>, m: u32, fixes: Option<&Diagnostic>) {
     for d in ws.module_decl(f, i).defs.clone() {
       let member = &imodel.defs[d as usize];
       let body = match member.kind {
-        DefKind::Defun | DefKind::Defcap => "(enforce false \"not implemented\")",
+        DefKind::Defun | DefKind::Defcap | DefKind::Defcircuit => "(enforce false \"not implemented\")",
         DefKind::Defpact => "(step (enforce false \"not implemented\"))",
-        DefKind::Defconst | DefKind::Defschema | DefKind::Deftable => continue,
+        DefKind::Defconst
+        | DefKind::Defschema
+        | DefKind::Deftable
+        | DefKind::Defledger
+        | DefKind::Definit
+        | DefKind::Defenum => continue,
       };
       if model.def_in(Some(m), &member.name).is_some() || stubs.iter().any(|(n, _)| n == &member.name) {
         continue;

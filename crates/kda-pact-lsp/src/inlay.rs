@@ -70,13 +70,21 @@ fn type_hints(s: &Snapshot, file: FileId, within: &Span, out: &mut Vec<InlayHint
     if model.modules[m as usize].interface {
       continue;
     }
-    let needs_result = def.ty.is_none() && matches!(def.kind, DefKind::Defun | DefKind::Defpact | DefKind::Defconst);
+    let needs_result = def.ty.is_none()
+      && matches!(
+        def.kind,
+        DefKind::Defun | DefKind::Defpact | DefKind::Defconst | DefKind::Defcircuit | DefKind::Definit
+      );
     let needs_params = def.params.iter().any(|p| p.ty.is_none())
-      && matches!(def.kind, DefKind::Defun | DefKind::Defcap | DefKind::Defpact);
+      && matches!(
+        def.kind,
+        DefKind::Defun | DefKind::Defcap | DefKind::Defpact | DefKind::Defcircuit | DefKind::Definit
+      );
     if !needs_result && !needs_params {
       continue;
     }
-    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file, &profile));
+    let lower_options = s.config.lower_options();
+    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file, &profile, lower_options));
     let Some(member) = entry.module(own).and_then(|a| a.interface.member(&def.name)) else {
       continue;
     };
@@ -105,7 +113,8 @@ fn type_hints(s: &Snapshot, file: FileId, within: &Span, out: &mut Vec<InlayHint
     let own = model
       .module_at(local.span.start)
       .map(|m| &model.modules[m as usize].name);
-    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file, &profile));
+    let lower_options = s.config.lower_options();
+    let entry = cached_entry.get_or_insert_with(|| s.analyses.get(ws, file, &profile, lower_options));
     let Some(lt) = inferred_local(entry, model, local) else {
       continue;
     };
@@ -125,8 +134,11 @@ fn parameter_names(ws: &Workspace, file: FileId, app: App<'_>) -> Option<Vec<Str
   match ws.symbol_at(file, name.offset())? {
     Resolved::Def(f, d) => {
       let def = ws.def(f, d);
-      matches!(def.kind, DefKind::Defun | DefKind::Defcap | DefKind::Defpact)
-        .then(|| def.params.iter().map(|p| p.name.clone()).collect())
+      matches!(
+        def.kind,
+        DefKind::Defun | DefKind::Defcap | DefKind::Defpact | DefKind::Defcircuit | DefKind::Definit
+      )
+      .then(|| def.params.iter().map(|p| p.name.clone()).collect())
     },
     Resolved::Native if name.text().starts_with(|c: char| c.is_ascii_alphabetic()) => {
       let args = docs::arguments(name.text());

@@ -5,11 +5,15 @@
 
 use kda_pact_target::ZK_VIRTUAL_URI;
 use lsp_types::notification::DidChangeConfiguration;
-use lsp_types::request::{CodeActionRequest, CodeLensRequest, WorkspaceDiagnosticRequest};
+use lsp_types::request::{
+  CodeActionRequest, CodeLensRequest, DocumentSymbolRequest, Formatting, Rename, WorkspaceDiagnosticRequest,
+};
 use lsp_types::{
   CodeAction, CodeActionContext, CodeActionOrCommand, CodeActionParams, CodeLensParams, Diagnostic, DiagnosticSeverity,
-  DidChangeConfigurationParams, NumberOrString, PartialResultParams, Uri, WorkDoneProgressParams,
-  WorkspaceDiagnosticParams, WorkspaceDiagnosticReportResult, WorkspaceDocumentDiagnosticReport,
+  DidChangeConfigurationParams, DocumentChanges, DocumentFormattingParams, DocumentSymbolParams,
+  DocumentSymbolResponse, FormattingOptions, NumberOrString, OneOf, PartialResultParams, RenameParams, SymbolKind,
+  TextDocumentPositionParams, TextEdit, Uri, WorkDoneProgressParams, WorkspaceDiagnosticParams,
+  WorkspaceDiagnosticReportResult, WorkspaceDocumentDiagnosticReport,
 };
 use serde_json::json;
 
@@ -375,6 +379,231 @@ fn multiline_defun_and_field_write_quick_fix_produce_valid_pact_and_skip_implici
     !implicit_fixes.iter().any(|a| a.title == "Wrap in (zk.disclose ...)"),
     "implicit control-flow leak must NOT offer Wrap in (zk.disclose ...): {implicit_fixes:#?}"
   );
+
+  c.shutdown();
+}
+
+const EXTENDED_MIDNIGHT_CONTRACT: &str = "\
+(module shielded_vote g
+  (defcap g () true)
+  (defenum Phase Open Closed)
+  (defledger phase:Phase)
+  (defledger votes:counter)
+  (defledger admin:pubkey)
+  (defledger commitments:(merkle-tree 16 bytes32))
+
+  (definit (owner:pubkey)
+    (ledger.set admin owner)
+    (ledger.set phase Phase.Open))
+
+  (defcircuit vote:u64 (choice:u64 tag:bytes32 (witness secret:field))
+    (let ((_ (zk.disclose secret)))
+      (ledger.commit! commitments tag)
+      (when (> choice 0)
+        (ledger.inc votes choice))
+      (match (ledger.read phase)
+        (Phase.Open (ledger.read votes))
+        (Phase.Closed 0))))
+
+  (defun mk-pair:object (a:u64 b:u64)
+    { 'a, 'b }))
+";
+
+#[test]
+fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_completions() {
+  let root = workspace("extended-midnight-lsp", &[]);
+  let mut c = Client::start(root);
+  c.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+    settings: json!({"pact": {"target": "midnight"}}),
+  });
+  let uri = c.open("vote.pact", EXTENDED_MIDNIGHT_CONTRACT);
+  let ds = c.diagnostics(&uri);
+  assert!(
+    ds.is_empty(),
+    "expected 0 diagnostics for extended Pact contract under midnight, got: {ds:#?}"
+  );
+
+  // Document symbols include enum + variants, ledger tables, init constructor, and circuit.
+  let sym_resp = c
+    .request::<DocumentSymbolRequest>(DocumentSymbolParams {
+      text_document: document(&uri),
+      work_done_progress_params: WorkDoneProgressParams::default(),
+      partial_result_params: PartialResultParams::default(),
+    })
+    .expect("document symbols");
+  let DocumentSymbolResponse::Nested(top) = sym_resp else {
+    panic!("expected nested document symbols");
+  };
+  let children = top[0].children.as_ref().expect("module children");
+  let find_sym = |name: &str| children.iter().find(|s| s.name == name);
+  assert_eq!(find_sym("Phase").expect("Phase enum").kind, SymbolKind::ENUM);
+  assert_eq!(
+    find_sym("Phase").expect("Phase").children.as_ref().map(Vec::len),
+    Some(2)
+  );
+  assert_eq!(find_sym("votes").expect("votes ledger").kind, SymbolKind::OBJECT);
+  assert_eq!(find_sym("init").expect("init constructor").kind, SymbolKind::CONSTRUCTOR);
+  assert_eq!(find_sym("vote").expect("vote circuit").kind, SymbolKind::FUNCTION);
+
+  // Hover on extended types, keywords, and sugars.
+  let hover_u64 = c
+    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "u64", 0, 1))
+    .expect("hover on u64");
+  assert!(
+    hover_u64.contains("64 bits") && hover_u64.contains("Uint<64>"),
+    "unexpected u64 hover: {hover_u64}"
+  );
+  let hover_bytes32 = c
+    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "bytes32", 0, 2))
+    .expect("hover on bytes32");
+  assert!(
+    hover_bytes32.contains("256 bits") && hover_bytes32.contains("Bytes<32>"),
+    "unexpected bytes32 hover: {hover_bytes32}"
+  );
+  let hover_pubkey = c
+    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "pubkey", 0, 2))
+    .expect("hover on pubkey");
+  assert!(hover_pubkey.contains("256 bits"), "unexpected pubkey hover: {hover_pubkey}");
+  let hover_circuit = c
+    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "defcircuit", 0, 2))
+    .expect("hover on defcircuit");
+  assert!(hover_circuit.contains("circuit"), "unexpected defcircuit hover: {hover_circuit}");
+  let hover_when = c
+    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "(when ", 0, 2))
+    .expect("hover on when");
+  assert!(hover_when.contains("when"), "unexpected when hover: {hover_when}");
+  let hover_match = c
+    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "(match ", 0, 2))
+    .expect("hover on match");
+  assert!(hover_match.contains("pattern match"), "unexpected match hover: {hover_match}");
+
+  // Formatting preserves extended syntax cleanly.
+  let formatted = c.request::<Formatting>(DocumentFormattingParams {
+    text_document: document(&uri),
+    options: FormattingOptions::default(),
+    work_done_progress_params: WorkDoneProgressParams::default(),
+  });
+  assert!(formatted.is_some(), "formatting extended Pact file must succeed");
+
+  // Completions in extended mode offer extended keywords, types, and ledger.* ops.
+  let comp_src = "(module m g (defcap g () true) (defun f: (x:u64) (ledger.)) ())";
+  let comp_uri = c.open("comp.pact", comp_src);
+  let type_items = c.completion(&comp_uri, find(comp_src, "f:", 0, 2));
+  let type_labels: Vec<&str> = type_items.iter().map(|i| i.label.as_str()).collect();
+  for expected in ["u8", "u16", "u32", "u64", "u128", "field", "bytes32", "pubkey", "contract-addr", "jubjub-point"] {
+    assert!(type_labels.contains(&expected), "missing type {expected} in {type_labels:?}");
+  }
+  let ledger_items = c.completion(&comp_uri, find(comp_src, "ledger.", 0, 7));
+  let ledger_labels: Vec<&str> = ledger_items.iter().map(|i| i.label.as_str()).collect();
+  for expected in ["read", "set", "inc", "spend!", "commit!", "get", "put", "has?"] {
+    assert!(
+      ledger_labels.contains(&expected),
+      "missing ledger.{expected} in {ledger_labels:?}"
+    );
+  }
+  let form_items = c.completion(&comp_uri, find(comp_src, "())", 0, 1));
+  let form_labels: Vec<&str> = form_items.iter().map(|i| i.label.as_str()).collect();
+  for expected in ["defcircuit", "defledger", "definit", "defenum", "match", "when", "unless", "ledger.read"] {
+    assert!(
+      form_labels.contains(&expected),
+      "missing extended form {expected} in {form_labels:?}"
+    );
+  }
+
+  c.shutdown();
+}
+
+#[test]
+fn strict_kadena_rejects_extended_syntax_unless_opted_in_via_manifest() {
+  // 1. Strict default `kadena` target rejects extended syntax.
+  let strict_root = workspace("strict-kadena-default", &[]);
+  let mut c = Client::start(strict_root);
+  let uri = c.open("vote.pact", EXTENDED_MIDNIGHT_CONTRACT);
+  let ds = c.diagnostics(&uri);
+  assert!(
+    ds.iter().any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+    "expected strict kadena default to reject extended syntax, got: {ds:#?}"
+  );
+  c.shutdown();
+
+  // 2. Opting in via `pact.toml` `[language]` enables extended syntax even on `kadena`.
+  let manifest = "\
+[project]
+name = \"vote\"
+namespace = \"free\"
+contracts = [\"vote.pact\"]
+
+[language]
+extended-types = true
+syntax-sugars = true
+";
+  let opt_in_root = workspace("kadena-language-opt-in", &[("pact.toml", manifest)]);
+  let mut c2 = Client::start(opt_in_root);
+  let uri2 = c2.open("vote.pact", EXTENDED_MIDNIGHT_CONTRACT);
+  let ds2 = c2.diagnostics(&uri2);
+  assert!(
+    ds2.is_empty(),
+    "expected 0 diagnostics when pact.toml opts into [language], got: {ds2:#?}"
+  );
+  c2.shutdown();
+}
+
+#[test]
+fn rename_inside_punned_object_preserves_key_and_expands() {
+  let src = "\
+(module pun g
+  (defcap g () true)
+  (defun mk:object (a:u64 b:u64)
+    { 'a, 'b }))
+";
+  let root = workspace("punned-rename", &[]);
+  let mut c = Client::start(root);
+  c.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
+    settings: json!({"pact": {"target": "midnight"}}),
+  });
+  let uri = c.open("pun.pact", src);
+  let ds = c.diagnostics(&uri);
+  assert!(ds.is_empty(), "expected zero diagnostics, got: {ds:#?}");
+
+  let apply_rename = |c: &mut Client, pos| {
+    let edit = c
+      .request::<Rename>(RenameParams {
+        text_document_position: TextDocumentPositionParams {
+          text_document: document(&uri),
+          position: pos,
+        },
+        new_name: "new_name".to_owned(),
+        work_done_progress_params: WorkDoneProgressParams::default(),
+      })
+      .expect("rename workspace edit");
+    let Some(DocumentChanges::Edits(docs)) = edit.document_changes else {
+      panic!("expected document_changes::Edits, got: {edit:#?}");
+    };
+    let edits: Vec<TextEdit> = docs
+      .into_iter()
+      .flat_map(|d| d.edits)
+      .map(|e| match e {
+        OneOf::Left(te) => te,
+        OneOf::Right(ate) => ate.text_edit,
+      })
+      .collect();
+    apply(src, &edits)
+  };
+
+  // Rename triggered from parameter `a`.
+  let from_param = apply_rename(&mut c, find(src, "(a:u64", 0, 1));
+  assert!(
+    from_param.contains("(new_name:u64 b:u64)"),
+    "parameter not renamed:\n{from_param}"
+  );
+  assert!(
+    from_param.contains("{ 'a: new_name, 'b }"),
+    "punned key 'a must be preserved and expanded:\n{from_param}"
+  );
+
+  // Rename triggered directly from punned `'a`.
+  let from_punned = apply_rename(&mut c, find(src, "'a,", 0, 1));
+  assert_eq!(from_punned, from_param);
 
   c.shutdown();
 }

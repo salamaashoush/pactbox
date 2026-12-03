@@ -15,10 +15,11 @@ use std::sync::Arc;
 use kda_pact_ir::Builtin;
 use kda_pact_repl::ReplNative;
 use kda_pact_syntax::ast::{
-  App, Binding, Defcap, Defconst, Defpact, Defschema, Deftable, Defun, Expr, Interface, Item, LambdaExpr, LetExpr,
-  Module, ModuleItem, ModuleRef, Name, NameParts, PactStep, Param, SourceFile, SyntaxNode, SyntaxToken, Type, Use,
+  App, Binding, Defcap, Defcircuit, Defconst, Defenum, Definit, Defledger, Defpact, Defschema, Deftable, Defun, Expr,
+  Interface, Item, LambdaExpr, LetExpr, Module, ModuleItem, ModuleRef, Name, NameParts, ObjectEntry, PactStep, Param,
+  SourceFile, SyntaxNode, SyntaxToken, Type, Use,
 };
-use kda_pact_syntax::{Entry, Parse, SyntaxKind as K, parse};
+use kda_pact_syntax::{Entry, Parse, ParseOptions, SyntaxKind as K, parse_with};
 
 use crate::docs;
 use crate::lines::{Lines, to_u32};
@@ -50,6 +51,10 @@ pub(crate) enum DefKind {
   Defschema,
   Deftable,
   Defpact,
+  Defcircuit,
+  Defledger,
+  Definit,
+  Defenum,
 }
 
 impl DefKind {
@@ -61,6 +66,10 @@ impl DefKind {
       Self::Defschema => "defschema",
       Self::Deftable => "deftable",
       Self::Defpact => "defpact",
+      Self::Defcircuit => "defcircuit",
+      Self::Defledger => "defledger",
+      Self::Definit => "definit",
+      Self::Defenum => "defenum",
     }
   }
 }
@@ -209,11 +218,15 @@ pub(crate) enum Target {
 pub(crate) struct Ref {
   pub(crate) span: Span,
   pub(crate) target: Target,
+  /// True when this reference comes from a punned object field (`{ 'x }`),
+  /// whose `span` covers the identifier bytes after `'`.
+  pub(crate) punned: bool,
 }
 
 pub(crate) struct FileModel {
   pub(crate) text: Arc<str>,
   pub(crate) parse: Parse,
+  pub(crate) parse_options: ParseOptions,
   pub(crate) lines: Lines,
   pub(crate) script: bool,
   pub(crate) modules: Vec<ModuleDecl>,
@@ -247,13 +260,25 @@ pub(crate) struct FileModel {
 }
 
 impl FileModel {
-  /// The model of `text`; `namespace` is the one it is written in when no
-  /// literal `(namespace ...)` says, as for a package's sources.
+  /// The model of `text` under strict Pact 5.4.1 parsing; `namespace` is the
+  /// one it is written in when no literal `(namespace ...)` says, as for a
+  /// package's sources.
   pub(crate) fn new(text: Arc<str>, script: bool, namespace: Option<String>) -> Self {
-    let parsed = parse(&text, if script { Entry::Repl } else { Entry::Program });
+    Self::new_with(text, script, namespace, ParseOptions::default())
+  }
+
+  /// The model of `text` parsed under explicit [`ParseOptions`].
+  pub(crate) fn new_with(
+    text: Arc<str>,
+    script: bool,
+    namespace: Option<String>,
+    parse_options: ParseOptions,
+  ) -> Self {
+    let parsed = parse_with(&text, if script { Entry::Repl } else { Entry::Program }, parse_options);
     let lines = Lines::new(&text);
     let mut b = Builder {
       script,
+      parse_options,
       current: None,
       modules: Vec::new(),
       defs: Vec::new(),
@@ -297,20 +322,20 @@ impl FileModel {
         .entry((d.module, d.name.as_str().into()))
         .or_insert_with(|| to_u32(i));
     }
-    let interface_hash = compute_interface_hash(&text, &parsed, script, &modules, &defs, &uses, &loads);
     let uses_zk = kda_pact_target::module_uses_zk(&text);
     let has_target_directives =
       subtree_has_model(SyntaxNode::root(&text, &parsed), model_annotation_has_target_directives);
-    Self {
+    let mut model = Self {
       shadows,
       keysets,
       acquired,
       names: names.into_boxed_slice(),
-      interface_hash,
+      interface_hash: 0,
       uses_zk,
       has_target_directives,
       defs_by_name,
       parse: parsed,
+      parse_options,
       lines,
       script,
       modules,
@@ -320,7 +345,9 @@ impl FileModel {
       uses,
       loads,
       text,
-    }
+    };
+    model.interface_hash = compute_interface_hash(&model);
+    model
   }
 
   /// Whether the file refers to anything by the name `name`.
@@ -378,7 +405,37 @@ impl FileModel {
     let token = self.token_at(offset)?;
     let start = token.offset();
     let i = self.refs.partition_point(|r| r.span.start < start);
-    self.refs.get(i).filter(|r| r.span.start == start)
+    if let Some(r) = self.refs.get(i).filter(|r| r.span.start == start) {
+      return Some(r);
+    }
+    if token.kind() == K::Tick {
+      let ident_start = start + 1;
+      let j = self.refs.partition_point(|r| r.span.start < ident_start);
+      return self
+        .refs
+        .get(j)
+        .filter(|r| r.punned && r.span.start == ident_start);
+    }
+    None
+  }
+
+  /// Whether `span` is a punned object-field reference (`{ 'x }`).
+  pub(crate) fn is_punned_ref(&self, span: &Span) -> bool {
+    let i = self.refs.partition_point(|r| r.span.start < span.start);
+    self
+      .refs
+      .get(i)
+      .is_some_and(|r| r.punned && r.span == *span)
+  }
+
+  /// Whether the `K::Tick` token starting at `tick_start` is a punned object field.
+  pub(crate) fn is_punned_tick_at(&self, tick_start: u32) -> bool {
+    let ident_start = tick_start + 1;
+    let i = self.refs.partition_point(|r| r.span.start < ident_start);
+    self
+      .refs
+      .get(i)
+      .is_some_and(|r| r.punned && r.span.start == ident_start)
   }
 
   /// The definition `offset` is inside.
@@ -436,19 +493,15 @@ impl FileModel {
   }
 }
 
-fn compute_interface_hash(
-  text: &str,
-  parsed: &Parse,
-  script: bool,
-  modules: &[ModuleDecl],
-  defs: &[Def],
-  uses: &[UseDecl],
-  loads: &[(Span, String)],
-) -> u64 {
+fn compute_interface_hash(model: &FileModel) -> u64 {
+  let text = &model.text;
+  let parsed = &model.parse;
   let mut h = std::hash::DefaultHasher::new();
-  script.hash(&mut h);
+  model.script.hash(&mut h);
+  model.parse_options.extended_types.hash(&mut h);
+  model.parse_options.syntax_sugars.hash(&mut h);
   (!parsed.errors.is_empty()).hash(&mut h);
-  for m in modules {
+  for m in &model.modules {
     m.name.namespace.hash(&mut h);
     m.name.name.hash(&mut h);
     m.interface.hash(&mut h);
@@ -458,7 +511,7 @@ fn compute_interface_hash(
       imp.name.hash(&mut h);
     }
   }
-  for d in defs {
+  for d in &model.defs {
     d.module.hash(&mut h);
     (d.kind as u8).hash(&mut h);
     d.name.hash(&mut h);
@@ -474,16 +527,18 @@ fn compute_interface_hash(
     // If a definition lacks explicit type annotations, its body affects its
     // inferred type in downstream modules, so hash its non-trivia tokens.
     let unannotated = match d.kind {
-      DefKind::Defun | DefKind::Defpact => d.ty.is_none() || d.params.iter().any(|p| p.ty.is_none()),
+      DefKind::Defun | DefKind::Defpact | DefKind::Defcircuit | DefKind::Definit => {
+        d.ty.is_none() || d.params.iter().any(|p| p.ty.is_none())
+      },
       DefKind::Defcap => d.params.iter().any(|p| p.ty.is_none()),
       DefKind::Defconst => d.ty.is_none(),
-      DefKind::Defschema | DefKind::Deftable => false,
+      DefKind::Defschema | DefKind::Deftable | DefKind::Defledger | DefKind::Defenum => false,
     };
     if unannotated {
       hash_non_trivia_tokens(text, parsed, &d.span, &mut h);
     }
   }
-  for u in uses {
+  for u in &model.uses {
     u.owner.hash(&mut h);
     u.module.namespace.hash(&mut h);
     u.module.name.hash(&mut h);
@@ -494,7 +549,7 @@ fn compute_interface_hash(
       }
     }
   }
-  for (_, path) in loads {
+  for (_, path) in &model.loads {
     path.hash(&mut h);
   }
   hash_model_annotations(SyntaxNode::root(text, parsed), None, text, parsed, &mut h);
@@ -509,9 +564,18 @@ fn hash_model_annotations(
   h: &mut impl std::hash::Hasher,
 ) {
   let current_owner = match node.kind() {
-    K::Module | K::Interface | K::Defun | K::Defcap | K::Defconst | K::Defschema | K::Deftable | K::Defpact => {
-      node.token(K::Ident).map(SyntaxToken::text).or(owner)
-    },
+    K::Module
+    | K::Interface
+    | K::Defun
+    | K::Defcap
+    | K::Defconst
+    | K::Defschema
+    | K::Deftable
+    | K::Defpact
+    | K::Defcircuit
+    | K::Defledger
+    | K::Definit
+    | K::Defenum => node.token(K::Ident).map(SyntaxToken::text).or(owner),
     _ => owner,
   };
   if node.kind() == K::ModelAnnotation {
@@ -676,6 +740,20 @@ fn doc_text(t: Option<SyntaxToken<'_>>) -> Option<String> {
 
 /// Where a new member or `use` goes in a module: the start of its first
 /// item, or its closing parenthesis.
+pub(crate) fn is_sugar_form(name: &str) -> bool {
+  matches!(
+    name,
+    "when" | "unless" | "->" | "->>" | "some" | "none" | "left" | "right"
+  )
+}
+
+pub(crate) fn is_ledger_op(name: &str) -> bool {
+  matches!(
+    name,
+    "read" | "set" | "inc" | "spend!" | "commit!" | "get" | "put" | "has?"
+  )
+}
+
 fn items_at(node: SyntaxNode<'_>) -> u32 {
   node
     .child_nodes()
@@ -691,6 +769,10 @@ fn items_at(node: SyntaxNode<'_>) -> u32 {
           | K::Defschema
           | K::Deftable
           | K::Defpact
+          | K::Defcircuit
+          | K::Defledger
+          | K::Definit
+          | K::Defenum
       )
     })
     .map_or_else(
@@ -701,6 +783,7 @@ fn items_at(node: SyntaxNode<'_>) -> u32 {
 
 struct Builder {
   script: bool,
+  parse_options: ParseOptions,
   shadows: Vec<(u32, Shadowed)>,
   keysets: Vec<KeysetRef>,
   acquired: Vec<(Span, String)>,
@@ -727,7 +810,20 @@ impl Builder {
     self.refs.push(Ref {
       span: token_span(t),
       target,
+      punned: false,
     });
+  }
+
+  fn punned_reference(&mut self, key: SyntaxToken<'_>, target: Target) {
+    let start = key.offset() + 1;
+    let end = key.offset() + to_u32(key.text().len());
+    if start < end {
+      self.refs.push(Ref {
+        span: start..end,
+        target,
+        punned: true,
+      });
+    }
   }
 
   fn source_file(&mut self, file: SourceFile<'_>) {
@@ -865,13 +961,11 @@ impl Builder {
         ModuleItem::Defschema(s) => self.def_header(s.0, DefKind::Defschema, s.name(), s.docs(), m),
         ModuleItem::Deftable(t) => self.def_header(t.0, DefKind::Deftable, t.name(), t.docs(), m),
         ModuleItem::Defpact(p) => self.def_header(p.0, DefKind::Defpact, p.name(), p.docs(), m),
-        ModuleItem::Defcircuit(c) => self.def_header(c.0, DefKind::Defun, c.name(), c.docs(), m),
-        ModuleItem::Defledger(l) => self.def_header(l.0, DefKind::Deftable, l.name(), l.docs(), m),
-        ModuleItem::Definit(_)
-        | ModuleItem::Defenum(_)
-        | ModuleItem::Use(_)
-        | ModuleItem::Implements(_)
-        | ModuleItem::Bless(_) => {},
+        ModuleItem::Defcircuit(c) => self.def_header(c.0, DefKind::Defcircuit, c.name(), c.docs(), m),
+        ModuleItem::Defledger(l) => self.def_header(l.0, DefKind::Defledger, l.name(), l.docs(), m),
+        ModuleItem::Definit(i) => self.definit_header(i, m),
+        ModuleItem::Defenum(e) => self.def_header(e.0, DefKind::Defenum, e.name(), e.docs(), m),
+        ModuleItem::Use(_) | ModuleItem::Implements(_) | ModuleItem::Bless(_) => {},
       }
       header.push((self.defs.len() > before).then(|| to_u32(before)));
     }
@@ -897,7 +991,10 @@ impl Builder {
         ModuleItem::Defschema(s) => self.defschema(s, def),
         ModuleItem::Deftable(t) => self.deftable(t, def),
         ModuleItem::Defpact(p) => self.defpact(p, def),
-        ModuleItem::Defcircuit(_) | ModuleItem::Defledger(_) | ModuleItem::Definit(_) | ModuleItem::Defenum(_) => {},
+        ModuleItem::Defcircuit(c) => self.defcircuit(c, def),
+        ModuleItem::Defledger(l) => self.defledger(l, def),
+        ModuleItem::Definit(i) => self.definit(i, def),
+        ModuleItem::Defenum(e) => self.defenum(e, def),
       }
       self.current = None;
     }
@@ -952,9 +1049,47 @@ impl Builder {
     }
   }
 
+  fn definit_header(&mut self, init: Definit<'_>, module: Option<u32>) {
+    let Some(kw) = init.0.token(K::Ident) else { return };
+    let i = to_u32(self.defs.len());
+    self.own.entry("init".to_owned()).or_insert(i);
+    let doc_at = init
+      .0
+      .child(K::ParamList)
+      .or_else(|| init.0.child(K::TypeAnn))
+      .map_or(token_span(kw).end, |n| span(n).end);
+    self.defs.push(Def {
+      name: "init".to_owned(),
+      kind: DefKind::Definit,
+      module,
+      name_span: token_span(kw),
+      span: span(init.0),
+      params: Vec::new(),
+      ty: None,
+      docs: doc_text(init.docs()),
+      meta: None,
+      doc_at,
+      requires: Vec::new(),
+      acquires: Vec::new(),
+      composes: Vec::new(),
+      steps: Vec::new(),
+      writes: false,
+      value: None,
+    });
+  }
+
   fn ty(&mut self, ty: Option<Type<'_>>) {
     match ty {
-      Some(Type::Named(t)) => self.reference(t, Target::TypeName),
+      Some(Type::Named(t)) => {
+        if self.parse_options.syntax_sugars
+          && let Some(&d) = self.own.get(t.text())
+          && self.defs[d as usize].kind == DefKind::Defenum
+        {
+          self.reference(t, Target::Def(d));
+        } else {
+          self.reference(t, Target::TypeName);
+        }
+      },
       Some(t @ Type::List(_)) => self.ty(t.element()),
       Some(t @ Type::ModRef(_)) => {
         for r in t.interfaces() {
@@ -966,6 +1101,9 @@ impl Builder {
         self.name(schema);
       },
       Some(Type::App(app)) => {
+        if let Some(head) = app.head() {
+          self.reference(head, Target::TypeName);
+        }
         for arg in app.args() {
           if let kda_pact_syntax::ast::TypeArg::Type(t) = arg {
             self.ty(Some(t));
@@ -1011,6 +1149,20 @@ impl Builder {
         module,
         name,
       } => {
+        if namespace.is_none() && self.parse_options.syntax_sugars {
+          if module.text() == "ledger" && is_ledger_op(name.text()) {
+            self.reference(module, Target::Namespace);
+            self.reference(name, Target::Native);
+            return;
+          }
+          if let Some(&d) = self.own.get(module.text())
+            && self.defs[d as usize].kind == DefKind::Defenum
+          {
+            self.reference(module, Target::Def(d));
+            self.reference(name, Target::Def(d));
+            return;
+          }
+        }
         let m = ModName {
           namespace: namespace.map(|n| n.text().to_owned()),
           name: module.text().to_owned(),
@@ -1047,6 +1199,12 @@ impl Builder {
           self.reference(t, Target::Native);
         } else if let Some(l) = self.local(t.text()) {
           self.reference(t, Target::Local(l));
+        } else if self.parse_options.syntax_sugars
+          && is_sugar_form(t.text())
+          && !self.own.contains_key(t.text())
+          && !self.top.contains_key(t.text())
+        {
+          self.reference(t, Target::Native);
         } else {
           self.bare_name(t);
         }
@@ -1245,6 +1403,79 @@ impl Builder {
     }
   }
 
+  fn defcircuit(&mut self, c: Defcircuit<'_>, def: Option<u32>) {
+    self.current = def;
+    let depth = self.scope.len();
+    self.set_type(def, c.return_type());
+    self.params(c.params(), c.0, def);
+    self.model_annotations(c.0);
+    for e in c.body() {
+      self.expr(e);
+    }
+    self.scope.truncate(depth);
+  }
+
+  fn definit(&mut self, init: Definit<'_>, def: Option<u32>) {
+    self.current = def;
+    let depth = self.scope.len();
+    self.set_type(def, init.return_type());
+    self.params(init.params(), init.0, def);
+    self.model_annotations(init.0);
+    for e in init.body() {
+      self.expr(e);
+    }
+    self.scope.truncate(depth);
+  }
+
+  fn defledger(&mut self, l: Defledger<'_>, def: Option<u32>) {
+    self.set_type(def, l.ty());
+    self.model_annotations(l.0);
+  }
+
+  fn defenum(&mut self, e: Defenum<'_>, def: Option<u32>) {
+    let variants: Vec<Typed> = e
+      .variants()
+      .map(|v| Typed {
+        name: v.text().to_owned(),
+        ty: None,
+        span: token_span(v),
+      })
+      .collect();
+    if let Some(d) = def {
+      self.defs[d as usize].params = variants;
+    }
+    self.model_annotations(e.0);
+  }
+
+  fn bind_pattern_token(&mut self, tok: SyntaxToken<'_>, scope: Span) {
+    let name = tok.text().to_owned();
+    let tok_span = token_span(tok);
+    let i = to_u32(self.locals.len());
+    let shadowed = match self.local(&name) {
+      Some(l) => Some(Shadowed::Local(l)),
+      None => self
+        .own
+        .get(&name)
+        .or_else(|| self.top.get(&name))
+        .map(|&d| Shadowed::Def(d)),
+    };
+    if let Some(shadowed) = shadowed {
+      self.shadows.push((i, shadowed));
+    }
+    self.locals.push(Local {
+      name,
+      kind: LocalKind::Bind,
+      span: tok_span,
+      scope,
+      ty: None,
+      interfaces: Vec::new(),
+      def: None,
+      binder: None,
+      value: None,
+    });
+    self.scope.push(i);
+  }
+
   fn exprs<'a>(&mut self, es: impl Iterator<Item = Expr<'a>>) {
     for e in es {
       self.expr(e);
@@ -1260,9 +1491,28 @@ impl Builder {
       },
       Expr::List(l) => self.exprs(l.items()),
       Expr::Object(o) => {
-        for f in o.fields() {
-          if let Some(v) = f.value() {
-            self.expr(v);
+        for entry in o.entries() {
+          match entry {
+            ObjectEntry::Field(f) => {
+              if let Some(v) = f.value() {
+                self.expr(v);
+              }
+            },
+            ObjectEntry::Punned(p) => {
+              if let Some(key) = p.key()
+                && let Some(ident) = key.text().strip_prefix('\'')
+                && !ident.is_empty()
+              {
+                let target = if let Some(l) = self.local(ident) {
+                  Target::Local(l)
+                } else if let Some(&d) = self.own.get(ident).or_else(|| self.top.get(ident)) {
+                  Target::Def(d)
+                } else {
+                  Target::Global { owner: self.module }
+                };
+                self.punned_reference(key, target);
+              }
+            },
           }
         }
       },
@@ -1275,7 +1525,35 @@ impl Builder {
           self.expr(s);
         }
         for arm in m.arms() {
+          let depth = self.scope.len();
+          let arm_scope = span(arm.0);
+          match arm.pattern() {
+            Some(Expr::App(app)) => {
+              if let Some(Expr::Var(head)) = app.head()
+                && let Some(NameParts::Bare(h)) = head.parts()
+                && matches!(h.text(), "some" | "left" | "right")
+              {
+                self.reference(h, Target::Native);
+                if let Some(Expr::Var(v)) = app.args().next()
+                  && let Some(NameParts::Bare(tok)) = v.parts()
+                  && tok.text() != "_"
+                {
+                  self.bind_pattern_token(tok, arm_scope);
+                }
+              }
+            },
+            Some(Expr::Var(v)) => match v.parts() {
+              Some(NameParts::Bare(tok)) if tok.text() == "none" => {
+                self.reference(tok, Target::Native);
+              },
+              Some(NameParts::Bare(tok)) if tok.text() == "_" => {},
+              Some(parts) => self.qualified(parts),
+              None => {},
+            },
+            _ => {},
+          }
           self.exprs(arm.body());
+          self.scope.truncate(depth);
         }
       },
       Expr::Integer(_) | Expr::Decimal(_) | Expr::String(_) | Expr::Bool(_) | Expr::Unit(_) => {},

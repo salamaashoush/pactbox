@@ -12,12 +12,14 @@ use crate::workspace::Workspace;
 
 pub(crate) fn kind(def: DefKind) -> SymbolKind {
   match def {
-    DefKind::Defun => SymbolKind::FUNCTION,
+    DefKind::Defun | DefKind::Defcircuit => SymbolKind::FUNCTION,
     DefKind::Defcap => SymbolKind::EVENT,
     DefKind::Defconst => SymbolKind::CONSTANT,
     DefKind::Defschema => SymbolKind::STRUCT,
-    DefKind::Deftable => SymbolKind::OBJECT,
+    DefKind::Deftable | DefKind::Defledger => SymbolKind::OBJECT,
     DefKind::Defpact => SymbolKind::METHOD,
+    DefKind::Definit => SymbolKind::CONSTRUCTOR,
+    DefKind::Defenum => SymbolKind::ENUM,
   }
 }
 
@@ -54,6 +56,17 @@ fn def_symbol(model: &FileModel, def: &Def) -> DocumentSymbol {
         .map(|f| {
           let range = model.range(&f.span);
           symbol(f.name.clone(), f.ty.clone(), SymbolKind::FIELD, range, range, None)
+        })
+        .collect(),
+    )
+  } else if def.kind == DefKind::Defenum {
+    Some(
+      def
+        .params
+        .iter()
+        .map(|v| {
+          let range = model.range(&v.span);
+          symbol(v.name.clone(), None, SymbolKind::ENUM_MEMBER, range, range, None)
         })
         .collect(),
     )

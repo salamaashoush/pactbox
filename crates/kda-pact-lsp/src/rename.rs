@@ -10,7 +10,7 @@ use lsp_types::{
 };
 
 use crate::lines::to_u32;
-use crate::model::{Span, is_native};
+use crate::model::{DefKind, Span, is_native};
 use crate::server::{Snapshot, locate};
 use crate::workspace::{FileId, Resolved, Workspace};
 
@@ -21,11 +21,22 @@ fn renamable(ws: &Workspace, at: &TextDocumentPositionParams) -> Result<(Resolve
   let model = ws.model(file);
   let offset = definition_keyword(model, offset).unwrap_or(offset);
   let symbol = ws.symbol_at(file, offset).ok_or("there is nothing to rename here")?;
+  if let Resolved::Def(f, d) = symbol
+    && ws.def(f, d).kind == DefKind::Definit
+  {
+    return Err("the `definit` constructor cannot be renamed".to_owned());
+  }
   match symbol {
     Resolved::Local(..) | Resolved::Def(..) | Resolved::Module(..) => {
       let token = model.token_at(offset).ok_or("there is nothing to rename here")?;
       let start = token.offset();
-      Ok((symbol, file, start..start + to_u32(token.text().len())))
+      let end = start + to_u32(token.text().len());
+      let span = if token.kind() == SyntaxKind::Tick && model.is_punned_tick_at(start) {
+        start + 1..end
+      } else {
+        start..end
+      };
+      Ok((symbol, file, span))
     },
     Resolved::Keyset(f, k) => {
       let span = ws.model(f).keysets[k as usize].span.clone();
@@ -43,10 +54,13 @@ fn renamable(ws: &Workspace, at: &TextDocumentPositionParams) -> Result<(Resolve
 fn definition_keyword(model: &crate::model::FileModel, offset: u32) -> Option<u32> {
   use SyntaxKind as K;
   let token = model.token_at(offset)?;
-  if !matches!(
+  let is_kw = matches!(
     token.kind(),
     K::DefunKw | K::DefcapKw | K::DefpactKw | K::DefconstKw | K::DefschemaKw | K::DeftableKw
-  ) {
+  ) || (token.kind() == K::Ident
+    && model.parse_options.syntax_sugars
+    && matches!(token.text(), "defcircuit" | "defledger" | "defenum"));
+  if !is_kw {
     return None;
   }
   let def = model.def_at(offset)?;
@@ -118,13 +132,18 @@ pub(crate) fn rename(s: &Snapshot, p: &RenameParams) -> Result<Option<WorkspaceE
   }
   let mut edits: BTreeMap<FileId, Vec<OneOf<TextEdit, AnnotatedTextEdit>>> = BTreeMap::new();
   for (f, span) in refs {
-    let span = match symbol {
-      Resolved::Keyset(..) => span.start + 1..span.end - 1,
-      _ => span,
+    let model = ws.model(f);
+    let (span, new_text) = match symbol {
+      Resolved::Keyset(..) => (span.start + 1..span.end - 1, p.new_name.clone()),
+      _ if model.is_punned_ref(&span) => {
+        let key = model.slice(&span);
+        (span, format!("{key}: {}", p.new_name))
+      },
+      _ => (span, p.new_name.clone()),
     };
     edits.entry(f).or_default().push(OneOf::Left(TextEdit {
-      range: ws.model(f).range(&span),
-      new_text: p.new_name.clone(),
+      range: model.range(&span),
+      new_text,
     }));
   }
   let documents = edits

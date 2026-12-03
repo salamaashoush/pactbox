@@ -224,7 +224,8 @@ pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
   let f = ws.file(file);
   let model = &f.model;
   let profile = s.config.target_profile();
-  let entry = s.analyses.get(ws, file, &profile);
+  let lower_options = s.config.lower_options();
+  let entry = s.analyses.get(ws, file, &profile, lower_options);
   let name = f.name();
 
   // Pinpoint, human-readable syntax diagnostics replace raw parser output.
