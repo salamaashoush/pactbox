@@ -37,6 +37,8 @@ const ZK_HOST_INTRINSICS: &[&str] = &[
   "zk.persistent-hash",
   "zk.transient-hash",
   "zk.merkle-member",
+  "zk.account-id",
+  "zk.caller-contract",
 ];
 
 /// Builtins unsupported on the `midnight` (BLS12-381) target.

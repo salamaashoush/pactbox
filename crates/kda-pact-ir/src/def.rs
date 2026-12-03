@@ -268,9 +268,12 @@ impl IfDef {
 
 /// One lowered top-level form of a transaction or REPL script.
 #[derive(Clone, Debug)]
-#[expect(
-  clippy::large_enum_variant,
-  reason = "Module carries non-hashed ModuleExtended metadata alongside defs"
+#[cfg_attr(
+  target_pointer_width = "64",
+  expect(
+    clippy::large_enum_variant,
+    reason = "Module carries non-hashed ModuleExtended metadata alongside defs"
+  )
 )]
 pub enum TopLevel {
   Module(Module),

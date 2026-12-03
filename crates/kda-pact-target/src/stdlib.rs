@@ -82,6 +82,14 @@ pub const ZK_MODULE_SOURCE: &str = r#"(module zk GOVERNANCE
   (defun hash-to-curve:integer (x:integer)
     @doc "Hash a field element onto the embedded curve. On Kadena L1, falls back to Poseidon."
     (hash-poseidon x))
+
+  (defun account-id:string (sk:string)
+    @doc "Compute a deterministic account identifier from a secret key. On Midnight, lowers to persistentHash([sk])."
+    (hash sk))
+
+  (defun caller-contract:object ()
+    @doc "Read the authenticated cross-contract caller (Maybe<Either<ContractAddress, UserAddress>> on Midnight)."
+    { "is-some": false, "value": "" })
 )
 "#;
 

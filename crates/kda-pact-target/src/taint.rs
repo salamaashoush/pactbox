@@ -1387,7 +1387,9 @@ impl<'a> Analyzer<'a> {
         cx.may_fail = cx.may_fail.join(&test_taint).join(&cx.pc);
         let msg_val = self.eval(cx, msg);
         self.record_error_sink(cx, id, msg, &msg_val.collapse(), "`enforce`");
-        TaintVal::Scalar(test_taint.join(&cx.pc))
+        // `enforce` only ever returns the constant `true` on success (on failure
+        // the circuit/tx aborts), so its return taint depends solely on `cx.pc`.
+        TaintVal::Scalar(cx.pc.clone())
       },
       Form::EnforceOne(msg, tests) => {
         let msg_val = self.eval(cx, msg);
@@ -1786,9 +1788,10 @@ impl<'a> Analyzer<'a> {
       },
       "disclose" => arg_vals.last().map_or_else(TaintVal::public, TaintVal::declassify),
       "checkpoint" => TaintVal::public(),
+      "caller-contract" => TaintVal::Scalar(cx.pc.clone()),
       // `zk.commit`, `zk.persistent-hash`, `zk.transient-hash`, `zk.merkle-member`,
-      // `zk.verify-ed25519`, `zk.verify-p256`, `zk.hash-to-curve` are all
-      // taint-preserving: they NEVER auto-declassify private inputs.
+      // `zk.verify-ed25519`, `zk.verify-p256`, `zk.hash-to-curve`, and `zk.account-id`
+      // are all taint-preserving: they NEVER auto-declassify private inputs.
       _ => {
         let mut combined = cx.pc.clone();
         for v in arg_vals {

@@ -8,13 +8,14 @@ pub mod meta;
 pub mod profile;
 pub mod stdlib;
 pub mod taint;
+pub mod validate;
 
 #[cfg(test)]
 mod tests;
 
 pub use meta::{
   CircuitBounds, FieldBits, MetaValue, ModuleMeta, SchemaMeta, TARGET_DIRECTIVE_HEADS, TableAdt, TableMeta, TableRole,
-  ZkFnMeta, ZkSystem, is_target_directive, parse_module_meta, validate_module_for_target,
+  ZkFnMeta, ZkSystem, is_target_directive, parse_module_meta,
 };
 pub use profile::{
   Artifact, ArtifactContent, CompileContext, CurveKind, DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_META_SYNTAX,
@@ -24,3 +25,4 @@ pub use profile::{
 };
 pub use stdlib::{ZK_MODULE_NAME, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, module_needs_zk_stdlib, module_uses_zk};
 pub use taint::{ClosureKind, LambdaRef, PrivateOrigin, Taint, TaintVal, analyze_taint};
+pub use validate::validate_module_for_target;

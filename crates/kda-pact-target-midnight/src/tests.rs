@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kda_pact_ir::{
-  DefKind, Interface, LowerEnv, LowerError, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower,
+  DefKind, Interface, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel,
+  lower_with,
 };
 use kda_pact_syntax::ast::{Item, SourceFile};
-use kda_pact_syntax::{Entry, LineIndex, parse};
+use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse_with};
 use kda_pact_target::{
   Artifact, ArtifactContent, CompileContext, DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_TAINT_LEAK, DIAG_ZK_UNSUPPORTED_BUILTIN,
   TargetBackend, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, parse_module_meta,
@@ -33,7 +34,21 @@ struct TestLoader {
 
 impl TestLoader {
   fn load_module(&mut self, file: &str, text: &str) -> Arc<Module> {
-    let parsed = parse(text, Entry::Program);
+    self.load_module_with(file, text, ParseOptions::default(), LowerOptions::default())
+  }
+
+  fn load_module_extended(&mut self, file: &str, text: &str) -> Arc<Module> {
+    self.load_module_with(file, text, ParseOptions::extended(), LowerOptions::extended())
+  }
+
+  fn load_module_with(
+    &mut self,
+    file: &str,
+    text: &str,
+    parse_opts: ParseOptions,
+    lower_opts: LowerOptions,
+  ) -> Arc<Module> {
+    let parsed = parse_with(text, Entry::Program, parse_opts);
     if let Some(err) = parsed.consensus_error() {
       panic!("syntax error in {file}: {}", err.message(text, &parsed.tokens));
     }
@@ -48,7 +63,7 @@ impl TestLoader {
     for item in SourceFile::new(text, &parsed).items() {
       match item {
         Item::Module(_) | Item::Interface(_) | Item::Use(_) => {
-          let lowered = match lower(item, source, self) {
+          let lowered = match lower_with(item, source, self, lower_opts) {
             Ok(l) => l,
             Err(err) => panic!("lowering error in {file}: {err}"),
           };
@@ -1405,4 +1420,325 @@ fn compiles_cross_contract_modref_calls_with_contracts_table() {
     &decoded.contracts[0],
     TypeDescriptor::Contract { name, circuits } if name == "token_v1" && circuits.len() == 1
   ));
+}
+
+fn compile_extended_ok(file: &str, src: &str) -> RuntimeIr {
+  let mut loader = TestLoader::with_zk();
+  let module = loader.load_module_extended(file, src);
+  let tc = check_module(&module, &loader);
+  assert!(tc.is_ok(), "{file} failed typechecking: {:?}", tc.diagnostics);
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{file} meta diags: {meta_diags:?}");
+  let backend = MidnightBackend::new();
+  let artifacts = match backend.compile(&module, &meta, &CompileContext::default()) {
+    Ok(a) => a,
+    Err(diags) => panic!("{file} failed Midnight compilation: {diags:?}"),
+  };
+  let cbor = artifacts
+    .iter()
+    .find(|a| a.path.ends_with("runtime-ir.cbor"))
+    .unwrap_or_else(|| panic!("{file}: missing runtime-ir.cbor"));
+  let ArtifactContent::Binary(bytes) = &cbor.content else {
+    panic!("{file}: runtime-ir.cbor must be binary");
+  };
+  match from_cbor_slice(bytes) {
+    Ok(decoded) => decoded,
+    Err(e) => panic!("{file}: CBOR decode failed: {e}"),
+  }
+}
+
+fn assert_sugared_escrow_ir(ir: &RuntimeIr) {
+  assert!(!ir.circuits.iter().any(|c| c.name == "init"));
+  assert_eq!(ir.constructor.register_operations, vec!["cast".to_owned()]);
+  assert_eq!(ir.constructor.arguments.len(), 2);
+  assert_eq!(ir.constructor.arguments[0].name, "admin");
+  assert!(matches!(
+    &ir.constructor.arguments[0].arg_type,
+    TypeDescriptor::Struct { name, .. } if name == "ZswapCoinPublicKey"
+  ));
+  assert_eq!(ir.constructor.arguments[1].name, "cap");
+  assert_eq!(
+    ir.constructor.arguments[1].arg_type,
+    TypeDescriptor::Uint {
+      maxval: IntLit::from_u128(u128::from(u32::MAX)),
+      alignment_bytes: Some(4),
+    }
+  );
+  assert!(!matches!(ir.constructor.body, Statement::Noop));
+  assert_eq!(ir.constructor.init_ops.len(), ir.ledger.len());
+
+  assert!(matches!(
+    ir.descriptors.get("escrow_phase"),
+    Some(TypeDescriptor::Enum { name, elements })
+      if name == "escrow_phase" && elements == &["open", "funded", "closed"]
+  ));
+  assert!(ir.descriptors.contains_key("ZswapCoinPublicKey"));
+  assert!(ir.descriptors.contains_key("ContractAddress"));
+  assert!(ir.descriptors.contains_key("note"));
+  assert!(!ir.descriptors.keys().any(|k| k.starts_with("__ledger_")));
+
+  let balances = ir
+    .ledger
+    .iter()
+    .find(|f| f.name == "balances")
+    .unwrap_or_else(|| panic!("missing balances ledger field"));
+  assert!(matches!(
+    &balances.storage,
+    Storage::Map {
+      key: TypeDescriptor::Struct { name, .. },
+      value: TypeDescriptor::Uint { maxval, alignment_bytes: Some(16) },
+    } if name == "ZswapCoinPublicKey" && *maxval == IntLit::from_u128(u128::MAX)
+  ));
+  let phase = ir
+    .ledger
+    .iter()
+    .find(|f| f.name == "phase")
+    .unwrap_or_else(|| panic!("missing phase ledger field"));
+  assert!(matches!(
+    &phase.storage,
+    Storage::Cell { of: TypeDescriptor::Enum { name, .. } } if name == "escrow_phase"
+  ));
+
+  let cast = ir
+    .circuits
+    .iter()
+    .find(|c| c.name == "cast")
+    .unwrap_or_else(|| panic!("missing cast circuit"));
+  assert_eq!(cast.arguments.len(), 2);
+  assert!(matches!(&cast.arguments[0].arg_type, TypeDescriptor::Enum { name, .. } if name == "escrow_phase"));
+  assert!(matches!(&cast.arguments[1].arg_type, TypeDescriptor::Struct { name, .. } if name == "Either"));
+  assert_eq!(
+    cast.result_type,
+    TypeDescriptor::Uint {
+      maxval: IntLit::from_u128(u128::from(u64::MAX)),
+      alignment_bytes: Some(8),
+    }
+  );
+  assert!(ir.witnesses.iter().any(|w| w.name == "cast_secret"));
+  assert!(ir.witnesses.iter().any(|w| w.name == "cast_amt"));
+
+  let exprs = circuit_exprs(ir, "cast");
+  assert!(exprs.iter().any(|e| matches!(
+    e,
+    Expression::EnumRef { of_type: TypeDescriptor::Enum { name, .. }, variant }
+      if name == "escrow_phase" && variant == "open"
+  )));
+  assert!(exprs.iter().any(|e| matches!(
+    e,
+    Expression::AdtOp(AdtOpInvocation { adt, operation, field: Some(f), .. })
+      if adt == "Set" && operation == "member" && f == "spent"
+  )));
+  assert!(exprs.iter().any(|e| matches!(
+    e,
+    Expression::AdtOp(AdtOpInvocation { adt, operation, field: Some(f), .. })
+      if adt == "Map" && operation == "member" && f == "balances"
+  )));
+}
+
+#[test]
+fn compiles_full_sugared_contract_with_definit_defenum_defledger_maybe_either() {
+  let src = r#"
+    (module shielded_escrow GOV
+      @model [(target 'midnight)]
+      (defcap GOV () true)
+      (defenum escrow-phase open funded closed)
+      (defschema note
+        owner:pubkey
+        amount:u64
+        small:u8
+        salt:bytes32)
+
+      (defledger tally:counter)
+      (defledger spent:nullifier)
+      (defledger balances:(map pubkey u128))
+      (defledger notes:(private-tree 20 object{note}))
+      (defledger phase:escrow-phase)
+      (defledger limit:(cell u32))
+
+      (definit (admin:pubkey cap:u32)
+        (ledger.set phase escrow-phase.open)
+        (ledger.set limit cap)
+        (ledger.put balances admin 100))
+
+      (defcircuit cast:u64 (choice:escrow-phase target:(either pubkey contract-addr) (witness secret:bytes32 amt:u64))
+        (let* ((owner "alice")
+               (amount amt)
+               (small 1)
+               (salt secret)
+               (n { 'owner, 'amount, 'small, 'salt })
+               (pub-amt:u64 (zk.disclose amt))
+               (pub-secret:bytes32 (zk.disclose secret))
+               (h (zk.persistent-hash [amt]))
+               (opt:(maybe u64) (if (> (zk.disclose h) 0) (some pub-amt) none)))
+          (when (> pub-amt 0)
+            (ledger.inc tally 1)
+            (ledger.spend! spent pub-secret)
+            (ledger.commit! notes n))
+          (unless (ledger.has? spent pub-secret)
+            (ledger.set limit 9))
+          (let ((has-bal:bool (ledger.has? balances "alice"))
+                (step1 (-> 10 (+ 1) (* 2)))
+                (step2 (->> 5 (+ 3) (* 2)))
+                (phase-score (match choice
+                  (escrow-phase.open 1)
+                  (escrow-phase.funded 2)
+                  (escrow-phase.closed 3)))
+                (opt-score (match opt
+                  ((some v) v)
+                  (none 0)))
+                (dest-tag (match target
+                  ((left _pk) 1)
+                  ((right _ca) 2))))
+            (+ (+ (+ step1 step2) (+ phase-score opt-score))
+               (if has-bal dest-tag 0)))))
+    )
+  "#;
+  let ir = compile_extended_ok("shielded_escrow.pact", src);
+  assert_sugared_escrow_ir(&ir);
+}
+
+#[test]
+fn compiles_sound_guards_keysets_account_id_and_caller_contract() {
+  let src = r#"
+    (module sound_auth GOV
+      @model [(target 'midnight)]
+      (defcap GOV () true)
+      (defledger treasury-guard:(cell guard))
+      (defledger counter:counter)
+
+      (definit ()
+        (ledger.set treasury-guard (read-keyset 'treasury)))
+
+      (defun admin-only:bool ()
+        (enforce-keyset "admin")
+        (ledger.inc counter 1)
+        true)
+
+      (defun guard-only:bool (g:guard)
+        (enforce-guard g)
+        true)
+
+      (defun treasury-action:bool ()
+        (enforce-guard (ledger.read treasury-guard))
+        true)
+
+      (defun compute-id:string (sk:bytes32)
+        (zk.account-id sk))
+
+      (defun inspect-caller:object ()
+        (zk.caller-contract))
+    )
+  "#;
+
+  let ir = compile_extended_ok("sound_auth.pact", src);
+
+  // NEVER use ownPublicKey for enforce-guard / enforce-keyset!
+  assert!(!ir.natives.iter().any(|n| n.name == "ownPublicKey"));
+
+  let wit = ir
+    .witnesses
+    .iter()
+    .find(|w| w.name == "wit_guard_sk")
+    .unwrap_or_else(|| panic!("missing wit_guard_sk witness: {:?}", ir.witnesses));
+  assert_eq!(wit.result_type, TypeDescriptor::Bytes { length: 32 });
+
+  let ks_cell = ir
+    .ledger
+    .iter()
+    .find(|f| f.name == "__ks_admin")
+    .unwrap_or_else(|| panic!("missing synthesized __ks_admin cell: {:?}", ir.ledger));
+  assert_eq!(
+    ks_cell.storage,
+    Storage::Cell {
+      of: TypeDescriptor::Bytes { length: 32 }
+    }
+  );
+  assert_eq!(
+    ir.privacy.as_ref().and_then(|p| p.field_roles.get("__ks_admin")),
+    Some(&FieldRole::Authority)
+  );
+  for arg_name in ["admin", "treasury"] {
+    assert!(
+      ir.constructor
+        .arguments
+        .iter()
+        .any(|a| a.name == arg_name && a.arg_type == TypeDescriptor::Bytes { length: 32 }),
+      "missing `{arg_name}` constructor arg: {:?}",
+      ir.constructor.arguments
+    );
+  }
+
+  let admin_exprs = circuit_exprs(&ir, "admin_only");
+  assert!(admin_exprs.iter().any(|e| matches!(
+    e,
+    Expression::AdtOp(AdtOpInvocation { adt, operation, field: Some(f), .. })
+      if adt == "Cell" && operation == "read" && f == "__ks_admin"
+  )));
+  assert!(admin_exprs.iter().any(|e| matches!(
+    e,
+    Expression::Assert { cond, .. }
+      if matches!(cond.as_ref(), Expression::Eq { left, .. }
+        if matches!(left.as_ref(), Expression::Call { function, .. } if function == "persistentHash"))
+  )));
+
+  let cid_exprs = circuit_exprs(&ir, "compute_id");
+  assert!(cid_exprs.iter().any(|e| matches!(
+    e,
+    Expression::Call { function, arguments, .. }
+      if function == "persistentHash"
+        && matches!(arguments.as_slice(), [Expression::Vector { items }] if items.len() == 1)
+  )));
+
+  let caller_exprs = circuit_exprs(&ir, "inspect_caller");
+  let caller_adt = caller_exprs
+    .iter()
+    .find_map(|e| match e {
+      Expression::AdtOp(inv) if inv.adt == "Kernel" && inv.operation == "caller" => Some(inv),
+      _ => None,
+    })
+    .unwrap_or_else(|| panic!("missing Kernel.caller AdtOp: {caller_exprs:?}"));
+  assert_eq!(caller_adt.op_class, "read");
+  assert_eq!(caller_adt.vm_ops.len(), 14);
+  assert!(matches!(
+    &caller_adt.result_type,
+    TypeDescriptor::Struct { name, elements }
+      if name == "Maybe"
+        && elements.len() == 2
+        && matches!(&elements[1].field_type, TypeDescriptor::Struct { name: en, .. } if en == "Either")
+  ));
+}
+
+#[test]
+fn rejects_read_keyset_outside_constructor_module_guard_and_define_keyset() {
+  let backend = MidnightBackend::new();
+  for (file, bad_src, expected_substr) in [
+    (
+      "rk_outside.pact",
+      r#"(module rk_out GOV (defcap GOV () true) (defun bad:guard () (read-keyset "k")))"#,
+      "only supported inside a constructor",
+    ),
+    (
+      "mod_guard.pact",
+      r#"(module mg_bad GOV (defcap GOV () true) (defun bad:guard () (create-module-guard "m")))"#,
+      "`create-module-guard` is not supported",
+    ),
+    (
+      "def_ks.pact",
+      r#"(module dks_bad GOV (defcap GOV () true) (defun bad:string (g:guard) (define-keyset "k" g)))"#,
+      "`define-keyset` is not supported",
+    ),
+  ] {
+    let mut l = TestLoader::with_zk();
+    let m = l.load_module(file, bad_src);
+    let (mm, _) = parse_module_meta(&m);
+    let Err(diags) = backend.compile(&m, &mm, &CompileContext::default()) else {
+      panic!("{file}: expected compilation failure");
+    };
+    assert!(
+      diags
+        .iter()
+        .any(|d| d.code == DIAG_TARGET_INCOMPATIBLE && d.message.contains(expected_substr)),
+      "{file}: expected DIAG_TARGET_INCOMPATIBLE containing `{expected_substr}`, got: {diags:?}"
+    );
+  }
 }

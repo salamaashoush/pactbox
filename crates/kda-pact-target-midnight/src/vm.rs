@@ -34,6 +34,36 @@ pub(crate) fn maybe_descriptor(of: TypeDescriptor) -> TypeDescriptor {
   }
 }
 
+pub(crate) fn either_descriptor(left: TypeDescriptor, right: TypeDescriptor) -> TypeDescriptor {
+  TypeDescriptor::Struct {
+    name: "Either".to_owned(),
+    elements: vec![
+      StructField {
+        name: "is_left".to_owned(),
+        field_type: TypeDescriptor::Boolean,
+      },
+      StructField {
+        name: "left".to_owned(),
+        field_type: left,
+      },
+      StructField {
+        name: "right".to_owned(),
+        field_type: right,
+      },
+    ],
+  }
+}
+
+pub(crate) fn user_address_descriptor() -> TypeDescriptor {
+  TypeDescriptor::Struct {
+    name: "UserAddress".to_owned(),
+    elements: vec![StructField {
+      name: "bytes".to_owned(),
+      field_type: TypeDescriptor::Bytes { length: 32 },
+    }],
+  }
+}
+
 fn rv_obj(entries: impl IntoIterator<Item = (&'static str, RuntimeValue)>) -> RuntimeValue {
   let mut map = BTreeMap::new();
   for (k, v) in entries {
@@ -223,6 +253,11 @@ pub(crate) fn ref_expr_to_rv(expr: &Expression) -> RuntimeValue {
     Expression::Default { of_type } => rv_obj([
       ("expr", RuntimeValue::String("default".to_owned())),
       ("type", descriptor_to_rv(of_type)),
+    ]),
+    Expression::EnumRef { of_type, variant } => rv_obj([
+      ("expr", RuntimeValue::String("enum-ref".to_owned())),
+      ("type", descriptor_to_rv(of_type)),
+      ("variant", RuntimeValue::String(variant.clone())),
     ]),
     Expression::EltRef { value, field, index } => rv_obj([
       ("expr", RuntimeValue::String("elt-ref".to_owned())),
@@ -1064,6 +1099,41 @@ pub(crate) fn checkpoint_op() -> Expression {
     arguments: Vec::new(),
     result_type: unit_descriptor(),
     vm_ops: vec![op_ckpt()],
+  })
+}
+
+/// Canonical Midnight Ledger 9 `Kernel.caller()` VM sequence reading the
+/// authenticated cross-contract caller from context slot 6 (`dup 2; idx 6`)
+/// and returning `Maybe<Either<ContractAddress, UserAddress>>`.
+pub(crate) fn caller_op() -> Expression {
+  let public_addr = either_descriptor(TypeDescriptor::contract_address(), user_address_descriptor());
+  let maybe_ty = maybe_descriptor(public_addr);
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Kernel".to_owned(),
+    operation: "caller".to_owned(),
+    op_class: "read".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some("kernel".to_owned()),
+    field_path: Vec::new(),
+    arguments: Vec::new(),
+    result_type: maybe_ty.clone(),
+    vm_ops: vec![
+      op_dup(2),
+      op_idx(true, false, vec![vm_align(6, 1)]),
+      op_dup(0),
+      op_simple("type"),
+      op_push(false, sv_cell(vm_align(1, 1))),
+      op_simple("eq"),
+      op_branch(4),
+      op_push(false, sv_cell(vm_align(1, 1))),
+      op_swap(0),
+      op_concat(false, vm_max_sizeof(&maybe_ty)),
+      op_jmp(2),
+      op_simple("pop"),
+      op_push(false, sv_cell(vm_null_aligned(&maybe_ty))),
+      op_popeq(true),
+    ],
   })
 }
 

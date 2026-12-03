@@ -13,8 +13,9 @@ use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
 use crate::meta::{TableAdt, TableRole, ZkSystem, is_target_directive, parse_module_meta, validate_module_for_target};
 use crate::profile::{
-  CurveKind, DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_META_SYNTAX, DIAG_ZK_TAINT_LEAK, DIAG_ZK_UNBOUNDED, NumericModel,
-  StorageModel, TargetId, TargetRegistry, kadena_profile, kadena_zk_profile, midnight_profile, zk_circuit_profile,
+  CurveKind, DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_META_SYNTAX, DIAG_ZK_TAINT_LEAK, DIAG_ZK_UNBOUNDED, DiagnosticSeverity,
+  NumericModel, StorageModel, TargetId, TargetRegistry, kadena_profile, kadena_zk_profile, midnight_profile,
+  zk_circuit_profile,
 };
 use crate::stdlib::{ZK_MODULE_NAME, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, module_needs_zk_stdlib, module_uses_zk};
 use crate::taint::analyze_taint;
@@ -60,23 +61,30 @@ impl TestLoader {
             Ok(l) => l,
             Err(err) => panic!("lowering error in {file}: {err}"),
           };
-          if let TopLevel::Module(m) = lowered.top_level {
-            let m = Arc::new(m);
-            for def in &m.defs {
-              self.top.insert(
-                Text::from(def.name()),
-                (
-                  FullyQualifiedName {
-                    module: m.name.clone(),
-                    name: Text::from(def.name()),
-                    hash: m.hash.clone(),
-                  },
-                  def.kind(),
-                ),
-              );
-            }
-            self.modules.insert(m.name.clone(), ModuleData::Module(m.clone()));
-            last_module = Some(m);
+          match lowered.top_level {
+            TopLevel::Module(m) => {
+              let m = Arc::new(m);
+              for def in &m.defs {
+                self.top.insert(
+                  Text::from(def.name()),
+                  (
+                    FullyQualifiedName {
+                      module: m.name.clone(),
+                      name: Text::from(def.name()),
+                      hash: m.hash.clone(),
+                    },
+                    def.kind(),
+                  ),
+                );
+              }
+              self.modules.insert(m.name.clone(), ModuleData::Module(m.clone()));
+              last_module = Some(m);
+            },
+            TopLevel::Interface(i) => {
+              let i = Arc::new(i);
+              self.modules.insert(i.name.clone(), ModuleData::Interface(i));
+            },
+            _ => {},
           }
         },
         Item::Expr(_) | Item::Defun(_) | Item::Defconst(_) => {},
@@ -1373,5 +1381,187 @@ fn extended_contract_typechecks_merges_meta_and_runs_taint() {
   assert!(
     taint_diags.iter().any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("priv_y")),
     "expected witness taint leak from defcircuit witness param: {taint_diags:?}"
+  );
+}
+
+#[test]
+fn validate_constructor_rules_and_own_public_key_auth_footgun() {
+  let mut loader = TestLoader::with_zk();
+
+  // 1. Constructor forbidding emit-event, @event cap, create-table, dynamic ModRef,
+  //    zk.caller-contract, and warning on zk.witness.
+  let bad_ctor_src = r#"
+    (interface token-v1
+      (defun ping:bool ()))
+    (module bad_ctor GOV
+      (defcap GOV () true)
+      (defcap AUDIT (msg:string)
+        @event
+        true)
+      (defschema row v:integer)
+      (deftable tbl:{row})
+
+      (definit (tok:module{token-v1} upgrade:string)
+        (tok::ping)
+        (emit-event (AUDIT "init"))
+        (with-capability (AUDIT "init2") true)
+        (create-table tbl)
+        (let ((_ (zk.caller-contract))
+              (w (zk.witness "seed")))
+          (insert tbl "k" { "v": (zk.disclose w) })))
+    )
+  "#;
+  let bad_ctor = loader.load_module_extended("bad_ctor.pact", bad_ctor_src);
+  let (meta, meta_diags) = parse_module_meta(&bad_ctor);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+
+  let mid_diags = validate_module_for_target(&bad_ctor, &meta, &midnight_profile());
+  for expected in [
+    "dynamic `ModRef` call",
+    "`emit-event` is not allowed inside constructor",
+    "`@event` capability `AUDIT` cannot be acquired inside constructor",
+    "`create-table` is not allowed inside constructor",
+    "`zk.caller-contract` is not allowed inside constructor",
+  ] {
+    assert!(
+      mid_diags
+        .iter()
+        .any(|d| d.severity == DiagnosticSeverity::Error && d.message.contains(expected)),
+      "expected error containing `{expected}`, got: {mid_diags:?}"
+    );
+  }
+  assert!(
+    mid_diags.iter().any(|d| {
+      d.severity == DiagnosticSeverity::Warning && d.message.contains("`zk.witness` inside constructor")
+    }),
+    "expected warning for zk.witness inside constructor: {mid_diags:?}"
+  );
+  // `upgrade` parameter is NOT an error on Midnight, ONLY on Kadena / Kadena-ZK.
+  assert!(
+    !mid_diags.iter().any(|d| d.message.contains("parameter `upgrade`")),
+    "unexpected upgrade param error on midnight: {mid_diags:?}"
+  );
+
+  let kda_diags = validate_module_for_target(&bad_ctor, &meta, &kadena_profile());
+  assert!(
+    kda_diags.iter().any(|d| {
+      d.severity == DiagnosticSeverity::Error && d.message.contains("parameter `upgrade`")
+    }),
+    "expected upgrade param error on kadena: {kda_diags:?}"
+  );
+  let kda_zk_diags = validate_module_for_target(&bad_ctor, &meta, &kadena_zk_profile());
+  assert!(
+    kda_zk_diags.iter().any(|d| {
+      d.severity == DiagnosticSeverity::Error && d.message.contains("parameter `upgrade`")
+    }),
+    "expected upgrade param error on kadena-zk: {kda_zk_diags:?}"
+  );
+
+  // 2. Constructor body taint analysis: undisclosed zk.witness -> public ledger write leaks.
+  let ctor_taint_src = r#"
+    (module ctor_taint GOV
+      (defcap GOV () true)
+      (defledger cfg:(cell u64))
+      (definit ()
+        (ledger.set cfg (zk.witness "secret_cfg")))
+    )
+  "#;
+  let ctor_taint_mod = loader.load_module_extended("ctor_taint.pact", ctor_taint_src);
+  let (ctor_taint_meta, _) = parse_module_meta(&ctor_taint_mod);
+  let ctor_taint = analyze_taint(&ctor_taint_mod, &ctor_taint_meta, &midnight_profile());
+  assert!(
+    ctor_taint
+      .iter()
+      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("zk.witness('secret_cfg)")),
+    "expected taint leak for undisclosed zk.witness in definit: {ctor_taint:?}"
+  );
+}
+
+#[test]
+fn validate_own_public_key_auth_footgun_on_midnight() {
+  let mut loader = TestLoader::with_zk();
+  let footgun_src = r#"
+    (module auth_footgun GOV
+      (defcap GOV () true)
+      (defun bad-direct:bool (admin:string)
+        (enforce (= (zk.own-public-key) admin) "not admin"))
+      (defun bad-let:bool (admin:string)
+        (let ((caller:string (zk.disclose (zk.own-public-key))))
+          (enforce (= caller admin) "not admin")))
+      (defun ok-ed25519:bool (msg:string sig:string pk:string)
+        (let ((caller:string (zk.disclose (zk.own-public-key)))
+              (digest:string (hash-keccak256 [msg caller])))
+          (enforce (zk.verify-ed25519 digest sig pk) "bad sig")))
+    )
+  "#;
+  let module = loader.load_module("auth_footgun.pact", footgun_src);
+  let (meta, _) = parse_module_meta(&module);
+  let midnight_diags = validate_module_for_target(&module, &meta, &midnight_profile());
+  let warnings: Vec<_> = midnight_diags
+    .iter()
+    .filter(|d| d.severity == DiagnosticSeverity::Warning && d.message.contains("ownPublicKey()"))
+    .collect();
+  assert_eq!(
+    warnings.len(),
+    2,
+    "expected exactly 2 own-public-key enforce warnings (direct + let, not verify-ed25519): {midnight_diags:?}"
+  );
+  // No warning on Kadena target.
+  let kadena_diags = validate_module_for_target(&module, &meta, &kadena_profile());
+  assert!(
+    !kadena_diags.iter().any(|d| d.message.contains("ownPublicKey()")),
+    "must not emit Midnight ownPublicKey warning on kadena: {kadena_diags:?}"
+  );
+}
+
+#[test]
+fn taint_enforce_returns_public_true_and_account_id_caller_contract_classification() {
+  let mut loader = TestLoader::with_zk();
+  let src = r#"
+    (module enforce_and_intrinsics GOV
+      (defcap GOV () true)
+
+      ;; `enforce` over a private condition only returns constant `true` on success;
+      ;; it must NOT falsely taint the return value.
+      (defun check-preimage:bool (expected:string)
+        (enforce (= (zk.account-id (zk.witness "sk")) expected) "unauthorized"))
+
+      ;; `zk.caller-contract` is an authenticated public value.
+      (defun who-called:object ()
+        (zk.caller-contract))
+
+      ;; `zk.account-id` is taint-preserving: returning it directly leaks unless disclosed.
+      (defun leak-account-id:string ()
+        (zk.account-id (zk.witness "sk")))
+
+      (defun ok-disclosed-account-id:string ()
+        (zk.disclose (zk.account-id (zk.witness "sk"))))
+    )
+  "#;
+  let module = loader.load_module("enforce_and_intrinsics.pact", src);
+  let tc = check_module(&module, &loader);
+  assert!(tc.is_ok(), "typecheck failed: {:?}", tc.diagnostics);
+
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+
+  let diags = analyze_taint(&module, &meta, &midnight_profile());
+  assert!(
+    !diags.iter().any(|d| d.message.contains("check-preimage")),
+    "Form::Enforce must NOT falsely taint its constant `true` return value: {diags:?}"
+  );
+  assert!(
+    !diags.iter().any(|d| d.message.contains("who-called")),
+    "zk.caller-contract must be public: {diags:?}"
+  );
+  assert!(
+    !diags.iter().any(|d| d.message.contains("ok-disclosed-account-id")),
+    "disclosed zk.account-id must be clean: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("leak-account-id")),
+    "undisclosed zk.account-id must preserve taint and leak: {diags:?}"
   );
 }
