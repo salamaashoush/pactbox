@@ -47,7 +47,7 @@ pub(super) fn none_expr(span: Span) -> Node {
 
 impl Desugarer<'_> {
   pub(super) fn is_local(&self, name: &str) -> bool {
-    self.ctx.borrow().locals.iter().any(|scope| scope.contains(name))
+    self.ctx.borrow().locals.contains_key(name)
   }
 
   pub(super) fn with_locals<T>(
@@ -58,10 +58,29 @@ impl Desugarer<'_> {
     if !self.options.syntax_sugars {
       return f();
     }
-    let scope: BTreeSet<Text> = names.into_iter().collect();
-    self.ctx.borrow_mut().locals.push(scope);
+    let entered: Vec<Text> = names.into_iter().collect();
+    if entered.is_empty() {
+      return f();
+    }
+    {
+      let mut ctx = self.ctx.borrow_mut();
+      for name in &entered {
+        let count = ctx.locals.entry(name.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+      }
+    }
     let res = f();
-    self.ctx.borrow_mut().locals.pop();
+    {
+      let mut ctx = self.ctx.borrow_mut();
+      for name in entered {
+        if let Some(count) = ctx.locals.get_mut(&name) {
+          *count = count.saturating_sub(1);
+          if *count == 0 {
+            ctx.locals.remove(&name);
+          }
+        }
+      }
+    }
     res
   }
 
@@ -1126,39 +1145,28 @@ fn lower_ledger_op(op: &str, kind: &LedgerKind, tbl_node: Node, rest: Vec<Node>,
         span,
       ))
     },
+    ("dec", 1) if matches!(kind, LedgerKind::Counter) => {
+      let delta = next_arg(&mut it);
+      Ok(apply_builtin(
+        Builtin::Update,
+        vec![tbl_node, str_lit("dec"), wrap_obj("count", delta)],
+        span,
+      ))
+    },
     ("spend!", 1) if matches!(kind, LedgerKind::Nullifier(_)) => {
       let nul = next_arg(&mut it);
       let row = wrap_obj("spent", node(Term::Const(Literal::Bool(true)), span.clone()));
       Ok(apply_builtin(Builtin::Insert, vec![tbl_node, nul, row], span))
     },
-    ("commit!", 1) => {
-      let val = next_arg(&mut it);
-      match kind {
-        LedgerKind::MerkleTree { .. }
-        | LedgerKind::HistoricMerkleTree { .. }
-        | LedgerKind::PrivateTree { .. }
-        | LedgerKind::List(_) => {
-          let row = if user_schema { val } else { wrap_obj("value", val) };
-          Ok(apply_builtin(
-            Builtin::Insert,
-            vec![tbl_node, str_lit("commit"), row],
-            span,
-          ))
-        },
-        LedgerKind::Set(_) => {
-          let row = wrap_obj("present", node(Term::Const(Literal::Bool(true)), span.clone()));
-          Ok(apply_builtin(Builtin::Insert, vec![tbl_node, val, row], span))
-        },
-        _ => err(
-          K::InvalidSyntax("ledger.commit! requires a tree, list, or set ledger"),
-          span,
-        ),
-      }
-    },
+    ("commit!", 1) => lower_ledger_commit(kind, tbl_node, next_arg(&mut it), user_schema, span),
     ("get", 1) if matches!(kind, LedgerKind::Map { .. }) => {
       let key = next_arg(&mut it);
       let read = apply_builtin(Builtin::Read, vec![tbl_node, key], span.clone());
       Ok(if user_schema { read } else { at_field("value", read) })
+    },
+    ("lookup", 1) if matches!(kind, LedgerKind::Map { .. }) => {
+      let key = next_arg(&mut it);
+      Ok(with_default_maybe_read(tbl_node, key, user_schema, span))
     },
     ("put", 2) if matches!(kind, LedgerKind::Map { .. }) => {
       let key = next_arg(&mut it);
@@ -1178,6 +1186,32 @@ fn lower_ledger_op(op: &str, kind: &LedgerKind, tbl_node: Node, rest: Vec<Node>,
     },
     ("has?", 1) => lower_ledger_has(kind, tbl_node, next_arg(&mut it), span),
     _ => err(K::InvalidSyntax("invalid ledger.* operation or arity"), span),
+  }
+}
+
+fn lower_ledger_commit(kind: &LedgerKind, tbl_node: Node, val: Node, user_schema: bool, span: Span) -> Result<Node> {
+  let str_lit = |s: &str| node(Term::Const(Literal::String(Text::from(s))), span.clone());
+  let wrap_obj = |field: &str, v: Node| node(Term::Object(vec![(Field(Text::from(field)), v)]), span.clone());
+  match kind {
+    LedgerKind::MerkleTree { .. }
+    | LedgerKind::HistoricMerkleTree { .. }
+    | LedgerKind::PrivateTree { .. }
+    | LedgerKind::List(_) => {
+      let row = if user_schema { val } else { wrap_obj("value", val) };
+      Ok(apply_builtin(
+        Builtin::Insert,
+        vec![tbl_node, str_lit("commit"), row],
+        span,
+      ))
+    },
+    LedgerKind::Set(_) => {
+      let row = wrap_obj("present", node(Term::Const(Literal::Bool(true)), span.clone()));
+      Ok(apply_builtin(Builtin::Insert, vec![tbl_node, val, row], span))
+    },
+    _ => err(
+      K::InvalidSyntax("ledger.commit! requires a tree, list, or set ledger"),
+      span,
+    ),
   }
 }
 
@@ -1298,6 +1332,68 @@ fn with_default_bool_read(tbl_node: Node, key: Node, field: &str, span: Span) ->
       node(Term::Const(Literal::String(Text::from(field))), span.clone()),
       bind_obj,
     ],
+    span.clone(),
+  );
+  let handler = node(
+    Term::Lam(
+      vec![SArg {
+        name: Text::from(BIND_OBJECT),
+        ty: None,
+        span: span.clone(),
+      }],
+      Box::new(body),
+    ),
+    span.clone(),
+  );
+  apply_builtin(
+    Builtin::WithDefaultRead,
+    vec![tbl_node, key, default_row, handler],
+    span,
+  )
+}
+
+fn with_default_maybe_read(tbl_node: Node, key: Node, user_schema: bool, span: Span) -> Node {
+  const SENTINEL: &str = "__ledger_lookup_none";
+  let default_row = node(
+    Term::Object(vec![(
+      Field(Text::from(SENTINEL)),
+      node(Term::Const(Literal::Bool(true)), span.clone()),
+    )]),
+    span.clone(),
+  );
+  let bind_obj_var = || node(Term::Var(PName::Bare(Text::from(BIND_OBJECT))), span.clone());
+  let is_missing = apply_builtin(
+    Builtin::Contains,
+    vec![
+      node(Term::Const(Literal::String(Text::from(SENTINEL))), span.clone()),
+      bind_obj_var(),
+    ],
+    span.clone(),
+  );
+  let val_expr = if user_schema {
+    bind_obj_var()
+  } else {
+    apply_builtin(
+      Builtin::At,
+      vec![
+        node(Term::Const(Literal::String(Text::from("value"))), span.clone()),
+        bind_obj_var(),
+      ],
+      span.clone(),
+    )
+  };
+  let some_val = node(
+    Term::Object(vec![
+      (
+        Field(Text::from("is-some")),
+        node(Term::Const(Literal::Bool(true)), span.clone()),
+      ),
+      (Field(Text::from("value")), val_expr),
+    ]),
+    span.clone(),
+  );
+  let body = node(
+    Term::Form(FormKind::If, vec![is_missing, none_expr(span.clone()), some_val]),
     span.clone(),
   );
   let handler = node(

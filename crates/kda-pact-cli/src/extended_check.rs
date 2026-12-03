@@ -25,11 +25,19 @@ use kda_pact_target::{
 use kda_pact_typecheck::{Checker, ModuleSource};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
-/// Returns `true` if `source` uses any opt-in Wave S1 extended syntax or
-/// fixed-width/compound extended types.
-pub(crate) fn source_uses_extended_syntax(source: &str, entry: Entry) -> bool {
+/// Parses `source` once with [`ParseOptions::extended()`] and reports whether
+/// it uses any opt-in Wave S1 extended syntax or fixed-width/compound extended
+/// types, returning the reusable [`Parse`] tree alongside the flag.
+pub(crate) fn parse_and_detect_extended(source: &str, entry: Entry) -> (Parse, bool) {
   let parsed = parse_with(source, entry, ParseOptions::extended());
-  let root = SyntaxNode::root(source, &parsed);
+  let uses_ext = parsed_uses_extended_syntax(source, &parsed);
+  (parsed, uses_ext)
+}
+
+/// Returns `true` if `parsed` uses any opt-in Wave S1 extended syntax or
+/// fixed-width/compound extended types.
+pub(crate) fn parsed_uses_extended_syntax(source: &str, parsed: &Parse) -> bool {
+  let root = SyntaxNode::root(source, parsed);
   let mut declared: BTreeSet<String> = BTreeSet::new();
   collect_declared_names(root, &mut declared);
   node_uses_extended_syntax(root, &declared)
@@ -203,7 +211,20 @@ pub(crate) fn analyze_extended(
     Entry::Program
   };
   let parsed = parse_with(source, entry, ParseOptions::extended());
+  let analysis = analyze_extended_parsed(file_name, source, &parsed, host, target, zk_stdlib_mode);
+  (parsed, analysis)
+}
 
+/// Lowers, typechecks, and runs target/taint validation on an already-parsed
+/// extended syntax tree [`Parse`], avoiding redundant re-parsing.
+pub(crate) fn analyze_extended_parsed(
+  file_name: &str,
+  source: &str,
+  parsed: &Parse,
+  host: &dyn Host,
+  target: &TargetId,
+  zk_stdlib_mode: ZkStdlibMode,
+) -> TargetAnalysis {
   let registry = TargetRegistry::with_builtins();
   let mut target_diagnostics = Vec::new();
   let profile = if let Some(p) = registry.resolve(target.as_str()) {
@@ -230,9 +251,9 @@ pub(crate) fn analyze_extended(
 
   let analysis = if use_zk_host {
     let zk_host = ZkStdlibHost::new(host);
-    run_analysis(file_name, source, &parsed, &zk_host, lower_options)
+    run_analysis(file_name, source, parsed, &zk_host, lower_options)
   } else {
-    run_analysis(file_name, source, &parsed, host, lower_options)
+    run_analysis(file_name, source, parsed, host, lower_options)
   };
 
   let is_non_default = profile.id.as_str() != TargetId::KADENA;
@@ -254,14 +275,11 @@ pub(crate) fn analyze_extended(
     module_meta.push((module.name.clone(), meta));
   }
 
-  (
-    parsed,
-    TargetAnalysis {
-      analysis,
-      module_meta,
-      target_diagnostics,
-    },
-  )
+  TargetAnalysis {
+    analysis,
+    module_meta,
+    target_diagnostics,
+  }
 }
 
 #[derive(Default)]

@@ -15,7 +15,7 @@ use kda_pact_syntax::Entry;
 use kda_pact_target::{DiagnosticSeverity, TargetDiagnostic, TargetId, module_uses_zk};
 use serde_json::json;
 
-use crate::extended_check::{analyze_extended, source_uses_extended_syntax};
+use crate::extended_check::{analyze_extended, analyze_extended_parsed, parse_and_detect_extended};
 use crate::style::Style;
 
 #[derive(Args)]
@@ -79,14 +79,26 @@ fn check_file(
   strict: bool,
 ) -> FileReport {
   let is_non_default_target = target.as_str() != TargetId::KADENA;
-  if !strict && (is_non_default_target || source_uses_extended_syntax(text, entry)) {
+  if !strict && is_non_default_target {
     let (_, result) = analyze_extended(&name, text, host, target, ZkStdlibMode::Auto);
-    FileReport {
+    return FileReport {
       path: name,
       diagnostics: result.analysis.diagnostics,
       target_diagnostics: result.target_diagnostics,
+    };
+  }
+  if !strict {
+    let (parsed, uses_extended) = parse_and_detect_extended(text, entry);
+    if uses_extended {
+      let result = analyze_extended_parsed(&name, text, &parsed, host, target, ZkStdlibMode::Auto);
+      return FileReport {
+        path: name,
+        diagnostics: result.analysis.diagnostics,
+        target_diagnostics: result.target_diagnostics,
+      };
     }
-  } else if is_non_default_target || module_uses_zk(text) {
+  }
+  if is_non_default_target || module_uses_zk(text) {
     let result = analyze_with_target(&name, text, host, None, check_opts);
     FileReport {
       path: name,

@@ -39,6 +39,7 @@ const ZK_HOST_INTRINSICS: &[&str] = &[
   "zk.merkle-member",
   "zk.account-id",
   "zk.caller-contract",
+  "zk.verify-secp256k1",
 ];
 
 /// Builtins unsupported on the `midnight` (BLS12-381) target.

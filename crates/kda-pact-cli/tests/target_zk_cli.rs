@@ -868,3 +868,122 @@ fn build_target_kadena_skips_gov_cap_when_table_read_and_dedups_create_table() {
     "counter table must be created once in footer:\n{gov_emitted}"
   );
 }
+
+#[test]
+fn build_midnight_compiles_all_three_owlid_contracts_via_cli() {
+  let dir = scratch("owlid-midnight-cli");
+  let out_dir = dir.join("out");
+  let owlid_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kda-pact-target-midnight/tests/owlid");
+
+  for (pact_file, mod_dir) in [
+    ("trust-registry.pact", "trust_registry"),
+    ("identity-registry.pact", "identity_registry"),
+    ("predicate-registry.pact", "predicate_registry"),
+  ] {
+    let src_path = owlid_dir.join(pact_file);
+    let res = pact(
+      &[
+        "build",
+        &src_path.to_string_lossy(),
+        "--target",
+        "midnight",
+        "--out",
+        &out_dir.to_string_lossy(),
+      ],
+      &dir,
+    );
+    assert!(
+      res.status.success(),
+      "pact build --target midnight failed for {pact_file}:\nstdout: {}\nstderr: {}",
+      String::from_utf8_lossy(&res.stdout),
+      String::from_utf8_lossy(&res.stderr)
+    );
+    let compiler_dir = out_dir.join("managed").join(mod_dir).join("compiler");
+    assert!(
+      compiler_dir.join("contract.mpir").is_file(),
+      "missing contract.mpir for {pact_file}"
+    );
+    assert!(
+      compiler_dir.join("contract-info.json").is_file(),
+      "missing contract-info.json for {pact_file}"
+    );
+    assert!(
+      compiler_dir.join("contract-manifest.json").is_file(),
+      "missing contract-manifest.json for {pact_file}"
+    );
+  }
+}
+
+#[test]
+fn build_target_kadena_desugars_ledger_dec_and_ledger_lookup_and_executes_in_vm() {
+  let dir = scratch("kadena-dec-lookup");
+  let src = r#"
+(module dec-lookup-demo GOV
+  (defcap GOV () true)
+
+  (defledger stock:counter)
+  (defledger prices:(map string u64))
+
+  (definit ()
+    (ledger.inc stock 10)
+    (ledger.put prices "apple" 42))
+
+  (defcircuit remove-stock:integer (n:u64)
+    (ledger.dec stock n)
+    (ledger.read stock))
+
+  (defcircuit lookup-price:integer (item:string)
+    (match (ledger.lookup prices item)
+      ((some p) p)
+      (none -1)))
+)
+"#;
+  let src_file = write_src(&dir, "dec_lookup.pact", src);
+  let out_dir = dir.join("out");
+  let build = pact(
+    &[
+      "build",
+      &src_file.to_string_lossy(),
+      "--target",
+      "kadena",
+      "--out",
+      &out_dir.to_string_lossy(),
+    ],
+    &dir,
+  );
+  assert!(
+    build.status.success(),
+    "kadena build failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&build.stdout),
+    String::from_utf8_lossy(&build.stderr)
+  );
+  let emitted_path = out_dir.join("dist/kadena/dec-lookup-demo.pact");
+  let emitted = match std::fs::read_to_string(&emitted_path) {
+    Ok(s) => s,
+    Err(e) => panic!("failed reading emitted pact: {e}"),
+  };
+  assert!(emitted.contains("with-default-read stock \"count\""));
+  assert!(emitted.contains("with-default-read prices"));
+
+  let repl_script = format!(
+    r#"(begin-tx)
+(env-data {{ "upgrade": false }})
+(load "{}")
+(commit-tx)
+(begin-tx)
+(expect "dec reduces counter from 10 to 7" 7 (dec-lookup-demo.remove-stock 3))
+(expect "lookup finds existing key" 42 (dec-lookup-demo.lookup-price "apple"))
+(expect "lookup returns none for missing key" -1 (dec-lookup-demo.lookup-price "pear"))
+(commit-tx)
+"#,
+    emitted_path.to_string_lossy()
+  );
+  let repl_file = write_src(&dir, "verify.repl", &repl_script);
+  let run = pact(&["run", &repl_file.to_string_lossy()], &dir);
+  assert!(
+    run.status.success(),
+    "emitted Kadena L1 dec/lookup failed in Pact VM:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&run.stdout),
+    String::from_utf8_lossy(&run.stderr)
+  );
+}

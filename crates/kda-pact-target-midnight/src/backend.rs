@@ -9,7 +9,7 @@ use kda_pact_target::{
 use kda_pact_value::ModuleName;
 use moonproof_runtime_ir::to_cbor_vec;
 
-use crate::lower::{lower_to_moon_ir, sanitize_ident};
+use crate::lower::{lower_to_moon_ir, lower_to_moon_ir_prevalidated, sanitize_ident};
 use crate::manifest::{ContractManifest, emit_contract_info_json, emit_contract_manifest_json};
 
 /// Direct Pact 5 → Moonproof IR v3 backend for Midnight Network.
@@ -61,7 +61,11 @@ impl TargetBackend for MidnightBackend {
     meta: &ModuleMeta,
     ctx: &CompileContext,
   ) -> Result<Vec<Artifact>, Vec<TargetDiagnostic>> {
-    let mut ir = lower_to_moon_ir(module, meta)?;
+    let mut ir = if ctx.options.get("prevalidated").is_some_and(|v| v == "true") {
+      lower_to_moon_ir_prevalidated(module, meta, &[])?
+    } else {
+      lower_to_moon_ir(module, meta)?
+    };
     if ctx.options.get("strip-debug-info").is_some_and(|v| v == "true") {
       ir.debug_info = None;
     }

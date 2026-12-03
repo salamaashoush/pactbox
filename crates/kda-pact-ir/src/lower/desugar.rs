@@ -307,7 +307,7 @@ pub(super) enum ArgSrc<'a> {
 #[derive(Default)]
 pub(super) struct DesugarCtx {
   pub extended: ModuleExtended,
-  pub locals: Vec<BTreeSet<Text>>,
+  pub locals: BTreeMap<Text, u32>,
   pub fresh_counter: u32,
 }
 

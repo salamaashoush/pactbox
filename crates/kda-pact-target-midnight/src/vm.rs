@@ -476,6 +476,20 @@ pub(crate) fn op_addi_ref(ty: &TypeDescriptor, expr: &Expression) -> VmInstr {
   ])
 }
 
+pub(crate) fn op_subi_lit(immediate: u64) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("subi".to_owned())),
+    ("immediate", RuntimeValue::Int(i128::from(immediate))),
+  ])
+}
+
+pub(crate) fn op_subi_ref(ty: &TypeDescriptor, expr: &Expression) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("subi".to_owned())),
+    ("immediate", vm_value_to_int(vm_ref(ty, expr))),
+  ])
+}
+
 pub(crate) fn op_ckpt() -> VmInstr {
   op_simple("ckpt")
 }
@@ -848,6 +862,35 @@ pub(crate) fn counter_increment_op(
     vm_ops: vec![
       op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
       addi,
+      op_ins(true, 1),
+    ],
+  })
+}
+
+pub(crate) fn counter_decrement_op(
+  field: &str,
+  slot: u32,
+  delta_ty: &TypeDescriptor,
+  delta_ref: &Expression,
+  const_delta: Option<u64>,
+) -> Expression {
+  let subi = match const_delta {
+    Some(imm) => op_subi_lit(imm),
+    None => op_subi_ref(delta_ty, delta_ref),
+  };
+  Expression::AdtOp(AdtOpInvocation {
+    adt: "Counter".to_owned(),
+    operation: "decrement".to_owned(),
+    op_class: "update".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![delta_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
+      subi,
       op_ins(true, 1),
     ],
   })

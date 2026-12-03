@@ -21,6 +21,7 @@ use kda_pact_target::{
 };
 use kda_pact_target_midnight::MidnightBackend;
 use kda_pact_target_midnight::lower::lower_to_moon_ir_with_interfaces;
+use kda_pact_typecheck::{Checker, ModuleSource};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 use moonproof_runtime_ir::ir::{IntLit, StateValue, Storage};
 use moonproof_runtime_ir::{
@@ -146,6 +147,12 @@ impl LowerEnv for OwlLoader {
   }
 }
 
+impl ModuleSource for OwlLoader {
+  fn module(&self, name: &ModuleName) -> Option<ModuleData> {
+    self.modules.get(name).cloned()
+  }
+}
+
 fn compile_owlid_contract(file: &str, src: &str, out_mpir_name: &str) -> (MoonIr, Vec<u8>) {
   // 1. Format cleanly with `kda-pact-fmt` under `ParseOptions::extended()` and assert idempotence.
   let fmt_opts = FormatOptions {
@@ -166,6 +173,14 @@ fn compile_owlid_contract(file: &str, src: &str, out_mpir_name: &str) -> (MoonIr
   // 2. Parse + lower with `ParseOptions::extended()` and `LowerOptions::extended()`.
   let mut loader = OwlLoader::with_zk();
   let (module, interfaces) = loader.load_extended(file, src);
+
+  // 2b. Full Pact 5 static typechecking via `kda-pact-typecheck`.
+  let tc_report = Checker::new(&loader).check_module(&module);
+  assert!(
+    tc_report.diagnostics.is_empty(),
+    "{file}: kda-pact-typecheck diagnostics: {:?}",
+    tc_report.diagnostics
+  );
 
   // 3. Parse `@model` metadata, run Midnight target validation & privacy taint analysis with 0 errors.
   let (meta, meta_diags) = parse_module_meta(&module);
@@ -235,6 +250,12 @@ fn compile_owlid_contract(file: &str, src: &str, out_mpir_name: &str) -> (MoonIr
     panic!("failed to write {}: {e}", out_path.display());
   }
 
+  verify_ir_vm_ops_and_state(&ir, file);
+
+  (ir, mpir_bytes.clone())
+}
+
+fn verify_ir_vm_ops_and_state(ir: &MoonIr, file: &str) {
   // Verify every `init_op` and circuit body `AdtOp` has well-formed Impact VM instructions.
   assert_eq!(ir.constructor.init_ops.len(), ir.ledger.len());
   match &ir.constructor.initial_state {
@@ -264,8 +285,6 @@ fn compile_owlid_contract(file: &str, src: &str, out_mpir_name: &str) -> (MoonIr
     !ir.natives.iter().any(|n| n.name == "ownPublicKey"),
     "{file}: must not use ownPublicKey for Ownable auth"
   );
-
-  (ir, mpir_bytes.clone())
 }
 
 fn collect_exprs_stmt<'a>(stmt: &'a Statement, out: &mut Vec<&'a Expression>) {
@@ -559,13 +578,45 @@ fn assert_trust_registry_removes_and_queries(ir: &MoonIr) {
     );
   }
 
-  // `prove_revocation_inclusion` verifies Merkle inclusion against `revoked_tree`.
+  // `prove_revocation_inclusion` verifies Merkle inclusion against `revoked_tree`
+  // using 6-byte `"mdn:lh"` leaf hashing + `degradeToTransient` + `HistoricMerkleTree.checkRoot`.
   let prove_exprs = circuit_exprs(ir, "prove_revocation_inclusion");
   assert!(prove_exprs.iter().any(|e| matches!(
     e,
     Expression::AdtOp(AdtOpInvocation { adt, operation, field: Some(f), .. })
       if adt == "HistoricMerkleTree" && operation == "root" && f == "revoked_tree"
   )));
+  assert!(
+    prove_exprs.iter().any(|e| matches!(
+      e,
+      Expression::AdtOp(AdtOpInvocation { adt, operation, field: Some(f), .. })
+        if adt == "HistoricMerkleTree" && operation == "checkRoot" && f == "revoked_tree"
+    )),
+    "prove_revocation_inclusion must emit HistoricMerkleTree.checkRoot on revoked_tree"
+  );
+  assert!(
+    prove_exprs.iter().any(|e| matches!(
+      e,
+      Expression::Call { function, arguments, .. }
+        if function == "persistentHash"
+          && matches!(
+            arguments.as_slice(),
+            [Expression::Tuple { items }]
+              if items.len() == 2
+                && matches!(
+                  &items[0].value,
+                  Expression::Literal { value: RuntimeValue::Bytes(b) } if b.as_slice() == b"mdn:lh"
+                )
+          )
+    )),
+    "prove_revocation_inclusion must hash leaf with 6-byte \"mdn:lh\" domain separator"
+  );
+  assert!(
+    prove_exprs
+      .iter()
+      .any(|e| matches!(e, Expression::Call { function, .. } if function == "degradeToTransient")),
+    "prove_revocation_inclusion must degrade persistent leaf hash to transient Field"
+  );
 }
 
 #[test]

@@ -1335,11 +1335,12 @@ impl<'a> Emitter<'a> {
           Ok(format!("(write {tbl} \"value\" {{ \"value\": {val} }})"))
         }
       },
-      ("inc", [delta]) if matches!(kind, LedgerKind::Counter) => {
+      ("inc" | "dec", [delta]) if matches!(kind, LedgerKind::Counter) => {
         let d_var = self.fresh_var("__delta");
         let c_var = self.fresh_var("__cur");
+        let arith = if op == "inc" { "+" } else { "-" };
         Ok(format!(
-          "(let (({d_var} {delta})) (with-default-read {tbl} \"count\" {{ \"count\": 0 }} {{ \"count\" := {c_var} }} (write {tbl} \"count\" {{ \"count\": (+ {c_var} {d_var}) }})))"
+          "(let (({d_var} {delta})) (with-default-read {tbl} \"count\" {{ \"count\": 0 }} {{ \"count\" := {c_var} }} (write {tbl} \"count\" {{ \"count\": ({arith} {c_var} {d_var}) }})))"
         ))
       },
       ("spend!", [nul]) if matches!(kind, LedgerKind::Nullifier(_)) => {
@@ -1369,6 +1370,9 @@ impl<'a> Emitter<'a> {
           Ok(format!("(at \"value\" (read {tbl} {key}))"))
         }
       },
+      ("lookup", [key]) if matches!(kind, LedgerKind::Map { .. }) => {
+        Ok(self.emit_ledger_map_lookup(tbl, key, &kind, user_schema))
+      },
       ("put", [key, val]) if matches!(kind, LedgerKind::Map { .. }) => {
         if user_schema {
           Ok(format!("(write {tbl} {key} {val})"))
@@ -1393,6 +1397,24 @@ impl<'a> Emitter<'a> {
         _ => Err(self.diag(format!("`ledger.has?` is not valid for ledger `{tbl}`"))),
       },
       _ => Err(self.diag(format!("invalid `ledger.{op}` operation or arity on `{tbl}`"))),
+    }
+  }
+
+  fn emit_ledger_map_lookup(&mut self, tbl: &str, key: &str, kind: &LedgerKind, user_schema: bool) -> String {
+    let k_var = self.fresh_var("__key");
+    let v_var = self.fresh_var("__val");
+    if user_schema {
+      format!(
+        "(let (({k_var} {key})) (if (try false (do (read {tbl} {k_var}) true)) {{ \"is-some\": true, \"value\": (read {tbl} {k_var}) }} {{ \"is-some\": false, \"value\": {{}} }}))"
+      )
+    } else {
+      let def_lit = match kind {
+        LedgerKind::Map { value, .. } => default_kadena_literal(value),
+        _ => "0",
+      };
+      format!(
+        "(let (({k_var} {key})) (with-default-read {tbl} {k_var} {{ \"value\": {def_lit} }} {{ \"value\" := {v_var} }} (if (try false (do (read {tbl} {k_var}) true)) {{ \"is-some\": true, \"value\": {v_var} }} {{ \"is-some\": false, \"value\": {v_var} }})))"
+      )
     }
   }
 
@@ -1732,6 +1754,23 @@ fn env_data_decoder(param_name: &str, ty: Option<&ExtType>) -> String {
     ) => format!("(read-string \"{key}\")"),
     Some(ExtType::Prim(PrimType::Guard)) => format!("(read-keyset \"{key}\")"),
     _ => format!("(read-msg \"{key}\")"),
+  }
+}
+
+fn default_kadena_literal(ty: &ExtType) -> &'static str {
+  match ty {
+    ExtType::Prim(PrimType::Bool) => "false",
+    ExtType::Prim(PrimType::Decimal) => "0.0",
+    ExtType::Prim(PrimType::String)
+    | ExtType::Bytes(_)
+    | ExtType::PubKey
+    | ExtType::ContractAddr
+    | ExtType::Enum(_) => "\"\"",
+    ExtType::List(_) | ExtType::Vec(_, _) => "[]",
+    ExtType::Maybe(_) => "{ \"is-some\": false, \"value\": 0 }",
+    ExtType::Either(_, _) => "{ \"is-left\": false, \"left\": 0, \"right\": 0 }",
+    ExtType::AnyObject | ExtType::Object(_) | ExtType::JubjubPoint => "{}",
+    _ => "0",
   }
 }
 

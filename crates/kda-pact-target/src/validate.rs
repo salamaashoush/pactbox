@@ -259,7 +259,8 @@ fn expr_uses_own_pk_in_auth(body: &Body, id: ExprId, locals: &[bool]) -> bool {
         Expr::Var(Name {
           text,
           kind: NameKind::TopLevel(mod_name, _),
-        }) if is_zk_module(mod_name) && matches!(text.as_ref(), "verify-ed25519" | "verify-p256")
+        }) if is_zk_module(mod_name)
+          && matches!(text.as_ref(), "verify-ed25519" | "verify-p256" | "verify-secp256k1")
       ) {
         return false;
       }

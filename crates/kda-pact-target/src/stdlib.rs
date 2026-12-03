@@ -37,35 +37,47 @@ pub const ZK_MODULE_SOURCE: &str = r#"(module zk GOVERNANCE
     @doc "Mark an explicit ZK circuit checkpoint boundary."
     true)
 
-  (defun commit:integer (value:integer nonce:integer)
-    @doc "Compute a hiding commitment over value and nonce using Poseidon."
-    (hash-poseidon value nonce))
+  (defun commit (value nonce)
+    @doc "Compute a hiding commitment over value and nonce. Uses Poseidon for integers and hash otherwise."
+    (if (= (typeof value) "integer")
+      (if (= (typeof nonce) "integer")
+        (hash-poseidon value nonce)
+        (hash [value nonce]))
+      (hash [value nonce])))
 
-  (defun persistent-hash:integer (items:[integer])
-    @doc "Compute a domain-separated persistent hash over a list of field elements."
-    (fold (lambda (acc:integer x:integer) (hash-poseidon acc x)) 0 items))
+  (defun persistent-hash (items:list)
+    @doc "Compute a domain-separated persistent hash over a list of elements."
+    (if (and (> (length items) 0) (= (typeof (at 0 items)) "integer"))
+      (fold (lambda (acc:integer x:integer) (hash-poseidon acc x)) 0 items)
+      (hash items)))
 
-  (defun transient-hash:integer (items:[integer])
-    @doc "Compute a domain-separated transient hash over a list of field elements."
-    (fold (lambda (acc:integer x:integer) (hash-poseidon acc x)) 1 items))
+  (defun transient-hash (items:list)
+    @doc "Compute a domain-separated transient hash over a list of elements."
+    (if (and (> (length items) 0) (= (typeof (at 0 items)) "integer"))
+      (fold (lambda (acc:integer x:integer) (hash-poseidon acc x)) 1 items)
+      (hash items)))
 
   (defschema merkle-step
     @doc "Single sibling step in a binary Poseidon Merkle inclusion path."
     sibling:integer
     is-right:bool)
 
-  (defun merkle-member:bool (root:integer leaf:integer)
-    @doc "Verify binary Poseidon Merkle inclusion of leaf under root using 'merkle-path' steps from env-data."
-    (let ((path:[object{merkle-step}] (read-msg "merkle-path")))
-      (= (fold
-           (lambda (acc:integer entry:object{merkle-step})
-             (bind entry { "sibling" := sib, "is-right" := is-right }
-               (if is-right
-                 (hash-poseidon sib acc)
-                 (hash-poseidon acc sib))))
-           leaf
-           path)
-         root)))
+  (defun merkle-member:bool (root leaf)
+    @doc "Verify binary Merkle inclusion of leaf under root using 'merkle-path' steps from env-data."
+    (if (= (typeof root) "integer")
+      (if (= (typeof leaf) "integer")
+        (let ((path:[object{merkle-step}] (read-msg "merkle-path")))
+          (= (fold
+               (lambda (acc:integer entry:object{merkle-step})
+                 (bind entry { "sibling" := sib, "is-right" := is-right }
+                   (if is-right
+                     (hash-poseidon sib acc)
+                     (hash-poseidon acc sib))))
+               leaf
+               path)
+             root))
+        false)
+      (= root (hash [leaf]))))
 
   (defun own-public-key:string ()
     @doc "Read the caller's coin public key witness. On Kadena L1, reads 'zk-caller' from transaction env-data."
@@ -78,6 +90,10 @@ pub const ZK_MODULE_SOURCE: &str = r#"(module zk GOVERNANCE
   (defun verify-p256:bool (msg:string sig:string pk:string)
     @doc "Verify a secp256r1 (P-256) ECDSA signature over msg under pk. On Kadena L1, returns true as a runtime shim."
     true)
+
+  (defun verify-secp256k1:bool (msg:string sig:string pubkey:string)
+    @doc "Verify a secp256k1 ECDSA signature over msg under pubkey. On Kadena L1, validates non-empty inputs as a runtime shim."
+    (and (> (length msg) 0) (and (> (length sig) 0) (> (length pubkey) 0))))
 
   (defun hash-to-curve:integer (x:integer)
     @doc "Hash a field element onto the embedded curve. On Kadena L1, falls back to Poseidon."

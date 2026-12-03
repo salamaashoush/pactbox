@@ -1596,3 +1596,54 @@ fn taint_enforce_returns_public_true_and_account_id_caller_contract_classificati
     "undisclosed zk.account-id must preserve taint and leak: {diags:?}"
   );
 }
+
+#[test]
+fn verify_secp256k1_and_polymorphic_zk_stdlib_typecheck_and_preserve_taint() {
+  let profile = midnight_profile();
+  assert!(
+    profile.is_host_intrinsic("zk.verify-secp256k1"),
+    "zk.verify-secp256k1 must be registered in ZK_HOST_INTRINSICS"
+  );
+
+  let mut loader = TestLoader::with_zk();
+  let src = r#"
+    (module secp_and_poly GOV
+      @model [(target 'midnight)]
+      (defcap GOV () true)
+
+      (defun poly-hashes:bool (tag:string dob:integer salt:string root:string)
+        (let ((leaf (zk.persistent-hash [tag dob salt]))
+              (th (zk.transient-hash [tag dob]))
+              (c1 (zk.commit 42 7))
+              (c2 (zk.commit "val" "nonce")))
+          (and (zk.merkle-member root leaf)
+               (and (!= th "") (and (!= c1 0) (!= c2 ""))))))
+
+      (defun ok-secp:bool (msg:string pk:string)
+        (let ((sig:string (zk.witness "sig")))
+          (zk.disclose (zk.verify-secp256k1 msg sig pk))))
+
+      (defun leak-secp:bool (msg:string pk:string)
+        (let ((sig:string (zk.witness "sig")))
+          (zk.verify-secp256k1 msg sig pk)))
+    )
+  "#;
+  let module = loader.load_module("secp_and_poly.pact", src);
+  let tc = check_module(&module, &loader);
+  assert!(tc.is_ok(), "typecheck failed: {:?}", tc.diagnostics);
+
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+
+  let diags = analyze_taint(&module, &meta, &profile);
+  assert!(
+    !diags.iter().any(|d| d.message.contains("ok-secp")),
+    "disclosed zk.verify-secp256k1 must not leak: {diags:?}"
+  );
+  assert!(
+    diags
+      .iter()
+      .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("leak-secp")),
+    "undisclosed zk.verify-secp256k1 must preserve taint and leak: {diags:?}"
+  );
+}

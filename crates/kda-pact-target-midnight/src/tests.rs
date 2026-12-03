@@ -1742,3 +1742,273 @@ fn rejects_read_keyset_outside_constructor_module_guard_and_define_keyset() {
     );
   }
 }
+
+#[test]
+fn merkle_member_hashes_leaf_with_mdn_lh_and_checks_explicit_historic_and_private_trees() {
+  let src = r#"
+    (module merkle_parity GOV
+      @model [(target 'midnight)]
+      (defcap GOV () true)
+
+      (defledger hist-tree:(historic-merkle-tree 8 bytes32))
+      (defledger priv-tree:(private-tree 6 bytes32))
+
+      (defcircuit insert-hist:unit (leaf:bytes32)
+        (ledger.commit! hist-tree leaf))
+
+      (defcircuit verify-hist:unit (leaf:bytes32)
+        (enforce (zk.merkle-member (ledger.read hist-tree) leaf) "missing from hist-tree"))
+
+      (defcircuit verify-priv:unit ((witness secret-leaf:bytes32))
+        (enforce (zk.merkle-member (ledger.read priv-tree) secret-leaf) "missing from priv-tree"))
+    )
+  "#;
+  let mut loader = TestLoader::with_zk();
+  let module = loader.load_module_extended("merkle_parity.pact", src);
+  let tc = kda_pact_typecheck::Checker::new(&loader).check_module(&module);
+  assert!(tc.diagnostics.is_empty(), "typecheck failed: {:?}", tc.diagnostics);
+
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+
+  let ir = match crate::lower_to_moon_ir(&module, &meta) {
+    Ok(ir) => ir,
+    Err(errs) => panic!("lowering failed: {errs:?}"),
+  };
+
+  for (circuit_name, tree_field, expected_depth) in [
+    ("verify_hist", "hist_tree", 8),
+    ("verify_priv", "priv_tree_commitments", 6),
+  ] {
+    let exprs = circuit_exprs(&ir, circuit_name);
+    assert!(
+      exprs.iter().any(|e| matches!(
+        e,
+        Expression::Call { function, arguments, .. }
+          if function == "persistentHash"
+            && matches!(
+              arguments.as_slice(),
+              [Expression::Tuple { items }]
+                if items.len() == 2
+                  && matches!(
+                    &items[0].value,
+                    Expression::Literal { value: RuntimeValue::Bytes(b) } if b.as_slice() == b"mdn:lh"
+                  )
+            )
+      )),
+      "{circuit_name}: missing persistentHash([\"mdn:lh\", leaf])"
+    );
+    assert!(
+      exprs
+        .iter()
+        .any(|e| matches!(e, Expression::Call { function, .. } if function == "degradeToTransient")),
+      "{circuit_name}: missing degradeToTransient on leaf hash"
+    );
+    assert!(
+      exprs.iter().any(|e| matches!(
+        e,
+        Expression::AdtOp(AdtOpInvocation { adt, operation, field: Some(f), .. })
+          if adt == "HistoricMerkleTree" && operation == "checkRoot" && f == tree_field
+      )),
+      "{circuit_name}: missing HistoricMerkleTree.checkRoot on `{tree_field}`"
+    );
+    let thash_count = exprs
+      .iter()
+      .filter(|e| matches!(e, Expression::Call { function, .. } if function == "transientHash"))
+      .count();
+    assert_eq!(
+      thash_count, expected_depth,
+      "{circuit_name}: expected {expected_depth} transientHash calls for depth-{expected_depth} tree"
+    );
+  }
+}
+
+#[test]
+fn compiles_ledger_dec_ledger_lookup_and_verify_secp256k1() {
+  let src = r"
+    (module ergonomic_ops GOV
+      @model [(target 'midnight)]
+      (defcap GOV () true)
+
+      (defledger supply:counter)
+      (defledger balances:(map bytes32 u64))
+
+      (defcircuit burn-lit:unit ()
+        (ledger.dec supply 5))
+
+      (defcircuit burn-dyn:unit (delta:u64)
+        (ledger.dec supply delta))
+
+      (defcircuit get-maybe:(maybe u64) (acct:bytes32)
+        (ledger.lookup balances acct))
+
+      (defcircuit get-or-zero:u64 (acct:bytes32)
+        (match (ledger.lookup balances acct)
+          ((some v) v)
+          (none 0)))
+
+      (defcircuit check-btc-sig:bool (msg:bytes32 sig:bytes64 pk:bytes32)
+        (zk.verify-secp256k1 msg sig pk))
+    )
+  ";
+  let mut loader = TestLoader::with_zk();
+  let module = loader.load_module_extended("ergonomic_ops.pact", src);
+  let tc = kda_pact_typecheck::Checker::new(&loader).check_module(&module);
+  assert!(tc.diagnostics.is_empty(), "typecheck failed: {:?}", tc.diagnostics);
+
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+
+  let ir = match crate::lower_to_moon_ir(&module, &meta) {
+    Ok(ir) => ir,
+    Err(errs) => panic!("lowering failed: {errs:?}"),
+  };
+
+  // 1. `ledger.dec` (literal and dynamic) emits `Counter.decrement` with `subi`.
+  for cname in ["burn_lit", "burn_dyn"] {
+    let exprs = circuit_exprs(&ir, cname);
+    let dec = exprs
+      .iter()
+      .find_map(|e| match e {
+        Expression::AdtOp(inv)
+          if inv.adt == "Counter" && inv.operation == "decrement" && inv.field.as_deref() == Some("supply") =>
+        {
+          Some(inv)
+        },
+        _ => None,
+      })
+      .unwrap_or_else(|| panic!("{cname}: missing Counter.decrement on supply"));
+    assert_eq!(dec.vm_ops.len(), 3);
+    assert_eq!(dec.vm_ops[1].op(), Some("subi"));
+  }
+
+  // 2. `ledger.lookup` emits `Map.member` + `Map.lookup` and constructs `Maybe<u64>`.
+  for cname in ["get_maybe", "get_or_zero"] {
+    let exprs = circuit_exprs(&ir, cname);
+    assert!(
+      exprs.iter().any(|e| matches!(
+        e,
+        Expression::AdtOp(AdtOpInvocation { adt, operation, field: Some(f), .. })
+          if adt == "Map" && operation == "member" && f == "balances"
+      )),
+      "{cname}: missing Map.member"
+    );
+    assert!(
+      exprs.iter().any(|e| matches!(
+        e,
+        Expression::AdtOp(AdtOpInvocation { adt, operation, field: Some(f), .. })
+          if adt == "Map" && operation == "lookup" && f == "balances"
+      )),
+      "{cname}: missing Map.lookup"
+    );
+    assert!(
+      exprs.iter().any(|e| matches!(
+        e,
+        Expression::New { of_type: TypeDescriptor::Struct { name, .. }, .. } if name == "Maybe"
+      )),
+      "{cname}: missing Maybe struct construction"
+    );
+  }
+
+  // 3. `zk.verify-secp256k1` lowers to `secp256k1EcdsaVerify` with `Secp256k1Point`.
+  let secp_exprs = circuit_exprs(&ir, "check_btc_sig");
+  assert!(
+    secp_exprs
+      .iter()
+      .any(|e| matches!(e, Expression::Call { function, .. } if function == "secp256k1EcdsaVerify")),
+    "check_btc_sig must call secp256k1EcdsaVerify"
+  );
+  assert!(
+    ir.natives.iter().any(|n| {
+      n.name == "secp256k1EcdsaVerify"
+        && n.arguments.len() == 3
+        && n.arguments[2].arg_type == TypeDescriptor::Secp256k1Point
+    }),
+    "missing secp256k1EcdsaVerify native with Secp256k1Point: {:?}",
+    ir.natives
+  );
+}
+
+#[test]
+fn scalability_60_circuit_contract_taint_and_midnight_compile() {
+  use std::fmt::Write as _;
+
+  let mut src = String::from(
+    r"(module large_scale_registry GOV
+  @model [(target 'midnight)]
+  (defcap GOV () true)
+
+  (defledger counter-total:counter)
+  (defledger records:(map bytes32 u64))
+  (defledger nullifiers:(nullifier bytes32))
+
+  (defschema rec-0 a0:u64 b0:bytes32)
+  (defschema rec-1 a1:u64 b1:bytes32)
+  (defschema rec-2 a2:u64 b2:bytes32)
+  (defschema rec-3 a3:u64 b3:bytes32)
+
+  (defun helper-hash:bytes32 (tag:bytes32 x:bytes32 y:u64 z:u64 w:bytes32)
+    @model [(private)]
+    (zk.persistent-hash [tag x y z w]))
+
+  (defun helper-record:bool (k:bytes32 v:u64)
+    @model [(private)]
+    (ledger.put records k v)
+    (ledger.inc counter-total 1)
+    true)
+",
+  );
+
+  for i in 0..60_u32 {
+    let _ = writeln!(
+      src,
+      r#"
+  (defcircuit circuit-{i}:u64 (k:bytes32 v:u64 p1:u64 p2:u64 (witness secret:bytes32 salt:bytes32))
+    (let ((h (helper-hash "tag:{i}" secret v p1 salt))
+          (obj {{ "a0": (+ v p2), "b0": k }}))
+      (enforce (!= h "") "empty hash")
+      (let ((nul (zk.disclose (zk.persistent-hash ["nul:{i}" secret salt]))))
+        (enforce (not (ledger.has? nullifiers nul)) "replay")
+        (ledger.spend! nullifiers nul))
+      (helper-record k (at "a0" obj))
+      (match (ledger.lookup records k)
+        ((some found) found)
+        (none 0))))"#
+    );
+  }
+  src.push_str("\n)\n");
+
+  let mut loader = TestLoader::with_zk();
+  let module = loader.load_module_extended("large_scale_registry.pact", &src);
+  let tc = kda_pact_typecheck::Checker::new(&loader).check_module(&module);
+  assert!(tc.diagnostics.is_empty(), "typecheck failed: {:?}", tc.diagnostics);
+
+  let (meta, meta_diags) = parse_module_meta(&module);
+  assert!(meta_diags.is_empty(), "{meta_diags:?}");
+
+  let profile = kda_pact_target::midnight_profile();
+  let val_diags = kda_pact_target::validate_module_for_target(&module, &meta, &profile);
+  assert!(val_diags.is_empty(), "validation failed: {val_diags:?}");
+
+  let taint_diags = kda_pact_target::analyze_taint(&module, &meta, &profile);
+  assert!(taint_diags.is_empty(), "taint analysis failed: {taint_diags:?}");
+
+  let backend = MidnightBackend::new();
+  let mut ctx = CompileContext::default();
+  ctx.options.insert("prevalidated".to_owned(), "true".to_owned());
+  let artifacts = match backend.compile(&module, &meta, &ctx) {
+    Ok(a) => a,
+    Err(errs) => panic!("MidnightBackend::compile failed on 60-circuit contract: {errs:?}"),
+  };
+  let Some(mpir_art) = artifacts.iter().find(|a| a.path.ends_with("/compiler/contract.mpir")) else {
+    panic!("missing contract.mpir");
+  };
+  let ArtifactContent::Binary(bytes) = &mpir_art.content else {
+    panic!("contract.mpir must be binary");
+  };
+  let ir = match from_cbor_slice(bytes) {
+    Ok(ir) => ir,
+    Err(e) => panic!("CBOR decode failed: {e}"),
+  };
+  assert_eq!(ir.constructor.register_operations.len(), 60);
+}

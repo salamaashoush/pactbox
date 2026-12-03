@@ -26,12 +26,12 @@ use moonproof_runtime_ir::{
 use sha2::{Digest, Sha256};
 
 use crate::vm::{
-  block_time_op, caller_op, cell_read_op, cell_write_op, checkpoint_op, counter_increment_op, counter_read_op,
-  descriptor_to_rv, either_descriptor, emit_log_vm_ops, historic_merkle_check_root_op, historic_merkle_insert_op,
-  historic_merkle_root_op, init_cell_op, init_counter_op, init_historic_merkle_tree_op, init_list_op,
-  init_map_or_set_op, init_merkle_tree_op, list_head_op, list_push_front_op, map_insert_op, map_lookup_op,
-  map_or_set_member_op, map_or_set_remove_op, maybe_descriptor, merkle_insert_op, merkle_root_op, set_insert_op,
-  u64_descriptor, unit_descriptor,
+  block_time_op, caller_op, cell_read_op, cell_write_op, checkpoint_op, counter_decrement_op, counter_increment_op,
+  counter_read_op, descriptor_to_rv, either_descriptor, emit_log_vm_ops, historic_merkle_check_root_op,
+  historic_merkle_insert_op, historic_merkle_root_op, init_cell_op, init_counter_op, init_historic_merkle_tree_op,
+  init_list_op, init_map_or_set_op, init_merkle_tree_op, list_head_op, list_push_front_op, map_insert_op,
+  map_lookup_op, map_or_set_member_op, map_or_set_remove_op, maybe_descriptor, merkle_insert_op, merkle_root_op,
+  set_insert_op, u64_descriptor, unit_descriptor,
 };
 
 /// Canonical compiler identifier recorded in [`FrontendMeta`].
@@ -259,12 +259,29 @@ fn type_signature_key(ty: &TypeDescriptor) -> String {
         .collect();
       format!("Struct<{name}{{{}}}>", fields.join(","))
     },
+    TypeDescriptor::Enum { name, elements } => {
+      format!("Enum<{name}{{{}}}>", elements.join(","))
+    },
+    TypeDescriptor::Uint {
+      maxval,
+      alignment_bytes,
+    } => format!("Uint<{maxval},{alignment_bytes:?}>"),
     TypeDescriptor::Vector { length, elt_type } => {
       format!("Vector<{length},{}>", type_signature_key(elt_type))
     },
     TypeDescriptor::Tuple { types } => {
       let parts: Vec<String> = types.iter().map(type_signature_key).collect();
       format!("Tuple<{}>", parts.join(","))
+    },
+    TypeDescriptor::Contract { name, circuits } => {
+      let sigs: Vec<String> = circuits
+        .iter()
+        .map(|c| {
+          let args: Vec<String> = c.argument_types.iter().map(type_signature_key).collect();
+          format!("{}({})->{}", c.name, args.join(","), type_signature_key(&c.result_type))
+        })
+        .collect();
+      format!("Contract<{name}{{{}}}>", sigs.join(";"))
     },
     other => other.to_string(),
   }
@@ -375,7 +392,23 @@ pub fn lower_to_moon_ir_with_interfaces(
   if diags.iter().any(|d| d.severity == DiagnosticSeverity::Error) {
     return Err(diags);
   }
+  lower_to_moon_ir_prevalidated(module, meta, interfaces)
+}
 
+/// Lowers a Pact 5 [`Module`] that has **already** passed
+/// [`validate_module_for_target`] and [`analyze_taint`] under
+/// [`midnight_profile`] directly into a Moonproof IR schema v3 [`MoonIr`],
+/// avoiding redundant validation and taint passes.
+///
+/// # Errors
+///
+/// Returns one or more [`TargetDiagnostic`]s if the module uses features that
+/// cannot be soundly lowered to Moonproof IR v3.
+pub fn lower_to_moon_ir_prevalidated(
+  module: &Module,
+  meta: &ModuleMeta,
+  interfaces: &[&Interface],
+) -> Result<MoonIr, Vec<TargetDiagnostic>> {
   let mut lowerer = MidnightLowerer::new(module, meta, interfaces);
   lowerer.lower_module();
   if lowerer
@@ -484,6 +517,8 @@ struct MidnightLowerer<'a> {
   defun_sigs: BTreeMap<String, CircuitSig>,
   contract_sigs: BTreeMap<String, Vec<ContractCircuitSig>>,
   schemas: BTreeMap<String, TypeDescriptor>,
+  schemas_by_fields: BTreeMap<Vec<String>, TypeDescriptor>,
+  descriptor_keys: BTreeSet<String>,
   enums: BTreeMap<String, TypeDescriptor>,
   tables: BTreeMap<String, TableBinding>,
   consts: BTreeMap<String, &'a DefConst>,
@@ -573,6 +608,8 @@ impl<'a> MidnightLowerer<'a> {
       defun_sigs: BTreeMap::new(),
       contract_sigs: BTreeMap::new(),
       schemas: BTreeMap::new(),
+      schemas_by_fields: BTreeMap::new(),
+      descriptor_keys: BTreeSet::new(),
       enums: BTreeMap::new(),
       tables: BTreeMap::new(),
       consts,
@@ -770,8 +807,18 @@ impl<'a> MidnightLowerer<'a> {
       .with_privacy(self.privacy)
   }
 
+  fn register_schema(&mut self, ir_name: String, td: TypeDescriptor) {
+    if let TypeDescriptor::Struct { elements, .. } = &td {
+      let mut keys: Vec<String> = elements.iter().map(|f| f.name.clone()).collect();
+      keys.sort();
+      self.schemas_by_fields.entry(keys).or_insert_with(|| td.clone());
+    }
+    self.schemas.insert(ir_name, td);
+  }
+
   fn add_descriptor_dedup(&mut self, name: &str, td: TypeDescriptor) {
-    if self.ir.descriptors.values().any(|existing| existing == &td) {
+    let key = type_signature_key(&td);
+    if !self.descriptor_keys.insert(key) {
       return;
     }
     if !self.ir.descriptors.contains_key(name) {
@@ -1143,8 +1190,10 @@ impl<'a> MidnightLowerer<'a> {
     }
   }
 
-  fn emit_p256_verify(
+  fn emit_ecdsa_verify(
     &mut self,
+    native_name: &str,
+    point_ty: TypeDescriptor,
     msg_hash: TypedExpr,
     sig: TypedExpr,
     pk: TypedExpr,
@@ -1152,30 +1201,30 @@ impl<'a> MidnightLowerer<'a> {
   ) -> TypedExpr {
     let msg_hash = self.coerce_expr(msg_hash, &bytes32_descriptor(), stmts);
     let sig = self.normalize_sig_arg(sig, "EcdsaSig", stmts);
-    let pk = match pk.ty {
-      TypeDescriptor::Secp256r1Point => pk,
-      TypeDescriptor::Bytes { length } => TypedExpr {
+    let pk = if pk.ty == point_ty {
+      pk
+    } else if let TypeDescriptor::Bytes { length } = pk.ty {
+      TypedExpr {
         expr: Expression::CastFromBytes {
-          to: TypeDescriptor::Secp256r1Point,
+          to: point_ty.clone(),
           length,
           value: Box::new(pk.expr),
         },
-        ty: TypeDescriptor::Secp256r1Point,
-      },
-      _ => {
-        let pk_b32 = self.coerce_expr(pk, &bytes32_descriptor(), stmts);
-        TypedExpr {
-          expr: Expression::CastFromBytes {
-            to: TypeDescriptor::Secp256r1Point,
-            length: 32,
-            value: Box::new(pk_b32.expr),
-          },
-          ty: TypeDescriptor::Secp256r1Point,
-        }
-      },
+        ty: point_ty,
+      }
+    } else {
+      let pk_b32 = self.coerce_expr(pk, &bytes32_descriptor(), stmts);
+      TypedExpr {
+        expr: Expression::CastFromBytes {
+          to: point_ty.clone(),
+          length: 32,
+          value: Box::new(pk_b32.expr),
+        },
+        ty: point_ty,
+      }
     };
     let uniq = self.register_native_mono(
-      "secp256r1EcdsaVerify",
+      native_name,
       vec![
         Argument {
           name: "msg_hash".to_owned(),
@@ -1194,7 +1243,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
-        function: "secp256r1EcdsaVerify".to_owned(),
+        function: native_name.to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![msg_hash.expr, sig.expr, pk.expr],
       },
@@ -1755,7 +1804,7 @@ impl<'a> MidnightLowerer<'a> {
           _ => None,
         }) {
           let td = self.lower_schema_type(&def_schema.schema);
-          self.schemas.insert(ir_name.clone(), td.clone());
+          self.register_schema(ir_name.clone(), td.clone());
           self.add_descriptor_dedup(&ir_name, td.clone());
           return td;
         }
@@ -1936,7 +1985,7 @@ impl<'a> MidnightLowerer<'a> {
     let schema_ir_name = sanitize_ident(&def_schema.name);
     let schema_meta = self.meta.schemas.get(def_schema.name.as_ref());
     let td = self.lower_schema_type(&def_schema.schema);
-    self.schemas.insert(schema_ir_name.clone(), td.clone());
+    self.register_schema(schema_ir_name.clone(), td.clone());
     self.add_descriptor_dedup(&schema_ir_name, td);
 
     for field in def_schema.schema.fields.keys() {
@@ -3324,27 +3373,21 @@ impl<'a> MidnightLowerer<'a> {
 
   fn resolve_object_schema(
     &self,
-    field_names: &BTreeSet<String>,
+    sorted_field_names: &[String],
     expected_ty: Option<&TypeDescriptor>,
   ) -> Option<TypeDescriptor> {
-    if let Some(TypeDescriptor::Struct { name, elements }) = expected_ty {
-      let schema_names: BTreeSet<String> = elements.iter().map(|f| f.name.clone()).collect();
-      if &schema_names == field_names {
-        return Some(TypeDescriptor::Struct {
-          name: name.clone(),
-          elements: elements.clone(),
-        });
-      }
+    if let Some(TypeDescriptor::Struct { name, elements }) = expected_ty
+      && elements.len() == sorted_field_names.len()
+      && elements
+        .iter()
+        .all(|f| sorted_field_names.binary_search(&f.name).is_ok())
+    {
+      return Some(TypeDescriptor::Struct {
+        name: name.clone(),
+        elements: elements.clone(),
+      });
     }
-    for td in self.schemas.values() {
-      if let TypeDescriptor::Struct { elements, .. } = td {
-        let schema_names: BTreeSet<String> = elements.iter().map(|f| f.name.clone()).collect();
-        if &schema_names == field_names {
-          return Some(td.clone());
-        }
-      }
-    }
-    None
+    self.schemas_by_fields.get(sorted_field_names).cloned()
   }
 
   fn lower_untyped_maybe_or_either(
@@ -3402,7 +3445,7 @@ impl<'a> MidnightLowerer<'a> {
     for (field, expr_id) in fields {
       by_name.insert(sanitize_ident(field.0.as_ref()), *expr_id);
     }
-    let field_names: BTreeSet<String> = by_name.keys().cloned().collect();
+    let field_names: Vec<String> = by_name.keys().cloned().collect();
 
     let is_zero_lit = |eid: ExprId| matches!(body.expr(eid), Expr::Const(Literal::Integer(n)) if n.is_zero());
     let bool_field = |key: &str| {
@@ -4397,7 +4440,7 @@ impl<'a> MidnightLowerer<'a> {
         let input = self.lower_expr(body, arg_id, None, env, stmts);
         self.emit_hash_to_curve(input)
       },
-      "verify-ed25519" | "verify-p256" => {
+      "verify-ed25519" | "verify-p256" | "verify-secp256k1" => {
         let (Some(&msg_id), Some(&sig_id), Some(&pk_id)) = (args.first(), args.get(1), args.get(2)) else {
           self.push_error(
             DIAG_TARGET_INCOMPATIBLE,
@@ -4410,12 +4453,33 @@ impl<'a> MidnightLowerer<'a> {
         let b64 = bytes64_descriptor();
         let msg = self.lower_expr(body, msg_id, Some(&b32), env, stmts);
         let sig = self.lower_expr(body, sig_id, Some(&b64), env, stmts);
-        if intrinsic == "verify-ed25519" {
-          let pk = self.lower_expr(body, pk_id, Some(&b32), env, stmts);
-          self.emit_ed25519_verify(msg, sig, pk, stmts)
-        } else {
-          let pk = self.lower_expr(body, pk_id, Some(&TypeDescriptor::Secp256r1Point), env, stmts);
-          self.emit_p256_verify(msg, sig, pk, stmts)
+        match intrinsic {
+          "verify-ed25519" => {
+            let pk = self.lower_expr(body, pk_id, Some(&b32), env, stmts);
+            self.emit_ed25519_verify(msg, sig, pk, stmts)
+          },
+          "verify-p256" => {
+            let pk = self.lower_expr(body, pk_id, Some(&TypeDescriptor::Secp256r1Point), env, stmts);
+            self.emit_ecdsa_verify(
+              "secp256r1EcdsaVerify",
+              TypeDescriptor::Secp256r1Point,
+              msg,
+              sig,
+              pk,
+              stmts,
+            )
+          },
+          _ => {
+            let pk = self.lower_expr(body, pk_id, Some(&TypeDescriptor::Secp256k1Point), env, stmts);
+            self.emit_ecdsa_verify(
+              "secp256k1EcdsaVerify",
+              TypeDescriptor::Secp256k1Point,
+              msg,
+              sig,
+              pk,
+              stmts,
+            )
+          },
         }
       },
       other => {
@@ -4516,10 +4580,8 @@ impl<'a> MidnightLowerer<'a> {
   fn alloc_merkle_path_witness(&mut self, depth: u8, leaf_ref: &Expression, stmts: &mut Vec<Statement>) -> String {
     let entry_ty = merkle_path_entry_descriptor();
     let path_ty = merkle_path_descriptor(depth);
-    self.ir.add_descriptor("MerkleTreePathEntry", entry_ty);
-    self
-      .ir
-      .add_descriptor(format!("MerkleTreePath_{depth}"), path_ty.clone());
+    self.add_descriptor_dedup("MerkleTreePathEntry", entry_ty);
+    self.add_descriptor_dedup(&format!("MerkleTreePath_{depth}"), path_ty.clone());
 
     let call_idx = self.merkle_counter;
     self.merkle_counter = self.merkle_counter.saturating_add(1);
@@ -4562,6 +4624,59 @@ impl<'a> MidnightLowerer<'a> {
     path_var
   }
 
+  fn resolve_merkle_tree_from_root_expr(&self, body: &Body, expr_id: ExprId) -> Option<TableBinding> {
+    match body.expr(expr_id) {
+      Expr::App { func, args } => match body.expr(*func) {
+        Expr::Builtin(Builtin::At) if args.len() == 2 => self.resolve_merkle_tree_from_root_expr(body, args[1]),
+        Expr::Builtin(Builtin::Read) if !args.is_empty() => {
+          let binding = self.resolve_table_binding(body, args[0])?;
+          matches!(
+            binding.adt,
+            TableAdt::HistoricMerkleTree { .. } | TableAdt::MerkleTree { .. }
+          )
+          .then_some(binding)
+        },
+        _ => None,
+      },
+      _ => None,
+    }
+  }
+
+  /// Computes Midnight Ledger 9's canonical Merkle leaf hash
+  /// `degradeToTransient(persistentHash(["mdn:lh", leaf]))`, matching
+  /// `vm:leaf-hash` and `transient_crypto::merkle_tree::leaf_hash` bit-for-bit.
+  fn emit_merkle_leaf_hash(
+    &mut self,
+    leaf_ref: Expression,
+    leaf_ty: TypeDescriptor,
+    stmts: &mut Vec<Statement>,
+  ) -> Expression {
+    let preimage = TypedExpr {
+      expr: Expression::Tuple {
+        items: vec![
+          TupleItem {
+            kind: "single".to_owned(),
+            length: None,
+            value: Expression::Literal {
+              value: RuntimeValue::Bytes(b"mdn:lh".to_vec()),
+            },
+          },
+          TupleItem {
+            kind: "single".to_owned(),
+            length: None,
+            value: leaf_ref,
+          },
+        ],
+      },
+      ty: TypeDescriptor::Tuple {
+        types: vec![TypeDescriptor::Bytes { length: 6 }, leaf_ty],
+      },
+    };
+    let digest = self.emit_persistent_hash(preimage);
+    let field_leaf = self.emit_degrade_to_transient(digest.expr);
+    self.bind_vm_ref(field_leaf, "merkle_leaf_hash", stmts)
+  }
+
   fn lower_merkle_member(
     &mut self,
     body: &Body,
@@ -4579,18 +4694,39 @@ impl<'a> MidnightLowerer<'a> {
       return TypedExpr::bool_lit(false);
     };
 
-    let root_raw = self.lower_expr(body, root_id, Some(&TypeDescriptor::Field), env, stmts);
+    let explicit_tree = self.resolve_merkle_tree_from_root_expr(body, root_id);
+
+    let root_raw = if let Some(ref tree) = explicit_tree
+      && tree.role == TableRole::Private
+    {
+      TypedExpr {
+        expr: historic_merkle_root_op(&tree.ir_name, tree.ledger_index),
+        ty: TypeDescriptor::Field,
+      }
+    } else {
+      self.lower_expr(body, root_id, Some(&TypeDescriptor::Field), env, stmts)
+    };
     let root_field = self.coerce_expr(root_raw, &TypeDescriptor::Field, stmts);
     let root_ref = self.bind_vm_ref(root_field, "merkle_expected_root", stmts);
 
-    let leaf_raw = self.lower_expr(body, leaf_id, None, env, stmts);
-    let leaf_field = self.coerce_expr(leaf_raw, &TypeDescriptor::Field, stmts);
-    let leaf_ref = self.bind_vm_ref(leaf_field, "merkle_leaf", stmts);
+    let leaf_expected = explicit_tree.as_ref().map(|t| &t.row_type);
+    let leaf_raw = self.lower_expr(body, leaf_id, leaf_expected, env, stmts);
+    let leaf_val = if let Some(exp) = leaf_expected {
+      self.coerce_expr(leaf_raw, exp, stmts)
+    } else {
+      leaf_raw
+    };
+    let leaf_ty = leaf_val.ty.clone();
+    let leaf_ref = self.bind_vm_ref(leaf_val, "merkle_leaf", stmts);
+    let leaf_hash_ref = self.emit_merkle_leaf_hash(leaf_ref, leaf_ty, stmts);
 
-    let depth = self
-      .default_commitment_tree
+    let depth = explicit_tree
       .as_ref()
-      .map(|&(_, _, d)| d)
+      .and_then(|t| match t.adt {
+        TableAdt::HistoricMerkleTree { depth } | TableAdt::MerkleTree { depth } => Some(depth),
+        _ => None,
+      })
+      .or_else(|| self.default_commitment_tree.as_ref().map(|&(_, _, d)| d))
       .or_else(|| {
         self.tables.values().find_map(|t| match t.adt {
           TableAdt::HistoricMerkleTree { depth } | TableAdt::MerkleTree { depth } => Some(depth),
@@ -4599,7 +4735,7 @@ impl<'a> MidnightLowerer<'a> {
       })
       .unwrap_or(DEFAULT_MERKLE_DEPTH);
 
-    let path_var = self.alloc_merkle_path_witness(depth, &leaf_ref, stmts);
+    let path_var = self.alloc_merkle_path_witness(depth, &leaf_hash_ref, stmts);
     let pair_ty = TypeDescriptor::Vector {
       length: 2,
       elt_type: Box::new(TypeDescriptor::Field),
@@ -4619,13 +4755,23 @@ impl<'a> MidnightLowerer<'a> {
         name: acc_var.clone(),
         binding_type: TypeDescriptor::Field,
       },
-      value: leaf_ref,
+      value: leaf_hash_ref,
     });
     for lvl in 0..depth {
       acc_var = self.emit_merkle_fold_step(&path_var, thash_uniq, lvl, acc_var, stmts);
     }
 
-    if let Some((tree_name, tree_idx, _)) = self.default_commitment_tree.clone() {
+    let check_tree = explicit_tree
+      .as_ref()
+      .filter(|t| matches!(t.adt, TableAdt::HistoricMerkleTree { .. }))
+      .map(|t| (t.ir_name.clone(), t.ledger_index))
+      .or_else(|| {
+        self
+          .default_commitment_tree
+          .as_ref()
+          .map(|(n, idx, _)| (n.clone(), *idx))
+      });
+    if let Some((tree_name, tree_idx)) = check_tree {
       let check_op = historic_merkle_check_root_op(&tree_name, tree_idx, &root_ref);
       stmts.push(Statement::Expr {
         value: Expression::Assert {
@@ -5401,7 +5547,7 @@ impl<'a> MidnightLowerer<'a> {
     env: &mut Vec<LocalBinding>,
     stmts: &mut Vec<Statement>,
     span: &Span,
-  ) {
+  ) -> String {
     let key_ref = self.lower_table_key(body, key_id, &binding.key_type, env, stmts, span);
     let exists_var = self.fresh_local("row_exists");
     stmts.push(Statement::Const {
@@ -5457,10 +5603,36 @@ impl<'a> MidnightLowerer<'a> {
       },
     });
     stmts.push(Statement::If {
-      cond: Expression::Var { name: exists_var },
+      cond: Expression::Var {
+        name: exists_var.clone(),
+      },
       then: Box::new(then_stmt),
       r#else: Some(Box::new(compact_statements(else_stmts))),
     });
+    exists_var
+  }
+
+  fn emit_map_maybe_lookup(
+    &mut self,
+    binding: &TableBinding,
+    body: &Body,
+    key_id: Option<ExprId>,
+    env: &mut Vec<LocalBinding>,
+    stmts: &mut Vec<Statement>,
+    span: &Span,
+  ) -> TypedExpr {
+    let val_ty = binding.row_type.clone();
+    let maybe_ty = maybe_descriptor(val_ty.clone());
+    self.register_nominal_descriptors(&maybe_ty);
+    let val_var = self.fresh_local("lookup_val");
+    let exists_var = self.emit_map_default_read(binding, body, key_id, None, &val_var, &val_ty, env, stmts, span);
+    TypedExpr {
+      expr: Expression::New {
+        of_type: maybe_ty.clone(),
+        arguments: vec![Expression::Var { name: exists_var }, Expression::Var { name: val_var }],
+      },
+      ty: maybe_ty,
+    }
   }
 
   fn lower_with_default_read(
@@ -5500,6 +5672,18 @@ impl<'a> MidnightLowerer<'a> {
       return TypedExpr::unit();
     }
 
+    // Recognize `(ledger.lookup map key)` desugaring from `kda-pact-ir`:
+    // `(with-default-read tbl key { "__ledger_lookup_none": true } (lambda (#bindObject) ...))`
+    // and lower directly via `emit_map_default_read` into `Maybe<V>`.
+    if binding.role == TableRole::Ledger
+      && binding.adt == TableAdt::Map
+      && args
+        .get(2)
+        .is_some_and(|&def_id| is_ledger_lookup_sentinel(body, def_id))
+    {
+      return self.emit_map_maybe_lookup(&binding, body, args.get(1).copied(), env, stmts, span);
+    }
+
     // Recognize `(ledger.has? set-or-nullifier key)` desugaring from `kda-pact-ir`:
     // `(with-default-read tbl key { "spent"|"present": false } (lambda (#bindObject) (at "spent"|"present" #bindObject)))`
     // and lower directly to `Set.member(tbl, key)`.
@@ -5520,7 +5704,7 @@ impl<'a> MidnightLowerer<'a> {
     let row_var = self.fresh_local("row");
 
     if binding.role == TableRole::Ledger && binding.adt == TableAdt::Map {
-      self.emit_map_default_read(
+      let _ = self.emit_map_default_read(
         &binding,
         body,
         args.get(1).copied(),
@@ -5938,16 +6122,27 @@ impl<'a> MidnightLowerer<'a> {
           TypedExpr::unit()
         },
         TableAdt::Counter => {
+          let is_dec = mode == WriteMode::Update
+            && args.get(1).and_then(|&id| extract_string_const(body, id)).as_deref() == Some("dec");
           let (delta_ref, delta_ty, const_delta) = self.extract_counter_delta(body, args.get(2).copied(), env, stmts);
-          stmts.push(Statement::Expr {
-            value: counter_increment_op(
+          let op = if is_dec {
+            counter_decrement_op(
               &binding.ir_name,
               binding.ledger_index,
               &delta_ty,
               &delta_ref,
               const_delta,
-            ),
-          });
+            )
+          } else {
+            counter_increment_op(
+              &binding.ir_name,
+              binding.ledger_index,
+              &delta_ty,
+              &delta_ref,
+              const_delta,
+            )
+          };
+          stmts.push(Statement::Expr { value: op });
           TypedExpr::unit()
         },
         TableAdt::Set => {
@@ -6767,6 +6962,13 @@ fn is_synthetic_bool_field_handler(body: &Body, handler_id: ExprId, expected_fie
     [key_id, target_id]
       if extract_string_const(body, *key_id).as_deref() == Some(expected)
         && matches!(body.expr(*target_id), Expr::Var(Name { kind: NameKind::Bound(0), .. }))
+  )
+}
+
+fn is_ledger_lookup_sentinel(body: &Body, id: ExprId) -> bool {
+  matches!(
+    body.expr(id),
+    Expr::Object(fields) if fields.len() == 1 && fields[0].0.0.as_ref() == "__ledger_lookup_none"
   )
 }
 

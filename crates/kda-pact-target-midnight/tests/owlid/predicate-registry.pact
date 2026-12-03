@@ -109,7 +109,8 @@
     (let ((leaf (zk.persistent-hash ["verification_level" kyc-level claim-salt])))
       (enforce (zk.merkle-member owl-root leaf) "owl_root mismatch"))
     (enforce (>= kyc-level threshold) "kyc below threshold")
-    (record (key-of "owlid:attest:kyc:" owl-root threshold)))
+    (let ((param (zk.persistent-hash [threshold])))
+      (record (key-of "owlid:attest:kyc:" owl-root param))))
 
   ;; ── 5. Nationality in verifier-salted allowed set ──────────────────────────
   (defcircuit attest-nationality-in:unit

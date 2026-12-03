@@ -22,7 +22,7 @@ use serde_json::json;
 
 use crate::check::{format_target_diagnostic, human, project_default_target, target_diagnostic_to_json};
 use crate::emit_kadena::emit_kadena_module;
-use crate::extended_check::{analyze_extended, source_uses_extended_syntax};
+use crate::extended_check::{analyze_extended_parsed, parse_and_detect_extended};
 use crate::style::Style;
 
 #[derive(Args)]
@@ -83,8 +83,12 @@ pub(crate) fn run(args: &BuildArgs, style: Style) -> ExitCode {
     );
   }
 
+  let mut options = BTreeMap::new();
+  if resolved_target.as_str() != TargetId::KADENA {
+    options.insert("prevalidated".to_owned(), "true".to_owned());
+  }
   let ctx = CompileContext {
-    options: BTreeMap::new(),
+    options,
     optimize: true,
     emit_debug_info: true,
   };
@@ -132,17 +136,19 @@ pub(crate) fn run(args: &BuildArgs, style: Style) -> ExitCode {
 fn analyze_for_build(
   file_display: &str,
   source: &str,
+  extended_parsed: &Parse,
   host: &dyn Host,
   target: &TargetId,
   uses_extended: bool,
-) -> (Parse, kda_pact_repl::check::TargetAnalysis) {
+) -> (Option<Parse>, kda_pact_repl::check::TargetAnalysis) {
   if target.as_str() != TargetId::KADENA || uses_extended {
-    analyze_extended(file_display, source, host, target, ZkStdlibMode::Auto)
+    let checked = analyze_extended_parsed(file_display, source, extended_parsed, host, target, ZkStdlibMode::Auto);
+    (None, checked)
   } else {
     let check_opts = CheckOptions::for_target(target.clone()).with_zk_stdlib_mode(ZkStdlibMode::Auto);
     let checked = analyze_with_target(file_display, source, host, None, &check_opts);
-    let parsed = parse(source, Entry::Program);
-    (parsed, checked)
+    let strict_parsed = parse(source, Entry::Program);
+    (Some(strict_parsed), checked)
   }
 }
 
@@ -177,8 +183,15 @@ fn resolve_and_analyze(
     ));
   };
 
-  let uses_extended = source_uses_extended_syntax(source, Entry::Program);
-  let (mut parsed, mut checked) = analyze_for_build(file_display, source, host, &resolved_target, uses_extended);
+  let (extended_parsed, uses_extended) = parse_and_detect_extended(source, Entry::Program);
+  let (mut strict_parsed, mut checked) = analyze_for_build(
+    file_display,
+    source,
+    &extended_parsed,
+    host,
+    &resolved_target,
+    uses_extended,
+  );
 
   // If no target was passed on the CLI or in `pact.toml`, honor a module's
   // declared `@model [(target "...")]` when present.
@@ -191,7 +204,14 @@ fn resolve_and_analyze(
   {
     if let Some(profile) = registry.resolve(declared.as_str()) {
       resolved_target = profile.id.clone();
-      (parsed, checked) = analyze_for_build(file_display, source, host, &resolved_target, uses_extended);
+      (strict_parsed, checked) = analyze_for_build(
+        file_display,
+        source,
+        &extended_parsed,
+        host,
+        &resolved_target,
+        uses_extended,
+      );
     } else {
       let diag = TargetDiagnostic::error(
         DIAG_TARGET_INCOMPATIBLE,
@@ -207,6 +227,7 @@ fn resolve_and_analyze(
       ));
     }
   }
+  let parsed = strict_parsed.unwrap_or(extended_parsed);
 
   let has_check_errors = checked
     .analysis
