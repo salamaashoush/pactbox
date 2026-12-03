@@ -3861,6 +3861,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "indexmap",
+ "kda-pact-fmt",
  "kda-pact-ir",
  "kda-pact-num",
  "kda-pact-syntax",

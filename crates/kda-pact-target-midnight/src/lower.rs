@@ -27,11 +27,11 @@ use sha2::{Digest, Sha256};
 
 use crate::vm::{
   block_time_op, caller_op, cell_read_op, cell_write_op, checkpoint_op, counter_increment_op, counter_read_op,
-  either_descriptor, emit_log_vm_ops, historic_merkle_check_root_op, historic_merkle_insert_op,
+  descriptor_to_rv, either_descriptor, emit_log_vm_ops, historic_merkle_check_root_op, historic_merkle_insert_op,
   historic_merkle_root_op, init_cell_op, init_counter_op, init_historic_merkle_tree_op, init_list_op,
   init_map_or_set_op, init_merkle_tree_op, list_head_op, list_push_front_op, map_insert_op, map_lookup_op,
-  map_or_set_member_op, maybe_descriptor, merkle_insert_op, merkle_root_op, set_insert_op, u64_descriptor,
-  unit_descriptor,
+  map_or_set_member_op, map_or_set_remove_op, maybe_descriptor, merkle_insert_op, merkle_root_op, set_insert_op,
+  u64_descriptor, unit_descriptor,
 };
 
 /// Canonical compiler identifier recorded in [`FrontendMeta`].
@@ -732,9 +732,6 @@ impl<'a> MidnightLowerer<'a> {
         circuits: circuits.clone(),
       });
     }
-    if !self.contract_sigs.is_empty() {
-      patch_ir_contracts(&mut self.ir, &self.contract_sigs);
-    }
 
     let register_operations: Vec<String> = self
       .ir
@@ -755,6 +752,10 @@ impl<'a> MidnightLowerer<'a> {
       register_operations,
       body,
     };
+
+    if !self.contract_sigs.is_empty() {
+      patch_ir_contracts(&mut self.ir, &self.contract_sigs);
+    }
 
     let debug_info = DebugInfo {
       sources: self.sources.into_iter().collect(),
@@ -5929,6 +5930,12 @@ impl<'a> MidnightLowerer<'a> {
         },
         TableAdt::Set => {
           let key_ref = self.lower_table_key(body, args.get(1).copied(), &binding.key_type, env, stmts, span);
+          if mode == WriteMode::Update && is_empty_object_expr(body, args.get(2).copied()) {
+            stmts.push(Statement::Expr {
+              value: map_or_set_remove_op("Set", &binding.ir_name, binding.ledger_index, &binding.key_type, &key_ref),
+            });
+            return TypedExpr::unit();
+          }
           self.lower_set_table_write(&binding, mode, &key_ref, stmts, span)
         },
         TableAdt::List => {
@@ -5963,7 +5970,16 @@ impl<'a> MidnightLowerer<'a> {
           }
           TypedExpr::unit()
         },
-        TableAdt::Map => self.lower_map_table_write(&binding, mode, body, args, env, stmts, span),
+        TableAdt::Map => {
+          if mode == WriteMode::Update && is_empty_object_expr(body, args.get(2).copied()) {
+            let key_ref = self.lower_table_key(body, args.get(1).copied(), &binding.key_type, env, stmts, span);
+            stmts.push(Statement::Expr {
+              value: map_or_set_remove_op("Map", &binding.ir_name, binding.ledger_index, &binding.key_type, &key_ref),
+            });
+            return TypedExpr::unit();
+          }
+          self.lower_map_table_write(&binding, mode, body, args, env, stmts, span)
+        },
       },
     }
   }
@@ -6565,6 +6581,11 @@ fn patch_expr_contracts(expr: &mut Expression, contracts: &BTreeMap<String, Vec<
       for a in &mut inv.arguments {
         patch_expr_contracts(a, contracts);
       }
+      for instr in &mut inv.vm_ops {
+        for v in instr.0.values_mut() {
+          patch_vm_value_contracts(v, contracts);
+        }
+      }
     },
     Expression::Literal { .. }
     | Expression::Var { .. }
@@ -6603,6 +6624,32 @@ fn patch_stmt_contracts(stmt: &mut Statement, contracts: &BTreeMap<String, Vec<C
   }
 }
 
+fn patch_vm_value_contracts(val: &mut RuntimeValue, contracts: &BTreeMap<String, Vec<ContractCircuitSig>>) {
+  match val {
+    RuntimeValue::Object(map) => {
+      if map.get("type-name").and_then(RuntimeValue::as_str) == Some("Contract")
+        && let Some(name) = map.get("name").and_then(RuntimeValue::as_str)
+        && let Some(full) = contracts.get(name)
+      {
+        *val = descriptor_to_rv(&TypeDescriptor::Contract {
+          name: name.to_owned(),
+          circuits: full.clone(),
+        });
+        return;
+      }
+      for v in map.values_mut() {
+        patch_vm_value_contracts(v, contracts);
+      }
+    },
+    RuntimeValue::Array(items) => {
+      for item in items {
+        patch_vm_value_contracts(item, contracts);
+      }
+    },
+    _ => {},
+  }
+}
+
 fn patch_ir_contracts(ir: &mut MoonIr, contracts: &BTreeMap<String, Vec<ContractCircuitSig>>) {
   for field in &mut ir.ledger {
     match &mut field.storage {
@@ -6627,6 +6674,13 @@ fn patch_ir_contracts(ir: &mut MoonIr, contracts: &BTreeMap<String, Vec<Contract
     }
     patch_type_descriptor(&mut w.result_type, contracts);
   }
+  for a in &mut ir.constructor.arguments {
+    patch_type_descriptor(&mut a.arg_type, contracts);
+  }
+  for op in &mut ir.constructor.init_ops {
+    patch_expr_contracts(op, contracts);
+  }
+  patch_stmt_contracts(&mut ir.constructor.body, contracts);
   for c in &mut ir.circuits {
     for a in &mut c.arguments {
       patch_type_descriptor(&mut a.arg_type, contracts);
@@ -6634,6 +6688,10 @@ fn patch_ir_contracts(ir: &mut MoonIr, contracts: &BTreeMap<String, Vec<Contract
     patch_type_descriptor(&mut c.result_type, contracts);
     patch_stmt_contracts(&mut c.body, contracts);
   }
+}
+
+fn is_empty_object_expr(body: &Body, id: Option<ExprId>) -> bool {
+  id.is_some_and(|eid| matches!(body.expr(eid), Expr::Object(fields) if fields.is_empty()))
 }
 
 fn extract_string_const(body: &Body, id: ExprId) -> Option<String> {

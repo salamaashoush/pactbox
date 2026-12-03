@@ -455,6 +455,13 @@ pub(crate) fn op_ins(cached: bool, n: u32) -> VmInstr {
   ])
 }
 
+pub(crate) fn op_rem(cached: bool) -> VmInstr {
+  instr([
+    ("op", RuntimeValue::String("rem".to_owned())),
+    ("cached", RuntimeValue::Bool(cached)),
+  ])
+}
+
 pub(crate) fn op_addi_lit(immediate: u64) -> VmInstr {
   instr([
     ("op", RuntimeValue::String("addi".to_owned())),
@@ -727,6 +734,34 @@ pub(crate) fn set_insert_op(field: &str, slot: u32, elem_ty: &TypeDescriptor, el
       op_push(false, sv_cell(vm_ref(elem_ty, elem_ref))),
       op_push(true, sv_null()),
       op_ins(false, 1),
+      op_ins(true, 1),
+    ],
+  })
+}
+
+/// Canonical 4-op `Map.remove` / `Set.remove` Impact VM sequence:
+/// `idx(false, true, [slot]); push(false, cell(key)); rem(false); ins(true, 1)`.
+pub(crate) fn map_or_set_remove_op(
+  adt: &str,
+  field: &str,
+  slot: u32,
+  key_ty: &TypeDescriptor,
+  key_ref: &Expression,
+) -> Expression {
+  Expression::AdtOp(AdtOpInvocation {
+    adt: adt.to_owned(),
+    operation: "remove".to_owned(),
+    op_class: "remove".to_owned(),
+    op_class_coin_index: None,
+    op_class_recipient_index: None,
+    field: Some(field.to_owned()),
+    field_path: vec![PathElement::Literal { index: slot }],
+    arguments: vec![key_ref.clone()],
+    result_type: unit_descriptor(),
+    vm_ops: vec![
+      op_idx(false, true, vec![vm_align(u128::from(slot), 1)]),
+      op_push(false, sv_cell(vm_ref(key_ty, key_ref))),
+      op_rem(false),
       op_ins(true, 1),
     ],
   })

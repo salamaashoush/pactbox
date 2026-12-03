@@ -355,7 +355,14 @@ impl Desugarer<'_> {
     let all_params: Vec<ast::Param<'_>> = c.params().collect();
     let ext_sig = self.signature_ext(c.name(), c.return_type(), all_params.into_iter())?;
     let param_names: Vec<Text> = ext_sig.sig.args.iter().map(|a| a.name.clone()).collect();
-    let body = self.with_locals(param_names, || self.block(c.body(), span.clone()))?;
+    let returns_unit = matches!(ext_sig.sig.ret, Some(SType::Prim(PrimType::Unit)));
+    let mut nodes = self.with_locals(param_names, || {
+      c.body().map(|x| self.expr(x)).collect::<Result<Vec<_>>>()
+    })?;
+    if returns_unit {
+      nodes.push(node(Term::Const(Literal::Unit), span.clone()));
+    }
+    let body = seq(nodes, span.clone());
     let body = if ext_sig.sig.args.is_empty() {
       node(Term::Nullary(Box::new(body)), span.clone())
     } else {
@@ -1065,29 +1072,40 @@ fn lower_ledger_op(op: &str, kind: &LedgerKind, tbl_node: Node, rest: Vec<Node>,
       let row = if user_schema { val } else { wrap_obj("value", val) };
       Ok(apply_builtin(Builtin::Write, vec![tbl_node, key, row], span))
     },
-    ("has?", 1) => {
+    ("remove!", 1) => {
       let key = next_arg(&mut it);
       match kind {
-        LedgerKind::Nullifier(_) => Ok(with_default_bool_read(tbl_node, key, "spent", span)),
-        LedgerKind::Set(_) => Ok(with_default_bool_read(tbl_node, key, "present", span)),
-        LedgerKind::Map { .. } => {
-          let read = apply_builtin(Builtin::Read, vec![tbl_node, key], span.clone());
-          let body = seq(
-            vec![read, node(Term::Const(Literal::Bool(true)), span.clone())],
-            span.clone(),
-          );
-          Ok(node(
-            Term::Form(
-              FormKind::Try,
-              vec![node(Term::Const(Literal::Bool(false)), span.clone()), body],
-            ),
-            span,
-          ))
+        LedgerKind::Map { .. } | LedgerKind::Set(_) => {
+          let empty_obj = node(Term::Object(Vec::new()), span.clone());
+          Ok(apply_builtin(Builtin::Update, vec![tbl_node, key, empty_obj], span))
         },
-        _ => err(K::InvalidSyntax("ledger.has? requires a nullifier, set, or map ledger"), span),
+        _ => err(K::InvalidSyntax("ledger.remove! requires a map or set ledger"), span),
       }
     },
+    ("has?", 1) => lower_ledger_has(kind, tbl_node, next_arg(&mut it), span),
     _ => err(K::InvalidSyntax("invalid ledger.* operation or arity"), span),
+  }
+}
+
+fn lower_ledger_has(kind: &LedgerKind, tbl_node: Node, key: Node, span: Span) -> Result<Node> {
+  match kind {
+    LedgerKind::Nullifier(_) => Ok(with_default_bool_read(tbl_node, key, "spent", span)),
+    LedgerKind::Set(_) => Ok(with_default_bool_read(tbl_node, key, "present", span)),
+    LedgerKind::Map { .. } => {
+      let read = apply_builtin(Builtin::Read, vec![tbl_node, key], span.clone());
+      let body = seq(
+        vec![read, node(Term::Const(Literal::Bool(true)), span.clone())],
+        span.clone(),
+      );
+      Ok(node(
+        Term::Form(
+          FormKind::Try,
+          vec![node(Term::Const(Literal::Bool(false)), span.clone()), body],
+        ),
+        span,
+      ))
+    },
+    _ => err(K::InvalidSyntax("ledger.has? requires a nullifier, set, or map ledger"), span),
   }
 }
 
