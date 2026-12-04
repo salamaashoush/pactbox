@@ -3,8 +3,9 @@ use std::collections::BTreeSet;
 use kda_pact_value::{FullyQualifiedName, Hash, KeySetName, ModuleHash, ModuleName, Schema, Text};
 
 use crate::extended::ModuleExtended;
+use crate::lower::scc::{Component, components};
 use crate::model::Models;
-use crate::term::{Arg, Body, ConstValue, Span};
+use crate::term::{Arg, Body, ConstValue, Expr, ExprId, Name, NameKind, Span};
 
 #[derive(Clone, Debug)]
 pub struct Defun {
@@ -240,6 +241,69 @@ impl Def {
       Self::Table(_) => DefKind::Table,
       Self::Pact(_) => DefKind::Pact,
     }
+  }
+}
+
+impl Module {
+  /// The groups of this module's definitions that call each other in a
+  /// cycle, each in definition order. Empty unless the module was lowered
+  /// with `LowerOptions::allow_recursion`, which Pact 5 never sets.
+  #[must_use]
+  pub fn recursive_defs(&self) -> Vec<Vec<Text>> {
+    let keys: Vec<&str> = self.defs.iter().map(Def::name).collect();
+    let edges: Vec<Vec<&str>> = self
+      .defs
+      .iter()
+      .map(|def| {
+        let mut out = BTreeSet::new();
+        for body in def_bodies(def) {
+          for raw in 0..body.len() {
+            let Ok(id) = u32::try_from(raw) else { break };
+            if let Expr::Var(Name {
+              text,
+              kind: NameKind::TopLevel(module, _),
+            }) = body.expr(ExprId(id))
+              && *module == self.name
+            {
+              out.insert(&**text);
+            }
+          }
+        }
+        out.into_iter().collect()
+      })
+      .collect();
+    components(&keys, &edges)
+      .into_iter()
+      .filter_map(|c| match c {
+        Component::Cyclic(mut cycle) => {
+          cycle.sort_unstable();
+          Some(cycle.into_iter().map(|i| Text::from(keys[i])).collect())
+        },
+        Component::Acyclic(_) => None,
+      })
+      .collect()
+  }
+}
+
+fn def_bodies(def: &Def) -> Vec<&Body> {
+  match def {
+    Def::Defun(d) => vec![&d.body],
+    Def::Cap(c) => vec![&c.body],
+    Def::Const(c) => match &c.value {
+      ConstValue::Term(b) => vec![b],
+      ConstValue::Value(_) => Vec::new(),
+    },
+    Def::Pact(p) => p
+      .steps
+      .iter()
+      .flat_map(|step| match step {
+        Step::Plain(b) => vec![b],
+        Step::WithRollback(b, r) => vec![b, r],
+        Step::LegacyEntity { entity, body } => vec![entity, body],
+        Step::LegacyEntityWithRollback { entity, body, rollback } => vec![entity, body, rollback],
+      })
+      .collect(),
+    Def::Schema(_) | Def::Table(_) => Vec::new(),
   }
 }
 

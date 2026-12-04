@@ -4,17 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kda_pact_ir::{Body, Builtin, CapMeta, ConstValue, Def, Defun, Expr, ExprId, Form, Module, Name, NameKind, Step};
-use kda_pact_value::ModuleName;
 
 use crate::meta::ModuleMeta;
 use crate::profile::{
   DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_UNBOUNDED, NumericModel, TargetDiagnostic, TargetId, TargetProfile,
 };
-use crate::stdlib::ZK_MODULE_NAME;
-
-fn is_zk_module(module: &ModuleName) -> bool {
-  module.namespace.is_none() && module.name.as_ref() == ZK_MODULE_NAME
-}
+use crate::stdlib::is_zk_module;
 
 fn is_unbounded_scan_builtin(builtin: Builtin) -> bool {
   matches!(
@@ -565,20 +560,43 @@ fn validate_def(
   }
 }
 
+/// One error per group of mutually recursive definitions, unless `profile`
+/// allows recursion. Lowering already refuses them without
+/// `LowerOptions::allow_recursion`; this holds for a module lowered with it
+/// and handed to a target that cannot run it.
+#[must_use]
+pub fn recursion_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<TargetDiagnostic> {
+  if profile.allow_recursion {
+    return Vec::new();
+  }
+  module
+    .recursive_defs()
+    .into_iter()
+    .map(|cycle| {
+      let names = cycle.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+      TargetDiagnostic::error(
+        DIAG_TARGET_INCOMPATIBLE,
+        format!("recursive functions {names} are not allowed on target `{}`", profile.id),
+      )
+      .with_span(module.span.clone())
+    })
+    .collect()
+}
+
 /// Validates that `module` and its parsed `meta` are compatible with `profile`.
 ///
 /// Checks declared `(target ...)` / `(targets ...)` compatibility, proving
 /// system curve compatibility, unsupported builtins (such as `hash-poseidon` on
 /// `midnight`), unbounded scans over the transitive call graph reachable from
 /// `@model [(zk)]` functions on targets requiring bounded loops, constructor
-/// safety rules, and Midnight `zk.own-public-key` authorization footguns.
+/// safety rules, recursion the profile does not allow, and Midnight `zk.own-public-key` authorization footguns.
 #[must_use]
 pub fn validate_module_for_target(
   module: &Module,
   meta: &ModuleMeta,
   profile: &TargetProfile,
 ) -> Vec<TargetDiagnostic> {
-  let mut diags = Vec::new();
+  let mut diags = recursion_diagnostics(module, profile);
 
   if !meta.supports_target(&profile.id) {
     let declared = meta.targets.iter().map(TargetId::as_str).collect::<Vec<_>>().join(", ");

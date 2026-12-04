@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kda_pact_ir::{
-  DefKind, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower_with,
+  DefKind, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel,
+  is_target_directive, lower_with,
 };
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse_with};
 use kda_pact_typecheck::{ModuleSource, check_module};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
 
-use crate::meta::{TableAdt, TableRole, ZkSystem, is_target_directive, parse_module_meta, validate_module_for_target};
+use crate::meta::{TableAdt, TableRole, ZkSystem, parse_module_meta};
 use crate::profile::{
   CurveKind, DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_META_SYNTAX, DIAG_ZK_TAINT_LEAK, DIAG_ZK_UNBOUNDED, DiagnosticSeverity,
   NumericModel, StorageModel, TargetId, TargetRegistry, kadena_profile, kadena_zk_profile, midnight_profile,
@@ -19,6 +20,7 @@ use crate::profile::{
 };
 use crate::stdlib::{ZK_MODULE_NAME, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, module_needs_zk_stdlib, module_uses_zk};
 use crate::taint::analyze_taint;
+use crate::validate::validate_module_for_target;
 
 #[derive(Default)]
 struct TestLoader {
@@ -1645,5 +1647,48 @@ fn verify_secp256k1_and_polymorphic_zk_stdlib_typecheck_and_preserve_taint() {
       .iter()
       .any(|d| d.code == DIAG_ZK_TAINT_LEAK && d.message.contains("leak-secp")),
     "undisclosed zk.verify-secp256k1 must preserve taint and leak: {diags:?}"
+  );
+}
+
+const RECURSIVE_SRC: &str = r"(module rec g
+  (defcap g () true)
+  (defun fact:integer (n:integer)
+    (if (<= n 1) 1 (* n (fact (- n 1))))))";
+
+fn recursive_module() -> Arc<Module> {
+  let opts = LowerOptions {
+    allow_recursion: true,
+    ..LowerOptions::extended()
+  };
+  TestLoader::default().load_module_with("rec.pact", RECURSIVE_SRC, ParseOptions::extended(), opts)
+}
+
+#[test]
+fn every_builtin_target_refuses_a_module_lowered_with_recursion() {
+  let module = recursive_module();
+  let (meta, _) = parse_module_meta(&module);
+  for profile in TargetRegistry::with_builtins().profiles() {
+    let diags = validate_module_for_target(&module, &meta, profile);
+    assert!(
+      diags
+        .iter()
+        .any(|d| d.code == DIAG_TARGET_INCOMPATIBLE && d.message.contains("recursive functions `fact`")),
+      "{} accepted recursion: {diags:?}",
+      profile.id
+    );
+  }
+}
+
+#[cfg(feature = "emit-kadena")]
+#[test]
+fn kadena_l1_emitter_refuses_recursion() {
+  let module = recursive_module();
+  let parsed = parse_with(RECURSIVE_SRC, Entry::Program, ParseOptions::extended());
+  let Err(diags) = crate::emit_kadena::emit_kadena_module(RECURSIVE_SRC, &parsed, &module) else {
+    panic!("the L1 emitter emitted a recursive module");
+  };
+  assert!(
+    diags.iter().any(|d| d.message.contains("recursive functions `fact`")),
+    "{diags:?}"
   );
 }

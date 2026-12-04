@@ -14,7 +14,7 @@ use super::desugar::{Node, PName, SDef, SDefKind, SMeta, SStep, SType, Term, TyN
 use crate::error::LowerError;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Component {
+pub(crate) enum Component {
   Acyclic(usize),
   /// Indices in the order the reference lists them, root first.
   Cyclic(Vec<usize>),
@@ -22,7 +22,7 @@ pub(super) enum Component {
 
 /// `stronglyConnComp` over nodes `0..keys.len()` with the given keys and
 /// out-edges (keys, ascending; unknown keys ignored).
-pub(super) fn components(keys: &[&str], edges: &[Vec<&str>]) -> Vec<Component> {
+pub(crate) fn components(keys: &[&str], edges: &[Vec<&str>]) -> Vec<Component> {
   let n = keys.len();
   if n == 0 {
     return Vec::new();

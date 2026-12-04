@@ -19,7 +19,7 @@ use kda_pact_syntax::ast::{
 use kda_pact_syntax::{EXT_PRIM_TYPES, Entry, Parse, ParseOptions, SyntaxKind as K, parse as parse_strict, parse_with};
 use kda_pact_value::{PrimType, Text};
 
-use crate::{Artifact, DIAG_TARGET_INCOMPATIBLE, TargetDiagnostic};
+use crate::{Artifact, DIAG_TARGET_INCOMPATIBLE, TargetDiagnostic, kadena_profile, recursion_diagnostics};
 
 /// Parses `source` once with [`ParseOptions::extended()`] and reports whether
 /// it uses any opt-in extended syntax or fixed-width/compound extended types.
@@ -160,6 +160,10 @@ pub fn emit_kadena_module_with_footer(
   module: &Module,
   footer_mode: DeployFooterMode,
 ) -> Result<Artifact, Vec<TargetDiagnostic>> {
+  let recursive = recursion_diagnostics(module, &kadena_profile());
+  if !recursive.is_empty() {
+    return Err(recursive);
+  }
   let file = SourceFile::new(source, parsed);
   let target_mod_name = module.name.name.as_ref();
 

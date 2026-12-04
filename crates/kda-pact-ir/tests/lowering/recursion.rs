@@ -200,3 +200,32 @@ fn allow_recursion_still_rejects_non_defun_cycles() {
     );
   }
 }
+
+#[test]
+fn recursive_defs_reports_exactly_the_cycles_recursion_allowed() {
+  let opts = LowerOptions {
+    allow_recursion: true,
+    ..LowerOptions::default()
+  };
+  let lowered = |src| match lower_module_with(src, opts) {
+    Ok(TopLevel::Module(m)) => m,
+    other => panic!("expected a module, got {other:?}"),
+  };
+  let names = |m: &kda_pact_ir::Module| -> Vec<Vec<String>> {
+    m.recursive_defs()
+      .iter()
+      .map(|c| c.iter().map(ToString::to_string).collect())
+      .collect()
+  };
+  assert_eq!(names(&lowered(FACT_MODULE)), [["fact"]]);
+  assert_eq!(names(&lowered(MUTUAL_MODULE)), [["is-even", "is-odd"]]);
+
+  let acyclic = r"(module plain g
+    (defcap g () true)
+    (defun inc:integer (n:integer) (+ n 1))
+    (defun twice:integer (n:integer) (inc (inc n))))";
+  let TopLevel::Module(m) = lower_module_default(acyclic).unwrap_or_else(|e| panic!("unexpected error: {e}")) else {
+    panic!("expected module");
+  };
+  assert_eq!(m.recursive_defs(), Vec::<Vec<kda_pact_value::Text>>::new());
+}

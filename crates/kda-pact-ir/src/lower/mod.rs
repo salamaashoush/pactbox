@@ -10,7 +10,7 @@
 mod desugar;
 mod models;
 mod resolve;
-mod scc;
+pub(crate) mod scc;
 mod sugar;
 
 use std::collections::BTreeSet;
