@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kda_pact_value::{FullyQualifiedName, Hash, KeySetName, ModuleHash, ModuleName, Schema, Text};
 
@@ -245,41 +245,120 @@ impl Def {
 }
 
 impl Module {
-  /// The groups of this module's definitions that call each other in a
-  /// cycle, each in definition order. Empty unless the module was lowered
-  /// with `LowerOptions::allow_recursion`, which Pact 5 never sets.
+  /// The calls between this module's own definitions.
   #[must_use]
-  pub fn recursive_defs(&self) -> Vec<Vec<Text>> {
-    let keys: Vec<&str> = self.defs.iter().map(Def::name).collect();
-    let edges: Vec<Vec<&str>> = self
+  pub fn call_graph(&self) -> CallGraph<'_> {
+    let mut graph = CallGraph {
+      module: self,
+      index: self.defs.iter().enumerate().map(|(i, def)| (def.name(), i)).collect(),
+      edges: Vec::new(),
+    };
+    graph.edges = self
       .defs
       .iter()
       .map(|def| {
         let mut out = BTreeSet::new();
         for body in def_bodies(def) {
-          for raw in 0..body.len() {
-            let Ok(id) = u32::try_from(raw) else { break };
-            if let Expr::Var(Name {
-              text,
-              kind: NameKind::TopLevel(module, _),
-            }) = body.expr(ExprId(id))
-              && *module == self.name
-            {
-              out.insert(&**text);
-            }
-          }
+          out.extend(graph.body_callees(body));
         }
         out.into_iter().collect()
       })
       .collect();
+    graph
+  }
+
+  /// The groups of this module's definitions that call each other in a
+  /// cycle, each in definition order. Empty unless the module was lowered
+  /// with `LowerOptions::allow_recursion`, which Pact 5 never sets.
+  #[must_use]
+  pub fn recursive_defs(&self) -> Vec<Vec<Text>> {
+    self
+      .call_graph()
+      .components(|_| true)
+      .into_iter()
+      .filter(|c| c.cyclic)
+      .map(|c| c.defs.iter().map(|&i| Text::from(self.defs[i].name())).collect())
+      .collect()
+  }
+}
+
+/// A module's definitions, by index into [`Module::defs`], and which of
+/// them each one names: the one call graph type checking, privacy taint
+/// and target validation read.
+#[derive(Debug)]
+pub struct CallGraph<'m> {
+  module: &'m Module,
+  index: BTreeMap<&'m str, usize>,
+  edges: Vec<Vec<usize>>,
+}
+
+/// Definitions that reach each other through calls.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CallComponent {
+  /// Ascending.
+  pub defs: Vec<usize>,
+  /// More than one definition, or one that calls itself.
+  pub cyclic: bool,
+}
+
+impl CallGraph<'_> {
+  /// The module's definitions `body` names, ascending.
+  #[must_use]
+  pub fn body_callees(&self, body: &Body) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    for raw in 0..body.len() {
+      let Ok(id) = u32::try_from(raw) else { break };
+      if let Expr::Var(Name {
+        text,
+        kind: NameKind::TopLevel(module, _),
+      }) = body.expr(ExprId(id))
+        && *module == self.module.name
+        && let Some(&callee) = self.index.get(&**text)
+      {
+        out.insert(callee);
+      }
+    }
+    out
+  }
+
+  /// The definitions `def` names, ascending.
+  #[must_use]
+  pub fn callees(&self, def: usize) -> &[usize] {
+    self.edges.get(def).map_or(&[], Vec::as_slice)
+  }
+
+  /// The strongly connected components of the definitions `keep` selects,
+  /// following only calls between them, each after the components it
+  /// calls into.
+  #[must_use]
+  pub fn components(&self, keep: impl Fn(&Def) -> bool) -> Vec<CallComponent> {
+    let defs = &self.module.defs;
+    let kept: Vec<usize> = (0..defs.len()).filter(|&i| keep(&defs[i])).collect();
+    let keys: Vec<&str> = kept.iter().map(|&i| defs[i].name()).collect();
+    let edges: Vec<Vec<&str>> = kept
+      .iter()
+      .map(|&i| {
+        let mut names: Vec<&str> = self.edges[i]
+          .iter()
+          .filter(|&&j| keep(&defs[j]))
+          .map(|&j| defs[j].name())
+          .collect();
+        names.sort_unstable();
+        names
+      })
+      .collect();
     components(&keys, &edges)
       .into_iter()
-      .filter_map(|c| match c {
-        Component::Cyclic(mut cycle) => {
-          cycle.sort_unstable();
-          Some(cycle.into_iter().map(|i| Text::from(keys[i])).collect())
+      .map(|c| match c {
+        Component::Acyclic(k) => CallComponent {
+          defs: vec![kept[k]],
+          cyclic: false,
         },
-        Component::Acyclic(_) => None,
+        Component::Cyclic(ks) => {
+          let mut defs: Vec<usize> = ks.into_iter().map(|k| kept[k]).collect();
+          defs.sort_unstable();
+          CallComponent { defs, cyclic: true }
+        },
       })
       .collect()
   }

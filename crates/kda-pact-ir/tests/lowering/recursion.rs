@@ -229,3 +229,38 @@ fn recursive_defs_reports_exactly_the_cycles_recursion_allowed() {
   };
   assert_eq!(m.recursive_defs(), Vec::<Vec<kda_pact_value::Text>>::new());
 }
+
+#[test]
+fn call_graph_components_follow_only_the_kept_definitions_callees_first() {
+  let src = r#"(module g-mod g
+    (defcap g () true)
+    (defcap CHECK (n:integer) (enforce (is-odd n) "odd") true)
+    (defun is-odd:bool (n:integer) (if (= n 0) false (is-even (- n 1))))
+    (defun is-even:bool (n:integer) (if (= n 0) true (is-odd (- n 1))))
+    (defun guarded:bool (n:integer) (with-capability (CHECK n) (is-even n))))"#;
+  let opts = LowerOptions {
+    allow_recursion: true,
+    ..LowerOptions::default()
+  };
+  let Ok(TopLevel::Module(m)) = lower_module_with(src, opts) else {
+    panic!("expected a module");
+  };
+  let index = |name: &str| m.defs.iter().position(|d| d.name() == name).unwrap_or(usize::MAX);
+  let graph = m.call_graph();
+  let defuns: Vec<(Vec<&str>, bool)> = graph
+    .components(|d| matches!(d, Def::Defun(_)))
+    .into_iter()
+    .map(|c| (c.defs.iter().map(|&i| m.defs[i].name()).collect(), c.cyclic))
+    .collect();
+  let cycle = {
+    let mut names = vec!["is-odd", "is-even"];
+    names.sort_by_key(|n| index(n));
+    names
+  };
+  assert_eq!(defuns, vec![(cycle, true), (vec!["guarded"], false)]);
+  assert_eq!(graph.callees(index("guarded")), {
+    let mut callees = vec![index("CHECK"), index("is-even")];
+    callees.sort_unstable();
+    callees
+  });
+}

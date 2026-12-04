@@ -217,16 +217,16 @@ Done:
   `kda_pact_repl::check`, so both now type check; one target check
   (`check_target`) replaces the validation and taint pairs;
   extended-syntax detection, the `zk` reference scan and Pact string
-  quoting live once in `kda-pact-syntax`.
+  quoting live once in `kda-pact-syntax`; one call graph
+  (`Module::call_graph`) serves type checking, taint and validation.
 
 Next (estimates in `multi-target.md`):
 
-1. One call graph for typecheck, taint and validation (one day).
-2. L1 as a printer of the lowered IR, retiring the syntax-tree
+1. L1 as a printer of the lowered IR, retiring the syntax-tree
    desugarer (three to four days, design review first).
-3. Back ends read types from the type checker (design, then five to
+2. Back ends read types from the type checker (design, then five to
    eight days).
-4. `kda-pact-zk-wasm` in `just wasm-check`.
+3. `kda-pact-zk-wasm` in `just wasm-check`.
 
 ## JS layer audit (2026-12-04)
 

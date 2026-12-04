@@ -3,12 +3,11 @@
 //! module is inferred when first referenced, its diagnostics left to the
 //! check of its own module.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kda_pact_ir::{
   Arg, Body, CapMeta, ConstValue, Def, DefCap, DefConst, DefPact, Defun, Expr, ExprId, IfDef, Interface, ManagedMeta,
-  Module, ModuleData, Name, NameKind, Span, Step,
+  Module, ModuleData, Span, Step,
 };
 use kda_pact_value::{ModuleHash, ModuleName, PactValue, Text, Type};
 
@@ -102,7 +101,7 @@ impl Checker<'_> {
       Some(Entry::InProgress | Entry::Rec(_)) => return None,
       None => {},
     }
-    if let Some(scc) = cyclic_defun_scc(module, def_idx) {
+    if let Some(scc) = self.defun_cycle(module, def_idx) {
       self.infer_defun_scc(module, &scc);
       return match self.schemes.get(&key) {
         Some(Entry::Done(s)) => Some(s.clone()),
@@ -110,6 +109,25 @@ impl Checker<'_> {
       };
     }
     self.def_scheme(&module.name, &module.hash, def)
+  }
+
+  /// The group of mutually recursive `defun`s `def_idx` belongs to, if any.
+  fn defun_cycle(&mut self, module: &Module, def_idx: usize) -> Option<Vec<usize>> {
+    let cycles = self
+      .defun_cycles
+      .entry((module.name.clone(), module.hash.clone()))
+      .or_insert_with(|| {
+        Arc::new(
+          module
+            .call_graph()
+            .components(|def| matches!(def, Def::Defun(_)))
+            .into_iter()
+            .filter(|c| c.cyclic)
+            .map(|c| c.defs)
+            .collect(),
+        )
+      });
+    cycles.iter().find(|cycle| cycle.contains(&def_idx)).cloned()
   }
 
   fn infer_defun_scc(&mut self, module: &Module, scc: &[usize]) {
@@ -543,87 +561,4 @@ fn signature(name: &str, ty: &Ty) -> Signature {
     params,
     result,
   }
-}
-
-/// Returns the sorted `module.defs` indices of the strongly connected
-/// component of `Def::Defun`s containing `target_idx` if `target_idx`
-/// lies on at least one intra-module `Defun` cycle, or `None` otherwise.
-fn cyclic_defun_scc(module: &Module, target_idx: usize) -> Option<Vec<usize>> {
-  if !matches!(module.defs.get(target_idx), Some(Def::Defun(_))) {
-    return None;
-  }
-  let mut defun_by_name: BTreeMap<&str, usize> = BTreeMap::new();
-  for (idx, def) in module.defs.iter().enumerate() {
-    if matches!(def, Def::Defun(_)) {
-      defun_by_name.insert(def.name(), idx);
-    }
-  }
-  let calls_of = |idx: usize| -> Vec<usize> {
-    let Def::Defun(d) = &module.defs[idx] else {
-      return Vec::new();
-    };
-    let mut edges = Vec::new();
-    let len = u32::try_from(d.body.len()).unwrap_or(u32::MAX);
-    for i in 0..len {
-      if let Expr::Var(Name {
-        text,
-        kind: NameKind::TopLevel(mod_name, hash),
-      }) = d.body.expr(ExprId(i))
-        && mod_name == &module.name
-        && hash == &module.hash
-        && let Some(&callee) = defun_by_name.get(&**text)
-        && !edges.contains(&callee)
-      {
-        edges.push(callee);
-      }
-    }
-    edges
-  };
-
-  let mut fwd: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-  let mut visited = BTreeSet::new();
-  let mut stack = Vec::new();
-  let start_edges = calls_of(target_idx);
-  for &next in &start_edges {
-    if visited.insert(next) {
-      stack.push(next);
-    }
-  }
-  fwd.insert(target_idx, start_edges);
-  while let Some(u) = stack.pop() {
-    let edges = fwd.entry(u).or_insert_with(|| calls_of(u)).clone();
-    for next in edges {
-      if visited.insert(next) {
-        stack.push(next);
-      }
-    }
-  }
-  if !visited.contains(&target_idx) {
-    return None;
-  }
-
-  let mut rev: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-  for &u in &visited {
-    if let Some(edges) = fwd.get(&u) {
-      for &v in edges {
-        if visited.contains(&v) {
-          rev.entry(v).or_default().push(u);
-        }
-      }
-    }
-  }
-
-  let mut scc_set = BTreeSet::new();
-  let mut bwd_stack = vec![target_idx];
-  scc_set.insert(target_idx);
-  while let Some(u) = bwd_stack.pop() {
-    if let Some(preds) = rev.get(&u) {
-      for &p in preds {
-        if scc_set.insert(p) {
-          bwd_stack.push(p);
-        }
-      }
-    }
-  }
-  Some(scc_set.into_iter().collect())
 }

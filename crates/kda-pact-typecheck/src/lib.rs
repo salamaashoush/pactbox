@@ -147,6 +147,9 @@ pub struct Checker<'s> {
   /// for dependencies inferred on the way.
   reporting: bool,
   schemes: BTreeMap<(ModuleName, ModuleHash, Text), Entry>,
+  /// Each module's groups of mutually recursive `defun`s, by definition
+  /// index.
+  defun_cycles: BTreeMap<(ModuleName, ModuleHash), Arc<Vec<Vec<usize>>>>,
   target: Option<Arc<Module>>,
 }
 
@@ -162,6 +165,7 @@ impl<'s> Checker<'s> {
       locals: Vec::new(),
       reporting: false,
       schemes: BTreeMap::new(),
+      defun_cycles: BTreeMap::new(),
       target: None,
     }
   }

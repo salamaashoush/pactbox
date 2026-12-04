@@ -16,8 +16,8 @@ pub use bind::{Binding, Bound, Mismatch, Overlap, Rebound};
 pub use builtin::Builtin;
 pub use cbor::Locations;
 pub use def::{
-  CapMeta, Def, DefCap, DefConst, DefKind, DefPact, DefSchema, DefTable, Defun, Governance, IfCapMeta, IfDef, IfDefCap,
-  IfDefPact, IfDefun, IfManaged, Import, Interface, ManagedMeta, Module, Step, TopLevel,
+  CallComponent, CallGraph, CapMeta, Def, DefCap, DefConst, DefKind, DefPact, DefSchema, DefTable, Defun, Governance,
+  IfCapMeta, IfDef, IfDefCap, IfDefPact, IfDefun, IfManaged, Import, Interface, ManagedMeta, Module, Step, TopLevel,
 };
 pub use env::{Flags, HostApply, LowerEnv, ModuleData};
 pub use error::{ErrorCategory, LowerError, LowerErrorKind, abbrev, comma_separated, thsep};

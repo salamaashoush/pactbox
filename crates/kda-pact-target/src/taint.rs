@@ -1061,78 +1061,6 @@ impl<'a> CallableDef<'a> {
 
 /// Computes strongly connected components of `adj` in reverse topological order
 /// (callees before callers) via Tarjan's algorithm.
-fn tarjan_sccs(nodes: &[String], adj: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
-  struct State<'g> {
-    adj: &'g BTreeMap<String, BTreeSet<String>>,
-    index: usize,
-    indices: BTreeMap<String, usize>,
-    lowlink: BTreeMap<String, usize>,
-    stack: Vec<String>,
-    on_stack: BTreeSet<String>,
-    sccs: Vec<Vec<String>>,
-  }
-
-  fn strongconnect(v: &str, st: &mut State<'_>) {
-    let idx = st.index;
-    st.index += 1;
-    st.indices.insert(v.to_owned(), idx);
-    st.lowlink.insert(v.to_owned(), idx);
-    st.stack.push(v.to_owned());
-    st.on_stack.insert(v.to_owned());
-
-    if let Some(neighbors) = st.adj.get(v) {
-      for w in neighbors {
-        if !st.indices.contains_key(w) {
-          strongconnect(w, st);
-          let low_w = st.lowlink.get(w).copied().unwrap_or(usize::MAX);
-          if let Some(low_v) = st.lowlink.get_mut(v)
-            && low_w < *low_v
-          {
-            *low_v = low_w;
-          }
-        } else if st.on_stack.contains(w) {
-          let idx_w = st.indices.get(w).copied().unwrap_or(usize::MAX);
-          if let Some(low_v) = st.lowlink.get_mut(v)
-            && idx_w < *low_v
-          {
-            *low_v = idx_w;
-          }
-        }
-      }
-    }
-
-    if st.lowlink.get(v) == st.indices.get(v) {
-      let mut scc = Vec::new();
-      while let Some(w) = st.stack.pop() {
-        st.on_stack.remove(&w);
-        let done = w == v;
-        scc.push(w);
-        if done {
-          break;
-        }
-      }
-      st.sccs.push(scc);
-    }
-  }
-
-  let mut st = State {
-    adj,
-    index: 0,
-    indices: BTreeMap::new(),
-    lowlink: BTreeMap::new(),
-    stack: Vec::new(),
-    on_stack: BTreeSet::new(),
-    sccs: Vec::new(),
-  };
-
-  for node in nodes {
-    if !st.indices.contains_key(node) {
-      strongconnect(node, &mut st);
-    }
-  }
-  st.sccs
-}
-
 struct Analyzer<'a> {
   module: &'a Module,
   meta: &'a ModuleMeta,
@@ -1352,40 +1280,18 @@ impl<'a> Analyzer<'a> {
     self.caps.get(name).copied().map(CallableDef::Cap)
   }
 
-  fn body_callees(&self, body: &Body) -> BTreeSet<String> {
-    let mut callees = BTreeSet::new();
-    for raw in 0..body.len() {
-      let Ok(idx) = u32::try_from(raw) else {
-        break;
-      };
-      if let Expr::Var(Name {
-        text,
-        kind: NameKind::TopLevel(module, _),
-      }) = body.expr(ExprId(idx))
-        && module == &self.module.name
-        && (self.defuns.contains_key(text.as_ref()) || self.caps.contains_key(text.as_ref()))
-      {
-        callees.insert(text.to_string());
-      }
-    }
-    callees
-  }
-
   fn compute_summaries(&mut self) {
-    let nodes: Vec<String> = self.summaries.keys().cloned().collect();
-    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for name in &nodes {
-      if let Some(def) = self.callable_def(name) {
-        adj.insert(name.clone(), self.body_callees(def.body()));
-      }
-    }
-
-    let sccs = tarjan_sccs(&nodes, &adj);
-    for scc in sccs {
-      let is_cyclic = scc.len() > 1
-        || scc
-          .first()
-          .is_some_and(|n| adj.get(n).is_some_and(|edges| edges.contains(n)));
+    let module = self.module;
+    let components = module
+      .call_graph()
+      .components(|def| matches!(def, Def::Defun(_) | Def::Cap(_)));
+    for component in components {
+      let is_cyclic = component.cyclic;
+      let scc: Vec<String> = component
+        .defs
+        .iter()
+        .map(|&i| module.defs[i].name().to_owned())
+        .collect();
       let max_iters = if is_cyclic { MAX_FIXPOINT_ITERS } else { 1 };
       let mut converged = false;
 

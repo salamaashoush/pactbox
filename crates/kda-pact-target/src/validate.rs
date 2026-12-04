@@ -1,7 +1,7 @@
 //! Target compatibility, constructor safety, and Midnight auth-footgun
 //! validation for Pact modules.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 use kda_pact_ir::{
   Body, Builtin, CapMeta, ConstValue, Def, Defun, Expr, ExprId, ExtType, Form, LedgerKind, Module, Name, NameKind,
@@ -22,22 +22,6 @@ fn is_unbounded_scan_builtin(builtin: Builtin) -> bool {
   )
 }
 
-fn collect_body_callees(module: &Module, body: &Body, out: &mut BTreeSet<String>) {
-  for raw in 0..body.len() {
-    let Ok(idx) = u32::try_from(raw) else {
-      break;
-    };
-    if let Expr::Var(Name {
-      text,
-      kind: NameKind::TopLevel(mod_name, _),
-    }) = body.expr(ExprId(idx))
-      && mod_name == &module.name
-    {
-      out.insert(text.to_string());
-    }
-  }
-}
-
 /// Computes the set of intra-module `defun` and `defcap` names transitively
 /// reachable from `@model [(zk)]` functions/caps/steps (or all defs on
 /// `zk-circuit`) without passing through an explicit `(circuit-bound ...)`.
@@ -46,70 +30,42 @@ fn unbounded_zk_reachable(module: &Module, meta: &ModuleMeta, profile: &TargetPr
     return BTreeSet::new();
   }
   let is_zk_circuit = profile.id.as_str() == TargetId::ZK_CIRCUIT;
+  let graph = module.call_graph();
+  let callable = |i: usize| matches!(module.defs[i], Def::Defun(_) | Def::Cap(_));
+  let bounded = |i: usize| {
+    meta
+      .functions
+      .get(module.defs[i].name())
+      .is_some_and(|m| m.circuit_bounds.is_some())
+  };
 
-  let mut call_graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-  let mut def_has_bounds: BTreeMap<String, bool> = BTreeMap::new();
-  let mut queue: VecDeque<String> = VecDeque::new();
-  let mut reachable: BTreeSet<String> = BTreeSet::new();
-
-  for def in &module.defs {
+  let mut queue: VecDeque<usize> = VecDeque::new();
+  for (i, def) in module.defs.iter().enumerate() {
     match def {
-      Def::Defun(d) => {
-        let name = d.spec.name.to_string();
-        let mut callees = BTreeSet::new();
-        collect_body_callees(module, &d.body, &mut callees);
-        call_graph.insert(name.clone(), callees);
-
-        let fn_meta = meta.functions.get(name.as_str());
-        let has_bounds = fn_meta.is_some_and(|m| m.circuit_bounds.is_some());
-        def_has_bounds.insert(name.clone(), has_bounds);
-
-        let is_root = is_zk_circuit || fn_meta.is_some_and(|m| m.is_zk);
-        if is_root && !has_bounds && reachable.insert(name.clone()) {
-          queue.push_back(name);
-        }
-      },
-      Def::Cap(c) => {
-        let name = c.spec.name.to_string();
-        let mut callees = BTreeSet::new();
-        collect_body_callees(module, &c.body, &mut callees);
-        call_graph.insert(name.clone(), callees);
-
-        let fn_meta = meta.functions.get(name.as_str());
-        let has_bounds = fn_meta.is_some_and(|m| m.circuit_bounds.is_some());
-        def_has_bounds.insert(name.clone(), has_bounds);
-
-        let is_root = is_zk_circuit || fn_meta.is_some_and(|m| m.is_zk);
-        if is_root && !has_bounds && reachable.insert(name.clone()) {
-          queue.push_back(name);
+      Def::Defun(_) | Def::Cap(_) => {
+        let is_root = is_zk_circuit || meta.functions.get(def.name()).is_some_and(|m| m.is_zk);
+        if is_root && !bounded(i) {
+          queue.push_back(i);
         }
       },
       Def::Pact(p) => {
         let pact_meta = meta.functions.get(p.spec.name.as_ref());
-        for (i, step) in p.steps.iter().enumerate() {
-          let step_idx = u32::try_from(i).unwrap_or(u32::MAX);
+        for (s, step) in p.steps.iter().enumerate() {
+          let step_idx = u32::try_from(s).unwrap_or(u32::MAX);
           let step_meta = meta.steps.get(&(p.spec.name.to_string(), step_idx));
           let is_root = is_zk_circuit || step_meta.is_some_and(|m| m.is_zk) || pact_meta.is_some_and(|m| m.is_zk);
           let has_bounds = step_meta.is_some_and(|m| m.circuit_bounds.is_some())
             || pact_meta.is_some_and(|m| m.circuit_bounds.is_some());
           if is_root && !has_bounds {
-            let mut step_callees = BTreeSet::new();
-            match step {
-              Step::Plain(b) => collect_body_callees(module, b, &mut step_callees),
-              Step::WithRollback(b, r) => {
-                collect_body_callees(module, b, &mut step_callees);
-                collect_body_callees(module, r, &mut step_callees);
-              },
-              Step::LegacyEntity { body, .. } => collect_body_callees(module, body, &mut step_callees),
-              Step::LegacyEntityWithRollback { body, rollback, .. } => {
-                collect_body_callees(module, body, &mut step_callees);
-                collect_body_callees(module, rollback, &mut step_callees);
-              },
-            }
-            for callee in step_callees {
-              if !def_has_bounds.get(&callee).copied().unwrap_or(false) && reachable.insert(callee.clone()) {
-                queue.push_back(callee);
-              }
+            let bodies: Vec<&Body> = match step {
+              Step::Plain(b) | Step::LegacyEntity { body: b, .. } => vec![b],
+              Step::WithRollback(b, r)
+              | Step::LegacyEntityWithRollback {
+                body: b, rollback: r, ..
+              } => vec![b, r],
+            };
+            for body in bodies {
+              queue.extend(graph.body_callees(body).into_iter().filter(|&c| callable(c)));
             }
           }
         }
@@ -118,25 +74,17 @@ fn unbounded_zk_reachable(module: &Module, meta: &ModuleMeta, profile: &TargetPr
     }
   }
 
-  // Filter out any pact-seeded callee that turned out to have its own
-  // `circuit-bound` (when the pact appeared before the callee in source order).
-  reachable.retain(|name| !def_has_bounds.get(name).copied().unwrap_or(false));
-  queue.retain(|name| reachable.contains(name));
-
+  let mut reachable: BTreeSet<usize> = BTreeSet::new();
   while let Some(curr) = queue.pop_front() {
-    if let Some(callees) = call_graph.get(&curr) {
-      for callee in callees {
-        if call_graph.contains_key(callee)
-          && !def_has_bounds.get(callee).copied().unwrap_or(false)
-          && reachable.insert(callee.clone())
-        {
-          queue.push_back(callee.clone());
-        }
-      }
+    if bounded(curr) || !reachable.insert(curr) {
+      continue;
     }
+    queue.extend(graph.callees(curr).iter().copied().filter(|&c| callable(c)));
   }
-
   reachable
+    .into_iter()
+    .map(|i| module.defs[i].name().to_owned())
+    .collect()
 }
 
 fn validate_body(

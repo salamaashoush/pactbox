@@ -182,6 +182,13 @@ Fixed (commits on `main`):
   (one escaped `\r`, which Pact refuses). `Parse::extended_form` and
   `Tokens::references_module` in `kda-pact-syntax` now answer both
   questions, and `quote_string` beside `string_value` is the one quoter.
+- Call graphs and SCCs existed four times: `lower/scc.rs` (the
+  reference's order), `tarjan_sccs` in `taint.rs`, `cyclic_defun_scc` in
+  the type checker and the graph in `validate.rs`. `Module::call_graph`
+  in `kda-pact-ir` is now the one call graph (`CallGraph::callees`,
+  `body_callees`, and `components` over `lower/scc.rs`, filtered to the
+  definitions a pass cares about); recursion facts, type checking (cached
+  per module), taint summaries and the unbounded-loop check read it.
 
 Remaining, with an estimate each:
 
@@ -194,13 +201,16 @@ Remaining, with an estimate each:
 - The L1 emitter reimplements `lower/sugar.rs` on the syntax tree, a
   second desugarer for the same constructs. The target design prints
   Pact 5 from the lowered IR, so the IR's desugaring is the only one.
-  Three to four days, and it changes the emitted text; it needs the
-  decision below on what L1 accepts first.
-- SCCs and call graphs: `kda-pact-ir/src/lower/scc.rs` (the reference's
-  order), `tarjan_sccs` in `taint.rs`, `cyclic_defun_scc` in
-  `kda-pact-typecheck/src/defs.rs`, and the call graph in `validate.rs`.
-  `Module::recursive_defs` now covers the recursion question; typecheck
-  and taint can share one call graph over the IR. One day.
+  Three to four days, and it changes the emitted text; design review
+  first.
+- `pact build` without `--target` still detects extended syntax and
+  builds it, where `pact check`, `pact run` and `pact test` now take the
+  opt-in; and a library `Repl` given the extended options but no target
+  factory runs extended modules straight on the VM, witnesses and
+  `field` included, without the L1 refusal. Both are decisions.
+- The L1 refusal reads modules only: an interface emitted beside a
+  module (`emit_interface`) prints `field` and `jubjub-point` signatures
+  as `integer` and `object` unchecked. Interfaces need the same check.
 - `kda-pact-repl-targets/src/kadena_l1.rs` (`render_pact_literal`)
   prints values as Pact source to call `init`, where
   `Machine::apply_value_at` would call it with the values. Two hours.
@@ -255,7 +265,7 @@ the chain path never sees the options.
 3. Front-end consolidation: one lowering entry for runtimes and the
    browser, one target check step, detection in `kda-pact-syntax`,
    string quoting: done.
-4. Shared call graph for typecheck, taint and validation. One day.
+4. Done: one call graph for typecheck, taint and validation.
 5. After the L1 decision: L1 as an IR printer, retiring the syntax-tree
    desugarer. Three to four days.
 6. Design, then build: back ends read types from the type checker. Five
