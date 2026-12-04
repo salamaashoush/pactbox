@@ -97,26 +97,14 @@ export function devWalletAdapter(devWallet: DevWallet, options: DevWalletAdapter
 
 export { accountsForDevWallet, prioritizeAccount } from "./accounts.js";
 export {
-  PLAYGROUND_WALLET_CHANNEL,
-  attachDevWalletBridge,
-  playgroundWallet,
-  type BridgeConnectRequest,
-  type BridgeConnection,
-  type BridgeNetworkState,
-  type BridgeSignRequest,
-  type BridgeTransport,
-  type DevWalletBridgeHandle,
-  type DevWalletBridgeOptions,
-  type PlaygroundWalletOptions,
-} from "./bridge.js";
-export { BridgeClient, createTransportPair, type BridgeClientOptions } from "./client.js";
-export {
   createDevWalletProvider,
-  createPlaygroundProvider,
   injectDevWalletProvider,
-  injectPlaygroundProvider,
+  type DevWalletApp,
+  type DevWalletConnectRequest,
+  type DevWalletConnection,
+  type DevWalletNetwork,
+  type DevWalletProvider,
   type DevWalletProviderOptions,
+  type DevWalletSignRequest,
   type InjectDevWalletProviderOptions,
-  type InjectPlaygroundProviderOptions,
-  type PlaygroundProviderOptions,
 } from "./provider.js";

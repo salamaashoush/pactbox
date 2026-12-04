@@ -1,4 +1,4 @@
-import type { DevWallet } from "@pact-toolbox/dev-wallet";
+import { type DevWallet, type Review, TESTNET } from "@pact-toolbox/dev-wallet";
 import {
   type Account,
   type KadenaProvider,
@@ -7,21 +7,369 @@ import {
   type WalletKind,
   announceKadenaProvider,
 } from "@pact-toolbox/wallet";
-import { accountsForDevWallet } from "./accounts.js";
-import type { PlaygroundWalletOptions } from "./bridge.js";
-import { BridgeClient, type BridgeNetworkState, randomBridgeId } from "./client.js";
+import { accountsForDevWallet, prioritizeAccount } from "./accounts.js";
+
+export interface DevWalletNetwork {
+  readonly networkId: string;
+  readonly networkName?: string;
+  readonly urls?: readonly string[];
+  readonly chainId?: number;
+}
+
+/** The page a provider is handed to, as approval prompts name it. */
+export interface DevWalletApp {
+  readonly origin: string;
+  readonly appName?: string;
+}
+
+export interface DevWalletConnectRequest extends DevWalletApp {
+  readonly networkId: string;
+  readonly accounts: readonly Account[];
+}
+
+export interface DevWalletSignRequest extends DevWalletApp {
+  readonly reviews: readonly Review[];
+}
+
+export interface DevWalletConnection extends DevWalletApp {
+  readonly networkId: string;
+  readonly accounts: readonly Account[];
+}
 
 export interface DevWalletProviderOptions {
   /** Network base URLs reported by `kda_getNetwork`. */
   readonly urls?: readonly string[];
   readonly networkName?: string;
+  /** The network the host is on; `kda_getNetwork` reports it until `setNetwork` changes it. */
+  readonly network?: DevWalletNetwork;
+  readonly origin?: string;
+  readonly appName?: string;
+  /** Account label or name listed first to the page. */
+  readonly activeAccount?: string;
+  /**
+   * Asks which accounts the page may see. With it, the page sees and signs
+   * with the chosen accounts only, and nothing before it connects.
+   */
+  readonly onConnectRequest?: (req: DevWalletConnectRequest) => Promise<readonly Account[] | null>;
+  /** Asks before every signature, development accounts on the local network included. */
+  readonly onSignRequest?: (req: DevWalletSignRequest) => Promise<boolean>;
+  readonly onConnectionChange?: (connection: DevWalletConnection | undefined) => void;
+  /** Storage key keeping the page's granted accounts across reloads. */
+  readonly persistKey?: string;
+  /** Storage behind `persistKey`; defaults to `localStorage`. */
+  readonly storage?: Storage | null;
 }
 
-export interface PlaygroundProviderOptions extends Omit<PlaygroundWalletOptions, "id" | "name" | "runtime"> {
-  /** Window listening for bridge replies (defaults to `globalThis.window`). */
-  readonly sourceWindow?: Window;
-  /** Human-readable dApp name forwarded to the host wallet's connect & signing modals. */
-  readonly appName?: string;
+export interface DevWalletProvider extends KadenaProvider {
+  readonly isPactDevWallet: true;
+  /** The page's granted accounts, or `undefined` before it connects. */
+  connection(): DevWalletConnection | undefined;
+  /** Moves the page to another network, dropping accounts the wallet cannot sign for there. */
+  setNetwork(network: DevWalletNetwork): void;
+  /** Lists `account` first when the page was granted it, and tells the page. */
+  setActiveAccount(account: string | undefined): void;
+  dispose(): void;
+}
+
+interface Session {
+  readonly networkId: string;
+  readonly accountOrder: readonly string[];
+}
+
+function readSession(storage: Storage | null, key: string | undefined): Session | undefined {
+  if (storage === null || key === undefined) return undefined;
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as Partial<Session>;
+    if (typeof parsed.networkId !== "string" || !Array.isArray(parsed.accountOrder)) return undefined;
+    return {
+      networkId: parsed.networkId,
+      accountOrder: parsed.accountOrder.filter((a): a is string => typeof a === "string"),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function refusal(devWallet: DevWallet, networkId: string): string {
+  if (networkId === "mainnet01") {
+    return "The development wallet does not sign for mainnet01; connect eckoWALLET or Chainweaver instead.";
+  }
+  if (networkId === TESTNET) {
+    return `Signing for ${TESTNET} is disabled in the development wallet. Turn on testnet signing first.`;
+  }
+  return `Network ${networkId} is not enabled in the development wallet (local network: ${devWallet.localNetwork}).`;
+}
+
+function requestedNetwork(args: { readonly networkId?: string; readonly data?: unknown }): string | undefined {
+  if (typeof args.networkId === "string" && args.networkId.length > 0) return args.networkId;
+  const data = args.data as { networkId?: unknown } | null | undefined;
+  return typeof data?.networkId === "string" && data.networkId.length > 0 ? data.networkId : undefined;
+}
+
+function quicksignPayload(data: unknown): string {
+  const list = (data as { commandSigDatas?: unknown } | null | undefined)?.commandSigDatas;
+  if (!Array.isArray(list)) throw new Error("kda_requestQuickSign requires data.commandSigDatas");
+  return JSON.stringify({ commandSigDatas: list });
+}
+
+function connectResult(accounts: readonly Account[]): object {
+  const first = accounts[0];
+  return {
+    status: "success",
+    accounts,
+    ...(first !== undefined
+      ? { account: { account: first.accountName, publicKey: first.publicKeys[0] ?? "" } }
+      : {}),
+  };
+}
+
+/**
+ * A `DevWallet` as a Kadena browser provider (`window.kadena`, KIP-15
+ * quicksign). One provider serves one page; the host hands it to that page
+ * with `injectDevWalletProvider`. Signing stays in the wallet, where Rust
+ * refuses mainnet and any network not turned on.
+ */
+export function createDevWalletProvider(
+  devWallet: DevWallet,
+  options: DevWalletProviderOptions = {},
+): DevWalletProvider {
+  const gated = options.onConnectRequest !== undefined;
+  const app: DevWalletApp = {
+    origin: options.origin ?? globalThis.location?.origin ?? "local",
+    ...(options.appName !== undefined ? { appName: options.appName } : {}),
+  };
+  const storage: Storage | null =
+    options.persistKey === undefined
+      ? null
+      : options.storage !== undefined
+        ? options.storage
+        : (globalThis.localStorage ?? null);
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  let network = options.network;
+  let activeAccount = options.activeAccount;
+  let session = readSession(storage, options.persistKey);
+  let connected = false;
+
+  function emit(event: string, ...args: unknown[]): void {
+    for (const fn of [...(listeners.get(event) ?? [])]) {
+      try {
+        fn(...args);
+      } catch {
+        // A page's listener throwing must not stop the others.
+      }
+    }
+  }
+
+  function live(networkId: string): readonly Account[] {
+    return prioritizeAccount(accountsForDevWallet(devWallet, networkId), activeAccount);
+  }
+
+  function granted(s: Session): readonly Account[] {
+    const byName = new Map(live(s.networkId).map((a) => [a.accountName, a]));
+    const accounts = s.accountOrder.map((n) => byName.get(n)).filter((a): a is Account => a !== undefined);
+    return prioritizeAccount(accounts, activeAccount);
+  }
+
+  function connection(): DevWalletConnection | undefined {
+    if (!connected || session === undefined) return undefined;
+    return { ...app, networkId: session.networkId, accounts: granted(session) };
+  }
+
+  function saveSession(next: Session | undefined): void {
+    session = next;
+    if (storage !== null && options.persistKey !== undefined) {
+      try {
+        if (next === undefined) storage.removeItem(options.persistKey);
+        else storage.setItem(options.persistKey, JSON.stringify(next));
+      } catch {
+        // Storage may be full or unavailable in a private window.
+      }
+    }
+    options.onConnectionChange?.(connection());
+  }
+
+  function accountsOf(networkId: string): readonly Account[] {
+    if (!connected || session === undefined) return [];
+    return gated ? granted(session) : live(networkId);
+  }
+
+  async function connect(networkId: string): Promise<readonly Account[]> {
+    if (!devWallet.isNetworkAllowed(networkId)) throw new Error(refusal(devWallet, networkId));
+    const available = live(networkId);
+    if (session !== undefined && session.networkId === networkId) {
+      const restored = granted(session);
+      if (restored.length > 0) {
+        connected = true;
+        options.onConnectionChange?.(connection());
+        return restored;
+      }
+    }
+    let chosen = available;
+    if (options.onConnectRequest !== undefined) {
+      const picked = await options.onConnectRequest({ ...app, networkId, accounts: available });
+      const byName = new Map(available.map((a) => [a.accountName, a]));
+      chosen = (picked ?? []).map((a) => byName.get(a.accountName)).filter((a): a is Account => a !== undefined);
+      if (chosen.length === 0) throw new Error("Connection request rejected by user");
+    }
+    connected = true;
+    saveSession({ networkId, accountOrder: chosen.map((a) => a.accountName) });
+    return chosen;
+  }
+
+  async function sign(quicksignJson: string): Promise<string> {
+    if (gated && (!connected || session === undefined)) {
+      throw new Error("Not connected: call kda_connect and approve accounts before signing");
+    }
+    let allowedPublicKeys: Set<string> | undefined;
+    if (gated && session !== undefined) {
+      const names = new Set(session.accountOrder);
+      allowedPublicKeys = new Set(
+        accountsForDevWallet(devWallet, session.networkId)
+          .filter((a) => names.has(a.accountName))
+          .flatMap((a) => a.publicKeys),
+      );
+      for (const rec of await devWallet.records()) {
+        if (names.has(`k:${rec.public}`)) allowedPublicKeys.add(rec.public);
+      }
+    }
+    const onSignRequest = options.onSignRequest;
+    return devWallet.sign(quicksignJson, {
+      ...(allowedPublicKeys !== undefined ? { allowedPublicKeys } : {}),
+      ...(onSignRequest !== undefined
+        ? {
+            requireApproval: true,
+            approver: async (effective, raw) => {
+              if (!(await onSignRequest({ ...app, reviews: raw ?? effective }))) {
+                throw new Error("Signing request rejected by user");
+              }
+              return effective.map(() => true);
+            },
+          }
+        : {}),
+    });
+  }
+
+  function networkInfo(requested: string | undefined): NetworkInfo {
+    const networkId =
+      network?.networkId ?? requested ?? session?.networkId ?? devWallet.localNetwork;
+    return {
+      networkId,
+      networkName: network?.networkName ?? options.networkName ?? networkId,
+      urls: network?.urls ?? options.urls ?? [],
+    };
+  }
+
+  const stopWatching = devWallet.onChange(() => {
+    if (!connected) return;
+    options.onConnectionChange?.(connection());
+    emit("res_accountChange");
+  });
+
+  return {
+    isKadena: true,
+    isPactDevWallet: true,
+    async request<T = unknown>(args: {
+      readonly method: string;
+      readonly networkId?: string;
+      readonly data?: unknown;
+    }): Promise<T> {
+      const requested = requestedNetwork(args);
+      const current = session?.networkId ?? requested ?? network?.networkId ?? devWallet.localNetwork;
+      switch (args.method) {
+        case "kda_connect":
+          return connectResult(await connect(requested ?? current)) as T;
+        case "kda_disconnect":
+          connected = false;
+          saveSession(undefined);
+          emit("res_disconnect");
+          return { status: "success" } as T;
+        case "kda_checkStatus":
+          if (!connected) return { status: "fail", message: "Not connected" } as T;
+          return connectResult(accountsOf(current)) as T;
+        case "kda_requestAccount": {
+          const first = accountsOf(current)[0];
+          if (first === undefined) {
+            return { status: "fail", message: "No accounts available for this network" } as T;
+          }
+          return {
+            status: "success",
+            wallet: { account: first.accountName, publicKey: first.publicKeys[0] ?? "" },
+          } as T;
+        }
+        case "kda_getAccounts":
+          return { status: "success", accounts: accountsOf(current) } as T;
+        case "kda_getNetwork": {
+          const info = networkInfo(requested);
+          return {
+            id: info.networkId,
+            networkId: info.networkId,
+            name: info.networkName,
+            url: info.urls[0] ?? "",
+            urls: info.urls,
+          } as T;
+        }
+        case "kda_requestQuickSign":
+          return JSON.parse(await sign(quicksignPayload(args.data))) as T;
+        default:
+          throw new Error(`Unsupported Kadena provider method: ${args.method}`);
+      }
+    },
+    on(event: string, listener: (...args: unknown[]) => void): void {
+      let set = listeners.get(event);
+      if (set === undefined) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(listener);
+    },
+    off(event: string, listener: (...args: unknown[]) => void): void {
+      listeners.get(event)?.delete(listener);
+    },
+    connection,
+    setNetwork(next: DevWalletNetwork): void {
+      const changed = next.networkId !== (network?.networkId ?? session?.networkId);
+      network = next;
+      if (changed && session !== undefined) {
+        const reachable = new Set(live(next.networkId).map((a) => a.accountName));
+        saveSession({
+          networkId: next.networkId,
+          accountOrder: session.accountOrder.filter((n) => reachable.has(n)),
+        });
+      }
+      emit("res_networkChange", {
+        id: next.networkId,
+        networkId: next.networkId,
+        name: next.networkName ?? next.networkId,
+        url: next.urls?.[0] ?? "",
+        urls: next.urls ?? [],
+        ...(next.chainId !== undefined ? { chainId: String(next.chainId) } : {}),
+      });
+      if (changed && connected) emit("res_accountChange");
+    },
+    setActiveAccount(account: string | undefined): void {
+      activeAccount = account;
+      if (session !== undefined && account !== undefined) {
+        const match = live(session.networkId).find((a) => a.label === account || a.accountName === account);
+        if (match !== undefined && session.accountOrder.includes(match.accountName)) {
+          saveSession({
+            ...session,
+            accountOrder: [match.accountName, ...session.accountOrder.filter((n) => n !== match.accountName)],
+          });
+        }
+      }
+      if (connected) emit("res_accountChange");
+    },
+    dispose(): void {
+      stopWatching();
+      listeners.clear();
+      if (connected) {
+        connected = false;
+        options.onConnectionChange?.(undefined);
+      }
+    },
+  };
 }
 
 export interface InjectDevWalletProviderOptions extends DevWalletProviderOptions {
@@ -35,354 +383,28 @@ export interface InjectDevWalletProviderOptions extends DevWalletProviderOptions
   readonly installGlobal?: boolean;
 }
 
-export interface InjectPlaygroundProviderOptions extends PlaygroundProviderOptions {
-  readonly id?: string;
-  readonly name?: string;
-  readonly icon?: string;
-  readonly rdns?: string;
-  readonly uuid?: string;
-  readonly kind?: WalletKind;
-  readonly targetWindow?: Window;
-  readonly installGlobal?: boolean;
-}
-
-interface ProviderBackend {
-  readonly localNetwork: string;
-  connect(networkId: string): Promise<readonly Account[]>;
-  disconnect?(networkId?: string): Promise<void>;
-  accounts(networkId: string): Promise<readonly Account[]>;
-  network(networkId: string): Promise<NetworkInfo>;
-  signQuicksign(quicksignJson: string): Promise<string>;
-  onChange(
-    listener: (
-      event: "accounts" | "network" | "disconnect",
-      payload?: { readonly network?: BridgeNetworkState },
-    ) => void,
-  ): () => void;
-  dispose?(): void;
-}
-
-interface DisposableKadenaProvider extends KadenaProvider {
-  readonly _dispose?: () => void;
-}
-
-function generateProviderUuid(): string {
-  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function") {
-    return globalThis.crypto.randomUUID();
-  }
-  return randomBridgeId("uuid");
-}
-
-function extractQuicksignPayload(data: unknown): string {
-  if (typeof data === "string") return data;
-  if (data !== null && typeof data === "object") {
-    const rec = data as Record<string, unknown>;
-    const list = rec.commandSigDatas ?? rec.cmdSigDatas;
-    if (Array.isArray(list)) {
-      return JSON.stringify({ commandSigDatas: list });
-    }
-  }
-  throw new Error("kda_requestQuickSign requires data.commandSigDatas");
-}
-
-function buildKadenaProvider(backend: ProviderBackend): DisposableKadenaProvider {
-  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
-  let connectedNetwork: string | undefined;
-  let unsubBackend: (() => void) | undefined;
-
-  function emit(event: string, ...args: unknown[]): void {
-    const set = listeners.get(event);
-    if (set === undefined) return;
-    for (const fn of [...set]) {
-      try {
-        fn(...args);
-      } catch {
-        // Isolate subscriber errors.
-      }
-    }
-  }
-
-  function ensureSubscribed(): void {
-    if (unsubBackend !== undefined) return;
-    unsubBackend = backend.onChange((ev, payload) => {
-      if (ev === "network") {
-        const nextNet = payload?.network;
-        const netId = nextNet?.networkId ?? connectedNetwork ?? backend.localNetwork;
-        if (connectedNetwork !== undefined && nextNet?.networkId) {
-          connectedNetwork = nextNet.networkId;
-        }
-        emit("res_networkChange", {
-          id: netId,
-          networkId: netId,
-          name: nextNet?.networkName ?? netId,
-          url: nextNet?.urls?.[0] ?? "",
-          urls: nextNet?.urls ?? [],
-          ...(nextNet?.chainId !== undefined ? { chainId: String(nextNet.chainId) } : {}),
-        });
-        return;
-      }
-      if (connectedNetwork === undefined) return;
-      if (ev === "accounts") emit("res_accountChange");
-      else if (ev === "disconnect") {
-        connectedNetwork = undefined;
-        emit("res_disconnect");
-      }
-    });
-  }
-
-  return {
-    isKadena: true,
-    isPactDevWallet: true,
-    async request<T = unknown>(args: {
-      readonly method: string;
-      readonly networkId?: string;
-      readonly data?: unknown;
-    }): Promise<T> {
-      const requestedNet =
-        (typeof args.networkId === "string" && args.networkId.length > 0 ? args.networkId : undefined) ??
-        (args.data !== null &&
-        typeof args.data === "object" &&
-        typeof (args.data as { networkId?: unknown }).networkId === "string"
-          ? (args.data as { networkId: string }).networkId
-          : undefined) ??
-        connectedNetwork ??
-        backend.localNetwork;
-
-      switch (args.method) {
-        case "kda_connect": {
-          const accounts = await backend.connect(requestedNet);
-          connectedNetwork = requestedNet;
-          ensureSubscribed();
-          const first = accounts[0];
-          return {
-            status: "success",
-            accounts,
-            ...(first !== undefined
-              ? {
-                  account: {
-                    account: first.accountName,
-                    publicKey: first.publicKeys[0] ?? "",
-                  },
-                }
-              : {}),
-          } as T;
-        }
-        case "kda_disconnect": {
-          const prevNet = connectedNetwork;
-          connectedNetwork = undefined;
-          unsubBackend?.();
-          unsubBackend = undefined;
-          await backend.disconnect?.(prevNet);
-          emit("res_disconnect");
-          return { status: "success" } as T;
-        }
-        case "kda_checkStatus": {
-          if (connectedNetwork === undefined) {
-            return { status: "fail", message: "Not connected" } as T;
-          }
-          const accounts = await backend.accounts(connectedNetwork);
-          const first = accounts[0];
-          return {
-            status: "success",
-            accounts,
-            ...(first !== undefined
-              ? {
-                  account: {
-                    account: first.accountName,
-                    publicKey: first.publicKeys[0] ?? "",
-                  },
-                }
-              : {}),
-          } as T;
-        }
-        case "kda_requestAccount": {
-          const net = connectedNetwork ?? requestedNet;
-          const accounts = await backend.accounts(net);
-          const first = accounts[0];
-          if (first === undefined) {
-            return { status: "fail", message: "No accounts available for this network" } as T;
-          }
-          return {
-            status: "success",
-            wallet: {
-              account: first.accountName,
-              publicKey: first.publicKeys[0] ?? "",
-            },
-          } as T;
-        }
-        case "kda_getAccounts":
-        case "kadena_getAccounts_v2": {
-          const net = connectedNetwork ?? requestedNet;
-          const accounts = await backend.accounts(net);
-          return { status: "success", accounts } as T;
-        }
-        case "kda_getNetwork": {
-          const info = await backend.network(requestedNet);
-          return {
-            id: info.networkId,
-            networkId: info.networkId,
-            name: info.networkName,
-            url: info.urls[0] ?? "",
-            urls: info.urls,
-          } as T;
-        }
-        case "kda_requestQuickSign": {
-          const payload = extractQuicksignPayload(args.data);
-          const raw = await backend.signQuicksign(payload);
-          return JSON.parse(raw) as T;
-        }
-        default:
-          throw new Error(`Unsupported Kadena provider method: ${args.method}`);
-      }
-    },
-    on(event: string, listener: (...args: unknown[]) => void): void {
-      ensureSubscribed();
-      let set = listeners.get(event);
-      if (set === undefined) {
-        set = new Set();
-        listeners.set(event, set);
-      }
-      set.add(listener);
-    },
-    off(event: string, listener: (...args: unknown[]) => void): void {
-      listeners.get(event)?.delete(listener);
-    },
-    _dispose(): void {
-      connectedNetwork = undefined;
-      unsubBackend?.();
-      unsubBackend = undefined;
-      listeners.clear();
-      backend.dispose?.();
-    },
-  };
-}
-
 /**
- * Wraps an in-process `DevWallet` as a standard Kadena browser provider
- * (`isKadena: true`, KIP-15 `kda_requestQuickSign`, `kda_connect`, etc.).
- */
-export function createDevWalletProvider(
-  devWallet: DevWallet,
-  options: DevWalletProviderOptions = {},
-): KadenaProvider {
-  return buildKadenaProvider({
-    localNetwork: devWallet.localNetwork,
-    connect: (networkId) => Promise.resolve(accountsForDevWallet(devWallet, networkId)),
-    accounts: (networkId) => Promise.resolve(accountsForDevWallet(devWallet, networkId)),
-    network: (networkId) =>
-      Promise.resolve({
-        networkName: options.networkName ?? networkId,
-        networkId,
-        urls: options.urls ?? [],
-      }),
-    signQuicksign: (json) => devWallet.sign(json),
-    onChange: (listener) => devWallet.onChange(() => listener("accounts")),
-  });
-}
-
-/**
- * Creates a standard `KadenaProvider` that talks to a host Playground or
- * `pact dev` `DevWallet` through `attachDevWalletBridge`.
- */
-export function createPlaygroundProvider(options: PlaygroundProviderOptions = {}): KadenaProvider {
-  const client = new BridgeClient({
-    ...(options.channel !== undefined ? { channel: options.channel } : {}),
-    ...(options.sourceWindow !== undefined ? { sourceWindow: options.sourceWindow } : {}),
-    ...(options.target !== undefined ? { target: options.target } : {}),
-    ...(options.targetOrigin !== undefined ? { targetOrigin: options.targetOrigin } : {}),
-    ...(options.broadcast !== undefined ? { broadcast: options.broadcast } : {}),
-    ...(options.transport !== undefined ? { transport: options.transport } : {}),
-    ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
-  });
-
-  function resolvedAppName(): string | undefined {
-    if (options.appName) return options.appName;
-    try {
-      const title = options.sourceWindow?.document?.title?.trim();
-      return title && title.length > 0 ? title : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  return buildKadenaProvider({
-    localNetwork: "development",
-    connect: (networkId) => {
-      const appName = resolvedAppName();
-      return client.call<readonly Account[]>(
-        "connect",
-        appName !== undefined ? { networkId, appName } : networkId,
-      );
-    },
-    disconnect: async (networkId) => {
-      const appName = resolvedAppName();
-      try {
-        await client.call(
-          "disconnect",
-          {
-            ...(networkId !== undefined ? { networkId } : {}),
-            ...(appName !== undefined ? { appName } : {}),
-          },
-          1500,
-        );
-      } catch {
-        // Ignore disconnect errors if host bridge is gone.
-      }
-    },
-    accounts: (networkId) => {
-      const appName = resolvedAppName();
-      return client.call<readonly Account[]>(
-        "accounts",
-        appName !== undefined ? { networkId, appName } : networkId,
-      );
-    },
-    network: (networkId) => client.call<NetworkInfo>("network", networkId),
-    signQuicksign: (quicksignJson) => {
-      const appName = resolvedAppName();
-      return client.call<string>(
-        "sign",
-        appName !== undefined ? { quicksignJson, appName } : quicksignJson,
-      );
-    },
-    onChange(listener) {
-      return client.subscribe(listener);
-    },
-    dispose() {
-      client.dispose("Provider detached");
-    },
-  });
-}
-
-function isKadenaProvider(value: DevWallet | KadenaProvider): value is KadenaProvider {
-  return (
-    (value as Partial<KadenaProvider>).isKadena === true &&
-    typeof (value as Partial<KadenaProvider>).request === "function"
-  );
-}
-
-/**
- * Announces an in-process `DevWallet` (or an existing `KadenaProvider`) onto a
- * window using the EIP-6963-style `kadena:announceProvider` /
- * `kadena:requestProvider` handshake, and installs `window.kadena` when no
- * external browser extension already occupies it.
+ * Announces a development wallet provider on a window through the
+ * `kadena:announceProvider` / `kadena:requestProvider` handshake, and sets
+ * `window.kadena` when no extension holds it. Pass a `DevWallet` to serve it
+ * with `options`, or a provider the host already made.
  */
 export function injectDevWalletProvider(
-  source: DevWallet | KadenaProvider,
+  source: DevWallet | DevWalletProvider,
   options: InjectDevWalletProviderOptions = {},
 ): () => void {
-  const provider: DisposableKadenaProvider = isKadenaProvider(source)
-    ? (source as DisposableKadenaProvider)
-    : createDevWalletProvider(source, options);
+  const provider =
+    "request" in source ? source : createDevWalletProvider(source, options);
   const id = options.id ?? "dev";
   const info: KadenaProviderInfo = {
-    uuid: options.uuid ?? generateProviderUuid(),
+    uuid: options.uuid ?? globalThis.crypto.randomUUID(),
     id,
     name: options.name ?? "Development wallet",
     ...(options.icon !== undefined ? { icon: options.icon } : {}),
     rdns: options.rdns ?? `io.kadena.pact-toolbox.${id}`,
     kind: options.kind ?? "embedded",
   };
-  const detachAnnounce = announceKadenaProvider(
+  const detach = announceKadenaProvider(
     { info, provider },
     {
       ...(options.targetWindow !== undefined ? { targetWindow: options.targetWindow } : {}),
@@ -390,29 +412,7 @@ export function injectDevWalletProvider(
     },
   );
   return () => {
-    detachAnnounce();
-    provider._dispose?.();
+    detach();
+    provider.dispose();
   };
-}
-
-/**
- * Announces the bridged Playground Dev Wallet onto `targetWindow` using the
- * standard `kadena:announceProvider` / `window.kadena` protocol.
- */
-export function injectPlaygroundProvider(options: InjectPlaygroundProviderOptions = {}): () => void {
-  const sourceWindow = options.sourceWindow ?? options.targetWindow;
-  const provider = createPlaygroundProvider({
-    ...options,
-    ...(sourceWindow !== undefined ? { sourceWindow } : {}),
-  });
-  return injectDevWalletProvider(provider, {
-    id: options.id ?? "playground",
-    name: options.name ?? "Playground Dev Wallet",
-    ...(options.icon !== undefined ? { icon: options.icon } : {}),
-    rdns: options.rdns ?? "io.kadena.playground",
-    ...(options.uuid !== undefined ? { uuid: options.uuid } : {}),
-    kind: options.kind ?? "embedded",
-    ...(options.targetWindow !== undefined ? { targetWindow: options.targetWindow } : {}),
-    installGlobal: options.installGlobal ?? true,
-  });
 }

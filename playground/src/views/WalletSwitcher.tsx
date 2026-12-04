@@ -16,7 +16,7 @@ import {
   type HeldKey,
   type StoredRecord,
 } from "@pact-toolbox/dev-wallet";
-import type { BridgeConnection } from "@pact-toolbox/wallet-dev";
+import type { DevWalletConnection } from "@pact-toolbox/wallet-dev";
 import { FUND_AMOUNT } from "@pact-toolbox/wallet-ui";
 
 import type { ExternalWalletId, ExternalWalletSession } from "../pact/external-wallet.ts";
@@ -39,7 +39,7 @@ export interface WalletSwitcherProps {
   onSelectAccount: (name: string) => void;
   onOpenWalletPanel: () => void;
   /** External / preview dApps currently connected via the Kadena wallet protocol. */
-  connectedApps?: readonly BridgeConnection[];
+  connectedApps?: readonly DevWalletConnection[];
   /** Whether external wallets (eckoWALLET / Chainweaver) can be connected on this target. */
   allowExternalWallet?: boolean;
   /** Connected external wallet (eckoWALLET / Chainweaver) for real-network signing. */

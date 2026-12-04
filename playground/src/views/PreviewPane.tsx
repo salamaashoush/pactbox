@@ -37,7 +37,8 @@ export interface PreviewPaneProps {
   readonly namespace: string | null;
   readonly accounts: readonly DevAccount[];
   readonly bridge: PreviewSessionBridge;
-  readonly walletBridge?: WalletDevMod.DevWalletBridgeHandle;
+  /** Announces the playground's wallet in a preview window; returns the detach. */
+  readonly injectWallet?: (targetWindow: Window) => () => void;
   readonly onChainMutated?: () => void;
   readonly onRemoteSend?: (chain: number, body: string, sendResult: Record<string, unknown>) => void;
   readonly onDeploy?: () => void;
@@ -346,9 +347,6 @@ export function PreviewPane(props: PreviewPaneProps) {
     };
     const patchedWalletDev: typeof WalletDevMod = {
       ...WalletDevMod,
-      playgroundWallet(opts) {
-        return WalletDevMod.playgroundWallet({ runtime: patchedWasm, ...opts });
-      },
       devWalletAdapter(dw, opts) {
         return WalletDevMod.devWalletAdapter(dw, { runtime: patchedWasm, ...opts });
       },
@@ -370,29 +368,7 @@ export function PreviewPane(props: PreviewPaneProps) {
       walletEcko: patchedWalletEcko,
       walletChainweaver: WalletChainweaverMod,
       devWallet: DevWalletMod,
-      injectProviderInto: (targetWindow: Window) => {
-        // Never inject Playground Dev Wallet on mainnet01 (mainnet requires an external wallet).
-        if (props.networkId === "mainnet01" || props.walletBridge === undefined) {
-          return () => {};
-        }
-        const pair = WalletDevMod.createTransportPair();
-        const detachPeer = props.walletBridge.attachPeer(pair.host, "preview");
-        const detachProvider = WalletDevMod.injectPlaygroundProvider({
-          targetWindow,
-          appName: props.projectName,
-          transport: pair.client,
-          id: "playground",
-          name: "Playground Dev Wallet",
-          rdns: "io.kadena.playground",
-          installGlobal: true,
-        });
-        return () => {
-          detachProvider();
-          detachPeer();
-          pair.host.close?.();
-          pair.client.close?.();
-        };
-      },
+      injectProviderInto: (targetWindow: Window) => props.injectWallet?.(targetWindow) ?? (() => {}),
       getVirtualNetwork: () => {
         const bindings: Record<string, string> = {};
         if (props.namespace) {
@@ -502,7 +478,7 @@ export function PreviewPane(props: PreviewPaneProps) {
       (code) =>
         typeof code === "string" &&
         !code.includes("@pact-toolbox/wallet-ui") &&
-        (code.includes("Choose a wallet") || code.includes("playgroundWallet()")),
+        code.includes("Choose a wallet"),
     );
   };
 

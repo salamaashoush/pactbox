@@ -167,7 +167,13 @@ import { PreviewPane } from "./views/PreviewPane.tsx";
 import { ProjectDialog, type ProjectTemplate } from "./views/ProjectDialog.tsx";
 import { WalletSwitcher } from "./views/WalletSwitcher.tsx";
 import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
-import { type BridgeConnection, attachDevWalletBridge } from "@pact-toolbox/wallet-dev";
+import {
+  type DevWalletConnection,
+  type DevWalletProvider,
+  type DevWalletSignRequest,
+  createDevWalletProvider,
+  injectDevWalletProvider,
+} from "@pact-toolbox/wallet-dev";
 import {
   FUND_AMOUNT,
   WalletView,
@@ -446,7 +452,16 @@ function Playground() {
   const wallet = new DevWallet();
   wallet.onApproval(approveSigning);
   wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
-  const [connectedApps, setConnectedApps] = createSignal<readonly BridgeConnection[]>([]);
+  const [connectedApps, setConnectedApps] = createSignal<readonly DevWalletConnection[]>([]);
+  const walletProviders = new Set<DevWalletProvider>();
+  const refreshConnectedApps = (): void => {
+    setConnectedApps(
+      [...walletProviders].flatMap((p) => {
+        const connection = p.connection();
+        return connection === undefined ? [] : [connection];
+      }),
+    );
+  };
   const [autoApproveDevTxs, setAutoApproveDevTxs] = createSignal(
     (() => {
       try {
@@ -456,95 +471,113 @@ function Playground() {
       }
     })(),
   );
-  const walletBridge = attachDevWalletBridge(wallet, {
-    walletName: "Playground Dev Wallet",
-    persistKey: "pact-playground:wallet-sessions",
-    onConnectRequest: async (req) => {
-      const chosen = await requestConnection({
-        ...req,
-        appName: req.appName ?? projectName(),
-        preferredAccount: account(),
-      });
-      if (chosen !== null && chosen.length > 0) {
-        toast.success(`Connected ${req.appName ?? projectName()} to Playground Dev Wallet`);
-      }
-      return chosen;
-    },
-    onSignRequest: async (req) => {
-      if (autoApproveDevTxs() && req.reviews.every((r) => r.verdict === "silent")) {
-        return true;
-      }
-      const first = req.reviews[0];
-      let senderLabel: string | undefined;
-      let senderBalance: string | null | undefined;
-      let onFundSender: (() => Promise<string | null>) | undefined;
-      if (first !== undefined) {
-        const matched = signers().find(
-          (s) => s.account === first.sender || s.name === first.sender,
-        );
-        senderLabel =
-          matched?.name ??
-          first.signers.find((s: { readonly held: string | null }) => s.held !== null)?.held ??
-          undefined;
-        const chainNum = Number.parseInt(first.chain, 10);
-        if (Number.isFinite(chainNum)) {
-          try {
-            const read = await readOn(
+  /**
+   * Hands a preview page its own provider over the playground's wallet. The
+   * page is same-origin, so the provider object goes into its window directly.
+   */
+  function injectPreviewWallet(targetWindow: Window, appName: string): () => void {
+    if (activeNetworkId() === "mainnet01") return () => {};
+    const provider = createDevWalletProvider(wallet, {
+      origin: "preview",
+      appName,
+      persistKey: `pact-playground:wallet-session:${appName}`,
+      network: walletNetworkOf(target(), chain()),
+      activeAccount: account(),
+      onConnectRequest: async (req) => {
+        const chosen = await requestConnection({ ...req, preferredAccount: account() });
+        if (chosen !== null && chosen.length > 0) {
+          toast.success(`Connected ${appName} to Playground Dev Wallet`);
+        }
+        return chosen;
+      },
+      onSignRequest: approvePreviewSigning,
+      onConnectionChange: refreshConnectedApps,
+    });
+    walletProviders.add(provider);
+    const detach = injectDevWalletProvider(provider, {
+      targetWindow,
+      id: "playground",
+      name: "Playground Dev Wallet",
+      rdns: "io.kadena.playground",
+    });
+    return () => {
+      detach();
+      walletProviders.delete(provider);
+      refreshConnectedApps();
+    };
+  }
+
+  async function approvePreviewSigning(req: DevWalletSignRequest): Promise<boolean> {
+    if (autoApproveDevTxs() && req.reviews.every((r) => r.verdict === "silent")) {
+      return true;
+    }
+    const first = req.reviews[0];
+    let senderLabel: string | undefined;
+    let senderBalance: string | null | undefined;
+    let onFundSender: (() => Promise<string | null>) | undefined;
+    if (first !== undefined) {
+      const matched = signers().find(
+        (s) => s.account === first.sender || s.name === first.sender,
+      );
+      senderLabel =
+        matched?.name ??
+        first.signers.find((s: { readonly held: string | null }) => s.held !== null)?.held ??
+        undefined;
+      const chainNum = Number.parseInt(first.chain, 10);
+      if (Number.isFinite(chainNum)) {
+        try {
+          const read = await readOn(
+            chainNum,
+            `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
+          );
+          const raw =
+            "result" in read &&
+            (read.result as { status?: string }).status === "success"
+              ? (read.result as { data?: unknown }).data
+              : "";
+          senderBalance = typeof raw === "string" && raw.length > 0 ? raw : null;
+        } catch {
+          senderBalance = undefined;
+        }
+        const fundPubKey =
+          matched?.public ??
+          (first.sender.startsWith("k:") ? first.sender.slice(2) : undefined);
+        if (fundPubKey && faucetFn() !== undefined) {
+          onFundSender = async () => {
+            await fundFromFaucet(first.sender, fundPubKey, chainNum);
+            const after = await readOn(
               chainNum,
               `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
             );
-            const raw =
-              "result" in read &&
-              (read.result as { status?: string }).status === "success"
-                ? (read.result as { data?: unknown }).data
-                : "";
-            senderBalance = typeof raw === "string" && raw.length > 0 ? raw : null;
-          } catch {
-            senderBalance = undefined;
-          }
-          const fundPubKey =
-            matched?.public ??
-            (first.sender.startsWith("k:") ? first.sender.slice(2) : undefined);
-          if (fundPubKey && faucetFn() !== undefined) {
-            onFundSender = async () => {
-              await fundFromFaucet(first.sender, fundPubKey, chainNum);
-              const after = await readOn(
-                chainNum,
-                `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
-              );
-              const val =
-                "result" in after &&
-                (after.result as { status?: string }).status === "success"
-                  ? (after.result as { data?: unknown }).data
-                  : "20.0";
-              return typeof val === "string" && val.length > 0 ? val : "20.0";
-            };
-          }
+            const val =
+              "result" in after &&
+              (after.result as { status?: string }).status === "success"
+                ? (after.result as { data?: unknown }).data
+                : "20.0";
+            return typeof val === "string" && val.length > 0 ? val : "20.0";
+          };
         }
       }
-      const res = await approveExternalSigning({
-        origin: req.origin,
-        appName: req.appName ?? projectName(),
-        reviews: req.reviews,
-        senderLabel,
-        senderBalance,
-        onFundSender,
-      });
-      if (res.autoApprove) {
-        setAutoApproveDevTxs(true);
-        try {
-          sessionStorage.setItem("pact-playground:auto-approve", "1");
-        } catch {
-          // ignore
-        }
+    }
+    const res = await approveExternalSigning({
+      origin: req.origin,
+      appName: req.appName ?? projectName(),
+      reviews: req.reviews,
+      senderLabel,
+      senderBalance,
+      onFundSender,
+    });
+    if (res.autoApprove) {
+      setAutoApproveDevTxs(true);
+      try {
+        sessionStorage.setItem("pact-playground:auto-approve", "1");
+      } catch {
+        // ignore
       }
-      return res.approved;
-    },
-    onConnectionsChange: (list) => setConnectedApps(list),
-  });
-  onCleanup(() => {
-    walletBridge();
-  });
+    }
+    return res.approved;
+  }
+
   /** The wallet's own keys it holds open, which sign beside the development accounts. */
   const [walletKeys, setWalletKeys] = createSignal<readonly HeldKey[]>([]);
   /** Optional connected external wallet (eckoWALLET / Chainweaver) for real-network signing. */
@@ -2316,7 +2349,7 @@ function Playground() {
     return current !== undefined && "chains" in current ? current.chains : [];
   };
 
-  function bridgeNetworkOf(t: Target, ch: number) {
+  function walletNetworkOf(t: Target, ch: number) {
     if (t.kind === "local") {
       return {
         networkId: "development",
@@ -2344,12 +2377,12 @@ function Playground() {
 
   function selectChain(nextChain: number): void {
     setChain(nextChain);
-    walletBridge.notifyNetworkChange(bridgeNetworkOf(target(), nextChain));
+    for (const p of walletProviders) p.setNetwork(walletNetworkOf(target(), nextChain));
   }
 
   function selectAccount(nextAccount: string): void {
     setAccount(nextAccount);
-    walletBridge.notifyAccountChange(nextAccount);
+    for (const p of walletProviders) p.setActiveAccount(nextAccount);
   }
 
   const activeNetworkId = (): string => {
@@ -2453,7 +2486,7 @@ function Playground() {
     }
     setNetworkVersion(networkVersion() + 1);
     setLedger(ledger() + 1);
-    walletBridge.notifyNetworkChange(bridgeNetworkOf(next, nextChain));
+    for (const p of walletProviders) p.setNetwork(walletNetworkOf(next, nextChain));
   }
 
   function selectDeployNetwork(name: string): void {
@@ -4096,7 +4129,7 @@ function Playground() {
                             return projectName();
                           })()}
                           accounts={target().kind === "local" ? accounts() : []}
-                          walletBridge={walletBridge}
+                          injectWallet={(targetWindow) => injectPreviewWallet(targetWindow, projectName())}
                           bridge={createLocalPactBridge(session, {
                             networkId: activeNetworkScope(untrack(target)),
                             onRecord: record,

@@ -170,18 +170,9 @@ const SDK_BRIDGES: Readonly<Record<string, string>> = {
   `,
   "@pact-toolbox/wallet-dev": `
     const m = window.parent.__PACT_PREVIEW_SDK__.walletDev;
-    export const {
-      PLAYGROUND_WALLET_CHANNEL,
-      attachDevWalletBridge,
-      createDevWalletProvider,
-      createPlaygroundProvider,
-      devWalletAdapter,
-      playgroundWallet,
-    } = m;
+    export const { accountsForDevWallet, createDevWalletProvider, devWalletAdapter, prioritizeAccount } = m;
     export const injectDevWalletProvider = (source, opts = {}) =>
       m.injectDevWalletProvider(source, { targetWindow: window, ...opts });
-    export const injectPlaygroundProvider = (opts = {}) =>
-      m.injectPlaygroundProvider({ targetWindow: window, ...opts });
   `,
   "@pact-toolbox/wallet-ecko": `
     const m = window.parent.__PACT_PREVIEW_SDK__.walletEcko;

@@ -6,11 +6,9 @@ import { pathToFileURL } from "node:url";
 import { DevWallet, TESTNET, inlineBackend, memoryStore, workerBackend } from "@pact-toolbox/dev-wallet";
 import { WalletRegistry } from "@pact-toolbox/wallet";
 import {
-  attachDevWalletBridge,
+  createDevWalletProvider,
   devWalletAdapter,
   injectDevWalletProvider,
-  injectPlaygroundProvider,
-  playgroundWallet,
 } from "@pact-toolbox/wallet-dev";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
 
@@ -251,7 +249,7 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     wallet3.destroy();
   });
 
-  it("bridges DevWallet across contexts via attachDevWalletBridge and playgroundWallet()", async () => {
+  it("serves a DevWallet to another page through its injected window.kadena", async () => {
     const devKey = runtime.keygen();
     const localNet = runtime.network("development", { url: "http://127.0.0.1:1848", local: true });
     const hostWallet = new DevWallet({
@@ -269,54 +267,34 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
       },
     ]);
 
-    // Paired in-memory BridgeTransport simulating iframe <-> host window postMessage.
-    const hostListeners = new Set();
-    const clientListeners = new Set();
-    const hostTransport = {
-      postMessage(msg) {
-        for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
-      },
-      onMessage(fn) {
-        hostListeners.add(fn);
-        return () => hostListeners.delete(fn);
-      },
-    };
-    const clientTransport = {
-      postMessage(msg) {
-        for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
-      },
-      onMessage(fn) {
-        clientListeners.add(fn);
-        return () => clientListeners.delete(fn);
-      },
-    };
-
-    const detach = attachDevWalletBridge(hostWallet, {
-      transport: hostTransport,
+    // The page is another window (a preview iframe); the host hands it its provider.
+    const pageWin = new EventTarget();
+    const detach = injectDevWalletProvider(hostWallet, {
+      targetWindow: pageWin,
       urls: [localNet.url],
-      walletName: "Test Playground Wallet",
+      id: "playground",
+      name: "Test Playground Wallet",
     });
-    const clientWallet = playgroundWallet({
-      transport: clientTransport,
-      runtime,
-    });
+    const registry = new WalletRegistry([], { storage: null, runtime, targetWindow: pageWin });
+    const detected = await registry.detect();
+    assert.equal(detected.find((d) => d.wallet.id === "playground")?.available, true);
 
-    assert.equal(await clientWallet.detect(), true);
-    const accounts = await clientWallet.connect("development");
+    const accounts = await registry.connect("playground", "development");
     assert.equal(accounts.length, 1);
     assert.equal(accounts[0].accountName, `k:${devKey.publicKey}`);
     assert.equal(accounts[0].label, "alice");
+    const clientWallet = registry.active;
 
     const net = await clientWallet.network();
     assert.equal(net.networkId, "development");
     assert.deepEqual(net.urls, [localNet.url]);
 
-    // Sign a command through the bridge and verify signature in Rust.
+    // Sign a command through the provider and verify the signature in Rust.
     const cmd = cmdFor(devKey.publicKey, localNet);
     const [signed] = await clientWallet.sign([cmd]);
     assert.equal(runtime.isSigned(signed), true);
 
-    // Account change events propagate across the bridge.
+    // Account changes in the wallet reach the page.
     let changeEvents = 0;
     const off = clientWallet.on("accounts", () => {
       changeEvents++;
@@ -329,7 +307,9 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
 
     off();
     await clientWallet.disconnect();
+    registry.dispose();
     detach();
+    assert.equal(pageWin.kadena, undefined);
     hostWallet.destroy();
   });
 
@@ -395,33 +375,13 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     const net = await fakeWin.kadena.request({ method: "kda_getNetwork" });
     assert.equal(net.networkId, "development");
 
-    // 6. Bridged Playground provider works over transport + kadena:announceProvider.
-    const hostListeners = new Set();
-    const clientListeners = new Set();
-    const detachBridge = attachDevWalletBridge(wallet, {
-      transport: {
-        postMessage(msg) {
-          for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
-        },
-        onMessage(fn) {
-          hostListeners.add(fn);
-          return () => hostListeners.delete(fn);
-        },
-      },
-      urls: [localNet.url],
-    });
+    // 6. A second page gets its own provider from the same wallet.
     const iframeWin = new EventTarget();
-    const detachPg = injectPlaygroundProvider({
+    const detachPg = injectDevWalletProvider(wallet, {
       targetWindow: iframeWin,
-      transport: {
-        postMessage(msg) {
-          for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
-        },
-        onMessage(fn) {
-          clientListeners.add(fn);
-          return () => clientListeners.delete(fn);
-        },
-      },
+      urls: [localNet.url],
+      id: "playground",
+      name: "Playground Dev Wallet",
     });
     const iframeRegistry = new WalletRegistry([], {
       storage: null,
@@ -435,7 +395,6 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
 
     iframeRegistry.dispose();
     detachPg();
-    detachBridge();
     registry.dispose();
     detach();
     assert.equal(fakeWin.kadena, undefined);
@@ -456,24 +415,17 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
       { name: "bob", account: `k:${bob.publicKey}`, public: bob.publicKey, secret: bob.secretKey },
     ]);
 
-    const hostListeners = new Set();
-    const clientListeners = new Set();
     let allowConnect = false;
     let allowSign = false;
-    let lastConnections = [];
+    let lastConnection;
     let connectRequests = 0;
     let signRequests = 0;
 
-    const detachBridge = attachDevWalletBridge(wallet, {
-      transport: {
-        postMessage(msg) {
-          for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
-        },
-        onMessage(fn) {
-          hostListeners.add(fn);
-          return () => hostListeners.delete(fn);
-        },
-      },
+    const iframeWin = new EventTarget();
+    const detachPg = injectDevWalletProvider(wallet, {
+      targetWindow: iframeWin,
+      id: "playground",
+      appName: "demo-dapp",
       onConnectRequest: async (req) => {
         connectRequests++;
         assert.equal(req.appName, "demo-dapp");
@@ -486,23 +438,8 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
         assert.equal(req.reviews.length, 1);
         return allowSign;
       },
-      onConnectionsChange: (conns) => {
-        lastConnections = conns;
-      },
-    });
-
-    const iframeWin = new EventTarget();
-    const detachPg = injectPlaygroundProvider({
-      targetWindow: iframeWin,
-      appName: "demo-dapp",
-      transport: {
-        postMessage(msg) {
-          for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
-        },
-        onMessage(fn) {
-          clientListeners.add(fn);
-          return () => clientListeners.delete(fn);
-        },
+      onConnectionChange: (connection) => {
+        lastConnection = connection;
       },
     });
 
@@ -511,7 +448,7 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     // 1. Rejected connection throws cleanly and leaves no session.
     await assert.rejects(() => reg.connect("playground", "development"), /rejected/i);
     assert.equal(connectRequests, 1);
-    assert.equal(lastConnections.length, 0);
+    assert.equal(lastConnection, undefined);
 
     // 2. Approved connection exposes only the chosen account (bob).
     allowConnect = true;
@@ -519,7 +456,7 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     assert.equal(connectRequests, 2);
     assert.equal(accounts.length, 1);
     assert.equal(accounts[0].label, "bob");
-    assert.equal(lastConnections.length, 1);
+    assert.deepEqual(lastConnection?.accounts.map((a) => a.label), ["bob"]);
 
     // 3. Rejected signing refuses without signing.
     const cmd = cmdFor(bob.publicKey, localNet);
@@ -532,13 +469,12 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     assert.equal(signRequests, 2);
     assert.equal(runtime.isSigned(signed), true);
 
-    // 5. Disconnect notifies host bridge.
+    // 5. Disconnect reaches the host.
     await reg.disconnect();
-    assert.equal(lastConnections.length, 0);
+    assert.equal(lastConnection, undefined);
 
     reg.dispose();
     detachPg();
-    detachBridge();
     wallet.destroy();
   });
 
@@ -556,36 +492,12 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
       { name: "bob", public: bob.publicKey, secret: bob.secretKey, account: `k:${bob.publicKey}` },
     ]);
 
-    const hostListeners = new Set();
-    const clientListeners = new Set();
-    const bridge = attachDevWalletBridge(wallet, {
-      broadcast: false,
-      transport: {
-        postMessage(msg) {
-          for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
-        },
-        onMessage(fn) {
-          hostListeners.add(fn);
-          return () => hostListeners.delete(fn);
-        },
-      },
+    const iframeWin = new EventTarget();
+    const provider = createDevWalletProvider(wallet, {
+      appName: "sync-dapp",
       onConnectRequest: async (req) => req.accounts,
     });
-
-    const iframeWin = new EventTarget();
-    const detachPg = injectPlaygroundProvider({
-      targetWindow: iframeWin,
-      appName: "sync-dapp",
-      transport: {
-        postMessage(msg) {
-          for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
-        },
-        onMessage(fn) {
-          clientListeners.add(fn);
-          return () => clientListeners.delete(fn);
-        },
-      },
-    });
+    const detachPg = injectDevWalletProvider(provider, { targetWindow: iframeWin, id: "playground" });
 
     const reg = new WalletRegistry([], { storage: null, runtime, targetWindow: iframeWin });
     const initial = await reg.connect("playground", "development");
@@ -601,7 +513,7 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     reg.active.on("accounts", () => regAccountEvents++);
 
     // Switching active account on host promotes bob to index 0 and fires res_accountChange.
-    bridge.notifyAccountChange("bob");
+    provider.setActiveAccount("bob");
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(accountEvents, 1);
     assert.ok(regAccountEvents >= 1);
@@ -610,7 +522,7 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     assert.equal(reg.accounts[0].label, "bob");
 
     // Switching network on host fires res_networkChange with the new networkId and chainId.
-    bridge.notifyNetworkChange({
+    provider.setNetwork({
       networkId: "testnet06",
       networkName: "Testnet (testnet06)",
       urls: ["https://api.testnet.chainweb.com"],
@@ -626,7 +538,6 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
 
     reg.dispose();
     detachPg();
-    bridge();
     wallet.destroy();
   });
 
@@ -641,51 +552,30 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     assert.equal(wallet.isNetworkAllowed("fast-devnet"), true);
     assert.equal(wallet.isNetworkAllowed("mainnet01"), false);
 
-    // Bridge exposes unlocked user keys on allowed custom network IDs and rejects disallowed networks.
-    const hostListeners = new Set();
-    const clientListeners = new Set();
-    const bridge = attachDevWalletBridge(wallet, {
-      broadcast: false,
-      transport: {
-        postMessage: (msg) => {
-          for (const fn of [...clientListeners]) fn(msg);
-        },
-        onMessage: (fn) => {
-          hostListeners.add(fn);
-          return () => hostListeners.delete(fn);
-        },
-      },
-    });
-    const pg = playgroundWallet({
-      runtime,
-      broadcast: false,
-      transport: {
-        postMessage: (msg) => {
-          for (const fn of [...hostListeners]) fn(msg);
-        },
-        onMessage: (fn) => {
-          clientListeners.add(fn);
-          return () => clientListeners.delete(fn);
-        },
-      },
-    });
+    // The provider exposes unlocked user keys on allowed custom network IDs and rejects disallowed networks.
+    const pageWin = new EventTarget();
+    const detach = injectDevWalletProvider(wallet, { targetWindow: pageWin });
+    const pg = new WalletRegistry([], { storage: null, runtime, targetWindow: pageWin });
+    await pg.detect();
+    const dev = pg.get("dev");
 
-    const customAccounts = await pg.connect("fast-devnet");
+    const customAccounts = await dev.connect("fast-devnet");
     assert.equal(customAccounts.length, 1);
     assert.equal(customAccounts[0].accountName, `k:${rec.public}`);
     assert.equal(customAccounts[0].networkId, "fast-devnet");
 
-    await assert.rejects(() => pg.connect("mainnet01"), /does not sign for mainnet01/);
-    await assert.rejects(() => pg.connect(TESTNET), /Signing for testnet06 is disabled/);
+    await assert.rejects(() => dev.connect("mainnet01"), /does not sign for mainnet01/);
+    await assert.rejects(() => dev.connect(TESTNET), /Signing for testnet06 is disabled/);
 
     // Lock preserves allowed custom networks when re-initializing worker.
     await wallet.lock();
     assert.equal(wallet.isNetworkAllowed("fast-devnet"), true);
     await wallet.unlock("ops", "pass");
-    const afterLock = await pg.connect("fast-devnet");
+    const afterLock = await dev.connect("fast-devnet");
     assert.equal(afterLock.length, 1);
 
-    bridge();
+    pg.dispose();
+    detach();
     wallet.destroy();
   });
 
@@ -723,11 +613,11 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
       /cancelled|locked/i,
     );
 
-    // 4. Bridge enforces session auth on accounts & sign, scopes keys to approved accounts,
+    // 4. The provider enforces session auth on accounts & sign, scopes keys to approved accounts,
     //    never leaks unshared accounts on notifyAccountChange, and unlocks sealed keys with a single prompt.
     let unlockCalls = 0;
     let walletApprovalCalls = 0;
-    let bridgeSignCalls = 0;
+    let providerSignCalls = 0;
     wallet.onUnlockRequest(async (names) => {
       unlockCalls++;
       for (const n of names) await wallet.unlock(n, "vault-pass");
@@ -738,43 +628,30 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
       return reviews.map(() => true);
     });
 
-    const hostListeners = new Set();
-    const clientListeners = new Set();
-    const bridge = attachDevWalletBridge(wallet, {
-      broadcast: false,
-      transport: {
-        postMessage(msg) {
-          for (const fn of [...clientListeners]) queueMicrotask(() => fn(msg));
-        },
-        onMessage(fn) {
-          hostListeners.add(fn);
-          return () => hostListeners.delete(fn);
-        },
-      },
+    const provider = createDevWalletProvider(wallet, {
       onConnectRequest: async (req) => req.accounts.filter((a) => a.label === "bob" || a.label === "vault"),
       onSignRequest: async () => {
-        bridgeSignCalls++;
+        providerSignCalls++;
         return true;
       },
     });
-    const pg = playgroundWallet({
-      runtime,
-      broadcast: false,
-      transport: {
-        postMessage(msg) {
-          for (const fn of [...hostListeners]) queueMicrotask(() => fn(msg));
-        },
-        onMessage(fn) {
-          clientListeners.add(fn);
-          return () => clientListeners.delete(fn);
-        },
-      },
-    });
+    const pageWin = new EventTarget();
+    const detach = injectDevWalletProvider(provider, { targetWindow: pageWin });
+    const registry = new WalletRegistry([], { storage: null, runtime, targetWindow: pageWin });
+    await registry.detect();
+    const pg = registry.get("dev");
 
-    // Unconnected peer cannot sign.
-    await assert.rejects(() => pg.sign([aliceCmd]), /not connected/i);
+    // An unconnected page cannot sign.
+    await assert.rejects(
+      () =>
+        provider.request({
+          method: "kda_requestQuickSign",
+          data: runtime.quicksignRequest([aliceCmd], "kip15"),
+        }),
+      /not connected/i,
+    );
 
-    // Unlock vault briefly so user approves [bob, vault], then lock vault again to test bridge inline unlock.
+    // Unlock vault briefly so user approves [bob, vault], then lock vault again to test inline unlock.
     await wallet.unlock("vault", "vault-pass");
     const approved = await pg.connect("development");
     assert.deepEqual(approved.map((a) => a.label).sort(), ["bob", "vault"]);
@@ -783,26 +660,27 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     await assert.rejects(() => pg.sign([aliceCmd]), /not shared/i);
 
     // Host switching active account to unapproved `alice` MUST NOT add `alice` to session accounts.
-    bridge.notifyAccountChange("alice");
+    provider.setActiveAccount("alice");
     await new Promise((r) => setTimeout(r, 20));
     const afterSwitch = await pg.accounts();
     assert.equal(afterSwitch.some((a) => a.label === "alice"), false);
 
-    // Lock vault; signing vaultCmd over the bridge unlocks it AND prompts ONLY onSignRequest (never double-prompts wallet.onApproval).
+    // Lock vault; signing vaultCmd through the provider unlocks it AND prompts ONLY onSignRequest (never double-prompts wallet.onApproval).
     await wallet.lock();
     const [signedVault] = await pg.sign([vaultCmd]);
     assert.equal(runtime.isSigned(signedVault), true);
     assert.equal(unlockCalls, 1);
-    assert.equal(bridgeSignCalls, 1);
+    assert.equal(providerSignCalls, 1);
     assert.equal(walletApprovalCalls, 0);
 
     // Switching to mainnet01 empties approved accounts instead of carrying over development accounts.
-    bridge.notifyNetworkChange({ networkId: "mainnet01", networkName: "Mainnet", urls: [] });
+    provider.setNetwork({ networkId: "mainnet01", networkName: "Mainnet", urls: [] });
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(await pg.accounts(), []);
 
     await pg.disconnect();
-    bridge();
+    registry.dispose();
+    detach();
     wallet.destroy();
   });
 });
