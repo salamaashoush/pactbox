@@ -31,13 +31,18 @@ bun run check      # barq check
 - `src/worker/lsp.worker.ts`: the language server, standard LSP JSON-RPC,
   one message per `postMessage` as a string each way, diagnostics once edits
   pause.
-- `src/App.tsx`: the editor, laid out as `DESIGN.md` section 2 has it.
-  arc's `Workbench` holds an activity bar, a vertical `Toolbar` of view
-  buttons; pressing the shown view folds the side bar. The editor area is
-  `EditorTabs` of `CodeEditor`s on `languageClient`, with Run and Format at
-  the tab row's end. The bottom panel holds the `Repl`, the `ProblemsPanel`,
-  an Output `ConsoleLogView` and the Transactions log, with clear, maximise
-  and close at its tab row's end. The `StatusBar`
+- `src/App.tsx`: the editor, laid out as `DESIGN.md` section 2 has it,
+  on arc-workbench's `Workbench` parts: the views (Explorer, Modules,
+  Search, Tests, Deploy and run, Wallet, Faucet) and panels are data, and
+  the workbench draws the activity bar, the side bar, the panel's maximise
+  and close, the title bar and the palette, keeps the layout under
+  `pact-playground`, and registers the View commands with F6 between parts.
+  The editor area is a `DocumentArea` over `openDocuments`: files and module
+  sources go to a `MonacoEditor` on `monacoLanguageClient`, with Run,
+  Profile gas and Format at the tab row's end, and module pages to
+  `ModulePage`. The preview is the workbench's aside. The bottom panel holds
+  the REPL, the `ProblemsPanel`, an Output `ConsoleLogView` and the
+  Transactions log, each with its own actions. The `StatusBar`
   carries the network, chain and account, each a picker (a `CommandMenu`
   of its own choices), and every action is in the palette with its keys;
   F6 moves between the side bar, the editor and the panel. The Modules

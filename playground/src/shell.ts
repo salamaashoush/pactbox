@@ -4,34 +4,11 @@ import { layer } from "@barqjs/css";
 const app = layer("app");
 
 /**
- * The playground's own layout, where arc has no pattern: the top bar
- * controls, activity bar, popovers, and side bar views. Everything else is arc's.
+ * The playground's own layout, where arc has no pattern yet: the network and
+ * wallet pickers, their popovers, the console, and parts of the views.
+ * Everything else is arc's.
  */
 export const shell = {
-  frame: app(layout.row, layout.minZero, gap[0], place.fill, {
-    alignItems: "stretch",
-  }),
-  activity: app(layout.noShrink, bg.sunken, {
-    alignSelf: "stretch",
-    justifyContent: "flex-start",
-    padding: "calc(var(--spacing) * 1.5) calc(var(--spacing) * 1)",
-    gap: "calc(var(--spacing) * 1)",
-    '& [aria-pressed="true"]': {
-      position: "relative",
-      color: "var(--foreground)",
-      backgroundColor: "color-mix(in oklab, var(--primary) 12%, transparent)",
-      "&::before": {
-        content: '""',
-        position: "absolute",
-        insetInlineStart: "calc(var(--spacing) * -1)",
-        insetBlock: "calc(var(--spacing) * 1)",
-        inlineSize: "2px",
-        borderRadius: "9999px",
-        backgroundColor: "var(--primary)",
-      },
-    },
-  }),
-  panels: app(layout.grow, layout.minZero, edge.start),
   // A kept view is `hidden`; the column layout applies only to the shown one.
   view: app({
     "&:not([hidden])": {
@@ -51,53 +28,6 @@ export const shell = {
     padding: "calc(var(--spacing) * 2.5)",
     borderRadius: "var(--radius)",
     border: "1px solid var(--border)",
-  }),
-  // Top bar IDE chrome: crisp 3-zone header with brand, workspace picker, and network/wallet controls.
-  topBar: app(layout.row, layout.minZero, {
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "calc(var(--spacing) * 2)",
-    minBlockSize: "2.375rem",
-    paddingInline: "calc(var(--spacing) * 2.5)",
-    backgroundColor: "var(--background)",
-  }),
-  topGroup: app(layout.row, layout.minZero, {
-    alignItems: "center",
-    gap: "calc(var(--spacing) * 1.5)",
-  }),
-  brand: app(layout.row, layout.noShrink, {
-    alignItems: "center",
-    gap: "calc(var(--spacing) * 1.5)",
-    paddingInlineEnd: "calc(var(--spacing) * 0.5)",
-  }),
-  brandMark: app(layout.noShrink, {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    inlineSize: "1.375rem",
-    blockSize: "1.375rem",
-    borderRadius: "calc(var(--radius) - 1px)",
-    backgroundColor: "var(--primary)",
-    color: "var(--primary-foreground)",
-  }),
-  brandTitle: app({
-    fontSize: "0.8125rem",
-    fontWeight: 600,
-    letterSpacing: "-0.01em",
-    color: "var(--foreground)",
-    whiteSpace: "nowrap",
-  }),
-  slash: app({
-    color: "var(--border)",
-    fontSize: "0.875rem",
-    fontWeight: 300,
-    userSelect: "none",
-  }),
-  divider: app(layout.noShrink, {
-    inlineSize: "1px",
-    blockSize: "1.125rem",
-    backgroundColor: "var(--border)",
-    marginInline: "calc(var(--spacing) * 0.5)",
   }),
   // Compact editor-grade pill buttons for Network & Wallet switchers in the top bar.
   pillButton: app({
@@ -145,39 +75,6 @@ export const shell = {
     blockSize: "0.75rem",
     color: "var(--muted-foreground)",
     flexShrink: 0,
-  }),
-  cmdTrigger: app({
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "calc(var(--spacing) * 1.5)",
-    blockSize: "1.75rem",
-    paddingInline: "calc(var(--spacing) * 2)",
-    borderRadius: "var(--radius)",
-    border: "1px solid var(--border)",
-    backgroundColor: "var(--sunken)",
-    color: "var(--muted-foreground)",
-    fontSize: "0.75rem",
-    cursor: "pointer",
-    whiteSpace: "nowrap",
-    transition: "background-color 120ms ease, color 120ms ease",
-    "&:hover": {
-      color: "var(--foreground)",
-      backgroundColor: "var(--accent)",
-    },
-    "&:focus-visible": {
-      outline: "2px solid var(--ring)",
-      outlineOffset: "1px",
-    },
-  }),
-  kbdHint: app({
-    fontFamily: "var(--font-mono)",
-    fontSize: "0.625rem",
-    padding: "0.0625rem 0.3125rem",
-    borderRadius: "3px",
-    border: "1px solid var(--border)",
-    backgroundColor: "var(--background)",
-    color: "var(--muted-foreground)",
-    lineHeight: 1.2,
   }),
   dot: app(layout.noShrink, {
     inlineSize: "0.4375rem",

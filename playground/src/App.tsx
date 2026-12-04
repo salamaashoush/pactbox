@@ -4,20 +4,20 @@ import {
   CommandMenu,
   type CommandMenuGroup,
   EmptyState,
-  Heading,
   IconButton,
   ResponsiveTabs,
   ShareDialog,
   type SourceLocation,
-  type TabItem,
   ThemeToggle,
-  Toolbar,
+  ToolbarSeparator,
   confirm,
   toast,
   useCommands,
 } from "@barqjs/arc";
 import {
   ConsoleLogView,
+  DocumentArea,
+  type DocumentEditor,
   FileExplorer,
   type LogEntry,
   PaneHeader,
@@ -32,11 +32,15 @@ import {
   TestResults,
   type VirtualFsEntry,
   Workbench,
+  type WorkbenchHandle,
+  type WorkbenchPanel,
+  type WorkbenchView,
   nameOf,
+  openDocuments,
   problemCounts,
   virtualFs,
 } from "@barqjs/arc-workbench";
-import { EditorTabs, portTransport } from "@barqjs/arc-code";
+import { portTransport } from "@barqjs/arc-code";
 import {
   MonacoEditor,
   type MonacoInlineAnnotation,
@@ -55,8 +59,8 @@ import {
   onSettled,
   untrack,
 } from "@barqjs/core";
+import { Box } from "@barqjs/lucide/icons/box";
 import { Check } from "@barqjs/lucide/icons/check";
-import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { Copy } from "@barqjs/lucide/icons/copy";
 import { Download } from "@barqjs/lucide/icons/download";
 import { Eraser } from "@barqjs/lucide/icons/eraser";
@@ -72,8 +76,6 @@ import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
 import { Globe } from "@barqjs/lucide/icons/globe";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { Library } from "@barqjs/lucide/icons/library";
-import { Maximize2 } from "@barqjs/lucide/icons/maximize-2";
-import { Minimize2 } from "@barqjs/lucide/icons/minimize-2";
 import { Network } from "@barqjs/lucide/icons/network";
 import { Play } from "@barqjs/lucide/icons/play";
 import { Rocket } from "@barqjs/lucide/icons/rocket";
@@ -82,14 +84,7 @@ import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
 import { Search } from "@barqjs/lucide/icons/search";
 import { Share2 } from "@barqjs/lucide/icons/share-2";
 import { WandSparkles } from "@barqjs/lucide/icons/wand-sparkles";
-import { X } from "@barqjs/lucide/icons/x";
 import { readUrlState } from "@barqjs/primitives/url-state";
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-  type ResizablePanelHandle,
-} from "@barqjs/ui/resizable";
 
 import { EXAMPLES } from "./examples/index.ts";
 import { createLocalPactBridge } from "./pact/bridge.ts";
@@ -288,8 +283,6 @@ function serverSettings(
   };
 }
 
-type View = "explorer" | "modules" | "search" | "tests" | "deploy" | "wallet" | "faucet";
-type Bottom = "console" | "problems" | "output" | "transactions" | "target-inspector";
 type Pick = "example" | "chain" | "account" | "module" | "network";
 
 /** Where the playground reads and calls: the in-browser network, or a real one. */
@@ -306,67 +299,19 @@ const PICKS: Record<Pick, { title: string; placeholder: string }> = {
   },
 };
 
-const VIEWS: readonly {
-  id: View;
-  label: string;
-  icon: Child;
-  keys?: string;
-  shortcut?: string;
-}[] = [
-  {
-    id: "explorer",
-    label: "Explorer",
-    icon: <Files />,
-    keys: "mod+shift+e",
-    shortcut: "⇧⌘E",
-  },
-  {
-    id: "modules",
-    label: "Modules",
-    icon: <Library />,
-    keys: "mod+shift+m",
-    shortcut: "⇧⌘M",
-  },
-  {
-    id: "search",
-    label: "Search",
-    icon: <Search />,
-    keys: "mod+shift+f",
-    shortcut: "⇧⌘F",
-  },
-  { id: "tests", label: "Tests", icon: <FlaskConical /> },
-  {
-    id: "deploy",
-    label: "Deploy and run",
-    icon: <Rocket />,
-    keys: "mod+shift+d",
-    shortcut: "⇧⌘D",
-  },
-  // Not ⇧⌘W: browsers close the window on it.
-  {
-    id: "wallet",
-    label: "Wallet",
-    icon: <WalletIcon />,
-    keys: "mod+shift+k",
-    shortcut: "⇧⌘K",
-  },
-  {
-    id: "faucet",
-    label: "Faucet",
-    icon: <HandCoins />,
-  },
-];
-
-/** The parts F6 moves between, and what in each takes focus. */
-const PARTS = [
-  {
-    id: "side-bar",
-    focus:
-      "[role=region]:not([hidden]) [role=treegrid], [role=region]:not([hidden]) input",
-  },
-  { id: "editor-area", focus: "[role=tabpanel]:not([hidden]) .monaco-editor textarea" },
-  { id: "bottom-panel", focus: "[role=tab][aria-selected=true]" },
-] as const;
+function PactMark() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+      <path
+        d="M3.5 2.5v11M3.5 8l5.5-5.5M6.2 5.3L12.5 13.5"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
 
 function fileIcon(entry: VirtualFsEntry, expanded: boolean): Child {
   if (entry.kind === "folder") return expanded ? <FolderOpen /> : <Folder />;
@@ -657,12 +602,7 @@ function Playground() {
   const [projectTemplate, setProjectTemplate] = createSignal<string>("example");
   const [projectsOpen, setProjectsOpen] = createSignal(false);
   const [projectsTab, setProjectsTab] = createSignal<"new" | "saved" | "transfer">("new");
-  const [previewOpen, setPreviewOpen] = createSignal(false);
   const [deployVersion, setDeployVersion] = createSignal(0);
-  const [open, setOpen] = createSignal<string[]>([first.entry]);
-  const [active, setActive] = createSignal<string | undefined>(first.entry);
-  const [view, setView] = createSignal<View>("explorer");
-  const [bottom, setBottom] = createSignal<Bottom>("console");
   const [tests, setTests] = createSignal<TestNode[]>([]);
   const [running, setRunning] = createSignal(false);
   const [cursor, setCursor] = createSignal<StatusCursor>({
@@ -670,7 +610,6 @@ function Playground() {
     column: 1,
   });
   const [sharing, setSharing] = createSignal(false);
-  const [cmdOpen, setCmdOpen] = createSignal(false);
   const [report, setReport] = createSignal<DeployReport | undefined>();
   const [network, setNetwork] = createSignal<DevNetwork | undefined>();
   const [deploying, setDeploying] = createSignal(false);
@@ -741,6 +680,15 @@ function Playground() {
       }
     >
   >(new Map());
+  // The language server keeps a closed chain document: another may use it.
+  const docs = openDocuments({
+    fs,
+    initial: [first.entry],
+    onClose: (ids) => {
+      setChainDocs(new Map([...chainDocs()].filter(([id]) => !ids.includes(id))));
+      setPages(new Map([...pages()].filter(([id]) => !ids.includes(id))));
+    },
+  });
   const [transactions, setTransactions] =
     createSignal<readonly Transaction[]>(loadTransactions());
   const [transaction, setTransaction] = createSignal<string | undefined>();
@@ -753,20 +701,14 @@ function Playground() {
   const [revision, setRevision] = createSignal(0);
   const [output, setOutput] = createSignal<LogEntry[]>([]);
   const [settings, setSettings] = createSignal<Settings>(storedSettings());
-  const [sideOpen, setSideOpen] = createSignal(true);
-  const [maximised, setMaximised] = createSignal(false);
   const [gasAnnotations, setGasAnnotations] = createSignal<
     ReadonlyMap<string, readonly MonacoInlineAnnotation[]>
   >(new Map());
-  const views = new Map<string, monaco.editor.IStandaloneCodeEditor>();
+  const editorsByPath = new Map<string, monaco.editor.IStandaloneCodeEditor>();
   /** The chain documents the language server holds, shown or not. */
   const served = new Set<string>();
-  /** What to do with a file's editor once it is up, for a lens that opens another file. */
-  const awaiting = new Map<string, (editor: monaco.editor.IStandaloneCodeEditor) => void>();
   let repl: ReplHandle | undefined;
-  let side: ResizablePanelHandle | null = null;
-  let editor: ResizablePanelHandle | null = null;
-  let panel: ResizablePanelHandle | null = null;
+  let layout: WorkbenchHandle | undefined;
   let logged = 0;
 
   function log(source: string, level: LogEntry["level"], text: string): void {
@@ -841,12 +783,7 @@ function Playground() {
     setCompileTargetRaw(next);
     saveCompileTarget(next);
     setLspTarget(client, next, serverSettings(untrack(settings), next));
-    if (next === "kadena") {
-      zkClient.dispose();
-      if (untrack(bottom) === "target-inspector") {
-        setBottom("console");
-      }
-    }
+    if (next === "kadena") zkClient.dispose();
   }
 
   /**
@@ -865,22 +802,11 @@ function Playground() {
       return true;
     }
     if (command.command === "pact.showReferences" && isPosition(at)) {
-      withEditor(tabOf(uri), () => {
-        client.findReferences(uri, at);
-      });
+      show(tabOf(uri));
+      client.findReferences(uri, at);
       return true;
     }
     return false;
-  }
-
-  function withEditor(
-    path: string,
-    act: (editor: monaco.editor.IStandaloneCodeEditor) => void,
-  ): void {
-    show(path);
-    const view = views.get(path);
-    if (view === undefined) awaiting.set(path, act);
-    else act(view);
   }
 
   /** Every Pact file is open in the server, shown or not, so `load` and names resolve across them. */
@@ -965,7 +891,7 @@ function Playground() {
     clearTimeout(autosaveTimer);
     clearTimeout(codegenTimer);
     clearTimeout(chainSaveTimer);
-    views.clear();
+    editorsByPath.clear();
     surfaces.clear();
     client.dispose();
     session.dispose();
@@ -991,7 +917,7 @@ function Playground() {
       id,
       name,
       template: projectTemplate(),
-      activeFile: active() ?? fs.files()[0] ?? "",
+      activeFile: docs.active() ?? fs.files()[0] ?? "",
       files: filesOf(fs),
       updatedAt: Date.now(),
     });
@@ -1102,8 +1028,7 @@ function Playground() {
     // Release chain inspector tabs, cached module surfaces, and stale Monaco
     // models from the previous workspace so memory stays flat across switches.
     surfaces.clear();
-    const chainTabs = [...chainDocs().keys(), ...pages().keys()];
-    if (chainTabs.length > 0) closeTabs(chainTabs);
+    docs.close(docs.list());
     for (const uri of served) {
       client.notify("textDocument/didClose", { textDocument: { uri } });
     }
@@ -1111,9 +1036,8 @@ function Playground() {
     clearTimeout(chainSaveTimer);
     fs.load(tree);
     syncServer();
-    const shown = fs.exists(entry) ? [entry] : fs.files().slice(0, 1);
-    setOpen(shown);
-    setActive(shown[0]);
+    const shown = fs.exists(entry) ? entry : fs.files()[0];
+    if (shown !== undefined) docs.open(shown);
     setTests([]);
     setReport(undefined);
     setDeployed([]);
@@ -1147,14 +1071,14 @@ function Playground() {
     setProjectName(chosen.title);
     setProjectTemplate("example");
     setLastProjectId(null);
-    setPreviewOpen(false);
+    layout?.toggleAside(false);
     const nextTarget = chosen.target ?? "kadena";
     if (untrack(compileTarget) !== nextTarget) {
       selectCompileTarget(nextTarget);
     }
     load(exampleTree(chosen.id), chosen.entry, { chainKey: `example:${chosen.id}` });
     if (nextTarget !== "kadena") {
-      showPanel("target-inspector");
+      layout?.showPanel("target-inspector");
     }
   }
 
@@ -1169,10 +1093,10 @@ function Playground() {
       autoDeployIfApp: isApp,
     });
     if (isApp) {
-      setPreviewOpen(true);
+      layout?.toggleAside(true);
       void syncCodegen();
     } else {
-      setPreviewOpen(false);
+      layout?.toggleAside(false);
     }
   }
 
@@ -1198,10 +1122,10 @@ function Playground() {
     await syncCodegen();
     await saveCurrentProject(name);
     if (tpl.options.kind === "app") {
-      setPreviewOpen(true);
+      layout?.toggleAside(true);
       deploy();
     } else {
-      setPreviewOpen(false);
+      layout?.toggleAside(false);
     }
     toast.success(`Created ${tpl.label} "${name}"`);
   }
@@ -1221,7 +1145,7 @@ function Playground() {
     const isApp = appEntryOf(Object.keys(files)) !== undefined;
     load(filesToTree(files), preferredEntry, { chainKey: id, autoDeployIfApp: isApp });
     void syncCodegen().then(() => saveCurrentProject(name));
-    setPreviewOpen(isApp);
+    layout?.toggleAside(isApp);
   }
 
   async function transferKda(req: WalletTransferRequest): Promise<void> {
@@ -1260,31 +1184,12 @@ function Playground() {
       !pages().has(path)
     )
       return;
-    if (!open().includes(path)) setOpen([...open(), path]);
-    setActive(path);
-  }
-
-  function retarget(from: string, to: string): void {
-    const moved = (path: string): string =>
-      path === from || path.startsWith(`${from}/`)
-        ? to + path.slice(from.length)
-        : path;
-    setOpen(open().map(moved));
-    const current = active();
-    if (current !== undefined) setActive(moved(current));
-  }
-
-  function forget(gone: string): void {
-    const kept = (path: string): boolean =>
-      path !== gone && !path.startsWith(`${gone}/`);
-    const left = open().filter(kept);
-    setOpen(left);
-    if (!kept(active() ?? "")) setActive(left[0]);
+    docs.open(path);
   }
 
   /** The script Run starts from: the open `.repl` file, or the first one. */
   function entry(): string | undefined {
-    const current = active();
+    const current = docs.active();
     if (current?.endsWith(".repl") === true) return current;
     return fs.files().find((path) => path.endsWith(".repl"));
   }
@@ -1315,7 +1220,7 @@ function Playground() {
 
   /** Runs a script, or with a zero-based `line` the transaction or test there after its setup. */
   function runScript(path: string, line?: number): void {
-    showPanel("console");
+    layout?.showPanel("console");
     void guarded(async () => {
       await session.call("setFiles", [filesOf(fs)]);
       const result =
@@ -1389,7 +1294,7 @@ function Playground() {
 
   function runTests(paths: readonly string[], onlyTestName?: string): void {
     if (running() || paths.length === 0) return;
-    showView("tests");
+    layout?.showView("tests");
     setRunning(true);
     void guarded(async () => {
       // Queue both .repl scripts and TypeScript (.test.ts / .spec.ts) suites
@@ -1933,7 +1838,7 @@ function Playground() {
       void offerProject();
       return;
     }
-    showView("deploy");
+    layout?.showView("deploy");
     setDeploying(true);
     void (async () => {
       try {
@@ -2092,14 +1997,14 @@ function Playground() {
   }
 
   function format(): void {
-    const path = active();
+    const path = docs.active();
     if (path === undefined || !isPact(path)) return;
     void client.format(uriOf(path));
   }
 
   function runEditorAction(actionId: string): void {
-    const path = active();
-    const ed = path === undefined ? undefined : views.get(path);
+    const path = docs.active();
+    const ed = path === undefined ? undefined : editorsByPath.get(path);
     if (!ed) return;
     ed.focus();
     void ed.getAction(actionId)?.run();
@@ -2179,60 +2084,6 @@ function Playground() {
       .catch(() => {});
   }
 
-  function isSideExpanded(): boolean {
-    return side !== undefined && side !== null ? !side.isCollapsed() : sideOpen();
-  }
-
-  function showView(next: View): void {
-    setView(next);
-    if (!isSideExpanded()) side?.expand();
-  }
-
-  /** The activity bar: a view's button shows it, and pressed again folds the side bar. */
-  function pressView(next: View): void {
-    if (isSideExpanded() && view() === next) side?.collapse();
-    else showView(next);
-  }
-
-  function toggleSide(): void {
-    if (isSideExpanded()) side?.collapse();
-    else side?.expand();
-  }
-
-  function showPanel(next: Bottom): void {
-    setBottom(next);
-    if (panel?.isCollapsed() === true) panel.expand();
-  }
-
-  function togglePanel(): void {
-    // The panel's own state: a layout restored collapsed reports no collapse.
-    if (panel?.isCollapsed() === true) panel.expand();
-    else panel?.collapse();
-  }
-
-  function toggleMaximised(): void {
-    if (maximised()) editor?.expand();
-    else editor?.collapse();
-  }
-
-  /** F6 moves between the side bar, the editor and the panel, as an editor's parts. */
-  function focusPart(step: 1 | -1): void {
-    const parts = PARTS.map((part) => ({
-      ...part,
-      element: document.getElementById(part.id),
-    })).filter(
-      (part) =>
-        part.element !== null &&
-        part.element.getAttribute("data-panel-size") !== "0",
-    );
-    if (parts.length === 0) return;
-    const at = parts.findIndex(
-      (part) => part.element?.contains(document.activeElement) === true,
-    );
-    const next = parts[(at + step + parts.length) % parts.length];
-    next?.element?.querySelector<HTMLElement>(next.focus)?.focus();
-  }
-
   /** The deploy's own failure, as the planner places it, beside the language server's. */
   const deployProblem = createMemo<Problem[]>(() => {
     const current = report();
@@ -2284,7 +2135,7 @@ function Playground() {
 
   const activePactFile = createMemo<string | undefined>(() => {
     void revision();
-    const current = active();
+    const current = docs.active();
     if (
       current !== undefined &&
       current.endsWith(".pact") &&
@@ -2453,8 +2304,7 @@ function Playground() {
     setReport(undefined);
     setDeployed([]);
     setReplModules([]);
-    const tabsToClose = [...chainDocs().keys(), ...pages().keys()];
-    if (tabsToClose.length > 0) closeTabs(tabsToClose);
+    docs.close([...chainDocs().keys(), ...pages().keys()]);
     for (const uri of served) {
       client.notify("textDocument/didClose", { textDocument: { uri } });
     }
@@ -2598,59 +2448,15 @@ function Playground() {
     {
       heading: "View",
       actions: [
-        ...VIEWS.map((v) => ({
-          label: `Show ${v.label}`,
-          keys: v.keys,
-          onSelect: () => showView(v.id),
-        })),
-        { label: "Toggle side bar", keys: "mod+b", onSelect: toggleSide },
-        { label: "Toggle panel", keys: "mod+j", onSelect: togglePanel },
-        {
-          label: "Show REPL",
-          keys: "g c",
-          onSelect: () => {
-            showPanel("console");
-            repl?.focus();
-          },
-        },
-        {
-          label: "Show Problems",
-          keys: "g p",
-          onSelect: () => showPanel("problems"),
-        },
-        {
-          label: "Show Output",
-          keys: "g o",
-          onSelect: () => showPanel("output"),
-        },
-        {
-          label: "Show Transactions",
-          keys: "g t",
-          onSelect: () => showPanel("transactions"),
-        },
-        ...(compileTarget() !== "kadena"
-          ? [
-              {
-                label: "Show ZK / Midnight Inspector",
-                onSelect: () => showPanel("target-inspector"),
-              },
-            ]
-          : []),
         ...COMPILE_TARGETS.map((entry) => ({
           label: `Switch compilation target: ${entry.label}`,
           onSelect: () => selectCompileTarget(entry.id),
         })),
-        { label: "Focus next part", keys: "f6", onSelect: () => focusPart(1) },
-        {
-          label: "Focus previous part",
-          keys: "shift+f6",
-          onSelect: () => focusPart(-1),
-        },
         {
           label: "Focus REPL",
           keys: "mod+`",
           onSelect: () => {
-            showPanel("console");
+            layout?.showPanel("console");
             repl?.focus();
           },
         },
@@ -2828,27 +2634,6 @@ function Playground() {
     return `${t.id} · ${t.url.replace(/^https?:\/\//, "")}`;
   }
 
-  function tabs(): TabItem[] {
-    return open().map((path) => {
-      const page = pages().get(path);
-      if (page !== undefined) {
-        return {
-          id: path,
-          label: page.name,
-          title: `${page.name} on chain ${String(page.chain)}`,
-        };
-      }
-      const doc = chainDocs().get(path);
-      return doc === undefined
-        ? { id: path, label: nameOf(path), title: path }
-        : {
-            id: path,
-            label: doc.name,
-            title: `${doc.name} on chain ${String(doc.chain)}, read-only`,
-          };
-    });
-  }
-
   function listModulesOn(at: number) {
     const rt = remoteTargetOf(untrack(target));
     return rt === undefined ? session.call("modules", [at]) : remoteModules(rt, at);
@@ -2876,18 +2661,14 @@ function Playground() {
   /** Opens `name`'s code on `at` as the chain holds it, at `line` (zero-based) when given. */
   function openSource(at: number, name: string, line?: number): void {
     const id = chainTab(at, name);
-    const revealLine = (ed: monaco.editor.IStandaloneCodeEditor, zeroLine: number): void => {
-      const lineNumber = Math.max(1, zeroLine + 1);
-      ed.setPosition({ lineNumber, column: 1 });
-      ed.revealLineInCenterIfOutsideViewport(lineNumber);
-      ed.focus();
-    };
+    // The client selects the line once the tab's editor is up.
     const reveal = (): void => {
+      docs.open(id);
       if (line === undefined) return;
-      withEditor(id, (ed) => revealLine(ed, line));
+      const at0 = { line: Math.max(0, line), character: 0 };
+      client.navigate(chainUri(at, name), { start: at0, end: at0 });
     };
     if (chainDocs().has(id)) {
-      show(id);
       reveal();
       return;
     }
@@ -2906,11 +2687,7 @@ function Playground() {
         new Map([...chainDocs(), [id, { chain: at, name, code: found.code }]]),
       );
       serveModule(at, name, found.code);
-      if (!open().includes(id)) setOpen([...open(), id]);
-      setActive(id);
-      if (line !== undefined) {
-        awaiting.set(id, (ed) => revealLine(ed, line));
-      }
+      reveal();
       await serveDependencies(at, name);
     })();
   }
@@ -2920,8 +2697,7 @@ function Playground() {
     const id = `page:${String(at)}/${name}`;
     const focusAt = (pages().get(id)?.focusAt ?? 0) + 1;
     setPages(new Map([...pages(), [id, { chain: at, name, focus, focusAt }]]));
-    if (!open().includes(id)) setOpen([...open(), id]);
-    setActive(id);
+    docs.open(id);
     void serve(at, name);
   }
 
@@ -3116,7 +2892,7 @@ function Playground() {
 
   function showTransaction(id: string): void {
     setTransaction(id);
-    showPanel("transactions");
+    layout?.showPanel("transactions");
   }
 
   /** Opens a recorded call's function with its form filled as it was. */
@@ -3140,8 +2916,7 @@ function Playground() {
         ],
       ]),
     );
-    if (!open().includes(id)) setOpen([...open(), id]);
-    setActive(id);
+    docs.open(id);
     void serve(request.chain, request.module);
   }
 
@@ -3241,15 +3016,6 @@ function Playground() {
     }
   }
 
-  function closeTabs(ids: readonly string[]): void {
-    const left = open().filter((path) => !ids.includes(path));
-    setOpen(left);
-    if (ids.includes(active() ?? "")) setActive(left[0]);
-    // The language server keeps a closed chain document: another may use it.
-    setChainDocs(new Map([...chainDocs()].filter(([id]) => !ids.includes(id))));
-    setPages(new Map([...pages()].filter(([id]) => !ids.includes(id))));
-  }
-
   /** Starts the in-browser network over, after asking. */
   async function resetNetwork(): Promise<void> {
     const sure = await confirm({
@@ -3269,9 +3035,7 @@ function Playground() {
     setTransactions([]);
     saveTransactions([]);
     setTransaction(undefined);
-    // Close all chain docs and module pages BEFORE clearing their maps.
-    const tabsToClose = [...chainDocs().keys(), ...pages().keys()];
-    closeTabs(tabsToClose);
+    docs.close([...chainDocs().keys(), ...pages().keys()]);
     for (const uri of served) {
       client.notify("textDocument/didClose", { textDocument: { uri } });
     }
@@ -3288,7 +3052,7 @@ function Playground() {
       void offerProject();
       return;
     }
-    showView("deploy");
+    layout?.showView("deploy");
     setDeploying(true);
     void (async () => {
       try {
@@ -3505,9 +3269,551 @@ function Playground() {
       ? fundFromFaucet
       : undefined;
 
+  const views: readonly WorkbenchView[] = [
+    {
+      id: "explorer",
+      label: "Explorer",
+      icon: <Files />,
+      keys: "mod+shift+e",
+      content: () => (
+        <FileExplorer
+          fs={fs}
+          title="Explorer"
+          icon={fileIcon}
+          activePath={docs.active()}
+          onOpen={show}
+        />
+      ),
+    },
+    {
+      id: "modules",
+      label: "Modules",
+      icon: <Library />,
+      keys: "mod+shift+m",
+      content: () => (
+        <ModulesView
+          chains={chains()}
+          chain={chain()}
+          version={networkVersion()}
+          modules={async (at) => {
+            const found = await listModulesOn(at);
+            if ("error" in found) throw new Error(found.error);
+            return found.modules;
+          }}
+          surface={surfaceOf}
+          onOpen={openPage}
+        />
+      ),
+    },
+    {
+      id: "search",
+      label: "Search",
+      icon: <Search />,
+      keys: "mod+shift+f",
+      content: () => (
+        <SearchView
+          files={() => fs.files()}
+          read={(path) => fs.read(path)}
+          onOpen={openMatch}
+        />
+      ),
+    },
+    {
+      id: "tests",
+      label: "Tests",
+      icon: <FlaskConical />,
+      content: () => (
+        <>
+          <PaneHeader title="Tests" />
+          <TestResults
+            flush
+            class={shell.scroll}
+            tests={tests()}
+            running={running()}
+            onRun={runTestById}
+            onRunAll={() => runTests(scripts())}
+            onRerunFailed={(ids) =>
+              runTests([...new Set(ids.map(fileOfTest))])
+            }
+            onStop={() => {
+              session.stop();
+              setRunning(false);
+              setTests((prev) =>
+                prev.map((node) => ({
+                  ...node,
+                  status: node.status === "running" || node.status === "queued" ? "skipped" : node.status,
+                  children: node.children?.map((c) => ({
+                    ...c,
+                    status: c.status === "running" || c.status === "queued" ? "skipped" : c.status,
+                  })),
+                })),
+              );
+            }}
+            onSelect={goTo}
+            empty={
+              <EmptyState
+                placement="section"
+                icon={<FlaskConical />}
+                heading="No test suites found"
+                description="Add a .repl script or .test.ts file and click Run all to run them in the browser."
+              />
+            }
+          />
+        </>
+      ),
+    },
+    {
+      id: "deploy",
+      label: "Deploy and run",
+      icon: <Rocket />,
+      keys: "mod+shift+d",
+      content: () => (
+        <DeployView
+          report={report()}
+          network={network()}
+          files={new Set(fs.files())}
+          running={deploying()}
+          onDeploy={deploy}
+          onPlan={previewPlan}
+          setup={setup()}
+          chosenNetwork={deployNetwork()}
+          onNetwork={selectDeployNetwork}
+          deployed={deployed()}
+          onOpenModule={(name) => openPage(chain(), name)}
+          onSelect={goTo}
+          onShowProblems={() => layout?.showPanel("problems")}
+          activeTargetLabel={targetText()}
+          onClearJournal={
+            currentDeployTarget().kind === "remote"
+              ? () => void clearActiveJournal()
+              : undefined
+          }
+        />
+      ),
+    },
+    // Not ⇧⌘W: browsers close the window on it.
+    {
+      id: "wallet",
+      label: "Wallet",
+      icon: <WalletIcon />,
+      keys: "mod+shift+k",
+      content: () => (
+        <WalletView
+          wallet={wallet}
+          accounts={[
+            ...(activeExternalSession()?.accounts.map((a) => ({
+              name: a.label ?? a.accountName,
+              account: a.accountName,
+              public: a.publicKeys[0] ?? "",
+              secret: "",
+            })) ?? []),
+            ...(isDevTarget() ? accounts() : []),
+          ]}
+          chains={chains()}
+          chain={chain()}
+          activeAccount={account()}
+          onSelectAccount={selectAccount}
+          networkLabel={shortNetworkLabel()}
+          balances={balancesOf}
+          total={(values) => session.call("sumDecimals", [[...values]])}
+          fund={faucetFn()}
+          transfer={transferKda}
+          version={ledger()}
+        />
+      ),
+    },
+    {
+      id: "faucet",
+      label: "Faucet",
+      icon: <HandCoins />,
+      content: () => (
+        <FaucetView
+          networkLabel={targetText()}
+          networkId={activeNetworkId()}
+          available={faucetFn() !== undefined}
+          chains={chains()}
+          chain={chain()}
+          quickAccounts={signers()}
+          version={ledger()}
+          readBalance={readSingleBalance}
+          onFund={fundAny}
+          explorerUrl={activeExplorerUrl()}
+          onKeygen={async () => {
+            const pair = await session.call("keygen", []);
+            if ("error" in pair) throw new Error(pair.error);
+            return pair;
+          }}
+        />
+      ),
+    },
+  ];
+
+  function panels(): WorkbenchPanel[] {
+    return [
+      {
+        id: "console",
+        label: "REPL",
+        keys: "g c",
+        actions: () => (
+          <>
+            <IconButton
+              label={entry() ? `Load ${entry()}` : "Load workspace script"}
+              size="sm"
+              tooltipSide="bottom"
+              isDisabled={entry() === undefined}
+              onPress={() => {
+                const file = entry();
+                if (file) repl?.run(`:load ${file}`);
+              }}
+            >
+              <Play />
+            </IconButton>
+            <IconButton
+              label="Reset REPL session"
+              size="sm"
+              tooltipSide="bottom"
+              onPress={() => repl?.run(":reset")}
+            >
+              <RotateCw />
+            </IconButton>
+            <IconButton
+              label="Copy REPL transcript"
+              size="sm"
+              tooltipSide="bottom"
+              onPress={() => {
+                const text = repl?.plainText() ?? "";
+                if (!text) return;
+                void navigator.clipboard?.writeText(text).then(() => {
+                  toast("Copied REPL transcript");
+                }).catch(() => {});
+              }}
+            >
+              <Copy />
+            </IconButton>
+            <IconButton
+              label="Clear REPL"
+              size="sm"
+              tooltipSide="bottom"
+              onPress={() => repl?.clear()}
+            >
+              <Eraser />
+            </IconButton>
+          </>
+        ),
+        content: () => (
+          <PactConsole
+            entryFile={entry()}
+            networkLabel={shortNetworkLabel()}
+            files={fs.files()}
+            builtins={builtinPages()}
+            modules={replModules()}
+            resolveBuiltinDoc={(name) => session.call("builtinDoc", [name])}
+            resolveModuleMembers={resolveReplModuleMembers}
+            handle={(given) => {
+              repl = given;
+            }}
+            onSubmit={evaluate}
+          />
+        ),
+      },
+      {
+        id: "problems",
+        label: "Problems",
+        count: problems().length,
+        keys: "g p",
+        content: () => (
+          <ProblemsPanel
+            flush
+            problems={problems()}
+            onSelect={goTo}
+            empty={
+              <EmptyState
+                placement="section"
+                heading="No problems"
+                description="The language server and the deploy report what they find here."
+              />
+            }
+          />
+        ),
+      },
+      {
+        id: "output",
+        label: "Output",
+        keys: "g o",
+        actions: () => (
+          <IconButton
+            label="Clear output"
+            size="sm"
+            tooltipSide="bottom"
+            isDisabled={output().length === 0}
+            onPress={() => setOutput([])}
+          >
+            <Eraser />
+          </IconButton>
+        ),
+        content: () => (
+          <ConsoleLogView
+            entries={output()}
+            height="100%"
+            timestamps="auto"
+            defaultFollow
+          />
+        ),
+      },
+      {
+        id: "transactions",
+        label: "Transactions",
+        count: visibleTransactions().length,
+        keys: "g t",
+        actions: () => (
+          <IconButton
+            label="Clear transactions"
+            size="sm"
+            tooltipSide="bottom"
+            isDisabled={transactions().length === 0}
+            onPress={() => {
+              setTransactions([]);
+              saveTransactions([]);
+              setTransaction(undefined);
+            }}
+          >
+            <Eraser />
+          </IconButton>
+        ),
+        content: () => (
+          <TransactionsPanel
+            transactions={visibleTransactions()}
+            selected={transaction()}
+            accounts={signers()}
+            indexer={activeIndexer()}
+            explorerUrl={activeExplorerUrl()}
+            indexerLoading={indexerLoading()}
+            onRefreshIndexer={() => void refreshIndexedTransactions()}
+            onSelect={setTransaction}
+            onRerun={rerun}
+          />
+        ),
+      },
+      ...(compileTarget() !== "kadena"
+        ? [
+            {
+              id: "target-inspector",
+              label: "ZK / Midnight",
+              count: zkDiagnostics().length,
+              content: () => (
+                <TargetInspectorPanel
+                  target={compileTarget()}
+                  filePath={activePactFile()}
+                  source={activePactSource()}
+                  diagnostics={zkDiagnostics()}
+                  onCompile={(t, path, source) =>
+                    zkClient.compile(t, path, source)
+                  }
+                  onSelect={goTo}
+                />
+              ),
+            },
+          ]
+        : []),
+    ];
+  }
+
+  const editors: readonly DocumentEditor[] = [
+    {
+      id: "module",
+      matches: (id) => pages().has(id),
+      label: (id) => {
+        const page = pages().get(id);
+        return page === undefined
+          ? { label: id, icon: <Box /> }
+          : {
+              label: page.name,
+              title: `${page.name} on chain ${String(page.chain)}`,
+              icon: <Box />,
+            };
+      },
+      render: (doc) => (
+        <ModulePage
+          chain={pages().get(doc.id)?.chain ?? 0}
+          name={pages().get(doc.id)?.name ?? ""}
+          focus={pages().get(doc.id)?.focus}
+          focusAt={pages().get(doc.id)?.focusAt ?? 0}
+          uri={(() => {
+            const page = pages().get(doc.id);
+            return page === undefined
+              ? ""
+              : chainUri(page.chain, page.name);
+          })()}
+          lsp={client}
+          symbols={() => {
+            const page = pages().get(doc.id);
+            return page === undefined
+              ? undefined
+              : client.symbols(chainUri(page.chain, page.name));
+          }}
+          chains={chains()}
+          surface={surfaceOf}
+          hash={async (at, name) =>
+            (await moduleCode(at, name))?.hash
+          }
+          code={async (at, name) =>
+            (await moduleCode(at, name))?.code
+          }
+          read={readOn}
+          revision={revision()}
+          rows={async (at, module, table, offset, limit) => {
+            if (untrack(target).kind !== "local") {
+              return {
+                error:
+                  "Direct table scans are only available on the local in-browser network; use the module's read functions on remote networks.",
+              };
+            }
+            return session.call("rows", [
+              at,
+              module,
+              table,
+              offset,
+              limit,
+            ]);
+          }}
+          workspace={() =>
+            workspaceCopy(
+              untrack(pages).get(doc.id)?.name ?? "",
+            )
+          }
+          planned={plannedFor}
+          onOpenSource={(line) => {
+            const page = pages().get(doc.id);
+            if (page !== undefined)
+              openSource(page.chain, page.name, line);
+          }}
+          onOpenModule={(name) =>
+            openPage(
+              pages().get(doc.id)?.chain ?? chain(),
+              name,
+            )
+          }
+          onOpenChain={(nextChain) => {
+            const page = pages().get(doc.id);
+            if (page !== undefined) openPage(nextChain, page.name);
+          }}
+          version={ledger()}
+          accounts={signers()}
+          account={account()}
+          call={callOn}
+          peek={(request) => {
+            const rt = remoteTargetOf(untrack(target));
+            return rt !== undefined
+              ? remoteCall(session, activeWallet(), rt, request)
+              : session.call("call", [request]);
+          }}
+          onShowTransaction={showTransaction}
+          rerun={pages().get(doc.id)?.rerun}
+        />
+      ),
+    },
+    {
+      id: "code",
+      matches: (id) => chainDocs().has(id) || docs.isFile(id),
+      label: (id) => {
+        const doc = chainDocs().get(id);
+        const entry = fs.entry(id);
+        return doc === undefined
+          ? {
+              label: nameOf(id),
+              title: id,
+              icon: entry === undefined ? undefined : fileIcon(entry, false),
+            }
+          : {
+              label: doc.name,
+              title: `${doc.name} on chain ${String(doc.chain)}, read-only`,
+              icon: <FileCode />,
+            };
+      },
+      actions: () => (
+        <>
+          <IconButton
+            label="Run script"
+            shortcut="⌘↵"
+            size="sm"
+            tooltipSide="bottom"
+            isDisabled={entry() === undefined}
+            onPress={run}
+          >
+            <Play />
+          </IconButton>
+          <IconButton
+            label="Profile gas"
+            shortcut="⇧⌘G"
+            size="sm"
+            tooltipSide="bottom"
+            isDisabled={entry() === undefined}
+            onPress={profileGas}
+          >
+            <Flame />
+          </IconButton>
+          <IconButton
+            label="Format document"
+            shortcut="⌘S"
+            size="sm"
+            tooltipSide="bottom"
+            isDisabled={
+              docs.active() === undefined || !isPact(docs.active() ?? "")
+            }
+            onPress={format}
+          >
+            <WandSparkles />
+          </IconButton>
+        </>
+      ),
+      render: (doc) => (
+        <MonacoEditor
+          label={nameOf(doc.id)}
+          language={
+            chainDocs().has(doc.id)
+              ? "pact"
+              : languageOf(doc.id)
+          }
+          uri={tabUri(doc.id)}
+          lsp={isPact(doc.id) || chainDocs().has(doc.id) ? client : undefined}
+          value={
+            chainDocs().get(doc.id)?.code ??
+            fs.read(doc.id) ??
+            ""
+          }
+          readOnly={chainDocs().has(doc.id)}
+          inlineAnnotations={gasAnnotations().get(doc.id)}
+          onChange={(text) => {
+            if (!chainDocs().has(doc.id)) {
+              fs.write(doc.id, text);
+              if (gasAnnotations().has(doc.id)) {
+                setGasAnnotations((prev) => {
+                  const next = new Map(prev);
+                  next.delete(doc.id);
+                  return next;
+                });
+              }
+            }
+          }}
+          onCursorChange={setCursor}
+          onSubmit={run}
+          onEditor={(ed) => {
+            editorsByPath.set(doc.id, ed);
+            return () => editorsByPath.delete(doc.id);
+          }}
+          class={place.fill}
+          flush
+          lineNumbers
+          folding
+          minHeight="100%"
+          maxHeight="100%"
+        />
+      ),
+    },
+  ];
+
   return (
     <>
-      <CommandMenu bindKeys open={cmdOpen()} onOpenChange={setCmdOpen} />
       <CommandMenu
         registered={false}
         shortcut={false}
@@ -3534,132 +3840,103 @@ function Playground() {
       <Workbench
         fill="viewport"
         aria-label="Pact playground"
-        classes={{ bar: shell.topBar }}
-        bar={
+        storageKey="pact-playground"
+        handle={(given) => {
+          layout = given;
+        }}
+        brand={{ mark: <PactMark />, title: "Pact" }}
+        project={{
+          label: projectName(),
+          onPress: () => {
+            setProjectsTab("new");
+            setProjectsOpen(true);
+          },
+        }}
+        palette
+        barStart={
+          <TargetSwitcher
+            target={compileTarget()}
+            onSelect={selectCompileTarget}
+          />
+        }
+        barEnd={
           <>
-            <div class={shell.topGroup}>
-              <div class={shell.brand}>
-                <span class={shell.brandMark} aria-hidden="true">
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-                    <path
-                      d="M3.5 2.5v11M3.5 8l5.5-5.5M6.2 5.3L12.5 13.5"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                </span>
-                <Heading level={1} size="sm" class={shell.brandTitle}>
-                  Pact
-                </Heading>
-              </div>
-              <span class={shell.slash} aria-hidden="true">/</span>
-              <button
-                type="button"
-                class={shell.pillButton}
-                aria-label="Projects and templates"
-                onClick={() => {
-                  setProjectsTab("new");
-                  setProjectsOpen(true);
-                }}
-              >
-                <span>{projectName()}</span>
-                <ChevronDown class={shell.pillChevron} aria-hidden="true" />
-              </button>
-              <TargetSwitcher
-                target={compileTarget()}
-                onSelect={selectCompileTarget}
-              />
-              <button
-                type="button"
-                class={shell.cmdTrigger}
-                aria-label="Open command palette"
-                onClick={() => setCmdOpen(true)}
-              >
-                <Search class={shell.glyph} aria-hidden="true" />
-                <span>Commands</span>
-                <span class={shell.kbdHint}>⌘K</span>
-              </button>
-            </div>
-            <div class={shell.topGroup}>
-              <Show when={appEntry() !== undefined}>
-                <Button
-                  size="sm"
-                  variant={previewOpen() ? "secondary" : "outline"}
-                  onPress={() => setPreviewOpen((v) => !v)}
-                >
-                  <Globe aria-hidden="true" />
-                  Preview
-                </Button>
-              </Show>
+            <Show when={appEntry() !== undefined}>
               <Button
                 size="sm"
-                variant="default"
-                isDisabled={entry() === undefined || running()}
-                onPress={run}
+                variant={layout?.asideOpen() === true ? "secondary" : "outline"}
+                onPress={() => layout?.toggleAside()}
               >
-                <Play aria-hidden="true" />
-                Run
+                <Globe aria-hidden="true" />
+                Preview
               </Button>
-              <span class={shell.divider} aria-hidden="true" />
-              <NetworkSwitcher
-                target={target()}
-                chains={chains()}
-                chain={chain()}
-                localChainCount={localChainCount()}
-                localSource={networkSource()}
-                publicNetworks={publicNetworks()}
-                customNodes={customNodes()}
-                onSelectTarget={selectTarget}
-                onSelectChain={selectChain}
-                onCustomNode={() => void chooseCustom()}
-              />
-              <WalletSwitcher
-                wallet={wallet}
-                accounts={isDevTarget() ? accounts() : []}
-                activeAccount={account()}
-                chains={chains()}
-                chain={chain()}
-                networkId={activeNetworkId()}
-                networkLabel={shortNetworkLabel()}
-                version={ledger()}
-                balances={balancesOf}
-                total={(values) => session.call("sumDecimals", [[...values]])}
-                fund={faucetFn()}
-                onSelectAccount={selectAccount}
-                onOpenWalletPanel={() => showView("wallet")}
-                connectedApps={connectedApps()}
-                allowExternalWallet={target().kind !== "local"}
-                externalSession={activeExternalSession()}
-                onConnectExternal={connectExternal}
-                onDisconnectExternal={disconnectExternal}
-              />
-              <span class={shell.divider} aria-hidden="true" />
-              <IconButton
-                label="Export project as ZIP"
-                size="sm"
-                tooltipSide="bottom"
-                onPress={() => {
-                  exportProjectZip(projectName(), filesOf(fs));
-                  toast.success(`Exported ${projectName()}.zip`);
-                }}
-              >
-                <Download />
-              </IconButton>
-              <ShareDialog
-                state={{ tree: fs.toJSON(), active: active() ?? "" }}
-                stateKey={SHARE_KEY}
-                open={sharing()}
-                onOpenChange={setSharing}
-                trigger={
-                  <IconButton label="Share workspace" size="sm" tooltipSide="bottom">
-                    <Share2 />
-                  </IconButton>
-                }
-              />
-              <ThemeToggle size="icon-sm" />
-            </div>
+            </Show>
+            <Button
+              size="sm"
+              variant="default"
+              isDisabled={entry() === undefined || running()}
+              onPress={run}
+            >
+              <Play aria-hidden="true" />
+              Run
+            </Button>
+            <ToolbarSeparator />
+            <NetworkSwitcher
+              target={target()}
+              chains={chains()}
+              chain={chain()}
+              localChainCount={localChainCount()}
+              localSource={networkSource()}
+              publicNetworks={publicNetworks()}
+              customNodes={customNodes()}
+              onSelectTarget={selectTarget}
+              onSelectChain={selectChain}
+              onCustomNode={() => void chooseCustom()}
+            />
+            <WalletSwitcher
+              wallet={wallet}
+              accounts={isDevTarget() ? accounts() : []}
+              activeAccount={account()}
+              chains={chains()}
+              chain={chain()}
+              networkId={activeNetworkId()}
+              networkLabel={shortNetworkLabel()}
+              version={ledger()}
+              balances={balancesOf}
+              total={(values) => session.call("sumDecimals", [[...values]])}
+              fund={faucetFn()}
+              onSelectAccount={selectAccount}
+              onOpenWalletPanel={() => layout?.showView("wallet")}
+              connectedApps={connectedApps()}
+              allowExternalWallet={target().kind !== "local"}
+              externalSession={activeExternalSession()}
+              onConnectExternal={connectExternal}
+              onDisconnectExternal={disconnectExternal}
+            />
+            <ToolbarSeparator />
+            <IconButton
+              label="Export project as ZIP"
+              size="sm"
+              tooltipSide="bottom"
+              onPress={() => {
+                exportProjectZip(projectName(), filesOf(fs));
+                toast.success(`Exported ${projectName()}.zip`);
+              }}
+            >
+              <Download />
+            </IconButton>
+            <ShareDialog
+              state={{ tree: fs.toJSON(), active: docs.active() ?? "" }}
+              stateKey={SHARE_KEY}
+              open={sharing()}
+              onOpenChange={setSharing}
+              trigger={
+                <IconButton label="Share workspace" size="sm" tooltipSide="bottom">
+                  <Share2 />
+                </IconButton>
+              }
+            />
+            <ThemeToggle size="icon-sm" />
           </>
         }
         status={
@@ -3683,13 +3960,13 @@ function Playground() {
               </>
             }
             language={
-              chainDocs().has(active() ?? "") || pages().has(active() ?? "")
+              chainDocs().has(docs.active() ?? "") || pages().has(docs.active() ?? "")
                 ? "Pact"
-                : languageName(active())
+                : languageName(docs.active())
             }
             cursor={cursor()}
             problems={problemCounts(problems())}
-            onProblemsClick={() => showPanel("problems")}
+            onProblemsClick={() => layout?.showPanel("problems")}
             taskDelay={BUSY_AFTER_MS}
             tasks={[
               ...client.progress().map((task) => ({
@@ -3705,678 +3982,92 @@ function Playground() {
             ]}
           />
         }
-      >
-        <div class={shell.frame}>
-          <Toolbar
-            aria-label="Views"
-            orientation="vertical"
-            class={shell.activity}
-          >
-            <For each={VIEWS}>
-              {(v) => (
-                <IconButton
-                  label={v.label}
-                  shortcut={v.shortcut}
-                  tooltipSide="right"
-                  isPressed={sideOpen() && view() === v.id}
-                  onPress={() => pressView(v.id)}
-                >
-                  {v.icon}
-                </IconButton>
-              )}
-            </For>
-          </Toolbar>
-          <ResizablePanelGroup
-            orientation="horizontal"
-            autoSaveId="pact-playground-shell"
-            class={shell.panels}
-          >
-            <ResizablePanel
-              id="side-bar"
-              defaultSize={20}
-              minSize="12rem"
-              collapsible
-              panelRef={(handle) => {
-                side = handle;
-              }}
-              onCollapse={() => setSideOpen(false)}
-              onExpand={() => setSideOpen(true)}
-            >
-              <div
-                class={shell.view}
-                hidden={view() !== "explorer"}
-                role="region"
-                aria-label="Explorer"
-              >
-                <FileExplorer
-                  fs={fs}
-                  title="Explorer"
-                  icon={fileIcon}
-                  activePath={active()}
-                  onOpen={show}
-                  onMove={retarget}
-                  onDelete={forget}
-                />
-              </div>
-              <div
-                class={shell.view}
-                hidden={view() !== "modules"}
-                role="region"
-                aria-label="Modules"
-              >
-                <ModulesView
+        views={views}
+        panels={panels()}
+        aside={
+          appEntry() === undefined
+            ? undefined
+            : {
+                label: "Preview",
+                content: () => (
+                <PreviewPane
+                  projectName={projectName()}
+                  entry={appEntry() ?? "src/main.tsx"}
+                  files={() => filesOf(fs)}
+                  version={revision()}
+                  deployVersion={deployVersion()}
+                  networkId={target().kind === "local" ? "development" : target().kind === "public" ? (target() as { kind: "public"; id: string }).id : (target() as { kind: "custom"; id: string }).id}
+                  networkUrl={target().kind === "custom" ? (target() as { kind: "custom"; url: string }).url : undefined}
+                  isLocal={target().kind === "local"}
                   chains={chains()}
-                  chain={chain()}
-                  version={networkVersion()}
-                  modules={async (at) => {
-                    const found = await listModulesOn(at);
-                    if ("error" in found) throw new Error(found.error);
-                    return found.modules;
+                  namespace={(() => {
+                    const rep = report();
+                    if (rep && "namespace" in rep && rep.namespace) return rep.namespace;
+                    return projectName();
+                  })()}
+                  accounts={target().kind === "local" ? accounts() : []}
+                  injectWallet={(targetWindow) => injectPreviewWallet(targetWindow, projectName())}
+                  bridge={createLocalPactBridge(session, {
+                    networkId: activeNetworkScope(untrack(target)),
+                    onRecord: record,
+                    onSent: () => scheduleSaveChainState(),
+                  })}
+                  onChainMutated={() => {
+                    setLedger((n) => n + 1);
                   }}
-                  surface={surfaceOf}
-                  onOpen={openPage}
-                />
-              </div>
-              <div
-                class={shell.view}
-                hidden={view() !== "search"}
-                role="region"
-                aria-label="Search"
-              >
-                <SearchView
-                  files={() => fs.files()}
-                  read={(path) => fs.read(path)}
-                  onOpen={openMatch}
-                />
-              </div>
-              <div
-                class={shell.view}
-                hidden={view() !== "tests"}
-                role="region"
-                aria-label="Tests"
-              >
-                <PaneHeader title="Tests" />
-                <TestResults
-                  flush
-                  class={shell.scroll}
-                  tests={tests()}
-                  running={running()}
-                  onRun={runTestById}
-                  onRunAll={() => runTests(scripts())}
-                  onRerunFailed={(ids) =>
-                    runTests([...new Set(ids.map(fileOfTest))])
-                  }
-                  onStop={() => {
-                    session.stop();
-                    setRunning(false);
-                    setTests((prev) =>
-                      prev.map((node) => ({
-                        ...node,
-                        status: node.status === "running" || node.status === "queued" ? "skipped" : node.status,
-                        children: node.children?.map((c) => ({
-                          ...c,
-                          status: c.status === "running" || c.status === "queued" ? "skipped" : c.status,
-                        })),
-                      })),
-                    );
-                  }}
-                  onSelect={goTo}
-                  empty={
-                    <EmptyState
-                      placement="section"
-                      icon={<FlaskConical />}
-                      heading="No test suites found"
-                      description="Add a .repl script or .test.ts file and click Run all to run them in the browser."
-                    />
-                  }
-                />
-              </div>
-              <div
-                class={shell.view}
-                hidden={view() !== "deploy"}
-                role="region"
-                aria-label="Deploy and run"
-              >
-                <DeployView
-                  report={report()}
-                  network={network()}
-                  files={new Set(fs.files())}
-                  running={deploying()}
+                  onRemoteSend={handleRemotePreviewSend}
                   onDeploy={deploy}
-                  onPlan={previewPlan}
-                  setup={setup()}
-                  chosenNetwork={deployNetwork()}
-                  onNetwork={selectDeployNetwork}
-                  deployed={deployed()}
-                  onOpenModule={(name) => openPage(chain(), name)}
-                  onSelect={goTo}
-                  onShowProblems={() => showPanel("problems")}
-                  activeTargetLabel={targetText()}
-                  onClearJournal={
-                    currentDeployTarget().kind === "remote"
-                      ? () => void clearActiveJournal()
-                      : undefined
-                  }
-                />
-              </div>
-              <div
-                class={shell.view}
-                hidden={view() !== "wallet"}
-                role="region"
-                aria-label="Wallet"
-              >
-                <WalletView
-                  wallet={wallet}
-                  accounts={[
-                    ...(activeExternalSession()?.accounts.map((a) => ({
-                      name: a.label ?? a.accountName,
-                      account: a.accountName,
-                      public: a.publicKeys[0] ?? "",
-                      secret: "",
-                    })) ?? []),
-                    ...(isDevTarget() ? accounts() : []),
-                  ]}
-                  chains={chains()}
-                  chain={chain()}
-                  activeAccount={account()}
-                  onSelectAccount={selectAccount}
-                  networkLabel={shortNetworkLabel()}
-                  balances={balancesOf}
-                  total={(values) => session.call("sumDecimals", [[...values]])}
-                  fund={faucetFn()}
-                  transfer={transferKda}
-                  version={ledger()}
-                />
-              </div>
-              <div
-                class={shell.view}
-                hidden={view() !== "faucet"}
-                role="region"
-                aria-label="Faucet"
-              >
-                <FaucetView
-                  networkLabel={targetText()}
-                  networkId={activeNetworkId()}
-                  available={faucetFn() !== undefined}
-                  chains={chains()}
-                  chain={chain()}
-                  quickAccounts={signers()}
-                  version={ledger()}
-                  readBalance={readSingleBalance}
-                  onFund={fundAny}
-                  explorerUrl={activeExplorerUrl()}
-                  onKeygen={async () => {
-                    const pair = await session.call("keygen", []);
-                    if ("error" in pair) throw new Error(pair.error);
-                    return pair;
+                  onUpgradeTemplate={() => {
+                    void (async () => {
+                      const name = projectName();
+                      const current = filesOf(fs);
+                      const opts =
+                        "src/app/page.tsx" in current
+                          ? ({ kind: "app", framework: "next", testRunner: "vitest" } as const)
+                          : "rsbuild.config.ts" in current
+                            ? ({ kind: "app", framework: "react", bundler: "rsbuild", testRunner: "vitest" } as const)
+                            : "src/App.tsx" in current
+                              ? ({ kind: "app", framework: "react", bundler: "vite", testRunner: "vitest" } as const)
+                              : ({ kind: "app", framework: "vanilla", bundler: "vite", testRunner: "vitest" } as const);
+                      const created = await session.call("scaffoldWith", [name, opts]);
+                      if ("error" in created) {
+                        toast.error(`Upgrade failed: ${created.error}`);
+                        return;
+                      }
+                      const uiPaths = new Set([
+                        "src/App.tsx",
+                        "src/app/page.tsx",
+                        "src/main.ts",
+                        "package.json",
+                      ]);
+                      for (const file of created) {
+                        if (uiPaths.has(file.path)) {
+                          fs.write(file.path, file.contents);
+                        }
+                      }
+                      setRevision((n) => n + 1);
+                      void saveCurrentProject();
+                      toast.success("Upgraded workspace UI to @pact-toolbox/wallet-ui");
+                    })();
                   }}
                 />
-              </div>
-            </ResizablePanel>
-            <ResizableHandle />
-            <ResizablePanel id="main-area" defaultSize={80}>
-              <ResizablePanelGroup
-                orientation="vertical"
-                autoSaveId="pact-playground-main"
-              >
-                <ResizablePanel
-                  id="editor-area"
-                  defaultSize={62}
-                  minSize={20}
-                  collapsible
-                  panelRef={(handle) => {
-                    editor = handle;
-                  }}
-                  onCollapse={() => setMaximised(true)}
-                  onExpand={() => setMaximised(false)}
-                >
-                  <ResizablePanelGroup orientation="horizontal">
-                    <ResizablePanel id="code-pane" defaultSize={previewOpen() && appEntry() !== undefined ? 52 : 100} minSize={25}>
-                  <EditorTabs
-                    aria-label="Open files"
-                    fill
-                    items={tabs()}
-                    selectedKey={active()}
-                    onSelectionChange={setActive}
-                    onClose={closeTabs}
-                    onReorder={setOpen}
-                    actions={
-                      <>
-                        <IconButton
-                          label="Run script"
-                          shortcut="⌘↵"
-                          size="sm"
-                          tooltipSide="bottom"
-                          isDisabled={entry() === undefined}
-                          onPress={run}
-                        >
-                          <Play />
-                        </IconButton>
-                        <IconButton
-                          label="Profile gas"
-                          shortcut="⇧⌘G"
-                          size="sm"
-                          tooltipSide="bottom"
-                          isDisabled={entry() === undefined}
-                          onPress={profileGas}
-                        >
-                          <Flame />
-                        </IconButton>
-                        <IconButton
-                          label="Format document"
-                          shortcut="⌘S"
-                          size="sm"
-                          tooltipSide="bottom"
-                          isDisabled={
-                            active() === undefined || !isPact(active() ?? "")
-                          }
-                          onPress={format}
-                        >
-                          <WandSparkles />
-                        </IconButton>
-                      </>
-                    }
-                    empty={
-                      <EmptyState
-                        placement="section"
-                        icon={<FileCode />}
-                        heading="No file open"
-                        description="Open a file from the Explorer, or press Mod+K for every command."
-                      />
-                    }
-                  >
-                    {(tab) =>
-                      pages().has(tab.id) ? (
-                        <ModulePage
-                          chain={pages().get(tab.id)?.chain ?? 0}
-                          name={pages().get(tab.id)?.name ?? ""}
-                          focus={pages().get(tab.id)?.focus}
-                          focusAt={pages().get(tab.id)?.focusAt ?? 0}
-                          uri={(() => {
-                            const page = pages().get(tab.id);
-                            return page === undefined
-                              ? ""
-                              : chainUri(page.chain, page.name);
-                          })()}
-                          lsp={client}
-                          symbols={() => {
-                            const page = pages().get(tab.id);
-                            return page === undefined
-                              ? undefined
-                              : client.symbols(chainUri(page.chain, page.name));
-                          }}
-                          chains={chains()}
-                          surface={surfaceOf}
-                          hash={async (at, name) =>
-                            (await moduleCode(at, name))?.hash
-                          }
-                          code={async (at, name) =>
-                            (await moduleCode(at, name))?.code
-                          }
-                          read={readOn}
-                          revision={revision()}
-                          rows={async (at, module, table, offset, limit) => {
-                            if (untrack(target).kind !== "local") {
-                              return {
-                                error:
-                                  "Direct table scans are only available on the local in-browser network; use the module's read functions on remote networks.",
-                              };
-                            }
-                            return session.call("rows", [
-                              at,
-                              module,
-                              table,
-                              offset,
-                              limit,
-                            ]);
-                          }}
-                          workspace={() =>
-                            workspaceCopy(
-                              untrack(pages).get(tab.id)?.name ?? "",
-                            )
-                          }
-                          planned={plannedFor}
-                          onOpenSource={(line) => {
-                            const page = pages().get(tab.id);
-                            if (page !== undefined)
-                              openSource(page.chain, page.name, line);
-                          }}
-                          onOpenModule={(name) =>
-                            openPage(
-                              pages().get(tab.id)?.chain ?? chain(),
-                              name,
-                            )
-                          }
-                          onOpenChain={(nextChain) => {
-                            const page = pages().get(tab.id);
-                            if (page !== undefined) openPage(nextChain, page.name);
-                          }}
-                          version={ledger()}
-                          accounts={signers()}
-                          account={account()}
-                          call={callOn}
-                          peek={(request) => {
-                            const rt = remoteTargetOf(untrack(target));
-                            return rt !== undefined
-                              ? remoteCall(session, activeWallet(), rt, request)
-                              : session.call("call", [request]);
-                          }}
-                          onShowTransaction={showTransaction}
-                          rerun={pages().get(tab.id)?.rerun}
-                        />
-                      ) : (
-                        <MonacoEditor
-                          label={tab.title ?? tab.label}
-                          language={
-                            chainDocs().has(tab.id)
-                              ? "pact"
-                              : languageOf(tab.id)
-                          }
-                          uri={tabUri(tab.id)}
-                          lsp={isPact(tab.id) || chainDocs().has(tab.id) ? client : undefined}
-                          value={
-                            chainDocs().get(tab.id)?.code ??
-                            fs.read(tab.id) ??
-                            ""
-                          }
-                          readOnly={chainDocs().has(tab.id)}
-                          inlineAnnotations={gasAnnotations().get(tab.id)}
-                          onChange={(text) => {
-                            if (!chainDocs().has(tab.id)) {
-                              fs.write(tab.id, text);
-                              if (gasAnnotations().has(tab.id)) {
-                                setGasAnnotations((prev) => {
-                                  const next = new Map(prev);
-                                  next.delete(tab.id);
-                                  return next;
-                                });
-                              }
-                            }
-                          }}
-                          onCursorChange={setCursor}
-                          onSubmit={run}
-                          onEditor={(ed) => {
-                            views.set(tab.id, ed);
-                            const act = awaiting.get(tab.id);
-                            awaiting.delete(tab.id);
-                            act?.(ed);
-                            return () => views.delete(tab.id);
-                          }}
-                          class={place.fill}
-                          flush
-                          lineNumbers
-                          folding
-                          minHeight="100%"
-                          maxHeight="100%"
-                        />
-                      )
-                    }
-                  </EditorTabs>
-                    </ResizablePanel>
-                    <Show when={previewOpen() && appEntry() !== undefined}>
-                      <ResizableHandle />
-                      <ResizablePanel id="preview-pane" defaultSize={48} minSize={25}>
-                        <PreviewPane
-                          projectName={projectName()}
-                          entry={appEntry() ?? "src/main.tsx"}
-                          files={() => filesOf(fs)}
-                          version={revision()}
-                          deployVersion={deployVersion()}
-                          networkId={target().kind === "local" ? "development" : target().kind === "public" ? (target() as { kind: "public"; id: string }).id : (target() as { kind: "custom"; id: string }).id}
-                          networkUrl={target().kind === "custom" ? (target() as { kind: "custom"; url: string }).url : undefined}
-                          isLocal={target().kind === "local"}
-                          chains={chains()}
-                          namespace={(() => {
-                            const rep = report();
-                            if (rep && "namespace" in rep && rep.namespace) return rep.namespace;
-                            return projectName();
-                          })()}
-                          accounts={target().kind === "local" ? accounts() : []}
-                          injectWallet={(targetWindow) => injectPreviewWallet(targetWindow, projectName())}
-                          bridge={createLocalPactBridge(session, {
-                            networkId: activeNetworkScope(untrack(target)),
-                            onRecord: record,
-                            onSent: () => scheduleSaveChainState(),
-                          })}
-                          onChainMutated={() => {
-                            setLedger((n) => n + 1);
-                          }}
-                          onRemoteSend={handleRemotePreviewSend}
-                          onDeploy={deploy}
-                          onUpgradeTemplate={() => {
-                            void (async () => {
-                              const name = projectName();
-                              const current = filesOf(fs);
-                              const opts =
-                                "src/app/page.tsx" in current
-                                  ? ({ kind: "app", framework: "next", testRunner: "vitest" } as const)
-                                  : "rsbuild.config.ts" in current
-                                    ? ({ kind: "app", framework: "react", bundler: "rsbuild", testRunner: "vitest" } as const)
-                                    : "src/App.tsx" in current
-                                      ? ({ kind: "app", framework: "react", bundler: "vite", testRunner: "vitest" } as const)
-                                      : ({ kind: "app", framework: "vanilla", bundler: "vite", testRunner: "vitest" } as const);
-                              const created = await session.call("scaffoldWith", [name, opts]);
-                              if ("error" in created) {
-                                toast.error(`Upgrade failed: ${created.error}`);
-                                return;
-                              }
-                              const uiPaths = new Set([
-                                "src/App.tsx",
-                                "src/app/page.tsx",
-                                "src/main.ts",
-                                "package.json",
-                              ]);
-                              for (const file of created) {
-                                if (uiPaths.has(file.path)) {
-                                  fs.write(file.path, file.contents);
-                                }
-                              }
-                              setRevision((n) => n + 1);
-                              void saveCurrentProject();
-                              toast.success("Upgraded workspace UI to @pact-toolbox/wallet-ui");
-                            })();
-                          }}
-                        />
-                      </ResizablePanel>
-                    </Show>
-                  </ResizablePanelGroup>
-                </ResizablePanel>
-                <ResizableHandle />
-                <ResizablePanel
-                  id="bottom-panel"
-                  defaultSize={38}
-                  minSize={15}
-                  collapsible
-                  panelRef={(handle) => {
-                    panel = handle;
-                  }}
-                >
-                  <ResponsiveTabs
-                    aria-label="Panel"
-                    keepMounted
-                    fill
-                    selectedKey={bottom()}
-                    onSelectionChange={(id) => setBottom(id as Bottom)}
-                    items={[
-                      { id: "console", label: "REPL" },
-                      {
-                        id: "problems",
-                        label: "Problems",
-                        count: problems().length,
-                      },
-                      { id: "output", label: "Output" },
-                      {
-                        id: "transactions",
-                        label: "Transactions",
-                        count: visibleTransactions().length,
-                      },
-                      ...(compileTarget() !== "kadena"
-                        ? [
-                            {
-                              id: "target-inspector",
-                              label: "ZK / Midnight",
-                              count: zkDiagnostics().length,
-                            },
-                          ]
-                        : []),
-                    ]}
-                    actions={
-                      <>
-                        <Show when={bottom() === "console"}>
-                          <IconButton
-                            label={entry() ? `Load ${entry()}` : "Load workspace script"}
-                            size="sm"
-                            tooltipSide="bottom"
-                            isDisabled={entry() === undefined}
-                            onPress={() => {
-                              const file = entry();
-                              if (file) repl?.run(`:load ${file}`);
-                            }}
-                          >
-                            <Play />
-                          </IconButton>
-                          <IconButton
-                            label="Reset REPL session"
-                            size="sm"
-                            tooltipSide="bottom"
-                            onPress={() => repl?.run(":reset")}
-                          >
-                            <RotateCw />
-                          </IconButton>
-                          <IconButton
-                            label="Copy REPL transcript"
-                            size="sm"
-                            tooltipSide="bottom"
-                            onPress={() => {
-                              const text = repl?.plainText() ?? "";
-                              if (!text) return;
-                              void navigator.clipboard?.writeText(text).then(() => {
-                                toast("Copied REPL transcript");
-                              }).catch(() => {});
-                            }}
-                          >
-                            <Copy />
-                          </IconButton>
-                        </Show>
-                        <IconButton
-                          label={
-                            bottom() === "console"
-                              ? "Clear REPL"
-                              : bottom() === "transactions"
-                                ? "Clear transactions"
-                                : "Clear output"
-                          }
-                          size="sm"
-                          tooltipSide="bottom"
-                          isDisabled={
-                            bottom() === "console"
-                              ? false
-                              : bottom() === "transactions"
-                                ? transactions().length === 0
-                                : bottom() !== "output" || output().length === 0
-                          }
-                          onPress={() => {
-                            if (bottom() === "console") {
-                              repl?.clear();
-                            } else if (bottom() === "transactions") {
-                              setTransactions([]);
-                              saveTransactions([]);
-                              setTransaction(undefined);
-                            } else {
-                              setOutput([]);
-                            }
-                          }}
-                        >
-                          <Eraser />
-                        </IconButton>
-                        <IconButton
-                          label={
-                            maximised() ? "Restore panel" : "Maximise panel"
-                          }
-                          size="sm"
-                          tooltipSide="bottom"
-                          onPress={toggleMaximised}
-                        >
-                          {maximised() ? <Minimize2 /> : <Maximize2 />}
-                        </IconButton>
-                        <IconButton
-                          label="Close panel"
-                          shortcut="⌘J"
-                          size="sm"
-                          tooltipSide="bottom"
-                          onPress={togglePanel}
-                        >
-                          <X />
-                        </IconButton>
-                      </>
-                    }
-                  >
-                    {(tab) =>
-                      tab.id === "console" ? (
-                        <PactConsole
-                          entryFile={entry()}
-                          networkLabel={shortNetworkLabel()}
-                          files={fs.files()}
-                          builtins={builtinPages()}
-                          modules={replModules()}
-                          resolveBuiltinDoc={(name) => session.call("builtinDoc", [name])}
-                          resolveModuleMembers={resolveReplModuleMembers}
-                          handle={(given) => {
-                            repl = given;
-                          }}
-                          onSubmit={evaluate}
-                        />
-                      ) : tab.id === "problems" ? (
-                        <ProblemsPanel
-                          flush
-                          problems={problems()}
-                          onSelect={goTo}
-                          empty={
-                            <EmptyState
-                              placement="section"
-                              heading="No problems"
-                              description="The language server and the deploy report what they find here."
-                            />
-                          }
-                        />
-                      ) : tab.id === "transactions" ? (
-                        <TransactionsPanel
-                          transactions={visibleTransactions()}
-                          selected={transaction()}
-                          accounts={signers()}
-                          indexer={activeIndexer()}
-                          explorerUrl={activeExplorerUrl()}
-                          indexerLoading={indexerLoading()}
-                          onRefreshIndexer={() => void refreshIndexedTransactions()}
-                          onSelect={setTransaction}
-                          onRerun={rerun}
-                        />
-                      ) : tab.id === "target-inspector" ? (
-                        <TargetInspectorPanel
-                          target={compileTarget()}
-                          filePath={activePactFile()}
-                          source={activePactSource()}
-                          diagnostics={zkDiagnostics()}
-                          onCompile={(t, path, source) =>
-                            zkClient.compile(t, path, source)
-                          }
-                          onSelect={goTo}
-                        />
-                      ) : (
-                        <ConsoleLogView
-                          entries={output()}
-                          height="100%"
-                          timestamps="auto"
-                          defaultFollow
-                        />
-                      )
-                    }
-                  </ResponsiveTabs>
-                </ResizablePanel>
-              </ResizablePanelGroup>
-            </ResizablePanel>
-          </ResizablePanelGroup>
-        </div>
+                ),
+              }
+        }
+      >
+        <DocumentArea
+          aria-label="Open files"
+          documents={docs}
+          editors={editors}
+          empty={
+            <EmptyState
+              placement="section"
+              icon={<FileCode />}
+              heading="No file open"
+              description="Open a file from the Explorer, or press Mod+K for every command."
+            />
+          }
+        />
       </Workbench>
     </>
   );
