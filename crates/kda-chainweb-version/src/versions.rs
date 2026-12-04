@@ -50,12 +50,12 @@ pub fn service_api(network: &str) -> Option<&'static str> {
 /// Where test funds come from on a network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Funding {
-  /// An account whose key is published, which transfers from itself: the
-  /// development genesis's first account.
+  /// An account that transfers from itself, signed by whoever holds its
+  /// key: the development genesis's first account, whose secret only the
+  /// development tooling carries, so no app links it.
   Operator {
     account: &'static str,
     public: &'static str,
-    secret: &'static str,
   },
   /// A coin faucet: `module`'s `create-and-request-coin` and `request-coin`,
   /// paying from `account` with gas from its own `GAS_PAYER`, at most
@@ -67,20 +67,17 @@ pub enum Funding {
   },
 }
 
-/// The single canonical development-network operator account (`sender00`),
-/// shared by `kda-chainweb-version::funding` and `kda-pact-network::genesis`.
+/// The development network's operator account (`sender00`), shared by
+/// [`funding`] and `kda-pact-network::genesis`, which holds its secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevOperator {
   pub account: &'static str,
   pub public: &'static str,
-  pub secret: &'static str,
 }
 
-/// Canonical `sender00` development account credentials.
 pub const DEV_OPERATOR: DevOperator = DevOperator {
   account: "sender00",
   public: "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca",
-  secret: "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898",
 };
 
 /// How a network funds test accounts: the development network from its
@@ -91,7 +88,6 @@ pub fn funding(network: &str) -> Option<Funding> {
     "development" => Some(Funding::Operator {
       account: DEV_OPERATOR.account,
       public: DEV_OPERATOR.public,
-      secret: DEV_OPERATOR.secret,
     }),
     "testnet06" => Some(Funding::Faucet {
       module: "n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet",

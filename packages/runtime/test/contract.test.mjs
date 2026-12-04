@@ -22,6 +22,15 @@ const SENDER00 = {
   secret: "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898",
 };
 
+// Signs for each of `secrets` that the command names as a signer, as a
+// host holding several keys does.
+const signWith =
+  (...secrets) =>
+  (command) => {
+    const signers = new Set(JSON.parse(command.cmd).signers.map((s) => s.pubKey));
+    return secrets.reduce((c, secret) => (signers.has(rt.publicKey(secret)) ? rt.signWithKey(c, secret) : c), command);
+  };
+
 // coin's descriptor as `pact codegen` writes it (crates/kda-pact-codegen/tests/golden/coin.ts).
 const COIN = JSON.parse(
   /}>\((".*")\);\n$/s.exec(
@@ -436,7 +445,12 @@ describe("against a local network", { skip: pactBin ? false : "PACT_BIN is not s
   test("accounts: fund, details, transfer and a cross-chain transfer resumed", async () => {
     const keys = rt.keygen();
     const me = `k:${keys.publicKey}`;
-    const sign = (command) => rt.signWithKey(command, keys.secretKey);
+    const sign = signWith(keys.secretKey, SENDER00.secret);
+    await assert.rejects(
+      rt.accounts(net).fund(me, { chain: "0", amount: rt.decimal("50.0") }),
+      (e) => e instanceof rt.SignatureError,
+      "the runtime holds no operator key: the caller signs for it",
+    );
     const acc = rt.accounts(net, { sign });
     const funded = await acc.fund(me, { chain: "0", amount: rt.decimal("50.0") });
     assert.equal(funded.result.status, "success");

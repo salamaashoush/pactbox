@@ -26,7 +26,7 @@ export interface TransferSpec {
   readonly chain: string;
   /** Transfers across chains, to this one. */
   readonly toChain?: string;
-  /** Pays gas for the continuation; the network's gas station or operator by default. */
+  /** Pays gas for the continuation; the network's gas station, or the development operator `sign` signs for, by default. */
   readonly payer?: AccountRef;
   /** Called with a cross-chain transfer's progress, to keep for `resume`. */
   readonly onState?: (state: CrossChainState) => void;
@@ -40,7 +40,7 @@ export interface CrossChainResult {
 export interface Accounts {
   /** The account on each of `chains`: its balance and guard, or `null` where it does not exist. */
   details(account: string, chains: readonly string[]): Promise<readonly ChainAccount[]>;
-  /** Creates an account; gas is paid by `payer`, by default the development network's operator. */
+  /** Creates an account; gas is paid by `payer`, by default the development network's operator, which `sign` signs for. */
   create(
     account: string,
     options: { readonly chain: string; readonly guard?: Guard; readonly payer?: AccountRef },
@@ -55,7 +55,8 @@ export interface Accounts {
   /**
    * Funds an account for testing, creating it where it does not exist:
    * from the development network's operator, testnet06's faucet (at most
-   * 100 a request), or `from`, which the signer signs for.
+   * 100 a request), or `from`. `sign` signs for the operator and for
+   * `from`: the runtime holds no key of its own.
    */
   fund(
     account: string,

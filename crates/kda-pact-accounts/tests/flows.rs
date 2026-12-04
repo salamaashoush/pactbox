@@ -9,7 +9,7 @@ mod flows {
     Step, Transfer, details, fund, transfer,
   };
   use kda_pact_api::{CommandResult, KeyFile, PactRpc, Payload};
-  use kda_pact_crypto::{PactHash, ed25519_public_key};
+  use kda_pact_crypto::{PactHash, ed25519_public_key, encode_base16};
   use kda_pact_num::Decimal;
 
   const NOW: u64 = 1_700_000_000_000;
@@ -254,18 +254,42 @@ mod flows {
 
   #[test]
   fn the_operator_is_the_development_genesis_account() {
-    let Some(Funding::Operator {
-      account,
-      public,
-      secret,
-    }) = funding("development")
-    else {
+    let Some(Funding::Operator { account, public }) = funding("development") else {
       panic!("development funds from its operator");
     };
     let genesis = kda_pact_network::genesis::ACCOUNTS[0];
+    assert_eq!((account, public), (genesis.name, genesis.public_key));
     assert_eq!(
-      (account, public, secret),
-      (genesis.name, genesis.public_key, genesis.secret_key)
+      encode_base16(&ed25519_public_key(&genesis.secret_bytes())),
+      public,
+      "the genesis holds the operator's secret"
+    );
+  }
+
+  #[test]
+  fn the_operator_signs_with_the_key_its_caller_gives() {
+    let cx = Context::new("development");
+    let Some(FundSource::Account { account, public, keys }) = FundSource::of("development").unwrap() else {
+      panic!("development funds from its operator's account");
+    };
+    assert!(keys.is_empty(), "the network's definition carries no secret");
+    let source = |keys: Vec<KeyFile>| FundSource::Account {
+      account: account.clone(),
+      public: public.clone(),
+      keys,
+    };
+    let amount = Decimal::read_haskell("5.0").unwrap();
+    let mut unsigned = fund(&cx, ChainId(0), source(Vec::new()), "k:abcd", None, amount.clone(), NOW).unwrap();
+    assert!(matches!(need(&mut unsigned), Need::Sign(_)), "asks its host to sign");
+    let secret = kda_pact_network::genesis::ACCOUNTS[0].secret_bytes();
+    let held = KeyFile {
+      public: ed25519_public_key(&secret),
+      secret,
+    };
+    let mut signed = fund(&cx, ChainId(0), source(vec![held]), "k:abcd", None, amount, NOW).unwrap();
+    assert!(
+      matches!(need(&mut signed), Need::Send { .. }),
+      "signs with the key it was given"
     );
   }
 }

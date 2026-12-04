@@ -65,7 +65,7 @@ fn failed(e: AccountError) -> BindingError {
 }
 
 /// The payer of a continuation: the one given, the network's station, or
-/// the development network's operator.
+/// the development network's operator, which the host signs for.
 fn continuation_payer(network: &str, given: &Js) -> Result<ContinuationPayer> {
   if !given.is_nullish() {
     return Ok(ContinuationPayer::Account {
@@ -78,11 +78,7 @@ fn continuation_payer(network: &str, given: &Js) -> Result<ContinuationPayer> {
     return Ok(station);
   }
   match FundSource::of(network).map_err(failed)? {
-    Some(FundSource::Operator { account, key }) => Ok(ContinuationPayer::Account {
-      account,
-      public: key.public_hex(),
-      keys: vec![key],
-    }),
+    Some(FundSource::Account { account, public, keys }) => Ok(ContinuationPayer::Account { account, public, keys }),
     _ => Err(BindingError::value(format!(
       "{network} has no cross-chain gas station; give the continuation's payer"
     ))),
@@ -158,12 +154,13 @@ fn outcome_js(outcome: &Outcome) -> Js {
   }
 }
 
-/// `spec.kind = "create"`: gas paid by `spec.payer`, else the operator.
+/// `spec.kind = "create"`: gas paid by `spec.payer`, else the operator,
+/// which the host signs for.
 fn create_flow(cx: &Context, spec: &Js, now: u64) -> Result<Box<dyn Flow>> {
   let payer = spec.get("payer");
   let (account, public, keys) = if payer.is_nullish() {
     match FundSource::of(&cx.network).map_err(failed)? {
-      Some(FundSource::Operator { account, key }) => (account, key.public_hex(), vec![key]),
+      Some(FundSource::Account { account, public, keys }) => (account, public, keys),
       _ => {
         return Err(BindingError::value(
           "spec.payer: this network has no operator to pay gas",
@@ -202,6 +199,7 @@ fn fund_flow(cx: &Context, spec: &Js, now: u64) -> Result<Box<dyn Flow>> {
     FundSource::Account {
       account: from.get("account").text("spec.from.account")?.to_owned(),
       public: from.get("publicKey").text("spec.from.publicKey")?.to_owned(),
+      keys: Vec::new(),
     }
   };
   Ok(Box::new(

@@ -68,7 +68,11 @@ export interface TestRuntime {
   ): ClientLike;
   accounts(
     network: NetworkLike,
-    options?: { readonly fetch?: FetchLike; readonly clock?: () => number },
+    options?: {
+      readonly fetch?: FetchLike;
+      readonly clock?: () => number;
+      readonly sign?: <C extends UnsignedCommandLike>(command: C) => C;
+    },
   ): AccountsToolkitLike;
   signWithKey<C extends UnsignedCommandLike>(command: C, secretKey: string): C;
   keygen(): { readonly publicKey: string; readonly secretKey: string };
@@ -232,7 +236,19 @@ export async function createWorkerSession(
     acctMap[entry.name] = makeAccount(entry, runtime);
   }
 
-  const accountsToolkit = runtime.accounts(net, { fetch: fetchFn, clock });
+  // The runtime holds no key: the lease's accounts, the network's operator
+  // among them, sign for the funding the toolkit does.
+  const held = new Map(lease.accounts.map((a) => [a.public, a.secret]));
+  const sign = <C extends UnsignedCommandLike>(command: C): C => {
+    const signers = new Set((JSON.parse(command.cmd) as { signers: { pubKey: string }[] }).signers.map((s) => s.pubKey));
+    let signed = command;
+    for (const key of signers) {
+      const secret = held.get(key);
+      if (secret !== undefined) signed = runtime.signWithKey(signed, secret);
+    }
+    return signed;
+  };
+  const accountsToolkit = runtime.accounts(net, { fetch: fetchFn, clock, sign });
   const accountsObj = Object.assign(acctMap, {
     async create(name: string, opts: CreateAccountOptions = {}): Promise<TestAccount> {
       const pair = runtime.keygen();

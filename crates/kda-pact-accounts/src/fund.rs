@@ -1,12 +1,12 @@
 //! Funding an account for testing from what the network offers
 //! (`kda_chainweb_version::funding`): the development network's operator,
-//! which signs with its published key; testnet06's faucet, whose gas
-//! station pays and whose request a one-off key signs; or any account the
-//! host names and signs for.
+//! signed by whoever holds its key; testnet06's faucet, whose gas station
+//! pays and whose request a one-off key signs; or any account the host
+//! names.
 
 use kda_chainweb_version::{ChainId, Funding, funding};
 use kda_pact_api::{ExecMsg, KeyFile, PactRpc};
-use kda_pact_crypto::{decode_base16, ed25519_public_key, encode_base16, generate_ed25519_keypair};
+use kda_pact_crypto::generate_ed25519_keypair;
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::PactValue;
 
@@ -17,53 +17,43 @@ use crate::submit::{Submission, Transfer, transfer};
 /// Where the funds come from.
 #[derive(Clone, Debug)]
 pub enum FundSource {
-  /// An account the flow signs for itself: the operator's published key.
-  Operator { account: String, key: KeyFile },
+  /// An account transferring from itself, its key `public` signing (by the
+  /// flow when `keys` holds it, by the host otherwise).
+  Account {
+    account: String,
+    public: String,
+    keys: Vec<KeyFile>,
+  },
   /// A faucet module paying from its own account, at most `max` a request.
   Faucet {
     module: String,
     account: String,
     max: Decimal,
   },
-  /// An account the host signs for.
-  Account { account: String, public: String },
 }
 
 impl FundSource {
-  /// The network's own source, where it has one.
+  /// The network's own source, where it has one. The development
+  /// network's operator comes without its key: the caller adds it to
+  /// `keys` or signs for it.
   ///
   /// # Errors
   ///
-  /// A published key or amount that does not read, which would be a
-  /// mistake in the network's definition.
+  /// A faucet maximum that does not read, which would be a mistake in the
+  /// network's definition.
   pub fn of(network: &str) -> Result<Option<Self>, AccountError> {
-    let bad = |what: &str| AccountError::Value(format!("{network}'s funding: {what}"));
     Ok(match funding(network) {
       None => None,
-      Some(Funding::Operator {
-        account,
-        public,
-        secret,
-      }) => {
-        let secret: [u8; 32] = decode_base16(secret.as_bytes())
-          .ok()
-          .and_then(|b| b.try_into().ok())
-          .ok_or_else(|| bad("its secret"))?;
-        if encode_base16(&ed25519_public_key(&secret)) != public {
-          return Err(bad("its secret is not its key's"));
-        }
-        Some(Self::Operator {
-          account: account.to_owned(),
-          key: KeyFile {
-            public: ed25519_public_key(&secret),
-            secret,
-          },
-        })
-      },
+      Some(Funding::Operator { account, public }) => Some(Self::Account {
+        account: account.to_owned(),
+        public: public.to_owned(),
+        keys: Vec::new(),
+      }),
       Some(Funding::Faucet { module, account, max }) => Some(Self::Faucet {
         module: module.to_owned(),
         account: account.to_owned(),
-        max: Decimal::read_haskell(max).ok_or_else(|| bad("its maximum"))?,
+        max: Decimal::read_haskell(max)
+          .ok_or_else(|| AccountError::Value(format!("{network}'s funding: its maximum")))?,
       }),
     })
   }
@@ -113,17 +103,11 @@ pub fn fund(
       )));
     },
     FundSource::Faucet { .. } => Phase::Check(details(cx, account, &[chain], now_ms)?),
-    FundSource::Operator { account: from, key } => {
-      let t = Transfer {
-        from,
-        public: &key.public_hex(),
-        to: account,
-        to_guard: Some(guard.clone()),
-        amount: amount.clone(),
-      };
-      Phase::Submit(transfer(cx, chain, t, vec![key.clone()], now_ms)?)
-    },
-    FundSource::Account { account: from, public } => {
+    FundSource::Account {
+      account: from,
+      public,
+      keys,
+    } => {
       let t = Transfer {
         from,
         public,
@@ -131,7 +115,7 @@ pub fn fund(
         to_guard: Some(guard.clone()),
         amount: amount.clone(),
       };
-      Phase::Submit(transfer(cx, chain, t, Vec::new(), now_ms)?)
+      Phase::Submit(transfer(cx, chain, t, keys.clone(), now_ms)?)
     },
   };
   Ok(Fund {

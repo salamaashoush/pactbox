@@ -1,7 +1,8 @@
 //! Coin accounts on a Chainweb network: an account's details on every
 //! chain at once, creating one, transferring on one chain or across two,
 //! and funding one from whatever the network offers (its operator on the
-//! development network, testnet06's faucet, or a named account).
+//! development network, signed by the caller, testnet06's faucet, or a
+//! named account).
 //!
 //! Every operation is a [`Flow`]: a state machine without I/O that says
 //! what it [`Need`]s next (a request to a node, a signature, a wait) and

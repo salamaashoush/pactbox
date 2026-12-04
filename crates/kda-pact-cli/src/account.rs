@@ -14,6 +14,7 @@ use kda_pact_accounts::{
 };
 use kda_pact_api::{KeyFile, PactResult, SigData};
 use kda_pact_crypto::{decode_base16, ed25519_public_key};
+use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_num::Decimal;
 use kda_pact_project::{LOCAL_PORT, NetworkKind, find_root};
 use kda_pact_value::{Guard, KeySet, KeySetPredicate, PactValue, Text};
@@ -343,10 +344,18 @@ fn balance(args: &BalanceArgs) -> Result<(), String> {
   Ok(())
 }
 
-/// The operator of the network, which pays when no other payer is given.
+/// The operator of the network with its key, which the development
+/// genesis holds: it pays when no other payer is given.
 fn operator(network: &str) -> Result<Option<(String, KeyFile)>, String> {
   Ok(match FundSource::of(network).map_err(|e| e.to_string())? {
-    Some(FundSource::Operator { account, key }) => Some((account, key)),
+    Some(FundSource::Account { account, public, .. }) => ACCOUNTS.iter().find(|a| a.public_key == public).map(|a| {
+      let secret = a.secret_bytes();
+      let key = KeyFile {
+        public: ed25519_public_key(&secret),
+        secret,
+      };
+      (account, key)
+    }),
     _ => None,
   })
 }
@@ -479,16 +488,27 @@ fn fund_command(args: &FundArgs) -> Result<(), String> {
         FundSource::Account {
           account: from.clone(),
           public: key.public_hex(),
+          keys: Vec::new(),
         },
         Some(key),
       )
     },
-    (None, _) => (
-      FundSource::of(&t.id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("network {} offers no funds; fund from an account with --from", t.id))?,
-      None,
-    ),
+    (None, _) => match operator(&t.id)? {
+      Some((account, key)) => (
+        FundSource::Account {
+          account,
+          public: key.public_hex(),
+          keys: vec![key],
+        },
+        None,
+      ),
+      None => (
+        FundSource::of(&t.id)
+          .map_err(|e| e.to_string())?
+          .ok_or_else(|| format!("network {} offers no funds; fund from an account with --from", t.id))?,
+        None,
+      ),
+    },
   };
   let mut flow = fund(
     &cx,

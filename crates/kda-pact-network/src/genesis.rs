@@ -237,7 +237,7 @@ pub const ACCOUNTS: [Account; 10] = [
   account(
     kda_chainweb_version::DEV_OPERATOR.account,
     kda_chainweb_version::DEV_OPERATOR.public,
-    kda_chainweb_version::DEV_OPERATOR.secret,
+    "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898",
     "100000000.0",
   ),
   account(
