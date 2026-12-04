@@ -194,6 +194,12 @@ Costs are new or changed lines.
    `@ts-expect-error` remains; the three `eslint-disable` comments went in
    `6813427`.
 
+10. A `pact dev` started by the Vite plugin outlived its parent: after the
+    `vite` process was gone, `node .../toolchain/bin/pact.mjs dev
+    --parent-pid <vite>` kept running and ignored SIGTERM until killed.
+    Either the `--parent-pid` watch or the bin wrapper's signal handling
+    misses this case. Not yet diagnosed.
+
 ## Decisions needed
 
 1. The operator key in the runtime (High 4). Either the runtime's accounts
