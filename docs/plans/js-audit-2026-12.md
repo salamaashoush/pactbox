@@ -62,7 +62,12 @@ Line numbers are as of the audit; fixed items name their commit.
    (`packages/unplugin/src/scan.ts:9-22`) and only matches hex text, so it
    passes. The key is published and funds only development networks, but
    the guard meant to keep development keys out of production does not
-   hold. Open, decision 1.
+   hold. Fixed in `0a9d23b`: funding names the operator by public key,
+   its secret lives only in `kda-pact-network`'s genesis, and the
+   runtime asks its signer. `589d36f`: the scan reads every file as
+   bytes, hex in any case and raw. `just secrets-check` finds none of the
+   ten genesis secrets in the built wasm or node addon (sender00's hex
+   was in both before).
 
 5. The playground turned on dev wallet signing for any custom network
    (`playground/src/App.tsx:2407-2410`), so a custom node reporting
@@ -133,9 +138,11 @@ Line numbers are as of the audit; fixed items name their commit.
    announced-provider adapter had no test (now covered in `62aad59`).
    `wallets-check` now builds `wallet-ui` and `react` and runs both
    suites; the `wallet-ui` build reads Vite and the barq compiler from
-   `playground/node_modules`, which CI does not install. Open: a
-   template build check needs those bundlers as dev dependencies
-   (decision 4).
+   `playground/node_modules`, which CI does not install. `94e5bea`:
+   `just templates-check` scaffolds the four templates, builds each with
+   its bundler (vanilla also with Rspack and webpack) against the
+   workspace packages, and scans the output; CI runs it. Open: CI cannot
+   build `wallet-ui` until barq resolves without the `link:` checkout.
 
 Fixed medium items:
 
