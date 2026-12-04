@@ -215,18 +215,18 @@ Done:
   `--strict`; recursion stays opt-in.
 - REPL runtimes and `kda-pact-zk-wasm` check sources through
   `kda_pact_repl::check`, so both now type check; one target check
-  (`check_target`) replaces the validation and taint pairs.
+  (`check_target`) replaces the validation and taint pairs;
+  extended-syntax detection, the `zk` reference scan and Pact string
+  quoting live once in `kda-pact-syntax`.
 
 Next (estimates in `multi-target.md`):
 
-1. Front-end consolidation: extended-syntax detection and string
-   quoting in `kda-pact-syntax`.
-2. One call graph for typecheck, taint and validation (one day).
-3. L1 as a printer of the lowered IR, retiring the syntax-tree
+1. One call graph for typecheck, taint and validation (one day).
+2. L1 as a printer of the lowered IR, retiring the syntax-tree
    desugarer (three to four days, design review first).
-4. Back ends read types from the type checker (design, then five to
+3. Back ends read types from the type checker (design, then five to
    eight days).
-5. `kda-pact-zk-wasm` in `just wasm-check`.
+4. `kda-pact-zk-wasm` in `just wasm-check`.
 
 ## JS layer audit (2026-12-04)
 

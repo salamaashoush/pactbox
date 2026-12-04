@@ -109,83 +109,12 @@ pub const ZK_MODULE_SOURCE: &str = r#"(module zk GOVERNANCE
 )
 "#;
 
-fn is_delim(b: u8) -> bool {
-  b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b';')
-}
-
-fn skip_ws_and_comments(bytes: &[u8], mut pos: usize) -> usize {
-  let len = bytes.len();
-  while pos < len {
-    if bytes[pos].is_ascii_whitespace() {
-      pos += 1;
-    } else if bytes[pos] == b';' {
-      while pos < len && bytes[pos] != b'\n' {
-        pos += 1;
-      }
-    } else {
-      break;
-    }
-  }
-  pos
-}
-
-/// Fast lexical scan returning `true` when Pact `source` references the `zk`
-/// module (via `zk.<member>` or `(use zk ...)`), ignoring comments and string
-/// literals.
+/// Whether Pact `source` names the `zk` module, as `zk.<member>` or
+/// `(use zk ...)`, outside comments and strings.
 #[must_use]
 pub fn module_uses_zk(source: &str) -> bool {
-  let bytes = source.as_bytes();
-  let len = bytes.len();
-  let mut i = 0;
-
-  while i < len {
-    let b = bytes[i];
-    // Skip `;` line comments.
-    if b == b';' {
-      while i < len && bytes[i] != b'\n' {
-        i += 1;
-      }
-      continue;
-    }
-    // Skip `"..."` string literals (handling `\"` escapes).
-    if b == b'"' {
-      i += 1;
-      while i < len {
-        if bytes[i] == b'\\' {
-          i += 2;
-          continue;
-        }
-        if bytes[i] == b'"' {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-
-    // Check `zk.<ident>` at a token boundary.
-    let at_boundary = i == 0 || is_delim(bytes[i - 1]);
-    if at_boundary && bytes[i..].starts_with(b"zk.") && i + 3 < len && !is_delim(bytes[i + 3]) {
-      return true;
-    }
-
-    // Check `(use ... zk` at a token boundary, skipping intervening whitespace
-    // and `; ... \n` comments.
-    if b == b'(' {
-      let j = skip_ws_and_comments(bytes, i + 1);
-      if bytes[j..].starts_with(b"use") && j + 3 < len && (bytes[j + 3].is_ascii_whitespace() || bytes[j + 3] == b';') {
-        let k = skip_ws_and_comments(bytes, j + 3);
-        if bytes[k..].starts_with(b"zk") && (k + 2 == len || is_delim(bytes[k + 2])) {
-          return true;
-        }
-      }
-    }
-
-    i += 1;
-  }
-
-  false
+  let (tokens, _) = kda_pact_syntax::lex(source);
+  tokens.references_module(source, ZK_MODULE_NAME)
 }
 
 #[must_use]

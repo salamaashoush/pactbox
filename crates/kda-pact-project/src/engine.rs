@@ -2056,16 +2056,15 @@ fn interfaces(file: &FileStep, answers: &[CommandResult]) -> Result<Option<Strin
 /// parameterized types, witness parameter groups, or punned object fields).
 fn non_kadena_model_reason(source: &str) -> Option<String> {
   let parsed = parse_with(source, Entry::Program, ParseOptions::extended());
+  if let Some(form) = parsed.extended_form(source) {
+    return Some(format!("uses opt-in extended Pact form `{form}`"));
+  }
   let root = Ast::new(source, &parsed).syntax();
   let mut declared_targets: Vec<String> = Vec::new();
   let mut zk_directive: Option<String> = None;
-  let mut extended_form: Option<&'static str> = None;
 
-  walk_models(root, &mut declared_targets, &mut zk_directive, &mut extended_form);
+  walk_models(root, &mut declared_targets, &mut zk_directive);
 
-  if let Some(form) = extended_form {
-    return Some(format!("uses opt-in extended Pact form `{form}`"));
-  }
   if let Some(dir) = zk_directive {
     return Some(format!("declares ZK `@model` directive `({dir} ...)`"));
   }
@@ -2078,25 +2077,7 @@ fn non_kadena_model_reason(source: &str) -> Option<String> {
   None
 }
 
-fn walk_models(
-  node: SyntaxNode<'_>,
-  declared_targets: &mut Vec<String>,
-  zk_directive: &mut Option<String>,
-  extended_form: &mut Option<&'static str>,
-) {
-  let ext = match node.kind() {
-    SyntaxKind::Defcircuit => Some("defcircuit"),
-    SyntaxKind::Defledger => Some("defledger"),
-    SyntaxKind::Definit => Some("definit"),
-    SyntaxKind::Defenum => Some("defenum"),
-    SyntaxKind::WitnessParamGroup => Some("witness"),
-    SyntaxKind::TypeApp => Some("parameterized type"),
-    SyntaxKind::PunnedField => Some("punned object field"),
-    _ => None,
-  };
-  if let Some(form) = ext {
-    extended_form.get_or_insert(form);
-  }
+fn walk_models(node: SyntaxNode<'_>, declared_targets: &mut Vec<String>, zk_directive: &mut Option<String>) {
   if node.kind() == SyntaxKind::ModelAnnotation {
     for child in node.child_nodes() {
       if child.kind() != SyntaxKind::PropSeq {
@@ -2122,7 +2103,7 @@ fn walk_models(
     return;
   }
   for child in node.child_nodes() {
-    walk_models(child, declared_targets, zk_directive, extended_form);
+    walk_models(child, declared_targets, zk_directive);
   }
 }
 

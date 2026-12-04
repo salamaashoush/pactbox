@@ -16,100 +16,13 @@ use kda_pact_syntax::ast::{
   self, Expr as AstExpr, Item, ModuleItem, NameParts, ObjectEntry, PactStep, SourceFile, SyntaxNode, SyntaxToken,
   Type as AstType, TypeArg,
 };
-use kda_pact_syntax::{EXT_PRIM_TYPES, Entry, Parse, ParseOptions, SyntaxKind as K, parse as parse_strict, parse_with};
+use kda_pact_syntax::{Entry, Parse, SyntaxKind as K, parse as parse_strict, quote_string};
 use kda_pact_value::{PrimType, Text};
 
 use crate::{
   Artifact, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, TargetDiagnostic, check_target, kadena_profile,
   parse_module_meta,
 };
-
-/// Parses `source` once with [`ParseOptions::extended()`] and reports whether
-/// it uses any opt-in extended syntax or fixed-width/compound extended types.
-#[must_use]
-pub fn parse_and_detect_extended(source: &str, entry: Entry) -> (Parse, bool) {
-  let parsed = parse_with(source, entry, ParseOptions::extended());
-  let uses_ext = parsed_uses_extended_syntax(source, &parsed);
-  (parsed, uses_ext)
-}
-
-/// Returns `true` if `parsed` uses any opt-in extended syntax or
-/// fixed-width/compound extended types.
-#[must_use]
-pub fn parsed_uses_extended_syntax(source: &str, parsed: &Parse) -> bool {
-  let root = SyntaxNode::root(source, parsed);
-  let mut declared: BTreeSet<String> = BTreeSet::new();
-  collect_declared_names(root, &mut declared);
-  node_uses_extended_syntax(root, &declared)
-}
-
-fn collect_declared_names(node: SyntaxNode<'_>, out: &mut BTreeSet<String>) {
-  match node.kind() {
-    K::Defun | K::Defcap | K::Defconst | K::Defpact | K::Param => {
-      if let Some(tok) = node.token(K::Ident) {
-        out.insert(tok.text().to_owned());
-      }
-    },
-    _ => {},
-  }
-  for child in node.child_nodes() {
-    collect_declared_names(child, out);
-  }
-}
-
-fn node_uses_extended_syntax(node: SyntaxNode<'_>, declared: &BTreeSet<String>) -> bool {
-  match node.kind() {
-    K::TypeApp
-    | K::WitnessParamGroup
-    | K::Defcircuit
-    | K::Defledger
-    | K::Definit
-    | K::Defenum
-    | K::MatchExpr
-    | K::MatchArm
-    | K::PunnedField => return true,
-    K::TypeName => {
-      if let Some(tok) = node.token(K::Ident)
-        && EXT_PRIM_TYPES.contains(&tok.text())
-      {
-        return true;
-      }
-    },
-    K::App => {
-      if let Some(app) = ast::App::cast(node)
-        && let Some(AstExpr::Var(head)) = app.head()
-      {
-        match head.parts() {
-          Some(NameParts::Qualified {
-            namespace: None,
-            module,
-            ..
-          }) if module.text() == "ledger" => return true,
-          Some(NameParts::Bare(tok))
-            if matches!(tok.text(), "when" | "unless" | "->" | "->>" | "some" | "left" | "right")
-              && !declared.contains(tok.text()) =>
-          {
-            return true;
-          },
-          _ => {},
-        }
-      }
-    },
-    K::Var => {
-      if let Some(v) = ast::Var::cast(node)
-        && let Some(NameParts::Bare(tok)) = v.parts()
-        && tok.text() == "none"
-        && !declared.contains("none")
-      {
-        return true;
-      }
-    },
-    _ => {},
-  }
-  node
-    .child_nodes()
-    .any(|child| node_uses_extended_syntax(child, declared))
-}
 
 /// Controls how the top-level deploy footer (`create-table` + `init`) is
 /// emitted for strict Pact 5.4.1 desugaring.
@@ -188,7 +101,7 @@ pub fn emit_kadena_module_with_footer(
         if name == target_mod_name {
           found_target = true;
           emitted_items.push(emitter.emit_module(m)?);
-          if let Some(footer) = emitter.emit_deploy_footer(footer_mode) {
+          if let Some(footer) = emitter.emit_deploy_footer(footer_mode)? {
             emitted_items.push(footer);
           }
         }
@@ -594,9 +507,9 @@ impl<'a> Emitter<'a> {
     Ok(out)
   }
 
-  fn emit_deploy_footer(&self, mode: DeployFooterMode) -> Option<String> {
+  fn emit_deploy_footer(&self, mode: DeployFooterMode) -> Result<Option<String>, Vec<TargetDiagnostic>> {
     if !self.has_definit && (mode == DeployFooterMode::Standard || self.module_tables.is_empty()) {
-      return None;
+      return Ok(None);
     }
 
     let mut steps: Vec<String> = Vec::new();
@@ -612,7 +525,7 @@ impl<'a> Emitter<'a> {
     if self.has_definit && mode != DeployFooterMode::ReplTablesOnly {
       let mut init_call = format!("({}.init", self.module.name);
       for (param_name, ext_ty) in &self.init_params {
-        let decoder = env_data_decoder(param_name, ext_ty.as_ref());
+        let decoder = env_data_decoder(param_name, ext_ty.as_ref())?;
         let _ = write!(init_call, " {decoder}");
       }
       init_call.push(')');
@@ -620,7 +533,7 @@ impl<'a> Emitter<'a> {
     }
 
     if steps.is_empty() {
-      return None;
+      return Ok(None);
     }
 
     let upgrade_check = match mode {
@@ -628,7 +541,7 @@ impl<'a> Emitter<'a> {
       DeployFooterMode::ReplAutoInit | DeployFooterMode::ReplTablesOnly => "(try false (read-msg \"upgrade\"))",
     };
 
-    Some(format!("(if {upgrade_check} \"upgraded\" [{}])", steps.join(" ")))
+    Ok(Some(format!("(if {upgrade_check} \"upgraded\" [{}])", steps.join(" "))))
   }
 
   fn emit_defschema(&self, s: ast::Defschema<'_>) -> String {
@@ -885,8 +798,8 @@ impl<'a> Emitter<'a> {
 
     match &self.module.governance {
       Governance::KeySet(ks) => {
-        let escaped = escape_pact_string(&ks.to_string());
-        let _ = write!(out, " (enforce-keyset \"{escaped}\")");
+        let keyset = pact_string(&ks.to_string())?;
+        let _ = write!(out, " (enforce-keyset {keyset})");
         for stmt in inner_stmts {
           let _ = write!(out, " {stmt}");
         }
@@ -1880,9 +1793,9 @@ fn lower_ext_type(ty: &ExtType) -> String {
   }
 }
 
-fn env_data_decoder(param_name: &str, ty: Option<&ExtType>) -> String {
-  let key = escape_pact_string(param_name);
-  match ty {
+fn env_data_decoder(param_name: &str, ty: Option<&ExtType>) -> Result<String, Vec<TargetDiagnostic>> {
+  let key = pact_string(param_name)?;
+  Ok(match ty {
     Some(
       ExtType::U8
       | ExtType::U16
@@ -1893,14 +1806,14 @@ fn env_data_decoder(param_name: &str, ty: Option<&ExtType>) -> String {
       | ExtType::I128
       | ExtType::Field
       | ExtType::Prim(PrimType::Integer),
-    ) => format!("(read-integer \"{key}\")"),
-    Some(ExtType::Prim(PrimType::Decimal)) => format!("(read-decimal \"{key}\")"),
+    ) => format!("(read-integer {key})"),
+    Some(ExtType::Prim(PrimType::Decimal)) => format!("(read-decimal {key})"),
     Some(
       ExtType::Bytes(_) | ExtType::PubKey | ExtType::ContractAddr | ExtType::Enum(_) | ExtType::Prim(PrimType::String),
-    ) => format!("(read-string \"{key}\")"),
-    Some(ExtType::Prim(PrimType::Guard)) => format!("(read-keyset \"{key}\")"),
-    _ => format!("(read-msg \"{key}\")"),
-  }
+    ) => format!("(read-string {key})"),
+    Some(ExtType::Prim(PrimType::Guard)) => format!("(read-keyset {key})"),
+    _ => format!("(read-msg {key})"),
+  })
 }
 
 fn default_kadena_literal(ty: &ExtType) -> &'static str {
@@ -1920,16 +1833,11 @@ fn default_kadena_literal(ty: &ExtType) -> &'static str {
   }
 }
 
-fn escape_pact_string(s: &str) -> String {
-  let mut out = String::with_capacity(s.len());
-  for ch in s.chars() {
-    match ch {
-      '\\' => out.push_str("\\\\"),
-      '"' => out.push_str("\\\""),
-      '\n' => out.push_str("\\n"),
-      '\t' => out.push_str("\\t"),
-      _ => out.push(ch),
-    }
-  }
-  out
+fn pact_string(value: &str) -> Result<String, Vec<TargetDiagnostic>> {
+  quote_string(value).ok_or_else(|| {
+    vec![TargetDiagnostic::error(
+      DIAG_TARGET_INCOMPATIBLE,
+      format!("{value:?} holds a carriage return, which a Pact string cannot spell"),
+    )]
+  })
 }

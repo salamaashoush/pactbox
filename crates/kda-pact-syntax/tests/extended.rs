@@ -186,3 +186,59 @@ fn punned_object_in_app_vs_binding() {
   let args: Vec<ast::Expr<'_>> = app_bind.args().collect();
   assert!(matches!(args[2], Expr::Binding(_)));
 }
+
+#[test]
+fn extended_form_names_the_first_construct_and_none_for_pact_5() {
+  let cases = [
+    ("(module m 'k (defun f:u64 (x:u64) x))", Some("u64")),
+    (
+      "(module m 'k (defcircuit c:bool (a:integer (witness b:integer)) (= a b)))",
+      Some("defcircuit"),
+    ),
+    ("(module m 'k (defledger tally:counter))", Some("defledger")),
+    ("(module m 'k (defun f (x) (match x (_ 1))))", Some("match")),
+    ("(module m 'k (defun f (x) (when x 1)))", Some("when")),
+    ("(module m 'k (defun f (x) (ledger.read x)))", Some("ledger")),
+    ("(module m 'k (defun f () none))", Some("none")),
+    ("(module m 'k (defun when (x) x) (defun f (x) (when x)))", None),
+    ("(module m 'k (defun f:integer (x:integer) (+ x 1)))", None),
+  ];
+  for (src, expected) in cases {
+    let parsed = parse_with(src, Entry::Program, ParseOptions::extended());
+    assert_eq!(parsed.extended_form(src), expected, "{src}");
+  }
+}
+
+#[test]
+fn references_module_reads_tokens_not_comments_or_strings() {
+  let cases = [
+    ("(zk.witness \"s\")", true),
+    ("(use zk)", true),
+    ("( use ;; why\n zk [witness])", true),
+    ("; zk.witness\n(+ 1 2)", false),
+    ("\"zk.witness\"", false),
+    ("(free.zk.witness 1)", false),
+    ("(zkx.witness 1)", false),
+    ("(use zkx)", false),
+  ];
+  for (src, expected) in cases {
+    let (tokens, _) = kda_pact_syntax::lex(src);
+    assert_eq!(tokens.references_module(src, "zk"), expected, "{src}");
+  }
+}
+
+#[test]
+fn quote_string_is_the_inverse_of_string_value() {
+  for value in ["", "plain", "a \"quoted\" \\ path", "two\nlines\tand tab", "caf\u{e9}"] {
+    let Some(literal) = kda_pact_syntax::quote_string(value) else {
+      panic!("{value:?} has a literal");
+    };
+    assert_eq!(
+      kda_pact_syntax::string_value(&literal).as_deref(),
+      Some(value),
+      "{literal}"
+    );
+    assert!(parse(&literal, Entry::Repl).errors.is_empty(), "{literal}");
+  }
+  assert_eq!(kda_pact_syntax::quote_string("a\rb"), None);
+}

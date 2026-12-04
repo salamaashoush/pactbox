@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kda_pact_repl::{Console, Repl, ReplConfig, ReplError, is_incomplete};
+use kda_pact_syntax::quote_string;
 use kda_pact_target::TargetId;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
@@ -28,20 +29,6 @@ fn prompt_for(target: &TargetId) -> String {
   } else {
     format!("pact[{target}]> ")
   }
-}
-
-fn quote_pact_string(s: &str) -> String {
-  let mut out = String::with_capacity(s.len().saturating_add(2));
-  out.push('"');
-  for ch in s.chars() {
-    match ch {
-      '\\' => out.push_str("\\\\"),
-      '"' => out.push_str("\\\""),
-      other => out.push(other),
-    }
-  }
-  out.push('"');
-  out
 }
 
 fn print_help() {
@@ -72,7 +59,7 @@ fn translate_witness_command(rest: &str) -> Option<String> {
       crate::outln!("usage: :witness <name> <expr>");
       None
     } else {
-      Some(format!("(env-witness {{ {}: {val} }})", quote_pact_string(name)))
+      Some(format!("(env-witness {{ {}: {val} }})", quote_string(name)?))
     }
   } else {
     crate::outln!("usage: :witness <name> <expr> | :witness {{...}} | :witness clear");
@@ -100,7 +87,7 @@ fn translate_colon_command(repl: &Repl, line: &str) -> Option<String> {
         crate::outln!("target: {}", repl.target_id());
         None
       },
-      [target] => Some(format!("(env-target {})", quote_pact_string(target))),
+      [target] => Some(format!("(env-target {})", quote_string(target)?)),
       _ => {
         crate::outln!("usage: :target [kadena|kadena-zk|midnight|zk-circuit]");
         None
@@ -108,12 +95,8 @@ fn translate_colon_command(repl: &Repl, line: &str) -> Option<String> {
     },
     ":witness" => translate_witness_command(rest),
     ":audit" => match parts.as_slice() {
-      [module] => Some(format!("(zk-audit {})", quote_pact_string(module))),
-      [module, func] => Some(format!(
-        "(zk-audit {} {})",
-        quote_pact_string(module),
-        quote_pact_string(func)
-      )),
+      [module] => Some(format!("(zk-audit {})", quote_string(module)?)),
+      [module, func] => Some(format!("(zk-audit {} {})", quote_string(module)?, quote_string(func)?)),
       _ => {
         crate::outln!("usage: :audit <module> [fn]");
         None
@@ -121,22 +104,18 @@ fn translate_colon_command(repl: &Repl, line: &str) -> Option<String> {
     },
     ":constraints" | ":stats" => {
       if let [module, func] = parts.as_slice() {
-        Some(format!(
-          "(zk-stats {} {})",
-          quote_pact_string(module),
-          quote_pact_string(func)
-        ))
+        Some(format!("(zk-stats {} {})", quote_string(module)?, quote_string(func)?))
       } else {
         crate::outln!("usage: {cmd} <module> <fn>");
         None
       }
     },
     ":ledger" => match parts.as_slice() {
-      [module] => Some(format!("(env-ledger-state {})", quote_pact_string(module))),
+      [module] => Some(format!("(env-ledger-state {})", quote_string(module)?)),
       [module, field] => Some(format!(
         "(env-ledger-state {} {})",
-        quote_pact_string(module),
-        quote_pact_string(field)
+        quote_string(module)?,
+        quote_string(field)?
       )),
       _ => {
         crate::outln!("usage: :ledger <module> [field]");

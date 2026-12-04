@@ -21,7 +21,6 @@ use kda_pact_repl::{
   TargetRuntimeOptions, ZkExecMode,
 };
 use kda_pact_syntax::{Entry, ParseOptions, parse_with};
-use kda_pact_target::emit_kadena::parsed_uses_extended_syntax;
 use kda_pact_target::{ModuleMeta, TargetId, TargetProfile, analyze_taint, kadena_zk_profile, zk_circuit_profile};
 use kda_pact_value::{Field, FullyQualifiedName, ModuleName, Object, PactValue, PrimType, Type};
 use kda_pact_verify::ff_audit::{AuditError, AuditOutcome};
@@ -213,7 +212,7 @@ impl ReplTargetRuntime for KadenaZkRuntime {
     }
 
     let parsed = parse_with(source, Entry::Program, ParseOptions::extended());
-    let mut needs_proxy = parsed_uses_extended_syntax(source, &parsed);
+    let mut needs_proxy = parsed.extended_form(source).is_some();
 
     let lowered: Vec<Arc<Module>> = modules.iter().map(|(module, _)| Arc::clone(module)).collect();
     for (module, meta) in modules {

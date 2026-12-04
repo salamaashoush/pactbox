@@ -406,6 +406,27 @@ impl Lexer<'_> {
   }
 }
 
+/// The literal [`string_value`] decodes back to `value`, quotes included.
+/// `None` when `value` holds a carriage return, which a Pact string
+/// literal cannot spell: raw, it ends the literal, and `\r` is refused.
+#[must_use]
+pub fn quote_string(value: &str) -> Option<String> {
+  let mut out = String::with_capacity(value.len().saturating_add(2));
+  out.push('"');
+  for c in value.chars() {
+    match c {
+      '\\' => out.push_str("\\\\"),
+      '"' => out.push_str("\\\""),
+      '\n' => out.push_str("\\n"),
+      '\t' => out.push_str("\\t"),
+      '\r' => return None,
+      c => out.push(c),
+    }
+  }
+  out.push('"');
+  Some(out)
+}
+
 /// Decodes a well-formed string literal, quotes included; `None` for one
 /// the lexer reported. The opener is any character whose low byte is `"`,
 /// the closer is `"` itself.

@@ -11,8 +11,8 @@ use kda_pact_packages::PackageHost;
 use kda_pact_repl::check::{
   CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_parsed_with_target, analyze_with_target,
 };
-use kda_pact_syntax::{Entry, Parse, parse};
-use kda_pact_target::emit_kadena::{emit_kadena_module, parse_and_detect_extended};
+use kda_pact_syntax::{Entry, Parse, ParseOptions, parse, parse_with};
+use kda_pact_target::emit_kadena::emit_kadena_module;
 use kda_pact_target::{
   Artifact, ArtifactContent, CompileContext, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, ModuleMeta, TargetBackend,
   TargetDiagnostic, TargetId, TargetRegistry,
@@ -189,7 +189,8 @@ fn resolve_and_analyze(
     ));
   };
 
-  let (extended_parsed, uses_extended) = parse_and_detect_extended(source, Entry::Program);
+  let extended_parsed = parse_with(source, Entry::Program, ParseOptions::extended());
+  let uses_extended = extended_parsed.extended_form(source).is_some();
   let (mut strict_parsed, mut checked) = analyze_for_build(
     file_display,
     source,

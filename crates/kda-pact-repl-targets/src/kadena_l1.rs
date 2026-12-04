@@ -15,8 +15,8 @@ use kda_pact_repl::{
   AuditPolicy, AuditSummary, LoadAction, ReplTargetRuntime, TargetErrorKind, TargetRuntimeError, TargetRuntimeOptions,
 };
 use kda_pact_syntax::ast::SourceFile;
-use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse};
-use kda_pact_target::emit_kadena::{DeployFooterMode, emit_kadena_module_with_footer, parse_and_detect_extended};
+use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse, parse_with, quote_string};
+use kda_pact_target::emit_kadena::{DeployFooterMode, emit_kadena_module_with_footer};
 use kda_pact_target::{ArtifactContent, TargetId};
 use kda_pact_value::{Field, ModuleName, Object, PactValue};
 use kda_pact_vm::Machine;
@@ -81,8 +81,8 @@ impl ReplTargetRuntime for KadenaL1Runtime {
     if self.options.language == ParseOptions::default() {
       return Ok(LoadAction::Standard);
     }
-    let (parsed, uses_extended) = parse_and_detect_extended(source, Entry::Program);
-    if !uses_extended {
+    let parsed = parse_with(source, Entry::Program, ParseOptions::extended());
+    if parsed.extended_form(source).is_none() {
       return Ok(LoadAction::Standard);
     }
 
@@ -225,18 +225,13 @@ fn module_has_init(m: &mut Machine, module: &ModuleName) -> Result<bool, TargetR
 fn render_pact_literal(val: &PactValue, out: &mut String) -> Result<(), TargetRuntimeError> {
   match val {
     PactValue::String(s) => {
-      out.push('"');
-      for ch in s.chars() {
-        match ch {
-          '\\' => out.push_str("\\\\"),
-          '"' => out.push_str("\\\""),
-          '\n' => out.push_str("\\n"),
-          '\t' => out.push_str("\\t"),
-          '\r' => out.push_str("\\r"),
-          other => out.push(other),
-        }
-      }
-      out.push('"');
+      let literal = quote_string(s).ok_or_else(|| {
+        TargetRuntimeError::new(
+          TargetErrorKind::Execution,
+          format!("cannot pass {s:?} to deploy-contract: a Pact string cannot spell a carriage return"),
+        )
+      })?;
+      out.push_str(&literal);
       Ok(())
     },
     PactValue::Integer(i) => {

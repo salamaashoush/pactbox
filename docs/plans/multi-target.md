@@ -174,18 +174,23 @@ Fixed (commits on `main`):
   runtime lowers with `lower_to_moon_ir_prevalidated`). `pact build`
   still runs it twice, in `check` and in the backend, because backends
   take modules from library callers too.
+- Extended-syntax detection existed three times
+  (`emit_kadena::parsed_uses_extended_syntax`, a partial copy in the
+  deploy engine that missed `match` and the fixed-width types, and
+  `module_uses_zk`, a hand-written byte scanner that was a second
+  lexer), and Pact string literals were escaped by hand three times
+  (one escaped `\r`, which Pact refuses). `Parse::extended_form` and
+  `Tokens::references_module` in `kda-pact-syntax` now answer both
+  questions, and `quote_string` beside `string_value` is the one quoter.
 
 Remaining, with an estimate each:
 
-- Extended-syntax detection exists three times:
-  `emit_kadena::parsed_uses_extended_syntax`, `non_kadena_model_reason`
-  in `kda-pact-project/src/engine.rs` (which also misses `match` and the
-  fixed-width type names, and reads `@model` target atoms from syntax
-  text a second time), and `module_uses_zk`, a hand-written byte scanner
-  that is a second lexer. Detection belongs to `kda-pact-syntax`
-  (`Parse` knows its extended nodes) and the `zk` scan to the lexer's
-  tokens. Half a day; `kda-pact-target` needs `kda-pact-syntax` as a
-  normal dependency (agent C).
+- `non_kadena_model_reason` in `kda-pact-project/src/engine.rs` reads
+  `@model` target atoms and ZK directives from syntax text, a second
+  reader beside `parse_module_meta`, because the deploy engine refuses
+  raw files before lowering them. Making it lower first, or giving
+  `kda-pact-ir` a syntax-level directive reader both share, is half a
+  day.
 - The L1 emitter reimplements `lower/sugar.rs` on the syntax tree, a
   second desugarer for the same constructs. The target design prints
   Pact 5 from the lowered IR, so the IR's desugaring is the only one.
@@ -196,12 +201,9 @@ Remaining, with an estimate each:
   `kda-pact-typecheck/src/defs.rs`, and the call graph in `validate.rs`.
   `Module::recursive_defs` now covers the recursion question; typecheck
   and taint can share one call graph over the IR. One day.
-- Pact string literals are escaped by hand in `emit_kadena.rs`
-  (`escape_pact_string`), `kda-pact-repl-targets/src/kadena_l1.rs`
-  (`render_pact_literal`, which also prints values as source to call
-  `init`, where `Machine::apply_value_at` would call it with the values)
-  and `kda-pact-cli/src/interactive.rs`. The inverse of the lexer's
-  `string_value` belongs in `kda-pact-syntax`. Two hours.
+- `kda-pact-repl-targets/src/kadena_l1.rs` (`render_pact_literal`)
+  prints values as Pact source to call `init`, where
+  `Machine::apply_value_at` would call it with the values. Two hours.
 - Types: `kda-pact-target-midnight` infers expression types itself
   (`unify_types`, `coerce_expr`, about 300 sites) rather than reading the
   type checker's per-expression results, and `ModuleExtended` carries
@@ -251,8 +253,8 @@ the chain path never sees the options.
    The target crates hash and encode through `kda-pact-crypto`, and
    `kda-pact-syntax` is a normal dependency of `kda-pact-target`.
 3. Front-end consolidation: one lowering entry for runtimes and the
-   browser (done), one target check step (done), detection in
-   `kda-pact-syntax`, string quoting.
+   browser, one target check step, detection in `kda-pact-syntax`,
+   string quoting: done.
 4. Shared call graph for typecheck, taint and validation. One day.
 5. After the L1 decision: L1 as an IR printer, retiring the syntax-tree
    desugarer. Three to four days.
