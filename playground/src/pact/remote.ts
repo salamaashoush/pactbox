@@ -6,7 +6,7 @@
  * session worker (`kda-pact-toolchain-wasm`), with deploy journals persisted in IndexedDB.
  */
 
-import { type Network, accounts, createClient, decimal, exec, network } from "@pact-toolbox/wasm";
+import { type Network, type Signer, accounts, createClient, decimal, exec, network, signWithKey } from "@pact-toolbox/wasm";
 
 import { appendJournal, clearJournal, journalKey, loadJournal } from "./journal.ts";
 import type {
@@ -566,9 +566,27 @@ export interface FundOutcome {
 }
 
 /**
+ * Signs a command with the keys of `held` that it names. The runtime holds
+ * no key, so funding on a development network signs for its operator with
+ * the development accounts the toolchain's network publishes.
+ */
+export function signWithHeld(held: readonly { readonly public: string; readonly secret: string }[]): Signer {
+  const secrets = new Map(held.map((a) => [a.public, a.secret]));
+  return (command) => {
+    let signed = command;
+    for (const entry of command.sigs) {
+      const secret = secrets.get(entry.pubKey);
+      if (secret !== undefined && entry.sig === null) signed = signWithKey(signed, secret);
+    }
+    return signed;
+  };
+}
+
+/**
  * Funds any account on a custom `development` devnet or `testnet06` through
  * `@pact-toolbox/wasm`'s Rust `accounts(...)` faucet flow. Creates the account
- * if absent using `keys`/`pred` (or the `k:` account's own key).
+ * if absent using `keys`/`pred` (or the `k:` account's own key). `sign` signs
+ * for a development network's operator; testnet06's faucet needs none.
  */
 export async function remoteFund(
   target: RemoteTarget,
@@ -577,9 +595,10 @@ export async function remoteFund(
   chain: number,
   amount: string,
   pred: "keys-all" | "keys-any" | "keys-2" = "keys-all",
+  sign?: Signer,
 ): Promise<FundOutcome> {
   const net = toRuntimeNetwork(target);
-  const acc = accounts(net);
+  const acc = accounts(net, sign === undefined ? {} : { sign });
   const effectiveKeys =
     keys.length > 0
       ? [...keys]

@@ -202,6 +202,7 @@ import {
   remoteDeploy,
   remoteDescribe,
   remoteFund,
+  signWithHeld,
   remoteModules,
   remoteRead,
   remoteSurface,
@@ -3044,7 +3045,9 @@ function Playground() {
   async function fundAny(req: FaucetRequest): Promise<FundOutcome> {
     const rt = remoteTargetOf(untrack(target));
     if (rt !== undefined) {
-      const out = await remoteFund(rt, req.account, req.keys, req.chain, req.amount, req.pred);
+      const dev = untrack(network);
+      const operator = isDevTarget() && dev !== undefined && "accounts" in dev ? signWithHeld(dev.accounts) : undefined;
+      const out = await remoteFund(rt, req.account, req.keys, req.chain, req.amount, req.pred, operator);
       record({
         id: `faucet-${String(Date.now())}-${String(req.chain)}`,
         time: Date.now(),
