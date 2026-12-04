@@ -67,7 +67,9 @@ Line numbers are as of the audit; fixed items name their commit.
    runtime asks its signer. `589d36f`: the scan reads every file as
    bytes, hex in any case and raw. `just secrets-check` finds none of the
    ten genesis secrets in the built wasm or node addon (sender00's hex
-   was in both before).
+   was in both before). `f73f4cb`: the scan also finds each key, as raw
+   bytes or hex text, in base64 and base64url at all three byte
+   alignments, which is how a bundler inlines a small asset as a data URL.
 
 5. The playground turned on dev wallet signing for any custom network
    (`playground/src/App.tsx:2407-2410`), so a custom node reporting
@@ -97,21 +99,27 @@ Line numbers are as of the audit; fixed items name their commit.
    `remoteDeploy` build route URLs (`playground/src/pact/remote.ts:266`),
    post `/local`, `/send` and `/poll` with raw `fetch` (`:271-338`) and run
    their own poll schedules (`:529-540`, `:673`), beside the runtime's
-   `createClient`, `Call` machine and `pollWait`. Open, about 200 lines:
-   drive the toolchain's commands through `createClient` and keep the raw
-   result text the session's `shownResult` reads. `createClient` returns
-   decoded results, so this needs the client to hand back the node's text
-   or `shownResult` to read a decoded result: a bindings change.
+   `createClient`, `Call` machine and `pollWait`. Fixed: every runtime
+   result carries `json`, the result as the node encodes it, which
+   `shownResult` and the remote deploy read. Calls, sends and the deploy's
+   `/local`, `/send` and `/poll` go through one paced client per node, and
+   the deploy's poll waits come from Rust's `PollSchedule`. A preflight
+   with signatures unchecked now carries a placeholder per missing
+   signature in the runtime itself, as the in-process network already
+   did. Only the genesis header read for journal keys still fetches
+   directly.
 
 3. The playground encodes quicksign in TypeScript. `toQuicksignWallet`
    parses quicksign requests and writes quicksign responses, outcome hashes
    included (`playground/src/pact/external-wallet.ts:46-71`), beside the
    codecs in `kda-pact-api`. Signatures are still verified twice in Rust
-   (adapter and `verifyQuicksign`). Open, about 150 lines: give the
-   session's sign requests as commands and accept signed commands, so
-   external wallets need no translation. That is a change to the
-   toolchain session's `buildRemoteCall`, `verifyQuicksign` and the remote
-   deploy's sign step in `kda-pact-bindings`.
+   (adapter and `verifyQuicksign`). Fixed: every sign request the session
+   makes (`build`, `buildRemoteCall`, both deploys' `sign`) is a list of
+   unsigned commands, and every answer a list of signed ones, checked in
+   Rust against the command asked (`verifySigned`, `submit`,
+   `deployAnswer`, `remoteDeployAnswer`). The playground signs through the
+   `Wallet` interface, the dev wallet through `devWalletAdapter`, so
+   `toQuicksignWallet` and `QuicksignWallet` are gone.
 
 4. Three transports for one dev wallet. `@pact-toolbox/wallet-dev` holds
    a direct adapter (`index.ts`), a postMessage and BroadcastChannel bridge
@@ -157,6 +165,37 @@ Line numbers are as of the audit; fixed items name their commit.
    its bundler (vanilla also with Rspack and webpack) against the
    workspace packages, and scans the output; CI runs it. Open: CI cannot
    build `wallet-ui` until barq resolves without the `link:` checkout.
+
+9. Bundle size after the arc migrations. The explorer's `explorer.js`
+   went from 194.6 KB (50.2 KB gzip) to 942 KB (259 KB gzip), plus 209 KB
+   of CSS (7.4 KB before), all embedded in `pact`; `wallet-ui`'s shipped
+   `index.js` was 1.18 MB (265 KB gzip). Measured from source maps: no
+   duplicate barq copies, no development builds, icons imported one per
+   file, and tree shaking works (an app using only `Text` is 97 KB). The
+   size is what the components reach statically:
+
+   - aria's table and grid list import drag and drop whether or not a
+     collection is draggable: 126 KB of the explorer, 78 KB of it
+     `dnd/strings.ts`, every locale's announcements.
+   - `ArcProvider` always renders the toast stack, the `confirm()` host
+     with its form fields and the modal host, and installs themes from a
+     table of every palette: 101 KB (sonner 18 KB, themes 34 KB).
+   - `messages.ts` is one English object holding every arc component's
+     words: 46 KB, included by any component that reads it.
+   - `DataTable` and `List` together account for 330 KB through aria's
+     collections and selection; without them and `ArcProvider` the
+     explorer is 456 KB.
+
+   Fixed in `2eaaa1f`: the wallet-ui build substituted its stylesheet for
+   each of the two mentions of `__PACT_WALLET_UI_CSS__`, so every module
+   carried it twice; `index.js` is now 1.0 MB (237 KB gzip) and `dev.js`
+   2.2 MB (from 2.48 MB). The explorer has no fix on this side short of
+   dropping arc's collections. The rest needs barq: drag and drop reached
+   only through `dragAndDropHooks` (React Aria's `useDragAndDrop` shape),
+   its strings per locale, the provider's hosts opt-in or mounted on first
+   use, palettes imported rather than looked up by name, and each
+   component's English words in its own module. Together that is about
+   300 KB of the explorer's 942 KB.
 
 Fixed medium items:
 
