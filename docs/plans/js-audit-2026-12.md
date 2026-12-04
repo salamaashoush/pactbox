@@ -1,0 +1,218 @@
+# JS layer audit, December 2026
+
+An audit of the JavaScript and TypeScript that landed in the week before
+2026-12-04 without review: `packages/*`, `playground/`, `explorer/`,
+`editors/` and the TS-facing side of `kda-pact-bindings`. It checks the
+code against `CLAUDE.md` and the decisions in `js-layer.md`,
+`js-testing-and-bundlers.md`, `lsp-editors-and-playground.md` and
+`../../playground/DESIGN.md`.
+
+Method: searches for crypto, payload parsing, decimal arithmetic, aliases,
+suppressions and network handling across about 50,000 lines, and a read
+of every signing path. All four app templates (`pact new` with
+react-vite, vanilla-vite, react-rsbuild and next, linked to the workspace
+packages) were built for production with `PACT_NETWORK=testnet`. Each
+output directory was scanned for the twelve development secrets, as hex
+text and as raw bytes, and for dev wallet code. The react-vite template was also run under
+`vite` against `pact dev` and driven in a browser: connect the dev wallet,
+sign, send, read back, show the balance.
+
+Line numbers are as of the audit; fixed items name their commit.
+
+## High
+
+1. Production bundles shipped the development wallet. Every template
+   imported `DevWallet` and `injectDevWalletProvider` from app code
+   (`templates/app/react-vite/src/App.tsx:2,11,27-32`, the same in
+   react-rsbuild, next and vanilla-vite) and listed both packages as
+   runtime dependencies. The react-vite build carried the dev wallet's
+   controller, worker and 239 KB gzip wasm. `js-layer.md` decided the dev
+   wallet is injected only into development builds by the bundler plugin.
+   Fixed in `1891553`: the plugin's dev module mounts and announces the
+   wallet, production gets an empty module, templates import no dev wallet
+   code. Rsbuild and Next output now holds none of it; Vite output still
+   emits the unreferenced worker and wasm files (Medium 1).
+
+2. The dev wallet never worked in any template. `virtual:pact-toolbox/dev-wallet`
+   exported public keys only (`packages/unplugin/src/virtual.ts:171-178`),
+   which `holdDevAccounts` refuses, the failure was swallowed by `void`,
+   Vite's injected script ran after the app module had read the global,
+   and Vite pre-bundled `@pact-toolbox/wasm` and `@pact-toolbox/dev-wallet`
+   away from their wasm files (the page rendered nothing). Fixed in
+   `1891553`; verified end to end in a browser.
+
+3. Three of four templates could not build. webpack and Rspack read
+   `virtual:` as a URI scheme before aliases apply
+   (`packages/unplugin/src/webpack-core.ts:201-202`, `rsbuild.ts:111-112,137-138`,
+   `next.ts:121-122`), so Rsbuild and Next failed with
+   `UnhandledSchemeError`; Vite refused the runtime's top-level await under
+   its default targets; Next could not resolve generated code's `.js`
+   specifiers and could not prerender without `@pact-toolbox/node`, and the
+   Next template lacked `@types/node`. The adapter tests mock the compilers,
+   which is how this passed `just unplugin-check`. Fixed in `9f86600`; all
+   four templates build for production.
+
+4. The runtime wasm carries a development secret, and the scan cannot see
+   it. `@pact-toolbox/wasm` links `kda_chainweb_version::DEV_OPERATOR`
+   (`crates/kda-chainweb-version/src/versions.rs:81-86`) through
+   `funding()` (`:91-97`) and the accounts flow
+   (`crates/kda-pact-accounts/src/fund.rs:163`), so every production app
+   ships sender00's secret (`251a920c...`, found in all four template
+   builds). The production scan skips `.wasm` and every binary asset
+   (`packages/unplugin/src/scan.ts:9-22`) and only matches hex text, so it
+   passes. The key is published and funds only development networks, but
+   the guard meant to keep development keys out of production does not
+   hold. Open, decision 1.
+
+5. The playground turned on dev wallet signing for any custom network
+   (`playground/src/App.tsx:2407-2410`), so a custom node reporting
+   `testnet06` or another public id bypassed the opt-in `js-layer.md` 6.2
+   requires. Fixed in `40fcb15`: the wallet switcher offers the confirmed
+   opt-in for any non-local network.
+
+## Medium
+
+1. `@pact-toolbox/wallet-ui` is one entry. The connect dialog, account
+   picker and approval dialogs ship with the dev wallet panel and all of
+   barq and arc in one chunk (1.87 MB, 490 KB gzip in each template).
+   `wallet-view.tsx:33-40` also imports `TESTNET` as a value from
+   `@pact-toolbox/dev-wallet`, which pulls that module into production
+   graphs, so Vite still emits the dev wallet's worker and wasm as
+   unreferenced files. `js-layer.md` 9.2 wants the dev wallet and wallet UI
+   as separate entries. The package also exports one file as both `.` and
+   `./elements` (`packages/wallet-ui/build.mjs:119-120`), and its types are
+   a hand-written copy of the source (`types/elements.d.ts`, 136 lines).
+   Open, about 300 lines: split `mount.tsx` and `elements.ts` into a
+   production entry and a `./dev` entry, drop `./elements`, emit the
+   declarations from source.
+
+2. The playground has a second Chainweb client. `remoteCall` and
+   `remoteDeploy` build route URLs (`playground/src/pact/remote.ts:266`),
+   post `/local`, `/send` and `/poll` with raw `fetch` (`:271-338`) and run
+   their own poll schedules (`:529-540`, `:673`), beside the runtime's
+   `createClient`, `Call` machine and `pollWait`. Open, about 200 lines:
+   drive the toolchain's commands through `createClient` and keep the raw
+   result text the session's `shownResult` reads.
+
+3. The playground encodes quicksign in TypeScript. `toQuicksignWallet`
+   parses quicksign requests and writes quicksign responses, outcome hashes
+   included (`playground/src/pact/external-wallet.ts:46-71`), beside the
+   codecs in `kda-pact-api`. Signatures are still verified twice in Rust
+   (adapter and `verifyQuicksign`). Open, about 150 lines: give the
+   session's sign requests as commands and accept signed commands, so
+   external wallets need no translation.
+
+4. Three transports for one dev wallet. `@pact-toolbox/wallet-dev` holds
+   a direct adapter (`index.ts`), a postMessage and BroadcastChannel bridge
+   with sessions and its own client (`bridge.ts`, `client.ts`, 1,040
+   lines), and a `window.kadena` provider over either
+   (`provider.ts`, 418 lines), none of which `js-layer.md` describes. The
+   provider also accepts Chainweaver's `cmdSigDatas` on a KIP-15 method
+   (`provider.ts:76-85`). Open, decision 2.
+
+5. Duplicate wallet types and errors. `@pact-toolbox/wallet` redeclares
+   the runtime's command, quicksign and keyset types as `WalletRuntime`
+   (`packages/wallet/src/types.ts:1-60`) and defines its own `WalletError`
+   and `SignatureError` (`:117-131`), bridged by `makeWalletError`. Open,
+   about 80 lines: import the runtime's types, and keep only an error for
+   the case where no runtime loads.
+
+6. The explorer is custom widgets on 800 lines of custom CSS
+   (`explorer/src/styles.ts`, `exp-*` classes across seven views), with arc
+   used only for theme tokens, where arc has data tables, description
+   lists, hash display, stat cards and empty states. Fees are computed in
+   floating point (`explorer/src/api.ts:1253-1260`). Open, decision 3.
+
+7. `wallet-ui` styles itself: 1,567 lines in `src/styles.ts` where arc has
+   approval review, description list and hash display patterns. Open,
+   decision 3.
+
+8. Untested critical paths. No real Rsbuild, Rspack, webpack or Next build
+   runs in CI (High 3 went unnoticed); `packages/react` and
+   `packages/wallet-ui` tests exist but no `just` recipe runs them; the
+   announced-provider adapter had no test (now covered in `62aad59`).
+   Open: a template build check needs those bundlers as dev dependencies
+   (decision 4), and `wallets-check` needs two lines for the react and
+   wallet-ui suites (`justfile` currently holds another workstream's
+   uncommitted edits, so left for its owner).
+
+Fixed medium items:
+
+- Announced providers signed for whatever network the commands named,
+  received both quicksign spellings, and reported `development` when they
+  did not say (`packages/wallet/src/discovery.ts:240-256`, `:229`).
+  `62aad59`: `batchNetwork` reads each payload's network in Rust and
+  refuses a mismatch, shared with Ecko.
+- The bridge and the dev wallet controller parsed quicksign JSON in
+  TypeScript to find networks and keys (`packages/wallet-dev/src/bridge.ts:115-133`,
+  `packages/dev-wallet/src/controller.ts:92-111`). `171860d`: both read
+  Rust's `review`.
+- `useBalance` built `coin.get-balance` and guessed the decimal's shape
+  (`packages/react/src/hooks.ts:254-266,310-321`). `86dd158`: reads the
+  runtime's `accounts().details`.
+- `decimal()` and `time()` validated Pact syntax with regular expressions
+  and formatted dates in TypeScript (`packages/runtime/src/values.ts:50-80`).
+  `becc58f`: both call Rust (`kda-pact-bindings` `decimal`, `time`).
+- Aliases: adapters exported default and named plugins, rsbuild a third
+  name `pactToolbox`, virtual modules default exports, and the test
+  network `getNetwork()`. `9f86600`, `2c62de5`.
+
+## Low
+
+Costs are new or changed lines.
+
+1. Composed Pact code in the playground: `literal()` writes Pact string
+   literals with `JSON.stringify` (`playground/src/pact/modules.ts:54`),
+   used to build balance reads (`App.tsx:494,513,2948,2980`); message data
+   would avoid escaping entirely. About 30 lines.
+2. Display arithmetic on balances in floating point:
+   `wallet-ui/src/approval.tsx:632-647`, `wallet-view.tsx:201-205,397`,
+   `playground/src/views/WalletSwitcher.tsx:71`, the vanilla template's
+   `formatKda`. Display only; a shared formatter over the decimal text,
+   about 40 lines.
+3. Limits repeated in TypeScript: the testnet06 faucet's 100 cap
+   (`playground/src/views/FaucetView.tsx:296`) and `fund`'s default amount
+   (`packages/runtime/src/accounts.ts:116`) restate Rust. About 10 lines.
+4. Toolchain glue parses JSON text from Rust (`packages/toolchain/src/index.ts:402-409,460`)
+   where the boundary rule asks for values built by Rust. No Pact values
+   cross there. About 40 lines in bindings and glue.
+5. `providerToWallet` invents a `keys-all` keyset for providers that return
+   one account (`packages/wallet/src/discovery.ts:157-175`); Magic reports
+   an empty network id before connecting (`packages/wallet-magic/src/index.ts:195-202`).
+   About 20 lines.
+6. The Zed extension downloads `pact` without checking `SHA256SUMS`
+   (`editors/zed/src/pact.rs:98-122`), which `pactup` does. About 40 lines.
+7. `explorer/dist/` is committed build output, included with
+   `include_str!` by `crates/kda-pact-server/src/explorer.rs:13-15`; a
+   `build.rs` or a release step would keep generated files out of git.
+   Owner: kda-pact-server.
+8. The react-vite and react-rsbuild templates carry identical `App.tsx`
+   copies; a shared layer file would keep them from drifting. About 20
+   lines in `scaffold.rs`.
+9. Fifteen `as unknown as` casts, nearly all at wasm loader seams; none
+   hides a type error found in this audit. No `any`, `@ts-ignore` or
+   `@ts-expect-error` remains; the three `eslint-disable` comments went in
+   `6813427`.
+
+## Decisions needed
+
+1. The operator key in the runtime (High 4). Either the runtime's accounts
+   flow takes the operator's key from its caller (the toolchain, `pact dev`
+   and the dev module have it) and `@pact-toolbox/wasm` links no secret, or
+   the operator funding stays a runtime feature and the scan learns to read
+   wasm with sender00 exempted by name. The first touches
+   `kda-pact-accounts` and `kda-chainweb-version` (about 150 lines); the
+   scan fix then lands with it, since scanning wasm today fails every
+   build.
+2. The dev wallet's transports (Medium 4): keep the direct adapter and
+   the `window.kadena` provider (what templates and preview iframes use)
+   and fold the bridge into the provider, or document all three as
+   intended. Folding is about 600 lines removed.
+3. Arc migration of the explorer and of wallet-ui's styles (Medium 6, 7):
+   about 2,500 changed lines for the explorer and 1,200 for wallet-ui,
+   largely deletions, against keeping them as they are.
+4. Real bundler builds in CI (Medium 8): add `@rsbuild/core`,
+   `@rspack/core`, `webpack` and `next` as dev dependencies of a test
+   fixture and build each template on every change to `packages/unplugin`
+   or `templates/` (about 2 minutes of CI), or keep the mocked adapter
+   tests.

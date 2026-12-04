@@ -207,6 +207,16 @@ Next (estimates in `multi-target.md`):
    eight days).
 7. `kda-pact-zk-wasm` in `just wasm-check`.
 
+## JS layer audit (2026-12-04)
+
+`js-audit-2026-12.md` audits the week's unreviewed JS layer. Its five
+high findings are fixed except the development operator key linked into
+`@pact-toolbox/wasm`, which waits on decision 1 there. Open medium items,
+in order: split `wallet-ui` into production and `./dev` entries, move the
+playground's remote calls onto `createClient`, drop its TypeScript
+quicksign codec, then decisions 2 to 4 (dev wallet transports, arc
+migration of the explorer and wallet-ui, real bundler builds in CI).
+
 ## Remaining (external / operator-gated)
 
 1. Mainnet shadow mode against a Haskell node from a real snapshot (~600 GB state; your decision) and a live soak on `testnet06` as a real peer.
