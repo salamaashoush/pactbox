@@ -4,7 +4,7 @@
 //! Verification uses `Bn254::multi_pairing` directly on compressed BN254
 //! points deserialized with [`CanonicalDeserialize::deserialize_compressed`],
 //! which enforces both curve membership and prime-order subgroup checks on
-//! every G1 and G2 point.
+//! every G1 and G2 point, and only from the bytes each point compresses to.
 
 use std::fmt;
 use std::sync::LazyLock;
@@ -177,29 +177,20 @@ impl Groth16VerifyingKey {
       }
     }
 
-    let mut reader = &bytes[..VK_HEADER_SIZE - 4];
-    let alpha1 = G1Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
-    let beta2 = G2Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
-    let gamma2 = G2Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
-    let delta2 = G2Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
-
-    if !reader.is_empty() {
-      return Err(ZkVerifyError::InvalidEncoding);
-    }
+    let g2 = |at: usize| canonical_point::<G2Affine>(&bytes[at..at + G2_COMPRESSED_SIZE]);
+    let alpha1 = canonical_point::<G1Affine>(&bytes[..G1_COMPRESSED_SIZE])?;
+    let beta2 = g2(G1_COMPRESSED_SIZE)?;
+    let gamma2 = g2(G1_COMPRESSED_SIZE + G2_COMPRESSED_SIZE)?;
+    let delta2 = g2(G1_COMPRESSED_SIZE + 2 * G2_COMPRESSED_SIZE)?;
     if alpha1.is_zero() || beta2.is_zero() || gamma2.is_zero() || delta2.is_zero() {
       return Err(ZkVerifyError::PointAtInfinity);
     }
-
-    let mut ic_reader = &bytes[VK_HEADER_SIZE..];
-    let mut ic = Vec::with_capacity(ic_len);
-    for _ in 0..ic_len {
-      let point = G1Affine::deserialize_compressed(&mut ic_reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
-      ic.push(point);
-    }
-
-    if !ic_reader.is_empty() {
-      return Err(ZkVerifyError::InvalidEncoding);
-    }
+    let ic = bytes[VK_HEADER_SIZE..]
+      .as_chunks::<G1_COMPRESSED_SIZE>()
+      .0
+      .iter()
+      .map(|point| canonical_point::<G1Affine>(point))
+      .collect::<Result<Vec<_>, _>>()?;
 
     Ok(Self {
       alpha1,
@@ -257,20 +248,31 @@ impl Groth16Proof {
     if bytes.len() != GROTH16_PROOF_SIZE {
       return Err(ZkVerifyError::InvalidEncoding);
     }
-    let mut reader = bytes;
-    let a = G1Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
-    let b = G2Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
-    let c = G1Affine::deserialize_compressed(&mut reader).map_err(|_| ZkVerifyError::InvalidEncoding)?;
-
+    let a = canonical_point::<G1Affine>(&bytes[..G1_COMPRESSED_SIZE])?;
+    let b = canonical_point::<G2Affine>(&bytes[G1_COMPRESSED_SIZE..G1_COMPRESSED_SIZE + G2_COMPRESSED_SIZE])?;
+    let c = canonical_point::<G1Affine>(&bytes[G1_COMPRESSED_SIZE + G2_COMPRESSED_SIZE..])?;
     if a.is_zero() || b.is_zero() || c.is_zero() {
       return Err(ZkVerifyError::PointAtInfinity);
-    }
-    if !reader.is_empty() {
-      return Err(ZkVerifyError::InvalidEncoding);
     }
 
     Ok(Self { a, b, c })
   }
+}
+
+/// A compressed point on the curve and in the prime-order subgroup, whose
+/// bytes are the ones it compresses to: arkworks reads the point at
+/// infinity from its flag alone, whatever the x bytes beside it, so one
+/// point would otherwise have many encodings and one key many hashes.
+fn canonical_point<P: CanonicalDeserialize + CanonicalSerialize>(bytes: &[u8]) -> Result<P, ZkVerifyError> {
+  let point = P::deserialize_compressed(bytes).map_err(|_| ZkVerifyError::InvalidEncoding)?;
+  let mut again = Vec::with_capacity(bytes.len());
+  point
+    .serialize_compressed(&mut again)
+    .map_err(|_| ZkVerifyError::InvalidEncoding)?;
+  if again != bytes {
+    return Err(ZkVerifyError::InvalidEncoding);
+  }
+  Ok(point)
 }
 
 /// Returns the canonical Pact hash (unpadded base64url Blake2b-256) of a
@@ -652,6 +654,83 @@ mod tests {
     };
     assert_eq!(
       verify_groth16_bn254_parsed(&vk, &off_curve_proof, &inputs),
+      Err(ZkVerifyError::InvalidEncoding)
+    );
+  }
+
+  #[test]
+  fn accepts_only_the_bytes_a_point_compresses_to() {
+    use ark_bn254::Fq;
+
+    let (vk, proof, inputs) = generate_trapdoor_proof(&[42, 1337]);
+    let Ok(vk_bytes) = vk.to_bytes() else {
+      panic!("vk serialization failed");
+    };
+    let Ok(proof_bytes) = proof.to_bytes() else {
+      panic!("proof serialization failed");
+    };
+    let with_proof = |f: &dyn Fn(&mut [u8])| {
+      let mut bytes = proof_bytes.clone();
+      f(&mut bytes);
+      verify_groth16_bn254(&vk_bytes, &bytes, &inputs)
+    };
+    let invalid = Err(ZkVerifyError::InvalidEncoding);
+
+    // A canonical infinity is all zero but its flag; any x beside the flag is another encoding.
+    assert_eq!(
+      with_proof(&|b| {
+        b[..32].fill(0);
+        b[31] = 0x40;
+      }),
+      Err(ZkVerifyError::PointAtInfinity)
+    );
+    assert_eq!(
+      with_proof(&|b| {
+        b[..32].fill(0);
+        b[0] = 1;
+        b[31] = 0x40;
+      }),
+      invalid
+    );
+    // Both flag bits set.
+    assert_eq!(with_proof(&|b| b[31] |= 0xc0), invalid);
+    // An x of 2^254 - 1, past the base field's modulus.
+    assert_eq!(
+      with_proof(&|b| {
+        b[..32].fill(0xff);
+        b[31] = 0x3f;
+      }),
+      invalid
+    );
+    // An x with no point on the curve.
+    let Some(x) = (1u64..100).find(|&k| G1Affine::get_point_from_x_unchecked(Fq::from(k), false).is_none()) else {
+      panic!("an x off the curve");
+    };
+    assert_eq!(
+      with_proof(&|b| {
+        b[..32].fill(0);
+        b[..8].copy_from_slice(&x.to_le_bytes());
+      }),
+      invalid
+    );
+    // The other y for A is another point, not another encoding.
+    assert_eq!(with_proof(&|b| b[31] ^= 0x80), Ok(false));
+
+    // A key point at infinity is canonical only with a zero x.
+    let ic0 = VK_HEADER_SIZE;
+    let mut zero_ic = vk_bytes.clone();
+    zero_ic[ic0..ic0 + 32].fill(0);
+    zero_ic[ic0 + 31] = 0x40;
+    assert!(Groth16VerifyingKey::from_bytes(&zero_ic).is_ok_and(|k| k.ic[0].is_zero()));
+    let mut junk_ic = zero_ic.clone();
+    junk_ic[ic0] = 7;
+    assert_eq!(
+      Groth16VerifyingKey::from_bytes(&junk_ic),
+      Err(ZkVerifyError::InvalidEncoding)
+    );
+    assert_ne!(vk_hash(&zero_ic), vk_hash(&junk_ic));
+    assert_eq!(
+      Groth16VerifyingKey::from_bytes(&vk_bytes[..vk_bytes.len() - 1]),
       Err(ZkVerifyError::InvalidEncoding)
     );
   }
