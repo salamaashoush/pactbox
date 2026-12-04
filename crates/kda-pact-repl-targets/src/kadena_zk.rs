@@ -22,10 +22,7 @@ use kda_pact_repl::{
 };
 use kda_pact_syntax::{Entry, ParseOptions, parse_with};
 use kda_pact_target::emit_kadena::parsed_uses_extended_syntax;
-use kda_pact_target::{
-  DIAG_ZK_TAINT_LEAK, DiagnosticSeverity, ModuleMeta, TargetId, TargetProfile, analyze_taint, kadena_zk_profile,
-  parse_module_meta, validate_module_for_target, zk_circuit_profile,
-};
+use kda_pact_target::{ModuleMeta, TargetId, TargetProfile, analyze_taint, kadena_zk_profile, zk_circuit_profile};
 use kda_pact_value::{Field, FullyQualifiedName, ModuleName, Object, PactValue, PrimType, Type};
 use kda_pact_verify::ff_audit::{AuditError, AuditOutcome};
 use kda_pact_vm::Machine;
@@ -38,7 +35,7 @@ use kda_pact_zk_kadena::{
 };
 
 use crate::SharedTargetCache;
-use crate::lower_util::{int_from_u64, int_from_usize, lower_pact_file};
+use crate::lower_util::{check_pact_file, int_from_u64, int_from_usize};
 
 struct CompiledZkCircuit {
   circuit: CircuitIr,
@@ -209,51 +206,18 @@ impl ReplTargetRuntime for KadenaZkRuntime {
   }
 
   fn on_load_pact(&mut self, m: &mut Machine, path: &str, source: &str) -> Result<LoadAction, TargetRuntimeError> {
-    let parsed = parse_with(source, Entry::Program, ParseOptions::extended());
-    let lowered = lower_pact_file(m, path, source, &parsed, LowerOptions::extended(), &BTreeMap::new())?;
-    if lowered.modules.is_empty() {
+    let checked = check_pact_file(m, path, source, self.target.clone(), &BTreeMap::new())?;
+    let modules = checked.lowered_modules();
+    if modules.is_empty() {
       return Ok(LoadAction::Standard);
     }
 
-    let profile = self.profile();
-    let uses_ext = parsed_uses_extended_syntax(source, &parsed);
-    let mut needs_proxy = uses_ext;
+    let parsed = parse_with(source, Entry::Program, ParseOptions::extended());
+    let mut needs_proxy = parsed_uses_extended_syntax(source, &parsed);
 
-    for module in &lowered.modules {
-      let (meta, meta_diags) = parse_module_meta(module);
-      if let Some(err) = meta_diags.iter().find(|d| d.severity == DiagnosticSeverity::Error) {
-        return Err(TargetRuntimeError::new(
-          TargetErrorKind::Execution,
-          format!("[{}] {}", err.code, err.message),
-        ));
-      }
-
-      let val_diags = validate_module_for_target(module, &meta, &profile);
-      let val_errors: Vec<String> = val_diags
-        .iter()
-        .filter(|d| d.severity == DiagnosticSeverity::Error)
-        .map(|d| format!("[{}] {}", d.code, d.message))
-        .collect();
-      if !val_errors.is_empty() {
-        return Err(TargetRuntimeError::new(
-          TargetErrorKind::Execution,
-          val_errors.join("; "),
-        ));
-      }
-
-      let taint_diags = analyze_taint(module, &meta, &profile);
-      let taint_errors: Vec<String> = taint_diags
-        .iter()
-        .filter(|d| d.severity == DiagnosticSeverity::Error || d.code == DIAG_ZK_TAINT_LEAK)
-        .map(|d| format!("[{}] {}", d.code, d.message))
-        .collect();
-      if !taint_errors.is_empty() {
-        return Err(TargetRuntimeError::new(
-          TargetErrorKind::TaintLeak,
-          taint_errors.join("; "),
-        ));
-      }
-
+    let lowered: Vec<Arc<Module>> = modules.iter().map(|(module, _)| Arc::clone(module)).collect();
+    for (module, meta) in modules {
+      let module = &module;
       let lowered_circuits = lower_zk_module(module, &meta, FieldKind::Bn254Fr).map_err(|diags| {
         let msg = diags
           .iter()
@@ -298,12 +262,8 @@ impl ReplTargetRuntime for KadenaZkRuntime {
     }
 
     if needs_proxy {
-      let proxy = build_zk_proxy_source(&lowered.modules, &self.modules);
-      let msg = format!(
-        "Loaded {} ZK module(s) for target `{}`",
-        lowered.modules.len(),
-        self.target
-      );
+      let proxy = build_zk_proxy_source(&lowered, &self.modules);
+      let msg = format!("Loaded {} ZK module(s) for target `{}`", lowered.len(), self.target);
       Ok(LoadAction::Handled {
         proxy_source: Some(proxy),
         message: msg,

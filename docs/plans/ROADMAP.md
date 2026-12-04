@@ -213,19 +213,19 @@ Done:
   private-tree ledgers, `field` and `jubjub-point` at validation, which
   the emitter runs; `pact check` takes the session's opt-in and has no
   `--strict`; recursion stays opt-in.
+- REPL runtimes and `kda-pact-zk-wasm` check sources through
+  `kda_pact_repl::check`, so both now type check.
 
 Next (estimates in `multi-target.md`):
 
-1. `kda-pact-repl` as `kda-pact-zk-wasm`'s one static pipeline.
-2. Front-end consolidation: one lowering entry for REPL runtimes and the
-   browser (with type checking), one target check step, extended-syntax
-   detection and string quoting in `kda-pact-syntax` (two days).
-3. One call graph for typecheck, taint and validation (one day).
-4. L1 as a printer of the lowered IR, retiring the syntax-tree
+1. Front-end consolidation: one target check step, extended-syntax
+   detection and string quoting in `kda-pact-syntax`.
+2. One call graph for typecheck, taint and validation (one day).
+3. L1 as a printer of the lowered IR, retiring the syntax-tree
    desugarer (three to four days, design review first).
-5. Back ends read types from the type checker (design, then five to
+4. Back ends read types from the type checker (design, then five to
    eight days).
-6. `kda-pact-zk-wasm` in `just wasm-check`.
+5. `kda-pact-zk-wasm` in `just wasm-check`.
 
 ## JS layer audit (2026-12-04)
 

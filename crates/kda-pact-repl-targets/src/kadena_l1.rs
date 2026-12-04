@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use kda_pact_ir::{Def, LowerOptions, ModuleData, SourceName, SourceText};
+use kda_pact_ir::{Def, ModuleData, SourceName, SourceText};
 use kda_pact_repl::{
   AuditPolicy, AuditSummary, LoadAction, ReplTargetRuntime, TargetErrorKind, TargetRuntimeError, TargetRuntimeOptions,
 };
@@ -21,7 +21,7 @@ use kda_pact_target::{ArtifactContent, TargetId};
 use kda_pact_value::{Field, ModuleName, Object, PactValue};
 use kda_pact_vm::Machine;
 
-use crate::lower_util::lower_pact_file;
+use crate::lower_util::check_pact_file;
 
 /// Kadena L1 REPL target runtime.
 #[derive(Debug)]
@@ -86,13 +86,13 @@ impl ReplTargetRuntime for KadenaL1Runtime {
       return Ok(LoadAction::Standard);
     }
 
-    let lowered = lower_pact_file(m, path, source, &parsed, LowerOptions::extended(), &BTreeMap::new())?;
-    if lowered.modules.is_empty() {
+    let modules = check_pact_file(m, path, source, TargetId::kadena(), &BTreeMap::new())?.lowered_modules();
+    if modules.is_empty() {
       return Ok(LoadAction::Standard);
     }
 
-    let mut emitted_chunks = Vec::with_capacity(lowered.modules.len());
-    for module in &lowered.modules {
+    let mut emitted_chunks = Vec::with_capacity(modules.len());
+    for (module, _) in &modules {
       let mode = Self::choose_footer_mode(m, module);
       let artifact = emit_kadena_module_with_footer(source, &parsed, module, mode).map_err(|diags| {
         let msg = diags

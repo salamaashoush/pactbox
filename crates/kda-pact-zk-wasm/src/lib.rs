@@ -10,19 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kda_pact_crypto::{encode_base16, encode_base64};
-use kda_pact_ir::{
-  DefKind, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower_with,
-};
+use kda_pact_ir::{LowerOptions, Module, ModuleData};
 use kda_pact_num::Integer;
-use kda_pact_syntax::ast::{Item, SourceFile};
-use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse_with};
+use kda_pact_repl::check::{CheckOptions, Host, Severity, ZkStdlibMode, analyze_with_target};
 use kda_pact_target::{
-  Artifact, ArtifactContent, CompileContext, DiagnosticSeverity, ModuleMeta, TargetBackend, TargetDiagnostic,
-  TargetProfile, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, ZkSystem, analyze_taint, kadena_zk_profile, parse_module_meta,
-  validate_module_for_target,
+  Artifact, ArtifactContent, CompileContext, DIAG_ZK_META_SYNTAX, DiagnosticSeverity, ModuleMeta, TargetBackend,
+  TargetDiagnostic, TargetId, ZkSystem,
 };
 use kda_pact_target_midnight::MidnightBackend;
-use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
+use kda_pact_value::ModuleName;
 use kda_pact_zk_ir::{
   CircuitIr, FieldKind, PublicInput, R1csSystem, WireId, WitnessInput, compute_r1cs_witness, export_r1cs,
   lower_function,
@@ -40,161 +36,76 @@ const SINGLE_PARTY_SETUP_WARNING: &str = "\
 ;; rather than a multi-party trusted-setup ceremony. Conduct an MPC ceremony\n\
 ;; before deploying this verifier to production.\n\n";
 
-#[derive(Default)]
-struct MemoryLowerEnv {
-  modules: BTreeMap<ModuleName, ModuleData>,
-  top: BTreeMap<Text, (FullyQualifiedName, DefKind)>,
-}
+/// The playground checks one source with nothing deployed beside it.
+struct SourceOnly;
 
-impl MemoryLowerEnv {
-  fn with_zk_stdlib() -> Result<Self, String> {
-    let mut env = Self::default();
-    let _ = env.load_source_with(
-      ZK_VIRTUAL_URI,
-      ZK_MODULE_SOURCE,
-      ParseOptions::default(),
-      LowerOptions::default(),
-    )?;
-    Ok(env)
-  }
-
-  fn load_source(&mut self, file_name: &str, text: &str) -> Result<Option<Arc<Module>>, String> {
-    self.load_source_with(file_name, text, ParseOptions::extended(), LowerOptions::extended())
-  }
-
-  fn load_source_with(
-    &mut self,
-    file_name: &str,
-    text: &str,
-    parse_opts: ParseOptions,
-    lower_opts: LowerOptions,
-  ) -> Result<Option<Arc<Module>>, String> {
-    let parsed = parse_with(text, Entry::Program, parse_opts);
-    if let Some(err) = parsed.consensus_error() {
-      return Err(format!("syntax error: {}", err.message(text, &parsed.tokens)));
-    }
-
-    let lines = LineIndex::new(text);
-    let source_name = SourceName::new(file_name);
-    let source = SourceText {
-      name: &source_name,
-      text,
-      lines: &lines,
-    };
-
-    let mut last_module: Option<Arc<Module>> = None;
-    for item in SourceFile::new(text, &parsed).items() {
-      match item {
-        Item::Module(_) | Item::Interface(_) | Item::Use(_) => {
-          let lowered = lower_with(item, source, self, lower_opts).map_err(|err| format!("lowering error: {err}"))?;
-          match lowered.top_level {
-            TopLevel::Module(module) => {
-              let module = Arc::new(module);
-              for def in &module.defs {
-                self.top.insert(
-                  Text::from(def.name()),
-                  (
-                    FullyQualifiedName {
-                      module: module.name.clone(),
-                      name: Text::from(def.name()),
-                      hash: module.hash.clone(),
-                    },
-                    def.kind(),
-                  ),
-                );
-              }
-              self
-                .modules
-                .insert(module.name.clone(), ModuleData::Module(module.clone()));
-              last_module = Some(module);
-            },
-            TopLevel::Interface(iface) => {
-              let iface = Arc::new(iface);
-              self.modules.insert(iface.name.clone(), ModuleData::Interface(iface));
-            },
-            TopLevel::Use(_) | TopLevel::Term(_) | TopLevel::ReplDefun(_) | TopLevel::ReplDefConst(_) => {},
-          }
-        },
-        Item::Expr(_) | Item::Defun(_) | Item::Defconst(_) => {},
-      }
-    }
-
-    Ok(last_module)
-  }
-}
-
-impl LowerEnv for MemoryLowerEnv {
-  type Error = LowerError;
-
-  fn namespace(&self) -> Option<NamespaceName> {
+impl Host for SourceOnly {
+  fn module(&self, _: &ModuleName) -> Option<ModuleData> {
     None
   }
 
-  fn tx_hash(&self) -> Hash {
-    Hash(Arc::from(&[0_u8; 32][..]))
-  }
-
-  fn lookup_module_data(&mut self, name: &ModuleName, _span: &Span) -> Result<Option<ModuleData>, LowerError> {
-    Ok(self.modules.get(name).cloned())
-  }
-
-  fn lookup_module(&mut self, name: &ModuleName, _span: &Span) -> Result<Option<ModuleData>, LowerError> {
-    Ok(self.modules.get(name).cloned())
-  }
-
-  fn top_level(&self, name: &str) -> Option<(FullyQualifiedName, DefKind)> {
-    self.top.get(name).cloned()
-  }
-
-  fn bind_top_level(&mut self, name: Text, fqn: FullyQualifiedName, kind: DefKind) {
-    self.top.insert(name, (fqn, kind));
+  fn read(&self, _: &str) -> Option<Arc<str>> {
+    None
   }
 }
 
-fn parse_module_from_source(source: &str) -> Result<(Arc<Module>, ModuleMeta, Vec<TargetDiagnostic>), String> {
-  let mut env = MemoryLowerEnv::with_zk_stdlib()?;
-  let module = env
-    .load_source("playground.pact", source)?
-    .ok_or_else(|| "no Pact module found in source".to_owned())?;
-  let (meta, meta_diags) = parse_module_meta(&module);
-  let meta_errors: Vec<TargetDiagnostic> = meta_diags
+struct CheckedModule {
+  module: Arc<Module>,
+  meta: ModuleMeta,
+  /// The target check's findings, errors included.
+  diagnostics: Vec<TargetDiagnostic>,
+}
+
+/// Checks `source` for `target` as `pact check --target` does, refusing
+/// syntax, lowering, type and `@model` errors, and returns its last module.
+fn check_source(source: &str, target: TargetId) -> Result<CheckedModule, String> {
+  let options = CheckOptions {
+    target,
+    lower: LowerOptions::extended(),
+    zk_stdlib: false,
+    zk_stdlib_mode: Some(ZkStdlibMode::Enabled),
+  };
+  let checked = analyze_with_target("playground.pact", source, &SourceOnly, None, &options);
+  let errors: Vec<String> = checked
+    .analysis
+    .diagnostics
     .iter()
-    .filter(|d| d.severity == DiagnosticSeverity::Error)
+    .filter(|d| d.severity == Severity::Error)
+    .map(|d| format!("{}:{}: {}", d.span.start.line + 1, d.span.start.col + 1, d.message))
+    .collect();
+  if !errors.is_empty() {
+    return Err(errors.join("\n"));
+  }
+  let meta_errors: Vec<TargetDiagnostic> = checked
+    .target_diagnostics
+    .iter()
+    .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == DIAG_ZK_META_SYNTAX)
     .cloned()
     .collect();
   if !meta_errors.is_empty() {
     return Err(format_diagnostics(&meta_errors));
   }
-  Ok((module, meta, meta_diags))
+  let (module, meta) = checked
+    .lowered_modules()
+    .pop()
+    .ok_or_else(|| "no Pact module found in source".to_owned())?;
+  Ok(CheckedModule {
+    module,
+    meta,
+    diagnostics: checked.target_diagnostics,
+  })
 }
 
 fn format_diagnostics(diags: &[TargetDiagnostic]) -> String {
   diags.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")
 }
 
-fn collect_non_error_diagnostics(
-  module: &Module,
-  meta: &ModuleMeta,
-  profile: &TargetProfile,
-  meta_diags: &[TargetDiagnostic],
-) -> Vec<JsonValue> {
-  let mut out: Vec<JsonValue> = meta_diags
+fn non_error_diagnostics(diags: &[TargetDiagnostic]) -> Vec<JsonValue> {
+  diags
     .iter()
     .filter(|d| d.severity != DiagnosticSeverity::Error)
     .map(TargetDiagnostic::to_json)
-    .collect();
-
-  for diag in validate_module_for_target(module, meta, profile) {
-    if diag.severity != DiagnosticSeverity::Error {
-      out.push(diag.to_json());
-    }
-  }
-  for diag in analyze_taint(module, meta, profile) {
-    if diag.severity != DiagnosticSeverity::Error {
-      out.push(diag.to_json());
-    }
-  }
-  out
+    .collect()
 }
 
 fn parse_integer_json(value: &JsonValue, label: &str) -> Result<Integer, String> {
@@ -374,7 +285,11 @@ fn find_artifact_text<'a>(artifacts: &'a [Artifact], suffix: &str) -> Result<&'a
 /// analysis, or Midnight IR compilation fails.
 #[wasm_bindgen]
 pub fn compile_midnight(source: &str) -> Result<String, String> {
-  let (module, meta, meta_diags) = parse_module_from_source(source)?;
+  let CheckedModule {
+    module,
+    meta,
+    diagnostics,
+  } = check_source(source, TargetId::midnight())?;
   let backend = MidnightBackend::new();
   let artifacts = backend
     .compile(&module, &meta, &CompileContext::default())
@@ -404,7 +319,7 @@ pub fn compile_midnight(source: &str) -> Result<String, String> {
       .map_or(0, Vec::len),
   };
 
-  let diagnostics = collect_non_error_diagnostics(&module, &meta, backend.profile(), &meta_diags);
+  let diagnostics = non_error_diagnostics(&diagnostics);
   let output = MidnightCompileOutput {
     module_name: module.name.to_string(),
     moon_ir_b64: encode_base64(cbor_bytes),
@@ -428,7 +343,11 @@ pub fn compile_midnight(source: &str) -> Result<String, String> {
 /// R1CS export, or BN254 Groth16 setup fails.
 #[wasm_bindgen]
 pub fn compile_kadena_zk(source: &str) -> Result<String, String> {
-  let (module, meta, meta_diags) = parse_module_from_source(source)?;
+  let CheckedModule {
+    module,
+    meta,
+    diagnostics,
+  } = check_source(source, TargetId::kadena_zk())?;
   let backend = KadenaZkBackend::new();
   let artifacts = backend
     .compile(&module, &meta, &CompileContext::default())
@@ -494,7 +413,7 @@ pub fn compile_kadena_zk(source: &str) -> Result<String, String> {
     });
   }
 
-  let diagnostics = collect_non_error_diagnostics(&module, &meta, backend.profile(), &meta_diags);
+  let diagnostics = non_error_diagnostics(&diagnostics);
   let output = KadenaZkCompileOutput {
     module_name: module.name.to_string(),
     circuits,
@@ -515,7 +434,7 @@ pub fn compile_kadena_zk(source: &str) -> Result<String, String> {
 /// SMT-LIB2 validation fails (including trivial constant-output circuits).
 #[wasm_bindgen]
 pub fn emit_zk_audit_smtlib(source: &str, fn_name: &str) -> Result<String, String> {
-  let (module, meta, _) = parse_module_from_source(source)?;
+  let CheckedModule { module, meta, .. } = check_source(source, TargetId::kadena_zk())?;
   let circuit =
     lower_function(&module, &meta, fn_name, FieldKind::Bn254Fr).map_err(|diags| format_diagnostics(&diags))?;
   emit_circuit_audit_smtlib(&circuit, true).map_err(|err| err.to_string())
@@ -542,10 +461,12 @@ impl Groth16Prover {
   /// R1CS export, or BN254 Groth16 setup fails.
   #[wasm_bindgen(constructor)]
   pub fn new(source: &str, fn_name: &str) -> Result<Groth16Prover, String> {
-    let (module, meta, _) = parse_module_from_source(source)?;
-    let profile = kadena_zk_profile();
-
-    let mut errors: Vec<TargetDiagnostic> = validate_module_for_target(&module, &meta, &profile)
+    let CheckedModule {
+      module,
+      meta,
+      diagnostics,
+    } = check_source(source, TargetId::kadena_zk())?;
+    let mut errors: Vec<TargetDiagnostic> = diagnostics
       .into_iter()
       .filter(|d| d.severity == DiagnosticSeverity::Error)
       .collect();
@@ -561,11 +482,6 @@ impl Groth16Prover {
         .with_span(module.span.clone()),
       );
     }
-    errors.extend(
-      analyze_taint(&module, &meta, &profile)
-        .into_iter()
-        .filter(|d| d.severity == DiagnosticSeverity::Error),
-    );
     if !errors.is_empty() {
       return Err(format_diagnostics(&errors));
     }
@@ -771,6 +687,15 @@ mod tests {
       Some(val) => val,
       None => panic!("expected one Poseidon output"),
     }
+  }
+
+  #[test]
+  fn compile_kadena_zk_refuses_a_type_error_as_pact_check_does() {
+    let src = POSEIDON_PREIMAGE_SRC.replace("(= (hash-poseidon secret amount) commitment)", "(= \"one\" 1)");
+    let Err(err) = compile_kadena_zk(&src) else {
+      panic!("compile_kadena_zk accepted a module that does not type check");
+    };
+    assert_eq!(err, "11:20: `=` compares string with integer, which are never equal");
   }
 
   #[test]

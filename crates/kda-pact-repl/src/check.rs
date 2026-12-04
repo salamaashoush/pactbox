@@ -316,6 +316,31 @@ pub struct TargetAnalysis {
   pub target_diagnostics: Vec<TargetDiagnostic>,
 }
 
+impl TargetAnalysis {
+  /// The source's lowered modules, each with its `@model` metadata, in
+  /// source order.
+  #[must_use]
+  pub fn lowered_modules(&self) -> Vec<(Arc<Module>, ModuleMeta)> {
+    self
+      .analysis
+      .modules
+      .iter()
+      .filter_map(|analyzed| match &analyzed.data {
+        ModuleData::Module(module) => {
+          let meta = self
+            .module_meta
+            .iter()
+            .find(|(name, _)| *name == module.name)
+            .map(|(_, meta)| meta.clone())
+            .unwrap_or_default();
+          Some((Arc::clone(module), meta))
+        },
+        ModuleData::Interface(_) => None,
+      })
+      .collect()
+  }
+}
+
 /// A module or interface of the checked source, lowered and typed.
 #[derive(Clone, Debug)]
 pub struct AnalyzedModule {

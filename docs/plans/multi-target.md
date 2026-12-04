@@ -154,22 +154,23 @@ Fixed (commits on `main`):
   `poseidon` runs on.
 - `is_zk_module` was defined five times; it is now
   `kda_pact_target::is_zk_module`.
+- The REPL runtimes and the browser module each lowered sources with a
+  `LowerEnv` of their own (`lower_util.rs` over a `Machine`,
+  `MemoryLowerEnv` in `kda-pact-zk-wasm`) and skipped type checking, so
+  both accepted modules `pact check` rejects. Both now go through
+  `kda_pact_repl::check` (a `Host` over the `Machine`, or over nothing in
+  the browser) and take the modules, `@model` metadata and target
+  diagnostics it returns (`TargetAnalysis::lowered_modules`); the
+  runtimes no longer run validation and taint themselves, and the CLI's
+  `extended_check.rs` wrapper is gone. The test loaders in
+  `kda-pact-target` and the crates below `kda-pact-repl` stay: those
+  crates cannot depend on it.
 
 Remaining, with an estimate each:
 
-- Lowering environments. A "lower these sources into modules" loop with
-  its own `LowerEnv` exists in `kda-pact-repl-targets/src/lower_util.rs`
-  (against a live `Machine`, which already implements `LowerEnv`),
-  `kda-pact-zk-wasm` (`MemoryLowerEnv`, and it skips type checking, so
-  the browser accepts modules the CLI rejects) and five test loaders.
-  One front-end entry point (`kda_pact_repl::check` with a host over a
-  `Machine` or memory) replaces them. Half a day; `kda-pact-zk-wasm`
-  needs a dependency on `kda-pact-repl` (agent C).
 - The target front step (metadata, validation, taint, error filtering)
-  is repeated in `check`, `pact build`, the two ZK REPL runtimes,
-  `kda-pact-zk-wasm` and both backends' `compile`, each filtering
-  differently (the `kadena-zk` runtime promotes taint warnings to
-  errors). One `kda_pact_target::check_module(module, profile)` returning
+  is repeated in `check`, the LSP, both backends' `compile` and the L1
+  emitter. One `kda_pact_target::check_module(module, profile)` returning
   metadata and diagnostics, called once. Half a day.
 - Extended-syntax detection exists three times:
   `emit_kadena::parsed_uses_extended_syntax`, `non_kadena_model_reason`
@@ -241,12 +242,12 @@ the chain path never sees the options.
 1. Done: gates (REPL language, recursion on every target and the L1
    emitter), the check pipeline once, directives, Poseidon parameters,
    `is_zk_module`.
-2. Dependencies: done except `kda-pact-repl` for `kda-pact-zk-wasm`.
+2. Dependencies: done.
    The target crates hash and encode through `kda-pact-crypto`, and
    `kda-pact-syntax` is a normal dependency of `kda-pact-target`.
 3. Front-end consolidation: one lowering entry for runtimes and the
-   browser (type checking in the browser follows), one target check
-   step, detection in `kda-pact-syntax`, string quoting. Two days.
+   browser (done), one target check step, detection in
+   `kda-pact-syntax`, string quoting.
 4. Shared call graph for typecheck, taint and validation. One day.
 5. After the L1 decision: L1 as an IR printer, retiring the syntax-tree
    desugarer. Three to four days.

@@ -4,14 +4,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Args;
-use kda_pact_ir::{Module, ModuleData};
+use kda_pact_ir::{LowerOptions, Module};
 use kda_pact_packages::PackageHost;
-use kda_pact_repl::check::{CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_with_target};
+use kda_pact_repl::check::{
+  CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_parsed_with_target, analyze_with_target,
+};
 use kda_pact_syntax::{Entry, Parse, parse};
-use kda_pact_target::emit_kadena::emit_kadena_module;
+use kda_pact_target::emit_kadena::{emit_kadena_module, parse_and_detect_extended};
 use kda_pact_target::{
   Artifact, ArtifactContent, CompileContext, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, ModuleMeta, TargetBackend,
   TargetDiagnostic, TargetId, TargetRegistry,
@@ -22,7 +23,6 @@ use kda_pact_zk_kadena::KadenaZkBackend;
 use serde_json::json;
 
 use crate::check::{format_target_diagnostic, human, project_default_target, target_diagnostic_to_json};
-use crate::extended_check::{analyze_extended_parsed, parse_and_detect_extended};
 use crate::style::Style;
 
 #[derive(Args)]
@@ -73,7 +73,7 @@ pub(crate) fn run(args: &BuildArgs, style: Style) -> ExitCode {
     Err(code) => return code,
   };
 
-  let modules = collect_lowered_modules(&checked);
+  let modules = checked.lowered_modules();
   if modules.is_empty() {
     return fail_message(
       args.json,
@@ -142,7 +142,13 @@ fn analyze_for_build(
   uses_extended: bool,
 ) -> (Option<Parse>, kda_pact_repl::check::TargetAnalysis) {
   if target.as_str() != TargetId::KADENA || uses_extended {
-    let checked = analyze_extended_parsed(file_display, source, extended_parsed, host, target, ZkStdlibMode::Auto);
+    let options = CheckOptions {
+      target: target.clone(),
+      lower: LowerOptions::extended(),
+      zk_stdlib: false,
+      zk_stdlib_mode: Some(ZkStdlibMode::Auto),
+    };
+    let checked = analyze_parsed_with_target(file_display, source, extended_parsed, host, None, &options);
     (None, checked)
   } else {
     let check_opts = CheckOptions::for_target(target.clone()).with_zk_stdlib_mode(ZkStdlibMode::Auto);
@@ -250,22 +256,6 @@ fn resolve_and_analyze(
   }
 
   Ok((resolved_target, parsed, checked))
-}
-
-fn collect_lowered_modules(checked: &kda_pact_repl::check::TargetAnalysis) -> Vec<(Arc<Module>, ModuleMeta)> {
-  let meta_by_module: BTreeMap<_, _> = checked.module_meta.iter().map(|(name, meta)| (name, meta)).collect();
-  checked
-    .analysis
-    .modules
-    .iter()
-    .filter_map(|analyzed| match &analyzed.data {
-      ModuleData::Module(module) => {
-        let meta = meta_by_module.get(&module.name).copied().cloned().unwrap_or_default();
-        Some((Arc::clone(module), meta))
-      },
-      ModuleData::Interface(_) => None,
-    })
-    .collect()
 }
 
 fn emit_build_success(

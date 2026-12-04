@@ -11,7 +11,6 @@ mod deploy;
 mod dev;
 mod devnet;
 mod devnet_midnight;
-mod extended_check;
 mod fmt;
 mod interactive;
 mod key;

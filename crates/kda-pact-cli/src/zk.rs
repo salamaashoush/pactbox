@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use clap::{Args, Subcommand, ValueEnum};
 use kda_pact_crypto::{decode_base16, decode_base64url, encode_base16};
-use kda_pact_ir::{Def, Module, ModuleData};
+use kda_pact_ir::{Def, LowerOptions, Module};
 use kda_pact_num::Integer;
 use kda_pact_packages::PackageHost;
-use kda_pact_repl::check::{Disk, Host, Severity, ZkStdlibMode};
+use kda_pact_repl::check::{CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_with_target};
 use kda_pact_target::{ModuleMeta, TargetDiagnostic, TargetId};
 use kda_pact_value::ModuleName;
 use kda_pact_verify::ff_audit::{AuditError, AuditOutcome, try_emit_uniqueness_smtlib};
@@ -26,7 +26,6 @@ use kda_pact_zk_kadena::{
 use serde_json::{Value, json};
 
 use crate::check::{format_target_diagnostic, human};
-use crate::extended_check::analyze_extended;
 use crate::style::Style;
 
 #[derive(Subcommand)]
@@ -170,13 +169,13 @@ fn load_circuits(file: &Path, fn_filter: Option<&str>, style: Style) -> Result<V
     },
   };
   let host: &dyn Host = packages.as_ref().map_or(&Disk, |p| p);
-  let (_, checked) = analyze_extended(
-    &file_display,
-    &source,
-    host,
-    &TargetId::kadena_zk(),
-    ZkStdlibMode::Enabled,
-  );
+  let options = CheckOptions {
+    target: TargetId::kadena_zk(),
+    lower: LowerOptions::extended(),
+    zk_stdlib: false,
+    zk_stdlib_mode: Some(ZkStdlibMode::Enabled),
+  };
+  let checked = analyze_with_target(&file_display, &source, host, None, &options);
 
   if checked
     .analysis
@@ -190,19 +189,7 @@ fn load_circuits(file: &Path, fn_filter: Option<&str>, style: Style) -> Result<V
     return Err(ExitCode::FAILURE);
   }
 
-  let meta_by_module: BTreeMap<_, _> = checked.module_meta.iter().map(|(name, meta)| (name, meta)).collect();
-  let modules: Vec<(Arc<Module>, ModuleMeta)> = checked
-    .analysis
-    .modules
-    .iter()
-    .filter_map(|analyzed| match &analyzed.data {
-      ModuleData::Module(module) => {
-        let meta = meta_by_module.get(&module.name).copied().cloned().unwrap_or_default();
-        Some((Arc::clone(module), meta))
-      },
-      ModuleData::Interface(_) => None,
-    })
-    .collect();
+  let modules = checked.lowered_modules();
 
   if modules.is_empty() {
     eprintln!("pact zk: {file_display}: no module definition found");

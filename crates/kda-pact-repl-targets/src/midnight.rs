@@ -18,11 +18,8 @@ use kda_pact_repl::{
   AuditPolicy, AuditSummary, CircuitStats, LoadAction, ReplTargetRuntime, TargetErrorKind, TargetRuntimeError,
   TargetRuntimeOptions,
 };
-use kda_pact_syntax::{Entry, ParseOptions, parse_with};
-use kda_pact_target::{
-  DIAG_ZK_TAINT_LEAK, DiagnosticSeverity, ModuleMeta, TargetId, analyze_taint, midnight_profile, parse_module_meta,
-  validate_module_for_target,
-};
+use kda_pact_syntax::ParseOptions;
+use kda_pact_target::{ModuleMeta, TargetId};
 use kda_pact_target_midnight::lower::lower_to_moon_ir_with_interfaces;
 use kda_pact_target_midnight::sanitize_ident;
 use kda_pact_value::{Field, FullyQualifiedName, Guard, ModuleName, Object, PactValue};
@@ -40,7 +37,7 @@ use moonproof_simulator::{
 };
 
 use crate::SharedTargetCache;
-use crate::lower_util::{int_from_i128, int_from_u64, int_from_usize, lower_pact_file};
+use crate::lower_util::{check_pact_file, int_from_i128, int_from_u64, int_from_usize};
 
 struct MidnightLoadedModule {
   sanitized_name: String,
@@ -387,44 +384,10 @@ impl MidnightRuntime {
     m: &Machine,
     source: &str,
     module: &Module,
+    meta: &ModuleMeta,
     iface_refs: &[&Interface],
   ) -> Result<String, TargetRuntimeError> {
-    let profile = midnight_profile();
-    let (meta, meta_diags) = parse_module_meta(module);
-    if let Some(err) = meta_diags.iter().find(|d| d.severity == DiagnosticSeverity::Error) {
-      return Err(TargetRuntimeError::new(
-        TargetErrorKind::Execution,
-        format!("[{}] {}", err.code, err.message),
-      ));
-    }
-
-    let val_diags = validate_module_for_target(module, &meta, &profile);
-    let val_errors: Vec<String> = val_diags
-      .iter()
-      .filter(|d| d.severity == DiagnosticSeverity::Error)
-      .map(|d| format!("[{}] {}", d.code, d.message))
-      .collect();
-    if !val_errors.is_empty() {
-      return Err(TargetRuntimeError::new(
-        TargetErrorKind::Execution,
-        val_errors.join("; "),
-      ));
-    }
-
-    let taint_diags = analyze_taint(module, &meta, &profile);
-    let taint_errors: Vec<String> = taint_diags
-      .iter()
-      .filter(|d| d.severity == DiagnosticSeverity::Error || d.code == DIAG_ZK_TAINT_LEAK)
-      .map(|d| format!("[{}] {}", d.code, d.message))
-      .collect();
-    if !taint_errors.is_empty() {
-      return Err(TargetRuntimeError::new(
-        TargetErrorKind::TaintLeak,
-        taint_errors.join("; "),
-      ));
-    }
-
-    let ir = self.compile_or_cached_ir(source, module, &meta, iface_refs)?;
+    let ir = self.compile_or_cached_ir(source, module, meta, iface_refs)?;
     let sanitized_name = sanitize_module_name(&module.name);
     let ir_hash = blake2b_256(&to_cbor_vec(&ir));
 
@@ -508,33 +471,35 @@ impl ReplTargetRuntime for MidnightRuntime {
   }
 
   fn on_load_pact(&mut self, m: &mut Machine, path: &str, source: &str) -> Result<LoadAction, TargetRuntimeError> {
-    let parsed = parse_with(source, Entry::Program, ParseOptions::extended());
-    let lowered = lower_pact_file(
-      m,
-      path,
-      source,
-      &parsed,
-      LowerOptions::extended(),
-      &self.loaded_interfaces,
-    )?;
-
-    for iface in &lowered.interfaces {
+    let checked = check_pact_file(m, path, source, self.target.clone(), &self.loaded_interfaces)?;
+    let interfaces: Vec<Arc<Interface>> = checked
+      .analysis
+      .modules
+      .iter()
+      .filter_map(|analyzed| match &analyzed.data {
+        ModuleData::Interface(iface) => Some(Arc::clone(iface)),
+        ModuleData::Module(_) => None,
+      })
+      .collect();
+    for iface in &interfaces {
       self.loaded_interfaces.insert(iface.name.clone(), Arc::clone(iface));
     }
 
-    if lowered.modules.is_empty() {
+    let modules = checked.lowered_modules();
+    if modules.is_empty() {
       return Ok(LoadAction::Standard);
     }
 
     let iface_arcs: Vec<Arc<Interface>> = self.loaded_interfaces.values().cloned().collect();
     let iface_refs: Vec<&Interface> = iface_arcs.iter().map(Arc::as_ref).collect();
-    let mut loaded_summary = Vec::with_capacity(lowered.modules.len());
+    let mut loaded_summary = Vec::with_capacity(modules.len());
 
-    for module in &lowered.modules {
-      loaded_summary.push(self.load_single_module(m, source, module, &iface_refs)?);
+    for (module, meta) in &modules {
+      loaded_summary.push(self.load_single_module(m, source, module, meta, &iface_refs)?);
     }
 
-    let proxy = build_midnight_proxy_source(m, &lowered.interfaces, &lowered.modules, &self.modules);
+    let lowered: Vec<Arc<Module>> = modules.into_iter().map(|(module, _)| module).collect();
+    let proxy = build_midnight_proxy_source(m, &interfaces, &lowered, &self.modules);
     Ok(LoadAction::Handled {
       proxy_source: Some(proxy),
       message: format!("Loaded Midnight contract(s): {}", loaded_summary.join(", ")),

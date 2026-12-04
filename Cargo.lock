@@ -5748,6 +5748,7 @@ dependencies = [
  "kda-pact-crypto",
  "kda-pact-ir",
  "kda-pact-num",
+ "kda-pact-repl",
  "kda-pact-syntax",
  "kda-pact-target",
  "kda-pact-target-midnight",
