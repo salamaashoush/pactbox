@@ -66,6 +66,10 @@ jobs:
         run: TSC=./node_modules/.bin/tsc just test-packages-check
       - name: Check bundler plugins and scaffolder
         run: TSC=./node_modules/.bin/tsc just unplugin-check
+      - name: Scan the runtime pair for development secrets
+        run: TSC=./node_modules/.bin/tsc just secrets-check
+      - name: Build every app template for production and scan it
+        run: TSC=./node_modules/.bin/tsc just templates-check
 
   editors:
     name: VS Code & Zed editors

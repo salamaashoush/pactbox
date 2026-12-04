@@ -118,7 +118,7 @@ wallets-check: runtime dev-wallet
   for rt in wasm node; do
     PACT_RUNTIME=packages/runtime/dist/$rt node --import ./packages/wallet/test/resolve-workspace.mjs --test packages/wallet/test/wallets.test.mjs packages/dev-wallet/test/dev-wallet.test.mjs
   done
-  node packages/wallet-ui/build.mjs
+  node packages/wallet-ui/build.mjs --tsc {{tsc}}
   node packages/react/build.mjs --tsc {{tsc}}
   node --import ./packages/wallet/test/resolve-workspace.mjs --test packages/wallet-ui/test/wallet-ui.test.mjs packages/react/test/react.test.mjs
 
@@ -147,6 +147,29 @@ unplugin-check: runtime toolchain
   node packages/unplugin/build.mjs --tsc {{tsc}}
   node packages/create-pact-toolbox-app/build.mjs
   node --test packages/unplugin/test/unplugin.test.mjs packages/create-pact-toolbox-app/test/cli.test.mjs
+
+# No development secret key, as hex text or raw bytes, in the runtime pair
+# or in any other built output given; `--project DIR` adds a project's
+# derived keys to the development genesis keys.
+secrets-check *args: runtime toolchain
+  node packages/unplugin/build.mjs --tsc {{tsc}}
+  node packages/unplugin/test/secrets-check.mjs packages/runtime/dist target/release/{{dylib}} {{args}}
+
+# Every app template scaffolded with `pact new` against the workspace's
+# packages, built for production by its own bundler (the vanilla one by
+# Rspack and webpack too), and scanned for development secrets. Needs npm
+# registry access, and barq beside the repository for
+# `@pact-toolbox/wallet-ui`, as wallets-check does.
+templates-check *templates: runtime toolchain dev-wallet
+  #!/usr/bin/env bash
+  set -euo pipefail
+  for pkg in wallet wallet-ecko wallet-chainweaver wallet-dev; do
+    node "packages/$pkg/build.mjs" --tsc {{tsc}}
+  done
+  node packages/wallet-ui/build.mjs --tsc {{tsc}}
+  node packages/react/build.mjs --tsc {{tsc}}
+  node packages/unplugin/build.mjs --tsc {{tsc}}
+  node packages/unplugin/test/templates-check.mjs {{templates}}
 
 # The runtime pair, `@pact-toolbox/wasm` and `@pact-toolbox/node`, built
 # into packages/runtime/dist from one TypeScript source. Needs `wasm-pack`.
