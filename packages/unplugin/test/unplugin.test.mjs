@@ -34,6 +34,21 @@ const webpackAdapter = await import("../dist/webpack.js");
 const nextAdapter = await import("../dist/next.js");
 const toolchain = await import("@pact-toolbox/toolchain");
 
+class FakeReplacement {
+  constructor(resourceRegExp, newResource) {
+    this.resourceRegExp = resourceRegExp;
+    this.newResource = newResource;
+  }
+  apply(compiler) {
+    (compiler.replaced ??= []).push(this);
+  }
+}
+const fakeBundler = { NormalModuleReplacementPlugin: FakeReplacement };
+
+function replacementFor(plugins, request) {
+  return plugins.find((p) => p instanceof FakeReplacement && p.resourceRegExp.test(request))?.newResource;
+}
+
 function makeSampleProject() {
   const dir = mkdtempSync(join(tmpdir(), "pact-unplugin-test-"));
   writeFileSync(
@@ -119,6 +134,13 @@ describe("@pact-toolbox/unplugin", () => {
         const vitePlugin = viteAdapter.pactToolbox({ root: dir, pactBin, log: () => {} });
         const ssrCfg = vitePlugin.config?.({ root: dir }, { command: "serve", mode: "development" });
         assert.equal(ssrCfg?.environments?.ssr?.resolve?.alias?.["@pact-toolbox/wasm"], "@pact-toolbox/node");
+        assert.equal(ssrCfg?.build?.target, "es2022", "@pact-toolbox/wasm needs top-level await");
+        assert.equal(ssrCfg?.optimizeDeps?.esbuildOptions?.target, "es2022");
+        const userTargetCfg = vitePlugin.config?.(
+          { root: dir, build: { target: "esnext" } },
+          { command: "build", mode: "production" },
+        );
+        assert.equal(userTargetCfg?.build, undefined, "a target the user set stays");
 
         await vitePlugin.configureServer?.({
           config: { root: dir },
@@ -247,12 +269,15 @@ describe("@pact-toolbox/unplugin", () => {
         rsProd.setup({
           context: { rootPath: dir, action: "build" },
           modifyRspackConfig: (fn) => {
-            const out = fn({ plugins: [] }, { target: "web" });
+            const out = fn({ plugins: [] }, { target: "web", rspack: fakeBundler });
             rsProdPlugins = out?.plugins ?? [];
           },
         });
-        assert.equal(rsProdPlugins.length, 1);
-        const rsErrors = runMockCompilerScan(rsProdPlugins[0], "main.js", `const s = "${leakedSecret}";`);
+        assert.equal(rsProdPlugins.length, 3);
+        assert.ok(replacementFor(rsProdPlugins, "virtual:pact-toolbox/network")?.endsWith("network.mjs"));
+        assert.ok(replacementFor(rsProdPlugins, "virtual:pact-toolbox/dev-wallet")?.endsWith("dev-wallet.mjs"));
+        assert.equal(replacementFor(rsProdPlugins, "virtual:pact-toolbox/network-extra"), undefined);
+        const rsErrors = runMockCompilerScan(rsProdPlugins[2], "main.js", `const s = "${leakedSecret}";`);
         assert.equal(rsErrors.length, 1);
         assert.match(rsErrors[0].message, /main\.js/);
 
@@ -264,15 +289,19 @@ describe("@pact-toolbox/unplugin", () => {
           const devPlugin = factory({ root: dir, pactBin });
           const devCompiler = {
             context: dir,
+            webpack: fakeBundler,
             options: { mode: "development", target: "web", entry: "./src/index.ts" },
             hooks: {},
           };
           devPlugin.apply(devCompiler);
+          assert.ok(replacementFor(devCompiler.replaced, "virtual:pact-toolbox/network")?.endsWith("network.mjs"));
+          assert.ok(replacementFor(devCompiler.replaced, "virtual:pact-toolbox/dev-wallet")?.endsWith("dev-wallet.mjs"));
           assert.ok(Array.isArray(devCompiler.options.entry), `${label} prepends dev-wallet to string entry`);
           assert.equal(devCompiler.options.entry.length, 2);
 
           const descCompiler = {
             context: dir,
+            webpack: fakeBundler,
             options: {
               mode: "development",
               target: "web",
@@ -306,8 +335,10 @@ describe("@pact-toolbox/unplugin", () => {
         const nextDevCfg = await wrappedNext(nextAdapter.PHASE_DEVELOPMENT_SERVER);
         assert.ok(nextDevCfg.turbopack?.resolveAlias?.["virtual:pact-toolbox/network"]);
         assert.ok(nextDevCfg.turbopack?.resolveAlias?.["@pact-toolbox/unplugin/next/dev-wallet"]);
-        const nextServerWebpack = nextDevCfg.webpack?.({}, { isServer: true, dev: true });
+        const nextServerWebpack = nextDevCfg.webpack?.({}, { isServer: true, dev: true, webpack: fakeBundler });
         assert.equal(nextServerWebpack?.resolve?.alias?.["@pact-toolbox/wasm"], "@pact-toolbox/node");
+        assert.deepEqual(nextServerWebpack?.resolve?.extensionAlias?.[".js"], [".ts", ".tsx", ".js"]);
+        assert.ok(replacementFor(nextServerWebpack?.plugins, "virtual:pact-toolbox/network")?.endsWith("network.mjs"));
 
         const nextProdCfg = await wrappedNext(nextAdapter.PHASE_PRODUCTION_BUILD);
         assert.ok(readFileSync(join(dir, ".pact/next/network.mjs"), "utf8").includes("testnet06"));
@@ -363,7 +394,7 @@ describe("@pact-toolbox/unplugin", () => {
       writeFileSync(
         join(dir, "main.js"),
         `import { network, accounts, onDeployed } from "virtual:pact-toolbox/network";
-import PactDevWallet from "virtual:pact-toolbox/dev-wallet";
+import { PactDevWallet } from "virtual:pact-toolbox/dev-wallet";
 console.log(network.id, accounts.length, typeof onDeployed, PactDevWallet());
 `,
       );
@@ -412,6 +443,7 @@ function runMockCompilerScan(plugin, fileName, content, extraOpts = {}) {
   const errors = [];
   const compiler = {
     context: extraOpts.context,
+    webpack: fakeBundler,
     options: { mode: extraOpts.mode ?? "production", target: "web" },
     hooks: {
       thisCompilation: {

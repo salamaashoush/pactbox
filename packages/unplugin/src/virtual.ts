@@ -117,7 +117,6 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
       `export const namespace = ${JSON.stringify(namespace)};`,
       `export const accounts = ${JSON.stringify(publicAccounts)};`,
       `export const onDeployed = (cb) => subscribeDeployed(network, cb);`,
-      `export default network;`,
       "",
     ].join("\n");
   }
@@ -142,7 +141,6 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
     `export const namespace = ${JSON.stringify(target.namespace)};`,
     `export const accounts = [];`,
     `export const onDeployed = () => () => {};`,
-    `export default network;`,
     "",
   ].join("\n");
 }
@@ -164,7 +162,6 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
       `export const devNetworkId = "";`,
       `export function mountDevWallet() {}`,
       `export function PactDevWallet() { return null; }`,
-      `export default PactDevWallet;`,
       "",
     ].join("\n");
   }
@@ -233,7 +230,6 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `  if (typeof window !== "undefined") { mountDevWallet(); }`,
     `  return null;`,
     `}`,
-    `export default PactDevWallet;`,
     "",
   ].join("\n");
 }

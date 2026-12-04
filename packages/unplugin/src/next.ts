@@ -9,7 +9,13 @@ import {
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
 } from "./types.js";
-import { canResolveNodeRuntime, createSecretScanPlugin, writeGeneratedVirtuals } from "./webpack-core.js";
+import {
+  type BundlerNamespace,
+  canResolveNodeRuntime,
+  createSecretScanPlugin,
+  virtualModulePlugins,
+  writeGeneratedVirtuals,
+} from "./webpack-core.js";
 
 export const PHASE_DEVELOPMENT_SERVER = "phase-development-server";
 export const PHASE_PRODUCTION_BUILD = "phase-production-build";
@@ -21,7 +27,10 @@ export type NextConfigLike = Record<string, unknown> & {
   compiler?: Record<string, unknown> & {
     runAfterProductionCompile?: (meta: { distDir: string; projectDir: string }) => Promise<void> | void;
   };
-  webpack?: (config: Record<string, unknown>, context: { isServer: boolean; dev: boolean }) => Record<string, unknown>;
+  webpack?: (
+    config: Record<string, unknown>,
+    context: { readonly isServer: boolean; readonly dev: boolean; readonly webpack: BundlerNamespace },
+  ) => Record<string, unknown>;
 };
 
 export type NextConfigInput =
@@ -118,19 +127,22 @@ export function withPactToolbox(
         existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
           ? { ...(existingAlias as Record<string, string>) }
           : {};
-      alias[VIRTUAL_NETWORK_ID] = networkPath;
-      alias[VIRTUAL_DEV_WALLET_ID] = devWalletPath;
       alias["@pact-toolbox/unplugin/next/dev-wallet"] = devWalletPath;
       if (ctx.isServer && project.codegenRuntime === "wasm" && hasNode) {
         alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
       }
-      nextCfg.resolve = { ...resolve, alias };
+      // Generated code and the files importing it name TypeScript modules
+      // by their emitted `.js` path, which Next's webpack does not map back.
+      const existingExtensionAlias = resolve.extensionAlias as Record<string, readonly string[]> | undefined;
+      const extensionAlias = { ".js": [".ts", ".tsx", ".js"], ...existingExtensionAlias };
+      nextCfg.resolve = { ...resolve, alias, extensionAlias };
 
+      const plugins: unknown[] = Array.isArray(nextCfg.plugins) ? [...nextCfg.plugins] : [];
+      plugins.push(...virtualModulePlugins(ctx.webpack, { networkPath, devWalletPath }));
       if (!isDev) {
-        const plugins = Array.isArray(nextCfg.plugins) ? [...nextCfg.plugins] : [];
         plugins.push(createSecretScanPlugin("pact-toolbox:next:scan", project.devSecrets));
-        nextCfg.plugins = plugins;
       }
+      nextCfg.plugins = plugins;
       return nextCfg;
     };
 
@@ -160,5 +172,3 @@ export function withPactToolbox(
     };
   };
 }
-
-export default withPactToolbox;

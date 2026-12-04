@@ -87,8 +87,21 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
         root = userConfig.root;
       }
       const project = getProject();
-      if (project.codegenRuntime !== "wasm" || !canResolveNodeRuntime(project.root)) return;
+      // `@pact-toolbox/wasm` instantiates its module with a top-level await,
+      // which Vite's default targets refuse.
+      const build = userConfig.build as { readonly target?: unknown } | undefined;
+      const optimizeDeps = userConfig.optimizeDeps as
+        | { readonly esbuildOptions?: { readonly target?: unknown } }
+        | undefined;
+      const topLevelAwait = {
+        ...(build?.target === undefined && { build: { target: "es2022" } }),
+        ...(optimizeDeps?.esbuildOptions?.target === undefined && {
+          optimizeDeps: { esbuildOptions: { target: "es2022" } },
+        }),
+      };
+      if (project.codegenRuntime !== "wasm" || !canResolveNodeRuntime(project.root)) return topLevelAwait;
       return {
+        ...topLevelAwait,
         environments: {
           ssr: {
             resolve: {
@@ -247,5 +260,3 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
     },
   };
 }
-
-export default pactToolbox;

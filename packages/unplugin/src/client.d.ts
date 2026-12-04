@@ -23,7 +23,6 @@ declare module "virtual:pact-toolbox/network" {
   export const namespace: string | null;
   export const accounts: readonly PublicDevAccount[];
   export function onDeployed(callback: (event: DeployedEvent) => void): () => void;
-  export default network;
 }
 
 declare module "virtual:pact-toolbox/dev-wallet" {
@@ -39,5 +38,4 @@ declare module "virtual:pact-toolbox/dev-wallet" {
   export const devNetworkId: string;
   export function mountDevWallet(): void;
   export function PactDevWallet(): null;
-  export default PactDevWallet;
 }

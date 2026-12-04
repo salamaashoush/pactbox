@@ -10,5 +10,3 @@
 export function PactDevWallet(): null {
   return null;
 }
-
-export default PactDevWallet;

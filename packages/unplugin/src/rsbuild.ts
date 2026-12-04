@@ -1,12 +1,14 @@
 import { type ProjectInfo, projectInfo } from "@pact-toolbox/toolchain";
 
 import { type DevSession, ensureDevSession } from "./session.js";
+import type { PactToolboxPluginOptions } from "./types.js";
 import {
-  type PactToolboxPluginOptions,
-  VIRTUAL_DEV_WALLET_ID,
-  VIRTUAL_NETWORK_ID,
-} from "./types.js";
-import { canResolveNodeRuntime, createSecretScanPlugin, writeGeneratedVirtuals } from "./webpack-core.js";
+  type BundlerNamespace,
+  canResolveNodeRuntime,
+  createSecretScanPlugin,
+  virtualModulePlugins,
+  writeGeneratedVirtuals,
+} from "./webpack-core.js";
 
 export interface RsbuildPluginLike {
   readonly name: string;
@@ -27,7 +29,12 @@ interface RsbuildPluginApiLike {
       ctx: { name: string; mergeEnvironmentConfig?: (...args: Record<string, unknown>[]) => Record<string, unknown> },
     ) => Record<string, unknown> | void,
   ): void;
-  modifyRspackConfig?(fn: (config: Record<string, unknown>, ctx: { target?: string }) => Record<string, unknown> | void): void;
+  modifyRspackConfig?(
+    fn: (
+      config: Record<string, unknown>,
+      utils: { readonly target?: string; readonly rspack: BundlerNamespace },
+    ) => Record<string, unknown> | void,
+  ): void;
   modifyHTMLTags?(
     fn: (tags: { headTags: unknown[]; bodyTags: unknown[] }) => { headTags: unknown[]; bodyTags: unknown[] },
   ): void;
@@ -102,18 +109,16 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
       api.modifyEnvironmentConfig?.((config) => {
         const output = (config.output as { target?: string } | undefined) ?? {};
         const isNode = output.target === "node";
-        const resolve = (config.resolve as Record<string, unknown> | undefined) ?? {};
-        const existingAlias = resolve.alias;
-        const alias =
-          existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
-            ? { ...(existingAlias as Record<string, string>) }
-            : {};
-        alias[VIRTUAL_NETWORK_ID] = virtuals.networkPath;
-        alias[VIRTUAL_DEV_WALLET_ID] = virtuals.devWalletPath;
         if (isNode && project.codegenRuntime === "wasm" && hasNode) {
+          const resolve = (config.resolve as Record<string, unknown> | undefined) ?? {};
+          const existingAlias = resolve.alias;
+          const alias =
+            existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
+              ? { ...(existingAlias as Record<string, string>) }
+              : {};
           alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
+          config.resolve = { ...resolve, alias };
         }
-        config.resolve = { ...resolve, alias };
 
         // Inject dev-wallet via source.preEntry in dev browser builds (real bundled entry, never bare import in inline <script>).
         if (isDevMode() && options.devWallet !== false && !isNode) {
@@ -127,30 +132,26 @@ export function pluginPactToolbox(options: PactToolboxPluginOptions = {}): Rsbui
         return config;
       });
 
-      api.modifyRspackConfig?.((config, ctx) => {
-        const resolve = (config.resolve as Record<string, unknown> | undefined) ?? {};
-        const existingAlias = resolve.alias;
-        const alias =
-          existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
-            ? { ...(existingAlias as Record<string, string>) }
-            : {};
-        alias[VIRTUAL_NETWORK_ID] = virtuals.networkPath;
-        alias[VIRTUAL_DEV_WALLET_ID] = virtuals.devWalletPath;
-        if (ctx?.target === "node" && project.codegenRuntime === "wasm" && hasNode) {
+      api.modifyRspackConfig?.((config, utils) => {
+        if (utils.target === "node" && project.codegenRuntime === "wasm" && hasNode) {
+          const resolve = (config.resolve as Record<string, unknown> | undefined) ?? {};
+          const existingAlias = resolve.alias;
+          const alias =
+            existingAlias !== null && typeof existingAlias === "object" && !Array.isArray(existingAlias)
+              ? { ...(existingAlias as Record<string, string>) }
+              : {};
           alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
+          config.resolve = { ...resolve, alias };
         }
-        config.resolve = { ...resolve, alias };
 
+        const plugins: unknown[] = Array.isArray(config.plugins) ? [...config.plugins] : [];
+        plugins.push(...virtualModulePlugins(utils.rspack, virtuals));
         if (!isDevMode()) {
-          const plugins = Array.isArray(config.plugins) ? [...config.plugins] : [];
           plugins.push(createSecretScanPlugin("pact-toolbox:rsbuild:scan", project.devSecrets));
-          config.plugins = plugins;
         }
+        config.plugins = plugins;
         return config;
       });
     },
   };
 }
-
-export const pactToolbox = pluginPactToolbox;
-export default pluginPactToolbox;

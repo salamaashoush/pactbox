@@ -5,5 +5,3 @@ import { type CompilerPlugin, createCompilerPlugin } from "./webpack-core.js";
 export function pactToolbox(options: PactToolboxPluginOptions = {}): CompilerPlugin {
   return createCompilerPlugin("rspack", options);
 }
-
-export default pactToolbox;

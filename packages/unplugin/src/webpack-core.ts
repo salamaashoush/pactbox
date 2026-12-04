@@ -13,8 +13,16 @@ import {
 } from "./types.js";
 import { readDevJson, renderDevWalletModule, renderNetworkModule } from "./virtual.js";
 
+/** The part of webpack's and Rspack's namespace this package uses. */
+export interface BundlerNamespace {
+  readonly NormalModuleReplacementPlugin: new (resourceRegExp: RegExp, newResource: string) => {
+    apply(compiler: CompilerLike): void;
+  };
+}
+
 export interface CompilerLike {
   readonly context?: string;
+  readonly webpack: BundlerNamespace;
   readonly options: {
     mode?: string;
     target?: string | readonly string[];
@@ -116,6 +124,22 @@ export function writeGeneratedVirtuals(
   return { networkPath, devWalletPath };
 }
 
+/**
+ * Points each virtual module id at its generated file. webpack and Rspack read
+ * `virtual:` as a URI scheme before any alias applies, so the request is
+ * replaced before resolution instead.
+ */
+export function virtualModulePlugins(
+  bundler: BundlerNamespace,
+  paths: { readonly networkPath: string; readonly devWalletPath: string },
+): readonly { apply(compiler: CompilerLike): void }[] {
+  const exact = (id: string) => new RegExp(`^${id.replace(/[/\\^$.*+?()[\]{}|-]/g, "\\$&")}$`);
+  return [
+    new bundler.NormalModuleReplacementPlugin(exact(VIRTUAL_NETWORK_ID), paths.networkPath),
+    new bundler.NormalModuleReplacementPlugin(exact(VIRTUAL_DEV_WALLET_ID), paths.devWalletPath),
+  ];
+}
+
 function isNodeTarget(target: string | readonly string[] | undefined): boolean {
   if (typeof target === "string") return target === "node" || target.startsWith("node");
   if (Array.isArray(target)) return target.some((t) => typeof t === "string" && (t === "node" || t.startsWith("node")));
@@ -190,17 +214,18 @@ export function createCompilerPlugin(
       // Ensure virtual module files exist on disk before resolve/compile begins.
       const { networkPath, devWalletPath } = writeGeneratedVirtuals(project, bundler, mode, options);
 
-      compiler.options.resolve ??= {};
-      if (
-        compiler.options.resolve.alias === undefined ||
-        typeof compiler.options.resolve.alias !== "object" ||
-        Array.isArray(compiler.options.resolve.alias)
-      ) {
-        compiler.options.resolve.alias = {};
+      for (const plugin of virtualModulePlugins(compiler.webpack, { networkPath, devWalletPath })) {
+        plugin.apply(compiler);
       }
-      compiler.options.resolve.alias[VIRTUAL_NETWORK_ID] = networkPath;
-      compiler.options.resolve.alias[VIRTUAL_DEV_WALLET_ID] = devWalletPath;
       if (isNodeTarget(compiler.options.target) && project.codegenRuntime === "wasm" && canResolveNodeRuntime(project.root)) {
+        compiler.options.resolve ??= {};
+        if (
+          compiler.options.resolve.alias === undefined ||
+          typeof compiler.options.resolve.alias !== "object" ||
+          Array.isArray(compiler.options.resolve.alias)
+        ) {
+          compiler.options.resolve.alias = {};
+        }
         compiler.options.resolve.alias["@pact-toolbox/wasm"] = "@pact-toolbox/node";
       }
 

@@ -7,6 +7,7 @@ codegen = "pact codegen"
 
 [dependencies]
 "@pact-toolbox/dev-wallet" = "{{version}}"
+"@pact-toolbox/node" = "{{version}}"
 "@pact-toolbox/react" = "{{version}}"
 "@pact-toolbox/wallet" = "{{version}}"
 "@pact-toolbox/wallet-chainweaver" = "{{version}}"
@@ -21,6 +22,7 @@ react = "^19.0.0"
 [devDependencies]
 "@pact-toolbox/toolchain" = "{{version}}"
 "@pact-toolbox/unplugin" = "{{version}}"
+"@types/node" = "^22.0.0"
 "@types/react" = "^19.0.0"
 "@types/react-dom" = "^19.0.0"
 typescript = "^5.7.0"
