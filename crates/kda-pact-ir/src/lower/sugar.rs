@@ -102,6 +102,21 @@ impl Desugarer<'_> {
     Ok((st, Some(et)))
   }
 
+  /// [`Self::ty_checked`] for an annotation with no other record, keeping
+  /// its extended type in [`crate::ModuleExtended::binder_types`].
+  pub(super) fn binder_ty(&self, name: &Text, t: AstType<'_>, span: Span) -> Result<SType> {
+    let (st, et) = self.ty_checked(t)?;
+    if let Some(et) = et {
+      self
+        .ctx
+        .borrow_mut()
+        .extended
+        .binder_types
+        .push((name.clone(), et, span));
+    }
+    Ok(st)
+  }
+
   pub(super) fn ty_ext(&self, t: AstType<'_>) -> Result<(SType, ExtType)> {
     match t {
       AstType::Named(tok) => self.named_ext_type(tok),

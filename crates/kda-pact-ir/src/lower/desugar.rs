@@ -511,12 +511,13 @@ impl Desugarer<'_> {
   }
 
   fn param(&self, p: ast::Param<'_>) -> Result<SArg> {
+    let name = text(p.name());
     let ty = match p.ty() {
-      Some(t) => Some(self.ty_checked(t)?.0),
+      Some(t) => Some(self.binder_ty(&name, t, self.token_span(p.name()))?),
       None => None,
     };
     Ok(SArg {
-      name: text(p.name()),
+      name,
       ty,
       span: self.token_span(p.name()),
     })
@@ -684,12 +685,13 @@ impl Desugarer<'_> {
         }
       };
       let p = b.param();
+      let name = text(p.and_then(ast::Param::name));
       let ty = match p.and_then(ast::Param::ty) {
-        Some(t) => Some(self.ty_checked(t)?.0),
+        Some(t) => Some(self.binder_ty(&name, t, self.token_span(p.and_then(ast::Param::name)))?),
         None => None,
       };
       let arg = SArg {
-        name: text(p.and_then(ast::Param::name)),
+        name,
         ty,
         span: span.clone(),
       };
@@ -998,12 +1000,13 @@ impl Desugarer<'_> {
       Some(v) => self.expr(v)?,
       None => node(Term::Const(Literal::Unit), span.clone()),
     };
+    let name = text(d.name());
     let ty = match d.ty() {
-      Some(t) => Some(self.ty_checked(t)?.0),
+      Some(t) => Some(self.binder_ty(&name, t, self.token_span(d.name()))?),
       None => None,
     };
     Ok(SDef {
-      name: text(d.name()),
+      name,
       span,
       kind: SDefKind::Const {
         spec_span: self.token_span(d.name()),

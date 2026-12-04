@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use kda_pact_value::{ModuleName, PrimType, Text};
 
+use crate::term::Span;
+
 /// Extended type recorded alongside the core Pact [`kda_pact_value::Type`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExtType {
@@ -88,6 +90,9 @@ pub struct ModuleExtended {
   pub ledger_decls: BTreeMap<Text, LedgerKind>,
   pub circuits: BTreeMap<Text, CircuitDecl>,
   pub constructor: Option<Text>,
+  /// Annotations on `let`, lambda and binding parameters and on
+  /// `defconst`s, which `fn_types` and `schema_field_types` do not cover.
+  pub binder_types: Vec<(Text, ExtType, Span)>,
 }
 
 impl ModuleExtended {
@@ -100,5 +105,6 @@ impl ModuleExtended {
       && self.ledger_decls.is_empty()
       && self.circuits.is_empty()
       && self.constructor.is_none()
+      && self.binder_types.is_empty()
   }
 }

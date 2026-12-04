@@ -29,4 +29,4 @@ pub use stdlib::{
   ZK_MODULE_NAME, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, is_zk_module, module_needs_zk_stdlib, module_uses_zk,
 };
 pub use taint::{ClosureKind, LambdaRef, PrivateOrigin, Taint, TaintVal, analyze_taint};
-pub use validate::{recursion_diagnostics, validate_module_for_target};
+pub use validate::validate_module_for_target;

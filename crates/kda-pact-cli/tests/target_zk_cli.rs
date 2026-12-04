@@ -643,7 +643,7 @@ const SUGARED_VAULT_PACT: &str = r#"
     (ledger.inc deposit-count initial-count)
     (ledger.put balances owner 100))
 
-  (defcircuit deposit:integer (acct:bytes32 amount:u64 (witness bonus:u64))
+  (defcircuit deposit:integer (acct:bytes32 amount:u64 bonus:u64)
     (let ((st (ledger.read state)))
       (match st
         (VaultState.Open
@@ -812,6 +812,37 @@ fn build_target_kadena_desugars_strict_pact_541_and_executes_in_vm() {
 
   // 4. Execute the emitted strict Pact 5.4.1 contract in `kda-pact-vm` / REPL.
   run_vault_vm_harness(&dir, &emitted_path, &emitted);
+}
+
+#[test]
+fn build_target_kadena_refuses_witness_parameters() {
+  let dir = scratch("build-kadena-witness");
+  let src = SUGARED_VAULT_PACT.replace("bonus:u64)", "(witness bonus:u64))");
+  let src_file = write_src(&dir, "witness_vault.pact", &src);
+  let out_dir = dir.join("out");
+  let build = pact(
+    &[
+      "build",
+      &src_file.to_string_lossy(),
+      "--target",
+      "kadena",
+      "--out",
+      &out_dir.to_string_lossy(),
+    ],
+    &dir,
+  );
+  let stdout = String::from_utf8_lossy(&build.stdout);
+  let stderr = String::from_utf8_lossy(&build.stderr);
+  assert!(
+    !build.status.success(),
+    "pact build --target kadena emitted a witness parameter:\nstdout: {stdout}\nstderr: {stderr}"
+  );
+  assert!(
+    format!("{stdout}{stderr}")
+      .contains("`deposit` has witness parameters `bonus`, which target `kadena` would make public"),
+    "stdout: {stdout}\nstderr: {stderr}"
+  );
+  assert!(!out_dir.join("dist/kadena/sugared-vault.pact").exists());
 }
 
 #[test]

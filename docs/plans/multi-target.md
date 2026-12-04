@@ -111,22 +111,26 @@ Found and fixed:
   `[language]`. Tests pin both the REPL and the CLI.
 - The L1 emitter and `validate_module_for_target` accepted a module
   lowered with `allow_recursion`. Both now refuse recursion unless the
-  profile allows it (`recursion_diagnostics`, from
-  `Module::recursive_defs` in `kda-pact-ir`).
+  profile allows it (from `Module::recursive_defs` in `kda-pact-ir`).
+- The L1 emitter turned a `(witness ...)` group into ordinary public
+  parameters, a `private-tree` ledger into a plain table holding the
+  values in the clear, `merkle-tree` and `historic-merkle-tree` ledgers
+  into tables whose `ledger.read` reads a row that `ledger.commit!` never
+  writes, and `field` and `jubjub-point` into unchecked integers and
+  objects. `validate_module_for_target` now refuses all of them on a
+  target without ZK support, wherever the type is written (lowering
+  records `let`, lambda and `defconst` annotations in
+  `ModuleExtended::binder_types` for this), and the emitter runs that
+  validation before emitting, so `pact build --target kadena` and the
+  `kadena` REPL runtime both refuse. `defcircuit` without witnesses still
+  compiles to a public `defun`, which the dual-target tests rely on.
 
-Found and not changed, because tests pin the current behaviour and each
+Found and not changed, because a test pins the current behaviour and it
 is a decision (see the last section):
 
 - `pact check` without `--strict` and without any opt-in detects
   extended syntax and checks it as extended (`target_zk_cli.rs`,
   `build_target_kadena_desugars...`).
-- The L1 emitter turns `defcircuit` into `defun` and a
-  `(witness ...)` group into ordinary public parameters, a
-  `private-tree` ledger into a plain table holding the values in the
-  clear, and `merkle-tree` ledgers into tables whose `ledger.read` reads
-  a row that `ledger.commit!` never writes. `field` and `jubjub-point`
-  parameters become unchecked integers. Witnesses and `defcircuit` on L1
-  are pinned by `target_zk_cli.rs` and `multi_target_repl.rs`.
 
 ## Duplication
 
@@ -254,14 +258,10 @@ the chain path never sees the options.
 
 ## Decisions for the user
 
-1. What may reach Kadena L1. Recommended: only constructs with an exact
-   Pact 5 meaning (the sugar, `defenum`, `definit`, fixed-width integers
-   with range guards, `cell`, `map`, `set`, `counter`, `nullifier`), and
-   refusal of `(witness ...)` parameters, `private-tree`,
+1. Decided and done: Kadena L1 takes only constructs with an exact
+   Pact 5 meaning and refuses `(witness ...)` parameters, `private-tree`,
    `merkle-tree` and `historic-merkle-tree` ledgers, `field` and
-   `jubjub-point`. `defcircuit` on L1 as a public `defun` is the
-   portability the dual-target tests rely on; keep it only if that is
-   intended. Changing this changes two tests.
+   `jubjub-point`; `defcircuit` stays a public `defun`.
 2. Whether `pact check` stays auto-detecting. Recommended: the same
    opt-in as the REPL (`--target`, a non-Kadena target or `[language]`),
    which drops `--strict`; one test asserts the current behaviour.

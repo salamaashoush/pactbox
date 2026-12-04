@@ -565,7 +565,8 @@ fn strict_kadena_rejects_extended_syntax_unless_opted_in_via_manifest() {
   );
   c.shutdown();
 
-  // 2. Opting in via `pact.toml` `[language]` enables extended syntax even on `kadena`.
+  // 2. Opting in via `pact.toml` `[language]` enables extended syntax on `kadena`, which
+  //    still refuses the constructs that need a proving system.
   let manifest = "\
 [project]
 name = \"vote\"
@@ -580,9 +581,15 @@ syntax-sugars = true
   let mut c2 = Client::start(opt_in_root);
   let uri2 = c2.open("vote.pact", EXTENDED_MIDNIGHT_CONTRACT);
   let ds2 = c2.diagnostics(&uri2);
-  assert!(
-    ds2.is_empty(),
-    "expected 0 diagnostics when pact.toml opts into [language], got: {ds2:#?}"
+  let messages: Vec<&str> = ds2.iter().filter_map(|d| d.message.lines().next()).collect();
+  assert_eq!(
+    messages,
+    vec![
+      "ledger `commitments` is a `merkle-tree`, which target `kadena` cannot represent",
+      "`vote` has witness parameters `secret`, which target `kadena` would make public",
+      "parameter `secret` of `vote` has type `field`, which target `kadena` does not support",
+    ],
+    "with [language] the syntax parses, and kadena refuses only what needs a proving system: {ds2:#?}"
   );
   c2.shutdown();
 }

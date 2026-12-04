@@ -1692,3 +1692,139 @@ fn kadena_l1_emitter_refuses_recursion() {
     "{diags:?}"
   );
 }
+
+fn kadena_refusals(file: &str, src: &str) -> Vec<String> {
+  let module = TestLoader::default().load_module_extended(file, src);
+  let (meta, _) = parse_module_meta(&module);
+  let zk = validate_module_for_target(&module, &meta, &kadena_zk_profile());
+  assert!(
+    !zk.iter().any(|d| d.message.contains("which target")),
+    "kadena-zk refused a proof construct: {zk:?}"
+  );
+  validate_module_for_target(&module, &meta, &kadena_profile())
+    .into_iter()
+    .filter(|d| d.severity == DiagnosticSeverity::Error && d.code == DIAG_TARGET_INCOMPATIBLE)
+    .map(|d| d.message)
+    .collect()
+}
+
+#[test]
+fn kadena_refuses_witness_parameters() {
+  let refused = kadena_refusals(
+    "w.pact",
+    r"(module w g
+  (defcap g () true)
+  (defcircuit open:integer (x:integer (witness secret:integer salt:integer))
+    (+ x secret salt)))",
+  );
+  assert_eq!(
+    refused,
+    vec!["`open` has witness parameters `secret`, `salt`, which target `kadena` would make public".to_owned()]
+  );
+}
+
+#[test]
+fn kadena_keeps_a_defcircuit_without_witnesses() {
+  let refused = kadena_refusals(
+    "c.pact",
+    r"(module c g
+  (defcap g () true)
+  (defcircuit double:integer (x:integer) (* 2 x)))",
+  );
+  assert_eq!(refused, Vec::<String>::new());
+}
+
+#[test]
+fn kadena_refuses_private_tree_ledgers() {
+  let refused = kadena_refusals(
+    "p.pact",
+    r"(module p g
+  (defcap g () true)
+  (defledger notes:(private-tree 8 bytes32)))",
+  );
+  assert_eq!(
+    refused,
+    vec!["ledger `notes` is a `private-tree`, which target `kadena` cannot represent".to_owned()]
+  );
+}
+
+#[test]
+fn kadena_refuses_merkle_tree_ledgers() {
+  let refused = kadena_refusals(
+    "m.pact",
+    r"(module m g
+  (defcap g () true)
+  (defledger roots:(merkle-tree 8 bytes32))
+  (defledger history:(historic-merkle-tree 8 bytes32)))",
+  );
+  assert_eq!(
+    refused,
+    vec![
+      "ledger `history` is a `historic-merkle-tree`, which target `kadena` cannot represent".to_owned(),
+      "ledger `roots` is a `merkle-tree`, which target `kadena` cannot represent".to_owned(),
+    ]
+  );
+}
+
+#[test]
+fn kadena_refuses_the_field_type_wherever_it_is_written() {
+  let refused = kadena_refusals(
+    "f.pact",
+    r"(module f g
+  (defcap g () true)
+  (defschema point x:field)
+  (defconst ZERO:field 0)
+  (defun add:field (a:field b:integer)
+    (let ((c:field (+ a b))) c))
+  (defun each:[integer] (xs:[integer])
+    (map (lambda (x:field) x) xs)))",
+  );
+  assert_eq!(
+    refused,
+    vec![
+      "parameter `a` of `add` has type `field`, which target `kadena` does not support".to_owned(),
+      "the result of `add` has type `field`, which target `kadena` does not support".to_owned(),
+      "field `x` of schema `point` has type `field`, which target `kadena` does not support".to_owned(),
+      "`ZERO` has type `field`, which target `kadena` does not support".to_owned(),
+      "`c` has type `field`, which target `kadena` does not support".to_owned(),
+      "`x` has type `field`, which target `kadena` does not support".to_owned(),
+    ]
+  );
+}
+
+#[test]
+fn kadena_refuses_the_jubjub_point_type() {
+  let refused = kadena_refusals(
+    "j.pact",
+    r"(module j g
+  (defcap g () true)
+  (defledger keys:(map bytes32 jubjub-point))
+  (defun first:jubjub-point (ps:(vec 2 jubjub-point)) (at 0 ps)))",
+  );
+  assert_eq!(
+    refused,
+    vec![
+      "parameter `ps` of `first` has type `jubjub-point`, which target `kadena` does not support".to_owned(),
+      "the result of `first` has type `jubjub-point`, which target `kadena` does not support".to_owned(),
+      "ledger `keys` has type `jubjub-point`, which target `kadena` does not support".to_owned(),
+    ]
+  );
+}
+
+#[cfg(feature = "emit-kadena")]
+#[test]
+fn kadena_l1_emitter_refuses_what_validation_refuses() {
+  const SRC: &str = r"(module w g
+  (defcap g () true)
+  (defcircuit open:integer (x:integer (witness secret:integer))
+    (+ x secret)))";
+  let module = TestLoader::default().load_module_extended("w.pact", SRC);
+  let parsed = parse_with(SRC, Entry::Program, ParseOptions::extended());
+  let Err(diags) = crate::emit_kadena::emit_kadena_module(SRC, &parsed, &module) else {
+    panic!("the L1 emitter emitted witness parameters");
+  };
+  assert!(
+    diags.iter().any(|d| d.message.contains("witness parameters `secret`")),
+    "{diags:?}"
+  );
+}

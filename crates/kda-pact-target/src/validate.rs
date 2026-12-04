@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use kda_pact_ir::{Body, Builtin, CapMeta, ConstValue, Def, Defun, Expr, ExprId, Form, Module, Name, NameKind, Step};
+use kda_pact_ir::{
+  Body, Builtin, CapMeta, ConstValue, Def, Defun, Expr, ExprId, ExtType, Form, LedgerKind, Module, Name, NameKind,
+  Span, Step,
+};
 
 use crate::meta::ModuleMeta;
 use crate::profile::{
@@ -565,7 +568,7 @@ fn validate_def(
 /// `LowerOptions::allow_recursion`; this holds for a module lowered with it
 /// and handed to a target that cannot run it.
 #[must_use]
-pub fn recursion_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<TargetDiagnostic> {
+fn recursion_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<TargetDiagnostic> {
   if profile.allow_recursion {
     return Vec::new();
   }
@@ -583,13 +586,147 @@ pub fn recursion_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<Ta
     .collect()
 }
 
+fn proof_only_type(ty: &ExtType) -> Option<&'static str> {
+  match ty {
+    ExtType::Field => Some("field"),
+    ExtType::JubjubPoint => Some("jubjub-point"),
+    ExtType::Vec(_, inner) | ExtType::Maybe(inner) | ExtType::List(inner) => proof_only_type(inner),
+    ExtType::Either(a, b) => proof_only_type(a).or_else(|| proof_only_type(b)),
+    _ => None,
+  }
+}
+
+fn def_span(module: &Module, name: &str) -> Span {
+  module.defs.iter().find(|def| def.name() == name).map_or_else(
+    || module.span.clone(),
+    |def| match def {
+      Def::Defun(d) => d.span.clone(),
+      Def::Const(d) => d.span.clone(),
+      Def::Cap(d) => d.span.clone(),
+      Def::Schema(d) => d.span.clone(),
+      Def::Table(d) => d.span.clone(),
+      Def::Pact(d) => d.span.clone(),
+    },
+  )
+}
+
+/// Errors for the extended constructs that only mean something under a
+/// proving system: witness parameters, Merkle and private-tree ledgers, and
+/// the `field` and `jubjub-point` types. A target without ZK support would
+/// otherwise run them as public parameters, plain tables and unchecked
+/// integers, keeping the secrets in the clear.
+#[must_use]
+fn proof_only_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<TargetDiagnostic> {
+  if profile.supports_zk() {
+    return Vec::new();
+  }
+  let ext = &module.extended;
+  let target = &profile.id;
+  let refuse = |message: String, span: Span| {
+    TargetDiagnostic::error(DIAG_TARGET_INCOMPATIBLE, message)
+      .with_span(span)
+      .with_hint("compile this module for `kadena-zk` or `midnight`")
+  };
+  let mut diags = Vec::new();
+  for (name, circuit) in &ext.circuits {
+    if !circuit.witness_params.is_empty() {
+      let params = circuit
+        .witness_params
+        .iter()
+        .map(|p| format!("`{p}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+      diags.push(refuse(
+        format!("`{name}` has witness parameters {params}, which target `{target}` would make public"),
+        def_span(module, name),
+      ));
+    }
+  }
+  for (name, kind) in &ext.ledger_decls {
+    let ledger = match kind {
+      LedgerKind::MerkleTree { .. } => "merkle-tree",
+      LedgerKind::HistoricMerkleTree { .. } => "historic-merkle-tree",
+      LedgerKind::PrivateTree { .. } => "private-tree",
+      LedgerKind::Counter
+      | LedgerKind::Cell(_)
+      | LedgerKind::Map { .. }
+      | LedgerKind::Set(_)
+      | LedgerKind::Nullifier(_)
+      | LedgerKind::List(_) => continue,
+    };
+    diags.push(refuse(
+      format!("ledger `{name}` is a `{ledger}`, which target `{target}` cannot represent"),
+      def_span(module, name),
+    ));
+  }
+  let type_error = |what: String, ty: &'static str, span: Span| {
+    refuse(
+      format!("{what} has type `{ty}`, which target `{target}` does not support"),
+      span,
+    )
+  };
+  for (name, fn_types) in &ext.fn_types {
+    for (param, ty) in &fn_types.params {
+      if let Some(ty) = ty.as_ref().and_then(proof_only_type) {
+        diags.push(type_error(
+          format!("parameter `{param}` of `{name}`"),
+          ty,
+          def_span(module, name),
+        ));
+      }
+    }
+    if let Some(ty) = fn_types.ret.as_ref().and_then(proof_only_type) {
+      diags.push(type_error(
+        format!("the result of `{name}`"),
+        ty,
+        def_span(module, name),
+      ));
+    }
+  }
+  let ledger_spans: Vec<Span> = ext.ledger_decls.keys().map(|name| def_span(module, name)).collect();
+  for ((schema, field), ty) in &ext.schema_field_types {
+    let span = def_span(module, schema);
+    // A ledger's value schema shares its span; the ledger reports it below.
+    if ledger_spans.contains(&span) {
+      continue;
+    }
+    if let Some(ty) = proof_only_type(ty) {
+      diags.push(type_error(format!("field `{field}` of schema `{schema}`"), ty, span));
+    }
+  }
+  for (name, kind) in &ext.ledger_decls {
+    let found = match kind {
+      LedgerKind::Map { key, value } => proof_only_type(key).or_else(|| proof_only_type(value)),
+      LedgerKind::Cell(t)
+      | LedgerKind::Set(t)
+      | LedgerKind::Nullifier(t)
+      | LedgerKind::List(t)
+      | LedgerKind::MerkleTree { value: t, .. }
+      | LedgerKind::HistoricMerkleTree { value: t, .. }
+      | LedgerKind::PrivateTree { value: t, .. } => proof_only_type(t),
+      LedgerKind::Counter => None,
+    };
+    if let Some(ty) = found {
+      diags.push(type_error(format!("ledger `{name}`"), ty, def_span(module, name)));
+    }
+  }
+  for (name, ty, span) in &ext.binder_types {
+    if let Some(ty) = proof_only_type(ty) {
+      diags.push(type_error(format!("`{name}`"), ty, span.clone()));
+    }
+  }
+  diags
+}
+
 /// Validates that `module` and its parsed `meta` are compatible with `profile`.
 ///
 /// Checks declared `(target ...)` / `(targets ...)` compatibility, proving
 /// system curve compatibility, unsupported builtins (such as `hash-poseidon` on
 /// `midnight`), unbounded scans over the transitive call graph reachable from
 /// `@model [(zk)]` functions on targets requiring bounded loops, constructor
-/// safety rules, recursion the profile does not allow, and Midnight `zk.own-public-key` authorization footguns.
+/// safety rules, recursion the profile does not allow, constructs that need a
+/// proving system on a target without one ([`proof_only_diagnostics`]), and
+/// Midnight `zk.own-public-key` authorization footguns.
 #[must_use]
 pub fn validate_module_for_target(
   module: &Module,
@@ -597,6 +734,7 @@ pub fn validate_module_for_target(
   profile: &TargetProfile,
 ) -> Vec<TargetDiagnostic> {
   let mut diags = recursion_diagnostics(module, profile);
+  diags.extend(proof_only_diagnostics(module, profile));
 
   if !meta.supports_target(&profile.id) {
     let declared = meta.targets.iter().map(TargetId::as_str).collect::<Vec<_>>().join(", ");
