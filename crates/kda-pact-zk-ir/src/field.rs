@@ -1,5 +1,5 @@
-//! Exact prime-field arithmetic on [`kda_pact_num::Integer`] and circomlib
-//! BN254 Poseidon parameters matching `kda-pact-crypto`.
+//! Exact prime-field arithmetic on [`kda_pact_num::Integer`], and
+//! `kda-pact-crypto`'s BN254 Poseidon parameters in that representation.
 
 use std::sync::LazyLock;
 
@@ -14,15 +14,7 @@ pub const BN254_FR_MODULUS_DEC: &str = "2188824287183927522224640574525727508854
 pub const BLS12_381_FR_MODULUS_DEC: &str =
   "52435875175126190479447740508185965837690552500527637822603658699938581184513";
 
-/// Maximum number of inputs accepted by BN254 Poseidon (`hash-poseidon`).
-pub(crate) const POSEIDON_MAX_INPUTS: usize = 8;
-
-/// Number of full rounds in BN254 Poseidon (4 before and 4 after partial rounds).
-pub(crate) const POSEIDON_FULL_ROUNDS: usize = 8;
-
-/// Number of partial rounds per input arity (`1..=8`), matching circomlib and
-/// `kda-pact-crypto`.
-pub(crate) const POSEIDON_PARTIAL_ROUNDS: [usize; POSEIDON_MAX_INPUTS] = [56, 57, 56, 60, 60, 63, 64, 63];
+pub(crate) use kda_pact_crypto::POSEIDON_MAX_INPUTS;
 
 static BN254_MODULUS: LazyLock<Integer> =
   LazyLock::new(|| Integer::parse(BN254_FR_MODULUS_DEC).unwrap_or(Integer::ONE));
@@ -123,62 +115,40 @@ pub(crate) fn sbox5(x: &Integer, modulus: &Integer) -> Integer {
   mul_mod(&x4, x, modulus)
 }
 
-/// Exact BN254 Poseidon MDS matrix and round constants for a given width
-/// (`arity + 1`), parsed from circomlib's table matching `kda-pact-crypto`.
+/// `kda_pact_crypto::poseidon_parameters` as [`Integer`]s, which the
+/// constraint emitter works in.
 pub(crate) struct PoseidonParams {
   pub(crate) width: usize,
+  pub(crate) full_rounds: usize,
   pub(crate) partial_rounds: usize,
   pub(crate) matrix: Vec<Integer>,
   pub(crate) constants: Vec<Integer>,
 }
 
 impl PoseidonParams {
-  /// Returns MDS matrix entry `(row, col)` reduced modulo BN254 `Fr`.
   #[must_use]
   pub(crate) fn mds(&self, row: usize, col: usize) -> &Integer {
     &self.matrix[row * self.width + col]
   }
 
-  /// Returns round constant `(round, col)` reduced modulo BN254 `Fr`.
   #[must_use]
   pub(crate) fn constant(&self, round: usize, col: usize) -> &Integer {
     &self.constants[round * self.width + col]
   }
 }
 
-static POSEIDON_PARAMS: LazyLock<Vec<PoseidonParams>> =
-  LazyLock::new(|| parse_poseidon_params(include_str!("data/poseidon.txt")));
-
-fn parse_poseidon_params(text: &str) -> Vec<PoseidonParams> {
-  let modulus = &*BN254_MODULUS;
-  let mut params: Vec<PoseidonParams> = Vec::with_capacity(POSEIDON_MAX_INPUTS);
-  for line in text.lines() {
-    if let Some(width_str) = line.strip_prefix("width ") {
-      let width: usize = width_str.trim().parse().unwrap_or_default();
-      let arity_idx = width.saturating_sub(2);
-      let partial_rounds = POSEIDON_PARTIAL_ROUNDS.get(arity_idx).copied().unwrap_or_default();
-      params.push(PoseidonParams {
-        width,
-        partial_rounds,
-        matrix: Vec::new(),
-        constants: Vec::new(),
-      });
-      continue;
-    }
-    let Some(current) = params.last_mut() else {
-      continue;
-    };
-    let row = line
-      .split_whitespace()
-      .map(|word| Integer::parse_radix(word, 16).map_or(Integer::ZERO, |n| reduce(&n, modulus)));
-    if current.matrix.len() < current.width * current.width {
-      current.matrix.extend(row);
-    } else {
-      current.constants.extend(row);
-    }
-  }
-  params
-}
+static POSEIDON_PARAMS: LazyLock<Vec<PoseidonParams>> = LazyLock::new(|| {
+  (1..=POSEIDON_MAX_INPUTS)
+    .filter_map(|arity| kda_pact_crypto::poseidon_parameters(arity).ok())
+    .map(|p| PoseidonParams {
+      width: p.width,
+      full_rounds: p.full_rounds,
+      partial_rounds: p.partial_rounds,
+      matrix: p.matrix.into_iter().map(|n| Integer::from_big(n.into())).collect(),
+      constants: p.constants.into_iter().map(|n| Integer::from_big(n.into())).collect(),
+    })
+    .collect()
+});
 
 /// Returns the BN254 Poseidon parameters for `arity` (`1..=8`).
 pub(crate) fn bn254_poseidon_params(arity: usize) -> Result<&'static PoseidonParams, ZkIrError> {

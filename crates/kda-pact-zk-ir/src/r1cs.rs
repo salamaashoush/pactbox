@@ -13,8 +13,8 @@ use kda_pact_num::Integer;
 use serde::{Deserialize, Serialize};
 
 use crate::field::{
-  POSEIDON_FULL_ROUNDS, add_mod, bit_is_set, bn254_poseidon_params, inv_mod, modulus_ref, mul_mod, neg_mod,
-  parse_field_dec, pow2, reduce, sbox5, sub_mod,
+  add_mod, bit_is_set, bn254_poseidon_params, inv_mod, modulus_ref, mul_mod, neg_mod, parse_field_dec, pow2, reduce,
+  sbox5, sub_mod,
 };
 use crate::ir::{CircuitIr, FieldKind, Gate, WireId, ZkIrError};
 
@@ -384,7 +384,7 @@ impl R1csSynthesizer {
     let params = bn254_poseidon_params(inputs.len())?;
     let width = params.width;
     let partial_rounds = params.partial_rounds;
-    let half_full = POSEIDON_FULL_ROUNDS / 2;
+    let half_full = params.full_rounds / 2;
 
     let mut state: Vec<RawLc> = Vec::with_capacity(width);
     // state[0] = sbox(constant(0, 0)) — pure constant, 0 constraints.
@@ -395,7 +395,7 @@ impl R1csSynthesizer {
       state.push(self.emit_sbox5(&shifted));
     }
 
-    let total_rounds = POSEIDON_FULL_ROUNDS + partial_rounds;
+    let total_rounds = params.full_rounds + partial_rounds;
     for round in 1..total_rounds {
       let full = round < half_full || round >= partial_rounds + half_full;
       let mut next: Vec<RawLc> = Vec::with_capacity(width);

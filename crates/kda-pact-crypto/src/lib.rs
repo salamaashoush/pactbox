@@ -30,7 +30,7 @@ pub use bn254::{CurveError, G1Point, G2Check, G2Point, g1_add, g1_scalar_mul, g2
 pub use ed25519::{Ed25519Keypair, ed25519_public_key, ed25519_sign, generate_ed25519_keypair, verify_ed25519};
 pub use hash::{PactHash, blake2b_256};
 pub use keccak::{hash_keccak256, keccak256, sha3_256};
-pub use poseidon::{PoseidonArityError, poseidon};
+pub use poseidon::{POSEIDON_MAX_INPUTS, PoseidonArityError, PoseidonParameters, poseidon, poseidon_parameters};
 pub use seal::{KdfParams, SealError, argon2id, open, random_bytes, seal};
 pub use secp256k1::{Secp256k1Error, secp256k1_decompress, secp256k1_recover, secp256k1_verify};
 pub use sha512t::{sha256, sha512_256};

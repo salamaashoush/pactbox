@@ -51,6 +51,42 @@ pub fn poseidon(inputs: &[BigInt]) -> Result<BigInt, PoseidonArityError> {
   Ok(BigInt::from(out))
 }
 
+/// The constants `poseidon` runs on for one arity: its MDS matrix (row
+/// major, `width` by `width`) and round constants (`width` per round), each
+/// reduced into the field. A circuit that constrains `hash-poseidon` must
+/// apply exactly these, round for round.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoseidonParameters {
+  pub width: usize,
+  pub full_rounds: usize,
+  pub partial_rounds: usize,
+  pub matrix: Vec<BigUint>,
+  pub constants: Vec<BigUint>,
+}
+
+/// The parameters `poseidon` uses for `arity` inputs.
+///
+/// # Errors
+///
+/// When `arity` is zero or more than eight.
+pub fn poseidon_parameters(arity: usize) -> Result<PoseidonParameters, PoseidonArityError> {
+  if arity == 0 || arity > MAX_INPUTS {
+    return Err(PoseidonArityError);
+  }
+  let params = &PARAMS[arity - 1];
+  let big = |f: &Fr| -> BigUint { f.into_bigint().into() };
+  Ok(PoseidonParameters {
+    width: params.width,
+    full_rounds: FULL_ROUNDS,
+    partial_rounds: PARTIAL_ROUNDS[arity - 1],
+    matrix: params.matrix.iter().map(big).collect(),
+    constants: params.constants.iter().map(big).collect(),
+  })
+}
+
+/// The most inputs `poseidon` takes.
+pub const POSEIDON_MAX_INPUTS: usize = MAX_INPUTS;
+
 const MAX_INPUTS: usize = 8;
 const FULL_ROUNDS: usize = 8;
 const PARTIAL_ROUNDS: [usize; MAX_INPUTS] = [56, 57, 56, 60, 60, 63, 64, 63];
@@ -157,6 +193,23 @@ mod tests {
       .parse()
       .unwrap();
     assert_eq!(poseidon(&[order]).unwrap().to_string(), hash(&[0]));
+  }
+
+  #[test]
+  fn parameters_are_the_ones_poseidon_runs_on() {
+    for arity in 1..=MAX_INPUTS {
+      let p = poseidon_parameters(arity).unwrap();
+      let own = &PARAMS[arity - 1];
+      assert_eq!(p.width, arity + 1);
+      assert_eq!(p.full_rounds, FULL_ROUNDS);
+      assert_eq!(p.partial_rounds, PARTIAL_ROUNDS[arity - 1]);
+      assert_eq!(p.matrix.len(), own.matrix.len());
+      assert_eq!(p.constants.len(), p.width * (p.full_rounds + p.partial_rounds));
+      let first: BigUint = own.constants[0].into_bigint().into();
+      assert_eq!(p.constants[0], first);
+    }
+    assert_eq!(poseidon_parameters(0), Err(PoseidonArityError));
+    assert_eq!(poseidon_parameters(MAX_INPUTS + 1), Err(PoseidonArityError));
   }
 
   #[test]
