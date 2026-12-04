@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use kda_pact_ir::{Def, LedgerKind, Model, Module, Prop, PropAtom, PropKind, Punct, Span, is_target_directive};
+use kda_pact_ir::{Def, LedgerKind, Model, Models, Module, Prop, PropAtom, PropKind, Punct, Span, is_target_directive};
 use serde::{Deserialize, Serialize};
 
 use crate::profile::{CurveKind, DIAG_ZK_META_SYNTAX, TargetDiagnostic, TargetId};
@@ -1300,6 +1300,60 @@ fn merge_module_extended(module: &Module, meta: &mut ModuleMeta, diags: &mut Vec
   }
 }
 
+/// The definitions a module's models are checked against: directives may
+/// only name its tables, schema fields and parameters.
+#[derive(Default)]
+struct Declarations<'a> {
+  tables: BTreeSet<&'a str>,
+  schema_fields: BTreeMap<&'a str, BTreeSet<&'a str>>,
+  fn_params: BTreeMap<&'a str, BTreeSet<&'a str>>,
+  defuns: BTreeSet<&'a str>,
+}
+
+impl<'a> Declarations<'a> {
+  fn of(module: &'a Module) -> Self {
+    let mut decls = Self::default();
+    for def in &module.defs {
+      match def {
+        Def::Table(t) => {
+          decls.tables.insert(t.name.as_ref());
+        },
+        Def::Schema(s) => {
+          let fields = s.schema.fields.keys().map(|f| f.0.as_ref()).collect();
+          decls.schema_fields.insert(s.name.as_ref(), fields);
+        },
+        Def::Defun(d) => {
+          let params = d.args.iter().map(|a| a.name.as_ref()).collect();
+          decls.fn_params.insert(d.spec.name.as_ref(), params);
+          decls.defuns.insert(d.spec.name.as_ref());
+        },
+        Def::Cap(c) => {
+          let params = c.args.iter().map(|a| a.name.as_ref()).collect();
+          decls.fn_params.insert(c.spec.name.as_ref(), params);
+        },
+        Def::Pact(p) => {
+          let params = p.args.iter().map(|a| a.name.as_ref()).collect();
+          decls.fn_params.insert(p.spec.name.as_ref(), params);
+        },
+        Def::Const(_) => {},
+      }
+    }
+    decls
+  }
+}
+
+/// The `@model` metadata of a module or interface read from its models
+/// alone (`kda_pact_ir::program_models`), for a caller that must judge a
+/// source before it can lower, as a deploy to a remote network does. What
+/// [`parse_module_meta`] reads, without checking directives against the
+/// definitions or merging the extended language's types.
+#[must_use]
+pub fn declared_meta(models: &Models) -> ModuleMeta {
+  let mut meta = ModuleMeta::default();
+  read_models(models, &Declarations::default(), &mut meta, &mut Vec::new());
+  meta
+}
+
 /// Parses all target-related `@model` directives attached to `module`.
 ///
 /// Valid SMT verification annotations (`property`, `invariant`, `defproperty`,
@@ -1309,55 +1363,42 @@ fn merge_module_extended(module: &Module, meta: &mut ModuleMeta, diags: &mut Vec
 pub fn parse_module_meta(module: &Module) -> (ModuleMeta, Vec<TargetDiagnostic>) {
   let mut meta = ModuleMeta::default();
   let mut diags = Vec::new();
+  read_models(&module.models, &Declarations::of(module), &mut meta, &mut diags);
+  merge_module_extended(module, &mut meta, &mut diags);
 
-  let mut defined_tables: BTreeSet<&str> = BTreeSet::new();
-  let mut schema_fields: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-  let mut fn_params: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-  let mut defun_names: BTreeSet<&str> = BTreeSet::new();
-
-  for def in &module.defs {
-    match def {
-      Def::Table(t) => {
-        defined_tables.insert(t.name.as_ref());
-      },
-      Def::Schema(s) => {
-        let fields = s.schema.fields.keys().map(|f| f.0.as_ref()).collect();
-        schema_fields.insert(s.name.as_ref(), fields);
-      },
-      Def::Defun(d) => {
-        let params = d.args.iter().map(|a| a.name.as_ref()).collect();
-        fn_params.insert(d.spec.name.as_ref(), params);
-        defun_names.insert(d.spec.name.as_ref());
-      },
-      Def::Cap(c) => {
-        let params = c.args.iter().map(|a| a.name.as_ref()).collect();
-        fn_params.insert(c.spec.name.as_ref(), params);
-      },
-      Def::Pact(p) => {
-        let params = p.args.iter().map(|a| a.name.as_ref()).collect();
-        fn_params.insert(p.spec.name.as_ref(), params);
-      },
-      Def::Const(_) => {},
-    }
+  if let Some(ctor) = &meta.constructor
+    && meta.functions.get(ctor.as_str()).is_some_and(|f| f.is_zk)
+  {
+    diags.push(
+      TargetDiagnostic::error(
+        DIAG_ZK_META_SYNTAX,
+        format!("constructor `{ctor}` executes at deploy time and cannot also be marked `(zk)`"),
+      )
+      .with_span(module.span.clone()),
+    );
   }
 
-  if let Some(model) = &module.models.module {
-    parse_module_model(model, &defined_tables, &mut meta, &mut diags);
+  (meta, diags)
+}
+
+fn read_models(models: &Models, decls: &Declarations<'_>, meta: &mut ModuleMeta, diags: &mut Vec<TargetDiagnostic>) {
+  if let Some(model) = &models.module {
+    parse_module_model(model, &decls.tables, meta, diags);
   }
 
-  for (def_name, model) in &module.models.defs {
-    if let Some(fields) = schema_fields.get(def_name.as_ref()) {
-      if let Some(schema_meta) = parse_schema_model(model, def_name.as_ref(), fields, &mut diags) {
+  for (def_name, model) in &models.defs {
+    if let Some(fields) = decls.schema_fields.get(def_name.as_ref()) {
+      if let Some(schema_meta) = parse_schema_model(model, def_name.as_ref(), fields, diags) {
         meta.schemas.insert(def_name.to_string(), schema_meta);
       }
     } else {
-      let is_defun = defun_names.contains(def_name.as_ref());
+      let is_defun = decls.defuns.contains(def_name.as_ref());
       let (fn_meta, ctor_span) = parse_fn_model(
         model,
         def_name.as_ref(),
-        fn_params.get(def_name.as_ref()),
+        decls.fn_params.get(def_name.as_ref()),
         is_defun,
-        &mut diags,
+        diags,
       );
       if let Some(span) = ctor_span {
         if let Some(existing) = &meta.constructor
@@ -1380,32 +1421,16 @@ pub fn parse_module_meta(module: &Module) -> (ModuleMeta, Vec<TargetDiagnostic>)
     }
   }
 
-  for ((pact_name, step_idx), model) in &module.models.steps {
+  for ((pact_name, step_idx), model) in &models.steps {
     let (step_meta, _) = parse_fn_model(
       model,
       pact_name.as_ref(),
-      fn_params.get(pact_name.as_ref()),
+      decls.fn_params.get(pact_name.as_ref()),
       false,
-      &mut diags,
+      diags,
     );
     if let Some(step_meta) = step_meta {
       meta.steps.insert((pact_name.to_string(), *step_idx), step_meta);
     }
   }
-
-  merge_module_extended(module, &mut meta, &mut diags);
-
-  if let Some(ctor) = &meta.constructor
-    && meta.functions.get(ctor.as_str()).is_some_and(|f| f.is_zk)
-  {
-    diags.push(
-      TargetDiagnostic::error(
-        DIAG_ZK_META_SYNTAX,
-        format!("constructor `{ctor}` executes at deploy time and cannot also be marked `(zk)`"),
-      )
-      .with_span(module.span.clone()),
-    );
-  }
-
-  (meta, diags)
 }

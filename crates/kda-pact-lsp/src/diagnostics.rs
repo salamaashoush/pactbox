@@ -17,7 +17,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use kda_pact_ir::{LowerErrorKind, ModuleData};
 use kda_pact_repl::check::{DiagnosticKind, Related, Severity};
-use kda_pact_target::{TargetDiagnostic, check_target, parse_module_meta};
+use kda_pact_target::{TargetDiagnostic, TargetItem, check_target, parse_module_meta};
 use lsp_server::{Message, Notification};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
 use lsp_types::{
@@ -306,7 +306,7 @@ pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
   }
 
   // Target metadata, compatibility, and ZK privacy taint diagnostics.
-  collect_target_diagnostics(model, &name, &entry.analysis.modules, &profile, &mut out);
+  collect_target_diagnostics(model, &name, &entry.analysis, &profile, &mut out);
 
   // Error-tolerant undefined-symbol pass: reports undefined names even inside
   // syntax-broken forms (e.g. an unclosed `(`) and catches 2nd/3rd undefined
@@ -328,16 +328,11 @@ pub(crate) fn collect(s: &Snapshot, file: FileId) -> Vec<Diagnostic> {
 fn collect_target_diagnostics(
   model: &crate::model::FileModel,
   name: &str,
-  modules: &[kda_pact_repl::check::AnalyzedModule],
+  analysis: &kda_pact_repl::check::Analysis,
   profile: &kda_pact_target::TargetProfile,
   out: &mut Vec<Diagnostic>,
 ) {
-  for analyzed in modules {
-    let ModuleData::Module(module) = &analyzed.data else {
-      continue;
-    };
-    let (meta, mut target_diags) = parse_module_meta(module);
-    target_diags.extend(check_target(module, &meta, profile));
+  let mut push = |fallback: &kda_pact_ir::Span, target_diags: Vec<TargetDiagnostic>| {
     for td in target_diags {
       if let Some(span) = &td.span
         && !span.source.as_str().is_empty()
@@ -345,8 +340,23 @@ fn collect_target_diagnostics(
       {
         continue;
       }
-      out.push(target_diagnostic_to_lsp(model, &module.span, &td));
+      out.push(target_diagnostic_to_lsp(model, fallback, &td));
     }
+  };
+  for analyzed in &analysis.modules {
+    match &analyzed.data {
+      ModuleData::Module(module) => {
+        let (meta, mut target_diags) = parse_module_meta(module);
+        target_diags.extend(check_target(TargetItem::Module(module, &meta), profile));
+        push(&module.span, target_diags);
+      },
+      ModuleData::Interface(interface) => {
+        push(&interface.span, check_target(TargetItem::Interface(interface), profile));
+      },
+    }
+  }
+  for (span, extended) in &analysis.forms {
+    push(span, check_target(TargetItem::Form(extended, span), profile));
   }
 }
 

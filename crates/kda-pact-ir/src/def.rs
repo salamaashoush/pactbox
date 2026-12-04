@@ -216,6 +216,9 @@ pub struct Interface {
   /// The `@model` annotations, which neither the hash nor the stored form
   /// encodes.
   pub models: Models,
+  /// Opt-in extended types of the signatures, schemas and constants;
+  /// neither the hash nor CBOR storage encodes this field.
+  pub extended: ModuleExtended,
   pub span: Span,
 }
 
@@ -411,13 +414,6 @@ impl IfDef {
 
 /// One lowered top-level form of a transaction or REPL script.
 #[derive(Clone, Debug)]
-#[cfg_attr(
-  target_pointer_width = "64",
-  expect(
-    clippy::large_enum_variant,
-    reason = "Module carries non-hashed ModuleExtended metadata alongside defs"
-  )
-)]
 pub enum TopLevel {
   Module(Module),
   Interface(Interface),

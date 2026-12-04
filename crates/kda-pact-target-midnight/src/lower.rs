@@ -11,7 +11,7 @@ use kda_pact_ir::{
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_UNSUPPORTED_BUILTIN, DiagnosticSeverity, ModuleMeta, SchemaMeta, TableAdt,
-  TableRole, TargetDiagnostic, TargetId, ZkFnMeta, check_target, is_zk_module, midnight_profile,
+  TableRole, TargetDiagnostic, TargetId, TargetItem, ZkFnMeta, check_target, is_zk_module, midnight_profile,
 };
 use kda_pact_value::{ModuleName, PactValue, PrimType, Schema, Type};
 use moonproof_runtime_ir::ir::{
@@ -379,7 +379,7 @@ pub fn lower_to_moon_ir_with_interfaces(
   interfaces: &[&Interface],
 ) -> Result<MoonIr, Vec<TargetDiagnostic>> {
   let profile = midnight_profile();
-  let diags = check_target(module, meta, &profile);
+  let diags = check_target(TargetItem::Module(module, meta), &profile);
   if diags.iter().any(|d| d.severity == DiagnosticSeverity::Error) {
     return Err(diags);
   }

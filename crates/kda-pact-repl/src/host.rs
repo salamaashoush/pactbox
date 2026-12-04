@@ -9,12 +9,16 @@ use std::sync::Arc;
 
 use kda_pact_db::{MemoryDb, PactDb, StoredModule, TxId, WriteSemantics};
 use kda_pact_ir::{
-  HostApply, HostNativeId, Locations, LowerError, LowerErrorKind, LowerOptions, ModuleData, SourceName, Span,
+  HostApply, HostNativeId, Locations, LowerError, LowerErrorKind, LowerOptions, Lowered, ModuleData, SourceName, Span,
+  TopLevel,
 };
 use kda_pact_network::ChainId;
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::{ParseOptions, parse_with};
-use kda_pact_target::TargetId;
+use kda_pact_target::{
+  DiagnosticSeverity, TargetId, TargetItem, TargetProfile, TargetRegistry, check_target, kadena_profile,
+  parse_module_meta,
+};
 use kda_pact_value::{FullyQualifiedName, Hash, PactValue, Text};
 use kda_pact_vm::error::Result;
 use kda_pact_vm::value::Ctx;
@@ -775,13 +779,64 @@ impl Host {
     }
     self.session.borrow_mut().in_module = matches!(item, Item::Module(_));
     let lower_options = self.effective_lower_options();
-    let result = m.run_item_with(item, src.source_text(), lower_options);
+    let result = m
+      .lower_item(item, src.source_text(), lower_options)
+      .and_then(|(lowered, code)| {
+        let range = item.syntax().byte_range();
+        self.refuse_for_target(
+          m,
+          &lowered,
+          lower_options,
+          &src.source_text().span(range.start, range.end),
+        )?;
+        m.run_top_level(lowered.top_level, &lowered.deps, code)
+      });
     let mut s = self.session.borrow_mut();
     s.in_module = false;
     if let (Ok(v), Some(chains)) = (&result, s.chains.as_mut()) {
       chains.ran(v);
     }
     result
+  }
+
+  /// A session that opted into the extended language runs it on the VM,
+  /// which is Kadena L1, so each form passes the session target's check
+  /// first: without it a `field` would run as an unchecked integer and a
+  /// witness as a public parameter. A Pact 5 session lowers none of these.
+  fn refuse_for_target(&self, m: &Machine, lowered: &Lowered, options: LowerOptions, span: &Span) -> Result<()> {
+    if !options.extended_types && !options.syntax_sugars {
+      return Ok(());
+    }
+    let target = self.target_id();
+    let base = TargetRegistry::with_builtins()
+      .resolve(target.as_str())
+      .cloned()
+      .unwrap_or_else(kadena_profile);
+    let profile = TargetProfile {
+      allow_recursion: base.allow_recursion || options.allow_recursion,
+      ..base
+    };
+    let diagnostics = match &lowered.top_level {
+      TopLevel::Module(module) => {
+        let (meta, _) = parse_module_meta(module);
+        check_target(TargetItem::Module(module, &meta), &profile)
+      },
+      TopLevel::Interface(interface) => check_target(TargetItem::Interface(interface), &profile),
+      TopLevel::Term(_) | TopLevel::ReplDefun(_) | TopLevel::ReplDefConst(_) => {
+        check_target(TargetItem::Form(&lowered.extended, span), &profile)
+      },
+      TopLevel::Use(_) => Vec::new(),
+    };
+    let refused: Vec<String> = diagnostics
+      .iter()
+      .filter(|d| d.severity == DiagnosticSeverity::Error)
+      .map(|d| format!("[{}] {}", d.code, d.message))
+      .collect();
+    if refused.is_empty() {
+      return Ok(());
+    }
+    let err = TargetRuntimeError::new(TargetErrorKind::Execution, refused.join("; "));
+    Err(self.target_error_to_pact(m, span, err))
   }
 
   /// The first form that shadows a native prints each shadow and fails on

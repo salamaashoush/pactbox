@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use kda_pact_num::{NumLiteral, parse_num_literal};
 use kda_pact_syntax::ast::{self, Item, ModuleItem, PactStep, SourceFile, SyntaxNode};
-use kda_pact_syntax::{Entry, LineCol, LineIndex, SyntaxKind as K, parse};
+use kda_pact_syntax::{Entry, LineCol, LineIndex, ParseOptions, SyntaxKind as K, parse, parse_with};
 use kda_pact_value::Text;
 
 use super::SourceText;
@@ -26,26 +26,12 @@ pub fn source_models(text: &str, name: &str, source: &SourceName, origin: LineCo
     return None;
   }
   let lines = LineIndex::new(text);
-  let host = |_: &str| None;
-  let host_apply = |_, _| None;
-  let d = Desugarer {
-    source: SourceText {
-      name: source,
-      text,
-      lines: &lines,
-    },
-    flags: Flags::default(),
-    options: super::LowerOptions::default(),
-    host: &host,
-    host_apply: &host_apply,
-    binding: None,
-    rebound: RefCell::default(),
-    ctx: RefCell::default(),
-  };
-  let mut models = SourceFile::new(text, &parsed).items().find_map(|item| match item {
-    Item::Module(m) if m.name().is_some_and(|t| t.text() == name) => Some(d.module_models(m)),
-    Item::Interface(i) if i.name().is_some_and(|t| t.text() == name) => Some(d.interface_models(i)),
-    _ => None,
+  let mut models = with_reader(text, source, &lines, |d| {
+    SourceFile::new(text, &parsed).items().find_map(|item| match item {
+      Item::Module(m) if m.name().is_some_and(|t| t.text() == name) => Some(d.module_models(m)),
+      Item::Interface(i) if i.name().is_some_and(|t| t.text() == name) => Some(d.interface_models(i)),
+      _ => None,
+    })
   })?;
   let shift = |s: &mut Span| {
     for at in [&mut s.start, &mut s.end] {
@@ -67,6 +53,48 @@ pub fn source_models(text: &str, name: &str, source: &SourceName, origin: LineCo
     }
   }
   Some(models)
+}
+
+/// The models of every module and interface in the program `text` parsed
+/// under `options`, in source order, read from the syntax as lowering reads
+/// them. For callers that judge a file's `@model` directives before it can
+/// lower, such as a deploy refusing ZK sources; a form that does not parse
+/// contributes what parsed of it.
+#[must_use]
+pub fn program_models(text: &str, options: ParseOptions) -> Vec<Models> {
+  let parsed = parse_with(text, Entry::Program, options);
+  let lines = LineIndex::new(text);
+  let source = SourceName::new("");
+  with_reader(text, &source, &lines, |d| {
+    SourceFile::new(text, &parsed)
+      .items()
+      .filter_map(|item| match item {
+        Item::Module(m) => Some(d.module_models(m)),
+        Item::Interface(i) => Some(d.interface_models(i)),
+        _ => None,
+      })
+      .collect()
+  })
+}
+
+fn with_reader<T>(text: &str, source: &SourceName, lines: &LineIndex, read: impl FnOnce(&Desugarer<'_>) -> T) -> T {
+  let host = |_: &str| None;
+  let host_apply = |_, _| None;
+  let d = Desugarer {
+    source: SourceText {
+      name: source,
+      text,
+      lines,
+    },
+    flags: Flags::default(),
+    options: super::LowerOptions::default(),
+    host: &host,
+    host_apply: &host_apply,
+    binding: None,
+    rebound: RefCell::default(),
+    ctx: RefCell::default(),
+  };
+  read(&d)
 }
 
 fn shift_prop(p: &mut Prop, shift: &dyn Fn(&mut Span)) {

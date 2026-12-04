@@ -22,13 +22,14 @@ use kda_pact_value::{FullyQualifiedName, Hash, KeySetName, ModuleHash, ModuleNam
 use std::cell::RefCell;
 
 use self::desugar::{Desugarer, SDef, SDefKind, SGov, SInterface, SModule};
-pub use self::models::source_models;
+pub use self::models::{program_models, source_models};
 use self::resolve::{Current, Resolver, check_implements};
 use self::scc::{Component, Deps, components};
 use crate::bind::Rebound;
 use crate::def::{DefKind, Governance, Interface, Module, TopLevel};
 use crate::env::LowerEnv;
 use crate::error::{LowerError, LowerErrorKind as K};
+use crate::extended::ModuleExtended;
 use crate::hash::{interface_placeholder, module_placeholder};
 use crate::term::{SourceName, Span};
 
@@ -40,6 +41,9 @@ pub struct Lowered {
   pub deps: BTreeSet<ModuleName>,
   /// The sites the environment's binding changed, in source order.
   pub rebound: Vec<Rebound>,
+  /// The extended types a top-level term, `defun` or `defconst` carried;
+  /// a module or interface keeps its own in its `extended`.
+  pub extended: ModuleExtended,
 }
 
 /// The module REPL top-level definitions belong to.
@@ -168,6 +172,7 @@ pub fn lower_with<E: LowerEnv>(
           top_level: TopLevel::Use(si.import),
           deps: r.deps,
           rebound: r.rebound,
+          extended: ModuleExtended::default(),
         },
         sites,
       )
@@ -175,6 +180,7 @@ pub fn lower_with<E: LowerEnv>(
     Item::Expr(e) => {
       let node = d.expr(e)?;
       let sites = d.rebound.take();
+      let extended = d.ctx.take().extended;
       let mut r = Resolver::new(env);
       let body = r.top_term(&node)?;
       with_sites(
@@ -182,6 +188,7 @@ pub fn lower_with<E: LowerEnv>(
           top_level: TopLevel::Term(body),
           deps: r.deps,
           rebound: r.rebound,
+          extended,
         },
         sites,
       )
@@ -189,12 +196,14 @@ pub fn lower_with<E: LowerEnv>(
     Item::Defun(f) => {
       let sd = d.defun(f)?;
       let sites = d.rebound.take();
-      with_sites(lower_repl_def(&sd, env)?, sites)
+      let extended = d.ctx.take().extended;
+      with_sites(lower_repl_def(&sd, env, extended)?, sites)
     },
     Item::Defconst(c) => {
       let sd = d.defconst(c)?;
       let sites = d.rebound.take();
-      with_sites(lower_repl_def(&sd, env)?, sites)
+      let extended = d.ctx.take().extended;
+      with_sites(lower_repl_def(&sd, env, extended)?, sites)
     },
   };
   lowered.rebound.sort();
@@ -219,7 +228,7 @@ fn repl_resolver<E: LowerEnv>(env: &mut E) -> Resolver<'_, E> {
 
 /// A REPL `defun` sees itself, a `defconst` does not get the chance: both
 /// are bound at top level before their bodies are lowered.
-fn lower_repl_def<E: LowerEnv>(sd: &SDef, env: &mut E) -> Result<Lowered, E::Error> {
+fn lower_repl_def<E: LowerEnv>(sd: &SDef, env: &mut E, extended: ModuleExtended) -> Result<Lowered, E::Error> {
   let (module, hash) = repl_module();
   let fqn = FullyQualifiedName {
     module,
@@ -242,6 +251,7 @@ fn lower_repl_def<E: LowerEnv>(sd: &SDef, env: &mut E) -> Result<Lowered, E::Err
     top_level,
     deps: r.deps,
     rebound: r.rebound,
+    extended,
   })
 }
 
@@ -391,6 +401,7 @@ fn lower_module<E: LowerEnv>(sm: SModule, env: &mut E, options: LowerOptions) ->
     top_level: TopLevel::Module(module),
     deps: r.deps,
     rebound: r.rebound,
+    extended: ModuleExtended::default(),
   })
 }
 
@@ -435,6 +446,7 @@ fn lower_interface<E: LowerEnv>(si: SInterface, env: &mut E) -> Result<Lowered, 
     tx_hash: r.env.tx_hash(),
     code: Text::default(),
     models: si.models,
+    extended: si.extended,
     span: si.span,
   };
   r.env.interface_lowered(&interface)?;
@@ -442,6 +454,7 @@ fn lower_interface<E: LowerEnv>(si: SInterface, env: &mut E) -> Result<Lowered, 
     top_level: TopLevel::Interface(interface),
     deps: r.deps,
     rebound: r.rebound,
+    extended: ModuleExtended::default(),
   })
 }
 

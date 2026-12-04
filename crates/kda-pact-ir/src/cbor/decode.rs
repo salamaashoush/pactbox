@@ -154,6 +154,7 @@ impl Reader<'_> {
       tx_hash,
       code: Text::default(),
       models: Models::default(),
+      extended: crate::extended::ModuleExtended::default(),
       span,
     })
   }

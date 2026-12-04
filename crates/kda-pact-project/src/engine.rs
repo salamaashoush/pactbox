@@ -21,12 +21,11 @@ use kda_pact_api::{
 };
 use kda_pact_crypto::PactHash;
 use kda_pact_ir::bind::Binding;
-use kda_pact_ir::{Governance, ModuleData};
+use kda_pact_ir::{Governance, ModuleData, program_models};
 use kda_pact_num::Integer;
 use kda_pact_repl::check::{BindError, bind_file};
-use kda_pact_syntax::ast::{SourceFile as Ast, SyntaxNode};
-use kda_pact_syntax::{Entry, ParseOptions, SyntaxKind, parse_with};
-use kda_pact_target::TargetId;
+use kda_pact_syntax::{Entry, ParseOptions, parse_with};
+use kda_pact_target::{TargetId, declared_meta};
 use kda_pact_value::NamespaceName;
 use kda_pact_value::json::Json;
 use kda_pact_value::names::Field;
@@ -2059,72 +2058,19 @@ fn non_kadena_model_reason(source: &str) -> Option<String> {
   if let Some(form) = parsed.extended_form(source) {
     return Some(format!("uses opt-in extended Pact form `{form}`"));
   }
-  let root = Ast::new(source, &parsed).syntax();
-  let mut declared_targets: Vec<String> = Vec::new();
-  let mut zk_directive: Option<String> = None;
-
-  walk_models(root, &mut declared_targets, &mut zk_directive);
-
-  if let Some(dir) = zk_directive {
-    return Some(format!("declares ZK `@model` directive `({dir} ...)`"));
-  }
-  if !declared_targets.is_empty() && !declared_targets.iter().any(|t| t == TargetId::KADENA) {
-    return Some(format!(
-      "declares non-Kadena `@model` target(s) [{}]",
-      declared_targets.join(", ")
-    ));
+  let kadena = TargetId::kadena();
+  for models in program_models(source, ParseOptions::default()) {
+    let meta = declared_meta(&models);
+    if meta.has_zk_annotations() {
+      return Some("declares ZK `@model` directives".to_owned());
+    }
+    if !meta.supports_target(&kadena) {
+      let targets: Vec<&str> = meta.targets.iter().map(TargetId::as_str).collect();
+      return Some(format!(
+        "declares non-Kadena `@model` target(s) [{}]",
+        targets.join(", ")
+      ));
+    }
   }
   None
-}
-
-fn walk_models(node: SyntaxNode<'_>, declared_targets: &mut Vec<String>, zk_directive: &mut Option<String>) {
-  if node.kind() == SyntaxKind::ModelAnnotation {
-    for child in node.child_nodes() {
-      if child.kind() != SyntaxKind::PropSeq {
-        continue;
-      }
-      let mut parts = child.child_nodes();
-      let Some(head_node) = parts.next() else {
-        continue;
-      };
-      let head = head_node.text().trim();
-      match head {
-        "zk" | "zk-system" | "private-table" | "nullifier-table" | "witness" => {
-          zk_directive.get_or_insert_with(|| head.to_owned());
-        },
-        "target" | "targets" => {
-          for arg in parts {
-            collect_target_atoms(arg, declared_targets);
-          }
-        },
-        _ => {},
-      }
-    }
-    return;
-  }
-  for child in node.child_nodes() {
-    walk_models(child, declared_targets, zk_directive);
-  }
-}
-
-fn collect_target_atoms(node: SyntaxNode<'_>, out: &mut Vec<String>) {
-  if node.kind() == SyntaxKind::PropList {
-    for child in node.child_nodes() {
-      collect_target_atoms(child, out);
-    }
-    return;
-  }
-  if node.kind() == SyntaxKind::PropAtom {
-    let raw = node.text().trim();
-    if raw == "," || raw.is_empty() {
-      return;
-    }
-    let cleaned = raw
-      .strip_prefix('\'')
-      .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
-      .unwrap_or(raw);
-    if !cleaned.is_empty() {
-      out.push(cleaned.to_owned());
-    }
-  }
 }

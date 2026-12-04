@@ -17,14 +17,14 @@ use std::sync::{Arc, OnceLock};
 use kda_pact_ir::bind::{Binding, Mismatch, Overlap, Rebound};
 use kda_pact_ir::{
   Body, Builtin, DefKind, Flags, HostApply, HostNativeId, Literal, LowerEnv, LowerError, LowerErrorKind, LowerOptions,
-  Module, ModuleData, Span, TopLevel, lower, lower_with,
+  Lowered, Module, ModuleData, ModuleExtended, Span, TopLevel, lower, lower_with,
 };
 use kda_pact_syntax::ast::{Expr, Item, ModuleItem, NameParts, SourceFile, SyntaxNode, SyntaxToken};
 use kda_pact_syntax::{Parse, SyntaxKind, parse, parse_with};
 use kda_pact_target::{
-  DIAG_TARGET_INCOMPATIBLE, ModuleMeta, TargetDiagnostic, TargetId, TargetProfile, TargetRegistry, ZK_MODULE_NAME,
-  ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, check_target, kadena_profile, module_needs_zk_stdlib, module_uses_zk,
-  parse_module_meta,
+  DIAG_TARGET_INCOMPATIBLE, ModuleMeta, TargetDiagnostic, TargetId, TargetItem, TargetProfile, TargetRegistry,
+  ZK_MODULE_NAME, ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, check_target, kadena_profile, module_needs_zk_stdlib,
+  module_uses_zk, parse_module_meta,
 };
 use kda_pact_typecheck::{Checker, ModuleSource};
 pub use kda_pact_typecheck::{LocalType, ModuleInterface, Related, Signature};
@@ -360,6 +360,9 @@ pub struct Analysis {
   pub diagnostics: Vec<Diagnostic>,
   /// The source's own modules and interfaces that lowered, in source order.
   pub modules: Vec<AnalyzedModule>,
+  /// The source's own top-level terms, `defun`s and `defconst`s that
+  /// carried extended types, with those types, in source order.
+  pub forms: Vec<(Span, ModuleExtended)>,
   /// The resolved paths of the files read through `load`.
   pub loaded: Vec<String>,
   /// The modules the host was asked for, and whether it had them.
@@ -591,8 +594,12 @@ fn analyze_parsed_source_with_target(
   let is_non_default = profile.id.as_str() != TargetId::KADENA;
   let mut module_meta = Vec::new();
   for analyzed in &analysis.modules {
-    let ModuleData::Module(module) = &analyzed.data else {
-      continue;
+    let module = match &analyzed.data {
+      ModuleData::Module(module) => module,
+      ModuleData::Interface(interface) => {
+        target_diagnostics.extend(check_target(TargetItem::Interface(interface), &profile));
+        continue;
+      },
     };
     let (meta, meta_diags) = parse_module_meta(module);
     let is_zk_module =
@@ -600,10 +607,13 @@ fn analyze_parsed_source_with_target(
     if !meta_diags.is_empty() || is_non_default || is_zk_module {
       target_diagnostics.extend(meta_diags);
     }
-    if is_non_default || is_zk_module {
-      target_diagnostics.extend(check_target(module, &meta, &profile));
+    if is_non_default || is_zk_module || !module.extended.is_empty() {
+      target_diagnostics.extend(check_target(TargetItem::Module(module, &meta), &profile));
     }
     module_meta.push((module.name.clone(), meta));
+  }
+  for (span, extended) in &analysis.forms {
+    target_diagnostics.extend(check_target(TargetItem::Form(extended, span), &profile));
   }
 
   TargetAnalysis {
@@ -629,6 +639,7 @@ fn analyze_parsed_source(
   Analysis {
     diagnostics: found.diagnostics,
     modules: found.modules,
+    forms: found.forms,
     loaded: env.loaded,
     external: env.external,
   }
@@ -639,6 +650,7 @@ fn analyze_parsed_source(
 struct Found {
   diagnostics: Vec<Diagnostic>,
   modules: Vec<AnalyzedModule>,
+  forms: Vec<(Span, ModuleExtended)>,
 }
 
 /// Checks `src` against `env`, reporting into `out` when it is the file
@@ -723,10 +735,9 @@ fn run_parsed(
       Item::Defun(_) | Item::Defconst(_) => {
         env.repl_natives = script;
         let opts = env.lower_options;
-        if let Err(e) = lower_with(item, src.source_text(), env, opts)
-          && let Some(out) = out.as_deref_mut()
-        {
-          out.diagnostics.push(lowering_failure(&e, env, true));
+        let lowered = lower_with(item, src.source_text(), env, opts);
+        if let Some(out) = out.as_deref_mut() {
+          record_form(lowered, item, src, env, out);
         }
       },
       Item::Expr(e) => {
@@ -734,12 +745,24 @@ fn run_parsed(
         if let Some(out) = out.as_deref_mut() {
           env.repl_natives = script;
           let opts = env.lower_options;
-          if let Err(err) = lower_with(item, src.source_text(), env, opts) {
-            out.diagnostics.push(lowering_failure(&err, env, true));
-          }
+          let lowered = lower_with(item, src.source_text(), env, opts);
+          record_form(lowered, item, src, env, out);
         }
       },
     }
+  }
+}
+
+fn record_form(lowered: Result<Lowered, LowerError>, item: Item<'_>, src: &Source, env: &Env<'_>, out: &mut Found) {
+  match lowered {
+    Ok(l) if !l.extended.is_empty() => {
+      let range = item.syntax().byte_range();
+      out
+        .forms
+        .push((src.source_text().span(range.start, range.end), l.extended));
+    },
+    Ok(_) => {},
+    Err(e) => out.diagnostics.push(lowering_failure(&e, env, true)),
   }
 }
 

@@ -232,6 +232,7 @@ pub(super) struct SInterface {
   pub defs: Vec<SDef>,
   pub imports: Vec<SImport>,
   pub models: Models,
+  pub extended: ModuleExtended,
   pub span: Span,
 }
 
@@ -1204,11 +1205,11 @@ impl Desugarer<'_> {
         ModuleItem::Defun(d) => SDef {
           name: text(d.name()),
           span: self.span(d.0),
-          kind: SDefKind::IfDefun(self.signature_ext(d.name(), d.return_type(), d.params())?.sig),
+          kind: SDefKind::IfDefun(self.interface_signature(d.name(), d.return_type(), d.params())?),
         },
         ModuleItem::Defcap(d) => {
           let span = self.span(d.0);
-          let sig = self.signature_ext(d.name(), d.return_type(), d.params())?.sig;
+          let sig = self.interface_signature(d.name(), d.return_type(), d.params())?;
           let meta = self.meta(d.meta(), &sig.args, span.clone())?;
           SDef {
             name: text(d.name()),
@@ -1219,7 +1220,7 @@ impl Desugarer<'_> {
         ModuleItem::Defpact(d) => SDef {
           name: text(d.name()),
           span: self.span(d.0),
-          kind: SDefKind::IfPact(self.signature_ext(d.name(), d.return_type(), d.params())?.sig),
+          kind: SDefKind::IfPact(self.interface_signature(d.name(), d.return_type(), d.params())?),
         },
         ModuleItem::Defconst(d) => self.defconst(d)?,
         ModuleItem::Defschema(d) => self.defschema(d)?,
@@ -1238,8 +1239,20 @@ impl Desugarer<'_> {
       defs,
       imports,
       models: self.interface_models(i),
+      extended: std::mem::take(&mut self.ctx.borrow_mut().extended),
       span,
     })
+  }
+
+  fn interface_signature<'s>(
+    &self,
+    name: Option<SyntaxToken<'s>>,
+    ret: Option<ast::Type<'s>>,
+    params: impl Iterator<Item = ast::Param<'s>>,
+  ) -> Result<Signature> {
+    let ext_sig = self.signature_ext(name, ret, params)?;
+    self.record_fn_ext_types(&text(name), ext_sig.ext);
+    Ok(ext_sig.sig)
   }
 }
 

@@ -572,13 +572,27 @@ fn extended_pact_syntax_requires_opt_in_and_default_stays_strict_pact_541() {
     "default ReplConfig must reject extended syntax (`defenum`/`defledger`/`definit`/`defcircuit`/`u64`)"
   );
 
-  // With ParseOptions::extended() + LowerOptions::extended(), the REPL parses,
-  // lowers, installs, and stores the module cleanly.
+  // With ParseOptions::extended() + LowerOptions::extended() and no target
+  // runtime, the module runs on the VM, which is Kadena L1: a witness
+  // parameter would be public there, so the module is refused.
   let ext_config = ReplConfig::default()
     .with_parse_options(ParseOptions::extended())
     .with_lower_options(LowerOptions::extended());
+  let mut refused = Repl::new(ext_config.clone(), Discard);
+  let Err(refusal) = refused.eval(EXTENDED_MODULE) else {
+    panic!("a witness parameter loaded on the L1 VM");
+  };
+  assert!(
+    refusal
+      .to_string()
+      .contains("`cast` has witness parameters `weight`, which target `kadena` would make public"),
+    "{refusal}"
+  );
+
+  // Without the witness the REPL parses, lowers, installs, and stores the
+  // module cleanly.
   let mut extended = Repl::new(ext_config, Discard);
-  let ext_res = extended.eval(EXTENDED_MODULE);
+  let ext_res = extended.eval(&EXTENDED_MODULE.replace("(witness weight:u64)", "weight:u64"));
   assert!(ext_res.is_ok(), "extended syntax should load cleanly: {ext_res:?}");
 
   let modules = extended.stored_modules();
@@ -587,6 +601,32 @@ fn extended_pact_syntax_requires_opt_in_and_default_stays_strict_pact_541() {
   };
   let vote_mod = modules.iter().find(|(name, _)| name.name.as_ref() == "vote");
   assert!(vote_mod.is_some(), "expected `vote` module in DB: {modules:?}");
+}
+
+#[test]
+fn the_l1_vm_refuses_proof_types_in_interfaces_and_top_level_forms() {
+  let config = ReplConfig::default()
+    .with_parse_options(ParseOptions::extended())
+    .with_lower_options(LowerOptions::extended());
+  for (form, refusal) in [
+    (
+      "(interface points (defun add:field (a:field)))",
+      "parameter `a` of `add` has type `field`, which target `kadena` does not support",
+    ),
+    (
+      "(let ((x:field 1)) x)",
+      "`x` has type `field`, which target `kadena` does not support",
+    ),
+  ] {
+    let mut repl = Repl::new(config.clone(), Discard);
+    let Err(err) = repl.eval(form) else {
+      panic!("the L1 VM ran {form}");
+    };
+    assert!(err.to_string().contains(refusal), "{form}: {err}");
+  }
+  let mut repl = Repl::new(config, Discard);
+  let res = repl.eval("(interface amounts (defun add:u64 (a:u64)))\n(let ((x:u64 1)) x)");
+  assert!(res.is_ok(), "{res:?}");
 }
 
 #[test]

@@ -1811,6 +1811,70 @@ fn kadena_refuses_the_jubjub_point_type() {
   );
 }
 
+/// Lowers every top-level form of the extended program `src` and returns
+/// the errors `profile`'s target check reports for its interfaces and other
+/// forms.
+fn form_refusals(src: &str, profile: &crate::profile::TargetProfile) -> Vec<String> {
+  let parsed = parse_with(src, Entry::Program, ParseOptions::extended());
+  if let Some(err) = parsed.consensus_error() {
+    panic!("syntax error: {}", err.message(src, &parsed.tokens));
+  }
+  let lines = LineIndex::new(src);
+  let source_name = SourceName::new("forms.pact");
+  let source = SourceText {
+    name: &source_name,
+    text: src,
+    lines: &lines,
+  };
+  let mut loader = TestLoader::default();
+  let mut refused = Vec::new();
+  for item in SourceFile::new(src, &parsed).items() {
+    let lowered = match lower_with(item, source, &mut loader, LowerOptions::extended()) {
+      Ok(l) => l,
+      Err(err) => panic!("lowering error: {err}"),
+    };
+    let span = Span::default();
+    let diags = match &lowered.top_level {
+      TopLevel::Interface(i) => crate::check_target(crate::TargetItem::Interface(i), profile),
+      TopLevel::Module(_) | TopLevel::Use(_) => Vec::new(),
+      _ => crate::check_target(crate::TargetItem::Form(&lowered.extended, &span), profile),
+    };
+    refused.extend(
+      diags
+        .into_iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .map(|d| d.message),
+    );
+  }
+  refused
+}
+
+#[test]
+fn kadena_refuses_proof_only_types_in_interfaces_and_top_level_forms() {
+  const SRC: &str = r"(interface points
+  (defschema point x:field)
+  (defconst ORDER:field 7)
+  (defun add:field (a:field b:integer))
+  (defcap SIGNED (k:jubjub-point))
+  (defpact settle (amount:u64)))
+(let ((x:field 1)) x)";
+  assert!(
+    form_refusals(SRC, &kadena_zk_profile()).is_empty(),
+    "kadena-zk refused a proof type"
+  );
+  assert_eq!(
+    form_refusals(SRC, &kadena_profile()),
+    vec![
+      "parameter `k` of `SIGNED` has type `jubjub-point`, which target `kadena` does not support".to_owned(),
+      "parameter `a` of `add` has type `field`, which target `kadena` does not support".to_owned(),
+      "the result of `add` has type `field`, which target `kadena` does not support".to_owned(),
+      "field `x` of schema `point` has type `field`, which target `kadena` does not support".to_owned(),
+      "`ORDER` has type `field`, which target `kadena` does not support".to_owned(),
+      "`x` has type `field`, which target `kadena` does not support".to_owned(),
+    ]
+  );
+}
+
 #[cfg(feature = "emit-kadena")]
 #[test]
 fn kadena_l1_emitter_refuses_what_validation_refuses() {

@@ -342,6 +342,18 @@ payer = { env = "TESTNET_KEY", public = "368820f80c324bbc7c2b0610688a7da43e39f91
     "{:?}",
     r6.outcomes
   );
+
+  // 6. A function declaring `@model [(zk)]` without calling `zk.*`.
+  let zk_model = "(module vault G (defcap G () true) (defun ok:integer (x:integer) @model [(zk)] x))";
+  let r7 = run_remote_plan(&manifest_plain, zk_model);
+  assert!(!r7.ok());
+  assert!(
+    r7.outcomes
+      .iter()
+      .any(|o| o.status == Status::Refused && o.detail.contains("declares ZK `@model` directives")),
+    "{:?}",
+    r7.outcomes
+  );
 }
 
 #[test]

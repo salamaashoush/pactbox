@@ -407,6 +407,23 @@ impl Machine {
     source: SourceText<'_>,
     lower_options: kda_pact_ir::LowerOptions,
   ) -> Result<CompileValue> {
+    let (lowered, code) = self.lower_item(item, source, lower_options)?;
+    self.run_top_level(lowered.top_level, &lowered.deps, code)
+  }
+
+  /// [`Self::run_item_with`] up to evaluation: module governance, then
+  /// lowering. Returns the lowered form and the text a module or interface
+  /// stores, for [`Self::run_top_level`].
+  ///
+  /// # Errors
+  ///
+  /// The governance or lowering error.
+  pub fn lower_item<'a>(
+    &mut self,
+    item: Item<'a>,
+    source: SourceText<'_>,
+    lower_options: kda_pact_ir::LowerOptions,
+  ) -> Result<(kda_pact_ir::Lowered, &'a str)> {
     let code = match item {
       Item::Module(m) => {
         let r = m.0.byte_range();
@@ -427,7 +444,7 @@ impl Machine {
       ..lower_options
     };
     let lowered = kda_pact_ir::lower_with(item, source, self, effective)?;
-    self.run_top_level(lowered.top_level, &lowered.deps, code)
+    Ok((lowered, code))
   }
 
   fn mangle(&self, name: Text) -> ModuleName {

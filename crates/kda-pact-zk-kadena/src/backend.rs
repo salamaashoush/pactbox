@@ -4,7 +4,7 @@
 use kda_pact_ir::Module;
 use kda_pact_target::{
   Artifact, CompileContext, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, ModuleMeta, TargetBackend, TargetDiagnostic,
-  TargetProfile, ZkSystem, check_target, kadena_zk_profile,
+  TargetItem, TargetProfile, ZkSystem, check_target, kadena_zk_profile,
 };
 use kda_pact_zk_ir::{CircuitIr, FieldKind, export_acir_json, export_r1cs, lower_zk_module};
 
@@ -53,7 +53,7 @@ impl TargetBackend for KadenaZkBackend {
     meta: &ModuleMeta,
     ctx: &CompileContext,
   ) -> Result<Vec<Artifact>, Vec<TargetDiagnostic>> {
-    let mut errors: Vec<TargetDiagnostic> = check_target(module, meta, &self.profile)
+    let mut errors: Vec<TargetDiagnostic> = check_target(TargetItem::Module(module, meta), &self.profile)
       .into_iter()
       .filter(|d| d.severity == DiagnosticSeverity::Error)
       .collect();

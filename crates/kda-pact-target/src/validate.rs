@@ -4,8 +4,8 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use kda_pact_ir::{
-  Body, Builtin, CapMeta, ConstValue, Def, Defun, Expr, ExprId, ExtType, Form, LedgerKind, Module, Name, NameKind,
-  Span, Step,
+  Body, Builtin, CapMeta, ConstValue, Def, Defun, Expr, ExprId, ExtType, Form, IfDef, Interface, LedgerKind, Module,
+  ModuleExtended, Name, NameKind, Span, Step,
 };
 
 use crate::meta::ModuleMeta;
@@ -512,14 +512,52 @@ fn validate_def(
   }
 }
 
-/// The target check: [`validate_module_for_target`], then [`analyze_taint`].
-/// Every path that hands a module to a target runs it and refuses its
-/// errors.
+/// A lowered top-level form, as the target check reads it.
+#[derive(Clone, Copy, Debug)]
+pub enum TargetItem<'a> {
+  Module(&'a Module, &'a ModuleMeta),
+  Interface(&'a Interface),
+  /// A top-level term, `defun` or `defconst`, with the extended types it
+  /// carried (`kda_pact_ir::Lowered::extended`).
+  Form(&'a ModuleExtended, &'a Span),
+}
+
+/// The target check. A module gets [`validate_module_for_target`], then
+/// [`analyze_taint`]; an interface or other top-level form, which has no
+/// bodies to validate, gets the refusal of types that need a proving system
+/// ([`proof_only_diagnostics`]). Every path that hands a form to a target,
+/// the VM included, runs it and refuses its errors.
 #[must_use]
-pub fn check_target(module: &Module, meta: &ModuleMeta, profile: &TargetProfile) -> Vec<TargetDiagnostic> {
-  let mut diags = validate_module_for_target(module, meta, profile);
-  diags.extend(analyze_taint(module, meta, profile));
-  diags
+pub fn check_target(item: TargetItem<'_>, profile: &TargetProfile) -> Vec<TargetDiagnostic> {
+  match item {
+    TargetItem::Module(module, meta) => {
+      let mut diags = validate_module_for_target(module, meta, profile);
+      diags.extend(analyze_taint(module, meta, profile));
+      diags
+    },
+    TargetItem::Interface(interface) => proof_only_diagnostics(
+      &interface.extended,
+      &|name| {
+        interface
+          .defs
+          .iter()
+          .find(|def| def.name() == name)
+          .map_or_else(|| interface.span.clone(), if_def_span)
+      },
+      profile,
+    ),
+    TargetItem::Form(extended, span) => proof_only_diagnostics(extended, &|_| span.clone(), profile),
+  }
+}
+
+fn if_def_span(def: &IfDef) -> Span {
+  match def {
+    IfDef::Defun(d) => d.span.clone(),
+    IfDef::Const(d) => d.span.clone(),
+    IfDef::Cap(d) => d.span.clone(),
+    IfDef::Schema(d) => d.span.clone(),
+    IfDef::Pact(d) => d.span.clone(),
+  }
 }
 
 /// One error per group of mutually recursive definitions, unless `profile`
@@ -575,11 +613,14 @@ fn def_span(module: &Module, name: &str) -> Span {
 /// otherwise run them as public parameters, plain tables and unchecked
 /// integers, keeping the secrets in the clear.
 #[must_use]
-fn proof_only_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<TargetDiagnostic> {
+fn proof_only_diagnostics(
+  ext: &ModuleExtended,
+  def_span: &dyn Fn(&str) -> Span,
+  profile: &TargetProfile,
+) -> Vec<TargetDiagnostic> {
   if profile.supports_zk() {
     return Vec::new();
   }
-  let ext = &module.extended;
   let target = &profile.id;
   let refuse = |message: String, span: Span| {
     TargetDiagnostic::error(DIAG_TARGET_INCOMPATIBLE, message)
@@ -597,7 +638,7 @@ fn proof_only_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<Targe
         .join(", ");
       diags.push(refuse(
         format!("`{name}` has witness parameters {params}, which target `{target}` would make public"),
-        def_span(module, name),
+        def_span(name),
       ));
     }
   }
@@ -615,7 +656,7 @@ fn proof_only_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<Targe
     };
     diags.push(refuse(
       format!("ledger `{name}` is a `{ledger}`, which target `{target}` cannot represent"),
-      def_span(module, name),
+      def_span(name),
     ));
   }
   let type_error = |what: String, ty: &'static str, span: Span| {
@@ -630,21 +671,17 @@ fn proof_only_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<Targe
         diags.push(type_error(
           format!("parameter `{param}` of `{name}`"),
           ty,
-          def_span(module, name),
+          def_span(name),
         ));
       }
     }
     if let Some(ty) = fn_types.ret.as_ref().and_then(proof_only_type) {
-      diags.push(type_error(
-        format!("the result of `{name}`"),
-        ty,
-        def_span(module, name),
-      ));
+      diags.push(type_error(format!("the result of `{name}`"), ty, def_span(name)));
     }
   }
-  let ledger_spans: Vec<Span> = ext.ledger_decls.keys().map(|name| def_span(module, name)).collect();
+  let ledger_spans: Vec<Span> = ext.ledger_decls.keys().map(|name| def_span(name)).collect();
   for ((schema, field), ty) in &ext.schema_field_types {
-    let span = def_span(module, schema);
+    let span = def_span(schema);
     // A ledger's value schema shares its span; the ledger reports it below.
     if ledger_spans.contains(&span) {
       continue;
@@ -666,7 +703,7 @@ fn proof_only_diagnostics(module: &Module, profile: &TargetProfile) -> Vec<Targe
       LedgerKind::Counter => None,
     };
     if let Some(ty) = found {
-      diags.push(type_error(format!("ledger `{name}`"), ty, def_span(module, name)));
+      diags.push(type_error(format!("ledger `{name}`"), ty, def_span(name)));
     }
   }
   for (name, ty, span) in &ext.binder_types {
@@ -693,7 +730,11 @@ pub fn validate_module_for_target(
   profile: &TargetProfile,
 ) -> Vec<TargetDiagnostic> {
   let mut diags = recursion_diagnostics(module, profile);
-  diags.extend(proof_only_diagnostics(module, profile));
+  diags.extend(proof_only_diagnostics(
+    &module.extended,
+    &|name| def_span(module, name),
+    profile,
+  ));
 
   if !meta.supports_target(&profile.id) {
     let declared = meta.targets.iter().map(TargetId::as_str).collect::<Vec<_>>().join(", ");
