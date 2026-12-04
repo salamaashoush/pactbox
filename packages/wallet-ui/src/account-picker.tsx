@@ -1,35 +1,41 @@
 import {
+  type ButtonVariant,
   Badge,
+  Button,
+  DescriptionList,
+  HashDisplay,
+  List,
+  ListItem,
+  PersonAvatar,
   Popover,
-  PopoverAnchor,
   PopoverContent,
+  PopoverTrigger,
   Stack,
   Text,
 } from "@barqjs/arc";
-import { For, Show, createSignal, onSettled } from "@barqjs/core";
+import { Show, createSignal, onSettled } from "@barqjs/core";
 import { ArrowLeftRight } from "@barqjs/lucide/icons/arrow-left-right";
-import { Check } from "@barqjs/lucide/icons/check";
 import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
-import { Copy } from "@barqjs/lucide/icons/copy";
 import { LogOut } from "@barqjs/lucide/icons/log-out";
 import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
-import type { Account, WalletRegistry } from "@pact-toolbox/wallet";
+import type { Account } from "@pact-toolbox/wallet";
 
 import { ConnectDialog } from "./connect-dialog.tsx";
-import { walletStyles } from "./styles.ts";
-import type { WalletUiBranding } from "./theme.ts";
 import type { AccountPickerProps } from "./types.ts";
-import { AccountAvatar } from "./wallet-icons.tsx";
-
 
 const short = (account: string): string =>
   account.length > 20 ? `${account.slice(0, 10)}…${account.slice(-6)}` : account;
 
+const TRIGGER_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
+  pill: "default",
+  rounded: "outline",
+  minimal: "ghost",
+};
+
 /**
- * Ecosystem-grade account button and connected-wallet popover over a
- * `WalletRegistry`: opens the `ConnectDialog` modal when disconnected; when
- * connected displays avatar, live balance, copyable address, account switcher,
- * Switch Wallet, and Disconnect.
+ * The account button over a `WalletRegistry`: it opens the `ConnectDialog`
+ * while nothing is connected, and a popover with the account, its balance,
+ * the wallet's other accounts, Switch wallet and Disconnect once something is.
  */
 export function AccountPicker(props: AccountPickerProps) {
   const [activeWallet, setActiveWallet] = createSignal(props.registry.active);
@@ -38,7 +44,6 @@ export function AccountPicker(props: AccountPickerProps) {
   const [network, setNetwork] = createSignal(props.registry.network);
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [internalConnectOpen, setInternalConnectOpen] = createSignal(false);
-  const [copiedAddr, setCopiedAddr] = createSignal<string | null>(null);
 
   function connectOpen(): boolean {
     return props.connectOpen ?? internalConnectOpen();
@@ -61,17 +66,13 @@ export function AccountPicker(props: AccountPickerProps) {
     return props.registry.onChange(sync);
   });
 
-  function choose(account: Account): void {
+  const keyOf = (a: Account): string => `${a.networkId}|${a.contract}|${a.accountName}`;
+
+  function choose(key: string): void {
+    const account = accounts().find((a) => keyOf(a) === key);
+    if (account === undefined) return;
     props.registry.selectAccount(account);
     setMenuOpen(false);
-  }
-
-  function copyAddress(accountName: string): void {
-    void navigator.clipboard?.writeText(accountName).catch(() => {});
-    setCopiedAddr(accountName);
-    setTimeout(() => {
-      if (copiedAddr() === accountName) setCopiedAddr(null);
-    }, 1500);
   }
 
   function switchWallet(): void {
@@ -90,18 +91,8 @@ export function AccountPicker(props: AccountPickerProps) {
     return current.label ?? short(current.accountName);
   }
 
-  function connectTriggerClass(): string {
-    const variant = props.branding?.triggerVariant ?? "pill";
-    if (variant === "rounded") return `${walletStyles.connectTrigger} ${walletStyles.connectTriggerRounded}`;
-    if (variant === "minimal") return `${walletStyles.connectTrigger} ${walletStyles.connectTriggerMinimal}`;
-    return walletStyles.connectTrigger;
-  }
-
-  function triggerClass(): string {
-    const variant = props.branding?.triggerVariant ?? "pill";
-    if (variant === "rounded") return `${walletStyles.pickerTrigger} ${walletStyles.pickerTriggerRounded}`;
-    if (variant === "minimal") return `${walletStyles.pickerTrigger} ${walletStyles.pickerTriggerMinimal}`;
-    return walletStyles.pickerTrigger;
+  function variant(): ButtonVariant {
+    return TRIGGER_VARIANTS[props.branding?.triggerVariant ?? "pill"] ?? "default";
   }
 
   return (
@@ -109,146 +100,90 @@ export function AccountPicker(props: AccountPickerProps) {
       <Show
         when={activeWallet() !== null}
         fallback={
-          <button
-            type="button"
-            part="trigger"
-            class={connectTriggerClass()}
-            onClick={() => setConnectOpen(true)}
-          >
-            <WalletIcon size={15} aria-hidden="true" />
-            <span>{props.branding?.connectLabel ?? "Connect wallet"}</span>
-          </button>
+          <Button variant={variant()} onPress={() => setConnectOpen(true)}>
+            <WalletIcon aria-hidden="true" />
+            {props.branding?.connectLabel ?? "Connect wallet"}
+          </Button>
         }
       >
         <Popover isOpen={menuOpen()} onOpenChange={setMenuOpen}>
-          <PopoverAnchor>
-            <button
-              type="button"
-              part="trigger"
-              class={triggerClass()}
-              onClick={() => setMenuOpen(!menuOpen())}
-            >
+          <PopoverTrigger>
+            <Button variant={variant()}>
               <Show when={props.branding?.showBalance !== false && props.balance}>
-                {(bal) => <span class={walletStyles.pickerBalChip}>{bal()}</span>}
+                {(bal) => <span>{bal()}</span>}
               </Show>
               <Show when={props.branding?.showAvatar !== false}>
-                <AccountAvatar seed={selected()?.accountName ?? label()} label={label()} size={20} />
+                <PersonAvatar person={{ name: label() }} size="sm" />
               </Show>
-              <span>{label()}</span>
-              <ChevronDown size={14} aria-hidden="true" />
-            </button>
-          </PopoverAnchor>
-          <PopoverContent
-            placement="bottom end"
-            class={walletStyles.pickerPopover}
-            aria-label="Connected wallet accounts"
-          >
-            <Stack gap={2.5}>
-              <div class={walletStyles.pickerHero}>
-                <span class={walletStyles.walletTileLeft}>
-                  <AccountAvatar seed={selected()?.accountName ?? label()} label={label()} size={32} />
-                  <span class={walletStyles.walletTileText}>
-                    <span class={walletStyles.walletTileName}>{label()}</span>
-                    <span class={walletStyles.walletTileSub} title={selected()?.accountName ?? ""}>
-                      {selected() ? short(selected()!.accountName) : (activeWallet()?.name ?? "Connected")}
-                    </span>
-                  </span>
-                </span>
-                <Stack gap={1}>
-                  <Badge variant="secondary">{network()?.networkId || props.networkId}</Badge>
-                  <Show when={selected()}>
-                    {(acct) => (
-                      <button
-                        type="button"
-                        aria-label={`Copy ${acct().accountName}`}
-                        title="Copy address"
-                        class={walletStyles.pickerIconBtn}
-                        onClick={() => copyAddress(acct().accountName)}
-                      >
-                        {copiedAddr() === acct().accountName ? <Check size={14} /> : <Copy size={14} />}
-                      </button>
-                    )}
-                  </Show>
-                </Stack>
-              </div>
-
-              <Show when={props.balance}>
-                {(bal) => (
-                  <div class={walletStyles.pickerBalanceRow}>
-                    <Text as="span" size="xs" color="muted">
-                      Balance
-                    </Text>
-                    <Text as="span" size="sm" weight="strong" numeric>
-                      {bal()}
-                    </Text>
-                  </div>
-                )}
-              </Show>
+              {label()}
+              <ChevronDown aria-hidden="true" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent placement="bottom end" aria-label="Connected wallet accounts">
+            <Stack gap={3}>
+              <DescriptionList
+                density="compact"
+                layout="stacked"
+                items={[
+                  {
+                    id: "account",
+                    term: "Account",
+                    details: (
+                      <Show when={selected()} fallback={activeWallet()?.name ?? "Connected"}>
+                        {(acct) => <HashDisplay value={acct().accountName} chars={8} copyLabel="Copy address" />}
+                      </Show>
+                    ),
+                  },
+                  {
+                    id: "network",
+                    term: "Network",
+                    details: <Badge variant="secondary">{network()?.networkId || props.networkId}</Badge>,
+                  },
+                  ...(props.balance !== undefined
+                    ? [{ id: "balance", term: "Balance", details: <Text numeric>{props.balance}</Text> }]
+                    : []),
+                ]}
+              />
 
               <Show when={accounts().length > 1}>
-                <Stack gap={1}>
-                  <span class={walletStyles.connectSectionLabel}>
-                    {`${activeWallet()?.name ?? "Wallet"} accounts`}
-                  </span>
-                  <div class={walletStyles.pickerAcctList} role="list" aria-label="Accounts">
-                    <For each={accounts()}>
-                      {(a) => {
-                        const isCurrent = () =>
-                          selected()?.accountName === a.accountName &&
-                          selected()?.networkId === a.networkId &&
-                          selected()?.contract === a.contract;
-                        return (
-                          <div role="listitem">
-                            <button
-                              type="button"
-                              class={
-                                isCurrent()
-                                  ? `${walletStyles.pickerAcctRow} ${walletStyles.pickerAcctRowActive}`
-                                  : walletStyles.pickerAcctRow
-                              }
-                              onClick={() => choose(a)}
-                            >
-                              <span class={walletStyles.walletTileLeft}>
-                                <AccountAvatar seed={a.accountName} label={a.label ?? a.accountName} size={24} />
-                                <span class={walletStyles.walletTileText}>
-                                  <span class={walletStyles.walletTileName}>
-                                    {a.label ?? short(a.accountName)}
-                                  </span>
-                                  <span class={walletStyles.walletTileSubMono} title={a.accountName}>
-                                    {short(a.accountName)}
-                                  </span>
-                                </span>
-                              </span>
-                              <Show when={isCurrent()}>
-                                <Check size={14} class={walletStyles.activeGlyph} aria-label="active" />
-                              </Show>
-                            </button>
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </div>
-                </Stack>
+                <List
+                  aria-label={`${activeWallet()?.name ?? "Wallet"} accounts`}
+                  items={accounts()}
+                  getKey={keyOf}
+                  getTextValue={(a) => a.label ?? a.accountName}
+                  selectionMode="single"
+                  selectionBehavior="replace"
+                  virtual={{ rowHeight: 44, height: "12rem" }}
+                  disallowEmptySelection
+                  selectedKeys={selected() === null ? [] : [keyOf(selected()!)]}
+                  onSelectionChange={(keys) => {
+                    if (keys === "all") return;
+                    const [key] = keys;
+                    if (key !== undefined) choose(String(key));
+                  }}
+                >
+                  {(a) => (
+                    <ListItem
+                      size="xs"
+                      title={a.label ?? short(a.accountName)}
+                      description={<Text as="span" size="xs" color="muted" mono>{short(a.accountName)}</Text>}
+                      media={<PersonAvatar person={{ name: a.label ?? a.accountName }} size="sm" />}
+                      mediaVariant="image"
+                    />
+                  )}
+                </List>
               </Show>
 
-              <div class={walletStyles.pickerFooter}>
-                <button
-                  type="button"
-                  class={walletStyles.pickerActionBtn}
-                  onClick={switchWallet}
-                >
-                  <ArrowLeftRight size={13} aria-hidden="true" />
-                  <span>Switch wallet</span>
-                </button>
-                <button
-                  type="button"
-                  class={`${walletStyles.pickerActionBtn} ${walletStyles.pickerActionGhost}`}
-                  onClick={() => void disconnect()}
-                >
-                  <LogOut size={13} aria-hidden="true" />
-                  <span>Disconnect</span>
-                </button>
-              </div>
+              <Stack gap={1}>
+                <Button variant="outline" size="sm" onPress={switchWallet}>
+                  <ArrowLeftRight aria-hidden="true" />
+                  Switch wallet
+                </Button>
+                <Button variant="ghost" size="sm" onPress={() => void disconnect()}>
+                  <LogOut aria-hidden="true" />
+                  Disconnect
+                </Button>
+              </Stack>
             </Stack>
           </PopoverContent>
         </Popover>

@@ -1,4 +1,5 @@
 import { ArcProvider } from "@barqjs/arc";
+import { enableShadowDOM } from "@barqjs/aria";
 import { withPortalTarget } from "@barqjs/aria/overlays";
 import { type Child, createEffect, createSignal } from "@barqjs/core";
 import { mirrorDocumentStyles } from "@barqjs/css";
@@ -69,6 +70,7 @@ export function mountInShadow<P extends { readonly theme?: ThemeInput }>(
   const doc = host.ownerDocument;
   if (created) doc.body.append(host);
 
+  enableShadowDOM();
   const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
 
   // The package's own build replaces this identifier with its compiled
