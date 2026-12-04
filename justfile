@@ -82,10 +82,11 @@ linux-bins:
 
 # The toolchain and dev-wallet build for wasm32 and their wasm tests pass in Node.
 wasm-check:
-  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm
-  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -- -D warnings
+  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -p kda-pact-zk-wasm
+  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -p kda-pact-zk-wasm -- -D warnings
   wasm-pack test --node crates/kda-pact-toolchain-wasm
   wasm-pack test --node crates/kda-pact-dev-wallet-wasm
+  wasm-pack test --node crates/kda-pact-zk-wasm
 
 tsc := env_var_or_default("TSC", "playground/node_modules/.bin/tsc")
 dylib := if os() == "macos" { "libkda_pact_runtime_node.dylib" } else if os() == "windows" { "kda_pact_runtime_node.dll" } else { "libkda_pact_runtime_node.so" }
