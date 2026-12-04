@@ -41,6 +41,19 @@ const SCRIPT = `
 const SENDER00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca";
 const SENDER00_SECRET = "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898";
 
+/** The KIP-15 request a wallet answers for `commands`. */
+function quicksignOf(commands) {
+  return JSON.stringify({
+    commandSigDatas: commands.map((c) => ({ cmd: c.cmd, sigs: c.sigs.map((s) => ({ pubKey: s.pubKey, sig: null })) })),
+  });
+}
+
+/** `commands` with the signatures of a wallet's KIP-15 `response` placed. */
+function signedBy(commands, response) {
+  const { responses } = JSON.parse(response);
+  return commands.map((c, i) => ({ ...c, sigs: responses[i].commandSigData.sigs }));
+}
+
 function scaffoldedProject() {
   const p = new tc.Playground();
   for (const file of tc.scaffold("todos")) {
@@ -189,19 +202,31 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     let signed = 0;
     while (!("done" in halt)) {
       assert.equal(halt.sign.chains.length, 2);
-      const review = wallet.review(halt.sign.request);
+      assert.equal(halt.sign.commands.length, 2);
+      const request = quicksignOf(halt.sign.commands);
+      const review = wallet.review(request);
       assert.equal(review.length, 2);
       assert.ok(review.every((r) => r.verdict === "silent"));
       signed += 1;
-      halt = p.deployAnswer(
+      const commands = signedBy(
+        halt.sign.commands,
         wallet.sign(
-          halt.sign.request,
+          request,
           review.map(() => true),
         ),
       );
+      halt = p.deployAnswer({ ok: true, commands });
     }
     assert.ok(signed > 0);
     assert.equal(halt.done.ok, true);
+
+    const declined = scaffoldedProject();
+    declined.devAccounts();
+    let refused = declined.deployBegin("");
+    while (!("done" in refused)) refused = declined.deployAnswer({ ok: false, error: "declined in the test" });
+    assert.equal(refused.done.ok, false);
+    assert.ok(refused.done.outcomes.some((o) => o.status === "failed" && o.detail.includes("declined in the test")));
+    declined.free();
 
     const baseReq = {
       chain: 0,
@@ -223,9 +248,16 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     const sim = p.call({ ...baseReq, mode: "simulate" });
     assert.equal(sim.shown.value, '"Write succeeded"');
     const built = p.call({ ...baseReq, mode: "build" });
-    const sent = p.submit(built.request, wallet.sign(built.request, [true]));
+    assert.equal(built.command.sigs[0].sig, null);
+    const [signedCommand] = signedBy([built.command], wallet.sign(quicksignOf([built.command]), [true]));
+    const forged = { ...signedCommand, cmd: signedCommand.cmd.replaceAll("sender01", "sender02") };
+    assert.throws(() => p.submit(built.command, forged), /hash|another command/);
+    assert.throws(() => p.submit(built.command, built.command), /did not sign/);
+    const sent = p.submit(built.command, signedCommand);
     assert.equal(sent.result.result.status, "success");
     assert.equal(sent.shown.gas, sim.shown.gas);
+    assert.equal(sent.shown.requestKey, sent.result.reqKey);
+    assert.equal(typeof sent.shown.blockHeight, "number");
 
     const polled = p.poll(0, [sent.result.reqKey]);
     assert.equal(polled[sent.result.reqKey].result.status, "success");
@@ -317,7 +349,7 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     assert.equal(setup.signers.testnet[0].public, SENDER00);
     assert.equal(setup.signers.testnet[0].error, null);
 
-    // surfaceFromSource + buildRemoteCall + verifyQuicksign + shownResult work without devnet.
+    // surfaceFromSource + buildRemoteCall + verifySigned + shownResult work without devnet.
     const surface = p.surfaceFromSource("free.demo", "hash123", remoteContract, null);
     assert.equal(surface.name, "free.demo");
     assert.ok(surface.defs.some((d) => d.name === "add" && d.kind === "defun"));
@@ -338,16 +370,18 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
       null,
     );
     assert.equal(built.call, "(free.demo.add 2 3)");
-    assert.equal(JSON.parse(JSON.parse(built.command).cmd).networkId, "testnet06");
+    assert.equal(JSON.parse(built.command.cmd).networkId, "testnet06");
+    assert.deepEqual(built.command.sigs, [{ pubKey: SENDER00, sig: null }]);
 
     const wallet = new dwNative.DevWallet("testnet06");
     wallet.allowNetwork("testnet06", true);
     const sealed = dwNative.sealKey("admin", SENDER00_SECRET, "pass");
     wallet.unlock(sealed, "pass");
-    const verified = p.verifyQuicksign(built.request, wallet.sign(built.request, [true]));
-    assert.equal(verified.chain, 0);
-    assert.ok(verified.hash.length > 0);
-    assert.ok(verified.command.includes('"sigs"'));
+    const [signedCall] = signedBy([built.command], wallet.sign(quicksignOf([built.command]), [true]));
+    const verified = p.verifySigned(built.command, signedCall);
+    assert.equal(verified.hash, built.command.hash);
+    assert.equal(verified.sigs[0].sig, signedCall.sigs[0].sig);
+    assert.throws(() => p.verifySigned(built.command, built.command), /did not sign/);
 
     const shown = p.shownResult(
       JSON.stringify({
@@ -368,6 +402,7 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     assert.ok("need" in halt);
     assert.equal(halt.need.kind, "local");
     assert.equal(halt.need.chain, 0);
+    assert.equal(JSON.parse(halt.need.command.cmd).networkId, "testnet06");
     p.free();
   });
 });

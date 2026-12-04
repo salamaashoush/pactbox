@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use kda_chainweb_sync::PollSchedule;
 use kda_pact_accounts::{Answer, Context, Flow, FundSource, Need, Outcome, Step, fund};
 use kda_pact_api::{
-  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, QuicksignDialect,
-  QuicksignOutcome, SigData, SubmitBatch, UserSig, quicksign_request, quicksign_response,
+  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, SigData, SubmitBatch,
+  UserSig,
 };
 use kda_pact_codegen::project::{ProjectError, generate};
 use kda_pact_crypto::PactHash;
@@ -18,8 +19,8 @@ use kda_pact_network::{ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining
 use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
   Chains, CodegenRuntime, DevAccount, Engine, Halt, Journal, Key, KeyRing, LocalNetwork, NetworkKind, Next, Plan,
-  PlanInput, PlanOptions, ProjectFiles, Record, Request, Response, Run, SignOutcome, SignerSource, TargetModules,
-  chain_modules, deploy_in_process, dev_accounts, plan_in_process,
+  PlanInput, PlanOptions, ProjectFiles, Record, Request, Response, Run, SignItem, SignOutcome, SignerSource,
+  TargetModules, chain_modules, deploy_in_process, dev_accounts, plan_in_process,
 };
 use kda_pact_repl::check::{self, DiagnosticKind, Severity};
 use kda_pact_repl::files::{Files, Memory};
@@ -31,8 +32,8 @@ use kda_pact_value::{ModuleName, NamespaceName, PactValue, PrimType, TableName, 
 use serde_json::{Value, json};
 
 use crate::js::{BindingError, Js, Result};
+use crate::runtime::{command_js, estimating_command, read_command};
 use crate::toolchain::json as js_json;
-use crate::wallet::asked_from_request;
 
 pub(crate) fn span_json(span: &Span) -> Value {
   json!({
@@ -173,15 +174,15 @@ impl Playground {
     self.deploy_step().map_err(BindingError::toolchain)
   }
 
-  /// A wallet's quicksign `response` to the deploy's last `sign`: each
-  /// signature verified against the text and key asked for before the
-  /// step goes on; a refusal fails the step with the wallet's reason.
+  /// A wallet's answer to the deploy's last `sign`: `{ ok: true, commands }`,
+  /// each signature verified against the command and key asked for before
+  /// the step goes on, or `{ ok: false, error }`, which fails the step with
+  /// the wallet's reason.
   ///
   /// # Errors
   ///
-  /// No deploy waiting for signatures, or invalid argument.
-  pub fn deploy_answer(&mut self, response: &Js) -> Result<Js> {
-    let response = response.text("response")?;
+  /// No deploy waiting for signatures.
+  pub fn deploy_answer(&mut self, answer: &Js) -> Result<Js> {
     let deploying = self
       .deploying
       .as_mut()
@@ -190,36 +191,7 @@ impl Playground {
       .asked
       .take()
       .ok_or_else(|| BindingError::toolchain("the deploy asked for no signatures"))?;
-    let datas: Vec<SigData> = asked.iter().map(|(d, _)| d.clone()).collect();
-    let signatures: Vec<std::result::Result<Vec<UserSig>, String>> = match quicksign_response(&datas, response) {
-      Err(e) => {
-        let reason = e.to_string();
-        asked.iter().map(|_| Err(reason.clone())).collect()
-      },
-      Ok(outcomes) => {
-        let mut outcomes = outcomes.into_iter();
-        asked
-          .iter()
-          .map(|(_, wanted)| match outcomes.next() {
-            Some(QuicksignOutcome::Signed(signed)) => wanted
-              .iter()
-              .map(|key| {
-                signed
-                  .sigs
-                  .iter()
-                  .find(|(k, _)| k == key)
-                  .and_then(|(_, s)| s.as_deref())
-                  .map(UserSig::parse)
-                  .ok_or_else(|| format!("the wallet did not sign for {key}"))
-              })
-              .collect(),
-            Some(QuicksignOutcome::Failure(reason)) => Err(reason),
-            Some(QuicksignOutcome::NoSig) | None => Err(format!("no wallet holds {}", wanted.join(", "))),
-          })
-          .collect()
-      },
-    };
-    deploying.run.answer(signatures);
+    deploying.run.answer(signatures(&asked, answer));
     self.deploy_step().map_err(BindingError::toolchain)
   }
 
@@ -301,9 +273,14 @@ impl Playground {
         .to_line(),
       );
     }
+    let schedule = match net.kind {
+      NetworkKind::Local(_) => PollSchedule::LOCAL,
+      NetworkKind::Remote(_) => PollSchedule::PUBLIC,
+    };
     self.remote_deploying = Some(RemoteDeploying {
       engine: Engine::new(plan, journal, dry_run, now),
       asked: None,
+      schedule,
     });
     self
       .remote_deploy_step(now, initial_records)
@@ -331,13 +308,8 @@ impl Playground {
         if val["ok"].as_bool().unwrap_or(false) {
           let text = val["result"]
             .as_str()
-            .ok_or_else(|| BindingError::value("answer.result: expected JSON string"))?;
-          let parsed = if Json::parse(text).is_some_and(|j| j.get("preflightResult").is_some()) {
-            CommandResult::from_preflight_json(text)
-          } else {
-            CommandResult::from_json(text)
-          }
-          .map_err(|e| BindingError::toolchain(e.to_string()))?;
+            .ok_or_else(|| BindingError::value("answer.result: expected a result's JSON"))?;
+          let parsed = CommandResult::from_json(text).map_err(|e| BindingError::toolchain(e.to_string()))?;
           Response::Local(Ok(Box::new(parsed)))
         } else {
           let err = val["error"].as_str().unwrap_or("local request failed").to_owned();
@@ -370,7 +342,7 @@ impl Playground {
             .map(|r| {
               let text = r
                 .as_str()
-                .ok_or_else(|| BindingError::value("answer.results: expected JSON string"))?;
+                .ok_or_else(|| BindingError::value("answer.results: expected a result's JSON"))?;
               CommandResult::from_json(text).map_err(|e| BindingError::toolchain(e.to_string()))
             })
             .collect::<Result<_>>()?;
@@ -385,10 +357,12 @@ impl Playground {
           .asked
           .take()
           .ok_or_else(|| BindingError::toolchain("the remote deploy asked for no signatures"))?;
-        let text = val["response"]
-          .as_str()
-          .ok_or_else(|| BindingError::value("answer.response: expected quicksign response string"))?;
-        Response::Signed(decode_remote_sign(&asked, text))
+        Response::Signed(
+          signatures(&asked, answer)
+            .into_iter()
+            .map(|r| r.map_or_else(SignOutcome::Failed, SignOutcome::Signed))
+            .collect(),
+        )
       },
       other => return Err(BindingError::value(format!("answer.kind: unknown kind {other:?}"))),
     };
@@ -417,8 +391,8 @@ impl Playground {
   }
 
   /// Builds a typed call against a remote module's source code for `network_id`,
-  /// returning `{ code, call, data, command, request }` without touching the
-  /// local devnet.
+  /// returning `{ code, call, data, command }`, the command unsigned, without
+  /// touching the local devnet.
   ///
   /// # Errors
   ///
@@ -440,8 +414,8 @@ impl Playground {
     build_remote_call_with(&req, module_code, network_id, now, &host).map_err(BindingError::toolchain)
   }
 
-  /// Formats a Chainweb `/local` or `/poll` `CommandResult` JSON string into
-  /// the inspector's `Shown` representation.
+  /// A command result's JSON (a runtime result's `json`) as the inspector
+  /// shows it.
   ///
   /// # Errors
   ///
@@ -456,43 +430,19 @@ impl Playground {
     Ok(js_json::from_value(&shown(&result)))
   }
 
-  /// Verifies a wallet's KIP-15 quicksign `response` against `request` and
-  /// returns `{ command, hash, chain }` ready to POST to `/send`.
+  /// `signed`, what a wallet returned for `command`, once it is that
+  /// command and every signer's signature verifies.
   ///
   /// # Errors
   ///
-  /// Invalid signature, wallet refusal, or malformed command.
+  /// Another command, a signature that does not verify, or a signer
+  /// without one.
   #[expect(
     clippy::unused_self,
     reason = "for_each_toolchain! invokes Playground methods with &mut self"
   )]
-  pub fn verify_quicksign(&mut self, request: &Js, response: &Js) -> Result<Js> {
-    let request = request.text("request")?;
-    let response = response.text("response")?;
-    let asked = asked_from_request(request).map_err(BindingError::toolchain)?;
-    let [outcome] = quicksign_response(&asked, response)
-      .map_err(|e| BindingError::toolchain(e.to_string()))?
-      .try_into()
-      .map_err(|_| BindingError::toolchain("verifyQuicksign expects one command"))?;
-    let signed = match outcome {
-      QuicksignOutcome::Signed(signed) => signed,
-      QuicksignOutcome::Failure(reason) => {
-        return Err(BindingError::toolchain(format!("the wallet did not sign: {reason}")));
-      },
-      QuicksignOutcome::NoSig => return Err(BindingError::toolchain("the wallet holds none of the command's keys")),
-    };
-    let command = signed.command().map_err(BindingError::toolchain)?;
-    let payload = Payload::from_json(&command.cmd).map_err(|e| BindingError::toolchain(e.to_string()))?;
-    let chain = payload
-      .meta
-      .chain_id
-      .parse::<u32>()
-      .map_err(|e| BindingError::toolchain(e.to_string()))?;
-    Ok(js_json::from_value(&json!({
-      "command": command.to_json(),
-      "hash": command.hash.to_text(),
-      "chain": chain,
-    })))
+  pub fn verify_signed(&mut self, command: &Js, signed: &Js) -> Result<Js> {
+    Ok(command_js(&verified(command, signed)?))
   }
 
   /// The in-process network's development accounts, as `pact dev` prints
@@ -794,18 +744,18 @@ impl Playground {
     Ok(js_json::from_value(&json!({ "requestKeys": encoded })))
   }
 
-  /// Sends a command a wallet signed: `request` is the quicksign request
-  /// a `build` call made, `response` the wallet's answer to it. Every
-  /// signature is verified against the text asked for before the command
-  /// goes to `/send`; a block is mined and its result polled.
+  /// Sends a command a wallet signed: `command` is what a `build` call
+  /// made, `signed` the wallet's answer to it. The answer must be that
+  /// command with every signature verified before it goes to `/send`; a
+  /// block is mined and its result polled.
   ///
   /// # Errors
   ///
-  /// Invalid signature, wallet refusal, or execution failure.
-  pub fn submit(&mut self, request: &Js, response: &Js) -> Result<Js> {
-    let request = request.text("request")?;
-    let response = response.text("response")?;
-    let result = self.submit_signed(request, response).map_err(BindingError::toolchain)?;
+  /// Another command, a signature that does not verify, a signer without
+  /// one, or execution failure.
+  pub fn submit(&mut self, command: &Js, signed: &Js) -> Result<Js> {
+    let signed = verified(command, signed)?.command().map_err(BindingError::toolchain)?;
+    let result = self.submit_signed(&signed).map_err(BindingError::toolchain)?;
     let result_json: Value = serde_json::from_str(&result.to_json()).unwrap_or(Value::Null);
     Ok(js_json::from_value(
       &json!({ "result": result_json, "shown": shown(&result) }),
@@ -1227,10 +1177,12 @@ impl Playground {
     let text = request.to_string();
     if mode == "build" {
       let (_, _, unsigned) = self.prepare(&text)?;
-      let request = quicksign_request(std::slice::from_ref(&unsigned), QuicksignDialect::Kip15)?;
-      return Ok(js_json::from_value(
-        &json!({ "code": code, "call": call, "data": data, "request": request }),
-      ));
+      return Ok(Js::object([
+        ("code", Js::String(code)),
+        ("call", Js::String(call)),
+        ("data", js_json::from_value(&Value::Object(data))),
+        ("command", command_js(&unsigned)),
+      ]));
     }
     let result = match mode {
       "read" => self.run_local(&text, false)?,
@@ -1248,21 +1200,14 @@ impl Playground {
   }
 
   /// `/local` of `request`, signatures unchecked. A preflight carries a
-  /// placeholder signature per signer: the network charges gas for the
-  /// signatures' bytes, so the estimate is the signed command's.
+  /// placeholder signature per signer, so its gas is the signed command's.
   fn run_local(&mut self, request: &str, preflight: bool) -> std::result::Result<CommandResult, String> {
     let (devnet, chain, unsigned) = self.prepare(request)?;
-    let cmd = unsigned.cmd.ok_or("the request built no command")?;
-    let sigs = if preflight {
-      unsigned
-        .sigs
-        .iter()
-        .map(|_| UserSig::Ed25519("0".repeat(128)))
-        .collect()
+    let command = if preflight {
+      estimating_command(&unsigned)
     } else {
-      Vec::new()
+      Command::new(unsigned.cmd.ok_or("the request built no command")?, Vec::new())
     };
-    let command = Command::new(cmd, sigs);
     let result = devnet
       .network
       .local(
@@ -1281,20 +1226,8 @@ impl Playground {
     }
   }
 
-  /// `/send` of a command a wallet signed, once every signature verifies;
-  /// a block mined, and its result polled.
-  fn submit_signed(&mut self, request: &str, response: &str) -> std::result::Result<CommandResult, String> {
-    let asked = asked_from_request(request)?;
-    let [outcome] = quicksign_response(&asked, response)
-      .map_err(|e| e.to_string())?
-      .try_into()
-      .map_err(|_| "a submit sends one command".to_owned())?;
-    let signed = match outcome {
-      QuicksignOutcome::Signed(signed) => signed,
-      QuicksignOutcome::Failure(reason) => return Err(format!("the wallet did not sign: {reason}")),
-      QuicksignOutcome::NoSig => return Err("the wallet holds none of the command's keys".to_owned()),
-    };
-    let command = signed.command()?;
+  /// `/send` of a signed command; a block mined, and its result polled.
+  fn submit_signed(&mut self, command: &Command) -> std::result::Result<CommandResult, String> {
     let payload = Payload::from_json(&command.cmd).map_err(|e| e.to_string())?;
     let chain = payload
       .meta
@@ -1305,7 +1238,7 @@ impl Playground {
     let devnet = self.network()?;
     let keys = devnet
       .network
-      .submit_batch(chain, std::slice::from_ref(&command))
+      .submit_batch(chain, std::slice::from_ref(command))
       .map_err(|e| e.to_string())?;
     devnet.network.mine().map_err(|e| e.to_string())?;
     keys
@@ -1552,27 +1485,12 @@ impl Playground {
     });
     match halt {
       Halt::Sign { step, items } => {
-        let mut asked = Vec::with_capacity(items.len());
-        let mut datas = Vec::with_capacity(items.len());
-        let mut chains = Vec::with_capacity(items.len());
-        let mut keys = Vec::new();
-        for item in items {
-          let data = SigData::unsigned(item.payload)?;
-          for key in &item.keys {
-            if !keys.contains(key) {
-              keys.push(key.clone());
-            }
-          }
-          chains.push(item.chain.0);
-          datas.push(data.clone());
-          asked.push((data, item.keys));
-        }
-        let request = quicksign_request(&datas, QuicksignDialect::Kip15)?;
+        let (asked, sign) = sign_request(step, items)?;
         deploying.asked = Some(asked);
-        Ok(js_json::from_value(&json!({
-          "progress": steps,
-          "sign": { "step": step, "chains": chains, "keys": keys, "request": request },
-        })))
+        Ok(Js::object([
+          ("progress", js_json::from_value(&Value::from(steps))),
+          ("sign", Js::Object(sign)),
+        ]))
       },
       Halt::Done(report) => {
         let finished = self.deploying.take().ok_or("no deploy is in progress")?;
@@ -1615,48 +1533,35 @@ impl Playground {
             chain,
             command,
             preflight,
-          } => json!({
-            "kind": "local",
-            "chain": chain.0,
-            "command": command.to_json(),
-            "preflight": preflight,
-          }),
-          Request::Send { chain, command } => json!({
-            "kind": "send",
-            "chain": chain.0,
-            "command": command.to_json(),
-          }),
-          Request::Poll { chain, keys, attempt } => json!({
-            "kind": "poll",
-            "chain": chain.0,
-            "keys": keys.into_iter().map(PactHash::to_text).collect::<Vec<_>>(),
-            "attempt": attempt,
-          }),
+          } => Js::object([
+            ("kind", Js::string("local")),
+            ("chain", Js::count(u64::from(chain.0))),
+            ("command", command_of(&command)?),
+            ("preflight", Js::Bool(preflight)),
+          ]),
+          Request::Send { chain, command } => Js::object([
+            ("kind", Js::string("send")),
+            ("chain", Js::count(u64::from(chain.0))),
+            ("command", command_of(&command)?),
+          ]),
+          Request::Poll { chain, keys, attempt } => Js::object([
+            ("kind", Js::string("poll")),
+            ("chain", Js::count(u64::from(chain.0))),
+            (
+              "keys",
+              Js::Array(keys.into_iter().map(|k| Js::String(k.to_text())).collect()),
+            ),
+            (
+              "waitMs",
+              Js::count(deploying.schedule.wait(attempt, 0, None).unwrap_or(0)),
+            ),
+          ]),
           Request::Sign { step, items } => {
-            let mut asked = Vec::with_capacity(items.len());
-            let mut datas = Vec::with_capacity(items.len());
-            let mut chains = Vec::with_capacity(items.len());
-            let mut keys = Vec::new();
-            for item in items {
-              let data = SigData::unsigned(item.payload)?;
-              for key in &item.keys {
-                if !keys.contains(key) {
-                  keys.push(key.clone());
-                }
-              }
-              chains.push(item.chain.0);
-              datas.push(data.clone());
-              asked.push((data, item.keys));
-            }
-            let request = quicksign_request(&datas, QuicksignDialect::Kip15)?;
+            let (asked, sign) = sign_request(step, items)?;
             deploying.asked = Some(asked);
-            json!({
-              "kind": "sign",
-              "step": step,
-              "chains": chains,
-              "keys": keys,
-              "request": request,
-            })
+            let mut fields = vec![("kind".to_owned(), Js::string("sign"))];
+            fields.extend(sign);
+            Js::Object(fields)
           },
           Request::Collect { step, .. } => {
             self.remote_deploying = None;
@@ -1665,52 +1570,123 @@ impl Playground {
             ));
           },
         };
-        Ok(js_json::from_value(&json!({
-          "records": records_out,
-          "progress": steps,
-          "need": need,
-        })))
+        Ok(Js::object([
+          ("records", Js::Array(records_out.into_iter().map(Js::String).collect())),
+          ("progress", js_json::from_value(&Value::from(steps))),
+          ("need", need),
+        ]))
       },
     }
   }
 }
 
-fn decode_remote_sign(asked: &[(SigData, Vec<String>)], text: &str) -> Vec<SignOutcome> {
-  let datas: Vec<SigData> = asked.iter().map(|(d, _)| d.clone()).collect();
-  match quicksign_response(&datas, text) {
-    Err(e) => {
-      let reason = e.to_string();
-      asked.iter().map(|_| SignOutcome::Failed(reason.clone())).collect()
+/// The unsigned command of each chain a step signs on, as a wallet is
+/// asked for them (`step`, `chains`, `keys` and `commands`), and what each
+/// must come back signed by.
+fn sign_request(step: String, items: Vec<SignItem>) -> std::result::Result<(Asked, Vec<(String, Js)>), String> {
+  let mut asked = Vec::with_capacity(items.len());
+  let mut chains = Vec::with_capacity(items.len());
+  let mut commands = Vec::with_capacity(items.len());
+  let mut keys = Vec::new();
+  for item in items {
+    let data = SigData::unsigned(item.payload)?;
+    for key in &item.keys {
+      if !keys.contains(key) {
+        keys.push(key.clone());
+      }
+    }
+    chains.push(Js::count(u64::from(item.chain.0)));
+    commands.push(command_js(&data));
+    asked.push((data, item.keys));
+  }
+  Ok((
+    asked,
+    vec![
+      ("step".to_owned(), Js::String(step)),
+      ("chains".to_owned(), Js::Array(chains)),
+      ("keys".to_owned(), Js::Array(keys.into_iter().map(Js::String).collect())),
+      ("commands".to_owned(), Js::Array(commands)),
+    ],
+  ))
+}
+
+/// A wallet's answer to a `sign_request`, `{ ok: true, commands }` or
+/// `{ ok: false, error }`: for each command asked, the wanted keys'
+/// signatures, each verified against that command, or why there are none.
+fn signatures(asked: &Asked, answer: &Js) -> Vec<std::result::Result<Vec<UserSig>, String>> {
+  let refused = |reason: String| -> Vec<std::result::Result<Vec<UserSig>, String>> {
+    asked.iter().map(|_| Err(reason.clone())).collect()
+  };
+  if !matches!(answer.get("ok"), Js::Bool(true)) {
+    return refused(
+      answer
+        .get("error")
+        .as_str()
+        .unwrap_or("the wallet did not sign")
+        .to_owned(),
+    );
+  }
+  let returned = match answer.get("commands").items("answer.commands") {
+    Ok(list) if list.len() == asked.len() => list,
+    Ok(list) => {
+      return refused(format!(
+        "the wallet returned {} commands for {} asked",
+        list.len(),
+        asked.len()
+      ));
     },
-    Ok(qs) => {
-      let mut qs = qs.into_iter();
-      asked
+    Err(e) => return refused(e.message),
+  };
+  asked
+    .iter()
+    .zip(returned)
+    .enumerate()
+    .map(|(i, ((data, wanted), command))| {
+      let signed = read_command(command, &format!("answer.commands.{i}")).map_err(|e| e.message)?;
+      if signed.cmd != data.cmd {
+        return Err(format!("the wallet returned another command for {i}"));
+      }
+      wanted
         .iter()
-        .map(|(_, wanted)| match qs.next() {
-          Some(QuicksignOutcome::Signed(signed)) => {
-            let collected: std::result::Result<Vec<UserSig>, String> = wanted
-              .iter()
-              .map(|key| {
-                signed
-                  .sigs
-                  .iter()
-                  .find(|(k, _)| k == key)
-                  .and_then(|(_, s)| s.as_deref())
-                  .map(UserSig::parse)
-                  .ok_or_else(|| format!("the wallet did not sign for {key}"))
-              })
-              .collect();
-            match collected {
-              Ok(sigs) => SignOutcome::Signed(sigs),
-              Err(e) => SignOutcome::Failed(e),
-            }
-          },
-          Some(QuicksignOutcome::Failure(reason)) => SignOutcome::Failed(reason),
-          Some(QuicksignOutcome::NoSig) | None => SignOutcome::Failed(format!("no wallet holds {}", wanted.join(", "))),
+        .map(|key| {
+          signed
+            .sigs
+            .iter()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, s)| s.as_deref())
+            .map(UserSig::parse)
+            .ok_or_else(|| format!("the wallet did not sign for {key}"))
         })
         .collect()
-    },
+    })
+    .collect()
+}
+
+/// `signed` read as the command `command` with every signature verified
+/// and none missing.
+fn verified(command: &Js, signed: &Js) -> Result<SigData> {
+  let asked = read_command(command, "command")?;
+  let signed = read_command(signed, "signed")?;
+  if signed.cmd != asked.cmd {
+    return Err(BindingError::toolchain("the wallet returned another command"));
   }
+  if let Some((key, _)) = signed.sigs.iter().find(|(_, s)| s.is_none()) {
+    return Err(BindingError::toolchain(format!("the wallet did not sign for {key}")));
+  }
+  Ok(signed)
+}
+
+/// A command as JavaScript holds one, each signature beside its signer's
+/// key.
+fn command_of(command: &Command) -> std::result::Result<Js, String> {
+  let mut data = SigData::unsigned(command.cmd.clone())?;
+  for ((_, slot), sig) in data.sigs.iter_mut().zip(&command.sigs) {
+    *slot = Some(match sig {
+      UserSig::Ed25519(hex) => hex.clone(),
+      UserSig::WebAuthn(assertion) => assertion.to_json(),
+    });
+  }
+  Ok(command_js(&data))
 }
 
 fn time_from_ms(value: &Js, path: &str) -> Result<Time> {
@@ -1832,25 +1808,12 @@ fn build_remote_call_with(
     let data = SigData::from_yaml(&api_req.unsigned_sig_data(nowhere, now).map_err(|e| e.to_string())?)?;
     SigData::unsigned(data.cmd.ok_or("the request built no command")?)?
   };
-  let cmd_text = unsigned.cmd.clone().ok_or("the request built no command")?;
-  let sigs = if mode == "simulate" {
-    unsigned
-      .sigs
-      .iter()
-      .map(|_| UserSig::Ed25519("0".repeat(128)))
-      .collect()
-  } else {
-    Vec::new()
-  };
-  let command = Command::new(cmd_text, sigs);
-  let qs_request = quicksign_request(std::slice::from_ref(&unsigned), QuicksignDialect::Kip15)?;
-  Ok(js_json::from_value(&json!({
-    "code": code,
-    "call": call,
-    "data": data,
-    "command": command.to_json(),
-    "request": qs_request,
-  })))
+  Ok(Js::object([
+    ("code", Js::String(code)),
+    ("call", Js::String(call)),
+    ("data", js_json::from_value(&Value::Object(data))),
+    ("command", command_js(&unsigned)),
+  ]))
 }
 
 fn remote_key_ring(
@@ -1932,17 +1895,21 @@ struct Devnet {
 }
 
 /// A deploy a wallet signs, waiting for its next signatures.
+/// Each chain's signature data of the last `sign` batch, and the keys it
+/// wants, in the order the step wants them.
+type Asked = Vec<(SigData, Vec<String>)>;
+
 struct Deploying {
   run: Run,
-  /// Each chain's signature data of the last `sign` batch, and the keys it
-  /// wants, in the order the step wants them.
-  asked: Option<Vec<(SigData, Vec<String>)>>,
+  asked: Option<Asked>,
 }
 
 /// A remote deploy driven sans-I/O by browser fetch and wallets.
 struct RemoteDeploying {
   engine: Engine,
-  asked: Option<Vec<(SigData, Vec<String>)>>,
+  asked: Option<Asked>,
+  /// How long the browser waits before each poll.
+  schedule: PollSchedule,
 }
 
 /// The manifest's first local network: its name, its definition and its
@@ -2447,7 +2414,8 @@ fn json_of(value: &PactValue) -> std::result::Result<Value, String> {
   serde_json::from_str(&value.to_stable_json()).map_err(|e| e.to_string())
 }
 
-/// A result as Pact shows it: the value or the error, and each event.
+/// A result as Pact shows it: the value or the error, each event, and
+/// where it landed.
 fn shown(result: &CommandResult) -> Value {
   let (value, inspect, error) = match &result.result {
     PactResult::Success(v) => (Some(v.render_show()), Some(inspected(v)), None),
@@ -2464,7 +2432,19 @@ fn shown(result: &CommandResult) -> Value {
       })
     })
     .collect();
-  json!({ "value": value, "inspected": inspect, "error": error, "events": events, "gas": result.gas })
+  let block_height = result.meta_data.as_ref().and_then(|m| match m.get("blockHeight") {
+    Some(Json::Number(n)) => n.parse::<u64>().ok(),
+    _ => None,
+  });
+  json!({
+    "value": value,
+    "inspected": inspect,
+    "error": error,
+    "events": events,
+    "gas": result.gas,
+    "requestKey": result.req_key.to_text(),
+    "blockHeight": block_height,
+  })
 }
 
 /// `ns.name` or `name` as a module's name.
@@ -2565,5 +2545,99 @@ fn capability_meta(meta: &CapabilityMeta) -> Option<String> {
       Some(manager) => format!("@managed {param} {manager}"),
       None => format!("@managed {param}"),
     }),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::runtime::{build_command, sign_with_key};
+
+  const SECRET: [u8; 32] = [3; 32];
+
+  fn command(code: &str) -> Js {
+    let public = kda_pact_crypto::encode_base16(&kda_pact_crypto::ed25519_public_key(&SECRET));
+    build_command(
+      &Js::object([
+        ("networkId", Js::string("development")),
+        ("code", Js::string(code)),
+        (
+          "signers",
+          Js::Array(vec![Js::object([
+            ("publicKey", Js::string(public)),
+            ("caps", Js::Array(Vec::new())),
+          ])]),
+        ),
+        ("meta", Js::object([("chainId", Js::string("0"))])),
+      ]),
+      &Js::Number(0.0),
+    )
+    .unwrap()
+  }
+
+  fn asked(commands: &[&Js]) -> Asked {
+    commands
+      .iter()
+      .map(|c| {
+        let data = read_command(c, "c").unwrap();
+        let keys = data.sigs.iter().map(|(k, _)| k.clone()).collect();
+        (data, keys)
+      })
+      .collect()
+  }
+
+  fn answer(commands: Vec<Js>) -> Js {
+    Js::object([("ok", Js::Bool(true)), ("commands", Js::Array(commands))])
+  }
+
+  #[test]
+  fn a_wallets_commands_give_each_step_its_verified_signatures() {
+    let (one, two) = (command("(+ 1 2)"), command("(+ 3 4)"));
+    let asked = asked(&[&one, &two]);
+    let secret = Js::String(kda_pact_crypto::encode_base16(&SECRET));
+    let (signed_one, signed_two) = (
+      sign_with_key(&one, &secret).unwrap(),
+      sign_with_key(&two, &secret).unwrap(),
+    );
+
+    let got = signatures(&asked, &answer(vec![signed_one.clone(), signed_two.clone()]));
+    assert!(got.iter().all(|r| r.as_ref().is_ok_and(|s| s.len() == 1)), "{got:?}");
+
+    let swapped = signatures(&asked, &answer(vec![signed_two, signed_one.clone()]));
+    assert!(
+      swapped
+        .iter()
+        .all(|r| r.as_ref().is_err_and(|e| e.contains("another command")))
+    );
+
+    let unsigned = signatures(&asked, &answer(vec![signed_one.clone(), two.clone()]));
+    assert!(unsigned[0].is_ok());
+    assert!(unsigned[1].as_ref().is_err_and(|e| e.contains("did not sign")));
+
+    let short = signatures(&asked, &answer(vec![signed_one]));
+    assert!(
+      short
+        .iter()
+        .all(|r| r.as_ref().is_err_and(|e| e.contains("1 commands for 2")))
+    );
+
+    let refused = Js::object([("ok", Js::Bool(false)), ("error", Js::string("declined"))]);
+    assert!(
+      signatures(&asked, &refused)
+        .iter()
+        .all(|r| r.as_ref().is_err_and(|e| e == "declined"))
+    );
+  }
+
+  #[test]
+  fn a_signed_command_reads_back_with_its_signers_keys() {
+    let signed = sign_with_key(
+      &command("(+ 1 2)"),
+      &Js::String(kda_pact_crypto::encode_base16(&SECRET)),
+    )
+    .unwrap();
+    let data = read_command(&signed, "signed").unwrap();
+    let js = command_of(&data.command().unwrap()).unwrap();
+    assert_eq!(js, signed);
   }
 }

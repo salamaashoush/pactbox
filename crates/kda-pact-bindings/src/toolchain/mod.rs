@@ -335,7 +335,7 @@ macro_rules! for_each_toolchain {
             files "files" () -> "readonly string[]";
             deploy "deploy" (network "string") -> "DeployReport";
             deploy_begin "deployBegin" (network "string") -> "DeployHalt";
-            deploy_answer "deployAnswer" (response "string") -> "DeployHalt";
+            deploy_answer "deployAnswer" (answer "SignAnswer") -> "DeployHalt";
             deploy_setup "deploySetup" () -> "DeploySetup";
             set_signer_keys "setSignerKeys" (keys "Readonly<Record<string, string>>") -> "void";
             remote_deploy_begin "remoteDeployBegin" (network "string", journal "string", genesis "string", dry_run "boolean", now_ms "number") -> "RemoteDeployHalt";
@@ -343,7 +343,7 @@ macro_rules! for_each_toolchain {
             surface_from_source "surfaceFromSource" (name "string", hash "string", code "string", deps "Readonly<Record<string, string>> | null") -> "Surface";
             build_remote_call "buildRemoteCall" (request "CallRequest", code "string", network_id "string", now_ms "number", deps "Readonly<Record<string, string>> | null") -> "RemoteCallBuilt";
             shown_result "shownResult" (result_json "string") -> "Shown";
-            verify_quicksign "verifyQuicksign" (request "string", response "string") -> "VerifiedCommand";
+            verify_signed "verifySigned" (command "UnsignedCommand", signed "UnsignedCommand") -> "UnsignedCommand";
             dev_accounts "devAccounts" () -> "DevNetwork";
             plan "plan" (network "string") -> "DeployReport";
             reset_network "resetNetwork" () -> "void";
@@ -352,7 +352,7 @@ macro_rules! for_each_toolchain {
             local "local" (request "string", preflight "boolean") -> "Record<string, unknown>";
             local_raw "localRaw" (chain "number", body "string", preflight "boolean", skip_signatures "boolean") -> "Record<string, unknown>";
             send_raw "sendRaw" (chain "number", body "string") -> "Record<string, unknown>";
-            submit "submit" (request "string", response "string") -> "SubmitAnswer";
+            submit "submit" (command "UnsignedCommand", signed "UnsignedCommand") -> "SubmitAnswer";
             call "call" (request "CallRequest") -> "CallResult";
             fund "fund" (chain "number", account "string", public_key "string", amount "string") -> "SubmitAnswer";
             poll "poll" (chain "number", keys "readonly string[]") -> "Record<string, unknown>";
@@ -385,6 +385,13 @@ macro_rules! for_each_toolchain {
 /// The shapes of the toolchain surface's values, as its declarations name
 /// them.
 pub const SHAPES: &[Shape] = &[
+  crate::runtime::SIGNATURE_ENTRY,
+  crate::runtime::UNSIGNED_COMMAND,
+  Alias {
+    name: "SignAnswer",
+    doc: "A wallet's answer to a deploy's `sign`: the commands it signed, in the order asked, or why it did not.",
+    ty: "{ readonly ok: true; readonly commands: readonly UnsignedCommand[] } | { readonly ok: false; readonly error: string }",
+  },
   Interface {
     name: "Position",
     doc: "Zero-based line and column in a source file.",
@@ -530,7 +537,7 @@ pub const SHAPES: &[Shape] = &[
   Alias {
     name: "DeployHalt",
     doc: "",
-    ty: "{ readonly progress: readonly StepProgress[]; readonly sign: { readonly step: string; readonly chains: readonly number[]; readonly keys: readonly string[]; readonly request: string } } | { readonly progress: readonly StepProgress[]; readonly done: DeployReport }",
+    ty: "{ readonly progress: readonly StepProgress[]; readonly sign: { readonly step: string; readonly chains: readonly number[]; readonly keys: readonly string[]; readonly commands: readonly UnsignedCommand[] } } | { readonly progress: readonly StepProgress[]; readonly done: DeployReport }",
   },
   Interface {
     name: "DeploySetup",
@@ -551,7 +558,7 @@ pub const SHAPES: &[Shape] = &[
   Alias {
     name: "RemoteDeployNeed",
     doc: "What the sans-I/O remote deploy engine asks the browser driver to perform.",
-    ty: "{ readonly kind: \"local\"; readonly chain: number; readonly command: string; readonly preflight: boolean } | { readonly kind: \"send\"; readonly chain: number; readonly command: string } | { readonly kind: \"poll\"; readonly chain: number; readonly keys: readonly string[]; readonly attempt: number } | { readonly kind: \"sign\"; readonly step: string; readonly chains: readonly number[]; readonly keys: readonly string[]; readonly request: string }",
+    ty: "{ readonly kind: \"local\"; readonly chain: number; readonly command: UnsignedCommand; readonly preflight: boolean } | { readonly kind: \"send\"; readonly chain: number; readonly command: UnsignedCommand } | { readonly kind: \"poll\"; readonly chain: number; readonly keys: readonly string[]; readonly waitMs: number } | { readonly kind: \"sign\"; readonly step: string; readonly chains: readonly number[]; readonly keys: readonly string[]; readonly commands: readonly UnsignedCommand[] }",
   },
   Alias {
     name: "RemoteDeployHalt",
@@ -561,7 +568,7 @@ pub const SHAPES: &[Shape] = &[
   Alias {
     name: "RemoteDeployAnswer",
     doc: "The browser driver's answer to a `RemoteDeployNeed`.",
-    ty: "{ readonly kind: \"local\"; readonly ok: true; readonly result: string } | { readonly kind: \"local\"; readonly ok: false; readonly error: string } | { readonly kind: \"send\"; readonly ok: true; readonly keys: readonly string[] } | { readonly kind: \"send\"; readonly ok: false; readonly error: string } | { readonly kind: \"poll\"; readonly ok: true; readonly results: readonly string[] } | { readonly kind: \"poll\"; readonly ok: false; readonly error: string } | { readonly kind: \"sign\"; readonly response: string }",
+    ty: "{ readonly kind: \"local\"; readonly ok: true; readonly result: string } | { readonly kind: \"local\"; readonly ok: false; readonly error: string } | { readonly kind: \"send\"; readonly ok: true; readonly keys: readonly string[] } | { readonly kind: \"send\"; readonly ok: false; readonly error: string } | { readonly kind: \"poll\"; readonly ok: true; readonly results: readonly string[] } | { readonly kind: \"poll\"; readonly ok: false; readonly error: string } | { readonly kind: \"sign\"; readonly ok: true; readonly commands: readonly UnsignedCommand[] } | { readonly kind: \"sign\"; readonly ok: false; readonly error: string }",
   },
   Interface {
     name: "RemoteCallBuilt",
@@ -570,17 +577,7 @@ pub const SHAPES: &[Shape] = &[
       ("code", "string", false),
       ("call", "string", false),
       ("data", "Record<string, unknown>", false),
-      ("command", "string", false),
-      ("request", "string", false),
-    ],
-  },
-  Interface {
-    name: "VerifiedCommand",
-    doc: "A signed command whose KIP-15 quicksign signatures were verified in Rust.",
-    fields: &[
-      ("command", "string", false),
-      ("hash", "string", false),
-      ("chain", "number", false),
+      ("command", "UnsignedCommand", false),
     ],
   },
   Interface {
@@ -620,6 +617,8 @@ pub const SHAPES: &[Shape] = &[
         false,
       ),
       ("gas", "number", false),
+      ("requestKey", "string", false),
+      ("blockHeight", "number | null", false),
     ],
   },
   Interface {
@@ -650,7 +649,7 @@ pub const SHAPES: &[Shape] = &[
   Alias {
     name: "CallResult",
     doc: "",
-    ty: "{ readonly code: string; readonly call: string; readonly data: Record<string, unknown>; readonly request: string } | { readonly code: string; readonly call: string; readonly data: Record<string, unknown>; readonly result: Record<string, unknown>; readonly shown: Shown }",
+    ty: "{ readonly code: string; readonly call: string; readonly data: Record<string, unknown>; readonly command: UnsignedCommand } | { readonly code: string; readonly call: string; readonly data: Record<string, unknown>; readonly result: Record<string, unknown>; readonly shown: Shown }",
   },
   Interface {
     name: "ModuleList",

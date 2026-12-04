@@ -26,11 +26,12 @@ import type {
   ScaffoldFile,
   ScaffoldOptions,
   Shown,
+  SignAnswer,
   SubmitAnswer,
   Surface,
   TableRows,
   TestUnit,
-  VerifiedCommand,
+  UnsignedCommand,
 } from "./native.js";
 
 export {
@@ -72,6 +73,8 @@ export type {
   ScaffoldFile,
   ScaffoldOptions,
   Shown,
+  SignAnswer,
+  SignatureEntry,
   SourceSpan,
   StepProgress,
   SubmitAnswer,
@@ -80,7 +83,7 @@ export type {
   TableRows,
   TestResult,
   TestUnit,
-  VerifiedCommand,
+  UnsignedCommand,
 } from "./native.js";
 
 /** A workspace of in-memory files with a REPL, checker, in-process network, deploy engine and codegen. */
@@ -122,8 +125,8 @@ export class Playground {
     return guarded(() => this.#inner.deployBegin(network));
   }
 
-  deployAnswer(response: string): DeployHalt {
-    return guarded(() => this.#inner.deployAnswer(response));
+  deployAnswer(answer: SignAnswer): DeployHalt {
+    return guarded(() => this.#inner.deployAnswer(answer));
   }
 
   deploySetup(): DeploySetup {
@@ -171,8 +174,8 @@ export class Playground {
     return guarded(() => this.#inner.shownResult(resultJson));
   }
 
-  verifyQuicksign(request: string, response: string): VerifiedCommand {
-    return guarded(() => this.#inner.verifyQuicksign(request, response));
+  verifySigned(command: UnsignedCommand, signed: UnsignedCommand): UnsignedCommand {
+    return guarded(() => this.#inner.verifySigned(command, signed));
   }
 
   devAccounts(): DevNetwork {
@@ -207,8 +210,8 @@ export class Playground {
     return guarded(() => this.#inner.sendRaw(chain, body));
   }
 
-  submit(request: string, response: string): SubmitAnswer {
-    return guarded(() => this.#inner.submit(request, response));
+  submit(command: UnsignedCommand, signed: UnsignedCommand): SubmitAnswer {
+    return guarded(() => this.#inner.submit(command, signed));
   }
 
   call(request: CallRequest): CallResult {

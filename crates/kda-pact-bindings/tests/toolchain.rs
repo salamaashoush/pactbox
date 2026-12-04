@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod tests {
   use kda_pact_bindings::Js;
+  use kda_pact_bindings::runtime::{quicksign_request, quicksign_response};
   use kda_pact_bindings::toolchain::{
     LanguageServer, Playground, format, keygen, list_tests, networks, outline, scaffold, sum_decimals,
   };
@@ -96,12 +97,35 @@ mod tests {
     wallet
   }
 
+  /// The KIP-15 request a wallet answers for `commands`, as text.
+  fn quicksign_of(commands: &Js) -> String {
+    js_to_json(&quicksign_request(commands, &s("kip15")).unwrap()).to_string()
+  }
+
+  /// `commands` as `wallet` signs them, every one approved.
+  fn signed_by(wallet: &mut DevWallet, commands: &Js) -> Js {
+    let request = s(&quicksign_of(commands));
+    let count = js_to_json(commands).as_array().unwrap().len();
+    let response = wallet.sign(&request, &Js::Array(vec![Js::Bool(true); count])).unwrap();
+    let outcomes = js_to_json(&quicksign_response(commands, &response).unwrap());
+    Js::Array(
+      outcomes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| json_to_js(&o["command"]))
+        .collect(),
+    )
+  }
+
   fn send_through_wallet(p: &mut Playground, request: &Value) -> Value {
-    let built = js_to_json(&p.call(&json_to_js(request)).unwrap());
-    let quicksign = built["request"].as_str().unwrap().to_owned();
+    let built = p.call(&json_to_js(request)).unwrap();
+    let command = built.get("command").clone();
     let mut wallet = dev_wallet(p);
-    let signed = wallet.sign(&s(&quicksign), &Js::Array(vec![Js::Bool(true)])).unwrap();
-    js_to_json(&p.submit(&s(&quicksign), &signed).unwrap())
+    let Js::Array(signed) = signed_by(&mut wallet, &Js::Array(vec![command.clone()])) else {
+      unreachable!()
+    };
+    js_to_json(&p.submit(&command, &signed[0]).unwrap())
   }
 
   #[test]
@@ -335,16 +359,15 @@ mod tests {
       if !halt["done"].is_null() {
         break halt["done"].clone();
       }
-      let request = halt["sign"]["request"].as_str().unwrap().to_owned();
+      let commands = json_to_js(&halt["sign"]["commands"]);
       let chains = halt["sign"]["chains"].as_array().unwrap();
       assert_eq!(chains.len(), 2, "{halt}");
-      let review = js_to_json(&wallet.review(&s(&request)).unwrap());
+      let review = js_to_json(&wallet.review(&s(&quicksign_of(&commands))).unwrap());
       let reviews = review.as_array().unwrap();
       assert_eq!(reviews.len(), 2, "{review}");
       assert!(reviews.iter().all(|r| r["verdict"] == "silent"), "{review}");
       signed += 1;
-      let approved = Js::Array(vec![Js::Bool(true); reviews.len()]);
-      let answer = wallet.sign(&s(&request), &approved).unwrap();
+      let answer = Js::object([("ok", Js::Bool(true)), ("commands", signed_by(&mut wallet, &commands))]);
       halt = js_to_json(&p.deploy_answer(&answer).unwrap());
     };
     assert!(signed > 0);
