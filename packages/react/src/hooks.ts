@@ -17,7 +17,6 @@ import {
   type LocalOptions,
   type Result,
   type UnsignedCommand,
-  exec,
   isSigned,
 } from "@pact-toolbox/wasm";
 
@@ -251,20 +250,6 @@ export interface UseBalanceResult {
   readonly refetch: () => Promise<void>;
 }
 
-function extractDecimalString(raw: unknown): string | null {
-  if (raw === null || raw === undefined) return null;
-  const val =
-    typeof raw === "object" && raw !== null
-      ? "decimal" in raw
-        ? (raw as { decimal: unknown }).decimal
-        : "value" in raw
-          ? (raw as { value: unknown }).value
-          : raw
-      : raw;
-  const text = String(val);
-  return text.length > 0 ? text : null;
-}
-
 function formatKdaBalance(raw: string | null): string | null {
   if (raw === null) return null;
   const trimmed = raw.trim();
@@ -279,12 +264,12 @@ function formatKdaBalance(raw: string | null): string | null {
 }
 
 /**
- * Queries `(coin.get-balance <account>)` on `chainId` and automatically
- * refreshes when the active account changes, a transaction succeeds, or
+ * Reads an account's coin balance on `chainId` through the runtime's
+ * `accounts`, and refreshes when the active account changes, a transaction succeeds, or
  * contracts redeploy.
  */
 export function useBalance(options: UseBalanceOptions = {}): UseBalanceResult {
-  const { client, network, chainId: defaultChainId, chainRevision } = usePact();
+  const { accounts, chainId: defaultChainId, chainRevision } = usePact();
   const { address } = useAccount();
 
   const targetAccount = options.account !== undefined ? options.account : address;
@@ -307,18 +292,9 @@ export function useBalance(options: UseBalanceOptions = {}): UseBalanceResult {
     setIsLoading(true);
     setError(null);
     try {
-      const cmd = exec('(coin.get-balance (read-msg "account"))')
-        .data("account", targetAccount)
-        .meta({ chainId, sender: targetAccount })
-        .build(network);
-      const res = await client.local(cmd, { preflight: false, signatureVerification: false });
+      const [row] = await accounts.details(targetAccount, [chainId]);
       if (seq !== seqRef.current) return;
-      if (res.result.status === "success") {
-        setBalance(extractDecimalString(res.result.data));
-      } else {
-        // Account not yet created in coin-table -> null balance without surfacing a hard error.
-        setBalance(null);
-      }
+      setBalance(row?.details?.balance ?? null);
     } catch (err) {
       if (seq !== seqRef.current) return;
       setError(err instanceof Error ? err : new Error(String(err)));
@@ -326,7 +302,7 @@ export function useBalance(options: UseBalanceOptions = {}): UseBalanceResult {
     } finally {
       if (seq === seqRef.current) setIsLoading(false);
     }
-  }, [enabled, targetAccount, chainId, network, client]);
+  }, [enabled, targetAccount, chainId, accounts]);
 
   useEffect(() => {
     void refetch();

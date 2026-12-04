@@ -21,15 +21,18 @@ import type {
   WalletUiTheme,
 } from "@pact-toolbox/wallet-ui";
 import {
+  type Accounts,
   type Client,
   type Fetch,
   type Network,
+  accounts as accountsOn,
   createClient,
 } from "@pact-toolbox/wasm";
 
 export interface PactContextValue {
   readonly network: Network;
   readonly client: Client;
+  readonly accounts: Accounts;
   readonly registry: WalletRegistry;
   readonly chainId: string;
   readonly theme?: WalletUiTheme | WalletThemePresetName;
@@ -118,6 +121,11 @@ export function PactProvider(props: PactProviderProps): ReactElement {
     return createClient(network, customFetch !== undefined ? { fetch: customFetch } : undefined);
   }, [providedClient, network, customFetch]);
 
+  const accounts = useMemo(
+    () => accountsOn(network, customFetch !== undefined ? { fetch: customFetch } : {}),
+    [network, customFetch],
+  );
+
   useEffect(() => {
     if (providedClient !== undefined) return;
     return () => {
@@ -141,6 +149,7 @@ export function PactProvider(props: PactProviderProps): ReactElement {
     () => ({
       network,
       client,
+      accounts,
       registry,
       chainId,
       ...(theme !== undefined ? { theme } : {}),
@@ -148,7 +157,7 @@ export function PactProvider(props: PactProviderProps): ReactElement {
       chainRevision,
       notifyChainMutated,
     }),
-    [network, client, registry, chainId, theme, branding, chainRevision, notifyChainMutated],
+    [network, client, accounts, registry, chainId, theme, branding, chainRevision, notifyChainMutated],
   );
 
   return createElement(PactContext.Provider, { value }, children);

@@ -125,7 +125,7 @@ export interface ConnectButtonRenderProps {
 export interface ConnectButtonProps {
   readonly networkId?: string;
   readonly chainId?: string | number;
-  /** Pass `false` to disable automatic `coin.get-balance` fetching for the trigger pill. */
+  /** Pass `false` to disable automatic balance fetching for the trigger pill. */
   readonly showBalance?: boolean;
   readonly pairingUri?: string | null;
   readonly connectOpen?: boolean;
