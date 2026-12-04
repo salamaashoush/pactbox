@@ -6,38 +6,40 @@ import {
   DataTable,
   type DataTableColumn,
   type DescriptionItem,
-  DescriptionList,
   EmptyState,
-  Heading,
   IconButton,
   Inline,
   Input,
-  List,
-  ListItem,
-  ResponsiveTabs,
+  type InspectedValue,
   StatusIcon,
   Text,
   type TreeNode,
   TreeView,
+  ValueInspector,
 } from "@barqjs/arc";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
+import {
+  Pane,
+  type SymbolMember,
+  SymbolPage,
+  type SymbolSection,
+} from "@barqjs/arc-workbench";
+import { MonacoDiff, MonacoEditor, type MonacoLanguageClient, type monaco } from "@barqjs/arc-monaco";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "@barqjs/core";
 import { Box } from "@barqjs/lucide/icons/box";
 import { Braces } from "@barqjs/lucide/icons/braces";
 import { Component } from "@barqjs/lucide/icons/component";
+import { EyeOff } from "@barqjs/lucide/icons/eye-off";
+import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { Hash } from "@barqjs/lucide/icons/hash";
 import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
+import { SquareArrowOutUpRight } from "@barqjs/lucide/icons/square-arrow-out-up-right";
 import { SquareFunction } from "@barqjs/lucide/icons/square-function";
 import { Table } from "@barqjs/lucide/icons/table";
 import { Workflow } from "@barqjs/lucide/icons/workflow";
 import { Zap } from "@barqjs/lucide/icons/zap";
-import { MonacoDiff, MonacoEditor, type MonacoLanguageClient, type monaco } from "@barqjs/arc-monaco";
-import { PaneHeader } from "@barqjs/arc-workbench";
 import { place } from "@barqjs/arc/style";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "@barqjs/core";
-import { EyeOff } from "@barqjs/lucide/icons/eye-off";
-import { FileCode } from "@barqjs/lucide/icons/file-code";
-import { SquareArrowOutUpRight } from "@barqjs/lucide/icons/square-arrow-out-up-right";
 import { NativeSelect, NativeSelectOption } from "@barqjs/ui/native-select";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
 
 import { outcomeLook } from "../pact/deploy.ts";
 import { type DefGroup, GROUP_LABELS, capabilityKind, groupOf, literal } from "../pact/modules.ts";
@@ -51,7 +53,6 @@ import type {
   TableRows,
 } from "../pact/protocol.ts";
 import { CallForm, type CallFormProps, type OfferedCap } from "./CallForm.tsx";
-import { shell } from "../shell.ts";
 import type { Described } from "./ModulesView.tsx";
 
 /** What the workspace holds of a module: the file that defines it and its text. */
@@ -98,7 +99,7 @@ export interface ModulePageProps {
   /** Moves whenever the network changes: a deploy, a send, a reset. */
   version: number;
   onOpenModule: (name: string) => void;
-  /** Optional chain switcher to open this same module on another deployed chain. */
+  /** Opens this same module on another chain it is deployed on. */
   onOpenChain?: (chain: number) => void;
   accounts: readonly DevAccount[];
   account: string | undefined;
@@ -113,32 +114,34 @@ export interface ModulePageProps {
 /** A symbol of the language server's outline of a document. */
 type DocumentSymbol = NonNullable<ReturnType<MonacoLanguageClient["symbols"]>>[number];
 
-type Section = "code" | "overview" | DefGroup | "compare";
-
 const PAGE = 20;
 
-interface Row {
-  key: string;
-  values: Record<string, string>;
-}
+const GROUPS: readonly DefGroup[] = [
+  "functions",
+  "capabilities",
+  "pacts",
+  "tables",
+  "schemas",
+  "constants",
+];
 
-/** Why a read failed: the chain's message, or the request's. */
-function failureOf(result: ChainResult): string {
-  if ("error" in result && typeof result.error === "string") return result.error;
-  const outcome = (result as Record<string, unknown>).result as
-    { error?: { message?: string } } | undefined;
-  return outcome?.error?.message ?? "The read failed.";
-}
-
+/** What a read answered, when it succeeded. */
 function success(result: ChainResult): unknown {
   if ("error" in result) return undefined;
   const outcome = result.result as { status?: string; data?: unknown } | undefined;
   return outcome?.status === "success" ? outcome.data : undefined;
 }
 
+interface Watched {
+  code: string;
+  value: string | null;
+  error: string | null;
+}
+
 /**
- * A module as a chain holds it: its facts, its members by kind with their
- * declared and inferred types, its tables' rows, and how the workspace's
+ * A module as a chain holds it, on `SymbolPage`: its facts, its code with
+ * an outline, its members by kind with their declared and inferred types, a
+ * call form beside each function, its tables' rows, and how the workspace's
  * copy differs.
  */
 export function ModulePage(props: ModulePageProps) {
@@ -146,28 +149,25 @@ export function ModulePage(props: ModulePageProps) {
   const [failure, setFailure] = createSignal<string | undefined>();
   const [hashes, setHashes] = createSignal<ReadonlyMap<number, string | undefined>>(new Map());
   const [keyset, setKeyset] = createSignal<string | undefined>();
-  const [section, setSection] = createSignal<Section>("code");
+  const [section, setSection] = createSignal("code");
+  const [member, setMember] = createSignal<string | undefined>();
   const [code, setCode] = createSignal<string | undefined>();
   const [manualTick, setManualTick] = createSignal(0);
-  const [totalTableRows, setTotalTableRows] = createSignal<number | null>(null);
-  const [lastSyncedAt, setLastSyncedAt] = createSignal<string>("");
+  const [tableRows, setTableRows] = createSignal<ReadonlyMap<string, number>>(new Map());
+  const [readAt, setReadAt] = createSignal("");
   const effectiveVersion = () => props.version + manualTick();
-  /** The function whose call form is shown, in the Functions and Pacts tabs. */
-  const [chosen, setChosen] = createSignal<string | undefined>();
   /** A recorded call the chosen function's form starts from. */
   const [initial, setInitial] = createSignal<{ request: CallRequest; at: number } | undefined>();
   /** Reads rerun after every change to the network, by function. */
   const [watches, setWatches] = createSignal<ReadonlyMap<string, CallRequest>>(new Map());
-  const [watched, setWatched] = createSignal<
-    ReadonlyMap<string, { code: string; value: string | null; error: string | null }>
-  >(new Map());
+  const [watched, setWatched] = createSignal<ReadonlyMap<string, Watched>>(new Map());
 
   /** Shows a recorded call's function with its form filled as the call was. */
   function refill(rerun: { request: CallRequest; at: number }, found: Described | undefined): void {
     const def = found?.defs.find((d) => d.name === rerun.request.function);
     if (def === undefined) return;
     setInitial(rerun);
-    setChosen(def.name);
+    setMember(def.name);
     setSection(groupOf(def));
   }
 
@@ -221,6 +221,7 @@ export function ModulePage(props: ModulePageProps) {
       ? own
       : [{ name: "coin.GAS", params: [], docs: "Pays for the transaction's gas" }, ...own];
   }
+
   let view: monaco.editor.IStandaloneCodeEditor | undefined;
   /** A line to show once the code's editor is up. */
   let pending: { line: number; name?: string } | undefined;
@@ -241,7 +242,12 @@ export function ModulePage(props: ModulePageProps) {
     const column = name === undefined ? -1 : text.indexOf(name);
     const startCol = column === -1 ? 1 : column + 1;
     const endCol = column === -1 ? 1 : startCol + (name?.length ?? 0);
-    const range = { startLineNumber: lineNum, startColumn: startCol, endLineNumber: lineNum, endColumn: endCol };
+    const range = {
+      startLineNumber: lineNum,
+      startColumn: startCol,
+      endLineNumber: lineNum,
+      endColumn: endCol,
+    };
     editor.setSelection(range);
     editor.revealRangeInCenterIfOutsideViewport(range);
     editor.focus();
@@ -257,54 +263,46 @@ export function ModulePage(props: ModulePageProps) {
   );
 
   let loadEpoch = 0;
-  let lastModuleIdentity = "";
+  let lastModule = "";
   createEffect(
     () => [props.chain, props.name, effectiveVersion()] as const,
     ([chain, name]) => {
       const epoch = ++loadEpoch;
       const identity = `${String(chain)}/${name}`;
-      const isInitialForModule = identity !== lastModuleIdentity;
-      lastModuleIdentity = identity;
+      const first = identity !== lastModule;
+      lastModule = identity;
       setFailure(undefined);
       void (async () => {
         const found = await props.surface(chain, name);
         if (epoch !== loadEpoch) return;
         if (found === undefined) setFailure(`Chain ${String(chain)} has no module ${name}.`);
         setSurface(found);
-        const latestCode = await props.code(chain, name);
+        const latest = await props.code(chain, name);
         if (epoch !== loadEpoch) return;
-        setCode(latestCode);
-        // Only jump to focus/rerun on initial load of this module — never yank
-        // the user away from Tables or Functions when a new transaction mines!
-        if (isInitialForModule) {
-          const wanted = untrack(() => props.focus);
-          const focus = found?.defs.find((d) => d.name === wanted);
+        setCode(latest);
+        // A transaction mined while the page is open must not move the reader.
+        if (first) {
+          const focus = found?.defs.find((d) => d.name === untrack(() => props.focus));
           const rerun = untrack(() => props.rerun);
           if (focus !== undefined) jump(focus.line, focus.name);
           else if (rerun !== undefined) refill(rerun, found);
         }
-        // Keep a live total row count across all tables so the Tables tab badge updates on every tx.
-        const tableDefs = (found?.defs ?? []).filter((d) => groupOf(d) === "tables");
-        if (tableDefs.length > 0) {
-          const counts = await Promise.all(
-            tableDefs.map(async (t) => {
-              const res = await props.rows(chain, name, t.name, 0, 1);
-              return "error" in res ? null : res.total;
-            }),
-          );
-          if (epoch !== loadEpoch) return;
-          const valid = counts.filter((c): c is number => c !== null);
-          setTotalTableRows(valid.length > 0 ? valid.reduce((a, b) => a + b, 0) : null);
-        } else {
-          setTotalTableRows(null);
-        }
-        const chainList = untrack(() => props.chains);
-        const hashPairs = await Promise.all(
-          chainList.map(async (at) => [at, await props.hash(at, name)] as const),
+        const tables = (found?.defs ?? []).filter((d) => groupOf(d) === "tables");
+        const counts = await Promise.all(
+          tables.map(async (t) => {
+            const res = await props.rows(chain, name, t.name, 0, 1);
+            return [t.name, "error" in res ? undefined : res.total] as const;
+          }),
         );
-        const next = new Map<number, string | undefined>(hashPairs);
         if (epoch !== loadEpoch) return;
-        setHashes(next);
+        setTableRows(
+          new Map(counts.flatMap(([table, total]) => (total === undefined ? [] : [[table, total]]))),
+        );
+        const hashPairs = await Promise.all(
+          untrack(() => props.chains).map(async (at) => [at, await props.hash(at, name)] as const),
+        );
+        if (epoch !== loadEpoch) return;
+        setHashes(new Map(hashPairs));
         const governance = found?.governance;
         if (governance !== null && governance !== undefined && "keyset" in governance) {
           const keys = success(
@@ -316,7 +314,7 @@ export function ModulePage(props: ModulePageProps) {
             set?.keys === undefined ? undefined : `${set.pred ?? ""} of ${set.keys.join(", ")}`,
           );
         }
-        setLastSyncedAt(new Date().toLocaleTimeString());
+        setReadAt(new Date().toLocaleTimeString());
       })();
     },
   );
@@ -325,31 +323,7 @@ export function ModulePage(props: ModulePageProps) {
     return (surface()?.defs ?? []).filter((d) => groupOf(d) === group);
   }
 
-  const groups: DefGroup[] = [
-    "functions",
-    "capabilities",
-    "pacts",
-    "tables",
-    "schemas",
-    "constants",
-  ];
-
-  function tabs() {
-    return [
-      { id: "code", label: "Code" },
-      { id: "overview", label: "Overview" },
-      ...groups
-        .filter((g) => defs(g).length > 0)
-        .map((g) => ({
-          id: g,
-          label: GROUP_LABELS[g],
-          count: g === "tables" && totalTableRows() !== null ? totalTableRows()! : defs(g).length,
-        })),
-      { id: "compare", label: "Compare" },
-    ];
-  }
-
-  function chainsText(): DescriptionItem["details"] {
+  function chainsText() {
     const own = hashes().get(props.chain);
     return (
       <Inline gap={2}>
@@ -374,7 +348,23 @@ export function ModulePage(props: ModulePageProps) {
     );
   }
 
-  function overview(found: Described): DescriptionItem[] {
+  function links(names: readonly string[]) {
+    return (
+      <Inline gap={1}>
+        <For each={[...names]}>
+          {(name) => (
+            <Button size="sm" variant="link" onPress={() => props.onOpenModule(name)}>
+              {name}
+            </Button>
+          )}
+        </For>
+      </Inline>
+    );
+  }
+
+  const facts = createMemo((): DescriptionItem[] => {
+    const found = surface();
+    if (found === undefined) return [];
     const governance = found.governance;
     const items: DescriptionItem[] = [
       {
@@ -410,292 +400,197 @@ export function ModulePage(props: ModulePageProps) {
       });
     }
     return items;
-  }
+  });
 
-  function links(names: readonly string[]) {
+  const pinned = createMemo((): DescriptionItem[] =>
+    [...watched()].map(([name, w]) => ({
+      id: name,
+      term: <Code>{w.code}</Code>,
+      details:
+        w.error === null ? (
+          <Code>{w.value ?? ""}</Code>
+        ) : (
+          <Text as="span" size="xs" color="danger">
+            {w.error}
+          </Text>
+        ),
+      action: (
+        <IconButton
+          label={`Stop watching ${name}`}
+          size="sm"
+          variant="ghost"
+          onPress={() => watch(name, watches().get(name) as CallRequest)}
+        >
+          <EyeOff />
+        </IconButton>
+      ),
+    })),
+  );
+
+  function showInCode(d: SurfaceDef) {
     return (
-      <Inline gap={1}>
-        <For each={[...names]}>
-          {(name) => (
-            <Button size="sm" variant="link" onPress={() => props.onOpenModule(name)}>
-              {name}
-            </Button>
-          )}
-        </For>
-      </Inline>
+      <IconButton label={`Show ${d.name} in the code`} size="sm" onPress={() => jump(d.line, d.name)}>
+        <FileCode />
+      </IconButton>
     );
   }
 
-  /** A function list beside the chosen function's call form. */
-  function callable(group: DefGroup) {
-    const current = (): SurfaceDef | undefined => {
-      const all = defs(group);
-      return all.find((d) => d.name === chosen()) ?? all[0];
-    };
-    return (
-      <ResizablePanelGroup orientation="horizontal" autoSaveId="pact-playground-module-call">
-        <ResizablePanel id="module-call-list" defaultSize={36} minSize="12rem">
-          <div class={shell.view}>
-            <div class={shell.scroll}>{members(group, () => current()?.name)}</div>
-          </div>
-        </ResizablePanel>
-        <ResizableHandle />
-        <ResizablePanel id="module-call-form" defaultSize={64} minSize="18rem">
-          <div class={shell.view}>
-            <div class={shell.scroll}>
-              <For
-                each={current() === undefined ? [] : [current()]}
-                keyed={(d) => `${d?.name ?? ""}@${String(initial()?.at ?? 0)}`}
-              >
-                {(def) => (
-                  <Show when={def()}>
-                    {(d) => (
-                      <CallForm
-                        chain={props.chain}
-                        module={props.name}
-                        def={d()}
-                        caps={offeredCaps()}
-                        accounts={props.accounts}
-                        account={props.account}
-                        initial={
-                          untrack(initial)?.request.function === d().name
-                            ? untrack(initial)?.request
-                            : undefined
-                        }
-                        watched={watches().has(d().name)}
-                        call={props.call}
-                        onWatch={(request) => watch(d().name, request)}
-                        onShowTransaction={props.onShowTransaction}
-                        onShowInCode={() => jump(d().line, d().name)}
-                      />
-                    )}
-                  </Show>
-                )}
-              </For>
-            </div>
-          </div>
-        </ResizablePanel>
-      </ResizablePanelGroup>
-    );
+  function members(group: DefGroup): SymbolMember[] {
+    return defs(group).map((d) => ({
+      id: d.name,
+      name: d.name,
+      signature: d.head,
+      ...(d.inferred !== null && d.kind !== "defschema" ? { detail: `inferred ${d.inferred}` } : {}),
+      ...(d.docs === null ? {} : { doc: d.docs }),
+      ...(group === "capabilities" ? { badges: [capabilityKind(d)] } : {}),
+      ...(group === "tables" && tableRows().has(d.name)
+        ? { badges: [`${String(tableRows().get(d.name))} rows`] }
+        : {}),
+      actions: group === "functions" || group === "pacts" ? undefined : showInCode(d),
+      ...(group === "functions" || group === "pacts"
+        ? { body: () => callForm(d) }
+        : group === "tables"
+          ? {
+              body: () => (
+                <TableRows
+                  chain={props.chain}
+                  module={props.name}
+                  table={d}
+                  schemas={defs("schemas")}
+                  version={effectiveVersion()}
+                  rows={props.rows}
+                  onRefresh={() => setManualTick((n) => n + 1)}
+                />
+              ),
+            }
+          : {}),
+    }));
   }
 
-  function members(group: DefGroup, selected?: () => string | undefined) {
-    const choosing = group === "functions" || group === "pacts";
+  /** A function's call form, filled again when a recorded call of it asks. */
+  function callForm(d: SurfaceDef) {
     return (
-      <List
-        aria-label={GROUP_LABELS[group]}
-        items={defs(group)}
-        getKey={(d: SurfaceDef) => d.name}
-        getTextValue={(d: SurfaceDef) => d.name}
-        selectionMode={choosing ? "single" : "none"}
-        disallowEmptySelection={choosing}
-        selectedKeys={[selected?.()].filter((k) => k !== undefined)}
-        onSelectionChange={(keys) => {
-          if (keys === "all") return;
-          const key = [...keys][0];
-          if (key !== undefined) {
-            setInitial(undefined);
-            setChosen(String(key));
-          }
-        }}
-        divided
-      >
-        {(d: SurfaceDef) => (
-          <ListItem
-            size="sm"
-            title={<Code>{d.name}</Code>}
-            description={
-              <span>
-                <Text as="span" size="xs" mono>
-                  {d.head}
-                </Text>
-                <Show when={d.inferred !== null && d.kind !== "defschema"}>
-                  <Text as="span" size="xs" color="muted" mono>
-                    {` inferred ${d.inferred ?? ""}`}
-                  </Text>
-                </Show>
-                <Show when={d.docs}>
-                  {(docs) => (
-                    <Text as="span" size="xs" color="muted">
-                      {` ${docs()}`}
-                    </Text>
-                  )}
-                </Show>
-              </span>
+      <For each={[initial()?.at ?? 0]} keyed>
+        {() => (
+          <CallForm
+            chain={props.chain}
+            module={props.name}
+            def={d}
+            caps={offeredCaps()}
+            accounts={props.accounts}
+            account={props.account}
+            initial={
+              untrack(initial)?.request.function === d.name ? untrack(initial)?.request : undefined
             }
-            meta={group === "capabilities" ? capabilityKind(d) : undefined}
-            actions={
-              <IconButton
-                label={`Show ${d.name} in the code`}
-                size="sm"
-                onPress={() => jump(d.line, d.name)}
-              >
-                <FileCode />
-              </IconButton>
-            }
+            watched={watches().has(d.name)}
+            call={props.call}
+            onWatch={(request) => watch(d.name, request)}
+            onShowTransaction={props.onShowTransaction}
+            onShowInCode={() => jump(d.line, d.name)}
           />
         )}
-      </List>
+      </For>
     );
   }
+
+  const sections = createMemo((): SymbolSection[] => [
+      {
+        id: "code",
+        label: "Code",
+        content: () => (
+          <CodeView
+            code={code()}
+            name={props.name}
+            uri={props.uri}
+            lsp={props.lsp}
+            symbols={props.symbols}
+            onEditor={(given) => {
+              view = given;
+              if (pending !== undefined) {
+                const { line, name } = pending;
+                pending = undefined;
+                reveal(given, line, name);
+              }
+              return () => {
+                view = undefined;
+              };
+            }}
+            onJump={(line, name) => jump(line, name)}
+          />
+        ),
+      },
+      ...GROUPS.filter((g) => defs(g).length > 0).map(
+        (g): SymbolSection => ({ id: g, label: GROUP_LABELS[g], members: members(g) }),
+      ),
+      {
+        id: "compare",
+        label: "Compare",
+        content: () => (
+          <Compare {...props} version={effectiveVersion()} shown={section() === "compare"} />
+        ),
+      },
+  ]);
 
   return (
-    <div class={shell.view}>
-      <div class={shell.section}>
-        <Inline gap={2} justify="between">
-          <Inline gap={2}>
-            <Heading level={2} size="sm">
-              {props.name}
-            </Heading>
-            <Badge variant="secondary">
-              {`${surface()?.interface === true ? "Interface" : "Module"} · Chain ${String(props.chain)}`}
-            </Badge>
-            <Show when={lastSyncedAt() !== ""}>
-              <Text as="span" size="xs" color="muted" numeric title={`Live-synced at ${lastSyncedAt()}`}>
-                {`Live · ${lastSyncedAt()}`}
-              </Text>
-            </Show>
-          </Inline>
-          <Inline gap={1}>
-            <Show when={props.onOpenChain !== undefined && [...hashes().values()].filter(Boolean).length > 1}>
-              <NativeSelect
-                aria-label="Inspect module on chain"
-                size="sm"
-                value={String(props.chain)}
-                onChange={(e: Event) => props.onOpenChain?.(Number((e.currentTarget as HTMLSelectElement).value))}
-              >
-                <For each={[...hashes()].filter(([, h]) => h !== undefined)}>
-                  {([at]) => (
-                    <NativeSelectOption value={String(at)}>{`Chain ${String(at)}`}</NativeSelectOption>
-                  )}
-                </For>
-              </NativeSelect>
-            </Show>
-            <IconButton
-              label="Refresh contract state"
-              size="sm"
-              onPress={() => setManualTick((n) => n + 1)}
-            >
-              <RefreshCw />
-            </IconButton>
-            <IconButton
-              label="Open in an editor tab"
-              size="sm"
-              onPress={() => props.onOpenSource(undefined)}
-            >
-              <SquareArrowOutUpRight />
-            </IconButton>
-            <CopyButton value={props.name} label="Copy name" size="sm" variant="ghost">
-              Copy name
-            </CopyButton>
-          </Inline>
-        </Inline>
-        <Show when={watched().size > 0}>
-          <DescriptionList
-            aria-label="Watched reads"
-            density="compact"
-            items={[...watched()].map(([name, w]) => ({
-              id: name,
-              term: <Code>{w.code}</Code>,
-              details:
-                w.error === null ? (
-                  <Code>{w.value ?? ""}</Code>
-                ) : (
-                  <Text as="span" size="xs" color="danger">
-                    {w.error}
-                  </Text>
-                ),
-              action: (
-                <IconButton
-                  label={`Stop watching ${name}`}
-                  size="sm"
-                  variant="ghost"
-                  onPress={() => watch(name, watches().get(name) as CallRequest)}
-                >
-                  <EyeOff />
-                </IconButton>
-              ),
-            }))}
-          />
-        </Show>
-      </div>
-      <Show
-        when={surface()}
-        fallback={
-          <div class={place.padded}>
-            <EmptyState
-              placement="section"
-              heading={failure() === undefined ? "Reading the module" : "No such module"}
-              description={failure() ?? "Its code, types and tables come from the chain."}
-            />
-          </div>
-        }
-      >
-        {(found) => (
-          <ResponsiveTabs
-            aria-label={`${props.name} sections`}
-            fill
-            keepMounted
-            selectedKey={section()}
-            onSelectionChange={(id) => setSection(id as Section)}
-            items={tabs()}
+    <SymbolPage
+      title={props.name}
+      badges={[surface()?.interface === true ? "Interface" : "Module", `Chain ${String(props.chain)}`]}
+      meta={readAt() === "" ? undefined : `Read at ${readAt()}`}
+      actions={
+        <>
+          <Show
+            when={
+              props.onOpenChain !== undefined && [...hashes().values()].filter(Boolean).length > 1
+            }
           >
-            {(tab) => (
-              <div class={shell.scroll}>
-                {tab.id === "code" ? (
-                  <CodeView
-                    code={code()}
-                    name={props.name}
-                    uri={props.uri}
-                    lsp={props.lsp}
-                    symbols={props.symbols}
-                    onEditor={(given) => {
-                      view = given;
-                      if (pending === undefined) {
-                        // Opening a module lands in its code.
-                        given.focus();
-                      } else {
-                        const { line, name } = pending;
-                        pending = undefined;
-                        reveal(given, line, name);
-                      }
-                      return () => {
-                        view = undefined;
-                      };
-                    }}
-                    onJump={(line, name) => jump(line, name)}
-                  />
-                ) : tab.id === "overview" ? (
-                  <div class={place.padded}>
-                    <DescriptionList
-                      aria-label="Facts"
-                      density="compact"
-                      items={overview(found())}
-                    />
-                  </div>
-                ) : tab.id === "tables" ? (
-                  <Tables
-                    chain={props.chain}
-                    module={props.name}
-                    version={effectiveVersion()}
-                    tables={defs("tables")}
-                    schemas={defs("schemas")}
-                    rows={props.rows}
-                    onRefresh={() => setManualTick((n) => n + 1)}
-                  />
-                ) : tab.id === "compare" ? (
-                  <Compare {...props} version={effectiveVersion()} shown={section() === "compare"} />
-                ) : tab.id === "functions" || tab.id === "pacts" ? (
-                  callable(tab.id)
-                ) : (
-                  members(tab.id as DefGroup)
+            <NativeSelect
+              aria-label="Show the module on chain"
+              size="sm"
+              value={String(props.chain)}
+              onChange={(e: Event) =>
+                props.onOpenChain?.(Number((e.currentTarget as HTMLSelectElement).value))
+              }
+            >
+              <For each={[...hashes()].filter(([, h]) => h !== undefined)}>
+                {([at]) => (
+                  <NativeSelectOption value={String(at)}>{`Chain ${String(at)}`}</NativeSelectOption>
                 )}
-              </div>
-            )}
-          </ResponsiveTabs>
-        )}
-      </Show>
-    </div>
+              </For>
+            </NativeSelect>
+          </Show>
+          <IconButton label="Read it again" size="sm" onPress={() => setManualTick((n) => n + 1)}>
+            <RefreshCw />
+          </IconButton>
+          <IconButton
+            label="Open its code in an editor tab"
+            size="sm"
+            onPress={() => props.onOpenSource(undefined)}
+          >
+            <SquareArrowOutUpRight />
+          </IconButton>
+          <CopyButton value={props.name} label="Copy name" size="icon-sm" variant="ghost" />
+        </>
+      }
+      pinned={pinned()}
+      facts={facts()}
+      sections={sections()}
+      section={section()}
+      onSectionChange={setSection}
+      member={member()}
+      onMemberChange={(id) => {
+        setInitial(undefined);
+        setMember(id);
+      }}
+      storageKey="pact-playground-module"
+      empty={
+        surface() === undefined
+          ? {
+              heading: failure() === undefined ? "Reading the module" : "No such module",
+              description: failure() ?? "Its code, types and tables come from the chain.",
+            }
+          : undefined
+      }
+    />
   );
 }
 
@@ -762,13 +657,7 @@ function CodeView(props: CodeViewProps) {
       <ResizablePanel id="module-code" defaultSize={76} minSize={40}>
         <Show
           when={props.code !== undefined}
-          fallback={
-            <div class={place.padded}>
-              <Text as="span" size="xs" color="muted">
-                Reading the code from the chain
-              </Text>
-            </div>
-          }
+          fallback={<EmptyState placement="section" heading="Reading the code from the chain" />}
         >
           <MonacoEditor
             label={`${props.name}, read-only`}
@@ -789,120 +678,110 @@ function CodeView(props: CodeViewProps) {
       </ResizablePanel>
       <ResizableHandle />
       <ResizablePanel id="module-outline" defaultSize={24} minSize="10rem">
-        <div class={shell.view}>
-          <PaneHeader title="Outline" />
-          <div class={shell.scroll}>
-            <TreeView
-              aria-label={`Outline of ${props.name}`}
-              items={nodes()}
-              selectionMode="single"
-              expandedKeys={nodes()
-                .map((n) => n.id)
-                .filter((id) => !closed().has(id))}
-              onExpandedChange={(keys) => {
-                setClosed(
-                  new Set(
-                    nodes()
-                      .map((n) => n.id)
-                      .filter((id) => !keys.has(id)),
-                  ),
-                );
-              }}
-              onSelectionChange={(keys) => {
-                if (keys === "all") return;
-                const key = [...keys][0];
-                if (key !== undefined) choose(String(key));
-              }}
-            />
-          </div>
-        </div>
+        <Pane title="Outline">
+          <TreeView
+            aria-label={`Outline of ${props.name}`}
+            items={nodes()}
+            selectionMode="single"
+            expandedKeys={nodes()
+              .map((n) => n.id)
+              .filter((id) => !closed().has(id))}
+            onExpandedChange={(keys) => {
+              setClosed(
+                new Set(
+                  nodes()
+                    .map((n) => n.id)
+                    .filter((id) => !keys.has(id)),
+                ),
+              );
+            }}
+            onSelectionChange={(keys) => {
+              if (keys === "all") return;
+              const key = [...keys][0];
+              if (key !== undefined) choose(String(key));
+            }}
+          />
+        </Pane>
       </ResizablePanel>
     </ResizablePanelGroup>
   );
 }
 
-interface TablesProps {
+interface Row {
+  key: string;
+  values: Record<string, string>;
+}
+
+interface TableRowsProps {
   chain: number;
   module: string;
-  version: number;
-  tables: SurfaceDef[];
+  table: SurfaceDef;
   schemas: SurfaceDef[];
+  version: number;
   rows: ModulePageProps["rows"];
   onRefresh: () => void;
 }
 
+/** A row as an inspector reads it: its key, then its fields as Pact shows them. */
+function rowValue(row: Row): InspectedValue {
+  return {
+    kind: "object",
+    entries: [
+      { key: "key", value: { kind: "string", value: row.key } },
+      ...Object.entries(row.values).map(([field, text]) => ({
+        key: field,
+        value: { kind: "other" as const, text },
+      })),
+    ],
+  };
+}
+
 /**
- * A module's tables, and the chosen one's rows a page at a time, read live from
- * the chain's own database. Refreshes automatically on every transaction,
- * highlights newly added or modified rows, and supports filtering and row
- * inspection.
+ * A table's rows a page at a time, read from the chain's own database, read
+ * again after every transaction, with what a transaction added or changed
+ * marked for a few seconds.
  */
-function Tables(props: TablesProps) {
-  const [table, setTable] = createSignal<string | undefined>(props.tables[0]?.name);
+function TableRows(props: TableRowsProps) {
   const [page, setPage] = createSignal(0);
   const [filter, setFilter] = createSignal("");
   const [found, setFound] = createSignal<{ total: number; rows: Row[] }>({ total: 0, rows: [] });
-  const [tableCounts, setTableCounts] = createSignal<ReadonlyMap<string, number>>(new Map());
-  const [changedKeys, setChangedKeys] = createSignal<ReadonlyMap<string, "new" | "updated">>(
-    new Map(),
-  );
-  const [selectedRowKey, setSelectedRowKey] = createSignal<string | null>(null);
+  const [changed, setChanged] = createSignal<ReadonlyMap<string, "new" | "updated">>(new Map());
+  const [chosen, setChosen] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [failure, setFailure] = createSignal<string | undefined>();
 
-  // Keep selected table valid if a redeploy adds/renames tables.
-  createEffect(
-    () => props.tables,
-    (list) => {
-      const current = untrack(table);
-      if (list.length === 0) setTable(undefined);
-      else if (current === undefined || !list.some((t) => t.name === current)) {
-        setTable(list[0]?.name);
-        setPage(0);
-      }
-    },
-  );
-
-  // Derive columns from both the declared Pact schema (normalizing `{schema}` /
-  // `table:{schema}` / qualified names) AND any keys observed on actual rows.
+  /** Columns from the declared schema, then any key a row holds besides. */
   const fields = createMemo(() => {
-    const rawType = props.tables.find((t) => t.name === table())?.type ?? "";
-    const cleanSchema = rawType
+    const raw = props.table.type ?? "";
+    const schema = raw
       .replace(/^table:/i, "")
       .replace(/^object/i, "")
       .replace(/^\{|\}$/g, "")
       .trim();
-    const shortSchema = cleanSchema.split(".").at(-1) ?? cleanSchema;
-    const schemaDef = props.schemas.find(
-      (s) => s.name === cleanSchema || s.name === shortSchema,
-    );
-    const cols: string[] = [...(schemaDef?.params.map((p) => p.name) ?? [])];
+    const short = schema.split(".").at(-1) ?? schema;
+    const declared = props.schemas.find((s) => s.name === schema || s.name === short);
+    const columns: string[] = [...(declared?.params.map((p) => p.name) ?? [])];
     for (const row of found().rows) {
-      for (const k of Object.keys(row.values)) {
-        if (!cols.includes(k)) cols.push(k);
-      }
+      for (const key of Object.keys(row.values)) if (!columns.includes(key)) columns.push(key);
     }
-    return cols;
+    return columns;
   });
 
-  // Track previous row snapshots per (chain, module, table) so new/changed rows
-  // flash with a "New" / "Updated" badge after a transaction executes.
   const snapshots = new Map<string, Map<string, string>>();
-  let clearBadgeTimer: ReturnType<typeof setTimeout> | undefined;
+  let clearTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => {
-    if (clearBadgeTimer !== undefined) clearTimeout(clearBadgeTimer);
+    if (clearTimer !== undefined) clearTimeout(clearTimer);
   });
 
-  let rowsEpoch = 0;
+  let epoch = 0;
   createEffect(
-    () => [table(), page(), props.chain, props.module, props.version] as const,
-    ([name, at, chain, module]) => {
-      if (name === undefined) return;
-      const epoch = ++rowsEpoch;
+    () => [page(), props.chain, props.module, props.table.name, props.version] as const,
+    ([at, chain, module, name]) => {
+      const mine = ++epoch;
       setLoading(true);
       void (async () => {
         const result = await props.rows(chain, module, name, at * PAGE, PAGE);
-        if (epoch !== rowsEpoch) return;
+        if (mine !== epoch) return;
         setLoading(false);
         if ("error" in result) {
           setFailure(result.error);
@@ -910,70 +789,40 @@ function Tables(props: TablesProps) {
           return;
         }
         setFailure(undefined);
-        const nextRows: Row[] = result.rows.map((row) => ({ key: row.key, values: row.fields }));
-
-        // Diff against previous snapshot for this table to highlight live mutations.
-        const snapKey = `${String(chain)}/${module}/${name}@${String(at)}`;
-        const prev = snapshots.get(snapKey);
-        const nextSnap = new Map(nextRows.map((r) => [r.key, JSON.stringify(r.values)]));
-        if (prev !== undefined) {
+        const next: Row[] = result.rows.map((row) => ({ key: row.key, values: row.fields }));
+        const key = `${String(chain)}/${module}/${name}@${String(at)}`;
+        const before = snapshots.get(key);
+        const now = new Map(next.map((r) => [r.key, JSON.stringify(r.values)]));
+        if (before !== undefined) {
           const diff = new Map<string, "new" | "updated">();
-          for (const [k, serialized] of nextSnap) {
-            const before = prev.get(k);
-            if (before === undefined) diff.set(k, "new");
-            else if (before !== serialized) diff.set(k, "updated");
+          for (const [k, text] of now) {
+            const was = before.get(k);
+            if (was === undefined) diff.set(k, "new");
+            else if (was !== text) diff.set(k, "updated");
           }
           if (diff.size > 0) {
-            setChangedKeys(diff);
-            if (clearBadgeTimer !== undefined) clearTimeout(clearBadgeTimer);
-            clearBadgeTimer = setTimeout(() => setChangedKeys(new Map()), 5000);
+            setChanged(diff);
+            if (clearTimer !== undefined) clearTimeout(clearTimer);
+            clearTimer = setTimeout(() => setChanged(new Map()), 5000);
           }
         }
-        snapshots.set(snapKey, nextSnap);
-
-        setFound({ total: result.total, rows: nextRows });
-        setTableCounts((prevCounts) => {
-          const updated = new Map(prevCounts);
-          updated.set(name, result.total);
-          return updated;
-        });
-
-        // Also refresh counts for sibling tables so every pill stays accurate.
-        const others = untrack(() => props.tables).filter((t) => t.name !== name);
-        if (others.length > 0) {
-          const entries = await Promise.all(
-            others.map(async (t) => {
-              const r = await props.rows(chain, module, t.name, 0, 1);
-              return [t.name, "error" in r ? undefined : r.total] as const;
-            }),
-          );
-          if (epoch !== rowsEpoch) return;
-          setTableCounts((prevCounts) => {
-            const updated = new Map(prevCounts);
-            for (const [tName, count] of entries) {
-              if (count !== undefined) updated.set(tName, count);
-            }
-            return updated;
-          });
-        }
+        snapshots.set(key, now);
+        setFound({ total: result.total, rows: next });
       })();
     },
   );
 
-  const visibleRows = createMemo(() => {
+  const visible = createMemo(() => {
     const q = filter().trim().toLocaleLowerCase();
     if (q === "") return found().rows;
-    return found().rows.filter((row) => {
-      if (row.key.toLocaleLowerCase().includes(q)) return true;
-      return Object.values(row.values).some((v) => v.toLocaleLowerCase().includes(q));
-    });
+    return found().rows.filter(
+      (row) =>
+        row.key.toLocaleLowerCase().includes(q) ||
+        Object.values(row.values).some((v) => v.toLocaleLowerCase().includes(q)),
+    );
   });
 
-  const inspectedRow = createMemo(() => {
-    const k = selectedRowKey();
-    if (k === null) return undefined;
-    return found().rows.find((r) => r.key === k);
-  });
+  const inspected = createMemo(() => found().rows.find((r) => r.key === chosen()));
 
   function columns(): DataTableColumn<Row>[] {
     return [
@@ -983,13 +832,13 @@ function Tables(props: TablesProps) {
         accessorFn: (row: Row) => row.key,
         cell: (info) => {
           const row = info.row.original;
-          const badge = changedKeys().get(row.key);
+          const mark = changed().get(row.key);
           return (
             <Inline gap={1.5}>
               <Code>{row.key}</Code>
-              <Show when={badge !== undefined}>
-                <Badge variant={badge === "new" ? "default" : "secondary"}>
-                  {badge === "new" ? "New" : "Updated"}
+              <Show when={mark !== undefined}>
+                <Badge variant={mark === "new" ? "default" : "secondary"}>
+                  {mark === "new" ? "New" : "Updated"}
                 </Badge>
               </Show>
             </Inline>
@@ -997,60 +846,41 @@ function Tables(props: TablesProps) {
         },
         width: "minmax(10rem, 1fr)",
       },
-      ...fields().map((field): DataTableColumn<Row> => ({
-        id: field,
-        header: field,
-        accessorFn: (row: Row) => row.values[field] ?? "",
-        width: "minmax(8rem, 1fr)",
-      })),
+      ...fields().map(
+        (field): DataTableColumn<Row> => ({
+          id: field,
+          header: field,
+          accessorFn: (row: Row) => row.values[field] ?? "",
+          width: "minmax(8rem, 1fr)",
+        }),
+      ),
     ];
   }
 
   return (
-    <div class={shell.section}>
-      <Inline gap={2} justify="between">
-        <Inline gap={1}>
-          <For each={props.tables}>
-            {(t) => {
-              const count = () => tableCounts().get(t.name);
-              return (
-                <Button
-                  size="sm"
-                  variant={t.name === table() ? "secondary" : "ghost"}
-                  onPress={() => {
-                    setTable(t.name);
-                    setPage(0);
-                    setSelectedRowKey(null);
-                  }}
-                >
-                  <span>{t.name}</span>
-                  <Show when={count() !== undefined}>
-                    <Badge variant="outline">{String(count() ?? 0)}</Badge>
-                  </Show>
-                </Button>
-              );
-            }}
-          </For>
+    <Pane
+      sticky={
+        <Inline gap={1.5} justify="between">
           <Text as="span" size="xs" color="muted" numeric>
             {loading()
-              ? "Updating…"
+              ? "Reading…"
               : `${String(found().total)} ${found().total === 1 ? "row" : "rows"}`}
           </Text>
+          <Inline gap={1}>
+            <Input
+              aria-label="Filter the rows"
+              size="sm"
+              placeholder="Filter rows"
+              value={filter()}
+              onInput={(e: Event) => setFilter((e.currentTarget as HTMLInputElement).value)}
+            />
+            <IconButton label="Read the rows again" size="sm" onPress={props.onRefresh}>
+              <RefreshCw />
+            </IconButton>
+          </Inline>
         </Inline>
-        <Inline gap={1.5}>
-          <Input
-            aria-label="Filter table rows"
-            size="sm"
-            placeholder="Filter rows…"
-            value={filter()}
-            onInput={(e: Event) => setFilter((e.currentTarget as HTMLInputElement).value)}
-          />
-          <IconButton label="Refresh table rows" size="sm" onPress={props.onRefresh}>
-            <RefreshCw />
-          </IconButton>
-        </Inline>
-      </Inline>
-
+      }
+    >
       <Show
         when={failure() === undefined}
         fallback={
@@ -1058,16 +888,16 @@ function Tables(props: TablesProps) {
         }
       >
         <DataTable
-          label={`Rows of ${props.module}.${table() ?? ""}`}
+          label={`Rows of ${props.module}.${props.table.name}`}
           density="compact"
-          data={visibleRows()}
+          data={visible()}
           getRowId={(row) => row.key}
           columns={columns()}
           selectionMode="single"
-          selectedKeys={new Set(selectedRowKey() === null ? [] : [selectedRowKey()!])}
+          selectedKeys={new Set(chosen() === null ? [] : [chosen() as string])}
           onSelectionChange={(keys) => {
             const next = [...keys][0] ?? null;
-            setSelectedRowKey((prev) => (prev === next ? null : next));
+            setChosen((prev) => (prev === next ? null : next));
           }}
           empty={filter().trim() !== "" ? "No rows match that filter" : "No rows yet"}
           pagination={{
@@ -1077,49 +907,22 @@ function Tables(props: TablesProps) {
             pageCount: Math.max(1, Math.ceil(found().total / PAGE)),
           }}
         />
+        <Show when={inspected()}>
+          {(row) => (
+            <ValueInspector aria-label={`Row ${row().key}`} name={row().key} value={rowValue(row())} />
+          )}
+        </Show>
       </Show>
-
-      <Show when={inspectedRow()}>
-        {(row) => (
-          <div class={shell.rowInspector}>
-            <Inline gap={2} justify="between">
-              <Inline gap={1.5}>
-                <Text as="span" size="xs" weight="strong">
-                  Row details
-                </Text>
-                <Code>{row().key}</Code>
-              </Inline>
-              <CopyButton
-                value={JSON.stringify({ key: row().key, ...row().values }, null, 2)}
-                label="Copy row JSON"
-                size="xs"
-                variant="ghost"
-              >
-                Copy JSON
-              </CopyButton>
-            </Inline>
-            <DescriptionList
-              aria-label={`Row ${row().key} values`}
-              density="compact"
-              items={Object.entries(row().values).map(([k, v]) => ({
-                id: k,
-                term: k,
-                details: <Code>{v}</Code>,
-              }))}
-            />
-          </div>
-        )}
-      </Show>
-    </div>
+    </Pane>
   );
 }
 
-/** The chain's code beside the workspace's, and what a deploy would make of the difference. */
 /** The page's props, and whether the comparison is the section shown. */
 interface CompareProps extends ModulePageProps {
   shown: boolean;
 }
 
+/** The chain's code beside the workspace's, and what a deploy would make of the difference. */
 function Compare(props: CompareProps) {
   const [chainCode, setChainCode] = createSignal<string | undefined>();
   const [copy, setCopy] = createSignal<WorkspaceCopy | undefined>();
@@ -1159,30 +962,31 @@ function Compare(props: CompareProps) {
     <Show
       when={copy()}
       fallback={
-        <div class={place.padded}>
-          <EmptyState
-            placement="section"
-            heading={ready() ? "Not in the workspace" : "Reading the workspace"}
-            description="Compare needs a workspace file that defines this module."
-          />
-        </div>
+        <EmptyState
+          placement="section"
+          heading={ready() ? "Not in the workspace" : "Reading the workspace"}
+          description="Compare needs a workspace file that defines this module."
+        />
       }
     >
       {(file) => (
-        <div class={shell.section}>
-          <Show when={outcome()}>
-            {(o) => (
-              <Inline gap={2}>
-                <StatusIcon kind={outcomeLook(o()).kind} />
-                <Text as="span" size="sm" weight="medium">
-                  {`A deploy of ${file().path}: ${outcomeLook(o()).label}`}
-                </Text>
-                <Text as="span" size="xs" color="muted">
-                  {o().detail}
-                </Text>
-              </Inline>
-            )}
-          </Show>
+        <Pane
+          sticky={
+            <Show when={outcome()}>
+              {(o) => (
+                <Inline gap={2}>
+                  <StatusIcon kind={outcomeLook(o()).kind} />
+                  <Text as="span" size="sm" weight="medium">
+                    {`A deploy of ${file().path}: ${outcomeLook(o()).label}`}
+                  </Text>
+                  <Text as="span" size="xs" color="muted">
+                    {o().detail}
+                  </Text>
+                </Inline>
+              )}
+            </Show>
+          }
+        >
           <MonacoDiff
             original={chainCode() ?? ""}
             modified={file().text}
@@ -1192,7 +996,7 @@ function Compare(props: CompareProps) {
             label={`Compare ${props.name} on chain ${String(props.chain)} with ${file().path}`}
             minHeight="100%"
           />
-        </div>
+        </Pane>
       )}
     </Show>
   );

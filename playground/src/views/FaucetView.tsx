@@ -7,7 +7,7 @@ import {
   Stack,
   Text,
 } from "@barqjs/arc";
-import { PaneHeader, PaneRow, PaneSection } from "@barqjs/arc-workbench";
+import { Pane, PaneRow, PaneSection } from "@barqjs/arc-workbench";
 import { For, Show, createEffect, createSignal, untrack } from "@barqjs/core";
 import { layer } from "@barqjs/css";
 import { ExternalLink } from "@barqjs/lucide/icons/external-link";
@@ -23,7 +23,6 @@ import { toast } from "@barqjs/ui/sonner";
 
 import type { DevAccount } from "../pact/protocol.ts";
 import { explorerTxUrl, type FundOutcome } from "../pact/remote.ts";
-import { shell } from "../shell.ts";
 
 export interface FaucetRequest {
   readonly account: string;
@@ -486,8 +485,7 @@ export function FaucetView(props: FaucetViewProps) {
   };
 
   return (
-    <>
-      <PaneHeader
+    <Pane
         title="Faucet"
         actions={
           <>
@@ -513,9 +511,7 @@ export function FaucetView(props: FaucetViewProps) {
             </Show>
           </>
         }
-      />
-
-      <div class={shell.scroll}>
+    >
         <Show
           when={props.available}
           fallback={
@@ -831,7 +827,6 @@ export function FaucetView(props: FaucetViewProps) {
             </Show>
           </PaneSection>
         </Show>
-      </div>
-    </>
+    </Pane>
   );
 }

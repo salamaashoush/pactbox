@@ -22,7 +22,7 @@ import {
   FileExplorer,
   type LogEntry,
   type OpenOptions,
-  PaneHeader,
+  Pane,
   type Problem,
   ProblemsPanel,
   Repl,
@@ -159,7 +159,6 @@ import {
   saveProject,
   setLastProjectId,
 } from "./pact/projects.ts";
-import { shell } from "./shell.ts";
 import { DeployView } from "./views/DeployView.tsx";
 import { type FaucetRequest, FaucetView } from "./views/FaucetView.tsx";
 import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
@@ -2567,11 +2566,11 @@ function Playground() {
   }
 
   /** Opens the page of `name` on `at`, at `focus`'s section when one is named. */
-  function openPage(at: number, name: string, focus?: string): void {
+  function openPage(at: number, name: string, focus?: string, how?: OpenOptions): void {
     const id = `page:${String(at)}/${name}`;
     const focusAt = (pages().get(id)?.focusAt ?? 0) + 1;
     setPages(new Map([...pages(), [id, { chain: at, name, focus, focusAt }]]));
-    docs.open(id);
+    docs.open(id, how);
     void serve(at, name);
   }
 
@@ -3145,7 +3144,7 @@ function Playground() {
           title="Explorer"
           icon={fileIcon}
           activePath={docs.active()}
-          onOpen={(path) => show(path, { preview: true })}
+          onOpen={show}
         />
       ),
     },
@@ -3183,11 +3182,9 @@ function Playground() {
       label: "Tests",
       icon: <FlaskConical />,
       content: () => (
-        <>
-          <PaneHeader title="Tests" />
+        <Pane title="Tests">
           <TestResults
             flush
-            class={shell.scroll}
             tests={tests()}
             running={running()}
             onRun={runTestById}
@@ -3219,7 +3216,7 @@ function Playground() {
               />
             }
           />
-        </>
+        </Pane>
       ),
     },
     {
@@ -3312,10 +3309,9 @@ function Playground() {
       icon: <SettingsIcon />,
       keys: "mod+,",
       content: () => (
-        <>
-          <PaneHeader title="Settings" />
-          <SettingsView settings={settings} class={shell.scroll} />
-        </>
+        <Pane title="Settings">
+          <SettingsView settings={settings} />
+        </Pane>
       ),
     },
   ];

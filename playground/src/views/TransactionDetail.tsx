@@ -1,9 +1,58 @@
-import { Code, type DescriptionItem, DescriptionList, InlineAlert, Stack, Text } from "@barqjs/arc";
+import {
+  Code,
+  type DescriptionItem,
+  DescriptionList,
+  InlineAlert,
+  type InspectedValue,
+  Stack,
+  Text,
+  ValueInspector,
+  inspectJsonText,
+} from "@barqjs/arc";
+import { TraceView } from "@barqjs/arc-workbench";
 import { For, Show } from "@barqjs/core";
+import { inspectedOf } from "@pact-toolbox/wallet-ui/dev";
 
 import type { DevAccount } from "../pact/protocol.ts";
-import type { Transaction } from "../pact/transactions.ts";
-import { ResultFacts } from "./CallForm.tsx";
+import type { Transaction, TransactionData } from "../pact/transactions.ts";
+
+/** A transaction's value as an inspector reads it: as the engine described it, else its text. */
+export function transactionValue(t: TransactionData): InspectedValue | undefined {
+  if (t.inspected !== null) return inspectedOf(t.inspected);
+  if (t.value === null) return undefined;
+  if (/^\s*[[{]/.test(t.value)) {
+    try {
+      return inspectJsonText(t.value);
+    } catch {
+      return { kind: "other", text: t.value };
+    }
+  }
+  return { kind: "other", text: t.value };
+}
+
+/** A transaction's events, each opening to its parameters. */
+export function TransactionEvents(props: { transaction: TransactionData }) {
+  return (
+    <Show when={props.transaction.events.length > 0}>
+      <TraceView
+        aria-label="Events"
+        openLevels={0}
+        kinds={{ event: { tone: "info" } }}
+        steps={props.transaction.events.map((e, at) => ({
+          id: `event-${String(at)}`,
+          kind: "event",
+          text: e.name,
+          children: (e.inspected ?? []).map((param, index) => ({
+            id: `event-${String(at)}-${String(index)}`,
+            kind: "param",
+            text: String(index),
+            value: inspectedOf(param),
+          })),
+        }))}
+      />
+    </Show>
+  );
+}
 
 export interface TransactionDetailProps {
   transaction: Transaction;
@@ -61,7 +110,10 @@ export function TransactionDetail(props: TransactionDetailProps) {
         {(error) => <InlineAlert tone="danger">{error()}</InlineAlert>}
       </Show>
       <DescriptionList aria-label="Command" density="compact" items={facts(props.transaction)} />
-      <ResultFacts transaction={props.transaction} requestKey={false} />
+      <Show when={transactionValue(props.transaction)}>
+        {(value) => <ValueInspector aria-label="Value" value={value()} />}
+      </Show>
+      <TransactionEvents transaction={props.transaction} />
     </Stack>
   );
 }
