@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use kda_pact_ir::ModuleData;
+use kda_pact_ir::{LowerOptions, ModuleData};
 use kda_pact_repl::check::{
   CheckOptions, DiagnosticKind, Disk, Host, ZkStdlibHost, ZkStdlibMode, analyze, analyze_parsed_with_target,
   analyze_with_target, check,
@@ -251,7 +251,10 @@ fn target_aware_check_supports_allow_recursion_option() {
   );
 
   let rec_opts = CheckOptions {
-    allow_recursion: true,
+    lower: LowerOptions {
+      allow_recursion: true,
+      ..LowerOptions::default()
+    },
     ..CheckOptions::default()
   };
   let allowed = analyze_with_target("math.pact", REC, &Disk, None, &rec_opts);

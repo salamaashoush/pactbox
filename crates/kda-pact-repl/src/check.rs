@@ -20,7 +20,7 @@ use kda_pact_ir::{
   Module, ModuleData, Span, TopLevel, lower, lower_with,
 };
 use kda_pact_syntax::ast::{Expr, Item, ModuleItem, NameParts, SourceFile, SyntaxNode, SyntaxToken};
-use kda_pact_syntax::{Parse, SyntaxKind, parse};
+use kda_pact_syntax::{Parse, ParseOptions, SyntaxKind, parse, parse_with};
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, ModuleMeta, TargetDiagnostic, TargetId, TargetProfile, TargetRegistry, ZK_MODULE_NAME,
   ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, analyze_taint, kadena_profile, module_needs_zk_stdlib, module_uses_zk,
@@ -257,8 +257,9 @@ pub enum ZkStdlibMode {
 pub struct CheckOptions {
   /// Compilation/analysis target (`TargetId::kadena()` by default).
   pub target: TargetId,
-  /// Permit self- and mutually-recursive `defun`s during lowering.
-  pub allow_recursion: bool,
+  /// Recursion and the extended language. Files the source `load`s are
+  /// parsed under the same extensions.
+  pub lower: LowerOptions,
   /// Expose the virtual `zk` standard library module during checking.
   /// Honored strictly when [`Self::zk_stdlib_mode`] is `None`.
   pub zk_stdlib: bool,
@@ -271,7 +272,7 @@ impl Default for CheckOptions {
   fn default() -> Self {
     Self {
       target: TargetId::kadena(),
-      allow_recursion: false,
+      lower: LowerOptions::default(),
       zk_stdlib: false,
       zk_stdlib_mode: None,
     }
@@ -289,7 +290,7 @@ impl CheckOptions {
       .is_some_and(TargetProfile::supports_zk);
     Self {
       target,
-      allow_recursion: false,
+      lower: LowerOptions::default(),
       zk_stdlib,
       zk_stdlib_mode: None,
     }
@@ -546,8 +547,8 @@ fn analyze_parsed_source_with_target(
   };
 
   let lower_options = LowerOptions {
-    allow_recursion: options.allow_recursion || profile.allow_recursion,
-    ..LowerOptions::default()
+    allow_recursion: options.lower.allow_recursion || profile.allow_recursion,
+    ..options.lower
   };
   let use_zk_host = match options.zk_stdlib_mode {
     Some(ZkStdlibMode::Enabled) => true,
@@ -620,7 +621,11 @@ struct Found {
 /// being checked and only collecting definitions when it is one it loads.
 /// `loading` holds the files being loaded, so a load cycle stops.
 fn run(src: &Rc<Source>, env: &mut Env<'_>, out: Option<&mut Found>, loading: &mut Vec<String>) {
-  let parsed = parse(&src.text, src.entry());
+  let options = ParseOptions {
+    extended_types: env.lower_options.extended_types,
+    syntax_sugars: env.lower_options.syntax_sugars,
+  };
+  let parsed = parse_with(&src.text, src.entry(), options);
   run_parsed(src, &parsed, env, out, loading);
 }
 
