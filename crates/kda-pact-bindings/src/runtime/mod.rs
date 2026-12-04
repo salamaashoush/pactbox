@@ -12,6 +12,8 @@ pub use command::{
   module_ref, pact_decimal, pact_time, poll_wait, public_key, quicksign_request, quicksign_response, read_sig_data,
   resolve_ref, retype, service_url, sig_data, sign_with_key,
 };
+#[cfg(feature = "toolchain")]
+pub(crate) use command::{command_js, estimating_command, read_command};
 pub use node::{ClientCall, NodeClient};
 
 /// Every member of the runtime surface, for an adapter macro `$m` to
@@ -119,6 +121,23 @@ macro_rules! for_each_runtime {
 }
 
 use crate::dts::Shape::{self, Alias, Interface};
+
+/// The shapes of a command, which the toolchain's declarations carry too.
+pub(crate) const SIGNATURE_ENTRY: Shape = Interface {
+  name: "SignatureEntry",
+  doc: "",
+  fields: &[("pubKey", "string", false), ("sig", "string | null", false)],
+};
+
+pub(crate) const UNSIGNED_COMMAND: Shape = Interface {
+  name: "UnsignedCommand",
+  doc: "A command, signed or not: its payload text, that text's hash, and one entry per signer.",
+  fields: &[
+    ("cmd", "string", false),
+    ("hash", "string", false),
+    ("sigs", "readonly SignatureEntry[]", false),
+  ],
+};
 
 /// The shapes of the runtime surface's values, as its declarations name
 /// them.
@@ -277,20 +296,8 @@ pub const SHAPES: &[Shape] = &[
       ("nonce", "string", true),
     ],
   },
-  Interface {
-    name: "SignatureEntry",
-    doc: "",
-    fields: &[("pubKey", "string", false), ("sig", "string | null", false)],
-  },
-  Interface {
-    name: "UnsignedCommand",
-    doc: "A command, signed or not: its payload text, that text's hash, and one entry per signer.",
-    fields: &[
-      ("cmd", "string", false),
-      ("hash", "string", false),
-      ("sigs", "readonly SignatureEntry[]", false),
-    ],
-  },
+  SIGNATURE_ENTRY,
+  UNSIGNED_COMMAND,
   Alias {
     name: "QuicksignDialect",
     doc: "`kip15` writes `commandSigDatas` (Ecko, WalletConnect); `chainweaver` writes `cmdSigDatas`.",
@@ -477,7 +484,7 @@ pub const SHAPES: &[Shape] = &[
   },
   Interface {
     name: "CommandResult",
-    doc: "A command's result; a failure is carried here, not thrown.",
+    doc: "A command's result; a failure is carried here, not thrown. `json` is the result as the node encodes it, for a host that hands it back to Rust.",
     fields: &[
       ("requestKey", "string", false),
       (
@@ -491,6 +498,7 @@ pub const SHAPES: &[Shape] = &[
       ("continuation", "Continuation | null", false),
       ("metaData", "unknown", false),
       ("events", "readonly PactEvent[]", false),
+      ("json", "string", false),
     ],
   },
   Interface {

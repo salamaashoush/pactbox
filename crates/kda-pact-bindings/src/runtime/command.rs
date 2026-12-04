@@ -8,8 +8,9 @@ use std::sync::Arc;
 use kda_chainweb_sync::PollSchedule;
 use kda_chainweb_version::service_api;
 use kda_pact_api::{
-  ContMsg, Described, DescribedNamespace, ExecMsg, KeyFile, ModuleDescriptor, PactRpc, Payload, PublicMeta,
-  QuicksignDialect, QuicksignError, QuicksignOutcome, Scheme, SigCapability, SigData, Signer, Verifier, fresh_nonce,
+  Command, ContMsg, Described, DescribedNamespace, ExecMsg, KeyFile, ModuleDescriptor, PactRpc, Payload, PublicMeta,
+  QuicksignDialect, QuicksignError, QuicksignOutcome, Scheme, SigCapability, SigData, Signer, UserSig, Verifier,
+  fresh_nonce,
 };
 use kda_pact_crypto::{PactHash, decode_base16, ed25519_public_key, encode_base16, generate_ed25519_keypair};
 use kda_pact_num::Integer;
@@ -327,6 +328,25 @@ pub(crate) fn command_js(data: &SigData) -> Js {
       ),
     ),
   ])
+}
+
+/// The command `data` describes, each signer that has not signed given a
+/// placeholder of an Ed25519 signature's size: `/local` charges gas for
+/// the signatures' bytes, so a preflight that checks none estimates the
+/// signed command's gas this way.
+pub(crate) fn estimating_command(data: &SigData) -> Command {
+  Command {
+    cmd: data.cmd.clone().unwrap_or_default(),
+    hash: data.hash,
+    sigs: data
+      .sigs
+      .iter()
+      .map(|(_, s)| {
+        s.as_deref()
+          .map_or_else(|| UserSig::Ed25519("0".repeat(128)), UserSig::parse)
+      })
+      .collect(),
+  }
 }
 
 /// A command from JavaScript: its text read again, its hash computed from
@@ -830,6 +850,24 @@ mod tests {
         Js::object([("chainId", Js::string("0")), ("sender", Js::string("sender00"))]),
       ),
     ])
+  }
+
+  #[test]
+  fn an_estimate_carries_a_placeholder_for_each_missing_signature() {
+    let command = build_command(&spec("(+ 1 2)"), &Js::Number(0.0)).unwrap();
+    let unsigned = read_command(&command, "command").unwrap();
+    let estimating = estimating_command(&unsigned);
+    assert_eq!(estimating.hash, unsigned.hash);
+    assert_eq!(estimating.sigs, vec![UserSig::Ed25519("0".repeat(128))]);
+
+    let signed = sign_with_key(&command, &Js::String(encode_base16(&[3; 32]))).unwrap();
+    let sig = signed.get("sigs").items("").unwrap()[0]
+      .get("sig")
+      .as_str()
+      .unwrap()
+      .to_owned();
+    let estimating = estimating_command(&read_command(&signed, "command").unwrap());
+    assert_eq!(estimating.sigs, vec![UserSig::Ed25519(sig)]);
   }
 
   #[test]

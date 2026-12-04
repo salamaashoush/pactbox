@@ -15,7 +15,7 @@ use kda_pact_crypto::PactHash;
 use kda_pact_db::DefPactExec;
 use kda_pact_value::json::Json;
 
-use super::command::read_command;
+use super::command::{estimating_command, read_command};
 use crate::js::{BindingError, ErrorTag, Js, Result};
 use crate::values::to_js;
 
@@ -169,21 +169,26 @@ impl NodeClient {
   pub fn local(&mut self, chain: &Js, command: &Js, options: &Js) -> Result<ClientCall> {
     let (id, text) = chain_id(chain)?;
     let data = read_command(command, "command")?;
-    let cmd = kda_pact_api::Command {
-      cmd: data.cmd.clone().unwrap_or_default(),
-      hash: data.hash,
-      sigs: data
-        .sigs
-        .iter()
-        .filter_map(|(_, s)| s.as_deref().map(UserSig::parse))
-        .collect(),
-    };
     let preflight = matches!(options.get("preflight"), Js::Bool(true));
+    let skip_signatures = matches!(options.get("signatureVerification"), Js::Bool(false));
+    let cmd = if preflight && skip_signatures {
+      estimating_command(&data)
+    } else {
+      kda_pact_api::Command {
+        cmd: data.cmd.clone().unwrap_or_default(),
+        hash: data.hash,
+        sigs: data
+          .sigs
+          .iter()
+          .filter_map(|(_, s)| s.as_deref().map(UserSig::parse))
+          .collect(),
+      }
+    };
     let route = Route::Local(
       id,
       LocalOptions {
         preflight,
-        skip_signatures: matches!(options.get("signatureVerification"), Js::Bool(false)),
+        skip_signatures,
         rewind_depth: options.get("rewindDepth").whole("options.rewindDepth")?.unwrap_or(0),
       },
     );
@@ -359,7 +364,8 @@ impl ClientCall {
 }
 
 /// A command's result as JavaScript; values without their types, which
-/// `retype` gives a generated call's result.
+/// `retype` gives a generated call's result. `json` is the result as the
+/// node encodes it, for a host that hands it back to Rust.
 pub(crate) fn result_js(r: &CommandResult) -> Js {
   let result = match &r.result {
     PactResult::Success(v) => Js::object([("status", Js::string("success")), ("data", to_js(v, None))]),
@@ -399,6 +405,7 @@ pub(crate) fn result_js(r: &CommandResult) -> Js {
           .collect(),
       ),
     ),
+    ("json", Js::String(r.to_json())),
   ])
 }
 

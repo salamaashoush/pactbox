@@ -259,7 +259,7 @@ export interface ChainAccount {
   readonly details: { readonly account: string; readonly balance: string; readonly guard: Guard } | null;
 }
 
-/** A command's result; a failure is carried here, not thrown. */
+/** A command's result; a failure is carried here, not thrown. `json` is the result as the node encodes it, for a host that hands it back to Rust. */
 export interface CommandResult {
   readonly requestKey: string;
   readonly result: { readonly status: "success"; readonly data: PactValue } | { readonly status: "failure"; readonly error: OnChainError };
@@ -269,6 +269,7 @@ export interface CommandResult {
   readonly continuation: Continuation | null;
   readonly metaData: unknown;
   readonly events: readonly PactEvent[];
+  readonly json: string;
 }
 
 /** Optional module reference and namespace bindings to disambiguate events by qualified module name. */
