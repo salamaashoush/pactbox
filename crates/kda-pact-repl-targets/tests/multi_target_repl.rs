@@ -52,7 +52,7 @@ fn write_file(dir: &Path, name: &str, content: &str) -> PathBuf {
 
 fn config_for(target: TargetId, zk_prove: bool, verify_zkir: bool, privacy_audit: AuditPolicy) -> ReplConfig {
   let non_default = target.as_str() != TargetId::KADENA;
-  let mut cfg = ReplConfig::default()
+  ReplConfig::default()
     .with_zk_stdlib(non_default)
     .with_target_options(TargetRuntimeOptions {
       target,
@@ -60,14 +60,11 @@ fn config_for(target: TargetId, zk_prove: bool, verify_zkir: bool, privacy_audit
       verify_zkir,
       privacy_audit,
       setup_seed: Some("multi-target-repl-test-seed".to_owned()),
+      ..TargetRuntimeOptions::default()
     })
-    .with_target_factory(Arc::new(DefaultTargetFactory::new()));
-  if non_default {
-    cfg = cfg
-      .with_parse_options(ParseOptions::extended())
-      .with_lower_options(LowerOptions::extended());
-  }
-  cfg
+    .with_target_factory(Arc::new(DefaultTargetFactory::new()))
+    .with_parse_options(ParseOptions::extended())
+    .with_lower_options(LowerOptions::extended())
 }
 
 fn assert_repl_passes(label: &str, cfg: ReplConfig, repl_path: &Path) -> Vec<kda_pact_repl::TestResult> {
@@ -395,4 +392,21 @@ fn owlid_multi_contract_repl_under_midnight_with_live_zkir_check() {
     &repl_path,
   );
   assert_eq!(results.len(), 10);
+}
+
+#[test]
+fn kadena_runtime_leaves_a_session_without_extensions_as_pact_5() {
+  let dir = scratch("kadena-default");
+  write_file(
+    &dir,
+    "sugar.pact",
+    "(module sugar g (defcap g () true) (defun f:integer (x:integer) (when (> x 0) 1) 2))",
+  );
+  let repl_path = write_file(&dir, "sugar.repl", "(begin-tx)\n(load \"sugar.pact\")\n(commit-tx)\n");
+  let cfg = ReplConfig::default().with_target_factory(Arc::new(DefaultTargetFactory::new()));
+  let mut repl = Repl::new(cfg, Discard);
+  let Err(err) = repl.run_file(&repl_path.to_string_lossy()) else {
+    panic!("a Pact 5 session desugared `when`, which Pact 5 does not define");
+  };
+  assert!(err.to_string().contains("Cannot find module:  when"), "{err}");
 }

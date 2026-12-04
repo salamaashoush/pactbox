@@ -93,6 +93,10 @@ pub struct TargetRuntimeOptions {
   pub verify_zkir: bool,
   pub privacy_audit: AuditPolicy,
   pub setup_seed: Option<String>,
+  /// The extensions the session opted into. The host sets it from
+  /// [`crate::ReplConfig::parse_options`]; a runtime that rewrites
+  /// Pact 5 source leaves a session that opted into none untouched.
+  pub language: ParseOptions,
 }
 
 impl Default for TargetRuntimeOptions {
@@ -103,6 +107,7 @@ impl Default for TargetRuntimeOptions {
       verify_zkir: false,
       privacy_audit: AuditPolicy::Off,
       setup_seed: None,
+      language: ParseOptions::default(),
     }
   }
 }

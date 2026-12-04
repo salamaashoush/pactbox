@@ -252,7 +252,10 @@ pub(crate) struct Host {
 impl Host {
   pub(crate) fn new(config: ReplConfig, output: Box<dyn Output>) -> Rc<Self> {
     let chains_config = config.chains.clone();
-    let target_options = config.target_options.clone();
+    let target_options = TargetRuntimeOptions {
+      language: config.parse_options,
+      ..config.target_options.clone()
+    };
     let target_runtime = config
       .target_factory
       .as_ref()

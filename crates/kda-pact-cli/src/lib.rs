@@ -305,7 +305,9 @@ impl SessionArgs {
       .as_ref()
       .map(kda_pact_project::Manifest::lower_options)
       .unwrap_or_default();
-    if non_default_target {
+    // Without `--target`, a non-Kadena target or `[language]`, the session
+    // is Pact 5 and its target runtime leaves loads alone.
+    if non_default_target || self.target.is_some() {
       parse_options = ParseOptions::extended();
       lower_options = LowerOptions::extended();
     }
@@ -319,7 +321,7 @@ impl SessionArgs {
         Some(PrivacyAuditArg::Fail) => AuditPolicy::Fail,
         Some(PrivacyAuditArg::Off) | None => AuditPolicy::Off,
       },
-      setup_seed: None,
+      ..TargetRuntimeOptions::default()
     };
 
     let config = ReplConfig {

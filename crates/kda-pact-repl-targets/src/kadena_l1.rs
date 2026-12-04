@@ -15,7 +15,7 @@ use kda_pact_repl::{
   AuditPolicy, AuditSummary, LoadAction, ReplTargetRuntime, TargetErrorKind, TargetRuntimeError, TargetRuntimeOptions,
 };
 use kda_pact_syntax::ast::SourceFile;
-use kda_pact_syntax::{Entry, LineIndex, parse};
+use kda_pact_syntax::{Entry, LineIndex, ParseOptions, parse};
 use kda_pact_target::emit_kadena::{DeployFooterMode, emit_kadena_module_with_footer, parse_and_detect_extended};
 use kda_pact_target::{ArtifactContent, TargetId};
 use kda_pact_value::{Field, ModuleName, Object, PactValue};
@@ -78,6 +78,9 @@ impl ReplTargetRuntime for KadenaL1Runtime {
   }
 
   fn on_load_pact(&mut self, m: &mut Machine, path: &str, source: &str) -> Result<LoadAction, TargetRuntimeError> {
+    if self.options.language == ParseOptions::default() {
+      return Ok(LoadAction::Standard);
+    }
     let (parsed, uses_extended) = parse_and_detect_extended(source, Entry::Program);
     if !uses_extended {
       return Ok(LoadAction::Standard);

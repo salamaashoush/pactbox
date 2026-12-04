@@ -1126,3 +1126,25 @@ fn pact_test_kadena_zk_prove_cli_runs_real_groth16() {
     String::from_utf8_lossy(&zk_out.stderr)
   );
 }
+
+#[test]
+fn pact_run_without_a_target_loads_sugar_as_pact_5_does() {
+  let dir = scratch("default-pact-5");
+  let _ = write_src(
+    &dir,
+    "sugar.pact",
+    "(module sugar g (defcap g () true) (defun f:integer (x:integer) (when (> x 0) 1) 2))",
+  );
+  let repl = write_src(&dir, "sugar.repl", "(begin-tx)\n(load \"sugar.pact\")\n(commit-tx)\n");
+  let out = pact(&["run", &repl.to_string_lossy()], &dir);
+  let output = format!(
+    "{}{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  assert!(
+    !out.status.success(),
+    "Pact 5 has no `when`, yet the load succeeded:\n{output}"
+  );
+  assert!(output.contains("Cannot find module:  when"), "{output}");
+}
