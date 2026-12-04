@@ -30,6 +30,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run workspace tests
         run: cargo test --locked --workspace
+      - uses: extractions/setup-just@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Check dependency sources and duplicates
+        run: just deps-check
 
   wasm-and-js:
     name: Wasm & JS packages

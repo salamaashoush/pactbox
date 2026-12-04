@@ -118,6 +118,9 @@ wallets-check: runtime dev-wallet
   for rt in wasm node; do
     PACT_RUNTIME=packages/runtime/dist/$rt node --import ./packages/wallet/test/resolve-workspace.mjs --test packages/wallet/test/wallets.test.mjs packages/dev-wallet/test/dev-wallet.test.mjs
   done
+  node packages/wallet-ui/build.mjs
+  node packages/react/build.mjs --tsc {{tsc}}
+  node --import ./packages/wallet/test/resolve-workspace.mjs --test packages/wallet-ui/test/wallet-ui.test.mjs packages/react/test/react.test.mjs
 
 # The toolchain pair's gate: one contract suite passing against both
 # `@pact-toolbox/toolchain-wasm` and `@pact-toolbox/toolchain`.

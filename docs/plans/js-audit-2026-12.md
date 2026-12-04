@@ -131,10 +131,11 @@ Line numbers are as of the audit; fixed items name their commit.
    runs in CI (High 3 went unnoticed); `packages/react` and
    `packages/wallet-ui` tests exist but no `just` recipe runs them; the
    announced-provider adapter had no test (now covered in `62aad59`).
-   Open: a template build check needs those bundlers as dev dependencies
-   (decision 4), and `wallets-check` needs two lines for the react and
-   wallet-ui suites (`justfile` currently holds another workstream's
-   uncommitted edits, so left for its owner).
+   `wallets-check` now builds `wallet-ui` and `react` and runs both
+   suites; the `wallet-ui` build reads Vite and the barq compiler from
+   `playground/node_modules`, which CI does not install. Open: a
+   template build check needs those bundlers as dev dependencies
+   (decision 4).
 
 Fixed medium items:
 
