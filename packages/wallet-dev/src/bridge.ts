@@ -114,26 +114,6 @@ export interface PlaygroundWalletOptions {
   readonly runtime?: WalletRuntime;
 }
 
-function extractQuicksignNetworkId(quicksignJson: string): string | undefined {
-  try {
-    const parsed = JSON.parse(quicksignJson) as {
-      commandSigDatas?: { cmd?: unknown }[];
-      cmdSigDatas?: { cmd?: unknown }[];
-    };
-    const list = parsed.commandSigDatas ?? parsed.cmdSigDatas;
-    const firstCmd = list?.[0]?.cmd;
-    if (typeof firstCmd === "string") {
-      const cmdObj = JSON.parse(firstCmd) as { networkId?: unknown };
-      if (typeof cmdObj.networkId === "string" && cmdObj.networkId.length > 0) {
-        return cmdObj.networkId;
-      }
-    }
-  } catch {
-    // Let Rust report malformed JSON.
-  }
-  return undefined;
-}
-
 /**
  * Exposes a host `DevWallet` over `postMessage`, dedicated peer transports, and
  * optional same-origin `BroadcastChannel` so preview iframes and local dApps can
@@ -445,8 +425,8 @@ export function attachDevWalletBridge(
           if (quicksignJson === undefined) {
             throw new Error("sign requires a KIP-15 quicksign JSON string");
           }
-          const cmdNetworkId =
-            extractQuicksignNetworkId(quicksignJson) ?? currentNetwork.networkId;
+          const reviewed = await devWallet.review(quicksignJson);
+          const cmdNetworkId = reviewed[0]?.network ?? currentNetwork.networkId;
           const sessionKey = `${peerOrigin}|${appName ?? ""}|${cmdNetworkId}`;
           const session =
             approvedSessions.get(sessionKey) ??

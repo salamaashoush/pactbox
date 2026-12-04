@@ -89,27 +89,6 @@ function readLog(storage: SettingsStorage | null, key: string): WalletLogEntry[]
   }
 }
 
-function requestedPubKeys(request: string): Set<string> {
-  const keys = new Set<string>();
-  try {
-    const parsed = JSON.parse(request) as {
-      cmdSigDatas?: { sigs?: { pubKey?: string }[] }[];
-      commandSigDatas?: { sigs?: { pubKey?: string }[] }[];
-    };
-    const items = parsed.cmdSigDatas ?? parsed.commandSigDatas ?? [];
-    for (const item of items) {
-      for (const sig of item.sigs ?? []) {
-        if (typeof sig.pubKey === "string" && sig.pubKey.length > 0) {
-          keys.add(sig.pubKey);
-        }
-      }
-    }
-  } catch {
-    // Let Rust report malformed JSON via review().
-  }
-  return keys;
-}
-
 /**
  * The standalone development wallet: holds the local network's published
  * development accounts plus sealed keystore records (`pact` keystore v1 format)
@@ -367,7 +346,9 @@ export class DevWallet {
     await this.#ready;
     const allowedKeys = options?.allowedPublicKeys;
     if (this.#unlockRequester !== undefined) {
-      const requested = requestedPubKeys(request);
+      const asked = await this.#backend.call("review", request);
+      if ("error" in asked) throw new Error(asked.error);
+      const requested = new Set(asked.flatMap((r) => r.signers.map((signer) => signer.public)));
       if (requested.size > 0) {
         const openKeys = new Set(this.#held.map((k) => k.public));
         const stored = await this.#store.list();
