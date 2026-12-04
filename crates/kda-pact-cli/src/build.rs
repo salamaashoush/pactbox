@@ -8,10 +8,8 @@ use std::process::ExitCode;
 use clap::Args;
 use kda_pact_ir::{LowerOptions, Module};
 use kda_pact_packages::PackageHost;
-use kda_pact_repl::check::{
-  CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_parsed_with_target, analyze_with_target,
-};
-use kda_pact_syntax::{Entry, Parse, ParseOptions, parse, parse_with};
+use kda_pact_repl::check::{CheckOptions, Disk, Host, Severity, ZkStdlibMode, analyze_parsed_with_target};
+use kda_pact_syntax::{Entry, Parse, parse_with};
 use kda_pact_target::emit_kadena::emit_kadena_module;
 use kda_pact_target::{
   Artifact, ArtifactContent, CompileContext, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, ModuleMeta, TargetBackend,
@@ -22,7 +20,9 @@ use kda_pact_zk_ir::{FieldKind, export_acir_json, export_r1cs, lower_zk_module};
 use kda_pact_zk_kadena::KadenaZkBackend;
 use serde_json::json;
 
-use crate::check::{format_target_diagnostic, human, project_default_target, target_diagnostic_to_json};
+use crate::check::{
+  format_target_diagnostic, human, project_default_target, resolve_language, target_diagnostic_to_json,
+};
 use crate::style::Style;
 
 #[derive(Args)]
@@ -30,9 +30,11 @@ pub(crate) struct BuildArgs {
   /// Pact source file (`.pact`) to compile.
   file: PathBuf,
 
-  /// Compilation target (`kadena`, `kadena-zk`, `midnight`, `zk-circuit`).
-  /// Defaults to `[project].target` in `pact.toml`, the module's `@model
-  /// [(target ...)]`, or `kadena`.
+  /// Compilation target (`kadena`, `kadena-zk`, `midnight`, `zk-circuit`),
+  /// which opts into the extended language. Defaults to `[project].target`
+  /// in `pact.toml`, the module's `@model [(target ...)]`, or `kadena`;
+  /// without `--target`, a non-Kadena project target or `[language]` in
+  /// `pact.toml`, the file is parsed as Pact 5.
   #[arg(long, value_name = "TARGET")]
   target: Option<String>,
 
@@ -136,26 +138,16 @@ pub(crate) fn run(args: &BuildArgs, style: Style) -> ExitCode {
 fn analyze_for_build(
   file_display: &str,
   source: &str,
-  extended_parsed: &Parse,
+  parsed: &Parse,
   host: &dyn Host,
   target: &TargetId,
-  uses_extended: bool,
-) -> (Option<Parse>, kda_pact_repl::check::TargetAnalysis) {
-  if target.as_str() != TargetId::KADENA || uses_extended {
-    let options = CheckOptions {
-      target: target.clone(),
-      lower: LowerOptions::extended(),
-      zk_stdlib: false,
-      zk_stdlib_mode: Some(ZkStdlibMode::Auto),
-    };
-    let checked = analyze_parsed_with_target(file_display, source, extended_parsed, host, None, &options);
-    (None, checked)
-  } else {
-    let check_opts = CheckOptions::for_target(target.clone()).with_zk_stdlib_mode(ZkStdlibMode::Auto);
-    let checked = analyze_with_target(file_display, source, host, None, &check_opts);
-    let strict_parsed = parse(source, Entry::Program);
-    (Some(strict_parsed), checked)
-  }
+  lower: LowerOptions,
+) -> kda_pact_repl::check::TargetAnalysis {
+  let options = CheckOptions {
+    lower,
+    ..CheckOptions::for_target(target.clone()).with_zk_stdlib_mode(ZkStdlibMode::Auto)
+  };
+  analyze_parsed_with_target(file_display, source, parsed, host, None, &options)
 }
 
 fn resolve_and_analyze(
@@ -166,12 +158,8 @@ fn resolve_and_analyze(
   style: Style,
 ) -> Result<(TargetId, Parse, kda_pact_repl::check::TargetAnalysis), ExitCode> {
   let registry = TargetRegistry::with_builtins();
-  let explicit_target = args
-    .target
-    .as_deref()
-    .map(TargetId::new)
-    .or_else(project_default_target);
-  let initial_target = explicit_target.clone().unwrap_or_else(TargetId::kadena);
+  let target_chosen = args.target.is_some() || project_default_target().is_some();
+  let (initial_target, lower) = resolve_language(args.target.as_deref());
   let mut resolved_target = if let Some(profile) = registry.resolve(initial_target.as_str()) {
     profile.id.clone()
   } else {
@@ -189,20 +177,13 @@ fn resolve_and_analyze(
     ));
   };
 
-  let extended_parsed = parse_with(source, Entry::Program, ParseOptions::extended());
-  let uses_extended = extended_parsed.extended_form(source).is_some();
-  let (mut strict_parsed, mut checked) = analyze_for_build(
-    file_display,
-    source,
-    &extended_parsed,
-    host,
-    &resolved_target,
-    uses_extended,
-  );
+  let parsed = parse_with(source, Entry::Program, lower.parse_options());
+  let mut checked = analyze_for_build(file_display, source, &parsed, host, &resolved_target, lower);
 
   // If no target was passed on the CLI or in `pact.toml`, honor a module's
-  // declared `@model [(target "...")]` when present.
-  if explicit_target.is_none()
+  // declared `@model [(target "...")]` when present. The declaration picks
+  // the back end only: the language stays the session's opt-in.
+  if !target_chosen
     && let Some(declared) = checked
       .module_meta
       .iter()
@@ -211,14 +192,7 @@ fn resolve_and_analyze(
   {
     if let Some(profile) = registry.resolve(declared.as_str()) {
       resolved_target = profile.id.clone();
-      (strict_parsed, checked) = analyze_for_build(
-        file_display,
-        source,
-        &extended_parsed,
-        host,
-        &resolved_target,
-        uses_extended,
-      );
+      checked = analyze_for_build(file_display, source, &parsed, host, &resolved_target, lower);
     } else {
       let diag = TargetDiagnostic::error(
         DIAG_TARGET_INCOMPATIBLE,
@@ -234,7 +208,6 @@ fn resolve_and_analyze(
       ));
     }
   }
-  let parsed = strict_parsed.unwrap_or(extended_parsed);
 
   let has_check_errors = checked
     .analysis

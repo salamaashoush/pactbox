@@ -832,6 +832,54 @@ fn build_target_kadena_desugars_strict_pact_541_and_executes_in_vm() {
 }
 
 #[test]
+fn build_takes_the_language_opt_in_like_check() {
+  let dir = scratch("build-no-opt-in");
+  let src_file = write_src(&dir, "sugared_vault.pact", SUGARED_VAULT_PACT);
+  let out_dir = dir.join("out");
+  let plain = pact(
+    &[
+      "build",
+      &src_file.to_string_lossy(),
+      "--out",
+      &out_dir.to_string_lossy(),
+    ],
+    &dir,
+  );
+  assert!(
+    !plain.status.success(),
+    "pact build without an opt-in accepted extended syntax:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&plain.stdout),
+    String::from_utf8_lossy(&plain.stderr)
+  );
+  assert!(!out_dir.join("dist/kadena/sugared-vault.pact").exists());
+
+  let project = scratch("build-language-opt-in");
+  let _ = write_src(
+    &project,
+    "pact.toml",
+    "[project]\nname = \"vault\"\nnamespace = \"free\"\ncontracts = [\"sugared_vault.pact\"]\n\n[language]\nextended-types = true\nsyntax-sugars = true\n",
+  );
+  let project_src = write_src(&project, "sugared_vault.pact", SUGARED_VAULT_PACT);
+  let project_out = project.join("out");
+  let language = pact(
+    &[
+      "build",
+      &project_src.to_string_lossy(),
+      "--out",
+      &project_out.to_string_lossy(),
+    ],
+    &project,
+  );
+  assert!(
+    language.status.success(),
+    "pact build under [language] failed on sugared contract:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&language.stdout),
+    String::from_utf8_lossy(&language.stderr)
+  );
+  assert!(project_out.join("dist/kadena/sugared-vault.pact").is_file());
+}
+
+#[test]
 fn build_target_kadena_refuses_witness_parameters() {
   let dir = scratch("build-kadena-witness");
   let src = SUGARED_VAULT_PACT.replace("bonus:u64)", "(witness bonus:u64))");
@@ -860,6 +908,42 @@ fn build_target_kadena_refuses_witness_parameters() {
     "stdout: {stdout}\nstderr: {stderr}"
   );
   assert!(!out_dir.join("dist/kadena/sugared-vault.pact").exists());
+}
+
+#[test]
+fn build_target_kadena_refuses_field_in_an_interface() {
+  let dir = scratch("build-kadena-interface-field");
+  let src_file = write_src(
+    &dir,
+    "points.pact",
+    "(interface points (defun add:field (a:field b:field)))\n(module adder g (defcap g () true) (defun add:integer (a:integer b:integer) (+ a b)))\n",
+  );
+  let out_dir = dir.join("out");
+  let build = pact(
+    &[
+      "build",
+      &src_file.to_string_lossy(),
+      "--target",
+      "kadena",
+      "--out",
+      &out_dir.to_string_lossy(),
+    ],
+    &dir,
+  );
+  let output = format!(
+    "{}{}",
+    String::from_utf8_lossy(&build.stdout),
+    String::from_utf8_lossy(&build.stderr)
+  );
+  assert!(
+    !build.status.success(),
+    "pact build --target kadena emitted a field signature:\n{output}"
+  );
+  assert!(
+    output.contains("parameter `a` of `add` has type `field`, which target `kadena` does not support"),
+    "{output}"
+  );
+  assert!(!out_dir.join("dist/kadena/adder.pact").exists());
 }
 
 #[test]
