@@ -738,18 +738,35 @@ fn build_target_kadena_desugars_strict_pact_541_and_executes_in_vm() {
   let dir = scratch("build-kadena-desugar");
   let src_file = write_src(&dir, "sugared_vault.pact", SUGARED_VAULT_PACT);
 
-  // 1. `pact check` auto-detects extended syntax; `--strict` rejects it.
-  let check = pact(&["check", &src_file.to_string_lossy()], &dir);
+  // 1. Without an opt-in `pact check` checks Pact 5, which has none of this
+  //    syntax; `--target` or `[language]` in `pact.toml` opts in.
+  let plain = pact(&["check", &src_file.to_string_lossy()], &dir);
   assert!(
-    check.status.success(),
-    "pact check failed on sugared contract:\nstdout: {}\nstderr: {}",
-    String::from_utf8_lossy(&check.stdout),
-    String::from_utf8_lossy(&check.stderr)
+    !plain.status.success(),
+    "pact check without an opt-in accepted extended syntax:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&plain.stdout),
+    String::from_utf8_lossy(&plain.stderr)
   );
-  let strict_check = pact(&["check", "--strict", &src_file.to_string_lossy()], &dir);
+  let targeted = pact(&["check", "--target", "kadena", &src_file.to_string_lossy()], &dir);
   assert!(
-    !strict_check.status.success(),
-    "pact check --strict must reject extended syntax"
+    targeted.status.success(),
+    "pact check --target kadena failed on sugared contract:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&targeted.stdout),
+    String::from_utf8_lossy(&targeted.stderr)
+  );
+  let project = scratch("check-language-opt-in");
+  let _ = write_src(
+    &project,
+    "pact.toml",
+    "[project]\nname = \"vault\"\nnamespace = \"free\"\ncontracts = [\"sugared_vault.pact\"]\n\n[language]\nextended-types = true\nsyntax-sugars = true\n",
+  );
+  let project_src = write_src(&project, "sugared_vault.pact", SUGARED_VAULT_PACT);
+  let language = pact(&["check", &project_src.to_string_lossy()], &project);
+  assert!(
+    language.status.success(),
+    "pact check under [language] failed on sugared contract:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&language.stdout),
+    String::from_utf8_lossy(&language.stderr)
   );
 
   // 2. `pact build --target kadena` emits strict Pact 5.4.1 to `dist/kadena/sugared-vault.pact`.

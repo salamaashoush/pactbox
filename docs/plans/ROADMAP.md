@@ -209,21 +209,23 @@ Done:
   emitter refuse recursion; one static check pipeline instead of three;
   `@model` directive heads, Poseidon parameters and `is_zk_module` each
   in one place.
+- Decisions: Kadena L1 refuses witness parameters, Merkle and
+  private-tree ledgers, `field` and `jubjub-point` at validation, which
+  the emitter runs; `pact check` takes the session's opt-in and has no
+  `--strict`; recursion stays opt-in.
 
 Next (estimates in `multi-target.md`):
 
-1. Your decisions in `multi-target.md`: what may reach L1, `pact check`
-   auto-detection, whether recursion stays.
-2. `kda-pact-repl` as `kda-pact-zk-wasm`'s one static pipeline.
-3. Front-end consolidation: one lowering entry for REPL runtimes and the
+1. `kda-pact-repl` as `kda-pact-zk-wasm`'s one static pipeline.
+2. Front-end consolidation: one lowering entry for REPL runtimes and the
    browser (with type checking), one target check step, extended-syntax
    detection and string quoting in `kda-pact-syntax` (two days).
-4. One call graph for typecheck, taint and validation (one day).
-5. L1 as a printer of the lowered IR, retiring the syntax-tree
-   desugarer (three to four days, after decision 1).
-6. Back ends read types from the type checker (design, then five to
+3. One call graph for typecheck, taint and validation (one day).
+4. L1 as a printer of the lowered IR, retiring the syntax-tree
+   desugarer (three to four days, design review first).
+5. Back ends read types from the type checker (design, then five to
    eight days).
-7. `kda-pact-zk-wasm` in `just wasm-check`.
+6. `kda-pact-zk-wasm` in `just wasm-check`.
 
 ## JS layer audit (2026-12-04)
 

@@ -5,17 +5,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
+use kda_pact_ir::LowerOptions;
 use kda_pact_packages::PackageHost;
 use kda_pact_project::{MANIFEST, Manifest, find_root};
 use kda_pact_repl::check::{
   CheckOptions, Diagnostic, Disk, Host, Severity, ZkStdlibMode, analyze, analyze_with_target,
 };
 use kda_pact_repl::test_runner;
-use kda_pact_syntax::Entry;
 use kda_pact_target::{DiagnosticSeverity, TargetDiagnostic, TargetId, module_uses_zk};
 use serde_json::json;
 
-use crate::extended_check::{analyze_extended, analyze_extended_parsed, parse_and_detect_extended};
 use crate::style::Style;
 
 #[derive(Args)]
@@ -25,14 +24,12 @@ pub(crate) struct CheckArgs {
   #[arg(default_value = ".")]
   paths: Vec<PathBuf>,
 
-  /// Compilation target (`kadena`, `kadena-zk`, `midnight`, `zk-circuit`).
-  /// Defaults to `[project].target` in `pact.toml`, or `kadena`.
+  /// Compilation target (`kadena`, `kadena-zk`, `midnight`, `zk-circuit`),
+  /// which opts into the extended language. Defaults to `[project].target`
+  /// in `pact.toml`, or `kadena`; without either, or `[language]` in
+  /// `pact.toml`, files are checked as Pact 5.
   #[arg(long, value_name = "ID")]
   target: Option<String>,
-
-  /// Require strict Pact 5.4.1 syntax (disable extended types and syntax sugars).
-  #[arg(long)]
-  strict: bool,
 
   /// Report format.
   #[arg(long, value_enum, default_value_t = Format::Human)]
@@ -66,55 +63,42 @@ pub(crate) fn project_default_target() -> Option<TargetId> {
   Some(project_manifest()?.project?.target)
 }
 
-fn resolve_target(explicit: Option<&str>) -> TargetId {
-  explicit
+/// The target a command runs under and the language it parses: `--target`,
+/// else `[project].target`, else `kadena`. Naming a target or choosing a
+/// non-Kadena one opts into the extended language; otherwise `[language]`
+/// decides, and without it the language is Pact 5's.
+pub(crate) fn resolve_language(explicit: Option<&str>) -> (TargetId, LowerOptions) {
+  let manifest = project_manifest();
+  let target = explicit
     .map(TargetId::new)
-    .or_else(project_default_target)
-    .unwrap_or_else(TargetId::kadena)
+    .or_else(|| {
+      manifest
+        .as_ref()
+        .and_then(|m| m.project.as_ref())
+        .map(|p| p.target.clone())
+    })
+    .unwrap_or_else(TargetId::kadena);
+  let lower = if explicit.is_some() || target.as_str() != TargetId::KADENA {
+    LowerOptions::extended()
+  } else {
+    manifest.as_ref().map(Manifest::lower_options).unwrap_or_default()
+  };
+  (target, lower)
 }
 
-fn check_file(
-  name: String,
-  text: &str,
-  entry: Entry,
-  host: &dyn Host,
-  target: &TargetId,
-  check_opts: &CheckOptions,
-  strict: bool,
-) -> FileReport {
-  let is_non_default_target = target.as_str() != TargetId::KADENA;
-  if !strict && is_non_default_target {
-    let (_, result) = analyze_extended(&name, text, host, target, ZkStdlibMode::Auto);
+fn check_file(name: String, text: &str, host: &dyn Host, options: &CheckOptions) -> FileReport {
+  if options.lower == LowerOptions::default() && options.target.as_str() == TargetId::KADENA && !module_uses_zk(text) {
     return FileReport {
-      path: name,
-      diagnostics: result.analysis.diagnostics,
-      target_diagnostics: result.target_diagnostics,
-    };
-  }
-  if !strict {
-    let (parsed, uses_extended) = parse_and_detect_extended(text, entry);
-    if uses_extended {
-      let result = analyze_extended_parsed(&name, text, &parsed, host, target, ZkStdlibMode::Auto);
-      return FileReport {
-        path: name,
-        diagnostics: result.analysis.diagnostics,
-        target_diagnostics: result.target_diagnostics,
-      };
-    }
-  }
-  if is_non_default_target || module_uses_zk(text) {
-    let result = analyze_with_target(&name, text, host, None, check_opts);
-    FileReport {
-      path: name,
-      diagnostics: result.analysis.diagnostics,
-      target_diagnostics: result.target_diagnostics,
-    }
-  } else {
-    FileReport {
       path: name.clone(),
       diagnostics: analyze(&name, text, host).diagnostics,
       target_diagnostics: Vec::new(),
-    }
+    };
+  }
+  let result = analyze_with_target(&name, text, host, None, options);
+  FileReport {
+    path: name,
+    diagnostics: result.analysis.diagnostics,
+    target_diagnostics: result.target_diagnostics,
   }
 }
 
@@ -134,20 +118,18 @@ pub(crate) fn run(args: &CheckArgs, style: Style) -> ExitCode {
     },
   };
   let host: &dyn Host = packages.as_ref().map_or(&Disk, |p| p);
-  let target = resolve_target(args.target.as_deref());
-  let check_opts = CheckOptions::for_target(target.clone()).with_zk_stdlib_mode(ZkStdlibMode::Auto);
+  let (target, lower) = resolve_language(args.target.as_deref());
+  let check_opts = CheckOptions {
+    lower,
+    ..CheckOptions::for_target(target).with_zk_stdlib_mode(ZkStdlibMode::Auto)
+  };
 
   let mut reports = Vec::with_capacity(files.len());
   let mut unreadable = false;
   for file in &files {
     let name = file.to_string_lossy().into_owned();
-    let entry = if file.extension().is_some_and(|e| e == "repl") {
-      Entry::Repl
-    } else {
-      Entry::Program
-    };
     match std::fs::read_to_string(file) {
-      Ok(text) => reports.push(check_file(name, &text, entry, host, &target, &check_opts, args.strict)),
+      Ok(text) => reports.push(check_file(name, &text, host, &check_opts)),
       Err(e) => {
         eprintln!("pact: {name}: {e}");
         unreadable = true;

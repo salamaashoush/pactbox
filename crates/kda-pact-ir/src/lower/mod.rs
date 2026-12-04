@@ -97,6 +97,15 @@ impl LowerOptions {
       syntax_sugars: true,
     }
   }
+
+  /// The parser options that accept the syntax these options lower.
+  #[must_use]
+  pub const fn parse_options(self) -> kda_pact_syntax::ParseOptions {
+    kda_pact_syntax::ParseOptions {
+      extended_types: self.extended_types,
+      syntax_sugars: self.syntax_sugars,
+    }
+  }
 }
 
 /// Lowers one top-level form of `source`, which must have parsed without

@@ -32,11 +32,9 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use kda_pact_ir::LowerOptions;
 use kda_pact_network::{ChainGraph, Miner, MiningPolicy};
 use kda_pact_repl::{AuditPolicy, ChainsConfig, Console, Repl, ReplConfig, TargetRuntimeOptions};
 use kda_pact_server::{MiningMode, NodeConfig};
-use kda_pact_syntax::ParseOptions;
 use kda_pact_target::TargetId;
 use kda_pact_vm::{GasModel, PACT_VERSION};
 
@@ -283,34 +281,9 @@ impl SessionArgs {
   }
 
   pub(crate) fn config(&self, coverage: bool) -> ReplConfig {
-    let manifest = check::project_manifest();
-    let target = self
-      .target
-      .as_deref()
-      .map(TargetId::new)
-      .or_else(|| {
-        manifest
-          .as_ref()
-          .and_then(|m| m.project.as_ref())
-          .map(|p| p.target.clone())
-      })
-      .unwrap_or_else(TargetId::kadena);
+    let (target, lower_options) = check::resolve_language(self.target.as_deref());
     let non_default_target = target.as_str() != TargetId::KADENA;
-
-    let mut parse_options = manifest
-      .as_ref()
-      .map(kda_pact_project::Manifest::parse_options)
-      .unwrap_or_default();
-    let mut lower_options = manifest
-      .as_ref()
-      .map(kda_pact_project::Manifest::lower_options)
-      .unwrap_or_default();
-    // Without `--target`, a non-Kadena target or `[language]`, the session
-    // is Pact 5 and its target runtime leaves loads alone.
-    if non_default_target || self.target.is_some() {
-      parse_options = ParseOptions::extended();
-      lower_options = LowerOptions::extended();
-    }
+    let parse_options = lower_options.parse_options();
 
     let target_options = TargetRuntimeOptions {
       target,

@@ -20,7 +20,7 @@ use kda_pact_ir::{
   Module, ModuleData, Span, TopLevel, lower, lower_with,
 };
 use kda_pact_syntax::ast::{Expr, Item, ModuleItem, NameParts, SourceFile, SyntaxNode, SyntaxToken};
-use kda_pact_syntax::{Parse, ParseOptions, SyntaxKind, parse, parse_with};
+use kda_pact_syntax::{Parse, SyntaxKind, parse, parse_with};
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, ModuleMeta, TargetDiagnostic, TargetId, TargetProfile, TargetRegistry, ZK_MODULE_NAME,
   ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, analyze_taint, kadena_profile, module_needs_zk_stdlib, module_uses_zk,
@@ -509,7 +509,7 @@ pub fn analyze_with_target(
   options: &CheckOptions,
 ) -> TargetAnalysis {
   let src = Source::new(name, text);
-  let parsed = parse(&src.text, src.entry());
+  let parsed = parse_with(&src.text, src.entry(), options.lower.parse_options());
   analyze_parsed_source_with_target(&src, &parsed, host, namespace, options)
 }
 
@@ -621,11 +621,7 @@ struct Found {
 /// being checked and only collecting definitions when it is one it loads.
 /// `loading` holds the files being loaded, so a load cycle stops.
 fn run(src: &Rc<Source>, env: &mut Env<'_>, out: Option<&mut Found>, loading: &mut Vec<String>) {
-  let options = ParseOptions {
-    extended_types: env.lower_options.extended_types,
-    syntax_sugars: env.lower_options.syntax_sugars,
-  };
-  let parsed = parse_with(&src.text, src.entry(), options);
+  let parsed = parse_with(&src.text, src.entry(), env.lower_options.parse_options());
   run_parsed(src, &parsed, env, out, loading);
 }
 

@@ -124,13 +124,12 @@ Found and fixed:
   validation before emitting, so `pact build --target kadena` and the
   `kadena` REPL runtime both refuse. `defcircuit` without witnesses still
   compiles to a public `defun`, which the dual-target tests rely on.
-
-Found and not changed, because a test pins the current behaviour and it
-is a decision (see the last section):
-
-- `pact check` without `--strict` and without any opt-in detects
-  extended syntax and checks it as extended (`target_zk_cli.rs`,
-  `build_target_kadena_desugars...`).
+- `pact check` without any opt-in detected extended syntax and checked
+  it as extended, with `--strict` to turn that off. It now takes the
+  session's opt-in (`--target`, a non-Kadena project target or
+  `[language]`, resolved once in the CLI for sessions and checks) and
+  `--strict` is gone. `analyze_with_target` parsed strictly whatever
+  `CheckOptions::lower` said; it now parses under those options.
 
 ## Duplication
 
@@ -262,10 +261,7 @@ the chain path never sees the options.
    Pact 5 meaning and refuses `(witness ...)` parameters, `private-tree`,
    `merkle-tree` and `historic-merkle-tree` ledgers, `field` and
    `jubjub-point`; `defcircuit` stays a public `defun`.
-2. Whether `pact check` stays auto-detecting. Recommended: the same
-   opt-in as the REPL (`--target`, a non-Kadena target or `[language]`),
-   which drops `--strict`; one test asserts the current behaviour.
-3. Whether recursion stays. Nothing ships that enables it; it adds a
-   lowering branch, an SCC inference path in the type checker and a VM
-   depth guard. Keep it for a target that needs it, or remove it until
-   one does.
+2. Decided and done: `pact check` takes the REPL's opt-in and has no
+   `--strict`.
+3. Decided: recursion stays, opt-in for off-chain targets. Nothing
+   shipped enables it.
