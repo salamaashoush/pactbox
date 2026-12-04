@@ -2,7 +2,8 @@
 //! the chains over time, the fork table, the upgrade schedule, difficulty
 //! and genesis settings, and the rules that change with height. The
 //! networks Chainweb runs (`development`, `mainnet01`, `testnet04`,
-//! `testnet06`, `recap-development`) are defined here as data.
+//! `testnet06`, `recap-development`) are defined here as data, with
+//! `development-zk`, a local network Chainweb does not have.
 //!
 //! This is the bottom of the Chainweb crates: it depends on nothing, does
 //! no I/O and holds no payload bytes, so the browser build carries it.
@@ -22,5 +23,6 @@ pub use version::{
   Upgrade, UpgradeAt, VOTE_COUNTING_LENGTH, VOTE_STEP, max_target_div, target_from_hex,
 };
 pub use versions::{
-  DEV_OPERATOR, DEVELOPMENT_TARGET, DevOperator, Funding, XCHAIN_GAS_LIMIT, funding, service_api, xchain_gas_station,
+  DEV_OPERATOR, DEVELOPMENT_TARGET, DEVELOPMENT_ZK, DevOperator, Funding, XCHAIN_GAS_LIMIT, funding, service_api,
+  xchain_gas_station,
 };

@@ -64,10 +64,7 @@ impl ChainsConfig {
 
   fn network(&self) -> Result<Network, NetworkError> {
     Network::new(NetworkConfig {
-      version: ChainwebVersion {
-        name: self.network_id.clone(),
-        ..ChainwebVersion::development_with(self.graph.clone())
-      },
+      version: ChainwebVersion::local(&self.network_id, self.graph.clone()),
       settings: ExecSettings::permissive(),
       genesis: self.genesis,
       mining: AUTO_MINE,
