@@ -85,8 +85,7 @@ export function createSecretScanPlugin(name: string, devSecrets: readonly string
           const outputs: OutputFile[] = [];
           for (const [file, asset] of Object.entries(assets)) {
             const raw = asset.source();
-            const content = typeof raw === "string" ? raw : Buffer.from(raw).toString("utf8");
-            outputs.push({ file, content });
+            outputs.push({ file, content: typeof raw === "string" ? raw : Buffer.from(raw) });
           }
           try {
             scanOutputsForDevSecrets(outputs, devSecrets);

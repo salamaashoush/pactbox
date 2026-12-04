@@ -244,13 +244,7 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
         if (asset.type === "chunk" && typeof asset.code === "string") {
           outputs.push({ file: asset.fileName ?? fileName, content: asset.code });
         } else if (asset.type === "asset") {
-          const content =
-            typeof asset.source === "string"
-              ? asset.source
-              : asset.source instanceof Uint8Array
-                ? Buffer.from(asset.source).toString("utf8")
-                : "";
-          outputs.push({ file: asset.fileName ?? fileName, content });
+          outputs.push({ file: asset.fileName ?? fileName, content: asset.source ?? "" });
         }
       }
       scanOutputsForDevSecrets(outputs, project.devSecrets);

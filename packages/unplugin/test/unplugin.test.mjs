@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { registerHooks } from "node:module";
@@ -32,6 +32,7 @@ const rsbuildAdapter = await import("../dist/rsbuild.js");
 const rspackAdapter = await import("../dist/rspack.js");
 const webpackAdapter = await import("../dist/webpack.js");
 const nextAdapter = await import("../dist/next.js");
+const webpackCore = await import("../dist/webpack-core.js");
 const toolchain = await import("@pact-toolbox/toolchain");
 
 class FakeReplacement {
@@ -377,6 +378,45 @@ describe("@pact-toolbox/unplugin", () => {
     }
   });
 
+  it("the scan finds a secret as hex text in any case or as raw bytes, in any file", () => {
+    const secret = "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898";
+    const raw = Buffer.from(secret, "hex");
+    const wasm = (...parts) => Buffer.concat([Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]), ...parts]);
+    const scan = (file, content) => () => unplugin.scanOutputsForDevSecrets([{ file, content }], [secret]);
+
+    assert.throws(scan("runtime_bg.wasm", wasm(raw)), /prefix 251a920c\.\.\., as raw bytes\) in "runtime_bg\.wasm"/);
+    assert.throws(scan("runtime_bg.wasm", wasm(Buffer.from(secret))), /as hex text\) in "runtime_bg\.wasm"/);
+    assert.throws(scan("runtime.node", Buffer.concat([Buffer.alloc(9), raw])), /as raw bytes/);
+    assert.throws(scan("chunk.js", `k="${secret.toUpperCase()}"`), /as hex text\) in "chunk\.js"/);
+    assert.throws(scan("logo.png", new Uint8Array(wasm(raw))), /logo\.png/, "no extension is skipped");
+    scan("runtime_bg.wasm", wasm(raw.subarray(0, 31), Buffer.from(secret.slice(0, 63))))();
+    scan("empty.js", "")();
+    assert.throws(
+      () => unplugin.scanOutputsForDevSecrets([], ["not-a-key"]),
+      /not 64 hex digits/,
+      "a malformed secret is an error, not a scan that matches nothing",
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), "pact-scan-"));
+    try {
+      mkdirSync(join(dir, "static/wasm"), { recursive: true });
+      mkdirSync(join(dir, "cache"), { recursive: true });
+      writeFileSync(join(dir, "static/wasm/app.wasm"), wasm(Buffer.alloc(64)));
+      writeFileSync(join(dir, "cache/dev.pack"), raw);
+      unplugin.scanDirectoryForDevSecrets(dir, [secret]);
+      writeFileSync(join(dir, "static/wasm/leak.wasm"), wasm(raw));
+      assert.throws(() => unplugin.scanDirectoryForDevSecrets(dir, [secret]), /static[\/\\]wasm[\/\\]leak\.wasm/);
+      assert.throws(() => unplugin.scanDirectoryForDevSecrets(join(dir, "static/wasm/leak.wasm"), [secret]), /as raw bytes/);
+      assert.throws(() => unplugin.scanDirectoryForDevSecrets(join(dir, "missing"), [secret]), /ENOENT/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const plugin = webpackCore.createSecretScanPlugin("pact-toolbox:test:scan", [secret]);
+    assert.equal(runMockCompilerScan(plugin, "runtime_bg.wasm", wasm(raw)).length, 1, "webpack assets are scanned as bytes");
+    assert.equal(runMockCompilerScan(plugin, "runtime_bg.wasm", wasm(Buffer.alloc(32))).length, 0);
+  });
+
   it("ensureDevSession handles missing binary cleanly without uncaught error events", async () => {
     const dir = makeSampleProject();
     try {
@@ -418,6 +458,25 @@ console.log(network.id, accounts.length, typeof onDeployed, PactDevWallet());
         plugins: [viteAdapter.pactToolbox({ root: dir, network: "testnet" })],
         build: { outDir: join(dir, "dist-clean"), minify: false },
       });
+      const emitted = readdirSync(join(dir, "dist-clean/assets"));
+      assert.ok(
+        emitted.some((f) => f.endsWith(".wasm")),
+        `the runtime's wasm is emitted, and passed the scan: ${emitted.join(", ")}`,
+      );
+
+      // Past Vite's 4 KB inline limit, so the file is emitted rather than inlined as base64.
+      writeFileSync(join(dir, "leak.wasm"), Buffer.concat([Buffer.alloc(8192), Buffer.from(info.devSecrets[0], "hex")]));
+      writeFileSync(join(dir, "main.js"), `console.log(new URL("./leak.wasm", import.meta.url).href);\n`);
+      await assert.rejects(
+        () =>
+          build({
+            root: dir,
+            logLevel: "silent",
+            plugins: [viteAdapter.pactToolbox({ root: dir, network: "testnet" })],
+            build: { outDir: join(dir, "dist-wasm-leak"), minify: false },
+          }),
+        /as raw bytes\) in "assets\/leak-[^"]*\.wasm"/,
+      );
 
       // Now intentionally leak a dev secret into main.js and verify the Vite build fails!
       writeFileSync(

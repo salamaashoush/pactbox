@@ -9,8 +9,9 @@ declare const process: {
 };
 
 declare class Buffer extends Uint8Array {
-  static from(data: Uint8Array | ArrayLike<number> | string): Buffer;
+  static from(data: Uint8Array | ArrayLike<number> | string, encoding?: string): Buffer;
   toString(encoding?: string): string;
+  indexOf(value: number | Uint8Array, byteOffset?: number): number;
 }
 
 declare interface ImportMeta {
@@ -25,10 +26,11 @@ declare module "node:fs" {
   }
   export function existsSync(path: string): boolean;
   export function readFileSync(path: string, encoding: "utf8"): string;
+  export function readFileSync(path: string): Buffer;
   export function writeFileSync(path: string, data: string): void;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): void;
   export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[];
-  export function statSync(path: string): { size: number };
+  export function statSync(path: string): { size: number; isFile(): boolean };
   export function realpathSync(path: string): string;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
 }
