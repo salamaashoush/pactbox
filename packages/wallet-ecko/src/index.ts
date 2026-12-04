@@ -7,6 +7,7 @@ import {
   WalletEvents,
   type WalletRuntime,
   applyQuicksignResponse,
+  batchNetwork,
   makeWalletError,
   resolveRuntime,
 } from "@pact-toolbox/wallet";
@@ -295,33 +296,13 @@ export function eckoWallet(options: EckoWalletOptions = {}): Wallet {
         throw makeWalletError("eckoWALLET is not connected", rt);
       }
       const provider = requireProvider(rt);
-      let networkId: string | undefined;
-      for (const cmd of commands) {
-        const payload = rt.decodePayload(cmd.cmd) as { networkId?: string };
-        const cmdNet: string = payload.networkId ?? connectedNetwork;
-        if (cmdNet !== connectedNetwork) {
-          throw makeWalletError(
-            `eckoWALLET is connected to "${connectedNetwork}", not "${cmdNet}". Switch networks before signing.`,
-            rt,
-          );
-        }
-        if (networkId === undefined) networkId = cmdNet;
-        else if (cmdNet !== networkId) {
-          throw makeWalletError(
-            `eckoWALLET cannot sign commands for different networks in one batch (${networkId} vs ${cmdNet})`,
-            rt,
-          );
-        }
-      }
+      const networkId = batchNetwork(rt, commands, connectedNetwork, "eckoWALLET");
       const req = rt.quicksignRequest(commands, "kip15");
       let response: unknown;
       try {
         response = await provider.request({
           method: "kda_requestQuickSign",
-          data: {
-            ...(networkId !== undefined && networkId !== null ? { networkId } : {}),
-            ...req,
-          },
+          data: { networkId, ...req },
         });
       } catch (error) {
         throw makeWalletError(error instanceof Error ? error.message : String(error), rt);

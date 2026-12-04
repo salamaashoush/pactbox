@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { WalletError, WalletRegistry, applyQuicksignResponse, keypairWallet } from "@pact-toolbox/wallet";
+import { WalletError, WalletRegistry, applyQuicksignResponse, keypairWallet, providerToWallet } from "@pact-toolbox/wallet";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
 import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
 import { walletConnectWallet } from "@pact-toolbox/wallet-walletconnect";
@@ -571,5 +571,65 @@ describe("magicWallet", () => {
     });
     await badMagic.connect("testnet06");
     await assert.rejects(() => badMagic.sign([cmd]), (err) => err.name === "WalletError");
+  });
+});
+
+describe("providerToWallet (announced Kadena providers)", () => {
+  function announced(sign, network = { networkId: "testnet06" }) {
+    const requests = [];
+    const provider = {
+      isKadena: true,
+      async request(args) {
+        requests.push(args);
+        if (args.method === "kda_connect") return { status: "success", accounts: [] };
+        if (args.method === "kda_getAccounts") return [];
+        if (args.method === "kda_getNetwork") return network;
+        if (args.method === "kda_requestQuickSign") return sign(args.data);
+        throw new Error(`unexpected ${args.method}`);
+      },
+    };
+    const info = { uuid: "u-1", id: "acme", name: "Acme", rdns: "com.example.acme", kind: "injected" };
+    return { wallet: providerToWallet({ info, provider }, { runtime }), requests };
+  }
+
+  it("signs over KIP-15 only, verifies in Rust, and refuses forged signatures", async () => {
+    const key = runtime.keygen();
+    const cmd = makeCommand(key.publicKey);
+    let forge = false;
+    const { wallet, requests } = announced((data) => ({
+      responses: data.commandSigDatas.map((d) => ({
+        commandSigData: {
+          cmd: d.cmd,
+          sigs: [{ pubKey: key.publicKey, sig: forge ? forgedSig(cmd, key.secretKey) : realSig(cmd, key.secretKey) }],
+        },
+        outcome: { result: "success", hash: cmd.hash },
+      })),
+    }));
+    await wallet.connect("testnet06");
+    const [signed] = await wallet.sign([cmd]);
+    assert.equal(runtime.isSigned(signed), true);
+    const ask = requests.find((r) => r.method === "kda_requestQuickSign");
+    assert.equal(ask.data.networkId, "testnet06");
+    assert.equal(ask.data.cmdSigDatas, undefined, "one spelling: KIP-15's commandSigDatas");
+    forge = true;
+    await assert.rejects(() => wallet.sign([cmd]), (e) => e.name === "SignatureError");
+  });
+
+  it("refuses a command for another network before asking the wallet", async () => {
+    const key = runtime.keygen();
+    const mainnetCmd = runtime
+      .exec("(+ 1 2)")
+      .signer(key.publicKey)
+      .meta({ chainId: "0", sender: `k:${key.publicKey}` })
+      .build(runtime.network("mainnet01"));
+    const { wallet, requests } = announced(() => assert.fail("the wallet must not be asked"));
+    await wallet.connect("testnet06");
+    await assert.rejects(() => wallet.sign([mainnetCmd]), /connected to "testnet06", not "mainnet01"/);
+    assert.equal(requests.filter((r) => r.method === "kda_requestQuickSign").length, 0);
+  });
+
+  it("reports no network it was not told", async () => {
+    const { wallet } = announced(() => ({}), {});
+    await assert.rejects(() => wallet.network(), /did not report its network/);
   });
 });

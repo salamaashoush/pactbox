@@ -33,6 +33,7 @@ export {
 } from "./types.js";
 export {
   applyQuicksignResponse,
+  batchNetwork,
   makeSignatureError,
   makeWalletError,
   resolveRuntime,

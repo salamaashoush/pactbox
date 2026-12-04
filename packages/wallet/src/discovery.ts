@@ -8,7 +8,7 @@ import {
   type WalletKind,
   type WalletRuntime,
 } from "./types.js";
-import { applyQuicksignResponse, makeWalletError, resolveRuntime } from "./verify.js";
+import { applyQuicksignResponse, batchNetwork, makeWalletError, resolveRuntime } from "./verify.js";
 
 /** Event dispatched by dApps to discover injected Kadena providers (EIP-6963 pattern). */
 export const KADENA_REQUEST_PROVIDER_EVENT = "kadena:requestProvider";
@@ -232,7 +232,10 @@ export function providerToWallet(
         method: "kda_getNetwork",
         ...(connectedNetwork !== undefined ? { networkId: connectedNetwork } : {}),
       });
-      const id = res?.networkId ?? res?.id ?? connectedNetwork ?? "development";
+      const id = res?.networkId ?? res?.id ?? connectedNetwork;
+      if (id === undefined) {
+        throw makeWalletError(`${info.name} did not report its network`, await resolveRuntime(options.runtime));
+      }
       return {
         networkName: res?.name ?? id,
         networkId: id,
@@ -242,18 +245,17 @@ export function providerToWallet(
     async sign(commands: readonly UnsignedCommand[]): Promise<readonly UnsignedCommand[]> {
       if (commands.length === 0) return [];
       const rt = await resolveRuntime(options.runtime);
+      if (connectedNetwork === undefined) {
+        throw makeWalletError(`${info.name} is not connected`, rt);
+      }
+      const networkId = batchNetwork(rt, commands, connectedNetwork, info.name);
       const req = rt.quicksignRequest(commands, "kip15");
-      const sigDatas = req.commandSigDatas ?? req.cmdSigDatas ?? [];
       let raw: unknown;
       try {
         raw = await provider.request({
           method: "kda_requestQuickSign",
-          ...(connectedNetwork !== undefined ? { networkId: connectedNetwork } : {}),
-          data: {
-            ...(connectedNetwork !== undefined ? { networkId: connectedNetwork } : {}),
-            commandSigDatas: sigDatas,
-            cmdSigDatas: sigDatas,
-          },
+          networkId,
+          data: { networkId, ...req },
         });
       } catch (error) {
         if (error instanceof Error && error.name === "WalletError") throw error;

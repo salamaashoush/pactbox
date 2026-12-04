@@ -95,3 +95,26 @@ export function verifySignedCommands(
     return runtime.addSignatures(original, added);
   });
 }
+
+/**
+ * The one network a batch of commands is for, read from each payload in
+ * Rust. A wallet connected to another network, or a batch spanning
+ * networks, is refused before the wallet is asked.
+ */
+export function batchNetwork(
+  runtime: WalletRuntime,
+  commands: readonly UnsignedCommand[],
+  connected: string,
+  walletName: string,
+): string {
+  for (const command of commands) {
+    const networkId = runtime.decodePayload(command.cmd).networkId ?? connected;
+    if (networkId !== connected) {
+      throw makeWalletError(
+        `${walletName} is connected to "${connected}", not "${networkId}". Switch networks before signing.`,
+        runtime,
+      );
+    }
+  }
+  return connected;
+}
