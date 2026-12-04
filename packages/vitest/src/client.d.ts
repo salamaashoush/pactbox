@@ -13,6 +13,4 @@ declare module "virtual:pact-toolbox/network" {
   export const namespace: string | null;
   export const accounts: readonly PublicDevAccount[];
   export function onDeployed(cb: (event: { readonly revision: number; readonly modules: readonly string[] }) => void): () => void;
-  export function getNetwork(): NetworkLike;
-  export default network;
 }

@@ -43,8 +43,6 @@ export function renderTestVirtualNetwork(): string {
     `  },`,
     `});`,
     `export const onDeployed = () => () => {};`,
-    `export function getNetwork() { return getActiveNetwork(); }`,
-    `export default network;`,
     "",
   ].join("\n");
 }
@@ -61,7 +59,6 @@ export function renderTestVirtualDevWallet(): string {
     `export const devNetworkId = "";`,
     `export function mountDevWallet() {}`,
     `export function PactDevWallet() { return null; }`,
-    `export default PactDevWallet;`,
     "",
   ].join("\n");
 }
