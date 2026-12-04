@@ -130,6 +130,23 @@ Found and fixed:
   `[language]`, resolved once in the CLI for sessions and checks) and
   `--strict` is gone. `analyze_with_target` parsed strictly whatever
   `CheckOptions::lower` said; it now parses under those options.
+- `pact build` without `--target` detected extended syntax and built it.
+  It now resolves the language as `check`, `run` and `test` do
+  (`check::resolve_language`); a module's `@model [(target ...)]` still
+  picks the back end when nothing else does, but not the language.
+- A library `Repl` given the extended options and no target factory ran
+  witness parameters, Merkle ledgers and `field` straight on the VM. The
+  VM is Kadena L1, so in a session that opted into the extended language
+  every form now passes `check_target` under the session's target
+  (Kadena without a runtime, recursion as the session allows) before it
+  runs; a Pact 5 session skips the check.
+- The L1 refusal read modules only, so an interface beside a module
+  printed `field` signatures as `integer`. Lowering now keeps an
+  interface's extended types (`Interface::extended`) and those of other
+  top-level forms (`Lowered::extended`), `check_target` takes a
+  `TargetItem` (module, interface or form), and `check`, the LSP and the
+  REPL's VM path check all three; `check` also checks a Kadena module that
+  carries extended types.
 
 ## Duplication
 
@@ -189,28 +206,23 @@ Fixed (commits on `main`):
   `body_callees`, and `components` over `lower/scc.rs`, filtered to the
   definitions a pass cares about); recursion facts, type checking (cached
   per module), taint summaries and the unbounded-loop check read it.
+- The deploy engine read `@model` targets and ZK directives from syntax
+  text with a walker of its own. `kda_pact_ir::program_models` reads a
+  source's models before it lowers, with the reader lowering uses, and
+  `kda_pact_target::declared_meta` interprets them with the code
+  `parse_module_meta` runs, so the engine has no reader of its own.
 
 Remaining, with an estimate each:
 
-- `non_kadena_model_reason` in `kda-pact-project/src/engine.rs` reads
-  `@model` target atoms and ZK directives from syntax text, a second
-  reader beside `parse_module_meta`, because the deploy engine refuses
-  raw files before lowering them. Making it lower first, or giving
-  `kda-pact-ir` a syntax-level directive reader both share, is half a
-  day.
 - The L1 emitter reimplements `lower/sugar.rs` on the syntax tree, a
   second desugarer for the same constructs. The target design prints
   Pact 5 from the lowered IR, so the IR's desugaring is the only one.
   Three to four days, and it changes the emitted text; design review
-  first.
-- `pact build` without `--target` still detects extended syntax and
-  builds it, where `pact check`, `pact run` and `pact test` now take the
-  opt-in; and a library `Repl` given the extended options but no target
-  factory runs extended modules straight on the VM, witnesses and
-  `field` included, without the L1 refusal. Both are decisions.
-- The L1 refusal reads modules only: an interface emitted beside a
-  module (`emit_interface`) prints `field` and `jubjub-point` signatures
-  as `integer` and `object` unchecked. Interfaces need the same check.
+  first. Until then the emitter checks the module it is given but
+  prints the interfaces and top-level forms beside it from syntax:
+  `pact build` and the `kadena` runtime refuse those through `check`, a
+  library caller of `emit_kadena_module` does not. Printing from the IR
+  closes that.
 - `kda-pact-repl-targets/src/kadena_l1.rs` (`render_pact_literal`)
   prints values as Pact source to call `init`, where
   `Machine::apply_value_at` would call it with the values. Two hours.
@@ -234,14 +246,16 @@ One front end and one IR, targets as back ends:
   "does this parse use the extended language" and Pact string quoting.
 - `kda-pact-ir`: the only lowering and name resolution, desugaring the
   extended language; `LowerOptions`; `ModuleExtended`; `@model`
-  directive heads; recursion facts about a module.
+  directive heads and the models of a source read before it lowers;
+  recursion facts and the call graph of a module.
 - `kda-pact-typecheck`: the only type inference, including extended
   types, producing what back ends need to know about types.
 - `kda_pact_repl::check`: the only static pipeline (sources, `load`,
   namespaces, hosts), used by the CLI, the LSP, the REPL runtimes and the
   browser.
 - `kda-pact-target`: profiles, the `TargetBackend` trait, target
-  metadata, the single target check step (validation, taint), the `zk`
+  metadata, the single target check step (validation and taint for
+  modules, proof-only types for interfaces and other forms), the `zk`
   standard library. No parsing of its own.
 - Back ends, each consuming checked IR and nothing else:
   `kda-pact-zk-ir` (circuits, R1CS, ACIR), `kda-pact-zk-kadena`
@@ -270,8 +284,8 @@ the chain path never sees the options.
    desugarer. Three to four days.
 6. Design, then build: back ends read types from the type checker. Five
    to eight days.
-7. `kda-pact-zk-wasm` in `just wasm-check`, which builds neither it nor
-   its tests today.
+7. Done: `kda-pact-zk-wasm` in `just wasm-check`, built and linted for
+   wasm32, with a Node smoke test that compiles, proves and verifies.
 
 ## Decisions for the user
 
@@ -283,3 +297,5 @@ the chain path never sees the options.
    `--strict`.
 3. Decided: recursion stays, opt-in for off-chain targets. Nothing
    shipped enables it.
+4. Decided and done: `pact build` takes the same opt-in, and the REPL's
+   VM path applies the target check, because the VM is Kadena L1.

@@ -219,6 +219,12 @@ Done:
   extended-syntax detection, the `zk` reference scan and Pact string
   quoting live once in `kda-pact-syntax`; one call graph
   (`Module::call_graph`) serves type checking, taint and validation.
+- `pact build` takes the same opt-in as `check`, `run` and `test`; the
+  REPL's VM path runs the target check in an extended session, so a
+  library `Repl` without a target runtime refuses witnesses and `field`
+  as L1; the check covers interfaces and other top-level forms; the
+  deploy engine reads `@model` directives through `program_models` and
+  `declared_meta`; `kda-pact-zk-wasm` is in `just wasm-check`.
 
 Next (estimates in `multi-target.md`):
 
@@ -226,7 +232,8 @@ Next (estimates in `multi-target.md`):
    desugarer (three to four days, design review first).
 2. Back ends read types from the type checker (design, then five to
    eight days).
-3. `kda-pact-zk-wasm` in `just wasm-check`.
+3. Smaller items: `deploy-contract` through `Machine::apply_value_at`
+   instead of rendering values as Pact source, typed back end outputs.
 
 ## JS layer audit (2026-12-04)
 

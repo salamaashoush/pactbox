@@ -39,12 +39,14 @@ owner rather than adding a copy.
   (REPL/`show`/`format`, and Haskell's `show` of reference types for error
   text), JSON, time, principals, keyset helpers, and the CBOR storage codec
   (`cbor` module: encode and decode together): `kda-pact-value`.
-- Lexing, parsing, syntax tree, syntax errors, and GHC's `Data.Char`
+- Lexing, parsing, syntax tree, syntax errors, GHC's `Data.Char`
   predicates (`chars`: `is_space`, `is_letter`, `is_alpha_num`), which
-  differ from Rust's `char` methods: `kda-pact-syntax`.
-- IR, lowering, name resolution, module hash, desugar errors, and the
-  256-character bounded error text helper every error type uses:
-  `kda-pact-ir`.
+  differ from Rust's `char` methods, extended-syntax detection
+  (`Parse::extended_form`, `Tokens::references_module`) and Pact string
+  quoting (`quote_string`): `kda-pact-syntax`.
+- IR, lowering, name resolution, module hash, desugar errors, the one
+  call graph of a module (`Module::call_graph`), and the 256-character
+  bounded error text helper every error type uses: `kda-pact-ir`.
 - Storage trait, in-memory backend, stored-record codecs and the tx-log
   hash: `kda-pact-db`; SQLite: `kda-pact-db-sqlite`.
 - Commands, request YAML, request-API bodies, command results, quicksign
@@ -81,10 +83,14 @@ owner rather than adding a copy.
 - Multi-target compilation (`docs/plans/multi-target.md`): the opt-in
   extended language and recursion are branches of the one parser
   (`ParseOptions`), lowering (`LowerOptions`, `ModuleExtended`) and type
-  checker; `@model` target directive heads: `kda-pact-ir`. Target
-  profiles, the `TargetBackend` trait, target metadata, validation,
-  privacy taint, the virtual `zk` standard library and the Kadena L1
-  emitter (`emit-kadena`): `kda-pact-target`. Circuit IR, R1CS and ACIR:
+  checker; `@model` target directive heads and the models of a source
+  read before it lowers (`program_models`): `kda-pact-ir`. Target
+  profiles, the `TargetBackend` trait, target metadata (`parse_module_meta`,
+  `declared_meta`), the one target check (`check_target`: validation and
+  taint for modules, proof-only types for interfaces and other top-level
+  forms, run by `check`, the back ends, the L1 emitter and the REPL's VM
+  path), the virtual `zk` standard library and the Kadena L1 emitter
+  (`emit-kadena`): `kda-pact-target`. Circuit IR, R1CS and ACIR:
   `kda-pact-zk-ir`. Groth16 and the Pact verifier: `kda-pact-zk-kadena`.
   Midnight `MoonIr`: `kda-pact-target-midnight`. REPL runtimes per
   target: `kda-pact-repl-targets`. The browser ZK module:
