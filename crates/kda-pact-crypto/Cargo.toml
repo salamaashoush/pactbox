@@ -21,8 +21,8 @@ webauthn-p384-p521 = ["dep:p384", "dep:p521"]
 # signing and verifying for every build that runs Pact (kda-pact-vm turns
 # it on), and about 36 KB gzipped the runtime packages' wasm does without.
 precomputed-tables = ["curve25519-dalek/precomputed-tables"]
-# Groth16 BN254 proof verification for Chainweb's ZK verifier plugins.
-# Enabled by kda-chainweb-pact; omitted by the browser wasm runtime.
+# Groth16 BN254 proof verification and key and proof encodings for
+# kda-pact-zk-kadena; omitted by the browser wasm runtime.
 zk-verify = ["dep:ark-serialize"]
 
 [dependencies]

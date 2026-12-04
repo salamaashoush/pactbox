@@ -16,7 +16,7 @@ kda-chainweb-header.workspace = true
 kda-chainweb-payload.workspace = true
 kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
-kda-pact-crypto = { workspace = true, features = ["zk-verify"] }
+kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
 kda-pact-num.workspace = true
 kda-pact-value.workspace = true

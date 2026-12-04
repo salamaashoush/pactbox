@@ -1,5 +1,6 @@
-//! Pure-`ark-bn254` Groth16 BN254 proof verification for Chainweb's ZK
-//! verifier plugins.
+//! Pure-`ark-bn254` Groth16 BN254 proof verification and the canonical
+//! compressed encodings of keys and proofs, which `kda-pact-zk-kadena`
+//! produces and checks proofs against natively.
 //!
 //! Verification uses `Bn254::multi_pairing` directly on compressed BN254
 //! points deserialized with [`CanonicalDeserialize::deserialize_compressed`],
@@ -19,11 +20,11 @@ use num_bigint::{BigInt, BigUint, Sign};
 use crate::hash::PactHash;
 
 /// Compressed BN254 G1 point size in bytes.
-pub const G1_COMPRESSED_SIZE: usize = 32;
+const G1_COMPRESSED_SIZE: usize = 32;
 /// Compressed BN254 G2 point size in bytes.
-pub const G2_COMPRESSED_SIZE: usize = 64;
+const G2_COMPRESSED_SIZE: usize = 64;
 /// Serialized Groth16 BN254 proof size in bytes (`A: G1`, `B: G2`, `C: G1`).
-pub const GROTH16_PROOF_SIZE: usize = G1_COMPRESSED_SIZE + G2_COMPRESSED_SIZE + G1_COMPRESSED_SIZE;
+const GROTH16_PROOF_SIZE: usize = G1_COMPRESSED_SIZE + G2_COMPRESSED_SIZE + G1_COMPRESSED_SIZE;
 /// Fixed header size of a serialized verifying key (`alpha1`, `beta2`,
 /// `gamma2`, `delta2`, and little-endian `u32` `ic_len`).
 const VK_HEADER_SIZE: usize = G1_COMPRESSED_SIZE + 3 * G2_COMPRESSED_SIZE + 4;
@@ -341,7 +342,7 @@ fn is_valid_g2(point: G2Affine) -> bool {
 /// Returns [`ZkVerifyError`] if a required point is at infinity, any point is
 /// off-curve or outside the prime-order subgroup, the public input count
 /// mismatches `vk.ic`, or any public input is non-canonical.
-pub fn verify_groth16_bn254_parsed(
+fn verify_groth16_bn254_parsed(
   vk: &Groth16VerifyingKey,
   proof: &Groth16Proof,
   public_inputs: &[BigInt],

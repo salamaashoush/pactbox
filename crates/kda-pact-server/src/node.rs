@@ -75,7 +75,10 @@ impl NodeConfig {
       }
     };
     NetworkConfig {
-      version: ChainwebVersion::local(&self.network_id, self.graph.clone()),
+      version: ChainwebVersion {
+        name: self.network_id.clone(),
+        ..ChainwebVersion::development_with(self.graph.clone())
+      },
       backend: self
         .persist_dir
         .clone()

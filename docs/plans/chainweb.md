@@ -57,8 +57,7 @@ The rules that change at fork points (`Rule`: block gas limit, SPV root
 window, initial gas model, verifier plugins), the gas fee quirks, and the
 cheats a test network takes. The networks are data here:
 `development`, `mainnet01`, `testnet04`, `testnet06` and
-`recap-development`, and `development-zk`, which Chainweb does not have
-(below). No
+`recap-development`. No
 dependencies, no I/O, no payload bytes: the REPL and the browser build
 carry it.
 
@@ -714,93 +713,6 @@ first round with a divergence prints each in full (both bodies and the
 JSON path where they first differ) and exits with status 1; with
 `--max-height` the shadow exits 0 once every chain is compared up to it.
 
-## The `development-zk` network
-
-`development` is Chainweb's development network byte for byte: a Haskell
-development node joins ours and accepts its blocks. The Groth16 BN254
-verifier plugin `zk_groth16_bn254_v1` is not Chainweb's, so a network
-that has it is a different network, with its own name and header code.
-
-How Chainweb adds a plugin: the plugins are one global map
-(`allVerifierPlugins`), and a version enables them by name through
-`_versionVerifierPluginNames`, a rule over fork heights. Hyperlane's
-message plugin came in that way (mainnet01 from 4,577,530, testnet06 from
-600, development from genesis), with no `Fork` constructor of its own.
-Chainweb has 37 forks; the `chainwebZkVerifiers` fork this repository had
-added, active on `development` from genesis, is gone.
-
-`ChainwebVersion::development_zk()` is `development` with the name
-`development-zk`, the code `0x4000_0001` (outside Chainweb's network codes
-and its test versions' range from `0x8000_0000`), and the plugin enabled
-from genesis beside Chainweb's three. Forks, genesis payloads and every
-other rule are development's; the genesis headers differ by their code,
-so no Chainweb node peers with it. It runs in process only:
-`kda-chainweb-genesis` has no recorded payload under its code, so
-`kda-chainweb-node` does not start it.
-
-Selection is by network id, one name: `ChainwebVersion::local(id, graph)`
-is `development-zk` for that id and `development` under any other.
-`pact repl|run|test --chains ... --network-id development-zk` and `pact
-server --chains ... --network-id development-zk` ask for it; every default
-is `development`. `pact dev` always runs `development`.
-
-The plugin's proof is an object with exactly the fields `vk` and `proof`,
-each the unpadded base64url of `kda_pact_crypto::zk_verify`'s compressed
-encoding (the key at most 64 KiB, the proof 128 bytes). It grants one
-capability of the shape `(vk-hash:string inputs:[integer])`, any name: the
-capability's own body must pin the key it trusts, as
-`kda-pact-network/tests/zk.rs`'s `PROVEN` does with `enforce` and
-`enforce-verifier`. It charges 2,500 gas before decoding anything, then
-100 a public input, then checks sizes and encodings, the key's hash
-(Blake2b-256 of its bytes, a Pact hash), the input count against the key,
-each input in `0 <= x < r`, and the pairing.
-
-The gas is calibrated on Pact 5's table, where one gas is 2.5 us: a
-verification measured 1.4 ms plus 55 us an input on an Apple M-series
-machine, charged at about four times that. The other anchors do not fit.
-Hyperlane's 16,250 gas for one secp256k1 recovery (70 us here) would put
-a two-input verification at 320,000 gas, past the mempool's 150,000 limit
-on a command; EIP-1108's prices are EVM gas. Pact 5's own BN254 natives
-are far cheaper than their time (`pairing-check` charges 3.76 gas a pair
-plus 11.6, and four pairs take 3.7 to 4.5 ms here), so the pure-Pact
-verifier `kda-pact-zk-kadena` emits costs 779 gas for two inputs where the
-plugin costs 2,700. That is the reference's table and stays as it is.
-
-The audit of 2026-12-04 found, besides the gating:
-
-- Several encodings of one proof: a JSON string or an object, base64url or
-  the standard alphabet, padded or not, inputs as JSON numbers, strings or
-  `{"int": ...}` and repeated in the proof beside the capability. Now one:
-  the object above, inputs only in the capability.
-- arkworks checks that a compressed point is on the curve, in the
-  prime-order subgroup (G1's cofactor is 1), has `x < p` and not both flag
-  bits, but reads the point at infinity from its flag whatever the x bytes
-  beside it. Every point must now be the bytes it compresses to, so a key
-  has one encoding and one hash. Points at infinity are refused except in
-  the key's input terms.
-- The per-input charge (50 gas) left half the base charge's margin over
-  the measured cost; it is 100 now. A per-kilobyte charge on the key is
-  gone: a key's length follows from its input count, which is checked
-  before any point is decompressed. Inputs above 254 bits are refused
-  before conversion.
-- Groth16 proofs can be re-randomised, so a contract must key nullifiers
-  on public inputs, never on proof bytes.
-- Determinism: exact field arithmetic, verifiers grouped in a `BTreeMap`,
-  gas in saturating `u64`.
-
-Not done here, and open:
-
-- Whether to keep the plugin and `development-zk` at all: the pure-Pact
-  verifiers `kda-pact-zk-kadena` emits verify the same proofs on every
-  real network, for less gas. That crate emits no plugin call, so nothing
-  it produces is refused on `development`.
-- `pact dev` on `development-zk` needs `network-id` on a local network in
-  `pact.toml`, which `project-and-deploy.md` reserves for remote networks
-  (`kda-pact-project/tests/manifest.rs` asserts the refusal).
-- `ZK_COMMITMENT` SPV (`kda-chainweb-spv`) is reachable only through an
-  oracle whose `zk_spv_enabled` is true, and no oracle's is, so no
-  network accepts it: wire it to `development-zk` or remove it.
-
 ## Phases
 
 1. Definitions and the first crates (done). Done: the crates above marked
@@ -831,3 +743,12 @@ Not done here, and open:
    errors); it mines a development network through the mining API; and
    `pact server --chains` serves the simulator through the same REST
    crate.
+
+## Decisions
+
+- ZK verification on Kadena uses plain-Pact verifiers over Pact 5's BN254
+  natives, the ones `kda-pact-zk-kadena` emits. There is no verifier
+  plugin: Chainweb has none for Groth16, nothing here called one, and it
+  cost more gas than the Pact verifier (2,700 against 779 for two public
+  inputs). `development`, `testnet06` and `mainnet01` enable exactly
+  Chainweb's plugins.

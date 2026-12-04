@@ -294,7 +294,7 @@ fn e2e_groth16_poseidon_preimage_verified_in_pact_vm_and_native() {
     Err(err) => panic!("Groth16 prove failed: {err}"),
   };
 
-  // 3. Native verification through `kda_pact_crypto::zk_verify` (Chainweb Tier 2).
+  // 3. Native verification through `kda_pact_crypto::zk_verify`.
   let valid_inputs = [commitment.clone(), Integer::ONE];
   assert_eq!(verify_native(&keys.vk, &bundle.proof, &valid_inputs), Ok(true));
   let tampered_commitment = &commitment + &Integer::ONE;

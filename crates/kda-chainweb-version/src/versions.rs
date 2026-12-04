@@ -1,7 +1,7 @@
 //! The networks: `development`, `mainnet01`, `testnet04`, `testnet06` and
 //! `recap-development`, as chainweb-node defines them in
 //! `src/Chainweb/Version/*.hs` (the revision `kda-chainweb-genesis`'s README
-//! names), and `development-zk`, which Chainweb does not have.
+//! names).
 
 use std::collections::BTreeMap;
 
@@ -15,11 +15,7 @@ use crate::version::{
 
 /// Every verifier plugin Chainweb has.
 const ALL_PLUGINS: &[&str] = &["hyperlane_v3_message", "allow", "signed_list"];
-const ZK_PLUGINS: &[&str] = &["hyperlane_v3_message", "allow", "signed_list", "zk_groth16_bn254_v1"];
 const HYPERLANE: &[&str] = &["hyperlane_v3_message"];
-
-/// The name of [`ChainwebVersion::development_zk`].
-pub const DEVELOPMENT_ZK: &str = "development-zk";
 
 /// 2019-07-17T18:28:37.613832Z.
 const TESTNET_GENESIS_TIME: i64 = 1_563_388_117_613_832;
@@ -92,7 +88,7 @@ pub const DEV_OPERATOR: DevOperator = DevOperator {
 #[must_use]
 pub fn funding(network: &str) -> Option<Funding> {
   match network {
-    "development" | DEVELOPMENT_ZK => Some(Funding::Operator {
+    "development" => Some(Funding::Operator {
       account: DEV_OPERATOR.account,
       public: DEV_OPERATOR.public,
       secret: DEV_OPERATOR.secret,
@@ -322,38 +318,6 @@ impl ChainwebVersion {
     Self {
       graph,
       ..Self::development()
-    }
-  }
-
-  /// `development` with the Groth16 BN254 verifier plugin
-  /// (`zk_groth16_bn254_v1`) from genesis. Chainweb has no such plugin, so
-  /// this network has its own name and header code: no Chainweb node
-  /// joins it and `development` stays Chainweb's. In-process only: there
-  /// is no recorded genesis payload for a node to start from.
-  #[must_use]
-  pub fn development_zk() -> Self {
-    Self {
-      name: DEVELOPMENT_ZK.to_owned(),
-      code: 0x4000_0001,
-      verifier_plugins: Rule::always(ZK_PLUGINS),
-      ..Self::development()
-    }
-  }
-
-  /// What an in-process network whose commands carry `network_id` runs
-  /// over `graph`: [`development_zk`](Self::development_zk) for its name,
-  /// and `development` under any other name.
-  #[must_use]
-  pub fn local(network_id: &str, graph: ChainGraph) -> Self {
-    let base = if network_id == DEVELOPMENT_ZK {
-      Self::development_zk()
-    } else {
-      Self::development()
-    };
-    Self {
-      name: network_id.to_owned(),
-      graph,
-      ..base
     }
   }
 
@@ -719,7 +683,6 @@ impl ChainwebVersion {
       0x0000_0005 => Some(Self::mainnet01()),
       0x0000_0007 => Some(Self::testnet04()),
       0x0000_0008 => Some(Self::testnet06()),
-      0x4000_0001 => Some(Self::development_zk()),
       _ => None,
     }
   }
@@ -733,7 +696,6 @@ impl ChainwebVersion {
       "testnet04" => Some(Self::testnet04()),
       "testnet06" => Some(Self::testnet06()),
       "recap-development" => Some(Self::recap_development()),
-      DEVELOPMENT_ZK => Some(Self::development_zk()),
       _ => None,
     }
   }
@@ -864,12 +826,11 @@ mod tests {
       "testnet04",
       "testnet06",
       "recap-development",
-      DEVELOPMENT_ZK,
     ] {
       assert_eq!(ChainwebVersion::by_name(name).map(|v| v.name), Some(name.to_owned()));
     }
     assert_eq!(ChainwebVersion::by_name("devnet"), None);
-    for code in [1, 2, 5, 7, 8, 0x4000_0001] {
+    for code in [1, 2, 5, 7, 8] {
       assert_eq!(ChainwebVersion::by_code(code).map(|v| v.code), Some(code));
     }
     assert_eq!(ChainwebVersion::by_code(6), None);
@@ -895,57 +856,5 @@ mod tests {
     assert!(v.votes_decide(9_519_500));
     assert!(!v.votes_decide(9_518_500));
     assert!(!v.votes_decide(9_519_499));
-  }
-
-  #[test]
-  fn development_allows_chainwebs_plugins_and_only_development_zk_the_groth16_one() {
-    let dev = ChainwebVersion::development();
-    assert_eq!(*dev.verifier_plugins.at(0, 0), ALL_PLUGINS);
-    assert_eq!(*dev.verifier_plugins.at(u64::MAX, u32::MAX), ALL_PLUGINS);
-    for net in [
-      ChainwebVersion::mainnet01(),
-      ChainwebVersion::testnet04(),
-      ChainwebVersion::testnet06(),
-      ChainwebVersion::recap_development(),
-    ] {
-      assert!(
-        !net
-          .verifier_plugins
-          .at(u64::MAX, u32::MAX)
-          .contains(&"zk_groth16_bn254_v1"),
-        "{}",
-        net.name
-      );
-    }
-    assert_eq!(
-      *ChainwebVersion::recap_development().verifier_plugins.at(600, 0),
-      ALL_PLUGINS
-    );
-    let zk = ChainwebVersion::development_zk();
-    assert_eq!(*zk.verifier_plugins.at(0, 0), ZK_PLUGINS);
-    assert_ne!(zk.code, dev.code);
-    assert_eq!(
-      ChainwebVersion {
-        verifier_plugins: dev.verifier_plugins.clone(),
-        name: dev.name.clone(),
-        code: dev.code,
-        ..zk
-      },
-      dev
-    );
-  }
-
-  #[test]
-  fn a_local_network_is_development_unless_named_development_zk() {
-    let local = ChainwebVersion::local("development", ChainGraph::petersen());
-    assert_eq!(local, ChainwebVersion::development_with(ChainGraph::petersen()));
-    let renamed = ChainwebVersion::local("my-net", ChainGraph::petersen());
-    assert_eq!((renamed.name.as_str(), renamed.code), ("my-net", 0x0000_0002));
-    assert_eq!(*renamed.verifier_plugins.at(0, 0), ALL_PLUGINS);
-    let zk = ChainwebVersion::local(DEVELOPMENT_ZK, ChainGraph::petersen());
-    assert_eq!(zk.graph.order(), 10);
-    assert_eq!(zk.code, ChainwebVersion::development_zk().code);
-    assert_eq!(*zk.verifier_plugins.at(0, 0), ZK_PLUGINS);
-    assert_eq!(funding(DEVELOPMENT_ZK), funding("development"));
   }
 }

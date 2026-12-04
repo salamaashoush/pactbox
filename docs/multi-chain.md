@@ -20,11 +20,7 @@ pact test --chains 3 tests/
 `--chains` takes a number of chains (1, 2, 3, 10 or 20) or a graph name
 (`singleton`, `pair`, `triangle`, `petersen`, `twenty`), the graphs
 Chainweb braids its chains with. `--network-id` names the network the
-session's commands carry (`development` by default). Under any name the
-network is Chainweb's `development`, except `development-zk`, which is
-`development` with the Groth16 verifier plugin `zk_groth16_bn254_v1`
-added and its own header version code, so no Chainweb node joins it
-(`docs/plans/chainweb.md`, "The `development-zk` network"). `--genesis` starts
+session's commands carry (`development` by default). `--genesis` starts
 every chain with Chainweb's `development` genesis, payload for payload
 (`kda-pact-network/genesis/development` names the chainweb-node revision
 it is copied from):

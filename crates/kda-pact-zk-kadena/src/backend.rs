@@ -19,7 +19,7 @@ use crate::rng::{DeterministicTestRng, Getrandom03Rng};
 /// - `artifacts/<fn>.circuit.json` — deterministic `CircuitIr` JSON
 /// - `artifacts/<fn>.acir.json` — deterministic ACIR JSON
 /// - `artifacts/<fn>-verifier.pact` — hardened pure-Pact 5.4.1 BN254 Groth16 verifier
-/// - `artifacts/<fn>.vk.bin` — canonical compressed verifying key (Chainweb Tier 2 format)
+/// - `artifacts/<fn>.vk.bin` — canonical compressed verifying key
 /// - `artifacts/<fn>.pk.bin` — compressed `ark-groth16` proving key
 #[derive(Clone, Debug)]
 pub struct KadenaZkBackend {
