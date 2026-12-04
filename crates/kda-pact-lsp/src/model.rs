@@ -592,7 +592,7 @@ fn is_target_directive_prop(node: SyntaxNode<'_>) -> bool {
   let Some(first) = tokens.next() else {
     return false;
   };
-  first.kind() == K::Ident && tokens.next().is_none() && kda_pact_verify::is_target_directive(first.text())
+  first.kind() == K::Ident && tokens.next().is_none() && kda_pact_ir::is_target_directive(first.text())
 }
 
 fn is_comma_prop(node: SyntaxNode<'_>) -> bool {

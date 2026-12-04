@@ -23,9 +23,9 @@ use kda_pact_ir::{
 use kda_pact_num::Integer;
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_UNBOUNDED, DIAG_ZK_UNSUPPORTED_BUILTIN, ModuleMeta, TableAdt, TargetDiagnostic,
-  ZK_MODULE_NAME, ZkFnMeta,
+  ZkFnMeta, is_zk_module,
 };
-use kda_pact_value::{ModuleName, PactValue, PrimType, Type};
+use kda_pact_value::{PactValue, PrimType, Type};
 
 use crate::field::{POSEIDON_MAX_INPUTS, modulus_ref, reduce};
 use crate::ir::{BoundedList, CircuitIr, FieldKind, Gate, WireId};
@@ -222,10 +222,6 @@ fn unwrap_defun_body(body: &Body) -> ExprId {
     Expr::Lam { body, .. } | Expr::Nullary(body) => *body,
     _ => body.root(),
   }
-}
-
-fn is_zk_module(module: &ModuleName) -> bool {
-  module.namespace.is_none() && module.name.as_ref() == ZK_MODULE_NAME
 }
 
 const fn ext_unsigned_bits(ty: &ExtType) -> Option<u16> {

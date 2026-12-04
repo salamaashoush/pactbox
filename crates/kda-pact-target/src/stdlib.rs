@@ -188,7 +188,8 @@ pub fn module_uses_zk(source: &str) -> bool {
   false
 }
 
-fn is_zk_module(module: &ModuleName) -> bool {
+#[must_use]
+pub fn is_zk_module(module: &ModuleName) -> bool {
   module.namespace.is_none() && module.name.as_ref() == ZK_MODULE_NAME
 }
 

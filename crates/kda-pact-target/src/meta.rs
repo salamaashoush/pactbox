@@ -2,43 +2,16 @@
 //!
 //! Target metadata lives inside standard Pact `@model [...]` annotations so
 //! modules remain 100% parseable and runnable on Kadena L1. Directives whose
-//! heads are not in [`TARGET_DIRECTIVE_HEADS`] (such as SMT `property`,
+//! heads are not in [`kda_pact_ir::TARGET_DIRECTIVE_HEADS`] (such as SMT `property`,
 //! `invariant`, and `defproperty` forms) are left untouched.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use kda_pact_ir::{Def, LedgerKind, Model, Module, Prop, PropAtom, PropKind, Punct, Span};
+use kda_pact_ir::{Def, LedgerKind, Model, Module, Prop, PropAtom, PropKind, Punct, Span, is_target_directive};
 use serde::{Deserialize, Serialize};
 
 use crate::profile::{CurveKind, DIAG_ZK_META_SYNTAX, TargetDiagnostic, TargetId};
-pub use crate::validate::validate_module_for_target;
-
-/// Canonical allowlist of `@model` directive heads owned by `kda-pact-target`.
-pub const TARGET_DIRECTIVE_HEADS: &[&str] = &[
-  // Module-level directives
-  "target",
-  "targets",
-  "zk-system",
-  "ledger-table",
-  "private-table",
-  "nullifier-table",
-  // Schema-level directives (also shared with functions where applicable)
-  "private",
-  "public",
-  "field-bits",
-  // Function / defpact / step-level directives
-  "zk",
-  "witness",
-  "circuit-bound",
-  "constructor",
-];
-
-/// Returns `true` if `head` is a recognized target metadata directive.
-#[must_use]
-pub fn is_target_directive(head: &str) -> bool {
-  TARGET_DIRECTIVE_HEADS.contains(&head)
-}
 
 /// Zero-knowledge proving system declared via `(zk-system ...)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

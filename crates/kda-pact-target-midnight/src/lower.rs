@@ -10,7 +10,7 @@ use kda_pact_ir::{
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_UNSUPPORTED_BUILTIN, DiagnosticSeverity, ModuleMeta, SchemaMeta, TableAdt,
-  TableRole, TargetDiagnostic, TargetId, ZK_MODULE_NAME, ZkFnMeta, analyze_taint, midnight_profile,
+  TableRole, TargetDiagnostic, TargetId, ZkFnMeta, analyze_taint, is_zk_module, midnight_profile,
   validate_module_for_target,
 };
 use kda_pact_value::{ModuleName, PactValue, PrimType, Schema, Type};
@@ -104,10 +104,6 @@ fn compute_source_hash(module: &Module) -> String {
     hasher.update(module.code.as_bytes());
   }
   hex::encode(hasher.finalize())
-}
-
-fn is_zk_module(module: &ModuleName) -> bool {
-  module.namespace.is_none() && module.name.as_ref() == ZK_MODULE_NAME
 }
 
 fn unwrap_defun_body(body: &Body) -> ExprId {

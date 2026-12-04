@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use kda_pact_ir::{Model, Prop as Tree, PropAtom, PropKind, Punct, Span};
+use kda_pact_ir::{Model, Prop as Tree, PropAtom, PropKind, Punct, Span, is_target_directive};
 use kda_pact_value::Text;
 
 use super::{Binder, CheckKind, DefProperty, ModuleCheck, Pre, PreKind, QTy, Scope, Ty};
@@ -215,28 +215,6 @@ fn seq_items(t: &Tree) -> Option<Vec<Item<'_>>> {
     PropKind::Seq(items) => Some(group(items)),
     _ => None,
   }
-}
-
-/// Whether `head` is a recognized target-compilation directive allowed inside
-/// `@model [...]` blocks and skipped by SMT verification.
-#[must_use]
-pub fn is_target_directive(head: &str) -> bool {
-  matches!(
-    head,
-    "target"
-      | "targets"
-      | "zk-system"
-      | "ledger-table"
-      | "private-table"
-      | "nullifier-table"
-      | "private"
-      | "public"
-      | "field-bits"
-      | "zk"
-      | "witness"
-      | "circuit-bound"
-      | "constructor"
-  )
 }
 
 /// Whether a raw `@model` tree is a recognized target directive form `(directive ...)`.
@@ -559,45 +537,5 @@ fn qtype(item: &Item<'_>) -> Option<QTy> {
       _ => None,
     },
     Item::Brace(..) => None,
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use super::is_target_directive;
-
-  #[test]
-  fn target_directive_allowlist_is_exact() {
-    for directive in [
-      "target",
-      "targets",
-      "zk-system",
-      "ledger-table",
-      "private-table",
-      "nullifier-table",
-      "private",
-      "public",
-      "field-bits",
-      "zk",
-      "witness",
-      "circuit-bound",
-      "constructor",
-    ] {
-      assert!(is_target_directive(directive), "expected {directive} to be allowed");
-    }
-    for non_directive in [
-      "",
-      "property",
-      "defproperty",
-      "invariant",
-      "succeeds-when",
-      "fails-when",
-      "bogus-prop",
-    ] {
-      assert!(
-        !is_target_directive(non_directive),
-        "expected {non_directive} to be rejected"
-      );
-    }
   }
 }

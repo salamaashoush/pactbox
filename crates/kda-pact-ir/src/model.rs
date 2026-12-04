@@ -61,6 +61,30 @@ pub enum PropAtom {
   Keyword(Text),
 }
 
+/// Heads of the `@model` forms that configure a compilation target rather
+/// than state a property. Verification skips them and `kda-pact-target`
+/// reads them, so both agree on one list.
+pub const TARGET_DIRECTIVE_HEADS: &[&str] = &[
+  "target",
+  "targets",
+  "zk-system",
+  "ledger-table",
+  "private-table",
+  "nullifier-table",
+  "private",
+  "public",
+  "field-bits",
+  "zk",
+  "witness",
+  "circuit-bound",
+  "constructor",
+];
+
+#[must_use]
+pub fn is_target_directive(head: &str) -> bool {
+  TARGET_DIRECTIVE_HEADS.contains(&head)
+}
+
 /// The models of a module or interface, by where they are attached.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Models {
@@ -76,5 +100,45 @@ impl Models {
   #[must_use]
   pub fn is_empty(&self) -> bool {
     self.module.is_none() && self.defs.is_empty() && self.steps.is_empty()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::is_target_directive;
+
+  #[test]
+  fn target_directive_allowlist_is_exact() {
+    for directive in [
+      "target",
+      "targets",
+      "zk-system",
+      "ledger-table",
+      "private-table",
+      "nullifier-table",
+      "private",
+      "public",
+      "field-bits",
+      "zk",
+      "witness",
+      "circuit-bound",
+      "constructor",
+    ] {
+      assert!(is_target_directive(directive), "expected {directive} to be allowed");
+    }
+    for non_directive in [
+      "",
+      "property",
+      "defproperty",
+      "invariant",
+      "succeeds-when",
+      "fails-when",
+      "bogus-prop",
+    ] {
+      assert!(
+        !is_target_directive(non_directive),
+        "expected {non_directive} to be rejected"
+      );
+    }
   }
 }

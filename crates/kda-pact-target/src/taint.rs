@@ -25,7 +25,7 @@ use kda_pact_value::{ModuleName, Type};
 
 use crate::meta::{ModuleMeta, SchemaMeta};
 use crate::profile::{DIAG_ZK_TAINT_LEAK, TargetDiagnostic, TargetProfile};
-use crate::stdlib::ZK_MODULE_NAME;
+use crate::stdlib::is_zk_module;
 
 /// Maximum Kleene fixed-point iterations for a cyclic SCC of intra-module
 /// functions/capabilities before conservatively widening to `Top`.
@@ -1005,10 +1005,6 @@ fn tail_expr(body: &Body, mut id: ExprId) -> ExprId {
 }
 
 /// Returns `true` if `module` refers to the virtual `zk` stdlib module.
-fn is_zk_module(module: &ModuleName) -> bool {
-  module.namespace.is_none() && module.name.as_ref() == ZK_MODULE_NAME
-}
-
 /// Returns `true` for builtins that always sink all arguments and control-flow
 /// to public chain/ledger state or verification boundaries.
 const fn is_public_sink_builtin(builtin: Builtin) -> bool {
