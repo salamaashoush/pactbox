@@ -1,3 +1,5 @@
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import barq from "@barqjs/vite";
@@ -46,9 +48,31 @@ async function barqSafe(): Promise<PluginOption[]> {
   });
 }
 
+/**
+ * `pact`'s server embeds exactly `explorer.js` and `explorer.css`
+ * (`kda-pact-server`'s `explorer.rs`), so barq's atoms sheet, which it emits
+ * as a file of its own to link last, is appended to the one stylesheet and
+ * its link dropped. Appending keeps the atoms after the module rules.
+ */
+function oneStylesheet(): Plugin {
+  return {
+    name: "explorer:one-stylesheet",
+    apply: "build",
+    writeBundle(options) {
+      const dir = options.dir ?? "dist";
+      const atoms = join(dir, "assets", "barq-atoms.css");
+      const sheet = join(dir, "assets", "explorer.css");
+      writeFileSync(sheet, readFileSync(sheet, "utf8") + readFileSync(atoms, "utf8"));
+      rmSync(atoms);
+      const html = join(dir, "index.html");
+      writeFileSync(html, readFileSync(html, "utf8").replace(/\s*<link[^>]*barq-atoms\.css[^>]*>/, ""));
+    },
+  };
+}
+
 export default defineConfig(async () => ({
   base: "/explorer/",
-  plugins: await barqSafe(),
+  plugins: [...(await barqSafe()), oneStylesheet()],
   server: {
     port: 5174,
     fs: {
@@ -62,7 +86,7 @@ export default defineConfig(async () => ({
     },
   },
   resolve: {
-    dedupe: ["@barqjs/core", "@barqjs/css", "@barqjs/lucide", "@barqjs/web"],
+    dedupe: ["@barqjs/arc", "@barqjs/aria", "@barqjs/core", "@barqjs/css", "@barqjs/lucide", "@barqjs/web"],
   },
   build: {
     target: "es2022",
@@ -74,7 +98,11 @@ export default defineConfig(async () => ({
         entryFileNames: "assets/explorer.js",
         chunkFileNames: "assets/[name].js",
         assetFileNames: (info: { name?: string }) =>
-          info.name?.endsWith(".css") ? "assets/explorer.css" : "assets/[name][extname]",
+          info.name === "barq-atoms.css"
+            ? "assets/barq-atoms.css"
+            : info.name?.endsWith(".css")
+              ? "assets/explorer.css"
+              : "assets/[name][extname]",
       },
     },
   },

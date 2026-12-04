@@ -1,258 +1,169 @@
-import { For, Show } from "@barqjs/core";
-import { Activity } from "@barqjs/lucide/icons/activity";
+import { Button, DataTable, type DataTableColumn, Grid, StatGroup, Text } from "@barqjs/arc";
 import { ArrowRight } from "@barqjs/lucide/icons/arrow-right";
-import { Box } from "@barqjs/lucide/icons/box";
-import { Layers } from "@barqjs/lucide/icons/layers";
-import { Zap } from "@barqjs/lucide/icons/zap";
 
 import {
+  type BlockSummary,
+  type ChainCounter,
+  type OverviewData,
+  type TxSummary,
   formatKda,
   formatNumber,
   relativeTime,
-  shortHash,
-  type OverviewData,
 } from "../api.ts";
-import { AccountLink, BlockLink, ChainBadge, Link, StatusBadge, TxLink } from "../components/ui.tsx";
-import { navigate } from "../router.ts";
+import { AccountLink, BlockLink, ChainBadge, Section, StatusBadge, TxLink } from "../components/ui.tsx";
+import { routeHref } from "../router.ts";
 
-export function OverviewView(props: {
-  readonly data: OverviewData | null;
-  readonly loading: boolean;
-}) {
+const BLOCK_COLUMNS: DataTableColumn<BlockSummary>[] = [
+  { id: "height", header: "Height", cell: (info) => <BlockLink hash={info.row.original.hash} height={info.row.original.height} /> },
+  { id: "chain", header: "Chain", cell: (info) => <ChainBadge chainId={info.row.original.chainId} /> },
+  { id: "txs", header: "Txs", align: "end", cell: (info) => <Text as="span" numeric>{info.row.original.txCount}</Text> },
+  {
+    id: "age",
+    header: "Age",
+    align: "end",
+    cell: (info) => (
+      <Text as="span" size="xs" color="muted">
+        {relativeTime(info.row.original.creationTime)}
+      </Text>
+    ),
+  },
+];
+
+const TX_COLUMNS: DataTableColumn<TxSummary>[] = [
+  { id: "key", header: "Request key", cell: (info) => <TxLink requestKey={info.row.original.hash} /> },
+  { id: "chain", header: "Chain", hideBelow: "xl", cell: (info) => <ChainBadge chainId={info.row.original.chainId} /> },
+  { id: "status", header: "Status", cell: (info) => <StatusBadge status={info.row.original.status} /> },
+  { id: "sender", header: "Sender", cell: (info) => <AccountLink account={info.row.original.sender} /> },
+  {
+    id: "age",
+    header: "Age",
+    align: "end",
+    cell: (info) => (
+      <Text as="span" size="xs" color="muted">
+        {relativeTime(info.row.original.creationTime)}
+      </Text>
+    ),
+  },
+];
+
+const CHAIN_COLUMNS: DataTableColumn<ChainCounter>[] = [
+  { id: "chain", header: "Chain", cell: (info) => <ChainBadge chainId={info.row.original.chainId} /> },
+  {
+    id: "blocks",
+    header: "Blocks",
+    align: "end",
+    cell: (info) => <Text as="span" numeric>{formatNumber(info.row.original.blocksCount)}</Text>,
+  },
+  {
+    id: "txs",
+    header: "Transactions",
+    align: "end",
+    cell: (info) => <Text as="span" numeric>{formatNumber(info.row.original.transactionCount)}</Text>,
+  },
+  {
+    id: "gas",
+    header: "Gas paid",
+    align: "end",
+    cell: (info) => <Text as="span" numeric>{`${formatKda(info.row.original.totalGasUsedInKda, 6)} KDA`}</Text>,
+  },
+];
+
+function ViewAll(props: { readonly to: Parameters<typeof routeHref>[0] }) {
+  return (
+    <Button size="sm" variant="ghost" href={routeHref(props.to)}>
+      View all
+      <ArrowRight aria-hidden="true" />
+    </Button>
+  );
+}
+
+export function OverviewView(props: { readonly data: OverviewData | null; readonly loading: boolean }) {
+  const info = () => props.data?.networkInfo;
+
   const totalGasKda = () => {
-    const info = props.data?.networkInfo;
-    if (!info) return "0";
-    const sum = info.countersOfEachChain.reduce((acc, c) => acc + Number(c.totalGasUsedInKda || 0), 0);
+    const sum = (info()?.countersOfEachChain ?? []).reduce((acc, c) => acc + Number(c.totalGasUsedInKda || 0), 0);
     return formatKda(sum, 6);
   };
 
-  const totalBlocks = () => {
-    const info = props.data?.networkInfo;
-    if (!info) return 0;
-    return info.countersOfEachChain.reduce((acc, c) => acc + c.blocksCount, 0);
-  };
+  const totalBlocks = () => (info()?.countersOfEachChain ?? []).reduce((acc, c) => acc + c.blocksCount, 0);
 
-  const sortedChains = () => {
-    const info = props.data?.networkInfo;
-    if (!info) return [];
-    const byId = new Map(info.countersOfEachChain.map((c) => [c.chainId, c]));
-    return [...info.nodeChains]
+  const sortedChains = (): ChainCounter[] => {
+    const net = info();
+    if (!net) return [];
+    const byId = new Map(net.countersOfEachChain.map((c) => [c.chainId, c]));
+    return [...net.nodeChains]
       .sort((a, b) => Number(a) - Number(b))
-      .map(
-        (id) =>
-          byId.get(id) ?? {
-            chainId: id,
-            blocksCount: 0,
-            transactionCount: 0,
-            totalGasUsedInKda: "0",
-          },
-      );
+      .map((id) => byId.get(id) ?? { chainId: id, blocksCount: 0, transactionCount: 0, totalGasUsedInKda: "0" });
   };
 
   return (
-    <div class="exp-stack">
-      <Show
-        when={props.data !== null}
-        fallback={<div class="exp-card exp-empty">{props.loading ? "Loading chain data…" : "No data yet."}</div>}
-      >
-        <div class="exp-kpi-grid">
-          <div class="exp-kpi">
-            <div class="exp-kpi-label">
-              <span>Latest Block Height</span>
-              <Box size={15} />
-            </div>
-            <div class="exp-kpi-value">{formatNumber(props.data?.lastBlockHeight ?? 0)}</div>
-            <div class="exp-kpi-sub">{`${formatNumber(totalBlocks())} indexed blocks across all chains`}</div>
-          </div>
+    <>
+      <StatGroup
+        aria-label="Network"
+        loading={props.data === null && props.loading}
+        stats={[
+          {
+            label: "Latest block height",
+            value: formatNumber(props.data?.lastBlockHeight ?? 0),
+            description: `${formatNumber(totalBlocks())} blocks indexed across all chains`,
+          },
+          {
+            label: "Transactions",
+            value: formatNumber(info()?.transactionCount ?? 0),
+            description: `Network ${info()?.networkId ?? "—"}`,
+          },
+          {
+            label: "Chains",
+            value: formatNumber(info()?.numberOfChains ?? 0),
+            description: "Braided Chainweb topology",
+          },
+          {
+            label: "Gas paid",
+            value: `${totalGasKda()} KDA`,
+            description: `Supply ${formatKda(info()?.coinsInCirculation ?? 0, 2)} KDA`,
+          },
+        ]}
+      />
 
-          <div class="exp-kpi">
-            <div class="exp-kpi-label">
-              <span>Total Transactions</span>
-              <Activity size={15} />
-            </div>
-            <div class="exp-kpi-value">
-              {formatNumber(props.data?.networkInfo.transactionCount ?? 0)}
-            </div>
-            <div class="exp-kpi-sub">{`Network: ${props.data?.networkInfo.networkId ?? "—"}`}</div>
-          </div>
+      <Grid columns={{ base: 1, lg: 2 }} gap={4}>
+        <Section title="Latest blocks" action={<ViewAll to={{ kind: "blocks", chain: null, height: null }} />}>
+          <DataTable
+            label="Latest blocks"
+            density="compact"
+            columns={BLOCK_COLUMNS}
+            data={props.data?.blocks}
+            isLoading={props.data === null && props.loading}
+            getRowId={(b) => b.hash}
+            empty="No blocks indexed yet."
+          />
+        </Section>
+        <Section
+          title="Latest transactions"
+          action={<ViewAll to={{ kind: "txs", chain: null, account: null, q: null }} />}
+        >
+          <DataTable
+            label="Latest transactions"
+            density="compact"
+            columns={TX_COLUMNS}
+            data={props.data?.transactions}
+            isLoading={props.data === null && props.loading}
+            getRowId={(t) => t.hash}
+            empty="No user transactions yet. Send one to see it here."
+          />
+        </Section>
+      </Grid>
 
-          <div class="exp-kpi">
-            <div class="exp-kpi-label">
-              <span>Active Chains</span>
-              <Layers size={15} />
-            </div>
-            <div class="exp-kpi-value">
-              {formatNumber(props.data?.networkInfo.numberOfChains ?? 0)}
-            </div>
-            <div class="exp-kpi-sub">Braided Chainweb topology</div>
-          </div>
-
-          <div class="exp-kpi">
-            <div class="exp-kpi-label">
-              <span>Total Gas Paid</span>
-              <Zap size={15} />
-            </div>
-            <div class="exp-kpi-value">{`${totalGasKda()} KDA`}</div>
-            <div class="exp-kpi-sub">
-              {`Supply: ${formatKda(props.data?.networkInfo.coinsInCirculation ?? 0, 2)} KDA`}
-            </div>
-          </div>
-        </div>
-
-        <div class="exp-card">
-          <div class="exp-card-head">
-            <h2 class="exp-card-title">
-              <Layers size={15} />
-              Chainweb Chains ({sortedChains().length})
-            </h2>
-            <span style="font-size: 12px; color: var(--exp-text-dim)">Click a chain to filter blocks</span>
-          </div>
-          <div class="exp-chain-grid">
-            <For each={sortedChains()}>
-              {(chain) => (
-                <button
-                  type="button"
-                  class="exp-chain-tile"
-                  onClick={() => navigate({ kind: "blocks", chain: chain.chainId, height: null })}
-                >
-                  <div class="exp-chain-tile-top">
-                    <span>Chain {chain.chainId}</span>
-                    <span style="color: var(--exp-accent-strong); font-family: var(--exp-mono); font-size: 11px">
-                      {chain.transactionCount} tx
-                    </span>
-                  </div>
-                  <div class="exp-chain-tile-meta">
-                    <span>{formatNumber(chain.blocksCount)} blks</span>
-                  </div>
-                </button>
-              )}
-            </For>
-          </div>
-        </div>
-
-        <div class="exp-split">
-          <div class="exp-card">
-            <div class="exp-card-head">
-              <h2 class="exp-card-title">
-                <Box size={15} />
-                Latest Blocks
-              </h2>
-              <Link to={{ kind: "blocks", chain: null, height: null }} class="exp-link exp-inline" title="All blocks">
-                <span>View all</span>
-                <ArrowRight size={13} />
-              </Link>
-            </div>
-            <Show
-              when={(props.data?.blocks.length ?? 0) > 0}
-              fallback={<div class="exp-empty">No blocks indexed yet.</div>}
-            >
-              <div class="exp-table-wrap">
-                <table class="exp-table">
-                  <thead>
-                    <tr>
-                      <th>Height</th>
-                      <th>Chain</th>
-                      <th>Hash</th>
-                      <th>Txs</th>
-                      <th>Age</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <For each={props.data?.blocks ?? []}>
-                      {(b) => (
-                        <tr>
-                          <td>
-                            <BlockLink hash={b.hash} height={b.height} />
-                          </td>
-                          <td>
-                            <ChainBadge chainId={b.chainId} />
-                          </td>
-                          <td class="exp-mono" style="color: var(--exp-text-muted)">
-                            <Link to={{ kind: "block", hash: b.hash }} class="exp-link exp-mono">
-                              {shortHash(b.hash, 8, 6)}
-                            </Link>
-                          </td>
-                          <td>
-                            <span class={b.txCount > 0 ? "exp-badge info" : "exp-badge neutral"}>
-                              {b.txCount}
-                            </span>
-                          </td>
-                          <td style="color: var(--exp-text-muted); white-space: nowrap">
-                            {relativeTime(b.creationTime)}
-                          </td>
-                        </tr>
-                      )}
-                    </For>
-                  </tbody>
-                </table>
-              </div>
-            </Show>
-          </div>
-
-          <div class="exp-card">
-            <div class="exp-card-head">
-              <h2 class="exp-card-title">
-                <Activity size={15} />
-                Latest Transactions
-              </h2>
-              <Link
-                to={{ kind: "txs", chain: null, account: null, q: null }}
-                class="exp-link exp-inline"
-                title="All transactions"
-              >
-                <span>View all</span>
-                <ArrowRight size={13} />
-              </Link>
-            </div>
-            <Show
-              when={(props.data?.transactions.length ?? 0) > 0}
-              fallback={<div class="exp-empty">No user transactions yet. Send a transaction to see it here.</div>}
-            >
-              <div class="exp-table-wrap">
-                <table class="exp-table">
-                  <thead>
-                    <tr>
-                      <th>Request Key</th>
-                      <th>Ch</th>
-                      <th>Status</th>
-                      <th>Sender</th>
-                      <th>Age</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <For each={props.data?.transactions ?? []}>
-                      {(tx) => (
-                        <tr>
-                          <td>
-                            <TxLink requestKey={tx.hash} />
-                            <Show when={Boolean(tx.codePreview)}>
-                              <div class="exp-code-preview exp-mono" style="font-size: 11px; display: block; margin-top: 2px">
-                                {tx.codePreview}
-                              </div>
-                            </Show>
-                          </td>
-                          <td>
-                            <ChainBadge chainId={tx.chainId} />
-                          </td>
-                          <td>
-                            <StatusBadge status={tx.status} />
-                          </td>
-                          <td>
-                            <AccountLink account={tx.sender} />
-                          </td>
-                          <td style="color: var(--exp-text-muted); white-space: nowrap">
-                            {relativeTime(tx.creationTime)}
-                          </td>
-                        </tr>
-                      )}
-                    </For>
-                  </tbody>
-                </table>
-              </div>
-            </Show>
-          </div>
-        </div>
-      </Show>
-    </div>
+      <Section title={`Chains (${String(sortedChains().length)})`}>
+        <DataTable
+          label="Chains"
+          density="compact"
+          columns={CHAIN_COLUMNS}
+          data={sortedChains()}
+          isLoading={props.data === null && props.loading}
+          getRowId={(c) => c.chainId}
+          rowHref={(c) => routeHref({ kind: "blocks", chain: c.chainId, height: null })}
+        />
+      </Section>
+    </>
   );
 }

@@ -1,8 +1,25 @@
-import { For, Show, createEffect, createSignal } from "@barqjs/core";
-import { ArrowLeft } from "@barqjs/lucide/icons/arrow-left";
-import { Box } from "@barqjs/lucide/icons/box";
+import {
+  Badge,
+  Code,
+  DataTable,
+  type DataTableColumn,
+  DescriptionList,
+  EmptyState,
+  HashDisplay,
+  Inline,
+  PageHeader,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  Text,
+} from "@barqjs/arc";
+import { Show, createEffect, createSignal } from "@barqjs/core";
 
 import {
+  type BlockDetail,
+  type EventItem,
+  type TxSummary,
   fetchBlockDetail,
   formatKda,
   formatNumber,
@@ -10,25 +27,59 @@ import {
   prettyJson,
   relativeTime,
   shortHash,
-  type BlockDetail,
 } from "../api.ts";
 import {
   AccountLink,
   BlockLink,
   ChainBadge,
   CodeBlock,
-  CopyButton,
   ErrorBanner,
   Link,
+  Section,
   StatusBadge,
   TxLink,
 } from "../components/ui.tsx";
+import { routeHref } from "../router.ts";
+
+const TX_COLUMNS: DataTableColumn<TxSummary>[] = [
+  { id: "key", header: "Request key", cell: (info) => <TxLink requestKey={info.row.original.hash} /> },
+  { id: "status", header: "Status", cell: (info) => <StatusBadge status={info.row.original.status} /> },
+  { id: "sender", header: "Sender", cell: (info) => <AccountLink account={info.row.original.sender} /> },
+  {
+    id: "code",
+    header: "Code",
+    cell: (info) => (
+      <Text as="span" size="xs" mono>
+        {info.row.original.codePreview || "—"}
+      </Text>
+    ),
+  },
+  {
+    id: "gas",
+    header: "Gas",
+    align: "end",
+    cell: (info) => <Text as="span" numeric>{formatNumber(info.row.original.gas)}</Text>,
+  },
+];
+
+const EVENT_COLUMNS: DataTableColumn<EventItem>[] = [
+  { id: "event", header: "Event", cell: (info) => <Code>{info.row.original.qualifiedName}</Code> },
+  {
+    id: "params",
+    header: "Parameters",
+    cell: (info) => (
+      <Text as="span" size="xs" mono color="muted">
+        {info.row.original.parameterText}
+      </Text>
+    ),
+  },
+  { id: "key", header: "Request key", cell: (info) => <TxLink requestKey={info.row.original.requestKey} /> },
+];
 
 export function BlockDetailView(props: { readonly hash: string }) {
   const [detail, setDetail] = createSignal<BlockDetail | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
-  const [tab, setTab] = createSignal<"txs" | "events" | "coinbase">("txs");
 
   let reqSeq = 0;
 
@@ -54,214 +105,115 @@ export function BlockDetailView(props: { readonly hash: string }) {
   );
 
   return (
-    <div class="exp-stack">
-      <div class="exp-page-head">
-        <div>
-          <Link to={{ kind: "blocks", chain: null, height: null }} class="exp-link exp-inline" title="Back to blocks">
-            <ArrowLeft size={14} />
-            <span>All Blocks</span>
-          </Link>
-          <h1 class="exp-title" style="margin-top: 6px">
-            <Box size={20} />
-            <span>
-              Block {detail() ? `#${formatNumber(detail()!.height)}` : shortHash(props.hash, 10, 8)}
-            </span>
-            <Show when={detail()}>{(b) => <ChainBadge chainId={b().chainId} />}</Show>
-          </h1>
-        </div>
-      </div>
+    <>
+      <PageHeader
+        leading={<Link to={{ kind: "blocks", chain: null, height: null }}>All blocks</Link>}
+        heading={detail() ? `Block ${formatNumber(detail()!.height)}` : `Block ${shortHash(props.hash, 10, 8)}`}
+        badges={<Show when={detail()}>{(b) => <ChainBadge chainId={b().chainId} />}</Show>}
+        description={detail() ? `${formatTimestamp(detail()!.creationTime)} (${relativeTime(detail()!.creationTime)})` : undefined}
+      />
 
-      <Show when={error() !== null}>
-        <ErrorBanner title="Failed to load block" detail={error() ?? ""} />
-      </Show>
+      {error() !== null ? <ErrorBanner title="Failed to load block" detail={error() ?? ""} /> : null}
 
       <Show
         when={detail()}
         fallback={
-          <div class="exp-card exp-empty">
-            {loading() ? "Loading block details…" : `Block "${props.hash}" was not found in the index.`}
-          </div>
+          <EmptyState
+            placement="section"
+            heading={loading() ? "Loading block…" : "Block not found"}
+            description={loading() ? undefined : `Block "${props.hash}" is not in the index.`}
+          />
         }
       >
         {(b) => (
-          <div class="exp-stack">
-            <div class="exp-card">
-              <div class="exp-card-head">
-                <h2 class="exp-card-title">Block Header</h2>
-                <span style="font-size: 12.5px; color: var(--exp-text-muted)">
-                  {formatTimestamp(b().creationTime)} ({relativeTime(b().creationTime)})
-                </span>
-              </div>
-              <div class="exp-card-body">
-                <div class="exp-kv">
-                  <div class="exp-kv-key">Block Hash</div>
-                  <div class="exp-kv-val exp-mono exp-inline">
-                    <span>{b().hash}</span>
-                    <CopyButton value={b().hash} label="Copy block hash" />
-                  </div>
+          <>
+            <Section title="Header">
+              <DescriptionList
+                density="compact"
+                items={[
+                  { id: "hash", term: "Block hash", details: <HashDisplay value={b().hash} mode="none" copyLabel="Copy block hash" /> },
+                  {
+                    id: "height",
+                    term: "Height and chain",
+                    details: (
+                      <Inline gap={2} align="center">
+                        <Text as="span" numeric>{formatNumber(b().height)}</Text>
+                        <ChainBadge chainId={b().chainId} />
+                      </Inline>
+                    ),
+                  },
+                  {
+                    id: "parent",
+                    term: "Parent block",
+                    details: (
+                      <Show when={b().parent} fallback="Genesis block">
+                        {(p) => <BlockLink hash={p().hash} full />}
+                      </Show>
+                    ),
+                  },
+                  {
+                    id: "payload",
+                    term: "Payload hash",
+                    details: <HashDisplay value={b().payloadHash} mode="none" copyLabel="Copy payload hash" />,
+                  },
+                  { id: "pow", term: "PoW hash", details: <HashDisplay value={b().powHash} mode="none" /> },
+                  { id: "difficulty", term: "Difficulty and nonce", details: <Code>{`${b().difficulty} · nonce ${b().nonce}`}</Code> },
+                  { id: "gas", term: "Total gas used", details: `${formatKda(b().totalGasUsedInKda, 8)} KDA` },
+                  ...(b().neighbors.length > 0
+                    ? [
+                        {
+                          id: "neighbors",
+                          term: "Adjacent chains",
+                          details: (
+                            <Inline gap={1} wrap>
+                              {b().neighbors.map((n) => (
+                                <Link to={{ kind: "block", hash: n.hash }} title={n.hash}>
+                                  <Badge variant="outline">{`Chain ${n.chainId}: ${shortHash(n.hash, 6, 4)}`}</Badge>
+                                </Link>
+                              ))}
+                            </Inline>
+                          ),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            </Section>
 
-                  <div class="exp-kv-key">Height & Chain</div>
-                  <div class="exp-kv-val exp-inline">
-                    <span class="exp-mono">#{formatNumber(b().height)}</span>
-                    <ChainBadge chainId={b().chainId} />
-                  </div>
-
-                  <div class="exp-kv-key">Parent Block</div>
-                  <div class="exp-kv-val">
-                    <Show when={b().parent} fallback={<span style="color: var(--exp-text-dim)">Genesis block</span>}>
-                      {(p) => <BlockLink hash={p().hash} full />}
-                    </Show>
-                  </div>
-
-                  <div class="exp-kv-key">Payload Hash</div>
-                  <div class="exp-kv-val exp-mono exp-inline">
-                    <span>{b().payloadHash}</span>
-                    <CopyButton value={b().payloadHash} label="Copy payload hash" />
-                  </div>
-
-                  <div class="exp-kv-key">PoW Hash</div>
-                  <div class="exp-kv-val exp-mono">{b().powHash}</div>
-
-                  <div class="exp-kv-key">Difficulty / Nonce</div>
-                  <div class="exp-kv-val exp-mono">
-                    {b().difficulty} · nonce {b().nonce}
-                  </div>
-
-                  <div class="exp-kv-key">Total Gas Used</div>
-                  <div class="exp-kv-val exp-mono">{formatKda(b().totalGasUsedInKda, 8)} KDA</div>
-
-                  <Show when={b().neighbors.length > 0}>
-                    <div class="exp-kv-key">Adjacent Neighbors</div>
-                    <div class="exp-kv-val" style="display: flex; gap: 8px; flex-wrap: wrap">
-                      <For each={b().neighbors}>
-                        {(n) => (
-                          <Link
-                            to={{ kind: "block", hash: n.hash }}
-                            class="exp-badge neutral exp-mono"
-                            title={n.hash}
-                          >
-                            Ch {n.chainId}: {shortHash(n.hash, 6, 4)}
-                          </Link>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-                </div>
-              </div>
-            </div>
-
-            <div class="exp-card">
-              <div class="exp-tabs">
-                <button
-                  type="button"
-                  class={`exp-tab${tab() === "txs" ? " active" : ""}`}
-                  onClick={() => setTab("txs")}
-                >
-                  Transactions <span class="exp-tab-count">{b().txTotal}</span>
-                </button>
-                <button
-                  type="button"
-                  class={`exp-tab${tab() === "events" ? " active" : ""}`}
-                  onClick={() => setTab("events")}
-                >
-                  Events <span class="exp-tab-count">{b().eventTotal}</span>
-                </button>
-                <button
-                  type="button"
-                  class={`exp-tab${tab() === "coinbase" ? " active" : ""}`}
-                  onClick={() => setTab("coinbase")}
-                >
-                  Coinbase
-                </button>
-              </div>
-
-              <Show when={tab() === "txs"}>
-                <Show
-                  when={b().transactions.length > 0}
-                  fallback={<div class="exp-empty">No user transactions in this block.</div>}
-                >
-                  <div class="exp-table-wrap">
-                    <table class="exp-table">
-                      <thead>
-                        <tr>
-                          <th>Request Key</th>
-                          <th>Status</th>
-                          <th>Sender</th>
-                          <th>Code</th>
-                          <th>Gas</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={b().transactions}>
-                          {(tx) => (
-                            <tr>
-                              <td>
-                                <TxLink requestKey={tx.hash} />
-                              </td>
-                              <td>
-                                <StatusBadge status={tx.status} />
-                              </td>
-                              <td>
-                                <AccountLink account={tx.sender} />
-                              </td>
-                              <td>
-                                <span class="exp-code-preview exp-mono">{tx.codePreview || "—"}</span>
-                              </td>
-                              <td class="exp-mono">{formatNumber(tx.gas)}</td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </div>
-                </Show>
-              </Show>
-
-              <Show when={tab() === "events"}>
-                <Show
-                  when={b().events.length > 0}
-                  fallback={<div class="exp-empty">No events in this block.</div>}
-                >
-                  <div class="exp-table-wrap">
-                    <table class="exp-table">
-                      <thead>
-                        <tr>
-                          <th>Event</th>
-                          <th>Parameters</th>
-                          <th>Request Key</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <For each={b().events}>
-                          {(ev) => (
-                            <tr>
-                              <td class="exp-mono" style="font-weight: 600">
-                                {ev.qualifiedName}
-                              </td>
-                              <td class="exp-mono" style="color: var(--exp-text-muted); max-width: 480px; word-break: break-all">
-                                {ev.parameterText}
-                              </td>
-                              <td>
-                                <TxLink requestKey={ev.requestKey} />
-                              </td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </div>
-                </Show>
-              </Show>
-
-              <Show when={tab() === "coinbase"}>
-                <div class="exp-card-body">
-                  <CodeBlock text={prettyJson(b().coinbase) || "(no coinbase output)"} />
-                </div>
-              </Show>
-            </div>
-          </div>
+            <Tabs defaultValue="txs">
+              <TabsList aria-label="Block contents">
+                <TabsTrigger value="txs">{`Transactions (${String(b().txTotal)})`}</TabsTrigger>
+                <TabsTrigger value="events">{`Events (${String(b().eventTotal)})`}</TabsTrigger>
+                <TabsTrigger value="coinbase">Coinbase</TabsTrigger>
+              </TabsList>
+              <TabsContent value="txs">
+                <DataTable
+                  label="Transactions"
+                  density="compact"
+                  columns={TX_COLUMNS}
+                  data={b().transactions}
+                  getRowId={(t) => t.hash}
+                  rowHref={(t) => routeHref({ kind: "tx", requestKey: t.hash })}
+                  empty="No user transactions in this block."
+                />
+              </TabsContent>
+              <TabsContent value="events">
+                <DataTable
+                  label="Events"
+                  density="compact"
+                  columns={EVENT_COLUMNS}
+                  data={b().events}
+                  getRowId={(e) => `${e.requestKey}:${String(e.orderIndex)}`}
+                  empty="No events in this block."
+                />
+              </TabsContent>
+              <TabsContent value="coinbase">
+                <CodeBlock text={prettyJson(b().coinbase) || "(no coinbase output)"} />
+              </TabsContent>
+            </Tabs>
+          </>
         )}
       </Show>
-    </div>
+    </>
   );
 }

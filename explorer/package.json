@@ -5,16 +5,19 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check": "barq check src"
   },
   "dependencies": {
     "@barqjs/arc": "link:../../barq/packages/arc",
+    "@barqjs/aria": "link:../../barq/packages/aria",
     "@barqjs/core": "link:../../barq/packages/core",
     "@barqjs/css": "link:../../barq/packages/css",
     "@barqjs/lucide": "link:../../barq/packages/lucide",
     "@barqjs/web": "link:../../barq/packages/web"
   },
   "devDependencies": {
+    "@barqjs/cli": "link:../../barq/packages/cli",
     "@barqjs/vite": "link:../../barq/packages/vite",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"

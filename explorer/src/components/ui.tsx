@@ -1,156 +1,156 @@
-import { Show, createSignal } from "@barqjs/core";
-import { AlertCircle } from "@barqjs/lucide/icons/alert-circle";
-import { Check } from "@barqjs/lucide/icons/check";
-import { Copy } from "@barqjs/lucide/icons/copy";
+import {
+  Badge,
+  Card,
+  CardAction,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CopyButton,
+  HashDisplay,
+  Inline,
+  InlineAlert,
+  Link as ArcLink,
+  Status,
+} from "@barqjs/arc";
+import { codeSurface, place } from "@barqjs/arc/style";
+import { type Child, Show } from "@barqjs/core";
+import { layer } from "@barqjs/css";
 
-import { shortHash } from "../api.ts";
-import { navigate, routeHref, type Route } from "../router.ts";
+import { routeHref, type Route } from "../router.ts";
 
-export function Link(props: {
-  readonly to: Route;
-  readonly class?: string;
-  readonly title?: string;
-  readonly children: unknown;
-}) {
+const ui = layer("explorer");
+const s = {
+  code: ui(codeSurface, place.padded, {
+    margin: 0,
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+    maxBlockSize: "24rem",
+    overflowY: "auto",
+    backgroundColor: "var(--sunken)",
+    borderRadius: "var(--radius-md)",
+  }),
+  codeError: ui({ color: "var(--danger-foreground)" }),
+  codeWrap: ui({ position: "relative" }),
+  codeCopy: ui({ position: "absolute", insetBlockStart: "0.25rem", insetInlineEnd: "0.25rem" }),
+};
+
+export function Link(props: { readonly to: Route; readonly title?: string; readonly children: Child }) {
   return (
-    <a
-      href={routeHref(props.to)}
-      class={props.class ?? "exp-link"}
-      title={props.title}
-      onClick={(e: MouseEvent) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-        e.preventDefault();
-        navigate(props.to);
-      }}
-    >
-      {props.children as never}
-    </a>
-  );
-}
-
-export function CopyButton(props: { readonly value: string; readonly label?: string }) {
-  const [copied, setCopied] = createSignal(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const onCopy = (e: MouseEvent) => {
-    e.stopPropagation();
-    void navigator.clipboard?.writeText(props.value).then(() => {
-      setCopied(true);
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => setCopied(false), 1500);
-    });
-  };
-
-  return (
-    <button
-      type="button"
-      class={`exp-copy-btn${copied() ? " copied" : ""}`}
-      title={props.label ?? "Copy to clipboard"}
-      aria-label={props.label ?? "Copy to clipboard"}
-      onClick={onCopy}
-    >
-      <Show when={copied()} fallback={<Copy size={13} />}>
-        <Check size={13} />
-      </Show>
-    </button>
+    <ArcLink href={routeHref(props.to)} underline="hover" aria-label={props.title}>
+      {props.children}
+    </ArcLink>
   );
 }
 
 export function StatusBadge(props: { readonly status: "success" | "failure" | "pending" }) {
-  const label = () =>
-    props.status === "success" ? "Success" : props.status === "failure" ? "Failed" : "Pending";
-  return <span class={`exp-badge ${props.status}`}>{label()}</span>;
+  return (
+    <Status tone={props.status === "success" ? "success" : props.status === "failure" ? "danger" : "warning"}>
+      {props.status === "success" ? "Success" : props.status === "failure" ? "Failed" : "Pending"}
+    </Status>
+  );
 }
 
 export function ChainBadge(props: { readonly chainId: number | string; readonly clickable?: boolean }) {
   return (
     <Show
       when={props.clickable !== false}
-      fallback={<span class="exp-chain-pill">Ch {props.chainId}</span>}
+      fallback={<Badge variant="outline">{`Chain ${String(props.chainId)}`}</Badge>}
     >
-      <Link
-        to={{ kind: "blocks", chain: String(props.chainId), height: null }}
-        class="exp-chain-pill"
-        title={`View blocks on chain ${props.chainId}`}
+      <ArcLink
+        href={routeHref({ kind: "blocks", chain: String(props.chainId), height: null })}
+        underline="none"
+        aria-label={`Blocks on chain ${String(props.chainId)}`}
       >
-        Ch {props.chainId}
-      </Link>
+        <Badge variant="outline">{`Chain ${String(props.chainId)}`}</Badge>
+      </ArcLink>
     </Show>
   );
 }
 
 export function TxLink(props: { readonly requestKey: string; readonly full?: boolean }) {
   return (
-    <span class="exp-inline">
-      <Link
-        to={{ kind: "tx", requestKey: props.requestKey }}
-        class="exp-link exp-mono"
-        title={props.requestKey}
-      >
-        {props.full ? props.requestKey : shortHash(props.requestKey, 10, 8)}
-      </Link>
-      <CopyButton value={props.requestKey} label="Copy request key" />
-    </span>
+    <HashDisplay
+      value={props.requestKey}
+      href={routeHref({ kind: "tx", requestKey: props.requestKey })}
+      mode={props.full ? "none" : "middle"}
+      copyLabel="Copy request key"
+    />
   );
 }
 
 export function BlockLink(props: { readonly hash: string; readonly height?: number | null; readonly full?: boolean }) {
   return (
-    <span class="exp-inline">
-      <Link
-        to={{ kind: "block", hash: props.hash }}
-        class="exp-link exp-mono"
-        title={props.hash}
-      >
-        {props.height !== undefined && props.height !== null
-          ? `#${props.height}`
-          : props.full
-            ? props.hash
-            : shortHash(props.hash, 10, 8)}
-      </Link>
-      <CopyButton value={props.hash} label="Copy block hash" />
-    </span>
+    <Show
+      when={props.height !== undefined && props.height !== null}
+      fallback={
+        <HashDisplay
+          value={props.hash}
+          href={routeHref({ kind: "block", hash: props.hash })}
+          mode={props.full ? "none" : "middle"}
+          copyLabel="Copy block hash"
+        />
+      }
+    >
+      <Inline gap={1} align="center" wrap={false}>
+        <Link to={{ kind: "block", hash: props.hash }} title={props.hash}>
+          {`#${String(props.height)}`}
+        </Link>
+        <CopyButton value={props.hash} label="Copy block hash" />
+      </Inline>
+    </Show>
   );
 }
 
 export function AccountLink(props: { readonly account: string; readonly full?: boolean }) {
   return (
-    <Show when={Boolean(props.account)} fallback={<span style="color: var(--exp-text-dim)">—</span>}>
-      <span class="exp-inline">
-        <Link
-          to={{ kind: "account", accountName: props.account }}
-          class="exp-link exp-mono"
-          title={props.account}
-        >
-          {props.full ? props.account : shortHash(props.account, 12, 8)}
-        </Link>
-        <CopyButton value={props.account} label="Copy account" />
-      </span>
+    <Show when={props.account !== ""} fallback="—">
+      <HashDisplay
+        value={props.account}
+        href={routeHref({ kind: "account", accountName: props.account })}
+        mode={props.full ? "none" : "middle"}
+        copyLabel="Copy account"
+      />
     </Show>
   );
 }
 
 export function CodeBlock(props: { readonly text: string; readonly error?: boolean; readonly copyable?: boolean }) {
   return (
-    <div style="position: relative">
+    <div class={s.codeWrap}>
+      <pre class={props.error ? `${s.code} ${s.codeError}` : s.code}>{props.text}</pre>
       <Show when={props.copyable !== false}>
-        <div style="position: absolute; top: 8px; right: 8px; z-index: 2">
+        <span class={s.codeCopy}>
           <CopyButton value={props.text} label="Copy" />
-        </div>
+        </span>
       </Show>
-      <pre class={props.error ? "exp-code error" : "exp-code"}>{props.text}</pre>
     </div>
   );
 }
 
-export function ErrorBanner(props: { readonly title: string; readonly detail: string; readonly warn?: boolean }) {
+export function ErrorBanner(props: { readonly title: string; readonly detail: Child; readonly warn?: boolean }) {
   return (
-    <div class={props.warn ? "exp-banner warn" : "exp-banner error"}>
-      <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "1px" }} />
-      <div>
-        <div style="font-weight: 600">{props.title}</div>
-        <div style="font-size: 13px; color: var(--exp-text-muted); margin-top: 2px">{props.detail}</div>
-      </div>
-    </div>
+    <InlineAlert tone={props.warn ? "warning" : "danger"} title={props.title}>
+      {props.detail}
+    </InlineAlert>
   );
 }
+
+/** A titled card, the one frame every explorer table and fact list sits in. */
+export function Section(props: {
+  readonly title: Child;
+  readonly action?: Child;
+  readonly children: Child;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{props.title}</CardTitle>
+        <Show when={props.action !== undefined}>
+          <CardAction>{props.action}</CardAction>
+        </Show>
+      </CardHeader>
+      <CardContent>{props.children}</CardContent>
+    </Card>
+  );
+}
+

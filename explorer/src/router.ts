@@ -17,7 +17,7 @@ function stripBase(pathname: string): string {
   return pathname || "/";
 }
 
-export function parseLocation(loc: Location = window.location): Route {
+export function parseLocation(loc: Pick<Location, "pathname" | "search"> = window.location): Route {
   const sub = stripBase(loc.pathname).replace(/\/+$/, "") || "/";
   const params = new URLSearchParams(loc.search);
 
@@ -98,6 +98,26 @@ export function navigate(route: Route): void {
   }
   setCurrentRoute(route);
   window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+/**
+ * Routes a press on any same-origin anchor under the explorer's base through
+ * `navigate`, so links drawn by arc components (hash displays, buttons with
+ * an `href`) move within the page instead of reloading it.
+ */
+export function interceptLinks(doc: Document): void {
+  doc.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const anchor = event.composedPath().find((n): n is HTMLAnchorElement => n instanceof HTMLAnchorElement);
+    if (anchor === undefined || anchor.hasAttribute("download")) return;
+    const target = anchor.getAttribute("target");
+    if (target !== null && target !== "_self") return;
+    const url = new URL(anchor.href, window.location.href);
+    if (url.origin !== window.location.origin || stripBase(url.pathname) === url.pathname) return;
+    event.preventDefault();
+    navigate(parseLocation(url));
+  });
 }
 
 if (typeof window !== "undefined") {

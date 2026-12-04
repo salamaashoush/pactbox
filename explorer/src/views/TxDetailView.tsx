@@ -1,10 +1,25 @@
-import { For, Show, createEffect, createSignal } from "@barqjs/core";
-import { Activity } from "@barqjs/lucide/icons/activity";
-import { ArrowLeft } from "@barqjs/lucide/icons/arrow-left";
-import { Key } from "@barqjs/lucide/icons/key";
-import { Shield } from "@barqjs/lucide/icons/shield";
+import {
+  Badge,
+  Code,
+  DataTable,
+  type DataTableColumn,
+  DescriptionList,
+  EmptyState,
+  HashDisplay,
+  Inline,
+  List,
+  ListItem,
+  PageHeader,
+  Stack,
+  Text,
+} from "@barqjs/arc";
+import { Show, createEffect, createSignal } from "@barqjs/core";
+import { KeyRound } from "@barqjs/lucide/icons/key-round";
 
 import {
+  type EventItem,
+  type TransferItem,
+  type TxDetail,
   fetchTxDetail,
   formatKda,
   formatNumber,
@@ -13,19 +28,75 @@ import {
   relativeTime,
   shortHash,
   txFeeKda,
-  type TxDetail,
 } from "../api.ts";
 import {
   AccountLink,
   BlockLink,
   ChainBadge,
   CodeBlock,
-  CopyButton,
   ErrorBanner,
   Link,
+  Section,
   StatusBadge,
   TxLink,
 } from "../components/ui.tsx";
+
+const TRANSFER_COLUMNS: DataTableColumn<TransferItem>[] = [
+  { id: "module", header: "Module", cell: (info) => <Code>{info.row.original.moduleName}</Code> },
+  { id: "from", header: "From", cell: (info) => <AccountLink account={info.row.original.senderAccount} /> },
+  { id: "to", header: "To", cell: (info) => <AccountLink account={info.row.original.receiverAccount} /> },
+  {
+    id: "amount",
+    header: "Amount",
+    align: "end",
+    cell: (info) => (
+      <Text as="span" numeric weight="medium">
+        {`${formatKda(info.row.original.amount, 8)}${info.row.original.moduleName === "coin" ? " KDA" : ""}`}
+      </Text>
+    ),
+  },
+  {
+    id: "cross",
+    header: "Cross-chain",
+    cell: (info) => (
+      <Show when={info.row.original.crossChain} fallback="—">
+        {(cc) => (
+          <Inline gap={1} align="center">
+            <ChainBadge chainId={cc().chainId} clickable={false} />
+            <TxLink requestKey={cc().requestKey} />
+          </Inline>
+        )}
+      </Show>
+    ),
+  },
+];
+
+const EVENT_COLUMNS: DataTableColumn<EventItem>[] = [
+  {
+    id: "index",
+    header: "#",
+    width: "3rem",
+    cell: (info) => <Text as="span" numeric color="muted">{info.row.original.orderIndex}</Text>,
+  },
+  {
+    id: "event",
+    header: "Event",
+    cell: (info) => (
+      <Link to={{ kind: "events", name: info.row.original.qualifiedName, chain: null }}>
+        <Code>{info.row.original.qualifiedName}</Code>
+      </Link>
+    ),
+  },
+  {
+    id: "params",
+    header: "Parameters",
+    cell: (info) => (
+      <Text as="span" size="xs" mono color="muted">
+        {info.row.original.parameterText}
+      </Text>
+    ),
+  },
+];
 
 export function TxDetailView(props: { readonly requestKey: string }) {
   const [detail, setDetail] = createSignal<TxDetail | null>(null);
@@ -56,116 +127,89 @@ export function TxDetailView(props: { readonly requestKey: string }) {
   );
 
   return (
-    <div class="exp-stack">
-      <div class="exp-page-head">
-        <div>
-          <Link
-            to={{ kind: "txs", chain: null, account: null, q: null }}
-            class="exp-link exp-inline"
-            title="All transactions"
-          >
-            <ArrowLeft size={14} />
-            <span>All Transactions</span>
-          </Link>
-          <h1 class="exp-title" style="margin-top: 6px">
-            <Activity size={20} />
-            <span>Transaction</span>
-            <Show when={detail()}>
-              {(tx) => (
-                <>
-                  <StatusBadge status={tx().status} />
-                  <ChainBadge chainId={tx().chainId} />
-                  <span class="exp-badge neutral">{tx().kind === "cont" ? "Continuation" : "Execution"}</span>
-                </>
-              )}
-            </Show>
-          </h1>
-        </div>
-      </div>
+    <>
+      <PageHeader
+        leading={<Link to={{ kind: "txs", chain: null, account: null, q: null }}>All transactions</Link>}
+        heading="Transaction"
+        badges={<Show when={detail()}>{(tx) => <StatusBadge status={tx().status} />}</Show>}
+        description={
+          detail()
+            ? `${formatTimestamp(detail()!.block?.creationTime ?? detail()!.creationTime)} (${relativeTime(detail()!.block?.creationTime ?? detail()!.creationTime)})`
+            : undefined
+        }
+      />
 
-      <Show when={error() !== null}>
-        <ErrorBanner title="Failed to load transaction" detail={error() ?? ""} />
-      </Show>
+      {error() !== null ? <ErrorBanner title="Failed to load transaction" detail={error() ?? ""} /> : null}
 
       <Show
         when={detail()}
         fallback={
-          <div class="exp-card exp-empty">
-            {loading()
-              ? "Loading transaction details…"
-              : `Transaction "${props.requestKey}" was not found in the index.`}
-          </div>
+          <EmptyState
+            placement="section"
+            heading={loading() ? "Loading transaction…" : "Transaction not found"}
+            description={loading() ? undefined : `Request key "${props.requestKey}" is not in the index.`}
+          />
         }
       >
         {(tx) => (
-          <div class="exp-stack">
-            <div class="exp-card">
-              <div class="exp-card-head">
-                <h2 class="exp-card-title">Overview</h2>
-                <span style="font-size: 12.5px; color: var(--exp-text-muted)">
-                  {formatTimestamp(tx().block?.creationTime ?? tx().creationTime)} (
-                  {relativeTime(tx().block?.creationTime ?? tx().creationTime)})
-                </span>
-              </div>
-              <div class="exp-card-body">
-                <div class="exp-kv">
-                  <div class="exp-kv-key">Request Key</div>
-                  <div class="exp-kv-val exp-mono exp-inline">
-                    <span>{tx().hash}</span>
-                    <CopyButton value={tx().hash} label="Copy request key" />
-                  </div>
+          <>
+            <Section title="Overview">
+              <DescriptionList
+                density="compact"
+                items={[
+                  { id: "key", term: "Request key", details: <HashDisplay value={tx().hash} mode="none" copyLabel="Copy request key" /> },
+                  { id: "status", term: "Status", details: <StatusBadge status={tx().status} /> },
+                  {
+                    id: "block",
+                    term: "Block",
+                    details: (
+                      <Show when={tx().block} fallback="Pending in the mempool">
+                        {(blk) => (
+                          <Inline gap={2} align="center">
+                            <BlockLink hash={blk().hash} height={blk().height} />
+                            <Text as="span" size="xs" color="muted" mono>
+                              {shortHash(blk().hash, 10, 8)}
+                            </Text>
+                          </Inline>
+                        )}
+                      </Show>
+                    ),
+                  },
+                  {
+                    id: "chain",
+                    term: "Chain and network",
+                    details: (
+                      <Inline gap={2} align="center">
+                        <ChainBadge chainId={tx().chainId} />
+                        <Badge variant="secondary">{tx().networkId || "development"}</Badge>
+                      </Inline>
+                    ),
+                  },
+                  { id: "sender", term: "Sender, who pays gas", details: <AccountLink account={tx().sender} full /> },
+                  {
+                    id: "gas",
+                    term: "Gas and fee",
+                    details: (
+                      <Text as="span" numeric>
+                        {`${formatNumber(tx().gas)} of ${formatNumber(tx().gasLimit)} gas at ${tx().gasPrice} KDA · ${txFeeKda(tx().gas, tx().gasPrice)} KDA`}
+                      </Text>
+                    ),
+                  },
+                  {
+                    id: "nonce",
+                    term: "Nonce and TTL",
+                    details: (
+                      <Code>
+                        {`${tx().nonce || "—"} · TTL ${formatNumber(tx().ttl)}s${tx().transactionId ? ` · TxId ${tx().transactionId}` : ""}`}
+                      </Code>
+                    ),
+                  },
+                ]}
+              />
+            </Section>
 
-                  <div class="exp-kv-key">Status</div>
-                  <div class="exp-kv-val">
-                    <StatusBadge status={tx().status} />
-                  </div>
-
-                  <div class="exp-kv-key">Block</div>
-                  <div class="exp-kv-val">
-                    <Show when={tx().block} fallback={<span style="color: var(--exp-text-dim)">Pending in mempool</span>}>
-                      {(blk) => (
-                        <span class="exp-inline">
-                          <BlockLink hash={blk().hash} height={blk().height} />
-                          <span class="exp-mono" style="color: var(--exp-text-dim)">
-                            ({shortHash(blk().hash, 10, 8)})
-                          </span>
-                        </span>
-                      )}
-                    </Show>
-                  </div>
-
-                  <div class="exp-kv-key">Chain & Network</div>
-                  <div class="exp-kv-val exp-inline">
-                    <ChainBadge chainId={tx().chainId} />
-                    <span class="exp-badge neutral">{tx().networkId || "development"}</span>
-                  </div>
-
-                  <div class="exp-kv-key">Sender (Gas Payer)</div>
-                  <div class="exp-kv-val">
-                    <AccountLink account={tx().sender} full />
-                  </div>
-
-                  <div class="exp-kv-key">Gas & Transaction Fee</div>
-                  <div class="exp-kv-val exp-mono">
-                    {formatNumber(tx().gas)} / {formatNumber(tx().gasLimit)} gas · price {tx().gasPrice} KDA ·{" "}
-                    <strong>{txFeeKda(tx().gas, tx().gasPrice)} KDA</strong>
-                  </div>
-
-                  <div class="exp-kv-key">Nonce / TTL</div>
-                  <div class="exp-kv-val exp-mono">
-                    {tx().nonce || "—"} · TTL {formatNumber(tx().ttl)}s
-                    {tx().transactionId ? ` · TxId ${tx().transactionId}` : ""}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="exp-card">
-              <div class="exp-card-head">
-                <h2 class="exp-card-title">Result</h2>
-                <StatusBadge status={tx().status} />
-              </div>
-              <div class="exp-card-body exp-stack">
+            <Section title="Result">
+              <Stack gap={2}>
                 <Show when={tx().goodResult !== null}>
                   <CodeBlock text={prettyJson(tx().goodResult)} />
                 </Show>
@@ -173,210 +217,104 @@ export function TxDetailView(props: { readonly requestKey: string }) {
                   <CodeBlock text={prettyJson(tx().badResult)} error />
                 </Show>
                 <Show when={tx().goodResult === null && tx().badResult === null}>
-                  <div style="color: var(--exp-text-muted)">Transaction is pending execution.</div>
+                  <Text as="p" size="sm" color="muted">
+                    The transaction has not run yet.
+                  </Text>
                 </Show>
                 <Show when={tx().continuation !== null}>
-                  <div>
-                    <div style="font-size: 12px; font-weight: 600; color: var(--exp-text-muted); margin-bottom: 6px">
-                      Continuation State
-                    </div>
-                    <CodeBlock text={prettyJson(tx().continuation)} />
-                  </div>
+                  <Text as="span" size="xs" color="muted">
+                    Continuation
+                  </Text>
+                  <CodeBlock text={prettyJson(tx().continuation)} />
                 </Show>
-              </div>
-            </div>
+              </Stack>
+            </Section>
 
-            <div class="exp-card">
-              <div class="exp-card-head">
-                <h2 class="exp-card-title">
-                  {tx().kind === "cont" ? "Continuation Payload" : "Pact Code & Data"}
-                </h2>
-              </div>
-              <div class="exp-card-body exp-stack">
+            <Section title={tx().kind === "cont" ? "Continuation" : "Code and data"}>
+              <Stack gap={2}>
                 <Show when={tx().kind === "exec"}>
-                  <div>
-                    <div style="font-size: 12px; font-weight: 600; color: var(--exp-text-muted); margin-bottom: 6px">
-                      Code
-                    </div>
-                    <CodeBlock text={tx().code || "(empty)"} />
-                  </div>
+                  <CodeBlock text={tx().code || "(empty)"} />
                 </Show>
-
                 <Show when={tx().kind === "cont"}>
-                  <div class="exp-kv">
-                    <div class="exp-kv-key">Pact ID</div>
-                    <div class="exp-kv-val exp-mono">{tx().pactId ?? "—"}</div>
-                    <div class="exp-kv-key">Step</div>
-                    <div class="exp-kv-val exp-mono">{tx().step ?? 0}</div>
-                    <div class="exp-kv-key">Rollback</div>
-                    <div class="exp-kv-val exp-mono">{String(Boolean(tx().rollback))}</div>
-                    <Show when={Boolean(tx().proof)}>
-                      <div class="exp-kv-key">SPV Proof</div>
-                      <div class="exp-kv-val exp-mono">{shortHash(tx().proof ?? "", 24, 16)}</div>
-                    </Show>
-                  </div>
+                  <DescriptionList
+                    density="compact"
+                    items={[
+                      { id: "pact", term: "Pact id", details: <Code>{tx().pactId ?? "—"}</Code> },
+                      { id: "step", term: "Step", details: String(tx().step ?? 0) },
+                      { id: "rollback", term: "Rollback", details: String(Boolean(tx().rollback)) },
+                      ...(tx().proof
+                        ? [{ id: "proof", term: "SPV proof", details: <HashDisplay value={tx().proof ?? ""} chars={16} /> }]
+                        : []),
+                    ]}
+                  />
                 </Show>
-
-                <div>
-                  <div style="font-size: 12px; font-weight: 600; color: var(--exp-text-muted); margin-bottom: 6px">
-                    Env Data
-                  </div>
-                  <CodeBlock text={prettyJson(tx().data) || "{}"} />
-                </div>
-              </div>
-            </div>
+                <Text as="span" size="xs" color="muted">
+                  Message data
+                </Text>
+                <CodeBlock text={prettyJson(tx().data) || "{}"} />
+              </Stack>
+            </Section>
 
             <Show when={tx().transfers.length > 0}>
-              <div class="exp-card">
-                <div class="exp-card-head">
-                  <h2 class="exp-card-title">Transfers ({tx().transfers.length})</h2>
-                </div>
-                <div class="exp-table-wrap">
-                  <table class="exp-table">
-                    <thead>
-                      <tr>
-                        <th>Module</th>
-                        <th>From</th>
-                        <th>To</th>
-                        <th>Amount</th>
-                        <th>Cross-Chain</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={tx().transfers}>
-                        {(t) => (
-                          <tr>
-                            <td class="exp-mono">{t.moduleName}</td>
-                            <td>
-                              <AccountLink account={t.senderAccount} />
-                            </td>
-                            <td>
-                              <AccountLink account={t.receiverAccount} />
-                            </td>
-                            <td class="exp-mono" style="font-weight: 600">
-                              {formatKda(t.amount, 8)} {t.moduleName === "coin" ? "KDA" : ""}
-                            </td>
-                            <td>
-                              <Show when={t.crossChain} fallback={<span style="color: var(--exp-text-dim)">—</span>}>
-                                {(cc) => (
-                                  <span class="exp-inline">
-                                    <ChainBadge chainId={cc().chainId} clickable={false} />
-                                    <TxLink requestKey={cc().requestKey} />
-                                  </span>
-                                )}
-                              </Show>
-                            </td>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              <Section title={`Transfers (${String(tx().transfers.length)})`}>
+                <DataTable
+                  label="Transfers"
+                  density="compact"
+                  columns={TRANSFER_COLUMNS}
+                  data={tx().transfers}
+                  getRowId={(t) => `${t.requestKey}:${t.senderAccount}:${t.receiverAccount}:${t.amount}`}
+                />
+              </Section>
             </Show>
 
-            <div class="exp-card">
-              <div class="exp-card-head">
-                <h2 class="exp-card-title">Events ({tx().events.length})</h2>
-              </div>
-              <Show
-                when={tx().events.length > 0}
-                fallback={<div class="exp-empty">No events emitted by this transaction.</div>}
-              >
-                <div class="exp-table-wrap">
-                  <table class="exp-table">
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>Event</th>
-                        <th>Parameters</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={tx().events}>
-                        {(ev) => (
-                          <tr>
-                            <td class="exp-mono" style="color: var(--exp-text-dim)">
-                              {ev.orderIndex}
-                            </td>
-                            <td class="exp-mono" style="font-weight: 600; white-space: nowrap">
-                              <Link
-                                to={{ kind: "events", name: ev.qualifiedName, chain: null }}
-                                class="exp-link exp-mono"
-                              >
-                                {ev.qualifiedName}
-                              </Link>
-                            </td>
-                            <td class="exp-mono" style="color: var(--exp-text-muted); word-break: break-all">
-                              {ev.parameterText}
-                            </td>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
-                </div>
-              </Show>
-            </div>
+            <Section title={`Events (${String(tx().events.length)})`}>
+              <DataTable
+                label="Events"
+                density="compact"
+                columns={EVENT_COLUMNS}
+                data={tx().events}
+                getRowId={(e) => String(e.orderIndex)}
+                empty="This transaction emitted no events."
+              />
+            </Section>
 
-            <div class="exp-card">
-              <div class="exp-card-head">
-                <h2 class="exp-card-title">
-                  <Shield size={15} />
-                  Signers & Capabilities ({tx().signers.length})
-                </h2>
-              </div>
-              <Show
-                when={tx().signers.length > 0}
-                fallback={<div class="exp-empty">No signers attached.</div>}
-              >
-                <div class="exp-card-body exp-stack">
-                  <For each={tx().signers}>
-                    {(s, idx) => (
-                      <div style="padding: 12px 14px; border: 1px solid var(--exp-border); border-radius: 8px; background: var(--exp-surface-2)">
-                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">
-                          <span class="exp-inline exp-mono">
-                            <Key size={13} />
-                            <span>{s.pubkey}</span>
-                            <CopyButton value={s.pubkey} label="Copy public key" />
-                          </span>
-                          <span class="exp-badge neutral">{s.scheme || "ED25519"}</span>
-                        </div>
-                        <Show
-                          when={s.clist.length > 0}
-                          fallback={
-                            <div style="margin-top: 6px; font-size: 12px; color: var(--exp-text-dim)">
-                              Unscoped signer (no capability list)
-                            </div>
-                          }
-                        >
-                          <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 6px">
-                            <For each={s.clist}>
-                              {(c) => (
-                                <div class="exp-mono" style="font-size: 12px; color: var(--exp-text-muted)">
-                                  <span style="color: var(--exp-accent-strong); font-weight: 600">{c.name}</span>{" "}
-                                  <span>{c.args}</span>
-                                </div>
-                              )}
-                            </For>
-                          </div>
-                        </Show>
-                        <Show when={Boolean(tx().sigs[idx()])}>
-                          <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--exp-border); font-size: 11.5px; color: var(--exp-text-dim)">
-                            <span style="font-weight: 600; margin-right: 6px">Sig:</span>
-                            <span class="exp-mono">{shortHash(tx().sigs[idx()] ?? "", 18, 14)}</span>
-                            <CopyButton value={tx().sigs[idx()] ?? ""} label="Copy signature" />
-                          </div>
-                        </Show>
-                      </div>
-                    )}
-                  </For>
-                </div>
+            <Section title={`Signers and capabilities (${String(tx().signers.length)})`}>
+              <Show when={tx().signers.length > 0} fallback={<EmptyState placement="section" heading="No signers" />}>
+                <List aria-label="Signers" items={tx().signers.map((signer, i) => ({ id: String(i), signer, sig: tx().sigs[i] }))}>
+                  {(row) => (
+                    <ListItem
+                      media={<KeyRound aria-hidden="true" />}
+                      title={<HashDisplay value={row.signer.pubkey} chars={12} copyLabel="Copy public key" />}
+                      meta={<Badge variant="outline">{row.signer.scheme || "ED25519"}</Badge>}
+                      description={
+                        row.signer.clist.length === 0 ? (
+                          "Unscoped: signs for anything in the transaction"
+                        ) : (
+                          <Stack gap={0.5}>
+                            {row.signer.clist.map((c) => (
+                              <Code>{`(${c.name} ${c.args})`}</Code>
+                            ))}
+                          </Stack>
+                        )
+                      }
+                      footer={
+                        row.sig ? (
+                          <Inline gap={1} align="center">
+                            <Text as="span" size="xs" color="muted">
+                              Signature
+                            </Text>
+                            <HashDisplay value={row.sig} chars={14} copyLabel="Copy signature" />
+                          </Inline>
+                        ) : undefined
+                      }
+                    />
+                  )}
+                </List>
               </Show>
-            </div>
-          </div>
+            </Section>
+          </>
         )}
       </Show>
-    </div>
+    </>
   );
 }

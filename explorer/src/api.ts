@@ -1252,12 +1252,18 @@ export function formatKda(value: number | string, maxFraction = 6): string {
   });
 }
 
+/** Gas times its price, exactly: a fee is a decimal, and a float misprints one. */
 export function txFeeKda(gas: number, gasPrice: string): string {
-  const price = Number(gasPrice);
-  if (!Number.isFinite(price) || !Number.isFinite(gas)) return "0";
-  const fee = gas * price;
-  if (fee === 0) return "0";
-  return fee < 0.000001 ? fee.toExponential(2) : fee.toFixed(8).replace(/\.?0+$/, "");
+  const price = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(gasPrice.trim());
+  if (price === null || !Number.isSafeInteger(gas) || gas < 0) return "0";
+  const fraction = price[2] ?? "";
+  const scale = fraction.length - Number(price[3] ?? 0);
+  const digits = `${price[1]}${fraction}${scale < 0 ? "0".repeat(-scale) : ""}`;
+  const places = Math.max(scale, 0);
+  const units = (BigInt(gas) * BigInt(digits)).toString().padStart(places + 1, "0");
+  const whole = units.slice(0, units.length - places);
+  const rest = units.slice(units.length - places).replace(/0+$/, "");
+  return rest === "" ? whole : `${whole}.${rest}`;
 }
 
 export function formatTimestamp(iso: string): string {

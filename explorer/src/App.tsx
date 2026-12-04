@@ -1,14 +1,28 @@
-import { Match, Show, Switch, createEffect, createSignal, onCleanup } from "@barqjs/core";
+import {
+  ArcProvider,
+  Badge,
+  Button,
+  IconButton,
+  Inline,
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  Kbd,
+  Stack,
+  Text,
+  ThemeToggle,
+} from "@barqjs/arc";
+import { edge, place, surface } from "@barqjs/arc/style";
+import { type Router, RouterContext } from "@barqjs/aria/interactions";
+import { Match, Show, Switch, cell, createEffect, createSignal, onCleanup, provide } from "@barqjs/core";
+import { layer } from "@barqjs/css";
 import { Activity } from "@barqjs/lucide/icons/activity";
 import { Box } from "@barqjs/lucide/icons/box";
-import { ExternalLink } from "@barqjs/lucide/icons/external-link";
 import { Layers } from "@barqjs/lucide/icons/layers";
-import { Moon } from "@barqjs/lucide/icons/moon";
 import { Pause } from "@barqjs/lucide/icons/pause";
 import { Play } from "@barqjs/lucide/icons/play";
 import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
 import { Search } from "@barqjs/lucide/icons/search";
-import { Sun } from "@barqjs/lucide/icons/sun";
 import { Terminal } from "@barqjs/lucide/icons/terminal";
 import { Zap } from "@barqjs/lucide/icons/zap";
 
@@ -21,8 +35,9 @@ import {
   type NodeFallbackInfo,
   type OverviewData,
 } from "./api.ts";
-import { ErrorBanner, Link } from "./components/ui.tsx";
-import { currentRoute, navigate } from "./router.ts";
+import { ErrorBanner } from "./components/ui.tsx";
+import { currentRoute, navigate, parseLocation, routeHref, type Route } from "./router.ts";
+import { THEME } from "./theme.ts";
 import { AccountView } from "./views/AccountView.tsx";
 import { BlockDetailView } from "./views/BlockDetailView.tsx";
 import { BlocksView } from "./views/BlocksView.tsx";
@@ -31,20 +46,37 @@ import { OverviewView } from "./views/OverviewView.tsx";
 import { TransactionsView } from "./views/TransactionsView.tsx";
 import { TxDetailView } from "./views/TxDetailView.tsx";
 
-const THEME_STORAGE_KEY = "pact-explorer:theme";
+const ui = layer("explorer");
+const s = {
+  shell: ui({ minBlockSize: "100dvh", display: "flex", flexDirection: "column", backgroundColor: "var(--background)" }),
+  bar: ui(edge.bottom, surface.sunken, place.paddedBar, { position: "sticky", insetBlockStart: 0, zIndex: 10 }),
+  search: ui({ flex: "1 1 18rem", maxInlineSize: "32rem" }),
+  main: ui(place.paddedBar, { inlineSize: "100%", maxInlineSize: "80rem", marginInline: "auto", flex: 1 }),
+};
 
-function loadInitialTheme(): "dark" | "light" {
-  try {
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === "light" || saved === "dark") return saved;
-  } catch {
-    // Ignore storage errors.
-  }
-  return "dark";
-}
+const NAV: readonly { label: string; route: Route; icon: () => unknown; kinds: readonly Route["kind"][] }[] = [
+  { label: "Overview", route: { kind: "overview" }, icon: () => <Layers />, kinds: ["overview"] },
+  { label: "Blocks", route: { kind: "blocks", chain: null, height: null }, icon: () => <Box />, kinds: ["blocks", "block"] },
+  { label: "Transactions", route: { kind: "txs", chain: null, account: null, q: null }, icon: () => <Activity />, kinds: ["txs", "tx"] },
+  { label: "Events", route: { kind: "events", name: null, chain: null }, icon: () => <Zap />, kinds: ["events"] },
+];
+
+/** Links arc draws through aria move within the page, as anchors do through `interceptLinks`. */
+const LINK_ROUTER: Router = {
+  isNative: false,
+  open: (_target, _modifiers, href) => navigate(parseLocation(new URL(href, window.location.href))),
+  href: (href) => href,
+};
 
 export function App() {
-  const [theme, setTheme] = createSignal<"dark" | "light">(loadInitialTheme());
+  return (
+    <ArcProvider theme={THEME} density="compact">
+      {provide(RouterContext, cell(LINK_ROUTER), () => <Explorer />)}
+    </ArcProvider>
+  );
+}
+
+function Explorer() {
   const [overview, setOverview] = createSignal<OverviewData | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
@@ -55,18 +87,6 @@ export function App() {
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searching, setSearching] = createSignal(false);
   let searchInputRef: HTMLInputElement | undefined;
-
-  createEffect(
-    () => theme(),
-    (mode) => {
-      document.documentElement.setAttribute("data-theme", mode);
-      try {
-        window.localStorage.setItem(THEME_STORAGE_KEY, mode);
-      } catch {
-        // Ignore storage errors.
-      }
-    },
-  );
 
   // Global keyboard shortcut (`/` or `⌘K` / `Ctrl+K`) to focus omnibox search.
   const onKeyDown = (e: KeyboardEvent) => {
@@ -181,129 +201,77 @@ export function App() {
   const graphqlHref = () => `${getApiBase()}/graphql`;
 
   return (
-    <div class="exp-shell">
-      <header class="exp-header">
-        <div class="exp-header-inner">
-          <Link to={{ kind: "overview" }} class="exp-brand">
-            <span class="exp-brand-mark">K</span>
-            <span>Chainweb Explorer</span>
-          </Link>
-
-          <span class="exp-net-pill" title="Connected Kadena network">
-            <span class="exp-pulse" />
-            <span>{networkLabel()}</span>
-            <Show when={chains().length > 0}>
-              <span>· {chains().length}ch</span>
-            </Show>
-          </span>
-
-          <form class="exp-search-form" onSubmit={(e: Event) => void handleSearch(e)}>
-            <span class="exp-search-icon">
-              <Search size={15} />
-            </span>
-            <input
-              ref={(el: HTMLInputElement) => {
-                searchInputRef = el;
-              }}
-              type="search"
-              class="exp-search-input"
-              placeholder="Search request key, block hash, height, account (k:…), or Pact code…"
-              value={searchQuery()}
-              onInput={(e: Event) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
-            />
-            <span class="exp-search-kbd">⌘K</span>
+    <div class={s.shell}>
+      <header class={s.bar}>
+        <Inline gap={3} align="center" wrap>
+          <Inline gap={2} align="center">
+            <Text as="span" size="sm" weight="strong">
+              Chainweb Explorer
+            </Text>
+            <Badge variant="outline">
+              {chains().length > 0 ? `${networkLabel()} · ${String(chains().length)} chains` : networkLabel()}
+            </Badge>
+          </Inline>
+          <form class={s.search} onSubmit={(e: Event) => void handleSearch(e)} role="search">
+            <InputGroup>
+              <InputGroupAddon>
+                <Search />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={(el: HTMLInputElement) => {
+                  searchInputRef = el;
+                }}
+                type="search"
+                aria-label="Search"
+                placeholder="Request key, block hash, height, account or Pact code"
+                value={searchQuery()}
+                onInput={(e: Event) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
+              />
+              <InputGroupAddon align="inline-end">
+                <Kbd>⌘K</Kbd>
+              </InputGroupAddon>
+            </InputGroup>
           </form>
-
-          <nav class="exp-nav" aria-label="Primary">
-            <Link
-              to={{ kind: "overview" }}
-              class={currentRoute().kind === "overview" ? "exp-nav-link active" : "exp-nav-link"}
-            >
-              <Layers size={14} />
-              Overview
-            </Link>
-            <Link
-              to={{ kind: "blocks", chain: null, height: null }}
-              class={
-                currentRoute().kind === "blocks" || currentRoute().kind === "block"
-                  ? "exp-nav-link active"
-                  : "exp-nav-link"
-              }
-            >
-              <Box size={14} />
-              Blocks
-            </Link>
-            <Link
-              to={{ kind: "txs", chain: null, account: null, q: null }}
-              class={
-                currentRoute().kind === "txs" || currentRoute().kind === "tx"
-                  ? "exp-nav-link active"
-                  : "exp-nav-link"
-              }
-            >
-              <Activity size={14} />
-              Txs
-            </Link>
-            <Link
-              to={{ kind: "events", name: null, chain: null }}
-              class={currentRoute().kind === "events" ? "exp-nav-link active" : "exp-nav-link"}
-            >
-              <Zap size={14} />
-              Events
-            </Link>
+          <nav aria-label="Primary">
+            <Inline gap={1}>
+              {NAV.map((item) => (
+                <Button
+                  size="sm"
+                  variant={item.kinds.includes(currentRoute().kind) ? "secondary" : "ghost"}
+                  href={routeHref(item.route)}
+                  aria-current={item.kinds.includes(currentRoute().kind) ? "page" : undefined}
+                >
+                  {item.icon() as never}
+                  {item.label}
+                </Button>
+              ))}
+            </Inline>
           </nav>
-
-          <div class="exp-header-actions">
-            <button
-              type="button"
-              class={`exp-icon-btn${live() ? " live" : ""}`}
-              title={live() ? "Pause live auto-refresh" : "Resume live auto-refresh (3s)"}
-              onClick={() => setLive(!live())}
+          <Inline gap={1} align="center">
+            <IconButton
+              label={live() ? "Pause live refresh" : "Resume live refresh"}
+              size="sm"
+              isPressed={live()}
+              onPress={() => setLive(!live())}
             >
-              <Show when={live()} fallback={<Play size={13} />}>
-                <Pause size={13} />
+              <Show when={live()} fallback={<Play />}>
+                <Pause />
               </Show>
-              <span>{live() ? "Live" : "Paused"}</span>
-            </button>
-
-            <button
-              type="button"
-              class="exp-icon-btn"
-              title="Refresh now"
-              aria-label="Refresh"
-              onClick={() => setTick((n) => n + 1)}
-            >
-              <RefreshCw size={14} />
-            </button>
-
-            <a
-              href={graphqlHref()}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="exp-icon-btn"
-              title="Open GraphiQL Explorer"
-            >
-              <Terminal size={14} />
-              <span>GraphQL</span>
-              <ExternalLink size={11} />
-            </a>
-
-            <button
-              type="button"
-              class="exp-icon-btn"
-              title="Toggle light/dark theme"
-              aria-label="Toggle theme"
-              onClick={() => setTheme(theme() === "dark" ? "light" : "dark")}
-            >
-              <Show when={theme() === "dark"} fallback={<Moon size={14} />}>
-                <Sun size={14} />
-              </Show>
-            </button>
-          </div>
-        </div>
+            </IconButton>
+            <IconButton label="Refresh" size="sm" onPress={() => setTick((n) => n + 1)}>
+              <RefreshCw />
+            </IconButton>
+            <Button size="sm" variant="ghost" href={graphqlHref()} target="_blank" rel="noopener noreferrer">
+              <Terminal />
+              GraphQL
+            </Button>
+            <ThemeToggle size="icon-sm" />
+          </Inline>
+        </Inline>
       </header>
 
-      <main class="exp-main">
+      <main class={s.main}>
+        <Stack gap={4}>
         <Show when={indexerMissing()}>
           <ErrorBanner
             warn
@@ -397,16 +365,8 @@ export function App() {
             </Match>
           </Switch>
         </Show>
+        </Stack>
       </main>
-
-      <footer class="exp-footer">
-        <div class="exp-footer-inner">
-          <span>Kadena Chainweb Devnet Explorer · Built with Barq & Arc</span>
-          <span class="exp-mono">
-            eckoWALLET Block Explorer URL: {window.location.origin}/explorer
-          </span>
-        </div>
-      </footer>
     </div>
   );
 }
