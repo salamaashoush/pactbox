@@ -88,20 +88,17 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
       }
       const project = getProject();
       // `@pact-toolbox/wasm` instantiates its module with a top-level await,
-      // which Vite's default targets refuse.
+      // which Vite's default build targets refuse. It and the dev wallet
+      // fetch their wasm from beside their own modules, which pre-bundling
+      // would move away from them.
       const build = userConfig.build as { readonly target?: unknown } | undefined;
-      const optimizeDeps = userConfig.optimizeDeps as
-        | { readonly esbuildOptions?: { readonly target?: unknown } }
-        | undefined;
-      const topLevelAwait = {
+      const wasmPackages = {
         ...(build?.target === undefined && { build: { target: "es2022" } }),
-        ...(optimizeDeps?.esbuildOptions?.target === undefined && {
-          optimizeDeps: { esbuildOptions: { target: "es2022" } },
-        }),
+        optimizeDeps: { exclude: ["@pact-toolbox/wasm", "@pact-toolbox/dev-wallet"] },
       };
-      if (project.codegenRuntime !== "wasm" || !canResolveNodeRuntime(project.root)) return topLevelAwait;
+      if (project.codegenRuntime !== "wasm" || !canResolveNodeRuntime(project.root)) return wasmPackages;
       return {
-        ...topLevelAwait,
+        ...wasmPackages,
         environments: {
           ssr: {
             resolve: {

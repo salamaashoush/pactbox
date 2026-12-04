@@ -148,10 +148,11 @@ export function renderNetworkModule(opts: RenderNetworkOptions): string {
 /**
  * Generates ESM source for `virtual:pact-toolbox/dev-wallet`.
  *
- * - In development: attaches the local development accounts and connects to
- *   `pact dev`'s SSE `/dev/events` stream so contract deploy errors appear as
- *   a live banner in every bundler.
- * - In production: returns an empty no-op module with zero secret keys.
+ * - In development: holds the local network's development accounts in a
+ *   `DevWallet`, announces it as a Kadena provider, and connects to `pact
+ *   dev`'s SSE `/dev/events` stream so deploy errors show as a banner.
+ * - In production: an empty module that imports nothing, so neither the
+ *   development wallet nor its keys can reach a production bundle.
  */
 export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | null): string {
   if (mode === "prod" || !devJson) {
@@ -167,18 +168,18 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
   }
 
   const endpoint = devJson.endpoint.replace(/\/+$/, "");
-  // Expose only the public half of development accounts; never embed plaintext secrets in browser bundles.
-  const publicDevAccounts = devJson.accounts.map((a) => ({
-    name: a.name,
-    account: a.account,
-    public: a.public,
-  }));
-  const accountsPayload = JSON.stringify(publicDevAccounts);
+  // The local network's published development keys: the development wallet
+  // signs with them, and the production scan refuses any bundle holding one.
+  const accountsPayload = JSON.stringify(
+    devJson.accounts.map((a) => ({ name: a.name, account: a.account, public: a.public, secret: a.secret })),
+  );
   const endpointJson = JSON.stringify(endpoint);
   const networkIdJson = JSON.stringify(devJson["network-id"]);
 
   return [
     `"use client";`,
+    `import { DevWallet } from "@pact-toolbox/dev-wallet";`,
+    `import { injectDevWalletProvider } from "@pact-toolbox/wallet-dev";`,
     `export const devAccounts = ${accountsPayload};`,
     `export const devEndpoint = ${endpointJson};`,
     `export const devNetworkId = ${networkIdJson};`,
@@ -186,7 +187,12 @@ export function renderDevWalletModule(mode: "dev" | "prod", devJson?: DevJson | 
     `export function mountDevWallet() {`,
     `  if (mounted || typeof window === "undefined" || typeof document === "undefined") return;`,
     `  mounted = true;`,
-    `  window.__PACT_TOOLBOX_DEV__ = { endpoint: devEndpoint, networkId: devNetworkId, accounts: devAccounts };`,
+    `  const wallet = new DevWallet({ local: devNetworkId, settingsStorage: null });`,
+    `  const detachProvider = injectDevWalletProvider(wallet, { urls: [devEndpoint] });`,
+    `  wallet.holdDevAccounts(devAccounts).catch((error) => console.error("[pact-toolbox] development wallet:", error));`,
+    `  if (import.meta.hot) {`,
+    `    import.meta.hot.dispose(() => { detachProvider(); });`,
+    `  }`,
     `  if (typeof EventSource === "undefined") return;`,
     `  if (window.__PACT_TOOLBOX_DEV_ES__) {`,
     `    try { window.__PACT_TOOLBOX_DEV_ES__.close(); } catch {}`,

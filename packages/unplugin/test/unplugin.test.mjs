@@ -135,7 +135,7 @@ describe("@pact-toolbox/unplugin", () => {
         const ssrCfg = vitePlugin.config?.({ root: dir }, { command: "serve", mode: "development" });
         assert.equal(ssrCfg?.environments?.ssr?.resolve?.alias?.["@pact-toolbox/wasm"], "@pact-toolbox/node");
         assert.equal(ssrCfg?.build?.target, "es2022", "@pact-toolbox/wasm needs top-level await");
-        assert.equal(ssrCfg?.optimizeDeps?.esbuildOptions?.target, "es2022");
+        assert.deepEqual(ssrCfg?.optimizeDeps?.exclude, ["@pact-toolbox/wasm", "@pact-toolbox/dev-wallet"]);
         const userTargetCfg = vitePlugin.config?.(
           { root: dir, build: { target: "esnext" } },
           { command: "build", mode: "production" },
@@ -170,6 +170,12 @@ describe("@pact-toolbox/unplugin", () => {
         const devWalletSrc = vitePlugin.load?.call({ environment: { mode: "dev" } }, "\0virtual:pact-toolbox/dev-wallet");
         assert.ok(devWalletSrc?.startsWith('"use client";'));
         assert.ok(devWalletSrc?.includes("/dev/events"));
+        assert.ok(devWalletSrc?.includes('from "@pact-toolbox/dev-wallet"'), "development builds mount the dev wallet");
+        assert.ok(devWalletSrc?.includes("injectDevWalletProvider(wallet"));
+        assert.ok(
+          info.devSecrets.some((s) => devWalletSrc?.includes(s)),
+          "the dev wallet holds the local network's published development keys",
+        );
 
         const htmlRes = vitePlugin.transformIndexHtml?.("<html><body></body></html>");
         assert.equal(htmlRes?.tags?.length, 1);
@@ -228,6 +234,8 @@ describe("@pact-toolbox/unplugin", () => {
           assert.ok(prodNetSrc?.includes("export const accounts = [];"));
           const prodWalletSrc = viteProd.load?.call({ environment: { mode: "build" } }, "\0virtual:pact-toolbox/dev-wallet");
           assert.ok(prodWalletSrc?.includes("return null"));
+          assert.ok(!prodWalletSrc?.includes("import "), "production builds import no development wallet code");
+          for (const s of info.devSecrets) assert.ok(!prodWalletSrc?.includes(s));
           assert.equal(viteProd.transformIndexHtml?.("<html></html>")?.tags?.length, 0);
 
           // Clean bundle passes scan; forced secret key fails scan naming the file.

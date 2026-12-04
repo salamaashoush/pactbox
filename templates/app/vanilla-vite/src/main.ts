@@ -1,8 +1,6 @@
 /// <reference types="@pact-toolbox/unplugin/client" />
-import { DevWallet, type DevAccount } from "@pact-toolbox/dev-wallet";
 import { WalletRegistry } from "@pact-toolbox/wallet";
 import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { injectDevWalletProvider } from "@pact-toolbox/wallet-dev";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
 import { mountAccountPicker } from "@pact-toolbox/wallet-ui";
 import { capability, createClient, exec } from "@pact-toolbox/wasm";
@@ -12,14 +10,6 @@ import { {{camel_name}} } from "./pact/index.js";
 
 const CHAIN_ID = String(chains[0] ?? 0);
 const client = createClient(network);
-
-const devGlobal = (globalThis as { __PACT_TOOLBOX_DEV__?: { accounts?: readonly DevAccount[] } })
-  .__PACT_TOOLBOX_DEV__;
-if (network.local && devGlobal?.accounts && devGlobal.accounts.length > 0) {
-  const localWallet = new DevWallet({ local: network.id, settingsStorage: null });
-  void localWallet.holdDevAccounts(devGlobal.accounts);
-  injectDevWalletProvider(localWallet, { urls: [network.url] });
-}
 
 const registry = new WalletRegistry([eckoWallet(), chainweaverWallet()], {
   storageKey: "pact-app:{{name}}:wallet",

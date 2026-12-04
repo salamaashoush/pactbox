@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { DevWallet, type DevAccount } from "@pact-toolbox/dev-wallet";
 import {
   ConnectButton,
   PactProvider,
@@ -10,7 +9,6 @@ import {
   useSendTransaction,
 } from "@pact-toolbox/react";
 import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
-import { injectDevWalletProvider } from "@pact-toolbox/wallet-dev";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
 import { capability } from "@pact-toolbox/wasm";
 import { chains, network, onDeployed } from "virtual:pact-toolbox/network";
@@ -19,19 +17,6 @@ import { {{camel_name}} } from "../pact/index.js";
 
 const CHAIN_ID = String(chains[0] ?? 0);
 const PRESET_KEYS = ["greeting", "status", "announcement"] as const;
-
-interface DevGlobal {
-  readonly accounts?: readonly DevAccount[];
-}
-
-if (typeof window !== "undefined") {
-  const devGlobal = (globalThis as { __PACT_TOOLBOX_DEV__?: DevGlobal }).__PACT_TOOLBOX_DEV__;
-  if (network.local && devGlobal?.accounts && devGlobal.accounts.length > 0) {
-    const localWallet = new DevWallet({ local: network.id, settingsStorage: null });
-    void localWallet.holdDevAccounts(devGlobal.accounts);
-    injectDevWalletProvider(localWallet, { urls: [network.url] });
-  }
-}
 
 const wallets = [eckoWallet(), chainweaverWallet()];
 
