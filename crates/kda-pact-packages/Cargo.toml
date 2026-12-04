@@ -18,7 +18,6 @@ kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-network.workspace = true
-kda-pact-num.workspace = true
 kda-pact-project.workspace = true
 kda-pact-repl.workspace = true
 kda-pact-syntax.workspace = true

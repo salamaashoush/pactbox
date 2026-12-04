@@ -18,7 +18,7 @@ kda-pact-ir.workspace = true
 kda-pact-num.workspace = true
 kda-pact-target.workspace = true
 kda-pact-value.workspace = true
-moonproof-runtime-ir = { path = "../../../moonproof/crates/runtime-ir", default-features = false }
+moonproof-runtime-ir.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

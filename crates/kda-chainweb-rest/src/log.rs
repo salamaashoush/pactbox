@@ -93,7 +93,7 @@ impl AccessLog {
     match self {
       Self::Off => {},
       Self::Stdout | Self::File(_) => {
-        let time = jiff::Zoned::now().strftime("%d/%b/%Y:%H:%M:%S %z");
+        let time = jiff::ZonedDateTime::now().strftime("%d/%b/%Y:%H:%M:%S %z");
         let target = sanitize_log_text(e.target);
         let referer = sanitize_log_text(&String::from_utf8_lossy(e.referer));
         let ua = sanitize_log_text(&String::from_utf8_lossy(e.user_agent));
@@ -120,7 +120,7 @@ impl AccessLog {
           return;
         }
         // Sample the clock once so stdout and file timestamps always match.
-        let time = jiff::Zoned::now().strftime("%H:%M:%S").to_string();
+        let time = jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string();
         let route = truncate_route(&shorten_target(e.target), 30);
         let bytes = format_bytes(e.size);
         let dur = e.duration_ms.map_or_else(String::new, |ms| format!("  {ms}ms"));
