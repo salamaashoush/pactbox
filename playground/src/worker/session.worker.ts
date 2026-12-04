@@ -1,36 +1,21 @@
-/// <reference lib="webworker" />
 /**
  * A REPL session in a worker: the page's files, script runs and evaluated
  * forms, the static check, the formatter, the builtin docs, and deploys of
  * the files' project to an in-browser network that lives as long as the
- * worker. Each request is `{ id, method, params }` and each answer
- * `{ id, result }`; a call that traps answers `{ id, stopped }` and the
- * worker closes, since the instance is unusable after a trap.
- *
- * Messages that arrive while WASM is instantiating are queued synchronously
- * so initial boot requests are never dropped.
+ * worker. A call that traps closes the worker, since the instance is
+ * unusable after a trap, and the page starts another.
  */
+import { serveSession } from "@barqjs/primitives/worker";
+
+import type { Method, Params, SessionApi } from "../pact/protocol.ts";
 import type { ToolchainCallRequest } from "../pact/wasm.ts";
-import type { SessionRequest } from "../pact/protocol.ts";
 
-declare const self: DedicatedWorkerGlobalScope;
+let takePanic: (() => string | null) | undefined;
 
-const queued: SessionRequest[] = [];
-let dispatch: ((request: SessionRequest) => void) | undefined;
-let closed = false;
-
-self.onmessage = (event: MessageEvent<SessionRequest>) => {
-  if (closed) return;
-  if (dispatch === undefined) {
-    queued.push(event.data);
-  } else {
-    dispatch(event.data);
-  }
-};
-
-void import("../pact/wasm.ts")
-  .then((wasm) => {
-    if (closed) return;
+serveSession(
+  async (): Promise<SessionApi> => {
+    const wasm = await import("../pact/wasm.ts");
+    takePanic = wasm.takePanic;
     const {
       PactToolboxError,
       Playground,
@@ -45,13 +30,12 @@ void import("../pact/wasm.ts")
       scaffold,
       scaffoldWith,
       sumDecimals,
-      takePanic,
       version,
     } = wasm;
 
-    const playground = new Playground();
+    const p = new Playground();
 
-    /** Operational errors from Rust become `{ error }` for the page's protocol; traps still propagate. */
+    /** Operational errors from Rust become `{ error }` for the page; traps still propagate. */
     function orError<T>(f: () => T): T | { error: string } {
       try {
         return f();
@@ -61,7 +45,7 @@ void import("../pact/wasm.ts")
       }
     }
 
-    /** Operational errors during script/eval runs become a failed RunResult instead of crashing the worker network. */
+    /** Operational errors during runs become a failed run instead of crashing the worker network. */
     function orRunError<T>(f: () => T): T {
       try {
         return f();
@@ -73,180 +57,97 @@ void import("../pact/wasm.ts")
       }
     }
 
-    function answer(request: SessionRequest): unknown {
-      const p = playground;
-      switch (request.method) {
-        case "setFiles": {
-          const [files] = request.params;
-          const keep = new Set(Object.keys(files));
-          for (const path of p.files()) {
-            if (!keep.has(path)) p.removeFile(path);
-          }
-          for (const [path, text] of Object.entries(files)) p.setFile(path, text);
-          return null;
-        }
-        case "runScript":
-          return orRunError(() => p.runScript(request.params[0]));
-        case "runUnit":
-          return orRunError(() => p.runUnit(request.params[0], request.params[1]));
-        case "eval":
-          return orRunError(() => p.eval(request.params[0]));
-        case "reset":
-          p.reset();
-          return null;
-        case "check":
-          try {
-            return p.check(request.params[0], request.params[1]);
-          } catch (error) {
-            if (error instanceof PactToolboxError) return [];
-            throw error;
-          }
-        case "format":
-          try {
-            return format(request.params[0], request.params[1], request.params[2]);
-          } catch (error) {
-            if (error instanceof PactToolboxError) return { error: error.message, line: 0, col: 0 };
-            throw error;
-          }
-        case "listTests":
-          try {
-            return listTests(request.params[0], request.params[1]);
-          } catch (error) {
-            if (error instanceof PactToolboxError) return [];
-            throw error;
-          }
-        case "isIncomplete":
-          return isIncomplete(request.params[0]);
-        case "keygen":
-          return orError(() => {
-            const k = keygen();
-            return { public: k.publicKey, secret: k.secretKey };
-          });
-        case "builtinDoc":
-          try {
-            return builtinDoc(request.params[0]);
-          } catch (error) {
-            if (error instanceof PactToolboxError) return null;
-            throw error;
-          }
-        case "builtinPages":
-          return builtinPages();
-        case "version":
-          return version();
-        case "deployBegin":
-          return orError(() => p.deployBegin(request.params[0]));
-        case "deployAnswer":
-          return orError(() => p.deployAnswer(request.params[0]));
-        case "setSignerKeys":
-          p.setSignerKeys(request.params[0]);
-          return null;
-        case "remoteDeployBegin":
-          return orError(() => p.remoteDeployBegin(...request.params));
-        case "remoteDeployAnswer":
-          return orError(() => p.remoteDeployAnswer(...request.params));
-        case "surfaceFromSource":
-          return orError(() => p.surfaceFromSource(...request.params));
-        case "buildRemoteCall":
-          return orError(() =>
-            p.buildRemoteCall(
-              request.params[0] as ToolchainCallRequest,
-              request.params[1],
-              request.params[2],
-              request.params[3],
-              request.params[4],
-            ),
-          );
-        case "shownResult":
-          return orError(() => p.shownResult(request.params[0]));
-        case "verifySigned":
-          return orError(() => p.verifySigned(request.params[0], request.params[1]));
-        case "networks":
-          return networks();
-        case "fund":
-          return orError(() => p.fund(...request.params));
-        case "sumDecimals":
-          return sumDecimals(request.params[0]);
-        case "submit":
-          return orError(() => p.submit(request.params[0], request.params[1]));
-        case "deploySetup":
-          return orError(() => p.deploySetup());
-        case "devAccounts":
-          return orError(() => p.devAccounts());
-        case "scaffold":
-          return orError(() => scaffold(request.params[0]));
-        case "scaffoldWith":
-          return orError(() => scaffoldWith(request.params[0], request.params[1]));
-        case "codegen":
-          return orError(() => p.codegen(request.params[0] ?? {}));
-        case "plan":
-          return orError(() => p.plan(request.params[0]));
-        case "resetNetwork":
-          p.resetNetwork();
-          return null;
-        case "exportChainState":
-          return orError(() => p.exportChainState());
-        case "importChainState":
-          return orError(() => p.importChainState(request.params[0]));
-        case "local":
-          return orError(() => p.local(request.params[0], request.params[1]));
-        case "localRaw":
-          return orError(() =>
-            p.localRaw(request.params[0], request.params[1], request.params[2], request.params[3]),
-          );
-        case "sendRaw":
-          return orError(() => p.sendRaw(request.params[0], request.params[1]));
-        case "poll":
-          return orError(() => p.poll(request.params[0], request.params[1]));
-        case "modules":
-          return orError(() => p.modules(request.params[0]));
-        case "describe":
-          return orError(() => p.describe(request.params[0], request.params[1]) ?? { absent: true });
-        case "surface":
-          return orError(() => p.surface(request.params[0], request.params[1]));
-        case "call":
-          return orError(() => p.call(request.params[0] as ToolchainCallRequest));
-        case "build":
-          return orError(() => p.call({ ...request.params[0], mode: "build" }));
-        case "outline":
-          try {
-            return outline(request.params[0]);
-          } catch (error) {
-            if (error instanceof PactToolboxError) return [];
-            throw error;
-          }
-        case "rows":
-          return orError(() => p.rows(...request.params));
-      }
-    }
-
-    dispatch = (request: SessionRequest) => {
-      if (closed) return;
+    /** An operational error answered as `fallback`, a trap left to propagate. */
+    function or<T>(fallback: T, f: () => T): T {
       try {
-        self.postMessage({ id: request.id, result: answer(request) });
+        return f();
       } catch (error) {
-        closed = true;
-        queued.length = 0;
-        const msg = takePanic() ?? String(error);
-        try {
-          playground.free();
-        } catch {
-          // Instance may already be poisoned after a WASM trap.
-        }
-        self.postMessage({ id: request.id, stopped: msg });
-        self.close();
+        if (error instanceof PactToolboxError) return fallback;
+        throw error;
       }
-    };
+    }
 
-    for (const request of queued.splice(0)) {
-      if (closed) break;
-      dispatch(request);
-    }
-  })
-  .catch((error: unknown) => {
-    closed = true;
-    const stopped = `Failed to start Pact session worker: ${error instanceof Error ? error.message : String(error)}`;
-    for (const request of queued.splice(0)) {
-      self.postMessage({ id: request.id, stopped });
-    }
-    self.close();
-  });
+    const api = {
+      setFiles(files) {
+        const keep = new Set(Object.keys(files));
+        for (const path of p.files()) {
+          if (!keep.has(path)) p.removeFile(path);
+        }
+        for (const [path, text] of Object.entries(files)) p.setFile(path, text);
+        return null;
+      },
+      runScript: (path) => orRunError(() => p.runScript(path)),
+      runUnit: (path, line) => orRunError(() => p.runUnit(path, line)),
+      eval: (code) => orRunError(() => p.eval(code)),
+      reset() {
+        p.reset();
+        return null;
+      },
+      check: (path, text) => or([], () => p.check(path, text)),
+      format(text, repl, width) {
+        try {
+          return format(text, repl, width);
+        } catch (error) {
+          if (error instanceof PactToolboxError) return { error: error.message, line: 0, col: 0 };
+          throw error;
+        }
+      },
+      listTests: (path, text) => or([], () => listTests(path, text)),
+      isIncomplete: (code) => isIncomplete(code),
+      keygen: () =>
+        orError(() => {
+          const k = keygen();
+          return { public: k.publicKey, secret: k.secretKey };
+        }),
+      builtinDoc: (name) => or(null, () => builtinDoc(name)),
+      builtinPages: () => builtinPages(),
+      version: () => version(),
+      deployBegin: (network) => orError(() => p.deployBegin(network)),
+      deployAnswer: (answer) => orError(() => p.deployAnswer(answer)),
+      setSignerKeys(keys) {
+        p.setSignerKeys(keys);
+        return null;
+      },
+      remoteDeployBegin: (...args) => orError(() => p.remoteDeployBegin(...args)),
+      remoteDeployAnswer: (...args) => orError(() => p.remoteDeployAnswer(...args)),
+      surfaceFromSource: (...args) => orError(() => p.surfaceFromSource(...args)),
+      buildRemoteCall: (request, code, networkId, nowMs, deps) =>
+        orError(() =>
+          p.buildRemoteCall(request as ToolchainCallRequest, code, networkId, nowMs, deps),
+        ),
+      shownResult: (json) => orError(() => p.shownResult(json)),
+      verifySigned: (command, signed) => orError(() => p.verifySigned(command, signed)),
+      networks: () => networks(),
+      fund: (...args) => orError(() => p.fund(...args)),
+      sumDecimals: (values) => sumDecimals(values),
+      submit: (command, signed) => orError(() => p.submit(command, signed)),
+      deploySetup: () => orError(() => p.deploySetup()),
+      devAccounts: () => orError(() => p.devAccounts()),
+      scaffold: (name) => orError(() => scaffold(name)),
+      scaffoldWith: (name, options) => orError(() => scaffoldWith(name, options)),
+      codegen: (options) => orError(() => p.codegen(options ?? {})),
+      plan: (network) => orError(() => p.plan(network)),
+      resetNetwork() {
+        p.resetNetwork();
+        return null;
+      },
+      exportChainState: () => orError(() => p.exportChainState()),
+      importChainState: (state) => orError(() => p.importChainState(state)),
+      local: (request, preflight) => orError(() => p.local(request, preflight)),
+      localRaw: (chain, body, preflight, skipSignatures) =>
+        orError(() => p.localRaw(chain, body, preflight, skipSignatures)),
+      sendRaw: (chain, body) => orError(() => p.sendRaw(chain, body)),
+      poll: (chain, keys) => orError(() => p.poll(chain, keys)),
+      modules: (chain) => orError(() => p.modules(chain)),
+      describe: (chain, name) => orError(() => p.describe(chain, name) ?? { absent: true }),
+      surface: (chain, name) => orError(() => p.surface(chain, name)),
+      call: (request) => orError(() => p.call(request as ToolchainCallRequest)),
+      build: (request) => orError(() => p.call({ ...request, mode: "build" } as ToolchainCallRequest)),
+      outline: (text) => or([], () => outline(text)),
+      rows: (...args) => orError(() => p.rows(...args)),
+    } satisfies { [M in Method]: (...args: Params<M>) => unknown };
+    // The bindings' own types describe the same JSON as the protocol's.
+    return api as unknown as SessionApi;
+  },
+  { fatal: (error) => takePanic?.() ?? String(error) },
+);

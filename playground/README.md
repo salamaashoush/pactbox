@@ -25,22 +25,32 @@ bun run check      # barq check
   keys. `surface` is a module's outline as the language server reads it,
   with the checker's inferred types, beside `modules` and `describe`.
   `devAccounts`, `resetNetwork` and `scaffold` (`pact new`'s files) close
-  the list. A call that traps (nesting past the browser's stack)
-  answers `stopped` and the worker closes; `src/pact/session.ts` starts a new one
-  and hands it the files again.
-- `src/worker/lsp.worker.ts`: the language server, standard LSP JSON-RPC,
-  one message per `postMessage` as a string each way, diagnostics once edits
-  pause.
+  the list. The worker serves its API with barq's `serveSession`, whose
+  type (`SessionApi` in `src/pact/protocol.ts`) is the contract with the
+  page. A call that traps (nesting past the browser's stack) stops the
+  worker; `src/pact/session.ts`, a `workerSession`, starts a new one and
+  hands it the files again.
+- `src/worker/lsp.worker.ts`: the language server, served by
+  `serveWasmLanguageServer`: standard LSP JSON-RPC, one message per
+  `postMessage` as a string each way, diagnostics once edits pause, and a
+  new server after a trap.
 - `src/App.tsx`: the editor, laid out as `DESIGN.md` section 2 has it,
   on arc-workbench's `Workbench` parts: the views (Explorer, Modules,
-  Search, Tests, Deploy and run, Wallet, Faucet) and panels are data, and
+  Search, Tests, Deploy and run, Wallet, Faucet, Settings) and panels are data, and
   the workbench draws the activity bar, the side bar, the panel's maximise
   and close, the title bar and the palette, keeps the layout under
   `pact-playground`, and registers the View commands with F6 between parts.
   The editor area is a `DocumentArea` over `openDocuments`: files and module
-  sources go to a `MonacoEditor` on `monacoLanguageClient`, with Run,
-  Profile gas and Format at the tab row's end, and module pages to
-  `ModulePage`. The preview is the workbench's aside. The bottom panel holds
+  sources go to a `MonacoEditor` on `monacoLanguageClient`, with Run and
+  Profile gas at the tab row's end, and module pages to `ModulePage`. A
+  file pressed once in the Explorer, or a search result, opens as a preview
+  tab until it is edited or its tab pressed twice; a problem or a test
+  opens its file at its line. `syncDocuments` keeps every Pact file open in
+  the language server, `workspaceProblems` lists its diagnostics, and the
+  status bar shows the server starting or stopped and its work. The
+  editor's commands (Format document on Mod+S, Rename, Go to definition,
+  Peek references, Go to symbol) are `editorCommands`. The preview is the
+  workbench's aside. The bottom panel holds
   the REPL, the `ProblemsPanel`, an Output `ConsoleLogView` and the
   Transactions log, each with its own actions. The `StatusBar`
   carries the network, chain and account, each a picker (a `CommandMenu`
@@ -55,8 +65,9 @@ bun run check      # barq check
   `pact/openModule`, in its namespace, with the modules it implements and
   uses registered the same way; a member, a search result or a definition in
   another module selects its definition there. Only `.pact`
-  and `.repl` files reach the language server, whose lenses and hints the
-  palette turns on and off. Run lenses run through the page's session;
+  and `.repl` files reach the language server, whose lenses and hints, with
+  the compilation target, are `defineSettings` settings: the Settings view
+  and the palette turn them on and off, and they are kept between visits. Run lenses run through the page's session;
   Verify is off, since no solver runs in a browser.
 - `src/views/CallForm.tsx`: a function's call, one field per parameter by
   its declared type (or the checker's inferred one). Read runs it through
@@ -108,8 +119,12 @@ bun run check      # barq check
 - `src/shell.ts`: the few classes arc has no pattern for (the activity
   bar, a view that fills the side bar) and the delay before a quick run
   shows as a task.
-- `src/pact/language.ts`: Pact for `defineLanguage`, highlighting before the
-  server's semantic tokens arrive.
+- `src/pact/language.ts`: Pact as a `LanguageDefinition` for
+  `defineMonacoLanguage`, highlighting before the server's semantic tokens
+  arrive; TOML comes with arc-monaco.
+- `vite.config.ts`: barq's `linked` option for the barq checkout beside this
+  repository, and its `boot`, which puts the colour scheme and a skeleton of
+  the workbench, at the sizes it was left at, into `index.html`.
 - `src/pact/workspace.ts`: paths and URIs, the examples as trees, the shared
   state's shape.
 - `src/examples`: the example workspaces, each tested by its own `.repl`;

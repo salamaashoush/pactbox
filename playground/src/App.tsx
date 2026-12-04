@@ -6,11 +6,13 @@ import {
   EmptyState,
   IconButton,
   ResponsiveTabs,
+  SettingsView,
   ShareDialog,
   type SourceLocation,
   ThemeToggle,
   ToolbarSeparator,
   confirm,
+  defineSettings,
   toast,
   useCommands,
 } from "@barqjs/arc";
@@ -20,6 +22,7 @@ import {
   type DocumentEditor,
   FileExplorer,
   type LogEntry,
+  type OpenOptions,
   PaneHeader,
   type Problem,
   ProblemsPanel,
@@ -38,12 +41,15 @@ import {
   nameOf,
   openDocuments,
   problemCounts,
+  syncDocuments,
   virtualFs,
+  workspaceProblems,
 } from "@barqjs/arc-workbench";
-import { portTransport } from "@barqjs/arc-code";
+import { languageLabel, languageOfPath, portTransport } from "@barqjs/arc-code";
 import {
   MonacoEditor,
   type MonacoInlineAnnotation,
+  editorCommands,
   monacoLanguageClient,
 } from "@barqjs/arc-monaco";
 import * as monaco from "monaco-editor";
@@ -82,9 +88,11 @@ import { Rocket } from "@barqjs/lucide/icons/rocket";
 import { RotateCw } from "@barqjs/lucide/icons/rotate-cw";
 import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
 import { Search } from "@barqjs/lucide/icons/search";
+import { Settings as SettingsIcon } from "@barqjs/lucide/icons/settings";
 import { Share2 } from "@barqjs/lucide/icons/share-2";
-import { WandSparkles } from "@barqjs/lucide/icons/wand-sparkles";
+import { persisted, persistedSession } from "@barqjs/primitives/storage";
 import { readUrlState } from "@barqjs/primitives/url-state";
+import { SessionStopped } from "@barqjs/primitives/worker";
 
 import { EXAMPLES } from "./examples/index.ts";
 import { createLocalPactBridge } from "./pact/bridge.ts";
@@ -105,7 +113,7 @@ import type {
   RunResult,
   SourceSpan,
 } from "./pact/protocol.ts";
-import { Session, SessionStopped } from "./pact/session.ts";
+import { startSession } from "./pact/session.ts";
 import {
   ROOT_URI,
   SHARE_KEY,
@@ -114,7 +122,6 @@ import {
   filesOf,
   isPact,
   isShared,
-  languageOf,
   type ChainDoc,
   chainDocOf,
   chainTab,
@@ -222,55 +229,66 @@ import { type Match, SearchView } from "./views/SearchView.tsx";
 import {
   COMPILE_TARGETS,
   type CompileTarget,
+  DEFAULT_COMPILE_TARGET,
   ZK_DIAGNOSTIC_CODES,
-  loadCompileTarget,
-  saveCompileTarget,
-  setLspTarget,
 } from "./pact/target.ts";
 import { LazyZkClient } from "./pact/zk-client.ts";
 import { TargetInspectorPanel } from "./views/TargetInspectorPanel.tsx";
 import { TargetSwitcher } from "./views/TargetSwitcher.tsx";
 import { THEME } from "./theme.ts";
 
-const SEVERITIES = ["error", "warning", "info", "hint"] as const;
-
 /** How long work runs before the status bar says so: a quick run never flashes a task. */
 const BUSY_AFTER_MS = 200;
 
-/** What the reader chose to see from the language server, kept between visits. */
-interface Settings {
+/** What the reader chose to see from the language server, and the target it checks for. */
+const SETTINGS = {
+  references: {
+    label: "Reference counts",
+    description: "Over each definition, opening its references.",
+    type: "boolean",
+    default: true,
+    commands: { on: "Show reference counts", off: "Hide reference counts" },
+  },
+  run: {
+    label: "Run lenses",
+    description: "Over each transaction and test.",
+    type: "boolean",
+    default: true,
+    commands: { on: "Show run lenses", off: "Hide run lenses" },
+  },
+  parameterNames: {
+    label: "Parameter names",
+    description: "Before each argument of a call.",
+    type: "boolean",
+    default: true,
+    commands: { on: "Show parameter names", off: "Hide parameter names" },
+  },
+  types: {
+    label: "Inferred types",
+    description: "After each binding with no declared type.",
+    type: "boolean",
+    default: true,
+    commands: { on: "Show inferred types", off: "Hide inferred types" },
+  },
+  target: {
+    label: "Compilation target",
+    description: "What the checker and the inspector compile for.",
+    type: "choice",
+    default: DEFAULT_COMPILE_TARGET,
+    options: COMPILE_TARGETS.map((entry) => ({ value: entry.id, label: entry.label })),
+  },
+} as const;
+
+/** The server's settings: a browser has no SMT solver, so no Verify lens. */
+function serverSettings(settings: {
   references: boolean;
   run: boolean;
   parameterNames: boolean;
   types: boolean;
-}
-
-const SETTINGS_KEY = "pact-playground-settings";
-const DEFAULT_SETTINGS: Settings = {
-  references: true,
-  run: true,
-  parameterNames: true,
-  types: true,
-};
-
-function storedSettings(): Settings {
-  try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    return raw === null
-      ? DEFAULT_SETTINGS
-      : { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<Settings>) };
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
-}
-
-/** The server's settings: a browser has no SMT solver, so no Verify lens. */
-function serverSettings(
-  settings: Settings,
-  compileTarget: CompileTarget,
-): Record<string, unknown> {
+  target: CompileTarget;
+}): Record<string, unknown> {
   return {
-    target: compileTarget,
+    target: settings.target,
     codeLens: {
       verify: false,
       references: settings.references,
@@ -319,19 +337,6 @@ function fileIcon(entry: VirtualFsEntry, expanded: boolean): Child {
   if (entry.path.endsWith(".pact")) return <FileCode />;
   if (entry.path.endsWith(".toml")) return <FileCog />;
   return <FileText />;
-}
-
-function languageName(path: string | undefined): string {
-  const language = path === undefined ? undefined : languageOf(path);
-  if (language === "pact") return "Pact";
-  if (language === "toml") return "TOML";
-  if (language === "typescript") return "TypeScript";
-  if (language === "javascript") return "JavaScript";
-  if (language === "json") return "JSON";
-  if (language === "html") return "HTML";
-  if (language === "css") return "CSS";
-  if (language === "markdown") return "Markdown";
-  return "Plain text";
 }
 
 function isPosition(
@@ -396,7 +401,9 @@ function testNode(path: string, run: RunResult): TestNode {
 }
 
 function Playground() {
-  const session = new Session();
+  const session = startSession(() => filesOf(fs));
+  const settings = defineSettings("pact-playground", SETTINGS);
+  const compileTarget = (): CompileTarget => settings.values().target;
   const zkClient = new LazyZkClient();
   const wallet = new DevWallet();
   wallet.onApproval(approveSigning);
@@ -412,14 +419,9 @@ function Playground() {
       }),
     );
   };
-  const [autoApproveDevTxs, setAutoApproveDevTxs] = createSignal(
-    (() => {
-      try {
-        return sessionStorage.getItem("pact-playground:auto-approve") === "1";
-      } catch {
-        return false;
-      }
-    })(),
+  const [autoApproveDevTxs, setAutoApproveDevTxs] = persistedSession(
+    "pact-playground:auto-approve",
+    false,
   );
   /**
    * Hands a preview page its own provider over the playground's wallet. The
@@ -517,14 +519,7 @@ function Playground() {
       senderBalance,
       onFundSender,
     });
-    if (res.autoApprove) {
-      setAutoApproveDevTxs(true);
-      try {
-        sessionStorage.setItem("pact-playground:auto-approve", "1");
-      } catch {
-        // ignore
-      }
-    }
+    if (res.autoApprove) setAutoApproveDevTxs(true);
     return res.approved;
   }
 
@@ -536,27 +531,12 @@ function Playground() {
   const [indexedTxs, setIndexedTxs] = createSignal<readonly Transaction[]>([]);
   const [indexerLoading, setIndexerLoading] = createSignal(false);
   /** Custom nodes remembered across network switches & reloads. */
-  const CUSTOM_NODES_KEY = "pact-playground-custom-nodes";
-  const [customNodes, setCustomNodes] = createSignal<readonly CustomNodeEntry[]>(
-    (() => {
-      try {
-        const raw = localStorage.getItem(CUSTOM_NODES_KEY);
-        if (!raw) return [];
-        const parsed = JSON.parse(raw) as unknown;
-        return Array.isArray(parsed) ? (parsed as CustomNodeEntry[]) : [];
-      } catch {
-        return [];
-      }
-    })(),
+  const [customNodes, setCustomNodes] = persisted<readonly CustomNodeEntry[]>(
+    "pact-playground-custom-nodes",
+    [],
   );
   function rememberCustomNode(node: CustomNodeEntry): void {
-    const next = [node, ...untrack(customNodes).filter((n) => n.url !== node.url)].slice(0, 6);
-    setCustomNodes(next);
-    try {
-      localStorage.setItem(CUSTOM_NODES_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage errors.
-    }
+    setCustomNodes([node, ...untrack(customNodes).filter((n) => n.url !== node.url)].slice(0, 6));
   }
 
   function syncSignerKeys(held: readonly HeldKey[], ext: ExternalWalletSession | null): void {
@@ -588,7 +568,7 @@ function Playground() {
   );
   const [builtinPages, setBuiltinPages] = createSignal<readonly (readonly [string, string])[]>([]);
   const [replModules, setReplModules] = createSignal<readonly string[]>([]);
-  registerPact(async () => {
+  registerPact(monaco, async () => {
     const pages = await session.call("builtinPages", []);
     setBuiltinPages(pages);
     return pages.map(([name]) => name);
@@ -618,48 +598,13 @@ function Playground() {
   const [setup, setSetup] = createSignal<DeploySetup | undefined>();
   /** The project's modules the last deploy holds, by name. */
   const [deployed, setDeployed] = createSignal<readonly string[]>([]);
-  const [chain, setChainRaw] = createSignal(
-    (() => {
-      try {
-        const raw = localStorage.getItem("pact-playground:active-chain");
-        const parsed = raw !== null ? Number.parseInt(raw, 10) : 0;
-        return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-      } catch {
-        return 0;
-      }
-    })(),
+  const [chain, setChain] = persisted("pact-playground:active-chain", 0);
+  const [account, setAccount] = persisted<string | undefined>(
+    "pact-playground:active-account",
+    undefined,
   );
-  const setChain = (next: number): void => {
-    setChainRaw(next);
-    try {
-      localStorage.setItem("pact-playground:active-chain", String(next));
-    } catch {
-      // ignore
-    }
-  };
-  const [account, setAccountRaw] = createSignal<string | undefined>(
-    (() => {
-      try {
-        return localStorage.getItem("pact-playground:active-account") ?? undefined;
-      } catch {
-        return undefined;
-      }
-    })(),
-  );
-  const setAccount = (next: string | undefined): void => {
-    setAccountRaw(next);
-    try {
-      if (next === undefined) localStorage.removeItem("pact-playground:active-account");
-      else localStorage.setItem("pact-playground:active-account", next);
-    } catch {
-      // ignore
-    }
-  };
   const [pick, setPick] = createSignal<Pick | undefined>();
   const [target, setTarget] = createSignal<Target>({ kind: "local" });
-  const [compileTarget, setCompileTargetRaw] = createSignal<CompileTarget>(
-    loadCompileTarget(),
-  );
   const [publicNetworks, setPublicNetworks] = createSignal<
     readonly PublicNetwork[]
   >([]);
@@ -700,11 +645,12 @@ function Playground() {
   /** Moves whenever a workspace file changes, for what compares against the workspace. */
   const [revision, setRevision] = createSignal(0);
   const [output, setOutput] = createSignal<LogEntry[]>([]);
-  const [settings, setSettings] = createSignal<Settings>(storedSettings());
   const [gasAnnotations, setGasAnnotations] = createSignal<
     ReadonlyMap<string, readonly MonacoInlineAnnotation[]>
   >(new Map());
-  const editorsByPath = new Map<string, monaco.editor.IStandaloneCodeEditor>();
+  const [editorsByPath, setEditorsByPath] = createSignal<
+    ReadonlyMap<string, monaco.editor.IStandaloneCodeEditor>
+  >(new Map(), { ownedWrite: true });
   /** The chain documents the language server holds, shown or not. */
   const served = new Set<string>();
   let repl: ReplHandle | undefined;
@@ -758,33 +704,23 @@ function Playground() {
     },
     onCommand: lensCommand,
     initializationOptions: {
-      pact: serverSettings(settings(), untrack(compileTarget)),
+      pact: serverSettings(untrack(settings.values)),
     },
     configuration: (section) =>
-      section === "pact"
-        ? serverSettings(settings(), untrack(compileTarget))
-        : null,
+      section === "pact" ? serverSettings(untrack(settings.values)) : null,
   });
+  syncDocuments(client, fs, { root: ROOT_URI, languages: { pact: isPact } });
+  editorCommands(() => editorsByPath().get(docs.active() ?? ""));
 
-  function change(next: Partial<Settings>): void {
-    const merged = { ...settings(), ...next };
-    setSettings(merged);
-    try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
-    } catch {
-      // Ignore storage quota or private-browsing errors.
-    }
-    client.notify("workspace/didChangeConfiguration", {
-      settings: { pact: serverSettings(merged, untrack(compileTarget)) },
-    });
-  }
-
-  function selectCompileTarget(next: CompileTarget): void {
-    setCompileTargetRaw(next);
-    saveCompileTarget(next);
-    setLspTarget(client, next, serverSettings(untrack(settings), next));
-    if (next === "kadena") zkClient.dispose();
-  }
+  // A changed setting reaches the server at once: lenses, hints, the target's checks.
+  createEffect(
+    () => serverSettings(settings.values()),
+    (pact, before) => {
+      if (before === undefined) return;
+      client.notify("workspace/didChangeConfiguration", { settings: { pact } });
+      if (pact.target === "kadena") zkClient.dispose();
+    },
+  );
 
   /**
    * The server's lenses name commands its editor runs: Run goes to this
@@ -807,12 +743,6 @@ function Playground() {
       return true;
     }
     return false;
-  }
-
-  /** Every Pact file is open in the server, shown or not, so `load` and names resolve across them. */
-  function syncServer(): void {
-    for (const path of fs.files().filter(isPact))
-      client.open(uriOf(path), fs.read(path) ?? "");
   }
 
   /** A manifest edit changes the networks and signers: read them again once typing pauses. */
@@ -838,20 +768,9 @@ function Playground() {
     if (change.path.endsWith(".repl") || isTsTest(change.path)) {
       void discoverWorkspaceTests();
     }
-    if (change.kind === "write" || change.kind === "create") {
-      const text = fs.read(change.path);
-      if (text !== undefined && isPact(change.path)) {
-        client.update(uriOf(change.path), text);
-      }
-    } else if (change.kind === "remove") {
-      client.close(uriOf(change.path));
-    } else {
-      syncServer();
-    }
   });
 
   onSettled(() => {
-    syncServer();
     void session
       .call("networks", [])
       .then(setPublicNetworks)
@@ -891,10 +810,8 @@ function Playground() {
     clearTimeout(autosaveTimer);
     clearTimeout(codegenTimer);
     clearTimeout(chainSaveTimer);
-    editorsByPath.clear();
     surfaces.clear();
     client.dispose();
-    session.dispose();
     zkClient.dispose();
     wallet.destroy();
     for (const model of monaco.editor.getModels()) {
@@ -1023,8 +940,6 @@ function Playground() {
     entry: string,
     opts?: { chainKey?: string; autoDeployIfApp?: boolean; skipChainRestore?: boolean },
   ): void {
-    const previousFiles = fs.files();
-    for (const path of previousFiles.filter(isPact)) client.close(uriOf(path));
     // Release chain inspector tabs, cached module surfaces, and stale Monaco
     // models from the previous workspace so memory stays flat across switches.
     surfaces.clear();
@@ -1035,7 +950,6 @@ function Playground() {
     served.clear();
     clearTimeout(chainSaveTimer);
     fs.load(tree);
-    syncServer();
     const shown = fs.exists(entry) ? entry : fs.files()[0];
     if (shown !== undefined) docs.open(shown);
     setTests([]);
@@ -1073,9 +987,7 @@ function Playground() {
     setLastProjectId(null);
     layout?.toggleAside(false);
     const nextTarget = chosen.target ?? "kadena";
-    if (untrack(compileTarget) !== nextTarget) {
-      selectCompileTarget(nextTarget);
-    }
+    settings.set("target", nextTarget);
     load(exampleTree(chosen.id), chosen.entry, { chainKey: `example:${chosen.id}` });
     if (nextTarget !== "kadena") {
       layout?.showPanel("target-inspector");
@@ -1177,14 +1089,14 @@ function Playground() {
     setLedger((n) => n + 1);
   }
 
-  function show(path: string): void {
+  function show(path: string, options?: OpenOptions): void {
     if (
       fs.entry(path)?.kind !== "file" &&
       !chainDocs().has(path) &&
       !pages().has(path)
     )
       return;
-    docs.open(path);
+    docs.open(path, options);
   }
 
   /** The script Run starts from: the open `.repl` file, or the first one. */
@@ -1996,20 +1908,6 @@ function Playground() {
     show(path);
   }
 
-  function format(): void {
-    const path = docs.active();
-    if (path === undefined || !isPact(path)) return;
-    void client.format(uriOf(path));
-  }
-
-  function runEditorAction(actionId: string): void {
-    const path = docs.active();
-    const ed = path === undefined ? undefined : editorsByPath.get(path);
-    if (!ed) return;
-    ed.focus();
-    void ed.getAction(actionId)?.run();
-  }
-
   /** Profiles gas on the active `.repl` script via `pact/gasReport` and annotates lines inline. */
   function profileGas(): void {
     const path = entry();
@@ -2103,29 +2001,8 @@ function Playground() {
     ];
   });
 
-  const problems = createMemo<Problem[]>(() => [
-    ...deployProblem(),
-    ...client
-      .diagnostics()
-      .filter((file) => file.uri.startsWith(ROOT_URI))
-      .flatMap((file) =>
-        file.diagnostics.map((one, at) => ({
-          id: `${file.uri}#${String(at)}`,
-          severity: SEVERITIES[(one.severity ?? 1) - 1] ?? "error",
-          message:
-            typeof one.message === "string" ? one.message : one.message.value,
-          location: {
-            uri: file.uri,
-            line: one.range.start.line + 1,
-            column: one.range.start.character + 1,
-            endLine: one.range.end.line + 1,
-            endColumn: one.range.end.character + 1,
-          },
-          source: one.source,
-          code: one.code === undefined ? undefined : String(one.code),
-        })),
-      ),
-  ]);
+  const languageProblems = workspaceProblems(client, { root: ROOT_URI });
+  const problems = createMemo<Problem[]>(() => [...deployProblem(), ...languageProblems()]);
 
   const zkDiagnostics = createMemo<readonly Problem[]>(() =>
     problems().filter(
@@ -2154,23 +2031,14 @@ function Playground() {
   });
 
   function goTo(location: SourceLocation): void {
-    const line = location.line - 1;
-    const character = (location.column ?? 1) - 1;
-    client.navigate(location.uri, {
-      start: { line, character },
-      end: {
-        line: (location.endLine ?? location.line) - 1,
-        character: (location.endColumn ?? location.column ?? 1) - 1,
-      },
-    });
+    const { uri, ...at } = location;
+    show(tabOf(uri), { at, focus: true });
   }
 
   function openMatch(match: Match): void {
-    goTo({
-      uri: uriOf(match.path),
-      line: match.line,
-      column: match.column,
-      endColumn: match.column + match.length,
+    show(match.path, {
+      at: { line: match.line, column: match.column, endColumn: match.column + match.length },
+      preview: true,
     });
   }
 
@@ -2368,13 +2236,6 @@ function Playground() {
     }
   }
 
-  function toggle(key: keyof Settings, on: string, off: string) {
-    return {
-      label: settings()[key] ? off : on,
-      onSelect: () => change({ [key]: !settings()[key] }),
-    };
-  }
-
   useCommands(() => [
     {
       heading: "File",
@@ -2414,7 +2275,6 @@ function Playground() {
           },
         },
         { label: "New file", keys: "mod+alt+n", onSelect: newFile },
-        { label: "Format document", keys: "mod+s", onSelect: format },
         { label: "Open example", onSelect: () => setPick("example") },
         { label: "Open module", keys: "mod+alt+o", onSelect: chooseModule },
         {
@@ -2448,10 +2308,7 @@ function Playground() {
     {
       heading: "View",
       actions: [
-        ...COMPILE_TARGETS.map((entry) => ({
-          label: `Switch compilation target: ${entry.label}`,
-          onSelect: () => selectCompileTarget(entry.id),
-        })),
+        ...settings.commands(),
         {
           label: "Focus REPL",
           keys: "mod+`",
@@ -2464,33 +2321,7 @@ function Playground() {
     },
     {
       heading: "Editor",
-      actions: [
-        {
-          label: "Rename symbol",
-          onSelect: () => runEditorAction("editor.action.rename"),
-        },
-        {
-          label: "Peek references",
-          onSelect: () => runEditorAction("editor.action.referenceSearch.trigger"),
-        },
-        {
-          label: "Go to symbol in file",
-          onSelect: () => runEditorAction("editor.action.quickOutline"),
-        },
-        {
-          label: "Organize imports",
-          onSelect: () => runEditorAction("editor.action.organizeImports"),
-        },
-        { label: "Language server status", onSelect: showServerStatus },
-        toggle("references", "Show reference counts", "Hide reference counts"),
-        toggle("run", "Show run lenses", "Hide run lenses"),
-        toggle(
-          "parameterNames",
-          "Show parameter names",
-          "Hide parameter names",
-        ),
-        toggle("types", "Show inferred types", "Hide inferred types"),
-      ],
+      actions: [{ label: "Language server status", onSelect: showServerStatus }],
     },
   ]);
 
@@ -3088,10 +2919,9 @@ function Playground() {
   }
 
   /** The language server URI for a tab's document, where it has one. */
-  function tabUri(id: string): string | undefined {
+  function tabUri(id: string): string {
     const doc = chainDocs().get(id);
-    if (doc !== undefined) return chainUri(doc.chain, doc.name);
-    return isPact(id) ? uriOf(id) : undefined;
+    return doc === undefined ? uriOf(id) : chainUri(doc.chain, doc.name);
   }
 
   const exampleTitle = () =>
@@ -3281,7 +3111,7 @@ function Playground() {
           title="Explorer"
           icon={fileIcon}
           activePath={docs.active()}
-          onOpen={show}
+          onOpen={(path) => show(path, { preview: true })}
         />
       ),
     },
@@ -3444,6 +3274,18 @@ function Playground() {
             return pair;
           }}
         />
+      ),
+    },
+    {
+      id: "settings",
+      label: "Settings",
+      icon: <SettingsIcon />,
+      keys: "mod+,",
+      content: () => (
+        <>
+          <PaneHeader title="Settings" />
+          <SettingsView settings={settings} class={shell.scroll} />
+        </>
       ),
     },
   ];
@@ -3752,29 +3594,13 @@ function Playground() {
           >
             <Flame />
           </IconButton>
-          <IconButton
-            label="Format document"
-            shortcut="⌘S"
-            size="sm"
-            tooltipSide="bottom"
-            isDisabled={
-              docs.active() === undefined || !isPact(docs.active() ?? "")
-            }
-            onPress={format}
-          >
-            <WandSparkles />
-          </IconButton>
         </>
       ),
       render: (doc) => (
         <MonacoEditor
           label={nameOf(doc.id)}
-          language={
-            chainDocs().has(doc.id)
-              ? "pact"
-              : languageOf(doc.id)
-          }
           uri={tabUri(doc.id)}
+          reveal={doc.reveal()}
           lsp={isPact(doc.id) || chainDocs().has(doc.id) ? client : undefined}
           value={
             chainDocs().get(doc.id)?.code ??
@@ -3798,8 +3624,13 @@ function Playground() {
           onCursorChange={setCursor}
           onSubmit={run}
           onEditor={(ed) => {
-            editorsByPath.set(doc.id, ed);
-            return () => editorsByPath.delete(doc.id);
+            setEditorsByPath((before) => new Map(before).set(doc.id, ed));
+            return () =>
+              setEditorsByPath((before) => {
+                const next = new Map(before);
+                next.delete(doc.id);
+                return next;
+              });
           }}
           class={place.fill}
           flush
@@ -3856,7 +3687,7 @@ function Playground() {
         barStart={
           <TargetSwitcher
             target={compileTarget()}
-            onSelect={selectCompileTarget}
+            onSelect={(next) => settings.set("target", next)}
           />
         }
         barEnd={
@@ -3949,34 +3780,21 @@ function Playground() {
                     Starting network…
                   </StatusBarItem>
                 </Show>
-                <Show when={client.status() !== "ready"}>
-                  <StatusBarItem
-                    label={`Pact language server: ${client.status()}`}
-                    onPress={showServerStatus}
-                  >
-                    {client.status() === "failed" ? "LSP offline" : "LSP starting…"}
-                  </StatusBarItem>
-                </Show>
               </>
             }
             language={
               chainDocs().has(docs.active() ?? "") || pages().has(docs.active() ?? "")
                 ? "Pact"
-                : languageName(docs.active())
+                : languageLabel(languageOfPath(docs.active() ?? ""))
             }
+            server={client}
+            serverName="Pact language server"
+            onServerClick={showServerStatus}
             cursor={cursor()}
             problems={problemCounts(problems())}
             onProblemsClick={() => layout?.showPanel("problems")}
             taskDelay={BUSY_AFTER_MS}
             tasks={[
-              ...client.progress().map((task) => ({
-                id: String(task.token),
-                label: task.title,
-                progress:
-                  task.percentage === undefined
-                    ? undefined
-                    : task.percentage / 100,
-              })),
               ...(running() ? [{ id: "tests", label: "Running tests" }] : []),
               ...(deploying() ? [{ id: "deploy", label: "Deploying" }] : []),
             ]}

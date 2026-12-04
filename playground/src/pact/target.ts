@@ -1,5 +1,5 @@
 /**
- * Compilation target profiles and persistence for the Pact playground.
+ * Compilation target profiles for the Pact playground.
  *
  * Kept strictly separate from `NetworkTarget` (where transactions execute or
  * read state) so switching compilation/analysis target never disrupts active
@@ -28,8 +28,6 @@ export interface CompileTargetInfo {
 }
 
 export const DEFAULT_COMPILE_TARGET: CompileTarget = "kadena";
-
-const COMPILE_TARGET_KEY = "pact-playground-compile-target";
 
 export const TARGET_INFO: Readonly<Record<CompileTarget, CompileTargetInfo>> = {
   kadena: {
@@ -95,27 +93,6 @@ export const COMPILE_TARGETS: readonly CompileTargetInfo[] = [
   TARGET_INFO.midnight,
 ];
 
-export function isCompileTarget(value: unknown): value is CompileTarget {
-  return value === "kadena" || value === "kadena-zk" || value === "midnight";
-}
-
-export function loadCompileTarget(): CompileTarget {
-  try {
-    const raw = localStorage.getItem(COMPILE_TARGET_KEY);
-    return isCompileTarget(raw) ? raw : DEFAULT_COMPILE_TARGET;
-  } catch {
-    return DEFAULT_COMPILE_TARGET;
-  }
-}
-
-export function saveCompileTarget(target: CompileTarget): void {
-  try {
-    localStorage.setItem(COMPILE_TARGET_KEY, target);
-  } catch {
-    // Ignore storage quota or private-browsing errors.
-  }
-}
-
 /** Diagnostic codes surfaced by target-aware LSP analysis. */
 export const ZK_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set([
   "zk-taint-leak",
@@ -124,27 +101,3 @@ export const ZK_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set([
   "zk-unsupported-builtin",
   "zk-meta-syntax",
 ]);
-
-export interface LspTargetNotifier {
-  notify(method: string, params: unknown): void;
-}
-
-/**
- * Syncs `compileTarget` into `kda-pact-lsp` via `workspace/didChangeConfiguration`,
- * immediately refreshing virtual `pact-std:///zk.pact`, live `zk-taint-leak` /
- * `target-incompatible` diagnostics, and `(zk.disclose ...)` quick-fixes.
- */
-export function setLspTarget(
-  client: LspTargetNotifier,
-  target: CompileTarget,
-  pactSettings: Record<string, unknown> = {},
-): void {
-  client.notify("workspace/didChangeConfiguration", {
-    settings: {
-      pact: {
-        ...pactSettings,
-        target,
-      },
-    },
-  });
-}

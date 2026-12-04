@@ -18,10 +18,6 @@ window.__PACT_PLAYGROUND_DISPOSE__ = undefined;
 const root = document.getElementById("app");
 if (root === null) throw new Error("no #app in index.html");
 
-root.replaceChildren();
-document.getElementById("boot-skeleton-style")?.remove();
-document.documentElement.classList.remove("boot-dark");
-
 const disposeApp = render(() => <App />, root);
 
 let disposed = false;

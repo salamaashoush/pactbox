@@ -340,14 +340,8 @@ export type Method = keyof Methods;
 export type Params<M extends Method> = Methods[M][0];
 export type Result<M extends Method> = Methods[M][1];
 
-export type SessionRequest = {
-  [M in Method]: { id: number; method: M; params: Params<M> };
-}[Method];
-
-export type SessionReply =
-  | { id: number; result: unknown }
-  | { id: number; stopped: string }
-  | { id: number; progress: unknown };
+/** What the session worker serves, the one contract between it and the page. */
+export type SessionApi = { [M in Method]: (...args: Params<M>) => Result<M> };
 
 /**
  * Where a deploy a wallet signs stops: each step's progress since the last
