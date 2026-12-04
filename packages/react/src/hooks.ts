@@ -392,7 +392,6 @@ export function useLocalRead<R = unknown>(
     } finally {
       if (seq === seqRef.current) setIsLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, enabled, preflight, signatureVerification, ...deps]);
 
   useEffect(() => {

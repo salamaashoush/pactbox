@@ -16,7 +16,7 @@ declare module "vitest" {
     pactToolbox: PactToolboxProvided;
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/no-explicit-any
+  // Declaration merging needs the runner's own type parameter, `any` default included.
   interface Assertion<T = any> {
     toSucceed(): void;
     toFail(expected?: string | RegExp): void;
