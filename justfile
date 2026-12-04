@@ -10,6 +10,26 @@ ready:
   cargo clippy --locked --workspace --all-targets -- -D warnings
   cargo test --locked --workspace
 
+# Every dependency resolves from a registry or from inside this repository,
+# so a fresh clone builds alone, and no crate links at a second version
+# unless `deny.toml` lists it with its reason. Needs `cargo-deny`.
+deps-check:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  cargo metadata --locked --format-version 1 | python3 -c '
+  import json, os, sys
+  meta = json.load(sys.stdin)
+  root = os.path.realpath(meta["workspace_root"]) + os.sep
+  outside = sorted(
+      "%s %s at %s" % (p["name"], p["version"], os.path.dirname(p["manifest_path"]))
+      for p in meta["packages"]
+      if p["source"] is None and not os.path.realpath(p["manifest_path"]).startswith(root)
+  )
+  if outside:
+      sys.exit("path dependencies outside the repository:\n  " + "\n  ".join(outside))
+  '
+  cargo deny --locked check --hide-inclusion-graph -D unmatched-skip -D unnecessary-skip bans
+
 fix:
   cargo fmt --all
   cargo clippy --workspace --all-targets --fix --allow-dirty
