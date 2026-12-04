@@ -52,6 +52,7 @@ export class WalletRegistry {
   #accountsEpoch = 0;
   #networkEpoch = 0;
   #connectEpoch = 0;
+  #connecting: Wallet | null = null;
   #stopDiscovery: (() => void) | undefined;
 
   constructor(wallets: readonly Wallet[] = [], options: WalletRegistryOptions = {}) {
@@ -149,15 +150,17 @@ export class WalletRegistry {
       throw new WalletError(`unknown wallet: ${walletId}`);
     }
     const epoch = ++this.#connectEpoch;
+    this.#connecting = wallet;
     if (this.#active !== null && this.#active.id !== wallet.id) {
       await this.disconnect();
       if (epoch !== this.#connectEpoch) {
         throw new WalletError("wallet connection was superseded");
       }
+      this.#connecting = wallet;
     }
     const accounts = await wallet.connect(networkId);
     if (epoch !== this.#connectEpoch) {
-      void wallet.disconnect().catch(() => {});
+      this.#abandon(wallet);
       throw new WalletError("wallet connection was superseded");
     }
     const network = await wallet.network().catch(() => ({
@@ -166,9 +169,10 @@ export class WalletRegistry {
       urls: [],
     }));
     if (epoch !== this.#connectEpoch) {
-      void wallet.disconnect().catch(() => {});
+      this.#abandon(wallet);
       throw new WalletError("wallet connection was superseded");
     }
+    this.#connecting = null;
     this.#clearSubscriptions();
     this.#active = wallet;
     this.#accounts = accounts;
@@ -231,6 +235,7 @@ export class WalletRegistry {
 
   async disconnect(): Promise<void> {
     this.#connectEpoch++;
+    this.#connecting = null;
     const current = this.#active;
     this.#clearActive(true);
     if (current !== null) {
@@ -241,6 +246,17 @@ export class WalletRegistry {
       }
     }
     this.#notify();
+  }
+
+  /**
+   * Disconnects a wallet whose connection lost to a newer one, unless the
+   * newer one is to the same wallet: one provider serves the page, so its
+   * disconnect would end the connection that won (React's development mode
+   * runs a mount effect twice, which reconnects twice).
+   */
+  #abandon(wallet: Wallet): void {
+    if (this.#connecting === wallet || this.#active === wallet) return;
+    void wallet.disconnect().catch(() => {});
   }
 
   #refreshAccounts(wallet: Wallet): void {

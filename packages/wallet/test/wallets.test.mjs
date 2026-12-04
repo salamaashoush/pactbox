@@ -145,6 +145,42 @@ describe("WalletRegistry & keypairWallet", () => {
     assert.equal(storage.getItem("pact-toolbox:wallet"), null);
   });
 
+  it("keeps a wallet connected when a second connect to it supersedes the first", async () => {
+    let disconnects = 0;
+    const account = {
+      accountName: "k:abc",
+      networkId: "development",
+      contract: "coin",
+      keyset: { keys: ["abc"], pred: "keys-all" },
+      existsOnChains: [],
+      publicKeys: ["abc"],
+    };
+    const shared = {
+      id: "shared",
+      name: "Shared provider",
+      kind: "injected",
+      detect: async () => true,
+      connect: async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        return [account];
+      },
+      disconnect: async () => {
+        disconnects++;
+      },
+      accounts: async () => [account],
+      network: async () => ({ networkName: "development", networkId: "development", urls: [] }),
+      sign: async (commands) => commands,
+      on: () => () => {},
+    };
+    const registry = new WalletRegistry([shared], { storage: null, runtime, discover: false });
+    const first = registry.connect("shared", "development");
+    const second = registry.connect("shared", "development");
+    await assert.rejects(first, /superseded/);
+    assert.deepEqual(await second, [account]);
+    assert.equal(disconnects, 0);
+    assert.equal(registry.active, shared);
+  });
+
   it("applyQuicksignResponse throws on per-command failure or length mismatch and preserves noSig", () => {
     const k1 = runtime.keygen();
     const k2 = runtime.keygen();
