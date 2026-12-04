@@ -36,7 +36,7 @@ import type {
 } from "./protocol.ts";
 import type { Session } from "./session.ts";
 import { signWith } from "./signing.ts";
-import type { Transaction } from "./transactions.ts";
+import type { TransactionData } from "./transactions.ts";
 
 export interface RemoteTarget {
   readonly id: string;
@@ -141,7 +141,7 @@ function unquoteJsonString(raw: string | null | undefined): string {
 export async function fetchIndexedTransactions(
   graphqlUrl: string,
   limit = 50,
-): Promise<Transaction[]> {
+): Promise<TransactionData[]> {
   const query = `{
     transactions(first: ${String(limit)}) {
       edges {
@@ -174,7 +174,7 @@ export async function fetchIndexedTransactions(
     data?: { transactions?: { edges?: { node?: IndexedTxNode }[] } };
   };
   const edges = body.data?.transactions?.edges ?? [];
-  const out: Transaction[] = [];
+  const out: TransactionData[] = [];
   for (const edge of edges) {
     const node = edge.node;
     if (!node?.hash) continue;
@@ -240,7 +240,7 @@ export async function fetchIndexedTransactions(
       events,
     });
   }
-  // Return oldest-first so TransactionsPanel's `.toReversed()` displays newest-first.
+  // Oldest first, as the run log keeps its entries.
   return out.reverse();
 }
 

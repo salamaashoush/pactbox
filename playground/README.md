@@ -48,13 +48,18 @@ bun run check      # barq check
   opens its file at its line. `syncDocuments` keeps every Pact file open in
   the language server, `workspaceProblems` lists its diagnostics, and the
   status bar shows the server starting or stopped and its work. The
-  editor's commands (Format document on Mod+S, Rename, Go to definition,
-  Peek references, Go to symbol) are `editorCommands`. The preview is the
-  workbench's aside. The bottom panel holds
-  the REPL, the `ProblemsPanel`, an Output `ConsoleLogView` and the
-  Transactions log, each with its own actions. The `StatusBar`
-  carries the network, chain and account, each a picker (a `CommandMenu`
-  of its own choices), and every action is in the palette with its keys;
+  editor's commands (Format document on Shift+Alt+F, Rename, Go to
+  definition, Peek references, Go to symbol) are `editorCommands`; Mod+S
+  saves the project. The preview is the workbench's aside. The bottom panel
+  holds the REPL (arc-workbench's `Repl` with the playground's `:commands`,
+  completion from the Pact language server through `languageCompletion`
+  plus a deployed module's members, starters and a context strip), the
+  `ProblemsPanel`, an Output `ConsoleLogView` and the Transactions log (a
+  `RunLog`), each with its own actions. The title bar's network and chain,
+  wallet and compilation target are arc's `ContextPicker`s, the same groups
+  the palette's `quickPick`s (Choose network, chain, account, Open example,
+  Open module) list; the `StatusBar` names the network in its tone and the
+  signer, each opening its pick. Every action is in the palette with its keys;
   F6 moves between the side bar, the editor and the panel. The Modules
   view lists every module on the chosen chain, or all chains, by
   namespace, found by its name or a member's. A module opens as a page
@@ -80,12 +85,13 @@ bun run check      # barq check
   engine's `call` reads each argument by its type, so no value is
   converted here, and results and events are drawn by arc's
   `ValueInspector` from the values the engine describes. Every call and every
-  command a deploy sends is kept in the Transactions panel
-  (`TransactionsPanel.tsx`, `src/pact/transactions.ts`) across reloads,
-  where Re-run fills the form again; a watched read reruns after each send.
+  command a deploy sends is kept in the Transactions panel, arc-workbench's
+  `RunLog` over `runLogStore` (IndexedDB, per project), with the Pact detail
+  of `TransactionDetail.tsx` and its events as a `TraceView`; Re-run fills
+  the form again, and a watched read reruns after each send.
 - `src/views`: the side bar's views besides arc's `FileExplorer` and
-  `TestResults`. Search lists every line of the workspace that holds the
-  text. Deploy and run (`DeployView.tsx`) shows the manifest's networks,
+  `TestResults`. Search is arc-workbench's `WorkspaceSearch`, with
+  replace. Deploy and run (`DeployView.tsx`) shows the manifest's networks,
   a remote one listed with why it waits, and each signer with the key it
   gives, a missing one named before anything is planned. The dry run's
   steps follow in plan order as a `TreeView` with each chain's outcome and

@@ -17,11 +17,13 @@ import {
   type SchemaValue,
   SchemaValueField,
   ValueInspector,
+  inspectJsonText,
   schemaValueDefault,
   setServerErrors,
   useArcForm,
 } from "@barqjs/arc";
 import { layout, type } from "@barqjs/arc/style";
+import { TraceView } from "@barqjs/arc-workbench";
 import { Eye } from "@barqjs/lucide/icons/eye";
 import { EyeOff } from "@barqjs/lucide/icons/eye-off";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
@@ -58,7 +60,7 @@ import type {
   Shown,
   SurfaceDef,
 } from "../pact/protocol.ts";
-import type { Transaction } from "../pact/transactions.ts";
+import type { TransactionData } from "../pact/transactions.ts";
 import { inspectedOf } from "@pact-toolbox/wallet-ui/dev";
 import { shell } from "../shell.ts";
 
@@ -97,7 +99,7 @@ export interface CallFormProps {
   watched: boolean;
   call: (
     request: CallRequest,
-  ) => Promise<{ answer: CallAnswer; recorded: Transaction }>;
+  ) => Promise<{ answer: CallAnswer; recorded: TransactionData }>;
   onWatch: (request: CallRequest) => void;
   onShowTransaction: (id: string) => void;
   onShowInCode: () => void;
@@ -215,7 +217,7 @@ export function CallForm(props: CallFormProps) {
   const [editing, setEditing] = createSignal<string | undefined>();
   const [busy, setBusy] = createSignal<CallRequest["mode"] | undefined>();
   const [answer, setAnswer] = createSignal<
-    | { mode: CallRequest["mode"]; answer: CallAnswer; recorded: Transaction }
+    | { mode: CallRequest["mode"]; answer: CallAnswer; recorded: TransactionData }
     | undefined
   >();
   /** The request a successful simulation ran, which Send must match. */
@@ -989,7 +991,7 @@ const DONE: Record<CallRequest["mode"], string> = {
 export function CallResult(props: {
   mode: CallRequest["mode"];
   answer: CallAnswer;
-  recorded: Transaction;
+  recorded: TransactionData;
   onShowTransaction: (id: string) => void;
 }) {
   const shown = (): Shown | undefined =>
@@ -1033,12 +1035,26 @@ export function CallResult(props: {
   );
 }
 
+/** A value written as JSON, an object or a list, as an inspector reads it. */
+function jsonValue(text: string) {
+  if (!/^\s*[[{]/.test(text)) return undefined;
+  try {
+    return inspectJsonText(text);
+  } catch {
+    return undefined;
+  }
+}
+
 /** A transaction's value, events and request key as Pact shows them. */
-export function ResultFacts(props: { transaction: Transaction }) {
+export function ResultFacts(props: {
+  transaction: TransactionData;
+  /** The request key with its copy, left out where the run log already shows it. */
+  requestKey?: boolean;
+}) {
   const items = (): DescriptionItem[] => {
     const t = props.transaction;
     const out: DescriptionItem[] = [];
-    if (t.requestKey !== null) {
+    if (t.requestKey !== null && props.requestKey !== false) {
       out.push({
         id: "key",
         term: "Request key",
@@ -1061,7 +1077,11 @@ export function ResultFacts(props: { transaction: Transaction }) {
         when={props.transaction.inspected}
         fallback={
           <Show when={props.transaction.value}>
-            {(text) => <Code>{text()}</Code>}
+            {(text) => (
+              <Show when={jsonValue(text())} fallback={<Code>{text()}</Code>}>
+                {(value) => <ValueInspector aria-label="Value" name="value" value={value()} />}
+              </Show>
+            )}
           </Show>
         }
       >
@@ -1074,24 +1094,22 @@ export function ResultFacts(props: { transaction: Transaction }) {
         )}
       </Show>
       <Show when={props.transaction.events.length > 0}>
-        <Stack gap={0.5}>
-          <Text as="span" size="xs" color="muted">
-            Events
-          </Text>
-          <For each={props.transaction.events}>
-            {(e) => (
-              <ValueInspector
-                aria-label={`Event ${e.name}`}
-                name={e.name}
-                openLevels={0}
-                value={{
-                  kind: "list",
-                  items: (e.inspected ?? []).map(inspectedOf),
-                }}
-              />
-            )}
-          </For>
-        </Stack>
+        <TraceView
+          aria-label="Events"
+          openLevels={0}
+          kinds={{ event: { tone: "info" } }}
+          steps={props.transaction.events.map((e, at) => ({
+            id: `event-${String(at)}`,
+            kind: "event",
+            text: e.name,
+            children: (e.inspected ?? []).map((param, index) => ({
+              id: `event-${String(at)}-${String(index)}`,
+              kind: "param",
+              text: String(index),
+              value: inspectedOf(param),
+            })),
+          }))}
+        />
       </Show>
       <Show when={items().length > 0}>
         <DescriptionList

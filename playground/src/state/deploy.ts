@@ -1,6 +1,6 @@
 import type { DeploySetup, PublicNetwork } from "../pact/protocol.ts";
 import type { RemoteTarget } from "../pact/remote.ts";
-import type { NetworkTarget } from "../views/NetworkSwitcher.tsx";
+import type { NetworkTarget } from "../views/NetworkPicker.tsx";
 
 export type ResolvedDeployTarget =
   | { readonly kind: "local"; readonly networkName: string }

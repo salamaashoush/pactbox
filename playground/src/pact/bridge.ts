@@ -1,6 +1,6 @@
 import type { ChainResult } from "./protocol.ts";
 import type { Session } from "./session.ts";
-import { type Transaction, fromRawSend } from "./transactions.ts";
+import { type TransactionData, fromRawSend } from "./transactions.ts";
 
 export interface LocalPactBridge {
   localRaw: (chain: number, body: string, preflight: boolean, skipSigs: boolean) => Promise<ChainResult>;
@@ -17,7 +17,7 @@ export function createLocalPactBridge(
   session: Session,
   opts: {
     readonly networkId?: string;
-    readonly onRecord: (tx: Transaction) => void;
+    readonly onRecord: (tx: TransactionData) => void;
     readonly onSent?: () => void;
   },
 ): LocalPactBridge {

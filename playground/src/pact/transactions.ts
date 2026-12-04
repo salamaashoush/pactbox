@@ -1,8 +1,10 @@
+import type { RunEntry } from "@barqjs/arc-workbench";
+
 import { outcomeLook } from "./deploy.ts";
 import type { CallAnswer, CallRequest, DeployOutcome, RawInspected } from "./protocol.ts";
 
 /** A command the playground ran: a call through `/local` or `/send`, or a deploy step. */
-export interface Transaction {
+export interface TransactionData {
   id: string;
   time: number;
   chain: number;
@@ -27,25 +29,27 @@ export interface Transaction {
   events: { name: string; params: string[]; inspected?: RawInspected[] }[];
 }
 
-const KEY = "pact-playground-transactions";
-/** The log keeps the latest of these. */
-const KEPT = 200;
+/** A command as a row of the run log, which keeps it with the project. */
+export type Transaction = TransactionData & RunEntry;
 
-export function loadTransactions(): Transaction[] {
-  try {
-    const raw = localStorage.getItem(KEY);
-    return raw === null ? [] : (JSON.parse(raw) as Transaction[]);
-  } catch {
-    return [];
-  }
-}
-
-export function saveTransactions(log: readonly Transaction[]): void {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(log.slice(-KEPT)));
-  } catch {
-    // Ignore storage quota or private-browsing failures.
-  }
+/** `data` as the run log shows it: its code, chain, gas and request key. */
+export function asRun(data: TransactionData, explorer?: (requestKey: string) => string | undefined): Transaction {
+  return {
+    ...data,
+    title: data.code,
+    scope: `chain ${String(data.chain)}`,
+    status: data.ok ? "passed" : "failed",
+    ...(data.gas === null ? {} : { cost: { label: "Gas", value: data.gas.toLocaleString() } }),
+    ...(data.requestKey === null
+      ? {}
+      : {
+          reference: {
+            label: "Request key",
+            value: data.requestKey,
+            ...(explorer?.(data.requestKey) === undefined ? {} : { href: explorer(data.requestKey) }),
+          },
+        }),
+  };
 }
 
 let counter = 0;
@@ -55,7 +59,7 @@ function nextId(): string {
 }
 
 /** A call's answer as a row of the log. */
-export function fromCall(request: CallRequest, answer: CallAnswer): Transaction {
+export function fromCall(request: CallRequest, answer: CallAnswer): TransactionData {
   const kind = request.mode === "send" ? "send" : "local";
   if ("error" in answer) {
     return {
@@ -98,7 +102,7 @@ export function fromCall(request: CallRequest, answer: CallAnswer): Transaction 
 }
 
 /** A deploy step that sent a command, as a row of the log. */
-export function fromDeploy(outcome: DeployOutcome): Transaction | undefined {
+export function fromDeploy(outcome: DeployOutcome): TransactionData | undefined {
   if (outcome["request-key"] === null) return undefined;
   const ok = outcome.status === "done";
   return {
@@ -131,7 +135,7 @@ export function fromRawSend(
   body: string,
   sendResult: Record<string, unknown>,
   pollResult?: Record<string, unknown>,
-): Transaction[] {
+): TransactionData[] {
   const keys = Array.isArray(sendResult.requestKeys)
     ? (sendResult.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
     : [];
@@ -144,7 +148,7 @@ export function fromRawSend(
   }
 
   const count = Math.max(keys.length, cmds.length);
-  const out: Transaction[] = [];
+  const out: TransactionData[] = [];
   for (let i = 0; i < count; i++) {
     const reqKey = keys[i] ?? cmds[i]?.hash ?? null;
     let code = "(dApp transaction)";
