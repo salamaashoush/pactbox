@@ -9,6 +9,37 @@ export interface OutputFile {
 interface Needle {
   readonly prefix: string;
   readonly raw: Buffer;
+  /** Base64 and base64url text of the key, as raw bytes and as hex text, at each byte alignment. */
+  readonly encoded: readonly { readonly text: string; readonly form: string }[];
+}
+
+/**
+ * The characters of `bytes` base64-encoded that depend on `bytes` alone,
+ * when they start `alignment` bytes into a three-byte group of a longer
+ * stream: what a data URL holding them contains wherever they sit in it.
+ */
+function base64Inside(bytes: Buffer, alignment: number): string {
+  const padded = new Uint8Array(alignment + bytes.length);
+  padded.set(bytes, alignment);
+  const text = Buffer.from(padded).toString("base64");
+  const bits = 8 * (alignment + bytes.length);
+  return text.slice(Math.ceil((8 * alignment) / 6), Math.floor(bits / 6));
+}
+
+function encodings(raw: Buffer, hexText: Buffer): Needle["encoded"] {
+  const out: { text: string; form: string }[] = [];
+  for (const [source, of] of [
+    [raw, "raw bytes"],
+    [hexText, "hex text"],
+  ] as const) {
+    for (const alignment of [0, 1, 2]) {
+      const base64 = base64Inside(source, alignment);
+      const url = base64.replaceAll("+", "-").replaceAll("/", "_");
+      out.push({ text: base64, form: `base64 of ${of}` });
+      if (url !== base64) out.push({ text: url, form: `base64url of ${of}` });
+    }
+  }
+  return out;
 }
 
 function needles(devSecrets: readonly string[]): { readonly hex: RegExp | null; readonly raw: readonly Needle[] } {
@@ -20,7 +51,10 @@ function needles(devSecrets: readonly string[]): { readonly hex: RegExp | null; 
   }
   return {
     hex: secrets.length === 0 ? null : new RegExp(secrets.join("|"), "i"),
-    raw: secrets.map((s) => ({ prefix: s.slice(0, 8), raw: Buffer.from(s, "hex") })),
+    raw: secrets.map((s) => {
+      const raw = Buffer.from(s, "hex");
+      return { prefix: s.slice(0, 8), raw, encoded: encodings(raw, Buffer.from(s, "latin1")) };
+    }),
   };
 }
 
@@ -33,7 +67,9 @@ function leaked(file: string, prefix: string, form: string): Error {
 /**
  * Throws naming the first output holding any of `devSecrets` (the genesis
  * keys and a project's derived development keys) as hex text in any case,
- * or as its 32 raw bytes, which is how a wasm module or native addon holds it.
+ * as its 32 raw bytes, which is how a wasm module or native addon holds it,
+ * or as either of those in base64 or base64url, which is how a bundler
+ * inlines a small asset as a data URL.
  */
 export function scanOutputsForDevSecrets(outputs: Iterable<OutputFile>, devSecrets: readonly string[]): void {
   const { hex, raw } = needles(devSecrets);
@@ -45,6 +81,9 @@ export function scanOutputsForDevSecrets(outputs: Iterable<OutputFile>, devSecre
     if (found !== null) throw leaked(file, found[0].slice(0, 8).toLowerCase(), "hex text");
     for (const n of raw) {
       if (bytes.indexOf(n.raw) >= 0) throw leaked(file, n.prefix, "raw bytes");
+      for (const e of n.encoded) {
+        if (text.includes(e.text)) throw leaked(file, n.prefix, e.form);
+      }
     }
   }
 }

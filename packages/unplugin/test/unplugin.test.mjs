@@ -378,7 +378,7 @@ describe("@pact-toolbox/unplugin", () => {
     }
   });
 
-  it("the scan finds a secret as hex text in any case or as raw bytes, in any file", () => {
+  it("the scan finds a secret as hex text in any case, as raw bytes, or either in base64, in any file", () => {
     const secret = "251a920c403ae8c8f65f59142316af3c82b631fba46ddea92ee8c95035bd2898";
     const raw = Buffer.from(secret, "hex");
     const wasm = (...parts) => Buffer.concat([Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]), ...parts]);
@@ -391,6 +391,24 @@ describe("@pact-toolbox/unplugin", () => {
     assert.throws(scan("logo.png", new Uint8Array(wasm(raw))), /logo\.png/, "no extension is skipped");
     scan("runtime_bg.wasm", wasm(raw.subarray(0, 31), Buffer.from(secret.slice(0, 63))))();
     scan("empty.js", "")();
+
+    for (const [source, of] of [
+      [raw, "raw bytes"],
+      [Buffer.from(secret), "hex text"],
+    ]) {
+      for (const lead of [0, 1, 2, 3, 4, 5]) {
+        const asset = Buffer.concat([Buffer.alloc(lead, 0xfb), source, Buffer.alloc(lead + 1, 0xff)]);
+        const url = asset.toString("base64url");
+        assert.throws(
+          scan("index.js", `const logo="data:image/png;base64,${asset.toString("base64")}"`),
+          new RegExp(`as base64 of ${of}\\) in "index\\.js"`),
+          `base64 of ${of} after ${lead} bytes`,
+        );
+        assert.throws(scan("index.js", `u="${url}"`), new RegExp(`as base64(url)? of ${of}\\)`), `base64url after ${lead}`);
+      }
+    }
+    const near = Buffer.concat([Buffer.alloc(1), raw.subarray(0, 31), Buffer.from([raw[31] ^ 0xff])]);
+    scan("index.js", `x="${near.toString("base64")}" y="${near.toString("base64url")}"`)();
     assert.throws(
       () => unplugin.scanOutputsForDevSecrets([], ["not-a-key"]),
       /not 64 hex digits/,
