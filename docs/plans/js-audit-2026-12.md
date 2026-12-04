@@ -87,9 +87,11 @@ Line numbers are as of the audit; fixed items name their commit.
    as separate entries. The package also exports one file as both `.` and
    `./elements` (`packages/wallet-ui/build.mjs:119-120`), and its types are
    a hand-written copy of the source (`types/elements.d.ts`, 136 lines).
-   Open, about 300 lines: split `mount.tsx` and `elements.ts` into a
-   production entry and a `./dev` entry, drop `./elements`, emit the
-   declarations from source.
+   Fixed in `c3d1e93`: `index.js` holds the connect dialog and account
+   picker, `dev.js` the panel and its dialogs, each carrying its own
+   stylesheet, and the declarations are emitted from source. A react-vite
+   build for testnet06 went from 4.2 MB of assets to 1.7 MB with no dev
+   wallet code, worker or wasm.
 
 2. The playground has a second Chainweb client. `remoteCall` and
    `remoteDeploy` build route URLs (`playground/src/pact/remote.ts:266`),
@@ -97,7 +99,9 @@ Line numbers are as of the audit; fixed items name their commit.
    their own poll schedules (`:529-540`, `:673`), beside the runtime's
    `createClient`, `Call` machine and `pollWait`. Open, about 200 lines:
    drive the toolchain's commands through `createClient` and keep the raw
-   result text the session's `shownResult` reads.
+   result text the session's `shownResult` reads. `createClient` returns
+   decoded results, so this needs the client to hand back the node's text
+   or `shownResult` to read a decoded result: a bindings change.
 
 3. The playground encodes quicksign in TypeScript. `toQuicksignWallet`
    parses quicksign requests and writes quicksign responses, outcome hashes
@@ -105,7 +109,9 @@ Line numbers are as of the audit; fixed items name their commit.
    codecs in `kda-pact-api`. Signatures are still verified twice in Rust
    (adapter and `verifyQuicksign`). Open, about 150 lines: give the
    session's sign requests as commands and accept signed commands, so
-   external wallets need no translation.
+   external wallets need no translation. That is a change to the
+   toolchain session's `buildRemoteCall`, `verifyQuicksign` and the remote
+   deploy's sign step in `kda-pact-bindings`.
 
 4. Three transports for one dev wallet. `@pact-toolbox/wallet-dev` holds
    a direct adapter (`index.ts`), a postMessage and BroadcastChannel bridge
@@ -113,7 +119,12 @@ Line numbers are as of the audit; fixed items name their commit.
    lines), and a `window.kadena` provider over either
    (`provider.ts`, 418 lines), none of which `js-layer.md` describes. The
    provider also accepts Chainweaver's `cmdSigDatas` on a KIP-15 method
-   (`provider.ts:76-85`). Open, decision 2.
+   (`provider.ts:76-85`). Fixed in `f459cd0`: the provider carries the
+   sessions and approval hooks, the playground hands each same-origin
+   preview its own, and the bridge, its client and `cmdSigDatas` went.
+   `a939754` fixed the registry disconnecting a provider whose own second
+   reconnect (React's development double effect) had superseded the
+   first.
 
 5. Duplicate wallet types and errors. `@pact-toolbox/wallet` redeclares
    the runtime's command, quicksign and keyset types as `WalletRuntime`
@@ -126,11 +137,14 @@ Line numbers are as of the audit; fixed items name their commit.
    (`explorer/src/styles.ts`, `exp-*` classes across seven views), with arc
    used only for theme tokens, where arc has data tables, description
    lists, hash display, stat cards and empty states. Fees are computed in
-   floating point (`explorer/src/api.ts:1253-1260`). Open, decision 3.
+   floating point (`explorer/src/api.ts:1253-1260`). Fixed in `86f448d`:
+   the views are arc's, on the playground's theme, and fees multiply the
+   decimal text exactly.
 
 7. `wallet-ui` styles itself: 1,567 lines in `src/styles.ts` where arc has
-   approval review, description list and hash display patterns. Open,
-   decision 3.
+   approval review, description list and hash display patterns. Fixed in
+   `9810272`, which also turned on aria's shadow DOM support, without which
+   arc buttons in the shadow root ignored real clicks.
 
 8. Untested critical paths. No real Rsbuild, Rspack, webpack or Next build
    runs in CI (High 3 went unnoticed); `packages/react` and
@@ -221,10 +235,11 @@ Costs are new or changed lines.
 2. The dev wallet's transports (Medium 4): keep the direct adapter and
    the `window.kadena` provider (what templates and preview iframes use)
    and fold the bridge into the provider, or document all three as
-   intended. Folding is about 600 lines removed.
+   intended. Folding is about 600 lines removed. Decided: folded.
 3. Arc migration of the explorer and of wallet-ui's styles (Medium 6, 7):
    about 2,500 changed lines for the explorer and 1,200 for wallet-ui,
-   largely deletions, against keeping them as they are.
+   largely deletions, against keeping them as they are. Decided:
+   migrated.
 4. Real bundler builds in CI (Medium 8): add `@rsbuild/core`,
    `@rspack/core`, `webpack` and `next` as dev dependencies of a test
    fixture and build each template on every change to `packages/unplugin`
