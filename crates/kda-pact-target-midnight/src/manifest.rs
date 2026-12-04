@@ -4,10 +4,10 @@
 
 use std::collections::BTreeMap;
 
+use kda_pact_crypto::{encode_base16, sha256};
 use moonproof_runtime_ir::{Argument, LedgerField, MoonIr, TypeDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
-use sha2::{Digest, Sha256};
 
 /// Canonical manifest schema version expected by `moonproof-contracts`'s
 /// `parse_zk_artifact_manifest`.
@@ -99,7 +99,7 @@ impl ManifestFileEntry {
   #[must_use]
   pub fn from_bytes(bytes: &[u8]) -> Self {
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    let hash = hex::encode(Sha256::digest(bytes));
+    let hash = encode_base16(&sha256(bytes));
     Self { size, hash }
   }
 }

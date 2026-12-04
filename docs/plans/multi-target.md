@@ -37,7 +37,12 @@ The new crates, by what they do today, are these.
   extended loads through the L1 emitter), `kadena-zk` (circuits, Groth16
   proving), `midnight` (Moonproof simulator).
 - `kda-pact-zk-kadena` (agent B): Groth16 setup, proving, the Pact
-  verifier emitter and the audit; not covered here.
+  verifier emitter and the audit; not covered here. Its verifiers are
+  plain Pact over Pact 5's BN254 natives, so every network runs them
+  with no verifier plugin. Groth16 proofs can be re-randomised: a
+  contract keys nullifiers on public inputs, never on proof bytes, as the
+  shielded pool template does, and the verifier refuses any public input
+  outside `0 <= x < r`, so `x + r` cannot spend a nullifier twice.
 
 Changes inside existing crates:
 
@@ -188,13 +193,6 @@ Remaining, with an estimate each:
   `init`, where `Machine::apply_value_at` would call it with the values)
   and `kda-pact-cli/src/interactive.rs`. The inverse of the lexer's
   `string_value` belongs in `kda-pact-syntax`. Two hours.
-- Hashing and encodings outside `kda-pact-crypto`:
-  `kda-pact-target-midnight` uses `sha2` and `hex`,
-  `kda-pact-zk-wasm` uses `base64` and its own `hex_encode`,
-  `kda-pact-repl-targets` uses `hex`, and `kda-pact-zk-kadena` keeps
-  its own Poseidon arity constant. Each switches to `kda-pact-crypto`'s
-  `sha256`, `encode_base16`/`decode_base16` and base64, but the manifest
-  changes are agent C's. One hour once those land.
 - Types: `kda-pact-target-midnight` infers expression types itself
   (`unify_types`, `coerce_expr`, about 300 sites) rather than reading the
   type checker's per-expression results, and `ModuleExtended` carries
@@ -240,10 +238,9 @@ the chain path never sees the options.
 1. Done: gates (REPL language, recursion on every target and the L1
    emitter), the check pipeline once, directives, Poseidon parameters,
    `is_zk_module`.
-2. Dependencies (agent C): `kda-pact-crypto` in place of `sha2`, `hex`,
-   `base64`; `kda-pact-syntax` as a normal dependency of
-   `kda-pact-target`; `kda-pact-repl` for `kda-pact-zk-wasm`. Then the
-   encoding switch, one hour.
+2. Dependencies: done except `kda-pact-repl` for `kda-pact-zk-wasm`.
+   The target crates hash and encode through `kda-pact-crypto`, and
+   `kda-pact-syntax` is a normal dependency of `kda-pact-target`.
 3. Front-end consolidation: one lowering entry for runtimes and the
    browser (type checking in the browser follows), one target check
    step, detection in `kda-pact-syntax`, string quoting. Two days.

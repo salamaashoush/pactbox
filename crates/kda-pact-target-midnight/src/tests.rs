@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use kda_pact_crypto::{encode_base16, sha256};
 use kda_pact_ir::{
   DefKind, Interface, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel,
   lower_with,
@@ -21,7 +22,6 @@ use moonproof_runtime_ir::{
   RuntimeValue, Statement, TypeDescriptor, VmInstr, from_cbor_slice, to_cbor_vec,
 };
 use serde_json::Value as JsonValue;
-use sha2::{Digest, Sha256};
 
 use crate::backend::MidnightBackend;
 use crate::lower::lower_to_moon_ir_with_interfaces;
@@ -363,7 +363,7 @@ fn assert_manifest_digests(manifest_art: &Artifact, entries: &[(&str, &str, &[u8
     let entry = &manifest_val[dir][file];
     assert_eq!(entry["type"], "file");
     assert_eq!(entry["size"].as_u64(), u64::try_from(bytes.len()).ok());
-    let expected_hash = hex::encode(Sha256::digest(bytes));
+    let expected_hash = encode_base16(&sha256(bytes));
     assert_eq!(entry["hash"].as_str(), Some(expected_hash.as_str()));
   }
 }

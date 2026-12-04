@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, RwLock};
 
-use kda_pact_crypto::blake2b_256;
+use kda_pact_crypto::{blake2b_256, decode_base16, encode_base16};
 use kda_pact_ir::{Def, Interface, LowerOptions, Module, ModuleData};
 use kda_pact_repl::{
   AuditPolicy, AuditSummary, CircuitStats, LoadAction, ReplTargetRuntime, TargetErrorKind, TargetRuntimeError,
@@ -976,7 +976,7 @@ fn decode_hex_32(raw: &str, label: &str) -> Result<[u8; 32], TargetRuntimeError>
     .strip_prefix("0x")
     .or_else(|| raw.trim().strip_prefix("0X"))
     .unwrap_or_else(|| raw.trim());
-  let bytes = hex::decode(stripped).map_err(|err| {
+  let bytes = decode_base16(stripped.as_bytes()).map_err(|err| {
     TargetRuntimeError::new(
       TargetErrorKind::Execution,
       format!("invalid hex {label} `{raw}`: {err}"),
@@ -998,7 +998,7 @@ fn decode_fixed_bytes_str(s: &str, length: usize) -> Result<Vec<u8>, TargetRunti
     .or_else(|| trimmed.strip_prefix("0X"))
     .unwrap_or(trimmed);
   if hex_candidate.len() == length.saturating_mul(2) && hex_candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
-    return hex::decode(hex_candidate)
+    return decode_base16(hex_candidate.as_bytes())
       .map_err(|err| TargetRuntimeError::new(TargetErrorKind::Execution, format!("invalid hex bytes: {err}")));
   }
   if s.is_empty() {
@@ -1257,7 +1257,7 @@ fn pact_to_runtime(
       ("string", PactValue::String(s)) => Ok(RuntimeValue::String(s.to_string())),
       ("Uint8Array", PactValue::String(s)) => {
         let stripped = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
-        let bytes = hex::decode(stripped).unwrap_or_else(|_| s.as_bytes().to_vec());
+        let bytes = decode_base16(stripped.as_bytes()).unwrap_or_else(|_| s.as_bytes().to_vec());
         Ok(RuntimeValue::Bytes(bytes))
       },
       _ => Err(TargetRuntimeError::new(
@@ -1328,7 +1328,7 @@ fn runtime_to_pact(rv: &RuntimeValue, desc: Option<&TypeDescriptor>) -> PactValu
       if let RuntimeValue::Object(map) = rv
         && let Some(RuntimeValue::Bytes(bytes)) = map.get("bytes")
       {
-        return PactValue::String(hex::encode(bytes).into());
+        return PactValue::String(encode_base16(bytes).into());
       }
     },
     Some(TypeDescriptor::Tuple { types })
@@ -1345,7 +1345,7 @@ fn runtime_to_pact(rv: &RuntimeValue, desc: Option<&TypeDescriptor>) -> PactValu
     RuntimeValue::Bool(b) => PactValue::Bool(*b),
     RuntimeValue::Int(n) => PactValue::Integer(int_from_i128(*n)),
     RuntimeValue::String(s) => PactValue::String(s.as_str().into()),
-    RuntimeValue::Bytes(b) => PactValue::String(hex::encode(b).into()),
+    RuntimeValue::Bytes(b) => PactValue::String(encode_base16(b).into()),
     RuntimeValue::Array(items) => match desc {
       Some(TypeDescriptor::Tuple { types }) => PactValue::List(
         items
@@ -1393,7 +1393,7 @@ fn ledger_value_to_pact(lv: &LedgerValue, storage: Option<&Storage>) -> PactValu
       let fields = entries.iter().map(|(k, v)| {
         let key_str = match k {
           RuntimeValue::String(s) => s.clone(),
-          RuntimeValue::Bytes(b) => hex::encode(b),
+          RuntimeValue::Bytes(b) => encode_base16(b),
           RuntimeValue::Int(n) => n.to_string(),
           RuntimeValue::Bool(b) => b.to_string(),
           other => other.to_string(),

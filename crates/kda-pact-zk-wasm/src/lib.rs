@@ -7,11 +7,9 @@
 //! user selects `Kadena ZK` or `Midnight`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use kda_pact_crypto::{encode_base16, encode_base64};
 use kda_pact_ir::{
   DefKind, LowerEnv, LowerError, LowerOptions, Module, ModuleData, SourceName, SourceText, Span, TopLevel, lower_with,
 };
@@ -195,14 +193,6 @@ fn collect_non_error_diagnostics(
     if diag.severity != DiagnosticSeverity::Error {
       out.push(diag.to_json());
     }
-  }
-  out
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-  let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-  for &byte in bytes {
-    let _ = write!(out, "{byte:02x}");
   }
   out
 }
@@ -417,7 +407,7 @@ pub fn compile_midnight(source: &str) -> Result<String, String> {
   let diagnostics = collect_non_error_diagnostics(&module, &meta, backend.profile(), &meta_diags);
   let output = MidnightCompileOutput {
     module_name: module.name.to_string(),
-    moon_ir_b64: BASE64_STANDARD.encode(cbor_bytes),
+    moon_ir_b64: encode_base64(cbor_bytes),
     contract_info,
     contract_manifest,
     stats,
@@ -489,7 +479,7 @@ pub fn compile_kadena_zk(source: &str) -> Result<String, String> {
       serde_json::from_str(&acir_json).map_err(|err| format!("failed to parse ACIR JSON for `{fn_name}`: {err}"))?;
     let r1cs = export_r1cs(&circuit).map_err(|err| format!("R1CS export failed for `{fn_name}`: {err}"))?;
     let vk_hash = VerifyingKeyBytes::from_bytes(vk_bytes).vk_hash();
-    let circuit_hash = hex_encode(&circuit.circuit_hash());
+    let circuit_hash = encode_base16(&circuit.circuit_hash());
 
     circuits.push(KadenaZkCircuitOutput {
       name: fn_name,
@@ -640,7 +630,7 @@ impl Groth16Prover {
     let bundle = prove(&self.r1cs, &witness, &self.keys.pk, &mut rng).map_err(|err| err.to_string())?;
 
     let out = ProveJsonOutput {
-      proof_b64: BASE64_STANDARD.encode(bundle.proof.as_bytes()),
+      proof_b64: encode_base64(bundle.proof.as_bytes()),
       pact_literal: bundle.proof_coords.to_pact_literal(),
       public_inputs: bundle.public_inputs,
     };
@@ -668,8 +658,7 @@ impl Groth16Prover {
 mod tests {
   use std::collections::BTreeMap;
 
-  use base64::Engine as _;
-  use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+  use kda_pact_crypto::decode_base64;
   use kda_pact_num::Integer;
   use kda_pact_zk_ir::{CircuitIr, FieldKind, Gate};
   use serde_json::Value as JsonValue;
@@ -799,7 +788,7 @@ mod tests {
     let Some(cbor_b64) = parsed["moon_ir_b64"].as_str() else {
       panic!("missing moon_ir_b64 string");
     };
-    let cbor_bytes = match BASE64_STANDARD.decode(cbor_b64) {
+    let cbor_bytes = match decode_base64(cbor_b64.as_bytes()) {
       Ok(bytes) => bytes,
       Err(err) => panic!("invalid base64 in moon_ir_b64: {err}"),
     };
@@ -902,7 +891,7 @@ mod tests {
     let Some(proof_b64) = proof_json["proof_b64"].as_str() else {
       panic!("missing proof_b64");
     };
-    let proof_bytes = match BASE64_STANDARD.decode(proof_b64) {
+    let proof_bytes = match decode_base64(proof_b64.as_bytes()) {
       Ok(bytes) => bytes,
       Err(err) => panic!("invalid base64 in proof_b64: {err}"),
     };

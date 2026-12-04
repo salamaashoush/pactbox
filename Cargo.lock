@@ -5515,7 +5515,6 @@ dependencies = [
 name = "kda-pact-repl-targets"
 version = "0.1.0"
 dependencies = [
- "hex",
  "kda-pact-crypto",
  "kda-pact-ir",
  "kda-pact-num",
@@ -5533,7 +5532,6 @@ dependencies = [
  "moonproof-runtime",
  "moonproof-runtime-ir",
  "moonproof-simulator",
- "serde_json",
 ]
 
 [[package]]
@@ -5594,7 +5592,6 @@ version = "0.1.0"
 dependencies = [
  "kda-pact-fmt",
  "kda-pact-ir",
- "kda-pact-num",
  "kda-pact-syntax",
  "kda-pact-typecheck",
  "kda-pact-value",
@@ -5606,8 +5603,8 @@ dependencies = [
 name = "kda-pact-target-midnight"
 version = "0.1.0"
 dependencies = [
- "hex",
  "indexmap",
+ "kda-pact-crypto",
  "kda-pact-fmt",
  "kda-pact-ir",
  "kda-pact-num",
@@ -5618,7 +5615,6 @@ dependencies = [
  "moonproof-runtime-ir",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -5728,7 +5724,6 @@ dependencies = [
  "ark-serialize",
  "ark-snark",
  "ark-std",
- "base64 0.22.1",
  "kda-pact-crypto",
  "kda-pact-db",
  "kda-pact-ir",
@@ -5750,7 +5745,7 @@ dependencies = [
 name = "kda-pact-zk-wasm"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "kda-pact-crypto",
  "kda-pact-ir",
  "kda-pact-num",
  "kda-pact-syntax",

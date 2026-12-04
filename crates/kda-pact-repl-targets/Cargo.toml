@@ -12,7 +12,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-hex = "0.4"
 kda-pact-crypto.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-num.workspace = true
@@ -30,7 +29,3 @@ moonproof-ledger.workspace = true
 moonproof-runtime.workspace = true
 moonproof-runtime-ir.workspace = true
 moonproof-simulator.workspace = true
-serde_json = "1"
-
-[dev-dependencies]
-kda-pact-crypto.workspace = true

@@ -12,8 +12,7 @@ use ark_relations::r1cs::{ConstraintSynthesizer, ConstraintSystemRef, LinearComb
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use ark_snark::SNARK;
 use ark_std::rand::{CryptoRng, RngCore};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use kda_pact_crypto::encode_base64url;
 use kda_pact_crypto::zk_verify::{
   Groth16Proof, Groth16VerifyingKey, ZkVerifyError, verify_groth16_bn254, vk_hash as compute_vk_hash,
 };
@@ -163,7 +162,7 @@ impl Groth16ProofBytes {
   /// Encodes the compressed proof bytes as unpadded base64url.
   #[must_use]
   pub fn to_base64url(&self) -> String {
-    URL_SAFE_NO_PAD.encode(&self.0)
+    encode_base64url(&self.0)
   }
 }
 
@@ -539,7 +538,7 @@ pub fn setup(r1cs: &R1csSystem, rng: &mut (impl RngCore + CryptoRng)) -> Result<
 /// Generates a real BN254 Groth16 proof for `r1cs` and `witness` using `pk`.
 ///
 /// Validates R1CS satisfaction before invoking `ark-groth16` and returns both
-/// canonical 128-byte compressed bytes (for [`verify_native`] / Chainweb Tier 2)
+/// canonical 128-byte compressed bytes (for [`verify_native`])
 /// and unpacked affine coordinates (for pure-Pact verifier contracts).
 ///
 /// # Errors
@@ -589,8 +588,7 @@ pub fn prove(
 }
 
 /// Verifies a compressed BN254 Groth16 proof directly through
-/// [`kda_pact_crypto::zk_verify::verify_groth16_bn254`], guaranteeing bit-for-bit
-/// parity between local native verification and Chainweb Tier 2 verification.
+/// [`kda_pact_crypto::zk_verify::verify_groth16_bn254`].
 ///
 /// # Errors
 ///

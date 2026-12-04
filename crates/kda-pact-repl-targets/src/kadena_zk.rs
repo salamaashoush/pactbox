@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, RwLock};
 
+use kda_pact_crypto::{decode_base16, encode_base16};
 use kda_pact_ir::{Def, LowerOptions, Module};
 use kda_pact_num::Integer;
 use kda_pact_repl::{
@@ -270,7 +271,7 @@ impl ReplTargetRuntime for KadenaZkRuntime {
             format!("R1CS export failed for `{}.{fn_name}`: {err}", module.name),
           )
         })?;
-        let circuit_hash = hex::encode(circuit.circuit_hash());
+        let circuit_hash = encode_base16(&circuit.circuit_hash());
         let return_is_bool = module_fn_returns_bool(module, &fn_name);
         if module.extended.circuits.contains_key(fn_name.as_str()) {
           needs_proxy = true;
@@ -621,7 +622,7 @@ fn pact_value_to_field_int(val: &PactValue, field_name: &str) -> Result<Integer,
     PactValue::String(s) => {
       let trimmed = s.trim();
       if let Some(hex_str) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
-        let bytes = hex::decode(hex_str).map_err(|err| {
+        let bytes = decode_base16(hex_str.as_bytes()).map_err(|err| {
           TargetRuntimeError::new(
             TargetErrorKind::Execution,
             format!("invalid hex field value for `{field_name}`: {err}"),

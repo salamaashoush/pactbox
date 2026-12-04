@@ -11,15 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kda_pact_crypto::POSEIDON_MAX_INPUTS;
 use kda_pact_num::Integer;
 use kda_pact_verify::ff_audit::{
   AuditError, AuditOutcome, FfConstraint, FfConstraintSystem, FfExpr, check_uniqueness, try_emit_uniqueness_smtlib,
 };
 use kda_pact_verify::smt::SolverKind;
 use kda_pact_zk_ir::{CircuitIr, FieldKind, Gate, WireId};
-
-/// Maximum Poseidon arity supported on BN254.
-const POSEIDON_MAX_INPUTS: usize = 8;
 
 /// Translates `circuit` into a finite-field constraint system suitable for
 /// Picus-style output uniqueness auditing via [`kda_pact_verify::ff_audit`].

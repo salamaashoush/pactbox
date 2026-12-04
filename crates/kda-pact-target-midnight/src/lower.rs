@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
+use kda_pact_crypto::{encode_base16, sha256};
 use kda_pact_ir::{
   Arg, Body, Builtin, CapMeta, ConstValue, Def, DefCap, DefConst, DefPact, DefSchema, DefTable, Defun, Expr, ExprId,
   ExtType, Form, Governance, IfDef, Interface, LedgerKind, Literal, ManagedMeta, Module, Name, NameKind, Span, Step,
@@ -23,7 +24,6 @@ use moonproof_runtime_ir::{
   Native, PrivacyClass, PrivacyMeta, RuntimeValue, SemanticTypeRole, SourceSpan, Statement, TypeDescriptor, Witness,
   WorkflowMeta, WorkflowStepMeta,
 };
-use sha2::{Digest, Sha256};
 
 use crate::vm::{
   block_time_op, caller_op, cell_read_op, cell_write_op, checkpoint_op, counter_decrement_op, counter_increment_op,
@@ -96,14 +96,12 @@ fn to_source_span(span: &Span, sources: &mut BTreeSet<String>) -> SourceSpan {
 
 /// Computes a deterministic SHA-256 hex digest of the module source or hash.
 fn compute_source_hash(module: &Module) -> String {
-  let mut hasher = Sha256::new();
-  if module.code.is_empty() {
-    hasher.update(module.name.to_string().as_bytes());
-    hasher.update(module.hash.0.0.as_ref());
+  let digest = if module.code.is_empty() {
+    sha256(&[module.name.to_string().as_bytes(), module.hash.0.0.as_ref()].concat())
   } else {
-    hasher.update(module.code.as_bytes());
-  }
-  hex::encode(hasher.finalize())
+    sha256(module.code.as_bytes())
+  };
+  encode_base16(&digest)
 }
 
 fn unwrap_defun_body(body: &Body) -> ExprId {
@@ -6651,9 +6649,9 @@ fn pad_bytes_n(bytes: &[u8], len: usize) -> Vec<u8> {
     out[..bytes.len()].copy_from_slice(bytes);
     out
   } else if len == 32 {
-    Sha256::digest(bytes).to_vec()
+    sha256(bytes).to_vec()
   } else {
-    let digest = Sha256::digest(bytes);
+    let digest = sha256(bytes);
     let mut out = vec![0_u8; len];
     let copy_len = len.min(digest.len());
     out[..copy_len].copy_from_slice(&digest[..copy_len]);
