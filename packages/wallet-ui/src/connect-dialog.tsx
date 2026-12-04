@@ -14,22 +14,10 @@ import { X } from "@barqjs/lucide/icons/x";
 import type { DetectedWallet, WalletKind, WalletRegistry } from "@pact-toolbox/wallet";
 
 import { walletStyles } from "./styles.ts";
-import type { WalletThemePresetName, WalletUiBranding, WalletUiTheme } from "./theme.ts";
+import type { WalletUiBranding } from "./theme.ts";
+import type { ConnectDialogProps } from "./types.ts";
 import { WalletBrandIcon } from "./wallet-icons.tsx";
 
-export interface ConnectDialogProps {
-  readonly registry: WalletRegistry;
-  readonly networkId: string;
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly onConnected?: (walletId: string) => void;
-  /** Optional pairing URI (e.g. from WalletConnect `onDisplayUri`) shown for scanning/copying. */
-  readonly pairingUri?: string | null;
-  /** Optional branding, copy, and per-wallet icon/description overrides. */
-  readonly branding?: WalletUiBranding;
-  /** Optional theme preset or custom token overrides (applied by `mountConnectDialog`). */
-  readonly theme?: WalletUiTheme | WalletThemePresetName;
-}
 
 const WALLET_DESCRIPTIONS: Readonly<Record<string, string>> = {
   playground: "Built-in Playground signer",

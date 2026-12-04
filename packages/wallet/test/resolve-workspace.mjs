@@ -22,7 +22,8 @@ const map = new Map([
   ["@pact-toolbox/wallet-magic", resolve(packagesDir, "wallet-magic/dist/index.js")],
   ["@pact-toolbox/wallet-dev", resolve(packagesDir, "wallet-dev/dist/index.js")],
   ["@pact-toolbox/dev-wallet", resolve(packagesDir, "dev-wallet/dist/index.js")],
-  ["@pact-toolbox/wallet-ui", resolve(packagesDir, "wallet-ui/dist/elements.js")],
+  ["@pact-toolbox/wallet-ui", resolve(packagesDir, "wallet-ui/dist/index.js")],
+  ["@pact-toolbox/wallet-ui/dev", resolve(packagesDir, "wallet-ui/dist/dev.js")],
   ["@pact-toolbox/react", resolve(packagesDir, "react/dist/index.js")],
 ]);
 

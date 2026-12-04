@@ -17,25 +17,10 @@ import type { Account, WalletRegistry } from "@pact-toolbox/wallet";
 
 import { ConnectDialog } from "./connect-dialog.tsx";
 import { walletStyles } from "./styles.ts";
-import type { WalletThemePresetName, WalletUiBranding, WalletUiTheme } from "./theme.ts";
+import type { WalletUiBranding } from "./theme.ts";
+import type { AccountPickerProps } from "./types.ts";
 import { AccountAvatar } from "./wallet-icons.tsx";
 
-export interface AccountPickerProps {
-  readonly registry: WalletRegistry;
-  readonly networkId: string;
-  /** Optional formatted balance string for the active account (e.g. `"1,000.00 KDA"`). */
-  readonly balance?: string;
-  /** Optional WalletConnect pairing URI passed through to `ConnectDialog`. */
-  readonly pairingUri?: string | null;
-  /** Optional controlled open state for the embedded `ConnectDialog`. */
-  readonly connectOpen?: boolean;
-  /** Called whenever the embedded `ConnectDialog` opens or closes. */
-  readonly onConnectOpenChange?: (open: boolean) => void;
-  /** Optional branding, copy, trigger style, and per-wallet overrides. */
-  readonly branding?: WalletUiBranding;
-  /** Optional theme preset or custom token overrides (applied by `mountAccountPicker`). */
-  readonly theme?: WalletUiTheme | WalletThemePresetName;
-}
 
 const short = (account: string): string =>
   account.length > 20 ? `${account.slice(0, 10)}…${account.slice(-6)}` : account;

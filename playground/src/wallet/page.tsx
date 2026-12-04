@@ -3,7 +3,7 @@
  * shadow root with signing approval and inline unlock prompts.
  */
 import { DevWallet } from "@pact-toolbox/dev-wallet";
-import { approveSigning, mountDevWallet, requestUnlock } from "@pact-toolbox/wallet-ui";
+import { approveSigning, mountDevWallet, requestUnlock } from "@pact-toolbox/wallet-ui/dev";
 
 const host = document.getElementById("root") ?? undefined;
 const wallet = new DevWallet();

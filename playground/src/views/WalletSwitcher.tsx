@@ -17,7 +17,7 @@ import {
   type StoredRecord,
 } from "@pact-toolbox/dev-wallet";
 import type { DevWalletConnection } from "@pact-toolbox/wallet-dev";
-import { FUND_AMOUNT } from "@pact-toolbox/wallet-ui";
+import { FUND_AMOUNT } from "@pact-toolbox/wallet-ui/dev";
 
 import type { ExternalWalletId, ExternalWalletSession } from "../pact/external-wallet.ts";
 import { shell } from "../shell.ts";

@@ -1,13 +1,20 @@
-// Builds `@pact-toolbox/wallet-ui` framework-agnostic Shadow DOM / Custom Elements
-// bundle into `packages/wallet-ui/dist` so React, Next.js, Rsbuild, and Vanilla apps
-// can import `@pact-toolbox/wallet-ui` or `@pact-toolbox/wallet-ui/elements` without
-// needing a Barq compiler.
+// Builds `@pact-toolbox/wallet-ui` into `packages/wallet-ui/dist` for apps
+// without a barq compiler: `index.js`, the connect dialog and account picker,
+// and `dev.js`, the development wallet panel and its dialogs. Each is one
+// self-contained module carrying its own stylesheet, so a production app that
+// never imports `./dev` holds none of the development wallet.
 
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const arg = (name) => {
+  const i = process.argv.indexOf(name);
+  return i < 0 ? undefined : process.argv[i + 1];
+};
+const tsc = arg("--tsc") ?? "tsc";
 const repoRoot = resolve(here, "../..");
 const playgroundNodeModules = join(repoRoot, "playground", "node_modules");
 
@@ -70,40 +77,57 @@ async function barqSafe() {
   });
 }
 
-await build({
-  configFile: false,
-  root: join(repoRoot, "playground"),
-  plugins: [...(await barqSafe()), resolveFromPlayground()],
-  build: {
-    outDir: dist,
-    emptyOutDir: true,
-    target: "es2022",
-    minify: true,
-    cssCodeSplit: false,
-    lib: {
-      entry: join(here, "src", "elements.ts"),
-      formats: ["es"],
-      fileName: () => "elements.js",
-      cssFileName: "styles",
+for (const entry of ["index", "dev"]) {
+  await build({
+    configFile: false,
+    root: join(repoRoot, "playground"),
+    plugins: [...(await barqSafe()), resolveFromPlayground()],
+    build: {
+      outDir: dist,
+      emptyOutDir: false,
+      target: "es2022",
+      minify: true,
+      cssCodeSplit: false,
+      lib: {
+        entry: join(here, "src", `${entry}.ts`),
+        formats: ["es"],
+        fileName: () => `${entry}.js`,
+        cssFileName: entry,
+      },
+      rollupOptions: {
+        external: ["@pact-toolbox/dev-wallet", "@pact-toolbox/wallet"],
+      },
     },
-    rollupOptions: {
-      external: ["@pact-toolbox/dev-wallet", "@pact-toolbox/wallet"],
-    },
-  },
-});
+  });
+  // The compiled stylesheet replaces the `__PACT_WALLET_UI_CSS__` identifier
+  // `shadow.tsx` reads, so each module styles its own shadow roots.
+  const js = join(dist, `${entry}.js`);
+  const css = join(dist, `${entry}.css`);
+  writeFileSync(js, readFileSync(js, "utf8").replaceAll("__PACT_WALLET_UI_CSS__", JSON.stringify(readFileSync(css, "utf8"))));
+  rmSync(css);
+}
 
-// Embed the compiled CSS inside elements.js so Shadow DOM mounts are 100%
-// self-contained in React, Next.js, Rsbuild, and Vanilla apps with zero CSS setup.
-const compiledCss = readFileSync(join(dist, "styles.css"), "utf8");
-const elementsPath = join(dist, "elements.js");
-const elementsJs = readFileSync(elementsPath, "utf8");
-writeFileSync(
-  elementsPath,
-  `globalThis.__PACT_WALLET_UI_CSS__ = ${JSON.stringify(compiledCss)};\n${elementsJs}`,
+execFileSync(
+  tsc,
+  [
+    "-p",
+    join(here, "tsconfig.json"),
+    "--noEmit",
+    "false",
+    "--declaration",
+    "--emitDeclarationOnly",
+    "--outDir",
+    dist,
+    "--rootDir",
+    join(here, "src"),
+  ],
+  { stdio: "inherit" },
 );
-
-const dts = readFileSync(join(here, "types", "elements.d.ts"), "utf8");
-writeFileSync(join(dist, "elements.d.ts"), dts);
+// The sources import each other as `.ts` and `.tsx`; the declarations sit beside `.js`.
+for (const file of readdirSync(dist).filter((f) => f.endsWith(".d.ts"))) {
+  const path = join(dist, file);
+  writeFileSync(path, readFileSync(path, "utf8").replace(/(from "\.\/[^"]+)\.tsx?"/g, '$1.js"'));
+}
 
 writeFileSync(
   join(dist, "package.json"),
@@ -111,14 +135,13 @@ writeFileSync(
     {
       name: "@pact-toolbox/wallet-ui",
       description:
-        "Framework-agnostic Kadena wallet UI (connect dialog, account picker, signing approval, and dev wallet panel) in an isolated shadow root",
+        "Kadena wallet UI in an isolated shadow root: the connect dialog and account picker, and under ./dev the development wallet panel",
       version,
       type: "module",
       license: "BSD-3-Clause",
       exports: {
-        ".": { types: "./elements.d.ts", default: "./elements.js" },
-        "./elements": { types: "./elements.d.ts", default: "./elements.js" },
-        "./styles.css": "./styles.css",
+        ".": { types: "./index.d.ts", default: "./index.js" },
+        "./dev": { types: "./dev.d.ts", default: "./dev.js" },
       },
       dependencies: {
         "@pact-toolbox/dev-wallet": `^${version}`,

@@ -228,7 +228,7 @@ async function ensureWalletUiBlobUrl(): Promise<string> {
   if (walletUiBlobUrlPromise === undefined) {
     walletUiBlobUrlPromise = (async () => {
       await ensureEsbuild();
-      const mod = await import("../../../packages/wallet-ui/dist/elements.js?raw");
+      const mod = await import("../../../packages/wallet-ui/dist/index.js?raw");
       const source = mod.default;
       const result = await esbuild.build({
         stdin: {
@@ -367,7 +367,7 @@ export async function bundleWorkspaceApp(files: Files, entry: string): Promise<B
         }));
 
         build.onResolve({ filter: /.*/ }, async (args) => {
-          if (args.path === "@pact-toolbox/wallet-ui" || args.path === "@pact-toolbox/wallet-ui/elements") {
+          if (args.path === "@pact-toolbox/wallet-ui") {
             const url = await ensureWalletUiBlobUrl();
             return { path: url, external: true };
           }

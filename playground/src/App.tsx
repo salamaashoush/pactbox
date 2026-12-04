@@ -182,7 +182,7 @@ import {
   approveSigning,
   requestConnection,
   requestUnlock,
-} from "@pact-toolbox/wallet-ui";
+} from "@pact-toolbox/wallet-ui/dev";
 import {
   type ExternalWalletId,
   type ExternalWalletSession,
