@@ -80,6 +80,25 @@ Tooling, plans in `project-and-deploy.md`, `packages-design.md`:
 - Playground phases 1 to 5 (`6e6dfa1`, `c8269cf`, `8db9d7a`), design in
   `../../playground/DESIGN.md`.
 
+Cleanup (2026-12-04), plans in `multi-target.md` and
+`js-audit-2026-12.md`:
+
+- Multi-target audit and cleanup round one (`a77db39` to `34011e5`):
+  Poseidon parameters from `kda-pact-crypto`, one static check, one home
+  for target directives, recursion refused on every target, Pact 5
+  sessions left alone, and the plan with its owners in `CLAUDE.md`.
+- The Groth16 verifier plugin hardened and moved off `development`
+  (`88c857b`, `3a7df1a`), then removed with `development-zk` and
+  `ZK_COMMITMENT` SPV (`646da38`): ZK verification is the plain-Pact
+  verifier over Pact 5's BN254 natives (`chainweb.md`, "Decisions").
+- Dependency hygiene: moonproof from crates.io and fewer duplicates
+  (`42f09f7`), `just deps-check` (`f22ed34`) run in CI (`11cef10`), and
+  the target crates hashing and encoding through `kda-pact-crypto`
+  (`480e788`).
+- JS layer audit (`9f86600` to `5a5a6e7`): its high findings fixed but
+  one, quicksign and balances read through Rust, aliases gone, and the
+  react and wallet-ui suites in `just wallets-check` (`11cef10`).
+
 ## Last round (2026-11-27), committed
 
 - JS runtime pair `@pact-toolbox/node` and `@pact-toolbox/wasm`
@@ -195,8 +214,7 @@ Next (estimates in `multi-target.md`):
 
 1. Your decisions in `multi-target.md`: what may reach L1, `pact check`
    auto-detection, whether recursion stays.
-2. Dependency switches with agent C: `kda-pact-crypto` for SHA-256, hex
-   and base64 in the target crates.
+2. `kda-pact-repl` as `kda-pact-zk-wasm`'s one static pipeline.
 3. Front-end consolidation: one lowering entry for REPL runtimes and the
    browser (with type checking), one target check step, extended-syntax
    detection and string quoting in `kda-pact-syntax` (two days).
@@ -216,6 +234,9 @@ in order: split `wallet-ui` into production and `./dev` entries, move the
 playground's remote calls onto `createClient`, drop its TypeScript
 quicksign codec, then decisions 2 to 4 (dev wallet transports, arc
 migration of the explorer and wallet-ui, real bundler builds in CI).
+CI cannot build `wallet-ui` yet: `wallets-check` now runs its suite and
+React's, and the build reads Vite and barq from
+`playground/node_modules`, which CI does not install.
 
 ## Remaining (external / operator-gated)
 
