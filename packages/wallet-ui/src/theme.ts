@@ -1,4 +1,5 @@
 import { arcThemeCss } from "@barqjs/arc/theme";
+import { findTheme, neutralTheme } from "@barqjs/arc";
 
 export type WalletThemePresetName =
   | "default"
@@ -284,8 +285,9 @@ export function buildWalletThemeCss(
     lightTokens["font-mono"] = monoFontFamily;
   }
 
-  const resolvedBase = VALID_BASES.has(theme.base) ? theme.base : "neutral";
-  const resolvedAccent = VALID_ACCENTS.has(theme.accent) ? theme.accent : undefined;
+  // Named by the caller at run time, so every theme is bundled here.
+  const resolvedBase = (VALID_BASES.has(theme.base) ? findTheme(theme.base) : undefined) ?? neutralTheme;
+  const resolvedAccent = VALID_ACCENTS.has(theme.accent) ? findTheme(theme.accent) : undefined;
 
   const baseCss = arcThemeCss({
     base: resolvedBase,
