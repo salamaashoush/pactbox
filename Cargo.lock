@@ -6905,7 +6905,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-contracts"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -6942,7 +6942,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-indexer-client"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -6965,7 +6965,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-keystore"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "aes-gcm",
  "apple-native-keyring-store",
@@ -6988,21 +6988,21 @@ dependencies = [
 
 [[package]]
 name = "moonproof-ledger"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "getrandom 0.4.3",
  "midnight-base-crypto",
- "midnight-circuits 7.3.0",
+ "midnight-circuits 6.3.0",
  "midnight-coin-structure",
- "midnight-curves 0.3.1",
+ "midnight-curves 0.2.1",
  "midnight-ledger-v9",
  "midnight-onchain-runtime",
- "midnight-proofs 0.8.3",
+ "midnight-proofs 0.7.3",
  "midnight-serialize",
  "midnight-storage",
  "midnight-transient-crypto 2.2.0",
  "midnight-transient-crypto 3.1.0",
- "midnight-zk-stdlib 2.4.0",
+ "midnight-zk-stdlib 1.3.0",
  "midnight-zkir 2.2.0",
  "midnight-zkir 3.2.1",
  "midnight-zswap",
@@ -7011,7 +7011,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-macros"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -7021,7 +7021,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-node-client"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "futures",
@@ -7036,7 +7036,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-privacy-audit"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "moonproof-runtime-ir",
  "serde",
@@ -7045,7 +7045,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-prover"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "hex",
@@ -7066,7 +7066,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-runtime"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "ethnum",
@@ -7089,7 +7089,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-runtime-ir"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "ethnum",
  "hex",
@@ -7101,7 +7101,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-simulator"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "chrono",
  "hex",
@@ -7115,11 +7115,12 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
 name = "moonproof-utils"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "futures-util",
  "gloo-timers",
@@ -7133,7 +7134,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-wallet"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -7167,7 +7168,7 @@ dependencies = [
 
 [[package]]
 name = "moonproof-zkir-compiler"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "ethnum",
  "hex",
