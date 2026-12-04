@@ -97,6 +97,8 @@ describe("values", () => {
   test("times keep microseconds", () => {
     assert.equal(rt.time(new Date(Date.UTC(2024, 0, 1, 0, 0, 0, 123))), "2024-01-01T00:00:00.123000Z");
     assert.equal(rt.time(new Date(Date.UTC(2024, 0, 1))), "2024-01-01T00:00:00Z");
+    assert.equal(rt.time("2024-01-01T00:00:00.123456Z"), "2024-01-01T00:00:00.123456Z");
+    assert.throws(() => rt.decimal("1e5"), rt.ValueError);
   });
 
   test("decimal and time reject invalid inputs with ValueError", () => {

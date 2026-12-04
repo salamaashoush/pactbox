@@ -17,7 +17,7 @@ use kda_pact_value::json::Json;
 use kda_pact_value::{DefPactId, Field, ModuleName, Object, PactValue, QualifiedName, Text, Type};
 
 use crate::js::{BindingError, ErrorTag, Js, Result};
-use crate::values::{decimal, from_js, to_js, untyped};
+use crate::values::{decimal, from_js, time_from_iso, to_js, untyped};
 
 /// Chainweb's longest TTL, two days.
 const MAX_TTL: u64 = 172_800;
@@ -740,6 +740,22 @@ pub fn public_key(secret: &Js) -> Result<Js> {
   Ok(Js::String(encode_base16(&ed25519_public_key(&secret_key(
     secret.text("secret")?,
   )?))))
+}
+
+/// # Errors
+///
+/// Text that is not a Pact decimal.
+pub fn pact_decimal(text: &Js) -> Result<Js> {
+  let text = text.text("decimal")?;
+  decimal(text, "decimal")?;
+  Ok(Js::string(text.trim()))
+}
+
+/// # Errors
+///
+/// Text that is not a time in ISO-8601 UTC.
+pub fn pact_time(text: &Js) -> Result<Js> {
+  Ok(Js::String(time_from_iso(text.text("time")?, "time")?))
 }
 
 /// # Errors

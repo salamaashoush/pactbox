@@ -348,6 +348,12 @@ export declare function publicKey(secret: string): string;
 /** Pact's hash of a text: unpadded base64url Blake2b-256. */
 export declare function hash(text: string): string;
 
+/** A decimal's text, checked as Pact reads it. */
+export declare function decimal(text: string): string;
+
+/** A time in Pact's text, from Pact's text or `Date#toISOString`. */
+export declare function time(text: string): string;
+
 /**
  * The wait in milliseconds before poll `attempt`, or `null` past the
  * deadline.

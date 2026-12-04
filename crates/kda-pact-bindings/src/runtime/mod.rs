@@ -9,8 +9,8 @@ mod node;
 pub use accounts::AccountFlow;
 pub use command::{
   add_signatures, build_command, combine_sigs, constants, decode_payload, hash, is_signed, keygen, match_events,
-  module_ref, poll_wait, public_key, quicksign_request, quicksign_response, read_sig_data, resolve_ref, retype,
-  service_url, sig_data, sign_with_key,
+  module_ref, pact_decimal, pact_time, poll_wait, public_key, quicksign_request, quicksign_response, read_sig_data,
+  resolve_ref, retype, service_url, sig_data, sign_with_key,
 };
 pub use node::{ClientCall, NodeClient};
 
@@ -68,6 +68,10 @@ macro_rules! for_each_runtime {
         public_key "publicKey" (secret "string") -> "string";
         /// Pact's hash of a text: unpadded base64url Blake2b-256.
         hash "hash" (text "string") -> "string";
+        /// A decimal's text, checked as Pact reads it.
+        pact_decimal "decimal" (text "string") -> "string";
+        /// A time in Pact's text, from Pact's text or `Date#toISOString`.
+        pact_time "time" (text "string") -> "string";
         /// The wait in milliseconds before poll `attempt`, or `null` past the
         /// deadline.
         poll_wait "pollWait" (attempt "number", now_ms "number", deadline_ms "number | null", local "boolean") -> "number | null";

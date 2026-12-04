@@ -207,6 +207,16 @@ pub(crate) fn time(text: &str, path: &str) -> Result<Time> {
     })
 }
 
+/// A time from Pact's text or JavaScript's `Date#toISOString`, as Pact
+/// writes it: whole seconds, or microseconds.
+pub(crate) fn time_from_iso(text: &str, path: &str) -> Result<String> {
+  Time::parse("%Y-%m-%dT%H:%M:%S%QZ", text).map(time_text).ok_or_else(|| {
+    BindingError::value(format!(
+      "{path}: {text:?} is not a time such as 2024-01-01T00:00:00.123456Z"
+    ))
+  })
+}
+
 pub(crate) fn time_text(t: Time) -> String {
   if t.posix_micros() % 1_000_000 == 0 {
     t.format(ISO_FORMAT)
