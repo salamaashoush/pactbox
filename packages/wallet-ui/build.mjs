@@ -99,11 +99,13 @@ for (const entry of ["index", "dev"]) {
       },
     },
   });
-  // The compiled stylesheet replaces the `__PACT_WALLET_UI_CSS__` identifier
-  // `shadow.tsx` reads, so each module styles its own shadow roots.
+  // The compiled stylesheet becomes the `__PACT_WALLET_UI_CSS__` constant
+  // `shadow.tsx` reads, so each module styles its own shadow roots. Declared
+  // once rather than substituted, since the identifier appears more than once
+  // and each substitution would carry the whole stylesheet again.
   const js = join(dist, `${entry}.js`);
   const css = join(dist, `${entry}.css`);
-  writeFileSync(js, readFileSync(js, "utf8").replaceAll("__PACT_WALLET_UI_CSS__", JSON.stringify(readFileSync(css, "utf8"))));
+  writeFileSync(js, `const __PACT_WALLET_UI_CSS__ = ${JSON.stringify(readFileSync(css, "utf8"))};\n${readFileSync(js, "utf8")}`);
   rmSync(css);
 }
 

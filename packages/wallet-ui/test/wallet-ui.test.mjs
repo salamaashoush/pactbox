@@ -16,6 +16,17 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
     }
   });
 
+  it("carries its stylesheet once per module", () => {
+    for (const file of ["index.js", "dev.js"]) {
+      const source = readFileSync(join(distDir, file), "utf8");
+      const declared = /^const __PACT_WALLET_UI_CSS__ = ("(?:[^"\\]|\\.)*");/.exec(source);
+      assert.ok(declared, `${file} declares its stylesheet first`);
+      const sheet = declared[1];
+      assert.ok(sheet.length > 10_000, `${file}'s stylesheet is the compiled one`);
+      assert.equal(source.indexOf(sheet, declared[0].length), -1, `${file} holds its stylesheet twice`);
+    }
+  });
+
   it("exports the Shadow DOM mounters and Custom Elements registrar from the production entry", async () => {
     const mod = await import("@pact-toolbox/wallet-ui");
     assert.equal(typeof mod.mountConnectDialog, "function");
