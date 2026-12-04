@@ -15,7 +15,6 @@ import {
   type DevWallet,
   type HeldKey,
   type StoredRecord,
-  TESTNET,
 } from "@pact-toolbox/dev-wallet";
 import type { BridgeConnection } from "@pact-toolbox/wallet-dev";
 import { FUND_AMOUNT } from "@pact-toolbox/wallet-ui";
@@ -127,7 +126,7 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
   );
   const [held, setHeld] = createSignal<readonly HeldKey[]>(props.wallet.held);
   const [records, setRecords] = createSignal<readonly StoredRecord[]>([]);
-  const [testnetOn, setTestnetOn] = createSignal<boolean>(props.wallet.testnet);
+  const [allowedRevision, setAllowedRevision] = createSignal(0);
   const [connectingExt, setConnectingExt] = createSignal<ExternalWalletId | null>(null);
   const [balances, setBalances] = createSignal<
     ReadonlyMap<string, (string | null)[]>
@@ -140,7 +139,7 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
 
   async function reread(): Promise<void> {
     setHeld(props.wallet.held);
-    setTestnetOn(props.wallet.testnet);
+    setAllowedRevision((n) => n + 1);
     setRecords(await props.wallet.records());
   }
 
@@ -269,7 +268,11 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
 
   const anyUnlockedKey = () => rows().some((r) => !r.dev && !r.external && r.open);
   const isMainnet = () => props.networkId === "mainnet01";
-  const isTestnet = () => props.networkId === TESTNET;
+  const isPublicNetwork = () => !isMainnet() && props.networkId !== props.wallet.localNetwork;
+  const networkOn = () => {
+    allowedRevision();
+    return props.wallet.isNetworkAllowed(props.networkId);
+  };
 
   async function handleConnectExternal(id: ExternalWalletId): Promise<void> {
     if (!props.onConnectExternal || connectingExt() !== null) return;
@@ -285,25 +288,26 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
     }
   }
 
-  async function toggleTestnetSigning(): Promise<void> {
-    const next = !testnetOn();
+  async function toggleNetworkSigning(): Promise<void> {
+    const networkId = props.networkId;
+    const next = !networkOn();
     if (next) {
       const ok = await confirm({
-        title: `Enable signing for ${TESTNET}?`,
-        description: `Only sealed keys you create or import can sign on ${TESTNET}. Local development accounts never sign on public networks, and mainnet01 is always blocked.`,
-        confirmLabel: "Enable testnet signing",
+        title: `Enable signing for ${networkId}?`,
+        description: `Only sealed keys you create or import can sign on ${networkId}. Local development accounts never sign on other networks, and mainnet01 is always blocked.`,
+        confirmLabel: `Enable ${networkId} signing`,
         cancelLabel: "Cancel",
         tone: "danger",
       });
       if (!ok) return;
     }
     try {
-      await props.wallet.setTestnet(next);
+      await props.wallet.allowNetwork(networkId, next);
       toast.success(
-        next ? `Dev Wallet signing enabled for ${TESTNET}` : `Dev Wallet signing disabled for ${TESTNET}`,
+        next ? `Dev Wallet signing enabled for ${networkId}` : `Dev Wallet signing disabled for ${networkId}`,
       );
     } catch (error) {
-      toast.error("Could not update testnet signing", {
+      toast.error(`Could not update ${networkId} signing`, {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -483,27 +487,27 @@ export function WalletSwitcher(props: WalletSwitcherProps) {
             </div>
           </Show>
 
-          <Show when={isTestnet()}>
+          <Show when={isPublicNetwork()}>
             <div class={shell.popoverSection}>
-              <span class={shell.popoverLabel}>Testnet signing</span>
+              <span class={shell.popoverLabel}>Network signing</span>
               <button
                 type="button"
-                class={testnetOn() ? `${shell.optionRow} ${shell.optionRowActive}` : shell.optionRow}
-                onClick={() => void toggleTestnetSigning()}
+                class={networkOn() ? `${shell.optionRow} ${shell.optionRowActive}` : shell.optionRow}
+                onClick={() => void toggleNetworkSigning()}
               >
                 <span class={shell.optionMain}>
                   <span
-                    class={testnetOn() ? `${shell.dot} ${shell.dotLocal}` : `${shell.dot} ${shell.dotTestnet}`}
+                    class={networkOn() ? `${shell.dot} ${shell.dotLocal}` : `${shell.dot} ${shell.dotTestnet}`}
                     aria-hidden="true"
                   />
                   <span class={shell.optionText}>
-                    <span class={shell.optionTitle}>Dev Wallet on {TESTNET}</span>
+                    <span class={shell.optionTitle}>Dev Wallet on {props.networkId}</span>
                     <span class={shell.optionDesc}>
-                      {testnetOn() ? "Enabled for your sealed keys" : "Off — click to enable signing"}
+                      {networkOn() ? "Enabled for your sealed keys" : "Off — click to enable signing"}
                     </span>
                   </span>
                 </span>
-                <span class={shell.optionTag}>{testnetOn() ? "On" : "Off"}</span>
+                <span class={shell.optionTag}>{networkOn() ? "On" : "Off"}</span>
               </button>
             </div>
           </Show>

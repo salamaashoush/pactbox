@@ -2404,10 +2404,6 @@ function Playground() {
     clearRemoteCache();
     surfaces.clear();
     const nextNetId = next.kind === "local" ? "development" : next.id;
-    // Enable DevWallet signing automatically for custom non-mainnet devnet IDs.
-    if (next.kind === "custom" && nextNetId && nextNetId !== "development" && nextNetId !== "mainnet01") {
-      void wallet.allowNetwork(nextNetId, true).catch(() => {});
-    }
     // Clear external wallet session if it belonged to a different network.
     const prevExt = untrack(externalWallet);
     if (prevExt !== null && prevExt.networkId !== nextNetId) {
