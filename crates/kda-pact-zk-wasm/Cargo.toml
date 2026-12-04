@@ -1,6 +1,6 @@
 [package]
 name = "kda-pact-zk-wasm"
-description = "Isolated lazy-loaded browser WASM module for Kadena BN254 Groth16 proving, SMT uniqueness audit export, and Midnight IR v3 compilation"
+description = "Isolated lazy-loaded browser WASM module for Kadena BN254 Groth16 proving, SMT uniqueness audit export, and Midnight MoonIr compilation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

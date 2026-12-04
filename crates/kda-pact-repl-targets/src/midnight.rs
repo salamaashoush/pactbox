@@ -1,7 +1,7 @@
 //! Midnight Network target runtime (`--target midnight`), powered directly by
 //! [`moonproof_simulator::SimWorld`].
 //!
-//! Compiles extended Pact 5 modules directly into Moonproof IR v3 (`MoonIr`),
+//! Compiles extended Pact 5 modules directly into `MoonIr`,
 //! executes real multi-contract call trees on `MoonVM` with atomic snapshots and
 //! rollbacks, runs live Ledger 9 ZKIR v3.2 transcript verification
 //! (`IrSource::check`) when `--verify-zkir` / `(env-zk-verify true)` is enabled,
@@ -25,16 +25,16 @@ use kda_pact_target_midnight::sanitize_ident;
 use kda_pact_value::{Field, FullyQualifiedName, Guard, ModuleName, Object, PactValue};
 use kda_pact_vm::{ChainData, Machine};
 use moonproof_contracts::types::CoinPublicKey;
+use moonproof_ir::ir::{Argument, Storage, TypeDescriptor};
+use moonproof_ir::{MoonIr, RuntimeValue, to_cbor_vec};
 use moonproof_ledger::base_crypto::hash::{HashOutput, PersistentHashWriter};
 use moonproof_ledger::base_crypto::repr::BinaryHashRepr;
 use moonproof_ledger::base_crypto::time::Timestamp;
 use moonproof_ledger::coin_structure::contract::ContractAddress;
-use moonproof_runtime::contract_address_to_hex;
-use moonproof_runtime_ir::ir::{Argument, Storage, TypeDescriptor};
-use moonproof_runtime_ir::{MoonIr, RuntimeValue, to_cbor_vec};
 use moonproof_simulator::{
   DynamicWitnesses, LedgerValue, Severity, SimWorld, WorldSnapshot, ZkirVerifier, audit_contract,
 };
+use moonproof_vm::contract_address_to_hex;
 
 use crate::SharedTargetCache;
 use crate::lower_util::{check_pact_file, int_from_i128, int_from_u64, int_from_usize};
@@ -543,7 +543,7 @@ impl ReplTargetRuntime for MidnightRuntime {
       let Some(circuit) = loaded.ir.circuits.iter().find(|c| c.exported && c.name == circuit_name) else {
         return Some(Err(TargetRuntimeError::new(
           TargetErrorKind::Execution,
-          format!("exported circuit `{}.{}` not found in MoonIR", fqn.module, fqn.name),
+          format!("exported circuit `{}.{}` not found in MoonIr", fqn.module, fqn.name),
         )));
       };
       (
@@ -1116,7 +1116,7 @@ fn pact_contract_to_runtime(
 fn pact_struct_to_runtime(
   pv: &PactValue,
   name: &str,
-  elements: &[moonproof_runtime_ir::ir::StructField],
+  elements: &[moonproof_ir::ir::StructField],
   modules: &BTreeMap<ModuleName, MidnightLoadedModule>,
 ) -> Result<RuntimeValue, TargetRuntimeError> {
   let PactValue::Object(obj) = pv else {

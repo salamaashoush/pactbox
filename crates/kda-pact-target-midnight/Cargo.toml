@@ -1,6 +1,6 @@
 [package]
 name = "kda-pact-target-midnight"
-description = "Direct Pact 5 to Moonproof IR v3 backend for Midnight Network"
+description = "Direct Pact 5 to MoonIr backend for Midnight Network"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,7 @@ kda-pact-ir.workspace = true
 kda-pact-num.workspace = true
 kda-pact-target.workspace = true
 kda-pact-value.workspace = true
-moonproof-runtime-ir.workspace = true
+moonproof-ir.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

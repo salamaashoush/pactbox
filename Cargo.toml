@@ -105,11 +105,11 @@ kda-pact-verify = { path = "crates/kda-pact-verify" }
 kda-pact-vm = { path = "crates/kda-pact-vm" }
 kda-pact-zk-ir = { path = "crates/kda-pact-zk-ir" }
 kda-pact-zk-kadena = { path = "crates/kda-pact-zk-kadena" }
-moonproof-contracts = "0.2.2"
-moonproof-ledger = "0.2.2"
-moonproof-runtime = "0.2.2"
-moonproof-runtime-ir = { version = "0.2.2", default-features = false }
-moonproof-simulator = "0.2.2"
+moonproof-contracts = { path = "../moonproof/crates/contracts" }
+moonproof-ir = { path = "../moonproof/crates/ir", default-features = false }
+moonproof-ledger = { path = "../moonproof/crates/ledger" }
+moonproof-simulator = { path = "../moonproof/crates/simulator" }
+moonproof-vm = { path = "../moonproof/crates/vm" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

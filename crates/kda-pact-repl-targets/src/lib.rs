@@ -17,7 +17,7 @@ use kda_pact_repl::{LoadAction, ReplTargetFactory, ReplTargetRuntime, TargetRunt
 use kda_pact_target::TargetId;
 use kda_pact_vm::Machine;
 use kda_pact_zk_kadena::Groth16Keys;
-use moonproof_runtime_ir::MoonIr;
+use moonproof_ir::MoonIr;
 use moonproof_simulator::ZkirVerifier;
 
 pub use kadena_l1::KadenaL1Runtime;

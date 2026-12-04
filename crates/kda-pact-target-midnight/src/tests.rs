@@ -16,8 +16,8 @@ use kda_pact_target::{
 };
 use kda_pact_typecheck::{ModuleSource, check_module};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
-use moonproof_runtime_ir::ir::{IntLit, StateValue, Storage};
-use moonproof_runtime_ir::{
+use moonproof_ir::ir::{IntLit, StateValue, Storage};
+use moonproof_ir::{
   AdtOpInvocation, CapabilityKind, Expression, FieldRole, FrontendLanguage, GovernanceSpec, MoonIr, PrivacyClass,
   RuntimeValue, Statement, TypeDescriptor, VmInstr, from_cbor_slice, to_cbor_vec,
 };
@@ -603,7 +603,7 @@ fn assert_private_vote_privacy_and_caps(ir: &MoonIr) {
 }
 
 #[test]
-fn compiles_private_vote_contract_to_canonical_moonproof_ir_v3() {
+fn compiles_private_vote_contract_to_moon_ir() {
   let src = r#"
     (module private-vote GOVERNANCE
       @model [

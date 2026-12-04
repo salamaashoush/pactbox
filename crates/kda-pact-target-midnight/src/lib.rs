@@ -1,12 +1,12 @@
-//! Direct Pact 5 to Moonproof IR v3 backend for Midnight Network.
+//! Direct Pact 5 to `MoonIr` backend for Midnight Network.
 //!
 //! Compiles Pact 5 modules directly into the canonical single-source-of-truth
 //! zero-JS Moonproof/Midnight bundle format:
-//! - `managed/<module>/compiler/contract.mpir` (Moonproof IR schema v3)
+//! - `managed/<module>/compiler/contract.mpir` (`MoonIr` as CBOR)
 //! - `managed/<module>/compiler/contract-info.json`
 //! - `managed/<module>/compiler/contract-manifest.json` (manifest v1, SHA-256)
 //!
-//! Downstream Moonproof tooling (`moonproof-runtime`, `moonproof-zkir-compiler`,
+//! Downstream Moonproof tooling (`moonproof-vm`, `moonproof-zkir-compiler`,
 //! `moonproof-privacy-audit`, `moonproof-simulator`, and `moonproof-codegen`)
 //! consumes `contract.mpir` directly to execute, prove, audit, and generate
 //! typed SDK bindings.

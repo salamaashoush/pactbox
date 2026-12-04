@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use kda_pact_crypto::{encode_base16, sha256};
-use moonproof_runtime_ir::{Argument, LedgerField, MoonIr, TypeDescriptor};
+use moonproof_ir::{Argument, LedgerField, MoonIr, TypeDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 

@@ -1,4 +1,4 @@
-//! Pact 5 [`Module`] + [`ModuleMeta`] to Moonproof IR v3 ([`MoonIr`]) lowerer.
+//! Pact 5 [`Module`] + [`ModuleMeta`] to [`MoonIr`] lowerer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,10 +14,10 @@ use kda_pact_target::{
   TableRole, TargetDiagnostic, TargetId, TargetItem, ZkFnMeta, check_target, is_zk_module, midnight_profile,
 };
 use kda_pact_value::{ModuleName, PactValue, PrimType, Schema, Type};
-use moonproof_runtime_ir::ir::{
+use moonproof_ir::ir::{
   BindingTarget, ContractCircuitSig, FieldType, IntLit, StateValue, Storage, StructField, TupleItem,
 };
-use moonproof_runtime_ir::{
+use moonproof_ir::{
   Argument, CapabilitiesMeta, CapabilityDef, CapabilityKind, CircuitBody, CircuitBoundsMeta, CircuitCapUsage,
   Constructor, DebugInfo, Expression, FieldRole, FrontendLanguage, FrontendMeta, GovernanceSpec, LedgerField, MoonIr,
   Native, PrivacyClass, PrivacyMeta, RuntimeValue, SemanticTypeRole, SourceSpan, Statement, TypeDescriptor, Witness,
@@ -346,7 +346,7 @@ fn expr_has_side_effects(expr: &Expression) -> bool {
 }
 
 /// Lowers a validated Pact 5 [`Module`] and its parsed [`ModuleMeta`] directly
-/// into a Moonproof IR schema v3 [`MoonIr`].
+/// into a [`MoonIr`].
 ///
 /// Runs [`check_target`] against [`midnight_profile`] before lowering, and rejects unsupported Pact builtins,
 /// control forms (`try`, `create-user-guard`), ungranted `require-capability`,
@@ -358,21 +358,21 @@ fn expr_has_side_effects(expr: &Expression) -> bool {
 /// Returns one or more [`TargetDiagnostic`]s if the module violates Midnight
 /// target constraints, leaks private witness data without an explicit
 /// `(zk.disclose ...)`, or uses features that cannot be soundly lowered to
-/// Moonproof IR v3.
+/// [`MoonIr`].
 pub fn lower_to_moon_ir(module: &Module, meta: &ModuleMeta) -> Result<MoonIr, Vec<TargetDiagnostic>> {
   lower_to_moon_ir_with_interfaces(module, meta, &[])
 }
 
 /// Lowers a validated Pact 5 [`Module`], its parsed [`ModuleMeta`], and any
 /// resolved Pact [`Interface`] definitions referenced via `ModRef` (`module{iface}`)
-/// directly into a Moonproof IR schema v3 [`MoonIr`].
+/// directly into a [`MoonIr`].
 ///
 /// # Errors
 ///
 /// Returns one or more [`TargetDiagnostic`]s if the module violates Midnight
 /// target constraints, leaks private witness data without an explicit
 /// `(zk.disclose ...)`, or uses features that cannot be soundly lowered to
-/// Moonproof IR v3.
+/// [`MoonIr`].
 pub fn lower_to_moon_ir_with_interfaces(
   module: &Module,
   meta: &ModuleMeta,
@@ -387,13 +387,12 @@ pub fn lower_to_moon_ir_with_interfaces(
 }
 
 /// Lowers a Pact 5 [`Module`] that has **already** passed [`check_target`]
-/// under [`midnight_profile`] directly into a Moonproof IR schema v3
-/// [`MoonIr`], avoiding a second target check.
+/// under [`midnight_profile`] directly into a [`MoonIr`], avoiding a second target check.
 ///
 /// # Errors
 ///
 /// Returns one or more [`TargetDiagnostic`]s if the module uses features that
-/// cannot be soundly lowered to Moonproof IR v3.
+/// cannot be soundly lowered to [`MoonIr`].
 pub fn lower_to_moon_ir_prevalidated(
   module: &Module,
   meta: &ModuleMeta,
@@ -560,7 +559,7 @@ impl<'a> MidnightLowerer<'a> {
       frontend_meta.insert("zk-system".to_owned(), sys.as_str().to_owned());
     }
 
-    let ir = MoonIr::new_v3(COMPILER_VERSION, LANGUAGE_VERSION, RUNTIME_VERSION).with_frontend(FrontendMeta {
+    let ir = MoonIr::new(COMPILER_VERSION, LANGUAGE_VERSION, RUNTIME_VERSION).with_frontend(FrontendMeta {
       language: FrontendLanguage::Pact5,
       frontend_version: COMPILER_VERSION.to_owned(),
       source_module: Some(module.name.to_string()),

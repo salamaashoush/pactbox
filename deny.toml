@@ -39,8 +39,8 @@ skip = [
   { crate = "crypto-common@0.1", reason = "RustCrypto digest 0.10 and 0.11 generations" },
   { crate = "const-oid@0.9", reason = "RustCrypto digest 0.10 and 0.11 generations" },
   { crate = "sha2@0.10", reason = "RustCrypto digest 0.10 and 0.11 generations" },
-  { crate = "sha3@0.10", reason = "kda-pact-crypto on 0.10, midnight-zkir 3 on 0.11, moonproof-runtime on 0.12" },
-  { crate = "sha3@0.11", reason = "kda-pact-crypto on 0.10, midnight-zkir 3 on 0.11, moonproof-runtime on 0.12" },
+  { crate = "sha3@0.10", reason = "kda-pact-crypto on 0.10, midnight-zkir 3 on 0.11, moonproof-vm on 0.12" },
+  { crate = "sha3@0.11", reason = "kda-pact-crypto on 0.10, midnight-zkir 3 on 0.11, moonproof-vm on 0.12" },
   { crate = "keccak@0.1", reason = "RustCrypto digest 0.10 and 0.11 generations" },
   { crate = "blake2@0.10", reason = "RustCrypto digest 0.10 and 0.11 generations" },
   { crate = "hmac@0.12", reason = "RustCrypto digest 0.10 and 0.11 generations" },
@@ -66,7 +66,7 @@ skip = [
   { crate = "signature@2", reason = "ed25519 and ecdsa 0.16 on 2, ecdsa 0.17 and midnight-base-crypto on 3" },
   { crate = "ff@0.13", reason = "midnight-curves and halo2 are on ff 0.13, elliptic-curve 0.14 on 0.14" },
   { crate = "group@0.13", reason = "midnight-curves and halo2 are on group 0.13, elliptic-curve 0.14 on 0.14" },
-  { crate = "num-bigint@0.4", reason = "kda-pact-crypto and ark on 0.4, moonproof-runtime and moonproof-wallet on 0.5" },
+  { crate = "num-bigint@0.4", reason = "kda-pact-crypto and ark on 0.4, moonproof-vm and moonproof-wallet on 0.5" },
 
   # rand generations: ark, midnight and moonproof on 0.8; axum's
   # tungstenite 0.29 on 0.9; proptest, quinn and tungstenite 0.30 on 0.10.

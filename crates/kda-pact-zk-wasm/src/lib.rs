@@ -1,5 +1,5 @@
 //! Isolated lazy-loaded browser WASM module for Kadena BN254 Groth16 proving,
-//! SMT-LIB2 uniqueness audit export, and Midnight IR v3 compilation.
+//! SMT-LIB2 uniqueness audit export, and Midnight `MoonIr` compilation.
 //!
 //! Keeps heavy `ark-groth16` BN254 proving and Moonproof/Midnight IR
 //! compilation completely out of `kda-pact-runtime-wasm` and
@@ -275,7 +275,7 @@ fn find_artifact_text<'a>(artifacts: &'a [Artifact], suffix: &str) -> Result<&'a
   }
 }
 
-/// Compiles Pact 5 source through [`MidnightBackend`] into Moonproof IR v3
+/// Compiles Pact 5 source through [`MidnightBackend`] into `MoonIr`
 /// CBOR, `contract-info.json`, `contract-manifest.json`, summary stats, and
 /// diagnostics encoded as a JSON string.
 ///

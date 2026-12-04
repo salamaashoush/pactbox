@@ -3,7 +3,7 @@
 Pact source can be compiled for targets other than Kadena L1: BN254
 Groth16 circuits that a Kadena chain verifies (`kadena-zk`), standalone
 circuits (`zk-circuit`), and Midnight contracts (`midnight`, emitted as
-Moonproof IR v3 for `../moonproof`). The same source can also carry an
+`MoonIr` for `../moonproof`). The same source can also carry an
 opt-in extended language (fixed-width and compound types, `defcircuit`,
 `defledger`, `definit`, `defenum`, `match`, threading and `when`/`unless`
 sugar, punned objects) and, behind a separate switch, recursive `defun`s.

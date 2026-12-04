@@ -253,6 +253,7 @@ React's, and the build reads Vite and barq from
 1. Mainnet shadow mode against a Haskell node from a real snapshot (~600 GB state; your decision) and a live soak on `testnet06` as a real peer.
 2. Publishing this repository, `../barq`, the first tagged GitHub Release (to enable `pactup`, Zed downloads, and npm publishing), and the VS Code / Zed extensions.
 3. Manual live-wallet smoke tests on `testnet06` (`wallet-ecko`, `wallet-chainweaver`, `wallet-walletconnect`, `wallet-magic`) and verifying the `testnet06` faucet code/chain list against the live endpoint.
+4. Publishing moonproof 0.3.0. Until then the workspace takes the moonproof crates from the sibling `../moonproof` checkout (`ledger9-only`), which `just deps-check` allows by name; afterwards the entries go back to crates.io and the exception goes.
 
 ## Waiting on you
 

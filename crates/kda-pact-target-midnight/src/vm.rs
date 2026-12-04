@@ -1,11 +1,11 @@
 //! Canonical Midnight Impact VM instruction (`VmInstr`) and `AdtOpInvocation`
-//! builders matching `moonproof-runtime` (`vm_decode.rs`) and
+//! builders matching `moonproof-vm` (`vm_decode.rs`) and
 //! `moonproof-zkir-compiler` (`lower.rs`) bit-for-bit.
 
 use std::collections::BTreeMap;
 
-use moonproof_runtime_ir::ir::{IntLit, StructField, TypeDescriptor};
-use moonproof_runtime_ir::{AdtOpInvocation, Expression, PathElement, RuntimeValue, VmInstr};
+use moonproof_ir::ir::{IntLit, StructField, TypeDescriptor};
+use moonproof_ir::{AdtOpInvocation, Expression, PathElement, RuntimeValue, VmInstr};
 
 pub(crate) fn unit_descriptor() -> TypeDescriptor {
   TypeDescriptor::Tuple { types: Vec::new() }

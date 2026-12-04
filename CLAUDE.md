@@ -19,6 +19,9 @@ Rust reimplementation of Pact, and later Chainweb. Read
   `kda-community` copy (pact-corpus, pact-fv) come from `kadena-io`.
   The reference binary is
   `../kadena-refs/bin/pact-5.4.1/pact` (needs `brew install mpfr`).
+- The moonproof crates come from a sibling `../moonproof` checkout
+  (branch `ledger9-only`) until moonproof 0.3.0 is published;
+  `just deps-check` allows exactly those outside paths.
 - `just ready` is the gate. `just conformance` runs the differential tests
   against the reference binary.
 - No `HashMap` iteration, floats, or platform-sized integers on a consensus

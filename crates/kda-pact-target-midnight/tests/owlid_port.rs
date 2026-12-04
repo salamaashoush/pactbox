@@ -23,8 +23,8 @@ use kda_pact_target_midnight::MidnightBackend;
 use kda_pact_target_midnight::lower::lower_to_moon_ir_with_interfaces;
 use kda_pact_typecheck::{Checker, ModuleSource};
 use kda_pact_value::{FullyQualifiedName, Hash, ModuleName, NamespaceName, Text};
-use moonproof_runtime_ir::ir::{IntLit, StateValue, Storage};
-use moonproof_runtime_ir::{
+use moonproof_ir::ir::{IntLit, StateValue, Storage};
+use moonproof_ir::{
   AdtOpInvocation, Expression, FieldRole, FrontendLanguage, MoonIr, RuntimeValue, Statement, TypeDescriptor, VmInstr,
   from_cbor_slice, to_cbor_vec,
 };
@@ -202,7 +202,7 @@ fn compile_owlid_contract(file: &str, src: &str, out_mpir_name: &str) -> (MoonIr
     "{file}: analyze_taint diagnostics: {taint_diags:?}"
   );
 
-  // 4. Compile via `MidnightBackend` to canonical MoonIr v3 (`contract.mpir`).
+  // 4. Compile via `MidnightBackend` to `MoonIr` (`contract.mpir`).
   let backend = MidnightBackend::new();
   let artifacts = match backend.compile(&module, &meta, &CompileContext::default()) {
     Ok(a) => a,

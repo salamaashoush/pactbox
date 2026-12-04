@@ -7,12 +7,12 @@ use kda_pact_target::{
   midnight_profile,
 };
 use kda_pact_value::ModuleName;
-use moonproof_runtime_ir::to_cbor_vec;
+use moonproof_ir::to_cbor_vec;
 
 use crate::lower::{lower_to_moon_ir, lower_to_moon_ir_prevalidated, sanitize_ident};
 use crate::manifest::{ContractManifest, emit_contract_info_json, emit_contract_manifest_json};
 
-/// Direct Pact 5 → Moonproof IR v3 backend for Midnight Network.
+/// Direct Pact 5 → `MoonIr` backend for Midnight Network.
 ///
 /// Emits the canonical single-source-of-truth zero-JS managed contract bundle:
 /// - `managed/<module>/compiler/contract.mpir`
@@ -73,7 +73,7 @@ impl TargetBackend for MidnightBackend {
     let mod_dir = module_dir_name(&module.name);
     let prefix = format!("managed/{mod_dir}");
 
-    // 1. Encode Moonproof IR v3 to canonical RFC 8949 CBOR
+    // 1. Encode `MoonIr` to canonical RFC 8949 CBOR
     let cbor_bytes = to_cbor_vec(&ir);
 
     // 2. Serialize compiler/contract-info.json

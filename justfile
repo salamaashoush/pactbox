@@ -6,32 +6,63 @@ default: ready
 
 # Format check, clippy with warnings as errors, and the test suite.
 ready:
-  cargo fmt --all --check
+  cargo fmt --check
   cargo clippy --locked --workspace --all-targets -- -D warnings
   cargo test --locked --workspace
 
 # Every dependency resolves from a registry or from inside this repository,
 # so a fresh clone builds alone, and no crate links at a second version
 # unless `deny.toml` lists it with its reason. Needs `cargo-deny`.
+#
+# The one exception is the moonproof crates below, read from a sibling
+# `../moonproof` checkout until moonproof 0.3.0 is published. cargo-deny
+# rejects unknown tables in `deny.toml`, so the list lives here. An entry
+# that no longer resolves outside the repository fails too, so the list
+# goes away with the path dependencies.
 deps-check:
   #!/usr/bin/env bash
   set -euo pipefail
   cargo metadata --locked --format-version 1 | python3 -c '
   import json, os, sys
+  allowed = {
+      "moonproof-contracts",
+      "moonproof-indexer-client",
+      "moonproof-ir",
+      "moonproof-keystore",
+      "moonproof-ledger",
+      "moonproof-macros",
+      "moonproof-node-client",
+      "moonproof-privacy-audit",
+      "moonproof-prover",
+      "moonproof-simulator",
+      "moonproof-utils",
+      "moonproof-vm",
+      "moonproof-wallet",
+      "moonproof-zkir-compiler",
+  }
   meta = json.load(sys.stdin)
   root = os.path.realpath(meta["workspace_root"]) + os.sep
-  outside = sorted(
-      "%s %s at %s" % (p["name"], p["version"], os.path.dirname(p["manifest_path"]))
-      for p in meta["packages"]
+  outside = [
+      p for p in meta["packages"]
       if p["source"] is None and not os.path.realpath(p["manifest_path"]).startswith(root)
+  ]
+  failures = sorted(
+      "%s %s at %s" % (p["name"], p["version"], os.path.dirname(p["manifest_path"]))
+      for p in outside
+      if p["name"] not in allowed
   )
-  if outside:
-      sys.exit("path dependencies outside the repository:\n  " + "\n  ".join(outside))
+  unmatched = sorted(allowed - {p["name"] for p in outside})
+  if failures:
+      print("path dependencies outside the repository:\n  " + "\n  ".join(failures), file=sys.stderr)
+  if unmatched:
+      print("allowed outside paths that no longer resolve outside the repository:\n  " + "\n  ".join(unmatched), file=sys.stderr)
+  if failures or unmatched:
+      sys.exit(1)
   '
   cargo deny --locked check --hide-inclusion-graph -D unmatched-skip -D unnecessary-skip bans
 
 fix:
-  cargo fmt --all
+  cargo fmt
   cargo clippy --workspace --all-targets --fix --allow-dirty
 
 test *args:
