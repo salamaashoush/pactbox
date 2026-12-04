@@ -11,8 +11,7 @@ use kda_pact_ir::{
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_UNSUPPORTED_BUILTIN, DiagnosticSeverity, ModuleMeta, SchemaMeta, TableAdt,
-  TableRole, TargetDiagnostic, TargetId, ZkFnMeta, analyze_taint, is_zk_module, midnight_profile,
-  validate_module_for_target,
+  TableRole, TargetDiagnostic, TargetId, ZkFnMeta, check_target, is_zk_module, midnight_profile,
 };
 use kda_pact_value::{ModuleName, PactValue, PrimType, Schema, Type};
 use moonproof_runtime_ir::ir::{
@@ -349,8 +348,7 @@ fn expr_has_side_effects(expr: &Expression) -> bool {
 /// Lowers a validated Pact 5 [`Module`] and its parsed [`ModuleMeta`] directly
 /// into a Moonproof IR schema v3 [`MoonIr`].
 ///
-/// Runs [`validate_module_for_target`] and [`analyze_taint`] against
-/// [`midnight_profile`] before lowering, and rejects unsupported Pact builtins,
+/// Runs [`check_target`] against [`midnight_profile`] before lowering, and rejects unsupported Pact builtins,
 /// control forms (`try`, `create-user-guard`), ungranted `require-capability`,
 /// bare reads on private tables, and out-of-range literals with structured
 /// [`TargetDiagnostic`] errors.
@@ -381,18 +379,16 @@ pub fn lower_to_moon_ir_with_interfaces(
   interfaces: &[&Interface],
 ) -> Result<MoonIr, Vec<TargetDiagnostic>> {
   let profile = midnight_profile();
-  let mut diags = validate_module_for_target(module, meta, &profile);
-  diags.extend(analyze_taint(module, meta, &profile));
+  let diags = check_target(module, meta, &profile);
   if diags.iter().any(|d| d.severity == DiagnosticSeverity::Error) {
     return Err(diags);
   }
   lower_to_moon_ir_prevalidated(module, meta, interfaces)
 }
 
-/// Lowers a Pact 5 [`Module`] that has **already** passed
-/// [`validate_module_for_target`] and [`analyze_taint`] under
-/// [`midnight_profile`] directly into a Moonproof IR schema v3 [`MoonIr`],
-/// avoiding redundant validation and taint passes.
+/// Lowers a Pact 5 [`Module`] that has **already** passed [`check_target`]
+/// under [`midnight_profile`] directly into a Moonproof IR schema v3
+/// [`MoonIr`], avoiding a second target check.
 ///
 /// # Errors
 ///

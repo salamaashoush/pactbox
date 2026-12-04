@@ -23,8 +23,8 @@ use kda_pact_syntax::ast::{Expr, Item, ModuleItem, NameParts, SourceFile, Syntax
 use kda_pact_syntax::{Parse, SyntaxKind, parse, parse_with};
 use kda_pact_target::{
   DIAG_TARGET_INCOMPATIBLE, ModuleMeta, TargetDiagnostic, TargetId, TargetProfile, TargetRegistry, ZK_MODULE_NAME,
-  ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, analyze_taint, kadena_profile, module_needs_zk_stdlib, module_uses_zk,
-  parse_module_meta, validate_module_for_target,
+  ZK_MODULE_SOURCE, ZK_VIRTUAL_URI, check_target, kadena_profile, module_needs_zk_stdlib, module_uses_zk,
+  parse_module_meta,
 };
 use kda_pact_typecheck::{Checker, ModuleSource};
 pub use kda_pact_typecheck::{LocalType, ModuleInterface, Related, Signature};
@@ -601,8 +601,7 @@ fn analyze_parsed_source_with_target(
       target_diagnostics.extend(meta_diags);
     }
     if is_non_default || is_zk_module {
-      target_diagnostics.extend(validate_module_for_target(module, &meta, &profile));
-      target_diagnostics.extend(analyze_taint(module, &meta, &profile));
+      target_diagnostics.extend(check_target(module, &meta, &profile));
     }
     module_meta.push((module.name.clone(), meta));
   }

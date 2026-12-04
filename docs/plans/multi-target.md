@@ -165,13 +165,18 @@ Fixed (commits on `main`):
   `extended_check.rs` wrapper is gone. The test loaders in
   `kda-pact-target` and the crates below `kda-pact-repl` stay: those
   crates cannot depend on it.
+- Validation and taint ran as two calls, repeated with different error
+  filters in `check`, the LSP, both backends, `kda-pact-zk-wasm` and the
+  runtimes (the `kadena-zk` runtime promoted taint warnings, which taint
+  never emits). `kda_pact_target::check_target` is the one target check;
+  `check`, the LSP, both backends' `compile` and the L1 emitter call it,
+  and everything downstream of `check` reads its result (the Midnight
+  runtime lowers with `lower_to_moon_ir_prevalidated`). `pact build`
+  still runs it twice, in `check` and in the backend, because backends
+  take modules from library callers too.
 
 Remaining, with an estimate each:
 
-- The target front step (metadata, validation, taint, error filtering)
-  is repeated in `check`, the LSP, both backends' `compile` and the L1
-  emitter. One `kda_pact_target::check_module(module, profile)` returning
-  metadata and diagnostics, called once. Half a day.
 - Extended-syntax detection exists three times:
   `emit_kadena::parsed_uses_extended_syntax`, `non_kadena_model_reason`
   in `kda-pact-project/src/engine.rs` (which also misses `match` and the
@@ -246,7 +251,7 @@ the chain path never sees the options.
    The target crates hash and encode through `kda-pact-crypto`, and
    `kda-pact-syntax` is a normal dependency of `kda-pact-target`.
 3. Front-end consolidation: one lowering entry for runtimes and the
-   browser (done), one target check step, detection in
+   browser (done), one target check step (done), detection in
    `kda-pact-syntax`, string quoting.
 4. Shared call graph for typecheck, taint and validation. One day.
 5. After the L1 decision: L1 as an IR printer, retiring the syntax-tree

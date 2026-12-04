@@ -20,8 +20,8 @@ use kda_pact_syntax::{EXT_PRIM_TYPES, Entry, Parse, ParseOptions, SyntaxKind as 
 use kda_pact_value::{PrimType, Text};
 
 use crate::{
-  Artifact, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, TargetDiagnostic, kadena_profile, parse_module_meta,
-  validate_module_for_target,
+  Artifact, DIAG_TARGET_INCOMPATIBLE, DiagnosticSeverity, TargetDiagnostic, check_target, kadena_profile,
+  parse_module_meta,
 };
 
 /// Parses `source` once with [`ParseOptions::extended()`] and reports whether
@@ -164,7 +164,7 @@ pub fn emit_kadena_module_with_footer(
   footer_mode: DeployFooterMode,
 ) -> Result<Artifact, Vec<TargetDiagnostic>> {
   let (meta, _) = parse_module_meta(module);
-  let refused: Vec<TargetDiagnostic> = validate_module_for_target(module, &meta, &kadena_profile())
+  let refused: Vec<TargetDiagnostic> = check_target(module, &meta, &kadena_profile())
     .into_iter()
     .filter(|d| d.severity == DiagnosticSeverity::Error)
     .collect();

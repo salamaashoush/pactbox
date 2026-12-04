@@ -20,7 +20,7 @@ use kda_pact_repl::{
 };
 use kda_pact_syntax::ParseOptions;
 use kda_pact_target::{ModuleMeta, TargetId};
-use kda_pact_target_midnight::lower::lower_to_moon_ir_with_interfaces;
+use kda_pact_target_midnight::lower::lower_to_moon_ir_prevalidated;
 use kda_pact_target_midnight::sanitize_ident;
 use kda_pact_value::{Field, FullyQualifiedName, Guard, ModuleName, Object, PactValue};
 use kda_pact_vm::{ChainData, Machine};
@@ -151,7 +151,7 @@ impl MidnightRuntime {
       return Ok(Arc::clone(cached));
     }
 
-    let ir = lower_to_moon_ir_with_interfaces(module, meta, ifaces).map_err(|diags| {
+    let ir = lower_to_moon_ir_prevalidated(module, meta, ifaces).map_err(|diags| {
       let msg = diags
         .iter()
         .map(|d| format!("[{}] {}", d.code, d.message))

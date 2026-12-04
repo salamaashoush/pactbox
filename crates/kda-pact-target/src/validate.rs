@@ -13,6 +13,7 @@ use crate::profile::{
   DIAG_TARGET_INCOMPATIBLE, DIAG_ZK_UNBOUNDED, NumericModel, TargetDiagnostic, TargetId, TargetProfile,
 };
 use crate::stdlib::is_zk_module;
+use crate::taint::analyze_taint;
 
 fn is_unbounded_scan_builtin(builtin: Builtin) -> bool {
   matches!(
@@ -561,6 +562,16 @@ fn validate_def(
     },
     Def::Schema(_) | Def::Table(_) => {},
   }
+}
+
+/// The target check: [`validate_module_for_target`], then [`analyze_taint`].
+/// Every path that hands a module to a target runs it and refuses its
+/// errors.
+#[must_use]
+pub fn check_target(module: &Module, meta: &ModuleMeta, profile: &TargetProfile) -> Vec<TargetDiagnostic> {
+  let mut diags = validate_module_for_target(module, meta, profile);
+  diags.extend(analyze_taint(module, meta, profile));
+  diags
 }
 
 /// One error per group of mutually recursive definitions, unless `profile`

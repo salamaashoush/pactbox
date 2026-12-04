@@ -17,7 +17,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use kda_pact_ir::{LowerErrorKind, ModuleData};
 use kda_pact_repl::check::{DiagnosticKind, Related, Severity};
-use kda_pact_target::{TargetDiagnostic, analyze_taint, parse_module_meta, validate_module_for_target};
+use kda_pact_target::{TargetDiagnostic, check_target, parse_module_meta};
 use lsp_server::{Message, Notification};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
 use lsp_types::{
@@ -337,8 +337,7 @@ fn collect_target_diagnostics(
       continue;
     };
     let (meta, mut target_diags) = parse_module_meta(module);
-    target_diags.extend(validate_module_for_target(module, &meta, profile));
-    target_diags.extend(analyze_taint(module, &meta, profile));
+    target_diags.extend(check_target(module, &meta, profile));
     for td in target_diags {
       if let Some(span) = &td.span
         && !span.source.as_str().is_empty()
