@@ -1,0 +1,274 @@
+# Multi-target compilation
+
+Pact source can be compiled for targets other than Kadena L1: BN254
+Groth16 circuits that a Kadena chain verifies (`kadena-zk`), standalone
+circuits (`zk-circuit`), and Midnight contracts (`midnight`, emitted as
+Moonproof IR v3 for `../moonproof`). The same source can also carry an
+opt-in extended language (fixed-width and compound types, `defcircuit`,
+`defledger`, `definit`, `defenum`, `match`, threading and `when`/`unless`
+sugar, punned objects) and, behind a separate switch, recursive `defun`s.
+
+About 32k lines landed for this in one week (`e37d220` to `7481262`)
+without a design, a roadmap entry or owners. This document records what
+exists, what it duplicates, what has been fixed, and the shape it should
+take. The rule it is held to is the repository's: one front end and one
+IR shared with Pact 5, one implementation per concern, and Pact 5's own
+behaviour untouched unless a session opts in.
+
+## What exists
+
+The new crates, by what they do today, are these.
+
+- `kda-pact-target` (9.9k lines): target profiles (`TargetProfile`,
+  `TargetRegistry`, the `TargetBackend` trait and `Artifact`), `@model`
+  target metadata (`parse_module_meta` over the IR's `Prop` trees),
+  target validation, a field-sensitive privacy taint analysis over the
+  IR, the virtual `zk` standard library (Pact source served as module
+  `zk`), and, behind the `emit-kadena` feature, the Kadena L1 emitter
+  that rewrites extended source into Pact 5 text.
+- `kda-pact-zk-ir` (5.5k): an SSA circuit IR lowered from the Pact IR,
+  with an R1CS exporter and an ACIR JSON exporter.
+- `kda-pact-target-midnight` (10.6k): lowers the Pact IR straight to
+  Moonproof `MoonIr`, writes `.mpir` and the contract manifests.
+- `kda-pact-zk-wasm` (1k): a separate browser module for proving and
+  Midnight compilation, kept out of the toolchain bundle.
+- `kda-pact-repl-targets` (2.8k): REPL runtimes per target, plugged into
+  `kda-pact-repl` through `ReplTargetFactory`: `kadena` (rewrites
+  extended loads through the L1 emitter), `kadena-zk` (circuits, Groth16
+  proving), `midnight` (Moonproof simulator).
+- `kda-pact-zk-kadena` (agent B): Groth16 setup, proving, the Pact
+  verifier emitter and the audit; not covered here.
+
+Changes inside existing crates:
+
+- `kda-pact-syntax`: `ParseOptions` (`extended_types`,
+  `syntax_sugars`), with nine syntax kinds after `Error`.
+- `kda-pact-ir`: `LowerOptions` (`allow_recursion` plus the two
+  extensions), `lower/sugar.rs` desugaring the extended language to
+  ordinary IR, and `ModuleExtended` beside the module, neither hashed nor
+  in CBOR.
+- `kda-pact-typecheck`: inference over recursive SCCs. `kda-pact-vm`: a
+  recursion depth guard.
+- `pact.toml`: `[language]`, `target` and `[zk]`. The LSP and
+  `kda_pact_repl::check`: target-aware analysis. The CLI: `pact build`,
+  `pact zk`, and `--target` on `pact check`, `pact run` and `pact test`.
+
+## The pipeline
+
+Every target shares the front: `kda_pact_syntax::parse_with` under the
+session's `ParseOptions`, then `kda_pact_ir::lower_with` under
+`LowerOptions`, then `kda-pact-typecheck`. Extended syntax is desugared
+by lowering into ordinary IR (`Expr`, `Def`), so every back end sees the
+Pact 5 IR plus `ModuleExtended`. Then, per target:
+
+- `kadena` (`pact build --target kadena`, the `kadena` REPL runtime):
+  the L1 emitter walks the syntax tree, not the IR, and prints Pact 5
+  text, formats it with `kda-pact-fmt` and reparses it strictly. The
+  REPL runtime loads that text in place of the file.
+- `kadena-zk` and `zk-circuit`: `parse_module_meta`, then
+  `validate_module_for_target` and `analyze_taint`, then
+  `kda_pact_zk_ir::lower_zk_module`, R1CS and ACIR, then Groth16 in
+  `kda-pact-zk-kadena`.
+- `midnight`: the same metadata, validation and taint passes, then
+  `kda_pact_target_midnight::lower_to_moon_ir`, which types expressions
+  itself (`unify_types`, `coerce_expr`) instead of reading the type
+  checker's results.
+
+There is one parser, one lowering and one name resolver: the extended
+language is a set of branches inside them, which is right. The
+duplication is around them.
+
+## Gating, as verified
+
+- Parser: every extended branch is behind `ParseOptions`; the default
+  path, its token kinds and its expected-token sets are unchanged.
+  `just conformance` (lexer and parser fuzzing and the corpus against
+  pact 5.4.1) and the 62 official pact-tests pass.
+- Lowering: recursion and the extended language are behind
+  `LowerOptions`, which defaults to off; `ModuleExtended` is outside the
+  hash and CBOR, so module hashes are unchanged.
+- Chain: nothing on the chain path (`kda-chainweb-pact`, `pact server`,
+  `kda-pact-network`) calls `lower_with` or `parse_with`; the deploy
+  engine refuses extended forms and `zk.*` for remote networks.
+- Recursion: no built-in profile allows it and nothing in the shipped
+  tools turns it on; it exists for library users only.
+
+Found and fixed:
+
+- The `kadena` REPL runtime is installed in every CLI session, with or
+  without `--target`, and desugared any loaded `.pact` file that looked
+  extended. A Pact 5 script whose module called an undefined `when`
+  loaded successfully where pact 5.4.1 fails with `Cannot find module:
+  when`. The runtime now reads the session's language
+  (`TargetRuntimeOptions::language`, set by the host from
+  `ReplConfig::parse_options`) and leaves a session that opted into
+  nothing alone. Opting in is `--target`, a non-Kadena project target, or
+  `[language]`. Tests pin both the REPL and the CLI.
+- The L1 emitter and `validate_module_for_target` accepted a module
+  lowered with `allow_recursion`. Both now refuse recursion unless the
+  profile allows it (`recursion_diagnostics`, from
+  `Module::recursive_defs` in `kda-pact-ir`).
+
+Found and not changed, because tests pin the current behaviour and each
+is a decision (see the last section):
+
+- `pact check` without `--strict` and without any opt-in detects
+  extended syntax and checks it as extended (`target_zk_cli.rs`,
+  `build_target_kadena_desugars...`).
+- The L1 emitter turns `defcircuit` into `defun` and a
+  `(witness ...)` group into ordinary public parameters, a
+  `private-tree` ledger into a plain table holding the values in the
+  clear, and `merkle-tree` ledgers into tables whose `ledger.read` reads
+  a row that `ledger.commit!` never writes. `field` and `jubjub-point`
+  parameters become unchecked integers. Witnesses and `defcircuit` on L1
+  are pinned by `target_zk_cli.rs` and `multi_target_repl.rs`.
+
+## Duplication
+
+Fixed (commits on `main`):
+
+- The static check pipeline existed three times: `kda_pact_repl::check`,
+  a copy in `kda-pact-cli/src/extended_check.rs` (its own `LowerEnv`,
+  load handling, typecheck, lowering-failure classification), and
+  another in `kda-pact-lsp/src/analysis.rs` (`ExtendedEnv`). The copies
+  existed because `check` could not take `LowerOptions`; `CheckOptions`
+  now carries them and `load`ed files are parsed under the same
+  extensions. Both copies are gone (about 600 lines); the LSP and CLI
+  gain the shadowing checks and `load` following they had lost.
+- The `@model` target directive list lived in `kda-pact-target` and
+  again in `kda-pact-verify` (which the LSP used); it now lives once in
+  `kda-pact-ir` (`TARGET_DIRECTIVE_HEADS`, `is_target_directive`) beside
+  `Model`.
+- `kda-pact-zk-ir` carried a byte-for-byte copy of
+  `kda-pact-crypto`'s Poseidon constants file and its own parser and
+  round counts. `kda-pact-crypto` now exposes `poseidon_parameters`;
+  the R1CS emitter uses those, and a test pins them to the ones
+  `poseidon` runs on.
+- `is_zk_module` was defined five times; it is now
+  `kda_pact_target::is_zk_module`.
+
+Remaining, with an estimate each:
+
+- Lowering environments. A "lower these sources into modules" loop with
+  its own `LowerEnv` exists in `kda-pact-repl-targets/src/lower_util.rs`
+  (against a live `Machine`, which already implements `LowerEnv`),
+  `kda-pact-zk-wasm` (`MemoryLowerEnv`, and it skips type checking, so
+  the browser accepts modules the CLI rejects) and five test loaders.
+  One front-end entry point (`kda_pact_repl::check` with a host over a
+  `Machine` or memory) replaces them. Half a day; `kda-pact-zk-wasm`
+  needs a dependency on `kda-pact-repl` (agent C).
+- The target front step (metadata, validation, taint, error filtering)
+  is repeated in `check`, `pact build`, the two ZK REPL runtimes,
+  `kda-pact-zk-wasm` and both backends' `compile`, each filtering
+  differently (the `kadena-zk` runtime promotes taint warnings to
+  errors). One `kda_pact_target::check_module(module, profile)` returning
+  metadata and diagnostics, called once. Half a day.
+- Extended-syntax detection exists three times:
+  `emit_kadena::parsed_uses_extended_syntax`, `non_kadena_model_reason`
+  in `kda-pact-project/src/engine.rs` (which also misses `match` and the
+  fixed-width type names, and reads `@model` target atoms from syntax
+  text a second time), and `module_uses_zk`, a hand-written byte scanner
+  that is a second lexer. Detection belongs to `kda-pact-syntax`
+  (`Parse` knows its extended nodes) and the `zk` scan to the lexer's
+  tokens. Half a day; `kda-pact-target` needs `kda-pact-syntax` as a
+  normal dependency (agent C).
+- The L1 emitter reimplements `lower/sugar.rs` on the syntax tree, a
+  second desugarer for the same constructs. The target design prints
+  Pact 5 from the lowered IR, so the IR's desugaring is the only one.
+  Three to four days, and it changes the emitted text; it needs the
+  decision below on what L1 accepts first.
+- SCCs and call graphs: `kda-pact-ir/src/lower/scc.rs` (the reference's
+  order), `tarjan_sccs` in `taint.rs`, `cyclic_defun_scc` in
+  `kda-pact-typecheck/src/defs.rs`, and the call graph in `validate.rs`.
+  `Module::recursive_defs` now covers the recursion question; typecheck
+  and taint can share one call graph over the IR. One day.
+- Pact string literals are escaped by hand in `emit_kadena.rs`
+  (`escape_pact_string`), `kda-pact-repl-targets/src/kadena_l1.rs`
+  (`render_pact_literal`, which also prints values as source to call
+  `init`, where `Machine::apply_value_at` would call it with the values)
+  and `kda-pact-cli/src/interactive.rs`. The inverse of the lexer's
+  `string_value` belongs in `kda-pact-syntax`. Two hours.
+- Hashing and encodings outside `kda-pact-crypto`:
+  `kda-pact-target-midnight` uses `sha2` and `hex`,
+  `kda-pact-zk-wasm` uses `base64` and its own `hex_encode`,
+  `kda-pact-repl-targets` uses `hex`, and `kda-pact-zk-kadena` keeps
+  its own Poseidon arity constant. Each switches to `kda-pact-crypto`'s
+  `sha256`, `encode_base16`/`decode_base16` and base64, but the manifest
+  changes are agent C's. One hour once those land.
+- Types: `kda-pact-target-midnight` infers expression types itself
+  (`unify_types`, `coerce_expr`, about 300 sites) rather than reading the
+  type checker's per-expression results, and `ModuleExtended` carries
+  extended types beside the IR instead of in it. Making the type
+  checker the one source of types for back ends is the largest item: a
+  typed IR view the checker produces and back ends consume. Five to
+  eight days, design first.
+- Artifacts: back ends return path-named `Artifact`s that
+  `kda-pact-zk-wasm` serializes and parses back by suffix
+  (`.circuit.json`, `.vk.bin`). Typed outputs per backend with
+  `Artifact` only at the file boundary. One day.
+
+## Target architecture
+
+One front end and one IR, targets as back ends:
+
+- `kda-pact-syntax`: the only parser, with `ParseOptions`; also owns
+  "does this parse use the extended language" and Pact string quoting.
+- `kda-pact-ir`: the only lowering and name resolution, desugaring the
+  extended language; `LowerOptions`; `ModuleExtended`; `@model`
+  directive heads; recursion facts about a module.
+- `kda-pact-typecheck`: the only type inference, including extended
+  types, producing what back ends need to know about types.
+- `kda_pact_repl::check`: the only static pipeline (sources, `load`,
+  namespaces, hosts), used by the CLI, the LSP, the REPL runtimes and the
+  browser.
+- `kda-pact-target`: profiles, the `TargetBackend` trait, target
+  metadata, the single target check step (validation, taint), the `zk`
+  standard library. No parsing of its own.
+- Back ends, each consuming checked IR and nothing else:
+  `kda-pact-zk-ir` (circuits, R1CS, ACIR), `kda-pact-zk-kadena`
+  (Groth16), `kda-pact-target-midnight` (`MoonIr`), and an L1 back end
+  that prints Pact 5 from IR.
+- Adapters with no pipeline of their own: `kda-pact-repl-targets` (REPL
+  runtimes), `kda-pact-zk-wasm` (browser), the CLI commands.
+
+Pact 5 stays the default everywhere: a session, a check or a build that
+has not opted in parses, lowers and runs exactly as pact 5.4.1 does, and
+the chain path never sees the options.
+
+## Phases
+
+1. Done: gates (REPL language, recursion on every target and the L1
+   emitter), the check pipeline once, directives, Poseidon parameters,
+   `is_zk_module`.
+2. Dependencies (agent C): `kda-pact-crypto` in place of `sha2`, `hex`,
+   `base64`; `kda-pact-syntax` as a normal dependency of
+   `kda-pact-target`; `kda-pact-repl` for `kda-pact-zk-wasm`. Then the
+   encoding switch, one hour.
+3. Front-end consolidation: one lowering entry for runtimes and the
+   browser (type checking in the browser follows), one target check
+   step, detection in `kda-pact-syntax`, string quoting. Two days.
+4. Shared call graph for typecheck, taint and validation. One day.
+5. After the L1 decision: L1 as an IR printer, retiring the syntax-tree
+   desugarer. Three to four days.
+6. Design, then build: back ends read types from the type checker. Five
+   to eight days.
+7. `kda-pact-zk-wasm` in `just wasm-check`, which builds neither it nor
+   its tests today.
+
+## Decisions for the user
+
+1. What may reach Kadena L1. Recommended: only constructs with an exact
+   Pact 5 meaning (the sugar, `defenum`, `definit`, fixed-width integers
+   with range guards, `cell`, `map`, `set`, `counter`, `nullifier`), and
+   refusal of `(witness ...)` parameters, `private-tree`,
+   `merkle-tree` and `historic-merkle-tree` ledgers, `field` and
+   `jubjub-point`. `defcircuit` on L1 as a public `defun` is the
+   portability the dual-target tests rely on; keep it only if that is
+   intended. Changing this changes two tests.
+2. Whether `pact check` stays auto-detecting. Recommended: the same
+   opt-in as the REPL (`--target`, a non-Kadena target or `[language]`),
+   which drops `--strict`; one test asserts the current behaviour.
+3. Whether recursion stays. Nothing ships that enables it; it adds a
+   lowering branch, an SCC inference path in the type checker and a VM
+   depth guard. Keep it for a target that needs it, or remove it until
+   one does.

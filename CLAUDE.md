@@ -78,6 +78,19 @@ owner rather than adding a copy.
   `packages/wallet-ui` (`@pact-toolbox/wallet-ui`).
 - Formal verification (`@model` properties, SMT encoding, solver
   processes, counterexample replay): `kda-pact-verify`.
+- Multi-target compilation (`docs/plans/multi-target.md`): the opt-in
+  extended language and recursion are branches of the one parser
+  (`ParseOptions`), lowering (`LowerOptions`, `ModuleExtended`) and type
+  checker; `@model` target directive heads: `kda-pact-ir`. Target
+  profiles, the `TargetBackend` trait, target metadata, validation,
+  privacy taint, the virtual `zk` standard library and the Kadena L1
+  emitter (`emit-kadena`): `kda-pact-target`. Circuit IR, R1CS and ACIR:
+  `kda-pact-zk-ir`. Groth16 and the Pact verifier: `kda-pact-zk-kadena`.
+  Midnight `MoonIr`: `kda-pact-target-midnight`. REPL runtimes per
+  target: `kda-pact-repl-targets`. The browser ZK module:
+  `kda-pact-zk-wasm`. Static checks under a target or the extended
+  language go through `kda_pact_repl::check` (`CheckOptions`), never a
+  copy of it.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
   `kda-pact-vm`. REPL-only natives are host natives in the REPL crate.
 - Chainweb (`docs/plans/chainweb.md` has the layout): network

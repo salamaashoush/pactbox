@@ -170,6 +170,43 @@ Known leftovers from that round:
   - Single-pass `BigUint / u32` division and zero-clone decimal alignment (`kda-pact-num`), pre-sorted `Object` literals and linear left-biased merge (`kda-pact-value`), call-site cached `Defun` `Code`, leaf-builtin zero-`Span::clone` dispatch, inline unary/binary native superinstructions, specialized `map`/`filter`/`fold`/`zip` loops, and in-place `sort`/`reverse` on uniquely owned lists (`kda-pact-vm`).
   - Zero gas/semantic drift across all conformance and gas golden suites; 1.46x to 1.94x faster under Table gas (1.52x to 2.32x under Free gas) across loop workloads (`loop-list`: 1568 -> 809 us, `loop-decimal`: 3949 -> 2443 us, `loop-object`: 910 -> 561 us, `loop-string`: 618 -> 424 us, `loop-defun`: 1030 -> 705 us).
 
+## Multi-target compilation
+
+Plan and findings in `multi-target.md`; owners in `CLAUDE.md`.
+
+Done:
+
+- Targets `kadena`, `kadena-zk`, `zk-circuit` and `midnight` over the one
+  parser, lowering and type checker (`e37d220` to `7481262`): target
+  profiles and `@model` metadata, privacy taint, the virtual `zk`
+  standard library, circuit IR with R1CS and ACIR, Groth16, Midnight
+  `MoonIr`, `pact build`, `pact zk`, `--target` on `check`, `run` and
+  `test`, REPL runtimes per target, the browser ZK module.
+- The opt-in extended language and recursion, off by default: the
+  parser's default path and expected-token sets unchanged
+  (`just conformance`), module hashes unchanged, pact-tests 62/62.
+- Cleanup round one: a Pact 5 REPL session no longer desugars extended
+  syntax (it loaded a `when` pact 5.4.1 rejects); every target and the L1
+  emitter refuse recursion; one static check pipeline instead of three;
+  `@model` directive heads, Poseidon parameters and `is_zk_module` each
+  in one place.
+
+Next (estimates in `multi-target.md`):
+
+1. Your decisions in `multi-target.md`: what may reach L1, `pact check`
+   auto-detection, whether recursion stays.
+2. Dependency switches with agent C: `kda-pact-crypto` for SHA-256, hex
+   and base64 in the target crates.
+3. Front-end consolidation: one lowering entry for REPL runtimes and the
+   browser (with type checking), one target check step, extended-syntax
+   detection and string quoting in `kda-pact-syntax` (two days).
+4. One call graph for typecheck, taint and validation (one day).
+5. L1 as a printer of the lowered IR, retiring the syntax-tree
+   desugarer (three to four days, after decision 1).
+6. Back ends read types from the type checker (design, then five to
+   eight days).
+7. `kda-pact-zk-wasm` in `just wasm-check`.
+
 ## Remaining (external / operator-gated)
 
 1. Mainnet shadow mode against a Haskell node from a real snapshot (~600 GB state; your decision) and a live soak on `testnet06` as a real peer.
