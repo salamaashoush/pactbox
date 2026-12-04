@@ -158,8 +158,8 @@ void import("../pact/wasm.ts")
           );
         case "shownResult":
           return orError(() => p.shownResult(request.params[0]));
-        case "verifyQuicksign":
-          return orError(() => p.verifyQuicksign(request.params[0], request.params[1]));
+        case "verifySigned":
+          return orError(() => p.verifySigned(request.params[0], request.params[1]));
         case "networks":
           return networks();
         case "fund":

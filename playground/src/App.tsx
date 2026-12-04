@@ -172,8 +172,11 @@ import {
   type DevWalletProvider,
   type DevWalletSignRequest,
   createDevWalletProvider,
+  devWalletAdapter,
   injectDevWalletProvider,
 } from "@pact-toolbox/wallet-dev";
+import type { Wallet } from "@pact-toolbox/wallet";
+import * as wasmRuntime from "@pact-toolbox/wasm";
 import {
   FUND_AMOUNT,
   WalletView,
@@ -208,7 +211,7 @@ import {
   remoteSurface,
   toRuntimeNetwork,
 } from "./pact/remote.ts";
-import { type QuicksignWallet, deployWith, sendCall } from "./pact/signing.ts";
+import { deployWith, sendCall } from "./pact/signing.ts";
 import { literal } from "./pact/modules.ts";
 import { TransactionsPanel } from "./views/TransactionsPanel.tsx";
 import {
@@ -453,6 +456,7 @@ function Playground() {
   const wallet = new DevWallet();
   wallet.onApproval(approveSigning);
   wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
+  const devSigner = devWalletAdapter(wallet, { runtime: wasmRuntime });
   const [connectedApps, setConnectedApps] = createSignal<readonly DevWalletConnection[]>([]);
   const walletProviders = new Set<DevWalletProvider>();
   const refreshConnectedApps = (): void => {
@@ -1241,8 +1245,8 @@ function Playground() {
     const rt = remoteTargetOf(untrack(target));
     const answer: CallAnswer =
       rt !== undefined
-        ? await remoteCall(session, activeQuicksignWallet(), rt, callReq)
-        : await sendCall(session, wallet, callReq);
+        ? await remoteCall(session, activeWallet(), rt, callReq)
+        : await sendCall(session, devSigner, callReq);
     if ("error" in answer) throw new Error(answer.error);
     if (answer.shown.error) throw new Error(answer.shown.error);
     record(fromCall(callReq, answer));
@@ -1680,7 +1684,7 @@ function Playground() {
           rt !== undefined
             ? await remoteDeploy(
                 session,
-                activeQuicksignWallet(),
+                activeWallet(),
                 netName,
                 rt,
                 projectName(),
@@ -1940,7 +1944,7 @@ function Playground() {
           const pName = activeProjectName();
           const planned = await remoteDeploy(
             session,
-            activeQuicksignWallet(),
+            activeWallet(),
             resolved.networkName,
             resolved.target,
             pName,
@@ -1954,7 +1958,7 @@ function Playground() {
           }
           next = await remoteDeploy(
             session,
-            activeQuicksignWallet(),
+            activeWallet(),
             resolved.networkName,
             resolved.target,
             pName,
@@ -1969,7 +1973,7 @@ function Playground() {
             log("deploy", "error", planned.error);
             return;
           }
-          next = await deployWith(session, wallet, resolved.networkName, land);
+          next = await deployWith(session, devSigner, resolved.networkName, land);
         }
         setReport(next);
         void collectDeployed(next);
@@ -2397,10 +2401,7 @@ function Playground() {
     return ext.networkId === activeNetworkId() ? ext : null;
   };
 
-  const activeQuicksignWallet = (): QuicksignWallet => {
-    const ext = activeExternalSession();
-    return ext !== null ? ext.quicksign : wallet;
-  };
+  const activeWallet = (): Wallet => activeExternalSession()?.wallet ?? devSigner;
 
   async function connectExternal(id: ExternalWalletId): Promise<void> {
     const netId = activeNetworkId();
@@ -3028,9 +3029,9 @@ function Playground() {
     const rt = remoteTargetOf(untrack(target));
     const answer =
       rt !== undefined
-        ? await remoteCall(session, activeQuicksignWallet(), rt, request)
+        ? await remoteCall(session, activeWallet(), rt, request)
         : request.mode === "send"
-          ? await sendCall(session, wallet, request)
+          ? await sendCall(session, devSigner, request)
           : await session.call("call", [request]);
     const recorded = fromCall(request, answer);
     record(recorded);
@@ -3076,7 +3077,6 @@ function Playground() {
     setLedger(untrack(ledger) + 1);
     if ("error" in answer) throw new Error(answer.error);
     if (answer.shown.error !== null) throw new Error(answer.shown.error);
-    const reqKey = typeof answer.result.reqKey === "string" ? answer.result.reqKey : null;
     record({
       id: `faucet-${String(Date.now())}-${String(req.chain)}`,
       time: Date.now(),
@@ -3086,17 +3086,17 @@ function Playground() {
       code: `(faucet.fund ${literal(req.account)} ${req.amount})`,
       sent: null,
       data: null,
-      requestKey: reqKey,
+      requestKey: answer.shown.requestKey,
       ok: true,
       gas: answer.shown.gas,
-      blockHeight: null,
+      blockHeight: answer.shown.blockHeight,
       value: answer.shown.value,
       inspected: answer.shown.inspected,
       error: null,
       events: answer.shown.events,
     });
     scheduleSaveChainState();
-    return { reqKey, gas: answer.shown.gas };
+    return { reqKey: answer.shown.requestKey, gas: answer.shown.gas };
   }
 
   /** Funds an account with the default 20 KDA from the active faucet. */
@@ -3298,7 +3298,7 @@ function Playground() {
           resolved.kind === "remote"
             ? await remoteDeploy(
                 session,
-                activeQuicksignWallet(),
+                activeWallet(),
                 resolved.networkName,
                 resolved.target,
                 activeProjectName(),
@@ -4058,7 +4058,7 @@ function Playground() {
                           peek={(request) => {
                             const rt = remoteTargetOf(untrack(target));
                             return rt !== undefined
-                              ? remoteCall(session, activeQuicksignWallet(), rt, request)
+                              ? remoteCall(session, activeWallet(), rt, request)
                               : session.call("call", [request]);
                           }}
                           onShowTransaction={showTransaction}

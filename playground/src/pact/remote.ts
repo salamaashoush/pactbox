@@ -1,12 +1,25 @@
 /**
  * Real Chainweb network driver for the browser playground (`testnet06`, `mainnet01`,
- * and custom node URLs). All HTTP transport, rate-limit pacing, and account flows come
- * from `@pact-toolbox/wasm`'s Rust `NodeClient`/`AccountFlow`, while Pact analysis,
+ * and custom node URLs). All node calls, rate-limit pacing, polling, and account flows
+ * come from `@pact-toolbox/wasm`'s `createClient` and `accounts`, while Pact analysis,
  * call encoding, signature verification, and sans-I/O deploy planning run in the
  * session worker (`kda-pact-toolchain-wasm`), with deploy journals persisted in IndexedDB.
  */
 
-import { type Network, type Signer, accounts, createClient, decimal, exec, network, signWithKey } from "@pact-toolbox/wasm";
+import type { Wallet } from "@pact-toolbox/wallet";
+import {
+  type Client,
+  type Network,
+  type Result,
+  type Signer,
+  Timeout,
+  accounts,
+  createClient,
+  decimal,
+  exec,
+  network,
+  signWithKey,
+} from "@pact-toolbox/wasm";
 
 import { appendJournal, clearJournal, journalKey, loadJournal } from "./journal.ts";
 import type {
@@ -17,11 +30,12 @@ import type {
   ModuleList,
   ModuleSource,
   RemoteDeployAnswer,
+  RemoteDeployNeed,
   StepProgress,
   Surface,
 } from "./protocol.ts";
 import type { Session } from "./session.ts";
-import type { QuicksignWallet } from "./signing.ts";
+import { signWith } from "./signing.ts";
 import type { Transaction } from "./transactions.ts";
 
 export interface RemoteTarget {
@@ -263,79 +277,6 @@ export function toRuntimeNetwork(target: RemoteTarget): Network {
   return network(target.id, target.url !== undefined ? { url: target.url } : {});
 }
 
-function rawPactBase(net: Network, chain: number): string {
-  return `${net.url.replace(/\/+$/, "")}/chainweb/0.0/${net.id}/chain/${String(chain)}/pact/api/v1`;
-}
-
-/** Runs a raw pre-built Command JSON against `/local` on a remote node. */
-async function postLocalRaw(
-  net: Network,
-  chain: number,
-  commandJson: string,
-  preflight: boolean,
-): Promise<string> {
-  const qs = preflight ? "?preflight=true&signatureVerification=false" : "?preflight=false&signatureVerification=false";
-  const res = await fetch(`${rawPactBase(net, chain)}/local${qs}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: commandJson,
-  });
-  const body = await res.text();
-  if (!res.ok) {
-    throw new Error(body || `HTTP ${String(res.status)} on /local`);
-  }
-  if (preflight) {
-    try {
-      const parsed = JSON.parse(body) as { preflightResult?: unknown };
-      if (parsed !== null && typeof parsed === "object" && parsed.preflightResult !== undefined) {
-        return JSON.stringify(parsed.preflightResult);
-      }
-    } catch {
-      // Fall through to raw body when response is already a bare CommandResult.
-    }
-  }
-  return body;
-}
-
-/** Sends a raw verified signed Command JSON to `/send` on a remote node. */
-async function postSendRaw(net: Network, chain: number, commandJson: string): Promise<string[]> {
-  const cmd = JSON.parse(commandJson) as unknown;
-  const res = await fetch(`${rawPactBase(net, chain)}/send`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ cmds: [cmd] }),
-  });
-  const body = await res.text();
-  if (!res.ok) {
-    throw new Error(body || `HTTP ${String(res.status)} on /send`);
-  }
-  const parsed = JSON.parse(body) as { requestKeys?: string[] };
-  return parsed.requestKeys ?? [];
-}
-
-/** Polls `/poll` on a remote node for request keys, returning raw CommandResult JSON strings. */
-async function postPollRaw(
-  net: Network,
-  chain: number,
-  keys: readonly string[],
-): Promise<Record<string, string>> {
-  const res = await fetch(`${rawPactBase(net, chain)}/poll`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ requestKeys: [...keys] }),
-  });
-  const body = await res.text();
-  if (!res.ok) {
-    throw new Error(body || `HTTP ${String(res.status)} on /poll`);
-  }
-  const parsed = JSON.parse(body) as Record<string, unknown>;
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(parsed)) {
-    out[k] = JSON.stringify(v);
-  }
-  return out;
-}
-
 /** Fetches the genesis header hash of a chain for journal keying (falls back to empty string). */
 async function fetchGenesisHash(net: Network, chain: number): Promise<string> {
   try {
@@ -355,27 +296,48 @@ async function fetchGenesisHash(net: Network, chain: number): Promise<string> {
 /** Simple per-session cache of fetched remote module descriptions `(networkId:chain:name)`. */
 const describeCache = new Map<string, { name: string; hash: string; code: string }>();
 
+/** One client per node, so every call to it shares the node's pacing. */
+const clients = new Map<string, Client>();
+
+function targetKey(target: RemoteTarget): string {
+  return `${target.id}@${target.url ?? "public"}`;
+}
+
 function cacheKey(target: RemoteTarget, chain: number, name: string): string {
-  return `${target.id}@${target.url ?? "public"}:${String(chain)}:${name}`;
+  return `${targetKey(target)}:${String(chain)}:${name}`;
+}
+
+function clientFor(target: RemoteTarget): Client {
+  const key = targetKey(target);
+  let client = clients.get(key);
+  if (client === undefined) {
+    client = createClient(toRuntimeNetwork(target));
+    clients.set(key, client);
+  }
+  return client;
 }
 
 export function clearRemoteCache(): void {
   describeCache.clear();
+  for (const client of clients.values()) client.close?.();
+  clients.clear();
 }
 
-/** Reads an arbitrary Pact expression via `/local` using `@pact-toolbox/wasm`'s paced `createClient`. */
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Reads an arbitrary Pact expression via `/local`. */
 export async function remoteRead(
   target: RemoteTarget,
   chain: number,
   code: string,
 ): Promise<ChainResult> {
   try {
-    const net = toRuntimeNetwork(target);
-    const c = createClient(net);
     const cmd = exec(code)
       .meta({ chainId: String(chain), gasLimit: 150_000, gasPrice: "0.00000001", ttl: 600 })
-      .build(net);
-    const res = await c.local(cmd, { preflight: false, signatureVerification: false });
+      .build(toRuntimeNetwork(target));
+    const res = await clientFor(target).local(cmd, { preflight: false, signatureVerification: false });
     return res as unknown as ChainResult;
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
@@ -480,19 +442,34 @@ export async function remoteSurface(
   return session.call("surfaceFromSource", [found.name, found.hash, found.code, deps]);
 }
 
-function refusal(error: unknown): string {
-  const msg = error instanceof Error ? error.message : String(error);
-  return JSON.stringify({ error: { type: "reject", msg } });
+/** A sent command's result, polled by the network's schedule for up to 90 seconds. */
+async function sendAndPoll(target: RemoteTarget, command: Parameters<Client["send"]>[0]): Promise<Result> {
+  const client = clientFor(target);
+  const [sent] = await client.send(command);
+  if (sent === undefined) throw new Error("the node accepted no command");
+  try {
+    const results = await client.poll([sent], { deadline: Date.now() + 90_000 });
+    const result = results[sent.requestKey];
+    if (result === undefined) throw new Error(`no result for request key ${sent.requestKey}`);
+    return result;
+  } catch (error) {
+    if (error instanceof Timeout) {
+      throw new Error(
+        `Timed out waiting for request key ${sent.requestKey} on ${target.id} chain ${sent.chainId ?? "0"}`,
+      );
+    }
+    throw error;
+  }
 }
 
 /**
  * Executes a module call (`read`, `simulate`, or `send`) against a remote Chainweb network.
- * `send` prompts `wallet` via KIP-15 quicksign, verifies signatures in Rust, submits to `/send`,
- * and polls `/poll` until confirmed.
+ * `send` asks `wallet` to sign the command, verifies the signatures in Rust, sends it and
+ * polls until confirmed.
  */
 export async function remoteCall(
   session: Session,
-  wallet: QuicksignWallet,
+  wallet: Wallet,
   target: RemoteTarget,
   request: CallRequest,
 ): Promise<CallAnswer> {
@@ -511,52 +488,25 @@ export async function remoteCall(
   ]);
   if ("error" in built) return built;
 
-  const net = toRuntimeNetwork(target);
   try {
-    let rawResult: string;
+    let result: Result;
     if (request.mode === "send") {
-      let response: string;
-      try {
-        response = await wallet.sign(built.request);
-      } catch (error) {
-        response = refusal(error);
-      }
-      const verified = await session.call("verifyQuicksign", [built.request, response]);
+      const answer = await signWith(wallet, [built.command]);
+      if (!answer.ok) return { error: answer.error };
+      const verified = await session.call("verifySigned", [built.command, answer.commands[0] ?? built.command]);
       if ("error" in verified) return verified;
-      const keys = await postSendRaw(net, verified.chain, verified.command);
-      const reqKey = keys[0] ?? verified.hash;
-      // Poll until the remote chain confirms the transaction (up to 90s).
-      const deadline = Date.now() + 90_000;
-      let confirmed: string | undefined;
-      let delay = 1500;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, delay));
-        const polled = await postPollRaw(net, verified.chain, [reqKey]);
-        if (polled[reqKey] !== undefined) {
-          confirmed = polled[reqKey];
-          break;
-        }
-        delay = Math.min(delay + 1000, 5000);
-      }
-      if (confirmed === undefined) {
-        return { error: `Timed out waiting for request key ${reqKey} on ${target.id} chain ${String(verified.chain)}` };
-      }
-      rawResult = confirmed;
+      result = await sendAndPoll(target, verified);
     } else {
-      rawResult = await postLocalRaw(net, request.chain, built.command, request.mode === "simulate");
+      result = await clientFor(target).local(built.command, {
+        preflight: request.mode === "simulate",
+        signatureVerification: false,
+      });
     }
-
-    const shown = await session.call("shownResult", [rawResult]);
+    const shown = await session.call("shownResult", [result.json]);
     if (!("events" in shown)) return shown;
-    return {
-      code: built.code,
-      call: built.call,
-      data: built.data,
-      result: JSON.parse(rawResult) as Record<string, unknown>,
-      shown,
-    };
+    return { code: built.code, call: built.call, data: built.data, shown };
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return { error: message(error) };
   }
 }
 
@@ -627,6 +577,31 @@ export async function clearRemoteJournal(target: RemoteTarget, projectName: stri
   await clearJournal(journalKey(target.id, genesis, projectName));
 }
 
+/** The node's answer to one request a remote deploy needs. */
+async function perform(target: RemoteTarget, wallet: Wallet, need: RemoteDeployNeed): Promise<RemoteDeployAnswer> {
+  const client = clientFor(target);
+  if (need.kind === "sign") return { kind: "sign", ...(await signWith(wallet, need.commands)) };
+  try {
+    if (need.kind === "local") {
+      const result = await client.local(need.command, {
+        preflight: need.preflight,
+        signatureVerification: false,
+      });
+      return { kind: "local", ok: true, result: result.json };
+    }
+    if (need.kind === "send") {
+      const sent = await client.send(need.command);
+      return { kind: "send", ok: true, keys: sent.map((d) => d.requestKey) };
+    }
+    if (need.waitMs > 0) await new Promise((r) => setTimeout(r, need.waitMs));
+    const chainId = String(need.chain);
+    const found = await client.status(need.keys.map((requestKey) => ({ requestKey, chainId, networkId: target.id })));
+    return { kind: "poll", ok: true, results: Object.values(found).map((r) => r.json) };
+  } catch (error) {
+    return { kind: need.kind, ok: false, error: message(error) };
+  }
+}
+
 /**
  * Runs a full or dry-run remote deploy using the sans-I/O Rust `Engine` in the session worker,
  * persisting every emitted journal record to IndexedDB *before* performing `/send`, and signing
@@ -634,7 +609,7 @@ export async function clearRemoteJournal(target: RemoteTarget, projectName: stri
  */
 export async function remoteDeploy(
   session: Session,
-  wallet: QuicksignWallet,
+  wallet: Wallet,
   networkName: string,
   target: RemoteTarget,
   projectName: string,
@@ -662,57 +637,6 @@ export async function remoteDeploy(
     }
     for (const step of halt.progress) onProgress(step);
     if ("done" in halt) return halt.done;
-
-    const need = halt.need;
-    let answer: RemoteDeployAnswer;
-    if (need.kind === "local") {
-      try {
-        const result = await postLocalRaw(net, need.chain, need.command, need.preflight);
-        answer = { kind: "local", ok: true, result };
-      } catch (error) {
-        answer = {
-          kind: "local",
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    } else if (need.kind === "send") {
-      try {
-        const keys = await postSendRaw(net, need.chain, need.command);
-        answer = { kind: "send", ok: true, keys };
-      } catch (error) {
-        answer = {
-          kind: "send",
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    } else if (need.kind === "poll") {
-      if (need.attempt > 0) {
-        const waitMs = Math.min(1500 + need.attempt * 1000, 6000);
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
-      try {
-        const polled = await postPollRaw(net, need.chain, need.keys);
-        const results = Object.values(polled);
-        answer = { kind: "poll", ok: true, results };
-      } catch (error) {
-        answer = {
-          kind: "poll",
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    } else {
-      let response: string;
-      try {
-        response = await wallet.sign(need.request);
-      } catch (error) {
-        response = refusal(error);
-      }
-      answer = { kind: "sign", response };
-    }
-
-    halt = await session.call("remoteDeployAnswer", [answer, Date.now()]);
+    halt = await session.call("remoteDeployAnswer", [await perform(target, wallet, halt.need), Date.now()]);
   }
 }

@@ -1,6 +1,7 @@
 /** What the session worker answers, as `kda-pact-wasm` returns it. */
 
 import type { JsonSchema, SchemaValue } from "@barqjs/arc";
+import type { UnsignedCommand } from "@pact-toolbox/wasm";
 
 export interface Position {
   line: number;
@@ -154,22 +155,24 @@ export interface CallRequest {
   signers?: CallSigner[];
 }
 
-/** A result and its events as Pact shows them. */
+/** A result and its events as Pact shows them, and where it landed. */
 export interface Shown {
   value: string | null;
   inspected: RawInspected | null;
   error: string | null;
   events: { name: string; params: string[]; inspected: RawInspected[] }[];
   gas: number;
+  requestKey: string;
+  blockHeight: number | null;
 }
 
-/** What `build` answers: the call's code, and the quicksign request a wallet signs. */
+/** What `build` answers: the call's code, and the unsigned command a wallet signs. */
 export type CallBuilt =
   | {
       code: string;
       call: string;
       data: Record<string, unknown>;
-      request: string;
+      command: UnsignedCommand;
     }
   | { error: string };
 
@@ -179,10 +182,12 @@ export type CallAnswer =
       /** The call with each value written in place, as Pact shows it. */
       call: string;
       data: Record<string, unknown>;
-      result: Record<string, unknown>;
       shown: Shown;
     }
   | { error: string };
+
+/** A wallet's answer to a sign request: the commands it signed, or why it did not. */
+export type SignAnswer = { ok: true; commands: readonly UnsignedCommand[] } | { ok: false; error: string };
 
 export type ModuleList = { modules: string[] } | { error: string };
 
@@ -262,7 +267,7 @@ interface Methods {
   builtinPages: [[], [string, string][]];
   version: [[], string];
   deployBegin: [[network: string], DeployHalt];
-  deployAnswer: [[response: string], DeployHalt];
+  deployAnswer: [[answer: SignAnswer], DeployHalt];
   setSignerKeys: [[keys: Record<string, string>], null];
   remoteDeployBegin: [
     [network: string, journal: string, genesis: string, dryRun: boolean, nowMs: number],
@@ -284,8 +289,8 @@ interface Methods {
     RemoteCallBuilt,
   ];
   shownResult: [[resultJson: string], Shown | { error: string }];
-  verifyQuicksign: [[request: string, response: string], VerifiedCommand];
-  submit: [[request: string, response: string], SubmitAnswer];
+  verifySigned: [[command: UnsignedCommand, signed: UnsignedCommand], UnsignedCommand | { error: string }];
+  submit: [[command: UnsignedCommand, signed: UnsignedCommand], SubmitAnswer];
   networks: [[], PublicNetwork[]];
   fund: [
     [chain: number, account: string, key: string, amount: string],
@@ -327,7 +332,7 @@ interface Methods {
     TableRows,
   ];
   call: [[request: CallRequest], CallAnswer];
-  /** The call unsigned, as the quicksign request a wallet signs. */
+  /** The call unsigned, as the command a wallet signs. */
   build: [[request: CallRequest], CallBuilt];
 }
 
@@ -346,12 +351,12 @@ export type SessionReply =
 
 /**
  * Where a deploy a wallet signs stops: each step's progress since the last
- * stop, then the signatures it needs (a quicksign request) or its report.
+ * stop, then the commands it needs signed or its report.
  */
 export type DeployHalt =
   | {
       progress: StepProgress[];
-      sign: { step: string; chains: number[]; keys: string[]; request: string };
+      sign: { step: string; chains: number[]; keys: string[]; commands: UnsignedCommand[] };
     }
   | { progress: StepProgress[]; done: DeployReport }
   | { error: string };
@@ -366,8 +371,7 @@ export interface PublicNetwork {
 }
 
 /** A signed call's result. */
-export type SubmitAnswer =
-  { result: Record<string, unknown>; shown: Shown } | { error: string };
+export type SubmitAnswer = { shown: Shown } | { error: string };
 
 /** A deploy step's progress on a chain, as it lands. */
 export interface StepProgress {
@@ -404,10 +408,10 @@ export type DeploySetup =
   | { error: string };
 
 export type RemoteDeployNeed =
-  | { kind: "local"; chain: number; command: string; preflight: boolean }
-  | { kind: "send"; chain: number; command: string }
-  | { kind: "poll"; chain: number; keys: string[]; attempt: number }
-  | { kind: "sign"; step: string; chains: number[]; keys: string[]; request: string };
+  | { kind: "local"; chain: number; command: UnsignedCommand; preflight: boolean }
+  | { kind: "send"; chain: number; command: UnsignedCommand }
+  | { kind: "poll"; chain: number; keys: string[]; waitMs: number }
+  | { kind: "sign"; step: string; chains: number[]; keys: string[]; commands: UnsignedCommand[] };
 
 export type RemoteDeployHalt =
   | { records: string[]; progress: StepProgress[]; need: RemoteDeployNeed }
@@ -421,18 +425,13 @@ export type RemoteDeployAnswer =
   | { kind: "send"; ok: false; error: string }
   | { kind: "poll"; ok: true; results: string[] }
   | { kind: "poll"; ok: false; error: string }
-  | { kind: "sign"; response: string };
+  | ({ kind: "sign" } & SignAnswer);
 
 export type RemoteCallBuilt =
   | {
       code: string;
       call: string;
       data: Record<string, unknown>;
-      command: string;
-      request: string;
+      command: UnsignedCommand;
     }
-  | { error: string };
-
-export type VerifiedCommand =
-  | { command: string; hash: string; chain: number }
   | { error: string };

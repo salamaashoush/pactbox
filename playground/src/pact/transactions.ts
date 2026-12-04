@@ -77,7 +77,6 @@ export function fromCall(request: CallRequest, answer: CallAnswer): Transaction 
       events: [],
     };
   }
-  const meta = answer.result.metaData as { blockHeight?: number } | null | undefined;
   return {
     id: nextId(),
     time: Date.now(),
@@ -87,10 +86,10 @@ export function fromCall(request: CallRequest, answer: CallAnswer): Transaction 
     code: answer.call,
     sent: answer.code === answer.call ? null : answer.code,
     data: answer.data,
-    requestKey: typeof answer.result.reqKey === "string" ? answer.result.reqKey : null,
+    requestKey: answer.shown.requestKey,
     ok: answer.shown.error === null,
     gas: answer.shown.gas,
-    blockHeight: kind === "send" ? (meta?.blockHeight ?? null) : null,
+    blockHeight: kind === "send" ? answer.shown.blockHeight : null,
     value: answer.shown.value,
     inspected: answer.shown.inspected,
     error: answer.shown.error,
