@@ -248,6 +248,16 @@ CI cannot build `wallet-ui` yet: `wallets-check` now runs its suite and
 React's, and the build reads Vite and barq from
 `playground/node_modules`, which CI does not install.
 
+## Upstream catch-up (2026-12-05)
+
+`upstream-2026-12.md` surveys kda-community since Pact 5.4.1 and
+chainweb-node 3.2.1 and sets the next order: three consensus divergences
+from 3.2.1 (intra-block duplicates first), the Pact gaps and wrong
+testnet06 faucet found while checking, live testnet06 and mainnet shadow
+runs, then the post-quantum fork and, as it nears merge, Chainweb
+Revolution. The todo template and the playground now run against Haskell
+chainweb-node 3.2.1 as well as our own devnet.
+
 ## Remaining (external / operator-gated)
 
 1. Mainnet shadow mode against a Haskell node from a real snapshot (~600 GB state; your decision) and a live soak on `testnet06` as a real peer.
