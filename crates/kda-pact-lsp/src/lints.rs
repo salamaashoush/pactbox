@@ -8,7 +8,7 @@ use lsp_types::{
   Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, Location, NumberOrString,
 };
 
-use crate::config::Lints;
+use crate::config::{Lint, Lints};
 use crate::diagnostics::{SOURCE, code};
 use crate::lines::to_u32;
 use crate::model::{DefKind, FileModel, LocalKind, Shadowed, Span, Target};
@@ -33,22 +33,22 @@ fn unnecessary(mut d: Diagnostic) -> Diagnostic {
 pub(crate) fn lints(ws: &Workspace, file: FileId, config: Lints) -> Vec<Diagnostic> {
   let model = ws.model(file);
   let mut out = Vec::new();
-  if config.unused_locals {
+  if config.is_on(Lint::UnusedLocals) {
     unused_locals(ws, file, &mut out);
   }
-  if config.unused_imports {
+  if config.is_on(Lint::UnusedImports) {
     unused_imports(ws, file, &mut out);
   }
-  if config.unused_definitions {
+  if config.is_on(Lint::UnusedDefinitions) {
     unused_definitions(ws, file, &mut out);
   }
-  if config.shadowing {
+  if config.is_on(Lint::Shadowing) {
     shadowing(ws, file, &mut out);
   }
-  if config.unreachable {
+  if config.is_on(Lint::Unreachable) {
     unreachable(model, model.root(), &mut out);
   }
-  if config.missing_docs {
+  if config.is_on(Lint::MissingDocs) {
     missing_docs(model, &mut out);
   }
   out

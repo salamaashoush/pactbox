@@ -410,10 +410,6 @@ const EXTENDED_MIDNIGHT_CONTRACT: &str = "\
 ";
 
 #[test]
-#[expect(
-  clippy::too_many_lines,
-  reason = "end-to-end LSP test checks diagnostics, symbols, hover, and completions on one fixture"
-)]
 fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_completions() {
   let root = workspace("extended-midnight-lsp", &[]);
   let mut c = Client::start(root);
@@ -427,10 +423,27 @@ fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_comp
     "expected 0 diagnostics for extended Pact contract under midnight, got: {ds:#?}"
   );
 
+  assert_extended_symbols(&mut c, &uri);
+  assert_extended_hovers(&mut c, &uri);
+
+  // Formatting preserves extended syntax cleanly.
+  let formatted = c.request::<Formatting>(DocumentFormattingParams {
+    text_document: document(&uri),
+    options: FormattingOptions::default(),
+    work_done_progress_params: WorkDoneProgressParams::default(),
+  });
+  assert!(formatted.is_some(), "formatting extended Pact file must succeed");
+
+  assert_extended_completions(&mut c);
+
+  c.shutdown();
+}
+
+fn assert_extended_symbols(c: &mut Client, uri: &Uri) {
   // Document symbols include enum + variants, ledger tables, init constructor, and circuit.
   let sym_resp = c
     .request::<DocumentSymbolRequest>(DocumentSymbolParams {
-      text_document: document(&uri),
+      text_document: document(uri),
       work_done_progress_params: WorkDoneProgressParams::default(),
       partial_result_params: PartialResultParams::default(),
     })
@@ -451,56 +464,52 @@ fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_comp
     SymbolKind::CONSTRUCTOR
   );
   assert_eq!(find_sym("vote").expect("vote circuit").kind, SymbolKind::FUNCTION);
+}
 
+fn assert_extended_hovers(c: &mut Client, uri: &Uri) {
   // Hover on extended types, keywords, and sugars.
   let hover_u64 = c
-    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "u64", 0, 1))
+    .hover(uri, find(EXTENDED_MIDNIGHT_CONTRACT, "u64", 0, 1))
     .expect("hover on u64");
   assert!(
     hover_u64.contains("64 bits") && hover_u64.contains("Uint<64>"),
     "unexpected u64 hover: {hover_u64}"
   );
   let hover_bytes32 = c
-    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "bytes32", 0, 2))
+    .hover(uri, find(EXTENDED_MIDNIGHT_CONTRACT, "bytes32", 0, 2))
     .expect("hover on bytes32");
   assert!(
     hover_bytes32.contains("256 bits") && hover_bytes32.contains("Bytes<32>"),
     "unexpected bytes32 hover: {hover_bytes32}"
   );
   let hover_pubkey = c
-    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "pubkey", 0, 2))
+    .hover(uri, find(EXTENDED_MIDNIGHT_CONTRACT, "pubkey", 0, 2))
     .expect("hover on pubkey");
   assert!(
     hover_pubkey.contains("256 bits"),
     "unexpected pubkey hover: {hover_pubkey}"
   );
   let hover_circuit = c
-    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "defcircuit", 0, 2))
+    .hover(uri, find(EXTENDED_MIDNIGHT_CONTRACT, "defcircuit", 0, 2))
     .expect("hover on defcircuit");
   assert!(
     hover_circuit.contains("circuit"),
     "unexpected defcircuit hover: {hover_circuit}"
   );
   let hover_when = c
-    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "(when ", 0, 2))
+    .hover(uri, find(EXTENDED_MIDNIGHT_CONTRACT, "(when ", 0, 2))
     .expect("hover on when");
   assert!(hover_when.contains("when"), "unexpected when hover: {hover_when}");
   let hover_match = c
-    .hover(&uri, find(EXTENDED_MIDNIGHT_CONTRACT, "(match ", 0, 2))
+    .hover(uri, find(EXTENDED_MIDNIGHT_CONTRACT, "(match ", 0, 2))
     .expect("hover on match");
   assert!(
     hover_match.contains("pattern match"),
     "unexpected match hover: {hover_match}"
   );
+}
 
-  // Formatting preserves extended syntax cleanly.
-  let formatted = c.request::<Formatting>(DocumentFormattingParams {
-    text_document: document(&uri),
-    options: FormattingOptions::default(),
-    work_done_progress_params: WorkDoneProgressParams::default(),
-  });
-  assert!(formatted.is_some(), "formatting extended Pact file must succeed");
-
+fn assert_extended_completions(c: &mut Client) {
   // Completions in extended mode offer extended keywords, types, and ledger.* ops.
   let comp_src = "(module m g (defcap g () true) (defun f: (x:u64) (ledger.)) ())";
   let comp_uri = c.open("comp.pact", comp_src);
@@ -548,8 +557,6 @@ fn extended_pact_file_under_midnight_has_zero_diagnostics_symbols_hover_and_comp
       "missing extended form {expected} in {form_labels:?}"
     );
   }
-
-  c.shutdown();
 }
 
 #[test]

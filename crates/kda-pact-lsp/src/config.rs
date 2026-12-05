@@ -11,17 +11,68 @@ use kda_pact_target::{TargetId, TargetProfile, TargetRegistry, kadena_profile};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(
-  clippy::struct_excessive_bools,
-  reason = "each lint is switched on and off on its own"
-)]
-pub(crate) struct Lints {
-  pub(crate) unused_locals: bool,
-  pub(crate) unused_imports: bool,
-  pub(crate) unused_definitions: bool,
-  pub(crate) shadowing: bool,
-  pub(crate) unreachable: bool,
-  pub(crate) missing_docs: bool,
+pub(crate) enum Lint {
+  UnusedLocals,
+  UnusedImports,
+  UnusedDefinitions,
+  Shadowing,
+  Unreachable,
+  MissingDocs,
+}
+
+impl Lint {
+  const ALL: [Self; 6] = [
+    Self::UnusedLocals,
+    Self::UnusedImports,
+    Self::UnusedDefinitions,
+    Self::Shadowing,
+    Self::Unreachable,
+    Self::MissingDocs,
+  ];
+
+  /// The lint's key under the `lints` setting.
+  fn key(self) -> &'static str {
+    match self {
+      Self::UnusedLocals => "unusedLocals",
+      Self::UnusedImports => "unusedImports",
+      Self::UnusedDefinitions => "unusedDefinitions",
+      Self::Shadowing => "shadowing",
+      Self::Unreachable => "unreachable",
+      Self::MissingDocs => "missingDocs",
+    }
+  }
+
+  fn bit(self) -> u8 {
+    1 << self as u8
+  }
+}
+
+/// The lints switched on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lints(u8);
+
+impl Default for Lints {
+  fn default() -> Self {
+    let mut on = Self(0);
+    for lint in Lint::ALL {
+      on.set(lint, lint != Lint::MissingDocs);
+    }
+    on
+  }
+}
+
+impl Lints {
+  pub(crate) fn is_on(self, lint: Lint) -> bool {
+    self.0 & lint.bit() != 0
+  }
+
+  fn set(&mut self, lint: Lint, on: bool) {
+    if on {
+      self.0 |= lint.bit();
+    } else {
+      self.0 &= !lint.bit();
+    }
+  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,14 +141,7 @@ pub(crate) struct Config {
 impl Default for Config {
   fn default() -> Self {
     Self {
-      lints: Lints {
-        unused_locals: true,
-        unused_imports: true,
-        unused_definitions: true,
-        shadowing: true,
-        unreachable: true,
-        missing_docs: false,
-      },
+      lints: Lints::default(),
       inlay_hints: InlayHints {
         parameter_names: true,
         types: true,
@@ -133,13 +177,11 @@ impl Config {
   pub(crate) fn update(&mut self, pact: &Value) {
     let expanded = expand(pact);
     let lints = expanded.get("lints");
-    let l = &mut self.lints;
-    set(&mut l.unused_locals, lints, "unusedLocals");
-    set(&mut l.unused_imports, lints, "unusedImports");
-    set(&mut l.unused_definitions, lints, "unusedDefinitions");
-    set(&mut l.shadowing, lints, "shadowing");
-    set(&mut l.unreachable, lints, "unreachable");
-    set(&mut l.missing_docs, lints, "missingDocs");
+    for lint in Lint::ALL {
+      if let Some(on) = lints.and_then(|l| l.get(lint.key())).and_then(Value::as_bool) {
+        self.lints.set(lint, on);
+      }
+    }
     let hints = expanded.get("inlayHints");
     set(&mut self.inlay_hints.parameter_names, hints, "parameterNames");
     set(&mut self.inlay_hints.types, hints, "types");
@@ -372,11 +414,11 @@ mod tests {
   fn nested_and_dotted_settings_apply() {
     let mut c = Config::default();
     c.update(&serde_json::json!({"lints": {"missingDocs": true}, "inlayHints.parameterNames": false}));
-    assert!(c.lints.missing_docs);
+    assert!(c.lints.is_on(Lint::MissingDocs));
     assert!(!c.inlay_hints.parameter_names);
     assert!(c.inlay_hints.types);
     c.update(&serde_json::json!({"codeLens": {"run": false}}));
-    assert!(!c.code_lens.run && c.code_lens.verify && c.lints.missing_docs);
+    assert!(!c.code_lens.run && c.code_lens.verify && c.lints.is_on(Lint::MissingDocs));
     c.update(&serde_json::json!({"codeLens.verify": false}));
     assert!(!c.code_lens.verify);
   }
