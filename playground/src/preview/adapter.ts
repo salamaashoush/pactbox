@@ -222,9 +222,13 @@ import.meta.hot?.accept();
  * `@pact-toolbox/vitest` and `@pact-toolbox/rstest` as a test in the preview
  * imports them: the preview's runner with `pactToolbox`'s fixtures, `network`
  * the playground's local network, `client` a client of it, `accounts` its
- * development accounts signing with their keys, and Pact's matchers.
+ * development accounts signing with their keys, and Pact's matchers. Each
+ * test starts on the network as the last deploy left it and the network
+ * returns to where it was afterwards, as `pact test` isolates tests.
  */
 export const TEST_ACCOUNTS = "pact.testAccounts";
+export const TEST_BEGIN = "pact.testBegin";
+export const TEST_END = "pact.testEnd";
 
 const TEST_MODULE = `import { pactMatchers } from "@pact-toolbox/test";
 import { createClient, signWithKey } from "@pact-toolbox/wasm";
@@ -244,6 +248,14 @@ async function accounts() {
     held.map((one) => [one.name, { ...one, sign: <C,>(command: C): C => signWithKey(command as never, one.secretKey) as C }]),
   );
 }
+
+let isolated: unknown;
+beforeEach(async () => {
+  isolated = await bridge.call(${JSON.stringify(TEST_BEGIN)});
+});
+afterEach(async () => {
+  await bridge.call(${JSON.stringify(TEST_END)}, isolated);
+});
 
 export const test = base.extend({
   network: [async (_context: unknown, use: (value: unknown) => Promise<void>) => use(network), { scope: "file" }],

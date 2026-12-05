@@ -654,13 +654,18 @@ export function pactDomain(
   let codegenTimer: ReturnType<typeof setTimeout> | undefined;
   let chainSaveTimer: ReturnType<typeof setTimeout> | undefined;
   let chainLoadEpoch = 0;
+  /**
+   * The local network as its last deploy left it. A TypeScript test starts
+   * there, as `pact test` starts each test on a freshly deployed network.
+   */
+  let deployedState: number | undefined;
   const stopWatching = fs.onChange((change) => {
     setRevision((count) => count + 1);
     if (change.path === "pact.toml") {
       clearTimeout(manifestTimer);
       manifestTimer = setTimeout(() => void refreshNetwork(), 400);
     }
-    if (change.path.endsWith(".pact") && appEntryOf(fs.files()) !== undefined) {
+    if (change.path.endsWith(".pact")) {
       clearTimeout(codegenTimer);
       codegenTimer = setTimeout(() => void syncCodegen(), 600);
     }
@@ -695,20 +700,17 @@ export function pactDomain(
     }
   });
 
+  /** The app's TypeScript client, as `pact new` and `pact codegen` write it; a contracts-only project has none. */
   async function syncCodegen(): Promise<void> {
-    if (!fs.exists("pact.toml")) return;
+    if (!fs.exists("pact.toml") || appEntryOf(fs.files()) === undefined) return;
     await session.call("setFiles", [filesOf(fs)]);
     const generated = await session.call("codegen", [{ runtime: "wasm" }]);
     if ("error" in generated) return;
     const manifest = fs.read("pact.toml") ?? "";
     const outMatch = /^\s*out\s*=\s*"([^"]+)"/m.exec(manifest);
     const outPrefix = (outMatch?.[1] ?? "src/pact").replace(/^\/+|\/+$/g, "");
-    for (const [rawPath, contents] of Object.entries(generated.files)) {
-      const clean = rawPath.replace(/^\.\//, "").replace(/^\/+/, "");
-      const target =
-        clean.startsWith(`${outPrefix}/`) || clean.includes("/")
-          ? clean
-          : `${outPrefix}/${clean}`;
+    for (const [path, contents] of Object.entries(generated.files)) {
+      const target = `${outPrefix}/${path}`;
       if (fs.read(target) !== contents) {
         fs.write(target, contents);
       }
@@ -738,6 +740,39 @@ export function pactDomain(
     else chainSaveTimer = setTimeout(save, 150);
   }
 
+  async function keepDeployedState(): Promise<void> {
+    const taken = await session.call("takeSnapshot", []);
+    if (typeof taken !== "number") {
+      playground.log("network", "warn", `Tests will start from the network as they find it: ${taken.error}`);
+      return;
+    }
+    if (deployedState !== undefined) await session.call("releaseSnapshot", [deployedState]);
+    deployedState = taken;
+  }
+
+  /**
+   * Moves the local network to its deployed state for one TypeScript test;
+   * returns where it was, for `endTest` to return to.
+   */
+  async function beginTest(): Promise<number> {
+    const current = await session.call("takeSnapshot", []);
+    if (typeof current !== "number") throw new Error(current.error);
+    if (deployedState !== undefined) {
+      const moved = await session.call("revertSnapshot", [deployedState]);
+      if (moved !== null) throw new Error(moved.error);
+    }
+    return current;
+  }
+
+  /** Returns the local network to where it was before the test `beginTest` started. */
+  async function endTest(current: number): Promise<void> {
+    const moved = await session.call("revertSnapshot", [current]);
+    await session.call("releaseSnapshot", [current]);
+    if (moved !== null) throw new Error(moved.error);
+    setLedger((n) => n + 1);
+    scheduleSaveChainState();
+  }
+
   /**
    * Restores the project's local chain state, or deploys an app project once
    * when it has none yet.
@@ -749,6 +784,7 @@ export function pactDomain(
       await session.call("setFiles", [filesOf(fs)]);
       if (myEpoch !== chainLoadEpoch) return;
       await session.call("resetNetwork", []);
+      deployedState = undefined;
       if (myEpoch !== chainLoadEpoch) return;
       const saved = await kept.get<string>(CHAIN_STATE);
       if (myEpoch !== chainLoadEpoch) return;
@@ -790,6 +826,7 @@ export function pactDomain(
     const myEpoch = ++chainLoadEpoch;
     try {
       await session.call("resetNetwork", []);
+      deployedState = undefined;
       if (myEpoch !== chainLoadEpoch) return;
       await refreshNetwork();
       await syncCodegen();
@@ -1477,6 +1514,7 @@ export function pactDomain(
         setLedger(ledger() + 1);
         if (resolved.kind === "local") {
           scheduleSaveChainState(true);
+          if ("outcomes" in next) await keepDeployedState();
         }
         await syncCodegen();
         setDeployVersion((n) => n + 1);
@@ -2356,6 +2394,7 @@ export function pactDomain(
     clearTimeout(chainSaveTimer);
     await playground.projects.data(playground.project().key).delete(CHAIN_STATE);
     await session.call("resetNetwork", []);
+    deployedState = undefined;
     setReport(undefined);
     setDeployed([]);
     surfaces.clear();
@@ -2535,6 +2574,7 @@ export function pactDomain(
     activePactFile,
     activeWallet,
     balancesOf,
+    beginTest,
     callOn,
     chain,
     chainDocs,
@@ -2562,6 +2602,7 @@ export function pactDomain(
     deployed,
     deploying,
     disconnectExternal,
+    endTest,
     entry,
     evaluate,
     faucetFn,

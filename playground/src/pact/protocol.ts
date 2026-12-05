@@ -321,6 +321,9 @@ interface Methods {
   codegen: [[options?: { declaredOnly?: boolean; runtime?: "wasm" | "node" }], CodegenAnswer];
   plan: [[network: string], DeployReport];
   resetNetwork: [[], null];
+  takeSnapshot: [[], number | { error: string }];
+  revertSnapshot: [[id: number], null | { error: string }];
+  releaseSnapshot: [[id: number], boolean | { error: string }];
   exportChainState: [[], string | null | { error: string }];
   importChainState: [
     [stateJson: string],

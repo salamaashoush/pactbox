@@ -41,7 +41,7 @@ import { ModulePage } from "./views/ModulePage.tsx";
 import { NetworkPicker, targetTone } from "./views/NetworkPicker.tsx";
 import { PACT_PAIRS, PACT_STARTERS, isPactComplete } from "./pact/console.ts";
 import { WalletPicker } from "./views/WalletPicker.tsx";
-import { TEST_ACCOUNTS, pactPreviewAdapter } from "./preview/adapter.ts";
+import { TEST_ACCOUNTS, TEST_BEGIN, TEST_END, pactPreviewAdapter } from "./preview/adapter.ts";
 import { pactToolboxPackages } from "./preview/packages.ts";
 import { WalletView } from "@pact-toolbox/wallet-ui/dev";
 import { remoteCall } from "./pact/remote.ts";
@@ -205,6 +205,11 @@ function Playground() {
             publicKey: one.public,
             secretKey: one.secret,
           })),
+        [TEST_BEGIN]: () => pact.beginTest(),
+        [TEST_END]: (current) =>
+          typeof current === "number"
+            ? pact.endTest(current)
+            : Promise.reject(new Error("pact.testEnd: expected the id pact.testBegin returned")),
       },
     },
     settings,

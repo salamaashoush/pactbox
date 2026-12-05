@@ -53,7 +53,9 @@ bun run check      # barq check
   `ModulePage`. The Tests view runs `.repl` scripts in the session and
   TypeScript tests (`*.test.ts`) in a worker of the preview origin, where
   `@pact-toolbox/vitest` gives them the local network, a client, the
-  development accounts and Pact's matchers. A
+  development accounts and Pact's matchers. Each test starts on the
+  network as the last deploy left it, and the network returns to where it
+  was when the test ends, as `pact test` isolates tests. A
   file pressed once in the Explorer, or a search result, opens as a preview
   tab until it is edited or its tab pressed twice; a problem or a test
   opens its file at its line. `syncDocuments` keeps every Pact file open in

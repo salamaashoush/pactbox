@@ -131,6 +131,12 @@ serveSession(
         p.resetNetwork();
         return null;
       },
+      takeSnapshot: () => orError(() => p.takeSnapshot()),
+      revertSnapshot: (id) => orError(() => {
+        p.revertSnapshot(id);
+        return null;
+      }),
+      releaseSnapshot: (id) => orError(() => p.releaseSnapshot(id)),
       exportChainState: () => orError(() => p.exportChainState()),
       importChainState: (state) => orError(() => p.importChainState(state)),
       local: (request, preflight) => orError(() => p.local(request, preflight)),
