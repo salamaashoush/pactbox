@@ -40,7 +40,7 @@ mod tx;
 
 pub use chain::{Block, Chain, ChainSnapshot, ChainSpv};
 pub use genesis::{Account, GenesisTx};
-pub use install::{LocalFile, LocalPackage, LocalTransfer, SeededAccount, prelude};
+pub use install::{LocalFile, LocalPackage, SeededAccount, prelude};
 pub use kda_chainweb_mempool::{InsertError, Limits, Rejected};
 pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalResult, Miner, MiningPolicy};
 pub use kda_chainweb_spv::{OutputProof, ProofError};

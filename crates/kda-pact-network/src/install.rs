@@ -11,11 +11,14 @@ use kda_chainweb_version::{ChainId, TESTNET06_FAUCET};
 use kda_pact_api::{Command, PactResult};
 use kda_pact_crypto::decode_base16;
 use kda_pact_num::{Decimal, Integer};
-use kda_pact_value::{Field, Guard, KeySet, KeySetName, KeySetPredicate, NamespaceName, Object, PactValue, Text};
+use kda_pact_value::{
+  CapabilityGuard, Field, Guard, KeySet, KeySetName, KeySetPredicate, NamespaceName, Object, PactValue, QualifiedName,
+  Text,
+};
 
 use crate::genesis::ACCOUNTS;
 use crate::network::{Network, NetworkError};
-use crate::tx::{Tx, cap};
+use crate::tx::Tx;
 
 /// A package as a local network installs it.
 #[derive(Clone, Debug)]
@@ -42,20 +45,10 @@ pub struct LocalPackage {
   pub keysets: Vec<KeySetName>,
   /// Sent in order, each as one transaction signed by the operator.
   pub files: Vec<LocalFile>,
-  /// Coin the operator transfers after the files, each in a transaction
-  /// of its own, to accounts the files open.
-  pub transfers: Vec<LocalTransfer>,
   /// Coin accounts the package's code holds, funded as its own network
   /// has them: written into the genesis state, since no transaction can
   /// fund an account without debiting another's.
   pub accounts: Vec<SeededAccount>,
-}
-
-/// A transfer from the development operator's account.
-#[derive(Clone, Debug)]
-pub struct LocalTransfer {
-  pub account: String,
-  pub amount: Decimal,
 }
 
 /// A coin account a local network starts with.
@@ -94,8 +87,11 @@ macro_rules! prelude_file {
 const FAUCET_FUNDS: i64 = 90_000;
 
 /// testnet06's faucet as its bootstrap installs it: `user.faucet-admin`
-/// governing the namespace and the module, the module with its history
-/// table and its account opened by `init`, then funded by a transfer.
+/// governing the namespace and the module, and the module with its
+/// history table. testnet06 opens the account with `init` and funds it
+/// from its allocations; here it is written into the genesis state with
+/// `create-gas-payer-guard`'s guard and the same funds, so the development
+/// accounts keep the balances Chainweb's development genesis gives them.
 fn faucet() -> LocalPackage {
   let namespace = TESTNET06_FAUCET.namespace;
   let data = PactValue::Object(Arc::new(Object::from_fields([(
@@ -110,16 +106,21 @@ fn faucet() -> LocalPackage {
     files: vec![LocalFile {
       name: "packages/faucet/coin-faucet-v1.pact".to_owned(),
       code: format!(
-        "(namespace \"{namespace}\")\n{}\n(create-table history-table)\n(init)",
+        "(namespace \"{namespace}\")\n{}\n(create-table history-table)",
         include_str!("../../../packages/faucet/coin-faucet-v1.pact")
       ),
       data,
     }],
-    transfers: vec![LocalTransfer {
-      account: TESTNET06_FAUCET.account.to_owned(),
-      amount: Decimal::from_integer(Integer::from(FAUCET_FUNDS)),
+    accounts: vec![SeededAccount {
+      name: TESTNET06_FAUCET.account.to_owned(),
+      guard: Guard::Capability(CapabilityGuard {
+        name: QualifiedName::parse(&format!("{namespace}.{}.ALLOW_FUNDING", TESTNET06_FAUCET.module))
+          .unwrap_or_else(|| unreachable!("a qualified name")),
+        args: Vec::new(),
+        pact_id: None,
+      }),
+      balance: Decimal::from_integer(Integer::from(FAUCET_FUNDS)),
     }],
-    accounts: Vec::new(),
   }
 }
 
@@ -136,7 +137,6 @@ pub fn prelude() -> Vec<LocalPackage> {
       root_keysets: Vec::new(),
       keysets: Vec::new(),
       files: vec![prelude_file!("kip", "kip/account-protocols-v1.pact")],
-      transfers: Vec::new(),
       accounts: Vec::new(),
     },
     LocalPackage {
@@ -149,7 +149,6 @@ pub fn prelude() -> Vec<LocalPackage> {
         prelude_file!("util", "util/guards.pact"),
         prelude_file!("util", "util/guards1.pact"),
       ],
-      transfers: Vec::new(),
       accounts: Vec::new(),
     },
     faucet(),
@@ -224,27 +223,6 @@ impl Network {
         transactions.push((
           file.name.clone(),
           signed(Tx::exec(file.code.clone()).data(file.data.clone())),
-        ));
-      }
-      for t in &package.transfers {
-        let amount = PactValue::Decimal(t.amount.clone());
-        let text = |s: &str| PactValue::String(Text::from(s));
-        let caps = [
-          cap("coin.GAS", Vec::new()),
-          cap("coin.TRANSFER", vec![text(sender), text(&t.account), amount.clone()]),
-        ]
-        .into_iter()
-        .map(|c| c.unwrap_or_else(|| unreachable!("qualified names")))
-        .collect();
-        transactions.push((
-          format!("transfer to {}", t.account),
-          Tx::exec(format!(
-            "(coin.transfer {sender:?} {:?} {})",
-            t.account,
-            t.amount.to_pact_string()
-          ))
-          .sender(sender)
-          .signed_by(public, secret, caps),
         ));
       }
     }

@@ -111,7 +111,6 @@ pub fn local_packages(
         root_keysets: Vec::new(),
         keysets,
         files,
-        transfers: Vec::new(),
         accounts: Vec::new(),
       });
     } else {
@@ -138,7 +137,6 @@ pub fn local_packages(
             code: format!("(namespace \"{namespace}\")\n{}", m.code),
             data: PactValue::Object(Arc::new(Object::default())),
           }],
-          transfers: Vec::new(),
           accounts: Vec::new(),
         });
       }

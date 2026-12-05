@@ -45,9 +45,9 @@ mod tests {
     for chain in net.chains() {
       assert_eq!(chain.height(), 1, "chain {}", chain.id());
       // kip and util (a namespace and their files), then the faucet (its
-      // admin keyset and namespace, its module, and the transfer that funds
-      // it).
-      assert_eq!(chain.block(1).map(|b| b.transactions.transactions.len()), Some(9));
+      // admin keyset and namespace, and its module; its funded account is
+      // genesis state).
+      assert_eq!(chain.block(1).map(|b| b.transactions.transactions.len()), Some(8));
     }
     let chains: Vec<ChainId> = net.chains().iter().map(kda_pact_network::Chain::id).collect();
     for chain in chains {
@@ -212,7 +212,6 @@ mod tests {
         root_keysets: Vec::new(),
         keysets: Vec::new(),
         files: Vec::new(),
-        transfers: Vec::new(),
         accounts: vec![SeededAccount {
           name: account.to_owned(),
           guard,

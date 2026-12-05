@@ -476,7 +476,6 @@ fn seed_manifest_accounts(
     root_keysets: Vec::new(),
     keysets: Vec::new(),
     files: Vec::new(),
-    transfers: Vec::new(),
     accounts: seed_list,
   });
   (pkg, seeded_accounts)
