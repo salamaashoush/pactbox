@@ -37,7 +37,8 @@ writeFileSync(
       sideEffects: ["./setup.js"],
       license: "BSD-3-Clause",
       exports: {
-        ".": { types: "./index.d.ts", browser: "./browser.js", default: "./index.js" },
+        ".": { types: "./index.d.ts", default: "./index.js" },
+        "./preset": { types: "./preset.d.ts", default: "./preset.js" },
         "./client": { types: "./client.d.ts" },
         "./global-setup": { types: "./global-setup.d.ts", default: "./global-setup.js" },
         "./setup": { types: "./setup.d.ts", default: "./setup.js" },

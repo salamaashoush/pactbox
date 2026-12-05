@@ -13,6 +13,8 @@ import {
 
 import { OPTIONS_ENV, type PactToolboxRstestOptions } from "./types.js";
 
+export type { IsolationMode, PactToolboxRstestOptions } from "./types.js";
+
 function hasNodeRuntime(root?: string): boolean {
   if (root !== undefined) {
     try {

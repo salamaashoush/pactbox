@@ -53,29 +53,29 @@ async function gated(fixture: GatedFixture, skip: () => never): Promise<WorkerSe
  */
 export const test = rstestTest.extend<TestFixtures>({
   network: [
-    async (_ctx, use) => {
+    async ({}, use) => {
       const session = await ensureWorkerSession(false);
       await use(session.network);
     },
     { scope: "worker" },
   ],
   accounts: [
-    async (_ctx, use) => {
+    async ({}, use) => {
       const session = await ensureWorkerSession(false);
       await use(session.accounts);
     },
     { scope: "worker" },
   ],
-  client: async (_ctx, use) => {
+  client: async ({}, use) => {
     const session = await ensureWorkerSession(false);
     await use(sharedFixtures(session).client);
   },
-  time: async (ctx, use) => {
-    const session = await gated("time", () => ctx.skip());
+  time: async ({ skip }, use) => {
+    const session = await gated("time", () => skip());
     await use(sharedFixtures(session).time);
   },
-  snapshot: async (ctx, use) => {
-    const session = await gated("snapshot", () => ctx.skip());
+  snapshot: async ({ skip }, use) => {
+    const session = await gated("snapshot", () => skip());
     await use(sharedFixtures(session).snapshot);
   },
 });

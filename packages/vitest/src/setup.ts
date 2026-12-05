@@ -23,10 +23,10 @@ if (provided?.redeployError !== undefined) {
   });
 
   if (provided.isolation === "test" && provided.handle.capabilities.snapshot) {
-    beforeEach(async (ctx) => {
-      if (ctx.task.concurrent) {
+    beforeEach(async ({ task }) => {
+      if (task.concurrent) {
         throw new Error(
-          `test.concurrent is not allowed with isolation: "test" (test "${ctx.task.name}"); set isolation: "file" or "none" in pactToolbox() to run tests concurrently against one worker network.`,
+          `test.concurrent is not allowed with isolation: "test" (test "${task.name}"); set isolation: "file" or "none" in pactToolbox() to run tests concurrently against one worker network.`,
         );
       }
       const session = await ensureWorkerSession(false);

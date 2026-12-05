@@ -17,10 +17,10 @@ if (provided !== undefined) {
   });
 
   if (provided.isolation === "test" && provided.handle.capabilities.snapshot) {
-    beforeEach(async (ctx) => {
-      if (ctx?.task?.concurrent) {
+    beforeEach(async ({ task }) => {
+      if (task?.concurrent) {
         throw new Error(
-          `test.concurrent is not allowed with isolation: "test" (test "${ctx.task.name ?? "<unnamed>"}"); set isolation: "file" or "none" in withPactToolbox() to share one worker network concurrently.`,
+          `test.concurrent is not allowed with isolation: "test" (test "${task.name ?? "<unnamed>"}"); set isolation: "file" or "none" in withPactToolbox() to share one worker network concurrently.`,
         );
       }
       const session = await ensureWorkerSession(false);
