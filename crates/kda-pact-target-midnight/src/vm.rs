@@ -113,13 +113,12 @@ fn simple_type_name(td: &TypeDescriptor) -> Option<&'static str> {
 
 /// Encodes a [`TypeDescriptor`] into the exact [`RuntimeValue`] wire shape
 /// expected inside `{"vm": "ref", "type": ...}` and `{"vm": "null", "type": ...}`.
-#[expect(
-  clippy::too_many_lines,
-  reason = "exhaustive flat dispatch over every TypeDescriptor variant"
-)]
 pub(crate) fn descriptor_to_rv(td: &TypeDescriptor) -> RuntimeValue {
   if let Some(name) = simple_type_name(td) {
     return rv_obj([("type-name", RuntimeValue::String(name.to_owned()))]);
+  }
+  if let Some(ledger) = ledger_descriptor_to_rv(td) {
+    return ledger;
   }
   match td {
     TypeDescriptor::Uint {
@@ -185,33 +184,6 @@ pub(crate) fn descriptor_to_rv(td: &TypeDescriptor) -> RuntimeValue {
       ("name", RuntimeValue::String(name.clone())),
       ("type", descriptor_to_rv(of)),
     ]),
-    TypeDescriptor::Cell { of } => rv_obj([
-      ("type-name", RuntimeValue::String("Cell".to_owned())),
-      ("type", descriptor_to_rv(of)),
-    ]),
-    TypeDescriptor::Map { key, value } => rv_obj([
-      ("type-name", RuntimeValue::String("Map".to_owned())),
-      ("key", descriptor_to_rv(key)),
-      ("value", descriptor_to_rv(value)),
-    ]),
-    TypeDescriptor::Set { of } => rv_obj([
-      ("type-name", RuntimeValue::String("Set".to_owned())),
-      ("type", descriptor_to_rv(of)),
-    ]),
-    TypeDescriptor::List { of } => rv_obj([
-      ("type-name", RuntimeValue::String("List".to_owned())),
-      ("type", descriptor_to_rv(of)),
-    ]),
-    TypeDescriptor::MerkleTree { depth, of } => rv_obj([
-      ("type-name", RuntimeValue::String("MerkleTree".to_owned())),
-      ("depth", int_lit_to_rv(depth)),
-      ("type", descriptor_to_rv(of)),
-    ]),
-    TypeDescriptor::HistoricMerkleTree { depth, of } => rv_obj([
-      ("type-name", RuntimeValue::String("HistoricMerkleTree".to_owned())),
-      ("depth", int_lit_to_rv(depth)),
-      ("type", descriptor_to_rv(of)),
-    ]),
     TypeDescriptor::Contract { name, circuits } => rv_obj([
       ("type-name", RuntimeValue::String("Contract".to_owned())),
       ("name", RuntimeValue::String(name.clone())),
@@ -235,6 +207,41 @@ pub(crate) fn descriptor_to_rv(td: &TypeDescriptor) -> RuntimeValue {
       ),
     ]),
     _ => rv_obj([("type-name", RuntimeValue::String("Unknown".to_owned()))]),
+  }
+}
+
+/// A ledger ADT's descriptor (`Cell`, `Map`, `Set`, `List` and the Merkle
+/// trees), or `None` for any other type.
+fn ledger_descriptor_to_rv(td: &TypeDescriptor) -> Option<RuntimeValue> {
+  match td {
+    TypeDescriptor::Cell { of } => Some(rv_obj([
+      ("type-name", RuntimeValue::String("Cell".to_owned())),
+      ("type", descriptor_to_rv(of)),
+    ])),
+    TypeDescriptor::Map { key, value } => Some(rv_obj([
+      ("type-name", RuntimeValue::String("Map".to_owned())),
+      ("key", descriptor_to_rv(key)),
+      ("value", descriptor_to_rv(value)),
+    ])),
+    TypeDescriptor::Set { of } => Some(rv_obj([
+      ("type-name", RuntimeValue::String("Set".to_owned())),
+      ("type", descriptor_to_rv(of)),
+    ])),
+    TypeDescriptor::List { of } => Some(rv_obj([
+      ("type-name", RuntimeValue::String("List".to_owned())),
+      ("type", descriptor_to_rv(of)),
+    ])),
+    TypeDescriptor::MerkleTree { depth, of } => Some(rv_obj([
+      ("type-name", RuntimeValue::String("MerkleTree".to_owned())),
+      ("depth", int_lit_to_rv(depth)),
+      ("type", descriptor_to_rv(of)),
+    ])),
+    TypeDescriptor::HistoricMerkleTree { depth, of } => Some(rv_obj([
+      ("type-name", RuntimeValue::String("HistoricMerkleTree".to_owned())),
+      ("depth", int_lit_to_rv(depth)),
+      ("type", descriptor_to_rv(of)),
+    ])),
+    _ => None,
   }
 }
 
