@@ -190,6 +190,18 @@ export class Playground {
     guarded(() => this.#inner.resetNetwork());
   }
 
+  takeSnapshot(): number {
+    return guarded(() => this.#inner.takeSnapshot());
+  }
+
+  revertSnapshot(id: number): void {
+    guarded(() => this.#inner.revertSnapshot(id));
+  }
+
+  releaseSnapshot(id: number): boolean {
+    return guarded(() => this.#inner.releaseSnapshot(id));
+  }
+
   exportChainState(): string | null {
     return guarded(() => this.#inner.exportChainState());
   }

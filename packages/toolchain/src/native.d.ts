@@ -337,6 +337,9 @@ export declare class Playground {
   devAccounts(): DevNetwork;
   plan(network: string): DeployReport;
   resetNetwork(): void;
+  takeSnapshot(): number;
+  revertSnapshot(id: number): void;
+  releaseSnapshot(id: number): boolean;
   exportChainState(): string | null;
   importChainState(stateJson: string): ChainStateRestore;
   local(request: string, preflight: boolean): Record<string, unknown>;

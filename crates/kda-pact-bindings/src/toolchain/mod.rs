@@ -348,6 +348,9 @@ macro_rules! for_each_toolchain {
             dev_accounts "devAccounts" () -> "DevNetwork";
             plan "plan" (network "string") -> "DeployReport";
             reset_network "resetNetwork" () -> "void";
+            take_snapshot "takeSnapshot" () -> "number";
+            revert_snapshot "revertSnapshot" (id "number") -> "void";
+            release_snapshot "releaseSnapshot" (id "number") -> "boolean";
             export_chain_state "exportChainState" () -> "string | null";
             import_chain_state "importChainState" (state_json "string") -> "ChainStateRestore";
             local "local" (request "string", preflight "boolean") -> "Record<string, unknown>";

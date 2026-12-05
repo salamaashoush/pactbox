@@ -15,7 +15,9 @@ use kda_pact_codegen::project::{ProjectError, generate};
 use kda_pact_crypto::PactHash;
 use kda_pact_ir::{Governance, ModuleData, Span};
 use kda_pact_network::genesis::ACCOUNTS;
-use kda_pact_network::{ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining, Network, NetworkConfig, prelude};
+use kda_pact_network::{
+  ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining, Network, NetworkConfig, SnapshotId, prelude,
+};
 use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
   Chains, CodegenRuntime, DevAccount, Engine, Halt, Journal, Key, KeyRing, LocalNetwork, NetworkKind, Next, Plan,
@@ -48,6 +50,13 @@ fn chain_id(value: &Js, path: &str) -> Result<u32> {
     .whole(path)?
     .ok_or_else(|| BindingError::value(format!("{path}: expected a chain number")))?;
   u32::try_from(raw).map_err(|_| BindingError::value(format!("{path}: chain id out of range")))
+}
+
+fn snapshot_id(value: &Js) -> Result<SnapshotId> {
+  let raw = value
+    .whole("id")?
+    .ok_or_else(|| BindingError::value("id: expected a snapshot id"))?;
+  Ok(SnapshotId(raw))
 }
 
 fn count_usize(value: &Js, path: &str) -> Result<usize> {
@@ -474,6 +483,48 @@ impl Playground {
     self.deploying = None;
     self.remote_deploying = None;
     Js::Undefined
+  }
+
+  /// Records a restore point on the in-process network, sealing what is
+  /// pending first; returns its id for [`revert_snapshot`](Self::revert_snapshot).
+  ///
+  /// # Errors
+  ///
+  /// The network cannot start or seal its pending commands.
+  pub fn take_snapshot(&mut self) -> Result<Js> {
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    let id = devnet
+      .network
+      .take_snapshot()
+      .map_err(|e| BindingError::toolchain(e.to_string()))?;
+    Ok(Js::count(id.0))
+  }
+
+  /// Returns the in-process network to snapshot `id`, keeping later
+  /// snapshots as branches a revert can return to.
+  ///
+  /// # Errors
+  ///
+  /// An unknown snapshot, or no network yet.
+  pub fn revert_snapshot(&mut self, id: &Js) -> Result<Js> {
+    let id = snapshot_id(id)?;
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    devnet
+      .network
+      .revert_snapshot(id)
+      .map_err(|e| BindingError::toolchain(e.to_string()))?;
+    Ok(Js::Undefined)
+  }
+
+  /// Forgets snapshot `id` and the branches rooted at it; whether it was known.
+  ///
+  /// # Errors
+  ///
+  /// An `id` that is not a whole number, or no network yet.
+  pub fn release_snapshot(&mut self, id: &Js) -> Result<Js> {
+    let id = snapshot_id(id)?;
+    let devnet = self.network().map_err(BindingError::toolchain)?;
+    Ok(Js::Bool(devnet.network.release_snapshot(id)))
   }
 
   /// Exports the in-process network's post-prelude mined blocks and deploy
