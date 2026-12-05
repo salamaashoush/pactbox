@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "check": "barq check src",
-    "test": "bun test test/"
+    "test": "bun test test/",
+    "visual": "cd visual && ferridriver test --no-inherit",
+    "visual:update": "cd visual && ferridriver test --no-inherit --update-snapshots all"
   },
   "dependencies": {
     "@barqjs/arc": "link:../../barq/packages/arc",

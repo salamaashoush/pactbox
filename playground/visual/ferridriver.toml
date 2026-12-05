@@ -1,0 +1,42 @@
+# The playground's main states as pixels, light and dark, each held to the
+# design budget barq's census measures (four text sizes, two corners, three
+# control heights at 1440x900):
+#   bun run visual            # compare with the baselines
+#   bun run visual:update     # accept what changed, in the same commit
+[test]
+testMatch = ["*.spec.ts"]
+timeout = 240000
+workers = 1
+retries = 0
+baseUrl = "http://127.0.0.1:5491"
+
+[test.browser]
+headless = true
+
+[test.browser.viewport]
+width = 1440
+height = 900
+
+[[test.projects]]
+name = "light"
+[test.projects.use]
+colorScheme = "light"
+
+[[test.projects]]
+name = "dark"
+[test.projects.use]
+colorScheme = "dark"
+
+[[test.webServer]]
+command = "bunx vite --port 5491 --strictPort"
+cwd = ".."
+url = "http://127.0.0.1:5491/"
+reuseExistingServer = true
+timeout = 240000
+
+[test.expect.toHaveScreenshot]
+animations = "disabled"
+caret = "hide"
+scale = "css"
+pathTemplate = "{testDir}/baselines/{platform}/{arg}-{projectName}{ext}"
+mask = ["[data-slot=formatted-date]", "[data-slot=hash-display]", "iframe"]
