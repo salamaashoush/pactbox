@@ -407,11 +407,16 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     assert.equal(shown.gas, 42);
 
     // Sans-I/O remote deploy dry-run yields a local probe request first.
-    const halt = p.remoteDeployBegin("testnet", "", "genesis0", true, 1_700_000_000_000);
+    const halt = p.remoteDeployBegin("testnet", [0], "", "genesis0", true, 1_700_000_000_000);
     assert.ok("need" in halt);
     assert.equal(halt.need.kind, "local");
     assert.equal(halt.need.chain, 0);
     assert.equal(JSON.parse(halt.need.command.cmd).networkId, "testnet06");
+
+    // The chains a node serves replace the network's own.
+    const served = p.remoteDeployBegin("testnet", [3], "", "genesis0", true, 1_700_000_000_000);
+    assert.ok("need" in served);
+    assert.equal(served.need.chain, 3);
     p.free();
   });
 });

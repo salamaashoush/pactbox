@@ -45,6 +45,10 @@ pub struct PlanOptions {
   /// Gather the signatures of keys this process does not hold offline,
   /// rather than fail.
   pub offline_sign: bool,
+  /// The chains to deploy to in place of the network's own: those of the
+  /// node the deploy goes to, when that node is not the network the
+  /// manifest describes.
+  pub chains: Option<Vec<ChainId>>,
 }
 
 #[derive(Clone, Debug)]
@@ -289,7 +293,7 @@ impl Plan {
       .networks
       .get(network)
       .ok_or_else(|| PlanError::NoNetwork(network.to_owned()))?;
-    let (local, network_id, chains) = network_chains(net)?;
+    let (local, network_id, chains) = network_chains(net, options.chains.as_deref())?;
     let keysets = keysets(project, keys)?;
     let gas = gas_payment(net, network, local, keys)?;
     let (dependencies, mut homes, mut names) = bound_dependencies(net, &keysets, input.dependencies)?;
@@ -644,14 +648,19 @@ fn predicate(p: &Predicate) -> KeySetPredicate {
 }
 
 /// Whether the network is local, its id, and the chains the deploy goes
-/// to.
-fn network_chains(net: &Network) -> Result<(bool, String, Vec<ChainId>), PlanError> {
+/// to: `served` where given, else the network's own.
+fn network_chains(net: &Network, served: Option<&[ChainId]>) -> Result<(bool, String, Vec<ChainId>), PlanError> {
   match &net.kind {
-    NetworkKind::Local(l) => Ok((true, "development".to_owned(), l.chains.chains().collect())),
+    NetworkKind::Local(l) => Ok((
+      true,
+      "development".to_owned(),
+      served.map_or_else(|| l.chains.chains().collect(), <[ChainId]>::to_vec),
+    )),
     NetworkKind::Remote(r) => {
-      let chains = match &r.chains {
-        Chains::Only(c) => c.clone(),
-        Chains::All => ChainwebVersion::by_name(&r.network_id)
+      let chains = match (served, &r.chains) {
+        (Some(served), _) => served.to_vec(),
+        (None, Chains::Only(c)) => c.clone(),
+        (None, Chains::All) => ChainwebVersion::by_name(&r.network_id)
           .ok_or_else(|| PlanError::UnknownChains(r.network_id.clone()))?
           .graph
           .chains()

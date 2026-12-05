@@ -341,7 +341,7 @@ macro_rules! for_each_toolchain {
             deploy_answer "deployAnswer" (answer "SignAnswer") -> "DeployHalt";
             deploy_setup "deploySetup" () -> "DeploySetup";
             set_signer_keys "setSignerKeys" (keys "Readonly<Record<string, string>>") -> "void";
-            remote_deploy_begin "remoteDeployBegin" (network "string", journal "string", genesis "string", dry_run "boolean", now_ms "number") -> "RemoteDeployHalt";
+            remote_deploy_begin "remoteDeployBegin" (network "string", chains "readonly number[]", journal "string", genesis "string", dry_run "boolean", now_ms "number") -> "RemoteDeployHalt";
             remote_deploy_answer "remoteDeployAnswer" (answer "RemoteDeployAnswer", now_ms "number") -> "RemoteDeployHalt";
             #[stateless] surface_from_source "surfaceFromSource" (name "string", hash "string", code "string", deps "Readonly<Record<string, string>> | null") -> "Surface";
             #[stateless] build_remote_call "buildRemoteCall" (request "CallRequest", code "string", network_id "string", now_ms "number", deps "Readonly<Record<string, string>> | null") -> "RemoteCallBuilt";

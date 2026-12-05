@@ -624,6 +624,7 @@ export async function remoteDeploy(
 
   let halt = await session.call("remoteDeployBegin", [
     networkName,
+    target.chains,
     existingJournal,
     genesis,
     dryRun,

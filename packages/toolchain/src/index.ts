@@ -144,12 +144,13 @@ export class Playground {
 
   remoteDeployBegin(
     network: string,
+    chains: readonly number[],
     journal = "",
     genesis = "",
     dryRun = false,
     nowMs = Date.now(),
   ): RemoteDeployHalt {
-    return guarded(() => this.#inner.remoteDeployBegin(network, journal, genesis, dryRun, nowMs));
+    return guarded(() => this.#inner.remoteDeployBegin(network, chains, journal, genesis, dryRun, nowMs));
   }
 
   remoteDeployAnswer(answer: RemoteDeployAnswer, nowMs = Date.now()): RemoteDeployHalt {

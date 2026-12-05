@@ -300,7 +300,7 @@ interface Methods {
   deployAnswer: [[answer: SignAnswer], DeployHalt];
   setSignerKeys: [[keys: Record<string, string>], null];
   remoteDeployBegin: [
-    [network: string, journal: string, genesis: string, dryRun: boolean, nowMs: number],
+    [network: string, chains: readonly number[], journal: string, genesis: string, dryRun: boolean, nowMs: number],
     RemoteDeployHalt,
   ];
   remoteDeployAnswer: [[answer: RemoteDeployAnswer, nowMs: number], RemoteDeployHalt];

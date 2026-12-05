@@ -26,6 +26,10 @@ namespace = "free"
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn plan() -> Fallible<Plan> {
+  plan_with(PlanOptions::default())
+}
+
+fn plan_with(options: PlanOptions) -> Fallible<Plan> {
   let manifest = Manifest::parse("pact.toml", MANIFEST)?;
   let net = manifest.networks.get("local").ok_or("no local network")?;
   let mut keys = KeyRing::load("todos", net, false, false, &|_| None, &|_, _| {
@@ -40,13 +44,23 @@ fn plan() -> Fallible<Plan> {
     contracts: Vec::new(),
     steps: BTreeMap::new(),
   };
-  Ok(Plan::build(
-    &files,
-    "local",
-    &keys,
-    PlanOptions::default(),
-    PlanInput::default(),
-  )?)
+  Ok(Plan::build(&files, "local", &keys, options, PlanInput::default())?)
+}
+
+#[test]
+fn a_plan_goes_to_the_chains_its_node_serves() -> Fallible<()> {
+  assert_eq!(plan()?.chains, [ChainId(0)]);
+  let served = vec![ChainId(0), ChainId(7), ChainId(19)];
+  let plan = plan_with(PlanOptions {
+    chains: Some(served.clone()),
+    ..PlanOptions::default()
+  })?;
+  assert_eq!(plan.chains, served);
+  assert!(!plan.steps.is_empty());
+  for step in &plan.steps {
+    assert_eq!(step.chains, served, "step {}", step.name);
+  }
+  Ok(())
 }
 
 fn interrupted(command: &Command) -> Journal {

@@ -229,7 +229,7 @@ impl Playground {
     let network = optional_str(network, "network")?;
     let files = self.contents();
     let (devnet, project, name, keys) = prepare(&mut self.devnet, &files, network).map_err(BindingError::toolchain)?;
-    let plan = build_plan(&project, &name, &keys).map_err(BindingError::toolchain)?;
+    let plan = build_plan(&project, &name, &keys, None).map_err(BindingError::toolchain)?;
     self.deploying = Some(Deploying {
       run: Run::new(&devnet.network, plan, devnet.journal.clone(), false),
       asked: None,
@@ -292,12 +292,14 @@ impl Playground {
   pub fn remote_deploy_begin(
     &mut self,
     network: &Js,
+    chains: &Js,
     journal_text: &Js,
     genesis: &Js,
     dry_run: &Js,
     now_ms: &Js,
   ) -> Result<Js> {
     let network = network.text("network")?;
+    let served = served_chains(chains)?;
     let journal_text = if journal_text.is_nullish() {
       ""
     } else {
@@ -320,7 +322,7 @@ impl Playground {
       .ok_or_else(|| BindingError::toolchain(format!("pact.toml has no network {network}")))?;
     let project_name = project.manifest.project.as_ref().map_or("", |p| p.name.as_str());
     let keys = remote_key_ring(project_name, net, &self.signer_keys).map_err(BindingError::toolchain)?;
-    let plan = build_plan(&project, name, &keys).map_err(BindingError::toolchain)?;
+    let plan = build_plan(&project, name, &keys, Some(served)).map_err(BindingError::toolchain)?;
     let journal = if journal_text.trim().is_empty() {
       Journal::default()
     } else {
@@ -1700,6 +1702,28 @@ fn command_of(command: &Command) -> std::result::Result<Js, String> {
   Ok(command_js(&data))
 }
 
+/// The chains a node serves, as its `/info` lists them.
+fn served_chains(value: &Js) -> Result<Vec<ChainId>> {
+  let Js::Array(items) = value else {
+    return Err(BindingError::value("chains: expected the chains the node serves"));
+  };
+  if items.is_empty() {
+    return Err(BindingError::value("chains: the node serves no chains"));
+  }
+  items
+    .iter()
+    .enumerate()
+    .map(|(i, item)| {
+      let path = format!("chains.{i}");
+      item
+        .whole(&path)?
+        .and_then(|c| u32::try_from(c).ok())
+        .map(ChainId)
+        .ok_or_else(|| BindingError::value(format!("{path}: expected a chain id")))
+    })
+    .collect()
+}
+
 fn time_from_ms(value: &Js, path: &str) -> Result<Time> {
   let ms = value
     .whole(path)?
@@ -1999,7 +2023,7 @@ fn deploy(
   network: &str,
 ) -> std::result::Result<String, String> {
   let (devnet, project, name, keys) = prepare(devnet, files, network)?;
-  let plan = build_plan(&project, &name, &keys)?;
+  let plan = build_plan(&project, &name, &keys, None)?;
   let (report, records) = deploy_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys, &mut |_| {});
   devnet.journal.records.extend(records);
   Ok(report.to_json())
@@ -2135,7 +2159,7 @@ fn plan(
   network: &str,
 ) -> std::result::Result<String, String> {
   let (devnet, project, name, keys) = prepare(devnet, files, network)?;
-  let plan = build_plan(&project, &name, &keys)?;
+  let plan = build_plan(&project, &name, &keys, None)?;
   Ok(plan_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys).to_json())
 }
 
@@ -2180,12 +2204,23 @@ pub(crate) fn prepare<'d>(
   Ok((devnet, project, name, keys))
 }
 
-pub(crate) fn build_plan(project: &ProjectFiles, network: &str, keys: &KeyRing) -> std::result::Result<Plan, String> {
+/// The deploy plan of `network`, to the chains `served` where given (the
+/// node's own, when it is not the network the manifest describes).
+pub(crate) fn build_plan(
+  project: &ProjectFiles,
+  network: &str,
+  keys: &KeyRing,
+  served: Option<Vec<ChainId>>,
+) -> std::result::Result<Plan, String> {
   let input = PlanInput {
     target: TargetModules::development(&prelude())?,
     dependencies: Vec::new(),
   };
-  Plan::build(project, network, keys, PlanOptions::default(), input).map_err(|e| e.to_string())
+  let options = PlanOptions {
+    chains: served,
+    ..PlanOptions::default()
+  };
+  Plan::build(project, network, keys, options, input).map_err(|e| e.to_string())
 }
 
 /// The error of an argument that did not read, prefixed with its path.

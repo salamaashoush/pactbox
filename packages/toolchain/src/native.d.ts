@@ -355,7 +355,7 @@ export declare class Playground {
   deployAnswer(answer: SignAnswer): DeployHalt;
   deploySetup(): DeploySetup;
   setSignerKeys(keys: Readonly<Record<string, string>>): void;
-  remoteDeployBegin(network: string, journal: string, genesis: string, dryRun: boolean, nowMs: number): RemoteDeployHalt;
+  remoteDeployBegin(network: string, chains: readonly number[], journal: string, genesis: string, dryRun: boolean, nowMs: number): RemoteDeployHalt;
   remoteDeployAnswer(answer: RemoteDeployAnswer, nowMs: number): RemoteDeployHalt;
   surfaceFromSource(name: string, hash: string, code: string, deps: Readonly<Record<string, string>> | null): Surface;
   buildRemoteCall(request: CallRequest, code: string, networkId: string, nowMs: number, deps: Readonly<Record<string, string>> | null): RemoteCallBuilt;

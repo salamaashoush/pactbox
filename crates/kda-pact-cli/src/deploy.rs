@@ -106,6 +106,7 @@ pub(crate) fn run(args: &DeployArgs, style: Style) -> ExitCode {
         rerun: args.plan.rerun.clone(),
         accept_breaking: args.plan.accept_breaking.clone(),
         offline_sign: args.plan.offline_sign,
+        chains: None,
       },
       ..DeployOptions::default()
     };
