@@ -89,8 +89,9 @@ pub(crate) struct TestArgs {
   #[arg(long, value_name = "NAME")]
   network: Option<String>,
 
-  /// A running `pact devnet` serving that local network, which the JS
-  /// tests deploy to and share, over `[test] node`.
+  /// A running node serving that local network, over `[test] node`: a
+  /// `pact devnet` the JS tests deploy to and share, or a node without
+  /// `/dev/*` routes, which they use as a remote network.
   #[arg(long, value_name = "URL")]
   node: Option<String>,
 
@@ -391,13 +392,21 @@ fn print_combined_summary(repl: &RunResult, js: &js::JsOutcome) {
   if js.counts_known {
     let total_passed = repl_passed + js.passed;
     let total_failed = repl_failed + js.failed;
+    // A file that fails before its tests run (a hook, an import) fails the
+    // run with no test counted as failed.
+    let unfinished = if !js.ok && js.failed == 0 {
+      ", the run failed"
+    } else {
+      ""
+    };
     crate::outln!(
-      "\nSummary: repl {} passed, {} failed | {} {} passed, {} failed | total {} passed, {} failed",
+      "\nSummary: repl {} passed, {} failed | {} {} passed, {} failed{} | total {} passed, {} failed",
       repl_passed,
       repl_failed,
       js.runner.as_str(),
       js.passed,
       js.failed,
+      unfinished,
       total_passed,
       total_failed,
     );

@@ -10,6 +10,9 @@
 //!   deployed to it over HTTP, and that one network shared by every worker,
 //!   so the runner runs files one at a time; it is reverted to the deployed
 //!   state for each file through its `/dev/*` routes.
+//! - A local network a node without `/dev/*` routes serves (`node`), such
+//!   as Haskell chainweb-node in development mode: the remote network its
+//!   `/info` describes.
 //! - A remote network: each worker deploys the project into a principal
 //!   namespace of a key it makes, paying with an account the network's
 //!   funding source fills or with the network's gas payer. Nothing is
@@ -62,7 +65,11 @@ enum Kind {
     url: String,
     start: u64,
   },
-  Remote,
+  /// Per-worker deploys; `node` is the plain node a local network was
+  /// attached to, whose `/info` stands in for a remote network.
+  Remote {
+    node: Option<String>,
+  },
 }
 
 /// A running test host for one project and target.
@@ -109,6 +116,19 @@ impl TestHost {
       },
       (NetworkKind::Local(_), Some(url)) => {
         let url = url.trim_end_matches('/').to_owned();
+        if let Some((attached, remote)) = plain_node(&files, &network, &url)? {
+          let workers = Remote::new(&attached, &network, &remote, account_names(&files))?;
+          let info = workers.info();
+          let host = BlockingHost::start(Arc::new(workers), info).map_err(|e| e.to_string())?;
+          codegen(&files)?;
+          return Ok(Self {
+            root,
+            network,
+            kind: Kind::Remote { node: Some(url) },
+            host,
+            revision: 1,
+          });
+        }
         let (chains, namespace, start) = deploy_devnet(&files, &network, &url)?;
         let info = local_info(&files, &network, chains, namespace);
         let workers = Arc::new(Devnet {
@@ -124,10 +144,10 @@ impl TestHost {
         ));
       },
       (NetworkKind::Remote(remote), None) => {
-        let workers = Remote::new(&files, &network, remote)?;
+        let workers = Remote::new(&files, &network, remote, account_names(&files))?;
         let info = workers.info();
         let host = BlockingHost::start(Arc::new(workers), info).map_err(|e| e.to_string())?;
-        (Kind::Remote, host)
+        (Kind::Remote { node: None }, host)
       },
     };
     codegen(&files)?;
@@ -184,13 +204,18 @@ impl TestHost {
         );
         namespace
       },
-      Kind::Remote => {
-        let NetworkKind::Remote(remote) = &files.manifest.networks[&network].kind else {
-          return Err(format!("network `{network}` is no longer remote"));
+      Kind::Remote { node } => {
+        let workers = if let Some(url) = node {
+          let (attached, remote) = plain_node(&files, &network, url)?
+            .ok_or_else(|| format!("{url} serves /dev/* routes now; start the tests again"))?;
+          Remote::new(&attached, &network, &remote, account_names(&files))?
+        } else {
+          let NetworkKind::Remote(remote) = &files.manifest.networks[&network].kind else {
+            return Err(format!("network `{network}` is no longer remote"));
+          };
+          Remote::new(&files, &network, remote, account_names(&files))?
         };
-        self
-          .host
-          .redeploy(Arc::new(Remote::new(&files, &network, remote)?), None);
+        self.host.redeploy(Arc::new(workers), None);
         None
       },
     };
@@ -342,6 +367,65 @@ fn dev_post(url: &str, path: &str, body: &str) -> Result<serde_json::Value, Stri
   crate::devnet::http_json("POST", url, path, Some(body))
 }
 
+/// `files` with `network` turned into the remote network the node at `url`
+/// is, when that node has no `/dev/*` routes; `None` for a `pact devnet`.
+fn plain_node(files: &ProjectFiles, network: &str, url: &str) -> Result<Option<(ProjectFiles, RemoteNetwork)>, String> {
+  let (status, _) = crate::devnet::http_request("GET", url, "/dev/info", None)
+    .map_err(|e| format!("no node answers at {url} (start one with `pact devnet start`): {e}"))?;
+  if status != 404 {
+    return Ok(None);
+  }
+  let about = crate::devnet::http_json("GET", url, "/info", None)
+    .map_err(|e| format!("{url} answers neither /dev/info nor /info: {e}"))?;
+  let network_id = about["nodeVersion"]
+    .as_str()
+    .ok_or_else(|| format!("{url}/info names no nodeVersion"))?
+    .to_owned();
+  let mut chains: Vec<ChainId> = about["nodeChains"]
+    .as_array()
+    .map(|ids| {
+      ids
+        .iter()
+        .filter_map(|c| c.as_str().and_then(|c| c.parse().ok()).map(ChainId))
+        .collect()
+    })
+    .unwrap_or_default();
+  chains.sort_unstable();
+  if chains.is_empty() {
+    return Err(format!("{url}/info lists no chains"));
+  }
+  let remote = RemoteNetwork {
+    url: url.to_owned(),
+    network_id,
+    chains: Chains::Only(chains),
+  };
+  let mut attached = files.clone();
+  let net = attached
+    .manifest
+    .networks
+    .get_mut(network)
+    .ok_or_else(|| format!("pact.toml has no network `{network}`"))?;
+  net.kind = NetworkKind::Remote(remote.clone());
+  Ok(Some((attached, remote)))
+}
+
+/// The names local networks give their development accounts, which every
+/// remote worker gets fresh accounts under, so a test reads `accounts.alice`
+/// on every target.
+fn account_names(files: &ProjectFiles) -> Vec<String> {
+  let mut names: Vec<String> = Vec::new();
+  for net in files.manifest.networks.values() {
+    if let NetworkKind::Local(local) = &net.kind {
+      for name in &local.accounts {
+        if !names.contains(name) {
+          names.push(name.clone());
+        }
+      }
+    }
+  }
+  names
+}
+
 /// Deploys to the devnet at `url` and snapshots the result: its chains, the
 /// project's namespace and the snapshot a lease returns to.
 fn deploy_devnet(files: &ProjectFiles, network: &str, url: &str) -> Result<(Vec<u32>, Option<String>, u64), String> {
@@ -472,7 +556,7 @@ struct Remote {
 }
 
 impl Remote {
-  fn new(files: &ProjectFiles, network: &str, remote: &RemoteNetwork) -> Result<Self, String> {
+  fn new(files: &ProjectFiles, network: &str, remote: &RemoteNetwork, names: Vec<String>) -> Result<Self, String> {
     let chains = match &remote.chains {
       Chains::Only(ids) => ids.clone(),
       Chains::All => ChainwebVersion::by_name(&remote.network_id)
@@ -489,16 +573,6 @@ impl Remote {
     } else {
       WorkerGas::Network
     };
-    let mut names: Vec<String> = Vec::new();
-    for net in files.manifest.networks.values() {
-      if let NetworkKind::Local(local) = &net.kind {
-        for name in &local.accounts {
-          if !names.contains(name) {
-            names.push(name.clone());
-          }
-        }
-      }
-    }
     Ok(Self {
       files: files.clone(),
       network: network.to_owned(),
@@ -612,23 +686,30 @@ fn now_ms() -> u64 {
 
 impl Workers for Remote {
   fn make(&self, worker: &str, generation: u64, _: &HostInfo) -> Result<Box<dyn Worker>, String> {
-    let mut api = self.api();
     let (public, secret) = fresh_key()?;
-    if self.gas == WorkerGas::Own {
-      for chain in &self.chains {
-        self.fund(&mut api, *chain, &format!("k:{public}"))?;
-      }
-    }
     let mut accounts = self.shared_accounts();
     accounts.push(host_account("deployer", &format!("k:{public}"), &public, &secret));
     let first = self.chains.first().copied().unwrap_or(ChainId(0));
+    let mut funding: Vec<(ChainId, String)> = self.chains.iter().map(|c| (*c, format!("k:{public}"))).collect();
     for name in &self.names {
       let (public, secret) = fresh_key()?;
       let account = format!("k:{public}");
-      if self.gas == WorkerGas::Own {
-        self.fund(&mut api, first, &account)?;
-      }
+      funding.push((first, account.clone()));
       accounts.push(host_account(name, &account, &public, &secret));
+    }
+    if self.gas == WorkerGas::Own {
+      // Each funding waits for its block; sent one after another they cost
+      // a block each, which is minutes a worker on a public network.
+      std::thread::scope(|scope| {
+        let running: Vec<_> = funding
+          .iter()
+          .map(|(chain, account)| scope.spawn(move || self.fund(&mut self.api(), *chain, account)))
+          .collect();
+        running
+          .into_iter()
+          .map(|t| t.join().unwrap_or_else(|_| Err("a funding thread panicked".to_owned())))
+          .collect::<Result<Vec<()>, String>>()
+      })?;
     }
     let mut files = self.files.clone();
     files.manifest = worker_manifest(&self.files.manifest, &self.network, &public, self.gas)?;
@@ -730,6 +811,57 @@ deployer = {{ env = "PACT_TEST_HOST_UNUSED_KEY" }}
     .unwrap();
     std::fs::write(dir.join("pact/counter.pact"), COUNTER).unwrap();
     dir
+  }
+
+  /// A node answering `/info` and 404 for `/dev/info`, as Haskell
+  /// chainweb-node does, for `requests` requests.
+  fn plain_node_stub(requests: usize) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+      for stream in listener.incoming().take(requests) {
+        let mut stream = stream.unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let (status, body) = if line.starts_with("GET /info ") {
+          ("200 OK", r#"{"nodeVersion":"development","nodeChains":["1","0","10"]}"#)
+        } else {
+          ("404 Not Found", "")
+        };
+        write!(
+          stream,
+          "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+          body.len()
+        )
+        .unwrap();
+      }
+    });
+    url
+  }
+
+  #[test]
+  fn a_node_without_dev_routes_stands_in_for_a_remote_network() {
+    let url = plain_node_stub(2);
+    let root = project("plain", &url);
+    let files = ProjectFiles::load(&root).unwrap();
+    let (attached, remote) = plain_node(&files, "local", &url).unwrap().unwrap();
+    assert_eq!(remote.network_id, "development");
+    assert_eq!(remote.chains, Chains::Only(vec![ChainId(0), ChainId(1), ChainId(10)]));
+    assert!(matches!(&attached.manifest.networks["local"].kind, NetworkKind::Remote(r) if r.url == url));
+    assert_eq!(account_names(&files), vec!["alice".to_owned()]);
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn a_pact_devnet_is_not_a_plain_node() {
+    let node = devnet();
+    let url = format!("http://{}", node.addr());
+    let root = project("devnet-probe", &url);
+    let files = ProjectFiles::load(&root).unwrap();
+    assert!(plain_node(&files, "local", &url).unwrap().is_none());
+    node.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
   }
 
   fn lease(host: &TestHost, worker: &str) -> Value {
