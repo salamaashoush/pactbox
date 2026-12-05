@@ -245,7 +245,16 @@ async fn service_branch(
   limits: HeaderLimits,
   items: Items,
 ) -> Result<Response, Failure> {
-  branch_request(b, req, accept, q, cid, SERVICE_BODY_LIMIT, limits, items).await
+  branch_request(
+    b,
+    accept,
+    q,
+    cid,
+    limits,
+    items,
+    body_within(req, &API, SERVICE_BODY_LIMIT),
+  )
+  .await
 }
 
 async fn route(state: &RouterState, req: Request) -> Response {
@@ -611,25 +620,21 @@ fn hashes(j: Option<&Json>, key: &str) -> Result<Vec<BlockHash>, Failure> {
     .map(|set| set.into_iter().collect())
 }
 
-/// `POST header/branch`, read and answered within the API's limits.
-#[expect(
-  clippy::too_many_arguments,
-  reason = "internal shared handler for service and P2P branch endpoints"
-)]
+/// `POST header/branch`, answered within the API's limits. `body` is
+/// awaited only once the client accepts a response.
 pub(crate) async fn branch_request(
   b: &dyn Backend,
-  req: Request,
   accept: Option<&[u8]>,
   q: &[(String, String)],
   cid: ChainId,
-  body_limit: usize,
   limits: HeaderLimits,
   items: Items,
+  body: impl Future<Output = Result<String, Failure>>,
 ) -> Result<Response, Failure> {
   let Some(offer) = negotiate(accept, page_offers(limits, items)) else {
     return Ok(status(StatusCode::NOT_ACCEPTABLE));
   };
-  let text = body_within(req, &API, body_limit).await?;
+  let text = body.await?;
   branch(b, &text, q, cid, offer, limits, items)
 }
 

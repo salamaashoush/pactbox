@@ -302,7 +302,8 @@ async fn route(state: &P2pState, segments: Vec<String>, req: Request) -> Result<
     Endpoint::Header(cid, hash) if get => header(b, accept, cid, hash, P2P_HEADERS),
     Endpoint::BadHeader(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockHash")),
     Endpoint::Branch(cid) if method == Method::POST => {
-      branch_request(b, req, accept, &q, cid, REQUEST_SIZE_LIMIT, P2P_HEADERS, Items::Headers).await
+      let body = body_within(req, &API, REQUEST_SIZE_LIMIT);
+      branch_request(b, accept, &q, cid, P2P_HEADERS, Items::Headers, body).await
     },
     Endpoint::Payload(cid, hash) if get => payload(b, accept, &q, cid, hash, false),
     Endpoint::Outputs(cid, hash) if get => payload(b, accept, &q, cid, hash, true),
