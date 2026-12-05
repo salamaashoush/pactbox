@@ -48,6 +48,7 @@ import {
 } from "../pact/deploy.ts";
 import type { DeployOutcome, DeployReport, DeploySetup, DevNetwork } from "../pact/protocol.ts";
 import { uriOf } from "../pact/workspace.ts";
+import type { NetworkTarget } from "./NetworkPicker.tsx";
 
 const ICONS: Record<StepKind, Child> = {
   namespace: <Box />,
@@ -90,11 +91,19 @@ export interface DeployViewProps {
   onOpenModule: (name: string) => void;
   /** The network the top bar has chosen, in words. */
   activeTargetLabel?: string;
+  /** Where that network runs, as the network picker groups it. */
+  targetKind: NetworkTarget["kind"];
   /** Clears the saved remote deploy journal of the chosen network. */
   onClearJournal?: () => void;
 }
 
 const BUSY_AFTER_MS = 200;
+
+const TARGET_KIND: Readonly<Record<NetworkTarget["kind"], string>> = {
+  local: "in the browser",
+  public: "public network",
+  custom: "custom node",
+};
 
 function gasText(gas: number | null): string | undefined {
   return gas === null ? undefined : `${gas.toLocaleString()} gas`;
@@ -252,8 +261,14 @@ export function DeployView(props: DeployViewProps) {
       <PaneRow
         icon={<Network aria-hidden="true" />}
         title={target()}
-        secondary={chosen() === "" ? undefined : chosen()}
-        titleText={chosen() === "" ? target() : `${target()}; manifest network ${chosen()}`}
+        secondary={
+          chosen() === "" ? TARGET_KIND[props.targetKind] : `${TARGET_KIND[props.targetKind]} · [networks.${chosen()}]`
+        }
+        titleText={
+          chosen() === ""
+            ? `${target()}, ${TARGET_KIND[props.targetKind]}`
+            : `${target()}, ${TARGET_KIND[props.targetKind]}; deployed as pact.toml's [networks.${chosen()}]`
+        }
         actions={
           <Show when={networks().length > 1}>
             <Button size="xs" variant="ghost" isDisabled={props.running} onPress={() => void chooseNetwork()}>

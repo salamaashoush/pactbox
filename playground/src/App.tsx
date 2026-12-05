@@ -242,13 +242,14 @@ function Playground() {
           onDeploy={pact.deploy}
           onPlan={pact.previewPlan}
           setup={pact.setup()}
-          chosenNetwork={pact.deployNetwork()}
+          chosenNetwork={pact.currentDeployTarget().networkName}
           onNetwork={pact.selectDeployNetwork}
           deployed={pact.deployed()}
           onOpenModule={(name) => pact.openPage(pact.chain(), name)}
           onSelect={playground.goTo}
           onShowProblems={() => playground.layout()?.showPanel("problems")}
           activeTargetLabel={pact.targetText()}
+          targetKind={pact.target().kind}
           onClearJournal={
             pact.currentDeployTarget().kind === "remote"
               ? () => void pact.clearActiveJournal()
