@@ -12,19 +12,60 @@ import {
 import { readDevJson, renderDevWalletModule, renderNetworkModule } from "./virtual.js";
 import { canResolveNodeRuntime } from "./webpack-core.js";
 
+interface ViteUserConfigLike {
+  readonly root?: string;
+  readonly build?: { readonly target?: unknown };
+}
+
+interface ViteConfigLike {
+  build?: { target: string };
+  optimizeDeps: { exclude: string[] };
+}
+
+interface ViteEnvironmentConfigLike {
+  readonly consumer?: string;
+}
+
+interface ViteEnvironmentLike {
+  readonly mode?: string;
+  readonly config?: { readonly consumer?: string };
+}
+
+interface ResolvedIdLike {
+  readonly id: string;
+  readonly external?: boolean | "absolute" | "relative";
+}
+
+interface ResolveContextLike {
+  readonly environment?: ViteEnvironmentLike;
+  resolve(source: string, importer?: string, options?: { skipSelf?: boolean }): Promise<ResolvedIdLike | null>;
+}
+
+const WASM_RUNTIME = "@pact-toolbox/wasm";
+const NODE_RUNTIME = "@pact-toolbox/node";
+
 export interface VitePluginLike {
   readonly name: string;
   readonly enforce?: "pre" | "post";
-  config?: (config: Record<string, unknown>, env: { command: string; mode: string }) => Record<string, unknown> | void;
+  config?: (config: ViteUserConfigLike, env: { command: string; mode: string }) => ViteConfigLike;
+  configEnvironment?: (
+    name: string,
+    config: ViteEnvironmentConfigLike,
+  ) => { resolve: { noExternal: string[] } } | undefined;
   configResolved?: (config: { root?: string; command?: string }) => void;
   configureServer?: (server: ViteDevServerLike) => Promise<void> | void;
-  resolveId?: (id: string) => string | undefined;
+  resolveId?: (
+    this: ResolveContextLike,
+    id: string,
+    importer?: string,
+    options?: { readonly ssr?: boolean },
+  ) => string | Promise<ResolvedIdLike | null> | undefined;
   load?: (
-    this: { environment?: { mode?: string; config?: { consumer?: string } } },
+    this: { environment?: ViteEnvironmentLike },
     id: string,
     options?: { readonly ssr?: boolean },
   ) => string | undefined;
-  transformIndexHtml?: (html: string) => { html: string; tags: readonly HtmlTagDescriptor[] } | readonly HtmlTagDescriptor[];
+  transformIndexHtml?: (html: string) => { html: string; tags: HtmlTagDescriptor[] } | HtmlTagDescriptor[];
   writeBundle?: (
     outputOptions: { dir?: string },
     bundle: Record<string, { type: string; fileName: string; code?: string; source?: string | Uint8Array }>,
@@ -59,7 +100,7 @@ interface HtmlTagDescriptor {
  *   provides `virtual:pact-toolbox/network` against each worker's isolated fork.
  * - Starts or attaches to `pact dev` in `configureServer`, forwards deploy
  *   failures to Vite's error overlay, and injects the dev wallet in serve mode.
- * - Aliases `@pact-toolbox/wasm` to `@pact-toolbox/node` for SSR/server builds.
+ * - Resolves `@pact-toolbox/wasm` to `@pact-toolbox/node` in server environments.
  * - Scans every emitted production asset for leaked development secret keys.
  */
 export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginLike {
@@ -76,6 +117,10 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
     cachedProject ??= projectInfo(root);
     return cachedProject;
   };
+  const serverRuntime = (): boolean => {
+    const project = getProject();
+    return project.codegenRuntime === "wasm" && canResolveNodeRuntime(project.root);
+  };
 
   return {
     name: "pact-toolbox",
@@ -83,30 +128,27 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
 
     config(userConfig, env) {
       isServe = env.command === "serve";
-      if (typeof userConfig.root === "string" && options.root === undefined) {
+      if (userConfig.root !== undefined && options.root === undefined) {
         root = userConfig.root;
       }
-      const project = getProject();
       // `@pact-toolbox/wasm` instantiates its module with a top-level await,
       // which Vite's default build targets refuse. It and the dev wallet
       // fetch their wasm from beside their own modules, which pre-bundling
       // would move away from them.
-      const build = userConfig.build as { readonly target?: unknown } | undefined;
-      const wasmPackages = {
-        ...(build?.target === undefined && { build: { target: "es2022" } }),
-        optimizeDeps: { exclude: ["@pact-toolbox/wasm", "@pact-toolbox/dev-wallet"] },
-      };
-      if (project.codegenRuntime !== "wasm" || !canResolveNodeRuntime(project.root)) return wasmPackages;
       return {
-        ...wasmPackages,
-        environments: {
-          ssr: {
-            resolve: {
-              alias: { "@pact-toolbox/wasm": "@pact-toolbox/node" },
-            },
-          },
-        },
+        ...(userConfig.build?.target === undefined && { build: { target: "es2022" } }),
+        optimizeDeps: { exclude: [WASM_RUNTIME, "@pact-toolbox/dev-wallet"] },
       };
+    },
+
+    // Vite externalizes a server environment's dependencies before any
+    // plugin resolves them; `resolveId` sees `@pact-toolbox/wasm` there only
+    // once it is not external.
+    configEnvironment(name, config) {
+      if ((config.consumer ?? (name === "client" ? "client" : "server")) !== "server" || !serverRuntime()) {
+        return undefined;
+      }
+      return { resolve: { noExternal: [WASM_RUNTIME] } };
     },
 
     configResolved(config) {
@@ -180,9 +222,13 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
       }
     },
 
-    resolveId(id) {
+    resolveId(id, importer, resolveOptions) {
       if (id === VIRTUAL_NETWORK_ID) return RESOLVED_NETWORK_ID;
       if (id === VIRTUAL_DEV_WALLET_ID) return RESOLVED_DEV_WALLET_ID;
+      const isServerEnv = this?.environment?.config?.consumer === "server" || resolveOptions?.ssr === true;
+      if (id === WASM_RUNTIME && isServerEnv && serverRuntime()) {
+        return this.resolve(NODE_RUNTIME, importer, { skipSelf: true });
+      }
       return undefined;
     },
 
@@ -205,9 +251,7 @@ export function pactToolbox(options: PactToolboxPluginOptions = {}): VitePluginL
           devJson: mode === "dev" ? (session?.devJson() ?? readDevJson(project.root)) : null,
           ...(options.network !== undefined && { network: options.network }),
           ...(options.allowLocal !== undefined && { allowLocal: options.allowLocal }),
-          ...(isServerEnv &&
-            project.codegenRuntime === "wasm" &&
-            canResolveNodeRuntime(project.root) && { runtimePkg: "@pact-toolbox/node" }),
+          ...(isServerEnv && serverRuntime() && { runtimePkg: NODE_RUNTIME }),
         });
       }
       if (id === RESOLVED_DEV_WALLET_ID) {

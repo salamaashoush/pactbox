@@ -191,9 +191,24 @@ describe("@pact-toolbox/unplugin", () => {
         let closeCb = null;
         const vitePlugin = viteAdapter.pactToolbox({ root: dir, pactBin, log: () => {} });
         const ssrCfg = vitePlugin.config?.({ root: dir }, { command: "serve", mode: "development" });
-        assert.equal(ssrCfg?.environments?.ssr?.resolve?.alias?.["@pact-toolbox/wasm"], "@pact-toolbox/node");
+        assert.equal(ssrCfg?.environments, undefined, "Vite reads no per-environment alias");
         assert.equal(ssrCfg?.build?.target, "es2022", "@pact-toolbox/wasm needs top-level await");
         assert.deepEqual(ssrCfg?.optimizeDeps?.exclude, ["@pact-toolbox/wasm", "@pact-toolbox/dev-wallet"]);
+        assert.deepEqual(vitePlugin.configEnvironment?.("ssr", {}), { resolve: { noExternal: ["@pact-toolbox/wasm"] } });
+        assert.deepEqual(vitePlugin.configEnvironment?.("worker", { consumer: "server" }), {
+          resolve: { noExternal: ["@pact-toolbox/wasm"] },
+        });
+        assert.equal(vitePlugin.configEnvironment?.("client", {}), undefined);
+        const resolving = (consumer) => ({
+          environment: { config: { consumer } },
+          resolve: async (source, importer, options) => ({ id: `/resolved/${source}`, importer, options }),
+        });
+        assert.deepEqual(await vitePlugin.resolveId?.call(resolving("server"), "@pact-toolbox/wasm", "/app/src/main.ts"), {
+          id: "/resolved/@pact-toolbox/node",
+          importer: "/app/src/main.ts",
+          options: { skipSelf: true },
+        });
+        assert.equal(vitePlugin.resolveId?.call(resolving("client"), "@pact-toolbox/wasm", "/app/src/main.ts"), undefined);
         const userTargetCfg = vitePlugin.config?.(
           { root: dir, build: { target: "esnext" } },
           { command: "build", mode: "production" },
