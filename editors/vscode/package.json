@@ -557,13 +557,13 @@
     "test": "npm run compile && node --test \"out/test/*.test.js\""
   },
   "dependencies": {
-    "vscode-languageclient": "^11.0.1"
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^26.6.11",
     "@types/vscode": "~1.91.0",
     "@vscode/vsce": "^4.1.1",
-    "typescript": "^5.9.3"
+    "typescript": "^7.0.2"
   },
   "activationEvents": [
     "workspaceContains:**/*.{pact,repl}"
