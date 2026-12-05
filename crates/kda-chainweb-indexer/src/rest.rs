@@ -587,7 +587,7 @@ fn signers(o: &mut Object<'_>, dec: &Decoded) {
   array(o.key("sigs"), sigs, |out, s| {
     let mut so = Object::new(out);
     match s {
-      UserSig::Ed25519(hex) => so.str("sig", hex),
+      UserSig::Ed25519(text) | UserSig::SlhDsa(text) => so.str("sig", text),
       UserSig::WebAuthn(w) => so.str("sig", &w.to_json()),
     }
     so.finish();

@@ -2,7 +2,7 @@
 //! order, optional fields, number formats, and decoding that ignores
 //! unknown fields and reports aeson's errors.
 
-use kda_pact_crypto::PactHash;
+use kda_pact_crypto::{PactHash, SlhDsa, decode_base16, decode_base64url};
 use kda_pact_num::{Decimal, Integer, NumLiteral, parse_num_literal};
 use kda_pact_value::json::{Json, decimal_from_number, integer_from_number};
 use kda_pact_value::names::{DefPactId, QualifiedName};
@@ -22,9 +22,24 @@ pub struct Command {
 /// A signature as it travels in a command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UserSig {
-  /// Lower-case hex of the 64-byte signature.
+  /// Lower-case hex of the 64-byte signature. Pact 5.4.1's request API
+  /// reads any `sig` text that is not a WebAuthn assertion as one.
   Ed25519(String),
+  /// Unpadded base64url of an SLH-DSA signature.
+  SlhDsa(String),
   WebAuthn(WebAuthnSig),
+}
+
+/// The signature schemes a command may use, which decide how its JSON
+/// reads: Pact 5.4.1's request API (ED25519 and WebAuthn), or pact-5's
+/// post-quantum branch, which adds the SLH-DSA schemes and reads each
+/// signature by its form. Chainweb's `Chainweb33` fork, or a session
+/// without `DisableSlhDsaSignatures`, turns the second on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SigSchemes {
+  #[default]
+  Classic,
+  PostQuantum,
 }
 
 /// A WebAuthn assertion: `clientDataJSON` in base64url, the other two in
@@ -99,14 +114,40 @@ impl Default for PublicMeta {
 pub enum Scheme {
   Ed25519,
   WebAuthn,
+  SlhDsa(SlhDsa),
 }
 
 impl Scheme {
+  /// The name a command's JSON gives the scheme.
   #[must_use]
   pub fn name(self) -> &'static str {
     match self {
       Self::Ed25519 => "ED25519",
       Self::WebAuthn => "WebAuthn",
+      Self::SlhDsa(p) => p.name(),
+    }
+  }
+
+  /// The reference's constructor name, which its error texts show.
+  #[must_use]
+  pub fn haskell_name(self) -> &'static str {
+    match self {
+      Self::Ed25519 => "ED25519",
+      Self::WebAuthn => "WebAuthn",
+      Self::SlhDsa(SlhDsa::Sha128s) => "SlhDsaSha128s",
+      Self::SlhDsa(SlhDsa::Sha192s) => "SlhDsaSha192s",
+      Self::SlhDsa(SlhDsa::Sha256s) => "SlhDsaSha256s",
+    }
+  }
+
+  /// The scheme named `name`, among those `schemes` admits.
+  #[must_use]
+  pub fn from_name(name: &str, schemes: SigSchemes) -> Option<Self> {
+    match name {
+      "ED25519" => Some(Self::Ed25519),
+      "WebAuthn" => Some(Self::WebAuthn),
+      _ if schemes == SigSchemes::PostQuantum => SlhDsa::from_name(name).map(Self::SlhDsa),
+      _ => None,
     }
   }
 }
@@ -223,7 +264,7 @@ impl UserSig {
   pub(crate) fn write_json(&self, out: &mut String) {
     let mut o = ObjectWriter::new(out);
     match self {
-      Self::Ed25519(sig) => string(o.key("sig"), sig),
+      Self::Ed25519(sig) | Self::SlhDsa(sig) => string(o.key("sig"), sig),
       Self::WebAuthn(sig) => string(o.key("sig"), &sig.to_json()),
     }
     o.finish();
@@ -241,6 +282,44 @@ impl UserSig {
     match Json::parse(sig).as_ref().and_then(WebAuthnSig::decode) {
       Some(w) => Self::WebAuthn(w),
       None => Self::Ed25519(sig.to_owned()),
+    }
+  }
+
+  /// A `sig` text as pact-5's post-quantum request API reads it: 128 hex
+  /// digits are an ed25519 signature, unpadded base64url of an SLH-DSA
+  /// signature's length an SLH-DSA one, then a WebAuthn assertion's JSON.
+  /// `None` is its `Invalid Signature`.
+  #[must_use]
+  pub fn parse_post_quantum(sig: &str) -> Option<Self> {
+    if sig.chars().count() == 128 && decode_base16(sig.as_bytes()).is_ok() {
+      return Some(Self::Ed25519(sig.to_owned()));
+    }
+    if SlhDsa::ALL.iter().any(|p| p.signature_text_len() == sig.len())
+      && !sig.ends_with('=')
+      && decode_base64url(sig.as_bytes()).is_ok()
+    {
+      return Some(Self::SlhDsa(sig.to_owned()));
+    }
+    Json::parse(sig)
+      .as_ref()
+      .and_then(WebAuthnSig::decode)
+      .map(Self::WebAuthn)
+  }
+
+  /// This signature, read from Pact 5.4.1's request API, as the
+  /// post-quantum one reads its text.
+  ///
+  /// Upstream reads a command's signatures this way as it decodes the
+  /// command, and fails the whole request body with `Invalid Signature`;
+  /// Chainweb takes no such command until its request parsing moves to
+  /// Pact 5 (chainweb-node #45, a draft). Here commands decode with Pact
+  /// 5.4.1's reading everywhere, and a node on `Chainweb33` rereads each
+  /// signature when it checks it, refusing that one command.
+  #[must_use]
+  pub fn reread_post_quantum(&self) -> Option<Self> {
+    match self {
+      Self::Ed25519(text) | Self::SlhDsa(text) => Self::parse_post_quantum(text),
+      Self::WebAuthn(w) => Some(Self::WebAuthn(w.clone())),
     }
   }
 }
@@ -319,21 +398,32 @@ impl Payload {
     out
   }
 
-  /// Decodes a command's payload text.
+  /// Decodes a command's payload text, with Pact 5.4.1's signature
+  /// schemes.
   ///
   /// # Errors
   ///
   /// aeson's error for the first field that fails, in the reference's order.
   pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
-    json::decode(text.as_ref(), Self::decode)
+    Self::from_json_with(text, SigSchemes::Classic)
   }
 
-  fn decode(at: At<'_>) -> Decoded<Self> {
+  /// Decodes a command's payload text, its signers' schemes among
+  /// `schemes`.
+  ///
+  /// # Errors
+  ///
+  /// aeson's error for the first field that fails, in the reference's order.
+  pub fn from_json_with(text: impl AsRef<[u8]>, schemes: SigSchemes) -> Result<Self, DecodeError> {
+    json::decode(text.as_ref(), |at| Self::decode(at, schemes))
+  }
+
+  fn decode(at: At<'_>, schemes: SigSchemes) -> Decoded<Self> {
     let o = at.object("Payload")?;
     let rpc = PactRpc::decode(o.required("payload")?.at())?;
     let nonce = o.required("nonce")?.at().text()?.to_owned();
     let meta = PublicMeta::decode(o.required("meta")?.at())?;
-    let signers = o.required("signers")?.at().list(Signer::decode)?;
+    let signers = o.required("signers")?.at().list(|a| Signer::decode(a, schemes))?;
     let verifiers = match o.optional("verifiers") {
       Some(m) => Some(m.at().list(Verifier::decode)?),
       None => None,
@@ -516,10 +606,10 @@ impl Signer {
     o.finish();
   }
 
-  pub(crate) fn decode(at: At<'_>) -> Decoded<Self> {
+  pub(crate) fn decode(at: At<'_>, schemes: SigSchemes) -> Decoded<Self> {
     let o = at.object("Signer")?;
     let scheme = match o.optional("scheme") {
-      Some(m) => Some(decode_scheme(m.at())?),
+      Some(m) => Some(decode_scheme(m.at(), schemes)?),
       None => None,
     };
     let pub_key = o.required("pubKey")?.at().text()?.to_owned();
@@ -549,7 +639,7 @@ impl Signer {
       "Signer",
       &[
         ("_siScheme", &|out| {
-          show::maybe(out, 0, self.scheme, |out, s| out.push_str(s.name()));
+          show::maybe(out, 0, self.scheme, |out, s| out.push_str(s.haskell_name()));
         }),
         ("_siPubKey", &|out| show::text(out, &self.pub_key)),
         ("_siAddress", &|out| {
@@ -564,11 +654,42 @@ impl Signer {
   }
 }
 
-pub(crate) fn decode_scheme(at: At<'_>) -> Decoded<Scheme> {
-  match at.text_named("PPKScheme")? {
-    "ED25519" => Ok(Scheme::Ed25519),
-    "WebAuthn" => Ok(Scheme::WebAuthn),
-    _ => fail(at.path, "Invalid PPKScheme"),
+#[cfg(feature = "vm")]
+impl Signer {
+  /// The key this signer signs as in a transaction, and the capabilities
+  /// it signed for (the reference's `mkMsgSigs`): its public key, or its
+  /// address before the Pact 5.4 fixes (`DisablePact54Fix`); an SLH-DSA
+  /// key behind a `q`, as keysets hold it, unless `DisableSlhDsaSignatures`.
+  /// A capability signed twice counts once.
+  #[must_use]
+  pub fn msg_sig(&self, flags: kda_pact_vm::Flags) -> (kda_pact_value::Text, Vec<kda_pact_vm::state::QualCap>) {
+    use kda_pact_vm::Flag;
+    let mut caps: Vec<kda_pact_vm::state::QualCap> = Vec::with_capacity(self.clist.len());
+    for c in &self.clist {
+      let cap = kda_pact_vm::state::QualCap {
+        name: c.name.clone(),
+        args: c.args.clone(),
+      };
+      if !caps.contains(&cap) {
+        caps.push(cap);
+      }
+    }
+    let key = match &self.address {
+      Some(address) if flags.has(Flag::DisablePact54Fix) => address.as_str(),
+      _ => self.pub_key.as_str(),
+    };
+    let key = match self.scheme {
+      Some(Scheme::SlhDsa(_)) if !flags.has(Flag::DisableSlhDsaSignatures) => format!("q{key}").into(),
+      _ => key.into(),
+    };
+    (key, caps)
+  }
+}
+
+pub(crate) fn decode_scheme(at: At<'_>, schemes: SigSchemes) -> Decoded<Scheme> {
+  match Scheme::from_name(at.text_named("PPKScheme")?, schemes) {
+    Some(s) => Ok(s),
+    None => fail(at.path, "Invalid PPKScheme"),
   }
 }
 

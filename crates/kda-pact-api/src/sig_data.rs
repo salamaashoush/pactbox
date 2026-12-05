@@ -7,7 +7,7 @@ use std::fmt;
 use kda_pact_crypto::{PactHash, decode_base16, decode_base64url, ed25519_public_key, ed25519_sign, encode_base16};
 use zeroize::Zeroize;
 
-use crate::command::{Command, Payload, Scheme, Signer, UserSig};
+use crate::command::{Command, Payload, Scheme, SigSchemes, Signer, UserSig};
 use crate::http::SubmitBatch;
 use crate::verify::verify_user_sig;
 use crate::yaml::{Emitter, Scalar, parse_yaml};
@@ -179,7 +179,8 @@ impl SigData {
       .iter()
       .find(|s| s.pub_key == key)
       .ok_or_else(|| format!("{key} is not a signer of this command"))?;
-    verify_user_sig(&self.hash, &UserSig::parse(sig), signer).map_err(|e| format!("{key}: {e}"))?;
+    verify_user_sig(&self.hash, &UserSig::parse(sig), signer, SigSchemes::Classic)
+      .map_err(|e| format!("{key}: {e}"))?;
     for (k, s) in &mut self.sigs {
       if k == key {
         *s = Some(sig.to_owned());
@@ -273,7 +274,7 @@ impl SigData {
             address: None,
             clist: Vec::new(),
           };
-          verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), &signer)?;
+          verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), &signer, SigSchemes::Classic)?;
         }
       }
       return Ok(());
@@ -290,7 +291,7 @@ impl SigData {
         ));
       };
       if let Some(sig) = sig {
-        verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), signer)?;
+        verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), signer, SigSchemes::Classic)?;
       }
     }
     let computed = PactHash::of(cmd.as_bytes());

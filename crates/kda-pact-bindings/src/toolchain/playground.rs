@@ -1695,7 +1695,7 @@ fn command_of(command: &Command) -> std::result::Result<Js, String> {
   let mut data = SigData::unsigned(command.cmd.clone())?;
   for ((_, slot), sig) in data.sigs.iter_mut().zip(&command.sigs) {
     *slot = Some(match sig {
-      UserSig::Ed25519(hex) => hex.clone(),
+      UserSig::Ed25519(text) | UserSig::SlhDsa(text) => text.clone(),
       UserSig::WebAuthn(assertion) => assertion.to_json(),
     });
   }

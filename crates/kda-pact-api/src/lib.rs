@@ -18,8 +18,8 @@ mod verify;
 mod yaml;
 
 pub use command::{
-  Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, Signer, UserSig, Verifier,
-  WebAuthnSig, fresh_nonce,
+  Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, SigSchemes, Signer, UserSig,
+  Verifier, WebAuthnSig, fresh_nonce,
 };
 pub use descriptor::{Call, Described, DescribedNamespace, DescriptorError, ModuleDescriptor};
 pub use http::{

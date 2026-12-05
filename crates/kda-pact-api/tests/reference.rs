@@ -11,8 +11,8 @@ mod tests {
 
   use kda_pact_api::{
     ApiRequest, Command, CommandError, CommandResult, ErrorInfo, ListenRequest, OnChainError, PactEvent, PactResult,
-    Payload, PollRequest, PollResponse, RequestError, RequestKeys, Scheme, Signer, SubmitBatch, UserSig, WebAuthnSig,
-    verify_user_sig,
+    Payload, PollRequest, PollResponse, RequestError, RequestKeys, Scheme, SigSchemes, Signer, SubmitBatch, UserSig,
+    WebAuthnSig, verify_user_sig,
   };
   use kda_pact_crypto::PactHash;
   use kda_pact_db::{DefPactContinuation, DefPactExec, Provenance, Yield};
@@ -842,9 +842,14 @@ mod tests {
         address: None,
         clist: Vec::new(),
       };
-      assert_eq!(verify_user_sig(&hash, &sig, &signer), Ok(()));
+      assert_eq!(verify_user_sig(&hash, &sig, &signer, SigSchemes::Classic), Ok(()));
       assert_eq!(
-        verify_user_sig(&key_hash("P7wJLbk1B1fiq09-6Xkr_NL1IgraWkvGhEh_YMYDQ2k"), &sig, &signer),
+        verify_user_sig(
+          &key_hash("P7wJLbk1B1fiq09-6Xkr_NL1IgraWkvGhEh_YMYDQ2k"),
+          &sig,
+          &signer,
+          SigSchemes::Classic
+        ),
         Err("Hash mismatch, signature signs for the wrong transaction".to_owned())
       );
     }

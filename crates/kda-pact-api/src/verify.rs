@@ -3,10 +3,13 @@
 
 use std::fmt;
 
-use kda_pact_crypto::{PactHash, WebAuthnSignature, decode_base16, encode_base16, verify_ed25519, verify_webauthn};
+use kda_pact_crypto::{
+  PactHash, WebAuthnSignature, decode_base16, decode_base64url, encode_base16, verify_chainweb_slh_dsa, verify_ed25519,
+  verify_webauthn,
+};
 use kda_pact_syntax::{Entry, Parse, parse};
 
-use crate::command::{Command, PactRpc, Payload, Scheme, Signer, UserSig};
+use crate::command::{Command, PactRpc, Payload, Scheme, SigSchemes, Signer, UserSig};
 use crate::json::{self, DecodeError, ObjectWriter, string};
 use kda_pact_value::show;
 
@@ -64,14 +67,24 @@ impl fmt::Display for CommandError {
 impl std::error::Error for CommandError {}
 
 impl Command {
-  /// The reference's `verifyCommand`.
+  /// The reference's `verifyCommand`, with Pact 5.4.1's signature
+  /// schemes.
   ///
   /// # Errors
   ///
   /// The first check that fails, in the reference's order: payload, code,
   /// hash, signature count, signatures.
   pub fn verify(&self) -> Result<VerifiedCommand, CommandError> {
-    let payload = Payload::from_json(&self.cmd).map_err(CommandError::Payload)?;
+    self.verify_with(SigSchemes::Classic)
+  }
+
+  /// [`Self::verify`] with the signature schemes `schemes` admits.
+  ///
+  /// # Errors
+  ///
+  /// As [`Self::verify`].
+  pub fn verify_with(&self, schemes: SigSchemes) -> Result<VerifiedCommand, CommandError> {
+    let payload = Payload::from_json_with(&self.cmd, schemes).map_err(CommandError::Payload)?;
     let code = match &payload.rpc {
       PactRpc::Exec(e) => {
         let parsed = parse(&e.code, Entry::Program);
@@ -97,7 +110,7 @@ impl Command {
       .iter()
       .zip(&payload.signers)
       .filter_map(|(sig, signer)| {
-        verify_user_sig(&self.hash, sig, signer)
+        verify_user_sig(&self.hash, sig, signer, schemes)
           .err()
           .map(|e| (signer.haskell_show(), e))
       })
@@ -110,13 +123,32 @@ impl Command {
 }
 
 /// The reference's `verifyUserSig`: whether `sig` is `signer`'s signature of
-/// `hash`, with its error text otherwise.
+/// `hash`, with its error text otherwise. Under
+/// [`SigSchemes::PostQuantum`] it is pact-5's post-quantum branch's, which
+/// reads the signature by its form and decodes the signer's key as hex
+/// before anything else.
 ///
 /// # Errors
 ///
 /// The reference's message for the first check that fails.
-pub fn verify_user_sig(hash: &PactHash, sig: &UserSig, signer: &Signer) -> Result<(), String> {
-  match (sig, signer.scheme.unwrap_or(Scheme::Ed25519)) {
+pub fn verify_user_sig(hash: &PactHash, sig: &UserSig, signer: &Signer, schemes: SigSchemes) -> Result<(), String> {
+  let scheme = signer.scheme.unwrap_or(Scheme::Ed25519);
+  let reread;
+  let sig = match schemes {
+    SigSchemes::Classic => sig,
+    SigSchemes::PostQuantum => {
+      reread = sig
+        .reread_post_quantum()
+        .ok_or_else(|| "Invalid Signature".to_owned())?;
+      let hex = match scheme {
+        Scheme::WebAuthn => signer.pub_key.strip_prefix("WEBAUTHN-").unwrap_or(&signer.pub_key),
+        _ => &signer.pub_key,
+      };
+      decode_base16(hex.as_bytes()).map_err(|e| e.to_string())?;
+      &reread
+    },
+  };
+  match (sig, scheme) {
     (UserSig::Ed25519(sig), Scheme::Ed25519) => {
       if signer.address.as_ref().is_some_and(|a| *a != signer.pub_key) {
         return Err("address does not match pubkey".to_owned());
@@ -128,6 +160,11 @@ pub fn verify_user_sig(hash: &PactHash, sig: &UserSig, signer: &Signer) -> Resul
       } else {
         Err("invalid ed25519 signature".to_owned())
       }
+    },
+    (UserSig::SlhDsa(sig), Scheme::SlhDsa(params)) => {
+      let key = decode_base16(signer.pub_key.as_bytes()).map_err(|e| e.to_string())?;
+      let sig = decode_base64url(sig.as_bytes()).map_err(|e| e.to_string())?;
+      verify_chainweb_slh_dsa(params, &key, hash.as_bytes(), &sig).map_err(|e| e.to_string())
     },
     (UserSig::WebAuthn(sig), Scheme::WebAuthn) => {
       let hex = signer.pub_key.strip_prefix("WEBAUTHN-").unwrap_or(&signer.pub_key);
@@ -146,9 +183,10 @@ pub fn verify_user_sig(hash: &PactHash, sig: &UserSig, signer: &Signer) -> Resul
       "scheme of {} does not match signature type {}",
       signer
         .scheme
-        .map_or_else(|| "Nothing".to_owned(), |s| format!("Just {}", s.name())),
+        .map_or_else(|| "Nothing".to_owned(), |s| format!("Just {}", s.haskell_name())),
       match sig {
         UserSig::Ed25519(_) => "ED25519",
+        UserSig::SlhDsa(_) => "SLH-DSA",
         UserSig::WebAuthn(_) => "WebAuthn",
       }
     )),

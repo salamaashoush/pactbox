@@ -15,8 +15,8 @@ use kda_pact_value::names::DefPactId;
 use kda_pact_value::{PactValue, Time};
 
 use crate::command::{
-  Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, Signer, UserSig, Verifier,
-  WebAuthnSig, decode_hash, decode_scheme, parsed_integer,
+  Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, SigSchemes, Signer, UserSig,
+  Verifier, WebAuthnSig, decode_hash, decode_scheme, parsed_integer,
 };
 use crate::json::{self, At, DecodeError, Decoded, fail};
 use crate::yaml::{Emitter, Scalar, YamlError, parse_yaml};
@@ -495,7 +495,7 @@ impl ApiKeyPair {
     let secret = base16(o.required("secret")?.at(), "PrivateKeyBS")?;
     let public = opt(&o, "public", |a| base16(a, "PublicKeyBS"))?;
     let address = opt(&o, "address", owned)?;
-    let scheme = opt(&o, "scheme", decode_scheme)?;
+    let scheme = opt(&o, "scheme", |a| decode_scheme(a, SigSchemes::Classic))?;
     let caps = opt(&o, "caps", |a| a.list(SigCapability::decode))?;
     Ok(Self {
       secret,
@@ -591,7 +591,7 @@ impl ApiSigner {
     let o = at.object("ApiSigner")?;
     let public = o.required("public")?.at().text()?.to_owned();
     let address = opt(&o, "address", owned)?;
-    let scheme = opt(&o, "scheme", decode_scheme)?;
+    let scheme = opt(&o, "scheme", |a| decode_scheme(a, SigSchemes::Classic))?;
     let caps = opt(&o, "caps", |a| a.list(SigCapability::decode))?;
     Ok(Self {
       public,

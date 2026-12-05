@@ -6,12 +6,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
-use kda_pact_api::{Command, CommandResult, FailureReport, PactRpc, Signer, Verifier};
+use kda_pact_api::{Command, CommandResult, FailureReport, PactRpc, Verifier};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::{DbError, ExecutionMode, MemoryDb, PactDb, WriteSemantics};
 use kda_pact_db_sqlite::{Pragmas, SqliteDb};
 use kda_pact_ir::{Locations, Span};
-use kda_pact_value::{Hash, Text};
+use kda_pact_value::Hash;
 use kda_pact_vm::state::{DefPactStep, QualCap};
 use kda_pact_vm::{ErrorKind, EvalError, Machine, PactError, TxEnv};
 use tokio::sync::oneshot;
@@ -169,7 +169,7 @@ pub fn execute(machine: &mut Machine, cmd: &Command, mode: ExecutionMode) -> Com
   let payload = verified.payload;
   let mut env = TxEnv::new(Hash(cmd.hash.as_bytes().to_vec().into()));
   env.mode = mode;
-  env.signers = payload.signers.into_iter().map(signer).collect();
+  env.signers = payload.signers.iter().map(|s| s.msg_sig(env.flags)).collect();
   for v in payload.verifiers.into_iter().flatten() {
     let Verifier { name, clist, .. } = v;
     let caps = env.verifiers.entry(name.into()).or_default();
@@ -205,22 +205,6 @@ pub fn execute(machine: &mut Machine, cmd: &Command, mode: ExecutionMode) -> Com
     },
   };
   CommandResult::from_tx_result(cmd.hash, tx, FailureReport::Server)
-}
-
-/// A signer's key and the capabilities it signed for; a later signer with
-/// the same key replaces an earlier one.
-fn signer(s: Signer) -> (Text, Vec<QualCap>) {
-  let mut caps: Vec<QualCap> = Vec::with_capacity(s.clist.len());
-  for c in s.clist {
-    let cap = QualCap {
-      name: c.name,
-      args: c.args,
-    };
-    if !caps.contains(&cap) {
-      caps.push(cap);
-    }
-  }
-  (s.pub_key.into(), caps)
 }
 
 fn unhandled(message: String) -> PactError {

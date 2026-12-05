@@ -1,0 +1,110 @@
+//! SLH-DSA in the request API: schemes decode only under
+//! `SigSchemes::PostQuantum`, signatures read by their form as pact-5's
+//! post-quantum branch reads them, and verification fails with its texts.
+
+use kda_pact_api::{Payload, Scheme, SigSchemes, Signer, UserSig, verify_user_sig};
+use kda_pact_crypto::{PactHash, SlhDsa, SlhDsaRandomness, encode_base64url};
+
+fn payload(scheme: &str) -> String {
+  format!(
+    r#"{{"networkId":"development","payload":{{"exec":{{"data":{{}},"code":"1"}}}},"signers":[{{"pubKey":"ab","scheme":"{scheme}"}}],"meta":{{"creationTime":0,"ttl":600,"gasLimit":1000,"chainId":"0","gasPrice":1.0e-8,"sender":"s"}},"nonce":"n"}}"#
+  )
+}
+
+#[test]
+fn slh_dsa_schemes_decode_only_post_quantum() {
+  for scheme in SlhDsa::ALL {
+    let text = payload(scheme.name());
+    let classic = Payload::from_json(&text).expect_err("Pact 5.4.1 has no such scheme");
+    assert_eq!(classic.to_string(), "Error in $.signers[0].scheme: Invalid PPKScheme");
+    let pq = Payload::from_json_with(&text, SigSchemes::PostQuantum).expect("decodes");
+    assert_eq!(pq.signers[0].scheme, Some(Scheme::SlhDsa(scheme)));
+    assert!(pq.to_json().contains(&format!("\"scheme\":\"{}\"", scheme.name())));
+  }
+  assert!(Payload::from_json_with(payload("SLH-DSA-SHA2-128f"), SigSchemes::PostQuantum).is_err());
+  assert_eq!(Scheme::SlhDsa(SlhDsa::Sha192s).haskell_name(), "SlhDsaSha192s");
+}
+
+#[test]
+fn signatures_read_by_their_form() {
+  let hex = "ab".repeat(64);
+  assert_eq!(UserSig::parse_post_quantum(&hex), Some(UserSig::Ed25519(hex.clone())));
+  assert!(UserSig::parse_post_quantum(&hex.to_uppercase()).is_some());
+  assert_eq!(UserSig::parse_post_quantum(&hex[2..]), None);
+  for scheme in SlhDsa::ALL {
+    let text = encode_base64url(&vec![7u8; scheme.signature_len()]);
+    assert_eq!(text.len(), scheme.signature_text_len());
+    assert_eq!(UserSig::parse_post_quantum(&text), Some(UserSig::SlhDsa(text.clone())));
+    // Padding, and a length that is not a parameter set's, are refused.
+    let mut padded = text.clone();
+    padded.pop();
+    padded.push('=');
+    assert_eq!(UserSig::parse_post_quantum(&padded), None);
+    assert_eq!(UserSig::parse_post_quantum(&text[1..]), None);
+  }
+  // Pact 5.4.1 reads anything that is not a WebAuthn assertion as ed25519.
+  assert_eq!(
+    UserSig::parse("not a signature"),
+    UserSig::Ed25519("not a signature".to_owned())
+  );
+  assert_eq!(UserSig::parse_post_quantum("not a signature"), None);
+}
+
+#[test]
+fn slh_dsa_signatures_verify_with_upstreams_texts() {
+  let hash = PactHash::of(b"a command");
+  let key = SlhDsa::Sha128s.keypair_from_seeds(&[3u8; 48], 2);
+  let sig = key.sign_chainweb(&hash, SlhDsaRandomness::Hedged).expect("signs");
+  let text = encode_base64url(&sig);
+  let signer = Signer {
+    scheme: Some(Scheme::SlhDsa(SlhDsa::Sha128s)),
+    pub_key: key.public_key_hex(),
+    address: None,
+    clist: Vec::new(),
+  };
+  let pq = SigSchemes::PostQuantum;
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::SlhDsa(text.clone()), &signer, pq),
+    Ok(())
+  );
+  // A command decoded with Pact 5.4.1's reading holds the text as ed25519;
+  // the post-quantum check reads it again.
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::Ed25519(text.clone()), &signer, pq),
+    Ok(())
+  );
+  let other = PactHash::of(b"another command");
+  assert_eq!(
+    verify_user_sig(&other, &UserSig::SlhDsa(text.clone()), &signer, pq),
+    Err("Signature verification failed".to_owned())
+  );
+  let wrong_set = Signer {
+    scheme: Some(Scheme::SlhDsa(SlhDsa::Sha256s)),
+    ..signer.clone()
+  };
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::SlhDsa(text.clone()), &wrong_set, pq),
+    Err("Invalid key".to_owned())
+  );
+  let ed = Signer {
+    scheme: None,
+    ..signer.clone()
+  };
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::SlhDsa(text.clone()), &ed, pq),
+    Err("scheme of Nothing does not match signature type SLH-DSA".to_owned())
+  );
+  assert_eq!(
+    verify_user_sig(&hash, &UserSig::Ed25519("zz".to_owned()), &signer, pq),
+    Err("Invalid Signature".to_owned())
+  );
+  let bad_key = Signer {
+    pub_key: "xyz".to_owned(),
+    ..signer
+  };
+  assert!(
+    verify_user_sig(&hash, &UserSig::SlhDsa(text), &bad_key, pq)
+      .expect_err("not hex")
+      .starts_with("invalid")
+  );
+}
