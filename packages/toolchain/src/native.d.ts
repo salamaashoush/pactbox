@@ -185,6 +185,33 @@ export interface SubmitAnswer {
   readonly shown: Shown;
 }
 
+/** A development account a test network leases with its keys. */
+export interface TestAccount {
+  readonly name: string;
+  readonly account: string;
+  readonly public: string;
+  readonly secret: string;
+}
+
+/** A test worker's lease of a network, as a test host's `/lease` answers it without the URL. */
+export interface TestLease {
+  readonly networkId: string;
+  readonly chains: readonly number[];
+  readonly homeNamespace: string | null;
+  readonly namespace: string | null;
+  readonly bindings: Readonly<Record<string, string>>;
+  readonly accounts: readonly TestAccount[];
+  readonly capabilities: { readonly snapshot: boolean; readonly time: boolean; readonly mine: boolean };
+  readonly baseSnapshot: number;
+  readonly generation: number;
+}
+
+/** A test network's answer to a request: an HTTP status and its JSON body. */
+export interface TestAnswer {
+  readonly status: number;
+  readonly body: string;
+}
+
 export interface CallRequest {
   readonly chain: number;
   readonly module: string;
@@ -346,6 +373,8 @@ export declare class Playground {
   call(request: CallRequest): CallResult;
   fund(chain: number, account: string, publicKey: string, amount: string): SubmitAnswer;
   poll(chain: number, keys: readonly string[]): Record<string, unknown>;
+  testLease(worker: string): TestLease;
+  testRequest(worker: string, method: string, path: string, body: string | null): TestAnswer;
   modules(chain: number): ModuleList;
   describe(chain: number, name: string): ModuleDescription | null;
   surface(chain: number, name: string): Surface;

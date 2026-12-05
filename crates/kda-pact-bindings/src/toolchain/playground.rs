@@ -8,14 +8,15 @@ use std::sync::Arc;
 use kda_chainweb_sync::PollSchedule;
 use kda_pact_accounts::{Answer, Context, Flow, FundSource, Need, Outcome, Step, fund};
 use kda_pact_api::{
-  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, SigData, SubmitBatch,
-  UserSig,
+  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, SigData, UserSig,
 };
 use kda_pact_codegen::project::{ProjectError, generate};
 use kda_pact_crypto::PactHash;
 use kda_pact_ir::{Governance, ModuleData, Span};
 use kda_pact_network::genesis::ACCOUNTS;
-use kda_pact_network::{ChainGraph, ChainId, ChainwebVersion, LocalResult, Mining, Network, NetworkConfig, prelude};
+use kda_pact_network::{
+  ChainGraph, ChainId, ChainwebVersion, Fork, Leases, LocalResult, Mining, Network, NetworkConfig, prelude,
+};
 use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
   Chains, CodegenRuntime, DevAccount, Engine, Halt, Journal, Key, KeyRing, LocalNetwork, NetworkKind, Next, Plan,
@@ -34,6 +35,8 @@ use serde_json::{Value, json};
 use crate::js::{BindingError, Js, Result};
 use crate::runtime::{command_js, estimating_command, read_command};
 use crate::toolchain::json as js_json;
+use crate::toolchain::serve;
+use crate::toolchain::test_networks::{self, TestBase};
 
 pub(crate) fn span_json(span: &Span) -> Value {
   json!({
@@ -87,6 +90,8 @@ pub struct Playground {
   remote_deploying: Option<RemoteDeploying>,
   /// Signer-name -> Ed25519 public key mappings supplied by connected browser wallets.
   signer_keys: BTreeMap<String, String>,
+  /// The networks leased to the preview's tests, apart from `devnet`.
+  tests: Option<Leases<TestBase, Fork>>,
 }
 
 impl Default for Playground {
@@ -103,6 +108,7 @@ impl Default for Playground {
       deploying: None,
       remote_deploying: None,
       signer_keys: BTreeMap::new(),
+      tests: None,
     }
   }
 }
@@ -666,27 +672,10 @@ impl Playground {
     let body = body.text("body")?;
     let preflight = !preflight.is_nullish() && preflight.boolean("preflight")?;
     let skip_signatures = skip_signatures.is_nullish() || skip_signatures.boolean("skipSignatures")?;
-    let command = Command::from_json(body).map_err(|e| BindingError::toolchain(e.to_string()))?;
     let devnet = self.network().map_err(BindingError::toolchain)?;
-    let result = devnet
-      .network
-      .local(
-        ChainId(chain),
-        &command,
-        LocalOptions {
-          preflight,
-          skip_signatures,
-          rewind_depth: 0,
-        },
-      )
-      .map_err(|e| BindingError::toolchain(e.to_string()))?;
-    match result {
-      LocalResult::Legacy(r) | LocalResult::Preflight(r) => parse_json_result(&r.to_json()),
-      LocalResult::MetadataFailure(errors) => Err(BindingError::toolchain(format!(
-        "Metadata validation failed: {}",
-        errors.join(", ")
-      ))),
-    }
+    let result =
+      serve::local(&mut devnet.network, chain, body, preflight, skip_signatures).map_err(BindingError::toolchain)?;
+    parse_json_result(&result)
   }
 
   /// Submits a raw Chainweb `/pact/api/v1/send` `{ "cmds": [...] }` JSON body on
@@ -698,34 +687,9 @@ impl Playground {
   pub fn send_raw(&mut self, chain: &Js, body: &Js) -> Result<Js> {
     let chain = chain_id(chain, "chain")?;
     let body = body.text("body")?;
-    let batch = SubmitBatch::from_json(body).map_err(|e| BindingError::toolchain(e.to_string()))?;
     let devnet = self.network().map_err(BindingError::toolchain)?;
-    let max_creation_micros = batch
-      .cmds
-      .iter()
-      .filter_map(|c| Payload::from_json(&c.cmd).ok())
-      .filter_map(|p| p.meta.creation_time.to_i64())
-      .map(|secs| secs.saturating_mul(1_000_000))
-      .max();
-    if let (Some(target_micros), Some(ch)) = (max_creation_micros, devnet.network.chain(ChainId(chain))) {
-      let head_micros = ch.head().header.creation_time();
-      if target_micros > head_micros {
-        devnet
-          .network
-          .set_time(target_micros.saturating_add(1_000_000))
-          .map_err(|e| BindingError::toolchain(e.to_string()))?;
-      }
-    }
-    let keys = devnet
-      .network
-      .submit_batch(ChainId(chain), &batch.cmds)
-      .map_err(|e| BindingError::toolchain(e.to_string()))?;
-    devnet
-      .network
-      .mine()
-      .map_err(|e| BindingError::toolchain(e.to_string()))?;
-    let encoded: Vec<Value> = keys.into_iter().map(|k| Value::String(k.to_string())).collect();
-    Ok(js_json::from_value(&json!({ "requestKeys": encoded })))
+    let keys = serve::send(&mut devnet.network, chain, body).map_err(BindingError::toolchain)?;
+    Ok(js_json::from_value(&json!({ "requestKeys": keys })))
   }
 
   /// Sends a command a wallet signed: `command` is what a `build` call
@@ -801,15 +765,71 @@ impl Playground {
       _ => return Err(BindingError::value("keys: expected an array of request keys")),
     };
     let devnet = self.network().map_err(BindingError::toolchain)?;
-    let found: serde_json::Map<String, Value> = wanted
-      .iter()
-      .filter_map(|text| {
-        let key = PactHash::parse(text)?;
-        let result = devnet.network.poll_confirmed(ChainId(chain), &key, 0)?;
-        Some((text.clone(), serde_json::from_str(&result.to_json()).ok()?))
-      })
-      .collect();
-    Ok(js_json::from_value(&Value::Object(found)))
+    Ok(js_json::from_value(&Value::Object(serve::poll(
+      &devnet.network,
+      chain,
+      &wanted,
+    ))))
+  }
+
+  /// Leases `worker` a network of its own for the preview's tests: a fork
+  /// of the files' project deployed on a fresh network of its local
+  /// network, made again when the manifest or a contract changed, and reset
+  /// to the deployed state on every later lease. The lease as the test
+  /// host's `/lease` answers it, without its URL, which the preview gives.
+  ///
+  /// # Errors
+  ///
+  /// No local network, or the project not deploying.
+  pub fn test_lease(&mut self, worker: &Js) -> Result<Js> {
+    let worker = worker.text("worker")?.to_owned();
+    let files = self.contents();
+    if self
+      .tests
+      .as_ref()
+      .is_none_or(|leases| !leases.base().deployed_from(&test_networks::sources(&files)))
+    {
+      let base = test_networks::base(&files).map_err(BindingError::toolchain)?;
+      match &mut self.tests {
+        Some(leases) => leases.rebase(base),
+        None => self.tests = Some(Leases::new(base)),
+      }
+    }
+    let leases = self
+      .tests
+      .as_mut()
+      .ok_or_else(|| BindingError::toolchain("no test networks"))?;
+    let mut info = leases.base().info.clone();
+    let lease = leases
+      .lease(&worker, |base, _| base.fork())
+      .map_err(|e| BindingError::toolchain(e.to_string()))?;
+    info["baseSnapshot"] = json!(lease.network.start.0);
+    info["generation"] = json!(lease.generation);
+    Ok(js_json::from_value(&info))
+  }
+
+  /// A request a test makes to `worker`'s network: Chainweb's Pact API,
+  /// `/make-blocks` and the development routes, as `{ status, body }`.
+  ///
+  /// # Errors
+  ///
+  /// The worker holds no lease.
+  pub fn test_request(&mut self, worker: &Js, method: &Js, path: &Js, body: &Js) -> Result<Js> {
+    let worker = worker.text("worker")?;
+    let fork = self
+      .tests
+      .as_mut()
+      .and_then(|leases| leases.get_mut(worker))
+      .ok_or_else(|| BindingError::toolchain(format!("test worker {worker} holds no lease")))?;
+    let answer = serve::route(
+      &mut fork.network,
+      method.text("method")?,
+      path.text("path")?,
+      if body.is_nullish() { "" } else { body.text("body")? },
+    );
+    Ok(js_json::from_value(
+      &json!({ "status": answer.status, "body": answer.body }),
+    ))
   }
 
   /// The modules and interfaces on `chain`, as `(list-modules)` names them.
@@ -1898,9 +1918,9 @@ impl check::Host for FileHost<'_> {
 }
 
 /// An in-process network and the journal of what was deployed to it.
-struct Devnet {
+pub(crate) struct Devnet {
   graph: String,
-  network: Network,
+  pub(crate) network: Network,
   journal: Journal,
   /// Highest block height created by genesis + prelude installation (blocks
   /// strictly above this height belong to user deploys, funds, and calls).
@@ -2115,7 +2135,7 @@ fn plan(
 
 /// The project in `files`, its local network's name, the network over its
 /// chain graph, and the keys its signers and development accounts hold.
-fn prepare<'d>(
+pub(crate) fn prepare<'d>(
   devnet: &'d mut Option<Devnet>,
   files: &BTreeMap<String, String>,
   network: &str,
@@ -2154,7 +2174,7 @@ fn prepare<'d>(
   Ok((devnet, project, name, keys))
 }
 
-fn build_plan(project: &ProjectFiles, network: &str, keys: &KeyRing) -> std::result::Result<Plan, String> {
+pub(crate) fn build_plan(project: &ProjectFiles, network: &str, keys: &KeyRing) -> std::result::Result<Plan, String> {
   let input = PlanInput {
     target: TargetModules::development(&prelude())?,
     dependencies: Vec::new(),

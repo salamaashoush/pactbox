@@ -300,6 +300,69 @@ mod tests {
     assert_eq!(p.describe(&n(0), &s("todos.todos")).unwrap(), Js::Null);
   }
 
+  fn describe_on_test_network(p: &mut Playground, worker: &str, module: &str) -> Value {
+    let tx = kda_pact_network::Tx::exec(format!("(describe-module \"{module}\")")).sender("sender00");
+    let payload = tx.payload("development", kda_pact_network::ChainId(0), 0, "local");
+    let answer = js_to_json(
+      &p.test_request(
+        &s(worker),
+        &s("POST"),
+        &s("/chainweb/0.0/development/chain/0/pact/api/v1/local?signatureVerification=false"),
+        &s(&tx.command(&payload).to_json()),
+      )
+      .unwrap(),
+    );
+    assert_eq!(answer["status"], 200, "{answer}");
+    serde_json::from_str(answer["body"].as_str().unwrap()).unwrap()
+  }
+
+  fn dev_route(p: &mut Playground, worker: &str, path: &str, body: &str) -> Value {
+    js_to_json(&p.test_request(&s(worker), &s("POST"), &s(path), &s(body)).unwrap())
+  }
+
+  #[test]
+  fn tests_lease_forks_of_the_deployed_project_apart_from_the_node() {
+    let mut p = project();
+    let lease = js_to_json(&p.test_lease(&s("1")).unwrap());
+    assert_eq!(lease["networkId"], "development");
+    assert_eq!(lease["chains"], json!([0, 1]));
+    assert_eq!(lease["capabilities"], json!({ "snapshot": true, "time": true, "mine": true }));
+    assert_eq!(lease["generation"], 1);
+    let deployed = describe_on_test_network(&mut p, "1", "todos.todos");
+    assert_eq!(deployed["result"]["status"], "success", "{deployed}");
+    assert_eq!(
+      p.describe(&n(0), &s("todos.todos")).unwrap(),
+      Js::Null,
+      "the playground's own node never sees the tests' deploy"
+    );
+
+    let snap = dev_route(&mut p, "1", "/dev/snapshot", "{}");
+    let id: Value = serde_json::from_str(snap["body"].as_str().unwrap()).unwrap();
+    assert_eq!(dev_route(&mut p, "1", "/make-blocks", r#"{"0":2}"#)["status"], 200);
+    let reverted = dev_route(&mut p, "1", "/dev/revert", &id.to_string());
+    assert_eq!(reverted["status"], 200, "{reverted}");
+    assert!(
+      p.test_request(&s("2"), &s("POST"), &s("/dev/snapshot"), &s("{}")).is_err(),
+      "a worker leases before it sends"
+    );
+
+    let again = js_to_json(&p.test_lease(&s("1")).unwrap());
+    assert_eq!(again["baseSnapshot"], lease["baseSnapshot"]);
+    assert_eq!(again["generation"], 1);
+
+    let scaffolded = js_to_json(&scaffold(&s("todos")).unwrap());
+    let contract = scaffolded
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|f| f["path"].as_str().unwrap().ends_with(".pact"))
+      .unwrap();
+    let edited = format!("{}\n;; edited\n", contract["contents"].as_str().unwrap());
+    p.set_file(&s(contract["path"].as_str().unwrap()), &s(&edited)).unwrap();
+    let rebased = js_to_json(&p.test_lease(&s("1")).unwrap());
+    assert_eq!(rebased["generation"], 2, "a contract change deploys a new base");
+  }
+
   #[test]
   fn chain_state_export_and_import_round_trip() {
     let mut p = project();

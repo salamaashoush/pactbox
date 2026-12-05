@@ -5,6 +5,8 @@
 mod json;
 mod lsp;
 mod playground;
+mod serve;
+mod test_networks;
 
 use std::sync::{Mutex, PoisonError};
 
@@ -357,6 +359,8 @@ macro_rules! for_each_toolchain {
             call "call" (request "CallRequest") -> "CallResult";
             fund "fund" (chain "number", account "string", public_key "string", amount "string") -> "SubmitAnswer";
             poll "poll" (chain "number", keys "readonly string[]") -> "Record<string, unknown>";
+            test_lease "testLease" (worker "string") -> "TestLease";
+            test_request "testRequest" (worker "string", method "string", path "string", body "string | null") -> "TestAnswer";
             modules "modules" (chain "number") -> "ModuleList";
             describe "describe" (chain "number", name "string") -> "ModuleDescription | null";
             surface "surface" (chain "number", name "string") -> "Surface";
@@ -647,6 +651,40 @@ pub const SHAPES: &[Shape] = &[
     name: "SubmitAnswer",
     doc: "",
     fields: &[("result", "Record<string, unknown>", false), ("shown", "Shown", false)],
+  },
+  Interface {
+    name: "TestAccount",
+    doc: "A development account a test network leases with its keys.",
+    fields: &[
+      ("name", "string", false),
+      ("account", "string", false),
+      ("public", "string", false),
+      ("secret", "string", false),
+    ],
+  },
+  Interface {
+    name: "TestLease",
+    doc: "A test worker's lease of a network, as a test host's `/lease` answers it without the URL.",
+    fields: &[
+      ("networkId", "string", false),
+      ("chains", "readonly number[]", false),
+      ("homeNamespace", "string | null", false),
+      ("namespace", "string | null", false),
+      ("bindings", "Readonly<Record<string, string>>", false),
+      ("accounts", "readonly TestAccount[]", false),
+      (
+        "capabilities",
+        "{ readonly snapshot: boolean; readonly time: boolean; readonly mine: boolean }",
+        false,
+      ),
+      ("baseSnapshot", "number", false),
+      ("generation", "number", false),
+    ],
+  },
+  Interface {
+    name: "TestAnswer",
+    doc: "A test network's answer to a request: an HTTP status and its JSON body.",
+    fields: &[("status", "number", false), ("body", "string", false)],
   },
   Interface {
     name: "CallRequest",
