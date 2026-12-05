@@ -90,6 +90,18 @@ zero-based, durations in microseconds.
 Exit codes: 0 when everything passed, 1 when a test failed or errored, 2
 when the arguments or files are wrong.
 
+A project with a JS test runner (`@pact-toolbox/vitest` or
+`@pact-toolbox/rstest`) runs it after the `.repl` files. Its tests run on
+the network `[test] network` names, else the first local network;
+`--network NAME` overrides it, and `--node URL` attaches them to a
+running `pact devnet` serving that local network. A local network is
+forked per worker and reverted around each test; a devnet is shared,
+one file at a time, and reverted through its `/dev/*` routes; on a remote
+network each worker deploys the project into a principal namespace of
+its own, a test starts with fresh accounts, and a test that uses `time`
+or `snapshot` is skipped. `docs/plans/js-testing-and-bundlers.md`
+section 5.8 has the detail.
+
 ## Testing natives
 
 Additions to the REPL must leave every existing script behaving as it did.

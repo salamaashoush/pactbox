@@ -51,11 +51,11 @@ bun run check      # barq check
   go to the composition's `MonacoEditor`, with Run and Profile gas at the
   tab row's end, module sources to a read-only one, and module pages to
   `ModulePage`. The Tests view runs `.repl` scripts in the session and
-  TypeScript tests (`*.test.ts`) in a worker of the preview origin, where
-  `@pact-toolbox/vitest` gives them the local network, a client, the
-  development accounts and Pact's matchers. Each test starts on the
-  network as the last deploy left it, and the network returns to where it
-  was when the test ends, as `pact test` isolates tests. A
+  TypeScript tests (`*.test.ts`) in a worker of the preview origin with
+  the real `@pact-toolbox/vitest` or `@pact-toolbox/rstest`: each file
+  leases a fork of the project deployed apart from the node, and each
+  test reverts to it, as `pact test` isolates tests, so the node, its
+  saved chain and its transaction log never see a test. A
   file pressed once in the Explorer, or a search result, opens as a preview
   tab until it is edited or its tab pressed twice; a problem or a test
   opens its file at its line. `syncDocuments` keeps every Pact file open in

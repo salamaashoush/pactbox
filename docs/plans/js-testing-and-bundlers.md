@@ -8,7 +8,8 @@ webpack and Next, and `pact new` with the app templates. It refines
 section 8 of `js-layer.md` (bundler plugins), the `@pact-toolbox/test`
 and `create-pact-toolbox-app` lines of its section 9.1, and section 5 of
 `project-and-deploy.md`; where they disagree, this document is newer and
-says so. Nothing here is built yet.
+says so. Sections 3 to 6 are built; section 5.8 adds test targets and
+section 5.9 the playground's preview, which this design did not foresee.
 
 Decisions in force, from `js-layer.md` and `project-and-deploy.md`: the
 runtime pair (`@pact-toolbox/node`, `@pact-toolbox/wasm`) is an app's
@@ -608,7 +609,7 @@ Vitest, in `vitest.config.ts`:
 
 ```ts
 import { defineConfig } from "vitest/config";
-import { pactToolbox } from "@pact-toolbox/vitest";
+import { pactToolbox } from "@pact-toolbox/vitest/plugin";
 
 export default defineConfig({ plugins: [pactToolbox()] });
 ```
@@ -617,7 +618,7 @@ Rstest, in `rstest.config.ts`:
 
 ```ts
 import { defineConfig } from "@rstest/core";
-import { withPactToolbox } from "@pact-toolbox/rstest";
+import { withPactToolbox } from "@pact-toolbox/rstest/preset";
 
 export default defineConfig({ extends: withPactToolbox() });
 ```
@@ -649,6 +650,11 @@ later decisions define it; the names here are illustrative. What matters
 is what the user does not write: no network start, no deploy, no account
 setup, no cleanup, no ports.
 
+The config entries are subpaths of their own, because the package entry
+a test imports loads the runner's runtime, which Vitest refuses to load
+in a config file; the package entry is the test API alone, and loads in
+a browser too (5.9).
+
 ### 5.2 Global setup
 
 The plugin (Vitest) or preset (Rstest) adds one global setup file from
@@ -657,17 +663,22 @@ project whose `pact.toml` is found by walking up from the runner's root,
 and hands the host's JSON handle to workers: `project.provide("pactToolbox",
 handle)` in Vitest, `process.env.PACT_TOOLBOX_HOST` in Rstest, whose
 global setup child reports environment changes to the workers. The
-teardown closes the host.
+teardown closes the host. Rstest keeps its global setup child alive only
+for a file that exports `teardown`, and does not see the exports of one
+under `node_modules`, so the preset writes `.pact/rstest/global-setup.mjs`
+re-exporting the package's `setup` and `teardown`.
 
-Options, all optional: `network` (the local network in `pact.toml`,
-needed when there are several), `isolation` (`"test"`, the default,
-`"file"` or `"none"`), `chains` (overrides the network's graph for
-tests). Plugin options reach Rstest's setup child through an environment
-variable, since its `setup()` takes no arguments.
+Options, all optional: `network` and `node` (the target, 5.8),
+`isolation` (`"test"`, the default, `"file"` or `"none"`), `chains`
+(overrides a local network's graph for tests). Plugin options reach
+Rstest's setup child through an environment variable, since its
+`setup()` takes no arguments.
 
 The plugin sets neither the pool nor isolation: workers load no native
 code, so any pool works, and the host keeps one network per pool id
-across files whether or not the runner reuses the worker.
+across files whether or not the runner reuses the worker. The one
+exception is a devnet target, one network every file shares: there the
+plugin sets `fileParallelism: false` and the preset `pool.maxWorkers: 1`.
 
 ### 5.3 Setup file and isolation
 
@@ -676,7 +687,8 @@ The adapter adds one setup file, which every test file runs first:
 - `beforeAll`: lease the worker's network (`POST /lease` with
   `VITEST_POOL_ID` or `RSTEST_WORKER_ID`), which reverts it to the
   deployed base; the lease is cached in the worker for the fixtures.
-- With `isolation: "test"`, a root `beforeEach` that takes a snapshot
+- With `isolation: "test"` on a network that takes snapshots, a root
+  `beforeEach` that takes a snapshot
   and returns a cleanup reverting to it. Hooks from a setup file are
   registered first, so the snapshot is taken before the user's
   `beforeEach`, and the returned cleanup runs after every `afterEach`, in
@@ -685,6 +697,9 @@ The adapter adds one setup file, which every test file runs first:
   `afterEach` wrote undone. Vitest could use `aroundEach`; the
   `beforeEach` form is chosen because Rstest has no `aroundEach`, so the
   core has one mechanism.
+- With `isolation: "test"` on a remote network, which takes none, a root
+  `beforeEach` that makes and funds the lease's `freshAccounts` again
+  (5.8), so a test starts with accounts no earlier test touched.
 - With `isolation: "file"`, only the lease's revert at the start of each
   file.
 - `test.concurrent` in a file with `isolation: "test"` is refused with an
@@ -759,12 +774,18 @@ restores. A contract change:
   when no generated file changed (an implementation-only edit), the
   plugin asks Vitest to rerun every test that imports generated code.
   `project.onTestsRerun` waits for a redeploy in progress. A failed
-  redeploy is reported as a failed run with the file and line.
-- Rstest has no rerun hook. The preset's Rsbuild plugin adds the
-  contract files as watched dependencies of the generated modules, so a
-  change rebuilds the tests that import them, and the host redeploys
-  when it sees the change; until Rstest offers a rerun hook, this path is
-  tested and kept only if it is reliable.
+  redeploy is reported as a failed run: the plugin provides its message
+  to the workers, whose setup file fails every file's `beforeAll` with
+  it, and asks Vitest to rerun the files so the failure shows, until a
+  redeploy succeeds.
+- Rstest does not redeploy in watch mode. The host lives in Rstest's
+  global setup child, a process of its own, while the watcher and every
+  hook a config can add run in the main process: Rstest 1.0 has no
+  `onTestsRerun`, its reporters' `onTestRunStart` runs in the main process
+  with no channel to the child, and `forceRerunTriggers` applies to
+  `--changed` only, not to watch. A contract change in `rstest watch`
+  therefore needs the run restarted; `pact test --watch` with Rstest has
+  the same limit.
 
 ### 5.7 Other runners
 
@@ -775,6 +796,82 @@ case: its `webServer` runs `vite dev`, whose plugin starts the network
 (section 7), and `globalSetup` can lease a network through the host the
 dev session runs. Neither is in the first release.
 
+### 5.8 Targets
+
+A test target is a network of `pact.toml`. The target is, in order:
+`pact test --network NAME` (with `--node URL`), which `pact test` passes
+the runner in `PACT_TOOLBOX_TEST_TARGET` as JSON; the plugin's or
+preset's `network` and `node` options; `[test] network` and `[test]
+node` in `pact.toml`, checked against `[networks]` when the manifest
+loads; else the first local network. The plugin reads the target as its
+config loads, through the toolchain's `testTarget`, since a devnet
+target changes how files are scheduled. The same test file runs on every
+kind, with the same fixtures:
+
+- A local network: the host of 3.2, the project deployed in process
+  once, a fork per worker reset for each file, a snapshot around each
+  test. Every capability.
+- A local network a running `pact devnet` serves (`node`): the host
+  deploys the project to it over HTTP, keeping the journal in
+  `.pact/test/deployments/<network>` apart from `pact dev`'s, snapshots
+  the result through `/dev/snapshot`, and leases every worker that one
+  network, reverting it to the deployed snapshot through `/dev/revert`
+  for each file. Files run one at a time (5.2). Every capability; a
+  devnet on SQLite (`--persist`) takes no snapshots and is refused. The
+  devnet is attached by URL rather than found: a running devnet changing
+  how tests run without being named would surprise.
+- A remote network: each worker makes a key and funds `k:<key>` on every
+  chain the deploy covers from the network's funding source (the
+  development operator, testnet06's faucet). Where there is none, the
+  network's `gas-payer` pays. The worker then deploys the project as
+  `worker_manifest` rewrites it: every keyset guarded by the worker's
+  key, and the home namespace a principal namespace of one of them. Two
+  workers therefore never share contract state. The worker's accounts are made fresh under
+  the names the local networks give theirs (`alice`, `bob`), plus
+  `deployer`, and named in the lease's `freshAccounts`. No capability: a
+  test that uses `time` or `snapshot` is skipped with the reason, and
+  per-test isolation renews the fresh accounts (5.3).
+
+The lease and the handle carry the capabilities as `{ snapshot, time,
+mine }`. Making a worker's network goes through `kda_pact_network`'s
+`Leases`, the one lease policy every host shares (made on a worker's
+first lease, reset on later ones, dropped on a new base), through the
+server host's `Workers`: `Forks` for a local network, the devnet and the
+remote workers in `kda_pact_cli::test_host`. A slow make, a remote
+deploy, runs outside the host's lock.
+
+### 5.9 The playground's preview
+
+The browser playground runs a project's TypeScript tests in its preview
+with the real `@pact-toolbox/vitest` or `@pact-toolbox/rstest`, installed
+as host packages. A test file therefore means the same there as under
+`pact test`:
+
+- The preview's runner (`@barqjs/arc-playground`) gives a test what
+  Vitest does: the setup files, `inject` values and `process.env` an
+  adapter declares; fixtures set up only when a test or hook destructures
+  them; a `beforeEach`'s returned cleanup run after `afterEach`;
+  `skip(note)`. `vitest` and `@rstest/core` imported by a package resolve
+  to the runner as a test's own imports do.
+- The adapter declares the runner's setup file (Vitest's or Rstest's, by
+  `package.json`), provides the host handle, and answers the test host on
+  the preview origin: `/test-host/lease`, and each worker's network
+  below `/test-host/w/<worker>`.
+- The networks are the Playground's (`testLease`, `testRequest`): the
+  files' project deployed on a fresh network of its local network, as the
+  playground's node starts, and a fork per worker through the same
+  `Leases`, rebased when the manifest or a contract changes. A fork
+  answers Chainweb's Pact API, `/make-blocks` and `/dev/*` from the same
+  code the node's own routes use. A browser network's blocks run on a
+  clock of their own, so a lease and `/dev/time` catch it up to the
+  browser's.
+
+The playground's node, its saved chain and its transaction log never see
+a test. A file is its own worker in the preview, so `worker`-scoped
+fixtures are file-scoped there. `virtual:pact-toolbox/network` is the
+preview's module for pages and tests alike, so a component test that
+renders the app reaches the dApp's network, not the test's lease.
+
 ## 6. `pact test`
 
 ### 6.1 One entry point
@@ -784,8 +881,9 @@ project has a JS test runner configured, launches it, and closes with one
 summary and one exit code. The JS runner's setup stays in its plugin, so
 `vitest`, `vitest --watch`, `rstest`, an editor's test explorer and a CI
 job that calls the runner directly all behave exactly as under `pact
-test`. `pact test` starts no network for the JS tests and passes the
-runner nothing it needs for setup.
+test`. `pact test` starts no network for the JS tests; it passes the runner
+only the target `--network` and `--node` name (5.8), in
+`PACT_TOOLBOX_TEST_TARGET`.
 
 ### 6.2 Discovery
 
