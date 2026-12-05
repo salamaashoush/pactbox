@@ -554,59 +554,17 @@ impl Desugarer<'_> {
     }
   }
 
-  #[expect(
-    clippy::too_many_lines,
-    reason = "single dispatch table over syntax-sugar special forms"
-  )]
   pub(super) fn sugar_special(&self, name: &str, args: Vec<ArgSrc<'_>>, span: Span) -> Result<Option<Node>> {
     if !self.options.syntax_sugars || self.is_local(name) {
       return Ok(None);
     }
     match name {
-      "when" => {
-        if args.len() < 2 {
-          return err(
-            K::InvalidSyntax("when requires a condition and at least one body expression"),
-            span,
-          );
-        }
-        let mut nodes = self.args(args)?;
-        let cond = nodes.remove(0);
-        nodes.push(node(Term::Const(Literal::Unit), span.clone()));
-        let then_branch = seq(nodes, span.clone());
-        let else_branch = node(Term::Const(Literal::Unit), span.clone());
-        Ok(Some(node(
-          Term::Form(FormKind::If, vec![cond, then_branch, else_branch]),
-          span,
-        )))
-      },
-      "unless" => {
-        if args.len() < 2 {
-          return err(
-            K::InvalidSyntax("unless requires a condition and at least one body expression"),
-            span,
-          );
-        }
-        let mut nodes = self.args(args)?;
-        let cond = nodes.remove(0);
-        nodes.push(node(Term::Const(Literal::Unit), span.clone()));
-        let then_branch = node(Term::Const(Literal::Unit), span.clone());
-        let else_branch = seq(nodes, span.clone());
-        Ok(Some(node(
-          Term::Form(FormKind::If, vec![cond, then_branch, else_branch]),
-          span,
-        )))
-      },
+      "when" => Ok(Some(self.conditional_body(args, true, span)?)),
+      "unless" => Ok(Some(self.conditional_body(args, false, span)?)),
       "->" => Ok(Some(self.thread_expr(args, true, span)?)),
       "->>" => Ok(Some(self.thread_expr(args, false, span)?)),
       "some" => {
-        if args.len() != 1 {
-          return err(K::InvalidSyntax("some takes exactly 1 argument"), span);
-        }
-        let val = self
-          .args(args)?
-          .pop()
-          .unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
+        let val = self.sole_arg(args, "some takes exactly 1 argument", &span)?;
         Ok(Some(node(
           Term::Object(vec![
             (
@@ -625,13 +583,7 @@ impl Desugarer<'_> {
         Ok(Some(none_expr(span)))
       },
       "left" => {
-        if args.len() != 1 {
-          return err(K::InvalidSyntax("left takes exactly 1 argument"), span);
-        }
-        let val = self
-          .args(args)?
-          .pop()
-          .unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
+        let val = self.sole_arg(args, "left takes exactly 1 argument", &span)?;
         Ok(Some(node(
           Term::Object(vec![
             (
@@ -648,13 +600,7 @@ impl Desugarer<'_> {
         )))
       },
       "right" => {
-        if args.len() != 1 {
-          return err(K::InvalidSyntax("right takes exactly 1 argument"), span);
-        }
-        let val = self
-          .args(args)?
-          .pop()
-          .unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone()));
+        let val = self.sole_arg(args, "right takes exactly 1 argument", &span)?;
         Ok(Some(node(
           Term::Object(vec![
             (
@@ -672,6 +618,39 @@ impl Desugarer<'_> {
       },
       _ => Ok(None),
     }
+  }
+
+  fn conditional_body(&self, args: Vec<ArgSrc<'_>>, when: bool, span: Span) -> Result<Node> {
+    if args.len() < 2 {
+      let message = if when {
+        "when requires a condition and at least one body expression"
+      } else {
+        "unless requires a condition and at least one body expression"
+      };
+      return err(K::InvalidSyntax(message), span);
+    }
+    let mut nodes = self.args(args)?;
+    let cond = nodes.remove(0);
+    nodes.push(node(Term::Const(Literal::Unit), span.clone()));
+    let body = seq(nodes, span.clone());
+    let unit = node(Term::Const(Literal::Unit), span.clone());
+    let (then_branch, else_branch) = if when { (body, unit) } else { (unit, body) };
+    Ok(node(
+      Term::Form(FormKind::If, vec![cond, then_branch, else_branch]),
+      span,
+    ))
+  }
+
+  fn sole_arg(&self, args: Vec<ArgSrc<'_>>, message: &'static str, span: &Span) -> Result<Node> {
+    if args.len() != 1 {
+      return err(K::InvalidSyntax(message), span.clone());
+    }
+    Ok(
+      self
+        .args(args)?
+        .pop()
+        .unwrap_or_else(|| node(Term::Const(Literal::Unit), span.clone())),
+    )
   }
 
   fn thread_expr(&self, args: Vec<ArgSrc<'_>>, first: bool, span: Span) -> Result<Node> {
@@ -880,29 +859,7 @@ impl Desugarer<'_> {
       }
     }
     let then_branch = match (some_arm, wild_arm.as_ref()) {
-      (Some((bind, arm, arm_span)), _) => {
-        let inner = self.with_locals([bind.clone()], || self.block(arm.body(), arm_span.clone()))?;
-        let val = apply_builtin(
-          Builtin::At,
-          vec![
-            node(Term::Const(Literal::String(Text::from("value"))), arm_span.clone()),
-            node(Term::Var(PName::Bare(scrut_var.clone())), arm_span.clone()),
-          ],
-          arm_span.clone(),
-        );
-        node(
-          Term::Let(
-            SArg {
-              name: bind,
-              ty: None,
-              span: arm_span.clone(),
-            },
-            Box::new(val),
-            Box::new(inner),
-          ),
-          arm_span,
-        )
-      },
+      (Some((bind, arm, arm_span)), _) => self.bound_arm(scrut_var, "value", bind, arm, arm_span)?,
       (None, Some((arm, arm_span))) => self.block(arm.body(), arm_span.clone())?,
       (None, None) => {
         return err(
@@ -934,10 +891,38 @@ impl Desugarer<'_> {
     ))
   }
 
-  #[expect(
-    clippy::too_many_lines,
-    reason = "exhaustive Either arm validation and two-branch if lowering"
-  )]
+  /// `arm`'s body with `bind` set to the scrutinee's `field`.
+  fn bound_arm(
+    &self,
+    scrut_var: &Text,
+    field: &str,
+    bind: Text,
+    arm: ast::MatchArm<'_>,
+    arm_span: Span,
+  ) -> Result<Node> {
+    let inner = self.with_locals([bind.clone()], || self.block(arm.body(), arm_span.clone()))?;
+    let val = apply_builtin(
+      Builtin::At,
+      vec![
+        node(Term::Const(Literal::String(Text::from(field))), arm_span.clone()),
+        node(Term::Var(PName::Bare(scrut_var.clone())), arm_span.clone()),
+      ],
+      arm_span.clone(),
+    );
+    Ok(node(
+      Term::Let(
+        SArg {
+          name: bind,
+          ty: None,
+          span: arm_span.clone(),
+        },
+        Box::new(val),
+        Box::new(inner),
+      ),
+      arm_span,
+    ))
+  }
+
   fn lower_either_match(
     &self,
     scrut_var: &Text,
@@ -971,29 +956,7 @@ impl Desugarer<'_> {
       }
     }
     let then_branch = match (left_arm, wild_arm.as_ref()) {
-      (Some((bind, arm, arm_span)), _) => {
-        let inner = self.with_locals([bind.clone()], || self.block(arm.body(), arm_span.clone()))?;
-        let val = apply_builtin(
-          Builtin::At,
-          vec![
-            node(Term::Const(Literal::String(Text::from("left"))), arm_span.clone()),
-            node(Term::Var(PName::Bare(scrut_var.clone())), arm_span.clone()),
-          ],
-          arm_span.clone(),
-        );
-        node(
-          Term::Let(
-            SArg {
-              name: bind,
-              ty: None,
-              span: arm_span.clone(),
-            },
-            Box::new(val),
-            Box::new(inner),
-          ),
-          arm_span,
-        )
-      },
+      (Some((bind, arm, arm_span)), _) => self.bound_arm(scrut_var, "left", bind, arm, arm_span)?,
       (None, Some((arm, arm_span))) => self.block(arm.body(), arm_span.clone())?,
       (None, None) => {
         return err(
@@ -1003,29 +966,7 @@ impl Desugarer<'_> {
       },
     };
     let else_branch = match (right_arm, wild_arm) {
-      (Some((bind, arm, arm_span)), _) => {
-        let inner = self.with_locals([bind.clone()], || self.block(arm.body(), arm_span.clone()))?;
-        let val = apply_builtin(
-          Builtin::At,
-          vec![
-            node(Term::Const(Literal::String(Text::from("right"))), arm_span.clone()),
-            node(Term::Var(PName::Bare(scrut_var.clone())), arm_span.clone()),
-          ],
-          arm_span.clone(),
-        );
-        node(
-          Term::Let(
-            SArg {
-              name: bind,
-              ty: None,
-              span: arm_span.clone(),
-            },
-            Box::new(val),
-            Box::new(inner),
-          ),
-          arm_span,
-        )
-      },
+      (Some((bind, arm, arm_span)), _) => self.bound_arm(scrut_var, "right", bind, arm, arm_span)?,
       (None, Some((arm, arm_span))) => self.block(arm.body(), arm_span)?,
       (None, None) => {
         return err(
