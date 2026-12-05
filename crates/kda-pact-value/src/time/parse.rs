@@ -306,10 +306,6 @@ fn expand(prefix: &str, rest: &[char]) -> Vec<char> {
   prefix.chars().chain(rest.iter().copied()).collect()
 }
 
-#[expect(
-  clippy::too_many_lines,
-  reason = "one arm per format code, mirroring the format table"
-)]
 fn directive(code: char, rest: &[char], input: &[u8], pos: usize, mut st: State) -> Option<(usize, State)> {
   let then = |pos: usize, st: State| go(rest, input, pos, st);
   match code {
@@ -364,6 +360,32 @@ fn directive(code: char, rest: &[char], input: &[u8], pos: usize, mut st: State)
       st.frac_micros = us;
       then(pos, st)
     },
+    'z' | 'N' => {
+      let (pos, m) = tz_offset(input, pos)?;
+      st.zone_minutes = m;
+      then(pos, st)
+    },
+    'Z' => {
+      let (pos, m) = tz_offset(input, pos).or_else(|| zone_name(input, pos))?;
+      st.zone_minutes = m;
+      then(pos, st)
+    },
+    's' => {
+      let (pos, s) = negative_decimal(input, pos)?;
+      st.posix_micros = s.wrapping_mul(MICROS_PER_SECOND);
+      st = st.with(POSIX, true);
+      then(pos, st)
+    },
+    '-' | '_' | '0' => go(&expand("%", rest), input, pos, st),
+    '%' => then(literal(input, pos, b"%")?, st),
+    _ => date_directive(code, rest, input, pos, st),
+  }
+}
+
+/// The directives that read a date: year, month, day, week or weekday.
+fn date_directive(code: char, rest: &[char], input: &[u8], pos: usize, mut st: State) -> Option<(usize, State)> {
+  let then = |pos: usize, st: State| go(rest, input, pos, st);
+  match code {
     'Y' => full_year(rest, input, pos, st),
     'G' => {
       st = st.with(WEEK_DATE, true);
@@ -439,24 +461,6 @@ fn directive(code: char, rest: &[char], input: &[u8], pos: usize, mut st: State)
       st.day_of_week = d;
       then(pos, st)
     },
-    'z' | 'N' => {
-      let (pos, m) = tz_offset(input, pos)?;
-      st.zone_minutes = m;
-      then(pos, st)
-    },
-    'Z' => {
-      let (pos, m) = tz_offset(input, pos).or_else(|| zone_name(input, pos))?;
-      st.zone_minutes = m;
-      then(pos, st)
-    },
-    's' => {
-      let (pos, s) = negative_decimal(input, pos)?;
-      st.posix_micros = s.wrapping_mul(MICROS_PER_SECOND);
-      st = st.with(POSIX, true);
-      then(pos, st)
-    },
-    '-' | '_' | '0' => go(&expand("%", rest), input, pos, st),
-    '%' => then(literal(input, pos, b"%")?, st),
     _ => None,
   }
 }
