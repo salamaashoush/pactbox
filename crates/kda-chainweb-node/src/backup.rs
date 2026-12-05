@@ -150,10 +150,10 @@ impl Backups {
       .await
       .unwrap_or_else(|e| Err(NodeError::Missing(format!("backup task panicked: {e}"))));
     let status = match &made {
-      Ok(()) => fs::write(dir.join("status"), DONE),
+      Ok(()) => write_status(&dir.join("status"), DONE),
       Err(e) => {
         tracing::error!(target: "backup", "backup to {} failed: {e}", dir.display());
-        fs::create_dir_all(dir.join("0")).and_then(|()| fs::write(dir.join("0").join("status"), FAILED))
+        fs::create_dir_all(dir.join("0")).and_then(|()| write_status(&dir.join("0").join("status"), FAILED))
       },
     };
     if let Err(e) = status {
@@ -185,10 +185,18 @@ impl Backups {
   }
 }
 
+/// Writes a status file whole: `check-backup` reads it while the backup
+/// runs, and a file caught half-written is no status at all.
+fn write_status(path: &Path, status: &str) -> std::io::Result<()> {
+  let partial = path.with_extension("partial");
+  fs::write(&partial, status)?;
+  fs::rename(&partial, path)
+}
+
 fn make_blocking(node: &Node, dir: &Path, pact: bool) -> Result<(), NodeError> {
   let io = |e: std::io::Error| NodeError::Missing(format!("a backup directory {}: {e}", dir.display()));
   fs::create_dir_all(dir).map_err(io)?;
-  fs::write(dir.join("status"), IN_PROGRESS).map_err(io)?;
+  write_status(&dir.join("status"), IN_PROGRESS).map_err(io)?;
   node.store().backup_blocks(dir, pact)?;
   tracing::info!(target: "backup", "block store backed up");
   if pact {

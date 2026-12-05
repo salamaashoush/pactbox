@@ -79,8 +79,16 @@ mod tests {
     let (status, content_type, name) = request(address, "POST", &format!("{base}/make-backup?backupPact"));
     assert_eq!((status, content_type.as_str()), (202, "text/plain;charset=utf-8"));
     assert!(name.parse::<u128>().is_ok(), "{name}");
+    let mut not_yet = 0;
     let done = (0..200).find_map(|_| {
       let (status, _, body) = request(address, "GET", &format!("{base}/check-backup/{name}"));
+      // The backup starts after the answer, so a check that comes first
+      // finds no status yet, as chainweb-node's does.
+      if (status, body.as_str()) == (404, "no such backup") {
+        not_yet += 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        return None;
+      }
       assert_eq!(status, 200);
       if body == "backup-done" {
         return Some(());
@@ -108,13 +116,17 @@ mod tests {
     let (status, content_type, metrics) = request(address, "GET", "/metrics");
     assert_eq!(status, 200);
     assert!(content_type.starts_with("text/plain; version=0.0.4"), "{content_type}");
+    let not_found = format!(
+      "chainweb_http_requests_total{{api=\"service\",status=\"404\"}} {}",
+      1 + not_yet
+    );
     for line in [
       "# TYPE chainweb_block_height gauge",
       "chainweb_block_height{chain=\"0\"} 0",
       "chainweb_block_height{chain=\"1\"} 0",
       "chainweb_mempool_pending{chain=\"0\"} 0",
       "chainweb_http_requests_total{api=\"service\",status=\"202\"} 1",
-      "chainweb_http_requests_total{api=\"service\",status=\"404\"} 1",
+      &not_found,
       "chainweb_peer_requests_total{result=\"sent\"} 0",
     ] {
       assert!(metrics.lines().any(|l| l == line), "{line} in\n{metrics}");
