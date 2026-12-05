@@ -314,6 +314,7 @@ export function pactDomain(
     wallet: () => ({
       network: walletNetworkOf(target(), chain()),
       accounts: [account() ?? "", ...walletKeys().map((key) => key.public)].join(","),
+      connected: connectedApps().length > 0,
     }),
     node: () =>
       createLocalPactBridge(session, {

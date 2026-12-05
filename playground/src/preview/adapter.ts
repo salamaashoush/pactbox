@@ -18,6 +18,8 @@ export interface PreviewNetwork {
 export interface WalletState {
   network: DevWalletNetwork;
   accounts: string;
+  /** Whether an app is connected to the dev wallet: when it ends, the page hears res_disconnect. */
+  connected: boolean;
 }
 
 export interface DeployedEvent {
@@ -155,11 +157,11 @@ function walletModule(state: WalletState): string {
   return `import { announceKadenaProvider } from "@pact-toolbox/wallet";
 
 type Listener = (...args: unknown[]) => void;
-interface State { network: { networkId: string }; accounts: string }
+interface State { network: { networkId: string }; accounts: string; connected: boolean }
 interface Installed { state: State; emit(event: string, ...args: unknown[]): void }
 interface Bridge { call(service: string, args?: unknown): Promise<unknown> }
 
-const state: State = ${JSON.stringify({ network, accounts: state.accounts })};
+const state: State = ${JSON.stringify({ network, accounts: state.accounts, connected: state.connected })};
 const scope = globalThis as unknown as Record<symbol, unknown>;
 const key = Symbol.for(${JSON.stringify(WALLET_KEY)});
 const installed = scope[key] as Installed | undefined;
@@ -203,7 +205,8 @@ if (installed === undefined) {
   if (JSON.stringify(before.network) !== JSON.stringify(state.network)) {
     installed.emit("res_networkChange", state.network);
   }
-  if (before.accounts !== state.accounts) installed.emit("res_accountChange");
+  if (before.connected && !state.connected) installed.emit("res_disconnect");
+  else if (before.accounts !== state.accounts) installed.emit("res_accountChange");
 }
 
 import.meta.hot?.accept();

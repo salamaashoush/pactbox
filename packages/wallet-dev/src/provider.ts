@@ -346,7 +346,17 @@ export function createDevWalletProvider(
         urls: next.urls ?? [],
         ...(next.chainId !== undefined ? { chainId: String(next.chainId) } : {}),
       });
-      if (changed && connected) emit("res_accountChange");
+      if (!changed || !connected) return;
+      // A network the wallet does not sign on, or where none of the app's
+      // accounts is, ends the connection: the app would show the old
+      // network's accounts and balances as if they were still its.
+      if (!devWallet.isNetworkAllowed(next.networkId) || (session?.accountOrder.length ?? 0) === 0) {
+        connected = false;
+        options.onConnectionChange?.(connection());
+        emit("res_disconnect");
+        return;
+      }
+      emit("res_accountChange");
     },
     setActiveAccount(account: string | undefined): void {
       activeAccount = account;

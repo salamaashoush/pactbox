@@ -535,6 +535,10 @@ describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
     assert.ok(regNetworkEvents >= 1);
     const netInfo = await iframeWin.kadena.request({ method: "kda_getNetwork" });
     assert.equal(netInfo.networkId, "testnet06");
+    // testnet06 is not enabled in the wallet, so the app is disconnected
+    // rather than left showing development's accounts.
+    assert.equal(reg.active, null);
+    await assert.rejects(reg.connect("playground", "testnet06"), /testnet06/);
 
     reg.dispose();
     detachPg();
