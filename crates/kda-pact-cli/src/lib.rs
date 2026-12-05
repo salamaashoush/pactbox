@@ -20,6 +20,8 @@ mod node;
 mod offline;
 mod package;
 mod request;
+#[cfg(unix)]
+mod signals;
 mod style;
 mod test;
 mod verify;
@@ -426,6 +428,8 @@ where
       return e.exit_code();
     },
   };
+  #[cfg(unix)]
+  let _signals = signals::lend();
   let code = dispatch(cli);
   if code == ExitCode::SUCCESS {
     0

@@ -5271,6 +5271,7 @@ dependencies = [
  "kda-pact-vm",
  "kda-pact-zk-ir",
  "kda-pact-zk-kadena",
+ "libc",
  "mimalloc",
  "rpassword",
  "rustyline",
