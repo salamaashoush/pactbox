@@ -79,7 +79,6 @@ pub(crate) struct InstanceArg {
 }
 
 #[derive(Args)]
-#[expect(clippy::struct_excessive_bools, reason = "CLI flags for `pact devnet start`")]
 pub(crate) struct StartArgs {
   /// Devnet instance name (defaults to `default`).
   #[arg(long, value_name = "INSTANCE", default_value = DEFAULT_INSTANCE)]
@@ -106,6 +105,22 @@ pub(crate) struct StartArgs {
   #[arg(long, value_name = "MODE", value_parser = parse_mining)]
   mining: Option<MiningMode>,
 
+  #[command(flatten)]
+  services: ServiceFlags,
+
+  #[command(flatten)]
+  storage: StorageFlags,
+
+  #[command(flatten)]
+  process: ProcessFlags,
+
+  /// Internal flag carrying the saved project root across detached restarts.
+  #[arg(long, hide = true)]
+  project_root: Option<PathBuf>,
+}
+
+#[derive(Args, Clone, Copy, Default)]
+pub(crate) struct ServiceFlags {
   /// Enable the built-in GraphQL (`/graphql`) and REST (`/stats`, `/txs`) indexer
   /// (overrides `indexer = false` in `pact.toml`).
   #[arg(long, conflicts_with = "no_indexer")]
@@ -118,7 +133,23 @@ pub(crate) struct StartArgs {
   /// Skip installing mainnet prelude modules (`util`, `kip`) after genesis.
   #[arg(long)]
   no_prelude: bool,
+}
 
+impl ServiceFlags {
+  /// The indexer as the flags ask for it, or `None` to keep the default.
+  fn indexer(self) -> Option<bool> {
+    if self.indexer {
+      Some(true)
+    } else if self.no_indexer {
+      Some(false)
+    } else {
+      None
+    }
+  }
+}
+
+#[derive(Args, Clone, Copy, Default)]
+pub(crate) struct StorageFlags {
   /// Persist each chain's Pact SQLite database, block journal, and indexer across restarts.
   #[arg(long)]
   persist: bool,
@@ -126,7 +157,10 @@ pub(crate) struct StartArgs {
   /// Wipe any previously persisted state before starting.
   #[arg(long)]
   fresh: bool,
+}
 
+#[derive(Args, Clone, Copy, Default)]
+pub(crate) struct ProcessFlags {
   /// Run in the background and return once healthy.
   #[arg(short, long)]
   detach: bool,
@@ -138,10 +172,6 @@ pub(crate) struct StartArgs {
   /// Internal flag used when spawning a detached background daemon.
   #[arg(long, hide = true)]
   daemon: bool,
-
-  /// Internal flag carrying the saved project root across detached restarts.
-  #[arg(long, hide = true)]
-  project_root: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -348,14 +378,19 @@ impl DevnetConfig {
       network_id: Some(self.network_id.clone()),
       port: Some(self.port),
       mining: parse_mining(&self.mining).ok(),
-      indexer: self.indexer,
-      no_indexer: !self.indexer,
-      no_prelude: !self.prelude,
-      persist: self.persist,
-      fresh,
-      detach: true,
-      quiet: false,
-      daemon: false,
+      services: ServiceFlags {
+        indexer: self.indexer,
+        no_indexer: !self.indexer,
+        no_prelude: !self.prelude,
+      },
+      storage: StorageFlags {
+        persist: self.persist,
+        fresh,
+      },
+      process: ProcessFlags {
+        detach: true,
+        ..ProcessFlags::default()
+      },
       project_root: self.project_root.clone(),
     }
   }
@@ -445,12 +480,66 @@ fn seed_manifest_accounts(
   (pkg, seeded_accounts)
 }
 
+/// A devnet's settings from `[networks.<NAME>]` in `pact.toml`, before the
+/// remaining CLI flags override them.
+struct ManifestStart {
+  config: NodeConfig,
+  prelude: bool,
+  seeded_accounts: Vec<String>,
+  root: PathBuf,
+  network: String,
+}
+
+fn manifest_start(
+  args: &StartArgs,
+  net_arg: &str,
+  index_db: &Path,
+  chains_dir: &Path,
+) -> Result<ManifestStart, String> {
+  let root = if let Some(saved_root) = &args.project_root {
+    saved_root.clone()
+  } else {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    find_root(&cwd).ok_or_else(|| format!("--network `{net_arg}` requires pact.toml in {} or above", cwd.display()))?
+  };
+  let files = ProjectFiles::load(&root).map_err(|e| e.to_string())?;
+  let name = select_manifest_network(&files.manifest, Some(net_arg), true)?;
+  let net = &files.manifest.networks[&name];
+  let NetworkKind::Local(local) = &net.kind else {
+    return Err(format!("network `{name}` in pact.toml is not a local devnet"));
+  };
+  let (mut config, prelude) = build_local_node_config(
+    &root,
+    local,
+    &LocalNodeOverrides {
+      port: args.port,
+      indexer: args.services.indexer(),
+      no_prelude: args.services.no_prelude,
+      index_db: index_db.to_path_buf(),
+      persist_dir: args.storage.persist.then(|| chains_dir.to_path_buf()),
+    },
+  )?;
+  let mut seeded_accounts = Vec::new();
+  // Seed any project-declared `[networks.<name>].accounts` at genesis so
+  // `pact devnet start --network local` honors manifest accounts directly.
+  if config.genesis {
+    let (pkg, labels) = seed_manifest_accounts(&files, net, local);
+    if let Some(pkg) = pkg {
+      config.packages.push(pkg);
+    }
+    seeded_accounts = labels;
+  }
+  Ok(ManifestStart {
+    config,
+    prelude,
+    seeded_accounts,
+    root,
+    network: name,
+  })
+}
+
 /// Purely validates CLI flags & optional `pact.toml` manifest with ZERO disk
 /// side effects, so `spawn_detached` can validate upfront without mutating state.
-#[expect(
-  clippy::too_many_lines,
-  reason = "merges manifest defaults and CLI overrides in one pass"
-)]
 fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
   let index_db = dir.join("index.sqlite");
   let chains_dir = dir.join("chains");
@@ -467,57 +556,17 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
   let mut seeded_accounts = Vec::new();
 
   if let Some(net_arg) = &args.network {
-    let root = if let Some(saved_root) = &args.project_root {
-      saved_root.clone()
-    } else {
-      let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-      find_root(&cwd)
-        .ok_or_else(|| format!("--network `{net_arg}` requires pact.toml in {} or above", cwd.display()))?
-    };
-    let files = ProjectFiles::load(&root).map_err(|e| e.to_string())?;
-    let name = select_manifest_network(&files.manifest, Some(net_arg.as_str()), true)?;
-    let net = &files.manifest.networks[&name];
-    let NetworkKind::Local(local) = &net.kind else {
-      return Err(format!("network `{name}` in pact.toml is not a local devnet"));
-    };
-    let indexer_override = if args.indexer {
-      Some(true)
-    } else if args.no_indexer {
-      Some(false)
-    } else {
-      None
-    };
-    let (base_cfg, prelude_on) = build_local_node_config(
-      &root,
-      local,
-      &LocalNodeOverrides {
-        port: args.port,
-        indexer: indexer_override,
-        no_prelude: args.no_prelude,
-        index_db: index_db.clone(),
-        persist_dir: args.persist.then_some(chains_dir.clone()),
-      },
-    )?;
-    graph = base_cfg.graph;
-    port = base_cfg.port;
-    genesis = base_cfg.genesis;
-    mining = base_cfg.mining;
-    prelude = prelude_on;
-    indexer_on = base_cfg.indexer.is_some();
-    packages = base_cfg.packages;
-
-    // Seed any project-declared `[networks.<name>].accounts` at genesis so
-    // `pact devnet start --network local` honors manifest accounts directly.
-    if genesis {
-      let (pkg, labels) = seed_manifest_accounts(&files, net, local);
-      if let Some(pkg) = pkg {
-        packages.push(pkg);
-      }
-      seeded_accounts = labels;
-    }
-
-    project_root = Some(root);
-    manifest_network = Some(name);
+    let manifest = manifest_start(args, net_arg, &index_db, &chains_dir)?;
+    graph = manifest.config.graph;
+    port = manifest.config.port;
+    genesis = manifest.config.genesis;
+    mining = manifest.config.mining;
+    prelude = manifest.prelude;
+    indexer_on = manifest.config.indexer.is_some();
+    packages = manifest.config.packages;
+    seeded_accounts = manifest.seeded_accounts;
+    project_root = Some(manifest.root);
+    manifest_network = Some(manifest.network);
   }
 
   if let Some(g) = &args.chains {
@@ -532,13 +581,11 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
   if let Some(m) = args.mining {
     mining = m;
   }
-  if args.no_prelude {
+  if args.services.no_prelude {
     prelude = false;
   }
-  if args.indexer {
-    indexer_on = true;
-  } else if args.no_indexer {
-    indexer_on = false;
+  if let Some(on) = args.services.indexer() {
+    indexer_on = on;
   }
 
   if args.network.is_none() && genesis && prelude {
@@ -563,7 +610,7 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
       rest: true,
     }),
     header_stream: true,
-    persist_dir: args.persist.then_some(chains_dir.clone()),
+    persist_dir: args.storage.persist.then_some(chains_dir.clone()),
   };
   let saved_config = DevnetConfig {
     name: args.name.clone(),
@@ -571,7 +618,7 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
     chains: chains_count,
     port,
     mining: mining_str.to_owned(),
-    persist: args.persist,
+    persist: args.storage.persist,
     prelude,
     indexer: indexer_on,
     project_root,
@@ -601,7 +648,7 @@ fn start(args: &StartArgs, style: Style) -> Result<(), String> {
   let dir = instance_dir(&args.name)?;
   std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
 
-  if !args.daemon
+  if !args.process.daemon
     && let Some(existing) = DevnetRuntime::load(&dir)
   {
     if existing.is_running() {
@@ -613,20 +660,20 @@ fn start(args: &StartArgs, style: Style) -> Result<(), String> {
     let _ = std::fs::remove_file(dir.join("runtime.json"));
   }
 
-  if args.detach && !args.daemon {
+  if args.process.detach && !args.process.daemon {
     return spawn_detached(args, &dir, style);
   }
 
   let plan = plan_start(args, &dir)?;
-  prepare_storage(&plan, args.fresh)?;
+  prepare_storage(&plan, args.storage.fresh)?;
 
   let log_path = dir.join("devnet.log");
   // In `--daemon` mode the parent already truncated/opened `devnet.log` and
   // attached it to our `stderr`, so NEVER unlink it here or stderr vanishes.
-  if !args.daemon && (args.fresh || !args.persist) {
+  if !args.process.daemon && (args.storage.fresh || !args.storage.persist) {
     let _ = std::fs::remove_file(&log_path);
   }
-  let log = if args.daemon || args.quiet {
+  let log = if args.process.daemon || args.process.quiet {
     AccessLog::pretty_file(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?
   } else {
     AccessLog::pretty_tee(&log_path, style.colors_stdout()).map_err(|e| format!("{}: {e}", log_path.display()))?
@@ -637,7 +684,7 @@ fn start(args: &StartArgs, style: Style) -> Result<(), String> {
   let log_path_clone = log_path.clone();
   let saved_config = plan.saved_config.clone();
   let seeded_accounts = plan.seeded_accounts.clone();
-  let is_daemon = args.daemon;
+  let is_daemon = args.process.daemon;
 
   let result = serve_dev_node_blocking(&plan.config, log, move |addr, instance_id| {
     let endpoint = format!("http://{addr}");
@@ -679,7 +726,7 @@ fn spawn_detached(args: &StartArgs, dir: &Path, style: Style) -> Result<(), Stri
 
   let exe = std::env::current_exe().map_err(|e| format!("cannot locate pact binary: {e}"))?;
   let log_path = dir.join("devnet.log");
-  if args.fresh || !args.persist {
+  if args.storage.fresh || !args.storage.persist {
     let _ = std::fs::remove_file(&log_path);
   }
   let stderr_file = OpenOptions::new()
@@ -712,19 +759,19 @@ fn spawn_detached(args: &StartArgs, dir: &Path, style: Style) -> Result<(), Stri
     };
     cmd.args(["--mining", s]);
   }
-  if args.indexer {
+  if args.services.indexer {
     cmd.arg("--indexer");
   }
-  if args.no_indexer {
+  if args.services.no_indexer {
     cmd.arg("--no-indexer");
   }
-  if args.no_prelude {
+  if args.services.no_prelude {
     cmd.arg("--no-prelude");
   }
-  if args.persist {
+  if args.storage.persist {
     cmd.arg("--persist");
   }
-  if args.fresh {
+  if args.storage.fresh {
     cmd.arg("--fresh");
   }
   cmd
@@ -939,14 +986,12 @@ fn restart(args: &InstanceArg, style: Style) -> Result<(), String> {
       network_id: None,
       port: None,
       mining: None,
-      indexer: false,
-      no_indexer: false,
-      no_prelude: false,
-      persist: false,
-      fresh: false,
-      detach: true,
-      quiet: false,
-      daemon: false,
+      services: ServiceFlags::default(),
+      storage: StorageFlags::default(),
+      process: ProcessFlags {
+        detach: true,
+        ..ProcessFlags::default()
+      },
       project_root: None,
     },
   };
@@ -991,10 +1036,6 @@ fn list(style: Style) -> Result<(), String> {
   Ok(())
 }
 
-#[expect(
-  clippy::too_many_lines,
-  reason = "formats both JSON and human-readable status tables"
-)]
 fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
   let names = match &args.name {
     Some(n) => {
@@ -1018,56 +1059,20 @@ fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
     } else {
       None
     };
-    entries.push((name, dir, cfg, rt, running, live));
+    entries.push(StatusEntry {
+      name,
+      dir,
+      cfg,
+      rt,
+      running,
+      live,
+    });
   }
 
   let project_dev = detect_project_dev_lock();
 
   if args.json {
-    let devnets: Vec<Value> = entries
-      .iter()
-      .map(|(name, dir, cfg, rt, running, live)| {
-        let mut obj = cfg.as_ref().map_or_else(
-          || json!({ "name": name }),
-          |c| serde_json::to_value(c).unwrap_or_else(|_| json!({ "name": name })),
-        );
-        obj["running"] = json!(running);
-        obj["log_path"] = json!(
-          rt.as_ref()
-            .map_or_else(|| dir.join("devnet.log"), |r| r.log_path.clone())
-            .to_string_lossy()
-        );
-        if let Some(r) = rt {
-          obj["pid"] = json!(r.pid);
-          obj["port"] = json!(r.port);
-          obj["endpoint"] = json!(r.endpoint);
-          obj["explorer"] = json!(format!("{}/explorer", r.endpoint));
-          obj["started_at"] = json!(r.started_at);
-          if let Some(g) = &r.graphql {
-            obj["graphql"] = json!(g);
-          }
-        }
-        if let Some(info) = live {
-          if let Some(h) = info.height {
-            obj["height"] = json!(h);
-          }
-          if let Some(txs) = info.tx_count {
-            obj["transactions"] = json!(txs);
-          }
-        }
-        obj
-      })
-      .collect();
-    let payload = json!({
-      "devnets": devnets,
-      "project_dev": project_dev.as_ref().map(|p| json!({
-        "pid": p.pid,
-        "port": p.port,
-        "endpoint": p.endpoint,
-        "root": p.root,
-      })),
-    });
-    crate::outln!("{payload:#}");
+    print_status_json(&entries, project_dev.as_ref());
     return Ok(());
   }
 
@@ -1076,52 +1081,8 @@ fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
     return Ok(());
   }
 
-  for (name, dir, cfg, rt, running, live) in &entries {
-    let badge = if *running {
-      style.pass("running")
-    } else {
-      style.dim("stopped")
-    };
-    let pid_part = rt.as_ref().filter(|_| *running).map_or_else(String::new, |r| {
-      let uptime = if r.started_at > 0 {
-        format!("  up {}", format_uptime(unix_now().saturating_sub(r.started_at)))
-      } else {
-        String::new()
-      };
-      format!("  pid {}{uptime}", r.pid)
-    });
-    crate::outln!("{name}  [{badge}]{pid_part}");
-    if let Some(c) = cfg {
-      let endpoint = rt
-        .as_ref()
-        .map_or_else(|| format!("http://127.0.0.1:{}", c.port), |r| r.endpoint.clone());
-      crate::outln!("  Endpoint  {endpoint} ({} chains, `{}`)", c.chains, c.network_id);
-      if *running {
-        crate::outln!("  Explorer  {endpoint}/explorer");
-      }
-      if let Some(info) = live {
-        use std::fmt::Write as _;
-        let mut chain_line = format!("  Mining    {}", c.mining);
-        if let Some(h) = info.height {
-          let _ = write!(chain_line, "  ·  cut height {h}");
-        }
-        if let Some(txs) = info.tx_count {
-          let _ = write!(chain_line, "  ·  {txs} indexed txs");
-        }
-        crate::outln!("{chain_line}");
-      }
-      if let Some(gql) = rt.as_ref().and_then(|r| r.graphql.as_ref()) {
-        crate::outln!("  Indexer   {gql}");
-      }
-      let log_path = rt
-        .as_ref()
-        .map_or_else(|| dir.join("devnet.log"), |r| r.log_path.clone());
-      crate::outln!(
-        "  Storage   {}  ·  logs {}",
-        if c.persist { "persisted" } else { "ephemeral" },
-        log_path.display()
-      );
-    }
+  for entry in &entries {
+    print_status(entry, style);
   }
 
   if let Some(pdev) = project_dev {
@@ -1134,6 +1095,127 @@ fn status(args: &StatusArgs, style: Style) -> Result<(), String> {
     crate::outln!("  Project   {}", pdev.root);
   }
   Ok(())
+}
+
+struct StatusEntry {
+  name: String,
+  dir: PathBuf,
+  cfg: Option<DevnetConfig>,
+  rt: Option<DevnetRuntime>,
+  running: bool,
+  live: Option<LiveProbe>,
+}
+
+fn print_status_json(entries: &[StatusEntry], project_dev: Option<&DevLockInfo>) {
+  let devnets: Vec<Value> = entries
+    .iter()
+    .map(|entry| {
+      let StatusEntry {
+        name,
+        dir,
+        cfg,
+        rt,
+        running,
+        live,
+      } = entry;
+      let mut obj = cfg.as_ref().map_or_else(
+        || json!({ "name": name }),
+        |c| serde_json::to_value(c).unwrap_or_else(|_| json!({ "name": name })),
+      );
+      obj["running"] = json!(running);
+      obj["log_path"] = json!(
+        rt.as_ref()
+          .map_or_else(|| dir.join("devnet.log"), |r| r.log_path.clone())
+          .to_string_lossy()
+      );
+      if let Some(r) = rt {
+        obj["pid"] = json!(r.pid);
+        obj["port"] = json!(r.port);
+        obj["endpoint"] = json!(r.endpoint);
+        obj["explorer"] = json!(format!("{}/explorer", r.endpoint));
+        obj["started_at"] = json!(r.started_at);
+        if let Some(g) = &r.graphql {
+          obj["graphql"] = json!(g);
+        }
+      }
+      if let Some(info) = live {
+        if let Some(h) = info.height {
+          obj["height"] = json!(h);
+        }
+        if let Some(txs) = info.tx_count {
+          obj["transactions"] = json!(txs);
+        }
+      }
+      obj
+    })
+    .collect();
+  let payload = json!({
+    "devnets": devnets,
+    "project_dev": project_dev.map(|p| json!({
+      "pid": p.pid,
+      "port": p.port,
+      "endpoint": p.endpoint,
+      "root": p.root,
+    })),
+  });
+  crate::outln!("{payload:#}");
+}
+
+fn print_status(entry: &StatusEntry, style: Style) {
+  let StatusEntry {
+    name,
+    dir,
+    cfg,
+    rt,
+    running,
+    live,
+  } = entry;
+  let running = *running;
+  let badge = if running {
+    style.pass("running")
+  } else {
+    style.dim("stopped")
+  };
+  let pid_part = rt.as_ref().filter(|_| running).map_or_else(String::new, |r| {
+    let uptime = if r.started_at > 0 {
+      format!("  up {}", format_uptime(unix_now().saturating_sub(r.started_at)))
+    } else {
+      String::new()
+    };
+    format!("  pid {}{uptime}", r.pid)
+  });
+  crate::outln!("{name}  [{badge}]{pid_part}");
+  if let Some(c) = cfg {
+    let endpoint = rt
+      .as_ref()
+      .map_or_else(|| format!("http://127.0.0.1:{}", c.port), |r| r.endpoint.clone());
+    crate::outln!("  Endpoint  {endpoint} ({} chains, `{}`)", c.chains, c.network_id);
+    if running {
+      crate::outln!("  Explorer  {endpoint}/explorer");
+    }
+    if let Some(info) = live {
+      use std::fmt::Write as _;
+      let mut chain_line = format!("  Mining    {}", c.mining);
+      if let Some(h) = info.height {
+        let _ = write!(chain_line, "  ·  cut height {h}");
+      }
+      if let Some(txs) = info.tx_count {
+        let _ = write!(chain_line, "  ·  {txs} indexed txs");
+      }
+      crate::outln!("{chain_line}");
+    }
+    if let Some(gql) = rt.as_ref().and_then(|r| r.graphql.as_ref()) {
+      crate::outln!("  Indexer   {gql}");
+    }
+    let log_path = rt
+      .as_ref()
+      .map_or_else(|| dir.join("devnet.log"), |r| r.log_path.clone());
+    crate::outln!(
+      "  Storage   {}  ·  logs {}",
+      if c.persist { "persisted" } else { "ephemeral" },
+      log_path.display()
+    );
+  }
 }
 
 fn show_accounts(args: &AccountsArgs, style: Style) {
@@ -1263,14 +1345,15 @@ fn reset(args: &ResetArgs, style: Style) -> Result<(), String> {
         network_id: None,
         port: None,
         mining: None,
-        indexer: false,
-        no_indexer: false,
-        no_prelude: false,
-        persist: false,
-        fresh: true,
-        detach: true,
-        quiet: false,
-        daemon: false,
+        services: ServiceFlags::default(),
+        storage: StorageFlags {
+          persist: false,
+          fresh: true,
+        },
+        process: ProcessFlags {
+          detach: true,
+          ..ProcessFlags::default()
+        },
         project_root: None,
       },
     };
