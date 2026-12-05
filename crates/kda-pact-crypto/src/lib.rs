@@ -1,7 +1,7 @@
 //! Pact's cryptography with the reference's encodings and acceptance rules:
 //! hashing (and Chainweb's SHA-512/256 and Blake2s proof of work),
 //! base64url and hex, Keccak, Poseidon, BN254 points and pairings, and the
-//! ed25519 and WebAuthn signature schemes. No I/O apart from the random
+//! ed25519, WebAuthn and SLH-DSA signature schemes. No I/O apart from the random
 //! seed of a generated key pair.
 
 mod base16;
@@ -15,6 +15,7 @@ mod poseidon;
 mod seal;
 mod secp256k1;
 mod sha512t;
+mod slh_dsa;
 mod webauthn;
 #[cfg(feature = "zk-verify")]
 pub mod zk_verify;
@@ -34,6 +35,10 @@ pub use poseidon::{POSEIDON_MAX_INPUTS, PoseidonArityError, PoseidonParameters, 
 pub use seal::{KdfParams, SealError, argon2id, open, random_bytes, seal};
 pub use secp256k1::{Secp256k1Error, secp256k1_decompress, secp256k1_recover, secp256k1_verify};
 pub use sha512t::{sha256, sha512_256};
+pub use slh_dsa::{
+  BLAKE2B_256_OID, BLAKE2B_512_OID, CHAINWEB_CONTEXT, SlhDsa, SlhDsaError, SlhDsaKeypair, SlhDsaRandomness,
+  is_slh_dsa_key_format, verify_chainweb_slh_dsa,
+};
 #[cfg(feature = "webauthn-p384-p521")]
 pub use webauthn::sign_webauthn_ecdsa;
 pub use webauthn::{

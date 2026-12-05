@@ -50,3 +50,13 @@ zeroize = "1"
 # path; in a browser the entropy comes from `crypto.getRandomValues`.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+ruzstd = "0.8"
+# The RustCrypto implementation, as an oracle for ours.
+slh-dsa = "=0.2.0"
+
+[[bench]]
+name = "slh_dsa"
+harness = false

@@ -147,6 +147,12 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
+# SLH-DSA signing and key generation hash a few million blocks with
+# kda-pact-crypto's own SHA-2 code; unoptimised, each signature takes
+# seconds in every debug build and test that signs.
+[profile.dev.package.kda-pact-crypto]
+opt-level = 3
+
 # The browser build (`just wasm`): smallest code over speed, which also
 # keeps the download small; `wasm-opt -Oz` runs on the result.
 [profile.wasm]
