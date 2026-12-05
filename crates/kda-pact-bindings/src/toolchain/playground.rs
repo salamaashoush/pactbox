@@ -775,21 +775,23 @@ impl Playground {
   /// Leases `worker` a network of its own for the preview's tests: a fork
   /// of the files' project deployed on a fresh network of its local
   /// network, made again when the manifest or a contract changed, and reset
-  /// to the deployed state on every later lease. The lease as the test
-  /// host's `/lease` answers it, without its URL, which the preview gives.
+  /// to the deployed state on every later lease, its clock then caught up
+  /// to the wall clock `now_ms`. The lease as the test host's `/lease`
+  /// answers it, without its URL, which the preview gives.
   ///
   /// # Errors
   ///
   /// No local network, or the project not deploying.
-  pub fn test_lease(&mut self, worker: &Js) -> Result<Js> {
+  pub fn test_lease(&mut self, worker: &Js, now_ms: &Js) -> Result<Js> {
     let worker = worker.text("worker")?.to_owned();
+    let now = time_from_ms(now_ms, "nowMs")?.posix_micros();
     let files = self.contents();
     if self
       .tests
       .as_ref()
       .is_none_or(|leases| !leases.base().deployed_from(&test_networks::sources(&files)))
     {
-      let base = test_networks::base(&files).map_err(BindingError::toolchain)?;
+      let base = test_networks::base(&files, now).map_err(BindingError::toolchain)?;
       match &mut self.tests {
         Some(leases) => leases.rebase(base),
         None => self.tests = Some(Leases::new(base)),
@@ -805,17 +807,20 @@ impl Playground {
       .map_err(|e| BindingError::toolchain(e.to_string()))?;
     info["baseSnapshot"] = json!(lease.network.start.0);
     info["generation"] = json!(lease.generation);
+    serve::catch_up(&mut lease.network.network, now).map_err(|e| BindingError::toolchain(e.to_string()))?;
     Ok(js_json::from_value(&info))
   }
 
   /// A request a test makes to `worker`'s network: Chainweb's Pact API,
-  /// `/make-blocks` and the development routes, as `{ status, body }`.
+  /// `/make-blocks` and the development routes, as `{ status, body }`, at
+  /// the wall clock `now_ms`.
   ///
   /// # Errors
   ///
   /// The worker holds no lease.
-  pub fn test_request(&mut self, worker: &Js, method: &Js, path: &Js, body: &Js) -> Result<Js> {
+  pub fn test_request(&mut self, worker: &Js, method: &Js, path: &Js, body: &Js, now_ms: &Js) -> Result<Js> {
     let worker = worker.text("worker")?;
+    let now = time_from_ms(now_ms, "nowMs")?.posix_micros();
     let fork = self
       .tests
       .as_mut()
@@ -826,6 +831,7 @@ impl Playground {
       method.text("method")?,
       path.text("path")?,
       if body.is_nullish() { "" } else { body.text("body")? },
+      now,
     );
     Ok(js_json::from_value(
       &json!({ "status": answer.status, "body": answer.body }),

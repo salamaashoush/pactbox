@@ -30,6 +30,8 @@ import type {
   SubmitAnswer,
   Surface,
   TableRows,
+  TestAnswer,
+  TestLease,
   TestUnit,
   UnsignedCommand,
 } from "./native.js";
@@ -81,6 +83,9 @@ export type {
   Surface,
   SurfaceDef,
   TableRows,
+  TestAccount,
+  TestAnswer,
+  TestLease,
   TestResult,
   TestUnit,
   UnsignedCommand,
@@ -224,6 +229,16 @@ export class Playground {
 
   poll(chain: number, keys: readonly string[]): Record<string, unknown> {
     return guarded(() => this.#inner.poll(chain, keys));
+  }
+
+  /** Leases a preview test worker a fork of the project, deployed apart from the in-process network. */
+  testLease(worker: string, nowMs: number): TestLease {
+    return guarded(() => this.#inner.testLease(worker, nowMs));
+  }
+
+  /** A request a test makes to its worker's network: Chainweb's Pact API, `/make-blocks` and `/dev/*`. */
+  testRequest(worker: string, method: string, path: string, body: string | null, nowMs: number): TestAnswer {
+    return guarded(() => this.#inner.testRequest(worker, method, path, body, nowMs));
   }
 
   modules(chain: number): ModuleList {

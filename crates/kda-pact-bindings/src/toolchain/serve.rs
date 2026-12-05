@@ -86,6 +86,27 @@ pub(crate) fn poll(network: &Network, chain: u32, keys: &[String]) -> Map<String
     .collect()
 }
 
+/// Moves the network's clock up to `now_micros`, sealing a round, when its
+/// latest block is older. A browser network's blocks are on a clock of its
+/// own, where a native one runs on the wall clock, which a test's client
+/// builds commands at.
+///
+/// # Errors
+///
+/// Mining failing.
+pub(crate) fn catch_up(network: &mut Network, now_micros: i64) -> Result<(), NetworkError> {
+  let head = network
+    .chains()
+    .iter()
+    .map(|c| c.head().header.creation_time())
+    .max()
+    .unwrap_or(0);
+  if now_micros > head {
+    network.set_time(now_micros)?;
+  }
+  Ok(())
+}
+
 /// An answer: its status and JSON body.
 pub(crate) struct Answer {
   pub(crate) status: u16,
@@ -139,8 +160,10 @@ fn pact_route(path: &str) -> Option<(u32, &str)> {
 
 /// Answers `method target` with `body` from `network`: Chainweb's Pact API
 /// (`local`, `send`, `poll`, `listen`), `/make-blocks`, and the development
-/// routes `/dev/snapshot`, `/dev/revert`, `/dev/release` and `/dev/time`.
-pub(crate) fn route(network: &mut Network, method: &str, target: &str, body: &str) -> Answer {
+/// routes `/dev/snapshot`, `/dev/revert`, `/dev/release` and `/dev/time`,
+/// whose `advance` counts from the wall clock `now_micros` when the network
+/// lags it.
+pub(crate) fn route(network: &mut Network, method: &str, target: &str, body: &str, now_micros: i64) -> Answer {
   let (path, query) = target.split_once('?').unwrap_or((target, ""));
   let flag = |name: &str| {
     query
@@ -206,7 +229,9 @@ pub(crate) fn route(network: &mut Network, method: &str, target: &str, body: &st
     },
     "/dev/time" => {
       if let Some(seconds) = json["advance"].as_u64() {
-        network.advance_time(seconds).map(|time| json!({ "time": time }))
+        catch_up(network, now_micros)
+          .and_then(|()| network.advance_time(seconds))
+          .map(|time| json!({ "time": time }))
       } else if let Some(micros) = json["set"].as_i64() {
         network.set_time(micros).map(|time| json!({ "time": time }))
       } else {
@@ -248,28 +273,28 @@ mod tests {
     let mut network = Network::new(NetworkConfig::development()).unwrap();
     let height = |n: &Network| n.chains()[0].height();
     let start = height(&network);
-    let snap = route(&mut network, "POST", "/dev/snapshot", "{}");
+    let snap = route(&mut network, "POST", "/dev/snapshot", "{}", 0);
     assert_eq!(snap.status, 200);
     let id: Value = serde_json::from_str(&snap.body).unwrap();
     assert_eq!(
-      route(&mut network, "POST", "/make-blocks", r#"{"0":2,"1":1}"#).status,
+      route(&mut network, "POST", "/make-blocks", r#"{"0":2,"1":1}"#, 0).status,
       200
     );
     assert_eq!(height(&network), start + 2);
     assert_eq!(
-      route(&mut network, "POST", "/dev/time", r#"{"advance":3600}"#).status,
+      route(&mut network, "POST", "/dev/time", r#"{"advance":3600}"#, 0).status,
       200
     );
-    assert_eq!(route(&mut network, "POST", "/dev/time", r#"{"set":1}"#).status, 400);
+    assert_eq!(route(&mut network, "POST", "/dev/time", r#"{"set":1}"#, 0).status, 400);
     let revert = format!(r#"{{"id":{}}}"#, id["id"]);
-    assert_eq!(route(&mut network, "POST", "/dev/revert", &revert).status, 200);
+    assert_eq!(route(&mut network, "POST", "/dev/revert", &revert, 0).status, 200);
     assert_eq!(height(&network), start);
     assert_eq!(
-      route(&mut network, "POST", "/dev/release", &revert).body,
+      route(&mut network, "POST", "/dev/release", &revert, 0).body,
       r#"{"released":true}"#
     );
-    assert_eq!(route(&mut network, "POST", "/dev/revert", &revert).status, 404);
-    assert_eq!(route(&mut network, "GET", "/dev/snapshot", "").status, 405);
-    assert_eq!(route(&mut network, "POST", "/nowhere", "{}").status, 404);
+    assert_eq!(route(&mut network, "POST", "/dev/revert", &revert, 0).status, 404);
+    assert_eq!(route(&mut network, "GET", "/dev/snapshot", "", 0).status, 405);
+    assert_eq!(route(&mut network, "POST", "/nowhere", "{}", 0).status, 404);
   }
 }

@@ -373,8 +373,8 @@ export declare class Playground {
   call(request: CallRequest): CallResult;
   fund(chain: number, account: string, publicKey: string, amount: string): SubmitAnswer;
   poll(chain: number, keys: readonly string[]): Record<string, unknown>;
-  testLease(worker: string): TestLease;
-  testRequest(worker: string, method: string, path: string, body: string | null): TestAnswer;
+  testLease(worker: string, nowMs: number): TestLease;
+  testRequest(worker: string, method: string, path: string, body: string | null, nowMs: number): TestAnswer;
   modules(chain: number): ModuleList;
   describe(chain: number, name: string): ModuleDescription | null;
   surface(chain: number, name: string): Surface;

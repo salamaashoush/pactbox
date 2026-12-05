@@ -300,6 +300,9 @@ mod tests {
     assert_eq!(p.describe(&n(0), &s("todos.todos")).unwrap(), Js::Null);
   }
 
+  /// The browser's clock as a test lease reads it: 2026-12-01.
+  const NOW_MS: u64 = 1_796_083_200_000;
+
   fn describe_on_test_network(p: &mut Playground, worker: &str, module: &str) -> Value {
     let tx = kda_pact_network::Tx::exec(format!("(describe-module \"{module}\")")).sender("sender00");
     let payload = tx.payload("development", kda_pact_network::ChainId(0), 0, "local");
@@ -309,6 +312,7 @@ mod tests {
         &s("POST"),
         &s("/chainweb/0.0/development/chain/0/pact/api/v1/local?signatureVerification=false"),
         &s(&tx.command(&payload).to_json()),
+        &n(NOW_MS),
       )
       .unwrap(),
     );
@@ -317,17 +321,29 @@ mod tests {
   }
 
   fn dev_route(p: &mut Playground, worker: &str, path: &str, body: &str) -> Value {
-    js_to_json(&p.test_request(&s(worker), &s("POST"), &s(path), &s(body)).unwrap())
+    js_to_json(
+      &p.test_request(&s(worker), &s("POST"), &s(path), &s(body), &n(NOW_MS))
+        .unwrap(),
+    )
   }
 
   #[test]
   fn tests_lease_forks_of_the_deployed_project_apart_from_the_node() {
     let mut p = project();
-    let lease = js_to_json(&p.test_lease(&s("1")).unwrap());
+    let lease = js_to_json(&p.test_lease(&s("1"), &n(NOW_MS)).unwrap());
     assert_eq!(lease["networkId"], "development");
     assert_eq!(lease["chains"], json!([0, 1]));
-    assert_eq!(lease["capabilities"], json!({ "snapshot": true, "time": true, "mine": true }));
+    assert_eq!(
+      lease["capabilities"],
+      json!({ "snapshot": true, "time": true, "mine": true })
+    );
     assert_eq!(lease["generation"], 1);
+    let time = dev_route(&mut p, "1", "/dev/time", r#"{"advance":60}"#);
+    let time: Value = serde_json::from_str(time["body"].as_str().unwrap()).unwrap();
+    assert!(
+      time["time"].as_i64().unwrap() >= i64::try_from(NOW_MS).unwrap() * 1000 + 60_000_000,
+      "a test network keeps the browser's time: {time}"
+    );
     let deployed = describe_on_test_network(&mut p, "1", "todos.todos");
     assert_eq!(deployed["result"]["status"], "success", "{deployed}");
     assert_eq!(
@@ -342,11 +358,12 @@ mod tests {
     let reverted = dev_route(&mut p, "1", "/dev/revert", &id.to_string());
     assert_eq!(reverted["status"], 200, "{reverted}");
     assert!(
-      p.test_request(&s("2"), &s("POST"), &s("/dev/snapshot"), &s("{}")).is_err(),
+      p.test_request(&s("2"), &s("POST"), &s("/dev/snapshot"), &s("{}"), &n(NOW_MS))
+        .is_err(),
       "a worker leases before it sends"
     );
 
-    let again = js_to_json(&p.test_lease(&s("1")).unwrap());
+    let again = js_to_json(&p.test_lease(&s("1"), &n(NOW_MS)).unwrap());
     assert_eq!(again["baseSnapshot"], lease["baseSnapshot"]);
     assert_eq!(again["generation"], 1);
 
@@ -359,7 +376,7 @@ mod tests {
       .unwrap();
     let edited = format!("{}\n;; edited\n", contract["contents"].as_str().unwrap());
     p.set_file(&s(contract["path"].as_str().unwrap()), &s(&edited)).unwrap();
-    let rebased = js_to_json(&p.test_lease(&s("1")).unwrap());
+    let rebased = js_to_json(&p.test_lease(&s("1"), &n(NOW_MS)).unwrap());
     assert_eq!(rebased["generation"], 2, "a contract change deploys a new base");
   }
 

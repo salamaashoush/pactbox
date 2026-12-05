@@ -359,8 +359,8 @@ macro_rules! for_each_toolchain {
             call "call" (request "CallRequest") -> "CallResult";
             fund "fund" (chain "number", account "string", public_key "string", amount "string") -> "SubmitAnswer";
             poll "poll" (chain "number", keys "readonly string[]") -> "Record<string, unknown>";
-            test_lease "testLease" (worker "string") -> "TestLease";
-            test_request "testRequest" (worker "string", method "string", path "string", body "string | null") -> "TestAnswer";
+            test_lease "testLease" (worker "string", now_ms "number") -> "TestLease";
+            test_request "testRequest" (worker "string", method "string", path "string", body "string | null", now_ms "number") -> "TestAnswer";
             modules "modules" (chain "number") -> "ModuleList";
             describe "describe" (chain "number", name "string") -> "ModuleDescription | null";
             surface "surface" (chain "number", name "string") -> "Surface";

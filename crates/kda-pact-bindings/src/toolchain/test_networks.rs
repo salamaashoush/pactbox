@@ -48,10 +48,12 @@ pub(crate) fn sources(files: &BTreeMap<String, String>) -> String {
 }
 
 /// Deploys the files' project to a fresh network of its first local
-/// network, with that network's development keys.
-pub(crate) fn base(files: &BTreeMap<String, String>) -> Result<TestBase, String> {
+/// network, with that network's development keys, its clock caught up to
+/// the wall clock `now_micros`.
+pub(crate) fn base(files: &BTreeMap<String, String>, now_micros: i64) -> Result<TestBase, String> {
   let mut fresh = None;
   let (devnet, project, name, keys) = super::playground::prepare(&mut fresh, files, "")?;
+  super::serve::catch_up(&mut devnet.network, now_micros).map_err(|e| e.to_string())?;
   let plan = super::playground::build_plan(&project, &name, &keys)?;
   let (report, _) = deploy_in_process(&mut devnet.network, plan, Journal::default(), &keys, &mut |_| {});
   if let Some(failed) = report
