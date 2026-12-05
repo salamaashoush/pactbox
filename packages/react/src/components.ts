@@ -208,7 +208,7 @@ export function ConnectButton(props: ConnectButtonProps): ReactElement {
 
   return createElement(ShadowAccountPicker, {
     networkId,
-    balance: showBalance && formatted !== null ? formatted : undefined,
+    balance: showBalance && balance !== null ? balance : undefined,
     connectOpen: isOpen,
     onConnectOpenChange: setOpen,
     pairingUri: props.pairingUri,

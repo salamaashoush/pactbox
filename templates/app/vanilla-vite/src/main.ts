@@ -19,7 +19,7 @@ const app = document.getElementById("app");
 let currentMessage = "(no message stored yet)";
 let statusText = "";
 
-function formatKda(raw: unknown): string {
+function decimalOf(raw: unknown): string {
   const val =
     typeof raw === "object" && raw !== null
       ? "decimal" in raw
@@ -28,8 +28,7 @@ function formatKda(raw: unknown): string {
           ? (raw as { value: unknown }).value
           : raw
       : raw;
-  const num = Number(val);
-  return Number.isFinite(num) ? `${num.toFixed(2)} KDA` : `${String(val)} KDA`;
+  return String(val);
 }
 
 if (app) {
@@ -88,7 +87,7 @@ if (app) {
         .meta({ chainId: CHAIN_ID, sender: acct.accountName })
         .build(network);
       const res = await client.local(cmd, { preflight: false, signatureVerification: false });
-      picker?.update({ balance: res.result.status === "success" ? formatKda(res.result.data) : "0.00 KDA" });
+      picker?.update({ balance: res.result.status === "success" ? decimalOf(res.result.data) : "0" });
     } catch {
       picker?.update({ balance: undefined });
     }

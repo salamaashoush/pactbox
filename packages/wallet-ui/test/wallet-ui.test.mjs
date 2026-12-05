@@ -33,7 +33,6 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
     assert.equal(typeof mod.mountAccountPicker, "function");
     assert.equal(typeof mod.registerWalletElements, "function");
     assert.equal(typeof mod.createWalletTheme, "function");
-    assert.equal(typeof mod.buildWalletThemeCss, "function");
   });
 
   it("keeps the development wallet out of the production entry", async () => {
@@ -56,12 +55,11 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
     assert.equal(mod.FUND_AMOUNT, "20.0");
   });
 
-  it("resolves theme presets and generates scoped custom token CSS", async () => {
+  it("resolves theme presets and a preset with overrides", async () => {
     const mod = await import("@pact-toolbox/wallet-ui");
     for (const name of ["default", "midnight", "kadena", "emerald", "violet", "minimal"]) {
       assert.ok(mod.WALLET_THEME_PRESETS[name], `missing preset ${name}`);
-      const presetCss = mod.buildWalletThemeCss(name, ".pact-wallet-root");
-      assert.ok(presetCss.length > 100, `expected CSS output for preset ${name}`);
+      assert.equal(mod.createWalletTheme(name).preset, name);
     }
     const resolved = mod.createWalletTheme({
       preset: "midnight",
@@ -70,14 +68,10 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
       fontFamily: "Inter, sans-serif",
     });
     assert.equal(resolved.mode, "dark");
-    assert.equal(resolved.surface, "glass");
+    assert.equal(resolved.base, "mist");
     assert.equal(resolved.radius, "0.75rem");
     assert.equal(resolved.accentColor, "#ec4899");
-
-    const css = mod.buildWalletThemeCss(resolved, ".pact-wallet-root");
-    assert.match(css, /\.pact-wallet-root/);
-    assert.match(css, /--primary:\s*#ec4899/);
-    assert.match(css, /backdrop-filter:\s*blur/);
-    assert.match(css, /Inter, sans-serif/);
+    assert.equal(resolved.fontFamily, "Inter, sans-serif");
+    assert.equal(resolved.tokens.dark.background, "#090d16");
   });
 });

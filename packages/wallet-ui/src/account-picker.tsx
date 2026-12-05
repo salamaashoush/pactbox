@@ -1,21 +1,15 @@
 import {
-  type ButtonVariant,
+  AccountAvatar,
+  AccountCard,
   Badge,
   Button,
-  DescriptionList,
-  HashDisplay,
-  List,
-  ListItem,
-  PersonAvatar,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-  Stack,
-  Text,
+  type ContextOption,
+  ContextPicker,
+  FormattedNumber,
+  InlineAlert,
 } from "@barqjs/arc";
 import { Show, createSignal, onSettled } from "@barqjs/core";
 import { ArrowLeftRight } from "@barqjs/lucide/icons/arrow-left-right";
-import { ChevronDown } from "@barqjs/lucide/icons/chevron-down";
 import { LogOut } from "@barqjs/lucide/icons/log-out";
 import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
 import type { Account } from "@pact-toolbox/wallet";
@@ -23,170 +17,121 @@ import type { Account } from "@pact-toolbox/wallet";
 import { ConnectDialog } from "./connect-dialog.tsx";
 import type { AccountPickerProps } from "./types.ts";
 
+const keyOf = (account: Account): string => `${account.networkId}|${account.contract}|${account.accountName}`;
+
 const short = (account: string): string =>
   account.length > 20 ? `${account.slice(0, 10)}…${account.slice(-6)}` : account;
 
-const TRIGGER_VARIANTS: Readonly<Record<string, ButtonVariant>> = {
-  pill: "default",
-  rounded: "outline",
-  minimal: "ghost",
-};
-
 /**
- * The account button over a `WalletRegistry`: it opens the `ConnectDialog`
- * while nothing is connected, and a popover with the account, its balance,
- * the wallet's other accounts, Switch wallet and Disconnect once something is.
+ * The account button over a `WalletRegistry`: Connect wallet while nothing
+ * is connected, and once something is, the account with its balance, the
+ * wallet's other accounts, Switch wallet and Disconnect.
  */
 export function AccountPicker(props: AccountPickerProps) {
-  const [activeWallet, setActiveWallet] = createSignal(props.registry.active);
+  const [wallet, setWallet] = createSignal(props.registry.active);
   const [accounts, setAccounts] = createSignal<readonly Account[]>(props.registry.accounts);
   const [selected, setSelected] = createSignal<Account | null>(props.registry.account);
   const [network, setNetwork] = createSignal(props.registry.network);
-  const [menuOpen, setMenuOpen] = createSignal(false);
-  const [internalConnectOpen, setInternalConnectOpen] = createSignal(false);
-
-  function connectOpen(): boolean {
-    return props.connectOpen ?? internalConnectOpen();
-  }
-
-  function setConnectOpen(next: boolean): void {
-    setInternalConnectOpen(next);
-    props.onConnectOpenChange?.(next);
-  }
+  const [ownOpen, setOwnOpen] = createSignal(false);
 
   function sync(): void {
-    setActiveWallet(props.registry.active);
+    setWallet(props.registry.active);
     setAccounts(props.registry.accounts);
     setSelected(props.registry.account);
     setNetwork(props.registry.network);
   }
-
   onSettled(() => {
     sync();
     return props.registry.onChange(sync);
   });
 
-  const keyOf = (a: Account): string => `${a.networkId}|${a.contract}|${a.accountName}`;
-
-  function choose(key: string): void {
-    const account = accounts().find((a) => keyOf(a) === key);
-    if (account === undefined) return;
-    props.registry.selectAccount(account);
-    setMenuOpen(false);
+  const connectOpen = (): boolean => props.connectOpen ?? ownOpen();
+  function setConnectOpen(open: boolean): void {
+    setOwnOpen(open);
+    props.onConnectOpenChange?.(open);
   }
 
-  function switchWallet(): void {
-    setMenuOpen(false);
-    setConnectOpen(true);
+  const name = (account: Account): string => account.label ?? short(account.accountName);
+  const balance = (): string | undefined => (props.branding?.showBalance === false ? undefined : props.balance);
+  const walletNetwork = (): string | undefined => network()?.networkId || undefined;
+  const mismatch = (): boolean => walletNetwork() !== undefined && walletNetwork() !== props.networkId;
+
+  function options(): ContextOption[] {
+    return accounts().map((account) => ({
+      id: keyOf(account),
+      label: name(account),
+      description: short(account.accountName),
+      icon: <AccountAvatar seed={account.accountName} size="sm" />,
+      keywords: [account.accountName],
+    }));
   }
 
-  async function disconnect(): Promise<void> {
-    setMenuOpen(false);
-    await props.registry.disconnect();
-  }
-
-  function label(): string {
-    const current = selected();
-    if (current === null) return activeWallet()?.name ?? "Connected";
-    return current.label ?? short(current.accountName);
-  }
-
-  function variant(): ButtonVariant {
-    return TRIGGER_VARIANTS[props.branding?.triggerVariant ?? "pill"] ?? "default";
+  function choose(id: string): void {
+    if (id === "switch") {
+      setConnectOpen(true);
+      return;
+    }
+    if (id === "disconnect") {
+      void props.registry.disconnect();
+      return;
+    }
+    const account = accounts().find((one) => keyOf(one) === id);
+    if (account !== undefined) props.registry.selectAccount(account);
   }
 
   return (
     <>
       <Show
-        when={activeWallet() !== null}
+        when={wallet() !== null}
         fallback={
-          <Button variant={variant()} onPress={() => setConnectOpen(true)}>
+          <Button onPress={() => setConnectOpen(true)}>
             <WalletIcon aria-hidden="true" />
             {props.branding?.connectLabel ?? "Connect wallet"}
           </Button>
         }
       >
-        <Popover isOpen={menuOpen()} onOpenChange={setMenuOpen}>
-          <PopoverTrigger>
-            <Button variant={variant()}>
-              <Show when={props.branding?.showBalance !== false && props.balance}>
-                {(bal) => <span>{bal()}</span>}
+        <ContextPicker
+          label={`${wallet()?.name ?? "Wallet"} account`}
+          value={selected() === null ? undefined : keyOf(selected() as Account)}
+          groups={[
+            { id: "accounts", label: "Accounts", options: options() },
+            {
+              id: "wallet",
+              label: wallet()?.name ?? "Wallet",
+              options: [
+                { id: "switch", label: "Switch wallet", icon: <ArrowLeftRight /> },
+                { id: "disconnect", label: "Disconnect", icon: <LogOut /> },
+              ],
+            },
+          ]}
+          trigger={{
+            label: selected() === null ? (wallet()?.name ?? "Connected") : name(selected() as Account),
+            icon: <AccountAvatar seed={selected()?.accountName ?? wallet()?.id ?? ""} size="sm" />,
+            meta:
+              balance() === undefined ? undefined : (
+                <>
+                  <FormattedNumber value={balance() ?? "0"} options={{ notation: "compact", maximumFractionDigits: 2 }} />
+                  {" KDA"}
+                </>
+              ),
+          }}
+          onSelect={choose}
+          header={
+            <AccountCard
+              name={selected() === null ? (wallet()?.name ?? "Connected") : name(selected() as Account)}
+              address={selected()?.accountName}
+              status={<Badge variant={mismatch() ? "destructive" : "secondary"}>{walletNetwork() ?? props.networkId}</Badge>}
+              balance={balance()}
+              unit="KDA"
+            >
+              <Show when={mismatch()}>
+                <InlineAlert tone="warning" title="Another network">
+                  {`${wallet()?.name ?? "The wallet"} is on ${walletNetwork() ?? ""}; this app signs on ${props.networkId}. Switch networks in the wallet.`}
+                </InlineAlert>
               </Show>
-              <Show when={props.branding?.showAvatar !== false}>
-                <PersonAvatar person={{ name: label() }} size="sm" />
-              </Show>
-              {label()}
-              <ChevronDown aria-hidden="true" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent placement="bottom end" aria-label="Connected wallet accounts">
-            <Stack gap={3}>
-              <DescriptionList
-                density="compact"
-                layout="stacked"
-                items={[
-                  {
-                    id: "account",
-                    term: "Account",
-                    details: (
-                      <Show when={selected()} fallback={activeWallet()?.name ?? "Connected"}>
-                        {(acct) => <HashDisplay value={acct().accountName} chars={8} copyLabel="Copy address" />}
-                      </Show>
-                    ),
-                  },
-                  {
-                    id: "network",
-                    term: "Network",
-                    details: <Badge variant="secondary">{network()?.networkId || props.networkId}</Badge>,
-                  },
-                  ...(props.balance !== undefined
-                    ? [{ id: "balance", term: "Balance", details: <Text numeric>{props.balance}</Text> }]
-                    : []),
-                ]}
-              />
-
-              <Show when={accounts().length > 1}>
-                <List
-                  aria-label={`${activeWallet()?.name ?? "Wallet"} accounts`}
-                  items={accounts()}
-                  getKey={keyOf}
-                  getTextValue={(a) => a.label ?? a.accountName}
-                  selectionMode="single"
-                  selectionBehavior="replace"
-                  virtual={{ rowHeight: 44, height: "12rem" }}
-                  disallowEmptySelection
-                  selectedKeys={selected() === null ? [] : [keyOf(selected()!)]}
-                  onSelectionChange={(keys) => {
-                    if (keys === "all") return;
-                    const [key] = keys;
-                    if (key !== undefined) choose(String(key));
-                  }}
-                >
-                  {(a) => (
-                    <ListItem
-                      size="xs"
-                      title={a.label ?? short(a.accountName)}
-                      description={<Text as="span" size="xs" color="muted" mono>{short(a.accountName)}</Text>}
-                      media={<PersonAvatar person={{ name: a.label ?? a.accountName }} size="sm" />}
-                      mediaVariant="image"
-                    />
-                  )}
-                </List>
-              </Show>
-
-              <Stack gap={1}>
-                <Button variant="outline" size="sm" onPress={switchWallet}>
-                  <ArrowLeftRight aria-hidden="true" />
-                  Switch wallet
-                </Button>
-                <Button variant="ghost" size="sm" onPress={() => void disconnect()}>
-                  <LogOut aria-hidden="true" />
-                  Disconnect
-                </Button>
-              </Stack>
-            </Stack>
-          </PopoverContent>
-        </Popover>
+            </AccountCard>
+          }
+        />
       </Show>
       <ConnectDialog
         registry={props.registry}

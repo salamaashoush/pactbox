@@ -17,18 +17,16 @@ export interface ConnectDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onConnected?: (walletId: string) => void;
-  /** Optional pairing URI (e.g. from WalletConnect `onDisplayUri`) shown for scanning/copying. */
+  /** A pairing URI (WalletConnect's `onDisplayUri`), shown as a code to scan and copy. */
   readonly pairingUri?: string | null;
-  /** Optional branding, copy, and per-wallet icon/description overrides. */
   readonly branding?: WalletUiBranding;
-  /** Optional theme preset or custom token overrides (applied by `mountConnectDialog`). */
   readonly theme?: WalletUiTheme | WalletThemePresetName;
 }
 
 export interface AccountPickerProps {
   readonly registry: WalletRegistry;
   readonly networkId: string;
-  /** Optional formatted balance string for the active account (e.g. `"1,000.00 KDA"`). */
+  /** The active account's KDA balance as a decimal's text (`"1000.5"`), shown short with the exact value on hover. */
   readonly balance?: string;
   /** Optional WalletConnect pairing URI passed through to `ConnectDialog`. */
   readonly pairingUri?: string | null;
@@ -36,8 +34,6 @@ export interface AccountPickerProps {
   readonly connectOpen?: boolean;
   /** Called whenever the embedded `ConnectDialog` opens or closes. */
   readonly onConnectOpenChange?: (open: boolean) => void;
-  /** Optional branding, copy, trigger style, and per-wallet overrides. */
   readonly branding?: WalletUiBranding;
-  /** Optional theme preset or custom token overrides (applied by `mountAccountPicker`). */
   readonly theme?: WalletUiTheme | WalletThemePresetName;
 }

@@ -1,43 +1,31 @@
 import {
-  Badge,
-  Button,
-  Code,
   CopyButton,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  EmptyState,
+  HashDisplay,
   Inline,
-  InlineAlert,
   Link,
-  List,
-  ListItem,
+  type ProviderFailure,
+  type ProviderOption,
+  ProviderPicker,
   Stack,
-  Status,
   Text,
 } from "@barqjs/arc";
 import { Show, createEffect, createSignal } from "@barqjs/core";
-import { ArrowUpRight } from "@barqjs/lucide/icons/arrow-up-right";
-import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
 import { ShieldCheck } from "@barqjs/lucide/icons/shield-check";
 import type { DetectedWallet, WalletKind } from "@pact-toolbox/wallet";
 
 import type { ConnectDialogProps } from "./types.ts";
 import { WalletBrandIcon } from "./wallet-icons.tsx";
 
-
-const WALLET_DESCRIPTIONS: Readonly<Record<string, string>> = {
+const DESCRIPTIONS: Readonly<Record<string, string>> = {
   playground: "Built-in Playground signer",
   dev: "Local development signer",
   ecko: "Browser extension wallet",
   chainweaver: "Kadena desktop wallet",
-  walletconnect: "Scan QR with mobile wallet",
-  magic: "Email & SpireKey login",
+  walletconnect: "Scan a QR code with a mobile wallet",
+  magic: "Email and SpireKey login",
 };
 
-const KIND_FALLBACK: Record<WalletKind, string> = {
+const KINDS: Readonly<Record<WalletKind, string>> = {
   injected: "Browser extension",
   local: "Local desktop app",
   remote: "Remote wallet",
@@ -49,318 +37,148 @@ const INSTALL_URLS: Readonly<Record<string, string>> = {
   chainweaver: "https://github.com/kadena-io/chainweaver/releases",
 };
 
-interface ConnectErrorState {
-  readonly title: string;
-  readonly detail: string;
-  readonly kind: "network" | "rejected" | "locked" | "generic";
-  readonly retryItem?: DetectedWallet;
-}
-
-function cleanErrorMessage(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
+function messageOf(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
   return raw.replace(/^(?:[A-Za-z]*Error:\s*)+/, "").trim() || "Connection failed.";
 }
 
-function classifyConnectError(
-  err: unknown,
-  networkId: string,
-  item?: DetectedWallet,
-): ConnectErrorState {
-  const walletName = item?.wallet.name ?? "Wallet";
-  const detail = cleanErrorMessage(err);
+/** What Kadena wallets say when they refuse, in words a reader can act on. */
+function failureOf(error: unknown, provider: ProviderOption, networkId: string, fallback?: string): ProviderFailure {
+  const detail = messageOf(error);
+  const name = provider.name;
+  const alternative = fallback !== undefined && fallback !== provider.id ? { alternative: fallback } : {};
   if (/network/i.test(detail)) {
-    const enhanced =
-      detail.toLowerCase() === "network invalid"
-        ? `${walletName} is currently on a different network than "${networkId}". Switch networks inside ${walletName} and try again.`
-        : detail;
     return {
-      title: `Wrong network in ${walletName}`,
-      detail: enhanced,
-      kind: "network",
-      ...(item !== undefined ? { retryItem: item } : {}),
+      title: `Wrong network in ${name}`,
+      detail:
+        detail.toLowerCase() === "network invalid"
+          ? `${name} is on another network than ${networkId}. Switch networks inside ${name} and try again.`
+          : detail,
+      ...alternative,
     };
   }
   if (/reject|declin|cancel|denied/i.test(detail)) {
-    return {
-      title: "Connection cancelled",
-      detail: `The connection request was rejected in ${walletName}.`,
-      kind: "rejected",
-      ...(item !== undefined ? { retryItem: item } : {}),
-    };
+    return { title: "Connection cancelled", detail: `${name} rejected the request.`, tone: "warning" };
   }
   if (/lock|unlock|password/i.test(detail)) {
-    return {
-      title: `${walletName} is locked`,
-      detail: `Unlock ${walletName} in your browser and try connecting again.`,
-      kind: "locked",
-      ...(item !== undefined ? { retryItem: item } : {}),
-    };
+    return { title: `${name} is locked`, detail: `Unlock ${name} and try again.` };
   }
-  return {
-    title: item ? `Couldn't connect to ${walletName}` : "Wallet detection failed",
-    detail,
-    kind: "generic",
-    ...(item !== undefined ? { retryItem: item } : {}),
-  };
+  return { title: `Could not connect to ${name}`, detail, ...alternative };
+}
+
+function safeHttpUrl(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * The wallet connect dialog over a `WalletRegistry`: wallets that are ready
- * ahead of those to install, a row's action connects it, and a WalletConnect
- * pairing URI to copy when there is one.
+ * The connect dialog over a `WalletRegistry`: the registry's wallets as
+ * providers, with Kadena's install links, descriptions and failure words.
  */
 export function ConnectDialog(props: ConnectDialogProps) {
-  const [detected, setDetected] = createSignal<readonly DetectedWallet[]>([]);
-  const [detecting, setDetecting] = createSignal(false);
-  const [connecting, setConnecting] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<ConnectErrorState | null>(null);
-  let detectReqId = 0;
+  const [detected, setDetected] = createSignal<readonly DetectedWallet[] | undefined>(undefined);
+  const [pairingClosed, setPairingClosed] = createSignal<string | null | undefined>(undefined);
+  let request = 0;
 
   createEffect(
     () => props.open,
-    (isOpen) => {
-      if (!isOpen) return;
-      const reqId = ++detectReqId;
-      setError(null);
-      setDetecting(true);
-      void props.registry
-        .detect()
-        .then((list) => {
-          if (reqId !== detectReqId) return;
-          setDetected(list);
-        })
-        .catch((err: unknown) => {
-          if (reqId !== detectReqId) return;
-          setError(classifyConnectError(err, props.networkId));
-        })
-        .finally(() => {
-          if (reqId === detectReqId) setDetecting(false);
-        });
+    (open) => {
+      if (!open) return;
+      const mine = ++request;
+      setDetected(undefined);
+      void props.registry.detect().then(
+        (found) => {
+          if (mine === request) setDetected(found);
+        },
+        () => {
+          if (mine === request) setDetected([]);
+        },
+      );
     },
   );
 
-  const available = () => detected().filter((item) => item.available);
-  const unavailable = () => detected().filter((item) => !item.available);
-  const devWalletFallback = () =>
-    available().find(
-      (item) =>
-        item.wallet.id === "playground" ||
-        item.wallet.id === "dev" ||
-        item.wallet.id === "dev-wallet" ||
-        item.wallet.kind === "embedded",
-    );
-
-  function safeHttpUrl(raw: string | undefined): string | undefined {
-    if (!raw) return undefined;
-    try {
-      const parsed = new URL(raw);
-      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : undefined;
-    } catch {
-      return undefined;
-    }
+  function providers(): ProviderOption[] | undefined {
+    const active = props.registry.active?.id;
+    return detected()?.map(({ wallet, available }) => {
+      const icon = props.branding?.walletIcons?.[wallet.id] ?? wallet.icon;
+      return {
+        id: wallet.id,
+        name: wallet.name,
+        description: props.branding?.walletDescriptions?.[wallet.id] ?? DESCRIPTIONS[wallet.id] ?? KINDS[wallet.kind],
+        icon: icon === undefined ? <WalletBrandIcon id={wallet.id} /> : <img src={icon} alt="" />,
+        available,
+        readyLabel: wallet.kind === "injected" ? "Installed" : "Ready",
+        connected: wallet.id === active,
+        ...(INSTALL_URLS[wallet.id] === undefined ? {} : { installUrl: INSTALL_URLS[wallet.id] }),
+      };
+    });
   }
 
-  async function choose(item: DetectedWallet): Promise<void> {
-    if (!item.available || connecting() !== null) return;
-    setError(null);
-    setConnecting(item.wallet.id);
-    try {
-      await props.registry.connect(item.wallet.id, props.networkId);
-      props.onConnected?.(item.wallet.id);
-      props.onOpenChange(false);
-    } catch (err) {
-      setError(classifyConnectError(err, props.networkId, item));
-    } finally {
-      setConnecting(null);
-    }
+  function embedded(): string | undefined {
+    return detected()?.find(({ wallet, available }) => available && wallet.kind === "embedded")?.wallet.id;
   }
 
-  function descriptionOf(item: DetectedWallet): string {
-    return (
-      props.branding?.walletDescriptions?.[item.wallet.id] ??
-      WALLET_DESCRIPTIONS[item.wallet.id] ??
-      KIND_FALLBACK[item.wallet.kind]
-    );
-  }
-
-  function icon(item: DetectedWallet) {
-    const custom = props.branding?.walletIcons?.[item.wallet.id] ?? item.wallet.icon;
-    return custom === undefined ? (
-      <WalletBrandIcon id={item.wallet.id} size={32} />
-    ) : (
-      <img src={custom} alt="" width={32} height={32} />
-    );
-  }
-
-  function readyLabel(item: DetectedWallet): string {
-    if (connecting() === item.wallet.id) return "Connecting…";
-    return item.wallet.kind === "injected" ? "Installed" : "Ready";
-  }
-
-  function title(): string {
+  function heading(): string {
     if (props.branding?.title !== undefined) return props.branding.title;
-    return props.branding?.appName ? `Connect to ${props.branding.appName}` : "Connect a wallet";
+    return props.branding?.appName === undefined ? "Connect a wallet" : `Connect to ${props.branding.appName}`;
+  }
+
+  function pairing(): string | undefined {
+    const uri = props.pairingUri ?? undefined;
+    return uri === undefined || uri === pairingClosed() ? undefined : uri;
+  }
+
+  function pairingView() {
+    const uri = pairing();
+    if (uri === undefined) return undefined;
+    return (
+      <Stack gap={1}>
+        <Text as="span" size="xs" color="muted">
+          WalletConnect pairing
+        </Text>
+        <Inline gap={1} align="center">
+          <HashDisplay value={uri} chars={14} copyable={false} />
+          <CopyButton value={uri} label="Copy pairing URI" />
+        </Inline>
+      </Stack>
+    );
   }
 
   return (
-    <Dialog isOpen={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <Inline gap={2} align="center" justify="between">
-            <Inline gap={2} align="center">
-              <Show when={props.branding?.appIcon}>
-                {(src) => <img src={src()} alt="" width={20} height={20} />}
-              </Show>
-              <DialogTitle>{title()}</DialogTitle>
-            </Inline>
-            <Show when={props.branding?.showNetwork !== false}>
-              <Badge variant="secondary">{props.networkId}</Badge>
-            </Show>
-          </Inline>
-          <DialogDescription>
-            {props.branding?.description ?? "Choose a wallet to sign Kadena transactions on this network."}
-          </DialogDescription>
-        </DialogHeader>
-
-        <Stack gap={3}>
-          <Show when={error()}>
-            {(err) => {
-              const fallbackDev = () =>
-                err().kind === "network" && err().retryItem?.wallet.id !== devWalletFallback()?.wallet.id
-                  ? devWalletFallback()
-                  : undefined;
-              return (
-                <InlineAlert
-                  tone={err().kind === "rejected" ? "warning" : "danger"}
-                  title={err().title}
-                  onDismiss={() => setError(null)}
-                  actions={
-                    <Inline gap={2}>
-                      <Show when={err().retryItem}>
-                        {(item) => (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            isDisabled={connecting() !== null}
-                            onPress={() => void choose(item())}
-                          >
-                            <RefreshCw aria-hidden="true" />
-                            Try again
-                          </Button>
-                        )}
-                      </Show>
-                      <Show when={fallbackDev()}>
-                        {(devItem) => (
-                          <Button size="sm" isDisabled={connecting() !== null} onPress={() => void choose(devItem())}>
-                            {`Use ${devItem().wallet.name}`}
-                          </Button>
-                        )}
-                      </Show>
-                    </Inline>
-                  }
-                >
-                  {err().detail}
-                </InlineAlert>
-              );
-            }}
+    <ProviderPicker
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      heading={heading()}
+      description={
+        props.branding?.description ??
+        (props.branding?.showNetwork === false
+          ? "Choose a wallet to sign Kadena transactions."
+          : `Choose a wallet to sign Kadena transactions on ${props.networkId}.`)
+      }
+      providers={providers()}
+      connect={async (id) => {
+        await props.registry.connect(id, props.networkId);
+        props.onConnected?.(id);
+      }}
+      failure={(error, provider) => failureOf(error, provider, props.networkId, embedded())}
+      detail={pairingView()}
+      onBack={() => setPairingClosed(props.pairingUri)}
+      footer={
+        <Inline gap={1.5} align="center">
+          <ShieldCheck size={14} aria-hidden="true" />
+          <Text as="span" size="xs" color="muted">
+            {props.branding?.disclaimer ?? "Signatures are verified locally in Rust"}
+          </Text>
+          <Show when={safeHttpUrl(props.branding?.learnMoreUrl)}>
+            {(url: () => string) => <Link href={url()}>Learn more</Link>}
           </Show>
-
-          <Show when={props.pairingUri}>
-            {(uri) => (
-              <Stack gap={1}>
-                <Text as="span" size="xs" color="muted">
-                  WalletConnect pairing
-                </Text>
-                <Inline gap={1} align="center">
-                  <Code>{uri()}</Code>
-                  <CopyButton value={uri()} label="Copy pairing URI" />
-                </Inline>
-              </Stack>
-            )}
-          </Show>
-
-          <Show
-            when={!detecting()}
-            fallback={
-              <Text as="p" size="sm" color="muted">
-                Detecting installed wallets…
-              </Text>
-            }
-          >
-            <Show
-              when={detected().length > 0}
-              fallback={<EmptyState placement="section" heading="No wallets registered" />}
-            >
-              <Show when={available().length > 0}>
-                <List
-                  aria-label="Installed and ready"
-                  items={available()}
-                  getKey={(item) => item.wallet.id}
-                  getTextValue={(item) => item.wallet.name}
-                  disabledKeys={connecting() === null ? [] : available().map((item) => item.wallet.id)}
-                  onAction={(key) => {
-                    const item = available().find((i) => i.wallet.id === key);
-                    if (item !== undefined) void choose(item);
-                  }}
-                  section={() => ({ id: "ready", label: "Installed and ready" })}
-                >
-                  {(item) => (
-                    <ListItem
-                      title={item.wallet.name}
-                      description={descriptionOf(item)}
-                      media={icon(item)}
-                      mediaVariant="image"
-                      meta={<Status tone="success">{readyLabel(item)}</Status>}
-                    />
-                  )}
-                </List>
-              </Show>
-
-              <Show when={unavailable().length > 0}>
-                <List
-                  aria-label="More wallets"
-                  items={unavailable()}
-                  getKey={(item) => item.wallet.id}
-                  getTextValue={(item) => item.wallet.name}
-                  section={() => ({ id: "more", label: "More wallets" })}
-                >
-                  {(item) => (
-                    <ListItem
-                      title={item.wallet.name}
-                      description={descriptionOf(item)}
-                      media={icon(item)}
-                      mediaVariant="image"
-                      actions={
-                        <Show
-                          when={INSTALL_URLS[item.wallet.id]}
-                          fallback={<Badge variant="outline">Not detected</Badge>}
-                        >
-                          {(href) => (
-                            <Button size="sm" variant="outline" href={href()} target="_blank" rel="noreferrer">
-                              Get
-                              <ArrowUpRight aria-hidden="true" />
-                            </Button>
-                          )}
-                        </Show>
-                      }
-                    />
-                  )}
-                </List>
-              </Show>
-            </Show>
-          </Show>
-
-          <Inline gap={1.5} align="center">
-            <ShieldCheck size={14} aria-hidden="true" />
-            <Text as="span" size="xs" color="muted">
-              {props.branding?.disclaimer ?? "Signatures are verified locally in Rust"}
-            </Text>
-            <Show when={safeHttpUrl(props.branding?.learnMoreUrl)}>
-              {(url) => <Link href={url()}>Learn more</Link>}
-            </Show>
-          </Inline>
-        </Stack>
-      </DialogContent>
-    </Dialog>
+        </Inline>
+      }
+    />
   );
 }

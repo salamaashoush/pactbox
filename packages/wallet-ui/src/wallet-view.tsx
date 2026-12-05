@@ -1,27 +1,23 @@
 import {
+  AccountCard,
   ActionMenu,
   Badge,
   Button,
   EmptyState,
   FileDropZone,
   FormDialog,
-  HashDisplay,
+  FormattedNumber,
   IconButton,
-  Inline,
   InlineAlert,
   SettingRow,
-  Stack,
   StatusIcon,
   type StatusIconKind,
-  Text,
   confirm,
   setServerErrors,
   useArcForm,
 } from "@barqjs/arc";
-import { place, surface } from "@barqjs/arc/style";
 import { Pane, PaneRow, PaneSection } from "@barqjs/arc-workbench";
 import { For, Show, createEffect, createSignal, onSettled } from "@barqjs/core";
-import { layer } from "@barqjs/css";
 import { Check } from "@barqjs/lucide/icons/check";
 import { Copy } from "@barqjs/lucide/icons/copy";
 import { Download } from "@barqjs/lucide/icons/download";
@@ -42,9 +38,6 @@ import {
   type WalletLogEntry,
 } from "@pact-toolbox/dev-wallet";
 
-
-const ui = layer("wallet-ui");
-const summary = ui(place.padded, surface.sunken);
 
 /** What the faucet gives a request, as Kadena's own wallet asks for. */
 export const FUND_AMOUNT = "20.0";
@@ -132,17 +125,19 @@ const short = (account: string): string =>
     ? `${account.slice(0, 10)}…${account.slice(-6)}`
     : account;
 
-const COMPACT = new Intl.NumberFormat("en", {
-  notation: "compact",
-  maximumFractionDigits: 2,
-});
-
-/** A balance in a few characters; the exact one is in the breakdown and the title. */
-const compact = (balance: string | undefined): string => {
-  if (balance === undefined || balance === "") return "";
-  const numeric = Number(balance);
-  return Number.isFinite(numeric) ? COMPACT.format(numeric) : balance;
-};
+/** A balance in a few characters, the exact one on hover. */
+function Kda(props: { readonly value: string | null | undefined }) {
+  return (
+    <Show when={props.value} fallback="—">
+      {(value: () => string) => (
+        <span title={`${value()} KDA`}>
+          <FormattedNumber value={value()} options={{ notation: "compact", maximumFractionDigits: 2 }} />
+          {" KDA"}
+        </span>
+      )}
+    </Show>
+  );
+}
 
 /**
  * The development wallet panel: active account summary, sealed keystore keys,
@@ -513,7 +508,7 @@ export function WalletView(props: WalletViewProps) {
           return (
             <PaneRow
               title={`Chain ${String(chain)}`}
-              meta={<span title={raw() ?? ""}>{raw() ? `${compact(raw() ?? undefined)} KDA` : "—"}</span>}
+              meta={<Kda value={raw()} />}
               actions={props.fund !== undefined ? fundButton(row, chain) : undefined}
             />
           );
@@ -583,7 +578,7 @@ export function WalletView(props: WalletViewProps) {
         icon={!r.dev && !r.open ? <Lock aria-label="sealed" /> : undefined}
         active={isRowActive(r)}
         onPress={props.onSelectAccount === undefined ? undefined : () => props.onSelectAccount?.(r.name)}
-        meta={<span title={bal() ?? ""}>{bal() ? `${compact(bal())} KDA` : "—"}</span>}
+        meta={<Kda value={bal()} />}
         expanded={expanded().has(r.account)}
         onToggleExpand={() => toggle(r.account)}
         expandLabel={`${r.name} balances by chain`}
@@ -640,33 +635,28 @@ export function WalletView(props: WalletViewProps) {
         }
         sticky={
           <Show when={activeRow()}>
-            {(current) => {
-              const total = () => totals().get(current().account);
-              const onChain = () => chainBalanceOf(current().account);
-              return (
-                <Stack gap={1.5} class={summary}>
-                  <Inline gap={2} align="center" justify="between">
-                    <Inline gap={1.5} align="center">
-                      <StatusIcon kind={current().open ? "success" : "pending"} />
-                      <Text as="span" size="sm" weight="medium">
-                        {current().name}
-                      </Text>
-                    </Inline>
-                    <Badge variant="outline">
-                      {props.networkLabel ?? (current().dev ? "Local dev" : current().open ? "Unlocked" : "Sealed")}
-                    </Badge>
-                  </Inline>
-                  <HashDisplay value={current().account} chars={8} copyLabel="Copy account" />
-                  <Stack gap={0}>
-                    <Text as="span" size="lg" weight="strong" numeric>
-                      <span title={total() ?? ""}>{total() ? `${compact(total())} KDA` : "0 KDA"}</span>
-                    </Text>
-                    <Text as="span" size="xs" color="muted" numeric>
-                      {`Chain ${String(props.chain)} · ${onChain() ? compact(onChain() ?? undefined) : "0"} KDA`}
-                    </Text>
-                  </Stack>
-                  <Show when={props.transfer !== undefined || props.fund !== undefined}>
-                    <Inline gap={1.5}>
+            {(current) => (
+              <AccountCard
+                variant="strip"
+                name={current().name}
+                address={current().account}
+                copyLabel="Copy account"
+                status={
+                  <Badge variant="outline">
+                    {props.networkLabel ?? (current().dev ? "Local dev" : current().open ? "Unlocked" : "Sealed")}
+                  </Badge>
+                }
+                balance={totals().get(current().account) || "0"}
+                unit="KDA"
+                detail={
+                  <>
+                    {`Chain ${String(props.chain)}: `}
+                    <Kda value={chainBalanceOf(current().account) ?? "0"} />
+                  </>
+                }
+                actions={
+                  props.transfer === undefined && props.fund === undefined ? undefined : (
+                    <>
                       <Show when={props.transfer !== undefined}>
                         <Button size="xs" variant="outline" onPress={() => openSend(current())}>
                           <Send aria-hidden="true" />
@@ -677,6 +667,7 @@ export function WalletView(props: WalletViewProps) {
                         <Button
                           size="xs"
                           variant="outline"
+                          isPending={funding() === `${current().account}@${String(props.chain)}`}
                           isDisabled={funding() !== undefined}
                           onPress={() => void fund(current(), props.chain)}
                         >
@@ -684,11 +675,11 @@ export function WalletView(props: WalletViewProps) {
                           {`+${FUND_AMOUNT} KDA`}
                         </Button>
                       </Show>
-                    </Inline>
-                  </Show>
-                </Stack>
-              );
-            }}
+                    </>
+                  )
+                }
+              />
+            )}
           </Show>
         }
       >
@@ -817,6 +808,7 @@ export function WalletView(props: WalletViewProps) {
         open={creating()}
         onOpenChange={setCreating}
       >
+        <createForm.FormError />
         <createForm.AppField name="name">
           {(field) => <field.IdentifierField label="Name" convention="kebab" />}
         </createForm.AppField>
@@ -855,6 +847,7 @@ export function WalletView(props: WalletViewProps) {
         open={importingSecret()}
         onOpenChange={setImportingSecret}
       >
+        <secretForm.FormError />
         <secretForm.AppField name="name">
           {(field) => <field.IdentifierField label="Name" convention="kebab" />}
         </secretForm.AppField>
@@ -885,6 +878,7 @@ export function WalletView(props: WalletViewProps) {
           if (!open) setSendingFrom(undefined);
         }}
       >
+        <sendForm.FormError />
         <sendForm.AppField name="to">
           {(field) => (
             <field.TextField

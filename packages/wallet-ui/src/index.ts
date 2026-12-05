@@ -1,8 +1,10 @@
 export { mountAccountPicker, mountConnectDialog, registerWalletElements } from "./mount.tsx";
 export {
   WALLET_THEME_PRESETS,
-  buildWalletThemeCss,
   createWalletTheme,
+  type ResolvedWalletTheme,
+  type WalletAccent,
+  type WalletBase,
   type WalletRadiusPreset,
   type WalletThemeMode,
   type WalletThemePresetName,
