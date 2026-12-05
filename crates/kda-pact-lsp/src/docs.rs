@@ -1,91 +1,18 @@
-//! The reference's builtin documentation, and pages in its format for the
-//! REPL natives it lacks: one markdown page per native, with its syntax and
-//! an argument table that signature help reads.
+//! What the language server reads from the builtin documentation
+//! (`kda_pact_repl::docs`): the natives it documents, each page's syntax
+//! and the argument table signature help reads.
 
-include!(concat!(env!("OUT_DIR"), "/builtin_docs.rs"));
-
-/// The page a native is documented on. Operators are filed under words and
-/// some natives share a page (`builtinToNormalizedName`).
-fn page(native: &str) -> &str {
-  match native {
-    "!=" => "neq",
-    "&" => "bitwise-and",
-    "*" => "mult",
-    "+" => "add",
-    "-" => "sub",
-    "/" => "div",
-    "<" => "lt",
-    "<=" => "leq",
-    "=" => "eq",
-    ">" => "gt",
-    ">=" => "geq",
-    "^" => "pow",
-    "and?" => "and-q",
-    "not?" => "not-q",
-    "or?" => "or-q",
-    "|" => "bitwise-or",
-    "~" => "bitwise-reverse",
-    "begin-named-tx" => "begin-tx",
-    "continue-pact-rollback-yield" | "continue-pact-rollback-yield-object" | "continue-pact-with-rollback" => {
-      "continue-pact"
-    },
-    "enforce-pact-version-range" => "enforce-pact-version",
-    "env-set-gas" => "env-gas",
-    "expect-failure-match" => "expect-failure",
-    other => other,
-  }
-}
-
-fn entry(native: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
-  let page = page(native);
-  DOCS
-    .binary_search_by_key(&page, |&(name, ..)| name)
-    .ok()
-    .map(|i| &DOCS[i])
-}
-
-/// Every documentation page as `(name, category)`, sorted by name.
-pub(crate) fn pages() -> impl Iterator<Item = (&'static str, &'static str)> {
-  DOCS.iter().map(|&(name, category, _)| (name, category))
-}
-
-pub(crate) fn markdown(native: &str) -> Option<&'static str> {
-  entry(native).map(|e| e.2)
-}
-
-/// The native a page documents: the inverse of [`page`] for operators
-/// (`normalizedNameToBuiltin`).
-fn native_of(page: &'static str) -> &'static str {
-  match page {
-    "neq" => "!=",
-    "bitwise-and" => "&",
-    "mult" => "*",
-    "add" => "+",
-    "sub" => "-",
-    "div" => "/",
-    "lt" => "<",
-    "leq" => "<=",
-    "eq" => "=",
-    "gt" => ">",
-    "geq" => ">=",
-    "pow" => "^",
-    "and-q" => "and?",
-    "not-q" => "not?",
-    "or-q" => "or?",
-    "bitwise-or" => "|",
-    "bitwise-reverse" => "~",
-    other => other,
-  }
-}
+pub(crate) use kda_pact_repl::docs::markdown;
+use kda_pact_repl::docs::{native_of, page, pages};
 
 /// Every native documented as one all code sees, which includes the
 /// special forms (`if`, `with-capability`, ...) that are not builtins.
 pub(crate) fn core_natives() -> impl Iterator<Item = &'static str> {
-  DOCS.iter().filter(|e| e.1 != "Repl").map(|e| native_of(e.0))
+  pages().iter().filter(|e| e.1 != "Repl").map(|e| native_of(e.0))
 }
 
 pub(crate) fn is_core(name: &str) -> bool {
-  entry(name).is_some_and(|e| e.1 != "Repl" && native_of(e.0) == name)
+  page(name).is_some_and(|e| e.1 != "Repl" && native_of(e.0) == name)
 }
 
 /// The forms the page's "Basic syntax" section shows, such as
@@ -196,7 +123,7 @@ mod tests {
       .filter(|&n| n != "env-stackframe" && markdown(n).is_none())
       .collect();
     assert_eq!(missing, Vec::<&str>::new());
-    for (name, _) in pages() {
+    for &(name, ..) in pages() {
       let doc = markdown(native_of(name)).unwrap();
       assert!(doc.starts_with("## "), "{name}");
     }

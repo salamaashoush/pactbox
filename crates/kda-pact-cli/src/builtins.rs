@@ -25,7 +25,7 @@ pub(crate) fn print() {
 
 /// `pact doc NATIVE`: the native's documentation page.
 pub(crate) fn doc(name: &str) -> ExitCode {
-  let Some(page) = kda_pact_lsp::builtin_doc(name) else {
+  let Some(page) = kda_pact_repl::docs::markdown(name) else {
     eprintln!("pact: no documentation for `{name}`; `pact builtins` lists the natives");
     return ExitCode::from(2);
   };

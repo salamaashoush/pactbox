@@ -6,6 +6,7 @@
 mod chains;
 pub mod check;
 mod coverage;
+pub mod docs;
 pub mod files;
 mod host;
 pub mod natives;

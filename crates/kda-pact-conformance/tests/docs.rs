@@ -1,7 +1,8 @@
 //! The reference's `DocsTests` checks every native has a page under its
-//! `docs/builtins`. The language server embeds a copy of those pages
-//! (`kda-pact-lsp`, `docs/builtins`; its unit tests check every native has
-//! one); here the copy must be the reference's, page for page.
+//! `docs/builtins`. The REPL embeds a copy of those pages
+//! (`kda-pact-repl`, `docs/builtins`; the language server's unit tests
+//! check every native has one); here the copy must be the reference's, page
+//! for page.
 
 #[cfg(test)]
 mod tests {
@@ -29,7 +30,7 @@ mod tests {
     let Some(refs) = kda_pact_conformance::refs("builtin_docs_are_the_references") else {
       return;
     };
-    let ours = pages(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../kda-pact-lsp/docs/builtins"));
+    let ours = pages(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../kda-pact-repl/docs/builtins"));
     let theirs = pages(&refs.join("pact-5/docs/builtins"));
     assert_eq!(ours.keys().collect::<Vec<_>>(), theirs.keys().collect::<Vec<_>>());
     for (name, text) in &theirs {

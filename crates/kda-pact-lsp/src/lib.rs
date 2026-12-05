@@ -77,18 +77,6 @@ impl From<std::io::Error> for LspError {
   }
 }
 
-/// The reference's documentation page of the native `name`, in markdown.
-#[must_use]
-pub fn builtin_doc(name: &str) -> Option<&'static str> {
-  docs::markdown(name)
-}
-
-/// The reference's documentation pages as `(name, category)`, sorted by
-/// name. Operators are filed under words (`add` for `+`).
-pub fn builtin_pages() -> impl Iterator<Item = (&'static str, &'static str)> {
-  docs::pages()
-}
-
 /// Serves the client on standard input and output until it exits.
 ///
 /// # Errors

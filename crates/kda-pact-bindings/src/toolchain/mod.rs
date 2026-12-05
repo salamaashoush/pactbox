@@ -271,15 +271,16 @@ pub fn is_incomplete(code: &Js) -> Result<Js> {
 ///
 /// Non-string `name`.
 pub fn builtin_doc(name: &Js) -> Result<Js> {
-  Ok(Js::optional_string(kda_pact_lsp::builtin_doc(name.text("name")?)))
+  Ok(Js::optional_string(kda_pact_repl::docs::markdown(name.text("name")?)))
 }
 
 /// Every documentation page as `[name, category]` pairs.
 #[must_use]
 pub fn builtin_pages() -> Js {
   Js::Array(
-    kda_pact_lsp::builtin_pages()
-      .map(|(name, category)| Js::Array(vec![Js::String(name.to_owned()), Js::String(category.to_owned())]))
+    kda_pact_repl::docs::pages()
+      .iter()
+      .map(|&(name, category, _)| Js::Array(vec![Js::String(name.to_owned()), Js::String(category.to_owned())]))
       .collect(),
   )
 }
