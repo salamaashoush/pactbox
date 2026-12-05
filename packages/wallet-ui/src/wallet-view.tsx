@@ -17,10 +17,11 @@ import {
   useArcForm,
 } from "@barqjs/arc";
 import { Pane, PaneRow, PaneSection } from "@barqjs/arc-workbench";
-import { For, Show, createEffect, createSignal, onSettled } from "@barqjs/core";
+import { For, Show, createEffect, createSignal, onSettled, untrack } from "@barqjs/core";
 import { Check } from "@barqjs/lucide/icons/check";
 import { Copy } from "@barqjs/lucide/icons/copy";
 import { Download } from "@barqjs/lucide/icons/download";
+import { ExternalLink } from "@barqjs/lucide/icons/external-link";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { KeyRound } from "@barqjs/lucide/icons/key-round";
 import { Lock } from "@barqjs/lucide/icons/lock";
@@ -41,6 +42,15 @@ import {
 
 /** What the faucet gives a request, as Kadena's own wallet asks for. */
 export const FUND_AMOUNT = "20.0";
+
+/** What the Fund dialog asks the faucet for. */
+export interface WalletFundRequest {
+  readonly account: string;
+  /** The keys that guard a new account; empty for a `k:` account or one that exists. */
+  readonly keys: readonly string[];
+  readonly chain: number;
+  readonly amount: string;
+}
 
 export interface WalletTransferRequest {
   readonly from: string;
@@ -70,10 +80,15 @@ export interface WalletViewProps {
   /** The sum of balances as Pact adds decimals. */
   total: (values: readonly string[]) => Promise<string | null>;
   /**
-   * Funds `account` from the faucet on `chain`, a new account guarded by
-   * `key`; absent where the network has no faucet the host reaches.
+   * Funds an account from the faucet, through the Fund dialog; absent where
+   * the network has no faucet the host reaches.
    */
-  fund?: (account: string, key: string, chain: number) => Promise<void>;
+  fund?: (request: WalletFundRequest) => Promise<void>;
+  /** Whether the Fund dialog is open, for a host that opens it from elsewhere. */
+  fundOpen?: boolean;
+  onFundOpenChange?: (open: boolean) => void;
+  /** The network's block explorer, opened from the action row. */
+  explorer?: string;
   /**
    * Optional KDA transfer handler; when provided, enables the Send KDA dialog.
    */
@@ -155,7 +170,7 @@ export function WalletView(props: WalletViewProps) {
     new Map(),
   );
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set());
-  const [funding, setFunding] = createSignal<string | undefined>();
+  const [fundingOpen, setFundingOpen] = createSignal(false);
   const [showAllHistory, setShowAllHistory] = createSignal(false);
   const [unlocking, setUnlocking] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
@@ -453,22 +468,66 @@ export function WalletView(props: WalletViewProps) {
     await props.wallet.setTestnet(on);
   }
 
-  async function fund(row: Row, chain: number): Promise<void> {
-    if (props.fund === undefined) return;
-    setFunding(`${row.account}@${String(chain)}`);
-    try {
-      await props.fund(row.account, row.public, chain);
-      toast.success(
-        `${FUND_AMOUNT} KDA to ${row.name} on chain ${String(chain)}`,
-      );
-    } catch (error) {
-      toast.error(`Funding ${row.name} failed`, {
-        description: String(error).replace(/^Error: /, ""),
-      });
-    } finally {
-      setFunding(undefined);
-    }
+  const fundOpen = (): boolean => props.fundOpen ?? fundingOpen();
+  function setFundOpen(open: boolean): void {
+    setFundingOpen(open);
+    props.onFundOpenChange?.(open);
   }
+
+  const fundForm = useArcForm(() => ({
+    defaultValues: { account: "", key: "", chain: String(props.chain), amount: FUND_AMOUNT },
+    onSubmit: async ({ value, formApi }) => {
+      if (props.fund === undefined) return;
+      const account = value.account.trim();
+      const key = value.key.trim();
+      const amount = value.amount.trim();
+      const chain = Number(value.chain);
+      if (account === "") {
+        setServerErrors(formApi, { fields: { account: "Enter the account to fund." } });
+        return;
+      }
+      if (key !== "" && !/^[0-9a-fA-F]{64}$/.test(key)) {
+        setServerErrors(formApi, { fields: { key: "Enter a 64-character hex public key." } });
+        return;
+      }
+      if (!/^\d+(\.\d+)?$/.test(amount) || Number(amount) <= 0) {
+        setServerErrors(formApi, { fields: { amount: "Enter a positive KDA amount, such as 20.0." } });
+        return;
+      }
+      const known = rows().find((row) => row.account === account || row.name === account);
+      try {
+        await props.fund({
+          account: known?.account ?? account,
+          keys: key !== "" ? [key] : known === undefined ? [] : [known.public],
+          chain: Number.isFinite(chain) ? chain : props.chain,
+          amount,
+        });
+        toast.success(`${amount} KDA to ${known?.name ?? short(account)} on chain ${value.chain}`);
+        setFundOpen(false);
+      } catch (error) {
+        setServerErrors(formApi, { form: String(error).replace(/^Error: /, "") });
+      }
+    },
+  }));
+
+  function fillFund(row: Row | undefined, chain: number): void {
+    fundForm.setFieldValue("account", row?.account ?? "");
+    fundForm.setFieldValue("key", "");
+    fundForm.setFieldValue("chain", String(chain));
+    fundForm.setFieldValue("amount", FUND_AMOUNT);
+  }
+
+  function openFund(row: Row | undefined, chain: number): void {
+    fillFund(row, chain);
+    setFundOpen(true);
+  }
+
+  createEffect(
+    () => props.fundOpen === true,
+    (open, before) => {
+      if (open && before === false) fillFund(untrack(activeRow), untrack(() => props.chain));
+    },
+  );
 
   function copyAddress(account: string): void {
     void navigator.clipboard?.writeText(account).catch(() => {});
@@ -489,11 +548,11 @@ export function WalletView(props: WalletViewProps) {
   function fundButton(row: Row, chain: number) {
     return (
       <IconButton
-        label={`Fund ${row.name} with ${FUND_AMOUNT} KDA on chain ${String(chain)}`}
+        label={`Fund ${row.name} on chain ${String(chain)}`}
         size="xs"
         variant="ghost"
-        isDisabled={props.fund === undefined || funding() !== undefined}
-        onPress={() => void fund(row, chain)}
+        isDisabled={props.fund === undefined}
+        onPress={() => openFund(row, chain)}
       >
         <HandCoins />
       </IconButton>
@@ -655,7 +714,7 @@ export function WalletView(props: WalletViewProps) {
                   </>
                 }
                 actions={
-                  props.transfer === undefined && props.fund === undefined ? undefined : (
+                  props.transfer === undefined && props.fund === undefined && props.explorer === undefined ? undefined : (
                     <>
                       <Show when={props.transfer !== undefined}>
                         <Button size="xs" variant="outline" onPress={() => openSend(current())}>
@@ -664,16 +723,18 @@ export function WalletView(props: WalletViewProps) {
                         </Button>
                       </Show>
                       <Show when={props.fund !== undefined}>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          isPending={funding() === `${current().account}@${String(props.chain)}`}
-                          isDisabled={funding() !== undefined}
-                          onPress={() => void fund(current(), props.chain)}
-                        >
+                        <Button size="xs" variant="outline" onPress={() => openFund(current(), props.chain)}>
                           <HandCoins aria-hidden="true" />
-                          {`+${FUND_AMOUNT} KDA`}
+                          Fund
                         </Button>
+                      </Show>
+                      <Show when={props.explorer}>
+                        {(explorer: () => string) => (
+                          <Button size="xs" variant="outline" href={explorer()} target="_blank" rel="noreferrer">
+                            <ExternalLink aria-hidden="true" />
+                            Explorer
+                          </Button>
+                        )}
                       </Show>
                     </>
                   )
@@ -867,6 +928,47 @@ export function WalletView(props: WalletViewProps) {
             />
           )}
         </secretForm.AppField>
+      </FormDialog>
+      <FormDialog
+        form={fundForm}
+        heading="Fund an account"
+        description="The network's faucet sends KDA to any account on any chain; a new account is created guarded by its key."
+        submitLabel="Fund"
+        open={fundOpen()}
+        onOpenChange={setFundOpen}
+      >
+        <fundForm.FormError />
+        <fundForm.AppField name="account">
+          {(field) => (
+            <field.SuggestionField
+              label="Account"
+              placeholder="k:… or an account name"
+              suggestions={rows().map((row) => row.account)}
+            />
+          )}
+        </fundForm.AppField>
+        <fundForm.AppField name="key">
+          {(field) => (
+            <field.TextField
+              label="Public key"
+              description="Guards a new account. Left empty, a k: account's own key or the wallet's key for it."
+              placeholder="64 hex characters"
+            />
+          )}
+        </fundForm.AppField>
+        <Show when={props.chains.length > 1}>
+          <fundForm.AppField name="chain">
+            {(field) => (
+              <field.SelectField
+                label="Chain"
+                options={props.chains.map((c) => ({ value: String(c), label: `Chain ${String(c)}` }))}
+              />
+            )}
+          </fundForm.AppField>
+        </Show>
+        <fundForm.AppField name="amount">
+          {(field) => <field.TextField label="Amount (KDA)" placeholder={FUND_AMOUNT} />}
+        </fundForm.AppField>
       </FormDialog>
       <FormDialog
         form={sendForm}

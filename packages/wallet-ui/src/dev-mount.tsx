@@ -21,6 +21,9 @@ const view = (p: () => ThemedWalletViewProps) => (
     balances={p().balances}
     total={p().total}
     fund={p().fund}
+    fundOpen={p().fundOpen}
+    onFundOpenChange={p().onFundOpenChange}
+    explorer={p().explorer}
     transfer={p().transfer}
     version={p().version}
   />

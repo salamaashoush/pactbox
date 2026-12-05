@@ -12,6 +12,7 @@ export { inspectedOf } from "./values.ts";
 export {
   FUND_AMOUNT,
   WalletView,
+  type WalletFundRequest,
   type WalletTransferRequest,
   type WalletViewProps,
 } from "./wallet-view.tsx";
