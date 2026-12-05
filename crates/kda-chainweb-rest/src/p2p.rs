@@ -412,9 +412,10 @@ async fn hashes_body(req: Request) -> Result<Vec<PactHash>, Failure> {
 async fn insert(p2p: &P2p, cid: ChainId, text: &str) -> Result<Response, Failure> {
   let encoded =
     parse_transactions(text).ok_or_else(|| Failure::from(decode_failure("Error in $: parsing [Text] failed")))?;
+  let schemes = kda_chainweb_pact::sig_schemes(p2p.backend.version(), cid);
   let txs = encoded
     .iter()
-    .map(|t| Transaction::decode(t.as_bytes()))
+    .map(|t| Transaction::decode(t.as_bytes(), schemes))
     .collect::<Result<Vec<_>, _>>()
     .map_err(|e| Failure::from(refused(format!("DecodeException {e:?}"))))?;
   let b = Arc::clone(&p2p.backend);

@@ -1,11 +1,20 @@
 //! Building commands for a chain of a local network.
 
-use kda_pact_api::{Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, SigCapability, Signer, UserSig, Verifier};
-use kda_pact_crypto::{ed25519_sign, encode_base16};
+use kda_pact_api::{
+  Command, ContMsg, ExecMsg, PactRpc, Payload, PublicMeta, Scheme, SigCapability, Signer, UserSig, Verifier,
+};
+use kda_pact_crypto::{SlhDsaKeypair, ed25519_sign, encode_base16, encode_base64url};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::{DefPactId, PactValue, QualifiedName};
 
 use kda_chainweb_version::ChainId;
+
+/// The secret a signer signs a built command with.
+#[derive(Clone, Debug)]
+enum Secret {
+  Ed25519([u8; 32]),
+  SlhDsa(SlhDsaKeypair),
+}
 
 /// A command before it is addressed to a chain and hashed. Unless given,
 /// the sender is empty, the gas limit is 150,000 at 0.00000001 a unit,
@@ -14,7 +23,7 @@ use kda_chainweb_version::ChainId;
 #[derive(Clone, Debug)]
 pub struct Tx {
   rpc: PactRpc,
-  signers: Vec<(Signer, Option<[u8; 32]>)>,
+  signers: Vec<(Signer, Option<Secret>)>,
   verifiers: Option<Vec<Verifier>>,
   sender: String,
   gas_limit: u64,
@@ -98,7 +107,22 @@ impl Tx {
   pub fn signed_by(mut self, public_key: impl Into<String>, secret: [u8; 32], caps: Vec<SigCapability>) -> Self {
     self
       .signers
-      .push((ed25519_signer(public_key.into(), caps), Some(secret)));
+      .push((ed25519_signer(public_key.into(), caps), Some(Secret::Ed25519(secret))));
+    self
+  }
+
+  /// A signer that signs the command when it is built with
+  /// [`Tx::command`] with an SLH-DSA key, deterministically, under its
+  /// scheme: Chainweb's KIP-0041 signature over the command's hash.
+  #[must_use]
+  pub fn signed_by_slh_dsa(mut self, key: &SlhDsaKeypair, caps: Vec<SigCapability>) -> Self {
+    let signer = Signer {
+      scheme: Some(Scheme::SlhDsa(key.scheme())),
+      pub_key: key.public_key_hex(),
+      address: None,
+      clist: caps,
+    };
+    self.signers.push((signer, Some(Secret::SlhDsa(key.clone()))));
     self
   }
 
@@ -173,7 +197,10 @@ impl Tx {
       .signers
       .iter()
       .filter_map(|(_, secret)| secret.as_ref())
-      .map(|secret| UserSig::Ed25519(encode_base16(&ed25519_sign(secret, command.hash.as_bytes()))))
+      .map(|secret| match secret {
+        Secret::Ed25519(secret) => UserSig::Ed25519(encode_base16(&ed25519_sign(secret, command.hash.as_bytes()))),
+        Secret::SlhDsa(key) => UserSig::SlhDsa(encode_base64url(&key.sign_chainweb_deterministic(&command.hash))),
+      })
       .collect();
     command
   }

@@ -44,7 +44,7 @@ pub use install::{LocalFile, LocalPackage, SeededAccount, prelude};
 pub use kda_chainweb_mempool::{InsertError, Limits, Rejected};
 pub use kda_chainweb_pact::{ExecSettings, Fees, GasPurchaseFailure, LocalResult, Miner, MiningPolicy};
 pub use kda_chainweb_spv::{OutputProof, ProofError};
-pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
+pub use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion, ForkHeight};
 pub use lease::{Fork, Lease, Leased, Leases};
 pub use network::{Backend, BlockTime, Mining, Network, NetworkConfig, NetworkError, NetworkSnapshot};
 #[cfg(feature = "rest")]

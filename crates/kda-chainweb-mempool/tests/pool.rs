@@ -69,7 +69,7 @@ mod tests {
       };
       let mut command = Command::new(payload.to_json(), Vec::new());
       command.sigs = vec![UserSig::Ed25519("00".to_owned()); self.sigs];
-      let tx = Transaction::decode(command.to_json().as_bytes()).expect("decodes");
+      let tx = Transaction::decode(command.to_json().as_bytes(), kda_pact_api::SigSchemes::Classic).expect("decodes");
       assert_eq!(tx.hash(), command.hash);
       tx
     }

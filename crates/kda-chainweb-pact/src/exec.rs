@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use kda_chainweb_header::BlockHeader;
 use kda_chainweb_version::{ChainId, ChainwebVersion, Fork, Forks, InitialGasModel};
-use kda_pact_api::{Command, CommandResult, FailureReport, PactRpc, Payload, Verifier};
+use kda_pact_api::{Command, CommandResult, FailureReport, PactRpc, Payload, SigSchemes, Verifier};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::ExecutionMode;
 use kda_pact_num::Decimal;
@@ -26,14 +26,21 @@ use crate::miner::Miner;
 /// The forks whose flags each of Chainweb's code paths consults: a
 /// command's payload, buying and redeeming gas and the coinbase, and a
 /// genesis transaction.
-const PAYLOAD_FORKS: [Fork; 4] = [
+///
+/// chainweb-node's `post_quantum_2` guards only the payload and `/local`
+/// with `Chainweb33`, so before the fork its gas purchase, coinbase and
+/// genesis code would see `q:` and `x:` principals that chainweb-node 3.2.1
+/// does not. Every path is guarded here, which keeps the history before the
+/// fork what 3.2.1 made it.
+const PAYLOAD_FORKS: [Fork; 5] = [
   Fork::Chainweb228Pact,
   Fork::Chainweb230Pact,
   Fork::Chainweb231Pact,
   Fork::Chainweb32,
+  Fork::Chainweb33,
 ];
-const FEE_FORKS: [Fork; 1] = [Fork::Chainweb230Pact];
-const GENESIS_FORKS: [Fork; 2] = [Fork::Chainweb230Pact, Fork::Chainweb231Pact];
+const FEE_FORKS: [Fork; 2] = [Fork::Chainweb230Pact, Fork::Chainweb33];
+const GENESIS_FORKS: [Fork; 3] = [Fork::Chainweb230Pact, Fork::Chainweb231Pact, Fork::Chainweb33];
 
 /// Who pays for a command's gas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +182,20 @@ impl BlockEnv<'_> {
       .at(self.parent.height(), self.fork_number())
   }
 
+  /// The signature schemes the block's commands may use, by name.
+  #[must_use]
+  pub fn signature_schemes(&self) -> &'static [&'static str] {
+    self
+      .version
+      .signature_schemes_at(self.chain, self.height(), self.fork_number())
+  }
+
+  /// How the block's commands read ([`crate::validate::sig_schemes`]).
+  #[must_use]
+  pub fn sig_schemes(&self) -> SigSchemes {
+    crate::validate::sig_schemes(self.version, self.chain)
+  }
+
   /// The verifier plugins the block allows.
   #[must_use]
   pub fn verifier_plugins(&self) -> &'static [&'static str] {
@@ -192,6 +213,12 @@ impl BlockEnv<'_> {
       self.height(),
       self.fork_number(),
     )
+  }
+
+  /// `base` with the flags of every fork a command's payload consults.
+  #[must_use]
+  pub fn payload_flags(&self, base: Flags) -> Flags {
+    self.flags(base, &PAYLOAD_FORKS)
   }
 
   /// The chain data of a command in this block: its height, and the
@@ -221,14 +248,14 @@ impl BlockEnv<'_> {
     let meta = &payload.meta;
     let mut env = TxEnv::new(Hash(req_key.as_bytes().to_vec().into()));
     env.mode = mode;
-    env.flags = self.flags(settings.flags, &PAYLOAD_FORKS);
+    env.flags = self.payload_flags(settings.flags);
     env.namespace_policy = settings.namespace_policy.clone();
     env.gas_model = settings.gas_model;
     if settings.gas_model == GasModel::Table {
       env.gas_limit = Some(meta.gas_limit.saturating_mul(1000));
     }
     env.chain = self.chain_data(&meta.sender, meta.gas_limit, meta.gas_price.clone());
-    env.signers = payload.signers.iter().map(|s| apply::signer(s, env.flags)).collect();
+    env.signers = payload.signers.iter().map(|s| s.msg_sig(env.flags)).collect();
     for v in payload.verifiers.iter().flatten() {
       let Verifier { name, clist, .. } = v;
       let caps = env.verifiers.entry(name.as_str().into()).or_default();
@@ -430,7 +457,7 @@ pub fn apply_genesis(
     0,
     0,
   );
-  env.signers = payload.signers.iter().map(|s| apply::signer(s, env.flags)).collect();
+  env.signers = payload.signers.iter().map(|s| s.msg_sig(env.flags)).collect();
   machine.set_tx_env(env);
   let coin = |name: &str| QualCap {
     name: QualifiedName {

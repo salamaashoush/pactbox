@@ -340,11 +340,11 @@ fn template_key(config: &NetworkConfig) -> Option<[u8; 32]> {
   let (Backend::Memory, BlockTime::Interval(interval_micros)) = (&config.backend, config.block_time) else {
     return None;
   };
+  // The whole version, forks and rules included: two networks that differ
+  // only in a fork run differently from genesis.
   let desc = format!(
-    "{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
-    config.version.name,
-    config.version.code,
-    config.version.graph.name(),
+    "{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
+    config.version,
     config.genesis,
     interval_micros,
     config.spv_proof_window,
@@ -1060,9 +1060,10 @@ impl Network {
   /// why, or a block that cannot be mined.
   pub fn submit_batch(&mut self, cid: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, NetworkError> {
     self.chain_or_err(cid)?;
+    let schemes = kda_chainweb_pact::sig_schemes(&self.version, cid);
     let txs = commands
       .iter()
-      .map(Transaction::of_command)
+      .map(|c| Transaction::of_command(c, schemes))
       .collect::<Result<Vec<_>, _>>()
       .map_err(NetworkError::Unreadable)?;
     let now = self.now();
@@ -1105,7 +1106,8 @@ impl Network {
   /// An unknown chain, or a command that cannot be validated.
   pub fn local(&mut self, cid: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, NetworkError> {
     self.chain_or_err(cid)?;
-    let local = match LocalCommand::check(command, options) {
+    let schemes = kda_chainweb_pact::sig_schemes(&self.version, cid);
+    let local = match LocalCommand::check(command, options, schemes) {
       Ok(local) => local,
       Err(LocalRefusal::Invalid(e)) => return Err(NetworkError::Invalid(e)),
       Err(LocalRefusal::Metadata(failures)) => return Ok(LocalResult::MetadataFailure(failures)),

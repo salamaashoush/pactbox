@@ -380,7 +380,7 @@ impl Backend for NetworkBackend {
       let Some(snap) = v.chain(chain) else {
         return Err(Refused::Bad(format!("Unknown chain id: {chain}")));
       };
-      let local = match LocalCommand::check(command, options) {
+      let local = match LocalCommand::check(command, options, kda_chainweb_pact::sig_schemes(&v.version, chain)) {
         Ok(local) => local,
         Err(LocalRefusal::Invalid(e)) => return Err(Refused::Bad(e.to_string())),
         Err(LocalRefusal::Metadata(failures)) => return Ok(LocalResult::MetadataFailure(failures)),

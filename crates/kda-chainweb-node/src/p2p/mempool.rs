@@ -20,6 +20,7 @@ use kda_chainweb_mempool::{
 };
 use kda_chainweb_sync::{Dial, HostAddress, Method, NetworkId, NodeApi, PeerInfo, Peers, RestError, sync_peers};
 use kda_chainweb_version::ChainId;
+use kda_pact_api::SigSchemes;
 use kda_pact_crypto::PactHash;
 
 use super::{Draw, NodeSlot, P2pConfig, SlotState, now};
@@ -31,6 +32,7 @@ const TICK: Duration = Duration::from_secs(1);
 struct Remote<'a> {
   api: &'a mut NodeApi,
   chain: ChainId,
+  schemes: SigSchemes,
 }
 
 impl Remote<'_> {
@@ -67,7 +69,7 @@ impl MempoolPeer for Remote<'_> {
       .into_iter()
       .map(|r| match r {
         LookupResult::Missing => Ok(LookupResult::Missing),
-        LookupResult::Pending(t) => Transaction::decode(t.as_bytes())
+        LookupResult::Pending(t) => Transaction::decode(t.as_bytes(), self.schemes)
           .map(LookupResult::Pending)
           .map_err(|e| self.malformed("lookup", &e)),
       })
@@ -128,6 +130,7 @@ struct ChainSession {
 /// Mempool sync on one chain's network, on a thread of its own.
 pub(super) struct ChainSync<D> {
   chain: ChainId,
+  schemes: SigSchemes,
   sessions: usize,
   timeout: Duration,
   poll: Duration,
@@ -144,6 +147,7 @@ where
   pub(super) fn new(
     config: &P2pConfig,
     chain: ChainId,
+    schemes: SigSchemes,
     me: Option<PeerInfo>,
     peers: Peers,
     slot: NodeSlot,
@@ -151,6 +155,7 @@ where
   ) -> Self {
     Self {
       chain,
+      schemes,
       sessions: config.mempool_sessions,
       timeout: config.mempool_session_timeout,
       poll: config.mempool_poll,
@@ -197,7 +202,11 @@ where
           chain,
           slot: self.slot.clone(),
         };
-        let mut remote = Remote { api, chain };
+        let mut remote = Remote {
+          api,
+          chain,
+          schemes: self.schemes,
+        };
         if s.session.poll(&mut pool, &mut remote).is_ok() {
           s.next = Instant::now() + self.poll;
           kept.push(s);
@@ -236,7 +245,12 @@ where
           chain,
           slot: self.slot.clone(),
         };
-        Session::start(&mut pool, &mut Remote { api: &mut api, chain }).map(|(session, _)| session)
+        let mut remote = Remote {
+          api: &mut api,
+          chain,
+          schemes: self.schemes,
+        };
+        Session::start(&mut pool, &mut remote).map(|(session, _)| session)
       });
       open.insert(info.address.clone(), api);
       match started {

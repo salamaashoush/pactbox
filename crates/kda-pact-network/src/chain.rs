@@ -436,6 +436,13 @@ impl Chain {
     self.located.get(req_key).copied()
   }
 
+  /// `base` with the flags the network's forks set for a command's payload
+  /// in the block being built.
+  #[must_use]
+  pub fn payload_flags(&self, base: kda_pact_vm::Flags) -> kda_pact_vm::Flags {
+    block_env(&self.version, self.id, &self.blocks, self.reading).payload_flags(base)
+  }
+
   /// The chain data of a command in the block being built: the height
   /// after the parent's, and the parent's time and hash.
   #[must_use]
@@ -671,7 +678,7 @@ impl Chain {
       .transactions
       .transactions
       .iter()
-      .filter_map(|json| Transaction::decode(json).ok())
+      .filter_map(|json| Transaction::decode(json, kda_chainweb_pact::sig_schemes(&self.version, self.id)).ok())
       .collect();
     self.mempool.mark_validated(&sealed, creation_time);
   }

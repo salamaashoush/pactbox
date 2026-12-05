@@ -12,13 +12,18 @@ pub fn disabled_before(fork: Fork) -> &'static [Flag] {
     Fork::Chainweb230Pact => &[Flag::DisablePact52, Flag::DisablePact53, Flag::DisableReentrancyCheck],
     Fork::Chainweb231Pact => &[Flag::DisablePact54],
     Fork::Chainweb32 => &[Flag::DisablePact54Fix],
+    Fork::Chainweb33 => &[Flag::DisableSlhDsaSignatures],
     _ => &[],
   }
 }
 
+/// The opt-out flags of upstream changes that no Chainweb fork turns on
+/// yet: pact-5's time overflow checks (#12). Every code path sets them.
+const UNFORKED: &[Flag] = &[Flag::DisableSafeTime];
+
 /// `base` with the flags that turn off what those of `guarded` not yet in
 /// force introduced, for the block at `height` on `chain` whose parent is
-/// at `fork_number`.
+/// at `fork_number`, and the flags of changes no fork turns on.
 #[must_use]
 pub fn fork_flags(
   table: &Forks,
@@ -32,6 +37,7 @@ pub fn fork_flags(
     .iter()
     .filter(|&&f| !table.active(f, chain, height, fork_number))
     .flat_map(|&f| disabled_before(f))
+    .chain(UNFORKED)
     .fold(base, |flags, &flag| flags.with(flag))
 }
 
@@ -43,19 +49,28 @@ mod tests {
 
   use super::*;
 
+  /// Development has every released fork, so only the changes no
+  /// release has stay off: post-quantum signatures until `Chainweb33`, and
+  /// safe times, which no fork turns on.
   #[test]
-  fn development_disables_nothing() {
-    let v = ChainwebVersion::development();
+  fn development_disables_only_unreleased_changes() {
     let all = [
       Fork::Chainweb228Pact,
       Fork::Chainweb230Pact,
       Fork::Chainweb231Pact,
       Fork::Chainweb32,
+      Fork::Chainweb33,
     ];
+    let unreleased = Flags::default()
+      .with(Flag::DisableSafeTime)
+      .with(Flag::DisableSlhDsaSignatures);
+    let v = ChainwebVersion::development();
+    let pq = ChainwebVersion::development().with_chainweb33(ForkHeight::Genesis);
     for chain in v.graph.chains() {
+      assert_eq!(fork_flags(&v.forks, Flags::default(), &all, chain, 0, 0), unreleased);
       assert_eq!(
-        fork_flags(&v.forks, Flags::default(), &all, chain, 0, 0),
-        Flags::default()
+        fork_flags(&pq.forks, Flags::default(), &all, chain, 0, 0),
+        Flags::default().with(Flag::DisableSafeTime)
       );
     }
   }
@@ -82,6 +97,6 @@ mod tests {
       assert!(before.has(flag), "{}", flag.name());
     }
     let after = fork_flags(&forks, Flags::default(), &guarded, ChainId(1), 10, 1);
-    assert_eq!(after, Flags::default());
+    assert_eq!(after, Flags::default().with(Flag::DisableSafeTime));
   }
 }

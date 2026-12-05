@@ -588,7 +588,7 @@ impl Node {
   /// A command that cannot be validated, or the node failing.
   pub fn local(&self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Local> {
     let started = Instant::now();
-    let local = match LocalCommand::check(command, options) {
+    let local = match LocalCommand::check(command, options, kda_chainweb_pact::sig_schemes(&self.version, chain)) {
       Ok(local) => local,
       Err(LocalRefusal::Invalid(e)) => return Err(Local::Invalid(e)),
       Err(LocalRefusal::Metadata(failures)) => return Ok(LocalResult::MetadataFailure(failures)),

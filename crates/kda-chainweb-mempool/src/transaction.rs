@@ -4,7 +4,7 @@
 use std::fmt;
 
 use kda_chainweb_pact::MAX_TTL;
-use kda_pact_api::{Command, Payload};
+use kda_pact_api::{Command, Payload, SigSchemes};
 use kda_pact_crypto::PactHash;
 use kda_pact_num::{Decimal, Integer};
 
@@ -33,13 +33,14 @@ impl fmt::Display for Unreadable {
 impl std::error::Error for Unreadable {}
 
 impl Transaction {
-  /// A command sent to `/send`, its payload decoded.
+  /// A command sent to `/send`, its payload decoded as the chain reads
+  /// commands (`kda_chainweb_pact::sig_schemes`).
   ///
   /// # Errors
   ///
   /// A payload that does not decode.
-  pub fn of_command(command: &Command) -> Result<Self, Unreadable> {
-    let payload = Payload::from_json(&command.cmd).map_err(|e| Unreadable(e.to_string()))?;
+  pub fn of_command(command: &Command, schemes: SigSchemes) -> Result<Self, Unreadable> {
+    let payload = Payload::from_json_with(&command.cmd, schemes).map_err(|e| Unreadable(e.to_string()))?;
     Ok(Self::new(command.clone(), payload))
   }
 
@@ -68,9 +69,9 @@ impl Transaction {
   /// # Errors
   ///
   /// The decoder's error for the command or its payload.
-  pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+  pub fn decode(bytes: &[u8], schemes: SigSchemes) -> Result<Self, String> {
     let command = Command::from_json(bytes).map_err(|e| e.to_string())?;
-    let payload = Payload::from_json(&command.cmd).map_err(|e| e.to_string())?;
+    let payload = Payload::from_json_with(&command.cmd, schemes).map_err(|e| e.to_string())?;
     Ok(Self::new(command, payload))
   }
 

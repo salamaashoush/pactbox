@@ -45,11 +45,12 @@ pub enum Fork {
   Chainweb231Pact,
   Chainweb31,
   Chainweb32,
+  Chainweb33,
   MigratePlatformShare,
 }
 
 impl Fork {
-  pub const ALL: [Self; 37] = [
+  pub const ALL: [Self; 38] = [
     Self::SlowEpoch,
     Self::Vuln797Fix,
     Self::CoinV2,
@@ -86,6 +87,7 @@ impl Fork {
     Self::Chainweb231Pact,
     Self::Chainweb31,
     Self::Chainweb32,
+    Self::Chainweb33,
     Self::MigratePlatformShare,
   ];
 
@@ -129,15 +131,55 @@ impl Fork {
       Self::Chainweb231Pact => "chainweb231Pact",
       Self::Chainweb31 => "Chainweb31",
       Self::Chainweb32 => "Chainweb32",
+      Self::Chainweb33 => "Chainweb33",
       Self::MigratePlatformShare => "migratePlatformShare",
     }
   }
 
   /// Chainweb checks this fork against the network's fork number rather
-  /// than the block height.
+  /// than the block height (`checkFork'`): the forks added since fork
+  /// voting began. Every fork is listed, so a new one has to say which.
   #[must_use]
   pub fn by_fork_number(self) -> bool {
-    self == Self::Chainweb32
+    match self {
+      Self::Chainweb32 | Self::Chainweb33 => true,
+      Self::SlowEpoch
+      | Self::Vuln797Fix
+      | Self::CoinV2
+      | Self::PactBackCompatV16
+      | Self::ModuleNameFix
+      | Self::SkipTxTimingValidation
+      | Self::OldTargetGuard
+      | Self::SkipFeatureFlagValidation
+      | Self::ModuleNameFix2
+      | Self::OldDaGuard
+      | Self::PactEvents
+      | Self::SpvBridge
+      | Self::Pact4Coin3
+      | Self::EnforceKeysetFormats
+      | Self::Pact42
+      | Self::CheckTxHash
+      | Self::Chainweb213Pact
+      | Self::Chainweb214Pact
+      | Self::Chainweb215Pact
+      | Self::Pact44NewTrans
+      | Self::Chainweb216Pact
+      | Self::Chainweb217Pact
+      | Self::Chainweb218Pact
+      | Self::Chainweb219Pact
+      | Self::Chainweb220Pact
+      | Self::Chainweb221Pact
+      | Self::Chainweb222Pact
+      | Self::Chainweb223Pact
+      | Self::Chainweb224Pact
+      | Self::Chainweb225Pact
+      | Self::Pact5
+      | Self::Chainweb228Pact
+      | Self::Chainweb230Pact
+      | Self::Chainweb231Pact
+      | Self::Chainweb31
+      | Self::MigratePlatformShare => false,
+    }
   }
 }
 
@@ -217,6 +259,13 @@ impl<T> OnChains<T> {
 pub struct Forks(BTreeMap<Fork, OnChains<ForkHeight>>);
 
 impl Forks {
+  /// The table with `fork` activating at `at` on every chain.
+  #[must_use]
+  pub fn with(mut self, fork: Fork, at: ForkHeight) -> Self {
+    self.0.insert(fork, OnChains::All(at));
+    self
+  }
+
   #[must_use]
   pub fn new(forks: impl IntoIterator<Item = (Fork, OnChains<ForkHeight>)>) -> Self {
     Self(forks.into_iter().collect())
@@ -288,6 +337,16 @@ mod tests {
     assert!(!forks.active(Fork::Chainweb32, ChainId(0), u64::MAX, 0));
     assert!(forks.active(Fork::Chainweb32, ChainId(0), 0, 1));
     assert!(!forks.active(Fork::Pact5, ChainId(0), u64::MAX, u32::MAX));
+  }
+
+  #[test]
+  fn forks_since_voting_activate_by_fork_number() {
+    let by_number: Vec<Fork> = Fork::ALL.into_iter().filter(|f| f.by_fork_number()).collect();
+    assert_eq!(by_number, [Fork::Chainweb32, Fork::Chainweb33]);
+    let forks = Forks::new([(Fork::Chainweb33, OnChains::All(ForkHeight::Number(2)))]);
+    assert!(!forks.active(Fork::Chainweb33, ChainId(0), u64::MAX, 1));
+    assert!(forks.active(Fork::Chainweb33, ChainId(0), 0, 2));
+    assert_eq!(Fork::Chainweb33.name(), "Chainweb33");
   }
 
   #[test]

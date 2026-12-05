@@ -18,8 +18,9 @@ pub use chain::ChainId;
 pub use fork::{Fork, ForkHeight, Forks, OnChains};
 pub use graph::{ChainGraph, GraphError};
 pub use version::{
-  ChainwebVersion, Cheats, GasFeeQuirk, Genesis, HashTarget, InitialGasModel, MAX_TARGET, Rule, ScheduledUpgrade,
-  Upgrade, UpgradeAt, VOTE_COUNTING_LENGTH, VOTE_STEP, max_target_div, target_from_hex,
+  CLASSIC_SCHEMES, ChainwebVersion, Cheats, ED25519_SCHEMES, GasFeeQuirk, Genesis, HashTarget, InitialGasModel,
+  MAX_TARGET, POST_QUANTUM_SCHEMES, Rule, ScheduledUpgrade, Upgrade, UpgradeAt, VOTE_COUNTING_LENGTH, VOTE_STEP,
+  max_target_div, target_from_hex,
 };
 pub use versions::{
   DEV_OPERATOR, DEVELOPMENT_TARGET, DevOperator, Faucet, Funding, SpvProofs, TESTNET06_FAUCET, XCHAIN_GAS_LIMIT,

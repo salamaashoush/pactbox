@@ -9,13 +9,25 @@ use crate::chain::ChainId;
 use crate::fork::{Fork, ForkHeight, Forks, OnChains};
 use crate::graph::ChainGraph;
 use crate::version::{
-  ChainwebVersion, Cheats, GasFeeQuirk, Genesis, InitialGasModel, MAX_TARGET, Rule, ScheduledUpgrade, Upgrade,
-  UpgradeAt, graph_at, max_target_div, target_from_hex,
+  CLASSIC_SCHEMES, ChainwebVersion, Cheats, ED25519_SCHEMES, GasFeeQuirk, Genesis, InitialGasModel, MAX_TARGET,
+  POST_QUANTUM_SCHEMES, Rule, ScheduledUpgrade, Upgrade, UpgradeAt, graph_at, max_target_div, target_from_hex,
 };
 
 /// Every verifier plugin Chainweb has.
 const ALL_PLUGINS: &[&str] = &["hyperlane_v3_message", "allow", "signed_list"];
 const HYPERLANE: &[&str] = &["hyperlane_v3_message"];
+
+/// The signature schemes of a network whose `chainweb221Pact` fork
+/// activated at `chainweb221`, and whose `Chainweb33` is at `chainweb33`.
+fn signature_schemes(chainweb221: u64, chainweb33: ForkHeight) -> OnChains<Rule<&'static [&'static str]>> {
+  OnChains::All(Rule {
+    above: vec![
+      (chainweb33, POST_QUANTUM_SCHEMES),
+      (ForkHeight::Height(chainweb221), CLASSIC_SCHEMES),
+    ],
+    bottom: ED25519_SCHEMES,
+  })
+}
 
 /// 2019-07-17T18:28:37.613832Z.
 const TESTNET_GENESIS_TIME: i64 = 1_563_388_117_613_832;
@@ -366,14 +378,18 @@ fn mainnet_forks() -> Forks {
     (Fork::MigratePlatformShare, Height(6_335_858)),
     (Fork::Chainweb31, Height(6_510_742)),
     (Fork::Chainweb32, Number(1)),
+    (Fork::Chainweb33, ForkHeight::Never),
   ]));
   Forks::new(forks)
 }
 
 impl ChainwebVersion {
   /// Chainweb's `development` network: twenty chains, every fork at
-  /// genesis except `migratePlatformShare`, which never activates, and no
-  /// upgrade transactions.
+  /// genesis except `migratePlatformShare` and `Chainweb33`, which never
+  /// activate, and no upgrade transactions. chainweb-node's
+  /// `post_quantum_2` branch puts `Chainweb33` at genesis here; this
+  /// network stays chainweb-node 3.2.1's, and
+  /// [`ChainwebVersion::with_chainweb33`] turns the fork on.
   #[must_use]
   pub fn development() -> Self {
     Self {
@@ -383,7 +399,7 @@ impl ChainwebVersion {
       earlier_graphs: Vec::new(),
       forks: Forks::new(Fork::ALL.into_iter().map(|fork| {
         let height = match fork {
-          Fork::MigratePlatformShare => ForkHeight::Never,
+          Fork::MigratePlatformShare | Fork::Chainweb33 => ForkHeight::Never,
           _ => ForkHeight::Genesis,
         };
         (fork, OnChains::All(height))
@@ -399,8 +415,15 @@ impl ChainwebVersion {
       upgrades: Vec::new(),
       max_block_gas_limit: Rule::always(None),
       spv_proof_root_valid_window: Rule::always(None),
-      initial_gas_model: Rule::always(InitialGasModel::Post32),
+      initial_gas_model: Rule {
+        above: vec![(ForkHeight::Never, InitialGasModel::Post33)],
+        bottom: InitialGasModel::Post32,
+      },
       verifier_plugins: Rule::always(ALL_PLUGINS),
+      signature_schemes: OnChains::All(Rule {
+        above: vec![(ForkHeight::Never, POST_QUANTUM_SCHEMES)],
+        bottom: CLASSIC_SCHEMES,
+      }),
       gas_fee_quirks: Vec::new(),
       cheats: Cheats {
         disable_pow: true,
@@ -456,6 +479,7 @@ impl ChainwebVersion {
       spv_proof_root_valid_window: spv.window,
       initial_gas_model: Rule {
         above: vec![
+          (ForkHeight::Never, InitialGasModel::Post33),
           (Number(1), InitialGasModel::Post32),
           (Height(6_510_743), InitialGasModel::Post31),
         ],
@@ -465,6 +489,7 @@ impl ChainwebVersion {
         above: vec![(Height(4_577_530), HYPERLANE)],
         bottom: &[],
       },
+      signature_schemes: signature_schemes(4_177_889, ForkHeight::Never),
       gas_fee_quirks: gas_fee_quirks(&[
         (0, 4_585_419, 67_618),
         (0, 4_585_422, 67_754),
@@ -532,6 +557,7 @@ impl ChainwebVersion {
       (Fork::Chainweb231Pact, Height(5_783_985)),
       (Fork::Chainweb31, Never),
       (Fork::Chainweb32, Never),
+      (Fork::Chainweb33, Never),
       (Fork::MigratePlatformShare, Never),
     ]));
     let mut upgrades = vec![coin_v2_per_chain()];
@@ -563,6 +589,7 @@ impl ChainwebVersion {
       spv_proof_root_valid_window: spv.window,
       initial_gas_model: Rule {
         above: vec![
+          (Never, InitialGasModel::Post33),
           (Never, InitialGasModel::Post32),
           (Height(5_783_986), InitialGasModel::Post31),
         ],
@@ -572,6 +599,7 @@ impl ChainwebVersion {
         above: vec![(Height(4_100_681), HYPERLANE)],
         bottom: &[],
       },
+      signature_schemes: signature_schemes(3_702_250, Never),
       gas_fee_quirks: gas_fee_quirks(&[(1, 4_104_500, 66_239), (2, 4_108_311, 65_130)]),
       cheats: Cheats {
         disable_pow: false,
@@ -629,6 +657,7 @@ impl ChainwebVersion {
       (Fork::Chainweb231Pact, Height(690)),
       (Fork::Chainweb31, Height(700)),
       (Fork::Chainweb32, Number(1)),
+      (Fork::Chainweb33, Never),
       (Fork::MigratePlatformShare, Never),
     ]));
     let mut upgrades = vec![ScheduledUpgrade {
@@ -655,13 +684,17 @@ impl ChainwebVersion {
       max_block_gas_limit: Rule::always(Some(180_000)),
       spv_proof_root_valid_window: Rule::always(None),
       initial_gas_model: Rule {
-        above: vec![(Number(1), InitialGasModel::Post32)],
+        above: vec![(Never, InitialGasModel::Post33), (Number(1), InitialGasModel::Post32)],
         bottom: InitialGasModel::Post31,
       },
       verifier_plugins: Rule {
         above: vec![(Height(600), HYPERLANE)],
         bottom: &[],
       },
+      signature_schemes: OnChains::All(Rule {
+        above: vec![(Never, POST_QUANTUM_SCHEMES)],
+        bottom: CLASSIC_SCHEMES,
+      }),
       gas_fee_quirks: Vec::new(),
       cheats: Cheats {
         disable_pow: false,
@@ -719,6 +752,7 @@ impl ChainwebVersion {
       (Fork::MigratePlatformShare, Height(700)),
       (Fork::Chainweb31, Height(710)),
       (Fork::Chainweb32, ForkHeight::Genesis),
+      (Fork::Chainweb33, Never),
     ]));
     let mut upgrades = vec![ScheduledUpgrade {
       at: UpgradeAt::Fork(Fork::CoinV2),
@@ -748,13 +782,18 @@ impl ChainwebVersion {
       max_block_gas_limit: Rule::always(Some(180_000)),
       spv_proof_root_valid_window: Rule::always(None),
       initial_gas_model: Rule {
-        above: vec![(Never, InitialGasModel::Post32), (Height(691), InitialGasModel::Post31)],
+        above: vec![
+          (Never, InitialGasModel::Post33),
+          (Never, InitialGasModel::Post32),
+          (Height(691), InitialGasModel::Post31),
+        ],
         bottom: InitialGasModel::Pre31,
       },
       verifier_plugins: Rule {
         above: vec![(Height(600), ALL_PLUGINS)],
         bottom: &[],
       },
+      signature_schemes: signature_schemes(580, Never),
       gas_fee_quirks: Vec::new(),
       cheats: Cheats {
         disable_pow: false,
@@ -798,20 +837,66 @@ mod tests {
   use super::*;
 
   #[test]
-  fn development_has_every_fork_at_genesis_but_the_platform_share_migration() {
+  fn development_has_every_fork_at_genesis_but_the_platform_share_migration_and_chainweb33() {
     let v = ChainwebVersion::development();
+    let never = [Fork::MigratePlatformShare, Fork::Chainweb33];
     for chain in (0..20).map(ChainId) {
       for fork in Fork::ALL {
-        let expected = if fork == Fork::MigratePlatformShare {
+        let expected = if never.contains(&fork) {
           ForkHeight::Never
         } else {
           ForkHeight::Genesis
         };
         assert_eq!(v.forks.height(fork, chain), expected, "{} on {chain}", fork.name());
-        assert_eq!(v.forks.active(fork, chain, 0, 0), fork != Fork::MigratePlatformShare);
+        assert_eq!(v.forks.active(fork, chain, 0, 0), !never.contains(&fork));
       }
       assert_eq!(v.upgrade_at(chain, 0), None);
     }
+  }
+
+  /// `Chainweb33` is a fork-number fork, never in force on a network this
+  /// repository ships, so their gas model and signature schemes are what
+  /// chainweb-node 3.2.1 has at every height and fork number.
+  #[test]
+  fn chainweb33_is_off_everywhere_until_turned_on() {
+    for v in [
+      ChainwebVersion::development(),
+      ChainwebVersion::mainnet01(),
+      ChainwebVersion::testnet04(),
+      ChainwebVersion::testnet06(),
+      ChainwebVersion::recap_development(),
+    ] {
+      for chain in v.graph.chains() {
+        assert_eq!(v.forks.height(Fork::Chainweb33, chain), ForkHeight::Never, "{}", v.name);
+        for (height, number) in [(0, 0), (u64::MAX, 1), (u64::MAX, u32::MAX)] {
+          assert!(!v.forks.active(Fork::Chainweb33, chain, height, number));
+          assert_ne!(
+            *v.initial_gas_model.at(height, number),
+            InitialGasModel::Post33,
+            "{}",
+            v.name
+          );
+          assert!(v.signature_schemes_at(chain, height, number).len() <= 2, "{}", v.name);
+        }
+      }
+    }
+    let d = ChainwebVersion::development();
+    assert_eq!(*d.initial_gas_model.at(0, 0), InitialGasModel::Post32);
+    assert_eq!(d.signature_schemes_at(ChainId(0), 0, 0), CLASSIC_SCHEMES);
+    let pq = ChainwebVersion::development().with_chainweb33(ForkHeight::Genesis);
+    assert!(pq.forks.active(Fork::Chainweb33, ChainId(3), 0, 0));
+    assert_eq!(*pq.initial_gas_model.at(0, 0), InitialGasModel::Post33);
+    assert_eq!(pq.signature_schemes_at(ChainId(3), 0, 0), POST_QUANTUM_SCHEMES);
+    let m = ChainwebVersion::mainnet01();
+    assert_eq!(m.signature_schemes_at(ChainId(0), 4_177_888, 0), ED25519_SCHEMES);
+    assert_eq!(m.signature_schemes_at(ChainId(0), 4_177_889, 1), CLASSIC_SCHEMES);
+    let m = m.with_chainweb33(ForkHeight::Number(2));
+    assert!(!m.forks.active(Fork::Chainweb33, ChainId(0), u64::MAX, 1));
+    assert!(m.forks.active(Fork::Chainweb33, ChainId(0), 0, 2));
+    assert_eq!(*m.initial_gas_model.at(7_000_000, 1), InitialGasModel::Post32);
+    assert_eq!(*m.initial_gas_model.at(7_000_000, 2), InitialGasModel::Post33);
+    assert_eq!(m.signature_schemes_at(ChainId(0), 7_000_000, 1), CLASSIC_SCHEMES);
+    assert_eq!(m.signature_schemes_at(ChainId(0), 7_000_000, 2), POST_QUANTUM_SCHEMES);
   }
 
   #[test]

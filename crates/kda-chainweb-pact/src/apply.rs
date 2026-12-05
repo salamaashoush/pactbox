@@ -11,12 +11,12 @@ use kda_pact_api::{
   CommandResult, ErrorInfo, OnChainError, PactEvent, PactResult, PactRpc, PublicMeta, RequestKey, Scheme,
   SigCapability, Signer, Verifier,
 };
-use kda_pact_crypto::PactHash;
+use kda_pact_crypto::{PactHash, SlhDsa};
 use kda_pact_db::{ExecutionMode, TxLog, hash_tx_logs};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_syntax::ast::{Item, SourceFile};
 use kda_pact_syntax::{Entry, parse};
-use kda_pact_value::{Field, Hash, ModuleName, Object, PactValue, QualifiedName, Text};
+use kda_pact_value::{Field, Hash, ModuleName, Object, PactValue, QualifiedName};
 use kda_pact_vm::state::QualCap;
 use kda_pact_vm::{Flag, Flags, GasModel, Machine, NamespacePolicy, PactError, TxEnv, TxResult};
 
@@ -82,7 +82,7 @@ pub(crate) fn initial_gas(model: InitialGasModel, sizes: CommandSizes, signers: 
   let counted = match model {
     InitialGasModel::Pre31 => sizes.payload.saturating_sub(sizes.proof),
     InitialGasModel::Post31 => sizes.payload,
-    InitialGasModel::Post32 => sizes.payload.saturating_add(sizes.signatures),
+    InitialGasModel::Post32 | InitialGasModel::Post33 => sizes.payload.saturating_add(sizes.signatures),
   };
   let n = Integer::from(i64::try_from(counted).unwrap_or(i64::MAX));
   let denominator = Integer::from(51_200).pow(7);
@@ -93,17 +93,24 @@ pub(crate) fn initial_gas(model: InitialGasModel, sizes: CommandSizes, signers: 
     .and_then(|q| q.to_i64())
     .and_then(|q| u64::try_from(q).ok())
     .unwrap_or(u64::MAX);
-  let sigs: u64 = match model {
-    InitialGasModel::Pre31 | InitialGasModel::Post31 => 0,
-    InitialGasModel::Post32 => signers
-      .iter()
-      .map(|s| match s.scheme.unwrap_or(Scheme::Ed25519) {
-        Scheme::Ed25519 => 21,
-        Scheme::WebAuthn => 526,
-      })
-      .sum(),
-  };
+  let sigs = signers.iter().fold(0u64, |total, s| {
+    total.saturating_add(signature_cost(model, s.scheme.unwrap_or(Scheme::Ed25519)))
+  });
   size_cost.saturating_add(sigs)
+}
+
+/// A signature's gas in `model`. A scheme a model does not price costs
+/// the most gas there is (`absoluteGasLimit`), so its command cannot run.
+fn signature_cost(model: InitialGasModel, scheme: Scheme) -> u64 {
+  match (model, scheme) {
+    (InitialGasModel::Pre31 | InitialGasModel::Post31, _) => 0,
+    (InitialGasModel::Post32 | InitialGasModel::Post33, Scheme::Ed25519) => 21,
+    (InitialGasModel::Post32 | InitialGasModel::Post33, Scheme::WebAuthn) => 526,
+    (InitialGasModel::Post33, Scheme::SlhDsa(SlhDsa::Sha128s)) => 816,
+    (InitialGasModel::Post33, Scheme::SlhDsa(SlhDsa::Sha192s)) => 1_584,
+    (InitialGasModel::Post33, Scheme::SlhDsa(SlhDsa::Sha256s)) => 3_992,
+    (InitialGasModel::Post32, Scheme::SlhDsa(_)) => u64::MAX,
+  }
 }
 
 /// `gasSupplyOf`: gas at a price, rounded half to even to twelve places.
@@ -153,24 +160,6 @@ fn suffixed(req_key: PactHash, suffix: &[u8]) -> Hash {
 /// fork, before those the version's forks add.
 pub(crate) fn fee_flags() -> Flags {
   Flags::default().with(Flag::DisableRuntimeRtc)
-}
-
-/// A signer's key and the capabilities it signed for; a later signer with
-/// the same key replaces an earlier one. Before the Pact 5.4 fixes
-/// (`DisablePact54Fix`) a signer with an address signed as the address.
-pub(crate) fn signer(s: &Signer, flags: Flags) -> (Text, Vec<QualCap>) {
-  let mut caps: Vec<QualCap> = Vec::with_capacity(s.clist.len());
-  for c in &s.clist {
-    let cap = qual_cap(c);
-    if !caps.contains(&cap) {
-      caps.push(cap);
-    }
-  }
-  let key = match &s.address {
-    Some(address) if flags.has(Flag::DisablePact54Fix) => address.as_str(),
-    _ => s.pub_key.as_str(),
-  };
-  (key.into(), caps)
 }
 
 pub(crate) fn qual_cap(c: &SigCapability) -> QualCap {
@@ -237,7 +226,7 @@ pub(crate) fn buy_gas(machine: &mut Machine, env: TxEnv, paying: &Paying<'_>) ->
     .signers
     .iter()
     .map(|s| {
-      let (key, mut caps) = signer(s, paying.fee_flags);
+      let (key, mut caps) = s.msg_sig(paying.fee_flags);
       if caps.contains(&coin_cap("GAS", Vec::new())) {
         caps.insert(0, coin_cap("DEBIT", vec![PactValue::String(sender.as_str().into())]));
       }
@@ -358,7 +347,7 @@ pub(crate) fn apply_cmd(
   let mut redeem_env = TxEnv::new(suffixed(rk, b"-redeemgas"));
   redeem_env.mode = machine.tx_env().mode;
   redeem_env.chain = machine.tx_env().chain.clone();
-  redeem_env.signers = paying.signers.iter().map(|s| signer(s, paying.fee_flags)).collect();
+  redeem_env.signers = paying.signers.iter().map(|s| s.msg_sig(paying.fee_flags)).collect();
   redeem_env.data = object(vec![
     ("fee", PactValue::Decimal(gas_supply(used, price))),
     ("miner-keyset", paying.miner.keyset()),
@@ -567,6 +556,57 @@ mod tests {
     assert_eq!(initial_gas(InitialGasModel::Pre31, sizes, one), 4);
     assert_eq!(initial_gas(InitialGasModel::Post31, sizes, one), 5);
     assert_eq!(initial_gas(InitialGasModel::Post32, sizes, one), 27);
+    assert_eq!(initial_gas(InitialGasModel::Post33, sizes, one), 27);
+  }
+
+  /// `post33GasModel`: `post32GasModel` with a price for each SLH-DSA
+  /// scheme; `post32GasModel` charges a scheme it has no price for the
+  /// most gas there is.
+  #[test]
+  fn post33_prices_each_signature_scheme() {
+    let with = |scheme| Signer {
+      scheme: Some(scheme),
+      pub_key: String::new(),
+      address: None,
+      clist: Vec::new(),
+    };
+    let none = CommandSizes::default();
+    let cases = [
+      (Scheme::Ed25519, 21, 21),
+      (Scheme::WebAuthn, 526, 526),
+      (Scheme::SlhDsa(SlhDsa::Sha128s), 816, u64::MAX),
+      (Scheme::SlhDsa(SlhDsa::Sha192s), 1_584, u64::MAX),
+      (Scheme::SlhDsa(SlhDsa::Sha256s), 3_992, u64::MAX),
+    ];
+    for (scheme, post33, post32) in cases {
+      let one = [with(scheme)];
+      assert_eq!(
+        initial_gas(InitialGasModel::Post33, none, &one),
+        post33,
+        "{}",
+        scheme.name()
+      );
+      assert_eq!(
+        initial_gas(InitialGasModel::Post32, none, &one),
+        post32,
+        "{}",
+        scheme.name()
+      );
+      assert_eq!(initial_gas(InitialGasModel::Post31, none, &one), 0);
+    }
+    let mixed = [
+      with(Scheme::Ed25519),
+      with(Scheme::SlhDsa(SlhDsa::Sha128s)),
+      with(Scheme::SlhDsa(SlhDsa::Sha256s)),
+    ];
+    assert_eq!(initial_gas(InitialGasModel::Post33, none, &mixed), 21 + 816 + 3_992);
+    let sizes = CommandSizes {
+      payload: 450,
+      proof: 0,
+      signatures: 10_485,
+    };
+    // A 128s signature's JSON is 10,485 bytes, priced like the payload.
+    assert_eq!(initial_gas(InitialGasModel::Post33, sizes, &mixed[1..2]), 816 + 110);
   }
 
   #[test]
@@ -577,8 +617,25 @@ mod tests {
       address: Some("address".to_owned()),
       clist: Vec::new(),
     };
-    assert_eq!(&*signer(&s, Flags::default()).0, "key");
-    assert_eq!(&*signer(&s, Flags::default().with(Flag::DisablePact54Fix)).0, "address");
+    assert_eq!(&*s.msg_sig(Flags::default()).0, "key");
+    assert_eq!(&*s.msg_sig(Flags::default().with(Flag::DisablePact54Fix)).0, "address");
+  }
+
+  /// An SLH-DSA signer signs as `q` and its key, the form a keyset holds,
+  /// unless `DisableSlhDsaSignatures`.
+  #[test]
+  fn an_slh_dsa_signer_signs_as_its_keyset_key() {
+    let s = Signer {
+      scheme: Some(Scheme::SlhDsa(SlhDsa::Sha128s)),
+      pub_key: "ab".to_owned(),
+      address: None,
+      clist: Vec::new(),
+    };
+    assert_eq!(&*s.msg_sig(Flags::default()).0, "qab");
+    assert_eq!(
+      &*s.msg_sig(Flags::default().with(Flag::DisableSlhDsaSignatures)).0,
+      "ab"
+    );
   }
 
   #[test]

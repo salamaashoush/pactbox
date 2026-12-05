@@ -44,6 +44,9 @@ pub struct ChainwebVersion {
   pub spv_proof_root_valid_window: Rule<Option<u64>>,
   pub initial_gas_model: Rule<InitialGasModel>,
   pub verifier_plugins: Rule<&'static [&'static str]>,
+  /// The signature schemes a command's signers may use, by the names
+  /// commands give them.
+  pub signature_schemes: OnChains<Rule<&'static [&'static str]>>,
   /// Commands whose recorded gas differs from what their evaluation
   /// charged, which a node must reproduce to arrive at the same outputs.
   pub gas_fee_quirks: Vec<GasFeeQuirk>,
@@ -163,6 +166,40 @@ impl ChainwebVersion {
       std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => whole + 1,
     };
     u128::from(rounded) * 3 >= u128::from(self.fork_vote_casting_length) * 2
+  }
+
+  /// The signature schemes commands may use in the block at `height` on
+  /// `chain` whose parent is at `fork_number` (`isValidPPKScheme`).
+  #[must_use]
+  pub fn signature_schemes_at(&self, chain: ChainId, height: u64, fork_number: u32) -> &'static [&'static str] {
+    self
+      .signature_schemes
+      .get(chain)
+      .map_or(&[], |rule| *rule.at(height, fork_number))
+  }
+
+  /// This network with `Chainweb33`, post-quantum signatures, activating
+  /// at `at` on every chain: the fork, and the rules it changes (the
+  /// `post33` initial gas model and the SLH-DSA schemes), whose entries
+  /// move to `at`. No network enables it; this is how a test or a local
+  /// network runs with it. `at` must not precede the rules' other points.
+  #[must_use]
+  pub fn with_chainweb33(mut self, at: ForkHeight) -> Self {
+    self.forks = self.forks.with(Fork::Chainweb33, at);
+    self
+      .initial_gas_model
+      .above
+      .retain(|(_, m)| *m != InitialGasModel::Post33);
+    self.initial_gas_model.above.insert(0, (at, InitialGasModel::Post33));
+    let rules = match &mut self.signature_schemes {
+      OnChains::All(rule) => vec![rule],
+      OnChains::Each(m) => m.values_mut().collect(),
+    };
+    for rule in rules {
+      rule.above.retain(|(_, s)| *s != POST_QUANTUM_SCHEMES);
+      rule.above.insert(0, (at, POST_QUANTUM_SCHEMES));
+    }
+    self
   }
 
   /// The upgrade transactions `chain` runs in the block at `height`, if
@@ -287,13 +324,28 @@ impl<T> Rule<T> {
 }
 
 /// How Pact 5 charges a command's size and signatures before it runs:
-/// Chainweb's `pre31GasModel`, `post31GasModel` and `post32GasModel`.
+/// Chainweb's `pre31GasModel`, `post31GasModel`, `post32GasModel` and
+/// `post33GasModel`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InitialGasModel {
   Pre31,
   Post31,
   Post32,
+  Post33,
 }
+
+/// Ed25519 alone, Chainweb's schemes before `chainweb221Pact`.
+pub const ED25519_SCHEMES: &[&str] = &["ED25519"];
+/// Ed25519 and WebAuthn.
+pub const CLASSIC_SCHEMES: &[&str] = &["ED25519", "WebAuthn"];
+/// Every scheme, with SLH-DSA from `Chainweb33`.
+pub const POST_QUANTUM_SCHEMES: &[&str] = &[
+  "ED25519",
+  "WebAuthn",
+  "SLH-DSA-SHA2-128s",
+  "SLH-DSA-SHA2-192s",
+  "SLH-DSA-SHA2-256s",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GasFeeQuirk {

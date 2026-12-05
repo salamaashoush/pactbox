@@ -7,14 +7,16 @@
 
 use std::fmt;
 
-use kda_pact_api::{Command, CommandResult, ErrorInfo, LocalOptions, OnChainError, PactResult, PactRpc, Payload};
+use kda_pact_api::{
+  Command, CommandResult, ErrorInfo, LocalOptions, OnChainError, PactResult, PactRpc, Payload, SigSchemes,
+};
 use kda_pact_crypto::PactHash;
 use kda_pact_syntax::{Entry, Parse, parse};
 
 use crate::exec::{BlockEnv, ExecSettings, Submitted, apply_command, apply_local_command, public_data};
 use crate::miner::Miner;
 use crate::state::PactState;
-use crate::validate::{preflight, signatures};
+use crate::validate::{allowed_schemes, decodable, preflight, signatures};
 
 /// What `/local` answers.
 #[derive(Clone, Debug)]
@@ -69,7 +71,11 @@ impl<'a> LocalCommand<'a> {
   ///
   /// A command that cannot be validated, or one whose hash or signatures
   /// do not hold.
-  pub fn check(command: &'a Command, options: LocalOptions) -> Result<Self, LocalRefusal> {
+  ///
+  /// `schemes` is how the chain reads commands
+  /// ([`crate::validate::sig_schemes`]); whether the block allows a
+  /// signer's scheme is checked when it runs.
+  pub fn check(command: &'a Command, options: LocalOptions, schemes: SigSchemes) -> Result<Self, LocalRefusal> {
     let computed = PactHash::of(command.cmd.as_bytes());
     if options.skip_signatures && computed != command.hash {
       return Err(LocalRefusal::Invalid(Invalid(format!(
@@ -77,7 +83,8 @@ impl<'a> LocalCommand<'a> {
         command.hash
       ))));
     }
-    let payload = Payload::from_json(&command.cmd).map_err(|e| LocalRefusal::Invalid(Invalid(e.to_string())))?;
+    let payload =
+      Payload::from_json_with(&command.cmd, schemes).map_err(|e| LocalRefusal::Invalid(Invalid(e.to_string())))?;
     let code = match &payload.rpc {
       PactRpc::Exec(e) => Some(parse(&e.code, Entry::Program)),
       PactRpc::Continuation(_) => None,
@@ -94,7 +101,7 @@ impl<'a> LocalCommand<'a> {
           "The hash of the payload was invalid.".to_owned(),
         ]));
       }
-      if let Err(e) = signatures(command, &local.payload) {
+      if let Err(e) = signatures(command, &local.payload, schemes, decodable(schemes)) {
         return Err(LocalRefusal::Metadata(vec![e]));
       }
     }
@@ -129,15 +136,18 @@ impl<'a> LocalCommand<'a> {
       let failures = preflight(
         self.command,
         &self.payload,
+        block,
         block_gas_limit,
-        &block.chain.to_string(),
-        &block.version.name,
-        block.parent.creation_time(),
         !self.options.skip_signatures,
       );
       if !failures.is_empty() {
         return LocalResult::MetadataFailure(failures);
       }
+    } else if !self.options.skip_signatures
+      && !unparsable
+      && let Err(e) = allowed_schemes(&self.payload, block.signature_schemes())
+    {
+      return LocalResult::MetadataFailure(vec![e]);
     }
     let sub = Submitted {
       code: self.code.as_ref(),

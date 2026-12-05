@@ -6,8 +6,8 @@
 
 use std::fmt;
 
-use kda_chainweb_version::Fork;
-use kda_pact_api::{Command, PactRpc, Payload, verify_user_sig};
+use kda_chainweb_version::{CLASSIC_SCHEMES, ChainId, ChainwebVersion, Fork, ForkHeight, POST_QUANTUM_SCHEMES};
+use kda_pact_api::{Command, PactRpc, Payload, Scheme, SigSchemes, verify_user_sig};
 use kda_pact_crypto::PactHash;
 use kda_pact_db::DefPactState;
 use kda_pact_num::{Decimal, Integer};
@@ -91,13 +91,39 @@ pub const MAX_TTL: i64 = 2 * 24 * 60 * 60;
 const LENIENT_SLOP: i64 = 95;
 const MICROS: i64 = 1_000_000;
 
-/// `assertValidateSigs`, with `displayAssertValidateSigsError`'s text.
+/// How `version` reads the commands of `chain`: with pact-5's post-quantum
+/// request API on a network that schedules `Chainweb33` on the chain, from
+/// its first block, as a node built on that branch reads every command;
+/// with Pact 5.4.1's otherwise, which is every network chainweb-node 3.2.1
+/// runs. Before the fork the post-quantum schemes decode but are not
+/// allowed ([`signatures`]).
+#[must_use]
+pub fn sig_schemes(version: &ChainwebVersion, chain: ChainId) -> SigSchemes {
+  if version.forks.height(Fork::Chainweb33, chain) == ForkHeight::Never {
+    SigSchemes::Classic
+  } else {
+    SigSchemes::PostQuantum
+  }
+}
+
+/// Every scheme `schemes` decodes.
+#[must_use]
+pub fn decodable(schemes: SigSchemes) -> &'static [&'static str] {
+  match schemes {
+    SigSchemes::Classic => CLASSIC_SCHEMES,
+    SigSchemes::PostQuantum => POST_QUANTUM_SCHEMES,
+  }
+}
+
+/// `assertValidateSigs`, with `displayAssertValidateSigsError`'s text:
+/// each signer's scheme among the `allowed` (chainweb-node #43's
+/// `isValidPPKScheme`), then its signature, read as `schemes` reads it.
 ///
 /// # Errors
 ///
 /// A signature count that differs from the signer count, or the first
-/// signature that does not verify.
-pub fn signatures(command: &Command, payload: &Payload) -> Result<(), String> {
+/// signer whose scheme is not allowed or whose signature does not verify.
+pub fn signatures(command: &Command, payload: &Payload, schemes: SigSchemes, allowed: &[&str]) -> Result<(), String> {
   if command.sigs.len() != payload.signers.len() {
     return Err(format!(
       "The number of signers and signatures do not match. Number of signers: {}. Number of signatures: {}.",
@@ -106,10 +132,31 @@ pub fn signatures(command: &Command, payload: &Payload) -> Result<(), String> {
     ));
   }
   for (i, (sig, signer)) in command.sigs.iter().zip(&payload.signers).enumerate() {
-    verify_user_sig(&command.hash, sig, signer)
+    allowed_scheme(i, signer, allowed)?;
+    verify_user_sig(&command.hash, sig, signer, schemes)
       .map_err(|e| format!("The signature at position {i} is invalid: {e}."))?;
   }
   Ok(())
+}
+
+/// The scheme check of [`signatures`] alone, for every signer.
+///
+/// # Errors
+///
+/// The first signer whose scheme is not among `allowed`.
+pub fn allowed_schemes(payload: &Payload, allowed: &[&str]) -> Result<(), String> {
+  for (i, signer) in payload.signers.iter().enumerate() {
+    allowed_scheme(i, signer, allowed)?;
+  }
+  Ok(())
+}
+
+fn allowed_scheme(i: usize, signer: &kda_pact_api::Signer, allowed: &[&str]) -> Result<(), String> {
+  if allowed.contains(&signer.scheme.unwrap_or(Scheme::Ed25519).name()) {
+    Ok(())
+  } else {
+    Err(format!("The signer at position {i} has an invalid signature scheme."))
+  }
 }
 
 fn seconds(i: &Integer) -> Option<i64> {
@@ -173,7 +220,7 @@ pub fn validate_parsed(
   if payload.meta.chain_id != chain {
     return Err(InsertError::WrongChain(chain, payload.meta.chain_id.clone()));
   }
-  signatures(command, payload).map_err(InsertError::InvalidSigs)?;
+  signatures(command, payload, block.sig_schemes(), block.signature_schemes()).map_err(InsertError::InvalidSigs)?;
   if block.active(Fork::SkipTxTimingValidation) {
     times(payload, block.parent.creation_time())?;
   }
@@ -238,12 +285,13 @@ pub fn pre_insert_check(
 pub fn preflight(
   command: &Command,
   payload: &Payload,
+  block: &BlockEnv<'_>,
   block_gas_limit: u64,
-  chain: &str,
-  network: &str,
-  parent_time: i64,
   verify_signatures: bool,
 ) -> Vec<String> {
+  let chain = block.chain.to_string();
+  let network = block.version.name.as_str();
+  let parent_time = block.parent.creation_time();
   let meta = &payload.meta;
   let checks = [
     (meta.chain_id == chain, "Chain id mismatch"),
@@ -258,7 +306,7 @@ pub fn preflight(
     (payload.network_id.as_deref() == Some(network), "Network id mismatch"),
     (command.sigs.len() <= MAX_SIGNATURES, "Signature list size too big"),
     (
-      !verify_signatures || signatures(command, payload).is_ok(),
+      !verify_signatures || signatures(command, payload, block.sig_schemes(), block.signature_schemes()).is_ok(),
       "Invalid transaction signatures",
     ),
     (within_ttl(payload, parent_time), "Tx time outside of valid range"),
@@ -353,6 +401,49 @@ mod tests {
     );
     let unparsable = check(&command("(+ 1", "0", at, 600)).expect_err("does not parse");
     assert!(unparsable.starts_with("Pact parse error: "), "{unparsable}");
+  }
+
+  /// chainweb-node #43's scheme rule: an SLH-DSA signer is refused before
+  /// `Chainweb33`'s schemes are in force, and verified after; a network
+  /// reads commands with the post-quantum schemes only once it schedules
+  /// the fork.
+  #[test]
+  fn schemes_are_allowed_by_the_version() {
+    use kda_chainweb_version::{CLASSIC_SCHEMES, POST_QUANTUM_SCHEMES};
+    use kda_pact_api::{Scheme, Signer};
+    use kda_pact_crypto::{SlhDsa, encode_base64url};
+
+    let key = SlhDsa::Sha128s.keypair_from_seeds(&[5u8; 48], 2);
+    let (_, mut payload) = command("1", "0", 0, 600);
+    payload.signers.push(Signer {
+      scheme: Some(Scheme::SlhDsa(SlhDsa::Sha128s)),
+      pub_key: key.public_key_hex(),
+      address: None,
+      clist: Vec::new(),
+    });
+    let mut command = Command::new(payload.to_json(), Vec::new());
+    let sig = key.sign_chainweb_deterministic(&command.hash);
+    command.sigs.push(UserSig::SlhDsa(encode_base64url(&sig)));
+    let pq = SigSchemes::PostQuantum;
+    assert_eq!(
+      signatures(&command, &payload, pq, CLASSIC_SCHEMES),
+      Err("The signer at position 0 has an invalid signature scheme.".to_owned())
+    );
+    assert_eq!(signatures(&command, &payload, pq, POST_QUANTUM_SCHEMES), Ok(()));
+    command.sigs[0] = UserSig::SlhDsa(encode_base64url(&{
+      let mut s = sig;
+      s[7] ^= 1;
+      s
+    }));
+    assert_eq!(
+      signatures(&command, &payload, pq, POST_QUANTUM_SCHEMES),
+      Err("The signature at position 0 is invalid: Signature verification failed.".to_owned())
+    );
+
+    let development = ChainwebVersion::development();
+    assert_eq!(sig_schemes(&development, ChainId(0)), SigSchemes::Classic);
+    let scheduled = ChainwebVersion::development().with_chainweb33(ForkHeight::Number(2));
+    assert_eq!(sig_schemes(&scheduled, ChainId(0)), SigSchemes::PostQuantum);
   }
 
   #[test]

@@ -351,7 +351,8 @@ impl Runner {
       .transactions
       .iter()
       .map(|tx| {
-        Transaction::decode(tx).map_err(|e| NodeError::Missing(format!("a transaction of {}: {e}", header.hash())))
+        Transaction::decode(tx, kda_chainweb_pact::sig_schemes(&self.config.version, self.chain))
+          .map_err(|e| NodeError::Missing(format!("a transaction of {}: {e}", header.hash())))
       })
       .collect()
   }
@@ -572,9 +573,10 @@ impl Runner {
   }
 
   fn submit(&mut self, commands: &[Command]) -> Result<Vec<PactHash>, Submission> {
+    let schemes = kda_chainweb_pact::sig_schemes(&self.config.version, self.chain);
     let txs = commands
       .iter()
-      .map(Transaction::of_command)
+      .map(|c| Transaction::of_command(c, schemes))
       .collect::<Result<Vec<_>, _>>()
       .map_err(Submission::Unreadable)?;
     let head = self.head()?;

@@ -16,7 +16,7 @@ use kda_chainweb_pact::{Difference, first_difference};
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_sync::{Method, NodeApi, RestError, Route};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
-use kda_pact_api::{ApiPublicMeta, ApiRequest, Command, LocalOptions, Payload};
+use kda_pact_api::{ApiPublicMeta, ApiRequest, Command, LocalOptions, Payload, SigSchemes};
 use kda_pact_crypto::decode_base64url;
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::Time;
@@ -141,7 +141,7 @@ fn output_at(p: &PayloadWithOutputs, d: Difference) -> (Option<String>, String) 
       p.transactions
         .transactions
         .get(i)
-        .and_then(|t| Transaction::decode(t).ok())
+        .and_then(|t| Transaction::decode(t, SigSchemes::PostQuantum).ok())
         .map(|t| t.hash().to_text()),
       p.outputs
         .outputs
@@ -506,7 +506,7 @@ impl Shadow {
         return Ok((true, Vec::new()));
       }
       for tx in r.iter().flat_map(|p| &p.transactions.transactions) {
-        if let Ok(t) = Transaction::decode(tx) {
+        if let Ok(t) = Transaction::decode(tx, SigSchemes::PostQuantum) {
           keys.push(t.hash().to_text());
           self.senders.insert(chain, t.payload().meta.sender.clone());
         }

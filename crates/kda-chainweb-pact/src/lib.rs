@@ -42,6 +42,6 @@ pub use schedule::{MiningPolicy, MiningSchedule, MiningStep};
 pub use state::{Mark, PactState};
 pub use timer::within;
 pub use validate::{
-  InsertError, MAX_PRICE_PLACES, MAX_SIGNATURES, MAX_TTL, pre_insert_check, preflight, signatures, times,
-  validate_parsed, validate_raw, within_ttl,
+  InsertError, MAX_PRICE_PLACES, MAX_SIGNATURES, MAX_TTL, allowed_schemes, decodable, pre_insert_check, preflight,
+  sig_schemes, signatures, times, validate_parsed, validate_raw, within_ttl,
 };

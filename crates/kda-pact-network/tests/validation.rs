@@ -664,7 +664,7 @@ mod tests {
       skip_signatures: true,
       rewind_depth: 0,
     };
-    let parsed_read = LocalCommand::check(&read_cmd, legacy_opts).expect("valid");
+    let parsed_read = LocalCommand::check(&read_cmd, legacy_opts, kda_pact_api::SigSchemes::Classic).expect("valid");
     let legacy = chain
       .as_of(head.height(), |c| {
         let spv = c.spv();
@@ -683,7 +683,8 @@ mod tests {
       skip_signatures: true,
       rewind_depth: 0,
     };
-    let parsed_read_pre = LocalCommand::check(&read_cmd, preflight_opts).expect("valid");
+    let parsed_read_pre =
+      LocalCommand::check(&read_cmd, preflight_opts, kda_pact_api::SigSchemes::Classic).expect("valid");
     let preflight_read = chain
       .as_of(head.height(), |c| {
         let spv = c.spv();
@@ -697,7 +698,8 @@ mod tests {
     }
 
     // Preflight gas purchase failure leaves meta_data = None (matching Haskell PactService.hs).
-    let parsed_broke = LocalCommand::check(&broke_cmd, preflight_opts).expect("valid");
+    let parsed_broke =
+      LocalCommand::check(&broke_cmd, preflight_opts, kda_pact_api::SigSchemes::Classic).expect("valid");
     let preflight_broke = chain
       .as_of(head.height(), |c| {
         let spv = c.spv();

@@ -354,7 +354,16 @@ impl Network {
       .name("cut-gossip".to_owned())
       .spawn(move || gossip.run(&published))?;
     for chain in version.graph.chains() {
-      let sync = mempool::ChainSync::new(&config, chain, me.clone(), peers.clone(), slot.clone(), dial.clone());
+      let schemes = kda_chainweb_pact::sig_schemes(&version, chain);
+      let sync = mempool::ChainSync::new(
+        &config,
+        chain,
+        schemes,
+        me.clone(),
+        peers.clone(),
+        slot.clone(),
+        dial.clone(),
+      );
       std::thread::Builder::new()
         .name(format!("mempool-sync-{chain}"))
         .spawn(move || sync.run())?;
