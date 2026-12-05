@@ -39,10 +39,12 @@ export function targetId(target: NetworkTarget): string {
   return `custom:${target.url}`;
 }
 
+/** The target in a few words: a custom node by its host too, so one on `development` reads apart from the browser's. */
 export function shortTargetName(target: NetworkTarget): string {
   if (target.kind === "local") return "development";
   if (target.kind === "public") return target.id;
-  return target.id || target.url.replace(/^https?:\/\//, "");
+  const host = target.url.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  return target.id === "" ? host : `${target.id} · ${host}`;
 }
 
 function customNodes(choices: NetworkChoices): readonly CustomNodeEntry[] {

@@ -72,6 +72,7 @@ import {
   type NetworkTarget,
   chainGroup,
   networkGroups,
+  shortTargetName,
   targetId,
   targetOf,
 } from "../views/NetworkPicker.tsx";
@@ -1710,7 +1711,7 @@ export function pactDomain(
     }
     return {
       networkId: t.id || "development",
-      networkName: t.id || t.url.replace(/^https?:\/\//, ""),
+      networkName: shortTargetName(t),
       urls: [t.url],
       chainId: ch,
     };
@@ -2433,12 +2434,7 @@ export function pactDomain(
     return current !== undefined && "chains" in current ? current.chains.length : 2;
   };
 
-  const shortNetworkLabel = () => {
-    const t = target();
-    if (t.kind === "local") return "development";
-    if (t.kind === "public") return t.id;
-    return t.id || t.url.replace(/^https?:\/\//, "");
-  };
+  const shortNetworkLabel = () => shortTargetName(target());
 
   const isDevTarget = () => {
     const t = target();
