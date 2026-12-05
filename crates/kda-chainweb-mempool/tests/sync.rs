@@ -38,7 +38,7 @@ mod tests {
       network_id: Some("development".to_owned()),
     };
     let command = Command::new(payload.to_json(), Vec::new());
-    Transaction::decode(command.to_json().as_bytes(), kda_pact_api::SigSchemes::Classic).expect("decodes")
+    Transaction::decode(command.to_json().as_bytes(), kda_pact_api::SigSchemes::Pact5).expect("decodes")
   }
 
   fn fresh(nonce: &str) -> Transaction {
@@ -93,7 +93,7 @@ mod tests {
           .map(|b| {
             LookupResult::from_json(b)
               .expect("a lookup body")
-              .map(|t| Transaction::decode(t.as_bytes(), kda_pact_api::SigSchemes::Classic).expect("a transaction"))
+              .map(|t| Transaction::decode(t.as_bytes(), kda_pact_api::SigSchemes::Pact5).expect("a transaction"))
           })
           .collect(),
       )
@@ -103,7 +103,7 @@ mod tests {
       self.calls.push(format!("insert {}", txs.len()));
       let txs = txs
         .iter()
-        .map(|t| Transaction::decode(t.encode().as_bytes(), kda_pact_api::SigSchemes::Classic).expect("a transaction"))
+        .map(|t| Transaction::decode(t.encode().as_bytes(), kda_pact_api::SigSchemes::Pact5).expect("a transaction"))
         .collect();
       self.pool.insert_checked(txs, self.now, accept());
       Ok(())

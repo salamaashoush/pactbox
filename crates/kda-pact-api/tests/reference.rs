@@ -842,13 +842,13 @@ mod tests {
         address: None,
         clist: Vec::new(),
       };
-      assert_eq!(verify_user_sig(&hash, &sig, &signer, SigSchemes::Classic), Ok(()));
+      assert_eq!(verify_user_sig(&hash, &sig, &signer, SigSchemes::Pact5), Ok(()));
       assert_eq!(
         verify_user_sig(
           &key_hash("P7wJLbk1B1fiq09-6Xkr_NL1IgraWkvGhEh_YMYDQ2k"),
           &sig,
           &signer,
-          SigSchemes::Classic
+          SigSchemes::Pact5
         ),
         Err("Hash mismatch, signature signs for the wrong transaction".to_owned())
       );

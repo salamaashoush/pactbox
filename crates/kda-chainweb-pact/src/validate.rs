@@ -94,13 +94,13 @@ const MICROS: i64 = 1_000_000;
 /// How `version` reads the commands of `chain`: with pact-5's post-quantum
 /// request API on a network that schedules `Chainweb33` on the chain, from
 /// its first block, as a node built on that branch reads every command;
-/// with Pact 5.4.1's otherwise, which is every network chainweb-node 3.2.1
+/// as chainweb-node 3.2.1 reads them otherwise, which is every network it
 /// runs. Before the fork the post-quantum schemes decode but are not
 /// allowed ([`signatures`]).
 #[must_use]
 pub fn sig_schemes(version: &ChainwebVersion, chain: ChainId) -> SigSchemes {
   if version.forks.height(Fork::Chainweb33, chain) == ForkHeight::Never {
-    SigSchemes::Classic
+    SigSchemes::Pact4
   } else {
     SigSchemes::PostQuantum
   }
@@ -110,7 +110,7 @@ pub fn sig_schemes(version: &ChainwebVersion, chain: ChainId) -> SigSchemes {
 #[must_use]
 pub fn decodable(schemes: SigSchemes) -> &'static [&'static str] {
   match schemes {
-    SigSchemes::Classic => CLASSIC_SCHEMES,
+    SigSchemes::Pact5 | SigSchemes::Pact4 => CLASSIC_SCHEMES,
     SigSchemes::PostQuantum => POST_QUANTUM_SCHEMES,
   }
 }
@@ -441,7 +441,7 @@ mod tests {
     );
 
     let development = ChainwebVersion::development();
-    assert_eq!(sig_schemes(&development, ChainId(0)), SigSchemes::Classic);
+    assert_eq!(sig_schemes(&development, ChainId(0)), SigSchemes::Pact4);
     let scheduled = ChainwebVersion::development().with_chainweb33(ForkHeight::Number(2));
     assert_eq!(sig_schemes(&scheduled, ChainId(0)), SigSchemes::PostQuantum);
   }

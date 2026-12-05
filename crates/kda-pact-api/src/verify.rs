@@ -75,7 +75,7 @@ impl Command {
   /// The first check that fails, in the reference's order: payload, code,
   /// hash, signature count, signatures.
   pub fn verify(&self) -> Result<VerifiedCommand, CommandError> {
-    self.verify_with(SigSchemes::Classic)
+    self.verify_with(SigSchemes::Pact5)
   }
 
   /// [`Self::verify`] with the signature schemes `schemes` admits.
@@ -135,7 +135,7 @@ pub fn verify_user_sig(hash: &PactHash, sig: &UserSig, signer: &Signer, schemes:
   let scheme = signer.scheme.unwrap_or(Scheme::Ed25519);
   let reread;
   let sig = match schemes {
-    SigSchemes::Classic => sig,
+    SigSchemes::Pact5 | SigSchemes::Pact4 => sig,
     SigSchemes::PostQuantum => {
       reread = sig
         .reread_post_quantum()

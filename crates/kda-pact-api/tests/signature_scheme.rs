@@ -92,14 +92,14 @@ mod tests {
     let hash = PactHash::of(b"(somePactFunction)");
     let sig = some_sig(&hash);
     assert_eq!(
-      verify_user_sig(&hash, &sig, &ed25519_signer(SOME_PUBLIC), SigSchemes::Classic),
+      verify_user_sig(&hash, &sig, &ed25519_signer(SOME_PUBLIC), SigSchemes::Pact5),
       Ok(())
     );
     let wrong = Signer {
       address: Some(ANOTHER_PUBLIC.to_owned()),
       ..ed25519_signer(SOME_PUBLIC)
     };
-    assert!(verify_user_sig(&hash, &sig, &wrong, SigSchemes::Classic).is_err());
+    assert!(verify_user_sig(&hash, &sig, &wrong, SigSchemes::Pact5).is_err());
   }
 
   #[test]
@@ -109,7 +109,7 @@ mod tests {
       scheme: Some(Scheme::WebAuthn),
       ..ed25519_signer(SOME_PUBLIC)
     };
-    assert!(verify_user_sig(&hash, &some_sig(&hash), &wrong, SigSchemes::Classic).is_err());
+    assert!(verify_user_sig(&hash, &some_sig(&hash), &wrong, SigSchemes::Pact5).is_err());
   }
 
   /// `mkCommandWithDynKeys'`: a payload naming `signers`, signed by `keys`.
@@ -207,7 +207,7 @@ mod tests {
     let hash = PactHash::parse(SESSION_HASH).unwrap();
     let signer = webauthn_signer(Some(Scheme::WebAuthn), SESSION_KEY);
     assert_eq!(
-      verify_user_sig(&hash, &session_sig(), &signer, SigSchemes::Classic),
+      verify_user_sig(&hash, &session_sig(), &signer, SigSchemes::Pact5),
       Ok(())
     );
   }
@@ -216,21 +216,21 @@ mod tests {
   fn a_webauthn_signature_needs_its_key() {
     let hash = PactHash::parse(SESSION_HASH).unwrap();
     let signer = webauthn_signer(Some(Scheme::WebAuthn), SOME_PUBLIC);
-    assert!(verify_user_sig(&hash, &session_sig(), &signer, SigSchemes::Classic).is_err());
+    assert!(verify_user_sig(&hash, &session_sig(), &signer, SigSchemes::Pact5).is_err());
   }
 
   #[test]
   fn a_webauthn_signature_needs_its_hash() {
     let hash = PactHash::parse("P7wJLbk1B1fiq09-6Xkr_NL1IgraWkvGhEh_YMYDQ2k").unwrap();
     let signer = webauthn_signer(Some(Scheme::WebAuthn), SESSION_KEY);
-    assert!(verify_user_sig(&hash, &session_sig(), &signer, SigSchemes::Classic).is_err());
+    assert!(verify_user_sig(&hash, &session_sig(), &signer, SigSchemes::Pact5).is_err());
   }
 
   #[test]
   fn a_webauthn_signature_needs_the_webauthn_scheme() {
     let hash = PactHash::parse(SESSION_HASH).unwrap();
     let signer = webauthn_signer(None, SESSION_KEY);
-    assert!(verify_user_sig(&hash, &session_sig(), &signer, SigSchemes::Classic).is_err());
+    assert!(verify_user_sig(&hash, &session_sig(), &signer, SigSchemes::Pact5).is_err());
   }
 
   #[test]
@@ -245,9 +245,9 @@ mod tests {
     });
     let key = encode_base16(&encode_webauthn_ed25519_key(&pair.public));
     let signer = webauthn_signer(Some(Scheme::WebAuthn), &key);
-    assert_eq!(verify_user_sig(&hash, &sig, &signer, SigSchemes::Classic), Ok(()));
+    assert_eq!(verify_user_sig(&hash, &sig, &signer, SigSchemes::Pact5), Ok(()));
     let other = PactHash::of(b"fake-data");
-    assert!(verify_user_sig(&other, &sig, &signer, SigSchemes::Classic).is_err());
+    assert!(verify_user_sig(&other, &sig, &signer, SigSchemes::Pact5).is_err());
   }
 
   /// Builds that run Pact verify WebAuthn signatures on P-384 and P-521,
@@ -271,14 +271,14 @@ mod tests {
         signature: assertion.signature.clone(),
       });
       assert_eq!(
-        verify_user_sig(&hash, &sig, &signer, SigSchemes::Classic),
+        verify_user_sig(&hash, &sig, &signer, SigSchemes::Pact5),
         Ok(()),
         "{}",
         curve.name()
       );
       let other = PactHash::of(b"another command");
       assert!(
-        verify_user_sig(&other, &sig, &signer, SigSchemes::Classic).is_err(),
+        verify_user_sig(&other, &sig, &signer, SigSchemes::Pact5).is_err(),
         "{}",
         curve.name()
       );

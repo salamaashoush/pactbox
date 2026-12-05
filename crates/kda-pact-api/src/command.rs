@@ -30,15 +30,19 @@ pub enum UserSig {
   WebAuthn(WebAuthnSig),
 }
 
-/// The signature schemes a command may use, which decide how its JSON
-/// reads: Pact 5.4.1's request API (ED25519 and WebAuthn), or pact-5's
-/// post-quantum branch, which adds the SLH-DSA schemes and reads each
-/// signature by its form. Chainweb's `Chainweb33` fork, or a session
-/// without `DisableSlhDsaSignatures`, turns the second on.
+/// The request API a command's JSON is read with, which decides the
+/// signature schemes it may use and how its signatures read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SigSchemes {
+  /// Pact 5.4.1's: ED25519 and WebAuthn.
   #[default]
-  Classic,
+  Pact5,
+  /// chainweb-node 3.2.1's, whose `/send` and `/local` read a payload with
+  /// Pact 4's decoder: the same schemes, another scheme refused with Pact
+  /// 4's text.
+  Pact4,
+  /// pact-5's post-quantum branch's: the SLH-DSA schemes too, and each
+  /// signature read by its form.
   PostQuantum,
 }
 
@@ -405,7 +409,7 @@ impl Payload {
   ///
   /// aeson's error for the first field that fails, in the reference's order.
   pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
-    Self::from_json_with(text, SigSchemes::Classic)
+    Self::from_json_with(text, SigSchemes::Pact5)
   }
 
   /// Decodes a command's payload text, its signers' schemes among
@@ -687,8 +691,10 @@ impl Signer {
 }
 
 pub(crate) fn decode_scheme(at: At<'_>, schemes: SigSchemes) -> Decoded<Scheme> {
-  match Scheme::from_name(at.text_named("PPKScheme")?, schemes) {
+  let name = at.text_named("PPKScheme")?;
+  match Scheme::from_name(name, schemes) {
     Some(s) => Ok(s),
+    None if schemes == SigSchemes::Pact4 => fail(at.path, format!("Unsupported PPKScheme: {}", show::string(name))),
     None => fail(at.path, "Invalid PPKScheme"),
   }
 }

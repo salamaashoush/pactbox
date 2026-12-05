@@ -179,8 +179,7 @@ impl SigData {
       .iter()
       .find(|s| s.pub_key == key)
       .ok_or_else(|| format!("{key} is not a signer of this command"))?;
-    verify_user_sig(&self.hash, &UserSig::parse(sig), signer, SigSchemes::Classic)
-      .map_err(|e| format!("{key}: {e}"))?;
+    verify_user_sig(&self.hash, &UserSig::parse(sig), signer, SigSchemes::Pact5).map_err(|e| format!("{key}: {e}"))?;
     for (k, s) in &mut self.sigs {
       if k == key {
         *s = Some(sig.to_owned());
@@ -274,7 +273,7 @@ impl SigData {
             address: None,
             clist: Vec::new(),
           };
-          verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), &signer, SigSchemes::Classic)?;
+          verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), &signer, SigSchemes::Pact5)?;
         }
       }
       return Ok(());
@@ -291,7 +290,7 @@ impl SigData {
         ));
       };
       if let Some(sig) = sig {
-        verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), signer, SigSchemes::Classic)?;
+        verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), signer, SigSchemes::Pact5)?;
       }
     }
     let computed = PactHash::of(cmd.as_bytes());

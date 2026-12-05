@@ -425,7 +425,7 @@ fn execute(
       index,
       error: e.to_string(),
     })?;
-    let payload = Payload::from_json(&command.cmd).map_err(|e| BlockError::Transaction {
+    let payload = Payload::from_json_with(&command.cmd, block.sig_schemes()).map_err(|e| BlockError::Transaction {
       index,
       error: e.to_string(),
     })?;

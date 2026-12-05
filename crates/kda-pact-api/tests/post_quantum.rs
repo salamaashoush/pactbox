@@ -17,6 +17,16 @@ fn slh_dsa_schemes_decode_only_post_quantum() {
     let text = payload(scheme.name());
     let classic = Payload::from_json(&text).expect_err("Pact 5.4.1 has no such scheme");
     assert_eq!(classic.to_string(), "Error in $.signers[0].scheme: Invalid PPKScheme");
+    // chainweb-node 3.2.1 reads payloads with Pact 4, which says so
+    // differently.
+    let chainweb = Payload::from_json_with(&text, SigSchemes::Pact4).expect_err("nor has chainweb-node 3.2.1");
+    assert_eq!(
+      chainweb.to_string(),
+      format!(
+        "Error in $.signers[0].scheme: Unsupported PPKScheme: \"{}\"",
+        scheme.name()
+      )
+    );
     let pq = Payload::from_json_with(&text, SigSchemes::PostQuantum).expect("decodes");
     assert_eq!(pq.signers[0].scheme, Some(Scheme::SlhDsa(scheme)));
     assert!(pq.to_json().contains(&format!("\"scheme\":\"{}\"", scheme.name())));

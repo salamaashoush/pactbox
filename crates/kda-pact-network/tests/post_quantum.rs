@@ -187,6 +187,9 @@ mod tests {
     );
     let command = net.command(C0, &spend(&account, &key)).expect("chain 0");
     let refused = net.submit(C0, &command).expect_err("refused").to_string();
-    assert!(refused.contains("Invalid PPKScheme"), "{refused}");
+    assert_eq!(
+      refused,
+      "reading JSON for transaction failed: Error in $.signers[0].scheme: Unsupported PPKScheme: \"SLH-DSA-SHA2-128s\""
+    );
   }
 }

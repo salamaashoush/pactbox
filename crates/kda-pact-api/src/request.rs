@@ -495,7 +495,7 @@ impl ApiKeyPair {
     let secret = base16(o.required("secret")?.at(), "PrivateKeyBS")?;
     let public = opt(&o, "public", |a| base16(a, "PublicKeyBS"))?;
     let address = opt(&o, "address", owned)?;
-    let scheme = opt(&o, "scheme", |a| decode_scheme(a, SigSchemes::Classic))?;
+    let scheme = opt(&o, "scheme", |a| decode_scheme(a, SigSchemes::Pact5))?;
     let caps = opt(&o, "caps", |a| a.list(SigCapability::decode))?;
     Ok(Self {
       secret,
@@ -591,7 +591,7 @@ impl ApiSigner {
     let o = at.object("ApiSigner")?;
     let public = o.required("public")?.at().text()?.to_owned();
     let address = opt(&o, "address", owned)?;
-    let scheme = opt(&o, "scheme", |a| decode_scheme(a, SigSchemes::Classic))?;
+    let scheme = opt(&o, "scheme", |a| decode_scheme(a, SigSchemes::Pact5))?;
     let caps = opt(&o, "caps", |a| a.list(SigCapability::decode))?;
     Ok(Self {
       public,
