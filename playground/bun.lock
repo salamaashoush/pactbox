@@ -21,6 +21,7 @@
         "@barqjs/ui": "link:../../barq/packages/ui",
         "@barqjs/web": "link:../../barq/packages/web",
         "@pact-toolbox/dev-wallet": "link:../packages/dev-wallet/dist",
+        "@pact-toolbox/test": "link:../packages/test/dist",
         "@pact-toolbox/toolchain-wasm": "link:../packages/toolchain/dist/wasm",
         "@pact-toolbox/wallet": "link:../packages/wallet/dist",
         "@pact-toolbox/wallet-chainweaver": "link:../packages/wallet-chainweaver/dist",
@@ -80,6 +81,8 @@
     "@oxc-project/types": ["@oxc-project/types@0.160.0", "", {}, "sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA=="],
 
     "@pact-toolbox/dev-wallet": ["@pact-toolbox/dev-wallet@link:../packages/dev-wallet/dist", {}],
+
+    "@pact-toolbox/test": ["@pact-toolbox/test@link:../packages/test/dist", {}],
 
     "@pact-toolbox/toolchain-wasm": ["@pact-toolbox/toolchain-wasm@link:../packages/toolchain/dist/wasm", {}],
 

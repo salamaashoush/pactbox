@@ -30,6 +30,7 @@
     "@barqjs/ui": "link:../../barq/packages/ui",
     "@barqjs/web": "link:../../barq/packages/web",
     "@pact-toolbox/dev-wallet": "link:../packages/dev-wallet/dist",
+    "@pact-toolbox/test": "link:../packages/test/dist",
     "@pact-toolbox/toolchain-wasm": "link:../packages/toolchain/dist/wasm",
     "@pact-toolbox/wallet": "link:../packages/wallet/dist",
     "@pact-toolbox/wallet-chainweaver": "link:../packages/wallet-chainweaver/dist",

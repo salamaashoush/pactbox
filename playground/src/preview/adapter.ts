@@ -1,4 +1,5 @@
 import { PREVIEW_BRIDGE_KEY, type PreviewAdapter, type PreviewSession } from "@barqjs/arc-playground";
+import { renderTestVirtualNetwork } from "@pact-toolbox/test";
 import type { DevWalletNetwork, DevWalletProvider } from "@pact-toolbox/wallet-dev";
 
 import type { LocalPactBridge } from "../pact/bridge.ts";
@@ -101,6 +102,12 @@ async function answerNode(host: PreviewHost, request: Request): Promise<Response
 /** Where the preview answers the test host: `/lease`, and each worker's network below `/w/<worker>`. */
 const TEST_HOST = "/test-host";
 
+/** Where a test worker finds the test host's handle, as Rstest's global setup leaves it. */
+const TEST_HOST_ENV = "PACT_TOOLBOX_HOST";
+
+/** The network a test worker's code gets, as the runner plugins resolve `virtual:pact-toolbox/network` in tests. */
+const TEST_NETWORK = "virtual:pact-toolbox/test-network";
+
 const json = (status: number, body: string): Response =>
   new Response(body, { status, headers: { "content-type": "application/json" } });
 
@@ -178,17 +185,49 @@ function deployEvents(host: PreviewHost, request: Request): Promise<Response> {
   });
 }
 
+/**
+ * `virtual:pact-toolbox/network`. Pages and test workers load one build of
+ * the preview, so the module tells a test worker by the test host's handle
+ * in its environment and gives it the worker's leased network, which
+ * `@pact-toolbox/vitest` and `@pact-toolbox/rstest` resolve the module to in
+ * a test run; the page gets the network the playground has selected.
+ */
 function networkModule(network: PreviewNetwork): string {
   const options = { ...(network.url === undefined ? {} : { url: network.url }), bindings: network.bindings };
   return `import { network as createNetwork, onDeployed as subscribeDeployed } from "@pact-toolbox/wasm";
 
-export const network = createNetwork(${JSON.stringify(network.id)}, ${JSON.stringify(options)});
-export const networks = { [network.id]: network, ...(network.local ? { local: network } : {}) };
-export const chains: readonly number[] = ${JSON.stringify(network.chains.length > 0 ? network.chains : [0])};
-export const namespace: string | null = ${JSON.stringify(network.namespace)};
-export const accounts = ${JSON.stringify(network.accounts)};
-export const onDeployed = (callback: (event: { revision: number; modules: readonly string[] }) => void) =>
-  subscribeDeployed(network, callback);
+type Network = ReturnType<typeof createNetwork>;
+interface Deployed { revision: number; modules: readonly string[] }
+interface Account { name: string; account: string; publicKey: string }
+interface TestNetwork {
+  network: Network;
+  networks: Readonly<Record<string, Network>>;
+  chains: readonly number[];
+  namespace: string | null;
+  accounts: readonly Account[];
+  onDeployed(callback: (event: Deployed) => void): () => void;
+}
+
+const scope = globalThis as { process?: { env?: Record<string, string | undefined> } };
+const tested: TestNetwork | undefined =
+  scope.process?.env?.[${JSON.stringify(TEST_HOST_ENV)}] === undefined ? undefined : await import(${JSON.stringify(TEST_NETWORK)});
+const selected = tested === undefined ? createNetwork(${JSON.stringify(network.id)}, ${JSON.stringify(options)}) : undefined;
+
+export const network: Network = tested?.network ?? (selected as Network);
+export const networks: Readonly<Record<string, Network>> = tested?.networks ?? { [network.id]: network, ...(network.local ? { local: network } : {}) };
+export const chains: readonly number[] = tested?.chains ?? ${JSON.stringify(network.chains.length > 0 ? network.chains : [0])};
+export let namespace: string | null = tested === undefined ? ${JSON.stringify(network.namespace)} : tested.namespace;
+export const accounts: readonly Account[] = tested?.accounts ?? ${JSON.stringify(network.accounts)};
+export const onDeployed = (callback: (event: Deployed) => void): (() => void) =>
+  tested === undefined ? subscribeDeployed(network, callback) : tested.onDeployed(callback);
+
+if (tested !== undefined) {
+  // The lease arrives after this module loads; follow the test network's own binding.
+  const { subscribeWorkerSession } = await import("@pact-toolbox/test");
+  subscribeWorkerSession(() => {
+    namespace = tested.namespace;
+  });
+}
 `;
 }
 
@@ -286,6 +325,7 @@ export function pactPreviewAdapter(host: PreviewHost, origin: string): PreviewAd
     providers: ["virtual:pact-toolbox/wallet"],
     env: () => ({
       "virtual:pact-toolbox/network": networkModule(host.network()),
+      [TEST_NETWORK]: renderTestVirtualNetwork(),
       "virtual:pact-toolbox/wallet": walletModule(host.wallet()),
     }),
     routes: [
@@ -296,7 +336,7 @@ export function pactPreviewAdapter(host: PreviewHost, origin: string): PreviewAd
     tests: {
       setupFiles: () => [`@pact-toolbox/${host.testRunner()}/setup`],
       provide: () => ({ pactToolbox: testHostHandle(origin) }),
-      env: () => ({ PACT_TOOLBOX_HOST: JSON.stringify(testHostHandle(origin)) }),
+      env: () => ({ [TEST_HOST_ENV]: JSON.stringify(testHostHandle(origin)) }),
     },
     services: {
       "wallet.request": async (args, caller) => {
