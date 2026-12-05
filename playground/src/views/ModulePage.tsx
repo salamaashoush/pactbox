@@ -442,9 +442,9 @@ export function ModulePage(props: ModulePageProps) {
       signature: d.head,
       ...(d.inferred !== null && d.kind !== "defschema" ? { detail: `inferred ${d.inferred}` } : {}),
       ...(d.docs === null ? {} : { doc: d.docs }),
-      ...(group === "capabilities" ? { badges: [capabilityKind(d)] } : {}),
+      ...(group === "capabilities" ? { description: capabilityKind(d) } : {}),
       ...(group === "tables" && tableRows().has(d.name)
-        ? { badges: [`${String(tableRows().get(d.name))} rows`] }
+        ? { description: rowCount(tableRows().get(d.name) ?? 0) }
         : {}),
       actions: group === "functions" || group === "pacts" ? undefined : showInCode(d),
       ...(group === "functions" || group === "pacts"
@@ -534,8 +534,12 @@ export function ModulePage(props: ModulePageProps) {
   return (
     <SymbolPage
       title={props.name}
-      badges={[surface()?.interface === true ? "Interface" : "Module", `Chain ${String(props.chain)}`]}
-      meta={readAt() === "" ? undefined : `Read at ${readAt()}`}
+      icon={surface()?.interface === true ? <Component /> : <Box />}
+      meta={[
+        surface()?.interface === true ? "Interface" : "Module",
+        `Chain ${String(props.chain)}`,
+        readAt() === "" ? undefined : `Read at ${readAt()}`,
+      ]}
       actions={
         <>
           <Show
@@ -624,6 +628,10 @@ function symbolIcon(kind: number) {
     default:
       return <Box />;
   }
+}
+
+function rowCount(rows: number): string {
+  return `${String(rows)} ${rows === 1 ? "row" : "rows"}`;
 }
 
 function outlineNodes(symbols: readonly DocumentSymbol[], parent = ""): TreeNode[] {
