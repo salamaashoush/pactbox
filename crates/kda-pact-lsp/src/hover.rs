@@ -329,6 +329,25 @@ pub fn member_type(member: &Member) -> Option<String> {
   }
 }
 
+/// A member as a list of members shows it under its name: a callable's
+/// named parameters and its result, `(from:string amount:decimal) -> string`,
+/// a capability's parameters alone, and otherwise its type.
+#[must_use]
+pub fn member_signature(member: &Member) -> Option<String> {
+  let show = |t: &kda_pact_typecheck::Typed| t.get().map_or_else(|| "*".to_owned(), ToString::to_string);
+  let params = |c: &kda_pact_typecheck::Callable| {
+    let named: Vec<String> = c.params.iter().map(|p| format!("{}:{}", p.name, show(&p.ty))).collect();
+    format!("({})", named.join(" "))
+  };
+  match &member.kind {
+    MemberKind::Function(c) | MemberKind::Pact { callable: c, .. } => {
+      Some(format!("{} -> {}", params(c), show(&c.result)))
+    },
+    MemberKind::Capability { callable: c, .. } => Some(params(c)),
+    MemberKind::Constant { .. } | MemberKind::Table(_) | MemberKind::Schema(_) => member_type(member),
+  }
+}
+
 /// A markdown link to where `span` of `file` is.
 pub(crate) fn link(ws: &Workspace, file: FileId, span: &crate::model::Span) -> String {
   let f = ws.file(file);

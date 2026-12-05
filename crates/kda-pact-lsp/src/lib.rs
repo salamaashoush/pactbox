@@ -30,7 +30,7 @@ mod workspace;
 
 use std::fmt;
 
-pub use hover::member_type;
+pub use hover::{member_signature, member_type};
 pub use lsp_server::Message;
 use lsp_server::{Connection, ProtocolError};
 pub use outline::{OutlineDef, OutlineModule, outline};

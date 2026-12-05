@@ -74,6 +74,11 @@ describe("REPL, checker, formatter and utilities", () => {
     assert.equal(run.tests.length, 3);
     assert.equal(run.tests[0].name, "first bump");
     assert.ok(run.tests.every((t) => t.passed));
+    const counter = run.coverage.find((file) => file.path === "counter.pact");
+    assert.deepEqual(counter.functions, { hit: 1, total: 2 });
+    assert.deepEqual(counter.lines, { hit: 4, total: 6 });
+    assert.equal(counter.lineStates.find((line) => line.line === 2).state, "uncovered");
+    assert.equal(counter.lineStates.find((line) => line.line === 7).state, "covered");
 
     const unit = p.runUnit("main.repl", 6);
     assert.equal(unit.ok, true);
@@ -174,6 +179,10 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
     const surface = p.surface(0, "coin");
     assert.equal(surface.checked, true);
     assert.equal(surface.governance.capability, "coin.GOVERNANCE");
+    assert.equal(
+      surface.defs.find((d) => d.name === "get-balance").signature,
+      "(account:string) -> decimal",
+    );
 
     const rows = p.rows(0, "coin", "coin-table", 1, 2);
     assert.ok(rows.total >= 10);

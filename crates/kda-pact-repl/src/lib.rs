@@ -21,7 +21,7 @@ pub mod target;
 pub mod test_runner;
 
 pub use chains::ChainsConfig;
-pub use coverage::LcovReport;
+pub use coverage::{FileCoverage, LcovReport, LineCoverage, Measure};
 pub use files::Files;
 pub use host::{Database, InMemory, ReplConfig};
 pub use natives::ReplNative;

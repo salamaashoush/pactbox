@@ -435,6 +435,27 @@ pub const SHAPES: &[Shape] = &[
       ("error", "string | null", false),
       ("errorSpan", "SourceSpan | null", false),
       ("tests", "readonly TestResult[]", false),
+      ("coverage", "readonly FileCoverage[]", false),
+    ],
+  },
+  Interface {
+    name: "CoverageMeasure",
+    doc: "What a run reached of what there is.",
+    fields: &[("hit", "number", false), ("total", "number", false)],
+  },
+  Interface {
+    name: "FileCoverage",
+    doc: "What a run reached of one file it loaded: each line with evaluated code, zero-based, and the lines, definitions and `if` arms it reached.",
+    fields: &[
+      ("path", "string", false),
+      (
+        "lineStates",
+        "readonly { readonly line: number; readonly state: \"covered\" | \"uncovered\" | \"partial\" }[]",
+        false,
+      ),
+      ("lines", "CoverageMeasure", false),
+      ("functions", "CoverageMeasure", false),
+      ("branches", "CoverageMeasure", false),
     ],
   },
   Interface {
@@ -699,6 +720,7 @@ pub const SHAPES: &[Shape] = &[
       ),
       ("type", "string | null", false),
       ("inferred", "string | null", false),
+      ("signature", "string | null", false),
       ("docs", "string | null", false),
       ("meta", "string | null", false),
       ("requires", "readonly string[]", false),

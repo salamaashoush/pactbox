@@ -971,7 +971,7 @@ impl Playground {
       Ok(mut units) => units.remove(0),
       Err(error) => {
         return Ok(js_json::from_value(
-          &json!({ "ok": false, "output": [], "error": error, "errorSpan": null, "tests": [] }),
+          &json!({ "ok": false, "output": [], "error": error, "errorSpan": null, "tests": [], "coverage": [] }),
         ));
       },
     };
@@ -1454,6 +1454,7 @@ impl Playground {
       "error": error,
       "errorSpan": error_span,
       "tests": tests,
+      "coverage": self.repl.take_coverage().map(|report| coverage_json(&report)).unwrap_or_default(),
     }))
   }
 
@@ -1848,8 +1849,36 @@ fn parse_json_result(text: &str) -> Result<Js> {
 fn config(files: &Memory) -> ReplConfig {
   ReplConfig {
     files: Arc::new(files.clone()),
+    coverage: true,
     ..ReplConfig::default()
   }
+}
+
+/// A run's coverage, a file at a time.
+fn coverage_json(report: &kda_pact_repl::LcovReport) -> Vec<Value> {
+  let measure = |m: kda_pact_repl::Measure| json!({ "hit": m.hit, "total": m.total });
+  report
+    .files()
+    .map(|file| {
+      json!({
+        "path": file.source,
+        "lineStates": file
+          .lines()
+          .map(|(line, state)| json!({
+            "line": line,
+            "state": match state {
+              kda_pact_repl::LineCoverage::Covered => "covered",
+              kda_pact_repl::LineCoverage::Uncovered => "uncovered",
+              kda_pact_repl::LineCoverage::Partial => "partial",
+            },
+          }))
+          .collect::<Vec<_>>(),
+        "lines": measure(file.line_measure()),
+        "functions": measure(file.function_measure()),
+        "branches": measure(file.branch_measure()),
+      })
+    })
+    .collect()
 }
 
 /// The check's view of the workspace: its files, plus optional prelude modules.
@@ -2496,6 +2525,7 @@ fn surface(name: &str, hash: &str, code: &str, host: &TargetModules) -> std::res
           .collect::<Vec<_>>(),
         "type": d.ty,
         "inferred": member.and_then(kda_pact_lsp::member_type),
+        "signature": member.and_then(kda_pact_lsp::member_signature),
         "docs": member.and_then(|m| m.docs.clone()).or_else(|| d.docs.clone()),
         "meta": meta,
         "requires": d.requires,

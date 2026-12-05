@@ -182,6 +182,13 @@ impl Repl {
     self.host.coverage()
   }
 
+  /// The coverage counted since the last time it was taken, when the
+  /// session counts it; counting starts over from here.
+  #[must_use]
+  pub fn take_coverage(&self) -> Option<crate::LcovReport> {
+    self.host.take_coverage()
+  }
+
   /// The active target identifier for this REPL session.
   #[must_use]
   pub fn target_id(&self) -> TargetId {

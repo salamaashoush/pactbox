@@ -525,6 +525,10 @@ impl Host {
     self.coverage.as_ref().map(|c| c.report())
   }
 
+  pub(crate) fn take_coverage(&self) -> Option<LcovReport> {
+    self.coverage.as_ref().map(|c| c.take())
+  }
+
   pub(crate) fn print(&self, at: &Span, text: &str) {
     self.session.borrow_mut().output.print(at, text);
   }

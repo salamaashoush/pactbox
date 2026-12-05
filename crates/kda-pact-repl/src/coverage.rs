@@ -66,6 +66,14 @@ impl LcovReport {
     self.files.is_empty()
   }
 
+  /// Each file's counts, by the path it was loaded by.
+  pub fn files(&self) -> impl Iterator<Item = FileCoverage<'_>> {
+    self.files.iter().map(|(name, file)| FileCoverage {
+      source: name.as_str(),
+      file,
+    })
+  }
+
   fn file(&mut self, span: &Span) -> Option<&mut FileReport> {
     self.files.get_mut(&span.source)
   }
@@ -142,6 +150,75 @@ impl LcovReport {
   }
 }
 
+/// How a line fared: reached, not reached, or reached with one arm of
+/// its `if` never taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCoverage {
+  Covered,
+  Uncovered,
+  Partial,
+}
+
+/// What hit of what there is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measure {
+  pub hit: usize,
+  pub total: usize,
+}
+
+/// One file of a [`LcovReport`].
+#[derive(Clone, Copy, Debug)]
+pub struct FileCoverage<'r> {
+  pub source: &'r str,
+  file: &'r FileReport,
+}
+
+impl FileCoverage<'_> {
+  /// Each line with evaluated code, zero-based, and how it fared.
+  pub fn lines(&self) -> impl Iterator<Item = (u32, LineCoverage)> + '_ {
+    self.file.lines.iter().map(|(line, hits)| {
+      let state = match self.file.branches.get(line) {
+        _ if *hits == 0 => LineCoverage::Uncovered,
+        Some((then, otherwise)) if *then == 0 || *otherwise == 0 => LineCoverage::Partial,
+        _ => LineCoverage::Covered,
+      };
+      (*line, state)
+    })
+  }
+
+  /// Lines with evaluated code that ran.
+  #[must_use]
+  pub fn line_measure(&self) -> Measure {
+    Measure {
+      hit: self.file.lines.values().filter(|h| **h > 0).count(),
+      total: self.file.lines.len(),
+    }
+  }
+
+  /// Definitions entered.
+  #[must_use]
+  pub fn function_measure(&self) -> Measure {
+    Measure {
+      hit: self.file.functions.values().filter(|(_, h)| *h > 0).count(),
+      total: self.file.functions.len(),
+    }
+  }
+
+  /// Arms of each `if` taken, two to an `if`.
+  #[must_use]
+  pub fn branch_measure(&self) -> Measure {
+    Measure {
+      hit: self
+        .file
+        .branches
+        .values()
+        .map(|(then, otherwise)| usize::from(*then > 0) + usize::from(*otherwise > 0))
+        .sum(),
+      total: self.file.branches.len() * 2,
+    }
+  }
+}
+
 /// The reference's `lcov` text: per file its functions, branches and
 /// lines, each with its totals.
 impl fmt::Display for LcovReport {
@@ -187,6 +264,11 @@ impl Collector {
 
   pub(crate) fn report(&self) -> LcovReport {
     self.0.borrow().clone()
+  }
+
+  /// The report so far, which starts over from here.
+  pub(crate) fn take(&self) -> LcovReport {
+    std::mem::take(&mut *self.0.borrow_mut())
   }
 }
 

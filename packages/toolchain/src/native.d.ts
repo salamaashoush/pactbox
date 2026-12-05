@@ -47,6 +47,22 @@ export interface RunResult {
   readonly error: string | null;
   readonly errorSpan: SourceSpan | null;
   readonly tests: readonly TestResult[];
+  readonly coverage: readonly FileCoverage[];
+}
+
+/** What a run reached of what there is. */
+export interface CoverageMeasure {
+  readonly hit: number;
+  readonly total: number;
+}
+
+/** What a run reached of one file it loaded: each line with evaluated code, zero-based, and the lines, definitions and `if` arms it reached. */
+export interface FileCoverage {
+  readonly path: string;
+  readonly lineStates: readonly { readonly line: number; readonly state: "covered" | "uncovered" | "partial" }[];
+  readonly lines: CoverageMeasure;
+  readonly functions: CoverageMeasure;
+  readonly branches: CoverageMeasure;
 }
 
 export interface Diagnostic {
@@ -209,6 +225,7 @@ export interface SurfaceDef {
   readonly params: readonly { readonly name: string; readonly type: string | null; readonly inferred: string | null; readonly schema: Record<string, unknown> }[];
   readonly type: string | null;
   readonly inferred: string | null;
+  readonly signature: string | null;
   readonly docs: string | null;
   readonly meta: string | null;
   readonly requires: readonly string[];

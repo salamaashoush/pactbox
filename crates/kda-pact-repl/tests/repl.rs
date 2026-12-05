@@ -474,3 +474,31 @@ fn programs_shadow_only_core_natives() {
   result.unwrap();
   assert_eq!(capture.texts(Channel::Print), Vec::<String>::new());
 }
+
+#[test]
+fn coverage_is_taken_per_run_with_each_line_and_measure() {
+  let files = Memory::default();
+  files.insert(
+    "m.pact",
+    "(module m g\n  (defcap g () true)\n  (defun pick (x:integer)\n    (if (> x 0)\n      \"up\"\n      \"down\"))\n  (defun unused () 1))\n",
+  );
+  files.insert("t.repl", "(begin-tx)\n(load \"m.pact\")\n(commit-tx)\n(m.pick 1)\n");
+  let config = ReplConfig {
+    files: Arc::new(files),
+    coverage: true,
+    ..ReplConfig::default()
+  };
+  let mut repl = Repl::new(config, Discard);
+  repl.run_file("t.repl").unwrap();
+  let report = repl.take_coverage().unwrap();
+  let module = report.files().find(|f| f.source == "m.pact").unwrap();
+  let lines: Vec<_> = module.lines().collect();
+  assert!(lines.contains(&(3, kda_pact_repl::LineCoverage::Partial)), "{lines:?}");
+  assert!(
+    lines.contains(&(5, kda_pact_repl::LineCoverage::Uncovered)),
+    "{lines:?}"
+  );
+  assert_eq!(module.function_measure(), kda_pact_repl::Measure { hit: 1, total: 3 });
+  assert_eq!(module.branch_measure(), kda_pact_repl::Measure { hit: 1, total: 2 });
+  assert!(repl.take_coverage().unwrap().is_empty());
+}
