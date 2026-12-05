@@ -14,6 +14,12 @@ use super::{Format, Reporter, TestArgs};
 /// options.
 pub(crate) const TARGET_ENV: &str = "PACT_TOOLBOX_TEST_TARGET";
 
+/// The environment variable `pact test` hands Rstest's reporters in, as the
+/// JSON of its `reporters` option, which `@pact-toolbox/rstest`'s preset
+/// sets. Rstest's command line names reporters without options, so a JSON
+/// report reaches a file only through the config.
+const RSTEST_REPORTERS_ENV: &str = "PACT_TOOLBOX_RSTEST_REPORTERS";
+
 /// The target `--network` and `--node` ask for, as [`TARGET_ENV`] holds it.
 fn target(args: &TestArgs) -> Option<String> {
   if args.network.is_none() && args.node.is_none() {
@@ -225,11 +231,10 @@ pub(crate) fn run(discovered: &Discovered, args: &TestArgs) -> Result<JsOutcome,
       cmd.arg(&report_path);
     },
     JsRunner::Rstest => {
-      if args.format == Format::Human && args.reporter == Reporter::Dot {
-        cmd.args(["--reporter", "dot"]);
-      }
-      cmd.args(["--reporter", "json"]);
-      cmd.env("RSTEST_JSON_OUTPUT", &report_path);
+      cmd.env(
+        RSTEST_REPORTERS_ENV,
+        rstest_reporters(args.format, args.reporter, &report_path).to_string(),
+      );
     },
   }
 
@@ -280,6 +285,17 @@ pub(crate) fn run(discovered: &Discovered, args: &TestArgs) -> Result<JsOutcome,
   })
 }
 
+/// Rstest's `reporters`: the terminal's, when the output is for a person,
+/// then the JSON report written to `report_path`.
+fn rstest_reporters(format: Format, reporter: Reporter, report_path: &Path) -> Value {
+  let json = json!(["json", { "outputPath": report_path.to_string_lossy() }]);
+  if format != Format::Human {
+    return json!([json]);
+  }
+  let terminal = if reporter == Reporter::Dot { "dot" } else { "default" };
+  json!([terminal, json])
+}
+
 /// Launches the JS runner in watch mode (inheriting the terminal).
 pub(crate) fn run_watch(discovered: &Discovered, args: &TestArgs) -> Result<std::process::ExitStatus, String> {
   let mut cmd = Command::new(&discovered.bin);
@@ -317,10 +333,11 @@ fn parse_report(runner: JsRunner, path: &Path) -> Option<(u64, u64, bool)> {
       let summary = v.get("summary")?;
       let passed = summary.get("passedTests")?.as_u64()?;
       let failed = summary.get("failedTests")?.as_u64()?;
+      // Rstest 0.12 reports `pass`, 1.0 `passed`.
       let ok = v
         .get("status")
         .and_then(Value::as_str)
-        .map_or(failed == 0, |s| s == "passed");
+        .map_or(failed == 0, |s| matches!(s, "pass" | "passed"));
       Some((passed, failed, ok))
     },
   }
@@ -345,7 +362,34 @@ mod tests {
     )
     .unwrap();
     assert_eq!(parse_report(JsRunner::Rstest, &rstest), Some((5, 0, true)));
+    std::fs::write(
+      &rstest,
+      r#"{"tool":"rstest","status":"pass","summary":{"tests":5,"passedTests":5,"failedTests":0}}"#,
+    )
+    .unwrap();
+    assert_eq!(parse_report(JsRunner::Rstest, &rstest), Some((5, 0, true)));
+    std::fs::write(
+      &rstest,
+      r#"{"tool":"rstest","status":"fail","summary":{"tests":5,"passedTests":5,"failedTests":0}}"#,
+    )
+    .unwrap();
+    assert_eq!(parse_report(JsRunner::Rstest, &rstest), Some((5, 0, false)));
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn rstest_writes_its_json_report_beside_the_terminal_reporter() {
+    let path = Path::new("/p/.pact/test/rstest.json");
+    let file = json!(["json", { "outputPath": "/p/.pact/test/rstest.json" }]);
+    assert_eq!(
+      rstest_reporters(Format::Human, Reporter::Tree, path),
+      json!(["default", file])
+    );
+    assert_eq!(
+      rstest_reporters(Format::Human, Reporter::Dot, path),
+      json!(["dot", file])
+    );
+    assert_eq!(rstest_reporters(Format::Json, Reporter::Tree, path), json!([file]));
   }
 
   #[test]

@@ -32,4 +32,6 @@ export interface PactToolboxHostEnv {
 }
 
 export const OPTIONS_ENV = "PACT_TOOLBOX_RSTEST_OPTIONS";
+/** Rstest's `reporters` as JSON, which `pact test` sets for the JSON report it reads. */
+export const REPORTERS_ENV = "PACT_TOOLBOX_RSTEST_REPORTERS";
 export const HOST_ENV = "PACT_TOOLBOX_HOST";

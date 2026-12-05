@@ -11,7 +11,7 @@ import {
   renderTestVirtualNetwork,
 } from "@pact-toolbox/test";
 
-import { OPTIONS_ENV, type PactToolboxRstestOptions } from "./types.js";
+import { OPTIONS_ENV, type PactToolboxRstestOptions, REPORTERS_ENV } from "./types.js";
 
 export type { IsolationMode, PactToolboxRstestOptions } from "./types.js";
 
@@ -93,7 +93,10 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
     },
   };
 
+  const reporters = process.env[REPORTERS_ENV];
+
   return {
+    ...(reporters !== undefined && { reporters: JSON.parse(reporters) as unknown[] }),
     globalSetup: [globalSetupPath],
     setupFiles: [setupPath],
     ...(merged.node !== undefined && { pool: { maxWorkers: 1 } }),

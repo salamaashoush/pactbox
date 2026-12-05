@@ -910,7 +910,11 @@ In order:
 - The runner is started with inherited standard output and error, in its
   non-watch mode (`vitest run`, `rstest run`), with its default reporter
   for the terminal plus its JSON reporter written to
-  `.pact/test/<runner>.json`. Arguments after `--` go to the runner
+  `.pact/test/<runner>.json`. Rstest's command line names reporters
+  without options, so `pact test` hands Rstest its `reporters` in
+  `PACT_TOOLBOX_RSTEST_REPORTERS`, which the preset sets; a project
+  config that sets `reporters` itself wins, and the run is then counted
+  by its exit code. Arguments after `--` go to the runner
   unchanged. `pact test` maps the flags whose meaning is the same in
   every runner: `--fail-fast` (`--bail 1`), `--filter PATTERN` (the
   runner's file filter, as `pact test` filters `.repl` files by path) and
