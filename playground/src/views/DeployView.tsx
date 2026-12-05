@@ -2,6 +2,7 @@ import {
   Button,
   DescriptionList,
   IconButton,
+  Inline,
   InlineAlert,
   MaskedValue,
   type SourceLocation,
@@ -272,13 +273,15 @@ export function DeployView(props: DeployViewProps) {
               </InlineAlert>
             )}
           </Show>
-          <Button size="xs" onPress={props.onDeploy} isPending={busy()} isDisabled={blocked()}>
-            <Rocket aria-hidden="true" />
-            {upgrading() ? "Upgrade" : "Deploy"}
-          </Button>
           <Text as="span" size="xs" color="muted" numeric>
             {summary()}
           </Text>
+          <Inline>
+            <Button size="xs" onPress={props.onDeploy} isPending={busy()} isDisabled={blocked()}>
+              <Rocket aria-hidden="true" />
+              {upgrading() ? "Upgrade" : "Deploy"}
+            </Button>
+          </Inline>
           </Stack>
         </PaneSection>
       }
@@ -286,7 +289,7 @@ export function DeployView(props: DeployViewProps) {
       <PaneRow
         icon={<Network aria-hidden="true" />}
         title={target()}
-        secondary={chosen() === "" ? undefined : `manifest network ${chosen()}`}
+        secondary={chosen() === "" ? undefined : chosen()}
         titleText={chosen() === "" ? target() : `${target()}; manifest network ${chosen()}`}
         actions={
           <Show when={networks().length > 1}>
@@ -308,10 +311,11 @@ export function DeployView(props: DeployViewProps) {
             {(signer) => (
               <PaneRow
                 icon={
-                  <StatusIcon
-                    kind={signer.error === null ? "success" : "failure"}
-                    label={signer.error === null ? `Key from ${signer.source}` : signer.error}
-                  />
+                  signer.error === null ? (
+                    <KeyRound aria-label={`Key from ${signer.source}`} />
+                  ) : (
+                    <StatusIcon kind="failure" label={signer.error} />
+                  )
                 }
                 title={signer.name}
                 secondary={signer.public ? `${signer.public.slice(0, 8)}…` : signer.source}

@@ -249,9 +249,9 @@ export function WalletPicker(props: WalletPickerProps) {
       return {
         id: `account:${row.name}`,
         label: row.name,
-        description: short(row.account),
+        description: row.external === undefined ? short(row.account) : `${row.external} · ${short(row.account)}`,
         icon: <AccountAvatar seed={row.account} size="sm" />,
-        tags: row.external !== undefined ? [row.external] : row.dev ? ["Dev"] : row.open ? [] : ["Sealed"],
+        tags: row.external === undefined && !row.dev && !row.open ? ["Sealed"] : [],
         meta: bal ? <Kda value={bal} /> : undefined,
         keywords: [row.account],
       };
@@ -270,8 +270,7 @@ export function WalletPicker(props: WalletPickerProps) {
             id: "signing",
             label: `Dev Wallet on ${props.networkId}`,
             description: networkOn() ? "Signs with your sealed keys" : "Off: choose to let your sealed keys sign",
-            tone: networkOn() ? "success" : "warning",
-            tags: [networkOn() ? "On" : "Off"],
+            tone: networkOn() ? "neutral" : "warning",
           },
         ],
       });

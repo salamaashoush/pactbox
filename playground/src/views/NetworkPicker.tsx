@@ -24,7 +24,7 @@ export interface NetworkChoices {
 
 /** A test network is amber, the main one blue, the browser's own green. */
 export function targetTone(target: NetworkTarget, publicNetworks: readonly PublicNetwork[]): Tone {
-  if (target.kind === "local") return "success";
+  if (target.kind === "local") return "neutral";
   if (target.kind === "public") {
     const known = publicNetworks.find((n) => n.id === target.id);
     return known?.signable === true || target.id.includes("test") ? "warning" : "info";
@@ -64,8 +64,7 @@ export function networkGroups(choices: NetworkChoices): ContextGroup[] {
           id: "local",
           label: "development",
           description: `${String(choices.localChainCount)} chains · ${choices.localSource}`,
-          tone: "success",
-          tags: ["Local"],
+          tone: "neutral",
         },
       ],
     },
@@ -78,9 +77,8 @@ export function networkGroups(choices: NetworkChoices): ContextGroup[] {
         (net): ContextOption => ({
           id: `public:${net.id}`,
           label: net.id,
-          description: `${String(net.count)} chains`,
+          description: `${String(net.count)} chains${net.signable ? "" : " · read-only"}`,
           tone: net.signable || net.id.includes("test") ? "warning" : "info",
-          tags: [net.signable ? "Testnet" : "Read-only"],
           keywords: [net.signable ? "testnet" : "mainnet"],
         }),
       ),
@@ -100,7 +98,6 @@ export function networkGroups(choices: NetworkChoices): ContextGroup[] {
               ? `${node.url} · block ${String(node.indexer.blockHeight)}`
               : `${node.url} · ${String(node.chains.length)} chains`,
           icon: <Globe />,
-          tags: node.indexer === undefined ? [] : ["Indexer"],
         }),
       ),
     });
