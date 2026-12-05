@@ -510,7 +510,9 @@ export function WalletView(props: WalletViewProps) {
   }));
 
   function fillFund(account: string | undefined, chain: number): void {
-    fundForm.reset({ account: account ?? "", key: "", chain: String(chain), amount: FUND_AMOUNT });
+    // The wallet's own account comes with the key that guards it.
+    const key = rows().find((row) => row.account === account)?.public ?? "";
+    fundForm.reset({ account: account ?? "", key, chain: String(chain), amount: FUND_AMOUNT });
   }
 
   function openFund(row: Row | undefined, chain: number): void {
@@ -521,7 +523,8 @@ export function WalletView(props: WalletViewProps) {
   createEffect(
     () => props.fundOpen === true,
     (open, before) => {
-      if (!open || before !== false) return;
+      // `before` is undefined when the view mounts with the dialog already open.
+      if (!open || before === true) return;
       fillFund(untrack(() => props.fundAccount) ?? untrack(activeRow)?.account, untrack(() => props.chain));
     },
   );
