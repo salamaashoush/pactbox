@@ -56,43 +56,20 @@ pub struct ChainwebVersion {
   pub peer_validation: bool,
 }
 
+/// The graph in force at `height`: the first of `earlier` it is below
+/// the end of, else `graph`.
+pub(crate) fn graph_at<'a>(graph: &'a ChainGraph, earlier: &'a [(ChainGraph, u64)], height: u64) -> &'a ChainGraph {
+  earlier
+    .iter()
+    .find(|(_, until)| height < *until)
+    .map_or(graph, |(g, _)| g)
+}
+
 impl ChainwebVersion {
   /// The graph in force at `height`.
   #[must_use]
   pub fn graph_at(&self, height: u64) -> &ChainGraph {
-    self
-      .earlier_graphs
-      .iter()
-      .find(|(_, until)| height < *until)
-      .map_or(&self.graph, |(g, _)| g)
-  }
-
-  /// The height of the header on `target` that an SPV proof of a
-  /// transaction at `height` on `source` is rooted at: the lowest whose
-  /// past holds it, as chainweb-node's `/spv` picks it
-  /// (`minimumTrgHeader`). `None` where the graph does not join them.
-  #[must_use]
-  pub fn spv_root_height(&self, source: ChainId, target: ChainId, height: u64) -> Option<u64> {
-    let graph = self.graph_at(height);
-    let distance = graph.distance(target, source)? as u64;
-    let after = self.graph_at(height + distance);
-    if after == graph {
-      Some(height + distance)
-    } else {
-      Some(height + distance + after.distance(target, source)? as u64)
-    }
-  }
-
-  /// The lowest height an SPV proof's root may have for a block whose
-  /// parent is at `parent_height` and `fork_number`:
-  /// [`Self::spv_proof_root_valid_window`] below the parent (chainweb-node's
-  /// `HeaderOracle.createSpv`), 0 where the window is unbounded.
-  #[must_use]
-  pub fn spv_proof_root_floor(&self, parent_height: u64, fork_number: u32) -> u64 {
-    self
-      .spv_proof_root_valid_window
-      .at(parent_height, fork_number)
-      .map_or(0, |window| parent_height.saturating_sub(window))
+    graph_at(&self.graph, &self.earlier_graphs, height)
   }
 
   /// The height after the last change in the version's behaviour that a

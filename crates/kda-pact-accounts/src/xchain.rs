@@ -4,7 +4,7 @@
 //! where it has one. Each stage leaves its trace in [`CrossChainState`],
 //! from which a flow resumes after the host stops.
 
-use kda_chainweb_version::{ChainId, ChainwebVersion, XCHAIN_GAS_LIMIT, xchain_gas_station};
+use kda_chainweb_version::{ChainId, SpvProofs, XCHAIN_GAS_LIMIT, spv_proofs, xchain_gas_station};
 use kda_pact_api::{CommandResult, ContMsg, ExecMsg, KeyFile, PactResult, PactRpc, SigData};
 use kda_pact_crypto::{PactHash, decode_base64url};
 use kda_pact_value::json::{Json, string};
@@ -120,7 +120,7 @@ enum Proving {
 /// target's height, read through `/local`, against the first step's.
 #[derive(Clone, Debug)]
 struct Window {
-  version: ChainwebVersion,
+  proofs: SpvProofs,
   /// The block on the source chain that holds the first step.
   height: u64,
   command: SigData,
@@ -271,17 +271,13 @@ impl CrossChain {
       proving: Proving::Ready,
       attempt: 0,
     };
-    let Some(version) = ChainwebVersion::by_name(&self.cx.network).filter(|_| self.resumed) else {
+    let Some(proofs) = spv_proofs(&self.cx.network).filter(|_| self.resumed) else {
       return Ok(prove);
     };
     let Some(height) = block_height(started) else {
       return Ok(prove);
     };
-    if version
-      .spv_proof_root_valid_window
-      .at(height, version.fork_number)
-      .is_none()
-    {
+    if proofs.window.at(height, proofs.fork_number).is_none() {
       return Ok(prove);
     }
     let draft = Draft {
@@ -296,7 +292,7 @@ impl CrossChain {
       }),
     };
     Ok(Phase::Window(Box::new(Window {
-      version,
+      proofs,
       height,
       command: draft.build(now_ms)?,
       asked: false,
@@ -306,14 +302,12 @@ impl CrossChain {
 
   /// Whether the first step at `w.height` can still be proven to the
   /// target, which runs its next block at `next`: the proof's root must
-  /// be within the version's window below that block's parent. The window
-  /// is the one of the latest fork the version knows, which a live
-  /// network is at.
+  /// be within the network's window below that block's parent.
   fn check_window(state: &CrossChainState, w: &Window, next: u64) -> Result<(), AccountError> {
     let parent = next.saturating_sub(1);
     let (source, target) = (state.source, state.target);
-    let floor = w.version.spv_proof_root_floor(parent, w.version.fork_number);
-    let Some(root) = w.version.spv_root_height(source, target, w.height) else {
+    let floor = w.proofs.root_floor(parent);
+    let Some(root) = w.proofs.root_height(source, target, w.height) else {
       return Ok(());
     };
     if root >= floor {
@@ -495,7 +489,9 @@ impl Flow for CrossChain {
       Phase::Window(w) => {
         w.answer = Some(match answer {
           Ok(Answer::Local(r)) => match &r.result {
-            PactResult::Success(v) => whole(v).ok_or_else(|| AccountError::Node(format!("not a block height: {v:?}"))),
+            PactResult::Success(v) => {
+              whole(v).ok_or_else(|| AccountError::Node("the target's block height is not a whole number".to_owned()))
+            },
             PactResult::Failure(_) => Err(AccountError::Failed(r)),
           },
           Ok(_) => Err(AccountError::Value("an answer the flow did not ask for".to_owned())),

@@ -10,7 +10,7 @@ use crate::fork::{Fork, ForkHeight, Forks, OnChains};
 use crate::graph::ChainGraph;
 use crate::version::{
   ChainwebVersion, Cheats, GasFeeQuirk, Genesis, InitialGasModel, MAX_TARGET, Rule, ScheduledUpgrade, Upgrade,
-  UpgradeAt, max_target_div, target_from_hex,
+  UpgradeAt, graph_at, max_target_div, target_from_hex,
 };
 
 /// Every verifier plugin Chainweb has.
@@ -117,6 +117,88 @@ pub fn funding(network: &str) -> Option<Funding> {
     }),
     "testnet06" => Some(Funding::Faucet(TESTNET06_FAUCET)),
     _ => None,
+  }
+}
+
+/// What decides whether an SPV proof still verifies on a network: how far
+/// below a block's parent its root may be, the latest fork the network is
+/// defined to (which a live network is at), and the graphs its proofs
+/// cross. The network definitions take these from here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpvProofs {
+  pub graph: ChainGraph,
+  pub earlier_graphs: Vec<(ChainGraph, u64)>,
+  pub fork_number: u32,
+  pub window: Rule<Option<u64>>,
+}
+
+impl SpvProofs {
+  /// The height of the header on `target` that an SPV proof of a
+  /// transaction at `height` on `source` is rooted at: the lowest whose
+  /// past holds it, as chainweb-node's `/spv` picks it
+  /// (`minimumTrgHeader`). `None` where the graph does not join them.
+  #[must_use]
+  pub fn root_height(&self, source: ChainId, target: ChainId, height: u64) -> Option<u64> {
+    let at = |h| graph_at(&self.graph, &self.earlier_graphs, h);
+    let graph = at(height);
+    let distance = graph.distance(target, source)? as u64;
+    let after = at(height + distance);
+    if after == graph {
+      Some(height + distance)
+    } else {
+      Some(height + distance + after.distance(target, source)? as u64)
+    }
+  }
+
+  /// The lowest height an SPV proof's root may have for a block whose
+  /// parent is at `parent_height`: the window below the parent
+  /// (chainweb-node's `HeaderOracle.createSpv`), 0 where it is unbounded.
+  #[must_use]
+  pub fn root_floor(&self, parent_height: u64) -> u64 {
+    self
+      .window
+      .at(parent_height, self.fork_number)
+      .map_or(0, |window| parent_height.saturating_sub(window))
+  }
+}
+
+/// A network's [`SpvProofs`], where its proofs expire. A function of the
+/// name alone, so a client needs no version table.
+#[must_use]
+pub fn spv_proofs(network: &str) -> Option<SpvProofs> {
+  match network {
+    "mainnet01" => Some(mainnet_spv_proofs()),
+    "testnet04" => Some(testnet04_spv_proofs()),
+    _ => None,
+  }
+}
+
+fn mainnet_spv_proofs() -> SpvProofs {
+  use ForkHeight::{Height, Number};
+  SpvProofs {
+    graph: ChainGraph::twenty(),
+    earlier_graphs: vec![(ChainGraph::petersen(), MAINNET_TO_20_CHAINS)],
+    fork_number: 1,
+    window: Rule {
+      above: vec![
+        (Number(1), Some(525_600)),
+        (Height(6_510_743), None),
+        (Height(6_269_345), Some(20_000)),
+      ],
+      bottom: None,
+    },
+  }
+}
+
+fn testnet04_spv_proofs() -> SpvProofs {
+  SpvProofs {
+    graph: ChainGraph::twenty(),
+    earlier_graphs: vec![(ChainGraph::petersen(), TESTNET_TO_20_CHAINS)],
+    fork_number: 0,
+    window: Rule {
+      above: vec![(ForkHeight::Height(5_783_986), Some(20_000))],
+      bottom: None,
+    },
   }
 }
 
@@ -346,13 +428,14 @@ impl ChainwebVersion {
     let mut upgrades = vec![coin_v2_per_chain()];
     upgrades.extend(coin_upgrades(true));
     upgrades.push(kad_remediation(MAINNET_TO_20_CHAINS));
+    let spv = mainnet_spv_proofs();
     Self {
       name: "mainnet01".to_owned(),
       code: 0x0000_0005,
-      graph: ChainGraph::twenty(),
-      earlier_graphs: vec![(ChainGraph::petersen(), MAINNET_TO_20_CHAINS)],
+      graph: spv.graph,
+      earlier_graphs: spv.earlier_graphs,
       forks: mainnet_forks(),
-      fork_number: 1,
+      fork_number: spv.fork_number,
       fork_vote_casting_length: 120 * 119,
       block_delay: 30_000_000,
       window: 120,
@@ -370,14 +453,7 @@ impl ChainwebVersion {
         above: vec![(Height(2_988_325), Some(180_000))],
         bottom: None,
       },
-      spv_proof_root_valid_window: Rule {
-        above: vec![
-          (Number(1), Some(525_600)),
-          (Height(6_510_743), None),
-          (Height(6_269_345), Some(20_000)),
-        ],
-        bottom: None,
-      },
+      spv_proof_root_valid_window: spv.window,
       initial_gas_model: Rule {
         above: vec![
           (Number(1), InitialGasModel::Post32),
@@ -461,13 +537,14 @@ impl ChainwebVersion {
     let mut upgrades = vec![coin_v2_per_chain()];
     upgrades.extend(coin_upgrades(true));
     upgrades.push(kad_remediation(TESTNET_TO_20_CHAINS));
+    let spv = testnet04_spv_proofs();
     Self {
       name: "testnet04".to_owned(),
       code: 0x0000_0007,
-      graph: ChainGraph::twenty(),
-      earlier_graphs: vec![(ChainGraph::petersen(), TESTNET_TO_20_CHAINS)],
+      graph: spv.graph,
+      earlier_graphs: spv.earlier_graphs,
       forks: Forks::new(forks),
-      fork_number: 0,
+      fork_number: spv.fork_number,
       fork_vote_casting_length: 120 * 119,
       block_delay: 30_000_000,
       window: 120,
@@ -483,10 +560,7 @@ impl ChainwebVersion {
         above: vec![(Height(2_516_740), Some(180_000))],
         bottom: None,
       },
-      spv_proof_root_valid_window: Rule {
-        above: vec![(Height(5_783_986), Some(20_000))],
-        bottom: None,
-      },
+      spv_proof_root_valid_window: spv.window,
       initial_gas_model: Rule {
         above: vec![
           (Never, InitialGasModel::Post32),
@@ -809,8 +883,8 @@ mod tests {
 
   #[test]
   fn spv_proofs_root_where_the_target_first_sees_the_source_within_the_window() {
-    let v = ChainwebVersion::mainnet01();
-    let root = |s: u32, t: u32, h: u64| v.spv_root_height(ChainId(s), ChainId(t), h);
+    let v = spv_proofs("mainnet01").unwrap();
+    let root = |s: u32, t: u32, h: u64| v.root_height(ChainId(s), ChainId(t), h);
     assert_eq!(root(3, 3, 7_000_000), Some(7_000_000));
     assert_eq!(root(0, 5, 7_000_000), Some(7_000_001));
     assert_eq!(root(0, 1, 7_000_000), Some(7_000_003));
@@ -820,14 +894,34 @@ mod tests {
     assert_eq!(root(0, 1, MAINNET_TO_20_CHAINS - 2), Some(MAINNET_TO_20_CHAINS + 3));
     assert_eq!(root(0, 12, 852_000), None);
 
-    // 525,600 blocks under the 3.2 fork, 20,000 from 3.0 to 3.1, none
-    // between them or before.
-    assert_eq!(v.spv_proof_root_floor(7_465_411, 1), 7_465_411 - 525_600);
-    assert_eq!(v.spv_proof_root_floor(6_400_000, 0), 6_380_000);
-    assert_eq!(v.spv_proof_root_floor(6_510_743, 0), 0);
-    assert_eq!(v.spv_proof_root_floor(5_000_000, 0), 0);
-    assert_eq!(v.spv_proof_root_floor(100, 1), 0);
-    assert_eq!(ChainwebVersion::testnet06().spv_proof_root_floor(u64::MAX, 1), 0);
+    // 525,600 blocks under the 3.2 fork, which mainnet01 is at.
+    assert_eq!(v.root_floor(7_465_411), 7_465_411 - 525_600);
+    assert_eq!(v.root_floor(100), 0);
+    let t = spv_proofs("testnet04").unwrap();
+    assert_eq!(t.root_floor(6_000_000), 5_980_000);
+    assert_eq!(t.root_floor(5_000_000), 0);
+  }
+
+  #[test]
+  fn spv_proofs_are_the_networks_own() {
+    for name in [
+      "development",
+      "mainnet01",
+      "testnet04",
+      "testnet06",
+      "recap-development",
+    ] {
+      let v = ChainwebVersion::by_name(name).unwrap();
+      match spv_proofs(name) {
+        Some(p) => {
+          assert_eq!(p.graph, v.graph, "{name}");
+          assert_eq!(p.earlier_graphs, v.earlier_graphs, "{name}");
+          assert_eq!(p.fork_number, v.fork_number, "{name}");
+          assert_eq!(p.window, v.spv_proof_root_valid_window, "{name}");
+        },
+        None => assert_eq!(v.spv_proof_root_valid_window, Rule::always(None), "{name}"),
+      }
+    }
   }
 
   #[test]
