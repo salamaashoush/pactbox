@@ -16,6 +16,7 @@
     "jsx": "react-jsx",
     "jsxImportSource": "@barqjs/web",
     "paths": {
+      "vite": ["./node_modules/vite/dist/node/index.d.ts"],
       "@barqjs/arc": ["./node_modules/@barqjs/arc/src/index.ts"],
       "@barqjs/arc/style": ["./node_modules/@barqjs/arc/src/style/index.ts"],
       "@barqjs/arc/theme": ["./node_modules/@barqjs/arc/src/theme/index.ts"],

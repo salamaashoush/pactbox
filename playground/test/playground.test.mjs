@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { encodeProjectZip, filesToTree, importProjectZip } from "../src/pact/projects.ts";
+import { projectZip, readProjectZip } from "@barqjs/arc-playground/projects";
 import {
   ROOT_URI,
   appEntryOf,
@@ -49,21 +49,17 @@ describe("playground workspace URI helpers", () => {
   });
 });
 
-describe("playground project ZIP export/import and tree helpers", () => {
-  it("round-trips nested workspace files through PKZIP encoding and decoding", async () => {
-    const original = {
+describe("playground project ZIP export and import", () => {
+  it("round-trips nested workspace files through a ZIP archive", () => {
+    const tree = {
       "pact.toml": 'name = "hello-dapp"\n',
-      "pact/hello.pact": '(module hello "admin" (defun hi () "Hello, λ!"))\n',
-      "src/App.tsx": 'export function App() { return <h1>Hello</h1>; }\n',
+      pact: { "hello.pact": '(module hello "admin" (defun hi () "Hello, λ!"))\n' },
+      src: { "App.tsx": "export function App() { return <h1>Hello</h1>; }\n" },
       "package.json": '{"name":"hello-dapp"}\n',
     };
-    const zipBytes = encodeProjectZip("hello-dapp", original);
-    const decoded = await importProjectZip(zipBytes.buffer);
-    assert.deepEqual(decoded, original);
-
-    const tree = filesToTree(decoded);
-    assert.equal(tree["pact.toml"], original["pact.toml"]);
-    assert.equal(tree.pact["hello.pact"], original["pact/hello.pact"]);
-    assert.equal(tree.src["App.tsx"], original["src/App.tsx"]);
+    const decoded = readProjectZip(projectZip("hello-dapp", tree));
+    assert.deepEqual(decoded, tree);
+    assert.equal(decoded.pact["hello.pact"], tree.pact["hello.pact"]);
+    assert.equal(decoded.src["App.tsx"], tree.src["App.tsx"]);
   });
 });

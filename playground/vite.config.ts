@@ -144,7 +144,7 @@ export default defineConfig({
     barq({
       linked: "../../barq",
       boot: { workbench: "pact-playground", label: "Loading the Pact playground" },
-    }) as unknown as PluginOption,
+    }),
     previewOrigin(),
     servedHostPackages(),
   ],
