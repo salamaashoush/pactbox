@@ -206,7 +206,7 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
         add(
           {
             id: `unchecked:${verified.module}`,
-            label: `No \`@model\` properties in ${verified.module}`,
+            label: `No @model properties in ${verified.module}`,
             location: at(verified.path, 1),
             keys: { group: "verification" },
           },
@@ -251,7 +251,9 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
   });
 
   function groupRow(group: Group): ResultItem {
-    const held = model().items.filter((item) => groupOf(item) === group).length;
+    const held = model().items.filter(
+      (item) => groupOf(item) === group && model().subjects.get(item.id)?.kind !== "group",
+    ).length;
     const gas = props.analysis.gas();
     const verified = props.analysis.verification();
     const description: Record<Group, string | undefined> = {
@@ -267,7 +269,7 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
       id: `group:${group}`,
       label: GROUPS[group].label,
       icon: GROUPS[group].icon,
-      count: held,
+      ...(held === 0 ? {} : { count: held }),
       ...(shown === undefined ? {} : { description: shown }),
     };
   }
