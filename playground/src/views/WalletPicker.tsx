@@ -40,8 +40,8 @@ export interface WalletPickerProps {
   total: (values: readonly string[]) => Promise<string | null>;
   /** Whether the network has a faucet the Fund dialog reaches. */
   canFund: boolean;
-  /** Opens the wallet's Fund dialog. */
-  onFund: () => void;
+  /** Opens the wallet's Fund dialog, on `account` or else the active one. */
+  onFund: (account: string | undefined) => void;
   onSelectAccount: (name: string) => void;
   onOpenWalletPanel: () => void;
   /** External / preview dApps currently connected via the Kadena wallet protocol. */
@@ -234,8 +234,29 @@ export function WalletPicker(props: WalletPickerProps) {
     }
   }
 
+  /**
+   * Whether the account exists on a chain of the network: unknown until its
+   * balances are read, and false once every chain answered without one.
+   */
+  function onChain(row: SwitcherAccount): boolean {
+    return row.external !== undefined || totals().get(row.account) !== "";
+  }
+
+  function absentOptions(): ContextOption[] {
+    return rows()
+      .filter((row) => !onChain(row))
+      .map((row) => ({
+        id: `fund:${row.account}`,
+        label: row.name,
+        description: props.canFund ? "Fund creates it" : "No account on this network",
+        icon: <AccountAvatar seed={row.account} size="sm" />,
+        disabled: props.canFund ? undefined : "This network has no faucet.",
+        keywords: [row.account],
+      }));
+  }
+
   function accountOptions(): ContextOption[] {
-    return rows().map((row) => {
+    return rows().filter(onChain).map((row) => {
       const bal = totals().get(row.account);
       return {
         id: `account:${row.name}`,
@@ -246,7 +267,7 @@ export function WalletPicker(props: WalletPickerProps) {
             .join(" · ") || undefined,
         icon: <AccountAvatar seed={row.account} size="sm" />,
         tags: row.external === undefined && !row.dev && !row.open ? ["Sealed"] : [],
-        meta: bal ? <Kda value={bal} /> : undefined,
+        meta: bal === undefined ? undefined : <Kda value={bal} />,
         keywords: [row.account],
       };
     });
@@ -254,7 +275,10 @@ export function WalletPicker(props: WalletPickerProps) {
 
   function groups(): ContextGroup[] {
     const out: ContextGroup[] = [];
-    if (rows().length > 0) out.push({ id: "accounts", label: "Signer", options: accountOptions() });
+    const signers = accountOptions();
+    if (signers.length > 0) out.push({ id: "accounts", label: "Signer", options: signers });
+    const absent = absentOptions();
+    if (absent.length > 0) out.push({ id: "absent", label: "Not on chain", options: absent });
     const apps = props.connectedApps ?? [];
     if (apps.length > 0) {
       out.push({
@@ -321,6 +345,7 @@ export function WalletPicker(props: WalletPickerProps) {
 
   function choose(id: string): void {
     if (id.startsWith("account:")) props.onSelectAccount(id.slice(8));
+    else if (id.startsWith("fund:")) props.onFund(id.slice(5));
     else if (id === "signing") void toggleNetworkSigning();
     else if (id === "disconnect") void props.onDisconnectExternal?.();
     else if (id === "connect:ecko") void handleConnectExternal("ecko");
@@ -351,7 +376,7 @@ export function WalletPicker(props: WalletPickerProps) {
       footer={
         <>
           <Show when={props.canFund && current() !== undefined}>
-            <Button size="xs" variant="ghost" onPress={props.onFund}>
+            <Button size="xs" variant="ghost" onPress={() => props.onFund(undefined)}>
               <HandCoins aria-hidden="true" />
               Fund
             </Button>

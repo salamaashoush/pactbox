@@ -85,6 +85,8 @@ export interface WalletViewProps {
   fund?: (request: WalletFundRequest) => Promise<void>;
   /** Whether the Fund dialog is open, for a host that opens it from elsewhere. */
   fundOpen?: boolean;
+  /** The account the Fund dialog opens on when the host opens it, in place of the active one. */
+  fundAccount?: string;
   onFundOpenChange?: (open: boolean) => void;
   /** The network's block explorer, opened from the action row. */
   explorer?: string;
@@ -507,19 +509,20 @@ export function WalletView(props: WalletViewProps) {
     },
   }));
 
-  function fillFund(row: Row | undefined, chain: number): void {
-    fundForm.reset({ account: row?.account ?? "", key: "", chain: String(chain), amount: FUND_AMOUNT });
+  function fillFund(account: string | undefined, chain: number): void {
+    fundForm.reset({ account: account ?? "", key: "", chain: String(chain), amount: FUND_AMOUNT });
   }
 
   function openFund(row: Row | undefined, chain: number): void {
-    fillFund(row, chain);
+    fillFund(row?.account, chain);
     setFundOpen(true);
   }
 
   createEffect(
     () => props.fundOpen === true,
     (open, before) => {
-      if (open && before === false) fillFund(untrack(activeRow), untrack(() => props.chain));
+      if (!open || before !== false) return;
+      fillFund(untrack(() => props.fundAccount) ?? untrack(activeRow)?.account, untrack(() => props.chain));
     },
   );
 

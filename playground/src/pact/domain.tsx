@@ -560,6 +560,8 @@ export function pactDomain(
     "pact-playground:active-account",
     undefined,
   );
+  /** Whether the signer is one the user chose, which stays while it exists on chain. */
+  const [chosenSigner, setChosenSigner] = persisted("pact-playground:signer-chosen", false);
   const [target, setTarget] = createSignal<Target>({ kind: "local" });
   const [publicNetworks, setPublicNetworks] = createSignal<
     readonly PublicNetwork[]
@@ -1289,6 +1291,28 @@ export function pactDomain(
     },
   );
 
+  /**
+   * The account to sign with: `current` while it exists on a chain, else
+   * the first that does, a named one (alice) before the genesis senders. An
+   * account that is only a key has nothing to pay gas with, so it is
+   * chosen only when no account exists at all.
+   */
+  async function signerOnChain(
+    current: string | undefined,
+    names: ReadonlySet<string>,
+    accounts: readonly { readonly name: string; readonly account: string }[],
+    own: readonly { readonly name: string; readonly account: string }[],
+  ): Promise<string | undefined> {
+    const named = accounts.filter((a) => !a.name.startsWith("sender"));
+    const senders = accounts.filter((a) => a.name.startsWith("sender"));
+    const kept =
+      current === undefined || !names.has(current) ? [] : [...accounts, ...own].filter((a) => a.name === current);
+    const order = [...kept, ...named, ...senders];
+    const found = await balancesOf(order.map((a) => a.account)).catch(() => new Map<string, (string | null)[]>());
+    const exists = order.find((a) => (found.get(a.account) ?? []).some((value) => value !== null));
+    return exists?.name ?? kept[0]?.name ?? named[0]?.name ?? accounts[0]?.name;
+  }
+
   async function refreshNetwork(): Promise<void> {
     await session.call("setFiles", [filesOf(fs)]);
     const next = await session.call("devAccounts", []);
@@ -1304,12 +1328,16 @@ export function pactDomain(
         ...next.accounts.map((a) => a.name),
         ...wallet.held.map((k) => k.name),
       ]);
-      const current = account();
-      if (current === undefined || !names.has(current)) {
-        setAccount(
-          next.accounts.find((a) => !a.name.startsWith("sender"))?.name ??
-            next.accounts[0]?.name,
-        );
+      const own = wallet.held
+        .filter((k) => !next.accounts.some((a) => a.name === k.name))
+        .map((k) => ({ name: k.name, account: `k:${k.public}` }));
+      // A signer the playground picked is picked again, so the named
+      // account a deploy plan funds takes over from a genesis sender.
+      const picked = await signerOnChain(untrack(chosenSigner) ? untrack(account) : undefined, names, next.accounts, own);
+      if (picked !== account()) {
+        // The chosen signer is gone from the chain; the next one is the playground's pick.
+        setChosenSigner(false);
+        setAccount(picked);
       }
       if (!next.chains.includes(chain())) setChain(next.chains[0] ?? 0);
     }
@@ -1670,6 +1698,7 @@ export function pactDomain(
   }
 
   function selectAccount(nextAccount: string): void {
+    setChosenSigner(true);
     setAccount(nextAccount);
     for (const p of walletProviders) p.setActiveAccount(nextAccount);
   }

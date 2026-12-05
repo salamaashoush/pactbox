@@ -83,6 +83,7 @@ function Playground() {
   const [compileTarget] = target;
   const findings = resultTreeControls();
   const [fundOpen, setFundOpen] = createSignal(false);
+  const [fundAccount, setFundAccount] = createSignal<string | undefined>();
   // Assigned once the playground exists; the playground calls into it only after.
   let pact: PactDomain;
   const playground = createPlayground({
@@ -289,6 +290,7 @@ function Playground() {
           total={(values) => pact.session.call("sumDecimals", [[...values]])}
           fund={pact.faucetFn()}
           fundOpen={fundOpen()}
+          fundAccount={fundAccount()}
           onFundOpenChange={setFundOpen}
           explorer={pact.activeExplorerUrl()}
           transfer={pact.transferKda}
@@ -574,7 +576,8 @@ function Playground() {
               balances={pact.balancesOf}
               total={(values) => pact.session.call("sumDecimals", [[...values]])}
               canFund={pact.faucetFn() !== undefined}
-              onFund={() => {
+              onFund={(account) => {
+                setFundAccount(account);
                 playground.layout()?.showView("wallet");
                 setFundOpen(true);
               }}
