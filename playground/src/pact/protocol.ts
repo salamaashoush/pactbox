@@ -299,10 +299,7 @@ interface Methods {
   deployBegin: [[network: string], DeployHalt];
   deployAnswer: [[answer: SignAnswer], DeployHalt];
   setSignerKeys: [[keys: Record<string, string>], null];
-  remoteDeployBegin: [
-    [network: string, chains: readonly number[], journal: string, genesis: string, dryRun: boolean, nowMs: number],
-    RemoteDeployHalt,
-  ];
+  remoteDeployBegin: [[request: RemoteDeployRequest], RemoteDeployHalt];
   remoteDeployAnswer: [[answer: RemoteDeployAnswer, nowMs: number], RemoteDeployHalt];
   surfaceFromSource: [
     [name: string, hash: string, code: string, deps: Record<string, string> | null],
@@ -441,6 +438,15 @@ export type RemoteDeployNeed =
   | { kind: "send"; chain: number; command: UnsignedCommand }
   | { kind: "poll"; chain: number; keys: string[]; waitMs: number }
   | { kind: "sign"; step: string; chains: number[]; keys: string[]; commands: UnsignedCommand[] };
+
+export interface RemoteDeployRequest {
+  network: string;
+  chains: readonly number[];
+  journal?: string;
+  genesis?: string;
+  dryRun?: boolean;
+  nowMs: number;
+}
 
 export type RemoteDeployHalt =
   | { records: string[]; progress: StepProgress[]; need: RemoteDeployNeed }

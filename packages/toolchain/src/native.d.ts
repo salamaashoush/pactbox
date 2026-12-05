@@ -212,6 +212,16 @@ export interface TestAnswer {
   readonly body: string;
 }
 
+/** A remote deploy (or dry-run plan) to start: the `pact.toml` network, the chains the target serves (replacing the network's own), the journal so far and the target's genesis hash, and the time the commands are stamped with. */
+export interface RemoteDeployRequest {
+  readonly network: string;
+  readonly chains: readonly number[];
+  readonly journal?: string;
+  readonly genesis?: string;
+  readonly dryRun?: boolean;
+  readonly nowMs: number;
+}
+
 export interface CallRequest {
   readonly chain: number;
   readonly module: string;
@@ -355,7 +365,7 @@ export declare class Playground {
   deployAnswer(answer: SignAnswer): DeployHalt;
   deploySetup(): DeploySetup;
   setSignerKeys(keys: Readonly<Record<string, string>>): void;
-  remoteDeployBegin(network: string, chains: readonly number[], journal: string, genesis: string, dryRun: boolean, nowMs: number): RemoteDeployHalt;
+  remoteDeployBegin(request: RemoteDeployRequest): RemoteDeployHalt;
   remoteDeployAnswer(answer: RemoteDeployAnswer, nowMs: number): RemoteDeployHalt;
   surfaceFromSource(name: string, hash: string, code: string, deps: Readonly<Record<string, string>> | null): Surface;
   buildRemoteCall(request: CallRequest, code: string, networkId: string, nowMs: number, deps: Readonly<Record<string, string>> | null): RemoteCallBuilt;

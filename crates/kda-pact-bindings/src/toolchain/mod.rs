@@ -341,7 +341,7 @@ macro_rules! for_each_toolchain {
             deploy_answer "deployAnswer" (answer "SignAnswer") -> "DeployHalt";
             deploy_setup "deploySetup" () -> "DeploySetup";
             set_signer_keys "setSignerKeys" (keys "Readonly<Record<string, string>>") -> "void";
-            remote_deploy_begin "remoteDeployBegin" (network "string", chains "readonly number[]", journal "string", genesis "string", dry_run "boolean", now_ms "number") -> "RemoteDeployHalt";
+            remote_deploy_begin "remoteDeployBegin" (request "RemoteDeployRequest") -> "RemoteDeployHalt";
             remote_deploy_answer "remoteDeployAnswer" (answer "RemoteDeployAnswer", now_ms "number") -> "RemoteDeployHalt";
             #[stateless] surface_from_source "surfaceFromSource" (name "string", hash "string", code "string", deps "Readonly<Record<string, string>> | null") -> "Surface";
             #[stateless] build_remote_call "buildRemoteCall" (request "CallRequest", code "string", network_id "string", now_ms "number", deps "Readonly<Record<string, string>> | null") -> "RemoteCallBuilt";
@@ -685,6 +685,18 @@ pub const SHAPES: &[Shape] = &[
     name: "TestAnswer",
     doc: "A test network's answer to a request: an HTTP status and its JSON body.",
     fields: &[("status", "number", false), ("body", "string", false)],
+  },
+  Interface {
+    name: "RemoteDeployRequest",
+    doc: "A remote deploy (or dry-run plan) to start: the `pact.toml` network, the chains the target serves (replacing the network's own), the journal so far and the target's genesis hash, and the time the commands are stamped with.",
+    fields: &[
+      ("network", "string", false),
+      ("chains", "readonly number[]", false),
+      ("journal", "string", true),
+      ("genesis", "string", true),
+      ("dryRun", "boolean", true),
+      ("nowMs", "number", false),
+    ],
   },
   Interface {
     name: "CallRequest",

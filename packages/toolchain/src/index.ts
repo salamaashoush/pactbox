@@ -22,6 +22,7 @@ import type {
   RemoteCallBuilt,
   RemoteDeployAnswer,
   RemoteDeployHalt,
+  RemoteDeployRequest,
   RunResult,
   ScaffoldFile,
   ScaffoldOptions,
@@ -70,6 +71,7 @@ export type {
   RemoteCallBuilt,
   RemoteDeployAnswer,
   RemoteDeployHalt,
+  RemoteDeployRequest,
   RemoteDeployNeed,
   RunResult,
   ScaffoldFile,
@@ -142,15 +144,8 @@ export class Playground {
     guarded(() => this.#inner.setSignerKeys(keys));
   }
 
-  remoteDeployBegin(
-    network: string,
-    chains: readonly number[],
-    journal = "",
-    genesis = "",
-    dryRun = false,
-    nowMs = Date.now(),
-  ): RemoteDeployHalt {
-    return guarded(() => this.#inner.remoteDeployBegin(network, chains, journal, genesis, dryRun, nowMs));
+  remoteDeployBegin(request: Omit<RemoteDeployRequest, "nowMs"> & { readonly nowMs?: number }): RemoteDeployHalt {
+    return guarded(() => this.#inner.remoteDeployBegin({ ...request, nowMs: request.nowMs ?? Date.now() }));
   }
 
   remoteDeployAnswer(answer: RemoteDeployAnswer, nowMs = Date.now()): RemoteDeployHalt {

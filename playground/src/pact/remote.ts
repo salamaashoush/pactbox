@@ -623,12 +623,14 @@ export async function remoteDeploy(
   const existingJournal = await loadJournal(jKey);
 
   let halt = await session.call("remoteDeployBegin", [
-    networkName,
-    target.chains,
-    existingJournal,
-    genesis,
-    dryRun,
-    Date.now(),
+    {
+      network: networkName,
+      chains: target.chains,
+      journal: existingJournal,
+      genesis,
+      dryRun,
+      nowMs: Date.now(),
+    },
   ]);
 
   for (;;) {

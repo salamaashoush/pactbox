@@ -289,16 +289,13 @@ impl Playground {
   /// # Errors
   ///
   /// Invalid manifest, unknown/local network, malformed journal, or plan error.
-  pub fn remote_deploy_begin(
-    &mut self,
-    network: &Js,
-    chains: &Js,
-    journal_text: &Js,
-    genesis: &Js,
-    dry_run: &Js,
-    now_ms: &Js,
-  ) -> Result<Js> {
-    let network = network.text("network")?;
+  pub fn remote_deploy_begin(&mut self, request: &Js) -> Result<Js> {
+    let network = request.get("network").text("network")?;
+    let chains = request.get("chains");
+    let journal_text = request.get("journal");
+    let genesis = request.get("genesis");
+    let dry_run = request.get("dryRun");
+    let now_ms = request.get("nowMs");
     let served = served_chains(chains)?;
     let journal_text = if journal_text.is_nullish() {
       ""
