@@ -27,6 +27,20 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
     }
   });
 
+  it("fetches the account filter and the phone sheet only when they are needed", () => {
+    const read = (file) => readFileSync(join(distDir, file), "utf8");
+    const refs = (source, pattern) => [...source.matchAll(pattern)].map((match) => match[1]);
+    const STATIC = /from\s*"\.\/([^"]+)"/g;
+    const DYNAMIC = /import\(\s*"\.\/([^"]+)"\s*\)/g;
+    const loaded = new Set(["index.js"]);
+    for (const file of loaded) for (const next of refs(read(file), STATIC)) loaded.add(next);
+    const onDemand = [...loaded].flatMap((file) => refs(read(file), DYNAMIC));
+    for (const part of ["context-picker-options", "responsive-overlay-sheet"]) {
+      assert.equal([...loaded].some((file) => file.startsWith(part)), false, `${part} loads with the entry`);
+      assert.ok(onDemand.some((file) => file.startsWith(part)), `${part} is not loaded on demand`);
+    }
+  });
+
   it("exports the Shadow DOM mounters and Custom Elements registrar from the production entry", async () => {
     const mod = await import("@pact-toolbox/wallet-ui");
     assert.equal(typeof mod.mountConnectDialog, "function");

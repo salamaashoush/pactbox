@@ -1,8 +1,9 @@
 // Builds `@pact-toolbox/wallet-ui` into `packages/wallet-ui/dist` for apps
 // without a barq compiler: `index.js`, the connect dialog and account picker,
-// and `dev.js`, the development wallet panel and its dialogs. Each is one
-// self-contained module carrying its own stylesheet, so a production app that
-// never imports `./dev` holds none of the development wallet.
+// and `dev.js`, the development wallet panel and its dialogs. Each carries its
+// own stylesheet, so a production app that never imports `./dev` holds none of
+// the development wallet. What a first press does not need, the account
+// filter and the phone sheet, comes as chunks beside them loaded on demand.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
