@@ -122,7 +122,9 @@ pub(crate) struct TransferArgs {
   #[arg(long = "to-guard-key", value_name = "KEY")]
   to_guard_keys: Vec<String>,
 
-  /// Continue a cross-chain transfer from the state an earlier run printed.
+  /// Continue a cross-chain transfer from the state an earlier run printed;
+  /// one past the network's SPV proof window, whose coin is burnt, is
+  /// refused.
   #[arg(long, value_name = "STATE")]
   resume: Option<String>,
 
@@ -463,10 +465,11 @@ fn transfer_command(args: &TransferArgs) -> Result<(), String> {
 }
 
 /// Runs a cross-chain transfer, and on failure prints the state to resume
-/// it from.
+/// it from, unless it is past resuming.
 fn cross_chain(flow: &mut CrossChain, api: &mut NodeApi, json: bool) -> Result<(), String> {
   match run_flow(flow, api) {
     Ok(outcome) => report(&outcome, json),
+    Err(e @ AccountError::Expired(_)) => Err(e.to_string()),
     Err(e) => {
       eprintln!(
         "resume with: pact account transfer --resume '{}'",

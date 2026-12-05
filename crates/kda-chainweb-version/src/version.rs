@@ -67,6 +67,34 @@ impl ChainwebVersion {
       .map_or(&self.graph, |(g, _)| g)
   }
 
+  /// The height of the header on `target` that an SPV proof of a
+  /// transaction at `height` on `source` is rooted at: the lowest whose
+  /// past holds it, as chainweb-node's `/spv` picks it
+  /// (`minimumTrgHeader`). `None` where the graph does not join them.
+  #[must_use]
+  pub fn spv_root_height(&self, source: ChainId, target: ChainId, height: u64) -> Option<u64> {
+    let graph = self.graph_at(height);
+    let distance = graph.distance(target, source)? as u64;
+    let after = self.graph_at(height + distance);
+    if after == graph {
+      Some(height + distance)
+    } else {
+      Some(height + distance + after.distance(target, source)? as u64)
+    }
+  }
+
+  /// The lowest height an SPV proof's root may have for a block whose
+  /// parent is at `parent_height` and `fork_number`:
+  /// [`Self::spv_proof_root_valid_window`] below the parent (chainweb-node's
+  /// `HeaderOracle.createSpv`), 0 where the window is unbounded.
+  #[must_use]
+  pub fn spv_proof_root_floor(&self, parent_height: u64, fork_number: u32) -> u64 {
+    self
+      .spv_proof_root_valid_window
+      .at(parent_height, fork_number)
+      .map_or(0, |window| parent_height.saturating_sub(window))
+  }
+
   /// The height after the last change in the version's behaviour that a
   /// height decides (a fork, an upgrade at a height, the latest graph),
   /// Chainweb's `latestBehaviorAt`.

@@ -201,12 +201,15 @@ pub enum AccountError {
   Timeout(String),
   /// A signature the host gave does not verify, or was not given.
   Signature(String),
+  /// A cross-chain transfer past its SPV proof window: it can no longer
+  /// be finished, and what it moved is burnt.
+  Expired(String),
 }
 
 impl fmt::Display for AccountError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Value(m) | Self::Node(m) | Self::Timeout(m) | Self::Signature(m) => f.write_str(m),
+      Self::Value(m) | Self::Node(m) | Self::Timeout(m) | Self::Signature(m) | Self::Expired(m) => f.write_str(m),
       Self::Failed(r) => match &r.result {
         PactResult::Failure(e) => write!(f, "{}: {}", e.error_type, e.message),
         PactResult::Success(_) => write!(f, "the command {} failed", r.req_key.to_text()),

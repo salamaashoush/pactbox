@@ -196,6 +196,85 @@ mod flows {
     assert!(matches!(resumed.next(NOW), Ok(Step::Done(Outcome::CrossChain { .. }))));
   }
 
+  /// A mainnet01 transfer from chain 0 to chain 5, its first step in
+  /// block 7,000,000, resumed before its continuation was sent: the step
+  /// the flow takes once the target says it runs its next block at `next`.
+  fn resume_on_mainnet_with_the_target_at(next: u64) -> Result<Step, AccountError> {
+    let cx = Context::new("mainnet01");
+    let start = PactHash::of(b"start");
+    let state = CrossChainState {
+      source: ChainId(0),
+      target: ChainId(5),
+      start: Some(start),
+      pact_id: None,
+      proof: None,
+      finish: None,
+    };
+    let payer = ContinuationPayer::station("mainnet01").unwrap();
+    let mut flow = CrossChain::resume(&cx, state, payer, NOW).unwrap();
+    assert!(matches!(need(&mut flow), Need::Poll { chain: ChainId(0), .. }));
+    let mut started = success(&start);
+    started.continuation = Some(pact_exec("pact-1"));
+    started.meta_data = kda_pact_value::json::Json::parse(r#"{"blockHeight":7000000}"#);
+    flow.answer(Ok(Answer::Polled(Some(started))));
+    let Need::Local { chain, command } = need(&mut flow) else {
+      panic!("reads the target's height before proving")
+    };
+    assert_eq!(chain, ChainId(5));
+    assert_eq!(code(&command), "(at 'block-height (chain-data))");
+    let body = format!(r#"{{"status":"success","data":{next}}}"#);
+    flow.answer(Ok(Answer::Local(result(&command.hash.to_text(), &body))));
+    flow.next(NOW)
+  }
+
+  #[test]
+  fn a_resumed_transfer_past_the_spv_proof_window_is_refused_as_burnt() {
+    // The proof roots at 7,000,001 on chain 5, one hop from chain 0; under
+    // the 3.2 fork the root may be 525,600 blocks below the parent.
+    let step = resume_on_mainnet_with_the_target_at(7_000_001 + 525_600 + 1);
+    assert!(
+      matches!(
+        &step,
+        Ok(Step::Need(Need::Spv {
+          chain: ChainId(0),
+          target: ChainId(5),
+          ..
+        }))
+      ),
+      "at the window's edge the proof still verifies: {step:?}"
+    );
+    match resume_on_mainnet_with_the_target_at(7_000_001 + 525_600 + 2) {
+      Err(AccountError::Expired(m)) => {
+        assert!(m.contains("past the SPV proof window and burnt"), "{m}");
+        assert!(m.contains("height 7000000 on chain 0"), "{m}");
+        assert!(m.contains("525600 blocks back"), "{m}");
+      },
+      other => panic!("a transfer past the window went on: {other:?}"),
+    }
+  }
+
+  #[test]
+  fn a_resumed_transfer_on_a_network_without_a_window_proves_at_once() {
+    let cx = Context::new("testnet06");
+    let start = PactHash::of(b"start");
+    let state = CrossChainState {
+      source: ChainId(0),
+      target: ChainId(5),
+      start: Some(start),
+      pact_id: None,
+      proof: None,
+      finish: None,
+    };
+    let payer = ContinuationPayer::station("testnet06").unwrap();
+    let mut flow = CrossChain::resume(&cx, state, payer, NOW).unwrap();
+    assert!(matches!(need(&mut flow), Need::Poll { .. }));
+    let mut started = success(&start);
+    started.continuation = Some(pact_exec("pact-1"));
+    started.meta_data = kda_pact_value::json::Json::parse(r#"{"blockHeight":1}"#);
+    flow.answer(Ok(Answer::Polled(Some(started))));
+    assert!(matches!(need(&mut flow), Need::Spv { .. }));
+  }
+
   fn pact_exec(id: &str) -> kda_pact_db::DefPactExec {
     let text = format!(
       r#"{{"pactId":"{id}","step":0,"stepCount":2,"executed":null,"stepHasRollback":false,"continuation":{{"def":"coin.transfer-crosschain","args":[]}},"yield":null,"nested":{{}}}}"#

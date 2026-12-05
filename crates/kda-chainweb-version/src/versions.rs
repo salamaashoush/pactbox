@@ -808,6 +808,29 @@ mod tests {
   }
 
   #[test]
+  fn spv_proofs_root_where_the_target_first_sees_the_source_within_the_window() {
+    let v = ChainwebVersion::mainnet01();
+    let root = |s: u32, t: u32, h: u64| v.spv_root_height(ChainId(s), ChainId(t), h);
+    assert_eq!(root(3, 3, 7_000_000), Some(7_000_000));
+    assert_eq!(root(0, 5, 7_000_000), Some(7_000_001));
+    assert_eq!(root(0, 1, 7_000_000), Some(7_000_003));
+    // Two blocks apart on the Petersen graph, the root lands on the twenty
+    // chain graph, where they are three apart.
+    assert_eq!(root(0, 1, MAINNET_TO_20_CHAINS - 3), Some(MAINNET_TO_20_CHAINS - 1));
+    assert_eq!(root(0, 1, MAINNET_TO_20_CHAINS - 2), Some(MAINNET_TO_20_CHAINS + 3));
+    assert_eq!(root(0, 12, 852_000), None);
+
+    // 525,600 blocks under the 3.2 fork, 20,000 from 3.0 to 3.1, none
+    // between them or before.
+    assert_eq!(v.spv_proof_root_floor(7_465_411, 1), 7_465_411 - 525_600);
+    assert_eq!(v.spv_proof_root_floor(6_400_000, 0), 6_380_000);
+    assert_eq!(v.spv_proof_root_floor(6_510_743, 0), 0);
+    assert_eq!(v.spv_proof_root_floor(5_000_000, 0), 0);
+    assert_eq!(v.spv_proof_root_floor(100, 1), 0);
+    assert_eq!(ChainwebVersion::testnet06().spv_proof_root_floor(u64::MAX, 1), 0);
+  }
+
+  #[test]
   fn rules_follow_the_fork_table() {
     let v = ChainwebVersion::mainnet01();
     assert_eq!(*v.initial_gas_model.at(6_510_742, 0), InitialGasModel::Pre31);

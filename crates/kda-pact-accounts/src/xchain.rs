@@ -4,14 +4,14 @@
 //! where it has one. Each stage leaves its trace in [`CrossChainState`],
 //! from which a flow resumes after the host stops.
 
-use kda_chainweb_version::{ChainId, XCHAIN_GAS_LIMIT, xchain_gas_station};
-use kda_pact_api::{CommandResult, ContMsg, ExecMsg, KeyFile, PactRpc};
+use kda_chainweb_version::{ChainId, ChainwebVersion, XCHAIN_GAS_LIMIT, xchain_gas_station};
+use kda_pact_api::{CommandResult, ContMsg, ExecMsg, KeyFile, PactResult, PactRpc, SigData};
 use kda_pact_crypto::{PactHash, decode_base64url};
 use kda_pact_value::json::{Json, string};
 use kda_pact_value::{DefPactId, PactValue, Text};
 
 use crate::flow::{
-  AccountError, Answer, Context, Draft, Flow, Need, Outcome, Step, cap, data, guard_for, signer, text,
+  AccountError, Answer, Context, Draft, Flow, Need, Outcome, Step, cap, data, guard_for, signer, text, unsigned,
 };
 use crate::submit::{Submission, Transfer};
 
@@ -116,9 +116,23 @@ enum Proving {
   Retry,
 }
 
+/// Where a resumed transfer's SPV proof would have to verify: the
+/// target's height, read through `/local`, against the first step's.
+#[derive(Clone, Debug)]
+struct Window {
+  version: ChainwebVersion,
+  /// The block on the source chain that holds the first step.
+  height: u64,
+  command: SigData,
+  asked: bool,
+  /// The height of the block the target would run the continuation in.
+  answer: Option<Result<u64, AccountError>>,
+}
+
 #[derive(Clone, Debug)]
 enum Phase {
   Start(Submission),
+  Window(Box<Window>),
   Prove { proving: Proving, attempt: u32 },
   Finish(Submission),
   Failed(AccountError),
@@ -133,6 +147,9 @@ pub struct CrossChain {
   phase: Phase,
   started: Option<Box<CommandResult>>,
   deadline_ms: u64,
+  /// Resumed from a state, so the first step may be old enough that its
+  /// proof no longer verifies.
+  resumed: bool,
 }
 
 impl CrossChain {
@@ -196,10 +213,15 @@ impl CrossChain {
       phase: Phase::Start(start),
       started: None,
       deadline_ms: deadline(cx, now_ms),
+      resumed: false,
     })
   }
 
-  /// The transfer `state` describes, from where it got to.
+  /// The transfer `state` describes, from where it got to. Where the
+  /// continuation was not sent yet and the network bounds how old an SPV
+  /// proof's root may be, the flow first reads the target's height and
+  /// fails with [`AccountError::Expired`] once the first step is past
+  /// that window, rather than sending a continuation the node refuses.
   ///
   /// # Errors
   ///
@@ -225,6 +247,7 @@ impl CrossChain {
       phase,
       started: None,
       deadline_ms: deadline(cx, now_ms),
+      resumed: true,
     })
   }
 
@@ -235,9 +258,74 @@ impl CrossChain {
     match &self.phase {
       Phase::Start(s) => state.start = state.start.or(s.request_key()),
       Phase::Finish(s) => state.finish = state.finish.or(s.request_key()),
-      Phase::Prove { .. } | Phase::Failed(_) => {},
+      Phase::Window(_) | Phase::Prove { .. } | Phase::Failed(_) => {},
     }
     state
+  }
+
+  /// What follows the first step's result when the continuation was not
+  /// sent: the proof, after a look at the target's height when resuming
+  /// on a network whose proofs expire.
+  fn after_start(&self, started: &CommandResult, now_ms: u64) -> Result<Phase, AccountError> {
+    let prove = Phase::Prove {
+      proving: Proving::Ready,
+      attempt: 0,
+    };
+    let Some(version) = ChainwebVersion::by_name(&self.cx.network).filter(|_| self.resumed) else {
+      return Ok(prove);
+    };
+    let Some(height) = block_height(started) else {
+      return Ok(prove);
+    };
+    if version
+      .spv_proof_root_valid_window
+      .at(height, version.fork_number)
+      .is_none()
+    {
+      return Ok(prove);
+    }
+    let draft = Draft {
+      cx: &self.cx,
+      chain: self.state.target,
+      sender: "",
+      gas_limit: self.cx.gas_limit,
+      signers: Vec::new(),
+      rpc: PactRpc::Exec(ExecMsg {
+        code: "(at 'block-height (chain-data))".to_owned(),
+        data: data(&[]),
+      }),
+    };
+    Ok(Phase::Window(Box::new(Window {
+      version,
+      height,
+      command: draft.build(now_ms)?,
+      asked: false,
+      answer: None,
+    })))
+  }
+
+  /// Whether the first step at `w.height` can still be proven to the
+  /// target, which runs its next block at `next`: the proof's root must
+  /// be within the version's window below that block's parent. The window
+  /// is the one of the latest fork the version knows, which a live
+  /// network is at.
+  fn check_window(state: &CrossChainState, w: &Window, next: u64) -> Result<(), AccountError> {
+    let parent = next.saturating_sub(1);
+    let (source, target) = (state.source, state.target);
+    let floor = w.version.spv_proof_root_floor(parent, w.version.fork_number);
+    let Some(root) = w.version.spv_root_height(source, target, w.height) else {
+      return Ok(());
+    };
+    if root >= floor {
+      return Ok(());
+    }
+    let window = parent - floor;
+    Err(AccountError::Expired(format!(
+      "the cross-chain transfer {} is past the SPV proof window and burnt: its first step is at height {} on chain \
+       {source}, and chain {target}, at height {parent}, takes proofs rooted at most {window} blocks back, from {floor}",
+      state.pact_id.as_deref().unwrap_or_default(),
+      w.height,
+    )))
   }
 
   fn finish(&mut self, now_ms: u64) -> Result<Submission, AccountError> {
@@ -277,6 +365,32 @@ impl CrossChain {
   }
 }
 
+/// A whole number in a result: an integer, or a decimal without a
+/// fraction, as a node's JSON reads back.
+fn whole(v: &PactValue) -> Option<u64> {
+  let n = match v {
+    PactValue::Integer(i) => i.clone(),
+    PactValue::Decimal(d) => {
+      let d = d.normalize();
+      if d.places() != 0 {
+        return None;
+      }
+      d.mantissa().clone()
+    },
+    _ => return None,
+  };
+  n.to_i64().and_then(|n| u64::try_from(n).ok())
+}
+
+/// The height of the block that holds a polled command, from its
+/// metadata.
+fn block_height(result: &CommandResult) -> Option<u64> {
+  match result.meta_data.as_ref()?.get("blockHeight")? {
+    Json::Number(n) => n.parse().ok(),
+    _ => None,
+  }
+}
+
 fn deadline(cx: &Context, now_ms: u64) -> u64 {
   now_ms.saturating_add(cx.ttl.saturating_mul(1000))
 }
@@ -296,16 +410,34 @@ impl Flow for CrossChain {
               .map(|c| c.id.0.to_string())
               .ok_or_else(|| AccountError::Node("the first step started no defpact".to_owned()))?;
             self.state.pact_id = Some(pact_id);
-            self.started = Some(r);
             self.phase = match self.state.finish {
               Some(finish) => Phase::Finish(Submission::sent(&self.cx, self.state.target, finish, now_ms)),
-              None => Phase::Prove {
-                proving: Proving::Ready,
-                attempt: 0,
-              },
+              None => self.after_start(&r, now_ms)?,
             };
+            self.started = Some(r);
           },
           Step::Done(_) => return Err(AccountError::Value("an outcome the flow did not expect".to_owned())),
+        },
+        Phase::Window(w) => match w.answer.take() {
+          None if w.asked => return Err(AccountError::Value("the last need was not answered".to_owned())),
+          None => {
+            w.asked = true;
+            return Ok(Step::Need(Need::Local {
+              chain: self.state.target,
+              command: unsigned(&w.command),
+            }));
+          },
+          Some(answer) => {
+            let checked = answer.and_then(|next| Self::check_window(&self.state, w, next));
+            if let Err(e) = checked {
+              self.phase = Phase::Failed(e);
+              continue;
+            }
+            self.phase = Phase::Prove {
+              proving: Proving::Ready,
+              attempt: 0,
+            };
+          },
         },
         Phase::Prove { proving, attempt } => {
           if self.state.proof.is_some() {
@@ -360,6 +492,16 @@ impl Flow for CrossChain {
   fn answer(&mut self, answer: Result<Answer, String>) {
     match &mut self.phase {
       Phase::Start(s) | Phase::Finish(s) => s.answer(answer),
+      Phase::Window(w) => {
+        w.answer = Some(match answer {
+          Ok(Answer::Local(r)) => match &r.result {
+            PactResult::Success(v) => whole(v).ok_or_else(|| AccountError::Node(format!("not a block height: {v:?}"))),
+            PactResult::Failure(_) => Err(AccountError::Failed(r)),
+          },
+          Ok(_) => Err(AccountError::Value("an answer the flow did not ask for".to_owned())),
+          Err(e) => Err(AccountError::Node(e)),
+        });
+      },
       Phase::Prove { proving, .. } => match answer {
         Ok(Answer::Spv(proof)) => {
           self.state.proof = Some(proof);

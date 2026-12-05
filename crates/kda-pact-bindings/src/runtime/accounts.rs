@@ -53,7 +53,7 @@ fn amount(value: &Js, path: &str) -> Result<Decimal> {
 
 fn failed(e: AccountError) -> BindingError {
   match e {
-    AccountError::Value(m) => BindingError::value(m),
+    AccountError::Value(m) | AccountError::Expired(m) => BindingError::value(m),
     AccountError::Node(m) => BindingError::new(ErrorTag::NetworkError, m),
     AccountError::Timeout(m) => BindingError::new(ErrorTag::Timeout, m),
     AccountError::Signature(m) => BindingError::new(ErrorTag::SignatureError, m),
