@@ -8,5 +8,12 @@ contracts = ["*.pact"]
 namespace = "util"
 chains = [0, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 
+# testnet06's util.guards1 is governed by AUTONOMOUS and its
+# util.fungible-util by user.util-admin, where these files (mainnet01's)
+# name util-ns-admin: the same functions under other module hashes.
+[package.deployed.testnet06]
+namespace = "util"
+chains = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+
 [package.dependencies]
 kip = { path = "../kip" }

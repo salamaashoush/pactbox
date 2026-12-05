@@ -35,6 +35,15 @@ transaction can create once `RequireKeysetNs` is in force. A local network
 writes that keyset into state before installing it, with the development
 operator key, so local upgrades remain possible.
 
+testnet06 has `kip` and `util` on all twenty chains, from its bootstrap
+transactions (`kda-community/testnet06` at
+`5fc45517f03c79f872663fbe46a6efeee0a21309`, `transactions/3-deploy-kip.yaml`
+and `4-deploy-util.yaml`). `kip.account-protocols-v1` is these files' code
+and `util.guards` differs only in whitespace, so both hash alike. testnet06's
+`util.guards1` is governed by an `AUTONOMOUS` capability and its
+`util.fungible-util` by `user.util-admin`, where these files name
+`util-ns-admin`: the same functions, under other module hashes.
+
 ## The faucet
 
 `faucet/coin-faucet-v1.pact` is the module form of testnet06's faucet
