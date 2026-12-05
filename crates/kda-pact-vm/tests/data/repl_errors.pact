@@ -70,3 +70,27 @@
 (module m g (defcap g () true) (defpact p () (step 1) (step 2)))
 (m.p)
 (m.p)
+----
+(hash-keccak256 ["*"])
+----
+(hash-keccak256 ["a"])
+----
+(hash-keccak256 ["YQ="])
+----
+(hash-keccak256 ["YWJjZA="])
+----
+(hash-keccak256 ["YQ=A"])
+----
+(hash-keccak256 ["Y Q"])
+----
+(hash-keccak256 ["YWJ+"])
+----
+(hash-keccak256 ["YR"])
+----
+(hash-keccak256 ["ABC"])
+----
+(hash-keccak256 ["A==="])
+----
+(hash-keccak256 ["===="])
+----
+(hash-keccak256 ["YWJj" "!!!!"])

@@ -26,3 +26,15 @@
 {"code": "(format \"{} {}\" [1])", "repl": "native execution failure, format failed with message: not enough arguments for template"}
 {"code": "(enumerate 0 10 -1)", "repl": "Enumeration error: enumerate: increment diverges below from interval bounds."}
 {"code": "(module m g (defcap g () true) (defpact p () (step 1) (step 2)))\n(m.p)\n(m.p)", "repl": "defpact execution context already in the environment:  defpact id: DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g"}
+{"code": "(hash-keccak256 [\"*\"])", "repl": "Base64URL decode failed: Base64-encoded bytestring has invalid size"}
+{"code": "(hash-keccak256 [\"a\"])", "repl": "Base64URL decode failed: Base64-encoded bytestring has invalid size"}
+{"code": "(hash-keccak256 [\"YQ=\"])", "repl": "Base64URL decode failed: Base64-encoded bytestring has invalid padding"}
+{"code": "(hash-keccak256 [\"YWJjZA=\"])", "repl": "Base64URL decode failed: Base64-encoded bytestring has invalid padding"}
+{"code": "(hash-keccak256 [\"YQ=A\"])", "repl": "Base64URL decode failed: invalid character at offset: 3"}
+{"code": "(hash-keccak256 [\"Y Q\"])", "repl": "Base64URL decode failed: invalid character at offset: 1"}
+{"code": "(hash-keccak256 [\"YWJ+\"])", "repl": "Base64URL decode failed: invalid character at offset: 3"}
+{"code": "(hash-keccak256 [\"YR\"])", "repl": "Base64URL decode failed: non-canonical encoding detected at offset: 1"}
+{"code": "(hash-keccak256 [\"ABC\"])", "repl": "Base64URL decode failed: non-canonical encoding detected at offset: 2"}
+{"code": "(hash-keccak256 [\"A===\"])", "repl": "Base64URL decode failed: invalid padding at offset: 1"}
+{"code": "(hash-keccak256 [\"====\"])", "repl": "Base64URL decode failed: invalid padding at offset: 0"}
+{"code": "(hash-keccak256 [\"YWJj\" \"!!!!\"])", "repl": "Base64URL decode failed: invalid character at offset: 0"}

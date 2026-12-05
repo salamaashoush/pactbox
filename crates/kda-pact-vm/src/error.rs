@@ -375,7 +375,9 @@ pub enum EvalError {
   EntityNotAllowedInDefPact(QualifiedName),
   /// The REPL's `typecheck` found errors in the module: their rendering.
   TypecheckingFailure(ModuleName, Text),
-  Keccak256,
+  /// An argument of `hash-keccak256` that is not unpadded base64url; the
+  /// decoder's reason reaches the REPL's text, not the chain's.
+  Keccak256(kda_pact_crypto::Base64Error),
   Hyperlane(HyperlaneError),
   HyperlaneDecode(HyperlaneDecodeError),
   /// A native this evaluator does not implement.
@@ -755,7 +757,7 @@ impl EvalError {
           "Incorrect number of arguments ({actual}) for {c} supplied; expected {expected}"
         )]
       },
-      E::Keccak256 => vec![s("Keccak256 Hashing failure: Base64URL decode failed")],
+      E::Keccak256(_) => vec![s("Keccak256 Hashing failure: Base64URL decode failed")],
       E::Unsupported(n) => vec![s("Native not supported by this evaluator:"), s(n)],
       _ => return None,
     })

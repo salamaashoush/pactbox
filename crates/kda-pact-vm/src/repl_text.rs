@@ -200,7 +200,7 @@ impl fmt::Display for EvalError {
           "Incorrect number of arguments ({actual}) for {c} supplied; expected ({expected})"
         )
       },
-      E::Keccak256 => f.write_str("Base64URL decode failed"),
+      E::Keccak256(e) => write!(f, "Base64URL decode failed: {e}"),
       E::Hyperlane(h) => write!(f, "Hyperlane native error: {h}"),
       E::HyperlaneDecode(h) => write!(f, "Hyperlane decode error: {h}"),
       E::Unsupported(n) => write!(f, "Native not supported by this evaluator: {n}"),

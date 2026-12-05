@@ -198,6 +198,6 @@ pub(super) fn keccak256(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<
   }
   match kda_pact_crypto::hash_keccak256(chunks.iter().map(|c| c.as_bytes())) {
     Ok(h) => Ok(string(h)),
-    Err(_) => m.fail(cx.span, EvalError::Keccak256),
+    Err(e) => m.fail(cx.span, EvalError::Keccak256(e)),
   }
 }
