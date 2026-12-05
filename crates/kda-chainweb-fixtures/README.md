@@ -178,3 +178,41 @@ node's cut was at heights 25 to 27 when the answers were recorded.
   `stream-cut.json` (every chain's genesis) before any block was mined.
 - `config.json`: the P2P API's `GET /config`, for the node's
   configuration, which no test reads yet.
+
+## Development repeated command
+
+`fixtures/development-repeat` holds a block that runs one command twice,
+which chainweb-node 3.2.1 accepted, for `kda-chainweb-store`'s
+`tests/replay.rs`. No node builds such a block, so it was made here and
+pushed to the node: the `cw-node:3.2.1` image (as above) in a fresh
+container, started with
+
+```
+chainweb-node --chainweb-version=development --database-directory=/db \
+  --disable-pow --service-port=1848 --service-interface=0.0.0.0 \
+  --p2p-port=1789 --p2p-hostname=127.0.0.1 --log-level=warn \
+  --disable-telemetry-logger
+```
+
+and its P2P port published on the host. A `kda-chainweb-node run` with
+the container's node as its only known peer stored the development
+genesis and registered itself with that node (`PUT cut/peer`); stopped,
+its store took the block from
+
+```
+cargo run -p kda-chainweb-node --example repeat_block -- <database> \
+  <its peer id>@host.docker.internal:<its P2P port>
+```
+
+a transfer of 1.0 from `sender00` to `sender01`, signed with
+`sender00`'s public test key, twice on chain 0 at height 1, built by
+`Executor::new_block` and run by the store's replay. The example printed
+the cut with the block's header and its payload (without outputs)
+attached, which went to the container's node by `PUT cut`; the node ran
+the block itself and moved chain 0 to it. Recorded on 2026-12-05 from
+that node:
+
+- `blocks.json`: chain 0's block, by `record_blocks` (see above) with
+  `1 0`, its outputs as the node computed and stored them.
+- `poll.json`: the node's `/poll` answer for the command's request key,
+  its first run.

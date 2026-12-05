@@ -14,7 +14,7 @@ mod tests {
   use kda_chainweb_store::{ReplayError, Store};
   use kda_chainweb_sync::{BlockSource, SourcedBlock};
   use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
-  use kda_pact_api::{Command, PactResult};
+  use kda_pact_api::{Command, CommandResult, PactResult};
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{Network, NetworkConfig, Tx, cap};
   use kda_pact_num::Decimal;
@@ -303,6 +303,53 @@ mod tests {
       .expect("store")
       .expect("located");
     assert_eq!((found, position), (header, 0));
+    drop(state);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// A block repeating a transfer that chainweb-node 3.2.1 ran and
+  /// accepted on its development network, its outputs as it computed them
+  /// (`kda-chainweb-fixtures`, `development-repeat`): the block replays
+  /// from genesis to those outputs, both runs of the transfer in them, and
+  /// the store finds the command where that node's `/poll` did.
+  #[test]
+  fn a_block_chainweb_node_ran_with_a_repeated_command_replays() {
+    let fixture =
+      |name: &str| std::fs::read_to_string(kda_chainweb_fixtures::path(&format!("development-repeat/{name}"))).unwrap();
+    let version = ChainwebVersion::development();
+    let mut source = kda_chainweb_sync::Recorded::parse(&fixture("blocks.json")).expect("a recording");
+    let (header, payload) = source.all()[0].clone();
+    let dir = temp_dir("repeated-recorded");
+    let store = Store::open(&dir, version.clone()).expect("store");
+    let genesis = kda_chainweb_genesis::genesis_payload(&version, ChainId(0))
+      .expect("recorded")
+      .expect("valid");
+    let mut state = store.open_chain(ChainId(0)).expect("chain 0");
+    store
+      .init_genesis(&mut state, &mut Executor::new(), &genesis)
+      .expect("genesis runs");
+    let n = store
+      .replay(&mut state, &mut Executor::new(), &mut source, 10, None)
+      .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(n, 1);
+
+    let results: Vec<CommandResult> = payload
+      .outputs
+      .outputs
+      .iter()
+      .map(|o| CommandResult::from_json(o).expect("an output"))
+      .collect();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].req_key, results[1].req_key);
+    assert_ne!(results[0].logs, results[1].logs);
+    let key = results[0].req_key.hash().expect("a request key");
+    let (found, position) = store.locate(ChainId(0), &key).expect("store").expect("located");
+    assert_eq!((found, position), (header, 0));
+    let polled = kda_pact_value::json::Json::parse(&fixture("poll.json")).expect("JSON");
+    let polled =
+      CommandResult::from_json(polled.get(&key.to_string()).expect("its result").encode()).expect("a result");
+    assert_eq!(polled.logs, results[0].logs);
     drop(state);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);

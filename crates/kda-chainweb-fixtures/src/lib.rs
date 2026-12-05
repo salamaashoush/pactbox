@@ -1,6 +1,7 @@
 //! Recordings of real Chainweb nodes that tests replay without the
 //! network: mainnet headers and blocks, a development node's Pact
-//! databases and blocks, and a development node's service API answers.
+//! databases and blocks, a development node's service API answers, and a
+//! block repeating a command that a development node accepted.
 //! `README.md` has the provenance of each.
 
 use std::path::PathBuf;
