@@ -1836,7 +1836,12 @@ impl<'a> Analyzer<'a> {
         }
 
         if let Some(summary) = self.summaries.get(text.as_ref()).cloned() {
-          self.apply_cap_summary(cx, cap_expr, text, &summary, &arg_vals, args, is_public_cap);
+          if !is_public_cap {
+            self.record_cap_summary_sinks(cx, cap_expr, text, &summary, &arg_vals, args);
+          } else if summary.has_public_sink {
+            cx.sinks.record_public();
+          }
+          Self::propagate_summary_failure(cx, &summary, &arg_vals);
         }
         return;
       }
@@ -1869,11 +1874,7 @@ impl<'a> Analyzer<'a> {
     }
   }
 
-  #[expect(
-    clippy::too_many_arguments,
-    reason = "capability summary application needs explicit arg spans and event flag"
-  )]
-  fn apply_cap_summary(
+  fn record_cap_summary_sinks(
     &mut self,
     cx: &mut EvalCx<'_>,
     cap_expr: ExprId,
@@ -1881,42 +1882,34 @@ impl<'a> Analyzer<'a> {
     summary: &FnSummary,
     arg_vals: &[Val],
     arg_ids: &[ExprId],
-    already_public_cap: bool,
   ) {
     if summary.has_public_sink {
-      if already_public_cap {
-        cx.sinks.record_public();
-      } else {
-        let pc = cx.pc.clone();
+      let pc = cx.pc.clone();
+      self.record_sink(
+        cx,
+        &pc,
+        &format!("capability `{cap_name}` whose body writes to a public sink (implicit control-flow)"),
+        cx.body.span(cap_expr).clone(),
+        false,
+      );
+    }
+    for (i, arg_val) in arg_vals.iter().enumerate() {
+      if summary.param_to_sink.get(i).copied().unwrap_or(false) {
+        let span = arg_ids
+          .get(i)
+          .map_or_else(|| cx.body.span(cap_expr).clone(), |&id| cx.body.span(id).clone());
         self.record_sink(
           cx,
-          &pc,
-          &format!("capability `{cap_name}` whose body writes to a public sink (implicit control-flow)"),
-          cx.body.span(cap_expr).clone(),
-          false,
+          &arg_val.collapse(),
+          &format!(
+            "argument {} to capability `{cap_name}` whose body flows into a public sink",
+            i + 1
+          ),
+          span,
+          true,
         );
       }
     }
-    if !already_public_cap {
-      for (i, arg_val) in arg_vals.iter().enumerate() {
-        if summary.param_to_sink.get(i).copied().unwrap_or(false) {
-          let span = arg_ids
-            .get(i)
-            .map_or_else(|| cx.body.span(cap_expr).clone(), |&id| cx.body.span(id).clone());
-          self.record_sink(
-            cx,
-            &arg_val.collapse(),
-            &format!(
-              "argument {} to capability `{cap_name}` whose body flows into a public sink",
-              i + 1
-            ),
-            span,
-            true,
-          );
-        }
-      }
-    }
-    Self::propagate_summary_failure(cx, summary, arg_vals);
   }
 
   fn propagate_summary_failure(cx: &mut EvalCx<'_>, summary: &FnSummary, arg_vals: &[Val]) {

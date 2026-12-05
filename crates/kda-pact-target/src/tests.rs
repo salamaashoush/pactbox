@@ -1286,11 +1286,7 @@ fn constructor_model_directive_validation() {
 }
 
 #[test]
-#[expect(
-  clippy::too_many_lines,
-  reason = "end-to-end test covers full extended contract syntax, typecheck, meta merge, and taint"
-)]
-fn extended_contract_typechecks_merges_meta_and_runs_taint() {
+fn extended_contract_typechecks_and_merges_meta() {
   let mut loader = TestLoader::with_zk();
   let src = r#"
     (module shielded_vote GOV
@@ -1395,9 +1391,12 @@ fn extended_contract_typechecks_merges_meta_and_runs_taint() {
     meta.tables.get("phase").map(|t| (t.role, t.adt)),
     Some((TableRole::Ledger, Some(TableAdt::Cell)))
   );
+}
 
-  // Witness `amt` flowed into `(when (> amt 0) (ledger.inc tally 1) ...)` or
-  // return; taint analysis must run cleanly and catch leaks when undisclosed.
+#[test]
+fn extended_circuit_witness_leak_is_tainted() {
+  let mut loader = TestLoader::with_zk();
+  // A witness returned undisclosed is a taint leak.
   let leak_src = r"
     (module wit_leak GOV
       (defcap GOV () true)
