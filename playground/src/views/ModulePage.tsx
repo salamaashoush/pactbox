@@ -439,8 +439,7 @@ export function ModulePage(props: ModulePageProps) {
     return defs(group).map((d) => ({
       id: d.name,
       name: d.name,
-      signature: d.head,
-      ...(d.inferred !== null && d.kind !== "defschema" ? { detail: `inferred ${d.inferred}` } : {}),
+      signature: d.signature ?? d.head,
       ...(d.docs === null ? {} : { doc: d.docs }),
       ...(group === "capabilities" ? { description: capabilityKind(d) } : {}),
       ...(group === "tables" && tableRows().has(d.name)

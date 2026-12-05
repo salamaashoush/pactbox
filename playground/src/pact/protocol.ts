@@ -33,6 +33,21 @@ export interface RunResult {
   error: string | null;
   errorSpan: SourceSpan | null;
   tests: TestResult[];
+  coverage: FileCoverage[];
+}
+
+export interface CoverageMeasure {
+  hit: number;
+  total: number;
+}
+
+/** What a run reached of one file it loaded, each line zero-based. */
+export interface FileCoverage {
+  path: string;
+  lineStates: { line: number; state: "covered" | "uncovered" | "partial" }[];
+  lines: CoverageMeasure;
+  functions: CoverageMeasure;
+  branches: CoverageMeasure;
 }
 
 export interface Diagnostic {
@@ -209,6 +224,8 @@ export interface SurfaceDef {
   }[];
   type: string | null;
   inferred: string | null;
+  /** Its named parameters and result, as a member list shows it under its name. */
+  signature: string | null;
   docs: string | null;
   meta: string | null;
   requires: string[];

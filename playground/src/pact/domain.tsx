@@ -1,5 +1,6 @@
 import { type Settings, type SourceLocation, confirm, quickPick, toast, useCommands } from "@barqjs/arc";
 import {
+  type CoverageNode,
   type OpenOptions,
   type Problem,
   type ReplCommand,
@@ -12,7 +13,7 @@ import {
   languageCompletion,
   plainDoc,
 } from "@barqjs/arc-workbench";
-import { type MonacoInlineAnnotation, type MonacoLanguageClient } from "@barqjs/arc-monaco";
+import { type EditorCoverage, type MonacoInlineAnnotation, type MonacoLanguageClient } from "@barqjs/arc-monaco";
 import {
   type Playground,
   type PlaygroundOpened,
@@ -48,6 +49,7 @@ import type {
   DeployReport,
   DevAccount,
   DevNetwork,
+  FileCoverage,
   RunResult,
   SourceSpan,
   TestUnit,
@@ -257,6 +259,41 @@ export function pactDomain(
   const { fs, documents: docs } = playground;
   const client = playground.client as MonacoLanguageClient;
 
+  /** What the last run that loaded each file reached of it. */
+  const [covered, setCovered] = createSignal<ReadonlyMap<string, FileCoverage>>(new Map());
+  const [coverageShown, setCoverageShown] = createSignal(false);
+  function keepCoverage(ran: RunResult): void {
+    if (ran.coverage.length === 0) return;
+    setCovered((before) => {
+      const next = new Map(before);
+      for (const file of ran.coverage) next.set(file.path, file);
+      return next;
+    });
+  }
+  const coverage = createMemo((): CoverageNode[] =>
+    [...covered().values()].map((file) => ({
+      id: file.path,
+      label: file.path,
+      location: { uri: uriOf(file.path), line: 1 },
+      measures: [
+        { id: "lines", label: "Lines", ...file.lines },
+        { id: "functions", label: "Functions", ...file.functions },
+        { id: "branches", label: "Branches", ...file.branches },
+      ],
+    })),
+  );
+  /** The gutter's marks for `path`, while coverage is shown. */
+  function editorCoverage(path: string): EditorCoverage | undefined {
+    const file = coverageShown() ? covered().get(path) : undefined;
+    return file === undefined
+      ? undefined
+      : { lines: new Map(file.lineStates.map((one) => [one.line + 1, one.state] as const)) };
+  }
+  function showCoverage(path?: string): void {
+    if (path !== undefined) playground.show(path);
+    setCoverageShown(true);
+  }
+
   const deployListeners = new Set<(event: DeployedEvent) => void>();
   const previewHost: PreviewHost = {
     network: () => {
@@ -310,6 +347,7 @@ export function pactDomain(
           line === undefined
             ? await session.call("runScript", [path])
             : await session.call("runUnit", [path, line - 1]);
+        keepCoverage(ran);
         const node = scriptTests(path, units, ran);
         const counts = (node.children ?? []).reduce(
           (sum, test) => ({
@@ -837,6 +875,7 @@ export function pactDomain(
           ? await session.call("runScript", [path])
           : await session.call("runUnit", [path, line]);
       const what = line === undefined ? path : `${path}:${String(line + 1)}`;
+      keepCoverage(result);
       playground.repl()?.print({ kind: "info", text: `Ran ${what}` }, ...scriptOutputsOf(result));
     });
   }
@@ -1772,6 +1811,8 @@ export function pactDomain(
       actions: [
         { label: "Run script", keys: "mod+enter", onSelect: run },
         { label: "Profile gas (inline)", keys: "mod+shift+g", onSelect: profileGas },
+        { label: "Show coverage", onSelect: () => showCoverage() },
+        { label: "Hide coverage", onSelect: () => setCoverageShown(false) },
         {
           label: "Analyse",
           onSelect: () => {
@@ -2456,6 +2497,11 @@ export function pactDomain(
     clearActiveJournal,
     analysis,
     compileTarget,
+    coverage,
+    coverageShown,
+    editorCoverage,
+    setCoverageShown,
+    showCoverage,
     setCompileTarget,
     connectExternal,
     connectedApps,

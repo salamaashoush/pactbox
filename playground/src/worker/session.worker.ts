@@ -51,7 +51,7 @@ serveSession(
         return f();
       } catch (error) {
         if (error instanceof PactToolboxError) {
-          return { ok: false, output: [], error: error.message, errorSpan: null, tests: [] } as T;
+          return { ok: false, output: [], error: error.message, errorSpan: null, tests: [], coverage: [] } as T;
         }
         throw error;
       }

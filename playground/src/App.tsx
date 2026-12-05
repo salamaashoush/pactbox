@@ -513,10 +513,13 @@ function Playground() {
       editors={editors}
       fileIcon={fileIcon}
       problems={pact.deployProblem()}
+      coverage={pact.coverage()}
+      onShowCoverage={(node) => pact.showCoverage(node.id)}
       tasks={pact.deploying() ? [{ id: "deploy", label: "Deploying" }] : []}
       languageOf={(id) => (pact.chainDocs().has(id) || pact.pages().has(id) ? "Pact" : undefined)}
       editor={{
         annotations: (path) => pact.gasAnnotations().get(path),
+        coverage: (path) => pact.editorCoverage(path),
         onSubmit: pact.run,
         actions: () => (
           <>
