@@ -56,22 +56,30 @@ new network, as `(load file true)` starts it over on a new database.
 
 ## Forks
 
-A network's version carries Chainweb's fork table: where each of its 37
+A network's version carries Chainweb's fork table: where each of its 38
 forks activates on each chain, by height or by fork number. `development`
-has every fork at genesis except `migratePlatformShare`, which never
-activates, and schedules no upgrade transactions, so a network runs
-today's rules from its first block.
+has every fork at genesis except `migratePlatformShare` and `Chainweb33`,
+which never activate, and schedules no upgrade transactions, so a network
+runs chainweb-node 3.2.1's rules from its first block. `--post-quantum`
+(on `pact repl`, `run` and `test` with `--chains`, `pact server
+--chains` and `pact devnet start`) puts `Chainweb33` at genesis: SLH-DSA
+keys and signatures, `q:` and `x:` principals and the `post33` gas model,
+which no network has yet (`docs/architecture.md`, "Unreleased upstream
+changes").
 
-Four forks change what the VM does, through the execution flags Chainweb
+Five forks change what the VM does, through the execution flags Chainweb
 sets before them (`guardDisablePact*Flags`); the network takes them from
 the table for each command, the gas purchase and redemption, the coinbase
-and the genesis transactions, and under `development` sets none:
+and the genesis transactions, and under `development` sets only
+`Chainweb33`'s, with `DisableSafeTime`, which no fork turns off:
 
 - `chainweb228Pact` (Pact 5.1): `DisablePact51`.
 - `chainweb230Pact` (Pact 5.2 and 5.3): `DisablePact52`, `DisablePact53`
   and `DisableReentrancyCheck`.
 - `chainweb231Pact` (Pact 5.4): `DisablePact54`.
 - `Chainweb32` (Pact 5.4.1), by fork number: `DisablePact54Fix`.
+- `Chainweb33` (post-quantum signatures), by fork number:
+  `DisableSlhDsaSignatures`.
 
 Everything else a fork changes exists only in its post-fork form, which
 is all `development` needs:
@@ -81,8 +89,9 @@ is all `development` needs:
   `chainweb230Pact` removes duplicates from `keys`, `chainweb231Pact`
   bounds an SPV proof's root and changes its error text, and `Chainweb31`
   starts fork numbering and changes the initial gas model (`development`
-  uses `post32GasModel` throughout). `migratePlatformShare` rewrites
-  keysets at its height.
+  uses `post32GasModel` throughout, `post33GasModel` with `Chainweb33`).
+  `Chainweb33` also allows the SLH-DSA signature schemes.
+  `migratePlatformShare` rewrites keysets at its height.
 - Upgrade transactions: every version that has them (mainnet01,
   testnet04, testnet06, recap-development) schedules Pact 4 commands
   before the Pact 5 fork, and a Pact 5 node refuses to run them. Replaying

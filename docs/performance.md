@@ -543,6 +543,83 @@ Shares of samples after the third round (release build, macOS `sample`).
   takes a third of it off; what remains is the cost of a tree-walking
   interpreter.
 
+## SLH-DSA
+
+`kda-pact-crypto`'s SLH-DSA (SHA2 128s, 192s, 256s), measured on
+2026-12-06 on an Apple M5 Max (6 performance and 12 efficiency cores),
+release build: `cargo bench -p kda-pact-crypto --bench slh_dsa` natively,
+and a wasm-bindgen build of the same calls run by Node 26 for WebAssembly.
+"Before" is the vetted crate this implementation is held to, RustCrypto's
+`slh-dsa` 0.2.0 on one thread (the faster of the two candidates; the
+other, `fips205` 0.5, signs in 558, 975 and 852 ms and verifies in 520,
+782 and 1,131 us).
+
+- 128s: keygen 5.95 ms on one thread, 0.60 ms on all; signing 45.2 ms on
+  one thread (before 58.3), 3.15 ms on all; verification 49 us (before
+  61).
+- 192s: keygen 8.82 and 0.82 ms; signing 95.4 ms (before 120.0) and 9.18
+  ms; verification 95 us (before 110).
+- 256s: keygen 5.99 and 0.64 ms; signing 90.7 ms (before 107.9) and 6.81
+  ms; verification 125 us (before 183).
+- WebAssembly, one thread, `opt-level = 3`: keygen 59, 82 and 54 ms;
+  signing 469, 748 and 661 ms; verification 0.59, 0.63 and 0.93 ms. With
+  `simd128`: keygen 32, 47 and 31 ms; signing 247, 458 and 421 ms;
+  verification 0.42, 0.41 and 0.60 ms. At `opt-level = "z"` without
+  SIMD, the profile the browser packages build with: signing 607, 1,075
+  and 953 ms; verification 0.72, 0.90 and 1.36 ms.
+
+What makes it fast, in order of effect:
+
+1. **Threads.** Signing builds every tree it needs whole (the FORS trees
+   and one XMSS tree per hypertree layer, which do not depend on one
+   another) and reads authentication paths and roots off them; the
+   leaves are split into chunks of sixteen across `std::thread::scope`.
+   Key generation splits the top tree the same way. Results do not
+   depend on the split. A WebAssembly build runs the chunks in turn.
+2. **Hardware SHA-2.** aarch64's `SHA256H` and, with the `sha3`
+   extension, `SHA512H` instructions, chosen at run time
+   (`is_aarch64_feature_detected!`); x86's SHA-NI for SHA-256 likewise.
+   One SHA-256 compression takes 20 ns on its own, against 157 ns
+   portable; SHA-512 74 ns.
+3. **Four messages at once.** Four compressions interleaved round by round
+   take 15 ns each for SHA-256 and 54 ns for SHA-512: the instructions'
+   latency is hidden, and the core's one SHA unit becomes the limit. The
+   lanes carry the chains of a WOTS+ key (a lane whose chain ends takes
+   the next one), a tree's leaves, a tree level's nodes and four keys'
+   `T_l`. In WebAssembly with `simd128` the four are the lanes of a
+   vector, which halves SHA-256's cost.
+4. **The seeded state.** `F`, `H`, `T_l` and `PRF` all start with
+   `PK.seed` padded to a block, compressed once per key; `F`, `PRF` and
+   `H` are then one compression each.
+5. **Chains in words.** A WOTS+ chain stays as SHA-256 state words from
+   one `F` to the next, so a step builds its block with shifts rather
+   than byte copies.
+
+Not done, measured or argued:
+
+- **GPU.** A WGSL kernel running a 128s signature's WOTS+ chains (125,440
+  chains, two million compressions) on the M5 Max's GPU took 2.07 ms with
+  readback, and twenty signatures' 27.6 ms (1.46 billion compressions a
+  second), three to five times the CPU on all cores. All of that work
+  derives from `SK.seed`, which would have to sit in GPU buffers and
+  driver staging memory nothing here can zero, so signing stays on the
+  CPU.
+- **x86 lanes.** AVX2 eight-lane SHA-256 would help x86 processors
+  without SHA-NI; there is no such machine here to measure it on. The
+  SHA-NI path itself has run only through its tests' comparison with the
+  portable code on the platforms they ran on; an x86_64 build under
+  emulation (no SHA-NI) gives the same keys and signatures as aarch64.
+- **Threads in WebAssembly** need `SharedArrayBuffer` under
+  cross-origin isolation and a threaded wasm build, which the browser
+  packages are not.
+- **SHA-512 lanes in WebAssembly.** 192s and 256s hash their trees with
+  SHA-512, which `simd128` does not help as written; two-lane `i64x2`
+  SHA-512 would.
+- **Fused chains.** Running all fifteen steps of four chains inside one
+  call of the hardware kernel would save the remaining call and block
+  overhead, at most about a third of single-thread signing given the 15
+  ns floor.
+
 ## Proposals
 
 The first round's proposals are all done except the server's remaining

@@ -40,7 +40,7 @@ The crates, from the bottom of the dependency graph up:
 ```
 kda-pact-syntax       lexer, parser, lossless tree, typed views, positions
 kda-pact-num          Integer and Decimal with the reference's arithmetic
-kda-pact-crypto       hashes, encodings, signatures, WebAuthn, Poseidon, pairing
+kda-pact-crypto       hashes, encodings, signatures, WebAuthn, SLH-DSA, Poseidon, pairing
 kda-pact-value        values, names, guards, types; rendering, JSON, CBOR codec
 kda-pact-ir           IR, lowering and name resolution, module hash, stored-module codec
 kda-pact-db           storage trait, in-memory backend, record codecs, tx-log hash
@@ -226,6 +226,83 @@ the network its backend), running commands as Chainweb's `applyCmd` does
 the natives, flags and routes; `docs/plans/chainweb.md` the Chainweb
 crates the network is built on and the node they lead to.
 
+## Unreleased upstream changes
+
+Three changes pact-5 and chainweb-node have in open pull requests, not in
+a release, are implemented behind the execution flags and the fork
+upstream gives them, and off unless asked for. Their behaviour is the
+branches'; where a branch is unsettled the choice made here is in one
+place and named below.
+
+- Post-quantum signatures (pact-5 #4, chainweb-node #43 and #44,
+  KIP-0041, a draft). `kda-pact-crypto` (`slh_dsa`) implements FIPS 205
+  SLH-DSA over SHA-2 at the 128s, 192s and 256s parameter sets: key
+  generation, hedged and deterministic signing, verification, and
+  KIP-0041's command signature, HashSLH-DSA over the command's
+  Blake2b-256 hash with the context `CHAINWEB` (a 64-byte hash takes the
+  Blake2b-512 OID, as the branch does). It is its own code, held byte for
+  byte to the NIST ACVP vectors, pact-5's Chainweb vectors and RustCrypto's
+  `slh-dsa`, which tests use as an oracle. Keysets hold such a key as `q`
+  and lower-case hex; `create-principal` gives `q:` for one under
+  `keys-all` and `x:` for a keyset of them; commands name the schemes
+  `SLH-DSA-SHA2-128s`, `-192s` and `-256s`, carry the key in hex and the
+  signature in unpadded base64url, and sign as the `q` key
+  (`Signer::msg_sig`). `Flag::DisableSlhDsaSignatures` turns all of the
+  Pact side off. `kda-pact-api`'s `SigSchemes` chooses how a command
+  reads: Pact 5.4.1's request API or the branch's, which adds the schemes
+  and reads a signature by its form. Chainweb's side is the fork
+  `Chainweb33` (fork number 2 upstream), which sets
+  `DisableSlhDsaSignatures` until it is in force, the version rule of
+  allowed signature schemes per chain (`signature_schemes`), and the
+  `post33` initial gas model (an SLH-DSA signature costs 816, 1,584 or
+  3,992 gas; `post32` charges a scheme it has no price for the most gas
+  there is). Every network here has `Chainweb33` at never.
+  `ChainwebVersion::with_chainweb33` turns it on, and `--post-quantum` does
+  for multi-chain REPL sessions, `pact server --chains` and
+  `pact devnet start`.
+- `read-keyset` checks its predicate (pact-5 #33) under
+  `Flag::EnforcePredicatesFormats`: a built-in, or a qualified name of a
+  module's `defun`, the module loaded as `getModuleMember` loads it.
+- Times stay within half of the 64-bit microsecond range around the MJD
+  epoch (pact-5 #12) unless `Flag::DisableSafeTime`: `time`, `parse-time`,
+  `add-time` and `read-msg` fail with `Time overflow`.
+
+The flags sit at upstream's positions in `Flag`. Upstream's opt-out
+flags mean a session with no flags has the changes; here a REPL session,
+a Pact server and a `TxEnv` start with `Flags::session()`, which sets
+`DisableSafeTime` and `DisableSlhDsaSignatures`, so behaviour is Pact
+5.4.1's. `env-exec-config` sets exactly the flags it lists, as the
+reference's does, so a script that sets flags without those two turns
+the changes on. On Chainweb `DisableSafeTime` is set on every path, as no
+fork turns it off yet.
+
+Where upstream's draft is unsettled or would change history, the choice
+made here:
+
+- A leading `q` is dropped from every key a keyset failure shows, an
+  SLH-DSA key or not (pact-5's `renderPublicKeyText`), in the REPL's text
+  and the on-chain one. Upstream does it whatever the flags, which would
+  change the error text of old transactions; here it happens only with
+  SLH-DSA on (`kda-pact-vm`, `guards.rs`).
+- An empty keyset's principal is `x:`, not `w:`, with SLH-DSA on: the
+  branch asks whether every key is an SLH-DSA key, which no keys satisfy.
+  Reproduced as the branch has it (`kda-pact-value`, `principal.rs`).
+- chainweb-node's branch guards only the payload and `/local` with
+  `Chainweb33`, so before the fork gas purchase, coinbase and genesis
+  code would see `q:` and `x:` principals; every path is guarded here
+  (`kda-chainweb-pact`, `exec.rs`).
+- Upstream reads a command's signatures by their form when it decodes
+  the command, failing the request with `Invalid Signature`; Chainweb
+  takes such commands only after its request parsing moves to Pact 5
+  (chainweb-node #45, a draft). Here a network that schedules
+  `Chainweb33` decodes payloads with the new schemes from genesis, and
+  rereads each signature when it checks it, refusing that command alone
+  (`UserSig::reread_post_quantum`, `validate::sig_schemes`).
+- chainweb-node's draft puts `Chainweb33` at genesis on `development` and
+  `recap-development`; here both stay chainweb-node 3.2.1's.
+- `read-keyset`'s predicate check and the time checks are in pact-5's
+  chain evaluator only, not its REPL's; there is one evaluator here.
+
 ## Indexer
 
 `kda-chainweb-indexer` keeps an index of the canonical chain in SQLite,
@@ -352,7 +429,7 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   vector-algorithms' introsort, reproduced in `kda-pact-value`'s `sort`
   module. `sort` with field names compares the last field first.
 - `add-time` and `diff-time` wrap at 64 bits of microseconds since
-  1858-11-17 instead of failing.
+  1858-11-17 instead of failing, while `DisableSafeTime` is set (above).
 - `shift` by a count of -2^63 (after wrapping the count to 64 bits)
   leaves an integer in the `i64` range unchanged and shifts a larger one
   right by 2^63 (`kda-pact-num`, `Integer::shift`).
@@ -504,6 +581,10 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   key already has a result before refusing it with a 400, so a resent
   `/send` keeps its writes; `/poll` fails with 404 if any key is unknown,
   and `/listen` answers 404 at once rather than waiting.
+- chainweb-node 3.2.1 reads a `/send` or `/local` payload with Pact 4's
+  decoder, so a signature scheme it does not know is `Unsupported
+  PPKScheme: "<name>"`, where Pact's own server says `Invalid PPKScheme`
+  (`kda-pact-api`, `SigSchemes::Pact4`).
 - Chainweb's error texts show Haskell values: `/send`'s refusal quotes
   each transaction hash (`Transaction "<key>" at index 0 failed with:`),
   a gas purchase failure the request key, `/spv` the hash it cannot find,

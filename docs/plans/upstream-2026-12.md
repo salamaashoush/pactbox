@@ -128,6 +128,15 @@ Sizes: S is up to a day, M a few days, L a week or more.
 Upstream order is #43 (signature schemes as a version rule), then #45
 (Pact 5 request parsing), then #44 (post-quantum) with pact-5 #4.
 
+Status: items 1, 2 and 4's #33 and #12 are implemented on
+`feat/post-quantum`, off on every network and in every session unless
+asked for (`Chainweb33` at never, `DisableSlhDsaSignatures` and
+`DisableSafeTime` set by default, `EnforcePredicatesFormats` unset;
+`--post-quantum` turns the fork on locally). `docs/architecture.md`,
+"Unreleased upstream changes", lists what is implemented and where the
+choice made here departs from the drafts, including item 3's two
+issues. The network-id and duplicate-command rules (#42) wait for a fork.
+
 1. Pact side, behind a flag: SLH-DSA SHA2 128s/192s/256s verification
    (FIPS 205, KIP-0041 HashSLH-DSA with context `CHAINWEB`), `q`-format
    keys, `q:` and `x:` principals, `FlagDisableSlhDsaSignatures`. Read
