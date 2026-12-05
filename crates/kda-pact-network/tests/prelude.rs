@@ -7,8 +7,8 @@ mod tests {
   use kda_pact_api::{CommandResult, PactResult};
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{
-    ChainGraph, ChainId, ChainwebVersion, FAUCET_ACCOUNT, FAUCET_NAMESPACE, LocalResult, Network, NetworkConfig,
-    NetworkError, Tx, cap, prelude,
+    ChainGraph, ChainId, ChainwebVersion, FAUCET_ACCOUNT, FAUCET_NAMESPACE, LocalPackage, LocalResult, Network,
+    NetworkConfig, NetworkError, SeededAccount, Tx, cap, prelude,
   };
   use kda_pact_num::{Decimal, Integer};
   use kda_pact_value::PactValue;
@@ -177,6 +177,33 @@ mod tests {
       PactResult::Failure(e) => assert!(e.message.contains("every 30 minutes"), "{}", e.message),
       PactResult::Success(v) => panic!("a second request inside the wait succeeded: {v:?}"),
     }
+  }
+
+  #[test]
+  fn a_package_of_accounts_alone_leaves_its_namespace_as_genesis_has_it() {
+    let account = "k:4c31dc9ee7f24177f78b6f518012a208326e2af1f37bb0a2405b5056d0cad628";
+    let guard = kda_pact_value::Guard::KeySet(kda_pact_value::KeySet {
+      keys: std::collections::BTreeSet::from([account.trim_start_matches("k:").into()]),
+      predicate: kda_pact_value::KeySetPredicate::KeysAll,
+    });
+    let mut net = Network::new(NetworkConfig {
+      version: ChainwebVersion::development_with(ChainGraph::petersen()),
+      packages: vec![LocalPackage {
+        namespace: kda_pact_value::NamespaceName("user".into()),
+        root_keysets: Vec::new(),
+        keysets: Vec::new(),
+        files: Vec::new(),
+        accounts: vec![SeededAccount {
+          name: account.to_owned(),
+          guard,
+          balance: Decimal::from_integer(Integer::from(1000i64)),
+        }],
+      }],
+      ..NetworkConfig::development()
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    let balance = local(&mut net, ChainId(0), &format!("(coin.get-balance \"{account}\")"));
+    assert_eq!(balance.render_show(), "1000.0");
   }
 
   #[test]

@@ -23,8 +23,10 @@ use crate::tx::Tx;
 /// A package as a local network installs it.
 #[derive(Clone, Debug)]
 pub struct LocalPackage {
-  /// Defined, if absent, with the development operator's keyset as both
-  /// its guards.
+  /// Defined with the development operator's keyset as both its guards
+  /// when the package defines keysets or sends code into it. A package of
+  /// accounts alone defines nothing: Chainweb's genesis already holds
+  /// `user` and `free`, whose admin guard refuses every redefinition.
   pub namespace: NamespaceName,
   /// Root keysets the package's governance names. Under `RequireKeysetNs`
   /// no transaction can create one, so the network writes each into the
@@ -180,7 +182,8 @@ impl Network {
     let mut defined = BTreeSet::new();
     let mut transactions = Vec::new();
     for package in packages {
-      if defined.insert(package.namespace.clone()) {
+      let installs = !package.keysets.is_empty() || !package.files.is_empty();
+      if installs && defined.insert(package.namespace.clone()) {
         let ns = format!("{:?}", &*package.namespace.0);
         transactions.push((
           format!("namespace {}", package.namespace.0),
