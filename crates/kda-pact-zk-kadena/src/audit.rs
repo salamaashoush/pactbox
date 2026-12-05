@@ -17,7 +17,7 @@ use kda_pact_verify::ff_audit::{
   AuditError, AuditOutcome, FfConstraint, FfConstraintSystem, FfExpr, check_uniqueness, try_emit_uniqueness_smtlib,
 };
 use kda_pact_verify::smt::SolverKind;
-use kda_pact_zk_ir::{CircuitIr, FieldKind, Gate, WireId};
+use kda_pact_zk_ir::{CircuitIr, FieldKind, Gate, SigKind, WireId};
 
 /// Translates `circuit` into a finite-field constraint system suitable for
 /// Picus-style output uniqueness auditing via [`kda_pact_verify::ff_audit`].
@@ -147,7 +147,14 @@ fn build_ff_system(circuit: &CircuitIr, checked_outputs: &[WireId]) -> Result<Ff
   }
 
   for (gate_idx, gate) in circuit.gates.iter().enumerate() {
-    translate_gate(circuit.field, gate, gate_idx, &wire_names, &mut used_names, &mut sys)?;
+    GateTranslation {
+      field: circuit.field,
+      gate_idx,
+      wire_names: &wire_names,
+      used_names: &mut used_names,
+      sys: &mut sys,
+    }
+    .gate(gate)?;
   }
 
   Ok(sys)
@@ -340,188 +347,213 @@ fn translate_is_zero(
   sys.add_constraint(FfConstraint::zero(diff * out));
 }
 
-#[expect(
-  clippy::too_many_arguments,
-  reason = "helper unpacks Gate::IntDiv / Gate::Mod fields directly"
-)]
-fn translate_int_div_mod(
+/// One gate's translation into constraints of `sys`.
+struct GateTranslation<'a> {
   field: FieldKind,
-  out: FfExpr,
-  a: FfExpr,
-  b: FfExpr,
-  bits: u16,
-  is_mod: bool,
   gate_idx: usize,
-  used_names: &mut BTreeSet<String>,
-  sys: &mut FfConstraintSystem,
-) -> Result<(), AuditError> {
-  let max_div = field.max_div_bits();
-  if bits == 0 || bits > max_div {
-    return Err(AuditError::InvalidConstraint(format!(
-      "gate {gate_idx}: invalid division/mod bit width {bits} (expected 1..={max_div})"
-    )));
-  }
-  let aux_prefix = if is_mod { "__mod_quot" } else { "__div_rem" };
-  let aux_name = unique_name(&format!("{aux_prefix}_{gate_idx}"), used_names);
-  sys.add_witness(aux_name.clone());
-  let aux = FfExpr::var(aux_name);
-
-  let (q, r) = if is_mod { (aux, out) } else { (out, aux) };
-
-  sys.add_constraint(FfConstraint::int_div_mod(q, r, a, b, bits));
-  Ok(())
+  wire_names: &'a BTreeMap<WireId, String>,
+  used_names: &'a mut BTreeSet<String>,
+  sys: &'a mut FfConstraintSystem,
 }
 
-#[expect(
-  clippy::too_many_lines,
-  reason = "flat dispatch table translating every CircuitIr Gate variant"
-)]
-fn translate_gate(
-  field: FieldKind,
-  gate: &Gate,
-  gate_idx: usize,
-  wire_names: &BTreeMap<WireId, String>,
-  used_names: &mut BTreeSet<String>,
-  sys: &mut FfConstraintSystem,
-) -> Result<(), AuditError> {
-  let w = |id: WireId| wire_expr(id, wire_names);
-  match gate {
-    Gate::Const { out, value } => {
-      let parsed = Integer::parse(value)
-        .ok_or_else(|| AuditError::InvalidConstraint(format!("gate {gate_idx}: invalid decimal constant `{value}`")))?;
-      sys.add_constraint(FfConstraint::eq(w(*out), FfExpr::constant(parsed)));
-    },
-    Gate::Add { out, a, b } => {
-      sys.add_constraint(FfConstraint::eq(w(*out), w(*a) + w(*b)));
-    },
-    Gate::Sub { out, a, b } => {
-      sys.add_constraint(FfConstraint::eq(w(*out), w(*a) - w(*b)));
-    },
-    Gate::Mul { out, a, b } => {
-      sys.add_constraint(FfConstraint::eq(w(*out), w(*a) * w(*b)));
-    },
-    Gate::Div { out, a, b } => {
-      sys.add_constraint(FfConstraint::neq(w(*b), FfExpr::constant(Integer::ZERO)));
-      sys.add_constraint(FfConstraint::eq(w(*out) * w(*b), w(*a)));
-    },
-    Gate::IntDiv { out, a, b, bits } => {
-      translate_int_div_mod(field, w(*out), w(*a), w(*b), *bits, false, gate_idx, used_names, sys)?;
-    },
-    Gate::Mod { out, a, b, bits } => {
-      translate_int_div_mod(field, w(*out), w(*a), w(*b), *bits, true, gate_idx, used_names, sys)?;
-    },
-    Gate::AssertEq { a, b } => {
-      sys.add_constraint(FfConstraint::eq(w(*a), w(*b)));
-    },
-    Gate::AssertBool { x } => {
-      sys.add_constraint(FfConstraint::boolean(w(*x)));
-    },
-    Gate::AssertZero { x } => {
-      sys.add_constraint(FfConstraint::zero(w(*x)));
-    },
-    Gate::RangeCheck { x, bits } => {
-      let max_bits = field.max_range_bits();
-      if *bits == 0 || *bits > max_bits {
-        return Err(AuditError::InvalidConstraint(format!(
-          "gate {gate_idx}: invalid RangeCheck bit width {bits} (expected 1..={max_bits})"
-        )));
-      }
-      if *bits == 1 {
-        sys.add_constraint(FfConstraint::boolean(w(*x)));
-      } else {
-        sys.add_constraint(FfConstraint::range(w(*x), *bits));
-      }
-    },
-    Gate::Select {
-      out,
-      cond,
-      when_true,
-      when_false,
-    } => {
-      sys.add_constraint(FfConstraint::boolean(w(*cond)));
-      sys.add_constraint(FfConstraint::eq(
-        w(*out),
-        w(*cond) * (w(*when_true) - w(*when_false)) + w(*when_false),
-      ));
-    },
-    Gate::IsZero { out, x } => translate_is_zero(w(*x), w(*out), "__iszero_inv", gate_idx, used_names, sys),
-    Gate::Eq { out, a, b } => translate_is_zero(w(*a) - w(*b), w(*out), "__eq_inv", gate_idx, used_names, sys),
-    Gate::LessThan { out, a, b, bits } => {
-      let max_cmp = field.max_cmp_bits();
-      if *bits == 0 || *bits > max_cmp {
-        return Err(AuditError::InvalidConstraint(format!(
-          "gate {gate_idx}: invalid LessThan bit width {bits} (expected 1..={max_cmp})"
-        )));
-      }
-      sys.add_constraint(FfConstraint::less_than(w(*out), w(*a), w(*b), *bits));
-    },
-    Gate::PoseidonHash { out, inputs } => {
-      if field != FieldKind::Bn254Fr {
-        return Err(AuditError::InvalidConstraint(format!(
-          "gate {gate_idx}: BN254 Poseidon is not supported over field `{field}`"
-        )));
-      }
-      if inputs.is_empty() || inputs.len() > POSEIDON_MAX_INPUTS {
-        return Err(AuditError::InvalidConstraint(format!(
-          "gate {gate_idx}: invalid Poseidon arity {} (expected 1..={POSEIDON_MAX_INPUTS})",
-          inputs.len()
-        )));
-      }
-      let args: Vec<FfExpr> = inputs.iter().map(|&id| w(id)).collect();
-      bind_uf_output(*out, format!("poseidon_{}", inputs.len()), args, wire_names, sys);
-    },
-    Gate::MerkleVerify {
-      out,
-      root,
-      leaf,
-      depth,
-      path_siblings,
-      path_indices,
-    } => {
-      if field != FieldKind::Bn254Fr {
-        return Err(AuditError::InvalidConstraint(format!(
-          "gate {gate_idx}: BN254 MerkleVerify is not supported over field `{field}`"
-        )));
-      }
-      let depth_usize = usize::from(*depth);
-      if path_siblings.len() != depth_usize || path_indices.len() != depth_usize {
-        return Err(AuditError::InvalidConstraint(format!(
-          "gate {gate_idx}: MerkleVerify path mismatch: depth={depth}, siblings={}, indices={}",
-          path_siblings.len(),
-          path_indices.len()
-        )));
-      }
-      sys.add_constraint(FfConstraint::boolean(w(*out)));
-      for &idx_wire in path_indices {
-        sys.add_constraint(FfConstraint::boolean(w(idx_wire)));
-      }
-      let mut args = Vec::with_capacity(2 + path_siblings.len() + path_indices.len());
-      args.push(w(*root));
-      args.push(w(*leaf));
-      args.extend(path_siblings.iter().map(|&id| w(id)));
-      args.extend(path_indices.iter().map(|&id| w(id)));
-      bind_uf_output(*out, format!("merkle_verify_{depth}"), args, wire_names, sys);
-    },
-    Gate::AbstractSigVerify {
-      kind,
-      msg,
-      sig,
-      pk,
-      out,
-    } => {
-      sys.add_constraint(FfConstraint::boolean(w(*out)));
-      let mut args = Vec::with_capacity(msg.len() + sig.len() + pk.len());
-      args.extend(msg.iter().map(|&id| w(id)));
-      args.extend(sig.iter().map(|&id| w(id)));
-      args.extend(pk.iter().map(|&id| w(id)));
-      bind_uf_output(
-        *out,
-        format!("sig_verify_{kind}_{}_{}_{}", msg.len(), sig.len(), pk.len()),
-        args,
-        wire_names,
-        sys,
-      );
-    },
+impl GateTranslation<'_> {
+  fn w(&self, id: WireId) -> FfExpr {
+    wire_expr(id, self.wire_names)
   }
-  Ok(())
+
+  fn bind(&mut self, out: WireId, fn_name: String, args: Vec<FfExpr>) {
+    bind_uf_output(out, fn_name, args, self.wire_names, self.sys);
+  }
+
+  fn is_zero(&mut self, diff: FfExpr, out: FfExpr, prefix: &str) {
+    translate_is_zero(diff, out, prefix, self.gate_idx, self.used_names, self.sys);
+  }
+
+  fn invalid(&self, what: &str) -> AuditError {
+    AuditError::InvalidConstraint(format!("gate {}: {what}", self.gate_idx))
+  }
+
+  fn gate(&mut self, gate: &Gate) -> Result<(), AuditError> {
+    match gate {
+      Gate::Const { out, value } => {
+        let parsed =
+          Integer::parse(value).ok_or_else(|| self.invalid(&format!("invalid decimal constant `{value}`")))?;
+        let out = self.w(*out);
+        self.sys.add_constraint(FfConstraint::eq(out, FfExpr::constant(parsed)));
+      },
+      Gate::Add { out, a, b } => {
+        let c = FfConstraint::eq(self.w(*out), self.w(*a) + self.w(*b));
+        self.sys.add_constraint(c);
+      },
+      Gate::Sub { out, a, b } => {
+        let c = FfConstraint::eq(self.w(*out), self.w(*a) - self.w(*b));
+        self.sys.add_constraint(c);
+      },
+      Gate::Mul { out, a, b } => {
+        let c = FfConstraint::eq(self.w(*out), self.w(*a) * self.w(*b));
+        self.sys.add_constraint(c);
+      },
+      Gate::Div { out, a, b } => {
+        let nonzero = FfConstraint::neq(self.w(*b), FfExpr::constant(Integer::ZERO));
+        self.sys.add_constraint(nonzero);
+        let c = FfConstraint::eq(self.w(*out) * self.w(*b), self.w(*a));
+        self.sys.add_constraint(c);
+      },
+      Gate::IntDiv { out, a, b, bits } => self.int_div_mod(*out, *a, *b, *bits, false)?,
+      Gate::Mod { out, a, b, bits } => self.int_div_mod(*out, *a, *b, *bits, true)?,
+      Gate::AssertEq { a, b } => {
+        let c = FfConstraint::eq(self.w(*a), self.w(*b));
+        self.sys.add_constraint(c);
+      },
+      Gate::AssertBool { x } => {
+        let c = FfConstraint::boolean(self.w(*x));
+        self.sys.add_constraint(c);
+      },
+      Gate::AssertZero { x } => {
+        let c = FfConstraint::zero(self.w(*x));
+        self.sys.add_constraint(c);
+      },
+      Gate::RangeCheck { x, bits } => {
+        let max_bits = self.field.max_range_bits();
+        if *bits == 0 || *bits > max_bits {
+          return Err(self.invalid(&format!(
+            "invalid RangeCheck bit width {bits} (expected 1..={max_bits})"
+          )));
+        }
+        let c = if *bits == 1 {
+          FfConstraint::boolean(self.w(*x))
+        } else {
+          FfConstraint::range(self.w(*x), *bits)
+        };
+        self.sys.add_constraint(c);
+      },
+      Gate::Select {
+        out,
+        cond,
+        when_true,
+        when_false,
+      } => {
+        let boolean = FfConstraint::boolean(self.w(*cond));
+        self.sys.add_constraint(boolean);
+        let c = FfConstraint::eq(
+          self.w(*out),
+          self.w(*cond) * (self.w(*when_true) - self.w(*when_false)) + self.w(*when_false),
+        );
+        self.sys.add_constraint(c);
+      },
+      Gate::IsZero { out, x } => self.is_zero(self.w(*x), self.w(*out), "__iszero_inv"),
+      Gate::Eq { out, a, b } => self.is_zero(self.w(*a) - self.w(*b), self.w(*out), "__eq_inv"),
+      Gate::LessThan { out, a, b, bits } => {
+        let max_cmp = self.field.max_cmp_bits();
+        if *bits == 0 || *bits > max_cmp {
+          return Err(self.invalid(&format!("invalid LessThan bit width {bits} (expected 1..={max_cmp})")));
+        }
+        let c = FfConstraint::less_than(self.w(*out), self.w(*a), self.w(*b), *bits);
+        self.sys.add_constraint(c);
+      },
+      Gate::PoseidonHash { out, inputs } => self.poseidon(*out, inputs)?,
+      Gate::MerkleVerify {
+        out,
+        root,
+        leaf,
+        depth,
+        path_siblings,
+        path_indices,
+      } => self.merkle_verify(*out, [*root, *leaf], *depth, path_siblings, path_indices)?,
+      Gate::AbstractSigVerify {
+        kind,
+        msg,
+        sig,
+        pk,
+        out,
+      } => self.sig_verify(*kind, [msg, sig, pk], *out),
+    }
+    Ok(())
+  }
+
+  fn int_div_mod(&mut self, out: WireId, a: WireId, b: WireId, bits: u16, is_mod: bool) -> Result<(), AuditError> {
+    let max_div = self.field.max_div_bits();
+    if bits == 0 || bits > max_div {
+      return Err(self.invalid(&format!(
+        "invalid division/mod bit width {bits} (expected 1..={max_div})"
+      )));
+    }
+    let aux_prefix = if is_mod { "__mod_quot" } else { "__div_rem" };
+    let aux_name = unique_name(&format!("{aux_prefix}_{}", self.gate_idx), self.used_names);
+    self.sys.add_witness(aux_name.clone());
+    let aux = FfExpr::var(aux_name);
+
+    let out = self.w(out);
+    let (quot, rem) = if is_mod { (aux, out) } else { (out, aux) };
+
+    let constraint = FfConstraint::int_div_mod(quot, rem, self.w(a), self.w(b), bits);
+    self.sys.add_constraint(constraint);
+    Ok(())
+  }
+
+  fn sig_verify(&mut self, kind: SigKind, [msg, sig, pk]: [&[WireId]; 3], out: WireId) {
+    let out_expr = self.w(out);
+    self.sys.add_constraint(FfConstraint::boolean(out_expr));
+    let mut args = Vec::with_capacity(msg.len() + sig.len() + pk.len());
+    args.extend(msg.iter().map(|&id| self.w(id)));
+    args.extend(sig.iter().map(|&id| self.w(id)));
+    args.extend(pk.iter().map(|&id| self.w(id)));
+    self.bind(
+      out,
+      format!("sig_verify_{kind}_{}_{}_{}", msg.len(), sig.len(), pk.len()),
+      args,
+    );
+  }
+
+  fn poseidon(&mut self, out: WireId, inputs: &[WireId]) -> Result<(), AuditError> {
+    if self.field != FieldKind::Bn254Fr {
+      return Err(self.invalid(&format!("BN254 Poseidon is not supported over field `{}`", self.field)));
+    }
+    if inputs.is_empty() || inputs.len() > POSEIDON_MAX_INPUTS {
+      return Err(self.invalid(&format!(
+        "invalid Poseidon arity {} (expected 1..={POSEIDON_MAX_INPUTS})",
+        inputs.len()
+      )));
+    }
+    let args: Vec<FfExpr> = inputs.iter().map(|&id| self.w(id)).collect();
+    self.bind(out, format!("poseidon_{}", inputs.len()), args);
+    Ok(())
+  }
+
+  fn merkle_verify(
+    &mut self,
+    out: WireId,
+    [root, leaf]: [WireId; 2],
+    depth: u8,
+    path_siblings: &[WireId],
+    path_indices: &[WireId],
+  ) -> Result<(), AuditError> {
+    if self.field != FieldKind::Bn254Fr {
+      return Err(self.invalid(&format!(
+        "BN254 MerkleVerify is not supported over field `{}`",
+        self.field
+      )));
+    }
+    let depth_usize = usize::from(depth);
+    if path_siblings.len() != depth_usize || path_indices.len() != depth_usize {
+      return Err(self.invalid(&format!(
+        "MerkleVerify path mismatch: depth={depth}, siblings={}, indices={}",
+        path_siblings.len(),
+        path_indices.len()
+      )));
+    }
+    let out_expr = self.w(out);
+    self.sys.add_constraint(FfConstraint::boolean(out_expr));
+    for &idx_wire in path_indices {
+      let c = FfConstraint::boolean(self.w(idx_wire));
+      self.sys.add_constraint(c);
+    }
+    let mut args = Vec::with_capacity(2 + path_siblings.len() + path_indices.len());
+    args.push(self.w(root));
+    args.push(self.w(leaf));
+    args.extend(path_siblings.iter().map(|&id| self.w(id)));
+    args.extend(path_indices.iter().map(|&id| self.w(id)));
+    self.bind(out, format!("merkle_verify_{depth}"), args);
+    Ok(())
+  }
 }
