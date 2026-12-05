@@ -187,6 +187,7 @@ function Playground() {
       present: (files) => appEntryOf(files.files()) !== undefined,
       adapter: pactPreviewAdapter({
         network: () => pact.previewHost.network(),
+        testNetwork: () => pact.previewHost.testNetwork(),
         wallet: () => pact.previewHost.wallet(),
         node: () => pact.previewHost.node(),
         onSent: () => pact.previewHost.onSent(),

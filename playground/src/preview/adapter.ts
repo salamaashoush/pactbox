@@ -31,6 +31,11 @@ export interface DeployedEvent {
 export interface PreviewHost {
   /** Reactive: the network the dApp builds commands for and talks to. */
   network(): PreviewNetwork;
+  /**
+   * Reactive: the network tests run on, the in-browser node whatever the
+   * playground has selected, as `pact test` runs a project's tests locally.
+   */
+  testNetwork(): PreviewNetwork;
   /** Reactive: the wallet's network, and a key that changes when its accounts do. */
   wallet(): WalletState;
   /** The in-browser node, answering `/chainweb/` on the preview origin. */
@@ -223,7 +228,7 @@ export const TEST_ACCOUNTS = "pact.testAccounts";
 
 const TEST_MODULE = `import { pactMatchers } from "@pact-toolbox/test";
 import { createClient, signWithKey } from "@pact-toolbox/wasm";
-import { network } from "virtual:pact-toolbox/network";
+import { network } from "virtual:pact-toolbox/test-network";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test as base } from "vitest";
 
 interface Account { name: string; account: string; publicKey: string; secretKey: string }
@@ -263,6 +268,7 @@ export function pactPreviewAdapter(host: PreviewHost): PreviewAdapter {
     providers: ["virtual:pact-toolbox/wallet"],
     env: () => ({
       "virtual:pact-toolbox/network": networkModule(host.network()),
+      "virtual:pact-toolbox/test-network": networkModule(host.testNetwork()),
       "virtual:pact-toolbox/wallet": walletModule(host.wallet()),
       "@pact-toolbox/vitest": TEST_MODULE,
       "@pact-toolbox/rstest": TEST_MODULE,

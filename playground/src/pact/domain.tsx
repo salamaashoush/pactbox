@@ -295,22 +295,36 @@ export function pactDomain(
   }
 
   const deployListeners = new Set<(event: DeployedEvent) => void>();
+  /** The project's namespace and bindings, as a deploy left them. */
+  const previewBindings = () => {
+    const rep = report();
+    const namespace = rep !== undefined && "namespace" in rep && rep.namespace ? rep.namespace : playground.project().name;
+    return { bindings: { [playground.project().name]: namespace }, namespace };
+  };
+  /** The in-browser node as the preview reaches it, with its development accounts. */
+  const localPreviewNetwork = () => {
+    const current = network();
+    return {
+      ...previewBindings(),
+      chains: current !== undefined && "chains" in current ? current.chains : [],
+      id: "development",
+      url: PREVIEW_ORIGIN,
+      accounts: accounts().map((one) => ({ name: one.name, account: one.account, publicKey: one.public })),
+    };
+  };
   const previewHost: PreviewHost = {
     network: () => {
-      const rep = report();
-      const namespace = rep !== undefined && "namespace" in rep && rep.namespace ? rep.namespace : playground.project().name;
-      const shared = { bindings: { [playground.project().name]: namespace }, chains: chains(), namespace };
       const remote = remoteTargetOf(target());
-      if (remote === undefined) {
-        return {
-          ...shared,
-          id: "development",
-          url: PREVIEW_ORIGIN,
-          accounts: accounts().map((one) => ({ name: one.name, account: one.account, publicKey: one.public })),
-        };
-      }
-      return { ...shared, id: remote.id, ...(remote.url === undefined ? {} : { url: remote.url }), accounts: [] };
+      if (remote === undefined) return localPreviewNetwork();
+      return {
+        ...previewBindings(),
+        chains: chains(),
+        id: remote.id,
+        ...(remote.url === undefined ? {} : { url: remote.url }),
+        accounts: [],
+      };
     },
+    testNetwork: localPreviewNetwork,
     wallet: () => ({
       network: walletNetworkOf(target(), chain()),
       accounts: [account() ?? "", ...walletKeys().map((key) => key.public)].join(","),
