@@ -7,27 +7,32 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use kda_chainweb_version::ChainId;
+use kda_chainweb_version::{ChainId, TESTNET06_FAUCET};
 use kda_pact_api::{Command, PactResult};
 use kda_pact_crypto::decode_base16;
 use kda_pact_num::{Decimal, Integer};
-use kda_pact_value::{
-  CapabilityGuard, Field, Guard, KeySet, KeySetName, KeySetPredicate, NamespaceName, Object, PactValue, QualifiedName,
-  Text,
-};
+use kda_pact_value::{Field, Guard, KeySet, KeySetName, KeySetPredicate, NamespaceName, Object, PactValue, Text};
 
 use crate::genesis::ACCOUNTS;
 use crate::network::{Network, NetworkError};
-use crate::tx::Tx;
+use crate::tx::{Tx, cap};
 
 /// A package as a local network installs it.
 #[derive(Clone, Debug)]
 pub struct LocalPackage {
-  /// Defined with the development operator's keyset as both its guards
-  /// when the package defines keysets or sends code into it. A package of
+  /// Defined with the development operator's keyset (or [`Self::admin`])
+  /// as both its guards when the package defines keysets or sends code
+  /// into it. A package of
   /// accounts alone defines nothing: Chainweb's genesis already holds
   /// `user` and `free`, whose admin guard refuses every redefinition.
   pub namespace: NamespaceName,
+  /// A keyset outside the namespace whose reference guards it, as
+  /// testnet06's bootstrap guards its namespaces with `user.*-admin`
+  /// keysets: defined first, held by the operator's key. The namespace is
+  /// defined over the operator's keyset and then redefined over the
+  /// reference, since `ns.validate` refuses a new namespace whose admin
+  /// guard is a keyset reference.
+  pub admin: Option<KeySetName>,
   /// Root keysets the package's governance names. Under `RequireKeysetNs`
   /// no transaction can create one, so the network writes each into the
   /// genesis state, held by the operator's key.
@@ -37,10 +42,20 @@ pub struct LocalPackage {
   pub keysets: Vec<KeySetName>,
   /// Sent in order, each as one transaction signed by the operator.
   pub files: Vec<LocalFile>,
+  /// Coin the operator transfers after the files, each in a transaction
+  /// of its own, to accounts the files open.
+  pub transfers: Vec<LocalTransfer>,
   /// Coin accounts the package's code holds, funded as its own network
   /// has them: written into the genesis state, since no transaction can
   /// fund an account without debiting another's.
   pub accounts: Vec<SeededAccount>,
+}
+
+/// A transfer from the development operator's account.
+#[derive(Clone, Debug)]
+pub struct LocalTransfer {
+  pub account: String,
+  pub amount: Decimal,
 }
 
 /// A coin account a local network starts with.
@@ -75,51 +90,36 @@ macro_rules! prelude_file {
   };
 }
 
-/// testnet06's coin faucet: its module, its namespace (a principal one on
-/// testnet06, registered here for the operator) and its admin keyset.
-pub const FAUCET_NAMESPACE: &str = "n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49";
+/// What testnet06's bootstrap sends its faucet (`faucet-funding-amount`).
+const FAUCET_FUNDS: i64 = 90_000;
 
-/// The faucet's own account, the principal of its gas-payer guard: the
-/// same as testnet06's, since the module and namespace are the same.
-pub const FAUCET_ACCOUNT: &str = "c:Ecwy85aCW3eogZUnIQxknH8tG8uXHM5QiC__jeI0nWA";
-
-/// What the local faucet holds on each chain.
-const FAUCET_FUNDS: i64 = 1_000_000;
-
-/// The faucet as testnet06 has it: its module, its admin keyset and its
-/// history table, and its account (which its deploy script opens with
-/// `init`) seeded with funds, guarded as `create-gas-payer-guard` guards
-/// it.
+/// testnet06's faucet as its bootstrap installs it: `user.faucet-admin`
+/// governing the namespace and the module, the module with its history
+/// table and its account opened by `init`, then funded by a transfer.
 fn faucet() -> LocalPackage {
-  let text = |s: &str| PactValue::String(Text::from(s));
-  let admin = format!("{FAUCET_NAMESPACE}.admin-keyset");
-  let data = PactValue::Object(Arc::new(Object::from_fields([
-    (Field(Text::from("coin-faucet-namespace")), text(FAUCET_NAMESPACE)),
-    (Field(Text::from("coin-faucet-admin-keyset-name")), text(&admin)),
-  ])));
-  let allow_funding = QualifiedName::parse(&format!("{FAUCET_NAMESPACE}.coin-faucet.ALLOW_FUNDING"))
-    .unwrap_or_else(|| unreachable!("a qualified name"));
+  let namespace = TESTNET06_FAUCET.namespace;
+  let data = PactValue::Object(Arc::new(Object::from_fields([(
+    Field(Text::from("coin-faucet-namespace")),
+    PactValue::String(Text::from(namespace)),
+  )])));
   LocalPackage {
-    namespace: NamespaceName(Text::from(FAUCET_NAMESPACE)),
+    namespace: NamespaceName(Text::from(namespace)),
+    admin: Some(KeySetName::parse("user.faucet-admin").unwrap_or_else(|| unreachable!("a keyset name"))),
     root_keysets: Vec::new(),
-    keysets: vec![KeySetName::parse(&admin).unwrap_or_else(|| unreachable!("a keyset name"))],
+    keysets: Vec::new(),
     files: vec![LocalFile {
-      name: "packages/faucet/coin-faucet.pact".to_owned(),
+      name: "packages/faucet/coin-faucet-v1.pact".to_owned(),
       code: format!(
-        "(namespace \"{FAUCET_NAMESPACE}\")\n{}\n(create-table history-table)",
-        include_str!("../../../packages/faucet/coin-faucet.pact")
+        "(namespace \"{namespace}\")\n{}\n(create-table history-table)\n(init)",
+        include_str!("../../../packages/faucet/coin-faucet-v1.pact")
       ),
       data,
     }],
-    accounts: vec![SeededAccount {
-      name: FAUCET_ACCOUNT.to_owned(),
-      guard: Guard::Capability(CapabilityGuard {
-        name: allow_funding,
-        args: Vec::new(),
-        pact_id: None,
-      }),
-      balance: Decimal::from_integer(Integer::from(FAUCET_FUNDS)),
+    transfers: vec![LocalTransfer {
+      account: TESTNET06_FAUCET.account.to_owned(),
+      amount: Decimal::from_integer(Integer::from(FAUCET_FUNDS)),
     }],
+    accounts: Vec::new(),
   }
 }
 
@@ -132,13 +132,16 @@ pub fn prelude() -> Vec<LocalPackage> {
   vec![
     LocalPackage {
       namespace: NamespaceName(Text::from("kip")),
+      admin: None,
       root_keysets: Vec::new(),
       keysets: Vec::new(),
       files: vec![prelude_file!("kip", "kip/account-protocols-v1.pact")],
+      transfers: Vec::new(),
       accounts: Vec::new(),
     },
     LocalPackage {
       namespace: NamespaceName(Text::from("util")),
+      admin: None,
       root_keysets: vec![KeySetName::parse("util-ns-admin").unwrap_or_else(|| unreachable!("a root keyset name"))],
       keysets: Vec::new(),
       files: vec![
@@ -146,6 +149,7 @@ pub fn prelude() -> Vec<LocalPackage> {
         prelude_file!("util", "util/guards.pact"),
         prelude_file!("util", "util/guards1.pact"),
       ],
+      transfers: Vec::new(),
       accounts: Vec::new(),
     },
     faucet(),
@@ -185,14 +189,22 @@ impl Network {
       let installs = !package.keysets.is_empty() || !package.files.is_empty();
       if installs && defined.insert(package.namespace.clone()) {
         let ns = format!("{:?}", &*package.namespace.0);
+        let registered = format!(
+          "(ns.write-registry {ns} (read-keyset 'operator) true)\n(define-namespace {ns} (read-keyset 'operator) (read-keyset 'operator))"
+        );
+        let code = match &package.admin {
+          None => registered,
+          Some(admin) => {
+            let name = format!("{:?}", admin.to_string());
+            let home = admin.namespace.as_ref().map_or("", |n| &*n.0);
+            format!(
+              "(namespace {home:?})\n(define-keyset {name} (read-keyset 'operator))\n(namespace \"\")\n{registered}\n(define-namespace {ns} (keyset-ref-guard {name}) (keyset-ref-guard {name}))"
+            )
+          },
+        };
         transactions.push((
           format!("namespace {}", package.namespace.0),
-          signed(
-            Tx::exec(format!(
-              "(ns.write-registry {ns} (read-keyset 'operator) true)\n(define-namespace {ns} (read-keyset 'operator) (read-keyset 'operator))"
-            ))
-            .data(operator_data.clone()),
-          ),
+          signed(Tx::exec(code).data(operator_data.clone())),
         ));
       }
       for keyset in &package.keysets {
@@ -212,6 +224,27 @@ impl Network {
         transactions.push((
           file.name.clone(),
           signed(Tx::exec(file.code.clone()).data(file.data.clone())),
+        ));
+      }
+      for t in &package.transfers {
+        let amount = PactValue::Decimal(t.amount.clone());
+        let text = |s: &str| PactValue::String(Text::from(s));
+        let caps = [
+          cap("coin.GAS", Vec::new()),
+          cap("coin.TRANSFER", vec![text(sender), text(&t.account), amount.clone()]),
+        ]
+        .into_iter()
+        .map(|c| c.unwrap_or_else(|| unreachable!("qualified names")))
+        .collect();
+        transactions.push((
+          format!("transfer to {}", t.account),
+          Tx::exec(format!(
+            "(coin.transfer {sender:?} {:?} {})",
+            t.account,
+            t.amount.to_pact_string()
+          ))
+          .sender(sender)
+          .signed_by(public, secret, caps),
         ));
       }
     }

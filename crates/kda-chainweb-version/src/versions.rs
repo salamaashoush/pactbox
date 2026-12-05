@@ -57,15 +57,41 @@ pub enum Funding {
     account: &'static str,
     public: &'static str,
   },
-  /// A coin faucet: `module`'s `create-and-request-coin` and `request-coin`,
-  /// paying from `account` with gas from its own `GAS_PAYER`, at most
-  /// `max` per request.
-  Faucet {
-    module: &'static str,
-    account: &'static str,
-    max: &'static str,
-  },
+  Faucet(Faucet),
 }
+
+/// A coin faucet: `namespace`.`module`'s `create-and-request-coin` and
+/// `request-coin`, paying from `account` with gas from its own
+/// `GAS_PAYER`, at most `max` per request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Faucet {
+  pub namespace: &'static str,
+  pub module: &'static str,
+  /// The principal of the module's gas-payer guard, a capability guard
+  /// on its `ALLOW_FUNDING`: it follows from the namespace and the module's
+  /// name alone.
+  pub account: &'static str,
+  pub max: &'static str,
+}
+
+impl Faucet {
+  /// The module's qualified name.
+  #[must_use]
+  pub fn qualified(&self) -> String {
+    format!("{}.{}", self.namespace, self.module)
+  }
+}
+
+/// testnet06's faucet as its bootstrap transaction deploys it
+/// (`transactions/8-deploy-faucet.yaml` in `kda-community/testnet06`),
+/// shared by [`funding`] and `kda-pact-network`'s prelude, which installs
+/// the same module locally.
+pub const TESTNET06_FAUCET: Faucet = Faucet {
+  namespace: "faucet",
+  module: "coin-faucet-v1",
+  account: "c:qMjAt3qVzls1RV3Ecbfs_H41UsOo-6Lj1jUjyuadxSo",
+  max: "100.0",
+};
 
 /// The development network's operator account (`sender00`), shared by
 /// [`funding`] and `kda-pact-network::genesis`, which holds its secret.
@@ -89,11 +115,7 @@ pub fn funding(network: &str) -> Option<Funding> {
       account: DEV_OPERATOR.account,
       public: DEV_OPERATOR.public,
     }),
-    "testnet06" => Some(Funding::Faucet {
-      module: "n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet",
-      account: "c:Ecwy85aCW3eogZUnIQxknH8tG8uXHM5QiC__jeI0nWA",
-      max: "100.0",
-    }),
+    "testnet06" => Some(Funding::Faucet(TESTNET06_FAUCET)),
     _ => None,
   }
 }

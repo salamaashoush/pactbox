@@ -49,10 +49,10 @@ impl FundSource {
         public: public.to_owned(),
         keys: Vec::new(),
       }),
-      Some(Funding::Faucet { module, account, max }) => Some(Self::Faucet {
-        module: module.to_owned(),
-        account: account.to_owned(),
-        max: Decimal::read_haskell(max)
+      Some(Funding::Faucet(faucet)) => Some(Self::Faucet {
+        module: faucet.qualified(),
+        account: faucet.account.to_owned(),
+        max: Decimal::read_haskell(faucet.max)
           .ok_or_else(|| AccountError::Value(format!("{network}'s funding: its maximum")))?,
       }),
     })

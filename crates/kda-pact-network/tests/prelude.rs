@@ -3,12 +3,13 @@
 
 #[cfg(test)]
 mod tests {
+  use kda_chainweb_version::TESTNET06_FAUCET;
   use kda_pact_api::LocalOptions;
   use kda_pact_api::{CommandResult, PactResult};
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{
-    ChainGraph, ChainId, ChainwebVersion, FAUCET_ACCOUNT, FAUCET_NAMESPACE, LocalPackage, LocalResult, Network,
-    NetworkConfig, NetworkError, SeededAccount, Tx, cap, prelude,
+    ChainGraph, ChainId, ChainwebVersion, LocalPackage, LocalResult, Network, NetworkConfig, NetworkError,
+    SeededAccount, Tx, cap, prelude,
   };
   use kda_pact_num::{Decimal, Integer};
   use kda_pact_value::PactValue;
@@ -44,8 +45,8 @@ mod tests {
     for chain in net.chains() {
       assert_eq!(chain.height(), 1, "chain {}", chain.id());
       // kip and util (a namespace and their files), then the faucet (its
-      // namespace, admin keyset and module; its funded account is genesis
-      // state).
+      // admin keyset and namespace, its module, and the transfer that funds
+      // it).
       assert_eq!(chain.block(1).map(|b| b.transactions.transactions.len()), Some(9));
     }
     let chains: Vec<ChainId> = net.chains().iter().map(kda_pact_network::Chain::id).collect();
@@ -93,7 +94,8 @@ mod tests {
   #[test]
   fn the_faucet_is_testnet06s_and_funds_an_account_through_its_gas_station() {
     let mut net = with_prelude();
-    let module = format!("{FAUCET_NAMESPACE}.coin-faucet");
+    let faucet_account = TESTNET06_FAUCET.account;
+    let module = TESTNET06_FAUCET.qualified();
     let code = local(
       &mut net,
       ChainId(0),
@@ -102,23 +104,39 @@ mod tests {
     let PactValue::String(code) = &code else {
       panic!("{code:?}")
     };
-    assert_eq!(&**code, source("faucet/coin-faucet.pact").trim_end());
+    assert_eq!(&**code, source("faucet/coin-faucet-v1.pact").trim_end());
     // The same module in the same namespace: the same account as testnet06's.
     assert_eq!(
       local(&mut net, ChainId(0), &format!("{module}.FAUCET_ACCOUNT")).render_show(),
-      format!("\"{FAUCET_ACCOUNT}\"")
+      format!("\"{faucet_account}\"")
     );
+    // Governed as testnet06's bootstrap governs it: the namespace and the
+    // module by a reference to `user.faucet-admin`, here the operator's.
+    let operator = ACCOUNTS[0];
+    assert_eq!(
+      local(&mut net, ChainId(7), "(describe-keyset \"user.faucet-admin\")").to_stable_json(),
+      format!("{{\"pred\":\"keys-all\",\"keys\":[\"{}\"]}}", operator.public_key)
+    );
+    let guarded = local(
+      &mut net,
+      ChainId(7),
+      &format!(
+        "(= (at 'admin-guard (describe-namespace \"{}\")) (keyset-ref-guard \"user.faucet-admin\"))",
+        TESTNET06_FAUCET.namespace
+      ),
+    );
+    assert_eq!(guarded.render_show(), "true");
     let balance = local(
       &mut net,
       ChainId(5),
-      &format!("(coin.get-balance \"{FAUCET_ACCOUNT}\")"),
+      &format!("(coin.get-balance \"{faucet_account}\")"),
     );
-    assert_eq!(balance.render_show(), "1000000.0");
-    // Guarded as the faucet's own `init` would open it.
+    assert_eq!(balance.render_show(), "90000.0");
+    // Guarded as the faucet's own `init` opened it.
     let same = local(
       &mut net,
       ChainId(5),
-      &format!("(= (at 'guard (coin.details \"{FAUCET_ACCOUNT}\")) ({module}.create-gas-payer-guard))"),
+      &format!("(= (at 'guard (coin.details \"{faucet_account}\")) ({module}.create-gas-payer-guard))"),
     );
     assert_eq!(same.render_show(), "true");
 
@@ -142,7 +160,7 @@ mod tests {
         cap(
           "coin.TRANSFER",
           vec![
-            PactValue::String(FAUCET_ACCOUNT.into()),
+            PactValue::String(faucet_account.into()),
             PactValue::String(account.into()),
             amount.clone(),
           ],
@@ -162,7 +180,7 @@ mod tests {
       "({module}.create-and-request-coin \"{account}\" (read-keyset 'ks) 20.0)"
     ))
     .data(data)
-    .sender(FAUCET_ACCOUNT)
+    .sender(faucet_account)
     .signed_by(public.clone(), secret, caps(&account));
     let r = net.send(ChainId(2), &create).unwrap_or_else(|e| panic!("{e}"));
     assert!(matches!(r.result, PactResult::Success(_)), "{:?}", r.result);
@@ -170,7 +188,7 @@ mod tests {
     assert_eq!(funded.render_show(), "20.0");
     // A second request within the half hour is refused, as on testnet06.
     let again = Tx::exec(format!("({module}.request-coin \"{account}\" 20.0)"))
-      .sender(FAUCET_ACCOUNT)
+      .sender(faucet_account)
       .signed_by(public, secret, caps(&account));
     let r = net.send(ChainId(2), &again).unwrap_or_else(|e| panic!("{e}"));
     match &r.result {
@@ -190,9 +208,11 @@ mod tests {
       version: ChainwebVersion::development_with(ChainGraph::petersen()),
       packages: vec![LocalPackage {
         namespace: kda_pact_value::NamespaceName("user".into()),
+        admin: None,
         root_keysets: Vec::new(),
         keysets: Vec::new(),
         files: Vec::new(),
+        transfers: Vec::new(),
         accounts: vec![SeededAccount {
           name: account.to_owned(),
           guard,

@@ -37,19 +37,24 @@ operator key, so local upgrades remain possible.
 
 ## The faucet
 
-`faucet/coin-faucet.pact` is the module form of kadena.js's faucet deploy
-source, `packages/libs/client-utils/src/scripts/deploy-faucet/testnet-faucet.pact`
-at `ca2b5fb3582c3f029a6a6542fc39f8a63a9b6b2c`, lines 3 to 172: what a
-deploy of that file stores as the module's code. testnet06 has it as
-`n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet`; a local network
-installs it in the same namespace (registered for the development operator,
-since a principal namespace's keyset is not ours to make), with
-`n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.admin-keyset` held by the
-operator as its governance, so its account is testnet06's too:
-`c:Ecwy85aCW3eogZUnIQxknH8tG8uXHM5QiC__jeI0nWA`. That account is written
-into the genesis state with 1,000,000 KDA on every chain, guarded by the
-module's gas-payer guard as its `init` would leave it.
+`faucet/coin-faucet-v1.pact` is the module form of testnet06's faucet
+bootstrap (`kda-community/testnet06` at
+`5fc45517f03c79f872663fbe46a6efeee0a21309`,
+`transactions/8-deploy-faucet.yaml`), byte for byte: what that transaction
+stores as the module's code, so it hashes as testnet06's does over the same
+`coin` and `gas-payer-v1`. testnet06 has it
+as `faucet.coin-faucet-v1` on all twenty chains, governed by
+`user.faucet-admin`, which also guards the namespace; it reads its own
+namespace from `coin-faucet-namespace` in the message data. Its account is
+the principal of its gas-payer guard,
+`c:qMjAt3qVzls1RV3Ecbfs_H41UsOo-6Lj1jUjyuadxSo`, which testnet06's bootstrap
+funds with 90,000 KDA on each chain.
+
+A local network installs it the same way: `user.faucet-admin` held by the
+development operator, the namespace `faucet` guarded by it, the module, its
+history table and `init`, then 90,000 KDA from `sender00` to the faucet's
+account on every chain.
 
 Whether testnet06 stores exactly this text is not yet checked against the
-chain: compare `(at 'code (describe-module "n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet"))`
-on testnet06 with this file once a testnet06 service node answers.
+chain: compare `(at 'code (describe-module "faucet.coin-faucet-v1"))` on
+testnet06 with this file once a testnet06 service node answers.

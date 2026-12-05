@@ -107,9 +107,11 @@ pub fn local_packages(
         .collect::<Result<_, _>>()?;
       out.push(LocalPackage {
         namespace: ns(&package.namespace),
+        admin: None,
         root_keysets: Vec::new(),
         keysets,
         files,
+        transfers: Vec::new(),
         accounts: Vec::new(),
       });
     } else {
@@ -128,6 +130,7 @@ pub fn local_packages(
         }
         out.push(LocalPackage {
           namespace: ns(namespace),
+          admin: None,
           root_keysets: Vec::new(),
           keysets: Vec::new(),
           files: vec![LocalFile {
@@ -135,6 +138,7 @@ pub fn local_packages(
             code: format!("(namespace \"{namespace}\")\n{}", m.code),
             data: PactValue::Object(Arc::new(Object::default())),
           }],
+          transfers: Vec::new(),
           accounts: Vec::new(),
         });
       }

@@ -148,8 +148,10 @@ Cleanup (2026-12-04), plans in `multi-target.md` and
 Known leftovers from that round:
 - Fund in the wallet asks for no approval: the faucet flow signs with its
   own one-off key. The amount is shown on the button and in the toast.
-- The faucet's code and chain list are from kadena.js `ca2b5fb`
-  (deploy-faucet); check them against testnet06 once its API answers.
+- The faucet (`faucet.coin-faucet-v1`, its code, governance, funding and
+  chain list) is matched to testnet06's bootstrap transactions
+  (`kda-community/testnet06`, `8-deploy-faucet.yaml`); the live check
+  against testnet06 is pending, since testnet06 is down.
 - barq compiler bug: JSX in a ternary passed as a prop is built once and
   never updates; the playground wraps it in a fragment until barq fixes
   the compiler. `barq/packages/aria/src/tree.tsx:320` fails `tsc`.
@@ -262,7 +264,7 @@ chainweb-node 3.2.1 as well as our own devnet.
 
 1. Mainnet shadow mode against a Haskell node from a real snapshot (~600 GB state; your decision) and a live soak on `testnet06` as a real peer.
 2. Publishing this repository, `../barq`, the first tagged GitHub Release (to enable `pactup`, Zed downloads, and npm publishing), and the VS Code / Zed extensions.
-3. Manual live-wallet smoke tests on `testnet06` (`wallet-ecko`, `wallet-chainweaver`, `wallet-walletconnect`, `wallet-magic`) and verifying the `testnet06` faucet code/chain list against the live endpoint.
+3. Manual live-wallet smoke tests on `testnet06` (`wallet-ecko`, `wallet-chainweaver`, `wallet-walletconnect`, `wallet-magic`) and checking the `testnet06` faucet, matched to its bootstrap transactions, against the live endpoint.
 4. Publishing moonproof 0.3.0. Until then the workspace takes the moonproof crates from the sibling `../moonproof` checkout (`ledger9-only`), which `just deps-check` allows by name; afterwards the entries go back to crates.io and the exception goes.
 
 ## Waiting on you

@@ -1,13 +1,11 @@
-(module coin-faucet GOVERNANCE
-
+(module coin-faucet-v1 GOVERNANCE
   "'coin-faucet' represents Kadena's Coin Faucet Contract."
 
   (implements gas-payer-v1)
 
-  ;; TODO - use hashed import
   (use coin)
 
-  (defconst GOVERNANCE_KEYSET (read-string 'coin-faucet-admin-keyset-name))
+  (defconst GOVERNANCE_KEYSET (keyset-ref-guard "user.faucet-admin"))
 
   (defcap GOVERNANCE()
     (enforce-guard GOVERNANCE_KEYSET)
@@ -54,7 +52,7 @@
 
     (let ((tx-type:string (read-msg "tx-type"))
           (exec-code:[string] (read-msg "exec-code"))
-          (formatted (format "({}.{}." [ NS "coin-faucet" ]))
+          (formatted (format "({}.{}." [ NS "coin-faucet-v1" ]))
           )
       (enforce (= "exec" tx-type) "Can only be used inside an exec")
       (enforce (= 1 (length exec-code)) "Can only be used to call one pact function")

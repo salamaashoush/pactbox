@@ -472,9 +472,11 @@ fn seed_manifest_accounts(
   }
   let pkg = (!seed_list.is_empty()).then(|| LocalPackage {
     namespace: kda_pact_value::NamespaceName("user".into()),
+    admin: None,
     root_keysets: Vec::new(),
     keysets: Vec::new(),
     files: Vec::new(),
+    transfers: Vec::new(),
     accounts: seed_list,
   });
   (pkg, seeded_accounts)

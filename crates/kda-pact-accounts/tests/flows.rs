@@ -232,10 +232,8 @@ mod flows {
         panic!("signs with its own key and sends")
       };
       let payload = Payload::from_json(&command.cmd).unwrap();
-      assert!(code(&command).starts_with(&format!(
-        "(n_d8cbb935f9cd9d2399a5886bb08caed71f9bad49.coin-faucet.{function} "
-      )));
-      assert_eq!(payload.meta.sender, "c:Ecwy85aCW3eogZUnIQxknH8tG8uXHM5QiC__jeI0nWA");
+      assert!(code(&command).starts_with(&format!("(faucet.coin-faucet-v1.{function} ")));
+      assert_eq!(payload.meta.sender, "c:qMjAt3qVzls1RV3Ecbfs_H41UsOo-6Lj1jUjyuadxSo");
       assert_eq!(payload.signers[0].clist.len(), 2);
     }
     assert!(

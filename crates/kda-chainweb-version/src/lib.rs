@@ -22,5 +22,6 @@ pub use version::{
   Upgrade, UpgradeAt, VOTE_COUNTING_LENGTH, VOTE_STEP, max_target_div, target_from_hex,
 };
 pub use versions::{
-  DEV_OPERATOR, DEVELOPMENT_TARGET, DevOperator, Funding, XCHAIN_GAS_LIMIT, funding, service_api, xchain_gas_station,
+  DEV_OPERATOR, DEVELOPMENT_TARGET, DevOperator, Faucet, Funding, TESTNET06_FAUCET, XCHAIN_GAS_LIMIT, funding,
+  service_api, xchain_gas_station,
 };
