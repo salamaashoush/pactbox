@@ -127,6 +127,8 @@ logging:
     log_level: info
 ```
 
+`enableLocalTimeout: true` (`--enable-local-timeout True`) stops a `/local` call that runs longer than `localTimeout` microseconds (`--local-timeout`, default 2000000, two seconds as in chainweb-node 3.2.1); it answers `"Transaction timed out"`.
+
 ## 5. Mining
 
 Enable mining coordination on the node:

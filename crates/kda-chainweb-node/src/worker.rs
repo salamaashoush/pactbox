@@ -44,6 +44,7 @@ pub(crate) struct WorkerConfig {
   pub reintroduce: bool,
   pub reorg_limit: u64,
   pub tx_time_limit: Option<Duration>,
+  pub local_timeout: Option<Duration>,
   pub metrics: Arc<Metrics>,
   pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }

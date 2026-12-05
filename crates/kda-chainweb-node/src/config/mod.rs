@@ -13,9 +13,10 @@
 //! filter rules) are appended to; everything else is replaced.
 //!
 //! The tree has keys of this node's own beside chainweb-node's ([`OWN`]):
-//! when the in-node miner produces blocks, and the indexer
-//! (`chainweb.indexer`). `--print-config` prints them, and `GET /config`,
-//! which answers in chainweb-node's format, leaves them out.
+//! when the in-node miner produces blocks, the indexer
+//! (`chainweb.indexer`), and `chainweb.localTimeout`, which chainweb-node
+//! adds after 3.2.1. `--print-config` prints them, and `GET /config`,
+//! which answers in chainweb-node 3.2.1's format, leaves them out.
 
 mod cli;
 mod log;
@@ -41,6 +42,8 @@ const DEFAULTS: &str = include_str!("defaults.yaml");
 pub const SUPPORTED: &[&str] = &[
   "chainweb.chainwebVersion",
   "chainweb.cuts.pruneChainDatabase",
+  "chainweb.enableLocalTimeout",
+  "chainweb.localTimeout",
   "chainweb.headerStream",
   "chainweb.mining.coordination.enabled",
   "chainweb.mining.coordination.limit",
@@ -115,6 +118,7 @@ pub struct Config {
   pub block_gas_limit: u64,
   pub min_gas_price: Decimal,
   pub reorg_limit: u64,
+  pub local_timeout: LocalTimeout,
   pub service: Service,
   pub backup: Backup,
   pub indexer: Indexer,
@@ -171,6 +175,32 @@ pub struct MempoolP2p {
   pub max_session_count: usize,
   pub session_timeout: Duration,
   pub poll_interval: Duration,
+}
+
+/// The time limit on a `/local` call: off unless enabled, then
+/// `micros`, which chainweb-node reads as an `Int64` and passes to
+/// `timeout`, so a negative limit never stops a call and zero stops every
+/// one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTimeout {
+  pub enabled: bool,
+  pub micros: i64,
+}
+
+impl LocalTimeout {
+  fn of(at: &At<'_>) -> Result<Self, String> {
+    Ok(Self {
+      enabled: at.bool("chainweb.enableLocalTimeout")?,
+      micros: at.integer(LOCAL_TIMEOUT)?,
+    })
+  }
+
+  /// The limit the node applies, if any.
+  #[must_use]
+  pub fn limit(&self) -> Option<Duration> {
+    let micros = u64::try_from(self.micros).ok()?;
+    self.enabled.then(|| Duration::from_micros(micros))
+  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,10 +269,24 @@ const INDEXER: [&str; 4] = [
   "chainweb.indexer.rest",
 ];
 
-/// The keys of this node's own: the in-node miner's schedule and the
-/// indexer.
+/// A `/local` call's time limit in microseconds, used once
+/// `chainweb.enableLocalTimeout` is set; chainweb-node 3.2.1 has it fixed
+/// at two seconds.
+const LOCAL_TIMEOUT: &str = "chainweb.localTimeout";
+
+/// The keys of this node's own: the in-node miner's schedule, the
+/// indexer and the local timeout.
 pub const OWN: &[&str] = &[
-  POLICY[0], POLICY[1], POLICY[2], POLICY[3], POLICY[4], INDEXER[0], INDEXER[1], INDEXER[2], INDEXER[3],
+  POLICY[0],
+  POLICY[1],
+  POLICY[2],
+  POLICY[3],
+  POLICY[4],
+  INDEXER[0],
+  INDEXER[1],
+  INDEXER[2],
+  INDEXER[3],
+  LOCAL_TIMEOUT,
 ];
 
 /// The tree the node starts from: chainweb-node's, with the node's own
@@ -256,6 +300,7 @@ fn defaults() -> Json {
   set(&mut tree, database, Json::Null);
   set(&mut tree, floor, Json::Null);
   set(&mut tree, rest, Json::Bool(false));
+  set(&mut tree, LOCAL_TIMEOUT, number(&2_000_000));
   tree
 }
 
@@ -527,6 +572,14 @@ impl At<'_> {
       .ok_or_else(|| format!("{path}: out of range"))
   }
 
+  fn integer(&self, path: &str) -> Result<i64, String> {
+    let d = self.decimal(path)?.normalize();
+    if d.places() != 0 {
+      return Err(format!("{path}: expected a whole number"));
+    }
+    d.mantissa().to_i64().ok_or_else(|| format!("{path}: out of range"))
+  }
+
   fn count<T: TryFrom<u64>>(&self, path: &str) -> Result<T, String> {
     T::try_from(self.natural(path)?).map_err(|_| format!("{path}: out of range"))
   }
@@ -689,6 +742,7 @@ impl Config {
       block_gas_limit: at.natural("chainweb.gasLimitOfBlock")?,
       min_gas_price: at.decimal("chainweb.minGasPrice")?,
       reorg_limit: at.natural("chainweb.reorgLimit")?,
+      local_timeout: LocalTimeout::of(&at)?,
       service: Service {
         port: at.count("chainweb.serviceApi.port")?,
         interface: interface(&at.text("chainweb.serviceApi.interface")?)?,
@@ -785,6 +839,8 @@ impl Config {
     kda_pact_value::json::number(&mut price, &self.min_gas_price);
     put("chainweb.minGasPrice", Json::Number(price));
     put("chainweb.reorgLimit", number(&self.reorg_limit));
+    put("chainweb.enableLocalTimeout", Json::Bool(self.local_timeout.enabled));
+    put(LOCAL_TIMEOUT, number(&self.local_timeout.micros));
     put("chainweb.serviceApi.port", number(&self.service.port));
     put(
       "chainweb.serviceApi.interface",

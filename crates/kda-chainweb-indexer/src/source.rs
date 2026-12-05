@@ -166,6 +166,7 @@ impl ChainState for BackendLink {
     match self.backend.local(chain, command, options) {
       Ok(kda_chainweb_pact::LocalResult::Legacy(r) | kda_chainweb_pact::LocalResult::Preflight(r)) => Ok(r),
       Ok(kda_chainweb_pact::LocalResult::MetadataFailure(why)) => Err(SourceError(why.join("; "))),
+      Ok(kda_chainweb_pact::LocalResult::Timeout) => Err(SourceError("Transaction timed out".to_owned())),
       Err(e) => Err(e.into()),
     }
   }

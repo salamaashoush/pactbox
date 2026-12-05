@@ -17,10 +17,7 @@
 //! progress does.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kda_chainweb_payload::{BlockOutputs, BlockTransactions, PayloadWithOutputs};
 use kda_chainweb_version::Fork;
@@ -32,6 +29,7 @@ use crate::engine::Engine;
 use crate::exec::{BlockEnv, Submitted};
 use crate::miner::{Miner, block_reward};
 use crate::state::PactState;
+use crate::timer::{Timer, timed};
 
 /// What a new block asks of the mempool: transactions within the gas it
 /// has left, other than those it has taken or refused already.
@@ -112,74 +110,19 @@ impl Executor {
     }
     set_legacy_natives(state, version, block.chain, height, block.fork_number())?;
     state.begin_block(!block.active(Fork::Chainweb230Pact));
-    let (arm, armed) = mpsc::channel();
-    let interrupt = Arc::new(AtomicBool::new(false));
-    let built = std::thread::scope(|s| {
-      let raised = Arc::clone(&interrupt);
-      s.spawn(move || watch(&armed, &raised));
-      state.machine().set_interrupt(Some(Arc::clone(&interrupt)));
+    let built = timed(state, limits.tx_time, |state, timer| {
       let built = Built {
         commands: Vec::new(),
         outputs: Vec::new(),
         invalid: Vec::new(),
         remaining: limits.gas,
         timed_out: None,
-        timer: Timer {
-          arm,
-          interrupt: &interrupt,
-          limit: limits.tx_time,
-        },
+        timer,
       };
-      let built = build(&mut self.pact5, state, block, miner, built, start, fill);
-      state.machine().set_interrupt(None);
-      built
+      build(&mut self.pact5, state, block, miner, built, start, fill)
     });
     state.end_block();
     built
-  }
-}
-
-/// The transaction time limit's clock, run beside the block being built.
-struct Timer<'a> {
-  arm: mpsc::Sender<Option<Instant>>,
-  interrupt: &'a AtomicBool,
-  limit: Duration,
-}
-
-impl Timer<'_> {
-  fn start(&self) -> Instant {
-    let started = Instant::now();
-    self.interrupt.store(false, Ordering::Relaxed);
-    let _ = self.arm.send(Some(started + self.limit));
-    started
-  }
-
-  /// Stops the clock; whether the command ran out of time. A command that
-  /// finished after the limit ran out of time too, as Chainweb's
-  /// `newTimeout` counts it.
-  fn stop(&self, started: Instant) -> bool {
-    let _ = self.arm.send(None);
-    self.interrupt.load(Ordering::Relaxed) || started.elapsed() > self.limit
-  }
-}
-
-/// Raises `interrupt` when an armed deadline passes, until the block's
-/// builder hangs up.
-fn watch(armed: &mpsc::Receiver<Option<Instant>>, interrupt: &AtomicBool) {
-  let mut deadline: Option<Instant> = None;
-  loop {
-    let next = match deadline {
-      Some(d) => armed.recv_timeout(d.saturating_duration_since(Instant::now())),
-      None => armed.recv().map_err(|_| RecvTimeoutError::Disconnected),
-    };
-    match next {
-      Ok(d) => deadline = d,
-      Err(RecvTimeoutError::Timeout) => {
-        interrupt.store(true, Ordering::Relaxed);
-        deadline = None;
-      },
-      Err(RecvTimeoutError::Disconnected) => return,
-    }
   }
 }
 
@@ -238,7 +181,7 @@ struct Built<'a> {
   invalid: Vec<PactHash>,
   remaining: u64,
   timed_out: Option<PactHash>,
-  timer: Timer<'a>,
+  timer: &'a Timer<'a>,
 }
 
 impl Built<'_> {

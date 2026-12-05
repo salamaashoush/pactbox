@@ -205,6 +205,12 @@ pub struct Overrides {
   /// The deepest reorganisation the node follows.
   #[arg(long)]
   pub reorg_limit: Option<u64>,
+  /// `True` or `False`: limit how long a `/local` call runs.
+  #[arg(long, value_parser = haskell_bool)]
+  pub enable_local_timeout: Option<bool>,
+  /// Microseconds a `/local` call may run once limited.
+  #[arg(long, allow_negative_numbers = true)]
+  pub local_timeout: Option<i64>,
 
   /// Prune stale forks at start: none, headers, headers-checked or full.
   #[arg(long)]
@@ -290,6 +296,16 @@ pub struct Overrides {
 fn put<T: Clone>(slot: &mut T, value: Option<&T>) {
   if let Some(v) = value {
     *slot = v.clone();
+  }
+}
+
+/// A `Bool` as chainweb-node's `option auto` flags read one: Haskell's
+/// `read`, so `True` or `False`.
+fn haskell_bool(text: &str) -> Result<bool, String> {
+  match text.trim() {
+    "True" => Ok(true),
+    "False" => Ok(false),
+    _ => Err(format!("cannot parse value `{text}'")),
   }
 }
 
@@ -414,6 +430,8 @@ impl Overrides {
       config.min_gas_price = Decimal::read_haskell(p).ok_or_else(|| format!("--min-gas-price {p}: not a number"))?;
     }
     put(&mut config.reorg_limit, self.reorg_limit.as_ref());
+    put(&mut config.local_timeout.enabled, self.enable_local_timeout.as_ref());
+    put(&mut config.local_timeout.micros, self.local_timeout.as_ref());
     put(&mut config.prune, self.prune_chain_database.as_ref());
     put(
       &mut config.backup.api,

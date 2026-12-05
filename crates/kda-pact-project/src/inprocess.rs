@@ -171,6 +171,7 @@ impl Run {
             Ok(LocalResult::MetadataFailure(errors)) => {
               Err(format!("Metadata validation failed: {}", errors.join(", ")))
             },
+            Ok(LocalResult::Timeout) => Err("Transaction timed out".to_owned()),
             Err(e) => Err(e.to_string()),
           },
         ),
@@ -288,5 +289,6 @@ fn read(network: &mut Network, chain: ChainId, code: &str) -> Result<PactResult,
   {
     LocalResult::Legacy(r) | LocalResult::Preflight(r) => Ok(r.result),
     LocalResult::MetadataFailure(errors) => Err(format!("Metadata validation failed: {}", errors.join(", "))),
+    LocalResult::Timeout => Err("Transaction timed out".to_owned()),
   }
 }

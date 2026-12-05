@@ -25,6 +25,8 @@ pub enum LocalResult {
   Preflight(CommandResult),
   /// Why the command fails the metadata checks.
   MetadataFailure(Vec<String>),
+  /// The call ran out of the node's `/local` time limit.
+  Timeout,
 }
 
 /// A command `/local` cannot validate, and why.

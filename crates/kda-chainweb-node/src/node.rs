@@ -14,6 +14,7 @@ use std::fmt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Instant;
 
 use kda_chainweb_genesis::genesis_payload;
 use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
@@ -22,7 +23,7 @@ use kda_chainweb_mempool::{
 };
 use kda_chainweb_pact::{
   BlockEnv, BlockError, ExecSettings, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner, NewBlock, PactState,
-  executes, set_legacy_natives, with_block_metadata,
+  executes, set_legacy_natives, with_block_metadata, within,
 };
 use kda_chainweb_payload::{BlockOutputs, BlockPayload};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
@@ -134,6 +135,9 @@ pub struct NodeConfig {
   /// `psTxTimeLimit`); by default its time for the block gas limit
   /// ([`BlockLimits::chainweb`]).
   pub tx_time_limit: Option<std::time::Duration>,
+  /// How long a `/local` call may run (`enableLocalTimeout` and
+  /// `localTimeout`); none by default.
+  pub local_timeout: Option<std::time::Duration>,
   pub metrics: Arc<Metrics>,
 }
 
@@ -144,6 +148,7 @@ impl Default for NodeConfig {
       reintroduce: true,
       reorg_limit: 480,
       tx_time_limit: None,
+      local_timeout: None,
       metrics: Metrics::new(),
     }
   }
@@ -187,6 +192,7 @@ impl Node {
       reintroduce: config.reintroduce,
       reorg_limit: config.reorg_limit,
       tx_time_limit: config.tx_time_limit,
+      local_timeout: config.local_timeout,
       metrics: config.metrics,
       clock: Arc::from(clock),
     };
@@ -573,10 +579,15 @@ impl Node {
   /// pooled read-only WAL snapshot so many `/local` calls execute in parallel
   /// across CPU cores without blocking the chain worker.
   ///
+  /// With a local timeout, a call still running when it passes, counted
+  /// from the start as chainweb-node counts it, answers
+  /// [`LocalResult::Timeout`].
+  ///
   /// # Errors
   ///
   /// A command that cannot be validated, or the node failing.
   pub fn local(&self, chain: ChainId, command: &Command, options: LocalOptions) -> Result<LocalResult, Local> {
+    let started = Instant::now();
     let local = match LocalCommand::check(command, options) {
       Ok(local) => local,
       Err(LocalRefusal::Invalid(e)) => return Err(Local::Invalid(e)),
@@ -620,13 +631,23 @@ impl Node {
       .map_err(|e| NodeError::Store(StoreError::Db(e)))?;
     state.set_spv(oracle);
     state.begin_block(!block.active(Fork::Chainweb230Pact));
-    let result = local.run(
-      &mut state,
-      &block,
-      &self.worker_config.settings,
-      &self.worker_config.miner,
-      self.worker_config.limits.block_gas_limit,
-    );
+    let config = &self.worker_config;
+    let run = |state: &mut PactState| {
+      local.run(
+        state,
+        &block,
+        &config.settings,
+        &config.miner,
+        config.limits.block_gas_limit,
+      )
+    };
+    let result = match config.local_timeout {
+      None => run(&mut state),
+      Some(limit) => within(&mut state, started, limit, run).unwrap_or_else(|| {
+        tracing::error!(target: "pact", "Local action timed out for cwtx: {}", command.hash);
+        LocalResult::Timeout
+      }),
+    };
     state.end_block();
     state
       .db()

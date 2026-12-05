@@ -10,7 +10,7 @@ mod tests {
   use std::time::Duration;
 
   use clap::Parser;
-  use kda_chainweb_node::config::{Config, Handle, Level, Loaded, Overrides};
+  use kda_chainweb_node::config::{Config, Handle, Level, Loaded, LocalTimeout, Overrides};
   use kda_chainweb_store::ForkPruning;
   use tracing::Level as TracingLevel;
 
@@ -47,7 +47,8 @@ mod tests {
     let header_stream = "  headerStream: false\n";
     let printed = printed.replace(
       header_stream,
-      "  headerStream: false\n  indexer:\n    database: null\n    enabled: false\n    floor: null\n    rest: false\n",
+      "  headerStream: false\n  indexer:\n    database: null\n    enabled: false\n    floor: null\n    rest: \
+       false\n  localTimeout: 2000000\n",
     );
     assert_eq!(loaded.print(), printed);
     let c = &loaded.config;
@@ -66,6 +67,70 @@ mod tests {
     assert_eq!((c.block_gas_limit, c.reorg_limit), (150_000, 480));
     assert_eq!(c.mempool_p2p.poll_interval, Duration::from_secs(30));
     assert_eq!(c.logging.level, Level::Info);
+    assert_eq!(
+      c.local_timeout,
+      LocalTimeout {
+        enabled: false,
+        micros: 2_000_000
+      }
+    );
+    assert_eq!(c.local_timeout.limit(), None);
+  }
+
+  /// chainweb-node 3.2.1's `enableLocalTimeout` (`--enable-local-timeout`,
+  /// read with Haskell's `read`), and the `localTimeout` in microseconds
+  /// chainweb-node adds after it (`--local-timeout`, an `Int64`, which
+  /// `timeout` takes as no limit when negative). `GET /config` answers as
+  /// 3.2.1, without `localTimeout`.
+  #[test]
+  fn the_local_timeout_is_enabled_and_set() {
+    let loaded = read(&["chainweb:\n  enableLocalTimeout: true\n"]).expect("supported");
+    assert_eq!(loaded.config.local_timeout.limit(), Some(Duration::from_secs(2)));
+    let published = loaded.published();
+    assert!(published.contains("\"enableLocalTimeout\":true"), "{published}");
+    assert!(!published.contains("\"localTimeout\""), "{published}");
+    let loaded = read(&["chainweb:\n  localTimeout: 500000\n"]).expect("supported");
+    assert_eq!(loaded.config.local_timeout.limit(), None);
+    let loaded = read(&["chainweb:\n  enableLocalTimeout: true\n  localTimeout: 500000\n"]).expect("supported");
+    assert_eq!(loaded.config.local_timeout.limit(), Some(Duration::from_millis(500)));
+    let again = read(&[&loaded.print()]).expect("the printed configuration reads back");
+    assert_eq!(again.config, loaded.config);
+    assert!(read(&["chainweb:\n  localTimeout: 1.5\n"]).is_err());
+
+    let flags = |args: &[&str]| {
+      let mut config = Config::chainweb();
+      let cli = Cli::try_parse_from(std::iter::once("node").chain(args.iter().copied())).map_err(|e| e.kind())?;
+      cli.overrides.apply(&mut config).expect("the flags apply");
+      Ok::<_, clap::error::ErrorKind>(config.local_timeout.limit())
+    };
+    assert_eq!(
+      flags(&["--enable-local-timeout", "True"]),
+      Ok(Some(Duration::from_secs(2)))
+    );
+    assert_eq!(
+      flags(&["--enable-local-timeout", "True", "--local-timeout", "3000000"]),
+      Ok(Some(Duration::from_secs(3)))
+    );
+    assert_eq!(
+      flags(&["--enable-local-timeout", "True", "--local-timeout", "0"]),
+      Ok(Some(Duration::ZERO))
+    );
+    assert_eq!(
+      flags(&["--enable-local-timeout", "True", "--local-timeout", "-1"]),
+      Ok(None)
+    );
+    assert_eq!(
+      flags(&["--enable-local-timeout", "False", "--local-timeout", "1"]),
+      Ok(None)
+    );
+    assert_eq!(
+      flags(&["--enable-local-timeout", "true"]),
+      Err(clap::error::ErrorKind::ValueValidation)
+    );
+    assert_eq!(
+      flags(&["--enable-local-timeout"]),
+      Err(clap::error::ErrorKind::InvalidValue)
+    );
   }
 
   #[test]

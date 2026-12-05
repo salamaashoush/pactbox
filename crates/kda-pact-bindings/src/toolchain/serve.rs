@@ -36,6 +36,7 @@ pub(crate) fn local(
   match result {
     LocalResult::Legacy(r) | LocalResult::Preflight(r) => Ok(r.to_json()),
     LocalResult::MetadataFailure(errors) => Err(format!("Metadata validation failed: {}", errors.join(", "))),
+    LocalResult::Timeout => Err("Transaction timed out".to_owned()),
   }
 }
 

@@ -20,6 +20,7 @@ mod local;
 mod miner;
 mod schedule;
 mod state;
+mod timer;
 mod validate;
 mod verifier;
 
@@ -39,6 +40,7 @@ pub use local::{Invalid, LocalCommand, LocalRefusal, LocalResult};
 pub use miner::{Miner, block_reward, rewards_between};
 pub use schedule::{MiningPolicy, MiningSchedule, MiningStep};
 pub use state::{Mark, PactState};
+pub use timer::within;
 pub use validate::{
   InsertError, MAX_PRICE_PLACES, MAX_SIGNATURES, MAX_TTL, pre_insert_check, preflight, signatures, times,
   validate_parsed, validate_raw, within_ttl,

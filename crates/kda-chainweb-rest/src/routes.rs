@@ -914,6 +914,7 @@ async fn local(node: &Service, cid: ChainId, text: &str, q: &[(String, String)])
       out.push(']');
       Err(Failure::from(refused(out)))
     },
+    LocalResult::Timeout => Ok("\"Transaction timed out\"".to_owned()),
   }
 }
 

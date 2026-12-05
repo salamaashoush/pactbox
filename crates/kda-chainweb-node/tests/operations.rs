@@ -204,7 +204,7 @@ mod tests {
         LocalResult::Legacy(r) | LocalResult::Preflight(r) => {
           assert!(matches!(r.result, PactResult::Success(_)), "{:?}", r.result);
         },
-        LocalResult::MetadataFailure(e) => panic!("unexpected metadata failure: {e:?}"),
+        other => panic!("unexpected {other:?}"),
       }
     }
   }

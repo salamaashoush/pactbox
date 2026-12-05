@@ -356,6 +356,7 @@ fn node_config(config: &Config, metrics: &Arc<Metrics>) -> NodeConfig {
     reintroduce: config.reintroduce,
     reorg_limit: config.reorg_limit,
     tx_time_limit: None,
+    local_timeout: config.local_timeout.limit(),
     metrics: Arc::clone(metrics),
   }
 }

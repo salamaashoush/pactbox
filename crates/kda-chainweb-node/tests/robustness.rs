@@ -93,6 +93,54 @@ mod tests {
     node
   }
 
+  /// With a local timeout, a `/local` call still running when it passes
+  /// answers chainweb-node's `LocalTimeout`: the interrupt stops Pact at
+  /// its next gas charge. A call within the limit, or with no limit,
+  /// answers as before.
+  #[test]
+  fn a_local_call_out_of_time_answers_timed_out() {
+    let mut net = network();
+    let [from, ..] = ACCOUNTS;
+    let tx = Tx::exec("(fold (+) 0 (enumerate 1 200000))")
+      .sender(from.name)
+      .gas_limit(10_000_000);
+    let command = net.command(ChainId(0), &tx).expect("a command");
+    let options = LocalOptions {
+      skip_signatures: true,
+      ..LocalOptions::default()
+    };
+    let local = |local_timeout| {
+      let now = net.now();
+      let config = NodeConfig {
+        local_timeout,
+        ..NodeConfig::default()
+      };
+      let node = Node::open_with(
+        Store::in_memory(pair()).expect("a store"),
+        Box::new(move || now),
+        config,
+      )
+      .expect("the node");
+      node.start_from_genesis().expect("genesis runs");
+      let started = std::time::Instant::now();
+      let result = node.local(ChainId(0), &command, options).expect("an answer");
+      (result, started.elapsed())
+    };
+    let (unlimited, took) = local(None);
+    match unlimited {
+      LocalResult::Legacy(r) => assert!(matches!(r.result, PactResult::Success(_)), "{:?}", r.result),
+      other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+      local(Some(took * 20 + Duration::from_secs(2))).0,
+      LocalResult::Legacy(_)
+    ));
+    let (stopped, stopped_after) = local(Some(took / 10));
+    assert!(matches!(stopped, LocalResult::Timeout), "{stopped:?}");
+    assert!(stopped_after < took, "{stopped_after:?} against {took:?}");
+    assert!(matches!(local(Some(Duration::ZERO)).0, LocalResult::Timeout));
+  }
+
   #[test]
   fn a_command_out_of_time_is_undone_left_out_and_badlisted() {
     let mut net = network();

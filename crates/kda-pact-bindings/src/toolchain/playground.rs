@@ -1232,6 +1232,7 @@ impl Playground {
     match result {
       LocalResult::Legacy(r) | LocalResult::Preflight(r) => Ok(r),
       LocalResult::MetadataFailure(errors) => Err(format!("Metadata validation failed: {}", errors.join(", "))),
+      LocalResult::Timeout => Err("Transaction timed out".to_owned()),
     }
   }
 
@@ -1293,6 +1294,7 @@ impl Playground {
         ) {
           Ok(LocalResult::Legacy(r) | LocalResult::Preflight(r)) => Ok(Answer::Local(Box::new(r))),
           Ok(LocalResult::MetadataFailure(why)) => Err(why.join("; ")),
+          Ok(LocalResult::Timeout) => Err("Transaction timed out".to_owned()),
           Err(e) => Err(e.to_string()),
         },
         Need::Send { chain, command } => network
@@ -1392,6 +1394,7 @@ impl Playground {
     {
       LocalResult::Legacy(r) | LocalResult::Preflight(r) => Ok(r.result),
       LocalResult::MetadataFailure(errors) => Err(format!("Metadata validation failed: {}", errors.join(", "))),
+      LocalResult::Timeout => Err("Transaction timed out".to_owned()),
     }
   }
 
