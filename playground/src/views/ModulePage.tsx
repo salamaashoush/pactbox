@@ -1,5 +1,4 @@
 import {
-  Badge,
   Button,
   Code,
   CopyButton,
@@ -841,12 +840,14 @@ function TableRows(props: TableRowsProps) {
           const row = info.row.original;
           const mark = changed().get(row.key);
           return (
-            <Inline gap={1.5}>
-              <Code>{row.key}</Code>
+            <Inline gap={1.5} wrap={false}>
+              <Text as="span" size="xs" mono lines={1} title={row.key}>
+                {row.key}
+              </Text>
               <Show when={mark !== undefined}>
-                <Badge variant={mark === "new" ? "default" : "secondary"}>
-                  {mark === "new" ? "New" : "Updated"}
-                </Badge>
+                <Text as="span" size="xs" color="muted">
+                  {mark === "new" ? "new" : "updated"}
+                </Text>
               </Show>
             </Inline>
           );
@@ -858,6 +859,11 @@ function TableRows(props: TableRowsProps) {
           id: field,
           header: field,
           accessorFn: (row: Row) => row.values[field] ?? "",
+          cell: (info) => (
+            <Text as="span" size="xs" mono lines={1} title={info.row.original.values[field] ?? ""}>
+              {info.row.original.values[field] ?? ""}
+            </Text>
+          ),
           width: "minmax(8rem, 1fr)",
         }),
       ),
@@ -867,24 +873,17 @@ function TableRows(props: TableRowsProps) {
   return (
     <Pane
       sticky={
-        <Inline gap={1.5} justify="between">
-          <Text as="span" size="xs" color="muted" numeric>
-            {loading()
-              ? "Reading…"
-              : `${String(found().total)} ${found().total === 1 ? "row" : "rows"}`}
-          </Text>
-          <Inline gap={1}>
-            <Input
-              aria-label="Filter the rows"
-              size="sm"
-              placeholder="Filter rows"
-              value={filter()}
-              onInput={(e: Event) => setFilter((e.currentTarget as HTMLInputElement).value)}
-            />
-            <IconButton label="Read the rows again" size="sm" onPress={props.onRefresh}>
-              <RefreshCw />
-            </IconButton>
-          </Inline>
+        <Inline gap={1} wrap={false}>
+          <Input
+            aria-label="Filter the rows"
+            size="sm"
+            placeholder={loading() ? "Reading…" : "Filter rows"}
+            value={filter()}
+            onInput={(e: Event) => setFilter((e.currentTarget as HTMLInputElement).value)}
+          />
+          <IconButton label="Read the rows again" size="sm" onPress={props.onRefresh}>
+            <RefreshCw />
+          </IconButton>
         </Inline>
       }
     >
