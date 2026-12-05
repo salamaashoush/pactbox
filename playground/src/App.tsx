@@ -8,6 +8,7 @@ import {
   type WorkbenchView,
   treeOfPaths,
 } from "@barqjs/arc-workbench";
+import { portTransport } from "@barqjs/arc-code/language";
 import { MonacoEditor, type MonacoLanguageClient } from "@barqjs/arc-monaco";
 import { createPlayground } from "@barqjs/arc-playground";
 import * as monaco from "monaco-editor";
@@ -85,7 +86,8 @@ function Playground() {
       monaco,
       id: "pact",
       matches: isPact,
-      worker: () => new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), { type: "module" }),
+      transport: () =>
+        portTransport(new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), { type: "module" })),
       serverName: "Pact language server",
       initializationOptions: { pact: serverSettings(untrack(settings.values)) },
       configuration: (section) => (section === "pact" ? serverSettings(untrack(settings.values)) : null),
