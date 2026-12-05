@@ -2,13 +2,13 @@ import {
   Button,
   DescriptionList,
   IconButton,
-  Inline,
   InlineAlert,
   MaskedValue,
   type SourceLocation,
   Stack,
   StatusIcon,
   Text,
+  quickPick,
 } from "@barqjs/arc";
 import {
   Pane,
@@ -26,18 +26,16 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  createUniqueId,
 } from "@barqjs/core";
 import { Box } from "@barqjs/lucide/icons/box";
 import { Coins } from "@barqjs/lucide/icons/coins";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { KeyRound } from "@barqjs/lucide/icons/key-round";
 import { ListChecks } from "@barqjs/lucide/icons/list-checks";
+import { Network } from "@barqjs/lucide/icons/network";
 import { Rocket } from "@barqjs/lucide/icons/rocket";
 import { RotateCcw } from "@barqjs/lucide/icons/rotate-ccw";
 import { ScrollText } from "@barqjs/lucide/icons/scroll-text";
-import { Field, FieldDescription, FieldLabel } from "@barqjs/ui/field";
-import { NativeSelect, NativeSelectOption } from "@barqjs/ui/native-select";
 
 import {
   type StepKind,
@@ -126,7 +124,6 @@ export function DeployView(props: DeployViewProps) {
       ? (props.setup.signers[chosen()] ?? [])
       : [];
   const missing = () => signers().filter((signer) => signer.error !== null);
-  const networkId = createUniqueId();
   const blocked = (): boolean => props.running || missing().length > 0 || !usable();
   const upgrading = (): boolean =>
     outcomes().some((o) => o.status === "planned" && o.action === "upgrade");
@@ -192,11 +189,35 @@ export function DeployView(props: DeployViewProps) {
     return parts.join(" · ");
   }
 
-  function networkLine(): string {
+  function target(): string {
     const network = props.network;
-    if (network === undefined) return "development";
-    if ("error" in network) return network.error;
-    return `development · chains ${network.chains.join(", ")}`;
+    return (
+      props.activeTargetLabel ??
+      (network === undefined || "error" in network
+        ? "development"
+        : `development, ${String(network.chains.length)} chains`)
+    );
+  }
+
+  async function chooseNetwork(): Promise<void> {
+    const name = await quickPick({
+      title: "Deploy to",
+      placeholder: "Choose the manifest network the deploy uses",
+      value: chosen(),
+      groups: [
+        {
+          id: "networks",
+          label: "Manifest networks",
+          options: networks().map((n) => ({
+            id: n.name,
+            label: n.name,
+            description: n.usable ? n.detail : (n.reason ?? n.detail),
+            isDisabled: !n.usable,
+          })),
+        },
+      ],
+    });
+    if (name !== undefined) props.onNetwork(name);
   }
 
   return (
@@ -226,74 +247,15 @@ export function DeployView(props: DeployViewProps) {
           </Show>
         </>
       }
-    >
-      <PaneSection title="Network" collapsible={false} divided={false} bodyPadding="padded">
-        <Stack gap={2}>
-          <Show when={props.activeTargetLabel}>
-            {(label) => (
-              <Text as="span" size="xs" color="muted" lines={1} title={label()}>
-                {`Target ${label()}`}
-              </Text>
-            )}
-          </Show>
-          <Show
-            when={networks().length > 0}
-            fallback={
-              <Text as="span" size="xs" color="muted">
-                {networkLine()}
-              </Text>
-            }
-          >
-            <Field>
-              <FieldLabel for={networkId}>Manifest network</FieldLabel>
-              <NativeSelect
-                id={networkId}
-                size="sm"
-                value={chosen()}
-                disabled={props.running}
-                onChange={(event: Event) =>
-                  props.onNetwork((event.currentTarget as HTMLSelectElement).value)
-                }
-              >
-                <For each={networks()}>
-                  {(n) => (
-                    <NativeSelectOption value={n.name} disabled={!n.usable}>
-                      {`${n.name} · ${n.detail}`}
-                    </NativeSelectOption>
-                  )}
-                </For>
-              </NativeSelect>
-              <For each={networks().filter((n) => !n.usable)}>
-                {(n) => <FieldDescription>{`${n.name}: ${n.reason ?? ""}`}</FieldDescription>}
-              </For>
-            </Field>
-          </Show>
+      footer={
+        <PaneSection title="Outcome" collapsible={false} divided={false} bodyPadding="padded">
+          <Stack gap={1.5}>
           <Show when={missing().length > 0}>
             <InlineAlert tone="warning" title="Keys missing">
               {missing()
                 .map((signer) => `${signer.name}: ${signer.error ?? ""}`)
                 .join(" ")}
             </InlineAlert>
-          </Show>
-          <Inline gap={1.5}>
-            <Button size="sm" onPress={props.onDeploy} isPending={busy()} isDisabled={blocked()}>
-              <Rocket aria-hidden="true" />
-              {upgrading() ? "Upgrade" : "Deploy"}
-            </Button>
-            <Text as="span" size="xs" color="muted" numeric>
-              {summary()}
-            </Text>
-          </Inline>
-          <Show when={props.deployed.length > 0}>
-            <Inline gap={1} wrap>
-              <For each={props.deployed}>
-                {(name) => (
-                  <Button size="xs" variant="outline" onPress={() => props.onOpenModule(name)}>
-                    {name}
-                  </Button>
-                )}
-              </For>
-            </Inline>
           </Show>
           <Show when={failure()}>
             {(message) => (
@@ -310,8 +272,30 @@ export function DeployView(props: DeployViewProps) {
               </InlineAlert>
             )}
           </Show>
-        </Stack>
-      </PaneSection>
+          <Button onPress={props.onDeploy} isPending={busy()} isDisabled={blocked()}>
+            <Rocket aria-hidden="true" />
+            {upgrading() ? "Upgrade" : "Deploy"}
+          </Button>
+          <Text as="span" size="xs" color="muted" numeric>
+            {summary()}
+          </Text>
+          </Stack>
+        </PaneSection>
+      }
+    >
+      <PaneRow
+        icon={<Network aria-hidden="true" />}
+        title={target()}
+        secondary={chosen() === "" ? undefined : `manifest network ${chosen()}`}
+        titleText={chosen() === "" ? target() : `${target()}; manifest network ${chosen()}`}
+        actions={
+          <Show when={networks().length > 1}>
+            <Button size="xs" variant="ghost" isDisabled={props.running} onPress={() => void chooseNetwork()}>
+              Change
+            </Button>
+          </Show>
+        }
+      />
 
       <Show when={signers().length > 0}>
         <PaneSection
@@ -338,7 +322,7 @@ export function DeployView(props: DeployViewProps) {
         </PaneSection>
       </Show>
 
-      <PaneSection title="Steps" count={steps().length} defaultOpen>
+      <PaneSection title="Plan" count={steps().length} defaultOpen>
         <PipelineSteps
           flush
           steps={steps()}
@@ -347,6 +331,20 @@ export function DeployView(props: DeployViewProps) {
           emptyTitle="Plan or deploy to see the project's steps on each chain"
         />
       </PaneSection>
+
+      <Show when={props.deployed.length > 0}>
+        <PaneSection title="Deployed" count={props.deployed.length} bodyPadding="list" defaultOpen>
+          <For each={props.deployed}>
+            {(name) => (
+              <PaneRow
+                icon={<Box aria-hidden="true" />}
+                title={name}
+                onPress={() => props.onOpenModule(name)}
+              />
+            )}
+          </For>
+        </PaneSection>
+      </Show>
 
       <Show when={accounts().length > 0}>
         <PaneSection
