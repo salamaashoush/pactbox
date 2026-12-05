@@ -45,6 +45,10 @@ and an output directory:
   suite never runs), with every `(typecheck "...")` form removed first, as
   the reference's type checker rejects most of those modules. It wrote
   `tests/data/nested-scripts` for the `nested_scripts` test.
+- `bare_names.py <pact> <docs/builtins> <out>`: what `pact FILE` prints
+  for a script naming one native alone, for every native with a page and
+  the names around them, for the `bare_names` test
+  (`tests/data/bare-names.txt`).
 
 Storage and logs:
 

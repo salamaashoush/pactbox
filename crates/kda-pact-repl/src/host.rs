@@ -13,7 +13,7 @@ use kda_pact_ir::{
   TopLevel,
 };
 use kda_pact_network::ChainId;
-use kda_pact_syntax::ast::{Item, SourceFile};
+use kda_pact_syntax::ast::{Expr, Item, NameParts, SourceFile};
 use kda_pact_syntax::{ParseOptions, parse_with};
 use kda_pact_target::{
   DiagnosticSeverity, TargetId, TargetItem, TargetProfile, TargetRegistry, check_target, kadena_profile,
@@ -714,6 +714,10 @@ impl Host {
   /// with no chain selected the form runs on every chain in turn, until it
   /// selects one; a value every chain agrees on is traced once.
   fn run_form(&self, m: &mut Machine, item: Item<'_>, src: &Source, span: &Span) -> Result<()> {
+    if let Some(page) = bare_native_doc(item) {
+      self.trace(span, page);
+      return Ok(());
+    }
     let targets = {
       let mut s = self.session.borrow_mut();
       let depth = s.depth;
@@ -980,6 +984,21 @@ fn seed_zk_stdlib(db: &mut dyn PactDb) {
   });
   let _ = db.write_module(stored.name(), stored.clone());
   let _ = db.write_module_source(stored.name(), stored.hash(), kda_pact_target::ZK_MODULE_SOURCE.into());
+}
+
+/// The documentation page a form that is only a native's name shows
+/// instead of running (`topLevelHasDocs`), before the name is resolved, so
+/// even where a module member of that name is in scope. The reference
+/// renders the markdown with pandoc's ANSI writer; this prints it as its
+/// builds without pandoc do.
+fn bare_native_doc(item: Item<'_>) -> Option<&'static str> {
+  let Item::Expr(Expr::Var(var)) = item else {
+    return None;
+  };
+  let Some(NameParts::Bare(name)) = var.parts() else {
+    return None;
+  };
+  crate::docs::bare(name.text())
 }
 
 /// What tracing a form's value shows; nothing for unit.

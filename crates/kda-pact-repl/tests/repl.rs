@@ -118,6 +118,30 @@ fn top_level_results_are_traced_and_unit_is_not() {
   assert_eq!(traces[3], "\"Commit Tx 0\"");
 }
 
+/// A native named alone traces its documentation page instead of running
+/// (`topLevelHasDocs`), even where a module member of the same name is in
+/// scope; a native that shares another's page (`begin-named-tx`) has none
+/// and fails as a name.
+#[test]
+fn a_native_named_alone_traces_its_page() {
+  let (_, capture, result) = run_code(
+    "bare.repl",
+    "+\nkeys\n(module m g (defcap g () true) (defun keys-2 () 1))\n(use m)\nkeys-2\n(m.keys-2)\n",
+  )
+  .unwrap();
+  result.unwrap();
+  let traces = capture.texts(Channel::Trace);
+  assert_eq!(traces.len(), 6, "{traces:?}");
+  assert_eq!(traces[0], kda_pact_repl::docs::markdown("+").unwrap());
+  assert!(traces[0].starts_with("## add (+)\n"), "{}", traces[0]);
+  assert!(traces[1].contains("to return all keys present"), "{}", traces[1]);
+  assert!(traces[4].starts_with("## keys-2\n"), "{}", traces[4]);
+  assert_eq!(traces[5], "1");
+  let (_, _, result) = run_code("alias.repl", "begin-named-tx\n").unwrap();
+  let e = result.unwrap_err().to_string();
+  assert!(e.contains("Cannot find module:  begin-named-tx"), "{e}");
+}
+
 #[test]
 fn a_failed_expect_is_recorded_and_returned_not_raised() {
   let (repl, capture, result) = run_code(

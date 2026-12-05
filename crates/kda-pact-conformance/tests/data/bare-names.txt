@@ -1,0 +1,566 @@
+=== !=
+Load successful
+=== &
+Load successful
+=== *
+Load successful
+=== +
+Load successful
+=== -
+Load successful
+=== /
+Load successful
+=== <
+Load successful
+=== <=
+Load successful
+=== =
+Load successful
+=== >
+Load successful
+=== >=
+Load successful
+=== ^
+Load successful
+=== abs
+Load successful
+=== acquire-module-admin
+Load successful
+=== add
+case.repl:1:0: Cannot find module:  add
+ 1 | add
+   | ^^^
+
+
+=== add-time
+Load successful
+=== and
+Load successful
+=== and-q
+case.repl:1:0: Cannot find module:  and-q
+ 1 | and-q
+   | ^^^^^
+
+
+=== and?
+Load successful
+=== at
+Load successful
+=== base64-decode
+Load successful
+=== base64-encode
+Load successful
+=== begin-named-tx
+case.repl:1:0: Cannot find module:  begin-named-tx
+ 1 | begin-named-tx
+   | ^^^^^^^^^^^^^^
+
+
+=== begin-tx
+Load successful
+=== bind
+Load successful
+=== bitwise-and
+case.repl:1:0: Cannot find module:  bitwise-and
+ 1 | bitwise-and
+   | ^^^^^^^^^^^
+
+
+=== bitwise-or
+case.repl:1:0: Cannot find module:  bitwise-or
+ 1 | bitwise-or
+   | ^^^^^^^^^^
+
+
+=== bitwise-reverse
+case.repl:1:0: Cannot find module:  bitwise-reverse
+ 1 | bitwise-reverse
+   | ^^^^^^^^^^^^^^^
+
+
+=== ceiling
+Load successful
+=== chain-data
+Load successful
+=== charset-ascii
+Load successful
+=== charset-latin1
+Load successful
+=== coin.transfer
+case.repl:1:0: Module coin has no such member: transfer
+ 1 | coin.transfer
+   | ^^^^^^^^^^^^^
+
+
+=== commit-tx
+Load successful
+=== compose
+Load successful
+=== compose-capability
+Load successful
+=== concat
+Load successful
+=== cond
+Load successful
+=== constantly
+Load successful
+=== contains
+Load successful
+=== continue
+Load successful
+=== continue-pact
+Load successful
+=== continue-pact-rollback-yield
+case.repl:1:0: Cannot find module:  continue-pact-rollback-yield
+ 1 | continue-pact-rollback-yield
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+=== continue-pact-rollback-yield-object
+case.repl:1:0: Cannot find module:  continue-pact-rollback-yield-object
+ 1 | continue-pact-rollback-yield-object
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+=== continue-pact-with-rollback
+case.repl:1:0: Cannot find module:  continue-pact-with-rollback
+ 1 | continue-pact-with-rollback
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+=== create-capability-guard
+Load successful
+=== create-capability-pact-guard
+Load successful
+=== create-module-guard
+Load successful
+=== create-pact-guard
+Load successful
+=== create-principal
+Load successful
+=== create-table
+Load successful
+=== create-user-guard
+Load successful
+=== days
+Load successful
+=== dec
+Load successful
+=== define-keyset
+Load successful
+=== define-namespace
+Load successful
+=== defun
+case.repl:1:0: Unexpected input after expr, remaining tokens: [defun]
+ 1 | defun
+   | ^^^^^
+
+
+=== describe-keyset
+Load successful
+=== describe-module
+Load successful
+=== describe-namespace
+Load successful
+=== describe-table
+Load successful
+=== diff-time
+Load successful
+=== distinct
+Load successful
+=== div
+case.repl:1:0: Cannot find module:  div
+ 1 | div
+   | ^^^
+
+
+=== do
+Load successful
+=== drop
+Load successful
+=== emit-event
+Load successful
+=== enforce
+Load successful
+=== enforce-guard
+Load successful
+=== enforce-keyset
+Load successful
+=== enforce-one
+Load successful
+=== enforce-pact-version
+Load successful
+=== enforce-pact-version-range
+case.repl:1:0: Cannot find module:  enforce-pact-version-range
+ 1 | enforce-pact-version-range
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+=== enforce-verifier
+Load successful
+=== enumerate
+Load successful
+=== env-chain-data
+Load successful
+=== env-data
+Load successful
+=== env-enable-repl-natives
+Load successful
+=== env-events
+Load successful
+=== env-exec-config
+Load successful
+=== env-gas
+Load successful
+=== env-gaslimit
+Load successful
+=== env-gaslog
+Load successful
+=== env-gasmodel
+Load successful
+=== env-hash
+Load successful
+=== env-keys
+Load successful
+=== env-milligas
+Load successful
+=== env-module-admin
+Load successful
+=== env-namespace-policy
+Load successful
+=== env-set-debug-flag
+Load successful
+=== env-set-gas
+case.repl:1:0: Cannot find module:  env-set-gas
+ 1 | env-set-gas
+   | ^^^^^^^^^^^
+
+
+=== env-set-milligas
+Load successful
+=== env-sigs
+Load successful
+=== env-verifiers
+Load successful
+=== eq
+case.repl:1:0: Cannot find module:  eq
+ 1 | eq
+   | ^^
+
+
+=== error
+case.repl:1:0: Cannot find module:  error
+ 1 | error
+   | ^^^^^
+
+
+=== exp
+Load successful
+=== expect
+Load successful
+=== expect-failure
+Load successful
+=== expect-failure-match
+case.repl:1:0: Cannot find module:  expect-failure-match
+ 1 | expect-failure-match
+   | ^^^^^^^^^^^^^^^^^^^^
+
+
+=== expect-that
+Load successful
+=== filter
+Load successful
+=== floor
+Load successful
+=== fold
+Load successful
+=== fold-db
+Load successful
+=== format
+Load successful
+=== format-time
+Load successful
+=== geq
+case.repl:1:0: Cannot find module:  geq
+ 1 | geq
+   | ^^^
+
+
+=== gt
+case.repl:1:0: Cannot find module:  gt
+ 1 | gt
+   | ^^
+
+
+=== hash
+Load successful
+=== hash-keccak256
+Load successful
+=== hash-poseidon
+Load successful
+=== hours
+Load successful
+=== hyperlane-decode-token-message
+Load successful
+=== hyperlane-encode-token-message
+Load successful
+=== hyperlane-message-id
+Load successful
+=== identity
+Load successful
+=== if
+Load successful
+=== insert
+Load successful
+=== install-capability
+Load successful
+=== int-to-str
+Load successful
+=== is-charset
+Load successful
+=== is-principal
+Load successful
+=== keys
+Load successful
+=== keys-2
+Load successful
+=== keys-all
+Load successful
+=== keyset-ref-guard
+Load successful
+=== lambda
+case.repl:1:0: Unexpected input after expr, remaining tokens: [lambda]
+ 1 | lambda
+   | ^^^^^^
+
+
+=== length
+Load successful
+=== leq
+case.repl:1:0: Cannot find module:  leq
+ 1 | leq
+   | ^^^
+
+
+=== let
+case.repl:1:0: Unexpected input after expr, remaining tokens: [let]
+ 1 | let
+   | ^^^
+
+
+=== let*
+case.repl:1:0: Unexpected input after expr, remaining tokens: [let*]
+ 1 | let*
+   | ^^^^
+
+
+=== list-module
+Load successful
+=== list-modules
+Load successful
+=== ln
+Load successful
+=== load
+Load successful
+=== log
+Load successful
+=== lt
+case.repl:1:0: Cannot find module:  lt
+ 1 | lt
+   | ^^
+
+
+=== make-list
+Load successful
+=== map
+Load successful
+=== minutes
+Load successful
+=== mod
+Load successful
+=== module
+case.repl:1:0: Unexpected input after expr, remaining tokens: [module]
+ 1 | module
+   | ^^^^^^
+
+
+=== mult
+case.repl:1:0: Cannot find module:  mult
+ 1 | mult
+   | ^^^^
+
+
+=== namespace
+Load successful
+=== negate
+Load successful
+=== neq
+case.repl:1:0: Cannot find module:  neq
+ 1 | neq
+   | ^^^
+
+
+=== nosuch
+case.repl:1:0: Cannot find module:  nosuch
+ 1 | nosuch
+   | ^^^^^^
+
+
+=== not
+Load successful
+=== not-q
+case.repl:1:0: Cannot find module:  not-q
+ 1 | not-q
+   | ^^^^^
+
+
+=== not?
+Load successful
+=== or
+Load successful
+=== or-q
+case.repl:1:0: Cannot find module:  or-q
+ 1 | or-q
+   | ^^^^
+
+
+=== or?
+Load successful
+=== pact-id
+Load successful
+=== pact-state
+Load successful
+=== pact-version
+Load successful
+=== pairing-check
+Load successful
+=== parse-time
+Load successful
+=== point-add
+Load successful
+=== poseidon-hash-hack-a-chain
+Load successful
+=== pow
+case.repl:1:0: Cannot find module:  pow
+ 1 | pow
+   | ^^^
+
+
+=== print
+Load successful
+=== pure
+case.repl:1:0: Cannot find module:  pure
+ 1 | pure
+   | ^^^^
+
+
+=== read
+Load successful
+=== read-decimal
+Load successful
+=== read-integer
+Load successful
+=== read-keyset
+Load successful
+=== read-msg
+Load successful
+=== read-string
+Load successful
+=== remove
+Load successful
+=== require-capability
+Load successful
+=== resume
+Load successful
+=== reverse
+Load successful
+=== rollback-tx
+Load successful
+=== round
+Load successful
+=== scalar-mult
+Load successful
+=== select
+Load successful
+=== shift
+Load successful
+=== show
+Load successful
+=== sig-keyset
+Load successful
+=== sort
+Load successful
+=== sqrt
+Load successful
+=== static-redeploy
+Load successful
+=== step
+case.repl:1:0: Unexpected input after expr, remaining tokens: [step]
+ 1 | step
+   | ^^^^
+
+
+=== str-to-int
+Load successful
+=== str-to-list
+Load successful
+=== sub
+case.repl:1:0: Cannot find module:  sub
+ 1 | sub
+   | ^^^
+
+
+=== suspend
+case.repl:1:0: Cannot find module:  suspend
+ 1 | suspend
+   | ^^^^^^^
+
+
+=== take
+Load successful
+=== test-capability
+Load successful
+=== time
+Load successful
+=== try
+Load successful
+=== tx-hash
+Load successful
+=== typecheck
+Load successful
+=== typeof
+Load successful
+=== typeof-principal
+Load successful
+=== update
+Load successful
+=== validate-principal
+Load successful
+=== verify-spv
+Load successful
+=== where
+Load successful
+=== with-capability
+Load successful
+=== with-default-read
+Load successful
+=== with-read
+Load successful
+=== write
+Load successful
+=== xor
+Load successful
+=== yield
+Load successful
+=== zip
+Load successful
+=== |
+Load successful
+=== ~
+Load successful
+=== two names
+Load successful
+=== repl native in a .pact file
+Load successful
+=== a used module's member
+Load successful

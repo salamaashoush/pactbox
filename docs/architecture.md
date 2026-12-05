@@ -298,7 +298,8 @@ server's execution path with a stub SPV (`pact_continuation`), the
 signing round trip (`sign_scripts`), every static-error program with the
 reference's printed output (`static_errors`), the type-checker suite's
 scripts as programs (`typechecker`; its verdicts are the reference
-checker's and not held to here), the builtin documentation (`docs`), the
+checker's and not held to here), the builtin documentation (`docs`), a
+native named alone in a script (`bare_names`), the
 generated codec, persistence and dependency properties (`roundtrip`),
 every row of the reference's Pact 4 chain 9 database when its fixture is
 present (`legacy_db_regression`), and the 100,083 recorded transcendental
@@ -404,6 +405,16 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   transaction on the server (`Expected a Pact value, but got a closure or
   table reference.`), so no event and no `refInfo` reaches the result
   (`kda-pact-conformance`, `tests/pact_continuation.rs`).
+- A native named alone at the REPL's top level shows its documentation
+  page instead of running, before the name resolves, so even where a
+  `use`d module has a member of that name, and in a `.pact` file for a
+  REPL native; a native filed on another's page (`begin-named-tx`) has
+  none and fails as a name. The reference renders the page with pandoc's
+  ANSI writer (styles, smart quotes, reflow at 72 columns); the page is
+  printed as markdown here, as the reference's builds without pandoc print
+  it, since the rendering reaches no file mode output and no API. `keys`
+  is the Keysets page, which the reference's table keeps over Database's
+  (`kda-pact-repl`, `docs`, `host::bare_native_doc`).
 - The REPL's native-shadowing notices spell a schema `defscema`, name an
   interface's schema as a member of `#repl`, and report a module, schema
   or table name over the whole definition (`kda-pact-repl`, `shadow`).

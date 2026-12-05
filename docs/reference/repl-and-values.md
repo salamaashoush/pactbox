@@ -54,7 +54,10 @@ before the error are never printed (observed).
    then the first one is thrown as
    `Variable length shadows native with the same name` (observed).
 5. Evaluates each top level in order (RC:373-430):
-   - A bare native name with docs: prints its rendered doc (RC:374-377).
+   - A bare native name with docs: prints its rendered doc (RC:374-377),
+     markdown through pandoc's ANSI writer; nothing in a file unless
+     traced (`-t`), so the file loads. Only names that are a page's own
+     (`+` for `add.md`, not `add` or `begin-named-tx`).
    - A bare top-level definition name (`m.f`, or `f` after `use`): prints
      the definition followed by `Docs:` and the docstring (RC:383-389,
      148). Observed: `(defun h () \n  (suspend 1))` then `Docs:` and a blank
