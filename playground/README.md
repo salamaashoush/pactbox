@@ -35,14 +35,25 @@ bun run check      # barq check
   `postMessage` as a string each way, diagnostics once edits pause, and a
   new server after a trap.
 - `src/App.tsx`: the editor, laid out as `DESIGN.md` section 2 has it,
-  on arc-workbench's `Workbench` parts: the views (Explorer, Modules,
-  Search, Tests, Deploy and run, Wallet, Faucet, Settings) and panels are data, and
-  the workbench draws the activity bar, the side bar, the panel's maximise
-  and close, the title bar and the palette, keeps the layout under
-  `pact-playground`, and registers the View commands with F6 between parts.
-  The editor area is a `DocumentArea` over `openDocuments`: files and module
-  sources go to a `MonacoEditor` on `monacoLanguageClient`, with Run and
-  Profile gas at the tab row's end, and module pages to `ModulePage`. A
+  as the configuration of `@barqjs/arc-playground`'s `createPlayground`,
+  which owns the workspace, the documents, the language client and its
+  sync, the projects (kept in IndexedDB with their binary files and their
+  chain state, made from `pact new`'s templates, opened, renamed,
+  duplicated, deleted, carried as ZIPs and shared as links), the tests, the
+  preview and the standard commands. Its views (Explorer, Search, Tests and
+  Settings, with the app's Modules, Deploy and run, Wallet and Faucet) and
+  panels are data, and the workbench draws the activity bar, the side bar,
+  the panel's maximise and close, the title bar and the palette, keeps the
+  layout under `pact-playground`, and registers the View commands with F6
+  between parts. `src/pact/domain.tsx` is the Pact side it is configured
+  with: the session, the networks and wallets, deploys, module pages and
+  the REPL's commands. The editor area is a `DocumentArea`: workspace files
+  go to the composition's `MonacoEditor`, with Run and Profile gas at the
+  tab row's end, module sources to a read-only one, and module pages to
+  `ModulePage`. The Tests view runs `.repl` scripts in the session and
+  TypeScript tests (`*.test.ts`) in a worker of the preview origin, where
+  `@pact-toolbox/vitest` gives them the local network, a client, the
+  development accounts and Pact's matchers. A
   file pressed once in the Explorer, or a search result, opens as a preview
   tab until it is edited or its tab pressed twice; a problem or a test
   opens its file at its line. `syncDocuments` keeps every Pact file open in
