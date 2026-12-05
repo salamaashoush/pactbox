@@ -267,7 +267,7 @@ export function DeployView(props: DeployViewProps) {
         <PaneSection
           title="Signers"
           count={signers().length}
-          bodyPadding="list"
+         
           defaultOpen={missing().length > 0 || signers().length <= 3}
         >
           <For each={signers()}>
@@ -300,7 +300,7 @@ export function DeployView(props: DeployViewProps) {
       </PaneSection>
 
       <Show when={props.deployed.length > 0}>
-        <PaneSection title="Deployed" count={props.deployed.length} bodyPadding="list" defaultOpen>
+        <PaneSection title="Deployed" count={props.deployed.length} defaultOpen>
           <For each={props.deployed}>
             {(name) => (
               <PaneRow
