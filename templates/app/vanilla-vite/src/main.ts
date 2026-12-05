@@ -2,7 +2,7 @@
 import { WalletRegistry } from "@pact-toolbox/wallet";
 import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
-import { mountAccountPicker } from "@pact-toolbox/wallet-ui";
+import { mountConnectButton } from "@pact-toolbox/wallet-ui";
 import { capability, createClient, exec } from "@pact-toolbox/wasm";
 import { accounts as devPublicAccounts, chains, network, onDeployed } from "virtual:pact-toolbox/network";
 
@@ -59,13 +59,13 @@ if (app) {
   const msgSubmit = app.querySelector<HTMLButtonElement>("#msg-submit");
   const msgInput = app.querySelector<HTMLInputElement>("#msg-input");
 
-  let picker: ReturnType<typeof mountAccountPicker> | null = null;
+  let wallet: ReturnType<typeof mountConnectButton> | null = null;
   if (walletSlot) {
-    picker = mountAccountPicker(walletSlot, {
+    wallet = mountConnectButton(walletSlot, {
       registry,
       networkId: network.id,
       branding: { appName: "{{name}}" },
-      onConnectOpenChange: (open) => picker?.update({ connectOpen: open }),
+      onConnectOpenChange: (open) => wallet?.update({ connectOpen: open }),
     });
     void registry.reconnect(network.id).catch(() => {});
   }
@@ -79,7 +79,7 @@ if (app) {
   async function refreshBalance() {
     const acct = registry.account;
     if (!acct) {
-      picker?.update({ balance: undefined });
+      wallet?.update({ balance: undefined });
       return;
     }
     try {
@@ -87,9 +87,9 @@ if (app) {
         .meta({ chainId: CHAIN_ID, sender: acct.accountName })
         .build(network);
       const res = await client.local(cmd, { preflight: false, signatureVerification: false });
-      picker?.update({ balance: res.result.status === "success" ? decimalOf(res.result.data) : "0" });
+      wallet?.update({ balance: res.result.status === "success" ? decimalOf(res.result.data) : "0" });
     } catch {
-      picker?.update({ balance: undefined });
+      wallet?.update({ balance: undefined });
     }
   }
 
@@ -112,7 +112,7 @@ if (app) {
     e.preventDefault();
     const acct = registry.account;
     if (!acct) {
-      picker?.update({ connectOpen: true });
+      wallet?.update({ connectOpen: true });
       return;
     }
     const pubKey = acct.publicKeys[0];

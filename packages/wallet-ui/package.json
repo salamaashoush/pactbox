@@ -1,7 +1,7 @@
 {
   "name": "@pact-toolbox/wallet-ui",
   "version": "0.1.0",
-  "description": "Kadena wallet UI in an isolated shadow root, built with barq and arc: the connect dialog and account picker, and under ./dev the development wallet panel",
+  "description": "Kadena wallet UI in an isolated shadow root, built with barq and arc: the connect dialog, the wallet button and its account menu, and under ./dev the development wallet panel",
   "type": "module",
   "license": "BSD-3-Clause",
   "exports": {
@@ -20,6 +20,7 @@
   },
   "peerDependencies": {
     "@barqjs/arc": ">=0.2.0-next.3",
+    "@barqjs/arc-wallet": ">=0.2.0-next.3",
     "@barqjs/arc-workbench": ">=0.2.0-next.3",
     "@barqjs/aria": ">=0.2.0-next.3",
     "@barqjs/core": ">=0.2.0-next.3",

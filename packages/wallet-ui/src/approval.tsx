@@ -1,28 +1,68 @@
 import {
   AccountAvatar,
   type ApprovalGroup,
+  type ApprovalItem,
   type ApprovalNotice,
   Button,
   Checkbox,
   Code,
-  CopyButton,
   type DescriptionItem,
-  DescriptionList,
-  HashDisplay,
   Label,
   Stack,
   ValueInspector,
   confirm,
   requestApproval,
 } from "@barqjs/arc";
+import { AddressChip, TransferSummary, WalletIcon, shortAddress } from "@barqjs/arc-wallet";
 import { createSignal } from "@barqjs/core";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import type { DevWallet, Review } from "@pact-toolbox/dev-wallet";
 import type { Account } from "@pact-toolbox/wallet";
 
 import { inspectedOf } from "./values.ts";
+import { WalletBrandIcon } from "./wallet-icons.tsx";
 
-const short = (text: string): string => (text.length > 22 ? `${text.slice(0, 10)}…${text.slice(-6)}` : text);
+type Capability = Review["signers"][number]["caps"][number];
+
+/** A capability's argument as Pact wrote it, without the quotes around a string. */
+function plain(argument: string | undefined): string {
+  return (argument ?? "").replace(/^"(.*)"$/, "$1");
+}
+
+/** The module a capability belongs to: `coin` of `coin.TRANSFER`. */
+function moduleOf(cap: Capability): string {
+  return cap.name.slice(0, cap.name.lastIndexOf("."));
+}
+
+/** The unit a module's amounts are in: KDA for `coin`, the module's own name otherwise. */
+function unitOf(cap: Capability): string {
+  return moduleOf(cap) === "coin" ? "KDA" : moduleOf(cap);
+}
+
+function isTransfer(cap: Capability): boolean {
+  return cap.name.endsWith(".TRANSFER") && cap.args.length === 3;
+}
+
+/** The one transfer a command is for, when its capabilities name exactly one. */
+function transferOf(review: Review): Capability | undefined {
+  const transfers = review.signers.flatMap((signer) => signer.caps.filter(isTransfer));
+  return transfers.length === 1 ? transfers[0] : undefined;
+}
+
+/** A capability in the reader's words where it is one every wallet meets, and as Pact otherwise. */
+function capabilityItem(cap: Capability, id: string, signer: string | undefined): ApprovalItem {
+  if (cap.name.endsWith(".GAS") && cap.args.length === 0) {
+    return { id, label: "Pay the gas fee", detail: cap.name };
+  }
+  if (isTransfer(cap)) {
+    return {
+      id,
+      label: `Transfer ${plain(cap.args[2])} ${unitOf(cap)} to ${shortAddress(plain(cap.args[1]))}`,
+      detail: cap.name,
+    };
+  }
+  return { id, label: `(${[cap.name, ...cap.args].join(" ")})`, mono: true, detail: signer };
+}
 
 function refusalOf(review: Review): string | undefined {
   return typeof review.verdict === "object" ? review.verdict.refused : undefined;
@@ -30,12 +70,14 @@ function refusalOf(review: Review): string | undefined {
 
 function factsOf(review: Review): DescriptionItem[] {
   return [
-    { id: "network", term: "Network", details: `${review.network ?? "none named"}, chain ${review.chain}` },
-    { id: "sender", term: "Sender, who pays gas", details: <HashDisplay value={review.sender} chars={10} copyable={false} /> },
+    { id: "sender", term: "Gas payer", details: <AddressChip address={review.sender} variant="text" /> },
+    { id: "network", term: "Network", details: `${review.network ?? "none named"} · chain ${review.chain}` },
     {
       id: "fee",
-      term: "Most it can cost",
-      details: `${review.maxFee} KDA (${review.gasLimit.toLocaleString()} gas at ${review.gasPrice})`,
+      term: "Max fee",
+      details: (
+        <span title={`${review.gasLimit.toLocaleString()} gas at ${review.gasPrice}`}>{`${review.maxFee} KDA`}</span>
+      ),
     },
   ];
 }
@@ -52,43 +94,43 @@ function groupOf(review: Review, index: number, count: number, choice?: Choice):
   const refusal = refusalOf(review);
   return {
     id: `${review.hash}-${String(index)}`,
-    title: count > 1 ? `Transaction ${String(index + 1)} of ${String(count)}, chain ${review.chain}` : `Transaction on chain ${review.chain}`,
-    subtitle: `Hash ${short(review.hash)}`,
+    title: count > 1 ? `Transaction ${String(index + 1)} of ${String(count)}` : "Permissions",
+    subtitle: count > 1 ? `Chain ${review.chain}` : "What this signature allows",
     facts: factsOf(review),
     items: held.flatMap((signer) =>
-      signer.caps.map((cap, at) => ({
-        id: `${signer.public}-${String(at)}`,
-        label: `(${[cap.name, ...cap.args].join(" ")})`,
-        mono: true,
-        detail: signer.held ?? undefined,
-      })),
+      signer.caps.map((cap, at) => capabilityItem(cap, `${signer.public}-${String(at)}`, signer.held ?? undefined)),
     ),
     ...(unrestricted.length === 0
       ? {}
       : {
-          warning: `${unrestricted.join(", ")} signs with no capability: the signature authorises every check of its key in this transaction.`,
+          warning: `${unrestricted.join(", ")} signs with no capability: the signature allows everything its key guards in this transaction.`,
         }),
     ...(refusal === undefined ? {} : { refusal }),
     ...(choice === undefined || refusal !== undefined
       ? {}
       : { selected: choice.selected(), onSelectedChange: choice.onSelectedChange }),
+    contentLabel: "Code and data",
     content: (
       <Stack gap={2}>
-        <DescriptionList
-          density="compact"
-          items={[
-            {
-              id: "code",
-              term: "Code",
-              details: <Code>{review.code}</Code>,
-              action: <CopyButton value={review.code} label="Copy the code" />,
-            },
-          ]}
-        />
+        <Code>{review.code}</Code>
         <ValueInspector aria-label="Message data" name="data" openLevels={1} value={inspectedOf(review.data)} />
       </Stack>
     ),
   };
+}
+
+/** What a request moves, drawn large: the one transfer of its one command. */
+function heroOf(reviews: readonly Review[]) {
+  const review = reviews.length === 1 ? reviews[0] : undefined;
+  const transfer = review === undefined ? undefined : transferOf(review);
+  if (transfer === undefined) return undefined;
+  return (
+    <TransferSummary
+      amount={plain(transfer.args[2])}
+      unit={unitOf(transfer)}
+      to={{ address: plain(transfer.args[1]) }}
+    />
+  );
 }
 
 /** The commands still to answer, and which of them are ticked, as signals the dialog reads. */
@@ -126,9 +168,13 @@ export async function approveSigning(reviews: readonly Review[]): Promise<boolea
   const asked = choices(reviews);
   if (asked.askable.length === 0) return asked.answer(false);
   const approved = await requestApproval({
-    title: asked.askable.length === 1 ? "Sign this transaction?" : `Sign ${String(asked.askable.length)} transactions?`,
-    requester: { name: "Development wallet", badge: "Local keys" },
-    summary: "It signs with the keys it holds open.",
+    title: asked.askable.length === 1 ? "Sign transaction" : `Sign ${String(asked.askable.length)} transactions`,
+    requester: {
+      name: "Development wallet",
+      origin: "Signs with the keys it holds open",
+      icon: <WalletIcon name="Development wallet" icon={<WalletBrandIcon id="dev" />} />,
+    },
+    hero: heroOf(reviews),
     get groups() {
       return asked.groups();
     },
@@ -136,7 +182,7 @@ export async function approveSigning(reviews: readonly Review[]): Promise<boolea
       return asked.askable.length > 1 && asked.ticked().size === 0;
     },
     approveLabel: "Sign",
-    denyLabel: "Decline",
+    denyLabel: "Reject",
   });
   return asked.answer(approved);
 }
@@ -171,12 +217,20 @@ export interface ConnectionApprovalRequest {
   readonly preferredAccount?: string;
 }
 
-function requesterOf(req: { origin: string; appName?: string; appIcon?: string; walletName?: string }) {
+interface Asking {
+  readonly origin: string;
+  readonly appName?: string;
+  readonly appIcon?: string;
+  readonly walletName?: string;
+}
+
+function requesterOf(req: Asking) {
+  const name = req.appName ?? req.origin;
   return {
-    name: req.appName ?? req.origin,
+    name,
     origin: req.origin,
-    badge: req.walletName ?? "Playground Dev Wallet",
-    ...(req.appIcon === undefined ? {} : { icon: <img src={req.appIcon} alt="" width={20} height={20} /> }),
+    badge: req.walletName ?? "Development wallet",
+    icon: <WalletIcon name={name} icon={req.appIcon} />,
   };
 }
 
@@ -197,9 +251,9 @@ export async function requestConnection(req: ConnectionApprovalRequest): Promise
     setShared(next);
   }
   const approved = await requestApproval({
-    title: "Connection request",
+    title: `Connect to ${req.appName ?? req.origin}`,
     requester: requesterOf(req),
-    summary: "wants to see the accounts you share and ask for KIP-15 signatures, each verified in Rust.",
+    summary: "It will see the accounts you share and can ask you to sign. Nothing moves without your approval.",
     facts: [{ id: "network", term: "Network", details: req.networkId }],
     get groups(): ApprovalGroup[] {
       return [
@@ -209,8 +263,8 @@ export async function requestConnection(req: ConnectionApprovalRequest): Promise
           subtitle: `${String(shared().size)} of ${String(ordered.length)}`,
           items: ordered.map((account) => ({
             id: account.accountName,
-            label: account.label ?? short(account.accountName),
-            detail: <HashDisplay value={account.accountName} chars={8} copyable={false} />,
+            label: account.label ?? shortAddress(account.accountName),
+            detail: account.label === undefined ? undefined : shortAddress(account.accountName),
             media: <AccountAvatar seed={account.accountName} size="sm" />,
             selected: shared().has(account.accountName),
             onSelectedChange: (on: boolean) => share(account.accountName, on),
@@ -222,7 +276,7 @@ export async function requestConnection(req: ConnectionApprovalRequest): Promise
       return shared().size === 0;
     },
     approveLabel: "Connect",
-    denyLabel: "Reject",
+    denyLabel: "Cancel",
   });
   if (!approved) return null;
   const chosen = ordered.filter((account) => shared().has(account.accountName));
@@ -267,8 +321,7 @@ export async function approveExternalSigning(req: ExternalSigningRequest): Promi
   const [fundError, setFundError] = createSignal<string | undefined>(undefined);
   const first = req.reviews[0];
   const refused = req.reviews.some((review) => typeof review.verdict === "object");
-  const networks = [...new Set(req.reviews.map((review) => review.network ?? "development"))].join(", ");
-  const sender = (): string => req.senderLabel ?? (first === undefined ? "" : short(first.sender));
+  const sender = (): string => req.senderLabel ?? (first === undefined ? "" : shortAddress(first.sender));
 
   async function fund(): Promise<void> {
     if (req.onFundSender === undefined || funding()) return;
@@ -303,9 +356,9 @@ export async function approveExternalSigning(req: ExternalSigningRequest): Promi
   }
 
   const approved = await requestApproval({
-    title: req.reviews.length === 1 ? "Confirm transaction" : `Confirm ${String(req.reviews.length)} transactions`,
+    title: req.reviews.length === 1 ? "Sign transaction" : `Sign ${String(req.reviews.length)} transactions`,
     requester: requesterOf(req),
-    summary: `asks for your signature on ${networks}.`,
+    hero: heroOf(req.reviews),
     get notice() {
       return notice();
     },
@@ -319,11 +372,11 @@ export async function approveExternalSigning(req: ExternalSigningRequest): Promi
       return refused ? undefined : (
         <Label>
           <Checkbox isSelected={autoApprove()} onChange={setAutoApprove} />
-          Sign this session's local transactions without asking
+          Do not ask again for local transactions this session
         </Label>
       );
     },
-    approveLabel: "Approve and sign",
+    approveLabel: "Sign",
     denyLabel: "Reject",
   });
   return { approved: approved && !refused, autoApprove: approved && !refused && autoApprove() };

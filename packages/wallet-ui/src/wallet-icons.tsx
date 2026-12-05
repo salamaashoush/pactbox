@@ -2,7 +2,7 @@ let nextGradientId = 0;
 
 /**
  * Crisp 36x36 squircle brand icons for Kadena ecosystem wallets, used by
- * `ConnectDialog` and `AccountPicker` when an adapter does not supply a custom
+ * `ConnectDialog` and `ConnectButton` when an adapter does not supply a custom
  * image `icon`.
  */
 export function WalletBrandIcon(props: { readonly id: string; readonly size?: number }) {

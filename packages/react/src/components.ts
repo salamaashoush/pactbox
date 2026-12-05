@@ -11,7 +11,7 @@ import {
 } from "react";
 import type { Account, Wallet } from "@pact-toolbox/wallet";
 import type {
-  AccountPickerProps,
+  ConnectButtonProps as WalletButtonProps,
   ConnectDialogProps,
   MountHandle,
   WalletThemePresetName,
@@ -146,7 +146,7 @@ export interface ConnectButtonProps {
  * Drop-in declarative React wallet connect & account switcher button.
  *
  * - Without `children`: renders `@pact-toolbox/wallet-ui`'s themed Shadow DOM
- *   `AccountPicker` + `ConnectDialog` with live balance automatically fetched
+ *   `ConnectButton` + `ConnectDialog` with live balance automatically fetched
  *   via `useBalance()`.
  * - With a `children` render prop: lets you render any custom React button UI
  *   while calling `openConnectModal()` to launch the themed wallet picker.
@@ -206,7 +206,7 @@ export function ConnectButton(props: ConnectButtonProps): ReactElement {
     );
   }
 
-  return createElement(ShadowAccountPicker, {
+  return createElement(ShadowConnectButton, {
     networkId,
     balance: showBalance && balance !== null ? balance : undefined,
     connectOpen: isOpen,
@@ -220,7 +220,7 @@ export function ConnectButton(props: ConnectButtonProps): ReactElement {
   });
 }
 
-function ShadowAccountPicker(props: {
+function ShadowConnectButton(props: {
   readonly registry: ReturnType<typeof usePact>["registry"];
   readonly networkId: string;
   readonly balance?: string | undefined;
@@ -233,9 +233,9 @@ function ShadowAccountPicker(props: {
   readonly style?: CSSProperties | undefined;
 }): ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const handleRef = useRef<MountHandle<AccountPickerProps> | null>(null);
+  const handleRef = useRef<MountHandle<WalletButtonProps> | null>(null);
 
-  const latestPropsRef = useRef<AccountPickerProps>({
+  const latestPropsRef = useRef<WalletButtonProps>({
     registry: props.registry,
     networkId: props.networkId,
     connectOpen: props.connectOpen,
@@ -262,7 +262,7 @@ function ShadowAccountPicker(props: {
     let cancelled = false;
     void loadWalletUi().then((mod) => {
       if (cancelled) return;
-      const handle = mod.mountAccountPicker(el, latestPropsRef.current);
+      const handle = mod.mountConnectButton(el, latestPropsRef.current);
       handleRef.current = handle;
     });
     return () => {

@@ -27,7 +27,7 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
     }
   });
 
-  it("fetches the account filter and the phone sheet only when they are needed", () => {
+  it("fetches the phone sheet and the pairing code only when they are needed", () => {
     const read = (file) => readFileSync(join(distDir, file), "utf8");
     const refs = (source, pattern) => [...source.matchAll(pattern)].map((match) => match[1]);
     const STATIC = /from\s*"\.\/([^"]+)"/g;
@@ -35,7 +35,7 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
     const loaded = new Set(["index.js"]);
     for (const file of loaded) for (const next of refs(read(file), STATIC)) loaded.add(next);
     const onDemand = [...loaded].flatMap((file) => refs(read(file), DYNAMIC));
-    for (const part of ["context-picker-options", "responsive-overlay-sheet"]) {
+    for (const part of ["responsive-overlay-sheet", "qr-svg"]) {
       assert.equal([...loaded].some((file) => file.startsWith(part)), false, `${part} loads with the entry`);
       assert.ok(onDemand.some((file) => file.startsWith(part)), `${part} is not loaded on demand`);
     }
@@ -44,7 +44,8 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
   it("exports the Shadow DOM mounters and Custom Elements registrar from the production entry", async () => {
     const mod = await import("@pact-toolbox/wallet-ui");
     assert.equal(typeof mod.mountConnectDialog, "function");
-    assert.equal(typeof mod.mountAccountPicker, "function");
+    assert.equal(typeof mod.mountConnectButton, "function");
+    assert.equal(mod.mountAccountPicker, undefined);
     assert.equal(typeof mod.registerWalletElements, "function");
     assert.equal(typeof mod.createWalletTheme, "function");
   });
@@ -83,7 +84,7 @@ describe("@pact-toolbox/wallet-ui framework-agnostic bundle", () => {
     });
     assert.equal(resolved.mode, "dark");
     assert.equal(resolved.base, "mist");
-    assert.equal(resolved.radius, "0.75rem");
+    assert.equal(resolved.radius, "lg");
     assert.equal(resolved.accentColor, "#ec4899");
     assert.equal(resolved.fontFamily, "Inter, sans-serif");
     assert.equal(resolved.tokens.dark.background, "#090d16");

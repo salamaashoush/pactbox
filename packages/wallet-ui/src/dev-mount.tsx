@@ -2,7 +2,7 @@ import { defineIsland, mountIsland } from "@barqjs/arc";
 
 import { walletIsland } from "./island.ts";
 import type { WalletThemePresetName, WalletUiTheme } from "./theme.ts";
-import type { MountHandle } from "./types.ts";
+import type { MountHandle } from "./mount.tsx";
 import { WalletView, type WalletViewProps } from "./wallet-view.tsx";
 
 export type ThemedWalletViewProps = WalletViewProps & {

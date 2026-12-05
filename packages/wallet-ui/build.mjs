@@ -1,9 +1,9 @@
 // Builds `@pact-toolbox/wallet-ui` into `packages/wallet-ui/dist` for apps
-// without a barq compiler: `index.js`, the connect dialog and account picker,
+// without a barq compiler: `index.js`, the connect dialog and wallet button,
 // and `dev.js`, the development wallet panel and its dialogs. Each carries its
 // own stylesheet, so a production app that never imports `./dev` holds none of
-// the development wallet. What a first press does not need, the account
-// filter and the phone sheet, comes as chunks beside them loaded on demand.
+// the development wallet. What a first press does not need, the phone sheet
+// and the pairing code, comes as chunks beside them loaded on demand.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -138,7 +138,7 @@ writeFileSync(
     {
       name: "@pact-toolbox/wallet-ui",
       description:
-        "Kadena wallet UI in an isolated shadow root: the connect dialog and account picker, and under ./dev the development wallet panel",
+        "Kadena wallet UI in an isolated shadow root: the connect dialog, the wallet button and its account menu, and under ./dev the development wallet panel",
       version,
       type: "module",
       license: "BSD-3-Clause",

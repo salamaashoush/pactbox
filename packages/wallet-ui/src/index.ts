@@ -1,4 +1,11 @@
-export { mountAccountPicker, mountConnectDialog, registerWalletElements } from "./mount.tsx";
+export type { ConnectButtonProps } from "./connect-button.tsx";
+export type { ConnectDialogProps } from "./connect-dialog.tsx";
+export {
+  type MountHandle,
+  mountConnectButton,
+  mountConnectDialog,
+  registerWalletElements,
+} from "./mount.tsx";
 export {
   WALLET_THEME_PRESETS,
   createWalletTheme,
@@ -11,4 +18,3 @@ export {
   type WalletUiBranding,
   type WalletUiTheme,
 } from "./theme.ts";
-export type { AccountPickerProps, ConnectDialogProps, MountHandle } from "./types.ts";
