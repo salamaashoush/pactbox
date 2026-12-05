@@ -8,7 +8,16 @@ import {
   pactMatchers,
   unavailableFixture,
 } from "@pact-toolbox/test";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test as rstestTest } from "@rstest/core";
+import {
+  type TestAPIs,
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test as rstestTest,
+} from "@rstest/core";
 
 import { ensureWorkerSession } from "./session.js";
 
@@ -51,21 +60,17 @@ async function gated(fixture: GatedFixture, skip: () => never): Promise<WorkerSe
  * `accounts`, `time`, `snapshot`. A test that uses `time` or `snapshot` is
  * skipped on a network that does not give them.
  */
-export const test = rstestTest.extend<TestFixtures>({
-  network: [
-    async ({}, use) => {
-      const session = await ensureWorkerSession(false);
-      await use(session.network);
-    },
-    { scope: "worker" },
-  ],
-  accounts: [
-    async ({}, use) => {
-      const session = await ensureWorkerSession(false);
-      await use(session.accounts);
-    },
-    { scope: "worker" },
-  ],
+// Test-scoped throughout: Rstest 0.12 reads `[fixture, { scope }]` as a
+// plain value, and the worker's session is held across tests anyway.
+export const test: TestAPIs<TestFixtures> = rstestTest.extend<TestFixtures>({
+  network: async ({}, use) => {
+    const session = await ensureWorkerSession(false);
+    await use(session.network);
+  },
+  accounts: async ({}, use) => {
+    const session = await ensureWorkerSession(false);
+    await use(session.accounts);
+  },
   client: async ({}, use) => {
     const session = await ensureWorkerSession(false);
     await use(sharedFixtures(session).client);

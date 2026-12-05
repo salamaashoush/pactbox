@@ -61,7 +61,6 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
     ...testTarget(options.root ?? process.cwd(), options, process.env),
   };
   (process.env as Record<string, string | undefined>)[OPTIONS_ENV] = JSON.stringify(merged);
-  const globalSetupPath = fileURLToPath(new URL("./global-setup.js", import.meta.url));
   const setupPath = fileURLToPath(new URL("./setup.js", import.meta.url));
 
   const root = options.root ?? process.cwd();
@@ -71,6 +70,10 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
   const virtualDevWalletPath = join(virtualDir, "dev-wallet.mjs");
   writeFileSync(virtualNetworkPath, renderTestVirtualNetwork());
   writeFileSync(virtualDevWalletPath, renderTestVirtualDevWallet());
+  // Rstest loads a global setup file under node_modules as an external
+  // whose exports it never sees, so the one it runs is the project's own.
+  const globalSetupPath = join(virtualDir, "global-setup.mjs");
+  writeFileSync(globalSetupPath, `export { setup, teardown } from "@pact-toolbox/rstest/global-setup";\n`);
 
   const shouldAliasNode = hasNodeRuntime(root);
   const rsbuildPlugin = {

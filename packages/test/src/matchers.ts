@@ -19,9 +19,12 @@ export interface EventMatcherLike {
   readonly name?: string;
   readonly qualifiedName?: string;
   readonly module?: string;
-  readonly match?:
-    | ((event: PactEventLike) => boolean)
-    | ((events: readonly PactEventLike[]) => readonly (readonly unknown[])[]);
+  /**
+   * A generated matcher's `match(events, bindings)`, answering the params of
+   * each matching event, or a predicate over one event. Typed loosely so a
+   * generated matcher, whose events are the runtime's own type, fits.
+   */
+  readonly match?: (input: never, bindings?: never) => unknown;
 }
 
 export interface MatcherOutcome {

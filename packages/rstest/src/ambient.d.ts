@@ -47,7 +47,7 @@ declare module "@rstest/core" {
     skip(): never;
   }
 
-  export interface TestAPI<ExtraContext = Record<string, never>> {
+  export interface TestAPIs<ExtraContext = Record<string, never>> {
     (name: string, fn: (ctx: ExtraContext & TaskContext) => unknown): void;
     extend<T extends object>(
       fixtures: {
@@ -58,10 +58,10 @@ declare module "@rstest/core" {
             ]
           | ((ctx: ExtraContext & Partial<T> & TaskContext, use: (value: T[K]) => Promise<void>) => Promise<void> | void);
       },
-    ): TestAPI<ExtraContext & T>;
+    ): TestAPIs<ExtraContext & T>;
   }
 
-  export const test: TestAPI;
+  export const test: TestAPIs;
   export const expect: {
     <T>(actual: T): Assertion<T>;
     extend(matchers: Record<string, (...args: unknown[]) => MatcherResult>): void;
