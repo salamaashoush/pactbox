@@ -248,43 +248,6 @@ export function DeployView(props: DeployViewProps) {
           </Show>
         </>
       }
-      footer={
-        <PaneSection title="Outcome" collapsible={false} divided={false} bodyPadding="padded">
-          <Stack gap={1.5}>
-          <Show when={missing().length > 0}>
-            <InlineAlert tone="warning" title="Keys missing">
-              {missing()
-                .map((signer) => `${signer.name}: ${signer.error ?? ""}`)
-                .join(" ")}
-            </InlineAlert>
-          </Show>
-          <Show when={failure()}>
-            {(message) => (
-              <InlineAlert
-                tone="danger"
-                title="Deploy stopped"
-                actions={
-                  <Button size="xs" variant="outline" onPress={props.onShowProblems}>
-                    Show Problems
-                  </Button>
-                }
-              >
-                {located(message(), props.files)?.message ?? message()}
-              </InlineAlert>
-            )}
-          </Show>
-          <Text as="span" size="xs" color="muted" numeric>
-            {summary()}
-          </Text>
-          <Inline>
-            <Button size="xs" onPress={props.onDeploy} isPending={busy()} isDisabled={blocked()}>
-              <Rocket aria-hidden="true" />
-              {upgrading() ? "Upgrade" : "Deploy"}
-            </Button>
-          </Inline>
-          </Stack>
-        </PaneSection>
-      }
     >
       <PaneRow
         icon={<Network aria-hidden="true" />}
@@ -349,6 +312,42 @@ export function DeployView(props: DeployViewProps) {
           </For>
         </PaneSection>
       </Show>
+
+      <PaneSection title="Outcome" collapsible={false} divided={false} bodyPadding="padded">
+        <Stack gap={1.5}>
+          <Show when={missing().length > 0}>
+            <InlineAlert tone="warning" title="Keys missing">
+              {missing()
+                .map((signer) => `${signer.name}: ${signer.error ?? ""}`)
+                .join(" ")}
+            </InlineAlert>
+          </Show>
+          <Show when={failure()}>
+            {(message) => (
+              <InlineAlert
+                tone="danger"
+                title="Deploy stopped"
+                actions={
+                  <Button size="xs" variant="outline" onPress={props.onShowProblems}>
+                    Show Problems
+                  </Button>
+                }
+              >
+                {located(message(), props.files)?.message ?? message()}
+              </InlineAlert>
+            )}
+          </Show>
+          <Text as="span" size="xs" color="muted" numeric>
+            {summary()}
+          </Text>
+          <Inline>
+            <Button size="xs" onPress={props.onDeploy} isPending={busy()} isDisabled={blocked()}>
+              <Rocket aria-hidden="true" />
+              {upgrading() ? "Upgrade" : "Deploy"}
+            </Button>
+          </Inline>
+        </Stack>
+      </PaneSection>
 
       <Show when={accounts().length > 0}>
         <PaneSection

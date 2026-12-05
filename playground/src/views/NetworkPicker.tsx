@@ -29,7 +29,7 @@ export function targetTone(target: NetworkTarget, publicNetworks: readonly Publi
     const known = publicNetworks.find((n) => n.id === target.id);
     return known?.signable === true || target.id.includes("test") ? "warning" : "info";
   }
-  return "info";
+  return "neutral";
 }
 
 /** The option id a target is chosen by. */
