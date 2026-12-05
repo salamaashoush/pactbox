@@ -28,7 +28,7 @@ pub use http::{
 };
 pub use js::ClientEncodingError;
 pub use json::{DecodeError, JsonPath};
-pub use key_record::{KeyRecord, KeyRecordError, valid_key_name};
+pub use key_record::{KeyRecord, KeyRecordError, SealedKey, valid_key_name};
 
 /// Decoding a request body with aeson's error messages and paths, for the
 /// request bodies of APIs beside Pact's.

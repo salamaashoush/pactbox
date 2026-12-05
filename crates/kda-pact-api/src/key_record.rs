@@ -2,22 +2,24 @@
 //! the JSON format `pact`'s keystore files and the development wallet share.
 //! The secret is sealed with XChaCha20-Poly1305 under an Argon2id key derived
 //! from the NFKC-normalised passphrase; the name, scheme and public key sit
-//! in clear as associated data.
+//! in clear as associated data. A record holds an ed25519 key (its 32-byte
+//! seed) or an SLH-DSA key (FIPS 205's secret key encoding), and names its
+//! scheme as commands do.
 
 use std::fmt;
 
 use kda_pact_crypto::{
-  KdfParams, SealError, argon2id, decode_base64url, ed25519_public_key, encode_base16, encode_base64url, open,
-  random_bytes, seal,
+  KdfParams, SealError, SlhDsaKeypair, argon2id, decode_base64url, ed25519_public_key, encode_base16, encode_base64url,
+  open, random_bytes, seal,
 };
 use kda_pact_value::json::Json;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 use crate::KeyFile;
+use crate::command::{Scheme, SigSchemes};
 
 const VERSION: &str = "1";
-const SCHEME: &str = "ED25519";
 
 #[derive(Debug)]
 pub enum KeyRecordError {
@@ -58,8 +60,15 @@ fn normalized(passphrase: &str) -> Zeroizing<String> {
 
 /// What the cipher authenticates besides the secret: the file's clear
 /// fields, so none can be edited to claim another key.
-fn associated(name: &str, public: &str) -> Vec<u8> {
-  format!("{VERSION}\0{name}\0{SCHEME}\0{public}").into_bytes()
+fn associated(name: &str, scheme: Scheme, public: &str) -> Vec<u8> {
+  format!("{VERSION}\0{name}\0{}\0{public}", scheme.name()).into_bytes()
+}
+
+/// A key a record holds, opened.
+#[derive(Debug)]
+pub enum SealedKey {
+  Ed25519(KeyFile),
+  SlhDsa(SlhDsaKeypair),
 }
 
 /// One sealed key: the keystore's file for it, and the record the
@@ -68,6 +77,9 @@ fn associated(name: &str, public: &str) -> Vec<u8> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRecord {
   pub name: String,
+  /// [`Scheme::Ed25519`] or one of [`Scheme::SlhDsa`].
+  pub scheme: Scheme,
+  /// The public key in lower-case hex, as a command's signer names it.
   pub public: String,
   params: KdfParams,
   salt: Vec<u8>,
@@ -82,17 +94,45 @@ impl KeyRecord {
   ///
   /// An invalid name, or no randomness.
   pub fn seal(name: &str, secret: &[u8; 32], passphrase: &str, params: KdfParams) -> Result<Self, KeyRecordError> {
+    let public = encode_base16(&ed25519_public_key(secret));
+    Self::seal_secret(name, Scheme::Ed25519, public, secret, passphrase, params)
+  }
+
+  /// The SLH-DSA key `key` sealed under `passphrase` as the key `name`: its
+  /// secret key encoding, `4n` bytes.
+  ///
+  /// # Errors
+  ///
+  /// An invalid name, or no randomness.
+  pub fn seal_slh_dsa(
+    name: &str,
+    key: &SlhDsaKeypair,
+    passphrase: &str,
+    params: KdfParams,
+  ) -> Result<Self, KeyRecordError> {
+    let scheme = Scheme::SlhDsa(key.scheme());
+    Self::seal_secret(name, scheme, key.public_key_hex(), key.secret_key(), passphrase, params)
+  }
+
+  fn seal_secret(
+    name: &str,
+    scheme: Scheme,
+    public: String,
+    secret: &[u8],
+    passphrase: &str,
+    params: KdfParams,
+  ) -> Result<Self, KeyRecordError> {
     if !valid_key_name(name) {
       return Err(KeyRecordError::Name(name.to_owned()));
     }
-    let public = encode_base16(&ed25519_public_key(secret));
     let salt: [u8; 16] = random_bytes().map_err(KeyRecordError::Seal)?;
     let nonce: [u8; 24] = random_bytes().map_err(KeyRecordError::Seal)?;
     let norm = normalized(passphrase);
     let key = Zeroizing::new(argon2id(norm.as_bytes(), &salt, params).map_err(KeyRecordError::Seal)?);
-    let ciphertext = seal(&key, &nonce, &associated(name, &public), secret).map_err(KeyRecordError::Seal)?;
+    let ciphertext = seal(&key, &nonce, &associated(name, scheme, &public), secret).map_err(KeyRecordError::Seal)?;
     Ok(Self {
       name: name.to_owned(),
+      scheme,
       public,
       params,
       salt: salt.to_vec(),
@@ -109,7 +149,7 @@ impl KeyRecord {
     Json::object([
       ("version", Json::Number(VERSION.to_owned())),
       ("name", text(&self.name)),
-      ("scheme", text(SCHEME)),
+      ("scheme", text(self.scheme.name())),
       ("public", text(&self.public)),
       (
         "kdf",
@@ -144,9 +184,11 @@ impl KeyRecord {
       _ => None,
     };
     let bytes = |j: &Json, key: &str| decode_base64url(text(j, key)?.as_bytes()).ok();
-    if !matches!(json.get("version"), Some(Json::Number(v)) if v == VERSION)
-      || text(&json, "scheme").as_deref() != Some(SCHEME)
-    {
+    if !matches!(json.get("version"), Some(Json::Number(v)) if v == VERSION) {
+      return None;
+    }
+    let scheme = Scheme::from_name(&text(&json, "scheme")?, SigSchemes::PostQuantum)?;
+    if scheme == Scheme::WebAuthn {
       return None;
     }
     let kdf = json.get("kdf")?;
@@ -171,6 +213,7 @@ impl KeyRecord {
     }
     Some(Self {
       name,
+      scheme,
       public: text(&json, "public")?,
       params,
       salt,
@@ -179,23 +222,50 @@ impl KeyRecord {
     })
   }
 
-  /// The key itself, with its passphrase.
+  /// The ed25519 key itself, with its passphrase.
+  ///
+  /// # Errors
+  ///
+  /// A wrong passphrase, a record that was changed, or a key of another
+  /// scheme.
+  pub fn open(&self, passphrase: &str) -> Result<KeyFile, KeyRecordError> {
+    match self.open_key(passphrase)? {
+      SealedKey::Ed25519(key) => Ok(key),
+      SealedKey::SlhDsa(_) => Err(KeyRecordError::Format(format!(
+        "`{}` is an {} key, not an ED25519 one",
+        self.name,
+        self.scheme.name()
+      ))),
+    }
+  }
+
+  /// The key itself, of whichever scheme, with its passphrase.
   ///
   /// # Errors
   ///
   /// A wrong passphrase, or a record that was changed.
-  pub fn open(&self, passphrase: &str) -> Result<KeyFile, KeyRecordError> {
+  pub fn open_key(&self, passphrase: &str) -> Result<SealedKey, KeyRecordError> {
     let norm = normalized(passphrase);
     let key = Zeroizing::new(argon2id(norm.as_bytes(), &self.salt, self.params).map_err(KeyRecordError::Seal)?);
     let secret = Zeroizing::new(
       open(
         &key,
         &self.nonce,
-        &associated(&self.name, &self.public),
+        &associated(&self.name, self.scheme, &self.public),
         &self.ciphertext,
       )
       .map_err(KeyRecordError::Seal)?,
     );
+    if let Scheme::SlhDsa(params) = self.scheme {
+      let key = SlhDsaKeypair::from_secret_key(params, &secret)
+        .ok_or_else(|| KeyRecordError::Format(format!("the sealed secret is not an {} secret key", params.name())))?;
+      if key.public_key_hex() != self.public {
+        return Err(KeyRecordError::Format(
+          "the secret does not match the public key".to_owned(),
+        ));
+      }
+      return Ok(SealedKey::SlhDsa(key));
+    }
     let secret: [u8; 32] = secret
       .as_slice()
       .try_into()
@@ -206,12 +276,14 @@ impl KeyRecord {
         "the secret does not match the public key".to_owned(),
       ));
     }
-    Ok(KeyFile { public, secret })
+    Ok(SealedKey::Ed25519(KeyFile { public, secret }))
   }
 }
 
 #[cfg(test)]
 mod tests {
+  use kda_pact_crypto::SlhDsa;
+
   use super::*;
 
   const CHEAP: KdfParams = KdfParams {
@@ -238,6 +310,36 @@ mod tests {
       KeyRecord::seal("1bad", &secret, "pass", CHEAP),
       Err(KeyRecordError::Name(_))
     ));
+  }
+
+  #[test]
+  fn slh_dsa_keys_seal_with_their_scheme() {
+    for params in SlhDsa::ALL {
+      let key = params.keypair_from_seeds(&vec![4u8; 3 * params.n()], 2);
+      let record = KeyRecord::seal_slh_dsa("pq", &key, "pass", CHEAP).unwrap();
+      let text = record.encode();
+      assert!(text.contains(&format!("\"scheme\":\"{}\"", params.name())), "{text}");
+      let parsed = KeyRecord::parse(&text).unwrap();
+      assert_eq!(parsed.scheme, Scheme::SlhDsa(params));
+      assert_eq!(parsed.public, key.public_key_hex());
+      match parsed.open_key("pass").unwrap() {
+        SealedKey::SlhDsa(opened) => assert_eq!(opened, key),
+        SealedKey::Ed25519(_) => panic!("an SLH-DSA key"),
+      }
+      assert!(matches!(parsed.open("pass"), Err(KeyRecordError::Format(_))));
+      // The scheme is authenticated with the secret.
+      let other = SlhDsa::ALL.into_iter().find(|p| *p != params).unwrap();
+      let forged = KeyRecord::parse(&text.replace(params.name(), other.name())).unwrap();
+      assert!(matches!(
+        forged.open_key("pass"),
+        Err(KeyRecordError::Seal(SealError::Open))
+      ));
+    }
+    let webauthn = KeyRecord::seal("k", &[1u8; 32], "p", CHEAP)
+      .unwrap()
+      .encode()
+      .replace("ED25519", "WebAuthn");
+    assert!(KeyRecord::parse(&webauthn).is_none());
   }
 
   #[test]
