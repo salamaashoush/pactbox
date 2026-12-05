@@ -1,12 +1,14 @@
-//! Multi-worker test network host (section 3 of
+//! The test-network host (section 3 of
 //! `docs/plans/js-testing-and-bundlers.md`).
 //!
-//! A [`Host`] holds a deployed base [`NetworkSnapshot`] and serves a control
-//! endpoint on `127.0.0.1:0`. Each test worker leases its own isolated network
-//! via `POST /lease {"worker": "<id>"}`: forked from the base on first lease
-//! (each on its own thread and loopback port with Chainweb REST + `/dev/*`
-//! routes), and reverted in sub-millisecond time to its base snapshot on every
-//! subsequent lease.
+//! A [`Host`] serves a control endpoint on `127.0.0.1:0` and leases each
+//! test worker a network with `POST /lease {"worker": "<id>"}`, through
+//! `kda_pact_network::Leases`: made on the worker's first lease and reset on
+//! every later one. Where a worker's network comes from is the host's
+//! [`Workers`]: [`Forks`] of an in-memory base, each on its own thread and
+//! loopback port with Chainweb's REST API and the `/dev/*` routes, or a
+//! caller's own, such as one running devnet all workers share or a remote
+//! network with a namespace per worker.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -20,9 +22,10 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use kda_chainweb_rest::{AccessLog, Service};
-use kda_pact_network::{NetworkBackend, NetworkSnapshot, SnapshotId};
+use kda_pact_network::{Lease, Leased, Leases, NetworkBackend, NetworkSnapshot, SnapshotId};
 use kda_pact_value::json::Json;
 use tokio::net::TcpListener;
+use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -42,6 +45,14 @@ fn json_obj(entries: impl IntoIterator<Item = (&'static str, Json)>) -> Json {
   Json::Object(entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
+fn opt_str(value: Option<&String>) -> Json {
+  value.map_or(Json::Null, |s| Json::String(s.clone()))
+}
+
+fn str_map(map: &BTreeMap<String, String>) -> Json {
+  Json::Object(map.iter().map(|(k, v)| (k.clone(), Json::String(v.clone()))).collect())
+}
+
 impl HostAccount {
   fn to_json(&self) -> Json {
     json_obj([
@@ -53,7 +64,39 @@ impl HostAccount {
   }
 }
 
-/// Static metadata describing the project's base network hosted for workers.
+/// What a leased network lets a test do besides sending commands: take and
+/// revert snapshots, move its clock, and seal blocks on request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+  pub snapshot: bool,
+  pub time: bool,
+  pub mine: bool,
+}
+
+impl Capabilities {
+  /// A development network the host or `pact devnet` runs.
+  pub const ALL: Self = Self {
+    snapshot: true,
+    time: true,
+    mine: true,
+  };
+  /// A network the host only sends to.
+  pub const NONE: Self = Self {
+    snapshot: false,
+    time: false,
+    mine: false,
+  };
+
+  fn to_json(self) -> Json {
+    json_obj([
+      ("snapshot", Json::Bool(self.snapshot)),
+      ("time", Json::Bool(self.time)),
+      ("mine", Json::Bool(self.mine)),
+    ])
+  }
+}
+
+/// What the host tells every worker about the network it tests.
 #[derive(Clone, Debug)]
 pub struct HostInfo {
   pub network_id: String,
@@ -62,28 +105,145 @@ pub struct HostInfo {
   pub namespace: Option<String>,
   pub bindings: BTreeMap<String, String>,
   pub accounts: Vec<HostAccount>,
+  pub capabilities: Capabilities,
 }
 
-struct WorkerSlot {
+/// What one lease hands its worker beyond the [`HostInfo`].
+#[derive(Clone, Debug)]
+pub struct WorkerLease {
+  pub url: String,
+  /// The snapshot the network starts from, where it takes snapshots.
+  pub start: Option<SnapshotId>,
+  /// Where the worker's network deployed the project, when it is not the
+  /// host's namespace.
+  pub namespace: Option<String>,
+  pub bindings: BTreeMap<String, String>,
+  /// The worker's own accounts, when it has them; the host's otherwise.
+  pub accounts: Option<Vec<HostAccount>>,
+}
+
+/// One worker's network.
+pub trait Worker: Send {
+  fn lease(&self) -> WorkerLease;
+
+  /// Back to how the network was when it was made.
+  ///
+  /// # Errors
+  ///
+  /// The network could not go back.
+  fn reset(&mut self) -> Result<(), String>;
+}
+
+impl Leased for Box<dyn Worker> {
+  type Error = String;
+
+  fn reset(&mut self) -> Result<(), String> {
+    (**self).reset()
+  }
+}
+
+/// Where the host's networks come from: makes one for a worker.
+pub trait Workers: Send + Sync {
+  /// `worker`'s network, made for the host's `generation`. Called on a
+  /// blocking thread of the host's runtime.
+  ///
+  /// # Errors
+  ///
+  /// The network could not be made.
+  fn make(&self, worker: &str, generation: u64, info: &HostInfo) -> Result<Box<dyn Worker>, String>;
+}
+
+/// Copies of an in-memory network, one per worker, each served on its own
+/// thread and loopback port.
+pub struct Forks(pub NetworkSnapshot);
+
+struct ForkWorker {
   url: String,
   backend: Arc<NetworkBackend>,
   blocks: Arc<Notify>,
-  base_snapshot: SnapshotId,
-  generation: u64,
+  start: SnapshotId,
   task: JoinHandle<()>,
 }
 
-impl Drop for WorkerSlot {
+impl Drop for ForkWorker {
   fn drop(&mut self) {
     self.task.abort();
   }
 }
 
+impl Worker for ForkWorker {
+  fn lease(&self) -> WorkerLease {
+    WorkerLease {
+      url: self.url.clone(),
+      start: Some(self.start),
+      namespace: None,
+      bindings: BTreeMap::new(),
+      accounts: None,
+    }
+  }
+
+  fn reset(&mut self) -> Result<(), String> {
+    self.backend.revert_snapshot(self.start).map_err(|e| e.to_string())?;
+    self.blocks.notify_waiters();
+    Ok(())
+  }
+}
+
+impl Workers for Forks {
+  fn make(&self, _: &str, generation: u64, info: &HostInfo) -> Result<Box<dyn Worker>, String> {
+    let runtime = Handle::try_current().map_err(|e| e.to_string())?;
+    let base = self.0.clone();
+    let backend = Arc::new(
+      NetworkBackend::spawn(move || Ok(base.to_network()))?.with_header_stream(true),
+    );
+    let start = backend.take_snapshot().map_err(|e| e.to_string())?;
+    let blocks = Arc::new(Notify::new());
+    let events = DevEvents::default();
+    events.mark_ready();
+    let rest_backend: Arc<dyn kda_chainweb_rest::Backend> = backend.clone();
+    let log = Arc::new(AccessLog::Off);
+    let rest = kda_chainweb_rest::router(Service {
+      backend: rest_backend,
+      log: Arc::clone(&log),
+      blocks: Arc::clone(&blocks),
+    });
+    let dev_info = dev_routes::DevNodeInfo {
+      instance_id: format!("host-worker-{generation}"),
+      network_id: info.network_id.clone(),
+      chains: info.chains.clone(),
+      mining: "on-demand".to_owned(),
+      indexer: false,
+    };
+    let router = rest.merge(dev_routes::router(
+      Arc::clone(&backend),
+      Arc::clone(&blocks),
+      events,
+      log,
+      dev_info,
+    ));
+    let bound = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+    bound.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let addr = bound.local_addr().map_err(|e| e.to_string())?;
+    let listener = {
+      let _entered = runtime.enter();
+      TcpListener::from_std(bound).map_err(|e| e.to_string())?
+    };
+    let task = runtime.spawn(async move {
+      let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+    Ok(Box::new(ForkWorker {
+      url: format!("http://{addr}"),
+      backend,
+      blocks,
+      start,
+      task,
+    }))
+  }
+}
+
 struct HostInner {
-  base: NetworkSnapshot,
+  leases: Leases<Arc<dyn Workers>, Box<dyn Worker>>,
   info: HostInfo,
-  generation: u64,
-  workers: BTreeMap<String, WorkerSlot>,
 }
 
 #[derive(Clone)]
@@ -91,8 +251,7 @@ struct ControlState {
   inner: Arc<Mutex<HostInner>>,
 }
 
-/// A running test-network host listening on a loopback control port and
-/// managing one isolated forked network per worker id.
+/// A running test-network host listening on a loopback control port.
 pub struct Host {
   addr: SocketAddr,
   inner: Arc<Mutex<HostInner>>,
@@ -106,16 +265,14 @@ impl Host {
   /// # Errors
   ///
   /// Binding the loopback control port fails.
-  pub async fn bind(base: NetworkSnapshot, info: HostInfo) -> Result<Self, ServerError> {
+  pub async fn bind(workers: Arc<dyn Workers>, info: HostInfo) -> Result<Self, ServerError> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
       .await
       .map_err(ServerError::Bind)?;
     let addr = listener.local_addr().map_err(ServerError::Io)?;
     let inner = Arc::new(Mutex::new(HostInner {
-      base,
+      leases: Leases::new(workers),
       info,
-      generation: 1,
-      workers: BTreeMap::new(),
     }));
     let state = ControlState {
       inner: Arc::clone(&inner),
@@ -147,64 +304,30 @@ impl Host {
   }
 
   /// The JSON handle handed from global setup to test workers:
-  /// `{ control, networkId, chains, homeNamespace, namespace, bindings, accounts }`.
+  /// `{ control, networkId, chains, homeNamespace, namespace, bindings,
+  /// accounts, capabilities }`.
   #[must_use]
   pub fn handle_json(&self) -> String {
     let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-    let info = &guard.info;
-    let obj = json_obj([
-      ("control", Json::String(self.control_url())),
-      ("networkId", Json::String(info.network_id.clone())),
-      (
-        "chains",
-        Json::Array(info.chains.iter().map(|c| Json::Number(c.to_string())).collect()),
-      ),
-      (
-        "homeNamespace",
-        info
-          .home_namespace
-          .as_ref()
-          .map_or(Json::Null, |ns| Json::String(ns.clone())),
-      ),
-      (
-        "namespace",
-        info
-          .namespace
-          .as_ref()
-          .map_or(Json::Null, |ns| Json::String(ns.clone())),
-      ),
-      (
-        "bindings",
-        Json::Object(
-          info
-            .bindings
-            .iter()
-            .map(|(k, v)| (k.clone(), Json::String(v.clone())))
-            .collect(),
-        ),
-      ),
-      (
-        "accounts",
-        Json::Array(info.accounts.iter().map(HostAccount::to_json).collect()),
-      ),
-    ]);
-    obj.to_text()
+    let mut handle = describe(&guard.info);
+    if let Json::Object(map) = &mut handle {
+      map.insert("control".to_owned(), Json::String(self.control_url()));
+    }
+    handle.to_text()
   }
 
-  /// Replaces the deployed base snapshot after a contract change, increments
-  /// the generation counter, and drops existing worker forks so the next
-  /// `/lease` forks fresh from the updated base.
-  pub fn redeploy(&self, new_base: NetworkSnapshot, namespace: Option<String>) {
+  /// Replaces where workers' networks come from after a contract change,
+  /// bumps the generation and drops every lease, so the next `/lease` makes
+  /// a fresh network.
+  pub fn redeploy(&self, workers: Arc<dyn Workers>, namespace: Option<String>) {
     let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.base = new_base;
+    guard.leases.rebase(workers);
     if let Some(ns) = namespace {
       if let Some(home) = guard.info.home_namespace.clone() {
         guard.info.bindings.insert(home, ns.clone());
       }
       guard.info.namespace = Some(ns);
     }
-    guard.generation += 1;
-    guard.workers.clear();
   }
 }
 
@@ -212,7 +335,7 @@ impl Drop for Host {
   fn drop(&mut self) {
     self.control_task.abort();
     if let Ok(mut guard) = self.inner.lock() {
-      guard.workers.clear();
+      guard.leases.clear();
     }
   }
 }
@@ -230,12 +353,12 @@ impl BlockingHost {
   /// # Errors
   ///
   /// Creating the runtime or binding the control port fails.
-  pub fn start(base: NetworkSnapshot, info: HostInfo) -> Result<Self, ServerError> {
+  pub fn start(workers: Arc<dyn Workers>, info: HostInfo) -> Result<Self, ServerError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
       .enable_all()
       .build()
       .map_err(ServerError::Io)?;
-    let host = runtime.block_on(Host::bind(base, info))?;
+    let host = runtime.block_on(Host::bind(workers, info))?;
     Ok(Self {
       host: Some(host),
       runtime: Some(runtime),
@@ -254,10 +377,10 @@ impl BlockingHost {
     self.host.as_ref().map_or_else(|| "{}".to_owned(), Host::handle_json)
   }
 
-  /// Replaces the base snapshot and drops old worker forks.
-  pub fn redeploy(&self, new_base: NetworkSnapshot, namespace: Option<String>) {
+  /// Replaces where workers' networks come from and drops old leases.
+  pub fn redeploy(&self, workers: Arc<dyn Workers>, namespace: Option<String>) {
     if let Some(host) = &self.host {
-      host.redeploy(new_base, namespace);
+      host.redeploy(workers, namespace);
     }
   }
 
@@ -284,22 +407,6 @@ async fn health_check() -> Response {
     .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
-enum LeaseAction {
-  Revert {
-    url: String,
-    backend: Arc<NetworkBackend>,
-    blocks: Arc<Notify>,
-    base_snapshot: SnapshotId,
-    generation: u64,
-    info: HostInfo,
-  },
-  Spawn {
-    base: Box<NetworkSnapshot>,
-    generation: u64,
-    info: HostInfo,
-  },
-}
-
 async fn lease_worker(State(state): State<ControlState>, body: Bytes) -> Response {
   let Ok(text) = std::str::from_utf8(&body) else {
     return json_err(StatusCode::BAD_REQUEST, "request body must be UTF-8 JSON");
@@ -310,161 +417,84 @@ async fn lease_worker(State(state): State<ControlState>, body: Bytes) -> Respons
   let Some(worker) = json.get("worker").and_then(Json::as_str).map(ToOwned::to_owned) else {
     return json_err(StatusCode::BAD_REQUEST, "missing `worker` string");
   };
-
-  let action = {
-    let guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(slot) = guard.workers.get(&worker)
-      && slot.generation == guard.generation
-    {
-      LeaseAction::Revert {
-        url: slot.url.clone(),
-        backend: Arc::clone(&slot.backend),
-        blocks: Arc::clone(&slot.blocks),
-        base_snapshot: slot.base_snapshot,
-        generation: slot.generation,
-        info: guard.info.clone(),
-      }
-    } else {
-      LeaseAction::Spawn {
-        base: Box::new(guard.base.clone()),
-        generation: guard.generation,
-        info: guard.info.clone(),
-      }
-    }
-  };
-
-  match action {
-    LeaseAction::Revert {
-      url,
-      backend,
-      blocks,
-      base_snapshot,
-      generation,
-      info,
-    } => {
-      let res = tokio::task::spawn_blocking(move || backend.revert_snapshot(base_snapshot)).await;
-      match res {
-        Ok(Ok(())) => {
-          blocks.notify_waiters();
-          lease_ok(&url, &info, base_snapshot, generation)
-        },
-        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-      }
-    },
-    LeaseAction::Spawn { base, generation, info } => match spawn_worker(*base, generation, &info).await {
-      Ok(slot) => {
-        let mut guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        // Guard against a concurrent `/lease` race for the same worker id:
-        // keep the already-installed slot instead of aborting its live server.
-        if let Some(existing) = guard.workers.get(&worker)
-          && existing.generation == generation
-        {
-          let url = existing.url.clone();
-          let base_snapshot = existing.base_snapshot;
-          drop(guard);
-          drop(slot);
-          return lease_ok(&url, &info, base_snapshot, generation);
-        }
-        let url = slot.url.clone();
-        let base_snapshot = slot.base_snapshot;
-        guard.workers.insert(worker, slot);
-        lease_ok(&url, &info, base_snapshot, generation)
-      },
-      Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    },
+  match tokio::task::spawn_blocking(move || lease(&state, &worker)).await {
+    Ok(Ok(body)) => json_ok(&body),
+    Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
   }
 }
 
-async fn spawn_worker(base: NetworkSnapshot, generation: u64, info: &HostInfo) -> Result<WorkerSlot, ServerError> {
-  let backend = Arc::new(
-    NetworkBackend::spawn(move || Ok(base.to_network()))
-      .map(|b| b.with_header_stream(true))
-      .map_err(ServerError::Network)?,
-  );
-  let b = Arc::clone(&backend);
-  let base_snapshot = tokio::task::spawn_blocking(move || b.take_snapshot())
-    .await
-    .map_err(|e| ServerError::Network(e.to_string()))?
-    .map_err(|e| ServerError::Network(e.to_string()))?;
-
-  let blocks = Arc::new(Notify::new());
-  let events = DevEvents::default();
-  events.mark_ready();
-  let rest_backend: Arc<dyn kda_chainweb_rest::Backend> = backend.clone();
-  let log = Arc::new(AccessLog::Off);
-  let rest = kda_chainweb_rest::router(Service {
-    backend: rest_backend,
-    log: Arc::clone(&log),
-    blocks: Arc::clone(&blocks),
-  });
-  let dev_info = dev_routes::DevNodeInfo {
-    instance_id: format!("host-worker-{generation}"),
-    network_id: info.network_id.clone(),
-    chains: info.chains.clone(),
-    mining: "on-demand".to_owned(),
-    indexer: false,
+/// A lease, reset under the host's lock; a network made for it is made
+/// outside the lock, since a remote deploy takes seconds and other
+/// workers lease meanwhile.
+fn lease(state: &ControlState, worker: &str) -> Result<Json, String> {
+  let (workers, generation, info) = {
+    let mut guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    let info = guard.info.clone();
+    if let Some(reset) = guard.leases.reset(worker) {
+      return reset.map(|held| lease_json(&info, &held));
+    }
+    (Arc::clone(guard.leases.base()), guard.leases.generation(), info)
   };
-  let dev = dev_routes::router(Arc::clone(&backend), Arc::clone(&blocks), events, log, dev_info);
-  let router = rest.merge(dev);
-
-  let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-    .await
-    .map_err(ServerError::Bind)?;
-  let addr = listener.local_addr().map_err(ServerError::Io)?;
-  let url = format!("http://{addr}");
-  let task = tokio::spawn(async move {
-    let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
-  });
-  Ok(WorkerSlot {
-    url,
-    backend,
-    blocks,
-    base_snapshot,
-    generation,
-    task,
-  })
+  let made = workers.make(worker, generation, &info)?;
+  let mut guard = state.inner.lock().unwrap_or_else(PoisonError::into_inner);
+  let info = guard.info.clone();
+  let held = guard
+    .leases
+    .adopt(worker, generation, made)
+    .ok_or_else(|| "the project was redeployed while this worker leased; lease again".to_owned())?;
+  Ok(lease_json(&info, &held))
 }
 
-fn lease_ok(url: &str, info: &HostInfo, base_snapshot: SnapshotId, generation: u64) -> Response {
-  let body = json_obj([
-    ("url", Json::String(url.to_owned())),
+fn describe(info: &HostInfo) -> Json {
+  json_obj([
     ("networkId", Json::String(info.network_id.clone())),
     (
       "chains",
       Json::Array(info.chains.iter().map(|c| Json::Number(c.to_string())).collect()),
     ),
-    (
-      "homeNamespace",
-      info
-        .home_namespace
-        .as_ref()
-        .map_or(Json::Null, |ns| Json::String(ns.clone())),
-    ),
-    (
-      "namespace",
-      info
-        .namespace
-        .as_ref()
-        .map_or(Json::Null, |ns| Json::String(ns.clone())),
-    ),
-    (
-      "bindings",
-      Json::Object(
-        info
-          .bindings
-          .iter()
-          .map(|(k, v)| (k.clone(), Json::String(v.clone())))
-          .collect(),
-      ),
-    ),
+    ("homeNamespace", opt_str(info.home_namespace.as_ref())),
+    ("namespace", opt_str(info.namespace.as_ref())),
+    ("bindings", str_map(&info.bindings)),
     (
       "accounts",
       Json::Array(info.accounts.iter().map(HostAccount::to_json).collect()),
     ),
-    ("baseSnapshot", Json::Number(base_snapshot.0.to_string())),
-    ("generation", Json::Number(generation.to_string())),
-  ]);
+    ("capabilities", info.capabilities.to_json()),
+  ])
+}
+
+fn lease_json(info: &HostInfo, held: &Lease<'_, Box<dyn Worker>>) -> Json {
+  let leased = held.network.lease();
+  let mut body = describe(info);
+  let Json::Object(map) = &mut body else {
+    return body;
+  };
+  map.insert("url".to_owned(), Json::String(leased.url));
+  map.insert(
+    "baseSnapshot".to_owned(),
+    leased.start.map_or(Json::Null, |id| Json::Number(id.0.to_string())),
+  );
+  map.insert("generation".to_owned(), Json::Number(held.generation.to_string()));
+  if let Some(ns) = leased.namespace {
+    let mut bindings = info.bindings.clone();
+    if let Some(home) = &info.home_namespace {
+      bindings.insert(home.clone(), ns.clone());
+    }
+    bindings.extend(leased.bindings);
+    map.insert("namespace".to_owned(), Json::String(ns));
+    map.insert("bindings".to_owned(), str_map(&bindings));
+  }
+  if let Some(accounts) = leased.accounts {
+    map.insert(
+      "accounts".to_owned(),
+      Json::Array(accounts.iter().map(HostAccount::to_json).collect()),
+    );
+  }
+  body
+}
+
+fn json_ok(body: &Json) -> Response {
   Response::builder()
     .status(StatusCode::OK)
     .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))

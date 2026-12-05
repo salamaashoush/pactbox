@@ -34,7 +34,7 @@ use tokio::task::JoinHandle;
 pub use config::{ConfigError, ServerConfig};
 pub use dev_routes::{DevEvent, DevEvents, DevNodeInfo};
 pub use exec::execute;
-pub use host::{BlockingHost, Host, HostAccount, HostInfo};
+pub use host::{BlockingHost, Capabilities, Forks, Host, HostAccount, HostInfo, Worker, WorkerLease, Workers};
 pub use kda_chainweb_rest::AccessLog;
 pub use node::{MiningMode, NodeConfig, NodeIndex};
 

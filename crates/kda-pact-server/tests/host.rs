@@ -16,7 +16,9 @@ mod tests {
     BlockTime, ChainGraph, ChainId, ChainwebVersion, Mining, MiningPolicy, Network, NetworkConfig, Tx, cap,
   };
   use kda_pact_num::Decimal;
-  use kda_pact_server::{Host, HostAccount, HostInfo};
+  use std::sync::Arc;
+
+  use kda_pact_server::{Capabilities, Forks, Host, HostAccount, HostInfo};
   use kda_pact_value::PactValue;
   use kda_pact_value::json::Json;
   use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -119,6 +121,7 @@ mod tests {
         public: ACCOUNTS[0].public_key.to_owned(),
         secret: ACCOUNTS[0].secret_key.to_owned(),
       }],
+      capabilities: Capabilities::ALL,
     }
   }
 
@@ -126,12 +129,16 @@ mod tests {
   async fn host_leases_isolated_workers_reverts_and_redeploys() {
     let mut base = base_network(ChainGraph::pair());
     let snap_v1 = base.snapshot().unwrap();
-    let host = Host::bind(snap_v1, sample_info(vec![0, 1], "n_v1")).await.unwrap();
+    let host = Host::bind(Arc::new(Forks(snap_v1)), sample_info(vec![0, 1], "n_v1")).await.unwrap();
     let ctrl = host.local_addr().port();
 
     assert_eq!(request(ctrl, "GET", "/health-check", &[], "").await.status, 200);
     let handle = Json::parse(&host.handle_json()).unwrap();
     assert_eq!(handle.get("namespace").and_then(Json::as_str), Some("n_v1"));
+    assert_eq!(
+      handle.get("capabilities").map(Json::to_text).as_deref(),
+      Some(r#"{"mine":true,"snapshot":true,"time":true}"#)
+    );
 
     // Lease two workers independently.
     let l1 = Json::parse(&post(ctrl, "/lease", "{\"worker\":\"1\"}").await.body).unwrap();
@@ -155,7 +162,7 @@ mod tests {
     // Redeploy with a new base state (+50.0 baked into base) and namespace.
     let baked = transfer_cmd(ACCOUNTS[0], "sender01", "50.0", "baked-tx");
     base.submit(ChainId(0), &baked).unwrap();
-    host.redeploy(base.snapshot().unwrap(), Some("n_v2".to_owned()));
+    host.redeploy(Arc::new(Forks(base.snapshot().unwrap())), Some("n_v2".to_owned()));
 
     let l1_v2 = Json::parse(&post(ctrl, "/lease", "{\"worker\":\"1\"}").await.body).unwrap();
     let p1_v2 = parse_port(l1_v2.get("url").and_then(Json::as_str).unwrap());
@@ -167,7 +174,7 @@ mod tests {
   #[tokio::test]
   async fn dev_routes_snapshot_revert_replay_time_and_sse() {
     let base = base_network(ChainGraph::pair());
-    let host = Host::bind(base.snapshot().unwrap(), sample_info(vec![0, 1], "n_dev"))
+    let host = Host::bind(Arc::new(Forks(base.snapshot().unwrap())), sample_info(vec![0, 1], "n_dev"))
       .await
       .unwrap();
     let ctrl = host.local_addr().port();
