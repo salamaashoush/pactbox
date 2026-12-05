@@ -1623,7 +1623,12 @@ fn probe_live(endpoint: &str, network_id: &str, has_indexer: bool) -> LiveProbe 
   LiveProbe { height, tx_count }
 }
 
-pub(crate) fn http_request(method: &str, endpoint: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
+pub(crate) fn http_request(
+  method: &str,
+  endpoint: &str,
+  path: &str,
+  body: Option<&str>,
+) -> Result<(u16, String), String> {
   let url = format!("{}{path}", endpoint.trim_end_matches('/'));
   let agent = http_agent(Duration::from_secs(10));
   let mut resp = match method {

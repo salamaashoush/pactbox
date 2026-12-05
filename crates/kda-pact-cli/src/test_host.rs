@@ -99,7 +99,13 @@ impl TestHost {
           .ok_or_else(|| "the test network must be in memory".to_owned())?;
         let info = local_info(&files, &network, graph.chains().map(|c| c.0).collect(), namespace);
         let host = BlockingHost::start(Arc::new(Forks(base.clone())), info).map_err(|e| e.to_string())?;
-        (Kind::Forks { base: Box::new(base), journal }, host)
+        (
+          Kind::Forks {
+            base: Box::new(base),
+            journal,
+          },
+          host,
+        )
       },
       (NetworkKind::Local(_), Some(url)) => {
         let url = url.trim_end_matches('/').to_owned();
@@ -158,7 +164,9 @@ impl TestHost {
         let next_base = upgraded
           .snapshot()
           .ok_or_else(|| "the test network must be in memory".to_owned())?;
-        self.host.redeploy(Arc::new(Forks(next_base.clone())), namespace.clone());
+        self
+          .host
+          .redeploy(Arc::new(Forks(next_base.clone())), namespace.clone());
         **base = next_base;
         *journal = next;
         namespace
@@ -180,7 +188,9 @@ impl TestHost {
         let NetworkKind::Remote(remote) = &files.manifest.networks[&network].kind else {
           return Err(format!("network `{network}` is no longer remote"));
         };
-        self.host.redeploy(Arc::new(Remote::new(&files, &network, remote)?), None);
+        self
+          .host
+          .redeploy(Arc::new(Remote::new(&files, &network, remote)?), None);
         None
       },
     };
@@ -205,7 +215,10 @@ impl TestHost {
 /// The network the tests target: the one asked for, `[test] network`, or
 /// the first local network.
 fn target_network(files: &ProjectFiles, asked: Option<&str>) -> Result<String, String> {
-  if let Some(name) = asked.map(ToOwned::to_owned).or_else(|| files.manifest.test.network.clone()) {
+  if let Some(name) = asked
+    .map(ToOwned::to_owned)
+    .or_else(|| files.manifest.test.network.clone())
+  {
     return if files.manifest.networks.contains_key(&name) {
       Ok(name)
     } else {
@@ -237,7 +250,12 @@ fn codegen(files: &ProjectFiles) -> Result<Vec<String>, String> {
   )?;
   if ok {
     let out = files.root.join(&files.manifest.codegen.out);
-    Ok(changed.iter().map(|path| out.join(path).display().to_string()).collect())
+    Ok(
+      changed
+        .iter()
+        .map(|path| out.join(path).display().to_string())
+        .collect(),
+    )
   } else {
     Err("codegen failed; see the errors above".to_owned())
   }
@@ -280,14 +298,9 @@ fn base_network(root: &Path, local: &LocalNetwork, graph: &ChainGraph) -> Result
 fn dev_keys(files: &ProjectFiles, network: &str) -> Result<KeyRing, String> {
   let net = &files.manifest.networks[network];
   let project = files.manifest.project.as_ref().map_or("", |p| p.name.as_str());
-  let mut keys = KeyRing::load(
-    project,
-    net,
-    false,
-    false,
-    &|var| std::env::var(var).ok(),
-    &|key, _| Err(format!("keystore key `{key}` is not available to tests")),
-  )
+  let mut keys = KeyRing::load(project, net, false, false, &|var| std::env::var(var).ok(), &|key, _| {
+    Err(format!("keystore key `{key}` is not available to tests"))
+  })
   .map_err(|e| e.to_string())?;
   for account in dev_accounts(project, net) {
     keys.insert(format!("development account {}", account.name), account.key());
@@ -336,7 +349,12 @@ fn deploy_devnet(files: &ProjectFiles, network: &str, url: &str) -> Result<(Vec<
     .map_err(|e| format!("no devnet answers at {url} (start one with `pact devnet start`): {e}"))?;
   let chains: Vec<u32> = about["chains"]
     .as_array()
-    .map(|ids| ids.iter().filter_map(|c| c.as_u64().and_then(|c| u32::try_from(c).ok())).collect())
+    .map(|ids| {
+      ids
+        .iter()
+        .filter_map(|c| c.as_u64().and_then(|c| u32::try_from(c).ok()))
+        .collect()
+    })
     .unwrap_or_default();
   let options = DeployOptions {
     url: Some(url.to_owned()),
@@ -615,9 +633,7 @@ impl Workers for Remote {
     let mut files = self.files.clone();
     files.manifest = worker_manifest(&self.files.manifest, &self.network, &public, self.gas)?;
     let options = DeployOptions {
-      journal: Some(
-        test_journal(&files.root, &self.network).join(format!("{worker}-{generation}-{}", &public[..16])),
-      ),
+      journal: Some(test_journal(&files.root, &self.network).join(format!("{worker}-{generation}-{}", &public[..16]))),
       ..DeployOptions::default()
     };
     let user = crate::deploy::secrets();
@@ -738,7 +754,10 @@ deployer = {{ env = "PACT_TEST_HOST_UNUSED_KEY" }}
     };
     let host = TestHost::start(&dir, &target).unwrap();
     let handle: Value = serde_json::from_str(&host.handle()).unwrap();
-    assert_eq!(handle["capabilities"], serde_json::json!({ "snapshot": true, "time": true, "mine": true }));
+    assert_eq!(
+      handle["capabilities"],
+      serde_json::json!({ "snapshot": true, "time": true, "mine": true })
+    );
     assert!(handle["namespace"].as_str().unwrap().starts_with("n_"));
 
     let first = lease(&host, "1");
@@ -768,7 +787,10 @@ deployer = {{ env = "PACT_TEST_HOST_UNUSED_KEY" }}
     };
     let host = TestHost::start(&dir, &target).unwrap();
     let handle: Value = serde_json::from_str(&host.handle()).unwrap();
-    assert_eq!(handle["capabilities"], serde_json::json!({ "snapshot": false, "time": false, "mine": false }));
+    assert_eq!(
+      handle["capabilities"],
+      serde_json::json!({ "snapshot": false, "time": false, "mine": false })
+    );
     assert_eq!(handle["namespace"], Value::Null);
 
     let one = lease(&host, "1");

@@ -198,9 +198,7 @@ impl Workers for Forks {
   fn make(&self, _: &str, generation: u64, info: &HostInfo) -> Result<Box<dyn Worker>, String> {
     let runtime = Handle::try_current().map_err(|e| e.to_string())?;
     let base = self.0.clone();
-    let backend = Arc::new(
-      NetworkBackend::spawn(move || Ok(base.to_network()))?.with_header_stream(true),
-    );
+    let backend = Arc::new(NetworkBackend::spawn(move || Ok(base.to_network()))?.with_header_stream(true));
     let start = backend.take_snapshot().map_err(|e| e.to_string())?;
     let blocks = Arc::new(Notify::new());
     let events = DevEvents::default();

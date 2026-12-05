@@ -129,7 +129,9 @@ mod tests {
   async fn host_leases_isolated_workers_reverts_and_redeploys() {
     let mut base = base_network(ChainGraph::pair());
     let snap_v1 = base.snapshot().unwrap();
-    let host = Host::bind(Arc::new(Forks(snap_v1)), sample_info(vec![0, 1], "n_v1")).await.unwrap();
+    let host = Host::bind(Arc::new(Forks(snap_v1)), sample_info(vec![0, 1], "n_v1"))
+      .await
+      .unwrap();
     let ctrl = host.local_addr().port();
 
     assert_eq!(request(ctrl, "GET", "/health-check", &[], "").await.status, 200);
@@ -174,9 +176,12 @@ mod tests {
   #[tokio::test]
   async fn dev_routes_snapshot_revert_replay_time_and_sse() {
     let base = base_network(ChainGraph::pair());
-    let host = Host::bind(Arc::new(Forks(base.snapshot().unwrap())), sample_info(vec![0, 1], "n_dev"))
-      .await
-      .unwrap();
+    let host = Host::bind(
+      Arc::new(Forks(base.snapshot().unwrap())),
+      sample_info(vec![0, 1], "n_dev"),
+    )
+    .await
+    .unwrap();
     let ctrl = host.local_addr().port();
     let lease = Json::parse(&post(ctrl, "/lease", "{\"worker\":\"1\"}").await.body).unwrap();
     let port = parse_port(lease.get("url").and_then(Json::as_str).unwrap());

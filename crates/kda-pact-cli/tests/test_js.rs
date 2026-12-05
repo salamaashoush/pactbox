@@ -127,7 +127,12 @@ printf '{"numPassedTests":1,"numFailedTests":0,"success":true}\n' > "$OUT"
       .current_dir(&dir)
       .output()
       .unwrap();
-    assert_eq!(plain.status.code(), Some(0), "{}", String::from_utf8_lossy(&plain.stderr));
+    assert_eq!(
+      plain.status.code(),
+      Some(0),
+      "{}",
+      String::from_utf8_lossy(&plain.stderr)
+    );
     assert_eq!(fs::read_to_string(dir.join("target.json")).unwrap(), "");
 
     let out = Command::new(pact_bin())

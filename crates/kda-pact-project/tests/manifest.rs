@@ -501,7 +501,10 @@ deployer = { env = "DEPLOYER_SECRET_KEY" }
   assert_eq!(chosen.test.node.as_deref(), Some("http://127.0.0.1:1848"));
 
   let unknown = errors(&format!("{PROJECT}\n[test]\nnetwork = \"mainnet\"\n{networks}"));
-  assert_eq!(unknown, ["pact.toml:8:11: test.network: no network `mainnet` in [networks]"]);
+  assert_eq!(
+    unknown,
+    ["pact.toml:8:11: test.network: no network `mainnet` in [networks]"]
+  );
 
   let not_a_url = errors(&format!("{PROJECT}\n[test]\nnode = \"devnet\"\n{networks}"));
   assert_eq!(
