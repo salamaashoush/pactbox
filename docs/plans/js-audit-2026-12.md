@@ -258,8 +258,12 @@ Costs are new or changed lines.
 10. A `pact dev` started by the Vite plugin outlived its parent: after the
     `vite` process was gone, `node .../toolchain/bin/pact.mjs dev
     --parent-pid <vite>` kept running and ignored SIGTERM until killed.
-    Either the `--parent-pid` watch or the bin wrapper's signal handling
-    misses this case. Not yet diagnosed.
+    Node runs the CLI on its main thread, and Tokio's signal handler
+    chained Node's one-shot handler, which re-raises into Tokio's: the
+    thread spun in signal handlers and never reached the `--parent-pid`
+    watch. The plugin's SIGTERM on Vite's exit started it. `f501cdb`:
+    `run_cli` gives SIGINT and SIGTERM their default action for the call;
+    `88e646f` tests both ways a Vite process ends.
 
 ## Decisions needed
 
