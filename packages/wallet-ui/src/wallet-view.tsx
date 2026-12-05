@@ -1,5 +1,6 @@
 import {
   ActionMenu,
+  AccountCard,
   Button,
   EmptyState,
   FileDropZone,
@@ -14,7 +15,6 @@ import {
   setServerErrors,
   useArcForm,
 } from "@barqjs/arc";
-import { AccountPanel } from "@barqjs/arc-wallet";
 import { Pane, PaneRow, PaneSection } from "@barqjs/arc-workbench";
 import { For, Show, createEffect, createSignal, onSettled, untrack } from "@barqjs/core";
 import { Check } from "@barqjs/lucide/icons/check";
@@ -695,36 +695,38 @@ export function WalletView(props: WalletViewProps) {
         sticky={
           <Show when={activeRow()}>
             {(current) => (
-              <AccountPanel
+              <AccountCard
                 variant="strip"
-                account={{ id: current().account, name: current().name, address: current().account }}
-                network={props.networkLabel}
-                balances={[
-                  {
-                    id: "kda",
-                    label: "KDA",
-                    value: chainBalanceOf(current().account) ?? "0",
-                    detail: `On chain ${String(props.chain)}`,
-                  },
-                ]}
-                actions={[
-                  ...(props.transfer === undefined
-                    ? []
-                    : [{ id: "send", label: "Send", icon: <Send />, onPress: () => openSend(current()) }]),
-                  ...(props.fund === undefined
-                    ? []
-                    : [
-                        {
-                          id: "fund",
-                          label: "Fund",
-                          icon: <HandCoins />,
-                          onPress: () => openFund(current(), props.chain),
-                        },
-                      ]),
-                  ...(props.explorer === undefined
-                    ? []
-                    : [{ id: "explorer", label: "Explorer", icon: <ExternalLink />, href: props.explorer }]),
-                ]}
+                name={current().name}
+                address={current().account}
+                copyLabel="Copy account"
+                balance={chainBalanceOf(current().account) ?? "0"}
+                unit="KDA"
+                detail={`${props.networkLabel === undefined ? "" : `${props.networkLabel} · `}chain ${String(props.chain)}`}
+                actions={
+                  <>
+                    <Show when={props.transfer !== undefined}>
+                      <Button size="xs" variant="ghost" onPress={() => openSend(current())}>
+                        <Send aria-hidden="true" />
+                        Send
+                      </Button>
+                    </Show>
+                    <Show when={props.fund !== undefined}>
+                      <Button size="xs" variant="ghost" onPress={() => openFund(current(), props.chain)}>
+                        <HandCoins aria-hidden="true" />
+                        Fund
+                      </Button>
+                    </Show>
+                    <Show when={props.explorer}>
+                      {(explorer: () => string) => (
+                        <Button size="xs" variant="ghost" href={explorer()} target="_blank" rel="noreferrer">
+                          <ExternalLink aria-hidden="true" />
+                          Explorer
+                        </Button>
+                      )}
+                    </Show>
+                  </>
+                }
               />
             )}
           </Show>
