@@ -1,4 +1,4 @@
-import type { ChainResult } from "./protocol.ts";
+import type { ChainResult, TestLease } from "./protocol.ts";
 import type { Session } from "./session.ts";
 import { type TransactionData, fromRawSend } from "./transactions.ts";
 
@@ -6,12 +6,22 @@ export interface LocalPactBridge {
   localRaw: (chain: number, body: string, preflight: boolean, skipSigs: boolean) => Promise<ChainResult>;
   sendRaw: (chain: number, body: string) => Promise<ChainResult>;
   poll: (chain: number, keys: string[]) => Promise<Record<string, unknown>>;
+  /** A network of its own for a preview test worker, apart from the node, on the browser's clock. */
+  testLease: (worker: string) => Promise<TestLease | { error: string }>;
+  /** A request a test makes to its worker's network. */
+  testRequest: (
+    worker: string,
+    method: string,
+    path: string,
+    body: string | null,
+  ) => Promise<{ status: number; body: string } | { error: string }>;
 }
 
 /**
- * Shared local-worker Chainweb bridge used by both the dApp preview's `/chainweb/` route
- * and the in-browser TypeScript test runner. Records sent transactions and
- * notifies persistence hooks cleanly without duplicating raw `/send` + `/poll` logic.
+ * The in-browser node as the dApp preview's `/chainweb/` route reaches it,
+ * recording sent transactions and notifying persistence hooks, and the
+ * networks of their own the preview's tests lease beside it, which neither
+ * records nor persists.
  */
 export function createLocalPactBridge(
   session: Session,
@@ -45,5 +55,8 @@ export function createLocalPactBridge(
       return res;
     },
     poll: (ch, keys) => session.call("poll", [ch, keys]),
+    testLease: (worker) => session.call("testLease", [worker, Date.now()]),
+    testRequest: (worker, method, path, body) =>
+      session.call("testRequest", [worker, method, path, body, Date.now()]),
   };
 }

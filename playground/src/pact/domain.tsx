@@ -324,7 +324,19 @@ export function pactDomain(
         accounts: [],
       };
     },
-    testNetwork: localPreviewNetwork,
+    testRunner: () => {
+      let named: Record<string, string> = {};
+      try {
+        const manifest = JSON.parse(fs.read("package.json") ?? "{}") as {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
+        named = { ...manifest.dependencies, ...manifest.devDependencies };
+      } catch {
+        // A package.json mid-edit names no runner; the build reports it.
+      }
+      return "@pact-toolbox/rstest" in named && !("@pact-toolbox/vitest" in named) ? "rstest" : "vitest";
+    },
     wallet: () => ({
       network: walletNetworkOf(target(), chain()),
       accounts: [account() ?? "", ...walletKeys().map((key) => key.public)].join(","),

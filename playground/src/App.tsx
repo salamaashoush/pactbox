@@ -41,7 +41,7 @@ import { ModulePage } from "./views/ModulePage.tsx";
 import { NetworkPicker, targetTone } from "./views/NetworkPicker.tsx";
 import { PACT_PAIRS, PACT_STARTERS, isPactComplete } from "./pact/console.ts";
 import { WalletPicker } from "./views/WalletPicker.tsx";
-import { TEST_ACCOUNTS, pactPreviewAdapter } from "./preview/adapter.ts";
+import { pactPreviewAdapter } from "./preview/adapter.ts";
 import { pactToolboxPackages } from "./preview/packages.ts";
 import { WalletView } from "@pact-toolbox/wallet-ui/dev";
 import { remoteCall } from "./pact/remote.ts";
@@ -185,27 +185,20 @@ function Playground() {
     preview: {
       origin: PREVIEW_ORIGIN,
       present: (files) => appEntryOf(files.files()) !== undefined,
-      adapter: pactPreviewAdapter({
-        network: () => pact.previewHost.network(),
-        testNetwork: () => pact.previewHost.testNetwork(),
-        wallet: () => pact.previewHost.wallet(),
-        node: () => pact.previewHost.node(),
-        onSent: () => pact.previewHost.onSent(),
-        onDeployed: (listener) => pact.previewHost.onDeployed(listener),
-        deployed: () => pact.previewHost.deployed(),
-        walletProvider: (session) => pact.previewHost.walletProvider(session),
-      }),
+      adapter: pactPreviewAdapter(
+        {
+          network: () => pact.previewHost.network(),
+          testRunner: () => pact.previewHost.testRunner(),
+          wallet: () => pact.previewHost.wallet(),
+          node: () => pact.previewHost.node(),
+          onSent: () => pact.previewHost.onSent(),
+          onDeployed: (listener) => pact.previewHost.onDeployed(listener),
+          deployed: () => pact.previewHost.deployed(),
+          walletProvider: (session) => pact.previewHost.walletProvider(session),
+        },
+        PREVIEW_ORIGIN,
+      ),
       npm: async () => ({ packages: await pactToolboxPackages() }),
-      // The development keys sign for the tests, never for the preview's own pages.
-      testServices: {
-        [TEST_ACCOUNTS]: () =>
-          pact.accounts().map((one) => ({
-            name: one.name,
-            account: one.account,
-            publicKey: one.public,
-            secretKey: one.secret,
-          })),
-      },
     },
     settings,
     onOpen: (project) => pact.opened(project),

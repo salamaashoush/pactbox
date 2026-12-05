@@ -125,6 +125,19 @@ export type CodegenAnswer =
 /** A command result as `/local` and `/poll` answer, or why there is none. */
 export type ChainResult = Record<string, unknown> | { error: string };
 
+/** A preview test worker's lease of a network of its own, as the test host's `/lease` answers, without its URL. */
+export interface TestLease {
+  networkId: string;
+  chains: number[];
+  homeNamespace: string | null;
+  namespace: string | null;
+  bindings: Record<string, string>;
+  accounts: { name: string; account: string; public: string; secret: string }[];
+  capabilities: { snapshot: boolean; time: boolean; mine: boolean };
+  baseSnapshot: number;
+  generation: number;
+}
+
 /**
  * An argument as typed in a form, a value built field by field (each leaf
  * the text typed), or a Pact expression written into the code.
@@ -334,6 +347,11 @@ interface Methods {
   ];
   sendRaw: [[chain: number, body: string], ChainResult];
   poll: [[chain: number, keys: string[]], Record<string, unknown>];
+  testLease: [[worker: string, nowMs: number], TestLease | { error: string }];
+  testRequest: [
+    [worker: string, method: string, path: string, body: string | null, nowMs: number],
+    { status: number; body: string } | { error: string },
+  ];
   modules: [[chain: number], ModuleList];
   describe: [[chain: number, name: string], ModuleSource];
   surface: [[chain: number, name: string], Surface];

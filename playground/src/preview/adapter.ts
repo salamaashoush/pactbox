@@ -31,11 +31,8 @@ export interface DeployedEvent {
 export interface PreviewHost {
   /** Reactive: the network the dApp builds commands for and talks to. */
   network(): PreviewNetwork;
-  /**
-   * Reactive: the network tests run on, the in-browser node whatever the
-   * playground has selected, as `pact test` runs a project's tests locally.
-   */
-  testNetwork(): PreviewNetwork;
+  /** Reactive: the runner the workspace's tests use, as `pact test` finds it in `package.json`. */
+  testRunner(): "vitest" | "rstest";
   /** Reactive: the wallet's network, and a key that changes when its accounts do. */
   wallet(): WalletState;
   /** The in-browser node, answering `/chainweb/` on the preview origin. */
@@ -99,6 +96,61 @@ async function answerNode(host: PreviewHost, request: Request): Promise<Response
   } catch (error) {
     return new Response(error instanceof Error ? error.message : String(error), { status: 500 });
   }
+}
+
+/** Where the preview answers the test host: `/lease`, and each worker's network below `/w/<worker>`. */
+const TEST_HOST = "/test-host";
+
+const json = (status: number, body: string): Response =>
+  new Response(body, { status, headers: { "content-type": "application/json" } });
+
+/**
+ * The test host `pact test` starts, answered from the playground: a lease
+ * gives each test worker a fork of the project deployed apart from the
+ * node, whose Chainweb API and `/dev/*` routes are below the worker's URL.
+ */
+async function answerTestHost(host: PreviewHost, request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const rest = url.pathname.slice(TEST_HOST.length);
+  const node = host.node();
+  if (rest === "/lease") {
+    const asked = JSON.parse((await request.text()) || "{}") as { worker?: string };
+    const worker = asked.worker ?? "1";
+    const lease = await node.testLease(worker);
+    if ("error" in lease) return json(500, JSON.stringify({ error: lease.error }));
+    return Response.json({ ...lease, url: `${url.origin}${TEST_HOST}/w/${encodeURIComponent(worker)}` });
+  }
+  const at = /^\/w\/([^/]+)(\/.*)$/.exec(rest);
+  if (at === null) return json(404, JSON.stringify({ error: `no test host route ${rest}` }));
+  const answer = await node.testRequest(
+    decodeURIComponent(at[1] ?? ""),
+    request.method,
+    `${at[2] ?? "/"}${url.search}`,
+    request.method === "POST" ? await request.text() : null,
+  );
+  if ("error" in answer) return json(500, JSON.stringify({ error: answer.error }));
+  return json(answer.status, answer.body);
+}
+
+/**
+ * What `@pact-toolbox/vitest`'s global setup provides its workers, and
+ * `@pact-toolbox/rstest`'s puts in their environment: the test host's
+ * handle, here the playground's, on the preview origin.
+ */
+function testHostHandle(origin: string) {
+  return {
+    handle: {
+      control: `${origin}${TEST_HOST}`,
+      networkId: "development",
+      chains: [],
+      homeNamespace: null,
+      namespace: null,
+      bindings: {},
+      accounts: [],
+      capabilities: { snapshot: true, time: true, mine: true },
+    },
+    isolation: "test",
+  };
 }
 
 function deployEvents(host: PreviewHost, request: Request): Promise<Response> {
@@ -219,64 +271,33 @@ import.meta.hot?.accept();
 }
 
 /**
- * `@pact-toolbox/vitest` and `@pact-toolbox/rstest` as a test in the preview
- * imports them: the preview's runner with `pactToolbox`'s fixtures, `network`
- * the playground's local network, `client` a client of it, `accounts` its
- * development accounts signing with their keys, and Pact's matchers.
- */
-export const TEST_ACCOUNTS = "pact.testAccounts";
-
-const TEST_MODULE = `import { pactMatchers } from "@pact-toolbox/test";
-import { createClient, signWithKey } from "@pact-toolbox/wasm";
-import { network } from "virtual:pact-toolbox/test-network";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test as base } from "vitest";
-
-interface Account { name: string; account: string; publicKey: string; secretKey: string }
-interface Bridge { call(service: string, args?: unknown): Promise<unknown> }
-
-expect.extend(pactMatchers);
-
-const bridge = (globalThis as unknown as Record<symbol, Bridge>)[Symbol.for(${JSON.stringify(PREVIEW_BRIDGE_KEY)})];
-
-async function accounts() {
-  const held = (await bridge.call(${JSON.stringify(TEST_ACCOUNTS)})) as Account[];
-  return Object.fromEntries(
-    held.map((one) => [one.name, { ...one, sign: <C,>(command: C): C => signWithKey(command as never, one.secretKey) as C }]),
-  );
-}
-
-export const test = base.extend({
-  network: [async (_context: unknown, use: (value: unknown) => Promise<void>) => use(network), { scope: "file" }],
-  accounts: [async (_context: unknown, use: (value: unknown) => Promise<void>) => use(await accounts()), { scope: "file" }],
-  client: async (_context: unknown, use: (value: unknown) => Promise<void>) => use(createClient(network)),
-});
-export const it = test;
-export { afterAll, afterEach, beforeAll, beforeEach, describe, expect, pactMatchers };
-`;
-
-/**
  * The Pact playground's bridges into its dApp preview. The dApp runs the
  * real `@pact-toolbox/*` packages (host packages); its local network is the
  * preview's own origin, whose `/chainweb/` the playground answers from its
  * in-browser node and whose `/dev/events` streams the playground's deploys as
  * `pact dev` does; `virtual:pact-toolbox/network` is the network the
  * playground has selected; and the dev wallet is a provider on the page whose
- * requests the playground answers.
+ * requests the playground answers. Its tests run the real
+ * `@pact-toolbox/vitest` or `@pact-toolbox/rstest`, whose setup file leases
+ * each test file a network of its own from the test host at `origin`.
  */
-export function pactPreviewAdapter(host: PreviewHost): PreviewAdapter {
+export function pactPreviewAdapter(host: PreviewHost, origin: string): PreviewAdapter {
   return {
     providers: ["virtual:pact-toolbox/wallet"],
     env: () => ({
       "virtual:pact-toolbox/network": networkModule(host.network()),
-      "virtual:pact-toolbox/test-network": networkModule(host.testNetwork()),
       "virtual:pact-toolbox/wallet": walletModule(host.wallet()),
-      "@pact-toolbox/vitest": TEST_MODULE,
-      "@pact-toolbox/rstest": TEST_MODULE,
     }),
     routes: [
       { prefix: "/chainweb/", handle: (request) => answerNode(host, request) },
       { prefix: "/dev/events", handle: (request) => deployEvents(host, request) },
+      { prefix: `${TEST_HOST}/`, handle: (request) => answerTestHost(host, request) },
     ],
+    tests: {
+      setupFiles: () => [`@pact-toolbox/${host.testRunner()}/setup`],
+      provide: () => ({ pactToolbox: testHostHandle(origin) }),
+      env: () => ({ PACT_TOOLBOX_HOST: JSON.stringify(testHostHandle(origin)) }),
+    },
     services: {
       "wallet.request": async (args, caller) => {
         const provider = await host.walletProvider(caller.session);

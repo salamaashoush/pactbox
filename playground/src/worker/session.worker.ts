@@ -138,6 +138,9 @@ serveSession(
         orError(() => p.localRaw(chain, body, preflight, skipSignatures)),
       sendRaw: (chain, body) => orError(() => p.sendRaw(chain, body)),
       poll: (chain, keys) => orError(() => p.poll(chain, keys)),
+      testLease: (worker, nowMs) => orError(() => p.testLease(worker, nowMs)),
+      testRequest: (worker, method, path, body, nowMs) =>
+        orError(() => p.testRequest(worker, method, path, body, nowMs)),
       modules: (chain) => orError(() => p.modules(chain)),
       describe: (chain, name) => orError(() => p.describe(chain, name) ?? { absent: true }),
       surface: (chain, name) => orError(() => p.surface(chain, name)),
