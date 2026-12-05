@@ -44,7 +44,7 @@ pub fn grow_by<R>(red_zone: usize, segment: usize, f: impl FnOnce() -> R) -> R {
 #[cfg(not(target_family = "wasm"))]
 #[expect(
   clippy::unnecessary_wraps,
-  reason = "fallible on wasm32 where nesting depth is bounded"
+  reason = "the signature is shared with the wasm build of this function, which fails past `DEPTH_LIMIT`; clippy sees only the native cfg"
 )]
 pub fn try_grow_by<R>(red_zone: usize, segment: usize, f: impl FnOnce() -> R) -> Result<R, DepthLimitExceeded> {
   Ok(stacker::maybe_grow(red_zone, segment, f))
