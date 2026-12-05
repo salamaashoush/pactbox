@@ -20,6 +20,7 @@ const HOST_PACKAGE_DIRS = [
   "dev-wallet/dist",
   "wallet-ui/dist",
   "react/dist",
+  "test/dist",
 ];
 
 const HOST_PACKAGES = "virtual:pact-toolbox/host-packages";

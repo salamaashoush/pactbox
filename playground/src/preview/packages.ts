@@ -16,12 +16,35 @@ async function filesOf(dir: string, files: readonly string[]): Promise<Map<strin
 
 let loading: Promise<Packages> | undefined;
 
+const encoder = new TextEncoder();
+
+/**
+ * `@pact-toolbox/node` in a browser: the Node runtime does not run there, and
+ * its wasm twin has the same API, so a project's tests and the toolbox's own
+ * fallbacks get that.
+ */
+const NODE_IN_BROWSER: ReadonlyMap<string, Uint8Array> = new Map([
+  [
+    "package.json",
+    encoder.encode(
+      JSON.stringify({
+        name: "@pact-toolbox/node",
+        version: "0.1.0",
+        type: "module",
+        module: "index.js",
+        dependencies: { "@pact-toolbox/wasm": "*" },
+      }),
+    ),
+  ],
+  ["index.js", encoder.encode('export * from "@pact-toolbox/wasm";\n')],
+]);
+
 /** The `@pact-toolbox/*` packages as built in this repository, as `npm.packages` takes them. */
 export function pactToolboxPackages(): Promise<Packages> {
   loading ??= Promise.all(
     Object.entries(hosted).map(async ([name, one]) => [name, await filesOf(one.dir, one.files)] as const),
   )
-    .then((entries) => Object.fromEntries(entries))
+    .then((entries) => ({ ...Object.fromEntries(entries), "@pact-toolbox/node": NODE_IN_BROWSER }))
     .catch((error: unknown) => {
       loading = undefined;
       throw error;

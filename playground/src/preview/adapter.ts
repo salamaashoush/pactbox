@@ -211,6 +211,42 @@ import.meta.hot?.accept();
 }
 
 /**
+ * `@pact-toolbox/vitest` and `@pact-toolbox/rstest` as a test in the preview
+ * imports them: the preview's runner with `pactToolbox`'s fixtures, `network`
+ * the playground's local network, `client` a client of it, `accounts` its
+ * development accounts signing with their keys, and Pact's matchers.
+ */
+export const TEST_ACCOUNTS = "pact.testAccounts";
+
+const TEST_MODULE = `import { pactMatchers } from "@pact-toolbox/test";
+import { createClient, signWithKey } from "@pact-toolbox/wasm";
+import { network } from "virtual:pact-toolbox/network";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test as base } from "vitest";
+
+interface Account { name: string; account: string; publicKey: string; secretKey: string }
+interface Bridge { call(service: string, args?: unknown): Promise<unknown> }
+
+expect.extend(pactMatchers);
+
+const bridge = (globalThis as unknown as Record<symbol, Bridge>)[Symbol.for(${JSON.stringify(PREVIEW_BRIDGE_KEY)})];
+
+async function accounts() {
+  const held = (await bridge.call(${JSON.stringify(TEST_ACCOUNTS)})) as Account[];
+  return Object.fromEntries(
+    held.map((one) => [one.name, { ...one, sign: <C,>(command: C): C => signWithKey(command as never, one.secretKey) as C }]),
+  );
+}
+
+export const test = base.extend({
+  network: [async (_context: unknown, use: (value: unknown) => Promise<void>) => use(network), { scope: "file" }],
+  accounts: [async (_context: unknown, use: (value: unknown) => Promise<void>) => use(await accounts()), { scope: "file" }],
+  client: async (_context: unknown, use: (value: unknown) => Promise<void>) => use(createClient(network)),
+});
+export const it = test;
+export { afterAll, afterEach, beforeAll, beforeEach, describe, expect, pactMatchers };
+`;
+
+/**
  * The Pact playground's bridges into its dApp preview. The dApp runs the
  * real `@pact-toolbox/*` packages (host packages); its local network is the
  * preview's own origin, whose `/chainweb/` the playground answers from its
@@ -225,6 +261,8 @@ export function pactPreviewAdapter(host: PreviewHost): PreviewAdapter {
     env: () => ({
       "virtual:pact-toolbox/network": networkModule(host.network()),
       "virtual:pact-toolbox/wallet": walletModule(host.wallet()),
+      "@pact-toolbox/vitest": TEST_MODULE,
+      "@pact-toolbox/rstest": TEST_MODULE,
     }),
     routes: [
       { prefix: "/chainweb/", handle: (request) => answerNode(host, request) },
