@@ -9,9 +9,10 @@ export interface PactToolboxOptions {
    */
   readonly network?: string;
   /**
-   * A running devnet serving that local network, which the tests deploy
-   * to and share, one file at a time: `[test] node` otherwise. `pact test
-   * --node` overrides it.
+   * A running node serving that local network: `[test] node` otherwise.
+   * `pact test --node` overrides it. The tests deploy to a `pact devnet`
+   * and share it, one file at a time; a node without its `/dev/*` routes
+   * is the remote network its `/info` describes.
    */
   readonly node?: string;
   /** Default state isolation across tests: `"test"` (default), `"file"`, or `"none"`. */

@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { testTarget } from "@pact-toolbox/toolchain";
+import { testTarget, testTimeouts } from "@pact-toolbox/toolchain";
 import {
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
@@ -50,6 +50,8 @@ interface ViteUserConfig {
   readonly root?: string;
   readonly test?: {
     readonly browser?: { readonly enabled?: boolean };
+    readonly testTimeout?: number;
+    readonly hookTimeout?: number;
   };
 }
 
@@ -96,6 +98,7 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
       process.env[OPTIONS_ENV] = JSON.stringify(merged);
       const isBrowser = userConfig.test?.browser?.enabled === true;
       const shouldAliasNode = !isBrowser && hasNodeRuntime(merged.root ?? process.cwd());
+      const timeouts = testTimeouts(merged.root ?? process.cwd(), merged);
       return {
         ...(shouldAliasNode
           ? {
@@ -110,6 +113,8 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
           globalSetup: [globalSetupPath],
           setupFiles: [setupPath],
           ...(merged.node !== undefined && { fileParallelism: false }),
+          ...(timeouts !== undefined && userConfig.test?.testTimeout === undefined && { testTimeout: timeouts.testTimeout }),
+          ...(timeouts !== undefined && userConfig.test?.hookTimeout === undefined && { hookTimeout: timeouts.hookTimeout }),
         },
       };
     },

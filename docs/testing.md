@@ -94,13 +94,16 @@ A project with a JS test runner (`@pact-toolbox/vitest` or
 `@pact-toolbox/rstest`) runs it after the `.repl` files. Its tests run on
 the network `[test] network` names, else the first local network;
 `--network NAME` overrides it, and `--node URL` attaches them to a
-running `pact devnet` serving that local network. A local network is
-forked per worker and reverted around each test; a devnet is shared,
-one file at a time, and reverted through its `/dev/*` routes; on a remote
-network each worker deploys the project into a principal namespace of
-its own, a test starts with fresh accounts, and a test that uses `time`
-or `snapshot` is skipped. `docs/plans/js-testing-and-bundlers.md`
-section 5.8 has the detail.
+running node serving that local network. A local network is forked per
+worker and reverted around each test; a `pact devnet` is shared, one
+file at a time, and reverted through its `/dev/*` routes; a node without
+those routes (Haskell chainweb-node in development mode) is the remote
+network its `/info` describes. On a remote network each worker deploys
+the project into a principal namespace of its own, a test starts with
+fresh accounts, and a test that uses `time` or `snapshot` is skipped;
+tests and hooks get timeouts of 4 and 20 block times there, unless the
+project sets its own. `docs/plans/js-testing-and-bundlers.md` section
+5.8 has the detail.
 
 ## Testing natives
 

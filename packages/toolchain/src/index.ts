@@ -468,6 +468,31 @@ export function testTarget(root: string, asked: TestTarget, env: Readonly<Record
   return { ...(network !== undefined && { network }), ...(node !== undefined && { node }) };
 }
 
+/** Chainweb's block time: every chain seals a block every 30 seconds. */
+const BLOCK_MS = 30_000;
+
+/** How long tests and hooks may take on a target whose transactions wait for blocks. */
+export interface TestTimeouts {
+  readonly testTimeout: number;
+  readonly hookTimeout: number;
+}
+
+/**
+ * The timeouts a run on `target` needs when its transactions wait for
+ * blocks: a remote network, or a node the tests attach to. A test sends a
+ * few transactions, a block each at worst; a worker's first lease funds its
+ * accounts and deploys the project a step a block. Undefined for a local
+ * fork, which seals a block as a transaction arrives. Node only.
+ */
+export function testTimeouts(root: string, target: TestTarget): TestTimeouts | undefined {
+  if (target.node === undefined) {
+    const info = projectInfo(root);
+    const name = target.network ?? info.test.network ?? Object.values(info.networks).find((n) => n.local)?.name;
+    if (name === undefined || info.networks[name]?.local !== false) return undefined;
+  }
+  return { testTimeout: 4 * BLOCK_MS, hookTimeout: 20 * BLOCK_MS };
+}
+
 /**
  * Runs the `pact` CLI with `args` (e.g. `["pact", "test"]`) and returns its
  * exit code. Node only (absent on `@pact-toolbox/toolchain-wasm`).

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { testTarget } from "@pact-toolbox/toolchain";
+import { testTarget, testTimeouts } from "@pact-toolbox/toolchain";
 import {
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
@@ -76,6 +76,8 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
   writeFileSync(globalSetupPath, `export { setup, teardown } from "@pact-toolbox/rstest/global-setup";\n`);
 
   const shouldAliasNode = hasNodeRuntime(root);
+  // A preset under `extends`: the project's own timeouts win.
+  const timeouts = testTimeouts(root, merged);
   const rsbuildPlugin = {
     name: "pact-toolbox-rstest",
     setup(api: RsbuildApiLike) {
@@ -95,6 +97,7 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
     globalSetup: [globalSetupPath],
     setupFiles: [setupPath],
     ...(merged.node !== undefined && { pool: { maxWorkers: 1 } }),
+    ...timeouts,
     plugins: [rsbuildPlugin],
     tools: {
       rspack: {
