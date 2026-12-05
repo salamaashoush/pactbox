@@ -40,9 +40,9 @@ bun run check      # barq check
   sync, the projects (kept in IndexedDB with their binary files and their
   chain state, made from `pact new`'s templates, opened, renamed,
   duplicated, deleted, carried as ZIPs and shared as links), the tests, the
-  preview and the standard commands. Its views (Explorer, Search, Tests and
-  Settings, with the app's Modules, Deploy and run, Wallet and Faucet) and
-  panels are data, and the workbench draws the activity bar, the side bar,
+  preview and the standard commands. Its views (Explorer, Search and Tests,
+  with the app's Modules, Deploy and run and Wallet; Settings is an editor
+  tab from the gear) and panels are data, and the workbench draws the activity bar, the side bar,
   the panel's maximise and close, the title bar and the palette, keeps the
   layout under `pact-playground`, and registers the View commands with F6
   between parts. `src/pact/domain.tsx` is the Pact side it is configured
@@ -133,7 +133,8 @@ bun run check      # barq check
   network asks nothing; every other signature opens the approval dialog
   (`Approval.tsx`). `wallet.html` mounts the same wallet in a shadow root,
   as a page of any framework would.
-  Fund asks testnet06's coin faucet for 20 KDA; the local network has the
+  Fund opens one dialog for any account, key, chain and amount, and asks
+  testnet06's coin faucet for it; the local network has the
   same faucet module at the same principal (`packages/faucet`), so it
   funds the same way locally, run by `kda-pact-accounts`' funding flow
   with its node requests answered by the in-browser network.

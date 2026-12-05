@@ -76,8 +76,13 @@ palette reaches all of them.
   sources (section 4). Per-editor actions (Run, Format) sit in the editor's
   title row at its end, as VS Code's editor actions do, and in the palette.
 - Bottom panel: Console (the REPL), Problems, Output (logs of runs and
-  deploys, one channel each), Test results, Transactions. Panel actions
-  (clear, maximise, close) sit at the tab strip's end.
+  deploys, one channel each), Transactions and Analysis. Panel actions
+  (clear, maximise, close) and a panel's filter sit at the tab strip's end.
+  Analysis is one `ResultTree` grouped by kind: the target's diagnostics,
+  circuits and storage under a ZK target, `pact.verify`'s verdicts in the
+  verifier's words, and the gas of the last profiled script, with the
+  chosen row's detail beside it and Analyse again in its title bar. Test
+  coverage is the Tests view's Coverage section and the gutter.
 - Status bar: network (Local, 2 chains), chain (0), account (alice), then
   diagnostics, task progress, cursor and language. Network, chain and
   account are buttons that open their pickers; the language follows the
