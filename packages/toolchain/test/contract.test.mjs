@@ -418,6 +418,26 @@ describe("in-process network, deploy, codegen and dev wallet", () => {
 
 const isNodeAddon = basename(dir) === "node";
 
+describe("test networks", () => {
+  test("lease forks of the deployed project apart from the node, with their own clock and snapshots", () => {
+    const p = scaffoldedProject();
+    const now = Date.UTC(2026, 11, 1);
+    const lease = p.testLease("1", now);
+    assert.equal(lease.networkId, "development");
+    assert.deepEqual(lease.capabilities, { snapshot: true, time: true, mine: true });
+    assert.equal(lease.generation, 1);
+    assert.ok(lease.accounts.some((a) => a.name === "alice"));
+    const snap = p.testRequest("1", "POST", "/dev/snapshot", "{}", now);
+    assert.equal(snap.status, 200);
+    const time = p.testRequest("1", "POST", "/dev/time", '{"advance":60}', now);
+    assert.ok(JSON.parse(time.body).time >= (now + 60_000) * 1000, time.body);
+    assert.equal(p.testRequest("1", "POST", "/dev/revert", snap.body, now).status, 200);
+    assert.equal(p.testRequest("1", "GET", "/dev/snapshot", null, now).status, 405);
+    assert.equal(p.describe(0, "todos.todos"), null, "the node never sees the tests' deploy");
+    assert.throws(() => p.testRequest("2", "POST", "/dev/snapshot", "{}", now), tc.ToolchainError);
+  });
+});
+
 describe("Node-only toolchain exports and WASM guards", () => {
   test("runCli, projectInfo, and startHost behave properly for target", async () => {
     if (!isNodeAddon) {
