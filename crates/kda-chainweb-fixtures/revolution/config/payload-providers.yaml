@@ -1,0 +1,30 @@
+chainweb:
+  payloadProviders:
+    default:
+      redeemAccount: MHhkNDJkNzFjZGMyQTBhNzhmRTdmQkU3MjM2YzE5OTI1ZjYyQzQ0MmJB
+      redeemChain: 0
+    chain-20:
+      type: evm
+      engineUri: http://rev-evm-20:8551/
+      engineJwtSecret: 10b45e8907ab12dd750f688733e73cf433afadfd2f270e5b75a6b8fff22dd352
+      minerAddress: '0xd42d71cdc2A0a78fE7fBE7236c19925f62C442bA'
+    chain-21:
+      type: evm
+      engineUri: http://rev-evm-21:8551/
+      engineJwtSecret: 10b45e8907ab12dd750f688733e73cf433afadfd2f270e5b75a6b8fff22dd352
+      minerAddress: '0xd42d71cdc2A0a78fE7fBE7236c19925f62C442bA'
+    chain-22:
+      type: evm
+      engineUri: http://rev-evm-22:8551/
+      engineJwtSecret: 10b45e8907ab12dd750f688733e73cf433afadfd2f270e5b75a6b8fff22dd352
+      minerAddress: '0xd42d71cdc2A0a78fE7fBE7236c19925f62C442bA'
+    chain-23:
+      type: evm
+      engineUri: http://rev-evm-23:8551/
+      engineJwtSecret: 10b45e8907ab12dd750f688733e73cf433afadfd2f270e5b75a6b8fff22dd352
+      minerAddress: '0xd42d71cdc2A0a78fE7fBE7236c19925f62C442bA'
+    chain-24:
+      type: evm
+      engineUri: http://rev-evm-24:8551/
+      engineJwtSecret: 10b45e8907ab12dd750f688733e73cf433afadfd2f270e5b75a6b8fff22dd352
+      minerAddress: '0xd42d71cdc2A0a78fE7fBE7236c19925f62C442bA'

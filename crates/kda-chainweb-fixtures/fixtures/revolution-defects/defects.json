@@ -1,0 +1,29 @@
+{
+ "developmentBoundedBelowTheFork": {
+  "started": false,
+  "exit": "the node exited: chainweb-node: applyCmdInBlock.unsafeApplyCmdInBlock: Genesis failed; Command {_cmdPayload = Payload {_pPayload = Exec (ExecMsg {_pmCode = ParsedCode {_pcCode = \"\\n(module coin GOVERNANCE\\n\\n  @doc \\\"'coin' represents the Kadena Coin Contract. This contract provides both the \\\\\\n  \\\\buy/redeem gas support in the form of 'fund-tx', as well as transfer,       \\\\\\n  \\\\credit, debit, coinbase, account creation and query, as well as SPV burn    \\\\\\n  \\\\create. To access the coin contract, you may use its fully-qualified name,  \\\\\\n  \\\\or issue the '(use coin)' command in the body of a module declar"
+ },
+ "recapDevelopment": {
+  "started": false,
+  "exit": "the node exited: chainweb-node: genesis block invalid: BlockInvalidDueToOutputMismatch {\"ctx\":{\"chainId\":0,\"minerReward\":\"0\",\"parentCreationTime\":1563388117613832,\"parentForkNumber\":0,\"parentHash\":\"hkY3tAJOaRSSTG5DUYBEMRjNlZr2jEyA_8d0_NJ76ow\",\"parentHeight\":0},\"actual\":{\"transactions\":[[\"eyJoYXNoIjoiNDhUMExqQW5TRnBGV3h2dmFQVi1fNkUtQ2pEQVBoV1lVRldidnlmMmxGcyIsInNpZ3MiOltdLCJjbWQiOiJ7XCJuZXR3b3JrSWRcIjpudWxsLFwicGF5bG9hZFwiOntcImV4ZWNcIjp7XCJkYXRhXCI6bnVsbCxcImNvZGVcIjpcIihpbnRlcmZhY2UgZnVuZ2libGUtdjFcXG5cXG4gIFxcXCIgU3RhbmRhcmQgZm9yIGZ1bmdpYmxlIGNvaW5zIGFuZCB0b2tlbnMgYXMgc3BlY2lmaWVkIGluIEtJUC0wMDAyLiBcXFwiXFxu"
+ },
+ "solvedWithoutHashedAdjacentRecord": {
+  "version": "mainnet01",
+  "solvedStatuses": [],
+  "submissions": 0,
+  "refusals": {
+   "500 Something went wrong": 30
+  },
+  "cutMoved": false,
+  "orphanedLogLines": 0,
+  "sample": null,
+  "workErrors": []
+ },
+ "evmDevelopmentWithPact": {
+  "exited": true,
+  "error": [
+   "chainweb-node: fork cannot be at genesis",
+   "error, called at src/Chainweb/Version/Guards.hs:121:32 in chainweb-3.2.1-inplace:Chainweb.Version.Guards"
+  ]
+ }
+}

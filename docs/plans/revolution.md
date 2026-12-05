@@ -1,6 +1,6 @@
 # Chainweb Revolution in kadena-rs: design and differential verification
 
-Research date 2026-12-05. Design only; nothing in kadena-rs is changed by this document.
+Research date 2026-12-05. Implementation status and the results of checking the design against the running reference are in section 13.
 
 ## 0. Pins, conventions, sources
 
@@ -812,14 +812,22 @@ kadena-reth is a thin layer on reth, and reth is Rust. kadena-rs can therefore r
 
 ### 8.2 M0: confirm the inferred upstream behaviour first
 
-Several findings come from reading code. Each is settled against the running reference before kadena-rs decides whether to reproduce it:
+Several findings come from reading code. Each is settled against the running reference before kadena-rs decides whether to reproduce it (results of the 2026-12-06 runs, `kda-chainweb-fixtures/revolution/record.py`; section 13 has the defects found on the way):
 
 - `/mining/solved` on a version where HashedAdjacentRecord is off. Run recap-development below height 40, or development with the fork bounded by `--fork-upper-bound chainweb228Pact`. Expected: every solution is logged "orphaned" and the cut does not advance.
+  - Not reachable at runtime on the pinned image, so neither confirmed nor refuted; the code reading stands. development bounded at `chainweb228Pact` exits at genesis (`applyCmdInBlock.unsafeApplyCmdInBlock: Genesis failed` on the coin module), recap-development exits at genesis (`genesis block invalid: BlockInvalidDueToOutputMismatch`), and an isolated mainnet01 node answers every `GET mining/work` with 500, because the Pact provider builds blocks only where Pact 5 is active (evm:src/Chainweb/Pact/PactService.hs:646-649). kadena-rs keeps decoding the whole header where the fork is off, so the question does not arise there.
 - The Pact `POST payload/batch` collision on both APIs: which body shape gets 400.
+  - Confirmed as inferred (`fixtures/development/batches.json`). Service API: the new body `[{"height","hash"}]` gets 400 `Error in $: parsing MerkleLogHash failed, expected String, but encountered Object`, the 3.2.1 body is answered. P2P API: the new body is answered (JSON and octet-stream), the 3.2.1 body gets 400 `Error in $: parsing [] failed, expected Array, but encountered Object`.
 - The development, evm-development Pact and evm-development Minimal genesis pins: the genesis headers the reference serves on `/chain/<c>/header?minheight=0&maxheight=0`, and what it answers for `height/0/payload/<pinned hash>`.
+  - development: confirmed. The genesis headers commit to the stale `QzxV`/`66JS` pins; the payloads are stored and served only under the hashes the node runs (`1I4C`/`jrfV`), on both APIs and both payload routes; the pinned hashes answer 404 `{"key":"<pin>","reason":"key not found"}`.
+  - evm-development Pact: the node cannot run them at all (section 13, defect R1).
+  - evm-development Minimal: confirmed. Genesis headers commit to the pins computed with version code 0x0a; the provider stores each genesis payload under its 0x0b hash (chain 25 `vRp1MoYsk84VgFC9sCx0LfvcMYO5UfP_cUC5MrpAqwQ`) and serves it there; the pinned hash answers 404 (`fixtures/evm-development/payloads.json`, `minimal-genesis.json`).
 - The Pact provider's `EncodedPayloadData` bytes inside a published cut (the `payloads` map of a `PUT cut` from a mining reference node).
+  - Not recorded: a capturing peer could not complete chainweb-node's TLS handshake. The encoding stays from code reading (CutHashes.hs:253) until a kadena-rs node receives one in M4's live check.
 - Whether `/pact/*` is served with the sandbox config (it configures Pact on 0-19).
+  - Confirmed for what can run: on development every chain serves `/pact/api/v1/*`; on evm-development with no Pact provider configured, `/pact/*` is a 404 with no body on every chain (`fixtures/evm-development/service.json`). The sandbox config itself cannot run (R1).
 - reth's head after an FCU to an ancestor without attributes, and the effect on `eth_getBlockByNumber("latest")`.
+  - Confirmed: kadena-reth answers `VALID` with `latestValidHash` the ancestor and `payloadId` null, and `latest` stays at the old head (block 2 after a forkchoice update to block 1; `fixtures/evm-development/reth-rewind.json`). The blocks were built through the Engine API by the recorder, since the provider builds none (R2).
 
 ### 8.3 The harness
 
@@ -1017,3 +1025,21 @@ research notes; what was decided:
   - `pactQueueSize`, `moduleCacheLimit` and `onlySyncPact` were dropped, not moved. `syncPactChains` became `syncChains`, which is never read.
 - #52 adds a `minimal` type, drops `default`, defaults to empty, and replaces entries rather than merging them. `*` beats `0-19`. Its "new" keys (`initialBlockHeightLimit`, `readOnlyReplay`, `reorgLimit`, `payloadBatchLimit`) already exist at bad4d1ae.
 - #53 also byte-reverses `powHash` in `/header/updates`.
+
+## 13. Status
+
+### 13.1 Milestones
+
+- M0, reference stack and fixtures: done (2026-12-06).
+  - `kda-chainweb-fixtures/revolution/` runs the pinned images (`compose.yaml` for evm-development; single containers for development, mainnet01 and recap-development) and records them with `record.py`; `just revolution-record` re-records, `just revolution-live` records into a scratch directory and replays the tests against it. Provenance in `kda-chainweb-fixtures/README.md`.
+  - Recorded: `evm-development/` (171 headers on 98 chains of which 73 mined, 74 work bodies, a 74-event update stream, every payload on both APIs in both encodings, batches, Minimal genesis, service and P2P answers, EVM genesis blocks, the reth rewind), `development/` (branch development network, 107 mined blocks on 20 chains to heights 4-6, hashed work on degree 3), `revolution-defects/defects.json`, and `development-3.2.1/` from the 3.2.1 devnet at 127.0.0.1:18490.
+  - What the reference cannot give: Pact or EVM blocks on evm-development (R1, R2), a cut published with payloads (8.2), recap-development across height 40 (it does not start, 8.2).
+
+### 13.2 Defects found running the reference
+
+Beyond the inferred ones of 8.2 and 3.9, confirmed on the pinned images:
+
+- R1. evm-development and evm-testnet cannot run a Pact chain. Every fork is at genesis (EvmDevelopment.hs:57, EvmTestnet.hs:58), MigratePlatformShare included, and its guard `checkFork atNotGenesis` errors on `ForkAtGenesis` (Guards.hs:120-122, :337). The node exits at the Pact genesis with `fork cannot be at genesis` (`defects.json`, `evmDevelopmentWithPact`). Unfixed on #55, #57, #52. kadena-rs keeps the table verbatim (D2) and does not reproduce the exit (M2).
+- R2. The EVM provider cannot decode kadena-reth efd0465's `engine_getPayloadV4` answer: the payload listener fails with `DecodeException "Error in $: key \"error\" not found"` on a well-formed result (logged with the body in the node's output), restarts, and never publishes a payload, so the EVM chains never get past genesis. The decoder that fails sits behind the JSON-RPC `result`/`error` alternative, which hides it; not narrowed further (M6).
+- R3. A cut's 98 chains, and `/info`'s, are listed in the order of a `HashMap` whose `ChainId` hashes as its bare `Word32` (`deriving newtype Hashable`, evm:src/Chainweb/ChainId.hs:129), not 3.2.1's generic `Hashable` (`deriving anyclass`): `0, 32, 64, 96, 1, 33, ...`. The branch writes every version's cuts this way, so the order of mainnet's cut JSON changes with it; kadena-rs follows it only on the evm-* versions until the reference switches (D1).
+- R4. development bounded below HashedAdjacentRecord with `--fork-upper-bound` and recap-development both exit at genesis (8.2); development's fork bound is therefore unusable for testing earlier forks.

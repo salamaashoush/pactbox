@@ -1,0 +1,20 @@
+chainweb:
+  chainwebVersion: development
+  serviceApi:
+    interface: '*'
+    port: 1848
+    headerStream: true
+  p2p:
+    peer:
+      hostaddress:
+        port: 1789
+    ignoreBootstrapNodes: true
+    private: true
+  mining:
+    coordination:
+      enabled: true
+logging:
+  logger:
+    log_level: info
+  telemetryBackend:
+    enabled: false

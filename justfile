@@ -68,6 +68,31 @@ fix:
 test *args:
   cargo test --workspace {{args}}
 
+revolution := "crates/kda-chainweb-fixtures/revolution"
+
+# Re-records the Chainweb Revolution fixtures from the pinned chainweb-node
+# and kadena-reth images (`kda-chainweb-fixtures/README.md`), and from a
+# running chainweb-node 3.2.1 development node at `devnet`. Needs Docker.
+revolution-record devnet="http://127.0.0.1:18490":
+  python3 {{revolution}}/record.py evm-development
+  python3 {{revolution}}/record.py development
+  python3 {{revolution}}/record.py defects
+  python3 {{revolution}}/record.py devnet-3.2.1 --url {{devnet}}
+
+# The Chainweb Revolution live checks: the pinned images and the 3.2.1
+# node at `devnet` recorded into a scratch directory, then the replay
+# tests run against that recording rather than the committed one. Needs
+# Docker.
+revolution-live devnet="http://127.0.0.1:18490":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  out=$(mktemp -d)
+  trap 'rm -rf "$out"' EXIT
+  python3 {{revolution}}/record.py evm-development --out "$out"
+  python3 {{revolution}}/record.py development --out "$out"
+  python3 {{revolution}}/record.py devnet-3.2.1 --url {{devnet}} --out "$out"
+  KDA_CHAINWEB_FIXTURES="$out" cargo test --locked -p kda-chainweb-fixtures --test revolution
+
 corpus := env_var_or_default("PACT_CORPUS", justfile_directory() / "../kadena-refs/pact-corpus")
 
 # Differential tests against the reference pact binary.

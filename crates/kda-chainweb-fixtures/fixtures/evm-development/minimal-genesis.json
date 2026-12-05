@@ -1,0 +1,89 @@
+{
+ "source": {
+  "recorded": 1796512880,
+  "images": {
+   "chainweb-node": {
+    "image": "ghcr.io/kda-community/chainweb-node:sha-bad4d1a-frozen@sha256:72af17c7c42c84ac0c5033a6fd49e62050f8fb2c305568f85db136121574168d",
+    "revision": "bad4d1ae6289243048d5707739f2f1e4416eddf9"
+   },
+   "kadena-reth": {
+    "image": "ghcr.io/kadena-io/kadena-reth:sha-efd0465@sha256:c905e645064b50f2d3c92275ba54a1d2a2823a4159cd3a18ec8ad392b9969b73",
+    "revision": "efd0465996742b51337f173acfa1db8bfa939a9e"
+   }
+  }
+ },
+ "genesis": [
+  {
+   "name": "minimal genesis 25 service stored",
+   "method": "GET",
+   "path": "/chainweb/0.0/evm-development/chain/25/height/0/payload/vRp1MoYsk84VgFC9sCx0LfvcMYO5UfP_cUC5MrpAqwQ",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "CwAAABkAAAAAAAAAAAAAAAAAAAAAAAAAGQAAAAAA",
+   "chain": 25,
+   "encoded": "CwAAABkAAAAAAAAAAAAAAAAAAAAAAAAAGQAAAAAA",
+   "storedHash": "vRp1MoYsk84VgFC9sCx0LfvcMYO5UfP_cUC5MrpAqwQ"
+  },
+  {
+   "name": "minimal genesis 25 p2p stored",
+   "method": "GET",
+   "path": "/chainweb/0.0/evm-development/chain/25/height/0/payload/vRp1MoYsk84VgFC9sCx0LfvcMYO5UfP_cUC5MrpAqwQ",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "CwAAABkAAAAAAAAAAAAAAAAAAAAAAAAAGQAAAAAA",
+   "chain": 25,
+   "encoded": "CwAAABkAAAAAAAAAAAAAAAAAAAAAAAAAGQAAAAAA",
+   "storedHash": "vRp1MoYsk84VgFC9sCx0LfvcMYO5UfP_cUC5MrpAqwQ"
+  },
+  {
+   "name": "minimal genesis 61 service stored",
+   "method": "GET",
+   "path": "/chainweb/0.0/evm-development/chain/61/height/0/payload/SUsem8haTxa7a2OEr2i8aMkCBtGpP335-aWtMs1vl4o",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "CwAAAD0AAAAAAAAAAAAAAAAAAAAAAAAAPQAAAAAA",
+   "chain": 61,
+   "encoded": "CwAAAD0AAAAAAAAAAAAAAAAAAAAAAAAAPQAAAAAA",
+   "storedHash": "SUsem8haTxa7a2OEr2i8aMkCBtGpP335-aWtMs1vl4o"
+  },
+  {
+   "name": "minimal genesis 61 p2p stored",
+   "method": "GET",
+   "path": "/chainweb/0.0/evm-development/chain/61/height/0/payload/SUsem8haTxa7a2OEr2i8aMkCBtGpP335-aWtMs1vl4o",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "CwAAAD0AAAAAAAAAAAAAAAAAAAAAAAAAPQAAAAAA",
+   "chain": 61,
+   "encoded": "CwAAAD0AAAAAAAAAAAAAAAAAAAAAAAAAPQAAAAAA",
+   "storedHash": "SUsem8haTxa7a2OEr2i8aMkCBtGpP335-aWtMs1vl4o"
+  },
+  {
+   "name": "minimal genesis 97 service stored",
+   "method": "GET",
+   "path": "/chainweb/0.0/evm-development/chain/97/height/0/payload/NEmbn3Wq5-b--DsWlxWAgN85TB4T40lIEJYUwD1dQdg",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "CwAAAGEAAAAAAAAAAAAAAAAAAAAAAAAAYQAAAAAA",
+   "chain": 97,
+   "encoded": "CwAAAGEAAAAAAAAAAAAAAAAAAAAAAAAAYQAAAAAA",
+   "storedHash": "NEmbn3Wq5-b--DsWlxWAgN85TB4T40lIEJYUwD1dQdg"
+  },
+  {
+   "name": "minimal genesis 97 p2p stored",
+   "method": "GET",
+   "path": "/chainweb/0.0/evm-development/chain/97/height/0/payload/NEmbn3Wq5-b--DsWlxWAgN85TB4T40lIEJYUwD1dQdg",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "CwAAAGEAAAAAAAAAAAAAAAAAAAAAAAAAYQAAAAAA",
+   "chain": 97,
+   "encoded": "CwAAAGEAAAAAAAAAAAAAAAAAAAAAAAAAYQAAAAAA",
+   "storedHash": "NEmbn3Wq5-b--DsWlxWAgN85TB4T40lIEJYUwD1dQdg"
+  }
+ ]
+}

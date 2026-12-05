@@ -260,6 +260,15 @@ runs, then the post-quantum fork and, as it nears merge, Chainweb
 Revolution. The todo template and the playground now run against Haskell
 chainweb-node 3.2.1 as well as our own devnet.
 
+## Chainweb Revolution (2026-12-06)
+
+`revolution.md` designs Chainweb Revolution support against chainweb-node
+evm/main `bad4d1ae` and kadena-reth `efd0465`, with the user's decisions
+in its section 11; section 13 tracks the milestones and the reference's
+defects found running it. M0 to M5 are the additive part (milestones
+done are listed there); the replacing changes (M10) wait for an upstream
+release.
+
 ## Remaining (external / operator-gated)
 
 1. Mainnet shadow mode against a Haskell node from a real snapshot (~600 GB state; your decision) and a live soak on `testnet06` as a real peer.

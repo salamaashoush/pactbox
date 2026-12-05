@@ -216,3 +216,61 @@ that node:
   `1 0`, its outputs as the node computed and stored them.
 - `poll.json`: the node's `/poll` answer for the command's request key,
   its first run.
+
+## Chainweb Revolution
+
+`revolution/` brings up the Revolution branch of chainweb-node and records
+it: `record.py` runs the images below in Docker (the chainweb-node one is
+amd64 only and runs under emulation), mines the network through its own
+mining API (the development networks take any nonce, so each work body
+goes back unchanged), and writes what the node serves. `compose.yaml` is
+the `evm-development` network; `chain-specs/` are its five EVM chains'
+genesis files, from kadena-evm-sandbox's branch
+`evm/lars/update-development-version` at `66b5383`, the only one whose
+genesis matches the pinned node (both BSD-3-Clause, Kadena LLC);
+`config/` holds the node configurations and the JWT secret the EVM
+chains share. `just revolution-record` re-records everything here;
+`just revolution-live` records into a scratch directory and replays the
+same tests against it (`KDA_CHAINWEB_FIXTURES`). Recorded on 2026-12-06
+from:
+
+- `ghcr.io/kda-community/chainweb-node:sha-bad4d1a-frozen@sha256:72af17c7c42c84ac0c5033a6fd49e62050f8fb2c305568f85db136121574168d`,
+  revision `bad4d1ae6289243048d5707739f2f1e4416eddf9` (evm/main), GHC
+  9.10.3, ubuntu-22.04;
+- `ghcr.io/kadena-io/kadena-reth:sha-efd0465@sha256:c905e645064b50f2d3c92275ba54a1d2a2823a4159cd3a18ec8ad392b9969b73`,
+  revision `efd0465996742b51337f173acfa1db8bfa939a9e`.
+
+Each file carries the images and the time it was recorded.
+
+- `evm-development/`, by `record.py evm-development`: the 98-chain
+  network of degree four with its EVM chains on kadena-reth and its Pact
+  chains unconfigured, since the pinned node cannot run them (it exits at
+  their genesis with `fork cannot be at genesis`). Mining stops a block or
+  two above genesis, where every chain waits for a Pact neighbour; the
+  EVM chains stay at genesis, because the node cannot decode kadena-reth's
+  `engine_getPayloadV4` answer. `headers.json` holds every chain's
+  headers, `header-updates.txt` the update stream from before the first
+  block (its `powHash` hashes the 286-byte work with the adjacent record
+  hashed), `work.json` every `GET mining/work` answer, `payloads.json` each
+  block's payload by `height/<h>/payload/<hash>` on both APIs, JSON and
+  binary, `batches.json` `payload/batch` on a Pact, an EVM and a Minimal
+  chain with both body shapes, `minimal-genesis.json` the Minimal genesis
+  payloads under the hashes the provider stores them by, `service.json`
+  `/info`, `/cut`, the object-encoded headers, the SPV event route and
+  routes the branch removed, `eth.json` each EVM chain's blocks as
+  kadena-reth serves them, and `reth-rewind.json` two blocks built on
+  kadena-reth through the Engine API as the EVM provider builds them, then
+  a forkchoice update back to the first without payload attributes.
+- `development/`, by `record.py development`: the branch's development
+  network (twenty Pact chains, `hashedAdjacentRecord` from genesis on a
+  graph of degree three), mined to heights 4 to 6, recorded as above;
+  `service.json` asks for the genesis payloads by the hashes the version
+  pins and by those of the payloads the node runs.
+- `revolution-defects/defects.json`, by `record.py defects`: what the
+  node does where the design document (`docs/plans/revolution.md`, 8.2)
+  inferred a defect from the code.
+- `development-3.2.1/`, by `record.py devnet-3.2.1 --url <node>`: a
+  chainweb-node 3.2.1 development node (the `cw-node:3.2.1` image above)
+  that has been mining for a while: every chain's genesis header, six
+  heights of headers below its cut, 40 update stream events and the
+  headers they name, `/info` and `/cut`.

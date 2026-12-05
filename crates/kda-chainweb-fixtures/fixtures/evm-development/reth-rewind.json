@@ -1,0 +1,170 @@
+{
+ "source": {
+  "recorded": 1796512880,
+  "images": {
+   "chainweb-node": {
+    "image": "ghcr.io/kda-community/chainweb-node:sha-bad4d1a-frozen@sha256:72af17c7c42c84ac0c5033a6fd49e62050f8fb2c305568f85db136121574168d",
+    "revision": "bad4d1ae6289243048d5707739f2f1e4416eddf9"
+   },
+   "kadena-reth": {
+    "image": "ghcr.io/kadena-io/kadena-reth:sha-efd0465@sha256:c905e645064b50f2d3c92275ba54a1d2a2823a4159cd3a18ec8ad392b9969b73",
+    "revision": "efd0465996742b51337f173acfa1db8bfa939a9e"
+   }
+  }
+ },
+ "rewind": {
+  "built": [
+   {
+    "getPayloadV4": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "executionPayload": {
+       "parentHash": "0x1b7b165d89796d273289440c18fed57aa3060bbf61cd4323eb3ea1124ab9e5ea",
+       "feeRecipient": "0xd42d71cdc2a0a78fe7fbe7236c19925f62c442ba",
+       "stateRoot": "0x60ad43ce4ef3a32f7142c6d7bd8bb00745dd6009b5d67a54d28ac257e2fcaeb4",
+       "receiptsRoot": "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421",
+       "logsBloom": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+       "prevRandao": "0x0000000000000000000000000000000000000000000000000000000000000000",
+       "blockNumber": "0x1",
+       "gasLimit": "0x1c9c380",
+       "gasUsed": "0x0",
+       "timestamp": "0x684c5d2b",
+       "extraData": "0x",
+       "baseFeePerGas": "0x342770c0",
+       "blockHash": "0x1a266104b826cc07625cddcf2ece8df93803aa28486dfefa3956e0eb42370e56",
+       "transactions": [],
+       "withdrawals": [
+        {
+         "index": "0x1",
+         "validatorIndex": "0x0",
+         "address": "0xd42d71cdc2a0a78fe7fbe7236c19925f62c442ba",
+         "amount": "0xe042fd0"
+        }
+       ],
+       "blobGasUsed": "0x0",
+       "excessBlobGas": "0x0"
+      },
+      "blockValue": "0x0",
+      "blobsBundle": {
+       "commitments": [],
+       "proofs": [],
+       "blobs": []
+      },
+      "shouldOverrideBuilder": false,
+      "executionRequests": []
+     }
+    },
+    "newPayloadV4": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "status": "VALID",
+      "latestValidHash": "0x1a266104b826cc07625cddcf2ece8df93803aa28486dfefa3956e0eb42370e56",
+      "validationError": null
+     }
+    },
+    "forkchoice": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "payloadStatus": {
+       "status": "VALID",
+       "latestValidHash": "0x1a266104b826cc07625cddcf2ece8df93803aa28486dfefa3956e0eb42370e56",
+       "validationError": null
+      },
+      "payloadId": null
+     }
+    }
+   },
+   {
+    "getPayloadV4": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "executionPayload": {
+       "parentHash": "0x1a266104b826cc07625cddcf2ece8df93803aa28486dfefa3956e0eb42370e56",
+       "feeRecipient": "0xd42d71cdc2a0a78fe7fbe7236c19925f62c442ba",
+       "stateRoot": "0x982092ab2232d6afda5698dc1f50800b184d221b4d0974cb061d718ca6d14bd8",
+       "receiptsRoot": "0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421",
+       "logsBloom": "0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+       "prevRandao": "0x0000000000000000000000000000000000000000000000000000000000000000",
+       "blockNumber": "0x2",
+       "gasLimit": "0x1c9c380",
+       "gasUsed": "0x0",
+       "timestamp": "0x684c5d2c",
+       "extraData": "0x",
+       "baseFeePerGas": "0x2da282a8",
+       "blockHash": "0x7095c6ca635f307b81251e808fe3b362f0b52ba4f925411b12c057330d2834c9",
+       "transactions": [],
+       "withdrawals": [
+        {
+         "index": "0x2",
+         "validatorIndex": "0x0",
+         "address": "0xd42d71cdc2a0a78fe7fbe7236c19925f62c442ba",
+         "amount": "0xe042fd0"
+        }
+       ],
+       "blobGasUsed": "0x0",
+       "excessBlobGas": "0x0"
+      },
+      "blockValue": "0x0",
+      "blobsBundle": {
+       "commitments": [],
+       "proofs": [],
+       "blobs": []
+      },
+      "shouldOverrideBuilder": false,
+      "executionRequests": []
+     }
+    },
+    "newPayloadV4": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "status": "VALID",
+      "latestValidHash": "0x7095c6ca635f307b81251e808fe3b362f0b52ba4f925411b12c057330d2834c9",
+      "validationError": null
+     }
+    },
+    "forkchoice": {
+     "jsonrpc": "2.0",
+     "id": 1,
+     "result": {
+      "payloadStatus": {
+       "status": "VALID",
+       "latestValidHash": "0x7095c6ca635f307b81251e808fe3b362f0b52ba4f925411b12c057330d2834c9",
+       "validationError": null
+      },
+      "payloadId": null
+     }
+    }
+   }
+  ],
+  "before": {
+   "number": "0x2",
+   "hash": "0x7095c6ca635f307b81251e808fe3b362f0b52ba4f925411b12c057330d2834c9"
+  },
+  "forkchoice": {
+   "headBlockHash": "0x1a266104b826cc07625cddcf2ece8df93803aa28486dfefa3956e0eb42370e56",
+   "safeBlockHash": "0x1a266104b826cc07625cddcf2ece8df93803aa28486dfefa3956e0eb42370e56",
+   "finalizedBlockHash": "0x1a266104b826cc07625cddcf2ece8df93803aa28486dfefa3956e0eb42370e56"
+  },
+  "answer": {
+   "jsonrpc": "2.0",
+   "id": 1,
+   "result": {
+    "payloadStatus": {
+     "status": "VALID",
+     "latestValidHash": "0x1a266104b826cc07625cddcf2ece8df93803aa28486dfefa3956e0eb42370e56",
+     "validationError": null
+    },
+    "payloadId": null
+   }
+  },
+  "after": {
+   "number": "0x2",
+   "hash": "0x7095c6ca635f307b81251e808fe3b362f0b52ba4f925411b12c057330d2834c9"
+  }
+ }
+}

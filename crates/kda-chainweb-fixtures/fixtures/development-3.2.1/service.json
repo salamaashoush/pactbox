@@ -1,0 +1,25 @@
+{
+ "source": {
+  "recorded": 1796512891,
+  "node": "chainweb-node 3.2.1",
+  "url": "http://127.0.0.1:18490"
+ },
+ "service": [
+  {
+   "name": "info",
+   "method": "GET",
+   "path": "/info",
+   "status": 200,
+   "responseType": "application/json;charset=utf-8",
+   "response": "{\"nodeApiVersion\":\"0.0\",\"nodeBlockDelay\":30000000,\"nodeChains\":[\"16\",\"9\",\"0\",\"6\",\"4\",\"1\",\"2\",\"18\",\"14\",\"10\",\"3\",\"12\",\"5\",\"17\",\"11\",\"8\",\"7\",\"15\",\"13\",\"19\"],\"nodeGenesisHeights\":[[\"16\",0],[\"9\",0],[\"0\",0],[\"6\",0],[\"4\",0],[\"1\",0],[\"2\",0],[\"18\",0],[\"14\",0],[\"10\",0],[\"3\",0],[\"12\",0],[\"5\",0],[\"17\",0],[\"11\",0],[\"8\",0],[\"7\",0],[\"15\",0],[\"13\",0],[\"19\",0]],\"nodeGraphHistory\":[[0,[[16,[1,17,15]],[9,[6,4,7]],[0,[10,5,15]],[6,[9,1,8]],[4,[9,14,19]],[1,[16,6,11]],[2,[12,17,7]],[18,[3,17,19]],[14,[4,15,13]],[10,[0,11,19]],[3,[18,8,13]],[12,[2,11,13]],[5,[0,8,7]],[17,[16,2,18]],[11,[1,10,12]],[8,[6,3,5]],[7,[9,2,5]],[15,[16,0,14]],[13,[14,3,12]],[19,[4,18,10]]]]],\"nodeHistoricalChains\":[[0,[[16,[1,17,15]],[9,[6,4,7]],[0,[10,5,15]],[6,[9,1,8]],[4,[9,14,19]],[1,[16,6,11]],[2,[12,17,7]],[18,[3,17,19]],[14,[4,15,13]],[10,[0,11,19]],[3,[18,8,13]],[12,[2,11,13]],[5,[0,8,7]],[17,[16,2,18]],[11,[1,10,12]],[8,[6,3,5]],[7,[9,2,5]],[15,[16,0,14]],[13,[14,3,12]],[19,[4,18,10]]]]],\"nodeLatestBehaviorHeight\":1,\"nodeNumberOfChains\":20,\"nodePackageVersion\":\"3.2.1\",\"nodeVersion\":\"development\"}"
+  },
+  {
+   "name": "cut",
+   "method": "GET",
+   "path": "/chainweb/0.0/development/cut",
+   "status": 200,
+   "responseType": "application/json;charset=utf-8",
+   "response": "{\"hashes\":{\"16\":{\"height\":2959,\"hash\":\"Irn6mjDF0Jb-o1JCjDQezaC8v22ojMoIwDiUnJk3M60\"},\"9\":{\"height\":2960,\"hash\":\"ldTJcJgleVQVNN34QgvfMfm3Jz75h7n8Q70motyCD04\"},\"0\":{\"height\":2960,\"hash\":\"meXcim2P1WPdDbBUkPZSygPYmn2ftGhGEaJMFDRUgs4\"},\"6\":{\"height\":2959,\"hash\":\"d73cVw6SPsOCLDmzbjqFO61kTRKVQ_ZL8MavnDFNgkA\"},\"4\":{\"height\":2960,\"hash\":\"QQA3NR0GuxWHWVVk4UrOQQRIoFYBeRB7Pg5M5A0sKx8\"},\"1\":{\"height\":2959,\"hash\":\"NedlDOrvWBQ4BnbAIfzgfxGudT6EX7ePiSSTqcmRwzo\"},\"2\":{\"height\":2958,\"hash\":\"X2UIcMp2L827Rzo2-_Ek_UXVhQz7-QVcDyVgwFrJte0\"},\"18\":{\"height\":2959,\"hash\":\"q46Y3xXldraEVnxnFEQqHNNzHfqX_CMHL3SjFrKM0t0\"},\"14\":{\"height\":2960,\"hash\":\"OIqXnbVSnDoZT_UxTaTgfip92j4n5pPIVvjjyGOBXME\"},\"10\":{\"height\":2960,\"hash\":\"VA9RZKdNoEQCr-mnU3kKfR0GODi_g3i2FYy9SRIAikg\"},\"3\":{\"height\":2960,\"hash\":\"2pg_Lhr8vebt2vUKF7HxNGbWDKqf2HO-enEZiq9CX9M\"},\"12\":{\"height\":2958,\"hash\":\"YH9vcVShQ1hTgUC-i_dwsr2s_njMlZLzlKAZafN2RDU\"},\"5\":{\"height\":2959,\"hash\":\"5MK4n9g9Oux7kWseTCPWMpBxdQolt-umqFgGgeJCUTo\"},\"17\":{\"height\":2958,\"hash\":\"0zrbEzKmnLgDzIbhW4t5KhvOB3leO4MGS9A9m8O2crM\"},\"11\":{\"height\":2959,\"hash\":\"b7OjF63Gem_gPamCi-Feh0I7UCU1HFV5gXOhtF3sYzI\"},\"8\":{\"height\":2960,\"hash\":\"8tqysFOFc_g5lOhQaGTqWm14XG56KjNquWQ8LY81TaY\"},\"7\":{\"height\":2959,\"hash\":\"MUkyHdSnV4n5j0Go-_xKKWypTDhsj4fH8uXUhB0TxXI\"},\"15\":{\"height\":2960,\"hash\":\"6hj_oTqwikAgwKbrh64b-IXxZgatX3acNkN8aFrAvRo\"},\"13\":{\"height\":2959,\"hash\":\"sTvrZT85dOj5aTQt-M33QvZVPoQwdfaLnwcXXdG_4Uw\"},\"19\":{\"height\":2960,\"hash\":\"iJy6NPn6mZ-_5mWsKkM0GKaerkchQYXcnFSvU2wn9dM\"}},\"origin\":null,\"weight\":\"TcwVjLzxCi7D-eb3g1rp_1Jj3QAAAAAAAAAAAAAAAAA\",\"height\":59186,\"instance\":\"development\",\"id\":\"mI-E-3ga2RCRSIX6BnSngy1UInlCoCR_-DHaNWZCRTY\"}"
+  }
+ ]
+}

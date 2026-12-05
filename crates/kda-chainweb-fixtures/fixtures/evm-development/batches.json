@@ -1,0 +1,199 @@
+{
+ "source": {
+  "recorded": 1796512880,
+  "images": {
+   "chainweb-node": {
+    "image": "ghcr.io/kda-community/chainweb-node:sha-bad4d1a-frozen@sha256:72af17c7c42c84ac0c5033a6fd49e62050f8fb2c305568f85db136121574168d",
+    "revision": "bad4d1ae6289243048d5707739f2f1e4416eddf9"
+   },
+   "kadena-reth": {
+    "image": "ghcr.io/kadena-io/kadena-reth:sha-efd0465@sha256:c905e645064b50f2d3c92275ba54a1d2a2823a4159cd3a18ec8ad392b9969b73",
+    "revision": "efd0465996742b51337f173acfa1db8bfa939a9e"
+   }
+  }
+ },
+ "batches": [
+  {
+   "name": "batch 0 service application/json",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/0/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"QzxVHFZ5go4PYd3QeAZhxP61hsVnICPw4BB9h-T3PDM\"}]",
+   "contentType": "application/json",
+   "accept": "application/json",
+   "status": 404,
+   "response": ""
+  },
+  {
+   "name": "batch 0 service application/octet-stream",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/0/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"QzxVHFZ5go4PYd3QeAZhxP61hsVnICPw4BB9h-T3PDM\"}]",
+   "contentType": "application/json",
+   "accept": "application/octet-stream",
+   "status": 404,
+   "response": ""
+  },
+  {
+   "name": "batch 0 service legacy body",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/0/payload/batch",
+   "body": "{\"heights\": [0], \"hashes\": [\"QzxVHFZ5go4PYd3QeAZhxP61hsVnICPw4BB9h-T3PDM\"]}",
+   "contentType": "application/json",
+   "status": 404,
+   "response": ""
+  },
+  {
+   "name": "batch 0 p2p application/json",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/0/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"QzxVHFZ5go4PYd3QeAZhxP61hsVnICPw4BB9h-T3PDM\"}]",
+   "contentType": "application/json",
+   "accept": "application/json",
+   "status": 404,
+   "response": ""
+  },
+  {
+   "name": "batch 0 p2p application/octet-stream",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/0/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"QzxVHFZ5go4PYd3QeAZhxP61hsVnICPw4BB9h-T3PDM\"}]",
+   "contentType": "application/json",
+   "accept": "application/octet-stream",
+   "status": 404,
+   "response": ""
+  },
+  {
+   "name": "batch 0 p2p legacy body",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/0/payload/batch",
+   "body": "{\"heights\": [0], \"hashes\": [\"QzxVHFZ5go4PYd3QeAZhxP61hsVnICPw4BB9h-T3PDM\"]}",
+   "contentType": "application/json",
+   "status": 404,
+   "response": ""
+  },
+  {
+   "name": "batch 20 service application/json",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/20/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"ylbiSj9QqDiV6uxvruCxKVWIpQ0RryJJWSfAhsoVl34\"}]",
+   "contentType": "application/json",
+   "accept": "application/json",
+   "status": 200,
+   "responseType": "application/json;charset=utf-8",
+   "response": "[{\"header\":{\"parentHash\":\"0x0000000000000000000000000000000000000000000000000000000000000000\",\"sha3Uncles\":\"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347\",\"miner\":\"0x0000000000000000000000000000000000000000\",\"stateRoot\":\"0x50c5986ecb45cb5edc3c0fab6994fdb6b4c7e32bf4d342e260c2b2870624094f\",\"transactionsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"receiptsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"logsBloom\":\"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"difficulty\":\"0x0\",\"number\":\"0x0\",\"gasLimit\":\"0x1c9c380\",\"gasUsed\":\"0x0\",\"timestamp\":\"0x684c5d2a\",\"extraData\":\"0x\",\"mixHash\":\"0x0000000000000000000000000000000000000000000000000000000000000000\",\"nonce\":\"0x0000000000000000\",\"baseFeePerGas\":\"0x3b9aca00\",\"withdrawalsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"blobGasUsed\":\"0x0\",\"excessBlobGas\":\"0x0\",\"parentBeaconBlockRoot\":\"0x0000000000000000000000000000000000000000000000000000000000000000\",\"requestsHash\":\"0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"hash\":\"0x1b7b165d89796d273289440c18fed57aa3060bbf61cd4323eb3ea1124ab9e5ea\"},\"data\":null}]"
+  },
+  {
+   "name": "batch 20 service application/octet-stream",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/20/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"ylbiSj9QqDiV6uxvruCxKVWIpQ0RryJJWSfAhsoVl34\"}]",
+   "contentType": "application/json",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "-QJm-QJjgPkCX6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKAdzE3o3sddequFtWe2zNQa0xJFG5SKdBPwoUL9QNSTR5QAAAAAAAAAAAAAAAAAAAAAAAAAAKBQxZhuy0XLXtw8D6tplP22tMfjK_TTQuJgwrKHBiQJT6BW6B8XG8xVpv-DReaSwPhuW0jgG5lsrcABYi-142O0IaBW6B8XG8xVpv-DReaSwPhuW0jgG5lsrcABYi-142O0IbkBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAgIQBycOAgIRoTF0qgKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAAAAAAAAAAIQ7msoAoFboHxcbzFWm_4NF5pLA-G5bSOAbmWytwAFiL7XjY7QhgICgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACg47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+  },
+  {
+   "name": "batch 20 service legacy body",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/20/payload/batch",
+   "body": "{\"heights\": [0], \"hashes\": [\"ylbiSj9QqDiV6uxvruCxKVWIpQ0RryJJWSfAhsoVl34\"]}",
+   "contentType": "application/json",
+   "status": 400,
+   "response": "Error in $: parsing [] failed, expected Array, but encountered Object"
+  },
+  {
+   "name": "batch 20 p2p application/json",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/20/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"ylbiSj9QqDiV6uxvruCxKVWIpQ0RryJJWSfAhsoVl34\"}]",
+   "contentType": "application/json",
+   "accept": "application/json",
+   "status": 200,
+   "responseType": "application/json;charset=utf-8",
+   "response": "[{\"header\":{\"parentHash\":\"0x0000000000000000000000000000000000000000000000000000000000000000\",\"sha3Uncles\":\"0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347\",\"miner\":\"0x0000000000000000000000000000000000000000\",\"stateRoot\":\"0x50c5986ecb45cb5edc3c0fab6994fdb6b4c7e32bf4d342e260c2b2870624094f\",\"transactionsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"receiptsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"logsBloom\":\"0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"difficulty\":\"0x0\",\"number\":\"0x0\",\"gasLimit\":\"0x1c9c380\",\"gasUsed\":\"0x0\",\"timestamp\":\"0x684c5d2a\",\"extraData\":\"0x\",\"mixHash\":\"0x0000000000000000000000000000000000000000000000000000000000000000\",\"nonce\":\"0x0000000000000000\",\"baseFeePerGas\":\"0x3b9aca00\",\"withdrawalsRoot\":\"0x56e81f171bcc55a6ff8345e692c0f86e5b48e01b996cadc001622fb5e363b421\",\"blobGasUsed\":\"0x0\",\"excessBlobGas\":\"0x0\",\"parentBeaconBlockRoot\":\"0x0000000000000000000000000000000000000000000000000000000000000000\",\"requestsHash\":\"0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"hash\":\"0x1b7b165d89796d273289440c18fed57aa3060bbf61cd4323eb3ea1124ab9e5ea\"},\"data\":null}]"
+  },
+  {
+   "name": "batch 20 p2p application/octet-stream",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/20/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"ylbiSj9QqDiV6uxvruCxKVWIpQ0RryJJWSfAhsoVl34\"}]",
+   "contentType": "application/json",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "-QJm-QJjgPkCX6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKAdzE3o3sddequFtWe2zNQa0xJFG5SKdBPwoUL9QNSTR5QAAAAAAAAAAAAAAAAAAAAAAAAAAKBQxZhuy0XLXtw8D6tplP22tMfjK_TTQuJgwrKHBiQJT6BW6B8XG8xVpv-DReaSwPhuW0jgG5lsrcABYi-142O0IaBW6B8XG8xVpv-DReaSwPhuW0jgG5lsrcABYi-142O0IbkBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAgIQBycOAgIRoTF0qgKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAAAAAAAAAAIQ7msoAoFboHxcbzFWm_4NF5pLA-G5bSOAbmWytwAFiL7XjY7QhgICgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACg47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+  },
+  {
+   "name": "batch 20 p2p legacy body",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/20/payload/batch",
+   "body": "{\"heights\": [0], \"hashes\": [\"ylbiSj9QqDiV6uxvruCxKVWIpQ0RryJJWSfAhsoVl34\"]}",
+   "contentType": "application/json",
+   "status": 400,
+   "response": "Error in $: parsing [] failed, expected Array, but encountered Object"
+  },
+  {
+   "name": "batch 25 service application/json",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/25/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"Gt116uJVwjUEM0f07u_x8-SUFHgGpoH1xf3sfPoe0ZY\"}, {\"height\": 1, \"hash\": \"-f5sG6HkDHjHNvyM3T08jG7Sfzmh9cAw3tU1r31GlvE\"}, {\"height\": 2, \"hash\": \"-685Ga-aBqUL_aSR8-y5Y3XU2yoEuBncZUsZU2Eo99Y\"}]",
+   "contentType": "application/json",
+   "accept": "application/json",
+   "status": 200,
+   "responseType": "application/json;charset=utf-8",
+   "response": "[{\"chainwebVersion\":11,\"chainId\":25,\"blockHeight\":1,\"minerReward\":\"235155408\",\"redeemChain\":0,\"redeemAccount\":\"MHhkNDJkNzFjZGMyQTBhNzhmRTdmQkU3MjM2YzE5OTI1ZjYyQzQ0MmJB\",\"hash\":\"-f5sG6HkDHjHNvyM3T08jG7Sfzmh9cAw3tU1r31GlvE\"},{\"chainwebVersion\":11,\"chainId\":25,\"blockHeight\":2,\"minerReward\":\"235155408\",\"redeemChain\":0,\"redeemAccount\":\"MHhkNDJkNzFjZGMyQTBhNzhmRTdmQkU3MjM2YzE5OTI1ZjYyQzQ0MmJB\",\"hash\":\"-685Ga-aBqUL_aSR8-y5Y3XU2yoEuBncZUsZU2Eo99Y\"}]"
+  },
+  {
+   "name": "batch 25 service application/octet-stream",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/25/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"Gt116uJVwjUEM0f07u_x8-SUFHgGpoH1xf3sfPoe0ZY\"}, {\"height\": 1, \"hash\": \"-f5sG6HkDHjHNvyM3T08jG7Sfzmh9cAw3tU1r31GlvE\"}, {\"height\": 2, \"hash\": \"-685Ga-aBqUL_aSR8-y5Y3XU2yoEuBncZUsZU2Eo99Y\"}]",
+   "contentType": "application/json",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "AgAAAAsAAAAZAAAAAQAAAAAAAADQLwQOAAAAAAAAAAAqADB4ZDQyZDcxY2RjMkEwYTc4ZkU3ZkJFNzIzNmMxOTkyNWY2MkM0NDJiQQsAAAAZAAAAAgAAAAAAAADQLwQOAAAAAAAAAAAqADB4ZDQyZDcxY2RjMkEwYTc4ZkU3ZkJFNzIzNmMxOTkyNWY2MkM0NDJiQQ"
+  },
+  {
+   "name": "batch 25 service legacy body",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/25/payload/batch",
+   "body": "{\"heights\": [0, 1, 2], \"hashes\": [\"Gt116uJVwjUEM0f07u_x8-SUFHgGpoH1xf3sfPoe0ZY\", \"-f5sG6HkDHjHNvyM3T08jG7Sfzmh9cAw3tU1r31GlvE\", \"-685Ga-aBqUL_aSR8-y5Y3XU2yoEuBncZUsZU2Eo99Y\"]}",
+   "contentType": "application/json",
+   "status": 400,
+   "response": "Error in $: parsing [] failed, expected Array, but encountered Object"
+  },
+  {
+   "name": "batch 25 p2p application/json",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/25/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"Gt116uJVwjUEM0f07u_x8-SUFHgGpoH1xf3sfPoe0ZY\"}, {\"height\": 1, \"hash\": \"-f5sG6HkDHjHNvyM3T08jG7Sfzmh9cAw3tU1r31GlvE\"}, {\"height\": 2, \"hash\": \"-685Ga-aBqUL_aSR8-y5Y3XU2yoEuBncZUsZU2Eo99Y\"}]",
+   "contentType": "application/json",
+   "accept": "application/json",
+   "status": 200,
+   "responseType": "application/json;charset=utf-8",
+   "response": "[{\"chainwebVersion\":11,\"chainId\":25,\"blockHeight\":1,\"minerReward\":\"235155408\",\"redeemChain\":0,\"redeemAccount\":\"MHhkNDJkNzFjZGMyQTBhNzhmRTdmQkU3MjM2YzE5OTI1ZjYyQzQ0MmJB\",\"hash\":\"-f5sG6HkDHjHNvyM3T08jG7Sfzmh9cAw3tU1r31GlvE\"},{\"chainwebVersion\":11,\"chainId\":25,\"blockHeight\":2,\"minerReward\":\"235155408\",\"redeemChain\":0,\"redeemAccount\":\"MHhkNDJkNzFjZGMyQTBhNzhmRTdmQkU3MjM2YzE5OTI1ZjYyQzQ0MmJB\",\"hash\":\"-685Ga-aBqUL_aSR8-y5Y3XU2yoEuBncZUsZU2Eo99Y\"}]"
+  },
+  {
+   "name": "batch 25 p2p application/octet-stream",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/25/payload/batch",
+   "body": "[{\"height\": 0, \"hash\": \"Gt116uJVwjUEM0f07u_x8-SUFHgGpoH1xf3sfPoe0ZY\"}, {\"height\": 1, \"hash\": \"-f5sG6HkDHjHNvyM3T08jG7Sfzmh9cAw3tU1r31GlvE\"}, {\"height\": 2, \"hash\": \"-685Ga-aBqUL_aSR8-y5Y3XU2yoEuBncZUsZU2Eo99Y\"}]",
+   "contentType": "application/json",
+   "accept": "application/octet-stream",
+   "status": 200,
+   "responseType": "application/octet-stream",
+   "responseBase64": "AgAAAAsAAAAZAAAAAQAAAAAAAADQLwQOAAAAAAAAAAAqADB4ZDQyZDcxY2RjMkEwYTc4ZkU3ZkJFNzIzNmMxOTkyNWY2MkM0NDJiQQsAAAAZAAAAAgAAAAAAAADQLwQOAAAAAAAAAAAqADB4ZDQyZDcxY2RjMkEwYTc4ZkU3ZkJFNzIzNmMxOTkyNWY2MkM0NDJiQQ"
+  },
+  {
+   "name": "batch 25 p2p legacy body",
+   "method": "POST",
+   "path": "/chainweb/0.0/evm-development/chain/25/payload/batch",
+   "body": "{\"heights\": [0, 1, 2], \"hashes\": [\"Gt116uJVwjUEM0f07u_x8-SUFHgGpoH1xf3sfPoe0ZY\", \"-f5sG6HkDHjHNvyM3T08jG7Sfzmh9cAw3tU1r31GlvE\", \"-685Ga-aBqUL_aSR8-y5Y3XU2yoEuBncZUsZU2Eo99Y\"]}",
+   "contentType": "application/json",
+   "status": 400,
+   "response": "Error in $: parsing [] failed, expected Array, but encountered Object"
+  }
+ ]
+}

@@ -1,0 +1,122 @@
+chainweb:
+  payloadProviders:
+    chain-0:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-1:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-2:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-3:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-4:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-5:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-6:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-7:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-8:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-9:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-10:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-11:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-12:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-13:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-14:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-15:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-16:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-17:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-18:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
+    chain-19:
+      type: pact
+      miner:
+        account: NoMiner
+        predicate: <
+        public-keys: []
