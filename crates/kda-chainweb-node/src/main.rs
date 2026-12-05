@@ -96,7 +96,8 @@ enum Command {
     /// Also drop old payloads, and headers outside the SPV window.
     #[arg(long = "compact-rocksdb")]
     compact_blocks: bool,
-    /// Also drop the transaction index below the payloads kept.
+    /// Also drop the transaction index below the payloads kept and the
+    /// longest TTL, which duplicate detection reads.
     #[arg(long)]
     compact_transaction_index: bool,
     /// Blocks below the lowest head to keep state for, instead of the

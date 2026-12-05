@@ -10,11 +10,13 @@ mod tests {
   use std::convert::Infallible;
   use std::path::PathBuf;
 
+  use kda_chainweb_header::BlockHeader;
   use kda_chainweb_pact::Executor;
-  use kda_chainweb_payload::PayloadWithOutputs;
+  use kda_chainweb_payload::{BlockTransactions, PayloadWithOutputs};
   use kda_chainweb_store::{ForkPruning, Retention, Store, StoreError};
   use kda_chainweb_sync::{BlockSource, SourcedBlock};
   use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
+  use kda_pact_api::Command;
   use kda_pact_db::RowData;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{Network, NetworkConfig, Tx};
@@ -226,7 +228,8 @@ mod tests {
     }
 
     // The block history: payloads of blocks more than `keep` below the
-    // target, and the transaction index below them.
+    // target. The transaction index keeps the TTL window, 5,760 blocks
+    // here, so duplicate detection still finds every command.
     let retention = Retention {
       depth: 2,
       pact: false,
@@ -239,14 +242,85 @@ mod tests {
       .expect("the store")
       .expect("a target");
     let (payloads, _, transactions) = store.compact_blocks(target, &retention).expect("compacted");
-    assert!(payloads > 0 && transactions > 0);
+    assert!(payloads > 0);
+    assert_eq!(transactions, 0);
     let old = store.on_branch(ChainId(0), 1).expect("the store").expect("a block");
     assert!(store.payload(&old.payload_hash()).expect("the store").is_none());
+    let first = net.chain(ChainId(0)).expect("chain 0").block(1).expect("block 1");
+    assert_eq!(located(&store, ChainId(0), &first.transactions), Some(old));
     let kept = store
       .on_branch(ChainId(0), target - 1)
       .expect("the store")
       .expect("a block");
     assert!(store.payload(&kept.payload_hash()).expect("the store").is_some());
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+  }
+
+  /// The first command of `transactions`, where the store finds it.
+  fn located(store: &Store, chain: ChainId, transactions: &BlockTransactions) -> Option<BlockHeader> {
+    let command =
+      Command::from_json(String::from_utf8(transactions.transactions[0].clone()).expect("utf8")).expect("a command");
+    store.locate(chain, &command.hash).expect("the store").map(|(h, _)| h)
+  }
+
+  /// `--compact-transaction-index` keeps the blocks within the longest TTL
+  /// of the target, measured in the version's block delay: a command
+  /// mined there can still be replayed, and duplicate detection must find
+  /// it. Here a block every 16 hours makes the two-day TTL three blocks.
+  #[test]
+  fn the_transaction_index_keeps_the_ttl_window() {
+    let slow = ChainwebVersion {
+      block_delay: 172_800_000_000 / 3,
+      ..version()
+    };
+    let mut net = Network::new(NetworkConfig {
+      version: slow.clone(),
+      ..NetworkConfig::development()
+    })
+    .expect("genesis runs");
+    blocks(&mut net, 9);
+    let dir = temp_dir("ttl-window");
+    let store = Store::open(&dir, slow).expect("a store");
+    start(&store);
+    replay(&store, &net, None);
+    let retention = Retention {
+      depth: 2,
+      pact: false,
+      blocks: false,
+      keep: 1,
+      transaction_index: true,
+    };
+    let target = store
+      .compaction_target(retention.depth)
+      .expect("the store")
+      .expect("a target");
+    let below: usize = net
+      .chains()
+      .iter()
+      .flat_map(kda_pact_network::Chain::blocks)
+      .filter(|b| (1..target - 3).contains(&b.header.height()))
+      .map(|b| b.transactions.transactions.len())
+      .sum();
+    assert!(below > 0);
+    let (_, _, transactions) = store.compact_blocks(target, &retention).expect("compacted");
+    assert_eq!(transactions, below as u64);
+    for chain in [ChainId(0), ChainId(1)] {
+      let blocks = net.chain(chain).expect("chain").blocks();
+      for block in blocks[1..].iter().filter(|b| !b.transactions.transactions.is_empty()) {
+        let found = located(&store, chain, &block.transactions);
+        if block.header.height() < target - 3 {
+          assert_eq!(found, None, "chain {chain} block {}", block.header.height());
+        } else {
+          assert_eq!(
+            found,
+            Some(block.header.clone()),
+            "chain {chain} block {}",
+            block.header.height()
+          );
+        }
+      }
+    }
     drop(store);
     let _ = std::fs::remove_dir_all(dir);
   }

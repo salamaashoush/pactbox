@@ -12,7 +12,11 @@
 //! `RocksDB` part, off by default) drops the payloads of blocks more than
 //! 2,000 blocks below the target and, where the version bounds how far
 //! back SPV proofs reach, the headers below that window. The transaction
-//! index keeps everything unless asked, as `/poll` reads it.
+//! index keeps everything unless asked, as `/poll` reads it, and when asked
+//! still keeps the blocks within a command's longest TTL of the target:
+//! duplicate detection reads that far back, so a node that cut it shorter
+//! (as chainweb-node 3.2.1's tool does, at the 2,000 blocks it keeps)
+//! would accept a command its peers refuse as already on the chain.
 //!
 //! Fork pruning (`Chainweb.Chainweb.PruneChainDatabase`) takes the headers
 //! of stale forks: per chain, the headers three graph diameters below the
@@ -26,6 +30,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, Versions, validate_intrinsic};
+use kda_chainweb_pact::MAX_TTL;
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 use rocksdb::{Direction, IteratorMode, WriteBatch};
@@ -49,8 +54,8 @@ pub struct Retention {
   /// Blocks below the target whose payloads stay: the `compact` tool's
   /// `blockHeightKeepDepth`, 2,000.
   pub keep: u64,
-  /// Whether the transaction index goes below the payloads kept
-  /// (`--compact-transaction-index`).
+  /// Whether the transaction index goes below the payloads kept, and
+  /// below the TTL window (`--compact-transaction-index`).
   pub transaction_index: bool,
 }
 
@@ -120,6 +125,15 @@ impl fmt::Display for ForkPruning {
       Self::Full => "full",
     })
   }
+}
+
+/// The blocks a command stays valid for at most: the longest TTL over
+/// the version's block delay, as chainweb-node's compaction measures it
+/// (`finalHeightToTxIndexHeight`): 5,760 at 30-second blocks.
+fn ttl_blocks(version: &ChainwebVersion) -> u64 {
+  (MAX_TTL.unsigned_abs() * 1_000_000)
+    .checked_div(version.block_delay)
+    .unwrap_or(u64::MAX)
 }
 
 impl Store {
@@ -205,21 +219,22 @@ impl Store {
   /// `retention` says: with `blocks`, payloads of blocks more than `keep`
   /// below it and headers and their branch entries below that by the
   /// version's SPV window where it has one; with `transaction_index`, the
-  /// index below the payloads kept. What went: payloads, headers and
-  /// indexed transactions.
+  /// index below the payloads kept and below the TTL window. What went:
+  /// payloads, headers and indexed transactions.
   ///
   /// # Errors
   ///
   /// `RocksDB` failing.
   pub fn compact_blocks(&self, target: u64, retention: &Retention) -> Result<(u64, u64, u64), StoreError> {
     let keep = target.saturating_sub(retention.keep);
+    let indexed = target.saturating_sub(retention.keep.max(ttl_blocks(&self.version)));
     let top = self.cut()?.into_values().max_by_key(BlockHeader::height);
     let window = top.and_then(|h| *self.version.spv_proof_root_valid_window.at(h.height(), h.fork_number()));
     let mut batch = WriteBatch::default();
 
     if !retention.blocks {
       let transactions = if retention.transaction_index {
-        self.stage_drop_transactions_below(&mut batch, keep)?
+        self.stage_drop_transactions_below(&mut batch, indexed)?
       } else {
         0
       };
@@ -243,7 +258,7 @@ impl Store {
     if retention.transaction_index {
       // Only count rows not already dropped below `keep - window`.
       let start_from = window.map_or(0, |w| keep.saturating_sub(w));
-      transactions += self.stage_drop_transactions_in_range(&mut batch, start_from, keep)?;
+      transactions += self.stage_drop_transactions_in_range(&mut batch, start_from, indexed)?;
     }
     self.db.write_batch(batch)?;
     if payloads > 0 {

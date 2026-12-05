@@ -187,6 +187,7 @@ kda-chainweb-node compact \
 ```
 
 Pass `--depth N` to control how many blocks below the lowest head remain uncompacted (defaults to the network's safe reorg depth).
+`--compact-transaction-index` keeps the index for the two days a command's TTL can reach (5,760 blocks at 30-second blocks), since duplicate detection reads it; chainweb-node 3.2.1's tool cuts it at 2,000 blocks.
 
 ## 7. Native Indexer
 
