@@ -1,7 +1,6 @@
 import {
   AccountCard,
   ActionMenu,
-  Badge,
   Button,
   EmptyState,
   FileDropZone,
@@ -700,19 +699,9 @@ export function WalletView(props: WalletViewProps) {
                 name={current().name}
                 address={current().account}
                 copyLabel="Copy account"
-                status={
-                  <Badge variant="outline">
-                    {props.networkLabel ?? (current().dev ? "Local dev" : current().open ? "Unlocked" : "Sealed")}
-                  </Badge>
-                }
-                balance={totals().get(current().account) || "0"}
+                balance={chainBalanceOf(current().account) ?? "0"}
                 unit="KDA"
-                detail={
-                  <>
-                    {`Chain ${String(props.chain)}: `}
-                    <Kda value={chainBalanceOf(current().account) ?? "0"} />
-                  </>
-                }
+                detail={`${props.networkLabel === undefined ? "" : `${props.networkLabel} · `}chain ${String(props.chain)}`}
                 actions={
                   props.transfer === undefined && props.fund === undefined && props.explorer === undefined ? undefined : (
                     <>
@@ -745,13 +734,13 @@ export function WalletView(props: WalletViewProps) {
         }
       >
         <Show when={ownRows().length > 0}>
-          <PaneSection title="Wallet keys" count={ownRows().length} bodyPadding="flush" maxBodyHeight="16rem">
+          <PaneSection title="Wallet keys" count={ownRows().length} bodyPadding="flush">
             <For each={ownRows()}>{(r) => renderAccountRow(r)}</For>
           </PaneSection>
         </Show>
 
         <Show when={devRows().length > 0}>
-          <PaneSection title="Dev accounts" count={devRows().length} bodyPadding="flush" maxBodyHeight="20rem">
+          <PaneSection title="Dev accounts" count={devRows().length} bodyPadding="flush">
             <For each={devRows()}>{(r) => renderAccountRow(r)}</For>
           </PaneSection>
         </Show>
