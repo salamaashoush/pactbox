@@ -527,6 +527,7 @@ fn assert_private_vote_circuit_ops(ir: &MoonIr) {
         function,
         function_uniq,
         arguments,
+        span: _,
       } => {
         if function == "transientHash" {
           thash_calls += 1;
@@ -1384,6 +1385,7 @@ fn compiles_cross_contract_modref_calls_with_contracts_table() {
         address,
         address_type: TypeDescriptor::Contract { name, circuits },
         arguments,
+        span: _,
       } if circuit == "transfer"
         && matches!(address.as_ref(), Expression::Var { name: v } if v == "token")
         && name == "token_v1"

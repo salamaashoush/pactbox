@@ -877,6 +877,7 @@ impl<'a> MidnightLowerer<'a> {
       sources: self.sources.into_iter().collect(),
       circuit_spans: self.circuit_spans,
       field_spans: self.field_spans,
+      return_spans: IndexMap::new(),
     };
 
     self
@@ -1055,6 +1056,7 @@ impl<'a> MidnightLowerer<'a> {
         binding_type: bytes32_descriptor(),
       },
       value: Expression::Call {
+        span: None,
         function: "wit_guard_sk".to_owned(),
         function_uniq: None,
         arguments: Vec::new(),
@@ -1130,6 +1132,7 @@ impl<'a> MidnightLowerer<'a> {
     let uniq = self.register_native_mono_with_class("ownPublicKey", "witness", Vec::new(), pk_ty.clone());
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "ownPublicKey".to_owned(),
         function_uniq: Some(uniq),
         arguments: Vec::new(),
@@ -1149,6 +1152,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "keccak256".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![input.expr],
@@ -1168,6 +1172,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "hashToCurve".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![input.expr],
@@ -1187,6 +1192,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "jubjubPointX".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![pt],
@@ -1261,6 +1267,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "ed25519Verify".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![msg.expr, sig.expr, pk.expr],
@@ -1322,6 +1329,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: native_name.to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![msg_hash.expr, sig.expr, pk.expr],
@@ -1341,6 +1349,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "persistentHash".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![input.expr],
@@ -1360,6 +1369,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "transientHash".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![input.expr],
@@ -1391,6 +1401,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "persistentCommit".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![val.expr, opening.expr],
@@ -1417,6 +1428,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "transientCommit".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![val.expr, opening.expr],
@@ -1436,6 +1448,7 @@ impl<'a> MidnightLowerer<'a> {
     );
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: "degradeToTransient".to_owned(),
         function_uniq: Some(uniq),
         arguments: vec![bytes32_expr],
@@ -2760,6 +2773,7 @@ impl<'a> MidnightLowerer<'a> {
           binding_type: bytes32_descriptor(),
         },
         value: Expression::Call {
+          span: None,
           function: null_wit,
           function_uniq: None,
           arguments: Vec::new(),
@@ -2801,6 +2815,7 @@ impl<'a> MidnightLowerer<'a> {
           binding_type: bytes32_descriptor(),
         },
         value: Expression::Call {
+          span: None,
           function: comm_wit,
           function_uniq: None,
           arguments: Vec::new(),
@@ -3172,6 +3187,7 @@ impl<'a> MidnightLowerer<'a> {
             binding_type: arg_type.clone(),
           },
           value: Expression::Call {
+            span: None,
             function: wit_name,
             function_uniq: None,
             arguments: Vec::new(),
@@ -4008,6 +4024,7 @@ impl<'a> MidnightLowerer<'a> {
 
     // 1. Assert the capability predicate helper circuit returns true.
     let cap_call = Expression::Call {
+      span: None,
       function: sig.ir_name,
       function_uniq: None,
       arguments: bound_args.iter().map(|a| a.expr.clone()).collect(),
@@ -4040,6 +4057,7 @@ impl<'a> MidnightLowerer<'a> {
           binding_type: mgr_sig.result_type,
         },
         value: Expression::Call {
+          span: None,
           function: mgr_sig.ir_name,
           function_uniq: None,
           arguments: vec![managed_arg.expr, requested_arg.expr],
@@ -4054,6 +4072,7 @@ impl<'a> MidnightLowerer<'a> {
     let vm_ops = emit_log_vm_ops(&payload_ty, &payload_ref);
     stmts.push(Statement::Expr {
       value: Expression::Emit {
+        span: None,
         event_version: 1,
         event_tag: managed_info.event_tag,
         payload_length,
@@ -4088,6 +4107,7 @@ impl<'a> MidnightLowerer<'a> {
       }
       return TypedExpr {
         expr: Expression::Call {
+          span: None,
           function: sig.ir_name,
           function_uniq: None,
           arguments: lowered_args,
@@ -4144,6 +4164,7 @@ impl<'a> MidnightLowerer<'a> {
         );
         TypedExpr {
           expr: Expression::Call {
+            span: None,
             function: fn_name,
             function_uniq: None,
             arguments: lowered_args,
@@ -4275,6 +4296,7 @@ impl<'a> MidnightLowerer<'a> {
 
     TypedExpr {
       expr: Expression::ContractCall {
+        span: None,
         circuit: circuit_name,
         address: Box::new(Expression::Var { name: binding.ir_name }),
         address_type,
@@ -4316,6 +4338,7 @@ impl<'a> MidnightLowerer<'a> {
     });
     TypedExpr {
       expr: Expression::Call {
+        span: None,
         function: wit_name,
         function_uniq: None,
         arguments: Vec::new(),
@@ -4616,6 +4639,7 @@ impl<'a> MidnightLowerer<'a> {
         binding_type: TypeDescriptor::Field,
       },
       value: Expression::Call {
+        span: None,
         function: "transientHash".to_owned(),
         function_uniq: Some(thash_uniq),
         arguments: vec![Expression::Var { name: pair_var }],
@@ -4649,6 +4673,7 @@ impl<'a> MidnightLowerer<'a> {
         binding_type: path_ty,
       },
       value: Expression::Call {
+        span: None,
         function: path_witness,
         function_uniq: None,
         arguments: vec![leaf_ref.clone()],
@@ -6467,6 +6492,7 @@ impl<'a> MidnightLowerer<'a> {
     let vm_ops = emit_log_vm_ops(&payload_ty, &payload_ref);
     stmts.push(Statement::Expr {
       value: Expression::Emit {
+        span: None,
         event_version: 1,
         event_tag,
         payload_length,

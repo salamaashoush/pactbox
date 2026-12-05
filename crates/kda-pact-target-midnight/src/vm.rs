@@ -511,6 +511,7 @@ pub(crate) fn op_log() -> VmInstr {
 
 pub(crate) fn init_cell_op(field: &str, slot: u32, of: &TypeDescriptor) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Cell".to_owned(),
     operation: "resetToDefault".to_owned(),
     op_class: "remove".to_owned(),
@@ -530,6 +531,7 @@ pub(crate) fn init_cell_op(field: &str, slot: u32, of: &TypeDescriptor) -> Expre
 
 pub(crate) fn init_counter_op(field: &str, slot: u32) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Counter".to_owned(),
     operation: "resetToDefault".to_owned(),
     op_class: "remove".to_owned(),
@@ -549,6 +551,7 @@ pub(crate) fn init_counter_op(field: &str, slot: u32) -> Expression {
 
 pub(crate) fn init_map_or_set_op(adt: &str, field: &str, slot: u32) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: adt.to_owned(),
     operation: "resetToDefault".to_owned(),
     op_class: "remove".to_owned(),
@@ -570,6 +573,7 @@ pub(crate) fn init_map_or_set_op(adt: &str, field: &str, slot: u32) -> Expressio
 /// matching Compact's `List.resetToDefault`.
 pub(crate) fn init_list_op(field: &str, slot: u32) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "List".to_owned(),
     operation: "resetToDefault".to_owned(),
     op_class: "remove".to_owned(),
@@ -591,6 +595,7 @@ pub(crate) fn init_list_op(field: &str, slot: u32) -> Expression {
 /// matching Compact's `MerkleTree.resetToDefault`.
 pub(crate) fn init_merkle_tree_op(field: &str, slot: u32, depth: u8) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "MerkleTree".to_owned(),
     operation: "resetToDefault".to_owned(),
     op_class: "remove".to_owned(),
@@ -615,6 +620,7 @@ pub(crate) fn init_merkle_tree_op(field: &str, slot: u32, depth: u8) -> Expressi
 /// recording the initial blank tree root into sub-slot 2 (historic root set).
 pub(crate) fn init_historic_merkle_tree_op(field: &str, slot: u32, depth: u8) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "HistoricMerkleTree".to_owned(),
     operation: "resetToDefault".to_owned(),
     op_class: "remove".to_owned(),
@@ -657,6 +663,7 @@ pub(crate) fn map_lookup_op(
   row_ty: TypeDescriptor,
 ) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Map".to_owned(),
     operation: "lookup".to_owned(),
     op_class: "read".to_owned(),
@@ -692,6 +699,7 @@ pub(crate) fn map_or_set_member_op(
   key_ref: &Expression,
 ) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: adt.to_owned(),
     operation: "member".to_owned(),
     op_class: "read".to_owned(),
@@ -720,6 +728,7 @@ pub(crate) fn map_insert_op(
   val_ref: &Expression,
 ) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Map".to_owned(),
     operation: "insert".to_owned(),
     op_class: "update".to_owned(),
@@ -741,6 +750,7 @@ pub(crate) fn map_insert_op(
 
 pub(crate) fn set_insert_op(field: &str, slot: u32, elem_ty: &TypeDescriptor, elem_ref: &Expression) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Set".to_owned(),
     operation: "insert".to_owned(),
     op_class: "update".to_owned(),
@@ -770,6 +780,7 @@ pub(crate) fn map_or_set_remove_op(
   key_ref: &Expression,
 ) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: adt.to_owned(),
     operation: "remove".to_owned(),
     op_class: "remove".to_owned(),
@@ -790,6 +801,7 @@ pub(crate) fn map_or_set_remove_op(
 
 pub(crate) fn cell_read_op(field: &str, slot: u32, result_type: TypeDescriptor) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Cell".to_owned(),
     operation: "read".to_owned(),
     op_class: "read".to_owned(),
@@ -809,6 +821,7 @@ pub(crate) fn cell_read_op(field: &str, slot: u32, result_type: TypeDescriptor) 
 
 pub(crate) fn cell_write_op(field: &str, slot: u32, cell_ty: &TypeDescriptor, val_ref: &Expression) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Cell".to_owned(),
     operation: "write".to_owned(),
     op_class: "update".to_owned(),
@@ -828,6 +841,7 @@ pub(crate) fn cell_write_op(field: &str, slot: u32, cell_ty: &TypeDescriptor, va
 
 pub(crate) fn counter_read_op(field: &str, slot: u32) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Counter".to_owned(),
     operation: "read".to_owned(),
     op_class: "read".to_owned(),
@@ -857,6 +871,7 @@ pub(crate) fn counter_increment_op(
     None => op_addi_ref(delta_ty, delta_ref),
   };
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Counter".to_owned(),
     operation: "increment".to_owned(),
     op_class: "update".to_owned(),
@@ -886,6 +901,7 @@ pub(crate) fn counter_decrement_op(
     None => op_subi_ref(delta_ty, delta_ref),
   };
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Counter".to_owned(),
     operation: "decrement".to_owned(),
     op_class: "update".to_owned(),
@@ -912,6 +928,7 @@ pub(crate) fn historic_merkle_insert_op(
   leaf_ref: &Expression,
 ) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "HistoricMerkleTree".to_owned(),
     operation: "insert".to_owned(),
     op_class: "update".to_owned(),
@@ -945,6 +962,7 @@ pub(crate) fn historic_merkle_insert_op(
 
 pub(crate) fn historic_merkle_check_root_op(field: &str, slot: u32, root_ref: &Expression) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "HistoricMerkleTree".to_owned(),
     operation: "checkRoot".to_owned(),
     op_class: "read".to_owned(),
@@ -967,6 +985,7 @@ pub(crate) fn historic_merkle_check_root_op(field: &str, slot: u32, root_ref: &E
 
 pub(crate) fn historic_merkle_root_op(field: &str, slot: u32) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "HistoricMerkleTree".to_owned(),
     operation: "root".to_owned(),
     op_class: "read".to_owned(),
@@ -995,6 +1014,7 @@ pub(crate) fn list_push_front_op(
   elem_ref: &Expression,
 ) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "List".to_owned(),
     operation: "pushFront".to_owned(),
     op_class: "update".to_owned(),
@@ -1029,6 +1049,7 @@ pub(crate) fn list_push_front_op(
 /// `vm:aligned-concat`.
 pub(crate) fn list_head_op(field: &str, slot: u32, elem_ty: &TypeDescriptor) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "List".to_owned(),
     operation: "head".to_owned(),
     op_class: "read".to_owned(),
@@ -1065,6 +1086,7 @@ pub(crate) fn list_head_op(field: &str, slot: u32, elem_ty: &TypeDescriptor) -> 
 /// (`[BoundedMerkleTree, Cell(u64)]`) and `vm:leaf-hash`.
 pub(crate) fn merkle_insert_op(field: &str, slot: u32, leaf_ty: &TypeDescriptor, leaf_ref: &Expression) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "MerkleTree".to_owned(),
     operation: "insert".to_owned(),
     op_class: "update".to_owned(),
@@ -1091,6 +1113,7 @@ pub(crate) fn merkle_insert_op(field: &str, slot: u32, leaf_ty: &TypeDescriptor,
 
 pub(crate) fn merkle_root_op(field: &str, slot: u32) -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "MerkleTree".to_owned(),
     operation: "root".to_owned(),
     op_class: "read".to_owned(),
@@ -1154,6 +1177,7 @@ pub(crate) fn block_time_op(operation: &str, time_ref: &Expression) -> Expressio
     ],
   };
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Kernel".to_owned(),
     operation: operation.to_owned(),
     op_class: "read".to_owned(),
@@ -1169,6 +1193,7 @@ pub(crate) fn block_time_op(operation: &str, time_ref: &Expression) -> Expressio
 
 pub(crate) fn checkpoint_op() -> Expression {
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Kernel".to_owned(),
     operation: "checkpoint".to_owned(),
     op_class: "update".to_owned(),
@@ -1189,6 +1214,7 @@ pub(crate) fn caller_op() -> Expression {
   let public_addr = either_descriptor(TypeDescriptor::contract_address(), user_address_descriptor());
   let maybe_ty = maybe_descriptor(public_addr);
   Expression::AdtOp(AdtOpInvocation {
+    span: None,
     adt: "Kernel".to_owned(),
     operation: "caller".to_owned(),
     op_class: "read".to_owned(),
