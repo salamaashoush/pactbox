@@ -10,9 +10,9 @@ use k256::elliptic_curve::PrimeField;
 use k256::elliptic_curve::group::Group;
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::point::DecompressPoint;
-use k256::elliptic_curve::sec1::ToEncodedPoint;
+use k256::elliptic_curve::sec1::ToSec1Point;
 use k256::elliptic_curve::subtle::Choice;
-use k256::{AffinePoint, FieldBytes, ProjectivePoint, Scalar, U256};
+use k256::{AffinePoint, FieldBytes, ProjectivePoint, Scalar};
 use num_bigint::BigUint;
 
 /// Inputs the libraries refuse by throwing rather than by answering
@@ -52,7 +52,7 @@ const P: [u8; 32] = [
 ];
 
 fn reduce(bytes: &[u8; 32]) -> Scalar {
-  <Scalar as Reduce<U256>>::reduce_bytes(&FieldBytes::from(*bytes))
+  <Scalar as Reduce<FieldBytes>>::reduce(&FieldBytes::from(*bytes))
 }
 
 /// A canonical scalar in `[1, n)`, or none.
@@ -83,7 +83,7 @@ fn uncompressed(p: &ProjectivePoint) -> Option<[u8; 65]> {
   if bool::from(p.is_identity()) {
     return None;
   }
-  p.to_affine().to_encoded_point(false).as_bytes().try_into().ok()
+  Some(p.to_affine().to_uncompressed_point().into())
 }
 
 /// Whether `signature` (r then s, big endian) is the compressed public
@@ -112,7 +112,7 @@ pub fn secp256k1_verify(key: &[u8; 33], digest: &[u8; 32], signature: &[u8; 64])
   if bool::from(point.is_identity()) {
     return Ok(false);
   }
-  let encoded = point.to_affine().to_encoded_point(false);
+  let encoded = point.to_affine().to_sec1_point(false);
   let Some(point_x) = encoded.x() else {
     return Ok(false);
   };

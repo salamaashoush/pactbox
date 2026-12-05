@@ -28,4 +28,4 @@ kda-pact-server.workspace = true
 kda-pact-value.workspace = true
 kda-pact-vm.workspace = true
 rusqlite = "0.43"
-ruzstd = "0.8"
+ruzstd = "0.9"

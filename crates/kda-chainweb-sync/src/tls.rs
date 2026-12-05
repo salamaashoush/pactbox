@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, ring};
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
@@ -56,7 +56,7 @@ impl PeerVerifier {
   ///
   /// The public authorities' verifier failing to build.
   pub fn new(pinned: Option<PeerId>) -> Result<Self, rustls::Error> {
-    let provider = Arc::new(ring::default_provider());
+    let provider = Arc::new(aws_lc_rs::default_provider());
     let roots = RootCertStore {
       roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
@@ -143,7 +143,7 @@ pub fn peer_agent(peer: &PeerInfo, timeout: Duration) -> Result<ureq::Agent, rus
 ///
 /// A key rustls cannot use.
 pub fn server_config(identity: &Identity) -> Result<Arc<ServerConfig>, rustls::Error> {
-  let mut config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+  let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()
     .with_single_cert(

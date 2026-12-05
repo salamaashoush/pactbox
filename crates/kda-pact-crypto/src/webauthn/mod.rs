@@ -167,7 +167,7 @@ pub fn sign_webauthn_ecdsa(
     EcCurve::P384 => {
       let key = p384::ecdsa::SigningKey::from_slice(secret).ok()?;
       let sig: p384::ecdsa::Signature = key.sign_prehash(&digest).ok()?;
-      let point = key.verifying_key().to_encoded_point(false);
+      let point = key.verifying_key().to_sec1_point(false);
       let (r, s) = sig.split_bytes();
       (2, point.as_bytes().to_vec(), r.to_vec(), s.to_vec())
     },
@@ -177,7 +177,7 @@ pub fn sign_webauthn_ecdsa(
       prehash[66 - 32..].copy_from_slice(&digest);
       let mut nonces = Nonces(Sha256::digest([secret, &prehash[..]].concat()).into());
       let sig: p521::ecdsa::Signature = key.sign_prehash_with_rng(&mut nonces, &prehash).ok()?;
-      let point = p521::ecdsa::VerifyingKey::from(&key).to_encoded_point(false);
+      let point = p521::ecdsa::VerifyingKey::from(&key).to_sec1_point(false);
       let (r, s) = sig.split_bytes();
       (3, point.as_bytes().to_vec(), r.to_vec(), s.to_vec())
     },
@@ -226,34 +226,32 @@ pub fn sign_webauthn_ecdsa(
 struct Nonces([u8; 32]);
 
 #[cfg(feature = "webauthn-p384-p521")]
-impl p521::elliptic_curve::rand_core::RngCore for Nonces {
-  fn next_u32(&mut self) -> u32 {
+impl p521::elliptic_curve::rand_core::TryRng for Nonces {
+  type Error = std::convert::Infallible;
+
+  fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
     let mut b = [0; 4];
-    self.fill_bytes(&mut b);
-    u32::from_le_bytes(b)
+    self.try_fill_bytes(&mut b)?;
+    Ok(u32::from_le_bytes(b))
   }
 
-  fn next_u64(&mut self) -> u64 {
+  fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
     let mut b = [0; 8];
-    self.fill_bytes(&mut b);
-    u64::from_le_bytes(b)
+    self.try_fill_bytes(&mut b)?;
+    Ok(u64::from_le_bytes(b))
   }
 
-  fn fill_bytes(&mut self, dest: &mut [u8]) {
+  fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
     for chunk in dest.chunks_mut(32) {
       self.0 = Sha256::digest(self.0).into();
       chunk.copy_from_slice(&self.0[..chunk.len()]);
     }
-  }
-
-  fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), p521::elliptic_curve::rand_core::Error> {
-    self.fill_bytes(dest);
     Ok(())
   }
 }
 
 #[cfg(feature = "webauthn-p384-p521")]
-impl p521::elliptic_curve::rand_core::CryptoRng for Nonces {}
+impl p521::elliptic_curve::rand_core::TryCryptoRng for Nonces {}
 
 fn verify_ecdsa_sha256(key: &EcdsaKey, message: &[u8], r: &BigInt, s: &BigInt) -> Result<bool, WebAuthnError> {
   let digest = Sha256::digest(message);

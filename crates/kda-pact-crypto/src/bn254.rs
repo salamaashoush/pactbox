@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 use ark_bn254::{Bn254, Fq, Fq2, Fq12, G1Affine, G2Affine};
 use ark_ec::AffineRepr;
 use ark_ec::pairing::Pairing;
-use ark_ff::{Field, One, PrimeField, Zero};
+use ark_ff::{BigInteger, Field, One, PrimeField, Zero};
 use num_bigint::{BigInt, BigUint, Sign};
 use num_integer::Integer as _;
 
@@ -80,7 +80,8 @@ pub fn g1_add(a: &G1Point, b: &G1Point) -> Result<G1Point, CurveError> {
 /// When the point is not on the curve.
 pub fn g1_scalar_mul(p: &G1Point, scalar: &BigInt) -> Result<G1Point, CurveError> {
   let p = g1_from(p)?;
-  Ok(g1_to((p * ark_bn254::Fr::from(reduce(scalar, &GROUP_ORDER))).into()))
+  let scalar = ark_bn254::Fr::from_le_bytes_mod_order(&reduce(scalar, &GROUP_ORDER).to_bytes_le());
+  Ok(g1_to((p * scalar).into()))
 }
 
 /// # Errors
@@ -133,8 +134,12 @@ pub fn pairing_check(g1s: &[G1Point], g2s: &[G2Point], check: G2Check) -> Result
   Ok(Bn254::multi_pairing(ps, qs).0 == Fq12::one())
 }
 
-static GROUP_ORDER: LazyLock<BigUint> = LazyLock::new(|| ark_bn254::Fr::MODULUS.into());
-static FIELD_ORDER: LazyLock<BigUint> = LazyLock::new(|| Fq::MODULUS.into());
+static GROUP_ORDER: LazyLock<BigUint> = LazyLock::new(|| biguint(ark_bn254::Fr::MODULUS));
+static FIELD_ORDER: LazyLock<BigUint> = LazyLock::new(|| biguint(Fq::MODULUS));
+
+pub(crate) fn biguint(n: impl BigInteger) -> BigUint {
+  BigUint::from_bytes_le(&n.to_bytes_le())
+}
 
 fn reduce(n: &BigInt, modulus: &BigUint) -> BigUint {
   let m = BigInt::from_biguint(Sign::Plus, modulus.clone());
@@ -142,11 +147,11 @@ fn reduce(n: &BigInt, modulus: &BigUint) -> BigUint {
 }
 
 fn fq(n: &BigInt) -> Fq {
-  Fq::from(reduce(n, &FIELD_ORDER))
+  Fq::from_le_bytes_mod_order(&reduce(n, &FIELD_ORDER).to_bytes_le())
 }
 
 fn integer(f: Fq) -> BigInt {
-  BigInt::from(BigUint::from(f.into_bigint()))
+  BigInt::from(biguint(f.into_bigint()))
 }
 
 fn g1_from(p: &G1Point) -> Result<G1Affine, CurveError> {

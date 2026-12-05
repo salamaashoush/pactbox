@@ -28,7 +28,7 @@ kda-pact-server.workspace = true
 kda-pact-value.workspace = true
 napi = { version = "3", default-features = false, features = ["napi6"] }
 napi-derive = "3"
-num-bigint = "0.4"
+num-bigint = "0.5"
 
 [build-dependencies]
 napi-build = "2"

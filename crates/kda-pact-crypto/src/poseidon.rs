@@ -5,6 +5,8 @@ use ark_bn254::Fr;
 use ark_ff::{Field, PrimeField, Zero};
 use num_bigint::{BigInt, BigUint, Sign};
 
+use crate::bn254::biguint;
+
 /// `hash-poseidon` takes between one and eight inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoseidonArityError;
@@ -47,7 +49,7 @@ pub fn poseidon(inputs: &[BigInt]) -> Result<BigInt, PoseidonArityError> {
     }
     state = next;
   }
-  let out: BigUint = params.mix(&state[..width], 0).into_bigint().into();
+  let out = biguint(params.mix(&state[..width], 0).into_bigint());
   Ok(BigInt::from(out))
 }
 
@@ -74,7 +76,7 @@ pub fn poseidon_parameters(arity: usize) -> Result<PoseidonParameters, PoseidonA
     return Err(PoseidonArityError);
   }
   let params = &PARAMS[arity - 1];
-  let big = |f: &Fr| -> BigUint { f.into_bigint().into() };
+  let big = |f: &Fr| biguint(f.into_bigint());
   Ok(PoseidonParameters {
     width: params.width,
     full_rounds: FULL_ROUNDS,
@@ -205,7 +207,7 @@ mod tests {
       assert_eq!(p.partial_rounds, PARTIAL_ROUNDS[arity - 1]);
       assert_eq!(p.matrix.len(), own.matrix.len());
       assert_eq!(p.constants.len(), p.width * (p.full_rounds + p.partial_rounds));
-      let first: BigUint = own.constants[0].into_bigint().into();
+      let first = biguint(own.constants[0].into_bigint());
       assert_eq!(p.constants[0], first);
     }
     assert_eq!(poseidon_parameters(0), Err(PoseidonArityError));

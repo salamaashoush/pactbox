@@ -185,7 +185,7 @@ fn open(db: &Path) -> Result<gix::Repository, String> {
 fn clone(url: &str, db: &Path) -> Result<gix::Repository, String> {
   // reqwest takes rustls's process default; this is the workspace's
   // provider, and an earlier install of it is fine.
-  let _ = rustls::crypto::ring::default_provider().install_default();
+  let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
   if let Some(parent) = db.parent() {
     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
   }

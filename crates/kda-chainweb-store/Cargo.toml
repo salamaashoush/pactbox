@@ -33,4 +33,4 @@ kda-chainweb-fixtures.workspace = true
 kda-chainweb-genesis.workspace = true
 kda-pact-network.workspace = true
 kda-pact-num.workspace = true
-ruzstd = "0.8"
+ruzstd = "0.9"

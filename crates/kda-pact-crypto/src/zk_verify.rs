@@ -17,6 +17,7 @@ use ark_ff::{One, PrimeField};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use num_bigint::{BigInt, BigUint, Sign};
 
+use crate::bn254::biguint;
 use crate::hash::PactHash;
 
 /// Compressed BN254 G1 point size in bytes.
@@ -29,7 +30,7 @@ const GROTH16_PROOF_SIZE: usize = G1_COMPRESSED_SIZE + G2_COMPRESSED_SIZE + G1_C
 /// `gamma2`, `delta2`, and little-endian `u32` `ic_len`).
 const VK_HEADER_SIZE: usize = G1_COMPRESSED_SIZE + 3 * G2_COMPRESSED_SIZE + 4;
 
-static BN254_FR_MODULUS: LazyLock<BigUint> = LazyLock::new(|| Fr::MODULUS.into());
+static BN254_FR_MODULUS: LazyLock<BigUint> = LazyLock::new(|| biguint(Fr::MODULUS));
 
 /// Errors returned when decoding or validating Groth16 BN254 verification inputs.
 #[derive(Clone, Debug, PartialEq, Eq)]

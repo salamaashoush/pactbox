@@ -22,7 +22,7 @@ kda-chainweb-version.workspace = true
 kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-value.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"], optional = true }
 ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 webpki-roots = { version = "1", optional = true }
 

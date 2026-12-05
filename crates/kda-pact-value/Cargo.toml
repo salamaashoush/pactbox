@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 kda-pact-crypto.workspace = true
 kda-pact-num.workspace = true
-num-bigint = "0.4"
+num-bigint = "0.5"
 kda-pact-syntax.workspace = true
 
 [dev-dependencies]

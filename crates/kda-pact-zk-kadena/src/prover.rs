@@ -8,7 +8,7 @@ use ark_bn254::{Bn254, Fq, Fr, G1Affine, G2Affine};
 use ark_ec::AffineRepr;
 use ark_ff::PrimeField;
 use ark_groth16::{Groth16, Proof as ArkProof, ProvingKey as ArkProvingKey, VerifyingKey as ArkVerifyingKey};
-use ark_relations::r1cs::{ConstraintSynthesizer, ConstraintSystemRef, LinearCombination, SynthesisError, Variable};
+use ark_relations::gr1cs::{ConstraintSynthesizer, ConstraintSystemRef, LinearCombination, SynthesisError, Variable};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use ark_snark::SNARK;
 use ark_std::rand::{CryptoRng, RngCore};
@@ -323,7 +323,7 @@ pub struct Groth16ProofBundle {
   pub public_inputs: Vec<String>,
 }
 
-/// `ark_relations::r1cs::ConstraintSynthesizer` adapter over a
+/// `ark_relations::gr1cs::ConstraintSynthesizer` adapter over a
 /// [`kda_pact_zk_ir::R1csSystem`] and optional full witness assignment.
 #[derive(Clone, Debug)]
 pub struct R1csCircuitAdapter<'a> {
@@ -380,10 +380,10 @@ impl ConstraintSynthesizer<Fr> for R1csCircuitAdapter<'_> {
 
     if self.r1cs.constraints.is_empty() {
       // Ensure a non-empty QAP domain even for trivial zero-constraint circuits.
-      cs.enforce_constraint(
-        LinearCombination::zero(),
-        LinearCombination::zero(),
-        LinearCombination::zero(),
+      cs.enforce_r1cs_constraint(
+        LinearCombination::zero,
+        LinearCombination::zero,
+        LinearCombination::zero,
       )?;
       return Ok(());
     }
@@ -392,7 +392,7 @@ impl ConstraintSynthesizer<Fr> for R1csCircuitAdapter<'_> {
       let lc_a = build_ark_lc(&constraint.a, &wire_vars)?;
       let lc_b = build_ark_lc(&constraint.b, &wire_vars)?;
       let lc_c = build_ark_lc(&constraint.c, &wire_vars)?;
-      cs.enforce_constraint(lc_a, lc_b, lc_c)?;
+      cs.enforce_r1cs_constraint(|| lc_a, || lc_b, || lc_c)?;
     }
 
     Ok(())
@@ -477,13 +477,11 @@ fn parse_fr_dec(dec: &str) -> Option<Fr> {
 }
 
 fn fq_to_dec(elem: Fq) -> String {
-  let big: num_bigint::BigUint = elem.into_bigint().into();
-  big.to_string()
+  elem.into_bigint().to_string()
 }
 
 fn fr_to_dec(elem: Fr) -> String {
-  let big: num_bigint::BigUint = elem.into_bigint().into();
-  big.to_string()
+  elem.into_bigint().to_string()
 }
 
 fn ark_vk_to_crypto(vk: &ArkVerifyingKey<Bn254>) -> Groth16VerifyingKey {

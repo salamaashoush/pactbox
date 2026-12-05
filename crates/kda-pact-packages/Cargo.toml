@@ -22,13 +22,13 @@ kda-pact-project.workspace = true
 kda-pact-repl.workspace = true
 kda-pact-syntax.workspace = true
 kda-pact-value.workspace = true
-dirs = "6"
+dirs = "7"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 gix = { version = "0.91", default-features = false, features = ["blocking-http-transport-reqwest", "revision", "sha1"] }
 # Chooses rustls without a bundled provider for gix's HTTP transport, so
-# the workspace's ring provider serves it instead of a second one (aws-lc).
+# the workspace's aws-lc-rs provider serves it instead of a second one.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 
 [dev-dependencies]
 kda-pact-server.workspace = true

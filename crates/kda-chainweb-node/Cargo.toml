@@ -36,7 +36,7 @@ kda-pact-api.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-num.workspace = true
 kda-pact-value.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "json", "registry", "std"] }
@@ -45,5 +45,5 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["a
 kda-chainweb-fixtures.workspace = true
 kda-pact-db.workspace = true
 kda-pact-network.workspace = true
-ruzstd = "0.8"
+ruzstd = "0.9"
 ureq = { version = "3", default-features = false }

@@ -136,10 +136,8 @@ fn poseidon_int(inputs: &[Integer]) -> Integer {
 
 #[test]
 fn bn254_field_modulus_constants_match_arkworks() {
-  let fq: BigUint = Fq::MODULUS.into();
-  let fr: BigUint = Fr::MODULUS.into();
-  assert_eq!(BN254_FQ_DEC, fq.to_string());
-  assert_eq!(BN254_FR_DEC, fr.to_string());
+  assert_eq!(BN254_FQ_DEC, Fq::MODULUS.to_string());
+  assert_eq!(BN254_FR_DEC, Fr::MODULUS.to_string());
 }
 
 fn assert_verifier_adversarial_cases(
