@@ -1,4 +1,4 @@
 [devDependencies]
 "@pact-toolbox/node" = "{{version}}"
 "@pact-toolbox/rstest" = "{{version}}"
-"@rstest/core" = "^0.12.0"
+"@rstest/core" = "^0.12.6"

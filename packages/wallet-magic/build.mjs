@@ -33,8 +33,8 @@ writeFileSync(
         "@pact-toolbox/wallet": `^${version}`,
       },
       peerDependencies: {
-        "magic-sdk": "^28.0.0",
-        "@magic-ext/kadena": "^2.0.0",
+        "magic-sdk": "^33.14.0",
+        "@magic-ext/kadena": "^5.8.0",
       },
     },
     null,

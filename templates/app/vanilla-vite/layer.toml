@@ -16,8 +16,8 @@ codegen = "pact codegen"
 "@pact-toolbox/toolchain" = "{{version}}"
 "@pact-toolbox/unplugin" = "{{version}}"
 "@pact-toolbox/wallet-dev" = "{{version}}"
-typescript = "^5.7.0"
-vite = "^6.0.0"
+typescript = "^7.0.2"
+vite = "^8.4.1"
 
 [gitignore]
 entries = ["node_modules/", "dist/"]

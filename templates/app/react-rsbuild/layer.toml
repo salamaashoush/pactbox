@@ -11,19 +11,19 @@ codegen = "pact codegen"
 "@pact-toolbox/wallet-ecko" = "{{version}}"
 "@pact-toolbox/wallet-ui" = "{{version}}"
 "@pact-toolbox/wasm" = "{{version}}"
-react = "^19.0.0"
-"react-dom" = "^19.0.0"
+react = "^19.3.1"
+"react-dom" = "^19.3.1"
 
 [devDependencies]
 "@pact-toolbox/dev-wallet" = "{{version}}"
 "@pact-toolbox/toolchain" = "{{version}}"
 "@pact-toolbox/unplugin" = "{{version}}"
 "@pact-toolbox/wallet-dev" = "{{version}}"
-"@rsbuild/core" = "^1.2.0"
-"@rsbuild/plugin-react" = "^1.1.0"
-"@types/react" = "^19.0.0"
-"@types/react-dom" = "^19.0.0"
-typescript = "^5.7.0"
+"@rsbuild/core" = "^2.3.8"
+"@rsbuild/plugin-react" = "^2.1.1"
+"@types/react" = "^19.3.3"
+"@types/react-dom" = "^19.3.0"
+typescript = "^7.0.2"
 
 [gitignore]
 entries = ["node_modules/", "dist/"]

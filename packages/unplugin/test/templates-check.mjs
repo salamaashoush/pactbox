@@ -40,7 +40,7 @@ const PACKAGES = [
 ];
 
 // The versions the Rspack and webpack builds of the vanilla project use.
-const BUNDLERS = { "@rspack/core": "^1.3.0", webpack: "^5.98.0", "ts-loader": "^9.5.0" };
+const BUNDLERS = { "@rspack/core": "^2.3.6", webpack: "^5.113.0", "esbuild-loader": "^4.5.0" };
 
 const chosen = process.argv.slice(2);
 for (const name of chosen) {
@@ -127,8 +127,8 @@ await build(
 await build(
   webpack,
   config("dist-webpack", webpackPlugin, {
-    loader: "ts-loader",
-    options: { transpileOnly: true, compilerOptions: { noEmit: false } },
+    loader: "esbuild-loader",
+    options: { target: "es2022" },
   }),
 );
 `;

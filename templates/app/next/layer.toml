@@ -1,6 +1,6 @@
 [scripts]
-dev = "next dev"
-build = "next build"
+dev = "next dev --webpack"
+build = "next build --webpack"
 start = "next start"
 test = "pact test"
 codegen = "pact codegen"
@@ -13,19 +13,19 @@ codegen = "pact codegen"
 "@pact-toolbox/wallet-ecko" = "{{version}}"
 "@pact-toolbox/wallet-ui" = "{{version}}"
 "@pact-toolbox/wasm" = "{{version}}"
-next = "^15.2.0"
-react = "^19.0.0"
-"react-dom" = "^19.0.0"
+next = "^16.5.0"
+react = "^19.3.1"
+"react-dom" = "^19.3.1"
 
 [devDependencies]
 "@pact-toolbox/dev-wallet" = "{{version}}"
 "@pact-toolbox/toolchain" = "{{version}}"
 "@pact-toolbox/unplugin" = "{{version}}"
 "@pact-toolbox/wallet-dev" = "{{version}}"
-"@types/node" = "^22.0.0"
-"@types/react" = "^19.0.0"
-"@types/react-dom" = "^19.0.0"
-typescript = "^5.7.0"
+"@types/node" = "^26.6.11"
+"@types/react" = "^19.3.3"
+"@types/react-dom" = "^19.3.0"
+typescript = "^7.0.2"
 
 [gitignore]
 entries = ["node_modules/", ".next/", "out/"]
