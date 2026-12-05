@@ -5080,6 +5080,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kda-chainweb-provider"
+version = "0.1.0"
+dependencies = [
+ "kda-chainweb-fixtures",
+ "kda-chainweb-header",
+ "kda-chainweb-pact",
+ "kda-chainweb-payload",
+ "kda-chainweb-version",
+ "kda-pact-crypto",
+ "kda-pact-value",
+]
+
+[[package]]
 name = "kda-chainweb-rest"
 version = "0.1.0"
 dependencies = [

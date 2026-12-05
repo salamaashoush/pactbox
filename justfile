@@ -77,6 +77,7 @@ revolution-record devnet="http://127.0.0.1:18490":
   python3 {{revolution}}/record.py evm-development
   python3 {{revolution}}/record.py development
   python3 {{revolution}}/record.py defects
+  python3 {{revolution}}/record.py blockhistory2
   python3 {{revolution}}/record.py devnet-3.2.1 --url {{devnet}}
 
 # The Chainweb Revolution live checks: the pinned images and the 3.2.1

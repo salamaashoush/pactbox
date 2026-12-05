@@ -5,6 +5,7 @@ resolver = "3"
 members = [
   "crates/kda-chainweb-version",
   "crates/kda-chainweb-payload",
+  "crates/kda-chainweb-provider",
   "crates/kda-chainweb-header",
   "crates/kda-chainweb-spv",
   "crates/kda-chainweb-store",
