@@ -5074,6 +5074,7 @@ dependencies = [
 name = "kda-chainweb-payload"
 version = "0.1.0"
 dependencies = [
+ "kda-chainweb-version",
  "kda-pact-crypto",
  "kda-pact-value",
 ]

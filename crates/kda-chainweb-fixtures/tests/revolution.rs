@@ -11,9 +11,13 @@ mod tests {
   use std::collections::BTreeMap;
 
   use kda_chainweb_fixtures::read;
-  use kda_chainweb_genesis::genesis_payload;
+  use kda_chainweb_genesis::{genesis_payload, genesis_payload_hash};
   use kda_chainweb_header::{BlockHash, BlockHeader, Headers, Versions, Work, WorkHeader, genesis_header, validate};
-  use kda_chainweb_version::{ChainId, ChainwebVersion, Fork, ForkHeight, Forks, OnChains};
+  use kda_chainweb_pact::{MinerReward, miner_reward};
+  use kda_chainweb_payload::{MinimalPayload, PayloadHash};
+  use kda_chainweb_sync::CutHashes;
+  use kda_chainweb_version::hash_map::chain_order_on;
+  use kda_chainweb_version::{ChainId, ChainwebVersion, Fork, ForkHeight, Forks, OnChains, ProviderKind};
   use kda_pact_crypto::{decode_base64url, encode_base16};
   use kda_pact_value::json::Json;
 
@@ -144,7 +148,7 @@ mod tests {
       assert_eq!(&big_endian(h.pow_hash(&v)), pow, "{hash}");
       assert_eq!(Work::of(h, &v).as_bytes(), h.encode_without_hash().as_slice());
     }
-    let known = Known(window.into_iter().chain(genesis).collect());
+    let known = known(window.into_iter().chain(genesis).collect());
     let versions = Versions::new(vec![v.clone()]);
     let lowest = known
       .0
@@ -184,6 +188,204 @@ mod tests {
       assert!(work.hashed_on(&v));
       assert_eq!(work.payload_hash(), Some(h.payload_hash()));
       assert_eq!(work.solve(h, &v).as_ref(), Some(h));
+    }
+  }
+
+  /// The recorded answers of a `service.json`, by name.
+  fn answers(file: &str, list: &str) -> BTreeMap<String, Json> {
+    let json = Json::parse(&read(file)).expect("JSON");
+    let Some(Json::Array(entries)) = json.get(list) else {
+      panic!("no {list}")
+    };
+    entries
+      .iter()
+      .map(|e| {
+        (
+          e.get("name").and_then(Json::as_str).expect("a name").to_owned(),
+          e.clone(),
+        )
+      })
+      .collect()
+  }
+
+  fn body(entry: &Json) -> &str {
+    entry.get("response").and_then(Json::as_str).expect("a text body")
+  }
+
+  fn known(headers: BTreeMap<BlockHash, BlockHeader>) -> Known {
+    Known(headers)
+  }
+
+  /// Every chain's genesis header is the reference's: built over the
+  /// pinned payload hashes, stale ones included.
+  #[test]
+  fn evm_development_genesis_headers_are_the_references() {
+    let v = ChainwebVersion::evm_development();
+    let recorded = headers(&read("evm-development/headers.json"));
+    let genesis: Vec<&BlockHeader> = recorded.values().filter(|h| h.height() == 0).collect();
+    assert_eq!(genesis.len(), 98);
+    for h in genesis {
+      let pin = genesis_payload_hash(&v, h.chain()).expect("pinned");
+      assert_eq!(
+        genesis_header(&v, h.chain(), pin).as_ref(),
+        Some(h),
+        "chain {}",
+        h.chain()
+      );
+    }
+  }
+
+  /// Every block the reference mined validates here, its proof-of-work
+  /// hash is the update stream's and its work is the work the reference
+  /// issued: 286 bytes where the header's are 322.
+  #[test]
+  fn evm_development_blocks_validate_and_hash_their_work() {
+    let v = ChainwebVersion::evm_development();
+    let recorded = headers(&read("evm-development/headers.json"));
+    let pows = pow_hashes(&read("evm-development/header-updates.txt"));
+    let works = works(&read("evm-development/work.json"));
+    let versions = Versions::new(vec![v.clone()]);
+    let mined: Vec<BlockHeader> = recorded.values().filter(|h| h.height() > 0).cloned().collect();
+    assert!(mined.len() >= 50, "{} blocks", mined.len());
+    let known = known(recorded);
+    for h in &mined {
+      validate(&versions, i64::MAX, &known, h, h.hash()).unwrap_or_else(|e| panic!("{}: {e}", h.hash()));
+      let work = WorkHeader::of(h, &v);
+      assert_eq!(work.work.as_bytes().len(), 286);
+      assert_eq!(h.encode_without_hash().len(), 322);
+      assert!(works.contains(&work), "no work for {}", h.hash());
+      if let Some(pow) = pows.get(&h.hash()) {
+        assert_eq!(&big_endian(h.pow_hash(&v)), pow, "{}", h.hash());
+      }
+    }
+    assert!(pows.len() >= mined.len() - 1, "{} events", pows.len());
+  }
+
+  /// Every Minimal payload the reference served re-encodes to its bytes,
+  /// writes its JSON byte for byte, hashes to what its header commits to
+  /// and pays the reward divided among 98 chains in `GStu`.
+  #[test]
+  fn minimal_payloads_are_the_references() {
+    let v = ChainwebVersion::evm_development();
+    let json = Json::parse(&read("evm-development/payloads.json")).expect("JSON");
+    let Some(Json::Array(answers)) = json.get("payloads") else {
+      panic!("no payloads")
+    };
+    let number = |e: &Json, k: &str| match e.get(k) {
+      Some(Json::Number(n)) => n.parse::<u64>().expect("a number"),
+      _ => panic!("no {k}"),
+    };
+    let mut checked = 0;
+    for e in answers {
+      let chain = ChainId(u32::try_from(number(e, "chain")).expect("a chain"));
+      let Some(ProviderKind::Minimal) = v.provider(chain) else {
+        continue;
+      };
+      let height = number(e, "height");
+      if height == 0 {
+        assert_eq!(number(e, "status"), 404, "genesis by its pin");
+        continue;
+      }
+      assert_eq!(number(e, "status"), 200);
+      let hash = e
+        .get("payloadHash")
+        .and_then(Json::as_str)
+        .and_then(PayloadHash::parse)
+        .expect("hash");
+      let payload = if let Some(b) = e.get("responseBase64").and_then(Json::as_str) {
+        let bytes = decode_base64url(b.as_bytes()).expect("base64url");
+        let p = MinimalPayload::decode(&bytes).expect("a payload");
+        assert_eq!(p.encode(), bytes);
+        p
+      } else {
+        let text = body(e);
+        let p = MinimalPayload::from_json(text).expect("a payload");
+        assert_eq!(p.to_json(), text);
+        p
+      };
+      assert_eq!(payload.hash(), hash);
+      assert_eq!(
+        (payload.version, payload.chain, payload.height),
+        (v.code, chain, height)
+      );
+      assert_eq!(MinerReward(payload.reward), miner_reward(height, 98));
+      checked += 1;
+    }
+    assert!(checked >= 4 * 40, "{checked} answers");
+  }
+
+  /// The Minimal genesis payloads: the provider stores and serves each
+  /// under the hash of its own version code, while evm-development pins
+  /// the hashes computed with evm-testnet's code, which evm-testnet pins
+  /// correctly.
+  #[test]
+  fn minimal_genesis_payloads_and_their_pins() {
+    let dev = ChainwebVersion::evm_development();
+    let testnet = ChainwebVersion::evm_testnet();
+    for chain in (25..98).map(ChainId) {
+      let stale = MinimalPayload::genesis(testnet.code, chain, 0).hash();
+      assert_eq!(genesis_payload_hash(&dev, chain), Some(stale), "{chain}");
+      assert_eq!(genesis_payload_hash(&testnet, chain), Some(stale), "{chain}");
+      assert_ne!(MinimalPayload::genesis(dev.code, chain, 0).hash(), stale);
+    }
+    let json = Json::parse(&read("evm-development/minimal-genesis.json")).expect("JSON");
+    let Some(Json::Array(answers)) = json.get("genesis") else {
+      panic!("no genesis")
+    };
+    assert_eq!(answers.len(), 6);
+    for e in answers {
+      let Some(Json::Number(chain)) = e.get("chain") else {
+        panic!("chain")
+      };
+      let chain = ChainId(chain.parse().expect("a chain"));
+      let bytes = decode_base64url(
+        e.get("responseBase64")
+          .and_then(Json::as_str)
+          .expect("a body")
+          .as_bytes(),
+      )
+      .expect("base64url");
+      let ours = MinimalPayload::genesis(dev.code, chain, 0);
+      assert_eq!(bytes, ours.encode());
+      assert_eq!(
+        e.get("storedHash").and_then(Json::as_str),
+        Some(ours.hash().to_string().as_str())
+      );
+    }
+  }
+
+  /// The branch lists a cut's 98 chains, `/info`'s, and a header's
+  /// adjacent parents in the order of a `HashMap` keyed by the bare
+  /// chain number, and a cut's id follows it.
+  #[test]
+  fn evm_development_lists_chains_in_the_branchs_order() {
+    let service = answers("evm-development/service.json", "service");
+    let mut expected: Vec<ChainId> = (0..98).map(ChainId).collect();
+    expected.sort_by_key(|c| chain_order_on("evm-development", *c));
+    let info = Json::parse(body(&service["info"])).expect("JSON");
+    let Some(Json::Array(listed)) = info.get("nodeChains") else {
+      panic!("no nodeChains")
+    };
+    let listed: Vec<ChainId> = listed
+      .iter()
+      .filter_map(Json::as_str)
+      .map(|c| ChainId(c.parse().expect("a chain")))
+      .collect();
+    assert_eq!(listed, expected);
+    assert_eq!(&listed[..6], &[0, 32, 64, 96, 1, 33].map(ChainId));
+    let text = body(&service["cut"]);
+    let cut = CutHashes::parse(text).expect("a cut");
+    assert_eq!(cut.to_json(), text);
+    let recorded = headers(&read("evm-development/headers.json"));
+    let heads: Vec<&BlockHeader> = cut
+      .hashes
+      .values()
+      .map(|(_, hash)| recorded.get(hash).expect("a recorded head"))
+      .collect();
+    assert_eq!(CutHashes::of(heads, "evm-development", None).to_json(), text);
+    let page = body(&service["header object"]);
+    for h in recorded.values().filter(|h| h.chain() == ChainId(25)) {
+      assert!(page.contains(&h.to_object_json("evm-development")), "{}", h.hash());
     }
   }
 }

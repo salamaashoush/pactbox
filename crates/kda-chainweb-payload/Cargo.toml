@@ -12,5 +12,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kda-chainweb-version.workspace = true
 kda-pact-crypto.workspace = true
 kda-pact-value.workspace = true

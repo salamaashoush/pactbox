@@ -23,7 +23,7 @@ use axum::response::Response;
 use http_body::Frame;
 use kda_chainweb_header::BlockHeader;
 use kda_chainweb_version::ChainId;
-use kda_chainweb_version::hash_map::chain_order;
+use kda_chainweb_version::hash_map::chain_order_on;
 use kda_pact_crypto::encode_base16;
 use kda_pact_value::json::Json;
 use tokio::sync::Notify;
@@ -141,7 +141,7 @@ fn added(
     .iter()
     .filter_map(|n| cut.get(&n.chain()).map(|p| (p, n)))
     .collect();
-  pairs.sort_by_key(|(_, n)| chain_order(n.chain()));
+  pairs.sort_by_key(|(_, n)| chain_order_on(&backend.version().name, n.chain()));
   let mut merged = Vec::new();
   for (old, new) in pairs.into_iter().rev() {
     merged = merge(merged, walk(backend, old, new)?);

@@ -1,6 +1,8 @@
 """Copies the genesis payloads and upgrade transactions of chainweb-node's
 generated Haskell modules into this crate as data, their base64url text
-unchanged. Usage: python3 -I extract.py <chainweb-node checkout>."""
+unchanged, and, given a checkout of its Revolution branch too, the genesis
+payload hashes its evm-* versions pin. Usage:
+python3 -I extract.py <chainweb-node checkout> [<Revolution checkout>]."""
 
 import json
 import pathlib
@@ -50,3 +52,17 @@ for name in UPGRADES:
     listed = text[text.index("mapM decodeTx [") :]
     commands = re.findall(r'"([A-Za-z0-9_-]+)"', listed)
     (here / "upgrades" / f"{name}.txt").write_text("".join(c + "\n" for c in commands))
+
+# The Revolution branch's evm-* versions pin each chain's genesis payload
+# hash in the version itself; one line per chain, in chain order.
+PINNED = ["EvmDevelopment", "EvmTestnet"]
+
+if len(sys.argv) > 2:
+    revolution = pathlib.Path(sys.argv[2])
+    for name in PINNED:
+        text = (revolution / "src/Chainweb/Version" / f"{name}.hs").read_text()
+        table = text[text.index("_genesisBlockPayload") :]
+        table = table[: table.index("]")]
+        pins = dict(re.findall(r'unsafeChainId (\d+), unsafeFromText "([^"]*)"', table))
+        lines = [pins[str(c)] for c in range(len(pins))]
+        (here / "genesis" / f"{name}Pins.txt").write_text("".join(p + "\n" for p in lines))

@@ -1,5 +1,6 @@
 //! The chain data Chainweb ships rather than computes: each network's
-//! genesis payloads (transactions with their outputs) and the upgrade
+//! genesis payloads (transactions with their outputs) or the genesis
+//! payload hashes it pins, and the upgrade
 //! transactions its forks run, copied from chainweb-node's generated
 //! modules at the revision `README.md` names, their base64url text
 //! unchanged.
@@ -10,7 +11,7 @@
 //! do not carry them. Beside them, mainnet's schedule of releases of its
 //! genesis allocations, which the circulating supply counts.
 
-use kda_chainweb_payload::{PayloadError, PayloadWithOutputs};
+use kda_chainweb_payload::{PayloadError, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_version::{ChainId, ChainwebVersion, Upgrade};
 use kda_pact_api::{Command, DecodeError};
 use kda_pact_crypto::decode_base64url;
@@ -90,6 +91,30 @@ pub fn genesis_payload_json(version: &ChainwebVersion, chain: ChainId) -> Option
 /// A recorded payload that does not hash to its recorded hash.
 pub fn genesis_payload(version: &ChainwebVersion, chain: ChainId) -> Option<Result<PayloadWithOutputs, PayloadError>> {
   genesis_payload_json(version, chain).map(PayloadWithOutputs::parse)
+}
+
+/// The genesis payload hashes the Chainweb Revolution branch's evm-*
+/// versions pin, one line per chain, in chain order.
+const EVM_DEVELOPMENT_PINS: &str = include_str!("../genesis/EvmDevelopmentPins.txt");
+const EVM_TESTNET_PINS: &str = include_str!("../genesis/EvmTestnetPins.txt");
+
+/// The payload hash `chain`'s genesis header commits to on `version`:
+/// its recorded payload's, or on the evm-* networks the hash the version
+/// pins. Those pins are reproduced as they are, since every peer's genesis
+/// headers commit to them, though on the Pact chains, and on
+/// evm-development's Minimal chains, they are not the hashes of the
+/// payloads the chains start from (`docs/plans/revolution.md`, 3.9).
+#[must_use]
+pub fn genesis_payload_hash(version: &ChainwebVersion, chain: ChainId) -> Option<PayloadHash> {
+  let pins = match version.code {
+    0x0000_000a => EVM_TESTNET_PINS,
+    0x0000_000b => EVM_DEVELOPMENT_PINS,
+    _ => return genesis_payload(version, chain)?.ok().map(|p| p.payload.hash),
+  };
+  if !version.graph.contains(chain) {
+    return None;
+  }
+  pins.lines().nth(chain.index()).and_then(PayloadHash::parse)
 }
 
 /// The commands of an upgrade, one per line, each the unpadded base64url

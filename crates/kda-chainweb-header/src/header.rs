@@ -10,7 +10,7 @@ use kda_pact_value::json::string;
 
 use kda_chainweb_payload::PayloadHash;
 use kda_chainweb_payload::merkle::{Digest, MerkleNode, MerkleTree, tag, tagged};
-use kda_chainweb_version::hash_map::chain_order;
+use kda_chainweb_version::hash_map::chain_order_on;
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 
 /// The hash of a block header: the root of its Merkle tree, written as
@@ -274,7 +274,8 @@ impl BlockHeader {
   /// `ObjectEncoded BlockHeader`, what `Accept:
   /// application/json;blockheader-encoding=object` asks for. `version` is
   /// the network's name, which the object carries in place of the code.
-  /// The adjacent parents are a Haskell `HashMap`, written in its order.
+  /// The adjacent parents are a Haskell `HashMap`, written in the order
+  /// the network's nodes write it.
   #[must_use]
   pub fn to_object_json(&self, version: &str) -> String {
     let f = &self.fields;
@@ -287,7 +288,7 @@ impl BlockHeader {
     hash(&mut out, &f.parent);
     out.push_str(",\"adjacents\":{");
     let mut adjacents: Vec<&(ChainId, BlockHash)> = f.adjacents.iter().collect();
-    adjacents.sort_by_key(|(c, _)| chain_order(*c));
+    adjacents.sort_by_key(|(c, _)| chain_order_on(version, *c));
     for (i, (c, h)) in adjacents.into_iter().enumerate() {
       if i > 0 {
         out.push(',');

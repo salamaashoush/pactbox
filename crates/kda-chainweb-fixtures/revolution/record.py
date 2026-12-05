@@ -154,6 +154,17 @@ class Miner:
             last = now
         return last
 
+    def settle(self, quiet=6):
+        """Waits for the solutions still in flight: `mining/solved`
+        answers before the block is in the cut."""
+        last = self.cut_heights()
+        while True:
+            time.sleep(quiet)
+            now = self.cut_heights()
+            if now == last:
+                return now
+            last = now
+
 
 class HeaderStream:
     """`header/updates` read raw, from before the first block is mined."""
@@ -331,8 +342,7 @@ def record_evm_development(keep):
         miner = Miner(EVM_SERVICE, version)
         cut = miner.mine(until_height=10, max_stall=800)
         print("cut heights:", sorted(set(cut.values())), "refusals:", miner.refusals)
-        time.sleep(3)
-        top = max(cut.values())
+        top = max(miner.settle().values())
         chains = range(98)
         recorded = headers(EVM_SERVICE, version, chains, top)
         write(version, "headers.json", {"source": source, "version": version, "chains": recorded})
@@ -511,8 +521,7 @@ def record_development(keep):
         miner = Miner(DEV_SERVICE, version)
         cut = miner.mine(until_height=4)
         print("cut heights:", sorted(set(cut.values())), "refusals:", miner.refusals)
-        time.sleep(3)
-        top = max(cut.values())
+        top = max(miner.settle().values())
         recorded = headers(DEV_SERVICE, version, range(20), top)
         write(version, "headers.json", {"source": source, "version": version, "chains": recorded})
         write(version, "work.json", {"source": source, "works": miner.works, "refusals": miner.refusals})

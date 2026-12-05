@@ -6,7 +6,8 @@
 //!
 //! A key whose hash is `hashWithSalt defaultSalt` of a machine integer
 //! (a `Word32` chain id, the first eight bytes of a transaction hash)
-//! hashes to [`hash_int`] of it; a `HashMap` lists its keys by the five-bit
+//! hashes to [`hash_int`] of it (the Revolution branch's networks hash a
+//! chain id otherwise, [`chain_order_on`]); a `HashMap` lists its keys by the five-bit
 //! groups of that hash from the lowest, each group in ascending order,
 //! which [`order_key`] turns into a sort key.
 
@@ -78,6 +79,18 @@ pub fn xor_salted_order(word: u64) -> u128 {
 #[must_use]
 pub fn chain_order(chain: ChainId) -> u128 {
   order_key(hash_int(u64::from(chain.0)))
+}
+
+/// Where a chain comes in a `HashMap ChainId` written by `network`'s
+/// nodes. chainweb-node 3.2.1 hashes a chain id as above; the Chainweb
+/// Revolution branch, which defines `evm-development` and `evm-testnet`,
+/// derives the instance from `Word32`'s, whose hash is the number itself.
+#[must_use]
+pub fn chain_order_on(network: &str, chain: ChainId) -> u128 {
+  match network {
+    "evm-development" | "evm-testnet" => order_key(u64::from(chain.0)),
+    _ => chain_order(chain),
+  }
 }
 
 #[cfg(test)]

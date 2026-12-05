@@ -710,3 +710,17 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   the branch answers 204 to both and logs them, which waits for its
   mining API to be adopted (`kda-chainweb-header`, `work`;
   `kda-chainweb-node`, `mining`).
+- The Chainweb Revolution branch's `evm-development` and `evm-testnet`
+  are defined as it defines them, genesis payload hashes included: on
+  their Pact chains, and on evm-development's Minimal chains (which it
+  pinned before their version code changed), a genesis header commits to
+  a hash that is not that of the payload the chain starts from, and the
+  branch serves those payloads only under their own hashes. Its nodes
+  write the chains of a cut, `/info` and a header's adjacent parents in
+  the order of a `HashMap` keyed by the bare chain number (`0, 32, 64,
+  96, 1, ...`), which a cut's id follows; 3.2.1 networks keep 3.2.1's
+  order. Every fork is at genesis there, `migratePlatformShare`
+  included, whose guard makes the branch's node exit at the first Pact
+  block; here that migration runs only at a fork height, so it never runs
+  on these networks and stops nothing (`kda-chainweb-version`,
+  `versions`, `hash_map`; `kda-chainweb-genesis`).

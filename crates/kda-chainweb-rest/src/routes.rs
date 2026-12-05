@@ -28,7 +28,7 @@ use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_pact::LocalResult;
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_spv::ProofError;
-use kda_chainweb_version::hash_map::chain_order;
+use kda_chainweb_version::hash_map::chain_order_on;
 use kda_chainweb_version::{ChainGraph, ChainId};
 use kda_pact_api::{Command, ListenRequest, LocalOptions, PollRequest, RequestKeys, SpvRequest, SubmitBatch};
 use kda_pact_crypto::{PactHash, decode_base64url};
@@ -404,7 +404,7 @@ pub(crate) fn key_not_found(key: &impl ToString) -> Response {
 fn info_json(backend: &dyn Backend) -> Result<String, Internal> {
   let height = backend.heads()?.iter().map(BlockHeader::height).max().unwrap_or(0);
   let version = backend.version();
-  let in_order = |chains: &mut Vec<ChainId>| chains.sort_by_key(|c| chain_order(*c));
+  let in_order = |chains: &mut Vec<ChainId>| chains.sort_by_key(|c| chain_order_on(&version.name, *c));
   let adjacency = |out: &mut String, graph: &ChainGraph| {
     let mut chains: Vec<ChainId> = graph.chains().collect();
     in_order(&mut chains);

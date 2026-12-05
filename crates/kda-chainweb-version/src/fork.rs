@@ -53,7 +53,7 @@ pub enum Fork {
 }
 
 impl Fork {
-  pub const ALL: [Self; 38] = [
+  pub const ALL: [Self; 39] = [
     Self::SlowEpoch,
     Self::Vuln797Fix,
     Self::CoinV2,
@@ -149,6 +149,7 @@ impl Fork {
     match self {
       Self::Chainweb32 | Self::Chainweb33 => true,
       Self::SlowEpoch
+      | Self::HashedAdjacentRecord
       | Self::Vuln797Fix
       | Self::CoinV2
       | Self::PactBackCompatV16

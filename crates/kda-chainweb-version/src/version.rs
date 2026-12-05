@@ -51,6 +51,8 @@ pub struct ChainwebVersion {
   /// charged, which a node must reproduce to arrive at the same outputs.
   pub gas_fee_quirks: Vec<GasFeeQuirk>,
   pub cheats: Cheats,
+  /// What runs each chain's blocks.
+  pub payload_providers: OnChains<ProviderKind>,
   /// The peers a new node first contacts, `host:port`, each with a public
   /// DNS name and a certificate a public authority signed.
   pub bootstrap_peers: &'static [&'static str],
@@ -69,6 +71,13 @@ pub(crate) fn graph_at<'a>(graph: &'a ChainGraph, earlier: &'a [(ChainGraph, u64
 }
 
 impl ChainwebVersion {
+  /// What runs `chain`'s blocks; `None` for a chain the version has no
+  /// provider for.
+  #[must_use]
+  pub fn provider(&self, chain: ChainId) -> Option<ProviderKind> {
+    self.payload_providers.get(chain).copied()
+  }
+
   /// The graph in force at `height`.
   #[must_use]
   pub fn graph_at(&self, height: u64) -> &ChainGraph {
@@ -365,7 +374,16 @@ pub struct Cheats {
   /// The first epoch after genesis starts at the first block rather than
   /// at genesis.
   pub fake_first_epoch_start: bool,
-  pub disable_pact: bool,
+}
+
+/// What runs a chain's blocks: Pact; an Ethereum execution client, with
+/// the Ethereum chain id it answers to; or the Minimal provider, whose
+/// blocks only record the miner's claim to the block reward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKind {
+  Pact,
+  Evm { chain_id: u64 },
+  Minimal,
 }
 
 /// `maxBound `div` n` over 256 bits, little endian: a target `n` times as

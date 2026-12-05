@@ -216,8 +216,8 @@ impl Versions {
     Self(versions)
   }
 
-  /// `mainnet01`, `testnet04`, `testnet06`, `development` and
-  /// `recap-development`.
+  /// `mainnet01`, `testnet04`, `testnet06`, `development`,
+  /// `recap-development`, `evm-development` and `evm-testnet`.
   #[must_use]
   pub fn known() -> Self {
     Self(vec![
@@ -226,6 +226,8 @@ impl Versions {
       ChainwebVersion::testnet06(),
       ChainwebVersion::development(),
       ChainwebVersion::recap_development(),
+      ChainwebVersion::evm_development(),
+      ChainwebVersion::evm_testnet(),
     ])
   }
 

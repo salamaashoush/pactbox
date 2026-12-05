@@ -1,7 +1,8 @@
 //! The networks: `development`, `mainnet01`, `testnet04`, `testnet06` and
 //! `recap-development`, as chainweb-node defines them in
 //! `src/Chainweb/Version/*.hs` (the revision `kda-chainweb-genesis`'s README
-//! names).
+//! names), and `evm-development` and `evm-testnet` as its Chainweb
+//! Revolution branch does (`docs/plans/revolution.md` names the revision).
 
 use std::collections::BTreeMap;
 
@@ -10,12 +11,14 @@ use crate::fork::{Fork, ForkHeight, Forks, OnChains};
 use crate::graph::ChainGraph;
 use crate::version::{
   CLASSIC_SCHEMES, ChainwebVersion, Cheats, ED25519_SCHEMES, GasFeeQuirk, Genesis, InitialGasModel, MAX_TARGET,
-  POST_QUANTUM_SCHEMES, Rule, ScheduledUpgrade, Upgrade, UpgradeAt, graph_at, max_target_div, target_from_hex,
+  POST_QUANTUM_SCHEMES, ProviderKind, Rule, ScheduledUpgrade, Upgrade, UpgradeAt, graph_at, max_target_div,
+  target_from_hex,
 };
 
 /// Every verifier plugin Chainweb has.
 const ALL_PLUGINS: &[&str] = &["hyperlane_v3_message", "allow", "signed_list"];
 const HYPERLANE: &[&str] = &["hyperlane_v3_message"];
+const REVOLUTION_PLUGINS: &[&str] = &["hyperlane_v3_message", "allow"];
 
 /// The signature schemes of a network whose `chainweb221Pact` fork
 /// activated at `chainweb221`, and whose `Chainweb33` is at `chainweb33`.
@@ -35,6 +38,13 @@ const TESTNET_GENESIS_TIME: i64 = 1_563_388_117_613_832;
 const MAINNET_GENESIS_TIME: i64 = 1_572_393_660_000_000;
 /// 2026-02-16T08:15:00Z.
 const TESTNET06_GENESIS_TIME: i64 = 1_771_229_700_000_000;
+/// 2025-01-01T00:00:00Z, the evm-* networks' Pact and Minimal chains.
+const REVOLUTION_GENESIS_TIME: i64 = 1_735_689_600_000_000;
+/// 2025-06-13T17:17:30Z (`0x684c5d2a` seconds), the evm-* networks' EVM
+/// chains, the timestamp of their Ethereum genesis blocks.
+const EVM_GENESIS_TIME: i64 = 1_749_835_050_000_000;
+/// The evm-* networks' EVM chains.
+const EVM_CHAINS: std::ops::Range<u32> = 20..25;
 
 /// The development network's target, a hundred thousand times as hard as
 /// the easiest, which it never adjusts.
@@ -432,8 +442,8 @@ impl ChainwebVersion {
       cheats: Cheats {
         disable_pow: true,
         fake_first_epoch_start: true,
-        disable_pact: false,
       },
+      payload_providers: OnChains::All(ProviderKind::Pact),
       bootstrap_peers: &[],
       peer_validation: false,
     }
@@ -513,8 +523,8 @@ impl ChainwebVersion {
       cheats: Cheats {
         disable_pow: false,
         fake_first_epoch_start: false,
-        disable_pact: false,
       },
+      payload_providers: OnChains::All(ProviderKind::Pact),
       bootstrap_peers: MAINNET_BOOTSTRAP_PEERS,
       peer_validation: true,
     }
@@ -609,8 +619,8 @@ impl ChainwebVersion {
       cheats: Cheats {
         disable_pow: false,
         fake_first_epoch_start: false,
-        disable_pact: false,
       },
+      payload_providers: OnChains::All(ProviderKind::Pact),
       bootstrap_peers: &[],
       peer_validation: true,
     }
@@ -705,8 +715,8 @@ impl ChainwebVersion {
       cheats: Cheats {
         disable_pow: false,
         fake_first_epoch_start: false,
-        disable_pact: false,
       },
+      payload_providers: OnChains::All(ProviderKind::Pact),
       bootstrap_peers: TESTNET06_BOOTSTRAP_PEERS,
       peer_validation: true,
     }
@@ -805,8 +815,86 @@ impl ChainwebVersion {
       cheats: Cheats {
         disable_pow: false,
         fake_first_epoch_start: true,
-        disable_pact: false,
       },
+      payload_providers: OnChains::All(ProviderKind::Pact),
+      bootstrap_peers: &[],
+      peer_validation: false,
+    }
+  }
+
+  /// The Chainweb Revolution branch's `evm-development`: 98 chains
+  /// (Pact on 0 to 19, EVM chains 1789 to 1793 on 20 to 24, Minimal on the
+  /// rest), every fork at genesis.
+  #[must_use]
+  pub fn evm_development() -> Self {
+    Self::evm("evm-development", 0x0000_000b, 1789)
+  }
+
+  /// The Chainweb Revolution branch's `evm-testnet`: `evm-development`'s
+  /// shape with EVM chains 5920 to 5924 and no bootstrap peers.
+  #[must_use]
+  pub fn evm_testnet() -> Self {
+    Self::evm("evm-testnet", 0x0000_000a, 5920)
+  }
+
+  /// The two evm-* networks, which differ in name, code and the EVM chain
+  /// ids. Every fork is at genesis, as the branch defines them, though
+  /// its node then cannot run their Pact chains: `migratePlatformShare`
+  /// at genesis makes its guard fail. Here the migration runs only at a
+  /// fork height, so it never runs on these networks.
+  fn evm(name: &str, code: u32, evm_chain_ids: u64) -> Self {
+    let chain_time = |c: u32| {
+      if EVM_CHAINS.contains(&c) {
+        EVM_GENESIS_TIME
+      } else {
+        REVOLUTION_GENESIS_TIME
+      }
+    };
+    let provider = |c: u32| match c {
+      c if c < EVM_CHAINS.start => ProviderKind::Pact,
+      c if EVM_CHAINS.contains(&c) => ProviderKind::Evm {
+        chain_id: evm_chain_ids + u64::from(c - EVM_CHAINS.start),
+      },
+      _ => ProviderKind::Minimal,
+    };
+    Self {
+      name: name.to_owned(),
+      code,
+      graph: ChainGraph::d4k4(),
+      earlier_graphs: Vec::new(),
+      // The Revolution branch has every fork it knows at genesis; it does
+      // not know the post-quantum branch's `Chainweb33`.
+      forks: Forks::new(Fork::ALL.into_iter().map(|fork| {
+        let at = if fork == Fork::Chainweb33 {
+          ForkHeight::Never
+        } else {
+          ForkHeight::Genesis
+        };
+        (fork, OnChains::All(at))
+      })),
+      fork_number: 1,
+      fork_vote_casting_length: 20,
+      block_delay: 30_000_000,
+      window: 120,
+      genesis: Genesis {
+        time: each((0..98).map(|c| (c, chain_time(c)))),
+        target: OnChains::All(DEVELOPMENT_TARGET),
+      },
+      upgrades: Vec::new(),
+      max_block_gas_limit: Rule::always(None),
+      spv_proof_root_valid_window: Rule::always(None),
+      initial_gas_model: Rule::always(InitialGasModel::Post32),
+      verifier_plugins: Rule::always(REVOLUTION_PLUGINS),
+      signature_schemes: OnChains::All(Rule {
+        above: vec![(ForkHeight::Never, POST_QUANTUM_SCHEMES)],
+        bottom: CLASSIC_SCHEMES,
+      }),
+      gas_fee_quirks: Vec::new(),
+      cheats: Cheats {
+        disable_pow: true,
+        fake_first_epoch_start: true,
+      },
+      payload_providers: each((0..98).map(|c| (c, provider(c)))),
       bootstrap_peers: &[],
       peer_validation: false,
     }
@@ -821,6 +909,8 @@ impl ChainwebVersion {
       0x0000_0005 => Some(Self::mainnet01()),
       0x0000_0007 => Some(Self::testnet04()),
       0x0000_0008 => Some(Self::testnet06()),
+      0x0000_000a => Some(Self::evm_testnet()),
+      0x0000_000b => Some(Self::evm_development()),
       _ => None,
     }
   }
@@ -834,6 +924,8 @@ impl ChainwebVersion {
       "testnet04" => Some(Self::testnet04()),
       "testnet06" => Some(Self::testnet06()),
       "recap-development" => Some(Self::recap_development()),
+      "evm-development" => Some(Self::evm_development()),
+      "evm-testnet" => Some(Self::evm_testnet()),
       _ => None,
     }
   }
@@ -913,8 +1005,11 @@ mod tests {
       ChainwebVersion::testnet04(),
       ChainwebVersion::testnet06(),
       ChainwebVersion::recap_development(),
+      ChainwebVersion::evm_development(),
+      ChainwebVersion::evm_testnet(),
     ] {
       for chain in v.graph.chains() {
+        assert!(v.provider(chain).is_some(), "{} provider on {chain}", v.name);
         for fork in Fork::ALL {
           assert!(v.forks.defines(fork, chain), "{} {} on {chain}", v.name, fork.name());
         }
@@ -1002,6 +1097,8 @@ mod tests {
       "testnet04",
       "testnet06",
       "recap-development",
+      "evm-development",
+      "evm-testnet",
     ] {
       let v = ChainwebVersion::by_name(name).unwrap();
       match spv_proofs(name) {
@@ -1053,14 +1150,64 @@ mod tests {
       "testnet04",
       "testnet06",
       "recap-development",
+      "evm-development",
+      "evm-testnet",
     ] {
       assert_eq!(ChainwebVersion::by_name(name).map(|v| v.name), Some(name.to_owned()));
     }
     assert_eq!(ChainwebVersion::by_name("devnet"), None);
-    for code in [1, 2, 5, 7, 8] {
+    for code in [1, 2, 5, 7, 8, 10, 11] {
       assert_eq!(ChainwebVersion::by_code(code).map(|v| v.code), Some(code));
     }
     assert_eq!(ChainwebVersion::by_code(6), None);
+  }
+
+  #[test]
+  fn evm_networks_run_pact_evm_and_minimal_chains() {
+    for (v, first_evm) in [
+      (ChainwebVersion::evm_development(), 1789),
+      (ChainwebVersion::evm_testnet(), 5920),
+    ] {
+      assert_eq!(v.graph.order(), 98);
+      assert_eq!(v.provider(ChainId(0)), Some(ProviderKind::Pact));
+      assert_eq!(v.provider(ChainId(19)), Some(ProviderKind::Pact));
+      assert_eq!(v.provider(ChainId(20)), Some(ProviderKind::Evm { chain_id: first_evm }));
+      assert_eq!(
+        v.provider(ChainId(24)),
+        Some(ProviderKind::Evm {
+          chain_id: first_evm + 4
+        })
+      );
+      assert_eq!(v.provider(ChainId(25)), Some(ProviderKind::Minimal));
+      assert_eq!(v.provider(ChainId(97)), Some(ProviderKind::Minimal));
+      assert_eq!(v.provider(ChainId(98)), None);
+      assert_eq!(v.genesis.time.get(ChainId(19)), Some(&REVOLUTION_GENESIS_TIME));
+      assert_eq!(v.genesis.time.get(ChainId(20)), Some(&EVM_GENESIS_TIME));
+      assert_eq!(v.genesis.time.get(ChainId(25)), Some(&REVOLUTION_GENESIS_TIME));
+      for fork in Fork::ALL {
+        let expected = if fork == Fork::Chainweb33 {
+          ForkHeight::Never
+        } else {
+          ForkHeight::Genesis
+        };
+        assert_eq!(v.forks.height(fork, ChainId(50)), expected, "{}", fork.name());
+      }
+      assert_eq!(v.upgrade_at(ChainId(0), 0), None);
+      assert_eq!(v.latest_behavior_height(), 1);
+    }
+    for v in [
+      ChainwebVersion::development(),
+      ChainwebVersion::mainnet01(),
+      ChainwebVersion::testnet04(),
+      ChainwebVersion::testnet06(),
+      ChainwebVersion::recap_development(),
+    ] {
+      assert!(
+        v.graph.chains().all(|c| v.provider(c) == Some(ProviderKind::Pact)),
+        "{}",
+        v.name
+      );
+    }
   }
 
   #[test]

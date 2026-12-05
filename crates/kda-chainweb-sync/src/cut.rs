@@ -13,14 +13,14 @@ use kda_chainweb_header::difficulty::{add_weight, cmp_weight};
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_payload::{PayloadData, PayloadHash};
 use kda_chainweb_version::ChainId;
-use kda_chainweb_version::hash_map::chain_order;
+use kda_chainweb_version::hash_map::chain_order_on;
 use kda_pact_crypto::{decode_base64url, encode_base64url, sha512_256};
 use kda_pact_value::json::{Json, string};
 
 use crate::peer::PeerInfo;
 
 /// Chainweb's `CutHashes`. Chainweb keeps the chains in a `HashMap`, whose
-/// order its JSON and the cut's id follow ([`chain_order`]).
+/// order its JSON and the cut's id follow ([`chain_order_on`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CutHashes {
   pub hashes: BTreeMap<ChainId, (u64, BlockHash)>,
@@ -51,7 +51,9 @@ impl CutHashes {
       hashes.insert(h.chain(), (h.height(), h.hash()));
       weight = add_weight(&weight, h.weight());
     }
-    let ids: Vec<u8> = in_map_order(&hashes).flat_map(|(_, (_, hash))| hash.0).collect();
+    let ids: Vec<u8> = in_map_order(instance, &hashes)
+      .flat_map(|(_, (_, hash))| hash.0)
+      .collect();
     Self {
       height: hashes.values().map(|(h, _)| *h).sum(),
       hashes,
@@ -132,7 +134,7 @@ impl CutHashes {
   #[must_use]
   pub fn to_json(&self) -> String {
     let mut out = String::from("{\"hashes\":{");
-    for (i, (chain, (height, hash))) in in_map_order(&self.hashes).enumerate() {
+    for (i, (chain, (height, hash))) in in_map_order(&self.instance, &self.hashes).enumerate() {
       if i > 0 {
         out.push(',');
       }
@@ -201,9 +203,12 @@ impl CutHashes {
   }
 }
 
-fn in_map_order(hashes: &BTreeMap<ChainId, (u64, BlockHash)>) -> impl Iterator<Item = (&ChainId, &(u64, BlockHash))> {
+fn in_map_order<'a>(
+  instance: &str,
+  hashes: &'a BTreeMap<ChainId, (u64, BlockHash)>,
+) -> impl Iterator<Item = (&'a ChainId, &'a (u64, BlockHash))> {
   let mut entries: Vec<_> = hashes.iter().collect();
-  entries.sort_by_cached_key(|(c, _)| chain_order(**c));
+  entries.sort_by_cached_key(|(c, _)| chain_order_on(instance, **c));
   entries.into_iter()
 }
 

@@ -41,6 +41,16 @@ generated modules unchanged:
   The binary embeds the same payload hashes as this revision's
   `Testnet060Payload` and `Testnet061to19Payload`.
 
+`genesis/EvmDevelopmentPins.txt` and `genesis/EvmTestnetPins.txt` are
+the genesis payload hashes the Chainweb Revolution branch's
+`evm-development` and `evm-testnet` pin in their version definitions
+(`_genesisBlockPayload` in `src/Chainweb/Version/EvmDevelopment.hs` and
+`EvmTestnet.hs` at evm/main `bad4d1ae6289243048d5707739f2f1e4416eddf9`),
+one line per chain in chain order, copied by `extract.py` from a checkout
+of that revision given as its second argument. Several are stale on the
+branch (`docs/plans/revolution.md`, 3.9); they are copied as they are,
+since peers' genesis headers commit to them.
+
 Which payload a chain starts from and which upgrade runs at which fork are
 `kda-chainweb-version`'s definitions (`src/versions.rs`), transcribed from
 `src/Chainweb/Version/{Mainnet,Testnet04,Testnet06,RecapDevelopment,Development}.hs`
@@ -50,8 +60,8 @@ at the same revision.
 that the genesis headers built over them hash to the golden hashes, and
 that every upgrade command decodes.
 
-To move to another revision: run `python3 -I extract.py <chainweb-node>`
-from this directory, copy the golden files (record testnet06's again as
+To move to another revision: run `python3 -I extract.py <chainweb-node>
+[<chainweb-node at the Revolution revision>]` from this directory, copy the golden files (record testnet06's again as
 above), update the revision here, and check the version definitions
 against that revision's `Version/*.hs`.
 
