@@ -543,7 +543,13 @@ impl CircuitIr {
     }
 
     for (gate_index, gate) in self.gates.iter().enumerate() {
-      eval_gate(gate, gate_index, self.field, modulus, &mut wires)?;
+      GateEval {
+        gate_index,
+        field: self.field,
+        modulus,
+        wires: &mut wires,
+      }
+      .gate(gate)?;
     }
 
     wires
@@ -598,150 +604,169 @@ fn check_range(val: &Integer, bits: u16, max_bits: u16, gate_index: usize) -> Re
   Ok(())
 }
 
-#[expect(
-  clippy::too_many_lines,
-  reason = "single flat dispatch table over every CircuitIr Gate variant"
-)]
-fn eval_gate(
-  gate: &Gate,
+/// One gate's evaluation over the wires assigned so far.
+struct GateEval<'w> {
   gate_index: usize,
   field: FieldKind,
-  modulus: &Integer,
-  wires: &mut [Option<Integer>],
-) -> Result<(), ZkIrError> {
-  match gate {
-    Gate::Const { out, value } => {
-      let v = parse_field_dec(value, modulus)?;
-      set_wire(wires, *out, v)
-    },
-    Gate::Add { out, a, b } => {
-      let val = add_mod(get_wire(wires, *a)?, get_wire(wires, *b)?, modulus);
-      set_wire(wires, *out, val)
-    },
-    Gate::Sub { out, a, b } => {
-      let val = sub_mod(get_wire(wires, *a)?, get_wire(wires, *b)?, modulus);
-      set_wire(wires, *out, val)
-    },
-    Gate::Mul { out, a, b } => {
-      let val = mul_mod(get_wire(wires, *a)?, get_wire(wires, *b)?, modulus);
-      set_wire(wires, *out, val)
-    },
-    Gate::Div { out, a, b } => {
-      let va = get_wire(wires, *a)?;
-      let vb = get_wire(wires, *b)?;
-      let inv = inv_mod(vb, modulus).ok_or(ZkIrError::DivisionByZero { gate_index })?;
-      let val = mul_mod(va, &inv, modulus);
-      set_wire(wires, *out, val)
-    },
-    Gate::IntDiv { out, a, b, bits } => {
-      let va = get_wire(wires, *a)?;
-      let vb = get_wire(wires, *b)?;
-      let max_div = field.max_div_bits();
-      check_range(va, *bits, max_div, gate_index)?;
-      check_range(vb, *bits, max_div, gate_index)?;
-      if vb.is_zero() {
-        return Err(ZkIrError::DivisionByZero { gate_index });
-      }
-      let (q, _) = va.quot_rem(vb).ok_or(ZkIrError::DivisionByZero { gate_index })?;
-      set_wire(wires, *out, q)
-    },
-    Gate::Mod { out, a, b, bits } => {
-      let va = get_wire(wires, *a)?;
-      let vb = get_wire(wires, *b)?;
-      let max_div = field.max_div_bits();
-      check_range(va, *bits, max_div, gate_index)?;
-      check_range(vb, *bits, max_div, gate_index)?;
-      if vb.is_zero() {
-        return Err(ZkIrError::DivisionByZero { gate_index });
-      }
-      let (_, r) = va.quot_rem(vb).ok_or(ZkIrError::DivisionByZero { gate_index })?;
-      set_wire(wires, *out, r)
-    },
-    Gate::AssertEq { a, b } => {
-      let va = get_wire(wires, *a)?;
-      let vb = get_wire(wires, *b)?;
-      if va != vb {
-        return Err(ZkIrError::AssertionFailed {
-          gate_index,
-          reason: format!("expected `{va}` == `{vb}`"),
-        });
-      }
-      Ok(())
-    },
-    Gate::AssertBool { x } => {
-      let vx = get_wire(wires, *x)?;
-      let _ = ensure_bool(vx, gate_index, "AssertBool")?;
-      Ok(())
-    },
-    Gate::AssertZero { x } => {
-      let vx = get_wire(wires, *x)?;
-      if !vx.is_zero() {
-        return Err(ZkIrError::AssertionFailed {
-          gate_index,
-          reason: format!("expected 0, got `{vx}`"),
-        });
-      }
-      Ok(())
-    },
-    Gate::RangeCheck { x, bits } => {
-      let vx = get_wire(wires, *x)?;
-      check_range(vx, *bits, field.max_range_bits(), gate_index)
-    },
-    Gate::Select {
-      out,
-      cond,
-      when_true,
-      when_false,
-    } => {
-      let pick_true = ensure_bool(get_wire(wires, *cond)?, gate_index, "Select condition")?;
-      let chosen = get_wire(wires, if pick_true { *when_true } else { *when_false })?.clone();
-      set_wire(wires, *out, chosen)
-    },
-    Gate::IsZero { out, x } => {
-      let res = if get_wire(wires, *x)?.is_zero() {
-        Integer::ONE
-      } else {
-        Integer::ZERO
-      };
-      set_wire(wires, *out, res)
-    },
-    Gate::Eq { out, a, b } => {
-      let res = if get_wire(wires, *a)? == get_wire(wires, *b)? {
-        Integer::ONE
-      } else {
-        Integer::ZERO
-      };
-      set_wire(wires, *out, res)
-    },
-    Gate::LessThan { out, a, b, bits } => {
-      let (va, vb) = (get_wire(wires, *a)?, get_wire(wires, *b)?);
-      check_range(va, *bits, field.max_cmp_bits(), gate_index)?;
-      check_range(vb, *bits, field.max_cmp_bits(), gate_index)?;
-      set_wire(wires, *out, if va < vb { Integer::ONE } else { Integer::ZERO })
-    },
-    Gate::PoseidonHash { out, inputs } => eval_poseidon_gate(*out, inputs, field, wires),
-    Gate::MerkleVerify {
-      out,
-      root,
-      leaf,
-      depth,
-      path_siblings,
-      path_indices,
-    } => eval_merkle_gate(
-      *out,
-      *root,
-      *leaf,
-      *depth,
-      path_siblings,
-      path_indices,
-      gate_index,
-      field,
-      wires,
-    ),
-    Gate::AbstractSigVerify { .. } => Err(ZkIrError::UnsupportedAbstractGate {
-      op: "abstract_sig_verify",
-    }),
+  modulus: &'w Integer,
+  wires: &'w mut [Option<Integer>],
+}
+
+impl GateEval<'_> {
+  fn gate(&mut self, gate: &Gate) -> Result<(), ZkIrError> {
+    let (gate_index, field, modulus) = (self.gate_index, self.field, self.modulus);
+    let wires = &mut *self.wires;
+    match gate {
+      Gate::Const { out, value } => {
+        let v = parse_field_dec(value, modulus)?;
+        set_wire(wires, *out, v)
+      },
+      Gate::Add { out, a, b } => {
+        let val = add_mod(get_wire(wires, *a)?, get_wire(wires, *b)?, modulus);
+        set_wire(wires, *out, val)
+      },
+      Gate::Sub { out, a, b } => {
+        let val = sub_mod(get_wire(wires, *a)?, get_wire(wires, *b)?, modulus);
+        set_wire(wires, *out, val)
+      },
+      Gate::Mul { out, a, b } => {
+        let val = mul_mod(get_wire(wires, *a)?, get_wire(wires, *b)?, modulus);
+        set_wire(wires, *out, val)
+      },
+      Gate::Div { out, a, b } => {
+        let va = get_wire(wires, *a)?;
+        let vb = get_wire(wires, *b)?;
+        let inv = inv_mod(vb, modulus).ok_or(ZkIrError::DivisionByZero { gate_index })?;
+        let val = mul_mod(va, &inv, modulus);
+        set_wire(wires, *out, val)
+      },
+      Gate::IntDiv { out, a, b, bits } => {
+        let (q, _) = self.quot_rem(*a, *b, *bits)?;
+        set_wire(self.wires, *out, q)
+      },
+      Gate::Mod { out, a, b, bits } => {
+        let (_, r) = self.quot_rem(*a, *b, *bits)?;
+        set_wire(self.wires, *out, r)
+      },
+      Gate::AssertEq { a, b } => {
+        let va = get_wire(wires, *a)?;
+        let vb = get_wire(wires, *b)?;
+        if va != vb {
+          return Err(assertion_failed(gate_index, format!("expected `{va}` == `{vb}`")));
+        }
+        Ok(())
+      },
+      Gate::AssertBool { x } => {
+        let vx = get_wire(wires, *x)?;
+        let _ = ensure_bool(vx, gate_index, "AssertBool")?;
+        Ok(())
+      },
+      Gate::AssertZero { x } => {
+        let vx = get_wire(wires, *x)?;
+        if !vx.is_zero() {
+          return Err(assertion_failed(gate_index, format!("expected 0, got `{vx}`")));
+        }
+        Ok(())
+      },
+      Gate::RangeCheck { x, bits } => {
+        let vx = get_wire(wires, *x)?;
+        check_range(vx, *bits, field.max_range_bits(), gate_index)
+      },
+      Gate::Select {
+        out,
+        cond,
+        when_true,
+        when_false,
+      } => {
+        let pick_true = ensure_bool(get_wire(wires, *cond)?, gate_index, "Select condition")?;
+        let chosen = get_wire(wires, if pick_true { *when_true } else { *when_false })?.clone();
+        set_wire(wires, *out, chosen)
+      },
+      Gate::IsZero { out, x } => {
+        let res = flag(get_wire(wires, *x)?.is_zero());
+        set_wire(wires, *out, res)
+      },
+      Gate::Eq { out, a, b } => {
+        let res = flag(get_wire(wires, *a)? == get_wire(wires, *b)?);
+        set_wire(wires, *out, res)
+      },
+      Gate::LessThan { out, a, b, bits } => {
+        let (va, vb) = (get_wire(wires, *a)?, get_wire(wires, *b)?);
+        check_range(va, *bits, field.max_cmp_bits(), gate_index)?;
+        check_range(vb, *bits, field.max_cmp_bits(), gate_index)?;
+        set_wire(wires, *out, flag(va < vb))
+      },
+      Gate::PoseidonHash { out, inputs } => eval_poseidon_gate(*out, inputs, field, wires),
+      Gate::MerkleVerify {
+        out,
+        root,
+        leaf,
+        depth,
+        path_siblings,
+        path_indices,
+      } => self.merkle(*out, *root, *leaf, *depth, path_siblings, path_indices),
+      Gate::AbstractSigVerify { .. } => Err(ZkIrError::UnsupportedAbstractGate {
+        op: "abstract_sig_verify",
+      }),
+    }
   }
+
+  /// Integer quotient and remainder of `a` by `b`, both range-checked to `bits`.
+  fn quot_rem(&self, a: WireId, b: WireId, bits: u16) -> Result<(Integer, Integer), ZkIrError> {
+    let gate_index = self.gate_index;
+    let va = get_wire(self.wires, a)?;
+    let vb = get_wire(self.wires, b)?;
+    let max_div = self.field.max_div_bits();
+    check_range(va, bits, max_div, gate_index)?;
+    check_range(vb, bits, max_div, gate_index)?;
+    if vb.is_zero() {
+      return Err(ZkIrError::DivisionByZero { gate_index });
+    }
+    va.quot_rem(vb).ok_or(ZkIrError::DivisionByZero { gate_index })
+  }
+
+  fn merkle(
+    &mut self,
+    out: WireId,
+    root: WireId,
+    leaf: WireId,
+    depth: u8,
+    path_siblings: &[WireId],
+    path_indices: &[WireId],
+  ) -> Result<(), ZkIrError> {
+    let (gate_index, field) = (self.gate_index, self.field);
+    let wires = &mut *self.wires;
+    if field != FieldKind::Bn254Fr {
+      return Err(ZkIrError::UnsupportedFieldForPoseidon { field });
+    }
+    let depth_usize = usize::from(depth);
+    if path_siblings.len() != depth_usize || path_indices.len() != depth_usize {
+      return Err(ZkIrError::InvalidMerklePath {
+        depth,
+        siblings: path_siblings.len(),
+        indices: path_indices.len(),
+      });
+    }
+    let mut cur = get_wire(wires, leaf)?.clone();
+    for level in 0..depth_usize {
+      let sib = get_wire(wires, path_siblings[level])?.clone();
+      let idx_val = get_wire(wires, path_indices[level])?;
+      let is_right = ensure_bool(idx_val, gate_index, "MerkleVerify path index")?;
+      let pair = if is_right { [sib, cur] } else { [cur, sib] };
+      cur = eval_poseidon_bn254(&pair)?;
+    }
+    let expected_root = get_wire(wires, root)?;
+    let res = flag(&cur == expected_root);
+    set_wire(wires, out, res)
+  }
+}
+
+fn assertion_failed(gate_index: usize, reason: String) -> ZkIrError {
+  ZkIrError::AssertionFailed { gate_index, reason }
+}
+
+fn flag(on: bool) -> Integer {
+  if on { Integer::ONE } else { Integer::ZERO }
 }
 
 fn eval_poseidon_gate(
@@ -759,47 +784,4 @@ fn eval_poseidon_gate(
     .collect::<Result<Vec<_>, _>>()?;
   let digest = eval_poseidon_bn254(&vals)?;
   set_wire(wires, out, digest)
-}
-
-#[expect(
-  clippy::too_many_arguments,
-  reason = "gate fields unpacked directly from Gate::MerkleVerify"
-)]
-fn eval_merkle_gate(
-  out: WireId,
-  root: WireId,
-  leaf: WireId,
-  depth: u8,
-  path_siblings: &[WireId],
-  path_indices: &[WireId],
-  gate_index: usize,
-  field: FieldKind,
-  wires: &mut [Option<Integer>],
-) -> Result<(), ZkIrError> {
-  if field != FieldKind::Bn254Fr {
-    return Err(ZkIrError::UnsupportedFieldForPoseidon { field });
-  }
-  let depth_usize = usize::from(depth);
-  if path_siblings.len() != depth_usize || path_indices.len() != depth_usize {
-    return Err(ZkIrError::InvalidMerklePath {
-      depth,
-      siblings: path_siblings.len(),
-      indices: path_indices.len(),
-    });
-  }
-  let mut cur = get_wire(wires, leaf)?.clone();
-  for level in 0..depth_usize {
-    let sib = get_wire(wires, path_siblings[level])?.clone();
-    let idx_val = get_wire(wires, path_indices[level])?;
-    let is_right = ensure_bool(idx_val, gate_index, "MerkleVerify path index")?;
-    let pair = if is_right { [sib, cur] } else { [cur, sib] };
-    cur = eval_poseidon_bn254(&pair)?;
-  }
-  let expected_root = get_wire(wires, root)?;
-  let res = if &cur == expected_root {
-    Integer::ONE
-  } else {
-    Integer::ZERO
-  };
-  set_wire(wires, out, res)
 }
