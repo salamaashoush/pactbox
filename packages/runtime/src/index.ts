@@ -65,6 +65,7 @@ export {
   type NetworkOptions,
   network,
   onDeployed,
+  serviceUrl,
 } from "./network.js";
 export {
   addSignatures,

@@ -530,6 +530,24 @@ describe("walletConnectWallet", () => {
 });
 
 describe("magicWallet", () => {
+  it("defaults a public network's RPC URL to the runtime's host for it", async () => {
+    const magic = {
+      user: { isLoggedIn: async () => true, logout: async () => true },
+      kadena: {
+        loginWithSpireKey: async () => ({ accountName: "k:abcd", keyset: { keys: ["abcd"], pred: "keys-all" } }),
+        signTransactionWithSpireKey: async () => ({ transactions: [] }),
+      },
+    };
+    for (const [networkId, url] of [
+      ["mainnet01", "https://api.chainweb-community.org"],
+      ["testnet06", "https://api.testnet.chainweb-community.org"],
+    ]) {
+      const wallet = magicWallet({ apiKey: "pk_test", magic, runtime });
+      await wallet.connect(networkId);
+      assert.deepEqual((await wallet.network()).urls, [url]);
+    }
+  });
+
   it("logs in, signs via signTransactionWithSpireKey, and refuses tampered cmd or forged sig", async () => {
     const kp = runtime.keygen();
     const other = runtime.keygen();

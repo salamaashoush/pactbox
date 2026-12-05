@@ -86,15 +86,10 @@ function normalizeSigs(asked: UnsignedCommand, returned: MagicSignedTx): readonl
   });
 }
 
-const DEFAULT_RPC_URLS: Readonly<Record<string, string>> = {
-  mainnet01: "https://api.chainweb.com",
-  testnet06: "https://api.testnet.chainweb-community.org",
-};
-
 function resolveRpcUrl(networkId: string, explicit: string | undefined, runtime: WalletRuntime): string {
   if (explicit !== undefined && explicit !== "") return explicit;
-  const known = DEFAULT_RPC_URLS[networkId];
-  if (known !== undefined) return known;
+  const known = runtime.serviceUrl(networkId);
+  if (known !== null) return known;
   throw makeWalletError(
     `Magic requires options.rpcUrl for network ${JSON.stringify(networkId)} (no default public RPC endpoint)`,
     runtime,
@@ -117,7 +112,7 @@ export function magicWallet(options: MagicWalletOptions): Wallet {
     if (instance !== undefined && connectedNetwork === networkId) return instance;
     try {
       if (options.magic !== undefined) {
-        connectedRpcUrl = options.rpcUrl ?? DEFAULT_RPC_URLS[networkId];
+        connectedRpcUrl = options.rpcUrl ?? runtime.serviceUrl(networkId) ?? undefined;
         instance = typeof options.magic === "function" ? await options.magic(networkId) : options.magic;
       } else {
         const rpcUrl = resolveRpcUrl(networkId, options.rpcUrl, runtime);

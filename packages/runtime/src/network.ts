@@ -26,11 +26,19 @@ export interface NetworkOptions {
 }
 
 /**
+ * The default host of a network Chainweb runs publicly (`mainnet01`,
+ * `testnet06`), the node's root; `null` for any other.
+ */
+export function serviceUrl(id: string): string | null {
+  return guarded(() => native.serviceUrl(id));
+}
+
+/**
  * The network `id`. A network Chainweb runs publicly (`mainnet01`,
  * `testnet06`) has a default host; any other needs its `url`.
  */
 export function network(id: string, options: NetworkOptions = {}): Network {
-  const url = options.url ?? guarded(() => native.serviceUrl(id));
+  const url = options.url ?? serviceUrl(id);
   if (url === null) throw new ValueError(`network ${id} has no public host; give its url`);
   return {
     id,

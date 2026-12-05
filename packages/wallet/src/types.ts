@@ -53,6 +53,8 @@ export interface WalletRuntime {
   decodePayload(cmd: string): DecodedPayloadSummary;
   signWithKey(command: UnsignedCommand, secret: string): UnsignedCommand;
   publicKey(secret: string): string;
+  /** The default host of a network Chainweb runs publicly; `null` for any other. */
+  serviceUrl(networkId: string): string | null;
   readonly WalletError?: new (message: string) => Error;
   readonly SignatureError?: new (message: string) => Error;
 }
