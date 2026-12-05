@@ -295,13 +295,36 @@ impl SlhDsaKeypair {
       SlhDsaRandomness::Hedged => getrandom::fill(&mut opt_rand[..n])?,
       SlhDsaRandomness::Deterministic => opt_rand[..n].copy_from_slice(&self.secret[2 * n..3 * n]),
     }
+    Ok(self.sign_with(msg, &opt_rand, threads))
+  }
+
+  /// [`Self::sign_chainweb`] with [`SlhDsaRandomness::Deterministic`],
+  /// which needs no randomness and so cannot fail.
+  #[must_use]
+  pub fn sign_chainweb_deterministic(&self, hash: &crate::PactHash) -> Vec<u8> {
+    let n = self.scheme.n();
+    let mut opt_rand = Zeroizing::new([0u8; 32]);
+    opt_rand[..n].copy_from_slice(&self.secret[2 * n..3 * n]);
+    self.sign_with(
+      &[
+        &[1, CHAINWEB_CONTEXT_LEN],
+        CHAINWEB_CONTEXT,
+        BLAKE2B_256_OID,
+        hash.as_bytes(),
+      ],
+      &opt_rand,
+      available_threads(),
+    )
+  }
+
+  fn sign_with(&self, msg: &[&[u8]], opt_rand: &[u8; 32], threads: usize) -> Vec<u8> {
     let sha = Sha2::detect();
     let s = &self.secret;
-    Ok(match self.scheme {
-      SlhDsa::Sha128s => sign::<16>(sha, s, msg, &opt_rand, threads),
-      SlhDsa::Sha192s => sign::<24>(sha, s, msg, &opt_rand, threads),
-      SlhDsa::Sha256s => sign::<32>(sha, s, msg, &opt_rand, threads),
-    })
+    match self.scheme {
+      SlhDsa::Sha128s => sign::<16>(sha, s, msg, opt_rand, threads),
+      SlhDsa::Sha192s => sign::<24>(sha, s, msg, opt_rand, threads),
+      SlhDsa::Sha256s => sign::<32>(sha, s, msg, opt_rand, threads),
+    }
   }
 
   /// `slh_sign(M, ctx, SK)`, pure SLH-DSA; `None` for a context over 255

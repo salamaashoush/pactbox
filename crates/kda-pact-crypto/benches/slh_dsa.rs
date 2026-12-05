@@ -14,7 +14,7 @@ fn slh_dsa(c: &mut Criterion) {
     group.sample_size(10);
     group.bench_function("keygen 1 thread", |b| b.iter(|| scheme.keypair_from_seeds(&seeds, 1)));
     group.bench_function("keygen all threads", |b| {
-      b.iter(|| scheme.keypair_from_seeds(&seeds, all))
+      b.iter(|| scheme.keypair_from_seeds(&seeds, all));
     });
     let key = scheme.keypair_from_seeds(&seeds, all);
     let msg: [&[u8]; 1] = [hash.as_bytes()];
