@@ -370,9 +370,7 @@ export function WalletView(props: WalletViewProps) {
   function openSend(row: Row): void {
     const fallbackRecipient =
       rows().find((r) => r.account !== row.account)?.account ?? "";
-    sendForm.setFieldValue("to", fallbackRecipient);
-    sendForm.setFieldValue("amount", "1.0");
-    sendForm.setFieldValue("chain", String(props.chain));
+    sendForm.reset({ to: fallbackRecipient, amount: "1.0", chain: String(props.chain) });
     setSendingFrom(row);
   }
 
@@ -510,10 +508,7 @@ export function WalletView(props: WalletViewProps) {
   }));
 
   function fillFund(row: Row | undefined, chain: number): void {
-    fundForm.setFieldValue("account", row?.account ?? "");
-    fundForm.setFieldValue("key", "");
-    fundForm.setFieldValue("chain", String(chain));
-    fundForm.setFieldValue("amount", FUND_AMOUNT);
+    fundForm.reset({ account: row?.account ?? "", key: "", chain: String(chain), amount: FUND_AMOUNT });
   }
 
   function openFund(row: Row | undefined, chain: number): void {
@@ -781,11 +776,14 @@ export function WalletView(props: WalletViewProps) {
                   .join("\n");
                 return (
                   <PaneRow
-                    density="double"
-                    icon={<StatusIcon kind={OUTCOME_ICONS[e.outcome]} label={e.outcome} />}
+                    icon={
+                      e.outcome === "signed" ? undefined : <StatusIcon kind={OUTCOME_ICONS[e.outcome]} label={e.outcome} />
+                    }
                     title={headline}
-                    titleText={detail || e.hash}
-                    secondary={`${e.outcome}${e.silent ? " · silent" : ""} · ${e.network ?? "local"} ch ${e.chain}`}
+                    titleText={[
+                      `${e.outcome}${e.silent ? ", silent" : ""}, ${e.network ?? "local"} chain ${e.chain}`,
+                      detail || e.hash,
+                    ].join("\n")}
                     meta={<span title={new Date(e.time).toLocaleString()}>{shortTime(e.time)}</span>}
                     actions={
                       <IconButton
