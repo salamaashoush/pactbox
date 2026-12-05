@@ -1035,6 +1035,13 @@ research notes; what was decided:
   - Recorded: `evm-development/` (171 headers on 98 chains of which 73 mined, 74 work bodies, a 74-event update stream, every payload on both APIs in both encodings, batches, Minimal genesis, service and P2P answers, EVM genesis blocks, the reth rewind), `development/` (branch development network, 107 mined blocks on 20 chains to heights 4-6, hashed work on degree 3), `revolution-defects/defects.json`, and `development-3.2.1/` from the 3.2.1 devnet at 127.0.0.1:18490.
   - What the reference cannot give: Pact or EVM blocks on evm-development (R1, R2), a cut published with payloads (8.2), recap-development across height 40 (it does not start, 8.2).
 
+- M1, consensus primitives: done (2026-12-06).
+  - `Fork::HashedAdjacentRecord` after `Chainweb228Pact`, `Never` on mainnet01, testnet04, testnet06, recap-development and development (D2: development keeps 3.2.1's table, so its work and `powHash` stay the header bytes).
+  - `Work::of(header, version)` is the one work encoding (`encodeAsMiningWork`), `BlockHeader::pow_hash(version)` hashes it, and validation, the node's mining API, the update streams and the indexer all go through it. Solved work in the hashed layout is put back on the issued header (`Work::solve`); legacy work is decoded as before, so 3.2.1 networks answer `/mining/solved` byte for byte as they did.
+  - Merkle tags `0x35` and `0x40`-`0x55`; d3k4, d4k3, d4k4, d5k3, d5k4 from digraph 0.3.2 (`known` is degree-generic); `MinerReward` in GStu with `block_reward` on top (D9: the 125,538,056 difference is pinned by `rewards_in_gstu_differ_from_3_2_1_at_one_height` and listed in docs/architecture.md).
+  - Verified: every `powHash` of the branch's development update stream and every work body it issued equal ours (107 blocks, `tests/revolution.rs`); the 3.2.1 devnet's genesis headers, 40 streamed `powHash`es and every recorded header whose parents were recorded (validated) are unchanged; the existing header, conformance, recorded-REST and node suites pass unchanged except the development fork-table test, which now pins `hashedAdjacentRecord` at `Never` (D2), and the 3-chain reward pin, which D9 moves to GStu.
+  - The 98-chain `HashMap` order moved to M2: the branch hashes chain ids differently (R3).
+
 ### 13.2 Defects found running the reference
 
 Beyond the inferred ones of 8.2 and 3.9, confirmed on the pinned images:

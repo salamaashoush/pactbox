@@ -62,7 +62,7 @@ mod tests {
     let adjacents: Vec<BlockHeader> = [2, 3, 5].iter().map(|&c| made_up(&v, c, height, start)).collect();
     let refs: Vec<&BlockHeader> = adjacents.iter().collect();
     let mut fields = child_fields(&v, &parent, &refs, PayloadHash([1; 32]), NOW, 0, 0).expect("fields");
-    while !difficulty::meets_target(&fields.target, &BlockHeader::new(fields.clone()).pow_hash()) {
+    while !difficulty::meets_target(&fields.target, &BlockHeader::new(fields.clone()).pow_hash(&v)) {
       fields.nonce += 1;
     }
     let mut store = adjacents;

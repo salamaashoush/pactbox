@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
-use kda_pact_num::{Decimal, Integer, Rounding};
+use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::json::{Json, array, string};
 use kda_pact_value::{Field, Object, PactValue};
 
@@ -83,35 +83,59 @@ impl Miner {
 }
 
 /// Chainweb's miner reward table: up to each height, the reward of a block
-/// summed over all chains, in stu (10^-12 KDA).
-static REWARDS: LazyLock<Vec<(u64, Integer)>> = LazyLock::new(|| {
+/// summed over all chains, in `GStu`.
+static REWARDS: LazyLock<Vec<(u64, u64)>> = LazyLock::new(|| {
   include_str!("../rewards/miner_rewards.csv")
     .lines()
     .filter_map(|line| {
       let (height, kda) = line.split_once(',')?;
-      let stu = Decimal::parse(kda)?.round_to(12).mantissa().clone();
-      Some((height.parse().ok()?, stu))
+      let gstu = Decimal::parse(kda)?.round_to(9).mantissa().to_i64()?;
+      Some((height.parse().ok()?, u64::try_from(gstu).ok()?))
     })
     .collect()
 });
 
+/// A block's miner reward in `GStu` (10^-9 KDA), Chainweb's `MinerReward`:
+/// what a Pact coinbase pays, in KDA, what a Minimal payload records, and
+/// what an EVM block withdraws, in gwei.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MinerReward(pub u64);
+
+impl MinerReward {
+  /// The reward in KDA, with as few places as it needs.
+  #[must_use]
+  pub fn kda(self) -> Decimal {
+    Decimal::new(9, Integer::from(i64::try_from(self.0).unwrap_or(i64::MAX))).normalize()
+  }
+}
+
 /// `blockMinerReward`: the reward of a block at `height` on one of
 /// `chains` chains, the table's entry at or above the height divided
-/// among the chains with banker's rounding, in KDA with as few places as
-/// it needs.
+/// among the chains in `GStu` with banker's rounding. Chainweb 3.2.1 divided
+/// in 10^-12 KDA; on ten or twenty chains the two differ only at height
+/// 125,538,056.
+#[must_use]
+pub fn miner_reward(height: u64, chains: usize) -> MinerReward {
+  let i = REWARDS.partition_point(|(h, _)| *h < height);
+  let (Some((_, total)), Ok(n)) = (REWARDS.get(i), u64::try_from(chains)) else {
+    return MinerReward(0);
+  };
+  if n == 0 {
+    return MinerReward(0);
+  }
+  let (q, r) = (total / n, total % n);
+  let up = match (2 * r).cmp(&n) {
+    std::cmp::Ordering::Less => false,
+    std::cmp::Ordering::Equal => q % 2 == 1,
+    std::cmp::Ordering::Greater => true,
+  };
+  MinerReward(q + u64::from(up))
+}
+
+/// [`miner_reward`] in KDA, as a coinbase pays it.
 #[must_use]
 pub fn block_reward(height: u64, chains: usize) -> Decimal {
-  let i = REWARDS.partition_point(|(h, _)| *h < height);
-  let Some((_, total)) = REWARDS.get(i) else {
-    return Decimal::from_integer(Integer::ZERO);
-  };
-  let n = Decimal::from_integer(Integer::from(i64::try_from(chains).unwrap_or(i64::MAX)));
-  let stu = Decimal::from_integer(total.clone())
-    .div(&n)
-    .map_or(Decimal::from_integer(Integer::ZERO), |d| {
-      d.round_with(Rounding::HalfEven, 0)
-    });
-  Decimal::new(12, stu.mantissa().clone()).normalize()
+  miner_reward(height, chains).kda()
 }
 
 /// The rewards of the blocks at heights `from` to `to` (inclusive) on
@@ -144,13 +168,26 @@ mod tests {
     assert_eq!(block_reward(87_600, 20).to_string(), "1.1522615");
     assert_eq!(block_reward(87_601, 20).to_string(), "1.148939");
     assert_eq!(block_reward(1, 10).to_string(), "2.304523");
-    assert_eq!(block_reward(1, 3).to_string(), "7.681743333333");
+    assert_eq!(block_reward(1, 3).to_string(), "7.681743333");
+    assert_eq!(miner_reward(1, 98), MinerReward(235_155_408));
+    assert_eq!(miner_reward(87_601, 98), MinerReward(234_477_347));
     assert_eq!(block_reward(200_000_000, 20).to_string(), "0");
     let summed = (1..=87_602).fold(Decimal::from_integer(Integer::ZERO), |t, h| t.add(&block_reward(h, 20)));
     assert_eq!(rewards_between(1, 87_602, 20), summed);
     assert_eq!(rewards_between(87_601, 87_601, 20), block_reward(87_601, 20));
     assert_eq!(rewards_between(5, 4, 20), Decimal::from_integer(Integer::ZERO));
     assert_eq!(REWARDS.len(), 1436);
+  }
+
+  /// The one height where ten and twenty chains' rewards in `GStu` differ
+  /// from Chainweb 3.2.1's in 10^-12 KDA (0.00119996665 and
+  /// 0.0023999333).
+  #[test]
+  fn rewards_in_gstu_differ_from_3_2_1_at_one_height() {
+    assert_eq!(block_reward(125_538_055, 20).to_string(), "0.05");
+    assert_eq!(block_reward(125_538_056, 20).to_string(), "0.001199967");
+    assert_eq!(block_reward(125_538_056, 10).to_string(), "0.002399933");
+    assert_eq!(block_reward(125_538_057, 20).to_string(), "0");
   }
 
   #[test]

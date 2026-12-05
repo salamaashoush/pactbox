@@ -36,8 +36,8 @@ use axum::routing::any;
 use http_body::Frame;
 use kda_chainweb_genesis::genesis_payload;
 use kda_chainweb_header::{
-  BlockHash, BlockHeader, Cut, Extension, Headers, Versions, WorkHeader, child_fields, decode_chain, genesis_header,
-  validate,
+  BlockHash, BlockHeader, Cut, Extension, Headers, Versions, Work, WorkHeader, child_fields, decode_chain,
+  genesis_header, validate,
 };
 use kda_chainweb_miner::log::{Level, Logger};
 use kda_chainweb_miner::worker::{Cpu, Job, Stop, Worker};
@@ -157,14 +157,22 @@ impl Producer {
   }
 }
 
+/// Work handed out: its miner, payload and header, and when.
+struct Issued {
+  miner: usize,
+  payload: PayloadWithOutputs,
+  header: BlockHeader,
+  at: Instant,
+}
+
 struct CoordinatorState {
   /// The executed cut work is made on.
   cut: Option<Cut>,
   /// Each miner's block on each chain, by the miner's place among the
   /// configured ones.
   primed: BTreeMap<(usize, ChainId), Primed>,
-  /// Work handed out, by its payload hash, with its miner and when.
-  issued: BTreeMap<PayloadHash, (usize, PayloadWithOutputs, Instant)>,
+  /// Work handed out, by its payload hash.
+  issued: BTreeMap<PayloadHash, Issued>,
   draws: u64,
   producer: Option<Producer>,
 }
@@ -369,11 +377,10 @@ impl Mining {
         }
       },
     };
-    let Some(header) = BlockHeader::decode_without_hash(solved.as_bytes()) else {
-      return false;
-    };
     let coord = Arc::clone(&self.0);
-    match tokio::task::spawn_blocking(move || coord.solve(&header)).await {
+    match tokio::task::spawn_blocking(move || coord.solved_header(solved.as_bytes()).and_then(|h| coord.solve(&h)))
+      .await
+    {
       Ok(Ok(())) => true,
       Ok(Err(refused)) => {
         tracing::warn!(target: "miner", "in-node miner's block refused: {}", refused.status());
@@ -568,11 +575,8 @@ async fn solved(mining: Mining, req: Request) -> Response {
     Ok(b) => b,
     Err(r) => return *r,
   };
-  let Some(header) = BlockHeader::decode_without_hash(&body) else {
-    return refuse(StatusCode::BAD_REQUEST, decoding_error(&body));
-  };
   let coord = Arc::clone(&mining.0);
-  match tokio::task::spawn_blocking(move || coord.solve(&header)).await {
+  match tokio::task::spawn_blocking(move || coord.solved_header(&body).and_then(|h| coord.solve(&h))).await {
     Ok(Ok(())) => typed(StatusCode::OK, "application/json;charset=utf-8", Body::empty()),
     Ok(Err(r)) => *r,
     Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "mining task failed"),
@@ -838,7 +842,7 @@ impl Coordinator {
       let mut state = self.lock();
       state
         .issued
-        .retain(|_, (_, _, at)| now.saturating_duration_since(*at) < WORK_MAX_AGE);
+        .retain(|_, issued| now.saturating_duration_since(issued.at) < WORK_MAX_AGE);
       state
         .primed
         .iter()
@@ -991,19 +995,48 @@ impl Coordinator {
     )
     .map_err(|e| Box::new(refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())))?;
     let header = BlockHeader::new(fields);
-    state
-      .issued
-      .insert(payload.payload.hash, (index, payload, Instant::now()));
-    Ok(Some(WorkHeader::of(&header)))
+    let work = WorkHeader::of(&header, &self.version);
+    state.issued.insert(
+      payload.payload.hash,
+      Issued {
+        miner: index,
+        payload,
+        header,
+        at: Instant::now(),
+      },
+    );
+    Ok(Some(work))
+  }
+
+  /// The header solved work makes: the work's own bytes where they are a
+  /// header's, else the header the work was issued for with the miner's
+  /// nonce and creation time.
+  fn solved_header(&self, bytes: &[u8]) -> Result<BlockHeader, Refusal> {
+    let Some(work) = Work::new(bytes.to_vec()).filter(|w| w.hashed_on(&self.version)) else {
+      return BlockHeader::decode_without_hash(bytes)
+        .ok_or_else(|| Box::new(refuse(StatusCode::BAD_REQUEST, decoding_error(bytes))));
+    };
+    let issued = work
+      .payload_hash()
+      .and_then(|p| self.lock().issued.get(&p).map(|i| i.header.clone()));
+    let Some(issued) = issued else {
+      return Err(Box::new(refuse(StatusCode::NOT_FOUND, "No associated Payload")));
+    };
+    work.solve(&issued, &self.version).ok_or_else(|| {
+      Box::new(refuse(
+        StatusCode::BAD_REQUEST,
+        "Invalid solved work: it differs from the work issued in more than its nonce and creation time",
+      ))
+    })
   }
 
   /// Takes solved work into the cut, as chainweb-node's `solve` and
   /// `publish` do, then validates, stores and runs the block.
   fn solve(&self, header: &BlockHeader) -> Result<(), Refusal> {
-    let Some((miner, payload, _)) = self.lock().issued.remove(&header.payload_hash()) else {
+    let Some(Issued { miner, payload, .. }) = self.lock().issued.remove(&header.payload_hash()) else {
       return Err(Box::new(refuse(StatusCode::NOT_FOUND, "No associated Payload")));
     };
-    if !(self.version.cheats.disable_pow || meets(header)) {
+    if !(self.version.cheats.disable_pow || meets(header, &self.version)) {
       return Err(Box::new(refuse(
         StatusCode::BAD_REQUEST,
         "Invalid solved work: Invalid POW hash",
@@ -1138,8 +1171,8 @@ fn draw(random: &RandomState, draws: &mut u64) -> u64 {
 }
 
 /// Whether the header's proof-of-work hash meets its target.
-fn meets(header: &BlockHeader) -> bool {
-  kda_chainweb_header::difficulty::meets_target(header.target(), &header.pow_hash())
+fn meets(header: &BlockHeader, version: &ChainwebVersion) -> bool {
+  kda_chainweb_header::difficulty::meets_target(header.target(), &header.pow_hash(version))
 }
 
 fn now_micros() -> i64 {

@@ -227,7 +227,7 @@ fn event(backend: &dyn Backend, header: &BlockHeader, payloads: bool) -> Result<
     data.push_str(&payload.to_json());
   }
   data.push_str(",\"powHash\":\"");
-  data.push_str(&big_endian(&header.pow_hash()));
+  data.push_str(&big_endian(&header.pow_hash(backend.version())));
   data.push_str("\",\"target\":\"");
   data.push_str(&big_endian(header.target()));
   data.push_str("\",\"txCount\":");

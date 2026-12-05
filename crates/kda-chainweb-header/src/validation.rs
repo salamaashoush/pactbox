@@ -462,7 +462,7 @@ fn intrinsic(
   let genesis = is_genesis(v, b)?;
   found.check(claimed == b.hash(), Failure::IncorrectHash);
   found.check(
-    genesis || v.cheats.disable_pow || difficulty::meets_target(b.target(), &b.pow_hash()),
+    genesis || v.cheats.disable_pow || difficulty::meets_target(b.target(), &b.pow_hash(v)),
     Failure::IncorrectPow,
   );
   found.check(

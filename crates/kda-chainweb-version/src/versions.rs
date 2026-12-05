@@ -373,6 +373,7 @@ fn mainnet_forks() -> Forks {
     (Fork::Chainweb225Pact, Height(5_060_924)),
     (Fork::Pact5, Height(5_555_698)),
     (Fork::Chainweb228Pact, Height(5_659_280)),
+    (Fork::HashedAdjacentRecord, ForkHeight::Never),
     (Fork::Chainweb230Pact, Height(6_027_616)),
     (Fork::Chainweb231Pact, Height(6_269_344)),
     (Fork::MigratePlatformShare, Height(6_335_858)),
@@ -385,11 +386,14 @@ fn mainnet_forks() -> Forks {
 
 impl ChainwebVersion {
   /// Chainweb's `development` network: twenty chains, every fork at
-  /// genesis except `migratePlatformShare` and `Chainweb33`, which never
-  /// activate, and no upgrade transactions. chainweb-node's
-  /// `post_quantum_2` branch puts `Chainweb33` at genesis here; this
-  /// network stays chainweb-node 3.2.1's, and
-  /// [`ChainwebVersion::with_chainweb33`] turns the fork on.
+  /// genesis except `migratePlatformShare`, `Chainweb33` and
+  /// `hashedAdjacentRecord`, which never activate, and no upgrade
+  /// transactions. chainweb-node's `post_quantum_2` branch puts
+  /// `Chainweb33` at genesis here; this network stays chainweb-node
+  /// 3.2.1's, and [`ChainwebVersion::with_chainweb33`] turns the fork on.
+  /// chainweb-node 3.2.1 has no `hashedAdjacentRecord`, and the Revolution
+  /// branch's development network, which has it at genesis, pins genesis
+  /// payloads that do not match the ones it runs.
   #[must_use]
   pub fn development() -> Self {
     Self {
@@ -399,7 +403,7 @@ impl ChainwebVersion {
       earlier_graphs: Vec::new(),
       forks: Forks::new(Fork::ALL.into_iter().map(|fork| {
         let height = match fork {
-          Fork::MigratePlatformShare | Fork::Chainweb33 => ForkHeight::Never,
+          Fork::MigratePlatformShare | Fork::Chainweb33 | Fork::HashedAdjacentRecord => ForkHeight::Never,
           _ => ForkHeight::Genesis,
         };
         (fork, OnChains::All(height))
@@ -553,6 +557,7 @@ impl ChainwebVersion {
       (Fork::Chainweb225Pact, Height(4_575_072)),
       (Fork::Pact5, Height(5_058_738)),
       (Fork::Chainweb228Pact, Height(5_155_146)),
+      (Fork::HashedAdjacentRecord, Never),
       (Fork::Chainweb230Pact, Height(5_542_190)),
       (Fork::Chainweb231Pact, Height(5_783_985)),
       (Fork::Chainweb31, Never),
@@ -653,6 +658,7 @@ impl ChainwebVersion {
       (Fork::Chainweb225Pact, Height(620)),
       (Fork::Pact5, Height(640)),
       (Fork::Chainweb228Pact, Height(650)),
+      (Fork::HashedAdjacentRecord, Never),
       (Fork::Chainweb230Pact, Height(680)),
       (Fork::Chainweb231Pact, Height(690)),
       (Fork::Chainweb31, Height(700)),
@@ -747,6 +753,7 @@ impl ChainwebVersion {
       (Fork::Chainweb225Pact, Height(620)),
       (Fork::Pact5, Height(640)),
       (Fork::Chainweb228Pact, Height(650)),
+      (Fork::HashedAdjacentRecord, Never),
       (Fork::Chainweb230Pact, Height(680)),
       (Fork::Chainweb231Pact, Height(690)),
       (Fork::MigratePlatformShare, Height(700)),
@@ -837,9 +844,9 @@ mod tests {
   use super::*;
 
   #[test]
-  fn development_has_every_fork_at_genesis_but_the_platform_share_migration_and_chainweb33() {
+  fn development_has_every_fork_at_genesis_but_the_platform_share_migration_chainweb33_and_hashed_work() {
     let v = ChainwebVersion::development();
-    let never = [Fork::MigratePlatformShare, Fork::Chainweb33];
+    let never = [Fork::MigratePlatformShare, Fork::Chainweb33, Fork::HashedAdjacentRecord];
     for chain in (0..20).map(ChainId) {
       for fork in Fork::ALL {
         let expected = if never.contains(&fork) {

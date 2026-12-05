@@ -13,7 +13,7 @@ mod tests {
   use std::sync::mpsc;
   use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-  use kda_chainweb_header::{WorkHeader, encode_chain};
+  use kda_chainweb_header::{Work, WorkHeader, encode_chain};
   use kda_chainweb_miner::client::{Client, ClientError, Connection};
   use kda_chainweb_miner::log::{Level, Logger};
   use kda_chainweb_miner::mine::miner_json;
@@ -22,7 +22,7 @@ mod tests {
   use kda_chainweb_pact::{Miner, MiningPolicy};
   use kda_chainweb_rest::AccessLog;
   use kda_chainweb_store::Store;
-  use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion, Cheats};
+  use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion, Cheats, Fork, ForkHeight, Forks, OnChains};
   use kda_pact_crypto::decode_base16;
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{Tx, cap};
@@ -73,6 +73,10 @@ mod tests {
   }
 
   fn client(running: &Running) -> Client {
+    client_of(running, 20)
+  }
+
+  fn client_of(running: &Running, chains: u64) -> Client {
     let mut client = Client::new(&Connection {
       node: running.address().to_string(),
       tls: false,
@@ -81,7 +85,7 @@ mod tests {
     });
     let info = client.info().expect("/info");
     assert_eq!(info.version, "development");
-    assert_eq!(info.chains, 20);
+    assert_eq!(info.chains, chains);
     client
   }
 
@@ -350,6 +354,53 @@ mod tests {
     let settled = chain0(&running);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(chain0(&running), settled, "nothing more once the schedule is done");
+  }
+
+  /// Where `hashedAdjacentRecord` is in force, work carries a hash of the
+  /// adjacent parents in place of them, 286 bytes on a graph of any
+  /// degree; the miner solves that, and the node puts the solution back
+  /// on the header it issued and checks its proof of work.
+  #[test]
+  fn hashed_work_is_solved_onto_the_issued_header() {
+    let pair = ChainwebVersion::development_with(ChainGraph::pair());
+    let version = ChainwebVersion {
+      forks: Forks::new(Fork::ALL.into_iter().map(|f| {
+        let at = if f == Fork::MigratePlatformShare {
+          ForkHeight::Never
+        } else {
+          ForkHeight::Genesis
+        };
+        (f, OnChains::All(at))
+      })),
+      cheats: Cheats {
+        disable_pow: false,
+        ..pair.cheats
+      },
+      ..pair
+    };
+    let (running, _dir) = mining_node_on("hashed-work", version, None);
+    let client = client_of(&running, 2);
+    let work = client.work(&miner_json(KEY, None)).expect("work");
+    assert_eq!(work.work.as_bytes().len(), 286);
+    assert!(work.work.hashes_adjacents());
+    client.solved(&solve(work)).expect("accepted");
+    assert_eq!(total(&running), 1);
+
+    let mut altered = solve(client.work(&miner_json(KEY, None)).expect("work")).into_bytes();
+    altered[160] ^= 1;
+    match client.solved(&Work::new(altered.clone()).expect("work")) {
+      Err(ClientError::Status { status: 400, body, .. }) => assert_eq!(
+        body,
+        "Invalid solved work: it differs from the work issued in more than its nonce and creation time"
+      ),
+      r => panic!("{r:?}"),
+    }
+    altered[200] ^= 1;
+    match client.solved(&Work::new(altered).expect("work")) {
+      Err(ClientError::Status { status: 404, body, .. }) => assert_eq!(body, "No associated Payload"),
+      r => panic!("{r:?}"),
+    }
+    assert_eq!(total(&running), 1);
   }
 
   /// With proof of work on, the in-node miner solves its work on the CPU.

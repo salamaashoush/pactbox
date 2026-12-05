@@ -19,4 +19,6 @@ pub use validation::{
   AdjacentParent, Failure, Headers, Step, ValidationError, Versions, child_fields, epoch_start, next_fork_state,
   pow_target, resolve, validate, validate_chain_step, validate_intrinsic, validate_step,
 };
-pub use work::{NONCE_LEN, TIME_OFFSET, Work, WorkHeader, decode_chain, encode_chain};
+pub use work::{
+  NONCE_LEN, TIME_OFFSET, Work, WorkHeader, adjacents_hash, decode_chain, encode_chain, hashes_adjacents,
+};

@@ -695,3 +695,18 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   service port of `0` on interface `invalid`, no miners, the default
   node miner and backup settings, and no P2P certificate or key, which
   chainweb-node hides (`kda-chainweb-node`, `config`).
+- Miner rewards are divided in GStu (10^-9 KDA), as the Chainweb
+  Revolution branch divides them, not in chainweb-node 3.2.1's 10^-12
+  KDA. On ten and twenty chains the two differ at one height,
+  125,538,056 (0.001199967 KDA on twenty chains against 3.2.1's
+  0.00119996665), about 119 years away at 30-second blocks; every other
+  height agrees (`kda-chainweb-pact`, `miner`).
+- Where `hashedAdjacentRecord` is in force (the evm-* networks; never on
+  a 3.2.1 network), proof of work hashes the Revolution branch's 286-byte
+  work, the adjacent record replaced by `f0 f0` and three copies of
+  `(0, adjacents hash)`, and solved work is put back on the header it was
+  issued for. Solved work that differs from it in more than its nonce
+  and creation time is refused with 400, and work never issued with 404;
+  the branch answers 204 to both and logs them, which waits for its
+  mining API to be adopted (`kda-chainweb-header`, `work`;
+  `kda-chainweb-node`, `mining`).

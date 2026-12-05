@@ -10,8 +10,8 @@ use kda_pact_value::json::string;
 
 use kda_chainweb_payload::PayloadHash;
 use kda_chainweb_payload::merkle::{Digest, MerkleNode, MerkleTree, tag, tagged};
-use kda_chainweb_version::ChainId;
 use kda_chainweb_version::hash_map::chain_order;
+use kda_chainweb_version::{ChainId, ChainwebVersion};
 
 /// The hash of a block header: the root of its Merkle tree, written as
 /// unpadded base64url.
@@ -180,8 +180,8 @@ impl BlockHeader {
     out
   }
 
-  /// The binary header without its hash: what the proof of work hashes,
-  /// and the work a miner solves by finding the nonce at its end.
+  /// The binary header without its hash, which is also the work of a
+  /// header whose adjacent record is not hashed ([`crate::Work::of`]).
   #[must_use]
   pub fn encode_without_hash(&self) -> Vec<u8> {
     let f = &self.fields;
@@ -206,10 +206,11 @@ impl BlockHeader {
     out
   }
 
-  /// The Blake2s-256 proof-of-work hash.
+  /// The Blake2s-256 proof-of-work hash of the header's work on
+  /// `version`.
   #[must_use]
-  pub fn pow_hash(&self) -> [u8; 32] {
-    crate::difficulty::pow_hash(&self.encode_without_hash())
+  pub fn pow_hash(&self, version: &ChainwebVersion) -> [u8; 32] {
+    crate::work::Work::of(self, version).pow_hash()
   }
 
   /// Reads [`BlockHeader::encode`]'s bytes, with the hash they carry,
@@ -221,8 +222,8 @@ impl BlockHeader {
     Some((header, BlockHash(rest.try_into().ok()?)))
   }
 
-  /// Reads [`BlockHeader::encode_without_hash`]'s bytes: what a miner
-  /// sends back once it has solved work.
+  /// Reads [`BlockHeader::encode_without_hash`]'s bytes, which are also
+  /// solved work whose adjacent record is not hashed.
   #[must_use]
   pub fn decode_without_hash(bytes: &[u8]) -> Option<Self> {
     let mut r = Reader(bytes);

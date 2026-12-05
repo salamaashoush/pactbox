@@ -41,6 +41,31 @@ pub mod tag {
   pub const EPOCH_START_TIME: u16 = 0x0019;
   pub const BLOCK_NONCE: u16 = 0x0020;
   pub const OUTPUT_EVENTS: u16 = 0x0030;
+  pub const MINIMAL_PAYLOAD: u16 = 0x0035;
+  /// The fields of an Ethereum execution header, in the order an EVM
+  /// payload's tree lists them, and receipts, which SPV proofs tag.
+  pub const ETH_PARENT_HASH: u16 = 0x0040;
+  pub const ETH_OMMERS_HASH: u16 = 0x0041;
+  pub const ETH_BENEFICIARY: u16 = 0x0042;
+  pub const ETH_STATE_ROOT: u16 = 0x0043;
+  pub const ETH_TRANSACTIONS_ROOT: u16 = 0x0044;
+  pub const ETH_RECEIPTS_ROOT: u16 = 0x0045;
+  pub const ETH_BLOOM: u16 = 0x0046;
+  pub const ETH_DIFFICULTY: u16 = 0x0047;
+  pub const ETH_BLOCK_NUMBER: u16 = 0x0048;
+  pub const ETH_GAS_LIMIT: u16 = 0x0049;
+  pub const ETH_GAS_USED: u16 = 0x004a;
+  pub const ETH_TIMESTAMP: u16 = 0x004b;
+  pub const ETH_EXTRA_DATA: u16 = 0x004c;
+  pub const ETH_RANDAO: u16 = 0x004d;
+  pub const ETH_NONCE: u16 = 0x004e;
+  pub const ETH_BASE_FEE_PER_GAS: u16 = 0x004f;
+  pub const ETH_WITHDRAWALS_ROOT: u16 = 0x0050;
+  pub const ETH_BLOB_GAS_USED: u16 = 0x0051;
+  pub const ETH_EXCESS_BLOB_GAS: u16 = 0x0052;
+  pub const ETH_PARENT_BEACON_BLOCK_ROOT: u16 = 0x0053;
+  pub const ETH_RECEIPT: u16 = 0x0054;
+  pub const ETH_REQUESTS_HASH: u16 = 0x0055;
 }
 
 /// An input leaf of the type `tag` names.

@@ -160,8 +160,8 @@ impl Block {
 
   /// The proof of work hash, as lower-case hex of its big-endian bytes.
   #[graphql(complexity = "child_complexity")]
-  async fn pow_hash(&self) -> String {
-    let mut h = self.0.header.pow_hash();
+  async fn pow_hash(&self, ctx: &Context<'_>) -> String {
+    let mut h = self.0.header.pow_hash(ctx.data_unchecked::<Arc<Api>>().version());
     h.reverse();
     encode_base16(&h)
   }

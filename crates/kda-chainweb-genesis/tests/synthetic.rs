@@ -96,7 +96,7 @@ mod tests {
         let reachable = difficulty::difficulty(&fields.target).is_ok_and(|d| d[3..].iter().all(|b| *b == 0));
         let unminable = !net.v.cheats.disable_pow && !reachable;
         if !net.v.cheats.disable_pow && reachable {
-          while !difficulty::meets_target(&fields.target, &BlockHeader::new(fields.clone()).pow_hash()) {
+          while !difficulty::meets_target(&fields.target, &BlockHeader::new(fields.clone()).pow_hash(&net.v)) {
             fields.nonce += 1;
           }
         }

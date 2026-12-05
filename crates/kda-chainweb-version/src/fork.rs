@@ -41,6 +41,9 @@ pub enum Fork {
   Chainweb225Pact,
   Pact5,
   Chainweb228Pact,
+  /// The proof-of-work input replaces the adjacent parent record with
+  /// a hash of it, so work has one size whatever the graph's degree.
+  HashedAdjacentRecord,
   Chainweb230Pact,
   Chainweb231Pact,
   Chainweb31,
@@ -83,6 +86,7 @@ impl Fork {
     Self::Chainweb225Pact,
     Self::Pact5,
     Self::Chainweb228Pact,
+    Self::HashedAdjacentRecord,
     Self::Chainweb230Pact,
     Self::Chainweb231Pact,
     Self::Chainweb31,
@@ -127,6 +131,7 @@ impl Fork {
       Self::Chainweb225Pact => "chainweb225Pact",
       Self::Pact5 => "pact5",
       Self::Chainweb228Pact => "chainweb228Pact",
+      Self::HashedAdjacentRecord => "hashedAdjacentRecord",
       Self::Chainweb230Pact => "chainweb230Pact",
       Self::Chainweb231Pact => "chainweb231Pact",
       Self::Chainweb31 => "Chainweb31",
