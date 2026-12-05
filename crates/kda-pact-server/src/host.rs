@@ -120,6 +120,10 @@ pub struct WorkerLease {
   pub bindings: BTreeMap<String, String>,
   /// The worker's own accounts, when it has them; the host's otherwise.
   pub accounts: Option<Vec<HostAccount>>,
+  /// Accounts a test makes afresh, by name, where the network cannot be
+  /// reverted between tests: a test then starts with accounts no earlier
+  /// test touched.
+  pub fresh_accounts: Vec<String>,
 }
 
 /// One worker's network.
@@ -179,6 +183,7 @@ impl Worker for ForkWorker {
       namespace: None,
       bindings: BTreeMap::new(),
       accounts: None,
+      fresh_accounts: Vec::new(),
     }
   }
 
@@ -484,6 +489,12 @@ fn lease_json(info: &HostInfo, held: &Lease<'_, Box<dyn Worker>>) -> Json {
     bindings.extend(leased.bindings);
     map.insert("namespace".to_owned(), Json::String(ns));
     map.insert("bindings".to_owned(), str_map(&bindings));
+  }
+  if !leased.fresh_accounts.is_empty() {
+    map.insert(
+      "freshAccounts".to_owned(),
+      Json::Array(leased.fresh_accounts.into_iter().map(Json::String).collect()),
+    );
   }
   if let Some(accounts) = leased.accounts {
     map.insert(

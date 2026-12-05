@@ -421,6 +421,7 @@ impl Worker for DevnetWorker {
       namespace: None,
       bindings: BTreeMap::new(),
       accounts: None,
+      fresh_accounts: Vec::new(),
     }
   }
 
@@ -560,6 +561,7 @@ struct RemoteWorker {
   url: String,
   namespace: Option<String>,
   accounts: Vec<HostAccount>,
+  fresh: Vec<String>,
 }
 
 impl Worker for RemoteWorker {
@@ -570,6 +572,7 @@ impl Worker for RemoteWorker {
       namespace: self.namespace.clone(),
       bindings: BTreeMap::new(),
       accounts: Some(self.accounts.clone()),
+      fresh_accounts: self.fresh.clone(),
     }
   }
 
@@ -638,6 +641,11 @@ impl Workers for Remote {
       url: self.network_def.url.clone(),
       namespace: report.namespace,
       accounts,
+      fresh: if self.gas == WorkerGas::Own {
+        self.names.clone()
+      } else {
+        Vec::new()
+      },
     }))
   }
 }
@@ -778,6 +786,7 @@ deployer = {{ env = "PACT_TEST_HOST_UNUSED_KEY" }}
       .map(|a| a["name"].as_str().unwrap())
       .collect();
     assert!(names.contains(&"alice") && names.contains(&"deployer") && names.contains(&"sender00"));
+    assert_eq!(one["freshAccounts"], serde_json::json!(["alice"]));
     let alice = |lease: &Value| {
       lease["accounts"]
         .as_array()

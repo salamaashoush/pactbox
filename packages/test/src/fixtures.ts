@@ -177,6 +177,11 @@ export interface WorkerSession {
   revertSnapshot(id: number): Promise<void>;
   /** Releases snapshot `id` and drops any cached fixture referencing it. */
   releaseSnapshot(id: number): Promise<boolean>;
+  /**
+   * Makes the lease's fresh accounts again, funded, in place in `accounts`:
+   * a test's isolation on a network that cannot be reverted.
+   */
+  renewAccounts(): Promise<void>;
 }
 
 export interface WorkerSessionOptions {
@@ -295,6 +300,11 @@ export async function createWorkerSession(
     async revertSnapshot(id: number) {
       await revertSnapshot(lease.url, id, fetchFn);
       session.clockOffsetMs = snapshotOffsets.get(id) ?? 0;
+    },
+    async renewAccounts() {
+      for (const name of lease.freshAccounts ?? []) {
+        acctMap[name] = await accountsObj.create(name);
+      }
     },
     async releaseSnapshot(id: number) {
       const released = await releaseSnapshot(lease.url, id, fetchFn);

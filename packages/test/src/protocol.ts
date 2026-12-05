@@ -37,6 +37,12 @@ export interface Lease {
   readonly bindings?: Readonly<Record<string, string>>;
   readonly accounts: readonly HostAccount[];
   readonly capabilities: Capabilities;
+  /**
+   * Accounts a test makes afresh, by name, where the network cannot be
+   * reverted between tests: each test then starts with accounts no earlier
+   * test touched.
+   */
+  readonly freshAccounts?: readonly string[];
   /** The snapshot the network starts from; `null` where it takes none. */
   readonly baseSnapshot: number | null;
   readonly generation: number;

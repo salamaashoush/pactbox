@@ -16,6 +16,12 @@ if (provided !== undefined) {
     await ensureWorkerSession(reset);
   });
 
+  if (provided.isolation === "test" && !provided.handle.capabilities.snapshot) {
+    beforeEach(async () => {
+      await (await ensureWorkerSession(false)).renewAccounts();
+    });
+  }
+
   if (provided.isolation === "test" && provided.handle.capabilities.snapshot) {
     beforeEach(async ({ task }) => {
       if (task?.concurrent) {
