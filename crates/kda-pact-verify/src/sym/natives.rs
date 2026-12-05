@@ -352,14 +352,17 @@ impl Sym<'_> {
       },
     })?;
 
+    let seq = SeqFold {
+      span,
+      native,
+      f,
+      elem: &elem,
+      esort: &esort,
+      s,
+    };
     if !written_tables.is_empty() {
       return self.fold_with_db_state(
-        span,
-        native,
-        f,
-        &elem,
-        &esort,
-        s,
+        seq,
         fold_acc.as_ref().map(|(ity, isort, it, _)| (ity, isort, *it)),
         &probe_val,
         &written_tables,
@@ -405,7 +408,7 @@ impl Sym<'_> {
           return stop(span, format!("{} whose accumulator changes type", unknown()));
         }
         if self.t.mentions(user, acc) || self.t.mentions(fatal, acc) {
-          return self.fold_with_error_state(span, f, &elem, &esort, &ity, &isort, it, s);
+          return self.fold_with_error_state(seq, &ity, &isort, it);
         }
         let lam = self.t.lambda(&[acc, x], rt);
         let out = self.t.seq_foldl(lam, it, s);
@@ -417,18 +420,15 @@ impl Sym<'_> {
 
   /// Exact single-pass `seq.foldl` over `Rec(val, err)` when a `fold`'s
   /// failure condition depends on its accumulator.
-  #[expect(clippy::too_many_arguments, reason = "sequence fold state parameters")]
-  fn fold_with_error_state(
-    &mut self,
-    span: &Span,
-    f: &Val,
-    elem: &Ty,
-    esort: &Sort,
-    ity: &Ty,
-    isort: &Sort,
-    init_term: TermId,
-    s: TermId,
-  ) -> R<Val> {
+  fn fold_with_error_state(&mut self, seq: SeqFold<'_>, ity: &Ty, isort: &Sort, init_term: TermId) -> R<Val> {
+    let SeqFold {
+      span,
+      f,
+      elem,
+      esort,
+      s,
+      ..
+    } = seq;
     let state_sort = Sort::Rec(vec![
       (kda_pact_value::Text::from("val"), isort.clone()),
       (kda_pact_value::Text::from("err"), Sort::Int),
@@ -472,184 +472,47 @@ impl Sym<'_> {
 
   /// Exact single-pass `seq.foldl` threading `(val, err, inv, table_arrays...)`
   /// for `map`, `filter`, and `fold` bodies that write to tables.
-  #[expect(clippy::too_many_arguments, reason = "effectful sequence fold state parameters")]
-  #[expect(clippy::too_many_lines, reason = "packs and unpacks multi-table fold state")]
   fn fold_with_db_state(
     &mut self,
-    span: &Span,
-    native: Builtin,
-    f: &Val,
-    elem: &Ty,
-    esort: &Sort,
-    s: TermId,
+    seq: SeqFold<'_>,
     fold_acc: Option<(&Ty, &Sort, TermId)>,
     probe_val: &Val,
     written_tables: &std::collections::BTreeSet<kda_pact_value::Text>,
   ) -> R<Val> {
-    let (out_ty, val_sort, init_val) = match native {
-      Builtin::Map => {
-        let Some(rty) = probe_val.ty() else {
-          return stop(span, "map over a list of unknown length to values of this type");
-        };
-        let Some(rsort) = sort_of(&rty) else {
-          return stop(span, "map over a list of unknown length to values of this type");
-        };
-        let empty = self.t.empty_seq(rsort.clone());
-        (Ty::List(Box::new(rty)), Sort::Seq(Box::new(rsort)), empty)
-      },
-      Builtin::Filter => {
-        let empty = self.t.empty_seq(esort.clone());
-        (
-          Ty::List(Box::new(elem.clone())),
-          Sort::Seq(Box::new(esort.clone())),
-          empty,
-        )
-      },
-      _ => {
-        let Some((ity, isort, it)) = fold_acc else {
-          return stop(span, "fold over a list of unknown length");
-        };
-        (ity.clone(), isort.clone(), it)
-      },
-    };
-
-    // Snapshot initial TableStates for all tables written in the loop.
-    let mut tables_info: Vec<(kda_pact_value::Text, Vec<kda_pact_value::Text>, super::TableState)> = Vec::new();
-    for tkey in written_tables {
-      let Some(tstate) = self.st.db.get(tkey).cloned() else {
-        return stop(span, format!("table {tkey} state unavailable inside loop"));
-      };
-      let col_names: Vec<kda_pact_value::Text> = tstate.cols.keys().cloned().collect();
-      tables_info.push((tkey.clone(), col_names, tstate));
-    }
+    let SeqFold { span, native, s, .. } = seq;
+    let (out_ty, val_sort, init_val) = self.db_fold_init(seq, fold_acc, probe_val)?;
+    let tables = self.loop_tables(span, written_tables)?;
 
     let zero = self.t.small(0);
     let one = self.t.small(1);
     let two = self.t.small(2);
     let tru = self.t.tru();
 
-    let mut rec_fields: Vec<(kda_pact_value::Text, Sort)> = vec![
-      (kda_pact_value::Text::from("val"), val_sort),
-      (kda_pact_value::Text::from("err"), Sort::Int),
-      (kda_pact_value::Text::from("inv"), Sort::Bool),
-    ];
+    let state_sort = self.db_fold_sort(val_sort, &tables);
     let mut init_terms: Vec<TermId> = vec![init_val, zero, tru];
-    for (ti, (_, col_names, tstate)) in tables_info.iter().enumerate() {
-      rec_fields.push((
-        kda_pact_value::Text::from(format!("t{ti}_ex")),
-        self.t.sort(tstate.exists).clone(),
-      ));
-      init_terms.push(tstate.exists);
-      for (ci, col) in col_names.iter().enumerate() {
-        let arr = tstate.cols[col];
-        rec_fields.push((
-          kda_pact_value::Text::from(format!("t{ti}_c{ci}")),
-          self.t.sort(arr).clone(),
-        ));
-        init_terms.push(arr);
-      }
+    for table in &tables {
+      init_terms.push(table.before.exists);
+      init_terms.extend(table.cols.iter().map(|col| table.before.cols[col]));
     }
-
-    let state_sort = Sort::Rec(rec_fields);
     let init_st = self.t.mk(state_sort.clone(), init_terms);
     let st_var = self.t.bound(state_sort.clone());
-    let x = self.t.bound(esort.clone());
+    let x = self.t.bound(seq.esort.clone());
     let prev_val = self.t.field(st_var, 0);
     let prev_err = self.t.field(st_var, 1);
     let prev_inv = self.t.field(st_var, 2);
 
-    // Unpack bound table arrays into `self.st.db` for the step body.
-    let db_before = self.st.db.clone();
-    let mut field_idx = 3;
-    let mut prev_table_terms: Vec<(TermId, Vec<TermId>)> = Vec::new();
-    for (tkey, col_names, _) in &tables_info {
-      let ex_term = self.t.field(st_var, field_idx);
-      field_idx += 1;
-      let mut cols = std::collections::BTreeMap::new();
-      let mut col_terms = Vec::with_capacity(col_names.len());
-      for col in col_names {
-        let c_term = self.t.field(st_var, field_idx);
-        field_idx += 1;
-        cols.insert(col.clone(), c_term);
-        col_terms.push(c_term);
-      }
-      prev_table_terms.push((ex_term, col_terms));
-      self
-        .st
-        .db
-        .insert(tkey.clone(), super::TableState { cols, exists: ex_term });
-    }
-
-    let prev_writes = std::mem::take(&mut self.lambda_writes);
-    let prev_invs = std::mem::take(&mut self.lambda_inv_goals);
-    let events_len = self.events.len();
-    let saved = (self.st.path, self.st.ok, self.st.user, self.st.fatal);
-    let fls = self.t.fls();
-    (self.st.path, self.st.ok, self.st.user, self.st.fatal) = (tru, tru, fls, fls);
-    self.in_lambda += 1;
-
-    let xv = Val::of(elem, x);
-    let step_res = match native {
-      Builtin::Map => self.apply(span, f, vec![xv]),
-      Builtin::Filter => {
-        let r = self.apply(span, f, vec![xv]);
-        r.and_then(|v| Ok(Val::Bool(self.bool_of(span, v)?)))
-      },
-      _ => {
-        let accv = Val::of(&out_ty, prev_val);
-        self.apply(span, f, vec![accv, xv])
-      },
-    };
-
-    let (step_user, step_fatal) = (self.st.user, self.st.fatal);
-    self.in_lambda -= 1;
-    (self.st.path, self.st.ok, self.st.user, self.st.fatal) = saved;
-    self.events.truncate(events_len);
-    let step_invs = std::mem::replace(&mut self.lambda_inv_goals, prev_invs);
-    self.lambda_writes = prev_writes;
-
-    let updated_db: Vec<super::TableState> = tables_info
-      .iter()
-      .map(|(tkey, _, fallback)| self.st.db.get(tkey).cloned().unwrap_or_else(|| fallback.clone()))
-      .collect();
-    self.st.db = db_before;
-    let step_val = step_res?;
+    let step = self.db_fold_step(seq, &out_ty, prev_val, st_var, x, &tables)?;
 
     let ok_so_far = self.t.eq(prev_err, zero);
-    let user_or_none = self.t.ite(step_user, one, zero);
-    let step_err = self.t.ite(step_fatal, two, user_or_none);
+    let user_or_none = self.t.ite(step.user, one, zero);
+    let step_err = self.t.ite(step.fatal, two, user_or_none);
     let step_ok_now = self.t.eq(step_err, zero);
     let step_ok = self.t.and(ok_so_far, step_ok_now);
     let next_err = self.t.ite(ok_so_far, step_err, prev_err);
 
-    let next_val = match native {
-      Builtin::Map => {
-        let Some(rt) = super::value::pack(&mut self.t, &step_val) else {
-          return stop(span, "map over a list of unknown length to values of this type");
-        };
-        let unit = self.t.seq_unit(rt);
-        let with = self.t.seq_concat(prev_val, unit);
-        self.t.ite(step_ok, with, prev_val)
-      },
-      Builtin::Filter => {
-        let Val::Bool(keep) = step_val else {
-          return stop(span, "filter over a list of unknown length");
-        };
-        let unit = self.t.seq_unit(x);
-        let with = self.t.seq_concat(prev_val, unit);
-        let do_keep = self.t.and(step_ok, keep);
-        self.t.ite(do_keep, with, prev_val)
-      },
-      _ => {
-        let coerced = self.coerce(span, step_val, &out_ty)?;
-        let Some(rt) = coerced.term() else {
-          return stop(span, "fold over a list of unknown length to values of this type");
-        };
-        self.t.ite(step_ok, rt, prev_val)
-      },
-    };
+    let next_val = self.db_fold_next_val(seq, &out_ty, step.val, prev_val, step_ok, x)?;
 
-    let inv_terms: Vec<TermId> = step_invs.into_iter().map(|(_, _, g)| g).collect();
+    let inv_terms: Vec<TermId> = step.invs.into_iter().map(|(_, _, g)| g).collect();
     let step_inv = self.t.and_all(&inv_terms);
     let inv_mentions_st = self.t.mentions(step_inv, st_var);
     let inv_mentions_x = self.t.mentions(step_inv, x);
@@ -657,11 +520,9 @@ impl Sym<'_> {
     let next_inv = self.t.ite(step_ok, both_inv, prev_inv);
 
     let mut next_fields = vec![next_val, next_err, next_inv];
-    for ((_, col_names, _), ((prev_ex, prev_cols), upd)) in
-      tables_info.iter().zip(prev_table_terms.iter().zip(updated_db.iter()))
-    {
+    for (table, ((prev_ex, prev_cols), upd)) in tables.iter().zip(step.prev.iter().zip(step.updated.iter())) {
       next_fields.push(self.t.ite(step_ok, upd.exists, *prev_ex));
-      for (col, prev_c) in col_names.iter().zip(prev_cols.iter()) {
+      for (col, prev_c) in table.cols.iter().zip(prev_cols.iter()) {
         let upd_c = upd.cols[col];
         next_fields.push(self.t.ite(step_ok, upd_c, *prev_c));
       }
@@ -689,33 +550,7 @@ impl Sym<'_> {
       self.t.implies(non_empty, step_inv)
     };
 
-    let outer_g = self.guard();
-    let mut out_idx = 3;
-    for (tkey, col_names, before_state) in &tables_info {
-      let fin_ex = self.t.field(final_st, out_idx);
-      out_idx += 1;
-      let exists = self.t.ite(outer_g, fin_ex, before_state.exists);
-      let mut cols = std::collections::BTreeMap::new();
-      for col in col_names {
-        let fin_c = self.t.field(final_st, out_idx);
-        out_idx += 1;
-        cols.insert(col.clone(), self.t.ite(outer_g, fin_c, before_state.cols[col]));
-      }
-      self.st.db.insert(tkey.clone(), super::TableState { cols, exists });
-      if self.in_lambda > 0 {
-        self.lambda_writes.insert(tkey.clone());
-      }
-      if let Some(invs) = self.invariants.get(tkey) {
-        let goal = self.t.implies(outer_g, loop_inv);
-        for i in 0..invs.len() {
-          if self.in_lambda > 0 {
-            self.lambda_inv_goals.push((tkey.clone(), i, goal));
-          } else {
-            self.inv_goals.entry((tkey.clone(), i)).or_default().push(goal);
-          }
-        }
-      }
-    }
+    self.store_fold_tables(final_st, &tables, loop_inv);
 
     let is_fatal = self.t.eq(final_err, two);
     self.fail_if(is_fatal, true);
@@ -732,6 +567,241 @@ impl Sym<'_> {
       },
       _ => Val::of(&out_ty, final_val),
     })
+  }
+
+  /// The fold state's value: its type, its sort, and its initial term.
+  fn db_fold_init(
+    &mut self,
+    seq: SeqFold<'_>,
+    fold_acc: Option<(&Ty, &Sort, TermId)>,
+    probe_val: &Val,
+  ) -> R<(Ty, Sort, TermId)> {
+    let SeqFold {
+      span,
+      native,
+      elem,
+      esort,
+      ..
+    } = seq;
+    Ok(match native {
+      Builtin::Map => {
+        let Some(rty) = probe_val.ty() else {
+          return stop(span, "map over a list of unknown length to values of this type");
+        };
+        let Some(rsort) = sort_of(&rty) else {
+          return stop(span, "map over a list of unknown length to values of this type");
+        };
+        let empty = self.t.empty_seq(rsort.clone());
+        (Ty::List(Box::new(rty)), Sort::Seq(Box::new(rsort)), empty)
+      },
+      Builtin::Filter => {
+        let empty = self.t.empty_seq(esort.clone());
+        (
+          Ty::List(Box::new(elem.clone())),
+          Sort::Seq(Box::new(esort.clone())),
+          empty,
+        )
+      },
+      _ => {
+        let Some((ity, isort, it)) = fold_acc else {
+          return stop(span, "fold over a list of unknown length");
+        };
+        (ity.clone(), isort.clone(), it)
+      },
+    })
+  }
+
+  /// Snapshots the initial state of every table written in the loop.
+  fn loop_tables(
+    &self,
+    span: &Span,
+    written_tables: &std::collections::BTreeSet<kda_pact_value::Text>,
+  ) -> R<Vec<LoopTable>> {
+    let mut tables = Vec::new();
+    for tkey in written_tables {
+      let Some(before) = self.st.db.get(tkey).cloned() else {
+        return stop(span, format!("table {tkey} state unavailable inside loop"));
+      };
+      tables.push(LoopTable {
+        key: tkey.clone(),
+        cols: before.cols.keys().cloned().collect(),
+        before,
+      });
+    }
+    Ok(tables)
+  }
+
+  /// The record sort of the fold state: `val`, `err`, `inv`, then each
+  /// table's `exists` array and column arrays.
+  fn db_fold_sort(&self, val_sort: Sort, tables: &[LoopTable]) -> Sort {
+    let mut rec_fields: Vec<(kda_pact_value::Text, Sort)> = vec![
+      (kda_pact_value::Text::from("val"), val_sort),
+      (kda_pact_value::Text::from("err"), Sort::Int),
+      (kda_pact_value::Text::from("inv"), Sort::Bool),
+    ];
+    for (ti, table) in tables.iter().enumerate() {
+      rec_fields.push((
+        kda_pact_value::Text::from(format!("t{ti}_ex")),
+        self.t.sort(table.before.exists).clone(),
+      ));
+      for (ci, col) in table.cols.iter().enumerate() {
+        rec_fields.push((
+          kda_pact_value::Text::from(format!("t{ti}_c{ci}")),
+          self.t.sort(table.before.cols[col]).clone(),
+        ));
+      }
+    }
+    Sort::Rec(rec_fields)
+  }
+
+  /// Runs the body once over the bound state `st_var` and element `x`,
+  /// with the tables unpacked from the state, and restores the outer state.
+  fn db_fold_step(
+    &mut self,
+    seq: SeqFold<'_>,
+    out_ty: &Ty,
+    prev_val: TermId,
+    st_var: TermId,
+    x: TermId,
+    tables: &[LoopTable],
+  ) -> R<DbFoldStep> {
+    let SeqFold {
+      span, native, f, elem, ..
+    } = seq;
+    let db_before = self.st.db.clone();
+    let mut field_idx = 3;
+    let mut prev = Vec::with_capacity(tables.len());
+    for table in tables {
+      let ex_term = self.t.field(st_var, field_idx);
+      field_idx += 1;
+      let mut cols = std::collections::BTreeMap::new();
+      let mut col_terms = Vec::with_capacity(table.cols.len());
+      for col in &table.cols {
+        let c_term = self.t.field(st_var, field_idx);
+        field_idx += 1;
+        cols.insert(col.clone(), c_term);
+        col_terms.push(c_term);
+      }
+      prev.push((ex_term, col_terms));
+      self
+        .st
+        .db
+        .insert(table.key.clone(), super::TableState { cols, exists: ex_term });
+    }
+
+    let prev_writes = std::mem::take(&mut self.lambda_writes);
+    let prev_invs = std::mem::take(&mut self.lambda_inv_goals);
+    let events_len = self.events.len();
+    let saved = (self.st.path, self.st.ok, self.st.user, self.st.fatal);
+    let tru = self.t.tru();
+    let fls = self.t.fls();
+    (self.st.path, self.st.ok, self.st.user, self.st.fatal) = (tru, tru, fls, fls);
+    self.in_lambda += 1;
+
+    let xv = Val::of(elem, x);
+    let step_res = match native {
+      Builtin::Map => self.apply(span, f, vec![xv]),
+      Builtin::Filter => {
+        let r = self.apply(span, f, vec![xv]);
+        r.and_then(|v| Ok(Val::Bool(self.bool_of(span, v)?)))
+      },
+      _ => {
+        let accv = Val::of(out_ty, prev_val);
+        self.apply(span, f, vec![accv, xv])
+      },
+    };
+
+    let (user, fatal) = (self.st.user, self.st.fatal);
+    self.in_lambda -= 1;
+    (self.st.path, self.st.ok, self.st.user, self.st.fatal) = saved;
+    self.events.truncate(events_len);
+    let invs = std::mem::replace(&mut self.lambda_inv_goals, prev_invs);
+    self.lambda_writes = prev_writes;
+
+    let updated = tables
+      .iter()
+      .map(|t| self.st.db.get(&t.key).cloned().unwrap_or_else(|| t.before.clone()))
+      .collect();
+    self.st.db = db_before;
+    Ok(DbFoldStep {
+      val: step_res?,
+      user,
+      fatal,
+      invs,
+      updated,
+      prev,
+    })
+  }
+
+  /// The fold state's next value after a step that produced `step_val`.
+  fn db_fold_next_val(
+    &mut self,
+    seq: SeqFold<'_>,
+    out_ty: &Ty,
+    step_val: Val,
+    prev_val: TermId,
+    step_ok: TermId,
+    x: TermId,
+  ) -> R<TermId> {
+    let SeqFold { span, native, .. } = seq;
+    Ok(match native {
+      Builtin::Map => {
+        let Some(rt) = super::value::pack(&mut self.t, &step_val) else {
+          return stop(span, "map over a list of unknown length to values of this type");
+        };
+        let unit = self.t.seq_unit(rt);
+        let with = self.t.seq_concat(prev_val, unit);
+        self.t.ite(step_ok, with, prev_val)
+      },
+      Builtin::Filter => {
+        let Val::Bool(keep) = step_val else {
+          return stop(span, "filter over a list of unknown length");
+        };
+        let unit = self.t.seq_unit(x);
+        let with = self.t.seq_concat(prev_val, unit);
+        let do_keep = self.t.and(step_ok, keep);
+        self.t.ite(do_keep, with, prev_val)
+      },
+      _ => {
+        let coerced = self.coerce(span, step_val, out_ty)?;
+        let Some(rt) = coerced.term() else {
+          return stop(span, "fold over a list of unknown length to values of this type");
+        };
+        self.t.ite(step_ok, rt, prev_val)
+      },
+    })
+  }
+
+  /// Writes the fold's final table arrays back, guarded by the path, and
+  /// records `loop_inv` against each table's invariants.
+  fn store_fold_tables(&mut self, final_st: TermId, tables: &[LoopTable], loop_inv: TermId) {
+    let outer_g = self.guard();
+    let mut out_idx = 3;
+    for table in tables {
+      let fin_ex = self.t.field(final_st, out_idx);
+      out_idx += 1;
+      let exists = self.t.ite(outer_g, fin_ex, table.before.exists);
+      let mut cols = std::collections::BTreeMap::new();
+      for col in &table.cols {
+        let fin_c = self.t.field(final_st, out_idx);
+        out_idx += 1;
+        cols.insert(col.clone(), self.t.ite(outer_g, fin_c, table.before.cols[col]));
+      }
+      self.st.db.insert(table.key.clone(), super::TableState { cols, exists });
+      if self.in_lambda > 0 {
+        self.lambda_writes.insert(table.key.clone());
+      }
+      if let Some(invs) = self.invariants.get(&table.key) {
+        let goal = self.t.implies(outer_g, loop_inv);
+        for i in 0..invs.len() {
+          if self.in_lambda > 0 {
+            self.lambda_inv_goals.push((table.key.clone(), i, goal));
+          } else {
+            self.inv_goals.entry((table.key.clone(), i)).or_default().push(goal);
+          }
+        }
+      }
+    }
   }
 
   /// Probes a lambda body over bound variables, permitting table reads,
@@ -2179,4 +2249,34 @@ fn rounding(b: Builtin) -> Rounding {
     Builtin::Ceiling | Builtin::CeilingPrec => Rounding::Ceiling,
     _ => Rounding::Floor,
   }
+}
+
+/// A `map`, `filter` or `fold` over a list of unknown length: the function
+/// applied, the list's element type and sort, and its sequence term.
+#[derive(Clone, Copy)]
+struct SeqFold<'v> {
+  span: &'v Span,
+  native: Builtin,
+  f: &'v Val,
+  elem: &'v Ty,
+  esort: &'v Sort,
+  s: TermId,
+}
+
+/// A table a fold body writes, with its state before the fold.
+struct LoopTable {
+  key: Text,
+  cols: Vec<Text>,
+  before: super::TableState,
+}
+
+/// One symbolic run of a fold body: its value, failure conditions,
+/// invariant goals, the tables it left, and the state terms it read them from.
+struct DbFoldStep {
+  val: Val,
+  user: TermId,
+  fatal: TermId,
+  invs: Vec<(Text, usize, TermId)>,
+  updated: Vec<super::TableState>,
+  prev: Vec<(TermId, Vec<TermId>)>,
 }
