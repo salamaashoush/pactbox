@@ -168,6 +168,43 @@ function outputsOf(run: RunResult): ReplOutput[] {
   return outputs;
 }
 
+function sameSpan(a: SourceSpan, b: SourceSpan): boolean {
+  return (
+    a.source === b.source &&
+    a.start.line === b.start.line &&
+    a.start.col === b.start.col &&
+    a.end.line === b.end.line &&
+    a.end.col === b.end.col
+  );
+}
+
+/**
+ * A script run as the REPL shows it: what it printed, less each
+ * expectation's own line, which the Tests view lists, and one line counting
+ * them at the end.
+ */
+function scriptOutputsOf(run: RunResult): ReplOutput[] {
+  const outputs: ReplOutput[] = run.output
+    .filter((line) => !run.tests.some((test) => sameSpan(test.span, line.span)))
+    .map((line) => ({ kind: line.channel === "print" ? "stdout" : "info", text: line.text }));
+  if (run.error !== null) outputs.push({ kind: "error", text: run.error });
+  const failed = run.tests.filter((test) => !test.passed);
+  for (const test of failed) outputs.push({ kind: "error", text: test.message ?? `${test.name} failed` });
+  if (run.tests.length > 0) {
+    const passed = run.tests.length - failed.length;
+    const word = (count: number) => (count === 1 ? "expectation" : "expectations");
+    outputs.push(
+      failed.length === 0
+        ? { kind: "info", text: `${String(passed)} ${word(passed)} passed. The Tests view lists them.` }
+        : {
+            kind: "error",
+            text: `${String(failed.length)} of ${String(run.tests.length)} ${word(run.tests.length)} failed. The Tests view lists them.`,
+          },
+    );
+  }
+  return outputs;
+}
+
 /** A script's tests as the session lists them, with a run's results put on the ones it ran. */
 function scriptTests(path: string, units: readonly TestUnit[], ran?: RunResult): TestNode {
   const children: TestNode[] = units
@@ -800,7 +837,7 @@ export function pactDomain(
           ? await session.call("runScript", [path])
           : await session.call("runUnit", [path, line]);
       const what = line === undefined ? path : `${path}:${String(line + 1)}`;
-      playground.repl()?.print({ kind: "info", text: `Ran ${what}` }, ...outputsOf(result));
+      playground.repl()?.print({ kind: "info", text: `Ran ${what}` }, ...scriptOutputsOf(result));
     });
   }
   /** Runs `task` in the session, which Stop starts over. */
