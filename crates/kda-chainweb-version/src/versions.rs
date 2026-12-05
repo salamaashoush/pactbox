@@ -2,7 +2,8 @@
 //! `recap-development`, as chainweb-node defines them in
 //! `src/Chainweb/Version/*.hs` (the revision `kda-chainweb-genesis`'s README
 //! names), and `evm-development` and `evm-testnet` as its Chainweb
-//! Revolution branch does (`docs/plans/revolution.md` names the revision).
+//! Revolution branch does (at the revision `kda-chainweb-genesis`'s README
+//! names).
 
 use std::collections::BTreeMap;
 

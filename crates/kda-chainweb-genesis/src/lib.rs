@@ -103,7 +103,7 @@ const EVM_TESTNET_PINS: &str = include_str!("../genesis/EvmTestnetPins.txt");
 /// pins. Those pins are reproduced as they are, since every peer's genesis
 /// headers commit to them, though on the Pact chains, and on
 /// evm-development's Minimal chains, they are not the hashes of the
-/// payloads the chains start from (`docs/plans/revolution.md`, 3.9).
+/// payloads the chains start from.
 #[must_use]
 pub fn genesis_payload_hash(version: &ChainwebVersion, chain: ChainId) -> Option<PayloadHash> {
   let pins = match version.code {

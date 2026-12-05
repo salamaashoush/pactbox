@@ -8,10 +8,10 @@
 //! tables: `BlockHistory`, `VersionedTableCreation`,
 //! `VersionedTableMutation` and `TransactionIndex`. The Chainweb
 //! Revolution branch migrates `BlockHistory` into `BlockHistory2`, which
-//! adds each block's payload hash (and on its #55 the context the block
-//! ran in), beside a `ConsensusState` of the node's safe and final
-//! blocks; until the migration finishes the old table is still the
-//! node's, and the import reads whichever is.
+//! adds each block's payload hash (and, from a later revision of the
+//! branch, the context the block ran in), beside a `ConsensusState` of
+//! the node's safe and final blocks; until the migration finishes the old
+//! table is still the node's, and the import reads whichever is.
 //!
 //! The import opens the SQLite snapshot read-only in a single read
 //! transaction (so the source node may still be running) and streams every
@@ -232,7 +232,7 @@ struct Source {
   dropped: Vec<String>,
   tables: BTreeMap<String, Rows>,
   /// What `BlockHistory2` records of the block besides its hash: its
-  /// payload hash and, on #55, its context.
+  /// payload hash and, from the later revision, its context.
   recorded: Option<(PayloadHash, Option<Vec<u8>>)>,
 }
 
@@ -296,7 +296,7 @@ pub fn consensus_final(database: &Path) -> Result<Option<(u64, BlockHash)>, Impo
 }
 
 /// A `BlockHistory2` row: hash, ending transaction id, payload hash and,
-/// on #55, context.
+/// from the later revision, context.
 type HistoryRow = (Vec<u8>, i64, Vec<u8>, Option<Vec<u8>>);
 
 fn read_source<E>(db: &Connection, s: &Snapshot<'_>) -> Result<Source, ImportError<E>> {

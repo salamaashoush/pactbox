@@ -1,7 +1,8 @@
 //! Starting chains from a Chainweb Revolution node's Pact databases:
 //! chainweb-node 3.2.1's development chains 0 and 1, and the same
 //! databases after the Revolution branch's node migrated them on its
-//! first start, evm/main's `BlockHistory2` and #55's with `ctxData`
+//! first start, evm/main's `BlockHistory2` and a later revision's with
+//! `ctxData`
 //! (`kda-chainweb-fixtures/fixtures/blockhistory2-snapshot`, whose README
 //! has the provenance). Each migrated database imports at a block as the
 //! original does, the blocks after it run with the node's outputs, and
@@ -25,7 +26,7 @@ mod tests {
   /// The block the chains are imported at.
   const AT: u64 = 8;
 
-  /// The databases: 3.2.1's, evm/main's migration, #55's.
+  /// The databases: 3.2.1's, evm/main's migration, the later revision's.
   const KINDS: [&str; 3] = ["sqlite", "migrated.sqlite", "ctxdata.sqlite"];
 
   fn recorded() -> Recorded {
@@ -106,7 +107,7 @@ mod tests {
       }
       assert!(runs[0].3 > 0, "chain {chain} ran no block after the import");
       assert_eq!(runs[0], runs[1], "chain {chain}: 3.2.1 and evm/main");
-      assert_eq!(runs[0], runs[2], "chain {chain}: 3.2.1 and #55");
+      assert_eq!(runs[0], runs[2], "chain {chain}: 3.2.1 and the later revision");
     }
   }
 
@@ -127,8 +128,8 @@ mod tests {
   }
 
   /// What `BlockHistory2` records of the block must be what its headers
-  /// say: the payload hash, and on #55 the parent's fork number and
-  /// creation time.
+  /// say: the payload hash, and from the later revision the parent's fork
+  /// number and creation time.
   #[test]
   fn a_recorded_payload_hash_or_context_must_match_the_headers() {
     let mut source = recorded();
