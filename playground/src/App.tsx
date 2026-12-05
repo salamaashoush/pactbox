@@ -570,7 +570,6 @@ function Playground() {
               chains={pact.chains()}
               chain={pact.chain()}
               networkId={pact.activeNetworkId()}
-              networkLabel={pact.shortNetworkLabel()}
               version={pact.ledger()}
               balances={pact.balancesOf}
               total={(values) => pact.session.call("sumDecimals", [[...values]])}

@@ -1,16 +1,14 @@
 import {
   AccountAvatar,
-  AccountCard,
   Button,
   type ContextGroup,
   type ContextOption,
   ContextPicker,
   FormattedNumber,
-  InlineAlert,
   Text,
   confirm,
 } from "@barqjs/arc";
-import { For, Show, createEffect, createSignal, onSettled } from "@barqjs/core";
+import { Show, createEffect, createSignal, onSettled } from "@barqjs/core";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { Link2 } from "@barqjs/lucide/icons/link-2";
 import { Lock } from "@barqjs/lucide/icons/lock";
@@ -35,7 +33,6 @@ export interface WalletPickerProps {
   chains: readonly number[];
   chain: number;
   networkId: string;
-  networkLabel: string;
   version: number;
   balances: (
     accounts: readonly string[],
@@ -183,12 +180,6 @@ export function WalletPicker(props: WalletPickerProps) {
     },
   );
 
-  function chainBal(account: string): string {
-    const idx = props.chains.indexOf(props.chain);
-    if (idx < 0) return "0";
-    return balances().get(account)?.[idx] ?? "0";
-  }
-
   function triggerBalance(): string | undefined {
     const c = current();
     if (!c) return undefined;
@@ -264,6 +255,19 @@ export function WalletPicker(props: WalletPickerProps) {
   function groups(): ContextGroup[] {
     const out: ContextGroup[] = [];
     if (rows().length > 0) out.push({ id: "accounts", label: "Signer", options: accountOptions() });
+    const apps = props.connectedApps ?? [];
+    if (apps.length > 0) {
+      out.push({
+        id: "apps",
+        label: "Connected apps",
+        options: apps.map((conn) => ({
+          id: `app:${conn.origin}`,
+          label: conn.appName ?? conn.origin,
+          description: conn.appName === undefined ? conn.networkId : `${conn.origin} · ${conn.networkId}`,
+          icon: <Link2 />,
+        })),
+      });
+    }
     if (isPublicNetwork()) {
       out.push({
         id: "signing",
@@ -321,6 +325,7 @@ export function WalletPicker(props: WalletPickerProps) {
     else if (id === "disconnect") void props.onDisconnectExternal?.();
     else if (id === "connect:ecko") void handleConnectExternal("ecko");
     else if (id === "connect:chainweaver") void handleConnectExternal("chainweaver");
+    else if (id.startsWith("app:")) props.onOpenWalletPanel();
   }
 
   return (
@@ -335,44 +340,22 @@ export function WalletPicker(props: WalletPickerProps) {
       }}
       onSelect={choose}
       header={
-        <Show
-          when={current()}
-          fallback={
-            <Text as="p" size="xs" color="muted">
-              {isMainnet()
-                ? "Dev Wallet refuses mainnet signing for safety. Connect eckoWALLET or Chainweaver."
-                : "No accounts on this network yet. Create or import a key in the Wallet view, or connect an external wallet."}
-            </Text>
-          }
-        >
-          {(active) => (
-            <AccountCard
-              name={active().name}
-              address={active().account}
-              copyLabel="Copy account"
-              balance={chainBal(active().account)}
-              unit="KDA"
-              detail={`${props.networkLabel} · chain ${String(props.chain)}`}
-              actions={
-                !props.canFund ? undefined : (
-                  <Button size="xs" variant="outline" onPress={props.onFund}>
-                    <HandCoins aria-hidden="true" />
-                    Fund
-                  </Button>
-                )
-              }
-            >
-              <Show when={(props.connectedApps?.length ?? 0) > 0}>
-                <InlineAlert tone="info" title="Connected apps">
-                  {(props.connectedApps ?? []).map((conn) => `${conn.appName ?? conn.origin} (${conn.networkId})`).join(", ")}
-                </InlineAlert>
-              </Show>
-            </AccountCard>
-          )}
-        </Show>
+        current() !== undefined ? undefined : (
+          <Text as="p" size="xs" color="muted">
+            {isMainnet()
+              ? "Dev Wallet refuses mainnet signing for safety. Connect eckoWALLET or Chainweaver."
+              : "No accounts on this network yet. Create or import a key in the Wallet view, or connect an external wallet."}
+          </Text>
+        )
       }
       footer={
         <>
+          <Show when={props.canFund && current() !== undefined}>
+            <Button size="xs" variant="ghost" onPress={props.onFund}>
+              <HandCoins aria-hidden="true" />
+              Fund
+            </Button>
+          </Show>
           <Button size="xs" variant="ghost" onPress={props.onOpenWalletPanel}>
             <Settings2 aria-hidden="true" />
             Manage

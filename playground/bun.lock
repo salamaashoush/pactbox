@@ -9,6 +9,7 @@
         "@barqjs/arc-code": "link:../../barq/packages/arc-code",
         "@barqjs/arc-monaco": "link:../../barq/packages/arc-monaco",
         "@barqjs/arc-playground": "link:../../barq/packages/arc-playground",
+        "@barqjs/arc-wallet": "link:../../barq/packages/arc-wallet",
         "@barqjs/arc-workbench": "link:../../barq/packages/arc-workbench",
         "@barqjs/aria": "link:../../barq/packages/aria",
         "@barqjs/core": "link:../../barq/packages/core",
@@ -49,6 +50,8 @@
     "@barqjs/arc-monaco": ["@barqjs/arc-monaco@link:../../barq/packages/arc-monaco", {}],
 
     "@barqjs/arc-playground": ["@barqjs/arc-playground@link:../../barq/packages/arc-playground", {}],
+
+    "@barqjs/arc-wallet": ["@barqjs/arc-wallet@link:../../barq/packages/arc-wallet", {}],
 
     "@barqjs/arc-workbench": ["@barqjs/arc-workbench@link:../../barq/packages/arc-workbench", {}],
 
