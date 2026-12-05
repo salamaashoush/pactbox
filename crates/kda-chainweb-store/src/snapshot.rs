@@ -6,7 +6,12 @@
 //! per user table, each row kept under the transaction id that wrote it,
 //! whether Pact 4 or Pact 5 wrote it. Next to them are its checkpointer's
 //! tables: `BlockHistory`, `VersionedTableCreation`,
-//! `VersionedTableMutation` and `TransactionIndex`.
+//! `VersionedTableMutation` and `TransactionIndex`. The Chainweb
+//! Revolution branch migrates `BlockHistory` into `BlockHistory2`, which
+//! adds each block's payload hash (and on its #55 the context the block
+//! ran in), beside a `ConsensusState` of the node's safe and final
+//! blocks; until the migration finishes the old table is still the
+//! node's, and the import reads whichever is.
 //!
 //! The import opens the SQLite snapshot read-only in a single read
 //! transaction (so the source node may still be running) and streams every
@@ -22,6 +27,7 @@ use std::path::Path;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_pact::executes;
+use kda_chainweb_payload::PayloadHash;
 use kda_chainweb_sync::{BlockSource, BlockStream, SourcedBlock, StreamError};
 use kda_chainweb_version::ChainId;
 use kda_pact_crypto::blake2b_256;
@@ -38,13 +44,26 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use crate::pact::ChainDb;
 use crate::{Store, StoreError, chain_dir, int, uint};
 
-/// The checkpointer's own tables, which hold no Pact state.
-const CHECKPOINTER: [&str; 4] = [
-  "BlockHistory",
-  "VersionedTableCreation",
-  "VersionedTableMutation",
-  "TransactionIndex",
-];
+/// The checkpointer's own tables, which hold no Pact state, besides
+/// its block history.
+const CHECKPOINTER: [&str; 3] = ["VersionedTableCreation", "VersionedTableMutation", "TransactionIndex"];
+
+/// The block history tables of 3.2.1 and of the Revolution branch.
+const HISTORY: [&str; 3] = ["BlockHistory", "BlockHistory2", "ConsensusState"];
+
+/// Which block history a database keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum History {
+  /// 3.2.1's `BlockHistory`, also while the branch's migration of it is
+  /// unfinished.
+  Legacy,
+  /// The branch's `BlockHistory2`, its `ctxData` column with it or not.
+  Migrated { context: bool },
+}
+
+/// `ctxData`: the fork number and creation time of the parent a block ran
+/// on, little endian.
+const CONTEXT_LEN: usize = 12;
 
 /// A chain's Pact state in a chainweb-node's database, at a block.
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +127,17 @@ pub enum ImportError<E> {
     height: u64,
     found: BlockHash,
   },
+  /// `BlockHistory2` records another payload hash for the block than its
+  /// header carries.
+  OtherPayload {
+    height: u64,
+    recorded: PayloadHash,
+  },
+  /// `BlockHistory2` records another context for the block than its
+  /// parent header gives.
+  OtherContext {
+    height: u64,
+  },
   /// The source did not serve the block at this height.
   Unserved {
     height: u64,
@@ -143,6 +173,16 @@ impl<E: fmt::Display> fmt::Display for ImportError<E> {
       Self::NotChainweb(what) => write!(f, "not a chainweb-node Pact database: {what}"),
       Self::NotInHistory { height } => write!(f, "the database has no block at height {height}"),
       Self::OtherBlock { height, found } => write!(f, "the block at height {height} is {found}"),
+      Self::OtherPayload { height, recorded } => {
+        write!(
+          f,
+          "the database records payload {recorded} for the block at height {height}"
+        )
+      },
+      Self::OtherContext { height } => write!(
+        f,
+        "the database records another parent fork number or creation time for the block at height {height}"
+      ),
       Self::Unserved { height } => write!(f, "the source has no block at height {height}"),
       Self::Rows { table, expected, found } => write!(
         f,
@@ -191,36 +231,116 @@ struct Source {
   end: TxId,
   dropped: Vec<String>,
   tables: BTreeMap<String, Rows>,
+  /// What `BlockHistory2` records of the block besides its hash: its
+  /// payload hash and, on #55, its context.
+  recorded: Option<(PayloadHash, Option<Vec<u8>>)>,
 }
 
-fn read_source<E>(db: &Connection, s: &Snapshot<'_>) -> Result<Source, ImportError<E>> {
-  let names: Vec<String> = db
-    .prepare(r"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'")?
+fn table_names(db: &Connection) -> rusqlite::Result<Vec<String>> {
+  db.prepare(r"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'")?
     .query_map([], |r| r.get(0))?
-    .collect::<Result<_, _>>()?;
+    .collect()
+}
+
+fn history<E>(db: &Connection, names: &[String]) -> Result<History, ImportError<E>> {
+  let has = |t: &str| names.iter().any(|n| n.eq_ignore_ascii_case(t));
+  if has("BlockHistory") {
+    return Ok(History::Legacy);
+  }
+  if !(has("BlockHistory2") && has("ConsensusState")) {
+    return Err(ImportError::NotChainweb(
+      "no BlockHistory or BlockHistory2 table".to_owned(),
+    ));
+  }
+  let context: i64 = db.query_row(
+    "SELECT count(*) FROM pragma_table_info('BlockHistory2') WHERE name = 'ctxData'",
+    [],
+    |r| r.get(0),
+  )?;
+  Ok(History::Migrated { context: context > 0 })
+}
+
+fn digest<E>(bytes: &[u8], what: &str) -> Result<[u8; 32], ImportError<E>> {
+  bytes
+    .try_into()
+    .map_err(|_| ImportError::NotChainweb(format!("a {what} that is not 32 bytes")))
+}
+
+/// The block a Revolution node's database calls final: the height its
+/// consensus is settled to, which its Pact state may run ahead of. `None`
+/// for a 3.2.1 database, and for one whose migration is unfinished.
+///
+/// # Errors
+///
+/// A database that cannot be read or is not a chainweb-node's, or a
+/// malformed final block.
+pub fn consensus_final(database: &Path) -> Result<Option<(u64, BlockHash)>, ImportError<std::convert::Infallible>> {
+  let db = Connection::open_with_flags(
+    database,
+    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+  )?;
+  let names = table_names(&db)?;
+  if history(&db, &names)? == History::Legacy {
+    return Ok(None);
+  }
+  let row: Option<(i64, Vec<u8>)> = db
+    .query_row(
+      "SELECT blockheight, hash FROM ConsensusState WHERE safety = 'final'",
+      [],
+      |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?;
+  row
+    .map(|(height, hash)| Ok((uint(height), BlockHash(digest(&hash, "block hash")?))))
+    .transpose()
+}
+
+/// A `BlockHistory2` row: hash, ending transaction id, payload hash and,
+/// on #55, context.
+type HistoryRow = (Vec<u8>, i64, Vec<u8>, Option<Vec<u8>>);
+
+fn read_source<E>(db: &Connection, s: &Snapshot<'_>) -> Result<Source, ImportError<E>> {
+  let names = table_names(db)?;
   for t in CHECKPOINTER {
     if !names.iter().any(|n| n.eq_ignore_ascii_case(t)) {
       return Err(ImportError::NotChainweb(format!("no {t} table")));
     }
   }
-  let block: Option<(Vec<u8>, i64)> = db
-    .query_row(
-      "SELECT hash, endingtxid FROM BlockHistory WHERE blockheight = ?",
-      [int(s.height)],
-      |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()?;
-  let (hash, end) = block.ok_or(ImportError::NotInHistory { height: s.height })?;
+  let (hash, end, recorded) = match history(db, &names)? {
+    History::Legacy => {
+      let block: Option<(Vec<u8>, i64)> = db
+        .query_row(
+          "SELECT hash, endingtxid FROM BlockHistory WHERE blockheight = ?",
+          [int(s.height)],
+          |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+      let (hash, end) = block.ok_or(ImportError::NotInHistory { height: s.height })?;
+      (hash, end, None)
+    },
+    History::Migrated { context } => {
+      let query = if context {
+        "SELECT hash, endingtxid, payloadhash, ctxData FROM BlockHistory2 WHERE blockheight = ?"
+      } else {
+        "SELECT hash, endingtxid, payloadhash, NULL FROM BlockHistory2 WHERE blockheight = ?"
+      };
+      let block: Option<HistoryRow> = db
+        .query_row(query, [int(s.height)], |r| {
+          Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+      let (hash, end, payload, context) = block.ok_or(ImportError::NotInHistory { height: s.height })?;
+      (
+        hash,
+        end,
+        Some((PayloadHash(digest(&payload, "payload hash")?), context)),
+      )
+    },
+  };
   if hash[..] != s.hash.0[..] {
-    let found = BlockHash(
-      hash
-        .as_slice()
-        .try_into()
-        .map_err(|_| ImportError::NotChainweb("a block hash that is not 32 bytes".to_owned()))?,
-    );
     return Err(ImportError::OtherBlock {
       height: s.height,
-      found,
+      found: BlockHash(digest(&hash, "block hash")?),
     });
   }
   let dropped: Vec<String> = db
@@ -230,7 +350,7 @@ fn read_source<E>(db: &Connection, s: &Snapshot<'_>) -> Result<Source, ImportErr
   let mut tables = BTreeMap::new();
   for name in names {
     let skip = |n: &str| n.eq_ignore_ascii_case(&name);
-    if CHECKPOINTER.iter().any(|t| skip(t)) || dropped.iter().any(|t| skip(t)) {
+    if CHECKPOINTER.iter().chain(&HISTORY).any(|t| skip(t)) || dropped.iter().any(|t| skip(t)) {
       continue;
     }
     let rows = db.query_row(
@@ -252,7 +372,37 @@ fn read_source<E>(db: &Connection, s: &Snapshot<'_>) -> Result<Source, ImportErr
     end: TxId(uint(end)),
     dropped,
     tables,
+    recorded,
   })
+}
+
+/// What `BlockHistory2` records of the block, against its header (the
+/// last of `blocks`) and its parent's (the one before it, when fetched).
+fn check_recorded<E>(
+  recorded: Option<&(PayloadHash, Option<Vec<u8>>)>,
+  blocks: &[SourcedBlock],
+) -> Result<(), ImportError<E>> {
+  let (Some((payload, context)), [.., block]) = (recorded, blocks) else {
+    return Ok(());
+  };
+  let header = &block.0;
+  if header.payload_hash() != *payload {
+    return Err(ImportError::OtherPayload {
+      height: header.height(),
+      recorded: *payload,
+    });
+  }
+  if let (Some(context), [.., parent, _]) = (context, blocks) {
+    let mut expected = Vec::with_capacity(CONTEXT_LEN);
+    expected.extend_from_slice(&parent.0.fork_number().to_le_bytes());
+    expected.extend_from_slice(&parent.0.creation_time().to_le_bytes());
+    if *context != expected {
+      return Err(ImportError::OtherContext {
+        height: header.height(),
+      });
+    }
+  }
+  Ok(())
 }
 
 fn fetch<S: BlockSource>(
@@ -438,6 +588,7 @@ impl Store {
     let from = read_source(&sqlite, snapshot)?;
     let lowest = snapshot.height.saturating_sub(snapshot.history).max(genesis + 1);
     let blocks = fetch(source, snapshot, lowest, page)?;
+    check_recorded(from.recorded.as_ref(), &blocks)?;
 
     let staged = dir.join(format!("{}.import", chain_dir(chain)));
     if staged.exists() {

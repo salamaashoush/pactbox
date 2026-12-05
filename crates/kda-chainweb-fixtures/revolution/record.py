@@ -9,6 +9,7 @@ serves into crates/kda-chainweb-fixtures/fixtures/, and takes it down again.
     python3 record.py development       # the branch's development network
     python3 record.py defects           # the upstream defects of revolution.md 8.2
     python3 record.py devnet-3.2.1      # a running chainweb-node 3.2.1 development node
+    python3 record.py blockhistory2     # 3.2.1 Pact databases and the branch's migrations of them
 
 Each run writes `<name>/` under the fixtures directory, or under `--out`,
 and prints what it found. `--keep` leaves the containers up.
@@ -36,6 +37,12 @@ NODE_IMAGE = (
     "ghcr.io/kda-community/chainweb-node:sha-bad4d1a-frozen"
     "@sha256:72af17c7c42c84ac0c5033a6fd49e62050f8fb2c305568f85db136121574168d"
 )
+FIX55_IMAGE = (
+    "ghcr.io/kda-community/chainweb-node:sha-5f90227-frozen"
+    "@sha256:94ad7b69fa72ed51f16a8a6380b911746e0411cc37dfc1829e93a816ada2cf63"
+)
+NODE_321_IMAGE = "cw-node:3.2.1"
+SENDER00 = "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
 RETH_IMAGE = (
     "ghcr.io/kadena-io/kadena-reth:sha-efd0465"
     "@sha256:c905e645064b50f2d3c92275ba54a1d2a2823a4159cd3a18ec8ad392b9969b73"
@@ -667,9 +674,124 @@ def record_devnet_321(url):
     ]})
 
 
+# --------------------------------------------------------------------------
+# BlockHistory2: a chainweb-node 3.2.1 development node's Pact databases,
+# and the same databases after the Revolution branch's node (evm/main and
+# #55) migrated them on its first start.
+
+
+def run_321(volume, port):
+    docker("rm", "-f", "kda-revolution-321", check=False)
+    docker(
+        "run", "-d", "--name", "kda-revolution-321", "--platform", "linux/amd64",
+        "-p", f"127.0.0.1:{port}:1848", "-v", f"{volume}:/db", "--entrypoint", "/cw/chainweb-node",
+        NODE_321_IMAGE, "--chainweb-version=development", "--database-directory=/db", "--disable-pow",
+        "--enable-mining-coordination", f"--mining-public-key={SENDER00}", "--service-port=1848",
+        "--service-interface=0.0.0.0", "--enable-private", "--log-level=warn", "--disable-telemetry-logger",
+    )
+    wait_for(f"http://127.0.0.1:{port}/info")
+
+
+def mine_321(url, until):
+    """3.2.1's mining API: work for the configured miner, which goes back
+    unchanged (the development network takes any nonce)."""
+    miner = json.dumps({"account": f"k:{SENDER00}", "predicate": "keys-all", "public-keys": [SENDER00]})
+    base = f"{url}/chainweb/0.0/development"
+    while min(h["height"] for h in get_json(f"{base}/cut")["hashes"].values()) < until:
+        status, _, work = http("GET", f"{base}/mining/work", body=miner, content_type="application/json")
+        if status == 200:
+            http("POST", f"{base}/mining/solved", body=work[36:], content_type="application/octet-stream")
+
+
+def migrate(image, volume, label):
+    """Starts the branch's node on a copy of the 3.2.1 database, which
+    migrates each chain's BlockHistory when its Pact provider starts, and
+    stops it once its service API answers, every provider having
+    started."""
+    name = f"kda-revolution-migrate-{label}"
+    docker("rm", "-f", name, check=False)
+    docker(
+        "run", "-d", "--name", name, "--platform", "linux/amd64", "-p", "127.0.0.1:18594:1848",
+        "-v", f"{HERE}/config:/config:ro", "-v", f"{volume}:/chainweb/db", "--entrypoint", "/chainweb/chainweb-node",
+        image, "--config-file=/config/development.yaml", "--config-file=/config/development-providers.yaml",
+        "--database-directory=/chainweb/db", "--disable-pow",
+    )
+    try:
+        wait_for("http://127.0.0.1:18594/info")
+    finally:
+        logs = docker("logs", name, check=False, capture=True).stdout or ""
+        docker("stop", name, check=False)
+        docker("rm", "-f", name, check=False)
+    said = []
+    for line in logs.splitlines():
+        if ("igration" in line or "BlockHistory" in line) and ("|chain=0|" in line or "|chain=1|" in line):
+            chain = line.split("|chain=", 1)[1].split("|", 1)[0]
+            said.append(f"chain {chain}: " + line.split("type=ChainwebApp] ", 1)[-1].strip()[:160])
+    return said
+
+
+def copy_out(volume, chain, dest, tmp):
+    """`VACUUM INTO` copy of a chain's Pact database, zstd-compressed, as
+    chainweb-node's own backup copies it. `tmp` is a directory Docker can
+    mount, kept for the whole recording: a bind mount of one deleted and
+    made again can go stale."""
+    for f in os.listdir(tmp):
+        os.remove(os.path.join(tmp, f))
+    docker("run", "--rm", "-v", f"{volume}:/db", "-v", f"{tmp}:/out", "--entrypoint", "/bin/sh",
+           NODE_321_IMAGE, "-c", f"cp /db/0/sqlite/pact-v1-chain-{chain}.sqlite* /out/")
+    raw = os.path.join(tmp, f"pact-v1-chain-{chain}.sqlite")
+    vacuumed = os.path.join(tmp, "vacuumed.sqlite")
+    import sqlite3
+    with sqlite3.connect(raw) as db:
+        db.execute(f"VACUUM INTO '{vacuumed}'")
+    subprocess.run(["zstd", "-q", "-19", "-f", vacuumed, "-o", dest], check=True)
+
+
+def record_blockhistory2():
+    name = "blockhistory2-snapshot"
+    out = os.path.join(FIXTURES[0], name)
+    os.makedirs(out, exist_ok=True)
+    port, url = 18593, "http://127.0.0.1:18593"
+    volumes = {k: f"kda-revolution-bh2-{k}" for k in ["321", "main", "fix55"]}
+    for v in volumes.values():
+        docker("volume", "rm", "-f", v, check=False)
+        docker("volume", "create", v, capture=True)
+    try:
+        run_321(volumes["321"], port)
+        mine_321(url, until=12)
+        subprocess.run(
+            ["cargo", "run", "-q", "-p", "kda-chainweb-sync", "--example", "record_blocks", "--",
+             url, "development", os.path.join(out, "blocks.json"), "20", "0"],
+            check=True, cwd=os.path.join(HERE, "..", "..", ".."),
+        )
+        docker("stop", "kda-revolution-321")
+        docker("rm", "-f", "kda-revolution-321")
+        for k in ["main", "fix55"]:
+            docker("run", "--rm", "-v", f"{volumes['321']}:/from", "-v", f"{volumes[k]}:/to",
+                   "--entrypoint", "/bin/sh", NODE_321_IMAGE, "-c", "cp -a /from/. /to/")
+        found = {"source": {"recorded": int(time.time()), "chainweb-node-3.2.1": NODE_321_IMAGE,
+                            "evm/main": NODE_IMAGE, "#55": FIX55_IMAGE}}
+        found["evm/main"] = migrate(NODE_IMAGE, volumes["main"], "main")
+        found["#55"] = migrate(FIX55_IMAGE, volumes["fix55"], "fix55")
+        tmp = os.path.abspath(os.path.join(HERE, "..", "target-sqlite"))
+        os.makedirs(tmp, exist_ok=True)
+        try:
+            for chain in [0, 1]:
+                copy_out(volumes["321"], chain, os.path.join(out, f"chain-{chain}.sqlite.zst"), tmp)
+                copy_out(volumes["main"], chain, os.path.join(out, f"chain-{chain}.migrated.sqlite.zst"), tmp)
+                copy_out(volumes["fix55"], chain, os.path.join(out, f"chain-{chain}.ctxdata.sqlite.zst"), tmp)
+        finally:
+            subprocess.run(["rm", "-rf", tmp], check=True)
+        write(name, "migration.json", found)
+    finally:
+        docker("rm", "-f", "kda-revolution-321", check=False)
+        for v in volumes.values():
+            docker("volume", "rm", "-f", v, check=False)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=["evm-development", "development", "defects", "devnet-3.2.1"])
+    p.add_argument("what", choices=["evm-development", "development", "defects", "devnet-3.2.1", "blockhistory2"])
     p.add_argument("--keep", action="store_true", help="leave the reference running")
     p.add_argument("--out", help="where to write, instead of the fixtures directory")
     p.add_argument("--url", default="http://127.0.0.1:18490", help="the 3.2.1 node for devnet-3.2.1")
@@ -678,6 +800,8 @@ def main():
         FIXTURES[0] = a.out
     if a.what == "devnet-3.2.1":
         return record_devnet_321(a.url)
+    if a.what == "blockhistory2":
+        return record_blockhistory2()
     {"evm-development": record_evm_development, "development": record_development,
      "defects": record_defects}[a.what](a.keep)
 

@@ -274,3 +274,17 @@ Each file carries the images and the time it was recorded.
   that has been mining for a while: every chain's genesis header, six
   heights of headers below its cut, 40 update stream events and the
   headers they name, `/info` and `/cut`.
+- `blockhistory2-snapshot/`, by `record.py blockhistory2`: a fresh
+  chainweb-node 3.2.1 development node (`cw-node:3.2.1`, as above) mined
+  to height 12 on every chain, its blocks recorded by `record_blocks`
+  (`blocks.json`, `20 0`), then stopped; its Pact databases of chains 0
+  and 1 as it left them (`chain-<id>.sqlite.zst`), and after the
+  Revolution branch's node started on copies of its database directory
+  and migrated them: evm/main (`chain-<id>.migrated.sqlite.zst`, the
+  image above) and #55, `evm/fix_fornumbers_spv_lookups`
+  (`chain-<id>.ctxdata.sqlite.zst`,
+  `ghcr.io/kda-community/chainweb-node:sha-5f90227-frozen@sha256:94ad7b69fa72ed51f16a8a6380b911746e0411cc37dfc1829e93a816ada2cf63`,
+  revision `5f90227d2b6e06129c05f6f4495e813a14e937bf`), which adds
+  `ctxData`. Each is copied by `VACUUM INTO` and compressed with
+  `zstd -19`; `migration.json` holds what each node logged about it.
+  `kda-chainweb-store`'s `tests/blockhistory2.rs` uses them.

@@ -31,7 +31,7 @@ use kda_chainweb_node::{
 };
 use kda_chainweb_pact::executes;
 use kda_chainweb_rest::AccessLog;
-use kda_chainweb_store::{ForkPruning, Retention, Store};
+use kda_chainweb_store::{ForkPruning, Retention, Store, consensus_final};
 use kda_chainweb_sync::{CutHashes, Dial, Http, Https, NetworkId, NodeApi, PeerDb, PeerInfo, RestSource};
 use kda_chainweb_version::ChainwebVersion;
 
@@ -251,10 +251,12 @@ fn follow(config: &Config, from: Option<u64>, max_height: Option<u64>, http_peer
 struct Launch {
   /// A directory of a chainweb-node's Pact databases,
   /// `pact-v1-chain-<id>.sqlite`, to start the chains from.
-  #[arg(long, requires = "at")]
+  #[arg(long)]
   snapshot: Option<PathBuf>,
   /// The height of the cut to start from: the block every chain is
-  /// imported at, which the databases must have reached.
+  /// imported at, which the databases must have reached. A Revolution
+  /// node's databases default to the lowest block their consensus calls
+  /// final; a 3.2.1 node's need it.
   #[arg(long)]
   at: Option<u64>,
   /// Headers below the imported block that join each chain's branch, for
@@ -434,7 +436,11 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   let version_name = version.name.clone();
   let store = Store::open(&data, version.clone())?;
   let resumed = store.stored_cut()?.is_some() || !store.cut()?.is_empty();
-  let from = match start.at {
+  let at = match (start.at, &start.snapshot) {
+    (None, Some(dir)) if !resumed => Some(lowest_final(dir, &version)?),
+    (at, _) => at,
+  };
+  let from = match at {
     _ if resumed => Start::Stored,
     Some(h) => Start::At(h),
     None if version.graph.chains().all(|c| executes(&version, c, 0)) => Start::At(0),
@@ -565,6 +571,23 @@ impl Watch {
     }
     Err(format!("{} divergences from the reference after {}", found.len(), self.totals()).into())
   }
+}
+
+/// The lowest block the snapshot's databases call final, which every
+/// chain's Pact state has reached.
+fn lowest_final(dir: &Path, version: &ChainwebVersion) -> Result<u64, Box<dyn std::error::Error>> {
+  let mut lowest = None;
+  for chain in version.graph.chains() {
+    let database = dir.join(format!("pact-v1-chain-{chain}.sqlite"));
+    if !database.exists() {
+      continue;
+    }
+    let Some((height, _)) = consensus_final(&database)? else {
+      return Err(format!("{} keeps no final block: give --at", database.display()).into());
+    };
+    lowest = Some(lowest.map_or(height, |l: u64| l.min(height)));
+  }
+  lowest.ok_or_else(|| format!("no Pact database in {}", dir.display()).into())
 }
 
 /// Builds the node on its thread: each chain from the snapshot's Pact

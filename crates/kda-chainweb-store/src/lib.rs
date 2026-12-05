@@ -48,7 +48,7 @@ use db::{
 pub use compact::{Compacted, ForkPruning, Retention};
 pub use oracle::StoreOracle;
 pub use pact::RocksPactDb;
-pub use snapshot::{ImportError, Imported, Rows, Snapshot};
+pub use snapshot::{ImportError, Imported, Rows, Snapshot, consensus_final};
 
 #[derive(Debug)]
 pub enum StoreError {

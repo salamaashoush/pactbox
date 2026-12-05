@@ -1,0 +1,40 @@
+{
+ "source": {
+  "recorded": 1796514709,
+  "chainweb-node-3.2.1": "cw-node:3.2.1",
+  "evm/main": "ghcr.io/kda-community/chainweb-node:sha-bad4d1a-frozen@sha256:72af17c7c42c84ac0c5033a6fd49e62050f8fb2c305568f85db136121574168d",
+  "#55": "ghcr.io/kda-community/chainweb-node:sha-5f90227-frozen@sha256:94ad7b69fa72ed51f16a8a6380b911746e0411cc37dfc1829e93a816ada2cf63"
+ },
+ "evm/main": [
+  "chain 1: BlockHistory table exists, need to migrate data.",
+  "chain 0: BlockHistory table exists, need to migrate data.",
+  "chain 0: BlockHistory table exists, need to migrate data.",
+  "chain 1: BlockHistory table exists, need to migrate data.",
+  "chain 0: Partial migration detected, cleaning up and restarting.",
+  "chain 1: Partial migration detected, cleaning up and restarting.",
+  "chain 0: Table migration: Process remaining rows: 14 (0.0)",
+  "chain 1: Table migration: Process remaining rows: 14 (0.0)",
+  "chain 1: Elapsed Time: 0.250247238s",
+  "chain 0: Elapsed Time: 0.24557143s",
+  "chain 1: Data migration completed, cleaning up",
+  "chain 0: Data migration completed, cleaning up",
+  "chain 1: Table migration successful",
+  "chain 0: Table migration successful"
+ ],
+ "#55": [
+  "chain 0: BlockHistory table exists, need to migrate data.",
+  "chain 0: BlockHistory table exists, need to migrate data.",
+  "chain 0: Partial migration detected, cleaning up and restarting.",
+  "chain 1: BlockHistory table exists, need to migrate data.",
+  "chain 1: BlockHistory table exists, need to migrate data.",
+  "chain 1: Partial migration detected, cleaning up and restarting.",
+  "chain 0: Table migration: Process remaining rows: 14 (0.0)",
+  "chain 1: Table migration: Process remaining rows: 14 (0.0)",
+  "chain 0: Elapsed Time: 0.091535374s",
+  "chain 0: Data migration completed, cleaning up",
+  "chain 1: Elapsed Time: 0.088614572s",
+  "chain 1: Data migration completed, cleaning up",
+  "chain 0: Table migration successful",
+  "chain 1: Table migration successful"
+ ]
+}
