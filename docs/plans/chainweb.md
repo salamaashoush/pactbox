@@ -752,3 +752,9 @@ JSON path where they first differ) and exits with status 1; with
   cost more gas than the Pact verifier (2,700 against 779 for two public
   inputs). `development`, `testnet06` and `mainnet01` enable exactly
   Chainweb's plugins.
+- Chainweb Revolution (`revolution.md`): the node gains upstream's
+  payload-provider design, with EVM chains through reth embedded
+  in-process, an external Engine API mode, and kadena-rs's own EVM node
+  on current reth. EVM chains also enter the simulator and the browser
+  playground through reth's no_std executor, in a wasm package of their
+  own; the simulator stays in-process and node mode stays rejected.

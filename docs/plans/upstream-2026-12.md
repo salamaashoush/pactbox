@@ -146,7 +146,7 @@ Upstream order is #43 (signature schemes as a version rule), then #45
    (#12, #9), network-id and duplicate-command block rules (chainweb-node
    #42, which needs its own fork). S each.
 
-### 6. Chainweb Revolution (track; take the cheap pieces as it nears merge)
+### 6. Chainweb Revolution (designed in `revolution.md`; M0 to M5 under way)
 
 Not close: no reviews, Pact SPV proof creation disabled on the branch,
 development genesis hashes inconsistent. For mainnet and the testnets it
