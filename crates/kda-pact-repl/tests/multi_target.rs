@@ -391,35 +391,7 @@ impl Files for MemFiles {
   }
 }
 
-#[test]
-#[expect(
-  clippy::too_many_lines,
-  reason = "end-to-end mock target runtime integration test covering all target hooks"
-)]
-fn mock_target_runtime_intercepts_defuns_handles_tx_rollback_and_assertions() {
-  let log = Arc::new(Mutex::new(Vec::new()));
-  let factory = Arc::new(MockTargetFactory {
-    load_mode: LoadMode::HandledProxy,
-    log: log.clone(),
-  });
-  let files = Arc::new(MemFiles(BTreeMap::from([(
-    "vault.pact".to_owned(),
-    ";; placeholder handled by target runtime".to_owned(),
-  )])));
-
-  let config = ReplConfig {
-    files,
-    ..ReplConfig::default()
-  }
-  .with_target_options(TargetRuntimeOptions {
-    target: TargetId::midnight(),
-    ..TargetRuntimeOptions::default()
-  })
-  .with_target_factory(factory);
-
-  let mut repl = Repl::new(config, Capture::default());
-
-  let script = r#"
+const MOCK_TARGET_SCRIPT: &str = r#"
 (expect "initial target is midnight" "midnight" (env-target))
 (env-target "kadena-zk")
 (expect "target switched" "kadena-zk" (env-target))
@@ -485,7 +457,31 @@ fn mock_target_runtime_intercepts_defuns_handles_tx_rollback_and_assertions() {
 (commit-tx)
 "#;
 
-  let res = repl.eval(script);
+#[test]
+fn mock_target_runtime_intercepts_defuns_handles_tx_rollback_and_assertions() {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let factory = Arc::new(MockTargetFactory {
+    load_mode: LoadMode::HandledProxy,
+    log: log.clone(),
+  });
+  let files = Arc::new(MemFiles(BTreeMap::from([(
+    "vault.pact".to_owned(),
+    ";; placeholder handled by target runtime".to_owned(),
+  )])));
+
+  let config = ReplConfig {
+    files,
+    ..ReplConfig::default()
+  }
+  .with_target_options(TargetRuntimeOptions {
+    target: TargetId::midnight(),
+    ..TargetRuntimeOptions::default()
+  })
+  .with_target_factory(factory);
+
+  let mut repl = Repl::new(config, Capture::default());
+
+  let res = repl.eval(MOCK_TARGET_SCRIPT);
   assert!(res.is_ok(), "eval failed: {res:?}");
   assert!(repl.failures().is_empty(), "unexpected failures: {:?}", repl.failures());
   assert_eq!(repl.results().len(), 25);
