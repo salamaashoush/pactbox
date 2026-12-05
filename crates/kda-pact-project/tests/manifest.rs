@@ -470,6 +470,47 @@ fn test_section_parses_and_checks_errors() {
 }
 
 #[test]
+fn test_section_names_a_target_network_and_a_devnet() {
+  let networks = r#"
+[keysets.admin]
+keys = ["deployer"]
+
+[networks.local]
+chains = 2
+namespace = "app"
+
+[networks.local.signers]
+deployer = { dev = "sender00" }
+
+[networks.testnet]
+url = "https://api.example.com"
+network-id = "testnet06"
+namespace = { principal = "admin" }
+gas-payer = { account = "k:00", signer = "deployer" }
+
+[networks.testnet.signers]
+deployer = { env = "DEPLOYER_SECRET_KEY" }
+"#;
+  let none = parse(&format!("{PROJECT}{networks}"));
+  assert_eq!((none.test.network, none.test.node), (None, None));
+
+  let chosen = parse(&format!(
+    "{PROJECT}\n[test]\nnetwork = \"testnet\"\nnode = \"http://127.0.0.1:1848\"\n{networks}"
+  ));
+  assert_eq!(chosen.test.network.as_deref(), Some("testnet"));
+  assert_eq!(chosen.test.node.as_deref(), Some("http://127.0.0.1:1848"));
+
+  let unknown = errors(&format!("{PROJECT}\n[test]\nnetwork = \"mainnet\"\n{networks}"));
+  assert_eq!(unknown, ["pact.toml:8:11: test.network: no network `mainnet` in [networks]"]);
+
+  let not_a_url = errors(&format!("{PROJECT}\n[test]\nnode = \"devnet\"\n{networks}"));
+  assert_eq!(
+    not_a_url,
+    ["pact.toml:8:8: test.node: expected the URL of a running devnet: http://127.0.0.1:1848"]
+  );
+}
+
+#[test]
 fn minimal_manifest_defaults_to_kadena_with_no_zk_or_target_config() {
   let m = parse(PROJECT);
   let project = m.project.unwrap();

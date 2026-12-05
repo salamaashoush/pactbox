@@ -23,6 +23,7 @@ mod plan;
 mod scaffold;
 mod surface;
 mod target;
+mod worker;
 
 #[cfg(feature = "node")]
 pub use driver::{DeployError, DeployOptions, Secrets, deploy, journal_dir};
@@ -49,6 +50,7 @@ pub use scaffold::{
   Bundler, Framework, ProjectKind, ScaffoldError, ScaffoldFile, ScaffoldOptions, TestRunner, scaffold, scaffold_with,
 };
 pub use target::TargetModules;
+pub use worker::{WORKER_KEY_VAR, WORKER_SIGNER, WorkerGas, worker_manifest};
 
 /// The manifest's file name.
 pub const MANIFEST: &str = "pact.toml";

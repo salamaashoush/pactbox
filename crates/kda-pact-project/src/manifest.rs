@@ -108,6 +108,13 @@ pub enum TestJs {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TestConfig {
   pub js: TestJs,
+  /// The network JS tests run against; the first local network when
+  /// absent. `pact test --network` overrides it.
+  pub network: Option<String>,
+  /// A running devnet serving the local network `network` names, which
+  /// tests attach to rather than starting their own. `pact test --node`
+  /// overrides it.
+  pub node: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

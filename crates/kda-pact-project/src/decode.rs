@@ -406,7 +406,7 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
   let package = absent_or(cx, package_node, None, |cx, n| package(cx, n).map(Some));
   let toolchain = absent_or(cx, f.get("toolchain"), None, |cx, n| toolchain(cx, n).map(Some));
   let codegen = absent_or(cx, f.get("codegen"), Codegen::default(), codegen);
-  let test = absent_or(cx, f.get("test"), TestConfig::default(), test_config);
+  let test_node = f.get("test");
   let language = absent_or(cx, f.get("language"), LanguageConfig::default(), language_config);
   let zk = absent_or(cx, f.get("zk"), None, |cx, n| zk_config(cx, n).map(Some));
   let target_config = absent_or(cx, f.get("target"), BTreeMap::new(), target_configs);
@@ -425,6 +425,9 @@ fn manifest(cx: &mut Cx<'_>, root: &Node<'_>) -> Option<Manifest> {
       let named = checked_name(cx, n, key, "a network name");
       network(cx, n, &refs).filter(|_| named.is_some())
     })
+  });
+  let test = absent_or(cx, test_node, TestConfig::default(), |cx, n| {
+    test_config(cx, n, networks.as_ref())
   });
   if matches!((&project, &package), (Some(None), Some(None))) {
     cx.error(0, "", "expected a [project] table, a [package] table, or both");
@@ -641,7 +644,7 @@ fn codegen(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Codegen> {
   })
 }
 
-fn test_config(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<TestConfig> {
+fn test_config(cx: &mut Cx<'_>, n: &Node<'_>, networks: Option<&BTreeMap<String, Network>>) -> Option<TestConfig> {
   let mut f = n.table(cx)?;
   let js = absent_or(cx, f.get("js"), TestJs::Auto, |cx, n| match n.value() {
     Some(Value::Boolean(b)) if !*b.value() => Some(TestJs::Disabled),
@@ -658,8 +661,28 @@ fn test_config(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<TestConfig> {
       None
     },
   });
+  let network = absent_or(cx, f.get("network"), None, |cx, n| {
+    let wanted = n.string(cx)?;
+    if networks.is_some_and(|all| !all.contains_key(&wanted)) {
+      n.invalid(cx, format!("no network `{wanted}` in [networks]"));
+      return None;
+    }
+    Some(Some(wanted))
+  });
+  let node = absent_or(cx, f.get("node"), None, |cx, n| {
+    let url = n.string(cx)?;
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+      n.invalid(cx, "expected the URL of a running devnet: http://127.0.0.1:1848");
+      return None;
+    }
+    Some(Some(url))
+  });
   f.finish(cx);
-  Some(TestConfig { js: js? })
+  Some(TestConfig {
+    js: js?,
+    network: network?,
+    node: node?,
+  })
 }
 
 fn package(cx: &mut Cx<'_>, n: &Node<'_>) -> Option<Package> {

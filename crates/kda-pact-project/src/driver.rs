@@ -31,6 +31,9 @@ pub struct DeployOptions {
   /// The waits between polls for a result not yet in a block; by default
   /// the local or public schedule, as the network is.
   pub poll: Option<PollSchedule>,
+  /// Where the journal is kept, when not the network's own directory: a
+  /// test's deploy keeps its own rather than the project's.
+  pub journal: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -117,7 +120,10 @@ pub fn deploy(
     .first()
     .map(|h| h.hash().to_string())
     .unwrap_or_default();
-  let dir = journal_dir(&project.root, network, plan.local);
+  let dir = options
+    .journal
+    .clone()
+    .unwrap_or_else(|| journal_dir(&project.root, network, plan.local));
   let (mut file, journal) = if options.dry_run {
     (None, read_journal(&dir, &plan.network_id, &genesis)?)
   } else {
