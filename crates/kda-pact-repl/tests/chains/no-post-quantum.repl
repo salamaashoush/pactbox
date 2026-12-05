@@ -1,0 +1,9 @@
+;; Without Chainweb33, q: is not a principal and a q key's keyset is a w:
+;; one.
+(env-chain-data { "chain-id": "0" })
+(expect "q: is not a principal" false
+  (is-principal "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"))
+(env-data { "ks": ["q29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"] })
+(expect "a q key's keyset is a w: principal"
+  "w:B_W5RQRrjVMY4HjuWmbmSDNGMF3OJjJeeHHopMtPjnE:keys-all"
+  (create-principal (read-keyset "ks")))

@@ -34,6 +34,7 @@ fn serve() -> Fallible<String> {
     indexer: None,
     header_stream: false,
     persist_dir: None,
+    post_quantum: false,
   };
   Ok(format!("http://{}", spawn_node(&config, AccessLog::Stdout)?))
 }

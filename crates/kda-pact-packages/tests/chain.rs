@@ -34,6 +34,7 @@ fn node(dir: &std::path::Path) -> String {
     indexer: None,
     header_stream: false,
     persist_dir: None,
+    post_quantum: false,
   };
   let log = AccessLog::file(dir).unwrap_or_else(|e| panic!("{e}"));
   let addr = spawn_node(&config, log).unwrap_or_else(|e| panic!("{e}"));

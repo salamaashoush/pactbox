@@ -112,6 +112,7 @@ pub(crate) fn build_local_node_config(
     }),
     header_stream: true,
     persist_dir: overrides.persist_dir.clone(),
+    post_quantum: false,
   };
   Ok((config, prelude_on))
 }

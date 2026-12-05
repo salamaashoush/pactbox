@@ -50,6 +50,26 @@ mod tests {
     assert_eq!(names, ["Expect a to be found", "Expect a to not exist"]);
   }
 
+  fn post_quantum(graph: &str) -> ReplConfig {
+    let mut config = chains(graph, true);
+    if let Some(c) = config.chains.as_mut() {
+      c.post_quantum = true;
+    }
+    config
+  }
+
+  /// With `Chainweb33` a `q:` account is created and spent with its
+  /// SLH-DSA key; without it `q:` is no principal.
+  #[test]
+  fn a_q_account_spends_with_its_slh_dsa_key_from_chainweb33() {
+    passes("post-quantum-account.repl", post_quantum("pair"));
+    passes("no-post-quantum.repl", chains("pair", true));
+    let (_, _, result) = run("post-quantum-account.repl", chains("pair", true));
+    let failed = result.expect_err("no q: accounts without Chainweb33").to_string();
+    // coin v6 reserves every `x:` name that is not a principal.
+    assert!(failed.contains("Reserved protocol guard violation: q"), "{failed}");
+  }
+
   #[test]
   fn a_cross_chain_transfer_redeems_once_on_its_target_chain() {
     passes("crosschain-transfer.repl", chains("petersen", true));

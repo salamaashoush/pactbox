@@ -105,6 +105,11 @@ pub(crate) struct StartArgs {
   #[arg(long, value_name = "MODE", value_parser = parse_mining)]
   mining: Option<MiningMode>,
 
+  /// Run Chainweb's next fork, post-quantum signatures (`Chainweb33`), from
+  /// genesis. No network has it yet.
+  #[arg(long)]
+  post_quantum: bool,
+
   #[command(flatten)]
   services: ServiceFlags,
 
@@ -342,6 +347,16 @@ fn instance_dir(name: &str) -> Result<PathBuf, String> {
   Ok(devnet_root()?.join(name))
 }
 
+/// The fork rules an instance runs: chainweb-node 3.2.1's, or those with
+/// post-quantum signatures (`Chainweb33`) from genesis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Forks {
+  #[default]
+  Released,
+  PostQuantum,
+}
+
 /// Persistent instance settings saved in `config.json` (kept across `stop`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct DevnetConfig {
@@ -353,6 +368,8 @@ struct DevnetConfig {
   persist: bool,
   prelude: bool,
   indexer: bool,
+  #[serde(default)]
+  forks: Forks,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   project_root: Option<PathBuf>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,6 +395,7 @@ impl DevnetConfig {
       network_id: Some(self.network_id.clone()),
       port: Some(self.port),
       mining: parse_mining(&self.mining).ok(),
+      post_quantum: self.forks == Forks::PostQuantum,
       services: ServiceFlags {
         indexer: self.indexer,
         no_indexer: !self.indexer,
@@ -612,6 +630,7 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
     }),
     header_stream: true,
     persist_dir: args.storage.persist.then_some(chains_dir.clone()),
+    post_quantum: args.post_quantum,
   };
   let saved_config = DevnetConfig {
     name: args.name.clone(),
@@ -622,6 +641,11 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
     persist: args.storage.persist,
     prelude,
     indexer: indexer_on,
+    forks: if args.post_quantum {
+      Forks::PostQuantum
+    } else {
+      Forks::Released
+    },
     project_root,
     manifest_network,
   };
@@ -749,6 +773,9 @@ fn spawn_detached(args: &StartArgs, dir: &Path, style: Style) -> Result<(), Stri
   }
   if let Some(id) = &args.network_id {
     cmd.args(["--network-id", id]);
+  }
+  if args.post_quantum {
+    cmd.arg("--post-quantum");
   }
   if let Some(p) = args.port {
     cmd.args(["--port", &p.to_string()]);
@@ -987,6 +1014,7 @@ fn restart(args: &InstanceArg, style: Style) -> Result<(), String> {
       network_id: None,
       port: None,
       mining: None,
+      post_quantum: false,
       services: ServiceFlags::default(),
       storage: StorageFlags::default(),
       process: ProcessFlags {
@@ -1346,6 +1374,7 @@ fn reset(args: &ResetArgs, style: Style) -> Result<(), String> {
         network_id: None,
         port: None,
         mining: None,
+        post_quantum: false,
         services: ServiceFlags::default(),
         storage: StorageFlags {
           persist: false,

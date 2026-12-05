@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use kda_chainweb_rest::Backend;
 use kda_pact_network::{
-  Backend as StorageBackend, BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, LocalPackage, Miner, Mining,
-  MiningPolicy, NetworkConfig,
+  Backend as StorageBackend, BlockTime, ChainGraph, ChainwebVersion, ExecSettings, Fees, ForkHeight, LocalPackage,
+  Miner, Mining, MiningPolicy, NetworkConfig,
 };
 use kda_pact_vm::NamespacePolicy;
 use tokio::sync::Notify;
@@ -48,6 +48,9 @@ pub struct NodeConfig {
   /// Persist each chain's Pact state as SQLite in this directory; `None`
   /// keeps chains in memory (with lock-free parallel `/local`).
   pub persist_dir: Option<PathBuf>,
+  /// Run `Chainweb33`, post-quantum signatures, from genesis, which no
+  /// network has yet.
+  pub post_quantum: bool,
 }
 
 /// An index of the network the server runs, served beside its service
@@ -74,10 +77,15 @@ impl NodeConfig {
         ..ExecSettings::chainweb()
       }
     };
+    let version = ChainwebVersion {
+      name: self.network_id.clone(),
+      ..ChainwebVersion::development_with(self.graph.clone())
+    };
     NetworkConfig {
-      version: ChainwebVersion {
-        name: self.network_id.clone(),
-        ..ChainwebVersion::development_with(self.graph.clone())
+      version: if self.post_quantum {
+        version.with_chainweb33(ForkHeight::Genesis)
+      } else {
+        version
       },
       backend: self
         .persist_dir

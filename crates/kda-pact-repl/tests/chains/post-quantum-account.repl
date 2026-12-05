@@ -1,0 +1,27 @@
+;; Run with Chainweb33 in force: a q: account guarded by an SLH-DSA key is
+;; created, spends with that key's signature, and refuses another's.
+(env-chain-data { "chain-id": "0" })
+
+(begin-tx "fund a q: account")
+(env-data { "ks": ["q29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"] })
+(env-sigs
+  [{ "key": "368820f80c324bbc7c2b0610688a7da43e39f91d118732671cd9c7500ff43cca"
+   , "caps": [(coin.TRANSFER "sender00" "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52" 10.0)] }])
+(coin.transfer-create "sender00" "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52" (read-keyset "ks") 10.0)
+(commit-tx)
+
+(begin-tx "spend it with its key")
+(env-sigs
+  [{ "key": "q29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"
+   , "caps": [(coin.TRANSFER "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52" "sender01" 1.0)] }])
+(coin.transfer "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52" "sender01" 1.0)
+(commit-tx)
+(expect "spent" 9.0 (coin.get-balance "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"))
+
+(begin-tx "another key cannot")
+(env-sigs
+  [{ "key": "qbfaaa127254a28c06e049a37919a360fee5d4b1bdfaac82504ef89f6a1e53452"
+   , "caps": [(coin.TRANSFER "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52" "sender01" 1.0)] }])
+(expect-failure "the keyset wants its own key" "Keyset failure"
+  (coin.transfer "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52" "sender01" 1.0))
+(rollback-tx)

@@ -23,8 +23,8 @@ use kda_pact_value::{FullyQualifiedName, Hash, PactValue, Text};
 use kda_pact_vm::error::Result;
 use kda_pact_vm::value::Ctx;
 use kda_pact_vm::{
-  CodeSizes, CompileValue, ErrorKind, EvalError, Flags, GasModel, HostNatives, Machine, PactError, TxEnv, UserError,
-  Value,
+  CodeSizes, CompileValue, ErrorKind, EvalError, Flag, Flags, GasModel, HostNatives, Machine, PactError, TxEnv,
+  UserError, Value,
 };
 
 use crate::chains::{Chains, ChainsConfig};
@@ -148,7 +148,7 @@ impl Default for ReplConfig {
     Self {
       gas_model: GasModel::Free,
       gas_limit: None,
-      flags: Flags::default(),
+      flags: Flags::session(),
       coverage: false,
       chains: None,
       files: Arc::new(Disk),
@@ -451,6 +451,11 @@ impl Host {
     env.code_sizes = CodeSizes::Repl;
     env.gas_limit = self.config.gas_limit.map(|g| g.saturating_mul(1000));
     env.flags = self.config.flags;
+    // A network with `Chainweb33` has SLH-DSA from genesis, so its
+    // session does too.
+    if self.config.chains.as_ref().is_some_and(|c| c.post_quantum) {
+      env.flags = env.flags.without(Flag::DisableSlhDsaSignatures);
+    }
     env.allow_recursion = self.config.allow_recursion;
     env
   }

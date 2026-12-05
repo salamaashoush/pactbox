@@ -185,6 +185,12 @@ struct ServerArgs {
   #[arg(long, requires = "chains")]
   genesis: bool,
 
+  /// Run Chainweb's next fork, post-quantum signatures (`Chainweb33`), from
+  /// genesis: SLH-DSA keys, `q:` and `x:` principals, `post33` gas. No
+  /// network has it yet; without this the network is chainweb-node 3.2.1's.
+  #[arg(long, requires = "chains")]
+  post_quantum: bool,
+
   /// When blocks are mined: on-demand, as devnet's mining trigger mines
   /// (sent transactions taken together for 50 ms, then a block to take
   /// them in and five confirmations a second apart, a round after ten
@@ -238,21 +244,8 @@ pub(crate) struct SessionArgs {
   #[arg(long, value_name = "GAS")]
   gas_limit: Option<u64>,
 
-  /// Run on a network of chains, each with its own database and blocks:
-  /// 1, 2, 3, 10 or 20 chains, or the graph singleton, pair, triangle,
-  /// petersen or twenty.
-  #[arg(long, value_name = "N|GRAPH", value_parser = parse_graph)]
-  chains: Option<ChainGraph>,
-
-  /// The network id the session's commands name.
-  #[arg(long, value_name = "ID", requires = "chains")]
-  network_id: Option<String>,
-
-  /// Start every chain with the development genesis: the coin contract,
-  /// the ns module and its namespaces, and the funded accounts sender00 to
-  /// sender09.
-  #[arg(long, requires = "chains")]
-  genesis: bool,
+  #[command(flatten)]
+  chains: ChainArgs,
 
   /// Execution target (`kadena`, `kadena-zk`, `midnight`, `zk-circuit`).
   /// Defaults to `[project].target` in `pact.toml`, or `kadena`.
@@ -270,6 +263,45 @@ pub(crate) struct SessionArgs {
   /// Automatic privacy/taint audit policy (`off`, `report`, `fail`).
   #[arg(long, value_enum)]
   privacy_audit: Option<PrivacyAuditArg>,
+}
+
+/// The network of chains a session runs on, if any.
+#[derive(Args, Clone)]
+pub(crate) struct ChainArgs {
+  /// Run on a network of chains, each with its own database and blocks:
+  /// 1, 2, 3, 10 or 20 chains, or the graph singleton, pair, triangle,
+  /// petersen or twenty.
+  #[arg(long, value_name = "N|GRAPH", value_parser = parse_graph)]
+  chains: Option<ChainGraph>,
+
+  /// The network id the session's commands name.
+  #[arg(long, value_name = "ID", requires = "chains")]
+  network_id: Option<String>,
+
+  /// Start every chain with the development genesis: the coin contract,
+  /// the ns module and its namespaces, and the funded accounts sender00 to
+  /// sender09.
+  #[arg(long, requires = "chains")]
+  genesis: bool,
+
+  /// Run Chainweb's next fork, post-quantum signatures (`Chainweb33`), from
+  /// genesis. No network has it yet.
+  #[arg(long, requires = "chains")]
+  post_quantum: bool,
+}
+
+impl ChainArgs {
+  fn config(&self) -> Option<ChainsConfig> {
+    self.chains.clone().map(|graph| {
+      let mut chains = ChainsConfig::new(graph);
+      chains.genesis = self.genesis;
+      chains.post_quantum = self.post_quantum;
+      if let Some(id) = &self.network_id {
+        chains.network_id.clone_from(id);
+      }
+      chains
+    })
+  }
 }
 
 pub(crate) fn parse_graph(spec: &str) -> Result<ChainGraph, String> {
@@ -306,14 +338,7 @@ impl SessionArgs {
       },
       gas_limit: self.gas_limit,
       coverage,
-      chains: self.chains.clone().map(|graph| {
-        let mut chains = ChainsConfig::new(graph);
-        chains.genesis = self.genesis;
-        if let Some(id) = &self.network_id {
-          chains.network_id.clone_from(id);
-        }
-        chains
-      }),
+      chains: self.chains.config(),
       packages: package::locked_here()
         .map(|r| {
           kda_pact_packages::roots(&r)
@@ -496,6 +521,7 @@ fn dispatch(cli: Cli) -> ExitCode {
           .map(|database| kda_pact_server::NodeIndex { database, rest: true }),
         header_stream: !args.no_header_stream,
         persist_dir: args.persist_dir,
+        post_quantum: args.post_quantum,
       }),
       (None, None) => ExitCode::FAILURE,
     },

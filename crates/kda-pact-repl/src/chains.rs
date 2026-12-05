@@ -26,8 +26,8 @@ use kda_pact_db::{
   DbError, DefPactExec, DefPactState, ExecutionMode, Namespace, PactDb, RowData, StoredModule, TxId, TxLog, WriteType,
 };
 use kda_pact_network::{
-  ChainGraph, ChainId, ChainwebVersion, ExecSettings, Mining, MiningPolicy, Network, NetworkConfig, NetworkError,
-  OutputProof, Tx, prelude,
+  ChainGraph, ChainId, ChainwebVersion, ExecSettings, ForkHeight, Mining, MiningPolicy, Network, NetworkConfig,
+  NetworkError, OutputProof, Tx, prelude,
 };
 use kda_pact_value::{
   DefPactId, Hash, KeySet, KeySetName, ModuleHash, ModuleName, NamespaceName, PactValue, TableName, Text,
@@ -50,6 +50,9 @@ pub struct ChainsConfig {
   /// `sender00` to `sender09`; then the prelude of mainnet's `kip` and
   /// `util` modules.
   pub genesis: bool,
+  /// Run `Chainweb33`, post-quantum signatures, from genesis, which no
+  /// network has yet.
+  pub post_quantum: bool,
 }
 
 impl ChainsConfig {
@@ -59,14 +62,20 @@ impl ChainsConfig {
       graph,
       network_id: "development".to_owned(),
       genesis: false,
+      post_quantum: false,
     }
   }
 
   fn network(&self) -> Result<Network, NetworkError> {
+    let version = ChainwebVersion {
+      name: self.network_id.clone(),
+      ..ChainwebVersion::development_with(self.graph.clone())
+    };
     Network::new(NetworkConfig {
-      version: ChainwebVersion {
-        name: self.network_id.clone(),
-        ..ChainwebVersion::development_with(self.graph.clone())
+      version: if self.post_quantum {
+        version.with_chainweb33(ForkHeight::Genesis)
+      } else {
+        version
       },
       settings: ExecSettings::permissive(),
       genesis: self.genesis,
@@ -216,7 +225,12 @@ impl Chains {
       ExecSettings::permissive()
     };
     let mut env = m.tx_env().clone();
-    env.flags = settings.flags;
+    let current = self.current.get();
+    env.flags = self
+      .network
+      .borrow()
+      .chain(current)
+      .map_or(settings.flags, |c| c.payload_flags(settings.flags));
     env.namespace_policy = settings.namespace_policy.clone();
     env.gas_model = settings.gas_model;
     env.gas_limit = on.then_some(self.network.borrow().block_gas_limit().saturating_mul(1000));

@@ -769,6 +769,7 @@ mod tests {
       indexer: None,
       header_stream: false,
       persist_dir: None,
+      post_quantum: false,
     };
     spawn_dev_node(&config, AccessLog::Off).unwrap().0
   }
