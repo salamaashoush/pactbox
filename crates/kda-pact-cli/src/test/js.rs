@@ -9,6 +9,26 @@ use serde_json::{Value, json};
 
 use super::{Format, Reporter, TestArgs};
 
+/// The environment variable `pact test` names the target network in, as
+/// JSON `{ "network", "node" }`; the runner plugins merge it over their own
+/// options.
+pub(crate) const TARGET_ENV: &str = "PACT_TOOLBOX_TEST_TARGET";
+
+/// The target `--network` and `--node` ask for, as [`TARGET_ENV`] holds it.
+fn target(args: &TestArgs) -> Option<String> {
+  if args.network.is_none() && args.node.is_none() {
+    return None;
+  }
+  let mut target = serde_json::Map::new();
+  if let Some(network) = &args.network {
+    target.insert("network".to_owned(), json!(network));
+  }
+  if let Some(node) = &args.node {
+    target.insert("node".to_owned(), json!(node));
+  }
+  Some(Value::Object(target).to_string())
+}
+
 /// Resolved JS runner ready to launch.
 #[derive(Clone, Debug)]
 pub(crate) struct Discovered {
@@ -216,6 +236,9 @@ pub(crate) fn run(discovered: &Discovered, args: &TestArgs) -> Result<JsOutcome,
   if args.control.fail_fast {
     cmd.args(["--bail", "1"]);
   }
+  if let Some(target) = target(args) {
+    cmd.env(TARGET_ENV, target);
+  }
   if let Some(pattern) = &args.filter {
     cmd.arg(pattern);
   }
@@ -263,6 +286,9 @@ pub(crate) fn run_watch(discovered: &Discovered, args: &TestArgs) -> Result<std:
   cmd.current_dir(&discovered.pkg_dir);
   if discovered.runner == JsRunner::Rstest {
     cmd.arg("watch");
+  }
+  if let Some(target) = target(args) {
+    cmd.env(TARGET_ENV, target);
   }
   if let Some(pattern) = &args.filter {
     cmd.arg(pattern);

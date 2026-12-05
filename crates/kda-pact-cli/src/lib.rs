@@ -24,6 +24,7 @@ mod request;
 mod signals;
 mod style;
 mod test;
+pub mod test_host;
 mod verify;
 mod zk;
 

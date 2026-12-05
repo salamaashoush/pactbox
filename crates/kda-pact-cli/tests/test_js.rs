@@ -103,6 +103,50 @@ exit 1
   }
 
   #[test]
+  fn network_and_node_reach_the_runner_as_its_target() {
+    let dir = temp_project("target", MANIFEST_AUTO, PKG_VITEST, "(expect \"ok\" 2 (+ 1 1))\n");
+    write_fake_runner(
+      &dir,
+      "vitest",
+      r#"#!/bin/sh
+printf '%s' "$PACT_TOOLBOX_TEST_TARGET" > target.json
+OUT=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--outputFile" ]; then
+    shift
+    OUT="$1"
+  fi
+  shift
+done
+printf '{"numPassedTests":1,"numFailedTests":0,"success":true}\n' > "$OUT"
+"#,
+    );
+
+    let plain = Command::new(pact_bin())
+      .args(["test", "--js"])
+      .current_dir(&dir)
+      .output()
+      .unwrap();
+    assert_eq!(plain.status.code(), Some(0), "{}", String::from_utf8_lossy(&plain.stderr));
+    assert_eq!(fs::read_to_string(dir.join("target.json")).unwrap(), "");
+
+    let out = Command::new(pact_bin())
+      .args(["test", "--js", "--network", "local", "--node", "http://127.0.0.1:1848"])
+      .current_dir(&dir)
+      .output()
+      .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let target: serde_json::Value =
+      serde_json::from_str(&fs::read_to_string(dir.join("target.json")).unwrap()).unwrap();
+    assert_eq!(
+      target,
+      serde_json::json!({ "network": "local", "node": "http://127.0.0.1:1848" })
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
   fn missing_runner_exits_2_with_package_manager_install_hint() {
     let dir = temp_project("missing", MANIFEST_AUTO, PKG_VITEST, "(expect \"ok\" 2 (+ 1 1))\n");
     fs::write(dir.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();

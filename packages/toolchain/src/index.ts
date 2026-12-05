@@ -355,6 +355,13 @@ export interface HostAccount {
   readonly secret: string;
 }
 
+/** What a test host's networks let a test do besides sending commands. */
+export interface HostCapabilities {
+  readonly snapshot: boolean;
+  readonly time: boolean;
+  readonly mine: boolean;
+}
+
 /** Serializable handle passed from test global setup to workers. */
 export interface HostHandle {
   readonly control: string;
@@ -364,14 +371,17 @@ export interface HostHandle {
   readonly namespace: string | null;
   readonly bindings?: Readonly<Record<string, string>>;
   readonly accounts: readonly HostAccount[];
+  readonly capabilities: HostCapabilities;
 }
 
 export interface StartHostOptions {
   /** Directory inside (or at) the Pact project containing `pact.toml`. */
   readonly root: string;
-  /** Local network name in `pact.toml`; defaults to the first local network. */
+  /** The `pact.toml` network the tests run on; `[test] network`, else the first local network. */
   readonly network?: string;
-  /** Optional chain graph override (`"1"`, `"2"`, `"3"`, `"10"`, `"20"`, `"pair"`, etc.). */
+  /** A running devnet serving that local network, which the tests deploy to and share; `[test] node` otherwise. */
+  readonly node?: string;
+  /** Chain graph a local network is forked with (`"1"`, `"2"`, `"3"`, `"10"`, `"20"`, `"pair"`, etc.). */
   readonly chains?: string;
 }
 
@@ -379,7 +389,6 @@ export interface RedeployResult {
   readonly revision: number;
   readonly namespace: string | null;
   readonly changedFiles: readonly string[];
-  readonly chains: number;
 }
 
 /** Running multi-worker test network host (Node only). */
@@ -390,9 +399,11 @@ export interface NetworkHost {
 }
 
 /**
- * Loads `pact.toml` at or above `options.root`, deploys the project once
- * in-process, writes changed codegen files, and starts a loopback host that
- * forks an isolated network per test worker on `POST /lease`.
+ * Loads `pact.toml` at or above `options.root`, deploys the project to the
+ * target network, writes changed codegen files, and starts a loopback host
+ * that leases each test worker a network of its own on `POST /lease`: a
+ * fork of a local network, the one devnet `node` serves, or a namespace of
+ * its own on a remote network.
  */
 export async function startHost(options: StartHostOptions): Promise<NetworkHost> {
   const ctor = native.TestHost;
@@ -400,7 +411,7 @@ export async function startHost(options: StartHostOptions): Promise<NetworkHost>
     throw new ToolchainError("startHost requires @pact-toolbox/toolchain on Node (not available in wasm)");
   }
   const inner: NativeTestHost = guarded(() =>
-    ctor.start(options.root, options.network ?? null, options.chains ?? null),
+    ctor.start(options.root, options.network ?? null, options.node ?? null, options.chains ?? null),
   );
   let currentHandle = JSON.parse(guarded(() => inner.handle())) as HostHandle;
   return {
@@ -416,6 +427,30 @@ export async function startHost(options: StartHostOptions): Promise<NetworkHost>
       guarded(() => inner.close());
     },
   };
+}
+
+/** Which network a test run targets, as `startHost` takes it. */
+export interface TestTarget {
+  readonly network?: string;
+  readonly node?: string;
+}
+
+/** Where `pact test --network` and `--node` put the target for the runner's plugin. */
+export const TEST_TARGET_ENV = "PACT_TOOLBOX_TEST_TARGET";
+
+/**
+ * The network a test run at `root` targets: `pact test --network`/`--node`
+ * (through {@link TEST_TARGET_ENV}) over the plugin's own `asked`, over
+ * `[test]` in `pact.toml`. A runner's plugin reads it as its config loads,
+ * since a devnet target runs files one at a time. Node only.
+ */
+export function testTarget(root: string, asked: TestTarget, env: Readonly<Record<string, string | undefined>>): TestTarget {
+  const raw = env[TEST_TARGET_ENV];
+  const fromCli = raw === undefined || raw === "" ? {} : (JSON.parse(raw) as TestTarget);
+  const fromToml = projectInfo(root).test;
+  const network = fromCli.network ?? asked.network ?? fromToml.network ?? undefined;
+  const node = fromCli.node ?? asked.node ?? fromToml.node ?? undefined;
+  return { ...(network !== undefined && { network }), ...(node !== undefined && { node }) };
 }
 
 /**
@@ -448,6 +483,8 @@ export interface ProjectInfo {
   readonly codegenRuntime: "wasm" | "node";
   readonly contracts: readonly string[];
   readonly networks: Readonly<Record<string, ProjectNetworkInfo>>;
+  /** `[test]`: the network JS tests target and the devnet they attach to. */
+  readonly test: { readonly network: string | null; readonly node: string | null };
   readonly devSecrets: readonly string[];
 }
 

@@ -346,7 +346,7 @@ fn balance(args: &BalanceArgs) -> Result<(), String> {
 
 /// The operator of the network with its key, which the development
 /// genesis holds: it pays when no other payer is given.
-fn operator(network: &str) -> Result<Option<(String, KeyFile)>, String> {
+pub(crate) fn operator(network: &str) -> Result<Option<(String, KeyFile)>, String> {
   Ok(match FundSource::of(network).map_err(|e| e.to_string())? {
     Some(FundSource::Account { account, public, .. }) => ACCOUNTS.iter().find(|a| a.public_key == public).map(|a| {
       let secret = a.secret_bytes();

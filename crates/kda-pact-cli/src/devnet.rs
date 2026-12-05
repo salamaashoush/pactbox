@@ -1623,7 +1623,7 @@ fn probe_live(endpoint: &str, network_id: &str, has_indexer: bool) -> LiveProbe 
   LiveProbe { height, tx_count }
 }
 
-fn http_request(method: &str, endpoint: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
+pub(crate) fn http_request(method: &str, endpoint: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
   let url = format!("{}{path}", endpoint.trim_end_matches('/'));
   let agent = http_agent(Duration::from_secs(10));
   let mut resp = match method {
@@ -1650,7 +1650,7 @@ fn http_request(method: &str, endpoint: &str, path: &str, body: Option<&str>) ->
   Ok((status, text))
 }
 
-fn http_json(method: &str, endpoint: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
+pub(crate) fn http_json(method: &str, endpoint: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
   let (status, text) = http_request(method, endpoint, path, body)?;
   let parsed: Value =
     serde_json::from_str(&text).map_err(|_| format!("{method} {path} returned HTTP {status}: {text}"))?;

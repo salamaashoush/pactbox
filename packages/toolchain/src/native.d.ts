@@ -374,7 +374,7 @@ export interface NativeTestHost {
 
 export declare const TestHost:
   | {
-      start(root: string, network?: string | null, chains?: string | null): NativeTestHost;
+      start(root: string, network?: string | null, node?: string | null, chains?: string | null): NativeTestHost;
     }
   | undefined;
 

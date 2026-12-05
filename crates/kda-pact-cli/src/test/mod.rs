@@ -83,6 +83,17 @@ pub(crate) struct TestArgs {
   #[command(flatten)]
   suites: SuiteFilter,
 
+  /// The network of `pact.toml` the JS tests run on, over `[test] network`:
+  /// a local network forked per worker, or a remote one each worker
+  /// deploys to in a namespace of its own.
+  #[arg(long, value_name = "NAME")]
+  network: Option<String>,
+
+  /// A running `pact devnet` serving that local network, which the JS
+  /// tests deploy to and share, over `[test] node`.
+  #[arg(long, value_name = "URL")]
+  node: Option<String>,
+
   /// Extra arguments passed unchanged to the JS test runner after `--`.
   #[arg(last = true, value_name = "RUNNER_ARGS")]
   runner_args: Vec<String>,
