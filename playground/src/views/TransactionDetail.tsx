@@ -37,7 +37,6 @@ export function TransactionEvents(props: { transaction: TransactionData }) {
       <TraceView
         aria-label="Events"
         openLevels={0}
-        kinds={{ event: { tone: "info" } }}
         steps={props.transaction.events.map((e, at) => ({
           id: `event-${String(at)}`,
           kind: "event",
