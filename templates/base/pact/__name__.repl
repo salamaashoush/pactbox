@@ -10,7 +10,110 @@
 (load "{{name}}.pact")
 (commit-tx)
 
-(begin-tx "Messages")
-({{namespace}}.{{name}}.set-message "greeting" "hello")
-(expect "a message reads back" "hello" ({{namespace}}.{{name}}.get-message "greeting"))
+(env-data
+  { "alice": { "keys": ["a11ce00000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" }
+  , "bob": { "keys": ["b0b0000000000000000000000000000000000000000000000000000000000000"], "pred": "keys-all" } })
+
+(begin-tx "Alice creates todos")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+    , "caps":
+      [ (OWNER "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk")
+      , (OWNER "k:a11ce00000000000000000000000000000000000000000000000000000000000" "bread") ] } ])
+(expect "creating returns the id" "milk"
+  (create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk" "Buy milk" (read-keyset "alice")))
+(expect-emitted "creating emits TODO_CREATED" "{{namespace}}.{{name}}.TODO_CREATED"
+  ["k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk" "Buy milk"])
+(create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "bread" "Bake bread" (read-keyset "alice"))
+(expect "both are listed, open"
+  [ { "id": "bread", "title": "Bake bread", "completed": false }
+  , { "id": "milk", "title": "Buy milk", "completed": false } ]
+  (map (lambda (todo) { "id": (at 'id todo), "title": (at 'title todo), "completed": (at 'completed todo) })
+    (get-todos "k:a11ce00000000000000000000000000000000000000000000000000000000000")))
 (commit-tx)
+
+(begin-tx "Alice toggles, renames and removes")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+    , "caps":
+      [ (OWNER "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk")
+      , (OWNER "k:a11ce00000000000000000000000000000000000000000000000000000000000" "bread") ] } ])
+(expect "toggling completes" true
+  (toggle-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk"))
+(expect-emitted "toggling emits TODO_TOGGLED" "{{namespace}}.{{name}}.TODO_TOGGLED"
+  ["k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk" true])
+(expect "toggling again reopens" false
+  (toggle-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk"))
+(rename-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk" "Buy oat milk")
+(expect-emitted "renaming emits TODO_RENAMED" "{{namespace}}.{{name}}.TODO_RENAMED"
+  ["k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk" "Buy oat milk"])
+(expect "the new title reads back" "Buy oat milk"
+  (at 'title (get-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk")))
+(remove-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "bread")
+(expect-emitted "removing emits TODO_REMOVED" "{{namespace}}.{{name}}.TODO_REMOVED"
+  ["k:a11ce00000000000000000000000000000000000000000000000000000000000" "bread"])
+(expect "a removed todo is not listed" ["milk"]
+  (map (at 'id) (get-todos "k:a11ce00000000000000000000000000000000000000000000000000000000000")))
+(expect-failure "a removed todo cannot be read" "No todo bread"
+  (get-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "bread"))
+(expect-failure "a removed todo cannot change" "No todo bread"
+  (toggle-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "bread"))
+(expect-failure "a removed todo's id stays taken" "Todo bread already exists"
+  (create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "bread" "Bake bread" (read-keyset "alice")))
+(commit-tx)
+
+(begin-tx "Bob cannot change Alice's todos")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "b0b0000000000000000000000000000000000000000000000000000000000000"
+    , "caps": [(OWNER "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk")] } ])
+(expect-failure "Bob cannot toggle it" "Keyset failure"
+  (toggle-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk"))
+(expect-failure "Bob cannot rename it" "Keyset failure"
+  (rename-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk" "Mine now"))
+(expect-failure "Bob cannot remove it" "Keyset failure"
+  (remove-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk"))
+(expect-failure "Bob cannot create one in Alice's name with his guard" "The owner must be the guard's principal"
+  (create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "eggs" "Eggs" (read-keyset "bob")))
+(expect-failure "Bob cannot create one in Alice's name with her guard" "Keyset failure"
+  (create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "eggs" "Eggs" (read-keyset "alice")))
+(expect "Bob's own list is empty" []
+  (get-todos "k:b0b0000000000000000000000000000000000000000000000000000000000000"))
+(rollback-tx)
+
+(begin-tx "Titles and ids are checked")
+(use {{namespace}}.{{name}})
+(env-sigs
+  [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000000"
+    , "caps": [(OWNER "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk")] } ])
+(expect-failure "an empty title is refused" "A todo needs a title"
+  (create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "empty" "" (read-keyset "alice")))
+(expect-failure "a title over the limit is refused" "A title has at most 120 characters"
+  (rename-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk"
+    (fold (+) "" (make-list 121 "x"))))
+(expect "a title at the limit is accepted" 120
+  (length (rename-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk"
+    (fold (+) "" (make-list MAX-TITLE-LENGTH "x")))))
+(expect-failure "an empty id is refused" "A todo needs an id"
+  (create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "" "Nameless" (read-keyset "alice")))
+(expect-failure "an id with a colon is refused" "An id cannot contain ':'"
+  (create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "a:b" "Colon" (read-keyset "alice")))
+(expect-failure "a duplicate id is refused" "Todo milk already exists"
+  (create-todo "k:a11ce00000000000000000000000000000000000000000000000000000000000" "milk" "Again" (read-keyset "alice")))
+(commit-tx)
+
+(begin-tx "The admin keyset upgrades the module")
+(env-data { "upgrade": true })
+(env-keys ["admin-key"])
+(load "{{name}}.pact")
+(expect "the todos survive the upgrade" ["milk"]
+  (map (at 'id) ({{namespace}}.{{name}}.get-todos "k:a11ce00000000000000000000000000000000000000000000000000000000000")))
+(commit-tx)
+
+(begin-tx "No other key upgrades the module")
+(env-data { "upgrade": true })
+(env-keys ["b0b0000000000000000000000000000000000000000000000000000000000000"])
+(expect-failure "another key cannot upgrade it" "Keyset failure"
+  (load "{{name}}.pact"))

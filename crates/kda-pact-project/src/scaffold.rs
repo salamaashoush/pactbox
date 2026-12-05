@@ -3,6 +3,7 @@
 //!   `pact/<name>.repl`, `.gitignore`).
 //! - `app/<framework>-<bundler>/`: React+Vite, React+Rsbuild, Next.js, or
 //!   Vanilla TypeScript+Vite app layer.
+//! - `app/react/`: the todo UI every React app layer shares.
 //! - `test/<runner>/`: Vitest or Rstest layer.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,6 +145,29 @@ const BASE_FILES: &[TemplateEntry] = &[
   },
 ];
 
+const APP_REACT_FILES: &[TemplateEntry] = &[
+  TemplateEntry {
+    path: "src/todos/TodoApp.tsx",
+    contents: include_str!("../../../templates/app/react/src/todos/TodoApp.tsx"),
+  },
+  TemplateEntry {
+    path: "src/todos/TodoForm.tsx",
+    contents: include_str!("../../../templates/app/react/src/todos/TodoForm.tsx"),
+  },
+  TemplateEntry {
+    path: "src/todos/TodoItem.tsx",
+    contents: include_str!("../../../templates/app/react/src/todos/TodoItem.tsx"),
+  },
+  TemplateEntry {
+    path: "src/todos/useTodos.ts",
+    contents: include_str!("../../../templates/app/react/src/todos/useTodos.ts"),
+  },
+  TemplateEntry {
+    path: "src/todos/styles.ts",
+    contents: include_str!("../../../templates/app/react/src/todos/styles.ts"),
+  },
+];
+
 const APP_REACT_VITE_LAYER: &str = include_str!("../../../templates/app/react-vite/layer.toml");
 const APP_REACT_VITE_FILES: &[TemplateEntry] = &[
   TemplateEntry {
@@ -226,6 +250,14 @@ const APP_VANILLA_VITE_FILES: &[TemplateEntry] = &[
     path: "src/main.ts",
     contents: include_str!("../../../templates/app/vanilla-vite/src/main.ts"),
   },
+  TemplateEntry {
+    path: "src/todos.ts",
+    contents: include_str!("../../../templates/app/vanilla-vite/src/todos.ts"),
+  },
+  TemplateEntry {
+    path: "src/view.ts",
+    contents: include_str!("../../../templates/app/vanilla-vite/src/view.ts"),
+  },
 ];
 
 const TEST_VITEST_LAYER: &str = include_str!("../../../templates/test/vitest/layer.toml");
@@ -292,11 +324,15 @@ pub fn scaffold_with(name: &str, opts: &ScaffoldOptions) -> Result<Vec<ScaffoldF
   }
 
   let (app_layer, app_files) = resolve_app_layer(opts.framework, opts.bundler)?;
+  let shared: &[TemplateEntry] = match opts.framework {
+    Framework::React | Framework::Next => APP_REACT_FILES,
+    Framework::Vanilla => &[],
+  };
   let mut pkg = PackageMerge::default();
   let mut gitignore_extra = BTreeSet::new();
   apply_layer_toml(&render(app_layer), &mut pkg, &mut gitignore_extra);
 
-  for entry in app_files {
+  for entry in app_files.iter().chain(shared) {
     files.push(ScaffoldFile {
       path: render_path(entry.path),
       contents: render(entry.contents),
@@ -325,7 +361,8 @@ pub fn scaffold_with(name: &str, opts: &ScaffoldOptions) -> Result<Vec<ScaffoldF
       TestRunner::Rstest => "\"rstest\"",
       TestRunner::None => "false",
     };
-    let addon = format!("\n[codegen]\nout = \"src/pact\"\nruntime = \"wasm\"\n\n[test]\njs = {test_js}\n");
+    let addon =
+      format!("\n[codegen]\nout = \"src/pact\"\nruntime = \"wasm\"\nmodules = [\"coin\"]\n\n[test]\njs = {test_js}\n");
     if let Some(idx) = manifest.contents.find("\n[keysets.admin]") {
       manifest.contents.insert_str(idx, &addon);
     } else {

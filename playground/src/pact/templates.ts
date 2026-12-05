@@ -12,31 +12,31 @@ export const PROJECT_TEMPLATES: readonly PactTemplate[] = [
   {
     id: "react-vite",
     label: "React + Vite",
-    description: "Pact 5 contract, typed TS client, WalletRegistry, and React 19 UI. Previewed live.",
+    description: "Todo list: Pact 5 module with owner guards and events, typed TS client, React 19 UI and Vitest tests. Previewed live.",
     options: { kind: "app", framework: "react", bundler: "vite", testRunner: "vitest" },
   },
   {
     id: "react-rsbuild",
     label: "React + Rsbuild",
-    description: "Pact 5 contract and React 19 UI configured for Rsbuild & Rstest. Previewed live.",
+    description: "Todo list: Pact 5 module, typed TS client and React 19 UI on Rsbuild, with Rstest tests. Previewed live.",
     options: { kind: "app", framework: "react", bundler: "rsbuild", testRunner: "rstest" },
   },
   {
     id: "next",
     label: "Next.js App Router",
-    description: "Pact 5 contract and Next.js 15 client page with Dev Wallet overlay.",
+    description: "Todo list: Pact 5 module, typed TS client and a Next.js 15 client page with the Dev Wallet overlay, with Vitest tests.",
     options: { kind: "app", framework: "next", testRunner: "vitest" },
   },
   {
     id: "vanilla-vite",
     label: "Vanilla TypeScript",
-    description: "Zero-framework TypeScript dApp with @pact-toolbox/wasm and WalletRegistry. Previewed live.",
+    description: "Todo list: Pact 5 module and a zero-framework TypeScript UI on @pact-toolbox/wasm and WalletRegistry, with Vitest tests. Previewed live.",
     options: { kind: "app", framework: "vanilla", bundler: "vite", testRunner: "vitest" },
   },
   {
     id: "contracts",
     label: "Pact 5 Contracts",
-    description: "Minimal contracts-only project with pact.toml, .pact module, and .repl test.",
+    description: "Todo list as a Pact 5 module alone: pact.toml, the module and its .repl suite.",
     options: { kind: "contracts" },
   },
 ];

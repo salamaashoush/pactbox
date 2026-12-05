@@ -372,7 +372,7 @@ mod tests {
       .as_array()
       .unwrap()
       .iter()
-      .find(|f| f["path"].as_str().unwrap().ends_with(".pact"))
+      .find(|f| f["path"] == "pact/todos.pact")
       .unwrap();
     let edited = format!("{}\n;; edited\n", contract["contents"].as_str().unwrap());
     p.set_file(&s(contract["path"].as_str().unwrap()), &s(&edited)).unwrap();

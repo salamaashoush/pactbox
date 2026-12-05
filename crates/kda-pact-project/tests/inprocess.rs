@@ -73,8 +73,8 @@ fn a_project_in_memory_deploys_to_an_in_process_network() {
   let mut edited = files.clone();
   let module = edited.get_mut("pact/todos.pact").unwrap();
   *module = module.replace(
-    "  (defun get-message:string",
-    "  (defun extra:integer () (undefined-thing 1))\n\n  (defun get-message:string",
+    "  (defun get-todos:[object{todo}]",
+    "  (defun extra:integer () (undefined-thing 1))\n\n  (defun get-todos:[object{todo}]",
   );
   let project = ProjectFiles::from_memory(&edited).unwrap();
   let input = PlanInput {

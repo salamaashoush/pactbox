@@ -118,8 +118,8 @@ fn deploys_skips_upgrades_and_refuses() {
   assert_eq!(again.sent(), 0, "{:#?}", again.outcomes);
   assert!(again.outcomes.iter().all(|o| o.status == Status::Skipped));
 
-  let defun = "  (defun get-message:string";
-  let added = "  (defun count-messages:integer ()\n    (length (keys messages)))\n\n  (defun get-message:string";
+  let defun = "  (defun get-todos:[object{todo}]";
+  let added = "  (defun count-todos:integer ()\n    (length (keys todos)))\n\n  (defun get-todos:[object{todo}]";
   edit(&root, "pact/todos.pact", defun, added).unwrap();
   let planned = run(&root, &url, true, PlanOptions::default()).unwrap();
   let file: Vec<&_> = planned
@@ -161,7 +161,7 @@ fn deploys_skips_upgrades_and_refuses() {
     "(name:string greeting:string)",
   )
   .unwrap();
-  edit(&root, "pact/todos.pact", "count-messages", "message-count").unwrap();
+  edit(&root, "pact/todos.pact", "count-todos", "todo-count").unwrap();
   let refused = run(&root, &url, false, PlanOptions::default()).unwrap();
   assert!(!refused.ok());
   assert_eq!(refused.sent(), 0, "{:#?}", refused.outcomes);
@@ -238,8 +238,8 @@ fn an_upgrade_that_breaks_callers_needs_accepting() {
   edit(
     &root,
     "pact/todos.pact",
-    "(defun get-message:string (id:string)",
-    "(defun get-message:string (id:string fallback:string)",
+    "(defun get-todos:[object{todo}] (owner:string)",
+    "(defun get-todos:[object{todo}] (owner:string limit:integer)",
   )
   .unwrap();
   let broken = run(&root, &url, false, PlanOptions::default()).unwrap();
@@ -251,7 +251,7 @@ fn an_upgrade_that_breaks_callers_needs_accepting() {
   );
   assert_eq!(
     refusal.detail,
-    "upgrading todos.todos would break its callers: it gives defun get-message 2 arguments rather than 1; pass --accept-breaking todos.todos if that is intended"
+    "upgrading todos.todos would break its callers: it gives defun get-todos 2 arguments rather than 1; pass --accept-breaking todos.todos if that is intended"
   );
   let accepted = PlanOptions {
     accept_breaking: vec!["todos".to_owned()],
@@ -284,8 +284,8 @@ fn a_project_is_bound_into_its_principal_namespace() {
   edit(
     &root,
     "pact/todos.pact",
-    "  (defun get-message:string",
-    "  (defun count-messages:integer ()\n    (length (keys messages)))\n\n  (defun get-message:string",
+    "  (defun get-todos:[object{todo}]",
+    "  (defun count-todos:integer ()\n    (length (keys todos)))\n\n  (defun get-todos:[object{todo}]",
   )
   .unwrap();
   let upgraded = run(&root, &url, false, PlanOptions::default()).unwrap();
@@ -309,8 +309,8 @@ fn an_upgrade_using_an_unbound_name_is_refused() {
   edit(
     &root,
     "pact/todos.pact",
-    "  (defun get-message:string",
-    "  (defun extra:integer () (undefined-thing 1))\n\n  (defun get-message:string",
+    "  (defun get-todos:[object{todo}]",
+    "  (defun extra:integer () (undefined-thing 1))\n\n  (defun get-todos:[object{todo}]",
   )
   .unwrap();
   let refused = run(&root, &url, false, PlanOptions::default()).unwrap();

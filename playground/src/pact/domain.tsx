@@ -672,7 +672,7 @@ export function pactDomain(
       clearTimeout(manifestTimer);
       manifestTimer = setTimeout(() => void refreshNetwork(), 400);
     }
-    if (change.path.endsWith(".pact") && appEntryOf(fs.files()) !== undefined) {
+    if (change.path.endsWith(".pact")) {
       clearTimeout(codegenTimer);
       codegenTimer = setTimeout(() => void syncCodegen(), 600);
     }
@@ -707,20 +707,17 @@ export function pactDomain(
     }
   });
 
+  /** The app's TypeScript client, as `pact new` and `pact codegen` write it; a contracts-only project has none. */
   async function syncCodegen(): Promise<void> {
-    if (!fs.exists("pact.toml")) return;
+    if (!fs.exists("pact.toml") || appEntryOf(fs.files()) === undefined) return;
     await session.call("setFiles", [filesOf(fs)]);
     const generated = await session.call("codegen", [{ runtime: "wasm" }]);
     if ("error" in generated) return;
     const manifest = fs.read("pact.toml") ?? "";
     const outMatch = /^\s*out\s*=\s*"([^"]+)"/m.exec(manifest);
     const outPrefix = (outMatch?.[1] ?? "src/pact").replace(/^\/+|\/+$/g, "");
-    for (const [rawPath, contents] of Object.entries(generated.files)) {
-      const clean = rawPath.replace(/^\.\//, "").replace(/^\/+/, "");
-      const target =
-        clean.startsWith(`${outPrefix}/`) || clean.includes("/")
-          ? clean
-          : `${outPrefix}/${clean}`;
+    for (const [path, contents] of Object.entries(generated.files)) {
+      const target = `${outPrefix}/${path}`;
       if (fs.read(target) !== contents) {
         fs.write(target, contents);
       }
