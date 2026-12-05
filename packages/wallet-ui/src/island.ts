@@ -1,5 +1,4 @@
 import {
-  type ArcThemeSelection,
   type IslandOptions,
   type IslandScheme,
   blueTheme,
@@ -9,6 +8,7 @@ import {
   violetTheme,
   zincTheme,
 } from "@barqjs/arc";
+import type { ArcThemeSelection } from "@barqjs/arc/theme";
 
 import {
   type ResolvedWalletTheme,
