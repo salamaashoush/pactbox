@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { registerHooks } from "node:module";
+import { setTimeout as sleep } from "node:timers/promises";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -106,6 +108,61 @@ deployer = { env = "DEPLOYER_SECRET_KEY", public = "0000000000000000000000000000
 `,
   );
   return dir;
+}
+
+// A Vite dev server's process: the plugin's `configureServer` starts `pact dev`,
+// then the host either exits as Vite does or stays until it is killed.
+const viteHostScript = `
+const [vite, root, pactBin, exit] = process.argv.slice(1);
+const { pactToolbox } = await import(vite);
+const plugin = pactToolbox({ root, pactBin, log: () => {} });
+await plugin.configureServer({ config: { root }, hot: { send: () => {} } });
+console.log("ready");
+if (exit === "exit") process.exit(0);
+setInterval(() => {}, 1000);
+`;
+
+function startViteHost(dir, exit) {
+  const host = spawn(
+    process.execPath,
+    [
+      "--import",
+      join(rootRepo, "packages/wallet/test/resolve-workspace.mjs"),
+      "--input-type=module",
+      "-e",
+      viteHostScript,
+      pathToFileURL(join(here, "../dist/vite.js")).href,
+      dir,
+      pactBin,
+      exit,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const ready = new Promise((resolve, reject) => {
+    host.stdout.on("data", (d) => {
+      if (String(d).includes("ready")) resolve(JSON.parse(readFileSync(join(dir, ".pact/dev.lock"), "utf8")).pid);
+    });
+    host.on("exit", (code) => reject(new Error(`vite host exited with ${code} before pact dev was ready`)));
+  });
+  return { host, ready };
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function exitsWithin(pid, ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (!alive(pid)) return true;
+    await sleep(50);
+  }
+  return false;
 }
 
 describe("@pact-toolbox/unplugin", () => {
@@ -434,6 +491,27 @@ describe("@pact-toolbox/unplugin", () => {
     assert.equal(runMockCompilerScan(plugin, "runtime_bg.wasm", wasm(raw)).length, 1, "webpack assets are scanned as bytes");
     assert.equal(runMockCompilerScan(plugin, "runtime_bg.wasm", wasm(Buffer.alloc(32))).length, 0);
   });
+
+  for (const [exit, how] of [
+    ["exit", "when the Vite process exits"],
+    ["kill", "when the Vite process is killed"],
+  ]) {
+    it(`stops the pact dev it started ${how}`, async () => {
+      const dir = makeSampleProject();
+      const { host, ready } = startViteHost(dir, exit);
+      let devPid = null;
+      try {
+        devPid = await ready;
+        if (exit === "kill") host.kill("SIGKILL");
+        assert.ok(await exitsWithin(devPid, 5_000), `pact dev (pid ${devPid}) outlived its Vite process`);
+        assert.ok(!readdirSync(join(dir, ".pact")).includes("dev.lock"), "pact dev stopped cleanly");
+      } finally {
+        host.kill("SIGKILL");
+        if (devPid !== null && alive(devPid)) process.kill(devPid, "SIGKILL");
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 
   it("ensureDevSession handles missing binary cleanly without uncaught error events", async () => {
     const dir = makeSampleProject();
