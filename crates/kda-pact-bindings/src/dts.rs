@@ -151,7 +151,7 @@ macro_rules! dts_items {
     }
     classes {
       $( $(#[doc = $cdoc:literal])* $cname:ident $cjs:literal $(constructor ( $($carg:ident $cts:literal),* ))? {
-        methods { $( $mname:ident $mjs:literal ( $($marg:ident $mts:literal),* ) -> $mret:literal; )* }
+        methods { $( $(#[$mkind:ident])? $mname:ident $mjs:literal ( $($marg:ident $mts:literal),* ) -> $mret:literal; )* }
         factories { $( $kname:ident $kjs:literal ( $($karg:ident $kts:literal),* ) -> $kret:ident; )* }
       } )*
     }

@@ -107,6 +107,63 @@ impl Default for Playground {
   }
 }
 
+/// Analyzes a remote module's source code (and optional fetched dependency
+/// sources `{ [moduleName]: code }`) without needing the local devnet.
+///
+/// # Errors
+///
+/// Invalid arguments or unparseable module source.
+pub fn surface_from_source(name: &Js, hash: &Js, code: &Js, deps: &Js) -> Result<Js> {
+  let name = name.text("name")?;
+  let hash = hash.text("hash")?;
+  let code = code.text("code")?;
+  let host = target_modules_with_deps(deps).map_err(BindingError::toolchain)?;
+  surface(name, hash, code, &host).map_err(BindingError::toolchain)
+}
+
+/// Builds a typed call against a remote module's source code for `network_id`,
+/// returning `{ code, call, data, command }`, the command unsigned, without
+/// touching the local devnet.
+///
+/// # Errors
+///
+/// Invalid request, missing function, or argument type mismatch.
+pub fn build_remote_call(request: &Js, code: &Js, network_id: &Js, now_ms: &Js, deps: &Js) -> Result<Js> {
+  let req: Value = match request {
+    Js::String(text) => serde_json::from_str(text).map_err(|e| BindingError::value(e.to_string()))?,
+    Js::Object(_) => js_json::to_value(request),
+    _ => return Err(BindingError::value("request: expected an object")),
+  };
+  let module_code = code.text("code")?;
+  let network_id = network_id.text("networkId")?;
+  let now = time_from_ms(now_ms, "nowMs")?;
+  let host = target_modules_with_deps(deps).map_err(BindingError::toolchain)?;
+  build_remote_call_with(&req, module_code, network_id, now, &host).map_err(BindingError::toolchain)
+}
+
+/// A command result's JSON (a runtime result's `json`) as the inspector
+/// shows it.
+///
+/// # Errors
+///
+/// Malformed `CommandResult` JSON.
+pub fn shown_result(result_json: &Js) -> Result<Js> {
+  let text = result_json.text("resultJson")?;
+  let result = CommandResult::from_json(text).map_err(|e| BindingError::toolchain(e.to_string()))?;
+  Ok(js_json::from_value(&shown(&result)))
+}
+
+/// `signed`, what a wallet returned for `command`, once it is that
+/// command and every signer's signature verifies.
+///
+/// # Errors
+///
+/// Another command, a signature that does not verify, or a signer
+/// without one.
+pub fn verify_signed(command: &Js, signed: &Js) -> Result<Js> {
+  Ok(command_js(&verified(command, signed)?))
+}
+
 impl Playground {
   #[must_use]
   pub fn new() -> Self {
@@ -370,79 +427,6 @@ impl Playground {
     self
       .remote_deploy_step(now, Vec::new())
       .map_err(BindingError::toolchain)
-  }
-
-  /// Analyzes a remote module's source code (and optional fetched dependency
-  /// sources `{ [moduleName]: code }`) without needing the local devnet.
-  ///
-  /// # Errors
-  ///
-  /// Invalid arguments or unparseable module source.
-  #[expect(
-    clippy::unused_self,
-    reason = "for_each_toolchain! invokes Playground methods with &mut self"
-  )]
-  pub fn surface_from_source(&mut self, name: &Js, hash: &Js, code: &Js, deps: &Js) -> Result<Js> {
-    let name = name.text("name")?;
-    let hash = hash.text("hash")?;
-    let code = code.text("code")?;
-    let host = target_modules_with_deps(deps).map_err(BindingError::toolchain)?;
-    surface(name, hash, code, &host).map_err(BindingError::toolchain)
-  }
-
-  /// Builds a typed call against a remote module's source code for `network_id`,
-  /// returning `{ code, call, data, command }`, the command unsigned, without
-  /// touching the local devnet.
-  ///
-  /// # Errors
-  ///
-  /// Invalid request, missing function, or argument type mismatch.
-  #[expect(
-    clippy::unused_self,
-    reason = "for_each_toolchain! invokes Playground methods with &mut self"
-  )]
-  pub fn build_remote_call(&mut self, request: &Js, code: &Js, network_id: &Js, now_ms: &Js, deps: &Js) -> Result<Js> {
-    let req: Value = match request {
-      Js::String(text) => serde_json::from_str(text).map_err(|e| BindingError::value(e.to_string()))?,
-      Js::Object(_) => js_json::to_value(request),
-      _ => return Err(BindingError::value("request: expected an object")),
-    };
-    let module_code = code.text("code")?;
-    let network_id = network_id.text("networkId")?;
-    let now = time_from_ms(now_ms, "nowMs")?;
-    let host = target_modules_with_deps(deps).map_err(BindingError::toolchain)?;
-    build_remote_call_with(&req, module_code, network_id, now, &host).map_err(BindingError::toolchain)
-  }
-
-  /// A command result's JSON (a runtime result's `json`) as the inspector
-  /// shows it.
-  ///
-  /// # Errors
-  ///
-  /// Malformed `CommandResult` JSON.
-  #[expect(
-    clippy::unused_self,
-    reason = "for_each_toolchain! invokes Playground methods with &mut self"
-  )]
-  pub fn shown_result(&mut self, result_json: &Js) -> Result<Js> {
-    let text = result_json.text("resultJson")?;
-    let result = CommandResult::from_json(text).map_err(|e| BindingError::toolchain(e.to_string()))?;
-    Ok(js_json::from_value(&shown(&result)))
-  }
-
-  /// `signed`, what a wallet returned for `command`, once it is that
-  /// command and every signer's signature verifies.
-  ///
-  /// # Errors
-  ///
-  /// Another command, a signature that does not verify, or a signer
-  /// without one.
-  #[expect(
-    clippy::unused_self,
-    reason = "for_each_toolchain! invokes Playground methods with &mut self"
-  )]
-  pub fn verify_signed(&mut self, command: &Js, signed: &Js) -> Result<Js> {
-    Ok(command_js(&verified(command, signed)?))
   }
 
   /// The in-process network's development accounts, as `pact dev` prints

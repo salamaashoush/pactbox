@@ -15,7 +15,7 @@ use kda_pact_syntax::Entry;
 use serde_json::{Value, json as serde_json_macro};
 
 pub use lsp::LanguageServer;
-pub use playground::Playground;
+pub use playground::{Playground, build_remote_call, shown_result, surface_from_source, verify_signed};
 
 use crate::dts::Shape::{self, Alias, Interface};
 use crate::js::{BindingError, Js, Result};
@@ -292,7 +292,8 @@ pub fn keygen() -> Result<Js> {
 }
 
 /// Every member of the toolchain surface, for an adapter macro `$m` to
-/// expand: free functions, then classes.
+/// expand: free functions, then classes. A `#[stateless]` method stays a
+/// method in JavaScript but calls the toolchain function of its name.
 #[macro_export]
 macro_rules! for_each_toolchain {
   ($m:ident) => {
@@ -340,10 +341,10 @@ macro_rules! for_each_toolchain {
             set_signer_keys "setSignerKeys" (keys "Readonly<Record<string, string>>") -> "void";
             remote_deploy_begin "remoteDeployBegin" (network "string", journal "string", genesis "string", dry_run "boolean", now_ms "number") -> "RemoteDeployHalt";
             remote_deploy_answer "remoteDeployAnswer" (answer "RemoteDeployAnswer", now_ms "number") -> "RemoteDeployHalt";
-            surface_from_source "surfaceFromSource" (name "string", hash "string", code "string", deps "Readonly<Record<string, string>> | null") -> "Surface";
-            build_remote_call "buildRemoteCall" (request "CallRequest", code "string", network_id "string", now_ms "number", deps "Readonly<Record<string, string>> | null") -> "RemoteCallBuilt";
-            shown_result "shownResult" (result_json "string") -> "Shown";
-            verify_signed "verifySigned" (command "UnsignedCommand", signed "UnsignedCommand") -> "UnsignedCommand";
+            #[stateless] surface_from_source "surfaceFromSource" (name "string", hash "string", code "string", deps "Readonly<Record<string, string>> | null") -> "Surface";
+            #[stateless] build_remote_call "buildRemoteCall" (request "CallRequest", code "string", network_id "string", now_ms "number", deps "Readonly<Record<string, string>> | null") -> "RemoteCallBuilt";
+            #[stateless] shown_result "shownResult" (result_json "string") -> "Shown";
+            #[stateless] verify_signed "verifySigned" (command "UnsignedCommand", signed "UnsignedCommand") -> "UnsignedCommand";
             dev_accounts "devAccounts" () -> "DevNetwork";
             plan "plan" (network "string") -> "DeployReport";
             reset_network "resetNetwork" () -> "void";

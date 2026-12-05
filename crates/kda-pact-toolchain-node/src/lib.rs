@@ -112,6 +112,15 @@ fn thrown(env: Env, e: BindingError) -> napi::Error {
   }
 }
 
+macro_rules! method {
+  ($inner:expr => $name:ident ($($arg:expr),*)) => {
+    $inner.$name($($arg),*)
+  };
+  ($inner:expr, stateless => $name:ident ($($arg:expr),*)) => {
+    kda_pact_bindings::toolchain::$name($($arg),*)
+  };
+}
+
 macro_rules! node_adapter {
   (
     functions {
@@ -119,7 +128,7 @@ macro_rules! node_adapter {
     }
     classes {
       $( $(#[doc = $cdoc:literal])* $cname:ident $cjs:literal $(constructor ( $($carg:ident $cts:literal),* ))? {
-        methods { $( $mname:ident $mjs:literal ( $($marg:ident $mts:literal),* ) -> $mret:literal; )* }
+        methods { $( $(#[$mkind:ident])? $mname:ident $mjs:literal ( $($marg:ident $mts:literal),* ) -> $mret:literal; )* }
         factories { $( $kname:ident $kjs:literal ( $($karg:ident $kts:literal),* ) -> $kret:ident; )* }
       } )*
     }
@@ -160,7 +169,7 @@ macro_rules! node_adapter {
           /// The binding's error, thrown.
           #[napi(js_name = $mjs)]
           pub fn $mname(&mut self, env: Env, $($marg: Value),*) -> napi::Result<Value> {
-            self.0.$mname($(&$marg.0),*)
+            method!(self.0 $(, $mkind)? => $mname($(&$marg.0),*))
               .into_binding_result()
               .map(Value)
               .map_err(|e| thrown(env, e))
