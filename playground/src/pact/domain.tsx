@@ -1883,7 +1883,11 @@ export function pactDomain(
         {
           id: "accounts",
           label: "Accounts",
-          options: accounts().map((a) => ({ id: a.name, label: a.name, description: a.account })),
+          options: accounts().map((a) => ({
+            id: a.name,
+            label: a.name,
+            ...(a.account === a.name ? {} : { description: a.account }),
+          })),
         },
       ],
     });

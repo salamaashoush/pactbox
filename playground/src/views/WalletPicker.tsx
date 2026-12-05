@@ -249,7 +249,10 @@ export function WalletPicker(props: WalletPickerProps) {
       return {
         id: `account:${row.name}`,
         label: row.name,
-        description: row.external === undefined ? short(row.account) : `${row.external} · ${short(row.account)}`,
+        description:
+          [row.external, row.account === row.name ? undefined : short(row.account)]
+            .filter((part) => part !== undefined)
+            .join(" · ") || undefined,
         icon: <AccountAvatar seed={row.account} size="sm" />,
         tags: row.external === undefined && !row.dev && !row.open ? ["Sealed"] : [],
         meta: bal ? <Kda value={bal} /> : undefined,
