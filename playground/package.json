@@ -45,5 +45,15 @@
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
+  },
+  "barq": {
+    "check": {
+      "levels": {
+        "BARQ036": "error",
+        "BARQ037": "error",
+        "BARQ038": "error",
+        "BARQ039": "error"
+      }
+    }
   }
 }

@@ -1,8 +1,9 @@
-import { ArcProvider, Button, IconButton, ToolbarSeparator, defineSettings } from "@barqjs/arc";
+import { ArcProvider, IconButton, defineSettings } from "@barqjs/arc";
 import {
   type DocumentEditor,
   RunLog,
   StatusBarItem,
+  resultTreeControls,
   type VirtualFsEntry,
   type WorkbenchPanel,
   type WorkbenchView,
@@ -13,7 +14,7 @@ import { MonacoEditor, type MonacoLanguageClient } from "@barqjs/arc-monaco";
 import { createPlayground } from "@barqjs/arc-playground";
 import * as monaco from "monaco-editor";
 import { place } from "@barqjs/arc/style";
-import { type Child, Show, untrack } from "@barqjs/core";
+import { type Child, Show, createSignal, untrack } from "@barqjs/core";
 import { Box } from "@barqjs/lucide/icons/box";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { FileCog } from "@barqjs/lucide/icons/file-cog";
@@ -22,11 +23,11 @@ import { FileText } from "@barqjs/lucide/icons/file-text";
 import { Flame } from "@barqjs/lucide/icons/flame";
 import { Folder } from "@barqjs/lucide/icons/folder";
 import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
-import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { Library } from "@barqjs/lucide/icons/library";
 import { Network } from "@barqjs/lucide/icons/network";
 import { Play } from "@barqjs/lucide/icons/play";
 import { Rocket } from "@barqjs/lucide/icons/rocket";
+import { Shield } from "@barqjs/lucide/icons/shield";
 import { RotateCw } from "@barqjs/lucide/icons/rotate-cw";
 import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
 import { ExternalLink } from "@barqjs/lucide/icons/external-link";
@@ -36,7 +37,6 @@ import { EXAMPLES } from "./examples/index.ts";
 import { ROOT_URI, appEntryOf, isPact, chainDocOf, chainUri, tabOf } from "./pact/workspace.ts";
 import { PROJECT_TEMPLATES, entryOf } from "./pact/templates.ts";
 import { DeployView } from "./views/DeployView.tsx";
-import { FaucetView } from "./views/FaucetView.tsx";
 import { ModulePage } from "./views/ModulePage.tsx";
 import { NetworkPicker, targetTone } from "./views/NetworkPicker.tsx";
 import { PACT_PAIRS, PACT_STARTERS, isPactComplete } from "./pact/console.ts";
@@ -47,11 +47,13 @@ import { WalletView } from "@pact-toolbox/wallet-ui/dev";
 import { remoteCall } from "./pact/remote.ts";
 import { TransactionDetail } from "./views/TransactionDetail.tsx";
 import { ModulesView } from "./views/ModulesView.tsx";
-import { TargetInspectorPanel } from "./views/TargetInspectorPanel.tsx";
+import { AnalysisPanel } from "./views/AnalysisPanel.tsx";
 import { TargetPicker } from "./views/TargetPicker.tsx";
 import { THEME } from "./theme.ts";
 import { PREVIEW_ORIGIN, type PactDomain, pactDomain } from "./pact/domain.tsx";
 import { SETTINGS, serverSettings } from "./pact/settings.ts";
+import { type CompileTarget, DEFAULT_COMPILE_TARGET } from "./pact/target.ts";
+import { persisted } from "@barqjs/primitives/storage";
 
 function PactMark() {
   return (
@@ -77,6 +79,10 @@ function fileIcon(entry: VirtualFsEntry, expanded: boolean): Child {
 
 function Playground() {
   const settings = defineSettings("pact-playground", SETTINGS);
+  const target = persisted<CompileTarget>("pact-playground:target", DEFAULT_COMPILE_TARGET);
+  const [compileTarget] = target;
+  const findings = resultTreeControls();
+  const [fundOpen, setFundOpen] = createSignal(false);
   // Assigned once the playground exists; the playground calls into it only after.
   let pact: PactDomain;
   const playground = createPlayground({
@@ -89,8 +95,9 @@ function Playground() {
       transport: () =>
         portTransport(new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), { type: "module" })),
       serverName: "Pact language server",
-      initializationOptions: { pact: serverSettings(untrack(settings.values)) },
-      configuration: (section) => (section === "pact" ? serverSettings(untrack(settings.values)) : null),
+      initializationOptions: { pact: serverSettings(untrack(settings.values), untrack(compileTarget)) },
+      configuration: (section) =>
+        section === "pact" ? serverSettings(untrack(settings.values), untrack(compileTarget)) : null,
       onCommand: (command) => pact.lensCommand(command),
       // A deployed module opens as its page, whose code the client then selects in.
       onNavigate: (uri) => {
@@ -146,7 +153,7 @@ function Playground() {
         <>
           <IconButton
             label={pact.entry() ? `Load ${pact.entry() ?? ""}` : "Load workspace script"}
-            size="sm"
+            size="xs"
             tooltipSide="bottom"
             isDisabled={pact.entry() === undefined}
             onPress={() => {
@@ -158,7 +165,7 @@ function Playground() {
           </IconButton>
           <IconButton
             label="Reset REPL session"
-            size="sm"
+            size="xs"
             tooltipSide="bottom"
             onPress={() => playground.repl()?.run(":reset")}
           >
@@ -201,7 +208,7 @@ function Playground() {
     settings,
     onOpen: (project) => pact.opened(project),
   });
-  pact = pactDomain(playground, settings);
+  pact = pactDomain(playground, settings, target);
   const { fs } = playground;
   const client = playground.client as MonacoLanguageClient;
 
@@ -281,32 +288,11 @@ function Playground() {
           balances={pact.balancesOf}
           total={(values) => pact.session.call("sumDecimals", [[...values]])}
           fund={pact.faucetFn()}
+          fundOpen={fundOpen()}
+          onFundOpenChange={setFundOpen}
+          explorer={pact.activeExplorerUrl()}
           transfer={pact.transferKda}
           version={pact.ledger()}
-        />
-      ),
-    },
-    {
-      id: "faucet",
-      label: "Faucet",
-      icon: <HandCoins />,
-      content: () => (
-        <FaucetView
-          networkLabel={pact.targetText()}
-          networkId={pact.activeNetworkId()}
-          available={pact.faucetFn() !== undefined}
-          chains={pact.chains()}
-          chain={pact.chain()}
-          quickAccounts={pact.signers()}
-          version={pact.ledger()}
-          readBalance={pact.readSingleBalance}
-          onFund={pact.fundAny}
-          explorerUrl={pact.activeExplorerUrl()}
-          onKeygen={async () => {
-            const pair = await pact.session.call("keygen", []);
-            if ("error" in pair) throw new Error(pair.error);
-            return pair;
-          }}
         />
       ),
     },
@@ -325,7 +311,7 @@ function Playground() {
               <>
                 <IconButton
                   label={`Read the indexer again (${indexer().graphqlUrl})`}
-                  size="sm"
+                  size="xs"
                   tooltipSide="bottom"
                   isDisabled={pact.indexerLoading()}
                   onPress={() => void pact.refreshIndexedTransactions()}
@@ -334,7 +320,7 @@ function Playground() {
                 </IconButton>
                 <IconButton
                   label="Open the explorer"
-                  size="sm"
+                  size="xs"
                   tooltipSide="bottom"
                   href={pact.activeExplorerUrl() ?? indexer().explorerUrl}
                 >
@@ -363,27 +349,34 @@ function Playground() {
           />
         ),
       },
-      ...(pact.compileTarget() !== "kadena"
-        ? [
-            {
-              id: "target-inspector",
-              label: "ZK / Midnight",
-              count: pact.zkDiagnostics().length,
-              content: () => (
-                <TargetInspectorPanel
-                  target={pact.compileTarget()}
-                  filePath={pact.activePactFile()}
-                  source={pact.activePactSource()}
-                  diagnostics={pact.zkDiagnostics()}
-                  onCompile={(t, path, source) =>
-                    pact.zkClient.compile(t, path, source)
-                  }
-                  onSelect={playground.goTo}
-                />
-              ),
-            },
-          ]
-        : []),
+      {
+        id: "analysis",
+        label: "Analysis",
+        count: pact.analysis.findings(),
+        actions: () => (
+          <>
+            <findings.Controls />
+            <IconButton
+              label="Analyse again"
+              size="xs"
+              tooltipSide="bottom"
+              onPress={() => void pact.analysis.analyse()}
+            >
+              <RefreshCw />
+            </IconButton>
+          </>
+        ),
+        content: () => (
+          <AnalysisPanel
+            analysis={pact.analysis}
+            target={pact.compileTarget()}
+            file={pact.activePactFile()}
+            controls={findings}
+            read={(path) => fs.read(path)}
+            onGo={playground.goTo}
+          />
+        ),
+      },
     ];
   }
 
@@ -530,7 +523,7 @@ function Playground() {
             <IconButton
               label="Run script"
               shortcut="⌘↵"
-              size="sm"
+              size="xs"
               tooltipSide="bottom"
               isDisabled={pact.entry() === undefined}
               onPress={pact.run}
@@ -540,7 +533,7 @@ function Playground() {
             <IconButton
               label="Profile gas"
               shortcut="⇧⌘G"
-              size="sm"
+              size="xs"
               tooltipSide="bottom"
               isDisabled={pact.entry() === undefined}
               onPress={pact.profileGas}
@@ -551,20 +544,10 @@ function Playground() {
         ),
       }}
       barStart={
-        <TargetPicker target={pact.compileTarget()} onSelect={(next) => settings.set("target", next)} />
+        <TargetPicker target={pact.compileTarget()} onSelect={pact.setCompileTarget} />
       }
       barEnd={
         <>
-          <Button
-            size="sm"
-            variant="default"
-            isDisabled={pact.entry() === undefined || playground.tests.running()}
-            onPress={pact.run}
-          >
-            <Play aria-hidden="true" />
-            Run
-          </Button>
-          <ToolbarSeparator />
             <NetworkPicker
               target={pact.target()}
               chains={pact.chains()}
@@ -588,7 +571,11 @@ function Playground() {
               version={pact.ledger()}
               balances={pact.balancesOf}
               total={(values) => pact.session.call("sumDecimals", [[...values]])}
-              fund={pact.faucetFn()}
+              canFund={pact.faucetFn() !== undefined}
+              onFund={() => {
+                playground.layout()?.showView("wallet");
+                setFundOpen(true);
+              }}
               onSelectAccount={pact.selectAccount}
               onOpenWalletPanel={() => playground.layout()?.showView("wallet")}
               connectedApps={pact.connectedApps()}
@@ -598,6 +585,15 @@ function Playground() {
               onDisconnectExternal={pact.disconnectExternal}
             />
         </>
+      }
+      statusEnd={
+        <StatusBarItem
+          label={`Analysis of ${pact.activePactFile() ?? "the workspace"}: ${String(pact.analysis.findings())} findings. Show the Analysis panel`}
+          onPress={() => playground.layout()?.showPanel("analysis")}
+        >
+          <Shield aria-hidden="true" />
+          {String(pact.analysis.findings())}
+        </StatusBarItem>
       }
       statusStart={
                 <Show

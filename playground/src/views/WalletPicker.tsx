@@ -26,7 +26,6 @@ import {
   type StoredRecord,
 } from "@pact-toolbox/dev-wallet";
 import type { DevWalletConnection } from "@pact-toolbox/wallet-dev";
-import { FUND_AMOUNT } from "@pact-toolbox/wallet-ui/dev";
 
 import type { ExternalWalletId, ExternalWalletSession } from "../pact/external-wallet.ts";
 
@@ -43,7 +42,10 @@ export interface WalletPickerProps {
     accounts: readonly string[],
   ) => Promise<ReadonlyMap<string, (string | null)[]>>;
   total: (values: readonly string[]) => Promise<string | null>;
-  fund?: (account: string, key: string, chain: number) => Promise<void>;
+  /** Whether the network has a faucet the Fund dialog reaches. */
+  canFund: boolean;
+  /** Opens the wallet's Fund dialog. */
+  onFund: () => void;
   onSelectAccount: (name: string) => void;
   onOpenWalletPanel: () => void;
   /** External / preview dApps currently connected via the Kadena wallet protocol. */
@@ -88,7 +90,6 @@ export function WalletPicker(props: WalletPickerProps) {
   const [totals, setTotals] = createSignal<ReadonlyMap<string, string>>(
     new Map(),
   );
-  const [funding, setFunding] = createSignal(false);
 
   async function reread(): Promise<void> {
     setHeld(props.wallet.held);
@@ -195,21 +196,6 @@ export function WalletPicker(props: WalletPickerProps) {
     return totals().get(c.account) || undefined;
   }
 
-  async function fundCurrent(): Promise<void> {
-    const c = current();
-    if (!c || !props.fund || funding()) return;
-    setFunding(true);
-    try {
-      await props.fund(c.account, c.public, props.chain);
-      toast.success(`${FUND_AMOUNT} KDA to ${c.name} on chain ${String(props.chain)}`);
-    } catch (error) {
-      toast.error(`Funding ${c.name} failed`, {
-        description: String(error).replace(/^Error: /, ""),
-      });
-    } finally {
-      setFunding(false);
-    }
-  }
 
   const anyUnlockedKey = () => rows().some((r) => !r.dev && !r.external && r.open);
   const isMainnet = () => props.networkId === "mainnet01";
@@ -373,10 +359,10 @@ export function WalletPicker(props: WalletPickerProps) {
                 </>
               }
               actions={
-                props.fund === undefined ? undefined : (
-                  <Button size="xs" variant="outline" isPending={funding()} onPress={() => void fundCurrent()}>
+                !props.canFund ? undefined : (
+                  <Button size="xs" variant="outline" onPress={props.onFund}>
                     <HandCoins aria-hidden="true" />
-                    {`+${FUND_AMOUNT} KDA`}
+                    Fund
                   </Button>
                 )
               }

@@ -21,6 +21,7 @@ import {
 } from "@barqjs/arc-playground";
 import * as monaco from "monaco-editor";
 import {
+  type Signal,
   createEffect,
   createMemo,
   createSignal,
@@ -62,7 +63,6 @@ import {
   chainUri,
   uriOf,
 } from "./workspace.ts";
-import { type FaucetRequest } from "../views/FaucetView.tsx";
 import { type WorkspaceCopy } from "../views/ModulePage.tsx";
 import {
   type CustomNodeEntry,
@@ -86,6 +86,7 @@ import type { Wallet } from "@pact-toolbox/wallet";
 import * as wasmRuntime from "@pact-toolbox/wasm";
 import {
   FUND_AMOUNT,
+  type WalletFundRequest,
   type WalletTransferRequest,
   approveExternalSigning,
   approveSigning,
@@ -127,7 +128,8 @@ import {
   type TransactionData,
 } from "./transactions.ts";
 import { type Described } from "../views/ModulesView.tsx";
-import { type CompileTarget, ZK_DIAGNOSTIC_CODES } from "./target.ts";
+import type { CompileTarget } from "./target.ts";
+import { gasAnnotations as gasNotes, pactAnalysis } from "./analysis.ts";
 import { LazyZkClient } from "./zk-client.ts";
 import { SETTINGS, serverSettings } from "./settings.ts";
 import type { DeployedEvent, PreviewHost } from "../preview/adapter.ts";
@@ -210,10 +212,13 @@ function scriptTests(path: string, units: readonly TestUnit[], ran?: RunResult):
  * wallets, deploys, module pages and the REPL's commands, over the
  * workspace, documents and language client `playground` holds.
  */
-export function pactDomain(playground: Playground, settings: Settings<typeof SETTINGS>) {
+export function pactDomain(
+  playground: Playground,
+  settings: Settings<typeof SETTINGS>,
+  [compileTarget, setCompileTarget]: Signal<CompileTarget>,
+) {
   const { fs, documents: docs } = playground;
   const client = playground.client as MonacoLanguageClient;
-  const compileTarget = (): CompileTarget => settings.values().target;
 
   const deployListeners = new Set<(event: DeployedEvent) => void>();
   const previewHost: PreviewHost = {
@@ -388,7 +393,7 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
           (first.sender.startsWith("k:") ? first.sender.slice(2) : undefined);
         if (fundPubKey && faucetFn() !== undefined) {
           onFundSender = async () => {
-            await fundFromFaucet(first.sender, fundPubKey, chainNum);
+            await fundAny({ account: first.sender, keys: [fundPubKey], chain: chainNum, amount: FUND_AMOUNT });
             const after = await readOn(
               chainNum,
               `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
@@ -521,7 +526,7 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     for (const listener of [...deployListeners]) listener(event);
   });
   createEffect(
-    () => serverSettings(settings.values()),
+    () => serverSettings(settings.values(), compileTarget()),
     (pact, before) => {
       if (before === undefined) return;
       client.notify("workspace/didChangeConfiguration", { settings: { pact } });
@@ -712,11 +717,13 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     clearTimeout(chainSaveTimer);
     setReport(undefined);
     setDeployed([]);
+    analysis.forget();
     if (project.how === "example") {
       const target = EXAMPLES.find((one) => one.id === project.template)?.target ?? "kadena";
-      settings.set("target", target);
-      if (target !== "kadena") playground.layout()?.showPanel("target-inspector");
+      setCompileTarget(target);
+      if (target !== "kadena") playground.layout()?.showPanel("analysis");
     }
+    void analysis.analyse();
     if (project.how === "created") {
       void startOver(project.previewed);
       return;
@@ -1439,42 +1446,10 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
       return;
     }
     playground.show(path);
-    const uri = uriOf(path);
-    void client
-      .request<{
-        ok: boolean;
-        passed: number;
-        failed: number;
-        error: string | null;
-        totalGas: number;
-        totalMilligas: number;
-        forms: { line: number; endLine: number; gas: number; milligas: number }[];
-      }>("pact/gasReport", { textDocument: { uri } })
+    void analysis
+      .measureGas(path)
       .then((res) => {
-        const byLine = new Map<number, { gas: number; milligas: number }>();
-        for (const f of res.forms) {
-          const line = f.line + 1;
-          const prev = byLine.get(line) ?? { gas: 0, milligas: 0 };
-          byLine.set(line, { gas: prev.gas + f.gas, milligas: prev.milligas + f.milligas });
-        }
-        const annotations: MonacoInlineAnnotation[] = [...byLine.entries()]
-          .filter(([, v]) => v.gas > 0 || v.milligas > 0)
-          .map(([line, v]) => {
-            const label =
-              v.gas > 0
-                ? `${v.gas.toLocaleString("en-US")} gas`
-                : `${(v.milligas / 1000).toFixed(2)} gas`;
-            return {
-              line,
-              text: label,
-              hover: `Gas: **${label}** (${v.milligas.toLocaleString("en-US")} milligas)`,
-            };
-          });
-        setGasAnnotations((prev) => {
-          const next = new Map(prev);
-          next.set(path, annotations);
-          return next;
-        });
+        setGasAnnotations((prev) => new Map(prev).set(path, gasNotes(res)));
         const summary = res.error
           ? `Gas report (${path}): ${res.error}`
           : `Gas report (${path}): ${res.totalGas.toLocaleString("en-US")} gas across ${String(res.forms.length)} forms (${String(res.passed)} passed, ${String(res.failed)} failed)`;
@@ -1524,12 +1499,6 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     ];
   });
 
-  const zkDiagnostics = createMemo<readonly Problem[]>(() =>
-    playground.problems().filter(
-      (p) => p.code !== undefined && ZK_DIAGNOSTIC_CODES.has(p.code),
-    ),
-  );
-
   const activePactFile = createMemo<string | undefined>(() => {
     void revision();
     const current = docs.active();
@@ -1548,6 +1517,18 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     void revision();
     const path = activePactFile();
     return path === undefined ? "" : (fs.read(path) ?? "");
+  });
+
+  const analysis = pactAnalysis({
+    client,
+    zk: zkClient,
+    target: compileTarget,
+    file: activePactFile,
+    source: activePactSource,
+    script: entry,
+    problems: playground.problems,
+    outline: (text) => session.call("outline", [text]),
+    read: (path) => fs.read(path),
   });
 
   const accounts = () => {
@@ -1754,6 +1735,13 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
       actions: [
         { label: "Run script", keys: "mod+enter", onSelect: run },
         { label: "Profile gas (inline)", keys: "mod+shift+g", onSelect: profileGas },
+        {
+          label: "Analyse",
+          onSelect: () => {
+            playground.layout()?.showPanel("analysis");
+            void analysis.analyse();
+          },
+        },
         {
           label: "Clear gas annotations",
           onSelect: () => setGasAnnotations(new Map()),
@@ -2024,19 +2012,7 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     return out;
   }
 
-  /** Reads a single account's KDA balance on `at` (`null` if absent on that chain). */
-  async function readSingleBalance(acct: string, at: number): Promise<string | null> {
-    const read = await readOn(
-      at,
-      `(try "" (format "{}" [(coin.get-balance ${literal(acct)})]))`,
-    );
-    const raw =
-      "result" in read &&
-      (read.result as { status?: string }).status === "success"
-        ? (read.result as { data?: unknown }).data
-        : "";
-    return typeof raw === "string" && raw.length > 0 ? raw : null;
-  }
+
 
   /** A call of a module's function, recorded in the Transactions panel. */
   async function callOn(
@@ -2059,12 +2035,12 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
   }
 
   /** Funds any account from the active network's faucet (in-browser devnet, custom devnet, or testnet06). */
-  async function fundAny(req: FaucetRequest): Promise<FundOutcome> {
+  async function fundAny(req: WalletFundRequest): Promise<FundOutcome> {
     const rt = remoteTargetOf(untrack(target));
     if (rt !== undefined) {
       const dev = untrack(network);
       const operator = isDevTarget() && dev !== undefined && "accounts" in dev ? signWithHeld(dev.accounts) : undefined;
-      const out = await remoteFund(rt, req.account, req.keys, req.chain, req.amount, req.pred, operator);
+      const out = await remoteFund(rt, req.account, req.keys, req.chain, req.amount, "keys-all", operator);
       record({
         id: `faucet-${String(Date.now())}-${String(req.chain)}`,
         time: Date.now(),
@@ -2113,21 +2089,6 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     });
     scheduleSaveChainState();
     return { reqKey: answer.shown.requestKey, gas: answer.shown.gas };
-  }
-
-  /** Funds an account with the default 20 KDA from the active faucet. */
-  async function fundFromFaucet(
-    account: string,
-    key: string,
-    at: number,
-  ): Promise<void> {
-    await fundAny({
-      account,
-      keys: key ? [key] : [],
-      pred: "keys-all",
-      chain: at,
-      amount: FUND_AMOUNT,
-    });
   }
 
   function showTransaction(id: string): void {
@@ -2434,7 +2395,7 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
   const faucetFn = () =>
     isDevTarget() ||
     (target().kind === "public" && (target() as { id: string }).id === "testnet06")
-      ? fundFromFaucet
+      ? (request: WalletFundRequest) => fundAny(request).then(() => undefined)
       : undefined;
 
 
@@ -2446,7 +2407,6 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     activeIndexer,
     activeNetworkId,
     activePactFile,
-    activePactSource,
     activeWallet,
     balancesOf,
     callOn,
@@ -2457,7 +2417,9 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     chooseCustom,
     chooseNetwork,
     clearActiveJournal,
+    analysis,
     compileTarget,
+    setCompileTarget,
     connectExternal,
     connectedApps,
     consoleCompletion,
@@ -2494,7 +2456,6 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     profileGas,
     publicNetworks,
     readOn,
-    readSingleBalance,
     refreshIndexedTransactions,
     remoteTargetOf,
     replCommands,
@@ -2526,8 +2487,6 @@ export function pactDomain(playground: Playground, settings: Settings<typeof SET
     visibleTransactions,
     wallet,
     workspaceCopy,
-    zkClient,
-    zkDiagnostics,
   };
 }
 
