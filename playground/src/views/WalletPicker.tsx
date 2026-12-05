@@ -1,11 +1,13 @@
 import {
+  AccountAvatar,
+  AccountCard,
+  Badge,
   Button,
   type ContextGroup,
   type ContextOption,
   ContextPicker,
-  HashDisplay,
-  Inline,
-  Stack,
+  FormattedNumber,
+  InlineAlert,
   Text,
   confirm,
 } from "@barqjs/arc";
@@ -66,16 +68,14 @@ interface SwitcherAccount {
 const short = (account: string): string =>
   account.length > 20 ? `${account.slice(0, 10)}…${account.slice(-6)}` : account;
 
-const COMPACT = new Intl.NumberFormat("en", {
-  notation: "compact",
-  maximumFractionDigits: 2,
-});
-
-const compact = (balance: string | undefined): string => {
-  if (balance === undefined || balance === "") return "";
-  const numeric = Number(balance);
-  return Number.isFinite(numeric) ? COMPACT.format(numeric) : balance;
-};
+function Kda(props: { readonly value: string }) {
+  return (
+    <>
+      <FormattedNumber value={props.value} options={{ notation: "compact", maximumFractionDigits: 2 }} />
+      {" KDA"}
+    </>
+  );
+}
 
 export function WalletPicker(props: WalletPickerProps) {
   const [held, setHeld] = createSignal<readonly HeldKey[]>(props.wallet.held);
@@ -186,15 +186,13 @@ export function WalletPicker(props: WalletPickerProps) {
   function chainBal(account: string): string {
     const idx = props.chains.indexOf(props.chain);
     if (idx < 0) return "0";
-    const val = balances().get(account)?.[idx];
-    return val ? compact(val) : "0";
+    return balances().get(account)?.[idx] ?? "0";
   }
 
-  function triggerBalance(): string {
+  function triggerBalance(): string | undefined {
     const c = current();
-    if (!c) return "";
-    const total = totals().get(c.account);
-    return total ? `${compact(total)} KDA` : "";
+    if (!c) return undefined;
+    return totals().get(c.account) || undefined;
   }
 
   async function fundCurrent(): Promise<void> {
@@ -267,9 +265,9 @@ export function WalletPicker(props: WalletPickerProps) {
         id: `account:${row.name}`,
         label: row.name,
         description: short(row.account),
-        tone: row.open ? "success" : "warning",
+        icon: <AccountAvatar seed={row.account} size="sm" />,
         tags: row.external !== undefined ? [row.external] : row.dev ? ["Dev"] : row.open ? [] : ["Sealed"],
-        meta: bal ? `${compact(bal)} KDA` : undefined,
+        meta: bal ? <Kda value={bal} /> : undefined,
         keywords: [row.account],
       };
     });
@@ -345,8 +343,8 @@ export function WalletPicker(props: WalletPickerProps) {
       groups={groups()}
       trigger={{
         label: current()?.name ?? "Wallet",
-        icon: <WalletIcon aria-hidden="true" />,
-        meta: triggerBalance() === "" ? undefined : triggerBalance(),
+        icon: current() === undefined ? <WalletIcon aria-hidden="true" /> : <AccountAvatar seed={current()?.account ?? ""} size="sm" />,
+        meta: triggerBalance() === undefined ? undefined : <Kda value={triggerBalance() ?? "0"} />,
       }}
       onSelect={choose}
       header={
@@ -361,35 +359,34 @@ export function WalletPicker(props: WalletPickerProps) {
           }
         >
           {(active) => (
-            <Stack gap={1.5}>
-              <Inline gap={2} justify="between">
-                <Text as="span" size="sm" weight="medium">
-                  {active().name}
-                </Text>
-                <HashDisplay value={active().account} chars={10} />
-              </Inline>
-              <Inline gap={2} justify="between">
-                <Stack gap={0}>
-                  <Text as="span" size="lg" weight="strong" numeric>
-                    {totals().get(active().account) ? `${compact(totals().get(active().account))} KDA` : "0 KDA"}
-                  </Text>
-                  <Text as="span" size="xs" color="muted" numeric>
-                    {`Chain ${String(props.chain)}: ${chainBal(active().account)} KDA · ${props.networkLabel}`}
-                  </Text>
-                </Stack>
-                <Show when={props.fund !== undefined}>
-                  <Button size="xs" variant="secondary" isDisabled={funding()} onPress={() => void fundCurrent()}>
+            <AccountCard
+              name={active().name}
+              address={active().account}
+              copyLabel="Copy account"
+              status={<Badge variant="secondary">{props.networkLabel}</Badge>}
+              balance={totals().get(active().account) || "0"}
+              unit="KDA"
+              detail={
+                <>
+                  {`Chain ${String(props.chain)}: `}
+                  <Kda value={chainBal(active().account)} />
+                </>
+              }
+              actions={
+                props.fund === undefined ? undefined : (
+                  <Button size="xs" variant="outline" isPending={funding()} onPress={() => void fundCurrent()}>
                     <HandCoins aria-hidden="true" />
                     {`+${FUND_AMOUNT} KDA`}
                   </Button>
-                </Show>
-              </Inline>
+                )
+              }
+            >
               <Show when={(props.connectedApps?.length ?? 0) > 0}>
-                <Text as="p" size="xs" color="muted">
-                  {`Connected: ${(props.connectedApps ?? []).map((conn) => `${conn.appName ?? conn.origin} (${conn.networkId})`).join(", ")}`}
-                </Text>
+                <InlineAlert tone="info" title="Connected apps">
+                  {(props.connectedApps ?? []).map((conn) => `${conn.appName ?? conn.origin} (${conn.networkId})`).join(", ")}
+                </InlineAlert>
               </Show>
-            </Stack>
+            </AccountCard>
           )}
         </Show>
       }
