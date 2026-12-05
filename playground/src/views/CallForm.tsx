@@ -1,9 +1,8 @@
 import {
   type CallableParam,
   type CallableSignature,
-  Code,
-  CopyButton,
   type EntityOption,
+  HashDisplay,
   EntityPicker,
   IconButton,
   type InvokeArgument,
@@ -288,9 +287,10 @@ export function CallForm(props: CallFormProps) {
     }
     if (kind === "send") setSimulated(undefined);
     const block = done.recorded.blockHeight;
+    const where = block === null ? `on chain ${String(props.chain)}` : `in block ${String(block)} on chain ${String(props.chain)}`;
     return {
       ok: shown.error === null,
-      title: block === null ? DONE[kind] : `${DONE[kind]}, in block ${String(block)}`,
+      title: `${DONE[kind]} ${where}`,
       cost: `${shown.gas.toLocaleString()} gas`,
       entry: done.recorded.id,
       ...(shown.error === null ? {} : { error: shown.error }),
@@ -303,15 +303,7 @@ export function CallForm(props: CallFormProps) {
               {
                 id: "key",
                 term: "Request key",
-                details: <Code>{done.recorded.requestKey}</Code>,
-                action: (
-                  <CopyButton
-                    value={done.recorded.requestKey}
-                    label="Copy request key"
-                    size="icon-sm"
-                    variant="ghost"
-                  />
-                ),
+                details: <HashDisplay value={done.recorded.requestKey} copyLabel="Copy request key" />,
               },
             ],
     };
