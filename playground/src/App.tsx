@@ -1,104 +1,26 @@
+import { ArcProvider, Button, IconButton, ToolbarSeparator, defineSettings } from "@barqjs/arc";
 import {
-  ArcProvider,
-  Button,
-  EmptyState,
-  IconButton,
-  ResponsiveTabs,
-  SettingsView,
-  ShareDialog,
-  type SourceLocation,
-  ThemeToggle,
-  ToolbarSeparator,
-  confirm,
-  defineSettings,
-  quickPick,
-  toast,
-  useCommands,
-} from "@barqjs/arc";
-import {
-  ConsoleLogView,
-  DocumentArea,
   type DocumentEditor,
-  FileExplorer,
-  type LogEntry,
-  type OpenOptions,
-  Pane,
-  type Problem,
-  ProblemsPanel,
-  Repl,
-  type ReplCommand,
-  type ReplCompletion,
   RunLog,
-  runLogStore,
-  type ReplHandle,
-  type ReplOutput,
-  type ReplSuggestion,
-  StatusBar,
   StatusBarItem,
-  type StatusCursor,
-  type TestNode,
-  TestResults,
   type VirtualFsEntry,
-  Workbench,
-  WorkspaceSearch,
-  type WorkbenchHandle,
   type WorkbenchPanel,
   type WorkbenchView,
-  ansiStyle,
-  languageCompletion,
-  nameOf,
-  openDocuments,
-  plainDoc,
-  problemCounts,
-  syncDocuments,
-  virtualFs,
-  workspaceProblems,
+  treeOfPaths,
 } from "@barqjs/arc-workbench";
-import { languageLabel, languageOfPath, portTransport } from "@barqjs/arc-code";
-import {
-  MonacoEditor,
-  type MonacoInlineAnnotation,
-  editorCommands,
-  monacoLanguageClient,
-} from "@barqjs/arc-monaco";
-import {
-  PREVIEW_COMPILER,
-  PREVIEW_REFRESH,
-  type PreviewConsole,
-  PreviewConsoleView,
-  PreviewFrame,
-  type PreviewServer,
-  type PreviewSession,
-  previewConsole,
-  previewServer,
-} from "@barqjs/arc-playground";
+import { MonacoEditor, type MonacoLanguageClient } from "@barqjs/arc-monaco";
+import { createPlayground } from "@barqjs/arc-playground";
 import * as monaco from "monaco-editor";
 import { place } from "@barqjs/arc/style";
-import {
-  type Child,
-  For,
-  Show,
-  createEffect,
-  createMemo,
-  createSignal,
-  onCleanup,
-  onSettled,
-  untrack,
-} from "@barqjs/core";
+import { type Child, Show, untrack } from "@barqjs/core";
 import { Box } from "@barqjs/lucide/icons/box";
-import { Copy } from "@barqjs/lucide/icons/copy";
-import { Download } from "@barqjs/lucide/icons/download";
-import { Eraser } from "@barqjs/lucide/icons/eraser";
 import { FileCode } from "@barqjs/lucide/icons/file-code";
 import { FileCog } from "@barqjs/lucide/icons/file-cog";
 import { FileTerminal } from "@barqjs/lucide/icons/file-terminal";
 import { FileText } from "@barqjs/lucide/icons/file-text";
-import { Files } from "@barqjs/lucide/icons/files";
 import { Flame } from "@barqjs/lucide/icons/flame";
-import { FlaskConical } from "@barqjs/lucide/icons/flask-conical";
 import { Folder } from "@barqjs/lucide/icons/folder";
 import { FolderOpen } from "@barqjs/lucide/icons/folder-open";
-import { Globe } from "@barqjs/lucide/icons/globe";
 import { HandCoins } from "@barqjs/lucide/icons/hand-coins";
 import { Library } from "@barqjs/lucide/icons/library";
 import { Network } from "@barqjs/lucide/icons/network";
@@ -108,222 +30,27 @@ import { RotateCw } from "@barqjs/lucide/icons/rotate-cw";
 import { RefreshCw } from "@barqjs/lucide/icons/refresh-cw";
 import { ExternalLink } from "@barqjs/lucide/icons/external-link";
 import { Wallet as WalletIcon } from "@barqjs/lucide/icons/wallet";
-import { Search } from "@barqjs/lucide/icons/search";
-import { Settings as SettingsIcon } from "@barqjs/lucide/icons/settings";
-import { Share2 } from "@barqjs/lucide/icons/share-2";
-import { persisted, persistedSession } from "@barqjs/primitives/storage";
-import { readUrlState } from "@barqjs/primitives/url-state";
-import { SessionStopped } from "@barqjs/primitives/worker";
 
 import { EXAMPLES } from "./examples/index.ts";
-import { createLocalPactBridge } from "./pact/bridge.ts";
-import { located, outcomeLook } from "./pact/deploy.ts";
-import { registerPact } from "./pact/language.ts";
-import { activeNetworkScope, resolveDeployTarget } from "./state/deploy.ts";
-import type {
-  DeploySetup,
-  PublicNetwork,
-  StepProgress,
-  CallAnswer,
-  CallRequest,
-  ChainResult,
-  DeployOutcome,
-  DeployReport,
-  DevAccount,
-  DevNetwork,
-  RunResult,
-  SourceSpan,
-} from "./pact/protocol.ts";
-import { startSession } from "./pact/session.ts";
-import {
-  ROOT_URI,
-  SHARE_KEY,
-  appEntryOf,
-  exampleTree,
-  filesOf,
-  isPact,
-  isShared,
-  type ChainDoc,
-  chainDocOf,
-  chainTab,
-  pathOf,
-  chainUri,
-  tabOf,
-  uriOf,
-} from "./pact/workspace.ts";
-import {
-  clearChainState,
-  loadChainState,
-  saveChainState,
-} from "./pact/chain-store.ts";
-import {
-  discoveredTsTestNode,
-  isTsTest,
-  runTsTestFile,
-} from "./pact/ts-tests.ts";
-import {
-  type SavedProject,
-  exportProjectZip,
-  filesToTree,
-  getLastProjectId,
-  loadSavedProject,
-  saveProject,
-  setLastProjectId,
-} from "./pact/projects.ts";
+import { ROOT_URI, appEntryOf, isPact, chainDocOf, chainUri, tabOf } from "./pact/workspace.ts";
+import { PROJECT_TEMPLATES, entryOf } from "./pact/templates.ts";
 import { DeployView } from "./views/DeployView.tsx";
-import { type FaucetRequest, FaucetView } from "./views/FaucetView.tsx";
-import { ModulePage, type WorkspaceCopy } from "./views/ModulePage.tsx";
-import {
-  type CustomNodeEntry,
-  type NetworkChoices,
-  NetworkPicker,
-  type NetworkTarget,
-  chainGroup,
-  networkGroups,
-  targetId,
-  targetOf,
-  targetTone,
-} from "./views/NetworkPicker.tsx";
-import { CONSOLE_URI, PACT_PAIRS, PACT_STARTERS, isPactComplete } from "./pact/console.ts";
-import { ProjectDialog, type ProjectTemplate } from "./views/ProjectDialog.tsx";
+import { FaucetView } from "./views/FaucetView.tsx";
+import { ModulePage } from "./views/ModulePage.tsx";
+import { NetworkPicker, targetTone } from "./views/NetworkPicker.tsx";
+import { PACT_PAIRS, PACT_STARTERS, isPactComplete } from "./pact/console.ts";
 import { WalletPicker } from "./views/WalletPicker.tsx";
-import { type DeployedEvent, pactPreviewAdapter } from "./preview/adapter.ts";
+import { TEST_ACCOUNTS, pactPreviewAdapter } from "./preview/adapter.ts";
 import { pactToolboxPackages } from "./preview/packages.ts";
-import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
-import {
-  type DevWalletConnection,
-  type DevWalletProvider,
-  type DevWalletSignRequest,
-  createDevWalletProvider,
-  devWalletAdapter,
-} from "@pact-toolbox/wallet-dev";
-import type { Wallet } from "@pact-toolbox/wallet";
-import * as wasmRuntime from "@pact-toolbox/wasm";
-import {
-  FUND_AMOUNT,
-  WalletView,
-  type WalletTransferRequest,
-  approveExternalSigning,
-  approveSigning,
-  requestConnection,
-  requestUnlock,
-} from "@pact-toolbox/wallet-ui/dev";
-import {
-  type ExternalWalletId,
-  type ExternalWalletSession,
-  connectExternalWallet,
-} from "./pact/external-wallet.ts";
-import {
-  type FundOutcome,
-  type IndexerInfo,
-  type RemoteTarget,
-  clearRemoteCache,
-  clearRemoteJournal,
-  discoverNode,
-  explorerUrlFor,
-  explorerTxUrl,
-  fetchIndexedTransactions,
-  probeIndexer,
-  remoteCall,
-  remoteDeploy,
-  remoteDescribe,
-  remoteFund,
-  signWithHeld,
-  remoteModules,
-  remoteRead,
-  remoteSurface,
-} from "./pact/remote.ts";
-import { deployWith, sendCall } from "./pact/signing.ts";
-import { literal } from "./pact/modules.ts";
+import { WalletView } from "@pact-toolbox/wallet-ui/dev";
+import { remoteCall } from "./pact/remote.ts";
 import { TransactionDetail } from "./views/TransactionDetail.tsx";
-import {
-  type Transaction,
-  fromCall,
-  fromDeploy,
-  asRun,
-  type TransactionData,
-} from "./pact/transactions.ts";
-import { type Described, ModulesView } from "./views/ModulesView.tsx";
-import {
-  COMPILE_TARGETS,
-  type CompileTarget,
-  DEFAULT_COMPILE_TARGET,
-  ZK_DIAGNOSTIC_CODES,
-} from "./pact/target.ts";
-import { LazyZkClient } from "./pact/zk-client.ts";
+import { ModulesView } from "./views/ModulesView.tsx";
 import { TargetInspectorPanel } from "./views/TargetInspectorPanel.tsx";
 import { TargetPicker } from "./views/TargetPicker.tsx";
 import { THEME } from "./theme.ts";
-
-/** How long work runs before the status bar says so: a quick run never flashes a task. */
-const BUSY_AFTER_MS = 200;
-
-/** Where the dApp preview runs, on an origin of its own; empty when this build has none. */
-const PREVIEW_ORIGIN = import.meta.env.VITE_PREVIEW_ORIGIN ?? "";
-
-/** What the reader chose to see from the language server, and the target it checks for. */
-const SETTINGS = {
-  references: {
-    label: "Reference counts",
-    description: "Over each definition, opening its references.",
-    type: "boolean",
-    default: true,
-    commands: { on: "Show reference counts", off: "Hide reference counts" },
-  },
-  run: {
-    label: "Run lenses",
-    description: "Over each transaction and test.",
-    type: "boolean",
-    default: true,
-    commands: { on: "Show run lenses", off: "Hide run lenses" },
-  },
-  parameterNames: {
-    label: "Parameter names",
-    description: "Before each argument of a call.",
-    type: "boolean",
-    default: true,
-    commands: { on: "Show parameter names", off: "Hide parameter names" },
-  },
-  types: {
-    label: "Inferred types",
-    description: "After each binding with no declared type.",
-    type: "boolean",
-    default: true,
-    commands: { on: "Show inferred types", off: "Hide inferred types" },
-  },
-  target: {
-    label: "Compilation target",
-    description: "What the checker and the inspector compile for.",
-    type: "choice",
-    default: DEFAULT_COMPILE_TARGET,
-    options: COMPILE_TARGETS.map((entry) => ({ value: entry.id, label: entry.label })),
-  },
-} as const;
-
-/** The server's settings: a browser has no SMT solver, so no Verify lens. */
-function serverSettings(settings: {
-  references: boolean;
-  run: boolean;
-  parameterNames: boolean;
-  types: boolean;
-  target: CompileTarget;
-}): Record<string, unknown> {
-  return {
-    target: settings.target,
-    codeLens: {
-      verify: false,
-      references: settings.references,
-      run: settings.run,
-    },
-    inlayHints: {
-      parameterNames: settings.parameterNames,
-      types: settings.types,
-    },
-  };
-}
-
-/** Where the playground reads and calls: the in-browser network, or a real one. */
-type Target = NetworkTarget;
+import { PREVIEW_ORIGIN, type PactDomain, pactDomain } from "./pact/domain.tsx";
+import { SETTINGS, serverSettings } from "./pact/settings.ts";
 
 function PactMark() {
   return (
@@ -347,2766 +74,136 @@ function fileIcon(entry: VirtualFsEntry, expanded: boolean): Child {
   return <FileText />;
 }
 
-function isPosition(
-  value: unknown,
-): value is { line: number; character: number } {
-  if (typeof value !== "object" || value === null) return false;
-  const at = value as { line?: unknown; character?: unknown };
-  return typeof at.line === "number" && typeof at.character === "number";
-}
-
-function locationOf(span: SourceSpan): SourceLocation {
-  return {
-    uri: uriOf(span.source),
-    line: span.start.line + 1,
-    column: span.start.col + 1,
-    endLine: span.end.line + 1,
-    endColumn: span.end.col + 1,
-  };
-}
-
-/** What a run printed, then its error, as the console shows them. */
-function outputsOf(run: RunResult): ReplOutput[] {
-  const outputs: ReplOutput[] = run.output.map((line) => ({
-    kind: line.channel === "print" ? "stdout" : "info",
-    text: line.text,
-  }));
-  if (run.error !== null) outputs.push({ kind: "error", text: run.error });
-  return outputs;
-}
-
-/** A script's tests as one node per file. */
-function testNode(path: string, run: RunResult): TestNode {
-  const children: TestNode[] = run.tests.map((test, at) => ({
-    id: `${path}#${String(at)}`,
-    name: test.name,
-    status: test.passed ? "passed" : "failed",
-    location: locationOf(test.span),
-    failure:
-      test.passed || test.message === null
-        ? undefined
-        : { message: test.message, location: locationOf(test.span) },
-  }));
-  if (run.error !== null) {
-    children.push({
-      id: `${path}#error`,
-      name: "the script stopped",
-      status: "failed",
-      failure: {
-        message: run.error,
-        location:
-          run.errorSpan === null ? undefined : locationOf(run.errorSpan),
-      },
-      location: run.errorSpan === null ? undefined : locationOf(run.errorSpan),
-    });
-  }
-  return {
-    id: path,
-    name: path,
-    location: { uri: uriOf(path), line: 1 },
-    children,
-  };
-}
-
 function Playground() {
-  const session = startSession(() => filesOf(fs));
   const settings = defineSettings("pact-playground", SETTINGS);
-  const compileTarget = (): CompileTarget => settings.values().target;
-  const zkClient = new LazyZkClient();
-  const wallet = new DevWallet();
-  wallet.onApproval(approveSigning);
-  wallet.onUnlockRequest((names) => requestUnlock(wallet, names));
-  const devSigner = devWalletAdapter(wallet, { runtime: wasmRuntime });
-  const [connectedApps, setConnectedApps] = createSignal<readonly DevWalletConnection[]>([]);
-  const walletProviders = new Set<DevWalletProvider>();
-  const refreshConnectedApps = (): void => {
-    setConnectedApps(
-      [...walletProviders].flatMap((p) => {
-        const connection = p.connection();
-        return connection === undefined ? [] : [connection];
-      }),
-    );
-  };
-  const [autoApproveDevTxs, setAutoApproveDevTxs] = persistedSession(
-    "pact-playground:auto-approve",
-    false,
-  );
-  let walletHeld: () => void = () => {};
-  const walletLoaded = new Promise<void>((resolve) => {
-    walletHeld = resolve;
-  });
-  const previewWallets = new Map<Window, { session: number; provider: DevWalletProvider }>();
-  /**
-   * The wallet a preview page load talks to. A page asks for its accounts as
-   * soon as it loads, so it waits until the wallet holds the network's dev
-   * accounts: asked earlier, the wallet would offer none.
-   */
-  async function previewWallet(page: PreviewSession): Promise<DevWalletProvider> {
-    await walletLoaded;
-    for (const [one, held] of previewWallets) {
-      if (one.closed || (one === page.page && held.session !== page.id)) {
-        held.provider.dispose();
-        walletProviders.delete(held.provider);
-        previewWallets.delete(one);
-      }
-    }
-    const current = previewWallets.get(page.page);
-    if (current !== undefined) return current.provider;
-    const appName = projectName();
-    const provider = createDevWalletProvider(wallet, {
-      origin: PREVIEW_ORIGIN,
-      appName,
-      persistKey: `pact-playground:wallet-session:${appName}`,
-      network: walletNetworkOf(target(), chain()),
-      activeAccount: account(),
-      onConnectRequest: async (req) => {
-        const chosen = await requestConnection({ ...req, preferredAccount: account() });
-        if (chosen !== null && chosen.length > 0) {
-          toast.success(`Connected ${appName} to Playground Dev Wallet`);
-        }
-        return chosen;
-      },
-      onSignRequest: approvePreviewSigning,
-      onConnectionChange: refreshConnectedApps,
-    });
-    walletProviders.add(provider);
-    previewWallets.set(page.page, { session: page.id, provider });
-    return provider;
-  }
-
-  async function approvePreviewSigning(req: DevWalletSignRequest): Promise<boolean> {
-    if (autoApproveDevTxs() && req.reviews.every((r) => r.verdict === "silent")) {
-      return true;
-    }
-    const first = req.reviews[0];
-    let senderLabel: string | undefined;
-    let senderBalance: string | null | undefined;
-    let onFundSender: (() => Promise<string | null>) | undefined;
-    if (first !== undefined) {
-      const matched = signers().find(
-        (s) => s.account === first.sender || s.name === first.sender,
-      );
-      senderLabel =
-        matched?.name ??
-        first.signers.find((s: { readonly held: string | null }) => s.held !== null)?.held ??
-        undefined;
-      const chainNum = Number.parseInt(first.chain, 10);
-      if (Number.isFinite(chainNum)) {
-        try {
-          const read = await readOn(
-            chainNum,
-            `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
-          );
-          const raw =
-            "result" in read &&
-            (read.result as { status?: string }).status === "success"
-              ? (read.result as { data?: unknown }).data
-              : "";
-          senderBalance = typeof raw === "string" && raw.length > 0 ? raw : null;
-        } catch {
-          senderBalance = undefined;
-        }
-        const fundPubKey =
-          matched?.public ??
-          (first.sender.startsWith("k:") ? first.sender.slice(2) : undefined);
-        if (fundPubKey && faucetFn() !== undefined) {
-          onFundSender = async () => {
-            await fundFromFaucet(first.sender, fundPubKey, chainNum);
-            const after = await readOn(
-              chainNum,
-              `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
-            );
-            const val =
-              "result" in after &&
-              (after.result as { status?: string }).status === "success"
-                ? (after.result as { data?: unknown }).data
-                : "20.0";
-            return typeof val === "string" && val.length > 0 ? val : "20.0";
-          };
-        }
-      }
-    }
-    const res = await approveExternalSigning({
-      origin: req.origin,
-      appName: req.appName ?? projectName(),
-      reviews: req.reviews,
-      senderLabel,
-      senderBalance,
-      onFundSender,
-    });
-    if (res.autoApprove) setAutoApproveDevTxs(true);
-    return res.approved;
-  }
-
-  /** The wallet's own keys it holds open, which sign beside the development accounts. */
-  const [walletKeys, setWalletKeys] = createSignal<readonly HeldKey[]>([]);
-  /** Optional connected external wallet (eckoWALLET / Chainweaver) for real-network signing. */
-  const [externalWallet, setExternalWallet] = createSignal<ExternalWalletSession | null>(null);
-  /** Recent transactions fetched from the active node's GraphQL indexer, when available. */
-  const [indexedTxs, setIndexedTxs] = createSignal<readonly TransactionData[]>([]);
-  const [indexerLoading, setIndexerLoading] = createSignal(false);
-  /** Custom nodes remembered across network switches & reloads. */
-  const [customNodes, setCustomNodes] = persisted<readonly CustomNodeEntry[]>(
-    "pact-playground-custom-nodes",
-    [],
-  );
-  function rememberCustomNode(node: CustomNodeEntry): void {
-    setCustomNodes([node, ...untrack(customNodes).filter((n) => n.url !== node.url)].slice(0, 6));
-  }
-
-  function syncSignerKeys(held: readonly HeldKey[], ext: ExternalWalletSession | null): void {
-    const map: Record<string, string> = {};
-    for (const k of held) map[k.name] = k.public;
-    if (ext !== null) {
-      for (const acc of ext.accounts) {
-        const pub = acc.publicKeys[0];
-        if (pub) {
-          const label = acc.label ?? acc.accountName;
-          map[label] = pub;
-          map[acc.accountName] = pub;
-        }
-      }
-    }
-    void session
-      .call("setSignerKeys", [map])
-      .then(() => session.call("deploySetup", []))
-      .then((nextSetup) => setSetup(nextSetup))
-      .catch(() => {});
-  }
-
-  onCleanup(
-    wallet.onChange(() => {
-      const held = wallet.held.filter((k) => !k.dev);
-      setWalletKeys(held);
-      syncSignerKeys(held, untrack(externalWallet));
-    }),
-  );
-  const [builtinPages, setBuiltinPages] = createSignal<readonly (readonly [string, string])[]>([]);
-  const [replModules, setReplModules] = createSignal<readonly string[]>([]);
-  registerPact(monaco, async () => {
-    const pages = await session.call("builtinPages", []);
-    setBuiltinPages(pages);
-    return pages.map(([name]) => name);
-  });
-
-  const first = EXAMPLES[0]!;
-  const fs = virtualFs(exampleTree(first.id));
-  const [example, setExample] = createSignal(first.id);
-  const [projectId, setProjectId] = createSignal<string | null>(null);
-  const [projectName, setProjectName] = createSignal<string>(first.title);
-  const [projectTemplate, setProjectTemplate] = createSignal<string>("example");
-  const [projectsOpen, setProjectsOpen] = createSignal(false);
-  const [projectsTab, setProjectsTab] = createSignal<"new" | "saved" | "transfer">("new");
-  const [deployVersion, setDeployVersion] = createSignal(0);
-  const [tests, setTests] = createSignal<TestNode[]>([]);
-  const [running, setRunning] = createSignal(false);
-  const [cursor, setCursor] = createSignal<StatusCursor>({
-    line: 1,
-    column: 1,
-  });
-  const [sharing, setSharing] = createSignal(false);
-  const [report, setReport] = createSignal<DeployReport | undefined>();
-  const [network, setNetwork] = createSignal<DevNetwork | undefined>();
-  const [deploying, setDeploying] = createSignal(false);
-  /** The manifest network deploys go to; `""` is its first local one. */
-  const [deployNetwork, setDeployNetwork] = createSignal("");
-  const [setup, setSetup] = createSignal<DeploySetup | undefined>();
-  /** The project's modules the last deploy holds, by name. */
-  const [deployed, setDeployed] = createSignal<readonly string[]>([]);
-  const [chain, setChain] = persisted("pact-playground:active-chain", 0);
-  const [account, setAccount] = persisted<string | undefined>(
-    "pact-playground:active-account",
-    undefined,
-  );
-  const [target, setTarget] = createSignal<Target>({ kind: "local" });
-  const [publicNetworks, setPublicNetworks] = createSignal<
-    readonly PublicNetwork[]
-  >([]);
-  const [chainDocs, setChainDocs] = createSignal<ReadonlyMap<string, ChainDoc>>(
-    new Map(),
-  );
-  /** Module pages open in the editor area. */
-  const [pages, setPages] = createSignal<
-    ReadonlyMap<
-      string,
-      {
-        chain: number;
-        name: string;
-        focus?: string;
-        focusAt: number;
-        rerun?: { request: CallRequest; at: number };
-      }
-    >
-  >(new Map());
-  // The language server keeps a closed chain document: another may use it.
-  const docs = openDocuments({
-    fs,
-    initial: [first.entry],
-    onClose: (ids) => {
-      setChainDocs(new Map([...chainDocs()].filter(([id]) => !ids.includes(id))));
-      setPages(new Map([...pages()].filter(([id]) => !ids.includes(id))));
-    },
-  });
-  const runs = runLogStore<Transaction>({ key: () => `pact-playground/${projectName()}` });
-  const [transaction, setTransaction] = createSignal<string | undefined>();
-  /** Moves whenever the chains' state may have changed: a send, a deploy, a reset. */
-  const [ledger, setLedger] = createSignal(0);
-  /** Moves whenever the network's modules may have changed. */
-  const [networkVersion, setNetworkVersion] = createSignal(0);
-  const surfaces = new Map<string, Described>();
-  /** Moves whenever a workspace file changes, for what compares against the workspace. */
-  const [revision, setRevision] = createSignal(0);
-  const [output, setOutput] = createSignal<LogEntry[]>([]);
-  const [gasAnnotations, setGasAnnotations] = createSignal<
-    ReadonlyMap<string, readonly MonacoInlineAnnotation[]>
-  >(new Map());
-  const [editorsByPath, setEditorsByPath] = createSignal<
-    ReadonlyMap<string, monaco.editor.IStandaloneCodeEditor>
-  >(new Map(), { ownedWrite: true });
-  /** The chain documents the language server holds, shown or not. */
-  const served = new Set<string>();
-  let repl: ReplHandle | undefined;
-  let layout: WorkbenchHandle | undefined;
-  let logged = 0;
-
-  function log(source: string, level: LogEntry["level"], text: string): void {
-    logged += 1;
-    const entry: LogEntry = {
-      id: String(logged),
-      time: new Date(),
-      source,
-      level,
-      text,
-    };
-    setOutput((before) => [...before, entry]);
-  }
-
-  const client = monacoLanguageClient({
-    monaco,
-    transport: () => {
-      const worker = new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), {
-        type: "module",
-      });
-      return Object.assign(portTransport(worker), {
-        close: () => worker.terminate(),
-      });
-    },
-    rootUri: ROOT_URI,
-    languageId: "pact",
-    onNavigate: (uri) => {
+  // Assigned once the playground exists; the playground calls into it only after.
+  let pact: PactDomain;
+  const playground = createPlayground({
+    id: "pact-playground",
+    root: ROOT_URI,
+    language: {
+      monaco,
+      id: "pact",
+      matches: isPact,
+      worker: () => new Worker(new URL("./worker/lsp.worker.ts", import.meta.url), { type: "module" }),
+      serverName: "Pact language server",
+      initializationOptions: { pact: serverSettings(untrack(settings.values)) },
+      configuration: (section) => (section === "pact" ? serverSettings(untrack(settings.values)) : null),
+      onCommand: (command) => pact.lensCommand(command),
       // A deployed module opens as its page, whose code the client then selects in.
-      const doc = chainDocOf(uri);
-      if (doc === undefined || chainDocs().has(tabOf(uri))) show(tabOf(uri));
-      else openPage(doc.chain, doc.name);
-    },
-    onEdit: (uri, text) => {
-      if (uri.startsWith(ROOT_URI)) fs.write(pathOf(uri), text);
-    },
-    onMessage: (message) => {
-      log(
-        "language server",
-        message.type === "error"
-          ? "error"
-          : message.type === "warning"
-            ? "warn"
-            : "info",
-        message.message,
-      );
-      if (message.type === "error") toast(message.message);
-    },
-    onCommand: lensCommand,
-    initializationOptions: {
-      pact: serverSettings(untrack(settings.values)),
-    },
-    configuration: (section) =>
-      section === "pact" ? serverSettings(untrack(settings.values)) : null,
-  });
-  syncDocuments(client, fs, { root: ROOT_URI, languages: { pact: isPact } });
-  editorCommands(() => editorsByPath().get(docs.active() ?? ""));
-
-  // A changed setting reaches the server at once: lenses, hints, the target's checks.
-  createEffect(
-    () => serverSettings(settings.values()),
-    (pact, before) => {
-      if (before === undefined) return;
-      client.notify("workspace/didChangeConfiguration", { settings: { pact } });
-      if (pact.target === "kadena") zkClient.dispose();
-    },
-  );
-
-  /**
-   * The server's lenses name commands its editor runs: Run goes to this
-   * page's session, so its output reaches the console and the tests, and a
-   * reference count opens Monaco's Peek References widget.
-   */
-  function lensCommand(command: {
-    command: string;
-    arguments?: unknown[];
-  }): boolean {
-    const [uri, at] = command.arguments ?? [];
-    if (typeof uri !== "string") return false;
-    if (command.command === "pact.run") {
-      runScript(pathOf(uri), typeof at === "number" ? at : undefined);
-      return true;
-    }
-    if (command.command === "pact.showReferences" && isPosition(at)) {
-      show(tabOf(uri));
-      client.findReferences(uri, at);
-      return true;
-    }
-    return false;
-  }
-
-  /** A manifest edit changes the networks and signers: read them again once typing pauses. */
-  let manifestTimer: ReturnType<typeof setTimeout> | undefined;
-  let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
-  let codegenTimer: ReturnType<typeof setTimeout> | undefined;
-  let chainSaveTimer: ReturnType<typeof setTimeout> | undefined;
-  let chainLoadEpoch = 0;
-  const stopWatching = fs.onChange((change) => {
-    setRevision((count) => count + 1);
-    if (change.path === "pact.toml") {
-      clearTimeout(manifestTimer);
-      manifestTimer = setTimeout(() => void refreshNetwork(), 400);
-    }
-    if (change.path.endsWith(".pact") && appEntryOf(fs.files()) !== undefined) {
-      clearTimeout(codegenTimer);
-      codegenTimer = setTimeout(() => void syncCodegen(), 600);
-    }
-    if (projectId() !== null) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = setTimeout(() => void saveCurrentProject(), 1000);
-    }
-    if (change.path.endsWith(".repl") || isTsTest(change.path)) {
-      void discoverWorkspaceTests();
-    }
-  });
-
-  onSettled(() => {
-    void session
-      .call("networks", [])
-      .then(setPublicNetworks)
-      .catch(() => {});
-    void readUrlState<unknown>({ key: SHARE_KEY }).then(async (shared) => {
-      if (isShared(shared)) {
-        setProjectId(null);
-        setProjectName("Shared workspace");
-        setProjectTemplate("shared");
-        load(shared.tree, shared.active, { chainKey: "shared" });
-        return;
-      }
-      const lastId = getLastProjectId();
-      if (lastId) {
-        const saved = await loadSavedProject(lastId);
-        if (saved && Object.keys(saved.files).length > 0) {
-          openSavedProject(saved);
-          return;
-        }
-      }
-      await restoreChainStateFor(`example:${example()}`);
-      void discoverWorkspaceTests();
-    });
-    return () => {
-      stopWatching();
-      clearTimeout(manifestTimer);
-      clearTimeout(autosaveTimer);
-      clearTimeout(codegenTimer);
-      clearTimeout(chainSaveTimer);
-    };
-  });
-  // Always tear down workers, WASM instances, and Monaco models even
-  // if disposal happens before `onSettled` runs (e.g. rapid Vite HMR reloads).
-  onCleanup(() => {
-    stopWatching();
-    clearTimeout(manifestTimer);
-    clearTimeout(autosaveTimer);
-    clearTimeout(codegenTimer);
-    clearTimeout(chainSaveTimer);
-    surfaces.clear();
-    client.dispose();
-    zkClient.dispose();
-    wallet.destroy();
-    for (const model of monaco.editor.getModels()) {
-      model.dispose();
-    }
-  });
-
-  function appEntry(): string | undefined {
-    void revision();
-    return appEntryOf(fs.files());
-  }
-  const appPresent = createMemo(() => appEntry() !== undefined);
-
-  async function saveCurrentProject(overrideName?: string): Promise<void> {
-    const id = projectId() ?? `proj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const name = overrideName?.trim() || projectName();
-    setProjectId(id);
-    setProjectName(name);
-    setLastProjectId(id);
-    await saveProject({
-      id,
-      name,
-      template: projectTemplate(),
-      activeFile: docs.active() ?? fs.files()[0] ?? "",
-      files: filesOf(fs),
-      updatedAt: Date.now(),
-    });
-  }
-
-  async function syncCodegen(): Promise<void> {
-    if (!fs.exists("pact.toml")) return;
-    await session.call("setFiles", [filesOf(fs)]);
-    const generated = await session.call("codegen", [{ runtime: "wasm" }]);
-    if ("error" in generated) return;
-    const manifest = fs.read("pact.toml") ?? "";
-    const outMatch = /^\s*out\s*=\s*"([^"]+)"/m.exec(manifest);
-    const outPrefix = (outMatch?.[1] ?? "src/pact").replace(/^\/+|\/+$/g, "");
-    for (const [rawPath, contents] of Object.entries(generated.files)) {
-      const clean = rawPath.replace(/^\.\//, "").replace(/^\/+/, "");
-      const target =
-        clean.startsWith(`${outPrefix}/`) || clean.includes("/")
-          ? clean
-          : `${outPrefix}/${clean}`;
-      if (fs.read(target) !== contents) {
-        fs.write(target, contents);
-      }
-    }
-  }
-
-  function currentChainKey(): string {
-    return projectId() ?? `example:${example()}`;
-  }
-
-  /** Persists the local Chainweb devnet's mined blocks + deploy journal to IndexedDB. */
-  function scheduleSaveChainState(immediate = false): void {
-    const key = currentChainKey();
-    clearTimeout(chainSaveTimer);
-    const run = () => {
-      void (async () => {
-        try {
-          const exported = await session.call("exportChainState", []);
-          if (typeof exported === "string" && exported.length > 0) {
-            await saveChainState(key, exported);
-          }
-        } catch {
-          // Ignore export failures if worker is restarting or disposed.
-        }
-      })();
-    };
-    if (immediate) run();
-    else chainSaveTimer = setTimeout(run, 150);
-  }
-
-  /**
-   * Restores a workspace's persisted local chain state from IndexedDB, or
-   * auto-deploys once for app workspaces that have no persisted state yet.
-   */
-  async function restoreChainStateFor(
-    chainKey: string,
-    opts?: { autoDeployIfApp?: boolean; skipReset?: boolean },
-  ): Promise<void> {
-    const myEpoch = ++chainLoadEpoch;
-    try {
-      await session.call("setFiles", [filesOf(fs)]);
-      if (myEpoch !== chainLoadEpoch) return;
-      if (!opts?.skipReset) {
-        await session.call("resetNetwork", []);
-        if (myEpoch !== chainLoadEpoch) return;
-      }
-      const saved = await loadChainState(chainKey);
-      if (myEpoch !== chainLoadEpoch) return;
-
-      let restored = false;
-      if (saved !== null) {
-        const res = await session.call("importChainState", [saved]);
-        if (myEpoch !== chainLoadEpoch) return;
-        if ("error" in res) {
-          log("network", "warn", `Cleared stale saved chain state: ${res.error}`);
-          await clearChainState(chainKey);
-        } else {
-          restored = true;
-          log(
-            "network",
-            "info",
-            `Restored ${String(res.restoredTransactions)} transaction${res.restoredTransactions === 1 ? "" : "s"} across ${String(res.restoredBlocks)} block${res.restoredBlocks === 1 ? "" : "s"} from IndexedDB.`,
-          );
-          surfaces.clear();
-          setNetworkVersion((n) => n + 1);
-          setLedger((n) => n + 1);
-          setDeployVersion((n) => n + 1);
-        }
-      }
-
-      await refreshNetwork();
-      if (myEpoch !== chainLoadEpoch) return;
-
-      if (!restored && opts?.autoDeployIfApp && fs.exists("pact.toml")) {
-        deploy();
-      }
-    } catch (error) {
-      log("network", "error", error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  function load(
-    tree: Parameters<typeof fs.load>[0],
-    entry: string,
-    opts?: { chainKey?: string; autoDeployIfApp?: boolean; skipChainRestore?: boolean },
-  ): void {
-    // Release chain inspector tabs, cached module surfaces, and stale Monaco
-    // models from the previous workspace so memory stays flat across switches.
-    surfaces.clear();
-    docs.close(docs.list());
-    for (const uri of served) {
-      client.notify("textDocument/didClose", { textDocument: { uri } });
-    }
-    served.clear();
-    clearTimeout(chainSaveTimer);
-    fs.load(tree);
-    const shown = fs.exists(entry) ? entry : fs.files()[0];
-    if (shown !== undefined) docs.open(shown);
-    setTests([]);
-    setReport(undefined);
-    setDeployed([]);
-    void discoverWorkspaceTests();
-    if (opts?.skipChainRestore) {
-      chainLoadEpoch += 1;
-      const myEpoch = chainLoadEpoch;
-      void (async () => {
-        try {
-          await session.call("resetNetwork", []);
-          if (myEpoch !== chainLoadEpoch) return;
-          await refreshNetwork();
-          if (opts.autoDeployIfApp && appEntryOf(fs.files()) !== undefined && fs.exists("pact.toml")) {
-            deploy();
-          }
-        } catch {
-          // ignore reset errors when switching workspace
-        }
-      })();
-    } else {
-      void restoreChainStateFor(opts?.chainKey ?? currentChainKey(), {
-        autoDeployIfApp: opts?.autoDeployIfApp,
-      });
-    }
-  }
-
-  function openExample(id: string): void {
-    const chosen = EXAMPLES.find((e) => e.id === id) ?? first;
-    setExample(chosen.id);
-    setProjectId(null);
-    setProjectName(chosen.title);
-    setProjectTemplate("example");
-    setLastProjectId(null);
-    layout?.toggleAside(false);
-    const nextTarget = chosen.target ?? "kadena";
-    settings.set("target", nextTarget);
-    load(exampleTree(chosen.id), chosen.entry, { chainKey: `example:${chosen.id}` });
-    if (nextTarget !== "kadena") {
-      layout?.showPanel("target-inspector");
-    }
-  }
-
-  function openSavedProject(saved: SavedProject): void {
-    setProjectId(saved.id);
-    setProjectName(saved.name);
-    setProjectTemplate(saved.template);
-    setLastProjectId(saved.id);
-    const isApp = appEntryOf(Object.keys(saved.files)) !== undefined;
-    load(filesToTree(saved.files), saved.activeFile, {
-      chainKey: saved.id,
-      autoDeployIfApp: isApp,
-    });
-    if (isApp) {
-      layout?.toggleAside(true);
-      void syncCodegen();
-    } else {
-      layout?.toggleAside(false);
-    }
-  }
-
-  async function createProjectFromTemplate(name: string, tpl: ProjectTemplate): Promise<void> {
-    const created = await session.call("scaffoldWith", [name, tpl.options]);
-    if ("error" in created) throw new Error(created.error);
-    const files: Record<string, string> = {};
-    for (const f of created) files[f.path] = f.contents;
-    const id = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const preferredEntry =
-      files["src/App.tsx"] !== undefined
-        ? "src/App.tsx"
-        : files["src/app/page.tsx"] !== undefined
-          ? "src/app/page.tsx"
-          : files["src/main.ts"] !== undefined
-            ? "src/main.ts"
-            : Object.keys(files).find((p) => p.endsWith(".repl")) ?? Object.keys(files)[0] ?? "";
-    setProjectId(id);
-    setProjectName(name);
-    setProjectTemplate(tpl.id);
-    setLastProjectId(id);
-    load(filesToTree(files), preferredEntry, { chainKey: id, skipChainRestore: true });
-    await syncCodegen();
-    await saveCurrentProject(name);
-    if (tpl.options.kind === "app") {
-      layout?.toggleAside(true);
-      deploy();
-    } else {
-      layout?.toggleAside(false);
-    }
-    toast.success(`Created ${tpl.label} "${name}"`);
-  }
-
-  function importProjectWorkspace(name: string, files: Record<string, string>): void {
-    const id = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const preferredEntry =
-      appEntryOf(Object.keys(files)) ??
-      Object.keys(files).find((p) => p.endsWith(".repl")) ??
-      Object.keys(files).find((p) => p.endsWith(".pact")) ??
-      Object.keys(files)[0] ??
-      "";
-    setProjectId(id);
-    setProjectName(name);
-    setProjectTemplate("imported");
-    setLastProjectId(id);
-    const isApp = appEntryOf(Object.keys(files)) !== undefined;
-    load(filesToTree(files), preferredEntry, { chainKey: id, autoDeployIfApp: isApp });
-    void syncCodegen().then(() => saveCurrentProject(name));
-    layout?.toggleAside(isApp);
-  }
-
-  async function transferKda(req: WalletTransferRequest): Promise<void> {
-    const callReq: CallRequest = {
-      chain: req.chain,
-      module: "coin",
-      function: "transfer",
-      args: [req.from, req.to, req.amount],
-      mode: "send",
-      sender: req.from,
-      signers: [
-        {
-          public: req.fromKey,
-          caps: [
-            { name: "coin.GAS", args: [] },
-            { name: "coin.TRANSFER", args: [req.from, req.to, req.amount] },
-          ],
-        },
-      ],
-    };
-    const rt = remoteTargetOf(untrack(target));
-    const answer: CallAnswer =
-      rt !== undefined
-        ? await remoteCall(session, activeWallet(), rt, callReq)
-        : await sendCall(session, devSigner, callReq);
-    if ("error" in answer) throw new Error(answer.error);
-    if (answer.shown.error) throw new Error(answer.shown.error);
-    record(fromCall(callReq, answer));
-    setLedger((n) => n + 1);
-  }
-
-  function show(path: string, options?: OpenOptions): void {
-    if (
-      fs.entry(path)?.kind !== "file" &&
-      !chainDocs().has(path) &&
-      !pages().has(path)
-    )
-      return;
-    docs.open(path, options);
-  }
-
-  /** The script Run starts from: the open `.repl` file, or the first one. */
-  function entry(): string | undefined {
-    const current = docs.active();
-    if (current?.endsWith(".repl") === true) return current;
-    return fs.files().find((path) => path.endsWith(".repl"));
-  }
-
-  async function guarded<T>(task: () => Promise<T>): Promise<T | undefined> {
-    try {
-      return await task();
-    } catch (error) {
-      const text =
-        error instanceof SessionStopped
-          ? `Stopped: ${error.message}. The session started over.`
-          : String(error);
-      repl?.print({ kind: "error", text });
-      return undefined;
-    }
-  }
-
-  function run(): void {
-    const path = entry();
-    if (path === undefined) {
-      toast("Nothing to run", {
-        description: "Add a .repl script to the workspace.",
-      });
-      return;
-    }
-    runScript(path);
-  }
-
-  /** Runs a script, or with a zero-based `line` the transaction or test there after its setup. */
-  function runScript(path: string, line?: number): void {
-    layout?.showPanel("repl");
-    void guarded(async () => {
-      await session.call("setFiles", [filesOf(fs)]);
-      const result =
-        line === undefined
-          ? await session.call("runScript", [path])
-          : await session.call("runUnit", [path, line]);
-      const what = line === undefined ? path : `${path}:${String(line + 1)}`;
-      repl?.print({ kind: "info", text: `Ran ${what}` }, ...outputsOf(result));
-      setTests([
-        testNode(path, result),
-        ...tests().filter((node) => node.id !== path),
-      ]);
-    });
-  }
-
-  let testDiscoverEpoch = 0;
-  async function discoverWorkspaceTests(): Promise<void> {
-    const epoch = ++testDiscoverEpoch;
-    const replPaths = fs.files().filter((p) => p.endsWith(".repl"));
-    const tsPaths = fs.files().filter(isTsTest);
-    const allPaths = [...replPaths, ...tsPaths];
-    if (allPaths.length === 0) {
-      if (epoch === testDiscoverEpoch) setTests([]);
-      return;
-    }
-    const existing = new Map(untrack(tests).map((n) => [n.id, n]));
-    const nodes: TestNode[] = [];
-    for (const path of replPaths) {
-      if (epoch !== testDiscoverEpoch) return;
-      const prev = existing.get(path);
-      if (prev !== undefined && (prev.status === "passed" || prev.status === "failed")) {
-        nodes.push(prev);
-        continue;
-      }
-      try {
-        const units = await session.call("listTests", [path, fs.read(path) ?? ""]);
-        if (epoch !== testDiscoverEpoch) return;
-        nodes.push({
-          id: path,
-          name: path,
-          status: "queued",
-          location: { uri: uriOf(path), line: 1 },
-          children: units
-            .filter((u) => u.kind !== "Transaction")
-            .map((u, idx) => ({
-              id: `${path}#${String(idx)}`,
-              name: u.path ?? u.kind,
-              status: "queued",
-              location: locationOf(u.span),
-            })),
-        });
-      } catch {
-        nodes.push({
-          id: path,
-          name: path,
-          status: "queued",
-          location: { uri: uriOf(path), line: 1 },
-        });
-      }
-    }
-    for (const path of tsPaths) {
-      const prev = existing.get(path);
-      if (prev !== undefined && (prev.status === "passed" || prev.status === "failed")) {
-        nodes.push(prev);
-        continue;
-      }
-      nodes.push(discoveredTsTestNode(path, fs.read(path) ?? ""));
-    }
-    if (epoch === testDiscoverEpoch) setTests(nodes);
-  }
-
-  function runTests(paths: readonly string[], onlyTestName?: string): void {
-    if (running() || paths.length === 0) return;
-    layout?.showView("tests");
-    setRunning(true);
-    void guarded(async () => {
-      // Queue both .repl scripts and TypeScript (.test.ts / .spec.ts) suites
-      // so rows fill in place without discarding unrelated suites.
-      const queued = await Promise.all(
-        paths.map(async (path): Promise<TestNode> => {
-          if (isTsTest(path)) {
-            const base = discoveredTsTestNode(path, fs.read(path) ?? "");
-            return {
-              ...base,
-              status: "running",
-              children: base.children?.map((c) => ({ ...c, status: "queued" })),
-            };
-          }
-          const units = await session.call("listTests", [
-            path,
-            fs.read(path) ?? "",
-          ]);
-          return {
-            id: path,
-            name: path,
-            status: "running",
-            location: { uri: uriOf(path), line: 1 },
-            children: units
-              .filter((unit) => unit.kind !== "Transaction")
-              .map((unit, at) => ({
-                id: `${path}#${String(at)}`,
-                name: unit.path ?? unit.kind,
-                status: "queued",
-                location: locationOf(unit.span),
-              })),
-          };
-        }),
-      );
-      const mergeNodes = (updates: readonly TestNode[]) => {
-        const byId = new Map(updates.map((n) => [n.id, n]));
-        const existing = tests();
-        const kept = existing.map((n) => byId.get(n.id) ?? n);
-        const existingIds = new Set(existing.map((n) => n.id));
-        const added = updates.filter((n) => !existingIds.has(n.id));
-        setTests([...kept, ...added]);
-      };
-      mergeNodes(queued);
-      await session.call("setFiles", [filesOf(fs)]);
-      for (const path of paths) {
-        let node: TestNode;
-        if (isTsTest(path)) {
-          await syncCodegen();
-          const currentFiles = filesOf(fs);
-          const rep = report();
-          const ns =
-            rep && "namespace" in rep && rep.namespace
-              ? rep.namespace
-              : projectName();
-          node = await runTsTestFile(
-            path,
-            currentFiles,
-            {
-              projectName: projectName(),
-              networkId: "development",
-              namespace: ns,
-              accounts: accounts(),
-              bridge: createLocalPactBridge(session, {
-                networkId: activeNetworkScope(untrack(target)),
-                onRecord: record,
-                onSent: () => scheduleSaveChainState(),
-              }),
-              onChainMutated: () => setLedger((n) => n + 1),
-            },
-            onlyTestName,
-          );
-        } else {
-          const result = await session.call("runScript", [path]);
-          node = testNode(path, result);
-        }
-        mergeNodes([node]);
-        const failed = (node.children ?? []).filter(
-          (t) => t.status === "failed",
-        ).length;
-        const passed = (node.children ?? []).filter(
-          (t) => t.status === "passed",
-        ).length;
-        log(
-          "tests",
-          failed > 0 ? "error" : "info",
-          `${path}: ${String(passed)} passed, ${String(failed)} failed`,
-        );
-      }
-    }).finally(() => {
-      setRunning(false);
-    });
-  }
-
-  function runTestById(id: string): void {
-    const file = fileOfTest(id);
-    if (!id.includes("#")) {
-      runTests([file]);
-      return;
-    }
-    const parent = tests().find((n) => n.id === file);
-    const child = parent?.children?.find((c) => c.id === id);
-    if (isTsTest(file)) {
-      runTests([file], child?.name);
-      return;
-    }
-    const zeroLine = child?.location?.line !== undefined ? child.location.line - 1 : undefined;
-    if (zeroLine !== undefined) {
-      runScript(file, zeroLine);
-    } else {
-      runTests([file]);
-    }
-  }
-
-  function scripts(): string[] {
-    return [
-      ...fs.files().filter((path) => path.endsWith(".repl")),
-      ...fs.files().filter(isTsTest),
-    ];
-  }
-
-  function fileOfTest(id: string): string {
-    const at = id.indexOf("#");
-    return at === -1 ? id : id.slice(0, at);
-  }
-
-  /** Runs `task` in the session, which Stop starts over. */
-  function inSession(signal: AbortSignal, task: () => Promise<ReplOutput[]>): Promise<ReplOutput[]> {
-    const stop = (): void => session.stop();
-    signal.addEventListener("abort", stop, { once: true });
-    return guarded(task).then((outputs) => {
-      signal.removeEventListener("abort", stop);
-      return outputs ?? [];
-    });
-  }
-
-  const info = (text: string): ReplOutput => ({ kind: "info", text });
-  const failure = (text: string): ReplOutput => ({ kind: "error", text });
-
-  function scriptSuggestions(scriptsOnly: boolean): ReplSuggestion[] {
-    return fs
-      .files()
-      .filter((path) => path.endsWith(".repl") || (!scriptsOnly && path.endsWith(".pact")))
-      .toSorted((a, b) => Number(b.endsWith(".repl")) - Number(a.endsWith(".repl")) || a.localeCompare(b))
-      .map((path) => ({
-        label: path,
-        kind: "file",
-        detail: path.endsWith(".repl") ? "REPL script" : "Pact module",
-      }));
-  }
-
-  function builtinSuggestions(): ReplSuggestion[] {
-    return builtinPages().map(([name, category]) => ({
-      label: name,
-      kind: "function",
-      detail: category,
-      doc: () => session.call("builtinDoc", [name]).then((doc) => (doc ? plainDoc(doc) : undefined)),
-    }));
-  }
-
-  function moduleSuggestions(): ReplSuggestion[] {
-    return replModules().map((name) => ({ label: name, kind: "module", detail: "Deployed module" }));
-  }
-
-  async function testScripts(files: readonly string[]): Promise<ReplOutput[]> {
-    if (files.length === 0) return [info("No .repl test scripts in the workspace.")];
-    await session.call("setFiles", [filesOf(fs)]);
-    const out: ReplOutput[] = [];
-    let totalPassed = 0;
-    let totalFailed = 0;
-    for (const file of files) {
-      if (!fs.exists(file)) {
-        out.push(failure(`No file ${file} in the workspace.`));
-        continue;
-      }
-      const res = await session.call("runScript", [file]);
-      const passed = res.tests.filter((t) => t.passed);
-      const failed = res.tests.filter((t) => !t.passed);
-      totalPassed += passed.length;
-      totalFailed += failed.length;
-      const lines: string[] = [
-        `${failed.length === 0 && !res.error ? ansiStyle.green("PASS") : ansiStyle.red("FAIL")} ${ansiStyle.bold(file)} ${ansiStyle.dim(`(${String(passed.length)}/${String(res.tests.length)} tests)`)}`,
-      ];
-      for (const t of passed) lines.push(`  ${ansiStyle.green("✓")} ${t.name}`);
-      for (const t of failed) lines.push(`  ${ansiStyle.red("✗")} ${t.name}${t.message ? `: ${t.message}` : ""}`);
-      if (res.error) lines.push(`  ${ansiStyle.red(res.error)}`);
-      out.push({ kind: failed.length > 0 || res.error ? "error" : "info", text: lines.join("\n") });
-    }
-    if (files.length > 1) {
-      out.push({
-        kind: totalFailed > 0 ? "error" : "info",
-        text: `${String(totalPassed)} passed, ${String(totalFailed)} failed in ${String(files.length)} files.`,
-      });
-    }
-    return out;
-  }
-
-  /** The REPL's own commands; `:help` and `:clear` are the REPL's. */
-  const replCommands: readonly ReplCommand[] = [
-    {
-      name: ":doc",
-      usage: ":doc <builtin>",
-      summary: "Show a builtin's documentation",
-      doc: "The signature, description and examples of a Pact builtin or REPL function: :doc with-read",
-      args: builtinSuggestions,
-      run: (name, signal) =>
-        inSession(signal, async () => {
-          if (name === "") return [failure("Name a builtin: :doc with-read")];
-          const doc = await session.call("builtinDoc", [name]);
-          if (doc) return [info(plainDoc(doc))];
-          const like = builtinPages()
-            .map(([one]) => one)
-            .filter((one) => one.includes(name.toLowerCase()))
-            .slice(0, 8);
-          return [
-            failure(
-              like.length > 0
-                ? `No builtin ${name}. Did you mean ${like.join(", ")}?`
-                : `No builtin ${name}. :builtins <filter> lists them.`,
-            ),
-          ];
-        }),
-    },
-    {
-      name: ":builtins",
-      usage: ":builtins [filter]",
-      summary: "List the builtins, or those holding the filter",
-      run: (filter) => {
-        const names = builtinPages()
-          .map(([name]) => name)
-          .filter((name) => filter === "" || name.includes(filter.toLowerCase()))
-          .toSorted();
-        if (names.length === 0) return info(`No builtin holds "${filter}".`);
-        const width = Math.min(26, Math.max(...names.map((name) => name.length)) + 2);
-        const rows = [
-          `${ansiStyle.bold("Builtins")} ${ansiStyle.dim(`(${String(names.length)}${filter ? ` holding "${filter}"` : ""})`)}`,
-        ];
-        for (let at = 0; at < names.length; at += 4) {
-          rows.push(`  ${names.slice(at, at + 4).map((name) => name.padEnd(width)).join("").trimEnd()}`);
-        }
-        return info(rows.join("\n"));
+      onNavigate: (uri) => {
+        const doc = chainDocOf(uri);
+        if (doc === undefined || pact.chainDocs().has(tabOf(uri))) return false;
+        pact.openPage(doc.chain, doc.name);
+        return true;
       },
     },
-    {
-      name: ":load",
-      usage: ":load [file]",
-      summary: "Run a .repl or .pact file of the workspace in this session",
-      doc: "Without a file, the workspace's entry script.",
-      args: () => scriptSuggestions(false),
-      run: (file, signal) =>
-        inSession(signal, async () => {
-          const requested = file || entry();
-          if (!requested) return [failure("Name a file: :load token.repl")];
-          if (!fs.exists(requested)) return [failure(`No file ${requested} in the workspace.`)];
-          await session.call("setFiles", [filesOf(fs)]);
-          const res = await session.call("runScript", [requested]);
-          const failed = res.tests.filter((t) => !t.passed);
-          const passed = res.tests.filter((t) => t.passed);
-          const lines: ReplOutput[] = [
-            ...outputsOf(res).map((o): ReplOutput => (o.kind === "info" ? { ...o, kind: "result" } : o)),
-            ...failed.map((t) => failure(`FAIL ${t.name}: ${t.message ?? ""}`)),
-          ];
-          if (!res.error) {
-            lines.push(
-              info(
-                res.tests.length > 0
-                  ? `Loaded ${requested} (${String(passed.length)}/${String(res.tests.length)} tests passed)`
-                  : `Loaded ${requested}`,
-              ),
-            );
-          }
-          return lines;
-        }),
+    documentOf: tabOf,
+    // The language server keeps a closed chain document: another may use it.
+    onClose: (ids) => {
+      pact.setChainDocs(new Map([...pact.chainDocs()].filter(([id]) => !ids.includes(id))));
+      pact.setPages(new Map([...pact.pages()].filter(([id]) => !ids.includes(id))));
     },
-    {
-      name: ":test",
-      usage: ":test [file]",
-      summary: "Run .repl test scripts and sum up their tests",
-      doc: "Without a file, every .repl script in the workspace.",
-      args: () => scriptSuggestions(true),
-      run: (file, signal) =>
-        inSession(signal, () =>
-          testScripts(file ? [file] : fs.files().filter((path) => path.endsWith(".repl"))),
-        ),
-    },
-    {
-      name: ":modules",
-      summary: "List the modules on the chosen chain",
-      run: (_, signal) =>
-        inSession(signal, async () => {
-          const res = await listModulesOn(chain());
-          if ("error" in res) return [failure(res.error)];
-          setReplModules(res.modules);
-          if (res.modules.length === 0) return [info(`No modules on chain ${String(chain())}.`)];
-          return [
-            info(
-              [
-                `${ansiStyle.bold(`Modules on chain ${String(chain())}`)} ${ansiStyle.dim(`(${String(res.modules.length)})`)}`,
-                ...res.modules.map((name) => `  ${ansiStyle.green(name)}`),
-              ].join("\n"),
-            ),
-          ];
-        }),
-    },
-    {
-      name: ":describe",
-      usage: ":describe <module>",
-      summary: "Show a module's definitions",
-      args: moduleSuggestions,
-      run: (name, signal) =>
-        inSession(signal, async () => {
-          if (name === "") return [failure("Name a module: :describe coin")];
-          const surf = await surfaceOf(chain(), name);
-          if (!surf) return [failure(`No module ${name} on chain ${String(chain())}. :modules lists them.`)];
-          const out = [
-            `${ansiStyle.bold(surf.name)} ${ansiStyle.dim(`${surf.interface ? "interface" : "module"}, ${String(surf.defs.length)} definitions`)}`,
-          ];
-          if (surf.docs) out.push(`  ${surf.docs.split("\n")[0] ?? ""}`);
-          for (const def of surf.defs) out.push(`  ${ansiStyle.yellow(def.kind.padEnd(10))} ${def.head}`);
-          return [info(out.join("\n"))];
-        }),
-    },
-    {
-      name: ":accounts",
-      summary: "List the development accounts, the signer marked",
-      run: () => {
-        const list = signers();
-        const current = account();
-        if (list.length === 0) return info("No development accounts on this network.");
-        return info(
-          [
-            ansiStyle.bold("Accounts"),
-            ...list.map((a) => {
-              const mark = a.name === current ? ansiStyle.green("●") : ansiStyle.dim("○");
-              return `  ${mark} ${ansiStyle.bold(a.name.padEnd(12))} ${ansiStyle.dim(a.account)}`;
-            }),
-          ].join("\n"),
-        );
+    examples: EXAMPLES.map((one) => ({
+      id: one.id,
+      title: one.title,
+      description: one.description,
+      files: one.files,
+      entry: one.entry,
+    })),
+    templates: PROJECT_TEMPLATES.map((one) => ({
+      id: one.id,
+      label: one.label,
+      description: one.description,
+      create: async (name: string) => {
+        const created = await pact.session.call("scaffoldWith", [name, one.options]);
+        if ("error" in created) throw new Error(created.error);
+        return {
+          files: treeOfPaths(created.map((file) => [file.path, file.contents] as const)),
+          entry: entryOf(created.map((file) => file.path)),
+        };
       },
-    },
-    {
-      name: ":keygen",
-      summary: "Make an Ed25519 key pair and its k: account",
-      run: (_, signal) =>
-        inSession(signal, async () => {
-          const pair = await session.call("keygen", []);
-          if ("error" in pair) return [failure(pair.error)];
-          return [
-            info(
-              [
-                `${ansiStyle.dim("account")} ${ansiStyle.green(`k:${pair.public}`)}`,
-                `${ansiStyle.dim("public ")} ${pair.public}`,
-                `${ansiStyle.dim("secret ")} ${ansiStyle.yellow(pair.secret)}`,
-              ].join("\n"),
-            ),
-          ];
-        }),
-    },
-    {
-      name: ":format",
-      usage: ":format <code>",
-      summary: "Format Pact code as the formatter writes it",
-      run: (code, signal) =>
-        inSession(signal, async () => {
-          if (code === "") return [failure("Give code to format: :format (+ 1 2)")];
-          const formatted = await session.call("format", [code, true, 80]);
-          if ("error" in formatted) return [failure(formatted.error)];
-          return [{ kind: "result", text: formatted.text.trim() }];
-        }),
-    },
-    {
-      name: ":plan",
-      usage: ":plan [network]",
-      summary: "Show what a deploy would do, step by step",
-      doc: "Without a network, the one chosen in Deploy and run.",
-      run: (named, signal) =>
-        inSession(signal, async () => {
-          const netName = named || deployNetwork() || "local";
-          await session.call("setFiles", [filesOf(fs)]);
-          const rt = remoteTargetOf(untrack(target));
-          const rep =
-            rt !== undefined
-              ? await remoteDeploy(session, activeWallet(), netName, rt, projectName(), true, () => {})
-              : await session.call("plan", [netName]);
-          if ("error" in rep) return [failure(rep.error)];
-          if (rep.outcomes.length === 0) return [info(`Nothing to deploy to ${netName}.`)];
-          return [
-            info(
-              [
-                `${ansiStyle.bold(`Deploy plan for ${netName}`)} ${ansiStyle.dim(`(${String(rep.outcomes.length)} steps)`)}`,
-                ...rep.outcomes.map((o) => {
-                  const tone = o.status === "failed" || o.status === "refused" ? ansiStyle.red : ansiStyle.green;
-                  return `  chain ${String(o.chain)} ${tone(o.status.padEnd(9))} ${o.step}${o.detail ? ` ${ansiStyle.dim(o.detail)}` : ""}`;
-                }),
-              ].join("\n"),
-            ),
-          ];
-        }),
-    },
-    {
-      name: ":env",
-      summary: "Show the network, chain, signer and files",
-      run: () => {
-        const curTarget = target();
-        const ext = activeExternalSession();
-        const rows: [string, string][] = [
-          ["network", targetText()],
-          ...(curTarget.kind === "custom" ? ([["node", curTarget.url]] as [string, string][]) : []),
-          ...(curTarget.kind === "custom" && curTarget.indexer
-            ? ([["indexer", curTarget.indexer.graphqlUrl]] as [string, string][])
-            : []),
-          ["chain", String(chain())],
-          ["wallet", ext ? `${ext.name} (${ext.networkId})` : "Dev Wallet"],
-          ["signer", account() ?? "none"],
-          ["modules", `${String(replModules().length)} on chain ${String(chain())}`],
-          ["files", fs.files().join(", ") || "none"],
-        ];
-        return info(rows.map(([name, value]) => `${ansiStyle.dim(name.padEnd(8))} ${value}`).join("\n"));
-      },
-    },
-    {
-      name: ":reset",
-      summary: "Start the REPL session over",
-      run: (_, signal) =>
-        inSession(signal, async () => {
-          await session.call("reset", []);
-          return [info("The REPL session started over.")];
-        }),
-    },
-  ];
-
-  /** What the REPL's input runs: an expression, on the chosen network. */
-  function evaluate(code: string, signal: AbortSignal): Promise<ReplOutput[]> {
-    const trimmed = code.trim();
-    return inSession(signal, async (): Promise<ReplOutput[]> => {
-      const rt = remoteTargetOf(untrack(target));
-      const isReplOnlyForm = /^\(\s*(?:begin-tx|commit-tx|rollback-tx|env-[a-z-]+|expect(?:-[a-z-]+)?|load|typecheck|verify|test-capability|continue-pact|bench|print)\b/.test(
-        trimmed,
-      );
-      if (rt !== undefined && !isReplOnlyForm) {
-        const at = untrack(chain);
-        const res = await remoteRead(rt, at, code);
-        if (typeof res.error === "string") {
-          return [{ kind: "error", text: res.error }];
-        }
-        const inner = (res as Record<string, unknown>).result as
-          | { status?: string; data?: unknown; error?: { message?: string } }
-          | undefined;
-        const gas = typeof (res as Record<string, unknown>).gas === "number"
-          ? ((res as Record<string, unknown>).gas as number)
-          : null;
-        if (inner?.status === "success") {
-          const formatPactVal = (v: unknown): string => {
-            if (typeof v === "bigint") return v.toString();
-            if (typeof v === "string") return JSON.stringify(v);
-            if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-              const rec = v as Record<string, unknown>;
-              const keys = Object.keys(rec);
-              if (keys.length === 1 && keys[0] === "decimal" && typeof rec.decimal === "string") {
-                return rec.decimal;
-              }
-              if (keys.length === 1 && keys[0] === "int" && (typeof rec.int === "string" || typeof rec.int === "number" || typeof rec.int === "bigint")) {
-                return String(rec.int);
-              }
-            }
-            return JSON.stringify(
-              v,
-              (_k, val: unknown) => (typeof val === "bigint" ? val.toString() : val),
-              2,
-            );
-          };
-          const rendered = formatPactVal(inner.data);
-          const meta = gas !== null ? ansiStyle.dim(`  [${rt.id} ch ${String(at)} · ${String(gas)} gas]`) : "";
-          return [{ kind: "result", text: `${rendered}${meta}` }];
-        }
-        const errMsg = inner?.error?.message ?? JSON.stringify(res);
-        return [{ kind: "error", text: errMsg }];
-      }
-
-      await session.call("setFiles", [filesOf(fs)]);
-      const result = await session.call("eval", [code]);
-      const failed = result.tests.filter((t) => !t.passed);
-      return [
-        ...outputsOf(result).map((o): ReplOutput =>
-          o.kind === "info" ? { ...o, kind: "result" } : o,
-        ),
-        ...failed.map((t): ReplOutput => ({
-          kind: "error",
-          text: `FAIL ${t.name}: ${t.message ?? ""}`,
-        })),
-      ];
-    });
-  }
-
-  const languageCompletions = languageCompletion(client, { uri: CONSOLE_URI, languageId: "pact" });
-
-  /**
-   * The language server's suggestions, and a deployed module's members after
-   * its name and a dot, which the server knows only for the workspace's own.
-   */
-  async function consoleCompletion(
-    text: string,
-    caret: number,
-    explicit: boolean,
-  ): Promise<ReplCompletion | undefined> {
-    const answer = await languageCompletions(text, caret, explicit);
-    const member = /([A-Za-z_][\w.-]*)\.([\w-]*)$/.exec(text.slice(0, caret));
-    if (member === null || (answer !== undefined && answer.items.length > 0)) return answer;
-    const surf = await surfaceOf(chain(), member[1] ?? "");
-    if (surf === undefined) return answer;
-    return {
-      from: caret - (member[2] ?? "").length,
-      items: surf.defs.map((def) => ({
-        label: def.name,
-        kind: def.kind === "defcap" ? "constant" : def.kind === "defschema" || def.kind === "deftable" ? "type" : "function",
-        detail: def.kind,
-        doc: def.docs ? `${def.head}\n\n${def.docs}` : def.head,
-      })),
-      signature: answer?.signature,
-    };
-  }
-
-  let replModReq = 0;
-  createEffect(
-    () => [chain(), networkVersion(), deployVersion()] as const,
-    ([at]) => {
-      const reqId = ++replModReq;
-      void listModulesOn(at)
-        .then((res) => {
-          if (reqId !== replModReq) return;
-          if ("modules" in res) setReplModules(res.modules);
-        })
-        .catch(() => {});
-    },
-  );
-
-  async function refreshNetwork(): Promise<void> {
-    await session.call("setFiles", [filesOf(fs)]);
-    const next = await session.call("devAccounts", []);
-    setNetwork(next);
-    try {
-      if ("accounts" in next) await wallet.holdDevAccounts(next.accounts);
-    } finally {
-      walletHeld();
-    }
-    setSetup(await session.call("deploySetup", []));
-    if ("accounts" in next) {
-      const names = new Set([
-        ...next.accounts.map((a) => a.name),
-        ...wallet.held.map((k) => k.name),
-      ]);
-      const current = account();
-      if (current === undefined || !names.has(current)) {
-        setAccount(
-          next.accounts.find((a) => !a.name.startsWith("sender"))?.name ??
-            next.accounts[0]?.name,
-        );
-      }
-      if (!next.chains.includes(chain())) setChain(next.chains[0] ?? 0);
-    }
-  }
-
-  /** Resolves the currently selected deploy network entry from `setup()`. */
-  function selectedDeployNetwork() {
-    const s = setup();
-    if (s === undefined || !("networks" in s)) return undefined;
-    const chosen = deployNetwork();
-    if (chosen === "") return s.networks.find((n) => n.kind === "local") ?? s.networks[0];
-    return s.networks.find((n) => n.name === chosen);
-  }
-
-  function activeProjectName(): string {
-    const dev = network();
-    return dev !== undefined && "project" in dev ? (dev.project ?? "") : "";
-  }
-
-  function currentDeployTarget() {
-    return resolveDeployTarget(target(), selectedDeployNetwork(), deployNetwork(), publicNetworks());
-  }
-
-  async function clearActiveJournal(): Promise<void> {
-    const resolved = currentDeployTarget();
-    if (resolved.kind !== "remote") return;
-    const yes = await confirm({
-      title: "Clear deploy journal?",
-      description: `Removes the saved remote deploy journal for ${resolved.target.id}. Future deploys will re-probe the chain from scratch.`,
-      confirmLabel: "Clear journal",
-      cancelLabel: "Cancel",
-      tone: "danger",
-    });
-    if (!yes) return;
-    try {
-      await clearRemoteJournal(resolved.target, activeProjectName());
-      setReport(undefined);
-      toast.success(`Cleared deploy journal for ${resolved.target.id}`);
-    } catch (error) {
-      toast.error("Could not clear deploy journal", {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  /**
-   * Deploys the workspace's project to the chosen local or remote network.
-   * Local deploys run in the session worker; remote deploys run the sans-I/O
-   * Rust engine with IndexedDB journal persistence and browser wallet signing.
-   */
-  function deploy(): void {
-    if (!fs.exists("pact.toml")) {
-      void offerProject();
-      return;
-    }
-    layout?.showView("deploy");
-    setDeploying(true);
-    void (async () => {
-      try {
-        await session.call("setFiles", [filesOf(fs)]);
-        const resolved = currentDeployTarget();
-        let next: DeployReport;
-        if (resolved.kind === "remote") {
-          const pName = activeProjectName();
-          const planned = await remoteDeploy(
-            session,
-            activeWallet(),
-            resolved.networkName,
-            resolved.target,
-            pName,
-            true,
-            () => {},
-          );
-          setReport(planned);
-          if ("error" in planned) {
-            log("deploy", "error", planned.error);
-            return;
-          }
-          next = await remoteDeploy(
-            session,
-            activeWallet(),
-            resolved.networkName,
-            resolved.target,
-            pName,
-            false,
-            land,
-          );
-        } else {
-          // The plan first, so every step has its row before any lands.
-          const planned = await session.call("plan", [resolved.networkName]);
-          setReport(planned);
-          if ("error" in planned) {
-            log("deploy", "error", planned.error);
-            return;
-          }
-          next = await deployWith(session, devSigner, resolved.networkName, land);
-        }
-        setReport(next);
-        void collectDeployed(next);
-        if ("outcomes" in next) {
-          for (const o of next.outcomes) {
-            const sent = fromDeploy(o);
-            if (sent !== undefined) record(sent);
-            const level =
-              o.status === "failed"
-                ? "error"
-                : o.status === "refused"
-                  ? "warn"
-                  : "info";
-            log(
-              "deploy",
-              level,
-              `${o.step}, chain ${String(o.chain)}: ${outcomeLook(o).label}. ${o.detail}`,
-            );
-          }
-        } else {
-          log("deploy", "error", next.error);
-        }
-        clearRemoteCache();
-        surfaces.clear();
-        setNetworkVersion(networkVersion() + 1);
-        setLedger(ledger() + 1);
-        if (resolved.kind === "local") {
-          scheduleSaveChainState(true);
-        }
-        await syncCodegen();
-        setDeployVersion((n) => n + 1);
-        await refreshNetwork();
-      } catch (error) {
-        const why =
-          error instanceof SessionStopped ? error.message : String(error);
-        const text = `Stopped: ${why}.`;
-        setReport({ error: text });
-        log("deploy", "error", text);
-      } finally {
-        setDeploying(false);
-      }
-    })();
-  }
-
-  /** A step's progress on a chain, written into its row as it lands. */
-  function land(progress: StepProgress): void {
-    setReport((current) => {
-      if (current === undefined || !("outcomes" in current)) return current;
-      const outcomes = [...current.outcomes];
-      const i = outcomes.findIndex(
-        (o) => o.step === progress.step && o.chain === progress.chain,
-      );
-      const before = outcomes[i];
-      const next: DeployOutcome = {
-        step: progress.step,
-        chain: progress.chain,
-        status: progress.status,
-        action: before?.action ?? "",
-        detail: progress.detail ?? before?.detail ?? "",
-        gas: before?.gas ?? null,
-        "request-key":
-          progress["request-key"] ?? before?.["request-key"] ?? null,
-      };
-      if (i === -1) outcomes.push(next);
-      else outcomes[i] = next;
-      return { ...current, outcomes };
-    });
-  }
-
-  /** The modules the report's file steps hold, read from the workspace's files. */
-  async function collectDeployed(next: DeployReport): Promise<void> {
-    if (!("outcomes" in next)) return;
-    const files = new Set(
-      next.outcomes
-        .filter((o) => o.status === "done" || o.status === "skipped")
-        .map((o) => o.step)
-        .filter((step) => fs.exists(step) && isPact(step)),
-    );
-    const names: string[] = [];
-    for (const path of files) {
-      for (const m of await session.call("outline", [fs.read(path) ?? ""]))
-        names.push(m.name);
-    }
-    setDeployed(names);
-  }
-
-  /** Without a pact.toml there is nothing to deploy: offer `pact new`'s files. */
-  async function offerProject(): Promise<void> {
-    let made: string | undefined;
-    const answer = await confirm({
-      title: "Create a project?",
-      description:
-        "Deploy reads pact.toml, which this workspace does not have. The files pact new writes add one, with a module and its test.",
-      confirmLabel: "Create",
-      field: { kind: "text", label: "Project name", defaultValue: "app" },
-      action: async (name) => {
-        const files = await session.call("scaffold", [name.trim()]);
-        if ("error" in files) throw new Error(files.error);
-        for (const file of files)
-          if (!fs.exists(file.path)) fs.write(file.path, file.contents);
-        made = files.find((file) => file.path.endsWith(".pact"))?.path;
-      },
-    });
-    if (answer === null) return;
-    if (made !== undefined) show(made);
-    deploy();
-  }
-
-  /** A fresh script beside the open file, named so it does not clash. */
-  function newFile(): void {
-    let n = 1;
-    while (fs.exists(`untitled-${String(n)}.repl`)) n += 1;
-    const path = `untitled-${String(n)}.repl`;
-    fs.write(path, "");
-    show(path);
-  }
-
-  /** Profiles gas on the active `.repl` script via `pact/gasReport` and annotates lines inline. */
-  function profileGas(): void {
-    const path = entry();
-    if (path === undefined) {
-      toast("Nothing to profile", { description: "Open or add a .repl script first." });
-      return;
-    }
-    show(path);
-    const uri = uriOf(path);
-    void client
-      .request<{
-        ok: boolean;
-        passed: number;
-        failed: number;
-        error: string | null;
-        totalGas: number;
-        totalMilligas: number;
-        forms: { line: number; endLine: number; gas: number; milligas: number }[];
-      }>("pact/gasReport", { textDocument: { uri } })
-      .then((res) => {
-        const byLine = new Map<number, { gas: number; milligas: number }>();
-        for (const f of res.forms) {
-          const line = f.line + 1;
-          const prev = byLine.get(line) ?? { gas: 0, milligas: 0 };
-          byLine.set(line, { gas: prev.gas + f.gas, milligas: prev.milligas + f.milligas });
-        }
-        const annotations: MonacoInlineAnnotation[] = [...byLine.entries()]
-          .filter(([, v]) => v.gas > 0 || v.milligas > 0)
-          .map(([line, v]) => {
-            const label =
-              v.gas > 0
-                ? `${v.gas.toLocaleString("en-US")} gas`
-                : `${(v.milligas / 1000).toFixed(2)} gas`;
-            return {
-              line,
-              text: label,
-              hover: `Gas: **${label}** (${v.milligas.toLocaleString("en-US")} milligas)`,
-            };
-          });
-        setGasAnnotations((prev) => {
-          const next = new Map(prev);
-          next.set(path, annotations);
-          return next;
-        });
-        const summary = res.error
-          ? `Gas report (${path}): ${res.error}`
-          : `Gas report (${path}): ${res.totalGas.toLocaleString("en-US")} gas across ${String(res.forms.length)} forms (${String(res.passed)} passed, ${String(res.failed)} failed)`;
-        log("gas", res.ok ? "info" : "warn", summary);
-        toast(summary);
-      })
-      .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        log("gas", "error", msg);
-        toast("Gas report failed", { description: msg });
-      });
-  }
-
-  function showServerStatus(): void {
-    void client
-      .request<{
-        version: string;
-        files: number;
-        openFiles: number;
-        cachedAnalyses: number;
-        analysisRuns: number;
-      }>("pact/serverStatus", {})
-      .then((info) => {
-        const summary = `Pact LSP ${info.version}: ${String(info.files)} files (${String(info.openFiles)} open), ${String(info.cachedAnalyses)} cached analyses (${String(info.analysisRuns)} runs)`;
-        log("language server", "info", summary);
-        toast(summary);
-      })
-      .catch(() => {});
-  }
-
-  /** The deploy's own failure, as the planner places it, beside the language server's. */
-  const deployProblem = createMemo<Problem[]>(() => {
-    const current = report();
-    if (current === undefined || !("error" in current)) return [];
-    const at = located(current.error, new Set(fs.files()));
-    return [
-      {
-        id: "deploy",
-        severity: "error",
-        message: at?.message ?? current.error,
-        source: "deploy",
-        location:
-          at === undefined
-            ? { uri: uriOf("pact.toml"), line: 1 }
-            : { uri: uriOf(at.path), line: at.line, column: at.column },
-      },
-    ];
-  });
-
-  const languageProblems = workspaceProblems(client, { root: ROOT_URI });
-  const problems = createMemo<Problem[]>(() => [...deployProblem(), ...languageProblems()]);
-
-  const zkDiagnostics = createMemo<readonly Problem[]>(() =>
-    problems().filter(
-      (p) => p.code !== undefined && ZK_DIAGNOSTIC_CODES.has(p.code),
-    ),
-  );
-
-  const activePactFile = createMemo<string | undefined>(() => {
-    void revision();
-    const current = docs.active();
-    if (
-      current !== undefined &&
-      current.endsWith(".pact") &&
-      !chainDocs().has(current) &&
-      !pages().has(current)
-    ) {
-      return current;
-    }
-    return fs.files().find((path) => path.endsWith(".pact"));
-  });
-
-  const activePactSource = createMemo<string>(() => {
-    void revision();
-    const path = activePactFile();
-    return path === undefined ? "" : (fs.read(path) ?? "");
-  });
-
-  function goTo(location: SourceLocation): void {
-    const { uri, ...at } = location;
-    show(tabOf(uri), { at, focus: true });
-  }
-
-  function openMatch(location: SourceLocation): void {
-    const { uri, ...at } = location;
-    show(uri, { at, preview: true });
-  }
-
-  const accounts = () => {
-    const current = network();
-    return current !== undefined && "accounts" in current
-      ? current.accounts
-      : [];
-  };
-  /** Where the network comes from, for the status bar's words to a screen reader. */
-  const networkSource = () => {
-    const current = network();
-    return current !== undefined &&
-      "project" in current &&
-      current.project !== null
-      ? `the local network of ${current.project}`
-      : "the playground's own network";
-  };
-  const remoteTargetOf = (t: Target): RemoteTarget | undefined => {
-    if (t.kind === "local") return undefined;
-    if (t.kind === "public") {
-      return { id: t.id, chains: Array.from({ length: t.count }, (_, i) => i) };
-    }
-    return { id: t.id, url: t.url, chains: t.chains };
-  };
-
-  const chains = () => {
-    const t = target();
-    if (t.kind === "public") return Array.from({ length: t.count }, (_, i) => i);
-    if (t.kind === "custom") return [...t.chains];
-    const current = network();
-    return current !== undefined && "chains" in current ? current.chains : [];
-  };
-
-  function walletNetworkOf(t: Target, ch: number) {
-    if (t.kind === "local") {
-      return {
-        networkId: "development",
-        networkName: "development",
-        urls: [PREVIEW_ORIGIN],
-        chainId: ch,
-      };
-    }
-    if (t.kind === "public") {
-      const pub = publicNetworks().find((n) => n.id === t.id);
-      return {
-        networkId: t.id,
-        networkName: pub?.signable || t.id.includes("test") ? `Testnet (${t.id})` : `Mainnet (${t.id})`,
-        urls: [],
-        chainId: ch,
-      };
-    }
-    return {
-      networkId: t.id || "development",
-      networkName: t.id || t.url.replace(/^https?:\/\//, ""),
-      urls: [t.url],
-      chainId: ch,
-    };
-  }
-
-  function selectChain(nextChain: number): void {
-    setChain(nextChain);
-    for (const p of walletProviders) p.setNetwork(walletNetworkOf(target(), nextChain));
-  }
-
-  function selectAccount(nextAccount: string): void {
-    setAccount(nextAccount);
-    for (const p of walletProviders) p.setActiveAccount(nextAccount);
-  }
-
-  const activeNetworkId = (): string => {
-    const t = target();
-    return t.kind === "local" ? "development" : t.id;
-  };
-
-  const activeExternalSession = (): ExternalWalletSession | null => {
-    const ext = externalWallet();
-    if (ext === null) return null;
-    return ext.networkId === activeNetworkId() ? ext : null;
-  };
-
-  const activeWallet = (): Wallet => activeExternalSession()?.wallet ?? devSigner;
-
-  async function connectExternal(id: ExternalWalletId): Promise<void> {
-    const netId = activeNetworkId();
-    const prev = untrack(externalWallet);
-    if (prev !== null) {
-      await prev.wallet.disconnect().catch(() => {});
-    }
-    const ext = await connectExternalWallet(id, netId);
-    setExternalWallet(ext);
-    syncSignerKeys(untrack(walletKeys), ext);
-    const firstAcc = ext.accounts[0];
-    if (firstAcc !== undefined) {
-      selectAccount(firstAcc.label ?? firstAcc.accountName);
-    }
-    setLedger((n) => n + 1);
-    toast.success(`Connected ${ext.name} on ${netId}`);
-  }
-
-  async function disconnectExternal(): Promise<void> {
-    const prev = untrack(externalWallet);
-    if (prev !== null) {
-      await prev.wallet.disconnect().catch(() => {});
-    }
-    setExternalWallet(null);
-    syncSignerKeys(untrack(walletKeys), null);
-    setLedger((n) => n + 1);
-    toast("Disconnected external wallet");
-  }
-
-  function selectTarget(next: Target, opts?: { syncDeploy?: boolean }): void {
-    setTarget(next);
-    if (next.kind === "custom") {
-      rememberCustomNode(next);
-    }
-    clearRemoteCache();
-    surfaces.clear();
-    const nextNetId = next.kind === "local" ? "development" : next.id;
-    // Clear external wallet session if it belonged to a different network.
-    const prevExt = untrack(externalWallet);
-    if (prevExt !== null && prevExt.networkId !== nextNetId) {
-      void prevExt.wallet.disconnect().catch(() => {});
-      setExternalWallet(null);
-      syncSignerKeys(untrack(walletKeys), null);
-    }
-    if (next.kind !== "custom" || next.indexer === undefined) {
-      setIndexedTxs([]);
-    }
-    // Clear previous network's deploy report, deployed modules, and REPL module list.
-    setReport(undefined);
-    setDeployed([]);
-    setReplModules([]);
-    docs.close([...chainDocs().keys(), ...pages().keys()]);
-    for (const uri of served) {
-      client.notify("textDocument/didClose", { textDocument: { uri } });
-    }
-    served.clear();
-    const nextChains =
-      next.kind === "public"
-        ? Array.from({ length: next.count }, (_, i) => i)
-        : next.kind === "custom"
-          ? [...next.chains]
-          : (() => {
-              const current = network();
-              return current !== undefined && "chains" in current ? current.chains : [0];
-            })();
-    const nextChain = nextChains.includes(chain()) ? chain() : (nextChains[0] ?? 0);
-    if (nextChain !== chain()) setChain(nextChain);
-    if (opts?.syncDeploy !== false) {
-      const s = setup();
-      if (s !== undefined && "networks" in s) {
-        if (next.kind === "local") {
-          const localNet = s.networks.find((n) => n.kind === "local");
-          if (localNet) setDeployNetwork(localNet.name);
-        } else {
-          const matched = s.networks.find(
-            (n) =>
-              n.kind === "remote" &&
-              (n.networkId === next.id || n.name === next.id),
-          );
-          if (matched) setDeployNetwork(matched.name);
-        }
-      }
-    }
-    setNetworkVersion(networkVersion() + 1);
-    setLedger(ledger() + 1);
-    for (const p of walletProviders) p.setNetwork(walletNetworkOf(next, nextChain));
-  }
-
-  function selectDeployNetwork(name: string): void {
-    setDeployNetwork(name);
-    const s = setup();
-    if (s === undefined || !("networks" in s)) return;
-    const entryNet = s.networks.find((n) => n.name === name);
-    if (!entryNet) return;
-    if (entryNet.kind === "local") {
-      if (target().kind !== "local") selectTarget({ kind: "local" }, { syncDeploy: false });
-      return;
-    }
-    const pub = publicNetworks().find((p) => p.id === entryNet.networkId);
-    if (pub) {
-      const cur = target();
-      if (cur.kind !== "public" || cur.id !== pub.id) {
-        selectTarget({ kind: "public", id: pub.id, count: pub.count }, { syncDeploy: false });
-      }
-    } else if (entryNet.url) {
-      const cur = target();
-      if (cur.kind !== "custom" || cur.url !== entryNet.url) {
-        selectTarget(
-          { kind: "custom", url: entryNet.url, id: entryNet.networkId, chains: entryNet.chains },
-          { syncDeploy: false },
-        );
-      }
-    }
-  }
-
-  useCommands(() => [
-    {
-      heading: "File",
-      actions: [
-        {
-          label: "New project / template",
-          onSelect: () => {
-            setProjectsTab("new");
-            setProjectsOpen(true);
-          },
-        },
-        {
-          label: "Saved projects",
-          onSelect: () => {
-            setProjectsTab("saved");
-            setProjectsOpen(true);
-          },
-        },
-        {
-          label: "Import project (.zip / folder)",
-          onSelect: () => {
-            setProjectsTab("transfer");
-            setProjectsOpen(true);
-          },
-        },
-        {
-          label: "Export project (.zip)",
-          onSelect: () => {
-            exportProjectZip(projectName(), filesOf(fs));
-            toast.success(`Exported ${projectName()}.zip`);
-          },
-        },
-        {
-          label: "Save project in browser",
-          keys: "mod+s",
-          onSelect: () => {
-            void saveCurrentProject().then(() => toast.success(`Saved "${projectName()}"`));
-          },
-        },
-        { label: "New file", keys: "mod+alt+n", onSelect: newFile },
-        { label: "Open example", onSelect: () => void chooseExample() },
-        { label: "Open module", keys: "mod+alt+o", onSelect: chooseModule },
-        {
-          label: "Share workspace",
-          keys: "mod+shift+s",
-          onSelect: () => setSharing(true),
-        },
-      ],
-    },
-    {
-      heading: "Run",
-      actions: [
-        { label: "Run script", keys: "mod+enter", onSelect: run },
-        { label: "Profile gas (inline)", keys: "mod+shift+g", onSelect: profileGas },
-        {
-          label: "Clear gas annotations",
-          onSelect: () => setGasAnnotations(new Map()),
-        },
-        {
-          label: "Run all tests",
-          keys: "mod+shift+t",
-          onSelect: () => runTests(scripts()),
-        },
-        { label: "Deploy project", keys: "mod+alt+d", onSelect: deploy },
-        { label: "Choose network", onSelect: () => void chooseNetwork() },
-        { label: "Choose chain", onSelect: () => void chooseChain() },
-        { label: "Choose account", onSelect: () => void chooseAccount() },
-        { label: "Preview deploy plan", onSelect: previewPlan },
-        { label: "Reset network", onSelect: () => void resetNetwork() },
-      ],
-    },
-    {
-      heading: "View",
-      actions: [
-        ...settings.commands(),
-        {
-          label: "Focus REPL",
-          keys: "mod+`",
-          onSelect: () => {
-            layout?.showPanel("repl");
-            repl?.focus();
-          },
-        },
-      ],
-    },
-    {
-      heading: "Editor",
-      actions: [{ label: "Language server status", onSelect: showServerStatus }],
-    },
-  ]);
-
-  function networkChoices(): NetworkChoices {
-    return {
-      target: target(),
-      chains: chains(),
-      chain: chain(),
-      localChainCount: localChainCount(),
-      localSource: networkSource(),
-      publicNetworks: publicNetworks(),
-      customNodes: customNodes(),
-    };
-  }
-
-  async function chooseNetwork(): Promise<void> {
-    const id = await quickPick({
-      title: "Choose network",
-      placeholder: "Choose where to read and call",
-      value: targetId(target()),
-      groups: [
-        ...networkGroups(networkChoices()),
-        { id: "more", label: "Custom", options: [{ id: "custom-node", label: "A node by its URL…" }] },
-      ],
-    });
-    if (id === "custom-node") void chooseCustom();
-    else if (id !== undefined) {
-      const next = targetOf(id, networkChoices());
-      if (next !== undefined) selectTarget(next);
-    }
-  }
-
-  async function chooseChain(): Promise<void> {
-    const id = await quickPick({
-      title: "Choose chain",
-      value: `chain:${String(chain())}`,
-      groups: [chainGroup(chains(), "list")],
-    });
-    if (id !== undefined) selectChain(Number(id.slice("chain:".length)));
-  }
-
-  async function chooseAccount(): Promise<void> {
-    const name = await quickPick({
-      title: "Choose account",
-      value: account(),
-      groups: [
-        {
-          id: "accounts",
-          label: "Accounts",
-          options: accounts().map((a) => ({ id: a.name, label: a.name, description: a.account })),
-        },
-      ],
-    });
-    if (name !== undefined) selectAccount(name);
-  }
-
-  async function chooseExample(): Promise<void> {
-    const id = await quickPick({
-      title: "Open example",
-      value: example(),
-      groups: [
-        {
-          id: "examples",
-          label: "Examples",
-          options: EXAMPLES.map((e) => ({ id: e.id, label: e.title, description: e.description })),
-        },
-      ],
-    });
-    if (id !== undefined) openExample(id);
-  }
-
-  /** A node of the reader's own, by its service URL. */
-  async function chooseCustom(): Promise<void> {
-    const url = await confirm({
-      title: "A node by its URL",
-      description: "Its network id and chains come from the node's /info.",
-      confirmLabel: "Use this node",
-      field: {
-        kind: "text",
-        label: "Service URL",
-        placeholder: "https://node.example.com",
-        defaultValue:
-          target().kind === "custom" ? (target() as { url: string }).url : "",
-      },
-    });
-    const given = url?.value.trim() ?? "";
-    if (given === "") return;
-    try {
-      const info = await discoverNode(given);
-      selectTarget({
-        kind: "custom",
-        url: info.url,
-        id: info.id,
-        chains: info.chains,
-        ...(info.indexer !== undefined ? { indexer: info.indexer } : {}),
-      });
-      const indexerNote = info.indexer
-        ? ` · GraphQL indexer${info.indexer.blockHeight !== undefined ? ` (block #${String(info.indexer.blockHeight)})` : ""}`
-        : "";
-      toast(`Connected to ${info.id}`, {
-        description: `${String(info.chains.length)} chains at ${info.url}${indexerNote}`,
-      });
-    } catch (error) {
-      const why = error instanceof Error ? error.message : String(error);
-      log("network", "error", why);
-      toast("Could not reach node", { description: why });
-    }
-  }
-
-  /** The target in words, for the status bar. */
-  function targetText(): string {
-    const t = target();
-    if (t.kind === "local")
-      return `development · ${String(chains().length)} chains`;
-    if (t.kind === "public") return `${t.id} · ${String(t.count)} chains`;
-    return `${t.id} · ${t.url.replace(/^https?:\/\//, "")}`;
-  }
-
-  function listModulesOn(at: number) {
-    const rt = remoteTargetOf(untrack(target));
-    return rt === undefined ? session.call("modules", [at]) : remoteModules(rt, at);
-  }
-
-  function describeModuleOn(at: number, name: string) {
-    const rt = remoteTargetOf(untrack(target));
-    return rt === undefined ? session.call("describe", [at, name]) : remoteDescribe(rt, at, name);
-  }
-
-  /** Lists the chain's modules in a picker. */
-  function chooseModule(): void {
-    void (async () => {
-      const found = await listModulesOn(chain());
-      if ("error" in found) {
-        log("network", "error", found.error);
-        toast("No modules", { description: found.error });
-        return;
-      }
-      const name = await quickPick({
-        title: "Open module",
-        placeholder: `Open a module on chain ${String(chain())}`,
-        groups: [
-          {
-            id: "modules",
-            label: `Modules on chain ${String(chain())}`,
-            options: found.modules.map((one) => ({ id: one, label: one })),
-          },
-        ],
-      });
-      if (name !== undefined) openPage(chain(), name);
-    })();
-  }
-
-  /** Opens `name`'s code on `at` as the chain holds it, at `line` (zero-based) when given. */
-  function openSource(at: number, name: string, line?: number): void {
-    const id = chainTab(at, name);
-    // The client selects the line once the tab's editor is up.
-    const reveal = (): void => {
-      docs.open(id);
-      if (line === undefined) return;
-      const at0 = { line: Math.max(0, line), character: 0 };
-      client.navigate(chainUri(at, name), { start: at0, end: at0 });
-    };
-    if (chainDocs().has(id)) {
-      reveal();
-      return;
-    }
-    void (async () => {
-      const found = await describeModuleOn(at, name);
-      if (!("code" in found)) {
-        const why =
-          "error" in found
-            ? found.error
-            : `chain ${String(at)} has no module ${name}`;
-        log("network", "error", why);
-        toast(`Cannot open ${name}`, { description: why });
-        return;
-      }
-      setChainDocs(
-        new Map([...chainDocs(), [id, { chain: at, name, code: found.code }]]),
-      );
-      serveModule(at, name, found.code);
-      reveal();
-      await serveDependencies(at, name);
-    })();
-  }
-
-  /** Opens the page of `name` on `at`, at `focus`'s section when one is named. */
-  function openPage(at: number, name: string, focus?: string, how?: OpenOptions): void {
-    const id = `page:${String(at)}/${name}`;
-    const focusAt = (pages().get(id)?.focusAt ?? 0) + 1;
-    setPages(new Map([...pages(), [id, { chain: at, name, focus, focusAt }]]));
-    docs.open(id, how);
-    void serve(at, name);
-  }
-
-  function record(t: TransactionData): void {
-    const scoped = t.networkId !== undefined ? t : { ...t, networkId: activeNetworkScope(untrack(target)) };
-    runs.record(asRun(scoped, (key) => explorerTxUrl(activeExplorerUrl(), key)));
-  }
-
-  /**
-   * Everyone a call can name as a signer: the development accounts, and the
-   * wallet's own keys open now, as `k:` accounts (their secrets stay in the
-   * wallet).
-   */
-  function signers(): DevAccount[] {
-    const ext = activeExternalSession();
-    const extAccounts: DevAccount[] =
-      ext !== null
-        ? ext.accounts.map((a) => ({
-            name: a.label ?? a.accountName,
-            account: a.accountName,
-            public: a.publicKeys[0] ?? "",
-            secret: "",
-          }))
-        : [];
-    const ownAccounts: DevAccount[] =
-      activeNetworkId() === "mainnet01"
-        ? []
-        : walletKeys().map((k) => ({
-            name: k.name,
-            account: `k:${k.public}`,
-            public: k.public,
-            secret: "",
-          }));
-    const devList = isDevTarget() ? accounts() : [];
-    const seen = new Set<string>();
-    const combined: DevAccount[] = [];
-    for (const a of [...extAccounts, ...ownAccounts, ...devList]) {
-      if (seen.has(a.account)) continue;
-      seen.add(a.account);
-      combined.push(a);
-    }
-    return combined;
-  }
-
-  /** Each account's coin balance on each chain of the active network, fetched in parallel. */
-  async function balancesOf(
-    names: readonly string[],
-  ): Promise<ReadonlyMap<string, (string | null)[]>> {
-    const targetChains = untrack(chains);
-    const out = new Map<string, (string | null)[]>(names.map((n) => [n, []]));
-    if (names.length === 0 || targetChains.length === 0) return out;
-    const list = names.map((n) => literal(n)).join(" ");
-    const code = `(map (lambda (a) (try "" (format "{}" [(coin.get-balance a)]))) [${list}])`;
-    const perChain = await Promise.all(
-      targetChains.map(async (at) => {
-        try {
-          const read = await readOn(at, code);
-          return "result" in read &&
-            (read.result as { status?: string }).status === "success"
-            ? ((read.result as { data?: string[] }).data ?? [])
-            : [];
-        } catch {
-          return [];
-        }
-      }),
-    );
-    for (const values of perChain) {
-      names.forEach((n, i) =>
-        out
-          .get(n)
-          ?.push(
-            values[i] === "" || values[i] === undefined
-              ? null
-              : (values[i] ?? null),
-          ),
-      );
-    }
-    return out;
-  }
-
-  /** Reads a single account's KDA balance on `at` (`null` if absent on that chain). */
-  async function readSingleBalance(acct: string, at: number): Promise<string | null> {
-    const read = await readOn(
-      at,
-      `(try "" (format "{}" [(coin.get-balance ${literal(acct)})]))`,
-    );
-    const raw =
-      "result" in read &&
-      (read.result as { status?: string }).status === "success"
-        ? (read.result as { data?: unknown }).data
-        : "";
-    return typeof raw === "string" && raw.length > 0 ? raw : null;
-  }
-
-  /** A call of a module's function, recorded in the Transactions panel. */
-  async function callOn(
-    request: CallRequest,
-  ): Promise<{ answer: CallAnswer; recorded: TransactionData }> {
-    const rt = remoteTargetOf(untrack(target));
-    const answer =
-      rt !== undefined
-        ? await remoteCall(session, activeWallet(), rt, request)
-        : request.mode === "send"
-          ? await sendCall(session, devSigner, request)
-          : await session.call("call", [request]);
-    const recorded = fromCall(request, answer);
-    record(recorded);
-    if (request.mode === "send") {
-      setLedger(untrack(ledger) + 1);
-      if (rt === undefined) scheduleSaveChainState();
-    }
-    return { answer, recorded };
-  }
-
-  /** Funds any account from the active network's faucet (in-browser devnet, custom devnet, or testnet06). */
-  async function fundAny(req: FaucetRequest): Promise<FundOutcome> {
-    const rt = remoteTargetOf(untrack(target));
-    if (rt !== undefined) {
-      const dev = untrack(network);
-      const operator = isDevTarget() && dev !== undefined && "accounts" in dev ? signWithHeld(dev.accounts) : undefined;
-      const out = await remoteFund(rt, req.account, req.keys, req.chain, req.amount, req.pred, operator);
-      record({
-        id: `faucet-${String(Date.now())}-${String(req.chain)}`,
-        time: Date.now(),
-        chain: req.chain,
-        kind: "send",
-        request: null,
-        code: `(faucet.fund ${literal(req.account)} ${req.amount})`,
-        sent: null,
-        data: null,
-        requestKey: out.reqKey,
-        ok: true,
-        gas: out.gas,
-        blockHeight: null,
-        value: `Funded ${req.amount} KDA`,
-        inspected: null,
-        error: null,
-        events: [],
-      });
-      setLedger(untrack(ledger) + 1);
-      return out;
-    }
-    const pubKey =
-      req.keys[0] ??
-      (req.account.startsWith("k:") && req.account.length === 66 ? req.account.slice(2) : "");
-    const answer = await session.call("fund", [req.chain, req.account, pubKey, req.amount]);
-    setLedger(untrack(ledger) + 1);
-    if ("error" in answer) throw new Error(answer.error);
-    if (answer.shown.error !== null) throw new Error(answer.shown.error);
-    record({
-      id: `faucet-${String(Date.now())}-${String(req.chain)}`,
-      time: Date.now(),
-      chain: req.chain,
-      kind: "send",
-      request: null,
-      code: `(faucet.fund ${literal(req.account)} ${req.amount})`,
-      sent: null,
-      data: null,
-      requestKey: answer.shown.requestKey,
-      ok: true,
-      gas: answer.shown.gas,
-      blockHeight: answer.shown.blockHeight,
-      value: answer.shown.value,
-      inspected: answer.shown.inspected,
-      error: null,
-      events: answer.shown.events,
-    });
-    scheduleSaveChainState();
-    return { reqKey: answer.shown.requestKey, gas: answer.shown.gas };
-  }
-
-  /** Funds an account with the default 20 KDA from the active faucet. */
-  async function fundFromFaucet(
-    account: string,
-    key: string,
-    at: number,
-  ): Promise<void> {
-    await fundAny({
-      account,
-      keys: key ? [key] : [],
-      pred: "keys-all",
-      chain: at,
-      amount: FUND_AMOUNT,
-    });
-  }
-
-  function showTransaction(id: string): void {
-    setTransaction(id);
-    layout?.showPanel("transactions");
-  }
-
-  /** Opens a recorded call's function with its form filled as it was. */
-  function rerun(t: Transaction): void {
-    const request = t.request;
-    if (request === null) return;
-    const id = `page:${String(request.chain)}/${request.module}`;
-    const page = pages().get(id);
-    setPages(
-      new Map([
-        ...pages(),
-        [
-          id,
-          {
-            chain: request.chain,
-            name: request.module,
-            focus: page?.focus,
-            focusAt: page?.focusAt ?? 0,
-            rerun: { request, at: Date.now() },
-          },
-        ],
-      ]),
-    );
-    docs.open(id);
-    void serve(request.chain, request.module);
-  }
-
-  /** Registers `name`'s code on `at` with the language server once, with what it depends on. */
-  async function serve(at: number, name: string): Promise<void> {
-    if (served.has(chainUri(at, name))) return;
-    const found = await describeModuleOn(at, name);
-    if (!("code" in found)) return;
-    serveModule(at, name, found.code);
-    await serveDependencies(at, name);
-  }
-
-  /** A module's surface on `at`, read once per network change. */
-  async function surfaceOf(
-    at: number,
-    name: string,
-  ): Promise<Described | undefined> {
-    const key = `${String(untrack(networkVersion))}/${String(at)}/${name}`;
-    const held = surfaces.get(key);
-    if (held !== undefined) return held;
-    const rt = remoteTargetOf(untrack(target));
-    const found =
-      rt === undefined
-        ? await session.call("surface", [at, name])
-        : await remoteSurface(session, rt, at, name);
-    if ("error" in found) return undefined;
-    surfaces.set(key, found);
-    return found;
-  }
-
-  async function moduleCode(
-    at: number,
-    name: string,
-  ): Promise<{ hash: string; code: string } | undefined> {
-    const found = await describeModuleOn(at, name);
-    return "code" in found ? found : undefined;
-  }
-
-  /** A read through `/local` on `at`, as the page composes it. */
-  function readOn(at: number, code: string): Promise<ChainResult> {
-    const rt = remoteTargetOf(untrack(target));
-    if (rt !== undefined) return remoteRead(rt, at, code);
-    const request = JSON.stringify({
-      code,
-      publicMeta: { chainId: String(at), gasLimit: 150_000 },
-    });
-    return session.call("local", [request, false]);
-  }
-
-  /** The workspace file whose outline defines `name`. */
-  async function workspaceCopy(
-    name: string,
-  ): Promise<WorkspaceCopy | undefined> {
-    for (const path of fs.files().filter((p) => p.endsWith(".pact"))) {
-      const text = fs.read(path) ?? "";
-      const modules = await session.call("outline", [text]);
-      if (modules.some((m) => m.name === name)) return { path, text };
-    }
-    return undefined;
-  }
-
-  async function plannedFor(
-    path: string,
-    at: number,
-  ): Promise<DeployOutcome | undefined> {
-    if (!fs.exists("pact.toml")) return undefined;
-    await session.call("setFiles", [filesOf(fs)]);
-    const report = await session.call("plan", [deployNetwork()]);
-    if ("error" in report) return undefined;
-    return report.outcomes.find((o) => o.step === path && o.chain === at);
-  }
-
-  /**
-   * Registers a deployed module's code with the language server: read-only,
-   * and read in the namespace the chain installed it in.
-   */
-  function serveModule(at: number, name: string, code: string): void {
-    const uri = chainUri(at, name);
-    served.add(uri);
-    const cut = name.lastIndexOf(".");
-    client.notify("pact/openModule", {
-      textDocument: { uri, languageId: "pact", version: 1, text: code },
-      namespace: cut === -1 ? null : name.slice(0, cut),
-    });
-  }
-
-  /** Hands the language server the modules `name` implements and uses, as the chain holds them. */
-  async function serveDependencies(at: number, name: string): Promise<void> {
-    const surface = await surfaceOf(at, name);
-    if (surface === undefined) return;
-    for (const dep of [...surface.implements, ...surface.uses]) {
-      if (served.has(chainUri(at, dep))) continue;
-      const found = await describeModuleOn(at, dep);
-      if (!("code" in found)) continue;
-      serveModule(at, dep, found.code);
-      await serveDependencies(at, dep);
-    }
-  }
-
-  /** Starts the in-browser network over, after asking. */
-  async function resetNetwork(): Promise<void> {
-    const sure = await confirm({
-      title: "Reset the network?",
-      description:
-        "Every chain starts again from genesis: deployed modules, accounts funded since and transactions are gone.",
-      confirmLabel: "Reset",
-      tone: "danger",
-    });
-    if (!sure) return;
-    clearTimeout(chainSaveTimer);
-    await clearChainState(currentChainKey());
-    await session.call("resetNetwork", []);
-    setReport(undefined);
-    setDeployed([]);
-    surfaces.clear();
-    runs.clear();
-    setTransaction(undefined);
-    docs.close([...chainDocs().keys(), ...pages().keys()]);
-    for (const uri of served) {
-      client.notify("textDocument/didClose", { textDocument: { uri } });
-    }
-    served.clear();
-    log("network", "info", "The network started again from genesis.");
-    setNetworkVersion(networkVersion() + 1);
-    setLedger(ledger() + 1);
-    await refreshNetwork();
-  }
-
-  /** The deploy's dry run: what each step would do, with nothing sent. */
-  function previewPlan(): void {
-    if (!fs.exists("pact.toml")) {
-      void offerProject();
-      return;
-    }
-    layout?.showView("deploy");
-    setDeploying(true);
-    void (async () => {
-      try {
-        await session.call("setFiles", [filesOf(fs)]);
-        const resolved = currentDeployTarget();
-        const next: DeployReport =
-          resolved.kind === "remote"
-            ? await remoteDeploy(
-                session,
-                activeWallet(),
-                resolved.networkName,
-                resolved.target,
-                activeProjectName(),
-                true,
-                () => {},
-              )
-            : await session.call("plan", [resolved.networkName]);
-        setReport(next);
-        if ("error" in next) log("plan", "error", next.error);
-        else {
-          for (const o of next.outcomes) {
-            log(
-              "plan",
-              "info",
-              `${o.step}, chain ${String(o.chain)}: ${outcomeLook(o).label}. ${o.detail}`,
-            );
-          }
-        }
-      } finally {
-        setDeploying(false);
-      }
-    })();
-  }
-
-  /** The language server URI for a tab's document, where it has one. */
-  function tabUri(id: string): string {
-    const doc = chainDocs().get(id);
-    return doc === undefined ? uriOf(id) : chainUri(doc.chain, doc.name);
-  }
-
-  const exampleTitle = () =>
-    EXAMPLES.find((e) => e.id === example())?.title ?? "Examples";
-
-  const localChainCount = () => {
-    const current = network();
-    return current !== undefined && "chains" in current ? current.chains.length : 2;
-  };
-
-  const shortNetworkLabel = () => {
-    const t = target();
-    if (t.kind === "local") return "development";
-    if (t.kind === "public") return t.id;
-    return t.id || t.url.replace(/^https?:\/\//, "");
-  };
-
-  const isDevTarget = () => {
-    const t = target();
-    return t.kind === "local" || (t.kind === "custom" && t.id === "development");
-  };
-
-  const activeIndexer = (): IndexerInfo | undefined => {
-    const t = target();
-    return t.kind === "custom" ? t.indexer : undefined;
-  };
-
-  const activeExplorerUrl = (): string | undefined => {
-    const t = target();
-    return explorerUrlFor({
-      kind: t.kind,
-      url: t.kind === "custom" ? t.url : undefined,
-      indexer: t.kind === "custom" ? t.indexer : undefined,
-    });
-  };
-
-  let idxReqSeq = 0;
-  async function refreshIndexedTransactions(): Promise<void> {
-    const t = untrack(target);
-    if (t.kind !== "custom" || t.indexer === undefined) {
-      setIndexedTxs([]);
-      return;
-    }
-    const seq = ++idxReqSeq;
-    setIndexerLoading(true);
-    try {
-      const [txs, info] = await Promise.all([
-        fetchIndexedTransactions(t.indexer.graphqlUrl, 60),
-        probeIndexer(t.url),
-      ]);
-      if (seq !== idxReqSeq) return;
-      setIndexedTxs(txs);
-      if (info !== undefined && untrack(target).kind === "custom") {
-        const cur = untrack(target) as Extract<Target, { kind: "custom" }>;
-        if (
-          cur.url === t.url &&
-          (cur.indexer?.blockHeight !== info.blockHeight ||
-            cur.indexer?.transactionCount !== info.transactionCount)
-        ) {
-          setTarget({ ...cur, indexer: info });
-        }
-      }
-    } catch {
-      // Ignore transient indexer errors while node is mining.
-    } finally {
-      if (seq === idxReqSeq) setIndexerLoading(false);
-    }
-  }
-
-  createEffect(
-    () => {
-      const t = target();
-      const idxUrl = t.kind === "custom" ? t.indexer?.graphqlUrl : undefined;
-      return [idxUrl, ledger(), networkVersion()] as const;
-    },
-    ([idxUrl]) => {
-      if (!idxUrl) {
-        setIndexedTxs([]);
-        return;
-      }
-      void refreshIndexedTransactions();
-    },
-  );
-
-  const visibleTransactions = (): readonly Transaction[] => {
-    const scope = activeNetworkScope(target());
-    const local = runs.entries().filter((t) =>
-      t.networkId !== undefined ? t.networkId === scope : scope === "local",
-    );
-    const indexed = indexedTxs().map((t) => asRun(t, (key) => explorerTxUrl(activeExplorerUrl(), key)));
-    if (indexed.length === 0) return local;
-    const byKey = new Map<string, Transaction>();
-    for (const t of indexed) {
-      if (t.requestKey) byKey.set(t.requestKey, t);
-    }
-    const merged: Transaction[] = [...indexed];
-    for (const t of local) {
-      if (t.requestKey && byKey.has(t.requestKey)) continue;
-      merged.push(t);
-    }
-    merged.sort((a, b) => a.time - b.time);
-    return merged;
-  };
-
-  const faucetFn = () =>
-    isDevTarget() ||
-    (target().kind === "public" && (target() as { id: string }).id === "testnet06")
-      ? fundFromFaucet
-      : undefined;
-
-  const views: readonly WorkbenchView[] = [
-    {
-      id: "explorer",
-      label: "Explorer",
-      icon: <Files />,
-      keys: "mod+shift+e",
-      content: () => (
-        <FileExplorer
-          fs={fs}
-          title="Explorer"
-          icon={fileIcon}
-          activePath={docs.active()}
-          onOpen={show}
-        />
+    })),
+    validateName: (name) =>
+      /^[A-Za-z][A-Za-z0-9_-]*$/.test(name)
+        ? undefined
+        : "Start with a letter, then letters, digits, - or _, as pact new asks.",
+    repl: {
+      label: "Pact REPL",
+      prompt: "pact>",
+      placeholder: "Pact code, or :help for the commands",
+      hint: "Tab completes · Enter runs",
+      isComplete: isPactComplete,
+      closePairs: PACT_PAIRS,
+      commands: () => pact.replCommands,
+      complete: (text, caret, explicit) => pact.consoleCompletion(text, caret, explicit),
+      starters: () => [...PACT_STARTERS, ...(pact.entry() === undefined ? [] : [`:load ${pact.entry() ?? ""}`])],
+      context: () => `${pact.targetText()} · chain ${String(pact.chain())} · ${String(pact.replModules().length)} modules`,
+      evaluate: (code, signal) => pact.evaluate(code, signal),
+      actions: () => (
+        <>
+          <IconButton
+            label={pact.entry() ? `Load ${pact.entry() ?? ""}` : "Load workspace script"}
+            size="sm"
+            tooltipSide="bottom"
+            isDisabled={pact.entry() === undefined}
+            onPress={() => {
+              const file = pact.entry();
+              if (file) playground.repl()?.run(`:load ${file}`);
+            }}
+          >
+            <Play />
+          </IconButton>
+          <IconButton
+            label="Reset REPL session"
+            size="sm"
+            tooltipSide="bottom"
+            onPress={() => playground.repl()?.run(":reset")}
+          >
+            <RotateCw />
+          </IconButton>
+        </>
       ),
     },
+    tests: [
+      {
+        matches: (path) => path.endsWith(".repl"),
+        discover: (path, source) => pact.replTests.discover(path, source),
+        run: (path, run) => pact.replTests.run(path, run),
+      },
+    ],
+    preview: {
+      origin: PREVIEW_ORIGIN,
+      present: (files) => appEntryOf(files.files()) !== undefined,
+      adapter: pactPreviewAdapter({
+        network: () => pact.previewHost.network(),
+        wallet: () => pact.previewHost.wallet(),
+        node: () => pact.previewHost.node(),
+        onSent: () => pact.previewHost.onSent(),
+        onDeployed: (listener) => pact.previewHost.onDeployed(listener),
+        deployed: () => pact.previewHost.deployed(),
+        walletProvider: (session) => pact.previewHost.walletProvider(session),
+      }),
+      npm: async () => ({ packages: await pactToolboxPackages() }),
+      // The development keys sign for the tests, never for the preview's own pages.
+      testServices: {
+        [TEST_ACCOUNTS]: () =>
+          pact.accounts().map((one) => ({
+            name: one.name,
+            account: one.account,
+            publicKey: one.public,
+            secretKey: one.secret,
+          })),
+      },
+    },
+    settings,
+    onOpen: (project) => pact.opened(project),
+  });
+  pact = pactDomain(playground, settings);
+  const { fs } = playground;
+  const client = playground.client as MonacoLanguageClient;
+
+  const views: readonly WorkbenchView[] = [
     {
       id: "modules",
       label: "Modules",
@@ -3114,68 +211,17 @@ function Playground() {
       keys: "mod+shift+m",
       content: () => (
         <ModulesView
-          chains={chains()}
-          chain={chain()}
-          version={networkVersion()}
+          chains={pact.chains()}
+          chain={pact.chain()}
+          version={pact.networkVersion()}
           modules={async (at) => {
-            const found = await listModulesOn(at);
+            const found = await pact.listModulesOn(at);
             if ("error" in found) throw new Error(found.error);
             return found.modules;
           }}
-          surface={surfaceOf}
-          onOpen={openPage}
+          surface={pact.surfaceOf}
+          onOpen={pact.openPage}
         />
-      ),
-    },
-    {
-      id: "search",
-      label: "Search",
-      icon: <Search />,
-      keys: "mod+shift+f",
-      content: () => (
-        <WorkspaceSearch fs={fs} onOpen={openMatch} />
-      ),
-    },
-    {
-      id: "tests",
-      label: "Tests",
-      icon: <FlaskConical />,
-      content: () => (
-        <Pane title="Tests">
-          <TestResults
-            flush
-            tests={tests()}
-            running={running()}
-            onRun={runTestById}
-            onRunAll={() => runTests(scripts())}
-            onRerunFailed={(ids) =>
-              runTests([...new Set(ids.map(fileOfTest))])
-            }
-            onStop={() => {
-              session.stop();
-              setRunning(false);
-              setTests((prev) =>
-                prev.map((node) => ({
-                  ...node,
-                  status: node.status === "running" || node.status === "queued" ? "skipped" : node.status,
-                  children: node.children?.map((c) => ({
-                    ...c,
-                    status: c.status === "running" || c.status === "queued" ? "skipped" : c.status,
-                  })),
-                })),
-              );
-            }}
-            onSelect={goTo}
-            empty={
-              <EmptyState
-                placement="section"
-                icon={<FlaskConical />}
-                heading="No test suites found"
-                description="Add a .repl script or .test.ts file and click Run all to run them in the browser."
-              />
-            }
-          />
-        </Pane>
       ),
     },
     {
@@ -3185,23 +231,23 @@ function Playground() {
       keys: "mod+shift+d",
       content: () => (
         <DeployView
-          report={report()}
-          network={network()}
+          report={pact.report()}
+          network={pact.network()}
           files={new Set(fs.files())}
-          running={deploying()}
-          onDeploy={deploy}
-          onPlan={previewPlan}
-          setup={setup()}
-          chosenNetwork={deployNetwork()}
-          onNetwork={selectDeployNetwork}
-          deployed={deployed()}
-          onOpenModule={(name) => openPage(chain(), name)}
-          onSelect={goTo}
-          onShowProblems={() => layout?.showPanel("problems")}
-          activeTargetLabel={targetText()}
+          running={pact.deploying()}
+          onDeploy={pact.deploy}
+          onPlan={pact.previewPlan}
+          setup={pact.setup()}
+          chosenNetwork={pact.deployNetwork()}
+          onNetwork={pact.selectDeployNetwork}
+          deployed={pact.deployed()}
+          onOpenModule={(name) => pact.openPage(pact.chain(), name)}
+          onSelect={playground.goTo}
+          onShowProblems={() => playground.layout()?.showPanel("problems")}
+          activeTargetLabel={pact.targetText()}
           onClearJournal={
-            currentDeployTarget().kind === "remote"
-              ? () => void clearActiveJournal()
+            pact.currentDeployTarget().kind === "remote"
+              ? () => void pact.clearActiveJournal()
               : undefined
           }
         />
@@ -3215,26 +261,26 @@ function Playground() {
       keys: "mod+shift+k",
       content: () => (
         <WalletView
-          wallet={wallet}
+          wallet={pact.wallet}
           accounts={[
-            ...(activeExternalSession()?.accounts.map((a) => ({
+            ...(pact.activeExternalSession()?.accounts.map((a) => ({
               name: a.label ?? a.accountName,
               account: a.accountName,
               public: a.publicKeys[0] ?? "",
               secret: "",
             })) ?? []),
-            ...(isDevTarget() ? accounts() : []),
+            ...(pact.isDevTarget() ? pact.accounts() : []),
           ]}
-          chains={chains()}
-          chain={chain()}
-          activeAccount={account()}
-          onSelectAccount={selectAccount}
-          networkLabel={shortNetworkLabel()}
-          balances={balancesOf}
-          total={(values) => session.call("sumDecimals", [[...values]])}
-          fund={faucetFn()}
-          transfer={transferKda}
-          version={ledger()}
+          chains={pact.chains()}
+          chain={pact.chain()}
+          activeAccount={pact.account()}
+          onSelectAccount={pact.selectAccount}
+          networkLabel={pact.shortNetworkLabel()}
+          balances={pact.balancesOf}
+          total={(values) => pact.session.call("sumDecimals", [[...values]])}
+          fund={pact.faucetFn()}
+          transfer={pact.transferKda}
+          version={pact.ledger()}
         />
       ),
     },
@@ -3244,258 +290,43 @@ function Playground() {
       icon: <HandCoins />,
       content: () => (
         <FaucetView
-          networkLabel={targetText()}
-          networkId={activeNetworkId()}
-          available={faucetFn() !== undefined}
-          chains={chains()}
-          chain={chain()}
-          quickAccounts={signers()}
-          version={ledger()}
-          readBalance={readSingleBalance}
-          onFund={fundAny}
-          explorerUrl={activeExplorerUrl()}
+          networkLabel={pact.targetText()}
+          networkId={pact.activeNetworkId()}
+          available={pact.faucetFn() !== undefined}
+          chains={pact.chains()}
+          chain={pact.chain()}
+          quickAccounts={pact.signers()}
+          version={pact.ledger()}
+          readBalance={pact.readSingleBalance}
+          onFund={pact.fundAny}
+          explorerUrl={pact.activeExplorerUrl()}
           onKeygen={async () => {
-            const pair = await session.call("keygen", []);
+            const pair = await pact.session.call("keygen", []);
             if ("error" in pair) throw new Error(pair.error);
             return pair;
           }}
         />
       ),
     },
-    {
-      id: "settings",
-      label: "Settings",
-      icon: <SettingsIcon />,
-      keys: "mod+,",
-      content: () => (
-        <Pane title="Settings">
-          <SettingsView settings={settings} />
-        </Pane>
-      ),
-    },
   ];
 
-  const deployListeners = new Set<(event: DeployedEvent) => void>();
-  const deployedEvent = (): DeployedEvent => ({ revision: deployVersion(), modules: deployed() });
-  createEffect(deployVersion, (revision) => {
-    if (revision === 0) return;
-    const event = untrack(deployedEvent);
-    for (const listener of [...deployListeners]) listener(event);
-  });
-  const previewAdapter = pactPreviewAdapter({
-    network: () => {
-      const rep = report();
-      const namespace = rep !== undefined && "namespace" in rep && rep.namespace ? rep.namespace : projectName();
-      const shared = { bindings: { [projectName()]: namespace }, chains: chains(), namespace };
-      const remote = remoteTargetOf(target());
-      if (remote === undefined) {
-        return {
-          ...shared,
-          id: "development",
-          url: PREVIEW_ORIGIN,
-          accounts: accounts().map((one) => ({ name: one.name, account: one.account, publicKey: one.public })),
-        };
-      }
-      return { ...shared, id: remote.id, ...(remote.url === undefined ? {} : { url: remote.url }), accounts: [] };
-    },
-    wallet: () => ({
-      network: walletNetworkOf(target(), chain()),
-      accounts: [account() ?? "", ...walletKeys().map((key) => key.public)].join(","),
-    }),
-    node: () =>
-      createLocalPactBridge(session, {
-        networkId: activeNetworkScope(untrack(target)),
-        onRecord: record,
-        onSent: () => scheduleSaveChainState(),
-      }),
-    onSent: () => setLedger((n) => n + 1),
-    onDeployed: (listener) => {
-      deployListeners.add(listener);
-      return () => deployListeners.delete(listener);
-    },
-    deployed: () => untrack(deployedEvent),
-    walletProvider: previewWallet,
-  });
-  const [preview, setPreview] = createSignal<
-    { server: PreviewServer; console: PreviewConsole } | undefined
-  >();
-  createEffect(appPresent, (present) => {
-    if (!present || PREVIEW_ORIGIN === "" || untrack(preview) !== undefined) return;
-    void pactToolboxPackages()
-      .then((packages) => {
-        if (untrack(preview) !== undefined) return;
-        const server = previewServer({
-          fs,
-          wasmURL: PREVIEW_ORIGIN + PREVIEW_COMPILER,
-          refreshURL: PREVIEW_ORIGIN + PREVIEW_REFRESH,
-          npm: { packages },
-          adapter: previewAdapter,
-        });
-        setPreview({ server, console: previewConsole({ server, origin: PREVIEW_ORIGIN }) });
-      })
-      .catch((error: unknown) => {
-        log("preview", "error", error instanceof Error ? error.message : String(error));
-      });
-  });
-  onCleanup(() => {
-    untrack(preview)?.console.dispose();
-    untrack(preview)?.server.dispose();
-    for (const held of previewWallets.values()) held.provider.dispose();
-  });
-
   function panels(): WorkbenchPanel[] {
-    const running = preview();
     return [
-      ...(running === undefined
-        ? []
-        : [
-            {
-              id: "console",
-              label: "Console",
-              count: running.console.counts().error,
-              keys: "g c",
-              content: () => (
-                <PreviewConsoleView
-                  console={running.console}
-                  height="100%"
-                  flush
-                  onOpenLocation={goTo}
-                />
-              ),
-            } satisfies WorkbenchPanel,
-          ]),
-      {
-        id: "repl",
-        label: "REPL",
-        keys: "g r",
-        actions: () => (
-          <>
-            <IconButton
-              label={entry() ? `Load ${entry()}` : "Load workspace script"}
-              size="sm"
-              tooltipSide="bottom"
-              isDisabled={entry() === undefined}
-              onPress={() => {
-                const file = entry();
-                if (file) repl?.run(`:load ${file}`);
-              }}
-            >
-              <Play />
-            </IconButton>
-            <IconButton
-              label="Reset REPL session"
-              size="sm"
-              tooltipSide="bottom"
-              onPress={() => repl?.run(":reset")}
-            >
-              <RotateCw />
-            </IconButton>
-            <IconButton
-              label="Copy REPL transcript"
-              size="sm"
-              tooltipSide="bottom"
-              onPress={() => {
-                const text = repl?.plainText() ?? "";
-                if (!text) return;
-                void navigator.clipboard?.writeText(text).then(() => {
-                  toast("Copied REPL transcript");
-                }).catch(() => {});
-              }}
-            >
-              <Copy />
-            </IconButton>
-            <IconButton
-              label="Clear REPL"
-              size="sm"
-              tooltipSide="bottom"
-              onPress={() => repl?.clear()}
-            >
-              <Eraser />
-            </IconButton>
-          </>
-        ),
-        content: () => (
-          <Repl
-            aria-label="Pact REPL"
-            toolbar={false}
-            fill
-            flush
-            prompt="pact>"
-            isComplete={isPactComplete}
-            storageKey="pact-playground-repl"
-            inputPlaceholder="Pact code, or :help for the commands"
-            inputHint="Tab completes · Enter runs"
-            commands={replCommands}
-            complete={consoleCompletion}
-            starters={[...PACT_STARTERS, ...(entry() === undefined ? [] : [`:load ${entry() ?? ""}`])]}
-            closePairs={PACT_PAIRS}
-            context={`${targetText()} · chain ${String(chain())} · ${String(replModules().length)} modules`}
-            handle={(given) => {
-              repl = given;
-            }}
-            onSubmit={evaluate}
-          />
-        ),
-      },
-      {
-        id: "problems",
-        label: "Problems",
-        count: problems().length,
-        keys: "g p",
-        content: () => (
-          <ProblemsPanel
-            flush
-            problems={problems()}
-            onSelect={goTo}
-            empty={
-              <EmptyState
-                placement="section"
-                heading="No problems"
-                description="The language server and the deploy report what they find here."
-              />
-            }
-          />
-        ),
-      },
-      {
-        id: "output",
-        label: "Output",
-        keys: "g o",
-        actions: () => (
-          <IconButton
-            label="Clear output"
-            size="sm"
-            tooltipSide="bottom"
-            isDisabled={output().length === 0}
-            onPress={() => setOutput([])}
-          >
-            <Eraser />
-          </IconButton>
-        ),
-        content: () => (
-          <ConsoleLogView
-            entries={output()}
-            height="100%"
-            timestamps="auto"
-            defaultFollow
-          />
-        ),
-      },
       {
         id: "transactions",
         label: "Transactions",
-        count: visibleTransactions().length,
+        count: pact.visibleTransactions().length,
         keys: "g t",
         actions: () => (
-          <Show when={activeIndexer()}>
+          <Show when={pact.activeIndexer()}>
             {(indexer) => (
               <>
                 <IconButton
                   label={`Read the indexer again (${indexer().graphqlUrl})`}
                   size="sm"
                   tooltipSide="bottom"
-                  isDisabled={indexerLoading()}
-                  onPress={() => void refreshIndexedTransactions()}
+                  isDisabled={pact.indexerLoading()}
+                  onPress={() => void pact.refreshIndexedTransactions()}
                 >
                   <RefreshCw />
                 </IconButton>
@@ -3503,7 +334,7 @@ function Playground() {
                   label="Open the explorer"
                   size="sm"
                   tooltipSide="bottom"
-                  href={activeExplorerUrl() ?? indexer().explorerUrl}
+                  href={pact.activeExplorerUrl() ?? indexer().explorerUrl}
                 >
                   <ExternalLink />
                 </IconButton>
@@ -3515,37 +346,37 @@ function Playground() {
           <RunLog
             flush
             aria-label="Transactions"
-            entries={visibleTransactions()}
-            selected={transaction()}
-            onSelect={setTransaction}
+            entries={pact.visibleTransactions()}
+            selected={pact.transaction()}
+            onSelect={pact.setTransaction}
             kinds={{ local: "Local", send: "Send" }}
-            detail={(t) => <TransactionDetail transaction={t} accounts={signers()} />}
-            onRerun={rerun}
+            detail={(t) => <TransactionDetail transaction={t} accounts={pact.signers()} />}
+            onRerun={pact.rerun}
             canRerun={(t) => t.request !== null}
             onClear={() => {
-              runs.clear();
-              setTransaction(undefined);
+              pact.runs.clear();
+              pact.setTransaction(undefined);
             }}
             empty="Calls from a module page and the steps a deploy sends are kept here, with the project."
           />
         ),
       },
-      ...(compileTarget() !== "kadena"
+      ...(pact.compileTarget() !== "kadena"
         ? [
             {
               id: "target-inspector",
               label: "ZK / Midnight",
-              count: zkDiagnostics().length,
+              count: pact.zkDiagnostics().length,
               content: () => (
                 <TargetInspectorPanel
-                  target={compileTarget()}
-                  filePath={activePactFile()}
-                  source={activePactSource()}
-                  diagnostics={zkDiagnostics()}
+                  target={pact.compileTarget()}
+                  filePath={pact.activePactFile()}
+                  source={pact.activePactSource()}
+                  diagnostics={pact.zkDiagnostics()}
                   onCompile={(t, path, source) =>
-                    zkClient.compile(t, path, source)
+                    pact.zkClient.compile(t, path, source)
                   }
-                  onSelect={goTo}
+                  onSelect={playground.goTo}
                 />
               ),
             },
@@ -3557,9 +388,9 @@ function Playground() {
   const editors: readonly DocumentEditor[] = [
     {
       id: "module",
-      matches: (id) => pages().has(id),
+      matches: (id) => pact.pages().has(id),
       label: (id) => {
-        const page = pages().get(id);
+        const page = pact.pages().get(id);
         return page === undefined
           ? { label: id, icon: <Box /> }
           : {
@@ -3570,41 +401,41 @@ function Playground() {
       },
       render: (doc) => (
         <ModulePage
-          chain={pages().get(doc.id)?.chain ?? 0}
-          name={pages().get(doc.id)?.name ?? ""}
-          focus={pages().get(doc.id)?.focus}
-          focusAt={pages().get(doc.id)?.focusAt ?? 0}
+          chain={pact.pages().get(doc.id)?.chain ?? 0}
+          name={pact.pages().get(doc.id)?.name ?? ""}
+          focus={pact.pages().get(doc.id)?.focus}
+          focusAt={pact.pages().get(doc.id)?.focusAt ?? 0}
           uri={(() => {
-            const page = pages().get(doc.id);
+            const page = pact.pages().get(doc.id);
             return page === undefined
               ? ""
               : chainUri(page.chain, page.name);
           })()}
           lsp={client}
           symbols={() => {
-            const page = pages().get(doc.id);
+            const page = pact.pages().get(doc.id);
             return page === undefined
               ? undefined
               : client.symbols(chainUri(page.chain, page.name));
           }}
-          chains={chains()}
-          surface={surfaceOf}
+          chains={pact.chains()}
+          surface={pact.surfaceOf}
           hash={async (at, name) =>
-            (await moduleCode(at, name))?.hash
+            (await pact.moduleCode(at, name))?.hash
           }
           code={async (at, name) =>
-            (await moduleCode(at, name))?.code
+            (await pact.moduleCode(at, name))?.code
           }
-          read={readOn}
-          revision={revision()}
+          read={pact.readOn}
+          revision={pact.revision()}
           rows={async (at, module, table, offset, limit) => {
-            if (untrack(target).kind !== "local") {
+            if (untrack(pact.target).kind !== "local") {
               return {
                 error:
                   "Direct table scans are only available on the local in-browser network; use the module's read functions on remote networks.",
               };
             }
-            return session.call("rows", [
+            return pact.session.call("rows", [
               at,
               module,
               table,
@@ -3613,119 +444,60 @@ function Playground() {
             ]);
           }}
           workspace={() =>
-            workspaceCopy(
-              untrack(pages).get(doc.id)?.name ?? "",
+            pact.workspaceCopy(
+              untrack(pact.pages).get(doc.id)?.name ?? "",
             )
           }
-          planned={plannedFor}
+          planned={pact.plannedFor}
           onOpenSource={(line) => {
-            const page = pages().get(doc.id);
+            const page = pact.pages().get(doc.id);
             if (page !== undefined)
-              openSource(page.chain, page.name, line);
+              pact.openSource(page.chain, page.name, line);
           }}
           onOpenModule={(name) =>
-            openPage(
-              pages().get(doc.id)?.chain ?? chain(),
+            pact.openPage(
+              pact.pages().get(doc.id)?.chain ?? pact.chain(),
               name,
             )
           }
           onOpenChain={(nextChain) => {
-            const page = pages().get(doc.id);
-            if (page !== undefined) openPage(nextChain, page.name);
+            const page = pact.pages().get(doc.id);
+            if (page !== undefined) pact.openPage(nextChain, page.name);
           }}
-          version={ledger()}
-          accounts={signers()}
-          account={account()}
-          call={callOn}
+          version={pact.ledger()}
+          accounts={pact.signers()}
+          account={pact.account()}
+          call={pact.callOn}
           peek={(request) => {
-            const rt = remoteTargetOf(untrack(target));
+            const rt = pact.remoteTargetOf(untrack(pact.target));
             return rt !== undefined
-              ? remoteCall(session, activeWallet(), rt, request)
-              : session.call("call", [request]);
+              ? remoteCall(pact.session, pact.activeWallet(), rt, request)
+              : pact.session.call("call", [request]);
           }}
-          onShowTransaction={showTransaction}
-          rerun={pages().get(doc.id)?.rerun}
+          onShowTransaction={pact.showTransaction}
+          rerun={pact.pages().get(doc.id)?.rerun}
         />
       ),
     },
     {
-      id: "code",
-      matches: (id) => chainDocs().has(id) || docs.isFile(id),
+      id: "chain",
+      matches: (id) => pact.chainDocs().has(id),
       label: (id) => {
-        const doc = chainDocs().get(id);
-        const entry = fs.entry(id);
-        return doc === undefined
-          ? {
-              label: nameOf(id),
-              title: id,
-              icon: entry === undefined ? undefined : fileIcon(entry, false),
-            }
-          : {
-              label: doc.name,
-              title: `${doc.name} on chain ${String(doc.chain)}, read-only`,
-              icon: <FileCode />,
-            };
+        const doc = pact.chainDocs().get(id);
+        return {
+          label: doc?.name ?? id,
+          title: doc === undefined ? id : `${doc.name} on chain ${String(doc.chain)}, read-only`,
+          icon: <FileCode />,
+        };
       },
-      actions: () => (
-        <>
-          <IconButton
-            label="Run script"
-            shortcut="⌘↵"
-            size="sm"
-            tooltipSide="bottom"
-            isDisabled={entry() === undefined}
-            onPress={run}
-          >
-            <Play />
-          </IconButton>
-          <IconButton
-            label="Profile gas"
-            shortcut="⇧⌘G"
-            size="sm"
-            tooltipSide="bottom"
-            isDisabled={entry() === undefined}
-            onPress={profileGas}
-          >
-            <Flame />
-          </IconButton>
-        </>
-      ),
       render: (doc) => (
         <MonacoEditor
-          label={nameOf(doc.id)}
-          uri={tabUri(doc.id)}
+          label={pact.chainDocs().get(doc.id)?.name ?? doc.id}
+          uri={pact.tabUri(doc.id)}
           reveal={doc.reveal()}
-          lsp={isPact(doc.id) || chainDocs().has(doc.id) ? client : undefined}
-          value={
-            chainDocs().get(doc.id)?.code ??
-            fs.read(doc.id) ??
-            ""
-          }
-          readOnly={chainDocs().has(doc.id)}
-          inlineAnnotations={gasAnnotations().get(doc.id)}
-          onChange={(text) => {
-            if (!chainDocs().has(doc.id)) {
-              fs.write(doc.id, text);
-              if (gasAnnotations().has(doc.id)) {
-                setGasAnnotations((prev) => {
-                  const next = new Map(prev);
-                  next.delete(doc.id);
-                  return next;
-                });
-              }
-            }
-          }}
-          onCursorChange={setCursor}
-          onSubmit={run}
-          onEditor={(ed) => {
-            setEditorsByPath((before) => new Map(before).set(doc.id, ed));
-            return () =>
-              setEditorsByPath((before) => {
-                const next = new Map(before);
-                next.delete(doc.id);
-                return next;
-              });
-          }}
+          lsp={client}
+          value={pact.chainDocs().get(doc.id)?.code ?? ""}
+          readOnly
           class={place.fill}
           flush
           lineNumbers
@@ -3738,127 +510,96 @@ function Playground() {
   ];
 
   return (
-    <>
-      <ProjectDialog
-        open={projectsOpen()}
-        onOpenChange={setProjectsOpen}
-        initialTab={projectsTab()}
-        currentName={projectName()}
-        currentFiles={() => filesOf(fs)}
-        onCreateTemplate={createProjectFromTemplate}
-        onOpenExample={openExample}
-        onOpenSaved={openSavedProject}
-        onSaveCurrent={saveCurrentProject}
-        onImportFiles={importProjectWorkspace}
-      />
-      <Workbench
-        fill="viewport"
-        aria-label="Pact playground"
-        storageKey="pact-playground"
-        handle={(given) => {
-          layout = given;
-        }}
-        brand={{ mark: <PactMark />, title: "Pact" }}
-        project={{
-          label: projectName(),
-          onPress: () => {
-            setProjectsTab("new");
-            setProjectsOpen(true);
-          },
-        }}
-        palette
-        barStart={
-          <TargetPicker
-            target={compileTarget()}
-            onSelect={(next) => settings.set("target", next)}
-          />
-        }
-        barEnd={
+    <playground.App
+      brand={{ mark: <PactMark />, title: "Pact" }}
+      aria-label="Pact playground"
+      views={views}
+      panels={panels()}
+      editors={editors}
+      fileIcon={fileIcon}
+      problems={pact.deployProblem()}
+      tasks={pact.deploying() ? [{ id: "deploy", label: "Deploying" }] : []}
+      languageOf={(id) => (pact.chainDocs().has(id) || pact.pages().has(id) ? "Pact" : undefined)}
+      editor={{
+        annotations: (path) => pact.gasAnnotations().get(path),
+        onSubmit: pact.run,
+        actions: () => (
           <>
-            <Show when={appPresent()}>
-              <Button
-                size="sm"
-                variant={layout?.asideOpen() === true ? "secondary" : "outline"}
-                onPress={() => layout?.toggleAside()}
-              >
-                <Globe aria-hidden="true" />
-                Preview
-              </Button>
-            </Show>
-            <Button
-              size="sm"
-              variant="default"
-              isDisabled={entry() === undefined || running()}
-              onPress={run}
-            >
-              <Play aria-hidden="true" />
-              Run
-            </Button>
-            <ToolbarSeparator />
-            <NetworkPicker
-              target={target()}
-              chains={chains()}
-              chain={chain()}
-              localChainCount={localChainCount()}
-              localSource={networkSource()}
-              publicNetworks={publicNetworks()}
-              customNodes={customNodes()}
-              onSelectTarget={selectTarget}
-              onSelectChain={selectChain}
-              onCustomNode={() => void chooseCustom()}
-            />
-            <WalletPicker
-              wallet={wallet}
-              accounts={isDevTarget() ? accounts() : []}
-              activeAccount={account()}
-              chains={chains()}
-              chain={chain()}
-              networkId={activeNetworkId()}
-              networkLabel={shortNetworkLabel()}
-              version={ledger()}
-              balances={balancesOf}
-              total={(values) => session.call("sumDecimals", [[...values]])}
-              fund={faucetFn()}
-              onSelectAccount={selectAccount}
-              onOpenWalletPanel={() => layout?.showView("wallet")}
-              connectedApps={connectedApps()}
-              allowExternalWallet={target().kind !== "local"}
-              externalSession={activeExternalSession()}
-              onConnectExternal={connectExternal}
-              onDisconnectExternal={disconnectExternal}
-            />
-            <ToolbarSeparator />
             <IconButton
-              label="Export project as ZIP"
+              label="Run script"
+              shortcut="⌘↵"
               size="sm"
               tooltipSide="bottom"
-              onPress={() => {
-                exportProjectZip(projectName(), filesOf(fs));
-                toast.success(`Exported ${projectName()}.zip`);
-              }}
+              isDisabled={pact.entry() === undefined}
+              onPress={pact.run}
             >
-              <Download />
+              <Play />
             </IconButton>
-            <ShareDialog
-              state={{ tree: fs.toJSON(), active: docs.active() ?? "" }}
-              stateKey={SHARE_KEY}
-              open={sharing()}
-              onOpenChange={setSharing}
-              trigger={
-                <IconButton label="Share workspace" size="sm" tooltipSide="bottom">
-                  <Share2 />
-                </IconButton>
-              }
-            />
-            <ThemeToggle size="icon-sm" />
+            <IconButton
+              label="Profile gas"
+              shortcut="⇧⌘G"
+              size="sm"
+              tooltipSide="bottom"
+              isDisabled={pact.entry() === undefined}
+              onPress={pact.profileGas}
+            >
+              <Flame />
+            </IconButton>
           </>
-        }
-        status={
-          <StatusBar
-            start={
-              <>
+        ),
+      }}
+      barStart={
+        <TargetPicker target={pact.compileTarget()} onSelect={(next) => settings.set("target", next)} />
+      }
+      barEnd={
+        <>
+          <Button
+            size="sm"
+            variant="default"
+            isDisabled={pact.entry() === undefined || playground.tests.running()}
+            onPress={pact.run}
+          >
+            <Play aria-hidden="true" />
+            Run
+          </Button>
+          <ToolbarSeparator />
+            <NetworkPicker
+              target={pact.target()}
+              chains={pact.chains()}
+              chain={pact.chain()}
+              localChainCount={pact.localChainCount()}
+              localSource={pact.networkSource()}
+              publicNetworks={pact.publicNetworks()}
+              customNodes={pact.customNodes()}
+              onSelectTarget={pact.selectTarget}
+              onSelectChain={pact.selectChain}
+              onCustomNode={() => void pact.chooseCustom()}
+            />
+            <WalletPicker
+              wallet={pact.wallet}
+              accounts={pact.isDevTarget() ? pact.accounts() : []}
+              activeAccount={pact.account()}
+              chains={pact.chains()}
+              chain={pact.chain()}
+              networkId={pact.activeNetworkId()}
+              networkLabel={pact.shortNetworkLabel()}
+              version={pact.ledger()}
+              balances={pact.balancesOf}
+              total={(values) => pact.session.call("sumDecimals", [[...values]])}
+              fund={pact.faucetFn()}
+              onSelectAccount={pact.selectAccount}
+              onOpenWalletPanel={() => playground.layout()?.showView("wallet")}
+              connectedApps={pact.connectedApps()}
+              allowExternalWallet={pact.target().kind !== "local"}
+              externalSession={pact.activeExternalSession()}
+              onConnectExternal={pact.connectExternal}
+              onDisconnectExternal={pact.disconnectExternal}
+            />
+        </>
+      }
+      statusStart={
                 <Show
-                  when={chains().length > 0}
+                  when={pact.chains().length > 0}
                   fallback={
                     <StatusBarItem label="Starting the local network">
                       <Network aria-hidden="true" />
@@ -3867,18 +608,18 @@ function Playground() {
                   }
                 >
                   <StatusBarItem
-                    tone={targetTone(target(), publicNetworks())}
-                    label={`Network ${shortNetworkLabel()}, chain ${String(chain())}: choose another`}
-                    onPress={() => void chooseNetwork()}
+                    tone={targetTone(pact.target(), pact.publicNetworks())}
+                    label={`Network ${pact.shortNetworkLabel()}, chain ${String(pact.chain())}: choose another`}
+                    onPress={() => void pact.chooseNetwork()}
                   >
-                    {`${shortNetworkLabel()} · chain ${String(chain())}`}
+                    {`${pact.shortNetworkLabel()} · chain ${String(pact.chain())}`}
                   </StatusBarItem>
-                  <Show when={account()}>
+                  <Show when={pact.account()}>
                     {(name) => (
                       <StatusBarItem
                         label={`Signer ${name()}: choose another`}
                         priority="low"
-                        onPress={() => void chooseAccount()}
+                        onPress={() => void pact.chooseAccount()}
                       >
                         <WalletIcon aria-hidden="true" />
                         {name()}
@@ -3886,77 +627,8 @@ function Playground() {
                     )}
                   </Show>
                 </Show>
-              </>
-            }
-            language={
-              chainDocs().has(docs.active() ?? "") || pages().has(docs.active() ?? "")
-                ? "Pact"
-                : languageLabel(languageOfPath(docs.active() ?? ""))
-            }
-            server={client}
-            serverName="Pact language server"
-            onServerClick={showServerStatus}
-            cursor={cursor()}
-            problems={problemCounts(problems())}
-            onProblemsClick={() => layout?.showPanel("problems")}
-            taskDelay={BUSY_AFTER_MS}
-            tasks={[
-              ...(running() ? [{ id: "tests", label: "Running tests" }] : []),
-              ...(deploying() ? [{ id: "deploy", label: "Deploying" }] : []),
-            ]}
-          />
-        }
-        views={views}
-        panels={panels()}
-        aside={
-          !appPresent()
-            ? undefined
-            : {
-                label: "Preview",
-                content: () => (
-                  <Show
-                    when={preview()}
-                    fallback={
-                      <EmptyState
-                        placement="section"
-                        icon={<Globe />}
-                        heading={PREVIEW_ORIGIN === "" ? "No preview origin" : "Starting the preview"}
-                        description={
-                          PREVIEW_ORIGIN === ""
-                            ? "This build was made without PLAYGROUND_PREVIEW_ORIGIN, where the dApp preview runs."
-                            : "Loading the compiler and the Pact toolbox packages."
-                        }
-                      />
-                    }
-                  >
-                    {(running) => (
-                      <PreviewFrame
-                        server={running().server}
-                        origin={PREVIEW_ORIGIN}
-                        console={running().console}
-                        onOpenLocation={goTo}
-                      />
-                    )}
-                  </Show>
-                ),
-              }
-        }
-      >
-        <DocumentArea
-          aria-label="Open files"
-          documents={docs}
-          editors={editors}
-          empty={
-            <EmptyState
-              placement="section"
-              icon={<FileCode />}
-              heading="No file open"
-              description="Open a file from the Explorer, or press Mod+K for every command."
-            />
-          }
-        />
-      </Workbench>
-    </>
+      }
+    />
   );
 }
 

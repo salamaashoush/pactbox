@@ -1,7 +1,6 @@
 import { render } from "@barqjs/web";
 
 import { App } from "./App.tsx";
-import { disposeTestBundler } from "./pact/test-bundler.ts";
 
 declare global {
   interface Window {
@@ -32,11 +31,6 @@ function teardown(): void {
     disposeApp();
   } catch {
     // Ensure remaining teardown steps still run.
-  }
-  try {
-    disposeTestBundler();
-  } catch {
-    // Ignore bundler cleanup errors.
   }
   root?.replaceChildren();
 }
