@@ -102,6 +102,8 @@ owner rather than adding a copy.
   copy of it.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
   `kda-pact-vm`. REPL-only natives are host natives in the REPL crate.
+- The builtin documentation pages the REPL shows for a bare native name,
+  and the LSP, `pact doc` and the bindings read: `kda-pact-repl` (`docs`).
 - Chainweb (`docs/plans/chainweb.md` has the layout): network
   definitions, chain graphs, the fork table, upgrade schedule and height
   rules: `kda-chainweb-version`. Merkle trees, their tags and block
