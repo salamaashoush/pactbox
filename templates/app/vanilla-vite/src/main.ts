@@ -3,155 +3,117 @@ import { WalletRegistry } from "@pact-toolbox/wallet";
 import { chainweaverWallet } from "@pact-toolbox/wallet-chainweaver";
 import { eckoWallet } from "@pact-toolbox/wallet-ecko";
 import { mountConnectButton } from "@pact-toolbox/wallet-ui";
-import { capability, createClient, exec } from "@pact-toolbox/wasm";
-import { accounts as devPublicAccounts, chains, network, onDeployed } from "virtual:pact-toolbox/network";
+import { createClient } from "@pact-toolbox/wasm";
+import { chains, network, onDeployed } from "virtual:pact-toolbox/network";
 
-import { {{camel_name}} } from "./pact/index.js";
-
-const CHAIN_ID = String(chains[0] ?? 0);
-const client = createClient(network);
+import {
+  type Owner,
+  type Todo,
+  type TodoChain,
+  createTodo,
+  readBalance,
+  readTodos,
+  removeTodo,
+  renameTodo,
+  toggleTodo,
+} from "./todos.js";
+import { type TodoState, mountTodoView } from "./view.js";
 
 const registry = new WalletRegistry([eckoWallet(), chainweaverWallet()], {
   storageKey: "pact-app:{{name}}:wallet",
 });
 
-const app = document.getElementById("app");
-let currentMessage = "(no message stored yet)";
-let statusText = "";
+const chain: TodoChain = {
+  client: createClient(network),
+  network,
+  chainId: String(chains[0] ?? 0),
+  sign: async (command) => {
+    const [signed] = await registry.sign([command]);
+    if (signed === undefined) throw new Error("The wallet returned no signed command");
+    return signed;
+  },
+};
 
-function decimalOf(raw: unknown): string {
-  const val =
-    typeof raw === "object" && raw !== null
-      ? "decimal" in raw
-        ? (raw as { decimal: unknown }).decimal
-        : "value" in raw
-          ? (raw as { value: unknown }).value
-          : raw
-      : raw;
-  return String(val);
+const header = document.getElementById("network");
+if (header !== null) header.textContent = `${network.id} · Chain ${chain.chainId}`;
+
+const slot = document.getElementById("wallet");
+const wallet =
+  slot === null
+    ? null
+    : mountConnectButton(slot, {
+        registry,
+        networkId: network.id,
+        branding: { appName: "{{name}}" },
+        onConnectOpenChange: (open) => wallet?.update({ connectOpen: open }),
+      });
+
+let state: TodoState = { connected: false, todos: [], loading: false, pending: false, error: null, status: null };
+let reads = 0;
+
+function owner(): Owner | null {
+  const account = registry.account;
+  const publicKey = account?.publicKeys[0];
+  return account === null || publicKey === undefined ? null : { account: account.accountName, publicKey };
 }
 
-if (app) {
-  app.innerHTML = `
-    <main style="font-family:system-ui,-apple-system,sans-serif;max-width:600px;margin:0 auto;padding:24px 16px;color:var(--dapp-fg,#fafafa)">
-      <header style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid var(--dapp-border,#27272a)">
-        <div>
-          <h1 style="margin:0;font-size:17px">{{name}}</h1>
-          <div style="font-size:12px;color:var(--dapp-muted,#a1a1aa)">${network.id} · Chain ${CHAIN_ID}</div>
-        </div>
-        <div id="wallet-slot"></div>
-      </header>
-      <section style="background:var(--dapp-surface,#121215);border:1px solid var(--dapp-border,#27272a);border-radius:12px;padding:16px;margin-bottom:14px">
-        <div style="font-size:12px;color:var(--dapp-muted,#a1a1aa);margin-bottom:6px">On-chain greeting</div>
-        <strong id="msg-value" style="font-size:16px">(no message stored yet)</strong>
-      </section>
-      <form id="msg-form" style="display:flex;gap:8px">
-        <input id="msg-input" value="Hello from Pact 5!" style="flex:1;padding:8px 12px;border-radius:8px;background:var(--dapp-surface,#121215);color:var(--dapp-fg,#fafafa);border:1px solid var(--dapp-border,#27272a)" />
-        <button id="msg-submit" type="submit" style="padding:8px 14px;border-radius:8px;border:none;background:var(--dapp-accent,#2563eb);color:#fff;font-weight:600;cursor:pointer">Connect &amp; save</button>
-      </form>
-      <p id="msg-status" style="font-size:12px;color:var(--dapp-muted,#a1a1aa);margin-top:10px"></p>
-    </main>
-  `;
-
-  const walletSlot = app.querySelector<HTMLElement>("#wallet-slot");
-  const msgValue = app.querySelector<HTMLElement>("#msg-value");
-  const msgStatus = app.querySelector<HTMLElement>("#msg-status");
-  const msgSubmit = app.querySelector<HTMLButtonElement>("#msg-submit");
-  const msgInput = app.querySelector<HTMLInputElement>("#msg-input");
-
-  let wallet: ReturnType<typeof mountConnectButton> | null = null;
-  if (walletSlot) {
-    wallet = mountConnectButton(walletSlot, {
-      registry,
-      networkId: network.id,
-      branding: { appName: "{{name}}" },
-      onConnectOpenChange: (open) => wallet?.update({ connectOpen: open }),
-    });
-    void registry.reconnect(network.id).catch(() => {});
-  }
-
-  function renderText() {
-    if (msgValue) msgValue.textContent = currentMessage;
-    if (msgStatus) msgStatus.textContent = statusText;
-    if (msgSubmit) msgSubmit.textContent = registry.account ? "Set message" : "Connect & save";
-  }
-
-  async function refreshBalance() {
-    const acct = registry.account;
-    if (!acct) {
-      wallet?.update({ balance: undefined });
-      return;
-    }
-    try {
-      const cmd = exec(`(coin.get-balance ${JSON.stringify(acct.accountName)})`)
-        .meta({ chainId: CHAIN_ID, sender: acct.accountName })
-        .build(network);
-      const res = await client.local(cmd, { preflight: false, signatureVerification: false });
-      wallet?.update({ balance: res.result.status === "success" ? decimalOf(res.result.data) : "0" });
-    } catch {
-      wallet?.update({ balance: undefined });
-    }
-  }
-
-  async function refresh() {
-    const sender = registry.account?.accountName ?? devPublicAccounts[0]?.account ?? "sender00";
-    try {
-      const cmd = {{camel_name}}
-        .getMessage("greeting")
-        .meta({ chainId: CHAIN_ID, sender })
-        .build(network);
-      const res = await client.local(cmd, { preflight: false, signatureVerification: false });
-      currentMessage = res.result.status === "success" ? String(res.result.data) : "(no message stored yet)";
-    } catch {
-      currentMessage = "(no message stored yet)";
-    }
-    renderText();
-  }
-
-  app.querySelector("#msg-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const acct = registry.account;
-    if (!acct) {
-      wallet?.update({ connectOpen: true });
-      return;
-    }
-    const pubKey = acct.publicKeys[0];
-    if (!pubKey) {
-      statusText = "Connected account has no signing key.";
-      renderText();
-      return;
-    }
-    statusText = "Waiting for wallet signature…";
-    renderText();
-    try {
-      const tx = {{camel_name}}
-        .setMessage("greeting", msgInput?.value ?? "")
-        .signer(pubKey, [capability("coin.GAS")])
-        .meta({ chainId: CHAIN_ID, sender: acct.accountName })
-        .build(network);
-      const [signed] = await registry.sign([tx]);
-      if (!signed) throw new Error("Not signed");
-      const [desc] = await client.send(signed);
-      if (!desc) throw new Error("No request key");
-      const polled = await client.poll([desc]);
-      const outcome = polled[desc.requestKey];
-      statusText = outcome?.result.status === "success" ? `Saved (${outcome.gas} gas)` : "Transaction failed";
-      await refresh();
-      await refreshBalance();
-    } catch (err) {
-      statusText = err instanceof Error ? err.message : String(err);
-      renderText();
-    }
-  });
-
-  registry.onChange(() => {
-    renderText();
-    void refreshBalance();
-  });
-
-  void refresh();
-  onDeployed(() => {
-    void refresh();
-    void refreshBalance();
-  });
+function set(change: Partial<TodoState>) {
+  state = { ...state, ...change };
+  draw(state);
 }
+
+async function refresh() {
+  const read = ++reads;
+  const who = owner();
+  if (who === null) {
+    set({ connected: false, todos: [], loading: false, error: null });
+    wallet?.update({ balance: undefined });
+    return;
+  }
+  set({ connected: true, loading: true });
+  try {
+    const [todos, balance] = await Promise.all([readTodos(chain, who.account), readBalance(chain, who.account)]);
+    if (read === reads) set({ todos, loading: false, error: null });
+    wallet?.update({ balance });
+  } catch (error) {
+    if (read === reads) set({ loading: false, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+async function sign(done: string, action: (owner: Owner) => Promise<{ readonly gas: number }>): Promise<boolean> {
+  const who = owner();
+  if (who === null) {
+    wallet?.update({ connectOpen: true });
+    return false;
+  }
+  set({ pending: true, status: { tone: "info", text: "Waiting for wallet signature…" } });
+  try {
+    const outcome = await action(who);
+    set({ pending: false, status: { tone: "ok", text: `${done} · ${outcome.gas} gas` } });
+    await refresh();
+    return true;
+  } catch (error) {
+    set({ pending: false, status: { tone: "err", text: error instanceof Error ? error.message : String(error) } });
+    return false;
+  }
+}
+
+const root = document.getElementById("todos");
+const draw =
+  root === null
+    ? () => {}
+    : mountTodoView(root, {
+        add: (title) => sign(`Added "${title}"`, (who) => createTodo(chain, who, title)),
+        toggle: (todo: Todo) =>
+          void sign(todo.completed ? `Reopened "${todo.title}"` : `Completed "${todo.title}"`, (who) =>
+            toggleTodo(chain, who, todo.id),
+          ),
+        rename: (todo, title) => sign(`Renamed to "${title}"`, (who) => renameTodo(chain, who, todo.id, title)),
+        remove: (todo) => void sign(`Removed "${todo.title}"`, (who) => removeTodo(chain, who, todo.id)),
+        refresh: () => void refresh(),
+      });
+
+registry.onChange(() => void refresh());
+onDeployed(() => void refresh());
+void registry.reconnect(network.id).catch(() => {});
+void refresh();
