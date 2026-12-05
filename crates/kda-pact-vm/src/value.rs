@@ -42,6 +42,24 @@ pub struct DefunClosure {
   pub ctx: Rc<Ctx>,
 }
 
+impl DefunClosure {
+  pub(crate) fn target(&self) -> DefunTarget<'_> {
+    DefunTarget {
+      fqn: &self.fqn,
+      def: &self.def,
+      ctx: &self.ctx,
+    }
+  }
+}
+
+/// A defun to apply: its name, its definition, and the context it runs in.
+#[derive(Clone, Copy)]
+pub(crate) struct DefunTarget<'a> {
+  pub(crate) fqn: &'a FullyQualifiedName,
+  pub(crate) def: &'a DefRef,
+  pub(crate) ctx: &'a Rc<Ctx>,
+}
+
 #[derive(Debug)]
 pub struct LambdaClosure {
   pub(crate) code: Rc<Code>,

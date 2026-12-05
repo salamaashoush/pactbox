@@ -22,6 +22,13 @@ pub(crate) enum Pop {
   Composed,
 }
 
+/// A defcap body ready to run: its frame, its code, and the capability context.
+struct CapBody<'a> {
+  frame: StackFrame,
+  code: &'a Rc<Code>,
+  ctx: Rc<Ctx>,
+}
+
 /// What runs with the capability granted.
 pub(crate) enum After<'a> {
   Expr(&'a Rc<Code>, NodeId, &'a Env),
@@ -75,7 +82,6 @@ impl Machine {
     if self.state.caps.is_granted(&qual) {
       return self.run_after(span, after);
     }
-    let saved_evaluating = self.state.caps.being_evaluated.clone();
     let def = self.defcap(span, &token.name)?;
     let DefView::Cap(cap) = def.view() else {
       return self.invariant(span, Invariant::ExpectedDefCap(token.name.clone()));
@@ -87,22 +93,26 @@ impl Machine {
       );
     }
     let code = self.def_code(span, &def, BodySel::Main)?;
-    let cap_ctx = ctx.with(|c| c.in_cap = true);
-    let frame = StackFrame {
-      name: token.name.clone(),
-      args: token.args.clone(),
-      kind: FrameKind::Defcap,
-      span: span.clone(),
+    let body = CapBody {
+      frame: StackFrame {
+        name: token.name.clone(),
+        args: token.args.clone(),
+        kind: FrameKind::Defcap,
+        span: span.clone(),
+      },
+      code: &code,
+      ctx: ctx.with(|c| c.in_cap = true),
     };
     let event = normal.then(|| event_of(token));
     match &cap.meta {
       CapMeta::Unmanaged => {
+        let saved_evaluating = self.state.caps.being_evaluated.clone();
         self.state.caps.being_evaluated.push(qual.clone());
         self.state.caps.slots.push(CapSlot {
           cap: qual,
           composed: Vec::new(),
         });
-        let v = self.run_cap_body(span, frame, &code, token, cap_ctx, true)?;
+        let v = self.run_cap_body(span, body, token, true)?;
         self.state.caps.being_evaluated = saved_evaluating;
         if !normal {
           return Ok(Value::Pact(v));
@@ -110,16 +120,18 @@ impl Machine {
         self.finish_cap(span, pop, None, after)
       },
       CapMeta::Event => {
+        let saved_evaluating = self.state.caps.being_evaluated.clone();
         self.state.caps.slots.push(CapSlot {
           cap: qual.clone(),
           composed: Vec::new(),
         });
         self.state.caps.being_evaluated.push(qual);
-        self.run_cap_body(span, frame, &code, token, cap_ctx, false)?;
+        self.run_cap_body(span, body, token, false)?;
         self.state.caps.being_evaluated = saved_evaluating;
         self.finish_cap(span, pop, Some(event_of(token)), after)
       },
       CapMeta::Managed(ManagedMeta::Auto) => {
+        let saved_evaluating = self.state.caps.being_evaluated.clone();
         let i = self.auto_managed(span, token, &qual)?;
         let Managed::Auto { used } = &mut self.state.caps.managed[i].managed else {
           return self.invariant(
@@ -136,49 +148,31 @@ impl Machine {
           composed: Vec::new(),
         });
         self.state.caps.being_evaluated.push(qual);
-        self.run_cap_body(span, frame, &code, token, cap_ctx, false)?;
+        self.run_cap_body(span, body, token, false)?;
         self.state.caps.being_evaluated = saved_evaluating;
         self.finish_cap(span, pop, event, after)
       },
-      CapMeta::Managed(ManagedMeta::User { index, .. }) => self.eval_user_managed_cap(
-        span,
-        ctx,
-        cap_ctx,
-        token,
-        qual,
-        *index as usize,
-        frame,
-        &code,
-        saved_evaluating,
-        pop,
-        normal,
-        event,
-        after,
-      ),
+      CapMeta::Managed(ManagedMeta::User { index, .. }) => {
+        let mcap = self.user_managed(span, token, &qual, *index as usize)?;
+        let composed = self.run_user_managed(span, ctx, token, &mcap, body, normal)?;
+        self.state.caps.slots.push(CapSlot { cap: qual, composed });
+        self.finish_cap(span, pop, event, after)
+      },
     }
   }
 
-  #[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper split out of eval_cap for user-managed capabilities"
-  )]
-  fn eval_user_managed_cap(
+  /// Runs a user-managed capability's defcap body and then, for a normal
+  /// acquisition, its manager; returns what the body composed.
+  fn run_user_managed(
     &mut self,
     span: &Span,
     ctx: &Rc<Ctx>,
-    cap_ctx: Rc<Ctx>,
     token: &CapToken,
-    qual: QualCap,
-    index: usize,
-    frame: StackFrame,
-    code: &Rc<Code>,
-    saved_evaluating: Vec<QualCap>,
-    pop: Pop,
+    mcap: &ManagedCap,
+    body: CapBody<'_>,
     normal: bool,
-    event: Option<PactEvent>,
-    after: After<'_>,
-  ) -> Result<Value> {
-    let mcap = self.user_managed(span, token, &qual, index)?;
+  ) -> Result<Vec<QualCap>> {
+    let saved_evaluating = self.state.caps.being_evaluated.clone();
     let Managed::Param { index: mi, .. } = &mcap.managed else {
       return self.invariant(
         span,
@@ -198,7 +192,7 @@ impl Machine {
     });
     self.state.caps.being_evaluated.push(mcap.original.clone());
     self.state.caps.in_flight_managed.push((mcap.cap.clone(), *mi));
-    let body_res = self.run_cap_body(span, frame, code, token, cap_ctx, false);
+    let body_res = self.run_cap_body(span, body, token, false);
     let Some(slot) = self.state.caps.slots.pop() else {
       self.state.caps.in_flight_managed.pop();
       self.state.caps.being_evaluated = saved_evaluating;
@@ -210,18 +204,14 @@ impl Machine {
       return Err(e);
     }
     let mgr_res = if normal {
-      self.run_manager(span, ctx, &mcap, requested)
+      self.run_manager(span, ctx, mcap, requested)
     } else {
       Ok(())
     };
     self.state.caps.in_flight_managed.pop();
     self.state.caps.being_evaluated = saved_evaluating;
     mgr_res?;
-    self.state.caps.slots.push(CapSlot {
-      cap: qual,
-      composed: slot.composed,
-    });
-    self.finish_cap(span, pop, event, after)
+    Ok(slot.composed)
   }
 
   /// The installed one-shot capability, installing it from a signature
@@ -291,15 +281,8 @@ impl Machine {
   /// A defcap body under its frame, with the token's arguments as its
   /// parameters. Only unmanaged capabilities get the reentrancy narrowing
   /// of a function call.
-  fn run_cap_body(
-    &mut self,
-    span: &Span,
-    frame: StackFrame,
-    code: &Rc<Code>,
-    token: &CapToken,
-    ctx: Rc<Ctx>,
-    unmanaged: bool,
-  ) -> Result<PactValue> {
+  fn run_cap_body(&mut self, span: &Span, body: CapBody<'_>, token: &CapToken, unmanaged: bool) -> Result<PactValue> {
+    let CapBody { frame, code, ctx } = body;
     let base = self.push_frame_slots(&code.entry, token.args.iter().cloned().map(Value::Pact), &[]);
     let env = Env { base, ctx };
     let r = if unmanaged {

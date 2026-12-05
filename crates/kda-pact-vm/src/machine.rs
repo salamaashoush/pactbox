@@ -27,7 +27,7 @@ use crate::host::HostNatives;
 use crate::sizeof::Sizer;
 use crate::state::{FrameKind, MergeMemo, StackFrame, State};
 use crate::value::{
-  Args, BodySel, CapTokenClosure, Closure, Ctx, DefPactClosure, DefunClosure, FunctionRef, LambdaClosure,
+  Args, BodySel, CapTokenClosure, Closure, Ctx, DefPactClosure, DefunClosure, DefunTarget, FunctionRef, LambdaClosure,
   NativeClosure, NativeFn, PartialClosure, Purity, Value,
 };
 
@@ -482,7 +482,7 @@ impl Machine {
       Node::App { func, args } => self.eval_app(code, span, *func, args, env),
       Node::CallNative { native, func, args } => self.eval_call_native(code, span, *native, *func, args, env),
       Node::CallNative1 { native, func, arg } => self.eval_call_native1(code, span, *native, *func, *arg, env),
-      Node::CallNative2 { native, func, a, b } => self.eval_call_native2(code, span, *native, *func, *a, *b, env),
+      Node::CallNative2 { native, func, args } => self.eval_call_native2(code, span, *native, *func, *args, env),
       Node::Sequence(a, b) => {
         let v = self.eval(code, *a, env)?;
         self.enforce_saturated(span, &v)?;
@@ -672,7 +672,12 @@ impl Machine {
       }
       let mapped = self.mapped_site(span);
       let site = mapped.as_ref().unwrap_or(span);
-      return self.apply_defun_with_code(site, None, fqn, &def, compiled, &env.ctx, vals);
+      let target = DefunTarget {
+        fqn,
+        def: &def,
+        ctx: &env.ctx,
+      };
+      return self.apply_defun_with_code(site, None, target, compiled, vals);
     }
     let f = self.eval(code, func, env)?;
     let clo = match f {
@@ -734,15 +739,13 @@ impl Machine {
   /// Binary saturated native call with inline superinstruction fast paths for
   /// integer arithmetic, comparisons, and object field lookup (`at`), charging
   /// identical gas and logging at the exact same call site.
-  #[expect(clippy::too_many_arguments, reason = "hot-path binary superinstruction evaluator")]
   fn eval_call_native2(
     &mut self,
     code: &Rc<Code>,
     span: &Span,
     native: Builtin,
     func: NodeId,
-    a: NodeId,
-    b: NodeId,
+    [a, b]: [NodeId; 2],
     env: &Env,
   ) -> Result<Value> {
     let native_span = code.span(func);
@@ -823,7 +826,7 @@ impl Machine {
     let mapped = self.mapped_site(site);
     let site = mapped.as_ref().unwrap_or(site);
     match &**clo {
-      Closure::Defun(d) => self.apply_defun(site, Some(clo), &d.fqn, &d.def, &d.ctx, args),
+      Closure::Defun(d) => self.apply_defun_with_code(site, Some(clo), d.target(), None, args),
       Closure::Lambda(lambda) => self.apply_lambda(site, lambda, args),
       Closure::Partial(p) => self.apply_partial(site, p, args),
       Closure::Native(n) => self.apply_native(site, clo, n, args),
@@ -877,34 +880,17 @@ impl Machine {
     base
   }
 
-  /// Applies the defun `def`, named `fqn`, whose closure is `clo` when
-  /// there is one.
-  fn apply_defun(
-    &mut self,
-    site: &Span,
-    clo: Option<&Rc<Closure>>,
-    fqn: &FullyQualifiedName,
-    def: &DefRef,
-    ctx: &Rc<Ctx>,
-    args: Args,
-  ) -> Result<Value> {
-    self.apply_defun_with_code(site, clo, fqn, def, None, ctx, args)
-  }
-
-  #[expect(
-    clippy::too_many_arguments,
-    reason = "internal defun application helper with optional cached code"
-  )]
+  /// Applies the defun `target`, whose closure is `clo` when there is one,
+  /// with its compiled body when the caller already holds it.
   pub(crate) fn apply_defun_with_code(
     &mut self,
     site: &Span,
     clo: Option<&Rc<Closure>>,
-    fqn: &FullyQualifiedName,
-    def: &DefRef,
+    target: DefunTarget<'_>,
     cached_code: Option<Rc<Code>>,
-    ctx: &Rc<Ctx>,
     args: Args,
   ) -> Result<Value> {
+    let DefunTarget { fqn, def, ctx } = target;
     let DefView::Defun(defun) = def.view() else {
       return self.invariant(&Span::default(), Invariant::ExpectedDefun(fqn.clone()));
     };

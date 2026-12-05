@@ -106,8 +106,7 @@ pub(crate) enum Node {
   CallNative2 {
     native: Builtin,
     func: NodeId,
-    a: NodeId,
-    b: NodeId,
+    args: [NodeId; 2],
   },
   Sequence(NodeId, NodeId),
   Native(Builtin),
@@ -395,8 +394,7 @@ impl Compiler<'_> {
             [a, rhs] => Node::CallNative2 {
               native: *b,
               func: f,
-              a: self.expr(*a, d),
-              b: self.expr(*rhs, d),
+              args: [self.expr(*a, d), self.expr(*rhs, d)],
             },
             _ => Node::CallNative {
               native: *b,

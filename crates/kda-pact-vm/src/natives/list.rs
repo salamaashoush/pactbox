@@ -511,10 +511,8 @@ pub(super) fn map(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value>
         let val = m.apply_defun_with_code(
           site,
           Some(func),
-          &defun.fqn,
-          &defun.def,
+          defun.target(),
           cached.clone(),
-          &defun.ctx,
           smallvec![V(item.clone())],
         )?;
         out.push(m.pact_value(cx.span, val)?);
@@ -602,10 +600,8 @@ pub(super) fn filter(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Val
         let val = m.apply_defun_with_code(
           site,
           Some(func),
-          &defun.fqn,
-          &defun.def,
+          defun.target(),
           cached.clone(),
-          &defun.ctx,
           smallvec![V(item.clone())],
         )?;
         if m.expect_bool(cx.span, &val)? {
@@ -724,10 +720,8 @@ pub(super) fn fold(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value
         let val = m.apply_defun_with_code(
           site,
           Some(func),
-          &defun.fqn,
-          &defun.def,
+          defun.target(),
           cached.clone(),
-          &defun.ctx,
           smallvec![V(acc), V(item.clone())],
         )?;
         acc = m.pact_value(cx.span, val)?;
