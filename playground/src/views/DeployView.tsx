@@ -272,7 +272,7 @@ export function DeployView(props: DeployViewProps) {
               </InlineAlert>
             )}
           </Show>
-          <Button onPress={props.onDeploy} isPending={busy()} isDisabled={blocked()}>
+          <Button size="xs" onPress={props.onDeploy} isPending={busy()} isDisabled={blocked()}>
             <Rocket aria-hidden="true" />
             {upgrading() ? "Upgrade" : "Deploy"}
           </Button>

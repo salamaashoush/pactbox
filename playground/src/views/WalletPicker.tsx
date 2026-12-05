@@ -1,7 +1,6 @@
 import {
   AccountAvatar,
   AccountCard,
-  Badge,
   Button,
   type ContextGroup,
   type ContextOption,
@@ -349,15 +348,9 @@ export function WalletPicker(props: WalletPickerProps) {
               name={active().name}
               address={active().account}
               copyLabel="Copy account"
-              status={<Badge variant="secondary">{props.networkLabel}</Badge>}
-              balance={totals().get(active().account) || "0"}
+              balance={chainBal(active().account)}
               unit="KDA"
-              detail={
-                <>
-                  {`Chain ${String(props.chain)}: `}
-                  <Kda value={chainBal(active().account)} />
-                </>
-              }
+              detail={`${props.networkLabel} · chain ${String(props.chain)}`}
               actions={
                 !props.canFund ? undefined : (
                   <Button size="xs" variant="outline" onPress={props.onFund}>
