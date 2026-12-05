@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { testTarget } from "@pact-toolbox/toolchain";
 import {
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
@@ -9,7 +10,7 @@ import {
   renderTestVirtualNetwork,
 } from "@pact-toolbox/test";
 
-import { HOST_REGISTRY_KEY, OPTIONS_ENV, type PactToolboxOptions } from "./types.js";
+import { HOST_REGISTRY_KEY, OPTIONS_ENV, type PactToolboxOptions, type PactToolboxProvided } from "./types.js";
 
 const RESOLVED_VIRTUAL_NETWORK_ID = `\0${VIRTUAL_NETWORK_ID}`;
 const RESOLVED_VIRTUAL_DEV_WALLET_ID = `\0${VIRTUAL_DEV_WALLET_ID}`;
@@ -34,10 +35,10 @@ function hasNodeRuntime(root?: string): boolean {
 interface HostBox {
   [HOST_REGISTRY_KEY]?: {
     readonly host: {
-      readonly handle: unknown;
+      readonly handle: PactToolboxProvided["handle"];
       redeploy(): Promise<{ readonly changedFiles: readonly string[] }>;
     };
-    readonly isolation?: string;
+    readonly isolation: PactToolboxProvided["isolation"];
     readonly homeNamespace?: string;
     pendingRedeploy?: Promise<unknown>;
   };
@@ -58,6 +59,8 @@ interface VitestProjectLike {
 interface ConfigureVitestContext {
   readonly project: VitestProjectLike;
   readonly vitest?: {
+    globTestSpecifications?(): Promise<readonly unknown[]>;
+    rerunTestSpecifications?(specifications: readonly unknown[]): Promise<unknown>;
     readonly server?: {
       readonly watcher?: {
         add(paths: string | readonly string[]): void;
@@ -68,10 +71,12 @@ interface ConfigureVitestContext {
 }
 
 /**
- * Vitest / Vite plugin that starts one shared test-network host in global
- * setup, leases an isolated network per worker, reverts state between tests,
- * aliases `@pact-toolbox/wasm` to `@pact-toolbox/node` in Node runs, and
- * resolves `virtual:pact-toolbox/network` to the worker's live network.
+ * Vitest / Vite plugin that starts one test-network host in global setup
+ * for the target network, leases a network per worker, reverts state
+ * between tests where the network takes snapshots, aliases
+ * `@pact-toolbox/wasm` to `@pact-toolbox/node` in Node runs, and resolves
+ * `virtual:pact-toolbox/network` to the worker's live network. A devnet
+ * target is one network every file shares, so files run one at a time.
  */
 export function pactToolbox(options: PactToolboxOptions = {}) {
   const globalSetupPath = fileURLToPath(new URL("./global-setup.js", import.meta.url));
@@ -80,9 +85,11 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
   return {
     name: "pact-toolbox-vitest",
     config(userConfig: ViteUserConfig) {
+      const root = options.root ?? userConfig.root;
       const merged: PactToolboxOptions = {
         ...options,
-        ...(options.root === undefined && userConfig.root !== undefined ? { root: userConfig.root } : {}),
+        ...(root !== undefined && { root }),
+        ...testTarget(root ?? process.cwd(), options, process.env),
       };
       process.env[OPTIONS_ENV] = JSON.stringify(merged);
       const isBrowser = userConfig.test?.browser?.enabled === true;
@@ -100,6 +107,7 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
         test: {
           globalSetup: [globalSetupPath],
           setupFiles: [setupPath],
+          ...(merged.node !== undefined && { fileParallelism: false }),
         },
       };
     },
@@ -129,26 +137,38 @@ export function pactToolbox(options: PactToolboxOptions = {}) {
           const current = box();
           if (current === undefined) return;
           const prev = current.pendingRedeploy ?? Promise.resolve();
-          const next = prev
+          const provide = (redeployError?: string) => {
+            const homeNamespace = current.homeNamespace ?? options.homeNamespace;
+            const provided: PactToolboxProvided = {
+              handle: current.host.handle,
+              isolation: current.isolation,
+              ...(homeNamespace !== undefined && { homeNamespace }),
+              ...(redeployError !== undefined && { redeployError }),
+            };
+            ctx.project.provide?.("pactToolbox", provided);
+          };
+          const deployed = prev
             .catch(() => {})
             .then(async () => {
-              await current.host.redeploy();
-              const homeNamespace = current.homeNamespace ?? options.homeNamespace;
-              ctx.project.provide?.("pactToolbox", {
-                handle: current.host.handle,
-                isolation: current.isolation ?? options.isolation ?? "test",
-                ...(homeNamespace !== undefined && { homeNamespace }),
-              });
-            })
-            .catch((err: unknown) => {
-              console.error(`[pact-toolbox] redeploy failed: ${err instanceof Error ? err.message : String(err)}`);
-            })
-            .finally(() => {
-              if (current.pendingRedeploy === next) {
-                delete current.pendingRedeploy;
+              try {
+                const { changedFiles } = await current.host.redeploy();
+                provide();
+                return changedFiles.length === 0;
+              } catch (err: unknown) {
+                provide(err instanceof Error ? err.message : String(err));
+                return true;
               }
             });
-          current.pendingRedeploy = next;
+          current.pendingRedeploy = deployed;
+          void deployed.then(async (rerunAll) => {
+            if (current.pendingRedeploy === deployed) delete current.pendingRedeploy;
+            // A changed generated file reruns its importers through Vite's
+            // module graph; otherwise nothing the tests import changed, and a
+            // failure has to reach the run to be reported.
+            const vitest = ctx.vitest;
+            if (!rerunAll || vitest?.globTestSpecifications === undefined) return;
+            await vitest.rerunTestSpecifications?.(await vitest.globTestSpecifications());
+          });
         });
       }
     },

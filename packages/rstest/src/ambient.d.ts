@@ -44,6 +44,7 @@ declare module "@rstest/core" {
       readonly name?: string;
       readonly concurrent?: boolean;
     };
+    skip(): never;
   }
 
   export interface TestAPI<ExtraContext = Record<string, never>> {
@@ -52,10 +53,10 @@ declare module "@rstest/core" {
       fixtures: {
         [K in keyof T]:
           | readonly [
-              (ctx: ExtraContext & Partial<T>, use: (value: T[K]) => Promise<void>) => Promise<void> | void,
+              (ctx: ExtraContext & Partial<T> & TaskContext, use: (value: T[K]) => Promise<void>) => Promise<void> | void,
               { readonly scope?: "test" | "file" | "worker" },
             ]
-          | ((ctx: ExtraContext & Partial<T>, use: (value: T[K]) => Promise<void>) => Promise<void> | void);
+          | ((ctx: ExtraContext & Partial<T> & TaskContext, use: (value: T[K]) => Promise<void>) => Promise<void> | void);
       },
     ): TestAPI<ExtraContext & T>;
   }

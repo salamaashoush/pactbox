@@ -7,6 +7,16 @@ export interface HostAccount {
   readonly secret: string;
 }
 
+/**
+ * What a leased network lets a test do besides sending commands: a local
+ * network or a devnet does all of it, a remote network none.
+ */
+export interface Capabilities {
+  readonly snapshot: boolean;
+  readonly time: boolean;
+  readonly mine: boolean;
+}
+
 export interface HostHandle {
   readonly control: string;
   readonly networkId: string;
@@ -15,6 +25,7 @@ export interface HostHandle {
   readonly namespace: string | null;
   readonly bindings?: Readonly<Record<string, string>>;
   readonly accounts: readonly HostAccount[];
+  readonly capabilities: Capabilities;
 }
 
 export interface Lease {
@@ -25,7 +36,9 @@ export interface Lease {
   readonly namespace: string | null;
   readonly bindings?: Readonly<Record<string, string>>;
   readonly accounts: readonly HostAccount[];
-  readonly baseSnapshot: number;
+  readonly capabilities: Capabilities;
+  /** The snapshot the network starts from; `null` where it takes none. */
+  readonly baseSnapshot: number | null;
   readonly generation: number;
 }
 
@@ -99,21 +112,28 @@ export async function setTime(networkUrl: string, timeMicros: number, fetchFn: F
   return reply.time;
 }
 
-/** Seals `rounds` blocks on every chain via `/make-blocks`. */
+/**
+ * Seals `rounds` blocks on each of `chains` via `/make-blocks`, which asks
+ * for blocks chain by chain: a network of the toolchain's seals every chain
+ * together, a Chainweb node's on-demand miner only the chains named.
+ */
 export async function mineBlocks(
   networkUrl: string,
-  rounds = 1,
-  chainId = "0",
+  rounds: number,
+  chains: readonly (number | string)[],
   fetchFn: FetchLike = fetch,
 ): Promise<void> {
   if (!Number.isFinite(rounds) || Math.trunc(rounds) < 1) {
     throw new RangeError(`mineBlocks expects a positive integer number of rounds, got ${String(rounds)}`);
   }
+  if (chains.length === 0) {
+    throw new RangeError("mineBlocks needs at least one chain");
+  }
   const count = Math.trunc(rounds);
   const response = await fetchFn(`${networkUrl}/make-blocks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ [chainId]: count }),
+    body: JSON.stringify(Object.fromEntries(chains.map((chain) => [String(chain), count]))),
   });
   if (!response.ok) {
     throw new Error(`POST ${networkUrl}/make-blocks failed (${response.status}): ${await response.text()}`);

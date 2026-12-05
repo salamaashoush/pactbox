@@ -3,6 +3,7 @@
 import { setActiveWorkerSession } from "./context.js";
 import type { CommandResultLike } from "./matchers.js";
 import {
+  type Capabilities,
   type FetchLike,
   type HostAccount,
   type HostHandle,
@@ -120,7 +121,7 @@ export interface TimeControl {
   advance(seconds: number): Promise<number>;
   /** Sets network time (`Date` or ms since epoch) and seals a round; returns new time in ms. */
   set(time: number | Date): Promise<number>;
-  /** Seals `rounds` blocks on every chain via `/make-blocks`. */
+  /** Seals `rounds` blocks on every chain of the network via `/make-blocks`. */
   mine(rounds?: number): Promise<void>;
 }
 
@@ -210,7 +211,7 @@ export async function createWorkerSession(
   const runtime = await resolveTestRuntime(options.runtime);
   const lease = await leaseWorker(handle, workerId, fetchFn);
 
-  const snapshotOffsets = new Map<number, number>([[lease.baseSnapshot, 0]]);
+  const snapshotOffsets = new Map<number, number>(lease.baseSnapshot === null ? [] : [[lease.baseSnapshot, 0]]);
   const fixtures = new Map<string, CachedFixture>();
 
   let sessionRef: WorkerSession | undefined;
@@ -227,7 +228,6 @@ export async function createWorkerSession(
   const net = runtime.network(lease.networkId, {
     url: lease.url,
     bindings,
-    local: true,
     clock,
   });
 
@@ -310,6 +310,25 @@ export async function createWorkerSession(
   return session;
 }
 
+/** The fixtures a test can use only where the leased network allows them. */
+export type GatedFixture = "time" | "snapshot";
+
+const NEEDS: Readonly<Record<GatedFixture, readonly (keyof Capabilities)[]>> = {
+  time: ["time", "mine"],
+  snapshot: ["snapshot"],
+};
+
+/**
+ * Why a test that uses `fixture` cannot run against the session's network,
+ * or `undefined` when it can. The adapters skip such a test with this
+ * reason rather than fail it, so one test file runs on every target.
+ */
+export function unavailableFixture(capabilities: Capabilities, networkId: string, fixture: GatedFixture): string | undefined {
+  const missing = NEEDS[fixture].filter((need) => !capabilities[need]);
+  if (missing.length === 0) return undefined;
+  return `\`${fixture}\` needs ${missing.join(" and ")} control, which the ${networkId} network these tests target does not give (a remote network): the test is skipped`;
+}
+
 /** Creates the per-test fixture object over an active worker session. */
 export function createTestFixtures(session: WorkerSession): TestFixtures {
   const clock = (): number => Date.now() + session.clockOffsetMs;
@@ -333,8 +352,7 @@ export function createTestFixtures(session: WorkerSession): TestFixtures {
       return ms;
     },
     async mine(rounds = 1): Promise<void> {
-      const chainId = String(session.lease.chains[0] ?? 0);
-      await mineBlocks(session.lease.url, rounds, chainId, session.fetchFn);
+      await mineBlocks(session.lease.url, rounds, session.lease.chains, session.fetchFn);
     },
   };
 

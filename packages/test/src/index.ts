@@ -15,6 +15,7 @@ export {
   type ClientLike,
   type CreateAccountOptions,
   type FixtureDef,
+  type GatedFixture,
   type NetworkLike,
   type SnapshotControl,
   type TestAccount,
@@ -29,6 +30,7 @@ export {
   createWorkerSession,
   defineFixture,
   resolveTestRuntime,
+  unavailableFixture,
 } from "./fixtures.js";
 export {
   type CommandResultLike,
@@ -41,6 +43,7 @@ export {
   pactMatchers,
 } from "./matchers.js";
 export {
+  type Capabilities,
   type FetchLike,
   type HostAccount,
   type HostHandle,

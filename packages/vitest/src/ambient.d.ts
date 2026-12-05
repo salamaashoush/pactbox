@@ -47,6 +47,7 @@ declare module "vitest" {
       readonly name: string;
       readonly concurrent?: boolean;
     };
+    skip(note?: string): never;
   }
 
   export interface TestAPI<ExtraContext = Record<string, never>> {
@@ -55,10 +56,10 @@ declare module "vitest" {
       fixtures: {
         [K in keyof T]:
           | readonly [
-              (ctx: ExtraContext & Partial<T>, use: (value: T[K]) => Promise<void>) => Promise<void> | void,
+              (ctx: ExtraContext & Partial<T> & TaskContext, use: (value: T[K]) => Promise<void>) => Promise<void> | void,
               { readonly scope?: "test" | "file" | "worker"; readonly auto?: boolean },
             ]
-          | ((ctx: ExtraContext & Partial<T>, use: (value: T[K]) => Promise<void>) => Promise<void> | void);
+          | ((ctx: ExtraContext & Partial<T> & TaskContext, use: (value: T[K]) => Promise<void>) => Promise<void> | void);
       },
     ): TestAPI<ExtraContext & T>;
   }

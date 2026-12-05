@@ -16,7 +16,7 @@ if (provided !== undefined) {
     await ensureWorkerSession(reset);
   });
 
-  if (provided.isolation === "test") {
+  if (provided.isolation === "test" && provided.handle.capabilities.snapshot) {
     beforeEach(async (ctx) => {
       if (ctx?.task?.concurrent) {
         throw new Error(

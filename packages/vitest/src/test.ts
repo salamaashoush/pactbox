@@ -1,10 +1,12 @@
 import {
   type EventMatcherLike,
+  type GatedFixture,
   type TestFixtures,
   type WorkerSession,
   createTestFixtures,
   defineFixture,
   pactMatchers,
+  unavailableFixture,
 } from "@pact-toolbox/test";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test as vitestTest } from "vitest";
 
@@ -41,7 +43,19 @@ function sharedFixtures(session: WorkerSession): TestFixtures {
   return fixtures;
 }
 
-/** Vitest `test` extended with Pact fixtures: `network`, `client`, `accounts`, `time`, `snapshot`. */
+/** The session, after skipping the test when its network does not give `fixture`. */
+async function gated(fixture: GatedFixture, skip: (note: string) => never): Promise<WorkerSession> {
+  const session = await ensureWorkerSession(false);
+  const why = unavailableFixture(session.lease.capabilities, session.lease.networkId, fixture);
+  if (why !== undefined) skip(why);
+  return session;
+}
+
+/**
+ * Vitest `test` extended with Pact fixtures: `network`, `client`,
+ * `accounts`, `time`, `snapshot`. A test that uses `time` or `snapshot` is
+ * skipped on a network that does not give them.
+ */
 export const test = vitestTest.extend<TestFixtures>({
   network: [
     async (_ctx, use) => {
@@ -61,12 +75,12 @@ export const test = vitestTest.extend<TestFixtures>({
     const session = await ensureWorkerSession(false);
     await use(sharedFixtures(session).client);
   },
-  time: async (_ctx, use) => {
-    const session = await ensureWorkerSession(false);
+  time: async (ctx, use) => {
+    const session = await gated("time", (note) => ctx.skip(note));
     await use(sharedFixtures(session).time);
   },
-  snapshot: async (_ctx, use) => {
-    const session = await ensureWorkerSession(false);
+  snapshot: async (ctx, use) => {
+    const session = await gated("snapshot", (note) => ctx.skip(note));
     await use(sharedFixtures(session).snapshot);
   },
 });

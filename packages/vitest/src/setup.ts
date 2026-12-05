@@ -8,7 +8,12 @@ expect.extend(pactMatchers as Record<string, (...args: unknown[]) => { pass: boo
 
 const provided = inject("pactToolbox") as PactToolboxProvided | undefined;
 
-if (provided !== undefined) {
+if (provided?.redeployError !== undefined) {
+  const why = provided.redeployError;
+  beforeAll(() => {
+    throw new Error(`the contracts did not redeploy: ${why}`);
+  });
+} else if (provided !== undefined) {
   let firstFile = true;
 
   beforeAll(async () => {
@@ -17,7 +22,7 @@ if (provided !== undefined) {
     await ensureWorkerSession(reset);
   });
 
-  if (provided.isolation === "test") {
+  if (provided.isolation === "test" && provided.handle.capabilities.snapshot) {
     beforeEach(async (ctx) => {
       if (ctx.task.concurrent) {
         throw new Error(

@@ -10,7 +10,7 @@ interface GlobalSetupProject {
 interface HostBox {
   [HOST_REGISTRY_KEY]?: {
     readonly host: NetworkHost;
-    readonly isolation: string;
+    readonly isolation: PactToolboxProvided["isolation"];
     readonly homeNamespace?: string;
     pendingRedeploy?: Promise<unknown>;
   };
@@ -22,13 +22,14 @@ function readOptions(): PactToolboxOptions {
   return JSON.parse(raw) as PactToolboxOptions;
 }
 
-/** Vitest `globalSetup`: deploys the project once in-process and starts the worker host. */
+/** Vitest `globalSetup`: deploys the project to the target network and starts the worker host. */
 export async function setup(project: GlobalSetupProject): Promise<() => Promise<void>> {
   const options = readOptions();
   const root = options.root ?? project.config?.root ?? process.cwd();
   const host = await startHost({
     root,
     ...(options.network !== undefined && { network: options.network }),
+    ...(options.node !== undefined && { node: options.node }),
     ...(options.chains !== undefined && { chains: options.chains }),
   });
 

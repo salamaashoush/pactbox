@@ -10,7 +10,7 @@ function readOptions(): PactToolboxRstestOptions {
 
 /**
  * Rstest `globalSetup`: runs in Rstest's long-lived global setup child process,
- * deploys the project once in-process, and publishes the host handle through
+ * deploys the project to the target network, and publishes the host handle through
  * `process.env.PACT_TOOLBOX_HOST` (which Rstest forwards to workers).
  */
 export async function setup(): Promise<() => Promise<void>> {
@@ -19,6 +19,7 @@ export async function setup(): Promise<() => Promise<void>> {
   const host = await startHost({
     root,
     ...(options.network !== undefined && { network: options.network }),
+    ...(options.node !== undefined && { node: options.node }),
     ...(options.chains !== undefined && { chains: options.chains }),
   });
 

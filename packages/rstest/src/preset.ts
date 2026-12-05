@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { testTarget } from "@pact-toolbox/toolchain";
 import {
   VIRTUAL_DEV_WALLET_ID,
   VIRTUAL_NETWORK_ID,
@@ -53,7 +54,11 @@ interface RsbuildApiLike {
  * edits in watch mode require restarting the test run until Rstest ships one.
  */
 export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
-  (process.env as Record<string, string | undefined>)[OPTIONS_ENV] = JSON.stringify(options);
+  const merged: PactToolboxRstestOptions = {
+    ...options,
+    ...testTarget(options.root ?? process.cwd(), options, process.env),
+  };
+  (process.env as Record<string, string | undefined>)[OPTIONS_ENV] = JSON.stringify(merged);
   const globalSetupPath = fileURLToPath(new URL("./global-setup.js", import.meta.url));
   const setupPath = fileURLToPath(new URL("./setup.js", import.meta.url));
 
@@ -84,6 +89,7 @@ export function withPactToolbox(options: PactToolboxRstestOptions = {}) {
   return {
     globalSetup: [globalSetupPath],
     setupFiles: [setupPath],
+    ...(merged.node !== undefined && { pool: { maxWorkers: 1 } }),
     plugins: [rsbuildPlugin],
     tools: {
       rspack: {

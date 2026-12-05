@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const testEntry = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../dist/index.js")).href;
 const nodeRuntimeEntry = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../../runtime/dist/node/index.js")).href;
+const toolchainEntry = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../../toolchain/dist/node/index.js")).href;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@pact-toolbox/test") {
@@ -15,6 +16,9 @@ registerHooks({
     }
     if (specifier === "@pact-toolbox/node") {
       return { url: nodeRuntimeEntry, shortCircuit: true };
+    }
+    if (specifier === "@pact-toolbox/toolchain") {
+      return { url: toolchainEntry, shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },
@@ -33,8 +37,9 @@ const {
   mineBlocks,
   pactMatchers,
   setTime,
+  unavailableFixture,
 } = await import("../dist/index.js");
-const { startHost } = await import("../../toolchain/dist/node/index.js");
+const { TEST_TARGET_ENV, startHost, testTarget } = await import("../../toolchain/dist/node/index.js");
 const { withPactToolbox } = await import("../../rstest/dist/preset.js");
 const { pactToolbox } = await import("../../vitest/dist/plugin.js");
 
@@ -136,6 +141,7 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
       host = await startHost({ root: dir });
       assert.ok(host.handle.control.startsWith("http://127.0.0.1:"));
       assert.equal(host.handle.networkId, "development");
+      assert.deepEqual(host.handle.capabilities, { snapshot: true, time: true, mine: true });
       assert.deepEqual(host.handle.chains, [0, 1]);
       assert.ok(host.handle.namespace && host.handle.namespace.startsWith("n_"), `expected principal ns, got ${host.handle.namespace}`);
       assert.ok(existsSync(join(dir, "src/pact/counter.ts")), "codegen wrote src/pact/counter.ts");
@@ -322,24 +328,68 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
     assert.ok(out.message().includes("[Circular]"));
   });
 
-  it("protocol helpers validate arguments and mineBlocks uses one POST", async () => {
+  it("protocol helpers validate arguments and mineBlocks asks every chain in one POST", async () => {
     await assert.rejects(() => advanceTime("http://x", -5), RangeError);
     await assert.rejects(() => advanceTime("http://x", Number.NaN), RangeError);
     await assert.rejects(() => setTime("http://x", -1), RangeError);
-    await assert.rejects(() => mineBlocks("http://x", 0), RangeError);
+    await assert.rejects(() => mineBlocks("http://x", 0, [0]), RangeError);
+    await assert.rejects(() => mineBlocks("http://x", 1, []), RangeError);
 
     const calls = [];
-    await mineBlocks("http://x", 5, "2", async (url, init) => {
+    await mineBlocks("http://x", 5, [0, 1, 2], async (url, init) => {
       calls.push({ url, body: JSON.parse(init.body) });
       return new Response("{}", { status: 200 });
     });
-    assert.deepEqual(calls, [{ url: "http://x/make-blocks", body: { 2: 5 } }]);
+    assert.deepEqual(calls, [{ url: "http://x/make-blocks", body: { 0: 5, 1: 5, 2: 5 } }]);
+  });
+
+  it("skips time and snapshot fixtures where the network does not give them", () => {
+    const all = { snapshot: true, time: true, mine: true };
+    const none = { snapshot: false, time: false, mine: false };
+    assert.equal(unavailableFixture(all, "development", "time"), undefined);
+    assert.equal(unavailableFixture(all, "development", "snapshot"), undefined);
+    assert.match(unavailableFixture(none, "testnet06", "time"), /`time` needs time and mine control.*testnet06/);
+    assert.match(unavailableFixture(none, "testnet06", "snapshot"), /`snapshot` needs snapshot control/);
+    assert.match(unavailableFixture({ ...all, mine: false }, "x", "time"), /needs mine control/);
+  });
+
+  it("the test target: pact test's env over the plugin's options over [test]", () => {
+    const dir = makeProject();
+    try {
+      writeFileSync(
+        join(dir, "pact.toml"),
+        `${readFileSync(join(dir, "pact.toml"), "utf8")}
+[test]
+network = "local"
+node = "http://127.0.0.1:1848"
+`,
+      );
+      assert.deepEqual(testTarget(dir, {}, {}), { network: "local", node: "http://127.0.0.1:1848" });
+      assert.deepEqual(testTarget(dir, { node: "http://127.0.0.1:9999" }, {}), {
+        network: "local",
+        node: "http://127.0.0.1:9999",
+      });
+      const env = { [TEST_TARGET_ENV]: JSON.stringify({ node: "http://127.0.0.1:1" }) };
+      assert.deepEqual(testTarget(dir, { node: "http://127.0.0.1:9999" }, env), {
+        network: "local",
+        node: "http://127.0.0.1:1",
+      });
+      const plugin = pactToolbox({ root: dir });
+      assert.equal(plugin.config({}).test.fileParallelism, false, "a devnet target runs files one at a time");
+      const preset = withPactToolbox({ root: dir });
+      assert.deepEqual(preset.pool, { maxWorkers: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("vitest plugin wires globalSetup, setupFiles, Node alias and full virtual:pact-toolbox/network", () => {
-    const plugin = pactToolbox({ isolation: "test", chains: "pair" });
+    const dir = makeProject();
+    const plugin = pactToolbox({ isolation: "test", chains: "pair", root: dir });
     assert.equal(plugin.name, "pact-toolbox-vitest");
     const cfg = plugin.config({});
+    rmSync(dir, { recursive: true, force: true });
+    assert.equal(cfg.test.fileParallelism, undefined, "forked local networks run files in parallel");
     assert.equal(cfg.test.globalSetup.length, 1);
     assert.equal(cfg.test.setupFiles.length, 1);
     assert.equal(cfg.resolve?.alias["@pact-toolbox/wasm"], "@pact-toolbox/node");
@@ -354,7 +404,7 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
   });
 
   it("rstest preset writes real .pact/rstest/network.mjs file and wires Node alias", () => {
-    const dir = mkdtempSync(join(tmpdir(), "pact-rstest-preset-"));
+    const dir = makeProject();
     try {
       const preset = withPactToolbox({ root: dir, isolation: "test", chains: "pair" });
       assert.equal(preset.globalSetup.length, 1);
