@@ -957,10 +957,16 @@ pub(crate) fn stage_transactions(
   let cf_th = db.cf(CF_TXS_HEIGHT)?;
   let chain = header.chain();
   let height = header.height();
+  // A block may repeat a command; `/poll` and SPV proofs answer with its
+  // first output, as chainweb-node finds it by the first matching hash.
+  let mut indexed = BTreeSet::new();
   for (position, tx) in payload.transactions.transactions.iter().enumerate() {
     let key = Command::from_json(tx)
       .map_err(|e| StoreError::Corrupt(format!("a transaction of {}: {e}", header.hash())))?
       .hash;
+    if !indexed.insert(key) {
+      continue;
+    }
     let pos = u64::try_from(position).unwrap_or(u64::MAX);
     batch.put_cf(cf_txs, tx_key(chain, key.as_bytes()), tx_val(height, pos));
     batch.put_cf(cf_th, tx_height_key(chain, height, key.as_bytes()), []);

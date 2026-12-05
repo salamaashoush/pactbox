@@ -10,7 +10,7 @@
 //! What the block writes stays written; a caller that only checks wraps
 //! the call in a scope it discards.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, genesis_parent_hash};
@@ -419,7 +419,6 @@ fn execute(
 ) -> Result<Executed, BlockError> {
   let height = block.height();
   let miner = Miner::from_json(&transactions.miner_data).ok_or(BlockError::MinerData)?;
-  let mut seen = BTreeSet::new();
   let mut prepared: Vec<(Command, Payload, Option<Parse>)> = Vec::with_capacity(transactions.transactions.len());
   for (index, tx) in transactions.transactions.iter().enumerate() {
     let command = Command::from_json(tx).map_err(|e| BlockError::Transaction {
@@ -443,9 +442,12 @@ fn execute(
       },
       PactRpc::Continuation(_) => None,
     };
-    validate_parsed(block, &command, &payload, |k| in_block(k) || seen.contains(k))
+    // Each command is checked against the chain before the block, not
+    // against the block's earlier commands: chainweb-node 3.2.1's
+    // `execExistingBlock` accepts a block that repeats a command and runs
+    // it again on the state the first run left.
+    validate_parsed(block, &command, &payload, &in_block)
       .map_err(|error| BlockError::InvalidTransaction { index, error })?;
-    seen.insert(command.hash);
     prepared.push((command, payload, code));
   }
   engine.upgrade(state, block)?;

@@ -10,8 +10,8 @@ mod tests {
 
   use kda_chainweb_header::{BlockHash, BlockHeader, Headers, Versions};
   use kda_chainweb_pact::{
-    BlockEnv, BlockError, Difference, ExecSettings, InsertError, LocalCommand, LocalResult, Miner, executes,
-    validate_block,
+    BlockEnv, BlockError, BlockLimits, Difference, ExecSettings, Executor, InsertError, LocalCommand, LocalResult,
+    Miner, executes, validate_block,
   };
   use kda_chainweb_payload::{BlockOutputs, BlockTransactions, PayloadWithOutputs};
   use kda_pact_api::{Command, CommandResult, LocalOptions, PactResult};
@@ -390,19 +390,6 @@ mod tests {
       "{dup_prior:?}"
     );
 
-    let raw = block.transactions.transactions[0].clone();
-    let dup_same = validate_synthetic_block(chain, &version, &parent, &block, vec![raw.clone(), raw], &|_| false);
-    assert!(
-      matches!(
-        dup_same,
-        Err(BlockError::InvalidTransaction {
-          index: 1,
-          error: InsertError::Duplicate,
-        })
-      ),
-      "{dup_same:?}"
-    );
-
     let unsigned_cmd: Command = {
       let mut c = Command::from_json(String::from_utf8(block.transactions.transactions[0].clone()).expect("utf8"))
         .expect("command");
@@ -451,6 +438,90 @@ mod tests {
         })
       ),
       "{bad_hash:?}"
+    );
+  }
+
+  /// chainweb-node 3.2.1 checks every transaction of a block it receives
+  /// against the chain before the block (`execExistingBlock`:
+  /// `checkUnique` reads the transaction index below the block's height),
+  /// then folds `applyPactCmd` over all of them, so a block that repeats a
+  /// command is valid and runs it twice, the second time on what the
+  /// first left. Its outputs are therefore the single run's output, then
+  /// the output of running the command again, which is what building a
+  /// block from the two commands in order gives.
+  #[test]
+  fn a_block_repeating_a_command_is_valid_and_runs_it_twice() {
+    let mut net = network();
+    let version = net.version().clone();
+    let payer = ACCOUNTS[9];
+    let paid = |code: &str| {
+      Tx::exec(code)
+        .sender(payer.name)
+        .signed_by(payer.public_key, payer.secret_bytes(), Vec::new())
+    };
+    succeeded(
+      &net
+        .send(
+          ChainId(0),
+          &paid(r#"(namespace 'free) (module tally G (defcap G () true) (defschema c n:integer) (deftable cs:{c}) (defun bump () (with-default-read cs "k" {"n": 0} {"n" := n} (write cs "k" {"n": (+ n 1)}) (+ n 1)))) (create-table cs)"#),
+        )
+        .expect("chain 0"),
+    );
+    let once = net
+      .send(ChainId(0), &paid("(free.tally.bump)").nonce("repeated"))
+      .expect("chain 0");
+    assert!(matches!(once.result, PactResult::Success(PactValue::Integer(ref n)) if n.to_string() == "1"));
+
+    let chain = net.chain_mut(ChainId(0)).expect("chain 0");
+    let single = chain.block(2).expect("the bump's block").clone();
+    let parent = chain.block(1).expect("the deployment's block").header.clone();
+    let command = Command::from_json(String::from_utf8(single.transactions.transactions[0].clone()).expect("utf8"))
+      .expect("command");
+    let miner = Miner::from_json(&single.transactions.miner_data).expect("miner");
+
+    let built = chain
+      .as_of(1, |c| {
+        let spv = c.spv();
+        c.state_mut().set_spv(spv);
+        let block = BlockEnv {
+          version: &version,
+          chain: ChainId(0),
+          parent: &parent,
+        };
+        Executor::new().new_block(
+          c.state_mut(),
+          &block,
+          &miner,
+          BlockLimits::chainweb(u64::from(u32::MAX)),
+          &[command.clone(), command.clone()],
+          |_| Vec::new(),
+        )
+      })
+      .expect("the parent's state opens")
+      .expect("built");
+    let repeated = built.payload;
+    assert_eq!(repeated.outputs.coinbase, single.outputs.coinbase);
+    assert_eq!(repeated.outputs.outputs.len(), 2);
+    assert_eq!(repeated.outputs.outputs[0], single.outputs.outputs[0]);
+    let second = CommandResult::from_json(&repeated.outputs.outputs[1]).expect("an output");
+    assert_eq!(second.req_key, once.req_key);
+    assert!(matches!(second.result, PactResult::Success(PactValue::Integer(ref n)) if n.to_string() == "2"));
+
+    let mut fields = single.header.fields().clone();
+    fields.payload_hash = repeated.payload.hash;
+    let header = BlockHeader::new(fields);
+    let executed = chain
+      .as_of(1, |c| {
+        let spv = c.spv();
+        c.state_mut().set_spv(spv);
+        validate_block(c.state_mut(), &version, &parent, &header, &repeated, |_| false)
+      })
+      .expect("the parent's state opens")
+      .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(executed.outputs, repeated.outputs);
+    assert_eq!(
+      kda_chainweb_payload::PayloadHash(executed.outputs.tree().root()),
+      repeated.payload.outputs_hash
     );
   }
 

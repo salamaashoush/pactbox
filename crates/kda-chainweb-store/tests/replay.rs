@@ -9,12 +9,12 @@ mod tests {
   use std::path::PathBuf;
   use std::sync::Arc;
 
-  use kda_chainweb_pact::Executor;
+  use kda_chainweb_pact::{BlockEnv, BlockLimits, Executor, Miner};
   use kda_chainweb_payload::PayloadWithOutputs;
   use kda_chainweb_store::{ReplayError, Store};
   use kda_chainweb_sync::{BlockSource, SourcedBlock};
   use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
-  use kda_pact_api::PactResult;
+  use kda_pact_api::{Command, PactResult};
   use kda_pact_network::genesis::ACCOUNTS;
   use kda_pact_network::{Network, NetworkConfig, Tx, cap};
   use kda_pact_num::Decimal;
@@ -242,6 +242,68 @@ mod tests {
     let mut state = store.open_chain(ChainId(0)).expect("reopened");
     assert_eq!(state.state.db().tx_id(), end);
     assert_eq!(store.head(ChainId(0)).expect("store").expect("a head").0, head);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  /// A block that repeats a command replays, as chainweb-node 3.2.1
+  /// accepts it, and the command is found at its first position, where
+  /// 3.2.1's `/poll` and SPV proofs find it.
+  #[test]
+  fn a_block_repeating_a_command_replays_and_locates_its_first_run() {
+    let mut net = network();
+    let payer = ACCOUNTS[9];
+    let tx = Tx::exec("(+ 1 2)")
+      .sender(payer.name)
+      .signed_by(payer.public_key, payer.secret_bytes(), Vec::new());
+    net.send(ChainId(0), &tx).expect("chain 0");
+    let version = version();
+    let chain = net.chain_mut(ChainId(0)).expect("chain 0");
+    let single = chain.block(1).expect("the command's block").clone();
+    let genesis = chain.block(0).expect("genesis").header.clone();
+    let command = Command::from_json(String::from_utf8(single.transactions.transactions[0].clone()).expect("utf8"))
+      .expect("command");
+    let miner = Miner::from_json(&single.transactions.miner_data).expect("miner");
+    let repeated = chain
+      .as_of(0, |c| {
+        let spv = c.spv();
+        c.state_mut().set_spv(spv);
+        let block = BlockEnv {
+          version: &version,
+          chain: ChainId(0),
+          parent: &genesis,
+        };
+        Executor::new().new_block(
+          c.state_mut(),
+          &block,
+          &miner,
+          BlockLimits::chainweb(u64::from(u32::MAX)),
+          &[command.clone(), command.clone()],
+          |_| Vec::new(),
+        )
+      })
+      .expect("the genesis state opens")
+      .expect("built")
+      .payload;
+    let mut fields = single.header.fields().clone();
+    fields.payload_hash = repeated.payload.hash;
+    let header = kda_chainweb_header::BlockHeader::new(fields);
+
+    let dir = temp_dir("repeated");
+    let store = Store::open(&dir, version.clone()).expect("store");
+    start(&store);
+    let mut source = Recorded(vec![(header.clone(), repeated)]);
+    let mut state = store.open_chain(ChainId(0)).expect("chain 0");
+    let n = store
+      .replay(&mut state, &mut Executor::new(), &mut source, 10, None)
+      .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(n, 1);
+    let (found, position) = store
+      .locate(ChainId(0), &command.hash)
+      .expect("store")
+      .expect("located");
+    assert_eq!((found, position), (header, 0));
+    drop(state);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
   }

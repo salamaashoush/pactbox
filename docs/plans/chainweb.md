@@ -122,8 +122,9 @@ holds the chain's `PactState` (its database as Chainweb's block handle
 presents it), the `Engine` trait with the `Pact5` engine, and the
 `Executor`, which validates genesis and blocks from the `pact5` fork on:
 every transaction in an incoming block runs through `validate_parsed`
-(parse, prior-block and intra-block duplicates, hash, chain, signatures,
-time and TTL against the parent, by the block's forks) before upgrades,
+(parse, duplicates in earlier blocks, hash, chain, signatures, time and
+TTL against the parent, by the block's forks; a command the block repeats
+runs again, as 3.2.1 runs it) before upgrades,
 coinbase and execution run on the parent's state under the block gas
 limit, and its outputs hash is compared. Local execution sets
 `AllowReadInLocal` and leaves `metaData` unset when preflight gas

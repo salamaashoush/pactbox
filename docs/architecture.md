@@ -436,6 +436,11 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   Its on-demand worker lets any chain's work through while any chain has
   blocks asked for, taking one off the work's own chain only
   (`kda-chainweb-miner`, `stratum`, `worker::on_demand`).
+- A block may repeat a command: chainweb-node 3.2.1 checks each of a
+  block's transactions against the chain before the block only, then runs
+  every one, the repeat on the state the first run left. Blocks built here
+  never repeat one, and `/poll` and SPV proofs find its first position
+  (`kda-chainweb-pact`, `block`; `kda-chainweb-store`, `stage_transactions`).
 - `/send` checks a batch keyed by transaction hash, so a command repeated
   in one batch has one result, at its last position, and joins the block
   once (`kda-chainweb-mempool`, `Mempool::insert_check`).
