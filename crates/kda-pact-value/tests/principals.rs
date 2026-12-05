@@ -5,9 +5,20 @@ use kda_pact_value::principal::Principal;
 use kda_pact_value::{DefPactId, KeySetName, ModuleName, NamespaceName};
 
 fn roundtrips(text: &str, expected: &Principal, kind: &str) {
-  assert_eq!(Principal::parse(text).as_ref(), Some(expected), "{text}");
+  for slh_dsa in [false, true] {
+    assert_eq!(Principal::parse(text, slh_dsa).as_ref(), Some(expected), "{text}");
+    assert_eq!(Principal::parse(text, slh_dsa).map(|p| p.kind()), Some(kind));
+  }
   assert_eq!(expected.to_string(), text);
-  assert_eq!(Principal::parse(text).map(|p| p.kind()), Some(kind));
+}
+
+/// The kinds pact-5's `post_quantum` branch adds, which parse only with
+/// SLH-DSA on.
+fn roundtrips_with_slh_dsa(text: &str, expected: &Principal, kind: &str) {
+  assert_eq!(Principal::parse(text, true).as_ref(), Some(expected), "{text}");
+  assert_eq!(Principal::parse(text, true).map(|p| p.kind()), Some(kind));
+  assert_eq!(expected.to_string(), text);
+  assert_eq!(Principal::parse(text, false), None, "{text}");
 }
 
 #[test]
@@ -73,5 +84,32 @@ fn p_principal() {
       name: "pact-guard".into(),
     },
     "p:",
+  );
+}
+
+#[test]
+fn q_principals() {
+  for key in [
+    "ce46e14af2707dd21b6dc06b1e56cbf676ab222a443b0170075d581a90123c3e",
+    "2037a79e494cf0e11a83cf1958610d5c3e382b2499f7bdd3987ebb97b7c6107fb75e9d453ab27f522b29f9d6a985e297",
+    "7023cd52cdcb8c36125e613ed47ea2c0602364c5e9f98dfca8d67e041b6efa504492828ddfd23108777c3ba7135e06054a2441a03a9784092be1d5356decc75f",
+  ] {
+    roundtrips_with_slh_dsa(
+      &format!("q:{key}"),
+      &Principal::SlhDsaKey(format!("q{key}").into()),
+      "q:",
+    );
+  }
+}
+
+#[test]
+fn x_principal() {
+  roundtrips_with_slh_dsa(
+    "x:5PhRgNM3oePrkfAKhk9dYmjRqOhEEhbR2eyFz8HU_ew:keys-all",
+    &Principal::SlhDsaKeys {
+      hash: "5PhRgNM3oePrkfAKhk9dYmjRqOhEEhbR2eyFz8HU_ew".into(),
+      predicate: "keys-all".into(),
+    },
+    "x:",
   );
 }

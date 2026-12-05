@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use kda_pact_crypto::is_valid_key_format;
+use kda_pact_crypto::{is_slh_dsa_key_format, is_valid_key_format};
 
 use crate::ident::{ParsedTyName, Tokens, parse_parsed_ty_name};
 use crate::names::{KeySetName, NamespaceName, Text};
@@ -91,12 +91,15 @@ impl KeySet {
     }
   }
 
-  /// The first key that is neither ed25519 hex nor a WebAuthn key, which
-  /// `read-keyset` rejects under `EnforceKeyFormats` with
-  /// `Invalid keyset format: <keyset>`.
+  /// The first key that is neither ed25519 hex nor a WebAuthn key, nor
+  /// with `slh_dsa` an SLH-DSA key (`q<hex>`), which `read-keyset` rejects
+  /// under `EnforceKeyFormats` with `Invalid keyset format: <keyset>`.
   #[must_use]
-  pub fn invalid_key(&self) -> Option<&Text> {
-    self.keys.iter().find(|k| !is_valid_key_format(k))
+  pub fn invalid_key(&self, slh_dsa: bool) -> Option<&Text> {
+    self
+      .keys
+      .iter()
+      .find(|k| !(is_valid_key_format(k) || slh_dsa && is_slh_dsa_key_format(k)))
   }
 }
 

@@ -378,7 +378,7 @@ fn plan(
     data.push((Field(Text::from(key)), v));
   }
   let mut env = TxEnv::new(Hash(Arc::from(&[][..])));
-  env.flags = Flags::default().with(Flag::DisableRuntimeRtc);
+  env.flags = Flags::session().with(Flag::DisableRuntimeRtc);
   env.data = PactValue::Object(Arc::new(Object::from_fields(data)));
   env.chain = chain_data(sym, model, tx)?;
   let mut signers = Vec::new();

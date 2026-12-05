@@ -1,0 +1,48 @@
+;; A session starts with DisableSlhDsaSignatures and DisableSafeTime set,
+;; so it behaves as Pact 5.4.1 until a script sets its own flags.
+(env-data
+  { 'ks: ["q29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"]
+  , 'empty: []
+  , 'legacy: ["quux", "abc"]
+  })
+
+(expect "no q: principal by default"
+  "w:B_W5RQRrjVMY4HjuWmbmSDNGMF3OJjJeeHHopMtPjnE:keys-all"
+  (create-principal (read-keyset 'ks)))
+(expect "q: is not a principal by default" false
+  (is-principal "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"))
+(expect "an empty keyset is w: by default"
+  "w:DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g:keys-all"
+  (create-principal (read-keyset 'empty)))
+(expect-failure "a keyset failure shows its keys whole by default"
+  "abc..., quux..."
+  (enforce-keyset (read-keyset 'legacy)))
+
+;; Without the flag, SLH-DSA is on.
+(env-exec-config [])
+(expect "a q key's keyset is a q: principal"
+  "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"
+  (create-principal (read-keyset 'ks)))
+(expect "q: parses" "q:"
+  (typeof-principal "q:29bedaede830a80e5a600ce7e0293ac3f488f30310cdf59b8874c3abfcd6dd52"))
+(expect "x: parses" "x:"
+  (typeof-principal "x:DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g:keys-all"))
+
+;; Upstream quirk: every key of an empty keyset is an SLH-DSA key, so its
+;; principal is x:.
+(expect "an empty keyset is x: with SLH-DSA on"
+  "x:DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g:keys-all"
+  (create-principal (read-keyset 'empty)))
+
+;; Upstream quirk: a keyset failure drops a leading q from every key it
+;; shows, SLH-DSA key or not.
+(expect-failure "a keyset failure drops each key's leading q with SLH-DSA on"
+  "abc..., uux..."
+  (enforce-keyset (read-keyset 'legacy)))
+
+(env-exec-config ["DisableSlhDsaSignatures"])
+(expect-failure "and keeps it with SLH-DSA off"
+  "abc..., quux..."
+  (enforce-keyset (read-keyset 'legacy)))
+(expect "x: is no principal with SLH-DSA off" false
+  (is-principal "x:DldRwCblQ7Loqy6wYJnaodHl30d3j3eH-qtFzfEv46g:keys-all"))

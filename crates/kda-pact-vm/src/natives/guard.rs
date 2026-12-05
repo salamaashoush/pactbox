@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
+use kda_pact_db::DefView;
 use kda_pact_ir::Builtin;
 use kda_pact_value::principal::Principal;
 use kda_pact_value::{
-  CapabilityGuard, DefPactGuard, Guard, KeySet, KeySetName, ModuleGuard, PactValue as P, QualifiedName,
+  CapabilityGuard, DefPactGuard, Guard, KeySet, KeySetName, KeySetPredicate, ModuleGuard, PactValue as P, QualifiedName,
 };
 
 use super::{Cx, boolean, string};
@@ -44,6 +45,20 @@ impl Machine {
     Ok(KeySet::from_data(&v))
   }
 
+  /// pact-5 #33's `enforceKeysetPredicateValidity`: a built-in predicate,
+  /// or a qualified name of a module's `defun`, loading the module (and
+  /// failing as loading it fails). A bare name is no predicate here.
+  fn defined_predicate(&mut self, cx: &Cx<'_>, p: &KeySetPredicate) -> Result<bool> {
+    match p {
+      KeySetPredicate::KeysAll | KeySetPredicate::KeysAny | KeySetPredicate::Keys2 => Ok(true),
+      KeySetPredicate::CustomBare(_) => Ok(false),
+      KeySetPredicate::Custom(qn) => {
+        let (def, _) = self.module_member(cx.span, qn)?;
+        Ok(matches!(def.view(), DefView::Defun(_)))
+      },
+    }
+  }
+
   pub(super) fn parse_keyset_name(&self, cx: &Cx<'_>, s: &str) -> Result<KeySetName> {
     match KeySetName::parse(s) {
       Some(k) => Ok(k),
@@ -58,7 +73,10 @@ pub(super) fn read_keyset(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Resul
   };
   match m.read_keyset_data(cx, k)? {
     Some(ks) => {
-      if m.flag(Flag::EnforceKeyFormats) && ks.invalid_key().is_some() {
+      if m.flag(Flag::EnforceKeyFormats) && ks.invalid_key(m.slh_dsa()).is_some() {
+        return m.fail(cx.span, EvalError::InvalidKeysetFormat(ks));
+      }
+      if m.flag(Flag::EnforcePredicatesFormats) && !m.defined_predicate(cx, &ks.predicate)? {
         return m.fail(cx.span, EvalError::InvalidKeysetFormat(ks));
       }
       Ok(guard(Guard::KeySet(ks)))
@@ -221,7 +239,10 @@ impl Machine {
   fn charge_principal(&mut self, cx: &Cx<'_>, g: &Guard) -> Result<()> {
     match g {
       Guard::KeySet(ks) => {
-        let single = matches!(Principal::for_guard(g), Principal::Key(_));
+        let single = matches!(
+          Principal::for_guard(g, self.slh_dsa()),
+          Principal::Key(_) | Principal::SlhDsaKey(_)
+        );
         if !single && let kda_pact_value::KeySetPredicate::Custom(QualifiedName { name, module }) = &ks.predicate {
           let len = name.chars().count()
             + module.name.chars().count()
@@ -246,7 +267,7 @@ pub(super) fn create_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> 
     return m.args_error(cx, args);
   };
   m.charge_principal(cx, g)?;
-  Ok(string(Principal::for_guard(g).to_string()))
+  Ok(string(Principal::for_guard(g, m.slh_dsa()).to_string()))
 }
 
 pub(super) fn is_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
@@ -254,7 +275,7 @@ pub(super) fn is_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Resu
     return m.args_error(cx, args);
   };
   m.charge_with(cx.span, || GasArgs::StrOp(StrOp::Parse(s.chars().count())))?;
-  Ok(boolean(kda_pact_value::principal::is_principal(s)))
+  Ok(boolean(kda_pact_value::principal::is_principal(s, m.slh_dsa())))
 }
 
 pub(super) fn typeof_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
@@ -262,7 +283,7 @@ pub(super) fn typeof_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> 
     return m.args_error(cx, args);
   };
   m.charge_with(cx.span, || GasArgs::StrOp(StrOp::Parse(s.chars().count())))?;
-  Ok(string(kda_pact_value::principal::typeof_principal(s)))
+  Ok(string(kda_pact_value::principal::typeof_principal(s, m.slh_dsa())))
 }
 
 pub(super) fn validate_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
@@ -271,5 +292,9 @@ pub(super) fn validate_principal(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -
   };
   m.charge_principal(cx, g)?;
   m.charge(cx.span, GasArgs::Comparison(Comparison::Text(s)))?;
-  Ok(boolean(kda_pact_value::principal::validate_principal(g, s)))
+  Ok(boolean(kda_pact_value::principal::validate_principal(
+    g,
+    s,
+    m.slh_dsa(),
+  )))
 }

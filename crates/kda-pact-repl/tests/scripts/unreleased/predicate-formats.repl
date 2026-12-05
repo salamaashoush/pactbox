@@ -1,0 +1,34 @@
+;; pact-5 #33: with EnforcePredicatesFormats, read-keyset accepts a
+;; built-in predicate or a module's defun, and nothing else.
+(begin-tx)
+(module m G
+  (defcap G () true)
+  (defcap CAP () true)
+  (defconst C 1)
+  (defun p:bool (count:integer matched:integer) (= count matched)))
+(interface i (defun f:bool ()))
+(commit-tx)
+
+(env-data
+  { 'all: {"keys": ["k"], "pred": "keys-all"}
+  , 'bare: {"keys": ["k"], "pred": "potatoe"}
+  , 'defun: {"keys": ["k"], "pred": "m.p"}
+  , 'const: {"keys": ["k"], "pred": "m.C"}
+  , 'cap: {"keys": ["k"], "pred": "m.CAP"}
+  , 'nomodule: {"keys": ["k"], "pred": "nope.p"}
+  , 'nomember: {"keys": ["k"], "pred": "m.nope"}
+  , 'iface: {"keys": ["k"], "pred": "i.f"}
+  })
+
+(expect "a bare name reads without the flag" true (do (read-keyset 'bare) true))
+(expect "a constant reads without the flag" true (do (read-keyset 'const) true))
+
+(env-exec-config ["EnforcePredicatesFormats"])
+(expect "a built-in predicate reads" true (do (read-keyset 'all) true))
+(expect "a defun reads" true (do (read-keyset 'defun) true))
+(expect-failure "a bare name does not" "Invalid keyset format" (read-keyset 'bare))
+(expect-failure "a constant does not" "Invalid keyset format" (read-keyset 'const))
+(expect-failure "a capability does not" "Invalid keyset format" (read-keyset 'cap))
+(expect-failure "an unknown module fails to load" "Cannot find module: nope" (read-keyset 'nomodule))
+(expect-failure "an unknown member fails" "Module member does not exist m.nope" (read-keyset 'nomember))
+(expect-failure "an interface is no module" "Expected module, found interface: i" (read-keyset 'iface))

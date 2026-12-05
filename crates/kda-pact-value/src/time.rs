@@ -23,6 +23,10 @@ const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SECOND;
 /// 1970-01-01 as a Modified Julian Day.
 const POSIX_EPOCH_DAY: i64 = 40_587;
 const POSIX_EPOCH_MICROS: i64 = POSIX_EPOCH_DAY * MICROS_PER_DAY;
+/// `succ (minBound `div` 2)` and `pred (maxBound `div` 2)` of pact-time's
+/// microsecond `NominalDiffTime`.
+const SAFE_MIN_MICROS: i64 = i64::MIN / 2 + 1;
+const SAFE_MAX_MICROS: i64 = i64::MAX / 2 - 1;
 
 impl Time {
   /// From microseconds since 1858-11-17T00:00:00Z (the Modified Julian Day
@@ -48,6 +52,23 @@ impl Time {
   #[must_use]
   pub fn posix_micros(self) -> i64 {
     self.micros.wrapping_sub(POSIX_EPOCH_MICROS)
+  }
+
+  /// Whether this time lies strictly inside the range pact-5 #12 checks
+  /// times against (unless `DisableSafeTime`): half of the 64-bit
+  /// microsecond range either side of the MJD epoch, short of its ends.
+  #[must_use]
+  pub fn is_safe(self) -> bool {
+    self.micros > SAFE_MIN_MICROS && self.micros < SAFE_MAX_MICROS
+  }
+
+  /// Whether `seconds` is a duration pact-5 #12 lets `add-time` add: within
+  /// the same bounds as [`Time::is_safe`].
+  #[must_use]
+  pub fn is_safe_delta(seconds: &Decimal) -> bool {
+    let micros = seconds.mul(&Decimal::from_integer(Integer::from(MICROS_PER_SECOND)));
+    micros > Decimal::from_integer(Integer::from(SAFE_MIN_MICROS))
+      && micros < Decimal::from_integer(Integer::from(SAFE_MAX_MICROS))
   }
 
   /// `add-time`: the seconds are scaled to microseconds, rounded half to

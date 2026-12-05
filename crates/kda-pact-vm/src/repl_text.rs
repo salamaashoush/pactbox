@@ -201,6 +201,7 @@ impl fmt::Display for EvalError {
         )
       },
       E::Keccak256(e) => write!(f, "Base64URL decode failed: {e}"),
+      E::TimeOverflow => f.write_str("Time overflow : too far in the past or in the future"),
       E::Hyperlane(h) => write!(f, "Hyperlane native error: {h}"),
       E::HyperlaneDecode(h) => write!(f, "Hyperlane decode error: {h}"),
       E::Unsupported(n) => write!(f, "Native not supported by this evaluator: {n}"),

@@ -137,13 +137,25 @@ impl Machine {
       },
     };
     if passed {
-      Ok(())
-    } else {
-      self.fail_user(
-        span,
-        UserError::KeysetPredicateFailure(ks.predicate.clone(), ks.keys.iter().cloned().collect()),
-      )
+      return Ok(());
     }
+    let slh_dsa = self.slh_dsa();
+    let keys = ks
+      .keys
+      .iter()
+      .map(|k| {
+        // Upstream quirk, reproduced only here: pact-5's
+        // `renderPublicKeyText` drops a leading `q` from every key in this
+        // error's text, an SLH-DSA key's or not (`quux` shows as `uux`).
+        // Upstream does it whatever the flags; here it waits for SLH-DSA,
+        // which keeps the text of transactions before it Pact 5.4.1's.
+        match k.strip_prefix('q') {
+          Some(rest) if slh_dsa => rest.into(),
+          _ => k.clone(),
+        }
+      })
+      .collect();
+    self.fail_user(span, UserError::KeysetPredicateFailure(ks.predicate.clone(), keys))
   }
 
   fn predicate_result(&self, span: &Span, v: &Value) -> Result<bool> {

@@ -1,9 +1,14 @@
 //! Principals: `create-principal`, `is-principal`, `typeof-principal` and
 //! `validate-principal`.
+//!
+//! With SLH-DSA (pact-5's `post_quantum` branch, unless
+//! `DisableSlhDsaSignatures`) there are two more kinds: `q:` for a single
+//! SLH-DSA key and `x:` for a keyset of SLH-DSA keys. Every function here
+//! takes whether SLH-DSA is on, as `slh_dsa`.
 
 use std::fmt;
 
-use kda_pact_crypto::{PactHash, is_ed25519_key_format};
+use kda_pact_crypto::{PactHash, is_ed25519_key_format, is_slh_dsa_key_format};
 
 use crate::ident::Tokens;
 use crate::keyset::qualified_keyset_name;
@@ -15,8 +20,14 @@ use crate::value::{Guard, KeySetPredicate, PactValue};
 pub enum Principal {
   /// `k:<key>`: a single ed25519 key under `keys-all`.
   Key(Text),
+  /// `q:<hex>`: a single SLH-DSA key under `keys-all`, held as the keyset
+  /// holds it, `q<hex>`.
+  SlhDsaKey(Text),
   /// `w:<hash of the keys>:<predicate>`: any other keyset.
   Keys { hash: String, predicate: String },
+  /// `x:<hash of the keys>:<predicate>`: a keyset of SLH-DSA keys, hashed
+  /// as `w:` hashes.
+  SlhDsaKeys { hash: String, predicate: String },
   /// `r:<keyset name>`.
   KeySetRef(KeySetName),
   /// `u:<function>:<hash of the arguments>`.
@@ -36,20 +47,30 @@ fn hash_text(parts: &[&[u8]]) -> String {
 impl Principal {
   /// `create-principal`. Argument hashes cover each argument's stable JSON.
   #[must_use]
-  pub fn for_guard(g: &Guard) -> Self {
+  pub fn for_guard(g: &Guard, slh_dsa: bool) -> Self {
     match g {
       Guard::KeySet(ks) => {
         if ks.predicate == KeySetPredicate::KeysAll
           && ks.keys.len() == 1
           && let Some(k) = ks.keys.first()
-          && is_ed25519_key_format(k)
         {
-          return Self::Key(k.clone());
+          if is_ed25519_key_format(k) {
+            return Self::Key(k.clone());
+          }
+          if slh_dsa && is_slh_dsa_key_format(k) {
+            return Self::SlhDsaKey(k.clone());
+          }
         }
         let keys: Vec<&[u8]> = ks.keys.iter().map(|k| k.as_bytes()).collect();
-        Self::Keys {
-          hash: hash_text(&keys),
-          predicate: ks.predicate.render(),
+        let hash = hash_text(&keys);
+        let predicate = ks.predicate.render();
+        // Upstream quirk, reproduced only here: pact-5 asks whether every
+        // key is an SLH-DSA key, which an empty keyset satisfies, so with
+        // SLH-DSA on the empty keyset's principal is `x:`, not `w:`.
+        if slh_dsa && ks.keys.iter().all(|k| is_slh_dsa_key_format(k)) {
+          Self::SlhDsaKeys { hash, predicate }
+        } else {
+          Self::Keys { hash, predicate }
         }
       },
       Guard::KeySetRef(k) => Self::KeySetRef(k.clone()),
@@ -87,7 +108,7 @@ impl Principal {
   /// whitespace after an identifier is accepted and kept as part of the
   /// name.
   #[must_use]
-  pub fn parse(s: &str) -> Option<Self> {
+  pub fn parse(s: &str, slh_dsa: bool) -> Option<Self> {
     let (kind, rest) = s.split_at_checked(2)?;
     let t = Tokens::new(rest);
     let (p, t) = match kind {
@@ -96,16 +117,25 @@ impl Principal {
         let key = t.count(64, |c| c.is_ascii_hexdigit())?;
         (Self::Key(key.into()), t)
       },
-      "w:" => {
+      // The longest of 128, 96 and 64 hex digits that the text has; what
+      // follows must be the end.
+      "q:" if slh_dsa => {
+        let (key, t) = [128, 96, 64].into_iter().find_map(|n| {
+          let mut t = t;
+          t.count(n, |c| c.is_ascii_hexdigit()).map(|k| (k, t))
+        })?;
+        (Self::SlhDsaKey(format!("q{key}").into()), t)
+      },
+      "w:" | "x:" if kind == "w:" || slh_dsa => {
         let (hash, t) = hash43(t)?;
         let (predicate, t) = after_colon(t, name_matcher)?;
-        (
-          Self::Keys {
-            hash: hash.into(),
-            predicate: predicate.into(),
-          },
-          t,
-        )
+        let (hash, predicate) = (hash.into(), predicate.into());
+        let p = if kind == "w:" {
+          Self::Keys { hash, predicate }
+        } else {
+          Self::SlhDsaKeys { hash, predicate }
+        };
+        (p, t)
       },
       "r:" => match qualified_keyset_name(t) {
         Some((name, ns, t)) => (
@@ -166,12 +196,15 @@ impl Principal {
     t.at_end().then_some(p)
   }
 
-  /// `typeof-principal`'s answer: `k:`, `w:`, `r:`, `u:`, `m:`, `p:` or `c:`.
+  /// `typeof-principal`'s answer: `k:`, `q:`, `w:`, `x:`, `r:`, `u:`, `m:`,
+  /// `p:` or `c:`.
   #[must_use]
   pub fn kind(&self) -> &'static str {
     match self {
       Self::Key(_) => "k:",
+      Self::SlhDsaKey(_) => "q:",
       Self::Keys { .. } => "w:",
+      Self::SlhDsaKeys { .. } => "x:",
       Self::KeySetRef(_) => "r:",
       Self::User { .. } => "u:",
       Self::Module { .. } => "m:",
@@ -183,21 +216,21 @@ impl Principal {
 
 /// `is-principal`.
 #[must_use]
-pub fn is_principal(s: &str) -> bool {
-  Principal::parse(s).is_some()
+pub fn is_principal(s: &str, slh_dsa: bool) -> bool {
+  Principal::parse(s, slh_dsa).is_some()
 }
 
 /// `typeof-principal`: the kind, or the empty string when `s` is not a
 /// principal.
 #[must_use]
-pub fn typeof_principal(s: &str) -> &'static str {
-  Principal::parse(s).map_or("", |p| p.kind())
+pub fn typeof_principal(s: &str, slh_dsa: bool) -> &'static str {
+  Principal::parse(s, slh_dsa).map_or("", |p| p.kind())
 }
 
 /// `validate-principal`.
 #[must_use]
-pub fn validate_principal(g: &Guard, s: &str) -> bool {
-  Principal::for_guard(g).to_string() == s
+pub fn validate_principal(g: &Guard, s: &str, slh_dsa: bool) -> bool {
+  Principal::for_guard(g, slh_dsa).to_string() == s
 }
 
 fn after_colon<'a, T>(
@@ -249,7 +282,9 @@ impl fmt::Display for Principal {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Key(k) => write!(f, "k:{k}"),
+      Self::SlhDsaKey(k) => write!(f, "q:{}", k.strip_prefix('q').unwrap_or(k)),
       Self::Keys { hash, predicate } => write!(f, "w:{hash}:{predicate}"),
+      Self::SlhDsaKeys { hash, predicate } => write!(f, "x:{hash}:{predicate}"),
       Self::KeySetRef(k) => write!(f, "r:{k}"),
       Self::User { function, hash } => write!(f, "u:{function}:{hash}"),
       Self::Module { module, name } => write!(f, "m:{module}:{name}"),
@@ -268,7 +303,7 @@ mod tests {
 
   fn create(v: &PactValue) -> String {
     let PactValue::Guard(g) = v else { panic!("not a guard") };
-    Principal::for_guard(g).to_string()
+    Principal::for_guard(g, false).to_string()
   }
 
   // Checked against pact 5.4.1 (`create-principal`).
@@ -309,9 +344,9 @@ mod tests {
       module: ModuleName::new("m", None),
       name: "mg".into(),
     });
-    assert_eq!(Principal::for_guard(&mg).to_string(), "m:m:mg");
+    assert_eq!(Principal::for_guard(&mg, false).to_string(), "m:m:mg");
     let PactValue::Guard(g) = &k1 else { unreachable!() };
-    assert!(validate_principal(g, &format!("k:{K1}")));
+    assert!(validate_principal(g, &format!("k:{K1}"), false));
   }
 
   // Checked against pact 5.4.1 (`is-principal`, `typeof-principal`).
@@ -351,7 +386,7 @@ mod tests {
       ("m:m.:g".to_owned(), false),
     ];
     for (s, want) in cases {
-      assert_eq!(is_principal(&s), want, "{s:?}");
+      assert_eq!(is_principal(&s, false), want, "{s:?}");
     }
     let kinds = [
       (format!("k:{K1}"), "k:"),
@@ -364,7 +399,7 @@ mod tests {
       ("zz".to_owned(), ""),
     ];
     for (s, want) in kinds {
-      assert_eq!(typeof_principal(&s), want, "{s:?}");
+      assert_eq!(typeof_principal(&s, false), want, "{s:?}");
     }
   }
 }

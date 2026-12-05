@@ -378,6 +378,8 @@ pub enum EvalError {
   /// An argument of `hash-keccak256` that is not unpadded base64url; the
   /// decoder's reason reaches the REPL's text, not the chain's.
   Keccak256(kda_pact_crypto::Base64Error),
+  /// A time outside the range pact-5 #12 allows, unless `DisableSafeTime`.
+  TimeOverflow,
   Hyperlane(HyperlaneError),
   HyperlaneDecode(HyperlaneDecodeError),
   /// A native this evaluator does not implement.
@@ -758,6 +760,7 @@ impl EvalError {
         )]
       },
       E::Keccak256(_) => vec![s("Keccak256 Hashing failure: Base64URL decode failed")],
+      E::TimeOverflow => vec![s("Time overflow")],
       E::Unsupported(n) => vec![s("Native not supported by this evaluator:"), s(n)],
       _ => return None,
     })

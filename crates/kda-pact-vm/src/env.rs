@@ -19,6 +19,8 @@ pub enum Flag {
   AllowReadInLocal,
   DisablePactEvents,
   EnforceKeyFormats,
+  /// `read-keyset` also checks its predicate (pact-5 #33, unreleased).
+  EnforcePredicatesFormats,
   RequireKeysetNs,
   DisableRuntimeRtc,
   EnableLegacyEventHashes,
@@ -27,16 +29,23 @@ pub enum Flag {
   DisablePact53,
   DisablePact54,
   DisableReentrancyCheck,
+  /// Times may overflow as in Pact 5.4.1 (pact-5 #12, unreleased).
+  DisableSafeTime,
   DisablePact54Fix,
+  /// No SLH-DSA: no `q` keys in keysets, no `q:` and `x:` principals, no
+  /// `q`-prefixed signer keys (pact-5's `post_quantum` branch,
+  /// unreleased).
+  DisableSlhDsaSignatures,
 }
 
 impl Flag {
-  pub const ALL: [Self; 14] = [
+  pub const ALL: [Self; 17] = [
     Self::DisableModuleInstall,
     Self::DisableHistoryInTransactionalMode,
     Self::AllowReadInLocal,
     Self::DisablePactEvents,
     Self::EnforceKeyFormats,
+    Self::EnforcePredicatesFormats,
     Self::RequireKeysetNs,
     Self::DisableRuntimeRtc,
     Self::EnableLegacyEventHashes,
@@ -45,7 +54,9 @@ impl Flag {
     Self::DisablePact53,
     Self::DisablePact54,
     Self::DisableReentrancyCheck,
+    Self::DisableSafeTime,
     Self::DisablePact54Fix,
+    Self::DisableSlhDsaSignatures,
   ];
 
   /// The reference's `flagRep`: its constructor name without `Flag`, as
@@ -58,6 +69,7 @@ impl Flag {
       Self::AllowReadInLocal => "AllowReadInLocal",
       Self::DisablePactEvents => "DisablePactEvents",
       Self::EnforceKeyFormats => "EnforceKeyFormats",
+      Self::EnforcePredicatesFormats => "EnforcePredicatesFormats",
       Self::RequireKeysetNs => "RequireKeysetNs",
       Self::DisableRuntimeRtc => "DisableRuntimeRTC",
       Self::EnableLegacyEventHashes => "EnableLegacyEventHashes",
@@ -66,7 +78,9 @@ impl Flag {
       Self::DisablePact53 => "DisablePact53",
       Self::DisablePact54 => "DisablePact54",
       Self::DisableReentrancyCheck => "DisableReentrancyCheck",
+      Self::DisableSafeTime => "DisableSafeTime",
       Self::DisablePact54Fix => "DisablePact54Fix",
+      Self::DisableSlhDsaSignatures => "DisableSlhDsaSignatures",
     }
   }
 
@@ -88,6 +102,24 @@ impl Flags {
   #[must_use]
   pub fn has(self, flag: Flag) -> bool {
     self.0 & (1 << flag as u32) != 0
+  }
+
+  #[must_use]
+  pub fn without(self, flag: Flag) -> Self {
+    Self(self.0 & !(1 << flag as u32))
+  }
+
+  /// The flags a REPL session or a Pact server starts with: those that
+  /// turn off the changes upstream has made since Pact 5.4.1 and not
+  /// released (`DisableSafeTime`, `DisableSlhDsaSignatures`), so that
+  /// behaviour is Pact 5.4.1's. `env-exec-config` replaces them with the
+  /// flags it lists, as the reference's does, so a script that sets flags
+  /// without these turns those changes on.
+  #[must_use]
+  pub fn session() -> Self {
+    Self::default()
+      .with(Flag::DisableSafeTime)
+      .with(Flag::DisableSlhDsaSignatures)
   }
 
   /// The flags Chainweb sets for every transaction on the current fork.
@@ -209,7 +241,8 @@ pub struct TxEnv {
 
 impl TxEnv {
   /// The REPL's defaults: no signers, empty data, the hash of the empty
-  /// string, transactional, no flags, simple namespace policy, free gas.
+  /// string, transactional, [`Flags::session`], simple namespace policy,
+  /// free gas.
   #[must_use]
   pub fn new(hash: Hash) -> Self {
     Self {
@@ -219,7 +252,7 @@ impl TxEnv {
       hash,
       chain: ChainData::default(),
       mode: ExecutionMode::Transactional,
-      flags: Flags::default(),
+      flags: Flags::session(),
       namespace_policy: NamespacePolicy::Simple,
       gas_model: GasModel::Free,
       gas_limit: None,

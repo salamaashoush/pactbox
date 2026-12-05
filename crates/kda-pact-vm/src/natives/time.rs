@@ -5,7 +5,8 @@ use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::{PactValue as P, Time};
 
 use super::{Cx, string};
-use crate::error::Result;
+use crate::env::Flag;
+use crate::error::{EvalError, Result};
 use crate::gas::{GasArgs, IntOp, StrOp};
 use crate::machine::Machine;
 use crate::value::Value::{self, Pact as V};
@@ -17,8 +18,32 @@ pub(super) fn time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value
     return m.args_error(cx, args);
   };
   match Time::parse(ISO, s) {
-    Some(t) => Ok(V(P::Time(t))),
+    Some(t) => m.safe_time(cx, t).map(|t| V(P::Time(t))),
     None => m.native_error(cx, "time default format parse failure"),
+  }
+}
+
+impl Machine {
+  /// pact-5 #12's `timeChecked`: `t`, unless it lies outside the safe
+  /// range and `DisableSafeTime` is not set.
+  pub(super) fn safe_time(&self, cx: &Cx<'_>, t: Time) -> Result<Time> {
+    if !self.flag(Flag::DisableSafeTime) && !t.is_safe() {
+      return self.fail(cx.span, EvalError::TimeOverflow);
+    }
+    Ok(t)
+  }
+
+  /// `timeCheckedInPactValue`: every time within `v`, at any depth.
+  pub(super) fn safe_times_in(&self, cx: &Cx<'_>, v: &P) -> Result<()> {
+    if self.flag(Flag::DisableSafeTime) {
+      return Ok(());
+    }
+    match v {
+      P::Time(t) => self.safe_time(cx, *t).map(|_| ()),
+      P::List(items) => items.iter().try_for_each(|x| self.safe_times_in(cx, x)),
+      P::Object(o) => o.iter().try_for_each(|(_, x)| self.safe_times_in(cx, x)),
+      _ => Ok(()),
+    }
   }
 }
 
@@ -30,7 +55,7 @@ pub(super) fn parse_time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result
     GasArgs::StrOp(StrOp::ParseTime(fmt.chars().count(), s.chars().count()))
   })?;
   match Time::parse(fmt, s) {
-    Some(t) => Ok(V(P::Time(t))),
+    Some(t) => m.safe_time(cx, t).map(|t| V(P::Time(t))),
     None => m.native_error(cx, "parse-time parse failure"),
   }
 }
@@ -44,11 +69,15 @@ pub(super) fn format_time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Resul
 }
 
 pub(super) fn add_time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
-  match args {
-    [V(P::Time(t)), V(P::Decimal(d))] => Ok(V(P::Time(t.add_seconds(d)))),
-    [V(P::Time(t)), V(P::Integer(i))] => Ok(V(P::Time(t.add_seconds(&Decimal::from_integer(i.clone()))))),
-    _ => m.args_error(cx, args),
+  let (t, seconds) = match args {
+    [V(P::Time(t)), V(P::Decimal(d))] => (*t, d.clone()),
+    [V(P::Time(t)), V(P::Integer(i))] => (*t, Decimal::from_integer(i.clone())),
+    _ => return m.args_error(cx, args),
+  };
+  if !m.flag(Flag::DisableSafeTime) && !Time::is_safe_delta(&seconds) {
+    return m.fail(cx.span, EvalError::TimeOverflow);
   }
+  m.safe_time(cx, t.add_seconds(&seconds)).map(|t| V(P::Time(t)))
 }
 
 pub(super) fn diff_time(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {

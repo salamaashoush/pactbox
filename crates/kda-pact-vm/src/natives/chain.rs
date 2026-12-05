@@ -29,9 +29,16 @@ impl Machine {
 
 pub(super) fn read_msg(m: &mut Machine, cx: &Cx<'_>, args: &[Value]) -> Result<Value> {
   match args {
-    [] => Ok(V(m.env.data.clone())),
+    [] => {
+      let data = m.env.data.clone();
+      m.safe_times_in(cx, &data)?;
+      Ok(V(data))
+    },
     [V(P::String(k))] => match m.read_data(cx, k)? {
-      Some(v) => Ok(V(v)),
+      Some(v) => {
+        m.safe_times_in(cx, &v)?;
+        Ok(V(v))
+      },
       None => m.read_failure(cx),
     },
     _ => m.args_error(cx, args),

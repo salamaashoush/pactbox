@@ -1212,7 +1212,7 @@ fn guard_restrictions(an: &mut Analysis<'_>, model: &Model) -> Vec<TermId> {
     let PactValue::Guard(guard) = &keyset else { continue };
     let want = match t.node(text) {
       crate::smt::term::Node::App(f, _) if t.fun(*f).name == "principal" => {
-        kda_pact_value::principal::Principal::for_guard(guard).to_string()
+        kda_pact_value::principal::Principal::for_guard(guard, false).to_string()
       },
       _ => keyset.render_show(),
     };

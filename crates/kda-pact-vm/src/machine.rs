@@ -281,6 +281,12 @@ impl Machine {
     self.fail(span, EvalError::Invariant(i))
   }
 
+  /// Whether SLH-DSA keys and principals are on: no
+  /// `DisableSlhDsaSignatures`.
+  pub(crate) fn slh_dsa(&self) -> bool {
+    !self.flag(Flag::DisableSlhDsaSignatures)
+  }
+
   pub(crate) fn flag(&self, f: Flag) -> bool {
     self.env.flags.has(f)
   }
