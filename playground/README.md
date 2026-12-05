@@ -50,8 +50,18 @@ bun run check      # barq check
   status bar shows the server starting or stopped and its work. The
   editor's commands (Format document on Shift+Alt+F, Rename, Go to
   definition, Peek references, Go to symbol) are `editorCommands`; Mod+S
-  saves the project. The preview is the workbench's aside. The bottom panel
-  holds the REPL (arc-workbench's `Repl` with the playground's `:commands`,
+  saves the project. The preview is the workbench's aside: barq's
+  `PreviewFrame` on an origin of its own (`src/preview/`). The dev server
+  starts that origin beside itself; a build takes it from
+  `PLAYGROUND_PREVIEW_ORIGIN`, where `@barqjs/arc-playground/origin`'s files
+  are served. The app runs the `@pact-toolbox/*` packages as built in this
+  repository (`host-packages/`, `npm.packages`) and npm's for the rest; its
+  local network is the preview origin, whose `/chainweb/` the page's session
+  worker answers and whose `/dev/events` streams deploys as `pact dev` does;
+  `virtual:pact-toolbox/network` is the network the title bar has chosen;
+  and the dev wallet is a provider on the page whose requests the playground
+  answers, its connection and signing approvals drawn here. The bottom panel
+  holds the preview's Console, the REPL (arc-workbench's `Repl` with the playground's `:commands`,
   completion from the Pact language server through `languageCompletion`
   plus a deployed module's members, starters and a context strip), the
   `ProblemsPanel`, an Output `ConsoleLogView` and the Transactions log (a

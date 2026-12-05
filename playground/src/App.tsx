@@ -61,6 +61,17 @@ import {
   editorCommands,
   monacoLanguageClient,
 } from "@barqjs/arc-monaco";
+import {
+  PREVIEW_COMPILER,
+  PREVIEW_REFRESH,
+  type PreviewConsole,
+  PreviewConsoleView,
+  PreviewFrame,
+  type PreviewServer,
+  type PreviewSession,
+  previewConsole,
+  previewServer,
+} from "@barqjs/arc-playground";
 import * as monaco from "monaco-editor";
 import { place } from "@barqjs/arc/style";
 import {
@@ -174,9 +185,10 @@ import {
   targetTone,
 } from "./views/NetworkPicker.tsx";
 import { CONSOLE_URI, PACT_PAIRS, PACT_STARTERS, isPactComplete } from "./pact/console.ts";
-import { PreviewPane } from "./views/PreviewPane.tsx";
 import { ProjectDialog, type ProjectTemplate } from "./views/ProjectDialog.tsx";
 import { WalletPicker } from "./views/WalletPicker.tsx";
+import { type DeployedEvent, pactPreviewAdapter } from "./preview/adapter.ts";
+import { pactToolboxPackages } from "./preview/packages.ts";
 import { DevWallet, type HeldKey } from "@pact-toolbox/dev-wallet";
 import {
   type DevWalletConnection,
@@ -184,7 +196,6 @@ import {
   type DevWalletSignRequest,
   createDevWalletProvider,
   devWalletAdapter,
-  injectDevWalletProvider,
 } from "@pact-toolbox/wallet-dev";
 import type { Wallet } from "@pact-toolbox/wallet";
 import * as wasmRuntime from "@pact-toolbox/wasm";
@@ -221,7 +232,6 @@ import {
   remoteModules,
   remoteRead,
   remoteSurface,
-  toRuntimeNetwork,
 } from "./pact/remote.ts";
 import { deployWith, sendCall } from "./pact/signing.ts";
 import { literal } from "./pact/modules.ts";
@@ -230,7 +240,6 @@ import {
   type Transaction,
   fromCall,
   fromDeploy,
-  fromRawSend,
   asRun,
   type TransactionData,
 } from "./pact/transactions.ts";
@@ -248,6 +257,9 @@ import { THEME } from "./theme.ts";
 
 /** How long work runs before the status bar says so: a quick run never flashes a task. */
 const BUSY_AFTER_MS = 200;
+
+/** Where the dApp preview runs, on an origin of its own; empty when this build has none. */
+const PREVIEW_ORIGIN = import.meta.env.VITE_PREVIEW_ORIGIN ?? "";
 
 /** What the reader chose to see from the language server, and the target it checks for. */
 const SETTINGS = {
@@ -419,14 +431,30 @@ function Playground() {
     "pact-playground:auto-approve",
     false,
   );
+  let walletHeld: () => void = () => {};
+  const walletLoaded = new Promise<void>((resolve) => {
+    walletHeld = resolve;
+  });
+  const previewWallets = new Map<Window, { session: number; provider: DevWalletProvider }>();
   /**
-   * Hands a preview page its own provider over the playground's wallet. The
-   * page is same-origin, so the provider object goes into its window directly.
+   * The wallet a preview page load talks to. A page asks for its accounts as
+   * soon as it loads, so it waits until the wallet holds the network's dev
+   * accounts: asked earlier, the wallet would offer none.
    */
-  function injectPreviewWallet(targetWindow: Window, appName: string): () => void {
-    if (activeNetworkId() === "mainnet01") return () => {};
+  async function previewWallet(page: PreviewSession): Promise<DevWalletProvider> {
+    await walletLoaded;
+    for (const [one, held] of previewWallets) {
+      if (one.closed || (one === page.page && held.session !== page.id)) {
+        held.provider.dispose();
+        walletProviders.delete(held.provider);
+        previewWallets.delete(one);
+      }
+    }
+    const current = previewWallets.get(page.page);
+    if (current !== undefined) return current.provider;
+    const appName = projectName();
     const provider = createDevWalletProvider(wallet, {
-      origin: "preview",
+      origin: PREVIEW_ORIGIN,
       appName,
       persistKey: `pact-playground:wallet-session:${appName}`,
       network: walletNetworkOf(target(), chain()),
@@ -442,17 +470,8 @@ function Playground() {
       onConnectionChange: refreshConnectedApps,
     });
     walletProviders.add(provider);
-    const detach = injectDevWalletProvider(provider, {
-      targetWindow,
-      id: "playground",
-      name: "Playground Dev Wallet",
-      rdns: "io.kadena.playground",
-    });
-    return () => {
-      detach();
-      walletProviders.delete(provider);
-      refreshConnectedApps();
-    };
+    previewWallets.set(page.page, { session: page.id, provider });
+    return provider;
   }
 
   async function approvePreviewSigning(req: DevWalletSignRequest): Promise<boolean> {
@@ -816,6 +835,7 @@ function Playground() {
     void revision();
     return appEntryOf(fs.files());
   }
+  const appPresent = createMemo(() => appEntry() !== undefined);
 
   async function saveCurrentProject(overrideName?: string): Promise<void> {
     const id = projectId() ?? `proj-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1125,7 +1145,7 @@ function Playground() {
 
   /** Runs a script, or with a zero-based `line` the transaction or test there after its setup. */
   function runScript(path: string, line?: number): void {
-    layout?.showPanel("console");
+    layout?.showPanel("repl");
     void guarded(async () => {
       await session.call("setFiles", [filesOf(fs)]);
       const result =
@@ -1739,7 +1759,11 @@ function Playground() {
     await session.call("setFiles", [filesOf(fs)]);
     const next = await session.call("devAccounts", []);
     setNetwork(next);
-    if ("accounts" in next) await wallet.holdDevAccounts(next.accounts);
+    try {
+      if ("accounts" in next) await wallet.holdDevAccounts(next.accounts);
+    } finally {
+      walletHeld();
+    }
     setSetup(await session.call("deploySetup", []));
     if ("accounts" in next) {
       const names = new Set([
@@ -2133,7 +2157,7 @@ function Playground() {
       return {
         networkId: "development",
         networkName: "development",
-        urls: ["https://playground.local"],
+        urls: [PREVIEW_ORIGIN],
         chainId: ch,
       };
     }
@@ -2370,7 +2394,7 @@ function Playground() {
           label: "Focus REPL",
           keys: "mod+`",
           onSelect: () => {
-            layout?.showPanel("console");
+            layout?.showPanel("repl");
             repl?.focus();
           },
         },
@@ -3041,15 +3065,6 @@ function Playground() {
     },
   );
 
-  let remotePollAbort = new AbortController();
-  createEffect(
-    () => target(),
-    () => {
-      remotePollAbort.abort();
-      remotePollAbort = new AbortController();
-    },
-  );
-
   const visibleTransactions = (): readonly Transaction[] => {
     const scope = activeNetworkScope(target());
     const local = runs.entries().filter((t) =>
@@ -3069,62 +3084,6 @@ function Playground() {
     merged.sort((a, b) => a.time - b.time);
     return merged;
   };
-
-  function handleRemotePreviewSend(
-    ch: number,
-    body: string,
-    sendResult: Record<string, unknown>,
-  ): void {
-    const scope = activeNetworkScope(untrack(target));
-    const initial = fromRawSend(ch, body, sendResult);
-    for (const tx of initial) record({ ...tx, networkId: scope });
-    const rt = remoteTargetOf(untrack(target));
-    const keys = Array.isArray(sendResult.requestKeys)
-      ? (sendResult.requestKeys as unknown[]).filter((k): k is string => typeof k === "string")
-      : [];
-    if (rt === undefined || keys.length === 0) return;
-    const net = toRuntimeNetwork(rt);
-    const pollUrl = `${net.url.replace(/\/+$/, "")}/chainweb/0.0/${net.id}/chain/${String(ch)}/pact/api/v1/poll`;
-    const signal = remotePollAbort.signal;
-    void (async () => {
-      const deadline = Date.now() + 60_000;
-      let delay = 600;
-      while (!signal.aborted && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, delay));
-        if (signal.aborted) return;
-        try {
-          const res = await fetch(pollUrl, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ requestKeys: keys }),
-            signal,
-          });
-          if (!res.ok) continue;
-          const polled = (await res.json()) as Record<string, unknown>;
-          if (keys.some((k) => polled[k] !== undefined)) {
-            const settled = fromRawSend(ch, body, sendResult, polled).map((tx) => ({
-              ...tx,
-              networkId: scope,
-            }));
-            for (const done of settled) {
-              const row = untrack(runs.entries).find(
-                (one) => done.requestKey !== null && one.requestKey === done.requestKey,
-              );
-              if (row !== undefined) {
-                runs.update(row.id, asRun({ ...done, id: row.id, time: row.time }, (key) => explorerTxUrl(activeExplorerUrl(), key)));
-              }
-            }
-            setLedger((n) => n + 1);
-            return;
-          }
-        } catch {
-          if (signal.aborted) return;
-          // Retry poll until deadline.
-        }
-        delay = Math.min(delay + 600, 3000);
-      }
-    })();
-  }
 
   const faucetFn = () =>
     isDevTarget() ||
@@ -3316,12 +3275,99 @@ function Playground() {
     },
   ];
 
+  const deployListeners = new Set<(event: DeployedEvent) => void>();
+  const deployedEvent = (): DeployedEvent => ({ revision: deployVersion(), modules: deployed() });
+  createEffect(deployVersion, (revision) => {
+    if (revision === 0) return;
+    const event = untrack(deployedEvent);
+    for (const listener of [...deployListeners]) listener(event);
+  });
+  const previewAdapter = pactPreviewAdapter({
+    network: () => {
+      const rep = report();
+      const namespace = rep !== undefined && "namespace" in rep && rep.namespace ? rep.namespace : projectName();
+      const shared = { bindings: { [projectName()]: namespace }, chains: chains(), namespace };
+      const remote = remoteTargetOf(target());
+      if (remote === undefined) {
+        return {
+          ...shared,
+          id: "development",
+          url: PREVIEW_ORIGIN,
+          accounts: accounts().map((one) => ({ name: one.name, account: one.account, publicKey: one.public })),
+        };
+      }
+      return { ...shared, id: remote.id, ...(remote.url === undefined ? {} : { url: remote.url }), accounts: [] };
+    },
+    wallet: () => ({
+      network: walletNetworkOf(target(), chain()),
+      accounts: [account() ?? "", ...walletKeys().map((key) => key.public)].join(","),
+    }),
+    node: () =>
+      createLocalPactBridge(session, {
+        networkId: activeNetworkScope(untrack(target)),
+        onRecord: record,
+        onSent: () => scheduleSaveChainState(),
+      }),
+    onSent: () => setLedger((n) => n + 1),
+    onDeployed: (listener) => {
+      deployListeners.add(listener);
+      return () => deployListeners.delete(listener);
+    },
+    deployed: () => untrack(deployedEvent),
+    walletProvider: previewWallet,
+  });
+  const [preview, setPreview] = createSignal<
+    { server: PreviewServer; console: PreviewConsole } | undefined
+  >();
+  createEffect(appPresent, (present) => {
+    if (!present || PREVIEW_ORIGIN === "" || untrack(preview) !== undefined) return;
+    void pactToolboxPackages()
+      .then((packages) => {
+        if (untrack(preview) !== undefined) return;
+        const server = previewServer({
+          fs,
+          wasmURL: PREVIEW_ORIGIN + PREVIEW_COMPILER,
+          refreshURL: PREVIEW_ORIGIN + PREVIEW_REFRESH,
+          npm: { packages },
+          adapter: previewAdapter,
+        });
+        setPreview({ server, console: previewConsole({ server, origin: PREVIEW_ORIGIN }) });
+      })
+      .catch((error: unknown) => {
+        log("preview", "error", error instanceof Error ? error.message : String(error));
+      });
+  });
+  onCleanup(() => {
+    untrack(preview)?.console.dispose();
+    untrack(preview)?.server.dispose();
+    for (const held of previewWallets.values()) held.provider.dispose();
+  });
+
   function panels(): WorkbenchPanel[] {
+    const running = preview();
     return [
+      ...(running === undefined
+        ? []
+        : [
+            {
+              id: "console",
+              label: "Console",
+              count: running.console.counts().error,
+              keys: "g c",
+              content: () => (
+                <PreviewConsoleView
+                  console={running.console}
+                  height="100%"
+                  flush
+                  onOpenLocation={goTo}
+                />
+              ),
+            } satisfies WorkbenchPanel,
+          ]),
       {
-        id: "console",
+        id: "repl",
         label: "REPL",
-        keys: "g c",
+        keys: "g r",
         actions: () => (
           <>
             <IconButton
@@ -3729,7 +3775,7 @@ function Playground() {
         }
         barEnd={
           <>
-            <Show when={appEntry() !== undefined}>
+            <Show when={appPresent()}>
               <Button
                 size="sm"
                 variant={layout?.asideOpen() === true ? "secondary" : "outline"}
@@ -3863,72 +3909,35 @@ function Playground() {
         views={views}
         panels={panels()}
         aside={
-          appEntry() === undefined
+          !appPresent()
             ? undefined
             : {
                 label: "Preview",
                 content: () => (
-                <PreviewPane
-                  projectName={projectName()}
-                  entry={appEntry() ?? "src/main.tsx"}
-                  files={() => filesOf(fs)}
-                  version={revision()}
-                  deployVersion={deployVersion()}
-                  networkId={target().kind === "local" ? "development" : target().kind === "public" ? (target() as { kind: "public"; id: string }).id : (target() as { kind: "custom"; id: string }).id}
-                  networkUrl={target().kind === "custom" ? (target() as { kind: "custom"; url: string }).url : undefined}
-                  isLocal={target().kind === "local"}
-                  chains={chains()}
-                  namespace={(() => {
-                    const rep = report();
-                    if (rep && "namespace" in rep && rep.namespace) return rep.namespace;
-                    return projectName();
-                  })()}
-                  accounts={target().kind === "local" ? accounts() : []}
-                  injectWallet={(targetWindow) => injectPreviewWallet(targetWindow, projectName())}
-                  bridge={createLocalPactBridge(session, {
-                    networkId: activeNetworkScope(untrack(target)),
-                    onRecord: record,
-                    onSent: () => scheduleSaveChainState(),
-                  })}
-                  onChainMutated={() => {
-                    setLedger((n) => n + 1);
-                  }}
-                  onRemoteSend={handleRemotePreviewSend}
-                  onDeploy={deploy}
-                  onUpgradeTemplate={() => {
-                    void (async () => {
-                      const name = projectName();
-                      const current = filesOf(fs);
-                      const opts =
-                        "src/app/page.tsx" in current
-                          ? ({ kind: "app", framework: "next", testRunner: "vitest" } as const)
-                          : "rsbuild.config.ts" in current
-                            ? ({ kind: "app", framework: "react", bundler: "rsbuild", testRunner: "vitest" } as const)
-                            : "src/App.tsx" in current
-                              ? ({ kind: "app", framework: "react", bundler: "vite", testRunner: "vitest" } as const)
-                              : ({ kind: "app", framework: "vanilla", bundler: "vite", testRunner: "vitest" } as const);
-                      const created = await session.call("scaffoldWith", [name, opts]);
-                      if ("error" in created) {
-                        toast.error(`Upgrade failed: ${created.error}`);
-                        return;
-                      }
-                      const uiPaths = new Set([
-                        "src/App.tsx",
-                        "src/app/page.tsx",
-                        "src/main.ts",
-                        "package.json",
-                      ]);
-                      for (const file of created) {
-                        if (uiPaths.has(file.path)) {
-                          fs.write(file.path, file.contents);
+                  <Show
+                    when={preview()}
+                    fallback={
+                      <EmptyState
+                        placement="section"
+                        icon={<Globe />}
+                        heading={PREVIEW_ORIGIN === "" ? "No preview origin" : "Starting the preview"}
+                        description={
+                          PREVIEW_ORIGIN === ""
+                            ? "This build was made without PLAYGROUND_PREVIEW_ORIGIN, where the dApp preview runs."
+                            : "Loading the compiler and the Pact toolbox packages."
                         }
-                      }
-                      setRevision((n) => n + 1);
-                      void saveCurrentProject();
-                      toast.success("Upgraded workspace UI to @pact-toolbox/wallet-ui");
-                    })();
-                  }}
-                />
+                      />
+                    }
+                  >
+                    {(running) => (
+                      <PreviewFrame
+                        server={running().server}
+                        origin={PREVIEW_ORIGIN}
+                        console={running().console}
+                        onOpenLocation={goTo}
+                      />
+                    )}
+                  </Show>
                 ),
               }
         }

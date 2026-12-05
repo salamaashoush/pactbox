@@ -3,7 +3,7 @@ import * as WasmRuntime from "@pact-toolbox/wasm";
 
 import type { DevAccount, Files } from "./protocol.ts";
 import { uriOf } from "./workspace.ts";
-import { bundleTsTest } from "../preview/bundler.ts";
+import { bundleTsTest } from "./test-bundler.ts";
 
 const TS_TEST_RE = /\.(test|spec)\.(ts|tsx|js|mjs)$/;
 

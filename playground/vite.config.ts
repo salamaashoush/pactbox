@@ -1,9 +1,142 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { type PreviewOrigin, servePreviewOrigin } from "@barqjs/arc-playground/origin";
 import barq from "@barqjs/vite";
 import { defineConfig, type PluginOption } from "vite";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+/** Each `@pact-toolbox/*` package the dApp preview installs from this repository, by its built folder. */
+const HOST_PACKAGE_DIRS = [
+  "runtime/dist/wasm",
+  "wallet/dist",
+  "wallet-ecko/dist",
+  "wallet-chainweaver/dist",
+  "wallet-walletconnect/dist",
+  "wallet-magic/dist",
+  "wallet-dev/dist",
+  "dev-wallet/dist",
+  "wallet-ui/dist",
+  "react/dist",
+];
+
+const HOST_PACKAGES = "virtual:pact-toolbox/host-packages";
+const HOST_PACKAGES_PATH = "host-packages/";
+
+interface HostPackage {
+  /** The package's folder under `host-packages/`. */
+  dir: string;
+  /** Its files by path from the package root, what a browser loads only. */
+  files: string[];
+}
+
+function shipped(file: string): boolean {
+  return !file.endsWith(".d.ts") && !file.endsWith(".map");
+}
+
+/** The built packages by name, each with the folder it is read from. */
+function hostPackages(): Map<string, HostPackage & { root: string }> {
+  const out = new Map<string, HostPackage & { root: string }>();
+  for (const dir of HOST_PACKAGE_DIRS) {
+    const root = path.join(REPO_ROOT, "packages", dir);
+    let manifest: { name?: string };
+    try {
+      manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { name?: string };
+    } catch {
+      throw new Error(`packages/${dir} is not built: run \`just templates-check\` or the package's build first`);
+    }
+    if (manifest.name === undefined) throw new Error(`packages/${dir}/package.json has no name`);
+    const files: string[] = [];
+    for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !shipped(entry.name)) continue;
+      files.push(path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"));
+    }
+    out.set(manifest.name, { dir: manifest.name.replace(/^@pact-toolbox\//, ""), files: files.sort(), root });
+  }
+  return out;
+}
+
+const MIME: Record<string, string> = {
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".wasm": "application/wasm",
+};
+
+/**
+ * The `@pact-toolbox/*` packages the dApp preview installs from the
+ * playground rather than the registry, as built in this repository: a module
+ * listing each package's files, which the playground fetches from
+ * `host-packages/` (served by the dev server, emitted by a build) when the
+ * preview starts.
+ */
+function servedHostPackages(): PluginOption {
+  const resolved = `\0${HOST_PACKAGES}`;
+  let packages: ReturnType<typeof hostPackages> | undefined;
+  const all = () => (packages ??= hostPackages());
+  return {
+    name: "pact-playground:host-packages",
+    resolveId: (id) => (id === HOST_PACKAGES ? resolved : undefined),
+    load(id) {
+      if (id !== resolved) return undefined;
+      const listed: Record<string, HostPackage> = {};
+      for (const [name, one] of all()) {
+        listed[name] = { dir: one.dir, files: one.files };
+        this.addWatchFile(path.join(one.root, "package.json"));
+      }
+      return `export default ${JSON.stringify(listed)};`;
+    },
+    configureServer(server) {
+      server.middlewares.use(`/${HOST_PACKAGES_PATH}`, (req, res, next) => {
+        const rel = decodeURIComponent((req.url ?? "").split("?")[0] ?? "").replace(/^\/+/, "");
+        const slash = rel.indexOf("/");
+        const dir = rel.slice(0, slash);
+        const file = rel.slice(slash + 1);
+        const found = [...all().values()].find((one) => one.dir === dir);
+        if (slash < 0 || found === undefined || !found.files.includes(file)) return next();
+        res.setHeader("Content-Type", MIME[path.extname(file)] ?? "application/octet-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.end(readFileSync(path.join(found.root, file)));
+      });
+    },
+    generateBundle() {
+      for (const one of all().values()) {
+        for (const file of one.files) {
+          this.emitFile({
+            type: "asset",
+            fileName: `${HOST_PACKAGES_PATH}${one.dir}/${file}`,
+            source: readFileSync(path.join(one.root, file)),
+          });
+        }
+      }
+    },
+  };
+}
+
+/**
+ * The dApp preview's own origin: beside the dev server, on a free port of
+ * `localhost` while the playground is on `127.0.0.1`, so the two share
+ * neither origin nor cookies. A build reads it from
+ * `PLAYGROUND_PREVIEW_ORIGIN`, where `previewOriginFiles()` of
+ * `@barqjs/arc-playground/origin` are deployed; without one, the preview says
+ * it is unavailable.
+ */
+function previewOrigin(): PluginOption {
+  let origin: PreviewOrigin | undefined;
+  return {
+    name: "pact-playground:preview-origin",
+    async config(_config, env) {
+      if (env.command === "serve") origin = await servePreviewOrigin({ host: "localhost" });
+      const served = origin?.origin ?? process.env.PLAYGROUND_PREVIEW_ORIGIN ?? "";
+      return { define: { "import.meta.env.VITE_PREVIEW_ORIGIN": JSON.stringify(served) } };
+    },
+    configureServer(server) {
+      server.httpServer?.once("close", () => void origin?.close());
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
@@ -11,6 +144,8 @@ export default defineConfig({
       linked: "../../barq",
       boot: { workbench: "pact-playground", label: "Loading the Pact playground" },
     }) as unknown as PluginOption,
+    previewOrigin(),
+    servedHostPackages(),
   ],
   server: {
     // Bind explicitly to IPv4 loopback so Vite detects collisions on 127.0.0.1:5173

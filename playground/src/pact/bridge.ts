@@ -9,7 +9,7 @@ export interface LocalPactBridge {
 }
 
 /**
- * Shared local-worker Chainweb bridge used by both the live dApp PreviewPane
+ * Shared local-worker Chainweb bridge used by both the dApp preview's `/chainweb/` route
  * and the in-browser TypeScript test runner. Records sent transactions and
  * notifies persistence hooks cleanly without duplicating raw `/send` + `/poll` logic.
  */
