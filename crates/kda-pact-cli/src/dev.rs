@@ -112,7 +112,7 @@ pub(crate) fn build_local_node_config(
     }),
     header_stream: true,
     persist_dir: overrides.persist_dir.clone(),
-    post_quantum: false,
+    post_quantum: local.post_quantum,
   };
   Ok((config, prelude_on))
 }
@@ -409,6 +409,7 @@ fn write_dev_json(root: &Path, dev: &Dev<'_>, namespace: Option<&str>) -> Result
       "account": a.account,
       "public": a.public,
       "secret": a.secret,
+      "scheme": a.scheme.name(),
     })).collect::<Vec<_>>(),
   });
   if let Some(g) = dev.graphql {

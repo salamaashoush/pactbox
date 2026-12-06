@@ -23,9 +23,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kda_chainweb_sync::NodeApi;
-use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion};
+use kda_chainweb_version::{ChainGraph, ChainId, ChainwebVersion, ForkHeight};
 use kda_pact_accounts::{Context, FundSource, Outcome, drive, fund};
-use kda_pact_api::{KeyFile, PactResult, SigData};
+use kda_pact_api::{PactResult, Scheme, SigData, SigningKey};
 use kda_pact_crypto::{encode_base16, generate_ed25519_keypair};
 use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_network::{BlockTime, Miner, Mining, MiningPolicy, Network, NetworkConfig, NetworkSnapshot, prelude};
@@ -305,10 +305,15 @@ fn base_network(root: &Path, local: &LocalNetwork, graph: &ChainGraph) -> Result
       &base_prelude,
     )?);
   }
+  let version = ChainwebVersion {
+    name: "development".to_owned(),
+    ..ChainwebVersion::development_with(graph.clone())
+  };
   Network::new(NetworkConfig {
-    version: ChainwebVersion {
-      name: "development".to_owned(),
-      ..ChainwebVersion::development_with(graph.clone())
+    version: if local.post_quantum {
+      version.with_chainweb33(ForkHeight::Genesis)
+    } else {
+      version
     },
     genesis,
     mining: Mining::OnDemand(MiningPolicy::immediate()),
@@ -416,9 +421,9 @@ fn account_names(files: &ProjectFiles) -> Vec<String> {
   let mut names: Vec<String> = Vec::new();
   for net in files.manifest.networks.values() {
     if let NetworkKind::Local(local) = &net.kind {
-      for name in &local.accounts {
-        if !names.contains(name) {
-          names.push(name.clone());
+      for account in &local.accounts {
+        if !names.contains(&account.name) {
+          names.push(account.name.clone());
         }
       }
     }
@@ -463,6 +468,7 @@ fn host_account(name: &str, account: &str, public: &str, secret: &str) -> HostAc
     account: account.to_owned(),
     public: public.to_owned(),
     secret: secret.to_owned(),
+    scheme: Scheme::Ed25519,
   }
 }
 
@@ -489,7 +495,13 @@ fn local_info(files: &ProjectFiles, network: &str, chains: Vec<u32>, namespace: 
   let mut accounts = genesis_accounts();
   for dev in dev_accounts(project, net) {
     if !accounts.iter().any(|a| a.name == dev.name) {
-      accounts.push(host_account(&dev.name, &dev.account, &dev.public, &dev.secret));
+      accounts.push(HostAccount {
+        name: dev.name,
+        account: dev.account,
+        public: dev.public,
+        secret: dev.secret,
+        scheme: dev.scheme,
+      });
     }
   }
   HostInfo {
@@ -615,10 +627,10 @@ impl Remote {
       Some((from, key)) => (
         FundSource::Account {
           account: from,
-          public: key.public_hex(),
+          public: key.keyset_key(),
           keys: vec![key],
         },
-        None::<KeyFile>,
+        None::<SigningKey>,
       ),
       None => (
         FundSource::of(&self.network_def.network_id)

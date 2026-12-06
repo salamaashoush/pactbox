@@ -37,8 +37,10 @@ use crate::dev_routes::{self, DevEvents};
 pub struct HostAccount {
   pub name: String,
   pub account: String,
+  /// The public key in hex, as a command's signer names it.
   pub public: String,
   pub secret: String,
+  pub scheme: kda_pact_api::Scheme,
 }
 
 fn json_obj(entries: impl IntoIterator<Item = (&'static str, Json)>) -> Json {
@@ -60,6 +62,11 @@ impl HostAccount {
       ("account", Json::String(self.account.clone())),
       ("public", Json::String(self.public.clone())),
       ("secret", Json::String(self.secret.clone())),
+      ("scheme", Json::String(self.scheme.name().to_owned())),
+      (
+        "keysetKey",
+        Json::String(kda_pact_api::Signer::keyset_key_of(self.scheme, &self.public)),
+      ),
     ])
   }
 }

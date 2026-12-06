@@ -474,10 +474,10 @@ fn seed_manifest_accounts(
   let default_balance = kda_pact_num::Decimal::from_integer(kda_pact_num::Integer::from(1000i64));
   let mut seed_list = Vec::new();
   let mut seeded_accounts = Vec::new();
-  for acc_name in &local.accounts {
-    if let Some(da) = derived.iter().find(|d| d.name == *acc_name) {
+  for local_account in &local.accounts {
+    if let Some(da) = derived.iter().find(|d| d.name == local_account.name) {
       let ks = kda_pact_value::KeySet {
-        keys: std::collections::BTreeSet::from([da.public.clone().into()]),
+        keys: std::collections::BTreeSet::from([da.keyset_key().into()]),
         predicate: kda_pact_value::KeySetPredicate::KeysAll,
       };
       seed_list.push(SeededAccount {
@@ -573,6 +573,7 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
   let mut project_root = None;
   let mut manifest_network = None;
   let mut seeded_accounts = Vec::new();
+  let mut post_quantum = args.post_quantum;
 
   if let Some(net_arg) = &args.network {
     let manifest = manifest_start(args, net_arg, &index_db, &chains_dir)?;
@@ -586,6 +587,7 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
     seeded_accounts = manifest.seeded_accounts;
     project_root = Some(manifest.root);
     manifest_network = Some(manifest.network);
+    post_quantum |= manifest.config.post_quantum;
   }
 
   if let Some(g) = &args.chains {
@@ -630,7 +632,7 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
     }),
     header_stream: true,
     persist_dir: args.storage.persist.then_some(chains_dir.clone()),
-    post_quantum: args.post_quantum,
+    post_quantum,
   };
   let saved_config = DevnetConfig {
     name: args.name.clone(),
@@ -641,7 +643,7 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
     persist: args.storage.persist,
     prelude,
     indexer: indexer_on,
-    forks: if args.post_quantum {
+    forks: if post_quantum {
       Forks::PostQuantum
     } else {
       Forks::Released

@@ -1049,6 +1049,45 @@ fn the_keystore_seals_imports_and_exports_keys() {
 }
 
 #[test]
+fn slh_dsa_keys_are_generated_sealed_and_exported_with_their_scheme() {
+  let dir = scratch("keystore-pq", &[]).unwrap();
+  let home = dir.join("home");
+  let _ = std::fs::remove_dir_all(&home);
+  let created = run_with_input(
+    &["key", "new", "pq", "--scheme", "SLH-DSA-SHA2-128s"],
+    &dir,
+    &home,
+    "pass\n",
+  )
+  .unwrap();
+  assert!(created.status.success(), "{}", text(&created.stderr));
+  let key = text(&created.stdout).trim().strip_prefix("pq  ").unwrap().to_owned();
+  assert!(key.starts_with('q') && key.len() == 65, "{key}");
+  assert_eq!(
+    text(&run_with_input(&["key", "export", "pq"], &dir, &home, "").unwrap().stdout),
+    format!("{key}\n")
+  );
+  let secret = text(
+    &run_with_input(&["key", "export", "pq", "--secret"], &dir, &home, "pass\n")
+      .unwrap()
+      .stdout,
+  );
+  assert_eq!(secret.trim().len(), 128);
+
+  let generated = run(&["keygen", "--scheme", "SLH-DSA-SHA2-192s"], &dir).unwrap();
+  assert!(generated.status.success(), "{}", text(&generated.stderr));
+  let file = text(&generated.stdout);
+  assert!(file.ends_with("scheme: SLH-DSA-SHA2-192s\n"), "{file}");
+  std::fs::write(dir.join("pq.yaml"), &file).unwrap();
+  let imported = run_with_input(&["key", "import", "pq2", "pq.yaml"], &dir, &home, "other\n").unwrap();
+  assert!(imported.status.success(), "{}", text(&imported.stderr));
+  let public = file.lines().next().unwrap().strip_prefix("public: ").unwrap();
+  assert_eq!(text(&imported.stdout), format!("pq2  q{public}\n"));
+  let refused = run(&["keygen", "--scheme", "WebAuthn"], &dir).unwrap();
+  assert!(!refused.status.success());
+}
+
+#[test]
 fn signers_sign_offline_and_their_copies_combine() {
   let keys = [
     (

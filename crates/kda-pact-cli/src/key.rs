@@ -6,22 +6,29 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use kda_pact_api::KeyFile;
-use kda_pact_crypto::{decode_base16, encode_base16, generate_ed25519_keypair};
+use kda_pact_api::{Scheme, SigningKey, signing_scheme};
+use kda_pact_crypto::decode_base16;
 use kda_pact_project::{Key, Keystore, keychain};
 use kda_pact_value::json::Json;
 
 #[derive(Subcommand)]
 pub(crate) enum KeyCommand {
   /// Generate a key and seal it in the keystore under a passphrase.
-  New { name: String },
+  New {
+    name: String,
+    /// The key's signature scheme: ED25519, or SLH-DSA-SHA2-128s, -192s
+    /// or -256s for a post-quantum key (`q:` accounts).
+    #[arg(long, default_value = "ED25519", value_parser = scheme)]
+    scheme: Scheme,
+  },
   /// Seal an existing key in the keystore: a key file as `pact keygen`
-  /// writes it, or a kadena-cli plain key.
+  /// writes it (of any scheme), or a kadena-cli plain key.
   Import { name: String, file: PathBuf },
-  /// The keystore's keys and their public keys.
+  /// The keystore's keys, each with its scheme and its public key as a
+  /// keyset holds it.
   List,
-  /// A key's public key, or with --secret its secret key once the
-  /// passphrase is given.
+  /// A key's public key as a keyset holds it (`q` and hex for SLH-DSA), or
+  /// with --secret its secret key once the passphrase is given.
   Export {
     name: String,
     #[arg(long)]
@@ -65,15 +72,20 @@ fn new_passphrase(name: &str) -> Result<String, String> {
   Ok(first)
 }
 
-/// A key file's secret: `pact keygen`'s `public`/`secret`, or kadena-cli's
-/// plain key `publicKey`/`secretKey`.
-fn imported(path: &Path) -> Result<[u8; 32], String> {
+/// A signature scheme a key can have, by name, for `--scheme`.
+pub(crate) fn scheme(name: &str) -> Result<Scheme, String> {
+  signing_scheme(name)
+}
+
+/// A key file's key: `pact keygen`'s `public`/`secret` (and `scheme`), or
+/// kadena-cli's plain Ed25519 key `publicKey`/`secretKey`.
+pub(crate) fn key_file(path: &Path) -> Result<SigningKey, String> {
   let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-  if let Ok(key) = KeyFile::from_yaml(&text) {
-    return Ok(key.secret);
-  }
   let yaml = kda_pact_api::parse_yaml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
   let field = |k: &str| yaml.get(k).and_then(Json::as_str);
+  if field("public").is_some() {
+    return SigningKey::from_yaml(&text).map_err(|e| format!("{}: {e}", path.display()));
+  }
   let (Some(public), Some(secret)) = (field("publicKey"), field("secretKey")) else {
     return Err(format!(
       "{}: neither a pact keygen key file nor a kadena-cli plain key",
@@ -84,39 +96,40 @@ fn imported(path: &Path) -> Result<[u8; 32], String> {
     .ok()
     .and_then(|s| s.try_into().ok())
     .ok_or_else(|| format!("{}: secretKey is not a hex Ed25519 secret key", path.display()))?;
-  if encode_base16(&kda_pact_crypto::ed25519_public_key(&secret)) != public {
+  let key = SigningKey::ed25519(secret);
+  if key.public_hex() != public {
     return Err(format!("{}: publicKey is not secretKey's", path.display()));
   }
-  Ok(secret)
+  Ok(key)
 }
 
 pub(crate) fn run(command: &KeyCommand) -> ExitCode {
   let outcome = keystore().and_then(|ks| match command {
-    KeyCommand::New { name } => {
-      let pair = generate_ed25519_keypair().map_err(|e| format!("no randomness for a key: {e}"))?;
+    KeyCommand::New { name, scheme } => {
+      let key = SigningKey::generate(*scheme).map_err(|e| format!("no randomness for a key: {e}"))?;
       let pass = new_passphrase(name)?;
-      let stored = ks.create(name, &pair.secret, &pass).map_err(|e| e.to_string())?;
-      Ok(format!("{}  {}", stored.name, stored.public))
+      let stored = ks.create(name, &key, &pass).map_err(|e| e.to_string())?;
+      Ok(format!("{}  {}", stored.name, stored.keyset_key()))
     },
     KeyCommand::Import { name, file } => {
-      let secret = imported(file)?;
+      let key = key_file(file)?;
       let pass = new_passphrase(name)?;
-      let stored = ks.create(name, &secret, &pass).map_err(|e| e.to_string())?;
-      Ok(format!("{}  {}", stored.name, stored.public))
+      let stored = ks.create(name, &key, &pass).map_err(|e| e.to_string())?;
+      Ok(format!("{}  {}", stored.name, stored.keyset_key()))
     },
     KeyCommand::List => Ok(
       ks.list()
         .map_err(|e| e.to_string())?
         .iter()
-        .map(|k| format!("{}  {}", k.name, k.public))
+        .map(|k| format!("{}  {}", k.name, k.keyset_key()))
         .collect::<Vec<_>>()
         .join("\n"),
     ),
-    KeyCommand::Export { name, secret: false } => ks.public(name).map_err(|e| e.to_string()),
+    KeyCommand::Export { name, secret: false } => ks.public(name).map(|k| k.keyset_key()).map_err(|e| e.to_string()),
     KeyCommand::Export { name, secret: true } => {
       let pass = passphrase(&format!("Passphrase for {name}: "))?;
       ks.unlock(name, &pass)
-        .map(|k| encode_base16(&k.secret))
+        .map(|k| k.secret_hex().to_string())
         .map_err(|e| e.to_string())
     },
     KeyCommand::Remove { name } => {
@@ -160,7 +173,7 @@ pub(crate) fn deploy_key(name: &str, publics_only: bool) -> Result<Key, String> 
     ));
   }
   let ks = keystore()?;
-  let public = ks.public(name).map_err(|e| e.to_string())?;
+  let public = ks.public(name).map_err(|e| e.to_string())?.keyset_key();
   if publics_only {
     return Ok(Key {
       public,
@@ -181,7 +194,7 @@ pub(crate) fn deploy_key(name: &str, publics_only: bool) -> Result<Key, String> 
 }
 
 /// The key a `pact sign --keystore NAME` signs with.
-pub(crate) fn unlock(name: &str) -> Result<KeyFile, String> {
+pub(crate) fn unlock(name: &str) -> Result<SigningKey, String> {
   let ks = keystore()?;
   let pass = match keychain::remembered(name) {
     Some(p) => p,

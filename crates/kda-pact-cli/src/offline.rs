@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
-use kda_pact_api::{KeyFile, SigData, add_sigs, combine_sigs};
+use kda_pact_api::{SigData, add_sigs, combine_sigs};
 
 #[derive(Args)]
 pub(crate) struct SignArgs {
@@ -57,8 +57,7 @@ pub(crate) fn sign(args: &SignArgs) -> ExitCode {
     let data = read(&args.file)?;
     let mut keys = Vec::new();
     for path in &args.key_files {
-      let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-      keys.push(KeyFile::from_yaml(&text).map_err(|e| format!("{}: {e}", path.display()))?);
+      keys.push(crate::key::key_file(path)?);
     }
     for name in &args.keystore {
       keys.push(crate::key::unlock(name)?);

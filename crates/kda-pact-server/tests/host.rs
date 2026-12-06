@@ -120,6 +120,7 @@ mod tests {
         account: ACCOUNTS[0].name.to_owned(),
         public: ACCOUNTS[0].public_key.to_owned(),
         secret: ACCOUNTS[0].secret_key.to_owned(),
+        scheme: kda_pact_api::Scheme::Ed25519,
       }],
       capabilities: Capabilities::ALL,
     }

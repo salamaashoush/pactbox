@@ -12,8 +12,7 @@ use kda_pact_accounts::{
   AccountError, Context, ContinuationPayer, CrossChain, CrossChainState, Flow, FundSource, Outcome, Transfer,
   create_account, details, drive, fund, transfer,
 };
-use kda_pact_api::{KeyFile, PactResult, SigData};
-use kda_pact_crypto::{decode_base16, ed25519_public_key};
+use kda_pact_api::{PactResult, SigData, SigningKey};
 use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_num::Decimal;
 use kda_pact_project::{LOCAL_PORT, NetworkKind, find_root};
@@ -59,7 +58,8 @@ pub(crate) struct SignerArgs {
   #[arg(long, value_name = "NAME", conflicts_with = "secret_env")]
   key: Option<String>,
 
-  /// Sign with the hex Ed25519 secret in this environment variable.
+  /// Sign with the hex secret key in this environment variable: an Ed25519
+  /// seed, or an SLH-DSA secret key, its length telling which.
   #[arg(long, value_name = "VAR")]
   secret_env: Option<String>,
 }
@@ -84,8 +84,8 @@ pub(crate) struct CreateArgs {
   #[arg(long)]
   chain: u32,
 
-  /// The keys of the account's keyset (keys-all); a k: account's own key
-  /// by default.
+  /// The keys of the account's keyset (keys-all), as a keyset holds them
+  /// (`q` and hex for SLH-DSA); a k: or q: account's own key by default.
   #[arg(long = "guard-key", value_name = "KEY")]
   guard_keys: Vec<String>,
 
@@ -118,7 +118,7 @@ pub(crate) struct TransferArgs {
   to_chain: Option<u32>,
 
   /// The keys of the receiver's keyset (keys-all), creating it where it
-  /// does not exist; a k: receiver's own key by default.
+  /// does not exist; a k: or q: receiver's own key by default.
   #[arg(long = "to-guard-key", value_name = "KEY")]
   to_guard_keys: Vec<String>,
 
@@ -147,7 +147,7 @@ pub(crate) struct FundArgs {
   chain: u32,
 
   /// The keys of the account's keyset (keys-all), creating it where it
-  /// does not exist; a k: account's own key by default.
+  /// does not exist; a k: or q: account's own key by default.
   #[arg(long = "guard-key", value_name = "KEY")]
   guard_keys: Vec<String>,
 
@@ -237,7 +237,7 @@ fn target(args: &NetworkArgs) -> Result<Target, String> {
   })
 }
 
-fn signer(args: &SignerArgs) -> Result<Option<KeyFile>, String> {
+fn signer(args: &SignerArgs) -> Result<Option<SigningKey>, String> {
   if let Some(name) = &args.key {
     return crate::key::unlock(name).map(Some);
   }
@@ -245,17 +245,12 @@ fn signer(args: &SignerArgs) -> Result<Option<KeyFile>, String> {
     return Ok(None);
   };
   let hex = std::env::var(var).map_err(|_| format!("{var} is not set"))?;
-  let secret: [u8; 32] = decode_base16(hex.trim().as_bytes())
-    .ok()
-    .and_then(|b| b.try_into().ok())
-    .ok_or_else(|| format!("{var} does not hold a hex Ed25519 secret"))?;
-  Ok(Some(KeyFile {
-    public: ed25519_public_key(&secret),
-    secret,
-  }))
+  SigningKey::from_any_secret_hex(&hex)
+    .map(Some)
+    .map_err(|e| format!("{var}: {e}"))
 }
 
-fn required(key: Option<KeyFile>) -> Result<KeyFile, String> {
+fn required(key: Option<SigningKey>) -> Result<SigningKey, String> {
   key.ok_or_else(|| "this needs a signer: --key NAME or --secret-env VAR".to_owned())
 }
 
@@ -348,16 +343,12 @@ fn balance(args: &BalanceArgs) -> Result<(), String> {
 
 /// The operator of the network with its key, which the development
 /// genesis holds: it pays when no other payer is given.
-pub(crate) fn operator(network: &str) -> Result<Option<(String, KeyFile)>, String> {
+pub(crate) fn operator(network: &str) -> Result<Option<(String, SigningKey)>, String> {
   Ok(match FundSource::of(network).map_err(|e| e.to_string())? {
-    Some(FundSource::Account { account, public, .. }) => ACCOUNTS.iter().find(|a| a.public_key == public).map(|a| {
-      let secret = a.secret_bytes();
-      let key = KeyFile {
-        public: ed25519_public_key(&secret),
-        secret,
-      };
-      (account, key)
-    }),
+    Some(FundSource::Account { account, public, .. }) => ACCOUNTS
+      .iter()
+      .find(|a| a.public_key == public)
+      .map(|a| (account, SigningKey::ed25519(a.secret_bytes()))),
     _ => None,
   })
 }
@@ -388,10 +379,10 @@ fn create(args: &CreateArgs) -> Result<(), String> {
   let key = signer(&args.signer)?;
   let (payer, key) = match (&args.payer, key) {
     (Some(payer), key) => (payer.clone(), required(key)?),
-    (None, Some(key)) => (format!("k:{}", key.public_hex()), key),
+    (None, Some(key)) => (key.account(), key),
     (None, None) => operator(&t.id)?.ok_or("give the gas payer: --payer ACCOUNT with a signer")?,
   };
-  let public = key.public_hex();
+  let public = key.keyset_key();
   let mut flow = create_account(
     &cx,
     ChainId(args.chain),
@@ -418,7 +409,7 @@ fn transfer_command(args: &TransferArgs) -> Result<(), String> {
       operator(&t.id)?.ok_or("this network has no cross-chain gas station; it cannot finish the transfer")?;
     Ok(ContinuationPayer::Account {
       account,
-      public: key.public_hex(),
+      public: key.keyset_key(),
       keys: vec![key],
     })
   };
@@ -431,7 +422,7 @@ fn transfer_command(args: &TransferArgs) -> Result<(), String> {
     return Err("give FROM, TO, AMOUNT and --chain".to_owned());
   };
   let key = required(key)?;
-  let public = key.public_hex();
+  let public = key.keyset_key();
   let to_guard = keyset(&args.to_guard_keys);
   let spec = Transfer {
     from,
@@ -490,7 +481,7 @@ fn fund_command(args: &FundArgs) -> Result<(), String> {
       (
         FundSource::Account {
           account: from.clone(),
-          public: key.public_hex(),
+          public: key.keyset_key(),
           keys: Vec::new(),
         },
         Some(key),
@@ -500,7 +491,7 @@ fn fund_command(args: &FundArgs) -> Result<(), String> {
       Some((account, key)) => (
         FundSource::Account {
           account,
-          public: key.public_hex(),
+          public: key.keyset_key(),
           keys: vec![key],
         },
         None,
