@@ -334,7 +334,7 @@ export function AccountAvatar(props: AccountAvatarProps): ReactElement {
     "#3b82f6",
     "#6366f1",
   ];
-  const initial = (props.label ?? props.address).replace(/^k:/, "").slice(0, 1).toUpperCase() || "K";
+  const initial = (props.label ?? props.address).replace(/^[kq]:/, "").slice(0, 1).toUpperCase() || "K";
 
   return createElement(
     "span",

@@ -20,13 +20,14 @@ export function accountsForDevWallet(devWallet: DevWallet, networkId: string): r
     return rank(a) - rank(b);
   });
   return sorted.map((k) => ({
-    accountName: (k.dev ? devByPub.get(k.public)?.account : undefined) ?? `k:${k.public}`,
+    accountName: (k.dev ? devByPub.get(k.public)?.account : undefined) ?? k.account,
     label: k.name,
     networkId,
     contract: "coin",
-    keyset: { keys: [k.public], pred: "keys-all" },
+    keyset: { keys: [k.keysetKey], pred: "keys-all" },
     existsOnChains: [],
     publicKeys: [k.public],
+    keys: [{ publicKey: k.public, scheme: k.scheme, keysetKey: k.keysetKey, account: k.account }],
   }));
 }
 

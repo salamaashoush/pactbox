@@ -1,5 +1,5 @@
 import { type WalletBackend, inlineBackend, workerBackend } from "./backend.js";
-import type { DevAccount, HeldKey, Review } from "./native.js";
+import type { DevAccount, HeldKey, Review, SigningScheme } from "./native.js";
 import type { Approver, SignApproval, UnlockRequester, WalletLogEntry } from "./protocol.js";
 import { type RecordStore, type StoredRecord, indexedDbStore, memoryStore } from "./store.js";
 
@@ -242,8 +242,18 @@ export class DevWallet {
     this.#backend.destroy();
   }
 
-  records(): Promise<StoredRecord[]> {
-    return this.#store.list();
+  /** The stored keys, each with its scheme and its key as a keyset holds it, read from the record's clear fields. */
+  async records(): Promise<StoredRecord[]> {
+    const stored = await this.#store.list();
+    if (stored.every((r) => r.scheme !== undefined)) return stored;
+    await this.#ready;
+    return Promise.all(
+      stored.map(async (r) => {
+        if (r.scheme !== undefined) return r;
+        const info = await this.#backend.call("keyRecord", r.record);
+        return "error" in info ? r : { ...r, scheme: info.scheme, keysetKey: info.keysetKey, account: info.account };
+      }),
+    );
   }
 
   /** Opens the sealed key `name` with its passphrase inside the worker. */
@@ -256,13 +266,17 @@ export class DevWallet {
     await this.#refresh();
   }
 
-  /** Creates a new key sealed under `passphrase`, stores it, and opens it. */
-  async create(name: string, passphrase: string, secret = ""): Promise<StoredRecord> {
+  /**
+   * Creates a key sealed under `passphrase`, stores it, and opens it: `secret` in hex (its length tells its scheme),
+   * or a new random key of `scheme` (Ed25519 unless given). An SLH-DSA key signs only on a network with the
+   * post-quantum fork.
+   */
+  async create(name: string, passphrase: string, secret = "", scheme?: SigningScheme): Promise<StoredRecord> {
     await this.#ready;
     if ((await this.#store.list()).some((r) => r.name === name)) {
       throw new Error(`a key named ${name} exists`);
     }
-    const record = await this.#backend.call("seal", name, secret, passphrase);
+    const record = await this.#backend.call("seal", name, secret, passphrase, scheme);
     if (typeof record !== "string") throw new Error(record.error);
     const stored = await this.import(record);
     await this.unlock(name, passphrase);
@@ -277,7 +291,14 @@ export class DevWallet {
     if ((await this.#store.list()).some((r) => r.name === info.name)) {
       throw new Error(`a key named ${info.name} exists`);
     }
-    const stored: StoredRecord = { name: info.name, public: info.public, record };
+    const stored: StoredRecord = {
+      name: info.name,
+      public: info.public,
+      scheme: info.scheme,
+      keysetKey: info.keysetKey,
+      account: info.account,
+      record,
+    };
     await this.#store.put(stored);
     this.#changed();
     return stored;

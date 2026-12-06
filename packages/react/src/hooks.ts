@@ -10,6 +10,7 @@ import type {
   Account,
   DetectedWallet,
   NetworkInfo,
+  SigningScheme,
   Wallet,
 } from "@pact-toolbox/wallet";
 import {
@@ -29,8 +30,13 @@ export interface UseAccountResult {
   readonly network: NetworkInfo | null;
   /** Active account's address (`account.accountName`), or `null` when disconnected. */
   readonly address: string | null;
-  /** Primary Ed25519 signing public key of the active account, or `null`. */
+  /**
+   * The active account's primary signing key as a keyset holds it (`q` and hex for an SLH-DSA key), which
+   * `Transaction#signer` takes as it is; `null` when disconnected.
+   */
   readonly publicKey: string | null;
+  /** The primary signing key's scheme, where the wallet names it. */
+  readonly scheme: SigningScheme | null;
   readonly isConnected: boolean;
   readonly status: "connected" | "disconnected";
   readonly selectAccount: (account: Account) => void;
@@ -95,7 +101,8 @@ export function useAccount(): UseAccountResult {
     wallet: snap.wallet,
     network: snap.network,
     address: snap.account?.accountName ?? null,
-    publicKey: snap.account?.publicKeys[0] ?? null,
+    publicKey: snap.account?.keys?.[0]?.keysetKey ?? snap.account?.publicKeys[0] ?? null,
+    scheme: snap.account?.keys?.[0]?.scheme ?? null,
     isConnected: snap.wallet !== null,
     status: snap.wallet !== null ? "connected" : "disconnected",
     selectAccount,

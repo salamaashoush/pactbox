@@ -44,6 +44,29 @@ function memoryStorage() {
 }
 
 describe("WalletRegistry & keypairWallet", () => {
+  it("keeps an SLH-DSA key under its q: account and signs with it where the runtime signs", async () => {
+    const { readFileSync } = await import("node:fs");
+    const vectors = JSON.parse(readFileSync(new URL("../../runtime/test/vectors.json", import.meta.url), "utf8"));
+    const kp = keypairWallet({ keys: [{ secret: vectors.slhDsa.secret, label: "pq" }], networkId: "development", runtime });
+    if (runtimePath.endsWith("wasm")) {
+      await assert.rejects(() => kp.connect("development"), (e) => /does not make them/.test(e.message));
+      return;
+    }
+    const [account] = await kp.connect("development");
+    const publicKey = vectors.slhDsa.keysetKey.slice(1);
+    assert.equal(account.accountName, `q:${publicKey}`);
+    assert.deepEqual(account.keyset.keys, [vectors.slhDsa.keysetKey]);
+    assert.deepEqual(account.publicKeys, [publicKey]);
+    assert.equal(account.keys[0].scheme, "SLH-DSA-SHA2-128s");
+    const command = runtime
+      .exec("(+ 1 2)")
+      .signer(account.keyset.keys[0])
+      .meta({ chainId: "0", sender: account.accountName })
+      .build(runtime.network("development", { url: "http://x" }));
+    const [signed] = await kp.sign([command]);
+    assert.equal(runtime.isSigned(signed), true);
+  });
+
   it("detects, connects, persists, reconnects, and signs with Rust verification", async () => {
     const k1 = runtime.keygen();
     const k2 = runtime.keygen();

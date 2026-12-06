@@ -1,4 +1,4 @@
-import type { DevAccount, HeldKey, KeyRecordInfo, Review } from "./native.js";
+import type { DevAccount, HeldKey, KeyRecordInfo, Review, SigningScheme } from "./native.js";
 
 /** One command the wallet was asked to sign, and what came of it. */
 export interface WalletLogEntry {
@@ -37,7 +37,7 @@ export interface WalletMethods {
   held: [[], readonly HeldKey[]];
   review: [[request: string], readonly Review[] | { error: string }];
   sign: [[request: string, approved: readonly SignApproval[]], string];
-  seal: [[name: string, secret: string, passphrase: string], string | { error: string }];
+  seal: [[name: string, secret: string, passphrase: string, scheme: SigningScheme | undefined], string | { error: string }];
   keyRecord: [[record: string], KeyRecordInfo | { error: string }];
 }
 

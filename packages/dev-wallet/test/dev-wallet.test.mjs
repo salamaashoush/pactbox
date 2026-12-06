@@ -29,6 +29,53 @@ function cmdFor(pubKey, net, code = "(+ 1 2)") {
 }
 
 describe("@pact-toolbox/dev-wallet & @pact-toolbox/wallet-dev", () => {
+  it("creates, seals and signs with an SLH-DSA key in the wallet, under its q: account", async () => {
+    const vectors = JSON.parse(
+      await import("node:fs").then((fs) => fs.readFileSync(new URL("../../runtime/test/vectors.json", import.meta.url), "utf8")),
+    );
+    const wallet = new DevWallet({
+      local: "development",
+      store: memoryStore(),
+      settingsStorage: null,
+      backend: inlineBackend(),
+    });
+    const adapter = devWalletAdapter(wallet, { runtime });
+    wallet.onApproval(async (reviews) => {
+      assert.equal(reviews[0].signers[0].scheme, "SLH-DSA-SHA2-128s");
+      return reviews.map(() => true);
+    });
+
+    const stored = await wallet.create("pq", "pass", "", "SLH-DSA-SHA2-128s");
+    assert.equal(stored.scheme, "SLH-DSA-SHA2-128s");
+    assert.equal(stored.keysetKey, `q${stored.public}`);
+    assert.equal(stored.account, `q:${stored.public}`);
+    assert.match(stored.record, /"scheme":"SLH-DSA-SHA2-128s"/);
+    const held = wallet.held.find((k) => k.name === "pq");
+    assert.equal(held?.scheme, "SLH-DSA-SHA2-128s");
+
+    const [account] = await adapter.connect("development");
+    assert.equal(account.accountName, stored.account);
+    assert.deepEqual(account.keyset.keys, [stored.keysetKey]);
+    assert.equal(account.keys[0].scheme, "SLH-DSA-SHA2-128s");
+
+    const command = runtime
+      .exec("(+ 1 2)")
+      .signer(stored.keysetKey)
+      .meta({ chainId: "0", sender: stored.account })
+      .build(localNet);
+    const [signed] = await adapter.sign([command]);
+    assert.equal(runtime.isSigned(signed), true);
+    assert.equal(signed.sigs[0].sig.length, 10475, "an SLH-DSA-SHA2-128s signature in base64url");
+
+    // A published development account of any scheme is held by its secret's length.
+    const pqDev = vectors.slhDsa;
+    await wallet.holdDevAccounts([
+      { name: "carol", account: `q:${pqDev.keysetKey.slice(1)}`, public: pqDev.keysetKey.slice(1), secret: pqDev.secret },
+    ]);
+    assert.equal(wallet.held.find((k) => k.name === "carol")?.keysetKey, pqDev.keysetKey);
+    wallet.destroy();
+  });
+
   it("enforces Rust network gating: local dev silent, mainnet always refused, testnet opt-in only for sealed keys", async () => {
     const devKey = runtime.keygen();
     const wallet = new DevWallet({

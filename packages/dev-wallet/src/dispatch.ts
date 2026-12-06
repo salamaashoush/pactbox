@@ -1,9 +1,9 @@
-import type { DevAccount, DevWallet as NativeDevWallet, HeldKey, KeyRecordInfo, Review } from "./native.js";
+import type { DevAccount, DevWallet as NativeDevWallet, HeldKey, KeyRecordInfo, Review, SigningScheme } from "./native.js";
 import type { SignApproval, WalletMethod, WalletMethods } from "./protocol.js";
 
 export interface NativeWalletModule {
   DevWallet: new (local: string) => NativeDevWallet;
-  sealKey(name: string, secret: string, passphrase: string): string;
+  sealKey(name: string, secret: string, passphrase: string, scheme: SigningScheme | undefined): string;
   keyRecord(record: string): KeyRecordInfo;
 }
 
@@ -42,7 +42,9 @@ export function dispatchWalletMethod<M extends WalletMethod>(
       state.wallet = new native.DevWallet(params[0] as string) as NativeDevWallet & { free?: () => void };
       return null as WalletMethods[M][1];
     case "seal":
-      return orError(() => native.sealKey(...(params as [string, string, string]))) as WalletMethods[M][1];
+      return orError(() =>
+        native.sealKey(...(params as [string, string, string, SigningScheme | undefined])),
+      ) as WalletMethods[M][1];
     case "keyRecord":
       return orError(() => native.keyRecord(params[0] as string)) as WalletMethods[M][1];
   }

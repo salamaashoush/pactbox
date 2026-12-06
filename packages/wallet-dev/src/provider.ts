@@ -231,7 +231,7 @@ export function createDevWalletProvider(
           .flatMap((a) => a.publicKeys),
       );
       for (const rec of await devWallet.records()) {
-        if (names.has(`k:${rec.public}`)) allowedPublicKeys.add(rec.public);
+        if (names.has(rec.account)) allowedPublicKeys.add(rec.public);
       }
     }
     const onSignRequest = options.onSignRequest;

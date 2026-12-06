@@ -1,7 +1,15 @@
-/** A sealed keystore record as the development wallet stores it. */
+import type { SigningScheme } from "./native.js";
+
+/** A sealed keystore record as the development wallet stores it, with its clear fields. */
 export interface StoredRecord {
   readonly name: string;
+  /** The public key in hex, as a command's signer names it. */
   readonly public: string;
+  readonly scheme: SigningScheme;
+  /** The key as a keyset holds it: hex for Ed25519, `q` and hex for SLH-DSA. */
+  readonly keysetKey: string;
+  /** The key's own account: `k:` for Ed25519, `q:` for SLH-DSA. */
+  readonly account: string;
   /** The keystore record's JSON text, identical to `pact`'s keystore files. */
   readonly record: string;
 }

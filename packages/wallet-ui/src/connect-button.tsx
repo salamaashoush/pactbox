@@ -55,12 +55,13 @@ export function ConnectButton(props: ConnectButtonProps) {
     return { id: keyOf(account), name: account.label ?? account.accountName, address: account.accountName };
   }
 
-  // A `k:` account is its key already; any other is guarded by keys worth showing.
+  // A `k:` or `q:` account is its key already; any other is guarded by keys worth showing.
   function keys(): WalletAddress[] {
     const account = selected();
     if (account === null) return [];
+    const own = new Set(account.keys?.filter((k) => k.account === account.accountName).map((k) => k.publicKey));
     return account.publicKeys
-      .filter((key) => account.accountName !== `k:${key}`)
+      .filter((key) => account.accountName !== `k:${key}` && !own.has(key))
       .map((key, index) => ({ id: key, label: index === 0 ? "Public key" : `Public key ${String(index + 1)}`, address: key }));
   }
 

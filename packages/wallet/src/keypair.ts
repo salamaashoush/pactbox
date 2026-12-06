@@ -1,7 +1,9 @@
 import { WalletEvents } from "./events.js";
 import {
   type Account,
+  type KeyDescriptor,
   type NetworkInfo,
+  type SecretKey,
   type UnsignedCommand,
   type Wallet,
   type WalletEvent,
@@ -10,9 +12,9 @@ import {
 import { makeWalletError, resolveRuntime } from "./verify.js";
 
 export interface KeypairEntry {
-  /** 32-byte hex Ed25519 secret key. */
-  readonly secret: string;
-  /** Account name; defaults to `k:<publicKey>`. */
+  /** The secret key: hex (32 bytes Ed25519; 64, 96 or 128 SLH-DSA), or `{ secretKey, scheme }`. */
+  readonly secret: SecretKey;
+  /** Account name; defaults to the key's own, `k:<publicKey>` or `q:<publicKey>`. */
   readonly accountName?: string;
   readonly label?: string;
   readonly contract?: string;
@@ -30,14 +32,15 @@ export interface KeypairWalletOptions {
 }
 
 interface ResolvedKey {
-  readonly secret: string;
-  readonly publicKey: string;
+  readonly secret: SecretKey;
+  readonly key: KeyDescriptor;
   readonly account: Account;
 }
 
 /**
- * In-memory Ed25519 keypair wallet for Node scripts and tests. All key
- * derivation and signing run in Rust (`publicKey`, `signWithKey`).
+ * In-memory keypair wallet for Node scripts and tests, of Ed25519 and SLH-DSA
+ * keys alike. All key derivation and signing run in Rust (`keyPair`,
+ * `signWithKey`); SLH-DSA signing needs `@pact-toolbox/node`.
  */
 export function keypairWallet(options: KeypairWalletOptions): Wallet {
   const events = new WalletEvents();
@@ -51,17 +54,24 @@ export function keypairWallet(options: KeypairWalletOptions): Wallet {
     const rt = await resolveRuntime(options.runtime);
     if (resolved !== undefined && connectedNetwork === networkId) return resolved;
     resolved = options.keys.map((entry) => {
-      const publicKey = rt.publicKey(entry.secret);
+      const pair = rt.keyPair(entry.secret);
+      const key: KeyDescriptor = {
+        publicKey: pair.publicKey,
+        scheme: pair.scheme,
+        keysetKey: pair.keysetKey,
+        account: pair.account,
+      };
       const account: Account = {
-        accountName: entry.accountName ?? `k:${publicKey}`,
+        accountName: entry.accountName ?? key.account,
         ...(entry.label !== undefined ? { label: entry.label } : {}),
         networkId,
         contract: entry.contract ?? "coin",
-        keyset: { keys: [publicKey], pred: "keys-all" },
+        keyset: { keys: [key.keysetKey], pred: "keys-all" },
         existsOnChains: entry.existsOnChains ?? [],
-        publicKeys: [publicKey],
+        publicKeys: [key.publicKey],
+        keys: [key],
       };
-      return { secret: entry.secret, publicKey, account };
+      return { secret: entry.secret, key, account };
     });
     return resolved;
   }
@@ -111,9 +121,9 @@ export function keypairWallet(options: KeypairWalletOptions): Wallet {
         }
         let current = command;
         const needed = new Set(current.sigs.filter((s) => s.sig === null).map((s) => s.pubKey));
-        for (const key of keys) {
-          if (needed.has(key.publicKey)) {
-            current = rt.signWithKey(current, key.secret);
+        for (const held of keys) {
+          if (needed.has(held.key.publicKey)) {
+            current = rt.signWithKey(current, held.secret);
           }
         }
         return current;

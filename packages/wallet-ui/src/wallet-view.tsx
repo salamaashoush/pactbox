@@ -33,6 +33,7 @@ import {
   type DevAccount,
   type DevWallet,
   type HeldKey,
+  type SigningScheme,
   type StoredRecord,
   TESTNET,
   type WalletLogEntry,
@@ -102,10 +103,30 @@ export interface WalletViewProps {
 interface Row {
   name: string;
   public: string;
+  /** The key as a keyset holds it: `q` and hex for SLH-DSA. */
+  keysetKey: string;
+  scheme: SigningScheme;
   account: string;
   dev: boolean;
   open: boolean;
 }
+
+const SCHEMES: readonly { readonly value: SigningScheme; readonly label: string; readonly hint?: string }[] = [
+  { value: "ED25519", label: "Ed25519" },
+  { value: "SLH-DSA-SHA2-128s", label: "SLH-DSA-128s", hint: "post-quantum" },
+  { value: "SLH-DSA-SHA2-192s", label: "SLH-DSA-192s", hint: "post-quantum" },
+  { value: "SLH-DSA-SHA2-256s", label: "SLH-DSA-256s", hint: "post-quantum" },
+];
+
+/** A key's scheme as a row shows it: nothing for Ed25519, the parameter set for SLH-DSA. */
+function schemeTag(scheme: SigningScheme): string | undefined {
+  return scheme === "ED25519" ? undefined : scheme.replace("SHA2-", "");
+}
+
+/** A secret key in hex: 32 bytes Ed25519, or 64, 96 or 128 bytes SLH-DSA. */
+const SECRET_HEX = /^(?:[0-9a-fA-F]{64}){1,2}$|^[0-9a-fA-F]{192}$|^[0-9a-fA-F]{256}$/;
+/** A public key as a keyset holds it: 64 hex digits for Ed25519, `q` and 64, 96 or 128 for SLH-DSA. */
+const KEYSET_KEY = /^[0-9a-fA-F]{64}$|^q(?:[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})$/;
 
 const OUTCOME_ICONS: Readonly<Record<WalletLogEntry["outcome"], StatusIconKind>> = {
   signed: "success",
@@ -196,13 +217,17 @@ export function WalletView(props: WalletViewProps) {
     const own = records().map((r) => ({
       name: r.name,
       public: r.public,
-      account: `k:${r.public}`,
+      keysetKey: r.keysetKey,
+      scheme: r.scheme,
+      account: r.account,
       dev: false,
       open: open.has(r.public),
     }));
     const dev = props.accounts.map((a) => ({
       name: a.name,
       public: a.public,
+      keysetKey: open.get(a.public)?.keysetKey ?? a.public,
+      scheme: open.get(a.public)?.scheme ?? a.scheme ?? "ED25519",
       account: a.account,
       dev: true,
       open: true,
@@ -292,10 +317,10 @@ export function WalletView(props: WalletViewProps) {
   }));
 
   const createForm = useArcForm(() => ({
-    defaultValues: { name: "", passphrase: "" },
+    defaultValues: { name: "", passphrase: "", scheme: "ED25519" as SigningScheme },
     onSubmit: async ({ value, formApi }) => {
       try {
-        await props.wallet.create(value.name, value.passphrase);
+        await props.wallet.create(value.name, value.passphrase, "", value.scheme);
         toast.success(`Created key ${value.name}`);
         setCreating(false);
         formApi.reset();
@@ -311,9 +336,11 @@ export function WalletView(props: WalletViewProps) {
     defaultValues: { name: "", secret: "", passphrase: "" },
     onSubmit: async ({ value, formApi }) => {
       const secret = value.secret.trim();
-      if (!/^[0-9a-fA-F]{64}$/.test(secret)) {
+      if (!SECRET_HEX.test(secret)) {
         setServerErrors(formApi, {
-          fields: { secret: "Enter a 64-character hex Ed25519 secret key." },
+          fields: {
+            secret: "Enter a hex secret key: 64 characters for Ed25519, 128, 192 or 256 for SLH-DSA.",
+          },
         });
         return;
       }
@@ -485,8 +512,10 @@ export function WalletView(props: WalletViewProps) {
         setServerErrors(formApi, { fields: { account: "Enter the account to fund." } });
         return;
       }
-      if (key !== "" && !/^[0-9a-fA-F]{64}$/.test(key)) {
-        setServerErrors(formApi, { fields: { key: "Enter a 64-character hex public key." } });
+      if (key !== "" && !KEYSET_KEY.test(key)) {
+        setServerErrors(formApi, {
+          fields: { key: "Enter a public key: 64 hex characters, or q and hex for SLH-DSA." },
+        });
         return;
       }
       if (!/^\d+(\.\d+)?$/.test(amount) || Number(amount) <= 0) {
@@ -497,7 +526,7 @@ export function WalletView(props: WalletViewProps) {
       try {
         await props.fund({
           account: known?.account ?? account,
-          keys: key !== "" ? [key] : known === undefined ? [] : [known.public],
+          keys: key !== "" ? [key] : known === undefined ? [] : [known.keysetKey],
           chain: Number.isFinite(chain) ? chain : props.chain,
           amount,
         });
@@ -511,7 +540,7 @@ export function WalletView(props: WalletViewProps) {
 
   function fillFund(account: string | undefined, chain: number): void {
     // The wallet's own account comes with the key that guards it.
-    const key = rows().find((row) => row.account === account)?.public ?? "";
+    const key = rows().find((row) => row.account === account)?.keysetKey ?? "";
     fundForm.reset({ account: account ?? "", key, chain: String(chain), amount: FUND_AMOUNT });
   }
 
@@ -633,7 +662,9 @@ export function WalletView(props: WalletViewProps) {
       <PaneRow
         title={r.name}
         titleText={r.account}
-        secondary={r.account !== r.name ? short(r.account) : undefined}
+        secondary={[r.account !== r.name ? short(r.account) : undefined, schemeTag(r.scheme)]
+          .filter((part) => part !== undefined)
+          .join(" · ") || undefined}
         icon={!r.dev && !r.open ? <Lock aria-label="sealed" /> : undefined}
         active={isRowActive(r)}
         onPress={props.onSelectAccount === undefined ? undefined : () => props.onSelectAccount?.(r.name)}
@@ -872,6 +903,15 @@ export function WalletView(props: WalletViewProps) {
             />
           )}
         </createForm.AppField>
+        <createForm.AppField name="scheme">
+          {(field) => (
+            <field.SelectField
+              label="Scheme"
+              description="SLH-DSA keys are post-quantum (q: accounts) and sign only on a network with the post-quantum fork."
+              options={SCHEMES}
+            />
+          )}
+        </createForm.AppField>
       </FormDialog>
       <FormDialog
         form={importForm}
@@ -894,7 +934,7 @@ export function WalletView(props: WalletViewProps) {
       <FormDialog
         form={secretForm}
         heading="Import secret key"
-        description="Seals an existing 64-character hex Ed25519 secret key under a passphrase in this browser."
+        description="Seals an existing hex secret key, Ed25519 or SLH-DSA by its length, under a passphrase in this browser."
         submitLabel="Import"
         open={importingSecret()}
         onOpenChange={setImportingSecret}
@@ -906,7 +946,7 @@ export function WalletView(props: WalletViewProps) {
         <secretForm.AppField name="secret">
           {(field) => (
             <field.PasswordField
-              label="Secret key (64 hex chars)"
+              label="Secret key (hex)"
               autoComplete="new-password"
             />
           )}
@@ -942,8 +982,8 @@ export function WalletView(props: WalletViewProps) {
           {(field) => (
             <field.TextField
               label="Public key"
-              description="Guards a new account. Left empty, a k: account's own key or the wallet's key for it."
-              placeholder="64 hex characters"
+              description="Guards a new account. Left empty, a k: or q: account's own key or the wallet's key for it."
+              placeholder="64 hex characters, or q and hex for SLH-DSA"
             />
           )}
         </fundForm.AppField>

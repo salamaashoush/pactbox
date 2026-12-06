@@ -6,7 +6,7 @@ export {
   type SettingsStorage,
   TESTNET,
 } from "./controller.js";
-export type { DevAccount, HeldKey, KeyRecordInfo, RawInspected, Review } from "./native.js";
+export type { DevAccount, HeldKey, KeyRecordInfo, RawInspected, Review, SigningScheme } from "./native.js";
 export type {
   Approver,
   SignApproval,

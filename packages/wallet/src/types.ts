@@ -17,6 +17,25 @@ export interface UnsignedCommand {
   readonly sigs: readonly SignatureEntry[];
 }
 
+/**
+ * A scheme a key signs with: Ed25519, or SLH-DSA (post-quantum, on a network that allows it) at one of its
+ * parameter sets.
+ */
+export type SigningScheme = "ED25519" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
+
+/** A secret key: hex, whose length tells its scheme, or with its scheme named. */
+export type SecretKey = string | { readonly secretKey: string; readonly scheme?: SigningScheme };
+
+/** A key and what follows from it: its scheme, the key as a keyset holds it, and its `k:` or `q:` account. */
+export interface KeyDescriptor {
+  /** The public key in hex, as a command's signer and a quicksign request name it. */
+  readonly publicKey: string;
+  readonly scheme: SigningScheme;
+  /** The key as a keyset holds it: hex for Ed25519, `q` and hex for SLH-DSA. */
+  readonly keysetKey: string;
+  readonly account: string;
+}
+
 /** KIP-15 (`commandSigDatas`) or Chainweaver desktop (`cmdSigDatas`). */
 export type QuicksignDialect = "kip15" | "chainweaver";
 
@@ -51,8 +70,9 @@ export interface WalletRuntime {
   quicksignResponse(commands: readonly UnsignedCommand[], response: string | object): readonly QuicksignOutcome[];
   addSignatures(command: UnsignedCommand, sigs: readonly SignatureEntry[]): UnsignedCommand;
   decodePayload(cmd: string): DecodedPayloadSummary;
-  signWithKey(command: UnsignedCommand, secret: string): UnsignedCommand;
-  publicKey(secret: string): string;
+  signWithKey(command: UnsignedCommand, key: SecretKey): UnsignedCommand;
+  publicKey(secret: SecretKey): string;
+  keyPair(secret: SecretKey): KeyDescriptor;
   /** The default host of a network Chainweb runs publicly; `null` for any other. */
   serviceUrl(networkId: string): string | null;
   readonly WalletError?: new (message: string) => Error;
@@ -61,7 +81,9 @@ export interface WalletRuntime {
 
 /**
  * A wallet account: KIP-37's `AccountInfo` plus the public keys this wallet
- * holds and can sign for.
+ * holds and can sign for. `publicKeys` are in hex, as signers name them; the
+ * keyset holds an SLH-DSA key as `q` and hex, which `Transaction#signer`
+ * takes as it is. `keys`, where the wallet knows them, give each key's scheme.
  */
 export interface Account {
   readonly accountName: string;
@@ -71,6 +93,7 @@ export interface Account {
   readonly keyset: KeySet;
   readonly existsOnChains: readonly string[];
   readonly publicKeys: readonly string[];
+  readonly keys?: readonly KeyDescriptor[];
 }
 
 /** KIP-39's active network metadata. */
