@@ -110,6 +110,9 @@ skip = [
   { crate = "libloading@0.8", reason = "wgpu and clang-sys on 0.8, napi-sys on 0.9" },
   { crate = "rustc-hash@1", reason = "wgpu and naga on 1, the rest on 2" },
   { crate = "shlex@1", reason = "bindgen on 1, cc on 2" },
+  { crate = "convert_case@0.10", reason = "derive_more-impl 2 (alloy) uses 0.10, napi-derive 3 uses 0.12" },
+  { crate = "derive_more@1", reason = "scale-info (subxt) uses 1, alloy uses 2" },
+  { crate = "derive_more-impl@1", reason = "derive_more 1 and 2" },
 
   # Windows-only system crates, linked by whichever of ring, jni and
   # console a Windows build reaches.

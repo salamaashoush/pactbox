@@ -6,6 +6,7 @@ members = [
   "crates/kda-chainweb-version",
   "crates/kda-chainweb-payload",
   "crates/kda-chainweb-provider",
+  "crates/kda-chainweb-evm",
   "crates/kda-chainweb-header",
   "crates/kda-chainweb-spv",
   "crates/kda-chainweb-store",
@@ -72,6 +73,7 @@ kda-chainweb-spv = { path = "crates/kda-chainweb-spv" }
 kda-chainweb-sync = { path = "crates/kda-chainweb-sync", default-features = false }
 kda-chainweb-pact = { path = "crates/kda-chainweb-pact" }
 kda-chainweb-provider = { path = "crates/kda-chainweb-provider" }
+kda-chainweb-evm = { path = "crates/kda-chainweb-evm" }
 kda-chainweb-genesis = { path = "crates/kda-chainweb-genesis" }
 kda-chainweb-fixtures = { path = "crates/kda-chainweb-fixtures" }
 kda-chainweb-indexer = { path = "crates/kda-chainweb-indexer" }

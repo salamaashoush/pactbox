@@ -34,7 +34,7 @@ pub use keccak::{hash_keccak256, keccak256, sha3_256};
 pub use poseidon::{POSEIDON_MAX_INPUTS, PoseidonArityError, PoseidonParameters, poseidon, poseidon_parameters};
 pub use seal::{KdfParams, SealError, argon2id, open, random_bytes, seal};
 pub use secp256k1::{Secp256k1Error, secp256k1_decompress, secp256k1_recover, secp256k1_verify};
-pub use sha512t::{sha256, sha512_256};
+pub use sha512t::{hmac_sha256, sha256, sha512_256};
 pub use slh_dsa::{
   BLAKE2B_256_OID, BLAKE2B_512_OID, CHAINWEB_CONTEXT, SlhDsa, SlhDsaError, SlhDsaKeypair, SlhDsaRandomness,
   is_slh_dsa_key_format, verify_chainweb_slh_dsa,
