@@ -113,7 +113,9 @@ owner rather than adding a copy.
   upgrade transactions: `kda-chainweb-genesis`. Recordings of real nodes
   for tests (`path(name)`), a dev-dependency only:
   `kda-chainweb-fixtures`. SPV proofs:
-  `kda-chainweb-spv`. Running commands, coinbase and genesis transactions
+  `kda-chainweb-spv`. The seam between consensus and a chain's execution
+  (`ForkInfo`, `ConsensusState`, `NewPayload`) and the Minimal provider:
+  `kda-chainweb-provider`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
   the block `Executor` (validating blocks and building them to mine), a
   chain's `PactState`, the development mining schedule
