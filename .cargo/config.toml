@@ -1,0 +1,5 @@
+# WebAssembly SIMD for every browser build: the SLH-DSA hashes run four
+# lanes in a vector, and sha2's SIMD backend is smaller than its unrolled
+# portable one. Every evergreen browser has it (Safari from 16.4).
+[target.wasm32-unknown-unknown]
+rustflags = ["-Ctarget-feature=+simd128"]
