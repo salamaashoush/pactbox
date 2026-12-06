@@ -595,6 +595,36 @@ What makes it fast, in order of effect:
    one `F` to the next, so a step builds its block with shifts rather
    than byte copies.
 
+In the packages, measured the same day: the dev wallet's wasm signing a
+quicksign request for one command (`DevWallet.sign`, which also verifies
+the signature it places) under Node 26, the `wasm` profile
+(`opt-level = "z"`), minimum of five:
+
+- Without `simd128`: 582, 1,049 and 899 ms for 128s, 192s and 256s.
+- With `simd128` (`.cargo/config.toml`, every `wasm32` build): 323, 656
+  and 590 ms. In the playground a send signed in the dev wallet's worker,
+  from pressing Sign to the result, took 574 and 619 ms with 128s; the
+  page stays responsive since the worker signs.
+- Natively, a deploy step signs its chains' commands side by side
+  (`KeyRing::sign_held_each`), each signature still on every core: 128s
+  across ten chains 28.1 ms against 30.6 in turn, across twenty 56.0
+  against 61.3; 192s and 256s gain 7 to 10 per cent alike. Splitting the
+  cores between the signatures instead is slower on this machine's mix of
+  performance and efficiency cores (47 ms for ten 128s signatures).
+
+The browser packages need WebAssembly SIMD, which every evergreen browser
+has (Safari from 16.4). Sizes gzipped at `-9`, before (main, no SIMD) and
+after (SLH-DSA wired, then with SIMD):
+
+- `@pact-toolbox/wasm` (runtime): 299,830; 302,505 with SLH-DSA
+  verification and post-quantum command reading wired and SLH-DSA
+  signing kept out (`slh-dsa-signing` off); 297,356 with SIMD, whose
+  smaller `sha2` code more than pays for the wiring. Budget 307,200.
+- `@pact-toolbox/dev-wallet`: 249,974; 264,414 with SLH-DSA signing and
+  key generation; 262,704 with SIMD.
+- `@pact-toolbox/toolchain-wasm`: 2,193,437; 2,194,530; 2,169,588 with
+  SIMD.
+
 Not done, measured or argued:
 
 - **GPU.** A WGSL kernel running a 128s signature's WOTS+ chains (125,440
@@ -609,9 +639,19 @@ Not done, measured or argued:
   SHA-NI path itself has run only through its tests' comparison with the
   portable code on the platforms they ran on; an x86_64 build under
   emulation (no SHA-NI) gives the same keys and signatures as aarch64.
-- **Threads in WebAssembly** need `SharedArrayBuffer` under
-  cross-origin isolation and a threaded wasm build, which the browser
-  packages are not.
+- **Threads in WebAssembly.** The work splits as natively, but nothing
+  can run it on several threads in a browser yet. The seam is
+  `fips205::parallel`, which calls `std::thread::scope`; on
+  `wasm32-unknown-unknown` the standard library cannot start a thread at
+  all, so a threaded build needs workers the page starts sharing one
+  memory (wasm-bindgen-rayon's pattern), an executor passed to the seam
+  instead of `std::thread`, the `atomics` and `bulk-memory` features with
+  the standard library rebuilt for them (`-Z build-std`, nightly only,
+  where this repository builds on stable), and a page served cross-origin
+  isolated for `SharedArrayBuffer`, which the playground's preview frames
+  and third-party wallets are not. Separate workers each with their own
+  wasm instance would need no shared memory, but each would hold the
+  secret key the dev wallet keeps in one worker.
 - **SHA-512 lanes in WebAssembly.** 192s and 256s hash their trees with
   SHA-512, which `simd128` does not help as written; two-lane `i64x2`
   SHA-512 would.

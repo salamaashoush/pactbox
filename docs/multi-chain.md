@@ -62,9 +62,11 @@ has every fork at genesis except `migratePlatformShare` and `Chainweb33`,
 which never activate, and schedules no upgrade transactions, so a network
 runs chainweb-node 3.2.1's rules from its first block. `--post-quantum`
 (on `pact repl`, `run` and `test` with `--chains`, `pact server
---chains` and `pact devnet start`) puts `Chainweb33` at genesis: SLH-DSA
-keys and signatures, `q:` and `x:` principals and the `post33` gas model,
-which no network has yet (`docs/architecture.md`, "Unreleased upstream
+--chains` and `pact devnet start`), or `post-quantum = true` on a
+`pact.toml` local network (for `pact dev`, `pact devnet start --network`,
+the JS test host and the playground, whose network menu offers it), puts
+`Chainweb33` at genesis: SLH-DSA keys and signatures, `q:` and `x:`
+principals and the `post33` gas model, which no network has yet (`docs/architecture.md`, "Unreleased upstream
 changes").
 
 Five forks change what the VM does, through the execution flags Chainweb

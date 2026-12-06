@@ -726,8 +726,30 @@ of both, as an Ed25519 seed), so they are the same on every start, in
 every test and in the dev wallet, and are as public as `sender00`'s: they
 exist only on a local network, and a remote network refuses to plan with
 them. `pact dev` writes the endpoint, the chains, and every development
-account with its keys to `.pact/dev.json`, which `pact new`'s `.gitignore`
-ignores.
+account with its keys and scheme to `.pact/dev.json`, which `pact new`'s
+`.gitignore` ignores.
+
+A local network with `post-quantum = true` runs Chainweb's post-quantum
+fork from genesis, as `--post-quantum` does, and its accounts may name a
+scheme besides their name:
+
+```toml
+[networks.local]
+chains = "petersen"
+post-quantum = true
+accounts = ["alice", { name = "carol", scheme = "SLH-DSA-SHA2-128s" }]
+
+[networks.local.signers]
+deployer = { dev = "carol" }
+```
+
+`carol` is a `q:` account whose SLH-DSA key's three seeds are Blake2b of
+`pact dev account`, the scheme, the project and the account names and the
+seed's number; an account of any scheme but Ed25519 needs
+`post-quantum = true`. `pact dev`, `pact devnet start --network`, the test
+host and the playground start such a network with the fork. The ns
+contract gives principal namespaces to `k:` and `w:` keysets only, so a
+project whose deployer is a `q:` account takes a named namespace.
 
 ### 4.2 Signers in the manifest
 
@@ -743,7 +765,14 @@ ledger = { external = "pact-signer-ledger", public = "9d1e..." }
 ```
 
 `public` lets a dry run and the journal name the key without the secret;
-when the secret is present the two must agree.
+when the secret is present the two must agree. It is the key as a keyset
+holds it: 64 hex digits for Ed25519, `q` and hex for SLH-DSA, the
+parameter set the one its length is. An environment variable's secret
+names its scheme by its length (32 bytes Ed25519; 64, 96 or 128 bytes the
+SLH-DSA secret key of 128s, 192s or 256s), and an external signer is
+asked with the key in the same form and answers with the signature as a
+command carries it (hex, or unpadded base64url for SLH-DSA). A deploy
+step signs its chains' commands side by side.
 
 ### 4.3 The keystore
 
@@ -787,10 +816,16 @@ The keychain is opt-in: `pact key unlock NAME` checks the passphrase and has
 the keychain remember it, `pact key lock NAME` forgets it; a deploy asks
 the keychain first, then for the passphrase.
 
-Commands: `pact key new NAME`, `pact key import NAME` (a `pact keygen` key
-file or a kadena-cli plain key; HD wallets are deferred, 7), `pact key list`, `pact key export NAME`
-(public key, or with `--secret` after the passphrase), `pact key remove
-NAME`. `pact keygen` stays the reference's `pact -g`.
+Commands: `pact key new NAME [--scheme SCHEME]`, `pact key import NAME`
+(a `pact keygen` key file or a kadena-cli plain key; HD wallets are
+deferred, 7), `pact key list`, `pact key export NAME` (the public key as
+a keyset holds it, or with `--secret` the secret key after the
+passphrase), `pact key remove NAME`. `--scheme` is `ED25519` (the
+default) or `SLH-DSA-SHA2-128s`, `-192s` or `-256s`, whose key's record
+names its scheme and seals FIPS 205's secret key encoding. `pact keygen`
+stays the reference's `pact -g`; `pact keygen --scheme` adds a `scheme`
+line to the key file it prints, which `pact key import` and `pact sign
+--key-file` read.
 
 ### 4.4 CI
 

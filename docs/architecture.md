@@ -319,6 +319,35 @@ made here:
 - `read-keyset`'s predicate check and the time checks are in pact-5's
   chain evaluator only, not its REPL's; there is one evaluator here.
 
+Clients sign and read post-quantum commands on any network and leave
+refusing them to the node, whose own text a released network answers
+with (`Invalid keyset format`, `Reserved protocol guard violation: q`,
+`Unsupported PPKScheme`):
+
+- A signing key is `kda-pact-api`'s `SigningKey`, Ed25519 or SLH-DSA;
+  its signer, keyset key, `k:` or `q:` account and signature follow from
+  it. SLH-DSA signatures are FIPS 205's deterministic variant, which
+  needs no randomness. A key record seals either scheme.
+- A key that stands alone, without a scheme beside it, is written as a
+  keyset holds it: hex for Ed25519, `q` and hex for SLH-DSA, the
+  parameter set the one its length is (`Signer::for_keyset_key`). The
+  manifest's `public`, a deploy plan's keys, account flows' signer keys,
+  `Transaction#signer` and a wallet's keyset keys take that form; a
+  command's signer and a quicksign request carry the bare hex.
+- Client tools (signature data, quicksign, the request file's signers,
+  wallets, the JS packages) decode a payload with every scheme
+  (`Payload::from_client_json`) and check a command with an SLH-DSA
+  signer as the branch does, every other as Pact 5.4.1 does
+  (`Payload::client_schemes`), so classic commands keep their texts.
+- SLH-DSA signing and key generation are behind `kda-pact-api`'s
+  `slh-dsa-signing`, which the crates that sign turn on. Verification
+  needs no feature: `@pact-toolbox/wasm` verifies SLH-DSA signatures and
+  refuses SLH-DSA keys, which keeps about 14 KB gzipped of signing code
+  out of it.
+- The ns contract makes principal namespaces for `k:` and `w:` keysets
+  only, so a project whose admin keyset holds a `q` key takes a named
+  namespace until upstream's ns accepts `q:`.
+
 ## Indexer
 
 `kda-chainweb-indexer` keeps an index of the canonical chain in SQLite,
