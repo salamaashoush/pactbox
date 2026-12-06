@@ -188,7 +188,7 @@ const APP_REACT_VITE_FILES: &[TemplateEntry] = &[
   },
   TemplateEntry {
     path: "src/App.tsx",
-    contents: include_str!("../../../templates/app/react-vite/src/App.tsx"),
+    contents: include_str!("../../../templates/app/react/src/App.tsx"),
   },
 ];
 
@@ -208,7 +208,7 @@ const APP_REACT_RSBUILD_FILES: &[TemplateEntry] = &[
   },
   TemplateEntry {
     path: "src/App.tsx",
-    contents: include_str!("../../../templates/app/react-rsbuild/src/App.tsx"),
+    contents: include_str!("../../../templates/app/react/src/App.tsx"),
   },
 ];
 

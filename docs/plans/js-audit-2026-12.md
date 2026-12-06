@@ -137,9 +137,11 @@ Line numbers are as of the audit; fixed items name their commit.
 5. Duplicate wallet types and errors. `@pact-toolbox/wallet` redeclares
    the runtime's command, quicksign and keyset types as `WalletRuntime`
    (`packages/wallet/src/types.ts:1-60`) and defines its own `WalletError`
-   and `SignatureError` (`:117-131`), bridged by `makeWalletError`. Open,
-   about 80 lines: import the runtime's types, and keep only an error for
-   the case where no runtime loads.
+   and `SignatureError` (`:117-131`), bridged by `makeWalletError`. Fixed:
+   `packages/wallet/src/types.ts` imports the runtime's command, quicksign,
+   keyset and key types from `@pact-toolbox/wasm`, derives `WalletRuntime`
+   and `KeyDescriptor` from them, drops the duplicate `SignatureError`
+   class, and keeps only the unloaded-runtime fallback `WalletError`.
 
 6. The explorer is custom widgets on 800 lines of custom CSS
    (`explorer/src/styles.ts`, `exp-*` classes across seven views), with arc
@@ -224,23 +226,31 @@ Costs are new or changed lines.
 
 1. Composed Pact code in the playground: `literal()` writes Pact string
    literals with `JSON.stringify` (`playground/src/pact/modules.ts:54`),
-   used to build balance reads (`App.tsx:494,513,2948,2980`); message data
-   would avoid escaping entirely. About 30 lines.
+   used to build balance reads (`App.tsx:494,513,2948,2980`). Fixed:
+   `readOn` and `remoteRead` accept message `data`, all balance and
+   keyset reads use `(read-string ...)` / `(read-msg ...)` with data,
+   and `literal()` is removed.
 2. Display arithmetic on balances in floating point:
-   `wallet-ui/src/approval.tsx:632-647`, `wallet-view.tsx:201-205,397`,
-   `playground/src/views/WalletSwitcher.tsx:71`, the vanilla template's
-   `formatKda`. Display only; a shared formatter over the decimal text,
-   about 40 lines.
+   `wallet-ui/src/approval.tsx`, `wallet-view.tsx`, `WalletPicker.tsx`,
+   and the vanilla template's `formatKda`. Fixed: `wallet-ui` and the
+   playground format decimal text through arc's `<FormattedNumber>`, and
+   `formatKda` is gone.
 3. Limits repeated in TypeScript: the testnet06 faucet's 100 cap
-   (`playground/src/views/FaucetView.tsx:296`) and `fund`'s default amount
-   (`packages/runtime/src/accounts.ts:116`) restate Rust. About 10 lines.
-4. Toolchain glue parses JSON text from Rust (`packages/toolchain/src/index.ts:402-409,460`)
-   where the boundary rule asks for values built by Rust. No Pact values
-   cross there. About 40 lines in bindings and glue.
+   (`FaucetView.tsx`, removed) and `fund`'s default amount
+   (`packages/runtime/src/accounts.ts:117`). Fixed: `FundSource::default_amount`
+   in `kda-pact-accounts` supplies the default when `amount` is omitted,
+   and `accounts.ts` passes no hardcoded amount.
+4. Toolchain glue parses JSON text from Rust (`packages/toolchain/src/index.ts:448-455,557`).
+   Fixed: `kda-pact-toolchain-node`'s `TestHost::handle`, `redeploy`, and
+   `projectInfo` return structured `Js` values directly across N-API, and
+   `packages/toolchain/src/index.ts` drops all `JSON.parse` calls on Rust
+   outputs.
 5. `providerToWallet` invents a `keys-all` keyset for providers that return
    one account (`packages/wallet/src/discovery.ts:157-175`); Magic reports
-   an empty network id before connecting (`packages/wallet-magic/src/index.ts:195-202`).
-   About 20 lines.
+   an empty network id before connecting (`packages/wallet-magic/src/index.ts:190-198`).
+   Fixed: `Account.keyset` is optional and `providerToWallet` only sets it
+   when supplied by the provider; `magicWallet.network()` throws
+   `WalletError` when disconnected.
 6. The Zed extension downloads `pact` without checking `SHA256SUMS`
    (`editors/zed/src/pact.rs:98-122`), which `pactup` does. About 40 lines.
 7. `explorer/dist/` is committed build output, included with
@@ -248,8 +258,8 @@ Costs are new or changed lines.
    `build.rs` or a release step would keep generated files out of git.
    Owner: kda-pact-server.
 8. The react-vite and react-rsbuild templates carry identical `App.tsx`
-   copies; a shared layer file would keep them from drifting. About 20
-   lines in `scaffold.rs`.
+   copies. Fixed: deduplicated into one shared
+   `templates/app/react/src/App.tsx` in `scaffold.rs`.
 9. Fifteen `as unknown as` casts, nearly all at wasm loader seams; none
    hides a type error found in this audit. No `any`, `@ts-ignore` or
    `@ts-expect-error` remains; the three `eslint-disable` comments went in

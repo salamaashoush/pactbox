@@ -49,8 +49,3 @@ export function capabilityKind(def: SurfaceDef): string {
   }
   return "Unmanaged";
 }
-
-/** A string as a Pact literal, for a read the page composes. */
-export function literal(text: string): string {
-  return JSON.stringify(text);
-}

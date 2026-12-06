@@ -41,7 +41,7 @@ import { NativeSelect, NativeSelectOption } from "@barqjs/ui/native-select";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@barqjs/ui/resizable";
 
 import { outcomeLook } from "../pact/deploy.ts";
-import { type DefGroup, GROUP_LABELS, capabilityKind, groupOf, literal } from "../pact/modules.ts";
+import { type DefGroup, GROUP_LABELS, capabilityKind, groupOf } from "../pact/modules.ts";
 import type {
   CallAnswer,
   CallRequest,
@@ -70,7 +70,7 @@ export interface ModulePageProps {
   hash: (chain: number, name: string) => Promise<string | undefined>;
   code: (chain: number, name: string) => Promise<string | undefined>;
   /** A read on `chain` through `/local`. */
-  read: (chain: number, code: string) => Promise<ChainResult>;
+  read: (chain: number, code: string, data?: Readonly<Record<string, string | readonly string[]>>) => Promise<ChainResult>;
   /** A page of a table's rows on `chain`. */
   rows: (
     chain: number,
@@ -305,7 +305,7 @@ export function ModulePage(props: ModulePageProps) {
         const governance = found?.governance;
         if (governance !== null && governance !== undefined && "keyset" in governance) {
           const keys = success(
-            await props.read(chain, `(describe-keyset ${literal(governance.keyset)})`),
+            await props.read(chain, '(describe-keyset (read-string "k"))', { k: governance.keyset }),
           );
           if (epoch !== loadEpoch) return;
           const set = keys as { pred?: string; keys?: string[] } | undefined;

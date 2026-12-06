@@ -10,6 +10,7 @@ import type { Wallet } from "@pact-toolbox/wallet";
 import {
   type Client,
   type Network,
+  type PactValue,
   type Result,
   type Signer,
   Timeout,
@@ -332,9 +333,16 @@ export async function remoteRead(
   target: RemoteTarget,
   chain: number,
   code: string,
+  data?: Readonly<Record<string, PactValue>>,
 ): Promise<ChainResult> {
   try {
-    const cmd = exec(code)
+    let tx = exec(code);
+    if (data !== undefined) {
+      for (const [key, value] of Object.entries(data)) {
+        tx = tx.data(key, value);
+      }
+    }
+    const cmd = tx
       .meta({ chainId: String(chain), gasLimit: 150_000, gasPrice: "0.00000001", ttl: 600 })
       .build(toRuntimeNetwork(target));
     const res = await clientFor(target).local(cmd, { preflight: false, signatureVerification: false });

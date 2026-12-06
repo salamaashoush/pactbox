@@ -237,18 +237,18 @@ Next (estimates in `multi-target.md`):
 3. Smaller items: `deploy-contract` through `Machine::apply_value_at`
    instead of rendering values as Pact source, typed back end outputs.
 
-## JS layer audit (2026-12-04)
+## JS layer audit (2026-12-04 to 07)
 
-`js-audit-2026-12.md` audits the week's unreviewed JS layer. Its five
-high findings are fixed except the development operator key linked into
-`@pact-toolbox/wasm`, which waits on decision 1 there. Open medium items,
-in order: split `wallet-ui` into production and `./dev` entries, move the
-playground's remote calls onto `createClient`, drop its TypeScript
-quicksign codec, then decisions 2 to 4 (dev wallet transports, arc
-migration of the explorer and wallet-ui, real bundler builds in CI).
-CI cannot build `wallet-ui` yet: `wallets-check` now runs its suite and
-React's, and the build reads Vite and barq from
-`playground/node_modules`, which CI does not install.
+`js-audit-2026-12.md` audits the JS layer. All five high findings, all
+local medium findings (split `wallet-ui` entries, `createClient` in the
+playground, Rust quicksign/signing, folded dev-wallet transport,
+deduplicated wallet types/errors, arc migration of explorer and
+`wallet-ui`, `just templates-check`), and the JS/template low items
+(message-data Pact reads, exact decimal formatting, Rust default fund
+amount, structured N-API toolchain metadata, honest provider keyset and
+Magic disconnected network, shared React template `App.tsx`) are fixed.
+Only barq-hosted bundle/CI publishing items remain externally gated
+until `../barq` is published without `link:`.
 
 ## Upstream catch-up (2026-12-05 to 06), committed
 
@@ -267,10 +267,13 @@ ecosystem tools. `../status/2026-12-06.md` is the hand-over note.
 `revolution.md` designs Chainweb Revolution support against chainweb-node
 evm/main `bad4d1ae` and kadena-reth `efd0465`, with the user's decisions
 in its section 11; section 13 tracks the milestones and the reference's
-defects found running it. M0 to M5 are done and checked against the
-running reference; M6 to M9 (the EVM provider, kadena-rs's own
-reth-based EVM node, mining on evm-*, EVM in the devnet and browser) are
-next; the replacing changes (M10) wait for an upstream release.
+defects found running it. M0 to M9 are done and verified against the
+running reference (consensus primitives, `evm-*` versions, provider seam,
+Minimal provider, BlockHistory2 import, external EVM provider, embedded
+stock `reth v2.11.0`, Revolution mining, 98-chain `pact devnet --evm`,
+and isolated browser `kda-pact-evm-wasm`); M10 (replacing API/config
+changes) waits for an upstream release (D1), and M11 (mainnet migration
+rehearsal) is deferred by owner decision.
 
 ## Remaining (external / operator-gated)
 

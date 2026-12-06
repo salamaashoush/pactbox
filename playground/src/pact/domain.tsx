@@ -122,7 +122,6 @@ import {
   remoteSurface,
 } from "./remote.ts";
 import { deployWith, sendCall } from "./signing.ts";
-import { literal } from "./modules.ts";
 import {
   type Transaction,
   fromCall,
@@ -480,7 +479,8 @@ export function pactDomain(
         try {
           const read = await readOn(
             chainNum,
-            `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
+            '(try "" (format "{}" [(coin.get-balance (read-string "a"))]))',
+            { a: first.sender },
           );
           const raw =
             "result" in read &&
@@ -506,7 +506,8 @@ export function pactDomain(
             });
             const after = await readOn(
               chainNum,
-              `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
+              '(try "" (format "{}" [(coin.get-balance (read-string "a"))]))',
+              { a: first.sender },
             );
             const val =
               "result" in after &&
@@ -2143,12 +2144,12 @@ export function pactDomain(
     const targetChains = untrack(chains);
     const out = new Map<string, (string | null)[]>(names.map((n) => [n, []]));
     if (names.length === 0 || targetChains.length === 0) return out;
-    const list = names.map((n) => literal(n)).join(" ");
-    const code = `(map (lambda (a) (try "" (format "{}" [(coin.get-balance a)]))) [${list}])`;
+    const code = '(map (lambda (a) (try "" (format "{}" [(coin.get-balance a)]))) (read-msg "accounts"))';
+    const data = { accounts: [...names] };
     const perChain = await Promise.all(
       targetChains.map(async (at) => {
         try {
-          const read = await readOn(at, code);
+          const read = await readOn(at, code, data);
           return "result" in read &&
             (read.result as { status?: string }).status === "success"
             ? ((read.result as { data?: string[] }).data ?? [])
@@ -2207,7 +2208,7 @@ export function pactDomain(
         chain: req.chain,
         kind: "send",
         request: null,
-        code: `(faucet.fund ${literal(req.account)} ${req.amount})`,
+        code: `faucet.fund ${req.account} ${req.amount}`,
         sent: null,
         data: null,
         requestKey: out.reqKey,
@@ -2234,7 +2235,7 @@ export function pactDomain(
       chain: req.chain,
       kind: "send",
       request: null,
-      code: `(faucet.fund ${literal(req.account)} ${req.amount})`,
+      code: `faucet.fund ${req.account} ${req.amount}`,
       sent: null,
       data: null,
       requestKey: answer.shown.requestKey,
@@ -2316,11 +2317,16 @@ export function pactDomain(
   }
 
   /** A read through `/local` on `at`, as the page composes it. */
-  function readOn(at: number, code: string): Promise<ChainResult> {
+  function readOn(
+    at: number,
+    code: string,
+    data?: Readonly<Record<string, wasmRuntime.PactValue>>,
+  ): Promise<ChainResult> {
     const rt = remoteTargetOf(untrack(target));
-    if (rt !== undefined) return remoteRead(rt, at, code);
+    if (rt !== undefined) return remoteRead(rt, at, code, data);
     const request = JSON.stringify({
       code,
+      ...(data !== undefined ? { data } : {}),
       publicMeta: { chainId: String(at), gasLimit: 150_000 },
     });
     return session.call("local", [request, false]);
