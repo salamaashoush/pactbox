@@ -1064,7 +1064,11 @@ fn slh_dsa_keys_are_generated_sealed_and_exported_with_their_scheme() {
   let key = text(&created.stdout).trim().strip_prefix("pq  ").unwrap().to_owned();
   assert!(key.starts_with('q') && key.len() == 65, "{key}");
   assert_eq!(
-    text(&run_with_input(&["key", "export", "pq"], &dir, &home, "").unwrap().stdout),
+    text(
+      &run_with_input(&["key", "export", "pq"], &dir, &home, "")
+        .unwrap()
+        .stdout
+    ),
     format!("{key}\n")
   );
   let secret = text(

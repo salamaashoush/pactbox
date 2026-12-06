@@ -100,7 +100,13 @@ fn an_slh_dsa_deployer_deploys_to_a_post_quantum_network_and_nowhere_else() {
     "post-quantum = true\naccounts = [\"alice\", { name = \"carol\", scheme = \"SLH-DSA-SHA2-128s\" }]",
   )
   .unwrap();
-  edit(&root, "pact.toml", "deployer = { dev = \"alice\" }", "deployer = { dev = \"carol\" }").unwrap();
+  edit(
+    &root,
+    "pact.toml",
+    "deployer = { dev = \"alice\" }",
+    "deployer = { dev = \"carol\" }",
+  )
+  .unwrap();
 
   let url = serve_with(true).unwrap();
   let report = run(&root, &url, false, PlanOptions::default()).unwrap();
