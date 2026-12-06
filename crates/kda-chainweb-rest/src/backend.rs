@@ -11,9 +11,9 @@ use std::time::Duration;
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
 use kda_chainweb_pact::LocalResult;
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_spv::{OutputProof, ProofError};
-use kda_chainweb_version::{ChainId, ChainwebVersion};
+use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
@@ -93,6 +93,24 @@ pub trait Backend: Send + Sync {
     max: Option<u64>,
     limit: usize,
   ) -> Result<Vec<BlockHeader>, Internal>;
+
+  /// What runs `chain`'s blocks here; `None` for a chain with no provider,
+  /// whose headers alone are served. On a network only the Chainweb
+  /// Revolution branch defines, a chain serves the routes of its provider.
+  fn provider(&self, chain: ChainId) -> Option<ProviderKind> {
+    let _ = chain;
+    Some(ProviderKind::Pact)
+  }
+
+  /// A Minimal payload of `chain` the backend keeps under `hash`.
+  ///
+  /// # Errors
+  ///
+  /// The backend failing.
+  fn minimal_payload(&self, chain: ChainId, hash: &PayloadHash) -> Result<Option<MinimalPayload>, Internal> {
+    let _ = (chain, hash);
+    Ok(None)
+  }
 
   /// The payload with outputs of a block of `chain` the backend has.
   ///

@@ -34,7 +34,7 @@ use kda_chainweb_header::BlockHash;
 use kda_chainweb_mempool::{HighwaterMark, Transaction, lookups_json, members_json, parse_hashes, parse_transactions};
 use kda_chainweb_payload::PayloadHash;
 use kda_chainweb_sync::{CutHashes, NetworkId, PeerCursor, PeerInfo, Peers, peer_page_json};
-use kda_chainweb_version::ChainId;
+use kda_chainweb_version::{ChainId, ProviderKind};
 use kda_pact_crypto::PactHash;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
@@ -46,6 +46,7 @@ use crate::headers::{P2P_HEADERS, cut_json};
 use crate::http::{natural, query};
 use crate::http::{plain, stamp, status, typed};
 use crate::media::JSON_UTF8;
+use crate::providers;
 use crate::routes::{
   API, Failure, Items, TEXT, backend, body_within, branch_request, decode_failure, header, headers, json_get, parsed,
   payload, payload_batch, refused, segments,
@@ -222,13 +223,15 @@ enum Endpoint {
   Member(ChainId),
   Lookup(ChainId),
   Pending(ChainId),
+  ProviderPayload(ChainId, u64, PayloadHash),
+  ProviderBatch(ChainId),
 }
 
 fn endpoint(b: &dyn Backend, s: &[&str]) -> Option<Endpoint> {
   let version = b.version();
   let (name, graph) = (&version.name, &version.graph);
   if s == ["config"] {
-    return Some(Endpoint::Config);
+    return (!version.is_revolution()).then_some(Endpoint::Config);
   }
   let ["chainweb", "0.0", v, rest @ ..] = s else {
     return None;
@@ -244,6 +247,9 @@ fn endpoint(b: &dyn Backend, s: &[&str]) -> Option<Endpoint> {
       let payload_hash = |hash: &str, f: fn(ChainId, PayloadHash) -> Endpoint| {
         PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| f(cid, h))
       };
+      if version.is_revolution() {
+        return revolution_endpoint(b, cid, rest);
+      }
       match rest {
         ["header"] => Some(Endpoint::Headers(cid)),
         ["header", "branch"] => Some(Endpoint::Branch(cid)),
@@ -259,6 +265,36 @@ fn endpoint(b: &dyn Backend, s: &[&str]) -> Option<Endpoint> {
         ["mempool", "getPending"] => Some(Endpoint::Pending(cid)),
         _ => None,
       }
+    },
+    _ => None,
+  }
+}
+
+/// A chain's P2P routes on a network only the Chainweb Revolution branch
+/// defines, which has no mempool P2P: headers on every chain, and where a
+/// provider runs, the chain's payload network's peers and its provider's
+/// payload routes, Pact's own besides for Pact.
+fn revolution_endpoint(b: &dyn Backend, cid: ChainId, rest: &[&str]) -> Option<Endpoint> {
+  let provider = b.provider(cid);
+  let pact = provider == Some(ProviderKind::Pact);
+  let other = provider.is_some() && !pact;
+  match rest {
+    ["header"] => Some(Endpoint::Headers(cid)),
+    ["header", "branch"] => Some(Endpoint::Branch(cid)),
+    ["header", hash] => Some(BlockHash::parse(hash).map_or(Endpoint::BadHeader(cid), |h| Endpoint::Header(cid, h))),
+    ["peer"] if provider.is_some() => Some(Endpoint::Peer(NetworkId::Chain(cid))),
+    ["payload", "batch"] if pact => Some(Endpoint::PayloadBatch(cid)),
+    ["payload", "outputs", "batch"] if pact => Some(Endpoint::OutputsBatch(cid)),
+    ["payload", hash] if pact => {
+      Some(PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| Endpoint::Payload(cid, h)))
+    },
+    ["payload", hash, "outputs"] if pact => {
+      Some(PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| Endpoint::Outputs(cid, h)))
+    },
+    ["payload", "batch"] if other => Some(Endpoint::ProviderBatch(cid)),
+    ["height", height, "payload", hash] if other => {
+      let height = height.parse::<u64>().ok()?;
+      Some(PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| Endpoint::ProviderPayload(cid, height, h)))
     },
     _ => None,
   }
@@ -310,6 +346,8 @@ async fn route(state: &P2pState, segments: Vec<String>, req: Request) -> Result<
     Endpoint::BadPayload(_) if get => Ok(plain(StatusCode::BAD_REQUEST, "invalid BlockPayloadHash")),
     Endpoint::PayloadBatch(cid) if method == Method::POST => payload_batch(b, req, accept, cid, false, 0).await,
     Endpoint::OutputsBatch(cid) if method == Method::POST => payload_batch(b, req, accept, cid, true, 0).await,
+    Endpoint::ProviderPayload(cid, height, hash) if get => providers::payload(b, accept, cid, height, hash),
+    Endpoint::ProviderBatch(cid) if method == Method::POST => providers::batch(b, req, accept, cid).await,
     Endpoint::Insert(cid) if method == Method::PUT => {
       let text = body_within(req, &API, REQUEST_SIZE_LIMIT).await?;
       insert(p2p, cid, &text).await

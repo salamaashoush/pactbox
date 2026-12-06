@@ -29,7 +29,7 @@ use kda_chainweb_pact::LocalResult;
 use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
 use kda_chainweb_spv::ProofError;
 use kda_chainweb_version::hash_map::chain_order_on;
-use kda_chainweb_version::{ChainGraph, ChainId};
+use kda_chainweb_version::{ChainGraph, ChainId, ProviderKind};
 use kda_pact_api::{Command, ListenRequest, LocalOptions, PollRequest, RequestKeys, SpvRequest, SubmitBatch};
 use kda_pact_crypto::{PactHash, decode_base64url};
 use kda_pact_value::json::{Json, array, string};
@@ -44,6 +44,7 @@ use crate::headers::{
 use crate::http::{INVALID_UTF8, logged, natural, percent_decode, plain, poll_response, query, stamp, status, typed};
 use crate::log::AccessLog;
 use crate::media::{JSON, JSON_HEADER_OBJECT, JSON_UTF8, OCTET_STREAM, Offer, TEXT_UTF8, negotiate, readable};
+use crate::providers;
 
 /// What the service routes serve over.
 #[derive(Clone)]
@@ -121,6 +122,11 @@ enum Endpoint {
   BadPayload(ChainId),
   PayloadBatch(ChainId),
   OutputsBatch(ChainId),
+  /// A payload of a provider other than Pact, by height and hash.
+  ProviderPayload(ChainId, u64, PayloadHash),
+  ProviderBatch(ChainId),
+  /// The SPV event route, for an event on this chain.
+  SpvEvent(ChainId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,11 +161,16 @@ fn endpoint(path: &str, backend: &dyn Backend) -> Option<Endpoint> {
     ["chainweb", "0.0", v, rest @ ..] if *v == version.name => match rest {
       ["cut"] => Some(Endpoint::Cut),
       ["header", "updates"] => backend.header_stream().then_some(Endpoint::Updates(Items::Headers)),
-      ["block", "updates"] => backend.header_stream().then_some(Endpoint::Updates(Items::Blocks)),
+      ["block", "updates"] if !version.is_revolution() => {
+        backend.header_stream().then_some(Endpoint::Updates(Items::Blocks))
+      },
       ["chain", cid, rest @ ..] => {
         let cid = cid.parse::<u32>().ok().map(ChainId)?;
         if !version.graph.contains(cid) {
           return None;
+        }
+        if version.is_revolution() {
+          return revolution_endpoint(backend, cid, rest);
         }
         match rest {
           ["hash"] => Some(Endpoint::Hashes(cid)),
@@ -196,6 +207,64 @@ fn endpoint(path: &str, backend: &dyn Backend) -> Option<Endpoint> {
         }
       },
       _ => None,
+    },
+    _ => None,
+  }
+}
+
+/// A chain's routes on a network only the Chainweb Revolution branch
+/// defines: headers on every chain, the Pact API and Pact's payload routes
+/// only where Pact runs, the payload routes of a provider other than Pact
+/// where one runs, and the SPV event route; not the routes the branch
+/// removed (`block`, `block/branch`, `pact/spv`, `pact/spv2`,
+/// `pact/spv/eth`).
+fn revolution_endpoint(backend: &dyn Backend, cid: ChainId, rest: &[&str]) -> Option<Endpoint> {
+  let provider = backend.provider(cid);
+  let pact = provider == Some(ProviderKind::Pact);
+  let other = provider.is_some() && !pact;
+  match rest {
+    ["hash"] => Some(Endpoint::Hashes(cid)),
+    ["hash", "branch"] => Some(Endpoint::HashBranch(cid)),
+    ["header"] => Some(Endpoint::Headers(cid)),
+    ["header", "branch"] => Some(Endpoint::Branch(cid)),
+    ["header", hash] => Some(BlockHash::parse(hash).map_or(Endpoint::BadHeader(cid), |h| Endpoint::Header(cid, h))),
+    [
+      "spv",
+      "chain",
+      source,
+      "height",
+      height,
+      "transaction",
+      tx,
+      "event",
+      event,
+    ] => {
+      let source = source.parse::<u32>().ok().map(ChainId)?;
+      let numbers = [height, tx, event].iter().all(|n| n.parse::<u64>().is_ok());
+      (numbers && backend.version().graph.contains(source)).then_some(Endpoint::SpvEvent(source))
+    },
+    ["pact", "api", "v1", api] if pact => Some(Endpoint::Pact(
+      cid,
+      match *api {
+        "send" => PactApi::Send,
+        "poll" => PactApi::Poll,
+        "listen" => PactApi::Listen,
+        "local" => PactApi::Local,
+        _ => return None,
+      },
+    )),
+    ["payload", "batch"] if pact => Some(Endpoint::PayloadBatch(cid)),
+    ["payload", "outputs", "batch"] if pact => Some(Endpoint::OutputsBatch(cid)),
+    ["payload", hash] if pact => {
+      Some(PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| Endpoint::Payload(cid, h)))
+    },
+    ["payload", hash, "outputs"] if pact => {
+      Some(PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| Endpoint::Outputs(cid, h)))
+    },
+    ["payload", "batch"] if other => Some(Endpoint::ProviderBatch(cid)),
+    ["height", height, "payload", hash] if other => {
+      let height = height.parse::<u64>().ok()?;
+      Some(PayloadHash::parse(hash).map_or(Endpoint::BadPayload(cid), |h| Endpoint::ProviderPayload(cid, height, h)))
     },
     _ => None,
   }
@@ -298,6 +367,9 @@ async fn route(state: &RouterState, req: Request) -> Response {
     Endpoint::OutputsBatch(cid) if method == Method::POST => {
       payload_batch(b, req, accept, cid, true, PAYLOAD_BATCH_LIMIT).await
     },
+    Endpoint::ProviderPayload(cid, height, hash) if get => providers::payload(b, accept, cid, height, hash),
+    Endpoint::ProviderBatch(cid) if method == Method::POST => providers::batch(b, req, accept, cid).await,
+    Endpoint::SpvEvent(source) if get => Ok(providers::event_proof(b, source)),
     Endpoint::Branch(cid) if method == Method::POST => {
       service_branch(b, req, accept, &q, cid, SERVICE_HEADERS, Items::Headers).await
     },
@@ -469,6 +541,10 @@ fn info_json(backend: &dyn Backend) -> Result<String, Internal> {
   out.push_str(&chains.len().to_string());
   out.push_str(",\"nodePackageVersion\":");
   string(&mut out, env!("CARGO_PKG_VERSION"));
+  if version.is_revolution() {
+    out.push_str(",\"nodePayloadProviders\":");
+    out.push_str(&providers::node_payload_providers(version)?);
+  }
   out.push_str(",\"nodeVersion\":");
   string(&mut out, &version.name);
   out.push('}');

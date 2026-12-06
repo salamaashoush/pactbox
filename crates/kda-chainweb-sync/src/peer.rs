@@ -270,22 +270,26 @@ impl fmt::Display for PeerInfo {
   }
 }
 
-/// A P2P network: the cut network, or one chain's mempool network. Each
-/// has its own `<network>/peer` endpoints and its own sessions.
+/// A P2P network: the cut network, one chain's mempool network, or on a
+/// network only the Chainweb Revolution branch defines, one chain's
+/// payload network. Each has its own `<network>/peer` endpoints; the cut
+/// and mempool networks have their own sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NetworkId {
   Cut,
   Mempool(ChainId),
+  Chain(ChainId),
 }
 
 impl NetworkId {
-  /// The path of the network's endpoints below the version, `cut` or
-  /// `chain/<id>/mempool`.
+  /// The path of the network's endpoints below the version: `cut`,
+  /// `chain/<id>/mempool` or `chain/<id>`.
   #[must_use]
   pub fn path(self) -> String {
     match self {
       Self::Cut => "cut".to_owned(),
       Self::Mempool(c) => format!("chain/{c}/mempool"),
+      Self::Chain(c) => format!("chain/{c}"),
     }
   }
 
@@ -294,6 +298,7 @@ impl NetworkId {
     match path.split('/').collect::<Vec<_>>().as_slice() {
       ["cut"] => Some(Self::Cut),
       ["chain", c, "mempool"] => c.parse().ok().map(|c| Self::Mempool(ChainId(c))),
+      ["chain", c] => c.parse().ok().map(|c| Self::Chain(ChainId(c))),
       _ => None,
     }
   }

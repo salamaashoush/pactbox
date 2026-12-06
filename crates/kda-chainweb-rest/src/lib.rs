@@ -19,6 +19,7 @@ mod log;
 pub mod media;
 pub mod p2p;
 mod proofs;
+mod providers;
 mod routes;
 mod throttle;
 mod updates;

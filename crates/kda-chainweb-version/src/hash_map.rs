@@ -87,9 +87,10 @@ pub fn chain_order(chain: ChainId) -> u128 {
 /// derives the instance from `Word32`'s, whose hash is the number itself.
 #[must_use]
 pub fn chain_order_on(network: &str, chain: ChainId) -> u128 {
-  match network {
-    "evm-development" | "evm-testnet" => order_key(u64::from(chain.0)),
-    _ => chain_order(chain),
+  if crate::revolution_network(network) {
+    order_key(u64::from(chain.0))
+  } else {
+    chain_order(chain)
   }
 }
 

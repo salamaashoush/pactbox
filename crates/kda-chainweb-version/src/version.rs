@@ -70,7 +70,22 @@ pub(crate) fn graph_at<'a>(graph: &'a ChainGraph, earlier: &'a [(ChainGraph, u64
     .map_or(graph, |(g, _)| g)
 }
 
+/// Whether `network` is one only the Chainweb Revolution branch defines
+/// (`evm-development`, `evm-testnet`). Its nodes speak the branch's APIs;
+/// a 3.2.1 network keeps 3.2.1's until a release adopts the branch's.
+#[must_use]
+pub fn revolution_network(network: &str) -> bool {
+  matches!(network, "evm-development" | "evm-testnet")
+}
+
 impl ChainwebVersion {
+  /// Whether only the Chainweb Revolution branch defines this network
+  /// ([`revolution_network`]).
+  #[must_use]
+  pub fn is_revolution(&self) -> bool {
+    revolution_network(&self.name)
+  }
+
   /// What runs `chain`'s blocks; `None` for a chain the version has no
   /// provider for.
   #[must_use]

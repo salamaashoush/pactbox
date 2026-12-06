@@ -21,7 +21,7 @@ pub use graph::{ChainGraph, GraphError};
 pub use version::{
   CLASSIC_SCHEMES, ChainwebVersion, Cheats, ED25519_SCHEMES, GasFeeQuirk, Genesis, HashTarget, InitialGasModel,
   MAX_TARGET, POST_QUANTUM_SCHEMES, ProviderKind, Rule, ScheduledUpgrade, Upgrade, UpgradeAt, VOTE_COUNTING_LENGTH,
-  VOTE_STEP, max_target_div, target_from_hex,
+  VOTE_STEP, max_target_div, revolution_network, target_from_hex,
 };
 pub use versions::{
   DEV_OPERATOR, DEVELOPMENT_TARGET, DevOperator, Faucet, Funding, SpvProofs, TESTNET06_FAUCET, XCHAIN_GAS_LIMIT,

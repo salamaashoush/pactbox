@@ -67,11 +67,20 @@ impl MinimalPayload {
   /// [`MAX_ACCOUNT`].
   pub fn decode(bytes: &[u8]) -> Result<Self, PayloadError> {
     let mut r = bytes;
+    let payload = Self::read(&mut r)?;
+    if !r.is_empty() {
+      return Err(PayloadError::Malformed("pending bytes"));
+    }
+    Ok(payload)
+  }
+
+  /// Reads one payload's encoding off the front of `r`.
+  fn read(r: &mut &[u8]) -> Result<Self, PayloadError> {
     let mut take = |n: usize| -> Result<&[u8], PayloadError> {
       let (head, rest) = r
         .split_at_checked(n)
         .ok_or(PayloadError::Malformed("not enough bytes"))?;
-      r = rest;
+      *r = rest;
       Ok(head)
     };
     let u32_at = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap_or([0; 4]));
@@ -83,9 +92,6 @@ impl MinimalPayload {
     let redeem_chain = ChainId(u32_at(take(4)?));
     let len = usize::from(u16::from_le_bytes(take(2)?.try_into().unwrap_or([0; 2])));
     let redeem_account = take(len)?.to_vec();
-    if !r.is_empty() {
-      return Err(PayloadError::Malformed("pending bytes"));
-    }
     if redeem_account.len() > MAX_ACCOUNT {
       return Err(PayloadError::Malformed("an account longer than 512 bytes"));
     }
@@ -97,6 +103,38 @@ impl MinimalPayload {
       redeem_chain,
       redeem_account,
     })
+  }
+
+  /// A batch's binary encoding, as the payload batch route answers it:
+  /// the count, a little-endian `u32`, then each payload's encoding.
+  #[must_use]
+  pub fn encode_batch(payloads: &[Self]) -> Vec<u8> {
+    let count = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+    let mut out = count.to_le_bytes().to_vec();
+    for p in payloads {
+      out.extend(p.encode());
+    }
+    out
+  }
+
+  /// Reads [`MinimalPayload::encode_batch`]'s bytes.
+  ///
+  /// # Errors
+  ///
+  /// Bytes that are not a batch of payloads.
+  pub fn decode_batch(bytes: &[u8]) -> Result<Vec<Self>, PayloadError> {
+    let (count, mut r) = bytes
+      .split_at_checked(4)
+      .ok_or(PayloadError::Malformed("not enough bytes"))?;
+    let count = u32::from_le_bytes(count.try_into().unwrap_or([0; 4]));
+    let mut payloads = Vec::new();
+    for _ in 0..count {
+      payloads.push(Self::read(&mut r)?);
+    }
+    if !r.is_empty() {
+      return Err(PayloadError::Malformed("pending bytes"));
+    }
+    Ok(payloads)
   }
 
   /// The hash a block header commits to: a tree whose one leaf is the
@@ -210,5 +248,21 @@ mod tests {
       ..p
     };
     assert!(MinimalPayload::decode(&big.encode()).is_err());
+  }
+
+  /// evm-development's chain 25 batch of its genesis payload, which the
+  /// branch keeps under another hash and so leaves out, and its block 1.
+  #[test]
+  fn a_recorded_batch_round_trips() {
+    let bytes = decode_base64url(
+      b"AQAAAAsAAAAZAAAAAQAAAAAAAADQLwQOAAAAAAAAAAAqADB4ZDQyZDcxY2RjMkEwYTc4ZkU3ZkJFNzIzNmMxOTkyNWY2MkM0NDJiQQ",
+    )
+    .expect("base64url");
+    let batch = MinimalPayload::decode_batch(&bytes).expect("a batch");
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].height, 1);
+    assert_eq!(MinimalPayload::encode_batch(&batch), bytes);
+    assert!(MinimalPayload::decode_batch(&bytes[..bytes.len() - 1]).is_err());
+    assert_eq!(MinimalPayload::decode_batch(&[0, 0, 0, 0]), Ok(Vec::new()));
   }
 }
