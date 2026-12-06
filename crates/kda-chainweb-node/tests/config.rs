@@ -438,4 +438,40 @@ logging:
       ValidationPolicy::UpstreamCompat
     );
   }
+
+  #[test]
+  fn enable_and_disable_evm_configure_all_evm_chains_at_runtime() {
+    use kda_chainweb_evm::ValidationPolicy;
+    use kda_chainweb_version::ChainId;
+
+    let mut cfg = Config::chainweb();
+    let cli = Cli::parse_from([
+      "node",
+      "--chainweb-version",
+      "evm-development",
+      "--enable-evm",
+      "--evm-engine",
+      "20=http://127.0.0.1:18720",
+      "--evm-validation",
+      "compat",
+    ]);
+    cli.overrides.apply(&mut cfg).expect("enable-evm applies");
+    assert_eq!(cfg.payload_providers.evm.len(), 5);
+    assert_eq!(
+      cfg.payload_providers.evm[&ChainId(20)].engine_uri.as_deref(),
+      Some("http://127.0.0.1:18720")
+    );
+    // Remaining chains default to embedded reth (`None`) when built with `evm`.
+    for c in 21..=24 {
+      let entry = &cfg.payload_providers.evm[&ChainId(c)];
+      assert_eq!(entry.validation, ValidationPolicy::UpstreamCompat);
+      if cfg!(feature = "evm") {
+        assert_eq!(entry.engine_uri, None);
+      }
+    }
+
+    let disable = Cli::parse_from(["node", "--disable-evm"]);
+    disable.overrides.apply(&mut cfg).expect("disable-evm applies");
+    assert!(cfg.payload_providers.evm.is_empty());
+  }
 }

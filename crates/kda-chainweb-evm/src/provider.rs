@@ -182,13 +182,21 @@ impl<S: fmt::Display> fmt::Display for EvmError<S> {
       Self::ParentBeaconBlockRootMismatch { expected, actual } => {
         write!(
           f,
-          "EVM parentBeaconBlockRoot {actual}, expected Chainweb parent {expected}"
+          "EVM parentBeaconBlockRoot {actual}, expected Chainweb parent {expected} (pass --evm-validation compat for upstream Haskell interop)"
         )
       },
       Self::TimestampMismatch { expected, actual } => {
-        write!(f, "EVM timestamp {actual}, expected {expected}")
+        write!(
+          f,
+          "EVM timestamp {actual}, expected {expected} (pass --evm-validation compat for upstream Haskell interop)"
+        )
       },
-      Self::InvalidRewardWithdrawal(msg) => write!(f, "EVM miner reward withdrawal invalid: {msg}"),
+      Self::InvalidRewardWithdrawal(msg) => {
+        write!(
+          f,
+          "EVM miner reward withdrawal invalid: {msg} (pass --evm-validation compat for upstream Haskell interop)"
+        )
+      },
       Self::RootMismatch(field) => write!(f, "EVM payload data disagrees with header {field}"),
       Self::BlobsNotSupported => f.write_str("EVM block contains blob hashes, which Kadena EVM forbids"),
       Self::InvalidEnginePayload(msg) => write!(f, "EVM engine rejected payload: {msg}"),

@@ -12,9 +12,11 @@ publish.workspace = true
 workspace = true
 
 [features]
-default = []
-# Embedded stock `reth` execution engine (Decision D5 / D10). Off by default for
-# library builds so Pact-only and wasm targets never link `reth`.
+default = ["evm"]
+# Embedded stock `reth` execution engine (Decision D5 / D10). Enabled by default
+# on the node binary crate; library, Pact-only, and wasm crates never depend on
+# `kda-chainweb-node` or `kda-chainweb-reth`. Pass `--no-default-features` for
+# a node binary without embedded `reth`.
 evm = ["dep:kda-chainweb-reth"]
 
 [[bin]]

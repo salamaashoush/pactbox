@@ -91,9 +91,12 @@ Read `AGENTS.md` first, then `docs/plans/revolution.md`.
   the default, with `--evm-validation compat` (and `validation: compat`
   in YAML) as the explicit opt-in escape hatch for shared Haskell
   networks.
-- **Decision D10 (`evm` feature)**: Keep `evm` behind `--features evm`
-  (off on library crates and Pact/wasm targets; runtime selection
-  between embedded `reth` and external `engineUri` / `--evm-engine`).
+- **Decision D10 (`evm` feature)**: `evm` is enabled by default on
+  `kda-chainweb-node` (`default = ["evm"]`, opt-out via
+  `--no-default-features`) and configured at runtime (`--enable-evm`,
+  `--disable-evm`, `--evm-engine`, YAML `payloadProviders`). No library,
+  Pact-only, or wasm crate depends on `kda-chainweb-node` or
+  `kda-chainweb-reth`, so wasm and Pact builds never include `reth`.
 - **Deferred**: No upstream issue filing for now; mainnet shadow mode
   later; `moonproof` stays on the sibling `../moonproof` checkout until
   released.

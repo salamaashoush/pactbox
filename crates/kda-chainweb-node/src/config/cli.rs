@@ -283,7 +283,15 @@ pub struct Overrides {
   /// Minimal payload provider default redeem account (base64url).
   #[arg(long)]
   pub default_redeem_account: Option<String>,
-  /// External EVM Engine API URI for a chain: `<chain>=<uri>` (repeatable).
+  /// Enable EVM payload providers (embedded reth by default) on all EVM chains
+  /// of the selected network.
+  #[arg(long, num_args = 0, default_missing_value = "true", overrides_with = "disable_evm")]
+  pub enable_evm: Option<bool>,
+  /// Disable all EVM payload providers at runtime (follow EVM headers only).
+  #[arg(long, num_args = 0, default_missing_value = "false", overrides_with = "enable_evm")]
+  pub disable_evm: Option<bool>,
+  /// External EVM Engine API URI for a chain: `<chain>=<uri>` (repeatable;
+  /// empty URI selects embedded reth).
   #[arg(long = "evm-engine")]
   pub evm_engines: Vec<String>,
   /// EVM Engine API JWT secret: `<hex>` (all EVM chains) or `<chain>=<hex>` (repeatable).
@@ -501,6 +509,7 @@ impl Overrides {
   }
 
   fn apply_providers(&self, config: &mut Config) -> Result<(), String> {
+    let version = kda_chainweb_version::ChainwebVersion::by_name(&config.version);
     let pp = &mut config.payload_providers;
     if let Some(c) = self.default_redeem_chain {
       pp.minimal.redeem_chain = ChainId(c);
@@ -508,6 +517,23 @@ impl Overrides {
     if let Some(a) = &self.default_redeem_account {
       pp.minimal.redeem_account =
         decode_base64url(a.as_bytes()).map_err(|e| format!("--default-redeem-account: {e}"))?;
+    }
+    match flag(self.enable_evm, self.disable_evm) {
+      Some(true) => {
+        let ver = version.ok_or_else(|| format!("--enable-evm: unknown network `{}`", config.version))?;
+        for chain in ver.graph.chains() {
+          if matches!(
+            ver.provider(chain),
+            Some(kda_chainweb_version::ProviderKind::Evm { .. })
+          ) {
+            pp.evm.entry(chain).or_default();
+          }
+        }
+      },
+      Some(false) => {
+        pp.evm.clear();
+      },
+      None => {},
     }
     for spec in &self.evm_engines {
       let (cid, uri) = spec
