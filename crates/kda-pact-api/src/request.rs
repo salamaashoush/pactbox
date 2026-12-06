@@ -301,7 +301,7 @@ impl ApiRequest {
     files: &F,
     now: Time,
     unsigned: bool,
-  ) -> Result<(Payload, Vec<SigningKey>), RequestError> {
+  ) -> Result<(Payload, Vec<RequestKey>), RequestError> {
     match self.kind.as_deref() {
       None | Some("exec") => self.exec(files, now, unsigned),
       Some("cont") => self.cont(files, now, unsigned),
@@ -314,7 +314,7 @@ impl ApiRequest {
     files: &F,
     now: Time,
     unsigned: bool,
-  ) -> Result<(Payload, Vec<SigningKey>), RequestError> {
+  ) -> Result<(Payload, Vec<RequestKey>), RequestError> {
     let code = match (&self.code_file, &self.code) {
       (None, Some(c)) => c.clone(),
       (Some(f), None) => String::from_utf8_lossy(&files.read(f)?).into_owned(),
@@ -335,7 +335,7 @@ impl ApiRequest {
     files: &F,
     now: Time,
     unsigned: bool,
-  ) -> Result<(Payload, Vec<SigningKey>), RequestError> {
+  ) -> Result<(Payload, Vec<RequestKey>), RequestError> {
     let Some(pact_id) = self.pact_tx_hash else {
       return die("Expected a 'pactTxHash' entry");
     };
@@ -419,7 +419,7 @@ impl ApiRequest {
     }
   }
 
-  fn signers(&self, unsigned: bool) -> Result<(Vec<Signer>, Vec<SigningKey>), RequestError> {
+  fn signers(&self, unsigned: bool) -> Result<(Vec<Signer>, Vec<RequestKey>), RequestError> {
     match (&self.signers, &self.key_pairs, unsigned) {
       (None, Some(kps), false) => {
         let mut signers = Vec::new();
@@ -461,8 +461,8 @@ impl ApiRequest {
   }
 }
 
-/// A key a request signs with.
-enum SigningKey {
+/// A key a request's `keyPairs` sign with.
+enum RequestKey {
   Ed25519([u8; 32]),
   /// A WebAuthn Ed25519 key, signed with as the reference's mock
   /// authenticator signs, with no authenticator data.
@@ -470,13 +470,13 @@ enum SigningKey {
 }
 
 /// A command for the payload text `cmd`, signed by each key in turn.
-fn sign(cmd: String, keys: &[SigningKey]) -> Command {
+fn sign(cmd: String, keys: &[RequestKey]) -> Command {
   let hash = PactHash::of(cmd.as_bytes());
   let sigs = keys
     .iter()
     .map(|key| match key {
-      SigningKey::Ed25519(secret) => UserSig::Ed25519(encode_base16(&ed25519_sign(secret, hash.as_bytes()))),
-      SigningKey::WebAuthn(secret) => {
+      RequestKey::Ed25519(secret) => UserSig::Ed25519(encode_base16(&ed25519_sign(secret, hash.as_bytes()))),
+      RequestKey::WebAuthn(secret) => {
         let a = sign_webauthn_ed25519(secret, &[], &hash);
         UserSig::WebAuthn(WebAuthnSig {
           client_data_json: a.client_data_json,
@@ -508,7 +508,7 @@ impl ApiKeyPair {
 
   /// The signer this key pair produces and the key it signs with, with
   /// the reference's checks of the supplied public key and address.
-  fn import(&self) -> Result<(Signer, SigningKey), RequestError> {
+  fn import(&self) -> Result<(Signer, RequestKey), RequestError> {
     if self.scheme == Some(Scheme::WebAuthn) {
       return self.import_webauthn();
     }
@@ -555,7 +555,7 @@ impl ApiKeyPair {
       address: None,
       clist: self.caps.clone().unwrap_or_default(),
     };
-    Ok((signer, SigningKey::Ed25519(secret)))
+    Ok((signer, RequestKey::Ed25519(secret)))
   }
 
   /// A WebAuthn key pair: a COSE public key, required and unchecked
@@ -563,7 +563,7 @@ impl ApiKeyPair {
   /// re-encoded, without the `WEBAUTHN-` prefix; the signature is the
   /// secret's own, so a public key that is not the secret's yields a
   /// command that does not verify.
-  fn import_webauthn(&self) -> Result<(Signer, SigningKey), RequestError> {
+  fn import_webauthn(&self) -> Result<(Signer, RequestKey), RequestError> {
     let (Some(public), None) = (&self.public, &self.address) else {
       return die("Attempted to mix Ed25519 and WebAuthn keys.");
     };
@@ -582,16 +582,19 @@ impl ApiKeyPair {
       address: None,
       clist: self.caps.clone().unwrap_or_default(),
     };
-    Ok((signer, SigningKey::WebAuthn(secret)))
+    Ok((signer, RequestKey::WebAuthn(secret)))
   }
 }
 
 impl ApiSigner {
+  /// A signer with no key to sign with names any scheme a command may, an
+  /// SLH-DSA one included: a node, not the request, refuses a scheme its
+  /// network does not allow.
   fn decode(at: At<'_>) -> Decoded<Self> {
     let o = at.object("ApiSigner")?;
     let public = o.required("public")?.at().text()?.to_owned();
     let address = opt(&o, "address", owned)?;
-    let scheme = opt(&o, "scheme", |a| decode_scheme(a, SigSchemes::Pact5))?;
+    let scheme = opt(&o, "scheme", |a| decode_scheme(a, SigSchemes::PostQuantum))?;
     let caps = opt(&o, "caps", |a| a.list(SigCapability::decode))?;
     Ok(Self {
       public,
