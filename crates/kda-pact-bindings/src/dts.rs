@@ -212,8 +212,8 @@ pub fn toolchain() -> String {
     r"
 /** Node-only multi-worker test network host (present on `@pact-toolbox/toolchain`, absent on wasm). */
 export interface NativeTestHost {
-  handle(): string;
-  redeploy(): string;
+  handle(): unknown;
+  redeploy(): unknown;
   close(): void;
 }
 
@@ -227,7 +227,7 @@ export declare const TestHost:
 export declare const runCli: ((args: readonly string[]) => number) | undefined;
 
 /** Node-only project metadata reader for bundler plugins. */
-export declare const projectInfo: ((root: string) => string) | undefined;
+export declare const projectInfo: ((root: string) => unknown) | undefined;
 ",
   );
   out

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kda_chainweb_version::ChainwebVersion;
+use kda_pact_bindings::Js;
 use kda_pact_cli::test_host::{TestHost as Host, TestTarget};
 use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_project::{
@@ -14,6 +15,25 @@ use kda_pact_project::{
 use kda_pact_value::json::Json;
 use napi::Error;
 use napi_derive::napi;
+
+use crate::Value;
+
+fn json_to_js(value: &Json) -> Js {
+  match value {
+    Json::Null => Js::Null,
+    Json::Bool(b) => Js::Bool(*b),
+    Json::Number(n) => Js::Number(n.parse::<f64>().unwrap_or(0.0)),
+    Json::String(s) => Js::String(s.clone()),
+    Json::Array(items) => Js::Array(items.iter().map(json_to_js).collect()),
+    Json::Object(map) => Js::Object(map.iter().map(|(k, v)| (k.clone(), json_to_js(v))).collect()),
+  }
+}
+
+fn parse_js_json(text: &str) -> napi::Result<Value> {
+  Json::parse(text)
+    .map(|j| Value(json_to_js(&j)))
+    .ok_or_else(|| Error::from_reason("invalid JSON from test host"))
+}
 
 /// A running test-network host owned by global setup in a JS test runner.
 #[napi(js_name = "TestHost")]
@@ -43,20 +63,25 @@ impl TestHost {
       .map_err(Error::from_reason)
   }
 
-  /// JSON handle passed to test workers.
+  /// Handle passed to test workers.
+  ///
+  /// # Errors
+  ///
+  /// Malformed host handle JSON.
   #[napi]
-  pub fn handle(&self) -> String {
-    self.host.handle()
+  pub fn handle(&self) -> napi::Result<Value> {
+    parse_js_json(&self.host.handle())
   }
 
-  /// Deploys again after a change; JSON `{ revision, namespace, changedFiles }`.
+  /// Deploys again after a change; returns `{ revision, namespace, changedFiles }`.
   ///
   /// # Errors
   ///
   /// What [`Host::redeploy`] refuses.
   #[napi]
-  pub fn redeploy(&mut self) -> napi::Result<String> {
-    self.host.redeploy().map_err(Error::from_reason)
+  pub fn redeploy(&mut self) -> napi::Result<Value> {
+    let raw = self.host.redeploy().map_err(Error::from_reason)?;
+    parse_js_json(&raw)
   }
 
   /// Shuts down the control server and every leased worker network.
@@ -77,65 +102,51 @@ impl TestHost {
 ///
 /// Missing or invalid `pact.toml`.
 #[napi(js_name = "projectInfo")]
-pub fn project_info(root: String) -> napi::Result<String> {
+pub fn project_info(root: String) -> napi::Result<Value> {
   let start_dir = PathBuf::from(root);
   let project_root = find_root(&start_dir)
     .ok_or_else(|| Error::from_reason(format!("no pact.toml in {} or above it", start_dir.display())))?;
   let files = ProjectFiles::load(&project_root).map_err(|e| Error::from_reason(e.to_string()))?;
   let project_name = files.manifest.project.as_ref().map_or("", |p| p.name.as_str());
   let home_namespace = files.manifest.project.as_ref().map(|p| p.namespace.clone());
-  let contracts: Vec<Json> = files
+  let contracts: Vec<Js> = files
     .manifest
     .project
     .as_ref()
-    .map_or_else(Vec::new, |p| p.contracts.iter().cloned().map(Json::String).collect());
+    .map_or_else(Vec::new, |p| p.contracts.iter().cloned().map(Js::String).collect());
 
   let mut secrets: BTreeSet<String> = ACCOUNTS.iter().map(|a| a.secret_key.to_owned()).collect();
-  let mut networks_map = BTreeMap::new();
+  let mut networks_fields = Vec::with_capacity(files.manifest.networks.len());
 
   for (net_name, net_cfg) in &files.manifest.networks {
     for dev in dev_accounts(project_name, net_cfg) {
       secrets.insert(dev.secret);
     }
-    networks_map.insert(
+    networks_fields.push((
       net_name.clone(),
       build_network_entry(&project_root, net_name, net_cfg, home_namespace.as_deref()),
-    );
+    ));
   }
 
-  let mut out = BTreeMap::new();
-  out.insert("root".to_owned(), Json::String(project_root.display().to_string()));
-  out.insert("name".to_owned(), Json::String(project_name.to_owned()));
-  out.insert(
-    "homeNamespace".to_owned(),
-    home_namespace.map_or(Json::Null, Json::String),
-  );
-  out.insert(
-    "codegenOut".to_owned(),
-    Json::String(files.manifest.codegen.out.clone()),
-  );
-  out.insert(
-    "codegenRuntime".to_owned(),
-    Json::String(
-      match files.manifest.codegen.runtime {
-        CodegenRuntime::Wasm => "wasm",
-        CodegenRuntime::Node => "node",
-      }
-      .to_owned(),
-    ),
-  );
-  out.insert("contracts".to_owned(), Json::Array(contracts));
-  out.insert("networks".to_owned(), Json::Object(networks_map));
-  let optional = |value: &Option<String>| value.clone().map_or(Json::Null, Json::String);
-  let mut test = BTreeMap::new();
-  test.insert("network".to_owned(), optional(&files.manifest.test.network));
-  test.insert("node".to_owned(), optional(&files.manifest.test.node));
-  out.insert("test".to_owned(), Json::Object(test));
-  out.insert(
-    "devSecrets".to_owned(),
-    Json::Array(secrets.into_iter().map(Json::String).collect()),
-  );
-  Ok(Json::Object(out).to_text())
+  let runtime = match files.manifest.codegen.runtime {
+    CodegenRuntime::Wasm => "wasm",
+    CodegenRuntime::Node => "node",
+  };
+  let test = Js::object([
+    ("network", Js::optional_string(files.manifest.test.network.clone())),
+    ("node", Js::optional_string(files.manifest.test.node.clone())),
+  ]);
+  Ok(Value(Js::object([
+    ("root", Js::String(project_root.display().to_string())),
+    ("name", Js::String(project_name.to_owned())),
+    ("homeNamespace", Js::optional_string(home_namespace)),
+    ("codegenOut", Js::String(files.manifest.codegen.out.clone())),
+    ("codegenRuntime", Js::string(runtime)),
+    ("contracts", Js::Array(contracts)),
+    ("networks", Js::Object(networks_fields)),
+    ("test", test),
+    ("devSecrets", Js::Array(secrets.into_iter().map(Js::String).collect())),
+  ])))
 }
 
 fn build_network_entry(
@@ -143,7 +154,7 @@ fn build_network_entry(
   net_name: &str,
   net_cfg: &kda_pact_project::Network,
   home_namespace: Option<&str>,
-) -> Json {
+) -> Js {
   let (local, network_id, url, chains) = match &net_cfg.kind {
     NetworkKind::Local(l) => (
       true,
@@ -164,37 +175,37 @@ fn build_network_entry(
   let journal = load_journal(project_root, net_name, local);
   let journal_ns = journal.as_ref().map(Journal::namespaces).unwrap_or_default();
   let resolved_ns = resolve_namespace(home_namespace, &net_cfg.namespace, journal.as_ref(), &journal_ns);
-  let mut bindings = BTreeMap::new();
+  let mut bindings = std::collections::BTreeMap::new();
   for (alias, target) in &journal_ns {
-    bindings.insert(alias.clone(), Json::String(target.clone()));
+    bindings.insert(alias.clone(), Js::String(target.clone()));
   }
   if let (Some(home), Some(ns)) = (home_namespace, &resolved_ns) {
-    bindings.insert(home.to_owned(), Json::String(ns.clone()));
+    bindings.insert(home.to_owned(), Js::String(ns.clone()));
   }
   for (alias, target) in &net_cfg.bind {
     match target {
       NamespaceTarget::Name(n) => {
-        bindings.insert(alias.clone(), Json::String(n.clone()));
+        bindings.insert(alias.clone(), Js::String(n.clone()));
       },
       NamespaceTarget::Principal { .. } => {
         if let Some(resolved) = journal_ns.get(alias) {
-          bindings.insert(alias.clone(), Json::String(resolved.clone()));
+          bindings.insert(alias.clone(), Js::String(resolved.clone()));
         }
       },
     }
   }
-  let mut entry = BTreeMap::new();
-  entry.insert("name".to_owned(), Json::String(net_name.to_owned()));
-  entry.insert("local".to_owned(), Json::Bool(local));
-  entry.insert("networkId".to_owned(), Json::String(network_id));
-  entry.insert("url".to_owned(), Json::String(url));
-  entry.insert(
-    "chains".to_owned(),
-    Json::Array(chains.into_iter().map(|c| Json::Number(c.to_string())).collect()),
-  );
-  entry.insert("namespace".to_owned(), resolved_ns.map_or(Json::Null, Json::String));
-  entry.insert("bindings".to_owned(), Json::Object(bindings));
-  Json::Object(entry)
+  Js::object([
+    ("name", Js::String(net_name.to_owned())),
+    ("local", Js::Bool(local)),
+    ("networkId", Js::String(network_id)),
+    ("url", Js::String(url)),
+    (
+      "chains",
+      Js::Array(chains.into_iter().map(|c| Js::Number(f64::from(c))).collect()),
+    ),
+    ("namespace", Js::optional_string(resolved_ns)),
+    ("bindings", Js::Object(bindings.into_iter().collect())),
+  ])
 }
 
 fn load_journal(root: &Path, network: &str, local: bool) -> Option<Journal> {

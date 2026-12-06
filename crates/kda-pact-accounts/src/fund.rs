@@ -56,6 +56,16 @@ impl FundSource {
       }),
     })
   }
+
+  /// The default funding amount when the caller omits one: the faucet's
+  /// per-request maximum for a faucet, or `100.0` KDA for an account transfer.
+  #[must_use]
+  pub fn default_amount(&self) -> Decimal {
+    match self {
+      Self::Faucet { max, .. } => max.clone(),
+      Self::Account { .. } => Decimal::new(1, Integer::from(1000)),
+    }
+  }
 }
 
 #[derive(Clone, Debug)]

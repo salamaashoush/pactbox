@@ -202,6 +202,12 @@ fn fund_flow(cx: &Context, spec: &Js, now: u64) -> Result<Box<dyn Flow>> {
       keys: Vec::new(),
     }
   };
+  let raw_amount = spec.get("amount");
+  let fund_amount = if raw_amount.is_nullish() {
+    source.default_amount()
+  } else {
+    amount(raw_amount, "spec.amount")?
+  };
   Ok(Box::new(
     fund(
       cx,
@@ -209,7 +215,7 @@ fn fund_flow(cx: &Context, spec: &Js, now: u64) -> Result<Box<dyn Flow>> {
       source,
       spec.get("account").text("spec.account")?,
       guard(spec.get("guard"), "spec.guard")?,
-      amount(spec.get("amount"), "spec.amount")?,
+      fund_amount,
       now,
     )
     .map_err(failed)?,

@@ -114,6 +114,6 @@ export function accounts(network: Network, options: AccountOptions = {}): Accoun
       const { onState, ...rest } = o;
       return (await run({ kind: "resume", state, ...rest }, onState)) as CrossChainResult;
     },
-    fund: async (account, o) => (await run({ kind: "fund", account, amount: "100.0", ...o })) as Result,
+    fund: async (account, o) => (await run({ kind: "fund", account, ...o })) as Result,
   };
 }

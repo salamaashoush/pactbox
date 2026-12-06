@@ -445,14 +445,14 @@ export async function startHost(options: StartHostOptions): Promise<NetworkHost>
   const inner: NativeTestHost = guarded(() =>
     ctor.start(options.root, options.network ?? null, options.node ?? null, options.chains ?? null),
   );
-  let currentHandle = JSON.parse(guarded(() => inner.handle())) as HostHandle;
+  let currentHandle = guarded(() => inner.handle()) as HostHandle;
   return {
     get handle() {
       return currentHandle;
     },
     async redeploy() {
-      const result = JSON.parse(guarded(() => inner.redeploy())) as RedeployResult;
-      currentHandle = JSON.parse(guarded(() => inner.handle())) as HostHandle;
+      const result = guarded(() => inner.redeploy()) as RedeployResult;
+      currentHandle = guarded(() => inner.handle()) as HostHandle;
       return result;
     },
     async close() {
@@ -554,5 +554,5 @@ export function projectInfo(root: string): ProjectInfo {
   if (fn === undefined) {
     throw new ToolchainError("projectInfo requires @pact-toolbox/toolchain on Node (not available in wasm)");
   }
-  return JSON.parse(guarded(() => fn(root))) as ProjectInfo;
+  return guarded(() => fn(root)) as ProjectInfo;
 }
