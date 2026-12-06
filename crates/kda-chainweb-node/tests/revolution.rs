@@ -19,8 +19,8 @@ mod tests {
   use std::net::{SocketAddr, TcpStream};
   use std::sync::{Arc, Mutex, mpsc};
 
-  use kda_chainweb_header::{BlockHash, BlockHeader};
-  use kda_chainweb_node::{ChainProvider, Follower, Node, Served, Start};
+  use kda_chainweb_header::{BlockHash, BlockHeader, Cut, HeaderFields, Versions};
+  use kda_chainweb_node::{ChainProvider, Follower, Node, NodeError, Served, Start};
   use kda_chainweb_payload::{MinimalPayload, PayloadHash};
   use kda_chainweb_rest::p2p::{P2p, p2p_router};
   use kda_chainweb_rest::{AccessLog, Service, Throttles};
@@ -236,6 +236,56 @@ mod tests {
       compared += 1;
     }
     compared
+  }
+
+  /// A Minimal block whose payload claims another reward than the block
+  /// pays is refused by the provider, leaves the chain where it was, and
+  /// stays refused.
+  #[test]
+  fn a_minimal_block_its_provider_refuses_stays_refused() {
+    let version = ChainwebVersion::evm_development();
+    let (headers, _) = recorded(&version);
+    let store = Store::in_memory(version.clone()).expect("a store");
+    let node = Node::open(store.clone(), Box::new(|| CLOCK)).expect("the node");
+    node.start_from_genesis().expect("genesis");
+    let genesis: BTreeMap<ChainId, BlockHeader> = headers
+      .iter()
+      .filter(|h| h.height() == 0)
+      .map(|h| (h.chain(), h.clone()))
+      .collect();
+    let chain = ChainId(25);
+    let mined = headers
+      .iter()
+      .find(|h| h.chain() == chain && h.height() == 1)
+      .expect("a block on chain 25");
+    let claim = MinimalPayload {
+      reward: 1,
+      ..MinimalPayload::genesis(version.code, chain, 1)
+    };
+    let forged = BlockHeader::new(HeaderFields {
+      payload_hash: claim.hash(),
+      ..mined.fields().clone()
+    });
+    store.insert_header(&forged).expect("stored");
+    store.insert_minimal_payload(&claim).expect("kept");
+    let mut heads = genesis.clone();
+    heads.insert(chain, forged.clone());
+    let cut = Cut::new(&Versions::new(vec![version.clone()]), heads).expect("a cut");
+
+    let advanced = node.advance(&cut);
+    match &advanced[&chain] {
+      Err(NodeError::Invalid { header, error }) => {
+        assert_eq!(header.hash(), forged.hash());
+        assert!(error.contains("claims 1 GStu"), "{error}");
+      },
+      other => panic!("{other:?}"),
+    }
+    assert_eq!(node.cut().get(&chain), genesis.get(&chain));
+    assert!(store.refused().expect("refused").contains(&forged.hash()));
+    assert!(matches!(
+      &node.advance(&cut)[&chain],
+      Err(NodeError::RefusedBefore(h)) if *h == forged.hash()
+    ));
   }
 
   #[test]

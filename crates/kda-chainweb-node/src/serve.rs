@@ -29,7 +29,7 @@ pub type Progress = BTreeMap<ChainId, Result<Advanced, Failure>>;
 /// Why a chain did not reach the cut.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
-  /// The block Pact refused, which the cut must give up.
+  /// The block the chain's provider refused, which the cut must give up.
   pub refused: Option<BlockHash>,
   /// Where the refused block's outputs first differ from its payload's.
   pub difference: Option<Difference>,
@@ -40,7 +40,7 @@ impl Failure {
   fn of(e: &NodeError) -> Self {
     Self {
       refused: match e {
-        NodeError::Refused { header, .. } => Some(header.hash()),
+        NodeError::Refused { header, .. } | NodeError::Invalid { header, .. } => Some(header.hash()),
         NodeError::RefusedBefore(hash) => Some(*hash),
         _ => None,
       },
