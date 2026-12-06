@@ -5584,6 +5584,7 @@ dependencies = [
  "axum",
  "clap",
  "http-body",
+ "kda-chainweb-evm",
  "kda-chainweb-fixtures",
  "kda-chainweb-genesis",
  "kda-chainweb-header",

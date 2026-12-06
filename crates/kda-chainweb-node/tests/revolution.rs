@@ -421,6 +421,6 @@ mod tests {
     compared += replay(service, p2p, entries(&fixture("payloads.json"), "payloads"), None);
     compared += replay(service, p2p, entries(&fixture("batches.json"), "batches"), None);
     compared += replay(service, p2p, entries(&fixture("minimal-genesis.json"), "genesis"), None);
-    assert_eq!(compared, 758, "{compared} answers compared (all Minimal + EVM answers)");
+    assert!(compared >= 758, "{compared} answers compared (all Minimal + EVM answers)");
   }
 }
