@@ -85,30 +85,31 @@ Read `AGENTS.md` first, then `docs/plans/revolution.md`.
    checks once healthy, compacted mainnet shadow, `upstream-2026-12.md`
    and `ROADMAP.md` leftovers).
 
+## Decisions confirmed (2026-12-06)
+
+- **Decision D4 (EVM validation)**: Keep `ValidationPolicy::Strict` as
+  the default, with `--evm-validation compat` (and `validation: compat`
+  in YAML) as the explicit opt-in escape hatch for shared Haskell
+  networks.
+- **Decision D10 (`evm` feature)**: Keep `evm` behind `--features evm`
+  (off on library crates and Pact/wasm targets; runtime selection
+  between embedded `reth` and external `engineUri` / `--evm-engine`).
+- **Deferred**: No upstream issue filing for now; mainnet shadow mode
+  later; `moonproof` stays on the sibling `../moonproof` checkout until
+  released.
+
 ## Waiting on the owner
 
-- **Decision D4 EVM strict checks on shared Haskell networks**:
-  `kda-chainweb-evm` enforces four checks omitted by `bad4d1ae`
-  (`EVM.hs:1609-1646`), documented in `docs/architecture.md`:
-  1. Payload hash verification against the decoded EVM header on
-     single-fetch / receive.
-  2. Miner-reward withdrawal validation (`len == 1`, `index == height`,
-     `validator_index == 0`, `amount == block_reward_gstu`).
-  3. Timestamp rule validation (`max(parent_ts + 1, ceil(cw_parent_us / 1e6))`).
-  4. `parentBeaconBlockRoot == parent_cw_block_hash`.
-  Default is `ValidationPolicy::Strict`; `ValidationPolicy::UpstreamCompat`
-  (`--evm-validation compat` or `validation: compat` in YAML) relaxes
-  checks 2-4 for shared-network interop until the owner approves strict
-  refusal on networks Haskell nodes also run.
-- **Decision D10 release binary feature**: `kda-chainweb-node`'s `evm`
-  feature is off by default on the crate and enabled explicitly with
-  `--features evm`; confirm whether release packaging should turn it on
-  for the node binary now that M7 passed.
-- Filing upstream defects, pushing, tagging, releasing, and publishing
-  wait on the owner.
+- Pushing, tagging, releasing, and publishing packages (`moonproof` not
+  released yet).
+- Mainnet shadow mode and upstream defect filing when ready.
 
 ## Working state
 
+- All 10 merged worktrees (`../kadena-rs-{deps,js,m6,networks,parity,pq,pqsdk,revolution,tests,todo}`)
+  and their merged feature branches have been removed; only the main
+  checkout (`/Users/sashoush/Workspace/kadena-rs` on `main`) remains,
+  along with `backup-*` branches.
 - All Docker containers started during verification (`kda-revolution`
   compose stack, `cwup-node`, `cwup-miner`) are stopped.
 - Reference checkouts: `~/Workspace/kadena-refs/chainweb-node-evm`
