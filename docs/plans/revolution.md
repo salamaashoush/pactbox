@@ -38,7 +38,7 @@ Under `docs/plans/revolution-notes/`: `A-provider-protocol.md`, `B-evm.md`, `C-f
 
 ### What "parity" means here
 
-kadena-rs's rule is observable behaviour, never structure (kr:CLAUDE.md). The Revolution changes structure a great deal (a beacon plus providers, a reth process), and most of that structure is invisible to peers. This design copies what crosses a wire or lands in a hash: header and payload hashes, the proof-of-work input, the P2P and REST bodies, the Engine API attributes that decide EVM block contents, and the on-disk formats kadena-rs imports. It does not copy the Haskell type class, the thread layout, or the process boundary to reth.
+kadena-rs's rule is observable behaviour, never structure (kr:AGENTS.md). The Revolution changes structure a great deal (a beacon plus providers, a reth process), and most of that structure is invisible to peers. This design copies what crosses a wire or lands in a hash: header and payload hashes, the proof-of-work input, the P2P and REST bodies, the Engine API attributes that decide EVM block contents, and the on-disk formats kadena-rs imports. It does not copy the Haskell type class, the thread layout, or the process boundary to reth.
 
 ## 1. Where upstream stands
 
@@ -494,7 +494,7 @@ All four are unresolved at bad4d1ae and on every satellite (C-formats.md section
 
 - Additive first. HashedAdjacentRecord, the Merkle tags, graphs, evm-* versions, the Minimal and EVM providers and BlockHistory2 import change nothing on mainnet01, testnet04 or testnet06 (the fork is `Never` there). They can land on main and be verified against the branch now.
 - Replacing later. Route removals, the config schema, the mining API without a miner body, the `/send` `/local` `/poll` changes, mempool P2P removal and the header-stream field removal would change what kadena-rs answers on mainnet today, against a reference that has not shipped. Some are plainly unfinished: mempool P2P is stubbed out and Pact SPV creation is disabled. They wait for an upstream release (decision D1).
-- One implementation per concern, as kadena-rs's CLAUDE.md asks. The provider seam replaces the hard-wired `(Executor, ChainState, Mempool)` triple; it does not sit beside it.
+- One implementation per concern, as kadena-rs's AGENTS.md asks. The provider seam replaces the hard-wired `(Executor, ChainState, Mempool)` triple; it does not sit beside it.
 
 ### 6.2 Must stay exactly as today (mainnet01, testnet04, testnet06, development, recap-development)
 
@@ -752,7 +752,7 @@ kadena-reth is a thin layer on reth, and reth is Rust. kadena-rs can therefore r
   - Only `kda-chainweb-reth` depends on `reth-*`. It is reached only through the node's `evm` feature, and is never in the wasm graph or in Pact-only builds (REPL, pact CLI, LSP, toolchain packages).
   - `kda-chainweb-evm` depends on alloy and revm with default features off, which builds for wasm.
   - No other crate imports alloy or revm.
-- One crypto home (kr:CLAUDE.md, "Where things live"):
+- One crypto home (kr:AGENTS.md, "Where things live"):
   - kadena-rs code keeps calling `kda-pact-crypto` for every hash it computes itself: SHA-512/256 Merkle leaves including the Eth ones, the adjacents hash, the `0x420` precompile body, and the JWT HMAC.
   - Hashing inside alloy, reth and revm types (keccak of headers, trie nodes, ecrecover) is theirs. That matches how kadena-rs already treats rocksdb's and rustls's internals.
   - Turn on alloy-primitives' `sha3-keccak` feature. It depends on `sha3 0.10.8`, the crate `kda-pact-crypto` already uses, so the graph and the wasm bundle carry one keccak.
