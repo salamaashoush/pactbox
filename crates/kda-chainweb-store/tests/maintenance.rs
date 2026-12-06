@@ -268,6 +268,7 @@ mod tests {
   /// of the target, measured in the version's block delay: a command
   /// mined there can still be replayed, and duplicate detection must find
   /// it. Here a block every 16 hours makes the two-day TTL three blocks.
+  /// Genesis transactions are indexed as any block's, so they go too.
   #[test]
   fn the_transaction_index_keeps_the_ttl_window() {
     let slow = ChainwebVersion {
@@ -299,7 +300,7 @@ mod tests {
       .chains()
       .iter()
       .flat_map(kda_pact_network::Chain::blocks)
-      .filter(|b| (1..target - 3).contains(&b.header.height()))
+      .filter(|b| b.header.height() < target - 3)
       .map(|b| b.transactions.transactions.len())
       .sum();
     assert!(below > 0);
@@ -307,7 +308,7 @@ mod tests {
     assert_eq!(transactions, below as u64);
     for chain in [ChainId(0), ChainId(1)] {
       let blocks = net.chain(chain).expect("chain").blocks();
-      for block in blocks[1..].iter().filter(|b| !b.transactions.transactions.is_empty()) {
+      for block in blocks.iter().filter(|b| !b.transactions.transactions.is_empty()) {
         let found = located(&store, chain, &block.transactions);
         if block.header.height() < target - 3 {
           assert_eq!(found, None, "chain {chain} block {}", block.header.height());
