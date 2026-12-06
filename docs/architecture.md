@@ -65,6 +65,8 @@ kda-chainweb-pact     the Pact service: commands, coinbase, block validation, mi
 kda-chainweb-sync     block sources for replay and catch-up
 kda-chainweb-store    header, payload and branch stores, per-chain Pact state, replay
 kda-chainweb-provider payload providers: the seam, safe and final blocks, Minimal
+kda-chainweb-evm      EVM payload provider, header/RLP/Merkle/SPV codecs, chain specs, external Engine API client
+kda-chainweb-reth     embedded stock reth v2.11.0 execution engine (behind node's `evm` feature)
 kda-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
 kda-chainweb-rest     Chainweb's service API over a backend: a node or the simulator
 kda-chainweb-node     the node: following peers, running blocks, reorgs, the binary
@@ -90,11 +92,12 @@ blocks (`kda-chainweb-node`, `fork`), and the heads they reach become the
 node's cut only once every chain has synced, which is the cut it serves,
 publishes and mines on. Pact is the provider of every chain of a 3.2.1
 network: the chain's worker thread, rewinding first when a fork leaves
-its branch below the head. On the Revolution branch's evm-* networks a
-node runs the Minimal provider on the Minimal chains and none on the
-others, whose headers it follows without payloads, as chainweb-node does
-without a `payloadProviders` configuration (`kda-chainweb-node`,
-`provider`).
+its branch below the head. On the Revolution branch's evm-* networks a node runs the Minimal
+provider on the Minimal chains, an EVM provider on any EVM chain
+configured under `chainweb.payloadProviders` (embedded stock `reth` when
+built with `evm` and no `engineUri`, or an external Engine API client
+when `engineUri` is given), and no provider on the others, whose headers
+it follows without payloads (`kda-chainweb-node`, `provider`).
 
 Syntax, numbers, values, IR, the VM and the analysis crates do no I/O
 and take no async runtime, and everything up to the REPL and the language
@@ -788,3 +791,36 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   `/cut`, the published cut and mining read, moves only once every chain
   has synced, as chainweb-node's does (`kda-chainweb-node`, `follow`,
   `node`).
+- **EVM payload validation differences (Decision D4).** In `bad4d1ae`'s
+  `Chainweb.PayloadProvider.EVM` (`EVM.hs:1609-1646`), four consensus
+  checks on received EVM blocks are omitted, and `kadena-reth` does not
+  enforce them either. Under `ValidationPolicy::Strict` (the default;
+  `ValidationPolicy::UpstreamCompat` or `--evm-validation compat` skips
+  the three context checks for interop with Haskell nodes until the
+  owner approves enabling strict refusal on shared networks),
+  `kda-chainweb-evm` enforces all four:
+  1. **Payload hash verification on single-fetch and receive**: the
+     21-leaf Chainweb SHA-512/256 Merkle root of the decoded EVM header
+     must equal the header's `payloadHash`.
+  2. **Miner-reward withdrawal check**: a full EVM payload must contain
+     exactly one withdrawal, with `index == block_height`,
+     `validator_index == 0`, and `amount == block_reward_gstu`
+     (`miner_reward(height, order)`).
+  3. **Timestamp rule check**: `header.timestamp` must equal
+     `max(parent_evm_timestamp + 1, ceil(parent_cw_creation_time_us / 1_000_000))`.
+  4. **Parent beacon block root check**: `header.parent_beacon_block_root`
+     must equal the raw 32-byte Chainweb parent `BlockHash`.
+- **EVM configuration layering and embedded `reth` (`kda-chainweb-reth`).**
+  Multi-file YAML layering lets `null` under `chainweb.payloadProviders.chain-<c>`
+  disable an EVM chain (upstream `bad4d1ae` loses the disable on merge).
+  In embedded mode (`kda-chainweb-node --features evm`), stock
+  `paradigmxyz/reth v2.11.0` runs in-process with `--disable-auth-server`,
+  Kadena's `0x420` SHA-512/256 precompile added on top of
+  `evm2::Precompiles::base(spec)` (preserving Osaka+ precompiles instead
+  of `kadena-reth`'s Prague-only set), and persistent keep-alive payload
+  jobs wrapped around `BasicPayloadJob`. Because `reth v2.11.0`'s
+  `eth_getLogs` returns an error for block numbers past the head where
+  `kadena-reth` (reth 1.8.1) returns `[]`, `kda-chainweb-reth`'s
+  in-process `logs()` checks block existence first and returns `[]` for
+  unproduced heights so Chainweb's SPV route matches `bad4d1ae`'s 404
+  `InvalidTransactionIndex` response byte for byte.

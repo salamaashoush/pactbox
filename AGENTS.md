@@ -36,7 +36,8 @@ Each concern has one home. Search here before writing a helper; extend the
 owner rather than adding a copy.
 
 - Hashing (Blake2b-256, `PactHash` text form, Blake2s-256 with its
-  midstate and multi-lane final block for proof of work), base64/base64url,
+  midstate and multi-lane final block for proof of work, SHA-512/256 and
+  HMAC-SHA256), base64/base64url,
   base16, signatures (Ed25519, WebAuthn, SLH-DSA with its optimised
   SHA-2 core), keccak, poseidon, pairing: `kda-pact-crypto`. No
   other crate depends on `blake2`, `base64`, `sha*` or `ed25519` directly.
@@ -121,7 +122,11 @@ owner rather than adding a copy.
   `kda-chainweb-fixtures`. SPV proofs:
   `kda-chainweb-spv`. The seam between consensus and a chain's execution
   (`ForkInfo`, `ConsensusState`, `NewPayload`) and the Minimal provider:
-  `kda-chainweb-provider`. Running commands, coinbase and genesis transactions
+  `kda-chainweb-provider`. The EVM payload provider, 21-field Prague
+  header/RLP/Merkle/SPV codecs, chain specs, `ExecutionEngine` trait and
+  external HTTP+JWT Engine API client: `kda-chainweb-evm`. The embedded
+  stock `reth v2.11.0` execution engine (host only, behind
+  `kda-chainweb-node`'s `evm` feature): `kda-chainweb-reth`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and
   the block `Executor` (validating blocks and building them to mine), a
   chain's `PactState`, the development mining schedule
