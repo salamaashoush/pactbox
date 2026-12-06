@@ -204,7 +204,14 @@ mod tests {
     // 3. Verify observable EVM state via eth_* JSON-RPC.
     verify_live_rpc(&rpc_uri, miner, reward, p1.header.timestamp, &cw_genesis.hash().0);
 
-    // 4. Verify safe/finalized tags on reth match our FCU.
+    // 4-5. Verify safe/finalized tags and SPV 404 error text.
+    verify_tags_and_spv(&provider, p1.block_hash());
+  }
+
+  fn verify_tags_and_spv<E: ExecutionEngine>(
+    provider: &EvmProvider<E, MemStore>,
+    expected_latest: alloy_primitives::B256,
+  ) {
     let latest_hdr = provider
       .engine()
       .block_by_number(BlockNumberOrTag::Latest)
@@ -215,10 +222,9 @@ mod tests {
       .block_by_number(BlockNumberOrTag::Safe)
       .expect("safe")
       .expect("some");
-    assert_eq!(latest_hdr.block_hash(), p1.block_hash());
+    assert_eq!(latest_hdr.block_hash(), expected_latest);
     assert_eq!(safe_hdr.number, 0);
 
-    // 5. Verify SPV event error on missing tx matches chainweb-node's text.
     let err = provider
       .event_proof(
         ChainId(0),
