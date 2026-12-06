@@ -4,6 +4,7 @@
 //! matching `bad4d1ae`'s schema and masking rules.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::str::FromStr;
 
 use kda_chainweb_evm::{Address, JwtSecret, ValidationPolicy};
@@ -128,6 +129,18 @@ impl PayloadProvidersConfig {
       );
       if cfg.validation == ValidationPolicy::UpstreamCompat {
         entry.insert("validation".to_owned(), Json::String("compat".to_owned()));
+      }
+      if let Some(addr) = cfg.http_rpc {
+        entry.insert("httpRpc".to_owned(), Json::String(addr.to_string()));
+      }
+      if let Some(port) = cfg.devp2p_port {
+        entry.insert("devp2pPort".to_owned(), Json::Number(port.to_string()));
+      }
+      if !cfg.bootnodes.is_empty() {
+        entry.insert(
+          "bootnodes".to_owned(),
+          Json::Array(cfg.bootnodes.iter().cloned().map(Json::String).collect()),
+        );
       }
       map.insert(format!("chain-{}", chain.0), Json::Object(entry));
     }
@@ -264,6 +277,52 @@ fn parse_evm_entry(cfg: &mut EvmChainConfig, entry: &BTreeMap<String, Json>, key
         ));
       },
     };
+  }
+  if let Some(rpc) = entry.get("httpRpc") {
+    match rpc {
+      Json::Null => cfg.http_rpc = None,
+      Json::String(s) => {
+        let addr =
+          SocketAddr::from_str(s).map_err(|e| format!("chainweb.payloadProviders.{key}.httpRpc `{s}`: {e}"))?;
+        cfg.http_rpc = Some(addr);
+      },
+      _ => {
+        return Err(format!(
+          "chainweb.payloadProviders.{key}.httpRpc: expected socket address string or null"
+        ));
+      },
+    }
+  }
+  if let Some(port) = entry.get("devp2pPort") {
+    match port {
+      Json::Null => cfg.devp2p_port = None,
+      Json::Number(n) => {
+        let p = n
+          .parse::<u16>()
+          .map_err(|e| format!("chainweb.payloadProviders.{key}.devp2pPort `{n}`: {e}"))?;
+        cfg.devp2p_port = Some(p);
+      },
+      _ => {
+        return Err(format!(
+          "chainweb.payloadProviders.{key}.devp2pPort: expected port number or null"
+        ));
+      },
+    }
+  }
+  if let Some(nodes) = entry.get("bootnodes") {
+    let Json::Array(items) = nodes else {
+      return Err(format!(
+        "chainweb.payloadProviders.{key}.bootnodes: expected an array of enode strings"
+      ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+      let s = item
+        .as_str()
+        .ok_or_else(|| format!("chainweb.payloadProviders.{key}.bootnodes: expected strings"))?;
+      out.push(s.to_owned());
+    }
+    cfg.bootnodes = out;
   }
   Ok(())
 }

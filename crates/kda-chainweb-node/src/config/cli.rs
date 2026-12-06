@@ -295,6 +295,15 @@ pub struct Overrides {
   /// D4 validation policy for EVM chains: `strict` (default) or `compat`.
   #[arg(long)]
   pub evm_validation: Option<String>,
+  /// HTTP JSON-RPC listen address for an embedded reth chain: `<chain>=<ip:port>` (repeatable).
+  #[arg(long = "evm-http-rpc")]
+  pub evm_http_rpcs: Vec<String>,
+  /// devp2p listen port for an embedded reth chain: `<chain>=<port>` (repeatable).
+  #[arg(long = "evm-devp2p-port")]
+  pub evm_devp2p_ports: Vec<String>,
+  /// devp2p bootnode enode for an embedded reth chain: `<chain>=<enode>` (repeatable).
+  #[arg(long = "evm-bootnode")]
+  pub evm_bootnodes: Vec<String>,
 
   /// quiet, error, warn, info or debug.
   #[arg(long)]
@@ -554,6 +563,38 @@ impl Overrides {
         entry.validation = parsed;
       }
     }
+    self.apply_embedded_evm(pp)
+  }
+
+  fn apply_embedded_evm(&self, pp: &mut crate::config::PayloadProvidersConfig) -> Result<(), String> {
+    for spec in &self.evm_http_rpcs {
+      let (chain, addr) = parse_chain_spec(spec, "--evm-http-rpc", "<chain>=<ip:port>")?;
+      let parsed = addr.parse().map_err(|e| format!("--evm-http-rpc `{spec}`: {e}"))?;
+      pp.evm.entry(chain).or_default().http_rpc = Some(parsed);
+    }
+    for spec in &self.evm_devp2p_ports {
+      let (chain, port) = parse_chain_spec(spec, "--evm-devp2p-port", "<chain>=<port>")?;
+      let parsed = port
+        .parse::<u16>()
+        .map_err(|e| format!("--evm-devp2p-port `{spec}`: {e}"))?;
+      pp.evm.entry(chain).or_default().devp2p_port = Some(parsed);
+    }
+    for spec in &self.evm_bootnodes {
+      let (chain, enode) = parse_chain_spec(spec, "--evm-bootnode", "<chain>=<enode>")?;
+      pp.evm.entry(chain).or_default().bootnodes.push(enode.to_owned());
+    }
     Ok(())
   }
+}
+
+fn parse_chain_spec<'a>(spec: &'a str, flag: &str, shape: &str) -> Result<(ChainId, &'a str), String> {
+  let (cid, val) = spec
+    .split_once('=')
+    .ok_or_else(|| format!("{flag} `{spec}`: expected {shape}"))?;
+  let chain = ChainId(
+    cid
+      .parse::<u32>()
+      .map_err(|_| format!("{flag} `{spec}`: bad chain id"))?,
+  );
+  Ok((chain, val))
 }

@@ -11,6 +11,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Embedded stock `reth` execution engine (Decision D5 / D10). Off by default for
+# library builds so Pact-only and wasm targets never link `reth`.
+evm = ["dep:kda-chainweb-reth"]
+
 [[bin]]
 name = "kda-chainweb-node"
 path = "src/main.rs"
@@ -29,6 +35,7 @@ kda-chainweb-pact.workspace = true
 kda-chainweb-payload.workspace = true
 kda-chainweb-provider.workspace = true
 kda-chainweb-rest.workspace = true
+kda-chainweb-reth = { workspace = true, optional = true }
 kda-chainweb-spv.workspace = true
 kda-chainweb-store.workspace = true
 kda-chainweb-sync = { workspace = true, features = ["native"] }

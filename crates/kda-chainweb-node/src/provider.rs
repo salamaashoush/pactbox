@@ -6,6 +6,8 @@
 //! are followed without payloads.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use kda_chainweb_evm::{
@@ -72,15 +74,31 @@ pub struct EvmChainConfig {
   pub miner_address: Option<Address>,
   /// Decision D4 validation policy for received EVM blocks.
   pub validation: ValidationPolicy,
+  /// Optional HTTP JSON-RPC listen address when running embedded reth.
+  pub http_rpc: Option<SocketAddr>,
+  /// Optional devp2p listen port when running embedded reth (`None` uses isolated
+  /// no-op networking; `Some(port)` enables real devp2p on `port`).
+  pub devp2p_port: Option<u16>,
+  /// Optional devp2p bootnode enodes when running embedded reth with devp2p.
+  pub bootnodes: Vec<String>,
 }
 
 impl Default for EvmChainConfig {
   fn default() -> Self {
     Self {
-      engine_uri: Some("http://localhost:8551".to_owned()),
+      // Embedded reth is the default when built with the `evm` feature (D5);
+      // external-only builds keep upstream's default URI.
+      engine_uri: if cfg!(feature = "evm") {
+        None
+      } else {
+        Some("http://localhost:8551".to_owned())
+      },
       jwt_secret: JwtSecret::ZERO,
       miner_address: None,
       validation: ValidationPolicy::Strict,
+      http_rpc: None,
+      devp2p_port: None,
+      bootnodes: Vec::new(),
     }
   }
 }
@@ -120,11 +138,73 @@ impl PayloadProviders {
       .evm
       .get(&chain)
       .ok_or_else(|| format!("chain {chain} has no EVM provider configured"))?;
-    let uri = cfg
-      .engine_uri
-      .as_deref()
-      .ok_or_else(|| format!("chain {chain} has no engineUri and no embedded engine"))?;
+    let uri = cfg.engine_uri.as_deref().ok_or_else(|| {
+      format!(
+        "chain {chain} has no engineUri and no embedded reth engine (build with `--features evm` or set engineUri)"
+      )
+    })?;
     Ok(Arc::new(HttpEngineClient::new(uri, cfg.jwt_secret)))
+  }
+
+  /// Launches an embedded stock `reth` instance for every configured EVM chain
+  /// whose `engine_uri` is `None` (not already supplied in `self.engines`),
+  /// sharing one tokio/reth runtime across all chains under `<data>/evm/`.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if an embedded chain is requested without the `evm`
+  /// feature compiled in, or if any embedded `reth` instance fails to start.
+  pub fn start_embedded(&mut self, version: &ChainwebVersion, data_dir: &Path) -> Result<(), String> {
+    let to_launch: Vec<(ChainId, EvmChainConfig)> = self
+      .evm
+      .iter()
+      .filter(|(c, cfg)| cfg.engine_uri.is_none() && !self.engines.contains_key(c))
+      .map(|(&c, cfg)| (c, cfg.clone()))
+      .collect();
+    if to_launch.is_empty() {
+      return Ok(());
+    }
+    #[cfg(feature = "evm")]
+    {
+      use kda_chainweb_reth::{EmbeddedReth, EmbeddedRethConfig, EmbeddedRethRuntime, NetworkMode};
+      use std::net::{IpAddr, Ipv4Addr};
+
+      let runtime = EmbeddedRethRuntime::new().map_err(|e| e.to_string())?;
+      for (chain, cfg) in to_launch {
+        let mut rcfg = EmbeddedRethConfig::new(
+          version.clone(),
+          chain,
+          data_dir.join("evm").join(format!("chain-{}", chain.0)),
+        );
+        rcfg.http_rpc = cfg.http_rpc;
+        if let Some(port) = cfg.devp2p_port {
+          rcfg.network = NetworkMode::DevP2p {
+            listen_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port,
+            discovery_port: port,
+            bootnodes: cfg.bootnodes,
+            secret_key: None,
+          };
+        }
+        let engine = EmbeddedReth::launch(runtime.clone(), rcfg).map_err(|e| e.to_string())?;
+        if let Some(addr) = engine.http_rpc_addr() {
+          tracing::info!(target: "evm", chain = chain.0, "embedded reth HTTP JSON-RPC at http://{addr}");
+        } else {
+          tracing::info!(target: "evm", chain = chain.0, "embedded reth started (in-process Engine API)");
+        }
+        self.engines.insert(chain, Arc::new(engine));
+      }
+      Ok(())
+    }
+    #[cfg(not(feature = "evm"))]
+    {
+      let _ = (version, data_dir);
+      let chains: Vec<String> = to_launch.iter().map(|(c, _)| c.0.to_string()).collect();
+      Err(format!(
+        "EVM chain(s) {} configured for embedded reth (no engineUri), but kda-chainweb-node was built without `--features evm`",
+        chains.join(", ")
+      ))
+    }
   }
 }
 

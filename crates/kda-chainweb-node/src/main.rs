@@ -349,8 +349,15 @@ fn mining_config(config: &Config) -> Result<Option<MiningConfig>, String> {
   Ok(Some(c))
 }
 
-fn node_config(config: &Config, metrics: &Arc<Metrics>) -> NodeConfig {
-  NodeConfig {
+fn node_config(
+  config: &Config,
+  version: &ChainwebVersion,
+  data: &Path,
+  metrics: &Arc<Metrics>,
+) -> Result<NodeConfig, String> {
+  let mut payload_providers = config.payload_providers.to_runtime();
+  payload_providers.start_embedded(version, data)?;
+  Ok(NodeConfig {
     limits: Limits {
       block_gas_limit: config.block_gas_limit,
       min_gas_price: config.min_gas_price.clone(),
@@ -359,9 +366,9 @@ fn node_config(config: &Config, metrics: &Arc<Metrics>) -> NodeConfig {
     reorg_limit: config.reorg_limit,
     tx_time_limit: None,
     local_timeout: config.local_timeout.limit(),
-    payload_providers: config.payload_providers.to_runtime(),
+    payload_providers,
     metrics: Arc::clone(metrics),
-  }
+  })
 }
 
 /// The node's P2P side: its identity, peer database and listener.
@@ -479,7 +486,7 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   let init = importing_init(
     store.clone(),
     start,
-    node_config(config, &metrics),
+    node_config(config, &version, &data, &metrics)?,
     follower.cut().headers().values().cloned().collect(),
     source,
   );
@@ -666,7 +673,7 @@ fn mine_alone(
   let https = Https::new(&version.name);
   let init = {
     let data = data.to_owned();
-    let node_config = node_config(config, metrics);
+    let node_config = node_config(config, &version, &data, metrics)?;
     move || -> Result<Node, String> {
       let store = Store::open(&data, version).map_err(|e| e.to_string())?;
       let node = Node::open_with(store, Box::new(now), node_config).map_err(|e| e.to_string())?;
