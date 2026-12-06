@@ -42,7 +42,7 @@ use rocksdb::WriteBatch;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::pact::ChainDb;
-use crate::{Store, StoreError, chain_dir, int, uint};
+use crate::{BranchState, Store, StoreError, chain_dir, int, uint};
 
 /// The checkpointer's own tables, which hold no Pact state, besides
 /// its block history.
@@ -618,7 +618,7 @@ impl Store {
     for (_, payload) in &blocks {
       crate::stage_payload(&self.db, &mut batch, payload)?;
     }
-    self.stage_start_branch(&mut batch, &headers, &first.0, from.end)?;
+    self.stage_start_branch(&mut batch, &headers, &first.0, BranchState::Pact(from.end))?;
     for (header, payload) in &blocks {
       crate::stage_transactions(&self.db, &mut batch, header, payload)?;
     }

@@ -22,7 +22,7 @@ use rocksdb::{
 use tempfile::TempDir;
 
 use crate::pact::ChainDb;
-use crate::{StoreError, chain_dir};
+use crate::{BranchState, StoreError, chain_dir};
 
 pub(crate) const CF_META: &str = "meta";
 pub(crate) const CF_HEADERS: &str = "headers";
@@ -36,8 +36,9 @@ pub(crate) const CF_CUT: &str = "cut";
 pub(crate) const CF_TXS: &str = "transactions";
 pub(crate) const CF_TXS_HEIGHT: &str = "tx_by_height";
 pub(crate) const CF_REFUSED: &str = "refused";
+pub(crate) const CF_PROVIDER_PAYLOADS: &str = "provider_payloads";
 
-pub(crate) const ALL_BLOCK_CFS: [&str; 12] = [
+pub(crate) const ALL_BLOCK_CFS: [&str; 13] = [
   CF_META,
   CF_HEADERS,
   CF_HEADERS_HEIGHT,
@@ -50,6 +51,7 @@ pub(crate) const ALL_BLOCK_CFS: [&str; 12] = [
   CF_TXS,
   CF_TXS_HEIGHT,
   CF_REFUSED,
+  CF_PROVIDER_PAYLOADS,
 ];
 
 /// Shared LRU block cache and write-buffer cap across `blocks/` and every
@@ -181,10 +183,10 @@ impl BlocksDb {
     let cfs: Vec<ColumnFamilyDescriptor> = ALL_BLOCK_CFS
       .iter()
       .map(|&name| {
-        let zstd = matches!(name, CF_PAYLOADS | CF_PAYLOAD_DATA);
+        let zstd = matches!(name, CF_PAYLOADS | CF_PAYLOAD_DATA | CF_PROVIDER_PAYLOADS);
         let bloom = matches!(
           name,
-          CF_HEADERS | CF_PAYLOADS | CF_PAYLOAD_DATA | CF_BRANCH_HASH | CF_TXS | CF_REFUSED
+          CF_HEADERS | CF_PAYLOADS | CF_PAYLOAD_DATA | CF_PROVIDER_PAYLOADS | CF_BRANCH_HASH | CF_TXS | CF_REFUSED
         );
         ColumnFamilyDescriptor::new(name, budget.cf_options(zstd, bloom))
       })
@@ -300,30 +302,40 @@ pub(crate) fn decode_branch_key(key: &[u8]) -> Result<(ChainId, u64), StoreError
   Ok((ChainId(u32::from_be_bytes(c)), u64::from_be_bytes(h)))
 }
 
-pub(crate) fn branch_val(hash: &BlockHash, end_tx_id: Option<TxId>) -> [u8; 41] {
+/// A branch entry: the block's hash, then its state, `0` for none, `1`
+/// and the transaction id its Pact state ends at, or `2` for a block
+/// another provider accepted.
+pub(crate) fn branch_val(hash: &BlockHash, state: BranchState) -> [u8; 41] {
   let mut v = [0u8; 41];
   v[0..32].copy_from_slice(&hash.0);
-  if let Some(end) = end_tx_id {
-    v[32] = 1;
-    v[33..41].copy_from_slice(&end.0.to_be_bytes());
+  match state {
+    BranchState::History => {},
+    BranchState::Pact(end) => {
+      v[32] = 1;
+      v[33..41].copy_from_slice(&end.0.to_be_bytes());
+    },
+    BranchState::Synced => v[32] = 2,
   }
   v
 }
 
-pub(crate) fn decode_branch_val(val: &[u8]) -> Result<(BlockHash, Option<TxId>), StoreError> {
+pub(crate) fn decode_branch_val(val: &[u8]) -> Result<(BlockHash, BranchState), StoreError> {
   if val.len() != 41 {
     return Err(StoreError::Corrupt("branch value has wrong length".to_owned()));
   }
   let mut hash = [0u8; 32];
   hash.copy_from_slice(&val[0..32]);
-  let end = if val[32] == 1 {
-    let mut t = [0u8; 8];
-    t.copy_from_slice(&val[33..41]);
-    Some(TxId(u64::from_be_bytes(t)))
-  } else {
-    None
+  let state = match val[32] {
+    0 => BranchState::History,
+    1 => {
+      let mut t = [0u8; 8];
+      t.copy_from_slice(&val[33..41]);
+      BranchState::Pact(TxId(u64::from_be_bytes(t)))
+    },
+    2 => BranchState::Synced,
+    other => return Err(StoreError::Corrupt(format!("branch state {other}"))),
   };
-  Ok((BlockHash(hash), end))
+  Ok((BlockHash(hash), state))
 }
 
 pub(crate) fn header_height_key(chain: ChainId, height: u64, hash: &BlockHash) -> [u8; 44] {

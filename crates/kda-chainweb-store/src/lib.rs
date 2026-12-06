@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use kda_chainweb_header::{BlockHash, BlockHeader, Cut, Versions, genesis_header};
 use kda_chainweb_pact::{BlockError, Executor, PactState};
-use kda_chainweb_payload::{PayloadData, PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadData, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_sync::{BlockSource, BlockStream, StreamError};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
 use kda_pact_api::Command;
@@ -40,8 +40,8 @@ use rocksdb::{Direction, IteratorMode, WriteBatch};
 
 use db::{
   BlocksDb, CF_BRANCH, CF_BRANCH_HASH, CF_CUT, CF_HEADERS, CF_HEADERS_HEIGHT, CF_HEADERS_PAYLOAD, CF_META,
-  CF_PAYLOAD_DATA, CF_PAYLOADS, CF_REFUSED, CF_TXS, CF_TXS_HEIGHT, RocksBudget, branch_key, branch_val,
-  decode_branch_key, decode_branch_val, decode_header_height_key, decode_tx_height_key, decode_tx_val,
+  CF_PAYLOAD_DATA, CF_PAYLOADS, CF_PROVIDER_PAYLOADS, CF_REFUSED, CF_TXS, CF_TXS_HEIGHT, RocksBudget, branch_key,
+  branch_val, decode_branch_key, decode_branch_val, decode_header_height_key, decode_tx_height_key, decode_tx_val,
   header_height_key, header_payload_key, tx_height_key, tx_key, tx_val,
 };
 
@@ -176,6 +176,21 @@ pub struct ChainState {
   pub chain: ChainId,
   pub state: PactState,
 }
+
+/// What the store holds for a block on a chain's branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchState {
+  /// A header below the block the branch started at, kept for SPV.
+  History,
+  /// A block whose Pact state ends at this transaction id.
+  Pact(TxId),
+  /// A block of a chain Pact does not run: its provider accepted it, or
+  /// the chain's provider is disabled and its headers are followed alone.
+  Synced,
+}
+
+/// The tag of a Minimal payload in the provider payload store.
+const MINIMAL: u8 = 1;
 
 impl Store {
   /// Opens or creates the store in `dir`: `RocksDB` block store in `blocks/`
@@ -317,13 +332,55 @@ impl Store {
     payload_on(&self.db, hash)
   }
 
+  /// Keeps a Minimal payload under its hash.
+  ///
+  /// # Errors
+  ///
+  /// `RocksDB` failing.
+  pub fn insert_minimal_payload(&self, payload: &MinimalPayload) -> Result<(), StoreError> {
+    let mut value = vec![MINIMAL];
+    value.extend(payload.encode());
+    self.db.put_cf(CF_PROVIDER_PAYLOADS, &payload.hash().0, &value)
+  }
+
+  /// The Minimal payload kept under `hash`.
+  ///
+  /// # Errors
+  ///
+  /// `RocksDB` failing, or a payload under `hash` that is not a Minimal
+  /// one or no longer decodes.
+  pub fn minimal_payload(&self, hash: &PayloadHash) -> Result<Option<MinimalPayload>, StoreError> {
+    let Some(value) = self.db.get_cf(CF_PROVIDER_PAYLOADS, &hash.0)? else {
+      return Ok(None);
+    };
+    match value.split_first() {
+      Some((&MINIMAL, bytes)) => MinimalPayload::decode(bytes)
+        .map(Some)
+        .map_err(|_| StoreError::Corrupt(format!("Minimal payload {hash}"))),
+      _ => Err(StoreError::Corrupt(format!("payload {hash} is not a Minimal payload"))),
+    }
+  }
+
   /// The chain's head and the transaction id its Pact state ended at.
   ///
   /// # Errors
   ///
   /// `RocksDB` failing.
   pub fn head(&self, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
-    head_on(&self.db, chain)
+    Ok(match tip_on(&self.db, chain)? {
+      Some((header, BranchState::Pact(end))) => Some((header, end)),
+      _ => None,
+    })
+  }
+
+  /// The chain's head, whatever runs its blocks: the last block its
+  /// provider accepted.
+  ///
+  /// # Errors
+  ///
+  /// `RocksDB` failing.
+  pub fn tip(&self, chain: ChainId) -> Result<Option<BlockHeader>, StoreError> {
+    Ok(tip_on(&self.db, chain)?.map(|(header, _)| header))
   }
 
   /// The height of the chain's lowest block whose Pact state the store
@@ -345,8 +402,7 @@ impl Store {
       if k.len() != 12 || k[0..4] != prefix {
         break;
       }
-      let (_, end) = decode_branch_val(&v)?;
-      if end.is_some() {
+      if let (_, BranchState::Pact(_)) = decode_branch_val(&v)? {
         let (_, height) = decode_branch_key(&k)?;
         return Ok(Some(height));
       }
@@ -388,7 +444,7 @@ impl Store {
     let Some(bytes) = self.db.get_cf(CF_BRANCH, &branch_key(chain, height))? else {
       return Ok(None);
     };
-    let (hash, Some(end)) = decode_branch_val(&bytes)? else {
+    let (hash, BranchState::Pact(end)) = decode_branch_val(&bytes)? else {
       return Ok(None);
     };
     let Some(header) = self.header(&hash)? else {
@@ -410,8 +466,8 @@ impl Store {
     self.header(&hash)
   }
 
-  /// The cut of the branches: every chain's head, the last block Pact ran
-  /// there.
+  /// The cut of the branches: every chain's head, the last block its
+  /// provider accepted there.
   ///
   /// # Errors
   ///
@@ -419,7 +475,7 @@ impl Store {
   pub fn cut(&self) -> Result<BTreeMap<ChainId, BlockHeader>, StoreError> {
     let mut cut = BTreeMap::new();
     for chain in self.version.graph.chains() {
-      if let Some((h, _)) = head_on(&self.db, chain)? {
+      if let Some((h, _)) = tip_on(&self.db, chain)? {
         cut.insert(chain, h);
       }
     }
@@ -435,8 +491,9 @@ impl Store {
   pub fn extend(&self, header: &BlockHeader, end_tx_id: TxId) -> Result<(), StoreError> {
     let chain = header.chain();
     let _guard = self.db.lock_chain(chain)?;
-    let extends = head_on(&self.db, chain)?
-      .is_some_and(|(head, _)| header.parent() == head.hash() && header.height() == head.height() + 1);
+    let extends = tip_on(&self.db, chain)?.is_some_and(|(head, state)| {
+      matches!(state, BranchState::Pact(_)) && header.parent() == head.hash() && header.height() == head.height() + 1
+    });
     if !extends {
       return Err(StoreError::NotTheHead {
         chain,
@@ -446,9 +503,47 @@ impl Store {
     let payload = payload_on(&self.db, &header.payload_hash())?
       .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?;
     let mut batch = WriteBatch::default();
-    stage_branch_entry(&self.db, &mut batch, header, Some(end_tx_id))?;
+    stage_branch_entry(&self.db, &mut batch, header, BranchState::Pact(end_tx_id))?;
     stage_transactions(&self.db, &mut batch, header, &payload)?;
     self.db.write_batch(batch)
+  }
+
+  /// Moves the branch of a chain Pact does not run to `blocks`, ascending,
+  /// which leave it at the block at `fork_height`, every header already
+  /// stored; the headers that left the branch, lowest first.
+  ///
+  /// # Errors
+  ///
+  /// No block at `fork_height` on the branch, `blocks` that do not chain
+  /// up to it, or `RocksDB` failing.
+  pub fn replace_synced(
+    &self,
+    chain: ChainId,
+    fork_height: u64,
+    blocks: &[BlockHeader],
+  ) -> Result<Vec<BlockHeader>, StoreError> {
+    let _guard = self.db.lock_chain(chain)?;
+    let fork = self.on_branch(chain, fork_height)?.ok_or(StoreError::NotExecuted {
+      chain,
+      height: fork_height,
+    })?;
+    let mut parent = fork.hash();
+    for (i, h) in blocks.iter().enumerate() {
+      if h.chain() != chain || h.parent() != parent || h.height() != fork_height + 1 + i as u64 {
+        return Err(StoreError::NotTheHead {
+          chain,
+          height: h.height(),
+        });
+      }
+      parent = h.hash();
+    }
+    let mut batch = WriteBatch::default();
+    let left = stage_rewind(&self.db, &mut batch, chain, fork_height)?;
+    for h in blocks {
+      stage_branch_entry(&self.db, &mut batch, h, BranchState::Synced)?;
+    }
+    self.db.write_batch(batch)?;
+    Ok(left)
   }
 
   /// Takes the chain's branch back to the block at `height`, which must
@@ -494,7 +589,7 @@ impl Store {
         payload_on(&self.db, &header.payload_hash())?
           .ok_or_else(|| StoreError::Corrupt(format!("the payload of {} is missing", header.hash())))?
       };
-      stage_branch_entry(&self.db, &mut batch, header, Some(*end_tx_id))?;
+      stage_branch_entry(&self.db, &mut batch, header, BranchState::Pact(*end_tx_id))?;
       stage_transactions(&self.db, &mut batch, header, &payload)?;
     }
     self.db.write_batch(batch)?;
@@ -630,7 +725,20 @@ impl Store {
     let chain = first.chain();
     let _guard = self.db.lock_chain(chain)?;
     let mut batch = WriteBatch::default();
-    self.stage_start_branch(&mut batch, history, first, end_tx_id)?;
+    self.stage_start_branch(&mut batch, history, first, BranchState::Pact(end_tx_id))?;
+    self.db.write_batch(batch)
+  }
+
+  /// Starts the branch of a chain Pact does not run at `first`, its
+  /// genesis header, stored with it.
+  ///
+  /// # Errors
+  ///
+  /// A chain whose branch has started, or `RocksDB` failing.
+  pub fn start_synced(&self, first: &BlockHeader) -> Result<(), StoreError> {
+    let _guard = self.db.lock_chain(first.chain())?;
+    let mut batch = WriteBatch::default();
+    self.stage_start_branch(&mut batch, &[], first, BranchState::Synced)?;
     self.db.write_batch(batch)
   }
 
@@ -639,7 +747,7 @@ impl Store {
     batch: &mut WriteBatch,
     history: &[BlockHeader],
     first: &BlockHeader,
-    end_tx_id: TxId,
+    state: BranchState,
   ) -> Result<(), StoreError> {
     let chain = first.chain();
     if !self.version.graph.contains(chain) {
@@ -658,10 +766,10 @@ impl Store {
     }
     for h in history {
       stage_header(&self.db, batch, h)?;
-      stage_branch_entry(&self.db, batch, h, None)?;
+      stage_branch_entry(&self.db, batch, h, BranchState::History)?;
     }
     stage_header(&self.db, batch, first)?;
-    stage_branch_entry(&self.db, batch, first, Some(end_tx_id))
+    stage_branch_entry(&self.db, batch, first, state)
   }
 
   /// Records `cut` as the cut the node follows, its headers already
@@ -787,7 +895,7 @@ impl Store {
     let _guard = self.db.lock_chain(id)?;
     let mut batch = WriteBatch::default();
     stage_payload(&self.db, &mut batch, payload)?;
-    self.stage_start_branch(&mut batch, &[], &header, chain.state.db().tx_id())?;
+    self.stage_start_branch(&mut batch, &[], &header, BranchState::Pact(chain.state.db().tx_id()))?;
     stage_transactions(&self.db, &mut batch, &header, payload)?;
     self.db.write_batch(batch)?;
     Ok(header)
@@ -923,7 +1031,7 @@ pub(crate) fn payload_on(db: &BlocksDb, hash: &PayloadHash) -> Result<Option<Pay
     .map_err(|e| StoreError::Corrupt(e.to_string()))
 }
 
-fn head_on(db: &BlocksDb, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>, StoreError> {
+fn tip_on(db: &BlocksDb, chain: ChainId) -> Result<Option<(BlockHeader, BranchState)>, StoreError> {
   let cf = db.cf(CF_BRANCH)?;
   let hi = branch_key(chain, u64::MAX);
   let prefix = chain.0.to_be_bytes();
@@ -938,25 +1046,27 @@ fn head_on(db: &BlocksDb, chain: ChainId) -> Result<Option<(BlockHeader, TxId)>,
   if k.len() != 12 || k[0..4] != prefix {
     return Ok(None);
   }
-  let (hash, end) = decode_branch_val(&v)?;
-  let end = end.ok_or_else(|| StoreError::Corrupt(format!("chain {chain}'s head has no Pact state")))?;
+  let (hash, state) = decode_branch_val(&v)?;
+  if state == BranchState::History {
+    return Err(StoreError::Corrupt(format!("chain {chain}'s head has no state")));
+  }
   let bytes = db
     .get_cf(CF_HEADERS, &hash.0)?
     .ok_or_else(|| StoreError::Corrupt(format!("chain {chain}'s head header {hash} is missing")))?;
-  Ok(Some((decode_header(&bytes)?, end)))
+  Ok(Some((decode_header(&bytes)?, state)))
 }
 
 pub(crate) fn stage_branch_entry(
   db: &BlocksDb,
   batch: &mut WriteBatch,
   header: &BlockHeader,
-  end_tx_id: Option<TxId>,
+  state: BranchState,
 ) -> Result<(), StoreError> {
   let cf_branch = db.cf(CF_BRANCH)?;
   let cf_bh = db.cf(CF_BRANCH_HASH)?;
   let bk = branch_key(header.chain(), header.height());
   let hash = header.hash();
-  batch.put_cf(cf_branch, bk, branch_val(&hash, end_tx_id));
+  batch.put_cf(cf_branch, bk, branch_val(&hash, state));
   batch.put_cf(cf_bh, hash.0, bk);
   Ok(())
 }
@@ -997,8 +1107,7 @@ fn stage_rewind(
   let Some(at_bytes) = db.get_cf(CF_BRANCH, &branch_key(chain, height))? else {
     return Err(StoreError::NotExecuted { chain, height });
   };
-  let (_, end) = decode_branch_val(&at_bytes)?;
-  if end.is_none() {
+  if decode_branch_val(&at_bytes)?.1 == BranchState::History {
     return Err(StoreError::NotExecuted { chain, height });
   }
   let cf_branch = db.cf(CF_BRANCH)?;

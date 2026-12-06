@@ -40,7 +40,7 @@ use crate::db::{
   CF_TXS_HEIGHT, branch_key, branch_val, decode_branch_key, decode_branch_val, decode_header_height_key,
   decode_tx_height_key, header_height_key, header_payload_key, tx_height_key, tx_key,
 };
-use crate::{Store, StoreError, decode_header};
+use crate::{BranchState, Store, StoreError, decode_header};
 
 /// What compaction keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,9 +188,8 @@ impl Store {
       if height >= target {
         break;
       }
-      let (hash, end_tx) = decode_branch_val(&v)?;
-      if end_tx.is_some() {
-        batch.put_cf(cf, k, branch_val(&hash, None));
+      if let (hash, BranchState::Pact(_)) = decode_branch_val(&v)? {
+        batch.put_cf(cf, k, branch_val(&hash, BranchState::History));
       }
     }
     self.db.write_batch(batch)?;
@@ -597,7 +596,7 @@ impl Store {
         .map_err(|e| StoreError::Corrupt(format!("header {}: {e}", header.hash())))?;
       let history = match self.db.get_cf(CF_BRANCH_HASH, &header.hash().0)? {
         Some(bk) => match self.db.get_cf(CF_BRANCH, &bk)? {
-          Some(bv) => decode_branch_val(&bv)?.1.is_none(),
+          Some(bv) => decode_branch_val(&bv)?.1 == BranchState::History,
           None => false,
         },
         None => false,
