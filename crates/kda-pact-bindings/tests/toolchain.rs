@@ -433,6 +433,25 @@ mod tests {
     let sent = js_to_json(&p.submit(&command, &signed[0]).unwrap());
     assert_eq!(sent["result"]["result"]["status"], "success", "{sent}");
 
+    // The chain state replays the SLH-DSA-signed transfer on a reload.
+    let balance = |p: &mut Playground| {
+      js_to_json(
+        &p.call(&json_to_js(&json!({
+          "chain": 0, "module": "coin", "function": "get-balance", "mode": "read", "args": [account],
+        })))
+        .unwrap(),
+      )["shown"]["value"]
+        .clone()
+    };
+    let before = balance(&mut p);
+    let Js::String(exported) = p.export_chain_state() else {
+      panic!("no chain state")
+    };
+    let mut reloaded = Playground::new();
+    reloaded.set_post_quantum(&Js::Bool(true)).unwrap();
+    let restored = js_to_json(&reloaded.import_chain_state(&s(&exported)).unwrap());
+    assert_eq!(balance(&mut reloaded), before, "{restored}");
+
     // Without the fork a q: account is no principal, and coin refuses it.
     p.set_post_quantum(&Js::Bool(false)).unwrap();
     let refused = p.fund(&n(0), &s(&account), &s(""), &s("20.0"));

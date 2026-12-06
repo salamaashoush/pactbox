@@ -54,6 +54,7 @@ export interface WalletFundRequest {
 
 export interface WalletTransferRequest {
   readonly from: string;
+  /** The sender's key as a keyset holds it (`q` and hex for SLH-DSA), which signs the transfer. */
   readonly fromKey: string;
   readonly to: string;
   readonly amount: string;
@@ -117,11 +118,6 @@ const SCHEMES: readonly { readonly value: SigningScheme; readonly label: string;
   { value: "SLH-DSA-SHA2-192s", label: "SLH-DSA-192s", hint: "post-quantum" },
   { value: "SLH-DSA-SHA2-256s", label: "SLH-DSA-256s", hint: "post-quantum" },
 ];
-
-/** A key's scheme as a row shows it: nothing for Ed25519, the parameter set for SLH-DSA. */
-function schemeTag(scheme: SigningScheme): string | undefined {
-  return scheme === "ED25519" ? undefined : scheme.replace("SHA2-", "");
-}
 
 /** A secret key in hex: 32 bytes Ed25519, or 64, 96 or 128 bytes SLH-DSA. */
 const SECRET_HEX = /^(?:[0-9a-fA-F]{64}){1,2}$|^[0-9a-fA-F]{192}$|^[0-9a-fA-F]{256}$/;
@@ -380,7 +376,7 @@ export function WalletView(props: WalletViewProps) {
       try {
         await props.transfer({
           from: from.account,
-          fromKey: from.public,
+          fromKey: from.keysetKey,
           to: recipient,
           amount,
           chain: Number.isFinite(chainNum) ? chainNum : props.chain,
@@ -661,10 +657,8 @@ export function WalletView(props: WalletViewProps) {
     return (
       <PaneRow
         title={r.name}
-        titleText={r.account}
-        secondary={[r.account !== r.name ? short(r.account) : undefined, schemeTag(r.scheme)]
-          .filter((part) => part !== undefined)
-          .join(" · ") || undefined}
+        titleText={r.scheme === "ED25519" ? r.account : `${r.account} · ${r.scheme}`}
+        secondary={r.account !== r.name ? short(r.account) : undefined}
         icon={!r.dev && !r.open ? <Lock aria-label="sealed" /> : undefined}
         active={isRowActive(r)}
         onPress={props.onSelectAccount === undefined ? undefined : () => props.onSelectAccount?.(r.name)}

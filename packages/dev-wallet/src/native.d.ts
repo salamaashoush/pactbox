@@ -16,13 +16,14 @@ export interface KeyRecordInfo {
   readonly account: string;
 }
 
-/** A published development account for a local network; its secret's length tells its scheme where none is named. */
+/** A published development account for a local network; its secret's length tells its scheme where none is named, and `keysetKey` is its key as a keyset holds it. */
 export interface DevAccount {
   readonly name: string;
   readonly account: string;
   readonly public: string;
   readonly secret: string;
   readonly scheme?: SigningScheme;
+  readonly keysetKey?: string;
 }
 
 /** A key currently held open in the development wallet: its public key in hex, scheme, key as a keyset holds it and principal account. */

@@ -748,13 +748,14 @@ pub const SHAPES: &[Shape] = &[
   },
   Interface {
     name: "DevAccount",
-    doc: "A published development account for a local network; its secret's length tells its scheme where none is named.",
+    doc: "A published development account for a local network; its secret's length tells its scheme where none is named, and `keysetKey` is its key as a keyset holds it.",
     fields: &[
       ("name", "string", false),
       ("account", "string", false),
       ("public", "string", false),
       ("secret", "string", false),
       ("scheme", "SigningScheme", true),
+      ("keysetKey", "string", true),
     ],
   },
   Interface {
