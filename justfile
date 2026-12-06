@@ -1,6 +1,6 @@
 set shell := ["bash", "-cu"]
 
-oracle := env_var_or_default("PACT_ORACLE", "../kadena-refs/bin/pact-5.4.1/pact")
+oracle := env_var_or_default("PACT_ORACLE", justfile_directory() / "../kadena-refs/bin/pact-5.4.1/pact")
 
 default: ready
 
@@ -68,7 +68,7 @@ fix:
 test *args:
   cargo test --workspace {{args}}
 
-corpus := env_var_or_default("PACT_CORPUS", "../kadena-refs/pact-corpus")
+corpus := env_var_or_default("PACT_CORPUS", justfile_directory() / "../kadena-refs/pact-corpus")
 
 # Differential tests against the reference pact binary.
 conformance cases="20000" seed="0":

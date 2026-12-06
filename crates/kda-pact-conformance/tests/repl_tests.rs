@@ -39,7 +39,12 @@ impl Database for SqliteInMemory {
 /// the module rows written into that database first.
 struct Case {
   label: String,
-  script: PathBuf,
+  /// The directory the script is run from, as `ReplSourceDir`.
+  dir: PathBuf,
+  /// The script's name in `dir`, as the reference loads it: module
+  /// locations carry it into storage, so the gas `use` charges for reading
+  /// a module back depends on its length.
+  script: String,
   database: Arc<dyn Database>,
   rows: Arc<Vec<Vec<u8>>>,
 }
@@ -48,6 +53,7 @@ struct Case {
 fn run(case: &Case) -> Result<(), String> {
   let config = ReplConfig {
     database: case.database.clone(),
+    files: Arc::new(InDir(case.dir.clone())),
     ..ReplConfig::default()
   };
   let mut repl = Repl::new(config, Discard);
@@ -58,7 +64,7 @@ fn run(case: &Case) -> Result<(), String> {
       Err(e) => return Err(format!("writing a module row: {e:?}")),
     }
   }
-  repl.load(&case.script.to_string_lossy()).map_err(|e| e.to_string())?;
+  repl.load(&case.script).map_err(|e| e.to_string())?;
   let failures: Vec<String> = repl.failures().iter().map(ToString::to_string).collect();
   if !failures.is_empty() {
     return Err(failures.join("\n"));
@@ -84,6 +90,21 @@ fn run(case: &Case) -> Result<(), String> {
     }
   }
   Ok(())
+}
+
+/// Disk, with relative paths read from a directory of their own.
+#[derive(Debug)]
+struct InDir(PathBuf);
+
+impl Files for InDir {
+  fn read(&self, path: &str) -> std::io::Result<String> {
+    std::fs::read_to_string(self.0.join(path))
+  }
+}
+
+/// The name of `path` in its directory.
+fn file_name(path: &Path) -> String {
+  path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// Every entry of `dir`, sorted.
@@ -155,8 +176,9 @@ fn repl_tests() {
   for (backend, database) in backends {
     for f in &files {
       cases.push(Case {
-        label: format!("{} ({backend})", f.file_name().unwrap_or_default().to_string_lossy()),
-        script: f.clone(),
+        label: format!("{} ({backend})", file_name(f)),
+        dir: dir.clone(),
+        script: file_name(f),
         database: database.clone(),
         rows: none.clone(),
       });
@@ -187,7 +209,8 @@ fn legacy_serial_tests() {
     for script in files_with(d, &["repl"]) {
       cases.push(Case {
         label: script.strip_prefix(&dir).unwrap_or(&script).display().to_string(),
-        script,
+        dir: d.clone(),
+        script: file_name(&script),
         database: Arc::new(InMemory),
         rows: rows.clone(),
       });
