@@ -226,43 +226,7 @@ impl EmbeddedReth {
   }
 
   async fn launch_async(runtime: EmbeddedRethRuntime, config: EmbeddedRethConfig) -> Result<Self, LaunchError> {
-    let genesis = chain_spec(&config.version, config.chain).ok_or_else(|| {
-      LaunchError(format!(
-        "no EVM chain spec for {} chain {}",
-        config.version.name, config.chain.0
-      ))
-    })?;
-    let spec = Arc::new(ChainSpec::from_genesis(genesis));
-    let eth_chain_id = spec.chain().id();
-
-    let db_dir = config.datadir.join("db");
-    std::fs::create_dir_all(&db_dir)
-      .map_err(|e| LaunchError(format!("create reth db dir {}: {e}", db_dir.display())))?;
-
-    let db_args = DatabaseArguments::new(ClientVersion::default()).with_geometry_max_size(Some(config.mdbx_max_size));
-    let db = Arc::new(init_db(&db_dir, db_args).map_err(|e| LaunchError(format!("init reth db: {e}")))?);
-
-    let datadir = DatadirArgs {
-      datadir: MaybePlatformPath::<DataDirPath>::from(config.datadir.clone()),
-      static_files_path: None,
-      rocksdb_path: None,
-      pprof_dumps_path: None,
-    };
-
-    let rpc = build_rpc_args(&config);
-    let engine_args = EngineArgs {
-      persistence_threshold: 0,
-      memory_block_buffer_target: Some(0),
-      cross_block_cache_size: config.cross_block_cache_size_mb,
-      always_process_payload_attributes_on_canonical_head: true,
-      ..Default::default()
-    };
-
-    let mut node_config = NodeConfig::new(Arc::clone(&spec))
-      .with_datadir_args(datadir)
-      .with_rpc(rpc);
-    node_config.engine = engine_args;
-
+    let (mut node_config, eth_chain_id, db) = prepare_node(&config)?;
     let engine_slot: Arc<OnceLock<Arc<dyn InProcessEngine>>> = Arc::new(OnceLock::new());
     let capturing = CapturingEngineApiBuilder::<EthereumEngineValidatorBuilder>::new(Arc::clone(&engine_slot));
 
@@ -392,6 +356,44 @@ impl ExecutionEngine for EmbeddedReth {
   fn get_payload_v4(&self, id: PayloadId) -> Result<ExecutionPayloadEnvelopeV4, EngineError> {
     self.block_on(self.engine.get_payload_v4(id))
   }
+}
+
+fn prepare_node(
+  config: &EmbeddedRethConfig,
+) -> Result<(NodeConfig<ChainSpec>, u64, Arc<reth_db::DatabaseEnv>), LaunchError> {
+  let genesis = chain_spec(&config.version, config.chain).ok_or_else(|| {
+    LaunchError(format!(
+      "no EVM chain spec for {} chain {}",
+      config.version.name, config.chain.0
+    ))
+  })?;
+  let spec = Arc::new(ChainSpec::from_genesis(genesis));
+  let eth_chain_id = spec.chain().id();
+
+  let db_dir = config.datadir.join("db");
+  std::fs::create_dir_all(&db_dir).map_err(|e| LaunchError(format!("create reth db dir {}: {e}", db_dir.display())))?;
+
+  let db_args = DatabaseArguments::new(ClientVersion::default()).with_geometry_max_size(Some(config.mdbx_max_size));
+  let db = Arc::new(init_db(&db_dir, db_args).map_err(|e| LaunchError(format!("init reth db: {e}")))?);
+
+  let datadir = DatadirArgs {
+    datadir: MaybePlatformPath::<DataDirPath>::from(config.datadir.clone()),
+    static_files_path: None,
+    rocksdb_path: None,
+    pprof_dumps_path: None,
+  };
+  let rpc = build_rpc_args(config);
+  let engine_args = EngineArgs {
+    persistence_threshold: 0,
+    memory_block_buffer_target: Some(0),
+    cross_block_cache_size: config.cross_block_cache_size_mb,
+    always_process_payload_attributes_on_canonical_head: true,
+    ..Default::default()
+  };
+
+  let mut node_config = NodeConfig::new(spec).with_datadir_args(datadir).with_rpc(rpc);
+  node_config.engine = engine_args;
+  Ok((node_config, eth_chain_id, db))
 }
 
 fn build_rpc_args(config: &EmbeddedRethConfig) -> RpcServerArgs {
