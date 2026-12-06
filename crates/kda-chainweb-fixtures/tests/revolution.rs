@@ -383,8 +383,13 @@ mod tests {
       .map(|(_, hash)| recorded.get(hash).expect("a recorded head"))
       .collect();
     assert_eq!(CutHashes::of(heads, "evm-development", None).to_json(), text);
+    // The page asks for heights 0 and 1, below which a recording may
+    // have mined further.
     let page = body(&service["header object"]);
-    for h in recorded.values().filter(|h| h.chain() == ChainId(25)) {
+    for h in recorded
+      .values()
+      .filter(|h| h.chain() == ChainId(25) && h.height() <= 1)
+    {
       assert!(page.contains(&h.to_object_json("evm-development")), "{}", h.hash());
     }
   }
