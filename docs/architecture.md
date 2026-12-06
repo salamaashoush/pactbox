@@ -90,7 +90,11 @@ blocks (`kda-chainweb-node`, `fork`), and the heads they reach become the
 node's cut only once every chain has synced, which is the cut it serves,
 publishes and mines on. Pact is the provider of every chain of a 3.2.1
 network: the chain's worker thread, rewinding first when a fork leaves
-its branch below the head.
+its branch below the head. On the Revolution branch's evm-* networks a
+node runs the Minimal provider on the Minimal chains and none on the
+others, whose headers it follows without payloads, as chainweb-node does
+without a `payloadProviders` configuration (`kda-chainweb-node`,
+`provider`).
 
 Syntax, numbers, values, IR, the VM and the analysis crates do no I/O
 and take no async runtime, and everything up to the REPL and the language
@@ -736,3 +740,22 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   block; here that migration runs only at a fork height, so it never runs
   on these networks and stops nothing (`kda-chainweb-version`,
   `versions`, `hash_map`; `kda-chainweb-genesis`).
+- On the evm-* networks a chain serves the routes of its provider, as
+  the Revolution branch does: a Minimal payload by height and hash, found
+  only under its own height, and batches of at most 20 asked for as
+  `[{"height","hash"}]`, refusing 3.2.1's `{"heights","hashes"}` body with
+  aeson's text; `chain/<c>/peer` on the P2P API; no `/pact` routes where
+  Pact does not run; 404 for the routes the branch removed (`block`,
+  `block/branch`, `block/updates`, `pact/spv*`), for mempool P2P and for
+  `GET /config`, which the branch defines and mounts nowhere. Its SPV
+  event route answers an event on a chain with no provider with a 404
+  saying so, and on a Pact or Minimal chain with a 500, the provider's
+  `eventProof` being `error` there. 3.2.1 networks keep 3.2.1's routes
+  (`kda-chainweb-rest`, `providers`).
+- A header joins the store before its provider has accepted its payload,
+  so `header/<hash>` and header pages can answer one the node's cut does
+  not hold yet, or one Pact refused; chainweb-node, 3.2.1 and the branch,
+  stores a header only once its payload validated. The node's cut, which
+  `/cut`, the published cut and mining read, moves only once every chain
+  has synced, as chainweb-node's does (`kda-chainweb-node`, `follow`,
+  `node`).
