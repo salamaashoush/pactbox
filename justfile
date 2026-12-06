@@ -137,13 +137,14 @@ wasm:
 linux-bins:
   cargo zigbuild --release --target aarch64-unknown-linux-musl -p kda-pact-cli -p kda-pactup -p kda-chainweb-node
 
-# The toolchain and dev-wallet build for wasm32 and their wasm tests pass in Node.
+# The toolchain, dev-wallet, zk, and evm wasm modules build for wasm32 and pass in Node.
 wasm-check:
-  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -p kda-pact-zk-wasm
-  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -p kda-pact-zk-wasm -- -D warnings
+  cargo build --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -p kda-pact-zk-wasm -p kda-pact-evm-wasm
+  cargo clippy --locked --target wasm32-unknown-unknown -p kda-pact-toolchain-wasm -p kda-pact-dev-wallet-wasm -p kda-pact-zk-wasm -p kda-pact-evm-wasm -- -D warnings
   wasm-pack test --node crates/kda-pact-toolchain-wasm
   wasm-pack test --node crates/kda-pact-dev-wallet-wasm
   wasm-pack test --node crates/kda-pact-zk-wasm
+  wasm-pack test --node crates/kda-pact-evm-wasm
 
 tsc := env_var_or_default("TSC", "playground/node_modules/.bin/tsc")
 dylib := if os() == "macos" { "libkda_pact_runtime_node.dylib" } else if os() == "windows" { "kda_pact_runtime_node.dll" } else { "libkda_pact_runtime_node.so" }
@@ -166,7 +167,7 @@ dev-wallet:
 wallets-check: runtime dev-wallet
   #!/usr/bin/env bash
   set -euo pipefail
-  toolchain='^kda-pact-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm) '
+  toolchain='^(kda-pact-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm|evm-wasm)|kda-chainweb-evm) '
   if cargo tree --locked -p kda-pact-dev-wallet-wasm -e normal --prefix none --target all | grep -E "$toolchain"; then
     echo "kda-pact-dev-wallet-wasm depends on the toolchain"; exit 1
   fi
@@ -244,7 +245,7 @@ runtime-check: runtime
   set -euo pipefail
   size=$(gzip -9c packages/runtime/dist/wasm/wasm/kda_pact_runtime_wasm_bg.wasm | wc -c | tr -d ' ')
   echo "kda_pact_runtime_wasm_bg.wasm: $size bytes gzipped, budget 307200"
-  toolchain='^kda-pact-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm) '
+  toolchain='^(kda-pact-(vm|repl|repl-targets|typecheck|codegen|network|project|lsp|fmt|verify|packages|server|wasm|toolchain|target|zk-ir|zk-kadena|target-midnight|zk-wasm|evm-wasm)|kda-chainweb-evm) '
   for crate in kda-pact-runtime-wasm kda-pact-runtime-node; do
     if cargo tree --locked -p "$crate" -e normal --prefix none --target all | grep -E "$toolchain"; then
       echo "$crate depends on the toolchain"; exit 1

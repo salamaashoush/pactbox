@@ -3,6 +3,12 @@ import { describe, it } from "node:test";
 
 import { projectZip, readProjectZip } from "@barqjs/arc-playground/projects";
 import {
+  EVM_DEVNET_ACCOUNT,
+  createEvmHttpProvider,
+  evmChainMeta,
+  wrapEvmSimulator,
+} from "../src/pact/evm-client.ts";
+import {
   ROOT_URI,
   appEntryOf,
   chainDocOf,
@@ -61,5 +67,63 @@ describe("playground project ZIP export and import", () => {
     assert.deepEqual(decoded, tree);
     assert.equal(decoded.pact["hello.pact"], tree.pact["hello.pact"]);
     assert.equal(decoded.src["App.tsx"], tree.src["App.tsx"]);
+  });
+});
+
+describe("playground Revolution EVM EIP-1193 client", () => {
+  it("maps evm-development and evm-testnet chain IDs and wraps simulator/HTTP JSON-RPC", async () => {
+    assert.equal(EVM_DEVNET_ACCOUNT, "0x8849BAbdDcfC1327Ad199877861B577cEBd8A7b6");
+    assert.deepEqual(evmChainMeta("evm-development", 20), {
+      chainwebChainId: 20,
+      ethChainId: 1789,
+      ethChainIdHex: "0x6fd",
+    });
+    assert.deepEqual(evmChainMeta("evm-testnet", 24), {
+      chainwebChainId: 24,
+      ethChainId: 5928,
+      ethChainIdHex: "0x1728",
+    });
+    assert.equal(evmChainMeta("evm-development", 0), undefined);
+
+    let height = 0n;
+    const provider = wrapEvmSimulator("evm-development", {
+      rpc(reqJson) {
+        const req = JSON.parse(reqJson);
+        if (req.method === "eth_chainId") {
+          return JSON.stringify({ jsonrpc: "2.0", id: req.id, result: "0x6fd" });
+        }
+        return JSON.stringify({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: { code: -32601, message: `method not found: ${req.method}` },
+        });
+      },
+      setAutoMine() {},
+      mineBlock() {
+        height += 1n;
+        return `0x${"11".repeat(32)}`;
+      },
+      blockNumber: () => height,
+      chainId: () => 1789n,
+      chainwebChainId: () => 20,
+      eventProof: () => '{"chain":0}',
+      reset() {
+        height = 0n;
+      },
+    });
+    assert.equal(await provider.request({ method: "eth_chainId" }), "0x6fd");
+    assert.equal(provider.mineBlock(), `0x${"11".repeat(32)}`);
+    assert.equal(provider.blockNumber(), 1n);
+    await assert.rejects(() => provider.request({ method: "eth_unknown" }), /method not found/);
+
+    const httpProvider = createEvmHttpProvider("http://127.0.0.1:1848/", 20, async (input, init) => {
+      assert.equal(input, "http://127.0.0.1:1848/evm/20");
+      const req = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: "0x6fd" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    assert.equal(await httpProvider.request({ method: "eth_chainId" }), "0x6fd");
   });
 });

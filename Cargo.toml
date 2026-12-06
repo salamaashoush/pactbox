@@ -30,6 +30,7 @@ members = [
   "crates/kda-pact-crypto",
   "crates/kda-pact-db",
   "crates/kda-pact-dev-wallet-wasm",
+  "crates/kda-pact-evm-wasm",
   "crates/kda-pact-fmt",
   "crates/kda-pact-db-sqlite",
   "crates/kda-pact-network",

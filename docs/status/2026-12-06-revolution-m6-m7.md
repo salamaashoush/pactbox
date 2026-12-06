@@ -1,8 +1,9 @@
-# Status, 2026-12-06 (Chainweb Revolution M6, M7, and M8)
+# Status, 2026-12-06 (Chainweb Revolution M6, M7, M8, and M9)
 
 Hand-over note after landing Chainweb Revolution M6 (EVM payload provider
-over external Engine API), M7 (embedded stock `reth v2.11.0` engine), and
-M8 (mining on `evm-*` versions).
+over external Engine API), M7 (embedded stock `reth v2.11.0` engine),
+M8 (mining on `evm-*` versions), and M9 (EVM + Minimal chains in the
+simulator, `pact devnet`, and browser playground).
 Read `AGENTS.md` first, then `docs/plans/revolution.md`.
 
 ## Done this round
@@ -93,15 +94,36 @@ Read `AGENTS.md` first, then `docs/plans/revolution.md`.
     root/miner balance), and Live Check 3 (mixed mining converging on the
     exact same 98-chain cut with 0 refused blocks on either side).
 
+- **M9 (EVM & Minimal chains in simulator, `pact devnet`, and playground)**:
+  - Added pure-Rust, wasm32-capable `kda-chainweb-evm::sim` (`sim` feature
+    over `evm2::block::ethereum::EthBlockExecutor`, zero C libs): exact
+    Ethereum MPT `state_root()`, shared `kadena_precompiles(spec)` with
+    `0x420` SHA-512/256, Prague block sealing & replay, SPV `FakeEventProof`,
+    and 19-method Ethereum JSON-RPC 2.0 dispatcher.
+  - Wired Minimal chains (always on) and EVM chains (opt-in `evm` feature,
+    OFF by default) into `kda-pact-network` (`NetworkConfig::evm_development`,
+    snapshots/revert/fork/ReadView, REST payloads & SPV, on-demand mining).
+  - Wired CORS-enabled `POST /evm/{chain}` and
+    `POST /chainweb/0.0/{version}/chain/{chain}/eth` into `kda-pact-server`
+    and `pact devnet start --evm` into `kda-pact-cli` (pure-Rust `evm2`,
+    zero `reth` in `pact`).
+  - Added isolated browser WASM crate `kda-pact-evm-wasm` (774,883 B
+    gzipped, outside the 307,200 B runtime wasm budget, checked in
+    `just wasm-check`) and `playground/src/pact/evm-client.ts` EIP-1193/viem
+    lazy loader & HTTP client.
+  - Verified: all 10 Revolution genesis pins & `eth.json` headers,
+    byte-for-byte replay of `reth-rewind.json`, 98-chain `kda-pact-network`
+    & HTTP `kda-pact-server` suites, `wasm-pack test --node
+    crates/kda-pact-evm-wasm`, Live Check 7 (simulator blocks accepted as
+    `VALID` by live `kadena-reth:sha-efd0465` with byte-identical `eth_*`
+    answers), and playground `typecheck`/`test`/`check`/`build`.
+
 ## Next, in order
 
-1. **Chainweb Revolution M9** (`docs/plans/revolution.md` section 9):
-   EVM chains in `kda-pact-network` simulator and `pact devnet` (no_std
-   executor behind `evm` feature, eth JSON-RPC subset, playground wiring,
-   D7), plus Minimal chains in the simulator.
-2. **M10 / M11**: M10 waits for an upstream Revolution release (D1); M11
-   mainnet migration rehearsal waits on the owner.
-3. Remaining items from `docs/status/2026-12-06.md` (testnet06 live
+1. **M10 / M11**: M10 (replacing API/config changes) waits for an upstream
+   Revolution release (D1); M11 (mainnet migration rehearsal) waits on the
+   owner.
+2. Remaining items from `docs/status/2026-12-06.md` (testnet06 live
    checks once healthy, compacted mainnet shadow, `upstream-2026-12.md`
    and `ROADMAP.md` leftovers).
 

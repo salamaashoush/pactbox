@@ -65,7 +65,7 @@ kda-chainweb-pact     the Pact service: commands, coinbase, block validation, mi
 kda-chainweb-sync     block sources for replay and catch-up
 kda-chainweb-store    header, payload and branch stores, per-chain Pact state, replay
 kda-chainweb-provider payload providers: the seam, safe and final blocks, Minimal
-kda-chainweb-evm      EVM payload provider, header/RLP/Merkle/SPV codecs, chain specs, external Engine API client
+kda-chainweb-evm      EVM payload provider, header/RLP/Merkle/SPV codecs, chain specs, external Engine API client, pure-Rust wasm-capable simulator (`sim`)
 kda-chainweb-reth     embedded stock reth v2.11.0 execution engine (behind node's `evm` feature)
 kda-chainweb-mempool  pending transactions: insert checks, block filling, reorgs, peer sync
 kda-chainweb-rest     Chainweb's service API over a backend: a node or the simulator
@@ -75,6 +75,7 @@ kda-chainweb-miner    the mining client: CPU and GPU workers, Stratum, test work
 kda-pact-bench        benchmarks against the reference
 kda-pact-conformance  differential tests against the reference binary
 kda-pact-wasm         the toolchain for a browser, through wasm-bindgen
+kda-pact-evm-wasm     isolated lazy-loaded browser WASM EVM simulator and JSON-RPC 2.0
 ```
 
 Chainweb ran Pact 4 before its Pact 5 fork. As in the reference's Pact 5

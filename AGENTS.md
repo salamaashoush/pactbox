@@ -104,7 +104,8 @@ owner rather than adding a copy.
   `kda-pact-zk-ir`. Groth16 and the Pact verifier: `kda-pact-zk-kadena`.
   Midnight `MoonIr`: `kda-pact-target-midnight`. REPL runtimes per
   target: `kda-pact-repl-targets`. The browser ZK module:
-  `kda-pact-zk-wasm`. Static checks under a target or the extended
+  `kda-pact-zk-wasm`. The isolated browser EVM simulator module:
+  `kda-pact-evm-wasm`. Static checks under a target or the extended
   language go through `kda_pact_repl::check` (`CheckOptions`), never a
   copy of it.
 - Evaluation, natives, gas, capabilities, defpacts, runtime errors:
@@ -123,8 +124,9 @@ owner rather than adding a copy.
   `kda-chainweb-spv`. The seam between consensus and a chain's execution
   (`ForkInfo`, `ConsensusState`, `NewPayload`) and the Minimal provider:
   `kda-chainweb-provider`. The EVM payload provider, 21-field Prague
-  header/RLP/Merkle/SPV codecs, chain specs, `ExecutionEngine` trait and
-  external HTTP+JWT Engine API client: `kda-chainweb-evm`. The embedded
+  header/RLP/Merkle/SPV codecs, chain specs, `ExecutionEngine` trait,
+  external HTTP+JWT Engine API client (`engine-client`), and pure-Rust
+  wasm-capable EVM simulator + JSON-RPC 2.0 (`sim`): `kda-chainweb-evm`. The embedded
   stock `reth v2.11.0` execution engine (host only, behind
   `kda-chainweb-node`'s `evm` feature): `kda-chainweb-reth`. Running commands, coinbase and genesis transactions
   as Chainweb does, fork-guarded flags, rewards, the `Engine` trait and

@@ -7155,7 +7155,10 @@ dependencies = [
  "alloy-rpc-types-engine",
  "alloy-rpc-types-eth",
  "alloy-serde",
+ "alloy-signer",
+ "alloy-signer-local",
  "alloy-trie",
+ "evm2",
  "kda-chainweb-fixtures",
  "kda-chainweb-genesis",
  "kda-chainweb-header",
@@ -7691,6 +7694,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kda-pact-evm-wasm"
+version = "0.1.0"
+dependencies = [
+ "kda-chainweb-evm",
+ "kda-chainweb-genesis",
+ "kda-chainweb-header",
+ "kda-chainweb-pact",
+ "kda-chainweb-version",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "kda-pact-fmt"
 version = "0.1.0"
 dependencies = [
@@ -7730,6 +7747,12 @@ dependencies = [
 name = "kda-pact-network"
 version = "0.1.0"
 dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
+ "kda-chainweb-evm",
  "kda-chainweb-genesis",
  "kda-chainweb-header",
  "kda-chainweb-mempool",
@@ -7747,6 +7770,7 @@ dependencies = [
  "kda-pact-syntax",
  "kda-pact-value",
  "kda-pact-vm",
+ "serde_json",
 ]
 
 [[package]]
@@ -7876,8 +7900,14 @@ dependencies = [
 name = "kda-pact-server"
 version = "0.1.0"
 dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
  "axum",
  "http-body",
+ "kda-chainweb-evm",
  "kda-chainweb-indexer",
  "kda-chainweb-rest",
  "kda-pact-api",
@@ -7890,6 +7920,7 @@ dependencies = [
  "kda-pact-value",
  "kda-pact-vm",
  "rusqlite",
+ "serde_json",
  "tokio",
 ]
 

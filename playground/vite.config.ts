@@ -165,6 +165,7 @@ export default defineConfig({
       "@pact-toolbox/toolchain-wasm",
       "@pact-toolbox/dev-wallet",
       "@pact-toolbox/wasm",
+      "@pact-toolbox/evm-wasm",
       "@pact-toolbox/zk-wasm",
       "@midnight-ntwrk/compact-runtime",
       "midnight-zkir-wasm",
