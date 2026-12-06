@@ -118,7 +118,7 @@ export function WalletPicker(props: WalletPickerProps) {
       : records().map((r) => ({
           name: r.name,
           public: r.public,
-          account: `k:${r.public}`,
+          account: r.account,
           dev: false,
           open: unlocked.has(r.public),
         }));

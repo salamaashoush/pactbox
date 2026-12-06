@@ -6,7 +6,7 @@ import type { IndexerInfo } from "../pact/remote.ts";
 import type { PublicNetwork } from "../pact/protocol.ts";
 
 export type NetworkTarget =
-  | { kind: "local" }
+  | { kind: "local"; postQuantum?: boolean }
   | { kind: "public"; id: string; count: number }
   | { kind: "custom"; url: string; id: string; chains: readonly number[]; indexer?: IndexerInfo };
 
@@ -34,14 +34,14 @@ export function targetTone(target: NetworkTarget, publicNetworks: readonly Publi
 
 /** The option id a target is chosen by. */
 export function targetId(target: NetworkTarget): string {
-  if (target.kind === "local") return "local";
+  if (target.kind === "local") return target.postQuantum === true ? "local:post-quantum" : "local";
   if (target.kind === "public") return `public:${target.id}`;
   return `custom:${target.url}`;
 }
 
 /** The target in a few words: a custom node by its host too, so one on `development` reads apart from the browser's. */
 export function shortTargetName(target: NetworkTarget): string {
-  if (target.kind === "local") return "development";
+  if (target.kind === "local") return target.postQuantum === true ? "development · post-quantum" : "development";
   if (target.kind === "public") return target.id;
   const host = target.url.replace(/^https?:\/\//, "").replace(/\/+$/, "");
   return target.id === "" ? host : `${target.id} · ${host}`;
@@ -67,6 +67,13 @@ export function networkGroups(choices: NetworkChoices): ContextGroup[] {
           label: "development",
           description: `${String(choices.localChainCount)} chains · ${choices.localSource}`,
           tone: "neutral",
+        },
+        {
+          id: "local:post-quantum",
+          label: "development · post-quantum",
+          description: "SLH-DSA keys and q: accounts, from genesis",
+          tone: "neutral",
+          keywords: ["slh-dsa", "pq", "quantum"],
         },
       ],
     },
@@ -120,6 +127,7 @@ export function chainGroup(chains: readonly number[], layout: "list" | "grid"): 
 /** The target an option id chooses, if it names one. */
 export function targetOf(id: string, choices: NetworkChoices): NetworkTarget | undefined {
   if (id === "local") return { kind: "local" };
+  if (id === "local:post-quantum") return { kind: "local", postQuantum: true };
   if (id.startsWith("public:")) {
     const net = choices.publicNetworks.find((n) => `public:${n.id}` === id);
     return net === undefined ? undefined : { kind: "public", id: net.id, count: net.count };

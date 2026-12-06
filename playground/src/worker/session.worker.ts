@@ -131,6 +131,10 @@ serveSession(
         p.resetNetwork();
         return null;
       },
+      setPostQuantum(on) {
+        p.setPostQuantum(on);
+        return null;
+      },
       exportChainState: () => orError(() => p.exportChainState()),
       importChainState: (state) => orError(() => p.importChainState(state)),
       local: (request, preflight) => orError(() => p.local(request, preflight)),

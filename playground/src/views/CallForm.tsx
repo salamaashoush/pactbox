@@ -119,7 +119,7 @@ function callArg(arg: InvokeArgument | undefined): CallArg {
 function startingSettings(props: CallFormProps): Settings {
   const given = props.initial;
   const nameOf = (key: string): string | undefined =>
-    props.accounts.find((a) => a.public === key)?.name;
+    props.accounts.find((a) => (a.keysetKey ?? a.public) === key)?.name;
   const settings: Settings = {
     sender: props.account ?? props.accounts[0]?.name ?? "",
     signers: [],
@@ -176,7 +176,9 @@ export function CallForm(props: CallFormProps) {
   const signature = createMemo(() => signatureOf(props.module, props.def));
   const writes = (): boolean => signature().kind !== "read";
   const accountKey = (name: string): string =>
-    props.accounts.find((a) => a.name === name)?.public ?? "";
+    props.accounts.find((a) => a.name === name)?.keysetKey ??
+    props.accounts.find((a) => a.name === name)?.public ??
+    "";
 
   function request(mode: CallRequest["mode"], given: InvokeArguments): CallRequest {
     const built: CallRequest = {

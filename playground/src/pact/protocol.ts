@@ -1,7 +1,7 @@
 /** What the session worker answers, as `kda-pact-wasm` returns it. */
 
 import type { JsonSchema, SchemaValue } from "@barqjs/arc";
-import type { UnsignedCommand } from "@pact-toolbox/wasm";
+import type { SigningScheme, UnsignedCommand } from "@pact-toolbox/wasm";
 
 export interface Position {
   line: number;
@@ -97,8 +97,12 @@ export type DeployReport =
 export interface DevAccount {
   name: string;
   account: string;
+  /** The public key in hex, as a command's signer names it. */
   public: string;
   secret: string;
+  scheme?: SigningScheme;
+  /** The key as a keyset holds it: hex for Ed25519, `q` and hex for SLH-DSA. */
+  keysetKey?: string;
 }
 
 /** The in-browser network: its accounts, its chains, and the project whose local network it is. */
@@ -331,6 +335,7 @@ interface Methods {
   codegen: [[options?: { declaredOnly?: boolean; runtime?: "wasm" | "node" }], CodegenAnswer];
   plan: [[network: string], DeployReport];
   resetNetwork: [[], null];
+  setPostQuantum: [[on: boolean], null];
   exportChainState: [[], string | null | { error: string }];
   importChainState: [
     [stateJson: string],

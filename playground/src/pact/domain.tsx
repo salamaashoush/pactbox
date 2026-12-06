@@ -491,12 +491,19 @@ export function pactDomain(
         } catch {
           senderBalance = undefined;
         }
+        // A k: or q: sender with no key known is guarded by its own.
         const fundPubKey =
+          matched?.keysetKey ??
           matched?.public ??
-          (first.sender.startsWith("k:") ? first.sender.slice(2) : undefined);
-        if (fundPubKey && faucetFn() !== undefined) {
+          (/^[kq]:/.test(first.sender) ? "" : undefined);
+        if (fundPubKey !== undefined && faucetFn() !== undefined) {
           onFundSender = async () => {
-            await fundAny({ account: first.sender, keys: [fundPubKey], chain: chainNum, amount: FUND_AMOUNT });
+            await fundAny({
+              account: first.sender,
+              keys: fundPubKey === "" ? [] : [fundPubKey],
+              chain: chainNum,
+              amount: FUND_AMOUNT,
+            });
             const after = await readOn(
               chainNum,
               `(try "" (format "{}" [(coin.get-balance ${literal(first.sender)})]))`,
@@ -541,10 +548,10 @@ export function pactDomain(
 
   function syncSignerKeys(held: readonly HeldKey[], ext: ExternalWalletSession | null): void {
     const map: Record<string, string> = {};
-    for (const k of held) map[k.name] = k.public;
+    for (const k of held) map[k.name] = k.keysetKey;
     if (ext !== null) {
       for (const acc of ext.accounts) {
-        const pub = acc.publicKeys[0];
+        const pub = acc.keys?.[0]?.keysetKey ?? acc.publicKeys[0];
         if (pub) {
           const label = acc.label ?? acc.accountName;
           map[label] = pub;
@@ -727,6 +734,8 @@ export function pactDomain(
 
   /** The local network's mined blocks and deploy journal, kept with the project. */
   const CHAIN_STATE = "chain";
+  /** Whether the project's in-browser network has the post-quantum fork. */
+  const POST_QUANTUM = "post-quantum";
 
   /** Persists the local Chainweb devnet's state with the project in front. */
   function scheduleSaveChainState(immediate = false): void {
@@ -758,6 +767,10 @@ export function pactDomain(
     try {
       await session.call("setFiles", [filesOf(fs)]);
       if (myEpoch !== chainLoadEpoch) return;
+      const postQuantum = (await kept.get<boolean>(POST_QUANTUM)) === true;
+      if (myEpoch !== chainLoadEpoch) return;
+      await session.call("setPostQuantum", [postQuantum]);
+      if (untrack(target).kind === "local") setTarget({ kind: "local", postQuantum });
       await session.call("resetNetwork", []);
       if (myEpoch !== chainLoadEpoch) return;
       const saved = await kept.get<string>(CHAIN_STATE);
@@ -860,6 +873,7 @@ export function pactDomain(
     if (answer.shown.error) throw new Error(answer.shown.error);
     record(fromCall(callReq, answer));
     setLedger((n) => n + 1);
+    if (rt === undefined) scheduleSaveChainState();
   }
   /** The script Run starts from: the open `.repl` file, or the first one. */
   function entry(): string | undefined {
@@ -1355,7 +1369,7 @@ export function pactDomain(
       ]);
       const own = wallet.held
         .filter((k) => !next.accounts.some((a) => a.name === k.name))
-        .map((k) => ({ name: k.name, account: `k:${k.public}` }));
+        .map((k) => ({ name: k.name, account: k.account }));
       // A signer the playground picked is picked again, so the named
       // account a deploy plan funds takes over from a genesis sender.
       const picked = await signerOnChain(untrack(chosenSigner) ? untrack(account) : undefined, names, next.accounts, own);
@@ -1770,7 +1784,14 @@ export function pactDomain(
   }
 
   function selectTarget(next: Target, opts?: { syncDeploy?: boolean }): void {
+    const before = untrack(target);
     setTarget(next);
+    if (
+      next.kind === "local" &&
+      (before.kind !== "local" || (before.postQuantum === true) !== (next.postQuantum === true))
+    ) {
+      void switchPostQuantum(next.postQuantum === true);
+    }
     if (next.kind === "custom") {
       rememberCustomNode(next);
     }
@@ -2090,6 +2111,7 @@ export function pactDomain(
             account: a.accountName,
             public: a.publicKeys[0] ?? "",
             secret: "",
+            ...(a.keys?.[0] !== undefined ? { scheme: a.keys[0].scheme, keysetKey: a.keys[0].keysetKey } : {}),
           }))
         : [];
     const ownAccounts: DevAccount[] =
@@ -2097,9 +2119,11 @@ export function pactDomain(
         ? []
         : walletKeys().map((k) => ({
             name: k.name,
-            account: `k:${k.public}`,
+            account: k.account,
             public: k.public,
             secret: "",
+            scheme: k.scheme,
+            keysetKey: k.keysetKey,
           }));
     const devList = isDevTarget() ? accounts() : [];
     const seen = new Set<string>();
@@ -2198,9 +2222,8 @@ export function pactDomain(
       setLedger(untrack(ledger) + 1);
       return out;
     }
-    const pubKey =
-      req.keys[0] ??
-      (req.account.startsWith("k:") && req.account.length === 66 ? req.account.slice(2) : "");
+    // Without a key, a k: or q: account is guarded by its own.
+    const pubKey = req.keys[0] ?? "";
     const answer = await session.call("fund", [req.chain, req.account, pubKey, req.amount]);
     setLedger(untrack(ledger) + 1);
     if ("error" in answer) throw new Error(answer.error);
@@ -2351,6 +2374,27 @@ export function pactDomain(
       serveModule(at, dep, found.code);
       await serveDependencies(at, dep);
     }
+  }
+
+  /**
+   * Turns the in-browser network's post-quantum fork on or off: the network
+   * starts again from genesis with it, its saved chain state dropped.
+   */
+  async function switchPostQuantum(on: boolean): Promise<void> {
+    const kept = playground.projects.data(playground.project().key);
+    if (((await kept.get<boolean>(POST_QUANTUM)) === true) === on) return;
+    clearTimeout(chainSaveTimer);
+    await kept.set(POST_QUANTUM, on);
+    await kept.delete(CHAIN_STATE);
+    await session.call("setPostQuantum", [on]);
+    playground.log(
+      "network",
+      "info",
+      on
+        ? "The in-browser network starts again with post-quantum signatures: SLH-DSA keys and q: accounts."
+        : "The in-browser network starts again without post-quantum signatures.",
+    );
+    await startOver(fs.exists("pact.toml"));
   }
 
   /** Starts the in-browser network over, after asking. */
