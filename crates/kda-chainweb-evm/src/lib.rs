@@ -19,6 +19,8 @@ pub mod genesis;
 pub mod header;
 pub mod payload;
 pub mod provider;
+#[cfg(feature = "sim")]
+pub mod sim;
 pub mod spv;
 
 pub use alloy_primitives::{Address, B256, Bytes};
@@ -39,6 +41,8 @@ pub use header::{
 };
 pub use payload::{EvmPayload, ExecutionPayloadData, PayloadError};
 pub use provider::{EvmError, EvmProvider, EvmProviderConfig, EvmStore, ValidationPolicy};
+#[cfg(feature = "sim")]
+pub use sim::{SimBlock, SimEvmChain, SimState, SimTxRecord, kadena_precompiles};
 pub use spv::{
   CROSSCHAIN_INITIALIZED_TOPIC, CrosschainEvent, FAKE_PROOF_OBJECT, SpvEventError, XEventId, format_fake_event_proof,
   parse_crosschain_log, to_address32,

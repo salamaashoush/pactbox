@@ -15,6 +15,8 @@ workspace = true
 default = []
 # External Engine API HTTP + JWT client (host only).
 engine-client = ["dep:alloy-rpc-types-eth", "dep:ureq"]
+# Pure-Rust, wasm-capable in-memory EVM block executor and JSON-RPC subset (Decision D7).
+sim = ["dep:evm2", "alloy-consensus/k256", "alloy-primitives/k256"]
 
 [dependencies]
 alloy-consensus = { version = "2.5", default-features = false }
@@ -26,6 +28,7 @@ alloy-rpc-types-engine = { version = "2.5", default-features = false, features =
 alloy-rpc-types-eth = { version = "2.5", default-features = false, features = ["serde"], optional = true }
 alloy-serde = { version = "2.5", default-features = false }
 alloy-trie = { version = "0.9", default-features = false }
+evm2 = { git = "https://github.com/DaniPopes/evm2", rev = "66687c18b34d3bdbb899f5eb7605070615c03475", default-features = false, features = ["block", "sha3-keccak"], optional = true }
 kda-chainweb-header.workspace = true
 kda-chainweb-payload.workspace = true
 kda-chainweb-provider.workspace = true
@@ -38,6 +41,8 @@ tracing = "0.1"
 ureq = { version = "3", default-features = false, optional = true }
 
 [dev-dependencies]
+alloy-signer = { version = "2.5", default-features = false }
+alloy-signer-local = { version = "2.5", default-features = false }
 kda-chainweb-fixtures.workspace = true
 kda-chainweb-genesis.workspace = true
 kda-chainweb-pact.workspace = true
