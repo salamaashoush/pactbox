@@ -24,8 +24,9 @@ pub struct Overrides {
   #[arg(long)]
   pub print_config: bool,
 
-  /// The network: mainnet01, testnet04, testnet06, development or
-  /// recap-development.
+  /// The network: mainnet01, testnet04, testnet06, development,
+  /// recap-development, or the Chainweb Revolution branch's
+  /// evm-development or evm-testnet.
   #[arg(short = 'v', long = "chainweb-version")]
   pub chainweb_version: Option<String>,
   /// Where the node keeps its store.
