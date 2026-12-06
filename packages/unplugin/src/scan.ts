@@ -45,8 +45,11 @@ function encodings(raw: Buffer, hexText: Buffer): Needle["encoded"] {
 function needles(devSecrets: readonly string[]): { readonly hex: RegExp | null; readonly raw: readonly Needle[] } {
   const secrets = [...new Set(devSecrets.map((s) => s.trim().toLowerCase()))];
   for (const s of secrets) {
-    if (!/^[0-9a-f]{64}$/.test(s)) {
-      throw new Error(`[pact-toolbox] a development secret to scan for is not 64 hex digits (prefix ${s.slice(0, 8)}...)`);
+    // An Ed25519 seed is 32 bytes; an SLH-DSA secret key 64, 96 or 128.
+    if (!/^(?:[0-9a-f]{64}){1,4}$/.test(s)) {
+      throw new Error(
+        `[pact-toolbox] a development secret to scan for is not 64 hex digits, nor an SLH-DSA secret key's 128, 192 or 256 (prefix ${s.slice(0, 8)}...)`,
+      );
     }
   }
   return {
@@ -67,7 +70,7 @@ function leaked(file: string, prefix: string, form: string): Error {
 /**
  * Throws naming the first output holding any of `devSecrets` (the genesis
  * keys and a project's derived development keys) as hex text in any case,
- * as its 32 raw bytes, which is how a wasm module or native addon holds it,
+ * as its raw bytes, which is how a wasm module or native addon holds it,
  * or as either of those in base64 or base64url, which is how a bundler
  * inlines a small asset as a data URL.
  */

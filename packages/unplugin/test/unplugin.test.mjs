@@ -486,6 +486,12 @@ describe("@pact-toolbox/unplugin", () => {
       /not 64 hex digits/,
       "a malformed secret is an error, not a scan that matches nothing",
     );
+    const slhDsa = "ab".repeat(64);
+    assert.throws(
+      () => unplugin.scanOutputsForDevSecrets([{ file: "pq.js", content: `k="${slhDsa}"` }], [slhDsa]),
+      /leaked a development secret key \(prefix abababab\.\.\., as hex text\) in "pq\.js"/,
+      "an SLH-DSA development secret is scanned for too",
+    );
 
     const dir = mkdtempSync(join(tmpdir(), "pact-scan-"));
     try {

@@ -71,7 +71,10 @@ mod tests {
     .unwrap();
     assert!(get(&fmt, "text").as_string().is_some());
 
-    let keys = keygen().unwrap();
+    let keys = keygen(JsValue::UNDEFINED).unwrap();
     assert_eq!(get(&keys, "publicKey").as_string().unwrap().len(), 64);
+    let pq = keygen(JsValue::from_str("SLH-DSA-SHA2-128s")).unwrap();
+    assert_eq!(get(&pq, "secretKey").as_string().unwrap().len(), 128);
+    assert!(get(&pq, "account").as_string().unwrap().starts_with("q:"));
   }
 }
