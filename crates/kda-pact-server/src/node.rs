@@ -64,6 +64,27 @@ pub struct NodeIndex {
 }
 
 impl NodeConfig {
+  /// Default configuration for a Chainweb Revolution (`evm-development`)
+  /// simulator devnet: 98 chains (20 Pact + 5 EVM + 73 Minimal), genesis
+  /// enabled, on-demand mining.
+  #[must_use]
+  pub fn evm_development(port: u16) -> Self {
+    let version = ChainwebVersion::evm_development();
+    Self {
+      port,
+      graph: version.graph,
+      network_id: version.name,
+      genesis: true,
+      mining: MiningMode::OnDemand(MiningPolicy::devnet()),
+      miner: Miner::none(),
+      packages: Vec::new(),
+      indexer: None,
+      header_stream: true,
+      persist_dir: None,
+      post_quantum: false,
+    }
+  }
+
   /// The network the node runs: Chainweb's settings and limits, blocks
   /// created at the system clock's time.
   #[must_use]
@@ -77,9 +98,13 @@ impl NodeConfig {
         ..ExecSettings::chainweb()
       }
     };
-    let version = ChainwebVersion {
-      name: self.network_id.clone(),
-      ..ChainwebVersion::development_with(self.graph.clone())
+    let version = match self.network_id.as_str() {
+      "evm-development" => ChainwebVersion::evm_development(),
+      "evm-testnet" => ChainwebVersion::evm_testnet(),
+      _ => ChainwebVersion {
+        name: self.network_id.clone(),
+        ..ChainwebVersion::development_with(self.graph.clone())
+      },
     };
     NetworkConfig {
       version: if self.post_quantum {
@@ -160,4 +185,117 @@ pub(crate) fn index(
     routes = routes.merge(rest::router(reader, version, Arc::clone(log)));
   }
   Ok((routes, writer))
+}
+
+/// Mounts Ethereum JSON-RPC 2.0 endpoints for every EVM chain on a Revolution
+/// devnet (`POST /evm/{chain}` and `POST /chainweb/0.0/{version}/chain/{chain}/eth`).
+#[cfg(feature = "evm")]
+pub(crate) fn evm_router(
+  backend: Arc<kda_pact_network::NetworkBackend>,
+  version: ChainwebVersion,
+  blocks: Arc<Notify>,
+) -> axum::Router {
+  use axum::Router;
+  use axum::body::{Body, Bytes};
+  use axum::extract::{Path, State};
+  use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE,
+  };
+  use axum::http::{HeaderValue, StatusCode};
+  use axum::response::Response;
+  use axum::routing::post;
+  use kda_pact_network::ChainId;
+
+  #[derive(Clone)]
+  struct EvmState {
+    backend: Arc<kda_pact_network::NetworkBackend>,
+    version: ChainwebVersion,
+    blocks: Arc<Notify>,
+  }
+
+  fn with_cors(mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("POST, OPTIONS"));
+    headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type"));
+    resp
+  }
+
+  fn plain(status: StatusCode, msg: impl Into<String>) -> Response {
+    let mut resp = Response::new(Body::from(msg.into()));
+    *resp.status_mut() = status;
+    resp
+      .headers_mut()
+      .insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    with_cors(resp)
+  }
+
+  async fn preflight() -> Response {
+    let mut resp = Response::new(Body::empty());
+    *resp.status_mut() = StatusCode::NO_CONTENT;
+    with_cors(resp)
+  }
+
+  async fn dispatch(state: EvmState, chain_raw: String, body: Bytes) -> Response {
+    const MAX_EVM_BODY: usize = 4 * 1024 * 1024;
+    if body.len() > MAX_EVM_BODY {
+      return plain(StatusCode::PAYLOAD_TOO_LARGE, "JSON-RPC body exceeds 4 MiB");
+    }
+    let Ok(cid_num) = chain_raw.parse::<u32>() else {
+      return plain(StatusCode::BAD_REQUEST, format!("invalid chain id `{chain_raw}`"));
+    };
+    let cid = ChainId(cid_num);
+    if !matches!(
+      state.backend.provider(cid),
+      Some(kda_pact_network::ProviderKind::Evm { .. })
+    ) {
+      return plain(StatusCode::NOT_FOUND, format!("chain {cid} is not an EVM chain"));
+    }
+    let Ok(text) = String::from_utf8(body.to_vec()) else {
+      return plain(StatusCode::BAD_REQUEST, "JSON-RPC body must be valid UTF-8");
+    };
+    let backend = Arc::clone(&state.backend);
+    let blocks = Arc::clone(&state.blocks);
+    match tokio::task::spawn_blocking(move || backend.evm_rpc(cid, text)).await {
+      Ok(Ok(json)) => {
+        blocks.notify_waiters();
+        let mut resp = Response::new(Body::from(json));
+        *resp.status_mut() = StatusCode::OK;
+        resp
+          .headers_mut()
+          .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        with_cors(resp)
+      },
+      Ok(Err(e)) => plain(StatusCode::INTERNAL_SERVER_ERROR, e.0),
+      Err(e) => plain(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+  }
+
+  async fn handle_short(State(state): State<EvmState>, Path(chain): Path<String>, body: Bytes) -> Response {
+    dispatch(state, chain, body).await
+  }
+
+  async fn handle_chainweb(
+    State(state): State<EvmState>,
+    Path((ver, chain)): Path<(String, String)>,
+    body: Bytes,
+  ) -> Response {
+    if ver != state.version.name {
+      return plain(StatusCode::NOT_FOUND, format!("unknown version `{ver}`"));
+    }
+    dispatch(state, chain, body).await
+  }
+
+  let state = EvmState {
+    backend,
+    version,
+    blocks,
+  };
+  Router::new()
+    .route("/evm/{chain}", post(handle_short).options(preflight))
+    .route(
+      "/chainweb/0.0/{version}/chain/{chain}/eth",
+      post(handle_chainweb).options(preflight),
+    )
+    .with_state(state)
 }

@@ -226,7 +226,12 @@ impl Network {
         ));
       }
     }
-    let chains: Vec<ChainId> = self.chains().iter().map(crate::chain::Chain::id).collect();
+    let chains: Vec<ChainId> = self
+      .chains()
+      .iter()
+      .map(crate::chain::Chain::id)
+      .filter(|&cid| self.version().provider(cid) == Some(kda_chainweb_version::ProviderKind::Pact))
+      .collect();
     for cid in chains {
       let commands = transactions
         .iter()

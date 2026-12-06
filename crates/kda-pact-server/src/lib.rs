@@ -213,6 +213,14 @@ impl Server {
       log: Arc::clone(&log),
       blocks: Arc::clone(&blocks),
     });
+    #[cfg(feature = "evm")]
+    if version.is_revolution() {
+      router = router.merge(node::evm_router(
+        Arc::clone(&net_backend),
+        version.clone(),
+        Arc::clone(&blocks),
+      ));
+    }
     let mut instance_id = None;
     if let Some(events) = dev_events {
       let nanos = std::time::SystemTime::now()
@@ -225,8 +233,8 @@ impl Server {
       };
       let info = DevNodeInfo {
         instance_id: id.clone(),
-        network_id: config.network_id.clone(),
-        chains: config.graph.chains().map(|c| c.0).collect(),
+        network_id: version.name.clone(),
+        chains: version.graph.chains().map(|c| c.0).collect(),
         mining: mining.to_owned(),
         indexer: index.is_some(),
       };

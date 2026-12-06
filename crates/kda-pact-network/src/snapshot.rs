@@ -11,7 +11,12 @@ use std::fmt;
 use std::time::Duration;
 
 use kda_chainweb_mempool::Mempool;
+use kda_chainweb_payload::{MinimalPayload, PayloadHash};
+use kda_chainweb_version::ChainId;
 use kda_pact_db::TxId;
+
+#[cfg(feature = "evm")]
+use kda_chainweb_evm::SimEvmChain;
 
 use crate::chain::ChainDelta;
 
@@ -30,6 +35,9 @@ impl fmt::Display for SnapshotId {
 #[derive(Clone, Debug)]
 pub(crate) struct NetworkDelta {
   pub(crate) chains: Vec<ChainDelta>,
+  pub(crate) end_minimal: BTreeMap<ChainId, BTreeMap<PayloadHash, MinimalPayload>>,
+  #[cfg(feature = "evm")]
+  pub(crate) end_evm: BTreeMap<ChainId, SimEvmChain>,
   pub(crate) end_clock_offset_micros: i64,
   pub(crate) end_simulated: Duration,
   pub(crate) end_nonces: u64,
@@ -43,6 +51,9 @@ pub(crate) struct SnapshotNode {
   pub(crate) open_tx_ids: Vec<TxId>,
   pub(crate) coinbases: Vec<Option<Vec<u8>>>,
   pub(crate) mempools: Vec<Mempool>,
+  pub(crate) minimal: BTreeMap<ChainId, BTreeMap<PayloadHash, MinimalPayload>>,
+  #[cfg(feature = "evm")]
+  pub(crate) evm: BTreeMap<ChainId, SimEvmChain>,
   pub(crate) clock_offset_micros: i64,
   pub(crate) simulated: Duration,
   pub(crate) nonces: u64,

@@ -10,15 +10,18 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+#[cfg(feature = "evm")]
+use kda_chainweb_evm::{Address as EvmAddress, SimEvmChain, SpvEventError, XEventId};
+use kda_chainweb_genesis::genesis_payload_hash;
 use kda_chainweb_header::{BlockHash, BlockHeader, ValidationError, child_fields, genesis_fields};
 use kda_chainweb_mempool::{Config, InsertError, Limits, Rejected, Transaction, Unreadable, badlisted_result};
 use kda_chainweb_pact::{
   ExecSettings, GasPurchaseFailure, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner, MiningPolicy,
-  MiningSchedule, MiningStep, PactState, Submitted, block_reward,
+  MiningSchedule, MiningStep, PactState, Submitted, block_reward, miner_reward,
 };
-use kda_chainweb_payload::{BlockOutputs, BlockPayload, PayloadHash};
+use kda_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload, PayloadHash};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
-use kda_chainweb_version::{ChainId, ChainwebVersion};
+use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 use kda_pact_api::{Command, CommandResult, LocalOptions, PactRpc, Payload};
 use kda_pact_crypto::{PactHash, blake2b_256};
 use kda_pact_db::{MemoryDb, PactDb, WriteSemantics};
@@ -86,7 +89,16 @@ pub struct NetworkConfig {
   /// wall-clock blocks, in the first block after the round that brings the
   /// heads to the present.
   pub packages: Vec<LocalPackage>,
+  /// Beneficiary / reward-withdrawal address for simulated EVM chains.
+  #[cfg(feature = "evm")]
+  pub evm_miner: EvmAddress,
 }
+
+#[cfg(feature = "evm")]
+const DEFAULT_EVM_MINER: EvmAddress = EvmAddress::new([
+  0xd4, 0x2d, 0x71, 0xcd, 0xc2, 0xa0, 0xa7, 0x8f, 0xe7, 0xfb, 0xe7, 0x23, 0x6c, 0x19, 0x92, 0x5f, 0x62, 0xc4, 0x42,
+  0xba,
+]);
 
 impl NetworkConfig {
   /// Chainweb's `development` network over twenty chains, its genesis,
@@ -105,6 +117,18 @@ impl NetworkConfig {
       miner: Miner::none(),
       limits: Limits::default(),
       packages: Vec::new(),
+      #[cfg(feature = "evm")]
+      evm_miner: DEFAULT_EVM_MINER,
+    }
+  }
+
+  /// Chainweb Revolution's 98-chain `evm-development` network (20 Pact chains,
+  /// 5 EVM chains, 73 Minimal chains), in memory.
+  #[must_use]
+  pub fn evm_development() -> Self {
+    Self {
+      version: ChainwebVersion::evm_development(),
+      ..Self::development()
     }
   }
 }
@@ -149,6 +173,8 @@ pub enum NetworkError {
     requested: i64,
     head: i64,
   },
+  /// A non-Pact payload provider (Minimal or EVM) failed.
+  Provider(ChainId, String),
 }
 
 impl fmt::Display for NetworkError {
@@ -172,6 +198,7 @@ impl fmt::Display for NetworkError {
       Self::TimeBeforeHead { requested, head } => {
         write!(f, "cannot set time ({requested}) before the latest block ({head})")
       },
+      Self::Provider(c, e) => write!(f, "chain {c}: {e}"),
     }
   }
 }
@@ -195,6 +222,9 @@ pub struct NetworkSnapshot {
   pub(crate) limits: Limits,
   pub(crate) spv_proof_window: Option<u64>,
   pub(crate) chains: Vec<ChainSnapshot>,
+  pub(crate) minimal: BTreeMap<ChainId, BTreeMap<PayloadHash, MinimalPayload>>,
+  #[cfg(feature = "evm")]
+  pub(crate) evm: BTreeMap<ChainId, SimEvmChain>,
   pub(crate) simulated: Duration,
   pub(crate) nonces: u64,
   pub(crate) clock_offset_micros: i64,
@@ -222,6 +252,9 @@ impl NetworkSnapshot {
       limits: self.limits.clone(),
       spv_proof_window: self.spv_proof_window,
       chains,
+      minimal: self.minimal.clone(),
+      #[cfg(feature = "evm")]
+      evm: self.evm.clone(),
       nonces: self.nonces,
       clock_offset_micros: self.clock_offset_micros,
       snapshots: SnapshotStore::default(),
@@ -399,6 +432,79 @@ fn try_resume_sqlite_chains(
   Ok(Some(chains))
 }
 
+struct BuiltChains {
+  chains: Vec<Chain>,
+  minimal: BTreeMap<ChainId, BTreeMap<PayloadHash, MinimalPayload>>,
+  #[cfg(feature = "evm")]
+  evm: BTreeMap<ChainId, SimEvmChain>,
+  resumed: bool,
+}
+
+impl BuiltChains {
+  fn push_non_pact(
+    &mut self,
+    version: &ChainwebVersion,
+    cid: ChainId,
+    kind: ProviderKind,
+    spv_proof_window: Option<u64>,
+    mempool: Config,
+    #[cfg(feature = "evm")] evm_miner: EvmAddress,
+  ) -> Result<(), NetworkError> {
+    let db = MemoryDb::new(WriteSemantics::Merge, Locations::Line).with_history();
+    let mut c = Chain::new(
+      cid,
+      PactState::new(Box::new(db)),
+      version.clone(),
+      spv_proof_window,
+      mempool,
+    );
+    let pin = match kind {
+      ProviderKind::Minimal => {
+        let gen_payload = MinimalPayload::genesis(version.code, cid, 0);
+        let pin = genesis_payload_hash(version, cid).unwrap_or_else(|| gen_payload.hash());
+        self
+          .minimal
+          .entry(cid)
+          .or_default()
+          .insert(gen_payload.hash(), gen_payload);
+        pin
+      },
+      ProviderKind::Evm { .. } => {
+        #[cfg(feature = "evm")]
+        {
+          let sim = SimEvmChain::new(version.clone(), cid, evm_miner).map_err(|e| NetworkError::Provider(cid, e))?;
+          let pin = sim.head().payload_hash;
+          self.evm.insert(cid, sim);
+          pin
+        }
+        #[cfg(not(feature = "evm"))]
+        {
+          genesis_payload_hash(version, cid).unwrap_or(PayloadHash([0; 32]))
+        }
+      },
+      ProviderKind::Pact => unreachable!("only called for non-Pact providers"),
+    };
+    let fields = genesis_fields(version, cid, pin).ok_or(NetworkError::UnknownChain(cid))?;
+    c.seal_provider(fields);
+    self.chains.push(c);
+    Ok(())
+  }
+}
+
+fn seed_packages(cid: ChainId, chain: &mut Chain, packages: &[LocalPackage]) -> Result<(), NetworkError> {
+  for name in packages.iter().flat_map(|p| &p.root_keysets) {
+    chain
+      .seed_keyset(name, operator_keyset())
+      .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
+  }
+  for account in packages.iter().flat_map(|p| &p.accounts) {
+    chain
+      .seed_account(account)
+      .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
+  }
+  Ok(())
+}
+
 fn build_chains(
   version: &ChainwebVersion,
   backend: &Backend,
@@ -406,29 +512,54 @@ fn build_chains(
   spv_proof_window: Option<u64>,
   limits: &Limits,
   packages: &[LocalPackage],
-) -> Result<(Vec<Chain>, bool), NetworkError> {
+  #[cfg(feature = "evm")] evm_miner: EvmAddress,
+) -> Result<BuiltChains, NetworkError> {
   let graph = version.graph.clone();
   #[cfg(feature = "sqlite")]
-  if let Backend::Sqlite(dir) = backend
+  if !version.is_revolution()
+    && let Backend::Sqlite(dir) = backend
     && let Some(chains) = try_resume_sqlite_chains(version, dir, spv_proof_window, limits)?
   {
-    return Ok((chains, true));
+    return Ok(BuiltChains {
+      chains,
+      minimal: BTreeMap::new(),
+      #[cfg(feature = "evm")]
+      evm: BTreeMap::new(),
+      resumed: true,
+    });
   }
-  let use_mem_templates = genesis && matches!(backend, Backend::Memory);
-  let mem_templates = if use_mem_templates {
-    Some(genesis_templates(version)?)
-  } else {
-    None
-  };
-
-  let transactions = if genesis && !use_mem_templates {
+  let has_pact = graph
+    .chains()
+    .any(|cid| version.provider(cid) == Some(ProviderKind::Pact));
+  let use_mem_templates = has_pact && genesis && matches!(backend, Backend::Memory);
+  let mem_templates = use_mem_templates.then(|| genesis_templates(version)).transpose()?;
+  let transactions = if has_pact && genesis && !use_mem_templates {
     genesis::development().map_err(|e| NetworkError::GenesisRequest(e.to_string()))?
   } else {
     &[]
   };
-  let mut chains = Vec::with_capacity(graph.order());
+  let mut built = BuiltChains {
+    chains: Vec::with_capacity(graph.order()),
+    minimal: BTreeMap::new(),
+    #[cfg(feature = "evm")]
+    evm: BTreeMap::new(),
+    resumed: false,
+  };
+
   for cid in graph.chains() {
     let mempool = Config::new(cid, version.name.clone(), limits.clone());
+    if let Some(kind @ (ProviderKind::Minimal | ProviderKind::Evm { .. })) = version.provider(cid) {
+      built.push_non_pact(
+        version,
+        cid,
+        kind,
+        spv_proof_window,
+        mempool,
+        #[cfg(feature = "evm")]
+        evm_miner,
+      )?;
+      continue;
+    }
     let fields = genesis_fields(version, cid, PayloadHash([0; 32])).ok_or(NetworkError::UnknownChain(cid))?;
     #[cfg(feature = "sqlite")]
     let mut sqlite_journal: Option<std::path::PathBuf> = None;
@@ -472,24 +603,15 @@ fn build_chains(
       }
       c
     };
-    for name in packages.iter().flat_map(|p| &p.root_keysets) {
-      chain
-        .seed_keyset(name, operator_keyset())
-        .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
-    }
-    for account in packages.iter().flat_map(|p| &p.accounts) {
-      chain
-        .seed_account(account)
-        .map_err(|e| NetworkError::Database(cid, format!("{e:?}")))?;
-    }
+    seed_packages(cid, &mut chain, packages)?;
     #[cfg(feature = "sqlite")]
     if let Some(journal_path) = sqlite_journal {
       chain.set_journal(journal_path);
     }
     chain.seal_genesis(fields);
-    chains.push(chain);
+    built.chains.push(chain);
   }
-  Ok((chains, false))
+  Ok(built)
 }
 
 pub struct Network {
@@ -504,6 +626,9 @@ pub struct Network {
   limits: Limits,
   spv_proof_window: Option<u64>,
   chains: Vec<Chain>,
+  minimal: BTreeMap<ChainId, BTreeMap<PayloadHash, MinimalPayload>>,
+  #[cfg(feature = "evm")]
+  evm: BTreeMap<ChainId, SimEvmChain>,
   nonces: u64,
   /// Offset added to the wall clock for time-traveling tests (`advance_time` / `set_time`).
   clock_offset_micros: i64,
@@ -538,6 +663,8 @@ impl Network {
       miner,
       limits,
       packages,
+      #[cfg(feature = "evm")]
+      evm_miner,
     } = config;
     if let Some(key) = cache_key
       && let Some(snap) = network_cache()
@@ -551,7 +678,17 @@ impl Network {
       return Ok(network);
     }
 
-    let (chains, resumed) = build_chains(&version, &backend, genesis, spv_proof_window, &limits, &packages)?;
+    let built = build_chains(
+      &version,
+      &backend,
+      genesis,
+      spv_proof_window,
+      &limits,
+      &packages,
+      #[cfg(feature = "evm")]
+      evm_miner,
+    )?;
+    let resumed = built.resumed;
     let mut network = Self {
       version,
       settings,
@@ -561,16 +698,21 @@ impl Network {
       miner,
       limits,
       spv_proof_window,
-      chains,
+      chains: built.chains,
+      minimal: built.minimal,
+      #[cfg(feature = "evm")]
+      evm: built.evm,
       nonces: 0,
       clock_offset_micros: 0,
       snapshots: SnapshotStore::default(),
     };
     let reward = network.reward();
     for chain in &mut network.chains {
-      chain
-        .open_block(&network.settings, &network.miner, &reward)
-        .map_err(|e| NetworkError::Coinbase(chain.id(), e))?;
+      if network.version.provider(chain.id()) == Some(ProviderKind::Pact) {
+        chain
+          .open_block(&network.settings, &network.miner, &reward)
+          .map_err(|e| NetworkError::Coinbase(chain.id(), e))?;
+      }
     }
     if !resumed {
       if network.block_time == BlockTime::WallClock {
@@ -605,6 +747,9 @@ impl Network {
       limits: self.limits.clone(),
       spv_proof_window: self.spv_proof_window,
       chains,
+      minimal: self.minimal.clone(),
+      #[cfg(feature = "evm")]
+      evm: self.evm.clone(),
       simulated: self.simulated,
       nonces: self.nonces,
       clock_offset_micros: self.clock_offset_micros,
@@ -633,6 +778,9 @@ impl Network {
     for (chain, snap) in self.chains.iter_mut().zip(&snapshot.chains) {
       chain.restore(snap);
     }
+    self.minimal.clone_from(&snapshot.minimal);
+    #[cfg(feature = "evm")]
+    self.evm.clone_from(&snapshot.evm);
     self.simulated = snapshot.simulated;
     self.nonces = snapshot.nonces;
     self.clock_offset_micros = snapshot.clock_offset_micros;
@@ -664,6 +812,9 @@ impl Network {
       open_tx_ids,
       coinbases,
       mempools,
+      minimal: self.minimal.clone(),
+      #[cfg(feature = "evm")]
+      evm: self.evm.clone(),
       clock_offset_micros: self.clock_offset_micros,
       simulated: self.simulated,
       nonces: self.nonces,
@@ -740,11 +891,17 @@ impl Network {
       };
       chain_deltas.push(delta);
     }
+    let end_minimal = std::mem::replace(&mut self.minimal, node.minimal);
+    #[cfg(feature = "evm")]
+    let end_evm = std::mem::replace(&mut self.evm, node.evm);
     let end_clock_offset_micros = std::mem::replace(&mut self.clock_offset_micros, node.clock_offset_micros);
     let end_simulated = std::mem::replace(&mut self.simulated, node.simulated);
     let end_nonces = std::mem::replace(&mut self.nonces, node.nonces);
     Ok(NetworkDelta {
       chains: chain_deltas,
+      end_minimal,
+      #[cfg(feature = "evm")]
+      end_evm,
       end_clock_offset_micros,
       end_simulated,
       end_nonces,
@@ -760,6 +917,9 @@ impl Network {
         return Err(NetworkError::SnapshotsRequireMemory);
       }
     }
+    self.minimal.clone_from(&delta.end_minimal);
+    #[cfg(feature = "evm")]
+    self.evm.clone_from(&delta.end_evm);
     self.clock_offset_micros = delta.end_clock_offset_micros;
     self.simulated = delta.end_simulated;
     self.nonces = delta.end_nonces;
@@ -1148,6 +1308,75 @@ impl Network {
     self.mine_at(None)
   }
 
+  /// A stored Minimal payload for `cid`, if `cid` is a Minimal chain and holds `hash`.
+  #[must_use]
+  pub fn minimal_payload(&self, cid: ChainId, hash: &PayloadHash) -> Option<&MinimalPayload> {
+    self.minimal.get(&cid)?.get(hash)
+  }
+
+  #[cfg(feature = "rest")]
+  pub(crate) fn minimal_payloads(&self) -> &BTreeMap<ChainId, BTreeMap<PayloadHash, MinimalPayload>> {
+    &self.minimal
+  }
+
+  /// Simulated EVM chain state for `cid`, if `cid` is an EVM chain.
+  #[cfg(feature = "evm")]
+  #[must_use]
+  pub fn evm_chain(&self, cid: ChainId) -> Option<&SimEvmChain> {
+    self.evm.get(&cid)
+  }
+
+  /// Mutable simulated EVM chain state for `cid`, if `cid` is an EVM chain.
+  #[cfg(feature = "evm")]
+  #[must_use]
+  pub fn evm_chain_mut(&mut self, cid: ChainId) -> Option<&mut SimEvmChain> {
+    self.evm.get_mut(&cid)
+  }
+
+  #[cfg(all(feature = "evm", feature = "rest"))]
+  pub(crate) fn evm_chains(&self) -> &BTreeMap<ChainId, SimEvmChain> {
+    &self.evm
+  }
+
+  /// Dispatches an Ethereum JSON-RPC 2.0 request against EVM chain `cid`.
+  /// Under `Mining::OnDemand`, newly queued transactions trigger block
+  /// production automatically so dApps see immediate receipts.
+  ///
+  /// # Errors
+  ///
+  /// Unknown or non-EVM chain, or on-demand mining failing.
+  #[cfg(feature = "evm")]
+  pub fn evm_rpc(&mut self, cid: ChainId, request_json: &str) -> Result<String, NetworkError> {
+    let (response, pending) = {
+      let sim = self
+        .evm
+        .get_mut(&cid)
+        .ok_or_else(|| NetworkError::Provider(cid, "not an EVM chain".to_owned()))?;
+      let resp = sim.rpc(request_json);
+      (resp, sim.pending_count())
+    };
+    if pending > 0 && self.schedule.is_some() {
+      self.inserted(cid);
+      self.produce()?;
+    }
+    Ok(response)
+  }
+
+  /// Generates Chainweb's `FakeEventProof` JSON for an EVM `CrosschainInitialized`
+  /// log on `source` targeting `target`.
+  ///
+  /// # Errors
+  ///
+  /// Non-EVM chain, missing block/tx/log, or invalid event signature.
+  #[cfg(feature = "evm")]
+  pub fn evm_event_proof(&self, source: ChainId, target: ChainId, event: XEventId) -> Result<String, SpvEventError> {
+    let sim = self
+      .evm
+      .get(&source)
+      .ok_or_else(|| SpvEventError::Engine(format!("chain {source} is not an EVM chain")))?;
+    sim.event_proof(target, event)
+  }
+
   fn mine_at(&mut self, explicit_time: Option<i64>) -> Result<(), NetworkError> {
     let heads: Vec<BlockHeader> = self.chains.iter().map(|c| c.head().header.clone()).collect();
     let now = explicit_time.or_else(|| match self.block_time {
@@ -1155,42 +1384,88 @@ impl Network {
       BlockTime::Interval(_) => None,
     });
     let miner_data = self.miner.to_json().into_bytes();
+    let order = self.version.graph.order();
     let mut sealed = Vec::with_capacity(self.chains.len());
     for chain in &self.chains {
+      let cid = chain.id();
       let adjacents: Vec<&BlockHeader> = self
         .version
         .graph
-        .adjacent(chain.id())
+        .adjacent(cid)
         .iter()
         .map(|a| &heads[a.index()])
         .collect();
       let parent = &chain.head().header;
+      let next_height = parent.height() + 1;
       let time = match (self.block_time, now) {
         (_, Some(t)) => t.max(parent.creation_time().saturating_add(1)),
         (BlockTime::Interval(i), None) => parent.creation_time().saturating_add(i),
         (BlockTime::WallClock, None) => parent.creation_time().saturating_add(1),
       };
-      let block = chain.build(miner_data.clone());
+      let (hash, block) = match self.version.provider(cid) {
+        Some(ProviderKind::Minimal) => {
+          let payload = MinimalPayload {
+            version: self.version.code,
+            chain: cid,
+            height: next_height,
+            reward: miner_reward(next_height, order).0,
+            redeem_chain: ChainId(0),
+            redeem_account: Vec::new(),
+          };
+          let hash = payload.hash();
+          self.minimal.entry(cid).or_default().insert(hash, payload);
+          (hash, None)
+        },
+        Some(ProviderKind::Evm { .. }) => {
+          #[cfg(feature = "evm")]
+          let hash = {
+            let sim = self
+              .evm
+              .get_mut(&cid)
+              .ok_or_else(|| NetworkError::Provider(cid, "missing EVM state".to_owned()))?;
+            sim
+              .seal_block(
+                parent.hash(),
+                parent.creation_time(),
+                miner_reward(next_height, order).0,
+              )
+              .map_err(|e| NetworkError::Provider(cid, e))?
+              .payload_hash
+          };
+          #[cfg(not(feature = "evm"))]
+          let hash = PayloadHash([0; 32]);
+          (hash, None)
+        },
+        Some(ProviderKind::Pact) | None => {
+          let block = chain.build(miner_data.clone());
+          (block.payload.hash, Some(block))
+        },
+      };
       let fields = child_fields(
         &self.version,
         parent,
         &adjacents,
-        block.payload.hash,
+        hash,
         time,
         0,
         self.version.fork_number,
       )
-      .map_err(|e| NetworkError::Header(chain.id(), e))?;
+      .map_err(|e| NetworkError::Header(cid, e))?;
       sealed.push((fields, block));
     }
     for (chain, (fields, block)) in self.chains.iter_mut().zip(sealed) {
-      chain.seal(fields, block);
+      match block {
+        Some(b) => chain.seal(fields, b),
+        None => chain.seal_provider(fields),
+      }
     }
     let reward = self.reward();
     for chain in &mut self.chains {
-      // A coinbase that worked for the first block works for every one;
-      // were it to fail, the block would pay none.
-      let _ = chain.open_block(&self.settings, &self.miner, &reward);
+      if self.version.provider(chain.id()) == Some(ProviderKind::Pact) {
+        // A coinbase that worked for the first block works for every one;
+        // were it to fail, the block would pay none.
+        let _ = chain.open_block(&self.settings, &self.miner, &reward);
+      }
     }
     let now = self.clock();
     if let Some(s) = &mut self.schedule {

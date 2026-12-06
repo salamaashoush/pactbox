@@ -110,6 +110,12 @@ pub(crate) struct StartArgs {
   #[arg(long)]
   post_quantum: bool,
 
+  /// Start a Chainweb Revolution (`evm-development`) devnet: 20 Pact chains,
+  /// 5 pure-Rust EVM chains (20..24) with Ethereum JSON-RPC at `/evm/<chain>`,
+  /// and 73 Minimal chains.
+  #[arg(long)]
+  evm: bool,
+
   #[command(flatten)]
   services: ServiceFlags,
 
@@ -388,14 +394,16 @@ impl DevnetConfig {
   }
 
   fn to_start_args(&self, fresh: bool) -> StartArgs {
+    let evm = self.network_id == "evm-development";
     StartArgs {
       name: self.name.clone(),
       network: self.manifest_network.clone(),
-      chains: ChainGraph::parse(&self.chains.to_string()),
+      chains: (!evm).then(|| ChainGraph::parse(&self.chains.to_string())).flatten(),
       network_id: Some(self.network_id.clone()),
       port: Some(self.port),
       mining: parse_mining(&self.mining).ok(),
       post_quantum: self.forks == Forks::PostQuantum,
+      evm,
       services: ServiceFlags {
         indexer: self.indexer,
         no_indexer: !self.indexer,
@@ -596,18 +604,18 @@ fn plan_start(args: &StartArgs, dir: &Path) -> Result<PlannedStart, String> {
   if let Some(id) = &args.network_id {
     network_id.clone_from(id);
   }
-  if let Some(p) = args.port {
-    port = p;
+  if args.evm || network_id == "evm-development" {
+    "evm-development".clone_into(&mut network_id);
+    graph = kda_chainweb_version::ChainwebVersion::evm_development().graph;
+    if args.services.indexer() == Some(true) {
+      return Err("`--indexer` is not supported with `--evm` (`evm-development`) yet".to_owned());
+    }
+    indexer_on = false;
   }
-  if let Some(m) = args.mining {
-    mining = m;
-  }
-  if args.services.no_prelude {
-    prelude = false;
-  }
-  if let Some(on) = args.services.indexer() {
-    indexer_on = on;
-  }
+  port = args.port.unwrap_or(port);
+  mining = args.mining.unwrap_or(mining);
+  prelude &= !args.services.no_prelude;
+  indexer_on = args.services.indexer().unwrap_or(indexer_on);
 
   if args.network.is_none() && genesis && prelude {
     packages = kda_pact_network::prelude();
@@ -747,6 +755,45 @@ fn start(args: &StartArgs, style: Style) -> Result<(), String> {
   result.map_err(|e| e.to_string())
 }
 
+fn append_daemon_args(cmd: &mut Command, args: &StartArgs, project_root: Option<&Path>) {
+  cmd.args(["devnet", "start", "--daemon", "--name", &args.name]);
+  if let Some(net) = &args.network {
+    cmd.args(["--network", net]);
+  }
+  if let Some(root) = project_root {
+    cmd.args(["--project-root", &root.to_string_lossy()]);
+  }
+  if let Some(g) = &args.chains {
+    cmd.args(["--chains", &g.order().to_string()]);
+  }
+  if let Some(id) = &args.network_id {
+    cmd.args(["--network-id", id]);
+  }
+  if let Some(p) = args.port {
+    cmd.args(["--port", &p.to_string()]);
+  }
+  if let Some(m) = args.mining {
+    let s = match m {
+      MiningMode::OnDemand(_) => "on-demand",
+      MiningMode::Manual => "manual",
+    };
+    cmd.args(["--mining", s]);
+  }
+  for (on, flag) in [
+    (args.post_quantum, "--post-quantum"),
+    (args.evm, "--evm"),
+    (args.services.indexer, "--indexer"),
+    (args.services.no_indexer, "--no-indexer"),
+    (args.services.no_prelude, "--no-prelude"),
+    (args.storage.persist, "--persist"),
+    (args.storage.fresh, "--fresh"),
+  ] {
+    if on {
+      cmd.arg(flag);
+    }
+  }
+}
+
 fn spawn_detached(args: &StartArgs, dir: &Path, style: Style) -> Result<(), String> {
   // Pure validation (no disk side effects) so bad flags/manifests fail immediately.
   let plan = plan_start(args, dir)?;
@@ -763,47 +810,7 @@ fn spawn_detached(args: &StartArgs, dir: &Path, style: Style) -> Result<(), Stri
     .map_err(|e| format!("{}: {e}", log_path.display()))?;
 
   let mut cmd = Command::new(exe);
-  cmd.args(["devnet", "start", "--daemon", "--name", &args.name]);
-  if let Some(net) = &args.network {
-    cmd.args(["--network", net]);
-  }
-  if let Some(root) = &plan.saved_config.project_root {
-    cmd.args(["--project-root", &root.to_string_lossy()]);
-  }
-  if let Some(g) = &args.chains {
-    cmd.args(["--chains", &g.order().to_string()]);
-  }
-  if let Some(id) = &args.network_id {
-    cmd.args(["--network-id", id]);
-  }
-  if args.post_quantum {
-    cmd.arg("--post-quantum");
-  }
-  if let Some(p) = args.port {
-    cmd.args(["--port", &p.to_string()]);
-  }
-  if let Some(m) = args.mining {
-    let s = match m {
-      MiningMode::OnDemand(_) => "on-demand",
-      MiningMode::Manual => "manual",
-    };
-    cmd.args(["--mining", s]);
-  }
-  if args.services.indexer {
-    cmd.arg("--indexer");
-  }
-  if args.services.no_indexer {
-    cmd.arg("--no-indexer");
-  }
-  if args.services.no_prelude {
-    cmd.arg("--no-prelude");
-  }
-  if args.storage.persist {
-    cmd.arg("--persist");
-  }
-  if args.storage.fresh {
-    cmd.arg("--fresh");
-  }
+  append_daemon_args(&mut cmd, args, plan.saved_config.project_root.as_deref());
   cmd
     .stdin(Stdio::null())
     .stdout(Stdio::null())
@@ -884,6 +891,17 @@ fn format_banner(
     "  Pact API  {}/chainweb/0.0/{}/chain/0/pact/api/v1",
     runtime.endpoint, cfg.network_id
   );
+  if cfg.network_id == "evm-development" {
+    let _ = writeln!(
+      out,
+      "  EVM RPC   {}/evm/20 .. /evm/24  (chainId 1789..1793)",
+      runtime.endpoint
+    );
+    let _ = writeln!(
+      out,
+      "  EVM Acct  0x8849BAbdDcfC1327Ad199877861B577cEBd8A7b6 (1,000,000 KDA)"
+    );
+  }
   if let Some(gql) = &runtime.graphql {
     let _ = writeln!(out, "  Indexer   {gql}  (REST: {}/stats)", runtime.endpoint);
   }
@@ -1017,6 +1035,7 @@ fn restart(args: &InstanceArg, style: Style) -> Result<(), String> {
       port: None,
       mining: None,
       post_quantum: false,
+      evm: false,
       services: ServiceFlags::default(),
       storage: StorageFlags::default(),
       process: ProcessFlags {
@@ -1377,6 +1396,7 @@ fn reset(args: &ResetArgs, style: Style) -> Result<(), String> {
         port: None,
         mining: None,
         post_quantum: false,
+        evm: false,
         services: ServiceFlags::default(),
         storage: StorageFlags {
           persist: false,

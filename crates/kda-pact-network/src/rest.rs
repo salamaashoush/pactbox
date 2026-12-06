@@ -6,17 +6,22 @@
 //! `/cut`, `/header`, `/payload`, `/poll` and `/locate` to execute
 //! concurrently across all CPU cores without blocking the writer thread.
 
+use std::collections::BTreeMap;
 use std::ops::{Bound, RangeBounds};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+#[cfg(feature = "evm")]
+use kda_chainweb_evm::{EvmPayload, SimEvmChain, SpvEventError, XEventId};
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_pact::{ExecSettings, LocalCommand, LocalRefusal, LocalResult, Miner};
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
+#[cfg(feature = "evm")]
+use kda_chainweb_rest::EventProofError;
 use kda_chainweb_rest::{Backend, Internal, Refused, SpvFailure};
 use kda_chainweb_spv::OutputProof;
-use kda_chainweb_version::{ChainId, ChainwebVersion};
+use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
@@ -33,6 +38,9 @@ struct ReadView {
   block_gas_limit: u64,
   spv_window: Option<u64>,
   chains: Vec<ChainSnapshot>,
+  minimal: BTreeMap<ChainId, BTreeMap<PayloadHash, MinimalPayload>>,
+  #[cfg(feature = "evm")]
+  evm: BTreeMap<ChainId, SimEvmChain>,
 }
 
 impl ReadView {
@@ -45,6 +53,9 @@ impl ReadView {
       block_gas_limit: net.block_gas_limit(),
       spv_window: net.spv_proof_window(),
       chains,
+      minimal: net.minimal_payloads().clone(),
+      #[cfg(feature = "evm")]
+      evm: net.evm_chains().clone(),
     }))
   }
 
@@ -246,6 +257,16 @@ impl NetworkBackend {
       .call(|net| net.snapshot())
       .map_err(|e| NetworkError::Database(ChainId(0), e.0))
   }
+
+  /// Dispatches an Ethereum JSON-RPC 2.0 request against EVM chain `chain`.
+  ///
+  /// # Errors
+  ///
+  /// Unknown/non-EVM chain, mining failure, or the network thread stopped.
+  #[cfg(feature = "evm")]
+  pub fn evm_rpc(&self, chain: ChainId, request_json: String) -> Result<String, Internal> {
+    self.mutate(move |net| net.evm_rpc(chain, &request_json).map_err(|e| Internal(e.to_string())))?
+  }
 }
 
 impl Drop for NetworkBackend {
@@ -264,6 +285,21 @@ impl Drop for NetworkBackend {
 impl Backend for NetworkBackend {
   fn version(&self) -> &ChainwebVersion {
     &self.version
+  }
+
+  fn provider(&self, chain: ChainId) -> Option<ProviderKind> {
+    if !self.version.is_revolution() {
+      return Some(ProviderKind::Pact);
+    }
+    match self.version.provider(chain) {
+      Some(ProviderKind::Pact) => Some(ProviderKind::Pact),
+      Some(ProviderKind::Minimal) => Some(ProviderKind::Minimal),
+      #[cfg(feature = "evm")]
+      Some(ProviderKind::Evm { chain_id }) => Some(ProviderKind::Evm { chain_id }),
+      #[cfg(not(feature = "evm"))]
+      Some(ProviderKind::Evm { .. }) => None,
+      None => None,
+    }
   }
 
   fn header_stream(&self) -> bool {
@@ -362,6 +398,150 @@ impl Backend for NetworkBackend {
           payload: b.payload,
         })
     })
+  }
+
+  fn minimal_payload(&self, chain: ChainId, hash: &PayloadHash) -> Result<Option<MinimalPayload>, Internal> {
+    if let Some(v) = self.read_view() {
+      return Ok(v.minimal.get(&chain).and_then(|m| m.get(hash)).cloned());
+    }
+    let hash = *hash;
+    self.call(move |net| net.minimal_payload(chain, &hash).cloned())
+  }
+
+  #[cfg(feature = "evm")]
+  fn evm_payload(
+    &self,
+    chain: ChainId,
+    height: u64,
+    hash: &PayloadHash,
+    binary: bool,
+  ) -> Result<Option<Vec<u8>>, Internal> {
+    let encode = |sim: &SimEvmChain| -> Option<Vec<u8>> {
+      let block = sim.block_by_payload_hash(hash)?;
+      if block.header.number != height {
+        return None;
+      }
+      Some(if binary {
+        block.rlp.clone()
+      } else {
+        block.payload.to_json().into_bytes()
+      })
+    };
+    if let Some(v) = self.read_view() {
+      return Ok(v.evm.get(&chain).and_then(encode));
+    }
+    let hash = *hash;
+    self.call(move |net| {
+      net.evm_chain(chain).and_then(|sim| {
+        let block = sim.block_by_payload_hash(&hash)?;
+        if block.header.number != height {
+          return None;
+        }
+        Some(if binary {
+          block.rlp.clone()
+        } else {
+          block.payload.to_json().into_bytes()
+        })
+      })
+    })
+  }
+
+  #[cfg(feature = "evm")]
+  fn evm_payload_batch(
+    &self,
+    chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+    binary: bool,
+  ) -> Result<Vec<u8>, Internal> {
+    let encode = |sim: &SimEvmChain| -> Vec<u8> {
+      let found: Vec<&EvmPayload> = wanted
+        .iter()
+        .filter_map(|(h, hash)| {
+          let b = sim.block_by_payload_hash(hash)?;
+          (b.header.number == *h).then_some(&b.payload)
+        })
+        .collect();
+      if binary {
+        let owned: Vec<EvmPayload> = found.into_iter().cloned().collect();
+        EvmPayload::encode_batch_rlp(&owned)
+      } else {
+        let items: Vec<String> = found.into_iter().map(EvmPayload::to_json).collect();
+        format!("[{}]", items.join(",")).into_bytes()
+      }
+    };
+    if let Some(v) = self.read_view() {
+      return Ok(v.evm.get(&chain).map_or_else(
+        || {
+          if binary {
+            EvmPayload::encode_batch_rlp(&[])
+          } else {
+            b"[]".to_vec()
+          }
+        },
+        encode,
+      ));
+    }
+    let wanted = wanted.to_vec();
+    self.call(move |net| {
+      let Some(sim) = net.evm_chain(chain) else {
+        return if binary {
+          EvmPayload::encode_batch_rlp(&[])
+        } else {
+          b"[]".to_vec()
+        };
+      };
+      let found: Vec<&EvmPayload> = wanted
+        .iter()
+        .filter_map(|(h, hash)| {
+          let b = sim.block_by_payload_hash(hash)?;
+          (b.header.number == *h).then_some(&b.payload)
+        })
+        .collect();
+      if binary {
+        let owned: Vec<EvmPayload> = found.into_iter().cloned().collect();
+        EvmPayload::encode_batch_rlp(&owned)
+      } else {
+        let items: Vec<String> = found.into_iter().map(EvmPayload::to_json).collect();
+        format!("[{}]", items.join(",")).into_bytes()
+      }
+    })
+  }
+
+  #[cfg(feature = "evm")]
+  fn event_proof(
+    &self,
+    target: ChainId,
+    source: ChainId,
+    height: u64,
+    tx_index: u64,
+    event_index: u64,
+  ) -> Result<String, EventProofError> {
+    match self.provider(source) {
+      None => return Err(EventProofError::Disabled),
+      Some(ProviderKind::Pact | ProviderKind::Minimal) => {
+        return Err(EventProofError::Internal(Internal(
+          "eventProof not supported on this provider".to_owned(),
+        )));
+      },
+      Some(ProviderKind::Evm { .. }) => {},
+    }
+    let event = XEventId {
+      height,
+      transaction_index: tx_index,
+      event_index,
+    };
+    let map_err = |e: SpvEventError| match e.http_status() {
+      404 => EventProofError::NotFound(e.to_string()),
+      422 => EventProofError::Unprocessable(e.to_string()),
+      _ => EventProofError::Internal(Internal(e.to_string())),
+    };
+    if let Some(v) = self.read_view() {
+      let sim = v.evm.get(&source).ok_or(EventProofError::Disabled)?;
+      return sim.event_proof(target, event).map_err(map_err);
+    }
+    self
+      .call(move |net| net.evm_event_proof(source, target, event).map_err(map_err))
+      .map_err(EventProofError::Internal)?
   }
 
   fn send(&self, chain: ChainId, commands: &[Command]) -> Result<Vec<PactHash>, Refused> {

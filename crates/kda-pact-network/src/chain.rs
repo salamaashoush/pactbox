@@ -666,6 +666,37 @@ impl Chain {
     Ok(())
   }
 
+  /// Seals a non-Pact (Minimal or EVM) block whose payload is managed by a
+  /// separate provider in [`crate::Network`].
+  pub(crate) fn seal_provider(&mut self, fields: HeaderFields) {
+    let height = fields.height;
+    let payload_hash = fields.payload_hash;
+    let first_tx_id = self.blocks.last().map_or(TxId(0), |b| b.end_tx_id);
+    let end_tx_id = first_tx_id;
+    let header = BlockHeader::new(fields);
+    self.headers.borrow_mut().insert(header.hash(), height);
+    self.payloads.insert(payload_hash, height);
+    self.blocks.push(Block {
+      header,
+      payload: BlockPayload {
+        transactions_hash: PayloadHash([0; 32]),
+        outputs_hash: PayloadHash([0; 32]),
+        hash: payload_hash,
+      },
+      transactions: BlockTransactions {
+        transactions: Vec::new(),
+        miner_data: Vec::new(),
+      },
+      outputs: BlockOutputs {
+        coinbase: Vec::new(),
+        outputs: Vec::new(),
+      },
+      results: Vec::new(),
+      first_tx_id,
+      end_tx_id,
+    });
+  }
+
   /// Seals the block being built on top of the head under the header
   /// `fields`, which commit to its payload.
   pub(crate) fn seal(&mut self, fields: HeaderFields, block: Built) {
