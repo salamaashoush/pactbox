@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_sync::{CutHashes, Dial, HostAddress, NetworkId, Peer, PeerInfo, Requests, RestError};
 use kda_chainweb_version::ChainId;
 
@@ -15,6 +15,7 @@ pub(crate) struct Chainweb {
   pub(crate) instance: String,
   pub(crate) headers: BTreeMap<BlockHash, BlockHeader>,
   pub(crate) payloads: BTreeMap<PayloadHash, PayloadWithOutputs>,
+  pub(crate) minimal: BTreeMap<PayloadHash, MinimalPayload>,
   pub(crate) tip: BTreeMap<ChainId, BlockHash>,
 }
 
@@ -106,6 +107,22 @@ impl Peer for FakePeer {
       wanted
         .iter()
         .filter_map(|(_, p)| web.payloads.get(p).map(|x| (*p, x.clone())))
+        .collect(),
+    )
+  }
+
+  fn minimal_payloads(
+    &mut self,
+    _chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+  ) -> Result<BTreeMap<PayloadHash, MinimalPayload>, RestError> {
+    self.requests.sent += 1;
+    self.counts.lock().expect("a lock").payloads += wanted.len() as u64;
+    let web = self.web.lock().expect("a lock");
+    Ok(
+      wanted
+        .iter()
+        .filter_map(|(h, p)| web.minimal.get(p).filter(|m| m.height == *h).map(|m| (*p, m.clone())))
         .collect(),
     )
   }

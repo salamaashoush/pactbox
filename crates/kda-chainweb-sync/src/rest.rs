@@ -10,7 +10,7 @@ use std::fmt::Write;
 use std::time::Duration;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_version::ChainId;
 use kda_pact_crypto::decode_base64url;
 use kda_pact_value::json::{Json, array, string};
@@ -317,6 +317,64 @@ impl NodeApi {
   }
 }
 
+impl NodeApi {
+  /// The Minimal payloads the node has of `wanted`, by height and hash,
+  /// through the Chainweb Revolution branch's payload batch, a page at a
+  /// time, then one by one for any a batch left out. Each is keyed by the
+  /// hash its contents hash to, so a payload the node did not have, or
+  /// answered with another one, is missing from the result.
+  ///
+  /// # Errors
+  ///
+  /// A request failing, other than for a payload the node does not have,
+  /// or a response that is not a Minimal payload.
+  pub fn minimal_payloads(
+    &mut self,
+    chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+  ) -> Result<BTreeMap<PayloadHash, MinimalPayload>, RestError> {
+    let mut found = BTreeMap::new();
+    let path = format!("chain/{chain}/payload/batch");
+    for page in wanted.chunks(MINIMAL_BATCH) {
+      let text = match self.request(&path, Some(&ranked_body(page))) {
+        Ok(text) => text,
+        Err(RestError::Status { status: 404, .. }) => break,
+        Err(e) => return Err(e),
+      };
+      let malformed = |what: &str| RestError::Malformed {
+        url: path.clone(),
+        what: what.to_owned(),
+      };
+      let json = Json::parse(&text).ok_or_else(|| malformed("not JSON"))?;
+      for item in json.as_array().ok_or_else(|| malformed("not a list of payloads"))? {
+        let payload = MinimalPayload::from_json(&item.to_text()).map_err(|e| malformed(&e.to_string()))?;
+        found.insert(payload.hash(), payload);
+      }
+    }
+    for (height, hash) in wanted {
+      if found.contains_key(hash) {
+        continue;
+      }
+      let path = format!("chain/{chain}/height/{height}/payload/{hash}");
+      let text = match self.request(&path, None) {
+        Ok(text) => text,
+        Err(RestError::Status { status: 404, .. }) => continue,
+        Err(e) => return Err(e),
+      };
+      let payload = MinimalPayload::from_json(&text).map_err(|e| RestError::Malformed {
+        url: path,
+        what: e.to_string(),
+      })?;
+      found.insert(payload.hash(), payload);
+    }
+    found.retain(|hash, _| wanted.iter().any(|(_, w)| w == hash));
+    Ok(found)
+  }
+}
+
+/// The most payloads a Chainweb Revolution node answers a batch with.
+const MINIMAL_BATCH: usize = 20;
+
 /// A node's REST API as a block source.
 pub struct RestSource {
   api: NodeApi,
@@ -424,6 +482,19 @@ fn branch_body(lower: &[BlockHash], upper: &[BlockHash]) -> String {
   out
 }
 
+/// The Chainweb Revolution branch's payload batch body.
+fn ranked_body(wanted: &[(u64, PayloadHash)]) -> String {
+  let mut out = String::new();
+  array(&mut out, wanted, |out, (h, p)| {
+    out.push_str("{\"height\":");
+    out.push_str(&h.to_string());
+    out.push_str(",\"hash\":");
+    string(out, &p.to_string());
+    out.push('}');
+  });
+  out
+}
+
 fn batch_body(wanted: &[(u64, PayloadHash)]) -> String {
   let mut out = String::from("{\"heights\":");
   array(&mut out, wanted, |out, (h, _)| out.push_str(&h.to_string()));
@@ -468,6 +539,10 @@ mod tests {
     assert_eq!(
       batch_body(&[(0, header.payload_hash())]),
       format!("{{\"heights\":[0],\"hashes\":[\"{}\"]}}", header.payload_hash())
+    );
+    assert_eq!(
+      ranked_body(&[(0, header.payload_hash())]),
+      format!("[{{\"height\":0,\"hash\":\"{}\"}}]", header.payload_hash())
     );
     assert_eq!(
       branch_body(&[header.parent()], &[header.hash()]),

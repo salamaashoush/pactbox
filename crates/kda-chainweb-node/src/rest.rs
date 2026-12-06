@@ -8,10 +8,10 @@ use std::sync::Arc;
 use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_mempool::{HighwaterMark, LookupResult, PendingTransactions, Transaction};
 use kda_chainweb_pact::LocalResult;
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_rest::{Backend, Internal, Refused, SpvFailure};
 use kda_chainweb_spv::OutputProof;
-use kda_chainweb_version::{ChainId, ChainwebVersion};
+use kda_chainweb_version::{ChainId, ChainwebVersion, ProviderKind};
 use kda_pact_api::{Command, CommandResult, LocalOptions};
 use kda_pact_crypto::PactHash;
 
@@ -105,6 +105,21 @@ impl Backend for Served {
       .store()
       .headers_from(chain, from, max, limit)
       .map_err(internal)
+  }
+
+  fn provider(&self, chain: ChainId) -> Option<ProviderKind> {
+    self.node.provider(chain).kind(&self.version, chain)
+  }
+
+  fn minimal_payload(&self, chain: ChainId, hash: &PayloadHash) -> Result<Option<MinimalPayload>, Internal> {
+    Ok(
+      self
+        .node
+        .store()
+        .minimal_payload(hash)
+        .map_err(internal)?
+        .filter(|p| p.chain == chain),
+    )
   }
 
   fn payload(&self, _chain: ChainId, hash: &PayloadHash) -> Result<Option<PayloadWithOutputs>, Internal> {

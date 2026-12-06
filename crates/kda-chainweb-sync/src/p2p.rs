@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use kda_chainweb_header::{BlockHash, BlockHeader};
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_version::ChainId;
 
 use crate::call::{Requests, RestError};
@@ -69,6 +69,18 @@ pub trait Peer {
     chain: ChainId,
     wanted: &[(u64, PayloadHash)],
   ) -> Result<BTreeMap<PayloadHash, PayloadWithOutputs>, RestError>;
+
+  /// The Minimal payloads it has of `wanted`, keyed by the hash their
+  /// contents hash to.
+  ///
+  /// # Errors
+  ///
+  /// The peer failing.
+  fn minimal_payloads(
+    &mut self,
+    chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+  ) -> Result<BTreeMap<PayloadHash, MinimalPayload>, RestError>;
 
   /// The peers it knows on a P2P network.
   ///
@@ -344,6 +356,14 @@ impl Peer for NodeApi {
     wanted: &[(u64, PayloadHash)],
   ) -> Result<BTreeMap<PayloadHash, PayloadWithOutputs>, RestError> {
     NodeApi::payloads(self, chain, wanted)
+  }
+
+  fn minimal_payloads(
+    &mut self,
+    chain: ChainId,
+    wanted: &[(u64, PayloadHash)],
+  ) -> Result<BTreeMap<PayloadHash, MinimalPayload>, RestError> {
+    NodeApi::minimal_payloads(self, chain, wanted)
   }
 
   fn peers(&mut self, network: NetworkId) -> Result<Vec<PeerInfo>, RestError> {

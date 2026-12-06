@@ -38,6 +38,9 @@ pub struct CutHashes {
   pub headers: BTreeMap<BlockHash, BlockHeader>,
   /// Payloads the pushing node attached, without outputs, by their hash.
   pub payloads: BTreeMap<PayloadHash, PayloadData>,
+  /// Payloads a Chainweb Revolution node attached, each in its provider's
+  /// encoding, by the hash it claims.
+  pub encoded: BTreeMap<PayloadHash, Vec<u8>>,
 }
 
 impl CutHashes {
@@ -63,6 +66,7 @@ impl CutHashes {
       id: sha512_256(&[&ids]),
       headers: BTreeMap::new(),
       payloads: BTreeMap::new(),
+      encoded: BTreeMap::new(),
     }
   }
 
@@ -107,17 +111,26 @@ impl CutHashes {
         .collect::<Option<_>>()?,
       Some(_) => return None,
     };
-    let payloads = match json.get("payloads") {
-      None => BTreeMap::new(),
-      Some(Json::Object(attached)) => attached
-        .iter()
-        .map(|(key, data)| {
-          let data = PayloadData::from_json(data).ok()?;
-          (PayloadHash::parse(key)? == data.payload.hash).then_some((data.payload.hash, data))
-        })
-        .collect::<Option<_>>()?,
+    let mut payloads = BTreeMap::new();
+    let mut encoded = BTreeMap::new();
+    match json.get("payloads") {
+      None => {},
+      Some(Json::Object(attached)) => {
+        for (key, data) in attached {
+          let hash = PayloadHash::parse(key)?;
+          if let Some(text) = data.as_str() {
+            encoded.insert(hash, decode_base64url(text.as_bytes()).ok()?);
+          } else {
+            let data = PayloadData::from_json(data).ok()?;
+            if hash != data.payload.hash {
+              return None;
+            }
+            payloads.insert(hash, data);
+          }
+        }
+      },
       Some(_) => return None,
-    };
+    }
     Some(Self {
       hashes,
       origin,
@@ -127,6 +140,7 @@ impl CutHashes {
       id: bytes32("id")?,
       headers,
       payloads,
+      encoded,
     })
   }
 
@@ -170,15 +184,21 @@ impl CutHashes {
       }
       out.push('}');
     }
-    if !self.payloads.is_empty() {
+    if !self.payloads.is_empty() || !self.encoded.is_empty() {
       out.push_str(",\"payloads\":{");
-      for (i, (hash, data)) in self.payloads.iter().enumerate() {
+      let data = self.payloads.iter().map(|(hash, data)| (hash, data.to_json()));
+      let encoded = self.encoded.iter().map(|(hash, bytes)| {
+        let mut text = String::new();
+        string(&mut text, &encode_base64url(bytes));
+        (hash, text)
+      });
+      for (i, (hash, value)) in data.chain(encoded).enumerate() {
         if i > 0 {
           out.push(',');
         }
         string(&mut out, &hash.to_string());
         out.push(':');
-        out.push_str(&data.to_json());
+        out.push_str(&value);
       }
       out.push('}');
     }
@@ -264,6 +284,20 @@ mod tests {
       attached.replacen(&header.hash().to_string(), &BlockHash([0; 32]).to_string(), 1)
     );
     assert_eq!(CutHashes::parse(&wrong), None);
+  }
+
+  /// A Chainweb Revolution node attaches each payload in its provider's
+  /// encoding, as base64url text.
+  #[test]
+  fn a_pushed_cut_carries_encoded_payloads() {
+    let mut cut = CutHashes::parse(CUT).expect("a cut");
+    cut.encoded.insert(PayloadHash([3; 32]), vec![11, 0, 0, 0, 25]);
+    let text = cut.to_json();
+    assert!(
+      text.ends_with(&format!("\"payloads\":{{\"{}\":\"CwAAABk\"}}}}", PayloadHash([3; 32]))),
+      "{text}"
+    );
+    assert_eq!(CutHashes::parse(&text), Some(cut));
   }
 
   #[test]

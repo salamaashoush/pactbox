@@ -200,6 +200,7 @@ mod tests {
         headers: all,
         payloads: self.payloads.clone(),
         tip: tip.iter().map(|(c, h)| (*c, h.hash())).collect(),
+        ..Chainweb::default()
       }
     }
   }

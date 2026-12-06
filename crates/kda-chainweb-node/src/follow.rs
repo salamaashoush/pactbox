@@ -36,17 +36,19 @@ use std::fmt;
 use std::sync::mpsc::Receiver;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kda_chainweb_genesis::genesis_payload;
+use kda_chainweb_genesis::genesis_payload_hash;
 use kda_chainweb_header::{
   BlockHash, BlockHeader, Cut, CutError, Headers, ValidationError, Versions, genesis_header, validate,
   validate_intrinsic,
 };
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_store::{Store, StoreError};
 use kda_chainweb_sync::{
   CutHashes, Dial, HostAddress, NetworkId, Peer, PeerInfo, Peers, Requests, RestError, sync_peers,
 };
 use kda_chainweb_version::{ChainId, ChainwebVersion};
+
+use crate::provider::ChainProvider;
 
 /// Chainweb's `farAheadThreshold`: a cut whose highest block is this far
 /// above the node's highest is not taken.
@@ -222,10 +224,7 @@ impl<'s, D: Dial> Follower<'s, D> {
     let genesis = version
       .graph
       .chains()
-      .filter_map(|c| {
-        let payload = genesis_payload(&version, c)?.ok()?;
-        Some((c, genesis_header(&version, c, payload.payload.hash)?))
-      })
+      .filter_map(|c| Some((c, genesis_header(&version, c, genesis_payload_hash(&version, c)?)?)))
       .collect();
     let mut net = Net {
       store,
@@ -610,11 +609,7 @@ impl<'s, D: Dial> Follower<'s, D> {
       pending.insert(h.hash(), h.clone());
       ordered.push(h);
     }
-    for h in &ordered {
-      if let Some(data) = offer.payloads.get(&h.payload_hash()) {
-        net.store.insert_payload_data(data)?;
-      }
-    }
+    net.store_attached(offer, &ordered)?;
     let payloads = net.store_blocks(info, &ordered)?;
     for h in &ordered {
       net.index.sources.insert(h.hash(), info.address.clone());
@@ -666,9 +661,39 @@ impl<D: Dial> Net<'_, D> {
     Ok(None)
   }
 
-  /// Whether the store has `hash`'s payload, with outputs or without.
-  fn has_payload(&self, hash: &PayloadHash) -> Result<bool, FollowError> {
-    Ok(self.store.payload(hash)?.is_some() || self.store.payload_data(hash)?.is_some())
+  /// Stores the payloads a pushed cut attached for `headers`: Pact's
+  /// without outputs, and those in a provider's encoding that hash to what
+  /// their header names.
+  fn store_attached(&self, offer: &CutHashes, headers: &[BlockHeader]) -> Result<(), FollowError> {
+    for h in headers {
+      if let Some(data) = offer.payloads.get(&h.payload_hash()) {
+        self.store.insert_payload_data(data)?;
+      }
+      if let Some(bytes) = offer.encoded.get(&h.payload_hash())
+        && ChainProvider::of(&self.version, h.chain()) == ChainProvider::Minimal
+        && let Ok(payload) = MinimalPayload::decode(bytes)
+        && payload.hash() == h.payload_hash()
+      {
+        self.store.insert_minimal_payload(&payload)?;
+      }
+    }
+    Ok(())
+  }
+
+  /// Whether the store has `header`'s payload, or needs none: Pact's
+  /// with outputs or without, a Minimal one, or nothing for a chain with
+  /// no provider or a genesis block of a provider other than Pact, whose
+  /// payload the node makes itself.
+  fn has_payload(&self, header: &BlockHeader) -> Result<bool, FollowError> {
+    let hash = header.payload_hash();
+    Ok(match ChainProvider::of(&self.version, header.chain()) {
+      ChainProvider::Pact => self.store.payload(&hash)?.is_some() || self.store.payload_data(&hash)?.is_some(),
+      ChainProvider::Minimal => {
+        self.version.genesis_height(header.chain()) == Some(header.height())
+          || self.store.minimal_payload(&hash)?.is_some()
+      },
+      ChainProvider::Disabled => true,
+    })
   }
 
   /// Stores each header after its payload, fetching the payloads the store
@@ -676,9 +701,23 @@ impl<D: Dial> Net<'_, D> {
   /// height order.
   fn store_blocks(&mut self, info: &PeerInfo, headers: &[BlockHeader]) -> Result<u64, FollowError> {
     let mut wanted = Vec::new();
+    let mut minimal = Vec::new();
     for h in headers {
-      if !self.has_payload(&h.payload_hash())? {
-        wanted.push((h.chain(), h.height(), h.payload_hash()));
+      if self.has_payload(h)? {
+        continue;
+      }
+      let at = (h.chain(), h.height(), h.payload_hash());
+      if ChainProvider::of(&self.version, h.chain()) == ChainProvider::Minimal {
+        minimal.push(at);
+      } else {
+        wanted.push(at);
+      }
+    }
+    let mut stored = 0;
+    if !minimal.is_empty() {
+      for p in self.with_peer(info, |p| fetch_minimal(p, &minimal))?.values() {
+        self.store.insert_minimal_payload(p)?;
+        stored += 1;
       }
     }
     let mut payloads = self.fetch_payloads(info, &wanted);
@@ -687,12 +726,11 @@ impl<D: Dial> Net<'_, D> {
       .filter(|(_, _, p)| !payloads.contains_key(p))
       .collect();
     payloads.extend(self.with_peer(info, |p| fetch(p, &rest))?);
-    let mut stored = 0;
     for h in headers {
       if let Some(p) = payloads.remove(&h.payload_hash()) {
         self.store.insert_payload(&p)?;
         stored += 1;
-      } else if !self.has_payload(&h.payload_hash())? {
+      } else if !self.has_payload(h)? {
         return Err(FollowError::Missing {
           peer: info.to_string(),
           what: format!("payload {} of {}", h.payload_hash(), h.hash()),
@@ -875,6 +913,22 @@ fn fetch(
   let mut found = BTreeMap::new();
   for (chain, wanted) in &by_chain {
     found.extend(peer.payloads(*chain, wanted)?);
+  }
+  Ok(found)
+}
+
+/// The Minimal payloads of `wanted` from one peer, a request per chain.
+fn fetch_minimal(
+  peer: &mut impl Peer,
+  wanted: &[(ChainId, u64, PayloadHash)],
+) -> Result<BTreeMap<PayloadHash, MinimalPayload>, RestError> {
+  let mut by_chain: BTreeMap<ChainId, Vec<(u64, PayloadHash)>> = BTreeMap::new();
+  for &(chain, height, hash) in wanted {
+    by_chain.entry(chain).or_default().push((height, hash));
+  }
+  let mut found = BTreeMap::new();
+  for (chain, wanted) in &by_chain {
+    found.extend(peer.minimal_payloads(*chain, wanted)?);
   }
   Ok(found)
 }

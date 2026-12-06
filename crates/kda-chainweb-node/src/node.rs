@@ -16,8 +16,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
-use kda_chainweb_genesis::genesis_payload;
-use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
+use kda_chainweb_genesis::{genesis_payload, genesis_payload_hash};
+use kda_chainweb_header::{BlockHash, BlockHeader, Cut, genesis_header};
 use kda_chainweb_mempool::{
   HighwaterMark, Limits, LookupResult, PendingTransactions, Rejected, Transaction, Unreadable, badlisted_result,
 };
@@ -25,7 +25,8 @@ use kda_chainweb_pact::{
   BlockEnv, BlockError, ExecSettings, Invalid, LocalCommand, LocalRefusal, LocalResult, Miner, NewBlock, PactState,
   executes, set_legacy_natives, with_block_metadata, within,
 };
-use kda_chainweb_payload::{BlockOutputs, BlockPayload};
+use kda_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload};
+use kda_chainweb_provider::{ForkInfo, MinimalConfig, MinimalProvider};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
 use kda_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, Store, StoreError};
 use kda_chainweb_sync::BlockSource;
@@ -35,6 +36,7 @@ use kda_pact_crypto::PactHash;
 
 use crate::fork::fork_info;
 use crate::metrics::{Metrics, Scrape};
+use crate::provider::{ChainProvider, MinimalPayloads, Other};
 use crate::worker::{ChainWorker, WorkerConfig};
 
 /// The node's clock, in microseconds since the POSIX epoch.
@@ -75,6 +77,12 @@ pub enum NodeError {
     depth: u64,
     limit: u64,
   },
+  /// A block of the cut whose payload the chain's provider, other than
+  /// Pact, refused.
+  Invalid {
+    header: Box<BlockHeader>,
+    error: String,
+  },
 }
 
 impl fmt::Display for NodeError {
@@ -100,6 +108,13 @@ impl fmt::Display for NodeError {
       Self::ReorgTooDeep { chain, depth, limit } => write!(
         f,
         "chain {chain}: a reorganisation {depth} blocks deep, more than the reorg limit {limit}"
+      ),
+      Self::Invalid { header, error } => write!(
+        f,
+        "chain {} block {} ({}) refused: {error}",
+        header.chain(),
+        header.height(),
+        header.hash()
       ),
     }
   }
@@ -166,6 +181,8 @@ pub struct Node {
   refused: Mutex<BTreeSet<BlockHash>>,
   /// The cut the node serves and mines on ([`Node::cut`]).
   current: RwLock<BTreeMap<ChainId, BlockHeader>>,
+  /// The chains Pact does not run.
+  others: RwLock<BTreeMap<ChainId, Other>>,
 }
 
 impl Node {
@@ -207,21 +224,38 @@ impl Node {
       worker_config,
       refused: Mutex::new(refused),
       current,
+      others: RwLock::new(BTreeMap::new()),
     };
-    let to_start: Vec<ChainId> = node
-      .version
-      .graph
-      .chains()
-      .filter_map(|c| match node.store.head(c) {
-        Ok(Some(_)) => Some(Ok(c)),
-        Ok(None) => None,
-        Err(e) => Some(Err(NodeError::Store(e))),
-      })
-      .collect::<Result<_, _>>()?;
-    for chain in to_start {
-      node.run(chain)?;
+    for chain in node.version.graph.chains() {
+      match ChainProvider::of(&node.version, chain) {
+        ChainProvider::Pact if node.store.head(chain)?.is_some() => node.run(chain)?,
+        ChainProvider::Pact => {},
+        other => {
+          if node.store.tip(chain)?.is_some() {
+            node.run_other(chain, other);
+          }
+        },
+      }
     }
     Ok(node)
+  }
+
+  /// Starts `chain`, which Pact does not run, on its branch.
+  fn run_other(&self, chain: ChainId, provider: ChainProvider) {
+    let other = match provider {
+      ChainProvider::Minimal => Other::Minimal(Box::new(Mutex::new(MinimalProvider::new(
+        self.version.code,
+        chain,
+        MinimalConfig::default(),
+        MinimalPayloads(self.store.clone()),
+      )))),
+      ChainProvider::Pact | ChainProvider::Disabled => Other::Disabled,
+    };
+    self
+      .others
+      .write()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(chain, other);
   }
 
   fn run(&self, chain: ChainId) -> Result<(), NodeError> {
@@ -323,6 +357,12 @@ impl Node {
     &self.version
   }
 
+  /// What runs `chain`'s blocks on this node.
+  #[must_use]
+  pub fn provider(&self, chain: ChainId) -> ChainProvider {
+    ChainProvider::of(&self.version, chain)
+  }
+
   /// The chains whose Pact state the node runs.
   #[must_use]
   pub fn running(&self) -> Vec<ChainId> {
@@ -336,12 +376,14 @@ impl Node {
   }
 
   /// Starts every chain of the version with no branch whose genesis block
-  /// Pact 5 runs, running genesis in parallel across all chains.
+  /// Pact 5 runs, running genesis in parallel across all chains, and every
+  /// chain Pact does not run at its genesis header.
   ///
   /// # Errors
   ///
   /// A genesis block that fails, or storage failing.
   pub fn start_from_genesis(&self) -> Result<Vec<ChainId>, NodeError> {
+    let mut started = self.start_others_from_genesis()?;
     let todo: Vec<(ChainId, kda_chainweb_payload::PayloadWithOutputs)> = {
       let chains = self.chains.read().unwrap_or_else(PoisonError::into_inner);
       let mut list = Vec::new();
@@ -349,7 +391,10 @@ impl Node {
         let Some(height) = self.version.genesis_height(chain) else {
           continue;
         };
-        if chains.contains_key(&chain) || !executes(&self.version, chain, height) {
+        if chains.contains_key(&chain)
+          || ChainProvider::of(&self.version, chain) != ChainProvider::Pact
+          || !executes(&self.version, chain, height)
+        {
           continue;
         }
         let payload = genesis_payload(&self.version, chain)
@@ -360,7 +405,8 @@ impl Node {
       list
     };
     if todo.is_empty() {
-      return Ok(Vec::new());
+      self.make_current();
+      return Ok(started);
     }
     let config = &self.worker_config;
     let spawned: Vec<(ChainId, Result<ChainWorker, NodeError>)> = std::thread::scope(|s| {
@@ -383,7 +429,6 @@ impl Node {
         })
         .collect()
     });
-    let mut started = Vec::with_capacity(spawned.len());
     {
       let mut chains = self.chains.write().unwrap_or_else(PoisonError::into_inner);
       for (chain, res) in spawned {
@@ -393,6 +438,35 @@ impl Node {
       }
     }
     self.make_current();
+    Ok(started)
+  }
+
+  /// Starts each chain Pact does not run that has no branch yet at its
+  /// genesis header, which commits to the payload hash the version pins:
+  /// a Minimal chain with its genesis payload, kept under that payload's
+  /// own hash, as chainweb-node keeps it.
+  fn start_others_from_genesis(&self) -> Result<Vec<ChainId>, NodeError> {
+    let mut started = Vec::new();
+    for chain in self.version.graph.chains() {
+      let provider = ChainProvider::of(&self.version, chain);
+      if provider == ChainProvider::Pact || self.store.tip(chain)?.is_some() {
+        continue;
+      }
+      let Some(height) = self.version.genesis_height(chain) else {
+        continue;
+      };
+      let header = genesis_payload_hash(&self.version, chain)
+        .and_then(|pin| genesis_header(&self.version, chain, pin))
+        .ok_or_else(|| NodeError::Missing(format!("chain {chain}'s genesis header")))?;
+      if provider == ChainProvider::Minimal {
+        self
+          .store
+          .insert_minimal_payload(&MinimalPayload::genesis(self.version.code, chain, height))?;
+      }
+      self.store.start_synced(&header)?;
+      self.run_other(chain, provider);
+      started.push(chain);
+    }
     Ok(started)
   }
 
@@ -464,16 +538,29 @@ impl Node {
         .collect()
     };
     let mut results = BTreeMap::new();
+    {
+      let others = self.others.read().unwrap_or_else(PoisonError::into_inner);
+      for (&chain, other) in others.iter() {
+        let Some(target) = cut.get(chain) else {
+          continue;
+        };
+        let synced =
+          fork_info(&self.store, &self.version, target, true).and_then(|fork| self.sync_other(other, &fork, &refused));
+        results.insert(chain, synced);
+      }
+    }
     let mut newly_refused = Vec::new();
     for (chain, dispatched) in pending {
       let res = match dispatched {
         Ok(rx) => rx.recv().unwrap_or(Err(NodeError::NotRunning(chain))),
         Err(e) => Err(e),
       };
-      if let Err(NodeError::Refused { header, .. }) = &res {
+      results.insert(chain, res);
+    }
+    for res in results.values() {
+      if let Err(NodeError::Refused { header, .. } | NodeError::Invalid { header, .. }) = res {
         newly_refused.push(header.hash());
       }
-      results.insert(chain, res);
     }
     if !newly_refused.is_empty() {
       let mut guard = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
@@ -481,6 +568,67 @@ impl Node {
     }
     self.make_current();
     results
+  }
+
+  /// Brings a chain Pact does not run to `fork`'s target: each block's
+  /// payload checked by the chain's provider, Chainweb validating a
+  /// header's payload on its own before the cut moves, and the branch
+  /// moved over the blocks accepted; with no provider, the branch alone.
+  fn sync_other(&self, other: &Other, fork: &ForkInfo, refused: &BTreeSet<BlockHash>) -> Result<Advanced, NodeError> {
+    let hashes = fork.block_hashes();
+    if let Some(bad) = hashes.iter().find(|h| refused.contains(*h)) {
+      return Err(NodeError::RefusedBefore(*bad));
+    }
+    let base = self
+      .store
+      .header(&fork.base())?
+      .ok_or_else(|| NodeError::Missing(format!("header {}", fork.base())))?;
+    let chain = base.chain();
+    let tip = self.store.tip(chain)?.ok_or(NodeError::NotRunning(chain))?;
+    if tip.hash() == fork.target.latest.hash {
+      return Ok(Advanced::default());
+    }
+    let headers = hashes
+      .iter()
+      .map(|hash| {
+        self
+          .store
+          .header(hash)?
+          .ok_or_else(|| NodeError::Missing(format!("header {hash}")))
+      })
+      .collect::<Result<Vec<_>, _>>()?;
+    let mut failed = None;
+    let mut accepted = headers.len();
+    if let Other::Minimal(provider) = other {
+      let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
+      for (i, (ctx, header)) in fork.trace.iter().zip(&headers).enumerate() {
+        if let Err(e) = provider.accept(ctx) {
+          failed = Some(NodeError::Invalid {
+            header: Box::new(header.clone()),
+            error: e.to_string(),
+          });
+          accepted = i;
+          break;
+        }
+      }
+      if let (None, Some(next)) = (&failed, fork.new_block) {
+        provider.offer(&fork.target.latest, next);
+      }
+    }
+    let left = self.store.replace_synced(chain, base.height(), &headers[..accepted])?;
+    match failed {
+      None => Ok(Advanced {
+        executed: headers.len() as u64,
+        rewound: left.len() as u64,
+      }),
+      Some(e) => {
+        if let NodeError::Invalid { header, .. } = &e {
+          self.worker_config.metrics.refused(chain);
+          self.store.mark_refused(&header.hash())?;
+        }
+        Err(e)
+      },
+    }
   }
 
   /// The node's cut: each chain's head as its provider last synced to it.

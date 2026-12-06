@@ -26,8 +26,8 @@ use kda_chainweb_header::{BlockHash, BlockHeader, Cut};
 use kda_chainweb_mempool::Limits;
 use kda_chainweb_node::config::{Config, Loaded, Overrides};
 use kda_chainweb_node::{
-  Divergence, FollowError, Follower, InNode, IndexerService, Metrics, MiningConfig, Node, NodeConfig, P2p, P2pConfig,
-  Progress, Running, Services, Shadow, Start, local_api, read_queries,
+  ChainProvider, Divergence, FollowError, Follower, InNode, IndexerService, Metrics, MiningConfig, Node, NodeConfig,
+  P2p, P2pConfig, Progress, Running, Services, Shadow, Start, local_api, read_queries,
 };
 use kda_chainweb_pact::executes;
 use kda_chainweb_rest::AccessLog;
@@ -443,7 +443,14 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   let from = match at {
     _ if resumed => Start::Stored,
     Some(h) => Start::At(h),
-    None if version.graph.chains().all(|c| executes(&version, c, 0)) => Start::At(0),
+    None
+      if version
+        .graph
+        .chains()
+        .all(|c| ChainProvider::of(&version, c) != ChainProvider::Pact || executes(&version, c, 0)) =>
+    {
+      Start::At(0)
+    },
     None => return Err("no Pact state to start from: give --snapshot and --at".into()),
   };
   let mut follower = Follower::start(&store, Dialler::new(&version, start.http_peers), p2p.peers(), from)?;
@@ -624,7 +631,7 @@ fn importing_init(
     for chain in node.start_from_genesis().map_err(|e| e.to_string())? {
       tracing::info!(target: "pact", "chain {chain} started from its genesis block");
     }
-    if node.running().is_empty() {
+    if node.cut().is_empty() {
       return Err("no chain has Pact state: give --snapshot and --at".to_owned());
     }
     Ok(node)

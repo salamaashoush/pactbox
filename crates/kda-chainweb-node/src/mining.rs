@@ -52,6 +52,7 @@ use tokio::sync::{Notify, futures::OwnedNotified};
 use tokio::time::Sleep;
 
 use crate::node::Node;
+use crate::provider::ChainProvider;
 
 /// How mining coordination runs: chainweb-node's `CoordinationConfig`
 /// with its defaults.
@@ -779,6 +780,9 @@ impl Coordinator {
       let mut list = Vec::new();
       for (miner_idx, miner) in self.config.miners.iter().enumerate() {
         for (&chain, head) in cut.headers() {
+          if self.node.provider(chain) != ChainProvider::Pact {
+            continue;
+          }
           let current = match state.primed.get(&(miner_idx, chain)) {
             Some(Primed::Ready(r)) => r.parent.hash() == head.hash(),
             Some(Primed::AlreadyMined(parent)) => *parent == head.hash(),

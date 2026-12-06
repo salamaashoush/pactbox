@@ -10,7 +10,7 @@ use std::fmt;
 use kda_chainweb_payload::{MinimalPayload, PayloadHash};
 use kda_chainweb_version::ChainId;
 
-use crate::{ConsensusState, EvaluationCtx, ForkInfo, NewPayload, PayloadProvider};
+use crate::{ConsensusState, EvaluationCtx, ForkInfo, NewBlockCtx, NewPayload, PayloadProvider, SyncState};
 
 /// Where a Minimal chain's payloads are kept.
 pub trait MinimalStore {
@@ -160,6 +160,44 @@ impl<S: MinimalStore> MinimalProvider<S> {
     Ok(())
   }
 
+  /// Checks one block's payload against its context and keeps it.
+  ///
+  /// # Errors
+  ///
+  /// A payload neither sent along nor kept, one that fails a check, or
+  /// the store failing.
+  pub fn accept(&mut self, ctx: &EvaluationCtx) -> Result<(), MinimalError<S::Error>> {
+    let payload = self.payload_of(ctx)?;
+    self.validate(&payload, ctx)?;
+    self.store.insert(&payload).map_err(MinimalError::Store)
+  }
+
+  /// Makes the payload of the next block on `latest`, the one a miner is
+  /// then offered.
+  pub fn offer(&mut self, latest: &SyncState, next: NewBlockCtx) {
+    let payload = MinimalPayload {
+      version: self.version,
+      chain: self.chain,
+      height: latest.height + 1,
+      reward: next.miner_reward,
+      redeem_chain: self.config.redeem_chain,
+      redeem_account: self.config.redeem_account.clone(),
+    };
+    let data = payload.encode();
+    self.latest = Some(NewPayload {
+      chain: self.chain,
+      parent_height: latest.height,
+      parent_hash: latest.hash,
+      payload_hash: payload.hash(),
+      size: u64::try_from(data.len()).unwrap_or(u64::MAX),
+      data: Some(data),
+      number: 0,
+      tx_count: 0,
+      output_size: 0,
+      fees: 0,
+    });
+  }
+
   /// The payload of a block: the bytes sent along with it, else the one
   /// kept under its hash.
   fn payload_of(&self, ctx: &EvaluationCtx) -> Result<MinimalPayload, MinimalError<S::Error>> {
@@ -179,33 +217,10 @@ impl<S: MinimalStore> PayloadProvider for MinimalProvider<S> {
 
   fn sync_to(&mut self, fork: &ForkInfo) -> Result<ConsensusState, Self::Error> {
     for ctx in &fork.trace {
-      let payload = self.payload_of(ctx)?;
-      self.validate(&payload, ctx)?;
-      self.store.insert(&payload).map_err(MinimalError::Store)?;
+      self.accept(ctx)?;
     }
     if let Some(next) = fork.new_block {
-      let latest = fork.target.latest;
-      let payload = MinimalPayload {
-        version: self.version,
-        chain: self.chain,
-        height: latest.height + 1,
-        reward: next.miner_reward,
-        redeem_chain: self.config.redeem_chain,
-        redeem_account: self.config.redeem_account.clone(),
-      };
-      let data = payload.encode();
-      self.latest = Some(NewPayload {
-        chain: self.chain,
-        parent_height: latest.height,
-        parent_hash: latest.hash,
-        payload_hash: payload.hash(),
-        size: u64::try_from(data.len()).unwrap_or(u64::MAX),
-        data: Some(data),
-        number: 0,
-        tx_count: 0,
-        output_size: 0,
-        fees: 0,
-      });
+      self.offer(&fork.target.latest, next);
     }
     Ok(fork.target)
   }

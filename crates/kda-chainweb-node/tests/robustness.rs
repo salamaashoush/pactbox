@@ -265,6 +265,7 @@ mod tests {
       headers: all,
       payloads,
       tip: tip.iter().map(|(c, h)| (*c, h.hash())).collect(),
+      ..Chainweb::default()
     };
     let mut net = FakeNet::default();
     let (peer, _, counts) = net.add("bad.example.com", web);
