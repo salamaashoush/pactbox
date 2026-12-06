@@ -105,6 +105,64 @@ tests and hooks get timeouts of 4 and 20 block times there, unless the
 project sets its own. `docs/plans/js-testing-and-bundlers.md` section
 5.8 has the detail.
 
+## Against chainweb-node
+
+A project, its tests and the playground run against a Haskell
+chainweb-node 3.2.1 development network as well as against `pact devnet`.
+
+The image, built once from the release binaries in
+`../kadena-refs/bin` (`docker build -t cw-node:3.2.1 .` there, amd64,
+emulated on Apple Silicon):
+
+```
+FROM ubuntu:22.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+  --no-install-recommends ca-certificates libmpfr6 libgmp10 libssl3 \
+  libsnappy1v5 zlib1g liblz4-1 libbz2-1.0 libgflags2.2 zstd libzstd1 \
+  sqlite3 curl && rm -rf /var/lib/apt/lists/*
+COPY chainweb-3.2.1/chainweb-node chainweb-3.2.1/compact /cw/
+COPY chainweb-mining-client-0.8/chainweb-mining-client-0.8/chainweb-mining-client /cw/
+```
+
+The network, on port 18490, with a block on every chain every two
+seconds:
+
+```
+docker network create cwup
+docker volume create cwup-db
+docker run -d --name cwup-node --network cwup --platform linux/amd64 \
+  -p 127.0.0.1:18490:1848 -v cwup-db:/db cw-node:3.2.1 /cw/chainweb-node \
+  --chainweb-version=development --database-directory=/db --disable-pow \
+  --enable-mining-coordination \
+  --mining-public-key=f89ef46927f506c70b6a58fd322450a936311dc6ac91f4ec3d8ef949608dbf1f \
+  --service-port=1848 --service-interface=0.0.0.0 --p2p-port=1789 \
+  --enable-private --header-stream --allowReadsInLocal --log-level=warn \
+  --disable-telemetry-logger
+docker run -d --name cwup-miner --network cwup --platform linux/amd64 \
+  --entrypoint /cw/chainweb-mining-client cw-node:3.2.1 \
+  --public-key=f89ef46927f506c70b6a58fd322450a936311dc6ac91f4ec3d8ef949608dbf1f \
+  --node=cwup-node:1848 --worker=constant-delay \
+  --constant-delay-block-time=2 --thread-count=1 --log-level=warn --no-tls
+```
+
+How a project reaches it:
+
+- Deploys: a local network in `pact.toml` with `port = 18490` and
+  `chains = "twenty"`; `pact deploy --network <it>` defines the
+  namespace, funds the development accounts and installs the modules
+  through `sender00`, as on `pact devnet`.
+- JS tests: `pact test --node http://127.0.0.1:18490`. The node has no
+  `/dev/*` routes, so the tests run as on a remote network: a principal
+  namespace and fresh funded accounts per worker, timeouts in blocks,
+  and tests that need `snapshot` or `time` skipped.
+- The playground: "A node by its URL…" in the network menu; it deploys
+  to every chain the node's `/info` lists.
+
+The Chainweb Revolution reference (chainweb-node `evm/main` and
+kadena-reth) runs from pinned images through `just revolution-record`
+and `just revolution-live`; `crates/kda-chainweb-fixtures/README.md` has
+the details.
+
 ## Testing natives
 
 Additions to the REPL must leave every existing script behaving as it did.

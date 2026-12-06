@@ -14,7 +14,7 @@ The single place to see what is done, what is in flight and what comes
 next. Each area's design lives in its own plan in this directory; this
 file points at them and records order and status.
 
-Ground rules that apply to all of it are in `CLAUDE.md` (one
+Ground rules that apply to all of it are in `AGENTS.md` (one
 implementation per concern, no aliases or compatibility shims, design
 before build, fix the cause, commit only on a green tree).
 
@@ -86,7 +86,7 @@ Cleanup (2026-12-04), plans in `multi-target.md` and
 - Multi-target audit and cleanup round one (`a77db39` to `34011e5`):
   Poseidon parameters from `kda-pact-crypto`, one static check, one home
   for target directives, recursion refused on every target, Pact 5
-  sessions left alone, and the plan with its owners in `CLAUDE.md`.
+  sessions left alone, and the plan with its owners in `AGENTS.md`.
 - The Groth16 verifier plugin hardened and moved off `development`
   (`88c857b`, `3a7df1a`), then removed with `development-zk` and
   `ZK_COMMITMENT` SPV (`646da38`): ZK verification is the plain-Pact
@@ -193,7 +193,7 @@ Known leftovers from that round:
 
 ## Multi-target compilation
 
-Plan and findings in `multi-target.md`; owners in `CLAUDE.md`.
+Plan and findings in `multi-target.md`; owners in `AGENTS.md`.
 
 Done:
 
@@ -250,28 +250,31 @@ CI cannot build `wallet-ui` yet: `wallets-check` now runs its suite and
 React's, and the build reads Vite and barq from
 `playground/node_modules`, which CI does not install.
 
-## Upstream catch-up (2026-12-05)
+## Upstream catch-up (2026-12-05 to 06), committed
 
 `upstream-2026-12.md` surveys kda-community since Pact 5.4.1 and
-chainweb-node 3.2.1 and sets the next order: three consensus divergences
-from 3.2.1 (intra-block duplicates first), the Pact gaps and wrong
-testnet06 faucet found while checking, live testnet06 and mainnet shadow
-runs, then the post-quantum fork and, as it nears merge, Chainweb
-Revolution. The todo template and the playground now run against Haskell
-chainweb-node 3.2.1 as well as our own devnet.
+chainweb-node 3.2.1 and sets the order; each of its sections has a
+status line. Done: the three consensus divergences from 3.2.1, the Pact
+gaps, the testnet06 faucet and network data, the test framework and
+playground fixes found running against Haskell chainweb-node 3.2.1,
+post-quantum signatures behind the `Chainweb33` fork (off everywhere,
+`--post-quantum` locally) through every SDK layer, and dependencies at
+their latest releases. Open: live testnet06 checks, mainnet shadow mode,
+ecosystem tools. `../status/2026-12-06.md` is the hand-over note.
 
 ## Chainweb Revolution (2026-12-06)
 
 `revolution.md` designs Chainweb Revolution support against chainweb-node
 evm/main `bad4d1ae` and kadena-reth `efd0465`, with the user's decisions
 in its section 11; section 13 tracks the milestones and the reference's
-defects found running it. M0 to M5 are the additive part (milestones
-done are listed there); the replacing changes (M10) wait for an upstream
-release.
+defects found running it. M0 to M5 are done and checked against the
+running reference; M6 to M9 (the EVM provider, kadena-rs's own
+reth-based EVM node, mining on evm-*, EVM in the devnet and browser) are
+next; the replacing changes (M10) wait for an upstream release.
 
 ## Remaining (external / operator-gated)
 
-1. Mainnet shadow mode against a Haskell node from a real snapshot (~600 GB state; your decision) and a live soak on `testnet06` as a real peer.
+1. Mainnet shadow mode against a Haskell node from a real snapshot (your decision; the community's compacted Pact snapshot is 57.3 GB, compacted at height 6,424,368) and a live soak on `testnet06` as a real peer (down on 2026-12-05).
 2. Publishing this repository, `../barq`, the first tagged GitHub Release (to enable `pactup`, Zed downloads, and npm publishing), and the VS Code / Zed extensions.
 3. Manual live-wallet smoke tests on `testnet06` (`wallet-ecko`, `wallet-chainweaver`, `wallet-walletconnect`, `wallet-magic`) and checking the `testnet06` faucet, matched to its bootstrap transactions, against the live endpoint.
 4. Publishing moonproof 0.3.0. Until then the workspace takes the moonproof crates from the sibling `../moonproof` checkout (`ledger9-only`), which `just deps-check` allows by name; afterwards the entries go back to crates.io and the exception goes.

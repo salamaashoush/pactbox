@@ -50,6 +50,8 @@ Sizes: S is up to a day, M a few days, L a week or more.
 
 ### 1. Consensus divergences from 3.2.1 (now)
 
+Status: done; each checked against a live chainweb-node 3.2.1.
+
 1. Intra-block duplicate commands. `crates/kda-chainweb-pact/src/block.rs`
    refuses a block that repeats a command (`seen` beside `in_block`).
    3.2.1's `execExistingBlock` checks every transaction against the state
@@ -67,6 +69,10 @@ Sizes: S is up to a day, M a few days, L a week or more.
 
 ### 2. Pact 5.4.1 gaps found while checking (now)
 
+Status: items 1 and 2 done (the bare-name page prints as plain markdown,
+not 5.4.1's pandoc rendering; `docs/architecture.md`). Item 3 waits for
+the reference clone to move past 5.4.1.
+
 1. A bare native name. In 5.4.1 the REPL prints the native's
    documentation (`keys-2`) and a file holding one loads successfully;
    kadena-rs fails both with `Cannot find module:  keys-2`, against its own
@@ -77,6 +83,9 @@ Sizes: S is up to a day, M a few days, L a week or more.
    moves past 5.4.1, or the docs conformance test fails then. S.
 
 ### 3. Networks and tooling that are wrong today
+
+Status: done. The local faucet keeps its funds in genesis state, so the
+development accounts keep Chainweb's genesis balances.
 
 1. testnet06's faucet is `coin-faucet-v1` in namespace `faucet`
    (`kda-community/testnet06`, `transactions/8-deploy-faucet.yaml`),
@@ -114,6 +123,8 @@ Sizes: S is up to a day, M a few days, L a week or more.
 
 ### 4. Live verification (waits on testnet06)
 
+Status: open; testnet06 answered 502 on 2026-12-05.
+
 1. One round on testnet06: fund a key from the faucet, deploy the todo
    project, use it from the playground's dApp, run `pact test` with a
    remote target, smoke-test the four wallet adapters. M.
@@ -128,8 +139,9 @@ Sizes: S is up to a day, M a few days, L a week or more.
 Upstream order is #43 (signature schemes as a version rule), then #45
 (Pact 5 request parsing), then #44 (post-quantum) with pact-5 #4.
 
-Status: items 1, 2 and 4's #33 and #12 are implemented on
-`feat/post-quantum`, off on every network and in every session unless
+Status: items 1, 2 and 4's #33 and #12 are implemented on `main`, with
+SLH-DSA signing through the CLI, keystore, JS packages, wallets and
+playground (`docs/performance.md` has the numbers), off on every network and in every session unless
 asked for (`Chainweb33` at never, `DisableSlhDsaSignatures` and
 `DisableSafeTime` set by default, `EnforcePredicatesFormats` unset;
 `--post-quantum` turns the fork on locally). `docs/architecture.md`,
@@ -155,7 +167,9 @@ issues. The network-id and duplicate-command rules (#42) wait for a fork.
    (#12, #9), network-id and duplicate-command block rules (chainweb-node
    #42, which needs its own fork). S each.
 
-### 6. Chainweb Revolution (designed in `revolution.md`; M0 to M5 under way)
+### 6. Chainweb Revolution (designed in `revolution.md`)
+
+Status: M0 to M5 done; `revolution.md` section 13 tracks the rest.
 
 Not close: no reviews, Pact SPV proof creation disabled on the branch,
 development genesis hashes inconsistent. For mainnet and the testnets it
@@ -180,6 +194,8 @@ changes architecture, storage and API, not consensus.
 
 ### 7. Ecosystem tools
 
+Status: open.
+
 - kda-tool: mnemonic key import (1.2) M; `hash` and polling unsigned
   YAML (1.3) S each.
 - APT `.deb` packaging, which the community now publishes: M, waits on
@@ -194,7 +210,14 @@ ends reading the type checker's types, the JS audit's open medium items,
 and the external steps (publishing this repository and `../barq`, the
 first release tag, moonproof 0.3.0).
 
-## Decisions for you
+## Decisions
+
+Decided: `aws-lc-rs` for TLS (taken with the dependency upgrade);
+post-quantum implemented ahead of upstream, off on every network; the
+Revolution built on main as `revolution.md`'s section 11 records.
+Upstream defects are documented, and filing them waits for the owner.
+
+Asked on 2026-12-05:
 
 - Whether to take `aws-lc-rs` for TLS (section 3.7).
 - Whether kadena-rs should implement post-quantum ahead of a merged KIP
