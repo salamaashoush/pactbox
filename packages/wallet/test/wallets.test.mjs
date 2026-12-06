@@ -610,9 +610,11 @@ describe("magicWallet", () => {
     };
 
     const wallet = magicWallet({ apiKey: "pk_test", magic: mockMagic, runtime });
+    await assert.rejects(() => wallet.network(), (err) => err.name === "WalletError");
     const accounts = await wallet.connect("testnet06");
     assert.equal(accounts[0].accountName, `k:${kp.publicKey}`);
     assert.equal(accounts[0].label, "magic-user");
+    assert.equal((await wallet.network()).networkId, "testnet06");
 
     const cmd = makeCommand(kp.publicKey);
     const [signed] = await wallet.sign([cmd]);
@@ -708,5 +710,24 @@ describe("providerToWallet (announced Kadena providers)", () => {
   it("reports no network it was not told", async () => {
     const { wallet } = announced(() => ({}), {});
     await assert.rejects(() => wallet.network(), /did not report its network/);
+  });
+
+  it("does not invent a keys-all keyset when a single-account provider omits one", async () => {
+    const key = runtime.keygen();
+    const provider = {
+      isKadena: true,
+      async request(args) {
+        if (args.method === "kda_connect") {
+          return { status: "success", account: { account: "alice", publicKey: key.publicKey } };
+        }
+        throw new Error(`unexpected ${args.method}`);
+      },
+    };
+    const info = { uuid: "u-2", id: "single", name: "Single", rdns: "com.example.single", kind: "injected" };
+    const wallet = providerToWallet({ info, provider }, { runtime });
+    const [account] = await wallet.connect("testnet06");
+    assert.equal(account.accountName, "alice");
+    assert.deepEqual(account.publicKeys, [key.publicKey]);
+    assert.equal(account.keyset, undefined);
   });
 });

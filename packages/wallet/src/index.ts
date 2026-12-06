@@ -13,7 +13,7 @@ export { type KeypairEntry, type KeypairWalletOptions, keypairWallet } from "./k
 export { WalletRegistry, type WalletRegistryOptions } from "./registry.js";
 export {
   type Account,
-  type DecodedPayloadSummary,
+  type DecodedPayload,
   type DetectedWallet,
   type KeyDescriptor,
   type KeySet,
@@ -21,9 +21,7 @@ export {
   type QuicksignDialect,
   type QuicksignOutcome,
   type QuicksignRequest,
-  type QuicksignSigData,
   type SecretKey,
-  SignatureError,
   type SignatureEntry,
   type SigningScheme,
   type StorageLike,

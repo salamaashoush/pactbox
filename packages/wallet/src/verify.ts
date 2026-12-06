@@ -1,10 +1,4 @@
-import {
-  SignatureError,
-  type SignatureEntry,
-  type UnsignedCommand,
-  WalletError,
-  type WalletRuntime,
-} from "./types.js";
+import { type SignatureEntry, type UnsignedCommand, WalletError, type WalletRuntime } from "./types.js";
 
 let cachedDefault: Promise<WalletRuntime> | undefined;
 
@@ -32,7 +26,10 @@ export function makeWalletError(message: string, runtime?: WalletRuntime): Error
 
 /** Creates a `SignatureError`, using the runtime's class when present. */
 export function makeSignatureError(message: string, runtime?: WalletRuntime): Error {
-  return runtime?.SignatureError !== undefined ? new runtime.SignatureError(message) : new SignatureError(message);
+  if (runtime?.SignatureError !== undefined) return new runtime.SignatureError(message);
+  const err = new Error(message);
+  err.name = "SignatureError";
+  return err;
 }
 
 /**

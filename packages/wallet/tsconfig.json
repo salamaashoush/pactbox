@@ -12,7 +12,10 @@
     "exactOptionalPropertyTypes": true,
     "noUnusedLocals": true,
     "verbatimModuleSyntax": true,
-    "skipLibCheck": false
+    "skipLibCheck": false,
+    "paths": {
+      "@pact-toolbox/wasm": ["../runtime/dist/wasm/index.d.ts"]
+    }
   },
   "include": ["src/**/*.ts"]
 }

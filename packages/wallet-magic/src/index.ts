@@ -187,14 +187,16 @@ export function magicWallet(options: MagicWalletOptions): Wallet {
     accounts(): Promise<readonly Account[]> {
       return Promise.resolve(activeAccount !== undefined ? [activeAccount] : []);
     },
-    network(): Promise<NetworkInfo> {
-      const networkId = connectedNetwork ?? "";
+    async network(): Promise<NetworkInfo> {
+      if (connectedNetwork === undefined) {
+        throw makeWalletError("Magic is not connected", await resolveRuntime(options.runtime));
+      }
       const url = connectedRpcUrl ?? options.rpcUrl;
-      return Promise.resolve({
-        networkName: networkId,
-        networkId,
+      return {
+        networkName: connectedNetwork,
+        networkId: connectedNetwork,
         urls: url !== undefined && url !== "" ? [url] : [],
-      });
+      };
     },
     async sign(commands: readonly UnsignedCommand[]): Promise<readonly UnsignedCommand[]> {
       if (commands.length === 0) return [];

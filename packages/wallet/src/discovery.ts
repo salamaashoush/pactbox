@@ -1,6 +1,7 @@
 import { WalletEvents } from "./events.js";
 import {
   type Account,
+  type KeySet,
   type NetworkInfo,
   type UnsignedCommand,
   type Wallet,
@@ -98,7 +99,11 @@ export function announceKadenaProvider(
 interface ProviderConnectResult {
   readonly status?: string;
   readonly message?: string;
-  readonly account?: { readonly account?: string; readonly publicKey?: string };
+  readonly account?: {
+    readonly account?: string;
+    readonly publicKey?: string;
+    readonly keyset?: KeySet;
+  };
   readonly accounts?: readonly Account[];
 }
 
@@ -166,7 +171,7 @@ export function providerToWallet(
           accountName: single.account,
           networkId,
           contract: "coin",
-          keyset: { keys: [single.publicKey], pred: "keys-all" },
+          ...(single.keyset !== undefined ? { keyset: single.keyset } : {}),
           existsOnChains: [],
           publicKeys: [single.publicKey],
         },
