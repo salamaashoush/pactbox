@@ -760,7 +760,8 @@ impl Store {
   }
 
   /// Starts `chain` from its genesis payload: runs it on the chain's empty
-  /// state, checks its outputs, and makes its genesis header the head.
+  /// state, checks its outputs, and makes its genesis header the head,
+  /// its transactions indexed as any block's are.
   ///
   /// # Errors
   ///
@@ -783,8 +784,12 @@ impl Store {
         height: header.height(),
         error,
       })?;
-    self.insert_payload(payload)?;
-    self.start_branch(&[], &header, chain.state.db().tx_id())?;
+    let _guard = self.db.lock_chain(id)?;
+    let mut batch = WriteBatch::default();
+    stage_payload(&self.db, &mut batch, payload)?;
+    self.stage_start_branch(&mut batch, &[], &header, chain.state.db().tx_id())?;
+    stage_transactions(&self.db, &mut batch, &header, payload)?;
+    self.db.write_batch(batch)?;
     Ok(header)
   }
 

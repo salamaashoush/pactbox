@@ -158,6 +158,30 @@ mod tests {
     }
   }
 
+  /// `/poll` finds a genesis transaction as chainweb-node does: the
+  /// genesis block's transactions are indexed with it.
+  #[test]
+  fn genesis_transactions_are_found_in_the_genesis_block() {
+    let version = ChainwebVersion::development();
+    let store = Store::in_memory(version.clone()).expect("store");
+    let payload = kda_chainweb_genesis::genesis_payload(&version, ChainId(0))
+      .expect("recorded")
+      .expect("valid");
+    let mut state = store.open_chain(ChainId(0)).expect("chain 0");
+    let genesis = store
+      .init_genesis(&mut state, &mut Executor::new(), &payload)
+      .expect("genesis runs");
+    let txs = &payload.transactions.transactions;
+    assert!(txs.len() > 1);
+    for (position, tx) in txs.iter().enumerate() {
+      let key = Command::from_json(tx).expect("a command").hash;
+      assert_eq!(
+        store.locate(ChainId(0), &key).expect("the index"),
+        Some((genesis.clone(), position))
+      );
+    }
+  }
+
   #[test]
   fn a_network_replays_into_a_store_and_resumes_after_a_restart() {
     let mut net = network();
