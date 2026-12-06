@@ -358,6 +358,24 @@ pub enum InitialGasModel {
   Post33,
 }
 
+impl InitialGasModel {
+  /// A signature's gas under this model, by its scheme's name. A scheme
+  /// the model does not price costs the most gas there is
+  /// (`absoluteGasLimit`), so its command cannot run.
+  #[must_use]
+  pub fn signature_cost(self, scheme: &str) -> u64 {
+    match (self, scheme) {
+      (Self::Pre31 | Self::Post31, _) => 0,
+      (Self::Post32 | Self::Post33, "ED25519") => 21,
+      (Self::Post32 | Self::Post33, "WebAuthn") => 526,
+      (Self::Post33, "SLH-DSA-SHA2-128s") => 816,
+      (Self::Post33, "SLH-DSA-SHA2-192s") => 1_584,
+      (Self::Post33, "SLH-DSA-SHA2-256s") => 3_992,
+      _ => u64::MAX,
+    }
+  }
+}
+
 /// Ed25519 alone, Chainweb's schemes before `chainweb221Pact`.
 pub const ED25519_SCHEMES: &[&str] = &["ED25519"];
 /// Ed25519 and WebAuthn.

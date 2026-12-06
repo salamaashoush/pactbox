@@ -11,7 +11,7 @@ use kda_pact_api::{
   CommandResult, ErrorInfo, OnChainError, PactEvent, PactResult, PactRpc, PublicMeta, RequestKey, Scheme,
   SigCapability, Signer, Verifier,
 };
-use kda_pact_crypto::{PactHash, SlhDsa};
+use kda_pact_crypto::PactHash;
 use kda_pact_db::{ExecutionMode, TxLog, hash_tx_logs};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_syntax::ast::{Item, SourceFile};
@@ -99,18 +99,9 @@ pub(crate) fn initial_gas(model: InitialGasModel, sizes: CommandSizes, signers: 
   size_cost.saturating_add(sigs)
 }
 
-/// A signature's gas in `model`. A scheme a model does not price costs
-/// the most gas there is (`absoluteGasLimit`), so its command cannot run.
+/// A signature's gas in `model`.
 fn signature_cost(model: InitialGasModel, scheme: Scheme) -> u64 {
-  match (model, scheme) {
-    (InitialGasModel::Pre31 | InitialGasModel::Post31, _) => 0,
-    (InitialGasModel::Post32 | InitialGasModel::Post33, Scheme::Ed25519) => 21,
-    (InitialGasModel::Post32 | InitialGasModel::Post33, Scheme::WebAuthn) => 526,
-    (InitialGasModel::Post33, Scheme::SlhDsa(SlhDsa::Sha128s)) => 816,
-    (InitialGasModel::Post33, Scheme::SlhDsa(SlhDsa::Sha192s)) => 1_584,
-    (InitialGasModel::Post33, Scheme::SlhDsa(SlhDsa::Sha256s)) => 3_992,
-    (InitialGasModel::Post32, Scheme::SlhDsa(_)) => u64::MAX,
-  }
+  model.signature_cost(scheme.name())
 }
 
 /// `gasSupplyOf`: gas at a price, rounded half to even to twelve places.
@@ -519,6 +510,8 @@ pub(crate) fn coinbase_output(mut tx: TxResult, parent_hash_text: &str) -> Resul
 
 #[cfg(test)]
 mod tests {
+  use kda_pact_crypto::SlhDsa;
+
   use super::*;
 
   #[test]
