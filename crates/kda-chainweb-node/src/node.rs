@@ -27,7 +27,7 @@ use kda_chainweb_pact::{
   executes, set_legacy_natives, with_block_metadata, within,
 };
 use kda_chainweb_payload::{BlockOutputs, BlockPayload, MinimalPayload, PayloadHash};
-use kda_chainweb_provider::{ForkInfo, MinimalProvider, PayloadProvider};
+use kda_chainweb_provider::{ForkInfo, MinimalProvider, NewBlockCtx, PayloadProvider, SyncState};
 use kda_chainweb_rest::{EventProofError, Internal};
 use kda_chainweb_spv::{OutputProof, ProofError, ProofSource, output_proof};
 use kda_chainweb_store::{Compacted, ImportError, Imported, Retention, Snapshot, Store, StoreError};
@@ -137,6 +137,20 @@ pub struct Advanced {
   pub executed: u64,
   /// Blocks taken off the branch by a reorganisation.
   pub rewound: u64,
+}
+
+/// A block payload produced by a non-Pact provider (Minimal or EVM) for mining
+/// on top of a chain's current head.
+pub(crate) enum ProviderPayload {
+  Minimal {
+    hash: PayloadHash,
+    payload: MinimalPayload,
+  },
+  Evm {
+    hash: PayloadHash,
+    rlp: Vec<u8>,
+    transactions: usize,
+  },
 }
 
 /// What the node is configured with beyond its store.
@@ -704,6 +718,88 @@ impl Node {
         }
         Err(e)
       },
+    }
+  }
+
+  /// Produces or refreshes the next block payload for a non-Pact chain
+  /// (Minimal or EVM) on top of `parent`. Returns `Ok(None)` when the chain is
+  /// disabled, has no miner configured, or its engine has not built a candidate
+  /// yet.
+  pub(crate) fn offer_provider_payload(
+    &self,
+    chain: ChainId,
+    parent: &BlockHeader,
+  ) -> Result<Option<ProviderPayload>, NodeError> {
+    let others = self.others.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(other) = others.get(&chain) else {
+      return Ok(None);
+    };
+    match other {
+      Other::Minimal(provider) => {
+        let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = provider
+          .latest_payload()
+          .is_some_and(|p| p.parent_hash == parent.hash());
+        if !fresh {
+          let next = NewBlockCtx::on(parent, crate::fork::reward(&self.version, parent.height() + 1));
+          provider.offer(&SyncState::of(parent), next);
+        }
+        let Some(np) = provider.latest_payload() else {
+          return Ok(None);
+        };
+        let Some(bytes) = &np.data else {
+          return Ok(None);
+        };
+        let payload = MinimalPayload::decode(bytes)
+          .map_err(|e| NodeError::Missing(format!("minimal payload on chain {chain}: {e}")))?;
+        Ok(Some(ProviderPayload::Minimal {
+          hash: np.payload_hash,
+          payload,
+        }))
+      },
+      Other::Evm(provider) => {
+        let mut provider = provider.lock().unwrap_or_else(PoisonError::into_inner);
+        if !provider.has_miner() {
+          return Ok(None);
+        }
+        let started = if provider.active_parent() == Some(parent.hash()) {
+          false
+        } else {
+          let fork = fork_info(&self.store, &self.version, parent, true)?;
+          provider.sync_to(&fork).map_err(|e| NodeError::Invalid {
+            header: Box::new(parent.clone()),
+            error: e.to_string(),
+          })?;
+          true
+        };
+        let already_built = started
+          && provider
+            .latest_payload()
+            .is_some_and(|np| np.parent_hash == parent.hash() && np.data.is_some());
+        let np = if already_built {
+          provider.latest_payload()
+        } else {
+          provider.refresh_payload().map_err(|e| NodeError::Invalid {
+            header: Box::new(parent.clone()),
+            error: e.to_string(),
+          })?
+        };
+        let Some(np) = np else {
+          return Ok(None);
+        };
+        if np.parent_hash != parent.hash() {
+          return Ok(None);
+        }
+        let Some(rlp) = &np.data else {
+          return Ok(None);
+        };
+        Ok(Some(ProviderPayload::Evm {
+          hash: np.payload_hash,
+          rlp: rlp.clone(),
+          transactions: usize::try_from(np.tx_count).unwrap_or(usize::MAX),
+        }))
+      },
+      Other::Disabled => Ok(None),
     }
   }
 

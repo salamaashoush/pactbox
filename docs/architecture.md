@@ -753,11 +753,15 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
   a 3.2.1 network), proof of work hashes the Revolution branch's 286-byte
   work, the adjacent record replaced by `f0 f0` and three copies of
   `(0, adjacents hash)`, and solved work is put back on the header it was
-  issued for. Solved work that differs from it in more than its nonce
-  and creation time is refused with 400, and work never issued with 404;
-  the branch answers 204 to both and logs them, which waits for its
-  mining API to be adopted (`kda-chainweb-header`, `work`;
-  `kda-chainweb-node`, `mining`).
+  issued for. On Revolution networks `GET mining/work` takes no JSON
+  miner body (miner identities live in `payloadProviders`) and waits up
+  to 2 s for a ready chain before returning 500 (`staleMiningStateDelay`),
+  while `POST mining/solved` returns `200 OK` with an empty body (as
+  `bad4d1ae`'s `Post '[JSON] NoContent` does on the wire), 400 on
+  malformed/invalid work, and 404 on unknown payloads. Active EVM payload
+  jobs are polled every 1 s so newly arrived mempool transactions enter
+  primed work (`kda-chainweb-header`, `work`; `kda-chainweb-node`,
+  `mining`; `kda-chainweb-miner`, `client`).
 - The Chainweb Revolution branch's `evm-development` and `evm-testnet`
   are defined as it defines them, genesis payload hashes included: on
   their Pact chains, and on evm-development's Minimal chains (which it
@@ -813,12 +817,15 @@ quirks are listed in `docs/reference/runtime.md`, section 16):
 - **EVM configuration layering and embedded `reth` (`kda-chainweb-reth`).**
   Multi-file YAML layering lets `null` under `chainweb.payloadProviders.chain-<c>`
   disable an EVM chain (upstream `bad4d1ae` loses the disable on merge).
-  In embedded mode (`kda-chainweb-node --features evm`), stock
+  In embedded mode (`kda-chainweb-node`, `evm` enabled by default), stock
   `paradigmxyz/reth v2.11.0` runs in-process with `--disable-auth-server`,
   Kadena's `0x420` SHA-512/256 precompile added on top of
   `evm2::Precompiles::base(spec)` (preserving Osaka+ precompiles instead
   of `kadena-reth`'s Prague-only set), and persistent keep-alive payload
-  jobs wrapped around `BasicPayloadJob`. Because `reth v2.11.0`'s
+  jobs wrapped around `BasicPayloadJob` whose live snapshots are read via
+  `PayloadBuilderHandle::best_payload` (bypassing
+  `PayloadBuilderService::resolve`'s `cached_payload_rx` sticky cache).
+  Because `reth v2.11.0`'s
   `eth_getLogs` returns an error for block numbers past the head where
   `kadena-reth` (reth 1.8.1) returns `[]`, `kda-chainweb-reth`'s
   in-process `logs()` checks block existence first and returns `[]` for

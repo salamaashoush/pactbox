@@ -48,6 +48,9 @@ impl std::error::Error for ClientError {}
 pub struct Info {
   pub version: String,
   pub chains: u64,
+  /// Whether the node runs a Chainweb Revolution network (bodyless
+  /// `GET mining/work`).
+  pub revolution: bool,
 }
 
 /// How to reach a node.
@@ -67,6 +70,7 @@ pub struct Client {
   origin: String,
   /// `<origin>/chainweb/0.0/<network>`, once the network is known.
   base: String,
+  revolution: bool,
   pacer: Mutex<Pacer>,
 }
 
@@ -85,6 +89,7 @@ impl Client {
       agent,
       base: origin.clone(),
       origin,
+      revolution: false,
       pacer: Mutex::new(Pacer::new()),
     }
   }
@@ -115,18 +120,41 @@ impl Client {
       _ => None,
     }
     .ok_or_else(|| malformed("failed to parse chain count from node info"))?;
+    let revolution = json.get("nodePayloadProviders").is_some();
     self.base = api_url(&self.origin, &version);
-    Ok(Info { version, chains })
+    self.revolution = revolution;
+    Ok(Info {
+      version,
+      chains,
+      revolution,
+    })
   }
 
-  /// `GET mining/work` for `miner`, a miner's JSON.
+  /// `GET mining/work` for `miner`, a miner's JSON (omitted on Revolution
+  /// nodes, where miner identities live in provider configuration).
   ///
   /// # Errors
   ///
   /// The request failing or an answer that is not work.
   pub fn work(&self, miner: &str) -> Result<WorkHeader, ClientError> {
-    let url = format!("{}/mining/work", self.base);
-    let body = self.send(&url, Request::Work, Some(miner.as_bytes()))?;
+    self.work_on(miner, None)
+  }
+
+  /// `GET mining/work`, optionally requesting work on `chain` (`?chain=<id>`).
+  ///
+  /// # Errors
+  ///
+  /// The request failing or an answer that is not work.
+  pub fn work_on(&self, miner: &str, chain: Option<ChainId>) -> Result<WorkHeader, ClientError> {
+    let url = match chain {
+      Some(c) => format!("{}/mining/work?chain={}", self.base, c.0),
+      None => format!("{}/mining/work", self.base),
+    };
+    let body = if self.revolution || miner.is_empty() {
+      self.send(&url, Request::Get, None)?
+    } else {
+      self.send(&url, Request::Work, Some(miner.as_bytes()))?
+    };
     WorkHeader::decode(&body).ok_or_else(|| ClientError::Malformed {
       url,
       what: format!("failed to decode work: {} bytes", body.len()),

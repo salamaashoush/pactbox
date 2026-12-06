@@ -1,7 +1,8 @@
-# Status, 2026-12-06 (Chainweb Revolution M6 and M7)
+# Status, 2026-12-06 (Chainweb Revolution M6, M7, and M8)
 
 Hand-over note after landing Chainweb Revolution M6 (EVM payload provider
-over external Engine API) and M7 (embedded stock `reth v2.11.0` engine).
+over external Engine API), M7 (embedded stock `reth v2.11.0` engine), and
+M8 (mining on `evm-*` versions).
 Read `AGENTS.md` first, then `docs/plans/revolution.md`.
 
 ## Done this round
@@ -69,19 +70,38 @@ Read `AGENTS.md` first, then `docs/plans/revolution.md`.
     exact 98-chain cut and matching all 50 live EVM service/P2P/SPV
     responses byte for byte).
 
+- **M8 (Mining on `evm-*` versions)**:
+  - Fixed a live polling bug in `kda-chainweb-reth` (`LiveEngineApi`):
+    `PayloadBuilderService::resolve` caches the first resolved payload per
+    `PayloadId` in `cached_payload_rx` even with `KeepPayloadJobAlive::Yes`;
+    reading `PayloadBuilderHandle::best_payload` lets repeated 1 s polls
+    pick up newly arrived mempool transactions dynamically.
+  - Added `Node::offer_provider_payload`, generalized `mining.rs` across
+    Pact/Minimal/EVM with 98-chain genesis headers, bodyless
+    `GET mining/work` (2 s timeout), `200 OK` empty `POST mining/solved`
+    (verified against live `bad4d1ae`), 1 s EVM payload refresh, and
+    keyless `--enable-mining-coordination` on Revolution (3.2.1 untouched).
+  - Updated `kda-chainweb-miner` to detect Revolution from `/info`
+    (`nodePayloadProviders`) and issue bodyless `GET mining/work`.
+  - Verified offline (`crates/kda-chainweb-node/tests/mining_revolution.rs`,
+    default and `--no-default-features`: Minimal + embedded `reth` EVM
+    block 1 + dynamic 1 s txpool inclusion of signed EIP-1559 transfer &
+    `0x420`/`CrosschainInitialized` deploy in block 2 + REST SPV proof),
+    Live Check 2 (`rev-node` + 5 `kadena-reth:sha-efd0465` containers
+    following `kda-chainweb-node` mining 5 embedded `reth v2.11.0` chains
+    to EVM chain 20 height 2 with byte-identical cut/block hash/state
+    root/miner balance), and Live Check 3 (mixed mining converging on the
+    exact same 98-chain cut with 0 refused blocks on either side).
+
 ## Next, in order
 
-1. **Chainweb Revolution M8** (`docs/plans/revolution.md` section 9):
-   mining on `evm-*` versions (`/mining/work` without miner body, miner
-   identity from `payloadProviders`, EVM payload production through
-   attributes, reference following `kda-chainweb-node`, mixed mining).
-2. **Chainweb Revolution M9**: EVM chains in `kda-pact-network`
-   simulator and `pact devnet` (no_std executor behind `evm` feature,
-   eth JSON-RPC subset, playground wiring, D7), plus Minimal chains in
-   the simulator.
-3. **M10 / M11**: M10 waits for an upstream Revolution release (D1); M11
+1. **Chainweb Revolution M9** (`docs/plans/revolution.md` section 9):
+   EVM chains in `kda-pact-network` simulator and `pact devnet` (no_std
+   executor behind `evm` feature, eth JSON-RPC subset, playground wiring,
+   D7), plus Minimal chains in the simulator.
+2. **M10 / M11**: M10 waits for an upstream Revolution release (D1); M11
    mainnet migration rehearsal waits on the owner.
-4. Remaining items from `docs/status/2026-12-06.md` (testnet06 live
+3. Remaining items from `docs/status/2026-12-06.md` (testnet06 live
    checks once healthy, compacted mainnet shadow, `upstream-2026-12.md`
    and `ROADMAP.md` leftovers).
 

@@ -312,13 +312,14 @@ fn p2p_config(config: &Config, data: &Path, http_peers: bool) -> P2pConfig {
   c
 }
 
-fn mining_config(config: &Config) -> Result<Option<MiningConfig>, String> {
+fn mining_config(config: &Config, version: &ChainwebVersion) -> Result<Option<MiningConfig>, String> {
   let m = &config.mining;
+  let revolution = version.is_revolution();
   if m.node.enabled {
     if !m.enabled {
       return Err("In-node mining is enabled but mining coordination is disabled".to_owned());
     }
-    if m.node.miner.account.is_empty() {
+    if !revolution && m.node.miner.account.is_empty() {
       return Err("In-node Mining is enabled but no miner id is configured".to_owned());
     }
   }
@@ -326,17 +327,21 @@ fn mining_config(config: &Config) -> Result<Option<MiningConfig>, String> {
     return Ok(None);
   }
   let mut miners = m.miners.clone();
-  if m.node.enabled {
+  if m.node.enabled && (!revolution || !m.node.miner.account.is_empty()) {
     miners.push(m.node.miner.clone());
   }
-  let Some(first) = miners.first() else {
+  let mut c = if let Some(first) = miners.first() {
+    let mut c = MiningConfig::new(first.clone());
+    c.miners = miners;
+    c
+  } else if revolution {
+    MiningConfig::revolution()
+  } else {
     return Err(
       "mining coordination is enabled but no miner is configured: give --mining-public-key or --node-mining-public-key"
         .to_owned(),
     );
   };
-  let mut c = MiningConfig::new(first.clone());
-  c.miners = miners;
   c.request_limit = m.limit;
   c.update_stream_limit = m.update_stream_limit;
   c.update_stream_timeout = m.update_stream_timeout;
@@ -395,10 +400,10 @@ fn prune_at_start(data: &Path, version: &ChainwebVersion, mode: ForkPruning) -> 
   Ok(())
 }
 
-fn services(loaded: &Loaded, data: &Path) -> Result<Services, String> {
+fn services(loaded: &Loaded, version: &ChainwebVersion, data: &Path) -> Result<Services, String> {
   let config = &loaded.config;
   Ok(Services {
-    mining: mining_config(config)?,
+    mining: mining_config(config, version)?,
     p2p: None,
     backup: config
       .backup
@@ -460,7 +465,7 @@ fn run(loaded: &Loaded, start: &Launch, shadow: Option<&ShadowArgs>) -> Outcome 
   prune_at_start(&data, &version, config.prune)?;
   let peers = peers_of(config, &version);
   let metrics = Metrics::new();
-  let mut services = services(loaded, &data)?;
+  let mut services = services(loaded, &version, &data)?;
   let address = std::net::SocketAddr::new(config.service.interface, config.service.port);
   if services.mining.is_some() && peers.entries().is_empty() {
     return mine_alone(config, &data, version, peers, services, &metrics);

@@ -42,7 +42,11 @@ pub fn run(config: &Config, log: &Logger) -> Result<(), String> {
     config.node, info.version, info.chains
   ));
   let worker = start_worker(config, info.chains, log)?;
-  let miner = mine::miner_json(&config.public_key, config.account.as_deref());
+  let miner = if info.revolution {
+    String::new()
+  } else {
+    mine::miner_json(&config.public_key, config.account.as_deref())
+  };
   mine::run(
     &Arc::new(client),
     worker.as_ref(),

@@ -34,7 +34,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::any;
 use http_body::Frame;
-use kda_chainweb_genesis::genesis_payload;
+use kda_chainweb_genesis::genesis_payload_hash;
 use kda_chainweb_header::{
   BlockHash, BlockHeader, Cut, Extension, Headers, Versions, Work, WorkHeader, child_fields, decode_chain,
   genesis_header, validate,
@@ -42,7 +42,7 @@ use kda_chainweb_header::{
 use kda_chainweb_miner::log::{Level, Logger};
 use kda_chainweb_miner::worker::{Cpu, Job, Stop, Worker};
 use kda_chainweb_pact::{Miner, MiningPolicy, MiningSchedule, MiningStep};
-use kda_chainweb_payload::{PayloadHash, PayloadWithOutputs};
+use kda_chainweb_payload::{MinimalPayload, PayloadHash, PayloadWithOutputs};
 use kda_chainweb_rest::AccessLog;
 use kda_chainweb_rest::http::{logged, plain, typed};
 use kda_chainweb_version::{ChainId, ChainwebVersion};
@@ -51,7 +51,7 @@ use kda_pact_value::json::Json;
 use tokio::sync::{Notify, futures::OwnedNotified};
 use tokio::time::Sleep;
 
-use crate::node::Node;
+use crate::node::{Node, ProviderPayload};
 use crate::provider::ChainProvider;
 
 /// How mining coordination runs: chainweb-node's `CoordinationConfig`
@@ -91,6 +91,17 @@ impl MiningConfig {
   pub fn new(miner: Miner) -> Self {
     Self {
       miners: vec![miner],
+      ..Self::revolution()
+    }
+  }
+
+  /// Mining coordination defaults for a Chainweb Revolution network, where
+  /// miner identities live in per-provider configuration rather than in the
+  /// mining API's request body.
+  #[must_use]
+  pub fn revolution() -> Self {
+    Self {
+      miners: Vec::new(),
       request_limit: 1200,
       update_stream_limit: 2000,
       update_stream_timeout: Duration::from_secs(240),
@@ -104,6 +115,12 @@ impl MiningConfig {
 
 /// Work handed out is forgotten after this long.
 const WORK_MAX_AGE: Duration = Duration::from_secs(300);
+/// How long Revolution `GET mining/work` waits for any chain to become ready
+/// before failing with 500 (`staleMiningStateDelay` in upstream `Coordinator.hs`).
+const REVOLUTION_WORK_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often Revolution polls active EVM Engine API payload jobs for fresher
+/// blocks with new mempool transactions.
+const EVM_PAYLOAD_REFRESH: Duration = Duration::from_secs(1);
 /// The largest request body read.
 const BODY_LIMIT: usize = 1 << 20;
 
@@ -116,17 +133,69 @@ enum Primed {
   Stale,
 }
 
-struct Ready {
-  parent: BlockHeader,
-  commands: Vec<Command>,
-  payload: PayloadWithOutputs,
+#[derive(Clone)]
+enum MinedPayload {
+  Pact {
+    commands: Vec<Command>,
+    payload: PayloadWithOutputs,
+  },
+  Minimal {
+    hash: PayloadHash,
+    payload: MinimalPayload,
+  },
+  Evm {
+    hash: PayloadHash,
+    rlp: Vec<u8>,
+    transactions: usize,
+  },
 }
 
-/// What an update stream compares: a primed block, by its parent and how
-/// many transactions it holds.
+impl MinedPayload {
+  fn from_provider(p: ProviderPayload) -> Self {
+    match p {
+      ProviderPayload::Minimal { hash, payload } => Self::Minimal { hash, payload },
+      ProviderPayload::Evm {
+        hash,
+        rlp,
+        transactions,
+      } => Self::Evm {
+        hash,
+        rlp,
+        transactions,
+      },
+    }
+  }
+
+  fn hash(&self) -> PayloadHash {
+    match self {
+      Self::Pact { payload, .. } => payload.payload.hash,
+      Self::Minimal { hash, .. } | Self::Evm { hash, .. } => *hash,
+    }
+  }
+
+  fn transactions(&self) -> usize {
+    match self {
+      Self::Pact { commands, .. } => commands.len(),
+      Self::Minimal { .. } => 0,
+      Self::Evm { transactions, .. } => *transactions,
+    }
+  }
+}
+
+struct Ready {
+  parent: BlockHeader,
+  payload: MinedPayload,
+}
+
+/// What an update stream compares: a primed block, by its parent, its payload
+/// hash, and how many transactions it holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Seen {
-  Ready { parent: BlockHash, transactions: usize },
+  Ready {
+    parent: BlockHash,
+    payload: PayloadHash,
+    transactions: usize,
+  },
   AlreadyMined,
   Stale,
 }
@@ -136,7 +205,8 @@ impl Primed {
     match self {
       Self::Ready(r) => Seen::Ready {
         parent: r.parent.hash(),
-        transactions: r.commands.len(),
+        payload: r.payload.hash(),
+        transactions: r.payload.transactions(),
       },
       Self::AlreadyMined(_) => Seen::AlreadyMined,
       Self::Stale => Seen::Stale,
@@ -158,10 +228,16 @@ impl Producer {
   }
 }
 
+type BuiltPactBlock = (
+  usize,
+  ChainId,
+  Result<(BlockHeader, kda_chainweb_pact::NewBlock), crate::node::NodeError>,
+);
+
 /// Work handed out: its miner, payload and header, and when.
 struct Issued {
   miner: usize,
-  payload: PayloadWithOutputs,
+  payload: MinedPayload,
   header: BlockHeader,
   at: Instant,
 }
@@ -203,10 +279,15 @@ impl Mining {
   pub(crate) fn start(node: Arc<Node>, mut config: MiningConfig, blocks: Arc<Notify>) -> Self {
     let version = node.version().clone();
     let producer = config.in_node.clone().map(|n| {
-      if !config.miners.contains(&n.miner) {
+      if !version.is_revolution() && !config.miners.contains(&n.miner) {
         config.miners.push(n.miner.clone());
       }
-      let mut schedule = MiningSchedule::new(n.policy, version.graph.chains().collect(), Duration::ZERO);
+      let enabled: Vec<ChainId> = version
+        .graph
+        .chains()
+        .filter(|&c| node.provider(c) != ChainProvider::Disabled)
+        .collect();
+      let mut schedule = MiningSchedule::new(n.policy, enabled, Duration::ZERO);
       schedule.start();
       Producer {
         miner: n.miner,
@@ -220,8 +301,8 @@ impl Mining {
       .graph
       .chains()
       .filter_map(|c| {
-        let payload = genesis_payload(&version, c)?.ok()?;
-        Some((c, genesis_header(&version, c, payload.payload.hash)?))
+        let pin = genesis_payload_hash(&version, c)?;
+        Some((c, genesis_header(&version, c, pin)?))
       })
       .collect();
     let mining = Self(Arc::new(Coordinator {
@@ -271,15 +352,32 @@ impl Mining {
   }
 
   /// Refills primed blocks from the mempool and forgets old work, every
-  /// refresh period, for as long as the node serves.
+  /// refresh period (and every second for active EVM payload jobs on
+  /// Revolution networks), for as long as the node serves.
   pub(crate) async fn run(self) {
     let period = self.0.config.payload_refresh;
     let mut ticks = tokio::time::interval(period);
     ticks.tick().await;
+    if !self.0.version.is_revolution() {
+      loop {
+        ticks.tick().await;
+        let coord = Arc::clone(&self.0);
+        let _ = tokio::task::spawn_blocking(move || coord.refill()).await;
+      }
+    }
+    let mut evm_ticks = tokio::time::interval(EVM_PAYLOAD_REFRESH);
+    evm_ticks.tick().await;
     loop {
-      ticks.tick().await;
-      let coord = Arc::clone(&self.0);
-      let _ = tokio::task::spawn_blocking(move || coord.refill()).await;
+      tokio::select! {
+        _ = ticks.tick() => {
+          let coord = Arc::clone(&self.0);
+          let _ = tokio::task::spawn_blocking(move || coord.refill()).await;
+        }
+        _ = evm_ticks.tick() => {
+          let coord = Arc::clone(&self.0);
+          let _ = tokio::task::spawn_blocking(move || coord.refresh_evm()).await;
+        }
+      }
     }
   }
 
@@ -340,14 +438,19 @@ impl Mining {
   }
 
   async fn mine_once(&self, chain: ChainId, cpu: Option<&Arc<Cpu>>) -> bool {
-    let miner = {
-      let state = self.0.lock();
-      let Some(p) = &state.producer else {
-        return false;
+    let work_res = if self.0.version.is_revolution() {
+      self.0.work_revolution(Some(chain))
+    } else {
+      let miner = {
+        let state = self.0.lock();
+        let Some(p) = &state.producer else {
+          return false;
+        };
+        p.miner.clone()
       };
-      p.miner.clone()
+      self.0.work(&miner, Some(chain))
     };
-    let work = match self.0.work(&miner, Some(chain)) {
+    let work = match work_res {
       Ok(Some(work)) => work,
       Ok(None) => return false,
       Err(refused) => {
@@ -460,13 +563,32 @@ async fn read_body(req: Request, octet: bool) -> Result<Bytes, Refusal> {
     .map_err(|e| Box::new(refuse(StatusCode::BAD_REQUEST, e.to_string())))
 }
 
-/// `GET mining/work?chain=<id>`, the miner as JSON in the body: work on
-/// a chain, the suggested one if it can be mined.
+/// `GET mining/work?chain=<id>`: on 3.2.1 networks, the miner as JSON in the
+/// body; on Revolution networks, no body is required and work is drawn from
+/// every enabled provider (waiting up to 2 s before returning 500).
 async fn work(mining: Mining, req: Request) -> Response {
   let suggested = match chain_parameter(req.uri().query().unwrap_or("")) {
     Ok(c) => c,
     Err(r) => return *r,
   };
+  if mining.0.version.is_revolution() {
+    let deadline = tokio::time::Instant::now() + REVOLUTION_WORK_TIMEOUT;
+    loop {
+      let wake = Arc::clone(&mining.0.changed).notified_owned();
+      match mining.0.work_revolution(suggested) {
+        Ok(Some(work)) => return typed(StatusCode::OK, "application/octet-stream", work.encode()),
+        Ok(None) => {
+          if tokio::time::timeout_at(deadline, wake).await.is_err() {
+            return refuse(
+              StatusCode::INTERNAL_SERVER_ERROR,
+              "Chainweb.Miner.Coordinator.randomWork: timeout while waiting for work to become ready",
+            );
+          }
+        },
+        Err(r) => return *r,
+      }
+    }
+  }
   let body = match read_body(req, false).await {
     Ok(b) => b,
     Err(r) => return *r,
@@ -685,16 +807,18 @@ impl http_body::Body for Events {
         (
           Seen::Ready {
             parent: a,
+            payload: pa,
             transactions: m,
           },
           Seen::Ready {
             parent: b,
+            payload: pb,
             transactions: n,
           },
         ) => {
           if a != b {
             Some("New Cut")
-          } else if m != n {
+          } else if pa != pb || m != n {
             Some("Refreshed Block")
           } else {
             None
@@ -796,6 +920,23 @@ impl Coordinator {
       list
     };
     let built = self.node.new_blocks_parallel(requests);
+    let mut changed = self.apply_pact_primed(built);
+    if self.refresh_providers(&cut) {
+      changed = true;
+    }
+    let mut state = self.lock();
+    state.cut = Some(cut);
+    if changed {
+      self.changed.notify_waiters();
+      if let Some(p) = &mut state.producer {
+        let now = p.now();
+        p.schedule.advanced(now);
+        p.wake.notify_one();
+      }
+    }
+  }
+
+  fn apply_pact_primed(&self, built: Vec<BuiltPactBlock>) -> bool {
     let mut state = self.lock();
     let mut changed = false;
     for (miner_idx, chain, res) in built {
@@ -808,8 +949,10 @@ impl Coordinator {
           }
           Primed::Ready(Box::new(Ready {
             parent,
-            commands: block.commands,
-            payload: block.payload,
+            payload: MinedPayload::Pact {
+              commands: block.commands,
+              payload: block.payload,
+            },
           }))
         },
         Err(e) => {
@@ -820,14 +963,128 @@ impl Coordinator {
       state.primed.insert((miner_idx, chain), primed);
       changed = true;
     }
-    state.cut = Some(cut);
+    changed
+  }
+
+  /// Primes non-Pact chains (Minimal and EVM) whose heads moved since they
+  /// were last primed, calling each provider outside the coordinator lock.
+  fn refresh_providers(&self, cut: &Cut) -> bool {
+    let todo: Vec<(ChainId, BlockHeader)> = {
+      let state = self.lock();
+      cut
+        .headers()
+        .iter()
+        .filter_map(|(&chain, head)| {
+          if !matches!(self.node.provider(chain), ChainProvider::Minimal | ChainProvider::Evm) {
+            return None;
+          }
+          let current = match state.primed.get(&(0, chain)) {
+            Some(Primed::Ready(r)) => r.parent.hash() == head.hash(),
+            Some(Primed::AlreadyMined(parent)) => *parent == head.hash(),
+            Some(Primed::Stale) | None => false,
+          };
+          (!current).then(|| (chain, head.clone()))
+        })
+        .collect()
+    };
+    if todo.is_empty() {
+      return false;
+    }
+    let offered: Vec<_> = todo
+      .into_iter()
+      .map(|(chain, head)| {
+        let res = self.node.offer_provider_payload(chain, &head);
+        (chain, head, res)
+      })
+      .collect();
+    let mut state = self.lock();
+    let mut changed = false;
+    for (chain, parent, res) in offered {
+      if matches!(state.primed.get(&(0, chain)), Some(Primed::AlreadyMined(p)) if *p == parent.hash()) {
+        continue;
+      }
+      let primed = match res {
+        Ok(Some(payload)) => Primed::Ready(Box::new(Ready {
+          parent,
+          payload: MinedPayload::from_provider(payload),
+        })),
+        Ok(None) => Primed::Stale,
+        Err(e) => {
+          tracing::warn!(target: "miner", "no block on chain {chain}: {e}");
+          Primed::Stale
+        },
+      };
+      state.primed.insert((0, chain), primed);
+      changed = true;
+    }
+    changed
+  }
+
+  /// Polls active EVM payload build jobs for fresher blocks (new mempool
+  /// transactions or better fees) and forgets expired work.
+  fn refresh_evm(&self) {
+    let now = Instant::now();
+    let todo: Vec<(ChainId, BlockHeader, Option<PayloadHash>)> = {
+      let mut state = self.lock();
+      state
+        .issued
+        .retain(|_, issued| now.saturating_duration_since(issued.at) < WORK_MAX_AGE);
+      let Some(cut) = state.cut.as_ref() else {
+        return;
+      };
+      cut
+        .headers()
+        .iter()
+        .filter_map(|(&chain, head)| {
+          if self.node.provider(chain) != ChainProvider::Evm {
+            return None;
+          }
+          let prev_hash = match state.primed.get(&(0, chain)) {
+            Some(Primed::AlreadyMined(p)) if *p == head.hash() => return None,
+            Some(Primed::Ready(r)) if r.parent.hash() == head.hash() => Some(r.payload.hash()),
+            _ => None,
+          };
+          Some((chain, head.clone(), prev_hash))
+        })
+        .collect()
+    };
+    if todo.is_empty() {
+      return;
+    }
+    let offered: Vec<_> = todo
+      .into_iter()
+      .map(|(chain, head, prev)| {
+        let res = self.node.offer_provider_payload(chain, &head);
+        (chain, head, prev, res)
+      })
+      .collect();
+    let mut state = self.lock();
+    let mut changed = false;
+    for (chain, parent, prev_hash, res) in offered {
+      let Ok(Some(payload)) = res else {
+        if let Err(e) = res {
+          tracing::warn!(target: "miner", "EVM payload refresh on chain {chain}: {e}");
+        }
+        continue;
+      };
+      let still_head = state
+        .cut
+        .as_ref()
+        .and_then(|c| c.get(chain))
+        .is_some_and(|h| h.hash() == parent.hash());
+      if !still_head || matches!(state.primed.get(&(0, chain)), Some(Primed::AlreadyMined(p)) if *p == parent.hash()) {
+        continue;
+      }
+      let mined = MinedPayload::from_provider(payload);
+      if prev_hash != Some(mined.hash()) {
+        state
+          .primed
+          .insert((0, chain), Primed::Ready(Box::new(Ready { parent, payload: mined })));
+        changed = true;
+      }
+    }
     if changed {
       self.changed.notify_waiters();
-      if let Some(p) = &mut state.producer {
-        let now = p.now();
-        p.schedule.advanced(now);
-        p.wake.notify_one();
-      }
     }
   }
 
@@ -844,13 +1101,14 @@ impl Coordinator {
         .primed
         .iter()
         .filter_map(|(&(miner_idx, chain), p)| match p {
-          Primed::Ready(r) => Some((
-            miner_idx,
-            chain,
-            r.parent.hash(),
-            self.config.miners[miner_idx].clone(),
-            r.commands.clone(),
-          )),
+          Primed::Ready(r) => match &r.payload {
+            MinedPayload::Pact { commands, .. } => self
+              .config
+              .miners
+              .get(miner_idx)
+              .map(|miner| (miner_idx, chain, r.parent.hash(), miner.clone(), commands.clone())),
+            MinedPayload::Minimal { .. } | MinedPayload::Evm { .. } => None,
+          },
           Primed::AlreadyMined(_) | Primed::Stale => None,
         })
         .collect()
@@ -882,8 +1140,10 @@ impl Coordinator {
           (miner_idx, chain),
           Primed::Ready(Box::new(Ready {
             parent,
-            commands: block.commands,
-            payload: block.payload,
+            payload: MinedPayload::Pact {
+              commands: block.commands,
+              payload: block.payload,
+            },
           })),
         );
         changed = true;
@@ -924,8 +1184,12 @@ impl Coordinator {
   /// lowest that it does before that.
   fn towards(&self, chain: ChainId) -> Option<ChainId> {
     let state = self.lock();
-    let miner = &state.producer.as_ref()?.miner;
-    let index = self.config.miners.iter().position(|m| m == miner)?;
+    let index = if self.version.is_revolution() {
+      0
+    } else {
+      let miner = &state.producer.as_ref()?.miner;
+      self.config.miners.iter().position(|m| m == miner)?
+    };
     let mineable = self.mineable_in(&state, index);
     if mineable.iter().any(|(c, _)| *c == chain) {
       return Some(chain);
@@ -952,7 +1216,23 @@ impl Coordinator {
         format!("Unauthorized Miner: {}", miner.account),
       )));
     };
-    let mineable = self.mineable_in(&state, index);
+    self.issue_work(&mut state, index, suggested)
+  }
+
+  /// Work for a Revolution network across all enabled providers (slot 0), on
+  /// `suggested` if it can be mined; `None` when no chain can be mined yet.
+  fn work_revolution(&self, suggested: Option<ChainId>) -> Result<Option<WorkHeader>, Refusal> {
+    let mut state = self.lock();
+    self.issue_work(&mut state, 0, suggested)
+  }
+
+  fn issue_work(
+    &self,
+    state: &mut CoordinatorState,
+    index: usize,
+    suggested: Option<ChainId>,
+  ) -> Result<Option<WorkHeader>, Refusal> {
+    let mineable = self.mineable_in(state, index);
     let Some(cut) = state.cut.clone() else {
       return Ok(None);
     };
@@ -970,6 +1250,7 @@ impl Coordinator {
       return Ok(None);
     };
     let payload = ready.payload.clone();
+    let payload_hash = payload.hash();
     let mut adjacents = Vec::with_capacity(extension.adjacents.len());
     for (c, hash) in &extension.adjacents {
       match cut.get(*c).filter(|h| h.hash() == *hash) {
@@ -985,7 +1266,7 @@ impl Coordinator {
       &self.version,
       &extension.parent,
       &adjacents,
-      payload.payload.hash,
+      payload_hash,
       now_micros(),
       0,
       self.target_fork(),
@@ -994,7 +1275,7 @@ impl Coordinator {
     let header = BlockHeader::new(fields);
     let work = WorkHeader::of(&header, &self.version);
     state.issued.insert(
-      payload.payload.hash,
+      payload_hash,
       Issued {
         miner: index,
         payload,
@@ -1046,7 +1327,7 @@ impl Coordinator {
       header.chain(),
       header.height(),
       header.hash(),
-      payload.transactions.transactions.len()
+      payload.transactions()
     );
     Ok(())
   }
@@ -1060,7 +1341,7 @@ impl Coordinator {
     }
   }
 
-  fn publish(&self, miner: usize, header: &BlockHeader, payload: &PayloadWithOutputs) -> Outcome {
+  fn publish(&self, miner: usize, header: &BlockHeader, payload: &MinedPayload) -> Outcome {
     let (known, extended) = {
       let mut state = self.lock();
       let Some(cut) = state.cut.clone() else {
@@ -1083,11 +1364,13 @@ impl Coordinator {
     if let Err(e) = validate(&self.versions, now_micros(), &known, header, header.hash()) {
       return Outcome::Refused(e.to_string());
     }
-    let stored = self
-      .node
-      .store()
-      .insert_payload(payload)
-      .and_then(|()| self.node.store().insert_header(header));
+    let store = self.node.store();
+    let stored = match payload {
+      MinedPayload::Pact { payload, .. } => store.insert_payload(payload),
+      MinedPayload::Minimal { payload, .. } => store.insert_minimal_payload(payload),
+      MinedPayload::Evm { hash, rlp, .. } => store.insert_evm_candidate(hash, rlp),
+    }
+    .and_then(|()| store.insert_header(header));
     if let Err(e) = stored {
       return Outcome::Refused(e.to_string());
     }

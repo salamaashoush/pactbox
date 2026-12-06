@@ -7274,6 +7274,11 @@ dependencies = [
 name = "kda-chainweb-node"
 version = "0.1.0"
 dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-signer",
+ "alloy-signer-local",
  "axum",
  "clap",
  "http-body",
