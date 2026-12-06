@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use alloy_primitives::{Address, B256};
 use alloy_rpc_types_engine::{ForkchoiceState, PayloadAttributes, PayloadId, PayloadStatusEnum};
-use kda_chainweb_header::BlockHeader;
+use kda_chainweb_header::{BlockHash, BlockHeader};
 use kda_chainweb_payload::PayloadHash;
 use kda_chainweb_provider::{
   ConsensusState, EvaluationCtx, ForkInfo, NewBlockCtx, NewPayload, PayloadProvider, SyncState,
@@ -601,6 +601,19 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
     }
   }
 
+  /// Whether a miner address is configured for block production.
+  #[must_use]
+  pub fn has_miner(&self) -> bool {
+    self.config.miner_address.is_some()
+  }
+
+  /// The Chainweb parent block hash of the currently building EVM payload job,
+  /// if one is active.
+  #[must_use]
+  pub fn active_parent(&self) -> Option<BlockHash> {
+    self.active_payload_id.map(|(_, parent, _)| parent.hash)
+  }
+
   /// Polls `engine_getPayloadV4` for the active payload build job, validates
   /// the rebuilt header against the engine's `blockHash` and expected height,
   /// and publishes an updated [`NewPayload`] when the EVM block hash improves.
@@ -612,7 +625,13 @@ impl<E: ExecutionEngine, S: EvmStore> EvmProvider<E, S> {
     let Some((id, parent, beacon_root)) = self.active_payload_id else {
       return Ok(self.latest_built.as_ref().map(|(_, p)| p));
     };
-    let envelope = self.engine.get_payload_v4(id)?;
+    let envelope = match self.engine.get_payload_v4(id) {
+      Ok(e) => e,
+      Err(e) => {
+        self.active_payload_id = None;
+        return Err(EvmError::Engine(e));
+      },
+    };
     let evm_payload = EvmPayload::from_get_payload_v4(beacon_root, &envelope)?;
     let expected_height = parent.height + 1;
     if evm_payload.header.number != expected_height {

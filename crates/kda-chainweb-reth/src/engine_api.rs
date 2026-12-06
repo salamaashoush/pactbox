@@ -25,6 +25,7 @@ use reth_ethereum::{
     builder::rpc::{BasicEngineApiBuilder, EngineApiBuilder, NoopEngineApi, PayloadValidatorBuilder},
   },
 };
+use reth_payload_builder::PayloadBuilderHandle;
 use reth_rpc_engine_api::{EngineApi, EngineApiError};
 use reth_rpc_eth_api::{EthApiServer, EthFilterApiServer};
 
@@ -70,7 +71,19 @@ fn map_rpc_err(err: &jsonrpsee::types::ErrorObjectOwned) -> EngineError {
   }
 }
 
-impl<Provider, Pool, Validator> InProcessEngine for EngineApi<Provider, EthEngineTypes, Pool, Validator, ChainSpec>
+/// In-process Engine API wrapper that reads live payload snapshots from
+/// [`PayloadBuilderHandle::best_payload`] rather than `EngineApi::get_payload_v4`:
+/// stock `reth`'s `PayloadBuilderService::resolve` caches the first resolved
+/// payload per `PayloadId` in `cached_payload_rx` even when
+/// `KeepPayloadJobAlive::Yes` keeps the job rebuilding, which would return the
+/// initial empty block forever on repeated Chainweb polls.
+struct LiveEngineApi<Api> {
+  api: Api,
+  payloads: PayloadBuilderHandle<EthEngineTypes>,
+}
+
+impl<Provider, Pool, Validator> InProcessEngine
+  for LiveEngineApi<EngineApi<Provider, EthEngineTypes, Pool, Validator, ChainSpec>>
 where
   Provider: reth_ethereum::provider::BlockReader
     + reth_ethereum::provider::StateProviderFactory
@@ -86,6 +99,7 @@ where
   ) -> BoxFuture<'_, Result<ForkchoiceUpdated, EngineError>> {
     Box::pin(async move {
       self
+        .api
         .fork_choice_updated_v3(state, attributes)
         .await
         .map_err(map_engine_err)
@@ -108,12 +122,23 @@ where
         payload: ExecutionPayload::V3(payload),
         sidecar,
       };
-      self.new_payload_v4(data).await.map_err(map_engine_err)
+      self.api.new_payload_v4(data).await.map_err(map_engine_err)
     })
   }
 
   fn get_payload_v4(&self, id: PayloadId) -> BoxFuture<'_, Result<ExecutionPayloadEnvelopeV4, EngineError>> {
-    Box::pin(async move { self.get_payload_v4(id).await.map_err(map_engine_err) })
+    Box::pin(async move {
+      let Some(res) = self.payloads.best_payload(id).await else {
+        return Err(map_engine_err(EngineApiError::UnknownPayload));
+      };
+      let built = res.map_err(|e| EngineError::Rpc {
+        code: -32000,
+        message: e.to_string(),
+      })?;
+      built
+        .try_into()
+        .map_err(|_| map_engine_err(EngineApiError::UnknownPayload))
+    })
   }
 }
 
@@ -145,7 +170,8 @@ where
 
   async fn build_engine_api(self, ctx: &AddOnsContext<'_, N>) -> eyre::Result<Self::EngineApi> {
     let api = self.inner.build_engine_api(ctx).await?;
-    let _ = self.slot.set(Arc::new(api));
+    let payloads = ctx.node.payload_builder_handle().clone();
+    let _ = self.slot.set(Arc::new(LiveEngineApi { api, payloads }));
     Ok(NoopEngineApi::default())
   }
 }
