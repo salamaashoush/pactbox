@@ -7,6 +7,7 @@ members = [
   "crates/kda-chainweb-payload",
   "crates/kda-chainweb-provider",
   "crates/kda-chainweb-evm",
+  "crates/kda-chainweb-reth",
   "crates/kda-chainweb-header",
   "crates/kda-chainweb-spv",
   "crates/kda-chainweb-store",
@@ -74,6 +75,7 @@ kda-chainweb-sync = { path = "crates/kda-chainweb-sync", default-features = fals
 kda-chainweb-pact = { path = "crates/kda-chainweb-pact" }
 kda-chainweb-provider = { path = "crates/kda-chainweb-provider" }
 kda-chainweb-evm = { path = "crates/kda-chainweb-evm" }
+kda-chainweb-reth = { path = "crates/kda-chainweb-reth" }
 kda-chainweb-genesis = { path = "crates/kda-chainweb-genesis" }
 kda-chainweb-fixtures = { path = "crates/kda-chainweb-fixtures" }
 kda-chainweb-indexer = { path = "crates/kda-chainweb-indexer" }
@@ -164,3 +166,17 @@ inherits = "release"
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
+
+# Required by paradigmxyz/reth v2.11.0 (its workspace Cargo.toml patches evm2
+# and reth-core 0.8.2 to these exact revisions; Cargo ignores [patch] inside
+# dependencies, so the workspace root carries them).
+[patch."https://github.com/alloy-rs/evm2"]
+evm2 = { git = "https://github.com/DaniPopes/evm2", rev = "66687c18b34d3bdbb899f5eb7605070615c03475" }
+evm2-inspectors = { git = "https://github.com/DaniPopes/evm2", rev = "66687c18b34d3bdbb899f5eb7605070615c03475" }
+
+[patch.crates-io]
+reth-codecs = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+reth-codecs-derive = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+reth-primitives-traits = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+reth-rpc-traits = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }
+reth-zstd-compressors = { git = "https://github.com/paradigmxyz/reth-core", rev = "275ce4cf5befeb9f1e8acd935ff2882d2d25fc61" }

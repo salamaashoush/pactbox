@@ -24,7 +24,8 @@ kda-pact-db.workspace = true
 kda-pact-ir.workspace = true
 kda-pact-value.workspace = true
 kda-pact-vm.workspace = true
-rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }
+# Aligned with reth-provider v2.11.0 (only one librocksdb-sys may link in the graph).
+rocksdb = { version = "0.24", default-features = false, features = ["bindgen-runtime", "lz4", "zstd"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3"
 
