@@ -17,7 +17,7 @@ use crate::engine::{Engine, Next, Report, Request, Response, SignOutcome};
 use crate::external::{self, SignRequest};
 use crate::files::ProjectFiles;
 use crate::journal::{Journal, Record};
-use crate::keys::{Key, KeyError, KeyRing, dev_accounts};
+use crate::keys::{HeldSignatures, Key, KeyError, KeyRing, dev_accounts};
 use crate::manifest::NetworkKind;
 use crate::plan::{Plan, PlanError, PlanInput, PlanOptions};
 
@@ -144,15 +144,22 @@ pub fn deploy(
         let response = match request {
           Request::Sign { step, items } => {
             unlock_needed(net, &mut keys, &items, secrets.keystore).map_err(DeployError::Keys)?;
+            let held = keys.sign_held_each(
+              &items
+                .iter()
+                .map(|item| (&item.hash, item.payload.as_str(), item.keys.as_slice()))
+                .collect::<Vec<_>>(),
+            );
             Response::Signed(
               items
                 .into_iter()
-                .map(|item| {
+                .zip(held)
+                .map(|(item, held)| {
                   sign(
                     &keys,
+                    held,
                     &item.hash,
                     &item.payload,
-                    &item.keys,
                     offline.then(|| pending_file(&pending, &step, item.chain)),
                   )
                 })
@@ -211,13 +218,13 @@ fn perform(api: &mut NodeApi, request: Request, poll: PollSchedule) -> Response 
   }
 }
 
-/// Signs what the engine asks for, after checking that the hash is the
-/// payload's: a signer never signs a hash it did not compute. Each key
-/// signs in process, through its signer program, or, with `offline`, its
-/// signature is left to gather in that file, which is written with the
-/// signatures this process could make.
-fn sign(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String], offline: Option<PathBuf>) -> SignOutcome {
-  let mut sigs = match keys.sign_held(hash, payload, wanted) {
+/// Completes what the engine asks for once the keys this process holds have
+/// signed (`held`, after checking that the hash is the payload's: a signer
+/// never signs a hash it did not compute): each other key signs through
+/// its signer program, or, with `offline`, its signature is left to gather
+/// in that file, which is written with the signatures this process made.
+fn sign(keys: &KeyRing, held: HeldSignatures, hash: &PactHash, payload: &str, offline: Option<PathBuf>) -> SignOutcome {
+  let mut sigs = match held {
     Ok(s) => s,
     Err(e) => return SignOutcome::Failed(e),
   };

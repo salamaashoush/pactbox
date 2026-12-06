@@ -163,6 +163,10 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
+/// Each wanted key with its signature where this process holds the
+/// secret, `None` where it does not; or why it signed nothing.
+pub type HeldSignatures = Result<Vec<(String, Option<String>)>, String>;
+
 /// The keys of a network's signers, by signer name.
 #[derive(Clone, Debug, Default)]
 pub struct KeyRing {
@@ -272,12 +276,7 @@ impl KeyRing {
   /// # Errors
   ///
   /// The hash is not the payload's.
-  pub fn sign_held(
-    &self,
-    hash: &PactHash,
-    payload: &str,
-    wanted: &[String],
-  ) -> Result<Vec<(String, Option<String>)>, String> {
+  pub fn sign_held(&self, hash: &PactHash, payload: &str, wanted: &[String]) -> HeldSignatures {
     if PactHash::of(payload.as_bytes()) != *hash {
       return Err("the hash to sign is not the payload's".to_owned());
     }
@@ -287,6 +286,35 @@ impl KeyRing {
         .map(|public| (public.clone(), self.secret(public).map(|k| k.sign(hash))))
         .collect(),
     )
+  }
+
+  /// [`Self::sign_held`] for each of a batch's `(hash, payload, wanted)`,
+  /// side by side. An SLH-DSA signature spreads over every core already;
+  /// several at once still overlap the parts each signs alone, about a
+  /// tenth faster for a deploy step across ten or twenty chains. A
+  /// WebAssembly build, which has no threads, signs them in turn.
+  #[must_use]
+  pub fn sign_held_each(&self, items: &[(&PactHash, &str, &[String])]) -> Vec<HeldSignatures> {
+    if cfg!(target_family = "wasm") || items.len() < 2 {
+      return items
+        .iter()
+        .map(|(hash, payload, wanted)| self.sign_held(hash, payload, wanted))
+        .collect();
+    }
+    std::thread::scope(|scope| {
+      let signing: Vec<_> = items
+        .iter()
+        .map(|(hash, payload, wanted)| scope.spawn(move || self.sign_held(hash, payload, wanted)))
+        .collect();
+      signing
+        .into_iter()
+        .map(|thread| {
+          thread
+            .join()
+            .unwrap_or_else(|_| Err("a signing thread panicked".to_owned()))
+        })
+        .collect()
+    })
   }
 
   /// The signer program holding a public key's secret.

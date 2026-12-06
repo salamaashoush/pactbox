@@ -7,7 +7,6 @@
 
 use kda_chainweb_version::ChainId;
 use kda_pact_api::{LocalOptions, ModuleDescription, PactResult, UserSig};
-use kda_pact_crypto::PactHash;
 use kda_pact_network::{LocalResult, Network, Tx};
 use kda_pact_repl::check::analyze_in;
 use kda_pact_value::{ModuleName, NamespaceName, PactValue, Time};
@@ -60,12 +59,7 @@ pub fn deploy_in_process(
   loop {
     match run.resume(network, on_record) {
       Halt::Done(report) => return (report, run.records),
-      Halt::Sign { items, .. } => run.answer(
-        items
-          .iter()
-          .map(|item| signed_with(keys, &item.hash, &item.payload, &item.keys))
-          .collect(),
-      ),
+      Halt::Sign { items, .. } => run.answer(signed_with(keys, &items)),
     }
   }
 }
@@ -79,27 +73,33 @@ pub fn plan_in_process(network: &mut Network, plan: Plan, journal: Journal, keys
   loop {
     match run.resume(network, &mut |_| {}) {
       Halt::Done(report) => return report,
-      Halt::Sign { items, .. } => run.answer(
-        items
-          .iter()
-          .map(|item| signed_with(keys, &item.hash, &item.payload, &item.keys))
-          .collect(),
-      ),
+      Halt::Sign { items, .. } => run.answer(signed_with(keys, &items)),
     }
   }
 }
 
-fn signed_with(keys: &KeyRing, hash: &PactHash, payload: &str, wanted: &[String]) -> Result<Vec<UserSig>, String> {
-  keys.sign_held(hash, payload, wanted).and_then(|sigs| {
-    sigs
-      .into_iter()
-      .map(|(public, sig)| {
-        sig
-          .map(|sig| kda_pact_api::Signer::for_keyset_key(&public, Vec::new()).user_sig(sig))
-          .ok_or(format!("no secret key for {public}"))
+/// Each item signed by the keys `keys` holds, side by side.
+fn signed_with(keys: &KeyRing, items: &[SignItem]) -> Vec<Result<Vec<UserSig>, String>> {
+  let batch: Vec<_> = items
+    .iter()
+    .map(|item| (&item.hash, item.payload.as_str(), item.keys.as_slice()))
+    .collect();
+  keys
+    .sign_held_each(&batch)
+    .into_iter()
+    .map(|held| {
+      held.and_then(|sigs| {
+        sigs
+          .into_iter()
+          .map(|(public, sig)| {
+            sig
+              .map(|sig| kda_pact_api::Signer::for_keyset_key(&public, Vec::new()).user_sig(sig))
+              .ok_or(format!("no secret key for {public}"))
+          })
+          .collect()
       })
-      .collect()
-  })
+    })
+    .collect()
 }
 
 /// Where a run on an in-process network stops: for signatures it cannot
