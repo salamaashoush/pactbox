@@ -4,9 +4,12 @@
 
 use std::fmt;
 
-use kda_pact_crypto::{PactHash, decode_base16, decode_base64url, ed25519_public_key, ed25519_sign, encode_base16};
+use kda_pact_crypto::{
+  PactHash, SlhDsa, decode_base16, decode_base64url, ed25519_public_key, ed25519_sign, encode_base16,
+};
 use zeroize::Zeroize;
 
+use crate::SigningKey;
 use crate::command::{Command, Payload, Scheme, SigSchemes, Signer, UserSig};
 use crate::http::SubmitBatch;
 use crate::verify::verify_user_sig;
@@ -14,7 +17,7 @@ use crate::yaml::{Emitter, Scalar, parse_yaml};
 use kda_pact_value::json::Json;
 
 /// A key file as `pact -g` writes it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyFile {
   pub public: [u8; 32],
   pub secret: [u8; 32],
@@ -155,7 +158,7 @@ impl SigData {
   ///
   /// Text that is not a payload.
   pub fn unsigned(cmd: String) -> Result<Self, String> {
-    let payload = Payload::from_json(&cmd).map_err(|e| e.to_string())?;
+    let payload = Payload::from_client_json(&cmd).map_err(|e| e.to_string())?;
     Ok(Self {
       hash: PactHash::of(cmd.as_bytes()),
       sigs: payload.signers.into_iter().map(|s| (s.pub_key, None)).collect(),
@@ -164,8 +167,9 @@ impl SigData {
   }
 
   /// Places `sig`, a signature in a command's `sig` text (hex for Ed25519,
-  /// the assertion's JSON for WebAuthn), for every entry of `key`, once it
-  /// verifies against the payload's signer for that key.
+  /// unpadded base64url for SLH-DSA, the assertion's JSON for WebAuthn),
+  /// for every entry of `key`, once it verifies against the payload's
+  /// signer for that key.
   ///
   /// # Errors
   ///
@@ -173,13 +177,14 @@ impl SigData {
   /// verify, each naming the key.
   pub fn add_signature(&mut self, key: &str, sig: &str) -> Result<(), String> {
     let cmd = self.cmd.as_ref().ok_or("signature data without its payload")?;
-    let payload = Payload::from_json(cmd).map_err(|e| e.to_string())?;
+    let payload = Payload::from_client_json(cmd).map_err(|e| e.to_string())?;
     let signer = payload
       .signers
       .iter()
       .find(|s| s.pub_key == key)
       .ok_or_else(|| format!("{key} is not a signer of this command"))?;
-    verify_user_sig(&self.hash, &UserSig::parse(sig), signer, SigSchemes::Pact5).map_err(|e| format!("{key}: {e}"))?;
+    verify_user_sig(&self.hash, &UserSig::parse(sig), signer, payload.client_schemes())
+      .map_err(|e| format!("{key}: {e}"))?;
     for (k, s) in &mut self.sigs {
       if k == key {
         *s = Some(sig.to_owned());
@@ -202,7 +207,7 @@ impl SigData {
   /// No payload, or a signer without a signature.
   pub fn command(&self) -> Result<Command, String> {
     let cmd = self.cmd.as_ref().ok_or("signature data without its payload")?;
-    let payload = Payload::from_json(cmd).map_err(|e| e.to_string())?;
+    let payload = Payload::from_client_json(cmd).map_err(|e| e.to_string())?;
     let sigs = payload
       .signers
       .iter()
@@ -221,7 +226,7 @@ impl SigData {
   }
 
   /// Signs with `key` for every entry of its public key.
-  pub fn add_sig(&mut self, key: &KeyFile) {
+  pub fn add_sig(&mut self, key: &SigningKey) {
     let public = key.public_hex();
     let sig = key.sign(&self.hash);
     for (k, s) in &mut self.sigs {
@@ -235,19 +240,23 @@ impl SigData {
   /// `None` without a payload.
   fn to_command(&self) -> Option<Result<Command, String>> {
     let cmd = self.cmd.as_ref()?;
-    Some(Payload::from_json(cmd).map_err(|e| e.to_string()).map(|payload| {
-      let sigs = payload
-        .signers
-        .iter()
-        .filter_map(|s| self.lookup(&s.pub_key).cloned())
-        .map(UserSig::Ed25519)
-        .collect();
-      Command {
-        cmd: cmd.clone(),
-        hash: self.hash,
-        sigs,
-      }
-    }))
+    Some(
+      Payload::from_client_json(cmd)
+        .map_err(|e| e.to_string())
+        .map(|payload| {
+          let sigs = payload
+            .signers
+            .iter()
+            .filter_map(|s| self.lookup(&s.pub_key).cloned())
+            .map(UserSig::Ed25519)
+            .collect();
+          Command {
+            cmd: cmd.clone(),
+            hash: self.hash,
+            sigs,
+          }
+        }),
+    )
   }
 
   fn lookup(&self, key: &str) -> Option<&String> {
@@ -267,18 +276,31 @@ impl SigData {
     let Some(cmd) = &self.cmd else {
       for (k, sig) in &self.sigs {
         if let Some(sig) = sig {
+          // With no payload to name the scheme, an SLH-DSA signature is
+          // known by its length, which is its parameter set's.
+          let (scheme, schemes) = match UserSig::parse_post_quantum(sig) {
+            Some(UserSig::SlhDsa(text)) => (
+              SlhDsa::ALL
+                .into_iter()
+                .find(|p| p.signature_text_len() == text.len())
+                .map_or(Scheme::Ed25519, Scheme::SlhDsa),
+              SigSchemes::PostQuantum,
+            ),
+            _ => (Scheme::Ed25519, SigSchemes::Pact5),
+          };
           let signer = Signer {
-            scheme: Some(Scheme::Ed25519),
+            scheme: Some(scheme),
             pub_key: k.clone(),
             address: None,
             clist: Vec::new(),
           };
-          verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), &signer, SigSchemes::Pact5)?;
+          verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), &signer, schemes)?;
         }
       }
       return Ok(());
     };
-    let payload = Payload::from_json(cmd).map_err(|e| e.to_string())?;
+    let payload = Payload::from_client_json(cmd).map_err(|e| e.to_string())?;
+    let schemes = payload.client_schemes();
     if payload.signers.len() != self.sigs.len() {
       return Err("Number of signers in the payload does not match number of signers in the sigData".to_owned());
     }
@@ -290,7 +312,7 @@ impl SigData {
         ));
       };
       if let Some(sig) = sig {
-        verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), signer, SigSchemes::Pact5)?;
+        verify_user_sig(&self.hash, &UserSig::Ed25519(sig.clone()), signer, schemes)?;
       }
     }
     let computed = PactHash::of(cmd.as_bytes());
@@ -334,7 +356,7 @@ pub fn sign_hash(hash: &str, keys: &[KeyFile]) -> Result<String, String> {
 /// # Errors
 ///
 /// The reference's `Command verification failed!` report.
-pub fn add_sigs(mut sig_data: SigData, keys: &[KeyFile], local: bool) -> Result<String, String> {
+pub fn add_sigs(mut sig_data: SigData, keys: &[SigningKey], local: bool) -> Result<String, String> {
   for key in keys {
     sig_data.add_sig(key);
   }
@@ -399,8 +421,9 @@ fn command_if_done(sig_data: &SigData, local: bool) -> Result<String, String> {
   match sig_data.to_command() {
     None | Some(Err(_)) => Ok(sig_data.to_yaml()),
     Some(Ok(cmd)) => {
+      let schemes = Payload::from_client_json(&cmd.cmd).map_or(SigSchemes::Pact5, |p| p.client_schemes());
       cmd
-        .verify()
+        .verify_with(schemes)
         .map_err(|e| format!("Command verification failed!\n{e}\n"))?;
       Ok(if local {
         cmd.to_json()

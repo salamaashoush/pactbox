@@ -140,6 +140,17 @@ impl SlhDsa {
     Ok(self.keypair_from_seeds(seeds, available_threads()))
   }
 
+  /// [`Self::keypair_from_seeds`] on every core, for a key derived rather
+  /// than drawn at random.
+  ///
+  /// # Panics
+  ///
+  /// When `seeds` is not `3n` bytes.
+  #[must_use]
+  pub fn derive_keypair(self, seeds: &[u8]) -> SlhDsaKeypair {
+    self.keypair_from_seeds(seeds, available_threads())
+  }
+
   /// `slh_keygen_internal(SK.seed, SK.prf, PK.seed)`, the three seeds
   /// concatenated (`3n` bytes), on up to `threads` threads.
   ///

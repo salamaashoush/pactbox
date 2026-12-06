@@ -2,10 +2,11 @@
 //! order, optional fields, number formats, and decoding that ignores
 //! unknown fields and reports aeson's errors.
 
-use kda_pact_crypto::{PactHash, SlhDsa, decode_base16, decode_base64url};
+use kda_pact_crypto::{PactHash, SlhDsa, decode_base16, decode_base64url, is_slh_dsa_key_format};
 use kda_pact_num::{Decimal, Integer, NumLiteral, parse_num_literal};
 use kda_pact_value::json::{Json, decimal_from_number, integer_from_number};
 use kda_pact_value::names::{DefPactId, QualifiedName};
+use kda_pact_value::principal::Principal;
 use kda_pact_value::{PactValue, show};
 
 use crate::json::{self, At, DecodeError, Decoded, ObjectWriter, array, fail, string};
@@ -164,6 +165,78 @@ pub struct Signer {
   pub pub_key: String,
   pub address: Option<String>,
   pub clist: Vec<SigCapability>,
+}
+
+impl Signer {
+  /// The signer of `key` as a keyset holds it: an SLH-DSA key is `q` and
+  /// hex (`is_slh_dsa_key_format`), its parameter set the one its length
+  /// is, and signs as the bare hex under that scheme; any other key is an
+  /// Ed25519 one, naming no scheme as wallets write it.
+  #[must_use]
+  pub fn for_keyset_key(key: &str, clist: Vec<SigCapability>) -> Self {
+    let slh_dsa = key
+      .strip_prefix('q')
+      .filter(|_| is_slh_dsa_key_format(key))
+      .and_then(|hex| SlhDsa::for_public_key_len(hex.len() / 2).map(|p| (p, hex)));
+    let (scheme, pub_key) = match slh_dsa {
+      Some((params, hex)) => (Some(Scheme::SlhDsa(params)), hex),
+      None => (None, key),
+    };
+    Self {
+      scheme,
+      pub_key: pub_key.to_owned(),
+      address: None,
+      clist,
+    }
+  }
+
+  /// `sig`, this signer's signature in a command's text, as the command
+  /// carries it.
+  #[must_use]
+  pub fn user_sig(&self, sig: String) -> UserSig {
+    match self.scheme {
+      Some(Scheme::SlhDsa(_)) => UserSig::SlhDsa(sig),
+      _ => UserSig::parse(&sig),
+    }
+  }
+
+  /// A stand-in for this signer's signature, of its scheme's size: what a
+  /// preflight that checks no signatures carries, since a command's gas
+  /// counts its signatures' bytes.
+  #[must_use]
+  pub fn placeholder_sig(&self) -> UserSig {
+    match self.scheme {
+      Some(Scheme::SlhDsa(params)) => UserSig::SlhDsa("A".repeat(params.signature_text_len())),
+      _ => UserSig::Ed25519("0".repeat(128)),
+    }
+  }
+
+  /// This signer's key as a keyset holds it: `q` and hex for SLH-DSA, the
+  /// key itself otherwise.
+  #[must_use]
+  pub fn keyset_key(&self) -> String {
+    Self::keyset_key_of(self.scheme.unwrap_or(Scheme::Ed25519), &self.pub_key)
+  }
+
+  /// The principal account of the key `public`, in hex, of `scheme`
+  /// alone under `keys-all`: `k:` for Ed25519, `q:` for SLH-DSA.
+  #[must_use]
+  pub fn account_of(scheme: Scheme, public: &str) -> String {
+    match scheme {
+      Scheme::SlhDsa(_) => Principal::SlhDsaKey(Self::keyset_key_of(scheme, public).into()),
+      _ => Principal::Key(public.into()),
+    }
+    .to_string()
+  }
+
+  /// The key `public`, in hex, of `scheme` as a keyset holds it.
+  #[must_use]
+  pub fn keyset_key_of(scheme: Scheme, public: &str) -> String {
+    match scheme {
+      Scheme::SlhDsa(_) => format!("q{public}"),
+      _ => public.to_owned(),
+    }
+  }
 }
 
 #[derive(Clone, Debug)]
@@ -410,6 +483,31 @@ impl Payload {
   /// aeson's error for the first field that fails, in the reference's order.
   pub fn from_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
     Self::from_json_with(text, SigSchemes::Pact5)
+  }
+
+  /// Decodes a command's payload text as a client reads it, before any
+  /// node does: every scheme a signer may name, SLH-DSA's included, so
+  /// that a node, not the client, refuses a scheme its network does not
+  /// allow. Otherwise as [`Self::from_json`].
+  ///
+  /// # Errors
+  ///
+  /// As [`Self::from_json`].
+  pub fn from_client_json(text: impl AsRef<[u8]>) -> Result<Self, DecodeError> {
+    Self::from_json_with(text, SigSchemes::PostQuantum)
+  }
+
+  /// The request API a client checks this payload's signatures with: the
+  /// post-quantum branch's for a command with an SLH-DSA signer, which
+  /// Pact 5.4.1's cannot read, and Pact 5.4.1's for every other, whose
+  /// texts it keeps.
+  #[must_use]
+  pub fn client_schemes(&self) -> SigSchemes {
+    if self.signers.iter().any(|s| matches!(s.scheme, Some(Scheme::SlhDsa(_)))) {
+      SigSchemes::PostQuantum
+    } else {
+      SigSchemes::Pact5
+    }
   }
 
   /// Decodes a command's payload text, its signers' schemes among

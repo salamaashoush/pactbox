@@ -14,6 +14,7 @@ mod quicksign;
 mod request;
 mod result;
 mod sig_data;
+mod signing_key;
 mod verify;
 mod yaml;
 
@@ -28,7 +29,7 @@ pub use http::{
 };
 pub use js::ClientEncodingError;
 pub use json::{DecodeError, JsonPath};
-pub use key_record::{KeyRecord, KeyRecordError, SealedKey, valid_key_name};
+pub use key_record::{KeyRecord, KeyRecordError, valid_key_name};
 
 /// Decoding a request body with aeson's error messages and paths, for the
 /// request bodies of APIs beside Pact's.
@@ -41,5 +42,6 @@ pub use result::{
   CommandResult, ErrorInfo, FailureReport, ModuleDescription, OnChainError, PactEvent, PactResult, RequestKey,
 };
 pub use sig_data::{KeyFile, SigData, add_sigs, combine_sigs, sign_hash};
+pub use signing_key::{SigningKey, signing_scheme};
 pub use verify::{CommandError, VerifiedCommand, verify_user_sig};
 pub use yaml::{PathElement, YamlError, emit_yaml, parse_yaml};

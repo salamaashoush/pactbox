@@ -7,7 +7,7 @@
 mod tests {
   use std::path::Path;
 
-  use kda_pact_api::{ApiRequest, KeyFile, SigData, add_sigs, combine_sigs, sign_hash};
+  use kda_pact_api::{ApiRequest, KeyFile, SigData, SigningKey, add_sigs, combine_sigs, sign_hash};
   use kda_pact_value::Time;
 
   fn read(dir: &Path, name: &str) -> String {
@@ -39,7 +39,7 @@ mod tests {
     );
 
     let unsigned = SigData::from_yaml(&read(&dir, "add-sigs.yaml")).unwrap();
-    let added = add_sigs(unsigned.clone(), std::slice::from_ref(&key), false).unwrap();
+    let added = add_sigs(unsigned.clone(), &[SigningKey::Ed25519(key)], false).unwrap();
     assert_eq!(added.trim(), read(&dir, "addSigsExpected.yaml").trim());
 
     let bare = SigData::from_yaml(&read(&dir, "bare-sig.yaml")).unwrap();
