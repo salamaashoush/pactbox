@@ -24,6 +24,7 @@ kda-pact-num.workspace = true
 kda-pact-value.workspace = true
 
 [dev-dependencies]
+kda-pact-api = { workspace = true, features = ["slh-dsa-signing"] }
 kda-pact-db.workspace = true
 kda-pact-network.workspace = true
 kda-pact-value.workspace = true

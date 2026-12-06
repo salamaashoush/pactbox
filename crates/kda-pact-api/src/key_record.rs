@@ -9,8 +9,8 @@
 use std::fmt;
 
 use kda_pact_crypto::{
-  KdfParams, SealError, SlhDsaKeypair, argon2id, decode_base64url, ed25519_public_key, encode_base16, encode_base64url,
-  open, random_bytes, seal,
+  KdfParams, SealError, argon2id, decode_base64url, ed25519_public_key, encode_base16, encode_base64url, open,
+  random_bytes, seal,
 };
 use kda_pact_value::json::Json;
 use unicode_normalization::UnicodeNormalization;
@@ -199,6 +199,7 @@ impl KeyRecord {
   pub fn open(&self, passphrase: &str) -> Result<KeyFile, KeyRecordError> {
     match self.open_key(passphrase)? {
       SigningKey::Ed25519(key) => Ok(key),
+      #[cfg(feature = "slh-dsa-signing")]
       SigningKey::SlhDsa(_) => Err(KeyRecordError::Format(format!(
         "`{}` is an {} key, not an ED25519 one",
         self.name,
@@ -224,8 +225,17 @@ impl KeyRecord {
       )
       .map_err(KeyRecordError::Seal)?,
     );
+    #[cfg(not(feature = "slh-dsa-signing"))]
     if let Scheme::SlhDsa(params) = self.scheme {
-      let key = SlhDsaKeypair::from_secret_key(params, &secret)
+      return Err(KeyRecordError::Format(format!(
+        "`{}` is an {} key, which this build does not sign with",
+        self.name,
+        params.name()
+      )));
+    }
+    #[cfg(feature = "slh-dsa-signing")]
+    if let Scheme::SlhDsa(params) = self.scheme {
+      let key = kda_pact_crypto::SlhDsaKeypair::from_secret_key(params, &secret)
         .ok_or_else(|| KeyRecordError::Format(format!("the sealed secret is not an {} secret key", params.name())))?;
       if key.public_key_hex() != self.public {
         return Err(KeyRecordError::Format(
@@ -250,6 +260,7 @@ impl KeyRecord {
 
 #[cfg(test)]
 mod tests {
+  #[cfg(feature = "slh-dsa-signing")]
   use kda_pact_crypto::SlhDsa;
 
   use super::*;
@@ -280,6 +291,7 @@ mod tests {
     ));
   }
 
+  #[cfg(feature = "slh-dsa-signing")]
   #[test]
   fn slh_dsa_keys_seal_with_their_scheme() {
     for params in SlhDsa::ALL {

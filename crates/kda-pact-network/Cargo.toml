@@ -26,7 +26,7 @@ kda-chainweb-pact.workspace = true
 kda-chainweb-rest = { workspace = true, optional = true }
 kda-chainweb-spv.workspace = true
 kda-chainweb-version.workspace = true
-kda-pact-api.workspace = true
+kda-pact-api = { workspace = true, features = ["slh-dsa-signing"] }
 kda-pact-crypto.workspace = true
 kda-pact-db.workspace = true
 kda-pact-db-sqlite = { workspace = true, optional = true }

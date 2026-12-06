@@ -17,6 +17,10 @@ default = ["vm"]
 # crate builds commands and reads results without linking the VM, as the
 # JavaScript client does.
 vm = ["dep:kda-pact-ir", "dep:kda-pact-vm"]
+# Signing and generating SLH-DSA keys (`SigningKey::SlhDsa`). Reading and
+# verifying SLH-DSA signatures needs no feature; the browser runtime leaves
+# this off so that no SLH-DSA signing code is linked into it.
+slh-dsa-signing = []
 
 [dependencies]
 kda-pact-crypto.workspace = true

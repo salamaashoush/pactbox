@@ -4,9 +4,7 @@
 
 use std::fmt;
 
-use kda_pact_crypto::{
-  PactHash, SlhDsa, SlhDsaKeypair, decode_base16, ed25519_public_key, encode_base16, encode_base64url, random_bytes,
-};
+use kda_pact_crypto::{PactHash, SlhDsa, decode_base16, ed25519_public_key, encode_base16, random_bytes};
 use zeroize::Zeroizing;
 
 use crate::KeyFile;
@@ -16,13 +14,15 @@ use crate::command::{Scheme, SigCapability, Signer, UserSig};
 #[derive(Clone, PartialEq, Eq)]
 pub enum SigningKey {
   Ed25519(KeyFile),
-  SlhDsa(SlhDsaKeypair),
+  #[cfg(feature = "slh-dsa-signing")]
+  SlhDsa(kda_pact_crypto::SlhDsaKeypair),
 }
 
 impl fmt::Debug for SigningKey {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Ed25519(key) => key.fmt(f),
+      #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => key.fmt(f),
     }
   }
@@ -34,8 +34,9 @@ impl From<KeyFile> for SigningKey {
   }
 }
 
-impl From<SlhDsaKeypair> for SigningKey {
-  fn from(key: SlhDsaKeypair) -> Self {
+#[cfg(feature = "slh-dsa-signing")]
+impl From<kda_pact_crypto::SlhDsaKeypair> for SigningKey {
+  fn from(key: kda_pact_crypto::SlhDsaKeypair) -> Self {
     Self::SlhDsa(key)
   }
 }
@@ -64,9 +65,12 @@ impl SigningKey {
         let secret: [u8; 32] = bytes.as_slice().try_into().map_err(|_| secret_length(scheme))?;
         Ok(Self::ed25519(secret))
       },
-      Scheme::SlhDsa(params) => SlhDsaKeypair::from_secret_key(params, &bytes)
+      #[cfg(feature = "slh-dsa-signing")]
+      Scheme::SlhDsa(params) => kda_pact_crypto::SlhDsaKeypair::from_secret_key(params, &bytes)
         .map(Self::SlhDsa)
         .ok_or_else(|| secret_length(scheme)),
+      #[cfg(not(feature = "slh-dsa-signing"))]
+      Scheme::SlhDsa(params) => Err(no_slh_dsa_signing(params)),
       Scheme::WebAuthn => Err(webauthn_refused()),
     }
   }
@@ -122,6 +126,7 @@ impl SigningKey {
   #[must_use]
   pub fn to_yaml(&self) -> Zeroizing<String> {
     let scheme = match self {
+      #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => format!("scheme: {}\n", key.scheme().name()),
       Self::Ed25519(_) => String::new(),
     };
@@ -144,7 +149,10 @@ impl SigningKey {
         let secret = Zeroizing::new(random_bytes::<32>().map_err(|e| e.to_string())?);
         Ok(Self::ed25519(*secret))
       },
+      #[cfg(feature = "slh-dsa-signing")]
       Scheme::SlhDsa(params) => params.generate().map(Self::SlhDsa).map_err(|e| e.to_string()),
+      #[cfg(not(feature = "slh-dsa-signing"))]
+      Scheme::SlhDsa(params) => Err(no_slh_dsa_signing(params)),
       Scheme::WebAuthn => Err(webauthn_refused()),
     }
   }
@@ -153,6 +161,7 @@ impl SigningKey {
   pub fn scheme(&self) -> Scheme {
     match self {
       Self::Ed25519(_) => Scheme::Ed25519,
+      #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => Scheme::SlhDsa(key.scheme()),
     }
   }
@@ -162,6 +171,7 @@ impl SigningKey {
   pub fn public_hex(&self) -> String {
     match self {
       Self::Ed25519(key) => key.public_hex(),
+      #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => key.public_key_hex(),
     }
   }
@@ -171,6 +181,7 @@ impl SigningKey {
   pub fn secret_hex(&self) -> Zeroizing<String> {
     Zeroizing::new(match self {
       Self::Ed25519(key) => encode_base16(&key.secret),
+      #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => encode_base16(key.secret_key()),
     })
   }
@@ -180,6 +191,7 @@ impl SigningKey {
   pub fn secret_bytes(&self) -> &[u8] {
     match self {
       Self::Ed25519(key) => &key.secret,
+      #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => key.secret_key(),
     }
   }
@@ -189,6 +201,7 @@ impl SigningKey {
   pub fn keyset_key(&self) -> String {
     match self {
       Self::Ed25519(key) => key.public_hex(),
+      #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(key) => key.keyset_key(),
     }
   }
@@ -214,7 +227,8 @@ impl SigningKey {
   pub fn sign(&self, hash: &PactHash) -> String {
     match self {
       Self::Ed25519(key) => key.sign(hash),
-      Self::SlhDsa(key) => encode_base64url(&key.sign_chainweb_deterministic(hash)),
+      #[cfg(feature = "slh-dsa-signing")]
+      Self::SlhDsa(key) => kda_pact_crypto::encode_base64url(&key.sign_chainweb_deterministic(hash)),
     }
   }
 
@@ -223,6 +237,7 @@ impl SigningKey {
   pub fn user_sig(&self, hash: &PactHash) -> UserSig {
     match self {
       Self::Ed25519(_) => UserSig::Ed25519(self.sign(hash)),
+      #[cfg(feature = "slh-dsa-signing")]
       Self::SlhDsa(_) => UserSig::SlhDsa(self.sign(hash)),
     }
   }
@@ -257,6 +272,15 @@ fn secret_length(scheme: Scheme) -> String {
   }
 }
 
+/// Why a build without SLH-DSA signing has no key of `params`.
+#[cfg(not(feature = "slh-dsa-signing"))]
+fn no_slh_dsa_signing(params: SlhDsa) -> String {
+  format!(
+    "{} keys sign only where SLH-DSA signing is built in; this build verifies SLH-DSA signatures only",
+    params.name()
+  )
+}
+
 fn webauthn_refused() -> String {
   "a WebAuthn key lives in its authenticator and cannot sign here".to_owned()
 }
@@ -267,11 +291,24 @@ mod tests {
   use crate::command::SigSchemes;
   use crate::verify::verify_user_sig;
 
+  #[cfg(feature = "slh-dsa-signing")]
+  fn slh_dsa_keys() -> Vec<SigningKey> {
+    SlhDsa::ALL
+      .map(|p| SigningKey::SlhDsa(p.keypair_from_seeds(&vec![5u8; 3 * p.n()], 2)))
+      .into()
+  }
+
+  #[cfg(not(feature = "slh-dsa-signing"))]
+  fn slh_dsa_keys() -> Vec<SigningKey> {
+    Vec::new()
+  }
+
   #[test]
   fn each_scheme_signs_what_its_signer_verifies() {
     let hash = PactHash::of(b"payload");
-    let mut keys = vec![SigningKey::ed25519([0xab; 32])];
-    keys.extend(SlhDsa::ALL.map(|p| SigningKey::SlhDsa(p.keypair_from_seeds(&vec![5u8; 3 * p.n()], 2))));
+    let keys: Vec<SigningKey> = std::iter::once(SigningKey::ed25519([0xab; 32]))
+      .chain(slh_dsa_keys())
+      .collect();
     for key in keys {
       let signer = key.signer(Vec::new());
       assert_eq!(signer.scheme, (key.scheme() != Scheme::Ed25519).then_some(key.scheme()));
@@ -294,8 +331,11 @@ mod tests {
 
   #[test]
   fn secrets_of_the_wrong_length_are_refused_naming_the_scheme() {
-    let err = SigningKey::from_secret_hex(Scheme::SlhDsa(SlhDsa::Sha128s), &"ab".repeat(32)).unwrap_err();
-    assert_eq!(err, "an SLH-DSA-SHA2-128s secret key is 64 bytes of hex");
+    #[cfg(feature = "slh-dsa-signing")]
+    {
+      let err = SigningKey::from_secret_hex(Scheme::SlhDsa(SlhDsa::Sha128s), &"ab".repeat(32)).unwrap_err();
+      assert_eq!(err, "an SLH-DSA-SHA2-128s secret key is 64 bytes of hex");
+    }
     let err = SigningKey::from_secret_hex(Scheme::Ed25519, "zz").unwrap_err();
     assert_eq!(err, "an ED25519 secret key is 32 bytes of hex");
     assert!(signing_scheme("WebAuthn").is_err());
