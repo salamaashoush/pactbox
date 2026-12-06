@@ -100,12 +100,12 @@ fn pre_hash(alg: &str, m: &[u8]) -> (Vec<u8>, Vec<u8>) {
     "SHA3-384" => (9, sha3::Sha3_384::digest(m).to_vec()),
     "SHA3-512" => (10, sha3::Sha3_512::digest(m).to_vec()),
     "SHAKE-128" => {
-      let mut h = sha3::Shake128::default();
+      let mut h = shake::Shake128::default();
       h.update(m);
       (11, shake(Box::new(h.finalize_xof()), 32))
     },
     "SHAKE-256" => {
-      let mut h = sha3::Shake256::default();
+      let mut h = shake::Shake256::default();
       h.update(m);
       (12, shake(Box::new(h.finalize_xof()), 64))
     },
