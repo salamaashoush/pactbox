@@ -5,7 +5,7 @@
 //! from which a flow resumes after the host stops.
 
 use kda_chainweb_version::{ChainId, SpvProofs, XCHAIN_GAS_LIMIT, spv_proofs, xchain_gas_station};
-use kda_pact_api::{CommandResult, ContMsg, ExecMsg, KeyFile, PactResult, PactRpc, SigData};
+use kda_pact_api::{CommandResult, ContMsg, ExecMsg, PactResult, PactRpc, SigData, SigningKey};
 use kda_pact_crypto::{PactHash, decode_base64url};
 use kda_pact_value::json::{Json, string};
 use kda_pact_value::{DefPactId, PactValue, Text};
@@ -25,7 +25,7 @@ pub enum ContinuationPayer {
   Account {
     account: String,
     public: String,
-    keys: Vec<KeyFile>,
+    keys: Vec<SigningKey>,
   },
 }
 
@@ -166,7 +166,7 @@ impl CrossChain {
     target: ChainId,
     t: Transfer<'_>,
     payer: ContinuationPayer,
-    keys: Vec<KeyFile>,
+    keys: Vec<SigningKey>,
     now_ms: u64,
   ) -> Result<Self, AccountError> {
     let amount = PactValue::Decimal(t.amount);

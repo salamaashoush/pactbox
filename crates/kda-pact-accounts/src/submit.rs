@@ -3,7 +3,7 @@
 //! network's schedule until it has a result or its TTL runs out.
 
 use kda_chainweb_version::ChainId;
-use kda_pact_api::{CommandResult, ExecMsg, KeyFile, PactResult, PactRpc, SigData};
+use kda_pact_api::{CommandResult, ExecMsg, PactResult, PactRpc, SigData, SigningKey};
 use kda_pact_crypto::PactHash;
 use kda_pact_num::Decimal;
 use kda_pact_value::PactValue;
@@ -33,7 +33,7 @@ pub struct Submission {
   data: SigData,
   /// Keys the flow signs with itself (published development keys, a
   /// faucet's one-off key); the host signs for the rest.
-  keys: Vec<KeyFile>,
+  keys: Vec<SigningKey>,
   key: Option<PactHash>,
   phase: Phase,
   attempt: u32,
@@ -42,7 +42,7 @@ pub struct Submission {
 }
 
 impl Submission {
-  pub(crate) fn new(cx: &Context, chain: ChainId, data: SigData, keys: Vec<KeyFile>, now_ms: u64) -> Self {
+  pub(crate) fn new(cx: &Context, chain: ChainId, data: SigData, keys: Vec<SigningKey>, now_ms: u64) -> Self {
     Self {
       chain,
       data,
@@ -183,7 +183,7 @@ pub fn create_account(
   account: &str,
   guard: Option<PactValue>,
   payer: (&str, &str),
-  keys: Vec<KeyFile>,
+  keys: Vec<SigningKey>,
   now_ms: u64,
 ) -> Result<Submission, AccountError> {
   let guard = guard_for(account, guard)?;
@@ -222,7 +222,7 @@ pub fn transfer(
   cx: &Context,
   chain: ChainId,
   t: Transfer<'_>,
-  keys: Vec<KeyFile>,
+  keys: Vec<SigningKey>,
   now_ms: u64,
 ) -> Result<Submission, AccountError> {
   let amount = PactValue::Decimal(t.amount);

@@ -8,18 +8,15 @@ mod flows {
     AccountError, Answer, Context, ContinuationPayer, CrossChain, CrossChainState, Flow, FundSource, Need, Outcome,
     Step, Transfer, details, fund, transfer,
   };
-  use kda_pact_api::{CommandResult, KeyFile, PactRpc, Payload};
+  use kda_pact_api::{CommandResult, PactRpc, Payload, SigningKey};
   use kda_pact_crypto::{PactHash, ed25519_public_key, encode_base16};
   use kda_pact_num::Decimal;
 
   const NOW: u64 = 1_700_000_000_000;
   const SECRET: [u8; 32] = [3; 32];
 
-  fn key() -> KeyFile {
-    KeyFile {
-      public: ed25519_public_key(&SECRET),
-      secret: SECRET,
-    }
+  fn key() -> SigningKey {
+    SigningKey::ed25519(SECRET)
   }
 
   fn result(key: &str, body: &str) -> Box<CommandResult> {
@@ -86,6 +83,36 @@ mod flows {
   }
 
   #[test]
+  fn a_q_account_signs_with_its_slh_dsa_key_and_pays_for_it() {
+    let cx = Context::new("development");
+    for params in kda_pact_crypto::SlhDsa::ALL {
+      let k = SigningKey::SlhDsa(params.keypair_from_seeds(&vec![7u8; 3 * params.n()], 2));
+      let account = k.account();
+      let t = Transfer {
+        from: &account,
+        public: &k.keyset_key(),
+        to: &account,
+        to_guard: None,
+        amount: Decimal::read_haskell("1.0").unwrap(),
+      };
+      let mut flow = transfer(&cx, ChainId(0), t, vec![k.clone()], NOW).unwrap();
+      let Need::Send { command, .. } = need(&mut flow) else {
+        panic!("signs with the key it holds, then sends")
+      };
+      let payload = Payload::from_client_json(&command.cmd).unwrap();
+      let signer = &payload.signers[0];
+      assert_eq!(signer.scheme, Some(kda_pact_api::Scheme::SlhDsa(params)));
+      assert_eq!(signer.pub_key, k.public_hex());
+      let price = kda_chainweb_version::InitialGasModel::Post33.signature_cost(params.name());
+      assert!(payload.meta.gas_limit > 2_500 + price, "{}", payload.meta.gas_limit);
+      command.verify_with(kda_pact_api::SigSchemes::PostQuantum).unwrap();
+    }
+    let k = SigningKey::SlhDsa(kda_pact_crypto::SlhDsa::Sha128s.keypair_from_seeds(&[1u8; 48], 2));
+    let guard = kda_pact_accounts::guard_for(&k.account(), None).unwrap();
+    assert!(guard.render_show().contains(&k.keyset_key()), "{}", guard.render_show());
+  }
+
+  #[test]
   fn a_wrong_signature_is_refused() {
     let cx = Context::new("development");
     let k = key();
@@ -99,10 +126,7 @@ mod flows {
     let mut flow = transfer(&cx, ChainId(0), t, Vec::new(), NOW).unwrap();
     let Need::Sign(data) = need(&mut flow) else { panic!() };
     let mut wrong = data.clone();
-    let other = KeyFile {
-      public: ed25519_public_key(&[4; 32]),
-      secret: [4; 32],
-    };
+    let other = SigningKey::ed25519([4; 32]);
     wrong.sigs = vec![(k.public_hex(), Some(other.sign(&data.hash)))];
     flow.answer(Ok(Answer::Signed(wrong)));
     assert!(matches!(flow.next(NOW), Err(AccountError::Signature(_))));
@@ -350,7 +374,7 @@ mod flows {
       panic!("development funds from its operator's account");
     };
     assert!(keys.is_empty(), "the network's definition carries no secret");
-    let source = |keys: Vec<KeyFile>| FundSource::Account {
+    let source = |keys: Vec<SigningKey>| FundSource::Account {
       account: account.clone(),
       public: public.clone(),
       keys,
@@ -359,10 +383,7 @@ mod flows {
     let mut unsigned = fund(&cx, ChainId(0), source(Vec::new()), "k:abcd", None, amount.clone(), NOW).unwrap();
     assert!(matches!(need(&mut unsigned), Need::Sign(_)), "asks its host to sign");
     let secret = kda_pact_network::genesis::ACCOUNTS[0].secret_bytes();
-    let held = KeyFile {
-      public: ed25519_public_key(&secret),
-      secret,
-    };
+    let held = SigningKey::ed25519(secret);
     let mut signed = fund(&cx, ChainId(0), source(vec![held]), "k:abcd", None, amount, NOW).unwrap();
     assert!(
       matches!(need(&mut signed), Need::Send { .. }),

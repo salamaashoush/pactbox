@@ -5,8 +5,7 @@
 //! names.
 
 use kda_chainweb_version::{ChainId, Funding, funding};
-use kda_pact_api::{ExecMsg, KeyFile, PactRpc};
-use kda_pact_crypto::generate_ed25519_keypair;
+use kda_pact_api::{ExecMsg, PactRpc, Scheme, SigningKey};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::PactValue;
 
@@ -22,7 +21,7 @@ pub enum FundSource {
   Account {
     account: String,
     public: String,
-    keys: Vec<KeyFile>,
+    keys: Vec<SigningKey>,
   },
   /// A faucet module paying from its own account, at most `max` a request.
   Faucet {
@@ -141,11 +140,7 @@ impl Fund {
     else {
       return Err(AccountError::Value("not a faucet".to_owned()));
     };
-    let pair = generate_ed25519_keypair().map_err(|e| AccountError::Value(e.to_string()))?;
-    let key = KeyFile {
-      public: pair.public,
-      secret: pair.secret,
-    };
+    let key = SigningKey::generate(Scheme::Ed25519).map_err(AccountError::Value)?;
     let amount = PactValue::Decimal(self.amount.clone());
     let (code, values) = if exists {
       (

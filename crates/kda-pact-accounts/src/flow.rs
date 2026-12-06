@@ -5,10 +5,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use kda_chainweb_sync::{Method, PollSchedule, Route};
-use kda_chainweb_version::ChainId;
+use kda_chainweb_version::{ChainId, InitialGasModel};
 use kda_pact_api::{
   Command, CommandResult, LocalOptions, PactResult, PactRpc, Payload, PollRequest, PollResponse, PublicMeta,
-  RequestKeys, SigCapability, SigData, Signer, SpvRequest, SubmitBatch, fresh_nonce,
+  RequestKeys, Scheme, SigCapability, SigData, Signer, SpvRequest, SubmitBatch, fresh_nonce,
 };
 use kda_pact_crypto::PactHash;
 use kda_pact_num::{Decimal, Integer};
@@ -240,21 +240,27 @@ pub trait Flow {
   }
 }
 
-/// The guard an account takes when none is given: a `k:` account's own
-/// key under `keys-all`.
+/// The guard an account takes when none is given: a `k:` or `q:`
+/// account's own key under `keys-all`.
 ///
 /// # Errors
 ///
-/// No guard for an account that is not a `k:` account.
+/// No guard for an account that is neither.
 pub fn guard_for(account: &str, guard: Option<PactValue>) -> Result<PactValue, AccountError> {
   if let Some(g) = guard {
     return Ok(g);
   }
-  let key = account
-    .strip_prefix("k:")
-    .ok_or_else(|| AccountError::Value(format!("{account} is not a k: account; give its guard")))?;
+  let key = match (account.strip_prefix("k:"), account.strip_prefix("q:")) {
+    (Some(key), _) => Text::from(key),
+    (_, Some(hex)) => Text::from(format!("q{hex}")),
+    _ => {
+      return Err(AccountError::Value(format!(
+        "{account} is not a k: or q: account; give its guard"
+      )));
+    },
+  };
   Ok(PactValue::Guard(Arc::new(Guard::KeySet(KeySet {
-    keys: std::iter::once(Text::from(key)).collect(),
+    keys: std::iter::once(key).collect(),
     predicate: KeySetPredicate::KeysAll,
   }))))
 }
@@ -276,13 +282,10 @@ pub(crate) fn cap(name: &str, args: Vec<PactValue>) -> SigCapability {
   }
 }
 
+/// The signer of `public`, a key as a keyset holds it (`q` and hex for
+/// SLH-DSA).
 pub(crate) fn signer(public: &str, caps: Vec<SigCapability>) -> Signer {
-  Signer {
-    scheme: None,
-    pub_key: public.to_owned(),
-    address: None,
-    clist: caps,
-  }
+  Signer::for_keyset_key(public, caps)
 }
 
 /// A command for `chain`, in the client encoding, unsigned.
@@ -309,7 +312,7 @@ impl Draft<'_> {
       meta: PublicMeta {
         chain_id: self.chain.to_string(),
         sender: self.sender.to_owned(),
-        gas_limit: self.gas_limit,
+        gas_limit: self.gas_limit.saturating_add(slh_dsa_gas(&self.signers)),
         gas_price: self.cx.gas_price.clone(),
         ttl: integer(self.cx.ttl)?,
         creation_time: integer(creation)?,
@@ -323,6 +326,23 @@ impl Draft<'_> {
       .map_err(|e| AccountError::Value(e.to_string()))?;
     SigData::unsigned(cmd).map_err(AccountError::Value)
   }
+}
+
+/// The gas SLH-DSA signers add to a command on a post-quantum network,
+/// which a limit sized for Ed25519 signers leaves out: each signature's
+/// price and a hundredth of a gas for each byte of its text.
+fn slh_dsa_gas(signers: &[Signer]) -> u64 {
+  signers
+    .iter()
+    .filter_map(|s| match s.scheme {
+      Some(Scheme::SlhDsa(params)) => Some(
+        InitialGasModel::Post33
+          .signature_cost(params.name())
+          .saturating_add(params.signature_text_len().div_ceil(100) as u64),
+      ),
+      _ => None,
+    })
+    .fold(0, u64::saturating_add)
 }
 
 /// A command whose signatures are all in place, for sending.
