@@ -183,9 +183,19 @@ mod tests {
     let units = js_to_json(&list_tests(&s("main.repl"), &s(SCRIPT)).unwrap());
     assert_ne!(units.as_array().unwrap().len(), 0);
 
-    let k = js_to_json(&keygen().unwrap());
+    let k = js_to_json(&keygen(&Js::Undefined).unwrap());
     assert_eq!(k["publicKey"].as_str().map(str::len), Some(64), "{k}");
     assert_eq!(k["secretKey"].as_str().map(str::len), Some(64), "{k}");
+    assert_eq!(k["scheme"], "ED25519", "{k}");
+    let pq = js_to_json(&keygen(&s("SLH-DSA-SHA2-128s")).unwrap());
+    assert_eq!(pq["publicKey"].as_str().map(str::len), Some(64), "{pq}");
+    assert_eq!(pq["secretKey"].as_str().map(str::len), Some(128), "{pq}");
+    assert_eq!(pq["scheme"], "SLH-DSA-SHA2-128s", "{pq}");
+    assert_eq!(
+      pq["account"],
+      format!("q:{}", pq["publicKey"].as_str().unwrap()),
+      "{pq}"
+    );
 
     let mods = js_to_json(
       &outline(&s(
@@ -381,6 +391,56 @@ mod tests {
   }
 
   #[test]
+  fn a_post_quantum_network_takes_a_dev_wallet_slh_dsa_signature() {
+    let mut p = Playground::new();
+    p.set_post_quantum(&Js::Bool(true)).unwrap();
+    assert_eq!(p.post_quantum(), Js::Bool(true));
+    let mut wallet = dev_wallet(&mut p);
+    let cheap = kda_pact_crypto::KdfParams {
+      memory_kib: 64,
+      passes: 1,
+      lanes: 1,
+    };
+    let scheme = Some(kda_pact_api::Scheme::SlhDsa(kda_pact_crypto::SlhDsa::Sha128s));
+    let record = seal_with("pq", "", scheme, "pass", cheap).unwrap();
+    let info = js_to_json(&wallet.unlock(&s(&record), &s("pass")).unwrap());
+    assert_eq!(info["scheme"], "SLH-DSA-SHA2-128s", "{info}");
+    let (account, key) = (
+      info["account"].as_str().unwrap().to_owned(),
+      info["keysetKey"].as_str().unwrap().to_owned(),
+    );
+    assert!(account.starts_with("q:"), "{account}");
+    let funded = js_to_json(&p.fund(&n(0), &s(&account), &s(""), &s("20.0")).unwrap());
+    assert_eq!(funded["result"]["result"]["status"], "success", "{funded}");
+
+    let request = json!({
+      "chain": 0, "module": "coin", "function": "transfer", "mode": "build",
+      "args": [account, "sender00", "1"],
+      "sender": account, "gasLimit": 3000,
+      "signers": [{
+        "public": key,
+        "caps": [
+          { "name": "coin.GAS", "args": [] },
+          { "name": "coin.TRANSFER", "args": [account, "sender00", "1"] },
+        ],
+      }],
+    });
+    let built = p.call(&json_to_js(&request)).unwrap();
+    let command = built.get("command").clone();
+    let Js::Array(signed) = signed_by(&mut wallet, &Js::Array(vec![command.clone()])) else {
+      unreachable!()
+    };
+    let sent = js_to_json(&p.submit(&command, &signed[0]).unwrap());
+    assert_eq!(sent["result"]["result"]["status"], "success", "{sent}");
+
+    // Without the fork a q: account is no principal, and coin refuses it.
+    p.set_post_quantum(&Js::Bool(false)).unwrap();
+    let refused = p.fund(&n(0), &s(&account), &s(""), &s("20.0"));
+    let text = format!("{:?}", refused.map(|r| js_to_json(&r)));
+    assert!(text.contains("Reserved protocol guard violation: q"), "{text}");
+  }
+
+  #[test]
   fn chain_state_export_and_import_round_trip() {
     let mut p = project();
     // Before anything is mined beyond genesis + prelude, export returns null.
@@ -486,6 +546,7 @@ mod tests {
     let record = seal_with(
       "tester",
       "",
+      None,
       "correct horse",
       kda_pact_crypto::KdfParams {
         memory_kib: 64,

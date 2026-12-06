@@ -4,16 +4,18 @@
 
 mod accounts;
 mod command;
+pub(crate) mod keys;
 mod node;
 
 pub use accounts::AccountFlow;
 pub use command::{
-  add_signatures, build_command, combine_sigs, constants, decode_payload, hash, is_signed, keygen, match_events,
-  module_ref, pact_decimal, pact_time, poll_wait, public_key, quicksign_request, quicksign_response, read_sig_data,
-  resolve_ref, retype, service_url, sig_data, sign_with_key,
+  add_signatures, build_command, combine_sigs, constants, decode_payload, hash, is_signed, match_events, module_ref,
+  pact_decimal, pact_time, poll_wait, quicksign_request, quicksign_response, read_sig_data, resolve_ref, retype,
+  service_url, sig_data,
 };
 #[cfg(feature = "toolchain")]
 pub(crate) use command::{command_js, estimating_command, read_command};
+pub use keys::{key_pair, keygen, public_key, sign_with_key};
 pub use node::{ClientCall, NodeClient};
 
 /// Every member of the runtime surface, for an adapter macro `$m` to
@@ -33,8 +35,11 @@ macro_rules! for_each_runtime {
         build_command "buildCommand" (spec "TransactionSpec", now_ms "number") -> "UnsignedCommand";
         /// Places each signature once it verifies against its signer.
         add_signatures "addSignatures" (command "UnsignedCommand", sigs "readonly SignatureEntry[]") -> "UnsignedCommand";
-        /// Signs with a hex Ed25519 secret for every signer of its key.
-        sign_with_key "signWithKey" (command "UnsignedCommand", secret "string") -> "UnsignedCommand";
+        /// Signs with a key for every signer of its public key, each
+        /// signature checked against its signer: a hex secret, whose length
+        /// tells its scheme, or `{secretKey, scheme}`. `@pact-toolbox/wasm`
+        /// verifies SLH-DSA signatures but refuses to make them.
+        sign_with_key "signWithKey" (command "UnsignedCommand", key "SecretKey") -> "UnsignedCommand";
         /// Every signer has signed.
         is_signed "isSigned" (command "UnsignedCommand") -> "boolean";
         /// A quicksign request for every missing signature.
@@ -64,10 +69,13 @@ macro_rules! for_each_runtime {
         /// Resolves a module reference (concrete or bound) against a network's
         /// namespace bindings.
         resolve_ref "resolveRef" (reference "ModRef | BoundModRef", bindings "Readonly<Record<string, string>>") -> "ModRef";
-        /// A fresh Ed25519 keypair in hex.
-        keygen "keygen" () -> "KeyPair";
-        /// The public key of a hex Ed25519 secret.
-        public_key "publicKey" (secret "string") -> "string";
+        /// A fresh key pair of `scheme`, Ed25519 unless given.
+        keygen "keygen" (scheme "SigningScheme | undefined") -> "KeyPair";
+        /// The public key in hex of a secret key.
+        public_key "publicKey" (secret "SecretKey") -> "string";
+        /// A secret key's pair: its public key, scheme, keyset key and
+        /// account.
+        key_pair "keyPair" (secret "SecretKey") -> "KeyPair";
         /// Pact's hash of a text: unpadded base64url Blake2b-256.
         hash "hash" (text "string") -> "string";
         /// A decimal's text, checked as Pact reads it.
@@ -136,6 +144,38 @@ pub(crate) const UNSIGNED_COMMAND: Shape = Interface {
     ("cmd", "string", false),
     ("hash", "string", false),
     ("sigs", "readonly SignatureEntry[]", false),
+  ],
+};
+
+/// The shapes of a key and its scheme, which every surface that takes keys
+/// carries.
+pub(crate) const SIGNING_SCHEME: Shape = Alias {
+  name: "SigningScheme",
+  doc: "A scheme a key signs with here: Ed25519, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets.",
+  ty: "\"ED25519\" | \"SLH-DSA-SHA2-128s\" | \"SLH-DSA-SHA2-192s\" | \"SLH-DSA-SHA2-256s\"",
+};
+
+pub(crate) const SIGNATURE_SCHEME: Shape = Alias {
+  name: "SignatureScheme",
+  doc: "A command signer's scheme: a signing scheme, or WebAuthn.",
+  ty: "SigningScheme | \"WebAuthn\"",
+};
+
+pub(crate) const SECRET_KEY: Shape = Alias {
+  name: "SecretKey",
+  doc: "A secret key: hex, whose length tells its scheme (32 bytes Ed25519; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named.",
+  ty: "string | { readonly secretKey: string; readonly scheme?: SigningScheme }",
+};
+
+pub(crate) const KEY_PAIR: Shape = Interface {
+  name: "KeyPair",
+  doc: "A key: its public key in hex as a signer names it, its secret in hex, its scheme, the key as a keyset holds it (`q` and hex for SLH-DSA) and its principal account (`k:` or `q:`).",
+  fields: &[
+    ("publicKey", "string", false),
+    ("secretKey", "string", false),
+    ("scheme", "SigningScheme", false),
+    ("keysetKey", "string", false),
+    ("account", "string", false),
   ],
 };
 
@@ -241,10 +281,10 @@ pub const SHAPES: &[Shape] = &[
   },
   Interface {
     name: "SignerSpec",
-    doc: "",
+    doc: "A signer: its public key in hex, or as a keyset holds it (`q` and hex names an SLH-DSA key, its parameter set the one its length is).",
     fields: &[
       ("publicKey", "string", false),
-      ("scheme", "\"ED25519\" | \"WebAuthn\"", true),
+      ("scheme", "SignatureScheme", true),
       ("address", "string", true),
       ("caps", "readonly CapabilitySpec[]", true),
     ],
@@ -331,7 +371,7 @@ pub const SHAPES: &[Shape] = &[
     doc: "",
     fields: &[
       ("publicKey", "string", false),
-      ("scheme", "\"ED25519\" | \"WebAuthn\"", false),
+      ("scheme", "SignatureScheme", false),
       ("address", "string | null", false),
       ("caps", "readonly DecodedCapability[]", false),
     ],
@@ -377,11 +417,10 @@ pub const SHAPES: &[Shape] = &[
       ("params", "readonly PactValue[]", false),
     ],
   },
-  Interface {
-    name: "KeyPair",
-    doc: "",
-    fields: &[("publicKey", "string", false), ("secretKey", "string", false)],
-  },
+  SIGNING_SCHEME,
+  SIGNATURE_SCHEME,
+  SECRET_KEY,
+  KEY_PAIR,
   Interface {
     name: "LocalOptions",
     doc: "",
@@ -445,12 +484,12 @@ pub const SHAPES: &[Shape] = &[
   },
   Interface {
     name: "AccountRef",
-    doc: "An account and the key that signs for it.",
+    doc: "An account and the key that signs for it, as a keyset holds it (`q` and hex for SLH-DSA).",
     fields: &[("account", "string", false), ("publicKey", "string", false)],
   },
   Alias {
     name: "AccountSpec",
-    doc: "An account operation. Amounts are Pact decimals; a guard defaults to a k: account's own key; a payer or source defaults to what the network offers (its operator on development, the faucet on testnet06, the cross-chain gas station on mainnet01 and testnet06).",
+    doc: "An account operation. Amounts are Pact decimals; a guard defaults to a k: or q: account's own key; a payer or source defaults to what the network offers (its operator on development, the faucet on testnet06, the cross-chain gas station on mainnet01 and testnet06).",
     ty: "{ readonly kind: \"details\"; readonly account: string; readonly chains: readonly string[]; readonly nowMs?: number } | { readonly kind: \"create\"; readonly account: string; readonly chain: string; readonly guard?: Guard; readonly payer?: AccountRef; readonly nowMs?: number } | { readonly kind: \"transfer\"; readonly from: string; readonly publicKey: string; readonly to: string; readonly toGuard?: Guard; readonly amount: string; readonly chain: string; readonly toChain?: string; readonly payer?: AccountRef; readonly nowMs?: number } | { readonly kind: \"resume\"; readonly state: CrossChainState; readonly payer?: AccountRef; readonly nowMs?: number } | { readonly kind: \"fund\"; readonly account: string; readonly chain: string; readonly amount: string; readonly guard?: Guard; readonly from?: AccountRef; readonly nowMs?: number }",
   },
   Alias {

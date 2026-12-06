@@ -10,12 +10,11 @@
 
 use std::collections::BTreeSet;
 
-use kda_pact_api::{KeyFile, KeyRecord, PactRpc, Payload, SigData};
-use kda_pact_crypto::{KdfParams, PactHash, random_bytes};
+use kda_pact_api::{KeyRecord, PactRpc, Payload, Scheme, SigData, SigningKey};
+use kda_pact_crypto::{KdfParams, PactHash};
 use kda_pact_num::{Decimal, Integer};
 use kda_pact_value::json::Json;
 use kda_pact_value::{Guard, PactValue};
-use zeroize::Zeroizing;
 
 use crate::dts::Shape::{self, Alias, Interface};
 use crate::js::{BindingError, ErrorTag, Js, Result};
@@ -25,7 +24,7 @@ const MAINNET: &str = "mainnet01";
 
 struct Held {
   name: String,
-  key: KeyFile,
+  key: SigningKey,
   /// A development account's published key, which signs on the local
   /// network only.
   dev: bool,
@@ -90,13 +89,14 @@ impl DevWallet {
   }
 
   /// Holds the local network's development accounts (`name`, `public`,
-  /// `secret`), which are published and so not sealed.
+  /// `secret`, `scheme`), which are published and so not sealed. A secret's
+  /// length tells its scheme where none is named.
   ///
   /// # Errors
   ///
-  /// An account whose secret is not 32 bytes of hex.
+  /// An account whose secret is not hex of a scheme's secret length.
   pub fn hold_dev_accounts(&mut self, accounts: &Js) -> Result<Js> {
-    let list: Vec<(String, String)> = match accounts {
+    let list: Vec<(String, String, Option<String>)> = match accounts {
       Js::String(text) => {
         let Some(Json::Array(ref items)) = Json::parse(text) else {
           return Err(wallet_err("accounts: expected a JSON array"));
@@ -104,32 +104,35 @@ impl DevWallet {
         items
           .iter()
           .map(|item| {
-            let name = item.get("name").and_then(Json::as_str).unwrap_or_default().to_owned();
-            let secret = item.get("secret").and_then(Json::as_str).unwrap_or_default().to_owned();
-            (name, secret)
+            let field = |k: &str| item.get(k).and_then(Json::as_str).map(str::to_owned);
+            (
+              field("name").unwrap_or_default(),
+              field("secret").unwrap_or_default(),
+              field("scheme"),
+            )
           })
           .collect()
       },
       Js::Array(items) => items
         .iter()
         .map(|item| {
-          let name = item.get("name").as_str().unwrap_or_default().to_owned();
-          let secret = item.get("secret").as_str().unwrap_or_default().to_owned();
-          (name, secret)
+          let field = |k: &str| item.get(k).as_str().map(str::to_owned);
+          (
+            field("name").unwrap_or_default(),
+            field("secret").unwrap_or_default(),
+            field("scheme"),
+          )
         })
         .collect(),
       _ => return Err(BindingError::value("accounts: expected an array")),
     };
-    for (name, secret_hex) in list {
-      let secret: [u8; 32] = kda_pact_crypto::decode_base16(secret_hex.as_bytes())
-        .ok()
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| wallet_err(format!("{name}: a secret key is 32 bytes of hex")))?;
-      let key = KeyFile {
-        public: kda_pact_crypto::ed25519_public_key(&secret),
-        secret,
-      };
-      if self.keys.iter().any(|k| k.key.public == key.public) {
+    for (name, secret_hex, scheme) in list {
+      let key = match scheme {
+        Some(scheme) => kda_pact_api::signing_scheme(&scheme).and_then(|s| SigningKey::from_secret_hex(s, &secret_hex)),
+        None => SigningKey::from_any_secret_hex(&secret_hex),
+      }
+      .map_err(|e| wallet_err(format!("{name}: {e}")))?;
+      if self.keys.iter().any(|k| k.key.public_hex() == key.public_hex()) {
         continue;
       }
       self.keys.push(Held { name, key, dev: true });
@@ -147,22 +150,20 @@ impl DevWallet {
     let record = record.text("record")?;
     let passphrase = passphrase.text("passphrase")?;
     let record = KeyRecord::parse(record).ok_or_else(|| wallet_err("not a pact keystore record of version 1"))?;
-    let key = record.open(passphrase).map_err(|e| wallet_err(e.to_string()))?;
+    let key = record.open_key(passphrase).map_err(|e| wallet_err(e.to_string()))?;
     let public = key.public_hex();
     self.keys.retain(|k| k.key.public_hex() != public);
+    let info = record_info(&record);
     self.keys.push(Held {
-      name: record.name.clone(),
+      name: record.name,
       key,
       dev: false,
     });
-    Ok(Js::object([
-      ("name", Js::String(record.name)),
-      ("public", Js::String(public)),
-    ]))
+    Ok(info)
   }
 
-  /// The keys held: `name`, `public` and whether each is a development
-  /// account's.
+  /// The keys held: `name`, `public`, `scheme`, the key as a keyset holds
+  /// it and its account, and whether each is a development account's.
   #[must_use]
   pub fn held(&mut self) -> Js {
     Js::Array(
@@ -173,6 +174,9 @@ impl DevWallet {
           Js::object([
             ("name", Js::String(k.name.clone())),
             ("public", Js::String(k.key.public_hex())),
+            ("scheme", Js::string(k.key.scheme().name())),
+            ("keysetKey", Js::String(k.key.keyset_key())),
+            ("account", Js::String(k.key.account())),
             ("dev", Js::Bool(k.dev)),
           ])
         })
@@ -247,12 +251,14 @@ impl DevWallet {
 
 /// A new key sealed under `passphrase` as `name`: the keystore record's
 /// text, which `pact`'s keystore reads as it is. `secret` is the key as
-/// hex, or empty for a new random one.
+/// hex, whose length tells its scheme, or empty for a new random key of
+/// `scheme` (Ed25519 unless given).
 ///
 /// # Errors
 ///
-/// A secret that is not 32 bytes of hex, an invalid name, or no randomness.
-pub fn seal_key(name: &Js, secret: &Js, passphrase: &Js) -> Result<Js> {
+/// A secret that is not hex of a scheme's secret length or not of the
+/// scheme named, an invalid name, or no randomness.
+pub fn seal_key(name: &Js, secret: &Js, passphrase: &Js, scheme: &Js) -> Result<Js> {
   let name = name.text("name")?;
   let secret = if secret.is_nullish() {
     ""
@@ -260,12 +266,18 @@ pub fn seal_key(name: &Js, secret: &Js, passphrase: &Js) -> Result<Js> {
     secret.text("secret")?
   };
   let passphrase = passphrase.text("passphrase")?;
-  seal_with(name, secret, passphrase, KdfParams::RECOMMENDED)
+  let scheme = match scheme.as_str() {
+    Some(s) => Some(kda_pact_api::signing_scheme(s).map_err(wallet_err)?),
+    None if scheme.is_nullish() => None,
+    None => return Err(BindingError::value("scheme: expected a scheme name")),
+  };
+  seal_with(name, secret, scheme, passphrase, KdfParams::RECOMMENDED)
     .map(Js::String)
     .map_err(wallet_err)
 }
 
-/// A keystore record's name and public key, read without its passphrase.
+/// A keystore record's name, public key and scheme, read without its
+/// passphrase.
 ///
 /// # Errors
 ///
@@ -273,28 +285,43 @@ pub fn seal_key(name: &Js, secret: &Js, passphrase: &Js) -> Result<Js> {
 pub fn key_record(record: &Js) -> Result<Js> {
   let record = record.text("record")?;
   KeyRecord::parse(record)
-    .map(|r| Js::object([("name", Js::String(r.name)), ("public", Js::String(r.public))]))
+    .map(|r| record_info(&r))
     .ok_or_else(|| wallet_err("not a pact keystore record of version 1"))
+}
+
+fn record_info(record: &KeyRecord) -> Js {
+  let keyset_key = kda_pact_api::Signer::keyset_key_of(record.scheme, &record.public);
+  Js::object([
+    ("name", Js::String(record.name.clone())),
+    ("public", Js::String(record.public.clone())),
+    ("scheme", Js::string(record.scheme.name())),
+    ("keysetKey", Js::String(keyset_key)),
+    (
+      "account",
+      Js::String(kda_pact_api::Signer::account_of(record.scheme, &record.public)),
+    ),
+  ])
 }
 
 /// [`seal_key`] at a chosen cost, for tests that cannot spend 64 MiB.
 ///
 /// # Errors
 ///
-/// A secret that is not 32 bytes of hex, an invalid name, or no
-/// randomness.
-pub fn seal_with(name: &str, secret: &str, passphrase: &str, params: KdfParams) -> std::result::Result<String, String> {
-  let secret: Zeroizing<[u8; 32]> = Zeroizing::new(if secret.is_empty() {
-    random_bytes().map_err(|e| e.to_string())?
-  } else {
-    let decoded =
-      Zeroizing::new(kda_pact_crypto::decode_base16(secret.as_bytes()).map_err(|_| "a secret key is 32 bytes of hex")?);
-    decoded
-      .as_slice()
-      .try_into()
-      .map_err(|_| "a secret key is 32 bytes of hex")?
-  });
-  KeyRecord::seal(name, &secret, passphrase, params)
+/// A secret that is not hex of a scheme's secret length or not of
+/// `scheme`, an invalid name, or no randomness.
+pub fn seal_with(
+  name: &str,
+  secret: &str,
+  scheme: Option<Scheme>,
+  passphrase: &str,
+  params: KdfParams,
+) -> std::result::Result<String, String> {
+  let key = match (secret.is_empty(), scheme) {
+    (true, scheme) => SigningKey::generate(scheme.unwrap_or(Scheme::Ed25519))?,
+    (false, None) => SigningKey::from_any_secret_hex(secret)?,
+    (false, Some(scheme)) => SigningKey::from_secret_hex(scheme, secret)?,
+  };
+  KeyRecord::seal(name, &key, passphrase, params)
     .map(|r| r.encode())
     .map_err(|e| e.to_string())
 }
@@ -421,7 +448,7 @@ impl DevWallet {
 
   fn review_one(&self, data: &SigData) -> Js {
     let cmd = data.cmd.as_deref().unwrap_or_default();
-    let payload = match Payload::from_json(cmd) {
+    let payload = match Payload::from_client_json(cmd) {
       Ok(p) => p,
       Err(e) => {
         return Js::object([(
@@ -462,6 +489,7 @@ impl DevWallet {
         .map(|s| {
           Js::object([
             ("public", Js::String(s.pub_key.clone())),
+            ("scheme", Js::string(s.scheme.unwrap_or(Scheme::Ed25519).name())),
             (
               "held",
               Js::optional_string(self.holding(&s.pub_key).map(|k| k.name.clone())),
@@ -517,7 +545,7 @@ impl DevWallet {
         ]),
       )])
     };
-    let payload = match Payload::from_json(cmd) {
+    let payload = match Payload::from_client_json(cmd) {
       Ok(p) => p,
       Err(e) => return failure(format!("not a command: {e}")),
     };
@@ -543,8 +571,8 @@ impl DevWallet {
     // Each signature is placed only once it verifies, as any wallet's is.
     let mut signed = data.clone();
     for held in &using {
-      if let Err(e) = signed.add_signature(&held.key.public_hex(), &held.key.sign(&data.hash)) {
-        return failure(e);
+      if let Err(e) = crate::runtime::keys::sign_data(&mut signed, &held.key) {
+        return failure(e.message);
       }
     }
     Json::object([
@@ -678,9 +706,10 @@ macro_rules! for_each_wallet {
   ($m:ident) => {
     $m! {
       functions {
-        /// Seals a key (`secret` hex, or empty for a new random key) in the keystore record format.
-        seal_key "sealKey" (name "string", secret "string", passphrase "string") -> "string";
-        /// Reads a keystore record's name and public key without its passphrase.
+        /// Seals a key (`secret` hex, whose length tells its scheme, or empty for a new random key
+        /// of `scheme`, Ed25519 unless given) in the keystore record format.
+        seal_key "sealKey" (name "string", secret "string", passphrase "string", scheme "SigningScheme | undefined") -> "string";
+        /// Reads a keystore record's name, public key and scheme without its passphrase.
         key_record "keyRecord" (record "string") -> "KeyRecordInfo";
       }
       classes {
@@ -704,27 +733,39 @@ macro_rules! for_each_wallet {
 
 /// The shapes of the development wallet surface's values.
 pub const SHAPES: &[Shape] = &[
+  crate::runtime::SIGNING_SCHEME,
+  crate::runtime::SIGNATURE_SCHEME,
   Interface {
     name: "KeyRecordInfo",
-    doc: "A keystore record's clear fields, read without its passphrase.",
-    fields: &[("name", "string", false), ("public", "string", false)],
+    doc: "A keystore record's clear fields, read without its passphrase, its key as a keyset holds it and its account.",
+    fields: &[
+      ("name", "string", false),
+      ("public", "string", false),
+      ("scheme", "SigningScheme", false),
+      ("keysetKey", "string", false),
+      ("account", "string", false),
+    ],
   },
   Interface {
     name: "DevAccount",
-    doc: "A published development account for a local network.",
+    doc: "A published development account for a local network; its secret's length tells its scheme where none is named.",
     fields: &[
       ("name", "string", false),
       ("account", "string", false),
       ("public", "string", false),
       ("secret", "string", false),
+      ("scheme", "SigningScheme", true),
     ],
   },
   Interface {
     name: "HeldKey",
-    doc: "A key currently held open in the development wallet.",
+    doc: "A key currently held open in the development wallet: its public key in hex, scheme, key as a keyset holds it and principal account.",
     fields: &[
       ("name", "string", false),
       ("public", "string", false),
+      ("scheme", "SigningScheme", false),
+      ("keysetKey", "string", false),
+      ("account", "string", false),
       ("dev", "boolean", false),
     ],
   },
@@ -751,7 +792,7 @@ pub const SHAPES: &[Shape] = &[
       ("hash", "string", false),
       (
         "signers",
-        "readonly { readonly public: string; readonly held: string | null; readonly caps: readonly { readonly name: string; readonly args: readonly string[] }[]; readonly unrestricted: boolean }[]",
+        "readonly { readonly public: string; readonly scheme: SignatureScheme; readonly held: string | null; readonly caps: readonly { readonly name: string; readonly args: readonly string[] }[]; readonly unrestricted: boolean }[]",
         false,
       ),
       ("verdict", "\"silent\" | \"ask\" | { readonly refused: string }", false),

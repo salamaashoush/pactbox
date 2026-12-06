@@ -99,7 +99,10 @@ export class Transaction<R = unknown> {
     return this.with({ data: { ...this.spec.data, [key]: value } });
   }
 
-  /** A signer, scoped to `caps`; without any, the signature authorises anything in the command. */
+  /**
+   * A signer, scoped to `caps`; without any, the signature authorises anything in the command. A key given as a
+   * keyset holds it, `q` and hex, is an SLH-DSA signer.
+   */
   signer(key: string | Omit<SignerSpec, "caps">, caps: readonly (Capability | CapabilitySpec)[] = []): Transaction<R> {
     const signer = typeof key === "string" ? { publicKey: key } : key;
     return this.with({ signers: [...(this.spec.signers ?? []), { ...signer, caps: caps as readonly CapabilitySpec[] }] });

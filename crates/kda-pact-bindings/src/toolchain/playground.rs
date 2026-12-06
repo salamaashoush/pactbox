@@ -8,14 +8,14 @@ use std::sync::Arc;
 use kda_chainweb_sync::PollSchedule;
 use kda_pact_accounts::{Answer, Context, Flow, FundSource, Need, Outcome, Step, fund};
 use kda_pact_api::{
-  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, SigData, UserSig,
+  ApiRequest, Command, CommandResult, LocalOptions, ModuleDescription, PactResult, Payload, SigData, Signer, UserSig,
 };
 use kda_pact_codegen::project::{ProjectError, generate};
 use kda_pact_crypto::PactHash;
 use kda_pact_ir::{Governance, ModuleData, Span};
 use kda_pact_network::genesis::ACCOUNTS;
 use kda_pact_network::{
-  ChainGraph, ChainId, ChainwebVersion, Fork, Leases, LocalResult, Mining, Network, NetworkConfig, prelude,
+  ChainGraph, ChainId, ChainwebVersion, Fork, ForkHeight, Leases, LocalResult, Mining, Network, NetworkConfig, prelude,
 };
 use kda_pact_num::{Decimal, NumLiteral, parse_num_literal};
 use kda_pact_project::{
@@ -88,8 +88,12 @@ pub struct Playground {
   deploying: Option<Deploying>,
   /// A remote deploy driven sans-I/O by browser fetch and wallets.
   remote_deploying: Option<RemoteDeploying>,
-  /// Signer-name -> Ed25519 public key mappings supplied by connected browser wallets.
+  /// Signer name to public key (as a keyset holds it) mappings supplied by
+  /// connected browser wallets.
   signer_keys: BTreeMap<String, String>,
+  /// The in-process network has Chainweb's post-quantum fork from genesis,
+  /// as `--post-quantum` gives a local network, whatever `pact.toml` says.
+  post_quantum: bool,
   /// The networks leased to the preview's tests, apart from `devnet`.
   tests: Option<Leases<TestBase, Fork>>,
 }
@@ -108,6 +112,7 @@ impl Default for Playground {
       deploying: None,
       remote_deploying: None,
       signer_keys: BTreeMap::new(),
+      post_quantum: false,
       tests: None,
     }
   }
@@ -176,6 +181,31 @@ impl Playground {
     Self::default()
   }
 
+  /// Turns Chainweb's post-quantum fork (SLH-DSA keys and signatures, `q:`
+  /// accounts) on or off for the in-process network from its genesis. A
+  /// change starts the network and its test leases afresh.
+  ///
+  /// # Errors
+  ///
+  /// A non-boolean `on`.
+  pub fn set_post_quantum(&mut self, on: &Js) -> Result<Js> {
+    let on = on.boolean("on")?;
+    if on != self.post_quantum {
+      self.post_quantum = on;
+      self.devnet = None;
+      self.deploying = None;
+      self.tests = None;
+    }
+    Ok(Js::Undefined)
+  }
+
+  /// Whether the in-process network has the post-quantum fork, by
+  /// [`Self::set_post_quantum`] or the files' `pact.toml`.
+  #[must_use]
+  pub fn post_quantum(&mut self) -> Js {
+    Js::Bool(self.devnet.as_ref().map_or(self.post_quantum, |d| d.post_quantum))
+  }
+
   /// Adds or replaces the file at `path`, which `load` and the check read.
   ///
   /// # Errors
@@ -215,7 +245,7 @@ impl Playground {
   pub fn deploy(&mut self, network: &Js) -> Result<Js> {
     let network = optional_str(network, "network")?;
     let files = self.contents();
-    let report = deploy(&mut self.devnet, &files, network).map_err(BindingError::toolchain)?;
+    let report = deploy(&mut self.devnet, &files, network, self.post_quantum).map_err(BindingError::toolchain)?;
     parse_json_result(&report)
   }
 
@@ -228,7 +258,8 @@ impl Playground {
   pub fn deploy_begin(&mut self, network: &Js) -> Result<Js> {
     let network = optional_str(network, "network")?;
     let files = self.contents();
-    let (devnet, project, name, keys) = prepare(&mut self.devnet, &files, network).map_err(BindingError::toolchain)?;
+    let (devnet, project, name, keys) =
+      prepare(&mut self.devnet, &files, network, self.post_quantum).map_err(BindingError::toolchain)?;
     let plan = build_plan(&project, &name, &keys, None).map_err(BindingError::toolchain)?;
     self.deploying = Some(Deploying {
       run: Run::new(&devnet.network, plan, devnet.journal.clone(), false),
@@ -444,7 +475,16 @@ impl Playground {
     let accounts: Vec<Value> = self
       .dev_keys()
       .iter()
-      .map(|a| json!({ "name": a.name, "account": a.account, "public": a.public, "secret": a.secret }))
+      .map(|a| {
+        json!({
+          "name": a.name,
+          "account": a.account,
+          "public": a.public,
+          "secret": a.secret,
+          "scheme": a.scheme.name(),
+          "keysetKey": a.keyset_key(),
+        })
+      })
       .collect();
     let files = self.contents();
     let project = ProjectFiles::from_memory(&files)
@@ -469,7 +509,7 @@ impl Playground {
   pub fn plan(&mut self, network: &Js) -> Result<Js> {
     let network = optional_str(network, "network")?;
     let files = self.contents();
-    let report = plan(&mut self.devnet, &files, network).map_err(BindingError::toolchain)?;
+    let report = plan(&mut self.devnet, &files, network, self.post_quantum).map_err(BindingError::toolchain)?;
     parse_json_result(&report)
   }
 
@@ -565,7 +605,7 @@ impl Playground {
     self.devnet = None;
     self.deploying = None;
     self.remote_deploying = None;
-    let devnet = ensure(&mut self.devnet, &graph).map_err(BindingError::toolchain)?;
+    let devnet = ensure(&mut self.devnet, &graph, self.post_quantum).map_err(BindingError::toolchain)?;
 
     let mut restored_blocks: u64 = 0;
     let mut restored_transactions: u64 = 0;
@@ -591,7 +631,7 @@ impl Playground {
               continue;
             };
             let cmd = Command::from_json(cmd_text).map_err(|e| BindingError::toolchain(e.to_string()))?;
-            if let Ok(payload) = Payload::from_json(&cmd.cmd)
+            if let Ok(payload) = Payload::from_client_json(&cmd.cmd)
               && let Some(secs) = payload.meta.creation_time.to_i64()
             {
               let micros = secs.saturating_mul(1_000_000);
@@ -790,7 +830,7 @@ impl Playground {
       .as_ref()
       .is_none_or(|leases| !leases.base().deployed_from(&test_networks::sources(&files)))
     {
-      let base = test_networks::base(&files, now).map_err(BindingError::toolchain)?;
+      let base = test_networks::base(&files, now, self.post_quantum).map_err(BindingError::toolchain)?;
       match &mut self.tests {
         Some(leases) => leases.rebase(base),
         None => self.tests = Some(Leases::new(base)),
@@ -1238,7 +1278,7 @@ impl Playground {
 
   /// `/send` of a signed command; a block mined, and its result polled.
   fn submit_signed(&mut self, command: &Command) -> std::result::Result<CommandResult, String> {
-    let payload = Payload::from_json(&command.cmd).map_err(|e| e.to_string())?;
+    let payload = Payload::from_client_json(&command.cmd).map_err(|e| e.to_string())?;
     let chain = payload
       .meta
       .chain_id
@@ -1268,14 +1308,21 @@ impl Playground {
       .map_err(|e| e.to_string())?
       .ok_or("testnet06 has no faucet")?;
     let amount = Decimal::parse(amount).ok_or_else(|| format!("{amount} is not an amount"))?;
-    let keyset = Json::parse(&json!({ "keys": [public], "pred": "keys-all" }).to_string())
-      .and_then(|j| PactValue::from_json(&j))
-      .ok_or("not a public key")?;
+    // Without a key a k: or q: account is guarded by its own.
+    let keyset = if public.is_empty() {
+      None
+    } else {
+      Some(
+        Json::parse(&json!({ "keys": [public], "pred": "keys-all" }).to_string())
+          .and_then(|j| PactValue::from_json(&j))
+          .ok_or("not a public key")?,
+      )
+    };
     let devnet = self.network()?;
     let network = &mut devnet.network;
     let cx = Context::new(&network.version().name);
     let now = |network: &Network| u64::try_from(network.now() / 1_000).unwrap_or_default();
-    let mut flow = fund(&cx, chain, source, account, Some(keyset), amount, now(network)).map_err(|e| e.to_string())?;
+    let mut flow = fund(&cx, chain, source, account, keyset, amount, now(network)).map_err(|e| e.to_string())?;
     loop {
       let need = match flow.next(now(network)).map_err(|e| e.to_string())? {
         Step::Done(Outcome::Result(result)) => return Ok(*result),
@@ -1321,13 +1368,21 @@ impl Playground {
   /// when there is none) and kept while its chain graph stays the same.
   fn network(&mut self) -> std::result::Result<&mut Devnet, String> {
     let files = self.contents();
-    let graph = ProjectFiles::from_memory(&files)
-      .ok()
-      .and_then(|project| local_network(&project).ok().map(|(_, _, local)| local.chains.clone()));
-    if graph.is_none() && self.devnet.is_some() {
+    let local = ProjectFiles::from_memory(&files).ok().and_then(|project| {
+      local_network(&project)
+        .ok()
+        .map(|(_, _, local)| (local.chains.clone(), local.post_quantum))
+    });
+    if local.is_none()
+      && self
+        .devnet
+        .as_ref()
+        .is_some_and(|d| d.post_quantum == self.post_quantum)
+    {
       return self.devnet.as_mut().ok_or_else(|| "no network".to_owned());
     }
-    ensure(&mut self.devnet, &graph.unwrap_or_else(ChainGraph::petersen))
+    let (graph, post_quantum) = local.unwrap_or_else(|| (ChainGraph::petersen(), false));
+    ensure(&mut self.devnet, &graph, self.post_quantum || post_quantum)
   }
 
   /// The command `request` (as `pact -a` reads it) builds on the
@@ -1662,12 +1717,13 @@ fn signatures(asked: &Asked, answer: &Js) -> Vec<std::result::Result<Vec<UserSig
       wanted
         .iter()
         .map(|key| {
+          let key_signer = Signer::for_keyset_key(key, Vec::new());
           signed
             .sigs
             .iter()
-            .find(|(k, _)| k == key)
-            .and_then(|(_, s)| s.as_deref())
-            .map(UserSig::parse)
+            .find(|(k, _)| *k == key_signer.pub_key)
+            .and_then(|(_, s)| s.clone())
+            .map(|s| key_signer.user_sig(s))
             .ok_or_else(|| format!("the wallet did not sign for {key}"))
         })
         .collect()
@@ -1950,6 +2006,7 @@ impl check::Host for FileHost<'_> {
 /// An in-process network and the journal of what was deployed to it.
 pub(crate) struct Devnet {
   graph: String,
+  post_quantum: bool,
   pub(crate) network: Network,
   journal: Journal,
   /// Highest block height created by genesis + prelude installation (blocks
@@ -1993,12 +2050,24 @@ fn local_network(
 
 /// The network over `graph`: the one held when its graph is the same, a
 /// fresh development network otherwise.
-fn ensure<'d>(devnet: &'d mut Option<Devnet>, graph: &ChainGraph) -> std::result::Result<&'d mut Devnet, String> {
-  if devnet.as_ref().is_none_or(|d| d.graph != graph.name()) {
+fn ensure<'d>(
+  devnet: &'d mut Option<Devnet>,
+  graph: &ChainGraph,
+  post_quantum: bool,
+) -> std::result::Result<&'d mut Devnet, String> {
+  if devnet
+    .as_ref()
+    .is_none_or(|d| d.graph != graph.name() || d.post_quantum != post_quantum)
+  {
+    let version = ChainwebVersion {
+      name: "development".to_owned(),
+      ..ChainwebVersion::development_with(graph.clone())
+    };
     let network = Network::new(NetworkConfig {
-      version: ChainwebVersion {
-        name: "development".to_owned(),
-        ..ChainwebVersion::development_with(graph.clone())
+      version: if post_quantum {
+        version.with_chainweb33(ForkHeight::Genesis)
+      } else {
+        version
       },
       mining: Mining::Manual,
       block_time: kda_pact_network::BlockTime::Interval(100_000),
@@ -2009,6 +2078,7 @@ fn ensure<'d>(devnet: &'d mut Option<Devnet>, graph: &ChainGraph) -> std::result
     let base_height = network.chains().first().map_or(0, |c| c.head().header.height());
     *devnet = Some(Devnet {
       graph: graph.name().to_owned(),
+      post_quantum,
       network,
       journal: Journal::default(),
       base_height,
@@ -2021,8 +2091,9 @@ fn deploy(
   devnet: &mut Option<Devnet>,
   files: &BTreeMap<String, String>,
   network: &str,
+  post_quantum: bool,
 ) -> std::result::Result<String, String> {
-  let (devnet, project, name, keys) = prepare(devnet, files, network)?;
+  let (devnet, project, name, keys) = prepare(devnet, files, network, post_quantum)?;
   let plan = build_plan(&project, &name, &keys, None)?;
   let (report, records) = deploy_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys, &mut |_| {});
   devnet.journal.records.extend(records);
@@ -2157,8 +2228,9 @@ fn plan(
   devnet: &mut Option<Devnet>,
   files: &BTreeMap<String, String>,
   network: &str,
+  post_quantum: bool,
 ) -> std::result::Result<String, String> {
-  let (devnet, project, name, keys) = prepare(devnet, files, network)?;
+  let (devnet, project, name, keys) = prepare(devnet, files, network, post_quantum)?;
   let plan = build_plan(&project, &name, &keys, None)?;
   Ok(plan_in_process(&mut devnet.network, plan, devnet.journal.clone(), &keys).to_json())
 }
@@ -2169,6 +2241,7 @@ pub(crate) fn prepare<'d>(
   devnet: &'d mut Option<Devnet>,
   files: &BTreeMap<String, String>,
   network: &str,
+  post_quantum: bool,
 ) -> std::result::Result<(&'d mut Devnet, ProjectFiles, String, KeyRing), String> {
   let project = ProjectFiles::from_memory(files).map_err(|e| e.to_string())?;
   let (name, net, local) = match network {
@@ -2191,7 +2264,7 @@ pub(crate) fn prepare<'d>(
     },
   };
   let name = name.clone();
-  let devnet = ensure(devnet, &local.chains.clone())?;
+  let devnet = ensure(devnet, &local.chains.clone(), post_quantum || local.post_quantum)?;
   let manifest = &project.manifest;
   let project_name = manifest.project.as_ref().map_or("", |p| p.name.as_str());
   let mut keys = KeyRing::load(project_name, net, false, false, &|_| None, &|key, _| {
@@ -2274,7 +2347,13 @@ fn typed_signers(given: &Value, host: &TargetModules) -> std::result::Result<Vec
       }
       caps.push(json!({ "name": name, "args": values }));
     }
-    signers.push(json!({ "public": signer["public"], "caps": caps }));
+    // A key as a keyset holds it (`q` and hex) names an SLH-DSA signer.
+    let key = Signer::for_keyset_key(signer["public"].as_str().unwrap_or_default(), Vec::new());
+    let mut entry = json!({ "public": key.pub_key, "caps": caps });
+    if let Some(scheme) = key.scheme {
+      entry["scheme"] = json!(scheme.name());
+    }
+    signers.push(entry);
   }
   Ok(signers)
 }

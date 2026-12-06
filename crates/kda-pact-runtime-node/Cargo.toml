@@ -15,7 +15,7 @@ workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-kda-pact-bindings.workspace = true
+kda-pact-bindings = { workspace = true, features = ["slh-dsa-signing"] }
 kda-pact-num.workspace = true
 napi = { version = "3", default-features = false, features = ["napi6"] }
 napi-derive = "3"

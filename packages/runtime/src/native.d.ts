@@ -78,9 +78,10 @@ export interface GeneratedCall {
   readonly at?: ModRef | BoundModRef;
 }
 
+/** A signer: its public key in hex, or as a keyset holds it (`q` and hex names an SLH-DSA key, its parameter set the one its length is). */
 export interface SignerSpec {
   readonly publicKey: string;
-  readonly scheme?: "ED25519" | "WebAuthn";
+  readonly scheme?: SignatureScheme;
   readonly address?: string;
   readonly caps?: readonly CapabilitySpec[];
 }
@@ -156,7 +157,7 @@ export interface DecodedCapability {
 
 export interface DecodedSigner {
   readonly publicKey: string;
-  readonly scheme: "ED25519" | "WebAuthn";
+  readonly scheme: SignatureScheme;
   readonly address: string | null;
   readonly caps: readonly DecodedCapability[];
 }
@@ -189,9 +190,22 @@ export interface PactEvent {
   readonly params: readonly PactValue[];
 }
 
+/** A scheme a key signs with here: Ed25519, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets. */
+export type SigningScheme = "ED25519" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
+
+/** A command signer's scheme: a signing scheme, or WebAuthn. */
+export type SignatureScheme = SigningScheme | "WebAuthn";
+
+/** A secret key: hex, whose length tells its scheme (32 bytes Ed25519; 64, 96 or 128 SLH-DSA-SHA2-128s, -192s or -256s), or with its scheme named. */
+export type SecretKey = string | { readonly secretKey: string; readonly scheme?: SigningScheme };
+
+/** A key: its public key in hex as a signer names it, its secret in hex, its scheme, the key as a keyset holds it (`q` and hex for SLH-DSA) and its principal account (`k:` or `q:`). */
 export interface KeyPair {
   readonly publicKey: string;
   readonly secretKey: string;
+  readonly scheme: SigningScheme;
+  readonly keysetKey: string;
+  readonly account: string;
 }
 
 export interface LocalOptions {
@@ -231,13 +245,13 @@ export interface Continuation {
   readonly yield: Yield | null;
 }
 
-/** An account and the key that signs for it. */
+/** An account and the key that signs for it, as a keyset holds it (`q` and hex for SLH-DSA). */
 export interface AccountRef {
   readonly account: string;
   readonly publicKey: string;
 }
 
-/** An account operation. Amounts are Pact decimals; a guard defaults to a k: account's own key; a payer or source defaults to what the network offers (its operator on development, the faucet on testnet06, the cross-chain gas station on mainnet01 and testnet06). */
+/** An account operation. Amounts are Pact decimals; a guard defaults to a k: or q: account's own key; a payer or source defaults to what the network offers (its operator on development, the faucet on testnet06, the cross-chain gas station on mainnet01 and testnet06). */
 export type AccountSpec = { readonly kind: "details"; readonly account: string; readonly chains: readonly string[]; readonly nowMs?: number } | { readonly kind: "create"; readonly account: string; readonly chain: string; readonly guard?: Guard; readonly payer?: AccountRef; readonly nowMs?: number } | { readonly kind: "transfer"; readonly from: string; readonly publicKey: string; readonly to: string; readonly toGuard?: Guard; readonly amount: string; readonly chain: string; readonly toChain?: string; readonly payer?: AccountRef; readonly nowMs?: number } | { readonly kind: "resume"; readonly state: CrossChainState; readonly payer?: AccountRef; readonly nowMs?: number } | { readonly kind: "fund"; readonly account: string; readonly chain: string; readonly amount: string; readonly guard?: Guard; readonly from?: AccountRef; readonly nowMs?: number };
 
 /** What the driver does next: a call step, a signature for the host's signer, or the outcome. */
@@ -288,8 +302,13 @@ export declare function buildCommand(spec: TransactionSpec, nowMs: number): Unsi
 /** Places each signature once it verifies against its signer. */
 export declare function addSignatures(command: UnsignedCommand, sigs: readonly SignatureEntry[]): UnsignedCommand;
 
-/** Signs with a hex Ed25519 secret for every signer of its key. */
-export declare function signWithKey(command: UnsignedCommand, secret: string): UnsignedCommand;
+/**
+ * Signs with a key for every signer of its public key, each
+ * signature checked against its signer: a hex secret, whose length
+ * tells its scheme, or `{secretKey, scheme}`. `@pact-toolbox/wasm`
+ * verifies SLH-DSA signatures but refuses to make them.
+ */
+export declare function signWithKey(command: UnsignedCommand, key: SecretKey): UnsignedCommand;
 
 /** Every signer has signed. */
 export declare function isSigned(command: UnsignedCommand): boolean;
@@ -340,11 +359,17 @@ export declare function moduleRef(descriptor: string): ModRef | BoundModRef;
  */
 export declare function resolveRef(reference: ModRef | BoundModRef, bindings: Readonly<Record<string, string>>): ModRef;
 
-/** A fresh Ed25519 keypair in hex. */
-export declare function keygen(): KeyPair;
+/** A fresh key pair of `scheme`, Ed25519 unless given. */
+export declare function keygen(scheme: SigningScheme | undefined): KeyPair;
 
-/** The public key of a hex Ed25519 secret. */
-export declare function publicKey(secret: string): string;
+/** The public key in hex of a secret key. */
+export declare function publicKey(secret: SecretKey): string;
+
+/**
+ * A secret key's pair: its public key, scheme, keyset key and
+ * account.
+ */
+export declare function keyPair(secret: SecretKey): KeyPair;
 
 /** Pact's hash of a text: unpadded base64url Blake2b-256. */
 export declare function hash(text: string): string;

@@ -50,9 +50,9 @@ pub(crate) fn sources(files: &BTreeMap<String, String>) -> String {
 /// Deploys the files' project to a fresh network of its first local
 /// network, with that network's development keys, its clock caught up to
 /// the wall clock `now_micros`.
-pub(crate) fn base(files: &BTreeMap<String, String>, now_micros: i64) -> Result<TestBase, String> {
+pub(crate) fn base(files: &BTreeMap<String, String>, now_micros: i64, post_quantum: bool) -> Result<TestBase, String> {
   let mut fresh = None;
-  let (devnet, project, name, keys) = super::playground::prepare(&mut fresh, files, "")?;
+  let (devnet, project, name, keys) = super::playground::prepare(&mut fresh, files, "", post_quantum)?;
   super::serve::catch_up(&mut devnet.network, now_micros).map_err(|e| e.to_string())?;
   let plan = super::playground::build_plan(&project, &name, &keys, None)?;
   let (report, _) = deploy_in_process(&mut devnet.network, plan, Journal::default(), &keys, &mut |_| {});
@@ -79,11 +79,18 @@ pub(crate) fn base(files: &BTreeMap<String, String>, now_micros: i64) -> Result<
   }
   let mut accounts: Vec<Value> = ACCOUNTS
     .iter()
-    .map(|a| json!({ "name": a.name, "account": a.name, "public": a.public_key, "secret": a.secret_key }))
+    .map(|a| json!({ "name": a.name, "account": a.name, "public": a.public_key, "secret": a.secret_key, "scheme": "ED25519", "keysetKey": a.public_key }))
     .collect();
   for dev in dev_accounts(project_name, net) {
     if !ACCOUNTS.iter().any(|a| a.name == dev.name) {
-      accounts.push(json!({ "name": dev.name, "account": dev.account, "public": dev.public, "secret": dev.secret }));
+      accounts.push(json!({
+        "name": dev.name,
+        "account": dev.account,
+        "keysetKey": dev.keyset_key(),
+        "public": dev.public,
+        "secret": dev.secret,
+        "scheme": dev.scheme.name(),
+      }));
     }
   }
   let chains: Vec<u32> = devnet.network.chains().iter().map(|c| c.id().0).collect();

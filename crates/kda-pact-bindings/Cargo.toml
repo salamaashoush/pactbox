@@ -13,11 +13,17 @@ workspace = true
 
 [features]
 default = []
+# SLH-DSA signing and key generation. Verification is always here; making
+# signatures is for the packages that sign (`@pact-toolbox/node`, the
+# toolchain and the development wallet), so `@pact-toolbox/wasm` stays
+# within its size budget.
+slh-dsa-signing = ["kda-pact-api/slh-dsa-signing"]
 # The toolchain surface (`@pact-toolbox/toolchain` and
 # `@pact-toolbox/toolchain-wasm`): REPL, type checker, formatter, LSP,
 # codegen, in-process network, deploy engine, and development wallet.
 # Off by default so the runtime pair never depends on any toolchain crate.
 toolchain = [
+  "slh-dsa-signing",
   "dep:kda-pact-codegen",
   "dep:kda-pact-fmt",
   "dep:kda-pact-ir",
@@ -52,5 +58,6 @@ serde_json = { version = "1", optional = true }
 zeroize = "1"
 
 [dev-dependencies]
+kda-pact-api = { workspace = true, features = ["slh-dsa-signing"] }
 kda-pact-crypto = { workspace = true, features = ["webauthn-p384-p521"] }
 kda-pact-num.workspace = true

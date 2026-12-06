@@ -66,6 +66,57 @@ describe("vectors shared with kda-pact-api", () => {
   });
 });
 
+describe("SLH-DSA keys", () => {
+  const pq = vectors.slhDsa;
+  const publicKey = pq.keysetKey.slice(1);
+  const local = rt.network("development", { url: "http://x" });
+  const command = { cmd: pq.cmd, hash: rt.hash(pq.cmd), sigs: [{ pubKey: publicKey, sig: null }] };
+
+  test("a signature kda-pact-api made verifies, and a forged one names its key", () => {
+    const signed = rt.addSignatures(command, [{ pubKey: publicKey, sig: pq.sig }]);
+    assert.equal(rt.isSigned(signed), true);
+    assert.equal(rt.decodePayload(pq.cmd).signers[0].scheme, "SLH-DSA-SHA2-128s");
+    const forged = `${pq.sig.slice(0, -2)}${pq.sig.endsWith("AA") ? "BA" : "AA"}`;
+    assert.throws(
+      () => rt.addSignatures(command, [{ pubKey: publicKey, sig: forged }]),
+      (e) => e instanceof rt.SignatureError && e.publicKey === publicKey,
+    );
+  });
+
+  test("a q key builds an SLH-DSA signer", () => {
+    const tx = rt.exec("(+ 1 2)").signer(pq.keysetKey).meta({ chainId: "0" }).build(local);
+    const [signer] = rt.decodePayload(tx.cmd).signers;
+    assert.equal(signer.scheme, "SLH-DSA-SHA2-128s");
+    assert.equal(signer.publicKey, publicKey);
+  });
+
+  if (dir.endsWith("wasm")) {
+    test("@pact-toolbox/wasm verifies SLH-DSA but refuses SLH-DSA keys", () => {
+      const refused = (e) => e instanceof rt.SignatureError && /does not make them/.test(e.message);
+      assert.throws(() => rt.signWithKey(command, pq.secret), refused);
+      assert.throws(() => rt.keyPair({ secretKey: pq.secret, scheme: "SLH-DSA-SHA2-128s" }), refused);
+      assert.throws(() => rt.keygen("SLH-DSA-SHA2-128s"), refused);
+    });
+  } else {
+    test("a key's pair and its q: account come from its secret", () => {
+      const pair = rt.keyPair(pq.secret);
+      assert.equal(pair.scheme, "SLH-DSA-SHA2-128s");
+      assert.equal(pair.keysetKey, pq.keysetKey);
+      assert.equal(pair.account, `q:${publicKey}`);
+      assert.equal(rt.publicKey({ secretKey: pq.secret, scheme: "SLH-DSA-SHA2-128s" }), publicKey);
+      assert.throws(() => rt.keyPair({ secretKey: pq.secret, scheme: "SLH-DSA-SHA2-192s" }), rt.ValueError);
+    });
+
+    test("signs with SLH-DSA as kda-pact-api does, and refuses a key of the wrong scheme for its signer", () => {
+      assert.deepEqual(rt.signWithKey(command, pq.secret).sigs, [{ pubKey: publicKey, sig: pq.sig }]);
+      const fresh = rt.keygen("SLH-DSA-SHA2-128s");
+      assert.equal(fresh.account, `q:${fresh.publicKey}`);
+      const asEd25519 = rt.exec("(+ 1 2)").signer({ publicKey: fresh.publicKey, scheme: "ED25519" }).meta({ chainId: "0" }).build(local);
+      assert.throws(() => rt.signWithKey(asEd25519, fresh.secretKey), rt.SignatureError);
+    });
+  }
+});
+
 describe("signatures the runtime does not verify", () => {
   test("WebAuthn on P-384 is refused, naming the curve", () => {
     const { publicKey, cmd, sig } = vectors.p384;

@@ -54,7 +54,7 @@ pub(crate) fn send(network: &mut Network, chain: u32, body: &str) -> Result<Vec<
   let created = batch
     .cmds
     .iter()
-    .filter_map(|c| Payload::from_json(&c.cmd).ok())
+    .filter_map(|c| Payload::from_client_json(&c.cmd).ok())
     .filter_map(|p| p.meta.creation_time.to_i64())
     .map(|secs| secs.saturating_mul(1_000_000))
     .max();

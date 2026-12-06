@@ -1,24 +1,37 @@
 // The native module of @pact-toolbox/dev-wallet.
 // Generated from kda-pact-bindings; regenerate rather than edit.
 
-/** A keystore record's clear fields, read without its passphrase. */
+/** A scheme a key signs with here: Ed25519, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets. */
+export type SigningScheme = "ED25519" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
+
+/** A command signer's scheme: a signing scheme, or WebAuthn. */
+export type SignatureScheme = SigningScheme | "WebAuthn";
+
+/** A keystore record's clear fields, read without its passphrase, its key as a keyset holds it and its account. */
 export interface KeyRecordInfo {
   readonly name: string;
   readonly public: string;
+  readonly scheme: SigningScheme;
+  readonly keysetKey: string;
+  readonly account: string;
 }
 
-/** A published development account for a local network. */
+/** A published development account for a local network; its secret's length tells its scheme where none is named. */
 export interface DevAccount {
   readonly name: string;
   readonly account: string;
   readonly public: string;
   readonly secret: string;
+  readonly scheme?: SigningScheme;
 }
 
-/** A key currently held open in the development wallet. */
+/** A key currently held open in the development wallet: its public key in hex, scheme, key as a keyset holds it and principal account. */
 export interface HeldKey {
   readonly name: string;
   readonly public: string;
+  readonly scheme: SigningScheme;
+  readonly keysetKey: string;
+  readonly account: string;
   readonly dev: boolean;
 }
 
@@ -39,14 +52,17 @@ export interface Review {
   readonly creationTime: string;
   readonly ttl: string;
   readonly hash: string;
-  readonly signers: readonly { readonly public: string; readonly held: string | null; readonly caps: readonly { readonly name: string; readonly args: readonly string[] }[]; readonly unrestricted: boolean }[];
+  readonly signers: readonly { readonly public: string; readonly scheme: SignatureScheme; readonly held: string | null; readonly caps: readonly { readonly name: string; readonly args: readonly string[] }[]; readonly unrestricted: boolean }[];
   readonly verdict: "silent" | "ask" | { readonly refused: string };
 }
 
-/** Seals a key (`secret` hex, or empty for a new random key) in the keystore record format. */
-export declare function sealKey(name: string, secret: string, passphrase: string): string;
+/**
+ * Seals a key (`secret` hex, whose length tells its scheme, or empty for a new random key
+ * of `scheme`, Ed25519 unless given) in the keystore record format.
+ */
+export declare function sealKey(name: string, secret: string, passphrase: string, scheme: SigningScheme | undefined): string;
 
-/** Reads a keystore record's name and public key without its passphrase. */
+/** Reads a keystore record's name, public key and scheme without its passphrase. */
 export declare function keyRecord(record: string): KeyRecordInfo;
 
 /**

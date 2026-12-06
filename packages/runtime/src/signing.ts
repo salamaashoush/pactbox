@@ -4,6 +4,8 @@ import { guarded } from "./errors.js";
 import type {
   DecodedPayload,
   KeyPair,
+  SecretKey,
+  SigningScheme,
   QuicksignDialect,
   QuicksignOutcome,
   QuicksignRequest,
@@ -17,9 +19,13 @@ export function addSignatures<R>(command: Command<R>, sigs: readonly SignatureEn
   return carrySource(command, guarded(() => native.addSignatures(command, sigs)));
 }
 
-/** Signs with a hex Ed25519 secret for every signer of its key: for scripts, tests and the keypair signer. */
-export function signWithKey<R>(command: Command<R>, secret: string): Command<R> {
-  return carrySource(command, guarded(() => native.signWithKey(command, secret)));
+/**
+ * Signs with a key for every signer of its public key, each signature checked against its signer: for scripts, tests
+ * and the keypair signer. The key is its hex secret, whose length tells the scheme, or `{ secretKey, scheme }`.
+ * `@pact-toolbox/wasm` verifies SLH-DSA signatures but refuses to make them.
+ */
+export function signWithKey<R>(command: Command<R>, key: SecretKey): Command<R> {
+  return carrySource(command, guarded(() => native.signWithKey(command, key)));
 }
 
 /** Every signer has signed. */
@@ -58,12 +64,19 @@ export function decodePayload(cmd: string): DecodedPayload {
   return guarded(() => native.decodePayload(cmd));
 }
 
-export function keygen(): KeyPair {
-  return guarded(() => native.keygen());
+/** A fresh key of `scheme`, Ed25519 unless given. */
+export function keygen(scheme?: SigningScheme): KeyPair {
+  return guarded(() => native.keygen(scheme));
 }
 
-export function publicKey(secret: string): string {
+/** The public key in hex of a secret key. */
+export function publicKey(secret: SecretKey): string {
   return guarded(() => native.publicKey(secret));
+}
+
+/** A secret key's pair: its public key, scheme, key as a keyset holds it, and `k:` or `q:` account. */
+export function keyPair(secret: SecretKey): KeyPair {
+  return guarded(() => native.keyPair(secret));
 }
 
 /** Pact's hash of a text: unpadded base64url Blake2b-256. */

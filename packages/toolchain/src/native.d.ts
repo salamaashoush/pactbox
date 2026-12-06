@@ -13,6 +13,21 @@ export interface UnsignedCommand {
   readonly sigs: readonly SignatureEntry[];
 }
 
+/** A scheme a key signs with here: Ed25519, or SLH-DSA (post-quantum, on a network that allows it) at one of its parameter sets. */
+export type SigningScheme = "ED25519" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
+
+/** A command signer's scheme: a signing scheme, or WebAuthn. */
+export type SignatureScheme = SigningScheme | "WebAuthn";
+
+/** A key: its public key in hex as a signer names it, its secret in hex, its scheme, the key as a keyset holds it (`q` and hex for SLH-DSA) and its principal account (`k:` or `q:`). */
+export interface KeyPair {
+  readonly publicKey: string;
+  readonly secretKey: string;
+  readonly scheme: SigningScheme;
+  readonly keysetKey: string;
+  readonly account: string;
+}
+
 /** A wallet's answer to a deploy's `sign`: the commands it signed, in the order asked, or why it did not. */
 export type SignAnswer = { readonly ok: true; readonly commands: readonly UnsignedCommand[] } | { readonly ok: false; readonly error: string };
 
@@ -78,11 +93,6 @@ export interface TestUnit {
   readonly path: string | null;
   readonly kind: string;
   readonly span: SourceSpan;
-}
-
-export interface KeyPair {
-  readonly publicKey: string;
-  readonly secretKey: string;
 }
 
 export interface ScaffoldFile {
@@ -342,8 +352,8 @@ export declare function builtinDoc(name: string): string | null;
 /** Every native documentation page as `[name, category]` pairs. */
 export declare function builtinPages(): readonly (readonly [string, string])[];
 
-/** A fresh Ed25519 keypair in hex. */
-export declare function keygen(): KeyPair;
+/** A fresh key pair of `scheme`, Ed25519 unless given. */
+export declare function keygen(scheme: SigningScheme | undefined): KeyPair;
 
 /** The message of the panic that aborted the last wasm call, once. */
 export declare function takePanic(): string | null;
@@ -365,6 +375,8 @@ export declare class Playground {
   deployAnswer(answer: SignAnswer): DeployHalt;
   deploySetup(): DeploySetup;
   setSignerKeys(keys: Readonly<Record<string, string>>): void;
+  setPostQuantum(on: boolean): void;
+  postQuantum(): boolean;
   remoteDeployBegin(request: RemoteDeployRequest): RemoteDeployHalt;
   remoteDeployAnswer(answer: RemoteDeployAnswer, nowMs: number): RemoteDeployHalt;
   surfaceFromSource(name: string, hash: string, code: string, deps: Readonly<Record<string, string>> | null): Surface;

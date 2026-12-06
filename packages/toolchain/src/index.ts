@@ -28,6 +28,7 @@ import type {
   ScaffoldOptions,
   Shown,
   SignAnswer,
+  SigningScheme,
   SubmitAnswer,
   Surface,
   TableRows,
@@ -61,6 +62,8 @@ export type {
   Diagnostic,
   Formatted,
   KeyPair,
+  SignatureScheme,
+  SigningScheme,
   ModuleDescription,
   ModuleList,
   OutlineModule,
@@ -138,6 +141,19 @@ export class Playground {
 
   deploySetup(): DeploySetup {
     return guarded(() => this.#inner.deploySetup());
+  }
+
+  /**
+   * Turns Chainweb's post-quantum fork (SLH-DSA keys and signatures, `q:` accounts) on or off for the in-process
+   * network from its genesis; a change starts the network and its test leases afresh.
+   */
+  setPostQuantum(on: boolean): void {
+    guarded(() => this.#inner.setPostQuantum(on));
+  }
+
+  /** Whether the in-process network has the post-quantum fork, by `setPostQuantum` or the files' `pact.toml`. */
+  postQuantum(): boolean {
+    return guarded(() => this.#inner.postQuantum());
   }
 
   setSignerKeys(keys: Readonly<Record<string, string>>): void {
@@ -346,8 +362,9 @@ export function builtinPages(): readonly (readonly [string, string])[] {
   return guarded(() => native.builtinPages());
 }
 
-export function keygen(): KeyPair {
-  return guarded(() => native.keygen());
+/** A fresh key of `scheme`, Ed25519 unless given. */
+export function keygen(scheme?: SigningScheme): KeyPair {
+  return guarded(() => native.keygen(scheme));
 }
 
 export function takePanic(): string | null {
@@ -362,8 +379,12 @@ export function version(): string {
 export interface HostAccount {
   readonly name: string;
   readonly account: string;
+  /** The public key in hex, as a command's signer names it. */
   readonly public: string;
   readonly secret: string;
+  readonly scheme: SigningScheme;
+  /** The key as a keyset holds it: hex for Ed25519, `q` and hex for SLH-DSA. */
+  readonly keysetKey: string;
 }
 
 /** What a test host's networks let a test do besides sending commands. */

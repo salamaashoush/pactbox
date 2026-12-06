@@ -290,8 +290,8 @@ pub fn builtin_pages() -> Js {
 /// # Errors
 ///
 /// No randomness from the host.
-pub fn keygen() -> Result<Js> {
-  crate::runtime::keygen()
+pub fn keygen(scheme: &Js) -> Result<Js> {
+  crate::runtime::keygen(scheme)
 }
 
 /// Every member of the toolchain surface, for an adapter macro `$m` to
@@ -322,8 +322,8 @@ macro_rules! for_each_toolchain {
         builtin_doc "builtinDoc" (name "string") -> "string | null";
         /// Every native documentation page as `[name, category]` pairs.
         builtin_pages "builtinPages" () -> "readonly (readonly [string, string])[]";
-        /// A fresh Ed25519 keypair in hex.
-        keygen "keygen" () -> "KeyPair";
+        /// A fresh key pair of `scheme`, Ed25519 unless given.
+        keygen "keygen" (scheme "SigningScheme | undefined") -> "KeyPair";
         /// The message of the panic that aborted the last wasm call, once.
         take_panic "takePanic" () -> "string | null";
         /// The toolchain version.
@@ -342,6 +342,8 @@ macro_rules! for_each_toolchain {
             deploy_answer "deployAnswer" (answer "SignAnswer") -> "DeployHalt";
             deploy_setup "deploySetup" () -> "DeploySetup";
             set_signer_keys "setSignerKeys" (keys "Readonly<Record<string, string>>") -> "void";
+            set_post_quantum "setPostQuantum" (on "boolean") -> "void";
+            post_quantum "postQuantum" () -> "boolean";
             remote_deploy_begin "remoteDeployBegin" (request "RemoteDeployRequest") -> "RemoteDeployHalt";
             remote_deploy_answer "remoteDeployAnswer" (answer "RemoteDeployAnswer", now_ms "number") -> "RemoteDeployHalt";
             #[stateless] surface_from_source "surfaceFromSource" (name "string", hash "string", code "string", deps "Readonly<Record<string, string>> | null") -> "Surface";
@@ -393,6 +395,9 @@ macro_rules! for_each_toolchain {
 pub const SHAPES: &[Shape] = &[
   crate::runtime::SIGNATURE_ENTRY,
   crate::runtime::UNSIGNED_COMMAND,
+  crate::runtime::SIGNING_SCHEME,
+  crate::runtime::SIGNATURE_SCHEME,
+  crate::runtime::KEY_PAIR,
   Alias {
     name: "SignAnswer",
     doc: "A wallet's answer to a deploy's `sign`: the commands it signed, in the order asked, or why it did not.",
@@ -490,11 +495,6 @@ pub const SHAPES: &[Shape] = &[
       ("kind", "string", false),
       ("span", "SourceSpan", false),
     ],
-  },
-  Interface {
-    name: "KeyPair",
-    doc: "",
-    fields: &[("publicKey", "string", false), ("secretKey", "string", false)],
   },
   Interface {
     name: "ScaffoldFile",

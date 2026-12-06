@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 js-sys = "0.3"
-kda-pact-bindings.workspace = true
+kda-pact-bindings = { workspace = true, features = ["slh-dsa-signing"] }
 kda-pact-num.workspace = true
 wasm-bindgen = "0.2"
 

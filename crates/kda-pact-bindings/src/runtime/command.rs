@@ -8,11 +8,11 @@ use std::sync::Arc;
 use kda_chainweb_sync::PollSchedule;
 use kda_chainweb_version::service_api;
 use kda_pact_api::{
-  Command, ContMsg, Described, DescribedNamespace, ExecMsg, KeyFile, ModuleDescriptor, PactRpc, Payload, PublicMeta,
-  QuicksignDialect, QuicksignError, QuicksignOutcome, Scheme, SigCapability, SigData, Signer, UserSig, Verifier,
-  fresh_nonce,
+  Command, ContMsg, Described, DescribedNamespace, ExecMsg, ModuleDescriptor, PactRpc, Payload, PublicMeta,
+  QuicksignDialect, QuicksignError, QuicksignOutcome, Scheme, SigCapability, SigData, SigSchemes, Signer, UserSig,
+  Verifier, fresh_nonce,
 };
-use kda_pact_crypto::{PactHash, decode_base16, ed25519_public_key, encode_base16, generate_ed25519_keypair};
+use kda_pact_crypto::PactHash;
 use kda_pact_num::Integer;
 use kda_pact_value::json::Json;
 use kda_pact_value::{DefPactId, Field, ModuleName, Object, PactValue, QualifiedName, Text, Type};
@@ -240,22 +240,23 @@ fn at(value: &Js, bindings: &BTreeMap<String, String>) -> Result<Option<ModuleNa
 }
 
 fn signer(value: &Js, bindings: &BTreeMap<String, String>, path: &str) -> Result<Signer> {
-  let scheme = match value.optional_text("scheme", path)? {
-    None => None,
-    Some("ED25519") => Some(Scheme::Ed25519),
-    Some("WebAuthn") => Some(Scheme::WebAuthn),
-    Some(other) => {
-      return Err(BindingError::value(format!(
-        "{path}.scheme: {other:?} is not ED25519 or WebAuthn"
-      )));
+  let key = value.get("publicKey").text(&format!("{path}.publicKey"))?;
+  let clist = capabilities(value.get("caps"), bindings, &format!("{path}.caps"))?;
+  let mut signer = match value.optional_text("scheme", path)? {
+    None => Signer::for_keyset_key(key, clist),
+    Some(name) => {
+      let scheme = Scheme::from_name(name, SigSchemes::PostQuantum).ok_or_else(|| {
+        BindingError::value(format!(
+          "{path}.scheme: {name:?} is not ED25519, WebAuthn or an SLH-DSA parameter set"
+        ))
+      })?;
+      let mut signer = Signer::for_keyset_key(key, clist);
+      signer.scheme = Some(scheme);
+      signer
     },
   };
-  Ok(Signer {
-    scheme,
-    pub_key: value.get("publicKey").text(&format!("{path}.publicKey"))?.to_owned(),
-    address: value.optional_text("address", path)?.map(str::to_owned),
-    clist: capabilities(value.get("caps"), bindings, &format!("{path}.caps"))?,
-  })
+  signer.address = value.optional_text("address", path)?.map(str::to_owned);
+  Ok(signer)
 }
 
 /// Capabilities, each `{name, args}` with a qualified name and untyped
@@ -331,21 +332,30 @@ pub(crate) fn command_js(data: &SigData) -> Js {
 }
 
 /// The command `data` describes, each signer that has not signed given a
-/// placeholder of an Ed25519 signature's size: `/local` charges gas for
+/// placeholder of its scheme's signature's size: `/local` charges gas for
 /// the signatures' bytes, so a preflight that checks none estimates the
 /// signed command's gas this way.
 pub(crate) fn estimating_command(data: &SigData) -> Command {
+  let cmd = data.cmd.clone().unwrap_or_default();
+  let signers = Payload::from_client_json(&cmd).map(|p| p.signers).unwrap_or_default();
   Command {
-    cmd: data.cmd.clone().unwrap_or_default(),
     hash: data.hash,
     sigs: data
       .sigs
       .iter()
-      .map(|(_, s)| {
-        s.as_deref()
-          .map_or_else(|| UserSig::Ed25519("0".repeat(128)), UserSig::parse)
+      .enumerate()
+      .map(|(i, (_, s))| {
+        s.as_deref().map_or_else(
+          || {
+            signers
+              .get(i)
+              .map_or_else(|| UserSig::Ed25519("0".repeat(128)), Signer::placeholder_sig)
+          },
+          UserSig::parse,
+        )
       })
       .collect(),
+    cmd,
   }
 }
 
@@ -385,26 +395,6 @@ fn add(data: &mut SigData, sigs: &Js, path: &str) -> Result<()> {
 pub fn add_signatures(command: &Js, sigs: &Js) -> Result<Js> {
   let mut data = read_command(command, "command")?;
   add(&mut data, sigs, "sigs")?;
-  Ok(command_js(&data))
-}
-
-/// # Errors
-///
-/// A secret that is not 32 bytes of hex, or whose key signs for no signer of the command.
-pub fn sign_with_key(command: &Js, secret: &Js) -> Result<Js> {
-  let secret = secret_key(secret.text("secret")?)?;
-  let key = KeyFile {
-    public: ed25519_public_key(&secret),
-    secret,
-  };
-  let mut data = read_command(command, "command")?;
-  if !data.sigs.iter().any(|(k, _)| *k == key.public_hex()) {
-    return Err(BindingError::new(
-      ErrorTag::SignatureError,
-      format!("{} is not a signer of this command", key.public_hex()),
-    ));
-  }
-  data.add_sig(&key);
   Ok(command_js(&data))
 }
 
@@ -536,7 +526,7 @@ pub fn combine_sigs(yamls: &Js) -> Result<Js> {
 ///
 /// Text that is not a payload.
 pub fn decode_payload(cmd: &Js) -> Result<Js> {
-  let payload = Payload::from_json(cmd.text("cmd")?).map_err(|e| BindingError::value(e.to_string()))?;
+  let payload = Payload::from_client_json(cmd.text("cmd")?).map_err(|e| BindingError::value(e.to_string()))?;
   let caps = |clist: &[SigCapability]| {
     Js::Array(
       clist
@@ -744,26 +734,6 @@ fn parse_descriptor(descriptor: &Js) -> Result<ModuleDescriptor> {
 
 /// # Errors
 ///
-/// No randomness from the host.
-pub fn keygen() -> Result<Js> {
-  let pair = generate_ed25519_keypair().map_err(|e| BindingError::value(e.to_string()))?;
-  Ok(Js::object([
-    ("publicKey", Js::String(encode_base16(&pair.public))),
-    ("secretKey", Js::String(encode_base16(&pair.secret))),
-  ]))
-}
-
-/// # Errors
-///
-/// A secret that is not 32 bytes of hex.
-pub fn public_key(secret: &Js) -> Result<Js> {
-  Ok(Js::String(encode_base16(&ed25519_public_key(&secret_key(
-    secret.text("secret")?,
-  )?))))
-}
-
-/// # Errors
-///
 /// Text that is not a Pact decimal.
 pub fn pact_decimal(text: &Js) -> Result<Js> {
   let text = text.text("decimal")?;
@@ -783,13 +753,6 @@ pub fn pact_time(text: &Js) -> Result<Js> {
 /// An argument that is not a string.
 pub fn hash(text: &Js) -> Result<Js> {
   Ok(Js::String(PactHash::of(text.text("text")?.as_bytes()).to_text()))
-}
-
-fn secret_key(secret: &str) -> Result<[u8; 32]> {
-  decode_base16(secret.trim().as_bytes())
-    .ok()
-    .and_then(|b| <[u8; 32]>::try_from(b).ok())
-    .ok_or_else(|| BindingError::value("a secret key is 64 hex digits"))
 }
 
 /// # Errors
@@ -822,7 +785,10 @@ pub fn service_url(network_id: &Js) -> Result<Js> {
 
 #[cfg(test)]
 mod tests {
+  use kda_pact_crypto::{ed25519_public_key, encode_base16};
+
   use super::*;
+  use crate::runtime::keys::sign_with_key;
 
   fn spec(code: &str) -> Js {
     Js::object([
