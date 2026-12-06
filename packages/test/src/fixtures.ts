@@ -8,6 +8,7 @@ import {
   type HostAccount,
   type HostHandle,
   type Lease,
+  type SigningScheme,
   advanceTime,
   leaseWorker,
   mineBlocks,
@@ -75,8 +76,17 @@ export interface TestRuntime {
       readonly sign?: <C extends UnsignedCommandLike>(command: C) => C;
     },
   ): AccountsToolkitLike;
-  signWithKey<C extends UnsignedCommandLike>(command: C, secretKey: string): C;
-  keygen(): { readonly publicKey: string; readonly secretKey: string };
+  signWithKey<C extends UnsignedCommandLike>(
+    command: C,
+    key: string | { readonly secretKey: string; readonly scheme?: SigningScheme },
+  ): C;
+  keygen(scheme?: SigningScheme): {
+    readonly publicKey: string;
+    readonly secretKey: string;
+    readonly scheme: SigningScheme;
+    readonly keysetKey: string;
+    readonly account: string;
+  };
 }
 
 let cachedRuntime: Promise<TestRuntime> | undefined;
@@ -95,18 +105,29 @@ export function resolveTestRuntime(runtime?: TestRuntime): Promise<TestRuntime> 
   return cachedRuntime;
 }
 
-/** A funded test account with its keys and a `sign` helper. */
+/**
+ * A funded test account with its keys and a `sign` helper. `keysetKey` is the key as a keyset and
+ * `Transaction#signer` take it, which names an SLH-DSA key's scheme; `publicKey` is the hex a command's signer
+ * names.
+ */
 export interface TestAccount {
   readonly name: string;
   readonly account: string;
   readonly publicKey: string;
   readonly secretKey: string;
+  readonly scheme: SigningScheme;
+  readonly keysetKey: string;
   sign<C extends UnsignedCommandLike>(command: C): C;
 }
 
 export interface CreateAccountOptions {
   readonly chain?: string;
   readonly fund?: string;
+  /**
+   * The new key's scheme: Ed25519 unless given. An SLH-DSA key makes a `q:` account, which only a network with
+   * the post-quantum fork (`post-quantum = true` in `pact.toml`) takes.
+   */
+  readonly scheme?: SigningScheme;
 }
 
 export type TestAccounts = Readonly<Record<string, TestAccount>> & {
@@ -197,8 +218,10 @@ function makeAccount(entry: HostAccount, runtime: TestRuntime): TestAccount {
     account: entry.account,
     publicKey: entry.public,
     secretKey: entry.secret,
+    scheme: entry.scheme,
+    keysetKey: entry.keysetKey,
     sign<C extends UnsignedCommandLike>(command: C): C {
-      return runtime.signWithKey(command, entry.secret);
+      return runtime.signWithKey(command, { secretKey: entry.secret, scheme: entry.scheme });
     },
   };
 }
@@ -243,7 +266,7 @@ export async function createWorkerSession(
 
   // The runtime holds no key: the lease's accounts, the network's operator
   // among them, sign for the funding the toolkit does.
-  const held = new Map(lease.accounts.map((a) => [a.public, a.secret]));
+  const held = new Map(lease.accounts.map((a) => [a.public, { secretKey: a.secret, scheme: a.scheme }]));
   const sign = <C extends UnsignedCommandLike>(command: C): C => {
     const signers = new Set((JSON.parse(command.cmd) as { signers: { pubKey: string }[] }).signers.map((s) => s.pubKey));
     let signed = command;
@@ -256,11 +279,11 @@ export async function createWorkerSession(
   const accountsToolkit = runtime.accounts(net, { fetch: fetchFn, clock, sign });
   const accountsObj = Object.assign(acctMap, {
     async create(name: string, opts: CreateAccountOptions = {}): Promise<TestAccount> {
-      const pair = runtime.keygen();
-      const account = `k:${pair.publicKey}`;
+      const pair = runtime.keygen(opts.scheme);
+      const account = pair.account;
       const chain = opts.chain ?? String(lease.chains[0] ?? 0);
       const amount = opts.fund ?? "100.0";
-      const guard = { keys: [pair.publicKey], pred: "keys-all" };
+      const guard = { keys: [pair.keysetKey], pred: "keys-all" };
       const isZero = Number(amount) === 0;
       const res =
         isZero && typeof accountsToolkit.create === "function"
@@ -275,8 +298,10 @@ export async function createWorkerSession(
         account,
         publicKey: pair.publicKey,
         secretKey: pair.secretKey,
+        scheme: pair.scheme,
+        keysetKey: pair.keysetKey,
         sign<C extends UnsignedCommandLike>(command: C): C {
-          return runtime.signWithKey(command, pair.secretKey);
+          return runtime.signWithKey(command, { secretKey: pair.secretKey, scheme: pair.scheme });
         },
       };
     },

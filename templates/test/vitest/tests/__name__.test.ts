@@ -15,14 +15,15 @@ interface Chain {
 
 interface Signer {
   readonly account: string;
-  readonly publicKey: string;
+  /** The key as a keyset holds it, which names an SLH-DSA key's scheme. */
+  readonly keysetKey: string;
   sign<C extends Command>(command: C): C;
 }
 
 /** Sends `call` signed by `signer`, its signature scoped to gas and to `owner`'s todo `id`. */
 async function send({ network, client }: Chain, signer: Signer, owner: string, id: string, call: Transaction) {
   const command = call
-    .signer(signer.publicKey, [coin.cap.GAS(), {{camel_name}}.cap.OWNER(owner, id)])
+    .signer(signer.keysetKey, [coin.cap.GAS(), {{camel_name}}.cap.OWNER(owner, id)])
     .meta({ chainId: "0", sender: signer.account })
     .build(network);
   const [sent] = await client.send(signer.sign(command));
@@ -39,7 +40,7 @@ async function todosOf({ network, client }: Chain, owner: string) {
 
 /** Creates `signer`'s todo `id`, guarded by the signer's own key. */
 function create(chain: Chain, signer: Signer, id: string, title: string) {
-  const guard = { keys: [signer.publicKey], pred: "keys-all" };
+  const guard = { keys: [signer.keysetKey], pred: "keys-all" };
   return send(chain, signer, signer.account, id, {{camel_name}}.createTodo(signer.account, id, title, guard));
 }
 

@@ -46,6 +46,7 @@ export {
   type Capabilities,
   type FetchLike,
   type HostAccount,
+  type SigningScheme,
   type HostHandle,
   type Lease,
   advanceTime,

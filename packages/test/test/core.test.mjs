@@ -82,7 +82,7 @@ const COUNTER_V2 = COUNTER_V1.replace(
   "(defun get-version:integer () 2)",
 );
 
-function makeProject() {
+function makeProject(local = 'accounts = ["alice", "bob"]', deployer = "alice", namespace = '{ principal = "admin" }') {
   const dir = mkdtempSync(join(tmpdir(), "pact-toolbox-test-"));
   mkdirSync(join(dir, "pact"), { recursive: true });
   writeFileSync(
@@ -102,11 +102,11 @@ runtime = "node"
 [networks.local]
 chains = "pair"
 genesis = "development"
-accounts = ["alice", "bob"]
-namespace = { principal = "admin" }
+${local}
+namespace = ${namespace}
 
 [networks.local.signers]
-deployer = { dev = "alice" }
+deployer = { dev = "${deployer}" }
 `,
   );
   writeFileSync(join(dir, "pact/counter.pact"), COUNTER_V1);
@@ -116,7 +116,7 @@ deployer = { dev = "alice" }
 async function execAndPoll(ctx, account, code) {
   const tx = runtime
     .exec(code)
-    .signer(account.publicKey, [runtime.capability("coin.GAS")])
+    .signer(account.keysetKey, [runtime.capability("coin.GAS")])
     .meta({ chainId: "0", sender: account.account, gasLimit: 150000, gasPrice: "0.00000001", ttl: 600 })
     .build(ctx.network);
   const signed = account.sign(tx);
@@ -264,6 +264,37 @@ describe("@pact-toolbox/test + @pact-toolbox/toolchain startHost", () => {
       const ctxV2 = createTestFixtures(s1v2);
       const ver = await readLocal(ctxV2, `(${ns}.counter.get-version)`);
       assert.equal(ver.result.data, 2n);
+    } finally {
+      await host?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leases q: accounts on a post-quantum network, deployed and signed with SLH-DSA keys", async () => {
+    // The ns contract makes principal namespaces for k: and w: keysets
+    // only, so a q: deployer's project takes a namespace by its name.
+    const dir = makeProject(
+      'post-quantum = true\naccounts = ["alice", { name = "carol", scheme = "SLH-DSA-SHA2-128s" }]',
+      "carol",
+      '"home"',
+    );
+    let host;
+    try {
+      host = await startHost({ root: dir });
+      const ns = host.handle.namespace;
+      const session = await createWorkerSession(host.handle, "pq", { runtime });
+      const ctx = createTestFixtures(session);
+      const { carol } = ctx.accounts;
+      assert.equal(carol.scheme, "SLH-DSA-SHA2-128s");
+      assert.equal(carol.account, `q:${carol.publicKey}`);
+      assert.equal(carol.keysetKey, `q${carol.publicKey}`);
+      const bumped = await execAndPoll(ctx, carol, `(${ns}.counter.bump "pq" 3)`);
+      assert.equal(matchToSucceed(bumped).pass, true, matchToSucceed(bumped).message());
+
+      const dave = await ctx.accounts.create("dave", { chain: "0", fund: "10.0", scheme: "SLH-DSA-SHA2-256s" });
+      assert.ok(dave.account.startsWith("q:"), dave.account);
+      const byDave = await execAndPoll(ctx, dave, `(${ns}.counter.bump "dave" 1)`);
+      assert.equal(matchToSucceed(byDave).pass, true, matchToSucceed(byDave).message());
     } finally {
       await host?.close();
       rmSync(dir, { recursive: true, force: true });

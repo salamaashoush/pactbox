@@ -1,10 +1,17 @@
 /** Wire protocol between test workers and `kda-pact-server::Host` + `/dev/*` routes. */
 
+/** A scheme a key signs with: Ed25519, or SLH-DSA (post-quantum) at one of its parameter sets. */
+export type SigningScheme = "ED25519" | "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-256s";
+
 export interface HostAccount {
   readonly name: string;
   readonly account: string;
+  /** The public key in hex, as a command's signer names it. */
   readonly public: string;
   readonly secret: string;
+  readonly scheme: SigningScheme;
+  /** The key as a keyset holds it: hex for Ed25519, `q` and hex for SLH-DSA. */
+  readonly keysetKey: string;
 }
 
 /**
